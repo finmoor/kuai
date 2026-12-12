@@ -358,13 +358,13 @@ pub fn open_folder(dir: &str) -> Result<(), String> {
 pub fn open_file(path: &str, window: &mut Window, cx: &mut App) {
     let path = native_path(path);
     if !Path::new(&path).is_file() {
-        return report(Err(tf!("文件不存在：{path}", path)), window, cx);
+        return report(Err(tf!("未找到文件：{path}", path)), window, cx);
     }
     if runs_code(&path) {
         let name = Path::new(&path)
             .file_name()
             .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
-        let description = tf!("{name} 是程序或脚本，打开即运行。请只运行可信文件。", name);
+        let description = tf!("打开「{name}」将运行程序。请仅运行可信文件。", name);
         return ask(
             (tr("运行此文件？"), description, tr("运行")),
             move |window, cx| launch_file(path, window, cx),
@@ -644,9 +644,9 @@ pub fn open_terminal(dir: &str) -> Result<(), String> {
 /// ssh 不在 PATH 里时的说明。
 fn no_ssh() -> &'static str {
     if cfg!(windows) {
-        tr("PATH 中未找到 ssh。请在「设置 › 系统 › 可选功能」中安装「OpenSSH 客户端」后重试。")
+        tr("PATH 中未找到 ssh。请在「设置 › 系统 › 可选功能」中安装「OpenSSH 客户端」。")
     } else {
-        tr("PATH 中未找到 ssh。请安装 OpenSSH 客户端（如 openssh-client 软件包）后重试。")
+        tr("PATH 中未找到 ssh。请安装 OpenSSH 客户端（例如 openssh-client）。")
     }
 }
 

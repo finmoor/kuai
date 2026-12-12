@@ -77,7 +77,9 @@ impl ProxyField {
         cx: &mut Context<Self>,
     ) -> Self {
         let base = saved(app.read(cx), key);
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(EXAMPLE));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tf!("例如 {example}", example = EXAMPLE))
+        });
         if !base.is_empty() {
             let value = base.clone();
             input.update(cx, |input, cx| input.set_value(value, window, cx));
@@ -237,6 +239,13 @@ impl Render for ProxyField {
                     })
                     .into_any_element(),
             ),
+            // 没设：写明，免得把灰色的例子当成填好的
+            (Some(_), false, None) if saved.is_empty() => Some(
+                div()
+                    .text_color(muted)
+                    .child(tr("未使用代理"))
+                    .into_any_element(),
+            ),
             _ => None,
         };
         let save = Button::new("proxy-save")
@@ -264,7 +273,7 @@ impl Render for ProxyField {
                             .child(trc("标题", "代理")),
                     )
                     .child(div().text_xs().text_color(muted).whitespace_normal().child(tr(
-                        "此主机上的终端、对话会话和 Git 操作经此 HTTP 代理访问网络，SSH 除外。对新建的会话生效。",
+                        "终端、对话会话和 Git 经此代理访问网络，SSH 除外；对新建的会话生效。",
                     ))),
             )
             .child(
@@ -275,14 +284,17 @@ impl Render for ProxyField {
                     .child(save)
                     .children(status.map(|status| div().text_xs().child(status))),
             )
-            .child(
-                Checkbox::new("proxy-opencode")
-                    .small()
-                    .label(tr("OpenCode 以 --standalone 启动，经此代理访问网络"))
-                    .checked(opencode_standalone(self.app.read(cx), &self.key))
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.set_opencode(*checked, cx)
-                    })),
-            )
+            // 没设代理时这一项没有意义
+            .when(!saved.is_empty(), |this| {
+                this.child(
+                    Checkbox::new("proxy-opencode")
+                        .small()
+                        .label(tr("OpenCode 也经此代理（以 --standalone 启动）"))
+                        .checked(opencode_standalone(self.app.read(cx), &self.key))
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.set_opencode(*checked, cx)
+                        })),
+                )
+            })
     }
 }

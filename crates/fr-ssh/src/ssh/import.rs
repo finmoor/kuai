@@ -338,7 +338,7 @@ impl SshPage {
                             .flex_none()
                             .text_size(ui::text_px(12.))
                             .text_color(danger)
-                            .child(tr("跳板未导入，将直连")),
+                            .child(tr("未导入跳板机，将直接连接")),
                     )
                 });
             body = body.child(row);
@@ -359,7 +359,7 @@ impl SshPage {
                         .text_size(ui::text_px(12.))
                         .text_color(muted)
                         .child(tf!(
-                            "已跳过 {n} 条非 SSH 书签。",
+                            "已跳过 {n} 条非 SSH 书签",
                             n = import.skipped.to_string()
                         )),
                 )

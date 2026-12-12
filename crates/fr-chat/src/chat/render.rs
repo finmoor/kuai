@@ -1252,7 +1252,7 @@ impl ChatView {
         }
         let starting = self.state.info.status == fr_core::agent::Status::Starting;
         let text = match starting {
-            true => tf!("正在启动 {name}", name = self.agent_name()),
+            true => tf!("正在启动 {name}…", name = self.agent_name()),
             false => tf!("正在处理 · {n} 秒", n = self.turn_secs().to_string()),
         };
         h_flex()
@@ -1310,7 +1310,7 @@ impl ChatView {
         let (muted, border, panel) = (theme.muted_foreground, theme.border, theme.secondary);
         let (icon, text): (Option<IconName>, SharedString) = match banner {
             Banner::Loading => (None, tr("正在读取会话…").into()),
-            Banner::Empty => (Some(IconName::MessageSquare), tr("没有消息").into()),
+            Banner::Empty => (Some(IconName::MessageSquare), tr("暂无消息").into()),
             Banner::Ended => (
                 Some(IconName::CircleAlert),
                 self.ended

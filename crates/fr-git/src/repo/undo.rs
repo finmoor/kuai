@@ -275,7 +275,7 @@ pub(super) fn predict_text(conflicts: &[String]) -> String {
         names.push(&rest);
     }
     tf!(
-        "预计 {n} 个文件有冲突：{names}。合并将暂停，在「本地修改」中解决后继续。",
+        "预计 {n} 个文件有冲突：{names}。合并将暂停。",
         n = conflicts.len(),
         names = names.join(tr("、"))
     )

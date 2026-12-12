@@ -1021,7 +1021,7 @@ impl Handler {
             Some(false) if self.turn => {
                 notice(
                     sink,
-                    tr("与 OpenCode 的连接断开过，这一轮的部分输出可能没有显示").to_string(),
+                    tr("与 OpenCode 的连接曾中断，本轮部分输出可能未显示").to_string(),
                     true,
                 );
                 self.end(sink, TurnEnd::Done, None);

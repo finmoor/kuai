@@ -134,7 +134,7 @@ pub fn tail(text: &str, n: usize) -> String {
         return lines.join("\n");
     }
     tf!(
-        "…（省略前 {n} 行，请用「复制全部」）\n{n2}",
+        "…（省略前 {n} 行）\n{n2}",
         n = lines.len() - n,
         n2 = lines[lines.len() - n..].join("\n")
     )

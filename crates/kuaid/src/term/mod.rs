@@ -1647,7 +1647,7 @@ impl Registry {
                 .values()
                 .any(|session| session.key == key);
             if taken || !opening.keys.insert(key.clone()) {
-                anyhow::bail!(tr("已有同名的终端会话"));
+                anyhow::bail!(tr("已有同名终端会话"));
             }
             opening.in_flight += 1;
         }

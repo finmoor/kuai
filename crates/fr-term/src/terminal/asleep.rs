@@ -181,7 +181,7 @@ impl TerminalView {
                         .small()
                         .primary()
                         .label(tr("继续"))
-                        .tooltip(tr("恢复这个会话，接着对话"))
+                        .tooltip(tr("恢复会话"))
                         .on_click(cx.listener(|this, _, _, cx| this.wake(false, cx))),
                 )
                 .into_any_element()

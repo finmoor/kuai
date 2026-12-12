@@ -862,7 +862,7 @@ impl TerminalView {
             }
             if let Some((path, window)) = missing {
                 cx.update_window(window, |_, window, cx| {
-                    fr_ui::shell::report(Err(fr_core::tf!("找不到文件：{path}", path)), window, cx)
+                    fr_ui::shell::report(Err(fr_core::tf!("未找到文件：{path}", path)), window, cx)
                 })
                 .ok();
             }
@@ -1039,8 +1039,7 @@ impl TerminalView {
             }
             None if loopback && self.links.ssh => {
                 cx.write_to_clipboard(ClipboardItem::new_string(url));
-                let text =
-                    tr("这是 SSH 主机上的地址，已复制。请在「端口转发」中添加转发后在本机打开。");
+                let text = tr("已复制 SSH 主机上的地址。请在「端口转发」中添加转发后打开。");
                 fr_ui::shell::report(Err(text.into()), window, cx);
             }
             _ => fr_ui::shell::report(fr_ui::shell::open_link(&url), window, cx),

@@ -328,7 +328,7 @@ impl Workspace {
     }
 
     /// 「添加主机…」：添加主机页（盖在管理页上）。
-    pub(super) fn add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_page(Page::Servers, window, cx);
         self.manager
             .update(cx, |manager, cx| manager.add_host(window, cx));
@@ -843,8 +843,8 @@ impl Workspace {
         let any = !scope::candidates(app, &self.host).is_empty();
         let muted = cx.theme().muted_foreground;
         let text = match any {
-            true => tr("此工作区中没有仓库。"),
-            false => tr("此主机暂无仓库。"),
+            true => tr("此工作区暂无仓库"),
+            false => tr("此主机暂无仓库"),
         };
         v_flex()
             .size_full()
@@ -912,7 +912,7 @@ impl Workspace {
                 div()
                     .text_size(fr_ui::ui::text_px(13.5))
                     .text_color(muted)
-                    .child(tr("主机未连接，连接后显示仓库。")),
+                    .child(tr("主机未连接")),
             )
             .children(failed.map(|err| {
                 v_flex()

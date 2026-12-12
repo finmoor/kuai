@@ -58,7 +58,7 @@ pub(super) fn default_branch() -> String {
 
 /// 新工作树的分支名输入框：灰着写默认名 `default`。
 pub(super) fn branch_input(default: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
-    let placeholder = default.to_string();
+    let placeholder = tf!("留空使用 {value}", value = default);
     cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
 }
 
@@ -329,7 +329,7 @@ fn place_menu(
     }
     let mut menu = v_flex()
         .w(px(380.))
-        .child(picker::column_head(tr("在哪里工作"), None, cx))
+        .child(picker::column_head(tr("位置"), None, cx))
         .child(rows);
     if !trees.is_empty() {
         let board = cx.try_global::<BoardHandle>().map(|board| board.0.clone());
@@ -361,7 +361,7 @@ fn place_menu(
             })
             .collect();
         menu = menu
-            .child(picker::column_head(tr("已有的工作树"), None, cx).border_t_1())
+            .child(picker::column_head(tr("现有工作树"), None, cx).border_t_1())
             .child(
                 v_flex()
                     .id("place-trees")
@@ -407,7 +407,7 @@ fn new_form(view: &WeakEntity<NewSession>, this: &NewSession, base: WorktreeBase
         notes.push(tf!("准备：{command}", command = setup.prep.as_str()));
     }
     if !setup.copy.is_empty() {
-        notes.push(tf!("拷贝：{files}", files = setup.copy.join("、")));
+        notes.push(tf!("复制：{files}", files = setup.copy.join("、")));
     }
     v_flex()
         .pl(px(31.))

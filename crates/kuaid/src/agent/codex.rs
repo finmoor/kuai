@@ -1540,7 +1540,7 @@ fn permissions_detail(reason: &str, permissions: &Value) -> String {
             _ => {}
         }
     }
-    lines.push(tr("批准后这一轮内有效").to_string());
+    lines.push(tr("批准后本轮内有效").to_string());
     lines.join("\n")
 }
 

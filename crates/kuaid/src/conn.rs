@@ -615,7 +615,7 @@ fn argv_launch(mut params: TermOpen) -> Result<TermOpen> {
         ApiError::new(
             ErrorCode::BadRequest,
             tf!(
-                "无法在此主机的 shell 中原样传入参数 {word}。请把命令写成一整行。",
+                "无法在此主机的 shell 中原样传入参数 {word}。请将命令写成一行。",
                 word = word
             ),
         )
@@ -1526,7 +1526,7 @@ fn handle(
             if let fr_core::write::Write::WorktreeDelete(remove) = &ask.write
                 && worktree_busy(shared, &remove.path)
             {
-                let busy = ApiError::new(ErrorCode::Conflict, tr("还有会话在此工作树中，请先结束"));
+                let busy = ApiError::new(ErrorCode::Conflict, tr("此工作树中仍有会话，请先结束"));
                 return conn.reply(id, Err(anyhow::anyhow!(busy)));
             }
             let op = shared
@@ -2218,7 +2218,8 @@ fn handle(
                 conn.reply(id, hello(shared, &ask));
             } else if conn.scoped {
                 // 别的电脑的 kuaid 经这台去连再往后一台，走的是转接（`relay.open`），不在虚拟连接里套
-                let nested = ApiError::new(ErrorCode::Unsupported, tr("此连接不能再连其他主机"));
+                let nested =
+                    ApiError::new(ErrorCode::Unsupported, tr("无法经此连接再连接其他主机"));
                 conn.reply(id, Err(nested.into()));
             } else {
                 let (shared, conn) = (shared.clone(), conn.clone());
@@ -3126,7 +3127,7 @@ fn worktree_request(shared: &Shared, method: &str, params: Value) -> Result<Valu
             if worktree_busy(shared, &path) {
                 bail!(ApiError::new(
                     ErrorCode::Conflict,
-                    tr("还有会话在此工作树中，请先结束")
+                    tr("此工作树中仍有会话，请先结束")
                 ));
             }
             crate::worktree::remove_keep_branch(&repo, &path)?;

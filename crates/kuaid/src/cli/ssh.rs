@@ -320,7 +320,7 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
                 impact.push(text.trim_end().to_string());
             }
             let question = tf!(
-                "删除这 {n} 台 SSH 主机吗？已保存的密码将一并删除，开着的终端将结束。",
+                "删除 {n} 台 SSH 主机？已保存的密码将一并删除，已打开的终端将结束。",
                 n = picked.len()
             );
             out::confirm(ctx, &impact, &question)?;
@@ -337,7 +337,7 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
 
 fn saved_secrets(client: &mut Client) -> Result<Vec<String>> {
     let listed = client.call(m::SSH_SECRET_LIST, json!({}))?;
-    serde_json::from_value(listed["items"].clone()).context(tr("kuaid 返回的结果格式错误"))
+    serde_json::from_value(listed["items"].clone()).context(tr("常驻进程返回的结果格式错误"))
 }
 
 fn edit_group(store: &Store, group: &mut Group, fields: &GroupFields) -> Result<()> {
@@ -443,7 +443,7 @@ fn group(ctx: &Ctx, client: &mut Client, cmd: SshGroupCmd) -> Result<()> {
                 .map(|group| format!("  {}  {}", group.id, tree.path(&group.id, "/")))
                 .collect();
             let question = tf!(
-                "删除这 {n} 个分组吗？所属主机和子分组将移至上一级。",
+                "删除 {n} 个分组？所属主机和子分组将移至上一级。",
                 n = picked.len()
             );
             out::confirm(ctx, &impact, &question)?;
@@ -500,7 +500,7 @@ fn secret(ctx: &Ctx, client: &mut Client, cmd: SshSecretCmd) -> Result<()> {
             let impact: Vec<String> = (picked.iter())
                 .map(|(id, name)| format!("  {id}  {name}"))
                 .collect();
-            let question = tf!("删除这 {n} 台主机保存的密码吗？", n = picked.len());
+            let question = tf!("删除 {n} 台主机保存的密码？", n = picked.len());
             out::confirm(ctx, &impact, &question)?;
             for (id, _) in picked {
                 client.call(m::SSH_SECRET_DELETE, json!({ "host": id }))?;
@@ -642,7 +642,7 @@ fn forward(ctx: &Ctx, client: &mut Client, cmd: SshForwardCmd) -> Result<()> {
             out::confirm(
                 ctx,
                 &impact,
-                &tf!("删除这 {n} 条端口转发吗？", n = picked.len()),
+                &tf!("删除 {n} 条端口转发？", n = picked.len()),
             )?;
             let ops = (picked.iter())
                 .map(|forward| Op::RemoveForward {
@@ -729,7 +729,7 @@ fn snippet(ctx: &Ctx, client: &mut Client, cmd: SshSnippetCmd) -> Result<()> {
             out::confirm(
                 ctx,
                 &impact,
-                &tf!("删除这 {n} 条快捷命令吗？", n = picked.len()),
+                &tf!("删除 {n} 条快捷命令？", n = picked.len()),
             )?;
             let ops = (picked.iter())
                 .map(|snippet| Op::RemoveSnippet {
@@ -745,7 +745,7 @@ fn snippet(ctx: &Ctx, client: &mut Client, cmd: SshSnippetCmd) -> Result<()> {
 fn key(ctx: &Ctx, client: &mut Client, cmd: SshKeyCmd) -> Result<()> {
     let list = |client: &mut Client| -> Result<Vec<SshKey>> {
         let listed = client.call(m::SSH_KEY_LIST, json!({}))?;
-        serde_json::from_value(listed["items"].clone()).context(tr("kuaid 返回的结果格式错误"))
+        serde_json::from_value(listed["items"].clone()).context(tr("常驻进程返回的结果格式错误"))
     };
     let find = |keys: &[SshKey], query: &str| -> Result<SshKey> {
         out::resolve(keys, query, trc("对象", "密钥"), |key| {
@@ -798,7 +798,7 @@ fn key(ctx: &Ctx, client: &mut Client, cmd: SshKeyCmd) -> Result<()> {
                 false => String::new(),
                 true => {
                     if !out::can_ask() {
-                        return Err(out::usage(tr("设置口令须在终端中运行此命令")));
+                        return Err(out::usage(tr("设置口令需要交互式终端")));
                     }
                     let first = super::tty::secret(tr("口令："))?;
                     let again = super::tty::secret(tr("再次输入口令："))?;

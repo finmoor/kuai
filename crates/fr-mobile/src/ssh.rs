@@ -125,12 +125,12 @@ impl std::fmt::Display for KeyChanged {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let text = match (self.jump, self.seen.is_empty()) {
             (false, false) => tf!(
-                "主机密钥与添加时记录的不一致：收到 {seen}，记录的是 {expected}",
+                "主机密钥指纹不符：收到 {seen} · 已记录 {expected}",
                 seen = self.seen,
                 expected = self.expected
             ),
             (true, false) => tf!(
-                "跳板机的主机密钥与记录的不一致：收到 {seen}，记录的是 {expected}",
+                "跳板机的主机密钥指纹不符：收到 {seen} · 已记录 {expected}",
                 seen = self.seen,
                 expected = self.expected
             ),
@@ -420,7 +420,7 @@ pub(crate) async fn forward(
                 russh::ChannelOpenFailure::AdministrativelyProhibited => {
                     tr("跳板机不允许转发到该主机").to_string()
                 }
-                russh::ChannelOpenFailure::ConnectFailed => tr("跳板机连不上该主机").to_string(),
+                russh::ChannelOpenFailure::ConnectFailed => tr("跳板机无法连接该主机").to_string(),
                 other => tf!("跳板机转发失败：{why}", why = format!("{other:?}")),
             }
         ),

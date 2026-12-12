@@ -312,7 +312,7 @@ impl Core {
         let preset = preset.ok_or_else(|| failed(tr("未选择程序")))?;
         let style = ArgStyle::detect(&preset.command);
         if chat {
-            let agent = agent_of(&preset).ok_or_else(|| failed(tr("此程序只能开终端")))?;
+            let agent = agent_of(&preset).ok_or_else(|| failed(tr("此程序只能在终端中运行")))?;
             let ask = agent::CapsAsk {
                 agent,
                 command: preset.command.trim().to_string(),

@@ -1031,13 +1031,13 @@ impl RepoView {
                 }
                 // 改说明那行被提交钩子拒绝：git 不会重跑，继续就保留旧说明
                 if paused.is_some_and(|p| p.reword_failed) {
-                    more = Some(tr("钩子拒绝了新说明，新说明未应用。继续将保留原说明。").into());
+                    more = Some(tr("钩子拒绝新说明。继续将保留原说明。").into());
                 }
-                tf!("{name}已按清单暂停，处理后点击「继续」。", name)
+                tf!("{name}已按清单暂停。", name)
             }
-            Stop::Empty => tf!("{name}已暂停：提交内容已存在。请跳过此提交。", name),
+            Stop::Empty => tf!("{name}已暂停：提交内容已存在。", name),
             Stop::Resolved if state == InProgress::Merge => {
-                tr("冲突已全部解决。请提交合并；说明留空时使用默认说明。").into()
+                tr("冲突已全部解决。说明留空时使用默认说明。").into()
             }
             Stop::Resolved => tf!("{name}已暂停：冲突已全部解决。", name),
         };

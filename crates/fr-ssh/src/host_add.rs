@@ -115,7 +115,7 @@ impl HostAdd {
                     h_flex().gap(px(10.)).child(Spinner::new().small()).child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(tf!("正在连接 {name}", name = name.as_ref())),
+                            .child(tf!("正在连接 {name}…", name = name.as_ref())),
                     ),
                 )
                 .child(div().text_sm().text_color(muted).child(text)),

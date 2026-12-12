@@ -723,8 +723,8 @@ impl TermOverview {
                         .primary()
                         .label(tr("继续对话"))
                         .tooltip(match info.agent {
-                            Some(_) => tr("恢复这个会话，接着对话"),
-                            None => tr("在原目录新开会话，接着这次对话"),
+                            Some(_) => tr("恢复会话"),
+                            None => tr("在原目录新建会话并继续对话"),
                         })
                         .on_click(
                             cx.listener(|this, _, window, cx| this.continue_archive(window, cx)),

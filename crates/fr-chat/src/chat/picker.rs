@@ -49,7 +49,7 @@ pub(crate) fn tier_label(id: &str, name: &str) -> String {
 pub(crate) fn tier_detail(tier: &Tier) -> String {
     match (tier.detail.is_empty(), tier.id.as_str()) {
         (false, _) => tier.detail.clone(),
-        (true, "fast") => tr("同一模型，输出更快；按额外用量计费。").to_string(),
+        (true, "fast") => tr("输出更快，按额外用量计费。").to_string(),
         _ => String::new(),
     }
 }
@@ -359,21 +359,19 @@ pub(crate) fn mode_about(agent: Agent, id: &str) -> &'static str {
     match (agent, id) {
         (Agent::Claude, "supervised") => tr_key("使用新工具、打开新网站前先询问。"),
         (Agent::Claude, "edits") => tr_key("自动接受所有文件修改。"),
-        (Agent::Claude, "plan") => tr_key("先制定计划，再动手修改。"),
-        (Agent::Claude, "auto") => tr_key("自行运行，遇到看似不安全的操作时停下询问。"),
-        (Agent::Claude, "full") => tr_key("从不停下询问，即使操作不安全。"),
-        (Agent::Codex, "supervised") => {
-            tr_key("只有可信的命令（如 ls、cat）直接运行，其余先询问。")
-        }
-        (Agent::Codex, "edits") => tr_key("编辑工作区外的文件、联网前总是先询问。"),
-        (Agent::Codex, "auto") => tr_key("只在操作被判定为可能不安全时询问。"),
-        (Agent::Codex, "full") => tr_key("不受限制地联网、访问电脑上的任何文件。"),
+        (Agent::Claude, "plan") => tr_key("先制定计划，再修改文件。"),
+        (Agent::Claude, "auto") => tr_key("仅在操作可能不安全时询问。"),
+        (Agent::Claude, "full") => tr_key("从不询问，包括不安全的操作。"),
+        (Agent::Codex, "supervised") => tr_key("仅可信命令（如 ls、cat）直接运行，其余先询问。"),
+        (Agent::Codex, "edits") => tr_key("修改工作区外的文件或联网前先询问。"),
+        (Agent::Codex, "auto") => tr_key("仅在操作可能不安全时询问。"),
+        (Agent::Codex, "full") => tr_key("联网及访问主机文件均不受限。"),
         (Agent::OpenCode, "edits") => tr_key("默认代理，按配置的权限执行工具。"),
-        (Agent::OpenCode, "plan") => tr_key("只读代理，先探索代码、规划工作，不动手实现。"),
+        (Agent::OpenCode, "plan") => tr_key("只读代理，只规划，不修改文件。"),
         (Agent::Agy, "supervised") => tr_key("按权限设置，编辑文件和运行命令前先询问。"),
         (Agent::Agy, "edits") => tr_key("工作区内的文件修改直接接受。"),
         (Agent::Agy, "auto") => tr_key("修改和安全的命令直接执行，不可撤销的操作前先询问。"),
-        (Agent::Agy, "plan") => tr_key("先仔细规划，再动手执行。"),
+        (Agent::Agy, "plan") => tr_key("先制定计划，再执行。"),
         _ => mode_info(id).map_or("", |mode| mode.about),
     }
 }
@@ -501,11 +499,11 @@ mod tests {
         use fr_core::agent::Agent;
         assert_eq!(
             mode_about(Agent::Codex, "auto"),
-            "只在操作被判定为可能不安全时询问。"
+            "仅在操作可能不安全时询问。"
         );
         assert_eq!(
             mode_about(Agent::Claude, "auto"),
-            "自行运行，遇到看似不安全的操作时停下询问。"
+            "仅在操作可能不安全时询问。"
         );
         assert_ne!(
             mode_about(Agent::OpenCode, "plan"),

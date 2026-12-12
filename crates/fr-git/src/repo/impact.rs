@@ -88,7 +88,7 @@ pub(super) fn find_row() -> Row {
         Tone::Good,
         IconName::ArchiveRestore,
         "怎么找回",
-        tr("提交在侧栏「找回提交」中保留 30 天。"),
+        tr("提交在「找回提交」中保留 30 天。"),
     )
 }
 

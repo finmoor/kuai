@@ -178,7 +178,7 @@ fn refresh(login: &Login, command: &str, force: bool) {
     }
     let result = match login.home.starts_with(UNSURE) {
         true => Err(anyhow!(tr(
-            "预设的 --settings 读不出来（相对路径请改成绝对路径），无法确定 Claude Code 的配置目录"
+            "无法读取预设的 --settings（相对路径请改为绝对路径），无法确定 Claude Code 的配置目录"
         ))),
         false => probe(login.program, command),
     };

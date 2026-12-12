@@ -173,7 +173,7 @@ pub fn start(pipes: Pipes, expect_marker: bool, watch: &Watch) -> Result<Started
     drop(watchdog);
     drop(deadline);
     let greeted = match response.error {
-        Some(err) => Err(anyhow::anyhow!("{}", tf!("kuaid 握手失败：{err}", err))),
+        Some(err) => Err(anyhow::anyhow!("{}", tf!("常驻进程握手失败：{err}", err))),
         None => greeting(response.result.unwrap_or_default()),
     };
     let hello = match greeted {
@@ -284,7 +284,7 @@ fn greeting(result: Value) -> Result<Hello> {
             )
         );
     }
-    serde_json::from_value::<Hello>(result).context(tr("kuaid 握手响应格式错误"))
+    serde_json::from_value::<Hello>(result).context(tr("常驻进程握手响应格式错误"))
 }
 
 /// ssh 的标准错误里看到的东西。
@@ -585,7 +585,7 @@ fn connect_error(
     let mut message = match trouble {
         Trouble::Target => {
             let hint = login_hint(&stderr, timed_out);
-            tf!("连接 {destination}：{hint}", destination, hint)
+            tf!("无法连接 {destination}：{hint}", destination, hint)
         }
         Trouble::Jump(index) => tf!(
             "无法连接跳板机 {name}（{destination}）：{hint}",
@@ -642,9 +642,9 @@ fn login_hint(stderr: &str, timed_out: bool) -> &'static str {
     } else if timed_out || stderr.contains("timed out") {
         tr("连接超时")
     } else if stderr.contains("Connection refused") {
-        tr("连接被拒绝，请检查 SSH 服务和端口")
+        tr("连接被拒绝。请检查 SSH 服务和端口。")
     } else if stderr.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
-        tr("主机密钥与 known_hosts 记录不符。请用终端中的 ssh 确认。")
+        tr("主机密钥与 known_hosts 不符。请在终端用 ssh 核对。")
     } else if stderr.contains("Host key verification failed") {
         // 没见过的主机：确认框里点了取消，或者这次连接不许问人
         tr("主机密钥未受信任")

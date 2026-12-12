@@ -110,7 +110,7 @@ pub fn restore(made: &Made, setup: &WorktreeSetup) -> Result<(Vec<String>, bool)
         bail!(
             "{}",
             tf!(
-                "分支 {branch} 已不存在，无法建回工作树",
+                "分支 {branch} 已不存在，无法重建工作树",
                 branch = made.branch.as_str()
             )
         );
@@ -647,7 +647,7 @@ pub fn main_of(path: &str) -> Result<String> {
     (fr_core::worktree::read(Path::new(path))?.into_iter())
         .find(|tree| tree.main)
         .map(|tree| tree.path)
-        .with_context(|| tf!("{path} 不在 git 仓库中", path))
+        .with_context(|| tf!("{path} 不在 Git 仓库中", path))
 }
 
 #[cfg(test)]

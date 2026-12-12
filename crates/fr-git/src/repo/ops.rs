@@ -1277,7 +1277,7 @@ impl RepoView {
             this.update_in(cx, |this, window, cx| {
                 let description = match only.total {
                     0 => tf!(
-                        "git 未删除 {name}：{text}",
+                        "删除 {name} 失败：{text}",
                         name = &name,
                         text = git_said.trim()
                     ),
@@ -1289,7 +1289,7 @@ impl RepoView {
                         Tone::Warn,
                         IconName::GitCommitHorizontal,
                         "只在此分支",
-                        tr("无法读取，可能有未合并的提交。"),
+                        tr("无法确认是否有未合并的提交。"),
                     ),
                     0 => Row::new(
                         Tone::Plain,
@@ -1352,7 +1352,7 @@ impl RepoView {
             return;
         };
         let description = tf!(
-            "将应用并删除贮藏「{message}」（{selector}）。保留贮藏请用侧栏的「应用」。",
+            "将应用并删除贮藏「{message}」（{selector}）。",
             message = stash.message,
             selector = stash.selector
         );
@@ -1511,7 +1511,7 @@ pub(crate) fn explain(detail: &str) -> Option<&'static str> {
         "gh006",
         "[remote rejected]",
     ]) {
-        Some(tr("远程拒绝推送。请查看输出中以 remote: 开头的行。"))
+        Some(tr("远程拒绝推送。请查看输出中的 remote: 行。"))
     } else if has(&["not possible to fast-forward", "can't be fast-forwarded"]) {
         Some(tr("双方都有新提交，无法快进。请选择其他合并方式。"))
     } else if has(&["non-fast-forward", "fetch first", "stale info"]) {
@@ -1553,7 +1553,7 @@ pub(crate) fn explain(detail: &str) -> Option<&'static str> {
     } else if has(&["unmerged files", "unresolved conflict", "fix conflicts"]) {
         Some(tr("尚有冲突。请在「本地修改」中解决后重试。"))
     } else if has(&["not concluded your merge", "merge_head exists"]) {
-        Some(tr("合并尚未提交。请点击上方的「提交合并」或「中止」。"))
+        Some(tr("合并尚未提交。请点击「提交合并」或「中止」。"))
     } else if has(&["nothing to commit", "no changes added to commit"]) {
         Some(tr("没有可提交的改动。"))
     } else if has(&["already exists"]) {

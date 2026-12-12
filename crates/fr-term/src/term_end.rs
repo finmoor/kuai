@@ -118,13 +118,13 @@ fn texts(
         return match (restart, programs) {
             (true, None) => (
                 tr("重启终端？"),
-                tf!("重启终端「{name}」将终止其中的程序。此操作无法撤销。", name),
+                tf!("将终止终端「{name}」中的程序。此操作无法撤销。", name),
                 tr("重启"),
             ),
             (true, Some(programs)) => (
                 tr("重启终端？"),
                 tf!(
-                    "重启终端「{name}」将终止其中的 {programs}。此操作无法撤销。",
+                    "将终止终端「{name}」中的 {programs}。此操作无法撤销。",
                     name,
                     programs
                 ),
@@ -132,13 +132,13 @@ fn texts(
             ),
             (false, None) => (
                 tr("结束终端？"),
-                tf!("结束终端「{name}」将终止其中的程序。此操作无法撤销。", name),
+                tf!("将终止终端「{name}」中的程序。此操作无法撤销。", name),
                 tr("结束"),
             ),
             (false, Some(programs)) => (
                 tr("结束终端？"),
                 tf!(
-                    "结束终端「{name}」将终止其中的 {programs}。此操作无法撤销。",
+                    "将终止终端「{name}」中的 {programs}。此操作无法撤销。",
                     name,
                     programs
                 ),
@@ -150,7 +150,7 @@ fn texts(
         (true, None) => (
             tr("重启终端？"),
             tf!(
-                "重启 {repo} 中的终端「{name}」将终止其中的程序。此操作无法撤销。",
+                "将终止终端「{name}」（{repo}）中的程序。此操作无法撤销。",
                 repo,
                 name
             ),
@@ -159,7 +159,7 @@ fn texts(
         (true, Some(programs)) => (
             tr("重启终端？"),
             tf!(
-                "重启 {repo} 中的终端「{name}」将终止其中的 {programs}。此操作无法撤销。",
+                "将终止终端「{name}」（{repo}）中的 {programs}。此操作无法撤销。",
                 repo,
                 name,
                 programs
@@ -169,7 +169,7 @@ fn texts(
         (false, None) => (
             tr("结束终端？"),
             tf!(
-                "结束 {repo} 中的终端「{name}」将终止其中的程序。此操作无法撤销。",
+                "将终止终端「{name}」（{repo}）中的程序。此操作无法撤销。",
                 repo,
                 name
             ),
@@ -178,7 +178,7 @@ fn texts(
         (false, Some(programs)) => (
             tr("结束终端？"),
             tf!(
-                "结束 {repo} 中的终端「{name}」将终止其中的 {programs}。此操作无法撤销。",
+                "将终止终端「{name}」（{repo}）中的 {programs}。此操作无法撤销。",
                 repo,
                 name,
                 programs

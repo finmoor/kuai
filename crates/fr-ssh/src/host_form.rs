@@ -610,7 +610,7 @@ impl HostForm {
             });
         };
         set(&self.address, &target.host, address_hint.into());
-        set(&self.port, &target.port, "22".into());
+        set(&self.port, &target.port, tr("默认 22").into());
         set(&self.user, &target.user, user_hint);
         set(&self.name, &old.name, tr("留空使用主机地址").into());
         set(&self.key_file, &key, key_hint);
@@ -728,7 +728,7 @@ impl HostForm {
         let key = read(&self.key_file).trim().to_string();
         if check_files && self.auth == Auth::Key && !key.is_empty() {
             if key.to_lowercase().ends_with(".pub") {
-                return Err(tr("请选择无 .pub 后缀的私钥文件").into());
+                return Err(tr("请选择私钥文件（非 .pub）").into());
             }
             // ~ 开头的由 ssh 自己展开，这里不查；别的主机的窗口里私钥在那台上，这里查不了
             let here = self.remote_home().is_none();
@@ -879,7 +879,7 @@ impl HostForm {
                     Ok(()) => Ok(()),
                     Err(_) if quiet => Ok(()),
                     Err(err) if saving => Err(tf!("密码保存失败：{err}。连接时请重新输入。", err)),
-                    Err(err) => Err(tf!("未能清除保存的密码：{err}", err)),
+                    Err(err) => Err(tf!("清除保存的密码失败：{err}", err)),
                 }
             });
         }
@@ -903,7 +903,7 @@ impl HostForm {
                 let err = format!("{err:#}");
                 match secret.is_some() {
                     true => tf!("密码保存失败：{err}。连接时请重新输入。", err),
-                    false => tf!("未能清除保存的密码：{err}", err),
+                    false => tf!("清除保存的密码失败：{err}", err),
                 }
             })
         })
@@ -2086,7 +2086,7 @@ impl Render for HostForm {
                         .id("key-open")
                         .text_color(primary)
                         .cursor_pointer()
-                        .child(tr("指定私钥文件…"))
+                        .child(tr("指定私钥文件"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.key_open = true;
                             cx.notify();

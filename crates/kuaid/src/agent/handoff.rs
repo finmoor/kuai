@@ -151,13 +151,13 @@ fn carried_item(item: &Item) -> Item {
 pub(super) fn divider(from: Agent, messages: usize, full: usize) -> String {
     match messages > full {
         true => tf!(
-            "已从 {program} 转交 · 带上 {n} 条消息（{full} 条完整）",
+            "已从 {program} 转交 · {n} 条消息（{full} 条完整）",
             program = from.label(),
             n = messages,
             full
         ),
         false => tf!(
-            "已从 {program} 转交 · 带上 {n} 条消息",
+            "已从 {program} 转交 · {n} 条消息",
             program = from.label(),
             n = messages
         ),
@@ -221,10 +221,7 @@ mod tests {
         assert!(text.ends_with("新的请求："), "{text}");
         assert_eq!(carried.items[0].id, "h-u1");
         assert!(carried.items.iter().all(Item::carried));
-        assert_eq!(
-            divider(Agent::Claude, 2, 2),
-            "已从 Claude 转交 · 带上 2 条消息"
-        );
+        assert_eq!(divider(Agent::Claude, 2, 2), "已从 Claude 转交 · 2 条消息");
     }
 
     #[test]
@@ -267,7 +264,7 @@ mod tests {
         assert!(!text.contains("【用户】\n第 19 句"), "{text}");
         assert_eq!(
             divider(Agent::Codex, 60, 20),
-            "已从 Codex 转交 · 带上 60 条消息（20 条完整）"
+            "已从 Codex 转交 · 60 条消息（20 条完整）"
         );
     }
 

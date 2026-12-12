@@ -659,7 +659,7 @@ fn check(run: &Run, expect: &Expect) -> Result<(), Fail> {
         let out = run.read(&args)?;
         let status = fr_core::status::parse(&out);
         if w::staged_digest(status.head.as_deref(), status.entries.iter()) != *staged {
-            let text = tr("暂存内容有变，未执行。请检查后重试。");
+            let text = tr("暂存内容已变化，未执行。请检查后重试。");
             return Err(Fail::Changed(Some(text.into())));
         }
     }

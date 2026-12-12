@@ -514,9 +514,9 @@ impl TaskEditor {
                 Date::new(tomorrow.year, tomorrow.month, tomorrow.day).to_string()
             }
         };
-        let time = input(&time_text, "09:00", window, cx);
-        let date = input(&date_text, "2026-11-28", window, cx);
-        let cron = input(&cron_text, "*/30 * * * *", window, cx);
+        let time = input(&time_text, "HH:MM", window, cx);
+        let date = input(&date_text, "YYYY-MM-DD", window, cx);
+        let cron = input(&cron_text, tr("例如 */30 * * * *"), window, cx);
         let mut subscriptions = Vec::new();
         for state in [&name, &model, &time, &date, &cron, &command, &check] {
             subscriptions.push(cx.subscribe_in(
@@ -1226,7 +1226,7 @@ impl TaskEditor {
                     && let Err(err) = granting.await
                 {
                     // 存好了、没信任成：说一声（运行前常驻进程还会再试）
-                    let text = tf!("已保存，但无法信任此目录：{err}", err = format!("{err:#}"));
+                    let text = tf!("任务已保存，信任目录失败：{err}", err = format!("{err:#}"));
                     this.update(cx, |this, cx| {
                         this.app
                             .update(cx, |_, cx| cx.emit(Notice::Error(text.into())));
@@ -1447,7 +1447,7 @@ impl TaskEditor {
             .map(|path| path.rsplit(['/', '\\']).next().unwrap_or(path).to_string())
             .unwrap_or_default();
         let worktree_note = tf!(
-            "每次运行新建工作树 {repo}.worktrees/任务名-月日-时分 及同名分支，不影响未提交改动。会话结束时仅删除无改动的工作树。",
+            "每次新建工作树 {repo}.worktrees/任务名-月日-时分 及同名分支，未提交改动不受影响。会话结束时仅删除无改动的工作树。",
             repo = repo_name
         );
         // 没选仓库就没有工作树
@@ -1777,9 +1777,7 @@ impl TaskEditor {
         let note: Option<&'static str> = match style {
             // 命令是自定义的：灰着，说明写在思考深度下面
             _ if self.custom => None,
-            None => Some(tr(
-                "无法识别预设程序。请在预设命令中指定模型和思考深度；提示词将在启动后粘贴。",
-            )),
+            None => Some(tr("无法识别预设程序。请在预设命令中指定模型和思考深度。")),
             Some(ArgStyle::OpenCode) if !current.is_empty() => Some(tr(
                 "指定模型时使用 opencode run，完成即退出，输出保留在终端。",
             )),
@@ -1953,10 +1951,10 @@ impl TaskEditor {
             }
             state => {
                 match state {
-                    ListState::Aliases => source = Some(
-                        tr("Claude Code 内置别名。也可输入完整模型名称，例如 claude-haiku-5-5。")
-                            .to_string(),
-                    ),
+                    ListState::Aliases => {
+                        source =
+                            Some(tr("Claude Code 内置别名，也可输入完整模型名称。").to_string())
+                    }
                     ListState::Ready(list) => {
                         let ago = text::ago(list.fetched, super::now_secs());
                         source = Some(at_host(match this.style() {
@@ -1966,7 +1964,7 @@ impl TaskEditor {
                                 ago
                             ),
                             _ => tf!(
-                                "{host} · {command} · {n} 个 · {ago}",
+                                "{host} · {command} · {n} 个模型 · {ago}",
                                 host = host.as_str(),
                                 command = format!("{program} models"),
                                 n = list.models.len(),
@@ -1979,7 +1977,7 @@ impl TaskEditor {
                 }
                 if groups.is_empty() {
                     body = body.child(empty(tf!(
-                        "未找到包含「{query}」的模型。可手动输入。",
+                        "未找到匹配「{query}」的模型，可手动输入。",
                         query = query.as_str()
                     )));
                 }
@@ -2151,9 +2149,7 @@ impl TaskEditor {
             (None, false) => String::new(),
         };
         let tip = match self.style() {
-            _ if self.custom => Some(tr(
-                "自定义命令不附加模型、思考深度或确认设置，可在命令中指定。",
-            )),
+            _ if self.custom => Some(tr("模型、思考深度及确认方式以自定义命令为准。")),
             _ if in_model.is_some() => Some(tr("模型名称已含思考深度。")),
             Some(ArgStyle::OpenCode) if !usable => Some(tr("请先选择 OpenCode 模型。")),
             _ => None,
@@ -2259,7 +2255,7 @@ impl TaskEditor {
                     let per_day = schedule.per_day(now);
                     if per_day > BUSY_PER_DAY {
                         body = body.child(div().text_xs().text_color(warning).child(tf!(
-                            "每天约 {n} 次。每次运行均消耗所选程序的额度。",
+                            "每天约 {n} 次，每次运行均消耗额度。",
                             n = format!("{per_day:.0}")
                         )));
                     }
@@ -2312,24 +2308,13 @@ impl TaskEditor {
                     );
                 }
             }
-            match self.kind {
-                Kind::Hourly => {
-                    row = row.child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(tr("每小时整点运行")),
-                    )
-                }
-                Kind::Manual => {
-                    row = row.child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(tr("仅通过「立即运行」启动。")),
-                    )
-                }
-                _ => {}
+            if matches!(self.kind, Kind::Hourly) {
+                row = row.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(tr("每小时整点运行")),
+                )
             }
             body = body.child(row);
             if let Err(problem) = &schedule {
@@ -2604,7 +2589,7 @@ impl TaskEditor {
             row(
                 tr("运行前检查"),
                 Input::new(&self.check).small().into_any_element(),
-                Some(tr("退出码不为 0 时跳过这次，不运行程序。")),
+                Some(tr("退出码非 0 时跳过本次运行。")),
             )
         });
         v_flex()
@@ -2614,10 +2599,7 @@ impl TaskEditor {
             .child(row(
                 tr("需要确认时"),
                 confirm_button,
-                Some(match self.custom {
-                    true => tr("确认方式可在自定义命令中指定。"),
-                    false => text::confirm_tip(style, self.confirm, root),
-                }),
+                (!self.custom).then(|| text::confirm_tip(style, self.confirm, root)),
             ))
             .child(row(tr("错过运行时间"), missed_button, None))
             .child(row(tr("上一次仍在运行"), overlap_button, None))
@@ -2626,7 +2608,7 @@ impl TaskEditor {
                 list.child(row(
                     tr("保留会话"),
                     keep_button,
-                    Some(tr("更早的会话结束，只留最后的画面。")),
+                    Some(tr("较早的会话将结束，仅保留最终画面。")),
                 ))
             })
             .child(row(trc("选项", "通知"), notify, None))
@@ -2654,7 +2636,7 @@ impl TaskEditor {
         );
         let launch = self.launch(cx);
         let note = match (launch.prompt, launch.exits) {
-            (PromptVia::Paste, _) => tr("启动后将提示词粘贴为首条消息"),
+            (PromptVia::Paste, _) => tr("提示词粘贴为首条消息"),
             (PromptVia::Arg, true) => tr("提示词作为参数，运行结束即退出"),
             (PromptVia::Arg, false) => tr("提示词作为第一条消息"),
         };
@@ -2717,9 +2699,7 @@ impl TaskEditor {
                         .text_xs()
                         .text_color(muted)
                         .whitespace_normal()
-                        .child(tr(
-                            "Kuai 在命令后附加提示词。切回「自动」将重新生成命令，丢弃自定义改动。",
-                        )),
+                        .child(tr("提示词附加在命令后。切回「自动」将丢弃自定义改动。")),
                 )
             })
             .into_any_element()

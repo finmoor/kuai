@@ -80,12 +80,12 @@ const RESUMED: Duration = Duration::from_secs(60);
 /// 提示词没送到的原因（记在运行记录的 `reason`）
 const NOT_DELIVERED: &str = fr_core::i18n::tr_key("提示词发送失败：程序未启动或已退出");
 /// 工作树留着的原因（记在运行记录的 `reason`）
-const KEPT_UNKNOWN: &str = fr_core::i18n::tr_key("无法确认工作树有没有改动，已保留");
+const KEPT_UNKNOWN: &str = fr_core::i18n::tr_key("无法确认工作树是否有改动，已保留");
 const KEPT_IGNORED: &str = fr_core::i18n::tr_key("工作树中有新的被 Git 忽略的文件，已保留");
-const KEPT_FAILED: &str = fr_core::i18n::tr_key("工作树未能删除，已保留");
+const KEPT_FAILED: &str = fr_core::i18n::tr_key("工作树删除失败，已保留");
 /// 等代理、运行前检查的时候任务被暂停了、改了计划：这次不再运行（记成跳过）
 const PAUSED: &str = fr_core::i18n::tr_key("任务已暂停");
-const RESCHEDULED: &str = fr_core::i18n::tr_key("任务的计划已更改");
+const RESCHEDULED: &str = fr_core::i18n::tr_key("任务计划已更改");
 /// 开了终端、命令没输完常驻进程就退出了（见 [`Run::pending`]）
 const INTERRUPTED: &str = fr_core::i18n::tr_key("命令发送失败：常驻进程已退出");
 

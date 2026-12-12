@@ -95,7 +95,7 @@ pub fn fs(ctx: &Ctx, cmd: FsCmd) -> Result<()> {
         FsCmd::List { path, all } => {
             let listed = client.call(m::FS_LIST, with(place(&path), json!({ "all": all })))?;
             let items: Vec<FsEntry> = serde_json::from_value(listed["items"].clone())
-                .context(tr("kuaid 返回的结果格式错误"))?;
+                .context(tr("常驻进程返回的结果格式错误"))?;
             if ctx.json {
                 let items: Vec<Value> = items.iter().map(entry_json).collect();
                 return out::json(&json!({ "items": items }));
@@ -145,7 +145,7 @@ pub fn fs(ctx: &Ctx, cmd: FsCmd) -> Result<()> {
                 let params = with(place(&path), json!({ "offset": offset }));
                 let (result, bytes) = client.call_with(m::FS_READ, params, &[])?;
                 let stat: FsStat =
-                    serde_json::from_value(result).context(tr("kuaid 返回的结果格式错误"))?;
+                    serde_json::from_value(result).context(tr("常驻进程返回的结果格式错误"))?;
                 if stat.dir {
                     return Err(out::usage(tf!("{path} 是目录", path = absolute(&path))));
                 }
@@ -193,7 +193,7 @@ pub fn fs(ctx: &Ctx, cmd: FsCmd) -> Result<()> {
             out::confirm(
                 ctx,
                 &impact,
-                &tf!("删除这 {n} 项吗？目录及其内容将一并删除。", n = paths.len()),
+                &tf!("删除 {n} 项？目录及其内容将一并删除。", n = paths.len()),
             )?;
             for path in &paths {
                 client.call(m::FS_REMOVE, place_exact(path)?)?;
@@ -209,7 +209,7 @@ pub fn drop_files(ctx: &Ctx, cmd: DropCmd) -> Result<()> {
         DropCmd::List => {
             let listed = client.call(m::DROP_LIST, json!({}))?;
             let items: Vec<DropFile> = serde_json::from_value(listed["items"].clone())
-                .context(tr("kuaid 返回的结果格式错误"))?;
+                .context(tr("常驻进程返回的结果格式错误"))?;
             if ctx.json {
                 let items: Vec<Value> = (items.iter())
                     .map(|item| {
@@ -241,7 +241,7 @@ pub fn drop_files(ctx: &Ctx, cmd: DropCmd) -> Result<()> {
         DropCmd::Delete { names } => {
             let names = out::targets_exact(names)?;
             let impact: Vec<String> = names.iter().map(|name| format!("  {name}")).collect();
-            out::confirm(ctx, &impact, &tf!("删除这 {n} 个文件吗？", n = names.len()))?;
+            out::confirm(ctx, &impact, &tf!("删除 {n} 个文件？", n = names.len()))?;
             for name in &names {
                 client.call(m::DROP_DELETE, json!({ "name": name }))?;
             }

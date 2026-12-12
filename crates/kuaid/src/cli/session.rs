@@ -190,7 +190,7 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
                     )
                 })
                 .collect();
-            let question = tf!("结束这 {n} 个会话吗？", n = picked.len());
+            let question = tf!("结束 {n} 个会话？", n = picked.len());
             out::confirm(ctx, &impact, &question)?;
             for info in &picked {
                 client.call(m::SESSION_CLOSE, json!({ "id": info.term }))?;
@@ -241,7 +241,7 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
                 name_of(&info),
                 shown(&info.cwd, &client.hello.home)
             )];
-            let question = tf!("归档并结束 {term} 吗？", term = info.term);
+            let question = tf!("归档并结束 {term}？", term = info.term);
             out::confirm(ctx, &impact, &question)?;
             let name = name.unwrap_or_default();
             let result =
@@ -261,7 +261,7 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
                 };
             }
             let archived: Archived =
-                serde_json::from_value(result).context(tr("kuaid 返回的结果格式错误"))?;
+                serde_json::from_value(result).context(tr("常驻进程返回的结果格式错误"))?;
             match (ctx.json, ctx.quiet) {
                 (true, _) => out::json(&archive_json(&archived)),
                 (_, true) => out::ids([archived.id.as_str()]),
@@ -358,8 +358,8 @@ pub fn shown(path: &str, home: &str) -> String {
 
 pub fn list_sessions(client: &mut Client) -> Result<Vec<TermInfo>> {
     let listed = client.call(m::SESSION_LIST, json!({}))?;
-    let mut all: Vec<TermInfo> =
-        serde_json::from_value(listed["items"].clone()).context(tr("kuaid 返回的结果格式错误"))?;
+    let mut all: Vec<TermInfo> = serde_json::from_value(listed["items"].clone())
+        .context(tr("常驻进程返回的结果格式错误"))?;
     // 按编号的数排：t2 在 t10 前面
     all.sort_by_key(|info| id_order(&info.term));
     Ok(all)
@@ -510,7 +510,7 @@ fn list(ctx: &Ctx, args: SessionList) -> Result<()> {
                 return Ok(true);
             };
             let event: Event =
-                serde_json::from_value(result).context(tr("kuaid 返回的结果格式错误"))?;
+                serde_json::from_value(result).context(tr("常驻进程返回的结果格式错误"))?;
             items.apply(event)?;
             let list: Vec<TermInfo> = (items.list_aged::<TermInfo>("session")?.into_iter())
                 .map(|(mut info, aged)| {
@@ -612,7 +612,7 @@ fn events(ctx: &Ctx, target: Option<String>, since: Option<u64>) -> Result<()> {
                 return Ok(true);
             };
             let event: Event =
-                serde_json::from_value(result).context(tr("kuaid 返回的结果格式错误"))?;
+                serde_json::from_value(result).context(tr("常驻进程返回的结果格式错误"))?;
             let mine = |item: &Value| target.as_deref().is_none_or(|term| item["id"] == term);
             if ctx.json {
                 let mut value = serde_json::to_value(&event)?;
@@ -871,7 +871,7 @@ fn open_detached(client: &mut Client, method: &str, params: Value) -> Result<Ter
         }
         Ok(opened.is_none())
     })?;
-    opened.context(tr("kuaid 返回的结果格式错误"))
+    opened.context(tr("常驻进程返回的结果格式错误"))
 }
 
 /// SSH 会话：连上目标主机（要密码就在终端里问）再断开，会话留着。
@@ -946,7 +946,7 @@ fn attach(
     detach: &[u8],
 ) -> Result<()> {
     if !out::stdin_tty() || !out::stdout_tty() {
-        return Err(out::usage(tr("接入终端须在终端中运行此命令")));
+        return Err(out::usage(tr("接入需要交互式终端")));
     }
     let (cols, rows) = super::tty::size().unwrap_or((80, 24));
     if !read_only {
@@ -1333,7 +1333,10 @@ fn chat_history(
     if history.first > 0 && !ctx.quiet {
         errln!(
             "{}",
-            tf!("前面还有 {n} 条，加 --before {n} 接着读", n = history.first)
+            tf!(
+                "更早还有 {n} 条，加 --before {n} 继续读取",
+                n = history.first
+            )
         );
     }
     Ok(())
@@ -1350,7 +1353,7 @@ fn chat_follow(
     limit: Option<Duration>,
 ) -> Result<()> {
     let expired = deadline(&client.writer, limit.filter(|_| send.is_some()));
-    let timed_out = || out::failed(tr("等待超时：这一轮尚未结束"));
+    let timed_out = || out::failed(tr("等待超时：本轮尚未结束"));
     let late = |err: anyhow::Error| match expired.load(Ordering::Relaxed) {
         true => timed_out(),
         false => err,
@@ -1597,8 +1600,8 @@ impl Wait {
             anyhow::bail!("{}", tf!("对话出错：{error}", error = error));
         }
         match self.end {
-            Some(agent::TurnEnd::Failed) => Err(out::failed(tr("这一轮出错。"))),
-            Some(agent::TurnEnd::Stopped) => Err(out::failed(tr("这一轮已停止。"))),
+            Some(agent::TurnEnd::Failed) => Err(out::failed(tr("本轮出错。"))),
+            Some(agent::TurnEnd::Stopped) => Err(out::failed(tr("本轮已停止。"))),
             Some(_) => Ok(()),
             None if self.busy => Err(out::failed(tr("程序已结束"))),
             None => Err(out::failed(tr("会话已结束"))),
@@ -1713,7 +1716,7 @@ fn term_wait(
         }
         if let Some(slept) = &now.slept {
             if let Some(reason) = &slept.failed {
-                return Err(out::failed(tf!("终端未能恢复：{reason}", reason = reason)));
+                return Err(out::failed(tf!("恢复终端失败：{reason}", reason = reason)));
             }
             asleep = true;
             continue;
@@ -1852,7 +1855,7 @@ pub fn archive(ctx: &Ctx, cmd: ArchiveCmd) -> Result<()> {
     let mut client = Client::connect(true)?;
     let list: Vec<Archived> = {
         let listed = client.call(m::ARCHIVE_LIST, json!({}))?;
-        serde_json::from_value(listed["items"].clone()).context(tr("kuaid 返回的结果格式错误"))?
+        serde_json::from_value(listed["items"].clone()).context(tr("常驻进程返回的结果格式错误"))?
     };
     let find = |query: &str| -> Result<Archived> {
         let named: Vec<(String, &Archived)> =
@@ -1947,11 +1950,7 @@ pub fn archive(ctx: &Ctx, cmd: ArchiveCmd) -> Result<()> {
                 outln!("{}", impact.join("\n"));
                 return Ok(());
             }
-            out::confirm(
-                ctx,
-                &impact,
-                &tf!("删除这 {n} 条归档吗？", n = picked.len()),
-            )?;
+            out::confirm(ctx, &impact, &tf!("删除 {n} 条归档？", n = picked.len()))?;
             for item in &picked {
                 client.call(m::ARCHIVE_DELETE, json!({ "id": item.id }))?;
             }

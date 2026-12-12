@@ -69,7 +69,7 @@ impl RepoView {
                 Err(err) => {
                     this.update_in(cx, |_, window, cx| {
                         let text = tf!(
-                            "无法确定目标版本里有没有此文件，未恢复：{err}",
+                            "无法确认目标版本是否包含此文件，未恢复：{err}",
                             err = format!("{err:#}")
                         );
                         window.push_notification(fr_ui::failure::from_text(&text), cx);
@@ -144,7 +144,7 @@ impl RepoView {
                 IconName::CircleMinus,
                 "结果",
                 tf!(
-                    "此提交将其从 {old} 改名而来：删除当前路径，并恢复 {old}。",
+                    "此文件由 {old} 重命名而来。将删除当前路径并恢复 {old}。",
                     old = old.as_str()
                 ),
             ));
@@ -165,7 +165,7 @@ impl RepoView {
             ));
         }
         let impact = Impact {
-            description: tr("仅改写工作区中的此文件，不暂存、不提交。结果见「本地修改」。").into(),
+            description: tr("仅改写工作区中的此文件，不暂存、不提交。").into(),
             rows,
         };
         let title = tf!("恢复 {name}？", name = name.as_str());

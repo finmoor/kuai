@@ -77,7 +77,7 @@ fn uses_key(server: &Host, key: &SshKey, home_dir: &str) -> bool {
 fn read_key_file(path: &Path) -> Result<(SshKeyAsk, Vec<u8>), String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     if name.ends_with(".pub") {
-        return Err(tr("请选择无 .pub 后缀的私钥文件").into());
+        return Err(tr("请选择私钥文件（非 .pub）").into());
     }
     let shown = path.display().to_string();
     let failed = |err: std::io::Error| tf!("无法读取 {path}：{err}", path = shown, err = err);
@@ -185,7 +185,7 @@ impl SshPage {
             (input, watch)
         };
         let (name, name_watch) = field(tr("名称"), false);
-        let (passphrase, passphrase_watch) = field(tr("口令，留空不设"), true);
+        let (passphrase, passphrase_watch) = field(tr("私钥口令（可选）"), true);
         name.focus_handle(cx).focus(window, cx);
         self.keys.draft = Some(Draft {
             name,
@@ -427,7 +427,7 @@ impl SshPage {
             .disabled(bare || installing)
             .dropdown_menu_with_anchor(Anchor::TopRight, self.install_menu(key, hosts, cx));
         let copy_tip = match bare {
-            true => tr("缺少公钥文件"),
+            true => tr("未找到公钥文件"),
             false => tr("复制公钥"),
         };
         let tools = h_flex()

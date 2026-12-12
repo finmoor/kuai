@@ -106,7 +106,7 @@ fn read(text: &str) -> Result<Qr> {
     let qr = Qr::decode(text)
         .ok_or_else(|| anyhow!("{}", tr("不是 Kuai 的添加主机二维码，或版本不兼容")))?;
     if qr.h.is_empty() {
-        bail!("{}", tr("二维码里没有主机"));
+        bail!("{}", tr("二维码不含主机信息"));
     }
     Ok(qr)
 }
@@ -147,7 +147,7 @@ impl Core {
             .lock()
             .unwrap()
             .clone()
-            .ok_or_else(|| anyhow!("{}", tr("此手机还没有密钥")))?;
+            .ok_or_else(|| anyhow!("{}", tr("此手机尚无密钥")))?;
         let phone_key = crate::keys::openssh_line(&public);
         let temp = ssh::decode_key(&qr.private_key())?;
         let temp = Keys::new(vec![Identity::File(temp)]);
@@ -401,7 +401,7 @@ async fn exchange(
         }
         let why = String::from_utf8_lossy(&stderr).trim().to_string();
         match why.is_empty() {
-            true => bail!("{}", tr("主机上的 Kuai 未回应")),
+            true => bail!("{}", tr("主机上的 Kuai 未响应")),
             false => bail!("{why}"),
         }
     };

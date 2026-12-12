@@ -839,7 +839,7 @@ impl RepoView {
         let repo = self.entry.path.clone();
         let name = cx
             .new(|cx| InputState::new(window, cx).placeholder(tr("分支名称，例如 feature/login")));
-        let base = cx.new(|cx| InputState::new(window, cx).placeholder("HEAD"));
+        let base = cx.new(|cx| InputState::new(window, cx).placeholder(tr("留空使用 HEAD")));
         if let Some(current) = current {
             base.update(cx, |state, cx| state.set_value(current, window, cx));
         }

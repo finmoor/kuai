@@ -77,7 +77,7 @@ pub struct StateChanges {
 }
 
 fn malformed() -> anyhow::Error {
-    anyhow::anyhow!(tr("kuaid 返回的结果格式错误"))
+    anyhow::anyhow!(tr("常驻进程返回的结果格式错误"))
 }
 
 /// 客户端这边的一个对象主题：收到的快照、改动还原成整份。
@@ -225,7 +225,9 @@ impl StateFeed {
             (None, None) => bail!(malformed()),
         }
         self.rev = event.rev;
-        self.store.as_ref().context(tr("kuaid 返回的结果格式错误"))
+        self.store
+            .as_ref()
+            .context(tr("常驻进程返回的结果格式错误"))
     }
 }
 

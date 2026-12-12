@@ -1773,7 +1773,7 @@ fn fast_off_text(reason: Option<&str>) -> Option<&'static str> {
         "extra_usage_disabled" => tr("快速模式需要开启额外用量。已改用标准速度。"),
         "free" => tr("快速模式需要付费订阅，已改用标准速度。"),
         "preference" => tr("组织已停用快速模式。已改用标准速度。"),
-        "model_not_allowed" => tr("此模型不能使用快速模式，已改用标准速度。"),
+        "model_not_allowed" => tr("此模型不支持快速模式，已改用标准速度。"),
         _ => tr("快速模式暂不可用，已改用标准速度。"),
     })
 }

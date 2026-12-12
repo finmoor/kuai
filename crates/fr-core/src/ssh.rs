@@ -40,9 +40,9 @@ pub fn program() -> PathBuf {
 /// Windows 沙盒里没有。
 pub fn missing() -> &'static str {
     if cfg!(windows) {
-        tr("未找到 ssh。请在 Windows 设置的「可选功能」中添加「OpenSSH 客户端」后重试。")
+        tr("未找到 ssh。请在 Windows 设置的「可选功能」中添加「OpenSSH 客户端」。")
     } else {
-        tr("未找到 ssh。请安装 OpenSSH 客户端后重试。")
+        tr("未找到 ssh。请安装 OpenSSH 客户端。")
     }
 }
 

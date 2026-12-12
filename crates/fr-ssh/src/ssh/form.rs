@@ -203,9 +203,7 @@ impl FormPage {
             .primary()
             .label(tr("打开终端"))
             .disabled(dirty)
-            .when(dirty, |button| {
-                button.tooltip(tr("有未保存的修改。保存后按新设置连接。"))
-            })
+            .when(dirty, |button| button.tooltip(tr("请先保存修改")))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(FormEvent::Terminal(term.clone()))));
         h_flex().flex_wrap().gap(px(8.)).pt(px(6.)).child(terminal)
     }
@@ -283,13 +281,13 @@ impl FormPage {
                     .child(row(tr("用途"), tr("终端、文件传输、端口转发")))
                     .child(row(tr("常驻进程"), tr("不安装")))
                     .child(hint(
-                        tr("使用会话、Git、文件，请在左上角的主机菜单中添加主机。").into(),
+                        tr("要使用会话、Git、文件，请在主机菜单中添加主机。").into(),
                     ))
             }
             Step::Connecting(text) => card
                 .child(Self::head(
                     Spinner::new().small().into_any_element(),
-                    tf!("正在连接 {name}", name = outline.address.as_ref()),
+                    tf!("正在连接 {name}…", name = outline.address.as_ref()),
                 ))
                 .child(div().text_sm().text_color(muted).child(text))
                 .child(self.chain(&outline, Some(outline.stage.unwrap_or(0)), false, cx)),

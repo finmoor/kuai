@@ -506,7 +506,7 @@ impl RepoView {
                 let Some((text, eol, charset)) = decoded else {
                     // 说清在哪解决：「外部编辑器」在远程主机上指的就是终端里的编辑器
                     view.error = Some(
-                        tr("仅支持编辑 UTF-8 或 GBK 文件。请在仓库终端编辑文件或检出一方的版本，再运行 git add 并返回「本地修改」。")
+                        tr("仅支持编辑 UTF-8 或 GBK 文件。请在仓库终端编辑或检出一方版本，再运行 git add。")
                             .into(),
                     );
                     cx.notify();
@@ -863,10 +863,7 @@ impl RepoView {
                 return;
             }
             Some(left) => {
-                let note = tf!(
-                    "{left} 处冲突未解决。请在上方选择版本或编辑结果，再保存。",
-                    left
-                );
+                let note = tf!("{left} 处冲突未解决，请先解决。", left);
                 window.push_notification(Notification::warning(note), cx);
                 return;
             }
@@ -915,9 +912,7 @@ impl RepoView {
             tr("正在读取文件…").into()
         } else if total == 0 {
             match stray {
-                true => {
-                    tr("冲突标记不完整，无法对照。请编辑下方结果，删除所有冲突标记后保存。").into()
-                }
+                true => tr("冲突标记不完整，无法对照。请删除结果中的冲突标记后保存。").into(),
                 false => tr("无冲突标记。请核对内容后保存。").into(),
             }
         } else {
@@ -966,8 +961,8 @@ impl RepoView {
         };
         let result_head: SharedString = match (total, left) {
             (0, _) => tr("结果 · 可编辑").into(),
-            (_, 0) => tr("结果 · 全部已解决 · 可编辑").into(),
-            (_, left) => tf!("结果 · {left} 处未解决 · 可编辑", left).into(),
+            (_, 0) => tr("结果 · 全部已解决").into(),
+            (_, left) => tf!("结果 · {left} 处未解决", left).into(),
         };
         let tip = path.clone();
         let side = view.side;

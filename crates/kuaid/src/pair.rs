@@ -151,7 +151,7 @@ fn write_lines(path: &Path, lines: &[String]) -> Result<()> {
     let failed = || {
         #[cfg(windows)]
         if path.starts_with(r"C:\ProgramData") {
-            return tr("无法写入 administrators_authorized_keys：Windows 管理员账户需以管理员身份运行 Kuai 的常驻进程").to_string();
+            return tr("无法写入 administrators_authorized_keys。请在 Windows 主机上以管理员身份运行常驻进程。").to_string();
         }
         tf!("无法写入 {path}", path = path.display())
     };
@@ -382,7 +382,7 @@ pub fn check() -> fr_core::pair::Check {
                 }
             }
             Err(_) if path.starts_with(r"C:\ProgramData") => Some(
-                tr("无法写入 administrators_authorized_keys：Windows 管理员账户需以管理员身份运行 Kuai 的常驻进程")
+                tr("无法写入 administrators_authorized_keys。请在 Windows 主机上以管理员身份运行常驻进程。")
                     .to_string(),
             ),
             Err(err) => Some(tf!("无法写入 {path}：{err}", path = path.display(), err = err)),

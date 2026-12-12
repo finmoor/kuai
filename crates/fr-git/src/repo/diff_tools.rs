@@ -187,7 +187,7 @@ impl RepoView {
                     .flex_none()
                     .text_color(theme.warning),
             )
-            .child(ui::clipped(id, tr("改动区过窄，暂用上下排列。加宽窗口可恢复并排。")).flex_1())
+            .child(ui::clipped(id, tr("改动区过窄，暂用上下排列。")).flex_1())
             .child(
                 Button::new((id, 1usize))
                     .xsmall()
@@ -216,7 +216,7 @@ impl RepoView {
             .ghost()
             .icon(ui::icon(IconName::Pilcrow))
             .selected(self.ignore_ws)
-            .tooltip(tr("忽略空白：不显示仅缩进或行尾空格不同的改动"))
+            .tooltip(tr("忽略空白"))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_ignore_ws(cx)))
     }
 }

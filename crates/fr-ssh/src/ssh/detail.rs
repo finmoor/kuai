@@ -275,7 +275,7 @@ impl SshPage {
                 .bg(danger.opacity(0.1))
                 .hover(|s| s.bg(danger.opacity(0.18)))
                 .child(div().size(px(7.)).rounded_full().bg(danger))
-                .child(tr("正在记录"))
+                .child(tr("正在记录…"))
                 .tooltip(move |window, cx| {
                     ui::tip(tf!("停止记录：{path}", path = path), window, cx)
                 })

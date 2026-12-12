@@ -1196,7 +1196,7 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
     }
     let starting = chat.info.status == Status::Starting;
     let text = match starting {
-        true => tf!("正在启动 {name}", name = chat.info.agent.label()),
+        true => tf!("正在启动 {name}…", name = chat.info.agent.label()),
         false => {
             let secs = chat
                 .info

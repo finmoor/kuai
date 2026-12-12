@@ -1493,7 +1493,7 @@ impl RepoView {
             )
         } else {
             tf!(
-                "将丢弃 {path} 在工作区的未暂存改动。可在通知中撤销。",
+                "将丢弃 {path} 的未暂存改动。可在通知中撤销。",
                 path = entry.path
             )
         };
@@ -3115,7 +3115,7 @@ impl RepoView {
             let text = if self.changes.unstaged.is_empty() && self.changes.staged.is_empty() {
                 // 新仓库落在这里（还没有提交）：说下一步
                 match unborn {
-                    true => tr("暂无提交。新建或修改文件后，暂存并提交。"),
+                    true => tr("暂无提交"),
                     false => tr("工作区和暂存区均无改动"),
                 }
             } else if self.changes.selected.is_some() {

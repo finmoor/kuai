@@ -903,7 +903,7 @@ pub fn new_workspace_dialog(
         let (on_enter, on_click) = (submit.clone(), submit.clone());
         // 存在远程主机上的说一句：别的电脑也看得到
         let hint: Option<SharedString> = (machine != crate::machines::LOCAL)
-            .then(|| tf!("连接 {name} 的电脑均可查看和修改。", name = &machine_name).into());
+            .then(|| tf!("连接 {name} 的设备均可查看和修改。", name = &machine_name).into());
         let muted = cx.theme().muted_foreground;
         let label = |text: &'static str| div().text_sm().child(text);
         dialog

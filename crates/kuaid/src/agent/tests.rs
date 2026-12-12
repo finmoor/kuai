@@ -129,7 +129,7 @@ fn 闲置够久的会话休眠_结束程序_写一条提示_不算干活() {
     assert!(core.state.info.slept && core.state.info.brief().slept);
     let last = core.state.items.last().unwrap();
     assert!(
-        matches!(&last.body, Body::Notice { text, warn: false } if text == "闲置 30 分钟，已休眠"),
+        matches!(&last.body, Body::Notice { text, warn: false } if text == "已休眠 · 闲置 30 分钟"),
         "{last:?}"
     );
     assert_eq!(core.last_work, work, "休眠不算干活");
@@ -261,7 +261,7 @@ fn 转交_新会话带上原来的对话_第一句话垫上_原会话结束程�
         assert!(core.state.items[0].carried() && !core.state.items[2].carried());
         assert!(matches!(
             &core.state.items[2].body,
-            Body::Notice { text, .. } if text == "已从 Claude 转交 · 带上 2 条消息"
+            Body::Notice { text, .. } if text == "已从 Claude 转交 · 2 条消息"
         ));
         assert_eq!(core.state.info.title, "修合计");
         assert_eq!(core.last_work, None, "转交不算干活");

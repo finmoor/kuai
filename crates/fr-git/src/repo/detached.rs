@@ -89,7 +89,7 @@ impl RepoView {
                             Tone::Good,
                             IconName::ArchiveRestore,
                             "怎么找回",
-                            tr("切换后，侧栏「找回提交」保留这些提交 30 天。"),
+                            tr("这些提交在「找回提交」中保留 30 天。"),
                         ),
                     ],
                 };

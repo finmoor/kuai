@@ -206,7 +206,9 @@ impl SkillCard {
 
     /// 「添加目录…」：填一个技能目录，装到其中的 `kuai`。本机用系统的选文件夹，别的主机用目录浏览器。
     fn add_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(EXAMPLE));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tf!("例如 {example}", example = EXAMPLE))
+        });
         let card = cx.entity().downgrade();
         let (app, key) = (self.app.clone(), self.key.clone());
         let first_build = std::cell::Cell::new(true);
@@ -370,7 +372,7 @@ impl Render for SkillCard {
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child(tr("供此主机上的 AI 程序使用 kuai 命令。随常驻进程更新。")),
+                            .child(tr("供 AI 程序调用 kuai，随常驻进程更新。")),
                     ),
             )
             .child(

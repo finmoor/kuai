@@ -938,9 +938,7 @@ impl RepoView {
                 .when(words, |button| {
                     button.label(tf!("整理待推送的 {count} 个提交…", count))
                 })
-                .tooltip(tr(
-                    "推送前整理提交：调整顺序、合并、修改说明、拆分（交互式变基）",
-                ))
+                .tooltip(tr("整理提交：调整顺序、合并、修改说明、拆分"))
                 .disabled(self.op.is_some())
                 .on_click(cx.listener(|this, _, window, cx| this.curate_unpushed(window, cx)))
                 .into_any_element(),
@@ -1176,7 +1174,7 @@ impl RepoView {
             _ => tf!("整理后至少 {left} 个提交", left),
         };
         let summary_detail = tf!(
-            "原 {count} 个，并入 {melded} 个，丢弃 {dropped} 个",
+            "原 {count} 个 · 并入 {melded} 个 · 丢弃 {dropped} 个",
             count,
             melded,
             dropped
@@ -1205,7 +1203,7 @@ impl RepoView {
             _ => line(
                 IconName::TriangleAlert,
                 warning,
-                tf!("已推送 {pushed} 个提交，整理后须强制推送。", pushed).into(),
+                tf!("已推送 {pushed} 个提交 · 整理后须强制推送", pushed).into(),
             )
             .into_any_element(),
         });
@@ -1214,11 +1212,7 @@ impl RepoView {
                 line(
                     IconName::CirclePause,
                     muted,
-                    tf!(
-                        "将暂停 {pauses} 次；每次在「本地修改」处理后点击「继续」。",
-                        pauses
-                    )
-                    .into(),
+                    tf!("将暂停 {pauses} 次。", pauses).into(),
                 )
                 .into_any_element(),
             );
@@ -1401,7 +1395,7 @@ impl RepoView {
                     .text_color(muted)
                     .child(ui::clipped(
                         "curate-hint",
-                        tr("较新提交在上；拖动或按 Alt+↑↓ 排序，点击左侧按钮选择处理方式。"),
+                        tr("较新提交在上 · 拖动或 Alt+↑↓ 排序"),
                     )),
             )
             .child(

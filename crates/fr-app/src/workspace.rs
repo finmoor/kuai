@@ -201,11 +201,11 @@ impl Losses {
         let main = match (m, n, restart) {
             (0, 0, _) => String::new(),
             (_, 0, false) => tf!(
-                "{n} 个本机终端正在运行，退出将终止其程序。远程主机上的终端不受影响。",
+                "退出将终止 {n} 个本机终端中的程序，远程主机上的终端不受影响。",
                 n = m
             ),
             (_, 0, true) => tf!(
-                "{n} 个本机终端正在运行，重启将终止其程序。远程主机上的终端不受影响。",
+                "重启将终止 {n} 个本机终端中的程序，远程主机上的终端不受影响。",
                 n = m
             ),
             (0, _, false) => tf!("{n} 个文件未保存，退出后修改将丢失。", n),
@@ -2388,7 +2388,7 @@ impl Workspace {
             (Some(_), true) => tf!("{repo} · 等待确认", repo),
             (Some(_), false) => tf!("{repo} · 本轮已结束", repo),
             (None, _) => tf!(
-                "{repo} · 静默超过 {span}，可能在等待确认",
+                "{repo} · 静默超过 {span}",
                 repo,
                 span = fr_term::term_board::span(wait)
             ),
@@ -2729,7 +2729,7 @@ impl Workspace {
             } else if entry.id == "file.preview" && !markdown {
                 Some(tr("未打开 Markdown 文件"))
             } else if missing_preset {
-                Some(tr("此主机上没有这个预设"))
+                Some(tr("此主机上未找到该预设"))
             } else {
                 None
             };
@@ -3162,7 +3162,7 @@ impl Workspace {
                             .children(head(
                                 IconName::SquareTerminal,
                                 "SSH",
-                                tr("直接登录主机的终端和文件，不安装 kuaid。"),
+                                tr("登录任意主机的终端和文件，无需安装 kuaid。"),
                                 false,
                             ))
                             .child(div().flex_1().min_h(px(14.)))
@@ -3554,7 +3554,7 @@ impl QuickOpen {
         let bare: SharedString = tr("不选仓库").into();
         let bare = (self.adding.is_none()
             && (needle.is_empty() || bare.to_lowercase().contains(&needle)))
-        .then(|| (no_repo(), bare, Some(tr("在临时目录中").into())));
+        .then(|| (no_repo(), bare, Some(tr("临时目录").into())));
         let taken = (self.adding.as_ref()).map_or_else(Vec::new, |key| app.members(key));
         bare.into_iter()
             .chain(

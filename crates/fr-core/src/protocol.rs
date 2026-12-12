@@ -2287,9 +2287,9 @@ fn read_payload<R: BufRead>(r: &mut R, len: u64) -> Result<Vec<u8>> {
     r.by_ref()
         .take(len)
         .read_to_end(&mut payload)
-        .context(tr("读取消息附带的数据时连接中断"))?;
+        .context(tr("读取消息数据时连接中断"))?;
     if payload.len() as u64 != len {
-        bail!(tr("读取消息附带的数据时连接中断"));
+        bail!(tr("读取消息数据时连接中断"));
     }
     Ok(payload)
 }
@@ -2366,7 +2366,7 @@ mod tests {
         let short = b"{\"id\":1,\"bytes\":5}\nab".to_vec();
         let mut reader = io::BufReader::new(&short[..]);
         let err = read_message::<_, Response>(&mut reader).unwrap_err();
-        assert!(format!("{err:#}").contains(tr("读取消息附带的数据时连接中断")));
+        assert!(format!("{err:#}").contains(tr("读取消息数据时连接中断")));
         // 一直不换行
         let long = vec![b'x'; MAX_LINE as usize + 10];
         let mut reader = io::BufReader::new(&long[..]);

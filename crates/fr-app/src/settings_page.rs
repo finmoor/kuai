@@ -201,7 +201,7 @@ impl SettingsPage {
             .description(tr("立即生效，已显示的通知不受影响。"))
         };
         let autostart = SettingItem::new(
-            tr("开机时自动启动"),
+            tr("登录时自动启动"),
             SettingField::switch(
                 |_| fr_ui::autostart::enabled(),
                 |on, cx| {
@@ -212,10 +212,7 @@ impl SettingsPage {
                 },
             ),
         )
-        .description(match cfg!(windows) {
-            true => tr("登录 Windows 时启动，窗口最小化。"),
-            false => tr("登录桌面时启动，窗口最小化。"),
-        });
+        .description(tr("启动时最小化窗口。"));
         let confirm_quit = {
             let (get, set) = (app.clone(), app.clone());
             SettingItem::new(
