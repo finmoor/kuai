@@ -114,7 +114,7 @@ pub(crate) fn row(app: &Entity<AppState>, key: &str, logon: &Logon, busy: bool, 
                                 .text_color(muted)
                                 .whitespace_normal()
                                 .child(tr(
-                                    "主机无人登录时，常驻进程使用此密码读取凭据管理器，例如 Antigravity CLI 的登录。密码由主机的任务计划程序保存。",
+                                    "无人登录时，常驻进程用此密码读取凭据管理器（例如 Antigravity CLI 的登录）。由任务计划程序保存。",
                                 )),
                         ),
                 )
@@ -129,7 +129,7 @@ pub(crate) fn row(app: &Entity<AppState>, key: &str, logon: &Logon, busy: bool, 
         )
         .when(logon.state == LogonState::Invalid, |this| {
             this.child(super::daemon::warning_note(
-                tr("密码已失效，主机无人登录时无法读取凭据管理器。请重新设置。"),
+                tr("无人登录时无法读取凭据管理器。请重新设置密码。"),
                 warning,
             ))
         })

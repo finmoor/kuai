@@ -224,12 +224,7 @@ impl Render for FilePicker {
             Files::Failed(err) => Some((err.clone(), danger)),
             Files::Ready(_) if total == 0 => Some((tr("没有匹配的文件").into(), muted)),
             Files::Ready(_) if total > shown => Some((
-                tf!(
-                    "{total} 个匹配项 · 显示前 {shown} 个 · 继续输入以缩小范围",
-                    total,
-                    shown
-                )
-                .into(),
+                tf!("{total} 个匹配项 · 显示前 {shown} 个", total, shown).into(),
                 muted,
             )),
             Files::Ready(_) => None,
@@ -248,9 +243,6 @@ impl Render for FilePicker {
             .children(
                 note.map(|(text, color)| div().px_2().text_xs().text_color(color).child(text)),
             )
-            .child(div().px_2().text_xs().text_color(muted).child(tr(
-                "按 Enter 或点击查看历史；「逐行追溯」显示每行的修改者。",
-            )))
     }
 }
 

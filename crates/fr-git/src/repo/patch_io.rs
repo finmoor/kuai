@@ -248,7 +248,7 @@ impl PatchDialog {
             false => self.direct(),
         };
         if !active.ok {
-            return Some(tr("预检失败，无法确认能否应用，未应用。").into());
+            return Some(tr("补丁预检失败，未应用。").into());
         }
         let (stuck, hard) = self.trouble();
         if hard > 0 {
@@ -261,14 +261,10 @@ impl PatchDialog {
             );
         }
         if self.as_commits && self.staged {
-            return Some(
-                tr("暂存区有改动，无法作为提交应用。请提交、取消暂存或改选「仅应用改动」。").into(),
-            );
+            return Some(tr("暂存区有改动。请提交、取消暂存或改选「仅应用改动」。").into());
         }
         if self.as_commits && stuck > 0 {
-            return Some(
-                tr("文件内容不匹配，无法作为提交应用。请改选「仅应用改动」并勾选三方合并。").into(),
-            );
+            return Some(tr("文件内容不匹配。请改选「仅应用改动」并勾选三方合并。").into());
         }
         if stuck > 0 && !self.three_way {
             return Some(

@@ -819,7 +819,7 @@ impl TaskPage {
         let page = cx.entity().downgrade();
         fr_ui::ui::confirm(
             tf!("删除定时任务「{name}」？", name = task.name.as_str()),
-            tr("将删除运行记录，不影响已打开的会话。").to_string(),
+            tr("将删除运行记录，已打开的会话不受影响。此操作无法撤销。").to_string(),
             tr("删除"),
             true,
             window,
@@ -942,8 +942,8 @@ impl TaskPage {
         };
         let summary = match (waiting, running) {
             (0, 0) => tf!("{n} 个任务", n = total),
-            (0, _) => tf!("{n} 个任务，{m} 个正在运行", n = total, m = running),
-            _ => tf!("{n} 个任务，{m} 次运行待查看", n = total, m = waiting),
+            (0, _) => tf!("{n} 个任务 · {m} 个正在运行", n = total, m = running),
+            _ => tf!("{n} 个任务 · {m} 次运行待查看", n = total, m = waiting),
         };
         let mut list = v_flex().gap(px(6.));
         let mut ix = 0;
@@ -1765,13 +1765,13 @@ impl TaskPage {
                     == LOCAL
                 {
                     true => (
-                        tr("本机重启后，任务须等 Kuai 启动。可在设置中开启「开机时自动启动」。")
+                        tr("本机重启后，任务须等 Kuai 启动。可在设置中开启「登录时自动启动」。")
                             .to_string(),
                         None,
                     ),
                     false => (
                         tf!(
-                            "{host} 重启后，任务须等 Kuai 重连才能运行。",
+                            "{host} 重启后，任务须等待 Kuai 重连。",
                             host = host.to_string()
                         ),
                         Some((
@@ -1870,9 +1870,7 @@ impl TaskPage {
             let asks = task.style().is_some_and(|style| style.asks_trust())
                 && app.live_conn(machine).is_none();
             let empty = match asks {
-                true => {
-                    tr("暂无运行记录。首次运行可能需要信任目录，请点击「立即运行」并在会话中确认。")
-                }
+                true => tr("暂无运行记录。首次运行可能需要确认信任目录。"),
                 false => tr("暂无运行记录"),
             };
             return v_flex()
@@ -1984,7 +1982,7 @@ impl TaskPage {
                 RunState::Proxy => {
                     let proxy = run.wait.as_ref().map(|wait| wait.proxy.as_str());
                     (
-                        tf!("{proxy} 无法连接", proxy = proxy.unwrap_or_default()),
+                        tf!("无法连接 {proxy}", proxy = proxy.unwrap_or_default()),
                         Some(muted),
                     )
                 }
@@ -2350,18 +2348,18 @@ impl TaskPage {
     fn no_continue(task: &TaskDef, run: &Run) -> String {
         let id = (run.resume.as_deref()).filter(|id| fr_core::claude_code::valid_session(id));
         let reason = if id.is_none() {
-            tr("未认出这次的会话，无法继续对话")
+            tr("未识别到原会话，无法继续对话")
         } else if run_repo(task, run).is_empty() {
             tr("未选仓库的任务无法继续对话")
         } else if run.worktree.is_some() && kept_worktree(run).is_none() && run.program == "claude"
         {
-            tr("工作树已删除，Claude Code 无法接着这次对话")
+            tr("工作树已删除，Claude Code 无法继续对话")
         } else if run.launch.is_empty()
             && fr_core::preset::program_of(task.program_command()) != run.program
         {
-            tr("任务已换用其他程序，无法继续这次对话")
+            tr("任务已更换程序，无法继续对话")
         } else {
-            tr("找不到该程序的预设，无法继续对话")
+            tr("未找到该程序的预设，无法继续对话")
         };
         format!("· {reason}")
     }
@@ -2376,7 +2374,7 @@ impl TaskPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut detail = match run.idle_closed {
-            true => tr("· 回答完闲置 10 分钟后自动结束").to_string(),
+            true => tr("· 闲置 10 分钟后结束").to_string(),
             false => String::new(),
         };
         let icon = Icon::new(IconName::SquareTerminal).size(px(14.));
@@ -2415,7 +2413,7 @@ impl TaskPage {
                     .primary()
                     .label(tr("继续对话"))
                     .tooltip(tf!(
-                        "在「{place}」中新开会话，接着这次对话",
+                        "在「{place}」中新建会话并继续对话",
                         place = place.as_ref()
                     ))
                     .on_click(cx.listener(move |_, _, _, cx| {

@@ -52,7 +52,7 @@ impl ChatView {
             {
                 tr("每行写一个答案，按问题顺序").into()
             }
-            Some(AskKind::Question { .. }) => tr("补充说明或自己写答案").into(),
+            Some(AskKind::Question { .. }) => tr("补充说明或输入答案").into(),
             _ if self.live() => match self.state.caps.steer {
                 true => tr("输入消息，加入这一轮").into(),
                 false => tr("输入消息，排队发送").into(),
@@ -61,8 +61,8 @@ impl ChatView {
             _ => {
                 let skills = self.state.caps.commands.iter().any(|command| command.skill);
                 match skills {
-                    true => tr("问点什么。@ 文件，$ 技能，/ 命令").into(),
-                    false => tr("问点什么。@ 文件，/ 命令").into(),
+                    true => tr("输入消息 · @ 文件 · $ 技能 · / 命令").into(),
+                    false => tr("输入消息 · @ 文件 · / 命令").into(),
                 }
             }
         };
@@ -221,7 +221,7 @@ impl ChatView {
             .cursor_pointer()
             .hover(|s| s.bg(hover).text_color(fg))
             .child(Icon::new(IconName::Paperclip).size(px(16.)))
-            .tooltip(|window, cx| ui::tip(tr("添加图片或文件（拖放或 Ctrl+V 粘贴）"), window, cx))
+            .tooltip(|window, cx| ui::tip(tr("添加图片或文件"), window, cx))
             .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)));
         let right: Vec<AnyElement> = match &ask {
             Some(ask) => self.ask_buttons(ask, cx),
@@ -894,7 +894,7 @@ impl ChatView {
                         Button::new("chat-ask-more")
                             .outline()
                             .icon(ui::icon(IconName::Ellipsis))
-                            .tooltip(tr("其他选项"))
+                            .tooltip(tr("更多"))
                             .disabled(answering)
                             .dropdown_menu_with_anchor(
                                 Anchor::BottomRight,

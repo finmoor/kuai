@@ -316,7 +316,7 @@ pub fn delete(dir: &Path, name: &str) -> Result<()> {
         false => None,
     };
     let Some(path) = path.filter(|path| path.parent() == Some(dir) && path.is_file()) else {
-        return Err(ApiError::not_found(tf!("文件不存在：{path}", path = name)));
+        return Err(ApiError::not_found(tf!("未找到文件：{path}", path = name)));
     };
     std::fs::remove_file(&path).with_context(|| tf!("无法删除 {path}", path = path.display()))
 }

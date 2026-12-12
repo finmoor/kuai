@@ -681,7 +681,7 @@ impl AppState {
         })
     }
 
-    /// 打开、关掉主机 `key` 的「AI 工作时不睡眠」：存到那台主机上，过一秒再问一遍情况（它照新的
+    /// 打开、关掉主机 `key` 的「AI 工作时阻止系统睡眠」：存到那台主机上，过一秒再问一遍情况（它照新的
     /// 挡住或放开睡眠）。
     pub fn set_awake(&mut self, key: &str, on: bool, cx: &mut Context<Self>) {
         log::info!("AI 工作时不睡眠（{key}）：{on}");

@@ -905,14 +905,14 @@ impl Store {
                     bail!(tr("端口转发 ID 为空"));
                 }
                 if forward.port == 0 {
-                    bail!(tr("端口无效"));
+                    bail!(tr("端口须为 1～65535 的整数"));
                 }
                 let mut forward = forward.clone();
                 forward.name = forward.name.trim().to_string();
                 forward.target = match forward.kind {
                     ForwardKind::Dynamic => String::new(),
                     _ => {
-                        forward_target(&forward.target).with_context(|| tr("目标应为 地址:端口"))?
+                        forward_target(&forward.target).with_context(|| tr("目标须为 地址:端口"))?
                     }
                 };
                 // 远程转发监听在主机上，没有「这台电脑」一说；`client` 的开没开那边自己记
@@ -1243,7 +1243,7 @@ impl Store {
 /// 校验管不到。
 fn plain_route_host(name: &str, destination: &str) -> Result<()> {
     if !crate::ssh::Target::plain_host(&crate::ssh::Target::parse(destination).host) {
-        bail!("{}", tf!("主机 {name} 的地址格式不正确", name));
+        bail!("{}", tf!("主机 {name} 的地址格式无效", name));
     }
     Ok(())
 }

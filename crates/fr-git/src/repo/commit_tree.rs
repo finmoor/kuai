@@ -246,10 +246,7 @@ impl RepoView {
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child(tf!(
-                        "另有 {n} 项未显示。请用过滤框查找。",
-                        n = total - MAX_ROWS
-                    ))
+                    .child(tf!("另有 {n} 项未显示", n = total - MAX_ROWS))
                     .into_any_element(),
             );
         }
@@ -329,14 +326,14 @@ impl RepoView {
                     Ok((blob, _)) if blob.truncated => {
                         preview.note = Some(
                             tf!(
-                                "文件过大（{size}），请另存后查看。",
+                                "文件过大（{size}）",
                                 size = fr_ui::text::human_size(blob.size)
                             )
                             .into(),
                         )
                     }
                     Ok((_, bytes)) if bytes[..bytes.len().min(8000)].contains(&0) => {
-                        preview.note = Some(tr("二进制文件，请另存后查看。").into())
+                        preview.note = Some(tr("二进制文件").into())
                     }
                     Ok((_, bytes)) => {
                         let text = fr_ui::text::decode(&bytes).replace("\r\n", "\n");

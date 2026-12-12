@@ -251,8 +251,7 @@ impl SshPage {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(tr("搜索，或输入 用户名@主机地址 后按 Enter 连接"))
+            InputState::new(window, cx).placeholder(tr("搜索主机或输入 用户名@主机地址"))
         });
         let subscriptions = vec![
             cx.observe_in(&app, window, |this, _, window, cx| {
@@ -352,7 +351,7 @@ impl SshPage {
     /// 换了界面语言：搜索框里的提示文字重新设一遍。
     pub fn language_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |state, cx| {
-            let hint = tr("搜索，或输入 用户名@主机地址 后按 Enter 连接");
+            let hint = tr("搜索主机或输入 用户名@主机地址");
             state.set_placeholder(hint, window, cx)
         });
     }
@@ -841,7 +840,7 @@ impl SshPage {
         fr_ui::ui::confirm_in(
             tr("结束终端？").to_string(),
             tf!(
-                "将断开与 {host} 的 SSH 连接并终止终端「{name}」中的程序。此操作无法撤销。",
+                "将断开与 {host} 的 SSH 连接，终止「{name}」中的程序。此操作无法撤销。",
                 host = host,
                 name = line.name
             ),
@@ -1556,7 +1555,7 @@ impl SshPage {
                             h_flex().gap(px(10.)).child(Spinner::new().small()).child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(tf!("正在连接 {name}", name = address)),
+                                    .child(tf!("正在连接 {name}…", name = address)),
                             ),
                         )
                         .children(via.map(|via| {

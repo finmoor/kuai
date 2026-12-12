@@ -54,10 +54,10 @@ https://github.com/finmoor/kuai 。
 
 卸载
 ----
-1. 在设置中关闭「开机时自动启动」，移除保存了密码的主机。
+1. 在设置中关闭「登录时自动启动」，移除保存了密码的主机。
 2. 删除此文件夹，以及 ~/.local/share/applications/kuai.desktop、
    ~/.local/share/icons/hicolor/256x256/apps/kuai.png、~/.config/kuai、~/.cache/kuai。
-3. 不再需要本机终端时，先关闭「开机时启动」（设置中的「开机时自动启动」及本机的「常驻进程」项），再运行 ~/.kuai/bin/kuai daemon stop，
+3. 不再需要本机终端时，先关闭「开机时启动」（设置中的「登录时自动启动」及本机的「常驻进程」项），再运行 ~/.kuai/bin/kuai daemon stop，
    显示「常驻进程已停止」后删除 ~/.kuai 和 ~/.local/bin/kuai。
 4. 远程主机上：先运行 ~/.kuai/bin/kuai autostart disable 关闭开机时启动，再运行 ~/.kuai/bin/kuai daemon stop，然后删除 ~/.kuai（Linux 主机上还有 ~/.local/bin/kuai）。
 

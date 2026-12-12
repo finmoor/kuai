@@ -87,7 +87,7 @@ pub fn run(ctx: &Ctx, cmd: WorktreeCmd) -> Result<()> {
             out::confirm(
                 ctx,
                 &[format!("  {full}")],
-                &tf!("删除工作树 {path} 吗？分支保留。", path = full),
+                &tf!("删除工作树 {path}？分支保留。", path = full),
             )?;
             client.call(m::WORKTREE_REMOVE, json!({ "path": full }))?;
             if !ctx.quiet && !ctx.json {
@@ -125,7 +125,7 @@ fn show(ctx: &Ctx, repo: &str, setup: &WorktreeSetup) -> Result<()> {
         },
     ]);
     table.row(vec![
-        tr("拷贝的文件").to_string(),
+        tr("复制的文件").to_string(),
         match setup.copy.is_empty() {
             true => none.to_string(),
             false => setup.copy.join(tr("、")),

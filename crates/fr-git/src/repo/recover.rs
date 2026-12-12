@@ -856,7 +856,7 @@ impl RepoView {
         let steps = self.recover.steps().len();
         let status: SharedString = match &self.recover.load {
             Load::Ready(_) => tf!(
-                "{n} 条记录，{off} 条不在分支上",
+                "{n} 条记录 · {off} 条不在分支上",
                 n = steps + self.recover.loose_steps().len(),
                 off = off_count
             )

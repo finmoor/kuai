@@ -77,12 +77,12 @@ fn ask_remove(
     cx: &mut App,
 ) {
     let text = tf!(
-        "会话已结束。将删除工作树 {path}，分支 {branch} 保留。",
+        "将删除工作树 {path}，保留分支 {branch}。",
         path = made.path.as_str(),
         branch = made.branch.as_str()
     );
     let commits = match (status.commits, status.pushed) {
-        (0, _) => tr("没有新的提交").to_string(),
+        (0, _) => tr("无新提交").to_string(),
         (n, true) => tf!("{n} 个提交 · 已推送", n = n.to_string()),
         (n, false) => tf!("{n} 个提交 · 未推送", n = n.to_string()),
     };
@@ -123,7 +123,7 @@ fn ask_remove(
             .child(card)
             .child(
                 Checkbox::new("wt-auto")
-                    .label(tr("以后自动处理（无改动时删除）"))
+                    .label(tr("以后无改动时自动删除"))
                     .checked(auto.get())
                     .on_click({
                         let auto = auto.clone();

@@ -2072,7 +2072,7 @@ impl RepoView {
             placeholder: tr("标签名称，例如 v1.0.0").into(),
             value: String::new(),
             // 填了说明就是带说明的标签（annotated），留空是轻量标签
-            second: Some(tr("说明（可选，留空为轻量标签）").into()),
+            second: Some(tr("说明（留空为轻量标签）").into()),
             hint: tf!("目标提交：{id} {subject}", id = short(&id), subject).into(),
             ok: tr("创建"),
             checks: vec![(tr("创建后推送").into(), false)],
@@ -2197,7 +2197,7 @@ impl RepoView {
             write::Side::Theirs => theirs,
         };
         let description = tf!(
-            "将用所选版本覆盖 {path} 并标记为已解决，另一方的改动及手动编辑将丢失。",
+            "将覆盖 {path} 并标记为已解决；另一方的改动和手动编辑将丢失。",
             path
         );
         // 确认框开着时文件又被编辑过（合并编辑器之外、agent 在改），覆盖前先核对

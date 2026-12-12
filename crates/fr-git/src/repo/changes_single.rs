@@ -741,11 +741,7 @@ impl RepoView {
                             let total = staged + rest;
                             (
                                 format!("{staged}/{total}"),
-                                tf!(
-                                    "已暂存 {staged}/{total} 行，点击复选框暂存其余改动",
-                                    staged,
-                                    total
-                                ),
+                                tf!("已暂存 {staged}/{total} 行", staged, total),
                             )
                         }
                         _ => (

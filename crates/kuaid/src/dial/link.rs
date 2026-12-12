@@ -561,7 +561,7 @@ impl Link {
             Ok(Err(err)) => Err(err.into()),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 self.state.lock().unwrap().calls.remove(&id);
-                bail!("{}", tr("主机没有回应"))
+                bail!("{}", tr("主机未响应"))
             }
             // 链路断了（[`Self::fail`] 丢掉了等结果的那一头）
             Err(mpsc::RecvTimeoutError::Disconnected) => {

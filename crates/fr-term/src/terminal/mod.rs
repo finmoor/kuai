@@ -1560,7 +1560,7 @@ impl TerminalView {
                         }
                     }
                     (Err(err), Some(_)) => {
-                        this.error = Some(tf!("无法连接 kuaid：{err}", err).into());
+                        this.error = Some(tf!("无法连接常驻进程：{err}", err).into());
                         this.unreachable = true;
                     }
                     (Err(err), None) => {
@@ -2004,7 +2004,7 @@ impl TerminalView {
             Some(attach::Pasted::Text(text)) => {
                 self.type_in(Typed::Paste(text), false, cx);
                 if mixed {
-                    self.flash = Some(tr("已粘贴文字。按 Alt+V 发送剪贴板中的图片或文件。").into());
+                    self.flash = Some(tr("已粘贴文字。Alt+V 发送图片或文件。").into());
                 }
             }
             Some(attach::Pasted::Send(files)) => self.send(files, cx),
@@ -2059,7 +2059,7 @@ impl TerminalView {
         let refuse = if !self.is_alive() {
             Some(tr("终端未运行，无法发送。"))
         } else if self.asleep(cx) {
-            Some(tr("会话已休眠，点击「继续」后再发送。"))
+            Some(tr("会话已休眠，请先点击「继续」。"))
         } else if self.sending.is_some() {
             Some(tr("上一批文件仍在发送。"))
         } else {
@@ -2202,7 +2202,7 @@ impl TerminalView {
         }
         // 传的这一会儿休眠了：贴不进去，说一声，不悄悄丢掉
         if self.asleep(cx) {
-            self.flash = Some(tr("会话已休眠，未贴入文件路径。").into());
+            self.flash = Some(tr("会话已休眠，未粘贴文件路径。").into());
             cx.notify();
             return;
         }

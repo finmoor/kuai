@@ -1740,7 +1740,7 @@ impl SshPage {
                 .text_color(muted)
                 .child(Icon::new(IconName::Unplug).size(px(28.)))
                 .child(div().text_size(ui::text_px(14.)).child(tf!(
-                    "{home} 未连接，无法读取主机。",
+                    "{home} 未连接，无法读取主机列表。",
                     home = self.home_name(cx)
                 )))
                 .child(

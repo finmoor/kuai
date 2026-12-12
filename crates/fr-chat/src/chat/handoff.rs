@@ -46,7 +46,7 @@ pub type Pick = Rc<dyn Fn(String, &mut Window, &mut App)>;
 /// 菜单：标题、各预设、最下面一行说带上什么。
 pub fn menu(menu: PopupMenu, choices: &[Choice], pick: Pick, cx: &App) -> PopupMenu {
     let muted = cx.theme().muted_foreground;
-    let mut menu = menu.min_w(px(280.)).label(tr("在新会话中继续，带上此对话"));
+    let mut menu = menu.min_w(px(280.)).label(tr("在新会话中继续"));
     for choice in choices {
         let (icon, color) = (
             choice.icon.clone(),

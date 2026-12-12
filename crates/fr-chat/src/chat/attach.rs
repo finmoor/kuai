@@ -132,7 +132,7 @@ pub fn prepare(items: Vec<Attachment>, local: bool) -> Result<Prepared, String> 
                 std::fs::read(&path).map_err(|err| tf!("无法读取 {name}：{err}", name, err))?
             }
             Attachment::File(path) if path.is_dir() => {
-                return Err(tf!("不能发送文件夹：{name}", name));
+                return Err(tf!("无法发送文件夹：{name}", name));
             }
             Attachment::File(path) => {
                 match local {

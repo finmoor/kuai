@@ -93,7 +93,7 @@ impl Kit {
                     bail!(
                         "{}",
                         tf!(
-                            "本机没有 {system}（{arch}）的 kuaid。请先用 Kuai 连接一次该主机。",
+                            "本机缺少 {system}（{arch}）版 kuaid。请先用 Kuai 连接该主机。",
                             system = os.label(),
                             arch
                         )

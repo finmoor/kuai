@@ -1306,7 +1306,7 @@ impl ChatView {
                     },
                     Err(err) => {
                         this.pending = None;
-                        this.notice = Some(tf!("未发送：{err}", err = err.as_str()).into());
+                        this.notice = Some(tf!("发送失败：{err}", err = err.as_str()).into());
                     }
                 }
                 this.sync_list();

@@ -374,7 +374,7 @@ pub fn install(dial: &Dial, dir: &Path, name: &str, host: &str) -> Result<()> {
         bail!(tr("未找到密钥"));
     }
     // 装的公钥要和私钥对过：`.pub` 放错、过期的不装
-    let public = checked_public(&dir.join(name))?.with_context(|| tr("缺少公钥文件"))?;
+    let public = checked_public(&dir.join(name))?.with_context(|| tr("未找到公钥文件"))?;
     let (cmd, tags) = super::command(dial, (host, INSTALL), false)?;
     let result = push(cmd, &dial.run, &public);
     // 没成的当作没登录上：输入过的密码不留，下次再问
@@ -412,7 +412,7 @@ fn push(mut cmd: Command, run: &Path, public: &str) -> Result<()> {
             Some(reason) => bail!("{reason}"),
             // 安装命令要 POSIX 的 sh：Windows 主机（OpenSSH 默认的 shell 是命令提示符）运行不了
             None => bail!(tr(
-                "主机上的安装命令失败。Windows 主机请复制公钥，手动加入 authorized_keys（管理员账户为 administrators_authorized_keys）。"
+                "公钥安装失败。Windows 主机请将公钥添加到 authorized_keys（管理员账户：administrators_authorized_keys）。"
             )),
         }
     })();

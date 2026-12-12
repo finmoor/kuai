@@ -465,6 +465,6 @@ fn 额外权限的卡片写出范围() {
     assert!(lines.contains(&"读取：/a"));
     assert!(lines.contains(&"写入：/b、/c"));
     assert!(lines.contains(&"other: 1"), "认不出的原样列出");
-    assert_eq!(lines.last(), Some(&"批准后这一轮内有效"));
-    assert_eq!(permissions_detail("", &Value::Null), "批准后这一轮内有效");
+    assert_eq!(lines.last(), Some(&"批准后本轮内有效"));
+    assert_eq!(permissions_detail("", &Value::Null), "批准后本轮内有效");
 }

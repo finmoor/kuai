@@ -59,7 +59,7 @@ pub fn plan(root: &Path, ask: &r::PlanAsk) -> Result<r::RebasePlan> {
             let found = git(root, args(&["merge-base", "HEAD", "@{upstream}"]), None);
             let Some(base) = found.ok().map(|out| text(&out)).filter(|id| !id.is_empty()) else {
                 return Err(bad(tr(
-                    "无法确定与上游的共同起点。请右键起点提交，选择「整理此后的提交…」。",
+                    "无法确定与上游的共同起点。请用「整理此后的提交…」指定起点。",
                 )));
             };
             Some(base)
@@ -237,7 +237,7 @@ pub fn version(root: &Path, ask: &r::VersionAsk) -> Result<r::FileVersion> {
         (Some(1), _, _) if ask.before => {
             let shallow = git_ok(root, args(&["rev-parse", "--is-shallow-repository"]), None);
             return match text(&shallow) == "true" {
-                true => Err(bad(tr("浅克隆，取不到父提交。"))),
+                true => Err(bad(tr("浅克隆中未找到父提交。"))),
                 false => Ok(found),
             };
         }

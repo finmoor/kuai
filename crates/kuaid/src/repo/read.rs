@@ -133,7 +133,7 @@ fn ends(root: &Path, from: &End, to: &End, merge_base: bool) -> Result<Ends> {
         (End::Index, End::Empty) => vec!["--cached".into(), "-R".into(), empty()?],
         (End::Empty, End::Worktree) => return Ok(Ends::NoIndex { reverse: false }),
         (End::Worktree, End::Empty) => return Ok(Ends::NoIndex { reverse: true }),
-        _ => return Err(bad(tr("两端不能相同"))),
+        _ => return Err(bad(tr("两端须不同"))),
     };
     Ok(Ends::Args(args))
 }
@@ -170,7 +170,7 @@ fn diff_args(root: &Path, ask: &DiffAsk, head: &[&str]) -> Result<(Vec<String>, 
         }
         Ends::NoIndex { reverse } => {
             let [path] = ask.paths.as_slice() else {
-                return Err(bad(tr("未跟踪的文件一次只能比一个")));
+                return Err(bad(tr("每次仅可比较一个未跟踪文件")));
             };
             args.insert(1, "--no-index".into());
             if reverse {

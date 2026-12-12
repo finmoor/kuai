@@ -754,7 +754,7 @@ fn dial(inner: &Arc<Inner>, id: &str) -> Option<anyhow::Result<(Connection, Line
     let result = (|| {
         let route = route?;
         if key.is_empty() {
-            anyhow::bail!("{}", fr_core::i18n::tr("此手机还没有密钥"));
+            anyhow::bail!("{}", fr_core::i18n::tr("此手机尚无密钥"));
         }
         let (conn, timings) = ssh::connect(&route, &key, Via::Auto)?;
         log::info!(

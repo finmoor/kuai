@@ -129,7 +129,7 @@ pub fn register(password: &str, boot: bool) -> Result<()> {
     let task = registered.map_err(|err| anyhow!(describe(&err)))?;
     if !run_task(&task, "check", VERIFY_WAIT)? {
         let _ = session.delete();
-        bail!("{}", tr("此账户没有「作为批处理作业登录」的权限"));
+        bail!("{}", tr("此账户缺少「作为批处理作业登录」权限"));
     }
     // 旧版本注册的（不分账户、最高权限）：换成了新的，删掉
     let _ = session.delete_legacy();
@@ -181,7 +181,7 @@ fn describe(err: &windows::core::Error) -> String {
         0x8007_052E => tr("密码不正确").to_string(),
         0x8007_052F => tr("此账户不允许以这种方式登录，例如密码为空").to_string(),
         0x8007_0532 | 0x8007_0773 => tr("密码已过期").to_string(),
-        0x8007_0569 => tr("此账户没有「作为批处理作业登录」的权限").to_string(),
+        0x8007_0569 => tr("此账户缺少「作为批处理作业登录」权限").to_string(),
         E_ACCESSDENIED => tr("拒绝访问").to_string(),
         code => format!("{} (0x{code:08X})", err.message().trim()),
     }

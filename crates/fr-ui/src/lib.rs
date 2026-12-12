@@ -90,7 +90,8 @@ gpui_kit::actions!(
         FocusSwitch,
         FocusSwitchBack,
         RenameTerminal,
-        OpenTerminalRepo
+        OpenTerminalRepo,
+        AddHost
     ]
 );
 

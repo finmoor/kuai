@@ -865,7 +865,7 @@ impl FilesView {
         let this = cx.entity().downgrade();
         fr_ui::ui::confirm_clash(
             description,
-            tr("仅传新文件"),
+            tr("跳过同名项"),
             window,
             cx,
             move |overwrite, window, cx| {
@@ -1640,10 +1640,7 @@ impl FilesView {
             (true, true) => tr("目录及其全部内容将移至回收站。").to_string(),
             (true, false) if names.len() == 1 => tr("此文件将移到回收站。").to_string(),
             (true, false) => tr("所选文件将移到回收站。").to_string(),
-            (false, true) => tf!(
-                "将从 {host} 永久删除，包括目录中的全部内容，无法撤销。",
-                host
-            ),
+            (false, true) => tf!("将从 {host} 永久删除所选项及目录内容，无法撤销。", host),
             (false, false) => tf!("将从 {host} 永久删除，无法撤销。", host),
         };
         let (this, dir) = (cx.entity().downgrade(), pane.path.clone());

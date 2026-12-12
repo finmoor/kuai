@@ -106,7 +106,7 @@ pub fn open(app: Entity<AppState>, host: String, url: String, window: &mut Windo
         return;
     };
     let description = tf!(
-        "将通过 SSH 把 {name} 的端口 {port} 转发到本机，再在浏览器中打开地址。退出 Kuai 时停止转发。",
+        "将把 {name} 的端口 {port} 转发到本机并在浏览器中打开。退出 Kuai 时停止转发。",
         name = &name,
         port
     );

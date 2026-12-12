@@ -200,7 +200,7 @@ pub fn repo(ctx: &Ctx, cmd: RepoCmd) -> Result<()> {
                 .map(|query| find_repo(&list, query, windows).map(|repo| repo.path.clone()))
                 .collect::<Result<Vec<_>>>()?;
             let impact: Vec<String> = picked.iter().map(|path| format!("  {path}")).collect();
-            let question = tf!("从列表中移除这 {n} 个仓库吗？目录保留。", n = picked.len());
+            let question = tf!("从列表中移除 {n} 个仓库？目录保留。", n = picked.len());
             out::confirm(ctx, &impact, &question)?;
             let ops = picked
                 .iter()
@@ -515,7 +515,7 @@ pub fn workspace(ctx: &Ctx, cmd: WorkspaceCmd) -> Result<()> {
             let impact: Vec<String> = (picked.iter())
                 .map(|ws| format!("  {}  {}", ws.id, ws.name))
                 .collect();
-            let question = tf!("删除这 {n} 个工作区吗？仓库仍在列表中。", n = picked.len());
+            let question = tf!("删除 {n} 个工作区？仓库仍在列表中。", n = picked.len());
             out::confirm(ctx, &impact, &question)?;
             let ops = (picked.iter())
                 .map(|ws| Op::RemoveWorkspace { id: ws.id.clone() })
@@ -752,11 +752,7 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
             let impact: Vec<String> = (picked.iter())
                 .map(|preset| format!("  {}  {}", preset.id, preset.name))
                 .collect();
-            out::confirm(
-                ctx,
-                &impact,
-                &tf!("删除这 {n} 个预设吗？", n = picked.len()),
-            )?;
+            out::confirm(ctx, &impact, &tf!("删除 {n} 个预设？", n = picked.len()))?;
             list.retain(|preset| !picked.iter().any(|gone| gone.id == preset.id));
             let default = match picked.iter().any(|gone| gone.id == default) {
                 true => String::new(),
@@ -810,19 +806,17 @@ pub fn awake(ctx: &Ctx, cmd: AwakeCmd) -> Result<()> {
         return Ok(());
     }
     let line = match (awake.on, awake.error.is_empty(), awake.held, awake.working) {
-        (false, ..) => tr("AI 工作时不睡眠：已关闭").to_string(),
+        (false, ..) => tr("AI 工作时阻止系统睡眠：已关闭").to_string(),
         (true, false, ..) => tf!(
-            "AI 工作时不睡眠：已开启 · 无法阻止睡眠：{err}",
+            "AI 工作时阻止系统睡眠：已开启 · 无法阻止睡眠：{err}",
             err = awake.error
         ),
-        (true, true, true, 0) => {
-            tr("AI 工作时不睡眠：已开启 · 会话刚停止工作，稍后允许睡眠").to_string()
-        }
+        (true, true, true, 0) => tr("AI 工作时阻止系统睡眠：已开启 · 稍后允许睡眠").to_string(),
         (true, true, true, n) => tf!(
-            "AI 工作时不睡眠：已开启 · {n} 个会话正在工作，已阻止睡眠",
+            "AI 工作时阻止系统睡眠：已开启 · 已阻止睡眠 · {n} 个会话正在工作",
             n
         ),
-        (true, true, false, _) => tr("AI 工作时不睡眠：已开启 · 无会话正在工作").to_string(),
+        (true, true, false, _) => tr("AI 工作时阻止系统睡眠：已开启 · 无会话正在工作").to_string(),
     };
     outln!("{line}");
     Ok(())
@@ -1124,7 +1118,7 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 impact.push(tf!("{n} 个仓库将从工作区移除。", n = repos));
             }
             let question = tf!(
-                "移除这 {n} 台主机吗？已保存的密码将一并删除，主机上的内容不受影响。",
+                "移除 {n} 台主机？已保存的密码将一并删除，主机上的内容不受影响。",
                 n = picked.len()
             );
             out::confirm(ctx, &impact, &question)?;
@@ -1164,7 +1158,7 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 bail!(
                     "{}",
                     tf!(
-                        "本机没有 {system}（{arch}）的 kuaid。请先用 Kuai 连接一次该主机。",
+                        "本机缺少 {system}（{arch}）版 kuaid。请先用 Kuai 连接该主机。",
                         system = tested.os,
                         arch = tested.arch
                     )
@@ -1244,7 +1238,7 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
             let impact: Vec<String> = (picked.iter())
                 .map(|server| format!("  {}  {}", server.id, server.name))
                 .collect();
-            let question = tf!("删除这 {n} 台主机保存的密码吗？", n = picked.len());
+            let question = tf!("删除 {n} 台主机保存的密码？", n = picked.len());
             out::confirm(ctx, &impact, &question)?;
             for server in picked {
                 client.call(m::HOST_SECRET_DELETE, json!({ "host": server.id }))?;

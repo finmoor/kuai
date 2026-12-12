@@ -460,9 +460,7 @@ impl Render for ActivityPanel {
                             .min_w_0()
                             .text_xs()
                             .text_color(muted)
-                            .child(tr(
-                                "点击记录查看 Git 输出。仅记录修改仓库或联网的命令，不长期保存。",
-                            )),
+                            .child(tr("仅记录修改仓库或联网的命令，不长期保存。")),
                     )
                     .child(
                         Button::new("activity-close")

@@ -135,8 +135,7 @@ impl RemoteBrowser {
     ) -> Self {
         let mut starts = starts.into_iter();
         let start = starts.next().unwrap_or_default();
-        let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(tr("主机路径 · Enter 前往")));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("主机路径")));
         let subscription = cx.subscribe_in(
             &input,
             window,

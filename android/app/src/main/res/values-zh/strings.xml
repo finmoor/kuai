@@ -7,7 +7,7 @@
     <string name="host_disabled">已停用</string>
     <string name="host_connecting">正在连接…</string>
     <string name="waiting_count">%1$d 个待查看</string>
-    <string name="no_hosts">还没有主机</string>
+    <string name="no_hosts">暂无主机</string>
     <string name="no_hosts_body">在电脑上的 Kuai 中添加：设置 → 手机。</string>
     <string name="no_sessions">暂无会话</string>
     <string name="archived_count">已归档 %1$d</string>
@@ -27,7 +27,7 @@
     <string name="term_lost">终端已关闭</string>
     <string name="term_waking">正在恢复…</string>
     <string name="term_slept">已休眠</string>
-    <string name="term_slept_freed">已休眠，释放 %1$s</string>
+    <string name="term_slept_freed">已休眠 · 已释放 %1$s</string>
     <string name="term_slept_hint">输入即恢复</string>
     <string name="term_wake_failed">恢复失败</string>
     <string name="retry">重试</string>
@@ -64,7 +64,7 @@
     <string name="first_message_hint">首条消息，可留空</string>
     <string name="program">程序</string>
     <string name="preset_label">预设</string>
-    <string name="shell_only">只开 shell</string>
+    <string name="shell_only">仅启动 shell</string>
     <string name="model">模型</string>
     <string name="effort">思考深度</string>
     <string name="by_default">默认</string>
@@ -92,15 +92,15 @@
     <string name="add_host">添加主机</string>
     <string name="hosts_to_access">将访问的主机</string>
     <string name="jump_host">跳板机</string>
-    <string name="phone_name">此手机的名称</string>
+    <string name="phone_name">手机名称</string>
     <string name="host_key_checked">主机密钥按二维码核对。</string>
     <string name="add">添加</string>
-    <string name="pair_running">正在添加主机</string>
+    <string name="pair_running">正在添加主机…</string>
     <string name="confirm_code">确认码</string>
-    <string name="confirm_on_computer">请在电脑上核对并允许。</string>
+    <string name="confirm_on_computer">请在电脑上核对确认码并允许。</string>
     <string name="step_connecting">正在连接…</string>
     <string name="step_waiting">正在等待电脑确认…</string>
-    <string name="step_testing">正在用此手机的密钥试连…</string>
+    <string name="step_testing">正在试连…</string>
     <string name="step_done">已添加</string>
     <string name="pair_added">已添加 %1$d 台主机</string>
     <string name="done">完成</string>
@@ -122,8 +122,8 @@
     <string name="delete">删除</string>
     <string name="host_info">主机信息</string>
     <string name="connection">连接</string>
-    <string name="host_address">地址</string>
-    <string name="user_name">账户</string>
+    <string name="host_address">主机地址</string>
+    <string name="user_name">用户名</string>
     <string name="route">连接方式</string>
     <string name="route_direct">直连</string>
     <string name="route_via">经跳板机 %1$s</string>
@@ -132,7 +132,7 @@
     <string name="disable_host">停用此主机</string>
     <string name="remove_host_ellipsis">移除主机…</string>
     <string name="remove_host_title">移除「%1$s」？</string>
-    <string name="remove_host_body">主机上的会话不受影响。此手机的公钥仍留在主机上，可在电脑的「设置 → 手机」中移除。</string>
+    <string name="remove_host_body">会话不受影响。此手机的公钥仍在主机上，可在电脑的「设置 → 手机」中移除。</string>
     <string name="remove">移除</string>
     <string name="settings">设置</string>
     <string name="this_phone">此手机</string>

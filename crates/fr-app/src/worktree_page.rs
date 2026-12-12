@@ -61,13 +61,13 @@ impl WorktreePage {
         let base = saved(app.read(cx), &entry);
         let dir = cx.new(|cx| {
             let example = fr_core::worktree::default_path(&entry.path, "");
-            InputState::new(window, cx).placeholder(example)
+            InputState::new(window, cx).placeholder(tf!("留空使用 {value}", value = example))
         });
-        let prep = cx.new(|cx| InputState::new(window, cx).placeholder("npm ci"));
+        let prep = cx.new(|cx| InputState::new(window, cx).placeholder(tr("例如 npm ci")));
         let copy = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 8)
-                .placeholder(".env*")
+                .placeholder(tr("例如 .env*"))
         });
         let mut subscriptions = Vec::new();
         for input in [&dir, &prep] {
@@ -269,12 +269,12 @@ impl WorktreePage {
             )
             .child(row(
                 tr_key("准备命令"),
-                Some(tr_key("建好以后在工作树中运行")),
+                Some(tr_key("创建工作树后运行")),
                 Input::new(&self.prep).small().into_any_element(),
             ))
             .child(row(
-                tr_key("拷贝的文件"),
-                Some(tr_key("被忽略的文件不在新工作树中，每行一个模式")),
+                tr_key("复制的文件"),
+                Some(tr_key("从原目录复制被忽略的文件，每行一个模式")),
                 Textarea::new(&self.copy).into_any_element(),
             ))
             .child(row(tr_key("会话结束后"), None, after.into_any_element()))

@@ -146,7 +146,7 @@ fn default_folder(server: &str, remote: &str) -> String {
 /// 没装映射要的东西时怎么说：Windows 上是 WinFsp（有安装按钮），Linux 上是 fuse3（自己装）。
 fn need_install_text() -> &'static str {
     match cfg!(windows) {
-        true => tr("映射需要 WinFsp，安装时需管理员权限（仅一次）。"),
+        true => tr("映射需 WinFsp（安装需管理员权限）。"),
         false => {
             tr("映射需 fuse3。请安装：sudo apt install fuse3（Fedora：sudo dnf install fuse3）。")
         }
@@ -1318,10 +1318,7 @@ pub(crate) fn remove_mapping(app: &Entity<AppState>, id: &str, window: &mut Wind
     if open == 0 {
         return run(cx);
     }
-    let description = tf!(
-        "取消映射后，其他程序打开的 {n} 个文件将无法读写。",
-        n = open
-    );
+    let description = tf!("其他程序中打开的 {n} 个文件将无法读写。", n = open);
     let run = Rc::new(run);
     window.open_alert_dialog(cx, move |alert, _, _| {
         let run = run.clone();

@@ -837,9 +837,9 @@ impl NewSession {
             _ => false,
         };
         let text: SharedString = match (self.chat_on(cx), skills()) {
-            (true, true) => tr("输入首条消息。@ 文件，$ 技能，/ 命令").into(),
-            (true, false) => tr("输入首条消息。@ 文件，/ 命令").into(),
-            (false, _) => tr("输入首条消息（可留空），程序启动后发送").into(),
+            (true, true) => tr("首条消息 · @ 文件 · $ 技能 · / 命令").into(),
+            (true, false) => tr("首条消息 · @ 文件 · / 命令").into(),
+            (false, _) => tr("首条消息（可留空，启动后发送）").into(),
         };
         if self.placeholder.as_ref() != Some(&text) {
             self.placeholder = Some(text.clone());
@@ -1049,7 +1049,7 @@ impl NewSession {
                         .px(px(8.))
                         .flex()
                         .items_center()
-                        .child(tr("在主机的临时目录中运行"))
+                        .child(tr("主机临时目录"))
                         .into_any_element(),
                 ),
             ),
@@ -1205,9 +1205,7 @@ impl Render for NewSession {
                 .cursor_pointer()
                 .hover(|s| s.bg(hover).text_color(fg))
                 .child(Icon::new(IconName::Paperclip).size(px(16.)))
-                .tooltip(|window, cx| {
-                    ui::tip(tr("添加图片或文件（拖放或 Ctrl+V 粘贴）"), window, cx)
-                })
+                .tooltip(|window, cx| ui::tip(tr("添加图片或文件"), window, cx))
                 .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))
         });
         let send = div()

@@ -173,7 +173,7 @@ pub mod credman {
         let err = std::io::Error::last_os_error();
         let text = match err.raw_os_error() {
             Some(ERROR_NO_SUCH_LOGON_SESSION) => crate::i18n::tr(
-                "经 SSH 登录的会话无法使用 Windows 凭据管理器。请在这台电脑上打开 Kuai 后重试。",
+                "SSH 会话无法使用 Windows 凭据管理器。请在该主机上打开 Kuai 后重试。",
             )
             .to_string(),
             _ => err.to_string(),

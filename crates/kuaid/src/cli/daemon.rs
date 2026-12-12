@@ -130,7 +130,7 @@ pub fn daemon(ctx: &Ctx, cmd: DaemonCmd) -> Result<()> {
                 0 => Vec::new(),
                 n => vec![tf!("将结束 {n} 个会话。", n = n)],
             };
-            out::confirm(ctx, &impact, tr("停止常驻进程吗？"))?;
+            out::confirm(ctx, &impact, tr("停止常驻进程？"))?;
             client.call(m::DAEMON_SHUTDOWN, json!({}))?;
             // 等它真的退出：连接被关掉
             while client.next().is_ok() {}
@@ -187,7 +187,7 @@ fn password(ctx: &Ctx, cmd: PasswordCmd) -> Result<()> {
             }
         }
         PasswordCmd::Clear => {
-            out::confirm(ctx, &[], tr("清除保存的 Windows 密码吗？"))?;
+            out::confirm(ctx, &[], tr("清除保存的 Windows 密码？"))?;
             let reply: LogonReply = client.call_as(m::DAEMON_LOGON, json!({ "clear": true }))?;
             reply.status.unwrap_or_default()
         }
@@ -412,7 +412,7 @@ pub fn paths(ctx: &Ctx) -> Result<()> {
         Some(mut client) => {
             let listed = client.call(m::DAEMON_PATHS, json!({}))?;
             serde_json::from_value(listed["items"].clone())
-                .context(tr("kuaid 返回的结果格式错误"))?
+                .context(tr("常驻进程返回的结果格式错误"))?
         }
         None => crate::inspect::local_paths(),
     };
@@ -481,7 +481,7 @@ pub fn log(ctx: &Ctx, args: LogArgs) -> Result<()> {
         // 不跟着的回一次；跟着的一块一块来，写不出去了（读的一方关了）就取消
         return Client::connect(true)?.stream(m::DAEMON_LOG, json!(ask), |chunk| {
             let lines: LogLines = serde_json::from_value(chunk.result.unwrap_or_default())
-                .context(tr("kuaid 返回的结果格式错误"))?;
+                .context(tr("常驻进程返回的结果格式错误"))?;
             Ok(print(lines.lines))
         });
     }
@@ -540,7 +540,7 @@ pub fn quota(ctx: &Ctx, args: QuotaArgs) -> Result<()> {
                 .iter()
                 .any(|account| !account.error.is_empty())
         {
-            true => Err(out::failed(tr("部分订阅的额度未能更新"))),
+            true => Err(out::failed(tr("部分订阅额度更新失败"))),
             false => Ok(()),
         }
     };

@@ -730,7 +730,7 @@ fn 写_工作树_远程_作者_忽略() {
     let delete = json!({ "repo": path, "path": tree_path, "force": true });
     client.send("repo.worktree.delete", delete.clone(), &[]);
     let refused = client.next().0.error.expect("有会话时不删");
-    assert!(refused.message.contains("还有会话"), "{}", refused.message);
+    assert!(refused.message.contains("仍有会话"), "{}", refused.message);
     assert!(tree.exists());
     client.call("session.close", json!({ "id": opened.term }));
     let (_, op) = write(&mut client, "repo.worktree.delete", delete);

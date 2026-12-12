@@ -119,7 +119,7 @@ pub fn apply(run: &Run, ask: w::Apply) -> Done {
         None => file.partial(reverse, |h, l| picked.contains(&(h, l))),
     };
     let Some(patch) = patch else {
-        return Err(Fail::Other(tr("没有选中改动").into()));
+        return Err(Fail::Other(tr("未选中改动").into()));
     };
     match ask.action {
         ApplyAction::Stage | ApplyAction::Unstage => {

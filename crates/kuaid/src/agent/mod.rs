@@ -1385,7 +1385,7 @@ impl Session {
         let id = {
             let mut core = lock(&self.core);
             core.base = Status::Starting;
-            let text = fr_core::tf!("正在运行准备命令：{command}", command = prep);
+            let text = fr_core::tf!("正在运行准备命令：{command}…", command = prep);
             self.note(&mut core, None, text, false)
         };
         let ran = crate::launch_env::check(prep, &[], Path::new(&self.cwd), PREP_WAIT);
@@ -1454,7 +1454,7 @@ impl Session {
         core.made = Some(made);
         if !failed.is_empty() {
             let text = fr_core::tf!(
-                "以下文件未能拷进新工作树：{files}",
+                "以下文件未能复制到新工作树：{files}",
                 files = failed.join(tr("；"))
             );
             self.note(&mut core, None, text, true);
@@ -1542,7 +1542,7 @@ impl Session {
                 if !driver.is_some_and(|driver| driver.unqueue(queued)) {
                     bail!(ApiError::new(
                         fr_core::protocol::ErrorCode::Conflict,
-                        tr("已交给程序，撤回不了")
+                        tr("消息已发送，无法撤回")
                     ));
                 }
                 let body = lock(&self.queued_bodies).remove(queued);
@@ -1759,11 +1759,11 @@ impl Session {
             let span = fr_core::store::sleep_text(minutes);
             let text = match freed {
                 Some(bytes) => fr_core::tf!(
-                    "闲置 {span}，已休眠 · 释放 {size}",
+                    "已休眠 · 闲置 {span} · 释放 {size}",
                     span = span.as_str(),
                     size = fr_core::files::human_size(bytes)
                 ),
-                None => fr_core::tf!("闲置 {span}，已休眠", span = span.as_str()),
+                None => fr_core::tf!("已休眠 · 闲置 {span}", span = span.as_str()),
             };
             let now = now_ms();
             core.next_local += 1;
@@ -2219,7 +2219,7 @@ impl Agents {
     fn hand_over(&self, from: &str, session: &Arc<Session>) -> Result<()> {
         let old = self.session_or_archived(from)?;
         if old.id == session.id {
-            bail!(tr("不能转交给自己"));
+            bail!(tr("无法转交给自身"));
         }
         let (items, title, work) = {
             let core = lock(&old.core);

@@ -497,7 +497,7 @@ fn explain(err: &str, target: &str) -> String {
         Some(tr("未找到仓库。请检查地址和访问权限。").to_string())
     } else if lower.contains("no such file or directory") || lower.contains("cannot find the path")
     {
-        Some(tr("存放位置不存在。请在主机上创建目录，或用「浏览…」选择。").to_string())
+        Some(tr("存放位置不存在。请选择或创建目录。").to_string())
     } else {
         crate::repo::explain(err).map(str::to_string)
     };
@@ -549,7 +549,7 @@ impl Render for CloneView {
                     div()
                         .flex_1()
                         .text_sm()
-                        .child(tr("中止克隆？已下载的内容不会保留。")),
+                        .child(tr("中止克隆？已下载的内容将删除。")),
                 )
                 .child(
                     Button::new("keep")
@@ -634,7 +634,7 @@ impl Render for CloneView {
                     .text_xs()
                     .text_color(muted)
                     .when_some(target, |view, target| {
-                        view.child(div().child(tf!("将克隆到：{target}", target)))
+                        view.child(div().child(tf!("克隆到：{target}", target)))
                     })
                     .child(hint),
             )

@@ -203,7 +203,7 @@ impl StageDiff {
         } else if typechange {
             Some(tr("文件类型已更改，仅支持整文件操作").into())
         } else if file.is_binary() {
-            Some(tr("二进制文件，只能对整个文件操作").into())
+            Some(tr("二进制文件，仅支持整个文件操作").into())
         } else if file.hunks.is_empty() {
             Some(if out.is_empty() {
                 tr("没有内容改动").into()

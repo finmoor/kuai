@@ -263,7 +263,7 @@ impl Client {
             }
             Ok(true)
         })?;
-        self.hello = serde_json::from_value(hello).context(tr("kuaid 返回的结果格式错误"))?;
+        self.hello = serde_json::from_value(hello).context(tr("常驻进程返回的结果格式错误"))?;
         self.joined = Some(key.to_string());
         Ok(())
     }
@@ -305,7 +305,7 @@ impl Client {
     /// 同 [`Self::call`]，结果按类型读出来。
     pub fn call_as<T: DeserializeOwned>(&mut self, method: &str, params: Value) -> Result<T> {
         let value = self.call(method, params)?;
-        serde_json::from_value(value).context(tr("kuaid 返回的结果格式错误"))
+        serde_json::from_value(value).context(tr("常驻进程返回的结果格式错误"))
     }
 
     /// 带着数据调，结果连同回应带的数据一起返回。

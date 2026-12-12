@@ -857,10 +857,7 @@ pub fn host_section(app: &Entity<AppState>, machine: &str, cx: &mut App) -> AnyE
     );
     // 改不了时上面一条说明原因：断开了的带「重新连接」
     let banner = (!writable).then(|| {
-        let text = tf!(
-            "与 {name} 的连接已断开，暂时无法修改。",
-            name = name.clone()
-        );
+        let text = tf!("{name} 未连接，无法修改。", name = name.clone());
         h_flex()
             .px_3()
             .py_2()
@@ -1346,7 +1343,7 @@ fn table(
                         .small()
                         .checked(preset.shown)
                         .disabled(!writable)
-                        .tooltip(tr("在新建终端的菜单中显示"))
+                        .tooltip(tr("在「新建终端」菜单中显示"))
                         .on_click(move |on, _, cx| {
                             let (id, on) = (shown_id.clone(), *on);
                             edit(&shown_on, cx, move |list, _| {
@@ -1459,9 +1456,13 @@ fn table(
         .child(header)
         .children(rows)
         .child(footer)
-        .child(div().pt_2().text_xs().text_color(muted).child(tr(
-            "命令在仓库目录中运行，使用仓库所在主机的程序。程序退出后返回 shell。",
-        )))
+        .child(
+            div()
+                .pt_2()
+                .text_xs()
+                .text_color(muted)
+                .child(tr("在仓库目录中运行，程序退出后返回 shell。")),
+        )
         .into_any_element()
 }
 
@@ -1630,7 +1631,9 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
                     .border_color(if on { primary } else { transparent_black() })
                     .cursor_pointer()
                     .child(div().size(px(14.)).rounded_full().bg(swatch))
-                    .when(hue.is_none(), |el| el.tooltip(|window, cx| ui::tip(tr("默认颜色"), window, cx)))
+                    .when(hue.is_none(), |el| {
+                        el.tooltip(|window, cx| ui::tip(tr("默认颜色"), window, cx))
+                    })
                     .on_click(move |_, window, _| {
                         pick.set(hue);
                         window.refresh();
@@ -1638,15 +1641,23 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
             });
         let mut body = v_flex()
             .gap_3()
-            .child(v_flex().gap_1().child(label(tr("名称"))).child(Input::new(&name)))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(label(tr("名称")))
+                    .child(Input::new(&name)),
+            )
             .child(
                 v_flex()
                     .gap_1()
                     .child(label(tr("命令")))
                     .child(Input::new(&command))
-                    .child(div().text_xs().text_color(muted).child(tr(
-                        "在仓库目录的 shell 中运行。例如 claude --model opus。",
-                    ))),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(tr("在仓库目录中运行。")),
+                    ),
             )
             .child(
                 v_flex()
@@ -1697,9 +1708,12 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
                             )
                             .children(places),
                     )
-                    .child(div().text_xs().text_color(muted).child(tr(
-                        "勾选项决定命令显示在哪些右键菜单中。用 $sha、$branch、$file、$repo、$remote 引用所选对象和仓库信息。",
-                    )))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(tr("可用变量：$sha、$branch、$file、$repo、$remote")),
+                    )
                     .when(!chosen.is_empty(), |d| {
                         d.child(
                             Checkbox::new("preset-background")

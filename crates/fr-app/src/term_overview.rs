@@ -2363,7 +2363,7 @@ impl TermOverview {
                     .background_spawn(async move { fr_term::terminal::uploads(items) })
                     .await?;
                 if let Some(name) = folder {
-                    return Err(tf!("不能发送文件夹：{name}", name));
+                    return Err(tf!("无法发送文件夹：{name}", name));
                 }
                 fr_chat::chat::attach::upload(conn, uploads).await
             }
@@ -4127,7 +4127,7 @@ impl TermOverview {
                         .into_any_element(),
                     (None, Some(row)) if !row.online => term_split::placeholder(
                         tf!(
-                            "{host} 未连接，终端状态未知。终端仍在主机上运行。",
+                            "{host} 未连接，终端仍在主机上运行。",
                             host = app.machine_name(&row.id.machine)
                         )
                         .into(),
@@ -4254,7 +4254,7 @@ impl TermOverview {
         let slot = slot.clone();
         let tip = match checked {
             true => tr("移出并排查看"),
-            false => tr("加入并排查看（勾选 2～4 个）"),
+            false => tr("加入并排查看"),
         };
         div()
             .id(("hub-pick", index))
@@ -4312,7 +4312,7 @@ impl TermOverview {
         let repo = app.repo_name(&row.entry);
         // 括号、逗号要翻译：英文界面里是半角的
         let mut lines = vec![tf!(
-            "{name}（{repo}，{state}）",
+            "{name} · {repo} · {state}",
             name = fr_term::term_look::term_name(row, cx),
             repo,
             state = fr_term::term_look::state_text(row)
@@ -4345,7 +4345,7 @@ impl TermOverview {
         } else if slept.is_some() {
             // 写在下面
         } else if row.alive && agent && matches!(row.state, TermState::Quiet | TermState::Waiting) {
-            lines.push(tr("无新输出，可能在等待确认或仍在执行。").to_string());
+            // AI 程序静默：行上已写明状态
         } else if row.alive && row.state == TermState::Quiet {
             lines.push(tr("普通命令静默时不提醒。").to_string());
         }
@@ -4356,18 +4356,15 @@ impl TermOverview {
                     "恢复失败：{why}",
                     why = why.lines().next().unwrap_or_default()
                 ),
-                (None, fr_core::protocol::SleepReason::Restart, _) => {
-                    tr("重启时结束，点击「继续」恢复。").to_string()
+                (None, fr_core::protocol::SleepReason::Restart, _) => tr("重启时结束").to_string(),
+                (None, _, Some(bytes)) => {
+                    tf!("已释放 {size}", size = fr_core::files::human_size(bytes))
                 }
-                (None, _, Some(bytes)) => tf!(
-                    "已释放 {size}，点击「继续」恢复。",
-                    size = fr_core::files::human_size(bytes)
-                ),
-                (None, ..) => tr("点击「继续」恢复。").to_string(),
+                (None, ..) => tr("已休眠").to_string(),
             });
         }
         if row.named {
-            lines.push(tr("自定义名称；右键「重命名…」并留空可恢复默认").to_string());
+            lines.push(tr("自定义名称").to_string());
         }
         lines.join("\n")
     }
@@ -4377,7 +4374,7 @@ impl TermOverview {
         let machine = machine_of(entry);
         match split_relay(machine) {
             Some((via, _)) => tf!(
-                "{name}，经由 {via}",
+                "{name} · 经由 {via}",
                 name = app.machine_name(machine),
                 via = app.machine_name(via)
             )
@@ -5004,7 +5001,7 @@ impl TermOverview {
             .items_center()
             .text_size(fr_ui::ui::text_px(12.))
             .text_color(muted)
-            .child(tr("主机未连接，连接后显示终端。"))
+            .child(tr("主机未连接"))
             .children(failed.map(|err| {
                 v_flex()
                     .w_full()
@@ -5158,7 +5155,7 @@ impl TermOverview {
                             .small()
                             .primary()
                             .label(tr("并排查看"))
-                            .tooltip(tr("勾选 2～4 个终端并排查看"))
+                            .tooltip(tr("勾选 2～4 个终端"))
                             .disabled(n < term_split::MIN_CELLS)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.start_split(window, cx)),
@@ -5517,15 +5514,10 @@ impl TermOverview {
                     )
                     .into_any_element()
             }
-            // 这台主机上一个会话都没有（或者没选中）：说明，和「新建会话」
+            // 这台主机上一个会话都没有（或者没选中）：「新建会话」
             (None, None, None) => centered()
                 .text_color(muted)
                 .child(Icon::new(IconName::SquareTerminal).size(px(28.)))
-                .child(
-                    div()
-                        .text_size(ui::text_px(14.))
-                        .child(tr("选择左侧的会话，或新建一个。")),
-                )
                 .child(
                     Button::new("overview-new-empty")
                         .primary()

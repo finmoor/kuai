@@ -225,7 +225,7 @@ impl Hold {
                 (true, _) => anyhow::bail!("{}", tr("systemd-inhibit 已退出")),
                 // logind 的默认策略：经 SSH 登录、开机时拉起的普通用户不能挡睡眠（本机登录的、root 可以）
                 (false, true) => {
-                    anyhow::bail!("{}", tr("没有权限：只有本机登录的用户和 root 能阻止睡眠"))
+                    anyhow::bail!("{}", tr("无权限：仅本机登录的用户和 root 可阻止睡眠"))
                 }
                 (false, false) => anyhow::bail!("{reason}"),
             }

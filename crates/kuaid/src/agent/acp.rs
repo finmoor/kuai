@@ -291,7 +291,7 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
                 ) {
                     (true, _) => "session/resume",
                     (false, true) => "session/load",
-                    _ => bail!(tr("程序不支持接着原来的会话")),
+                    _ => bail!(tr("程序不支持继续原会话")),
                 };
                 (start.resume.clone(), io.call(method, params)?)
             }
@@ -978,7 +978,7 @@ impl Handler {
             (None, Some("refusal"), _) => TurnEnd::Failed,
             (None, Some(reason @ ("max_tokens" | "max_turn_requests")), _) => {
                 let id = sink.local_id();
-                let text = format!("{}（{reason}）", tr("已达到上限，这一轮停下了"));
+                let text = format!("{}（{reason}）", tr("已达到上限，本轮已停止"));
                 let mut item =
                     sink.new_item(id, ItemStatus::Done, Body::Notice { text, warn: true });
                 item.end = Some(item.at);

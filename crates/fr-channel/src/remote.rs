@@ -551,7 +551,7 @@ impl Connection {
         let host = host.to_string();
         async move {
             let hello = joined.await?;
-            self.hello = serde_json::from_value(hello).context(tr("kuaid 握手响应格式错误"))?;
+            self.hello = serde_json::from_value(hello).context(tr("常驻进程握手响应格式错误"))?;
             self.destination = host;
             self.local = false;
             self.installed = installing.load(Ordering::Relaxed);
@@ -1576,7 +1576,7 @@ impl Connection {
             let mut result = call.await?.0;
             let handle = result["handle"]
                 .as_u64()
-                .context(tr("kuaid 返回的结果格式错误"))?;
+                .context(tr("常驻进程返回的结果格式错误"))?;
             Ok((handle, parsed(result["entry"].take())?))
         }
         .boxed()
@@ -1751,7 +1751,7 @@ impl Connection {
         let call = self.call(m::TERM_PROGRAMS, json!({ "term": term }), Vec::new());
         async move {
             let (mut result, _) = call.await?;
-            serde_json::from_value(result["items"].take()).context(tr("kuaid 返回的结果格式错误"))
+            serde_json::from_value(result["items"].take()).context(tr("常驻进程返回的结果格式错误"))
         }
         .boxed()
     }
@@ -1796,7 +1796,7 @@ impl Connection {
         let call = self.call(m::FS_LIST, params, Vec::new());
         async move {
             let (mut result, _) = call.await?;
-            serde_json::from_value(result["items"].take()).context(tr("kuaid 返回的结果格式错误"))
+            serde_json::from_value(result["items"].take()).context(tr("常驻进程返回的结果格式错误"))
         }
         .boxed()
     }
@@ -1872,7 +1872,7 @@ impl Connection {
         let call = self.call(m::FS_LIST, params, Vec::new());
         async move {
             let (mut result, _) = call.await?;
-            serde_json::from_value(result["items"].take()).context(tr("kuaid 返回的结果格式错误"))
+            serde_json::from_value(result["items"].take()).context(tr("常驻进程返回的结果格式错误"))
         }
         .boxed()
     }
@@ -1967,7 +1967,7 @@ fn git_output(
     async move {
         let (result, stdout) = call.await?;
         let result: GitResult =
-            serde_json::from_value(result).context(tr("kuaid 返回的结果格式错误"))?;
+            serde_json::from_value(result).context(tr("常驻进程返回的结果格式错误"))?;
         Ok(GitOutput {
             code: result.code,
             stdout,
@@ -1990,7 +1990,7 @@ fn saved_hosts(
 }
 
 pub(crate) fn parsed<T: serde::de::DeserializeOwned>(result: Value) -> Result<T> {
-    serde_json::from_value(result).context(tr("kuaid 返回的结果格式错误"))
+    serde_json::from_value(result).context(tr("常驻进程返回的结果格式错误"))
 }
 
 /// 订阅推来的一条。
@@ -2079,7 +2079,7 @@ fn upload_blocking(
         drop(connection);
         let (result, _) = futures::executor::block_on(call)?;
         let reply: FilePutReply =
-            serde_json::from_value(result).context(tr("kuaid 返回的结果格式错误"))?;
+            serde_json::from_value(result).context(tr("常驻进程返回的结果格式错误"))?;
         upload = reply.upload;
         let progress = UploadItem::Progress {
             sent: reply.received,
@@ -2104,7 +2104,7 @@ fn upload_blocking(
             return Ok(());
         }
         if done {
-            let path = reply.path.context(tr("kuaid 返回的结果格式错误"))?;
+            let path = reply.path.context(tr("常驻进程返回的结果格式错误"))?;
             let _ = tx.unbounded_send(Ok(UploadItem::Done(path)));
             return Ok(());
         }
@@ -2408,12 +2408,12 @@ impl Inner {
                         Some(marks) if marks.get("marks").is_some() => {
                             serde_json::from_value::<TermMarks>(marks)
                                 .map(|marks| TermItem::Marks(marks.marks))
-                                .context(tr("kuaid 返回的结果格式错误"))
+                                .context(tr("常驻进程返回的结果格式错误"))
                         }
                         Some(mut ssh) if ssh.get("ssh").is_some() => {
                             serde_json::from_value(ssh["ssh"].take())
                                 .map(TermItem::Ssh)
-                                .context(tr("kuaid 返回的结果格式错误"))
+                                .context(tr("常驻进程返回的结果格式错误"))
                         }
                         Some(opened) => serde_json::from_value::<TermOpened>(opened)
                             .map(|opened| TermItem::Opened {
@@ -2421,7 +2421,7 @@ impl Inner {
                                 created: opened.created,
                                 restore: opened.restore,
                             })
-                            .context(tr("kuaid 返回的结果格式错误")),
+                            .context(tr("常驻进程返回的结果格式错误")),
                         None if backlog.add(payload.len()) => Ok(TermItem::Output(payload)),
                         // 发一个过去叫醒取的那一头，它看到落后了就不再取积着的
                         None => {
@@ -2524,7 +2524,7 @@ impl Inner {
             Pending::Stream(tx) => {
                 let item = outcome.and_then(|result| {
                     let result: GitResult =
-                        serde_json::from_value(result).context(tr("kuaid 返回的结果格式错误"))?;
+                        serde_json::from_value(result).context(tr("常驻进程返回的结果格式错误"))?;
                     Ok(StreamItem::Done(GitOutput {
                         code: result.code,
                         stdout: Vec::new(),
@@ -2539,7 +2539,7 @@ impl Inner {
             Pending::Term(tx, _) => {
                 let item = outcome.and_then(|result| {
                     let exit: TermExit =
-                        serde_json::from_value(result).context(tr("kuaid 返回的结果格式错误"))?;
+                        serde_json::from_value(result).context(tr("常驻进程返回的结果格式错误"))?;
                     Ok(TermItem::Exited(exit.exit))
                 });
                 let _ = tx.unbounded_send(item);
@@ -2707,7 +2707,7 @@ fn start(pipes: Pipes, remote: Option<&str>) -> Result<(Arc<Inner>, Hello)> {
             true => tr("连接超时"),
             false => tr("连接失败"),
         };
-        let reason = tf!("连接 {destination}：{hint}", destination, hint);
+        let reason = tf!("无法连接 {destination}：{hint}", destination, hint);
         let tail = stderr.tail();
         match tail.is_empty() {
             true => anyhow!("{reason}"),
@@ -2761,10 +2761,10 @@ fn start(pipes: Pipes, remote: Option<&str>) -> Result<(Arc<Inner>, Hello)> {
     };
     drop(deadline);
     if let Some(err) = response.error {
-        bail!("{}", tf!("kuaid 握手失败：{err}", err));
+        bail!("{}", tf!("常驻进程握手失败：{err}", err));
     }
     let hello: Hello = serde_json::from_value(response.result.unwrap_or_default())
-        .context(tr("kuaid 握手响应格式错误"))?;
+        .context(tr("常驻进程握手响应格式错误"))?;
 
     let (tx, rx) = std::sync::mpsc::channel::<(Request, Vec<u8>)>();
     let inner = Arc::new(Inner {
@@ -3142,9 +3142,9 @@ mod tests {
         };
         let said = missing("KUAID-MISSING Linux x86_64\n");
         assert!(said.contains("Kuai"), "{said}");
-        assert!(!said.starts_with("连接 dev-server"), "{said}");
+        assert!(!said.starts_with("无法连接 dev-server"), "{said}");
         let said = missing("Permission denied (publickey)\n");
-        assert!(said.starts_with("连接 dev-server"), "{said}");
+        assert!(said.starts_with("无法连接 dev-server"), "{said}");
     }
 
     /// 等一个 future，最多十秒：卡住了让测试失败，不一直挂着。

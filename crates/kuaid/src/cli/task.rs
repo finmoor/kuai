@@ -467,7 +467,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 .map(|task| format!("  {}  {}", task.id, task.name))
                 .collect();
             let question = tf!(
-                "删除这 {n} 个任务和运行记录吗？已打开的会话将保留。",
+                "删除 {n} 个任务和运行记录？已打开的会话将保留。",
                 n = picked.len()
             );
             out::confirm(ctx, &impact, &question)?;

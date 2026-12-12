@@ -684,7 +684,7 @@ impl Hosts {
             }
         };
         let listed: Store =
-            serde_json::from_value(listed).context(tr("kuaid 返回的结果格式错误"))?;
+            serde_json::from_value(listed).context(tr("常驻进程返回的结果格式错误"))?;
         let (target, route) = routed(&listed, server)?;
         Ok(Plan {
             key,

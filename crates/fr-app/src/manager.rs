@@ -1037,7 +1037,7 @@ impl ManagerView {
         };
         // 仓库列表保存在服务器上，不跟着没；这里只是不再连它
         let repos = match self.app.read(cx).repos_on(&key).map(|repos| repos.len()) {
-            Some(n) if n > 0 => tf!("{n} 个仓库将从列表移除。", n = n),
+            Some(n) if n > 0 => tf!("将从列表移除 {n} 个仓库。", n = n),
             _ => String::new(),
         };
         let (app, id) = (self.app.clone(), server.id.clone());
@@ -1124,10 +1124,7 @@ impl ManagerView {
             .map(|ws| ws.read(cx).tabs_of(&entry, cx))
             .fold((0, 0), |(a, b), (open, busy)| (a + open, b + busy));
         if busy > 0 {
-            let text = tf!(
-                "{name} 有未保存的文件或正在执行操作。请先处理后再移除。",
-                name = &name
-            );
+            let text = tf!("无法移除 {name}：文件未保存或操作进行中。", name = &name);
             window.push_notification(Notification::warning(text), cx);
             return;
         }
@@ -1558,7 +1555,7 @@ impl ManagerView {
             .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
             .child(ui::clipped("server-status", text).flex_shrink(1.));
         let tags = via_name.map(|via| {
-            let tip = tf!("由 {via} 连接，连接设置需在 {via} 上修改。", via = via);
+            let tip = tf!("请在 {via} 上修改连接设置。", via = via);
             relay_tag(key, via, tip.into(), colors)
         });
         let connect = retry.then(|| {
@@ -1869,9 +1866,9 @@ impl ManagerView {
                     continue;
                 }
                 let tip: SharedString = match key.is_local() {
-                    true => tf!("工作区「{name}」，保存在本机。点击更改", name = &name).into(),
+                    true => tf!("工作区「{name}」 · 存于本机", name = &name).into(),
                     false => tf!(
-                        "工作区「{name}」，保存在 {machine}。点击更改",
+                        "工作区「{name}」 · 存于 {machine}",
                         name = &name,
                         machine = app.machine_name(&key.machine)
                     )
@@ -2204,10 +2201,10 @@ impl ManagerView {
         key: &str,
         count: usize,
         live: bool,
+        buttons: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let local = key == LOCAL;
-        let muted = cx.theme().muted_foreground;
         let (clone_id, open_id, new_id) = (key.to_string(), key.to_string(), key.to_string());
         let add = match local {
             true => Button::new("server-add-local")
@@ -2234,42 +2231,35 @@ impl ManagerView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(trc("列表", "仓库")),
             )
-            // 没连上时不知道有几个仓库：不写个数和说明（写 0 像是真的没有）
-            .when(live, |bar| {
-                bar.child(ui::count_pill(count, false, cx)).child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(tr("点击仓库打开")),
-                )
-            })
+            // 没连上时不知道有几个仓库：不写个数（写 0 像是真的没有）
+            .when(live, |bar| bar.child(ui::count_pill(count, false, cx)))
             .child(div().flex_1())
-            .child(
-                Button::new("server-new-project")
-                    .small()
-                    .disabled(!live)
-                    .icon(ui::icon(IconName::FolderPlus))
-                    .label(tr("新建项目…"))
-                    .tooltip(tr("新建文件夹并初始化为 Git 仓库"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let server = (new_id != LOCAL).then(|| new_id.clone());
-                        this.new_project_dialog(server, None, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("server-clone")
-                    .small()
-                    .disabled(!live)
-                    .icon(ui::icon(IconName::Download))
-                    .label(tr("克隆…"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let server = (clone_id != LOCAL).then(|| clone_id.clone());
-                        this.clone_dialog(server, None, window, cx)
-                    })),
-            )
-            .child(add)
+            .when(buttons, |bar| {
+                bar.child(
+                    Button::new("server-new-project")
+                        .small()
+                        .disabled(!live)
+                        .icon(ui::icon(IconName::FolderPlus))
+                        .label(tr("新建项目…"))
+                        .tooltip(tr("新建文件夹并初始化为 Git 仓库"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let server = (new_id != LOCAL).then(|| new_id.clone());
+                            this.new_project_dialog(server, None, window, cx)
+                        })),
+                )
+                .child(
+                    Button::new("server-clone")
+                        .small()
+                        .disabled(!live)
+                        .icon(ui::icon(IconName::Download))
+                        .label(tr("克隆…"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let server = (clone_id != LOCAL).then(|| clone_id.clone());
+                            this.clone_dialog(server, None, window, cx)
+                        })),
+                )
+                .child(add)
+            })
             .into_any_element()
     }
 
@@ -2296,7 +2286,6 @@ impl ManagerView {
                     .text_color(fg)
                     .child(tr("主机未连接")),
             )
-            .child(div().text_xs().child(tr("连接后显示仓库和工作区。")))
             .child(
                 Button::new("server-connect-blank")
                     .small()
@@ -2467,7 +2456,9 @@ impl ManagerView {
             )
         };
         let count = repos.as_ref().map_or(0, Vec::len);
-        let bar = self.render_repos_bar(key, count, live, cx);
+        // 一个仓库都没有时下面是「下一步」三张卡片，同样的三个按钮不再放在这一排
+        let buttons = !(repos.is_some() && count == 0 && !jump_only);
+        let bar = self.render_repos_bar(key, count, live, buttons, cx);
         let card = v_flex()
             .p(px(4.))
             .border_1()

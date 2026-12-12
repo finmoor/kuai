@@ -117,7 +117,7 @@ fn claude_dir(command: &str, env: &Env) -> Result<PathBuf> {
     // 写了 `--settings` 却读不出来（相对路径按哪个目录算不知道）：它可能换了配置目录，不猜
     if fr_core::task::command_settings_unreadable(command, None) {
         bail!(tr(
-            "预设的 --settings 读不出来（相对路径请改成绝对路径），无法确定 Claude Code 的配置目录，请指定技能目录"
+            "无法读取预设的 --settings（相对路径请改为绝对路径），请指定技能目录"
         ));
     }
     let settings = fr_core::task::command_settings_env(command, None);

@@ -476,7 +476,7 @@ impl QuotaPanel {
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
             })
             .tooltip(move |window, cx| match asking {
-                true => ui::tip(tr("正在更新"), window, cx),
+                true => ui::tip(tr("正在更新…"), window, cx),
                 false => ui::tip(tr("刷新"), window, cx),
             })
     }
@@ -654,9 +654,7 @@ impl QuotaPanel {
                 .items_center()
                 .justify_center()
                 .child(div().w(px(2.)).h(px(12.)).rounded(px(1.)).bg(fg))
-                .tooltip(move |window, cx| {
-                    ui::tip(tf!("匀速使用到此刻：{n}%", n = percent), window, cx)
-                })
+                .tooltip(move |window, cx| ui::tip(tf!("本周期已过 {n}%", n = percent), window, cx))
         });
         v_flex()
             .mt(px(10.))
@@ -794,7 +792,7 @@ impl QuotaPanel {
             .children(
                 account
                     .resets_left
-                    .map(|n| extra(tr("可用重置"), tf!("{n} 次", n))),
+                    .map(|n| extra(tr("剩余重置次数"), tf!("{n} 次", n))),
             );
         let age = ready.age(account);
         let stale = ready.stale(account).map(str::to_string);

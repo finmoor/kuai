@@ -129,14 +129,12 @@ pub fn render(
                     .daemon(&key)
                     .map(|daemon| (daemon.status.info.terms, daemon.status.task_terms));
                 let mut description = match counts {
-                    None => tr("终端数量未知，重启将结束此主机上的所有终端。").to_string(),
+                    None => tr("将结束此主机的所有终端（数量未知）。").to_string(),
                     Some((0, _)) => tr("此主机无终端。").to_string(),
                     Some((n, 0)) => tf!("将结束 {n} 个终端。", n),
-                    Some((n, m)) => tf!("将结束 {n} 个终端，其中 {m} 个在运行定时任务。", n, m),
+                    Some((n, m)) => tf!("将结束 {n} 个终端（{m} 个正在运行定时任务）。", n, m),
                 };
                 description.push_str(tr("定时任务、仓库列表和工作区不受影响。"));
-                description.push('\n');
-                description.push_str(tr("仅在用户组或登录环境变更、常驻进程无响应时重启。"));
                 let title = match key == LOCAL {
                     true => tr("重启本机常驻进程？").to_string(),
                     false => tf!("重启 {host} 上的常驻进程？", host = host.to_string()),
@@ -186,9 +184,7 @@ pub fn render(
         match local {
             true => (
                 tr("登录时启动"),
-                tr(
-                    "本机重启后，登录时启动 Kuai 和常驻进程以恢复定时任务。与设置中的「开机时自动启动」同步。",
-                ),
+                tr("启动 Kuai，恢复定时任务。与设置中的「登录时自动启动」同步。"),
                 fr_ui::autostart::enabled(),
                 true,
                 None,
@@ -197,21 +193,22 @@ pub fn render(
                 // Windows 主机存了密码、任务带着开机触发器：开机就启动，不用等人登录
                 let boot = (status.as_ref().and_then(|status| status.logon.as_ref()))
                     .is_some_and(|logon| logon.state == LogonState::Saved && logon.boot);
-                let description = match (windows, boot) {
-                    (true, true) => tr("主机开机时启动常驻进程，恢复定时任务，无需登录。"),
-                    (true, false) => tr("登录主机时启动常驻进程，恢复定时任务。"),
-                    (false, _) => tr("主机开机时启动常驻进程，恢复定时任务。无需 root 权限。"),
+                // 标题照实际什么时候起：Windows 没存密码要等人登录
+                let (title, description) = match (windows, boot) {
+                    (true, true) => (tr("开机时启动"), tr("恢复定时任务，无需登录。")),
+                    (true, false) => (tr("登录时启动"), tr("恢复定时任务。")),
+                    (false, _) => (tr("开机时启动"), tr("恢复定时任务，无需 root 权限。")),
                 };
                 match &status {
                     Some(status) => (
-                        tr("开机时启动"),
+                        title,
                         description,
                         status.autostart == Some(true),
                         status.autostart.is_some() && !restarting,
                         (!status.autostart_error.is_empty())
                             .then(|| status.autostart_error.clone()),
                     ),
-                    None => (tr("开机时启动"), description, false, false, None),
+                    None => (title, description, false, false, None),
                 }
             }
         };
@@ -236,12 +233,9 @@ pub fn render(
     };
     let tasks = status.as_ref().map_or(0, |status| status.tasks);
     let warn = (!on && tasks > 0 && error.is_none()).then(|| match local {
-        true => tf!(
-            "未开启时，本机重启后，{n} 个定时任务须等 Kuai 启动。",
-            n = tasks
-        ),
+        true => tf!("本机重启后，{n} 个定时任务须等待 Kuai 启动。", n = tasks),
         false => tf!(
-            "未开启时，{host} 重启后，{n} 个定时任务须等 Kuai 重连。",
+            "{host} 重启后，{n} 个定时任务须等待 Kuai 重连。",
             host = host.to_string(),
             n = tasks
         ),
@@ -282,18 +276,19 @@ pub fn render(
     // Windows 主机（含本机）：保存的 Windows 密码。认得的常驻进程才报
     let logon = (status.as_ref().and_then(|status| status.logon.as_ref()))
         .map(|logon| super::logon::row(app, key, logon, restarting, cx));
-    // AI 工作时不睡眠
+    // AI 工作时阻止系统睡眠
     let awake = awake.map(|on| {
         let now = (status.as_ref())
             .and_then(|status| status.awake.clone())
             .filter(|now| now.on && on);
+        // 现在的状态（和上面的说明分开：带圆点，颜色照状态）
         let hint = now.and_then(|now| match (now.error.is_empty(), now.held, now.working) {
-            (false, ..) => Some(tf!("无法阻止睡眠：{err}", err = now.error)),
-            (true, true, 0) => Some(tr("会话刚停止工作，稍后允许睡眠。").to_string()),
-            (true, true, n) => Some(tf!("{n} 个会话正在工作，已阻止睡眠。", n)),
+            (false, ..) => Some((tf!("无法阻止睡眠：{err}", err = now.error), warning)),
+            (true, true, 0) => Some((tr("稍后允许睡眠").to_string(), muted)),
+            (true, true, n) => Some((tf!("已阻止睡眠 · {n} 个会话正在工作", n), success)),
             (true, false, _) => None,
         });
-        let title = tr("AI 工作时不睡眠");
+        let title = tr("AI 工作时阻止系统睡眠");
         let toggle = {
             let (app, key) = (app.clone(), key.to_string());
             Switch::new("daemon-awake")
@@ -324,17 +319,18 @@ pub fn render(
                                     .text_xs()
                                     .text_color(muted)
                                     .whitespace_normal()
-                                    .child(tr("有会话正在工作时阻止睡眠，屏幕照常关闭。")),
+                                    .child(tr("屏幕照常关闭。")),
                             ),
                     )
                     .child(div().flex_none().child(toggle)),
             )
-            .children(hint.map(|hint| {
-                div()
+            .children(hint.map(|(hint, color)| {
+                h_flex()
+                    .gap(px(6.))
                     .text_xs()
-                    .text_color(muted)
-                    .whitespace_normal()
-                    .child(hint)
+                    .text_color(color)
+                    .child(div().flex_none().size(px(7.)).rounded_full().bg(color))
+                    .child(div().min_w_0().whitespace_normal().child(hint))
             }))
     });
     // 休眠闲置的 AI 会话（对话会话、跑着 AI 程序的终端）：开关，开着时选闲置多久
@@ -393,9 +389,7 @@ pub fn render(
                             .text_xs()
                             .text_color(muted)
                             .whitespace_normal()
-                            .child(tr(
-                                "结束程序以释放内存；终端点击「继续」恢复，对话发送消息即恢复。",
-                            )),
+                            .child(tr("结束程序以释放内存，可随时恢复。")),
                     ),
             )
             .child(div().flex_none().child(after))
@@ -410,7 +404,7 @@ pub fn render(
         .text_color(muted)
         .whitespace_normal()
         .child(tr(
-            "退出 Kuai 不结束常驻进程。无 Kuai 连接、终端及启用的定时任务时，常驻进程 10 分钟后退出，下次连接时启动。更新 Kuai 时自动替换，终端不中断。",
+            "退出 Kuai 后，终端和定时任务继续运行。更新 Kuai 时终端不中断。",
         ));
     Some(
         v_flex()

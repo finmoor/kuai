@@ -209,7 +209,7 @@ impl Control for Daemon {
             return anyhow!(tf!("{path} 不是 kuaid 程序", path = exe.display()));
         }
         if self.upgrading.swap(true, Ordering::AcqRel) {
-            return anyhow!(tr("正在更新"));
+            return anyhow!(tr("正在更新…"));
         }
         log(&format!("升级：替换为 {}", exe.display()));
         if let Err(err) = shared.drain_writes() {

@@ -185,7 +185,7 @@ pub enum ProxyCmd {
     Status,
     #[command(about = tr("设置代理，对新建的会话生效"))]
     Set {
-        #[arg(value_name = trc("参数名", "地址"), help = tr("如 http://127.0.0.1:7890"))]
+        #[arg(value_name = trc("参数名", "地址"), help = tr("例如 http://127.0.0.1:7890"))]
         address: String,
     },
     #[command(about = tr("清除代理"))]
@@ -308,7 +308,7 @@ pub enum SessionCmd {
         #[arg(long, value_name = trc("参数名", "键"), help = tr("断开连接的按键，默认 Ctrl+]（仅终端）"))]
         detach_key: Option<String>,
     },
-    #[command(about = tr("停下对话的这一轮"))]
+    #[command(about = tr("停止本轮对话"))]
     Cancel(SessionTarget),
     #[command(about = tr("结束会话"))]
     Close {
@@ -407,11 +407,11 @@ pub struct SessionNew {
     pub wait: bool,
     #[arg(long, requires = "wait", value_name = trc("参数名", "时长"), help = tr("最多等待多久，如 30s、10m；超时输出已有内容，退出码 1"))]
     pub timeout: Option<String>,
-    #[arg(long, value_name = trc("参数名", "会话"), requires = "chat", help = tr("转交：带上此对话会话的对话接着做，原会话的程序结束；默认在原会话的目录"))]
+    #[arg(long, value_name = trc("参数名", "会话"), requires = "chat", help = tr("转交：在新会话中继续此对话，原会话的程序结束；默认在原会话的目录"))]
     pub from: Option<String>,
-    #[arg(long, value_name = trc("参数名", "分支"), conflicts_with = "from", help = tr("新开工作树和此分支，会话开在其中；按仓库的工作树设置拷文件、运行准备命令"))]
+    #[arg(long, value_name = trc("参数名", "分支"), conflicts_with = "from", help = tr("新建此分支和工作树，会话在其中运行；按仓库的工作树设置复制文件、运行准备命令"))]
     pub worktree: Option<String>,
-    #[arg(long, requires = "worktree", help = tr("新工作树从远程默认分支的最新提交开（先获取）"))]
+    #[arg(long, requires = "worktree", help = tr("新工作树从远程默认分支的最新提交新建（先获取）"))]
     pub remote: bool,
 }
 
@@ -507,14 +507,14 @@ pub enum RepoCmd {
         #[arg(value_name = trc("参数名", "仓库"), help = tr("路径或名称；省略时为列表中的全部仓库"))]
         repos: Vec<String>,
     },
-    #[command(about = tr("获取远程的更新"), long_about = tr("获取远程的更新。几个仓库同时进行。按 Ctrl+C 只是不再等待，已开始的照常完成。"))]
+    #[command(about = tr("获取远程的更新"), long_about = tr("获取远程的更新。多个仓库并行。Ctrl+C 仅停止等待，已开始的照常完成。"))]
     Fetch {
         #[arg(value_name = trc("参数名", "仓库"), help = tr("路径或名称；省略时为列表中的全部仓库"))]
         repos: Vec<String>,
         #[arg(long, help = tr("删除远程已删除的分支"))]
         prune: bool,
     },
-    #[command(about = tr("拉取，仅快进"), long_about = tr("拉取，仅快进：与上游分叉的列出，不合并。几个仓库同时进行。按 Ctrl+C 只是不再等待，已开始的照常完成。"))]
+    #[command(about = tr("拉取，仅快进"), long_about = tr("拉取，仅快进：与上游分叉的仓库列出、不合并。多个仓库并行。Ctrl+C 仅停止等待，已开始的照常完成。"))]
     Pull {
         #[arg(value_name = trc("参数名", "仓库"), help = tr("路径或名称；省略时为列表中的全部仓库"))]
         repos: Vec<String>,
@@ -534,9 +534,9 @@ pub enum WorktreeCmd {
         repo: String,
         #[arg(long, value_name = trc("参数名", "目录"), help = tr("新工作树放在此目录下；空字符串表示仓库旁边的 <仓库>.worktrees"))]
         dir: Option<String>,
-        #[arg(long, value_name = trc("参数名", "命令"), help = tr("建好以后先运行的命令；空字符串表示不运行"))]
+        #[arg(long, value_name = trc("参数名", "命令"), help = tr("新建工作树后运行的命令；空字符串表示不运行"))]
         prep: Option<String>,
-        #[arg(long, value_name = trc("参数名", "模式"), help = tr("拷进新工作树的被忽略的文件，可重复；只给一个空字符串表示不拷"))]
+        #[arg(long, value_name = trc("参数名", "模式"), help = tr("复制到新工作树的被忽略文件，可重复；只给一个空字符串表示不复制"))]
         copy: Option<Vec<String>>,
         #[arg(long, value_enum, value_name = trc("参数名", "处理"), help = tr("会话结束后"))]
         after: Option<AfterArg>,
@@ -1078,7 +1078,7 @@ pub enum TaskCmd {
     Run {
         #[arg(value_name = trc("参数名", "任务"))]
         task: String,
-        #[arg(long, help = tr("等待本次运行跑完后输出最后一行：命令运行结束，或 AI 程序答完"))]
+        #[arg(long, help = tr("等待本次运行结束后输出最后一行：命令结束或 AI 程序回答完毕"))]
         wait: bool,
         #[arg(long, requires = "wait", value_name = trc("参数名", "时长"), help = tr("最多等待多久，如 30s、10m；超时输出已有内容，退出码 1"))]
         timeout: Option<String>,

@@ -139,7 +139,7 @@ fn kept_light(on: bool, asked: bool, state: Option<&ForwardState>) -> Light {
         },
         // 还没问到的先当它在连；问到了却没有它：那台主机没在转发
         (true, None) if !asked => Light::Connecting,
-        (true, None) => Light::Failed(tr("未在转发").into()),
+        (true, None) => Light::Failed(tr("未转发").into()),
     }
 }
 
@@ -454,8 +454,10 @@ impl SshPage {
         let text = |pick: fn(&Forward) -> String| forward.map(pick).unwrap_or_default();
         let (name, name_watch) = field(tr("名称"), text(|forward| forward.name.clone()));
         let (port, port_watch) = field(tr("端口"), text(|forward| forward.port.to_string()));
-        let (target, target_watch) =
-            field(tr("目标 地址:端口"), text(|forward| forward.target.clone()));
+        let (target, target_watch) = field(
+            tr("目标（地址:端口）"),
+            text(|forward| forward.target.clone()),
+        );
         name.focus_handle(cx).focus(window, cx);
         self.forwards.draft = Some(Draft {
             id: forward.map(|forward| forward.id.clone()),
@@ -940,7 +942,7 @@ impl SshPage {
             .count();
         let head = table::head(
             tr("端口转发"),
-            tf!("已开启 {n}", n = on).into(),
+            tf!("已启用 {n} 条", n = on).into(),
             self.kept_note(cx),
             cx,
         )

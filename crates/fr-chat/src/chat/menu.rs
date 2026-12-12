@@ -337,7 +337,7 @@ pub fn render<T: MenuHost>(this: &mut T, side: Side, cx: &mut Context<T>) -> Opt
             picker::empty(
                 match searching {
                     true => tr("正在查找…"),
-                    false => tr("没有找到"),
+                    false => tr("无匹配结果"),
                 },
                 cx,
             )
