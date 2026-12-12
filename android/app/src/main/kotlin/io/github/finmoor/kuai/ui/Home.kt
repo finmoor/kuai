@@ -73,6 +73,8 @@ fun App(app: Kuai) {
     val sessions by app.board.sessions.collectAsState()
     val picked by app.current.collectAsState()
     val host = hosts.firstOrNull { it.id == picked } ?: hosts.firstOrNull()
+    // 手机登录的电脑：别的主机都经它连接
+    val hub = hosts.firstOrNull { it.hub }
     var sheet by remember { mutableStateOf(false) }
     // 打开着的会话（主机、编号）
     var openHost by rememberSaveable { mutableStateOf<String?>(null) }
@@ -92,12 +94,18 @@ fun App(app: Kuai) {
         when {
             pairing && core != null -> PairScreen(app) { pairing = false }
             settings && core != null -> SettingsScreen(core, app.updater) { settings = false }
-            host == null -> NoHosts(app.updater) { pairing = true }
+            host == null -> NoHosts(app.updater, legacy = core?.legacyHosts() == true) { pairing = true }
             core != null && hostPage != null && hosts.any { it.id == hostPage } -> HostScreen(
                 core,
                 hosts.first { it.id == hostPage },
+                hub = hub,
+                others = hosts.count { !it.hub },
                 onBack = { hostPage = null },
                 onRemoved = { hostPage = null },
+                onScan = {
+                    hostPage = null
+                    pairing = true
+                },
             )
             core != null && id != null && openHost == host.id -> SessionScreen(core, host, id, sessions[host.id]) {
                 openId = null
@@ -114,11 +122,13 @@ fun App(app: Kuai) {
             )
             else -> Home(
                 host = host,
+                hub = hub,
                 updater = app.updater,
                 others = hosts.any { it.id != host.id && it.waiting > 0u },
                 groups = sessions[host.id],
                 onHosts = { sheet = true },
-                onReconnect = { app.core?.reconnect(host.id) },
+                onReconnect = { app.core?.reconnect(it) },
+                onScan = { pairing = true },
                 onOpen = {
                     openHost = host.id
                     openId = it
@@ -151,10 +161,6 @@ fun App(app: Kuai) {
                     app.select(it)
                     sheet = false
                 },
-                onAdd = {
-                    sheet = false
-                    pairing = true
-                },
                 onInfo = {
                     sheet = false
                     hostPage = it
@@ -165,29 +171,63 @@ fun App(app: Kuai) {
     }
 }
 
-/** 还没有主机。 */
+/** 还没有主机。`legacy`：存着旧版逐台添加的主机，要在电脑上移除此手机后重新添加。 */
 @Composable
-private fun NoHosts(updater: Updater, onScan: () -> Unit) {
+private fun NoHosts(updater: Updater, legacy: Boolean, onScan: () -> Unit) {
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         UpdateCard(updater, home = true, modifier = Modifier.padding(top = 12.dp))
         Empty(
-            icon = R.drawable.ic_server,
+            icon = R.drawable.ic_monitor,
             title = stringResource(R.string.no_hosts),
-            body = stringResource(R.string.no_hosts_body),
+            body = stringResource(if (legacy) R.string.legacy_hosts_body else R.string.no_hosts_body),
             action = stringResource(R.string.scan_qr),
             onAction = onScan,
         )
     }
 }
 
+/** 电脑连不上、此手机的公钥被移除时的提示（电脑和经它连接的主机共用）。 */
+@Composable
+private fun HubDown(hub: HostView, onReconnect: (String) -> Unit, onScan: () -> Unit, onHostInfo: () -> Unit) {
+    when (val status = hub.status) {
+        is HostStatus.Revoked -> Empty(
+            icon = R.drawable.ic_circle_x,
+            title = stringResource(R.string.revoked_title, hub.name),
+            body = stringResource(R.string.revoked_body),
+            bad = true,
+            action = stringResource(R.string.scan_qr),
+            onAction = onScan,
+        )
+        is HostStatus.KeyChanged -> Empty(
+            icon = R.drawable.ic_shield_alert,
+            title = stringResource(R.string.key_changed_title, hub.name),
+            body = stringResource(R.string.key_changed_body),
+            bad = true,
+            action = stringResource(R.string.host_info),
+            onAction = onHostInfo,
+        )
+        is HostStatus.Failed -> Empty(
+            icon = R.drawable.ic_cloud_off,
+            title = stringResource(R.string.unreachable_title, hub.name),
+            body = listOfNotNull(status.reason, lastConnected(hub.connectedAt)).joinToString(" · ") +
+                "\n" + stringResource(R.string.all_via_hub),
+            action = stringResource(R.string.reconnect),
+            onAction = { onReconnect(hub.id) },
+        )
+        else -> Connecting(hub.name)
+    }
+}
+
 @Composable
 private fun Home(
     host: HostView,
+    hub: HostView?,
     updater: Updater,
     others: Boolean,
     groups: List<SessionGroup>?,
     onHosts: () -> Unit,
-    onReconnect: () -> Unit,
+    onReconnect: (String) -> Unit,
+    onScan: () -> Unit,
     onOpen: (String) -> Unit,
     onNew: () -> Unit,
     onArchived: (ArchivedRow) -> Unit,
@@ -215,7 +255,7 @@ private fun Home(
             Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            HostButton(host.name, others, onHosts)
+            HostButton(host.name, host.hub, others, onHosts)
             Spacer(Modifier.weight(1f))
             val settingsLabel = stringResource(R.string.settings)
             Box(
@@ -238,6 +278,9 @@ private fun Home(
                 if (connected) NewButton(Modifier.align(Alignment.BottomEnd), onNew)
             }
             status is HostStatus.Connecting || connected -> Connecting(host.name)
+            // 电脑连不上：它自己和经它连接的主机都显示电脑的情况
+            hub != null && (host.hub || status is HostStatus.Unavailable) &&
+                hub.status !is HostStatus.Connected -> HubDown(hub, onReconnect, onScan, onHostInfo)
             status is HostStatus.KeyChanged -> Empty(
                 icon = R.drawable.ic_shield_alert,
                 title = stringResource(R.string.key_changed_title, host.name),
@@ -257,8 +300,9 @@ private fun Home(
                 title = stringResource(R.string.unreachable_title, host.name),
                 body = listOfNotNull(status.reason, lastConnected(host.connectedAt)).joinToString(" · "),
                 action = stringResource(R.string.reconnect),
-                onAction = onReconnect,
+                onAction = { onReconnect(host.id) },
             )
+            else -> Connecting(hub?.name ?: host.name)
         }
     }
 }
@@ -268,7 +312,7 @@ private fun lastConnected(at: ULong): String? =
     if (at == 0uL) null else stringResource(R.string.last_connected, whenText(at))
 
 @Composable
-private fun HostButton(name: String, others: Boolean, onClick: () -> Unit) {
+private fun HostButton(name: String, hub: Boolean, others: Boolean, onClick: () -> Unit) {
     val p = kuai
     Box(Modifier.padding(start = 10.dp)) {
         Row(
@@ -282,7 +326,7 @@ private fun HostButton(name: String, others: Boolean, onClick: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Ico(R.drawable.ic_server, p.accText, size = 20.dp)
+            Ico(if (hub) R.drawable.ic_monitor else R.drawable.ic_server, p.accText, size = 20.dp)
             Text(
                 name,
                 color = p.fg,

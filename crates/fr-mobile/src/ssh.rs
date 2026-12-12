@@ -1,6 +1,7 @@
-//! 手机自带的 SSH（russh）：登录主机后经主机上的固定入口 `~/.kuai/bin/kuai --connect`（Windows 主机是
-//! `kuai.exe`，见 [`connect`]）接上那里的常驻进程，之后的握手、请求复用、终端都交给 fr-channel
-//! （[`fr_channel::Connection::connect_external`]）。
+//! 手机自带的 SSH（russh）：登录主机（[`Session::open`]）后开通道经主机上的固定入口
+//! `~/.kuai/bin/kuai --connect`（Windows 主机是 `kuai.exe`，见 [`Session::connect`]）接上那里的常驻进程，
+//! 之后的握手、请求复用、终端都交给 fr-channel（[`fr_channel::Connection::connect_external`]）。一个会话上
+//! 可以开好几条通道：手机只登录电脑，经它连接的主机各用一条（见 [`crate::app`]）。
 //!
 //! 两条线路（[`Line`]）：
 //! - 直连：手机直接连主机的 sshd。
@@ -24,7 +25,7 @@ use russh::client::{self, Handle, Handler};
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 
 use crate::keys::{Identity, Keys, StoreSigner};
-use russh::{ChannelMsg, Disconnect};
+use russh::{ChannelMsg, ChannelWriteHalf, Disconnect};
 use tokio::runtime::Runtime;
 
 /// 每一步（连上、握手、登录、开通道）最多等这么久
@@ -471,10 +472,185 @@ async fn reach(route: &Route, key: &Keys, via: Via) -> Result<Reached> {
     }
 }
 
-/// 连接底下的 SSH 会话：结束时关掉，退出码在这里等。
-struct Sessions {
-    jump: Option<Handle<Pinned>>,
-    target: Handle<Pinned>,
+/// 登录上的 SSH 会话（经跳板机时连着跳板机）。上面可以开好几条通道，每条接一个常驻进程连接
+/// （[`Session::connect`]）：电脑自己一条，经它连接的主机各一条。手机和各条通道都放下了才断开。
+pub struct Session {
+    jump: Option<Arc<Handle<Pinned>>>,
+    target: Arc<Handle<Pinned>>,
+    /// 显示、报错用的名字（[`Route::name`]）
+    name: String,
+    /// 登录各段花的时间、走的线路
+    timings: Timings,
+}
+
+impl Session {
+    /// 登录（线路按 `via` 选，见模块说明）。会阻塞，不要在运行时的线程上调用。
+    pub fn open(route: &Route, key: &Keys, via: Via) -> Result<Arc<Session>> {
+        let Reached {
+            jump,
+            target,
+            timings,
+        } = runtime().block_on(reach(route, key, via))?;
+        Ok(Arc::new(Session {
+            jump: jump.map(Arc::new),
+            target: Arc::new(target),
+            name: route.name(),
+            timings,
+        }))
+    }
+
+    /// 走的哪条线路。
+    pub fn line(&self) -> Line {
+        self.timings.line
+    }
+
+    /// 还连着（跳板机那段也是）。
+    pub fn is_alive(&self) -> bool {
+        !self.target.is_closed() && self.jump.as_ref().is_none_or(|jump| !jump.is_closed())
+    }
+
+    /// 开一条通道接上主机上的常驻进程，返回 fr-channel 的连接（终端、git、文件这些接口都在上面）和
+    /// 各段耗时（登录的那几段是这个会话登录时的）。会阻塞，不要在运行时的线程上调用。
+    ///
+    /// 主机是 Linux 还是 Windows 事先不知道（同电脑上 kuaid 的拨号）：先按 Linux 的写法启动（连上过、
+    /// 是 Windows 的先按 Windows），启动脚本没接上就换另一种再开一条。都不行报头一次的错；其中一次说的
+    /// 是没装 kuaid 就报那一句（另一种写法在那台上本来就跑不了）。
+    pub fn connect(self: &Arc<Self>) -> Result<(Connection, Timings)> {
+        let windows = windows_hosts().lock().unwrap().contains(&self.name);
+        let first = match self.connect_once(windows) {
+            Ok(done) => return Ok(done),
+            Err((false, err)) => return Err(err),
+            Err((true, err)) => err,
+        };
+        match self.connect_once(!windows) {
+            Ok(done) => {
+                let mut known = windows_hosts().lock().unwrap();
+                match !windows {
+                    true => known.insert(self.name.clone()),
+                    false => known.remove(&self.name),
+                };
+                Ok(done)
+            }
+            Err((_, second)) if missing(&second) && !missing(&first) => Err(second),
+            Err(_) => Err(first),
+        }
+    }
+
+    /// 按一种写法接一次。失败时带着「执行了启动脚本」（是启动脚本、握手没成，换一种写法可能行）。
+    fn connect_once(
+        self: &Arc<Self>,
+        windows: bool,
+    ) -> std::result::Result<(Connection, Timings), (bool, anyhow::Error)> {
+        let started = Instant::now();
+        let mut timings = self.timings.clone();
+        let mut exec_done = None;
+        // 手机连主机上在用的那一套（电脑上的正式版 Kuai 装的）
+        let release = fr_core::profile::Profile::Release;
+        let script = match windows {
+            true => fr_core::boot::windows_entry_script_for(&release),
+            false => fr_core::boot::entry_script_for(&release),
+        };
+        let connected = Connection::connect_external(&self.name, &script, |script| {
+            let pipes = runtime().block_on(self.exec(script, &mut timings))?;
+            exec_done = Some(Instant::now());
+            Ok(pipes)
+        });
+        let connection = connected.map_err(|err| (exec_done.is_some(), err))?;
+        timings.handshake = exec_done.map(|at| at.elapsed()).unwrap_or_default();
+        timings.total = started.elapsed();
+        Ok((connection, timings))
+    }
+
+    /// 开 session 通道执行 `script`，把它的输入输出接成 fr-channel 要的样子。
+    async fn exec(self: &Arc<Self>, script: &str, timings: &mut Timings) -> Result<ExternalPipes> {
+        let at = Instant::now();
+        let channel = step(tr("打开会话通道"), self.target.channel_open_session()).await?;
+        // 不等主机回「开始执行了」：fr-channel 紧接着就发握手，省一个往返（和 OpenSSH 一样）。
+        // 执行不了的话通道会关，握手那头读到结尾，照样报错
+        step(tr("执行启动脚本"), channel.exec(false, script)).await?;
+        timings.exec = at.elapsed();
+
+        let (mut read, write) = channel.split();
+        let write = Arc::new(write);
+        let (out_tx, out_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let (err_tx, err_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let exit = Arc::new(Exit::default());
+        let reader_exit = exit.clone();
+        // 技术验证用：设了 FR_MOBILE_TRACE 就打出每块输出什么时候到、多大
+        let trace = std::env::var_os("FR_MOBILE_TRACE").map(|_| Instant::now());
+        runtime().spawn(async move {
+            let mut code = None;
+            while let Some(message) = read.wait().await {
+                match message {
+                    ChannelMsg::Data { data } => {
+                        if let Some(since) = trace {
+                            let head =
+                                String::from_utf8_lossy(&data[..data.len().min(24)]).into_owned();
+                            eprintln!(
+                                "[trace] +{:>4} ms 收到 {:>5} 字节 {head:?}",
+                                since.elapsed().as_millis(),
+                                data.len()
+                            );
+                        }
+                        let _ = out_tx.send(data.to_vec());
+                    }
+                    ChannelMsg::ExtendedData { data, ext: 1 } => {
+                        let _ = err_tx.send(data.to_vec());
+                    }
+                    ChannelMsg::ExitStatus { exit_status } => {
+                        code = i32::try_from(exit_status).ok()
+                    }
+                    ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+            drop(out_tx);
+            drop(err_tx);
+            reader_exit.set(code);
+        });
+        let (in_tx, mut in_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
+        let writer = write.clone();
+        runtime().spawn(async move {
+            while let Some(bytes) = in_rx.recv().await {
+                if writer.data_bytes(bytes).await.is_err() {
+                    return;
+                }
+            }
+            let _ = writer.eof().await;
+        });
+
+        Ok(ExternalPipes {
+            stdin: Box::new(ChunkWriter { tx: Some(in_tx) }),
+            stdout: Box::new(ChunkReader {
+                rx: out_rx,
+                chunk: Vec::new(),
+                at: 0,
+            }),
+            stderr: Box::new(ChunkReader {
+                rx: err_rx,
+                chunk: Vec::new(),
+                at: 0,
+            }),
+            link: Box::new(ChannelLink {
+                session: Mutex::new(Some(self.clone())),
+                write,
+                exit,
+            }),
+        })
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let (target, jump) = (self.target.clone(), self.jump.clone());
+        // 不在这里等：可能是在运行时的线程上被丢弃的
+        runtime().spawn(async move {
+            let _ = target.disconnect(Disconnect::ByApplication, "", "").await;
+            if let Some(jump) = jump {
+                let _ = jump.disconnect(Disconnect::ByApplication, "", "").await;
+            }
+        });
+    }
 }
 
 /// 远程命令的退出码：通道关了才有。
@@ -502,27 +678,27 @@ impl Exit {
     }
 }
 
-struct MobileLink {
-    sessions: Mutex<Option<Sessions>>,
+/// 一条通道（接着一个常驻进程连接）：结束时只关这条通道，SSH 会话别的通道还在用。
+struct ChannelLink {
+    /// 用着的会话：通道关了就放下
+    session: Mutex<Option<Arc<Session>>>,
+    write: Arc<ChannelWriteHalf<client::Msg>>,
     exit: Arc<Exit>,
 }
 
-impl MobileLink {
+impl ChannelLink {
     fn close(&self) {
-        let Some(sessions) = self.sessions.lock().unwrap().take() else {
+        let Some(session) = self.session.lock().unwrap().take() else {
             return;
         };
+        let write = self.write.clone();
         // 不在这里等：可能是在运行时的线程上被丢弃的
         runtime().spawn(async move {
-            let _ = sessions
-                .target
-                .disconnect(Disconnect::ByApplication, "", "")
-                .await;
-            if let Some(jump) = sessions.jump {
-                let _ = jump.disconnect(Disconnect::ByApplication, "", "").await;
-            }
+            let _ = write.close().await;
+            // 最后一个用它的：断开
+            drop(session);
         });
-        // 通道的读那头会因为连接断了收到结尾；万一没有，也别让等退出码的一直等
+        // 通道的读那头会因为通道关了收到结尾；万一没有，也别让等退出码的一直等
         let exit = self.exit.clone();
         runtime().spawn(async move {
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -531,7 +707,7 @@ impl MobileLink {
     }
 }
 
-impl ExternalLink for MobileLink {
+impl ExternalLink for ChannelLink {
     fn kill(&self) {
         self.close();
     }
@@ -541,7 +717,7 @@ impl ExternalLink for MobileLink {
     }
 }
 
-impl Drop for MobileLink {
+impl Drop for ChannelLink {
     fn drop(&mut self) {
         self.close();
     }
@@ -598,156 +774,25 @@ impl Drop for ChunkWriter {
     }
 }
 
-/// 登录（线路按 `via` 选），开 session 通道执行 `script`，把它的输入输出接成 fr-channel 要的样子。
-async fn open(
-    route: &Route,
-    key: &Keys,
-    via: Via,
-    script: &str,
-    timings: &mut Timings,
-) -> Result<ExternalPipes> {
-    let Reached {
-        jump,
-        target,
-        timings: reached,
-    } = reach(route, key, via).await?;
-    *timings = reached;
-
-    let at = Instant::now();
-    let channel = step(tr("打开会话通道"), target.channel_open_session()).await?;
-    // 不等主机回「开始执行了」：fr-channel 紧接着就发握手，省一个往返（和 OpenSSH 一样）。
-    // 执行不了的话通道会关，握手那头读到结尾，照样报错
-    step(tr("执行启动脚本"), channel.exec(false, script)).await?;
-    timings.exec = at.elapsed();
-
-    let (mut read, write) = channel.split();
-    let (out_tx, out_rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    let (err_tx, err_rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    let exit = Arc::new(Exit::default());
-    let reader_exit = exit.clone();
-    // 技术验证用：设了 FR_MOBILE_TRACE 就打出每块输出什么时候到、多大
-    let trace = std::env::var_os("FR_MOBILE_TRACE").map(|_| Instant::now());
-    runtime().spawn(async move {
-        let mut code = None;
-        while let Some(message) = read.wait().await {
-            match message {
-                ChannelMsg::Data { data } => {
-                    if let Some(since) = trace {
-                        let head =
-                            String::from_utf8_lossy(&data[..data.len().min(24)]).into_owned();
-                        eprintln!(
-                            "[trace] +{:>4} ms 收到 {:>5} 字节 {head:?}",
-                            since.elapsed().as_millis(),
-                            data.len()
-                        );
-                    }
-                    let _ = out_tx.send(data.to_vec());
-                }
-                ChannelMsg::ExtendedData { data, ext: 1 } => {
-                    let _ = err_tx.send(data.to_vec());
-                }
-                ChannelMsg::ExitStatus { exit_status } => code = i32::try_from(exit_status).ok(),
-                ChannelMsg::Close => break,
-                _ => {}
-            }
-        }
-        drop(out_tx);
-        drop(err_tx);
-        reader_exit.set(code);
-    });
-    let (in_tx, mut in_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
-    runtime().spawn(async move {
-        while let Some(bytes) = in_rx.recv().await {
-            if write.data_bytes(bytes).await.is_err() {
-                return;
-            }
-        }
-        let _ = write.eof().await;
-    });
-
-    Ok(ExternalPipes {
-        stdin: Box::new(ChunkWriter { tx: Some(in_tx) }),
-        stdout: Box::new(ChunkReader {
-            rx: out_rx,
-            chunk: Vec::new(),
-            at: 0,
-        }),
-        stderr: Box::new(ChunkReader {
-            rx: err_rx,
-            chunk: Vec::new(),
-            at: 0,
-        }),
-        link: Box::new(MobileLink {
-            sessions: Mutex::new(Some(Sessions { jump, target })),
-            exit,
-        }),
-    })
-}
-
 /// 连上过的 Windows 主机（[`Route::name`]）：下次先按 Windows 的写法启动。
 fn windows_hosts() -> &'static Mutex<std::collections::HashSet<String>> {
     static HOSTS: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
     HOSTS.get_or_init(Mutex::default)
 }
 
-/// 连上主机上的 kuaid，返回 fr-channel 的连接（终端、git、文件这些接口都在上面）和各段耗时（含走的
-/// 哪条线路）。会阻塞，不要在运行时的线程上调用。
-///
-/// 主机是 Linux 还是 Windows 事先不知道（同电脑上 kuaid 的拨号）：先按 Linux 的写法启动（连上过、
-/// 是 Windows 的先按 Windows），登录上了、启动脚本没接上就换另一种再连一次。都不行报头一次的错；
-/// 其中一次说的是没装 kuaid 就报那一句（另一种写法在那台上本来就跑不了）。
+/// 登录主机、接上那里的常驻进程（[`Session::open`]、[`Session::connect`]），返回连接和各段耗时（含走的
+/// 哪条线路）。连接关了会话跟着断开。会阻塞，不要在运行时的线程上调用。
 pub fn connect(route: &Route, key: &Keys, via: Via) -> Result<(Connection, Timings)> {
-    let name = route.name();
-    let windows = windows_hosts().lock().unwrap().contains(&name);
-    let first = match connect_once(route, key, via, windows) {
-        Ok(done) => return Ok(done),
-        Err((false, err)) => return Err(err),
-        Err((true, err)) => err,
-    };
-    match connect_once(route, key, via, !windows) {
-        Ok(done) => {
-            let mut known = windows_hosts().lock().unwrap();
-            match !windows {
-                true => known.insert(name),
-                false => known.remove(&name),
-            };
-            Ok(done)
-        }
-        Err((_, second)) if missing(&second) && !missing(&first) => Err(second),
-        Err(_) => Err(first),
-    }
+    let started = Instant::now();
+    let session = Session::open(route, key, via)?;
+    let (connection, mut timings) = session.connect()?;
+    timings.total = started.elapsed();
+    Ok((connection, timings))
 }
 
 /// 报的是主机上没装 kuaid。
 fn missing(err: &anyhow::Error) -> bool {
     format!("{err:#}").contains(tr("主机上未安装 kuaid。请先用电脑上的 Kuai 连接此主机。"))
-}
-
-/// 按一种写法连一次。失败时带着「登录上了」（是启动脚本、握手没成，换一种写法可能行）。
-fn connect_once(
-    route: &Route,
-    key: &Keys,
-    via: Via,
-    windows: bool,
-) -> std::result::Result<(Connection, Timings), (bool, anyhow::Error)> {
-    let started = Instant::now();
-    let mut timings = Timings::default();
-    let mut exec_done = None;
-    // 手机连主机上在用的那一套（电脑上的正式版 Kuai 装的）
-    let release = fr_core::profile::Profile::Release;
-    let script = match windows {
-        true => fr_core::boot::windows_entry_script_for(&release),
-        false => fr_core::boot::entry_script_for(&release),
-    };
-    let connected = Connection::connect_external(&route.name(), &script, |script| {
-        let pipes = runtime().block_on(open(route, key, via, script, &mut timings))?;
-        exec_done = Some(Instant::now());
-        Ok(pipes)
-    });
-    let connection = connected.map_err(|err| (exec_done.is_some(), err))?;
-    timings.handshake = exec_done.map(|at| at.elapsed()).unwrap_or_default();
-    timings.total = started.elapsed();
-    Ok((connection, timings))
 }
 
 /// 读 OpenSSH 格式的私钥文件（调试用；正式的在密钥库里）。

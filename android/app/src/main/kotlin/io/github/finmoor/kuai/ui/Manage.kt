@@ -24,8 +24,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -261,9 +259,18 @@ private fun Field(label: String, value: String, mono: Boolean = false, note: Str
     }
 }
 
-/** 主机页：状态、地址、账户、连接方式、主机密钥；停用、移除。 */
+/** 主机页：状态、地址、账户、连接方式。电脑另有主机密钥和「移除主机…」；经它连接的主机由电脑核对主机密钥，
+ * 在电脑版中管理。`hub` 是电脑，`others` 是经它连接的主机有几台。 */
 @Composable
-fun HostScreen(core: Core, host: HostView, onBack: () -> Unit, onRemoved: () -> Unit) {
+fun HostScreen(
+    core: Core,
+    host: HostView,
+    hub: HostView?,
+    others: Int,
+    onBack: () -> Unit,
+    onRemoved: () -> Unit,
+    onScan: () -> Unit,
+) {
     BackHandler(onBack = onBack)
     val p = kuai
     val scope = rememberCoroutineScope()
@@ -275,64 +282,71 @@ fun HostScreen(core: Core, host: HostView, onBack: () -> Unit, onRemoved: () -> 
         TopBar(host.name, onBack)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             val status = host.status
-            val (word, color) = when (status) {
-                is HostStatus.Connected -> stringResource(R.string.host_connected) to p.green
-                is HostStatus.Failed -> stringResource(R.string.host_unreachable) to p.red
-                is HostStatus.KeyChanged -> stringResource(R.string.host_key_changed) to p.red
-                is HostStatus.Disabled -> stringResource(R.string.host_disabled) to p.mute
-                is HostStatus.Connecting -> stringResource(R.string.host_connecting) to p.mute
+            val (dot, word, bad) = hostState(status)
+            val color = when {
+                bad -> p.red
+                status is HostStatus.Connected -> p.green
+                else -> p.mute
             }
             Row(
                 Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(Modifier.size(9.dp).background(color, CircleShape))
+                Box(Modifier.size(9.dp).background(dot, CircleShape))
                 Text(word, color = color, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 detail?.kuaid?.takeIf { it.isNotEmpty() }?.let { Text("kuaid $it", color = p.mute, fontSize = 13.5.sp) }
             }
-            when (status) {
-                is HostStatus.Failed -> Text(status.reason, color = p.mute, fontSize = 13.5.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp))
-                is HostStatus.KeyChanged -> Text(stringResource(R.string.key_changed_body), color = p.mute, fontSize = 13.5.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp))
-                else -> {}
+            val note = when (status) {
+                is HostStatus.Failed -> status.reason
+                is HostStatus.KeyChanged -> stringResource(R.string.key_changed_body)
+                is HostStatus.Revoked -> stringResource(R.string.revoked_body)
+                is HostStatus.Unavailable -> hub?.let { h ->
+                    when (h.status) {
+                        is HostStatus.Revoked -> stringResource(R.string.revoked_title, h.name)
+                        is HostStatus.Failed, is HostStatus.KeyChanged -> stringResource(R.string.unreachable_title, h.name)
+                        else -> stringResource(R.string.connecting_to, h.name)
+                    }
+                }
+                else -> null
+            }
+            note?.let { Text(it, color = p.mute, fontSize = 13.5.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp)) }
+            if (status is HostStatus.Revoked) {
+                Box(Modifier.padding(start = 20.dp, top = 14.dp)) { PrimaryButton(stringResource(R.string.scan_qr), onScan) }
             }
             val d = detail
             if (d != null) {
                 Section(stringResource(R.string.connection))
                 Group {
                     Field(stringResource(R.string.host_address), d.address, mono = true)
-                    Field(stringResource(R.string.user_name), d.user, mono = true)
+                    if (d.user.isNotEmpty()) Field(stringResource(R.string.user_name), d.user, mono = true)
                     val route = when {
+                        !d.hub -> stringResource(R.string.route_hub, d.via)
                         d.jump.isEmpty() -> stringResource(R.string.route_direct)
                         status is HostStatus.Connected -> if (status.jump) stringResource(R.string.route_via, d.jump) else stringResource(R.string.route_direct)
                         else -> stringResource(R.string.route_auto, d.jump)
                     }
                     Field(stringResource(R.string.route), route)
-                    Field(stringResource(R.string.host_key), d.hostKey, mono = true)
+                    if (d.hub) Field(stringResource(R.string.host_key), d.hostKey, mono = true)
                 }
-                Spacer(Modifier.height(12.dp))
-                Group {
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(stringResource(R.string.disable_host), color = p.fg, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                        Switch(
-                            checked = !d.enabled,
-                            onCheckedChange = { off ->
-                                scope.launch {
-                                    call { core.setHostEnabled(host.id, !off) }
-                                        .fold({ detail = d.copy(enabled = !off) }, { error = it.reason() })
-                                }
-                            },
-                            colors = SwitchDefaults.colors(checkedTrackColor = p.accFill),
-                        )
+                if (d.hub) {
+                    Spacer(Modifier.height(12.dp))
+                    Group {
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable { removing = true }.padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(stringResource(R.string.remove_host_ellipsis), color = p.red, fontSize = 16.sp)
+                        }
                     }
+                } else {
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable { removing = true }.padding(horizontal = 16.dp),
+                        Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(stringResource(R.string.remove_host_ellipsis), color = p.red, fontSize = 16.sp)
+                        Ico(R.drawable.ic_monitor, p.mute, size = 16.dp)
+                        Text(stringResource(R.string.managed_on_hub, d.via), color = p.mute, fontSize = 13.sp)
                     }
                 }
                 ErrorLine(error)
@@ -342,7 +356,7 @@ fun HostScreen(core: Core, host: HostView, onBack: () -> Unit, onRemoved: () -> 
     if (removing) {
         Confirm(
             title = stringResource(R.string.remove_host_title, host.name),
-            body = stringResource(R.string.remove_host_body),
+            body = stringResource(R.string.remove_hub_body, host.name, others),
             action = stringResource(R.string.remove),
             onDismiss = { removing = false },
         ) {

@@ -1,8 +1,13 @@
-//! 给安卓的入口（[`Core`]）：连接手机添加的各台主机、订阅会话列表，有变化时告诉界面（[`Listener`]）。
+//! 给安卓的入口（[`Core`]）：连接手机添加的电脑和经它连接的主机，订阅会话列表，有变化时告诉界面
+//! （[`Listener`]）。
 //!
-//! 每台主机一个线程：连上（线路自动选，见 [`crate::ssh`]）以后订阅会话、仓库、归档、定时任务，断了
-//! 重连。连不上时隔 1、2、5、10、30 秒重试；切到后台不重试，回到前台、换了网络马上重连。换网络时连着的
-//! 先连一条新的，连上了再换下旧的（新网络里线路可能不同）。主机密钥变了不重试，等重新添加。
+//! 手机只登录电脑（[`HUB`]）：一个线程管登录（[`Session`]），在会话上开一条通道接电脑的常驻进程，订阅
+//! 会话、仓库、归档、定时任务；名单（电脑上配的主机）也从这里来。名单里的每台主机一个线程，在同一个会话
+//! 上各开一条通道，请电脑的常驻进程转接过去（不问人，要密码就算连不上）。电脑连不上时它们都不可用。
+//!
+//! 连不上时隔 1、2、5、10、30 秒重试；切到后台不重试，回到前台、换了网络马上重连。换网络时连着的先登录
+//! 一个新会话，连上了再换下旧的（新网络里线路可能不同），各台跟着换到新会话上。主机密钥变了、此手机的
+//! 公钥被移除不重试，等人处理。
 //!
 //! 打开着的终端、对话（[`Core::open_term`]、[`Core::open_chat`]）记在主机上：连上、换了连接时接上，断了等
 //! 重连；会话列表变了终端跟着改大小。
@@ -12,16 +17,19 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
-use fr_channel::Connection;
+use fr_channel::{Connection, HostOptions};
+use fr_core::store::Server;
 use futures::StreamExt as _;
 
 use crate::board::{Board, SessionGroup, now_ms};
 use crate::chat::{self, ChatHandle, ChatListener};
 use crate::hosts::{self, Config, KEY_FILE};
 use crate::keys::{Identity, KeySigner, Keys};
-use crate::ssh::{self, KeyChanged, Line, Via, runtime};
+use crate::ssh::{self, KeyChanged, Line, Rejected, Session, Via, runtime};
 use crate::term::{Shared, TermHandle, TermListener, TermPhase};
 
+/// 电脑在主机列表里的编号（经它连接的主机用电脑上的编号）
+pub const HUB: &str = "hub";
 /// 看过的时刻存在这里（各主机、各会话，1970 年以来的毫秒）
 const SEEN_FILE: &str = "seen.json";
 /// 连不上时依次隔这么久重试，之后都是最后一个
@@ -37,23 +45,31 @@ pub struct HostView {
     pub waiting: u32,
     /// 上次连上的时刻（1970 年以来的秒数）；没连上过是 0
     pub connected_at: u64,
+    /// 是手机登录的那台电脑；别的经它连接
+    pub hub: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum HostStatus {
     Connecting,
-    /// `jump`：经跳板机
+    /// `jump`：经跳板机（经电脑连接的主机：电脑那段经跳板机）
     Connected {
         jump: bool,
     },
     Failed {
         reason: String,
     },
-    /// 主机或跳板机的密钥和添加时记的不一样：不再重试
+    /// 电脑或跳板机的密钥和添加时记的不一样：不再重试
     KeyChanged {
         reason: String,
     },
+    /// 电脑拒绝登录：此手机的公钥已被移除。不再重试，要重新添加
+    Revoked {
+        reason: String,
+    },
     Disabled,
+    /// 经电脑连接的主机：电脑还没连上、连不上
+    Unavailable,
 }
 
 /// 界面实现：在 Rust 的线程上调用，要自己切到界面线程。
@@ -97,9 +113,9 @@ struct HostRun {
     shown: Option<Vec<SessionGroup>>,
     /// 线程看的信号：数变了就醒
     wake: u64,
-    /// 主机列表重读过就加一：旧的线程看到不是自己的就退出
+    /// 管它的线程是第几个：旧的线程看到不是自己的就退出
     generation: u64,
-    /// 换了网络、点了重新连接：连着的也重新选线路
+    /// 换了网络、点了重新连接：连着的也重新连
     reroute: bool,
     /// 连着时的连接
     conn: Option<Arc<Connection>>,
@@ -110,6 +126,21 @@ struct HostRun {
 }
 
 impl HostRun {
+    fn new(board: Board, generation: u64, status: HostStatus) -> HostRun {
+        HostRun {
+            status,
+            connected_at: 0,
+            board,
+            shown: None,
+            wake: 0,
+            generation,
+            reroute: false,
+            conn: None,
+            terms: Vec::new(),
+            chats: Vec::new(),
+        }
+    }
+
     /// 还开着的终端（顺手去掉关了的）。
     fn open_terms(&mut self) -> Vec<Arc<Shared>> {
         self.terms.retain(|term| term.strong_count() > 0);
@@ -127,9 +158,24 @@ struct State {
     config: Config,
     keys: Keys,
     runs: HashMap<String, HostRun>,
+    /// 经电脑连接的主机：电脑上的名单（去掉电脑自己），顺序照它
+    servers: Vec<Server>,
+    /// 电脑的会话：接上了电脑的常驻进程才有，各台经它连接
+    session: Option<Arc<Session>>,
+    /// 换一次会话加一：各台看到不是自己连接时的就换过去
+    session_gen: u64,
+    /// 上一个线程的编号（[`HostRun::generation`]）
+    last_generation: u64,
     foreground: bool,
     /// 上次交给界面的主机列表
     shown: Option<Vec<HostView>>,
+}
+
+impl State {
+    fn next_generation(&mut self) -> u64 {
+        self.last_generation += 1;
+        self.last_generation
+    }
 }
 
 pub(crate) struct Inner {
@@ -178,6 +224,10 @@ impl Core {
                     config: Config::default(),
                     keys: Keys::default(),
                     runs: HashMap::new(),
+                    servers: Vec::new(),
+                    session: None,
+                    session_gen: 0,
+                    last_generation: 0,
                     foreground: true,
                     shown: None,
                 }),
@@ -211,63 +261,57 @@ impl Core {
         })
     }
 
-    /// 读主机列表、连接各台。再调用会按新的列表重来。
+    /// 读存着的电脑、连接它。再调用会重来。
     pub fn start(&self) -> Result<(), CoreError> {
-        self.restart(None)
+        self.restart()
+    }
+
+    /// 存着的是旧版逐台添加的主机：已不再使用，要在电脑上移除此手机后重新添加。
+    pub fn legacy_hosts(&self) -> bool {
+        Config::load(&self.inner.dir).is_ok_and(|config| config.legacy())
     }
 }
 
 impl Core {
-    /// 按存着的列表重来：`only` 给了只重连那一台（停用、启用它），别的连接不动。
-    pub(crate) fn restart(&self, only: Option<&str>) -> Result<(), CoreError> {
+    /// 按存着的重来：连电脑，名单里的主机等电脑的名单来了再连。
+    pub(crate) fn restart(&self) -> Result<(), CoreError> {
         let config = Config::load(&self.inner.dir)?;
         let keys = self.inner.keys()?;
         let mut seen = load_seen(&self.inner.dir);
-        let ids: Vec<String> = config.hosts.iter().map(|host| host.id.clone()).collect();
-        {
+        let (generation, opened) = {
             let mut state = self.inner.state.lock().unwrap();
-            state.runs.retain(|id, _| ids.contains(id));
-            for host in &config.hosts {
-                let run = state
-                    .runs
-                    .entry(host.id.clone())
-                    .or_insert_with(|| HostRun {
-                        status: HostStatus::Connecting,
-                        connected_at: 0,
-                        board: Board::new(seen.remove(&host.id), false),
-                        shown: None,
-                        wake: 0,
-                        generation: 0,
-                        reroute: false,
-                        conn: None,
-                        terms: Vec::new(),
-                        chats: Vec::new(),
-                    });
-                if only.is_some_and(|id| id != host.id) {
-                    continue;
-                }
-                run.wake += 1;
-                run.generation += 1;
-                if !host.enabled {
-                    run.status = HostStatus::Disabled;
-                }
+            let mut opened = (Vec::new(), Vec::new());
+            for run in state.runs.values_mut() {
+                opened.0.extend(run.open_terms());
+                opened.1.extend(run.open_chats());
+            }
+            state.runs.clear();
+            state.servers.clear();
+            state.session = None;
+            state.session_gen += 1;
+            let generation = state.next_generation();
+            if config.hub.is_some() {
+                let board = Board::new(seen.remove(HUB), false);
+                let run = HostRun::new(board, generation, HostStatus::Connecting);
+                state.runs.insert(HUB.to_string(), run);
             }
             state.config = config.clone();
             state.keys = keys;
+            (generation, opened)
+        };
+        // 打开着的终端、对话不再有主机：等重连（换了电脑的接不上）
+        for term in opened.0 {
+            term.detach();
+        }
+        for chat in opened.1 {
+            chat.detach();
         }
         self.inner.changed.notify_all();
-        let touched = |host: &&crate::hosts::HostConfig| only.is_none_or(|id| id == host.id);
-        for host in config
-            .hosts
-            .iter()
-            .filter(|host| host.enabled)
-            .filter(touched)
-        {
-            let (inner, id) = (self.inner.clone(), host.id.clone());
-            let (wake, generation) = self.inner.marks(&id);
+        if config.hub.is_some() {
+            let inner = self.inner.clone();
             std::thread::Builder::new()
-                .name(format!("host-{id}"))
-                .spawn(move || run_host(inner, id, wake, generation))
+                .name("host-hub".into())
+                .spawn(move || run_hub(inner, 0, generation))
                 .map_err(anyhow::Error::from)?;
         }
         self.inner.publish_hosts();
@@ -294,27 +338,17 @@ impl Core {
         self.inner.changed.notify_all();
     }
 
-    /// 网络变了（换了 Wi-Fi、切到移动数据）：都重新选线路。
+    /// 网络变了（换了 Wi-Fi、切到移动数据）：电脑重新选线路，各台跟着换到新会话上。
     pub fn network_changed(&self) {
         log::info!("网络变了，重新选线路");
-        let mut state = self.inner.state.lock().unwrap();
-        for run in state.runs.values_mut() {
-            run.wake += 1;
-            run.reroute = true;
-        }
-        drop(state);
-        self.inner.changed.notify_all();
+        self.inner.reroute(HUB);
     }
 
-    /// 马上重连这一台（「重新连接」）。
+    /// 马上重连这一台（「重新连接」）。经电脑连接的主机因电脑连不上而不可用时重连电脑。
     pub fn reconnect(&self, host: String) {
-        let mut state = self.inner.state.lock().unwrap();
-        if let Some(run) = state.runs.get_mut(&host) {
-            run.wake += 1;
-            run.reroute = true;
-        }
-        drop(state);
-        self.inner.changed.notify_all();
+        let unavailable = (self.inner.state.lock().unwrap().runs.get(&host))
+            .is_some_and(|run| run.status == HostStatus::Unavailable);
+        self.inner.reroute(if unavailable { HUB } else { &host });
     }
 
     /// 在手机上看了这个会话。
@@ -444,17 +478,13 @@ impl Inner {
         state.runs.get(host).map(|run| f(&run.board))
     }
 
-    /// 这台现在的信号和第几轮。
-    fn marks(&self, id: &str) -> (u64, u64) {
+    /// 电脑和经它连接的主机（电脑上的那条）。
+    pub(crate) fn with_hosts<T>(&self, f: impl FnOnce(&Config, &[Server]) -> T) -> T {
         let state = self.state.lock().unwrap();
-        state
-            .runs
-            .get(id)
-            .map(|run| (run.wake, run.generation))
-            .unwrap_or_default()
+        f(&state.config, &state.servers)
     }
 
-    /// 这个线程还管着这台（没删、没重读主机列表）。
+    /// 这个线程还管着这台（没删、没停用、没重新开始）。
     fn owns(&self, id: &str, generation: u64) -> bool {
         let state = self.state.lock().unwrap();
         state
@@ -463,7 +493,18 @@ impl Inner {
             .is_some_and(|run| run.generation == generation)
     }
 
-    /// 取走「重新选线路」。
+    /// 叫这台重新连（连着的先连新的再换下旧的）。
+    fn reroute(&self, id: &str) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(run) = state.runs.get_mut(id) {
+            run.wake += 1;
+            run.reroute = true;
+        }
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    /// 取走「重新连」。
     fn take_reroute(&self, id: &str) -> bool {
         let mut state = self.state.lock().unwrap();
         state
@@ -472,7 +513,12 @@ impl Inner {
             .is_some_and(|run| std::mem::take(&mut run.reroute))
     }
 
-    /// 等到这台的信号变了（`seen` 以外的数），最多等 `limit`。返回新的数；这台没了、换了一轮是 None。
+    /// 在前台。
+    fn foreground(&self) -> bool {
+        self.state.lock().unwrap().foreground
+    }
+
+    /// 等到这台的信号变了（`seen` 以外的数），最多等 `limit`。返回新的数；这台没了、换了线程是 None。
     fn wait(&self, id: &str, generation: u64, seen: u64, limit: Option<Duration>) -> Option<u64> {
         let mut state = self.state.lock().unwrap();
         let deadline = limit.map(|limit| std::time::Instant::now() + limit);
@@ -495,6 +541,109 @@ impl Inner {
                 }
             }
         }
+    }
+
+    /// 电脑的会话和第几个。
+    fn session(&self) -> (Option<Arc<Session>>, u64) {
+        let state = self.state.lock().unwrap();
+        (state.session.clone(), state.session_gen)
+    }
+
+    /// 换上电脑的会话（None 是电脑连不上）：叫醒各台跟着换。`generation` 是电脑的线程，旧的不算数。
+    fn set_session(&self, session: Option<Arc<Session>>, generation: u64) {
+        {
+            let mut state = self.state.lock().unwrap();
+            let ours = (state.runs.get(HUB)).is_some_and(|run| run.generation == generation);
+            let same = match (&state.session, &session) {
+                (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+                (None, None) => true,
+                _ => false,
+            };
+            if !ours || same {
+                return;
+            }
+            state.session = session;
+            state.session_gen += 1;
+            for (id, run) in state.runs.iter_mut() {
+                if id != HUB {
+                    run.wake += 1;
+                }
+            }
+        }
+        self.changed.notify_all();
+    }
+
+    /// 电脑的名单来了：去掉电脑自己那条（`hub_machine` 是它的标识），新加的开线程连、删了的去掉，
+    /// 停用、启用了的重来。
+    fn sync_servers(self: &Arc<Self>, hub_machine: &str) {
+        let mut spawn = Vec::new();
+        {
+            let mut state = self.state.lock().unwrap();
+            let Some(hub) = state.runs.get(HUB) else {
+                return;
+            };
+            let servers: Vec<Server> = (hub.board.store().servers.iter())
+                .filter(|server| {
+                    hub_machine.is_empty() || server.machine.as_deref() != Some(hub_machine)
+                })
+                .cloned()
+                .collect();
+            if servers == state.servers {
+                return;
+            }
+            let old = std::mem::replace(&mut state.servers, servers.clone());
+            state
+                .runs
+                .retain(|id, _| id == HUB || servers.iter().any(|server| server.id == *id));
+            let online = state.session.is_some();
+            let mut seen = None;
+            for server in &servers {
+                let before = old.iter().find(|old| old.id == server.id);
+                if before.is_some_and(|old| old.disabled == server.disabled) {
+                    continue;
+                }
+                let generation = state.next_generation();
+                let status = match (server.disabled, online) {
+                    (true, _) => HostStatus::Disabled,
+                    (false, true) => HostStatus::Connecting,
+                    (false, false) => HostStatus::Unavailable,
+                };
+                match state.runs.get_mut(&server.id) {
+                    Some(run) => {
+                        run.generation = generation;
+                        run.wake += 1;
+                        run.status = status;
+                    }
+                    None => {
+                        let seen = seen.get_or_insert_with(|| load_seen(&self.dir));
+                        let board = Board::new(seen.remove(&server.id), false);
+                        let run = HostRun::new(board, generation, status);
+                        state.runs.insert(server.id.clone(), run);
+                    }
+                }
+                if !server.disabled {
+                    spawn.push((server.id.clone(), generation));
+                }
+            }
+        }
+        self.changed.notify_all();
+        for (id, generation) in spawn {
+            let inner = self.clone();
+            let wake = inner
+                .state
+                .lock()
+                .unwrap()
+                .runs
+                .get(&id)
+                .map_or(0, |run| run.wake);
+            let spawned = std::thread::Builder::new()
+                .name(format!("host-{id}"))
+                .spawn(move || run_host(inner, id, wake, generation));
+            if let Err(err) = spawned {
+                log::warn!("开不了主机的线程：{err}");
+            }
+        }
+        self.publish_hosts();
     }
 
     fn set_status(&self, id: &str, status: HostStatus) {
@@ -533,24 +682,30 @@ impl Inner {
         self.publish(id);
     }
 
+    /// 主机列表：电脑在前，经它连接的照电脑上的名单。
     fn host_views(&self) -> Vec<HostView> {
         let state = self.state.lock().unwrap();
-        state
-            .config
-            .hosts
-            .iter()
-            .filter_map(|host| {
-                let run = state.runs.get(&host.id)?;
-                let online = matches!(run.status, HostStatus::Connected { .. });
-                Some(HostView {
-                    id: host.id.clone(),
-                    name: host.name.clone(),
-                    address: host.hop.address.clone(),
-                    status: run.status.clone(),
-                    waiting: run.board.waiting(online),
-                    connected_at: run.connected_at,
-                })
+        let Some(hub) = &state.config.hub else {
+            return Vec::new();
+        };
+        let view = |id: &str, name: &str, address: String, hub: bool| {
+            let run = state.runs.get(id)?;
+            let online = matches!(run.status, HostStatus::Connected { .. });
+            Some(HostView {
+                id: id.to_string(),
+                name: name.to_string(),
+                address,
+                status: run.status.clone(),
+                waiting: run.board.waiting(online),
+                connected_at: run.connected_at,
+                hub,
             })
+        };
+        let others = (state.servers.iter())
+            .map(|server| view(&server.id, &server.name, server.destination.clone(), false));
+        std::iter::once(view(HUB, &hub.name, hub.hop.shown(), true))
+            .chain(others)
+            .flatten()
             .collect()
     }
 
@@ -606,7 +761,7 @@ impl Inner {
 
     /// 这台的连接 `conn` 断开了：打开着的终端等重连（已经换上新连接的不动）。
     fn clear_conn(&self, id: &str, conn: &Arc<Connection>) {
-        let terms = {
+        let (terms, chats) = {
             let mut state = self.state.lock().unwrap();
             let Some(run) = state.runs.get_mut(id) else {
                 return;
@@ -617,7 +772,6 @@ impl Inner {
             run.conn = None;
             (run.open_terms(), run.open_chats())
         };
-        let (terms, chats) = terms;
         for term in terms {
             term.detach();
         }
@@ -647,15 +801,15 @@ impl Inner {
         }
     }
 
+    /// 存看过的时刻。文件里还没连上的主机的照留（名单来了再读）。
     fn save_seen(&self) {
-        let all: HashMap<String, HashMap<String, u64>> = {
+        let mut all = load_seen(&self.dir);
+        {
             let state = self.state.lock().unwrap();
-            state
-                .runs
-                .iter()
-                .map(|(id, run)| (id.clone(), run.board.seen().clone()))
-                .collect()
-        };
+            for (id, run) in &state.runs {
+                all.insert(id.clone(), run.board.seen().clone());
+            }
+        }
         if let Ok(bytes) = serde_json::to_vec(&all) {
             let _ = hosts::write_file(&self.dir.join(SEEN_FILE), &bytes);
         }
@@ -687,8 +841,14 @@ impl Drop for Live {
     }
 }
 
-/// 订阅这台的会话、仓库、归档、定时任务；有一个断了（连接断了）就叫醒线程。
-fn subscribe(inner: &Arc<Inner>, id: &str, conn: Arc<Connection>) -> Live {
+/// 订阅这台的会话、仓库、归档、定时任务；有一个断了（连接断了）就叫醒线程。电脑（`hub_machine` 是它的
+/// 标识）的名单变了交给 [`Inner::sync_servers`]。
+fn subscribe(
+    inner: &Arc<Inner>,
+    id: &str,
+    conn: Arc<Connection>,
+    hub_machine: Option<String>,
+) -> Live {
     let windows = conn.hello.os == "windows";
     inner.with_board(id, |board| board.set_windows(windows));
     let mut tasks = Vec::new();
@@ -705,15 +865,16 @@ fn subscribe(inner: &Arc<Inner>, id: &str, conn: Arc<Connection>) -> Live {
     };
     macro_rules! watch {
         ($stream:expr, $apply:expr) => {
-            watch!($stream, $apply, |_: &Inner, _: &str| {})
+            watch!($stream, $apply, |_: &Arc<Inner>, _: &str| {})
         };
         ($stream:expr, $apply:expr, $after:expr) => {{
             let (inner, id, down) = (inner.clone(), id.to_string(), down.clone());
             let mut stream = $stream;
+            let after = $after;
             tasks.push(runtime().spawn(async move {
                 while let Some(Ok(item)) = stream.next().await {
                     inner.with_board(&id, |board| $apply(board, item));
-                    $after(&inner, &id);
+                    after(&inner, &id);
                 }
                 down();
             }));
@@ -722,10 +883,17 @@ fn subscribe(inner: &Arc<Inner>, id: &str, conn: Arc<Connection>) -> Live {
     watch!(
         conn.term_watch(),
         |board: &mut Board, list| board.set_sessions(list),
-        |inner: &Inner, id: &str| inner.follow_terms(id)
+        |inner: &Arc<Inner>, id: &str| inner.follow_terms(id)
     );
-    watch!(conn.state_watch(), |board: &mut Board, store| board
-        .set_store(store));
+    match hub_machine {
+        Some(machine) => watch!(
+            conn.state_watch(),
+            |board: &mut Board, store| board.set_store(store),
+            move |inner: &Arc<Inner>, _: &str| inner.sync_servers(&machine)
+        ),
+        None => watch!(conn.state_watch(), |board: &mut Board, store| board
+            .set_store(store)),
+    }
     watch!(conn.archive_watch(), |board: &mut Board, list| board
         .set_archives(list));
     watch!(conn.task_watch(), |board: &mut Board, file| board
@@ -739,76 +907,235 @@ fn subscribe(inner: &Arc<Inner>, id: &str, conn: Arc<Connection>) -> Live {
     }
 }
 
-/// 连一次：主机还在、启用着才连。
-fn dial(inner: &Arc<Inner>, id: &str) -> Option<anyhow::Result<(Connection, Line)>> {
-    let (route, key) = {
-        let state = inner.state.lock().unwrap();
-        let host = state.config.hosts.iter().find(|host| host.id == id)?;
-        if !host.enabled {
-            return None;
-        }
-        let route = state.config.route(host);
-        let key = state.keys.clone();
-        (route, key)
-    };
-    let result = (|| {
-        let route = route?;
-        if key.is_empty() {
-            anyhow::bail!("{}", fr_core::i18n::tr("此手机尚无密钥"));
-        }
-        let (conn, timings) = ssh::connect(&route, &key, Via::Auto)?;
-        log::info!(
-            "{id}：已连接，{:?}，{} ms（登录主机 {} ms，握手 {} ms）",
-            timings.line,
-            timings.total.as_millis(),
-            timings.target_login.as_millis(),
-            timings.handshake.as_millis()
-        );
-        Ok((conn, timings.line))
-    })();
-    Some(result)
-}
-
 fn connected(line: Line) -> HostStatus {
     HostStatus::Connected {
         jump: line == Line::Jump,
     }
 }
 
-/// 一台主机的线程：连上、订阅、断了重连，直到这台被删、停用或重新开始（`generation` 变了以后由新线程接手）。
-fn run_host(inner: Arc<Inner>, id: String, mut wake: u64, generation: u64) {
+/// 第 `failures` 次没连上以后隔多久再试；在后台不试（等回到前台）。
+fn retry_after(inner: &Inner, failures: usize) -> Option<Duration> {
+    inner
+        .foreground()
+        .then(|| Duration::from_secs(RETRY[failures.min(RETRY.len() - 1)]))
+}
+
+/// 登录电脑、接上它的常驻进程：添加了电脑才连。
+fn dial_hub(inner: &Arc<Inner>) -> Option<anyhow::Result<(Arc<Session>, Connection)>> {
+    let (route, keys) = {
+        let state = inner.state.lock().unwrap();
+        (state.config.route()?, state.keys.clone())
+    };
+    let result = (|| {
+        let route = route?;
+        if keys.is_empty() {
+            anyhow::bail!("{}", fr_core::i18n::tr("此手机尚无密钥"));
+        }
+        let session = Session::open(&route, &keys, Via::Auto)?;
+        let (conn, timings) = session.connect()?;
+        log::info!(
+            "电脑：已连接，{:?}，{} ms（登录 {} ms，握手 {} ms）",
+            timings.line,
+            timings.total.as_millis(),
+            timings.target_login.as_millis(),
+            timings.handshake.as_millis()
+        );
+        Ok((session, conn))
+    })();
+    Some(result)
+}
+
+/// 连电脑没成：主机密钥变了、此手机的公钥被移除的不再自己重试。
+fn hub_failed(err: &anyhow::Error) -> (HostStatus, bool) {
+    let reason = format!("{err:#}");
+    if err.downcast_ref::<KeyChanged>().is_some() {
+        return (HostStatus::KeyChanged { reason }, false);
+    }
+    if err
+        .downcast_ref::<Rejected>()
+        .is_some_and(|rejected| !rejected.jump)
+    {
+        return (HostStatus::Revoked { reason }, false);
+    }
+    (HostStatus::Failed { reason }, true)
+}
+
+/// 电脑的线程：登录、接上它的常驻进程、订阅（名单交给 [`Inner::sync_servers`]），把会话交给各台；断了
+/// 重连，换了网络先登录新会话、连上了再换下旧的。直到重新开始（由新线程接手）。
+fn run_hub(inner: Arc<Inner>, mut wake: u64, generation: u64) {
     let mut failures = 0usize;
+    let mut session: Option<Arc<Session>> = None;
     let mut live: Option<Live> = None;
     loop {
-        // 新开的线程接手了（主机列表重读过）、这台删了
-        if !inner.owns(&id, generation) {
+        if !inner.owns(HUB, generation) {
             return;
         }
         if live.is_none() {
-            inner.set_status(&id, HostStatus::Connecting);
-            match dial(&inner, &id) {
+            inner.set_status(HUB, HostStatus::Connecting);
+            // 从头连：之前点的「重新连接」用不着了
+            inner.take_reroute(HUB);
+            // 会话还在（只是常驻进程那条断了）的接着用
+            let reused = session.clone().filter(|session| session.is_alive());
+            let dialed = match reused {
+                Some(session) => Some(session.connect().map(|(conn, _)| (session, conn))),
+                None => dial_hub(&inner),
+            };
+            // 连的时候重新开始了（重新添加、移除）：交给新线程
+            if !inner.owns(HUB, generation) {
+                return;
+            }
+            match dialed {
                 None => return,
-                Some(Ok((conn, line))) => {
+                Some(Ok((new, conn))) => {
                     failures = 0;
-                    inner.set_status(&id, connected(line));
-                    live = Some(subscribe(&inner, &id, Arc::new(conn)));
+                    inner.set_status(HUB, connected(new.line()));
+                    let machine = conn.hello.machine.clone();
+                    live = Some(subscribe(&inner, HUB, Arc::new(conn), Some(machine)));
+                    session = Some(new.clone());
+                    inner.set_session(Some(new), generation);
                 }
                 Some(Err(err)) => {
-                    let changed = err.downcast_ref::<KeyChanged>().is_some();
+                    session = None;
+                    inner.set_session(None, generation);
+                    let (status, retry) = hub_failed(&err);
+                    log::warn!("电脑：{err:#}");
+                    inner.set_status(HUB, status);
+                    // 密钥变了、公钥被移除的等人处理；别的过一会儿重试，在后台时等回到前台
+                    let limit = retry_after(&inner, failures).filter(|_| retry);
+                    failures += 1;
+                    match inner.wait(HUB, generation, wake, limit) {
+                        Some(next) => {
+                            if next != wake {
+                                failures = 0;
+                            }
+                            wake = next;
+                        }
+                        None => return,
+                    }
+                    continue;
+                }
+            }
+        }
+        // 连着：等信号（断了、换了网络、要重连）
+        let Some(next) = inner.wait(HUB, generation, wake, None) else {
+            return;
+        };
+        wake = next;
+        if !live.as_ref().is_some_and(|live| live.conn.is_alive()) {
+            live = None;
+            inner.set_session(None, generation);
+            continue;
+        }
+        if !inner.take_reroute(HUB) {
+            continue;
+        }
+        // 还连着（换了网络、点了重新连接）：先登录一个新会话，连上了再换下旧的
+        let dialed = dial_hub(&inner);
+        if !inner.owns(HUB, generation) {
+            return;
+        }
+        match dialed {
+            None => return,
+            Some(Ok((new, conn))) => {
+                // 先停掉旧的订阅，免得旧连接上晚到的列表盖掉新的
+                drop(live.take());
+                inner.set_status(HUB, connected(new.line()));
+                let machine = conn.hello.machine.clone();
+                live = Some(subscribe(&inner, HUB, Arc::new(conn), Some(machine)));
+                session = Some(new.clone());
+                inner.set_session(Some(new), generation);
+            }
+            Some(Err(err)) => {
+                log::warn!("电脑：换线路没连上，接着用原来的：{err:#}");
+                if !live.as_ref().is_some_and(|live| live.conn.is_alive()) {
+                    live = None;
+                    inner.set_session(None, generation);
+                }
+            }
+        }
+    }
+}
+
+/// 经电脑连接一台：在电脑的会话上开一条通道，请电脑的常驻进程转接过去。名单里没了、停用了是 None。
+fn dial_host(
+    inner: &Arc<Inner>,
+    id: &str,
+    session: &Arc<Session>,
+) -> Option<anyhow::Result<Connection>> {
+    let name = {
+        let state = inner.state.lock().unwrap();
+        let server = state.servers.iter().find(|server| server.id == id)?;
+        if server.disabled {
+            return None;
+        }
+        server.name.clone()
+    };
+    let result = (|| {
+        let (conn, _) = session.connect()?;
+        // 不问人：要密码、要确认主机密钥的算连不上（手机上没有弹窗），电脑上存了的照用
+        let options = HostOptions {
+            quiet: true,
+            name: Some(name),
+            ..Default::default()
+        };
+        runtime().block_on(conn.onward(id, options))
+    })();
+    Some(result)
+}
+
+/// 经电脑连接的一台主机的线程：等电脑的会话，经它连上、订阅；断了重连，电脑换了会话跟着换（先连新的
+/// 再换下旧的）。直到这台从名单里删掉、停用或重新开始。
+fn run_host(inner: Arc<Inner>, id: String, mut wake: u64, generation: u64) {
+    let mut failures = 0usize;
+    // 连着的和连它时电脑的会话是第几个
+    let mut live: Option<(Live, u64)> = None;
+    loop {
+        if !inner.owns(&id, generation) {
+            return;
+        }
+        let (session, session_gen) = inner.session();
+        let reroute = inner.take_reroute(&id);
+        let current = live
+            .as_ref()
+            .is_some_and(|(live, used)| *used == session_gen && live.conn.is_alive() && !reroute);
+        if !current {
+            let Some(session) = session else {
+                drop(live.take());
+                inner.set_status(&id, HostStatus::Unavailable);
+                match inner.wait(&id, generation, wake, None) {
+                    Some(next) => wake = next,
+                    None => return,
+                }
+                continue;
+            };
+            if live.is_none() {
+                inner.set_status(&id, HostStatus::Connecting);
+            }
+            let dialed = dial_host(&inner, &id, &session);
+            // 连的时候这台删了、停用了、重新开始了
+            if !inner.owns(&id, generation) {
+                return;
+            }
+            match dialed {
+                None => return,
+                Some(Ok(conn)) => {
+                    failures = 0;
+                    // 换下旧的（旧会话上的、断了的）
+                    drop(live.take());
+                    inner.set_status(&id, connected(session.line()));
+                    live = Some((subscribe(&inner, &id, Arc::new(conn), None), session_gen));
+                }
+                Some(Err(err)) => {
                     let reason = format!("{err:#}");
                     log::warn!("{id}：{reason}");
-                    inner.set_status(
-                        &id,
-                        match changed {
-                            true => HostStatus::KeyChanged { reason },
-                            false => HostStatus::Failed { reason },
-                        },
-                    );
-                    // 密钥变了等人处理；别的过一会儿重试，在后台时等回到前台
-                    let limit = match changed || !inner.state.lock().unwrap().foreground {
-                        true => None,
-                        false => Some(Duration::from_secs(RETRY[failures.min(RETRY.len() - 1)])),
-                    };
+                    // 登录被拒绝、主机密钥变了：要在电脑上处理，自己再试也一样
+                    let needs_user =
+                        fr_channel::login_failure(&err).is_some_and(|failure| failure.needs_user());
+                    if !live.as_ref().is_some_and(|(live, _)| live.conn.is_alive()) {
+                        live = None;
+                        inner.set_status(&id, HostStatus::Failed { reason });
+                    }
+                    let limit = retry_after(&inner, failures).filter(|_| !needs_user);
                     failures += 1;
                     match inner.wait(&id, generation, wake, limit) {
                         Some(next) => {
@@ -823,34 +1150,10 @@ fn run_host(inner: Arc<Inner>, id: String, mut wake: u64, generation: u64) {
                 }
             }
         }
-        // 连着：等信号（断了、换了网络、要重连、主机列表变了）
+        // 连着：等信号（断了、电脑换了会话、要重连）
         let Some(next) = inner.wait(&id, generation, wake, None) else {
             return;
         };
         wake = next;
-        let alive = live.as_ref().is_some_and(|live| live.conn.is_alive());
-        if !alive {
-            live = None;
-            continue;
-        }
-        if !inner.take_reroute(&id) {
-            continue;
-        }
-        // 还连着（换了网络、点了重新连接）：先连一条新的，连上了再换下旧的
-        match dial(&inner, &id) {
-            None => return,
-            Some(Ok((conn, line))) => {
-                // 先停掉旧的订阅，免得旧连接上晚到的列表盖掉新的
-                drop(live.take());
-                inner.set_status(&id, connected(line));
-                live = Some(subscribe(&inner, &id, Arc::new(conn)));
-            }
-            Some(Err(err)) => {
-                log::warn!("{id}：换线路没连上，接着用原来的：{err:#}");
-                if !live.as_ref().is_some_and(|live| live.conn.is_alive()) {
-                    live = None;
-                }
-            }
-        }
     }
 }

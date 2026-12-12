@@ -1,14 +1,15 @@
-//! 添加手机（配对）：电脑「设置 → 手机」出二维码，手机扫码后经 SSH 添加主机（见 docs 的
-//! `Android客户端/计划.md`「配对」）。
+//! 添加手机（配对）：电脑「设置 → 手机」出二维码，手机扫码后经 SSH 登录这台电脑（见 docs 的
+//! `Android客户端/计划.md`「配对」）。手机只登录这一台；名单里的其他主机经它的常驻进程连接（`hello`
+//! 带主机的 id），不在它们上面登记手机。
 //!
-//! 1. 电脑用本机的 `ssh-keygen` 生成一把一次性的临时密钥，经已有的连接请各主机的 kuaid 登记它
-//!    （`pair.start`）：`authorized_keys` 里一行，只能运行 `kuai --pair <编号>`；跳板机上的只能转发到
-//!    选中的主机。[`TTL`] 内有效，用一次就删。
-//! 2. 二维码（[`Qr`]）带临时私钥、各主机的地址、账户、主机公钥和编号。
+//! 1. 电脑用本机的 `ssh-keygen` 生成一把一次性的临时密钥，请本机的 kuaid 登记它（`pair.start`）：
+//!    `authorized_keys` 里一行，只能运行 `kuai --pair <编号>`；跳板机上的只能转发到这台电脑。[`TTL`]
+//!    内有效，用一次就删。
+//! 2. 二维码（[`Qr`]）带临时私钥、这台电脑的地址、账户、主机公钥和编号，以及经它连接的主机的名字。
 //! 3. 手机按二维码核对主机公钥（登录前），用临时密钥登录，把自己的公钥交给 `kuai --pair`
 //!    （[`Hello`]）；两边各自算出同一个确认码（[`confirm_code`]），电脑上点「允许」（`pair.answer`）。
 //! 4. `kuai --pair` 把手机的公钥写进 `authorized_keys`（跳板机上只许转发），回答手机（[`Reply`]）；
-//!    手机再用自己的密钥逐台试连。
+//!    手机再用自己的密钥试连这台电脑。
 //!
 //! 手机的公钥那一行带注释 [`PHONE_MARK`]，电脑列出、移除手机（`phone.list`、`phone.remove`）认它。
 
@@ -23,9 +24,10 @@ pub const ANSWER: u64 = 120;
 pub const PHONE_MARK: &str = "kuai-phone:";
 /// 临时密钥那一行的注释开头：`kuai-pair:<编号>`
 pub const PAIR_MARK: &str = "kuai-pair:";
-/// 二维码的格式版本：读得懂的最高一版。2：跳板机是 SSH 主机（不装常驻进程，[`QrHost::t`] 是空的），
-/// 手机只经它转发、不在它上面交公钥
-pub const QR_VERSION: u32 = 2;
+/// 二维码的格式版本。2：跳板机可以是 SSH 主机（不装常驻进程，[`QrHost::t`] 是空的），手机只经它转发、
+/// 不在它上面交公钥。3：手机只登录这台电脑（[`Qr::h`] 只有它），其他主机经它连接（[`Qr::s`]）；
+/// 1、2 两版是手机逐台登录，不再读
+pub const QR_VERSION: u32 = 3;
 
 /// `pair.start` 的参数。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,7 +140,11 @@ pub struct Qr {
     /// 公钥由电脑写进去
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub j: Option<QrHost>,
+    /// 手机登录的那台电脑（第 3 版起只有一台）
     pub h: Vec<QrHost>,
+    /// 经这台电脑连接的主机的名字（手机核对时列出）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub s: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,10 +176,10 @@ fn is_ssh_port(port: &u16) -> bool {
 pub const QR_PREFIX: &str = "kuai-pair:";
 
 impl Qr {
-    /// 写进二维码的文字。版本写用到的最低一版：旧版手机照样扫得了用不到新东西的码。
+    /// 写进二维码的文字（版本写 [`QR_VERSION`]：旧版手机按逐台登录添加，读到它时提示更新）。
     pub fn encode(&self) -> String {
         let qr = Qr {
-            v: self.needs(),
+            v: QR_VERSION,
             ..self.clone()
         };
         format!(
@@ -182,29 +188,28 @@ impl Qr {
         )
     }
 
-    /// 要哪一版的手机才读得懂。
-    pub fn needs(&self) -> u32 {
-        match &self.j {
-            Some(jump) if jump.t.is_empty() => 2,
-            _ => 1,
-        }
-    }
-
-    /// 读二维码；不是配对的码、版本不认得是 None。
+    /// 读二维码；不是配对的码、不是这一版是 None。
     pub fn decode(text: &str) -> Option<Qr> {
         let qr: Qr = serde_json::from_str(text.trim().strip_prefix(QR_PREFIX)?).ok()?;
-        (1..=QR_VERSION).contains(&qr.v).then_some(qr)
+        (qr.v == QR_VERSION).then_some(qr)
     }
 
     /// 是配对的码，但要更新版的手机才读得懂。
     pub fn too_new(text: &str) -> bool {
-        let Some(json) = text.trim().strip_prefix(QR_PREFIX) else {
-            return false;
-        };
+        Self::version(text).is_some_and(|v| v > u64::from(QR_VERSION))
+    }
+
+    /// 是配对的码，但是旧版电脑生成的（手机逐台登录的那种）。
+    pub fn too_old(text: &str) -> bool {
+        Self::version(text).is_some_and(|v| v < u64::from(QR_VERSION))
+    }
+
+    fn version(text: &str) -> Option<u64> {
+        let json = text.trim().strip_prefix(QR_PREFIX)?;
         serde_json::from_str::<serde_json::Value>(json)
-            .ok()
-            .and_then(|value| value.get("v")?.as_u64())
-            .is_some_and(|v| v > u64::from(QR_VERSION))
+            .ok()?
+            .get("v")?
+            .as_u64()
     }
 
     /// 临时私钥还原成 OpenSSH 格式。
@@ -441,7 +446,7 @@ mod tests {
     #[test]
     fn 二维码读写() {
         let qr = Qr {
-            v: 1,
+            v: QR_VERSION,
             b: "b1".into(),
             k: "AAAA".into(),
             j: None,
@@ -453,29 +458,33 @@ mod tests {
                 k: "ssh-ed25519 AAAAC3".into(),
                 t: "t1".into(),
             }],
+            s: vec!["build".into(), "gpu".into()],
         };
         let text = qr.encode();
         assert!(text.starts_with(QR_PREFIX));
         // 默认端口不写
         assert!(!text.contains("\"p\""));
+        assert!(text.contains("\"v\":3"));
         assert_eq!(Qr::decode(&text), Some(qr.clone()));
         assert_eq!(Qr::decode("https://example.com"), None);
-        // 用不到新东西的写第 1 版（旧版手机照样扫）；跳板机是 SSH 主机的写第 2 版
-        assert!(text.contains("\"v\":1"));
-        let ssh = Qr {
-            j: Some(QrHost {
-                t: String::new(),
-                ..qr.h[0].clone()
-            }),
-            ..qr
+        assert!(!Qr::too_new(&text) && !Qr::too_old(&text));
+        // 没有经它连接的主机：不写那一项
+        let alone = Qr {
+            s: Vec::new(),
+            ..qr.clone()
         };
-        let text = ssh.encode();
-        assert!(text.contains("\"v\":2"));
-        assert_eq!(Qr::decode(&text).map(|qr| qr.j), Some(ssh.j));
-        assert!(!Qr::too_new(&text));
-        let newer = text.replace("\"v\":2", "\"v\":9");
+        assert!(!alone.encode().contains("\"s\""));
+        assert_eq!(Qr::decode(&alone.encode()), Some(alone));
+        // 旧版电脑生成的（逐台登录）不读，认得出是旧的；新版的认得出要更新手机
+        for old in [1, 2] {
+            let text = text.replace("\"v\":3", &format!("\"v\":{old}"));
+            assert_eq!(Qr::decode(&text), None);
+            assert!(Qr::too_old(&text) && !Qr::too_new(&text));
+        }
+        let newer = text.replace("\"v\":3", "\"v\":9");
         assert_eq!(Qr::decode(&newer), None);
-        assert!(Qr::too_new(&newer));
+        assert!(Qr::too_new(&newer) && !Qr::too_old(&newer));
+        assert!(!Qr::too_old("https://example.com"));
         let pem =
             "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\ndef\n-----END OPENSSH PRIVATE KEY-----\n";
         assert_eq!(compact_private_key(pem), "abcdef");
