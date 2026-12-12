@@ -29,13 +29,13 @@ use fr_git::repo;
 use fr_term::{term_board, terminal};
 use fr_ui::app_state::AppState;
 use fr_ui::{
-    AddHost, CloseTab, DiffExtendDown, DiffExtendUp, DiffLineDown, DiffLineUp, Fetch, FindCommit,
-    GoBack, GoForward, GoToHead, NewBranch, NewTerminal, NextProgram, NextTab, OpenSettings,
-    OpenTerminal, PickNewTerminal, PopStash, PrevProgram, PrevTab, Pull, Push, QuickOpen, Refresh,
-    SaveFile, ShowChanges, ShowFiles, ShowHistory, ShowSsh, ShowTerminals, StashChanges,
-    ToggleFrameOverlay, TogglePreview, ToggleSidebar, app_state, app_title, appearance, autostart,
-    desktop, fonts, hooks, instance, keymap, packaging, presets, redirect_guard, secrets, settings,
-    toast,
+    AddSshHost, CloseTab, DiffExtendDown, DiffExtendUp, DiffLineDown, DiffLineUp, Fetch,
+    FindCommit, GoBack, GoForward, GoToHead, NewBranch, NewTerminal, NextProgram, NextTab,
+    OpenSettings, OpenTerminal, PickNewTerminal, PopStash, PrevProgram, PrevTab, Pull, Push,
+    QuickOpen, Refresh, SaveFile, ShowChanges, ShowFiles, ShowHistory, ShowSsh, ShowTerminals,
+    StashChanges, ToggleFrameOverlay, TogglePreview, ToggleSidebar, app_state, app_title,
+    appearance, autostart, desktop, fonts, hooks, instance, keymap, packaging, presets,
+    redirect_guard, secrets, settings, toast,
 };
 use futures::StreamExt as _;
 use gpui_kit::component::input::{MoveToNextWord, MoveToPreviousWord};
@@ -555,7 +555,7 @@ fn main() {
             workspace_action::<OpenSettings>(cx, |ws, window, cx| ws.toggle_settings(window, cx));
             workspace_action::<ShowTerminals>(cx, |ws, window, cx| ws.toggle_terms(window, cx));
             workspace_action::<ShowSsh>(cx, |ws, window, cx| ws.show_ssh(window, cx));
-            workspace_action::<AddHost>(cx, |ws, window, cx| ws.add_host(window, cx));
+            workspace_action::<AddSshHost>(cx, |ws, window, cx| ws.add_ssh_host(window, cx));
             workspace_action::<PickNewTerminal>(cx, |ws, window, cx| {
                 ws.pick_new_terminal(window, cx)
             });

@@ -1515,11 +1515,15 @@ impl Auth {
     }
 }
 
-/// 手机的跳板机：名单里的一台主机，手机连它用的地址（经端口转发对外时和电脑上的不同）。
+/// 手机的跳板机：名单里的一台主机，或者 SSH 页的一台主机（不装常驻进程，由存着它的那台登录上去写手机
+/// 的公钥）；手机连它用的地址（经端口转发对外时和电脑上的不同）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhoneJump {
-    /// 主机的 id
+    /// 名单里主机的 id；SSH 页的主机是存着它的那台（本机是空的）
     pub server: String,
+    /// SSH 页的主机的 id；None 是 `server` 自己
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<String>,
     /// 手机连它用的 `地址:端口`；空的是和主机地址一样
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub address: String,

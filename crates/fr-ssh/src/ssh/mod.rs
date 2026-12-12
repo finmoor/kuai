@@ -935,9 +935,8 @@ impl SshPage {
         cx.notify();
     }
 
-    /// 「添加 SSH 主机」：表单页。
-    /// 「添加 SSH 主机」：主机页左边选着分组时，新主机放进这个分组。
-    fn add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 「添加 SSH 主机」：表单页。主机页左边选着分组时，新主机放进这个分组。
+    pub fn add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let groups = self.app.read(cx).ssh_groups(&self.home);
         let group = match self.current_filter(fr_core::store::GroupTree(&groups)) {
             hosts::Filter::Group(id) => Some(id),

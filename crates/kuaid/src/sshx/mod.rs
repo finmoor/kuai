@@ -11,6 +11,7 @@ pub mod forward;
 pub mod keys;
 pub mod load;
 pub mod login;
+pub mod phone;
 pub mod record;
 pub mod secrets;
 pub mod sftp;
@@ -170,6 +171,27 @@ pub fn subsystem(dial: &Dial, host: &str, name: &str) -> Result<(Command, Vec<St
         };
     }
     Ok((sub, tags))
+}
+
+/// 同 [`command`]，不运行命令：标准输入输出接到经 `host` 连过去的 `address`（`ssh -W`）。
+pub fn stdio_forward(dial: &Dial, host: &str, address: &str) -> Result<(Command, Vec<String>)> {
+    let (cmd, tags) = command(dial, (host, ""), false)?;
+    let args: Vec<&std::ffi::OsStr> = cmd.get_args().collect();
+    let mut forward = Command::new(cmd.get_program());
+    // 最后一个是远程命令（空的），不要
+    for arg in &args[..args.len().saturating_sub(1)] {
+        if *arg == "--" {
+            forward.args(["-W", address]);
+        }
+        forward.arg(arg);
+    }
+    for (name, value) in cmd.get_envs() {
+        match value {
+            Some(value) => forward.env(name, value),
+            None => forward.env_remove(name),
+        };
+    }
+    Ok((forward, tags))
 }
 
 /// [`command`]，密码转发要的环境变量（`askpass_env`，没开成是空的）由调用的给。

@@ -2,7 +2,8 @@
 //!
 //! 1. 读二维码（[`Core::pair_read`]）：列出将访问的主机和账户。
 //! 2. 添加（[`Core::pair_run`]）：按二维码核对主机密钥后用临时密钥登录（有跳板机时先登录它，内网主机
-//!    经它转发），各台把此手机的公钥交给 `kuai --pair`，显示确认码，等电脑上「允许」。
+//!    经它转发），各台把此手机的公钥交给 `kuai --pair`，显示确认码，等电脑上「允许」。跳板机是 SSH
+//!    主机（不装常驻进程）时只经它转发，手机的公钥由电脑写进去。
 //! 3. 各台登记好以后用此手机的密钥逐台试连（内网主机经跳板机：在家添加，出门也能用），通过的写进
 //!    主机列表。
 
@@ -96,13 +97,21 @@ fn view(host: &QrHost) -> PairHost {
 
 /// 跳板机也是要添加的主机时它的登记单号：电脑上只开了一张，手机只登录、交换一次。
 fn shared(qr: &Qr) -> Option<&str> {
-    let jump = qr.j.as_ref()?;
+    let jump = qr.j.as_ref().filter(|jump| !jump.t.is_empty())?;
     qr.h.iter()
         .any(|host| host.t == jump.t)
         .then_some(jump.t.as_str())
 }
 
+/// 跳板机是 SSH 主机：不装常驻进程，没有登记单，只经它转发。
+fn forward_only(qr: &Qr) -> bool {
+    qr.j.as_ref().is_some_and(|jump| jump.t.is_empty())
+}
+
 fn read(text: &str) -> Result<Qr> {
+    if Qr::too_new(text) {
+        bail!("{}", tr("请更新 Kuai 安卓版后再扫描"));
+    }
     let qr = Qr::decode(text)
         .ok_or_else(|| anyhow!("{}", tr("不是 Kuai 的添加主机二维码，或版本不兼容")))?;
     if qr.h.is_empty() {
@@ -291,6 +300,11 @@ async fn register(
         let Some(handle) = &jump else {
             return Ok(());
         };
+        if forward_only(qr) {
+            // 电脑上允许时写进此手机的公钥；完没完看下面各台
+            jump_step(PairStep::Waiting);
+            return Ok(());
+        }
         let result = exchange(handle, hello, code, || jump_step(PairStep::Waiting)).await;
         match &result {
             // 也是要添加的主机：「完成」等试连过了再报
@@ -343,6 +357,9 @@ async fn register(
         let _ = handle
             .disconnect(russh::Disconnect::ByApplication, "", "")
             .await;
+        if forward_only(qr) {
+            listener.step(JUMP_INDEX, PairStep::Done);
+        }
     }
     if let Err(err) = jumped {
         // 跳板机没登记上：经它的主机都试连不了

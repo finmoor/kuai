@@ -2,8 +2,8 @@
 //! 手机、跳板机、「添加手机…」。
 //!
 //! 手机的公钥只记在各主机的 `authorized_keys` 里（`phone.list` 读出来按公钥合并），不另存；跳板机记在
-//! 设置里（[`PhoneJump`]），要是名单里的主机。添加的做法见 [`fr_core::pair`]：检查各台、生成二维码、
-//! 手机交上公钥后核对确认码、点「允许」。
+//! 设置里（[`PhoneJump`]），是名单里的主机或 SSH 页的主机（[`Jumper`]）。添加的做法见
+//! [`fr_core::pair`]：检查各台、生成二维码、手机交上公钥后核对确认码、点「允许」。
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Weak};
@@ -12,10 +12,12 @@ use std::time::{Duration, Instant};
 use fr_channel::Connection;
 use fr_core::i18n::tr;
 use fr_core::pair::{Phase, Qr, QrHost, Start, TTL};
-use fr_core::protocol::CAP_PAIR;
+use fr_core::protocol::{CAP_PAIR, CAP_SSH_PAIR};
 use fr_core::tf;
 use fr_ui::app_state::AppState;
+use fr_ui::machines::LOCAL;
 use fr_ui::settings::PhoneJump;
+use futures::future::BoxFuture;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -160,6 +162,90 @@ fn pair_conn(app: &AppState, id: &str) -> Result<Arc<Connection>, String> {
     }
 }
 
+/// 跳板机：名单里的主机（装着常驻进程，配对那一套它自己做），或者 SSH 页的主机（不装常驻进程，存着
+/// 它的那台登录上去改它的 `authorized_keys`，见 [`fr_core::pair::SshJump`]）。
+#[derive(Clone)]
+struct Jumper {
+    conn: Arc<Connection>,
+    /// SSH 页的主机的 id；None 是 `conn` 那台自己
+    ssh: Option<String>,
+}
+
+impl Jumper {
+    fn of(app: &AppState, jump: &PhoneJump) -> Result<Jumper, String> {
+        let Some(id) = &jump.ssh else {
+            let conn = pair_conn(app, &jump.server)?;
+            return Ok(Jumper { conn, ssh: None });
+        };
+        let conn = app
+            .ssh_conn(&jump.server)
+            .ok_or_else(|| tr("未连接").to_string())?;
+        match conn.can(CAP_SSH_PAIR) {
+            true => Ok(Jumper {
+                conn,
+                ssh: Some(id.clone()),
+            }),
+            false => Err(tr("此主机的常驻进程版本过旧，请更新").to_string()),
+        }
+    }
+
+    fn check(&self) -> BoxFuture<'static, anyhow::Result<fr_core::pair::Check>> {
+        match &self.ssh {
+            None => self.conn.pair_check(),
+            Some(host) => self.conn.ssh_pair_check(host),
+        }
+    }
+
+    /// 经它试连 `主机:端口` 的 SSH。
+    fn probe(&self, address: &str) -> BoxFuture<'static, anyhow::Result<()>> {
+        match &self.ssh {
+            None => self.conn.pair_probe(address),
+            Some(host) => self.conn.ssh_pair_probe(host, address),
+        }
+    }
+
+    fn start(&self, start: &Start) -> BoxFuture<'static, anyhow::Result<fr_core::pair::Ticket>> {
+        match &self.ssh {
+            None => self.conn.pair_start(start),
+            Some(host) => self.conn.ssh_pair_start(host, start),
+        }
+    }
+
+    fn cancel(&self, id: &str) -> BoxFuture<'static, anyhow::Result<()>> {
+        match &self.ssh {
+            None => self.conn.pair_cancel(id),
+            Some(host) => self.conn.ssh_pair_cancel(host, id),
+        }
+    }
+
+    fn phones(&self) -> BoxFuture<'static, anyhow::Result<Vec<fr_core::pair::Phone>>> {
+        match &self.ssh {
+            None => self.conn.phone_list(),
+            Some(host) => self.conn.ssh_phone_list(host),
+        }
+    }
+
+    fn remove_phone(&self, key: &str) -> BoxFuture<'static, anyhow::Result<()>> {
+        match &self.ssh {
+            None => self.conn.phone_remove(key),
+            Some(host) => self.conn.ssh_phone_remove(host, key),
+        }
+    }
+}
+
+/// 跳板机的名字、ssh 目标；名单里、SSH 页里删掉了的是 None。
+fn jump_info(app: &AppState, jump: &PhoneJump) -> Option<(String, String)> {
+    match &jump.ssh {
+        None => (app.settings.server(&jump.server))
+            .map(|server| (server.name.clone(), server.destination.clone())),
+        Some(id) => {
+            let host = app.ssh_host(&jump.server, id)?;
+            let destination = app.ssh_destination(&jump.server, &host);
+            Some((host.name, destination))
+        }
+    }
+}
+
 fn muted_text(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .text_xs()
@@ -187,8 +273,8 @@ fn card() -> Div {
 struct PhoneRow {
     name: String,
     key: String,
-    /// 登记着它的主机（id、名字）
-    hosts: Vec<(String, String)>,
+    /// 登记着它的（名单里主机的 id，SSH 页的主机当跳板机的是 None；名字）
+    hosts: Vec<(Option<String>, String)>,
 }
 
 pub struct PhonesPage {
@@ -232,27 +318,51 @@ impl PhonesPage {
             .collect()
     }
 
+    /// 跳板机是 SSH 页的主机：它和名字（名单里的主机已经在 [`Self::conns`] 里）。
+    fn ssh_jump(&self, cx: &App) -> Option<(Jumper, String)> {
+        let app = self.app.read(cx);
+        let jump = app
+            .settings
+            .phone_jump
+            .as_ref()
+            .filter(|jump| jump.ssh.is_some())?;
+        let (name, _) = jump_info(app, jump)?;
+        Some((Jumper::of(app, jump).ok()?, name))
+    }
+
     /// 读各台登记的手机；`force` 以外只在连接变了时读。
     fn refresh(&mut self, force: bool, cx: &mut Context<Self>) {
-        let conns = self.conns(cx);
-        let same = conns.len() == self.read_from.len()
-            && conns
+        let mut reads: Vec<(Option<String>, String, Jumper)> = self
+            .conns(cx)
+            .into_iter()
+            .map(|(id, name, conn)| (Some(id), name, Jumper { conn, ssh: None }))
+            .collect();
+        reads.extend(self.ssh_jump(cx).map(|(jumper, name)| (None, name, jumper)));
+        let marks: Vec<(String, Weak<Connection>)> = reads
+            .iter()
+            .map(|(id, _, jumper)| {
+                let mark = id
+                    .clone()
+                    .or_else(|| jumper.ssh.clone())
+                    .unwrap_or_default();
+                (mark, Arc::downgrade(&jumper.conn))
+            })
+            .collect();
+        let same = marks.len() == self.read_from.len()
+            && marks
                 .iter()
                 .zip(&self.read_from)
-                .all(|((id, _, conn), (read, weak))| {
-                    id == read && weak.upgrade().is_some_and(|old| Arc::ptr_eq(&old, conn))
+                .all(|((id, conn), (read, weak))| {
+                    id == read && weak.upgrade().is_some() && Weak::ptr_eq(conn, weak)
                 });
         if self.reading || (same && !force) {
             return;
         }
         self.reading = true;
-        self.read_from = conns
-            .iter()
-            .map(|(id, _, conn)| (id.clone(), Arc::downgrade(conn)))
-            .collect();
-        let asks: Vec<_> = conns
+        self.read_from = marks;
+        let asks: Vec<_> = reads
             .into_iter()
-            .map(|(id, name, conn)| (id, name, conn.phone_list()))
+            .map(|(id, name, jumper)| (id, name, jumper.phones()))
             .collect();
         cx.spawn(async move |this, cx| {
             let mut rows: BTreeMap<String, PhoneRow> = BTreeMap::new();
@@ -333,8 +443,17 @@ impl PhonesPage {
             .hosts
             .iter()
             .map(|(id, name)| {
-                let call = pair_conn(app, id).map(|conn| conn.phone_remove(&phone.key));
-                (name.clone(), call)
+                let jumper = match id {
+                    Some(id) => pair_conn(app, id).map(|conn| Jumper { conn, ssh: None }),
+                    None => match &app.settings.phone_jump {
+                        Some(jump) => Jumper::of(app, jump),
+                        None => Err(tr("未设置").to_string()),
+                    },
+                };
+                (
+                    name.clone(),
+                    jumper.map(|jumper| jumper.remove_phone(&phone.key)),
+                )
             })
             .collect();
         self.removing.insert(phone.key.clone());
@@ -366,18 +485,16 @@ impl PhonesPage {
     }
 
     fn jump_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let settings = &self.app.read(cx).settings;
-        let jump = settings
-            .phone_jump
-            .as_ref()
-            .and_then(|jump| Some((jump, settings.server(&jump.server)?)));
+        let app = self.app.read(cx);
+        let jump =
+            (app.settings.phone_jump.as_ref()).and_then(|jump| Some((jump, jump_info(app, jump)?)));
         let (title, hint, button) = match jump {
-            Some((jump, server)) => {
+            Some((jump, (name, destination))) => {
                 let address = match jump.address.is_empty() {
-                    true => server.destination.clone(),
+                    true => destination,
                     false => jump.address.clone(),
                 };
-                (server.name.clone(), address, tr("更改…"))
+                (name, address, tr("更改…"))
             }
             None => (
                 tr("未设置").to_string(),
@@ -516,9 +633,12 @@ impl Render for PhonesPage {
 
 /// 一台候选的跳板机。
 struct JumpChoice {
-    id: String,
+    /// 是哪一台（`address` 不用）
+    jump: PhoneJump,
     name: String,
     destination: String,
+    /// 「SSH 主机」「主机」
+    kind: String,
     /// 解析出来的地址；还在解析是 None
     address: Option<Address>,
     /// 内网地址：手机在外面连不到，要填端口转发后的地址
@@ -528,7 +648,7 @@ struct JumpChoice {
 struct JumpPicker {
     app: Entity<AppState>,
     choices: Vec<JumpChoice>,
-    picked: Option<String>,
+    picked: Option<PhoneJump>,
     /// 手机连接的地址
     input: Entity<InputState>,
     /// 检查结果：None 正在检查；Some(Ok) 能用；Some(Err) 原因
@@ -541,21 +661,54 @@ impl Closing for JumpPicker {
     fn closing(&mut self, _: &mut Context<Self>) {}
 }
 
-impl JumpPicker {
-    fn new(app: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let settings = &app.read(cx).settings;
-        let current = settings.phone_jump.clone();
-        let choices: Vec<JumpChoice> = settings
-            .servers()
-            .iter()
-            .map(|server| JumpChoice {
-                id: server.id.clone(),
-                name: server.name.clone(),
-                destination: server.destination.clone(),
+/// 候选的跳板机：SSH 页的主机（各台存着的）在前，名单里的主机在后。
+fn jump_choices(app: &AppState) -> Vec<JumpChoice> {
+    let servers = app.settings.servers();
+    let homes = std::iter::once(LOCAL.to_string()).chain(servers.iter().map(|s| s.id.clone()));
+    let mut choices = Vec::new();
+    for home in homes {
+        let kind = match home == LOCAL {
+            true => tr("SSH 主机").to_string(),
+            false => tf!("SSH 主机 · {host}", host = app.machine_name(&home)),
+        };
+        for host in app.ssh_hosts(&home) {
+            choices.push(JumpChoice {
+                jump: PhoneJump {
+                    server: home.clone(),
+                    ssh: Some(host.id.clone()),
+                    address: String::new(),
+                },
+                name: host.name.clone(),
+                destination: app.ssh_destination(&home, &host),
+                kind: kind.clone(),
                 address: None,
                 private: false,
-            })
-            .collect();
+            });
+        }
+    }
+    choices.extend(servers.iter().map(|server| JumpChoice {
+        jump: PhoneJump {
+            server: server.id.clone(),
+            ..PhoneJump::default()
+        },
+        name: server.name.clone(),
+        destination: server.destination.clone(),
+        kind: tr("主机").to_string(),
+        address: None,
+        private: false,
+    }));
+    choices
+}
+
+/// 跳板机是哪一台（不看地址）。
+fn same_jump(a: &PhoneJump, b: &PhoneJump) -> bool {
+    a.server == b.server && a.ssh == b.ssh
+}
+
+impl JumpPicker {
+    fn new(app: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let current = app.read(cx).settings.phone_jump.clone();
+        let choices = jump_choices(app.read(cx));
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("公网地址:端口")));
         if let Some(jump) = &current
             && !jump.address.is_empty()
@@ -564,38 +717,40 @@ impl JumpPicker {
             input.update(cx, |state, cx| state.set_value(address, window, cx));
         }
         // 各台的地址：在后台解析
-        let destinations: Vec<(String, String)> = choices
+        let destinations: Vec<(PhoneJump, String)> = choices
             .iter()
-            .map(|choice| (choice.id.clone(), choice.destination.clone()))
+            .map(|choice| (choice.jump.clone(), choice.destination.clone()))
             .collect();
         cx.spawn_in(window, async move |this, cx| {
             let resolved = cx
                 .background_spawn(async move {
                     destinations
                         .into_iter()
-                        .map(|(id, destination)| {
+                        .map(|(jump, destination)| {
                             let address = resolve(&destination);
                             let private = address.as_ref().is_some_and(|address| {
                                 fr_core::pair::private_host(&address.host, address.port)
                             });
-                            (id, address, private)
+                            (jump, address, private)
                         })
                         .collect::<Vec<_>>()
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                for (id, address, private) in resolved {
-                    if let Some(choice) = this.choices.iter_mut().find(|choice| choice.id == id) {
+                for (jump, address, private) in resolved {
+                    if let Some(choice) =
+                        (this.choices.iter_mut()).find(|choice| same_jump(&choice.jump, &jump))
+                    {
                         choice.address = address;
                         choice.private = private;
                     }
                 }
                 // 公网的排前面：一般选它
                 this.choices.sort_by_key(|choice| choice.private);
-                if let Some(id) = this.picked.clone() {
+                if let Some(jump) = this.picked.clone() {
                     // 存的是「同主机地址」（空）：填上解析出来的，看得出现在用哪个
                     let fill = this.input.read(cx).value().trim().is_empty();
-                    this.pick(id, fill, window, cx);
+                    this.pick(jump, fill, window, cx);
                 }
                 cx.notify();
             })
@@ -612,16 +767,17 @@ impl JumpPicker {
             _typing: typing,
         };
         if let Some(jump) = current {
-            this.picked = Some(jump.server);
+            this.picked = Some(jump);
             this.check = Some(Ok(String::new()));
         }
         this
     }
 
     /// 选一台：填上它的地址（`fill`；内网地址不填，等人填端口转发后的），登录上去检查。
-    fn pick(&mut self, id: String, fill: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.picked = Some(id.clone());
-        if fill && let Some(choice) = self.choices.iter().find(|choice| choice.id == id) {
+    fn pick(&mut self, jump: PhoneJump, fill: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.picked = Some(jump.clone());
+        let choice = (self.choices.iter()).find(|choice| same_jump(&choice.jump, &jump));
+        if fill && let Some(choice) = choice {
             let shown = match (&choice.address, choice.private) {
                 (Some(address), false) => address.shown(),
                 _ => String::new(),
@@ -629,9 +785,8 @@ impl JumpPicker {
             self.input
                 .update(cx, |state, cx| state.set_value(shown, window, cx));
         }
-        let conn = pair_conn(self.app.read(cx), &id);
-        let conn = match conn {
-            Ok(conn) => conn,
+        let jumper = match Jumper::of(self.app.read(cx), &jump) {
+            Ok(jumper) => jumper,
             Err(why) => {
                 self.check = Some(Err(why));
                 cx.notify();
@@ -639,11 +794,15 @@ impl JumpPicker {
             }
         };
         self.check = None;
-        let ask = conn.pair_check();
+        let ask = jumper.check();
         cx.spawn(async move |this, cx| {
             let result = ask.await;
             this.update(cx, |this, cx| {
-                if this.picked.as_deref() != Some(id.as_str()) {
+                if !this
+                    .picked
+                    .as_ref()
+                    .is_some_and(|picked| same_jump(picked, &jump))
+                {
                     return;
                 }
                 this.check = Some(match result {
@@ -662,14 +821,14 @@ impl JumpPicker {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(server) = self.picked.clone() else {
+        let Some(jump) = self.picked.clone() else {
             return;
         };
         let typed = self.input.read(cx).value().trim().to_string();
         let default = self
             .choices
             .iter()
-            .find(|choice| choice.id == server)
+            .find(|choice| same_jump(&choice.jump, &jump))
             .and_then(|choice| choice.address.as_ref())
             .map(Address::shown);
         let address = match default.as_deref() == Some(typed.as_str()) {
@@ -677,7 +836,7 @@ impl JumpPicker {
             false => typed,
         };
         self.app.update(cx, |app, cx| {
-            app.update_settings(cx, |s| s.phone_jump = Some(PhoneJump { server, address }))
+            app.update_settings(cx, |s| s.phone_jump = Some(PhoneJump { address, ..jump }))
         });
         window.close_dialog(cx);
     }
@@ -689,12 +848,12 @@ impl JumpPicker {
         window.close_dialog(cx);
     }
 
-    /// 「添加主机…」：跳板机要是装着常驻进程的主机，没有就先添加。
+    /// 「添加 SSH 主机…」：到 SSH 页的添加表单，加好了再回来选。
     fn add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.close_dialog(cx);
         // 在这个窗口里发（App 的 dispatch_action 会再去借正在用的窗口，报 window not found）
         window.defer(cx, |window, cx| {
-            window.dispatch_action(Box::new(fr_ui::AddHost), cx)
+            window.dispatch_action(Box::new(fr_ui::AddSshHost), cx)
         });
     }
 }
@@ -704,14 +863,19 @@ impl Render for JumpPicker {
         let border = cx.theme().border;
         let had = self.app.read(cx).settings.phone_jump.is_some();
         let (muted, fg) = (cx.theme().muted_foreground, cx.theme().foreground);
-        let tag = |text: &'static str| div().text_xs().text_color(muted).child(tr(text));
         let mut rows: Vec<AnyElement> = self
             .choices
             .iter()
             .enumerate()
             .map(|(ix, choice)| {
-                let on = self.picked.as_deref() == Some(choice.id.as_str());
-                let id = choice.id.clone();
+                let on =
+                    (self.picked.as_ref()).is_some_and(|picked| same_jump(picked, &choice.jump));
+                let jump = choice.jump.clone();
+                let tag = match (&choice.address, choice.private) {
+                    (None, _) => choice.kind.clone(),
+                    (Some(_), true) => format!("{} · {}", choice.kind, tr("内网")),
+                    (Some(_), false) => format!("{} · {}", choice.kind, tr("公网")),
+                };
                 h_flex()
                     .px_3()
                     .py_2()
@@ -722,7 +886,7 @@ impl Render for JumpPicker {
                             .label(choice.name.clone())
                             .checked(on)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.pick(id.clone(), true, window, cx)
+                                this.pick(jump.clone(), true, window, cx)
                             })),
                     )
                     .child(
@@ -732,12 +896,7 @@ impl Render for JumpPicker {
                             .text_xs()
                             .text_color(muted),
                     )
-                    .when(choice.address.is_some(), |row| {
-                        row.child(match choice.private {
-                            true => tag("内网"),
-                            false => tag("公网"),
-                        })
-                    })
+                    .child(div().flex_none().text_xs().text_color(muted).child(tag))
                     .into_any_element()
             })
             .collect();
@@ -755,14 +914,13 @@ impl Render for JumpPicker {
                 .cursor_pointer()
                 .hover(|row| row.text_color(fg))
                 .child(Icon::new(IconName::Plus).small())
-                .child(tr("添加主机…"))
+                .child(tr("添加 SSH 主机…"))
                 .on_click(cx.listener(|this, _, window, cx| this.add_host(window, cx)))
                 .into_any_element(),
         );
-        let picked = self
-            .choices
-            .iter()
-            .find(|choice| Some(choice.id.as_str()) == self.picked.as_deref());
+        let picked = (self.choices.iter()).find(|choice| {
+            (self.picked.as_ref()).is_some_and(|picked| same_jump(picked, &choice.jump))
+        });
         let picked_private = picked.is_some_and(|choice| choice.private);
         let typed = self.input.read(cx).value().trim().to_string();
         // 填的是内网 IP：手机在外面连不到（经 VPN 的可以，只提醒）
@@ -885,6 +1043,25 @@ struct HostPick {
     on: bool,
 }
 
+/// 跳板机（设置里的）检查得怎样。
+struct JumpState {
+    setting: PhoneJump,
+    name: String,
+    /// 手机连它用的地址
+    address: Option<Address>,
+    check: Check,
+}
+
+/// 发在 SSH 页的主机（跳板机）上的临时密钥：它不装常驻进程，进度这边记。`Allowed` 是正在写手机的公钥。
+struct SshIssued {
+    jumper: Jumper,
+    name: String,
+    id: String,
+    /// 手机只许转发到这些地址
+    forward: Vec<String>,
+    phase: Phase,
+}
+
 /// 发出去的一张临时密钥（一台主机或跳板机上的）。
 struct Issued {
     server: String,
@@ -916,11 +1093,11 @@ struct AddPhone {
     app: Entity<AppState>,
     page: WeakEntity<PhonesPage>,
     hosts: Vec<HostPick>,
-    /// 跳板机（设置里的）：id、名字、手机连它用的地址、检查结果
-    jump: Option<(String, String, Option<Address>, Check)>,
+    jump: Option<JumpState>,
     stage: Stage,
     error: Option<String>,
     issued: Vec<Issued>,
+    ssh: Option<SshIssued>,
     qr: Option<(qrcode::QrCode, Vec<String>)>,
     expires: Instant,
     /// 允许了的手机公钥：之后别的主机报上来同一把的直接允许
@@ -943,6 +1120,16 @@ impl Closing for AddPhone {
             }
         }
         self.issued.clear();
+        // 正在写手机的公钥的不删：两边同时改 authorized_keys，后写的会盖掉先写的（写的时候顺手删）
+        if let Some(ssh) = self.ssh.take()
+            && matches!(ssh.phase, Phase::Waiting | Phase::Failed { .. })
+        {
+            let cancel = ssh.jumper.cancel(&ssh.id);
+            cx.background_spawn(async move {
+                let _ = cancel.await;
+            })
+            .detach();
+        }
         if let Some(page) = self.page.upgrade() {
             page.update(cx, |page, cx| page.refresh(true, cx));
         }
@@ -967,8 +1154,13 @@ impl AddPhone {
             })
             .collect();
         let jump = settings.phone_jump.as_ref().and_then(|jump| {
-            let server = settings.server(&jump.server)?;
-            Some((server.id.clone(), server.name.clone(), None, Check::Running))
+            let (name, _) = jump_info(state, jump)?;
+            Some(JumpState {
+                setting: jump.clone(),
+                name,
+                address: None,
+                check: Check::Running,
+            })
         });
         let mut this = Self {
             app,
@@ -978,6 +1170,7 @@ impl AddPhone {
             stage: Stage::Select,
             error: None,
             issued: Vec::new(),
+            ssh: None,
             qr: None,
             expires: Instant::now(),
             allowed: None,
@@ -1003,23 +1196,18 @@ impl AddPhone {
                 (host.id.clone(), destination, pair_conn(app, &host.id))
             })
             .collect();
-        let jump = self.jump.as_ref().map(|(id, ..)| {
-            let configured = settings
-                .phone_jump
-                .as_ref()
-                .map(|jump| jump.address.clone())
+        let jump = self.jump.as_ref().map(|jump| {
+            let destination = jump_info(app, &jump.setting)
+                .map(|(_, destination)| destination)
                 .unwrap_or_default();
-            let destination = settings
-                .server(id)
-                .map(|server| server.destination.clone())
-                .unwrap_or_default();
-            (id.clone(), configured, destination, pair_conn(app, id))
+            let jumper = Jumper::of(app, &jump.setting);
+            (jump.setting.address.clone(), destination, jumper)
         });
         cx.spawn(async move |this, cx| {
             // 跳板机先查：内网主机要经它试连
             let jump_conn = match jump {
                 None => None,
-                Some((_, configured, destination, conn)) => {
+                Some((configured, destination, jumper)) => {
                     let address = match configured.is_empty() {
                         true => {
                             cx.background_spawn(async move { resolve(&destination) })
@@ -1027,9 +1215,9 @@ impl AddPhone {
                         }
                         false => Address::parse(&configured),
                     };
-                    let check = match &conn {
+                    let check = match &jumper {
                         Err(why) => Check::Bad(why.clone()),
-                        Ok(conn) => match conn.pair_check().await {
+                        Ok(jumper) => match jumper.check().await {
                             Ok(check) => match check.problem {
                                 Some(problem) => Check::Bad(problem),
                                 None => Check::Ok,
@@ -1040,13 +1228,13 @@ impl AddPhone {
                     let ok = matches!(check, Check::Ok);
                     this.update(cx, |this, cx| {
                         if let Some(jump) = &mut this.jump {
-                            jump.2 = address;
-                            jump.3 = check;
+                            jump.address = address;
+                            jump.check = check;
                         }
                         cx.notify();
                     })
                     .ok();
-                    conn.ok().filter(|_| ok)
+                    jumper.ok().filter(|_| ok)
                 }
             };
             for (id, destination, conn) in jobs {
@@ -1072,7 +1260,7 @@ impl AddPhone {
                         Ok(check) => match (check.problem, private, &jump_conn) {
                             (Some(problem), ..) => (Check::Bad(problem), check.user),
                             (None, true, Some(jump)) => {
-                                match jump.pair_probe(&address.with_port()).await {
+                                match jump.probe(&address.with_port()).await {
                                     Ok(()) => (Check::Ok, check.user),
                                     Err(err) => (
                                         Check::Bad(tf!(
@@ -1104,9 +1292,15 @@ impl AddPhone {
         .detach();
     }
 
-    fn jump_ready(&self) -> Option<(&str, &str, &Address)> {
+    fn jump_ready(&self) -> Option<(&JumpState, &Address)> {
         match &self.jump {
-            Some((id, name, Some(address), Check::Ok)) => Some((id, name, address)),
+            Some(
+                jump @ JumpState {
+                    address: Some(address),
+                    check: Check::Ok,
+                    ..
+                },
+            ) => Some((jump, address)),
             _ => None,
         }
     }
@@ -1131,7 +1325,7 @@ impl AddPhone {
         }
         let jump = self
             .jump_ready()
-            .map(|(id, name, address)| (id.to_string(), name.to_string(), address.clone()));
+            .map(|(jump, address)| (jump.setting.clone(), jump.name.clone(), address.clone()));
         // 经跳板机的：内网主机，而且设了跳板机
         let forward: Vec<String> = match &jump {
             Some(_) => picked
@@ -1145,7 +1339,7 @@ impl AddPhone {
         let app = self.app.read(cx);
         let conns: Result<Vec<_>, String> =
             picked.iter().map(|(id, ..)| pair_conn(app, id)).collect();
-        let jump_conn = jump.as_ref().map(|(id, ..)| pair_conn(app, id));
+        let jump_conn = jump.as_ref().map(|(setting, ..)| Jumper::of(app, setting));
         let (conns, jump_conn) = match (conns, jump_conn.transpose()) {
             (Ok(conns), Ok(jump_conn)) => (conns, jump_conn),
             (Err(why), _) | (_, Err(why)) => {
@@ -1159,9 +1353,10 @@ impl AddPhone {
         cx.notify();
         let batch = fr_core::askpass::random_token()[..12].to_string();
         cx.spawn(async move |this, cx| {
-            let made: anyhow::Result<(Vec<Issued>, Qr)> = async {
+            let made: anyhow::Result<(Vec<Issued>, Option<SshIssued>, Qr)> = async {
                 let (private, public) = cx.background_spawn(async move { temp_key() }).await?;
                 let mut issued = Vec::new();
+                let mut ssh = None;
                 let mut qr = Qr {
                     v: fr_core::pair::QR_VERSION,
                     b: batch.clone(),
@@ -1169,7 +1364,10 @@ impl AddPhone {
                     j: None,
                     h: Vec::new(),
                 };
-                let jump_id = jump.as_ref().map(|(id, ..)| id.clone());
+                // 跳板机同时是选中的主机（名单里的）：同一张临时密钥
+                let jump_id = (jump.as_ref())
+                    .filter(|(setting, ..)| setting.ssh.is_none())
+                    .map(|(setting, ..)| setting.server.clone());
                 let result: anyhow::Result<()> = async {
                     for ((id, name, address, _), conn) in picked.iter().zip(&conns) {
                         // 跳板机同时是选中的主机：临时密钥也许转发，手机的公钥照常（能登录）
@@ -1213,7 +1411,7 @@ impl AddPhone {
                         }
                         qr.h.push(host);
                     }
-                    if let (Some((id, name, address)), Some(conn)) = (&jump, &jump_conn)
+                    if let (Some((setting, name, address)), Some(jumper)) = (&jump, &jump_conn)
                         && qr.j.is_none()
                     {
                         let start = Start {
@@ -1222,7 +1420,7 @@ impl AddPhone {
                             forward: forward.clone(),
                             jump_only: true,
                         };
-                        let ticket = conn.pair_start(&start).await.map_err(|err| {
+                        let ticket = jumper.start(&start).await.map_err(|err| {
                             anyhow::anyhow!(
                                 "{}",
                                 tf!(
@@ -1235,21 +1433,37 @@ impl AddPhone {
                         let host_key = ticket.host_keys.first().cloned().ok_or_else(|| {
                             anyhow::anyhow!("{}", tf!("无法读取 {name} 的主机公钥", name = name))
                         })?;
-                        issued.push(Issued {
-                            server: id.clone(),
-                            name: name.clone(),
-                            conn: conn.clone(),
-                            id: ticket.id.clone(),
-                            jump: true,
-                            phase: Phase::Waiting,
-                        });
+                        // SSH 页的主机：手机不在它上面交公钥（编号留空），允许时由这边写进去
+                        let ticket_id = match setting.ssh {
+                            None => {
+                                issued.push(Issued {
+                                    server: setting.server.clone(),
+                                    name: name.clone(),
+                                    conn: jumper.conn.clone(),
+                                    id: ticket.id.clone(),
+                                    jump: true,
+                                    phase: Phase::Waiting,
+                                });
+                                ticket.id.clone()
+                            }
+                            Some(_) => {
+                                ssh = Some(SshIssued {
+                                    jumper: jumper.clone(),
+                                    name: name.clone(),
+                                    id: ticket.id.clone(),
+                                    forward: forward.clone(),
+                                    phase: Phase::Waiting,
+                                });
+                                String::new()
+                            }
+                        };
                         qr.j = Some(QrHost {
                             n: name.clone(),
                             a: address.host.clone(),
                             p: address.port,
                             u: ticket.user.clone(),
                             k: host_key,
-                            t: ticket.id.clone(),
+                            t: ticket_id,
                         });
                     }
                     Ok(())
@@ -1259,14 +1473,17 @@ impl AddPhone {
                     for issued in &issued {
                         let _ = issued.conn.pair_cancel(&issued.id).await;
                     }
+                    if let Some(ssh) = &ssh {
+                        let _ = ssh.jumper.cancel(&ssh.id).await;
+                    }
                     return Err(err);
                 }
-                Ok((issued, qr))
+                Ok((issued, ssh, qr))
             }
             .await;
             this.update(cx, |this, cx| {
                 match made {
-                    Ok((issued, qr)) => {
+                    Ok((issued, ssh, qr)) => {
                         let names = qr.h.iter().map(|host| host.n.clone()).collect();
                         match qrcode::QrCode::with_error_correction_level(
                             qr.encode(),
@@ -1274,6 +1491,7 @@ impl AddPhone {
                         ) {
                             Ok(code) => {
                                 this.issued = issued;
+                                this.ssh = ssh;
                                 this.qr = Some((code, names));
                                 this.expires = Instant::now() + Duration::from_secs(TTL - 10);
                                 this.stage = Stage::Qr;
@@ -1282,6 +1500,7 @@ impl AddPhone {
                             }
                             Err(err) => {
                                 this.issued = issued;
+                                this.ssh = ssh;
                                 this.closing(cx);
                                 this.stage = Stage::Select;
                                 this.error = Some(format!("{err}"));
@@ -1390,16 +1609,13 @@ impl AddPhone {
                 false
             }
             Stage::Finish => {
-                let done = self
-                    .issued
-                    .iter()
-                    .all(|issued| matches!(issued.phase, Phase::Done));
-                let over = self.issued.iter().all(|issued| {
-                    !matches!(
-                        issued.phase,
-                        Phase::Waiting | Phase::Asked { .. } | Phase::Allowed
-                    )
-                });
+                let phases = (self.issued.iter().map(|issued| &issued.phase))
+                    .chain(self.ssh.iter().map(|ssh| &ssh.phase));
+                let (mut done, mut over) = (true, true);
+                for phase in phases {
+                    done &= matches!(phase, Phase::Done);
+                    over &= !matches!(phase, Phase::Waiting | Phase::Asked { .. } | Phase::Allowed);
+                }
                 if done {
                     self.stage = Stage::Done;
                     if let Some(page) = self.page.upgrade() {
@@ -1430,9 +1646,39 @@ impl AddPhone {
             self.closing(cx);
             return;
         }
-        self.allowed = Some(key);
         self.stage = Stage::Finish;
-        // 已经交上来的马上允许，后到的在 `apply` 里
+        cx.notify();
+        let Some(ssh) = self.ssh.as_mut().filter(|ssh| ssh.phase == Phase::Waiting) else {
+            self.allow(key, cx);
+            return;
+        };
+        // 跳板机是 SSH 页的主机：先写进手机的公钥再允许各台（手机随后经它试连）。没写成的经它连不上，
+        // 直连的照常
+        ssh.phase = Phase::Allowed;
+        let host = ssh.jumper.ssh.clone().unwrap_or_default();
+        let write =
+            (ssh.jumper.conn).ssh_pair_allow(&host, &ssh.id, (&key, &self.phone), &ssh.forward);
+        cx.spawn(async move |this, cx| {
+            let written = write.await;
+            this.update(cx, |this, cx| {
+                if let Some(ssh) = &mut this.ssh {
+                    ssh.phase = match written {
+                        Ok(()) => Phase::Done,
+                        Err(err) => Phase::Failed {
+                            reason: format!("{err:#}"),
+                        },
+                    };
+                }
+                this.allow(key, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 允许各台：已经交上来的马上，后到的在 `apply` 里。
+    fn allow(&mut self, key: String, cx: &mut Context<Self>) {
+        self.allowed = Some(key);
         self.apply(Vec::new(), cx);
         cx.notify();
     }
@@ -1503,17 +1749,17 @@ impl AddPhone {
         let border = cx.theme().border;
         let jump = match &self.jump {
             None => muted_text(tr("未设置 · 内网主机仅在手机可直连时可用"), cx).into_any_element(),
-            Some((_, name, address, check)) => {
+            Some(jump) => {
                 let line = format!(
-                    "{name}{}",
-                    address
-                        .as_ref()
+                    "{}{}",
+                    jump.name,
+                    (jump.address.as_ref())
                         .map(|address| format!(" · {}", address.shown()))
                         .unwrap_or_default()
                 );
                 v_flex()
                     .child(div().text_sm().child(line))
-                    .child(match check {
+                    .child(match &jump.check {
                         Check::Running => muted_text(tr("正在检查…"), cx),
                         Check::Bad(why) => danger_text(why.clone(), cx),
                         Check::Ok => div(),
@@ -1663,14 +1909,16 @@ impl AddPhone {
     }
 
     fn render_finish(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        self.issued
-            .iter()
-            .map(|issued| {
-                let what = match issued.jump {
-                    true => tf!("在跳板机 {name} 上允许转发", name = issued.name),
-                    false => tf!("在 {name} 上登记公钥", name = issued.name),
+        let steps = (self.issued.iter())
+            .map(|issued| (issued.jump, &issued.name, &issued.phase))
+            .chain(self.ssh.iter().map(|ssh| (true, &ssh.name, &ssh.phase)));
+        steps
+            .map(|(jump, name, phase)| {
+                let what = match jump {
+                    true => tf!("在跳板机 {name} 上允许转发", name = name),
+                    false => tf!("在 {name} 上登记公钥", name = name),
                 };
-                let (icon, why): (AnyElement, Option<String>) = match &issued.phase {
+                let (icon, why): (AnyElement, Option<String>) = match phase {
                     Phase::Done => (
                         Icon::new(IconName::Check)
                             .small()
@@ -1783,14 +2031,18 @@ impl Render for AddPhone {
             .hosts
             .iter()
             .any(|host| host.on && matches!(host.check, Check::Ok));
-        let close = |label: SharedString| {
+        // 自己的按钮关对话框不触发 `on_close`：先收尾（作废临时密钥）
+        let close = |label: SharedString, cx: &mut Context<Self>| {
             Button::new("add-close")
                 .label(label)
-                .on_click(|_, window, cx| window.close_dialog(cx))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.closing(cx);
+                    window.close_dialog(cx);
+                }))
         };
         let footer = match &stage {
             Stage::Select | Stage::Making => {
-                h_flex().gap_2().child(close(tr("取消").into())).child(
+                h_flex().gap_2().child(close(tr("取消").into(), cx)).child(
                     Button::new("add-qr")
                         .primary()
                         .label(tr("生成二维码"))
@@ -1799,8 +2051,8 @@ impl Render for AddPhone {
                         .on_click(cx.listener(|this, _, _, cx| this.generate(cx))),
                 )
             }
-            Stage::Qr => h_flex().gap_2().child(close(tr("作废").into())),
-            Stage::Expired => h_flex().gap_2().child(close(tr("关闭").into())).child(
+            Stage::Qr => h_flex().gap_2().child(close(tr("作废").into(), cx)),
+            Stage::Expired => h_flex().gap_2().child(close(tr("关闭").into(), cx)).child(
                 Button::new("add-again")
                     .primary()
                     .label(tr("重新生成"))
@@ -1819,12 +2071,15 @@ impl Render for AddPhone {
                         .label(tr("允许"))
                         .on_click(cx.listener(|this, _, window, cx| this.answer(true, window, cx))),
                 ),
-            Stage::Finish => h_flex().gap_2().child(close(tr("关闭").into())),
+            Stage::Finish => h_flex().gap_2().child(close(tr("关闭").into(), cx)),
             Stage::Done => h_flex().gap_2().child(
                 Button::new("add-done")
                     .primary()
                     .label(tr("完成"))
-                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.closing(cx);
+                        window.close_dialog(cx);
+                    })),
             ),
         };
         v_flex()
