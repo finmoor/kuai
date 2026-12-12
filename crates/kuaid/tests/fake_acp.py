@@ -289,6 +289,17 @@ def prompt(message):
         say(session, "switched")
     elif "images" in text:
         say(session, "images=%d" % images)
+    elif "compact" in text:
+        # 照规范：客户端说了支持才发提示、压缩，没说的不发
+        caps = client.get("session") or {}
+        if "notices" in caps:
+            update(session, {"sessionUpdate": "notice", "severity": "warning",
+                             "title": "Context almost full"})
+        if "compaction" in caps:
+            for status in ("in_progress", "completed"):
+                update(session, {"sessionUpdate": "compaction_update", "compactionId": "c1",
+                                 "status": status})
+        say(session, "compacted")
     elif text.startswith("remember "):
         with open(memory_file(session), "w", encoding="utf-8") as f:
             f.write(text[len("remember "):].strip())
