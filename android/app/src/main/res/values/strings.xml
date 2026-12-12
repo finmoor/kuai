@@ -95,6 +95,7 @@
     <string name="no_repo_hint">Opens in a temporary folder</string>
     <string name="other_dir">Other folder…</string>
     <string name="other_dir_title">Other folder</string>
+    <string name="other_dir_hint">e.g. /data/project</string>
     <string name="ok">OK</string>
     <string name="start">Start</string>
     <string name="all">All</string>
