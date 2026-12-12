@@ -180,6 +180,7 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
         }
     }
 
+    val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Column(
         Modifier
             .fillMaxSize()
@@ -213,43 +214,46 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
             val first = stringResource(if (chat) R.string.program else R.string.preset_label)
             val labels = listOf(first, stringResource(R.string.model), stringResource(R.string.effort), stringResource(R.string.repo_or_dir))
             val labelWidth = labelColumn(labels)
-            Line(p.line)
-            FormRow(first, labelWidth, onClick = { sheet = Sheet.PROGRAM }) {
-                if (chosen != null) {
-                    Ico(toolIcon(chosen.tool), p.mute, size = 18.dp)
-                    Value(chosen.name)
-                } else {
-                    Ico(R.drawable.ic_terminal, p.mute, size = 18.dp)
-                    Value(stringResource(R.string.shell_only))
-                }
-            }
-            quota?.let { QuotaLine(it, labelWidth) }
-            if (takesModel) {
+            // 打字时（键盘弹出）收起选项，只留「开始」：不然屏幕矮的手机上输入框被选项挤没
+            if (!typing) {
                 Line(p.line)
-                FormRow(labels[1], labelWidth, onClick = { sheet = Sheet.MODEL }) {
-                    Value(
-                        when {
-                            pick.model.isNotEmpty() -> model?.name ?: pick.model
-                            else -> ready?.models?.firstOrNull { it.default }?.name ?: stringResource(R.string.by_default)
-                        },
-                    )
-                    if (models is Models.Loading) Spinner(14.dp)
-                }
-                if (efforts.isNotEmpty()) {
-                    Line(p.line)
-                    FormRow(labels[2], labelWidth, onClick = { sheet = Sheet.EFFORT }) {
-                        Value(effortName(if (pick.effort in efforts) pick.effort else ""))
+                FormRow(first, labelWidth, onClick = { sheet = Sheet.PROGRAM }) {
+                    if (chosen != null) {
+                        Ico(toolIcon(chosen.tool), p.mute, size = 18.dp)
+                        Value(chosen.name)
+                    } else {
+                        Ico(R.drawable.ic_terminal, p.mute, size = 18.dp)
+                        Value(stringResource(R.string.shell_only))
                     }
                 }
-            }
-            Line(p.line)
-            FormRow(labels[3], labelWidth, onClick = { sheet = Sheet.REPO }) {
-                Value(
-                    when {
-                        dir.isEmpty() -> stringResource(R.string.no_repo)
-                        else -> form.repos.firstOrNull { it.path == dir }?.name ?: dir
-                    },
-                )
+                quota?.let { QuotaLine(it, labelWidth) }
+                if (takesModel) {
+                    Line(p.line)
+                    FormRow(labels[1], labelWidth, onClick = { sheet = Sheet.MODEL }) {
+                        Value(
+                            when {
+                                pick.model.isNotEmpty() -> model?.name ?: pick.model
+                                else -> ready?.models?.firstOrNull { it.default }?.name ?: stringResource(R.string.by_default)
+                            },
+                        )
+                        if (models is Models.Loading) Spinner(14.dp)
+                    }
+                    if (efforts.isNotEmpty()) {
+                        Line(p.line)
+                        FormRow(labels[2], labelWidth, onClick = { sheet = Sheet.EFFORT }) {
+                            Value(effortName(if (pick.effort in efforts) pick.effort else ""))
+                        }
+                    }
+                }
+                Line(p.line)
+                FormRow(labels[3], labelWidth, onClick = { sheet = Sheet.REPO }) {
+                    Value(
+                        when {
+                            dir.isEmpty() -> stringResource(R.string.no_repo)
+                            else -> form.repos.firstOrNull { it.path == dir }?.name ?: dir
+                        },
+                    )
+                }
             }
             Line(p.line)
             Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp)) {
@@ -688,7 +692,7 @@ private fun DirSheet(current: String, onDismiss: () -> Unit, onPick: (String) ->
     val p = kuai
     var value by remember { mutableStateOf(current) }
     PickSheet(stringResource(R.string.other_dir_title), onDismiss) {
-        SearchField(value, "~/work/demo", icon = R.drawable.ic_folder) { value = it }
+        SearchField(value, stringResource(R.string.other_dir_hint), icon = R.drawable.ic_folder) { value = it }
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),

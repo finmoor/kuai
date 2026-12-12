@@ -94,6 +94,7 @@
     <string name="no_repo_hint">在临时目录中打开</string>
     <string name="other_dir">其他目录…</string>
     <string name="other_dir_title">其他目录</string>
+    <string name="other_dir_hint">例如 /data/project</string>
     <string name="ok">确定</string>
     <string name="start">开始</string>
     <string name="all">全部</string>
