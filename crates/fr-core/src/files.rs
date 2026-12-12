@@ -97,12 +97,15 @@ fn stat_of(meta: &Metadata, full: &Path) -> FsStat {
 
 /// 同 [`stat_of`]，用打开着的 `file`：Windows 上身份只能从句柄取。
 fn stat_of_file(file: &File, full: &Path) -> std::io::Result<FsStat> {
-    let mut stat = stat_of(&file.metadata()?, full);
+    let stat = stat_of(&file.metadata()?, full);
     #[cfg(windows)]
-    {
+    let stat = {
         let info = winapi_util::file::information(file)?;
-        stat.id = (info.volume_serial_number().rotate_left(32) ^ info.file_index()).max(1);
-    }
+        FsStat {
+            id: (info.volume_serial_number().rotate_left(32) ^ info.file_index()).max(1),
+            ..stat
+        }
+    };
     Ok(stat)
 }
 
