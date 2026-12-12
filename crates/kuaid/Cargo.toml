@@ -34,3 +34,7 @@ libc.workspace = true
 # 任务计划程序的 COM 接口（保存 Windows 密码的任务，见 `logon`）。要的特性加在根 Cargo.toml
 windows-sys.workspace = true
 windows.workspace = true
+
+[dev-dependencies]
+# 测试里按 GBK 解中文 Windows 上 cmd 的报错（Linux 上没有系统代码页可借）
+encoding_rs.workspace = true

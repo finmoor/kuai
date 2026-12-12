@@ -517,6 +517,23 @@ fn 没装的_acp_程序_说怎么装() {
 }
 
 #[test]
+fn 假_acp_程序_标准错误里有_gbk_后面的行也报出来() {
+    let Some(fake) = Fake::new("gbk", "--stderr-gbk") else {
+        return;
+    };
+    let err = fake
+        .agents
+        .caps(&CapsAsk {
+            agent: Agent::Acp,
+            command: fake.command.clone(),
+            refresh: true,
+        })
+        .unwrap_err();
+    let text = format!("{err:#}");
+    assert!(text.contains("last line"), "{text}");
+}
+
+#[test]
 fn 假_agy_两套设置都报_换深度换的是模型名() {
     let Some(fake) = Fake::agy("agy") else {
         return;
