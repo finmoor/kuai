@@ -646,6 +646,9 @@ fn 新版本连上来_常驻进程原地换掉_终端留着() {
     assert!(terms.iter().any(|t| t.term == idle.term && t.alive));
     assert!(terms.iter().any(|t| t.term == ended.term && !t.alive));
     assert!(process_exists(&shell_pid));
+    // 持有进程不受换程序影响，接着替新程序拿着
+    let card = home.dir.join(format!(".kuai/run/pty/{shell_pid}.json"));
+    assert!(card.is_file(), "升级以后持有进程没了");
 
     // 接上原来的终端：屏幕还在，shell 还是那个，变量还在，后台的输出还在来
     let (stream, again) = second.open("repo", &home.dir);
@@ -804,6 +807,84 @@ fn 叫停时不理挂断的前台程序也被强杀() {
     assert!(ok, "{text}");
     client.wait_closed();
     wait_until("不理挂断的程序被强杀", || !process_exists(&pid));
+}
+
+/// 常驻进程意外退出（这里用 `kill -9`，崩溃、被系统因为内存杀掉也一样）：终端不丢。每个终端有一个
+/// 持有进程拿着伪终端，shell 照常跑；下一个常驻进程起来时从持有进程那里接回来，编号、名字不变，
+/// 这段时间的输出不丢，之前的画面没了（屏幕上有一行说明）。
+#[test]
+fn 常驻进程被强杀_终端还在_新的常驻进程接回来() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-aaaaaaaaaaaa");
+    let mut first = home.connect(&exe);
+    first.hello();
+    let daemon_pid = first.info().pid;
+    let (stream, opened) = first.open("repo", &home.dir);
+    first.input(&opened.term, "MARK=kept; echo READY-$((6*7))\n");
+    first.output_until(stream, "READY-42");
+    let shell_pid = pid_of_shell(&mut first, stream, &opened.term);
+    let kept = home.dir.join(".kuai/run/pty");
+    let card = kept.join(format!("{shell_pid}.json"));
+    wait_until("持有进程的说明", || card.is_file());
+    assert!(kept.join(format!("{shell_pid}.sock")).exists());
+    // 常驻进程不在的时候终端里还在输出
+    first.input(
+        &opened.term,
+        "(sleep 2; echo LATE-$((4+4))) & echo bg-$((3+3))\n",
+    );
+    first.output_until(stream, "bg-6");
+
+    let killed = Command::new("kill")
+        .args(["-9", &daemon_pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    wait_until("常驻进程没了", || {
+        !process_exists(&daemon_pid.to_string())
+    });
+    first.wait_closed();
+    assert!(process_exists(&shell_pid), "shell 跟着常驻进程没了");
+
+    // 再连：拉起新的常驻进程，原来的终端接回来了
+    let mut second = home.connect(&exe);
+    assert!(second.hello().daemon);
+    assert_ne!(second.info().pid, daemon_pid);
+    let terms = second.terms();
+    assert_eq!(terms.len(), 1, "{terms:?}\n日志：\n{}", home.log());
+    assert_eq!(
+        (
+            terms[0].term.as_str(),
+            terms[0].key.as_str(),
+            terms[0].alive
+        ),
+        (opened.term.as_str(), "repo", true)
+    );
+    let (stream, again) = second.open("repo", &home.dir);
+    assert_eq!(
+        (again.term.as_str(), again.created),
+        (opened.term.as_str(), false)
+    );
+    let restored = second.restored(stream, &again);
+    assert!(restored.contains("意外退出过"), "{restored}");
+    // 常驻进程不在时打出来的那行：在还原的画面里，或者之后才到
+    if !restored.contains("LATE-8") {
+        second.output_until(stream, "LATE-8");
+    }
+    // 还是那个 shell，变量还在
+    second.input(&again.term, "echo mark=$MARK=\n");
+    second.output_until(stream, "mark=kept=");
+    assert_eq!(pid_of_shell(&mut second, stream, &again.term), shell_pid);
+    assert!(home.log().contains("接回终端"), "{}", home.log());
+    // 新开的终端编号不和接回来的重
+    let (_, fresh) = second.open("fresh", &home.dir);
+    assert!(fresh.created);
+    assert_ne!(fresh.term, opened.term);
+
+    // shell 退出：会话结束（接回来的 shell 不是新常驻进程的子进程，拿不到退出码），持有进程跟着走
+    second.input(&again.term, "exit 3\n");
+    second.exit_of(stream);
+    wait_until("持有进程删掉自己的文件", || !card.exists());
+    wait_until("shell 退出", || !process_exists(&shell_pid));
 }
 
 /// 固定的 ssh-agent 地址（~/.kuai/run/auth.sock）跟着连接改指：新连上一条转发了 agent 的就指过去

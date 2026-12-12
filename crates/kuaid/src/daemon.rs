@@ -15,7 +15,7 @@ use fr_core::i18n::tr;
 use fr_core::tf;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd as _, RawFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::conn::{self, Control, Shared};
 use crate::files;
+use crate::term::keep;
 use crate::term::pty::{self, Pty};
 use crate::term::{Backend, Ended, Frozen, Registry, Size};
 use fr_core::protocol::TermMark;
@@ -114,6 +115,16 @@ impl Paths {
         ] {
             let _ = std::fs::remove_file(path);
         }
+        // 终端都结束了的话，持有进程看到 shell 没了会删掉自己的文件退出（最多隔一秒）：等它们一会儿，
+        // 目录空了一起删掉。还有没结束的终端（不该有）就留着，下一个常驻进程接回去
+        let kept = keep::dir(&self.run);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while std::fs::read_dir(&kept).is_ok_and(|mut entries| entries.next().is_some())
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = std::fs::remove_dir(&kept);
     }
 }
 
@@ -313,11 +324,14 @@ pub fn run(resume: Option<&str>) -> Result<()> {
         // 不占着拉起我们时所在的目录
         let _ = std::env::set_current_dir(home);
     }
-    let terms = Registry::new(pty::spawner());
+    // 每个终端一个持有进程（见 `term::keep`）：这个常驻进程意外退出，下一个从它们那里把终端接回来
+    let kept = keep::dir(&paths.run);
+    let terms = Registry::new(pty::spawner(Some(kept.clone())));
     let (listener, lock, adopted) = match resume {
-        Some(state) => resume_from(Path::new(state), &terms)?,
+        Some(state) => resume_from(Path::new(state), &terms, &kept)?,
         None => match start_fresh(&paths)? {
-            Some((listener, lock)) => (listener, lock, 0),
+            // 拿到了锁才接：不会有两个常驻进程同时去要
+            Some((listener, lock)) => (listener, lock, recover_kept(&kept, &terms)),
             // 已经有一个在跑了
             None => return Ok(()),
         },
@@ -424,7 +438,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
 }
 
 /// 连上来的是不是本人（常驻进程只为这个账号服务，root 也不行）。
-fn same_user(stream: &Stream) -> bool {
+pub(crate) fn same_user(stream: &Stream) -> bool {
     #[cfg(target_os = "linux")]
     {
         // SAFETY: ucred 全零是合法初值；getsockopt 只往里写，长度是它的长度
@@ -523,7 +537,8 @@ fn write_handoff(
 }
 
 /// 读交接文件，把上一个程序留下的监听套接字、文件锁、终端会话接过来。返回接过来几个终端。
-fn resume_from(path: &Path, terms: &Registry) -> Result<(UnixListener, File, usize)> {
+/// `kept`：持有进程的说明放在哪；更早的版本交过来的会话没有持有进程，这里补上。
+fn resume_from(path: &Path, terms: &Registry, kept: &Path) -> Result<(UnixListener, File, usize)> {
     let file = File::open(path).with_context(|| format!("无法读取 {}", path.display()))?;
     let _ = std::fs::remove_file(path);
     let mut reader = BufReader::new(file);
@@ -555,7 +570,22 @@ fn resume_from(path: &Path, terms: &Registry) -> Result<(UnixListener, File, usi
             Box::new(Ended)
         } else {
             match Pty::adopt(session.fd, session.pid) {
-                Ok(pty) => Box::new(pty),
+                Ok(pty) => {
+                    if session.ssh.is_none() && !keep::has(kept, session.pid) {
+                        let card = keep::Card {
+                            id: session.id.clone(),
+                            key: session.key.clone(),
+                            cwd: session.cwd.clone(),
+                            created: session.created,
+                            pid: session.pid,
+                            started: 0,
+                        };
+                        if let Err(err) = keep::start(kept, session.fd, card) {
+                            log(&format!("终端 {} 没有持有进程：{err:#}", session.id));
+                        }
+                    }
+                    Box::new(pty)
+                }
                 Err(err) => {
                     log(&format!("无法接管终端 {}：{err:#}", session.id));
                     continue;
@@ -584,6 +614,63 @@ fn resume_from(path: &Path, terms: &Registry) -> Result<(UnixListener, File, usi
         adopted += 1;
     }
     Ok((listener, lock, adopted))
+}
+
+/// 新起来时：上一个常驻进程意外退出了（被强杀、崩溃），把持有进程留着的终端接回来。返回接回了几个。
+///
+/// shell 和里面的程序一直在跑，这段时间的输出留在伪终端里，接回来接着读，不丢；之前的画面跟着上一个
+/// 常驻进程没了：屏幕上先写一行说明，再让前台程序重画一遍。
+fn recover_kept(kept: &Path, terms: &Registry) -> usize {
+    let mut adopted = 0;
+    let mut next = 0;
+    for keep::Kept { card, master } in keep::collect(kept) {
+        let fd = master.into_raw_fd();
+        let size = pty::size_of(fd).unwrap_or_else(|| Size::new(80, 24));
+        let backend = match Pty::adopt(fd, card.pid) {
+            Ok(pty) => pty,
+            Err(err) => {
+                log(&format!("无法接回终端 {}：{err:#}", card.id));
+                continue;
+            }
+        };
+        if let Some(n) = card
+            .id
+            .strip_prefix('t')
+            .and_then(|n| n.parse::<u64>().ok())
+        {
+            next = next.max(n + 1);
+        }
+        let banner = format!(
+            "\x1b[2m[{}]\x1b[m\r\n",
+            tr("kuaid 意外退出过，这个终端已接回；之前的画面没能保留")
+        );
+        log(&format!(
+            "接回终端 {}（shell 进程号 {}）",
+            card.id, card.pid
+        ));
+        terms.adopt(
+            Frozen {
+                id: card.id,
+                key: card.key,
+                cwd: card.cwd,
+                created: card.created,
+                size,
+                handle: None,
+                exit: None,
+                dump: banner.into_bytes(),
+                marks: Vec::new(),
+                quiet: None,
+                work: None,
+                viewed: None,
+                ssh: None,
+            },
+            Box::new(backend),
+        );
+        pty::redraw(fd);
+        adopted += 1;
+    }
+    terms.set_next(next);
+    adopted
 }
 
 /// 往日志里写一行（常驻进程的标准错误接在日志文件上）。

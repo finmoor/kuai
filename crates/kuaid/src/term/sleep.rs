@@ -553,6 +553,8 @@ impl Registry {
             env,
             shell,
             program: Vec::new(),
+            key: dormant.key.clone(),
+            created: dormant.created,
         })
         .with_context(|| tf!("无法在 {dir} 中打开终端", dir = dir))?;
         let screen = Screen::new(size);
