@@ -617,7 +617,10 @@ impl Shared {
             };
             if info.cols > 0 && size != state.emu.size && !stale {
                 state.emu.resize(size);
-                state.mine = state.view == Some(size);
+                // 手机还没量好（刚打开，列表比界面先到）时不算电脑占着：量好后照手机的大小接
+                if state.view.is_some() {
+                    state.mine = state.view == Some(size);
+                }
             }
             state.slept = info.slept.as_ref().map(|slept| TermSlept {
                 freed: slept.freed.unwrap_or_default(),
@@ -937,6 +940,15 @@ mod tests {
         shared.follow(&listed(45, 40));
         shared.follow(&listed(200, 50));
         assert_eq!(size(&shared), (Size::new(200, 50), false));
+    }
+
+    #[test]
+    fn 量好之前报来的大小不算电脑占着() {
+        // 刚新建的终端（SSH 页连主机）：界面打开时列表里还没有它，手机认领了、还没量好
+        let shared = Shared::new("t1", None, Arc::new(Blind));
+        shared.claim();
+        shared.follow(&listed(80, 30));
+        assert_eq!(size(&shared), (Size::new(80, 30), true));
     }
 
     #[test]
