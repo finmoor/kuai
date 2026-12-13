@@ -272,6 +272,8 @@ struct Core {
     log: Option<File>,
     saved: Meta,
     closed: bool,
+    /// 升级打断了这一轮、标成了关了（[`Session::cut_for_upgrade`]）
+    cut: bool,
     /// 用量到上限后不自动继续
     no_resume: bool,
     /// 最近一次改文件、运行命令在哪个目录（变了才去认它在哪个工作树）
@@ -1880,6 +1882,51 @@ impl Session {
         }
     }
 
+    /// 常驻进程要换新版本，程序跟着结束（[`Agents::stop_for_upgrade`]）：干到一半的这一轮按停下收尾、
+    /// 写一句，记下马上自动继续（[`Info::resume`]），新程序读回来就替用户说「继续」。之后标成关了：
+    /// 程序结束前吐的输出不再记。没在干活的不动。
+    fn cut_for_upgrade(self: &Arc<Self>) {
+        let mut core = lock(&self.core);
+        let Some(started) = core.state.info.turn else {
+            return;
+        };
+        if core.closed {
+            return;
+        }
+        let now = now_ms();
+        let mut events = finish_running(&mut core, now, TurnEnd::Stopped);
+        let turn = Body::Turn {
+            ms: now.saturating_sub(started),
+            outcome: TurnEnd::Stopped,
+        };
+        let notice = Body::Notice {
+            text: tr("常驻进程已更新，这一轮已中断").to_string(),
+            warn: false,
+        };
+        for body in [turn, notice] {
+            core.next_local += 1;
+            events.push(Event::Item(Box::new(Item {
+                id: format!("k{}", core.next_local),
+                turn: core.turn,
+                at: now,
+                end: Some(now),
+                status: ItemStatus::Done,
+                body,
+            })));
+        }
+        let mut info = core.state.info.clone();
+        info.turn = None;
+        info.resume = Some(now / 1000);
+        events.push(Event::Info(Box::new(info)));
+        for ask in core.state.asks.clone() {
+            events.push(Event::Answered { id: ask.id });
+        }
+        core.base = Status::Stopped;
+        self.apply_quiet(&mut core, events);
+        core.closed = true;
+        core.cut = true;
+    }
+
     fn list_info(&self) -> TermInfo {
         let core = lock(&self.core);
         let info = &core.state.info;
@@ -2688,6 +2735,36 @@ impl Agents {
             .count()
     }
 
+    /// 常驻进程换新版本前：同 [`Self::stop_all`]，干到一半的会话新程序读回来自动继续
+    /// （[`Session::cut_for_upgrade`]）。
+    pub fn stop_for_upgrade(&self) {
+        // 写进对话的那句用常驻进程的语言（和新程序替用户说的「继续」一样），不跟发起升级的客户端
+        let _lang = fr_core::i18n::scoped(None);
+        let sessions: Vec<Arc<Session>> = lock(&self.0.sessions).values().cloned().collect();
+        for session in &sessions {
+            session.cut_for_upgrade();
+        }
+        self.stop_all();
+    }
+
+    /// 没换成新版本、接着用这个程序（Linux 上换程序失败）：[`Self::stop_for_upgrade`] 打断的会话
+    /// 重新开着，马上自动继续。
+    #[cfg(any(unix, test))]
+    pub fn upgrade_failed(&self) {
+        let sessions: Vec<Arc<Session>> = lock(&self.0.sessions).values().cloned().collect();
+        for session in sessions {
+            let cut = {
+                let mut core = lock(&session.core);
+                let cut = std::mem::take(&mut core.cut);
+                core.closed &= !cut;
+                cut
+            };
+            if cut {
+                session.arm();
+            }
+        }
+    }
+
     /// 常驻进程退出前：结束全部程序（会话留着，下次启动接着）。
     pub fn stop_all(&self) {
         let sessions: Vec<Arc<Session>> = lock(&self.0.sessions).values().cloned().collect();
@@ -2841,6 +2918,7 @@ impl Session {
                 log: None,
                 saved,
                 closed: false,
+                cut: false,
                 no_resume,
                 last_dir: PathBuf::new(),
                 preface,

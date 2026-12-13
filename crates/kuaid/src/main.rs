@@ -225,6 +225,7 @@ fn finish(shared: &conn::Shared) {
     shared.forwards.stop_all();
     shared.archive.stop_all(shared);
     shared.terms.close_all(std::time::Duration::from_secs(3));
+    fr_core::exec::wait_kills(std::time::Duration::from_secs(5));
 }
 
 /// 这个程序在哪：从固定入口运行时是入口指向的那一版（Linux 上 `current_exe` 已经顺着符号链接

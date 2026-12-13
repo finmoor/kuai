@@ -241,8 +241,8 @@ impl Control for Daemon {
                 for fd in &kept {
                     pty::set_cloexec(*fd, false);
                 }
-                // 对话会话的程序结束，新程序接着各会话（换不成的话下次说话时重新启动）
-                shared.agents.stop_all();
+                // 对话会话的程序结束，新程序接着各会话（干到一半的自动继续）
+                shared.agents.stop_for_upgrade();
                 // 转发用的 ssh 也结束（不然占着端口），新程序照存着的再起
                 shared.forwards.stop_all();
                 shared.hosts.stop_all();
@@ -255,6 +255,8 @@ impl Control for Daemon {
                 for fd in &kept {
                     pty::set_cloexec(*fd, true);
                 }
+                // 换不成：打断的会话在这里接着
+                shared.agents.upgrade_failed();
                 anyhow!(err).context(tf!("无法启动 {program}", program = exe.display()))
             }
             Err(err) => err,
