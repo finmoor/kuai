@@ -1618,6 +1618,16 @@ impl ChatView {
         cx.notify();
     }
 
+    /// 收起正看着的大图；没在看是 false。归档的对话没有输入框，焦点不在这一页里时 Esc 到不了这里，
+    /// 由外面那一页转过来。
+    pub fn close_zoom(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.zoom.take().is_some();
+        if open {
+            cx.notify();
+        }
+        open
+    }
+
     // ---------- 链接 ----------
 
     /// 会话开在这台电脑上。

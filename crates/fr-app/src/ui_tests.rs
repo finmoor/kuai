@@ -100,6 +100,93 @@ fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
+/// 会话页左栏里第一个叫 `id` 的行的序号（序号按左栏的行数，仓库那一行、会话那一行都算）。
+fn side_row(window: &gpui_kit::Window, id: &'static str) -> Option<usize> {
+    (0..20usize).find(|at| window.try_find((id, *at)).is_some())
+}
+
+/// 会话页左栏里会话那些行的序号。
+fn term_rows(window: &gpui_kit::Window) -> Vec<usize> {
+    (0..20usize)
+        .filter(|at| window.try_find(("hub-term", *at)).is_some())
+        .collect()
+}
+
+/// 往测试的常驻进程的归档目录里放一条归档：盘上存的就是协议里的那一条，加一份画面。常驻进程启动时才
+/// 读这个目录，要在开窗口之前放。`number` 是它在 `dir` 里是第几个会话，`ended` 是结束的时刻。
+fn seed_archive(ui: &Ui, dir: &Path, number: u32, ended: u64) {
+    let cwd = dir.to_string_lossy().into_owned();
+    let key = match cfg!(windows) {
+        true => fr_core::dir::windows_key(&cwd),
+        false => cwd.clone(),
+    };
+    let folder = dir.file_name().unwrap_or_default().to_string_lossy();
+    let info = fr_core::protocol::Archived {
+        id: format!("{ended}-{folder}-{number}"),
+        term: format!("{folder}-{number}"),
+        key: fr_term::terminal::session_key(&key, number),
+        cwd,
+        name: format!("{folder} {number}"),
+        created: ended.saturating_sub(60),
+        ended,
+        cols: 80,
+        rows: 24,
+        ..Default::default()
+    };
+    let root = ui.dir.join("kuaid-home/.kuai/archive");
+    std::fs::create_dir_all(&root).unwrap();
+    let text = serde_json::to_string(&info).unwrap();
+    std::fs::write(root.join(format!("{}.json", info.id)), text).unwrap();
+    std::fs::write(root.join(format!("{}.bin", info.id)), b"seed\r\n").unwrap();
+}
+
+/// 鼠标移到左栏第一个会话行上，点它的 ×（结束）；问「还在运行」时确认。
+async fn end_first_term(handle: AnyWindowHandle, cx: &mut TestAppContext) {
+    let rows = in_window(cx, handle, |window, _| term_rows(window));
+    let (index, before) = (*rows.first().expect("左栏里没有会话"), rows.len());
+    in_window(cx, handle, |window, cx| {
+        let at = window.find(("hub-term", index)).bounds().center();
+        window.pointer_move(at, None, cx);
+    });
+    cx.wait_for(handle, WAIT, move |window, _| {
+        shown(window, ("hub-end-term", index))
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("hub-end-term", index), cx)
+    });
+    // shell 刚画完提示符时还算「运行中」，结束前先问一句
+    cx.wait_for(handle, WAIT, move |window, _| {
+        shown(window, "ok") || term_rows(window).len() < before
+    })
+    .await;
+    if in_window(cx, handle, |window, _| shown(window, "ok")) {
+        in_window(cx, handle, |window, cx| window.click("ok", cx));
+    }
+}
+
+/// 在显示着的仓库里新建一个终端会话（新建页上次选的是只开终端），等它出现在 kuaid 里、左栏里，返回
+/// 它的编号。`button` 是右边空着时的那个「新建会话」。
+async fn new_terminal(
+    ui: &Ui,
+    handle: AnyWindowHandle,
+    button: &'static str,
+    cx: &mut TestAppContext,
+) -> String {
+    cx.wait_for(handle, WAIT, move |window, _| shown(window, button))
+        .await;
+    in_window(cx, handle, |window, cx| window.click(button, cx));
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "new-begin"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("new-begin", cx));
+    let (id, _) = first_terminal(ui, handle, cx).await;
+    cx.wait_for(handle, WAIT, |window, _| {
+        side_row(window, "hub-term").is_some()
+    })
+    .await;
+    id
+}
+
 #[gpui_kit::test]
 async fn 开窗口连上本机的_kuaid_点齿轮打开设置页(cx: &mut TestAppContext) {
     let ui = Ui::new(cx);
@@ -547,5 +634,233 @@ async fn 新建会话开在新工作树_结束时问删不删_删了分支还在
     wait(cx, "工作树删了", |_| !Path::new(&tree).exists()).await;
     let branches = git(&repo, &["branch", "--list", "kuai/ui-test"]);
     assert!(branches.contains("kuai/ui-test"), "分支留着：{branches}");
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 归档的会话不占左栏_在归档页里查看_后退_右键查看归档_删除(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "archive");
+    let mut settings = Ui::settings();
+    // 命令提示符、sh 不把输入记进历史文件
+    settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    let mut view = HostView::default();
+    view.form.preset = Some(String::new());
+    view.form.terminal = true;
+    settings.host_views.insert(LOCAL.to_string(), view);
+    let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
+
+    // 在这个仓库里开一个终端会话：左栏里有它的仓库，没有「已归档」
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.terminal_in_active(window, cx))
+    });
+    let id = new_terminal(&ui, handle, "overview-new-repo", cx).await;
+    let (repo_row, archives) = in_window(cx, handle, |window, _| {
+        let archives = window.try_find("overview-archives").is_some();
+        (side_row(window, "hub-repo"), archives)
+    });
+    assert!(repo_row.is_some() && !archives, "{repo_row:?} {archives}");
+
+    // 归档它（和右键「归档」是同一个请求）：会话和它的仓库都不在左栏了，顶上多了「已归档」
+    ui.kuai(&["session", "archive", &id, "--yes"]);
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, "overview-archives")
+            && side_row(window, "hub-term").is_none()
+            && side_row(window, "hub-repo").is_none()
+    })
+    .await;
+
+    // 点「已归档」：右边是归档页，一组一条。点那一条看存下的画面
+    in_window(cx, handle, |window, cx| {
+        window.click("overview-archives", cx)
+    });
+    let first = ("archive-row", 0usize);
+    cx.wait_for(handle, WAIT, move |window, _| {
+        shown(window, ("archive-group", 0usize)) && shown(window, first)
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click(first, cx));
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "archive-back"))
+        .await;
+
+    // 标题栏的后退：先回到归档页，再回到会话
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.go_back(window, cx))
+    });
+    cx.wait_for(handle, WAIT, move |window, _| {
+        shown(window, first) && window.try_find("archive-back").is_none()
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.go_back(window, cx))
+    });
+    cx.wait_for(handle, WAIT, move |window, _| {
+        window.try_find(first).is_none() && shown(window, "overview-new-empty")
+    })
+    .await;
+
+    // 再开一个会话：仓库回到左栏。右键它那一行「查看归档」，到归档页
+    new_terminal(&ui, handle, "overview-new-empty", cx).await;
+    let repo_row = in_window(cx, handle, |window, _| side_row(window, "hub-repo"));
+    let repo_row = repo_row.expect("新开的会话的仓库不在左栏里");
+    in_window(cx, handle, |window, cx| {
+        window.right_click(("hub-repo", repo_row), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "menu-archives"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("menu-archives", cx));
+    cx.wait_for(handle, WAIT, move |window, _| shown(window, first))
+        .await;
+    // 这一组的头露在滚动区里：页面是刚建的，滚到它时不能滚过头
+    let (head, area) = in_window(cx, handle, |window, _| {
+        let head = window.find(("archive-group", 0usize)).bounds();
+        (head, window.find("archive-groups").bounds())
+    });
+    assert!(
+        head.top() >= area.top() && head.bottom() <= area.bottom(),
+        "组头 {head:?} 不在滚动区 {area:?} 里"
+    );
+
+    // 悬停那一行才出「删除」。确认后这一条没了，主机上也没了
+    in_window(cx, handle, |window, cx| {
+        let at = window.find(first).bounds().center();
+        window.pointer_move(at, None, cx);
+    });
+    let delete = ("archive-row-delete", 0usize);
+    cx.wait_for(handle, WAIT, move |window, _| shown(window, delete))
+        .await;
+    in_window(cx, handle, |window, cx| window.click(delete, cx));
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "ok"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("ok", cx));
+    cx.wait_for(handle, WAIT, move |window, _| {
+        window.try_find(first).is_none()
+    })
+    .await;
+    let left: serde_json::Value =
+        serde_json::from_str(&ui.kuai(&["archive", "list", "--json"])).unwrap();
+    assert_eq!(left["items"].as_array().map(Vec::len), Some(0), "{left}");
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 归档多得要滚动_右键查看归档_那一组贴着滚动区的顶(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "reveal");
+    // 三组归档：最近的一组是别的目录的（排最前），中间是这个仓库的，最后一组比滚动区还高
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let (newer, older) = (ui.dir.join("newer"), ui.dir.join("older"));
+    for n in 0..12u32 {
+        seed_archive(&ui, &newer, n + 1, now - 60 - u64::from(n));
+    }
+    for n in 0..3u32 {
+        seed_archive(&ui, &repo, n + 2, now - 3600 - u64::from(n));
+    }
+    for n in 0..30u32 {
+        seed_archive(&ui, &older, n + 1, now - 86400 - u64::from(n));
+    }
+    let mut settings = Ui::settings();
+    // 命令提示符、sh 不把输入记进历史文件
+    settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    let mut view = HostView::default();
+    view.form.preset = Some(String::new());
+    view.form.terminal = true;
+    settings.host_views.insert(LOCAL.to_string(), view);
+    let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
+
+    // 仓库里开一个会话，它那一行才在左栏里。右键「查看归档」
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.terminal_in_active(window, cx))
+    });
+    new_terminal(&ui, handle, "overview-new-repo", cx).await;
+    let repo_row = in_window(cx, handle, |window, _| side_row(window, "hub-repo"));
+    let repo_row = repo_row.expect("仓库不在左栏里");
+    in_window(cx, handle, |window, cx| {
+        window.right_click(("hub-repo", repo_row), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "menu-archives"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("menu-archives", cx));
+
+    // 归档页是刚建的。它那一组（第二组）的头贴着滚动区的顶：没滚过头，也没停在第一组上
+    let group = ("archive-group", 1usize);
+    cx.wait_for(handle, WAIT, move |window, _| shown(window, group))
+        .await;
+    let (head, area) = in_window(cx, handle, |window, _| {
+        let head = window.find(group).bounds();
+        (head, window.find("archive-groups").bounds())
+    });
+    // 头在卡片的边线里面，离滚动区的顶就是那条边线
+    let gap = f32::from(head.top() - area.top());
+    assert!(
+        (0. ..=2.).contains(&gap),
+        "组头 {head:?} 没贴着滚动区 {area:?} 的顶"
+    );
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 结束仓库里最后一个会话_右边换到别处的会话_都结束了回到空页(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "last");
+    let mut settings = Ui::settings();
+    // 命令提示符、sh 不把输入记进历史文件
+    settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    let mut view = HostView::default();
+    view.form.preset = Some(String::new());
+    view.form.terminal = true;
+    settings.host_views.insert(LOCAL.to_string(), view);
+    let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
+
+    // 仓库里开一个会话；再开一个不绑仓库的（kuaid 挑的 shell，不往里打字），它排在左栏最下面
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.terminal_in_active(window, cx))
+    });
+    let mine = new_terminal(&ui, handle, "overview-new-repo", cx).await;
+    let scratch = ui.dir.join("kuaid-home/.kuai/sessions/scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    ui.kuai(&["session", "new", "--cwd", &scratch.to_string_lossy()]);
+    let listed: serde_json::Value =
+        serde_json::from_str(&ui.kuai(&["session", "list", "--json"])).unwrap();
+    let other = (listed["items"].as_array().into_iter().flatten())
+        .filter_map(|item| item["term"].as_str())
+        .find(|term| *term != mine)
+        .unwrap_or_else(|| panic!("没有第二个会话：{listed}"))
+        .to_string();
+    cx.wait_for(handle, WAIT, |window, cx| {
+        term_rows(window).len() == 2
+            && ws.read(cx).shown_term_id(cx).as_deref() == Some(mine.as_str())
+    })
+    .await;
+
+    // 点仓库里那个会话行上的 ×：仓库里没有别的会话，右边换到不绑仓库的那个，仓库不在左栏了
+    end_first_term(handle, cx).await;
+    cx.wait_for(handle, WAIT, |window, cx| {
+        ws.read(cx).shown_term_id(cx).as_deref() == Some(other.as_str())
+            && side_row(window, "hub-repo").is_none()
+            && term_rows(window).len() == 1
+    })
+    .await;
+
+    // 再结束这一个：一个会话都没有了，右边是空着时的「新建会话」，不停在哪个仓库的空页上
+    end_first_term(handle, cx).await;
+    cx.wait_for(handle, WAIT, |window, _| {
+        term_rows(window).is_empty()
+            && shown(window, "overview-new-empty")
+            && window.try_find("overview-new-repo").is_none()
+    })
+    .await;
     ui.finish(cx);
 }

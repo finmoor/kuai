@@ -670,7 +670,7 @@ impl TermOverview {
         let pinned = self.pinned_repo(entry, cx);
         let offline = self.board.read(cx).is_offline(machine_of(entry));
         let (for_click, for_go, for_new) = (entry.clone(), entry.clone(), entry.clone());
-        let foldable = !repo.all.is_empty() || !repo.archived.is_empty();
+        let foldable = !repo.all.is_empty();
         let plus = Self::folder_plus(
             ("hub-new", index),
             tf!("在 {repo} 中新建会话", repo = name.clone()).into(),
@@ -693,6 +693,7 @@ impl TermOverview {
             plus,
             cx,
         )
+        .test_support()
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             this.focus.focus(window, cx);
             let clicks = event.click_count();
@@ -726,23 +727,34 @@ impl TermOverview {
                 cx.stop_propagation();
                 this.compose_temp(window, cx);
             }));
-        self.folder_head(
-            index,
-            ui::temp_chip(16., cx),
-            tr("临时会话").into(),
-            tr("临时会话").to_string(),
-            &hidden,
-            side.temp_collapsed,
-            offline,
-            false,
-            plus,
-            cx,
-        )
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.focus.focus(window, cx);
-            this.toggle_temp(cx);
-        }))
-        .into_any_element()
+        let view = cx.entity().downgrade();
+        let archived = self.archived_temp(cx);
+        let head = self
+            .folder_head(
+                index,
+                ui::temp_chip(16., cx),
+                tr("临时会话").into(),
+                tr("临时会话").to_string(),
+                &hidden,
+                side.temp_collapsed,
+                offline,
+                false,
+                plus,
+                cx,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.focus.focus(window, cx);
+                this.toggle_temp(cx);
+            }));
+        // 临时会话有归档时右键「查看归档」（仓库行的菜单里也有这一项）；没有归档就没有菜单
+        match archived {
+            0 => head.into_any_element(),
+            _ => head
+                .context_menu(move |menu, _, _| {
+                    menu.item(menus::archives_item(&view, archive::Place::Temp, archived))
+                })
+                .into_any_element(),
+        }
     }
 
     /// 收起、展开「临时会话」那一层（记在设置里，按主机）。
