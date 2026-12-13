@@ -27,8 +27,17 @@ pub struct SessionGroup {
     /// 仓库所在的工作区（在几个里的写第一个）；不在工作区里是空的
     pub workspace: String,
     pub sessions: Vec<SessionRow>,
+}
+
+/// 一个仓库、一个目录（或者临时会话）的归档：「已归档」页里的一行，点开是它的归档。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ArchiveGroup {
+    /// 仓库、目录的路径；临时会话是空的
+    pub key: String,
+    pub kind: GroupKind,
+    pub name: String,
     /// 新的在前
-    pub archived: Vec<ArchivedRow>,
+    pub rows: Vec<ArchivedRow>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -365,66 +374,47 @@ impl Board {
         }
     }
 
+    /// 一个会话、一条归档算哪一组：主机上登记的仓库、别的目录，或者临时会话。同一个目录不同的写法
+    /// （Windows 上不分大小写、斜杠）算一组，键用先看到的那种写法（`dirs` 里已有的）。
+    fn place(&self, path: &str, dirs: &[String]) -> (GroupKind, String) {
+        if path.is_empty() || is_session_dir(path) {
+            return (GroupKind::Scratch, String::new());
+        }
+        if let Some(repo) = self.store.repos.iter().find(|repo| self.same(repo, path)) {
+            return (GroupKind::Repo, repo.clone());
+        }
+        let known = dirs.iter().find(|dir| self.same(dir, path));
+        (GroupKind::Dir, known.cloned().unwrap_or(path.to_string()))
+    }
+
     /// 按仓库分好组的会话（`online`：主机连着）。仓库按主机上的仓库列表排，之后是别的目录，临时会话
-    /// 最后；只列有会话或归档的组。
+    /// 最后；只列有会话的组（只剩归档的不占位置，归档在 [`Self::archive_groups`]）。
     pub fn groups(&self, online: bool) -> Vec<SessionGroup> {
         let (now, now_ms) = (Instant::now(), now_ms());
-        let mut groups: Vec<SessionGroup> = Vec::new();
-        let rows: Vec<(String, SessionRow)> = self
-            .shown()
-            .map(|item| {
-                let (path, _) = split_key(&item.info.key);
-                (path.to_string(), self.row(item, online, now, now_ms))
-            })
-            .collect();
-        let mut archives: Vec<&Archived> = self.archives.iter().collect();
-        archives.sort_by_key(|info| std::cmp::Reverse(info.ended));
-        let archived: Vec<(String, ArchivedRow)> = archives
-            .into_iter()
-            .map(|info| {
-                let (path, _) = split_key(&info.key);
-                (path.to_string(), archived_row(info))
-            })
-            .collect();
-        let mut order: Vec<(GroupKind, String)> = self
-            .store
-            .repos
-            .iter()
-            .map(|repo| (GroupKind::Repo, repo.clone()))
-            .collect();
-        let place = |path: &str| -> (GroupKind, String) {
-            if path.is_empty() || is_session_dir(path) {
-                return (GroupKind::Scratch, String::new());
+        let mut dirs: Vec<String> = Vec::new();
+        let mut rows: Vec<((GroupKind, String), SessionRow)> = Vec::new();
+        for item in self.shown() {
+            let spot = self.place(split_key(&item.info.key).0, &dirs);
+            if spot.0 == GroupKind::Dir && !dirs.contains(&spot.1) {
+                dirs.push(spot.1.clone());
             }
-            match self.store.repos.iter().find(|repo| self.same(repo, path)) {
-                Some(repo) => (GroupKind::Repo, repo.clone()),
-                None => (GroupKind::Dir, path.to_string()),
-            }
-        };
-        let paths: Vec<&String> = rows
-            .iter()
-            .map(|(path, _)| path)
-            .chain(archived.iter().map(|(path, _)| path))
-            .collect();
-        for path in paths {
-            let spot = place(path);
-            if spot.0 == GroupKind::Dir && !order.contains(&spot) {
-                order.push(spot);
-            }
+            rows.push((spot, self.row(item, online, now, now_ms)));
         }
-        order.push((GroupKind::Scratch, String::new()));
+        let repos = self.store.repos.iter().cloned();
+        let order = repos
+            .map(|repo| (GroupKind::Repo, repo))
+            .chain(dirs.into_iter().map(|dir| (GroupKind::Dir, dir)))
+            .chain([(GroupKind::Scratch, String::new())]);
+        let mut groups: Vec<SessionGroup> = Vec::new();
         for (kind, key) in order {
-            let sessions: Vec<SessionRow> = rows
-                .iter()
-                .filter(|(path, _)| place(path) == (kind, key.clone()))
+            let spot = (kind, key);
+            let sessions: Vec<SessionRow> = (rows.iter())
+                .filter(|(at, _)| *at == spot)
                 .map(|(_, row)| row.clone())
                 .collect();
-            let archived: Vec<ArchivedRow> = archived
-                .iter()
-                .filter(|(path, _)| place(path) == (kind, key.clone()))
-                .map(|(_, row)| row.clone())
-                .collect();
-            if sessions.is_empty() && archived.is_empty() {
+            let (kind, key) = spot;
+            // 主机上同一个仓库登记了两次的只列一次
+            if sessions.is_empty() || groups.iter().any(|g| g.kind == kind && g.key == key) {
                 continue;
             }
             groups.push(SessionGroup {
@@ -436,9 +426,36 @@ impl Board {
                 key,
                 kind,
                 sessions,
-                archived,
             });
         }
+        groups
+    }
+
+    /// 归档按仓库（目录）分组：「已归档」页。最近归档的那一组在前，临时会话合成一组放最后；组里新的
+    /// 在前。和电脑版归档页同一个排法。
+    pub fn archive_groups(&self) -> Vec<ArchiveGroup> {
+        let mut archives: Vec<&Archived> = self.archives.iter().collect();
+        archives.sort_by_key(|info| std::cmp::Reverse(info.ended));
+        let mut dirs: Vec<String> = Vec::new();
+        let mut groups: Vec<ArchiveGroup> = Vec::new();
+        for info in archives {
+            let (kind, key) = self.place(split_key(&info.key).0, &dirs);
+            if kind == GroupKind::Dir && !dirs.contains(&key) {
+                dirs.push(key.clone());
+            }
+            let row = archived_row(info);
+            match (groups.iter_mut()).find(|group| group.kind == kind && group.key == key) {
+                Some(group) => group.rows.push(row),
+                None => groups.push(ArchiveGroup {
+                    name: self.name_of(kind, &key),
+                    key,
+                    kind,
+                    rows: vec![row],
+                }),
+            }
+        }
+        // 稳定排序：临时会话挪到最后，别的先后不动
+        groups.sort_by_key(|group| group.kind == GroupKind::Scratch);
         groups
     }
 
@@ -598,5 +615,123 @@ fn archived_row(info: &Archived) -> ArchivedRow {
         title,
         ended: info.ended,
         reason: info.reason_text().unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fr_core::protocol::{Archived, TermInfo};
+    use fr_core::store::Store;
+
+    use super::{Board, GroupKind};
+
+    fn session(term: &str, key: &str) -> TermInfo {
+        TermInfo {
+            term: term.into(),
+            key: key.into(),
+            alive: true,
+            ..TermInfo::default()
+        }
+    }
+
+    fn archived(id: &str, key: &str, ended: u64) -> Archived {
+        Archived {
+            id: id.into(),
+            key: key.into(),
+            ended,
+            ..Archived::default()
+        }
+    }
+
+    fn repos(list: &[&str]) -> Store {
+        Store {
+            repos: list.iter().map(|repo| repo.to_string()).collect(),
+            ..Store::default()
+        }
+    }
+
+    #[test]
+    fn 首页只列有会话的组_只剩归档的不列() {
+        let mut board = Board::new(None, false);
+        board.set_store(repos(&["/work/a", "/work/b"]));
+        board.set_sessions(vec![session("t1", "/work/b"), session("t2", "/tmp/dir")]);
+        board.set_archives(vec![
+            archived("x1", "/work/a", 10),
+            archived("x2", "/work/b", 20),
+            archived("x3", "/home/me/.kuai/sessions/one", 30),
+        ]);
+        let groups = board.groups(true);
+        let shape: Vec<(GroupKind, &str, usize)> = groups
+            .iter()
+            .map(|group| (group.kind, group.key.as_str(), group.sessions.len()))
+            .collect();
+        // 登记的仓库在前，别的目录在后；/work/a 和临时会话只有归档，不列
+        assert_eq!(
+            shape,
+            [
+                (GroupKind::Repo, "/work/b", 1),
+                (GroupKind::Dir, "/tmp/dir", 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn 归档按仓库分组_最近归档的组在前_临时会话在最后() {
+        // Windows 主机：同一个目录有几种写法
+        let mut board = Board::new(None, true);
+        board.set_store(repos(&["C:/work/a"]));
+        board.set_archives(vec![
+            archived("a1", "c:/work/a", 10),
+            archived("t1", "C:/Users/me/.kuai/sessions/one", 50),
+            archived("d1", "C:/other/dir", 30),
+            archived("d2", "c:\\other\\DIR", 40),
+            archived("a2", "C:/work/a", 20),
+        ]);
+        let groups = board.archive_groups();
+        let shape: Vec<(GroupKind, &str, Vec<&str>)> = groups
+            .iter()
+            .map(|group| {
+                let ids = group.rows.iter().map(|row| row.id.as_str()).collect();
+                (group.kind, group.key.as_str(), ids)
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                // 没登记的目录：键是先看到的那种写法
+                (GroupKind::Dir, "c:\\other\\DIR", vec!["d2", "d1"]),
+                // 登记的仓库：键是登记的写法
+                (GroupKind::Repo, "C:/work/a", vec!["a2", "a1"]),
+                (GroupKind::Scratch, "", vec!["t1"]),
+            ]
+        );
+        assert_eq!(groups[0].name, "DIR");
+        assert!(board.groups(true).is_empty(), "没有会话：首页不列组");
+    }
+
+    #[test]
+    fn windows_主机上登记的仓库和会话名的写法不同_仍是同一组() {
+        let mut board = Board::new(None, true);
+        board.set_store(repos(&[
+            "C:\\Users\\me\\work\\alpha",
+            "C:\\Users\\me\\work\\beta",
+        ]));
+        board.set_sessions(vec![
+            session("t2", "c:/users/me/work/alpha"),
+            session("t3", "c:/users/me/work/alpha\u{1f}2"),
+            session("t4", "c:/users/me/work/notes"),
+        ]);
+        let groups = board.groups(true);
+        let shape: Vec<(GroupKind, &str, usize)> = groups
+            .iter()
+            .map(|group| (group.kind, group.key.as_str(), group.sessions.len()))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (GroupKind::Repo, "C:\\Users\\me\\work\\alpha", 2),
+                (GroupKind::Dir, "c:/users/me/work/notes", 1)
+            ]
+        );
     }
 }

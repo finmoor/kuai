@@ -26,8 +26,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -73,6 +73,7 @@ fun App(app: Kuai) {
         return
     }
     val sessions by app.board.sessions.collectAsState()
+    val archives by app.board.archives.collectAsState()
     val tasks by app.board.tasks.collectAsState()
     val sshPages by app.board.ssh.collectAsState()
     val prompts by app.board.prompts.collectAsState()
@@ -91,7 +92,9 @@ fun App(app: Kuai) {
     // 主机页（哪台）、设置页开着
     var hostPage by rememberSaveable { mutableStateOf<String?>(null) }
     var settings by rememberSaveable { mutableStateOf(false) }
-    // 点开的那条归档
+    // 「已归档」页开着（哪台主机）、点开的那一组；点开的那条归档
+    var archivesOn by rememberSaveable { mutableStateOf<String?>(null) }
+    var archiveGroup by rememberSaveable { mutableStateOf<String?>(null) }
     var archived by remember { mutableStateOf<ArchivedRow?>(null) }
     // 会话的「查看改动」开着：哪台主机、哪个目录、仓库的名字，点开的文件
     var changesHost by rememberSaveable { mutableStateOf<String?>(null) }
@@ -173,6 +176,17 @@ fun App(app: Kuai) {
                     }
                 }
             }
+            core != null && archivesOn == host.id -> {
+                val list = archives[host.id].orEmpty()
+                val group = list.firstOrNull { it.id() == archiveGroup }
+                // 这一组的归档都继续、删除了：回到上一层，不记着它
+                LaunchedEffect(group == null) { if (group == null) archiveGroup = null }
+                if (group != null) {
+                    ArchiveGroupScreen(group, onBack = { archiveGroup = null }) { archived = it }
+                } else {
+                    ArchivesScreen(list, onBack = { archivesOn = null }) { archiveGroup = it.id() }
+                }
+            }
             core != null && sshAddOn == host.id -> SshAddScreen(
                 core,
                 host,
@@ -233,7 +247,11 @@ fun App(app: Kuai) {
                     openId = it
                 },
                 onNew = { newOn = host.id },
-                onArchived = { archived = it },
+                archived = archives[host.id]?.sumOf { it.rows.size } ?: 0,
+                onArchives = {
+                    archivesOn = host.id
+                    archiveGroup = null
+                },
                 onHostInfo = { hostPage = host.id },
                 onSettings = { settings = true },
             )
@@ -245,8 +263,11 @@ fun App(app: Kuai) {
                 host.id,
                 row,
                 onDismiss = { archived = null },
+                // 继续：回到首页那一层，会话出现在它的仓库下面
                 onOpen = {
                     archived = null
+                    archivesOn = null
+                    archiveGroup = null
                     openHost = host.id
                     openId = it
                 },
@@ -339,12 +360,12 @@ private fun Home(
     onScan: () -> Unit,
     onOpen: (String) -> Unit,
     onNew: () -> Unit,
-    onArchived: (ArchivedRow) -> Unit,
+    archived: Int,
+    onArchives: () -> Unit,
     onHostInfo: () -> Unit,
     onSettings: () -> Unit,
 ) {
     val p = kuai
-    val open = remember { mutableStateMapOf<String, Boolean>() }
     Column(
         Modifier
             .fillMaxSize()
@@ -387,7 +408,9 @@ private fun Home(
             groups != null && (connected || status is HostStatus.Connecting) -> Box(Modifier.weight(1f)) {
                 Column {
                     if (!connected) Banner(stringResource(R.string.connecting_to, host.name))
-                    Sessions(groups, open, onOpen, onArchived) { TasksLine(unseenRuns, onTasks) }
+                    Sessions(groups, onOpen, header = { TasksLine(unseenRuns, onTasks) }) {
+                        if (archived > 0) ArchivesLine(archived, onArchives)
+                    }
                 }
                 if (connected) NewButton(Modifier.align(Alignment.BottomEnd), onClick = onNew)
             }
@@ -466,13 +489,13 @@ private fun HostButton(name: String, hub: Boolean, others: Boolean, onClick: () 
     }
 }
 
+/** 首页的会话列表：只列有会话的仓库。`header` 在最上面（定时任务），`footer` 在最后（已归档）。 */
 @Composable
 private fun Sessions(
     groups: List<SessionGroup>,
-    open: MutableMap<String, Boolean>,
     onOpen: (String) -> Unit,
-    onArchived: (ArchivedRow) -> Unit,
     header: @Composable () -> Unit,
+    footer: @Composable () -> Unit,
 ) {
     val p = kuai
     if (groups.isEmpty()) {
@@ -485,6 +508,7 @@ private fun Sessions(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
             )
+            footer()
         }
         return
     }
@@ -503,20 +527,9 @@ private fun Sessions(
                     if (i > 0) Divider(66.dp)
                     SessionLine(row) { onOpen(row.id) }
                 }
-                if (group.archived.isNotEmpty()) {
-                    val key = group.kind.name + group.key
-                    val unfolded = open[key] == true
-                    if (group.sessions.isNotEmpty()) Divider(16.dp)
-                    ArchiveFold(group.archived.size, unfolded) { open[key] = !unfolded }
-                    if (unfolded) {
-                        group.archived.forEach { row ->
-                            Divider(66.dp)
-                            ArchivedLine(row) { onArchived(row) }
-                        }
-                    }
-                }
             }
         }
+        item(key = "footer") { footer() }
         item { Spacer(Modifier.height(96.dp).navigationBarsPadding()) }
     }
 }
@@ -632,58 +645,6 @@ private fun StateText(row: SessionRow) {
         }
         RowState.ASLEEP, RowState.WAKING -> Text(row.status, color = p.dim, fontSize = 12.5.sp, maxLines = 1)
         else -> Text(row.status, color = p.mute, fontSize = 12.5.sp, maxLines = 1)
-    }
-}
-
-@Composable
-private fun ArchiveFold(count: Int, open: Boolean, onClick: () -> Unit) {
-    val p = kuai
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 42.dp)
-            .clickable(onClick = onClick)
-            .padding(start = 18.dp, end = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Ico(R.drawable.ic_archive, p.mute, size = 16.dp)
-        Text(stringResource(R.string.archived_count, count), color = p.mute, fontSize = 13.sp)
-        Ico(if (open) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right, p.mute, size = 16.dp)
-    }
-}
-
-@Composable
-private fun ArchivedLine(row: ArchivedRow, onClick: () -> Unit) {
-    val p = kuai
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 58.dp)
-            .clickable(onClick = onClick)
-            .padding(start = 18.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        ToolTile(row.tool, null, terminal = !row.chat && row.tool != Tool.SHELL, radius = 10.dp)
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    row.title,
-                    color = p.fg,
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.size(8.dp))
-                Text(whenText(row.ended), color = p.mute, fontSize = 12.5.sp, maxLines = 1)
-            }
-            if (row.reason.isNotEmpty()) {
-                Text(row.reason, color = p.mute, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
     }
 }
 

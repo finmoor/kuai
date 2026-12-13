@@ -21,7 +21,7 @@ use fr_channel::{Connection, HostOptions};
 use fr_core::store::Server;
 use futures::StreamExt as _;
 
-use crate::board::{Board, SessionGroup, now_ms};
+use crate::board::{ArchiveGroup, Board, SessionGroup, now_ms};
 use crate::chat::{self, ChatHandle, ChatListener};
 use crate::hosts::{self, Config, KEY_FILE};
 use crate::keys::{Identity, KeySigner, Keys};
@@ -82,6 +82,8 @@ pub trait Listener: Send + Sync {
     fn hosts_changed(&self, hosts: Vec<HostView>);
     /// 一台主机的会话列表变了
     fn sessions_changed(&self, host: String, groups: Vec<SessionGroup>);
+    /// 一台主机的归档变了（按仓库分好组的）
+    fn archives_changed(&self, host: String, groups: Vec<ArchiveGroup>);
     /// 一台主机的定时任务（或运行记录、运行的状态）变了
     fn tasks_changed(&self, host: String, tasks: Vec<TaskView>);
     /// 一台主机的 SSH 页变了
@@ -122,6 +124,8 @@ struct HostRun {
     board: Board,
     /// 上次交给界面的会话列表：没变就不再给
     shown: Option<Vec<SessionGroup>>,
+    /// 上次交给界面的归档
+    shown_archives: Option<Vec<ArchiveGroup>>,
     /// 上次交给界面的定时任务
     shown_tasks: Option<Vec<TaskView>>,
     /// 上次交给界面的 SSH 页
@@ -147,6 +151,7 @@ impl HostRun {
             connected_at: 0,
             board,
             shown: None,
+            shown_archives: None,
             shown_tasks: None,
             shown_ssh: None,
             wake: 0,
@@ -743,10 +748,10 @@ impl Inner {
         self.listener.hosts_changed(views);
     }
 
-    /// 这台的会话列表、定时任务变了就交给界面（待查看的个数也可能变了）。
+    /// 这台的会话列表、归档、定时任务变了就交给界面（待查看的个数也可能变了）。
     fn publish(&self, id: &str) {
         let out = self.out.lock().unwrap();
-        let (groups, tasks, ssh) = {
+        let (groups, archives, tasks, ssh) = {
             let mut state = self.state.lock().unwrap();
             let Some(run) = state.runs.get_mut(id) else {
                 return;
@@ -754,6 +759,8 @@ impl Inner {
             let online = matches!(run.status, HostStatus::Connected { .. });
             let groups =
                 Some(run.board.groups(online)).filter(|groups| run.shown.as_ref() != Some(groups));
+            let archives = Some(run.board.archive_groups())
+                .filter(|groups| run.shown_archives.as_ref() != Some(groups));
             let tasks = Some(run.board.tasks(online))
                 .filter(|tasks| run.shown_tasks.as_ref() != Some(tasks));
             let ssh = Some(run.board.ssh_page(online))
@@ -761,14 +768,20 @@ impl Inner {
             if let Some(groups) = &groups {
                 run.shown = Some(groups.clone());
             }
+            if let Some(archives) = &archives {
+                run.shown_archives = Some(archives.clone());
+            }
             if let Some(tasks) = &tasks {
                 run.shown_tasks = Some(tasks.clone());
             }
             if let Some(ssh) = &ssh {
                 run.shown_ssh = Some(ssh.clone());
             }
-            (groups, tasks, ssh)
+            (groups, archives, tasks, ssh)
         };
+        if let Some(archives) = archives {
+            self.listener.archives_changed(id.to_string(), archives);
+        }
         if let Some(tasks) = tasks {
             self.listener.tasks_changed(id.to_string(), tasks);
         }

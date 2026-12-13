@@ -10,7 +10,8 @@
     <string name="no_hosts">暂无主机</string>
     <string name="no_hosts_body">在电脑上的 Kuai 中添加：设置 → 手机。</string>
     <string name="no_sessions">暂无会话</string>
-    <string name="archived_count">已归档 %1$d</string>
+    <string name="archived">已归档</string>
+    <string name="no_archives">暂无归档</string>
     <string name="connecting_to">正在连接 %1$s…</string>
     <string name="unreachable_title">无法连接 %1$s</string>
     <string name="last_connected">上次连接 %1$s</string>
