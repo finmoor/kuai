@@ -535,7 +535,7 @@ fn 假_acp_程序_图片_收的发_不收的不发() {
     assert_eq!(last_reply(&state), "images=0");
     assert!((state.items.iter()).any(|item| matches!(
         &item.body,
-        Body::Notice { text, .. } if text == tr("这个程序不收图片，图片没有发出。")
+        Body::Notice { text, .. } if text == tr("此程序不支持图片，图片未发送。")
     )));
 }
 
@@ -640,6 +640,57 @@ fn 假_acp_程序_崩了_报出它说的() {
     assert!(shown.contains("boom"), "{shown}");
 }
 
+/// 程序起不来：对话里写着原因（各端都看得到，不只在会话信息里），写在没送达的那句后面。
+#[test]
+fn 假_acp_程序_起不来_对话里写着原因() {
+    let Some(fake) = Fake::new("start-failed", "--stderr-gbk") else {
+        return;
+    };
+    let (_, session) = fake.open("hello");
+    let state = wait(
+        &fake,
+        &session,
+        |_| None,
+        |s| {
+            s.info.status == Status::Failed
+                && (s.items.iter()).any(|item| matches!(item.body, Body::Error { .. }))
+        },
+    );
+    print(&state);
+    let kinds: Vec<&str> = (state.items.iter())
+        .map(|item| match (&item.body, item.status) {
+            (Body::User { .. }, ItemStatus::Failed) => "undelivered",
+            (Body::Error { .. }, _) => "error",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, ["undelivered", "error"]);
+    assert!(
+        matches!(&state.items[1].body, Body::Error { text } if text.contains("last line") && *text == state.info.error),
+        "{:?}",
+        state.items
+    );
+}
+
+/// 程序回的错误只说「Internal error」、原因在 `data` 里的（Qwen Code）：对话里带上原因。
+#[test]
+fn 假_acp_程序_回的错误带上_data_里的细节() {
+    let Some(fake) = Fake::new("fail-data", "") else {
+        return;
+    };
+    let (_, session) = fake.open("faildata");
+    let state = wait(&fake, &session, |_| None, turns(1));
+    print(&state);
+    assert_eq!(last_turn(&state), Some(TurnEnd::Failed));
+    let error = "Internal error: 401 invalid access token or token expired";
+    assert!(
+        (state.items.iter())
+            .any(|item| matches!(&item.body, Body::Error { text } if text == error)),
+        "{:?}",
+        state.items
+    );
+}
+
 #[test]
 fn 假_acp_程序_要登录时说怎么登录() {
     let Some(fake) = Fake::new("auth", "--auth") else {
@@ -664,17 +715,30 @@ fn 假_acp_程序_要登录时说怎么登录() {
     print(&state);
     // 卡片列出两种登录方式（客户端说能在终端里登录，程序多列了一种）
     match card.map(|ask| ask.kind) {
-        Some(AskKind::Approve { title, choices, .. }) => {
-            assert!(title.contains("要先登录"), "{title}");
+        Some(AskKind::Approve {
+            title,
+            choices,
+            custom,
+            ..
+        }) => {
+            assert!(custom, "标题照原样写、按钮写选项的说法");
+            assert_eq!(title, "Fake ACP 需要登录");
             let ids: Vec<&str> = choices.iter().map(|c| c.id.as_str()).collect();
             assert_eq!(ids, ["login", "term", "kuai-login-done", "kuai-login-no"]);
-            assert_eq!(choices[1].label, "在终端里登录：Terminal");
+            assert_eq!(choices[1].label, "在终端中登录：Terminal");
+            assert_eq!(choices[2].label, "已登录");
+            assert_eq!(choices[3].label, "取消");
         }
         other => panic!("{other:?}"),
     }
-    // 不登录：报程序列的登录方式
+    // 取消：报程序列的登录方式（对话里也写着）
     let shown = format!("{} {:?}", state.info.error, state.items);
-    assert!(shown.contains("没有登录"), "{shown}");
+    assert!(shown.contains("未登录"), "{shown}");
+    assert!(
+        (state.items.iter())
+            .any(|item| matches!(&item.body, Body::Error { text } if text.contains("未登录"))),
+        "{shown}"
+    );
     assert!(shown.contains("Log in：Run `fake login`"), "{shown}");
 }
 
@@ -769,7 +833,7 @@ fn 假_acp_程序_在终端里登录_命令运行完自己重新连接再开() {
     assert!(line.contains("FAKE_LOGIN"), "{line}");
     // 点之前卡片上就写着要运行什么
     assert!(
-        details[0].contains(&format!("在终端里运行：{line}")),
+        details[0].contains(&format!("在终端中运行：{line}")),
         "{details:?}"
     );
     // 在终端里办的不发 authenticate；登录完重新连接：程序重新启动、重新 initialize，再开会话
@@ -790,18 +854,18 @@ fn 假_acp_程序_终端里的登录命令运行完还没登录_再出卡片() {
     let pick = |nth: usize, detail: &str| match nth {
         1 => Some("term"),
         // 第二张：命令还在运行时的那张，运行完自己收掉；也可能已经是重新连接后的那张
-        _ if detail.contains("程序还是说要先登录") => Some("kuai-login-no"),
+        _ if detail.contains("程序仍要求登录") => Some("kuai-login-no"),
         _ => None,
     };
     let failed = |s: &State| matches!(s.info.status, Status::Failed | Status::Stopped);
     let (state, details) = login_cards(&fake, &id, &session, pick, failed);
     print(&state);
     assert!(
-        details.last().unwrap().contains("程序还是说要先登录"),
+        details.last().unwrap().contains("程序仍要求登录"),
         "{details:?}"
     );
     assert_eq!(fake.sent("initialize").len(), 2);
-    assert!(state.info.error.contains("没有登录"), "{:?}", state.info);
+    assert!(state.info.error.contains("未登录"), "{:?}", state.info);
 }
 
 #[test]
@@ -836,7 +900,7 @@ fn 假_acp_程序_开不了终端_卡片上写要运行的命令() {
     };
     let failed = |s: &State| matches!(s.info.status, Status::Failed | Status::Stopped);
     let (_, details) = login_cards(&fake, &id, &session, pick, failed);
-    assert!(details[1].contains("没能开终端（no pty）"), "{details:?}");
+    assert!(details[1].contains("无法打开终端（no pty）"), "{details:?}");
     assert!(details[1].contains(" login --now"), "{details:?}");
     // 没开成终端的不自己往下走：程序没有重新启动
     assert_eq!(fake.sent("initialize").len(), 1);
@@ -975,10 +1039,7 @@ fn 假_acp_程序_每个模型的思考深度不一样_只标给现在的模型(
         |_| None,
         |s| s.info.model == "m2" && !notices(s).is_empty(),
     );
-    assert_eq!(
-        notices(&state),
-        ["更换失败：Model Two 没有 high 这一档思考深度"]
-    );
+    assert_eq!(notices(&state), ["更换失败：Model Two 不支持思考深度 high"]);
     assert_eq!(state.info.effort, "medium");
     // 换成不能选深度的 m3，再要它的深度：不发，说不能选
     fake.agents
@@ -1002,7 +1063,7 @@ fn 假_acp_程序_每个模型的思考深度不一样_只标给现在的模型(
         })
         .unwrap();
     let state = wait(&fake, &session, |_| None, |s| notices(s).len() == 2);
-    assert_eq!(notices(&state)[1], "更换失败：Model Three 不能选思考深度");
+    assert_eq!(notices(&state)[1], "更换失败：Model Three 不支持思考深度");
     // 两次不合适的深度都没有发给程序
     assert_eq!(
         config_sets(&fake)[4..],
@@ -1024,10 +1085,7 @@ fn 假_acp_程序_开会话时选的深度新模型没有_不设_对话里说() 
     let (_, session) = fake.open("hello");
     let state = wait(&fake, &session, |_| None, turns(1));
     print(&state);
-    assert_eq!(
-        notices(&state),
-        ["更换失败：Model Two 没有 high 这一档思考深度"]
-    );
+    assert_eq!(notices(&state), ["更换失败：Model Two 不支持思考深度 high"]);
     assert_eq!(
         (state.info.model.as_str(), state.info.effort.as_str()),
         ("m2", "medium")
@@ -1087,7 +1145,7 @@ fn 假_acp_程序_新建会话页问模型_问完关掉会话() {
             refresh: true,
         })
         .unwrap_err();
-    assert!(err.to_string().contains(tr("预设里没有填 ACP 命令")));
+    assert!(err.to_string().contains(tr("预设未填写 ACP 命令")));
 }
 
 #[test]
@@ -1549,6 +1607,7 @@ fn 真_acp_程序_要登录时的卡片() {
                 title,
                 detail,
                 choices,
+                ..
             } = &ask.kind
             else {
                 return None;
@@ -1557,7 +1616,7 @@ fn 真_acp_程序_要登录时的卡片() {
             // `KUAI_REAL_ACP_METHOD` 指定先选哪个登录方式
             let term = std::env::var("KUAI_REAL_ACP_METHOD").ok().or_else(|| {
                 (choices.iter())
-                    .find(|choice| choice.label.starts_with("在终端里登录"))
+                    .find(|choice| choice.label.starts_with("在终端中登录"))
                     .map(|choice| choice.id.clone())
             });
             let choice = match (cards.len(), term) {
@@ -1582,9 +1641,5 @@ fn 真_acp_程序_要登录时的卡片() {
     eprintln!("opened: {:?}", lock(&opened));
     eprintln!("error: {}", state.info.error);
     assert!(!cards.is_empty());
-    assert!(
-        state.info.error.contains("没有登录"),
-        "{}",
-        state.info.error
-    );
+    assert!(state.info.error.contains("未登录"), "{}", state.info.error);
 }

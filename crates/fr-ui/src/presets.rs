@@ -1690,11 +1690,14 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
             .child(
                 v_flex()
                     .gap_1()
-                    .child(label(tr("开成对话时的 ACP 命令（可选）")))
+                    .child(label(tr("ACP 命令（可选）")))
                     .child(Input::new(&acp))
-                    .child(div().text_xs().text_color(muted).child(tr(
-                        "Kuai 不认得的程序（如 Qwen Code、Kimi CLI）填上它的 ACP 命令，就能开成对话会话。",
-                    ))),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(tr("以对话会话打开时运行。")),
+                    ),
             )
             .child(
                 v_flex()

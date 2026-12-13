@@ -2,13 +2,14 @@
 //! 模型和思考深度的按钮、圆形的发送键（干活时换成停止）。
 //!
 //! - 程序要确认时，要做的事放在卡片最上面，右下角「批准」「拒绝」「⋯」，写上原因再发送就是拒绝。
+//!   让人选一样的（登录、打开链接）按钮写选项自己的说法，输入框照常发消息。
 //! - 程序提问时，问题和选项放在卡片最上面，右下角「跳过」「提交」，选「其他」用输入框里的字。
 //! - `/` 命令、`$` 技能、`@` 文件：打字时在卡片上方弹出，上下键选、回车或 Tab 换进去。
 //! - 额度用了 75% 以上时卡片上方一条提示；用完了（100%）带「转交」（[`super::handoff`]）。
 
 use std::rc::Rc;
 
-use fr_core::agent::{AskKind, Body, ChoiceKind, Model, Set};
+use fr_core::agent::{AskKind, Body, Choice, ChoiceKind, Model, Set};
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_ui::{fonts, ui};
@@ -30,6 +31,8 @@ use super::{ChatView, attach};
 
 /// 确认框里要做的事（命令、对比）最高这么高，再多在框里滚
 const ASK_WHAT_HIGH: f32 = 220.;
+/// 提问的题目和选项最高这么高（ACP 程序的表单可能有好几栏），再多在框里滚
+const ASK_QUESTIONS_HIGH: f32 = 360.;
 /// 额度用到这么多（百分比）时在输入框上方提示
 const USAGE_WARN: u8 = 75;
 
@@ -41,7 +44,7 @@ impl ChatView {
     pub(super) fn sync_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ask = self.current_ask().map(|ask| &ask.kind);
         let text: SharedString = match ask {
-            Some(AskKind::Approve { .. } | AskKind::Plan { .. }) => {
+            Some(AskKind::Approve { custom: false, .. } | AskKind::Plan { .. }) => {
                 tr("输入原因并发送，即拒绝").into()
             }
             Some(AskKind::Question { questions })
@@ -737,11 +740,12 @@ impl ChatView {
             }
             AskKind::Question { questions } => {
                 let picks = self.picks.get(&ask.id).cloned().unwrap_or_default();
-                let mut body = shell.child(head(
+                let title = head(
                     IconName::MessageSquare,
                     tf!("{name} 的提问", name = self.agent_name()),
                     primary,
-                ));
+                );
+                let mut body = v_flex().gap(px(6.));
                 for (q, question) in questions.iter().enumerate() {
                     let picked = picks.get(q).cloned().unwrap_or_default();
                     let multi = question.multi;
@@ -834,7 +838,17 @@ impl ChatView {
                         .child(text)
                         .when(!question.options.is_empty(), |el| el.child(options));
                 }
-                body.into_any_element()
+                // 题多的在框里滚：输入框和按钮留在窗口里
+                shell
+                    .child(title)
+                    .child(
+                        div()
+                            .id("chat-ask-questions")
+                            .max_h(px(ASK_QUESTIONS_HIGH))
+                            .overflow_y_scroll()
+                            .child(body),
+                    )
+                    .into_any_element()
             }
             AskKind::Unknown => div().into_any_element(),
         }
@@ -862,6 +876,11 @@ impl ChatView {
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
                     .into_any_element(),
             ],
+            AskKind::Approve {
+                choices,
+                custom: true,
+                ..
+            } => self.custom_buttons(&ask.id, choices, answering, cx),
             AskKind::Approve { choices, .. } | AskKind::Plan { choices, .. } => {
                 let plan = matches!(ask.kind, AskKind::Plan { .. });
                 let approve = choices
@@ -888,43 +907,7 @@ impl ChatView {
                     .collect();
                 let mut buttons = Vec::new();
                 if !others.is_empty() {
-                    let view = cx.entity().downgrade();
-                    let ask_id = ask.id.clone();
-                    buttons.push(
-                        Button::new("chat-ask-more")
-                            .outline()
-                            .icon(ui::icon(IconName::Ellipsis))
-                            .tooltip(tr("更多"))
-                            .disabled(answering)
-                            .dropdown_menu_with_anchor(
-                                Anchor::BottomRight,
-                                move |mut menu, _, _| {
-                                    menu = menu.min_w(px(260.)).max_w(px(480.));
-                                    for (id, label) in &others {
-                                        let (view, id, ask_id) =
-                                            (view.clone(), id.clone(), ask_id.clone());
-                                        menu =
-                                            menu.item(PopupMenuItem::new(label.clone()).on_click(
-                                                move |_, window, cx| {
-                                                    view.update(cx, |this, cx| {
-                                                        this.answer(
-                                                            &ask_id,
-                                                            &id,
-                                                            String::new(),
-                                                            Vec::new(),
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    })
-                                                    .ok();
-                                                },
-                                            ));
-                                    }
-                                    menu
-                                },
-                            )
-                            .into_any_element(),
-                    );
+                    buttons.push(self.more_button(&ask.id, others, answering, cx));
                 }
                 if let Some(deny) = deny {
                     let ask_id = ask.id.clone();
@@ -977,6 +960,92 @@ impl ChatView {
             }
             AskKind::Unknown => Vec::new(),
         }
+    }
+
+    /// 让人选一样的卡片（登录、打开链接）：按钮写选项自己的说法，第一个是主按钮（靠右）。其余的
+    /// 不超过三个都是按钮；再多的只留取消，别的收进「⋯」。
+    fn custom_buttons(
+        &mut self,
+        ask_id: &str,
+        choices: &[Choice],
+        answering: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some((first, rest)) = choices.split_first() else {
+            return Vec::new();
+        };
+        let label = |choice: &Choice| match choice.label.trim() {
+            "" => choice_label(choice.kind, "", false),
+            label => label.to_string(),
+        };
+        let (shown, more): (Vec<&Choice>, Vec<&Choice>) = match rest.len() {
+            0..=3 => (rest.iter().collect(), Vec::new()),
+            _ => (rest.iter()).partition(|choice| choice.kind == ChoiceKind::Deny),
+        };
+        let mut buttons = Vec::new();
+        if !more.is_empty() {
+            let others = (more.iter())
+                .map(|choice| (choice.id.clone(), label(choice)))
+                .collect();
+            buttons.push(self.more_button(ask_id, others, answering, cx));
+        }
+        let button = |id: ElementId, choice: &Choice, cx: &mut Context<Self>| {
+            let (ask_id, picked) = (ask_id.to_string(), choice.id.clone());
+            Button::new(id).label(label(choice)).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.answer(&ask_id, &picked, String::new(), Vec::new(), window, cx)
+                },
+            ))
+        };
+        for (n, choice) in shown.into_iter().enumerate() {
+            let id = ElementId::from(("chat-ask-choice", n));
+            buttons.push(
+                button(id, choice, cx)
+                    .outline()
+                    .disabled(answering)
+                    .into_any_element(),
+            );
+        }
+        buttons.push(
+            button("chat-ask-approve".into(), first, cx)
+                .primary()
+                .loading(answering)
+                .into_any_element(),
+        );
+        buttons
+    }
+
+    /// 「⋯」：列出其余的选项（编号, 说法），点哪个回答哪个。
+    fn more_button(
+        &mut self,
+        ask_id: &str,
+        others: Vec<(String, String)>,
+        answering: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let view = cx.entity().downgrade();
+        let ask_id = ask_id.to_string();
+        Button::new("chat-ask-more")
+            .outline()
+            .icon(ui::icon(IconName::Ellipsis))
+            .tooltip(tr("更多"))
+            .disabled(answering)
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
+                menu = menu.min_w(px(260.)).max_w(px(480.));
+                for (id, label) in &others {
+                    let (view, id, ask_id) = (view.clone(), id.clone(), ask_id.clone());
+                    menu = menu.item(PopupMenuItem::new(label.clone()).on_click(
+                        move |_, window, cx| {
+                            view.update(cx, |this, cx| {
+                                this.answer(&ask_id, &id, String::new(), Vec::new(), window, cx)
+                            })
+                            .ok();
+                        },
+                    ));
+                }
+                menu
+            })
+            .into_any_element()
     }
 }
 

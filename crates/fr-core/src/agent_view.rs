@@ -935,8 +935,16 @@ impl Ctx<'_> {
         }
     }
 
-    /// 确认框的标题：按要做的事说。
+    /// 确认框的标题：按要做的事说。让人选一样的（[`AskKind::Approve`] 的 `custom`）照原样写。
     pub fn ask_title(&self, ask: &Ask) -> String {
+        if let AskKind::Approve {
+            title,
+            custom: true,
+            ..
+        } = &ask.kind
+        {
+            return title.clone();
+        }
         match self.item(&ask.item).map(|item| &item.body) {
             Some(body) if command_of(body).is_some() => tr("允许运行命令？").to_string(),
             Some(Body::Edit { files, .. }) => match files.as_slice() {
@@ -1235,6 +1243,7 @@ mod tests {
                 title: "commandExecution".into(),
                 detail: "cat README.md".into(),
                 choices: Vec::new(),
+                custom: false,
             },
         };
         assert_eq!(ctx.ask_title(&ask), "允许运行命令？");
@@ -1242,6 +1251,18 @@ mod tests {
         assert!(ctx.repeats(&ask, "cat README.md"));
         assert_eq!(ctx.waiting_line(0).target, "cat README.md");
         assert_eq!(command_of(&items[0].body), Some("cat README.md"));
+        // 让人选一样的（登录、打开链接）：标题照原样写，不套「允许…？」
+        let login = Ask {
+            id: "login-1".into(),
+            item: String::new(),
+            kind: AskKind::Approve {
+                title: "Qwen Code 需要登录".into(),
+                detail: String::new(),
+                choices: Vec::new(),
+                custom: true,
+            },
+        };
+        assert_eq!(ctx.ask_title(&login), "Qwen Code 需要登录");
     }
 
     #[test]

@@ -324,6 +324,9 @@ pub enum AskViewKind {
         allow: Option<ChoiceView>,
         deny: Option<ChoiceView>,
         others: Vec<ChoiceView>,
+        /// 让人选一样的（ACP 程序的登录方式、打开链接）：`title` 照原样写，`allow` 是第一个选项，选项
+        /// 都写自己的说法；输入框照常发消息，不当拒绝的原因
+        custom: bool,
     },
     Plan {
         md: Vec<MdBlock>,
@@ -1212,6 +1215,29 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
     })
 }
 
+/// 让人选一样的卡片（[`AskViewKind::Approve`] 的 `custom`）：第一个选项是主按钮，取消的那个是次按钮，
+/// 其余的列在下面；都写选项自己的说法（空着的按类别写）。
+fn custom_split(
+    choices: &[agent::Choice],
+) -> (Option<ChoiceView>, Option<ChoiceView>, Vec<ChoiceView>) {
+    let shown = |choice: &agent::Choice| ChoiceView {
+        id: choice.id.clone(),
+        label: match choice.label.trim() {
+            "" => view::choice_label(choice.kind, "", false),
+            label => label.to_string(),
+        },
+    };
+    let Some((first, rest)) = choices.split_first() else {
+        return (None, None, Vec::new());
+    };
+    let deny = rest.iter().find(|choice| choice.kind == ChoiceKind::Deny);
+    let others = (rest.iter())
+        .filter(|choice| Some(&choice.id) != deny.map(|deny| &deny.id))
+        .map(shown)
+        .collect();
+    (Some(shown(first)), deny.map(shown), others)
+}
+
 fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
     let split = |choices: &[agent::Choice], plan: bool| {
         let allow = choices
@@ -1236,9 +1262,15 @@ fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
     };
     let kind = match &ask.kind {
         AskKind::Approve {
-            detail, choices, ..
+            detail,
+            choices,
+            custom,
+            ..
         } => {
-            let (allow, deny, others) = split(choices, false);
+            let (allow, deny, others) = match custom {
+                true => custom_split(choices),
+                false => split(choices, false),
+            };
             let detail = match ctx.repeats(ask, detail) {
                 true => String::new(),
                 false => detail.clone(),
@@ -1273,6 +1305,7 @@ fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
                 allow,
                 deny,
                 others,
+                custom: *custom,
             }
         }
         AskKind::Plan { text, choices } => {
@@ -1347,6 +1380,28 @@ mod tests {
             rows: Vec::new(),
             info: None,
         }
+    }
+
+    #[test]
+    fn 让人选一样的卡片_第一个是主按钮_按钮写选项的说法() {
+        use fr_core::agent::{Choice, ChoiceKind};
+        let choice = |id: &str, kind, label: &str| Choice {
+            id: id.into(),
+            kind,
+            label: label.into(),
+        };
+        let (allow, deny, others) = super::custom_split(&[
+            choice("term", ChoiceKind::Other, "在终端中登录：Terminal"),
+            choice("kuai-login-done", ChoiceKind::Allow, "已登录"),
+            choice("kuai-login-no", ChoiceKind::Deny, "取消"),
+        ]);
+        assert_eq!(
+            allow.map(|c| c.label).as_deref(),
+            Some("在终端中登录：Terminal")
+        );
+        assert_eq!(deny.map(|c| c.label).as_deref(), Some("取消"));
+        let others: Vec<String> = others.into_iter().map(|c| c.label).collect();
+        assert_eq!(others, ["已登录"]);
     }
 
     #[test]

@@ -1284,17 +1284,23 @@ impl Connection {
         &self,
         open: &fr_core::agent::Open,
     ) -> BoxFuture<'static, Result<fr_core::agent::Opened>> {
-        // 旧的 kuaid 读不了通用的 ACP 程序，报的是一句看不懂的格式错误：开之前先看，说清楚要更新
-        if open.agent == fr_core::agent::Agent::Acp && !self.can(fr_core::protocol::CAP_ACP) {
-            let text = tf!(
-                "此主机的 kuaid {version} 不支持此功能，请更新",
-                version = self.hello.version.as_str()
-            );
-            let unsupported = ApiError::new(fr_core::protocol::ErrorCode::Unsupported, text);
-            return async move { Err(unsupported.into()) }.boxed();
+        if let Some(err) = self.no_acp(open.agent) {
+            return async move { Err(err) }.boxed();
         }
         let call = self.call(m::CHAT_OPEN, json!(open), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 旧的 kuaid 读不了通用的 ACP 程序，报的是一句看不懂的格式错误：发请求前先看，说清楚要更新。
+    fn no_acp(&self, agent: fr_core::agent::Agent) -> Option<anyhow::Error> {
+        if agent != fr_core::agent::Agent::Acp || self.can(fr_core::protocol::CAP_ACP) {
+            return None;
+        }
+        let text = tf!(
+            "此主机的 kuaid {version} 不支持此功能，请更新",
+            version = self.hello.version.as_str()
+        );
+        Some(ApiError::new(fr_core::protocol::ErrorCode::Unsupported, text).into())
     }
 
     /// 订阅对话会话 `id`：先给整份，之后给改动。
@@ -1402,6 +1408,9 @@ impl Connection {
         &self,
         ask: &fr_core::agent::CapsAsk,
     ) -> BoxFuture<'static, Result<fr_core::agent::Caps>> {
+        if let Some(err) = self.no_acp(ask.agent) {
+            return async move { Err(err) }.boxed();
+        }
         let call = self.call(m::CHAT_CAPS, json!(ask), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }

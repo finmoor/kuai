@@ -182,7 +182,7 @@ fn 通用程序照_config_options_读模型和模式() {
     // 没有单独的思考深度：不能选
     assert_eq!(
         options.effort_change("s", "high", true),
-        Err("fake-model 不能选思考深度".to_string())
+        Err("fake-model 不支持思考深度".to_string())
     );
     assert!(!options.effort_in_model());
 }
@@ -221,7 +221,7 @@ fn 通用程序_思考深度单独一项_分组的模型摊平() {
     // 现在的模型没有的档：不发，说没有；刚换了模型还不知道新模型有哪几档时照发
     assert_eq!(
         options.effort_change("s", "max", true),
-        Err("B 没有 max 这一档思考深度".to_string())
+        Err("B 不支持思考深度 max".to_string())
     );
     assert!(options.effort_change("s", "max", false).is_ok());
     // 没报模式：只有「每次询问」（照程序的）和完全访问（我们放行），完全访问不用改程序的模式
@@ -778,18 +778,18 @@ fn 中途提问的表单_列成问题() {
     assert_eq!(labels(&questions[2]), ["cli", "web", "lib"]);
     assert!(questions[2].multi);
     assert!(
-        questions[2].text.contains("至少选 1 个"),
+        questions[2].text.contains("至少选择 1 项"),
         "{}",
         questions[2].text
     );
-    assert_eq!(labels(&questions[3]), ["是", "否", "不填"]);
+    assert_eq!(labels(&questions[3]), ["是", "否", "留空"]);
     assert!(
         questions[3].text.contains("默认 false"),
         "{}",
         questions[3].text
     );
     assert!(questions[4].other);
-    assert_eq!(labels(&questions[4]), ["不填"]);
+    assert_eq!(labels(&questions[4]), ["留空"]);
     assert!(questions[4].text.contains("整数") && questions[4].text.contains("1–65535"));
     let PendingAsk::Form { fields, .. } = &handler.asks["e11"] else {
         panic!("不是表单");
@@ -817,7 +817,7 @@ fn 中途提问的表单_列成问题() {
             vec!["kuai".into()],
             vec!["Python".into()],
             vec!["web".into()],
-            vec!["不填".into()],
+            vec!["留空".into()],
             vec![],
         ],
     )
@@ -863,7 +863,9 @@ fn 中途提问的链接_列成卡片_程序做完了收起来() {
             title,
             detail,
             choices,
+            custom,
         } => {
+            assert!(custom, "照原样写标题、按钮写选项的说法");
             assert_eq!(title, "Authorize GitHub access");
             assert!(detail.contains("https://example.com/authorize"));
             assert_eq!(choices[0].id, "accept");
@@ -1069,11 +1071,42 @@ fn 程序的提示和压缩对话_写成提示() {
             ("Rate limited\nRetrying in 10s".to_string(), true),
             ("Indexed 120 files".to_string(), false),
             ("对话已压缩".to_string(), false),
-            ("压缩对话没有成功：context too small".to_string(), true),
+            ("压缩对话失败：context too small".to_string(), true),
             ("对话已压缩\nFixed the login bug.".to_string(), false),
             ("对话已压缩\nFinal summary.".to_string(), false),
             ("对话已压缩".to_string(), false),
             (format!("对话已压缩\n{}…", "长".repeat(SUMMARY_MAX)), false),
         ]
     );
+}
+
+/// 回答里的错误带上 `data` 里的细节（有的程序只说「Internal error」）；重复的不写两遍。
+#[test]
+fn 错误带上细节() {
+    let text = |error: Value| error_text(&error);
+    assert_eq!(
+        text(json!({
+            "code": -32603,
+            "message": "Internal error",
+            "data": { "details": "401 invalid access token or token expired" },
+        })),
+        "Internal error: 401 invalid access token or token expired"
+    );
+    assert_eq!(
+        text(json!({ "message": "Bad request", "data": "model not found" })),
+        "Bad request: model not found"
+    );
+    assert_eq!(
+        text(json!({ "message": "Quota", "data": { "message": "Quota exceeded today" } })),
+        "Quota exceeded today"
+    );
+    assert_eq!(
+        text(json!({ "message": "quota exceeded", "data": { "detail": "quota" } })),
+        "quota exceeded"
+    );
+    assert_eq!(
+        text(json!({ "message": "quota exceeded", "data": { "code": 7 } })),
+        "quota exceeded"
+    );
+    assert_eq!(text(json!({ "code": -32000 })), "error");
 }

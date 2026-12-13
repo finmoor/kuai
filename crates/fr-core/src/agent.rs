@@ -732,6 +732,10 @@ pub enum AskKind {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         detail: String,
         choices: Vec<Choice>,
+        /// 不是批准工具调用，是让人选一样（ACP 程序的登录方式、打开链接）：`title` 是整句，照原样写；
+        /// 按钮写选项自己的说法，第一个是主按钮
+        #[serde(default, skip_serializing_if = "is_false")]
+        custom: bool,
     },
     /// 提问
     Question { questions: Vec<Question> },
@@ -1381,11 +1385,23 @@ mod tests {
                     kind: ChoiceKind::Allow,
                     label: String::new(),
                 }],
+                custom: false,
             },
         }));
         let json = serde_json::to_string(&ask).unwrap();
         assert!(json.contains(r#""ask":"approve""#), "{json}");
+        // 批准工具调用的不写 `custom`，和以前一样
+        assert!(!json.contains("custom"), "{json}");
         assert_eq!(serde_json::from_str::<Event>(&json).unwrap(), ask);
+        let mut custom = ask.clone();
+        if let Event::Ask(ask) = &mut custom
+            && let AskKind::Approve { custom, .. } = &mut ask.kind
+        {
+            *custom = true;
+        }
+        let json = serde_json::to_string(&custom).unwrap();
+        assert!(json.contains(r#""custom":true"#), "{json}");
+        assert_eq!(serde_json::from_str::<Event>(&json).unwrap(), custom);
     }
 
     #[test]

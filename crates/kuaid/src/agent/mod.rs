@@ -356,7 +356,6 @@ struct Held {
     images: Vec<SavedImage>,
 }
 
-/// 驱动改会话用的。会话没了就什么也不做。
 /// 开一个终端运行一条命令（ACP 程序在终端里登录）：(目录, 输入的那一行, 会话名) → 开好的终端。
 /// 那一行已经照主机的 shell 拼好、加好引号（[`crate::tasks::shell_kind`]）。kuaid 启动时设（终端在
 /// `conn::Shared` 里）；没设的（单元测试）开不了。
@@ -380,6 +379,7 @@ pub(crate) fn term_opener() -> Option<Arc<TermOpener>> {
     lock(&TERM_OPENER).clone()
 }
 
+/// 驱动改会话用的。会话没了就什么也不做。
 #[derive(Clone)]
 pub(crate) struct Sink(Weak<Session>);
 
@@ -1128,8 +1128,13 @@ impl Session {
         })
     }
 
-    /// 程序没在运行就启动它（接着程序那边的会话）。
+    /// 程序没在运行就启动它（接着程序那边的会话）。起不来的写上原因（[`Self::launch_failed`]）。
     fn driver(self: &Arc<Self>) -> Result<Arc<dyn Driver>> {
+        self.try_driver().inspect_err(|err| self.launch_failed(err))
+    }
+
+    /// 同 [`Self::driver`]，起不来时不写原因：要先把没送达的话标好、原因写在它们后面的用。
+    fn try_driver(self: &Arc<Self>) -> Result<Arc<dyn Driver>> {
         if let Some(driver) = lock(&self.driver).clone() {
             return Ok(driver);
         }
@@ -1160,34 +1165,67 @@ impl Session {
             }
         };
         let sink = self.sink();
-        let started = match self.agent {
-            Agent::Claude => claude::start(sink.clone(), &args),
-            Agent::Codex => codex::start(sink.clone(), &args),
-            Agent::OpenCode => opencode::start(sink.clone(), &args),
-            Agent::Agy => acp::start(sink.clone(), &args, acp::Flavor::Agy),
-            Agent::Acp => acp::start(sink.clone(), &args, acp::Flavor::Generic),
-        };
-        match started {
-            Ok(driver) => {
-                // 启动的时候会话关了（关闭、归档；`Agents::close` 先标 `closed` 再取驱动）：刚起来的
-                // 程序结束掉，不再交话
-                let mut core = lock(&self.core);
-                if core.closed {
-                    drop(core);
-                    driver.kill();
-                    return Err(ApiError::not_found(tr("会话已结束")));
-                }
-                core.started = Some(Instant::now());
-                *lock(&self.driver) = Some(driver.clone());
-                Ok(driver)
-            }
-            Err(err) => {
-                let text = format!("{err:#}");
-                sink.info(|info| info.error = text.clone());
-                sink.status(Status::Failed);
-                Err(err)
-            }
+        let driver = match self.agent {
+            Agent::Claude => claude::start(sink, &args),
+            Agent::Codex => codex::start(sink, &args),
+            Agent::OpenCode => opencode::start(sink, &args),
+            Agent::Agy => acp::start(sink, &args, acp::Flavor::Agy),
+            Agent::Acp => acp::start(sink, &args, acp::Flavor::Generic),
+        }?;
+        // 启动的时候会话关了（关闭、归档；`Agents::close` 先标 `closed` 再取驱动）：刚起来的程序结束掉，
+        // 不再交话
+        let mut core = lock(&self.core);
+        if core.closed {
+            drop(core);
+            driver.kill();
+            return Err(ApiError::not_found(tr("会话已结束")));
         }
+        core.started = Some(Instant::now());
+        *lock(&self.driver) = Some(driver.clone());
+        Ok(driver)
+    }
+
+    /// 程序起不来（[`Self::failed`]）。这期间别人已经把程序启动起来了的、会话关了的不管。
+    fn launch_failed(self: &Arc<Self>, err: &anyhow::Error) {
+        let _starting = lock(&self.starting);
+        if lock(&self.driver).is_some() {
+            return;
+        }
+        let mut core = lock(&self.core);
+        if !core.closed {
+            self.failed(&mut core, &format!("{err:#}"));
+        }
+    }
+
+    /// 出错了（程序起不来、存不了图、等代理超时）：会话标出错，原因写进信息，也在对话里写一条（各端
+    /// 都看得到，原来只在信息里，对话页只看到「未送达」）。同样的原因接连几次（到点继续时重试）只写
+    /// 一条；往回找时跳过没送达的话。
+    fn failed(self: &Arc<Self>, core: &mut Core, text: &str) {
+        core.base = Status::Failed;
+        let mut info = core.state.info.clone();
+        info.error = text.to_string();
+        let mut events = vec![Event::Info(Box::new(info))];
+        let undelivered = |item: &&Item| {
+            matches!(item.body, Body::User { .. }) && item.status == ItemStatus::Failed
+        };
+        let said = (core.state.items.iter().rev())
+            .find(|item| !undelivered(item))
+            .is_some_and(|item| matches!(&item.body, Body::Error { text: last } if last == text));
+        if !said {
+            core.next_local += 1;
+            let now = now_ms();
+            events.push(Event::Item(Box::new(Item {
+                id: format!("k{}", core.next_local),
+                turn: core.turn,
+                at: now,
+                end: Some(now),
+                status: ItemStatus::Failed,
+                body: Body::Error {
+                    text: text.to_string(),
+                },
+            })));
+        }
+        self.apply(core, events);
     }
 
     fn save_images(&self, images: &[NewImage]) -> Result<Vec<SavedImage>> {
@@ -1263,10 +1301,12 @@ impl Session {
         let saved = match self.save_images(&images) {
             Ok(saved) => saved,
             Err(err) => {
-                let text = fr_core::tf!("保存图片失败：{err}", err = format!("{err:#}"));
-                self.sink().info(|info| info.error = text.clone());
-                self.sink().status(Status::Failed);
                 lost(&[]);
+                let mut core = lock(&self.core);
+                if !core.closed {
+                    let why = fr_core::tf!("保存图片失败：{err}", err = format!("{err:#}"));
+                    self.failed(&mut core, &why);
+                }
                 return Err(err);
             }
         };
@@ -1275,8 +1315,9 @@ impl Session {
             let hold = lock(&self.held);
             hold.busy || hold.prep.is_some()
         } || crate::proxy::blocked().is_some();
-        if !deferred && let Err(err) = self.driver() {
+        if !deferred && let Err(err) = self.try_driver() {
             lost(&saved);
+            self.launch_failed(&err);
             return Err(err);
         }
         self.send(text, saved).map(drop)
@@ -1415,11 +1456,12 @@ impl Session {
                 hold.items.remove(0)
             };
             // 程序起不来：这句和后面排着的都没送达（会话里写着原因），原文、图留在对话里
-            if let Err(err) = self.driver() {
+            if let Err(err) = self.try_driver() {
                 debug_log("proxy", &format!("{} {err:#}", self.id));
                 let mut lost = vec![next];
                 lost.extend(std::mem::take(&mut *lock(&self.held)).items);
                 self.drop_held(&lost, Gone::Failed);
+                self.launch_failed(&err);
                 return;
             }
             self.drop_held(std::slice::from_ref(&next), Gone::Sent);
@@ -1538,12 +1580,14 @@ impl Session {
         let mut info = core.state.info.clone();
         info.queued
             .retain(|queued| !items.iter().any(|held| held.id == queued.id));
+        self.apply(&mut core, vec![Event::Info(Box::new(info))]);
         if gone == Gone::TimedOut {
             let proxy = crate::proxy::current().map(|proxy| proxy.addr());
-            info.error = crate::proxy::timed_out(&proxy.unwrap_or_default());
-            core.base = Status::Failed;
+            self.failed(
+                &mut core,
+                &crate::proxy::timed_out(&proxy.unwrap_or_default()),
+            );
         }
-        self.apply(&mut core, vec![Event::Info(Box::new(info))]);
     }
 
     /// `session.cancel_launch`：不再等代理，程序不启动；排着的话（原文和附的图）还回去，客户端放回
@@ -2393,7 +2437,7 @@ impl Agents {
             command => command.to_string(),
         };
         if command.is_empty() {
-            anyhow::bail!(tr("预设里没有填 ACP 命令"));
+            anyhow::bail!(tr("预设未填写 ACP 命令"));
         }
         if let Some(root) = &self.0.dir {
             std::fs::create_dir_all(root).context(tr("无法创建会话目录"))?;
@@ -2739,7 +2783,7 @@ impl Agents {
             command => command.to_string(),
         };
         if command.is_empty() {
-            anyhow::bail!(tr("预设里没有填 ACP 命令"));
+            anyhow::bail!(tr("预设未填写 ACP 命令"));
         }
         let key = (ask.agent, command.clone());
         if !ask.refresh

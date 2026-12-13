@@ -1165,6 +1165,8 @@ impl ChatView {
         if let Some(ask) = self.current_ask().cloned() {
             match &ask.kind {
                 AskKind::Question { .. } => return self.submit_answers(&ask, window, cx),
+                // 让人选一样的（登录、打开链接）：输入框照常发消息
+                AskKind::Approve { custom: true, .. } => {}
                 AskKind::Approve { choices, .. } | AskKind::Plan { choices, .. } => {
                     let text = self.input.read(cx).value().trim().to_string();
                     if text.is_empty() {
