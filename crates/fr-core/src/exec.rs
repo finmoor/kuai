@@ -119,7 +119,7 @@ impl Tree {
 }
 
 /// 从别的线程结束进程树（见 [`Tree`]）。已经等到它结束了就什么也不做。不会卡住调用的线程：
-/// Windows 上要启动 taskkill、等输出读完，放在别的线程里做。
+/// Windows 上要启动 taskkill、等输出读完，放在别的线程里做；调完马上退出的先 [`wait_kills`]。
 #[derive(Clone)]
 pub struct Killer(Arc<Tree>);
 
@@ -139,7 +139,11 @@ impl Killer {
         #[cfg(windows)]
         {
             let tree = self.0.clone();
-            std::thread::spawn(move || tree.kill_tree());
+            let killing = Killing::start();
+            std::thread::spawn(move || {
+                tree.kill_tree();
+                drop(killing);
+            });
         }
     }
 
@@ -182,6 +186,45 @@ impl Killer {
         #[cfg(windows)]
         self.kill();
     }
+}
+
+/// Windows 上另起的线程正在结束的进程树有几个（见 [`Killer::kill`]）。
+#[cfg(windows)]
+static KILLING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// 一个正在结束的进程树：放掉时从 [`KILLING`] 里减掉。
+#[cfg(windows)]
+struct Killing;
+
+#[cfg(windows)]
+impl Killing {
+    fn start() -> Killing {
+        *KILLING.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        Killing
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Killing {
+    fn drop(&mut self) {
+        let mut count = KILLING.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *count -= 1;
+        KILLING.1.notify_all();
+    }
+}
+
+/// 自己马上要退出前：等 [`Killer::kill`] 另起的线程把进程树都结束完，最多等 `limit`。不等的话线程
+/// 跟着退出没了，程序留下来接着跑。Unix 上结束是当场发信号，不用等。
+pub fn wait_kills(limit: Duration) {
+    #[cfg(windows)]
+    {
+        let count = KILLING.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = KILLING
+            .1
+            .wait_timeout_while(count, limit, |count| *count > 0);
+    }
+    #[cfg(unix)]
+    let _ = limit;
 }
 
 #[cfg(windows)]
@@ -506,6 +549,24 @@ mod tests {
             started.elapsed() < Duration::from_secs(10),
             "取消被等结束挡住了"
         );
+    }
+
+    /// 常驻进程升级时结束了对话程序就退出：结束的线程没跑完，程序留了下来（2.13.0）。
+    #[cfg(windows)]
+    #[test]
+    fn 退出前等得到另起的线程把进程树结束完() {
+        let mut cmd = Command::new("cmd.exe");
+        cmd.args(["/d", "/c", "ping -n 30 127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let (tree, _) = Tree::spawn(&mut cmd).unwrap();
+        let reaper = tree.clone();
+        std::thread::spawn(move || reaper.wait());
+        std::thread::sleep(Duration::from_millis(500));
+        tree.killer().kill();
+        wait_kills(Duration::from_secs(10));
+        assert!(tree.proc().reaped, "返回时已经结束、回收");
     }
 
     #[test]

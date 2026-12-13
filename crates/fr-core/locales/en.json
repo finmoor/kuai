@@ -3829,6 +3829,7 @@
   "用户|转交": "User",
   "新的请求：": "New request:",
   "已转交给 {program}": "Handed off to {program}",
+  "常驻进程已更新，这一轮已中断": "Daemon updated. This turn was interrupted.",
   "之前在此工作树中修改：{dir}": "Earlier changes were made in this worktree: {dir}",
   "只能转交对话会话": "Only chat sessions can be handed off",
   "已转交": "Handed off",

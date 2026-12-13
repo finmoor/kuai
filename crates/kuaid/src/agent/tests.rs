@@ -504,6 +504,124 @@ fn 常驻进程重启后_没交出去的话留成未送达() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// 存在 `root` 里、说过一句话的会话。`busy` 的正在干活：一轮开着，一条回复还在写。
+fn saved_session(agents: &Agents, root: &Path, busy: bool) -> Arc<Session> {
+    let cwd = root.join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let session = agents
+        .create(&Open {
+            agent: Agent::Codex,
+            key: format!("k#{busy}"),
+            cwd: cwd.to_string_lossy().into(),
+            ..Default::default()
+        })
+        .unwrap();
+    lock(&agents.0.sessions).insert(session.id.clone(), session.clone());
+    let sink = session.sink();
+    let user = Body::User {
+        text: "hi".into(),
+        images: Vec::new(),
+    };
+    sink.item(sink.new_item("u1", ItemStatus::Done, user));
+    sink.info(|info| info.session = "thread-1".into());
+    if busy {
+        {
+            let mut core = lock(&session.core);
+            core.base = Status::Running;
+            let mut info = core.state.info.clone();
+            info.turn = Some(now_ms());
+            session.apply(&mut core, vec![Event::Info(Box::new(info))]);
+        }
+        let text = Body::Assistant {
+            text: "在改".into(),
+        };
+        sink.item(sink.new_item("m1", ItemStatus::Running, text));
+    } else {
+        sink.status(Status::Idle);
+    }
+    session
+}
+
+/// 等到替用户说了「继续」。
+fn wait_continue(session: &Arc<Session>) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while said(&lock(&session.core).state, tr("继续")).is_none() {
+        assert!(Instant::now() < deadline, "没有自动继续");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// 2.13.0 升级时干到一半的对话：旧程序没结束（结束的线程没跑完就退出了），新程序又起一个，两个
+/// 一起干同一件事。
+#[test]
+fn 升级打断干到一半的会话_这一轮按停下收尾_新程序读回来自动继续() {
+    let root = std::env::temp_dir().join(format!("kuai-agents-upgrade-{}", now_ms()));
+    let agents = Agents::new(Some(root.clone()));
+    let busy = saved_session(&agents, &root, true);
+    let idle = saved_session(&agents, &root, false);
+    let driver = Arc::new(Counted::default());
+    *lock(&busy.driver) = Some(driver.clone());
+    let sink = busy.sink();
+
+    agents.stop_for_upgrade();
+    assert_eq!(driver.0.load(Ordering::SeqCst), 1, "程序结束了");
+    // 程序结束前又吐的：不再记
+    let late = Body::Assistant {
+        text: "迟到的".into(),
+    };
+    sink.item(sink.new_item("m2", ItemStatus::Done, late));
+    let meta = |id: &str| -> Meta {
+        serde_json::from_slice(&std::fs::read(root.join(id).join("meta.json")).unwrap()).unwrap()
+    };
+    let at = meta(&busy.id).resume.expect("记下马上自动继续");
+    assert!(at <= now_ms() / 1000);
+    assert_eq!(meta(&idle.id).resume, None, "闲着的不动");
+
+    // 新程序读回来（同 `Agents::new`，程序换成什么也不做的）
+    let loaded = Session::load(meta(&busy.id), root.join(&busy.id));
+    {
+        let core = lock(&loaded.core);
+        let items = &core.state.items;
+        let reply = items.iter().find(|item| item.id == "m1").unwrap();
+        assert_eq!(reply.status, ItemStatus::Stopped);
+        assert!(items.iter().any(|item| matches!(
+            item.body,
+            Body::Turn {
+                outcome: TurnEnd::Stopped,
+                ..
+            }
+        )));
+        assert!(items.iter().any(|item| matches!(
+            &item.body,
+            Body::Notice { text, .. } if text == tr("常驻进程已更新，这一轮已中断")
+        )));
+        assert!(items.iter().all(|item| item.id != "m2"));
+        assert_eq!(core.state.info.status, Status::Stopped);
+        assert_eq!(core.state.info.resume, Some(at));
+    }
+    *lock(&loaded.driver) = Some(Arc::new(Parked));
+    loaded.arm();
+    wait_continue(&loaded);
+    assert_eq!(lock(&loaded.core).state.info.resume, None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn 升级没换成_打断的会话在原程序里接着() {
+    let root = std::env::temp_dir().join(format!("kuai-agents-upgrade-failed-{}", now_ms()));
+    let agents = Agents::new(Some(root.clone()));
+    let busy = saved_session(&agents, &root, true);
+    *lock(&busy.driver) = Some(Arc::new(Counted::default()));
+    agents.stop_for_upgrade();
+    assert!(lock(&busy.core).closed);
+    // 程序起来的是什么也不做的
+    *lock(&busy.driver) = Some(Arc::new(Parked));
+    agents.upgrade_failed();
+    assert!(!lock(&busy.core).closed);
+    wait_continue(&busy);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn 记录写不进盘时提示一次_写得进了补上() {
     let root = std::env::temp_dir().join(format!("kuai-agents-unsaved-{}", now_ms()));

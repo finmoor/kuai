@@ -44,6 +44,8 @@ const HANDOFF_FORMAT: u32 = 1;
 const HANDOFF_FRESH: Duration = Duration::from_secs(30);
 /// 升级换过来的新程序等旧程序放开锁，最多等这么久
 const LOCK_WAIT: Duration = Duration::from_secs(15);
+/// 退出前等对话程序、ssh 结束完，最多等这么久（要比 `LOCK_WAIT` 短）
+const KILL_WAIT: Duration = Duration::from_secs(5);
 /// 连上来以后问版本、换程序这几步，最多等这么久
 const GREETING_WAIT: Duration = Duration::from_secs(10);
 /// 管道的实例都占着时，最多等这么久
@@ -255,11 +257,13 @@ impl Control for Daemon {
         });
         match started {
             Ok(()) => {
-                // 对话会话的程序结束，新程序接着各会话
-                shared.agents.stop_all();
+                // 对话会话的程序结束，新程序接着各会话（干到一半的自动继续）
+                shared.agents.stop_for_upgrade();
                 // 转发用的 ssh 也结束（不然占着端口），新程序照存着的再起
                 shared.forwards.stop_all();
                 shared.hosts.stop_all();
+                // 结束是另起线程做的：不等它们做完就退出，程序会留下来接着跑
+                fr_core::exec::wait_kills(KILL_WAIT);
                 // 新程序在等我们放开锁；连着的客户端跟着断开，自己重连
                 log("已启动新程序，退出");
                 std::process::exit(0);
@@ -288,6 +292,7 @@ impl Control for Daemon {
         // 等终端里的程序退出，不理的等它被强杀
         shared.terms.close_all(Duration::from_secs(3));
         crate::tasks::Tasks::wait_cleanups(cleanups, Duration::from_secs(5));
+        fr_core::exec::wait_kills(KILL_WAIT);
         self.paths.clear();
         log("退出");
         std::process::exit(0);
@@ -419,6 +424,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
                     for_idle.agents.stop_all();
                     for_idle.forwards.stop_all();
                     for_idle.hosts.stop_all();
+                    fr_core::exec::wait_kills(KILL_WAIT);
                     idle_paths.clear();
                     log("空闲超时，退出");
                     std::process::exit(0);
