@@ -4,7 +4,7 @@
 （「测试连接」只问系统的那一条）不接 kuaid，答一行 `KUAID-MISSING Linux x86_64` 就结束。
 
 用法：python fake-sshd.py <主目录> <kuaid 程序> <端口> [--password-env 变量名] [--kbd] [--pubkey 公钥文件]
-[--forward] [--ed25519]
+[--forward] [--ed25519] [--daemon]
 设置文件里服务器的地址写 ssh://tester@127.0.0.1:<端口>。要装 paramiko。
 
 - 不带选项：谁登录都放行（none、publickey）。
@@ -13,6 +13,9 @@
 - `--pubkey 公钥文件`：只认这把密钥（publickey），别的都不行。配上带口令的私钥，测存着的私钥口令
   怎么自动回答。
 - `--ed25519`：主机密钥用 ed25519（手机版的 SSH 不带 RSA）。
+- `--daemon`：接到这个主目录的常驻进程（`<kuaid 程序> --connect`，没有就拉起），不是每条连接一个
+  不常驻的 `--stdio`。会话在几条连接之间共用，和设了 `FR_KUAID_HOME=<主目录>` 的 `kuai` 命令行看到的
+  是同一批：测手机、测两个客户端看同一个会话时用（`--stdio` 那个看不到常驻进程里的会话）。
 - `--forward`：当跳板机用：允许转接到 127.0.0.1 上的端口（`ssh -W` 要的 direct-tcpip）。
   两个实例一个当跳板机、一个当目标服务器，就能测经跳板机连接。
 - `<kuaid 程序>` 一般是本机编译的 `target/debug/kuaid.exe`（「服务器」就是 <主目录>）；也可以是
@@ -42,6 +45,7 @@ parser.add_argument('--kbd', action='store_true')
 parser.add_argument('--pubkey')
 parser.add_argument('--forward', action='store_true')
 parser.add_argument('--ed25519', action='store_true')
+parser.add_argument('--daemon', action='store_true')
 ARGS = parser.parse_args()
 HOME, KUAID, PORT = os.path.abspath(ARGS.home), os.path.abspath(ARGS.kuaid), ARGS.port
 PASSWORD = os.environ.get(ARGS.password_env) if ARGS.password_env else None
@@ -138,7 +142,8 @@ def bridge(channel, command):
         return
     # kuaid 把这个目录当主目录，它自己的东西（~/.kuai）也放在这下面，不碰真的
     env = dict(os.environ, USERPROFILE=HOME, HOME=HOME, FR_KUAID_HOME=HOME)
-    proc = subprocess.Popen([KUAID, '--stdio'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    mode = '--connect' if ARGS.daemon else '--stdio'
+    proc = subprocess.Popen([KUAID, mode], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, env=env, cwd=HOME)
     channel.sendall(b'KUAID-START\n')
 
