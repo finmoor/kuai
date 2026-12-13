@@ -48,7 +48,7 @@ impl TermOverview {
             .into_any_element()
     }
 
-    /// 一个仓库那一层：头，下面它的会话（收起时只剩正在看的那条），最后「已归档 N」。
+    /// 一个仓库那一层：头，下面它的会话（收起时只剩正在看的那条）。
     pub(super) fn push_repo(
         &self,
         repo: &SideRepo,
@@ -65,13 +65,9 @@ impl TermOverview {
             items.push(self.render_term(*index, row, lit, cx));
             *index += 1;
         }
-        if !repo.collapsed {
-            let fold = archive::Fold::Repo(repo.entry.clone());
-            self.push_archives(fold, &repo.archived, index, items, cx);
-        }
     }
 
-    /// 「临时会话」那一层：不绑仓库的会话合在一起，最后是它们的归档。
+    /// 「临时会话」那一层：不绑仓库的会话合在一起。
     pub(super) fn push_temp(
         &self,
         side: &Side,
@@ -80,7 +76,7 @@ impl TermOverview {
         items: &mut Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) {
-        if side.temp.is_empty() && side.temp_archived.is_empty() {
+        if side.temp.is_empty() {
             return;
         }
         items.push(self.render_temp_head(*index, side, cx));
@@ -89,10 +85,6 @@ impl TermOverview {
             let lit = on.as_ref() == Some(&Pick::Term(row.slot()));
             items.push(self.render_term(*index, row, lit, cx));
             *index += 1;
-        }
-        if !side.temp_collapsed {
-            let list = &side.temp_archived;
-            self.push_archives(archive::Fold::Temp, list, index, items, cx);
         }
     }
 
@@ -107,8 +99,8 @@ impl TermOverview {
             .clamp(160., max.max(160.))
     }
 
-    /// 左边一栏（第五版 `.side`）：顶上「新建会话」「定时任务」，下面一个滚动的列表：已固定、各个
-    /// 仓库、临时会话。
+    /// 左边一栏（第五版 `.side`）：顶上「新建会话」「定时任务」「已归档」（有归档、或者归档页开着时），
+    /// 下面一个滚动的列表：已固定、各个仓库、临时会话。
     pub(super) fn render_side(
         &self,
         width: f32,
@@ -200,14 +192,37 @@ impl TermOverview {
                     )
             });
         // 右边显示着定时任务、新建会话页、归档时不高亮会话
+        let archives_on = self.aside.is_none() && self.composer.is_none() && self.archives_shown();
         let on = self
             .highlight(side)
-            .filter(|_| self.aside.is_none() && self.composer.is_none() && self.archive.is_none());
+            .filter(|_| self.aside.is_none() && self.composer.is_none() && !self.archives_shown());
+        // 「已归档」：有归档才有这一行；归档页开着时删光了也留着，不然这一页没有入口了
+        let archived = self.archive_count(cx);
+        let archives_row = (archived > 0 || self.archives_shown()).then(|| {
+            side_row::nav_row(
+                "overview-archives",
+                IconName::Archive,
+                tr("已归档"),
+                archives_on,
+                cx,
+            )
+            .test_support()
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(ui::text_px(12.))
+                    .text_color(match archives_on {
+                        true => cx.theme().foreground,
+                        false => muted,
+                    })
+                    .child(archived.to_string()),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.show_archives(None, window, cx)))
+        });
         let mut items: Vec<AnyElement> = Vec::new();
         let mut index = 0;
         let has_pinned = !side.pinned_terms.is_empty() || !side.pinned_repos.is_empty();
-        let below =
-            !side.repos.is_empty() || !side.temp.is_empty() || !side.temp_archived.is_empty();
+        let below = !side.repos.is_empty() || !side.temp.is_empty();
         if has_pinned {
             items.push(Self::group_head(IconName::Pin, tr("已固定"), cx));
             for row in &side.pinned_terms {
@@ -280,7 +295,8 @@ impl TermOverview {
                             cx,
                         )
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(Go::Tasks))),
-                    ),
+                    )
+                    .children(archives_row),
             )
             .children(away)
             .child(
@@ -620,6 +636,7 @@ impl Render for TermOverview {
         let side = self.side(&hub, cx);
         // 详情面板排得下就排在旁边；开着的话读它要的分支、改动
         self.details_inline = viewport - width >= details::INLINE_MIN;
+        self.archive_wide = viewport - width >= archive::WIDE_MIN;
         if self.details_shown(cx)
             && let Some(entry) = self.details_entry(&hub, cx)
             && self.is_git_repo(&entry, cx)
@@ -687,7 +704,11 @@ impl Render for TermOverview {
                     .h_full()
                     .child(composer.clone())
                     .into_any_element(),
-                (None, None) => match self.render_archive(cx) {
+                // 归档：看着一条时是它存下的画面，不然是归档页
+                (None, None) => match self
+                    .render_archive(cx)
+                    .or_else(|| self.render_archive_page(cx))
+                {
                     Some(archived) => archived,
                     None => self.render_main(&hub, window, cx),
                 },

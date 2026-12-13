@@ -79,19 +79,30 @@ impl TermOverview {
     }
 
     /// 侧栏上的键：↑↓ 选一行（并排时在几格之间换），Enter、→ 进到终端里输入，Ctrl+Enter 打开仓库
-    /// （改了「打开所在仓库」的键以后也认），空格勾上、去掉并排查看。
+    /// （改了「打开所在仓库」的键以后也认），空格勾上、去掉并排查看。右边是归档时 Esc 后退一步，
+    /// 归档页上 ↑↓、Enter 归它（见 [`archive`]）。
     pub(super) fn on_key(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mods = &event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        // 右边是归档（存下的画面只读，它不要的键都到得了这里）：Esc 后退一步
+        if key == "escape" && !mods.modified() && self.archive_escape(window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         // 焦点在右边的终端里时，它没要的键也不拿来换行、前往
         if !self.focus.is_focused(window) {
             return;
         }
-        let mods = &event.keystroke.modifiers;
-        let key = event.keystroke.key.as_str();
+        // 归档页上 ↑↓、Enter 走的是归档，不是左栏（左栏这时不高亮哪一行）
+        if !mods.modified() && self.archive_page_key(key, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if let Some(split) = &self.split {
             match key {
                 "down" | "up" => {
@@ -112,43 +123,22 @@ impl TermOverview {
             return;
         }
         let side = self.side(&self.hub(cx), cx);
-        let picks = Self::picks(&side, &self.archive_folds);
+        let picks = Self::picks(&side);
         let on = self.highlight(&side);
         let at = on
             .as_ref()
             .and_then(|on| picks.iter().position(|pick| pick == on));
         let step = |next: usize| picks.get(next).cloned();
-        // 「已归档 N」那一行：Enter、空格展开收起，→ 展开，← 收起；归档那一行上 Enter、→ 不进终端
-        match (&on, key) {
-            (Some(Pick::Fold(fold)), "enter" | "space") => {
-                self.toggle_fold(&fold.clone(), cx);
-                cx.stop_propagation();
-                return;
-            }
-            (Some(Pick::Fold(fold)), "right" | "left") => {
-                let open = self.archive_folds.contains(fold);
-                if open != (key == "right") {
-                    self.toggle_fold(&fold.clone(), cx);
-                }
-                cx.stop_propagation();
-                return;
-            }
-            (Some(Pick::Archived(..)), "enter" | "right" | "space") => {
-                cx.stop_propagation();
-                return;
-            }
-            _ => {}
-        }
         match key {
             "down" => {
                 let next = at.map_or(0, |at| (at + 1).min(picks.len().saturating_sub(1)));
                 if let Some(pick) = step(next) {
-                    self.pick(pick, &side, window, cx);
+                    self.pick(pick, window, cx);
                 }
             }
             "up" => {
                 if let Some(pick) = step(at.map_or(0, |at| at.saturating_sub(1))) {
-                    self.pick(pick, &side, window, cx);
+                    self.pick(pick, window, cx);
                 }
             }
             "right" => self.type_in(window, cx),

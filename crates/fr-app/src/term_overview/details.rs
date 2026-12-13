@@ -66,6 +66,7 @@ impl TermOverview {
     pub(super) fn details_entry(&self, hub: &[RepoGroup], _: &App) -> Option<RepoEntry> {
         if self.split.is_some()
             || self.archive.is_some()
+            || self.archive_page.is_some()
             || self.aside.is_some()
             || self.composer.is_some()
         {

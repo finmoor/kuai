@@ -209,7 +209,8 @@ impl TermOverview {
         self.finish_term(slot, id, false, window, cx);
     }
 
-    /// 结束一个终端（`archive` 时先请 kuaid 存下，见 [`archive`]），显示的是它就换到旁边那个。
+    /// 结束一个终端（`archive` 时先请 kuaid 存下，见 [`archive`]），显示的是它就换到旁边那个；仓库里
+    /// 没有旁边的了就换到别的仓库的。
     pub(super) fn finish_term(
         &mut self,
         slot: &TermSlot,
@@ -243,6 +244,11 @@ impl TermOverview {
         };
         if let Some(next) = next {
             self.shown = next;
+            // 它是仓库里最后一个：换到别的仓库的会话（这时列表里已经不算它）
+            if self.shown.is_none() {
+                let hub = self.hub(cx);
+                self.show_elsewhere(&hub);
+            }
         }
         if self.opening.as_ref() == Some(slot) {
             self.opening = None;

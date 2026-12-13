@@ -3,11 +3,12 @@
 //! 仓库标签页里的终端页是它只看一个仓库的样子：两边是同一批终端（都在各台电脑的 kuaid 里，数据
 //! 在 [`TermBoard`]）。样子照 `docs/design/chat-view/` 第五版（照 T3 Code）。
 //!
-//! 左栏：顶上「新建会话」「定时任务」，下面「已固定」，再下面一个仓库一层：色块和名字，右边箭头
-//! 收起展开；收起时写收起了几个，有要处理的加一个点，正在看的那条仍列着；悬停出「+」（在这个仓库
-//! 新建会话）。会话一行：程序的图标、名字，右边状态或多久以前；每个仓库最后一行「已归档 N」
-//! （[`archive`]）。临时会话单独一层。行都能拖着排顺序（[`DragTerm`]）：拖进「已固定」、拖过固定的
-//! 分隔就是固定 / 取消固定；没固定的排出来的先后记在本机（`TermHub::order`）。
+//! 左栏：顶上「新建会话」「定时任务」「已归档」（有归档时，[`archive`]：右边换成归档页），下面
+//! 「已固定」，再下面一个仓库一层：色块和名字，右边箭头收起展开；收起时写收起了几个，有要处理的加
+//! 一个点，正在看的那条仍列着；悬停出「+」（在这个仓库新建会话）。会话一行：程序的图标、名字，右边
+//! 状态或多久以前。只列有会话的仓库：只剩归档的不占位置，归档都在归档页里。临时会话单独一层。行都能
+//! 拖着排顺序（[`DragTerm`]）：拖进「已固定」、拖过固定的分隔就是固定 / 取消固定；没固定的排出来的
+//! 先后记在本机（`TermHub::order`）。
 //!
 //! 右边：顶栏「仓库 / 会话名」，右边「转交」（对话会话，见 [`fr_chat::chat::handoff`]）、详情面板
 //! （[`details`]）、「⋯」（重命名、并排查看、发送文件、重启、打开工作区、归档、结束）；下面是对话或终端
@@ -191,10 +192,6 @@ enum Pick {
     Repo(RepoEntry),
     /// 仓库下面的终端
     Term(TermSlot),
-    /// 「已归档 N」那一行
-    Fold(archive::Fold),
-    /// 展开的「已归档」下面的一条：主机、归档的编号
-    Archived(String, String),
 }
 
 /// 侧栏里上一次选的是哪种行。固定的终端在侧栏里有两行（「已固定」里一行、仓库下面一行），仓库
@@ -204,10 +201,6 @@ enum Cursor {
     Pinned,
     Repo,
     Term,
-    /// 「已归档 N」那一行（[`TermOverview::fold_on`]）
-    Fold,
-    /// 一条归档（右边显示着的那条）
-    Archived,
 }
 
 type Repo = (RepoEntry, Vec<Row>);
@@ -222,8 +215,6 @@ struct SideRepo {
     /// 收起来没列的
     hidden: Vec<Row>,
     collapsed: bool,
-    /// 它的归档（最近结束的在前）
-    archived: Vec<archive::SideArchive>,
 }
 
 /// 左栏里要画的东西。
@@ -235,8 +226,6 @@ struct Side {
     /// 临时会话（不绑仓库）：合在「临时会话」一层里
     temp: Vec<SideRepo>,
     temp_collapsed: bool,
-    /// 临时会话的归档：合在一起，列在临时会话下面
-    temp_archived: Vec<archive::SideArchive>,
     /// 窗口的主机这次还没连上
     offline: bool,
 }
@@ -294,6 +283,8 @@ pub struct TermOverview {
     details_float: bool,
     /// 窗口宽、详情面板排在对话旁边（每次画的时候按宽度定）
     details_inline: bool,
+    /// 右边够宽、归档页的一行里排得下「最后一句话」那一列（每次画的时候按宽度定）
+    archive_wide: bool,
     /// 详情面板里的改动行数（[`details`]）
     diffstat: details::DiffStats,
     /// 正在改名的终端
@@ -312,10 +303,8 @@ pub struct TermOverview {
     aim: Option<Aim>,
     /// 右边显示着的归档（[`archive`]）：右边不画会话
     archive: Option<archive::ArchivePeek>,
-    /// 侧栏里展开着的「已归档」
-    archive_folds: HashSet<archive::Fold>,
-    /// 方向键、点击选中的「已归档 N」那一行
-    fold_on: Option<archive::Fold>,
+    /// 右边是归档页（左栏的「已归档」）：没在看某一条归档时画它，看完一条回到它
+    archive_page: Option<archive::Browse>,
     /// 拖着时左栏列表露出来的范围（见 [`Self::aim_at`]）
     tree_clip: Option<Bounds<Pixels>>,
     /// 左栏底部的「额度」
@@ -500,6 +489,7 @@ impl TermOverview {
             unpin: None,
             details_float: false,
             details_inline: true,
+            archive_wide: true,
             diffstat: details::DiffStats::default(),
             renaming: None,
             picks: Vec::new(),
@@ -509,8 +499,7 @@ impl TermOverview {
             dragging: None,
             aim: None,
             archive: None,
-            archive_folds: HashSet::new(),
-            fold_on: None,
+            archive_page: None,
             tree_clip: None,
             quota,
             focus: cx.focus_handle(),
@@ -566,6 +555,7 @@ impl TermOverview {
         self.picks.clear();
         self.split = None;
         self.archive = None;
+        self.archive_page = None;
         // 新建会话页是按旧主机建的：换了主机就关掉，不然提交仍开到上一台
         self.close_composer(cx);
         self.sync(window, cx);
@@ -576,6 +566,7 @@ impl TermOverview {
     pub fn set_aside(&mut self, aside: Option<AnyView>, cx: &mut Context<Self>) {
         if aside.is_some() {
             self.archive = None;
+            self.archive_page = None;
         }
         self.aside = aside;
         cx.notify();
@@ -675,7 +666,12 @@ impl TermOverview {
         }
         self.sync(window, cx);
         self.focus.focus(window, cx);
-        self.type_in(window, cx);
+        // 右边是归档页：光标进它的搜索框（从定时任务点「已归档」过来时，这一页是刚显示出来的）。看着
+        // 一条归档时留在这一页上（`type_in` 不进背后的会话）
+        match self.archive.is_none() && self.archive_page.is_some() {
+            true => self.focus_archive_search(window, cx),
+            false => self.type_in(window, cx),
+        }
         cx.notify();
     }
 
@@ -779,7 +775,11 @@ impl TermOverview {
     /// 告诉 [`TermBoard`] 正显示着哪个（几个）终端：并排时是那几格，不然是选中的（正往里输入的另算）。
     pub fn shown_for_board(&self, window: &Window, cx: &App) -> Option<Shown> {
         // 右边换成了新建会话页、归档、定时任务：背后选着的会话不算看着，提醒照常
-        if self.composer.is_some() || self.archive.is_some() || self.aside.is_some() {
+        if self.composer.is_some()
+            || self.archive.is_some()
+            || self.archive_page.is_some()
+            || self.aside.is_some()
+        {
             return None;
         }
         if let Some(split) = &self.split {
@@ -802,6 +802,16 @@ impl TermOverview {
             false => Shown::Term,
         };
         self.shown_id(cx).map(shown)
+    }
+
+    /// 选着的仓库里没有会话了（最后一个归档了、结束了）：换到别的仓库的会话，待查看的优先；一个会话都
+    /// 没有就什么都不选。没有会话的仓库不占着左栏，右边也不停在它的空页上。
+    fn show_elsewhere(&mut self, hub: &[RepoGroup]) {
+        let seen = self.seen(hub);
+        let next = seen.iter().find(|row| row.wants_look()).or(seen.first());
+        self.repo = next.map(|row| row.entry.clone());
+        self.shown = next.map(Row::slot);
+        self.cursor = Cursor::Term;
     }
 
     /// 让右边的画面跟上：显示的终端换了一个、改了大小、别处把它重启了就重新接；它没了就换成这个
@@ -837,10 +847,13 @@ impl TermOverview {
             }
             self.opening = None;
         }
-        // 显示着的终端没了（在别处结束了）：换成这个仓库里别的
+        // 显示着的终端没了（归档了、结束了）：换成这个仓库里别的，没有别的就换到别的仓库的
         let gone = |slot: &TermSlot| row_in(&hub, slot).is_none();
         if self.shown.as_ref().is_some_and(gone) && self.shown != self.opening {
             self.shown = self.first_in_repo(&hub, cx);
+            if self.shown.is_none() {
+                self.show_elsewhere(&hub);
+            }
         }
         // 刚打开时列表还没读到、什么都没选：读到了就和打开这一页时一样先选一个（待查看的优先）
         if self.shown.is_none() && self.repo.is_none() && self.opening.is_none() {
@@ -1168,26 +1181,11 @@ impl TermOverview {
         }
     }
 
-    fn pick(&mut self, pick: Pick, side: &Side, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
         match pick {
             Pick::Pinned(slot) => self.select_pinned(slot, window, cx),
             Pick::Term(slot) => self.select_term(slot, window, cx),
             Pick::Repo(entry) => self.select_repo(entry, window, cx),
-            Pick::Fold(fold) => {
-                self.fold_on = Some(fold);
-                self.cursor = Cursor::Fold;
-                cx.notify();
-            }
-            Pick::Archived(machine, id) => {
-                let item = (side.repos().flat_map(|repo| &repo.archived))
-                    .chain(&side.temp_archived)
-                    .find(|item| item.machine == machine && item.info.id == id)
-                    .cloned();
-                if let Some(item) = item {
-                    self.open_archive(&item, window, cx);
-                    self.cursor = Cursor::Archived;
-                }
-            }
         }
     }
 
@@ -1199,6 +1197,10 @@ impl TermOverview {
 
     /// 焦点放到右边的终端里，开始输入（后退回到这一页时，离开前就在输入的也放回去）。
     pub fn type_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 右边换成了归档：背后的会话没画出来，光标不进去（不然键盘没人接）
+        if self.archive.is_some() || self.archive_page.is_some() {
+            return;
+        }
         // 对话会话：光标进对话页的输入框
         if self.split.is_none()
             && let Some(chat) = &self.chat

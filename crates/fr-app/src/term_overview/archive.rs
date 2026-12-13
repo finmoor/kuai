@@ -1,6 +1,11 @@
-//! 会话归档在会话页里的样子（`docs/design/session-archive/`）：侧栏仓库下面「已归档 N」，
-//! 展开列出归档的会话；点一条右边显示存下的画面，对话会话显示它的对话（只读）；「继续」接着对话（终端
-//! 在原目录新开会话，对话会话照原样恢复），「删除」不留。
+//! 会话归档在会话页里的样子（`docs/design/session-archive/`，2026-12-13 选的方向 C）：左栏顶上
+//! 「已归档」和条数，点了右边换成归档页：全部归档按仓库（目录）分组，最近归档的在前，临时会话合成一组
+//! 放最后；可搜索；一行是程序图标、名称、最后一句话、归档原因、结束时间，悬停出「继续对话」「删除」。
+//! 左栏只列有会话的仓库，归档不再挂在各自仓库下面。
+//!
+//! 点一条右边显示存下的画面，对话会话显示它的对话（只读），顶栏「已归档 / 仓库 / 名称」，点「已归档」、
+//! 标题栏的后退、Esc 回到归档页；「继续」接着对话（终端在原目录新开会话，对话会话照原样恢复），会话
+//! 回到左栏它的仓库下；「删除」不留。仓库行右键「查看归档」到归档页、露出它那一组。
 //!
 //! 右键「归档」、点 AI 会话那一行上的 × 时请 kuaid 存下再结束（终端 `session.archive`，对话会话
 //! `agent_close`）；程序自己退出、kuaid 停下时 kuaid 自己存（见 kuaid 的 `archive.rs`）。
@@ -11,14 +16,25 @@ use fr_term::term_board::Program;
 
 use super::*;
 
-/// 侧栏里「已归档」展开着的一处：一个仓库（目录）的，或者全部临时会话的。
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub(super) enum Fold {
+/// 归档页里的一组：一个仓库（目录）的，或者全部临时会话的。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Place {
     Repo(RepoEntry),
     Temp,
 }
 
-/// 侧栏里的一条归档。
+impl Place {
+    /// 是不是同一组。仓库按 [`RepoEntry::same_repo`] 比：Windows 上同一个目录有几种写法。
+    fn same(&self, other: &Place) -> bool {
+        match (self, other) {
+            (Place::Temp, Place::Temp) => true,
+            (Place::Repo(one), Place::Repo(other)) => one.same_repo(other),
+            _ => false,
+        }
+    }
+}
+
+/// 一条归档。
 #[derive(Clone)]
 pub(super) struct SideArchive {
     pub machine: String,
@@ -27,22 +43,72 @@ pub(super) struct SideArchive {
     pub info: Archived,
 }
 
+/// 归档页开着时记的。
+pub(super) struct Browse {
+    search: Entity<InputState>,
+    /// 收起的组（不记的都展开着）
+    shut: HashSet<Place>,
+    scroll: ScrollHandle,
+    /// 方向键选着的那一条：主机、归档的编号
+    cursor: Option<(String, String)>,
+    /// 「查看归档」刚露出来的那一组：标题底色亮一下
+    lit: Option<Place>,
+    _lit: Option<Task<()>>,
+    _events: Subscription,
+}
+
+/// 归档页里列着的一组：是哪一组、显示的名字、组里的归档和各自显示的名字。
+type Listed = (Place, SharedString, Vec<(SideArchive, SharedString)>);
+
+/// 「查看归档」露出来的那一组亮多久
+const LIT_FOR: Duration = Duration::from_millis(1500);
+/// 归档页一行的高度（组的头也是）
+const PAGE_ROW: f32 = 40.;
+/// 归档页两组之间的空
+const GROUP_GAP: f32 = 12.;
+/// 归档页一张卡片的圆角；里面的头、最后一行贴着边线，圆角小一个边线的宽
+const CARD_ROUND: f32 = 10.;
+/// 方向键选着的那条离滚动区上下边至少这么远
+const FOLLOW_GAP: f32 = 8.;
+/// 右边至少这么宽，归档页的一行才排「最后一句话」那一列；窄了只排名称、原因、时刻，名称不被挤短
+pub(super) const WIDE_MIN: f32 = 740.;
+
+/// 归档按仓库（目录）分组。`list` 最近结束的在前，组按各自最近的那条排；不绑仓库的会话的归档合成
+/// 一组放最后（和左栏的「临时会话」一样）。
+pub(super) fn grouped(list: Vec<SideArchive>) -> Vec<(Place, Vec<SideArchive>)> {
+    let mut groups: Vec<(Place, Vec<SideArchive>)> = Vec::new();
+    let mut temp = Vec::new();
+    for item in list {
+        if fr_core::protocol::is_session_dir(&item.entry.path) {
+            temp.push(item);
+            continue;
+        }
+        let place = Place::Repo(item.entry.clone());
+        match groups.iter().position(|(other, _)| other.same(&place)) {
+            Some(at) => groups[at].1.push(item),
+            None => groups.push((place, vec![item])),
+        }
+    }
+    if !temp.is_empty() {
+        groups.push((Place::Temp, temp));
+    }
+    groups
+}
+
+/// 搜索：`query` 按空白分成几个词，每个词都要在 `texts` 的某一段里出现（不分大小写）。空的都算。
+pub(super) fn matches(query: &str, texts: &[&str]) -> bool {
+    let texts: Vec<String> = texts.iter().map(|text| text.to_lowercase()).collect();
+    query
+        .split_whitespace()
+        .all(|word| texts.iter().any(|text| text.contains(&word.to_lowercase())))
+}
+
 /// 右边显示着的归档。
 pub(super) struct ArchivePeek {
     machine: String,
     id: String,
     entry: RepoEntry,
     body: ArchiveBody,
-}
-
-impl ArchivePeek {
-    pub(super) fn machine(&self) -> &str {
-        &self.machine
-    }
-
-    pub(super) fn id(&self) -> &str {
-        &self.id
-    }
 }
 
 /// 归档右边显示的内容。
@@ -204,146 +270,678 @@ impl TermOverview {
         }
     }
 
-    pub(super) fn toggle_fold(&mut self, fold: &Fold, cx: &mut Context<Self>) {
-        if !self.archive_folds.remove(fold) {
-            self.archive_folds.insert(fold.clone());
+    /// 这台主机上有几条归档（左栏「已归档」后面写的）。
+    pub(super) fn archive_count(&self, cx: &App) -> usize {
+        (self.board.read(cx).archive_list())
+            .filter(|(_, entry, _)| on_machine(&self.host, entry))
+            .count()
+    }
+
+    /// 这个仓库（目录）有几条归档（仓库行右键「查看归档」后面写的）。
+    pub(super) fn archived_in(&self, entry: &RepoEntry, cx: &App) -> usize {
+        (self.board.read(cx).archive_list())
+            .filter(|(_, other, _)| on_machine(&self.host, other) && other.same_repo(entry))
+            .count()
+    }
+
+    /// 临时会话一共有几条归档。
+    pub(super) fn archived_temp(&self, cx: &App) -> usize {
+        (self.board.read(cx).archive_list())
+            .filter(|(_, entry, _)| {
+                on_machine(&self.host, entry) && fr_core::protocol::is_session_dir(&entry.path)
+            })
+            .count()
+    }
+
+    /// 归档页开着（右边是归档页，或者从它点开的一条归档）。
+    pub(super) fn archives_shown(&self) -> bool {
+        self.archive_page.is_some()
+    }
+
+    /// 左栏的「已归档」、仓库行右键的「查看归档」：右边换成归档页。`reveal` 是要露出来的那一组：
+    /// 展开它、滚到它、标题亮一下。
+    pub(super) fn show_archives(
+        &mut self,
+        reveal: Option<Place>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 右边显示着定时任务、新建会话页：换回会话这一边
+        self.close_composer(cx);
+        if self.aside.is_some() {
+            cx.emit(Go::Sessions);
         }
+        self.archive = None;
+        if self.archive_page.is_none() {
+            let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索归档")));
+            let events = cx.subscribe_in(
+                &search,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        if let Some(browse) = &mut this.archive_page {
+                            browse.cursor = None;
+                        }
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => this.open_archive_cursor(window, cx),
+                    _ => {}
+                },
+            );
+            log::info!("会话页：打开归档页");
+            self.archive_page = Some(Browse {
+                search,
+                shut: HashSet::new(),
+                scroll: ScrollHandle::new(),
+                cursor: None,
+                lit: None,
+                _lit: None,
+                _events: events,
+            });
+        }
+        if let Some(place) = reveal {
+            self.reveal_archives(place, window, cx);
+        }
+        self.focus_archive_search(window, cx);
         cx.notify();
     }
 
-    /// 侧栏里「已归档 N」那一行，展开着的话下面是各条归档。
-    pub(super) fn push_archives(
-        &self,
-        fold: Fold,
-        list: &[SideArchive],
-        index: &mut usize,
-        items: &mut Vec<AnyElement>,
+    /// 归档页露出 `place` 那一组：搜索清掉（不然它可能被筛掉），展开，滚到它，标题亮一下。
+    fn reveal_archives(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        // 组记的是它第一条归档的目录写法，和左栏那一行的可能不一样（Windows 上不分大小写、斜杠）
+        let groups = grouped(self.side_archives(cx));
+        let at = groups.iter().position(|(other, _)| other.same(&place));
+        let place = at.map_or(place, |at| groups[at].0.clone());
+        let Some(browse) = &mut self.archive_page else {
+            return;
+        };
+        browse
+            .search
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        browse.shut.remove(&place);
+        browse.cursor = None;
+        // 滚到它：位置自己按高度算。页面刚建、还没画过时 GPUI 的 `scroll_to_top_of_item` 不知道滚动区
+        // 在窗口的哪里，会多滚出滚动区离窗口顶的那一段，第一组被滚出去
+        if let Some(at) = at {
+            let top = self.archive_group_top(at, cx);
+            if let Some(browse) = &self.archive_page {
+                let mut offset = browse.scroll.offset();
+                offset.y = px(-top);
+                browse.scroll.set_offset(offset);
+            }
+        }
+        let Some(browse) = &mut self.archive_page else {
+            return;
+        };
+        browse.lit = Some(place);
+        browse._lit = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LIT_FOR).await;
+            this.update(cx, |this, cx| {
+                if let Some(browse) = &mut this.archive_page {
+                    browse.lit = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// 归档页里第 `at` 组那张卡片的顶在滚动内容里的位置（按高度算，同 [`Self::follow_archive_cursor`]）。
+    fn archive_group_top(&self, at: usize, cx: &App) -> f32 {
+        let Some(browse) = &self.archive_page else {
+            return 0.;
+        };
+        let searching = !browse.search.read(cx).value().trim().is_empty();
+        (self.listed_archives(cx).iter().take(at))
+            .map(|(place, _, items)| {
+                let rows = match searching || !browse.shut.contains(place) {
+                    true => items.len(),
+                    false => 0,
+                };
+                // 上下边线、头、各行，再加和下一组之间的空
+                2. + PAGE_ROW * (1 + rows) as f32 + GROUP_GAP
+            })
+            .sum()
+    }
+
+    /// 光标进归档页的搜索框：打字就筛，↑↓ 选一条，Enter 查看。
+    pub(super) fn focus_archive_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(browse) = &self.archive_page {
+            browse
+                .search
+                .update(cx, |state, cx| state.focus(window, cx));
+        }
+    }
+
+    /// 后退一步（标题栏的 ←、Esc、顶栏的「已归档」）：看着一条归档时回到归档页，在归档页时回到会话。
+    /// 没在看归档是 false。
+    pub(crate) fn back_from_archive(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.archive.take().is_some() && self.archive_page.is_some() {
+            self.focus_archive_search(window, cx);
+            cx.notify();
+            return true;
+        }
+        if self.archive_page.take().is_some() {
+            self.focus.focus(window, cx);
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    /// 后退会回到哪（标题栏后退按钮的提示）：看着一条归档时是归档页，在归档页时是会话。
+    pub(crate) fn archive_back_label(&self) -> Option<SharedString> {
+        match (&self.archive, &self.archive_page) {
+            (Some(_), Some(_)) => Some(tr("已归档").into()),
+            (None, Some(_)) => Some(fr_core::i18n::trc("页面", "会话").into()),
+            _ => None,
+        }
+    }
+
+    /// 归档页里现在列着的：按组，搜索筛过的；每条带它显示的名字。没筛出东西的组不列。
+    fn listed_archives(&self, cx: &App) -> Vec<Listed> {
+        let query = (self.archive_page.as_ref())
+            .map(|browse| browse.search.read(cx).value().to_string())
+            .unwrap_or_default();
+        let app = self.app.read(cx);
+        grouped(self.side_archives(cx))
+            .into_iter()
+            .filter_map(|(place, items)| {
+                let name: SharedString = match &place {
+                    Place::Repo(entry) => app.repo_name(entry),
+                    Place::Temp => tr("临时会话").into(),
+                };
+                let items: Vec<(SideArchive, SharedString)> = items
+                    .into_iter()
+                    .map(|item| {
+                        let label = Self::archive_label(&item.machine, &item.info, cx);
+                        (item, label)
+                    })
+                    .filter(|(item, label)| matches(&query, &[label, &item.info.last, &name]))
+                    .collect();
+                (!items.is_empty()).then_some((place, name, items))
+            })
+            .collect()
+    }
+
+    /// 归档页里从上到下能选的归档：收起的组里的不算，搜索时组都展开着。
+    fn archive_picks(&self, cx: &App) -> Vec<SideArchive> {
+        let Some(browse) = &self.archive_page else {
+            return Vec::new();
+        };
+        let searching = !browse.search.read(cx).value().trim().is_empty();
+        self.listed_archives(cx)
+            .into_iter()
+            .filter(|(place, ..)| searching || !browse.shut.contains(place))
+            .flat_map(|(_, _, items)| items.into_iter().map(|(item, _)| item))
+            .collect()
+    }
+
+    /// 归档页上的 ↑↓：选上一条、下一条。
+    fn step_archive(&mut self, down: bool, cx: &mut Context<Self>) {
+        let picks = self.archive_picks(cx);
+        let Some(browse) = &mut self.archive_page else {
+            return;
+        };
+        let at = (browse.cursor.as_ref()).and_then(|(machine, id)| {
+            picks
+                .iter()
+                .position(|item| item.machine == *machine && item.info.id == *id)
+        });
+        let next = match (at, down) {
+            (Some(at), true) => (at + 1).min(picks.len().saturating_sub(1)),
+            (Some(at), false) => at.saturating_sub(1),
+            (None, _) => 0,
+        };
+        browse.cursor = picks
+            .get(next)
+            .map(|item| (item.machine.clone(), item.info.id.clone()));
+        self.follow_archive_cursor(cx);
+        cx.notify();
+    }
+
+    /// 选着的那条滚进视野，离上下边留一点空；它是组里第一条时连组的头一起露出来。滚动的那一层只认得
+    /// 它的子元素（一组一张卡片），行的位置按高度自己算。
+    fn follow_archive_cursor(&self, cx: &App) {
+        let Some(browse) = &self.archive_page else {
+            return;
+        };
+        let Some((machine, id)) = &browse.cursor else {
+            return;
+        };
+        let searching = !browse.search.read(cx).value().trim().is_empty();
+        let (mut y, mut found) = (0., None);
+        for (place, _, items) in self.listed_archives(cx) {
+            let head = y;
+            // 卡片的边线、头
+            y += 1. + PAGE_ROW;
+            if searching || !browse.shut.contains(&place) {
+                for (at, (item, _)) in items.iter().enumerate() {
+                    if item.machine == *machine && item.info.id == *id {
+                        found = Some((if at == 0 { head } else { y }, y + PAGE_ROW));
+                    }
+                    y += PAGE_ROW;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+            y += 1. + GROUP_GAP;
+        }
+        let height = f32::from(browse.scroll.bounds().size.height);
+        let Some((top, bottom)) = found.filter(|_| height > PAGE_ROW * 3.) else {
+            return;
+        };
+        let (top, bottom) = ((top - FOLLOW_GAP).max(0.), bottom + FOLLOW_GAP);
+        let mut offset = browse.scroll.offset();
+        let scrolled = -f32::from(offset.y);
+        if top < scrolled {
+            offset.y = px(-top);
+        } else if bottom > scrolled + height {
+            offset.y = px(height - bottom);
+        } else {
+            return;
+        }
+        browse.scroll.set_offset(offset);
+    }
+
+    /// 归档页上、光标不在搜索框里时的键：↑↓ 选一条，Enter 查看（和在搜索框里一样）。认了是 true。
+    pub(super) fn archive_page_key(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.archive_page.is_none() || self.archive.is_some() {
+            return false;
+        }
+        match key {
+            "down" => self.step_archive(true, cx),
+            "up" => self.step_archive(false, cx),
+            "enter" => self.open_archive_cursor(window, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// 右边是归档时的 Esc：对话里放大着的图先收起来，不然后退一步（[`Self::back_from_archive`]）。
+    /// 没在看归档是 false。
+    pub(super) fn archive_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(ArchivePeek {
+            body: ArchiveBody::Chat { view, .. },
+            ..
+        }) = &self.archive
+        {
+            let view = view.clone();
+            if view.update(cx, |view, cx| view.close_zoom(cx)) {
+                return true;
+            }
+        }
+        self.back_from_archive(window, cx)
+    }
+
+    /// 归档页上的 Enter：查看选着的那条，没选就是第一条。
+    fn open_archive_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picks = self.archive_picks(cx);
+        let cursor = (self.archive_page.as_ref()).and_then(|browse| browse.cursor.clone());
+        let item = match cursor {
+            Some((machine, id)) => picks
+                .iter()
+                .find(|item| item.machine == machine && item.info.id == id),
+            None => picks.first(),
+        };
+        if let Some(item) = item.cloned() {
+            self.open_archive(&item, window, cx);
+        }
+    }
+
+    /// 归档页上抢先看的键：↑↓ 选一条（搜索框是单行的，不用这两个键），Esc 先清搜索、再回到会话。
+    fn on_archive_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if list.is_empty() {
+        let mods = &event.keystroke.modifiers;
+        if mods.control || mods.alt || mods.platform {
             return;
         }
-        let open = self.archive_folds.contains(&fold);
-        let lit = self.cursor == super::Cursor::Fold && self.fold_on.as_ref() == Some(&fold);
-        items.push(self.render_fold(*index, fold, list.len(), open, lit, cx));
-        *index += 1;
-        if !open {
-            return;
+        match event.keystroke.key.as_str() {
+            "down" => self.step_archive(true, cx),
+            "up" => self.step_archive(false, cx),
+            "escape" => {
+                let search = (self.archive_page.as_ref()).map(|browse| browse.search.clone());
+                match search.filter(|search| !search.read(cx).value().is_empty()) {
+                    Some(search) => search.update(cx, |state, cx| state.set_value("", window, cx)),
+                    None => drop(self.back_from_archive(window, cx)),
+                }
+            }
+            _ => return,
         }
-        for item in list {
-            items.push(self.render_archived(*index, item, cx));
-            *index += 1;
+        cx.stop_propagation();
+    }
+
+    fn toggle_archive_group(&mut self, place: &Place, cx: &mut Context<Self>) {
+        if let Some(browse) = &mut self.archive_page {
+            if !browse.shut.remove(place) {
+                browse.shut.insert(place.clone());
+            }
+            browse.cursor = None;
+            cx.notify();
         }
     }
 
-    /// 「已归档 N」那一行（第五版 `.fr.more`）：点开就地列出，箭头转向下。
-    fn render_fold(
-        &self,
-        index: usize,
-        fold: Fold,
-        count: usize,
-        open: bool,
-        lit: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let fg = cx.theme().foreground;
-        let dim = ui::tones(cx).dim;
-        let selected = cx.theme().sidebar_accent;
-        h_flex()
-            .id(("hub-archive-fold", index))
-            .flex_none()
-            .w_full()
-            .h(px(30.))
-            .pl(px(INDENT))
-            .pr(px(10.))
-            .gap(px(9.))
-            .rounded(px(ROW_RADIUS))
-            .cursor_pointer()
-            .text_size(ui::text_px(13.))
-            .text_color(dim)
-            .when(lit, |s| s.bg(selected).text_color(fg))
-            .hover(|s| s.text_color(fg))
-            .child(
-                h_flex()
-                    .flex_none()
-                    .size(px(15.))
-                    .justify_center()
-                    .child(Icon::new(IconName::Archive).size(px(13.))),
-            )
-            .child(tf!("已归档 {n}", n = count.to_string()))
-            .child(div().flex_1())
-            .child(
-                Icon::new(match open {
-                    true => IconName::ChevronDown,
-                    false => IconName::ChevronRight,
+    /// 归档页（右边整页）：上面标题、条数和搜索框，下面一组一张卡片。
+    pub(super) fn render_archive_page(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let browse = self.archive_page.as_ref()?;
+        let theme = cx.theme();
+        let (bg, muted, fg) = (theme.background, theme.muted_foreground, theme.foreground);
+        let total = self.archive_count(cx);
+        let searching = !browse.search.read(cx).value().trim().is_empty();
+        let groups = self.listed_archives(cx);
+        let mut index = 0;
+        let mut cards: Vec<AnyElement> = Vec::new();
+        for (at, (place, name, items)) in groups.iter().enumerate() {
+            let open = searching || !browse.shut.contains(place);
+            cards.push(self.render_archive_group(at, place, name, items, open, &mut index, cx));
+        }
+        let empty = cards.is_empty().then(|| {
+            div()
+                .py(px(48.))
+                .text_center()
+                .text_size(ui::text_px(13.))
+                .text_color(muted)
+                .child(match total {
+                    0 => tr("暂无归档"),
+                    _ => tr("没有匹配的归档"),
                 })
-                .size(px(13.))
-                .flex_none(),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.focus.focus(window, cx);
-                this.fold_on = Some(fold.clone());
-                this.cursor = super::Cursor::Fold;
-                this.toggle_fold(&fold, cx);
-            }))
-            .into_any_element()
-    }
-
-    /// 一条归档（第五版 `.fr.ar`）：和会话行一样排，名字淡一档，行尾是结束的时刻。
-    fn render_archived(
-        &self,
-        index: usize,
-        item: &SideArchive,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let on = self
-            .archive
-            .as_ref()
-            .is_some_and(|peek| peek.id == item.info.id && peek.machine == item.machine)
-            && self.aside.is_none()
-            && self.composer.is_none();
-        let label = Self::archive_label(&item.machine, &item.info, cx);
-        let mut tip = vec![label.to_string()];
-        tip.push(match item.info.reason_text() {
-            Some(reason) => tf!(
-                "{when} 结束 · {reason}",
-                when = full_when(item.info.ended),
-                reason
-            ),
-            None => tf!("{when} 结束", when = full_when(item.info.ended)),
         });
-        if !item.info.last.is_empty() {
-            tip.push(item.info.last.clone());
-        }
-        let tip = tip.join("\n");
-        let (for_open, for_menu) = (item.clone(), item.clone());
-        let view = cx.entity().downgrade();
-        Self::row_shell(("hub-archived", index), on, false, cx)
-            .pl(px(INDENT))
-            .gap(px(9.))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.focus.focus(window, cx);
-                this.open_archive(&for_open, window, cx);
-                this.cursor = super::Cursor::Archived;
-            }))
-            .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
-            .child(Self::archive_icon(&item.machine, &item.info, cx))
+        let header = h_flex()
+            .flex_none()
+            .px(px(28.))
+            .pt(px(22.))
+            .pb(px(10.))
+            .gap(px(12.))
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_color(muted)
-                    .child(label),
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(ui::text_px(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fg)
+                            .child(tr("已归档")),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui::text_px(12.))
+                            .text_color(muted)
+                            .child(tf!("{n} 个会话", n = total)),
+                    ),
+            )
+            .child(
+                div().flex_none().w(px(260.)).child(
+                    Input::new(&browse.search)
+                        .small()
+                        .cleanable(true)
+                        .prefix(ui::icon_small(IconName::Search).text_color(muted)),
+                ),
+            );
+        Some(
+            v_flex()
+                .id("archive-page")
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .bg(bg)
+                .capture_key_down(cx.listener(Self::on_archive_key))
+                .child(header)
+                .child(
+                    v_flex()
+                        .id("archive-groups")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&browse.scroll)
+                        .px(px(22.))
+                        .pb(px(24.))
+                        .gap(px(GROUP_GAP))
+                        .children(cards)
+                        .children(empty)
+                        .test_support(),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// 归档页里的一组（一张卡片）：头是色块、仓库名、条数、箭头，点一下收起、展开；下面一条一行。
+    #[allow(clippy::too_many_arguments)]
+    fn render_archive_group(
+        &self,
+        at: usize,
+        place: &Place,
+        name: &SharedString,
+        items: &[(SideArchive, SharedString)],
+        open: bool,
+        index: &mut usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (border, hover, muted, fg, accent) = (
+            theme.border,
+            theme.list_hover,
+            theme.muted_foreground,
+            theme.foreground,
+            theme.primary,
+        );
+        let card = ui::tones(cx).card;
+        let lit = (self.archive_page.as_ref()).is_some_and(|page| page.lit.as_ref() == Some(place));
+        let (chip, tip) = match place {
+            Place::Temp => (ui::temp_chip(16., cx), name.to_string()),
+            Place::Repo(entry) => {
+                let tip = match entry.server.is_some() {
+                    true => tf!(
+                        "{path}（{place}）",
+                        path = &entry.path,
+                        place = Self::place(self.app.read(cx), entry)
+                    ),
+                    false => entry.path.clone(),
+                };
+                (ui::repo_chip(name, 16., cx), tip)
+            }
+        };
+        let for_click = place.clone();
+        let head = h_flex()
+            .id(("archive-group", at))
+            .test_support()
+            .flex_none()
+            .h(px(PAGE_ROW))
+            .px(px(14.))
+            .gap(px(10.))
+            .cursor_pointer()
+            // 底色不出卡片的圆角：头在最上面，收起时它也是最下面
+            .rounded_t(px(CARD_ROUND - 1.))
+            .when(!open || items.is_empty(), |el| {
+                el.rounded_b(px(CARD_ROUND - 1.))
+            })
+            .when(lit, |el| el.bg(accent.opacity(0.18)))
+            .when(!lit, |el| el.hover(|s| s.bg(hover)))
+            .child(chip)
+            .child(
+                ui::clipped_with_tip(("archive-group-name", at), name.clone(), tip)
+                    .flex_1()
+                    .text_size(ui::text_px(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg),
             )
             .child(
                 div()
                     .flex_none()
                     .text_size(ui::text_px(12.))
                     .text_color(muted)
-                    .child(short_when(item.info.ended)),
+                    .child(items.len().to_string()),
             )
+            .child(
+                Icon::new(match open {
+                    true => IconName::ChevronDown,
+                    false => IconName::ChevronRight,
+                })
+                .size(px(12.))
+                .flex_none()
+                .text_color(muted),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_archive_group(&for_click, cx)));
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if open {
+            for (at, (item, label)) in items.iter().enumerate() {
+                let last = at + 1 == items.len();
+                rows.push(self.render_archive_row(*index, item, label.clone(), last, cx));
+                *index += 1;
+            }
+        }
+        v_flex()
+            .flex_none()
+            .rounded(px(CARD_ROUND))
+            .border_1()
+            .border_color(border)
+            .bg(card)
+            .overflow_hidden()
+            .child(head)
+            .children(rows)
+            .into_any_element()
+    }
+
+    /// 归档页里的一行：程序图标、名称、最后一句话（右边够宽时才排，见 [`WIDE_MIN`]）、归档原因、结束的
+    /// 时刻；悬停时后两样换成「继续对话」「删除」。点一行右边显示存下的画面。`last` 是它在组里最后一行
+    /// （底色跟着卡片的圆角）。
+    fn render_archive_row(
+        &self,
+        index: usize,
+        item: &SideArchive,
+        label: SharedString,
+        last: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (border, hover, selected, muted, fg) = (
+            theme.border,
+            theme.list_hover,
+            theme.list_active,
+            theme.muted_foreground,
+            theme.foreground,
+        );
+        let on = (self.archive_page.as_ref())
+            .and_then(|page| page.cursor.as_ref())
+            .is_some_and(|(machine, id)| *machine == item.machine && *id == item.info.id);
+        let resume = can_continue(&item.machine, &item.info, cx);
+        let wide = self.archive_wide;
+        let reason = item.info.reason_text().unwrap_or_default();
+        let ended = tf!("{when} 结束", when = full_when(item.info.ended));
+        let (for_open, for_go, for_delete, for_menu) =
+            (item.clone(), item.clone(), item.clone(), item.clone());
+        let view = cx.entity().downgrade();
+        // 原因和时刻：悬停时让给按钮（按钮一直占着位置，只是平时不画）
+        let tail = h_flex()
+            .flex_none()
+            .gap(px(10.))
+            .text_size(ui::text_px(12.))
+            .text_color(muted)
+            .group_hover("archive-row", |s| s.invisible())
+            .child(ui::clipped(("archive-row-why", index), reason).w(px(132.)))
+            .child(
+                div()
+                    .id(("archive-row-when", index))
+                    // 英文的「Yesterday 18:08」最长：排得下、不折行
+                    .w(px(100.))
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_right()
+                    .tooltip(move |window, cx| ui::tip(ended.clone(), window, cx))
+                    .child(short_when(item.info.ended)),
+            );
+        let actions = h_flex()
+            .absolute()
+            .top_0()
+            .right(px(10.))
+            .h(px(PAGE_ROW))
+            .gap(px(6.))
+            .invisible()
+            .group_hover("archive-row", |s| s.visible())
+            .when(resume, |el| {
+                el.child(
+                    Button::new(("archive-row-continue", index))
+                        .small()
+                        .primary()
+                        .label(tr("继续对话"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_archive(&for_go, window, cx);
+                            this.continue_archive(window, cx);
+                        })),
+                )
+            })
+            .child(
+                Button::new(("archive-row-delete", index))
+                    .small()
+                    .label(tr("删除"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        let (machine, id) = (&for_delete.machine, &for_delete.info.id);
+                        this.delete_archive(machine, id, window, cx);
+                    })),
+            );
+        h_flex()
+            .id(("archive-row", index))
+            .group("archive-row")
+            .test_support()
+            .relative()
+            .flex_none()
+            .h(px(PAGE_ROW))
+            .pl(px(40.))
+            .pr(px(14.))
+            .gap(px(10.))
+            .border_t_1()
+            .border_color(border)
+            .cursor_pointer()
+            .text_size(ui::text_px(14.))
+            .when(last, |el| el.rounded_b(px(CARD_ROUND - 1.)))
+            .when(on, |el| el.bg(selected))
+            .when(!on, |el| el.hover(|s| s.bg(hover)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_archive(&for_open, window, cx);
+            }))
+            .child(Self::archive_icon(&item.machine, &item.info, cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(10.))
+                    .child(match wide {
+                        true => ui::clipped(("archive-row-name", index), label)
+                            .flex_none()
+                            .w(relative(0.42))
+                            .text_color(fg),
+                        false => ui::clipped(("archive-row-name", index), label)
+                            .flex_1()
+                            .text_color(fg),
+                    })
+                    .when(wide, |el| {
+                        el.child(
+                            ui::clipped(("archive-row-last", index), item.info.last.clone())
+                                .flex_1()
+                                .text_size(ui::text_px(13.))
+                                .text_color(muted),
+                        )
+                    }),
+            )
+            .child(tail)
+            .child(actions)
             .context_menu(move |menu, _, cx| {
                 let resume = can_continue(&for_menu.machine, &for_menu.info, cx);
                 let (go, del) = (view.clone(), view.clone());
@@ -371,15 +969,13 @@ impl TermOverview {
             .into_any_element()
     }
 
-    /// 右边显示一条归档存下的画面。
+    /// 右边显示一条归档存下的画面（都是从归档页点开的）。
     pub(super) fn open_archive(
         &mut self,
         item: &SideArchive,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // 右边显示着定时任务、新建会话页：换回来（会关掉显示着的归档，所以放在前面）
-        self.leave_aside(cx);
         if self
             .archive
             .as_ref()
@@ -429,12 +1025,15 @@ impl TermOverview {
             entry: item.entry.clone(),
             body,
         });
+        // 搜索框不画了：焦点放到这一页上，Esc 回归档页、F6 这些键才有人接
+        self.focus.focus(window, cx);
         cx.notify();
     }
 
-    /// 不再显示归档（左边选了别的）。
+    /// 不再显示归档（左边选了别的、新建会话、会话接上了）：显示着的那一条和归档页一起关掉。
     pub(super) fn close_archive(&mut self, cx: &mut Context<Self>) {
-        if self.archive.take().is_some() {
+        let peeking = self.archive.take().is_some();
+        if self.archive_page.take().is_some() || peeking {
             cx.notify();
         }
     }
@@ -560,10 +1159,15 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 归档页上一行一个「删除」：问的时候写出是哪一条
+        let Some(info) = self.board.read(cx).archive(machine, id).cloned() else {
+            return;
+        };
+        let name = Self::archive_label(machine, &info, cx);
         let view = cx.entity().downgrade();
         let (machine, id) = (machine.to_string(), id.to_string());
         fr_ui::ui::confirm_in(
-            tr("删除归档？").to_string(),
+            tf!("删除归档「{name}」？", name),
             tr("删除后无法恢复。").to_string(),
             tr("删除"),
             true,
@@ -588,8 +1192,12 @@ impl TermOverview {
             .as_ref()
             .is_some_and(|peek| peek.id == id && peek.machine == machine)
         {
+            // 删的是显示着的那条：回到归档页
             self.archive = None;
-            self.focus.focus(window, cx);
+            match self.archive_page.is_some() {
+                true => self.focus_archive_search(window, cx),
+                false => self.focus.focus(window, cx),
+            }
         }
         let delete = conn.archive_delete(id);
         cx.spawn_in(window, async move |_, cx| {
@@ -645,19 +1253,44 @@ impl TermOverview {
         self.finish_term(slot, &row.id, true, window, cx);
     }
 
-    /// 右边显示着归档时画的（顶栏和会话的一样，第五版 `.mh`）：「仓库 / 名字」和对话、终端切换，
-    /// 横幅（什么时候、为什么归档，「继续」「删除」），存下的画面或对话。
+    /// 右边显示着一条归档时画的（顶栏和会话的一样，第五版 `.mh`）：「已归档 / 仓库 / 名字」（点
+    /// 「已归档」回到归档页），横幅（什么时候、为什么归档，「继续」「删除」），存下的画面或对话。
     pub(super) fn render_archive(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let peek = self.archive.as_ref()?;
         let info = self.shown_archive(cx)?;
         let theme = cx.theme();
-        let (bg, border, muted, fg) = (
+        let (bg, border, muted, fg, hover) = (
             theme.background,
             theme.border,
             theme.muted_foreground,
             theme.foreground,
+            theme.list_hover,
         );
         let tones = ui::tones(cx);
+        let back = self.archive_page.is_some().then(|| {
+            h_flex()
+                .flex_none()
+                // 链接右边自己有 6 的空，加上这 2 和别的「/」两边一样宽
+                .gap(px(2.))
+                .child(
+                    div()
+                        .id("archive-back")
+                        .test_support()
+                        .flex_none()
+                        .ml(px(-6.))
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(6.))
+                        .text_color(muted)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(hover).text_color(fg))
+                        .child(tr("已归档"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.back_from_archive(window, cx);
+                        })),
+                )
+                .child(div().flex_none().text_color(tones.dim).child("/"))
+        });
         let temp = fr_core::protocol::is_session_dir(&peek.entry.path);
         let place: SharedString = match temp {
             true => tr("临时会话").into(),
@@ -680,6 +1313,7 @@ impl TermOverview {
                     .min_w_0()
                     .gap(px(8.))
                     .text_size(ui::text_px(14.))
+                    .children(back)
                     .child(chip)
                     .child(
                         ui::clipped("archive-place", place)

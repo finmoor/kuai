@@ -355,8 +355,51 @@ pub(super) fn repo_menu(
             ),
             false => menu,
         };
+        // 它有归档：「查看归档」到归档页、露出它那一组
+        let archived = view
+            .upgrade()
+            .map_or(0, |view| view.read(cx).archived_in(&entry, cx));
+        let menu = match archived {
+            0 => menu,
+            n => menu.item(archives_item(&view, archive::Place::Repo(entry.clone()), n)),
+        };
         workspace_items(menu, &view, &entry, true, window, cx)
     }
+}
+
+/// 「查看归档」和后面的条数（仓库行、「临时会话」那一行的右键菜单）：到归档页，露出 `place` 那一组。
+pub(super) fn archives_item(
+    view: &WeakEntity<TermOverview>,
+    place: archive::Place,
+    count: usize,
+) -> PopupMenuItem {
+    let view = view.clone();
+    PopupMenuItem::element(move |_, cx| {
+        let muted = cx.theme().muted_foreground;
+        h_flex()
+            .id("menu-archives")
+            .test_support()
+            .w_full()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(fr_core::i18n::trc("菜单", "查看归档")),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(ui::text_px(12.))
+                    .text_color(muted)
+                    .child(count.to_string()),
+            )
+    })
+    .on_click(move |_, window, cx| {
+        let place = place.clone();
+        view.update(cx, |this, cx| this.show_archives(Some(place), window, cx))
+            .ok();
+    })
 }
 
 /// 右键菜单里的「打开工作区」（在几个工作区里是子菜单）；`more` 时后面跟「添加到其他工作区 ▸」，

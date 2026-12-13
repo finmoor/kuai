@@ -1861,6 +1861,12 @@ impl Workspace {
             {
                 return Some(self.app.read(cx).repo_name(&target));
             }
+            // 会话页里看着归档：先回到归档页、再回到会话
+            if self.page == Page::Terms
+                && let Some(target) = self.overview.read(cx).archive_back_label()
+            {
+                return Some(target);
+            }
         }
         let app = self.app.read(cx);
         self.history
@@ -1869,7 +1875,7 @@ impl Workspace {
     }
 
     /// 后退（标题栏的 ←、Alt+←、鼠标侧键）：设置页开着就关掉它；在子仓库、工作树里先回到上一层；
-    /// 不然回到上一页。
+    /// 会话页里看着归档时先回到归档页、再回到会话；不然回到上一页。
     pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.showing_settings {
             self.toggle_settings(window, cx);
@@ -1878,6 +1884,13 @@ impl Workspace {
         if let Some(tab) = self.active_repo() {
             let view = tab.view.clone();
             if view.update(cx, |view, cx| view.back_to_root(window, cx)) {
+                cx.notify();
+                return;
+            }
+        }
+        if self.page == Page::Terms {
+            let overview = self.overview.clone();
+            if overview.update(cx, |overview, cx| overview.back_from_archive(window, cx)) {
                 cx.notify();
                 return;
             }

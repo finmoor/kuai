@@ -59,49 +59,91 @@ fn row(number: u32) -> Row {
 }
 
 #[test]
-fn 方向键也走得到_已归档_那一行和展开的归档() {
-    use super::archive::{Fold, SideArchive};
+fn 左栏能选的行_只有会话和仓库_没有归档() {
     use super::{Pick, Side, SideRepo, TermOverview};
     let entry = RepoEntry {
         server: None,
         path: "/repo".into(),
-    };
-    let archived = |id: &str| SideArchive {
-        machine: String::new(),
-        entry: entry.clone(),
-        info: fr_core::protocol::Archived {
-            id: id.into(),
-            ..Default::default()
-        },
     };
     let side = Side {
         pinned_terms: Vec::new(),
         pinned_repos: Vec::new(),
         repos: vec![SideRepo {
             entry: entry.clone(),
-            all: vec![row(1)],
-            listed: vec![row(1)],
+            all: vec![row(1), row(2)],
+            listed: vec![row(1), row(2)],
             hidden: Vec::new(),
             collapsed: false,
-            archived: vec![archived("a1"), archived("a2")],
         }],
         temp: Vec::new(),
         temp_collapsed: false,
-        temp_archived: Vec::new(),
         offline: false,
     };
-    let fold = Fold::Repo(entry.clone());
-    let mut folds = std::collections::HashSet::new();
-    let shut = TermOverview::picks(&side, &folds);
-    assert!(shut.ends_with(&[Pick::Term(row(1).slot()), Pick::Fold(fold.clone())]));
-    folds.insert(fold.clone());
-    let open = TermOverview::picks(&side, &folds);
-    let tail = [
-        Pick::Fold(fold),
-        Pick::Archived(String::new(), "a1".into()),
-        Pick::Archived(String::new(), "a2".into()),
+    let picks = TermOverview::picks(&side);
+    let all = [
+        Pick::Repo(entry),
+        Pick::Term(row(1).slot()),
+        Pick::Term(row(2).slot()),
     ];
-    assert!(open.ends_with(&tail));
+    assert!(picks == all);
+}
+
+#[test]
+fn 归档页按仓库分组_最近归档的组在前_临时会话合成一组放最后() {
+    use super::archive::{Place, SideArchive, grouped};
+    let entry = |path: &str| RepoEntry {
+        server: None,
+        path: path.into(),
+    };
+    let archived = |id: &str, path: &str| SideArchive {
+        machine: String::new(),
+        entry: entry(path),
+        info: fr_core::protocol::Archived {
+            id: id.into(),
+            ..Default::default()
+        },
+    };
+    // 交进来时已经是最近结束的在前
+    let list = vec![
+        archived("b1", "C:/work/b"),
+        archived("t1", "C:/Users/me/.kuai/sessions/one"),
+        archived("a1", "/work/a"),
+        // Windows 上同一个目录的另一种写法：还是那一组
+        archived("b2", "c:\\work\\B"),
+        archived("t2", "C:/Users/me/.kuai/sessions/two"),
+        archived("a2", "/work/A"),
+    ];
+    let shape: Vec<(Place, Vec<String>)> = grouped(list)
+        .into_iter()
+        .map(|(place, items)| {
+            let ids = items.into_iter().map(|item| item.info.id).collect();
+            (place, ids)
+        })
+        .collect();
+    let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        shape,
+        [
+            (Place::Repo(entry("C:/work/b")), ids(&["b1", "b2"])),
+            (Place::Repo(entry("/work/a")), ids(&["a1"])),
+            // Linux 上分大小写：是另一个目录
+            (Place::Repo(entry("/work/A")), ids(&["a2"])),
+            (Place::Temp, ids(&["t1", "t2"])),
+        ]
+    );
+}
+
+#[test]
+fn 归档页的搜索_每个词都要有_不分大小写() {
+    use super::archive::matches;
+    let texts = ["修复登录超时", "Tests passed", "web-app"];
+    assert!(matches("", &texts), "没输入：都算");
+    assert!(matches("  ", &texts));
+    assert!(matches("登录", &texts));
+    assert!(matches("WEB", &texts));
+    assert!(matches("登录 passed", &texts), "两个词在不同的地方也算");
+    assert!(!matches("登录 failed", &texts), "有一个词没有就不算");
+    assert!(!matches("注册", &texts));
 }
 
 #[test]
