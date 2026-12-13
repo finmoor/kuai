@@ -421,19 +421,21 @@ impl Options {
         // 说模型用它显示的名字（编号有的很长：Qwen 的是 `$runtime|openai|…`）
         let listed = self.models.iter().find(|model| model.id == self.model);
         let model = match (listed, self.model.is_empty()) {
-            (Some(model), _) => model.label().to_string(),
-            (None, true) => tr("现在的模型").to_string(),
-            (None, false) => self.model.clone(),
+            (Some(model), _) => Some(model.label().to_string()),
+            (None, true) => None,
+            (None, false) => Some(self.model.clone()),
         };
         let Some(config) = &self.effort_config else {
-            return Err(fr_core::tf!("{model} 不能选思考深度", model = model));
+            return Err(match model {
+                Some(model) => fr_core::tf!("{model} 不支持思考深度", model),
+                None => tr("当前模型不支持思考深度").to_string(),
+            });
         };
         if known && !self.efforts.iter().any(|level| level == effort) {
-            return Err(fr_core::tf!(
-                "{model} 没有 {effort} 这一档思考深度",
-                model = model,
-                effort = effort
-            ));
+            return Err(match model {
+                Some(model) => fr_core::tf!("{model} 不支持思考深度 {effort}", model, effort),
+                None => fr_core::tf!("当前模型不支持思考深度 {effort}", effort),
+            });
         }
         Ok((
             "session/set_config_option",
@@ -480,10 +482,10 @@ fn auth_hint(init: &Value) -> String {
         })
         .collect();
     match methods.is_empty() {
-        true => tr("请先在终端里运行这个程序登录，再回来开会话。").to_string(),
+        true => tr("请先在终端中运行此程序登录。").to_string(),
         false => format!(
             "{}\n{}",
-            tr("请先在终端里登录，再回来开会话。程序支持的登录方式："),
+            tr("请先登录。支持的登录方式："),
             methods.join("\n")
         ),
     }
@@ -675,7 +677,7 @@ impl Io {
             }
             if value["id"].as_u64() == Some(id) && value.get("method").is_none() {
                 if let Some(error) = value.get("error") {
-                    let message = error["message"].as_str().unwrap_or("error");
+                    let message = error_text(error);
                     // `auth_required`：只有开会话时的才是要先登录。别的请求（换模型、换深度）回同一个
                     // 号的是别的事（额度不够这类），照它说的报，不说成要登录
                     let opening =
@@ -691,6 +693,28 @@ impl Io {
                 return Ok(value["result"].clone());
             }
         }
+    }
+}
+
+/// 回答里的错误写成一句：`message` 后面带上 `data` 里的细节（字符串，或其中 `details`、`message`、
+/// `detail` 的字符串）。有的程序只说「Internal error」，原因在 `data` 里。
+fn error_text(error: &Value) -> String {
+    let message = error["message"].as_str().unwrap_or("error").trim();
+    let data = &error["data"];
+    let detail = (data.as_str())
+        .or_else(|| {
+            ["details", "message", "detail"]
+                .into_iter()
+                .find_map(|key| data[key].as_str())
+        })
+        .map(str::trim)
+        .unwrap_or_default();
+    if detail.is_empty() || message.contains(detail) {
+        message.to_string()
+    } else if detail.contains(message) {
+        detail.to_string()
+    } else {
+        format!("{message}: {detail}")
     }
 }
 
@@ -835,14 +859,12 @@ fn shake(
                     && !methods.is_empty()
                     && err.downcast_ref::<AuthRequired>().is_some() =>
             {
-                // 卡片上用程序自己报的名字，没报再用命令里的程序名
-                let info = &init["agentInfo"];
-                let name = [&info["title"], &info["name"]]
-                    .into_iter()
-                    .filter_map(Value::as_str)
-                    .find(|name| !name.trim().is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| fr_core::preset::program_of(&start.command));
+                // 卡片上、会话列表里用程序自己报的名字，没报再用命令里的程序名
+                let name = match agent_name(&init) {
+                    name if name.is_empty() => fr_core::preset::program_of(&start.command),
+                    name => name,
+                };
+                sink.info(|info| info.name = name.clone());
                 let done = login::login(
                     sink,
                     &mut proc.io,
@@ -1215,17 +1237,17 @@ fn failure(err: anyhow::Error, tail: &Tail, command: &str) -> anyhow::Error {
 pub(crate) fn missing_program(word: &str, windows: bool) -> String {
     match fr_core::programs::install_for(word, windows) {
         Some((cmd, false)) => fr_core::tf!(
-            "主机上找不到 {word}，可能还没安装。请在终端里运行 {cmd} 安装，装好后运行 {word} 登录。",
+            "主机上未找到 {word}（可能未安装）。请在终端中运行 {cmd} 安装，然后运行 {word} 登录。",
             word,
             cmd
         ),
         Some((cmd, true)) => fr_core::tf!(
-            "主机上找不到 {word}，可能还没安装。请在终端里运行 {cmd} 安装（需 Node.js 和 npm），装好后运行 {word} 登录。",
+            "主机上未找到 {word}（可能未安装）。请在终端中运行 {cmd} 安装（需要 Node.js 和 npm），然后运行 {word} 登录。",
             word,
             cmd
         ),
         None => fr_core::tf!(
-            "主机上找不到 {word}，可能还没安装。请先安装，装好后在终端里运行 {word} 登录。",
+            "主机上未找到 {word}（可能未安装）。请先安装，然后在终端中运行 {word} 登录。",
             word
         ),
     }
@@ -1389,8 +1411,7 @@ impl Acp {
                 else {
                     return;
                 };
-                let error = (value.get("error"))
-                    .map(|e| e["message"].as_str().unwrap_or("error").to_string());
+                let error = value.get("error").map(error_text);
                 let result = &value["result"];
                 match (pending, error) {
                     (Pending::Model(base, effort), None) => {
@@ -1497,7 +1518,7 @@ impl Acp {
 fn content_of(message: &Message, images: bool, sink: &Sink) -> Vec<Value> {
     let mut content = Vec::new();
     if !images && !message.images.is_empty() {
-        notice(sink, tr("这个程序不收图片，图片没有发出。").to_string());
+        notice(sink, tr("此程序不支持图片，图片未发送。").to_string());
     }
     for image in message.images.iter().filter(|_| images) {
         content.push(json!({
@@ -1812,11 +1833,12 @@ fn elicitation_ask(request: Value, params: &Value) -> Result<(AskKind, PendingAs
         Some("url") => Ok((
             AskKind::Approve {
                 title: match message.is_empty() {
-                    true => tr("程序要你在网页上完成一步").to_string(),
+                    true => tr("需要在网页中完成操作").to_string(),
                     false => message,
                 },
                 detail: elicit::url_detail(params),
                 choices: elicit::url_choices(),
+                custom: true,
             },
             PendingAsk::Url {
                 request,
@@ -2102,8 +2124,8 @@ impl Handler {
                     "failed" => {
                         let error = update["error"].as_str().unwrap_or_default().trim();
                         let text = match error.is_empty() {
-                            true => tr("压缩对话没有成功").to_string(),
-                            false => fr_core::tf!("压缩对话没有成功：{err}", err = error),
+                            true => tr("压缩对话失败").to_string(),
+                            false => fr_core::tf!("压缩对话失败：{err}", err = error),
                         };
                         notice_as(sink, text, true);
                     }
@@ -2201,6 +2223,7 @@ impl Handler {
                 title: call["title"].as_str().unwrap_or_default().to_string(),
                 detail: String::new(),
                 choices,
+                custom: false,
             },
         });
         Vec::new()
@@ -2233,7 +2256,7 @@ impl Handler {
         Vec::new()
     }
 
-    /// `elicitation/complete`：链接那一步程序那边已经做完了。卡片还没点的收起来、替人回「打开了」。
+    /// `elicitation/complete`：链接那一步程序那边已经做完了。卡片还没点的收起来、替人回「完成」。
     fn on_complete(&mut self, sink: &Sink, params: &Value) -> Vec<Value> {
         let Some(done) = params["elicitationId"].as_str().filter(|id| !id.is_empty()) else {
             return Vec::new();

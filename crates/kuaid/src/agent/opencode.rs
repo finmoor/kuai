@@ -1080,6 +1080,7 @@ impl Handler {
                     .map(str::to_string)
                     .unwrap_or_else(|| resources.join("\n")),
                 choices,
+                custom: false,
             },
         });
     }

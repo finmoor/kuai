@@ -1120,10 +1120,14 @@ fn resolve_program(client: &mut Client, query: &str) -> Result<(agent::Agent, St
     let preset = find_preset(&store, query)?;
     let agent = preset.chat_agent().ok_or_else(|| {
         out::usage(tf!(
-            "预设「{name}」须运行 Claude、Codex、OpenCode 或 Antigravity CLI，或者填了 ACP 命令",
+            "预设「{name}」须运行 Claude、Codex、OpenCode 或 Antigravity CLI，或填写 ACP 命令",
             name = preset.name.as_str()
         ))
     })?;
+    // 经 `--host` 连的主机可能还是旧版：它读不了通用的 ACP 程序，问模型、开会话前先说清楚要更新
+    if agent == agent::Agent::Acp {
+        client.require(fr_core::protocol::CAP_ACP)?;
+    }
     Ok((agent, preset.chat_command()))
 }
 
@@ -1203,10 +1207,6 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
         },
         ..agent::Open::default()
     };
-    // 经 `--host` 连的主机可能还是旧版：它读不了通用的 ACP 程序，先说清楚要更新
-    if open.agent == agent::Agent::Acp {
-        client.require(fr_core::protocol::CAP_ACP)?;
-    }
     let opened: agent::Opened = client.call_as(m::CHAT_OPEN, json!(open))?;
     if let Some(name) = args.name.filter(|name| !name.is_empty()) {
         client.call(m::SESSION_SET, json!({ "id": opened.id, "name": name }))?;

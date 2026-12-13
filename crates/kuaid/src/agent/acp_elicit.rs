@@ -5,7 +5,7 @@
 //!   「否」，文字、数字自己写。不是必填的多一个「不填」（界面上每道题都要答）。答了照栏的类型转回去
 //!   （[`content`]），跳过是 `decline`。
 //! - 链接（`mode: url`）：程序要人去网页上做一步（登录、授权）。kuaid 不在人跟前，开不了浏览器，所以
-//!   列成批准卡片，把链接写在卡片上，人自己打开；点「打开了」回 `accept`，拒绝回 `decline`。
+//!   列成批准卡片，把链接写在卡片上，人自己打开；点「完成」回 `accept`，「取消」回 `decline`。
 //! - 别的（以后的）模式：回 `decline`。
 
 use anyhow::{Result, bail};
@@ -39,7 +39,7 @@ pub(super) enum FieldKind {
 
 /// 「不填」那个选项
 fn skip_label() -> String {
-    tr("不填").to_string()
+    tr("留空").to_string()
 }
 
 fn yes_label() -> String {
@@ -145,14 +145,14 @@ pub(super) fn form(params: &Value) -> (Vec<Question>, Vec<Field>) {
     if !message.is_empty() {
         match questions.first_mut() {
             Some(first) => first.text = format!("{message}\n\n{}", first.text),
-            // 什么都不要填，只是说一声：一个「好」
+            // 什么都不要填，只是说一声：一个「确定」
             None => {
                 questions.push(Question {
                     id: String::new(),
                     header: String::new(),
                     text: message.to_string(),
                     options: vec![QuestionOption {
-                        label: tr("好").to_string(),
+                        label: tr("确定").to_string(),
                         detail: String::new(),
                     }],
                     multi: false,
@@ -182,9 +182,9 @@ fn hint(property: &Value, kind: FieldKind) -> String {
             }
         }
         FieldKind::Many => match (property["minItems"].as_u64(), property["maxItems"].as_u64()) {
-            (Some(min), Some(max)) => parts.push(fr_core::tf!("选 {min} 到 {max} 个", min, max)),
-            (Some(min), None) if min > 0 => parts.push(fr_core::tf!("至少选 {min} 个", min)),
-            (_, Some(max)) => parts.push(fr_core::tf!("最多选 {max} 个", max)),
+            (Some(min), Some(max)) => parts.push(fr_core::tf!("选择 {min}～{max} 项", min, max)),
+            (Some(min), None) if min > 0 => parts.push(fr_core::tf!("至少选择 {min} 项", min)),
+            (_, Some(max)) => parts.push(fr_core::tf!("最多选择 {max} 项", max)),
             _ => {}
         },
         _ => {}
@@ -224,7 +224,10 @@ pub(super) fn content(fields: &[Field], answers: &[Vec<String>]) -> Result<Value
         let values: Vec<String> = values.into_iter().filter(|v| !v.is_empty()).collect();
         if values.is_empty() {
             if field.required && field.kind != FieldKind::Many {
-                bail!(fr_core::tf!("「{title}」要填", title = field.title.clone()));
+                bail!(fr_core::tf!(
+                    "请填写「{title}」",
+                    title = field.title.clone()
+                ));
             }
             if field.kind == FieldKind::Many && field.required {
                 content.insert(field.key.clone(), json!([]));
@@ -241,14 +244,14 @@ pub(super) fn content(fields: &[Field], answers: &[Vec<String>]) -> Result<Value
             FieldKind::Number => match values[0].parse::<f64>() {
                 Ok(number) if number.is_finite() => json!(number),
                 _ => bail!(fr_core::tf!(
-                    "「{title}」要填数字",
+                    "「{title}」须为数字",
                     title = field.title.clone()
                 )),
             },
             FieldKind::Integer => match values[0].parse::<i64>() {
                 Ok(number) => json!(number),
                 _ => bail!(fr_core::tf!(
-                    "「{title}」要填整数",
+                    "「{title}」须为整数",
                     title = field.title.clone()
                 )),
             },
@@ -264,17 +267,17 @@ pub(super) fn url_choices() -> Vec<Choice> {
         Choice {
             id: "accept".into(),
             kind: ChoiceKind::Allow,
-            label: tr("打开了").to_string(),
+            label: tr("完成").to_string(),
         },
         Choice {
             id: "decline".into(),
             kind: ChoiceKind::Deny,
-            label: String::new(),
+            label: tr("取消").to_string(),
         },
     ]
 }
 
 pub(super) fn url_detail(params: &Value) -> String {
     let url = params["url"].as_str().unwrap_or_default();
-    fr_core::tf!("请在浏览器里打开这个链接，做完回来：\n{url}", url)
+    fr_core::tf!("请在浏览器中打开此链接：\n{url}", url)
 }

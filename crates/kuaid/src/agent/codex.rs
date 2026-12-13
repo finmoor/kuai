@@ -1153,6 +1153,7 @@ impl Handler {
                         },
                         detail: params["reason"].as_str().unwrap_or_default().to_string(),
                         choices,
+                        custom: false,
                     },
                     AskSource::Decisions(decisions),
                 )
@@ -1207,6 +1208,7 @@ impl Handler {
                             label: String::new(),
                         },
                     ],
+                    custom: false,
                 },
                 AskSource::Permissions(params["permissions"].clone()),
             ),

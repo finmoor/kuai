@@ -20,6 +20,7 @@
 - `compact`：压缩对话（客户端说了支持才发）；话里再带 `summary` 的一块一块带上留下的摘要
 - `started`：回开会话时（`--ask-at-start`）问到的回答
 - `remember <词>`：记下（存在 `--dir` 目录里，程序重启也在）；`recall`：回记下的词
+- `faildata`：这一轮回错误，`message` 只说 `Internal error`，原因在 `data.details`（Qwen Code 这样）
 
 每个收到的消息原样记进 `--dir` 下的 `log.jsonl`，测试照它核对 kuaid 发了什么。
 参数：`--dir <目录>`（必须），`--no-images`（不收图片），`--auth`（开会话要先登录：`authenticate`
@@ -458,6 +459,11 @@ def prompt(message):
             update(session, {"sessionUpdate": "compaction_update", "compactionId": "c1",
                              "status": "completed"})
         say(session, "compacted")
+    elif "faildata" in text:
+        send({"jsonrpc": "2.0", "id": id, "error": {
+            "code": -32603, "message": "Internal error",
+            "data": {"details": "401 invalid access token or token expired"}}})
+        return
     elif text.startswith("remember "):
         with open(memory_file(session), "w", encoding="utf-8") as f:
             f.write(text[len("remember "):].strip())

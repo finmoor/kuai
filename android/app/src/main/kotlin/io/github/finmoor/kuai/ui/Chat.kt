@@ -261,7 +261,8 @@ fun ChatBody(core: Core, host: String, id: String) {
             onDraft = { draft = it },
             images = images,
             onSend = {
-                val deny = (ask?.kind as? AskViewKind.Approve)?.deny
+                // 让人选一样的卡片（登录、打开链接）：输入框照常发消息，不当拒绝的原因
+                val deny = (ask?.kind as? AskViewKind.Approve)?.takeUnless { it.custom }?.deny
                 if (ask != null && deny != null && draft.isNotBlank()) {
                     handle.answer(ask.id, deny.id, draft.trim())
                 } else {
@@ -887,7 +888,7 @@ private fun Composer(
             }
         }
     }
-    val approve = ask?.kind as? AskViewKind.Approve
+    val approve = (ask?.kind as? AskViewKind.Approve)?.takeUnless { it.custom }
     val hint = when {
         approve?.deny != null -> stringResource(R.string.chat_hint_deny)
         info?.slept == true -> stringResource(R.string.chat_hint_slept)

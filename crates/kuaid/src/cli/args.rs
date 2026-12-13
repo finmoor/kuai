@@ -650,7 +650,7 @@ pub struct PresetFields {
     pub command: Option<String>,
     #[arg(long, value_name = trc("参数名", "命令"), help = tr("继续上次对话的命令"))]
     pub resume: Option<String>,
-    #[arg(long, value_name = trc("参数名", "命令"), help = tr("开对话会话时运行的 ACP 命令（如 qwen --acp）；空字符串表示不用"))]
+    #[arg(long, value_name = trc("参数名", "命令"), help = tr("以对话会话打开时运行的 ACP 命令（例如 qwen --acp）；空字符串表示不使用"))]
     pub acp: Option<String>,
     #[arg(long, value_name = "yes|no", help = tr("是否在「新建终端」菜单中显示"))]
     pub shown: Option<Toggle>,

@@ -9,7 +9,7 @@
 //!   规范说登录完要重新连接：程序重新启动、重新 `initialize`，再开会话。规范还说退出码是零才算登录
 //!   成功：终端是给人用的 shell，拿不到退出码，改成看重新启动的程序还说不说要登录，还说就再出卡片。
 //!   开不了终端的，卡片上写要运行的命令。
-//! - 「登录好了」：人在别处登录过了，程序重新启动再开会话。拒绝：会话开不成，报程序列的登录方式。
+//! - 「已登录」：人在别处登录过了，程序重新启动再开会话。「取消」：会话开不成，报程序列的登录方式。
 
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
@@ -157,7 +157,7 @@ fn line_of(terminal: &Terminal, start: &StartArgs) -> Result<String, String> {
     let shell = crate::tasks::shell_kind(&[]);
     terminal.line(&start.command, shell).map_err(|word| {
         fr_core::tf!(
-            "这种登录方式要运行的命令没法在此主机的 shell 里原样输入（{word}）。",
+            "此登录方式的命令无法在此主机的 shell 中输入（{word}）。",
             word = word
         )
     })
@@ -172,9 +172,9 @@ pub(super) enum Done {
     Restart,
 }
 
-/// 卡片上「登录好了」的编号
+/// 卡片上「已登录」的编号
 const DONE: &str = "kuai-login-done";
-/// 卡片上「不登录」的编号
+/// 卡片上「取消」的编号
 const NO: &str = "kuai-login-no";
 
 /// 问人怎么登录，照选的办。登录好了（该再开会话了，怎么开见 [`Done`]）是 Ok；人不登录、会话关了
@@ -189,7 +189,7 @@ pub(super) fn login(
     again: bool,
 ) -> Result<Done> {
     let mut note = match again {
-        true => tr("程序还是说要先登录。").to_string(),
+        true => tr("程序仍要求登录。").to_string(),
         false => String::new(),
     };
     // 终端里正在运行的登录命令：运行完了自己接着往下走
@@ -200,9 +200,10 @@ pub(super) fn login(
             id: format!("login-{}", sink.local_id()),
             item: String::new(),
             kind: AskKind::Approve {
-                title: fr_core::tf!("{name} 要先登录", name = name),
+                title: fr_core::tf!("{name} 需要登录", name = name),
                 detail: detail(methods, start, &note),
-                choices: choices(methods),
+                choices: choices(methods, running.is_some()),
+                custom: true,
             },
         };
         let id = ask.id.clone();
@@ -231,13 +232,13 @@ pub(super) fn login(
             return Ok(Done::Restart);
         }
         let Some(method) = methods.iter().find(|method| method.id == answer.choice) else {
-            bail!("{}\n{}", tr("没有登录，程序开不了会话。"), io.auth_hint);
+            bail!("{}\n{}", tr("未登录，无法开始会话。"), io.auth_hint);
         };
         match &method.terminal {
             None => {
                 super::notice(
                     sink,
-                    fr_core::tf!("正在用 {method} 登录…", method = method.name.clone()),
+                    fr_core::tf!("正在使用 {method} 登录…", method = method.name.clone()),
                 );
                 let hold = io.hold.clone();
                 let done = super::within_for(killer, LOGIN_WAIT, &hold, || {
@@ -246,7 +247,7 @@ pub(super) fn login(
                 match done {
                     Ok(_) => return Ok(Done::Here),
                     Err(err) => {
-                        note = fr_core::tf!("登录没有成功：{err}", err = format!("{err:#}"));
+                        note = fr_core::tf!("登录失败：{err}", err = format!("{err:#}"));
                     }
                 }
             }
@@ -261,12 +262,12 @@ pub(super) fn login(
                 let cwd = start.cwd.to_string_lossy().to_string();
                 let term_name = fr_core::tf!("登录 {name}", name = name);
                 let opened = super::super::term_opener()
-                    .context(tr("这里开不了终端"))
+                    .context(tr("无法在此打开终端"))
                     .and_then(|open| open(&cwd, &line, &term_name));
                 note = match opened {
                     Ok(term) => {
                         let note = fr_core::tf!(
-                            "已在终端「{term}」里运行 {line}。在那里登录完会自己接着开会话；已经在别处登录的点「登录好了」。",
+                            "已在终端「{term}」中运行 {line}。命令结束后将自动开始会话，也可以在登录后点击「已登录」。",
                             term = term.name.clone(),
                             line = line.clone()
                         );
@@ -274,7 +275,7 @@ pub(super) fn login(
                         note
                     }
                     Err(err) => fr_core::tf!(
-                        "没能开终端（{err}）。请在主机的终端里运行 {line}，登录完回来点「登录好了」。",
+                        "无法打开终端（{err}）。请在主机的终端中运行 {line}，登录后点击「已登录」。",
                         err = format!("{err:#}"),
                         line = line.clone()
                     ),
@@ -297,7 +298,7 @@ fn detail(methods: &[Method], start: &StartArgs, note: &str) -> String {
         {
             lines.push(format!(
                 "  {}",
-                fr_core::tf!("在终端里运行：{line}", line = line)
+                fr_core::tf!("在终端中运行：{line}", line = line)
             ));
         }
     }
@@ -308,27 +309,33 @@ fn detail(methods: &[Method], start: &StartArgs, note: &str) -> String {
     lines.join("\n")
 }
 
-fn choices(methods: &[Method]) -> Vec<Choice> {
+/// 卡片上的按钮，第一个是主按钮：还没开始登录时是第一种登录方式；终端里正在运行登录命令时
+/// （`running`）是「已登录」。
+fn choices(methods: &[Method], running: bool) -> Vec<Choice> {
     let mut choices: Vec<Choice> = methods
         .iter()
         .map(|method| Choice {
             id: method.id.clone(),
             kind: ChoiceKind::Other,
             label: match method.terminal {
-                Some(_) => fr_core::tf!("在终端里登录：{name}", name = method.name.clone()),
+                Some(_) => fr_core::tf!("在终端中登录：{name}", name = method.name.clone()),
                 None => method.name.clone(),
             },
         })
         .collect();
-    choices.push(Choice {
+    let done = Choice {
         id: DONE.into(),
         kind: ChoiceKind::Allow,
-        label: tr("登录好了").to_string(),
-    });
+        label: tr("已登录").to_string(),
+    };
+    match running {
+        true => choices.insert(0, done),
+        false => choices.push(done),
+    }
     choices.push(Choice {
         id: NO.into(),
         kind: ChoiceKind::Deny,
-        label: tr("不登录").to_string(),
+        label: tr("取消").to_string(),
     });
     choices
 }

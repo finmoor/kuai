@@ -723,6 +723,12 @@ fn 新建对话存不了图_第一句话留在对话里() {
     assert_eq!(item.status, ItemStatus::Failed);
     assert_eq!(core.state.info.status, Status::Failed);
     assert!(!core.state.info.error.is_empty(), "写着原因");
+    // 对话里也写着（写在没送达的那句后面）
+    assert!(
+        matches!(&core.state.items.last().unwrap().body, Body::Error { text } if *text == core.state.info.error),
+        "{:?}",
+        core.state.items
+    );
     assert_eq!(core.state.info.title, "看这张图");
     drop(core);
     let _ = std::fs::remove_dir_all(&root);
@@ -793,6 +799,7 @@ fn ask_approve(session: &Arc<Session>, id: &str) {
                 kind: ChoiceKind::Deny,
                 label: String::new(),
             }],
+            custom: false,
         },
     });
 }

@@ -1172,6 +1172,7 @@ impl Handler {
                         .unwrap_or_default()
                         .to_string(),
                     choices,
+                    custom: false,
                 }
             }
         };
