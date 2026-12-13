@@ -3,6 +3,7 @@ package io.github.finmoor.kuai
 import android.app.Application
 import android.content.pm.ApplicationInfo
 import android.util.Log
+import io.github.finmoor.kuai.core.ArchiveGroup
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.Listener
@@ -21,11 +22,15 @@ class Board : Listener {
     /** 核心还没给过主机列表时是空的（还在启动） */
     private val _hosts = MutableStateFlow<List<HostView>?>(null)
     private val _sessions = MutableStateFlow<Map<String, List<SessionGroup>>>(emptyMap())
+    private val _archives = MutableStateFlow<Map<String, List<ArchiveGroup>>>(emptyMap())
     private val _tasks = MutableStateFlow<Map<String, List<TaskView>>>(emptyMap())
     private val _ssh = MutableStateFlow<Map<String, SshPage>>(emptyMap())
     private val _prompts = MutableStateFlow<List<PromptView>>(emptyList())
     val hosts: StateFlow<List<HostView>?> = _hosts
     val sessions: StateFlow<Map<String, List<SessionGroup>>> = _sessions
+
+    /** 各主机的归档，按仓库分好组（「已归档」页） */
+    val archives: StateFlow<Map<String, List<ArchiveGroup>>> = _archives
     val tasks: StateFlow<Map<String, List<TaskView>>> = _tasks
     val ssh: StateFlow<Map<String, SshPage>> = _ssh
 
@@ -38,6 +43,10 @@ class Board : Listener {
 
     override fun sessionsChanged(host: String, groups: List<SessionGroup>) {
         _sessions.update { it + (host to groups) }
+    }
+
+    override fun archivesChanged(host: String, groups: List<ArchiveGroup>) {
+        _archives.update { it + (host to groups) }
     }
 
     override fun tasksChanged(host: String, tasks: List<TaskView>) {
