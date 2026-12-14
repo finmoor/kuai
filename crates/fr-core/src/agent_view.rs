@@ -10,9 +10,10 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::agent::{
-    Ask, AskKind, Body, ChoiceKind, EditOp, Hunk, Item, ItemStatus, TodoState, ToolClass, TurnEnd,
+    Agent, Ask, AskKind, Body, ChoiceKind, EditOp, Hunk, Item, ItemStatus, Model, TIER_STANDARD,
+    Tier, TodoState, ToolClass, TurnEnd,
 };
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_key, trc};
 use crate::tf;
 
 /// 过程里的一行：一条，或者连着的几条读取、改文件合成一行（值是条目在 `items` 里的位置）。
@@ -995,6 +996,110 @@ impl Ctx<'_> {
             _ => false,
         }
     }
+}
+
+// ---------- 模式、速度档的说法（电脑版对话输入框下方的选择器，手机版的同一套） ----------
+
+/// 一种权限模式：编号（[`crate::agent::Mode`]）、名字、说明。图标各端自己配。
+pub struct ModeText {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub about: &'static str,
+}
+
+/// 认得的权限模式，按这个先后排。
+pub const MODES: [ModeText; 5] = [
+    ModeText {
+        id: "supervised",
+        name: tr_key("每次询问"),
+        about: tr_key("运行命令、修改文件前先询问。"),
+    },
+    ModeText {
+        id: "edits",
+        name: tr_key("自动接受修改"),
+        about: tr_key("修改文件时不询问，其他操作先询问。"),
+    },
+    ModeText {
+        id: "plan",
+        name: tr_key("规划"),
+        about: tr_key("只读取代码并给出方案，不修改文件。"),
+    },
+    ModeText {
+        id: "auto",
+        name: tr_key("自动"),
+        about: tr_key("常规操作自行放行，其余先询问。"),
+    },
+    ModeText {
+        id: "full",
+        name: tr_key("完全访问"),
+        about: tr_key("不再询问，命令和修改直接执行。"),
+    },
+];
+
+pub fn mode_text(id: &str) -> Option<&'static ModeText> {
+    MODES.iter().find(|mode| mode.id == id)
+}
+
+/// 模式的说明，照各家自己的客户端：Claude、Codex 照各自桌面版的模式菜单，OpenCode 照它两个主代理
+/// （build、plan）的说明，Codex 的「每次询问」（`untrusted`）照它命令行的帮助，Antigravity 照它 ACP
+/// 报的模式说明。其余用 [`MODES`] 里的。返回的是译文的键（用 [`tr`] 写出来）。
+pub fn mode_about(agent: Agent, id: &str) -> &'static str {
+    match (agent, id) {
+        (Agent::Claude, "supervised") => tr_key("使用新工具、打开新网站前先询问。"),
+        (Agent::Claude, "edits") => tr_key("自动接受所有文件修改。"),
+        (Agent::Claude, "plan") => tr_key("先制定计划，再修改文件。"),
+        (Agent::Claude, "auto") => tr_key("仅在操作可能不安全时询问。"),
+        (Agent::Claude, "full") => tr_key("从不询问，包括不安全的操作。"),
+        (Agent::Codex, "supervised") => tr_key("仅可信命令（如 ls、cat）直接运行，其余先询问。"),
+        (Agent::Codex, "edits") => tr_key("修改工作区外的文件或联网前先询问。"),
+        (Agent::Codex, "auto") => tr_key("仅在操作可能不安全时询问。"),
+        (Agent::Codex, "full") => tr_key("联网及访问主机文件均不受限。"),
+        (Agent::OpenCode, "edits") => tr_key("默认代理，按配置的权限执行工具。"),
+        (Agent::OpenCode, "plan") => tr_key("只读代理，只规划，不修改文件。"),
+        (Agent::Agy, "supervised") => tr_key("按权限设置，编辑文件和运行命令前先询问。"),
+        (Agent::Agy, "edits") => tr_key("工作区内的文件修改直接接受。"),
+        (Agent::Agy, "auto") => tr_key("修改和安全的命令直接执行，不可撤销的操作前先询问。"),
+        (Agent::Agy, "plan") => tr_key("先制定计划，再执行。"),
+        _ => mode_text(id).map_or("", |mode| mode.about),
+    }
+}
+
+/// 速度档写成字：标准、快速（Codex 的 `priority`、Claude 的 `fast`）、极速（`ultrafast`）；别的照
+/// 程序给的名字。
+pub fn tier_label(id: &str, name: &str) -> String {
+    match id {
+        "" | TIER_STANDARD => trc("速度", "标准").to_string(),
+        "priority" | "fast" => trc("速度", "快速").to_string(),
+        "ultrafast" => trc("速度", "极速").to_string(),
+        _ if !name.is_empty() => name.to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// 模型能选的速度档，最前面是标准；不能选的是空的。
+pub fn tier_choices(model: &Model) -> Vec<Tier> {
+    if model.tiers.is_empty() {
+        return Vec::new();
+    }
+    let standard = Tier {
+        id: TIER_STANDARD.to_string(),
+        ..Default::default()
+    };
+    std::iter::once(standard)
+        .chain(model.tiers.iter().cloned())
+        .collect()
+}
+
+/// 这个模型实际用的速度档：`wanted` 它有就是它，不然 `fallback`，都没有是标准。
+pub fn tier_in(model: &Model, wanted: &str, fallback: &str) -> String {
+    let has = |id: &&str| {
+        !id.is_empty() && (*id == TIER_STANDARD || model.tiers.iter().any(|tier| tier.id == *id))
+    };
+    [wanted, fallback]
+        .into_iter()
+        .find(has)
+        .unwrap_or(TIER_STANDARD)
+        .to_string()
 }
 
 #[cfg(test)]
