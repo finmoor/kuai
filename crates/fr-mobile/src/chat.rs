@@ -546,9 +546,18 @@ struct ChatState {
     info: Option<ChatInfo>,
     /// 正在读更早的对话
     older: bool,
+    /// 看的是归档（[`Shared::archived`]）
+    archived: bool,
 }
 
 impl Shared {
+    /// 只看的归档：kuaid 推一份存下的整的就结束；不在干活，没有排着的话、要回答的事。
+    pub(crate) fn archived(id: &str, cwd: &str, listener: Arc<dyn ChatListener>) -> Arc<Shared> {
+        let shared = Shared::new(id, cwd, listener);
+        shared.state.lock().unwrap().archived = true;
+        shared
+    }
+
     pub(crate) fn new(id: &str, cwd: &str, listener: Arc<dyn ChatListener>) -> Arc<Shared> {
         Arc::new(Shared {
             id: id.to_string(),
@@ -569,6 +578,7 @@ impl Shared {
                 rows: Vec::new(),
                 info: None,
                 older: false,
+                archived: false,
             }),
             out: Mutex::new(()),
         })
@@ -833,9 +843,10 @@ async fn pump(
             }
         }
     }
-    // 流正常结束：会话结束了
+    // 流正常结束：会话结束了（归档的推完整份就结束，不算）
     if let Some(shared) = weak.upgrade()
         && shared.current(round)
+        && !shared.state.lock().unwrap().archived
     {
         shared.set_phase(TermPhase::exited());
     }
@@ -1060,7 +1071,8 @@ fn cwd_of(state: &ChatState) -> &str {
 /// 程序在干活、在等人回答。
 fn live(state: &ChatState) -> bool {
     let chat = &state.chat;
-    chat.info.status.busy() || chat.info.status == Status::Waiting || !chat.asks.is_empty()
+    !state.archived
+        && (chat.info.status.busy() || chat.info.status == Status::Waiting || !chat.asks.is_empty())
 }
 
 fn rows_of(state: &ChatState) -> Vec<ChatRow> {
@@ -1193,6 +1205,9 @@ fn rows_of(state: &ChatState) -> Vec<ChatRow> {
             });
         }
     }
+    if state.archived {
+        return rows;
+    }
     let unqueue = (state.conn.as_ref()).is_some_and(|conn| conn.can(CAP_CHAT_UNQUEUE));
     for queued in &chat.info.queued {
         let text = match queued.images {
@@ -1254,12 +1269,15 @@ fn plain_row(state: &ChatState, at: usize) -> Option<ChatRow> {
             key: item.id.clone(),
             head: view::limit_reached(limit).to_string(),
             resets: *resets,
-            resume: info.resume.filter(|_| resume_item(items) == Some(at)),
+            resume: info
+                .resume
+                .filter(|_| !state.archived && resume_item(items) == Some(at)),
         }),
         Body::Error { text, .. } => {
             let said_since =
                 (items[at + 1..].iter()).any(|item| matches!(item.body, Body::User { .. }));
-            let can = !said_since
+            let can = !state.archived
+                && !said_since
                 && !live(state)
                 && (state.conn.as_ref()).is_some_and(|conn| conn.can(CAP_CHAT_RECOVER));
             let remedy = can.then(|| view::remedy(&item.body, info.agent)).flatten();
@@ -1532,12 +1550,13 @@ fn info_of(state: &ChatState) -> ChatInfo {
         activity: activity(state, &ctx),
         resume_at: info
             .resume
-            .filter(|_| !live(state) && resume_item(&chat.items).is_none()),
-        asks: chat
-            .asks
-            .iter()
-            .map(|ask| ask_view(&ctx, info.label(), ask))
-            .collect(),
+            .filter(|_| !state.archived && !live(state) && resume_item(&chat.items).is_none()),
+        asks: match state.archived {
+            true => Vec::new(),
+            false => (chat.asks.iter())
+                .map(|ask| ask_view(&ctx, info.label(), ask))
+                .collect(),
+        },
         older: chat.first > 0,
         loading_older: state.older,
     }
@@ -1620,6 +1639,9 @@ fn settings_of(chat: &agent::State) -> ChatSettings {
 
 /// 最下面进行中的那一行（电脑版对话页最下面同一句）。
 fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
+    if state.archived {
+        return None;
+    }
     let chat = &state.chat;
     let host_now = (now_ms() as i64 + state.skew).max(0) as u64;
     if let Some(wait) = &chat.info.wait {
@@ -1891,6 +1913,7 @@ mod tests {
             rows: Vec::new(),
             info: None,
             older: false,
+            archived: false,
         }
     }
 
@@ -2031,5 +2054,57 @@ mod tests {
             ("读取", "src/a.rs")
         );
         assert!(detail.is_some());
+    }
+
+    #[test]
+    fn 归档的对话_不在干活_没有排着的话和要回答的事() {
+        use fr_core::agent::{Ask, AskKind, Queued, Status};
+        let items = vec![
+            item(
+                "u1",
+                Body::User {
+                    text: "跑测试".into(),
+                    images: Vec::new(),
+                },
+            ),
+            item(
+                "r1",
+                Body::Tool {
+                    class: ToolClass::Read,
+                    name: "Read".into(),
+                    target: "/w/a.rs".into(),
+                    detail: String::new(),
+                    input: String::new(),
+                    output: String::new(),
+                },
+            ),
+        ];
+        let mut chat = state(items);
+        chat.chat.info.status = Status::Running;
+        chat.chat.info.resume = Some(1);
+        chat.chat.info.queued.push(Queued {
+            id: "q1".into(),
+            text: "再看看".into(),
+            images: 0,
+            sent: false,
+        });
+        chat.chat.asks.push(Ask {
+            id: "k1".into(),
+            item: String::new(),
+            kind: AskKind::Question {
+                questions: Vec::new(),
+            },
+        });
+        let queued =
+            |rows: &[ChatRow]| rows.iter().any(|row| matches!(row, ChatRow::Queued { .. }));
+        assert!(queued(&rows_of(&chat)));
+        assert!(!info_of(&chat).asks.is_empty());
+        chat.archived = true;
+        assert!(!queued(&rows_of(&chat)));
+        let info = info_of(&chat);
+        assert!(info.asks.is_empty());
+        assert!(!info.busy);
+        assert!(info.activity.is_none());
+        assert!(info.resume_at.is_none());
     }
 }

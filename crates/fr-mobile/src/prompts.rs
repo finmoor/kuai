@@ -18,6 +18,13 @@ const ANSWER_WAIT: Duration = Duration::from_secs(10 * 60);
 static WAITING: LazyLock<Mutex<HashMap<u64, mpsc::Sender<Option<String>>>>> =
     LazyLock::new(Mutex::default);
 static NEXT: AtomicU64 = AtomicU64::new(0);
+/// 没答（取消、等太久）的提问一共几个
+static DECLINED: AtomicU64 = AtomicU64::new(0);
+
+/// 没答的提问一共几个：前后两次不同，中间有弹框点了取消（添加主机时用）。
+pub(crate) fn declined() -> u64 {
+    DECLINED.load(Ordering::Relaxed)
+}
 
 /// 一个要用户答的提问。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -89,6 +96,9 @@ fn ask(listener: &dyn Listener, prompt: &str, retry: bool) -> Option<String> {
     // 等太久的：弹框还开着，关掉
     if WAITING.lock().unwrap().remove(&id).is_some() {
         listener.prompt_closed(id);
+    }
+    if answer.is_none() {
+        DECLINED.fetch_add(1, Ordering::Relaxed);
     }
     answer
 }

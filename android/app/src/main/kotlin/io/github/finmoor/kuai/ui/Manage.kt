@@ -62,13 +62,11 @@ import io.github.finmoor.kuai.NotifyLevel
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.SystemSide
 import io.github.finmoor.kuai.Updater
-import io.github.finmoor.kuai.core.ArchivedRow
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostDetail
 import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.SessionActions
-import io.github.finmoor.kuai.core.Tool
 import io.github.finmoor.kuai.core.coreVersion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -182,55 +180,6 @@ fun SessionMenu(
         ) {
             ending = false
             run({ core.endSession(host, id) }, gone = true)
-        }
-    }
-}
-
-/** 一条归档：原因、结束时间，「删除…」「继续」。继续开出的会话交给 `onOpen`。 */
-@Composable
-fun ArchiveSheet(core: Core, host: String, row: ArchivedRow, onDismiss: () -> Unit, onOpen: (String) -> Unit) {
-    val p = kuai
-    val scope = rememberCoroutineScope()
-    var canContinue by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var deleting by remember { mutableStateOf(false) }
-    LaunchedEffect(row.id) { canContinue = call { core.canContinue(host, row.id) }.getOrDefault(false) }
-    Sheet(onDismiss) {
-        Row(
-            Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            ToolTile(row.tool, null, terminal = !row.chat && row.tool != Tool.SHELL, size = 36.dp, radius = 10.dp)
-            Column(Modifier.weight(1f)) {
-                Text(row.title, color = p.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
-                val reason = listOf(row.reason, stringResource(R.string.ended_at, whenText(row.ended))).filter { it.isNotEmpty() }
-                Text(reason.joinToString(" · "), color = p.mute, fontSize = 13.5.sp)
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        if (canContinue) {
-            MenuRow(R.drawable.ic_play, stringResource(R.string.continue_label)) {
-                if (busy) return@MenuRow
-                busy = true
-                scope.launch {
-                    call { core.continueArchive(host, row.id) }.fold({ onOpen(it) }, { error = it.reason(); busy = false })
-                }
-            }
-        }
-        MenuRow(R.drawable.ic_trash, stringResource(R.string.delete_ellipsis), danger = true) { deleting = true }
-        ErrorLine(error)
-    }
-    if (deleting) {
-        Confirm(
-            title = stringResource(R.string.delete_archive_title),
-            body = stringResource(R.string.delete_archive_body),
-            action = stringResource(R.string.delete),
-            onDismiss = { deleting = false },
-        ) {
-            deleting = false
-            scope.launch { call { core.deleteArchive(host, row.id) }.fold({ onDismiss() }, { error = it.reason() }) }
         }
     }
 }

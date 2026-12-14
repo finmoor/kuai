@@ -501,7 +501,8 @@ private fun splitAddress(text: String): Triple<String, String, String> {
     return Triple(user, rest, port.filter(Char::isDigit))
 }
 
-/** 添加主机：保存在当前主机上，由它发起连接。「连接」后第一次要核对主机密钥（弹框），连上进终端。 */
+/** 添加主机：保存在当前主机上，由它发起连接。「连接」后第一次要核对主机密钥（弹框），登录上了才加进列表、
+ * 进终端。 */
 @Composable
 fun SshAddScreen(core: Core, host: HostView, page: SshPage?, prefill: String, onClose: () -> Unit, onOpened: (String) -> Unit) {
     BackHandler(onBack = onClose)
@@ -526,7 +527,10 @@ fun SshAddScreen(core: Core, host: HostView, page: SshPage?, prefill: String, on
         error = null
         val form = SshHostForm(name, address, port, user, usePassword, password, group)
         scope.launch {
-            call { core.openSsh(host.id, core.addSshHost(host.id, form)) }.fold({ onOpened(it) }, {
+            // 登录上了才加进列表、进终端；弹框里取消、没连上都留在表单
+            call { core.addSshHostAndConnect(host.id, form) }.fold({ term ->
+                if (term != null) onOpened(term) else busy = false
+            }, {
                 error = it.reason()
                 busy = false
             })

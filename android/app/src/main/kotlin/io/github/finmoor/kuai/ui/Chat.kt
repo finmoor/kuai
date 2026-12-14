@@ -252,16 +252,19 @@ private const val IMAGE_SHRINK = 2 shl 20
 /** 输入框上方选择器点开的弹层。 */
 private enum class ChatSheet { MODEL, MODE }
 
-/** 一个对话会话：对话、要回答的事、输入框。离开时算看过。`tool`：程序的图标（列表还没到时不知道）。 */
+/** 一个对话会话：对话、要回答的事、输入框。离开时算看过。`tool`：程序的图标（列表还没到时不知道）。
+ * `archive`：看的是这条归档存下的对话，只看，没有输入框。 */
 @Composable
-fun ChatBody(core: Core, host: String, id: String, tool: Tool?) {
+fun ChatBody(core: Core, host: String, id: String, tool: Tool?, archive: String? = null) {
     val p = kuai
     val feed = remember(host, id) { ChatFeed() }
-    val handle = remember(host, id) { core.openChat(host, id, feed) }
+    val handle = remember(host, id) {
+        if (archive != null) core.openArchiveChat(host, archive, feed) else core.openChat(host, id, feed)
+    }
     DisposableEffect(handle) {
         onDispose {
             handle.close()
-            core.see(host, id)
+            if (archive == null) core.see(host, id)
         }
     }
     val rows by feed.rows.collectAsState()
@@ -384,6 +387,7 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?) {
             }
         }
         error?.let { Strip(R.drawable.ic_triangle_alert, it) }
+        if (archive != null) return@Column
         if (ask != null && info != null) {
             AskDock(ask, info!!.agent, live, draft, handle) { draft = "" }
         }
