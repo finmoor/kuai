@@ -425,6 +425,11 @@ pub(crate) fn set_foreground(on: bool) {
     FOREGROUND.store(on, Ordering::Relaxed);
 }
 
+/// App 在前台。
+pub(crate) fn foreground() -> bool {
+    FOREGROUND.load(Ordering::Relaxed)
+}
+
 /// 一个打开着的终端（界面拿着 [`TermHandle`]，关掉时在 Kotlin 那头 `close()` 放下；核心记着弱引用：重连、列表变了时找得到它）。
 pub(crate) struct Shared {
     pub(crate) id: String,
@@ -565,6 +570,19 @@ impl Shared {
         if state.attached == round {
             state.pump = Some(pump);
         }
+    }
+
+    /// 切到后台：不再收输出（留着最后的画面），回到前台（[`Shared::take`]）再接。
+    pub(crate) fn pause(&self) {
+        let mut state = self.state.lock().unwrap();
+        if state.still || state.waiting || state.conn.is_none() {
+            return;
+        }
+        if let Some(pump) = state.pump.take() {
+            pump.abort();
+        }
+        state.waiting = true;
+        state.attached += 1;
     }
 
     /// 主机断开了：留着最后的画面，等重连后再接。

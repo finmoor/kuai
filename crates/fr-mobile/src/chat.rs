@@ -465,6 +465,8 @@ struct ChatState {
     ticker: Option<tokio::task::JoinHandle<()>>,
     attached: u64,
     loaded: bool,
+    /// 在后台：有连接、先不接，回到前台（[`Shared::resume`]）再接
+    paused: bool,
     /// 主机的钟比这边快多少毫秒
     skew: i64,
     pending: Option<(String, Instant)>,
@@ -489,6 +491,7 @@ impl Shared {
                 ticker: None,
                 attached: 0,
                 loaded: false,
+                paused: false,
                 skew: 0,
                 pending: None,
                 phase: TermPhase::Connecting,
@@ -513,22 +516,58 @@ impl Shared {
         self.listener.phase_changed(phase);
     }
 
-    /// 接上（打开时、重连以后）：kuaid 先给整份。
+    /// 接上（打开时、重连以后）：kuaid 先给整份，给到了是「已连接」。在后台先不接（不白收输出），回到
+    /// 前台再接。
     pub(crate) fn attach(self: &Arc<Self>, conn: Arc<Connection>) {
-        let (stream, round) = {
+        let stream = {
             let mut state = self.state.lock().unwrap();
             if let Some(pump) = state.pump.take() {
                 pump.abort();
             }
             state.conn = Some(conn.clone());
             state.attached += 1;
-            (conn.agent_watch(&self.id), state.attached)
+            state.loaded = false;
+            state.paused = !crate::term::foreground();
+            match state.paused {
+                true => None,
+                false => Some((conn.agent_watch(&self.id), state.attached)),
+            }
         };
         self.set_phase(TermPhase::Connecting);
+        let Some((stream, round)) = stream else {
+            return;
+        };
         let pump = runtime().spawn(pump(Arc::downgrade(self), conn, stream, round));
         let mut state = self.state.lock().unwrap();
         if state.attached == round {
             state.pump = Some(pump);
+        }
+    }
+
+    /// 切到后台：不再收（留着现在的样子），回到前台（[`Self::resume`]）再接。
+    pub(crate) fn pause(&self) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(pump) = state.pump.take() {
+            pump.abort();
+            state.attached += 1;
+            state.paused = true;
+        }
+        if let Some(ticker) = state.ticker.take() {
+            ticker.abort();
+        }
+    }
+
+    /// 回到前台：在后台停下的接上。
+    pub(crate) fn resume(self: &Arc<Self>) {
+        let conn = {
+            let mut state = self.state.lock().unwrap();
+            match std::mem::take(&mut state.paused) {
+                true => state.conn.clone(),
+                false => None,
+            }
+        };
+        if let Some(conn) = conn {
+            self.attach(conn);
         }
     }
 
@@ -540,6 +579,7 @@ impl Shared {
                 pump.abort();
             }
             state.conn = None;
+            state.paused = false;
             state.attached += 1;
         }
         self.set_phase(TermPhase::Connecting);
@@ -1512,7 +1552,7 @@ fn custom_split(
     (Some(shown(first)), deny.map(shown), others)
 }
 
-fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
+pub(crate) fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
     let split = |choices: &[agent::Choice], plan: bool| {
         let allow = choices
             .iter()
@@ -1647,6 +1687,7 @@ mod tests {
             ticker: None,
             attached: 0,
             loaded: true,
+            paused: false,
             skew: 0,
             pending: None,
             phase: crate::term::TermPhase::Live,

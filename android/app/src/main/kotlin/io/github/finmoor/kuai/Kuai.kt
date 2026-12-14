@@ -11,6 +11,7 @@ import io.github.finmoor.kuai.core.PromptView
 import io.github.finmoor.kuai.core.SessionGroup
 import io.github.finmoor.kuai.core.SshPage
 import io.github.finmoor.kuai.core.TaskView
+import io.github.finmoor.kuai.core.WaitingRow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -26,6 +27,7 @@ class Board : Listener {
     private val _tasks = MutableStateFlow<Map<String, List<TaskView>>>(emptyMap())
     private val _ssh = MutableStateFlow<Map<String, SshPage>>(emptyMap())
     private val _prompts = MutableStateFlow<List<PromptView>>(emptyList())
+    private val _waiting = MutableStateFlow<List<WaitingRow>>(emptyList())
     val hosts: StateFlow<List<HostView>?> = _hosts
     val sessions: StateFlow<Map<String, List<SessionGroup>>> = _sessions
 
@@ -36,6 +38,9 @@ class Board : Listener {
 
     /** kuaid 替 SSH 页的 ssh 问的话，先来的在前：界面一次弹一个 */
     val prompts: StateFlow<List<PromptView>> = _prompts
+
+    /** 各台待查看的会话，新停下的在前（首页「待查看」、通知） */
+    val waiting: StateFlow<List<WaitingRow>> = _waiting
 
     override fun hostsChanged(hosts: List<HostView>) {
         _hosts.value = hosts
@@ -63,6 +68,10 @@ class Board : Listener {
 
     override fun promptClosed(id: ULong) {
         _prompts.update { list -> list.filter { it.id != id } }
+    }
+
+    override fun waitingChanged(rows: List<WaitingRow>) {
+        _waiting.value = rows
     }
 
     /** 答了（或取消了）：从列表里去掉，交回核心。 */

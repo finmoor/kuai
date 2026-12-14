@@ -9,8 +9,13 @@
 //! 一个新会话，连上了再换下旧的（新网络里线路可能不同），各台跟着换到新会话上。主机密钥变了、此手机的
 //! 公钥被移除不重试，等人处理。
 //!
+//! 开着通知时（[`Core::set_keep`]，安卓那头有前台服务）切到后台也保持连接：断了照样重试（隔得久些），
+//! 定时重算待查看（静默久了的 AI 终端）。在后台会话列表只订阅状态变了的（`glance`，省电），打开着的终端、
+//! 对话不再收输出，回到前台再接。
+//!
 //! 打开着的终端、对话（[`Core::open_term`]、[`Core::open_chat`]）记在主机上：连上、换了连接时接上，断了等
-//! 重连；会话列表变了终端跟着改大小。
+//! 重连；会话列表变了终端跟着改大小。各台待查看的会话合成一份（[`Listener::waiting_changed`]）：首页的
+//! 「待查看」、通知。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -21,7 +26,7 @@ use fr_channel::{Connection, HostOptions};
 use fr_core::store::Server;
 use futures::StreamExt as _;
 
-use crate::board::{ArchiveGroup, Board, SessionGroup, now_ms};
+use crate::board::{ArchiveGroup, Board, SessionGroup, WaitingRow, now_ms};
 use crate::chat::{self, ChatHandle, ChatListener};
 use crate::hosts::{self, Config, KEY_FILE};
 use crate::keys::{Identity, KeySigner, Keys};
@@ -37,6 +42,10 @@ pub const HUB: &str = "hub";
 const SEEN_FILE: &str = "seen.json";
 /// 连不上时依次隔这么久重试，之后都是最后一个
 const RETRY: [u64; 5] = [1, 2, 5, 10, 30];
+/// 在后台、开着通知时
+const RETRY_KEEP: [u64; 4] = [5, 30, 60, 300];
+/// 在后台、开着通知时隔这么久重算一次待查看
+const KEEP_TICK: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct HostView {
@@ -92,6 +101,8 @@ pub trait Listener: Send + Sync {
     fn prompt(&self, prompt: PromptView);
     /// 这一问不用答了（等太久）：关掉弹框
     fn prompt_closed(&self, id: u64);
+    /// 各台待查看的会话变了（新停下的在前）
+    fn waiting_changed(&self, rows: Vec<WaitingRow>);
 }
 
 #[derive(Debug, uniffi::Error)]
@@ -189,8 +200,12 @@ struct State {
     /// 上一个线程的编号（[`HostRun::generation`]）
     last_generation: u64,
     foreground: bool,
+    /// 开着通知：在后台也保持连接
+    keep: bool,
     /// 上次交给界面的主机列表
     shown: Option<Vec<HostView>>,
+    /// 上次交给界面的待查看
+    shown_waiting: Option<Vec<WaitingRow>>,
 }
 
 impl State {
@@ -209,6 +224,10 @@ pub(crate) struct Inner {
     out: Mutex<()>,
     /// 密钥库里的密钥（[`Core::set_signer`]）
     pub(crate) signer: Mutex<Option<(Arc<dyn KeySigner>, russh::keys::PublicKey)>>,
+    /// 在前台：各台的会话列表订阅跟着换
+    foreground_tx: tokio::sync::watch::Sender<bool>,
+    /// 在后台、开着通知时定时重算待查看
+    keep_ticker: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 #[derive(uniffi::Object)]
@@ -250,11 +269,15 @@ impl Core {
                     session_gen: 0,
                     last_generation: 0,
                     foreground: true,
+                    keep: false,
                     shown: None,
+                    shown_waiting: None,
                 }),
                 changed: Condvar::new(),
                 out: Mutex::new(()),
                 signer: Mutex::new(None),
+                foreground_tx: tokio::sync::watch::Sender::new(true),
+                keep_ticker: Mutex::new(None),
             }),
         })
     }
@@ -335,6 +358,7 @@ impl Core {
                 .map_err(anyhow::Error::from)?;
         }
         self.inner.publish_hosts();
+        self.inner.publish_waiting();
         Ok(())
     }
 }
@@ -345,23 +369,79 @@ impl Core {
         self.inner.host_views()
     }
 
-    /// App 回到前台、切到后台。回到前台时断了的马上重连，打开着的终端改成手机的大小（人在看手机）。
+    /// App 回到前台、切到后台。回到前台时断了的马上重连，打开着的终端改成手机的大小（人在看手机）、
+    /// 对话接着收；切到后台时它们不再收。
     pub fn set_foreground(&self, on: bool) {
         crate::term::set_foreground(on);
         let mut state = self.inner.state.lock().unwrap();
         state.foreground = on;
-        let mut terms = Vec::new();
-        if on {
-            for run in state.runs.values_mut() {
+        let (mut terms, mut chats) = (Vec::new(), Vec::new());
+        for run in state.runs.values_mut() {
+            if on {
                 run.wake += 1;
-                terms.extend(run.open_terms());
             }
+            terms.extend(run.open_terms());
+            chats.extend(run.open_chats());
+        }
+        drop(state);
+        self.inner.foreground_tx.send_replace(on);
+        self.inner.changed.notify_all();
+        for term in terms {
+            match on {
+                true => term.take(),
+                false => term.pause(),
+            }
+        }
+        for chat in chats {
+            match on {
+                true => chat.resume(),
+                false => chat.pause(),
+            }
+        }
+        self.inner.update_keep_ticker();
+    }
+
+    /// 开着通知（安卓那头的前台服务在跑）：切到后台也保持连接，断了照样重试。
+    pub fn set_keep(&self, on: bool) {
+        let mut state = self.inner.state.lock().unwrap();
+        if state.keep == on {
+            return;
+        }
+        state.keep = on;
+        // 在后台等着的线程（不重试的）重新算等多久
+        for run in state.runs.values_mut() {
+            run.wake += 1;
         }
         drop(state);
         self.inner.changed.notify_all();
-        for term in terms {
-            term.take();
-        }
+        self.inner.update_keep_ticker();
+    }
+
+    /// 各台待查看的会话（新停下的在前）：前台服务起来时先拿一份，之后看 [`Listener::waiting_changed`]。
+    pub fn waiting(&self) -> Vec<WaitingRow> {
+        self.inner.waiting_rows()
+    }
+
+    /// 在通知上回答确认（[`WaitingRow::ask`] 里的选项）。要等主机回话，在 IO 线程上调。
+    pub fn answer_ask(
+        &self,
+        host: String,
+        session: String,
+        ask: String,
+        choice: String,
+    ) -> Result<(), CoreError> {
+        let conn = self.inner.conn_of(&host).ok_or_else(|| CoreError::Failed {
+            reason: fr_core::i18n::tr("主机未连接").to_string(),
+        })?;
+        let answer = fr_core::agent::Answer {
+            id: session,
+            ask,
+            choice,
+            message: String::new(),
+            answers: Vec::new(),
+        };
+        runtime().block_on(conn.agent_answer(&answer))?;
+        Ok(())
     }
 
     /// 网络变了（换了 Wi-Fi、切到移动数据）：电脑重新选线路，各台跟着换到新会话上。
@@ -462,18 +542,7 @@ impl Core {
 
     /// 每秒调一次（界面显示着时）：状态里有时长（静默 3 分钟），到时候会变。
     pub fn tick(&self) {
-        let ids: Vec<String> = self
-            .inner
-            .state
-            .lock()
-            .unwrap()
-            .runs
-            .keys()
-            .cloned()
-            .collect();
-        for id in ids {
-            self.inner.publish(&id);
-        }
+        self.inner.publish_all();
     }
 }
 
@@ -538,9 +607,36 @@ impl Inner {
             .is_some_and(|run| std::mem::take(&mut run.reroute))
     }
 
-    /// 在前台。
-    fn foreground(&self) -> bool {
-        self.state.lock().unwrap().foreground
+    /// 在前台，开着通知。
+    fn foreground(&self) -> (bool, bool) {
+        let state = self.state.lock().unwrap();
+        (state.foreground, state.keep)
+    }
+
+    /// 在后台、开着通知时每隔 [`KEEP_TICK`] 重算一次待查看（静默久了的 AI 终端到时候才算）。
+    fn update_keep_ticker(self: &Arc<Self>) {
+        let want = matches!(self.foreground(), (false, true));
+        let mut ticker = self.keep_ticker.lock().unwrap();
+        match (want, ticker.is_some()) {
+            (true, false) => {
+                let weak = Arc::downgrade(self);
+                *ticker = Some(runtime().spawn(async move {
+                    loop {
+                        tokio::time::sleep(KEEP_TICK).await;
+                        let Some(inner) = weak.upgrade() else {
+                            return;
+                        };
+                        inner.publish_all();
+                    }
+                }));
+            }
+            (false, true) => {
+                if let Some(ticker) = ticker.take() {
+                    ticker.abort();
+                }
+            }
+            _ => {}
+        }
     }
 
     /// 等到这台的信号变了（`seen` 以外的数），最多等 `limit`。返回新的数；这台没了、换了线程是 None。
@@ -652,6 +748,7 @@ impl Inner {
             }
         }
         self.changed.notify_all();
+        self.publish_waiting();
         for (id, generation) in spawn {
             let inner = self.clone();
             let wake = inner
@@ -734,6 +831,54 @@ impl Inner {
             .collect()
     }
 
+    /// 各台待查看的会话：电脑在前，经它连接的照名单，合起来新停下的在前。停用了、要人处理（密钥变了、
+    /// 公钥被移除）的主机不算；暂时连不上的照最后知道的算。
+    fn waiting_rows(&self) -> Vec<WaitingRow> {
+        let state = self.state.lock().unwrap();
+        let Some(hub) = &state.config.hub else {
+            return Vec::new();
+        };
+        let hosts = std::iter::once((HUB, hub.name.as_str()))
+            .chain((state.servers.iter()).map(|server| (server.id.as_str(), server.name.as_str())));
+        let mut rows: Vec<WaitingRow> = hosts
+            .filter_map(|(id, name)| {
+                let run = state.runs.get(id)?;
+                let counted = !matches!(
+                    run.status,
+                    HostStatus::Disabled
+                        | HostStatus::KeyChanged { .. }
+                        | HostStatus::Revoked { .. }
+                );
+                counted.then(|| run.board.waiting_rows(id, name))
+            })
+            .flatten()
+            .collect();
+        rows.sort_by_key(|row| std::cmp::Reverse(row.since));
+        rows
+    }
+
+    /// 待查看变了就交给界面。
+    fn publish_waiting(&self) {
+        let _out = self.out.lock().unwrap();
+        let rows = self.waiting_rows();
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.shown_waiting.as_ref() == Some(&rows) {
+                return;
+            }
+            state.shown_waiting = Some(rows.clone());
+        }
+        self.listener.waiting_changed(rows);
+    }
+
+    /// 各台都重算一次（状态里有时长，到时候会变）。
+    fn publish_all(&self) {
+        let ids: Vec<String> = self.state.lock().unwrap().runs.keys().cloned().collect();
+        for id in ids {
+            self.publish(&id);
+        }
+    }
+
     /// 主机列表变了就交给界面。
     fn publish_hosts(&self) {
         let _out = self.out.lock().unwrap();
@@ -788,12 +933,15 @@ impl Inner {
         if let Some(ssh) = ssh {
             self.listener.ssh_changed(id.to_string(), ssh);
         }
-        let Some(groups) = groups else {
-            return;
-        };
-        self.listener.sessions_changed(id.to_string(), groups);
+        let changed = groups.is_some();
+        if let Some(groups) = groups {
+            self.listener.sessions_changed(id.to_string(), groups);
+        }
         drop(out);
-        self.publish_hosts();
+        self.publish_waiting();
+        if changed {
+            self.publish_hosts();
+        }
     }
 
     /// 这台连上了（换了连接）：打开着的终端接到新连接上。
@@ -894,7 +1042,7 @@ impl Drop for Live {
 }
 
 /// 订阅这台的会话、仓库、归档、定时任务；有一个断了（连接断了）就叫醒线程。电脑（`hub_machine` 是它的
-/// 标识）的名单变了交给 [`Inner::sync_servers`]。
+/// 标识）的名单变了交给 [`Inner::sync_servers`]。会话列表在前台订阅整份，在后台只订阅状态变了的。
 fn subscribe(
     inner: &Arc<Inner>,
     id: &str,
@@ -932,11 +1080,40 @@ fn subscribe(
             }));
         }};
     }
-    watch!(
-        conn.term_watch(),
-        |board: &mut Board, list| board.set_sessions(list),
-        |inner: &Arc<Inner>, id: &str| inner.follow_terms(id)
-    );
+    // 会话列表：前后台换了就换一种订阅
+    {
+        let (inner, id, down, conn) = (inner.clone(), id.to_string(), down.clone(), conn.clone());
+        let mut foreground = inner.foreground_tx.subscribe();
+        tasks.push(runtime().spawn(async move {
+            loop {
+                let front = *foreground.borrow_and_update();
+                let mut stream = match front {
+                    true => conn.term_watch(),
+                    false => conn.glance_watch(),
+                };
+                let switched = loop {
+                    tokio::select! {
+                        item = stream.next() => match item {
+                            Some(Ok(list)) => {
+                                inner.with_board(&id, |board| board.set_sessions(list));
+                                inner.follow_terms(&id);
+                            }
+                            _ => break false,
+                        },
+                        changed = foreground.changed() => match changed {
+                            Ok(()) if *foreground.borrow_and_update() != front => break true,
+                            Ok(()) => {}
+                            Err(_) => break false,
+                        },
+                    }
+                };
+                if !switched {
+                    break;
+                }
+            }
+            down();
+        }));
+    }
     match hub_machine {
         Some(machine) => watch!(
             conn.state_watch(),
@@ -965,11 +1142,14 @@ fn connected(line: Line) -> HostStatus {
     }
 }
 
-/// 第 `failures` 次没连上以后隔多久再试；在后台不试（等回到前台）。
+/// 第 `failures` 次没连上以后隔多久再试；在后台不试（等回到前台），开着通知的隔得久些照样试。
 fn retry_after(inner: &Inner, failures: usize) -> Option<Duration> {
-    inner
-        .foreground()
-        .then(|| Duration::from_secs(RETRY[failures.min(RETRY.len() - 1)]))
+    let pick = |list: &[u64]| Duration::from_secs(list[failures.min(list.len() - 1)]);
+    match inner.foreground() {
+        (true, _) => Some(pick(&RETRY)),
+        (false, true) => Some(pick(&RETRY_KEEP)),
+        (false, false) => None,
+    }
 }
 
 /// 登录电脑、接上它的常驻进程：添加了电脑才连。
