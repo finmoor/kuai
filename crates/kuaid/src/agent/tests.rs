@@ -1515,6 +1515,73 @@ fn 真程序_codex() {
     eprintln!("codex thread: {thread}（已删）");
 }
 
+/// 真的 Codex：后台跑着命令的会话不休眠；结束会话时它的后台命令跟着结束，服务留着。
+#[test]
+#[ignore]
+fn 真程序_codex_后台命令() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/tmp/agent-live")
+        .join(now_ms().to_string());
+    let cwd = root.join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let agents = Agents::new(Some(root.join("agents")));
+    let sleep = match cfg!(windows) {
+        true => "Start-Sleep -Seconds 600",
+        false => "sleep 600",
+    };
+    let id = agents
+        .open(
+            Open {
+                agent: Agent::Codex,
+                key: "live#3".into(),
+                cwd: cwd.to_string_lossy().into(),
+                effort: "low".into(),
+                mode: "full".into(),
+                text: format!(
+                    "Run this exact shell command directly with your shell tool (do not use \
+                     Start-Process, Start-Job, nohup or any other way to detach it): {sleep}\n\
+                     Use a short yield time so the tool returns while it is still running, leave \
+                     it running, and then reply with just: started"
+                ),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let session = agents.get(&id).unwrap();
+    let state = wait_for(
+        &session,
+        240,
+        |_| None,
+        |state| {
+            (state.items.iter()).any(|item| matches!(item.body, Body::Turn { .. }))
+                && state.info.status == Status::Idle
+        },
+        &agents,
+    );
+    print_items(&state);
+    let thread = state.info.session.clone();
+    let (pid, _) = super::codex::server_state("codex").expect("服务在运行");
+    let running = || crate::term::commands_running(&crate::term::Procs::take(), pid);
+    assert!(running(), "模型没把命令留在后台，这次测不了");
+    assert_eq!(
+        agents.sleep_idle(Duration::ZERO, 30, &|_, _| false),
+        0,
+        "后台有命令，不休眠"
+    );
+    agents.close(&id, false);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while running() {
+        assert!(Instant::now() < deadline, "结束会话后后台命令还在");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let (still, _) = super::codex::server_state("codex").expect("服务留着");
+    assert_eq!(still, pid);
+    super::codex::delete_thread("codex", &thread).expect("删掉测试会话");
+    agents.stop_all();
+    eprintln!("codex thread: {thread}（已删）");
+}
+
 /// 真的 OpenCode：开会话、建文件、插话。
 #[test]
 #[ignore]

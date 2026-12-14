@@ -186,6 +186,11 @@ pub(crate) fn kuai_env(start: &StartArgs) -> Vec<(&'static str, String)> {
     }
 }
 
+/// 进程 `pid` 下面有没有命令在跑（[`crate::term::commands_running`]）。
+fn commands_below(pid: u32, procs: &mut Option<Procs>) -> bool {
+    crate::term::commands_running(procs.get_or_insert_with(Procs::take), pid)
+}
+
 /// 一家程序的驱动。方法里可以调 [`Sink`]。
 pub(crate) trait Driver: Send + Sync {
     fn send(&self, message: &Message, how: Delivery) -> Result<()>;
@@ -201,9 +206,15 @@ pub(crate) trait Driver: Send + Sync {
         self.kill();
     }
     /// 程序的进程号，和结束会话时它跟不跟着结束（Codex、OpenCode 几个会话共用一个服务，不结束）。休眠
-    /// 前看它下面有没有命令在跑、占了多少内存。不知道是 None
+    /// 前看它占了多少内存。不知道是 None
     fn process(&self) -> Option<(u32, bool)> {
         None
+    }
+    /// 有没有命令在跑（后台任务）：有的不休眠。默认看 [`Self::process`] 下面（[`commands_below`]）；
+    /// `procs` 是这一轮共用的进程快照，用到时才拍
+    fn commands_running(&self, procs: &mut Option<Procs>) -> bool {
+        self.process()
+            .is_some_and(|(pid, _)| commands_below(pid, procs))
     }
     /// 回答（拒绝、跳过）时附的话能跟着回答交给程序。Codex、Antigravity 只认选项：附的话由
     /// [`Agents::answer`] 当下一句话交过去
@@ -2438,8 +2449,8 @@ impl Session {
     }
 
     /// 闲置够久就休眠：结束程序（Codex、OpenCode 几个会话共用的服务留着），会话留着（[`Status::Stopped`]、
-    /// [`Info::slept`]），下一句话时接着程序那边的会话（[`Self::driver`]）。程序下面有命令在跑（后台任务，见
-    /// [`crate::term::commands_running`]）的不休眠。会话里加一条提示：闲置了多久、释放了多少内存；
+    /// [`Info::slept`]），下一句话时接着程序那边的会话（[`Self::driver`]）。有命令在跑（后台任务，见
+    /// [`Driver::commands_running`]）的不休眠。会话里加一条提示：闲置了多久、释放了多少内存；
     /// 这条不算干活、不算新输出（列表里不显示待查看）。`minutes` 是设置里的闲置时长（写进提示）。
     fn doze(
         self: &Arc<Self>,
@@ -2469,15 +2480,12 @@ impl Session {
         if !dozy(&lock(&self.core), after) {
             return false;
         }
-        let process = driver.process();
-        let procs = procs.get_or_insert_with(Procs::take);
-        if let Some((pid, _)) = process
-            && crate::term::commands_running(procs, pid)
-        {
+        if driver.commands_running(procs) {
             return false;
         }
-        let freed = (process.filter(|(_, own)| *own))
-            .and_then(|(pid, _)| crate::term::tree_memory(procs, pid));
+        let freed = (driver.process().filter(|(_, own)| *own)).and_then(|(pid, _)| {
+            crate::term::tree_memory(procs.get_or_insert_with(Procs::take), pid)
+        });
         {
             let mut core = lock(&self.core);
             let mut slot = lock(&self.driver);
