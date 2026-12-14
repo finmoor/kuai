@@ -2,12 +2,23 @@ package io.github.finmoor.kuai
 
 import android.content.Intent
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -16,8 +27,11 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.finmoor.kuai.ui.App
 import io.github.finmoor.kuai.ui.KuaiTheme
+import io.github.finmoor.kuai.ui.LockScreen
+import io.github.finmoor.kuai.ui.kuai as kuaiPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -50,8 +64,23 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        // 保持亮屏：开着设置、正看着运行中的会话时
+        lifecycleScope.launch {
+            combine(kuai.keepOn, kuai.watching) { on, n -> on && n > 0 }.collect { on ->
+                if (on) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+        }
+        // 开着「打开时验证身份」：最近任务里不显示 Kuai 的画面（Android 13 起）
+        if (Build.VERSION.SDK_INT >= 33) {
+            lifecycleScope.launch { kuai.lockOn.collect { setRecentsScreenshotEnabled(!it) } }
+        }
         setContent {
             val appearance by kuai.appearance.collectAsState()
+            val locked by kuai.locked.collectAsState()
             val dark = when (appearance) {
                 Appearance.LIGHT -> false
                 Appearance.DARK -> true
@@ -66,7 +95,11 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
             KuaiTheme(dark = dark) {
-                App(kuai)
+                // 横屏时挖孔、三键导航栏在侧边：内容让开（上下由各页自己让）
+                Box(Modifier.fillMaxSize().background(kuaiPalette.bg).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+                    App(kuai)
+                    if (locked) LockScreen(kuai)
+                }
             }
         }
     }
@@ -76,16 +109,22 @@ class MainActivity : ComponentActivity() {
         opened(intent)
     }
 
-    /** 点了待查看的通知：交给界面打开那个会话。 */
+    /** 点了待查看的通知：交给界面打开那个会话（定时任务的是那次运行）。 */
     private fun opened(intent: Intent?) {
         if (intent?.action != Notifier.ACTION_OPEN) return
         val host = intent.getStringExtra(Notifier.EXTRA_HOST) ?: return
         val session = intent.getStringExtra(Notifier.EXTRA_SESSION) ?: return
-        kuai.openRequest.value = host to session
+        kuai.openRequest.value = OpenRequest(
+            host,
+            session,
+            task = intent.getStringExtra(Notifier.EXTRA_TASK).orEmpty(),
+            run = intent.getStringExtra(Notifier.EXTRA_RUN).orEmpty(),
+        )
     }
 
     override fun onStart() {
         super.onStart()
+        kuai.back()
         kuai.setForeground(true)
     }
 
@@ -99,6 +138,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (!isChangingConfigurations) kuai.left()
         kuai.setForeground(false)
     }
 }

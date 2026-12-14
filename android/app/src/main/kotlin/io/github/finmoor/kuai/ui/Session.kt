@@ -80,41 +80,61 @@ fun SessionScreen(
     }
 }
 
+/** 顶栏。横屏时矮一些、名字和「仓库 · 主机」排在一行，输入法弹出着时收起。 */
 @Composable
 private fun Header(found: Found?, hostName: String, onBack: () -> Unit, onMenu: () -> Unit) {
+    if (headerHidden()) return
     val p = kuai
     val back = stringResource(R.string.back)
+    val land = isLandscape()
     Row(
         // 两行字：系统字号调大时跟着变高，不裁掉第二行
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = 12.dp),
+        Modifier.fillMaxWidth().heightIn(min = if (land) 48.dp else 56.dp).padding(start = 4.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(
-            Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onBack).semantics { contentDescription = back },
+            Modifier.size(if (land) 44.dp else 48.dp).clip(CircleShape).clickable(onClick = onBack).semantics { contentDescription = back },
             contentAlignment = Alignment.Center,
         ) {
             Ico(R.drawable.ic_arrow_left, p.fg)
         }
         if (found != null) {
             val row = found.row
-            ToolTile(row.tool, row.state, terminal = false, size = 32.dp, radius = 10.dp)
-            Column(Modifier.weight(1f)) {
-                Text(
-                    row.title,
-                    color = p.fg,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    found.group.name + " · " + hostName,
-                    color = p.mute,
-                    fontSize = 12.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            ToolTile(row.tool, row.state, terminal = false, size = if (land) 28.dp else 32.dp, radius = if (land) 9.dp else 10.dp)
+            val place = found.group.name + " · " + hostName
+            if (land) {
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        row.title,
+                        color = p.fg,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.alignByBaseline().weight(1f, fill = false),
+                    )
+                    Text(
+                        place,
+                        color = p.mute,
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.alignByBaseline().weight(1f, fill = false),
+                    )
+                }
+            } else {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        row.title,
+                        color = p.fg,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(place, color = p.mute, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         } else {
             // 列表还没到：先只写主机，「⋯」照常能用

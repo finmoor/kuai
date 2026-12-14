@@ -28,15 +28,21 @@ import java.security.MessageDigest
  * 检查更新、下载安装新版。
  *
  * 版本和电脑版一起发在 GitHub Releases 上，附件 `kuai-android-<版本>.apk`。打开应用时问
- * `releases/latest`（每次启动问一次，之后距上次问成超过 6 小时再问；调试版不自动问），比自己新就在首页显示卡片。
- * 点「更新」：没有「安装未知应用」权限的先去系统设置里允许，回来接着下；下到缓存目录，和 GitHub
- * 给附件记的 SHA-256（`digest`）对一遍，交给系统的安装程序：确认、安装，装好了它给「打开」。
+ * `releases/latest`（每次启动问一次，之后距上次问成超过 6 小时再问；设置里可以关；调试版不自动问），比自己
+ * 新就在首页顶栏显示小牌。连着 WLAN（不计流量的网络）时先在后台下好、校验好（设置里可以关），小牌改成
+ * 「安装更新」。点「更新」：没有「安装未知应用」权限的先说明、去系统设置里允许，回来接着下；下到缓存目录，
+ * 和 GitHub 给附件记的 SHA-256（`digest`）对一遍，交给系统的安装程序：确认、安装，装好了它给「打开」。
  * 不用 PackageInstaller 会话：自己更新自己时装完进程被结束，系统什么也不显示，像闪退。
  */
 class Updater(private val app: Kuai) {
     data class Release(
         val version: String,
-        val notes: List<String>,
+        /** 安卓版的改动（发布说明里「安卓：」开头的，去掉了前缀） */
+        val phone: List<String>,
+        /** 别的改动（电脑版和主机） */
+        val other: List<String>,
+        /** 发布页 */
+        val page: String,
         val url: String,
         val size: Long,
         val sha256: String?,
@@ -45,6 +51,8 @@ class Updater(private val app: Kuai) {
     sealed interface Phase {
         data object Idle : Phase
         data class Downloading(val done: Long, val total: Long) : Phase
+        /** 下好了、校验过了，等人点「安装」（在 WLAN 下自动下的） */
+        data object Ready : Phase
         /** 等人去系统设置里允许 Kuai 安装应用 */
         data object NeedPermission : Phase
         data object Installing : Phase
@@ -68,6 +76,10 @@ class Updater(private val app: Kuai) {
     private var checkedAt = 0L
     /** 拉起了系统的安装程序：再回到应用说明没装（取消了或失败了，装成了这个进程已被结束） */
     private var launched = false
+    /** 下好、校验过的安装包 */
+    private var downloaded: File? = null
+    /** 这次下载下完直接装（点了「更新」）；在 WLAN 下自动下的只下好 */
+    private var installAfter = false
 
     val current: String = runCatching {
         app.packageManager.getPackageInfo(app.packageName, 0).versionName
@@ -80,9 +92,15 @@ class Updater(private val app: Kuai) {
     val phase: StateFlow<Phase> = _phase
     private val _check = MutableStateFlow<Check>(Check.Idle)
     val check: StateFlow<Check> = _check
-    /** 首页卡片上点了「稍后」的版本 */
+    /** 点了「跳过此版本」的版本 */
     private val _skipped = MutableStateFlow(prefs.getString(SKIPPED, null))
     val skipped: StateFlow<String?> = _skipped
+    /** 设置：启动时及每 6 小时检查 */
+    private val _autoCheck = MutableStateFlow(prefs.getBoolean(AUTO_CHECK, true))
+    val autoCheck: StateFlow<Boolean> = _autoCheck
+    /** 设置：连着 WLAN 时有新版先在后台下好 */
+    private val _wifiDownload = MutableStateFlow(prefs.getBoolean(WIFI_DOWNLOAD, true))
+    val wifiDownload: StateFlow<Boolean> = _wifiDownload
     /** 要拉起的系统安装程序：由显示着的界面拉起，见 [launched] */
     val confirm = MutableStateFlow<Intent?>(null)
 
@@ -90,17 +108,20 @@ class Updater(private val app: Kuai) {
         scope.launch { cleanCache() }
     }
 
-    /** 回到前台：到时间了就问一次；从设置里允许了安装回来的接着装。 */
+    /** 回到前台：到时间了就问一次；从设置里允许了安装回来的接着下、接着装。 */
     fun foreground() {
         when (_phase.value) {
-            Phase.NeedPermission -> if (app.packageManager.canRequestPackageInstalls()) start()
+            Phase.NeedPermission -> if (canInstall()) {
+                val apk = downloaded
+                if (apk != null && apk.isFile) install(apk) else start(install = true)
+            }
             Phase.Installing -> if (launched) {
                 launched = false
-                _phase.value = Phase.Idle
+                _phase.value = if (downloaded?.isFile == true) Phase.Ready else Phase.Idle
             }
             else -> {}
         }
-        if (debuggable) return
+        if (debuggable || !_autoCheck.value) return
         val now = System.currentTimeMillis()
         if (now - checkedAt < CHECK_EVERY || now - lastTry < RETRY_AFTER) return
         check()
@@ -119,6 +140,7 @@ class Updater(private val app: Kuai) {
                 // 正在下、正在装的那一版不换掉
                 if (_phase.value == Phase.Idle || _phase.value is Phase.Failed) _release.value = found
                 _check.value = Check.Done(now)
+                autoDownload()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -128,7 +150,7 @@ class Updater(private val app: Kuai) {
         }
     }
 
-    /** 首页卡片上点了「稍后」：这一版不再在首页提示（设置里照样有）。 */
+    /** 「跳过此版本」：这一版不再在首页提示（设置里照样能更新）。 */
     fun skip() {
         val version = _release.value?.version ?: return
         prefs.edit().putString(SKIPPED, version).apply()
@@ -136,41 +158,72 @@ class Updater(private val app: Kuai) {
         if (_phase.value == Phase.NeedPermission || _phase.value is Phase.Failed) _phase.value = Phase.Idle
     }
 
-    /**
-     * 点了「更新」：没权限的先去系统设置（回来时由 [foreground] 接着），有了就下载、安装。
-     * [context] 用显示着的界面，从它拉起设置页。
-     */
-    fun update(context: Context) {
-        if (_release.value == null || job?.isActive == true) return
-        if (!app.packageManager.canRequestPackageInstalls()) {
-            _phase.value = Phase.NeedPermission
-            allowInstalls(context)
-            return
-        }
-        start()
+    fun setAutoCheck(on: Boolean) {
+        prefs.edit().putBoolean(AUTO_CHECK, on).apply()
+        _autoCheck.value = on
     }
 
-    /** 打开系统设置里「安装未知应用」的 Kuai 那一页。 */
+    fun setWifiDownload(on: Boolean) {
+        prefs.edit().putBoolean(WIFI_DOWNLOAD, on).apply()
+        _wifiDownload.value = on
+        if (on) autoDownload()
+    }
+
+    /** 能装应用（「安装未知应用」允许了 Kuai）。没有的先说明，再 [allowInstalls]。 */
+    fun canInstall(): Boolean = app.packageManager.canRequestPackageInstalls()
+
+    /**
+     * 点了「更新」「安装」：下好了的直接装，没下的下载、装。没权限的不动（界面先说明、[allowInstalls]）。
+     */
+    fun update() {
+        if (_release.value == null || job?.isActive == true) return
+        if (!canInstall()) return
+        val apk = downloaded
+        if (_phase.value == Phase.Ready && apk != null && apk.isFile) {
+            install(apk)
+            return
+        }
+        start(install = true)
+    }
+
+    /** 打开系统设置里「安装未知应用」的 Kuai 那一页；回到 Kuai 时（[foreground]）允许了就接着下载、安装。 */
     fun allowInstalls(context: Context) {
+        if (_release.value != null) _phase.value = Phase.NeedPermission
         val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}"))
         runCatching { context.startActivity(intent) }.onFailure {
             Log.w(Kuai.TAG, "打不开安装权限设置", it)
         }
     }
 
+    /** 取消下载；从等权限回来的同样回到没开始。 */
     fun cancel() {
         job?.cancel()
         job = null
-        _phase.value = Phase.Idle
+        _phase.value = if (downloaded?.isFile == true) Phase.Ready else Phase.Idle
     }
 
-    private fun start() {
+    /** 有新版、没跳过、连着 WLAN、开着自动下载：在后台下好，等人点「安装」。 */
+    private fun autoDownload() {
         val release = _release.value ?: return
-        if (job?.isActive == true) return
+        if (!_wifiDownload.value || release.version == _skipped.value) return
+        if (_phase.value != Phase.Idle || job?.isActive == true) return
+        val connectivity = app.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        if (connectivity.isActiveNetworkMetered) return
+        start(install = false)
+    }
+
+    private fun start(install: Boolean) {
+        val release = _release.value ?: return
+        if (job?.isActive == true) {
+            installAfter = installAfter || install
+            return
+        }
+        installAfter = install
         job = scope.launch {
             try {
                 val apk = download(release)
-                install(apk)
+                downloaded = apk
+                if (installAfter) install(apk) else _phase.value = Phase.Ready
             } catch (e: CancellationException) {
                 _phase.value = Phase.Idle
                 throw e
@@ -198,9 +251,12 @@ class Updater(private val app: Kuai) {
         val name = "kuai-android-$version.apk"
         val asset = (0 until assets.length()).map { assets.getJSONObject(it) }.firstOrNull { it.optString("name") == name }
             ?: return null
+        val (phone, other) = notes(json.optString("body")).partition { it.startsWith(PHONE) }
         return Release(
             version = version,
-            notes = notes(json.optString("body")),
+            phone = phone.map { it.removePrefix(PHONE).trim() },
+            other = other,
+            page = json.optString("html_url").ifEmpty { "https://github.com/$REPO/releases/tag/v$version" },
             url = asset.getString("browser_download_url"),
             size = asset.optLong("size"),
             sha256 = asset.optString("digest").takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:"),
@@ -304,10 +360,16 @@ class Updater(private val app: Kuai) {
         private const val REPO = "finmoor/kuai"
         private const val DIR = "update"
         private const val SKIPPED = "skipped"
+        private const val AUTO_CHECK = "auto_check"
+        private const val WIFI_DOWNLOAD = "wifi_download"
         private const val CHECK_EVERY = 6 * 3600_000L
         /** 没问成的，过这么久回到前台再问 */
         private const val RETRY_AFTER = 10 * 60_000L
-        private const val MAX_NOTES = 6
+        /** 发布说明里安卓版的改动以它开头 */
+        private const val PHONE = "安卓："
+
+        /** 源代码 */
+        const val SOURCE = "https://github.com/$REPO"
 
         /** `a.b.c` 按数字比，[a] 比 [b] 新。 */
         fun newer(a: String, b: String): Boolean {
@@ -327,7 +389,6 @@ class Updater(private val app: Kuai) {
                 line.replace(Regex("""\[([^\]]*)]\([^)]*\)"""), "$1").replace("**", "").replace("`", "").trim()
             }
             .filter { it.isNotEmpty() }
-            .take(MAX_NOTES)
 
         private fun hash(file: File): String {
             val digest = MessageDigest.getInstance("SHA-256")

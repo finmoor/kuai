@@ -6,7 +6,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -46,8 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -82,36 +83,54 @@ import kotlinx.coroutines.launch
 
 // SSH 页：主机表保存在当前主机上，由它发起连接；手机上只做列表、详情（只看）、添加、终端、快捷命令。
 
-/** 首页顶上的「会话 / SSH」：主机连着时才有。 */
+/** 首页的三个标签。 */
+enum class HomeTab { SESSIONS, TASKS, SSH }
+
+/** 首页顶上的三个标签：会话、任务、SSH（分段控件，选中的那块有底色）。「任务」上写要处理的运行有几次。 */
 @Composable
-fun HomeTabs(ssh: Boolean, onPick: (Boolean) -> Unit) {
+fun HomeTabs(tab: HomeTab, attention: Int, onPick: (HomeTab) -> Unit) {
     val p = kuai
     Row(
         Modifier
+            .padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp)
             .fillMaxWidth()
-            .drawBehind {
-                val y = size.height - 0.5.dp.toPx()
-                drawLine(p.line, Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
-            }
-            .padding(horizontal = 8.dp),
+            .clip(RoundedCornerShape(13.dp))
+            .background(p.track)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        listOf(false to R.string.tab_sessions, true to R.string.tab_ssh).forEach { (isSsh, label) ->
-            val on = ssh == isSsh
-            Box(
+        listOf(
+            HomeTab.SESSIONS to R.string.tab_sessions,
+            HomeTab.TASKS to R.string.tab_tasks,
+            HomeTab.SSH to R.string.tab_ssh,
+        ).forEach { (which, label) ->
+            val on = tab == which
+            val shape = RoundedCornerShape(10.dp)
+            Row(
                 Modifier
                     .weight(1f)
-                    .height(44.dp)
-                    .selectable(selected = on, role = Role.Tab) { onPick(isSsh) },
-                contentAlignment = Alignment.Center,
+                    .height(36.dp)
+                    .then(if (on) Modifier.shadow(2.dp, shape) else Modifier)
+                    .clip(shape)
+                    .background(if (on) p.raised else Color.Transparent)
+                    .selectable(selected = on, role = Role.Tab) { onPick(which) },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
             ) {
-                Text(stringResource(label), color = if (on) p.accText else p.mute, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                if (on) {
-                    Box(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth(0.4f)
-                            .height(3.dp)
-                            .background(p.accText, RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp)),
+                Text(
+                    stringResource(label),
+                    color = if (on) p.fg else p.mute,
+                    fontSize = 14.5.sp,
+                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                )
+                if (which == HomeTab.TASKS && attention > 0) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        attention.toString(),
+                        color = p.waitText,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clip(RoundedCornerShape(9.dp)).background(p.waitBg).padding(horizontal = 6.dp),
                     )
                 }
             }
@@ -164,7 +183,7 @@ fun SshHome(
             )
             else -> Column(Modifier.fillMaxSize()) {
                 Spacer(Modifier.height(8.dp))
-                SearchField(query, stringResource(R.string.ssh_search_hint)) { query = it }
+                Box(Modifier.wide()) { SearchField(query, stringResource(R.string.ssh_search_hint)) { query = it } }
                 SshList(page, query.trim(), opening, error, onTerm, ::open, { info = it }) { onAdd(query.trim()) }
             }
         }
@@ -197,64 +216,67 @@ private fun SshList(
     val groups = page.groups.map { g -> g.copy(hosts = g.hosts.filter { it.hit() }) }.filter { it.hosts.isNotEmpty() }
     // 输入的就是某台主机的地址：不再提示「连接 …」
     val known = page.groups.any { g -> g.hosts.any { it.address.equals(query, true) || it.name.equals(query, true) } }
-    LazyColumn(Modifier.fillMaxSize()) {
-        if (!error.isNullOrEmpty()) {
-            item { Text(error, color = p.red, fontSize = 13.5.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) }
-        }
-        if (looksLikeAddress(query) && !known) {
-            item {
-                Card {
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onQuick).padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Ico(R.drawable.ic_plus, p.accText, size = 20.dp)
-                        Text(
-                            stringResource(R.string.connect_to, query),
-                            color = p.fg,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
+    // 横屏时内容限宽居中，滑动仍是整个宽度
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = sideOf(maxWidth))) {
+            if (!error.isNullOrEmpty()) {
+                item { Text(error, color = p.red, fontSize = 13.5.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) }
+            }
+            if (looksLikeAddress(query) && !known) {
+                item {
+                    Card {
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onQuick).padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Ico(R.drawable.ic_plus, p.accText, size = 20.dp)
+                            Text(
+                                stringResource(R.string.connect_to, query),
+                                color = p.fg,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }
-        }
-        if (terms.isNotEmpty()) {
-            item(key = "open") {
-                Head(stringResource(R.string.open_terms), null)
+            if (terms.isNotEmpty()) {
+                item(key = "open") {
+                    Head(stringResource(R.string.open_terms), null)
+                    Card {
+                        terms.forEachIndexed { i, row ->
+                            if (i > 0) Line()
+                            TermLine(row) { onTerm(row.id) }
+                        }
+                    }
+                }
+            }
+            items(groups, key = { "g:" + it.id }) { group ->
+                val color = groupColor(group.color)
+                Head(group.name, color)
                 Card {
-                    terms.forEachIndexed { i, row ->
+                    group.hosts.forEachIndexed { i, row ->
                         if (i > 0) Line()
-                        TermLine(row) { onTerm(row.id) }
+                        HostLine(row, color, busy = opening == row.id, onInfo = { onInfo(row.id) }) { onOpen(row.id) }
                     }
                 }
             }
-        }
-        items(groups, key = { "g:" + it.id }) { group ->
-            val color = groupColor(group.color)
-            Head(group.name, color)
-            Card {
-                group.hosts.forEachIndexed { i, row ->
-                    if (i > 0) Line()
-                    HostLine(row, color, busy = opening == row.id, onInfo = { onInfo(row.id) }) { onOpen(row.id) }
+            if (q.isNotEmpty() && terms.isEmpty() && groups.isEmpty() && !looksLikeAddress(query)) {
+                item {
+                    Text(
+                        stringResource(R.string.no_match_hosts),
+                        color = p.mute,
+                        fontSize = 14.5.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                    )
                 }
             }
+            item { Spacer(Modifier.height(96.dp).navigationBarsPadding()) }
         }
-        if (q.isNotEmpty() && terms.isEmpty() && groups.isEmpty() && !looksLikeAddress(query)) {
-            item {
-                Text(
-                    stringResource(R.string.no_match_hosts),
-                    color = p.mute,
-                    fontSize = 14.5.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
-                )
-            }
-        }
-        item { Spacer(Modifier.height(96.dp).navigationBarsPadding()) }
     }
 }
 
@@ -545,7 +567,7 @@ fun SshAddScreen(core: Core, host: HostView, page: SshPage?, prefill: String, on
     ) {
         TopBar(stringResource(R.string.add_host), onClose, close = true)
         Strip(R.drawable.ic_server, stringResource(R.string.ssh_saved_on, host.name))
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide().padding(horizontal = 16.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FormField(stringResource(R.string.host_address), address, { address = halfWidth(it) }, Modifier.weight(1f))
                 FormField(stringResource(R.string.port), port, { port = it.filter(Char::isDigit).take(5) }, Modifier.width(92.dp), number = true)

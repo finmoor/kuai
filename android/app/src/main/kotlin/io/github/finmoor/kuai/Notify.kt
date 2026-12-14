@@ -263,7 +263,8 @@ class Notifier(private val app: Kuai) {
     }
 
     private fun build(row: WaitingRow, tag: String, error: String?): Notification {
-        val need = row.why == WaitWhy.ASK || row.why == WaitWhy.QUESTION
+        // 定时任务启动失败也要人处理
+        val need = row.why == WaitWhy.ASK || row.why == WaitWhy.QUESTION || (row.run.isNotEmpty() && row.why == WaitWhy.FAILED)
         val approve = row.ask?.kind as? AskViewKind.Approve
         val what = approve?.what.orEmpty()
         val first = what.lineSequence().firstOrNull().orEmpty()
@@ -290,7 +291,7 @@ class Notifier(private val app: Kuai) {
             .setAutoCancel(true)
             .setCategory(if (need) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_STATUS)
             .setPriority(if (need) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
-            .setContentIntent(openIntent(app, row.host, row.session))
+            .setContentIntent(openIntent(app, row.host, row.session, row.task, row.run))
         // 允许、拒绝直接在通知上：批准工具调用、批准计划（让人选的卡片、提问要打开会话）
         val ask = row.ask
         val choices = when (val kind = ask?.kind) {
@@ -349,6 +350,8 @@ class Notifier(private val app: Kuai) {
         const val KEEP_ID = 2
         const val EXTRA_HOST = "host"
         const val EXTRA_SESSION = "session"
+        const val EXTRA_TASK = "task"
+        const val EXTRA_RUN = "run"
         const val EXTRA_ASK = "ask"
         const val EXTRA_CHOICE = "choice"
         const val EXTRA_TAG = "tag"
@@ -360,12 +363,13 @@ class Notifier(private val app: Kuai) {
         private fun stampOf(row: WaitingRow) =
             "${row.host}/${row.session}@${row.since}:${row.why.name}:${row.ask?.id.orEmpty()}"
 
-        /** 点通知：打开 App，切到那台主机、打开会话。 */
-        fun openIntent(context: Context, host: String?, session: String?): PendingIntent {
+        /** 点通知：打开 App，切到那台主机、打开会话（定时任务的打开那次运行）。 */
+        fun openIntent(context: Context, host: String?, session: String?, task: String = "", run: String = ""): PendingIntent {
             val intent = Intent(context, MainActivity::class.java)
                 .setAction(ACTION_OPEN)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             if (host != null && session != null) intent.putExtra(EXTRA_HOST, host).putExtra(EXTRA_SESSION, session)
+            if (run.isNotEmpty()) intent.putExtra(EXTRA_TASK, task).putExtra(EXTRA_RUN, run)
             return PendingIntent.getActivity(
                 context,
                 if (host != null && session != null) tagOf(host, session).hashCode() else 0,

@@ -12,7 +12,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -60,6 +62,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -77,6 +80,7 @@ import io.github.finmoor.kuai.core.RowState
 import io.github.finmoor.kuai.core.SessionGroup
 import io.github.finmoor.kuai.core.SessionRow
 import io.github.finmoor.kuai.core.Tool
+import io.github.finmoor.kuai.core.WaitWhy
 import io.github.finmoor.kuai.core.WaitingRow
 import java.time.Instant
 import java.time.LocalDate
@@ -104,6 +108,8 @@ fun App(app: Kuai) {
     // 手机登录的电脑：别的主机都经它连接
     val hub = hosts.firstOrNull { it.hub }
     var sheet by remember { mutableStateOf(false) }
+    // 更新说明开着（首页的小牌、设置里「检查更新」点开）
+    var updating by remember { mutableStateOf(false) }
     // 打开着的会话（主机、编号）
     var openHost by rememberSaveable { mutableStateOf<String?>(null) }
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -123,21 +129,21 @@ fun App(app: Kuai) {
     var changesDir by rememberSaveable { mutableStateOf<String?>(null) }
     var changesName by rememberSaveable { mutableStateOf("") }
     var diffFile by remember { mutableStateOf<ChangedView?>(null) }
-    // 定时任务页开着（哪台主机），点开的任务、运行
-    var tasksOn by rememberSaveable { mutableStateOf<String?>(null) }
+    // 点开的任务（哪台主机上的）、运行，运行的终端画面
+    var taskHost by rememberSaveable { mutableStateOf<String?>(null) }
     var taskOpen by rememberSaveable { mutableStateOf<String?>(null) }
     var runOpen by rememberSaveable { mutableStateOf<String?>(null) }
-    // 首页在 SSH 标签；添加主机页开着（在哪台主机上、搜索框带过来的地址）；打开着的 SSH 终端
-    var sshTab by rememberSaveable { mutableStateOf(false) }
+    var runTerm by rememberSaveable { mutableStateOf(false) }
+    // 首页在哪个标签；添加主机页开着（在哪台主机上、搜索框带过来的地址）；打开着的 SSH 终端
+    var homeTab by rememberSaveable { mutableStateOf(HomeTab.SESSIONS) }
     var sshAddOn by rememberSaveable { mutableStateOf<String?>(null) }
     var sshPrefill by rememberSaveable { mutableStateOf("") }
     var sshTermHost by rememberSaveable { mutableStateOf<String?>(null) }
     var sshTermId by rememberSaveable { mutableStateOf<String?>(null) }
     val core = app.core
 
-    /** 打开别的主机上的会话（首页「待查看」、点了通知）：切到那台，关掉别的页面。 */
-    fun openAt(hostId: String, session: String) {
-        if (hosts.none { it.id == hostId }) return
+    /** 切到别的主机上（首页「待查看」、点了通知）：关掉别的页面。 */
+    fun leaveAll(hostId: String) {
         app.select(hostId)
         pairing = false
         settings = false
@@ -145,19 +151,38 @@ fun App(app: Kuai) {
         changesDir = null
         diffFile = null
         newOn = null
-        tasksOn = null
+        taskOpen = null
+        runOpen = null
+        runTerm = false
         archivesOn = null
         archiveOpen = null
         sshAddOn = null
         sshTermId = null
-        sshTab = false
         sheet = false
+        openId = null
+    }
+
+    /** 打开别的主机上的会话（首页「待查看」、点了通知）：切到那台，关掉别的页面。 */
+    fun openAt(hostId: String, session: String) {
+        if (hosts.none { it.id == hostId }) return
+        leaveAll(hostId)
+        homeTab = HomeTab.SESSIONS
         openHost = hostId
         openId = session
     }
+
+    /** 打开定时任务的一次运行（「待查看」里的、点了通知）：在「任务」标签下打开。 */
+    fun openRun(hostId: String, task: String, run: String) {
+        if (hosts.none { it.id == hostId }) return
+        leaveAll(hostId)
+        homeTab = HomeTab.TASKS
+        taskHost = hostId
+        taskOpen = task
+        runOpen = run
+    }
     LaunchedEffect(openRequest) {
         val request = openRequest ?: return@LaunchedEffect
-        openAt(request.first, request.second)
+        if (request.run.isNotEmpty()) openRun(request.host, request.task, request.run) else openAt(request.host, request.session)
         app.openRequest.value = null
     }
     // 离开会话再回来，输入框里没发的字还在（按会话分开存）
@@ -166,8 +191,8 @@ fun App(app: Kuai) {
         val id = openId
         when {
             pairing && core != null -> PairScreen(app) { pairing = false }
-            settings && core != null -> SettingsScreen(app, core, app.updater, app.notifier) { settings = false }
-            host == null -> NoHosts(app.updater, legacy = core?.legacyHosts() == true) { pairing = true }
+            settings && core != null -> SettingsScreen(app, core, app.updater, app.notifier, onUpdate = { updating = true }) { settings = false }
+            host == null -> NoHosts(app.updater, legacy = core?.legacyHosts() == true, onUpdate = { updating = true }) { pairing = true }
             core != null && hostPage != null && hosts.any { it.id == hostPage } -> HostScreen(
                 core,
                 hosts.first { it.id == hostPage },
@@ -223,16 +248,22 @@ fun App(app: Kuai) {
                     openId = it
                 },
             )
-            core != null && tasksOn == host.id -> {
-                val list = tasks[host.id]
-                val task = list?.firstOrNull { it.id == taskOpen }
-                val run = task?.runs?.firstOrNull { it.id == runOpen }
+            core != null && taskOpen != null && taskHost == host.id && tasks[host.id]?.any { it.id == taskOpen } == true -> {
+                val task = tasks[host.id]!!.first { it.id == taskOpen }
+                val run = task.runs.firstOrNull { it.id == runOpen }
                 when {
-                    task != null && run != null -> RunScreen(core, host, task, run) { runOpen = null }
-                    task != null -> TaskScreen(core, host, task, onBack = { taskOpen = null }) { runOpen = it.id }
-                    else -> TasksScreen(core, host, list, onBack = { tasksOn = null }) {
-                        taskOpen = it
-                        runOpen = null
+                    run != null && runTerm -> RunTermScreen(core, host, task, run) { runTerm = false }
+                    run != null -> RunScreen(
+                        core,
+                        host,
+                        task,
+                        run,
+                        onBack = { runOpen = null },
+                        onScreen = { runTerm = true },
+                    ) { chat -> openAt(host.id, chat) }
+                    else -> TaskScreen(core, host, task, onBack = { taskOpen = null }) {
+                        runOpen = it.id
+                        runTerm = false
                     }
                 }
             }
@@ -282,8 +313,19 @@ fun App(app: Kuai) {
                 host = host,
                 hub = hub,
                 updater = app.updater,
-                ssh = sshTab,
-                onTab = { sshTab = it },
+                tab = homeTab,
+                onTab = { homeTab = it },
+                attention = tasks[host.id]?.sumOf { it.attention.toInt() } ?: 0,
+                tasksContent = core?.let { c ->
+                    { modifier ->
+                        TasksTab(c, host, tasks[host.id], modifier) {
+                            taskHost = host.id
+                            taskOpen = it
+                            runOpen = null
+                            runTerm = false
+                        }
+                    }
+                },
                 sshContent = core?.let { c ->
                     { modifier ->
                         SshHome(
@@ -304,20 +346,14 @@ fun App(app: Kuai) {
                 },
                 others = hosts.any { it.id != host.id && it.waiting > 0u },
                 hosts = hosts,
-                waiting = waiting,
-                onWaiting = { openAt(it.host, it.session) },
+                waiting = waiting.filter { !it.notice },
+                onWaiting = { if (it.run.isNotEmpty()) openRun(it.host, it.task, it.run) else openAt(it.host, it.session) },
                 optin = if (!decided && hub != null) {
                     { OptinCard(app.notifier, hub.name) }
                 } else {
                     null
                 },
                 groups = sessions[host.id],
-                unseenRuns = tasks[host.id]?.sumOf { it.unseen.toInt() } ?: 0,
-                onTasks = {
-                    tasksOn = host.id
-                    taskOpen = null
-                    runOpen = null
-                },
                 onHosts = { sheet = true },
                 onReconnect = { app.core?.reconnect(it) },
                 onScan = { pairing = true },
@@ -333,6 +369,7 @@ fun App(app: Kuai) {
                 },
                 onHostInfo = { hostPage = host.id },
                 onSettings = { settings = true },
+                onUpdate = { updating = true },
             )
         }
         // kuaid 替 ssh 问的话（主机密钥、密码）：一次一个，先来的先问
@@ -355,20 +392,19 @@ fun App(app: Kuai) {
                 onDismiss = { sheet = false },
             )
         }
+        if (updating) UpdateSheet(app.updater) { updating = false }
     }
 }
 
 /** 还没有主机：Kuai 的标志，扫码的按钮，下面写二维码在哪。`legacy`：存着旧版逐台添加的主机，要在电脑上
  * 移除此手机后重新添加。 */
 @Composable
-private fun NoHosts(updater: Updater, legacy: Boolean, onScan: () -> Unit) {
+private fun NoHosts(updater: Updater, legacy: Boolean, onUpdate: () -> Unit, onScan: () -> Unit) {
     val p = kuai
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        UpdateCard(updater, home = true, modifier = Modifier.padding(top = 12.dp))
+    Box(Modifier.fillMaxSize().statusBarsPadding()) {
         Column(
             Modifier
-                .weight(1f)
-                .fillMaxWidth()
+                .fillMaxSize()
                 // 标志后面一团淡淡的主色光
                 .drawBehind {
                     drawRect(
@@ -426,6 +462,9 @@ private fun NoHosts(updater: Updater, legacy: Boolean, onScan: () -> Unit) {
                 modifier = Modifier.padding(top = 14.dp),
             )
         }
+        Row(Modifier.align(Alignment.TopEnd).height(56.dp).padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            UpdatePill(updater, onUpdate)
+        }
     }
 }
 
@@ -466,8 +505,10 @@ private fun Home(
     host: HostView,
     hub: HostView?,
     updater: Updater,
-    ssh: Boolean,
-    onTab: (Boolean) -> Unit,
+    tab: HomeTab,
+    onTab: (HomeTab) -> Unit,
+    attention: Int,
+    tasksContent: (@Composable (Modifier) -> Unit)?,
     sshContent: (@Composable (Modifier) -> Unit)?,
     others: Boolean,
     hosts: List<HostView>,
@@ -475,8 +516,6 @@ private fun Home(
     onWaiting: (WaitingRow) -> Unit,
     optin: (@Composable () -> Unit)?,
     groups: List<SessionGroup>?,
-    unseenRuns: Int,
-    onTasks: () -> Unit,
     onHosts: () -> Unit,
     onReconnect: (String) -> Unit,
     onScan: () -> Unit,
@@ -486,6 +525,7 @@ private fun Home(
     onArchives: () -> Unit,
     onHostInfo: () -> Unit,
     onSettings: () -> Unit,
+    onUpdate: () -> Unit,
 ) {
     val p = kuai
     Column(
@@ -509,6 +549,7 @@ private fun Home(
         ) {
             HostButton(host.name, host.hub, others, onHosts)
             Spacer(Modifier.weight(1f))
+            UpdatePill(updater, onUpdate)
             val settingsLabel = stringResource(R.string.settings)
             Box(
                 Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onSettings).semantics { contentDescription = settingsLabel },
@@ -519,13 +560,13 @@ private fun Home(
         }
         val status = host.status
         val connected = status is HostStatus.Connected
-        val tabs = connected && sshContent != null
-        if (tabs) HomeTabs(ssh, onTab)
-        // SSH 标签下按返回先回到会话
-        BackHandler(enabled = tabs && ssh) { onTab(false) }
-        UpdateCard(updater, home = true)
+        val tabs = connected && sshContent != null && tasksContent != null
+        if (tabs) Box(Modifier.wide()) { HomeTabs(tab, attention, onTab) }
+        // 别的标签下按返回先回到会话
+        BackHandler(enabled = tabs && tab != HomeTab.SESSIONS) { onTab(HomeTab.SESSIONS) }
         when {
-            tabs && ssh -> sshContent!!(Modifier.weight(1f))
+            tabs && tab == HomeTab.SSH -> sshContent(Modifier.weight(1f))
+            tabs && tab == HomeTab.TASKS -> tasksContent(Modifier.weight(1f))
             // 重连时先显示上次的列表
             groups != null && (connected || status is HostStatus.Connecting) -> Box(Modifier.weight(1f)) {
                 Column {
@@ -533,7 +574,6 @@ private fun Home(
                     val header = @Composable {
                         optin?.invoke()
                         Inbox(waiting, hosts, onWaiting)
-                        TasksLine(unseenRuns, onTasks)
                     }
                     Sessions(groups, onOpen, header = header) {
                         if (archived > 0) ArchivesLine(archived, onArchives)
@@ -620,9 +660,23 @@ private fun InboxLine(row: WaitingRow, hub: Boolean, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ToolTile(row.tool, RowState.WAITING, terminal = !row.chat && row.tool != Tool.SHELL)
+        // 定时任务的运行：钟表，启动失败的标红
+        val failed = row.run.isNotEmpty() && row.why == WaitWhy.FAILED
+        if (row.run.isNotEmpty()) {
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (failed) p.red.copy(alpha = 0.12f) else p.waitBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Ico(R.drawable.ic_clock, if (failed) p.red else p.wait, size = 20.dp)
+            }
+        } else {
+            ToolTile(row.tool, RowState.WAITING, terminal = !row.chat && row.tool != Tool.SHELL)
+        }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            TitleLine(row.title, FontWeight.SemiBold) { WaitPill(why) }
+            TitleLine(row.title, FontWeight.SemiBold) { WaitPill(why, bad = failed) }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Ico(if (hub) R.drawable.ic_monitor else R.drawable.ic_server, p.mute, size = 13.dp)
                 Text(
@@ -768,7 +822,7 @@ private fun Sessions(
 ) {
     val p = kuai
     if (groups.isEmpty()) {
-        Column {
+        Column(Modifier.wide()) {
             header()
             Text(
                 stringResource(R.string.no_sessions),
@@ -781,7 +835,22 @@ private fun Sessions(
         }
         return
     }
-    LazyColumn(Modifier.fillMaxSize()) {
+    // 横屏时内容限宽居中，滑动仍是整个宽度
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        SessionList(groups, onOpen, header, footer, sideOf(maxWidth))
+    }
+}
+
+@Composable
+private fun SessionList(
+    groups: List<SessionGroup>,
+    onOpen: (String) -> Unit,
+    header: @Composable () -> Unit,
+    footer: @Composable () -> Unit,
+    side: Dp,
+) {
+    val p = kuai
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = side)) {
         item(key = "header") { header() }
         items(groups, key = { it.kind.name + it.key }) { group ->
             GroupHeader(group)

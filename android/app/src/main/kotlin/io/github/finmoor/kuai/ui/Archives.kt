@@ -95,7 +95,7 @@ fun ArchivesScreen(groups: List<ArchiveGroup>, onBack: () -> Unit, onOpen: (Arch
     val p = kuai
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         TopBar(stringResource(R.string.archived), onBack)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide()) {
             if (groups.isEmpty()) {
                 Text(
                     stringResource(R.string.no_archives),
@@ -124,7 +124,7 @@ fun ArchiveGroupScreen(group: ArchiveGroup, onBack: () -> Unit, onRow: (Archived
     val p = kuai
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         TopBar(group.name, onBack)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide()) {
             Card {
                 group.rows.forEachIndexed { i, row ->
                     if (i > 0) Line()

@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.pm.ApplicationInfo
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.SystemClock
 import android.util.Log
 import io.github.finmoor.kuai.core.ArchiveGroup
 import io.github.finmoor.kuai.core.Core
@@ -83,6 +84,9 @@ class Board : Listener {
     }
 }
 
+/** 点了通知要打开的：主机上的会话，或者定时任务的一次运行（[task]、[run] 不为空时）。 */
+data class OpenRequest(val host: String, val session: String, val task: String = "", val run: String = "")
+
 class Kuai : Application() {
     val board = Board()
 
@@ -97,8 +101,8 @@ class Kuai : Application() {
     /** 屏幕上正打开着的会话（主机、编号）：App 在前台时不为它发通知。 */
     val shown = MutableStateFlow<Pair<String, String>?>(null)
 
-    /** 点了通知要打开的会话（主机、编号）：界面打开后清掉。 */
-    val openRequest = MutableStateFlow<Pair<String, String>?>(null)
+    /** 点了通知要打开的会话或定时任务的一次运行：界面打开后清掉。 */
+    val openRequest = MutableStateFlow<OpenRequest?>(null)
 
     /** 终端字号（sp）：在终端上双指缩放调，或在设置里加减，记在设置里。 */
     var termFont = TERM_FONT
@@ -106,6 +110,28 @@ class Kuai : Application() {
 
     /** 外观：跟随系统、浅色、深色（设置 → 显示），记在设置里。 */
     val appearance = MutableStateFlow(Appearance.AUTO)
+
+    /** 设置 → 显示：保持亮屏（查看运行中的会话时） */
+    val keepOn = MutableStateFlow(true)
+
+    /** 正打开着的运行中的会话页（终端、对话）数：不为 0 且开着 [keepOn] 时屏幕不自动关闭 */
+    val watching = MutableStateFlow(0)
+
+    /** 设置 → 安全：打开时验证身份 */
+    val lockOn = MutableStateFlow(false)
+
+    /** 离开多久（分钟）再回来要重新验证，0 是离开后立即 */
+    val lockAfter = MutableStateFlow(LOCK_AFTER)
+
+    /** 显示锁定画面：开着 [lockOn] 时，启动、离开超过 [lockAfter] 再回来时锁上，验证通过后解开 */
+    val locked = MutableStateFlow(false)
+
+    /** 系统的身份验证画面开着：盖住 Kuai 不算离开 */
+    @Volatile
+    var verifying = false
+
+    /** 离开（窗口不可见）的时刻（[SystemClock.elapsedRealtime]），0 是没离开 */
+    private var leftAt = 0L
 
     @Volatile
     private var foreground = false
@@ -146,6 +172,10 @@ class Kuai : Application() {
         current.value = ui.getString("host", null)
         termFont = ui.getFloat("term_font", TERM_FONT)
         appearance.value = Appearance.entries.firstOrNull { it.key == ui.getString("appearance", null) } ?: Appearance.AUTO
+        keepOn.value = ui.getBoolean("keep_on", true)
+        lockOn.value = ui.getBoolean("lock", false)
+        lockAfter.value = ui.getInt("lock_after", LOCK_AFTER).takeIf { it in LOCK_AFTER_CHOICES } ?: LOCK_AFTER
+        locked.value = lockOn.value
         notifier = Notifier(this)
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
         thread(name = "core-start") {
@@ -210,6 +240,44 @@ class Kuai : Application() {
         getSharedPreferences("ui", MODE_PRIVATE).edit().putString("appearance", value.key).apply()
     }
 
+    fun setKeepOn(on: Boolean) {
+        keepOn.value = on
+        getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("keep_on", on).apply()
+    }
+
+    /** 运行中的会话页打开（[on]）、关上。 */
+    fun watch(on: Boolean) {
+        watching.update { (it + if (on) 1 else -1).coerceAtLeast(0) }
+    }
+
+    /** 开启前界面先验证一次；关上时一并解锁。 */
+    fun setLock(on: Boolean) {
+        lockOn.value = on
+        if (!on) locked.value = false
+        getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("lock", on).apply()
+    }
+
+    fun setLockAfter(minutes: Int) {
+        lockAfter.value = minutes
+        getSharedPreferences("ui", MODE_PRIVATE).edit().putInt("lock_after", minutes).apply()
+    }
+
+    fun unlock() {
+        locked.value = false
+    }
+
+    /** 窗口不可见了（重建窗口的不算，由界面判断）。 */
+    fun left() {
+        if (!verifying) leftAt = SystemClock.elapsedRealtime()
+    }
+
+    /** 窗口又可见了：离开超过 [lockAfter] 就锁上。 */
+    fun back() {
+        val at = leftAt
+        leftAt = 0
+        if (lockOn.value && at > 0 && SystemClock.elapsedRealtime() - at >= lockAfter.value * 60_000L) locked.value = true
+    }
+
     companion object {
         const val TAG = "Kuai"
 
@@ -219,6 +287,10 @@ class Kuai : Application() {
         /** 终端字号能调的范围（sp）：双指缩放、设置里加减都在这里面 */
         const val TERM_FONT_MIN = 7f
         const val TERM_FONT_MAX = 24f
+
+        /** 重新验证：默认离开 1 分钟后；能选的（分钟） */
+        const val LOCK_AFTER = 1
+        val LOCK_AFTER_CHOICES = listOf(0, 1, 5, 30)
     }
 }
 

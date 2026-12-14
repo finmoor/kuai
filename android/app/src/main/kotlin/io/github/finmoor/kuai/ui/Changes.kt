@@ -5,7 +5,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -115,67 +117,70 @@ fun ChangesScreen(core: Core, host: String, dir: String, name: String, onBack: (
 @Composable
 private fun ChangesList(view: ChangesView, onFile: (ChangedView) -> Unit) {
     val p = kuai
-    LazyColumn(Modifier.fillMaxSize()) {
-        if (view.ahead > 0u) {
+    // 横屏时内容限宽居中，滑动仍是整个宽度
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = sideOf(maxWidth))) {
+            if (view.ahead > 0u) {
+                item {
+                    Strip(R.drawable.ic_arrow_up, pluralStringResource(R.plurals.unpushed, view.ahead.toInt(), view.ahead.toInt()))
+                }
+            }
+            if (view.files.isEmpty()) {
+                item {
+                    Text(
+                        stringResource(R.string.no_changes),
+                        color = p.mute,
+                        fontSize = 14.5.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
+                    )
+                }
+                return@LazyColumn
+            }
             item {
-                Strip(R.drawable.ic_arrow_up, pluralStringResource(R.plurals.unpushed, view.ahead.toInt(), view.ahead.toInt()))
+                val added = view.files.sumOf { it.added ?: 0u }
+                val removed = view.files.sumOf { it.removed ?: 0u }
+                Row(
+                    Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        pluralStringResource(R.plurals.files_count, view.files.size, view.files.size),
+                        color = p.mute,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Counts(added, removed)
+                }
             }
-        }
-        if (view.files.isEmpty()) {
-            item {
-                Text(
-                    stringResource(R.string.no_changes),
-                    color = p.mute,
-                    fontSize = 14.5.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
+            items(view.files.size) { i ->
+                val file = view.files[i]
+                val first = i == 0
+                val last = i == view.files.size - 1
+                val shape = RoundedCornerShape(
+                    topStart = if (first) 16.dp else 0.dp,
+                    topEnd = if (first) 16.dp else 0.dp,
+                    bottomStart = if (last) 16.dp else 0.dp,
+                    bottomEnd = if (last) 16.dp else 0.dp,
                 )
+                Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(shape).background(p.surf)) {
+                    if (!first) Box(Modifier.fillMaxWidth().padding(start = 50.dp).height(1.dp).background(p.line))
+                    FileLine(file) { onFile(file) }
+                }
             }
-            return@LazyColumn
-        }
-        item {
-            val added = view.files.sumOf { it.added ?: 0u }
-            val removed = view.files.sumOf { it.removed ?: 0u }
-            Row(
-                Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    pluralStringResource(R.plurals.files_count, view.files.size, view.files.size),
-                    color = p.mute,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Counts(added, removed)
+            if (view.truncated) {
+                item {
+                    Text(
+                        stringResource(R.string.files_truncated),
+                        color = p.mute,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                    )
+                }
             }
+            item { Spacer(Modifier.height(16.dp).navigationBarsPadding()) }
         }
-        items(view.files.size) { i ->
-            val file = view.files[i]
-            val first = i == 0
-            val last = i == view.files.size - 1
-            val shape = RoundedCornerShape(
-                topStart = if (first) 16.dp else 0.dp,
-                topEnd = if (first) 16.dp else 0.dp,
-                bottomStart = if (last) 16.dp else 0.dp,
-                bottomEnd = if (last) 16.dp else 0.dp,
-            )
-            Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(shape).background(p.surf)) {
-                if (!first) Box(Modifier.fillMaxWidth().padding(start = 50.dp).height(1.dp).background(p.line))
-                FileLine(file) { onFile(file) }
-            }
-        }
-        if (view.truncated) {
-            item {
-                Text(
-                    stringResource(R.string.files_truncated),
-                    color = p.mute,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-                )
-            }
-        }
-        item { Spacer(Modifier.height(16.dp).navigationBarsPadding()) }
     }
 }
 

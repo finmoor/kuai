@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -47,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -67,7 +70,6 @@ import io.github.finmoor.kuai.core.HostDetail
 import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.SessionActions
-import io.github.finmoor.kuai.core.coreVersion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -78,7 +80,7 @@ internal suspend fun <T> call(block: () -> T): Result<T> = withContext(Dispatche
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun Sheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+internal fun Sheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     val p = kuai
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -189,13 +191,14 @@ fun SessionMenu(
 internal fun TopBar(title: String, onBack: () -> Unit, close: Boolean = false) {
     val p = kuai
     val back = stringResource(if (close) R.string.close else R.string.back)
+    val land = isLandscape()
     Row(
-        Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 12.dp),
+        Modifier.fillMaxWidth().height(if (land) 48.dp else 56.dp).padding(start = 4.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(
-            Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onBack).semantics { contentDescription = back },
+            Modifier.size(if (land) 44.dp else 48.dp).clip(CircleShape).clickable(onClick = onBack).semantics { contentDescription = back },
             contentAlignment = Alignment.Center,
         ) {
             Ico(if (close) R.drawable.ic_x else R.drawable.ic_arrow_left, p.fg)
@@ -259,7 +262,7 @@ fun HostScreen(
     LaunchedEffect(host.id, host.status) { detail = call { core.hostDetail(host.id) }.getOrNull() }
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         TopBar(host.name, onBack)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide()) {
             val status = host.status
             val (dot, word, bad) = hostState(status)
             val route = detail?.let { d ->
@@ -359,9 +362,16 @@ fun HostScreen(
     }
 }
 
-/** 一行设置：名称（下面可有一句说明）、右边的值；能点的带箭头。 */
+/** 一行设置：名称（下面可有一句说明）、右边的值；能点的带箭头（[icon] 换成别的图标，如打开网页的）。 */
 @Composable
-internal fun ValueRow(title: String, value: String, sub: String? = null, valueColor: Color? = null, onClick: (() -> Unit)? = null) {
+internal fun ValueRow(
+    title: String,
+    value: String,
+    sub: String? = null,
+    valueColor: Color? = null,
+    icon: Int? = null,
+    onClick: (() -> Unit)? = null,
+) {
     val p = kuai
     Row(
         Modifier
@@ -376,9 +386,36 @@ internal fun ValueRow(title: String, value: String, sub: String? = null, valueCo
             Text(title, color = p.fg, fontSize = 15.5.sp)
             if (sub != null) Text(sub, color = p.mute, fontSize = 12.5.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp))
         }
-        Text(value, color = valueColor ?: p.mute, fontSize = 14.5.sp, maxLines = 1)
-        if (onClick != null) Ico(R.drawable.ic_chevron_right, p.mute, size = 18.dp)
+        if (value.isNotEmpty()) Text(value, color = valueColor ?: p.mute, fontSize = 14.5.sp, maxLines = 1)
+        if (onClick != null) Ico(icon ?: R.drawable.ic_chevron_right, p.mute, size = if (icon != null) 17.dp else 18.dp)
     }
+}
+
+/** 一行开关：名称，下面可有一句说明；点整行切换。 */
+@Composable
+internal fun SwitchRow(title: String, on: Boolean, sub: String? = null, onChange: (Boolean) -> Unit) {
+    val p = kuai
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .toggleable(value = on, role = Role.Switch, onValueChange = onChange)
+            .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = p.fg, fontSize = 15.5.sp)
+            if (sub != null) Text(sub, color = p.mute, fontSize = 12.5.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp))
+        }
+        Toggle(on, title, onChange = null)
+    }
+}
+
+/** 一组里两行之间的分隔线。 */
+@Composable
+internal fun RowLine() {
+    Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(1.dp).background(kuai.line))
 }
 
 /**
@@ -415,7 +452,7 @@ private fun NotifySection(notifier: Notifier) {
             ValueRow(stringResource(R.string.notify_when), levelName(if (on) level else NotifyLevel.OFF)) { picking = true }
         }
         if (on && allowed) {
-            Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(1.dp).background(p.line))
+            RowLine()
             if (unrestricted) {
                 ValueRow(stringResource(R.string.background_run), stringResource(R.string.background_allowed))
             } else {
@@ -427,6 +464,8 @@ private fun NotifySection(notifier: Notifier) {
                 ) { SystemSide.askUnrestricted(context) }
             }
         }
+        RowLine()
+        ValueRow(stringResource(R.string.notify_sound), "") { SystemSide.openNotificationSettings(context) }
     }
     if (picking) {
         PickSheet(stringResource(R.string.notify_when), onDismiss = { picking = false }) {
@@ -462,19 +501,20 @@ private fun DisplaySection(app: Kuai) {
     val p = kuai
     val context = LocalContext.current
     val appearance by app.appearance.collectAsState()
+    val keepOn by app.keepOn.collectAsState()
     var picking by remember { mutableStateOf(false) }
     var font by remember { mutableStateOf(app.termFont) }
     SectionLabel(stringResource(R.string.display_section))
     Group {
         ValueRow(stringResource(R.string.appearance), appearanceName(appearance)) { picking = true }
-        Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(1.dp).background(p.line))
+        RowLine()
         val perApp = Build.VERSION.SDK_INT >= 33
         ValueRow(
             stringResource(R.string.language),
             appLanguage(context) ?: stringResource(R.string.follow_system),
             onClick = if (perApp) ({ SystemSide.openLanguageSettings(context) }) else null,
         )
-        Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(1.dp).background(p.line))
+        RowLine()
         Row(
             Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(start = 16.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -494,6 +534,8 @@ private fun DisplaySection(app: Kuai) {
             )
             StepButton("+", stringResource(R.string.larger), enabled = font < Kuai.TERM_FONT_MAX) { step(1f) }
         }
+        RowLine()
+        SwitchRow(stringResource(R.string.keep_screen_on), keepOn, sub = stringResource(R.string.keep_screen_on_sub)) { app.setKeepOn(it) }
     }
     if (picking) {
         PickSheet(stringResource(R.string.appearance), onDismiss = { picking = false }) {
@@ -541,9 +583,95 @@ private fun appLanguage(context: Context): String? {
     return locale.getDisplayName(locale).replaceFirstChar { it.titlecase(locale) }
 }
 
-/** 设置：显示，通知，此手机的名称、密钥指纹，版本和检查更新。 */
+/**
+ * 设置 → 安全：打开时验证身份（用系统的指纹、面容或锁屏密码，开启前先验证一次），开着时可选离开多久再回来要
+ * 重新验证。
+ */
 @Composable
-fun SettingsScreen(app: Kuai, core: Core, updater: Updater, notifier: Notifier, onBack: () -> Unit) {
+private fun SecuritySection(app: Kuai) {
+    val on by app.lockOn.collectAsState()
+    val after by app.lockAfter.collectAsState()
+    var picking by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val noLock = stringResource(R.string.lock_no_secure)
+    val verify = rememberVerify(app) {
+        when (it) {
+            Verified.OK -> app.setLock(true)
+            Verified.NO_LOCK -> error = noLock
+            Verified.CANCELLED -> {}
+        }
+    }
+    val title = stringResource(R.string.verify_title)
+    SectionLabel(stringResource(R.string.security_section))
+    Group {
+        SwitchRow(stringResource(R.string.app_lock), on, sub = stringResource(R.string.app_lock_sub)) { want ->
+            error = null
+            if (want) verify(title) else app.setLock(false)
+        }
+        if (on) {
+            RowLine()
+            ValueRow(stringResource(R.string.lock_after), lockAfterName(after)) { picking = true }
+        }
+    }
+    ErrorLine(error)
+    if (picking) {
+        PickSheet(stringResource(R.string.lock_after), onDismiss = { picking = false }) {
+            Kuai.LOCK_AFTER_CHOICES.forEach { minutes ->
+                PickLine(lockAfterName(minutes), on = after == minutes) {
+                    picking = false
+                    app.setLockAfter(minutes)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun lockAfterName(minutes: Int): String =
+    if (minutes == 0) stringResource(R.string.lock_now) else stringResource(R.string.lock_after_minutes, minutes)
+
+/** 设置 → 更新：检查更新（写状态，有新版本时点击看更新说明）、自动检查、连接 WLAN 时自动下载。 */
+@Composable
+private fun UpdateSection(updater: Updater, onUpdate: () -> Unit) {
+    val auto by updater.autoCheck.collectAsState()
+    val wifi by updater.wifiDownload.collectAsState()
+    SectionLabel(stringResource(R.string.update_section))
+    Group {
+        UpdateCheckRow(updater, onUpdate)
+        RowLine()
+        SwitchRow(stringResource(R.string.update_auto_check), auto, sub = stringResource(R.string.update_auto_check_sub)) { updater.setAutoCheck(it) }
+        RowLine()
+        SwitchRow(stringResource(R.string.update_wifi_download), wifi) { updater.setWifiDownload(it) }
+    }
+}
+
+/** 设置 → 关于：版本、源代码、许可证（同电脑版）。 */
+@Composable
+private fun AboutSection(updater: Updater) {
+    val p = kuai
+    val context = LocalContext.current
+    SectionLabel(stringResource(R.string.about))
+    Group {
+        ValueRow(stringResource(R.string.version), updater.current)
+        RowLine()
+        ValueRow(stringResource(R.string.source_code), "GitHub", icon = R.drawable.ic_external_link) { openUrl(context, Updater.SOURCE) }
+        RowLine()
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Text(stringResource(R.string.license), color = p.fg, fontSize = 15.5.sp)
+            Text(
+                stringResource(R.string.license_text),
+                color = p.mute,
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+    }
+}
+
+/** 设置：显示、通知、安全、此手机（名称、密钥指纹）、更新、关于。 */
+@Composable
+fun SettingsScreen(app: Kuai, core: Core, updater: Updater, notifier: Notifier, onUpdate: () -> Unit, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val p = kuai
     var name by remember { mutableStateOf("") }
@@ -554,26 +682,26 @@ fun SettingsScreen(app: Kuai, core: Core, updater: Updater, notifier: Notifier, 
     }
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         TopBar(stringResource(R.string.settings), onBack)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            DisplaySection(app)
-            NotifySection(notifier)
-            SectionLabel(stringResource(R.string.this_phone))
-            Group {
-                if (name.isNotEmpty()) Field(stringResource(R.string.name), name)
-                Field(
-                    stringResource(R.string.key_fingerprint),
-                    fingerprint.ifEmpty { "—" },
-                    mono = true,
-                    note = stringResource(R.string.key_in_keystore),
-                )
+        // 横屏时内容限宽居中，滑动仍是整个宽度
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+            Column(Modifier.wide()) {
+                DisplaySection(app)
+                NotifySection(notifier)
+                SecuritySection(app)
+                SectionLabel(stringResource(R.string.this_phone))
+                Group {
+                    if (name.isNotEmpty()) Field(stringResource(R.string.name), name)
+                    Field(
+                        stringResource(R.string.key_fingerprint),
+                        fingerprint.ifEmpty { "—" },
+                        mono = true,
+                        note = stringResource(R.string.key_in_keystore),
+                    )
+                }
+                UpdateSection(updater, onUpdate)
+                AboutSection(updater)
+                Spacer(Modifier.navigationBarsPadding().height(24.dp))
             }
-            SectionLabel(stringResource(R.string.about))
-            Group {
-                Field(stringResource(R.string.version), "${updater.current} · core ${coreVersion()}")
-                UpdateCheckRow(updater)
-            }
-            Spacer(Modifier.height(12.dp))
-            UpdateCard(updater, home = false, modifier = Modifier.padding(horizontal = 4.dp))
         }
     }
 }
