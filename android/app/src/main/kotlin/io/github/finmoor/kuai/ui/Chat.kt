@@ -255,18 +255,25 @@ private const val IMAGE_SHRINK = 2 shl 20
 private enum class ChatSheet { MODEL, MODE }
 
 /** 一个对话会话：对话、要回答的事、输入框。离开时算看过。`tool`：程序的图标（列表还没到时不知道）。
- * `archive`：看的是这条归档存下的对话，只看，没有输入框。 */
+ * `archive`：看的是这条归档存下的对话；`run`：看的是定时任务这次运行的对话（程序自己存的）。这两种只看，
+ * 没有输入框。 */
 @Composable
-fun ChatBody(core: Core, host: String, id: String, tool: Tool?, archive: String? = null) {
+fun ChatBody(core: Core, host: String, id: String, tool: Tool?, archive: String? = null, run: String? = null) {
     val p = kuai
     val feed = remember(host, id) { ChatFeed() }
     val handle = remember(host, id) {
-        if (archive != null) core.openArchiveChat(host, archive, feed) else core.openChat(host, id, feed)
+        when {
+            archive != null -> core.openArchiveChat(host, archive, feed)
+            run != null -> core.openRunChat(host, run, feed)
+            else -> core.openChat(host, id, feed)
+        }
     }
+    val still = archive != null || run != null
+    KeepAwake(!still)
     DisposableEffect(handle) {
         onDispose {
             handle.close()
-            if (archive == null) core.see(host, id)
+            if (!still) core.see(host, id)
         }
     }
     val rows by feed.rows.collectAsState()
@@ -343,14 +350,20 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?, archive: String?
         when (phase) {
             is TermPhase.Connecting -> Strip(null, stringResource(R.string.term_connecting), spin = true)
             is TermPhase.Exited -> Strip(R.drawable.ic_square, stringResource(R.string.chat_ended))
-            is TermPhase.Lost -> Strip(R.drawable.ic_cloud_off, stringResource(R.string.chat_lost))
+            // 读不出这次运行的对话：写原因
+            is TermPhase.Lost -> Strip(
+                R.drawable.ic_cloud_off,
+                (phase as TermPhase.Lost).reason.takeIf { run != null && it.isNotEmpty() } ?: stringResource(R.string.chat_lost),
+            )
             is TermPhase.Live -> {}
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        // 横屏时内容限宽居中，滑动仍是整个宽度
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val side = sideOf(maxWidth)
             LazyColumn(
                 state = list,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+                contentPadding = PaddingValues(start = 16.dp + side, end = 16.dp + side, top = 8.dp, bottom = 16.dp),
             ) {
                 // 打开时只取最近的部分：滑到顶上点了再取一页
                 val older = info
@@ -389,39 +402,42 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?, archive: String?
             }
         }
         error?.let { Strip(R.drawable.ic_triangle_alert, it) }
-        if (archive != null) return@Column
-        if (ask != null && info != null) {
-            AskDock(ask, info!!.agent, live, draft, handle) { draft = "" }
+        if (still) return@Column
+        // 横屏时和对话一样限宽居中
+        Column(Modifier.wide()) {
+            if (ask != null && info != null) {
+                AskDock(ask, info!!.agent, live, draft, handle) { draft = "" }
+            }
+            // 等确认时收起：输入框这时用来写拒绝的说明
+            val now = info
+            if (live && ask == null && now != null && !now.slept) {
+                SetRow(now, tool, onModel = { sheet = ChatSheet.MODEL }, onMode = { sheet = ChatSheet.MODE })
+            }
+            Composer(
+                info = info,
+                ask = ask,
+                enabled = live,
+                draft = draft,
+                onDraft = { draft = it },
+                images = images,
+                onSend = {
+                    // 让人选一样的卡片（登录、打开链接）：输入框照常发消息，不当拒绝的原因
+                    val deny = (ask?.kind as? AskViewKind.Approve)?.takeUnless { it.custom }?.deny
+                    if (ask != null && deny != null && draft.isNotBlank()) {
+                        handle.answer(ask.id, deny.id, draft.trim())
+                    } else {
+                        handle.send(draft.trim(), images.map { it.input })
+                        images.clear()
+                    }
+                    draft = ""
+                    stick = true
+                    scope.launch {
+                        if (list.layoutInfo.totalItemsCount > 0) list.scrollToItem(list.layoutInfo.totalItemsCount - 1)
+                    }
+                },
+                onStop = { handle.stop() },
+            )
         }
-        // 等确认时收起：输入框这时用来写拒绝的说明
-        val now = info
-        if (live && ask == null && now != null && !now.slept) {
-            SetRow(now, tool, onModel = { sheet = ChatSheet.MODEL }, onMode = { sheet = ChatSheet.MODE })
-        }
-        Composer(
-            info = info,
-            ask = ask,
-            enabled = live,
-            draft = draft,
-            onDraft = { draft = it },
-            images = images,
-            onSend = {
-                // 让人选一样的卡片（登录、打开链接）：输入框照常发消息，不当拒绝的原因
-                val deny = (ask?.kind as? AskViewKind.Approve)?.takeUnless { it.custom }?.deny
-                if (ask != null && deny != null && draft.isNotBlank()) {
-                    handle.answer(ask.id, deny.id, draft.trim())
-                } else {
-                    handle.send(draft.trim(), images.map { it.input })
-                    images.clear()
-                }
-                draft = ""
-                stick = true
-                scope.launch {
-                    if (list.layoutInfo.totalItemsCount > 0) list.scrollToItem(list.layoutInfo.totalItemsCount - 1)
-                }
-            },
-            onStop = { handle.stop() },
-        )
     }
     when (sheet) {
         ChatSheet.MODEL -> ModelSettings(handle, info) { sheet = null }

@@ -9,8 +9,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -121,6 +124,12 @@ fun Spinner(size: Dp = 16.dp) {
         strokeWidth = 2.dp,
     )
 }
+
+/** 内容最宽多少：横屏、平板上列表、设置、对话限宽居中，不拉满整行。 */
+val CONTENT_MAX = 620.dp
+
+/** 内容限宽居中（[CONTENT_MAX]）：竖屏的手机放不满，照旧占满。 */
+fun Modifier.wide(): Modifier = fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = CONTENT_MAX)
 
 /** 核心报的错写给人看的那句（`CoreException` 的 message 带着字段名）。 */
 fun Throwable.reason(): String = (this as? CoreException.Failed)?.reason ?: message ?: toString()

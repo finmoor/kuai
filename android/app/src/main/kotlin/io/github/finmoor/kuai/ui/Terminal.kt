@@ -46,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -188,9 +189,18 @@ private fun TermView(handle: TermHandle, feed: TermFeed, draftKey: String?, onRe
     val focus = remember { FocusRequester() }
     val slept = screen?.slept
     val live = phase is TermPhase.Live && slept?.waking != true
+    KeepAwake(!readOnly && phase is TermPhase.Live && slept == null)
+    HideStatusBar()
+    val land = isLandscape()
+    // 手机上一行放得下几列：存下的画面比它宽时提示可横向滑动
+    var fit by remember { mutableIntStateOf(0) }
 
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         val shown = screen
+        // 只看的画面不会因此改行数：提示占一行，不盖住第一行
+        if (readOnly && shown != null && fit > 0 && shown.cols.toInt() > fit) {
+            Strip(R.drawable.ic_monitor, stringResource(R.string.term_wide_still, shown.cols.toInt()))
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             TermCanvas(
                 shown,
@@ -198,7 +208,10 @@ private fun TermView(handle: TermHandle, feed: TermFeed, draftKey: String?, onRe
                 font = app.termFont,
                 modifier = Modifier.fillMaxSize(),
                 onFont = { app.setTermFont(it) },
-                onSize = { cols, rows -> handle.setView(cols.toUShort(), rows.toUShort()) },
+                onSize = { cols, rows ->
+                    fit = cols
+                    handle.setView(cols.toUShort(), rows.toUShort())
+                },
                 onScroll = { handle.scroll(it) },
                 onTap = { if (live) focus.requestFocus() },
             )
@@ -256,17 +269,25 @@ private fun TermView(handle: TermHandle, feed: TermFeed, draftKey: String?, onRe
             )
         }
         if (readOnly) return@Column
-        KeyBar(enabled = live) { handle.sendKey(it) }
-        InputBar(
-            value = draft,
-            onChange = { draft = it },
-            enabled = live,
-            focus = focus,
-            onSend = {
-                handle.sendLine(draft)
-                draft = ""
-            },
-        )
+        val send = {
+            handle.sendLine(draft)
+            draft = ""
+        }
+        if (land) {
+            // 横屏：按键和输入框并成一行
+            Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
+            Row(
+                Modifier.fillMaxWidth().background(p.bg).padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                KeyBar(enabled = live, compact = true) { handle.sendKey(it) }
+                InputBar(draft, { draft = it }, enabled = live, focus = focus, compact = true, modifier = Modifier.weight(1f), onSend = send)
+            }
+        } else {
+            KeyBar(enabled = live) { handle.sendKey(it) }
+            InputBar(draft, { draft = it }, enabled = live, focus = focus, onSend = send)
+        }
     }
 }
 
@@ -439,19 +460,20 @@ private fun termColors(p: Palette) = remember(p) {
     TermColors(p.termBg, if (p.dark) 0xFFD7DAE0.toInt() else 0xFF383A42.toInt())
 }
 
+/** 按键栏：竖屏时占满一行；[compact]（横屏，和输入框并排）时每个键定宽。 */
 @Composable
-private fun KeyBar(enabled: Boolean, onKey: (TermKey) -> Unit) {
+private fun KeyBar(enabled: Boolean, compact: Boolean = false, onKey: (TermKey) -> Unit) {
     val p = kuai
     val key = if (p.dark) Color(0xFF23252A) else Color.White
     val keyLine = if (p.dark) Color(0xFF33363D) else Color(0xFFD9DCE2)
     Row(
-        Modifier.fillMaxWidth().background(p.bg).padding(start = 10.dp, end = 10.dp, top = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        if (compact) Modifier else Modifier.fillMaxWidth().background(p.bg).padding(start = 10.dp, end = 10.dp, top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp),
     ) {
         KEYS.forEach { k ->
             Box(
                 Modifier
-                    .weight(k.weight)
+                    .then(if (compact) Modifier.width(54.dp * k.weight) else Modifier.weight(k.weight))
                     .height(40.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(key)
@@ -481,19 +503,27 @@ private fun KeyBar(enabled: Boolean, onKey: (TermKey) -> Unit) {
     }
 }
 
+/** 输入框：竖屏时自带四周的留白；[compact]（横屏，和按键并排）时矮一些、不留白。 */
 @Composable
-private fun InputBar(value: String, onChange: (String) -> Unit, enabled: Boolean, focus: FocusRequester, onSend: () -> Unit) {
+private fun InputBar(
+    value: String,
+    onChange: (String) -> Unit,
+    enabled: Boolean,
+    focus: FocusRequester,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier,
+    onSend: () -> Unit,
+) {
     val p = kuai
     val send = stringResource(R.string.send)
     Row(
-        Modifier
-            .background(p.bg)
-            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 10.dp)
+        modifier
+            .then(if (compact) Modifier else Modifier.background(p.bg).padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 10.dp))
             .fillMaxWidth()
             .clip(RoundedCornerShape(26.dp))
             .background(p.surf)
             .border(1.dp, p.line, RoundedCornerShape(26.dp))
-            .padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = if (compact) 16.dp else 18.dp, end = if (compact) 5.dp else 6.dp, top = if (compact) 4.dp else 6.dp, bottom = if (compact) 4.dp else 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val hint = stringResource(R.string.term_input_hint)
@@ -502,14 +532,14 @@ private fun InputBar(value: String, onChange: (String) -> Unit, enabled: Boolean
             onValueChange = onChange,
             enabled = enabled,
             singleLine = true,
-            textStyle = TextStyle(color = p.fg, fontSize = 15.sp, fontFamily = FontFamily.Monospace),
+            textStyle = TextStyle(color = p.fg, fontSize = if (compact) 14.sp else 15.sp, fontFamily = FontFamily.Monospace),
             cursorBrush = SolidColor(p.acc),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send, autoCorrectEnabled = false),
             keyboardActions = KeyboardActions(onSend = { onSend() }),
             modifier = Modifier.weight(1f).focusRequester(focus),
             decorationBox = { field ->
-                Box(Modifier.heightIn(min = 40.dp), contentAlignment = Alignment.CenterStart) {
-                    if (value.isEmpty()) Text(hint, color = p.mute, fontSize = 15.sp, fontFamily = FontFamily.Monospace)
+                Box(Modifier.heightIn(min = if (compact) 34.dp else 40.dp), contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty()) Text(hint, color = p.mute, fontSize = if (compact) 14.sp else 15.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
                     field()
                 }
             },
@@ -517,14 +547,14 @@ private fun InputBar(value: String, onChange: (String) -> Unit, enabled: Boolean
         Spacer(Modifier.width(8.dp))
         Box(
             Modifier
-                .size(40.dp)
+                .size(if (compact) 32.dp else 40.dp)
                 .clip(CircleShape)
                 .background(if (enabled) p.accFill else p.high)
                 .clickable(enabled = enabled, onClick = onSend)
                 .semantics { contentDescription = send },
             contentAlignment = Alignment.Center,
         ) {
-            Ico(R.drawable.ic_arrow_up, if (enabled) p.onAcc else p.mute, size = 20.dp)
+            Ico(R.drawable.ic_arrow_up, if (enabled) p.onAcc else p.mute, size = if (compact) 17.dp else 20.dp)
         }
     }
 }

@@ -49,6 +49,8 @@ data class Palette(
     val termDim: Color,
     val hues: List<Color>,
     val scrim: Color,
+    /** 分段控件的底（首页的三个标签） */
+    val track: Color,
 )
 
 val DarkPalette = Palette(
@@ -89,6 +91,7 @@ val DarkPalette = Palette(
         Color(0xFF5DB563), Color(0xFFE2834C), Color(0xFFD377A7),
     ),
     scrim = Color(0x99000000),
+    track = Color(0xFF0F1012),
 )
 
 val LightPalette = Palette(
@@ -129,6 +132,7 @@ val LightPalette = Palette(
         Color(0xFF1A7F37), Color(0xFFB54417), Color(0xFFA93987),
     ),
     scrim = Color(0x5C0F172A),
+    track = Color(0xFFE3E6EB),
 )
 
 val LocalPalette = staticCompositionLocalOf { DarkPalette }

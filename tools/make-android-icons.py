@@ -14,12 +14,12 @@ from pathlib import Path
 
 ICONS = [
     "archive", "arrow-left", "arrow-right-left", "arrow-up", "bell", "bot", "brain", "camera", "check",
-    "chevron-down", "chevron-right", "chevron-up", "circle", "circle-check", "circle-x", "clock",
-    "cloud-off", "copy", "corner-down-left", "download", "ellipsis-vertical", "file", "file-diff",
-    "file-minus", "file-plus", "file-text", "folder", "folder-search", "globe", "image", "info",
+    "chevron-down", "chevron-right", "chevron-up", "circle", "circle-arrow-up", "circle-check", "circle-x", "clock",
+    "cloud-off", "copy", "corner-down-left", "download", "ellipsis-vertical", "external-link", "file", "file-diff",
+    "file-minus", "file-plus", "file-text", "fingerprint-pattern", "folder", "folder-search", "globe", "image", "info",
     "list", "list-todo", "lock", "menu", "message-square", "monitor", "moon", "paperclip", "pen", "pencil", "play",
     "plug", "plus", "power", "refresh-cw", "scan-line", "search", "server", "settings",
-    "shield", "shield-alert", "smartphone", "sparkles", "square", "terminal", "trash", "triangle-alert",
+    "shield", "shield-alert", "shield-check", "smartphone", "sparkles", "square", "terminal", "trash", "triangle-alert",
     "wrench", "x", "zap",
 ]
 LOGOS = {
