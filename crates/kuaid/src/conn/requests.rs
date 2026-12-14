@@ -63,7 +63,9 @@ pub(super) fn subscribe(
             Topic::State => shared.workspaces.join(events, conn.id, id, out, since),
             Topic::Tasks => shared.tasks.join(events, conn.id, id, out, since),
             Topic::Archives => shared.archive.join(events, conn.id, id, out, since),
-            Topic::Sessions => shared.terms.join(events, conn.id, id, out, since),
+            Topic::Sessions | Topic::Glance => {
+                (shared.terms).join(events, (conn.id, id), out, topic, since)
+            }
             Topic::Repo => unreachable!(),
         }
     }

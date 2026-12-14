@@ -30,6 +30,10 @@ pub enum Topic {
     /// 一个仓库（订阅时给 `repo`）：`head`、`file`、`ref`、`stash`、`worktree`、`submodule`、
     /// `remote`，见 [`crate::repo`]。不补发，每次订阅都从快照开始
     Repo,
+    /// 同 [`Topic::Sessions`]，只在状态变了时推（还在不在、名字、程序、钩子、对话的状态和等着回答的、
+    /// 休眠、在不在干活），不跟最后一行和「还在输出」：手机在后台用，省电。看 `glance` 能力
+    /// （[`crate::protocol::CAP_GLANCE`]）
+    Glance,
 }
 
 /// `events.subscribe` 的参数。

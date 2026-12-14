@@ -212,6 +212,63 @@ pub struct Brief {
     /// [`Info::handed`]
     #[serde(default, skip_serializing_if = "is_false")]
     pub handed: bool,
+    /// 等着回答的第一件事；没有，或者 2.15 以前的 kuaid，是 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<AskBrief>,
+}
+
+/// 会话列表里带的等着回答的事（[`Brief::ask`]）：列表、通知里写在问什么，通知上直接允许、拒绝。提问照原样
+/// 带上（计划太长的截断），问的是哪一条也带上（去掉输出、改动的内容）：客户端照对话页的写法写标题
+/// （[`crate::agent_view::Ctx::ask_title`]），列表随各端的语言。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskBrief {
+    pub ask: Ask,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<Item>,
+}
+
+impl AskBrief {
+    /// 计划最多带这么多字
+    const PLAN: usize = 400;
+    /// 工具的参数原文最多带这么多字
+    const INPUT: usize = 200;
+
+    /// `ask` 和它问的那一条（在 `items` 里找；找不到就不带）。
+    pub fn of(ask: &Ask, items: &[Item]) -> AskBrief {
+        let mut ask = ask.clone();
+        if let AskKind::Plan { text, .. } = &mut ask.kind {
+            cut(text, Self::PLAN);
+        }
+        let item = (items.iter().rev())
+            .find(|item| !ask.item.is_empty() && item.id == ask.item)
+            .map(|item| {
+                let mut item = item.clone();
+                match &mut item.body {
+                    Body::Command { output, .. } => output.clear(),
+                    Body::Edit { files, output } => {
+                        output.clear();
+                        for file in files {
+                            file.hunks.clear();
+                        }
+                    }
+                    Body::Tool { input, output, .. } => {
+                        output.clear();
+                        cut(input, Self::INPUT);
+                    }
+                    _ => {}
+                }
+                item
+            });
+        AskBrief { ask, item }
+    }
+}
+
+/// 超过 `max` 个字的截掉，末尾加「…」。
+fn cut(text: &mut String, max: usize) {
+    if let Some((at, _)) = text.char_indices().nth(max) {
+        text.truncate(at);
+        text.push('…');
+    }
 }
 
 impl Brief {
@@ -291,6 +348,7 @@ impl Info {
         self.agent.label_or(&self.name)
     }
 
+    /// 会话列表里带的一点；等着回答的（[`Brief::ask`]）在 [`State::asks`] 里，由调用的填。
     pub fn brief(&self) -> Brief {
         Brief {
             agent: self.agent,
@@ -301,6 +359,7 @@ impl Info {
             work: self.work.clone(),
             slept: self.slept,
             handed: self.handed,
+            ask: None,
         }
     }
 }
@@ -1578,5 +1637,72 @@ mod tests {
         assert!(!is_agent_id("a"));
         assert!(!is_agent_id("t3"));
         assert!(!is_agent_id("a1/../x"));
+    }
+
+    #[test]
+    fn 列表里带的提问_去掉输出和改动_长计划截断() {
+        let approve = |item: &str| Ask {
+            id: "q1".into(),
+            item: item.into(),
+            kind: AskKind::Approve {
+                title: String::new(),
+                detail: String::new(),
+                choices: Vec::new(),
+                custom: false,
+            },
+        };
+        let command = Body::Command {
+            command: "git push".into(),
+            cwd: String::new(),
+            detail: String::new(),
+            output: "x".repeat(5000),
+            exit: None,
+            background: false,
+        };
+        let edit = Body::Edit {
+            files: vec![FileEdit::new(
+                "src/a.rs",
+                EditOp::Update,
+                vec![Hunk::default(); 3],
+            )],
+            output: String::new(),
+        };
+        let items = [item("c1", command), item("e1", edit)];
+        let brief = AskBrief::of(&approve("c1"), &items);
+        let Some(Body::Command {
+            command, output, ..
+        }) = brief.item.map(|item| item.body)
+        else {
+            panic!("带上问的那条命令");
+        };
+        assert_eq!((command.as_str(), output.as_str()), ("git push", ""));
+        let Some(Body::Edit { files, .. }) =
+            AskBrief::of(&approve("e1"), &items).item.map(|i| i.body)
+        else {
+            panic!("带上改的文件");
+        };
+        assert_eq!(
+            (files[0].path.as_str(), files[0].hunks.len()),
+            ("src/a.rs", 0)
+        );
+        assert!(
+            AskBrief::of(&approve(""), &items).item.is_none(),
+            "不对应哪条的不带"
+        );
+        assert!(AskBrief::of(&approve("gone"), &items).item.is_none());
+
+        let plan = Ask {
+            id: "p1".into(),
+            item: String::new(),
+            kind: AskKind::Plan {
+                text: "计".repeat(1000),
+                choices: Vec::new(),
+            },
+        };
+        let AskKind::Plan { text, .. } = AskBrief::of(&plan, &items).ask.kind else {
+            panic!("计划");
+        };
+        assert_eq!(text.chars().count(), AskBrief::PLAN + 1);
+        assert!(text.ends_with('…'));
     }
 }

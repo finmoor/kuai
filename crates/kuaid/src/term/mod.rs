@@ -1293,6 +1293,48 @@ fn brief(info: &TermInfo, beat: u64) -> Brief {
     }
 }
 
+/// 订阅 `glance` 的对象变没变看的：只看状态（见 [`fr_core::events::Topic::Glance`]），在不在干活照客户端
+/// 算「运行中」的界线（[`fr_core::session_state::QUIET`]）。
+#[derive(Serialize)]
+struct StateMark<'a> {
+    alive: bool,
+    name: &'a str,
+    label: &'a str,
+    programs: Option<&'a [String]>,
+    agent: Option<&'a fr_core::agent::Brief>,
+    hook: Option<fr_core::protocol::HookState>,
+    slept: Option<&'a fr_core::protocol::TermSlept>,
+    no_sleep: bool,
+    working: bool,
+}
+
+fn state_mark(info: &TermInfo) -> StateMark<'_> {
+    StateMark {
+        alive: info.alive,
+        name: &info.name,
+        label: &info.label,
+        programs: info.programs.as_deref(),
+        agent: info.agent.as_ref(),
+        hook: info.hook,
+        slept: info.slept.as_ref(),
+        no_sleep: info.no_sleep,
+        working: (info.work_ms)
+            .is_some_and(|ms| ms < fr_core::session_state::QUIET.as_millis() as u64),
+    }
+}
+
+/// 订阅 `glance` 推的对象：内容同 `sessions` 的，只在状态变了时推。
+fn glance_items(list: &[TermInfo]) -> Vec<Item> {
+    (list.iter())
+        .map(|info| Item {
+            kind: "session",
+            id: info.term.clone(),
+            data: serde_json::to_value(info).unwrap_or_default(),
+            mark: serde_json::to_string(&state_mark(info)).ok(),
+        })
+        .collect()
+}
+
 /// 订阅 `sessions` 推的对象。
 fn session_items(list: &[TermInfo], beat: u64) -> Vec<Item> {
     (list.iter())
@@ -1315,13 +1357,19 @@ fn watch_loop(inner: Weak<Inner>, events: Arc<Events>) {
         };
         let registry = Registry(inner);
         let mut watch = registry.0.watch.locked();
-        if !events.wanted(Topic::Sessions) {
+        let (full, glanced) = (events.wanted(Topic::Sessions), events.wanted(Topic::Glance));
+        if !full && !glanced {
             watch.running = false;
             return;
         }
         watch.beat += 1;
         let all = registry.sessions();
-        events.publish(Topic::Sessions, Now::Items(session_items(&all, watch.beat)));
+        if full {
+            events.publish(Topic::Sessions, Now::Items(session_items(&all, watch.beat)));
+        }
+        if glanced {
+            events.publish(Topic::Glance, Now::Items(glance_items(&all)));
+        }
     }
 }
 
@@ -1701,12 +1749,22 @@ impl Registry {
         Ok(())
     }
 
-    /// 订阅 `sessions`：推快照，没在盯着就开始盯（见 [`watch_loop`]）。
-    pub fn join(&self, events: &Arc<Events>, conn: u64, id: u64, out: &Outbox, since: Option<u64>) {
+    /// 订阅 `sessions`、`glance`：推快照，没在盯着就开始盯（见 [`watch_loop`]）。
+    pub fn join(
+        &self,
+        events: &Arc<Events>,
+        (conn, id): (u64, u64),
+        out: &Outbox,
+        topic: Topic,
+        since: Option<u64>,
+    ) {
         let mut watch = self.0.watch.locked();
         let all = self.sessions();
-        let now = Now::Items(session_items(&all, watch.beat));
-        events.join(conn, id, out, Topic::Sessions, now, since);
+        let now = match topic {
+            Topic::Glance => Now::Items(glance_items(&all)),
+            _ => Now::Items(session_items(&all, watch.beat)),
+        };
+        events.join(conn, id, out, topic, now, since);
         if !watch.running {
             watch.running = true;
             let (inner, events) = (Arc::downgrade(&self.0), events.clone());
@@ -2853,7 +2911,7 @@ pub(crate) mod tests {
         let (watch_out, mut watcher) = mailbox();
         let mut items = fr_core::events::Items::default();
         let mut listed = || listed(&mut watcher, &mut items);
-        registry.join(&events, 5, 1, &watch_out, None);
+        registry.join(&events, (5, 1), &watch_out, Topic::Sessions, None);
         assert!(listed().is_empty(), "订阅时先推快照");
 
         let (out, mut inbox) = mailbox();
@@ -2895,6 +2953,37 @@ pub(crate) mod tests {
         assert!(listed().is_empty());
 
         // 不订阅了：盯着的线程自己退出
+        events.leave(5, Some(1));
+        std::thread::sleep(WATCH_EVERY * 3);
+        assert!(!registry.0.watch.locked().running);
+    }
+
+    #[test]
+    fn 后台用的列表只在状态变了时推() {
+        let (registry, fakes) = fake_registry();
+        let events = Arc::new(Events::default());
+        let (watch_out, mut watcher) = mailbox();
+        let mut items = fr_core::events::Items::default();
+        let mut listed = || listed(&mut watcher, &mut items);
+        registry.join(&events, (5, 1), &watch_out, Topic::Glance, None);
+        assert!(listed().is_empty(), "订阅时先推快照");
+
+        let (out, mut inbox) = mailbox();
+        open(&registry, "/repo", 1, 1, &out);
+        let term = inbox.opened().term;
+        assert_eq!(listed()[0].term, term, "开了会话：推");
+
+        // 有了输出（最后一行、「还在输出」）不推；里面起了程序才推，带上这时的整份
+        let session = fakes.locked()[0].session.locked().clone().unwrap();
+        session.output(b"building 62%");
+        std::thread::sleep(WATCH_EVERY * 4);
+        *fakes.locked()[0].programs.locked() = vec!["claude".into()];
+        let list = listed();
+        assert_eq!(list[0].programs, Some(vec!["claude".to_string()]));
+        assert_eq!(list[0].last, "building 62%");
+
+        registry.close(&term);
+        assert!(listed().is_empty());
         events.leave(5, Some(1));
         std::thread::sleep(WATCH_EVERY * 3);
         assert!(!registry.0.watch.locked().running);
