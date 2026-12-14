@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -22,6 +23,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -30,17 +33,19 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.finmoor.kuai.core.MdAlign
 import io.github.finmoor.kuai.core.MdBlock
 import io.github.finmoor.kuai.core.MdKind
 import io.github.finmoor.kuai.core.MdSpan
 
-/** 核心拆好的 Markdown（fr-mobile 的 md.rs）：段落、标题、列表、引用、代码块、分隔线。整段可选中文字。 */
+/** 核心拆好的 Markdown（fr-mobile 的 md.rs）：段落、标题、列表、引用、代码块、分隔线、表格。整段可选中文字。 */
 @Composable
 fun Markdown(blocks: List<MdBlock>, color: Color = kuai.fg, size: TextUnit = 15.sp, modifier: Modifier = Modifier) {
     SelectionContainer(modifier) {
@@ -56,7 +61,7 @@ fun SelectableBlock(block: MdBlock, modifier: Modifier = Modifier, size: TextUni
     SelectionContainer(modifier) { MdBlockView(block, size = size) }
 }
 
-/** 一块：段落、标题、列表项、引用、代码块、分隔线。 */
+/** 一块：段落、标题、列表项、引用、代码块、分隔线、表格。 */
 @Composable
 fun MdBlockView(block: MdBlock, color: Color = kuai.fg, size: TextUnit = 15.sp) {
     val p = kuai
@@ -104,8 +109,102 @@ fun MdBlockView(block: MdBlock, color: Color = kuai.fg, size: TextUnit = 15.sp) 
         }
         MdKind.CODE -> CodeBox(block.code)
         MdKind.RULE -> Box(Modifier.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(p.line))
+        MdKind.TABLE -> MdTable(block, color, size)
     }
 }
+
+/**
+ * 表格：第一行是表头，每行下面一条线。列宽照内容，铺满可用宽度。放不下时只折长的列（内容比
+ * [TABLE_SHORT] 宽的），短的不折；这样还放不下就横着滑，长的列最宽占可用宽度的六成。
+ */
+@Composable
+private fun MdTable(block: MdBlock, color: Color, size: TextUnit) {
+    val p = kuai
+    val cols = block.aligns.size
+    val rows = block.rows.size
+    if (cols == 0 || rows == 0) return
+    val numbers = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+    Layout(
+        content = {
+            block.rows.forEachIndexed { r, row ->
+                row.forEachIndexed { c, cell ->
+                    val head = r == 0
+                    val font = if (head) size * 0.87f else size * 0.97f
+                    Text(
+                        spans(cell),
+                        color = if (head) p.mute else color,
+                        fontSize = font,
+                        fontWeight = if (head) FontWeight.Medium else null,
+                        lineHeight = font * 1.5f,
+                        textAlign = when (block.aligns[c]) {
+                            MdAlign.CENTER -> TextAlign.Center
+                            MdAlign.RIGHT -> TextAlign.End
+                            MdAlign.LEFT -> TextAlign.Start
+                        },
+                        style = numbers,
+                        modifier = Modifier.padding(top = 8.dp, bottom = 8.dp, end = 12.dp),
+                    )
+                }
+            }
+            repeat(rows) { Box(Modifier.background(p.line)) }
+        },
+        // 外面铺满再横向滚动：传进来的最小宽度就是能用的宽度
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+    ) { measurables, constraints ->
+        val cells = measurables.subList(0, rows * cols)
+        val lines = measurables.subList(rows * cols, measurables.size)
+        val avail = constraints.minWidth
+        val hi = IntArray(cols)
+        val least = IntArray(cols)
+        cells.forEachIndexed { i, cell ->
+            val c = i % cols
+            hi[c] = maxOf(hi[c], cell.maxIntrinsicWidth(Constraints.Infinity))
+            least[c] = maxOf(least[c], cell.minIntrinsicWidth(Constraints.Infinity))
+        }
+        val short = TABLE_SHORT.roundToPx()
+        // 每列最窄多宽：短的列不折行，长的列折到不窄于 short（也不窄于最长的词）
+        val lo = IntArray(cols) { c -> if (hi[c] <= short) hi[c] else maxOf(least[c], short) }
+        val sumHi = hi.sum()
+        val sumLo = lo.sum()
+        val widths = when {
+            // 放得下：多出来的按内容宽度分给各列
+            avail == 0 || sumHi <= avail -> {
+                val spare = (avail - sumHi).coerceAtLeast(0).toLong()
+                IntArray(cols) { c -> hi[c] + if (sumHi == 0) 0 else (spare * hi[c] / sumHi).toInt() }
+            }
+            // 折行能放下：长的列在最窄和不折行之间按比例取
+            sumLo <= avail -> IntArray(cols) { c -> lo[c] + ((avail - sumLo).toLong() * (hi[c] - lo[c]) / (sumHi - sumLo)).toInt() }
+            // 横着滑：长的列最宽占六成
+            else -> {
+                val cap = maxOf(short, avail * 3 / 5)
+                IntArray(cols) { c -> maxOf(lo[c], minOf(hi[c], cap)) }
+            }
+        }
+        val total = maxOf(widths.sum(), avail)
+        // 取整余下的几个像素给最后一列
+        widths[cols - 1] += total - widths.sum()
+        val placed = cells.mapIndexed { i, cell -> cell.measure(Constraints.fixedWidth(widths[i % cols])) }
+        val line = 1.dp.roundToPx()
+        val heights = IntArray(rows) { r -> (0 until cols).maxOf { c -> placed[r * cols + c].height } }
+        val rules = lines.map { it.measure(Constraints.fixed(total, line)) }
+        layout(total, heights.sum() + line * rows) {
+            var y = 0
+            for (r in 0 until rows) {
+                var x = 0
+                for (c in 0 until cols) {
+                    placed[r * cols + c].place(x, y)
+                    x += widths[c]
+                }
+                y += heights[r]
+                rules[r].place(0, y)
+                y += line
+            }
+        }
+    }
+}
+
+/** 表格里内容不比这宽的列不折行；长的列折行时也不窄于它。 */
+private val TABLE_SHORT = 140.dp
 
 /** 等宽字的框，长行横着滑。 */
 @Composable

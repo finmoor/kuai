@@ -1,7 +1,7 @@
 //! 对话里的 Markdown 拆成界面好画的块和样式段（[`MdBlock`]、[`MdSpan`]），解析用的和电脑版同一个库
-//! （`markdown`，GFM）。表格一行写成一段，格子之间用竖线隔开。
+//! （`markdown`，GFM）。
 
-use markdown::mdast::Node;
+use markdown::mdast::{AlignKind, Node};
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum MdKind {
@@ -13,6 +13,15 @@ pub enum MdKind {
     /// 代码块：字在 `code`，`marker` 是语言
     Code,
     Rule,
+    /// 表格：格子在 `rows`（第一行是表头，各行格数相同），各列的对齐在 `aligns`
+    Table,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MdAlign {
+    Left,
+    Center,
+    Right,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -23,6 +32,9 @@ pub struct MdBlock {
     pub marker: String,
     pub spans: Vec<MdSpan>,
     pub code: String,
+    /// 表格的行，每行是各格的样式段；别的块是空的
+    pub rows: Vec<Vec<Vec<MdSpan>>>,
+    pub aligns: Vec<MdAlign>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
@@ -44,6 +56,8 @@ impl MdBlock {
             marker: String::new(),
             spans,
             code: String::new(),
+            rows: Vec::new(),
+            aligns: Vec::new(),
         }
     }
 }
@@ -142,24 +156,40 @@ fn blocks(node: &Node, depth: u8, out: &mut Vec<MdBlock>) {
             }
         }
         Node::Table(table) => {
-            for row in &table.children {
-                let Node::TableRow(row) = row else {
-                    continue;
-                };
-                let mut spans = Vec::new();
-                for (index, cell) in row.children.iter().enumerate() {
-                    if index > 0 {
-                        spans.push(MdSpan {
-                            text: " │ ".into(),
-                            ..MdSpan::default()
-                        });
-                    }
-                    if let Some(children) = cell.children() {
-                        spans.extend(spans_of(children));
-                    }
-                }
-                out.push(MdBlock::new(MdKind::Paragraph, spans));
-            }
+            // 格数以分隔行为准：少的补空格子，多的不要
+            let cols = table.align.len();
+            let rows = table
+                .children
+                .iter()
+                .filter_map(|row| match row {
+                    Node::TableRow(row) => Some(
+                        (0..cols)
+                            .map(|index| {
+                                row.children
+                                    .get(index)
+                                    .and_then(Node::children)
+                                    .map(|children| spans_of(children))
+                                    .unwrap_or_default()
+                            })
+                            .collect(),
+                    ),
+                    _ => None,
+                })
+                .collect();
+            let aligns = table
+                .align
+                .iter()
+                .map(|align| match align {
+                    AlignKind::Center => MdAlign::Center,
+                    AlignKind::Right => MdAlign::Right,
+                    AlignKind::Left | AlignKind::None => MdAlign::Left,
+                })
+                .collect();
+            out.push(MdBlock {
+                rows,
+                aligns,
+                ..MdBlock::new(MdKind::Table, Vec::new())
+            });
         }
         Node::Html(html) => out.push(MdBlock::new(
             MdKind::Paragraph,
@@ -231,6 +261,8 @@ fn inline(node: &Node, style: &MdSpan, out: &mut Vec<MdSpan>) {
             },
         ),
         Node::Break(_) => push("\n", style),
+        // 表格里常用 <br> 换行
+        Node::Html(html) if is_br(&html.value) => push("\n", style),
         Node::Html(html) => push(&html.value, style),
         Node::Image(image) => push(&image.alt, style),
         Node::Strong(strong) => nested(
@@ -273,9 +305,14 @@ fn inline(node: &Node, style: &MdSpan, out: &mut Vec<MdSpan>) {
     }
 }
 
+fn is_br(html: &str) -> bool {
+    let tag = html.trim().to_ascii_lowercase();
+    matches!(tag.as_str(), "<br>" | "<br/>" | "<br />")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MdKind, parse};
+    use super::{MdAlign, MdKind, MdSpan, parse};
 
     #[test]
     fn 段落列表代码() {
@@ -305,14 +342,29 @@ mod tests {
 
     #[test]
     fn 链接和表格() {
-        let blocks = parse("看 [文档](https://example.com)\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
+        let blocks = parse(
+            "看 [文档](https://example.com)\n\n| a | 数 |\n|---|--:|\n| **1** | 2<br>3 |\n| 只有一格 |\n",
+        );
         assert!(
             blocks[0]
                 .spans
                 .iter()
                 .any(|s| s.link == "https://example.com" && s.text == "文档")
         );
-        let row: String = blocks[2].spans.iter().map(|s| s.text.as_str()).collect();
-        assert_eq!(row, "1 │ 2");
+        let table = &blocks[1];
+        assert_eq!(table.kind, MdKind::Table);
+        assert_eq!(table.aligns, [MdAlign::Left, MdAlign::Right]);
+        let text = |cell: &Vec<MdSpan>| cell.iter().map(|s| s.text.as_str()).collect::<String>();
+        let grid: Vec<Vec<String>> = table
+            .rows
+            .iter()
+            .map(|row| row.iter().map(text).collect())
+            .collect();
+        assert_eq!(
+            grid,
+            [["a", "数"], ["1", "2\n3"], ["只有一格", ""]]
+                .map(|row| row.map(String::from).to_vec())
+        );
+        assert!(table.rows[1][0][0].bold);
     }
 }

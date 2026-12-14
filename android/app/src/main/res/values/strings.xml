@@ -9,7 +9,7 @@
     <string name="host_connecting">Connecting…</string>
     <string name="waiting_count">%1$d waiting</string>
     <string name="no_hosts">No hosts yet</string>
-    <string name="no_hosts_body">Add a host from Kuai on your computer: Settings → Phone.</string>
+    <string name="no_hosts_body">Find the QR code in Kuai on your computer: Settings → Phone.</string>
     <string name="no_sessions">No sessions</string>
     <string name="archived">Archived</string>
     <string name="no_archives">No archives</string>
@@ -65,7 +65,7 @@
     <string name="images_count">%1$d images</string>
     <string name="more_lines">%1$d more lines</string>
     <string name="view_changes">View changes</string>
-    <string name="hide_changes">Hide changes</string>
+    <string name="hide_changes">Hide</string>
     <string name="copy">Copy</string>
     <string name="stop">Stop</string>
     <string name="resume_at">Continues at %1$s</string>
@@ -150,6 +150,7 @@
     <string name="user_name">Username</string>
     <string name="route">Route</string>
     <string name="route_direct">Direct</string>
+    <string name="route_via_jump">Via jump host</string>
     <string name="route_via">Via jump host %1$s</string>
     <string name="route_auto">Direct, or via jump host %1$s if unreachable</string>
     <string name="host_key">Host key</string>

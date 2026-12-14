@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
@@ -49,6 +50,7 @@ import io.github.finmoor.kuai.core.ChangedView
 import io.github.finmoor.kuai.core.ChangesView
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.DiffKind
+import io.github.finmoor.kuai.core.DiffLine
 import io.github.finmoor.kuai.core.FileDiff
 
 /** 加载中、出错、有结果。 */
@@ -249,28 +251,10 @@ private fun DiffLines(diff: FileDiff) {
         )
         return
     }
-    val added = p.green.copy(alpha = 0.16f)
-    val removed = p.red.copy(alpha = 0.15f)
+    val digits = remember(diff) { digitsOf(diff.lines) }
     LazyColumn(Modifier.fillMaxSize().background(p.surf)) {
         item { Spacer(Modifier.height(6.dp)) }
-        items(diff.lines) { line ->
-            val (mark, bg) = when (line.kind) {
-                DiffKind.ADD -> "+" to added
-                DiffKind.REMOVE -> "−" to removed
-                DiffKind.CONTEXT -> " " to Color.Transparent
-                DiffKind.GAP -> "⋯" to Color.Transparent
-            }
-            Row(Modifier.fillMaxWidth().background(bg).padding(horizontal = 8.dp)) {
-                Text(mark, color = p.mute, fontSize = 12.5.sp, lineHeight = 19.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(14.dp))
-                Text(
-                    line.text,
-                    color = if (line.kind == DiffKind.GAP) p.mute else p.fg,
-                    fontSize = 12.5.sp,
-                    lineHeight = 19.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
-            }
-        }
+        items(diff.lines) { line -> DiffRow(line, digits) }
         if (diff.truncated) {
             item {
                 Text(
@@ -282,5 +266,66 @@ private fun DiffLines(diff: FileDiff) {
             }
         }
         item { Spacer(Modifier.height(16.dp).navigationBarsPadding()) }
+    }
+}
+
+/** 行号最多几位：这份对比里没有行号的是 0。 */
+fun digitsOf(lines: List<DiffLine>): Int = lines.maxOfOrNull { it.no }?.takeIf { it > 0u }?.toString()?.length ?: 0
+
+/**
+ * 对比的一行，照原型：行号、增删记号、正文（长行折行），加的、删的整行带底色；段头是一行
+ * `@@ … @@`。`digits` 见 [digitsOf]，各行补齐到同样几位，行号列才对得齐。
+ */
+@Composable
+fun DiffRow(line: DiffLine, digits: Int, size: TextUnit = 12.5.sp) {
+    val p = kuai
+    val height = size * 1.55f
+    if (line.kind == DiffKind.HUNK) {
+        Text(
+            line.text,
+            color = p.mute,
+            fontSize = size,
+            lineHeight = height,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().background(p.hunkBg).padding(horizontal = 12.dp, vertical = 2.dp),
+        )
+        return
+    }
+    val (mark, bg, fg) = when (line.kind) {
+        DiffKind.ADD -> Triple("+", p.addBg, p.addFg)
+        DiffKind.REMOVE -> Triple("−", p.delBg, p.delFg)
+        DiffKind.GAP -> Triple("⋯", Color.Transparent, p.mute)
+        else -> Triple(" ", Color.Transparent, p.fg)
+    }
+    Row(Modifier.fillMaxWidth().background(bg).padding(start = 6.dp, end = 10.dp)) {
+        if (digits > 0) {
+            Text(
+                (if (line.no > 0u) line.no.toString() else "").padStart(digits),
+                color = p.mute,
+                fontSize = size * 0.92f,
+                lineHeight = height,
+                fontFamily = FontFamily.Monospace,
+                softWrap = false,
+                modifier = Modifier.alignByBaseline().padding(end = 6.dp),
+            )
+        }
+        Text(
+            mark,
+            color = p.mute,
+            fontSize = size,
+            lineHeight = height,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.alignByBaseline().width(14.dp),
+        )
+        Text(
+            line.text,
+            color = fg,
+            fontSize = size,
+            lineHeight = height,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.alignByBaseline().weight(1f),
+        )
     }
 }

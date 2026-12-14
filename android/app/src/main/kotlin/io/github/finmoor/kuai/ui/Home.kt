@@ -6,6 +6,7 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
@@ -48,6 +50,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -354,24 +358,80 @@ fun App(app: Kuai) {
     }
 }
 
-/** 还没有主机。`legacy`：存着旧版逐台添加的主机，要在电脑上移除此手机后重新添加。 */
+/** 还没有主机：Kuai 的标志，扫码的按钮，下面写二维码在哪。`legacy`：存着旧版逐台添加的主机，要在电脑上
+ * 移除此手机后重新添加。 */
 @Composable
 private fun NoHosts(updater: Updater, legacy: Boolean, onScan: () -> Unit) {
+    val p = kuai
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         UpdateCard(updater, home = true, modifier = Modifier.padding(top = 12.dp))
-        Empty(
-            icon = R.drawable.ic_monitor,
-            title = stringResource(R.string.no_hosts),
-            body = stringResource(if (legacy) R.string.legacy_hosts_body else R.string.no_hosts_body),
-            action = stringResource(R.string.scan_qr),
-            onAction = onScan,
-        )
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                // 标志后面一团淡淡的主色光
+                .drawBehind {
+                    drawRect(
+                        Brush.radialGradient(
+                            listOf(p.accFill.copy(alpha = 0.17f), p.bg.copy(alpha = 0f)),
+                            center = Offset(size.width / 2, size.height * 0.4f),
+                            radius = size.width * 0.6f,
+                        ),
+                    )
+                }
+                .padding(horizontal = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            val shape = RoundedCornerShape(22.dp)
+            Box(
+                Modifier
+                    .size(84.dp)
+                    .shadow(18.dp, shape, ambientColor = p.accGlow, spotColor = p.accGlow)
+                    .clip(shape)
+                    .background(colorResource(R.color.ic_launcher_background)),
+                contentAlignment = Alignment.Center,
+            ) {
+                // 自适应图标的前景是 108 格、中间 72 格可见：放大到让可见的部分填满
+                Image(painterResource(R.mipmap.ic_launcher_foreground), contentDescription = null, modifier = Modifier.requiredSize(126.dp))
+            }
+            Text(
+                stringResource(R.string.no_hosts),
+                color = p.fg,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 16.dp),
+            )
+            Row(
+                Modifier
+                    .padding(top = 18.dp)
+                    .height(50.dp)
+                    .shadow(6.dp, RoundedCornerShape(14.dp), ambientColor = p.accGlow, spotColor = p.accGlow)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Brush.verticalGradient(listOf(p.accHigh, p.accFill)))
+                    .clickable(onClick = onScan)
+                    .padding(horizontal = 24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Ico(R.drawable.ic_scan_line, p.onAcc, size = 20.dp)
+                Text(stringResource(R.string.scan_qr), color = p.onAcc, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Text(
+                stringResource(if (legacy) R.string.legacy_hosts_body else R.string.no_hosts_body),
+                color = p.mute,
+                fontSize = 13.5.sp,
+                lineHeight = 21.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 14.dp),
+            )
+        }
     }
 }
 
-/** 电脑连不上、此手机的公钥被移除时的提示（电脑和经它连接的主机共用）。 */
+/** 电脑连不上、此手机的公钥被移除、主机密钥变了时的提示（电脑和经它连接的主机共用）。后两种要重新扫码。 */
 @Composable
-private fun HubDown(hub: HostView, onReconnect: (String) -> Unit, onScan: () -> Unit, onHostInfo: () -> Unit) {
+private fun HubDown(hub: HostView, onReconnect: (String) -> Unit, onScan: () -> Unit) {
     when (val status = hub.status) {
         is HostStatus.Revoked -> Empty(
             icon = R.drawable.ic_circle_x,
@@ -386,8 +446,8 @@ private fun HubDown(hub: HostView, onReconnect: (String) -> Unit, onScan: () -> 
             title = stringResource(R.string.key_changed_title, hub.name),
             body = stringResource(R.string.key_changed_body),
             bad = true,
-            action = stringResource(R.string.host_info),
-            onAction = onHostInfo,
+            action = stringResource(R.string.scan_qr),
+            onAction = onScan,
         )
         is HostStatus.Failed -> Empty(
             icon = R.drawable.ic_cloud_off,
@@ -484,7 +544,7 @@ private fun Home(
             status is HostStatus.Connecting || connected -> Connecting(host.name)
             // 电脑连不上：它自己和经它连接的主机都显示电脑的情况
             hub != null && (host.hub || status is HostStatus.Unavailable) &&
-                hub.status !is HostStatus.Connected -> HubDown(hub, onReconnect, onScan, onHostInfo)
+                hub.status !is HostStatus.Connected -> HubDown(hub, onReconnect, onScan)
             status is HostStatus.KeyChanged -> Empty(
                 icon = R.drawable.ic_shield_alert,
                 title = stringResource(R.string.key_changed_title, host.name),

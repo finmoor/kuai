@@ -47,6 +47,8 @@ pub struct HostDetail {
     pub via: String,
     /// 连着时主机上 kuaid 的版本
     pub kuaid: String,
+    /// 连着时这次连上用了多久（「用时 1.2 秒」）；不知道是空的
+    pub took: String,
 }
 
 #[uniffi::export]
@@ -233,7 +235,15 @@ impl Core {
         let kuaid = self
             .inner
             .conn_of(&host)
-            .map(|conn| conn.hello.build.clone())
+            .map(|conn| conn.hello.version.clone())
+            .unwrap_or_default();
+        let took = (self.inner.took_ms(&host))
+            .map(|ms| {
+                fr_core::tf!(
+                    "用时 {time}",
+                    time = fr_core::agent_view::duration_label(ms)
+                )
+            })
             .unwrap_or_default();
         self.inner.with_hosts(|config, servers| {
             let hub = config.hub.as_ref()?;
@@ -250,6 +260,7 @@ impl Core {
                     hub: true,
                     via: String::new(),
                     kuaid,
+                    took,
                 });
             }
             let server = servers.iter().find(|server| server.id == host)?;
@@ -268,6 +279,7 @@ impl Core {
                 hub: false,
                 via: hub.name.clone(),
                 kuaid,
+                took,
             })
         })
     }

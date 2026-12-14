@@ -116,13 +116,16 @@ private fun Header(found: Found?, hostName: String, onBack: () -> Unit, onMenu: 
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            val more = stringResource(R.string.more)
-            Box(
-                Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onMenu).semantics { contentDescription = more },
-                contentAlignment = Alignment.Center,
-            ) {
-                Ico(R.drawable.ic_ellipsis_vertical, p.fg, size = 22.dp)
-            }
+        } else {
+            // 列表还没到：先只写主机，「⋯」照常能用
+            Text(hostName, color = p.mute, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        }
+        val more = stringResource(R.string.more)
+        Box(
+            Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onMenu).semantics { contentDescription = more },
+            contentAlignment = Alignment.Center,
+        ) {
+            Ico(R.drawable.ic_ellipsis_vertical, p.fg, size = 22.dp)
         }
     }
 }

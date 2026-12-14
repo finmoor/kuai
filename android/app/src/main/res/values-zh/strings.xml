@@ -8,7 +8,7 @@
     <string name="host_connecting">正在连接…</string>
     <string name="waiting_count">%1$d 个待查看</string>
     <string name="no_hosts">暂无主机</string>
-    <string name="no_hosts_body">在电脑上的 Kuai 中添加：设置 → 手机。</string>
+    <string name="no_hosts_body">二维码在电脑版「设置 → 手机」中。</string>
     <string name="no_sessions">暂无会话</string>
     <string name="archived">已归档</string>
     <string name="no_archives">暂无归档</string>
@@ -64,7 +64,7 @@
     <string name="images_count">%1$d 张图片</string>
     <string name="more_lines">%1$d 行未显示</string>
     <string name="view_changes">查看改动</string>
-    <string name="hide_changes">收起改动</string>
+    <string name="hide_changes">收起</string>
     <string name="copy">复制</string>
     <string name="stop">停止</string>
     <string name="resume_at">%1$s 自动继续</string>
@@ -149,6 +149,7 @@
     <string name="user_name">用户名</string>
     <string name="route">连接方式</string>
     <string name="route_direct">直连</string>
+    <string name="route_via_jump">经跳板机</string>
     <string name="route_via">经跳板机 %1$s</string>
     <string name="route_auto">直连，连不上时经跳板机 %1$s</string>
     <string name="host_key">主机密钥</string>

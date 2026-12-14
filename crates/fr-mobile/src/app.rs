@@ -132,6 +132,10 @@ impl From<anyhow::Error> for CoreError {
 struct HostRun {
     status: HostStatus,
     connected_at: u64,
+    /// 这一次开始连的时刻（连着、出错时是 None）
+    connecting: Option<std::time::Instant>,
+    /// 上次连上用了多久（毫秒）；还没连上过是 0
+    took_ms: u64,
     board: Board,
     /// 上次交给界面的会话列表：没变就不再给
     shown: Option<Vec<SessionGroup>>,
@@ -158,8 +162,10 @@ struct HostRun {
 impl HostRun {
     fn new(board: Board, generation: u64, status: HostStatus) -> HostRun {
         HostRun {
+            connecting: matches!(status, HostStatus::Connecting).then(std::time::Instant::now),
             status,
             connected_at: 0,
+            took_ms: 0,
             board,
             shown: None,
             shown_archives: None,
@@ -613,6 +619,14 @@ impl Inner {
         state.runs.get(host).and_then(|run| run.conn.clone())
     }
 
+    /// 连着的这台这次连上用了多久（毫秒）；没连着、不知道是 None。
+    pub(crate) fn took_ms(&self, host: &str) -> Option<u64> {
+        let state = self.state.lock().unwrap();
+        let run = state.runs.get(host)?;
+        let connected = matches!(run.status, HostStatus::Connected { .. });
+        (connected && run.took_ms > 0).then_some(run.took_ms)
+    }
+
     /// 看这台的会话列表（还有仓库、预设）。没有这台是 None。
     pub(crate) fn read_board<T>(&self, host: &str, f: impl FnOnce(&Board) -> T) -> Option<T> {
         let state = self.state.lock().unwrap();
@@ -821,8 +835,17 @@ impl Inner {
             let Some(run) = state.runs.get_mut(id) else {
                 return;
             };
-            if matches!(status, HostStatus::Connected { .. }) {
-                run.connected_at = now_ms() / 1000;
+            match &status {
+                HostStatus::Connecting => {
+                    run.connecting.get_or_insert_with(std::time::Instant::now);
+                }
+                HostStatus::Connected { .. } => {
+                    run.connected_at = now_ms() / 1000;
+                    if let Some(since) = run.connecting.take() {
+                        run.took_ms = since.elapsed().as_millis() as u64;
+                    }
+                }
+                _ => run.connecting = None,
             }
             run.status = status;
         }
