@@ -69,10 +69,12 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
@@ -102,6 +104,7 @@ import io.github.finmoor.kuai.core.DiffKind
 import io.github.finmoor.kuai.core.FileView
 import io.github.finmoor.kuai.core.ImageInput
 import io.github.finmoor.kuai.core.LineView
+import io.github.finmoor.kuai.core.MdBlock
 import io.github.finmoor.kuai.core.StepDetail
 import io.github.finmoor.kuai.core.StepIcon
 import io.github.finmoor.kuai.core.StepView
@@ -168,6 +171,74 @@ private val StepView.key: String
         is StepView.Note -> key
     }
 
+/**
+ * 列表里的一项：一行，或回答里的一块（段落、列表项、代码块……）。回答整段放成一项时，滑进屏幕要一次
+ * 排完，长回答在手机上就掉帧；拆成一块一项，每帧只排进来的那一两块，预取也能分开做。
+ */
+private sealed interface Entry {
+    val key: String
+    /** 同类的项复用组合（[LazyColumn] 的 contentType） */
+    val type: Int
+}
+
+private class RowEntry(val row: ChatRow) : Entry {
+    override val key: String get() = row.key
+    override val type: Int
+        get() = when (row) {
+            is ChatRow.User -> 1
+            is ChatRow.Pending -> 2
+            is ChatRow.Queued -> 3
+            is ChatRow.Fold -> 4
+            is ChatRow.Step -> 5
+            is ChatRow.Run -> 6
+            is ChatRow.Answer -> 7
+            is ChatRow.Plan -> 8
+            is ChatRow.Copy -> 9
+            is ChatRow.Changes -> 10
+            is ChatRow.Notice -> 11
+            is ChatRow.Error -> 12
+            is ChatRow.Limit -> 13
+        }
+}
+
+/**
+ * 回答（或计划卡片）的一块；`first`、`last`：头一块、末一块（上下多留一点）。`card`：计划卡片里的，
+ * 接着卡片头画同一块底色，末一块收圆角。
+ */
+private class BlockEntry(
+    override val key: String,
+    val block: MdBlock,
+    val first: Boolean,
+    val last: Boolean,
+    val card: Boolean,
+) : Entry {
+    override val type: Int get() = (if (card) 40 else 20) + block.kind.ordinal
+}
+
+/** 计划卡片的头：图标和「计划」，下面各块是 [BlockEntry]。 */
+private class PlanHeadEntry(override val key: String) : Entry {
+    override val type: Int get() = 30
+}
+
+private fun entries(rows: List<ChatRow>): List<Entry> {
+    val out = ArrayList<Entry>(rows.size * 2)
+    fun blocks(key: String, md: List<MdBlock>, card: Boolean) {
+        val last = md.lastIndex
+        md.forEachIndexed { index, block -> out += BlockEntry("$key#$index", block, index == 0, index == last, card) }
+    }
+    for (row in rows) {
+        when {
+            row is ChatRow.Answer && row.md.isNotEmpty() -> blocks(row.key, row.md, card = false)
+            row is ChatRow.Plan && row.md.isNotEmpty() -> {
+                out += PlanHeadEntry("${row.key}#h")
+                blocks(row.key, row.md, card = true)
+            }
+            else -> out += RowEntry(row)
+        }
+    }
+    return out
+}
+
 /** 选好的一张图：发出去的字节、预览。 */
 private class Picked(val input: ImageInput, val thumb: ImageBitmap)
 
@@ -213,12 +284,13 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?) {
         }
     }
     val activity = info?.activity
-    LaunchedEffect(rows, activity, info?.resumeAt) { toBottom() }
+    val entries = remember(rows) { entries(rows) }
+    LaunchedEffect(entries, activity, info?.resumeAt) { toBottom() }
     // 读到更早的一页：停在原来最上面那一句（新读到的在它上面），不跳到新一页的开头
     var anchor by remember(host, id) { mutableStateOf<Pair<String, Int>?>(null) }
-    LaunchedEffect(rows) {
+    LaunchedEffect(entries) {
         val (key, top) = anchor ?: return@LaunchedEffect
-        val index = rows.indexOfFirst { it.key == key }
+        val index = entries.indexOfFirst { it.key == key }
         if (index <= 0) return@LaunchedEffect
         anchor = null
         list.scrollToItem(index + if (feed.info.value?.older == true) 1 else 0)
@@ -226,7 +298,7 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?) {
         list.scrollBy((now - top).toFloat())
     }
     val loadOlder = {
-        rows.firstOrNull()?.key?.let { key ->
+        entries.firstOrNull()?.key?.let { key ->
             anchor = key to (list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }?.offset ?: 0)
         }
         handle.loadOlder()
@@ -275,7 +347,20 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?) {
                 if (older != null && older.older) {
                     item(key = "~older") { OlderButton(older.loadingOlder, loadOlder) }
                 }
-                items(rows, key = { it.key }) { row -> ChatRowView(row, open, withdraw, handle) }
+                items(entries, key = { it.key }, contentType = { it.type }) { entry ->
+                    when (entry) {
+                        is RowEntry -> ChatRowView(entry.row, open, withdraw, handle)
+                        is PlanHeadEntry -> PlanHead()
+                        is BlockEntry -> if (entry.card) {
+                            PlanBlock(entry)
+                        } else {
+                            SelectableBlock(
+                                entry.block,
+                                Modifier.padding(top = if (entry.first) 6.dp else 8.dp, bottom = if (entry.last) 6.dp else 0.dp),
+                            )
+                        }
+                    }
+                }
                 if (activity != null) {
                     item(key = "~activity") { ActivityLine(activity, onStop = { handle.stop() }, onKill = { handle.kill() }) }
                 }
@@ -558,8 +643,9 @@ private fun Bubble(
     onWithdraw: (() -> Unit)? = null,
 ) {
     val p = kuai
-    BoxWithConstraints(modifier.fillMaxWidth()) {
-        Column(Modifier.align(Alignment.CenterEnd).widthIn(max = maxWidth * 0.84f), horizontalAlignment = Alignment.End) {
+    // 最宽占八成四：按比例限宽用测量时的约束算，不用 BoxWithConstraints（每次测量都要另起一次组合）
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Column(Modifier.maxWidthFraction(0.84f), horizontalAlignment = Alignment.End) {
             val shape = RoundedCornerShape(18.dp)
             val line = p.line
             Column(
@@ -610,6 +696,49 @@ private fun Bubble(
             }
         }
     }
+}
+
+/** 计划卡片的头：同 [Card] 的上半截（底色、上圆角），下面接 [PlanBlock]。 */
+@Composable
+private fun PlanHead() {
+    val p = kuai
+    Row(
+        Modifier
+            .padding(top = 6.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+            .background(p.surf)
+            .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Ico(R.drawable.ic_list_todo, p.accText, size = 16.dp)
+        Text(stringResource(R.string.plan), color = p.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** 计划卡片里的一块：接着卡片头的底色，末一块收下圆角。 */
+@Composable
+private fun PlanBlock(entry: BlockEntry) {
+    val p = kuai
+    val shape = if (entry.last) RoundedCornerShape(bottomStart = 14.dp, bottomEnd = 14.dp) else RectangleShape
+    SelectableBlock(
+        entry.block,
+        Modifier
+            .padding(bottom = if (entry.last) 6.dp else 0.dp)
+            .fillMaxWidth()
+            .clip(shape)
+            .background(p.surf)
+            .padding(start = 14.dp, end = 14.dp, top = if (entry.first) 0.dp else 8.dp, bottom = if (entry.last) 14.dp else 0.dp),
+        size = 14.sp,
+    )
+}
+
+/** 宽度最多占可用宽度的 `fraction`，内容窄时照内容。 */
+private fun Modifier.maxWidthFraction(fraction: Float): Modifier = layout { measurable, constraints ->
+    val max = if (constraints.hasBoundedWidth) (constraints.maxWidth * fraction).toInt() else constraints.maxWidth
+    val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = max))
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
 }
 
 @Composable
