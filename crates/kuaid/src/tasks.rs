@@ -421,6 +421,10 @@ impl Tasks {
         let seed = crate::agent::Seed { items, note, made };
         let chat =
             (shared.agents).open_with(open, None, None, &[], Some(&shared.repos), Some(seed))?;
+        // 列表里叫任务的名字
+        if let Err(err) = shared.terms.set(&chat, Some(&task.name), None, None) {
+            crate::daemon::log(&format!("续接的对话 {chat} 起名失败：{err:#}"));
+        }
         let mut file = self.file.locked();
         if let Some(run) = file.run_mut(id) {
             run.chat = Some(chat.clone());
@@ -888,6 +892,11 @@ impl Tasks {
             false => task.repo.clone(),
         };
         let key_base = cwd.clone();
+        // 清理工作树、「继续对话」只认启动时的这几样，任务之后改了也不跟着变
+        run.repo = task.repo.clone();
+        run.command = task.program_command().to_string();
+        run.launch = task.program_command().to_string();
+        run.stays = task.stays();
         if let Some(base) = task.worktree.filter(|_| !task.in_task_dir()) {
             let name = tasks::worktree_name(&task.name, at);
             let made = crate::worktree::make(&task.repo, &name, base, "")?;
@@ -895,9 +904,6 @@ impl Tasks {
             run.worktree = Some(made.path);
             run.branch = Some(made.branch);
             run.base = Some(made.base);
-            // 之后清理只认这几样，任务改了也不跟着变
-            run.repo = task.repo.clone();
-            run.command = task.program_command().to_string();
         }
         // 任务目录是 Kuai 建的，一律信任
         if (task.trust || task.in_task_dir())
