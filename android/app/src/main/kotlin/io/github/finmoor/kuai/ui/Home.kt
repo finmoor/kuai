@@ -1,6 +1,11 @@
 package io.github.finmoor.kuai.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,16 +45,24 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import io.github.finmoor.kuai.Kuai
+import io.github.finmoor.kuai.Notifier
+import io.github.finmoor.kuai.NotifyLevel
 import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.SystemSide
 import io.github.finmoor.kuai.Updater
 import io.github.finmoor.kuai.core.ArchivedRow
 import io.github.finmoor.kuai.core.ChangedView
@@ -59,6 +73,7 @@ import io.github.finmoor.kuai.core.RowState
 import io.github.finmoor.kuai.core.SessionGroup
 import io.github.finmoor.kuai.core.SessionRow
 import io.github.finmoor.kuai.core.Tool
+import io.github.finmoor.kuai.core.WaitingRow
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -77,6 +92,9 @@ fun App(app: Kuai) {
     val tasks by app.board.tasks.collectAsState()
     val sshPages by app.board.ssh.collectAsState()
     val prompts by app.board.prompts.collectAsState()
+    val waiting by app.board.waiting.collectAsState()
+    val decided by app.notifier.decided.collectAsState()
+    val openRequest by app.openRequest.collectAsState()
     val picked by app.current.collectAsState()
     val host = hosts.firstOrNull { it.id == picked } ?: hosts.firstOrNull()
     // 手机登录的电脑：别的主机都经它连接
@@ -112,11 +130,37 @@ fun App(app: Kuai) {
     var sshTermHost by rememberSaveable { mutableStateOf<String?>(null) }
     var sshTermId by rememberSaveable { mutableStateOf<String?>(null) }
     val core = app.core
+
+    /** 打开别的主机上的会话（首页「待查看」、点了通知）：切到那台，关掉别的页面。 */
+    fun openAt(hostId: String, session: String) {
+        if (hosts.none { it.id == hostId }) return
+        app.select(hostId)
+        pairing = false
+        settings = false
+        hostPage = null
+        changesDir = null
+        diffFile = null
+        newOn = null
+        tasksOn = null
+        archivesOn = null
+        archived = null
+        sshAddOn = null
+        sshTermId = null
+        sshTab = false
+        sheet = false
+        openHost = hostId
+        openId = session
+    }
+    LaunchedEffect(openRequest) {
+        val request = openRequest ?: return@LaunchedEffect
+        openAt(request.first, request.second)
+        app.openRequest.value = null
+    }
     Box(Modifier.fillMaxSize().background(kuai.bg)) {
         val id = openId
         when {
             pairing && core != null -> PairScreen(app) { pairing = false }
-            settings && core != null -> SettingsScreen(core, app.updater) { settings = false }
+            settings && core != null -> SettingsScreen(core, app.updater, app.notifier) { settings = false }
             host == null -> NoHosts(app.updater, legacy = core?.legacyHosts() == true) { pairing = true }
             core != null && hostPage != null && hosts.any { it.id == hostPage } -> HostScreen(
                 core,
@@ -139,19 +183,27 @@ fun App(app: Kuai) {
                     ChangesScreen(core, host.id, dir, changesName, onBack = { changesDir = null }) { diffFile = it }
                 }
             }
-            core != null && id != null && openHost == host.id -> SessionScreen(
-                core,
-                host,
-                id,
-                sessions[host.id],
-                onChanges = { dir, name ->
-                    changesHost = host.id
-                    changesDir = dir
-                    changesName = name
-                    diffFile = null
-                },
-            ) {
-                openId = null
+            core != null && id != null && openHost == host.id -> {
+                // 正打开着的会话：App 在前台时不为它发通知
+                DisposableEffect(host.id, id) {
+                    val open = host.id to id
+                    app.shown.value = open
+                    onDispose { app.shown.compareAndSet(open, null) }
+                }
+                SessionScreen(
+                    core,
+                    host,
+                    id,
+                    sessions[host.id],
+                    onChanges = { dir, name ->
+                        changesHost = host.id
+                        changesDir = dir
+                        changesName = name
+                        diffFile = null
+                    },
+                ) {
+                    openId = null
+                }
             }
             core != null && newOn == host.id -> NewSessionScreen(
                 core,
@@ -232,6 +284,14 @@ fun App(app: Kuai) {
                     }
                 },
                 others = hosts.any { it.id != host.id && it.waiting > 0u },
+                hosts = hosts,
+                waiting = waiting,
+                onWaiting = { openAt(it.host, it.session) },
+                optin = if (!decided && hub != null) {
+                    { OptinCard(app.notifier, hub.name) }
+                } else {
+                    null
+                },
                 groups = sessions[host.id],
                 unseenRuns = tasks[host.id]?.sumOf { it.unseen.toInt() } ?: 0,
                 onTasks = {
@@ -352,6 +412,10 @@ private fun Home(
     onTab: (Boolean) -> Unit,
     sshContent: (@Composable (Modifier) -> Unit)?,
     others: Boolean,
+    hosts: List<HostView>,
+    waiting: List<WaitingRow>,
+    onWaiting: (WaitingRow) -> Unit,
+    optin: (@Composable () -> Unit)?,
     groups: List<SessionGroup>?,
     unseenRuns: Int,
     onTasks: () -> Unit,
@@ -408,7 +472,12 @@ private fun Home(
             groups != null && (connected || status is HostStatus.Connecting) -> Box(Modifier.weight(1f)) {
                 Column {
                     if (!connected) Banner(stringResource(R.string.connecting_to, host.name))
-                    Sessions(groups, onOpen, header = { TasksLine(unseenRuns, onTasks) }) {
+                    val header = @Composable {
+                        optin?.invoke()
+                        Inbox(waiting, hosts, onWaiting)
+                        TasksLine(unseenRuns, onTasks)
+                    }
+                    Sessions(groups, onOpen, header = header) {
                         if (archived > 0) ArchivesLine(archived, onArchives)
                     }
                 }
@@ -440,6 +509,148 @@ private fun Home(
                 onAction = { onReconnect(host.id) },
             )
             else -> Connecting(hub?.name ?: host.name)
+        }
+    }
+}
+
+/** 首页「待查看」：各台待查看的会话放在一起，新的在前；点了切到那台主机并打开。 */
+@Composable
+private fun Inbox(rows: List<WaitingRow>, hosts: List<HostView>, onOpen: (WaitingRow) -> Unit) {
+    if (rows.isEmpty()) return
+    val p = kuai
+    Row(
+        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Ico(R.drawable.ic_bell, p.wait, size = 16.dp)
+        Text(stringResource(R.string.waiting_title), color = p.mute, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            rows.size.toString(),
+            color = p.waitText,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(p.waitBg).padding(horizontal = 7.dp),
+        )
+    }
+    Column(
+        Modifier
+            .padding(horizontal = 12.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(p.surf),
+    ) {
+        rows.forEachIndexed { i, row ->
+            if (i > 0) Divider(66.dp)
+            InboxLine(row, hub = hosts.firstOrNull { it.id == row.host }?.hub == true) { onOpen(row) }
+        }
+    }
+}
+
+@Composable
+private fun InboxLine(row: WaitingRow, hub: Boolean, onClick: () -> Unit) {
+    val p = kuai
+    // 「等待确认 · 运行 npm test」：前半句做标签，后半句（没有就是最后一行）写在第二行
+    val why = row.text.substringBefore(" · ")
+    val detail = row.text.substringAfter(" · ", "").ifEmpty { row.preview }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 66.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        ToolTile(row.tool, RowState.WAITING, terminal = !row.chat && row.tool != Tool.SHELL)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            TitleLine(row.title, FontWeight.SemiBold) { WaitPill(why) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Ico(if (hub) R.drawable.ic_monitor else R.drawable.ic_server, p.mute, size = 13.dp)
+                Text(
+                    if (detail.isEmpty()) row.hostName else row.hostName + " · " + detail,
+                    color = p.mute,
+                    fontSize = 13.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** 首页顶部「开启通知」（第一次，答过就不再出现）：开启时依次请求系统的通知权限、允许在后台运行。 */
+@Composable
+private fun OptinCard(notifier: Notifier, hub: String) {
+    val p = kuai
+    val enable = rememberNotifyEnabler(notifier)
+    Column(
+        Modifier
+            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(p.surf)
+            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(p.tonal), contentAlignment = Alignment.Center) {
+                Ico(R.drawable.ic_bell, p.accText, size = 20.dp)
+            }
+            Text(stringResource(R.string.notify_optin_title), color = p.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Text(
+            stringResource(R.string.notify_optin_body, hub),
+            color = p.mute,
+            fontSize = 14.sp,
+            lineHeight = 23.sp,
+            modifier = Modifier.padding(top = 10.dp),
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(top = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+        ) {
+            Box(
+                Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(12.dp)).background(p.high).clickable { notifier.decide(false) }
+                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(stringResource(R.string.notify_optin_no), color = p.fg, fontSize = 14.5.sp)
+            }
+            Box(
+                Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(12.dp)).background(p.accFill).clickable { enable(null) }
+                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(stringResource(R.string.notify_optin_yes), color = p.onAcc, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+/**
+ * 开启通知（传范围的是设置里选的，`null` 是首页卡片的「开启」）：没有通知权限的先请求（安卓 13 起），记成开着，
+ * 原来没开的再请求允许在后台运行。系统对话框关掉后回到前台时会重读这两项（[Notifier.refresh]）。
+ */
+@Composable
+internal fun rememberNotifyEnabler(notifier: Notifier): (NotifyLevel?) -> Unit {
+    val context = LocalContext.current
+    val asked = remember { arrayOfNulls<NotifyLevel>(1) }
+    // 系统不让发通知时不再问后台运行：设置里写「系统已禁止」
+    fun done(level: NotifyLevel?, granted: Boolean) {
+        val was = notifier.keeping
+        if (level != null) notifier.setLevel(level) else notifier.decide(true)
+        if (granted && !was && !SystemSide.unrestricted(context)) SystemSide.askUnrestricted(context)
+    }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { done(asked[0], it) }
+    return { level ->
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            asked[0] = level
+            notifier.askedPermission = true
+            launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            done(level, true)
         }
     }
 }
@@ -595,17 +806,7 @@ private fun SessionLine(row: SessionRow, onClick: () -> Unit) {
     ) {
         ToolTile(row.tool, row.state, terminal = !row.chat && row.tool != Tool.SHELL)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    row.title,
-                    color = p.fg,
-                    fontSize = 15.5.sp,
-                    fontWeight = if (row.state == RowState.WAITING) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.size(8.dp))
+            TitleLine(row.title, if (row.state == RowState.WAITING) FontWeight.SemiBold else FontWeight.Medium) {
                 StateText(row)
             }
             if (row.preview.isNotEmpty()) {
@@ -621,30 +822,51 @@ private fun SessionLine(row: SessionRow, onClick: () -> Unit) {
     }
 }
 
+/**
+ * 一行的标题和右边的状态。放得下都写全；放不下时标题至少留一半（本来就短的留它自己的宽），
+ * 状态用剩下的、长了省略：字号调大时标题不被挤没。
+ */
+@Composable
+private fun TitleLine(title: String, weight: FontWeight, state: @Composable () -> Unit) {
+    Layout(
+        content = {
+            Text(title, color = kuai.fg, fontSize = 15.5.sp, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            state()
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { (titleM, stateM), constraints ->
+        val width = constraints.maxWidth
+        val room = (width - 8.dp.roundToPx()).coerceAtLeast(0)
+        val titleWant = titleM.maxIntrinsicWidth(constraints.maxHeight)
+        val stateWant = stateM.maxIntrinsicWidth(constraints.maxHeight)
+        val stateRoom = if (titleWant + stateWant <= room) stateWant else minOf(stateWant, room - minOf(titleWant, room / 2))
+        val stateP = stateM.measure(Constraints(maxWidth = stateRoom.coerceAtLeast(0)))
+        val titleP = titleM.measure(Constraints(maxWidth = (room - stateP.width).coerceAtLeast(0)))
+        val height = maxOf(titleP.height, stateP.height)
+        layout(width, height) {
+            titleP.placeRelative(0, (height - titleP.height) / 2)
+            stateP.placeRelative(width - stateP.width, (height - stateP.height) / 2)
+        }
+    }
+}
+
 @Composable
 private fun StateText(row: SessionRow) {
     val p = kuai
+    val plain = @Composable { color: Color ->
+        Text(row.status, color = color, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
     when (row.state) {
-        RowState.WAITING -> Text(
-            row.status,
-            color = p.waitText,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(p.waitBg)
-                .padding(horizontal = 9.dp, vertical = 2.dp),
-        )
+        RowState.WAITING -> WaitPill(row.status)
         RowState.RUNNING -> Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Pulse(p.accText)
-            Text(row.status, color = p.accText, fontSize = 12.5.sp, maxLines = 1)
+            Text(row.status, color = p.accText, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        RowState.ASLEEP, RowState.WAKING -> Text(row.status, color = p.dim, fontSize = 12.5.sp, maxLines = 1)
-        else -> Text(row.status, color = p.mute, fontSize = 12.5.sp, maxLines = 1)
+        RowState.ASLEEP, RowState.WAKING -> plain(p.dim)
+        else -> plain(p.mute)
     }
 }
 

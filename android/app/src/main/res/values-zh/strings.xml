@@ -249,4 +249,33 @@
     <string name="wrong_passphrase">口令错误，请重试。</string>
     <string name="ssh_failed">连接失败：%1$s</string>
     <string name="ssh_lost">连接已断开：%1$s</string>
+    <!-- 第三批：通知、待查看、会话中切换 -->
+    <string name="waiting_title">待查看</string>
+    <string name="notify_optin_title">开启通知</string>
+    <string name="notify_optin_body">会话待查看时发送通知，等待确认的命令可在通知上直接允许或拒绝。Kuai 将在后台保持与 %1$s 的连接。</string>
+    <string name="notify_optin_no">不开启</string>
+    <string name="notify_optin_yes">开启</string>
+    <string name="notify_section">通知</string>
+    <string name="notify_when">待查看时通知</string>
+    <string name="notify_all">全部</string>
+    <string name="notify_all_sub">等待确认、等待回答、本轮已结束、终端静默</string>
+    <string name="notify_ask">仅等待确认</string>
+    <string name="notify_ask_sub">等待确认、等待回答</string>
+    <string name="notify_off">关闭</string>
+    <string name="notify_off_sub">不在后台保持连接</string>
+    <string name="notify_blocked">系统已禁止</string>
+    <string name="background_run">后台运行</string>
+    <string name="background_allowed">已允许</string>
+    <string name="background_limited">受限制</string>
+    <string name="background_limited_sub">受系统限制，后台连接可能被断开。</string>
+    <string name="channel_need">需要处理</string>
+    <string name="channel_other">其他待查看</string>
+    <string name="channel_keep">后台连接</string>
+    <string name="keep_connected">已连接 %1$s</string>
+    <string name="answer_failed">回答失败：%1$s</string>
+    <string name="busy_hint">下一次请求起生效</string>
+    <string name="mode">模式</string>
+    <string name="speed">速度</string>
+    <string name="withdraw">撤回</string>
+    <string name="show_older">显示更早的对话</string>
 </resources>

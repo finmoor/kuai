@@ -60,7 +60,7 @@ fun SessionScreen(
     Column(Modifier.fillMaxSize().background(kuai.bg).statusBarsPadding()) {
         Header(found, host.name, onBack) { menu = true }
         // 对话会话的编号以 a 开头（终端是 t），列表还没到时也分得出
-        if (found?.row?.chat ?: id.startsWith("a")) ChatBody(core, host.id, id) else TerminalBody(core, host.id, id)
+        if (found?.row?.chat ?: id.startsWith("a")) ChatBody(core, host.id, id, found?.row?.tool) else TerminalBody(core, host.id, id)
     }
     if (menu) {
         SessionMenu(

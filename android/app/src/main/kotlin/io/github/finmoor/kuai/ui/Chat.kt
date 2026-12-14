@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -90,6 +91,7 @@ import io.github.finmoor.kuai.core.Activity
 import io.github.finmoor.kuai.core.ActivityKind
 import io.github.finmoor.kuai.core.AskView
 import io.github.finmoor.kuai.core.AskViewKind
+import io.github.finmoor.kuai.core.ChatChange
 import io.github.finmoor.kuai.core.ChatHandle
 import io.github.finmoor.kuai.core.ChatInfo
 import io.github.finmoor.kuai.core.ChatListener
@@ -105,6 +107,8 @@ import io.github.finmoor.kuai.core.StepIcon
 import io.github.finmoor.kuai.core.StepView
 import io.github.finmoor.kuai.core.TermPhase
 import io.github.finmoor.kuai.core.TodoMark
+import io.github.finmoor.kuai.core.Tool
+import io.github.finmoor.kuai.core.effortName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -168,9 +172,12 @@ private class Picked(val input: ImageInput, val thumb: ImageBitmap)
 /** 一张图超过这么大就缩小（长边 2048）再发：手机拍的照片动辄几 MB，经 4G 传太慢 */
 private const val IMAGE_SHRINK = 2 shl 20
 
-/** 一个对话会话：对话、要回答的事、输入框。离开时算看过。 */
+/** 输入框上方选择器点开的弹层。 */
+private enum class ChatSheet { MODEL, MODE }
+
+/** 一个对话会话：对话、要回答的事、输入框。离开时算看过。`tool`：程序的图标（列表还没到时不知道）。 */
 @Composable
-fun ChatBody(core: Core, host: String, id: String) {
+fun ChatBody(core: Core, host: String, id: String, tool: Tool?) {
     val p = kuai
     val feed = remember(host, id) { ChatFeed() }
     val handle = remember(host, id) { core.openChat(host, id, feed) }
@@ -205,6 +212,23 @@ fun ChatBody(core: Core, host: String, id: String) {
     }
     val activity = info?.activity
     LaunchedEffect(rows, activity, info?.resumeAt) { toBottom() }
+    // 读到更早的一页：停在原来最上面那一句（新读到的在它上面），不跳到新一页的开头
+    var anchor by remember(host, id) { mutableStateOf<Pair<String, Int>?>(null) }
+    LaunchedEffect(rows) {
+        val (key, top) = anchor ?: return@LaunchedEffect
+        val index = rows.indexOfFirst { it.key == key }
+        if (index <= 0) return@LaunchedEffect
+        anchor = null
+        list.scrollToItem(index + if (feed.info.value?.older == true) 1 else 0)
+        val now = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }?.offset ?: return@LaunchedEffect
+        list.scrollBy((now - top).toFloat())
+    }
+    val loadOlder = {
+        rows.firstOrNull()?.key?.let { key ->
+            anchor = key to (list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }?.offset ?: 0)
+        }
+        handle.loadOlder()
+    }
     // 键盘弹出、收起：原来在最下面的仍停在最下面
     LaunchedEffect(list) {
         snapshotFlow { list.layoutInfo.viewportSize.height }.collect { toBottom() }
@@ -217,6 +241,19 @@ fun ChatBody(core: Core, host: String, id: String) {
     }
     val live = phase is TermPhase.Live
     val ask = info?.asks?.firstOrNull()
+    var sheet by remember(host, id) { mutableStateOf<ChatSheet?>(null) }
+    // 撤回排着的一句：放回输入框（已输入的接在后面），图也放回去
+    val withdraw: (String) -> Unit = { key ->
+        scope.launch {
+            call { handle.unqueue(key) }.fold(
+                { back ->
+                    draft = if (draft.isBlank()) back.text else back.text + "\n" + draft
+                    images.addAll(back.images.mapNotNull { thumbOf(it) })
+                },
+                { feed.error.value = it.reason() },
+            )
+        }
+    }
 
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         when (phase) {
@@ -231,7 +268,12 @@ fun ChatBody(core: Core, host: String, id: String) {
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
             ) {
-                items(rows, key = { it.key }) { row -> ChatRowView(row, open) }
+                // 打开时只取最近的部分：滑到顶上点了再取一页
+                val older = info
+                if (older != null && older.older) {
+                    item(key = "~older") { OlderButton(older.loadingOlder, loadOlder) }
+                }
+                items(rows, key = { it.key }) { row -> ChatRowView(row, open, withdraw) }
                 if (activity != null) {
                     item(key = "~activity") { ActivityLine(activity) { handle.stop() } }
                 }
@@ -252,6 +294,11 @@ fun ChatBody(core: Core, host: String, id: String) {
         error?.let { Strip(R.drawable.ic_triangle_alert, it) }
         if (ask != null && info != null) {
             AskDock(ask, info!!.agent, live, draft, handle) { draft = "" }
+        }
+        // 等确认时收起：输入框这时用来写拒绝的说明
+        val now = info
+        if (live && ask == null && now != null && !now.slept) {
+            SetRow(now, tool, onModel = { sheet = ChatSheet.MODEL }, onMode = { sheet = ChatSheet.MODE })
         }
         Composer(
             info = info,
@@ -278,17 +325,176 @@ fun ChatBody(core: Core, host: String, id: String) {
             onStop = { handle.stop() },
         )
     }
+    when (sheet) {
+        ChatSheet.MODEL -> ModelSettings(handle, info) { sheet = null }
+        ChatSheet.MODE -> ModeSettings(handle, info) { sheet = null }
+        null -> {}
+    }
+}
+
+// ---------- 模型、思考深度、速度、模式（同电脑版对话输入框旁的） ----------
+
+/** 输入框上方：左边模型和思考深度，右边模式（程序能切两种以上时）。点了换。 */
+@Composable
+private fun SetRow(info: ChatInfo, tool: Tool?, onModel: () -> Unit, onMode: () -> Unit) {
+    val effort = if (info.effort.isEmpty()) "" else effortName(info.effort)
+    val model = listOf(info.model, effort, info.tier).filter { it.isNotEmpty() }.joinToString(" · ")
+    BoxWithConstraints(Modifier.fillMaxWidth().background(kuai.bg).padding(start = 12.dp, end = 12.dp, top = 6.dp)) {
+        val wide = maxWidth
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            // 模式名短，先按它自己的宽度（最多一半），剩下的给模型
+            SetChip(tool?.let { toolIcon(it) }, model, Modifier.weight(1f, fill = false).padding(end = 8.dp), onModel)
+            info.mode?.let { mode -> SetChip(modeIcon(mode.id), mode.name, Modifier.widthIn(max = wide * 0.5f), onMode) }
+        }
+    }
+}
+
+@Composable
+private fun SetChip(@DrawableRes icon: Int?, text: String, modifier: Modifier, onClick: () -> Unit) {
+    val p = kuai
+    Row(
+        modifier
+            .heightIn(min = 32.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(p.surf)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (icon != null) Ico(icon, p.mute, size = 15.dp)
+        Text(text, color = p.mute, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        Ico(R.drawable.ic_chevron_down, p.mute, size = 14.dp)
+    }
+}
+
+/** 正在干活时换：写明下一次请求起生效。 */
+@Composable
+private fun BusyHint(info: ChatInfo?) {
+    if (info?.busy != true) return
+    Text(
+        stringResource(R.string.busy_hint),
+        color = kuai.waitText,
+        fontSize = 13.sp,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+    )
+}
+
+@Composable
+private fun SubLabel(text: String) {
+    Text(
+        text,
+        color = kuai.mute,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
+    )
+}
+
+/** 一排可选的（思考深度、速度）：`items` 是（编号，名字）。 */
+@Composable
+private fun ChoiceChips(items: List<Pair<String, String>>, current: String, onPick: (String) -> Unit) {
+    val p = kuai
+    FlowRow(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items.forEach { (id, label) ->
+            val on = id == current
+            Box(
+                Modifier
+                    .heightIn(min = 36.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(if (on) p.sel else p.raised)
+                    .border(1.dp, if (on) p.sel else p.line, RoundedCornerShape(18.dp))
+                    .clickable { onPick(id) }
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(label, color = if (on) p.fg else p.mute, fontSize = 14.sp)
+            }
+        }
+    }
+}
+
+/** 模型（点了关上）、思考深度、速度（点了留着，接着选）。 */
+@Composable
+private fun ModelSettings(handle: ChatHandle, info: ChatInfo?, onDismiss: () -> Unit) {
+    val settings = remember(info) { handle.settings() }
+    PickSheet(stringResource(R.string.model), onDismiss) {
+        BusyHint(info)
+        LazyColumn(Modifier.heightIn(max = 320.dp)) {
+            items(settings.models, key = { it.id }) { m ->
+                PickLine(m.name, on = m.id == settings.model, sub = if (m.name != m.id) m.id else m.detail) {
+                    handle.set(ChatChange.Model(m.id))
+                    onDismiss()
+                }
+            }
+        }
+        if (settings.efforts.isNotEmpty()) {
+            SubLabel(stringResource(R.string.effort))
+            ChoiceChips(settings.efforts.map { it to effortName(it) }, settings.effort) { handle.set(ChatChange.Effort(it)) }
+        }
+        if (settings.tiers.isNotEmpty()) {
+            SubLabel(stringResource(R.string.speed))
+            ChoiceChips(settings.tiers.map { it.id to it.name }, settings.tier) { handle.set(ChatChange.Tier(it)) }
+        }
+    }
+}
+
+/** 模式：名字和说明（照各家自己的客户端）。 */
+@Composable
+private fun ModeSettings(handle: ChatHandle, info: ChatInfo?, onDismiss: () -> Unit) {
+    val p = kuai
+    val settings = remember(info) { handle.settings() }
+    PickSheet(stringResource(R.string.mode), onDismiss) {
+        BusyHint(info)
+        settings.modes.forEach { m ->
+            PickLine(m.name, on = m.id == settings.mode, sub = m.about, subLines = 2, icon = { Ico(modeIcon(m.id), p.mute, size = 22.dp) }) {
+                handle.set(ChatChange.Mode(m.id))
+                onDismiss()
+            }
+        }
+    }
+}
+
+/** 列表最上面：还有更早的对话时点了再取一页。 */
+@Composable
+private fun OlderButton(loading: Boolean, onClick: () -> Unit) {
+    val p = kuai
+    Box(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier
+                .heightIn(min = 36.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .clickable(enabled = !loading, onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (loading) Spinner(14.dp) else Ico(R.drawable.ic_chevron_up, p.mute, size = 16.dp)
+            Text(stringResource(R.string.show_older), color = p.mute, fontSize = 13.5.sp)
+        }
+    }
 }
 
 // ---------- 一行行 ----------
 
 @Composable
-private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>) {
+private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, onWithdraw: (String) -> Unit) {
     val p = kuai
     when (row) {
         is ChatRow.User -> Bubble(row.text, row.images.toInt(), Modifier.padding(top = 18.dp, bottom = 10.dp))
         is ChatRow.Pending -> Bubble(row.text, 0, Modifier.padding(top = 18.dp, bottom = 10.dp).alpha(0.55f))
-        is ChatRow.Queued -> Bubble(row.text, 0, Modifier.padding(top = 10.dp), dashed = true, note = stringResource(R.string.queued))
+        is ChatRow.Queued -> Bubble(
+            row.text,
+            0,
+            Modifier.padding(top = 10.dp),
+            dashed = true,
+            note = stringResource(R.string.queued),
+            onWithdraw = if (row.withdraw) ({ onWithdraw(row.key) }) else null,
+        )
         is ChatRow.Fold -> {
             val expanded = open[row.key] == true
             Row(
@@ -338,9 +544,16 @@ private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>) {
     }
 }
 
-/** 用户的话：靠右的气泡。排着队的是虚线框，下面写「排队中」。 */
+/** 用户的话：靠右的气泡。排着队的是虚线框，下面写「排队中」，还能撤回的后面「撤回」。 */
 @Composable
-private fun Bubble(text: String, images: Int, modifier: Modifier, dashed: Boolean = false, note: String? = null) {
+private fun Bubble(
+    text: String,
+    images: Int,
+    modifier: Modifier,
+    dashed: Boolean = false,
+    note: String? = null,
+    onWithdraw: (() -> Unit)? = null,
+) {
     val p = kuai
     BoxWithConstraints(modifier.fillMaxWidth()) {
         Column(Modifier.align(Alignment.CenterEnd).widthIn(max = maxWidth * 0.84f), horizontalAlignment = Alignment.End) {
@@ -374,7 +587,24 @@ private fun Bubble(text: String, images: Int, modifier: Modifier, dashed: Boolea
                     }
                 }
             }
-            if (note != null) Text(note, color = p.mute, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, end = 6.dp))
+            if (note != null) {
+                Row(Modifier.padding(end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(note, color = p.mute, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp))
+                    if (onWithdraw != null) {
+                        Text(" · ", color = p.mute, fontSize = 12.sp)
+                        Box(
+                            Modifier
+                                .heightIn(min = 32.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onWithdraw)
+                                .padding(horizontal = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(stringResource(R.string.withdraw), color = p.fg, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -995,6 +1225,17 @@ private fun RoundButton(@DrawableRes icon: Int, label: String, filled: Boolean, 
         Ico(icon, if (filled && enabled) p.onAcc else p.mute, size = 20.dp)
     }
 }
+
+/** 撤回来的图：做个预览放回输入框上方。 */
+private fun thumbOf(input: ImageInput): Picked? = runCatching {
+    val bytes = input.data
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 256) sample *= 2
+    val thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+    Picked(input, thumb.asImageBitmap())
+}.getOrNull()
 
 /** 读一张选好的图：太大的缩小成 JPEG；读不了的不要。 */
 private fun load(context: Context, uri: Uri): Picked? = runCatching {

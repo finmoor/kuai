@@ -87,7 +87,7 @@ private sealed interface Models {
     class Failed(val reason: String) : Models
 }
 
-private enum class Sheet { PROGRAM, MODEL, EFFORT, REPO, DIR }
+private enum class Sheet { PROGRAM, MODEL, EFFORT, MODE, REPO, DIR }
 
 /**
  * 新建会话（原型第三版的新建页，照电脑版）：先选对话还是终端（默认对话），再选程序、模型、思考深度、
@@ -160,6 +160,9 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
         model != null -> model.efforts
         else -> ready?.efforts ?: emptyList()
     }
+    // 模式只对对话会话（终端里的程序自己切换）：选过、程序也有的，不然是没选时用的
+    val modes = if (chat) ready?.modes.orEmpty() else emptyList()
+    val mode = modes.firstOrNull { it.id == pick.mode } ?: modes.firstOrNull { it.id == ready?.mode }
 
     fun start() {
         if (starting) return
@@ -170,6 +173,7 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
             preset = preset,
             model = if (takesModel) pick.model else "",
             effort = if (takesModel && pick.effort in efforts) pick.effort else "",
+            mode = if (modes.any { it.id == pick.mode }) pick.mode else "",
             dir = dir,
             text = if (takesText) text.trim() else "",
         )
@@ -212,7 +216,13 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
         error?.let { Strip(R.drawable.ic_triangle_alert, it) }
         Column(Modifier.fillMaxWidth()) {
             val first = stringResource(if (chat) R.string.program else R.string.preset_label)
-            val labels = listOf(first, stringResource(R.string.model), stringResource(R.string.effort), stringResource(R.string.repo_or_dir))
+            val labels = listOf(
+                first,
+                stringResource(R.string.model),
+                stringResource(R.string.effort),
+                stringResource(R.string.repo_or_dir),
+                stringResource(R.string.mode),
+            )
             val labelWidth = labelColumn(labels)
             // 打字时（键盘弹出）收起选项，只留「开始」：不然屏幕矮的手机上输入框被选项挤没
             if (!typing) {
@@ -242,6 +252,13 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
                         Line(p.line)
                         FormRow(labels[2], labelWidth, onClick = { sheet = Sheet.EFFORT }) {
                             Value(effortName(if (pick.effort in efforts) pick.effort else ""))
+                        }
+                    }
+                    if (modes.size > 1 && mode != null) {
+                        Line(p.line)
+                        FormRow(labels[4], labelWidth, onClick = { sheet = Sheet.MODE }) {
+                            Ico(modeIcon(mode.id), p.mute, size = 18.dp)
+                            Value(mode.name)
                         }
                     }
                 }
@@ -288,6 +305,14 @@ fun NewSessionScreen(core: Core, host: HostView, onClose: () -> Unit, onStarted:
             efforts.forEach { level ->
                 PickLine(effortName(level), on = (if (pick.effort in efforts) pick.effort else "") == level) {
                     picks[pickKey] = pick.copy(effort = level)
+                    sheet = null
+                }
+            }
+        }
+        Sheet.MODE -> PickSheet(stringResource(R.string.mode), onDismiss = { sheet = null }) {
+            modes.forEach { m ->
+                PickLine(m.name, on = mode?.id == m.id, sub = m.about, subLines = 2, icon = { Ico(modeIcon(m.id), p.mute, size = 22.dp) }) {
+                    picks[pickKey] = pick.copy(mode = m.id)
                     sheet = null
                 }
             }
@@ -475,7 +500,7 @@ private fun StartButton(busy: Boolean, onClick: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PickSheet(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+internal fun PickSheet(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
     val p = kuai
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -506,11 +531,13 @@ private fun PickSheet(title: String, onDismiss: () -> Unit, content: @Composable
     }
 }
 
+/** 弹层里的一项：图标、名字、下面一句（`subLines` 行，多了截断），选中的打勾。 */
 @Composable
-private fun PickLine(
+internal fun PickLine(
     title: String,
     on: Boolean,
     sub: String = "",
+    subLines: Int = 1,
     icon: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -528,7 +555,16 @@ private fun PickLine(
         icon?.invoke()
         Column(Modifier.weight(1f)) {
             Text(title, color = p.fg, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (sub.isNotEmpty()) Text(sub, color = p.mute, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            if (sub.isNotEmpty()) {
+                Text(
+                    sub,
+                    color = p.mute,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    maxLines = subLines,
+                    overflow = if (subLines == 1) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis,
+                )
+            }
         }
         if (on) Ico(R.drawable.ic_check, p.accText, size = 20.dp)
     }

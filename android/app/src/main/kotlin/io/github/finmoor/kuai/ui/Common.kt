@@ -50,6 +50,16 @@ fun toolIcon(tool: Tool): Int = when (tool) {
     Tool.SHELL -> R.drawable.ic_terminal
 }
 
+/** 权限模式的图标（同电脑版）。 */
+@DrawableRes
+fun modeIcon(id: String): Int = when (id) {
+    "supervised" -> R.drawable.ic_lock
+    "edits" -> R.drawable.ic_pen
+    "plan" -> R.drawable.ic_list
+    "full" -> R.drawable.ic_shield_alert
+    else -> R.drawable.ic_shield
+}
+
 /** 程序的线条图标画小一点，和填充的标志看着一样大。 */
 private fun Tool.lined() = this == Tool.AGENT || this == Tool.COMMAND || this == Tool.SHELL
 
