@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use fr_core::agent::{Agent, Model, TIER_STANDARD, Tier};
-use fr_core::i18n::{tr, tr_key, trc};
+use fr_core::i18n::tr;
 use fr_ui::{fonts, presets, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputState};
@@ -33,17 +33,8 @@ pub fn search_box(state: &Entity<InputState>, cx: &App) -> Div {
     )
 }
 
-/// 速度档写成字：标准、快速（Codex 的 `priority`、Claude 的 `fast`）、极速（`ultrafast`）；别的照
-/// 程序给的名字。
-pub(crate) fn tier_label(id: &str, name: &str) -> String {
-    match id {
-        "" | TIER_STANDARD => trc("速度", "标准").to_string(),
-        "priority" | "fast" => trc("速度", "快速").to_string(),
-        "ultrafast" => trc("速度", "极速").to_string(),
-        _ if !name.is_empty() => name.to_string(),
-        other => other.to_string(),
-    }
-}
+/// 速度档写成字（和手机版共用）。
+pub(crate) use fr_core::agent_view::tier_label;
 
 /// 悬停时的说明：程序给了就用程序的（Codex 的是英文），Claude 的快速模式没给，照它的说法写。
 pub(crate) fn tier_detail(tier: &Tier) -> String {
@@ -54,19 +45,8 @@ pub(crate) fn tier_detail(tier: &Tier) -> String {
     }
 }
 
-/// 模型能选的速度档，最前面是标准；不能选的是空的。
-pub fn tier_choices(model: &Model) -> Vec<Tier> {
-    if model.tiers.is_empty() {
-        return Vec::new();
-    }
-    let standard = Tier {
-        id: TIER_STANDARD.to_string(),
-        ..Default::default()
-    };
-    std::iter::once(standard)
-        .chain(model.tiers.iter().cloned())
-        .collect()
-}
+/// 模型能选的速度档（和手机版共用）。
+pub use fr_core::agent_view::tier_choices;
 
 /// 速度一节的各行：这个程序所有模型的速度档合在一起，换模型时这一节高度不变、弹层不跳；这个模型
 /// 没有的那档灰着（`false`）。程序的模型都没有速度档时是空的。
@@ -93,17 +73,8 @@ pub fn tier_rows(models: &[Model], model: Option<&Model>) -> Vec<(Tier, bool)> {
         .collect()
 }
 
-/// 这个模型实际用的速度档：`wanted` 它有就是它，不然 `fallback`，都没有是标准。
-pub fn tier_in(model: &Model, wanted: &str, fallback: &str) -> String {
-    let has = |id: &&str| {
-        !id.is_empty() && (*id == TIER_STANDARD || model.tiers.iter().any(|tier| tier.id == *id))
-    };
-    [wanted, fallback]
-        .into_iter()
-        .find(has)
-        .unwrap_or(TIER_STANDARD)
-        .to_string()
-}
+/// 这个模型实际用的速度档（和手机版共用）。
+pub use fr_core::agent_view::tier_in;
 
 /// 选了一档速度（给的是编号）。
 pub(crate) type PickTier = Rc<dyn Fn(String, &mut Window, &mut App)>;
@@ -306,75 +277,38 @@ pub fn empty(text: impl Into<SharedString>, cx: &App) -> Div {
 /// 思考深度写成字（空的是默认）：和手机版共用。
 pub use fr_core::task_text::effort_label;
 
-/// 一种权限模式：图标、名字、说明。
+/// 一种权限模式：图标、名字。
 pub(crate) struct ModeInfo {
     pub(crate) id: &'static str,
     pub(crate) icon: IconName,
     pub(crate) name: &'static str,
-    pub(crate) about: &'static str,
 }
 
-/// 认得的权限模式（[`fr_core::agent::Mode`] 的编号），按这个先后排。
+/// 认得的权限模式（[`fr_core::agent::Mode`] 的编号），按这个先后排；名字、说明和手机版共用
+/// （[`fr_core::agent_view::MODES`]），这里配图标。
 pub(crate) const MODES: [ModeInfo; 5] = [
-    ModeInfo {
-        id: "supervised",
-        icon: IconName::Lock,
-        name: tr_key("每次询问"),
-        about: tr_key("运行命令、修改文件前先询问。"),
-    },
-    ModeInfo {
-        id: "edits",
-        icon: IconName::Pen,
-        name: tr_key("自动接受修改"),
-        about: tr_key("修改文件时不询问，其他操作先询问。"),
-    },
-    ModeInfo {
-        id: "plan",
-        icon: IconName::List,
-        name: tr_key("规划"),
-        about: tr_key("只读取代码并给出方案，不修改文件。"),
-    },
-    ModeInfo {
-        id: "auto",
-        icon: IconName::Shield,
-        name: tr_key("自动"),
-        about: tr_key("常规操作自行放行，其余先询问。"),
-    },
-    ModeInfo {
-        id: "full",
-        icon: IconName::ShieldAlert,
-        name: tr_key("完全访问"),
-        about: tr_key("不再询问，命令和修改直接执行。"),
-    },
+    mode(0, IconName::Lock),
+    mode(1, IconName::Pen),
+    mode(2, IconName::List),
+    mode(3, IconName::Shield),
+    mode(4, IconName::ShieldAlert),
 ];
+
+const fn mode(at: usize, icon: IconName) -> ModeInfo {
+    let text = &fr_core::agent_view::MODES[at];
+    ModeInfo {
+        id: text.id,
+        icon,
+        name: text.name,
+    }
+}
 
 pub(crate) fn mode_info(id: &str) -> Option<&'static ModeInfo> {
     MODES.iter().find(|mode| mode.id == id)
 }
 
-/// 模式的说明，照各家自己的客户端：Claude、Codex 照各自桌面版的模式菜单，OpenCode 照它两个主代理
-/// （build、plan）的说明，Codex 的「每次询问」（`untrusted`）照它命令行的帮助，Antigravity 照它 ACP
-/// 报的模式说明。其余用 [`MODES`] 里的。
-pub(crate) fn mode_about(agent: Agent, id: &str) -> &'static str {
-    match (agent, id) {
-        (Agent::Claude, "supervised") => tr_key("使用新工具、打开新网站前先询问。"),
-        (Agent::Claude, "edits") => tr_key("自动接受所有文件修改。"),
-        (Agent::Claude, "plan") => tr_key("先制定计划，再修改文件。"),
-        (Agent::Claude, "auto") => tr_key("仅在操作可能不安全时询问。"),
-        (Agent::Claude, "full") => tr_key("从不询问，包括不安全的操作。"),
-        (Agent::Codex, "supervised") => tr_key("仅可信命令（如 ls、cat）直接运行，其余先询问。"),
-        (Agent::Codex, "edits") => tr_key("修改工作区外的文件或联网前先询问。"),
-        (Agent::Codex, "auto") => tr_key("仅在操作可能不安全时询问。"),
-        (Agent::Codex, "full") => tr_key("联网及访问主机文件均不受限。"),
-        (Agent::OpenCode, "edits") => tr_key("默认代理，按配置的权限执行工具。"),
-        (Agent::OpenCode, "plan") => tr_key("只读代理，只规划，不修改文件。"),
-        (Agent::Agy, "supervised") => tr_key("按权限设置，编辑文件和运行命令前先询问。"),
-        (Agent::Agy, "edits") => tr_key("工作区内的文件修改直接接受。"),
-        (Agent::Agy, "auto") => tr_key("修改和安全的命令直接执行，不可撤销的操作前先询问。"),
-        (Agent::Agy, "plan") => tr_key("先制定计划，再执行。"),
-        _ => mode_info(id).map_or("", |mode| mode.about),
-    }
-}
+/// 模式的说明（和手机版共用）。
+pub(crate) use fr_core::agent_view::mode_about;
 
 /// 各家的图标（和预设里的一样）。
 pub fn agent_icon(agent: Agent, size: f32, cx: &App) -> Icon {
@@ -404,9 +338,7 @@ pub fn chat_icon(agent: Agent, icon: &str, hue: Option<usize>, size: f32, cx: &A
 #[cfg(test)]
 mod tests {
     // 不整个引进来：界面库里也有一个叫 test 的属性宏，会顶掉标准的 #[test]
-    use super::{
-        mode_about, mode_info, model_hit, tier_choices, tier_detail, tier_in, tier_label, tier_rows,
-    };
+    use super::{mode_about, model_hit, tier_choices, tier_detail, tier_in, tier_label, tier_rows};
     use fr_core::agent::{Model, TIER_STANDARD, Tier};
 
     fn model(tiers: &[&str]) -> Model {
@@ -517,7 +449,7 @@ mod tests {
         // OpenCode 没有「自动」，用通用的
         assert_eq!(
             mode_about(Agent::OpenCode, "auto"),
-            mode_info("auto").unwrap().about
+            fr_core::agent_view::mode_text("auto").unwrap().about
         );
         assert_eq!(mode_about(Agent::Claude, "nope"), "");
     }
