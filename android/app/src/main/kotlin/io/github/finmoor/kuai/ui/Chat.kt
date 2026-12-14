@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,7 +34,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -66,7 +64,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
@@ -83,10 +83,13 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
@@ -101,7 +104,6 @@ import io.github.finmoor.kuai.core.ChatListener
 import io.github.finmoor.kuai.core.ChatRow
 import io.github.finmoor.kuai.core.ChoiceView
 import io.github.finmoor.kuai.core.Core
-import io.github.finmoor.kuai.core.DiffKind
 import io.github.finmoor.kuai.core.FileView
 import io.github.finmoor.kuai.core.ImageInput
 import io.github.finmoor.kuai.core.LineView
@@ -915,36 +917,9 @@ private fun FileDiff(file: FileView, header: Boolean, key: String, open: Mutable
         }
     }
     if (!expanded || file.lines.isEmpty()) return
-    val added = p.green.copy(alpha = 0.16f)
-    val removed = p.red.copy(alpha = 0.15f)
-    // 行的底色铺满整宽：短的行也和最宽的一样宽，且不窄于卡片
-    BoxWithConstraints(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.surf)) {
-        val wide = maxWidth
-        Column(
-            Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(vertical = 6.dp)
-                .widthIn(min = wide)
-                .width(IntrinsicSize.Max),
-        ) {
-            for (line in file.lines) {
-                val (mark, bg) = when (line.kind) {
-                    DiffKind.ADD -> "+" to added
-                    DiffKind.REMOVE -> "−" to removed
-                    DiffKind.CONTEXT -> " " to Color.Transparent
-                    DiffKind.GAP -> "⋯" to Color.Transparent
-                }
-                Text(
-                    "$mark ${line.text}",
-                    color = if (line.kind == DiffKind.GAP) p.mute else p.fg,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    fontFamily = FontFamily.Monospace,
-                    softWrap = false,
-                    modifier = Modifier.fillMaxWidth().background(bg).padding(horizontal = 10.dp),
-                )
-            }
-        }
+    val digits = remember(file.lines) { digitsOf(file.lines) }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.surf).padding(vertical = 6.dp)) {
+        for (line in file.lines) DiffRow(line, digits, size = 12.sp)
     }
     if (file.more > 0u) {
         Text(stringResource(R.string.more_lines, file.more.toInt()), color = p.mute, fontSize = 12.sp, modifier = Modifier.padding(start = 10.dp))
@@ -966,7 +941,11 @@ private fun ChangesCard(row: ChatRow.Changes, open: MutableMap<String, Boolean>)
             .background(p.surf),
     ) {
         Row(
-            Modifier.fillMaxWidth().clickable { open[row.key] = !expanded }.padding(horizontal = 14.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().clickable {
+                open[row.key] = !expanded
+                // 只改了一个文件：顺带展开它
+                if (!expanded && row.files.size == 1) open["${row.key}/0"] = true
+            }.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -1182,26 +1161,27 @@ private fun AskDock(ask: AskView, agent: String, enabled: Boolean, draft: String
     val picks = remember(ask.id) { mutableStateMapOf<Int, List<String?>>() }
     val fileOpen = remember(ask.id) { mutableStateMapOf<String, Boolean>() }
     val answer = { choice: ChoiceView -> handle.answer(ask.id, choice.id, "") }
+    // 浮在对话上的一张卡片：等待色的边，外面一圈淡淡的光
+    val card = RoundedCornerShape(22.dp)
     Column(
         Modifier
-            .padding(start = 12.dp, end = 12.dp, top = 8.dp)
+            .padding(start = 8.dp, end = 8.dp, top = 4.dp)
             .fillMaxWidth()
-            .heightIn(max = 380.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(p.surf)
-            .border(1.dp, p.waitLine, RoundedCornerShape(18.dp))
+            .heightIn(max = 388.dp)
+            .border(4.dp, p.wait.copy(alpha = 0.08f), RoundedCornerShape(26.dp))
+            .padding(4.dp)
+            .shadow(10.dp, card)
+            .clip(card)
+            .background(p.raised)
+            .border(1.dp, p.waitLine, card)
             .verticalScroll(rememberScrollState())
-            .padding(14.dp),
+            .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         when (val kind = ask.kind) {
             is AskViewKind.Approve -> {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Ico(R.drawable.ic_shield_alert, p.waitText, size = 18.dp)
-                    Text(kind.title, color = p.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    Text(stringResource(R.string.agent_waiting, agent), color = p.mute, fontSize = 12.sp)
-                }
-                if (kind.what.isNotEmpty()) CodeBox(kind.what)
+                AskHead(R.drawable.ic_shield_alert, p.waitText, p.waitBg, kind.title, stringResource(R.string.agent_waiting, agent))
+                if (kind.what.isNotEmpty()) if (kind.shell) CommandBox(kind.what) else CodeBox(kind.what)
                 kind.files.forEachIndexed { index, file ->
                     FileDiff(file, header = kind.files.size > 1, key = "${ask.id}/$index", open = fileOpen)
                 }
@@ -1209,27 +1189,17 @@ private fun AskDock(ask: AskView, agent: String, enabled: Boolean, draft: String
                 Choices(kind.allow, kind.deny, kind.others, enabled, answer)
             }
             is AskViewKind.Plan -> {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Ico(R.drawable.ic_list_todo, p.accText, size = 18.dp)
-                    Text(stringResource(R.string.plan_title), color = p.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                }
+                AskHead(R.drawable.ic_list_todo, p.accText, p.tonal, stringResource(R.string.plan_title))
                 Markdown(kind.md, size = 14.sp)
                 Choices(kind.allow, kind.deny, kind.others, enabled, answer)
             }
             is AskViewKind.Compact -> {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Ico(R.drawable.ic_message_square, p.accText, size = 18.dp)
-                    Text(kind.title, color = p.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    Text(stringResource(R.string.agent_waiting, agent), color = p.mute, fontSize = 12.sp)
-                }
+                AskHead(R.drawable.ic_message_square, p.accText, p.tonal, kind.title, stringResource(R.string.agent_waiting, agent))
                 Text(kind.detail, color = p.mute, fontSize = 13.sp)
                 Choices(kind.compact, kind.keep, emptyList(), enabled, answer)
             }
             is AskViewKind.Question -> {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Ico(R.drawable.ic_message_square, p.accText, size = 18.dp)
-                    Text(kind.title, color = p.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                }
+                AskHead(R.drawable.ic_message_square, p.accText, p.tonal, kind.title)
                 kind.questions.forEachIndexed { q, question ->
                     if (question.header.isNotEmpty()) Text(question.header, color = p.dim, fontSize = 12.sp)
                     Text(question.text, color = p.fg, fontSize = 14.5.sp, lineHeight = 22.sp)
@@ -1271,6 +1241,45 @@ private fun AskDock(ask: AskView, agent: String, enabled: Boolean, draft: String
     }
 }
 
+/** 确认卡的头：带底色的图标块、标题，右边「X 正在等待」。 */
+@Composable
+private fun AskHead(icon: Int, tint: Color, tile: Color, title: String, note: String? = null) {
+    val p = kuai
+    Row(
+        Modifier.padding(bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(Modifier.clip(RoundedCornerShape(10.dp)).background(tile).padding(6.dp)) { Ico(icon, tint, size = 18.dp) }
+        Text(title, color = p.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        if (note != null) Text(note, color = p.mute, fontSize = 12.sp, maxLines = 1)
+    }
+}
+
+/** 要运行的命令：终端的底色，前面一个暗色的 `$`，长的折行。 */
+@Composable
+private fun CommandBox(command: String) {
+    val p = kuai
+    val text = remember(command, p) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = p.termDim)) { append("$ ") }
+            append(command.trimEnd())
+        }
+    }
+    Text(
+        text,
+        color = p.termBright,
+        fontSize = 13.5.sp,
+        lineHeight = 21.sp,
+        fontFamily = FontFamily.Monospace,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(p.termBg)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    )
+}
+
 @Composable
 private fun Choices(allow: ChoiceView?, deny: ChoiceView?, others: List<ChoiceView>, enabled: Boolean, onPick: (ChoiceView) -> Unit) {
     val p = kuai
@@ -1282,17 +1291,19 @@ private fun Choices(allow: ChoiceView?, deny: ChoiceView?, others: List<ChoiceVi
         deny?.let { Button(it.label, primary = false, enabled = enabled, modifier = Modifier.weight(1f)) { pick(it) } }
     }
     others.forEach { choice ->
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 40.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(enabled = enabled) { pick(choice) }
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(choice.label, color = p.mute, fontSize = 13.5.sp, modifier = Modifier.weight(1f))
-            Ico(R.drawable.ic_chevron_right, p.mute, size = 16.dp)
+        Column {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 46.dp)
+                    .clickable(enabled = enabled) { pick(choice) }
+                    .padding(horizontal = 2.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(choice.label, color = p.mute, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Ico(R.drawable.ic_chevron_right, p.mute.copy(alpha = 0.7f), size = 16.dp)
+            }
         }
     }
     asking?.let { choice ->
@@ -1309,14 +1320,20 @@ private fun Button(text: String, primary: Boolean, enabled: Boolean, modifier: M
     val p = kuai
     Box(
         modifier
-            .height(46.dp)
+            .height(48.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(if (primary) p.accFill else p.high)
+            .then(
+                if (primary) {
+                    Modifier.background(Brush.verticalGradient(listOf(p.accHigh, p.accFill)))
+                } else {
+                    Modifier.background(p.high)
+                },
+            )
             .clickable(enabled = enabled, onClick = onClick)
             .alpha(if (enabled) 1f else 0.5f),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = if (primary) p.onAcc else p.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(text, color = if (primary) p.onAcc else p.fg, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 

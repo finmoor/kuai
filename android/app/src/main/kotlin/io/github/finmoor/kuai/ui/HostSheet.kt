@@ -129,8 +129,12 @@ private fun HostLine(host: HostView, hub: HostView?, on: Boolean, onInfo: () -> 
     val status = host.status
     val (dot, words, bad) = hostState(status)
     val waiting = stringResource(R.string.waiting_count, host.waiting.toInt())
+    // 电脑连着时写线路：直连还是经跳板机
+    val route = (status as? HostStatus.Connected)?.takeIf { host.hub }?.let {
+        stringResource(if (it.jump) R.string.route_via_jump else R.string.route_direct)
+    }
     val sub = buildAnnotatedString {
-        withStyle(SpanStyle(color = if (bad) p.red else p.mute)) { append(words) }
+        withStyle(SpanStyle(color = if (bad) p.red else p.mute)) { append(if (route != null) "$words · $route" else words) }
         if (host.waiting > 0u && !on && status is HostStatus.Connected) {
             withStyle(SpanStyle(color = p.mute)) { append(" · ") }
             withStyle(SpanStyle(color = p.waitText)) { append(waiting) }

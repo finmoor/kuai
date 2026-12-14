@@ -262,6 +262,14 @@ fun HostScreen(
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             val status = host.status
             val (dot, word, bad) = hostState(status)
+            val route = detail?.let { d ->
+                when {
+                    !d.hub -> stringResource(R.string.route_hub, d.via)
+                    d.jump.isEmpty() -> stringResource(R.string.route_direct)
+                    status is HostStatus.Connected -> if (status.jump) stringResource(R.string.route_via, d.jump) else stringResource(R.string.route_direct)
+                    else -> stringResource(R.string.route_auto, d.jump)
+                }
+            }
             val color = when {
                 bad -> p.red
                 status is HostStatus.Connected -> p.green
@@ -274,9 +282,14 @@ fun HostScreen(
             ) {
                 Box(Modifier.size(9.dp).background(dot, CircleShape))
                 Text(word, color = color, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                detail?.kuaid?.takeIf { it.isNotEmpty() }?.let { Text("kuaid $it", color = p.mute, fontSize = 13.5.sp) }
             }
             val note = when (status) {
+                // 「kuaid 版本 · 线路 · 用时」：连得慢时看慢在哪
+                is HostStatus.Connected -> detail?.let { d ->
+                    listOfNotNull(d.kuaid.takeIf { it.isNotEmpty() }?.let { "kuaid $it" }, route, d.took.takeIf { it.isNotEmpty() })
+                        .joinToString(" · ")
+                        .takeIf { it.isNotEmpty() }
+                }
                 is HostStatus.Failed -> listOfNotNull(status.reason, lastConnected(host.connectedAt)).joinToString(" · ")
                 is HostStatus.KeyChanged -> stringResource(R.string.key_changed_body)
                 is HostStatus.Revoked -> stringResource(R.string.revoked_body)
@@ -302,13 +315,7 @@ fun HostScreen(
                 Group {
                     Field(stringResource(R.string.host_address), d.address, mono = true)
                     if (d.user.isNotEmpty()) Field(stringResource(R.string.user_name), d.user, mono = true)
-                    val route = when {
-                        !d.hub -> stringResource(R.string.route_hub, d.via)
-                        d.jump.isEmpty() -> stringResource(R.string.route_direct)
-                        status is HostStatus.Connected -> if (status.jump) stringResource(R.string.route_via, d.jump) else stringResource(R.string.route_direct)
-                        else -> stringResource(R.string.route_auto, d.jump)
-                    }
-                    Field(stringResource(R.string.route), route)
+                    Field(stringResource(R.string.route), route ?: "")
                     if (d.hub) Field(stringResource(R.string.host_key), d.hostKey, mono = true)
                 }
                 if (d.hub) {

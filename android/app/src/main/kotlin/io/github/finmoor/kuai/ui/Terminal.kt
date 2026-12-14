@@ -321,7 +321,7 @@ private fun TermCanvas(
 ) {
     val p = kuai
     val density = LocalDensity.current
-    val colors = termColors(p.dark)
+    val colors = termColors(p)
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.MONOSPACE } }
     // 双指缩放调字号：缩放时只改这里的画面，松手后才按新的行列数改终端的大小（程序只重画一次），字号记下来
     var fontSp by remember { mutableFloatStateOf(font) }
@@ -435,9 +435,8 @@ private fun TermCanvas(
 private class TermColors(val bg: Color, val cursor: Int)
 
 @Composable
-private fun termColors(dark: Boolean) = remember(dark) {
-    if (dark) TermColors(Color(0xFF121315), 0xFFD7DAE0.toInt())
-    else TermColors(Color(0xFFFAFBFC), 0xFF383A42.toInt())
+private fun termColors(p: Palette) = remember(p) {
+    TermColors(p.termBg, if (p.dark) 0xFFD7DAE0.toInt() else 0xFF383A42.toInt())
 }
 
 @Composable

@@ -5,12 +5,13 @@ use std::time::Duration;
 
 use fr_channel::Channel;
 use fr_core::i18n::tr;
+use fr_core::patch::LineKind;
 use fr_core::repo::{DiffAsk, End};
 use fr_core::status::{Entry, Kind};
 use futures::StreamExt as _;
 
 use crate::app::{Core, CoreError};
-use crate::chat::{DiffKind, DiffLine};
+use crate::chat::{DiffKind, DiffLine, hunk_line};
 use crate::ssh::runtime;
 
 /// 等仓库的第一份快照最多这么久
@@ -83,48 +84,41 @@ fn kind_of(entry: &Entry) -> ChangeKind {
     }
 }
 
-/// 补丁的原文拆成行：只要各段（`@@` 开头）里的，段与段之间放一行间隔。
+/// 补丁的原文拆成行：各段前面一行 `@@` 段头，每行带行号。
 fn lines_of(patch: &[u8]) -> FileDiff {
-    let text = String::from_utf8_lossy(patch);
+    let files = fr_core::patch::parse(patch);
+    let binary = files.iter().any(|file| file.is_binary());
     let mut lines = Vec::new();
-    let mut in_hunk = false;
     let mut truncated = false;
-    let mut binary = false;
-    for line in text.lines() {
-        if line.starts_with("@@") {
-            if in_hunk {
-                lines.push(DiffLine {
-                    kind: DiffKind::Gap,
-                    text: String::new(),
-                });
+    let hunks = files.iter().flat_map(|file| &file.hunks);
+    'hunks: for (index, hunk) in hunks.enumerate() {
+        let head = hunk_line(
+            (hunk.old_start, hunk.old_count),
+            (hunk.new_start, hunk.new_count),
+            &hunk.section,
+            index == 0,
+        );
+        let body = hunk.lines.iter().map(|line| {
+            let (kind, no) = match line.kind {
+                LineKind::Added => (DiffKind::Add, line.new_no),
+                LineKind::Removed => (DiffKind::Remove, line.old_no),
+                LineKind::Context => (DiffKind::Context, line.new_no),
+            };
+            DiffLine {
+                kind,
+                text: String::from_utf8_lossy(&line.content)
+                    .trim_end_matches('\r')
+                    .to_string(),
+                no: no.unwrap_or(0),
             }
-            in_hunk = true;
-            continue;
-        }
-        if !in_hunk {
-            binary |= line.starts_with("Binary files ") || line == "GIT binary patch";
-            continue;
-        }
-        if line.starts_with("diff --git ") {
-            in_hunk = false;
-            continue;
-        }
-        let (kind, rest) = match line.split_at_checked(1) {
-            Some(("+", rest)) => (DiffKind::Add, rest),
-            Some(("-", rest)) => (DiffKind::Remove, rest),
-            Some((" ", rest)) => (DiffKind::Context, rest),
-            // 「\ No newline at end of file」
-            Some(("\\", _)) => continue,
-            _ => (DiffKind::Context, ""),
-        };
-        if lines.len() >= MAX_LINES {
-            truncated = true;
-            break;
-        }
-        lines.push(DiffLine {
-            kind,
-            text: rest.trim_end_matches('\r').to_string(),
         });
+        for line in head.into_iter().chain(body) {
+            if lines.len() >= MAX_LINES {
+                truncated = true;
+                break 'hunks;
+            }
+            lines.push(line);
+        }
     }
     FileDiff {
         lines,
@@ -260,22 +254,23 @@ mod tests {
 
     #[test]
     fn patch_into_lines() {
-        let patch = b"diff --git a/a.txt b/a.txt\nindex 1..2 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n\\ No newline at end of file\n@@ -9 +9 @@ fn x\n-old\r\n+new\r\n";
+        let patch = b"diff --git a/a.txt b/a.txt\nindex 1..2 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n\\ No newline at end of file\n@@ -9 +9 @@ fn x\n-old\r\n+new\r\n";
         let diff = lines_of(patch);
-        let got: Vec<(DiffKind, &str)> = diff
+        let got: Vec<(DiffKind, &str, u32)> = diff
             .lines
             .iter()
-            .map(|l| (l.kind, l.text.as_str()))
+            .map(|l| (l.kind, l.text.as_str(), l.no))
             .collect();
         assert_eq!(
             got,
             [
-                (DiffKind::Context, "one"),
-                (DiffKind::Remove, "two"),
-                (DiffKind::Add, "TWO"),
-                (DiffKind::Gap, ""),
-                (DiffKind::Remove, "old"),
-                (DiffKind::Add, "new"),
+                (DiffKind::Hunk, "@@ -1,2 +1,2 @@", 0),
+                (DiffKind::Context, "one", 1),
+                (DiffKind::Remove, "two", 2),
+                (DiffKind::Add, "TWO", 2),
+                (DiffKind::Hunk, "@@ -9,1 +9,1 @@ fn x", 0),
+                (DiffKind::Remove, "old", 9),
+                (DiffKind::Add, "new", 9),
             ]
         );
         assert!(!diff.binary && !diff.truncated);

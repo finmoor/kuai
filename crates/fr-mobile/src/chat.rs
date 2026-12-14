@@ -177,6 +177,8 @@ pub struct FileView {
 pub struct DiffLine {
     pub kind: DiffKind,
     pub text: String,
+    /// 行号：删掉的行是旧文件的，别的是新文件的；不知道是 0
+    pub no: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -184,8 +186,36 @@ pub enum DiffKind {
     Add,
     Remove,
     Context,
-    /// 两段之间
+    /// 一段的开头，`text` 是 `@@ -88,6 +88,9 @@` 这样的
+    Hunk,
+    /// 两段之间（不知道从第几行起时代替 `Hunk`）
     Gap,
+}
+
+/// 一段的开头：知道从第几行起是 `@@` 段头，不知道的在两段之间放一行间隔，第一段前面不放。
+pub(crate) fn hunk_line(
+    old: (u32, u32),
+    new: (u32, u32),
+    section: &str,
+    first: bool,
+) -> Option<DiffLine> {
+    if old.0 == 0 && new.0 == 0 {
+        return (!first).then(|| DiffLine {
+            kind: DiffKind::Gap,
+            text: String::new(),
+            no: 0,
+        });
+    }
+    let mut text = format!("@@ -{},{} +{},{} @@", old.0, old.1, new.0, new.1);
+    if !section.is_empty() {
+        text.push(' ');
+        text.push_str(section);
+    }
+    Some(DiffLine {
+        kind: DiffKind::Hunk,
+        text,
+        no: 0,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -414,6 +444,8 @@ pub enum AskViewKind {
         /// 让人选一样的（ACP 程序的登录方式、打开链接）：`title` 照原样写，`allow` 是第一个选项，选项
         /// 都写自己的说法；输入框照常发消息，不当拒绝的原因
         custom: bool,
+        /// `what` 是要运行的命令（不是文件、网址）
+        shell: bool,
     },
     Plan {
         md: Vec<MdBlock>,
@@ -1459,30 +1491,55 @@ fn file_view(path: &str, op: EditOp, hunks: &[Hunk], added: u32, removed: u32) -
     let mut lines = Vec::new();
     let mut total = 0usize;
     for (index, hunk) in hunks.iter().enumerate() {
-        if index > 0 {
-            total += 1;
-            if lines.len() < DIFF_LINES {
-                lines.push(DiffLine {
-                    kind: DiffKind::Gap,
-                    text: String::new(),
-                });
-            }
-        }
-        for line in &hunk.lines {
-            total += 1;
-            if lines.len() >= DIFF_LINES {
-                continue;
-            }
-            let (kind, text) = match line.split_at_checked(1) {
+        let parsed: Vec<(DiffKind, &str)> = hunk
+            .lines
+            .iter()
+            .map(|line| match line.split_at_checked(1) {
                 Some(("+", rest)) => (DiffKind::Add, rest),
                 Some(("-", rest)) => (DiffKind::Remove, rest),
                 Some((_, rest)) => (DiffKind::Context, rest),
                 None => (DiffKind::Context, ""),
-            };
-            lines.push(DiffLine {
-                kind,
-                text: text.to_string(),
-            });
+            })
+            .collect();
+        let count = |skip: DiffKind| parsed.iter().filter(|(kind, _)| *kind != skip).count() as u32;
+        // 不知道从第几行起的（0）不编行号
+        let known = hunk.old_start > 0 || hunk.new_start > 0;
+        let (mut old_no, mut new_no) = (hunk.old_start as u32, hunk.new_start as u32);
+        let head = hunk_line(
+            (hunk.old_start as u32, count(DiffKind::Add)),
+            (hunk.new_start as u32, count(DiffKind::Remove)),
+            "",
+            index == 0,
+        );
+        for line in head
+            .into_iter()
+            .chain(parsed.into_iter().map(|(kind, text)| {
+                let no = match kind {
+                    DiffKind::Remove => {
+                        old_no += 1;
+                        old_no - 1
+                    }
+                    DiffKind::Add => {
+                        new_no += 1;
+                        new_no - 1
+                    }
+                    _ => {
+                        old_no += 1;
+                        new_no += 1;
+                        new_no - 1
+                    }
+                };
+                DiffLine {
+                    kind,
+                    text: text.to_string(),
+                    no: if known { no } else { 0 },
+                }
+            }))
+        {
+            total += 1;
+            if lines.len() < DIFF_LINES {
+                lines.push(line);
+            }
         }
     }
     FileView {
@@ -1793,9 +1850,9 @@ pub(crate) fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
                 true => String::new(),
                 false => detail.clone(),
             };
-            let (what, files) = match ctx.item(&ask.item).map(|item| &item.body) {
+            let (what, files, shell) = match ctx.item(&ask.item).map(|item| &item.body) {
                 Some(body) if let Some(command) = view::command_of(body) => {
-                    (command.to_string(), Vec::new())
+                    (command.to_string(), Vec::new(), true)
                 }
                 Some(Body::Edit { files, .. }) => (
                     String::new(),
@@ -1811,9 +1868,10 @@ pub(crate) fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
                             )
                         })
                         .collect(),
+                    false,
                 ),
-                Some(Body::Tool { target, .. }) => (target.clone(), Vec::new()),
-                _ => (String::new(), Vec::new()),
+                Some(Body::Tool { target, .. }) => (target.clone(), Vec::new(), false),
+                _ => (String::new(), Vec::new(), false),
             };
             AskViewKind::Approve {
                 title: ctx.ask_title(ask),
@@ -1824,6 +1882,7 @@ pub(crate) fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
                 deny,
                 others,
                 custom: *custom,
+                shell,
             }
         }
         AskKind::Plan { text, choices } => {
@@ -1882,8 +1941,10 @@ pub(crate) fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatRow, ChatState, info_of, rows_of, settings_of};
-    use fr_core::agent::{self, Agent, Body, Item, TIER_STANDARD, ToolClass, TurnEnd};
+    use super::{ChatRow, ChatState, DiffKind, file_view, info_of, rows_of, settings_of};
+    use fr_core::agent::{
+        self, Agent, Body, EditOp, Hunk, Item, TIER_STANDARD, ToolClass, TurnEnd,
+    };
 
     fn item(id: &str, body: Body) -> Item {
         Item {
@@ -2106,5 +2167,42 @@ mod tests {
         assert!(!info.busy);
         assert!(info.activity.is_none());
         assert!(info.resume_at.is_none());
+    }
+
+    #[test]
+    fn 改动带行号和段头_不知道起始行的不编号() {
+        let lines = |hunk: &[&str]| hunk.iter().map(|line| line.to_string()).collect();
+        let hunks = [
+            Hunk {
+                old_start: 88,
+                new_start: 88,
+                lines: lines(&[" a", "-b", "+c", "+d", " e"]),
+            },
+            Hunk {
+                old_start: 0,
+                new_start: 0,
+                lines: lines(&["-x"]),
+            },
+        ];
+        let view = file_view("/w/a.py", EditOp::Update, &hunks, 2, 2);
+        let got: Vec<(DiffKind, &str, u32)> = view
+            .lines
+            .iter()
+            .map(|line| (line.kind, line.text.as_str(), line.no))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (DiffKind::Hunk, "@@ -88,3 +88,4 @@", 0),
+                (DiffKind::Context, "a", 88),
+                (DiffKind::Remove, "b", 89),
+                (DiffKind::Add, "c", 89),
+                (DiffKind::Add, "d", 90),
+                (DiffKind::Context, "e", 91),
+                (DiffKind::Gap, "", 0),
+                (DiffKind::Remove, "x", 0),
+            ]
+        );
+        assert_eq!(view.more, 0);
     }
 }
