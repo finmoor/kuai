@@ -1826,7 +1826,7 @@ impl Printer {
                 outln!("{}", tf!("已修改 {files}", files = names.join(tr("、"))));
             }
             Body::Tool { name, target, .. } => outln!("· {name} {target}"),
-            Body::Error { text } => outln!("{}", tf!("出错：{text}", text = text.trim())),
+            Body::Error { text, .. } => outln!("{}", tf!("出错：{text}", text = text.trim())),
             _ => {}
         }
         let _ = std::io::stdout().flush();

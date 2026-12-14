@@ -3,7 +3,7 @@
 use super::*;
 use crate::agent::{Session, Sink};
 use crate::sync::LockExt as _;
-use fr_core::agent::{Info, State, Status};
+use fr_core::agent::{Fail, Idle, Info, State, Status};
 
 fn session() -> (Arc<Session>, Sink) {
     let session = Session::build(
@@ -539,6 +539,7 @@ fn start_args(command: &str, mode: &str) -> StartArgs {
         mode: mode.into(),
         tier: String::new(),
         resume: String::new(),
+        prefs: Default::default(),
     }
 }
 
@@ -611,6 +612,7 @@ fn 快速模式只在选了时带() {
             mode: String::new(),
             tier: tier.into(),
             resume: String::new(),
+            prefs: Default::default(),
         });
         let at = args.iter().position(|arg| arg == "--fast-mode")?;
         args.get(at + 1).cloned()
@@ -756,6 +758,7 @@ fn settings_里设的环境变量交给程序() {
         mode: String::new(),
         tier: String::new(),
         resume: String::new(),
+        prefs: Default::default(),
     };
     let (tree, pipes) = spawn(&start, &[]).unwrap();
     drop(pipes.stdin);
@@ -797,4 +800,346 @@ fn 程序没回答_标准错误有_gbk_的行_也报最后几行() {
     let text = err.to_string();
     assert!(text.ends_with("last line"), "{text}");
     assert_eq!(text.lines().count(), 3, "{text}");
+}
+
+// ---------- 对话可靠性：重试、压缩、一轮的认法、停止、出错归类、用量上限、恢复时问压缩 ----------
+
+fn notices(state: &State) -> Vec<String> {
+    (state.items.iter())
+        .filter_map(|item| match &item.body {
+            Body::Notice { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn errors(state: &State) -> Vec<Body> {
+    (state.items.iter())
+        .filter(|item| matches!(item.body, Body::Error { .. }))
+        .map(|item| item.body.clone())
+        .collect()
+}
+
+fn retry_line(attempt: u64) -> Value {
+    json!({ "type": "system", "subtype": "api_retry", "attempt": attempt, "max_retries": 10,
+        "retry_delay_ms": 8000, "error_status": 529, "error": "server_error" })
+}
+
+#[test]
+fn 重试时写原因和第几次_有了输出后在过程里留一行() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    start_turn(&session);
+    feed(&mut handler, &sink, &[retry_line(1), retry_line(2)]);
+    let retry = state(&session).info.retry.expect("在重试");
+    assert_eq!(
+        (retry.attempt, retry.max, retry.fail),
+        (2, 10, Fail::Overloaded)
+    );
+    assert!(retry.at.is_some_and(|at| at > now_ms()));
+    feed(
+        &mut handler,
+        &sink,
+        &[
+            stream(json!({ "type": "message_start", "message": { "id": "m1" } })),
+            stream(json!({ "type": "content_block_start", "index": 0,
+                "content_block": { "type": "text", "text": "" } })),
+            stream(json!({ "type": "content_block_delta", "index": 0,
+                "delta": { "type": "text_delta", "text": "好了" } })),
+        ],
+    );
+    let after = state(&session);
+    assert_eq!(after.info.retry, None);
+    assert_eq!(notices(&after), ["服务器过载，重试 2 次"]);
+    // 留的那一行在回答前面
+    let at = |pred: &dyn Fn(&Body) -> bool| after.items.iter().position(|item| pred(&item.body));
+    assert!(
+        at(&|body| matches!(body, Body::Notice { .. }))
+            < at(&|body| matches!(body, Body::Assistant { .. }))
+    );
+}
+
+#[test]
+fn 重试用尽_出错的一条写原因和重试次数_合成的回复不当回答() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    start_turn(&session);
+    let text = "API Error: 529 overloaded_error";
+    feed(
+        &mut handler,
+        &sink,
+        &[
+            retry_line(10),
+            json!({ "type": "assistant", "parent_tool_use_id": null, "error": "server_error",
+                "message": { "id": "d1", "model": "<synthetic>",
+                    "content": [{ "type": "text", "text": text }] } }),
+            json!({ "type": "result", "subtype": "success", "is_error": true, "result": text,
+                "num_turns": 1 }),
+        ],
+    );
+    let after = state(&session);
+    assert!(!(after.items.iter()).any(|item| matches!(item.body, Body::Assistant { .. })));
+    let errors = errors(&after);
+    assert_eq!(errors.len(), 1);
+    let Body::Error {
+        text: said,
+        fail,
+        retries,
+        ..
+    } = &errors[0]
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (said.as_str(), *fail, *retries),
+        (text, Fail::Overloaded, 10)
+    );
+    assert_eq!(after.info.retry, None);
+    assert_eq!(after.info.turn, None);
+}
+
+#[test]
+fn 出错按原话归类() {
+    let fail = |text: &str, extra: Value| {
+        let mut value = json!({ "type": "result", "is_error": true, "result": text });
+        if let (Some(value), Some(extra)) = (value.as_object_mut(), extra.as_object()) {
+            value.extend(extra.clone());
+        }
+        result_fail(&value, text)
+    };
+    assert_eq!(fail("Prompt is too long", json!({})), Fail::ContextFull);
+    assert_eq!(
+        fail("Error during compaction: Conversation too long.", json!({})),
+        Fail::Compaction
+    );
+    assert_eq!(
+        fail(
+            "OAuth token has expired",
+            json!({ "api_error_status": 401 })
+        ),
+        Fail::Auth
+    );
+    assert_eq!(
+        fail("Invalid API key · Please run /login", json!({})),
+        Fail::Auth
+    );
+    assert_eq!(
+        fail("x", json!({ "subtype": "error_during_execution" })),
+        Fail::Execution
+    );
+    assert_eq!(
+        fail("API Error: Connection error.", json!({})),
+        Fail::Network
+    );
+    assert_eq!(fail("别的", json!({})), Fail::Other);
+    assert_eq!(error_fail("rate_limit", Some(429)), Fail::RateLimited);
+    assert_eq!(error_fail("unknown", None), Fail::Network);
+    assert_eq!(error_fail("authentication_failed", Some(401)), Fail::Auth);
+}
+
+#[test]
+fn 一轮只按它自己的结果结束_后台任务的不算() {
+    let (session, sink) = session();
+    let mut handler = Handler {
+        turn_ids: vec!["u1".into()],
+        ..Default::default()
+    };
+    start_turn(&session);
+    feed(
+        &mut handler,
+        &sink,
+        &[
+            json!({ "type": "result", "subtype": "success", "is_error": false, "result": "",
+                "num_turns": 0, "origin": { "kind": "task-notification" } }),
+            json!({ "type": "result", "subtype": "success", "is_error": false, "result": "别的",
+                "num_turns": 1, "user_message_uuids": ["u9"], "user_message_uuid": "u9" }),
+        ],
+    );
+    assert!(
+        state(&session).info.turn.is_some(),
+        "别人的结果不结束这一轮"
+    );
+    // 自己的：结束；没逐条报回答的用结果的话
+    feed(
+        &mut handler,
+        &sink,
+        &[
+            json!({ "type": "result", "subtype": "success", "is_error": false, "result": "做完了",
+                "num_turns": 2, "user_message_uuids": ["u1", "u2"], "user_message_uuid": "u1" }),
+        ],
+    );
+    let after = state(&session);
+    assert_eq!(after.info.turn, None);
+    assert!(
+        (after.items.iter())
+            .any(|item| matches!(&item.body, Body::Assistant { text } if text == "做完了"))
+    );
+    assert!(handler.turn_ids.is_empty());
+}
+
+#[test]
+fn 停止只停这一轮_没碰到这一轮的不再显示正在停止() {
+    let ids: Vec<String> = (1..=12).map(|n| format!("u{n}")).collect();
+    let request = interrupt_request(&ids);
+    let named = request["for_user_message_uuids"].as_array().unwrap();
+    assert_eq!(named.len(), STOP_IDS);
+    assert_eq!(named[0], "u1");
+    assert_eq!(named[STOP_IDS - 1], "u12");
+    assert!(
+        interrupt_request(&[])
+            .get("for_user_message_uuids")
+            .is_none()
+    );
+
+    let response = |turn: &str| {
+        json!({ "type": "control_response", "response": {
+            "subtype": "success", "request_id": "k1", "response": { "turn": turn } } })
+    };
+    // spared：这一轮照常（已经完了，在做的是别的）
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    start_turn(&session);
+    session.mark_stopping();
+    handler.pending.insert("k1".into(), Pending::Interrupt);
+    feed(&mut handler, &sink, &[response("spared")]);
+    let after = state(&session);
+    assert_eq!(after.info.stopping, None);
+    assert!(after.info.turn.is_some());
+    // idle：什么也没在做，这一轮按停下收尾
+    handler.pending.insert("k1".into(), Pending::Interrupt);
+    feed(&mut handler, &sink, &[response("idle")]);
+    let after = state(&session);
+    assert_eq!(after.info.turn, None);
+    assert!(after.items.iter().any(|item| matches!(
+        item.body,
+        Body::Turn {
+            outcome: TurnEnd::Stopped,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn 压缩时显示正在压缩_压完写前后大小() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    start_turn(&session);
+    feed(
+        &mut handler,
+        &sink,
+        &[json!({ "type": "system", "subtype": "status", "status": "compacting" })],
+    );
+    assert!(state(&session).info.compacting.is_some());
+    feed(
+        &mut handler,
+        &sink,
+        &[
+            json!({ "type": "system", "subtype": "status", "status": null }),
+            json!({ "type": "system", "subtype": "compact_boundary",
+                "compact_metadata": { "trigger": "auto", "pre_tokens": 412000, "post_tokens": 19000 } }),
+        ],
+    );
+    let after = state(&session);
+    assert_eq!(after.info.compacting, None);
+    assert_eq!(notices(&after), ["对话已压缩 · 上下文 412k → 19k"]);
+}
+
+#[test]
+fn 用量到上限_写明哪一项_别的项的报告不覆盖() {
+    let reset = now_ms() / 1000 + 3600;
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    start_turn(&session);
+    feed(
+        &mut handler,
+        &sink,
+        &[
+            json!({ "type": "rate_limit_event", "rate_limit_info": { "status": "rejected",
+                "rateLimitType": "seven_day", "resetsAt": reset,
+                "unifiedWindows": { "seven_day": { "utilization": 1.0, "resetsAt": reset, "status": "rejected" } } } }),
+            json!({ "type": "rate_limit_event", "rate_limit_info": { "status": "allowed",
+                "rateLimitType": "five_hour", "resetsAt": reset - 100,
+                "unifiedWindows": { "five_hour": { "utilization": 0.2, "resetsAt": reset - 100 } } } }),
+            json!({ "type": "assistant", "parent_tool_use_id": null, "error": "rate_limit",
+                "message": { "id": "d1", "model": "<synthetic>",
+                    "content": [{ "type": "text", "text": "You've hit your weekly limit" }] } }),
+            json!({ "type": "result", "subtype": "success", "is_error": true,
+                "result": "You've hit your weekly limit" }),
+        ],
+    );
+    let after = state(&session);
+    let found = errors(&after);
+    assert!(matches!(
+        &found[..],
+        [Body::Error { fail: Fail::Limit, limit, resets: Some(at), .. }] if limit == "7d" && *at == reset
+    ));
+    assert_eq!(after.info.resume, Some(reset + crate::agent::RESUME_MARGIN));
+
+    // 只是请求太频繁（没有哪项被拒、原话不是用量）：按请求失败，不自动继续
+    let (session, sink) = self::session();
+    let mut handler = Handler::default();
+    start_turn(&session);
+    feed(
+        &mut handler,
+        &sink,
+        &[
+            json!({ "type": "assistant", "parent_tool_use_id": null, "error": "rate_limit",
+                "message": { "id": "d1", "model": "<synthetic>",
+                    "content": [{ "type": "text", "text": "API Error: Rate limit reached" }] } }),
+            json!({ "type": "result", "subtype": "success", "is_error": true,
+                "result": "API Error: Rate limit reached" }),
+        ],
+    );
+    let after = state(&session);
+    assert!(matches!(
+        &errors(&after)[..],
+        [Body::Error {
+            fail: Fail::RateLimited,
+            ..
+        }]
+    ));
+    assert_eq!(after.info.resume, None);
+}
+
+#[test]
+fn 恢复长对话时问要不要压缩_按设置答() {
+    let dialog = json!({ "type": "control_request", "request_id": "r1", "request": {
+        "subtype": "request_user_dialog", "dialog_kind": "resume_return",
+        "payload": { "sessionAgeMinutes": 192, "estimatedTokens": 412000 } } });
+    let answer = |replies: &[Value]| replies[0]["response"]["response"].clone();
+    // 每次询问：问人
+    let (session, sink) = session();
+    let mut handler = Handler {
+        prefs: Prefs::default().with(Some(Idle::Ask), None),
+        ..Default::default()
+    };
+    assert!(feed(&mut handler, &sink, std::slice::from_ref(&dialog)).is_empty());
+    let asks = state(&session).asks;
+    assert!(matches!(
+        &asks[..],
+        [Ask { id, kind: AskKind::Compact { idle: 192, tokens: 412000 }, .. }] if id == "r1"
+    ));
+    // 没人在看（到点自动继续）：保留全部
+    handler.dialog = None;
+    handler.unattended = true;
+    let replies = feed(&mut handler, &sink, std::slice::from_ref(&dialog));
+    assert_eq!(answer(&replies)["result"], "continue");
+    // 压缩后继续、保留全部：直接答
+    for (idle, result) in [(Idle::Compact, "compact"), (Idle::Keep, "continue")] {
+        let (_, sink) = self::session();
+        let mut handler = Handler {
+            prefs: Prefs::default().with(Some(idle), None),
+            ..Default::default()
+        };
+        let replies = feed(&mut handler, &sink, std::slice::from_ref(&dialog));
+        assert_eq!(answer(&replies)["behavior"], "completed");
+        assert_eq!(answer(&replies)["result"], result);
+    }
+    // 别的询问：取消
+    let (_, sink) = self::session();
+    let mut handler = Handler::default();
+    let other = json!({ "type": "control_request", "request_id": "r2", "request": {
+        "subtype": "request_user_dialog", "dialog_kind": "something_else", "payload": {} } });
+    let replies = feed(&mut handler, &sink, &[other]);
+    assert_eq!(answer(&replies)["behavior"], "cancelled");
 }

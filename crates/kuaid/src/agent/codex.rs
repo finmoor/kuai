@@ -14,9 +14,9 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::agent::{
-    Answer, Ask, AskKind, Body, Caps, Choice, ChoiceKind, Command, EditOp, FileEdit, ItemStatus,
-    Limit, Mode, Model, Question, QuestionOption, Set, Status, Tier, Todo, TodoState, ToolClass,
-    TurnEnd,
+    Answer, Ask, AskKind, Body, Caps, Choice, ChoiceKind, Command, EditOp, Fail, FileEdit,
+    ItemStatus, Limit, Mode, Model, Question, QuestionOption, Retry, Set, Status, Tier, Todo,
+    TodoState, ToolClass, TurnEnd,
 };
 use fr_core::i18n::tr;
 use serde_json::{Value, json};
@@ -207,6 +207,10 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
     }
     if !start.tier.is_empty() {
         thread["serviceTier"] = json!(start.tier);
+    }
+    // 自动压缩阈值：只改这个会话（不动 config.toml）
+    if start.prefs.compact_at > 0 {
+        thread["config"] = json!({ "model_auto_compact_token_limit": start.prefs.compact_at });
     }
     let (method, params) = match start.resume.is_empty() {
         true => ("thread/start", thread),
@@ -530,7 +534,10 @@ enum Pending {
     Turn,
     /// `turn/steer`：插进这一轮的那句话（被拒——比如这一轮刚好结束——就标未送达）
     Steer(String),
-    Other,
+    /// `turn/interrupt`：被拒（这一轮已经完了）就不再显示正在停止
+    Interrupt,
+    /// `thread/compact/start`
+    Compact,
 }
 
 /// 下一轮用的（Codex 每一轮带着）。空着的不带，用会话原来的。
@@ -569,6 +576,7 @@ impl Codex {
     }
 
     fn on_line(&self, value: &Value) {
+        self.sink.alive();
         let mut inner = lock(&self.inner);
         let has_method = value.get("method").is_some();
         let has_id = value.get("id").is_some_and(|id| !id.is_null());
@@ -738,7 +746,17 @@ impl Driver for Codex {
         self.request(
             "turn/interrupt",
             json!({ "threadId": thread, "turnId": turn }),
-            Pending::Other,
+            Pending::Interrupt,
+        )
+    }
+
+    /// 压缩对话：Codex 照常报一轮（开始、压缩那一条、结束）。
+    fn compact(&self) -> Result<()> {
+        let thread = lock(&self.inner).handler.thread.clone();
+        self.request(
+            "thread/compact/start",
+            json!({ "threadId": thread }),
+            Pending::Compact,
         )
     }
 
@@ -826,6 +844,13 @@ struct Handler {
     interrupted: bool,
     /// 这一轮是用量到上限停下的
     limited: bool,
+    /// 这一轮报的出错（不再重试的 `error`）：这一轮结束时写成出错的一条（`turn/completed` 自己带着
+    /// 出错的用它的）
+    error: Option<Body>,
+    /// 开始压缩时的上下文大小
+    compact_before: Option<u64>,
+    /// 压完写的那条提示、压缩前多大：下次报上下文时补上压完的大小
+    compacted: Option<(String, Option<u64>)>,
     /// 配置里写的速度档（原样）
     config_tier: Option<String>,
     /// 开会话的预设命令（额度按它找是哪个登录）
@@ -844,8 +869,9 @@ impl Handler {
             match pending {
                 Pending::Turn => {
                     let id = sink.local_id();
+                    let fail = super::guess_fail(&error);
                     let mut item =
-                        sink.new_item(id, ItemStatus::Failed, Body::Error { text: error });
+                        sink.new_item(id, ItemStatus::Failed, Body::failure(error, fail));
                     item.end = Some(item.at);
                     sink.item(item);
                     sink.end_turn(TurnEnd::Failed);
@@ -855,6 +881,8 @@ impl Handler {
                     super::debug_log("codex", &format!("turn/steer 被拒：{error}"));
                     sink.undelivered(&id);
                 }
+                Pending::Interrupt => sink.not_stopping(),
+                Pending::Compact => sink.compact_failed(&error),
                 _ => {}
             }
             return;
@@ -895,7 +923,7 @@ impl Handler {
                     self.turn = Some(turn.to_string());
                 }
             }
-            Pending::Steer(_) | Pending::Other => {}
+            Pending::Steer(_) | Pending::Interrupt | Pending::Compact => {}
         }
     }
 
@@ -959,6 +987,11 @@ impl Handler {
                 if max > 0 {
                     sink.info(|info| info.context = Some(fr_core::agent::Context { used, max }));
                 }
+                // 刚压完：补上压完的大小
+                if let Some((id, before)) = self.compacted.take() {
+                    let text = fr_core::agent_view::compacted_note(before, Some(used));
+                    sink.note(Some(id), text, false);
+                }
             }
             "account/rateLimits/updated" => {
                 on_limits(sink, &params["rateLimits"]);
@@ -983,26 +1016,29 @@ impl Handler {
                 }
             }
             "error" => {
-                let text = params["error"]["message"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string();
-                let retry = params["willRetry"].as_bool() == Some(true);
-                if params["error"]["codexErrorInfo"] == "usageLimitExceeded" {
+                let error = &params["error"];
+                let text = error["message"].as_str().unwrap_or_default().to_string();
+                let fail = codex_fail(&error["codexErrorInfo"], &text);
+                if fail == Fail::Limit {
                     self.limited = true;
                 }
-                let id = sink.local_id();
-                let body = match retry {
-                    true => Body::Notice { text, warn: true },
-                    false => Body::Error { text },
-                };
-                let status = match retry {
-                    true => ItemStatus::Done,
-                    false => ItemStatus::Failed,
-                };
-                let mut item = sink.new_item(id, status, body);
-                item.end = Some(item.at);
-                sink.item(item);
+                // 在重试：写原因、第几次（「Reconnecting... 2/5」），有了输出就不再显示
+                if params["willRetry"].as_bool() == Some(true) {
+                    let (attempt, max) = retry_count(&text).unwrap_or((sink.retries() + 1, 0));
+                    sink.retry(Retry {
+                        attempt,
+                        max,
+                        at: None,
+                        fail,
+                    });
+                    return;
+                }
+                let body = error_body(sink, text, fail);
+                // 这一轮结束时再写（`turn/completed` 带着同一个出错）；没在一轮里的马上写
+                match self.turn {
+                    Some(_) => self.error = Some(body),
+                    None => error_item(sink, body),
+                }
             }
             "turn/completed" => {
                 let turn = &params["turn"];
@@ -1011,20 +1047,46 @@ impl Handler {
                     (Some("failed"), _) => TurnEnd::Failed,
                     _ => TurnEnd::Done,
                 };
-                if end == TurnEnd::Failed
-                    && let Some(message) = turn["error"]["message"].as_str()
-                {
-                    let id = sink.local_id();
-                    let mut item = sink.new_item(
-                        id,
-                        ItemStatus::Failed,
-                        Body::Error {
-                            text: message.to_string(),
-                        },
+                let error = &turn["error"];
+                let reported = (error["message"].as_str())
+                    .filter(|message| !message.trim().is_empty())
+                    .map(|message| {
+                        let fail = codex_fail(&error["codexErrorInfo"], message);
+                        error_body(sink, message.to_string(), fail)
+                    });
+                let body = match end {
+                    TurnEnd::Failed => reported.or(self.error.take()),
+                    _ => self.error.take(),
+                };
+                let limited = std::mem::take(&mut self.limited)
+                    || matches!(
+                        &body,
+                        Some(Body::Error {
+                            fail: Fail::Limit,
+                            ..
+                        })
                     );
-                    item.end = Some(item.at);
-                    sink.item(item);
+                let limit = (limited && end == TurnEnd::Failed)
+                    .then(|| full_limit(&sink.current().limits))
+                    .flatten();
+                if let Some(mut body) = body {
+                    if let Body::Error {
+                        fail,
+                        limit: name,
+                        resets,
+                        ..
+                    } = &mut body
+                        && limited
+                    {
+                        *fail = Fail::Limit;
+                        if let Some((full, at)) = &limit {
+                            *name = full.clone();
+                            *resets = *at;
+                        }
+                    }
+                    error_item(sink, body);
                 }
+                self.error = None;
                 for id in self.asks.keys() {
                     sink.answered(id);
                 }
@@ -1033,12 +1095,7 @@ impl Handler {
                 self.interrupted = false;
                 sink.end_turn(end);
                 // 用量到上限停下的：用满的那项重置后自动接着做
-                let limited = std::mem::take(&mut self.limited)
-                    || turn["error"]["codexErrorInfo"] == "usageLimitExceeded";
-                if limited
-                    && end == TurnEnd::Failed
-                    && let Some(at) = limit_reset(&sink.current().limits)
-                {
+                if let Some((_, Some(at))) = limit {
                     sink.limit_reset(at);
                 }
             }
@@ -1049,6 +1106,20 @@ impl Handler {
     fn on_item(&mut self, sink: &Sink, item: &Value, completed: bool) {
         let id = item["id"].as_str().unwrap_or_default().to_string();
         if id.is_empty() {
+            return;
+        }
+        // 压缩对话：开始时显示正在压缩，压完写一条（压完的大小等下次报上下文时补上）
+        if item["type"] == "contextCompaction" {
+            if !completed {
+                self.compact_before = sink.current().context.map(|context| context.used);
+                sink.compacting(true);
+                return;
+            }
+            let before = self.compact_before.take();
+            sink.compacting(false);
+            let text = fr_core::agent_view::compacted_note(before, None);
+            let id = sink.note(Some(id), text, false);
+            self.compacted = Some((id, before));
             return;
         }
         let Some((body, mut status)) = item_body(item, completed) else {
@@ -1427,13 +1498,6 @@ fn item_body(item: &Value, completed: bool) -> Option<(Body, ItemStatus)> {
             running,
         ),
         "plan" => (Body::Plan { text: text("text") }, running),
-        "contextCompaction" if completed => (
-            Body::Notice {
-                text: tr("对话已压缩").to_string(),
-                warn: false,
-            },
-            ItemStatus::Done,
-        ),
         _ => return None,
     };
     Some(body)
@@ -1552,19 +1616,84 @@ fn on_limits(sink: &Sink, limits: &Value) {
     }
 }
 
-/// 用量到上限停下后，等哪个时刻再接着做：用满了的那档重置；程序说用满了、各档却都没到 100 的
-/// （只报了别的档），等用得最多的那档重置。
-fn limit_reset(limits: &[Limit]) -> Option<u64> {
+/// 用量到上限停下后，是哪一档、等哪个时刻再接着做：用满了的那档（几档都满了的等最晚重置的）；
+/// 程序说用满了、各档却都没到 100 的（只报了别的档），用得最多的那档。不知道重置时刻的不自动继续。
+fn full_limit(limits: &[Limit]) -> Option<(String, Option<u64>)> {
     let full = (limits.iter())
         .filter(|limit| limit.used >= 100)
-        .filter_map(|limit| limit.resets)
-        .max();
-    full.or_else(|| {
-        (limits.iter())
-            .filter(|limit| limit.resets.is_some())
-            .max_by_key(|limit| limit.used)
-            .and_then(|limit| limit.resets)
-    })
+        .max_by_key(|limit| limit.resets);
+    let limit = full.or_else(|| limits.iter().max_by_key(|limit| limit.used))?;
+    Some((limit.name.clone(), limit.resets))
+}
+
+/// 出错的那一条；请求失败的写上这一轮重试了几次。
+fn error_body(sink: &Sink, text: String, fail: Fail) -> Body {
+    let mut body = Body::failure(text, fail);
+    if let Body::Error { retries, .. } = &mut body
+        && fail.transient()
+    {
+        *retries = sink.retries();
+    }
+    body
+}
+
+fn error_item(sink: &Sink, body: Body) {
+    let mut item = sink.new_item(sink.local_id(), ItemStatus::Failed, body);
+    item.end = Some(item.at);
+    sink.item(item);
+}
+
+/// 重试的第几次：「Reconnecting... 2/5」里的 (2, 5)。
+fn retry_count(text: &str) -> Option<(u32, u32)> {
+    let slash = text.rfind('/')?;
+    let digits = |s: &str| -> Option<u32> { s.parse().ok() };
+    let before = &text[..slash];
+    let start = before
+        .rfind(|c: char| !c.is_ascii_digit())
+        .map_or(0, |at| at + 1);
+    let after = &text[slash + 1..];
+    let end = after
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(after.len());
+    Some((digits(&before[start..])?, digits(&after[..end])?))
+}
+
+/// Codex 的出错类别（`codexErrorInfo`）归类；没给的按原话猜。
+fn codex_fail(info: &Value, text: &str) -> Fail {
+    if let Some(kind) = info.as_str() {
+        return match kind {
+            "contextWindowExceeded" => Fail::ContextFull,
+            "usageLimitExceeded"
+            | "sessionBudgetExceeded"
+            | "apiKeySpendLimitExceeded"
+            | "projectSpendLimitExceeded"
+            | "organizationSpendLimitExceeded" => Fail::Limit,
+            "rateLimitExceeded" => Fail::RateLimited,
+            "serverOverloaded" | "flexUnavailable" | "policyCapacityUnavailable" => {
+                Fail::Overloaded
+            }
+            "internalServerError" => Fail::Server,
+            "unauthorized" => Fail::Auth,
+            "cyberPolicy" | "bioPolicy" | "misalignmentPolicyViolation" | "inferenceHookDenied" => {
+                Fail::Refused
+            }
+            "sandboxError" => Fail::Execution,
+            _ => super::guess_fail(text),
+        };
+    }
+    let Some((kind, detail)) = info.as_object().and_then(|object| object.iter().next()) else {
+        return super::guess_fail(text);
+    };
+    let by_status = (detail["httpStatusCode"].as_u64())
+        .map(Fail::of_status)
+        .filter(|fail| !fail.is_other());
+    match kind.as_str() {
+        "httpConnectionFailed"
+        | "responseStreamConnectionFailed"
+        | "responseStreamDisconnected" => by_status.unwrap_or(Fail::Network),
+        "responseTooManyFailedAttempts" => by_status.unwrap_or(Fail::Server),
+        _ => by_status.unwrap_or_else(|| super::guess_fail(text)),
+    }
 }
 
 /// 记下标准错误的最后几行，去掉颜色（按字节读，照 `decode` 解：中文 Windows 上报错是 GBK 的，见

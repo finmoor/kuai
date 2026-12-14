@@ -30,8 +30,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::agent::{
-    Agent, Answer, Ask, Body, Caps, CapsAsk, Changed, Event, History, HistoryAsk, Image, Info,
-    Item, ItemStatus, NewImage, Open, Queued, Set, State, Status, TurnEnd,
+    Agent, Answer, Ask, AskKind, Body, Caps, CapsAsk, Changed, Event, Fail, History, HistoryAsk,
+    Idle, Image, Info, Item, ItemStatus, NewImage, Open, Queued, Retry, Set, State, Status,
+    TurnEnd,
 };
 use fr_core::i18n::tr;
 use fr_core::protocol::{ArchiveReason, Archived, Response, TermInfo};
@@ -54,6 +55,12 @@ const RESUME_STALE: u64 = 24 * 3600;
 /// 自动继续时程序起不来：隔这么久（秒）再试，一共试 [`RESUME_TRIES`] 次
 const RESUME_RETRY: u64 = 60;
 const RESUME_TRIES: u32 = 3;
+/// 恢复长对话前问要不要压缩（Codex、OpenCode，见 [`Session::idle_ask`]）：闲置这么久（毫秒）以上
+const IDLE_ASK_AFTER: u64 = 3600 * 1000;
+/// 同上：上下文这么大（token）以上
+const IDLE_ASK_TOKENS: u64 = 200_000;
+/// 盯未响应、停止未生效（[`Agents::watch`]）多久看一次
+const WATCH_EVERY: Duration = Duration::from_secs(2);
 /// `chat.caps` 读到的存多久
 const CAPS_KEPT: Duration = Duration::from_secs(600);
 /// 新工作树的准备命令最多运行多久，到了结束掉、照样启动程序
@@ -84,6 +91,8 @@ pub(crate) struct Message {
     pub id: String,
     pub text: String,
     pub images: Vec<SavedImage>,
+    /// 没人在看：用量重置后 kuaid 替他说的「继续」。程序这时问要不要压缩，按设置答、不等人
+    pub unattended: bool,
 }
 
 /// 存下的一张图。
@@ -118,6 +127,54 @@ pub(crate) struct StartArgs {
     pub tier: String,
     /// 接着程序那边的这个会话
     pub resume: String,
+    /// 会话的两项设置
+    pub prefs: Prefs,
+}
+
+/// 会话的两项设置（[`fr_core::agent::Send::idle`]、[`fr_core::agent::Send::compact_at`]）：每句话
+/// 带来，按会话记，也记成这台主机新会话的默认（手机不带）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Prefs {
+    /// 恢复闲置的长对话时怎么办；没人设过的是保留全部（不问，同以前）
+    #[serde(default = "keep")]
+    pub idle: Idle,
+    /// 自动压缩阈值（token）；0 是跟随程序自己的设置
+    #[serde(default)]
+    pub compact_at: u64,
+}
+
+fn keep() -> Idle {
+    Idle::Keep
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            idle: Idle::Keep,
+            compact_at: 0,
+        }
+    }
+}
+
+impl Prefs {
+    /// 照这句话带来的改（没带的不动）。
+    fn with(mut self, idle: Option<Idle>, compact_at: Option<u64>) -> Prefs {
+        if let Some(idle) = idle {
+            self.idle = idle;
+        }
+        if let Some(at) = compact_at {
+            self.compact_at = at;
+        }
+        self
+    }
+
+    /// 要不要问、压缩：认不得的当保留全部。
+    pub fn idle(&self) -> Idle {
+        match self.idle {
+            Idle::Other => Idle::Keep,
+            idle => idle,
+        }
+    }
 }
 
 /// 给程序多设的环境变量：会话编号（`KUAI_TERM`，见 [`StartArgs::term`]）。OpenCode 的服务几个会话
@@ -138,6 +195,11 @@ pub(crate) trait Driver: Send + Sync {
     fn set(&self, set: &Set) -> Result<()>;
     /// 结束程序（不再调 [`Sink::exited`] 报错）
     fn kill(&self);
+    /// 强制结束（`chat.kill`：停不下、未响应）：同 [`Self::kill`]；OpenCode 几个会话共用的服务没有别的
+    /// 会话在干活时一起结束
+    fn force(&self) {
+        self.kill();
+    }
     /// 程序的进程号，和结束会话时它跟不跟着结束（OpenCode 几个会话共用一个服务，不结束）。休眠前看
     /// 它下面有没有命令在跑、占了多少内存。不知道是 None
     fn process(&self) -> Option<(u32, bool)> {
@@ -155,6 +217,16 @@ pub(crate) trait Driver: Send + Sync {
     }
     /// 撤回留在驱动这边、还没发给程序的这句（`id` 是 [`Message::id`]）；撤回了回 true
     fn unqueue(&self, _id: &str) -> bool {
+        false
+    }
+    /// 会话的设置变了（[`Prefs`]）：Claude Code 马上改自动压缩阈值，别的下次启动时用
+    fn prefs(&self, _prefs: Prefs) {}
+    /// 压缩对话（`chat.compact`；恢复长对话时选了压缩）。压缩照常是一轮：程序报开始、结束
+    fn compact(&self) -> Result<()> {
+        bail!(tr("此程序不支持压缩对话"))
+    }
+    /// 压缩排在下一句话之前做（OpenCode）：叫它压缩后马上交出排着的话，不用等压完
+    fn compact_queues(&self) -> bool {
         false
     }
 }
@@ -206,6 +278,12 @@ struct Meta {
     /// [`Core::unsent`]：kuaid 退出时还没交给程序的话，下次读出来改成没送达的一条
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unsent: Vec<Unsent>,
+    /// [`Core::prefs`]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prefs: Option<Prefs>,
+    /// [`Info::context`]：kuaid 重启后恢复长对话时照它判断要不要问压缩
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context: Option<fr_core::agent::Context>,
 }
 
 /// 收下了、还没交给程序的一句话（[`Info::queued`] 里的那些）。存进 `meta.json`：程序退出、kuaid
@@ -294,6 +372,12 @@ struct Core {
     meta_failed: bool,
     /// 已经提示过记录保存失败（两份都写成功后清掉，再失败再提示）
     unsaved_warned: bool,
+    /// 程序最近一次有输出（[`Sink::alive`]）：未响应从它算起
+    last_output: Instant,
+    /// 会话的两项设置（最近一句话带来的）
+    prefs: Prefs,
+    /// 这一轮重试了：为什么、第几次（有了输出时在过程里留一行，见 [`Session::apply`]）
+    retried: Option<(Fail, u32)>,
 }
 
 pub struct Session {
@@ -318,6 +402,8 @@ pub struct Session {
     /// 启动程序时要人答的（ACP 程序要先登录，见 [`Sink::ask_while_starting`]）：驱动还没有，回答
     /// 交给在启动的线程
     starting_answers: Mutex<Option<std::sync::mpsc::Sender<Answer>>>,
+    /// 下一句话交出去时不问要不要压缩（刚答过、刚压缩完，见 [`Session::idle_ask`]）
+    skip_idle: std::sync::atomic::AtomicBool,
 }
 
 /// 等代理时排着的事。
@@ -335,6 +421,26 @@ struct Hold {
     items: Vec<Held>,
     /// 新工作树的准备命令（[`fr_core::store::WorktreeSetup::prep`]）：先运行它，再等代理、启动程序
     prep: Option<String>,
+    /// 恢复长对话前排着：在等回答、在压缩（见 [`Session::idle_ask`]）
+    idle: Option<IdleWait>,
+}
+
+/// 恢复长对话前怎么办（[`Session::idle_ask`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IdlePlan {
+    /// 问：闲置了多久（分钟）、上下文多大
+    Ask { idle: u64, tokens: u64 },
+    /// 先压缩
+    Compact,
+}
+
+/// 恢复长对话前排着的话在等什么（[`Hold::idle`]）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum IdleWait {
+    /// 等回答这件事（[`AskKind::Compact`] 的编号）
+    Asking(String),
+    /// 在压缩：这一轮结束后交出排着的话
+    Compacting,
 }
 
 /// 排着的话怎么拿掉（[`Session::drop_held`]）。
@@ -457,6 +563,89 @@ impl Sink {
         });
     }
 
+    /// 程序有输出（驱动每读到一行、一件事调一次）：未响应从这时重新算，提示去掉。
+    pub fn alive(&self) {
+        self.with(|session, core| {
+            core.last_output = Instant::now();
+            if core.state.info.silent.is_some() {
+                let mut info = core.state.info.clone();
+                info.silent = None;
+                session.apply(core, vec![Event::Info(Box::new(info))]);
+            }
+        });
+    }
+
+    /// 程序在重试请求。有了输出就不再显示（重试过的在过程里留一行），见 [`Session::apply`]。
+    pub fn retry(&self, retry: Retry) {
+        self.with(|session, core| {
+            core.retried = Some((retry.fail, retry.attempt));
+            let mut info = core.state.info.clone();
+            info.retry = Some(retry);
+            session.apply(core, vec![Event::Info(Box::new(info))]);
+        });
+    }
+
+    /// 这一轮重试了几次（出错的那一条写上）。
+    pub fn retries(&self) -> u32 {
+        self.with(|_, core| core.retried.map_or(0, |(_, n)| n))
+            .unwrap_or(0)
+    }
+
+    /// 开始、结束压缩对话。结束时没在一轮里的（Kuai 叫它压的、它没报一轮），排着等压完的话接着交。
+    pub fn compacting(&self, on: bool) {
+        let ended = self
+            .with(|session, core| {
+                let mut info = core.state.info.clone();
+                info.compacting = match on {
+                    true => info.compacting.or(Some(now_ms())),
+                    false => None,
+                };
+                let ended = !on && core.state.info.compacting.is_some() && info.turn.is_none();
+                if info != core.state.info {
+                    session.apply(core, vec![Event::Info(Box::new(info))]);
+                }
+                ended
+            })
+            .unwrap_or(false);
+        if ended && let Some(session) = self.0.upgrade() {
+            session.after_turn();
+        }
+    }
+
+    /// 叫程序压缩没压成：写一句原因，在等压完的排着的话照样交。
+    pub fn compact_failed(&self, error: &str) {
+        let text = match error.trim() {
+            "" => tr("压缩对话失败").to_string(),
+            error => fr_core::tf!("压缩对话失败：{err}", err = error),
+        };
+        self.note(None, text, true);
+        self.compacting(false);
+        if let Some(session) = self.0.upgrade() {
+            session.after_turn();
+        }
+    }
+
+    /// 不再停：程序说这一轮已经完了（Claude Code 回的 `spared`、`idle`）。
+    pub fn not_stopping(&self) {
+        self.info(|info| {
+            info.stopping = None;
+            info.stuck = false;
+        });
+    }
+
+    /// 写一条提示（属于这一轮），返回它的编号；同编号的改那一条。
+    pub fn note(&self, id: Option<String>, text: String, warn: bool) -> String {
+        let id = id.unwrap_or_else(|| self.local_id());
+        let mut item = self.new_item(id.clone(), ItemStatus::Done, Body::Notice { text, warn });
+        if let Some(old) = self.get(&id) {
+            item.at = old.at;
+            item.turn = old.turn;
+        }
+        item.end = Some(item.at);
+        self.item(item);
+        id
+    }
+
     /// 这一条现在的样子。
     pub fn get(&self, id: &str) -> Option<Item> {
         self.with(|_, core| core.state.item(id).cloned()).flatten()
@@ -521,6 +710,7 @@ impl Sink {
             if core.state.info.turn.is_none() {
                 core.turn += 1;
                 core.base = Status::Running;
+                core.retried = None;
                 let mut info = core.state.info.clone();
                 info.turn = Some(now_ms());
                 session.apply(core, vec![Event::Info(Box::new(info))]);
@@ -550,10 +740,15 @@ impl Sink {
             })));
             let mut info = core.state.info.clone();
             info.turn = None;
+            clear_live(&mut info);
+            core.retried = None;
             events.push(Event::Info(Box::new(info)));
             core.base = Status::Idle;
             session.apply(core, events);
         });
+        if let Some(session) = self.0.upgrade() {
+            session.after_turn();
+        }
     }
 
     /// 用量到上限了，`resets`（1970 年以来的秒数）重置：过一会儿自动接着做。
@@ -639,16 +834,16 @@ impl Sink {
                 at: now,
                 end: Some(now),
                 status: ItemStatus::Failed,
-                body: Body::Error {
-                    text: error.clone(),
-                },
+                body: Body::error(error.clone()),
             })));
             info.error = error.clone();
         }
         info.turn = None;
+        clear_live(&mut info);
+        core.retried = None;
         events.push(Event::Info(Box::new(info)));
-        for ask in core.state.asks.clone() {
-            events.push(Event::Answered { id: ask.id });
+        for id in program_asks(&core) {
+            events.push(Event::Answered { id });
         }
         core.base = match error {
             Some(_) => Status::Failed,
@@ -668,6 +863,101 @@ impl Sink {
             })
             .collect();
         session.undelivered(&mut core, lost);
+        drop(core);
+        // 在等压缩完的：压不成了，排着的话照样交
+        session.after_turn();
+    }
+}
+
+/// 程序没说是哪类出错时，按原话猜（各家通用的说法）；猜不出是 [`Fail::Other`]，照原话显示。
+pub(crate) fn guess_fail(text: &str) -> Fail {
+    let lower = text.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+    if has(&[
+        "context length",
+        "context window",
+        "maximum context",
+        "prompt is too long",
+        "too many tokens",
+    ]) {
+        Fail::ContextFull
+    } else if has(&["overloaded", "service unavailable", "server is busy"]) {
+        Fail::Overloaded
+    } else if has(&["rate limit", "rate_limit", "too many requests"]) {
+        Fail::RateLimited
+    } else if has(&["usage limit", "quota", "credits"]) {
+        Fail::Limit
+    } else if has(&[
+        "unauthorized",
+        "authentication",
+        "invalid api key",
+        "not logged in",
+        "token has expired",
+    ]) {
+        Fail::Auth
+    } else if has(&["internal server error", "bad gateway", "gateway timeout"]) {
+        Fail::Server
+    } else if has(&[
+        "connection",
+        "network",
+        "timed out",
+        "timeout",
+        "econnreset",
+        "fetch failed",
+        "stream disconnected",
+    ]) {
+        Fail::Network
+    } else {
+        Fail::Other
+    }
+}
+
+/// 一轮里才有的那些（重试、压缩、停止、未响应）：一轮结束、程序退出时清掉。
+fn clear_live(info: &mut Info) {
+    info.retry = None;
+    info.compacting = None;
+    info.stopping = None;
+    info.stuck = false;
+    info.silent = None;
+}
+
+/// kuaid 自己问的（恢复长对话前要不要压缩）的编号开头：程序退出、被结束时不跟着收起。
+const IDLE_ASK: &str = "idle-";
+
+/// 程序问的那些（程序退出、被结束时收起；kuaid 自己问的留着，见 [`IDLE_ASK`]）。
+fn program_asks(core: &Core) -> Vec<String> {
+    (core.state.asks.iter())
+        .filter(|ask| !ask.id.starts_with(IDLE_ASK))
+        .map(|ask| ask.id.clone())
+        .collect()
+}
+
+/// 对话里最后一次有动静的时刻（毫秒）：说话、回答、工具、一轮结束。提示（休眠、转交写的）不算。
+fn last_activity(items: &[Item]) -> u64 {
+    (items.iter().rev())
+        .filter(|item| !matches!(item.body, Body::Notice { .. }))
+        .take(50)
+        .map(|item| item.end.unwrap_or(item.at))
+        .max()
+        .unwrap_or(0)
+}
+
+/// 程序在跑一个工具（命令、子任务……）：这时没有输出不算未响应。
+fn tool_running(core: &Core) -> bool {
+    (core.state.items.iter().rev().take(200))
+        .any(|item| item.running() && fr_core::agent_view::is_tool(item))
+}
+
+/// 这件事是程序的输出（说的话、思考、工具），在重试的就算重试成了；出错算重试没成。
+fn output_kind(event: &Event) -> Option<bool> {
+    match event {
+        Event::Append { .. } => Some(true),
+        Event::Item(item) => match &item.body {
+            Body::Error { .. } => Some(false),
+            Body::Notice { .. } | Body::Turn { .. } | Body::User { .. } | Body::Unknown => None,
+            _ => Some(true),
+        },
+        _ => None,
     }
 }
 
@@ -783,6 +1073,11 @@ impl Session {
     /// 照着改、记下、攒着推出去。
     fn apply(self: &Arc<Self>, core: &mut Core, events: Vec<Event>) {
         for event in events {
+            if let Some(succeeded) = output_kind(&event)
+                && (core.state.info.retry.is_some() || core.retried.is_some())
+            {
+                self.retry_over(core, succeeded);
+            }
             let logged = match &event {
                 Event::Item(item) if !item.running() => Some((**item).clone()),
                 _ => None,
@@ -831,6 +1126,34 @@ impl Session {
                 }
             });
         }
+    }
+
+    /// 重试以后有了输出：不再显示在重试；重试成了的在过程里留一行「服务器过载，重试 2 次」（没成的，
+    /// 出错的那一条自己写着重试了几次）。
+    fn retry_over(self: &Arc<Self>, core: &mut Core, succeeded: bool) {
+        let retried = core.retried.take();
+        let mut events = Vec::new();
+        if core.state.info.retry.is_some() {
+            let mut info = core.state.info.clone();
+            info.retry = None;
+            events.push(Event::Info(Box::new(info)));
+        }
+        if succeeded && let Some((fail, times)) = retried.filter(|(_, times)| *times > 0) {
+            core.next_local += 1;
+            let now = now_ms();
+            events.push(Event::Item(Box::new(Item {
+                id: format!("k{}", core.next_local),
+                turn: core.turn,
+                at: now,
+                end: Some(now),
+                status: ItemStatus::Done,
+                body: Body::Notice {
+                    text: fr_core::agent_view::retried_note(fail, times),
+                    warn: true,
+                },
+            })));
+        }
+        self.apply(core, events);
     }
 
     /// 程序在哪个工作树里干活：改的文件、命令的工作目录换了地方，就认一下它在哪个工作树；是这个
@@ -964,6 +1287,8 @@ impl Session {
             preface: core.preface.clone().unwrap_or_default(),
             made: core.made.clone(),
             unsent: core.unsent.clone(),
+            prefs: Some(core.prefs).filter(|prefs| *prefs != Prefs::default()),
+            context: info.context,
         }
     }
 
@@ -1162,6 +1487,7 @@ impl Session {
                 mode: info.mode,
                 tier: info.tier,
                 resume: info.session,
+                prefs: core.prefs,
             }
         };
         let sink = self.sink();
@@ -1181,6 +1507,7 @@ impl Session {
             return Err(ApiError::not_found(tr("会话已结束")));
         }
         core.started = Some(Instant::now());
+        core.last_output = Instant::now();
         *lock(&self.driver) = Some(driver.clone());
         Ok(driver)
     }
@@ -1210,7 +1537,9 @@ impl Session {
         };
         let said = (core.state.items.iter().rev())
             .find(|item| !undelivered(item))
-            .is_some_and(|item| matches!(&item.body, Body::Error { text: last } if last == text));
+            .is_some_and(
+                |item| matches!(&item.body, Body::Error { text: last, .. } if last == text),
+            );
         if !said {
             core.next_local += 1;
             let now = now_ms();
@@ -1220,9 +1549,7 @@ impl Session {
                 at: now,
                 end: Some(now),
                 status: ItemStatus::Failed,
-                body: Body::Error {
-                    text: text.to_string(),
-                },
+                body: Body::error(text),
             })));
         }
         self.apply(core, events);
@@ -1349,7 +1676,7 @@ impl Session {
     ) -> Option<(String, Vec<SavedImage>)> {
         let mut hold = lock(&self.held);
         let ready = lock(&self.driver).is_some() || crate::proxy::blocked().is_none();
-        if !hold.busy && hold.prep.is_none() && ready {
+        if !hold.busy && hold.prep.is_none() && hold.idle.is_none() && ready {
             return Some((text, images));
         }
         let id = {
@@ -1446,9 +1773,18 @@ impl Session {
         if start && let Err(err) = self.driver() {
             debug_log("proxy", &format!("{} {err:#}", self.id));
         }
+        self.deliver_held();
+    }
+
+    /// 依次交出排着的话（要启动程序的先启动）。交到一半又排上了（恢复长对话前要问、要压缩，见
+    /// [`Self::idle_ask`]）的停下，剩下的等那边交。
+    fn deliver_held(self: &Arc<Self>) {
         loop {
             let next = {
                 let mut hold = lock(&self.held);
+                if hold.idle.is_some() {
+                    return;
+                }
                 if hold.items.is_empty() {
                     *hold = Hold::default();
                     return;
@@ -1629,11 +1965,24 @@ impl Session {
     /// `chat.unqueue`：撤回还排着、没交给程序的一句（等代理、准备命令时排的；留在驱动这边的，见
     /// [`Driver::queues`]），返回原文和附的图，客户端放回输入框。已经交给程序的撤回不了。
     fn unqueue(self: &Arc<Self>, queued: &str) -> Result<(String, Vec<NewImage>)> {
-        let held = {
+        let (held, withdrawn) = {
             let mut hold = lock(&self.held);
             let at = hold.items.iter().position(|held| held.id == queued);
-            at.map(|at| hold.items.remove(at))
+            let held = at.map(|at| hold.items.remove(at));
+            // 排着等问要不要压缩的都撤回了：不再问
+            let withdrawn = match &hold.idle {
+                Some(IdleWait::Asking(ask)) if held.is_some() && hold.items.is_empty() => {
+                    let ask = ask.clone();
+                    *hold = Hold::default();
+                    Some(ask)
+                }
+                _ => None,
+            };
+            (held, withdrawn)
         };
+        if let Some(ask) = withdrawn {
+            self.sink().answered(&ask);
+        }
         let (text, images) = match held {
             Some(held) => (held.text, held.images),
             None => {
@@ -1721,6 +2070,14 @@ impl Session {
                 (true, true) => Delivery::Steer,
                 (true, false) => Delivery::Queue,
             };
+            // 闲置久了的长对话：先问要不要压缩、先压缩（这句话先排着）
+            if how == Delivery::Start
+                && let Some(idle) = self.idle_ask(&core, plan.is_some())
+            {
+                drop(core);
+                self.park_idle(id, text, images, idle, &driver);
+                return Ok(());
+            }
             let mut info = core.state.info.clone();
             let mut events = Vec::new();
             match how {
@@ -1769,7 +2126,12 @@ impl Session {
             Some(preface) => format!("{preface}\n{text}"),
             None => text,
         };
-        let message = Message { id, text, images };
+        let message = Message {
+            id,
+            text,
+            images,
+            unattended: plan.is_some(),
+        };
         if let Err(err) = driver.send(&message, how) {
             // 没交出去：这句话标「未送达」，垫的下次再垫；新开的这一轮算失败，插话的不影响在干的这一轮
             let mut core = lock(&self.core);
@@ -1802,6 +2164,270 @@ impl Session {
             return Err(err);
         }
         Ok(())
+    }
+
+    /// 恢复闲置的长对话（Codex、OpenCode；Claude Code 自己问）：这句话交出去前要不要先问、先压缩。
+    /// 闲置超过 [`IDLE_ASK_AFTER`]、上下文超过 [`IDLE_ASK_TOKENS`] 才问；设置是保留全部的不问，
+    /// 压缩后继续的直接压。`unattended`：没人在看（到点自动继续）时不问，按保留全部。OpenCode 设了
+    /// 自动压缩阈值的，到了阈值也先压（它几个会话共用一个服务，阈值设不到会话上）。刚答过、刚压完的
+    /// 不再问。
+    fn idle_ask(&self, core: &Core, unattended: bool) -> Option<IdlePlan> {
+        if !matches!(self.agent, Agent::Codex | Agent::OpenCode)
+            || self.skip_idle.swap(false, Ordering::SeqCst)
+        {
+            return None;
+        }
+        let used = core.state.info.context.map_or(0, |context| context.used);
+        let prefs = core.prefs;
+        if self.agent == Agent::OpenCode && prefs.compact_at > 0 && used >= prefs.compact_at {
+            return Some(IdlePlan::Compact);
+        }
+        let idle = now_ms().saturating_sub(last_activity(&core.state.items));
+        if idle < IDLE_ASK_AFTER || used < IDLE_ASK_TOKENS {
+            return None;
+        }
+        match (prefs.idle(), unattended) {
+            (Idle::Compact, _) => Some(IdlePlan::Compact),
+            (Idle::Ask, false) => Some(IdlePlan::Ask {
+                idle: idle / 60_000,
+                tokens: used,
+            }),
+            _ => None,
+        }
+    }
+
+    /// 这句话先排着（[`Hold::idle`]，列在 [`Info::queued`] 最前面），问要不要压缩，或者先压缩。之后
+    /// 说的话排在它后面。
+    fn park_idle(
+        self: &Arc<Self>,
+        id: String,
+        text: String,
+        images: Vec<SavedImage>,
+        plan: IdlePlan,
+        driver: &Arc<dyn Driver>,
+    ) {
+        {
+            let mut hold = lock(&self.held);
+            let mut core = lock(&self.core);
+            let mut info = core.state.info.clone();
+            info.queued.insert(
+                0,
+                Queued {
+                    id: id.clone(),
+                    text: text.clone(),
+                    images: images.len(),
+                    sent: false,
+                },
+            );
+            info.error.clear();
+            info.resume = None;
+            if info.title.is_empty() {
+                info.title = default_title(&text);
+            }
+            core.unsent.push(Unsent::of(&id, &text, &images));
+            let mut events = vec![Event::Info(Box::new(info))];
+            match plan {
+                IdlePlan::Ask { idle, tokens } => {
+                    core.next_local += 1;
+                    let ask = format!("{IDLE_ASK}{}", core.next_local);
+                    hold.idle = Some(IdleWait::Asking(ask.clone()));
+                    events.push(Event::Ask(Box::new(Ask {
+                        id: ask,
+                        item: String::new(),
+                        kind: AskKind::Compact { idle, tokens },
+                    })));
+                }
+                IdlePlan::Compact => hold.idle = Some(IdleWait::Compacting),
+            }
+            self.apply(&mut core, events);
+            hold.items.insert(0, Held { id, text, images });
+            hold.busy = true;
+            hold.ready = true;
+        }
+        if plan == IdlePlan::Compact {
+            self.start_compact(driver);
+        }
+    }
+
+    /// 叫程序压缩：压完（这一轮结束，见 [`Self::after_turn`]）交出排着的话；叫不动的写一句，照样交。
+    fn start_compact(self: &Arc<Self>, driver: &Arc<dyn Driver>) {
+        match driver.compact() {
+            Ok(()) if driver.compact_queues() => self.release_idle(),
+            Ok(()) => {}
+            Err(err) => {
+                let text = fr_core::tf!("压缩对话失败：{err}", err = format!("{err:#}"));
+                {
+                    let mut core = lock(&self.core);
+                    self.note(&mut core, None, text, true);
+                }
+                self.release_idle();
+            }
+        }
+    }
+
+    /// 回答 kuaid 自己问的要不要压缩（[`IDLE_ASK`]）：压缩后继续的先压，保留全部的直接交。
+    fn answer_idle(self: &Arc<Self>, ask: &Ask, answer: &Answer) -> Result<()> {
+        {
+            let mut hold = lock(&self.held);
+            if hold.idle != Some(IdleWait::Asking(ask.id.clone())) {
+                bail!(tr("此问题已回答"));
+            }
+            if answer.choice == fr_core::agent::COMPACT {
+                hold.idle = Some(IdleWait::Compacting);
+            }
+        }
+        self.sink().answered(&ask.id);
+        if answer.choice == fr_core::agent::COMPACT {
+            match self.driver() {
+                Ok(driver) => self.start_compact(&driver),
+                Err(_) => self.release_idle(),
+            }
+            return Ok(());
+        }
+        self.release_idle();
+        Ok(())
+    }
+
+    /// 一轮结束了、程序退出了（[`Sink::end_turn`]、[`Sink::exited`]）：在等压缩完的，排着的话接着交。
+    fn after_turn(self: &Arc<Self>) {
+        let compacting = lock(&self.held).idle == Some(IdleWait::Compacting);
+        if compacting {
+            self.release_idle();
+        }
+    }
+
+    /// 不再等了（答了、压完了）：排着的话依次交给程序，第一句不再问。
+    fn release_idle(self: &Arc<Self>) {
+        if lock(&self.held).idle.take().is_none() {
+            return;
+        }
+        self.skip_idle.store(true, Ordering::SeqCst);
+        let session = self.clone();
+        std::thread::spawn(move || session.deliver_held());
+    }
+
+    /// 点了停止：显示「正在停止…」（没在干活的不算）。
+    fn mark_stopping(self: &Arc<Self>) {
+        let mut core = lock(&self.core);
+        if core.state.info.turn.is_none() && core.base != Status::Running {
+            return;
+        }
+        let mut info = core.state.info.clone();
+        info.stopping = Some(now_ms());
+        info.stuck = false;
+        self.apply_quiet(&mut core, vec![Event::Info(Box::new(info))]);
+    }
+
+    /// 强制结束（`chat.kill`）：结束程序，这一轮按停下收尾，会话留着（下一句话时接着程序那边的会话）；
+    /// 交给了程序、还排在它那边的话留成没送达的。kuaid 自己问的、排着等的照旧。
+    fn force_end(self: &Arc<Self>) {
+        let driver = lock(&self.driver).take();
+        {
+            let mut core = lock(&self.core);
+            if core.closed {
+                return;
+            }
+            let now = now_ms();
+            let mut events = finish_running(&mut core, now, TurnEnd::Stopped);
+            if let Some(started) = core.state.info.turn {
+                core.next_local += 1;
+                events.push(Event::Item(Box::new(Item {
+                    id: format!("k{}", core.next_local),
+                    turn: core.turn,
+                    at: now,
+                    end: Some(now),
+                    status: ItemStatus::Done,
+                    body: Body::Turn {
+                        ms: now.saturating_sub(started),
+                        outcome: TurnEnd::Stopped,
+                    },
+                })));
+            }
+            let mut info = core.state.info.clone();
+            info.turn = None;
+            clear_live(&mut info);
+            events.push(Event::Info(Box::new(info)));
+            for id in program_asks(&core) {
+                events.push(Event::Answered { id });
+            }
+            core.retried = None;
+            core.base = Status::Stopped;
+            self.apply(&mut core, events);
+            let mut bodies = std::mem::take(&mut *lock(&self.queued_bodies));
+            let lost: Vec<Unsent> = (core.state.info.queued.iter())
+                .filter_map(|queued| match bodies.remove(&queued.id)? {
+                    Body::User { text, images } => Some(Unsent {
+                        id: queued.id.clone(),
+                        text,
+                        images,
+                    }),
+                    _ => None,
+                })
+                .collect();
+            self.undelivered(&mut core, lost);
+        }
+        if let Some(driver) = driver {
+            driver.force();
+        }
+        crate::daemon::log(&format!("对话会话 {} 已强制结束", self.id));
+        self.after_turn();
+    }
+
+    /// 看一眼（[`Agents::watch_stalls`]）：点了停止 [`fr_core::agent::STOP_GRACE`] 还没停下的标停止未
+    /// 生效；程序在干活、[`fr_core::agent::SILENT_AFTER`] 没有任何输出的标未响应（等确认、工具在运行、
+    /// 正在压缩、在重试、点了停止的不算）。
+    fn watch(self: &Arc<Self>) {
+        let running = lock(&self.driver).is_some();
+        let mut core = lock(&self.core);
+        if core.closed {
+            return;
+        }
+        let now = now_ms();
+        let info = &core.state.info;
+        let mut next = info.clone();
+        if let Some(at) = info.stopping
+            && now.saturating_sub(at) >= fr_core::agent::STOP_GRACE
+        {
+            next.stuck = true;
+        }
+        let quiet = core.last_output.elapsed();
+        let watched = running
+            && matches!(core.base, Status::Running | Status::Starting)
+            && core.state.asks.is_empty()
+            && info.compacting.is_none()
+            && info.retry.is_none()
+            && info.stopping.is_none()
+            && !tool_running(&core);
+        next.silent = match (watched, info.silent) {
+            (false, _) => None,
+            (true, Some(since)) => Some(since),
+            (true, None) if quiet >= Duration::from_millis(fr_core::agent::SILENT_AFTER) => {
+                Some(now.saturating_sub(quiet.as_millis() as u64))
+            }
+            (true, None) => None,
+        };
+        if next != core.state.info {
+            self.apply_quiet(&mut core, vec![Event::Info(Box::new(next))]);
+        }
+    }
+
+    /// 会话的设置（[`Prefs`]）照这句话带来的改，变了告诉程序。
+    fn set_prefs(self: &Arc<Self>, idle: Option<Idle>, compact_at: Option<u64>) {
+        let changed = {
+            let mut core = lock(&self.core);
+            let next = core.prefs.with(idle, compact_at);
+            let changed = next != core.prefs;
+            if changed {
+                core.prefs = next;
+                self.save_meta(&mut core);
+            }
+            changed.then_some(next)
+        };
+        if let Some(prefs) = changed
+            && let Some(driver) = lock(&self.driver).clone()
+        {
+            driver.prefs(prefs);
+        }
     }
 
     /// 闲置够久就休眠：结束程序，会话留着（[`Status::Stopped`]、[`Info::slept`]），下一句话时接着
@@ -2110,6 +2736,22 @@ pub fn start_sleep(shared: &Arc<crate::conn::Shared>) {
         });
 }
 
+/// 起盯未响应、停止未生效的线程（常驻进程启动时），每 [`WATCH_EVERY`] 看一遍（[`Agents::watch_stalls`]）。
+pub fn start_watch(agents: &Agents) {
+    let weak = Arc::downgrade(&agents.0);
+    let _ = std::thread::Builder::new()
+        .name("kuaid-chat-watch".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(WATCH_EVERY);
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                Agents(inner).watch_stalls();
+            }
+        });
+}
+
 /// 把攒着的推给订阅的。连着的逐字输出并成一件。
 fn flush(core: &mut Core) {
     if core.pending.is_empty() {
@@ -2172,7 +2814,12 @@ struct Inner {
     caps: Mutex<HashMap<(Agent, String), (Instant, Caps)>>,
     /// 上一个新会话编号用的数（见 [`Agents::create`]）
     last_id: Mutex<u64>,
+    /// 这台主机上最近一句带了设置的话的 [`Prefs`]：没带设置的新会话（手机开的）照它
+    defaults: Mutex<Prefs>,
 }
+
+/// 存 [`Inner::defaults`] 的文件（在 `~/.kuai/agents/` 里）。
+const PREFS_FILE: &str = "prefs.json";
 
 /// 全部对话会话。
 #[derive(Clone)]
@@ -2200,12 +2847,38 @@ impl Agents {
                 sessions.insert(session.id.clone(), session);
             }
         }
+        let defaults = (dir.as_ref())
+            .and_then(|dir| std::fs::read(dir.join(PREFS_FILE)).ok())
+            .and_then(|bytes| serde_json::from_slice::<Prefs>(&bytes).ok())
+            .unwrap_or_default();
         Agents(Arc::new(Inner {
             dir,
             sessions: Mutex::new(sessions),
             caps: Mutex::default(),
             last_id: Mutex::default(),
+            defaults: Mutex::new(defaults),
         }))
+    }
+
+    /// 这句话带来的设置：记进会话（变了告诉程序），也记成这台主机新会话的默认（手机开的会话用）。
+    fn set_prefs(&self, session: &Arc<Session>, idle: Option<Idle>, compact_at: Option<u64>) {
+        if idle.is_none() && compact_at.is_none() {
+            return;
+        }
+        {
+            let mut defaults = lock(&self.0.defaults);
+            let next = defaults.with(idle, compact_at);
+            if next != *defaults {
+                *defaults = next;
+                if let Some(dir) = &self.0.dir
+                    && let Ok(bytes) = serde_json::to_vec(&next)
+                {
+                    let _ = std::fs::create_dir_all(dir);
+                    let _ = write_atomic(&dir.join(PREFS_FILE), &bytes);
+                }
+            }
+        }
+        session.set_prefs(idle, compact_at);
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<Session>> {
@@ -2338,6 +3011,7 @@ impl Agents {
         };
         let id = session.id.clone();
         session.set_no_resume(open.no_resume);
+        self.set_prefs(&session, open.idle, open.compact_at);
         if let Some((made, failed, _)) = made {
             session.set_made(made, &failed);
             let prep = setup
@@ -2493,6 +3167,7 @@ impl Agents {
         );
         {
             let mut core = lock(&session.core);
+            core.prefs = lock(&self.0.defaults).with(open.idle, open.compact_at);
             session.save_meta(&mut core);
         }
         Ok(session)
@@ -2584,6 +3259,7 @@ impl Agents {
         }
         let images = session.save_images(&send.images)?;
         session.set_no_resume(send.no_resume);
+        self.set_prefs(&session, send.idle, send.compact_at);
         let id = session.send(send.text, images)?;
         self.remember_caps(&session);
         Ok(id)
@@ -2609,6 +3285,10 @@ impl Agents {
             .find(|ask| ask.id == answer.ask)
             .cloned()
             .context(tr("此问题已回答"))?;
+        // kuaid 自己问的（恢复长对话前要不要压缩）
+        if ask.id.starts_with(IDLE_ASK) {
+            return session.answer_idle(&ask, &answer);
+        }
         // 还在启动、启动时问的（要先登录）：交给启动的线程
         let waiting = lock(&session.starting_answers).clone();
         if let Some(waiting) = waiting
@@ -2634,13 +3314,70 @@ impl Agents {
         Ok(())
     }
 
-    /// `chat.cancel`：停下这一轮。
+    /// `chat.cancel`：停下这一轮。点了就显示「正在停止…」，[`fr_core::agent::STOP_GRACE`] 没停下的
+    /// 显示停止未生效（见 [`Self::watch_stalls`]），可以强制结束（[`Self::kill`]）。
     pub fn stop(&self, id: &str) -> Result<()> {
         let session = self.session(id)?;
-        let driver = lock(&session.driver).clone();
-        match driver {
-            Some(driver) => driver.interrupt(),
-            None => Ok(()),
+        let Some(driver) = lock(&session.driver).clone() else {
+            return Ok(());
+        };
+        session.mark_stopping();
+        let result = driver.interrupt();
+        if result.is_err() {
+            session.sink().not_stopping();
+        }
+        result
+    }
+
+    /// `chat.kill`：强制结束程序（停止未生效、未响应时），见 [`Session::force_end`]。
+    pub fn kill(&self, id: &str) -> Result<()> {
+        self.session(id)?.force_end();
+        Ok(())
+    }
+
+    /// `chat.compact`：压缩对话。Claude Code 发「/compact」（同输入框里打的）；别的调程序的压缩接口
+    /// （没在运行先启动）。干活时不压。
+    pub fn compact(&self, id: &str) -> Result<()> {
+        let session = self.session(id)?;
+        if session.agent == Agent::Claude {
+            return session.send("/compact".to_string(), Vec::new()).map(drop);
+        }
+        if lock(&session.core).state.info.status.busy() {
+            bail!(ApiError::new(
+                fr_core::protocol::ErrorCode::Conflict,
+                tr("正在处理，请稍后再压缩")
+            ));
+        }
+        session.driver()?.compact()
+    }
+
+    /// `chat.retry`：出错的那一轮（`item` 是出错的那一条）把那一轮最后说的话（连同图）再发一遍。
+    /// 返回这句话的编号（同 [`Self::send`]）。
+    pub fn retry(&self, id: &str, item: &str) -> Result<String> {
+        let session = self.session(id)?;
+        let (text, images) = {
+            let core = lock(&session.core);
+            let failed = core.state.item(item).context(tr("未找到这条消息"))?;
+            let turn = failed.turn;
+            (core.state.items.iter().rev())
+                .filter(|said| said.turn == turn)
+                .find_map(|said| match &said.body {
+                    Body::User { text, images } => Some((text.clone(), images.clone())),
+                    _ => None,
+                })
+                .context(tr("未找到这一轮的消息"))?
+        };
+        let images = (images.into_iter())
+            .filter_map(|image| session.saved_image(image))
+            .collect();
+        session.send(text, images)
+    }
+
+    /// 看一遍各会话有没有停止未生效、未响应的（见 [`Session::watch`]）。
+    pub fn watch_stalls(&self) {
+        let sessions: Vec<Arc<Session>> = lock(&self.0.sessions).values().cloned().collect();
+        for session in sessions {
+            session.watch();
         }
     }
 
@@ -3013,6 +3750,7 @@ impl Session {
             .unwrap_or(0);
         let base = state.info.status;
         let no_resume = saved.no_resume;
+        let prefs = saved.prefs.unwrap_or_default();
         let preface = (!saved.preface.is_empty()).then(|| saved.preface.clone());
         let made = saved.made.clone();
         Arc::new(Session {
@@ -3051,6 +3789,9 @@ impl Session {
                 log_failed: false,
                 meta_failed: false,
                 unsaved_warned: false,
+                last_output: Instant::now(),
+                prefs,
+                retried: None,
             }),
             driver: Mutex::new(None),
             starting: Mutex::new(()),
@@ -3058,6 +3799,7 @@ impl Session {
             queued_bodies: Mutex::default(),
             held: Mutex::default(),
             wait_gen: AtomicU64::new(0),
+            skip_idle: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -3104,6 +3846,7 @@ impl Session {
             // 归档过的不再等
             resume: meta.resume.filter(|_| !meta.archived),
             work: meta.work.clone(),
+            context: meta.context,
             ..Default::default()
         };
         let session = Session::build(

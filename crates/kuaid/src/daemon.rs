@@ -371,6 +371,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
     shared.start_archive();
     crate::awake::Awake::start(&shared);
     crate::agent::start_sleep(&shared);
+    crate::agent::start_watch(&shared.agents);
     // 开着开机时启动的话，改成启动这一版
     crate::autostart::refresh();
     shared.start_askpass(&paths.run);

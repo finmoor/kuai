@@ -222,6 +222,7 @@ fn 握手和未知方法() {
         protocol::CAP_TERM_WAKE,
         protocol::CAP_TERM_ARGV,
         protocol::CAP_CHAT_UNQUEUE,
+        protocol::CAP_CHAT_RECOVER,
         protocol::CAP_FS_MODE,
         protocol::CAP_REPO_VARS,
         protocol::CAP_PAIR,

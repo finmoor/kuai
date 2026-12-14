@@ -3,7 +3,7 @@
 use super::*;
 use crate::agent::{Session, Sink};
 use crate::sync::LockExt as _;
-use fr_core::agent::{Info, State, Status};
+use fr_core::agent::{Fail, Info, State, Status};
 
 fn session() -> (Arc<Session>, Sink) {
     let session = Session::build(
@@ -432,25 +432,27 @@ fn 对话里的用量和左栏口径一样() {
     assert_eq!((limits[1].name.as_str(), limits[1].used), ("7d", 12));
 }
 
-/// 用量到上限停下：等用满的那档重置；程序说用满了、各档都没到 100 的，等用得最多的那档。
+/// 用量到上限停下：是用满的那档、等它重置；程序说用满了、各档都没到 100 的，用得最多的那档；不知道
+/// 重置时刻的不自动继续。
 #[test]
 fn 用满后等哪一档重置() {
-    let limit = |used: u8, resets: Option<u64>| Limit {
-        name: String::new(),
+    let limit = |name: &str, used: u8, resets: Option<u64>| Limit {
+        name: name.into(),
         label: String::new(),
         used,
         resets,
     };
+    let full = |limits: &[Limit]| full_limit(limits);
     assert_eq!(
-        limit_reset(&[limit(100, Some(5)), limit(40, Some(9))]),
-        Some(5)
+        full(&[limit("5h", 100, Some(5)), limit("7d", 40, Some(9))]),
+        Some(("5h".into(), Some(5)))
     );
     assert_eq!(
-        limit_reset(&[limit(97, Some(5)), limit(99, Some(9))]),
-        Some(9)
+        full(&[limit("5h", 97, Some(5)), limit("7d", 99, Some(9))]),
+        Some(("7d".into(), Some(9)))
     );
-    assert_eq!(limit_reset(&[limit(99, None)]), None);
-    assert_eq!(limit_reset(&[]), None);
+    assert_eq!(full(&[limit("5h", 99, None)]), Some(("5h".into(), None)));
+    assert_eq!(full(&[]), None);
 }
 
 /// 额外权限的卡片写出给出去的范围，原因单独一行。
@@ -492,4 +494,169 @@ fn 标准错误里有_gbk_的行_后面的也记下() {
             "last line",
         ]
     );
+}
+
+// ---------- 对话可靠性：重试、压缩、出错归类 ----------
+
+fn notices(state: &State) -> Vec<String> {
+    (state.items.iter())
+        .filter_map(|item| match &item.body {
+            Body::Notice { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn 重试时写原因和第几次_出错时只写一条() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    note(
+        &mut handler,
+        &sink,
+        "turn/started",
+        json!({ "turn": { "id": "t1" } }),
+    );
+    note(
+        &mut handler,
+        &sink,
+        "error",
+        json!({ "willRetry": true, "error": { "message": "Reconnecting... 2/5",
+            "codexErrorInfo": { "responseStreamDisconnected": { "httpStatusCode": null } } } }),
+    );
+    let retry = state(&session).info.retry.expect("在重试");
+    assert_eq!(
+        (retry.attempt, retry.max, retry.fail),
+        (2, 5, Fail::Network)
+    );
+    // 不再重试：这一轮结束时写一条（`turn/completed` 带着同一个出错）
+    let error = json!({ "message": "stream disconnected", "codexErrorInfo": "serverOverloaded" });
+    note(
+        &mut handler,
+        &sink,
+        "error",
+        json!({ "willRetry": false, "error": error }),
+    );
+    note(
+        &mut handler,
+        &sink,
+        "turn/completed",
+        json!({ "turn": { "id": "t1", "status": "failed", "error": error } }),
+    );
+    let after = state(&session);
+    let errors: Vec<&Body> = (after.items.iter())
+        .map(|item| &item.body)
+        .filter(|body| matches!(body, Body::Error { .. }))
+        .collect();
+    assert!(matches!(
+        &errors[..],
+        [Body::Error {
+            fail: Fail::Overloaded,
+            retries: 2,
+            ..
+        }]
+    ));
+    assert_eq!(after.info.retry, None);
+}
+
+#[test]
+fn 出错归类() {
+    assert_eq!(
+        codex_fail(&json!("contextWindowExceeded"), ""),
+        Fail::ContextFull
+    );
+    assert_eq!(codex_fail(&json!("unauthorized"), ""), Fail::Auth);
+    assert_eq!(codex_fail(&json!("usageLimitExceeded"), ""), Fail::Limit);
+    assert_eq!(codex_fail(&json!("cyberPolicy"), ""), Fail::Refused);
+    assert_eq!(
+        codex_fail(
+            &json!({ "responseTooManyFailedAttempts": { "httpStatusCode": 529 } }),
+            ""
+        ),
+        Fail::Overloaded
+    );
+    assert_eq!(
+        codex_fail(
+            &json!({ "httpConnectionFailed": { "httpStatusCode": null } }),
+            ""
+        ),
+        Fail::Network
+    );
+    assert_eq!(codex_fail(&Value::Null, "无从判断"), Fail::Other);
+    assert_eq!(retry_count("Reconnecting... 3/5"), Some((3, 5)));
+    assert_eq!(retry_count("no count"), None);
+}
+
+#[test]
+fn 压缩时显示正在压缩_压完写前后大小() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    sink.info(|info| {
+        info.context = Some(fr_core::agent::Context {
+            used: 412_000,
+            max: 1_000_000,
+        })
+    });
+    note(
+        &mut handler,
+        &sink,
+        "turn/started",
+        json!({ "turn": { "id": "t1" } }),
+    );
+    let item = json!({ "id": "c1", "type": "contextCompaction" });
+    note(&mut handler, &sink, "item/started", json!({ "item": item }));
+    assert!(state(&session).info.compacting.is_some());
+    note(
+        &mut handler,
+        &sink,
+        "item/completed",
+        json!({ "item": item }),
+    );
+    let after = state(&session);
+    assert_eq!(after.info.compacting, None);
+    assert_eq!(notices(&after), ["对话已压缩"]);
+    note(
+        &mut handler,
+        &sink,
+        "thread/tokenUsage/updated",
+        json!({ "tokenUsage": { "last": { "totalTokens": 19_000 }, "modelContextWindow": 1_000_000 } }),
+    );
+    assert_eq!(
+        notices(&state(&session)),
+        ["对话已压缩 · 上下文 412k → 19k"]
+    );
+}
+
+#[test]
+fn 用量到上限的那一条写明哪一档() {
+    let (session, sink) = session();
+    let mut handler = Handler::default();
+    let reset = crate::agent::now_ms() / 1000 + 3600;
+    note(
+        &mut handler,
+        &sink,
+        "turn/started",
+        json!({ "turn": { "id": "t1" } }),
+    );
+    note(
+        &mut handler,
+        &sink,
+        "account/rateLimits/updated",
+        json!({ "rateLimits": {
+            "primary": { "usedPercent": 30, "windowDurationMins": 300, "resetsAt": reset - 100 },
+            "secondary": { "usedPercent": 100, "windowDurationMins": 10080, "resetsAt": reset } } }),
+    );
+    let error = json!({ "message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded" });
+    note(
+        &mut handler,
+        &sink,
+        "turn/completed",
+        json!({ "turn": { "id": "t1", "status": "failed", "error": error } }),
+    );
+    let after = state(&session);
+    assert!(after.items.iter().any(|item| matches!(
+        &item.body,
+        Body::Error { fail: Fail::Limit, limit, resets: Some(at), .. } if limit == "7d" && *at == reset
+    )));
+    assert_eq!(after.info.resume, Some(reset + crate::agent::RESUME_MARGIN));
 }

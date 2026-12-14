@@ -290,6 +290,7 @@ class Notifier(private val app: Kuai) {
         val choices = when (val kind = ask?.kind) {
             is AskViewKind.Approve -> if (kind.custom) null else kind.allow?.let { a -> kind.deny?.let { d -> a to d } }
             is AskViewKind.Plan -> kind.allow?.let { a -> kind.deny?.let { d -> a to d } }
+            is AskViewKind.Compact -> kind.compact to kind.keep
             else -> null
         }
         if (ask != null && choices != null) {

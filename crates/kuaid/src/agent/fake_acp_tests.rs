@@ -666,7 +666,7 @@ fn 假_acp_程序_起不来_对话里写着原因() {
         .collect();
     assert_eq!(kinds, ["undelivered", "error"]);
     assert!(
-        matches!(&state.items[1].body, Body::Error { text } if text.contains("last line") && *text == state.info.error),
+        matches!(&state.items[1].body, Body::Error { text, .. } if text.contains("last line") && *text == state.info.error),
         "{:?}",
         state.items
     );
@@ -685,7 +685,7 @@ fn 假_acp_程序_回的错误带上_data_里的细节() {
     let error = "Internal error: 401 invalid access token or token expired";
     assert!(
         (state.items.iter())
-            .any(|item| matches!(&item.body, Body::Error { text } if text == error)),
+            .any(|item| matches!(&item.body, Body::Error { text, .. } if text == error)),
         "{:?}",
         state.items
     );
@@ -736,7 +736,7 @@ fn 假_acp_程序_要登录时说怎么登录() {
     assert!(shown.contains("未登录"), "{shown}");
     assert!(
         (state.items.iter())
-            .any(|item| matches!(&item.body, Body::Error { text } if text.contains("未登录"))),
+            .any(|item| matches!(&item.body, Body::Error { text, .. } if text.contains("未登录"))),
         "{shown}"
     );
     assert!(shown.contains("Log in：Run `fake login`"), "{shown}");
@@ -1049,7 +1049,19 @@ fn 假_acp_程序_每个模型的思考深度不一样_只标给现在的模型(
             ..Default::default()
         })
         .unwrap();
-    let state = wait(&fake, &session, |_| None, |s| s.info.model == "m3");
+    // 模型、深度、能力是先后报回来的：都到了再看
+    let state = wait(
+        &fake,
+        &session,
+        |_| None,
+        |s| {
+            s.info.model == "m3"
+                && s.info.effort.is_empty()
+                && model_efforts(&s.caps.models)
+                    .get(1)
+                    .is_some_and(|(_, e)| e.is_empty())
+        },
+    );
     assert_eq!(state.info.effort, "");
     assert_eq!(
         model_efforts(&state.caps.models),

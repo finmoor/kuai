@@ -4,7 +4,7 @@ use super::*;
 use crate::agent::{Session, Sink};
 use crate::launch_env::gbk::{gbk, stderr_bytes};
 use crate::sync::LockExt as _;
-use fr_core::agent::{Info, Question, State, Status};
+use fr_core::agent::{Fail, Info, Question, State, Status};
 
 fn session() -> (Arc<Session>, Sink) {
     let session = Session::build(
@@ -461,7 +461,11 @@ fn 打断和出错() {
     sink.begin_turn();
     handler.on_prompt_done(&sink, &json!({ "stopReason": "cancelled" }), None);
     sink.begin_turn();
-    handler.on_prompt_done(&sink, &Value::Null, Some("quota exceeded".into()));
+    handler.on_prompt_done(
+        &sink,
+        &Value::Null,
+        Some(("quota exceeded".into(), Fail::Limit)),
+    );
     let state = state(&session);
     let outcomes: Vec<TurnEnd> = (state.items.iter())
         .filter_map(|item| match &item.body {
@@ -474,7 +478,7 @@ fn 打断和出错() {
         state
             .items
             .iter()
-            .any(|item| matches!(&item.body, Body::Error { text } if text == "quota exceeded"))
+            .any(|item| matches!(&item.body, Body::Error { text, .. } if text == "quota exceeded"))
     );
 }
 

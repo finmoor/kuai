@@ -200,6 +200,18 @@ pub fn agent_state(
     }
 }
 
+/// 对话会话的状态（[`agent_state`]）；程序未响应、停止没生效的也算待查看：要人处理（强制结束）。
+pub fn chat_state(
+    brief: &crate::agent::Brief,
+    work: Option<Instant>,
+    seen: Option<Instant>,
+) -> TermState {
+    match brief.silent || brief.stuck {
+        true => TermState::Waiting,
+        false => agent_state(brief.status, work, seen),
+    }
+}
+
 /// 一段时长粗略地说：40 秒、3 分钟、2 小时、1 天。
 pub fn span(duration: Duration) -> String {
     let secs = duration.as_secs();

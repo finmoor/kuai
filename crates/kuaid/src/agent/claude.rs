@@ -3,8 +3,11 @@
 //!
 //! - 启动后先发 `initialize`，回的里面有模型、命令；之后用户的话写成 `user` 消息。
 //! - 输出：`stream_event`（逐字）、`assistant`（整块）、`user`（工具的结果）、`result`（一轮结束）、
-//!   `rate_limit_event`（用量）、`control_request`（要批准工具调用）。
+//!   `rate_limit_event`（用量）、`control_request`（要批准工具调用、问要不要压缩）、`system`
+//!   （`api_retry` 重试、`status` 压缩中、`compact_boundary` 压缩完）。
 //! - 干活时说的话照样写进去，Claude Code 排队；`--replay-user-messages` 让它交出去时回显一遍。
+//! - 一轮按 `result` 的 `user_message_uuids` 认：别的（后台任务的通知）结束不了这一轮；停止带上这一轮
+//!   的话（`for_user_message_uuids`），只停这一轮。
 
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -15,14 +18,14 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::agent::{
-    Answer, Ask, AskKind, Body, Caps, Choice, ChoiceKind, Command, EditOp, FileEdit, Hunk,
-    ItemStatus, Limit, Mode, Model, Question, QuestionOption, Set, Status, TIER_STANDARD, Tier,
-    Todo, TodoState, ToolClass, TurnEnd,
+    Answer, Ask, AskKind, Body, Caps, Choice, ChoiceKind, Command, EditOp, Fail, FileEdit, Hunk,
+    Idle, ItemStatus, Limit, Mode, Model, Question, QuestionOption, Retry, Set, Status,
+    TIER_STANDARD, Tier, Todo, TodoState, ToolClass, TurnEnd,
 };
 use fr_core::i18n::tr;
 use serde_json::{Value, json};
 
-use super::{Delivery, Driver, Message, Sink, StartArgs, lock, now_ms};
+use super::{Delivery, Driver, Message, Prefs, Sink, StartArgs, lock, now_ms};
 
 /// 不传给 Claude Code 的环境变量：在别的 Claude Code 里起的 kuaid 会带着这些
 const DROP_ENV: [&str; 2] = ["CLAUDECODE", "CLAUDE_CODE_"];
@@ -46,6 +49,10 @@ const PROBE_WAIT: Duration = Duration::from_secs(40);
 /// 设置里的 `fastMode`（`initialize` 报 `sdk_opt_in_required`），要 `--fast-mode on` 或
 /// `apply_flag_settings` 明说；按额外用量计费，账号没开时服务器会拒，Claude Code 自己退回标准速度
 const FAST: &str = "fast";
+/// 恢复闲置的长对话时问要不要先压缩的那种询问（`request_user_dialog` 的 `dialog_kind`）
+const RESUME_DIALOG: &str = "resume_return";
+/// 停止时最多带几句这一轮的话（`for_user_message_uuids` 最多 8 个）
+const STOP_IDS: usize = 8;
 
 /// 我们的权限模式编号 → Claude Code 的。
 fn native_mode(mode: &str) -> Option<&'static str> {
@@ -202,6 +209,7 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
             stdin,
             handler: Handler {
                 command: start.command.clone(),
+                prefs: start.prefs,
                 ..Handler::default()
             },
         }),
@@ -241,10 +249,18 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
             claude.sink.exited(error);
         });
     }
+    // 恢复闲置的长对话时它会问要不要先压缩（`request_user_dialog`），按设置答或问人
     claude.request(
-        json!({ "subtype": "initialize", "hooks": null }),
+        json!({
+            "subtype": "initialize",
+            "hooks": null,
+            "supportedDialogKinds": [RESUME_DIALOG],
+        }),
         Pending::Init,
     )?;
+    if start.prefs.compact_at > 0 {
+        claude.request(window_request(start.prefs.compact_at), Pending::Window)?;
+    }
     Ok(claude)
 }
 
@@ -259,6 +275,7 @@ pub(crate) fn probe(command: &str) -> Result<Caps> {
         mode: String::new(),
         tier: String::new(),
         resume: String::new(),
+        prefs: Prefs::default(),
     };
     let (tree, pipes) = spawn(&start, &no_mcp_args())?;
     let killer = tree.killer();
@@ -339,6 +356,7 @@ pub(crate) fn usage(command: &str) -> Result<(Value, Value)> {
         mode: String::new(),
         tier: String::new(),
         resume: String::new(),
+        prefs: Prefs::default(),
     };
     let (tree, pipes) = spawn(&start, &no_mcp_args())?;
     let killer = tree.killer();
@@ -510,6 +528,8 @@ enum Pending {
     Effort(String),
     Tier(String),
     Interrupt,
+    /// 自动压缩阈值（`autoCompactWindow`）
+    Window,
 }
 
 struct Claude {
@@ -549,6 +569,7 @@ impl Claude {
     }
 
     fn on_line(&self, value: &Value) {
+        self.sink.alive();
         let mut inner = lock(&self.inner);
         let replies = inner.handler.on_line(&self.sink, value);
         let context = std::mem::take(&mut inner.handler.want_context);
@@ -580,8 +601,14 @@ impl Driver for Claude {
             content.push(json!({ "type": "text", "text": message.text }));
         }
         let mut inner = lock(&self.inner);
-        if how == Delivery::Queue {
-            inner.handler.queued.push(message.id.clone());
+        let handler = &mut inner.handler;
+        match how {
+            Delivery::Queue => handler.queued.push(message.id.clone()),
+            Delivery::Start => {
+                handler.turn_ids = vec![message.id.clone()];
+                handler.unattended = message.unattended;
+            }
+            Delivery::Steer => handler.turn_ids.push(message.id.clone()),
         }
         inner.write(&json!({
             "type": "user",
@@ -594,6 +621,12 @@ impl Driver for Claude {
 
     fn answer(&self, ask: &Ask, answer: &Answer) -> Result<()> {
         let mut inner = lock(&self.inner);
+        if inner.handler.dialog.as_deref() == Some(ask.id.as_str()) {
+            let compact = answer.choice == fr_core::agent::COMPACT;
+            inner.write(&dialog_reply(&ask.id, compact))?;
+            inner.handler.dialog = None;
+            return Ok(());
+        }
         let pending = inner
             .handler
             .asks
@@ -622,9 +655,15 @@ impl Driver for Claude {
         written
     }
 
+    /// 只停这一轮：带上这一轮的话（第一句一定带上，其余带最近的），排着的话照样接着做。旧版本不认
+    /// `for_user_message_uuids`，照旧停下在做的。
     fn interrupt(&self) -> Result<()> {
-        lock(&self.inner).handler.interrupted = true;
-        self.request(json!({ "subtype": "interrupt" }), Pending::Interrupt)
+        let request = {
+            let mut inner = lock(&self.inner);
+            inner.handler.interrupted = true;
+            interrupt_request(&inner.handler.turn_ids)
+        };
+        self.request(request, Pending::Interrupt)
     }
 
     fn set(&self, set: &Set) -> Result<()> {
@@ -668,6 +707,56 @@ impl Driver for Claude {
     fn process(&self) -> Option<(u32, bool)> {
         self.killer.pid().map(|pid| (pid, true))
     }
+
+    /// 自动压缩阈值马上改（`autoCompactWindow`，跟随程序的设置就清掉 Kuai 设的）；问要不要压缩时
+    /// 按新的答。
+    fn prefs(&self, prefs: Prefs) {
+        let window = {
+            let mut inner = lock(&self.inner);
+            let changed = inner.handler.prefs.compact_at != prefs.compact_at;
+            inner.handler.prefs = prefs;
+            changed
+        };
+        if window {
+            let _ = self.request(window_request(prefs.compact_at), Pending::Window);
+        }
+    }
+}
+
+/// 停止这一轮：带上这一轮的话（第一句一定带上，其余带最近的，一共最多 [`STOP_IDS`] 句）。
+fn interrupt_request(ids: &[String]) -> Value {
+    let mut request = json!({ "subtype": "interrupt" });
+    if let Some(first) = ids.first() {
+        let rest = ids.len().saturating_sub(STOP_IDS - 1).max(1);
+        let mut named = vec![first.clone()];
+        named.extend(ids[rest..].iter().cloned());
+        request["for_user_message_uuids"] = json!(named);
+    }
+    request
+}
+
+/// 设自动压缩阈值（`autoCompactWindow`，token）；0 是清掉 Kuai 设的，用 Claude Code 自己的设置。
+fn window_request(compact_at: u64) -> Value {
+    let window = match compact_at {
+        0 => Value::Null,
+        at => json!(at),
+    };
+    json!({ "subtype": "apply_flag_settings", "settings": { "autoCompactWindow": window } })
+}
+
+/// 回答要不要先压缩（`request_user_dialog`）：压缩后继续，或保留全部接着做。
+fn dialog_reply(id: &str, compact: bool) -> Value {
+    json!({
+        "type": "control_response",
+        "response": {
+            "subtype": "success",
+            "request_id": id,
+            "response": {
+                "behavior": "completed",
+                "result": if compact { "compact" } else { "continue" },
+            },
+        },
+    })
 }
 
 /// 逐字输出时开的一块。
@@ -717,10 +806,23 @@ struct Handler {
     want_context: bool,
     /// 这一轮是用量到上限停下的
     limited: bool,
-    /// 到上限的那项用量什么时候重置（1970 年以来的秒数）
-    reset: Option<u64>,
-    /// 到上限停下了，还没等到重置的时刻
-    await_reset: bool,
+    /// 最近一次被拒的那项用量：哪一项（[`Limit::name`]）、什么时候重置（1970 年以来的秒数）。只
+    /// 认被拒的，别的项的用量报告不覆盖它
+    rejected: Option<(String, Option<u64>)>,
+    /// 到上限停下了，还没等到重置的时刻：那一条的编号（知道了时刻再改它）
+    await_reset: Option<String>,
+    /// 会话的设置：程序问要不要压缩时按它答，自动压缩阈值
+    prefs: Prefs,
+    /// 这一轮的第一句是没人在看时替他说的（到点自动继续）：程序问要不要压缩时不等人
+    unattended: bool,
+    /// 这一轮说的话（发给 Claude Code 的 `uuid`）：认 `result` 是不是这一轮的，停止只停这一轮
+    turn_ids: Vec<String>,
+    /// 这一轮有回答（没有的用 `result` 的话补上）
+    said: bool,
+    /// 程序报的接口出错（带 `error` 的那条合成的回复）：出错的那一条用它的话、归类，不当回答显示
+    api_error: Option<(String, Fail)>,
+    /// 在问要不要压缩（`request_user_dialog`）的那件事的编号
+    dialog: Option<String>,
     /// 用户选了快速（开会话时或之后换的），还没说过为什么用不了
     wanted_fast: bool,
     /// 开会话的预设命令（额度按它找是哪个登录）
@@ -740,6 +842,17 @@ impl Handler {
                 if value["error"] == "rate_limit" {
                     self.limited = true;
                 }
+                // 接口出错时合成的那条回复：记下，这一轮结束时写成出错的一条（不当回答）
+                if let Some(error) = value["error"].as_str()
+                    && value["message"]["model"] == "<synthetic>"
+                {
+                    let text = message_text(&value["message"]);
+                    if !text.is_empty() {
+                        let fail = error_fail(error, api_status(&text));
+                        self.api_error = Some((text, fail));
+                        return replies;
+                    }
+                }
                 self.on_assistant(sink, &value["message"])
             }
             "user" => self.on_user(sink, value, nested),
@@ -747,14 +860,25 @@ impl Handler {
             "rate_limit_event" => {
                 let info = &value["rate_limit_info"];
                 on_rate_limit(sink, info);
-                self.reset = rejected_until(info);
-                // 上一轮到上限停下、当时还不知道什么时候重置的：现在知道了（又开始了一轮的不算）
-                if self.await_reset
-                    && sink.current().turn.is_none()
-                    && let Some(at) = self.reset.take()
-                {
-                    self.await_reset = false;
-                    sink.limit_reset(at);
+                let Some((name, at)) = rejected_limit(info) else {
+                    return replies;
+                };
+                // 上一轮到上限停下、当时还不知道是哪一项、什么时候重置的：现在知道了（又开始了一轮的
+                // 不算）
+                match self.await_reset.take() {
+                    Some(id) if sink.current().turn.is_none() => {
+                        if let Some(mut item) = sink.get(&id)
+                            && let Body::Error { limit, resets, .. } = &mut item.body
+                        {
+                            *limit = name;
+                            *resets = at;
+                            sink.item(item);
+                        }
+                        if let Some(at) = at {
+                            sink.limit_reset(at);
+                        }
+                    }
+                    _ => self.rejected = Some((name, at)),
                 }
             }
             "control_request" => {
@@ -764,7 +888,11 @@ impl Handler {
             }
             "control_cancel_request" => {
                 let id = value["request_id"].as_str().unwrap_or_default();
-                if self.asks.remove(id).is_some() {
+                let dialog = self.dialog.as_deref() == Some(id);
+                if dialog {
+                    self.dialog = None;
+                }
+                if self.asks.remove(id).is_some() || dialog {
                     sink.answered(id);
                 }
             }
@@ -790,6 +918,7 @@ impl Handler {
                 // 排着队的话：Claude Code 没回显（旧版本）时，下一轮开始就是交出去了
                 if sink.current().turn.is_none() && !self.queued.is_empty() {
                     let id = self.queued.remove(0);
+                    self.turn_ids = vec![id.clone()];
                     sink.delivered(&id);
                 }
                 let init = self.init.clone();
@@ -811,19 +940,40 @@ impl Handler {
                     let mode = our_mode(mode);
                     sink.info(|info| info.mode = mode.to_string());
                 }
+                // 压缩中：`status` 是 compacting，压完（成不成）换成别的或 null
+                if value.get("status").is_some() {
+                    sink.compacting(value["status"] == "compacting");
+                }
             }
             "compact_boundary" => {
-                let id = sink.local_id();
-                let mut item = sink.new_item(
-                    id,
-                    ItemStatus::Done,
-                    Body::Notice {
-                        text: tr("对话已压缩").to_string(),
-                        warn: false,
-                    },
+                let meta = &value["compact_metadata"];
+                let before = meta["pre_tokens"].as_u64();
+                let after = meta["post_tokens"].as_u64();
+                sink.note(
+                    None,
+                    fr_core::agent_view::compacted_note(before, after),
+                    false,
                 );
-                item.end = Some(item.at);
-                sink.item(item);
+                sink.compacting(false);
+                if let Some(used) = after {
+                    sink.info(|info| {
+                        if let Some(context) = &mut info.context {
+                            context.used = used;
+                        }
+                    });
+                }
+            }
+            // 接口出错、隔一会儿重试：写原因、几秒后、第几次
+            "api_retry" => {
+                let status = value["error_status"].as_u64();
+                let error = value["error"].as_str().unwrap_or_default();
+                let delay = value["retry_delay_ms"].as_u64();
+                sink.retry(Retry {
+                    attempt: value["attempt"].as_u64().unwrap_or(1) as u32,
+                    max: value["max_retries"].as_u64().unwrap_or(0) as u32,
+                    at: delay.map(|ms| now_ms() + ms),
+                    fail: error_fail(error, status),
+                });
             }
             _ => {}
         }
@@ -837,20 +987,23 @@ impl Handler {
                     .unwrap_or_default()
                     .to_string();
                 self.blocks.clear();
-                self.await_reset = false;
+                self.await_reset = None;
                 sink.begin_turn();
             }
             "content_block_start" => {
                 let index = event["index"].as_u64().unwrap_or(0);
                 let block = &event["content_block"];
                 let (id, kind, body) = match block["type"].as_str().unwrap_or_default() {
-                    "text" => (
-                        format!("{}:{index}", self.message),
-                        BlockKind::Text,
-                        Body::Assistant {
-                            text: String::new(),
-                        },
-                    ),
+                    "text" => {
+                        self.said = true;
+                        (
+                            format!("{}:{index}", self.message),
+                            BlockKind::Text,
+                            Body::Assistant {
+                                text: String::new(),
+                            },
+                        )
+                    }
                     "thinking" => (
                         format!("{}:{index}", self.message),
                         BlockKind::Thinking,
@@ -908,6 +1061,7 @@ impl Handler {
             let (item_id, body, status) = match block["type"].as_str().unwrap_or_default() {
                 "text" => {
                     let text = block["text"].as_str().unwrap_or_default();
+                    self.said = true;
                     (
                         self.block_id(sink, &id, BlockKind::Text),
                         Body::Assistant {
@@ -980,6 +1134,11 @@ impl Handler {
                 && let Some(at) = self.queued.iter().position(|id| id == uuid)
             {
                 self.queued.remove(at);
+                // 在做的这一轮里交出去的并进这一轮（停止时一起带上），闲着的开新的一轮
+                match sink.current().turn {
+                    Some(_) => self.turn_ids.push(uuid.to_string()),
+                    None => self.turn_ids = vec![uuid.to_string()],
+                }
                 sink.delivered(uuid);
                 return;
             }
@@ -1038,41 +1197,147 @@ impl Handler {
         }
     }
 
+    /// 这个 `result` 是不是这一轮的：后台任务的通知那种（`num_turns` 是 0）不是；说了是哪几句话的，
+    /// 得有这一轮的一句。没说的（旧版本）、这一轮是程序自己开的，都算。
+    fn ours(&self, value: &Value) -> bool {
+        let human = value["origin"]["kind"]
+            .as_str()
+            .is_none_or(|kind| kind == "human");
+        if !human && value["num_turns"].as_u64() == Some(0) {
+            return false;
+        }
+        let mut ids: Vec<&str> = (value["user_message_uuids"].as_array().into_iter().flatten())
+            .filter_map(Value::as_str)
+            .collect();
+        if ids.is_empty()
+            && let Some(id) = value["user_message_uuid"].as_str()
+        {
+            ids.push(id);
+        }
+        match (self.turn_ids.is_empty(), ids.is_empty()) {
+            (true, _) => true,
+            (false, true) => human,
+            (false, false) => ids
+                .iter()
+                .any(|id| self.turn_ids.iter().any(|ours| ours == id)),
+        }
+    }
+
     fn on_result(&mut self, sink: &Sink, value: &Value) {
-        let error = value["is_error"].as_bool() == Some(true);
-        let end = match (self.interrupted, error) {
+        self.want_context = true;
+        self.context_window(sink, value);
+        if !self.ours(value) {
+            on_fast_mode(sink, value);
+            return;
+        }
+        let error = value["is_error"].as_bool() == Some(true) || self.api_error.is_some();
+        let stopped = match value["terminal_reason"].as_str() {
+            Some(reason) => reason.starts_with("aborted"),
+            None => self.interrupted,
+        };
+        // 用量到上限（报了哪一项被拒，或原话这么说）；只是请求太频繁的按请求失败
+        let rejected = self.rejected.take();
+        if self.limited
+            && rejected.is_none()
+            && !(self.api_error.as_ref()).is_some_and(|(text, _)| usage_limit_text(text))
+        {
+            self.limited = false;
+            if let Some((_, fail)) = &mut self.api_error {
+                *fail = Fail::RateLimited;
+            }
+        }
+        let end = match (stopped, error || self.limited) {
             (true, _) => TurnEnd::Stopped,
             (false, true) => TurnEnd::Failed,
             (false, false) => TurnEnd::Done,
         };
-        if error && !self.interrupted {
-            let text = value["result"]
-                .as_str()
-                .filter(|text| !text.is_empty())
-                .map(str::to_string)
-                .or_else(|| value["errors"].as_array().map(|e| join_strings(e)))
-                .unwrap_or_else(|| tr("未知错误").to_string());
-            let id = sink.local_id();
-            let mut item = sink.new_item(id, ItemStatus::Failed, Body::Error { text });
+        // 没有回答（输出没逐条报出来）：用 `result` 的话
+        let answer = value["result"]
+            .as_str()
+            .filter(|text| !text.trim().is_empty());
+        if end == TurnEnd::Done
+            && !self.said
+            && value["num_turns"].as_u64().unwrap_or(0) > 0
+            && let Some(text) = answer
+        {
+            let mut item = sink.new_item(
+                sink.local_id(),
+                ItemStatus::Done,
+                Body::Assistant {
+                    text: text.to_string(),
+                },
+            );
             item.end = Some(item.at);
             sink.item(item);
+        }
+        let mut limit_item = None;
+        if end == TurnEnd::Failed {
+            let (text, fail) = match self.api_error.take() {
+                Some((text, fail)) => (text, fail),
+                None => {
+                    let text = answer
+                        .map(str::to_string)
+                        .or_else(|| value["errors"].as_array().map(|e| join_strings(e)))
+                        .filter(|text| !text.trim().is_empty())
+                        .unwrap_or_else(|| tr("未知错误").to_string());
+                    let fail = result_fail(value, &text);
+                    (text, fail)
+                }
+            };
+            let mut body = Body::failure(text, fail);
+            if let Body::Error {
+                fail,
+                retries,
+                limit,
+                resets,
+                ..
+            } = &mut body
+            {
+                if self.limited {
+                    *fail = Fail::Limit;
+                    if let Some((name, at)) = rejected.clone() {
+                        *limit = name;
+                        *resets = at;
+                    }
+                } else if fail.transient() {
+                    *retries = sink.retries();
+                }
+            }
+            let id = sink.local_id();
+            let mut item = sink.new_item(id.clone(), ItemStatus::Failed, body);
+            item.end = Some(item.at);
+            sink.item(item);
+            limit_item = self.limited.then_some(id);
         }
         for id in self.asks.keys() {
             sink.answered(id);
         }
         self.asks.clear();
+        if let Some(id) = self.dialog.take() {
+            sink.answered(&id);
+        }
         self.interrupted = false;
+        self.turn_ids.clear();
+        self.said = false;
+        self.unattended = false;
+        self.api_error = None;
         sink.end_turn(end);
         self.on_fast_result(sink, value);
-        // 用量到上限停下的：重置后自动接着做
-        self.await_reset = false;
-        if std::mem::take(&mut self.limited) && end != TurnEnd::Stopped {
-            match self.reset.take() {
-                Some(at) => sink.limit_reset(at),
-                None => self.await_reset = true,
+        // 用量到上限停下的：重置后自动接着做；还不知道什么时候重置的，等报了再定
+        self.await_reset = None;
+        if std::mem::take(&mut self.limited)
+            && let Some(id) = limit_item
+        {
+            match rejected {
+                Some((_, Some(at))) => sink.limit_reset(at),
+                Some((_, None)) => {}
+                None => self.await_reset = Some(id),
             }
         }
-        self.want_context = true;
+    }
+
+    /// 上下文窗口多大（`result` 的 `modelUsage` 报的）。
+    fn context_window(&self, sink: &Sink, value: &Value) {
         if let Some(window) = value["modelUsage"]
             .as_object()
             .and_then(|usage| usage.values().find_map(|m| m["contextWindow"].as_u64()))
@@ -1112,6 +1377,9 @@ impl Handler {
     fn on_control(&mut self, sink: &Sink, value: &Value) -> Option<Value> {
         let id = value["request_id"].as_str().unwrap_or_default().to_string();
         let request = &value["request"];
+        if request["subtype"] == "request_user_dialog" {
+            return self.on_dialog(sink, id, request);
+        }
         if request["subtype"] != "can_use_tool" {
             return Some(json!({
                 "type": "control_response",
@@ -1201,6 +1469,38 @@ impl Handler {
         None
     }
 
+    /// 恢复闲置的长对话前问要不要先压缩：设置是压缩后继续、保留全部的直接答；每次询问的问人，没人在看
+    /// （到点自动继续）的按保留全部答。别的询问回取消。
+    fn on_dialog(&mut self, sink: &Sink, id: String, request: &Value) -> Option<Value> {
+        let kind = (request["dialog_kind"].as_str()).or(request["dialogKind"].as_str());
+        if kind != Some(RESUME_DIALOG) {
+            return Some(json!({
+                "type": "control_response",
+                "response": {
+                    "subtype": "success",
+                    "request_id": id,
+                    "response": { "behavior": "cancelled" },
+                },
+            }));
+        }
+        match (self.prefs.idle(), self.unattended) {
+            (Idle::Compact, _) => return Some(dialog_reply(&id, true)),
+            (Idle::Ask, false) => {}
+            _ => return Some(dialog_reply(&id, false)),
+        }
+        let payload = &request["payload"];
+        self.dialog = Some(id.clone());
+        sink.ask(Ask {
+            id,
+            item: String::new(),
+            kind: AskKind::Compact {
+                idle: payload["sessionAgeMinutes"].as_u64().unwrap_or(0),
+                tokens: payload["estimatedTokens"].as_u64().unwrap_or(0),
+            },
+        });
+        None
+    }
+
     fn on_response(&mut self, sink: &Sink, response: &Value) {
         let id = response["request_id"].as_str().unwrap_or_default();
         let Some(pending) = self.pending.remove(id) else {
@@ -1251,7 +1551,32 @@ impl Handler {
                 self.wanted_fast = tier == FAST;
                 sink.info(|info| info.tier = tier.clone());
             }
-            Pending::Model(_) | Pending::Mode(_) | Pending::Effort(_) | Pending::Tier(_) => {
+            // 停止没碰到这一轮（这一轮已经完了，在做的是别的）：不再显示正在停止；什么也没在做的，这一轮
+            // 按停下收尾（等不到它的 `result` 了）
+            Pending::Interrupt if ok => match body["turn"].as_str() {
+                Some("spared") => {
+                    self.interrupted = false;
+                    sink.not_stopping();
+                }
+                Some("idle") if sink.current().turn.is_some() => {
+                    for id in self.asks.keys() {
+                        sink.answered(id);
+                    }
+                    self.asks.clear();
+                    self.interrupted = false;
+                    self.turn_ids.clear();
+                    self.said = false;
+                    self.api_error = None;
+                    sink.end_turn(TurnEnd::Stopped);
+                }
+                _ => {}
+            },
+            Pending::Interrupt => sink.not_stopping(),
+            Pending::Model(_)
+            | Pending::Mode(_)
+            | Pending::Effort(_)
+            | Pending::Tier(_)
+            | Pending::Window => {
                 let error = response["error"].as_str().unwrap_or_default().to_string();
                 let id = sink.local_id();
                 let mut item = sink.new_item(
@@ -1715,16 +2040,19 @@ fn keep_lines(text: &str) -> String {
     out
 }
 
-/// 用量到上限、请求被拒时，那项用量什么时候重置（1970 年以来的秒数）。没被拒是 None。
-fn rejected_until(info: &Value) -> Option<u64> {
+/// 用量到上限、请求被拒时：哪一项（[`Limit::name`] 的编号）、什么时候重置（1970 年以来的秒数）。
+/// 没被拒是 None。
+fn rejected_limit(info: &Value) -> Option<(String, Option<u64>)> {
     if info["status"] != "rejected" {
         return None;
     }
     let windows = info["unifiedWindows"].as_object();
-    let of_type = || {
-        let name = info["rateLimitType"].as_str()?;
-        windows?.get(name)?["resetsAt"].as_u64()
-    };
+    let name = (info["rateLimitType"].as_str().map(str::to_string)).or_else(|| {
+        (windows?.iter())
+            .find(|(_, window)| window["status"] == "rejected")
+            .map(|(name, _)| name.clone())
+    });
+    let of_type = || windows?.get(name.as_deref()?)?["resetsAt"].as_u64();
     let rejected = || {
         windows?
             .values()
@@ -1732,7 +2060,97 @@ fn rejected_until(info: &Value) -> Option<u64> {
             .filter_map(|window| window["resetsAt"].as_u64())
             .max()
     };
-    info["resetsAt"].as_u64().or_else(of_type).or_else(rejected)
+    let resets = info["resetsAt"].as_u64().or_else(of_type).or_else(rejected);
+    Some((limit_name(name.as_deref().unwrap_or_default()), resets))
+}
+
+/// 原话说的是用量到上限（「You've hit your session limit」），不是请求太频繁。
+fn usage_limit_text(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    !lower.contains("rate limit")
+        && [
+            "hit your",
+            "usage limit",
+            "limit reached",
+            "out of extra usage",
+        ]
+        .iter()
+        .any(|words| lower.contains(words))
+}
+
+/// Claude Code 的用量项 → [`Limit::name`] 的编号。
+fn limit_name(name: &str) -> String {
+    match name {
+        "five_hour" => "5h".to_string(),
+        "seven_day" => "7d".to_string(),
+        other => other.replace("seven_day_", "7d_"),
+    }
+}
+
+/// 一条回复里的文字。
+fn message_text(message: &Value) -> String {
+    let blocks = message["content"].as_array().into_iter().flatten();
+    let texts: Vec<&str> = blocks.filter_map(|block| block["text"].as_str()).collect();
+    texts.join("\n").trim().to_string()
+}
+
+/// 原话里的 HTTP 状态码：「API Error: 529 …」。
+fn api_status(text: &str) -> Option<u64> {
+    let rest = text.split("API Error: ").nth(1)?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits
+        .parse()
+        .ok()
+        .filter(|status| (100..600).contains(status))
+}
+
+/// 接口出错归类：`error` 是 Claude Code 的出错类别（合成回复的 `error`、`api_retry` 的 `error`），
+/// `status` 是 HTTP 状态码。
+fn error_fail(error: &str, status: Option<u64>) -> Fail {
+    let by_status = status.map(Fail::of_status).filter(|fail| !fail.is_other());
+    match error {
+        "authentication_failed" | "oauth_org_not_allowed" => Fail::Auth,
+        "rate_limit" if status.is_none() => Fail::RateLimited,
+        "server_error" => by_status.unwrap_or(Fail::Server),
+        "max_output_tokens" | "invalid_request" | "billing_error" => by_status.unwrap_or_default(),
+        _ => match status {
+            Some(_) => by_status.unwrap_or_default(),
+            // 没有状态码：没连上、连接断了
+            None => Fail::Network,
+        },
+    }
+}
+
+/// 一轮出错的 `result` 归类（没有合成回复时）：压缩失败、上下文满了、执行出错，接口出错按状态码和
+/// 原话认。
+fn result_fail(value: &Value, text: &str) -> Fail {
+    let lower = text.to_lowercase();
+    if lower.starts_with("error during compaction") {
+        return Fail::Compaction;
+    }
+    if lower.contains("prompt is too long") || lower.contains("context window") {
+        return Fail::ContextFull;
+    }
+    if let Some(fail) = (value["api_error_status"].as_u64())
+        .or_else(|| api_status(text))
+        .map(Fail::of_status)
+        .filter(|fail| !fail.is_other())
+    {
+        return fail;
+    }
+    if lower.contains("/login") || lower.contains("oauth token") || lower.contains("api key") {
+        return Fail::Auth;
+    }
+    if lower.contains("overloaded") {
+        return Fail::Overloaded;
+    }
+    if lower.contains("connection error") || lower.contains("fetch failed") {
+        return Fail::Network;
+    }
+    if value["subtype"] == "error_during_execution" {
+        return Fail::Execution;
+    }
+    Fail::Other
 }
 
 /// 用量（5 小时、7 天）。
@@ -1745,11 +2163,7 @@ fn on_rate_limit(sink: &Sink, info: &Value) {
         .filter_map(|(name, window)| {
             let used = window["utilization"].as_f64()?;
             Some(Limit {
-                name: match name.as_str() {
-                    "five_hour" => "5h".to_string(),
-                    "seven_day" => "7d".to_string(),
-                    other => other.replace("seven_day_", "7d_"),
-                },
+                name: limit_name(name),
                 label: String::new(),
                 used: (used * 100.0).round().clamp(0.0, 100.0) as u8,
                 resets: window["resetsAt"].as_u64(),

@@ -14,7 +14,7 @@ use fr_core::i18n::tr;
 use fr_core::protocol::{Archived, HookState, SessionKind, TermInfo, is_session_dir};
 use fr_core::session_name::{shown, split_key};
 use fr_core::session_state::{
-    self, Agent, Kind, Look, Slept, TermState, agent_state, hook_state, kind_of_info, state_of,
+    self, Agent, Kind, Look, Slept, TermState, chat_state, hook_state, kind_of_info, state_of,
 };
 use fr_core::store::Store;
 use fr_core::tasks::{Run, TaskFile};
@@ -358,7 +358,7 @@ impl Board {
             .get(&item.info.term)
             .and_then(|ms| instant_of(*ms, now, now_ms));
         match (&item.info.agent, item.info.hook) {
-            (Some(brief), _) => agent_state(brief.status, item.last_work, seen),
+            (Some(brief), _) => chat_state(brief, item.last_work, seen),
             (None, Some(hook)) => hook_state(hook, item.last_work, seen),
             (None, None) => {
                 let wait = match kind {
@@ -660,6 +660,7 @@ fn why_of(info: &TermInfo, kind: Kind) -> (WaitWhy, String, Option<AskView>) {
                 let (why, text) = match &asked.ask.kind {
                     AskKind::Question { .. } => (WaitWhy::Question, tr("等待回答").to_string()),
                     AskKind::Plan { .. } => (WaitWhy::Ask, tr("等待确认计划").to_string()),
+                    AskKind::Compact { .. } => (WaitWhy::Question, tr("压缩对话？").to_string()),
                     _ => (
                         WaitWhy::Ask,
                         match ctx.ask_doing(&asked.ask) {
@@ -671,6 +672,8 @@ fn why_of(info: &TermInfo, kind: Kind) -> (WaitWhy, String, Option<AskView>) {
                 let ask = crate::chat::ask_view(&ctx, brief.label(), &asked.ask);
                 (why, text, Some(ask))
             }
+            _ if brief.stuck => say(WaitWhy::Failed, "停止未生效"),
+            _ if brief.silent => say(WaitWhy::Failed, "未响应"),
             (Status::Waiting, None) => say(WaitWhy::Ask, "等待确认"),
             (Status::Failed, _) => say(WaitWhy::Failed, "出错"),
             _ => say(WaitWhy::Done, "本轮已结束"),

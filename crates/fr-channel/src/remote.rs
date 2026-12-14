@@ -1367,6 +1367,24 @@ impl Connection {
         async move { call.await.map(|_| ()) }.boxed()
     }
 
+    /// 强制结束程序（停不下、未响应时，见 [`fr_core::protocol::CAP_CHAT_RECOVER`]）。
+    pub fn agent_kill(&self, id: &str) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::CHAT_KILL, json!({ "id": id }), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    /// 压缩对话。
+    pub fn agent_compact(&self, id: &str) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::CHAT_COMPACT, json!({ "id": id }), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    /// 重新发送出错的那一轮（`item` 是出错的那一条）。
+    pub fn agent_retry(&self, id: &str, item: &str) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::CHAT_RETRY, json!({ "id": id, "item": item }), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
     /// 结束对话会话、存成归档（`name` 是这边起的名字）。没说过话的不存，返回 None。
     pub fn agent_close(
         &self,

@@ -4,7 +4,7 @@
 //! （对比的配色和 Git 页一样）。输入框见 [`super::composer`]。
 
 use fr_core::agent::{
-    Body, EditOp, Hunk, Image as AgentImage, Item, ItemStatus, TodoState, ToolClass,
+    Body, EditOp, Fail, Hunk, Image as AgentImage, Item, ItemStatus, TodoState, ToolClass,
 };
 use fr_core::i18n::tr;
 use fr_core::tf;
@@ -412,19 +412,61 @@ impl ChatView {
         let key = self.state.items[at].id.clone();
         // 字里的路径也能点（同回复）
         match self.state.items[at].body.clone() {
-            Body::Error { text } => h_flex()
-                .gap(px(6.))
-                .items_start()
-                .text_size(fonts::chat_px(13.))
-                .text_color(danger)
-                .child(div().pt(px(2.)).child(ui::icon(IconName::CircleAlert)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(self.plain_text(&key, &text, cx).text_color(danger)),
-                )
-                .into_any_element(),
+            Body::Error {
+                fail: Fail::Limit,
+                limit,
+                resets,
+                ..
+            } => self.render_limit(at, &limit, resets, cx),
+            Body::Error { text, .. } => {
+                // 先写原因，原话在下面一行；能处理的给按钮
+                let body = self.state.items[at].body.clone();
+                let title = model::error_title(&body, self.state.info.agent, self.agent_name());
+                let remedy = self.remedy_for(at);
+                let raw = self.plain_text(&key, &text, cx);
+                let (head, detail) = match title {
+                    Some(title) => (
+                        div().child(title).into_any_element(),
+                        Some(
+                            raw.text_size(fonts::chat_px(12.))
+                                .text_color(muted)
+                                .into_any_element(),
+                        ),
+                    ),
+                    None => (raw.text_color(danger).into_any_element(), None),
+                };
+                let button = remedy.map(|remedy| {
+                    let item = key.clone();
+                    let (id, label) = match remedy {
+                        model::Remedy::Retry => ("chat-error-retry", tr("重试")),
+                        model::Remedy::Compact => ("chat-error-compact", tr("压缩对话")),
+                    };
+                    Button::new(id)
+                        .outline()
+                        .small()
+                        .label(label)
+                        .on_click(cx.listener(move |this, _, _, cx| match remedy {
+                            model::Remedy::Retry => this.retry(item.clone(), cx),
+                            model::Remedy::Compact => this.compact(cx),
+                        }))
+                });
+                h_flex()
+                    .gap(px(6.))
+                    .items_start()
+                    .text_size(fonts::chat_px(13.))
+                    .text_color(danger)
+                    .child(div().pt(px(2.)).child(ui::icon(IconName::CircleAlert)))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(3.))
+                            .child(head)
+                            .children(detail)
+                            .children(button.map(|button| div().pt(px(4.)).child(button))),
+                    )
+                    .into_any_element()
+            }
             Body::Notice { text, warn } => {
                 let color = if warn { warning } else { muted };
                 h_flex()
@@ -1225,9 +1267,50 @@ impl ChatView {
                 )
                 .into_any_element();
         }
+        let info = self.state.info.clone();
+        let now = self.host_now();
+        let can_kill = self.conn.can(fr_core::protocol::CAP_CHAT_RECOVER);
+        let link = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .flex_none()
+                .ml(px(4.))
+                .text_color(fg)
+                .cursor_pointer()
+                .hover(|s| s.underline())
+                .child(label)
+        };
+        let row = || {
+            h_flex()
+                .gap(px(9.))
+                .min_h(px(26.))
+                .text_size(fonts::chat_px(14.))
+        };
+        // 点了停止十秒还没停下：可以强制结束
+        if info.stuck {
+            return row()
+                .text_color(warning)
+                .child(Icon::new(IconName::TriangleAlert).size(px(15.)))
+                .child(tr("停止未生效"))
+                .when(can_kill, |el| {
+                    el.child(
+                        link("chat-live-kill", tr("强制结束"))
+                            .on_click(cx.listener(|this, _, _, cx| this.kill(cx))),
+                    )
+                })
+                .into_any_element();
+        }
+        if info.stopping.is_some() {
+            return row()
+                .text_color(muted)
+                .child(Busy::new().xsmall().color(muted))
+                .child(tr("正在停止…"))
+                .into_any_element();
+        }
         if let Some(ask) = self.current_ask() {
             let (icon, text) = match &ask.kind {
-                fr_core::agent::AskKind::Question { .. } => {
+                fr_core::agent::AskKind::Question { .. }
+                | fr_core::agent::AskKind::Compact { .. } => {
                     (IconName::MessageSquare, tr("等待回答").to_string())
                 }
                 fr_core::agent::AskKind::Plan { .. } => {
@@ -1250,10 +1333,33 @@ impl ChatView {
                 .child(ui::clipped("chat-live-wait", text).flex_1())
                 .into_any_element();
         }
+        // 好一会儿没有任何输出：可能卡住了，可以强制结束
+        if let Some(since) = info.silent {
+            return row()
+                .text_color(warning)
+                .child(Icon::new(IconName::TriangleAlert).size(px(15.)))
+                .child(model::silent_line(since, now))
+                .child(
+                    link("chat-live-stop", tr("停止"))
+                        .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                )
+                .when(can_kill, |el| {
+                    el.child(
+                        link("chat-live-kill", tr("强制结束"))
+                            .on_click(cx.listener(|this, _, _, cx| this.kill(cx))),
+                    )
+                })
+                .into_any_element();
+        }
         let starting = self.state.info.status == fr_core::agent::Status::Starting;
-        let text = match starting {
-            true => tf!("正在启动 {name}…", name = self.agent_name()),
-            false => tf!("正在处理 · {n} 秒", n = self.turn_secs().to_string()),
+        let text = match (&info.compacting, &info.retry) {
+            (Some(at), _) => tf!(
+                "正在压缩对话 · {n} 秒",
+                n = (now.saturating_sub(*at) / 1000).to_string()
+            ),
+            (None, Some(retry)) => model::retry_line(retry, now),
+            _ if starting => tf!("正在启动 {name}…", name = self.agent_name()),
+            _ => tf!("正在处理 · {n} 秒", n = self.turn_secs().to_string()),
         };
         h_flex()
             .gap(px(9.))
@@ -1272,6 +1378,49 @@ impl ChatView {
                         .hover(|s| s.underline())
                         .child(tr("停止"))
                         .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// 用量到上限的那一条：哪一项、什么时候自动继续（后面「取消」）或重置。
+    fn render_limit(
+        &mut self,
+        at: usize,
+        limit: &str,
+        resets: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (warning, fg) = (theme.warning, theme.foreground);
+        let resume = match self.resume_item() == Some(at) && !self.archived {
+            true => self.state.info.resume,
+            false => None,
+        };
+        let line = model::limit_line(limit, resets, resume, super::auto_resume(), |secs| {
+            resume_time(secs, chrono::Local::now())
+        });
+        h_flex()
+            .gap(px(6.))
+            .items_start()
+            .text_size(fonts::chat_px(13.))
+            .text_color(warning)
+            .child(
+                div()
+                    .pt(px(2.))
+                    .child(Icon::new(IconName::Clock).size(px(14.))),
+            )
+            .child(div().flex_1().min_w_0().child(line))
+            .when(resume.is_some(), |el| {
+                el.child(
+                    div()
+                        .id("chat-limit-cancel")
+                        .flex_none()
+                        .text_color(fg)
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .child(tr("取消"))
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_resume(cx))),
                 )
             })
             .into_any_element()

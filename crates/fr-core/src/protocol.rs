@@ -49,6 +49,9 @@ pub const API: u32 = 1;
 /// - `term_wake`：不带输入地恢复休眠的终端（`term.wake`）
 /// - `term_argv`：新开终端时给程序和参数（[`TermOpen::argv`]），kuaid 按终端开的 shell 加引号拼成一行
 /// - `chat_unqueue`：撤回对话里还排着、没交给程序的一句（`chat.unqueue`、[`crate::agent::Queued::sent`]）
+/// - `chat_recover`：对话出了问题怎么办：强制结束（`chat.kill`）、压缩（`chat.compact`）、重新发送出错的
+///   那一轮（`chat.retry`），会话的两项设置（[`crate::agent::Send::idle`]、
+///   [`crate::agent::Send::compact_at`]），在重试、压缩、未响应、停止未生效的显示（[`crate::agent::Info`]）
 /// - `fs_mode`：新建目录、文件时按给的权限位建（`fs.mkdir`、`fs.resize` 的 `mode`，Linux 映射用）
 /// - `repo_vars`：新开终端时由 kuaid 照仓库展开命令里的仓库变量（[`TermLaunch::repo_vars`]）
 /// - `pair`：添加手机（`pair.*`、`phone.*`，见 [`crate::pair`]）
@@ -74,6 +77,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_TERM_WAKE,
     CAP_TERM_ARGV,
     CAP_CHAT_UNQUEUE,
+    CAP_CHAT_RECOVER,
     CAP_FS_MODE,
     CAP_REPO_VARS,
     CAP_PAIR,
@@ -132,6 +136,9 @@ pub const CAP_TERM_ARGV: &str = "term_argv";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_CHAT_UNQUEUE: &str = "chat_unqueue";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_CHAT_RECOVER: &str = "chat_recover";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_FS_MODE: &str = "fs_mode";
@@ -338,6 +345,12 @@ pub mod method {
     pub const CHAT_CANCEL: &str = "chat.cancel";
     /// 撤回还排着的一句（`{ "id", "queued" }` → `{ "text", "images" }`），见 [`super::CAP_CHAT_UNQUEUE`]
     pub const CHAT_UNQUEUE: &str = "chat.unqueue";
+    /// 强制结束程序（`{ "id" }`），见 [`super::CAP_CHAT_RECOVER`]
+    pub const CHAT_KILL: &str = "chat.kill";
+    /// 压缩对话（`{ "id" }`），见 [`super::CAP_CHAT_RECOVER`]
+    pub const CHAT_COMPACT: &str = "chat.compact";
+    /// 重新发送出错的那一轮（`{ "id", "item" }` → [`crate::agent::Sent`]），见 [`super::CAP_CHAT_RECOVER`]
+    pub const CHAT_RETRY: &str = "chat.retry";
     pub const CHAT_IMAGE: &str = "chat.image";
     pub const CHAT_HISTORY: &str = "chat.history";
     pub const CHAT_CAPS: &str = "chat.caps";
