@@ -1476,9 +1476,43 @@ fn 真程序_codex() {
         &agents,
     );
     print_items(&state);
+    // 程序运行的命令带着会话编号（服务几个会话共用，按线程设）
+    let echo = match cfg!(windows) {
+        true => "echo KT=$env:KUAI_TERM",
+        false => "echo KT=$KUAI_TERM",
+    };
+    agents
+        .send(fr_core::agent::Send {
+            id: id.clone(),
+            text: format!("Run exactly this shell command and reply with its output: {echo}"),
+            ..Default::default()
+        })
+        .unwrap();
+    let state = wait_for(
+        &session,
+        240,
+        approve,
+        |state| {
+            state
+                .items
+                .iter()
+                .filter(|item| matches!(item.body, Body::Turn { .. }))
+                .count()
+                >= 3
+                && state.info.status == Status::Idle
+        },
+        &agents,
+    );
+    print_items(&state);
+    let printed = (state.items.iter()).any(|item| {
+        matches!(&item.body, Body::Command { output, .. } if output.contains(&format!("KT={id}")))
+    });
+    assert!(printed, "命令里没有 KUAI_TERM={id}");
     let thread = state.info.session.clone();
     agents.close(&id, false);
-    eprintln!("codex thread: {thread}");
+    super::codex::delete_thread("codex", &thread).expect("删掉测试会话");
+    agents.stop_all();
+    eprintln!("codex thread: {thread}（已删）");
 }
 
 /// 真的 OpenCode：开会话、建文件、插话。
@@ -1616,6 +1650,7 @@ fn 真程序_休眠后发消息接着原来的会话() {
         Agent::Agy => ("gemini-4-hydrogen", "low"),
         Agent::Acp => ("", ""),
     };
+    let opened = Instant::now();
     let id = agents
         .open(
             Open {
@@ -1642,6 +1677,7 @@ fn 真程序_休眠后发消息接着原来的会话() {
             && state.info.status == Status::Idle
     };
     let state = wait_for(&session, 180, |_| None, |s| turns(s, 1), &agents);
+    eprintln!("第一轮（含启动程序）做完用了 {:?}", opened.elapsed());
     print_items(&state);
     let pid = lock(&session.driver).as_ref().and_then(|d| d.process());
     eprintln!("process: {pid:?}");
@@ -1650,11 +1686,20 @@ fn 真程序_休眠后发消息接着原来的会话() {
         1,
         "休眠"
     );
+    // 几个会话共用的服务（Codex、OpenCode）休眠后还在
+    if let Some((server, false)) = pid {
+        let procs = crate::term::Procs::take();
+        assert!(
+            crate::term::tree_memory(&procs, server).is_some(),
+            "休眠后服务还在"
+        );
+    }
     let state = lock(&session.core).state.clone();
     assert!(state.info.slept);
     assert_eq!(state.info.status, Status::Stopped);
     let notice = state.items.last().unwrap();
     eprintln!("notice: {:?}", notice.body);
+    let woken = Instant::now();
     agents
         .send(fr_core::agent::Send {
             id: id.clone(),
@@ -1662,8 +1707,14 @@ fn 真程序_休眠后发消息接着原来的会话() {
             ..Default::default()
         })
         .unwrap();
+    eprintln!("休眠后交出这句话用了 {:?}", woken.elapsed());
     let state = wait_for(&session, 180, |_| None, |s| turns(s, 2), &agents);
+    eprintln!("休眠后这一轮做完用了 {:?}", woken.elapsed());
     print_items(&state);
+    let after = lock(&session.driver).as_ref().and_then(|d| d.process());
+    if let Some((server, false)) = pid {
+        assert_eq!(after.map(|(pid, _)| pid), Some(server), "接着用原来的服务");
+    }
     assert!(!state.info.slept);
     let answer = state
         .items
@@ -1680,6 +1731,10 @@ fn 真程序_休眠后发消息接着原来的会话() {
     let note = match agent {
         Agent::OpenCode => {
             super::opencode::delete_session("opencode", &program_session).expect("删掉测试会话");
+            "已删"
+        }
+        Agent::Codex => {
+            super::codex::delete_thread("codex", &program_session).expect("删掉测试会话");
             "已删"
         }
         _ => "要自己清",
