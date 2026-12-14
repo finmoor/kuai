@@ -3,23 +3,29 @@
 //!
 //! 进行中那一行（「正在处理 · 12 秒」「等待确认 · …」）和要回答的事（确认、提问、计划）放在
 //! [`ChatInfo`] 里，干活时每秒重算一次。
+//!
+//! 会话里换模型、思考深度、速度、模式（[`ChatHandle::set`]），撤回排着的话，读更早的对话，照电脑版
+//! 对话页（`fr-chat`）。
 
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use fr_channel::Connection;
 use fr_core::agent::{
-    self, Answer, Ask, AskKind, Body, ChoiceKind, EditOp, Event, Hunk, Item, NewImage, Set, Status,
-    TodoState,
+    self, Agent, Answer, Ask, AskKind, Body, ChoiceKind, EditOp, Event, HistoryAsk, Hunk, Item,
+    NewImage, Set, Status, TIER_STANDARD, TodoState,
 };
 use fr_core::agent_view::{self as view, Block, Ctx, End, Glyph, Line, Live, Step};
 use fr_core::i18n::tr;
+use fr_core::protocol::CAP_CHAT_UNQUEUE;
 use fr_core::tf;
 use futures::StreamExt as _;
 
+use crate::app::CoreError;
 use crate::board::now_ms;
 use crate::md::{self, MdBlock};
 use crate::ssh::runtime;
+use crate::start::{ModelView, model_view};
 use crate::term::TermPhase;
 
 /// 画面变了以后最多攒这么久再交给界面
@@ -30,6 +36,8 @@ const OUTPUT_LINES: usize = 60;
 const DIFF_LINES: usize = 150;
 /// 刚发的话多久还没出现在会话里就不再淡显
 const PENDING: Duration = Duration::from_secs(30);
+/// 「显示更早的对话」一次读这么多条（同电脑版）
+const HISTORY_PAGE: usize = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum StepIcon {
@@ -246,10 +254,11 @@ pub enum ChatRow {
         key: String,
         text: String,
     },
-    /// 排着队的话
+    /// 排着队的话；`withdraw`：还没交给程序，能撤回
     Queued {
         key: String,
         text: String,
+        withdraw: bool,
     },
     /// 刚发出去、还没到的话
     Pending {
@@ -292,7 +301,12 @@ pub struct ChatInfo {
     pub status: ChatStatus,
     /// 程序的名字（Claude、Codex……）
     pub agent: String,
+    /// 输入框上方按钮写的：模型名、思考深度（空的是默认）、速度（标准是空的）、模式（能切的不到两种
+    /// 是 None）
     pub model: String,
+    pub effort: String,
+    pub tier: String,
+    pub mode: Option<ModeView>,
     pub error: String,
     /// 休眠了：发送即恢复
     pub slept: bool,
@@ -305,6 +319,58 @@ pub struct ChatInfo {
     pub resume_at: Option<u64>,
     /// 要回答的事，最前面的是现在要答的
     pub asks: Vec<AskView>,
+    /// 前面还有更早的对话；`loading_older`：正在读
+    pub older: bool,
+    pub loading_older: bool,
+}
+
+/// 一种权限模式。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ModeView {
+    /// `supervised`、`edits`、`plan`、`auto`、`full`
+    pub id: String,
+    pub name: String,
+    /// 一句说明（照各家自己的说法）
+    pub about: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TierView {
+    pub id: String,
+    pub name: String,
+}
+
+/// 换模型、思考深度、速度、模式时列的（[`ChatHandle::settings`]）。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ChatSettings {
+    pub models: Vec<ModelView>,
+    /// 现在的模型（`models` 里的编号）；不在列表里是空的
+    pub model: String,
+    /// 现在的模型能选的思考深度，第一项空的是默认；空着是不能选
+    pub efforts: Vec<String>,
+    pub effort: String,
+    /// 现在的模型能选的速度，第一个是标准；空着是不能选
+    pub tiers: Vec<TierView>,
+    pub tier: String,
+    /// 能切的模式（不到两种是空的）
+    pub modes: Vec<ModeView>,
+    pub mode: String,
+}
+
+/// 换一样（[`ChatHandle::set`]）。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ChatChange {
+    Model { id: String },
+    Effort { level: String },
+    Tier { id: String },
+    Mode { id: String },
+}
+
+/// 撤回的一句（放回输入框）。
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Unqueued {
+    pub text: String,
+    pub images: Vec<ImageInput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -406,6 +472,8 @@ struct ChatState {
     scheduled: bool,
     rows: Vec<ChatRow>,
     info: Option<ChatInfo>,
+    /// 正在读更早的对话
+    older: bool,
 }
 
 impl Shared {
@@ -427,6 +495,7 @@ impl Shared {
                 scheduled: false,
                 rows: Vec::new(),
                 info: None,
+                older: false,
             }),
             out: Mutex::new(()),
         })
@@ -741,6 +810,109 @@ impl ChatHandle {
             self.shared.call(conn.agent_set(&set));
         }
     }
+
+    /// 换模型、思考深度、速度、模式时列的。
+    pub fn settings(&self) -> ChatSettings {
+        settings_of(&self.shared.state.lock().unwrap().chat)
+    }
+
+    /// 换一样（干活时下一次请求起生效）。会话报回来以后输入框上方跟着变。
+    pub fn set(&self, change: ChatChange) {
+        let Some(conn) = self.shared.conn() else {
+            return;
+        };
+        let mut set = Set {
+            id: self.shared.id.clone(),
+            ..Set::default()
+        };
+        match change {
+            ChatChange::Model { id } => set.model = Some(id),
+            ChatChange::Effort { level } => set.effort = Some(level),
+            ChatChange::Tier { id } => set.tier = Some(id),
+            ChatChange::Mode { id } => set.mode = Some(id),
+        }
+        log::info!(
+            "对话：换 {:?} {:?} {:?} {:?}",
+            set.model,
+            set.effort,
+            set.tier,
+            set.mode
+        );
+        let call = conn.agent_set(&set);
+        self.shared.call(async move {
+            call.await
+                .map_err(|err| anyhow::anyhow!(tf!("更换失败：{err}", err = format!("{err:#}"))))
+        });
+    }
+
+    /// 撤回还排着的一句，返回它（放回输入框）。要等主机回话，在 IO 线程上调。
+    pub fn unqueue(&self, queued: String) -> Result<Unqueued, CoreError> {
+        let conn = self.shared.conn().ok_or_else(|| CoreError::Failed {
+            reason: tr("主机未连接").to_string(),
+        })?;
+        let (text, images) = runtime().block_on(conn.chat_unqueue(&self.shared.id, &queued))?;
+        let images = images
+            .into_iter()
+            .filter_map(|image| {
+                Some(ImageInput {
+                    data: fr_core::b64::decode(&image.data)?,
+                    mime: image.mime,
+                    name: image.name,
+                })
+            })
+            .collect();
+        Ok(Unqueued { text, images })
+    }
+
+    /// 读更早的一段对话，接在前面（[`ChatInfo::older`] 时才有）。没读到告诉界面。
+    pub fn load_older(&self) {
+        let shared = &self.shared;
+        let (conn, before) = {
+            let mut state = shared.state.lock().unwrap();
+            let Some(conn) = state.conn.clone() else {
+                return;
+            };
+            if state.older || state.chat.first == 0 {
+                return;
+            }
+            state.older = true;
+            (conn, state.chat.first)
+        };
+        shared.schedule();
+        let call = conn.agent_history(&HistoryAsk {
+            id: shared.id.clone(),
+            before,
+            limit: HISTORY_PAGE,
+        });
+        let weak = Arc::downgrade(shared);
+        runtime().spawn(async move {
+            let result = call.await;
+            let Some(shared) = weak.upgrade() else {
+                return;
+            };
+            let failed = {
+                let mut state = shared.state.lock().unwrap();
+                state.older = false;
+                match result {
+                    // 这期间整份重推过（重连）：对不上就不接
+                    Ok(history) if state.chat.first == before => {
+                        let mut items = history.items;
+                        items.append(&mut state.chat.items);
+                        state.chat.items = items;
+                        state.chat.first = history.first;
+                        None
+                    }
+                    Ok(_) => None,
+                    Err(err) => Some(tf!("无法读取更早的对话：{err}", err = format!("{err:#}"))),
+                }
+            };
+            if let Some(message) = failed {
+                log::warn!("对话：{message}");
+                shared.listener.failed(message);
+            }
+            shared.schedule();
+        });
+    }
 }
 
 // ---------- 排成一行行 ----------
@@ -889,6 +1061,7 @@ fn rows_of(state: &ChatState) -> Vec<ChatRow> {
             });
         }
     }
+    let unqueue = (state.conn.as_ref()).is_some_and(|conn| conn.can(CAP_CHAT_UNQUEUE));
     for queued in &chat.info.queued {
         let text = match queued.images {
             0 => queued.text.clone(),
@@ -901,6 +1074,7 @@ fn rows_of(state: &ChatState) -> Vec<ChatRow> {
         rows.push(ChatRow::Queued {
             key: queued.id.clone(),
             text,
+            withdraw: unqueue && !queued.sent,
         });
     }
     if let Some((text, _)) = &state.pending {
@@ -1134,10 +1308,30 @@ fn info_of(state: &ChatState) -> ChatInfo {
         cwd: cwd_of(state),
         asked: chat.asks.first().map_or("", |ask| ask.item.as_str()),
     };
-    let caps_name = chat
-        .caps
-        .model(&info.model)
-        .map(|model| model.label().to_string());
+    let model = current_model(chat);
+    let model_name = match model {
+        Some(model) => model.label().to_string(),
+        None if !info.model.is_empty() => view::model_label(&info.model),
+        None => tr("默认模型").to_string(),
+    };
+    // 模型不能选思考深度时不写（同电脑版）
+    let effort = match model.is_some_and(|model| !model.efforts.is_empty()) {
+        true => info.effort.clone(),
+        false => String::new(),
+    };
+    let tier = match (model, current_tier(chat)) {
+        (Some(model), Some(id)) if id != TIER_STANDARD => {
+            let name = (model.tiers.iter())
+                .find(|tier| tier.id == id)
+                .map_or("", |tier| tier.name.as_str());
+            view::tier_label(&id, name)
+        }
+        _ => String::new(),
+    };
+    let mode = match modes(chat).len() > 1 {
+        true => Some(mode_view(info.agent, &current_mode(chat))),
+        false => None,
+    };
     ChatInfo {
         status: match info.status {
             Status::Starting => ChatStatus::Starting,
@@ -1148,7 +1342,10 @@ fn info_of(state: &ChatState) -> ChatInfo {
             Status::Failed => ChatStatus::Failed,
         },
         agent: info.label().to_string(),
-        model: caps_name.unwrap_or_else(|| view::model_label(&info.model)),
+        model: model_name,
+        effort,
+        tier,
+        mode,
         error: info.error.clone(),
         slept: info.slept,
         busy: live(state),
@@ -1160,6 +1357,83 @@ fn info_of(state: &ChatState) -> ChatInfo {
             .iter()
             .map(|ask| ask_view(&ctx, info.label(), ask))
             .collect(),
+        older: chat.first > 0,
+        loading_older: state.older,
+    }
+}
+
+// ---------- 模型、思考深度、速度、模式（同电脑版输入框下方那一排） ----------
+
+/// 现在的模型（能力里列着的）：选过的，没选过是程序默认的。
+fn current_model(chat: &agent::State) -> Option<&agent::Model> {
+    match chat.info.model.is_empty() {
+        false => chat.caps.model(&chat.info.model),
+        true => chat.caps.models.iter().find(|model| model.default),
+    }
+}
+
+/// 现在的速度档（模型有速度档时）：会话报的；没报按程序设置里的算。
+fn current_tier(chat: &agent::State) -> Option<String> {
+    let model = current_model(chat).filter(|model| !model.tiers.is_empty())?;
+    let tier = &chat.info.tier;
+    let fallback = match tier.is_empty() {
+        true => chat.caps.tier.as_str(),
+        false => "",
+    };
+    Some(view::tier_in(model, tier, fallback))
+}
+
+/// 现在的模式：选过的，没选过是程序默认的。
+fn current_mode(chat: &agent::State) -> String {
+    if !chat.info.mode.is_empty() {
+        return chat.info.mode.clone();
+    }
+    (chat.caps.modes.iter())
+        .find(|mode| mode.default)
+        .map_or("supervised", |mode| mode.id.as_str())
+        .to_string()
+}
+
+/// 程序能切的模式（认得的那几种，按固定的先后）。
+fn modes(chat: &agent::State) -> Vec<ModeView> {
+    (view::MODES.iter())
+        .filter(|mode| chat.caps.modes.iter().any(|m| m.id == mode.id))
+        .map(|mode| mode_view(chat.info.agent, mode.id))
+        .collect()
+}
+
+pub(crate) fn mode_view(agent: Agent, id: &str) -> ModeView {
+    ModeView {
+        id: id.to_string(),
+        name: view::mode_text(id).map_or(id.to_string(), |mode| tr(mode.name).to_string()),
+        about: tr(view::mode_about(agent, id)).to_string(),
+    }
+}
+
+fn settings_of(chat: &agent::State) -> ChatSettings {
+    let model = current_model(chat);
+    let modes = modes(chat);
+    let many = modes.len() > 1;
+    ChatSettings {
+        models: chat.caps.models.iter().map(model_view).collect(),
+        model: model.map_or(String::new(), |model| model.id.clone()),
+        efforts: model.map(agent::effort_levels).unwrap_or_default(),
+        effort: chat.info.effort.clone(),
+        tiers: (model.map(view::tier_choices).unwrap_or_default().iter())
+            .map(|tier| TierView {
+                id: tier.id.clone(),
+                name: view::tier_label(&tier.id, &tier.name),
+            })
+            .collect(),
+        tier: current_tier(chat).unwrap_or_default(),
+        mode: match many {
+            true => current_mode(chat),
+            false => String::new(),
+        },
+        modes: match many {
+            true => modes,
+            false => Vec::new(),
+        },
     }
 }
 
@@ -1350,8 +1624,8 @@ fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatRow, ChatState, rows_of};
-    use fr_core::agent::{self, Body, Item, ToolClass, TurnEnd};
+    use super::{ChatRow, ChatState, info_of, rows_of, settings_of};
+    use fr_core::agent::{self, Agent, Body, Item, TIER_STANDARD, ToolClass, TurnEnd};
 
     fn item(id: &str, body: Body) -> Item {
         Item {
@@ -1379,7 +1653,64 @@ mod tests {
             scheduled: false,
             rows: Vec::new(),
             info: None,
+            older: false,
         }
+    }
+
+    #[test]
+    fn 输入框上方的模型_思考深度_速度_模式() {
+        let mut chat = state(Vec::new());
+        chat.chat.info.agent = Agent::Codex;
+        chat.chat.caps = agent::Caps {
+            models: vec![
+                agent::Model {
+                    id: "sol".into(),
+                    name: "Sol".into(),
+                    efforts: vec!["low".into(), "high".into()],
+                    tiers: vec![agent::Tier {
+                        id: "priority".into(),
+                        name: "Fast".into(),
+                        ..Default::default()
+                    }],
+                    default: true,
+                    ..Default::default()
+                },
+                agent::Model {
+                    id: "astra".into(),
+                    ..Default::default()
+                },
+            ],
+            modes: ["supervised", "edits", "auto", "full"]
+                .map(|id| agent::Mode {
+                    id: id.into(),
+                    default: id == "auto",
+                })
+                .to_vec(),
+            tier: "priority".into(),
+            ..Default::default()
+        };
+        chat.chat.info.effort = "high".into();
+        let info = info_of(&chat);
+        assert_eq!(info.model, "Sol", "没选过模型是程序默认的");
+        assert_eq!(info.effort, "high");
+        assert_eq!(info.tier, "快速", "会话没报速度：按程序设置里的");
+        assert_eq!(info.mode.map(|mode| mode.id), Some("auto".to_string()));
+        let settings = settings_of(&chat.chat);
+        assert_eq!(settings.model, "sol");
+        assert_eq!(settings.efforts, ["", "low", "high"]);
+        let tiers: Vec<_> = settings.tiers.iter().map(|tier| tier.id.as_str()).collect();
+        assert_eq!(tiers, [TIER_STANDARD, "priority"]);
+        assert_eq!((settings.modes.len(), settings.mode.as_str()), (4, "auto"));
+
+        // 换成不能选思考深度、没有速度的模型
+        chat.chat.info.model = "astra".into();
+        let info = info_of(&chat);
+        assert_eq!(info.model, "astra");
+        assert_eq!((info.effort.as_str(), info.tier.as_str()), ("", ""));
+        // 只有一种模式：不列
+        chat.chat.caps.modes.truncate(1);
+        assert!(info_of(&chat).mode.is_none());
+        assert!(settings_of(&chat.chat).modes.is_empty());
     }
 
     #[test]

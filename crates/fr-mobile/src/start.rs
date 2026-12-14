@@ -2,7 +2,7 @@
 //! 模型、思考深度、仓库或目录、第一句话。按主机记住上次选的，各预设记各自的模型和思考深度。
 //!
 //! - 对话：运行 Claude Code、Codex、OpenCode、Antigravity CLI 的预设才能开（kuaid 直接驱动）；模型、
-//!   思考深度列程序报的（`chat.caps`）。
+//!   思考深度、模式列程序报的（`chat.caps`）。
 //! - 终端：照预设开，命令照定时任务的拼法（[`task::compose`]）带上模型、思考深度；写了第一句话的由
 //!   kuaid 在程序起来后输入。不选预设是只开 shell。
 //! - 不选仓库：请主机建一个临时目录。会话的名字（键）取这个目录里没用过的最小序号，终端和对话一起排。
@@ -68,6 +68,10 @@ pub struct PresetView {
 pub struct Pick {
     pub model: String,
     pub effort: String,
+    /// 权限模式（只有对话有）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[uniffi(default = "")]
+    pub mode: String,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -84,6 +88,9 @@ pub struct ModelChoices {
     pub models: Vec<ModelView>,
     /// 模型选「默认」时能选的思考深度
     pub efforts: Vec<String>,
+    /// 能选的权限模式（开对话、程序能切的有两种以上时）；`mode`：没选时用的
+    pub modes: Vec<crate::chat::ModeView>,
+    pub mode: String,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -124,6 +131,9 @@ pub struct NewRequest {
     pub preset: String,
     pub model: String,
     pub effort: String,
+    /// 权限模式（对话）；空着是 `ModelChoices::mode`
+    #[uniffi(default = "")]
+    pub mode: String,
     /// 仓库或目录；空着是不选仓库
     pub dir: String,
     /// 第一句话（可以空）
@@ -239,6 +249,17 @@ fn free_number(keys: &[String], dir: &str, same: impl Fn(&str, &str) -> bool) ->
     (1..).find(|n| !used.contains(n)).unwrap_or(1)
 }
 
+/// 程序报的一个模型。
+pub(crate) fn model_view(model: &agent::Model) -> ModelView {
+    ModelView {
+        id: model.id.clone(),
+        name: model.label().to_string(),
+        detail: model.detail.clone(),
+        efforts: agent::effort_levels(model),
+        default: model.default,
+    }
+}
+
 /// 思考深度写成字（空的是默认）。
 #[uniffi::export]
 pub fn effort_name(level: String) -> String {
@@ -319,29 +340,34 @@ impl Core {
                 refresh: false,
             };
             let caps = runtime().block_on(conn.agent_caps(&ask))?;
-            let models: Vec<ModelView> = caps
-                .models
-                .iter()
-                .map(|model| ModelView {
-                    id: model.id.clone(),
-                    name: model.label().to_string(),
-                    detail: model.detail.clone(),
-                    efforts: agent::effort_levels(model),
-                    default: model.default,
-                })
-                .collect();
+            let models: Vec<ModelView> = caps.models.iter().map(model_view).collect();
             let efforts = models
                 .iter()
                 .find(|model| model.default)
                 .or(models.first())
                 .map(|model| model.efforts.clone())
                 .unwrap_or_default();
-            return Ok(ModelChoices { models, efforts });
+            let modes: Vec<_> = (fr_core::agent_view::MODES.iter())
+                .filter(|mode| caps.modes.iter().any(|m| m.id == mode.id))
+                .map(|mode| crate::chat::mode_view(agent, mode.id))
+                .collect();
+            let (modes, mode) = match modes.len() > 1 {
+                true => (modes, agent::open_mode(agent, &caps.modes).to_string()),
+                false => (Vec::new(), String::new()),
+            };
+            return Ok(ModelChoices {
+                models,
+                efforts,
+                modes,
+                mode,
+            });
         }
         let Some(style) = style.filter(|style| term_takes_model(Some(*style))) else {
             return Ok(ModelChoices {
                 models: Vec::new(),
                 efforts: Vec::new(),
+                modes: Vec::new(),
+                mode: String::new(),
             });
         };
         let efforts = term_efforts(style, "");
@@ -356,7 +382,12 @@ impl Core {
                     default: false,
                 })
                 .collect();
-            return Ok(ModelChoices { models, efforts });
+            return Ok(ModelChoices {
+                models,
+                efforts,
+                modes: Vec::new(),
+                mode: String::new(),
+            });
         }
         let ask = ModelAsk {
             style,
@@ -378,7 +409,12 @@ impl Core {
                 default: false,
             })
             .collect();
-        Ok(ModelChoices { models, efforts })
+        Ok(ModelChoices {
+            models,
+            efforts,
+            modes: Vec::new(),
+            mode: String::new(),
+        })
     }
 
     /// 预设运行的程序的订阅额度；查不了额度的程序（OpenCode、别的命令）是 None。
@@ -470,6 +506,7 @@ impl Core {
                     cwd: dir,
                     model: request.model.clone(),
                     effort: request.effort.clone(),
+                    mode: request.mode.clone(),
                     text: text.clone(),
                     ..agent::Open::default()
                 };
@@ -562,7 +599,7 @@ impl Core {
         Ok((conn, Some(found)))
     }
 
-    /// 记住这次选的：开成什么、预设、仓库，这个预设的模型和思考深度。
+    /// 记住这次选的：开成什么、预设、仓库，这个预设的模型、思考深度、模式。
     fn remember(&self, host: &str, request: &NewRequest, chat: bool) {
         let mut forms = load_forms(&self.inner.dir);
         let form = forms.entry(host.to_string()).or_insert_with(|| HostForm {
@@ -576,6 +613,10 @@ impl Core {
             let pick = Pick {
                 model: request.model.clone(),
                 effort: request.effort.clone(),
+                mode: match chat {
+                    true => request.mode.clone(),
+                    false => String::new(),
+                },
             };
             let picks = match chat {
                 true => &mut form.chat_picks,
@@ -636,6 +677,7 @@ mod tests {
             Pick {
                 model: "gpt-6.2-sol".into(),
                 effort: "high".into(),
+                ..Pick::default()
             },
         );
         forms.insert("h".to_string(), form);
@@ -646,6 +688,9 @@ mod tests {
         // 没记过的主机默认开对话
         let fresh: HostForm = serde_json::from_str("{}").unwrap();
         assert!(fresh.chat);
+        // 2.15 以前记的没有模式
+        let old: Pick = serde_json::from_str(r#"{"model":"m","effort":""}"#).unwrap();
+        assert_eq!(old.mode, "");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

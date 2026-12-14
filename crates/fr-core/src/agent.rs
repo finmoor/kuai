@@ -471,6 +471,27 @@ pub fn effort_levels(model: &Model) -> Vec<String> {
     levels
 }
 
+/// 开会话时没选模式（[`Open::mode`] 空着）实际用的：Claude 是「完全访问」（root 上没有这一种，是
+/// 「自动」），Codex 是「自动」，别的是程序报的默认。`modes` 是程序报的（[`Caps::modes`]）；空的是
+/// 程序没有模式。
+pub fn open_mode(agent: Agent, modes: &[Mode]) -> &str {
+    let has = |id: &str| modes.iter().any(|mode| mode.id == id);
+    let preferred = match agent {
+        Agent::Claude => ["full", "auto"].into_iter().find(|id| has(id)),
+        Agent::Codex => Some("auto").filter(|id| has(id)),
+        _ => None,
+    };
+    preferred
+        .or_else(|| {
+            modes
+                .iter()
+                .find(|mode| mode.default)
+                .map(|mode| mode.id.as_str())
+        })
+        .or_else(|| modes.first().map(|mode| mode.id.as_str()))
+        .unwrap_or("")
+}
+
 impl Model {
     pub fn label(&self) -> &str {
         if self.name.is_empty() {
@@ -1034,7 +1055,7 @@ pub struct Open {
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub effort: String,
-    /// 空着：Claude、Codex 是「自动」（程序支持的话），OpenCode 是程序的默认
+    /// 空着用 [`open_mode`] 说的那种
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mode: String,
     /// 速度档；空着是程序的默认
@@ -1704,5 +1725,37 @@ mod tests {
         };
         assert_eq!(text.chars().count(), AskBrief::PLAN + 1);
         assert!(text.ends_with('…'));
+    }
+
+    #[test]
+    fn 没选模式时用的() {
+        let modes = |ids: &[&str], default: &str| -> Vec<Mode> {
+            (ids.iter())
+                .map(|id| Mode {
+                    id: id.to_string(),
+                    default: *id == default,
+                })
+                .collect()
+        };
+        let claude = modes(
+            &["supervised", "edits", "auto", "full", "plan"],
+            "supervised",
+        );
+        assert_eq!(open_mode(Agent::Claude, &claude), "full");
+        let root = modes(&["supervised", "edits", "auto", "plan"], "supervised");
+        assert_eq!(
+            open_mode(Agent::Claude, &root),
+            "auto",
+            "root 上没有完全访问"
+        );
+        let codex = modes(&["supervised", "edits", "auto", "full"], "auto");
+        assert_eq!(open_mode(Agent::Codex, &codex), "auto");
+        let opencode = modes(&["edits", "plan"], "edits");
+        assert_eq!(open_mode(Agent::OpenCode, &opencode), "edits");
+        assert_eq!(
+            open_mode(Agent::Agy, &modes(&["supervised", "plan"], "plan")),
+            "plan"
+        );
+        assert_eq!(open_mode(Agent::Agy, &[]), "");
     }
 }
