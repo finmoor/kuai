@@ -22,8 +22,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::agent::{
-    Answer, Ask, AskKind, Body, Caps, Choice, ChoiceKind, Command, EditOp, FileEdit, ItemStatus,
-    Mode, Model, Set, Status, Todo, TodoState, ToolClass, TurnEnd,
+    Answer, Ask, AskKind, Body, Caps, Choice, ChoiceKind, Command, EditOp, Fail, FileEdit,
+    ItemStatus, Mode, Model, Set, Status, Todo, TodoState, ToolClass, TurnEnd,
 };
 use fr_core::i18n::tr;
 use serde_json::{Value, json};
@@ -1401,6 +1401,7 @@ impl Inner {
 
 impl Acp {
     fn on_line(&self, value: &Value) {
+        self.sink.alive();
         let mut guard = lock(&self.inner);
         let inner = &mut *guard;
         let has_method = value.get("method").is_some();
@@ -1412,6 +1413,7 @@ impl Acp {
                     return;
                 };
                 let error = value.get("error").map(error_text);
+                let code = value["error"]["code"].as_i64();
                 let result = &value["result"];
                 match (pending, error) {
                     (Pending::Model(base, effort), None) => {
@@ -1475,6 +1477,14 @@ impl Acp {
                         notice(&self.sink, fr_core::tf!("更换失败：{err}", err = error));
                     }
                     (Pending::Prompt, error) => {
+                        let error = error.map(|text| {
+                            let fail = match code {
+                                // `auth_required`
+                                Some(-32000) => Fail::Auth,
+                                _ => super::guess_fail(&text),
+                            };
+                            (text, fail)
+                        });
                         let unanswered =
                             (inner.handler).on_prompt_done(&self.sink, &value["result"], error);
                         // 先回掉这一轮里没等到回答的请求，再发下一句
@@ -2105,7 +2115,9 @@ impl Handler {
                     self.summaries.insert(id.clone(), summary_text(summary));
                 }
                 let status = update["status"].as_str().unwrap_or_default();
-                if !matches!(status, "completed" | "failed" | "cancelled") {
+                let done = matches!(status, "completed" | "failed" | "cancelled");
+                sink.compacting(!done);
+                if !done {
                     return;
                 }
                 let summary = self.summaries.remove(&id).unwrap_or_default();
@@ -2274,18 +2286,25 @@ impl Handler {
 
     /// `session/prompt` 回了：这一轮完了。返回要回给程序的：还等着回答的请求（程序没等就把这一轮
     /// 结束了）回「取消」，不让它的请求一直悬着。
-    fn on_prompt_done(&mut self, sink: &Sink, result: &Value, error: Option<String>) -> Vec<Value> {
+    fn on_prompt_done(
+        &mut self,
+        sink: &Sink,
+        result: &Value,
+        error: Option<(String, Fail)>,
+    ) -> Vec<Value> {
         self.close_text(sink);
+        let failed = |text: String, fail: Fail| {
+            let id = sink.local_id();
+            let mut item = sink.new_item(id, ItemStatus::Failed, Body::failure(text, fail));
+            item.end = Some(item.at);
+            sink.item(item);
+            TurnEnd::Failed
+        };
         let end = match (error, result["stopReason"].as_str(), self.interrupted) {
-            (Some(text), ..) => {
-                let id = sink.local_id();
-                let mut item = sink.new_item(id, ItemStatus::Failed, Body::Error { text });
-                item.end = Some(item.at);
-                sink.item(item);
-                TurnEnd::Failed
-            }
+            (Some((text, fail)), ..) => failed(text, fail),
             (None, Some("cancelled"), _) | (None, _, true) => TurnEnd::Stopped,
-            (None, Some("refusal"), _) => TurnEnd::Failed,
+            // 拒绝回答：写原因（原来只标失败）
+            (None, Some("refusal"), _) => failed("refusal".to_string(), Fail::Refused),
             (None, Some(reason @ ("max_tokens" | "max_turn_requests")), _) => {
                 let id = sink.local_id();
                 let text = format!("{}（{reason}）", tr("已达到上限，本轮已停止"));

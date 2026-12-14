@@ -741,7 +741,7 @@ fn 新建对话存不了图_第一句话留在对话里() {
     assert!(!core.state.info.error.is_empty(), "写着原因");
     // 对话里也写着（写在没送达的那句后面）
     assert!(
-        matches!(&core.state.items.last().unwrap().body, Body::Error { text } if *text == core.state.info.error),
+        matches!(&core.state.items.last().unwrap().body, Body::Error { text, .. } if *text == core.state.info.error),
         "{:?}",
         core.state.items
     );
@@ -2004,4 +2004,227 @@ fn 排着没发的话能撤回_交给程序的撤回不了() {
     assert!(queued.sent);
     assert!(session.unqueue(&queued.id).is_err());
     assert_eq!(lock(&session.core).state.info.queued.len(), 1);
+}
+
+// ---------- 对话可靠性：恢复长对话前问压缩、强制结束、停止未生效、未响应、重试 ----------
+
+/// 记下交给它的话、叫它压缩了几次的驱动。
+#[derive(Default)]
+struct Compacting {
+    said: Mutex<Vec<String>>,
+    compacted: AtomicU64,
+    killed: AtomicU64,
+}
+
+impl Driver for Compacting {
+    fn send(&self, message: &Message, _: Delivery) -> Result<()> {
+        self.said.locked().push(message.text.clone());
+        Ok(())
+    }
+    fn answer(&self, _: &Ask, _: &Answer) -> Result<()> {
+        Ok(())
+    }
+    fn interrupt(&self) -> Result<()> {
+        Ok(())
+    }
+    fn set(&self, _: &Set) -> Result<()> {
+        Ok(())
+    }
+    fn kill(&self) {
+        self.killed.fetch_add(1, Ordering::SeqCst);
+    }
+    fn compact(&self) -> Result<()> {
+        self.compacted.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// 闲置了两小时、上下文 300k 的 Codex 会话，设置是每次询问。
+fn long_idle(agents: &Agents, driver: Arc<dyn Driver>) -> Arc<Session> {
+    let session = Session::build(
+        "a1".into(),
+        Agent::Codex,
+        "codex".into(),
+        "/w#1".into(),
+        "/w".into(),
+        0,
+        None,
+        State::default(),
+        Meta::default(),
+    );
+    let sink = session.sink();
+    let mut old = sink.new_item(
+        "u1",
+        ItemStatus::Done,
+        Body::User {
+            text: "hi".into(),
+            images: Vec::new(),
+        },
+    );
+    old.at = now_ms() - 2 * 3600 * 1000;
+    old.end = Some(old.at);
+    sink.item(old);
+    sink.info(|info| {
+        info.context = Some(fr_core::agent::Context {
+            used: 300_000,
+            max: 1_000_000,
+        })
+    });
+    sink.status(Status::Idle);
+    lock(&session.core).prefs = Prefs::default().with(Some(Idle::Ask), None);
+    *lock(&session.driver) = Some(driver);
+    lock(&agents.0.sessions).insert("a1".into(), session.clone());
+    session
+}
+
+fn wait_said(driver: &Compacting, text: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !driver.said.locked().iter().any(|said| said == text) {
+        assert!(Instant::now() < deadline, "没交给程序：{text}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn 恢复闲置的长对话前问要不要压缩_答了再交() {
+    // 保留全部：直接交
+    let agents = Agents::new(None);
+    let driver = Arc::new(Compacting::default());
+    let session = long_idle(&agents, driver.clone());
+    session.send("接着".into(), Vec::new()).unwrap();
+    let state = lock(&session.core).state.clone();
+    let ask = state.asks.first().expect("问了").clone();
+    assert!(matches!(
+        ask.kind,
+        AskKind::Compact {
+            idle: 120..,
+            tokens: 300_000
+        }
+    ));
+    assert_eq!(state.info.queued.len(), 1, "这句话先排着");
+    assert!(driver.said.locked().is_empty());
+    agents
+        .answer(Answer {
+            id: "a1".into(),
+            ask: ask.id.clone(),
+            choice: fr_core::agent::KEEP.into(),
+            ..Default::default()
+        })
+        .unwrap();
+    wait_said(&driver, "接着");
+    assert_eq!(driver.compacted.load(Ordering::SeqCst), 0);
+    assert!(lock(&session.core).state.asks.is_empty());
+
+    // 压缩后继续：先压，这一轮（压缩）结束后再交
+    let agents = Agents::new(None);
+    let driver = Arc::new(Compacting::default());
+    let session = long_idle(&agents, driver.clone());
+    session.send("接着".into(), Vec::new()).unwrap();
+    let ask = lock(&session.core).state.asks[0].clone();
+    agents
+        .answer(Answer {
+            id: "a1".into(),
+            ask: ask.id,
+            choice: fr_core::agent::COMPACT.into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(driver.compacted.load(Ordering::SeqCst), 1);
+    assert!(driver.said.locked().is_empty(), "压完才交");
+    let sink = session.sink();
+    sink.begin_turn();
+    sink.compacting(true);
+    sink.compacting(false);
+    sink.end_turn(TurnEnd::Done);
+    wait_said(&driver, "接着");
+
+    // 设置是压缩后继续：不问，直接压；保留全部的不问不压
+    let agents = Agents::new(None);
+    let driver = Arc::new(Compacting::default());
+    let session = long_idle(&agents, driver.clone());
+    lock(&session.core).prefs = Prefs::default().with(Some(Idle::Compact), None);
+    session.send("接着".into(), Vec::new()).unwrap();
+    assert!(lock(&session.core).state.asks.is_empty());
+    assert_eq!(driver.compacted.load(Ordering::SeqCst), 1);
+    let agents = Agents::new(None);
+    let driver = Arc::new(Compacting::default());
+    let session = long_idle(&agents, driver.clone());
+    lock(&session.core).prefs = Prefs::default();
+    session.send("接着".into(), Vec::new()).unwrap();
+    assert_eq!(driver.said.locked().as_slice(), ["接着"]);
+}
+
+#[test]
+fn 强制结束_这一轮按停下收尾_会话留着() {
+    let agents = Agents::new(None);
+    let driver = Arc::new(Compacting::default());
+    let session = idle_session(&agents, driver.clone());
+    session.send("做点事".into(), Vec::new()).unwrap();
+    assert_eq!(lock(&session.core).base, Status::Running);
+    agents.stop("a1").unwrap();
+    assert!(lock(&session.core).state.info.stopping.is_some());
+    agents.kill("a1").unwrap();
+    let core = lock(&session.core);
+    assert_eq!(core.base, Status::Stopped);
+    assert_eq!(core.state.info.turn, None);
+    assert_eq!(core.state.info.stopping, None);
+    assert!(core.state.items.iter().any(|item| matches!(
+        item.body,
+        Body::Turn {
+            outcome: TurnEnd::Stopped,
+            ..
+        }
+    )));
+    assert!(lock(&session.driver).is_none());
+    assert_eq!(driver.killed.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn 停止没生效_未响应_都标出来() {
+    let agents = Agents::new(None);
+    let driver = Arc::new(Compacting::default());
+    let session = idle_session(&agents, driver);
+    session.send("做点事".into(), Vec::new()).unwrap();
+    // 三分钟没有输出：未响应；有了输出就去掉
+    lock(&session.core).last_output = Instant::now() - Duration::from_secs(181);
+    agents.watch_stalls();
+    assert!(lock(&session.core).state.info.silent.is_some());
+    session.sink().alive();
+    assert_eq!(lock(&session.core).state.info.silent, None);
+    // 点了停止十秒没停下：停止未生效
+    session.mark_stopping();
+    {
+        let mut core = lock(&session.core);
+        let mut info = core.state.info.clone();
+        info.stopping = Some(now_ms() - fr_core::agent::STOP_GRACE - 1);
+        core.state.info = info;
+    }
+    agents.watch_stalls();
+    assert!(lock(&session.core).state.info.stuck);
+    session.sink().end_turn(TurnEnd::Stopped);
+    let info = lock(&session.core).state.info.clone();
+    assert!(!info.stuck && info.stopping.is_none());
+}
+
+#[test]
+fn 重试_把出错那一轮说的话再发一遍() {
+    let agents = Agents::new(None);
+    let driver = Arc::new(Compacting::default());
+    let session = idle_session(&agents, driver.clone());
+    session.send("跑一下测试".into(), Vec::new()).unwrap();
+    let sink = session.sink();
+    let mut failed = sink.new_item(
+        "e1",
+        ItemStatus::Failed,
+        Body::failure("API Error: 529", fr_core::agent::Fail::Overloaded),
+    );
+    failed.end = Some(failed.at);
+    sink.item(failed);
+    sink.end_turn(TurnEnd::Failed);
+    agents.retry("a1", "e1").unwrap();
+    assert_eq!(
+        driver.said.locked().as_slice(),
+        ["跑一下测试", "跑一下测试"]
+    );
+    assert!(agents.retry("a1", "nope").is_err());
 }

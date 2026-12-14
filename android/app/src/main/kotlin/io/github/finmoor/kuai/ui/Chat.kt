@@ -116,6 +116,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import android.text.format.DateUtils
 import java.text.DateFormat
 import java.util.Date
 
@@ -155,6 +156,7 @@ private val ChatRow.key: String
         is ChatRow.Changes -> key
         is ChatRow.Notice -> key
         is ChatRow.Error -> key
+        is ChatRow.Limit -> key
         is ChatRow.Queued -> key
         is ChatRow.Pending -> key
     }
@@ -273,9 +275,9 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?) {
                 if (older != null && older.older) {
                     item(key = "~older") { OlderButton(older.loadingOlder, loadOlder) }
                 }
-                items(rows, key = { it.key }) { row -> ChatRowView(row, open, withdraw) }
+                items(rows, key = { it.key }) { row -> ChatRowView(row, open, withdraw, handle) }
                 if (activity != null) {
-                    item(key = "~activity") { ActivityLine(activity) { handle.stop() } }
+                    item(key = "~activity") { ActivityLine(activity, onStop = { handle.stop() }, onKill = { handle.kill() }) }
                 }
                 val resume = info?.resumeAt
                 if (resume != null) {
@@ -482,7 +484,7 @@ private fun OlderButton(loading: Boolean, onClick: () -> Unit) {
 // ---------- 一行行 ----------
 
 @Composable
-private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, onWithdraw: (String) -> Unit) {
+private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, onWithdraw: (String) -> Unit, handle: ChatHandle) {
     val p = kuai
     when (row) {
         is ChatRow.User -> Bubble(row.text, row.images.toInt(), Modifier.padding(top = 18.dp, bottom = 10.dp))
@@ -540,7 +542,8 @@ private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, onWithd
         is ChatRow.Copy -> CopyButton(row.text)
         is ChatRow.Changes -> ChangesCard(row, open)
         is ChatRow.Notice -> NoteLine(row.text, if (row.warn) p.waitText else p.mute, if (row.warn) R.drawable.ic_triangle_alert else R.drawable.ic_info)
-        is ChatRow.Error -> NoteLine(row.text, p.red, R.drawable.ic_circle_x)
+        is ChatRow.Error -> ErrorLine(row, onRetry = { handle.retry(row.key) }, onCompact = { handle.compact() })
+        is ChatRow.Limit -> LimitLine(row) { handle.cancelResume() }
     }
 }
 
@@ -886,23 +889,102 @@ private fun NoteLine(text: String, color: Color, @DrawableRes icon: Int) {
     }
 }
 
+/** 出错：先写原因，原话在下面一行；能处理的给按钮（重试、压缩对话）。没归类的照原话。 */
+@Composable
+private fun ErrorLine(row: ChatRow.Error, onRetry: () -> Unit, onCompact: () -> Unit) {
+    val p = kuai
+    if (row.title.isEmpty() && !row.retry && !row.compact) {
+        NoteLine(row.text, p.red, R.drawable.ic_circle_x)
+        return
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Ico(R.drawable.ic_circle_x, p.red, size = 15.dp, modifier = Modifier.offset(y = 2.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(row.title.ifEmpty { row.text }, color = p.red, fontSize = 13.5.sp, lineHeight = 20.sp)
+            if (row.title.isNotEmpty()) Text(row.text, color = p.mute, fontSize = 12.sp, lineHeight = 18.sp)
+            if (row.retry || row.compact) {
+                val label = stringResource(if (row.retry) R.string.retry else R.string.compact_chat)
+                Text(
+                    label,
+                    color = p.fg,
+                    fontSize = 13.sp,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .border(1.dp, p.line, RoundedCornerShape(8.dp))
+                        .clickable(onClick = if (row.retry) onRetry else onCompact)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+/** 用量到上限：哪一项，什么时候自动继续（后面「取消」）或重置。 */
+@Composable
+private fun LimitLine(row: ChatRow.Limit, onCancel: () -> Unit) {
+    val p = kuai
+    val resume = row.resume
+    val resets = row.resets
+    val text = when {
+        resume != null -> stringResource(R.string.limit_resume, row.head, clock(resume))
+        resets != null -> stringResource(R.string.limit_resets, row.head, clock(resets))
+        else -> stringResource(R.string.limit_unknown, row.head)
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Ico(R.drawable.ic_clock, p.waitText, size = 15.dp, modifier = Modifier.offset(y = 2.dp))
+        Text(text, color = p.waitText, fontSize = 13.5.sp, lineHeight = 20.sp, modifier = Modifier.weight(1f, fill = false))
+        if (resume != null) {
+            Text(
+                stringResource(R.string.cancel),
+                color = p.fg,
+                fontSize = 13.5.sp,
+                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onCancel).padding(horizontal = 6.dp),
+            )
+        }
+    }
+}
+
+/** 主机报的时刻（1970 年以来的秒数）：今天的只写几点，别的带上日期。 */
+private fun clock(at: ULong): String {
+    val date = Date(at.toLong() * 1000)
+    val today = DateUtils.isToday(date.time)
+    return when (today) {
+        true -> DateFormat.getTimeInstance(DateFormat.SHORT).format(date)
+        false -> DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(date)
+    }
+}
+
 @Composable
 private fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val p = kuai
     Column(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.surf).padding(14.dp)) { content() }
 }
 
-/** 最下面进行中的那一行：「正在处理 · 12 秒」后面「停止」；在等人时用提醒的颜色。 */
+/** 最下面进行中的那一行：「正在处理 · 12 秒」后面「停止」；在等人、出了问题时用提醒的颜色。 */
 @Composable
-private fun ActivityLine(activity: Activity, onStop: () -> Unit) {
+private fun ActivityLine(activity: Activity, onStop: () -> Unit, onKill: () -> Unit) {
     val p = kuai
-    val waiting = activity.kind == ActivityKind.WAITING
+    val alert = activity.kind == ActivityKind.ALERT
+    val waiting = activity.kind == ActivityKind.WAITING || alert
     Row(
         Modifier.fillMaxWidth().heightIn(min = 34.dp).padding(top = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (waiting) Ico(R.drawable.ic_shield_alert, p.waitText, size = 16.dp) else Spinner(14.dp)
+        when {
+            alert -> Ico(R.drawable.ic_triangle_alert, p.waitText, size = 16.dp)
+            waiting -> Ico(R.drawable.ic_shield_alert, p.waitText, size = 16.dp)
+            else -> Spinner(14.dp)
+        }
         Text(
             activity.text,
             color = if (waiting) p.waitText else p.mute,
@@ -917,6 +999,14 @@ private fun ActivityLine(activity: Activity, onStop: () -> Unit) {
                 color = p.fg,
                 fontSize = 13.5.sp,
                 modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onStop).padding(horizontal = 6.dp, vertical = 4.dp),
+            )
+        }
+        if (activity.kill) {
+            Text(
+                stringResource(R.string.force_quit),
+                color = p.fg,
+                fontSize = 13.5.sp,
+                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onKill).padding(horizontal = 6.dp, vertical = 4.dp),
             )
         }
     }
@@ -986,6 +1076,15 @@ private fun AskDock(ask: AskView, agent: String, enabled: Boolean, draft: String
                 }
                 Markdown(kind.md, size = 14.sp)
                 Choices(kind.allow, kind.deny, kind.others, enabled, answer)
+            }
+            is AskViewKind.Compact -> {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Ico(R.drawable.ic_message_square, p.accText, size = 18.dp)
+                    Text(kind.title, color = p.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Text(stringResource(R.string.agent_waiting, agent), color = p.mute, fontSize = 12.sp)
+                }
+                Text(kind.detail, color = p.mute, fontSize = 13.sp)
+                Choices(kind.compact, kind.keep, emptyList(), enabled, answer)
             }
             is AskViewKind.Question -> {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

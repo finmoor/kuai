@@ -466,6 +466,11 @@ pub(super) fn agent_request(
                         .map_err(bad)
                         .and_then(|send| agents.send(send))
                         .and_then(|id| Ok(serde_json::to_value(agent::Sent { id })?)),
+                    "chat.kill" => agents.kill(&text_of(&params, "id")).map(|()| json!({})),
+                    "chat.compact" => agents.compact(&text_of(&params, "id")).map(|()| json!({})),
+                    "chat.retry" => agents
+                        .retry(&text_of(&params, "id"), &text_of(&params, "item"))
+                        .and_then(|id| Ok(serde_json::to_value(agent::Sent { id })?)),
                     "chat.answer" => serde_json::from_value::<agent::Answer>(params)
                         .map_err(bad)
                         .and_then(|answer| agents.answer(answer))
@@ -488,6 +493,10 @@ pub(super) fn agent_request(
             });
         }
     }
+}
+
+fn text_of(params: &Value, name: &str) -> String {
+    params[name].as_str().unwrap_or_default().to_string()
 }
 
 /// 仓库里的文件（文件页用）：返回结果和跟在后面的原始字节。

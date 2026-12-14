@@ -60,7 +60,7 @@ const REDRAW_EVERY: u32 = 30;
 const SAVE_EVERY: u32 = 30;
 
 pub use fr_core::session_state::{Agent, Kind, QUIET, TermState, span};
-pub(crate) use fr_core::session_state::{agent_state, hook_state, kind_of, state_of};
+pub(crate) use fr_core::session_state::{chat_state, hook_state, kind_of, state_of};
 
 /// 哪台电脑上的哪个终端。
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -821,7 +821,7 @@ impl TermBoard {
                 let seen = self.seen.get(&id).copied();
                 let state = match (online, &item.info.agent, item.info.hook) {
                     (false, ..) => TermState::Unknown,
-                    (true, Some(brief), _) => agent_state(brief.status, item.last_work, seen),
+                    (true, Some(brief), _) => chat_state(brief, item.last_work, seen),
                     (true, None, Some(hook)) => hook_state(hook, item.last_work, seen),
                     (true, None, None) => state_of(item.active(kind), seen, kind, wait, now),
                 };

@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::agent::{
-    Answer, Ask, AskKind, Body, Caps, Choice, ChoiceKind, Command, EditOp, FileEdit, ItemStatus,
-    Mode, Model, Question, QuestionOption, Set, Status, Todo, TodoState, ToolClass, TurnEnd,
+    Answer, Ask, AskKind, Body, Caps, Choice, ChoiceKind, Command, EditOp, Fail, FileEdit,
+    ItemStatus, Mode, Model, Question, QuestionOption, Retry, Set, Status, Todo, TodoState,
+    ToolClass, TurnEnd,
 };
 use fr_core::i18n::tr;
 use serde_json::{Value, json};
@@ -580,6 +581,7 @@ impl OpenCode {
     }
 
     fn on_event(&self, event: &Value) {
+        self.sink.alive();
         let mut handler = lock(&self.handler);
         handler.on_event(&self.sink, event);
     }
@@ -781,6 +783,35 @@ impl Driver for OpenCode {
     fn process(&self) -> Option<(u32, bool)> {
         self.server.killer.pid().map(|pid| (pid, false))
     }
+
+    /// 强制结束：服务可能卡住了，停止请求不等它回；别的会话都没在干活的，服务一起结束（下一句话时
+    /// 重新启动）。
+    fn force(&self) {
+        self.killed.store(true, Ordering::SeqCst);
+        self.server.unregister(&self.session);
+        let (server, path) = (self.server.clone(), self.path("/interrupt"));
+        std::thread::spawn(move || {
+            let _ = server.http.call("POST", &path, None);
+        });
+        let others: Vec<Arc<OpenCode>> = (lock(&self.server.drivers).values())
+            .filter_map(Weak::upgrade)
+            .collect();
+        if !others.iter().any(|driver| lock(&driver.handler).turn) {
+            self.server.stop();
+        }
+    }
+
+    /// 压缩对话：排在下一次调用模型之前（排着的话之前）做。
+    fn compact(&self) -> Result<()> {
+        self.server
+            .http
+            .call("POST", &self.path("/compact"), Some(&json!({})))
+            .map(|_| ())
+    }
+
+    fn compact_queues(&self) -> bool {
+        true
+    }
 }
 
 /// 要回答的事从哪来。
@@ -802,6 +833,10 @@ struct Handler {
     interrupted: bool,
     /// 当前模型的上下文上限
     window: u64,
+    /// 开始压缩时的上下文大小
+    compact_before: Option<u64>,
+    /// 压完写的那条提示、压缩前多大：下次报上下文时补上压完的大小
+    compacted: Option<(String, Option<u64>)>,
 }
 
 impl Handler {
@@ -818,7 +853,8 @@ impl Handler {
             "session.execution.interrupted" => self.end(sink, TurnEnd::Stopped, None),
             "session.execution.failed" => {
                 let error = error_text(&data["error"]);
-                self.end(sink, TurnEnd::Failed, Some(error));
+                let fail = error_fail(&data["error"], &error);
+                self.end(sink, TurnEnd::Failed, Some((error, fail)));
             }
             "session.text.started" => self.open(
                 sink,
@@ -917,6 +953,11 @@ impl Handler {
                         })
                     });
                 }
+                // 刚压完：补上压完的大小
+                if let Some((id, before)) = self.compacted.take() {
+                    let text = fr_core::agent_view::compacted_note(before, Some(used as u64));
+                    sink.note(Some(id), text, false);
+                }
             }
             "session.renamed" => {
                 let title = data["title"].as_str().unwrap_or_default().to_string();
@@ -935,8 +976,35 @@ impl Handler {
                     });
                 }
             }
-            "session.compaction.ended" => notice(sink, tr("对话已压缩").to_string(), false),
-            "session.retry.scheduled" => notice(sink, error_text(&data["error"]), true),
+            "session.compaction.started" => {
+                self.compact_before = sink.current().context.map(|context| context.used);
+                sink.compacting(true);
+            }
+            "session.compaction.ended" => {
+                let before = self.compact_before.take();
+                sink.compacting(false);
+                let text = fr_core::agent_view::compacted_note(before, None);
+                let id = sink.note(None, text, false);
+                self.compacted = Some((id, before));
+            }
+            "session.compaction.failed" => {
+                self.compact_before = None;
+                sink.compact_failed(&error_text(&data["error"]));
+            }
+            // 隔一会儿重试：写原因、几秒后、第几次，有了输出就不再显示
+            "session.retry.scheduled" => {
+                let error = &data["error"];
+                let at = data["at"].as_u64().map(|at| match at < 10_000_000_000 {
+                    true => at * 1000,
+                    false => at,
+                });
+                sink.retry(Retry {
+                    attempt: data["attempt"].as_u64().unwrap_or(1) as u32,
+                    max: 0,
+                    at,
+                    fail: error_fail(error, &error_text(error)),
+                });
+            }
             "permission.asked" => self.on_permission(sink, data),
             "permission.replied" => {
                 let id = format!("p{}", data["requestID"].as_str().unwrap_or_default());
@@ -1015,10 +1083,16 @@ impl Handler {
         }
     }
 
-    fn end(&mut self, sink: &Sink, end: TurnEnd, error: Option<String>) {
-        if let Some(text) = error.filter(|text| !text.is_empty()) {
+    fn end(&mut self, sink: &Sink, end: TurnEnd, error: Option<(String, Fail)>) {
+        if let Some((text, fail)) = error.filter(|(text, _)| !text.is_empty()) {
             let id = sink.local_id();
-            let mut item = sink.new_item(id, ItemStatus::Failed, Body::Error { text });
+            let mut body = Body::failure(text, fail);
+            if let Body::Error { retries, .. } = &mut body
+                && fail.transient()
+            {
+                *retries = sink.retries();
+            }
+            let mut item = sink.new_item(id, ItemStatus::Failed, body);
             item.end = Some(item.at);
             sink.item(item);
         }
@@ -1152,6 +1226,25 @@ fn notice(sink: &Sink, text: String, warn: bool) {
     let mut item = sink.new_item(id, ItemStatus::Done, Body::Notice { text, warn });
     item.end = Some(item.at);
     sink.item(item);
+}
+
+/// OpenCode 的出错归类：登录（`ProviderAuthError`）、上下文满了、接口的状态码；别的按原话猜。
+fn error_fail(error: &Value, text: &str) -> Fail {
+    let name = error["name"].as_str().unwrap_or_default();
+    if name == "ProviderAuthError" {
+        return Fail::Auth;
+    }
+    if name.contains("ContextOverflow") || name.contains("ContextWindow") {
+        return Fail::ContextFull;
+    }
+    if name == "MessageAbortedError" {
+        return Fail::Other;
+    }
+    let status = (error["data"]["statusCode"].as_u64()).or(error["statusCode"].as_u64());
+    match status.map(Fail::of_status).filter(|fail| !fail.is_other()) {
+        Some(fail) => fail,
+        None => super::guess_fail(text),
+    }
 }
 
 fn error_text(error: &Value) -> String {

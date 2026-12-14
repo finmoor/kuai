@@ -68,6 +68,11 @@
     <string name="stop">停止</string>
     <string name="resume_at">%1$s 自动继续</string>
     <string name="cancel">取消</string>
+    <string name="force_quit">强制结束</string>
+    <string name="compact_chat">压缩对话</string>
+    <string name="limit_resume">%1$s · %2$s 自动继续</string>
+    <string name="limit_resets">%1$s · %2$s 重置</string>
+    <string name="limit_unknown">%1$s · 重置时间未知，不自动继续</string>
     <string name="agent_waiting">%1$s 正在等待</string>
     <string name="plan_title">执行此计划？</string>
     <string name="other_answer">其他</string>

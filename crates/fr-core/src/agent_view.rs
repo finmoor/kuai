@@ -10,8 +10,8 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::agent::{
-    Agent, Ask, AskKind, Body, ChoiceKind, EditOp, Hunk, Item, ItemStatus, Model, TIER_STANDARD,
-    Tier, TodoState, ToolClass, TurnEnd,
+    Agent, Ask, AskKind, Body, ChoiceKind, EditOp, Fail, Hunk, Item, ItemStatus, Model, Retry,
+    SILENT_AFTER, TIER_STANDARD, Tier, TodoState, ToolClass, TurnEnd,
 };
 use crate::i18n::{tr, tr_key, trc};
 use crate::tf;
@@ -344,7 +344,14 @@ pub fn sig(item: &Item) -> u64 {
                 (todo.text.len(), todo.state).hash(&mut h);
             }
         }
-        Body::Plan { text } | Body::Error { text } => (6u8, text.len()).hash(&mut h),
+        Body::Plan { text } => (6u8, text.len()).hash(&mut h),
+        Body::Error {
+            text,
+            fail,
+            retries,
+            limit,
+            resets,
+        } => (10u8, text.len(), fail, retries, limit, resets).hash(&mut h),
         Body::Notice { text, warn } => (7u8, text.len(), warn).hash(&mut h),
         Body::Turn { ms, outcome } => (8u8, ms, outcome).hash(&mut h),
         Body::Unknown => 9u8.hash(&mut h),
@@ -431,6 +438,203 @@ pub fn tokens_label(n: u64) -> String {
         0..1000 => n.to_string(),
         1000..1_000_000 => format!("{}k", (n + 500) / 1000),
         _ => format!("{:.1}M", n as f64 / 1_000_000.),
+    }
+}
+
+// ---------- 出错、重试、压缩、未响应、用量上限的说法（电脑版、手机版共用） ----------
+
+/// 出错原因的说法：「服务器过载」；认不出的是空的。
+pub fn fail_label(fail: Fail) -> &'static str {
+    match fail {
+        Fail::Overloaded => tr("服务器过载"),
+        Fail::RateLimited => tr("请求过于频繁"),
+        Fail::Server => tr("服务器出错"),
+        Fail::Network => tr("网络连接中断"),
+        Fail::Auth => tr("登录已失效"),
+        Fail::ContextFull => tr("上下文已满"),
+        Fail::Limit => tr("已达到用量上限"),
+        Fail::Compaction => tr("压缩对话失败"),
+        Fail::Refused => tr("请求被拒绝"),
+        Fail::Execution => tr("执行失败"),
+        Fail::Other => "",
+    }
+}
+
+/// 在终端里重新登录的命令；没有（经 ACP 登录的）是 None。
+fn login_command(agent: Agent) -> Option<&'static str> {
+    match agent {
+        Agent::Claude => Some("claude auth login"),
+        Agent::Codex => Some("codex login"),
+        Agent::OpenCode => Some("opencode auth login"),
+        Agent::Agy | Agent::Acp => None,
+    }
+}
+
+/// 出错那一条的第一行（原因）；没归类的、用量上限（见 [`limit_reached`]）是 None：照原话显示。
+/// `program` 是界面上的程序名（[`crate::agent::Info::label`]）。
+pub fn error_title(body: &Body, agent: Agent, program: &str) -> Option<String> {
+    let Body::Error {
+        text,
+        fail,
+        retries,
+        ..
+    } = body
+    else {
+        return None;
+    };
+    Some(match *fail {
+        Fail::Other | Fail::Limit => return None,
+        fail if fail.transient() => {
+            let head = tf!("请求失败：{reason}", reason = fail_label(fail));
+            match retries {
+                0 => head,
+                n => tf!("{head} · 已重试 {n} 次", head, n = n.to_string()),
+            }
+        }
+        Fail::ContextFull => tf!("请求失败：{reason}", reason = fail_label(Fail::ContextFull)),
+        Fail::Auth => match login_command(agent) {
+            Some(command) => tf!(
+                "{program} 登录已失效。请在终端中运行 {command}。",
+                program,
+                command
+            ),
+            None => tf!("{program} 登录已失效，请重新登录。", program),
+        },
+        Fail::Compaction if text.to_lowercase().contains("too long") => {
+            tr("压缩对话失败：对话过长").to_string()
+        }
+        fail => fail_label(fail).to_string(),
+    })
+}
+
+/// 出错那一条能做的（按钮）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remedy {
+    /// 重新发送这一轮的话（`chat.retry`）
+    Retry,
+    /// 压缩对话（`chat.compact`）
+    Compact,
+}
+
+/// 出错那一条给什么按钮：请求失败、执行失败的重试，上下文满了的压缩（程序能压缩的才给）。
+pub fn remedy(body: &Body, agent: Agent) -> Option<Remedy> {
+    let Body::Error { fail, .. } = body else {
+        return None;
+    };
+    match fail {
+        fail if fail.transient() => Some(Remedy::Retry),
+        Fail::Execution => Some(Remedy::Retry),
+        Fail::ContextFull if can_compact(agent) => Some(Remedy::Compact),
+        _ => None,
+    }
+}
+
+/// 程序能不能由 Kuai 叫它压缩对话（ACP 没有通用的压缩命令）。
+pub fn can_compact(agent: Agent) -> bool {
+    matches!(agent, Agent::Claude | Agent::Codex | Agent::OpenCode)
+}
+
+/// 到了哪一项用量上限：「已达到 5 小时用量上限」。`limit` 是 [`crate::agent::Limit::name`] 的编号。
+pub fn limit_reached(limit: &str) -> &'static str {
+    match limit {
+        "5h" => tr("已达到 5 小时用量上限"),
+        "7d" => tr("已达到本周用量上限"),
+        "7d_opus" => tr("已达到 Opus 本周用量上限"),
+        "7d_sonnet" => tr("已达到 Sonnet 本周用量上限"),
+        "overage" => tr("已达到额外用量上限"),
+        _ => tr("已达到用量上限"),
+    }
+}
+
+/// 用量上限那一行：哪一项，什么时候自动继续或重置。`resume`：到这个时刻（秒）自动继续（在等）；
+/// `resets`：那一项什么时候重置；`auto`：设置里开着自动继续。`time` 把秒写成「19:00」。
+pub fn limit_line(
+    limit: &str,
+    resets: Option<u64>,
+    resume: Option<u64>,
+    auto: bool,
+    time: impl Fn(u64) -> String,
+) -> String {
+    let head = limit_reached(limit);
+    match (resume, resets) {
+        (Some(at), _) => tf!("{head} · {time} 自动继续", head, time = time(at)),
+        (None, Some(at)) => tf!("{head} · {time} 重置", head, time = time(at)),
+        (None, None) if auto => tf!("{head} · 重置时间未知，不自动继续", head),
+        (None, None) => head.to_string(),
+    }
+}
+
+/// 在重试的那一行：「服务器过载，8 秒后重试（2/10）」「网络连接中断，正在重试（3/5）」。`now` 是
+/// 主机上现在的时刻（毫秒）。
+pub fn retry_line(retry: &Retry, now: u64) -> String {
+    let reason = match fail_label(retry.fail) {
+        "" => tr("请求失败"),
+        reason => reason,
+    };
+    let count = match retry.max {
+        0 => tf!("第 {n} 次", n = retry.attempt.to_string()),
+        max => format!("{}/{max}", retry.attempt),
+    };
+    match retry.at.map(|at| at.saturating_sub(now).div_ceil(1000)) {
+        Some(secs) if secs > 0 => tf!(
+            "{reason}，{n} 秒后重试（{count}）",
+            reason,
+            n = secs.to_string(),
+            count
+        ),
+        _ => tf!("{reason}，正在重试（{count}）", reason, count),
+    }
+}
+
+/// 重试成功以后留在过程里的一行：「服务器过载，重试 2 次」。
+pub fn retried_note(fail: Fail, times: u32) -> String {
+    let reason = match fail_label(fail) {
+        "" => tr("请求失败"),
+        reason => reason,
+    };
+    tf!("{reason}，重试 {n} 次", reason, n = times.to_string())
+}
+
+/// 压缩完了的提示：「对话已压缩 · 上下文 412k → 19k」；不知道大小的只写前一半。
+pub fn compacted_note(before: Option<u64>, after: Option<u64>) -> String {
+    match (before, after) {
+        (Some(before), Some(after)) => tf!(
+            "对话已压缩 · 上下文 {before} → {after}",
+            before = tokens_label(before),
+            after = tokens_label(after)
+        ),
+        _ => tr("对话已压缩").to_string(),
+    }
+}
+
+/// 未响应了几分钟：「3 分钟未响应」。`since` 是最后一次输出的时刻（毫秒）。
+pub fn silent_line(since: u64, now: u64) -> String {
+    let minutes = (now.saturating_sub(since) / 60_000).max(SILENT_AFTER / 60_000);
+    tf!("{n} 分钟未响应", n = minutes.to_string())
+}
+
+/// 闲置了多久：「45 分钟」「3 小时 12 分」「2 天 3 小时」。
+pub fn idle_label(minutes: u64) -> String {
+    let (days, hours, mins) = (minutes / 1440, minutes % 1440 / 60, minutes % 60);
+    match (days, hours, mins) {
+        (0, 0, m) => tf!("{m} 分钟", m = m.to_string()),
+        (0, h, 0) => tf!("{h} 小时", h = h.to_string()),
+        (0, h, m) => tf!("{h} 小时 {m} 分", h = h.to_string(), m = m.to_string()),
+        (d, 0, _) => tf!("{d} 天", d = d.to_string()),
+        (d, h, _) => tf!("{d} 天 {h} 小时", d = d.to_string(), h = h.to_string()),
+    }
+}
+
+/// 恢复长对话前问压不压缩的那张卡片的第二行：「已闲置 3 小时 12 分 · 上下文 412k」。
+pub fn compact_ask_detail(idle: u64, tokens: u64) -> String {
+    let span = idle_label(idle);
+    match tokens {
+        0 => tf!("已闲置 {span}", span),
+        n => tf!(
+            "已闲置 {span} · 上下文 {tokens}",
+            span,
+            tokens = tokens_label(n)
+        ),
     }
 }
 
@@ -938,13 +1142,14 @@ impl Ctx<'_> {
 
     /// 确认框的标题：按要做的事说。让人选一样的（[`AskKind::Approve`] 的 `custom`）照原样写。
     pub fn ask_title(&self, ask: &Ask) -> String {
-        if let AskKind::Approve {
-            title,
-            custom: true,
-            ..
-        } = &ask.kind
-        {
-            return title.clone();
+        match &ask.kind {
+            AskKind::Approve {
+                title,
+                custom: true,
+                ..
+            } => return title.clone(),
+            AskKind::Compact { .. } => return tr("压缩对话？").to_string(),
+            _ => {}
         }
         match self.item(&ask.item).map(|item| &item.body) {
             Some(body) if command_of(body).is_some() => tr("允许运行命令？").to_string(),
@@ -1368,6 +1573,117 @@ mod tests {
             },
         };
         assert_eq!(ctx.ask_title(&login), "Qwen Code 需要登录");
+    }
+
+    #[test]
+    fn 出错先写原因_能处理的给按钮() {
+        let failure = |fail: Fail, retries: u32| Body::Error {
+            text: "API Error: 529 overloaded_error".into(),
+            fail,
+            retries,
+            limit: String::new(),
+            resets: None,
+        };
+        let title = |body: &Body| error_title(body, Agent::Claude, "Claude");
+        assert_eq!(
+            title(&failure(Fail::Overloaded, 10)).as_deref(),
+            Some("请求失败：服务器过载 · 已重试 10 次")
+        );
+        assert_eq!(
+            title(&failure(Fail::ContextFull, 0)).as_deref(),
+            Some("请求失败：上下文已满")
+        );
+        assert_eq!(
+            title(&failure(Fail::Auth, 0)).as_deref(),
+            Some("Claude 登录已失效。请在终端中运行 claude auth login。")
+        );
+        assert_eq!(
+            error_title(&failure(Fail::Auth, 0), Agent::Acp, "Qwen Code").as_deref(),
+            Some("Qwen Code 登录已失效，请重新登录。")
+        );
+        let compaction = Body::failure(
+            "Error during compaction: Conversation too long",
+            Fail::Compaction,
+        );
+        assert_eq!(
+            title(&compaction).as_deref(),
+            Some("压缩对话失败：对话过长")
+        );
+        // 认不出的照原话，不另写一行
+        assert_eq!(title(&Body::error("boom")), None);
+        assert_eq!(
+            remedy(&failure(Fail::Network, 3), Agent::Codex),
+            Some(Remedy::Retry)
+        );
+        assert_eq!(
+            remedy(&failure(Fail::ContextFull, 0), Agent::OpenCode),
+            Some(Remedy::Compact)
+        );
+        assert_eq!(remedy(&failure(Fail::ContextFull, 0), Agent::Agy), None);
+        assert_eq!(remedy(&failure(Fail::Auth, 0), Agent::Claude), None);
+    }
+
+    #[test]
+    fn 重试_压缩_未响应_用量上限的说法() {
+        let retry = Retry {
+            attempt: 2,
+            max: 10,
+            at: Some(18_000),
+            fail: Fail::Overloaded,
+        };
+        assert_eq!(retry_line(&retry, 10_200), "服务器过载，8 秒后重试（2/10）");
+        assert_eq!(retry_line(&retry, 18_000), "服务器过载，正在重试（2/10）");
+        let codex = Retry {
+            attempt: 3,
+            max: 0,
+            at: None,
+            fail: Fail::Other,
+        };
+        assert_eq!(retry_line(&codex, 0), "请求失败，正在重试（第 3 次）");
+        assert_eq!(retried_note(Fail::Overloaded, 2), "服务器过载，重试 2 次");
+        assert_eq!(
+            compacted_note(Some(412_000), Some(19_000)),
+            "对话已压缩 · 上下文 412k → 19k"
+        );
+        assert_eq!(compacted_note(None, Some(19_000)), "对话已压缩");
+        assert_eq!(silent_line(0, 181_000), "3 分钟未响应");
+        assert_eq!(silent_line(0, 300_000), "5 分钟未响应");
+        assert_eq!(idle_label(45), "45 分钟");
+        assert_eq!(idle_label(192), "3 小时 12 分");
+        assert_eq!(idle_label(120), "2 小时");
+        assert_eq!(idle_label(3060), "2 天 3 小时");
+        assert_eq!(
+            compact_ask_detail(192, 412_000),
+            "已闲置 3 小时 12 分 · 上下文 412k"
+        );
+        let time = |at: u64| format!("t{at}");
+        assert_eq!(
+            limit_line("5h", Some(100), Some(130), true, time),
+            "已达到 5 小时用量上限 · t130 自动继续"
+        );
+        assert_eq!(
+            limit_line("7d", Some(100), None, false, time),
+            "已达到本周用量上限 · t100 重置"
+        );
+        assert_eq!(
+            limit_line("", None, None, true, time),
+            "已达到用量上限 · 重置时间未知，不自动继续"
+        );
+        assert_eq!(limit_line("", None, None, false, time), "已达到用量上限");
+        let ask = Ask {
+            id: "d1".into(),
+            item: String::new(),
+            kind: AskKind::Compact {
+                idle: 192,
+                tokens: 412_000,
+            },
+        };
+        let ctx = Ctx {
+            items: &[],
+            cwd: "",
+            asked: "",
+        };
+        assert_eq!(ctx.ask_title(&ask), "压缩对话？");
     }
 
     #[test]

@@ -7,6 +7,8 @@
 //! - 发消息：`chat.send`。程序干活时说的话由 kuaid 插进这一轮（Codex、OpenCode）或者排队（Claude）。
 //! - 确认、提问由程序发来（[`fr_core::agent::Ask`]），固定在输入框上方，`chat.answer` 回答。
 //! - 停止 `chat.cancel`；换模型、思考深度、模式 `chat.set`。
+//! - 出了问题（`chat_recover`）：强制结束 `chat.kill`、压缩 `chat.compact`、重新发送出错的那一轮
+//!   `chat.retry`；在重试、压缩、未响应、停止未生效写在进行中的那一行。
 //!
 //! 归档的会话只读：订阅推完整份就结束，没有输入框。
 
@@ -146,15 +148,41 @@ pub fn fill(
     (cx.default_global::<Noted>().0).insert(id.clone(), (entry, notes));
 }
 
-/// 设置里的「用量重置后自动继续」（每句话带给主机）。
-static AUTO_RESUME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// 设置里对话的几项（每句话、新开的会话带给主机）：用量重置后自动继续、恢复闲置的长对话时、自动
+/// 压缩阈值（token，0 是跟随程序自己的设置）。
+static PREFS: std::sync::Mutex<(bool, agent::Idle, u64)> =
+    std::sync::Mutex::new((true, agent::Idle::Ask, 0));
 
-pub fn set_auto_resume(on: bool) {
-    AUTO_RESUME.store(on, std::sync::atomic::Ordering::Relaxed);
+fn prefs() -> (bool, agent::Idle, u64) {
+    *PREFS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub fn set_prefs(auto_resume: bool, idle: agent::Idle, compact_at: u64) {
+    *PREFS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = (auto_resume, idle, compact_at);
 }
 
 pub fn auto_resume() -> bool {
-    AUTO_RESUME.load(std::sync::atomic::Ordering::Relaxed)
+    prefs().0
+}
+
+/// 给要发的话带上设置。
+pub fn stamp_send(send: &mut agent::Send) {
+    let (auto, idle, compact_at) = prefs();
+    send.no_resume = !auto;
+    send.idle = Some(idle);
+    send.compact_at = Some(compact_at);
+}
+
+/// 给新开的会话带上设置。
+pub fn stamp_open(open: &mut agent::Open) {
+    let (auto, idle, compact_at) = prefs();
+    open.no_resume = !auto;
+    open.idle = Some(idle);
+    open.compact_at = Some(compact_at);
 }
 
 /// 发出去了、会话里还没出现的话（淡显）。
@@ -689,7 +717,8 @@ impl ChatView {
             out.rows.push(ListRow::Banner(Banner::Ended));
         } else if live {
             out.rows.push(ListRow::Working);
-        } else if !self.archived && self.state.info.resume.is_some() {
+        } else if !self.archived && self.state.info.resume.is_some() && self.resume_item().is_none()
+        {
             out.rows.push(ListRow::Resume);
         } else if self.archived && items.is_empty() {
             out.rows.push(ListRow::Banner(Banner::Empty));
@@ -1035,6 +1064,98 @@ impl ChatView {
         .detach();
     }
 
+    /// 强制结束程序（停止未生效、未响应时）：这一轮按停下收尾，下一条消息接着这个对话。
+    fn kill(&mut self, cx: &mut Context<Self>) {
+        log::info!("对话页：强制结束");
+        let call = self.conn.agent_kill(&self.id.term);
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = call.await {
+                this.update(cx, |this, cx| {
+                    this.notice = Some(tf!("强制结束失败：{err}", err = format!("{err:#}")).into());
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// 压缩对话（上下文满了时的按钮）。
+    fn compact(&mut self, cx: &mut Context<Self>) {
+        log::info!("对话页：压缩对话");
+        let call = self.conn.agent_compact(&self.id.term);
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = call.await {
+                this.update(cx, |this, cx| {
+                    this.notice = Some(tf!("压缩失败：{err}", err = format!("{err:#}")).into());
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// 把出错的那一轮说的话再发一遍（`item` 是出错的那一条）。
+    fn retry(&mut self, item: String, cx: &mut Context<Self>) {
+        log::info!("对话页：重试");
+        let call = self.conn.agent_retry(&self.id.term, &item);
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = call.await {
+                this.update(cx, |this, cx| {
+                    this.notice = Some(tf!("重试失败：{err}", err = format!("{err:#}")).into());
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// 「保留全部，以后不再询问」：设置改成保留全部（只记在这台电脑上，不改程序的配置），这次保留全部。
+    fn keep_forever(&mut self, ask: &str, window: &mut Window, cx: &mut Context<Self>) {
+        log::info!("对话页：保留全部，以后不再询问");
+        fr_ui::hooks::with_app(cx, |app, _, cx| {
+            app.update(cx, |app, cx| {
+                app.update_settings(cx, |s| s.chat_idle = agent::Idle::Keep)
+            });
+        });
+        let (auto, _, compact_at) = prefs();
+        set_prefs(auto, agent::Idle::Keep, compact_at);
+        self.answer(ask, agent::KEEP, String::new(), Vec::new(), window, cx);
+    }
+
+    /// 最近一次用量到上限的那一条（之后没再说过话）：它写着什么时候自动继续，单独的那一行不再列。
+    fn resume_item(&self) -> Option<usize> {
+        let items = &self.state.items;
+        let at = (items.iter()).rposition(|item| {
+            matches!(
+                item.body,
+                Body::Error {
+                    fail: agent::Fail::Limit,
+                    ..
+                }
+            )
+        })?;
+        let said_since =
+            (items[at + 1..].iter()).any(|item| matches!(item.body, Body::User { .. }));
+        (!said_since).then_some(at)
+    }
+
+    /// 出错的那一条后面给不给按钮（重试、压缩对话）：最后一轮的、闲着时才给。
+    fn remedy_for(&self, at: usize) -> Option<model::Remedy> {
+        let items = &self.state.items;
+        if self.archived || self.live() || !self.conn.can(fr_core::protocol::CAP_CHAT_RECOVER) {
+            return None;
+        }
+        let said_since =
+            (items[at + 1..].iter()).any(|item| matches!(item.body, Body::User { .. }));
+        if said_since {
+            return None;
+        }
+        model::remedy(&items[at].body, self.state.info.agent)
+    }
+
     /// 换模型、思考深度、模式、速度档（空着的不换）。
     fn set(&mut self, set: Set, cx: &mut Context<Self>) {
         log::info!(
@@ -1178,7 +1299,8 @@ impl ChatView {
                     }
                     return;
                 }
-                AskKind::Unknown => {}
+                // 问要不要压缩：输入框照常发消息（排在后面）
+                AskKind::Compact { .. } | AskKind::Unknown => {}
             }
         }
         if !self.has_draft(cx) || self.sending(cx) {
@@ -1246,12 +1368,13 @@ impl ChatView {
                     }
                 })
                 .ok();
-                let send = agent::Send {
+                let mut send = agent::Send {
                     id,
                     text,
                     images: prepared.images,
-                    no_resume: !auto_resume(),
+                    ..Default::default()
                 };
+                stamp_send(&mut send);
                 conn.agent_send(&send)
                     .await
                     .map_err(|err| format!("{err:#}"))

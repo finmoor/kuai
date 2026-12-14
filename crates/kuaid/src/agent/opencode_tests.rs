@@ -3,7 +3,7 @@
 use super::*;
 use crate::agent::{Session, Sink};
 use crate::sync::LockExt as _;
-use fr_core::agent::{Info, State, Status};
+use fr_core::agent::{Fail, Info, State, Status};
 use std::io::BufReader;
 
 fn session() -> (Arc<crate::agent::Session>, Sink) {
@@ -340,6 +340,7 @@ fn 恢复时补交休眠时换的设置() {
         mode: mode.into(),
         tier: String::new(),
         resume: "ses1".into(),
+        prefs: Default::default(),
     };
     let found = json!({ "model": { "providerID": "openai", "id": "gpt", "variant": "low" }, "agent": "build" });
     let (set, actual) = catch_up_set(&found, &start("openai/gpt", "low", "edits"));
@@ -380,4 +381,83 @@ fn 服务输出里有_gbk_的行_后面的也读() {
         lock(&tail)[1],
         "'kuai-no-such' 不是内部或外部命令，也不是可运行的程序"
     );
+}
+
+// ---------- 对话可靠性：重试、压缩、出错归类 ----------
+
+#[test]
+fn 重试_压缩_出错归类() {
+    let (session, sink) = session();
+    let mut handler = Handler {
+        window: 1_000_000,
+        ..Default::default()
+    };
+    ev(
+        &mut handler,
+        &sink,
+        "session.execution.started",
+        json!({ "sessionID": "s" }),
+    );
+    let at = crate::agent::now_ms() + 8000;
+    ev(
+        &mut handler,
+        &sink,
+        "session.retry.scheduled",
+        json!({ "sessionID": "s", "attempt": 3, "at": at,
+            "error": { "name": "APIError", "data": { "message": "Overloaded", "statusCode": 529 } } }),
+    );
+    let retry = state(&session).info.retry.expect("在重试");
+    assert_eq!(
+        (retry.attempt, retry.at, retry.fail),
+        (3, Some(at), Fail::Overloaded)
+    );
+    // 压缩：开始、压完，下次报上下文时补上压完的大小
+    sink.info(|info| {
+        info.context = Some(fr_core::agent::Context {
+            used: 412_000,
+            max: 1_000_000,
+        })
+    });
+    ev(
+        &mut handler,
+        &sink,
+        "session.compaction.started",
+        json!({ "sessionID": "s", "reason": "auto" }),
+    );
+    assert!(state(&session).info.compacting.is_some());
+    ev(
+        &mut handler,
+        &sink,
+        "session.compaction.ended",
+        json!({ "sessionID": "s", "reason": "auto" }),
+    );
+    ev(
+        &mut handler,
+        &sink,
+        "session.step.ended",
+        json!({ "sessionID": "s", "tokens": { "input": 19000, "output": 0 } }),
+    );
+    let after = state(&session);
+    assert_eq!(after.info.compacting, None);
+    assert!(after.items.iter().any(|item| matches!(
+        &item.body,
+        Body::Notice { text, .. } if text == "对话已压缩 · 上下文 412k → 19k"
+    )));
+    // 出错：登录失效
+    ev(
+        &mut handler,
+        &sink,
+        "session.execution.failed",
+        json!({ "sessionID": "s", "error": { "name": "ProviderAuthError",
+            "data": { "message": "token expired" } } }),
+    );
+    let after = state(&session);
+    assert!(after.items.iter().any(|item| matches!(
+        &item.body,
+        Body::Error {
+            fail: Fail::Auth,
+            ..
+        }
+    )));
+    assert_eq!(after.info.turn, None);
 }

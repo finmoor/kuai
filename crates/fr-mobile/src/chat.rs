@@ -17,7 +17,7 @@ use fr_core::agent::{
 };
 use fr_core::agent_view::{self as view, Block, Ctx, End, Glyph, Line, Live, Step};
 use fr_core::i18n::tr;
-use fr_core::protocol::CAP_CHAT_UNQUEUE;
+use fr_core::protocol::{CAP_CHAT_RECOVER, CAP_CHAT_UNQUEUE};
 use fr_core::tf;
 use futures::StreamExt as _;
 
@@ -250,9 +250,22 @@ pub enum ChatRow {
         text: String,
         warn: bool,
     },
+    /// 出错：`title` 是原因（空的是没归类，照原话 `text` 显示），原话写在下面一行；能处理的给按钮：
+    /// `retry` 重新发送这一轮的话，`compact` 压缩对话
     Error {
         key: String,
         text: String,
+        title: String,
+        retry: bool,
+        compact: bool,
+    },
+    /// 用量到上限：`head` 是哪一项（「已达到 5 小时用量上限」）；`resume` 是什么时候自动继续（后面
+    /// 「取消」），没有的写 `resets` 什么时候重置，都没有的写重置时间未知（1970 年以来的秒数）
+    Limit {
+        key: String,
+        head: String,
+        resets: Option<u64>,
+        resume: Option<u64>,
     },
     /// 排着队的话；`withdraw`：还没交给程序，能撤回
     Queued {
@@ -285,6 +298,8 @@ pub enum ActivityKind {
     Waiting,
     /// 等代理就绪
     Proxy,
+    /// 出了问题、要人处理（未响应、停止未生效）：提醒的颜色、警告的图标
+    Alert,
 }
 
 /// 最下面进行中的那一行。
@@ -294,6 +309,8 @@ pub struct Activity {
     pub text: String,
     /// 后面带「停止」
     pub stop: bool,
+    /// 后面带「强制结束」
+    pub kill: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -403,6 +420,13 @@ pub enum AskViewKind {
     Question {
         title: String,
         questions: Vec<QuestionView>,
+    },
+    /// 恢复闲置的长对话前问要不要先压缩：`detail` 是闲置了多久、上下文多大
+    Compact {
+        title: String,
+        detail: String,
+        compact: ChoiceView,
+        keep: ChoiceView,
     },
 }
 
@@ -791,11 +815,12 @@ impl ChatHandle {
                 name: image.name,
             })
             .collect();
+        // 手机上没有对话的设置：照主机记着的
         let send = agent::Send {
             id: self.shared.id.clone(),
             text: text.clone(),
             images,
-            no_resume: false,
+            ..Default::default()
         };
         self.shared.state.lock().unwrap().pending = Some((text, Instant::now()));
         self.shared.schedule();
@@ -836,6 +861,27 @@ impl ChatHandle {
     pub fn stop(&self) {
         if let Some(conn) = self.shared.conn() {
             self.shared.call(conn.agent_stop(&self.shared.id));
+        }
+    }
+
+    /// 强制结束程序（未响应、停止未生效时）：这一轮按停下收尾，下一条消息接着这个对话。
+    pub fn kill(&self) {
+        if let Some(conn) = self.shared.conn() {
+            self.shared.call(conn.agent_kill(&self.shared.id));
+        }
+    }
+
+    /// 压缩对话（上下文满了时的按钮）。
+    pub fn compact(&self) {
+        if let Some(conn) = self.shared.conn() {
+            self.shared.call(conn.agent_compact(&self.shared.id));
+        }
+    }
+
+    /// 把出错的那一轮说的话再发一遍（`item` 是出错的那一条的 `key`）。
+    pub fn retry(&self, item: String) {
+        if let Some(conn) = self.shared.conn() {
+            self.shared.call(conn.agent_retry(&self.shared.id, &item));
         }
     }
 
@@ -983,7 +1029,7 @@ fn rows_of(state: &ChatState) -> Vec<ChatRow> {
     for block in view::blocks(items, live(state)) {
         let turn = match block {
             Block::Plain(at) => {
-                rows.extend(plain_row(&items[at]));
+                rows.extend(plain_row(state, at));
                 continue;
             }
             Block::Turn(turn) => turn,
@@ -1073,7 +1119,7 @@ fn rows_of(state: &ChatState) -> Vec<ChatRow> {
                         md: md::parse(text),
                     });
                 }
-                _ => rows.extend(plain_row(&items[at])),
+                _ => rows.extend(plain_row(state, at)),
             }
         }
         if !answers.is_empty() {
@@ -1126,18 +1172,59 @@ fn rows_of(state: &ChatState) -> Vec<ChatRow> {
     rows
 }
 
-/// 一轮外的提示、出错。
-fn plain_row(item: &Item) -> Option<ChatRow> {
+/// 最近一次用量到上限的那一条（之后没再说过话）：它写着什么时候自动继续，单独的那一行不再列。
+fn resume_item(items: &[Item]) -> Option<usize> {
+    let limit = |item: &Item| {
+        matches!(
+            item.body,
+            Body::Error {
+                fail: agent::Fail::Limit,
+                ..
+            }
+        )
+    };
+    let at = items.iter().rposition(limit)?;
+    let said_since = (items[at + 1..].iter()).any(|item| matches!(item.body, Body::User { .. }));
+    (!said_since).then_some(at)
+}
+
+/// 一轮外的提示、出错，一轮最后的出错。出错先写原因，能处理的给按钮（最后一轮的、闲着时）。
+fn plain_row(state: &ChatState, at: usize) -> Option<ChatRow> {
+    let items = &state.chat.items;
+    let item = &items[at];
+    let info = &state.chat.info;
     match &item.body {
         Body::Notice { text, warn } => Some(ChatRow::Notice {
             key: item.id.clone(),
             text: text.clone(),
             warn: *warn,
         }),
-        Body::Error { text } => Some(ChatRow::Error {
+        Body::Error {
+            fail: agent::Fail::Limit,
+            limit,
+            resets,
+            ..
+        } => Some(ChatRow::Limit {
             key: item.id.clone(),
-            text: text.clone(),
+            head: view::limit_reached(limit).to_string(),
+            resets: *resets,
+            resume: info.resume.filter(|_| resume_item(items) == Some(at)),
         }),
+        Body::Error { text, .. } => {
+            let said_since =
+                (items[at + 1..].iter()).any(|item| matches!(item.body, Body::User { .. }));
+            let can = !said_since
+                && !live(state)
+                && (state.conn.as_ref()).is_some_and(|conn| conn.can(CAP_CHAT_RECOVER));
+            let remedy = can.then(|| view::remedy(&item.body, info.agent)).flatten();
+            Some(ChatRow::Error {
+                key: item.id.clone(),
+                text: text.clone(),
+                title: view::error_title(&item.body, info.agent, info.label()).unwrap_or_default(),
+                retry: remedy == Some(view::Remedy::Retry),
+                compact: remedy == Some(view::Remedy::Compact),
+            })
+        }
         Body::Assistant { text } => Some(ChatRow::Answer {
             key: item.id.clone(),
             md: md::parse(text),
@@ -1217,7 +1304,7 @@ fn step_view(ctx: &Ctx, step: &Step) -> StepView {
                     warn: *warn,
                     error: false,
                 },
-                Body::Error { text } => StepView::Note {
+                Body::Error { text, .. } => StepView::Note {
                     key,
                     text: text.clone(),
                     warn: false,
@@ -1391,7 +1478,9 @@ fn info_of(state: &ChatState) -> ChatInfo {
         busy: live(state),
         steer: chat.caps.steer,
         activity: activity(state, &ctx),
-        resume_at: info.resume.filter(|_| !live(state)),
+        resume_at: info
+            .resume
+            .filter(|_| !live(state) && resume_item(&chat.items).is_none()),
         asks: chat
             .asks
             .iter()
@@ -1491,14 +1580,34 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
                 time = fr_core::task_text::duration(waited)
             ),
             stop: false,
+            kill: false,
         });
     }
     if !live(state) {
         return None;
     }
+    let info = &chat.info;
+    let can_kill = (state.conn.as_ref()).is_some_and(|conn| conn.can(CAP_CHAT_RECOVER));
+    // 点了停止十秒还没停下、好一会儿没有任何输出：可以强制结束
+    if info.stuck {
+        return Some(Activity {
+            kind: ActivityKind::Alert,
+            text: tr("停止未生效").to_string(),
+            stop: false,
+            kill: can_kill,
+        });
+    }
+    if info.stopping.is_some() {
+        return Some(Activity {
+            kind: ActivityKind::Busy,
+            text: tr("正在停止…").to_string(),
+            stop: false,
+            kill: false,
+        });
+    }
     if let Some(ask) = chat.asks.first() {
         let text = match &ask.kind {
-            AskKind::Question { .. } => tr("等待回答").to_string(),
+            AskKind::Question { .. } | AskKind::Compact { .. } => tr("等待回答").to_string(),
             AskKind::Plan { .. } => tr("等待确认计划").to_string(),
             _ => match ctx.ask_doing(ask) {
                 Some(what) => tf!("等待确认 · {what}", what),
@@ -1509,14 +1618,27 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
             kind: ActivityKind::Waiting,
             text,
             stop: false,
+            kill: false,
         });
     }
-    let starting = chat.info.status == Status::Starting;
-    let text = match starting {
-        true => tf!("正在启动 {name}…", name = chat.info.label()),
-        false => {
-            let secs = chat
-                .info
+    if let Some(since) = info.silent {
+        return Some(Activity {
+            kind: ActivityKind::Alert,
+            text: view::silent_line(since, host_now),
+            stop: true,
+            kill: can_kill,
+        });
+    }
+    let starting = info.status == Status::Starting;
+    let text = match (&info.compacting, &info.retry) {
+        (Some(at), _) => tf!(
+            "正在压缩对话 · {n} 秒",
+            n = (host_now.saturating_sub(*at) / 1000).to_string()
+        ),
+        (None, Some(retry)) => view::retry_line(retry, host_now),
+        _ if starting => tf!("正在启动 {name}…", name = info.label()),
+        _ => {
+            let secs = info
                 .turn
                 .map_or(0, |start| host_now.saturating_sub(start) / 1000);
             tf!("正在处理 · {n} 秒", n = secs.to_string())
@@ -1526,6 +1648,7 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
         kind: ActivityKind::Busy,
         text,
         stop: !starting,
+        kill: false,
     })
 }
 
@@ -1650,6 +1773,18 @@ pub(crate) fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
                     other: question.other,
                 })
                 .collect(),
+        },
+        AskKind::Compact { idle, tokens } => AskViewKind::Compact {
+            title: ctx.ask_title(ask),
+            detail: view::compact_ask_detail(*idle, *tokens),
+            compact: ChoiceView {
+                id: agent::COMPACT.to_string(),
+                label: tr("压缩后继续").to_string(),
+            },
+            keep: ChoiceView {
+                id: agent::KEEP.to_string(),
+                label: tr("保留全部").to_string(),
+            },
         },
         AskKind::Unknown => AskViewKind::Question {
             title: tr("需要确认").to_string(),

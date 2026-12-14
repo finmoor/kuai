@@ -113,7 +113,7 @@ impl TermOverview {
         cx.spawn_in(window, async move |this, cx| {
             let opened: Result<(u32, String), String> = async {
                 let number = archive::free_slot(&this, &conn, &entry, cx).await?;
-                let open = fr_core::agent::Open {
+                let mut open = fr_core::agent::Open {
                     agent,
                     command: preset.chat_command(),
                     key: terminal::session_key(&entry.path, number),
@@ -123,9 +123,9 @@ impl TermOverview {
                     tier,
                     mode,
                     from: from.term.clone(),
-                    no_resume: !fr_chat::chat::auto_resume(),
                     ..Default::default()
                 };
+                fr_chat::chat::stamp_open(&mut open);
                 let opened = conn
                     .agent_open(&open)
                     .await
@@ -264,7 +264,7 @@ impl TermOverview {
                     Place::New(tree) => (entry.path.clone(), Some(tree)),
                     Place::Tree(path) => (path, None),
                 };
-                let open = fr_core::agent::Open {
+                let mut open = fr_core::agent::Open {
                     agent: begin.agent,
                     command: begin.command.clone(),
                     key: terminal::session_key(&entry.path, number),
@@ -276,9 +276,9 @@ impl TermOverview {
                     mode: begin.mode.clone(),
                     text: fr_chat::chat::attach::with_paths(&begin.text, &paths),
                     images: prepared.images,
-                    no_resume: !fr_chat::chat::auto_resume(),
                     ..Default::default()
                 };
+                fr_chat::chat::stamp_open(&mut open);
                 let opened = conn
                     .agent_open(&open)
                     .await
