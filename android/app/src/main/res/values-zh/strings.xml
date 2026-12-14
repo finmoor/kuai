@@ -283,4 +283,13 @@
     <string name="speed">速度</string>
     <string name="withdraw">撤回</string>
     <string name="show_older">显示更早的对话</string>
+    <string name="display_section">显示</string>
+    <string name="appearance">外观</string>
+    <string name="follow_system">跟随系统</string>
+    <string name="appearance_light">浅色</string>
+    <string name="appearance_dark">深色</string>
+    <string name="language">语言</string>
+    <string name="term_font_size">终端字号</string>
+    <string name="smaller">减小</string>
+    <string name="larger">增大</string>
 </resources>

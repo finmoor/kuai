@@ -82,6 +82,12 @@ object SystemSide {
         val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
         runCatching { context.startActivity(intent) }.onFailure { Log.w(Kuai.TAG, "打不开通知设置", it) }
     }
+
+    /** 系统设置里这个 App 的语言（Android 13 起）。 */
+    fun openLanguageSettings(context: Context) {
+        val intent = Intent(Settings.ACTION_APP_LOCALE_SETTINGS, Uri.fromParts("package", context.packageName, null))
+        runCatching { context.startActivity(intent) }.onFailure { Log.w(Kuai.TAG, "打不开语言设置", it) }
+    }
 }
 
 /**

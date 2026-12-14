@@ -284,4 +284,13 @@
     <string name="speed">Speed</string>
     <string name="withdraw">Withdraw</string>
     <string name="show_older">Show earlier messages</string>
+    <string name="display_section">Display</string>
+    <string name="appearance">Appearance</string>
+    <string name="follow_system">System default</string>
+    <string name="appearance_light">Light</string>
+    <string name="appearance_dark">Dark</string>
+    <string name="language">Language</string>
+    <string name="term_font_size">Terminal font size</string>
+    <string name="smaller">Smaller</string>
+    <string name="larger">Larger</string>
 </resources>

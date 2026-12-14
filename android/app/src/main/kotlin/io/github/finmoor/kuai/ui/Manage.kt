@@ -1,6 +1,8 @@
 package io.github.finmoor.kuai.ui
 
 import android.Manifest
+import android.app.LocaleManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,9 +51,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import io.github.finmoor.kuai.Appearance
+import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.Notifier
 import io.github.finmoor.kuai.NotifyLevel
 import io.github.finmoor.kuai.R
@@ -67,6 +73,7 @@ import io.github.finmoor.kuai.core.coreVersion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /** 在后台线程调核心，出错交给 `onError`。 */
 internal suspend fun <T> call(block: () -> T): Result<T> = withContext(Dispatchers.IO) { runCatching(block) }
@@ -483,9 +490,97 @@ private fun levelName(level: NotifyLevel): String = stringResource(
     },
 )
 
-/** 设置：通知，此手机的名称、密钥指纹，版本和检查更新。 */
+/**
+ * 设置 → 显示：外观（跟随系统、浅色、深色）、语言（Android 13 起点了打开系统里本应用的语言设置）、
+ * 终端字号（同终端上双指缩放的那个）。
+ */
 @Composable
-fun SettingsScreen(core: Core, updater: Updater, notifier: Notifier, onBack: () -> Unit) {
+private fun DisplaySection(app: Kuai) {
+    val p = kuai
+    val context = LocalContext.current
+    val appearance by app.appearance.collectAsState()
+    var picking by remember { mutableStateOf(false) }
+    var font by remember { mutableStateOf(app.termFont) }
+    SectionLabel(stringResource(R.string.display_section))
+    Group {
+        ValueRow(stringResource(R.string.appearance), appearanceName(appearance)) { picking = true }
+        Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(1.dp).background(p.line))
+        val perApp = Build.VERSION.SDK_INT >= 33
+        ValueRow(
+            stringResource(R.string.language),
+            appLanguage(context) ?: stringResource(R.string.follow_system),
+            onClick = if (perApp) ({ SystemSide.openLanguageSettings(context) }) else null,
+        )
+        Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(1.dp).background(p.line))
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(start = 16.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(stringResource(R.string.term_font_size), color = p.fg, fontSize = 15.5.sp, modifier = Modifier.weight(1f))
+            fun step(by: Float) {
+                font = (font.roundToInt() + by).coerceIn(Kuai.TERM_FONT_MIN, Kuai.TERM_FONT_MAX)
+                app.setTermFont(font)
+            }
+            StepButton("−", stringResource(R.string.smaller), enabled = font > Kuai.TERM_FONT_MIN) { step(-1f) }
+            Text(
+                font.roundToInt().toString(),
+                color = p.fg,
+                fontSize = 15.5.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(min = 36.dp),
+            )
+            StepButton("+", stringResource(R.string.larger), enabled = font < Kuai.TERM_FONT_MAX) { step(1f) }
+        }
+    }
+    if (picking) {
+        PickSheet(stringResource(R.string.appearance), onDismiss = { picking = false }) {
+            Appearance.entries.forEach { choice ->
+                PickLine(appearanceName(choice), on = appearance == choice) {
+                    picking = false
+                    app.setAppearance(choice)
+                }
+            }
+        }
+    }
+}
+
+/** 加减字号的圆钮：48 见方的触区。 */
+@Composable
+private fun StepButton(text: String, label: String, enabled: Boolean, onClick: () -> Unit) {
+    val p = kuai
+    Box(
+        Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = if (enabled) p.fg else p.mute.copy(alpha = 0.5f), fontSize = 20.sp)
+    }
+}
+
+@Composable
+private fun appearanceName(value: Appearance): String = stringResource(
+    when (value) {
+        Appearance.AUTO -> R.string.follow_system
+        Appearance.LIGHT -> R.string.appearance_light
+        Appearance.DARK -> R.string.appearance_dark
+    },
+)
+
+/** 在系统里给本应用单独设的语言（Android 13 起）；跟随系统的是 null。 */
+private fun appLanguage(context: Context): String? {
+    if (Build.VERSION.SDK_INT < 33) return null
+    val locales = context.getSystemService(LocaleManager::class.java)?.applicationLocales ?: return null
+    if (locales.isEmpty) return null
+    val locale = locales[0]
+    return locale.getDisplayName(locale).replaceFirstChar { it.titlecase(locale) }
+}
+
+/** 设置：显示，通知，此手机的名称、密钥指纹，版本和检查更新。 */
+@Composable
+fun SettingsScreen(app: Kuai, core: Core, updater: Updater, notifier: Notifier, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val p = kuai
     var name by remember { mutableStateOf("") }
@@ -497,6 +592,7 @@ fun SettingsScreen(core: Core, updater: Updater, notifier: Notifier, onBack: () 
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         TopBar(stringResource(R.string.settings), onBack)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            DisplaySection(app)
             NotifySection(notifier)
             SectionLabel(stringResource(R.string.this_phone))
             Group {

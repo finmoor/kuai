@@ -64,6 +64,11 @@ android {
     buildFeatures {
         compose = true
     }
+
+    // 系统设置里可单独给本应用选语言（Android 13 起）
+    androidResources {
+        generateLocaleConfig = true
+    }
 }
 
 dependencies {

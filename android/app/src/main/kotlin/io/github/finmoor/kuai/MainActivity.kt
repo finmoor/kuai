@@ -1,10 +1,16 @@
 package io.github.finmoor.kuai
 
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -45,7 +51,21 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContent {
-            KuaiTheme {
+            val appearance by kuai.appearance.collectAsState()
+            val dark = when (appearance) {
+                Appearance.LIGHT -> false
+                Appearance.DARK -> true
+                Appearance.AUTO -> isSystemInDarkTheme()
+            }
+            // 状态栏、导航栏的图标跟着外观（设置里选了和系统不同的也对）
+            DisposableEffect(dark) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+                    navigationBarStyle = if (dark) SystemBarStyle.dark(DARK_SCRIM) else SystemBarStyle.light(LIGHT_SCRIM, DARK_SCRIM),
+                )
+                onDispose {}
+            }
+            KuaiTheme(dark = dark) {
                 App(kuai)
             }
         }
@@ -82,3 +102,7 @@ class MainActivity : ComponentActivity() {
         kuai.setForeground(false)
     }
 }
+
+/** 三键导航时导航栏的底色（同 enableEdgeToEdge 默认的） */
+private val LIGHT_SCRIM = Color.argb(0xe6, 0xFF, 0xFF, 0xFF)
+private val DARK_SCRIM = Color.argb(0x80, 0x1b, 0x1b, 0x1b)

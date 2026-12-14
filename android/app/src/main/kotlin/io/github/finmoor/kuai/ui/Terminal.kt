@@ -103,10 +103,6 @@ private class TermFeed : TermListener {
     }
 }
 
-/** 双指缩放能调到的终端字号（sp） */
-private const val MIN_FONT = 7f
-private const val MAX_FONT = 24f
-
 /** 按键栏的一个键：标签（空的画回车图标）、读屏念的名字、发的键、占的宽度（按标签长短分）。 */
 private class Key(val label: String, val name: String, val key: TermKey, val weight: Float)
 
@@ -339,7 +335,7 @@ private fun TermCanvas(
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         if (event.changes.count { it.pressed } >= 2) {
                             pinching = true
-                            fontSp = (fontSp * event.calculateZoom()).coerceIn(MIN_FONT, MAX_FONT)
+                            fontSp = (fontSp * event.calculateZoom()).coerceIn(Kuai.TERM_FONT_MIN, Kuai.TERM_FONT_MAX)
                             event.changes.forEach { it.consume() }
                         }
                     } while (event.changes.any { it.pressed })
