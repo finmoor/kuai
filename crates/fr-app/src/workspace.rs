@@ -2547,9 +2547,15 @@ impl Workspace {
             alert.task.id.clone(),
             alert.run.id.clone(),
         );
+        let go_key = key.clone();
         let note = ui::action_note(NotificationType::Info, title.clone(), move |_, _, _| {
-            let (this, machine, task, run) =
-                (this.clone(), machine.clone(), task.clone(), run.clone());
+            let (this, machine, task, run, key) = (
+                this.clone(),
+                machine.clone(),
+                task.clone(),
+                run.clone(),
+                go_key.clone(),
+            );
             Button::new("task-run-go")
                 .small()
                 .primary()
@@ -2560,6 +2566,12 @@ impl Workspace {
                         this.tasks_page.update(cx, |page, cx| {
                             page.open_run(&machine, &task, &run, window, cx)
                         });
+                        // 看过了：这条提醒和系统通知都收起
+                        this.toast_job(ToastJob::Remove(key.clone()));
+                        window.remove_notification1::<TaskRunNote>(
+                            SharedString::from(key.clone()),
+                            cx,
+                        );
                     })
                     .ok();
                 })
