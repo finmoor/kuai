@@ -150,6 +150,8 @@ pub struct Row {
     pub agent: Option<fr_core::agent::Brief>,
     /// 对话会话在等人确认、回答
     pub asking: bool,
+    /// 终端里的 AI 程序的钩子报的状态（Claude Code、Codex）；没报过是 None
+    pub hook: Option<fr_core::protocol::HookState>,
     /// SSH 页的终端：连的哪台、连到哪一步。只在 SSH 页列（[`TermBoard::ssh_rows`]）
     pub ssh: Option<fr_core::protocol::SshBrief>,
     /// 开它的预设（kuaid 记着的）：图标、重启时再输入一遍
@@ -1212,6 +1214,7 @@ impl TermBoard {
                 .agent
                 .as_ref()
                 .is_some_and(|brief| brief.status == fr_core::agent::Status::Waiting),
+            hook: listed.info.hook,
             ssh: listed.info.ssh.clone(),
             start: listed.info.start.clone(),
             wait: listed.info.wait.clone(),
@@ -1598,6 +1601,7 @@ pub mod testing {
             ssh: None,
             agent: None,
             asking: false,
+            hook: None,
             start: None,
             wait: None,
             made: None,

@@ -16,7 +16,11 @@ pub(crate) fn on_host(host: &str, entry: &RepoEntry) -> bool {
 
 /// 仓库在哪台主机的窗口里看：登记在哪台就是哪台，经 A 连的 B 上的算 A 的。
 pub(crate) fn host_of(entry: &RepoEntry) -> String {
-    let machine = machine_of(entry);
+    host_of_machine(machine_of(entry))
+}
+
+/// 主机 `machine` 上的事在哪台主机的窗口里看（同 [`host_of`]）。
+pub(crate) fn host_of_machine(machine: &str) -> String {
     split_relay(machine)
         .map_or(machine, |(via, _)| via)
         .to_string()

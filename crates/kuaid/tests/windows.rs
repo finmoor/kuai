@@ -2141,7 +2141,7 @@ fn 定时任务_ai_回答完没人看_闲置结束并记下会话号() {
         ),
     );
 
-    // 没人看：干完活闲置 10 秒，结束它，存下画面，记下会话号，算没看过
+    // 没人看：干完活闲置 10 秒，结束它，存下画面，记下会话号
     let first = client.call("task.run", json!({ "id": "t1" }));
     assert_eq!(first["outcome"], "started", "{first}");
     let term = first["term"].as_str().unwrap().to_string();
@@ -2151,7 +2151,6 @@ fn 定时任务_ai_回答完没人看_闲置结束并记下会话号() {
         !ended["ended"].is_null()
     });
     assert_eq!(ended["idle_closed"], true, "{ended}");
-    assert_eq!(ended["unseen"], true, "{ended}");
     assert_eq!(ended["program"], "codex", "{ended}");
     assert_eq!(ended["resume"], conversation, "{ended}");
     assert!(client.terms().iter().all(|t| t.term != term), "终端还在");
@@ -2160,7 +2159,7 @@ fn 定时任务_ai_回答完没人看_闲置结束并记下会话号() {
     assert_eq!(response.error, None);
     assert!(String::from_utf8_lossy(&screen).contains("fake-agent-idle"));
 
-    // 有人看着（只看的也算）：闲置多久都不结束；看过、走开 10 秒后结束，算看过
+    // 有人看着（只看的也算）：闲置多久都不结束；看过、走开 10 秒后结束
     let second = client.call("task.run", json!({ "id": "t1" }));
     assert_eq!(second["outcome"], "started", "{second}");
     let term = second["term"].as_str().unwrap().to_string();
@@ -2181,7 +2180,6 @@ fn 定时任务_ai_回答完没人看_闲置结束并记下会话号() {
     });
     assert!(left.elapsed() >= Duration::from_secs(9), "没等走开 10 秒");
     assert_eq!(ended["idle_closed"], true, "{ended}");
-    assert!(ended["unseen"].is_null(), "看过的不写 unseen：{ended}");
 }
 
 #[test]

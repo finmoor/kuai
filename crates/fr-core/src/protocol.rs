@@ -433,6 +433,10 @@ pub mod method {
     pub const TASK_RUN: &str = "task.run";
     pub const TASK_CANCEL: &str = "task.cancel";
     pub const TASK_SCREEN: &str = "task.screen";
+    /// 一次运行的对话（程序自己存的，见 kuaid 的 `agent::transcript`）：`{run}` → `{items}`
+    pub const TASK_TURN: &str = "task.turn";
+    /// 「继续对话」：开对话会话接着这次运行的程序会话：`{run}` → `{id}`
+    pub const TASK_CONTINUE: &str = "task.continue";
     pub const MODELS_LIST: &str = "models.list";
 
     /// 给 AI 程序的 kuai 技能（见 [`crate::skill`]）

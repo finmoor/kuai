@@ -121,8 +121,7 @@ fn next_run(file: &TaskFile, task: &Task) -> String {
 fn outcome_text(run: &Run) -> String {
     match run.outcome {
         Outcome::Started if run.detached => tr("已转为会话").into(),
-        Outcome::Started if run.ended.is_some() && run.unseen => tr("待查看").into(),
-        Outcome::Started if run.ended.is_some() => tr("已结束").into(),
+        Outcome::Started if run.ended.is_some() => tr("已完成").into(),
         Outcome::Started => tr("运行中").into(),
         Outcome::Skipped => tf!("已跳过：{reason}", reason = task_text::reason(&run.reason)),
         Outcome::Failed => tf!("失败：{reason}", reason = task_text::reason(&run.reason)),
@@ -493,11 +492,6 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
             let mut stdout = out::stdout();
             stdout.write_all(&bytes)?;
             stdout.write_all(b"\x1b[0m\r\n")?;
-            // 和任务页打开存下的画面一样，算看过了
-            if found.unseen {
-                let run = found.id.clone();
-                apply(&mut client, vec![TaskOp::Seen { run }])?;
-            }
             Ok(())
         }
     }
@@ -547,7 +541,7 @@ fn blank() -> Task {
         missed: Missed::CatchUp,
         overlap: Overlap::Skip,
         keep: 3,
-        notify: true,
+        notify_done: false,
         rev: 0,
     }
 }
@@ -706,7 +700,7 @@ fn edit(
             OverlapArg::Run => Overlap::Run,
         };
     }
-    task.notify = toggle(fields.notify, task.notify);
+    task.notify_done = toggle(fields.notify_done, task.notify_done);
     task.enabled = toggle(fields.enabled, task.enabled);
     if task.repo.is_empty() {
         task.worktree = None;

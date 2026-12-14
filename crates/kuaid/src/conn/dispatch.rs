@@ -228,6 +228,24 @@ pub(super) fn handle(
                 .and_then(|file| Ok(serde_json::to_value(file)?));
             conn.reply(id, applied);
         }
+        // 读对话（Codex 要先起它的服务）、开对话会话要等一会儿：放到自己的线程里
+        m::TASK_TURN | m::TASK_CONTINUE => match required(&request.params, "run") {
+            Err(err) => conn.reply(id, Err(err)),
+            Ok(run) => {
+                let (conn, shared) = (conn.clone(), shared.clone());
+                let turn = request.method == m::TASK_TURN;
+                spawn(move || {
+                    let result = match turn {
+                        true => (shared.tasks.turn(&shared, &run))
+                            .map(|items| json!({ "items": items })),
+                        false => {
+                            (shared.tasks.continue_run(&shared, &run)).map(|id| json!({ "id": id }))
+                        }
+                    };
+                    conn.reply(id, result);
+                });
+            }
+        },
         // 立即运行：开终端可能要等一会儿（Windows 上要等托管进程起来），放到自己的线程里
         "task.run" => match required(&request.params, "id") {
             Err(err) => conn.reply(id, Err(err)),

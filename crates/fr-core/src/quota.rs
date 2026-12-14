@@ -160,6 +160,11 @@ pub fn span_of(minutes: u64) -> String {
 /// RFC 3339 的时刻（`2026-12-05T20:10:00.143754+00:00`、`2026-12-09T00:16:01Z`）→ 1970 年以来的秒数。
 /// 小数秒舍去；认不出的是 None。
 pub fn parse_time(text: &str) -> Option<u64> {
+    parse_time_ms(text).map(|ms| ms / 1000)
+}
+
+/// 同 [`parse_time`]，到毫秒。
+pub fn parse_time_ms(text: &str) -> Option<u64> {
     let text = text.trim();
     let num = |range: std::ops::Range<usize>| -> Option<i64> {
         let part = text.get(range)?;
@@ -178,8 +183,11 @@ pub fn parse_time(text: &str) -> Option<u64> {
     }
     // 小数秒，再是时区
     let mut rest = text.get(19..)?;
+    let mut millis = 0;
     if let Some(frac) = rest.strip_prefix('.') {
         let digits = frac.bytes().take_while(u8::is_ascii_digit).count();
+        let head = format!("{:0<3}", &frac[..digits.min(3)]);
+        millis = head.parse::<i64>().unwrap_or(0);
         rest = &frac[digits..];
     }
     let offset = match rest {
@@ -200,7 +208,7 @@ pub fn parse_time(text: &str) -> Option<u64> {
     };
     let days = crate::schedule::days_from_civil(year as i32, month as u32, day as u32);
     let secs = days * 86_400 + hour * 3600 + minute * 60 + second - offset;
-    u64::try_from(secs).ok()
+    u64::try_from(secs * 1000 + millis).ok()
 }
 
 #[cfg(test)]
@@ -218,6 +226,14 @@ mod tests {
         assert_eq!(parse_time("2026-12-06T04:10:00+08:00"), Some(1_796_501_400));
         assert_eq!(parse_time("2026-12-05T15:10:00-05:00"), Some(1_796_501_400));
         assert_eq!(parse_time("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            parse_time_ms("2026-12-05T20:10:00.143754+00:00"),
+            Some(1_796_501_400_143)
+        );
+        assert_eq!(
+            parse_time_ms("2026-12-05T20:10:00.5Z"),
+            Some(1_796_501_400_500)
+        );
         for bad in [
             "",
             "2026-12-05",

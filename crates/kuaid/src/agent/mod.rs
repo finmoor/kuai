@@ -18,6 +18,7 @@ mod http;
 mod opencode;
 pub(crate) mod quota;
 mod shell;
+mod transcript;
 
 use fr_core::protocol::ApiError;
 use std::collections::HashMap;
@@ -2839,6 +2840,41 @@ struct Inner {
 /// 存 [`Inner::defaults`] 的文件（在 `~/.kuai/agents/` 里）。
 const PREFS_FILE: &str = "prefs.json";
 
+/// 开会话时先放上的对话：定时任务的「继续对话」带上那次运行的（见 `crate::tasks`）。
+pub struct Seed {
+    /// 程序那边的对话（[`Agents::program_items`]）
+    pub items: Vec<Item>,
+    /// 放在末尾的一句说明
+    pub note: String,
+    /// 那次运行新建的工作树：交给这个会话管（结束时问删不删）
+    pub made: Option<fr_core::worktree::Made>,
+}
+
+/// 刚开的会话放上 `seed` 的对话（不交给程序：程序接着自己那边的会话）。
+fn plant(session: &Arc<Session>, seed: Seed) {
+    let mut core = lock(&session.core);
+    core.turn = (seed.items.iter()).map(|item| item.turn).max().unwrap_or(0);
+    let mut events: Vec<Event> = (seed.items.into_iter())
+        .map(|item| Event::Item(Box::new(item)))
+        .collect();
+    if !seed.note.is_empty() {
+        core.next_local += 1;
+        let now = now_ms();
+        events.push(Event::Item(Box::new(Item {
+            id: format!("k{}", core.next_local),
+            turn: core.turn,
+            at: now,
+            end: Some(now),
+            status: ItemStatus::Done,
+            body: Body::Notice {
+                text: seed.note,
+                warn: false,
+            },
+        })));
+    }
+    session.apply_quiet(&mut core, events);
+}
+
 /// 全部对话会话。
 #[derive(Clone)]
 pub struct Agents(Arc<Inner>);
@@ -2931,13 +2967,13 @@ impl Agents {
     /// `chat.open`（测试用；接口经 [`Self::open_with`]）。
     #[cfg(test)]
     pub fn open(&self, open: Open, archive: Option<&crate::archive::Archive>) -> Result<String> {
-        self.open_with(open, None, archive, &[], None)
+        self.open_with(open, None, archive, &[], None, None)
     }
 
     /// 同 [`Self::open`]；带 `worktree` 的按 `setup`（仓库的工作树设置）先新开工作树、拷文件（见
     /// `crate::worktree`），会话开在里面；设了准备命令的先运行它，再启动程序。`git_env` 是发起的
     /// 客户端的 git 环境（从远程默认分支开时获取用，见 `worktree::for_session`）。`repos`：建、建回
-    /// 工作树时进仓库的写锁，和 Git 页的写操作排队。
+    /// 工作树时进仓库的写锁，和 Git 页的写操作排队。`seed`：先放上的对话（[`Seed`]）。
     pub fn open_with(
         &self,
         mut open: Open,
@@ -2945,6 +2981,7 @@ impl Agents {
         archive: Option<&crate::archive::Archive>,
         git_env: &[(String, String)],
         repos: Option<&crate::repo::Repos>,
+        mut seed: Option<Seed>,
     ) -> Result<String> {
         // 附的图先核对：坏的、太大的、格式不认的当场报错，客户端把这句话放回输入框
         for image in &open.images {
@@ -2969,6 +3006,11 @@ impl Agents {
             }
             _ => None,
         };
+        if made.is_none()
+            && let Some(old) = seed.as_mut().and_then(|seed| seed.made.take())
+        {
+            made = Some((old, Vec::new(), false));
+        }
         if made.is_none()
             && !open.archive.is_empty()
             && let Some(archive) = archive
@@ -3013,6 +3055,9 @@ impl Agents {
                     let _ = std::fs::remove_dir_all(dir);
                 }
                 return Err(err);
+            }
+            if let Some(seed) = seed.take() {
+                plant(&session, seed);
             }
             Ok(session)
         })();
@@ -3123,6 +3168,40 @@ impl Agents {
         }
         crate::daemon::log(&format!("对话会话 {} 转交给 {}", old.id, session.id));
         Ok(())
+    }
+
+    /// 程序那边会话 `session` 的对话（定时任务在终端里跑的一次，见 [`transcript`]）：Claude Code 读它
+    /// 存的记录，Codex 问它的服务；别的读不了。`command` 是运行的命令（认配置目录），`cwd` 是程序运行
+    /// 的目录（Claude Code 按目录存记录）。
+    pub fn program_items(
+        &self,
+        agent: Agent,
+        command: &str,
+        cwd: &str,
+        session: &str,
+    ) -> Result<Vec<Item>> {
+        match agent {
+            Agent::Claude => {
+                let path = crate::claude_code::transcript_of(command, cwd, session)
+                    .ok_or_else(|| ApiError::not_found(tr("未找到会话记录")))?;
+                transcript::claude_file(&path)
+            }
+            Agent::Codex => {
+                let command = match command.trim() {
+                    "" => Agent::Codex.program(),
+                    command => command,
+                };
+                transcript::codex_thread(command, self.0.dir.as_deref(), session)
+            }
+            _ => bail!(tr("无法读取该程序的对话")),
+        }
+    }
+
+    /// 各对话会话在会话列表里的名字（起新名字时避开）。
+    pub fn keys(&self) -> Vec<String> {
+        (lock(&self.0.sessions).values())
+            .map(|session| session.key.clone())
+            .collect()
     }
 
     /// 新会话：编号按毫秒取、在这个进程里只增不重（几个 `chat.open` 同时来也各是各的），目录独占地建

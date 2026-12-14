@@ -338,6 +338,110 @@ impl Tasks {
             .map_err(|_| anyhow::anyhow!(tr("未保存终端画面")))
     }
 
+    /// `task.turn`：这次运行的对话，程序自己存的（Claude Code 的记录、Codex 的线程，见
+    /// `Agents::program_items`）。认不出程序、会话号的报错。
+    pub fn turn(&self, shared: &Shared, id: &str) -> Result<Vec<fr_core::agent::Item>> {
+        let (task, run) = self.task_run(id)?;
+        if !tasks::turn_readable(&run) {
+            bail!(tr("无法读取该运行的对话"));
+        }
+        let (agent, session) = tasks::continue_target(&run).map_err(|err| anyhow::anyhow!(err))?;
+        let cwd = run_cwd(&task, &run).unwrap_or_default();
+        (shared.agents).program_items(agent, run_launch(&task, &run), &cwd, session)
+    }
+
+    /// `task.continue`：开对话会话接着这次运行的程序会话聊，先放上它的对话（读得到的）；返回会话编号。
+    /// 会话还开着的先像闲置结束那样结束（存下画面，记成结束）。新建的工作树交给对话会话管，删了的
+    /// 建回原处（Claude Code 按目录找会话）。
+    pub fn continue_run(&self, shared: &Shared, id: &str) -> Result<String> {
+        let (task, mut run) = self.task_run(id)?;
+        let (agent, session) = tasks::continue_target(&run)
+            .map(|(agent, session)| (agent, session.to_string()))
+            .map_err(|err| anyhow::anyhow!(err))?;
+        if run.detached || run.outcome != Outcome::Started {
+            bail!(tr("未识别到原会话，无法继续对话"));
+        }
+        if run.ended.is_none() {
+            let mut file = self.file.locked();
+            self.close_run_with(shared, &mut file, id, true, true);
+            self.commit(&file);
+            if let Some(closed) = file.runs.iter().find(|r| r.id == id) {
+                run = closed.clone();
+            }
+        }
+        let repo = match run.repo.is_empty() {
+            false => run.repo.clone(),
+            true => task.repo.clone(),
+        };
+        let made = match (&run.worktree, &run.branch) {
+            (Some(path), Some(branch)) if !repo.is_empty() => Some(fr_core::worktree::Made {
+                repo: repo.clone(),
+                path: path.clone(),
+                branch: branch.clone(),
+                base: run.base.clone().unwrap_or_default(),
+            }),
+            _ => None,
+        };
+        if let Some(made) = &made {
+            (shared.repos)
+                .with_write_lock(Path::new(&made.repo), || crate::worktree::rebuild(made))?;
+        }
+        let cwd = run_cwd(&task, &run)?;
+        let command = run_launch(&task, &run).to_string();
+        let items = match tasks::turn_readable(&run) {
+            true => (shared.agents.program_items(agent, &command, &cwd, &session)).unwrap_or_else(
+                |err| {
+                    crate::daemon::log(&format!("读不出运行 {id} 的对话：{err:#}"));
+                    Vec::new()
+                },
+            ),
+            false => Vec::new(),
+        };
+        let at = format!(
+            "{:02}-{:02} {:02}:{:02}",
+            run.at.month, run.at.day, run.at.hour, run.at.minute
+        );
+        let note = tf!(
+            "接着定时任务「{name}」{at} 的运行",
+            name = task.name.as_str(),
+            at
+        );
+        let mut keys = shared.terms.keys();
+        keys.extend(shared.agents.keys());
+        let open = fr_core::agent::Open {
+            agent,
+            command,
+            key: free_key(&keys, &cwd, 1),
+            cwd,
+            model: task.model.clone(),
+            effort: task.effort.clone(),
+            resume: session,
+            ..Default::default()
+        };
+        let seed = crate::agent::Seed { items, note, made };
+        let chat =
+            (shared.agents).open_with(open, None, None, &[], Some(&shared.repos), Some(seed))?;
+        let mut file = self.file.locked();
+        if let Some(run) = file.run_mut(id) {
+            run.chat = Some(chat.clone());
+            self.commit(&file);
+        }
+        Ok(chat)
+    }
+
+    /// 编号是 `id` 的运行和它的任务。
+    fn task_run(&self, id: &str) -> Result<(Task, Run)> {
+        let file = self.file.locked();
+        let missing = || fr_core::protocol::ApiError::not_found(tr("运行记录不存在"));
+        let run = file
+            .runs
+            .iter()
+            .find(|run| run.id == id)
+            .ok_or_else(missing)?;
+        let task = file.task(&run.task).ok_or_else(missing)?;
+        Ok((task.clone(), run.clone()))
+    }
+
     /// 删掉运行记录里已经没有了的画面：存上盘的这一份、上一份（主文件坏了读它）都没有了的才删。
     /// 只在存盘成功后调用：没存上时盘上的记录还指着它们。
     fn prune_screens(&self, file: &TaskFile) {
@@ -1027,6 +1131,18 @@ impl Tasks {
         id: &str,
         close: bool,
     ) -> Option<std::thread::JoinHandle<()>> {
+        self.close_run_with(shared, file, id, close, false)
+    }
+
+    /// 同 [`Self::close_run`]；`keep_tree`：工作树不收拾（交给接着聊的对话会话）。
+    fn close_run_with(
+        &self,
+        shared: &Shared,
+        file: &mut TaskFile,
+        id: &str,
+        close: bool,
+        keep_tree: bool,
+    ) -> Option<std::thread::JoinHandle<()>> {
         let screens = self.screens.clone();
         let snap = file.runs.iter().find(|run| run.id == id)?.clone();
         let task = file.task(&snap.task);
@@ -1055,6 +1171,9 @@ impl Tasks {
         let ended = now_secs();
         run.ended = Some(ended);
         run.seconds.get_or_insert(ended.saturating_sub(run.started));
+        if keep_tree {
+            return None;
+        }
         let path = run.worktree.clone()?;
         let Some(target) = target else {
             crate::daemon::log(&format!("无法确认工作树 {path} 属于哪个仓库，保留"));
@@ -1223,7 +1342,6 @@ impl Tasks {
             {
                 let run = file.run_mut(&id).expect("上面刚找到");
                 run.idle_closed = true;
-                run.unseen = unseen(&glance, age);
                 self.close_run(shared, &mut file, &id, true);
                 changed = true;
                 continue;
@@ -1232,6 +1350,14 @@ impl Tasks {
             let run = file.run_mut(&id).expect("上面刚找到");
             changed |= note_last(run, last, replies);
             changed |= settle(run, glance.quiet, glance.entered, now_secs());
+            // 认出了程序的会话号就记上：还开着时也能看回答、继续对话
+            if let Some((program, Some(resume))) = shared.archive.resume_of(&session)
+                && (run.program != program || run.resume.as_deref() != Some(resume.as_str()))
+            {
+                run.program = program;
+                run.resume = Some(resume);
+                changed = true;
+            }
         }
         if changed && self.commit(&file) {
             self.prune_screens(&file);
@@ -1392,6 +1518,27 @@ fn precheck(task: &Task, dir: &Path) -> Option<String> {
             None => tr("检查被终止").to_string(),
         }),
         Err(err) => Some(tf!("检查失败：{err}", err = format!("{err:#}"))),
+    }
+}
+
+/// 这次运行的程序在哪个目录里跑的：新建的工作树、仓库，没选仓库的是任务目录。
+fn run_cwd(task: &Task, run: &Run) -> Result<String> {
+    if let Some(path) = &run.worktree {
+        return Ok(path.clone());
+    }
+    let repo = match run.repo.is_empty() {
+        false => run.repo.as_str(),
+        true => task.repo.as_str(),
+    };
+    let dir = run_dir(repo, &task.dir)?;
+    Ok(crate::dirs::shown(&dir.to_string_lossy()))
+}
+
+/// 这次运行启动时的命令（[`Run::launch`]）；旧记录没记的用任务现在的。
+fn run_launch<'a>(task: &'a Task, run: &'a Run) -> &'a str {
+    match run.launch.is_empty() {
+        false => &run.launch,
+        true => task.program_command(),
     }
 }
 
@@ -1558,12 +1705,6 @@ fn idle_out(glance: &Glance, age: Duration, idle: Duration) -> bool {
         && glance.work.unwrap_or(age) >= idle
         && glance.viewed.is_none_or(|viewed| viewed >= idle)
         && glance.entered.is_none_or(|entered| entered >= idle)
-}
-
-/// 闲置结束时算不算没看过：它最后一次干活以后（没干过活的从开始算）没有客户端接着过。
-fn unseen(glance: &Glance, age: Duration) -> bool {
-    let done = glance.work.unwrap_or(age);
-    glance.viewed.is_none_or(|viewed| viewed > done)
 }
 
 /// 运行记录的「最后一行」换成 `last`，改了返回 true。空的不换；AI 助手的运行已经记下了它的回复
@@ -2063,25 +2204,19 @@ mod tests {
             viewed: viewed.map(min),
         };
         let idle = min(10);
-        // 回答完 10 分钟、没人接过：结束，算没看过
+        // 回答完 10 分钟、没人接过：结束
         let done = glance(Some(10), None);
         assert!(idle_out(&done, min(40), idle));
-        assert!(unseen(&done, min(40)));
         // 回答完 9 分钟：还不到
         assert!(!idle_out(&glance(Some(9), None), min(40), idle));
         // 正接着看的（只看的也算）、刚走开不到 10 分钟的：不结束
         assert!(!idle_out(&glance(Some(30), Some(0)), min(40), idle));
         assert!(!idle_out(&glance(Some(30), Some(5)), min(40), idle));
-        // 干完以后看过、走开 10 分钟了：结束，算看过
-        let seen = glance(Some(30), Some(12));
-        assert!(idle_out(&seen, min(40), idle));
-        assert!(!unseen(&seen, min(40)));
-        // 只在它干活时看过：算没看过
-        assert!(unseen(&glance(Some(30), Some(35)), min(40)));
+        // 干完以后看过、走开 10 分钟了：结束
+        assert!(idle_out(&glance(Some(30), Some(12)), min(40), idle));
         // 一直没干过活（提示词没送到）：从开始算
         assert!(idle_out(&glance(None, None), min(11), idle));
         assert!(!idle_out(&glance(None, None), min(9), idle));
-        assert!(!unseen(&glance(None, Some(10)), min(11)));
         // 程序已经结束的不归这里
         let ended = Glance {
             alive: false,
@@ -2218,7 +2353,7 @@ mod tests {
             missed,
             overlap: Overlap::Skip,
             keep: 3,
-            notify: true,
+            notify_done: false,
             rev: 0,
         }
     }

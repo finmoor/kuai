@@ -459,6 +459,7 @@ pub(super) fn agent_request(
                                 Some(&shared.archive),
                                 &conn.env(),
                                 Some(&shared.repos),
+                                None,
                             )
                         })
                         .and_then(|id| Ok(serde_json::to_value(agent::Opened { id })?)),

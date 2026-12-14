@@ -268,7 +268,8 @@ pub(crate) struct TaskEditor {
     missed: Missed,
     overlap: Overlap,
     keep: u32,
-    notify: bool,
+    /// 完成时通知（[`model::Task::notify_done`]）
+    notify_done: bool,
     problem: Option<SharedString>,
     saving: bool,
     /// 没选仓库时运行的目录：编辑的任务本来就没选仓库的是它原来的（改了名称也不换），别的按名称起
@@ -585,7 +586,7 @@ impl TaskEditor {
             missed: Missed::default(),
             overlap: Overlap::default(),
             keep: 3,
-            notify: true,
+            notify_done: false,
             rev: 0,
         };
         let base = existing.clone().unwrap_or(defaults);
@@ -617,7 +618,7 @@ impl TaskEditor {
             missed: base.missed,
             overlap: base.overlap,
             keep: base.keep,
-            notify: base.notify,
+            notify_done: base.notify_done,
             problem: None,
             saving: false,
             kept_dir,
@@ -1180,7 +1181,7 @@ impl TaskEditor {
             missed: self.missed,
             overlap: self.overlap,
             keep: self.keep,
-            notify: self.notify,
+            notify_done: self.notify_done,
             rev: self.editing.as_ref().map_or(0, |old| old.rev),
         };
         model::check(&task).map_err(|err| format!("{err:#}"))?;
@@ -2422,8 +2423,8 @@ impl TaskEditor {
                 if self.keep != 3 && !self.stays(cx) {
                     changed.push(tf!("保留会话：{n}", n = text::keep(self.keep)));
                 }
-                if !self.notify {
-                    changed.push(tr("不通知").to_string());
+                if self.notify_done {
+                    changed.push(tr("完成时通知").to_string());
                 }
                 h.when(!changed.is_empty(), |h| {
                     h.child(
@@ -2578,10 +2579,10 @@ impl TaskEditor {
         let notify = Checkbox::new("task-notify")
             .flex_1()
             .min_w_0()
-            .label(tr("程序等待处理时通知"))
-            .checked(self.notify)
+            .label(tr("完成时通知"))
+            .checked(self.notify_done)
             .on_click(cx.listener(|this, on: &bool, _, cx| {
-                this.notify = *on;
+                this.notify_done = *on;
                 cx.notify();
             }))
             .into_any_element();
@@ -2611,7 +2612,11 @@ impl TaskEditor {
                     Some(tr("较早的会话将结束，仅保留最终画面。")),
                 ))
             })
-            .child(row(trc("选项", "通知"), notify, None))
+            .child(row(
+                trc("选项", "通知"),
+                notify,
+                Some(tr("等待确认、启动失败时总会通知。")),
+            ))
             .when(stays, |list| {
                 list.child(
                     div()

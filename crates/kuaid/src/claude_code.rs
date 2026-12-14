@@ -80,20 +80,42 @@ fn own_dir(pid: u32) -> Option<PathBuf> {
 /// 消息的会话号已经登记了，记录要等第一条消息才写，这时 `--resume` 接不上。工作目录 `cwd` 里字母数字
 /// 以外的字符都换成 `-` 是记录所在的目录名；太长的被截短、加了散列，对不上时各个目录找一遍。
 pub(crate) fn has_transcript(dir: &Path, cwd: &str, session: &str) -> bool {
+    transcript(dir, cwd, session).is_some()
+}
+
+/// 同 [`has_transcript`]，返回记录文件。
+fn transcript(dir: &Path, cwd: &str, session: &str) -> Option<PathBuf> {
     let projects = dir.join("projects");
     let file = format!("{session}.jsonl");
     let name: String = (cwd.chars())
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    if !name.is_empty() && projects.join(&name).join(&file).is_file() {
-        return true;
+    let direct = projects.join(&name).join(&file);
+    if !name.is_empty() && direct.is_file() {
+        return Some(direct);
     }
-    let Ok(entries) = std::fs::read_dir(&projects) else {
-        return false;
-    };
-    entries
+    std::fs::read_dir(&projects)
+        .ok()?
         .flatten()
-        .any(|entry| entry.path().join(&file).is_file())
+        .map(|entry| entry.path().join(&file))
+        .find(|path| path.is_file())
+}
+
+/// 运行命令 `command` 的 Claude Code 存的会话 `session` 的记录：先找命令换了的配置目录（命令前面、
+/// `--settings` 里设的 `CLAUDE_CONFIG_DIR`），再找默认的。
+pub(crate) fn transcript_of(command: &str, cwd: &str, session: &str) -> Option<PathBuf> {
+    let login = crate::agent::quota::Login::of(fr_core::quota::Program::Claude, command);
+    let own = match login.home.as_str() {
+        "" => None,
+        home if home.starts_with('?') => None,
+        home => Some(match home.strip_prefix('~') {
+            Some(rest) => PathBuf::from(format!("{}{rest}", fr_core::dir::home())),
+            None => PathBuf::from(home),
+        }),
+    };
+    own.into_iter()
+        .chain(std::iter::once(claude_dir()))
+        .find_map(|dir| transcript(&dir, cwd, session))
 }
 
 #[cfg(test)]
