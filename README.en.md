@@ -73,7 +73,7 @@ Sessions run on the host: inside a repository, or without one, in a scratch dire
 - **Told when it stops**: the Sessions page gathers the terminals of every repository on this host (one host per window; open another window for another host) and tells running, waiting and idle ones apart. You are notified when an AI assistant stops and waits for you, with a system notification when Kuai is in the background
 - **Several tasks at once**: a repository can have several terminals; rename them, or view 2 to 4 side by side
 - **Hand it a screenshot**: copy a screenshot and paste, or drop images and files on the terminal; they are uploaded to the host
-- **Claude Code in one click**: a new terminal can start Claude Code, Codex, OpenCode, Antigravity CLI or a command of your own, or continue the last conversation
+- **Claude Code in one click**: a new terminal can start Claude Code, Codex, OpenCode, Antigravity CLI, Qwen Code, Kimi Code CLI, GitHub Copilot CLI or a command of your own, or continue the last conversation
 - **Work that starts on time**: scheduled tasks open a terminal on the host at the set time and start Claude Code, Codex and others with the model, reasoning effort and prompt you chose, say to review yesterday's commits every morning. The host runs them, so Kuai can stay closed, and each run can get a fresh worktree
 - **Find your way in a long conversation**: the input area stays pinned at the bottom while you scroll back; the marks on the left are the messages you sent, with a preview on hover and a jump on click
 - Terminals of local repositories also keep running after Kuai quits
@@ -360,7 +360,7 @@ The Linux client is built on Linux after installing the GPUI development package
 | `crates/fr-ui` | The UI base: settings, hosts and presets, key bindings, themes and fonts, notifications, windows, shared widgets and dialogs; state shared by all windows |
 | `crates/fr-term` | The built-in terminal |
 | `crates/fr-git` | The Git page: history, changes, files, branches and submodules, merge and rebase; the repository list, clone |
-| `crates/fr-chat` | Chat sessions that drive Claude Code, Codex, OpenCode and Antigravity CLI directly |
+| `crates/fr-chat` | Chat sessions that drive Claude Code, Codex, OpenCode, Antigravity CLI and other ACP agents directly |
 | `crates/fr-tasks` | Scheduled tasks |
 | `crates/fr-ssh` | The SSH page |
 | `crates/fr-app` | The client program: windows and workspaces, the sessions page, host management, settings, updates; puts the crates above together |
