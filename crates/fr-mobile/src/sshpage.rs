@@ -338,64 +338,57 @@ impl Core {
     /// 返回会话的编号，照普通终端打开（[`Core::open_term`]）。
     pub fn open_ssh(&self, host: String, id: String) -> Result<String, CoreError> {
         let conn = self.live(&host)?;
-        let (existing, key) = self
-            .inner
-            .read_board(&host, |board| {
-                let mine = |info: &&TermInfo| {
-                    info.kind == SessionKind::Ssh
-                        && parse_key(&info.key).is_some_and(|(owner, _)| owner == id)
-                };
-                let alive: Vec<&TermInfo> = board
-                    .infos()
-                    .filter(mine)
-                    .filter(|info| info.alive)
-                    .collect();
-                let existing = (alive.iter())
-                    .find(|info| state_of(info, true).0 == SshState::Connected)
-                    .or_else(|| alive.first())
-                    .map(|info| info.term.clone());
-                let used: HashSet<String> = board.keys().into_iter().collect();
-                let key = (1..)
-                    .map(|n| key_of(&id, n))
-                    .find(|key| !used.contains(key))
-                    .unwrap_or_default();
-                (existing, key)
-            })
-            .ok_or_else(|| CoreError::Failed {
-                reason: tr("主机未连接").to_string(),
-            })?;
+        let (existing, key) = self.ssh_slot(&host, &id)?;
         if let Some(term) = existing {
             return Ok(term);
         }
-        let (cols, rows) = crate::term::last_view();
-        let mut stream = conn.ssh_open(&id, &key, BTreeMap::new(), None, cols, rows);
-        let term = runtime().block_on(async {
-            loop {
-                match tokio::time::timeout(OPEN_WAIT, stream.next()).await {
-                    Ok(Some(Ok(TermItem::Opened { term, .. }))) => return Ok(term),
-                    Ok(Some(Ok(_))) => continue,
-                    Ok(Some(Err(err))) => return Err(err),
-                    Ok(None) => return Err(anyhow::anyhow!(tr("主机连接已断开"))),
-                    Err(_) => return Err(anyhow::anyhow!(tr("主机响应超时"))),
-                }
-            }
-        })?;
+        let (term, mut stream) = start_ssh(&conn, &id, &key)?;
         // 登录完以前留着这条流：kuaid 替 ssh 问的话（主机密钥、密码）跟着它来
         runtime().spawn(async move {
-            let _ = tokio::time::timeout(LOGIN_WAIT, async {
-                while let Some(item) = stream.next().await {
-                    match item {
-                        Ok(TermItem::Ssh(brief)) if brief.connected || brief.reason.is_some() => {
-                            return;
-                        }
-                        Ok(TermItem::Exited(_)) | Err(_) => return,
-                        _ => {}
-                    }
-                }
-            })
-            .await;
+            let _ = logged_in(&mut stream).await;
         });
         Ok(term)
+    }
+
+    /// 添加页的「连接」：添加主机（[`Core::add_ssh_host`]）并连上，登录上了才算加好，返回终端的编号。
+    /// 第一次连接核对主机密钥、问密码照常弹框。没登录上的删掉刚加的主机和密码，表单留着：弹框里点了
+    /// 取消是 None，别的返回原因。
+    pub fn add_ssh_host_and_connect(
+        &self,
+        host: String,
+        form: SshHostForm,
+    ) -> Result<Option<String>, CoreError> {
+        let password = form.password_auth && !form.password.is_empty();
+        let id = self.add_ssh_host(host.clone(), form)?;
+        let declined = crate::prompts::declined();
+        let connected = self.live(&host).and_then(|conn| {
+            let (_, key) = self.ssh_slot(&host, &id)?;
+            let (term, mut stream) = start_ssh(&conn, &id, &key)?;
+            match runtime().block_on(logged_in(&mut stream)) {
+                Ok(()) => Ok(term),
+                Err(err) => {
+                    let _ = runtime().block_on(conn.term_close(&term));
+                    Err(err.into())
+                }
+            }
+        });
+        let err = match connected {
+            Ok(term) => return Ok(Some(term)),
+            Err(err) => err,
+        };
+        if let Some(conn) = self.inner.conn_of(&host) {
+            let removed = conn.state_apply(vec![Op::RemoveHost { id: id.clone() }]);
+            if let Err(err) = runtime().block_on(removed) {
+                log::warn!("添加的主机没连上，删不掉：{err:#}");
+            }
+            if password {
+                let _ = runtime().block_on(conn.ssh_secret(&id, None));
+            }
+        }
+        match crate::prompts::declined() == declined {
+            true => Err(err),
+            false => Ok(None),
+        }
     }
 
     /// 添加一台主机，存在当前主机上（由它发起连接）；密码也存在它上面。返回主机的 id。
@@ -445,6 +438,78 @@ impl Core {
         }
         Ok(id)
     }
+}
+
+impl Core {
+    /// 主机 `id` 连着、正在连的终端（有的话），和新开一个用的会话名。
+    fn ssh_slot(&self, host: &str, id: &str) -> Result<(Option<String>, String), CoreError> {
+        self.inner
+            .read_board(host, |board| {
+                let mine = |info: &&TermInfo| {
+                    info.kind == SessionKind::Ssh
+                        && parse_key(&info.key).is_some_and(|(owner, _)| owner == id)
+                };
+                let alive: Vec<&TermInfo> = board
+                    .infos()
+                    .filter(mine)
+                    .filter(|info| info.alive)
+                    .collect();
+                let existing = (alive.iter())
+                    .find(|info| state_of(info, true).0 == SshState::Connected)
+                    .or_else(|| alive.first())
+                    .map(|info| info.term.clone());
+                let used: HashSet<String> = board.keys().into_iter().collect();
+                let key = (1..)
+                    .map(|n| key_of(id, n))
+                    .find(|key| !used.contains(key))
+                    .unwrap_or_default();
+                (existing, key)
+            })
+            .ok_or_else(|| CoreError::Failed {
+                reason: tr("主机未连接").to_string(),
+            })
+    }
+}
+
+/// 由当前主机开一个连到 `id` 的 SSH 会话，名字是 `key`：返回会话的编号和它的流。
+fn start_ssh(
+    conn: &fr_channel::Connection,
+    id: &str,
+    key: &str,
+) -> Result<(String, fr_channel::TermStream), CoreError> {
+    let (cols, rows) = crate::term::last_view();
+    let mut stream = conn.ssh_open(id, key, BTreeMap::new(), None, cols, rows);
+    let term = runtime().block_on(async {
+        loop {
+            match tokio::time::timeout(OPEN_WAIT, stream.next()).await {
+                Ok(Some(Ok(TermItem::Opened { term, .. }))) => return Ok(term),
+                Ok(Some(Ok(_))) => continue,
+                Ok(Some(Err(err))) => return Err(err),
+                Ok(None) => return Err(anyhow::anyhow!(tr("主机连接已断开"))),
+                Err(_) => return Err(anyhow::anyhow!(tr("主机响应超时"))),
+            }
+        }
+    })?;
+    Ok((term, stream))
+}
+
+/// 等 SSH 会话登录上目标主机。没登录上（出错结束、断了、等了 [`LOGIN_WAIT`]）返回原因。
+async fn logged_in(stream: &mut fr_channel::TermStream) -> anyhow::Result<()> {
+    let waited = tokio::time::timeout(LOGIN_WAIT, async {
+        while let Some(item) = stream.next().await {
+            match item? {
+                TermItem::Ssh(brief) if brief.connected => return Ok(()),
+                TermItem::Ssh(brief) if brief.reason.is_some() => {
+                    anyhow::bail!("{}", brief.reason.unwrap_or_default())
+                }
+                TermItem::Exited(_) => break,
+                _ => {}
+            }
+        }
+        anyhow::bail!("{}", tr("主机连接已断开"))
+    })
+    .await;
+    waited.unwrap_or_else(|_| Err(anyhow::anyhow!(tr("主机响应超时"))))
 }
 
 #[cfg(test)]

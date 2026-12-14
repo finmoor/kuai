@@ -2,14 +2,18 @@
 //! 主机在电脑版中管理）。和电脑版右键菜单、归档页做的是同样的请求。
 
 use std::path::Path;
+use std::sync::Arc;
 
+use fr_channel::TermItem;
 use fr_core::i18n::tr;
-use fr_core::protocol::{SessionStart, TermLaunch, TermOpen};
+use fr_core::protocol::{ARCHIVE_TERM, SessionStart, TermLaunch, TermOpen};
 use fr_core::task;
+use futures::StreamExt as _;
 
 use crate::app::{Core, CoreError, HUB};
 use crate::hosts::{Config, HopConfig};
 use crate::ssh::runtime;
+use crate::term::{Shared, TermHandle, TermListener};
 
 fn failed(reason: &str) -> CoreError {
     CoreError::Failed {
@@ -107,6 +111,41 @@ impl Core {
     pub fn delete_archive(&self, host: String, archive: String) -> Result<(), CoreError> {
         let conn = self.live(&host)?;
         Ok(runtime().block_on(conn.archive_delete(&archive))?)
+    }
+
+    /// 打开一条终端归档存下的画面（只看，能往回翻）。对话会话的归档用 [`Core::open_archive_chat`]。
+    pub fn open_archive_screen(
+        &self,
+        host: String,
+        archive: String,
+        listener: Arc<dyn TermListener>,
+    ) -> Result<Arc<TermHandle>, CoreError> {
+        let conn = self.live(&host)?;
+        let info = self
+            .inner
+            .read_board(&host, |board| board.archive(&archive).cloned())
+            .flatten()
+            .ok_or_else(|| failed(tr("归档已不存在")))?;
+        let mut stream = conn.archive_view(&archive);
+        let bytes = runtime().block_on(async {
+            let mut bytes = Vec::new();
+            while let Some(item) = stream.next().await {
+                match item? {
+                    TermItem::Output(chunk) => bytes.extend_from_slice(&chunk),
+                    TermItem::Exited(_) | TermItem::Lagging => break,
+                    _ => {}
+                }
+            }
+            anyhow::Ok(bytes)
+        })?;
+        // 0 是没记大小的旧归档：那时的终端多半是这么大
+        let (cols, rows) = match (info.cols, info.rows) {
+            (0, _) | (_, 0) => (120, 36),
+            size => size,
+        };
+        let id = format!("{ARCHIVE_TERM}{archive}");
+        let shared = Shared::still(&id, cols, rows, &bytes, listener);
+        Ok(Arc::new(TermHandle { shared }))
     }
 
     /// 这条归档能不能「继续」（对话会话、记着 AI 程序会话号的终端）。

@@ -65,7 +65,6 @@ import io.github.finmoor.kuai.NotifyLevel
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.SystemSide
 import io.github.finmoor.kuai.Updater
-import io.github.finmoor.kuai.core.ArchivedRow
 import io.github.finmoor.kuai.core.ChangedView
 import io.github.finmoor.kuai.core.GroupKind
 import io.github.finmoor.kuai.core.HostStatus
@@ -114,7 +113,7 @@ fun App(app: Kuai) {
     // 「已归档」页开着（哪台主机）、点开的那一组；点开的那条归档
     var archivesOn by rememberSaveable { mutableStateOf<String?>(null) }
     var archiveGroup by rememberSaveable { mutableStateOf<String?>(null) }
-    var archived by remember { mutableStateOf<ArchivedRow?>(null) }
+    var archiveOpen by rememberSaveable { mutableStateOf<String?>(null) }
     // 会话的「查看改动」开着：哪台主机、哪个目录、仓库的名字，点开的文件
     var changesHost by rememberSaveable { mutableStateOf<String?>(null) }
     var changesDir by rememberSaveable { mutableStateOf<String?>(null) }
@@ -144,7 +143,7 @@ fun App(app: Kuai) {
         newOn = null
         tasksOn = null
         archivesOn = null
-        archived = null
+        archiveOpen = null
         sshAddOn = null
         sshTermId = null
         sshTab = false
@@ -236,12 +235,21 @@ fun App(app: Kuai) {
             core != null && archivesOn == host.id -> {
                 val list = archives[host.id].orEmpty()
                 val group = list.firstOrNull { it.id() == archiveGroup }
-                // 这一组的归档都继续、删除了：回到上一层，不记着它
+                val row = group?.rows?.firstOrNull { it.id == archiveOpen }
+                // 这一组的归档都继续、删除了：回到上一层，不记着它；这一条继续、删除了同样
                 LaunchedEffect(group == null) { if (group == null) archiveGroup = null }
-                if (group != null) {
-                    ArchiveGroupScreen(group, onBack = { archiveGroup = null }) { archived = it }
-                } else {
-                    ArchivesScreen(list, onBack = { archivesOn = null }) { archiveGroup = it.id() }
+                LaunchedEffect(row == null) { if (row == null) archiveOpen = null }
+                when {
+                    group != null && row != null -> ArchiveScreen(core, host, group, row, onBack = { archiveOpen = null }) {
+                        // 继续：回到首页那一层，会话出现在它的仓库下面
+                        archiveOpen = null
+                        archivesOn = null
+                        archiveGroup = null
+                        openHost = host.id
+                        openId = it
+                    }
+                    group != null -> ArchiveGroupScreen(group, onBack = { archiveGroup = null }) { archiveOpen = it.id }
+                    else -> ArchivesScreen(list, onBack = { archivesOn = null }) { archiveGroup = it.id() }
                 }
             }
             core != null && sshAddOn == host.id -> SshAddScreen(
@@ -321,23 +329,6 @@ fun App(app: Kuai) {
                 },
                 onHostInfo = { hostPage = host.id },
                 onSettings = { settings = true },
-            )
-        }
-        val row = archived
-        if (row != null && core != null && host != null) {
-            ArchiveSheet(
-                core,
-                host.id,
-                row,
-                onDismiss = { archived = null },
-                // 继续：回到首页那一层，会话出现在它的仓库下面
-                onOpen = {
-                    archived = null
-                    archivesOn = null
-                    archiveGroup = null
-                    openHost = host.id
-                    openId = it
-                },
             )
         }
         // kuaid 替 ssh 问的话（主机密钥、密码）：一次一个，先来的先问

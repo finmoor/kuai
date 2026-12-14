@@ -145,11 +145,23 @@ fun TerminalBody(core: Core, host: String, id: String, control: TermControl? = n
 /** 定时任务一次运行结束时存下的最后画面：只看，没有按键栏和输入框。 */
 @Composable
 fun RunScreenBody(core: Core, host: String, run: String) {
-    val feed = remember(host, run) { TermFeed() }
-    var handle by remember(host, run) { mutableStateOf<TermHandle?>(null) }
-    var error by remember(host, run) { mutableStateOf<String?>(null) }
-    LaunchedEffect(host, run) {
-        withContext(Dispatchers.IO) { runCatching { core.openRunScreen(host, run, feed) } }
+    StillBody(host, run) { feed -> core.openRunScreen(host, run, feed) }
+}
+
+/** 终端归档存下的画面：只看，能往回翻。 */
+@Composable
+fun ArchiveScreenBody(core: Core, host: String, archive: String) {
+    StillBody(host, archive) { feed -> core.openArchiveScreen(host, archive, feed) }
+}
+
+/** 只看的一屏（`key` 是哪一屏）：在后台取来，取不到写原因。 */
+@Composable
+private fun StillBody(host: String, key: String, open: (TermFeed) -> TermHandle) {
+    val feed = remember(host, key) { TermFeed() }
+    var handle by remember(host, key) { mutableStateOf<TermHandle?>(null) }
+    var error by remember(host, key) { mutableStateOf<String?>(null) }
+    LaunchedEffect(host, key) {
+        withContext(Dispatchers.IO) { runCatching { open(feed) } }
             .fold({ handle = it }, { error = it.reason() })
     }
     val shown = handle

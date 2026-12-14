@@ -8,23 +8,35 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -33,8 +45,11 @@ import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.ArchiveGroup
 import io.github.finmoor.kuai.core.ArchivedRow
+import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.GroupKind
+import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.Tool
+import kotlinx.coroutines.launch
 
 /** 一组在界面状态里的记法：种类加路径。 */
 internal fun ArchiveGroup.id(): String = kind.name + key
@@ -102,7 +117,7 @@ fun ArchivesScreen(groups: List<ArchiveGroup>, onBack: () -> Unit, onOpen: (Arch
     }
 }
 
-/** 一个仓库（目录、临时会话）的归档，新的在前；点一条出底部的菜单（继续、删除）。 */
+/** 一个仓库（目录、临时会话）的归档，新的在前；点一条看它存下的内容（[ArchiveScreen]）。 */
 @Composable
 fun ArchiveGroupScreen(group: ArchiveGroup, onBack: () -> Unit, onRow: (ArchivedRow) -> Unit) {
     BackHandler(onBack = onBack)
@@ -118,6 +133,109 @@ fun ArchiveGroupScreen(group: ArchiveGroup, onBack: () -> Unit, onRow: (Archived
             }
             Spacer(Modifier.height(24.dp).navigationBarsPadding())
         }
+    }
+}
+
+/** 一条归档：存下的对话或最后的终端画面（只看）；底栏写原因和结束时间，「删除…」「继续」。继续开出的会话
+ * 交给 `onOpen`。 */
+@Composable
+fun ArchiveScreen(core: Core, host: HostView, group: ArchiveGroup, row: ArchivedRow, onBack: () -> Unit, onOpen: (String) -> Unit) {
+    BackHandler(onBack = onBack)
+    val p = kuai
+    val scope = rememberCoroutineScope()
+    var canContinue by remember(row.id) { mutableStateOf(false) }
+    var busy by remember(row.id) { mutableStateOf(false) }
+    var error by remember(row.id) { mutableStateOf<String?>(null) }
+    var deleting by remember(row.id) { mutableStateOf(false) }
+    LaunchedEffect(row.id) {
+        canContinue = call { core.canContinue(host.id, row.id) }.getOrDefault(false)
+    }
+    Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
+        Header(row, listOf(stringResource(R.string.archived), group.name, host.name).joinToString(" · "), onBack)
+        // 底栏让开了导航条：里面的对话、终端不再让
+        Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(WindowInsets.navigationBars)) {
+            if (row.chat) ChatBody(core, host.id, row.id, row.tool, archive = row.id) else ArchiveScreenBody(core, host.id, row.id)
+        }
+        error?.let { Strip(R.drawable.ic_triangle_alert, it) }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
+        Row(
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val about = listOf(row.reason, stringResource(R.string.ended_at, whenText(row.ended))).filter { it.isNotEmpty() }
+            Text(
+                about.joinToString(" · "),
+                color = p.mute,
+                fontSize = 13.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            BarButton(stringResource(R.string.delete_ellipsis), primary = false) { deleting = true }
+            if (canContinue) {
+                BarButton(stringResource(R.string.continue_label), primary = true) {
+                    if (busy) return@BarButton
+                    busy = true
+                    scope.launch {
+                        call { core.continueArchive(host.id, row.id) }.fold({ onOpen(it) }, { error = it.reason(); busy = false })
+                    }
+                }
+            }
+        }
+    }
+    if (deleting) {
+        Confirm(
+            title = stringResource(R.string.delete_archive_title),
+            body = stringResource(R.string.delete_archive_body),
+            action = stringResource(R.string.delete),
+            onDismiss = { deleting = false },
+        ) {
+            deleting = false
+            scope.launch {
+                call { core.deleteArchive(host.id, row.id) }.fold({ onBack() }, { error = it.reason() })
+            }
+        }
+    }
+}
+
+/** 顶栏：返回、程序图标、名称，下面一行「已归档 · 仓库 · 主机」。 */
+@Composable
+private fun Header(row: ArchivedRow, sub: String, onBack: () -> Unit) {
+    val p = kuai
+    val back = stringResource(R.string.back)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onBack).semantics { contentDescription = back },
+            contentAlignment = Alignment.Center,
+        ) {
+            Ico(R.drawable.ic_arrow_left, p.fg)
+        }
+        ToolTile(row.tool, null, terminal = !row.chat && row.tool != Tool.SHELL, size = 32.dp, radius = 10.dp)
+        Column(Modifier.weight(1f)) {
+            Text(row.title, color = p.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(sub, color = p.mute, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun BarButton(text: String, primary: Boolean, onClick: () -> Unit) {
+    val p = kuai
+    Box(
+        Modifier
+            .height(44.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (primary) p.accFill else p.high)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = if (primary) p.onAcc else p.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
