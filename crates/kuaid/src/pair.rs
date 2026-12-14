@@ -10,8 +10,10 @@
 //! 经提权的转接程序来的（管理员经 ssh 登录）交给它，本机的 Kuai 弹 UAC（[`Origin`]）。手机用临时密钥
 //! 登录后运行的 `kuai --pair` 在管理员的 ssh 会话里，本来就提权。
 
-use std::io::{BufRead as _, Write as _};
+use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
@@ -934,6 +936,19 @@ fn reply(reply: &Reply) {
     let _ = out.flush();
 }
 
+/// 手机断开了没有：交完公钥以后手机不再发东西，标准输入读到头就是断开了。
+fn phone_gone() -> Arc<AtomicBool> {
+    let gone = Arc::new(AtomicBool::new(false));
+    let flag = gone.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 256];
+        let mut input = std::io::stdin();
+        while let Ok(1..) = input.read(&mut buf) {}
+        flag.store(true, Ordering::SeqCst);
+    });
+    gone
+}
+
 /// `kuai --pair <编号>`：sshd 用临时密钥登录后只能运行这个。收下手机的公钥，等电脑上允许后登记。
 pub fn run(id: &str) -> Result<()> {
     match pair_once(id) {
@@ -973,6 +988,7 @@ fn pair_once(id: &str) -> Result<()> {
     };
     save(&record)?;
     reply(&Reply::Code { code });
+    let gone = phone_gone();
     // 等电脑上允许
     let until = now() + ANSWER;
     loop {
@@ -982,6 +998,14 @@ fn pair_once(id: &str) -> Result<()> {
             Phase::Allowed => break,
             Phase::Denied => bail!("{}", tr("已在电脑上拒绝")),
             Phase::Expired => bail!("{}", tr("已在电脑上作废")),
+            // 手机上取消了、断网了：作废，电脑上不用再允许
+            _ if gone.load(Ordering::SeqCst) => {
+                save(&Record {
+                    phase: Phase::Expired,
+                    ..current
+                })?;
+                bail!("{}", tr("已取消"));
+            }
             _ if now() > until => {
                 save(&Record {
                     phase: Phase::Expired,

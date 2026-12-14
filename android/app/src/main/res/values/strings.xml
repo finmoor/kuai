@@ -31,6 +31,7 @@
     <string name="route_or_jump">Direct or via %1$s</string>
     <string name="managed_on_hub">Synced from %1$s. Manage it in Kuai on your computer.</string>
     <string name="remove_hub_body">%1$s and the %2$d host(s) reached through it will be removed from this phone. Sessions on the hosts are not affected.</string>
+    <string name="remove_hub_body_alone">%1$s will be removed from this phone. Sessions on it are not affected.</string>
     <string name="hub_key_checked">The host key of %1$s is checked against the QR code.</string>
     <string name="pair_connected_to">Connected to %1$s</string>
     <string name="pair_key_matches">Host key matches the QR code</string>

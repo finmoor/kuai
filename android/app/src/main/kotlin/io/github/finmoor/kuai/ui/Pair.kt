@@ -92,6 +92,8 @@ private sealed interface Stage {
     data class Done(val plan: PairPlan, val hosts: List<String>) : Stage
     /** 登记好了、试连没成：可以重试，不用重新扫码 */
     data class TryFail(val text: String, val plan: PairPlan, val reason: String) : Stage
+    /** 还没登记就连不上跳板机、电脑：同一个二维码再添加一次 */
+    data class RunFail(val text: String, val plan: PairPlan, val reason: String) : Stage
     data class Fail(val title: String, val body: String) : Stage
 }
 
@@ -101,6 +103,10 @@ private class Progress(first: PairStep = PairStep.Connecting) : PairListener {
     val step = MutableStateFlow(first)
     /** 试连经跳板机 */
     val viaJump = MutableStateFlow(false)
+    /** 点了「取消」：核心停下、不存下电脑 */
+    @Volatile var stopped = false
+
+    override fun cancelled(): Boolean = stopped
 
     override fun code(code: String) {
         this.code.value = code
@@ -123,8 +129,16 @@ fun PairScreen(app: Kuai, onClose: () -> Unit) {
     var progress by remember { mutableStateOf(Progress()) }
     val readFailed = stringResource(R.string.pair_not_kuai)
     val failTitle = stringResource(R.string.pair_failed)
-    BackHandler(enabled = stage !is Stage.Run) {
-        if (stage is Stage.Confirm || stage is Stage.Fail) stage = Stage.Scan else onClose()
+    // 添加中返回即取消（同「取消」按钮）
+    BackHandler {
+        when (stage) {
+            is Stage.Confirm, is Stage.Fail -> stage = Stage.Scan
+            is Stage.Run -> {
+                progress.stopped = true
+                onClose()
+            }
+            else -> onClose()
+        }
     }
     fun scanned(text: String) {
         if (stage !is Stage.Scan) return
@@ -142,8 +156,14 @@ fun PairScreen(app: Kuai, onClose: () -> Unit) {
             val result = withContext(Dispatchers.IO) {
                 runCatching { if (retry) core.pairRetry(text, listener) else core.pairRun(text, name, listener) }
             }
+            if (listener.stopped) return@launch
             stage = result.fold(
-                { done -> done.failed?.let { Stage.TryFail(text, plan, it) } ?: Stage.Done(plan, done.hosts) },
+                { done ->
+                    when (val failed = done.failed) {
+                        null -> Stage.Done(plan, done.hosts)
+                        else -> if (done.registered) Stage.TryFail(text, plan, failed) else Stage.RunFail(text, plan, failed)
+                    }
+                },
                 { Stage.Fail(failTitle, it.reason()) },
             )
         }
@@ -158,13 +178,24 @@ fun PairScreen(app: Kuai, onClose: () -> Unit) {
                 onBack = { stage = Stage.Scan },
                 onGo = { run(s.text, s.plan, retry = false) },
             )
-            is Stage.Run -> RunScreen(s.plan, progress)
+            is Stage.Run -> RunScreen(s.plan, progress) {
+                progress.stopped = true
+                onClose()
+            }
             is Stage.Done -> DoneScreen(s.plan, s.hosts, onClose)
             is Stage.TryFail -> FailScreen(
                 title = stringResource(R.string.pair_try_failed),
                 body = s.reason,
                 primary = stringResource(R.string.retry),
                 onPrimary = { run(s.text, s.plan, retry = true) },
+                secondary = stringResource(R.string.cancel),
+                onClose = onClose,
+            )
+            is Stage.RunFail -> FailScreen(
+                title = failTitle,
+                body = s.reason,
+                primary = stringResource(R.string.retry),
+                onPrimary = { run(s.text, s.plan, retry = false) },
                 secondary = stringResource(R.string.cancel),
                 onClose = onClose,
             )
@@ -445,13 +476,12 @@ private fun ConfirmScreen(plan: PairPlan, name: String, onName: (String) -> Unit
 private enum class Mark { OK, RUN, TODO }
 
 @Composable
-private fun RunScreen(plan: PairPlan, progress: Progress) {
+private fun RunScreen(plan: PairPlan, progress: Progress, onCancel: () -> Unit) {
     val p = kuai
     val code by progress.code.collectAsState()
     val step by progress.step.collectAsState()
     val viaJump by progress.viaJump.collectAsState()
     val hub = plan.hub.name
-    BackHandler {}
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Text(
             stringResource(R.string.pair_running),
@@ -509,6 +539,9 @@ private fun RunScreen(plan: PairPlan, progress: Progress) {
                     }
                 }
             }
+        }
+        Box(Modifier.navigationBarsPadding().padding(16.dp)) {
+            MainButton(stringResource(R.string.cancel), primary = false, onClick = onCancel)
         }
     }
 }

@@ -30,6 +30,7 @@
     <string name="route_or_jump">直连或经 %1$s</string>
     <string name="managed_on_hub">由 %1$s 同步，在电脑版中管理。</string>
     <string name="remove_hub_body">将从此手机移除 %1$s 及经它连接的 %2$d 台主机。主机上的会话不受影响。</string>
+    <string name="remove_hub_body_alone">将从此手机移除 %1$s。主机上的会话不受影响。</string>
     <string name="hub_key_checked">%1$s 的主机密钥按二维码核对。</string>
     <string name="pair_connected_to">已连接 %1$s</string>
     <string name="pair_key_matches">主机密钥与二维码一致</string>
