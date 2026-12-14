@@ -3,18 +3,24 @@
 //!
 //! 「看过」是这台手机自己的：在手机上打开过才算。第一次拿到一台的列表（没记过）时已经停着的都算看过，
 //! 只提醒之后停下来的。
+//!
+//! 待查看的会话另列一份（[`Board::waiting_rows`]），各台合起来是首页的「待查看」和通知。
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use fr_core::protocol::{Archived, SessionKind, TermInfo, is_session_dir};
+use fr_core::agent_view::Ctx;
+use fr_core::i18n::tr;
+use fr_core::protocol::{Archived, HookState, SessionKind, TermInfo, is_session_dir};
 use fr_core::session_name::{shown, split_key};
 use fr_core::session_state::{
     self, Agent, Kind, Look, Slept, TermState, agent_state, hook_state, kind_of_info, state_of,
 };
 use fr_core::store::Store;
 use fr_core::tasks::{Run, TaskFile};
+use fr_core::tf;
 
+use crate::chat::AskView;
 use crate::tasks::{RunTerm, TaskView};
 
 /// 一组会话：一个仓库、一个目录，或者临时会话。
@@ -93,6 +99,43 @@ pub enum RowState {
     Unknown,
 }
 
+/// 为什么待查看。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum WaitWhy {
+    /// 等确认：对话会话的确认、计划，终端里程序的钩子报的
+    Ask,
+    /// 等回答提问
+    Question,
+    /// 一轮做完了，还没看
+    Done,
+    /// 出错停下了，还没看
+    Failed,
+    /// AI 终端静默久了（不知道在等什么）
+    Quiet,
+}
+
+/// 待查看的一个会话（首页「待查看」、通知）。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct WaitingRow {
+    pub host: String,
+    pub host_name: String,
+    pub session: String,
+    pub chat: bool,
+    pub tool: Tool,
+    pub title: String,
+    /// 仓库、目录的名字；临时会话是「临时会话」
+    pub place: String,
+    pub why: WaitWhy,
+    /// 一句：「等待确认 · 运行 npm test」「本轮已结束」「静默超过 3 分钟」
+    pub text: String,
+    /// 屏幕上最后一行；对话会话是最近一段回复的头一行
+    pub preview: String,
+    /// 停下的时刻（1970 年以来的秒数）
+    pub since: u64,
+    /// 对话会话在等的确认、提问（通知上直接回答）；2.15 以前的 kuaid 不报
+    pub ask: Option<AskView>,
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ArchivedRow {
     pub id: String,
@@ -112,6 +155,9 @@ struct Listed {
     last_output: Option<Instant>,
     /// 最近一次干活；还没干过是 None
     last_work: Option<Instant>,
+    /// 同上两个，1970 年以来的毫秒
+    output_at: Option<u64>,
+    work_at: Option<u64>,
 }
 
 impl Listed {
@@ -120,6 +166,13 @@ impl Listed {
         match kind {
             Kind::Agent(_) => self.last_work,
             Kind::Shell | Kind::Command => self.last_output,
+        }
+    }
+
+    fn active_at(&self, kind: Kind) -> Option<u64> {
+        match kind {
+            Kind::Agent(_) => self.work_at,
+            Kind::Shell | Kind::Command => self.output_at,
         }
     }
 }
@@ -184,13 +237,16 @@ impl Board {
 
     /// kuaid 推来的会话列表。
     pub fn set_sessions(&mut self, list: Vec<TermInfo>) {
-        let now = Instant::now();
+        let (now, stamp) = (Instant::now(), now_ms());
         let back = |ms: Option<u64>| ms.and_then(|ms| now.checked_sub(Duration::from_millis(ms)));
+        let at = |ms: Option<u64>| ms.map(|ms| stamp.saturating_sub(ms));
         self.listed = list
             .into_iter()
             .map(|info| Listed {
                 last_output: back(info.idle_ms),
                 last_work: back(info.work_ms),
+                output_at: at(info.idle_ms),
+                work_at: at(info.work_ms),
                 info,
             })
             .collect();
@@ -322,6 +378,37 @@ impl Board {
                 item.info.alive && self.state(item, online, now, now_ms) == TermState::Waiting
             })
             .count() as u32
+    }
+
+    /// 待查看的会话（`host`、`host_name`：这台在主机列表里的编号、名字）。照最后知道的算，不管现在连没
+    /// 连着：断一下线，通知不会没了又来。
+    pub(crate) fn waiting_rows(&self, host: &str, host_name: &str) -> Vec<WaitingRow> {
+        let (now, now_ms) = (Instant::now(), now_ms());
+        self.shown()
+            .filter(|item| {
+                item.info.alive && self.state(item, true, now, now_ms) == TermState::Waiting
+            })
+            .map(|item| {
+                let info = &item.info;
+                let kind = kind_of_info(info);
+                let (why, text, ask) = why_of(info, kind);
+                let (place, key) = self.place(split_key(&info.key).0, &[]);
+                WaitingRow {
+                    host: host.to_string(),
+                    host_name: host_name.to_string(),
+                    session: info.term.clone(),
+                    chat: info.kind == SessionKind::Chat,
+                    tool: tool_of(info, kind),
+                    title: shown(info),
+                    place: self.name_of(place, &key),
+                    why,
+                    text,
+                    preview: info.last.clone(),
+                    since: item.active_at(kind).unwrap_or(now_ms) / 1000,
+                    ask,
+                }
+            })
+            .collect()
     }
 
     fn row(&self, item: &Listed, online: bool, now: Instant, now_ms: u64) -> SessionRow {
@@ -557,6 +644,50 @@ impl Board {
     }
 }
 
+/// 待查看的原因、写的那一句、在等的确认（对话会话）。说法同电脑版「待查看」通知的第二行。
+fn why_of(info: &TermInfo, kind: Kind) -> (WaitWhy, String, Option<AskView>) {
+    use fr_core::agent::{AskKind, Status};
+    let say = |why: WaitWhy, text: &'static str| (why, tr(text).to_string(), None);
+    match (&info.agent, info.hook) {
+        (Some(brief), _) => match (brief.status, &brief.ask) {
+            (Status::Waiting, Some(asked)) => {
+                let items: Vec<_> = asked.item.iter().cloned().collect();
+                let ctx = Ctx {
+                    items: &items,
+                    cwd: &info.cwd,
+                    asked: &asked.ask.item,
+                };
+                let (why, text) = match &asked.ask.kind {
+                    AskKind::Question { .. } => (WaitWhy::Question, tr("等待回答").to_string()),
+                    AskKind::Plan { .. } => (WaitWhy::Ask, tr("等待确认计划").to_string()),
+                    _ => (
+                        WaitWhy::Ask,
+                        match ctx.ask_doing(&asked.ask) {
+                            Some(what) => tf!("等待确认 · {what}", what),
+                            None => tr("等待确认").to_string(),
+                        },
+                    ),
+                };
+                let ask = crate::chat::ask_view(&ctx, brief.label(), &asked.ask);
+                (why, text, Some(ask))
+            }
+            (Status::Waiting, None) => say(WaitWhy::Ask, "等待确认"),
+            (Status::Failed, _) => say(WaitWhy::Failed, "出错"),
+            _ => say(WaitWhy::Done, "本轮已结束"),
+        },
+        (None, Some(HookState::Asking)) => say(WaitWhy::Ask, "等待确认"),
+        (None, Some(_)) => say(WaitWhy::Done, "本轮已结束"),
+        (None, None) => {
+            let wait = match kind {
+                Kind::Agent(agent) => session_state::wait_after(agent.default_wait_minutes()),
+                Kind::Shell | Kind::Command => session_state::QUIET,
+            };
+            let text = tf!("静默超过 {span}", span = session_state::span(wait));
+            (WaitWhy::Quiet, text, None)
+        }
+    }
+}
+
 /// 认得出的程序画它的图标，别的按在跑什么画（AI 程序、命令、shell）。
 fn tool_of(info: &TermInfo, kind: Kind) -> Tool {
     // 通用的 ACP 程序：按运行的程序认（Qwen Code、Kimi、Copilot 有自己的图标）
@@ -743,6 +874,119 @@ mod tests {
                 (GroupKind::Dir, "c:/users/me/work/notes", 1)
             ]
         );
+    }
+
+    #[test]
+    fn 待查看说清在等什么_对话的确认带上选项() {
+        use crate::chat::AskViewKind;
+        use fr_core::agent::{
+            Ask, AskBrief, AskKind, Body, Brief, Choice, ChoiceKind, Item, Status,
+        };
+        let choice = |id: &str, kind| Choice {
+            id: id.into(),
+            kind,
+            label: String::new(),
+        };
+        let ask = Ask {
+            id: "q1".into(),
+            item: "c1".into(),
+            kind: AskKind::Approve {
+                title: String::new(),
+                detail: String::new(),
+                choices: vec![
+                    choice("yes", ChoiceKind::Allow),
+                    choice("no", ChoiceKind::Deny),
+                ],
+                custom: false,
+            },
+        };
+        let command = Item {
+            id: "c1".into(),
+            body: Body::Command {
+                command: "npm test".into(),
+                cwd: String::new(),
+                detail: String::new(),
+                output: String::new(),
+                exit: None,
+                background: false,
+            },
+            ..Default::default()
+        };
+        let chat = |term: &str, status: Status, ask: Option<AskBrief>, work: u64| TermInfo {
+            kind: SessionKind::Chat,
+            cwd: "/w/app".into(),
+            work_ms: Some(work),
+            agent: Some(Brief {
+                agent: fr_core::agent::Agent::Codex,
+                status,
+                ask,
+                ..Default::default()
+            }),
+            ..session(term, "/w/app")
+        };
+        let term = |term: &str, program: &str, idle: u64| TermInfo {
+            idle_ms: Some(idle),
+            work_ms: Some(idle),
+            programs: Some(vec![program.to_string()]),
+            ..session(term, "/w/app")
+        };
+        let mut board = Board::new(Some(HashMap::new()), false);
+        board.set_sessions(vec![
+            chat(
+                "a1",
+                Status::Waiting,
+                Some(AskBrief::of(&ask, &[command])),
+                10_000,
+            ),
+            chat("a2", Status::Idle, None, 120_000),
+            chat("a3", Status::Running, None, 0),
+            TermInfo {
+                hook: Some(HookState::Asking),
+                ..term("t1", "claude", 30_000)
+            },
+            term("t2", "opencode", 5 * 60_000),
+            term("t3", "opencode", 30_000),
+            TermInfo {
+                idle_ms: Some(10 * 60_000),
+                ..session("t4", "/w/app")
+            },
+        ]);
+        let rows = board.waiting_rows("hub", "台式机");
+        let shape: Vec<(&str, WaitWhy, &str)> = (rows.iter())
+            .map(|row| (row.session.as_str(), row.why, row.text.as_str()))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                ("a1", WaitWhy::Ask, "等待确认 · 运行 npm test"),
+                ("a2", WaitWhy::Done, "本轮已结束"),
+                ("t1", WaitWhy::Ask, "等待确认"),
+                ("t2", WaitWhy::Quiet, "静默超过 2 分钟"),
+            ],
+            "在干活的、没静默够的、shell 不算"
+        );
+        assert_eq!(
+            (rows[0].host.as_str(), rows[0].place.as_str()),
+            ("hub", "app")
+        );
+        let Some(AskView {
+            id,
+            kind: AskViewKind::Approve { allow, deny, .. },
+        }) = &rows[0].ask
+        else {
+            panic!("对话的确认带上选项");
+        };
+        assert_eq!(id, "q1");
+        assert_eq!(allow.as_ref().map(|c| c.id.as_str()), Some("yes"));
+        assert_eq!(deny.as_ref().map(|c| c.id.as_str()), Some("no"));
+
+        // 看过的不再待查看；等确认的看过了也还在等
+        board.see("a1");
+        board.see("a2");
+        let left: Vec<_> = (board.waiting_rows("hub", "台式机").into_iter())
+            .map(|row| row.session)
+            .collect();
+        assert_eq!(left, ["a1", "t1", "t2"]);
     }
 
     #[test]

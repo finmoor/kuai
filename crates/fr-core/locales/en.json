@@ -4388,5 +4388,7 @@
   "当前模型不支持思考深度": "The current model does not support thinking levels",
   "{model} 不支持思考深度": "{model} does not support thinking levels",
   "{model} 不支持思考深度 {effort}": "{model} does not support the {effort} thinking level",
-  "当前模型不支持思考深度 {effort}": "The current model does not support the {effort} thinking level"
+  "当前模型不支持思考深度 {effort}": "The current model does not support the {effort} thinking level",
+  "本轮已结束": "Turn finished",
+  "静默超过 {span}": "Silent for over {span}"
 }
