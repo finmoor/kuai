@@ -100,9 +100,12 @@ class Kuai : Application() {
     /** 点了通知要打开的会话（主机、编号）：界面打开后清掉。 */
     val openRequest = MutableStateFlow<Pair<String, String>?>(null)
 
-    /** 终端字号（sp）：在终端上双指缩放调，记在设置里。 */
+    /** 终端字号（sp）：在终端上双指缩放调，或在设置里加减，记在设置里。 */
     var termFont = TERM_FONT
         private set
+
+    /** 外观：跟随系统、浅色、深色（设置 → 显示），记在设置里。 */
+    val appearance = MutableStateFlow(Appearance.AUTO)
 
     @Volatile
     private var foreground = false
@@ -142,6 +145,7 @@ class Kuai : Application() {
         val ui = getSharedPreferences("ui", MODE_PRIVATE)
         current.value = ui.getString("host", null)
         termFont = ui.getFloat("term_font", TERM_FONT)
+        appearance.value = Appearance.entries.firstOrNull { it.key == ui.getString("appearance", null) } ?: Appearance.AUTO
         notifier = Notifier(this)
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
         thread(name = "core-start") {
@@ -201,10 +205,22 @@ class Kuai : Application() {
         getSharedPreferences("ui", MODE_PRIVATE).edit().putFloat("term_font", sp).apply()
     }
 
+    fun setAppearance(value: Appearance) {
+        appearance.value = value
+        getSharedPreferences("ui", MODE_PRIVATE).edit().putString("appearance", value.key).apply()
+    }
+
     companion object {
         const val TAG = "Kuai"
 
         /** 终端默认字号（sp） */
         const val TERM_FONT = 13f
+
+        /** 终端字号能调的范围（sp）：双指缩放、设置里加减都在这里面 */
+        const val TERM_FONT_MIN = 7f
+        const val TERM_FONT_MAX = 24f
     }
 }
+
+/** 外观（设置 → 显示）。`key` 是记在设置里的。 */
+enum class Appearance(val key: String) { AUTO("auto"), LIGHT("light"), DARK("dark") }

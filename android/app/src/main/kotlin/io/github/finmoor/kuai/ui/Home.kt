@@ -160,7 +160,7 @@ fun App(app: Kuai) {
         val id = openId
         when {
             pairing && core != null -> PairScreen(app) { pairing = false }
-            settings && core != null -> SettingsScreen(core, app.updater, app.notifier) { settings = false }
+            settings && core != null -> SettingsScreen(app, core, app.updater, app.notifier) { settings = false }
             host == null -> NoHosts(app.updater, legacy = core?.legacyHosts() == true) { pairing = true }
             core != null && hostPage != null && hosts.any { it.id == hostPage } -> HostScreen(
                 core,
