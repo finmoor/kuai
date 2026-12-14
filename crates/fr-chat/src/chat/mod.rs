@@ -278,8 +278,6 @@ pub struct ChatView {
     picks: HashMap<String, Vec<Vec<Option<String>>>>,
     /// 输入框上面的一句话：发不出去、回答失败
     notice: Option<SharedString>,
-    /// 模型弹层里展开着模式那一块
-    modes_open: bool,
     /// 模型弹层里的搜索框（模型多时才有）
     model_query: Entity<InputState>,
     /// 刚点了复制的那一轮（复制按钮的 key），和到时把它换回去的
@@ -418,7 +416,6 @@ impl ChatView {
             typed_answer: None,
             picks: HashMap::new(),
             notice: None,
-            modes_open: false,
             model_query,
             copied: None,
             copy_task: None,

@@ -755,6 +755,9 @@ pub struct SessionForm {
     /// 对话会话：各个预设上次选的速度档；没选过的不记
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub chat_tiers: std::collections::BTreeMap<String, String>,
+    /// 对话会话：各个预设上次选的权限模式；没选过的不记
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub chat_modes: std::collections::BTreeMap<String, String>,
 }
 
 impl SessionForm {

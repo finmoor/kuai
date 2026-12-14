@@ -132,6 +132,8 @@ pub struct ChatBegin {
     pub effort: String,
     /// 速度档；空着是程序的默认
     pub tier: String,
+    /// 权限模式；空着是程序没选模式时用的（[`fr_core::agent::open_mode`]）
+    pub mode: String,
     pub text: String,
 }
 
@@ -163,6 +165,8 @@ pub struct NewSession {
     chat_model: String,
     chat_effort: String,
     chat_tier: String,
+    /// 对话：选的权限模式；空着是程序没选模式时用的
+    chat_mode: String,
     /// 弹层里模型栏的搜索框（模型多时才有）
     model_query: Entity<InputState>,
     /// 弹层里换了程序、模型列表还没读到：读到后有搜索框就把焦点给它（弹层关了作罢）
@@ -251,6 +255,10 @@ impl NewSession {
             .as_ref()
             .and_then(|id| form.chat_tiers.get(id).cloned())
             .unwrap_or_default();
+        let chat_mode = preset
+            .as_ref()
+            .and_then(|id| form.chat_modes.get(id).cloned())
+            .unwrap_or_default();
         let model_query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索模型")));
         let branch_default = place::default_branch();
         let branch = place::branch_input(&branch_default, window, cx);
@@ -297,6 +305,7 @@ impl NewSession {
             chat_model,
             chat_effort,
             chat_tier,
+            chat_mode,
             model_query,
             search_focus: false,
             caps_retried: Vec::new(),
@@ -446,6 +455,11 @@ impl NewSession {
             .as_ref()
             .and_then(|id| form.chat_tiers.get(id).cloned())
             .unwrap_or_default();
+        self.chat_mode = self
+            .preset
+            .as_ref()
+            .and_then(|id| form.chat_modes.get(id).cloned())
+            .unwrap_or_default();
         cx.notify();
     }
 
@@ -542,6 +556,30 @@ impl NewSession {
         cx.notify();
     }
 
+    /// 对话会话现在的模式：选过的（程序有这一种），不然是程序没选模式时用的。
+    fn chat_mode_in(&self, caps: &Caps, agent: Agent) -> String {
+        match caps.modes.iter().any(|mode| mode.id == self.chat_mode) {
+            true => self.chat_mode.clone(),
+            false => fr_core::agent::open_mode(agent, &caps.modes).to_string(),
+        }
+    }
+
+    /// 交给程序的模式：选过、程序也有的；别的空着，用程序没选时的那种。
+    fn chat_mode_used(&self, cx: &App) -> String {
+        let Some(CapsState::Ready(caps)) = self.caps(cx) else {
+            return String::new();
+        };
+        match caps.modes.iter().any(|mode| mode.id == self.chat_mode) {
+            true => self.chat_mode.clone(),
+            false => String::new(),
+        }
+    }
+
+    fn pick_chat_mode(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.chat_mode = id.to_string();
+        cx.notify();
+    }
+
     /// 交给程序的模型、思考深度，和弹层显示的一致：记着的模型已不在列表里的不发（用程序的默认），思考
     /// 深度只发显示的那个模型有的一档。模型列表还没读到时照记着的发。
     fn chat_used(&self, cx: &App) -> (String, String) {
@@ -589,6 +627,7 @@ impl NewSession {
                     model,
                     effort,
                     tier: self.chat_tier_used(cx),
+                    mode: self.chat_mode_used(cx),
                     text: text.clone(),
                 })
             }
@@ -636,7 +675,7 @@ impl NewSession {
         })));
     }
 
-    /// 记住这次选的：仓库、程序、对话还是终端、各程序的模型、思考深度和速度档。
+    /// 记住这次选的：仓库、程序、对话还是终端、各程序的模型、思考深度、速度档和模式。
     fn remember(&mut self, cx: &mut Context<Self>) {
         let is_repo = self
             .repo
@@ -646,6 +685,7 @@ impl NewSession {
         let models = (self.model.clone(), self.effort.clone());
         let chat_models = (self.chat_model.clone(), self.chat_effort.clone());
         let chat_tier = self.chat_tier.clone();
+        let chat_mode = self.chat_mode.clone();
         let remember = |map: &mut std::collections::BTreeMap<String, (String, String)>,
                         id: &str,
                         pair: (String, String)| {
@@ -667,6 +707,10 @@ impl NewSession {
                     match chat_tier.is_empty() {
                         true => drop(form.chat_tiers.remove(id)),
                         false => drop(form.chat_tiers.insert(id.clone(), chat_tier)),
+                    }
+                    match chat_mode.is_empty() {
+                        true => drop(form.chat_modes.remove(id)),
+                        false => drop(form.chat_modes.insert(id.clone(), chat_mode)),
                     }
                 }
                 if let Some(repo) = &repo {
@@ -978,6 +1022,54 @@ impl NewSession {
             .into_any_element()
     }
 
+    /// 对话的模式按钮（程序能切两种以上时，同对话页输入框旁的）：点开选模式。
+    fn render_mode_pick(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.chat_on(cx) {
+            return None;
+        }
+        let agent = self.agent(cx)?;
+        let Some(CapsState::Ready(caps)) = self.caps(cx) else {
+            return None;
+        };
+        if picker::modes_of(&caps.modes).len() < 2 {
+            return None;
+        }
+        let info = picker::mode_info(&self.chat_mode_in(&caps, agent))?;
+        let view = cx.entity().downgrade();
+        Some(
+            Popover::new("new-mode-pick")
+                .anchor(Anchor::BottomRight)
+                .p_0()
+                .trigger(
+                    Trigger::new("new-mode", picker::mode_label(info).into_any_element()).muted(),
+                )
+                .content(move |_, _, cx| {
+                    let Some(this) = view.upgrade() else {
+                        return div().into_any_element();
+                    };
+                    let Some(CapsState::Ready(caps)) = this.read(cx).caps(cx) else {
+                        return div().into_any_element();
+                    };
+                    let current = this.read(cx).chat_mode_in(&caps, agent);
+                    let modes = picker::modes_of(&caps.modes);
+                    let view = view.clone();
+                    let on_pick: picker::OnMode = Rc::new(move |id, cx| {
+                        view.update(cx, |this, cx| this.pick_chat_mode(id, cx)).ok();
+                    });
+                    div()
+                        .w(px(300.))
+                        .px(px(12.))
+                        .pt(px(10.))
+                        .pb(px(12.))
+                        .child(picker::modes_section(
+                            "new", agent, &current, &modes, on_pick, cx,
+                        ))
+                        .into_any_element()
+                })
+                .into_any_element(),
+        )
+    }
+
     /// 模型栏现在列着几个模型（够多时有搜索框）。
     fn model_rows(&self, cx: &App) -> usize {
         match self.chat_on(cx) {
@@ -1242,6 +1334,7 @@ impl Render for NewSession {
                     .children(clip)
                     .child(self.render_mode(cx))
                     .child(div().flex_1())
+                    .children(self.render_mode_pick(cx))
                     .child(self.render_pick(cx))
                     .child(send),
             );
