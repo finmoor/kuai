@@ -138,10 +138,7 @@ impl ChatView {
 
     /// 这个程序能切的模式（认得的那几种，按固定的先后）。
     fn modes(&self) -> Vec<&'static picker::ModeInfo> {
-        picker::MODES
-            .iter()
-            .filter(|mode| self.state.caps.modes.iter().any(|m| m.id == mode.id))
-            .collect()
+        picker::modes_of(&self.state.caps.modes)
     }
 
     // ---------- 输入框 ----------
@@ -549,15 +546,11 @@ impl ChatView {
     /// 模式不是默认的时候，模型按钮左边的模式按钮（第六版 `.ctlb.mode`），点开换模式。
     fn mode_chip(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mode = self.current_mode();
-        if self.default_mode().is_none_or(|default| default == mode) || self.modes().len() < 2 {
+        if self.modes().len() < 2 {
             return None;
         }
         let info = picker::mode_info(&mode)?;
-        let content = h_flex()
-            .gap(px(7.))
-            .text_size(fonts::chat_px(13.5))
-            .child(Icon::new(info.icon).size(px(16.)))
-            .child(tr(info.name));
+        let content = picker::mode_label(info);
         let view = cx.entity().downgrade();
         Some(
             Popover::new("chat-mode-pick")
@@ -571,12 +564,26 @@ impl ChatView {
                     let modes = this.read(cx).modes();
                     let mode = this.read(cx).current_mode();
                     let agent = this.read(cx).state.info.agent;
+                    let view = view.clone();
+                    let on_pick = Rc::new(move |id: &'static str, cx: &mut App| {
+                        view.update(cx, |this, cx| {
+                            let set = Set {
+                                mode: Some(id.to_string()),
+                                ..Default::default()
+                            };
+                            this.set(set, cx);
+                            cx.notify();
+                        })
+                        .ok();
+                    });
                     div()
                         .w(px(300.))
                         .px(px(12.))
                         .pt(px(10.))
                         .pb(px(12.))
-                        .child(modes_section(&view, agent, &mode, &modes, cx))
+                        .child(picker::modes_section(
+                            "chat", agent, &mode, &modes, on_pick, cx,
+                        ))
                         .into_any_element()
                 })
                 .into_any_element(),
@@ -1094,7 +1101,7 @@ fn command_box(code: AnyElement, cx: &App) -> AnyElement {
 }
 
 /// 模型和思考深度的弹层（第六版 `.pick`）：左边模型（多时上面有搜索框），右边思考深度（档位随模型）
-/// 和速度，底下模式。
+/// 和速度。模式在旁边自己的按钮里。
 fn model_picker(
     view: &WeakEntity<ChatView>,
     popover: &Entity<PopoverState>,
@@ -1113,9 +1120,6 @@ fn model_picker(
         .unwrap_or_else(|| this.state.info.model.clone());
     let effort = this.current_effort();
     let tier = this.current_tier().unwrap_or_default();
-    let modes = this.modes();
-    let mode = this.current_mode();
-    let modes_open = this.modes_open;
     let busy = this.live();
     let agent = this.state.info.agent;
     let query_state = this.model_query.clone();
@@ -1125,7 +1129,7 @@ fn model_picker(
         false => String::new(),
     };
     let theme = cx.theme();
-    let (border, muted, hover) = (theme.border, theme.muted_foreground, theme.list_hover);
+    let (border, hover) = (theme.border, theme.list_hover);
     let tones = ui::tones(cx);
     // 点了以后照做、关掉弹层
     let act = {
@@ -1238,58 +1242,22 @@ fn model_picker(
         });
         effort_list = effort_list.child(picker::tier_section("chat", &tiers, &tier, on_pick, cx));
     }
-    let mode_info = picker::mode_info(&mode);
-    let toggle_modes = {
-        let view = view.clone();
-        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-            view.update(cx, |this, cx| {
-                this.modes_open = !this.modes_open;
-                cx.notify();
-            })
-            .ok();
-        }
-    };
-    let foot = h_flex()
-        .gap(px(8.))
-        .pl(px(12.))
-        .pr(px(8.))
-        .py(px(6.))
-        .border_t_1()
-        .border_color(border)
-        .bg(hover)
-        .when(busy, |el| {
-            el.child(
+    // 在干活时：底下一行说换了从下一次请求起生效
+    let foot = busy.then(|| {
+        h_flex()
+            .pl(px(12.))
+            .pr(px(8.))
+            .py(px(6.))
+            .border_t_1()
+            .border_color(border)
+            .bg(hover)
+            .child(
                 div()
                     .text_size(fonts::chat_px(12.))
                     .text_color(tones.dim)
                     .child(tr("下一次请求起生效")),
             )
-        })
-        .when_some(mode_info.filter(|_| modes.len() > 1), |el, info| {
-            el.child(
-                h_flex()
-                    .id("chat-pick-mode")
-                    .ml_auto()
-                    .h(px(28.))
-                    .px(px(10.))
-                    .gap(px(7.))
-                    .rounded(px(9.))
-                    .text_size(fonts::chat_px(13.))
-                    .text_color(muted)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(tones.line_strong.opacity(0.4)))
-                    .child(Icon::new(info.icon).size(px(16.)))
-                    .child(tr(info.name))
-                    .child(
-                        Icon::new(match modes_open {
-                            true => IconName::ChevronDown,
-                            false => IconName::ChevronUp,
-                        })
-                        .size(px(14.)),
-                    )
-                    .on_click(toggle_modes),
-            )
-        });
+    });
     let model_label = current
         .as_ref()
         .map(|model| SharedString::from(model.label().to_string()));
@@ -1318,88 +1286,8 @@ fn model_picker(
                         .child(effort_list),
                 ),
         )
-        .children((modes_open && modes.len() > 1).then(|| {
-            div()
-                .px(px(12.))
-                .pt(px(10.))
-                .pb(px(12.))
-                .border_t_1()
-                .border_color(border)
-                .child(modes_section(view, agent, &mode, &modes, cx))
-        }))
-        .child(foot)
+        .children(foot)
         .into_any_element()
-}
-
-/// 模式那一块（第六版 `.modes`）：一排图标（悬停看名字），下面现在的模式和说明。
-fn modes_section(
-    view: &WeakEntity<ChatView>,
-    agent: fr_core::agent::Agent,
-    current: &str,
-    modes: &[&'static picker::ModeInfo],
-    cx: &App,
-) -> Div {
-    let theme = cx.theme();
-    let (fg, muted) = (theme.foreground, theme.muted_foreground);
-    // 叠在弹层底色上的深浅：弹层和侧栏底色不一样，不用实色
-    let (track, on) = (fg.opacity(0.06), fg.opacity(0.1));
-    let about = tr(picker::mode_about(agent, current)).to_string();
-    let name = match picker::mode_info(current) {
-        Some(info) => tr(info.name).to_string(),
-        None => current.to_string(),
-    };
-    let segs = h_flex()
-        .p(px(2.))
-        .rounded(px(9.))
-        .bg(track)
-        .children(modes.iter().map(|info| {
-            let picked = info.id == current;
-            let (view, id, name) = (view.clone(), info.id, tr(info.name));
-            h_flex()
-                .id(SharedString::from(format!("chat-mode-{id}")))
-                .flex_1()
-                .h(px(28.))
-                .justify_center()
-                .rounded(px(7.))
-                .text_color(if picked { fg } else { muted })
-                .when(picked, |el| el.bg(on))
-                .when(!picked, |el| {
-                    el.cursor_pointer()
-                        .hover(|s| s.text_color(fg))
-                        .on_click(move |_, _, cx| {
-                            view.update(cx, |this, cx| {
-                                let set = Set {
-                                    mode: Some(id.to_string()),
-                                    ..Default::default()
-                                };
-                                this.set(set, cx);
-                                cx.notify();
-                            })
-                            .ok();
-                        })
-                })
-                .child(Icon::new(info.icon).size(px(16.)))
-                .tooltip(move |window, cx| ui::tip(name, window, cx))
-        }));
-    v_flex()
-        .w_full()
-        .child(
-            div()
-                .mb(px(7.))
-                .text_size(fonts::chat_px(12.5))
-                .text_color(muted)
-                .child(tr("模式")),
-        )
-        .child(segs)
-        .child(div().mt(px(9.)).text_size(fonts::chat_px(14.)).child(name))
-        .child(
-            div()
-                .min_h(px(38.))
-                .text_size(fonts::chat_px(12.5))
-                .line_height(relative(1.5))
-                .text_color(muted)
-                .child(about),
-        )
 }
 
 #[cfg(test)]

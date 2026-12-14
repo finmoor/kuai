@@ -107,6 +107,7 @@ impl TermOverview {
             .cloned()
             .unwrap_or_default();
         let tier = form.chat_tiers.get(&preset.id).cloned().unwrap_or_default();
+        let mode = form.chat_modes.get(&preset.id).cloned().unwrap_or_default();
         log::info!("会话页：转交 {} 给预设 {}", from.term, preset.id);
         let machine = from.machine.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -120,6 +121,7 @@ impl TermOverview {
                     model,
                     effort,
                     tier,
+                    mode,
                     from: from.term.clone(),
                     no_resume: !fr_chat::chat::auto_resume(),
                     ..Default::default()
@@ -271,6 +273,7 @@ impl TermOverview {
                     model: begin.model.clone(),
                     effort: begin.effort.clone(),
                     tier: begin.tier.clone(),
+                    mode: begin.mode.clone(),
                     text: fr_chat::chat::attach::with_paths(&begin.text, &paths),
                     images: prepared.images,
                     no_resume: !fr_chat::chat::auto_resume(),

@@ -162,7 +162,7 @@ impl Trigger {
         }
     }
 
-    pub(crate) fn muted(mut self) -> Self {
+    pub fn muted(mut self) -> Self {
         self.muted = true;
         self
     }
@@ -278,15 +278,15 @@ pub fn empty(text: impl Into<SharedString>, cx: &App) -> Div {
 pub use fr_core::task_text::effort_label;
 
 /// 一种权限模式：图标、名字。
-pub(crate) struct ModeInfo {
-    pub(crate) id: &'static str,
-    pub(crate) icon: IconName,
-    pub(crate) name: &'static str,
+pub struct ModeInfo {
+    pub id: &'static str,
+    pub icon: IconName,
+    pub name: &'static str,
 }
 
 /// 认得的权限模式（[`fr_core::agent::Mode`] 的编号），按这个先后排；名字、说明和手机版共用
 /// （[`fr_core::agent_view::MODES`]），这里配图标。
-pub(crate) const MODES: [ModeInfo; 5] = [
+pub const MODES: [ModeInfo; 5] = [
     mode(0, IconName::Lock),
     mode(1, IconName::Pen),
     mode(2, IconName::List),
@@ -303,12 +303,94 @@ const fn mode(at: usize, icon: IconName) -> ModeInfo {
     }
 }
 
-pub(crate) fn mode_info(id: &str) -> Option<&'static ModeInfo> {
+pub fn mode_info(id: &str) -> Option<&'static ModeInfo> {
     MODES.iter().find(|mode| mode.id == id)
 }
 
+/// 程序能切的模式（认得的那几种，按固定的先后）：`have` 是程序报的。
+pub fn modes_of(have: &[fr_core::agent::Mode]) -> Vec<&'static ModeInfo> {
+    (MODES.iter())
+        .filter(|mode| have.iter().any(|m| m.id == mode.id))
+        .collect()
+}
+
 /// 模式的说明（和手机版共用）。
-pub(crate) use fr_core::agent_view::mode_about;
+pub use fr_core::agent_view::mode_about;
+
+/// 模式按钮上的字：图标、名字（对话输入框旁、新建会话页）。
+pub fn mode_label(info: &ModeInfo) -> Div {
+    h_flex()
+        .gap(px(7.))
+        .text_size(fonts::chat_px(13.5))
+        .child(Icon::new(info.icon).size(px(16.)))
+        .child(tr(info.name))
+}
+
+/// 点了一种模式（编号）。
+pub type OnMode = Rc<dyn Fn(&'static str, &mut App)>;
+
+/// 模式那一块（第六版 `.modes`）：一排图标（悬停看名字），下面现在的模式和说明。点了一种交给
+/// `on_pick`。`key` 让各处的元素编号不重。
+pub fn modes_section(
+    key: &str,
+    agent: Agent,
+    current: &str,
+    modes: &[&'static ModeInfo],
+    on_pick: OnMode,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let (fg, muted) = (theme.foreground, theme.muted_foreground);
+    // 叠在弹层底色上的深浅：弹层和侧栏底色不一样，不用实色
+    let (track, on) = (fg.opacity(0.06), fg.opacity(0.1));
+    let about = tr(mode_about(agent, current)).to_string();
+    let name = match mode_info(current) {
+        Some(info) => tr(info.name).to_string(),
+        None => current.to_string(),
+    };
+    let segs = h_flex()
+        .p(px(2.))
+        .rounded(px(9.))
+        .bg(track)
+        .children(modes.iter().map(|info| {
+            let picked = info.id == current;
+            let (on_pick, id, name) = (on_pick.clone(), info.id, tr(info.name));
+            h_flex()
+                .id(SharedString::from(format!("{key}-mode-{id}")))
+                .flex_1()
+                .h(px(28.))
+                .justify_center()
+                .rounded(px(7.))
+                .text_color(if picked { fg } else { muted })
+                .when(picked, |el| el.bg(on))
+                .when(!picked, |el| {
+                    el.cursor_pointer()
+                        .hover(|s| s.text_color(fg))
+                        .on_click(move |_, _, cx| on_pick(id, cx))
+                })
+                .child(Icon::new(info.icon).size(px(16.)))
+                .tooltip(move |window, cx| ui::tip(name, window, cx))
+        }));
+    v_flex()
+        .w_full()
+        .child(
+            div()
+                .mb(px(7.))
+                .text_size(fonts::chat_px(12.5))
+                .text_color(muted)
+                .child(tr("模式")),
+        )
+        .child(segs)
+        .child(div().mt(px(9.)).text_size(fonts::chat_px(14.)).child(name))
+        .child(
+            div()
+                .min_h(px(38.))
+                .text_size(fonts::chat_px(12.5))
+                .line_height(relative(1.5))
+                .text_color(muted)
+                .child(about),
+        )
+}
 
 /// 各家的图标（和预设里的一样）。
 pub fn agent_icon(agent: Agent, size: f32, cx: &App) -> Icon {
