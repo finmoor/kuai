@@ -2272,6 +2272,15 @@ impl TaskPage {
         }
         let busy = self.continuing.as_deref() == Some(run.id.as_str());
         let target = (machine.to_string(), run.id.clone());
+        // 已经继续过、那个对话会话还在：打开它，不再新开
+        let opened = run
+            .chat
+            .as_ref()
+            .map(|chat| TermId {
+                machine: machine.to_string(),
+                term: chat.clone(),
+            })
+            .filter(|id| self.board.read(cx).row(id).is_some());
         ui::banner("task-run-ended", icon, tr("已结束"), detail, cx)
             .children(tree.map(|entry| {
                 Button::new("task-run-tree")
@@ -2283,16 +2292,25 @@ impl TaskPage {
                     }))
             }))
             .children(resume.ok().map(|()| {
-                Button::new("task-run-continue")
-                    .small()
-                    .primary()
-                    .label(tr("继续对话"))
-                    .tooltip(tr("新建对话会话，接续本次运行的对话"))
-                    .loading(busy)
-                    .disabled(busy)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.continue_run(&target.0, &target.1, window, cx)
-                    }))
+                match opened {
+                    Some(id) => Button::new("task-run-open-chat")
+                        .small()
+                        .primary()
+                        .label(tr("打开对话"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(TaskPageEvent::OpenChat(id.clone()))
+                        })),
+                    None => Button::new("task-run-continue")
+                        .small()
+                        .primary()
+                        .label(tr("继续对话"))
+                        .tooltip(tr("新建对话会话，接续本次运行的对话"))
+                        .loading(busy)
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.continue_run(&target.0, &target.1, window, cx)
+                        })),
+                }
             }))
             .into_any_element()
     }
