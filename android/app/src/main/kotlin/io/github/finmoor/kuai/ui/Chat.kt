@@ -973,16 +973,17 @@ private fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit)
 @Composable
 private fun ActivityLine(activity: Activity, onStop: () -> Unit, onKill: () -> Unit) {
     val p = kuai
-    val alert = activity.kind == ActivityKind.ALERT
-    val waiting = activity.kind == ActivityKind.WAITING || alert
+    val waiting = activity.kind in setOf(ActivityKind.WAITING, ActivityKind.ANSWER, ActivityKind.PLAN, ActivityKind.ALERT)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 34.dp).padding(top = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        when {
-            alert -> Ico(R.drawable.ic_triangle_alert, p.waitText, size = 16.dp)
-            waiting -> Ico(R.drawable.ic_shield_alert, p.waitText, size = 16.dp)
+        when (activity.kind) {
+            ActivityKind.ALERT -> Ico(R.drawable.ic_triangle_alert, p.waitText, size = 16.dp)
+            ActivityKind.ANSWER -> Ico(R.drawable.ic_message_square, p.waitText, size = 16.dp)
+            ActivityKind.PLAN -> Ico(R.drawable.ic_list_todo, p.waitText, size = 16.dp)
+            ActivityKind.WAITING -> Ico(R.drawable.ic_shield_alert, p.waitText, size = 16.dp)
             else -> Spinner(14.dp)
         }
         Text(

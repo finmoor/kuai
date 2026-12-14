@@ -423,7 +423,11 @@ impl ChatView {
                 let body = self.state.items[at].body.clone();
                 let title = model::error_title(&body, self.state.info.agent, self.agent_name());
                 let remedy = self.remedy_for(at);
-                let raw = self.plain_text(&key, &text, cx);
+                let shown = match title.is_some() {
+                    true => model::error_detail(&text),
+                    false => text,
+                };
+                let raw = self.plain_text(&key, &shown, cx);
                 let (head, detail) = match title {
                     Some(title) => (
                         div().child(title).into_any_element(),
@@ -463,7 +467,7 @@ impl ChatView {
                             .gap(px(3.))
                             .child(head)
                             .children(detail)
-                            .children(button.map(|button| div().pt(px(4.)).child(button))),
+                            .children(button.map(|button| h_flex().pt(px(4.)).child(button))),
                     )
                     .into_any_element()
             }
@@ -1410,7 +1414,7 @@ impl ChatView {
                     .pt(px(2.))
                     .child(Icon::new(IconName::Clock).size(px(14.))),
             )
-            .child(div().flex_1().min_w_0().child(line))
+            .child(div().min_w_0().child(line))
             .when(resume.is_some(), |el| {
                 el.child(
                     div()

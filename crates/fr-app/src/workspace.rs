@@ -2404,10 +2404,22 @@ impl Workspace {
             repo = repo.clone()
         );
         // 对话会话知道自己在等什么（kuaid 报的）；终端只知道静默了多久
-        let line = match (&row.agent, row.asking) {
-            (Some(_), true) => tf!("{repo} · 等待确认", repo),
-            (Some(_), false) => tf!("{repo} · 本轮已结束", repo),
-            (None, _) => tf!(
+        let answer = |agent: &fr_core::agent::Brief| {
+            agent.ask.as_ref().is_some_and(|asked| {
+                matches!(
+                    asked.ask.kind,
+                    fr_core::agent::AskKind::Question { .. }
+                        | fr_core::agent::AskKind::Compact { .. }
+                )
+            })
+        };
+        let trouble = fr_core::session_state::trouble(row.agent.as_ref());
+        let line = match (&row.agent, row.asking, trouble) {
+            (Some(_), _, Some(state)) => tf!("{repo} · {state}", repo, state),
+            (Some(agent), true, None) if answer(agent) => tf!("{repo} · 等待回答", repo),
+            (Some(_), true, None) => tf!("{repo} · 等待确认", repo),
+            (Some(_), false, None) => tf!("{repo} · 本轮已结束", repo),
+            (None, ..) => tf!(
                 "{repo} · 静默超过 {span}",
                 repo,
                 span = fr_term::term_board::span(wait)

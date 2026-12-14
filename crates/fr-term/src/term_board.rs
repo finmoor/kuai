@@ -262,6 +262,7 @@ pub(crate) fn state_words(row: &Row) -> String {
         state: row.state,
         quiet_for: row.quiet_for(),
         handed: row.agent.as_ref().is_some_and(|agent| agent.handed),
+        trouble: fr_core::session_state::trouble(row.agent.as_ref()),
     })
 }
 
