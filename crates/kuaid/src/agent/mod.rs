@@ -2825,14 +2825,15 @@ impl Agents {
         })
     }
 
-    /// 程序在启动、干活的会话有几个（等回答的不算）：AI 干活时不睡眠（`crate::awake`）用。
+    /// 程序在启动、干活、等你确认或回答的会话有几个：AI 干活时不睡眠（`crate::awake`）用。等你的也算：
+    /// 睡了就没法在手机上批。
     pub fn working(&self) -> usize {
         let sessions: Vec<Arc<Session>> = lock(&self.0.sessions).values().cloned().collect();
         (sessions.iter())
             .filter(|session| {
                 let status = lock(&session.core).state.info.status;
                 lock(&session.driver).is_some()
-                    && matches!(status, Status::Starting | Status::Running)
+                    && matches!(status, Status::Starting | Status::Running | Status::Waiting)
             })
             .count()
     }

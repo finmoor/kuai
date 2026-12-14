@@ -72,6 +72,22 @@ fn 干活和等回答的会话不让常驻进程闲着退出() {
     assert!(!agents.busy());
 }
 
+#[test]
+fn 干活和等你确认的对话会话挡住睡眠() {
+    let agents = Agents::new(None);
+    let session = quiet_session();
+    lock(&agents.0.sessions).insert("a1".into(), session.clone());
+    let set = |status| lock(&session.core).state.info.status = status;
+    set(Status::Running);
+    assert_eq!(agents.working(), 0, "程序没在运行的不算");
+    *lock(&session.driver) = Some(Arc::new(Parked));
+    assert_eq!(agents.working(), 1);
+    set(Status::Waiting);
+    assert_eq!(agents.working(), 1, "等你确认时睡了，手机上就批不了");
+    set(Status::Idle);
+    assert_eq!(agents.working(), 0);
+}
+
 /// 记着结束了几次的驱动。
 #[derive(Default)]
 struct Counted(std::sync::atomic::AtomicUsize);
