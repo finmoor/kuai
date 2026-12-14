@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -156,6 +157,8 @@ fun App(app: Kuai) {
         openAt(request.first, request.second)
         app.openRequest.value = null
     }
+    // 离开会话再回来，输入框里没发的字还在（按会话分开存）
+    val drafts = rememberSaveableStateHolder()
     Box(Modifier.fillMaxSize().background(kuai.bg)) {
         val id = openId
         when {
@@ -190,19 +193,21 @@ fun App(app: Kuai) {
                     app.shown.value = open
                     onDispose { app.shown.compareAndSet(open, null) }
                 }
-                SessionScreen(
-                    core,
-                    host,
-                    id,
-                    sessions[host.id],
-                    onChanges = { dir, name ->
-                        changesHost = host.id
-                        changesDir = dir
-                        changesName = name
-                        diffFile = null
-                    },
-                ) {
-                    openId = null
+                drafts.SaveableStateProvider("session/${host.id}/$id") {
+                    SessionScreen(
+                        core,
+                        host,
+                        id,
+                        sessions[host.id],
+                        onChanges = { dir, name ->
+                            changesHost = host.id
+                            changesDir = dir
+                            changesName = name
+                            diffFile = null
+                        },
+                    ) {
+                        openId = null
+                    }
                 }
             }
             core != null && newOn == host.id -> NewSessionScreen(
@@ -250,14 +255,16 @@ fun App(app: Kuai) {
                 sshTermHost = host.id
                 sshTermId = it
             }
-            core != null && sshTermId != null && sshTermHost == host.id -> SshTermScreen(
-                core,
-                host,
-                sshTermId!!,
-                sshPages[host.id],
-                onSwitch = { sshTermId = it },
-            ) {
-                sshTermId = null
+            core != null && sshTermId != null && sshTermHost == host.id -> drafts.SaveableStateProvider("ssh/${host.id}/$sshTermId") {
+                SshTermScreen(
+                    core,
+                    host,
+                    sshTermId!!,
+                    sshPages[host.id],
+                    onSwitch = { sshTermId = it },
+                ) {
+                    sshTermId = null
+                }
             }
             else -> Home(
                 host = host,
@@ -656,7 +663,7 @@ internal fun rememberNotifyEnabler(notifier: Notifier): (NotifyLevel?) -> Unit {
 }
 
 @Composable
-private fun lastConnected(at: ULong): String? =
+internal fun lastConnected(at: ULong): String? =
     if (at == 0uL) null else stringResource(R.string.last_connected, whenText(at))
 
 @Composable

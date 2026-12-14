@@ -7,8 +7,12 @@
 //!    （不装常驻进程）时只经它转发，手机的公钥由电脑写进去。
 //! 3. 登记好以后用此手机的密钥试连电脑（内网的经跳板机：在家添加，出门也能用），读主机列表，存下电脑。
 //!    试连没成可以重试（[`Core::pair_retry`]），不用重新扫码。
+//!
+//! 界面上点「取消」（[`PairListener::cancelled`]）：断开连接、不存下电脑。还没交给电脑上的 Kuai 就连不上
+//! 跳板机、电脑的，同一个二维码可以再添加一次（[`PairResult::registered`]）。
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -68,15 +72,20 @@ pub trait PairListener: Send + Sync {
     /// 确认码（两边显示同一个）
     fn code(&self, code: String);
     fn step(&self, step: PairStep);
+    /// 界面上点了「取消」：停下，不存下电脑
+    fn cancelled(&self) -> bool;
 }
 
-/// 登记好以后的结果。
+/// 添加的结果。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct PairResult {
     /// 经电脑连接的主机：电脑上的名单，读不到用二维码里的
     pub hosts: Vec<String>,
-    /// 试连没成的原因（可以重试，见 [`Core::pair_retry`]）；成了是 None
+    /// 没成的原因；成了是 None
     pub failed: Option<String>,
+    /// 电脑上登记好了：没成的是试连，用 [`Core::pair_retry`] 再试。没登记的是连不上跳板机、电脑（二维码
+    /// 还没用掉），用 [`Core::pair_run`] 再添加一次
+    pub registered: bool,
 }
 
 fn account(host: &QrHost) -> String {
@@ -161,13 +170,27 @@ impl Core {
             key: phone_key,
             name,
         };
-        let registered =
-            runtime().block_on(register(&qr, &hub, &temp, &hello, &code, listener.as_ref()));
+        // 交给电脑上的 Kuai 以后二维码就用掉了，之前没成的（连不上）可以再试
+        let reached = AtomicBool::new(false);
+        let registered = runtime().block_on(async {
+            tokio::select! {
+                done = register(&qr, &hub, &temp, &hello, &code, &reached, listener.as_ref()) => done,
+                _ = cancel_requested(listener.as_ref()) => Err(anyhow!("{}", tr("已取消"))),
+            }
+        });
         if let Err(err) = registered {
+            let reason = format!("{err:#}");
             listener.step(PairStep::Failed {
-                reason: format!("{err:#}"),
+                reason: reason.clone(),
             });
-            return Err(err.into());
+            if listener.cancelled() || !retryable(&err, &reached) {
+                return Err(err.into());
+            }
+            return Ok(PairResult {
+                hosts: Vec::new(),
+                failed: Some(reason),
+                registered: false,
+            });
         }
         Ok(self.finish(&qr, &hub, listener.as_ref()))
     }
@@ -210,6 +233,7 @@ impl Core {
             listener.step(PairStep::Testing {
                 jump: via == Via::Jump,
             });
+            stop_if_cancelled(listener)?;
             let (conn, _) = ssh::connect(&route, &mine, via)?;
             listener.step(PairStep::Listing);
             let machine = conn.hello.machine.clone();
@@ -224,6 +248,7 @@ impl Core {
                     .collect(),
                 _ => named.clone(),
             };
+            stop_if_cancelled(listener)?;
             let mut config = Config::load(&self.inner.dir).unwrap_or_default();
             config.hub = Some(HubConfig {
                 name: hub.n.clone(),
@@ -242,6 +267,7 @@ impl Core {
                 PairResult {
                     hosts,
                     failed: None,
+                    registered: true,
                 }
             }
             Err(err) => {
@@ -253,19 +279,43 @@ impl Core {
                 PairResult {
                     hosts: named,
                     failed: Some(reason),
+                    registered: true,
                 }
             }
         }
     }
 }
 
-/// 用临时密钥登录电脑（和跳板机），交出公钥、等电脑上允许。
+/// 等到界面上点了「取消」。
+async fn cancel_requested(listener: &dyn PairListener) {
+    while !listener.cancelled() {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+fn stop_if_cancelled(listener: &dyn PairListener) -> Result<()> {
+    match listener.cancelled() {
+        true => bail!("{}", tr("已取消")),
+        false => Ok(()),
+    }
+}
+
+/// 登记没成时同一个二维码能不能再试：还没交给电脑上的 Kuai（临时密钥在那时作废），也不是主机密钥对不上、
+/// 登录被拒（二维码已用掉、已失效）。
+fn retryable(err: &anyhow::Error, reached: &AtomicBool) -> bool {
+    !reached.load(Ordering::SeqCst)
+        && err.downcast_ref::<ssh::KeyChanged>().is_none()
+        && err.downcast_ref::<ssh::Rejected>().is_none()
+}
+
+/// 用临时密钥登录电脑（和跳板机），交出公钥、等电脑上允许。`reached`：交给了电脑上的 Kuai。
 async fn register(
     qr: &Qr,
     hub: &QrHost,
     temp: &Keys,
     hello: &Hello,
     code: &str,
+    reached: &AtomicBool,
     listener: &dyn PairListener,
 ) -> Result<()> {
     listener.code(code.to_string());
@@ -286,7 +336,7 @@ async fn register(
         if forward_only(qr) {
             return Ok(());
         }
-        (exchange(handle, hello, code, || {}).await)
+        (exchange(handle, hello, code, reached, || {}).await)
             .map_err(|err| anyhow!("{}", tf!("跳板机：{err}", err = format!("{err:#}"))))
     };
     let hub_done = async {
@@ -298,7 +348,10 @@ async fn register(
             }
             _ => ssh::login::<tokio::net::TcpStream>(&target, temp, None, false).await?,
         };
-        exchange(&handle, hello, code, || listener.step(PairStep::Waiting)).await
+        exchange(&handle, hello, code, reached, || {
+            listener.step(PairStep::Waiting)
+        })
+        .await
     };
     let (jumped, done) = futures::join!(jump_done, hub_done);
     if let Some(handle) = jump {
@@ -315,9 +368,11 @@ async fn exchange(
     handle: &Handle<Pinned>,
     hello: &Hello,
     code: &str,
+    reached: &AtomicBool,
     waiting: impl Fn(),
 ) -> Result<()> {
     let mut channel = handle.channel_open_session().await?;
+    reached.store(true, Ordering::SeqCst);
     channel.exec(true, "kuai --pair").await?;
     let mut line = serde_json::to_vec(hello)?;
     line.push(b'\n');

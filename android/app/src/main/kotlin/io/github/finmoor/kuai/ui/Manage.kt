@@ -117,16 +117,16 @@ internal fun MenuRow(icon: Int, text: String, danger: Boolean = false, checked: 
     }
 }
 
-/** 确认框：标题、正文、危险的那个按钮。 */
+/** 确认框：标题、正文、确认的按钮（[danger] 时是危险的红色）。 */
 @Composable
-internal fun Confirm(title: String, body: String, action: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+internal fun Confirm(title: String, body: String, action: String, danger: Boolean = true, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     val p = kuai
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = p.raised,
         title = { Text(title, color = p.fg, fontSize = 18.sp) },
         text = { Text(body, color = p.mute, fontSize = 15.sp) },
-        confirmButton = { TextButton(onClick = onConfirm) { Text(action, color = p.red) } },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(action, color = if (danger) p.red else p.accText) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), color = p.fg) } },
     )
 }
@@ -328,7 +328,7 @@ fun HostScreen(
                 detail?.kuaid?.takeIf { it.isNotEmpty() }?.let { Text("kuaid $it", color = p.mute, fontSize = 13.5.sp) }
             }
             val note = when (status) {
-                is HostStatus.Failed -> status.reason
+                is HostStatus.Failed -> listOfNotNull(status.reason, lastConnected(host.connectedAt)).joinToString(" · ")
                 is HostStatus.KeyChanged -> stringResource(R.string.key_changed_body)
                 is HostStatus.Revoked -> stringResource(R.string.revoked_body)
                 is HostStatus.Unavailable -> hub?.let { h ->
@@ -343,6 +343,9 @@ fun HostScreen(
             note?.let { Text(it, color = p.mute, fontSize = 13.5.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp)) }
             if (status is HostStatus.Revoked) {
                 Box(Modifier.padding(start = 20.dp, top = 14.dp)) { PrimaryButton(stringResource(R.string.scan_qr), onScan) }
+            }
+            if (status is HostStatus.Failed) {
+                Box(Modifier.padding(start = 20.dp, top = 14.dp)) { PrimaryButton(stringResource(R.string.reconnect)) { core.reconnect(host.id) } }
             }
             val d = detail
             if (d != null) {
@@ -386,7 +389,11 @@ fun HostScreen(
     if (removing) {
         Confirm(
             title = stringResource(R.string.remove_host_title, host.name),
-            body = stringResource(R.string.remove_hub_body, host.name, others),
+            body = if (others > 0) {
+                stringResource(R.string.remove_hub_body, host.name, others)
+            } else {
+                stringResource(R.string.remove_hub_body_alone, host.name)
+            },
             action = stringResource(R.string.remove),
             onDismiss = { removing = false },
         ) {

@@ -438,6 +438,48 @@ pub enum AskViewKind {
 pub struct ChoiceView {
     pub id: String,
     pub label: String,
+    /// 选了以后不再询问（本次会话或以后）的：手机上先确认一次，确认框这样写；不用确认的是 None
+    pub lasting: Option<LastingView>,
+}
+
+/// 「不再询问」的确认框。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LastingView {
+    pub title: String,
+    pub body: String,
+    /// 确认的按钮
+    pub action: String,
+}
+
+/// 选了以后不再询问的选项（本次会话、以后）：确认框怎么写。`label` 是程序给的适用范围。
+fn lasting(kind: ChoiceKind, label: &str, plan: bool) -> Option<LastingView> {
+    let scope = label.trim();
+    let (title, body) = match (kind, plan) {
+        (ChoiceKind::Session, true) => (
+            tr("自动接受修改？"),
+            tr("批准计划，此后的修改将自动接受。").to_string(),
+        ),
+        (ChoiceKind::Session, false) => (
+            tr("本次会话不再询问？"),
+            match scope {
+                "" => tr("本次会话中同类操作将直接批准。").to_string(),
+                scope => tf!("本次会话中将直接批准：{scope}", scope),
+            },
+        ),
+        (ChoiceKind::Always, _) => (
+            tr("以后不再询问？"),
+            match scope {
+                "" => tr("以后同类操作将直接批准。").to_string(),
+                scope => tf!("以后将直接批准：{scope}", scope),
+            },
+        ),
+        _ => return None,
+    };
+    Some(LastingView {
+        title: title.to_string(),
+        body,
+        action: tr("批准").to_string(),
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -1678,6 +1720,7 @@ fn custom_split(
             "" => view::choice_label(choice.kind, "", false),
             label => label.to_string(),
         },
+        lasting: lasting(choice.kind, "", false),
     };
     let Some((first, rest)) = choices.split_first() else {
         return (None, None, Vec::new());
@@ -1702,6 +1745,7 @@ pub(crate) fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
         let view = |choice: &agent::Choice| ChoiceView {
             id: choice.id.clone(),
             label: view::choice_label(choice.kind, &choice.label, plan),
+            lasting: lasting(choice.kind, &choice.label, plan),
         };
         let others = choices
             .iter()
@@ -1795,10 +1839,12 @@ pub(crate) fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
             compact: ChoiceView {
                 id: agent::COMPACT.to_string(),
                 label: tr("压缩后继续").to_string(),
+                lasting: None,
             },
             keep: ChoiceView {
                 id: agent::KEEP.to_string(),
                 label: tr("保留全部").to_string(),
+                lasting: None,
             },
         },
         AskKind::Unknown => AskViewKind::Question {

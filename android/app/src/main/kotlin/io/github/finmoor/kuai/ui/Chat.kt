@@ -60,6 +60,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -171,6 +172,9 @@ private val StepView.key: String
         is StepView.Note -> key
     }
 
+/** 各会话输入框旁没发出去的图片（主机/会话 → 图片）。 */
+private val pendingImages = HashMap<String, SnapshotStateList<Picked>>()
+
 /**
  * 列表里的一项：一行，或回答里的一块（段落、列表项、代码块……）。回答整段放成一项时，滑进屏幕要一次
  * 排完，长回答在手机上就掉帧；拆成一块一项，每帧只排进来的那一两块，预取也能分开做。
@@ -267,7 +271,8 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?) {
     // 点开了的（折叠的过程、一步的明细、改动）
     val open = remember(host, id) { mutableStateMapOf<String, Boolean>() }
     var draft by rememberSaveable(host, id) { mutableStateOf("") }
-    val images = remember(host, id) { mutableStateListOf<Picked>() }
+    // 没发的图片：离开会话再回来还在（只在内存里，不进保存的状态：图片大）
+    val images = remember(host, id) { pendingImages.getOrPut("$host/$id") { mutableStateListOf() } }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // 在最下面时，新内容来了跟着滚到底
@@ -1265,9 +1270,12 @@ private fun AskDock(ask: AskView, agent: String, enabled: Boolean, draft: String
 @Composable
 private fun Choices(allow: ChoiceView?, deny: ChoiceView?, others: List<ChoiceView>, enabled: Boolean, onPick: (ChoiceView) -> Unit) {
     val p = kuai
+    // 选了以后不再询问的：先确认一次（手机上容易点错）
+    var asking by remember { mutableStateOf<ChoiceView?>(null) }
+    val pick = { choice: ChoiceView -> if (choice.lasting != null) asking = choice else onPick(choice) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        allow?.let { Button(it.label, primary = true, enabled = enabled, modifier = Modifier.weight(1f)) { onPick(it) } }
-        deny?.let { Button(it.label, primary = false, enabled = enabled, modifier = Modifier.weight(1f)) { onPick(it) } }
+        allow?.let { Button(it.label, primary = true, enabled = enabled, modifier = Modifier.weight(1f)) { pick(it) } }
+        deny?.let { Button(it.label, primary = false, enabled = enabled, modifier = Modifier.weight(1f)) { pick(it) } }
     }
     others.forEach { choice ->
         Row(
@@ -1275,12 +1283,19 @@ private fun Choices(allow: ChoiceView?, deny: ChoiceView?, others: List<ChoiceVi
                 .fillMaxWidth()
                 .heightIn(min = 40.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .clickable(enabled = enabled) { onPick(choice) }
+                .clickable(enabled = enabled) { pick(choice) }
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(choice.label, color = p.mute, fontSize = 13.5.sp, modifier = Modifier.weight(1f))
             Ico(R.drawable.ic_chevron_right, p.mute, size = 16.dp)
+        }
+    }
+    asking?.let { choice ->
+        val lasting = choice.lasting ?: return@let
+        Confirm(lasting.title, lasting.body, lasting.action, danger = false, onDismiss = { asking = null }) {
+            asking = null
+            onPick(choice)
         }
     }
 }
