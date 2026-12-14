@@ -177,8 +177,8 @@ impl Prefs {
     }
 }
 
-/// 给程序多设的环境变量：会话编号（`KUAI_TERM`，见 [`StartArgs::term`]）。OpenCode 的服务几个会话
-/// 共用，设不了。
+/// 给程序多设的环境变量：会话编号（`KUAI_TERM`，见 [`StartArgs::term`]）。Codex 的服务几个会话共用，
+/// 按线程设（`shell_environment_policy`）；OpenCode 的设不了。
 pub(crate) fn kuai_env(start: &StartArgs) -> Vec<(&'static str, String)> {
     match start.term.is_empty() {
         true => Vec::new(),
@@ -195,13 +195,13 @@ pub(crate) trait Driver: Send + Sync {
     fn set(&self, set: &Set) -> Result<()>;
     /// 结束程序（不再调 [`Sink::exited`] 报错）
     fn kill(&self);
-    /// 强制结束（`chat.kill`：停不下、未响应）：同 [`Self::kill`]；OpenCode 几个会话共用的服务没有别的
-    /// 会话在干活时一起结束
+    /// 强制结束（`chat.kill`：停不下、未响应）：同 [`Self::kill`]；Codex、OpenCode 几个会话共用的服务
+    /// 没有别的会话在干活时一起结束
     fn force(&self) {
         self.kill();
     }
-    /// 程序的进程号，和结束会话时它跟不跟着结束（OpenCode 几个会话共用一个服务，不结束）。休眠前看
-    /// 它下面有没有命令在跑、占了多少内存。不知道是 None
+    /// 程序的进程号，和结束会话时它跟不跟着结束（Codex、OpenCode 几个会话共用一个服务，不结束）。休眠
+    /// 前看它下面有没有命令在跑、占了多少内存。不知道是 None
     fn process(&self) -> Option<(u32, bool)> {
         None
     }
@@ -490,6 +490,13 @@ pub(crate) fn term_opener() -> Option<Arc<TermOpener>> {
 pub(crate) struct Sink(Weak<Session>);
 
 impl Sink {
+    /// 会话存在哪个目录下（[`Agents`] 的目录）：共用的服务按它分（常驻进程里只有一套会话；单元测试里
+    /// 各个 `Agents` 各用各的）。不存盘的是 None。
+    pub fn store(&self) -> Option<PathBuf> {
+        let session = self.0.upgrade()?;
+        session.dir.as_deref()?.parent().map(Path::to_path_buf)
+    }
+
     fn with<R>(&self, f: impl FnOnce(&Arc<Session>, &mut Core) -> R) -> Option<R> {
         let session = self.0.upgrade()?;
         let mut core = lock(&session.core);
@@ -2430,8 +2437,8 @@ impl Session {
         }
     }
 
-    /// 闲置够久就休眠：结束程序，会话留着（[`Status::Stopped`]、[`Info::slept`]），下一句话时接着
-    /// 程序那边的会话（[`Self::driver`]）。程序下面有命令在跑（后台任务，见
+    /// 闲置够久就休眠：结束程序（Codex、OpenCode 几个会话共用的服务留着），会话留着（[`Status::Stopped`]、
+    /// [`Info::slept`]），下一句话时接着程序那边的会话（[`Self::driver`]）。程序下面有命令在跑（后台任务，见
     /// [`crate::term::commands_running`]）的不休眠。会话里加一条提示：闲置了多久、释放了多少内存；
     /// 这条不算干活、不算新输出（列表里不显示待查看）。`minutes` 是设置里的闲置时长（写进提示）。
     fn doze(
@@ -2736,7 +2743,8 @@ pub fn start_sleep(shared: &Arc<crate::conn::Shared>) {
         });
 }
 
-/// 起盯未响应、停止未生效的线程（常驻进程启动时），每 [`WATCH_EVERY`] 看一遍（[`Agents::watch_stalls`]）。
+/// 起盯未响应、停止未生效的线程（常驻进程启动时），每 [`WATCH_EVERY`] 看一遍（[`Agents::watch_stalls`]），
+/// 顺带看共用的服务还要不要留着（[`Agents::keep_servers`]）。
 pub fn start_watch(agents: &Agents) {
     let weak = Arc::downgrade(&agents.0);
     let _ = std::thread::Builder::new()
@@ -2747,7 +2755,9 @@ pub fn start_watch(agents: &Agents) {
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
-                Agents(inner).watch_stalls();
+                let agents = Agents(inner);
+                agents.watch_stalls();
+                agents.keep_servers();
             }
         });
 }
@@ -3535,7 +3545,7 @@ impl Agents {
         }
         let caps = match ask.agent {
             Agent::Claude => claude::probe(&command)?,
-            Agent::Codex => codex::probe(&command)?,
+            Agent::Codex => codex::probe(&command, self.0.dir.as_deref())?,
             Agent::OpenCode => opencode::probe(&command)?,
             Agent::Agy => acp::probe(&command, ask.refresh, acp::Flavor::Agy)?,
             Agent::Acp => acp::probe(&command, ask.refresh, acp::Flavor::Generic)?,
@@ -3635,7 +3645,22 @@ impl Agents {
             flush(&mut core);
             core.log = None;
         }
+        codex::stop_all(self.0.dir.as_deref());
         opencode::stop_all();
+    }
+
+    /// 共用的服务（Codex、OpenCode）还有会话要用的留着：会话休眠了、程序没在运行也算，下一句话不用再等
+    /// 服务启动。没有会话要用的过一会儿结束（各自的 `keep`）。
+    pub fn keep_servers(&self) {
+        let sessions: Vec<Arc<Session>> = lock(&self.0.sessions).values().cloned().collect();
+        let commands = |agent: Agent| -> Vec<&str> {
+            (sessions.iter())
+                .filter(|session| session.agent == agent)
+                .map(|session| session.command.as_str())
+                .collect()
+        };
+        codex::keep(self.0.dir.as_deref(), &commands(Agent::Codex));
+        opencode::keep(&commands(Agent::OpenCode));
     }
 }
 
@@ -3872,5 +3897,7 @@ impl Session {
 
 #[cfg(test)]
 mod fake_acp_tests;
+#[cfg(test)]
+mod fake_codex_tests;
 #[cfg(test)]
 mod tests;

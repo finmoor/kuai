@@ -1,8 +1,8 @@
 //! 驱动 OpenCode：`opencode serve`（v2 HTTP 接口加事件流），同一个预设命令一个服务、各会话共用。
 //!
 //! - 服务：挑一个空端口、设好密码（`OPENCODE_SERVER_PASSWORD`）启动，等它打出「Server listening」；
-//!   一条 `/api/event` 事件流收全部会话的事件，按 `sessionID` 分给各会话。没有会话后闲
-//!   [`IDLE_STOP`] 就结束。
+//!   一条 `/api/event` 事件流收全部会话的事件，按 `sessionID` 分给各会话。会话结束、休眠时服务留着；
+//!   还有会话要用（休眠的、程序没在运行的也算，见 [`keep`]）就一直留着，没有了过 [`IDLE_STOP`] 才结束。
 //! - 会话：`POST /api/session` 新建（或按会话号接着用），一句话一个 `prompt`，干活时说的 `delivery: steer`。
 //! - 批准：`permission.asked` 事件，回 `permission/{编号}/reply`；提问是表单（`form.created`）。
 
@@ -30,7 +30,7 @@ const START_WAIT: Duration = Duration::from_secs(60);
 const MODELS_WAIT: Duration = Duration::from_secs(15);
 /// 再问模型列表的间隔
 const MODELS_POLL: Duration = Duration::from_millis(300);
-/// 没有会话以后服务留多久
+/// 没有会话在用、也没有会话要用以后，服务留多久
 const IDLE_STOP: Duration = Duration::from_secs(300);
 /// 命令、工具的输出最多留这么多（尾部）
 const OUTPUT_MAX: usize = 64 * 1024;
@@ -44,7 +44,9 @@ struct Server {
     /// OpenCode 的会话号 → 驱动
     drivers: Mutex<HashMap<String, Weak<OpenCode>>>,
     alive: AtomicBool,
-    /// 最近一次没有会话的时刻
+    /// 还有会话要用（[`keep`]）
+    wanted: AtomicBool,
+    /// 从什么时候起没有会话在用、也没有会话要用
     idle_since: Mutex<Option<Instant>>,
     tail: Arc<Mutex<Vec<String>>>,
     /// 听上端口的时刻
@@ -53,18 +55,25 @@ struct Server {
 
 static SERVERS: Mutex<Option<HashMap<String, Arc<Server>>>> = Mutex::new(None);
 
-/// 这个预设命令的服务；没有就启动一个。代理的环境变量在启动服务时定：改了代理的另起一个，新会话
-/// 用新的，旧的没人用了自己停（[`IDLE_STOP`]）。
-fn server(command: &str) -> Result<Arc<Server>> {
-    let key = match crate::proxy::current() {
+/// 服务按什么分：预设命令，和启动时的代理（代理的环境变量在启动服务时定：改了代理的另起一个，新会话
+/// 用新的，旧的没人用了自己停，见 [`IDLE_STOP`]）。
+fn server_key(command: &str, proxy: Option<&fr_core::proxy::Proxy>) -> String {
+    match proxy {
         Some(proxy) => format!("{command}\n{}", proxy.url),
         None => command.to_string(),
-    };
+    }
+}
+
+/// 这个预设命令的服务；没有就启动一个。
+fn server(command: &str) -> Result<Arc<Server>> {
+    let key = server_key(command, crate::proxy::current().as_ref());
     let mut servers = lock(&SERVERS);
     let servers = servers.get_or_insert_default();
     if let Some(server) = servers.get(&key)
         && server.alive.load(Ordering::SeqCst)
     {
+        // 交出去以后马上要用：这时不算闲着（闲着的结束也拿着这把锁，见 [`Server::stop_if_idle`]）
+        *lock(&server.idle_since) = None;
         return Ok(server.clone());
     }
     let server = Server::start(command)?;
@@ -128,6 +137,7 @@ impl Server {
             killer,
             drivers: Mutex::default(),
             alive: AtomicBool::new(true),
+            wanted: AtomicBool::new(false),
             idle_since: Mutex::new(Some(Instant::now())),
             tail,
             started: Instant::now(),
@@ -190,12 +200,7 @@ impl Server {
                     let Some(server) = weak.upgrade() else {
                         return;
                     };
-                    if !server.alive.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    let idle = lock(&server.idle_since).is_some_and(|at| at.elapsed() > IDLE_STOP);
-                    if idle {
-                        server.stop();
+                    if !server.alive.load(Ordering::SeqCst) || server.stop_if_idle() {
                         return;
                     }
                 }
@@ -241,15 +246,26 @@ impl Server {
 
     fn register(&self, session: &str, driver: &Arc<OpenCode>) {
         lock(&self.drivers).insert(session.to_string(), Arc::downgrade(driver));
-        *lock(&self.idle_since) = None;
+        self.touch();
     }
 
     fn unregister(&self, session: &str) {
-        let mut drivers = lock(&self.drivers);
-        drivers.remove(session);
-        drivers.retain(|_, driver| driver.strong_count() > 0);
-        if drivers.is_empty() {
-            *lock(&self.idle_since) = Some(Instant::now());
+        {
+            let mut drivers = lock(&self.drivers);
+            drivers.remove(session);
+            drivers.retain(|_, driver| driver.strong_count() > 0);
+        }
+        self.touch();
+    }
+
+    /// 有没有会话在用、要用变了：重算从什么时候起闲着。
+    fn touch(&self) {
+        let used = !lock(&self.drivers).is_empty() || self.wanted.load(Ordering::SeqCst);
+        let mut since = lock(&self.idle_since);
+        match (used, *since) {
+            (true, _) => *since = None,
+            (false, None) => *since = Some(Instant::now()),
+            (false, Some(_)) => {}
         }
     }
 
@@ -260,6 +276,22 @@ impl Server {
         if let Some(servers) = servers.as_mut() {
             servers.retain(|_, server| !std::ptr::eq(Arc::as_ptr(server), self));
         }
+    }
+
+    /// 闲了 [`IDLE_STOP`] 就结束，返回结束了没有。拿着 [`SERVERS`] 的锁看：[`server`] 刚把它交给要用的
+    /// 会话的，不会在这时结束。
+    fn stop_if_idle(&self) -> bool {
+        let mut servers = lock(&SERVERS);
+        if !lock(&self.idle_since).is_some_and(|since| since.elapsed() > IDLE_STOP) {
+            return false;
+        }
+        self.alive.store(false, Ordering::SeqCst);
+        if let Some(servers) = servers.as_mut() {
+            servers.retain(|_, server| !std::ptr::eq(Arc::as_ptr(server), self));
+        }
+        drop(servers);
+        self.killer.kill();
+        true
     }
 
     /// 进程没了：没被我们结束的话告诉各会话。
@@ -440,6 +472,28 @@ fn read_caps(server: &Server) -> Result<Caps> {
         steer: true,
         ..Default::default()
     })
+}
+
+/// 还有会话要用的服务留着，没有的过 [`IDLE_STOP`] 结束（[`super::Agents::keep_servers`] 隔一会儿
+/// 叫一次）。`commands`：现有 OpenCode 对话会话（休眠的、程序没在运行的也算）的预设命令。别的线程
+/// 正在启动服务（拿着锁）时这次不看。
+pub(crate) fn keep(commands: &[&str]) {
+    let servers = match SERVERS.try_lock() {
+        Ok(servers) => servers,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return,
+    };
+    let Some(servers) = servers.as_ref() else {
+        return;
+    };
+    let proxy = crate::proxy::current();
+    let wanted: std::collections::HashSet<String> = (commands.iter())
+        .map(|command| server_key(command, proxy.as_ref()))
+        .collect();
+    for (key, server) in servers {
+        server.wanted.store(wanted.contains(key), Ordering::SeqCst);
+        server.touch();
+    }
 }
 
 /// 常驻进程退出前：结束全部服务，结束完才返回（服务不读标准输入，我们退出了它也不走）。

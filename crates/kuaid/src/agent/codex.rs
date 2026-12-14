@@ -1,18 +1,22 @@
 //! 驱动 Codex：`codex app-server`，JSON-RPC 一行一条（不带 `jsonrpc` 字段）。
 //!
-//! - 启动：`initialize` → `initialized` → `thread/start`（或 `thread/resume` 接着原来的会话），握手在
-//!   [`start`] 里同步做完，拿到会话号再交出去。
+//! - 服务（[`Server`]）：同一个预设命令（和代理）的会话共用一个 `app-server`，启动时做完 `initialize`；
+//!   一个会话是里面的一个线程（thread），通知、请求按 `threadId` 分给各会话。会话结束、休眠只退订自己
+//!   的线程，服务留着：下一句话、新会话不用再等它启动。还有会话要用（休眠的、程序没在运行的也算，
+//!   见 [`keep`]）就一直留着，没有了过 [`IDLE_STOP`] 才结束。
+//! - 会话：`thread/start`（或 `thread/resume` 接着原来的会话），拿到会话号再交出去。
 //! - 一句话一个 `turn/start`；干活时说的用 `turn/steer` 插进这一轮。
 //! - 批准、提问是 Codex 发来的请求（`item/commandExecution/requestApproval` 这些），回答用同一个编号。
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Write as _};
+use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::agent::{
     Answer, Ask, AskKind, Body, Caps, Choice, ChoiceKind, Command, EditOp, Fail, FileEdit,
     ItemStatus, Limit, Mode, Model, Question, QuestionOption, Retry, Set, Status, Tier, Todo,
@@ -23,8 +27,12 @@ use serde_json::{Value, json};
 
 use super::{Delivery, Driver, Message, Sink, StartArgs, lock, now_ms, shell};
 
-/// 握手每一步最多等多久（`thread/start` 要等 MCP 服务起来）
+/// 握手每一步、开线程、问模型最多等多久（`thread/start` 要等 MCP 服务起来）
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(90);
+/// 没有会话在用、也没有会话要用以后，服务留多久
+const IDLE_STOP: Duration = Duration::from_secs(300);
+/// 多久看一次服务该不该停
+const IDLE_CHECK: Duration = Duration::from_secs(30);
 /// 命令、工具的输出最多留这么多（尾部）
 const OUTPUT_MAX: usize = 64 * 1024;
 
@@ -174,26 +182,566 @@ fn client_info() -> Value {
     json!({ "clientInfo": { "name": "kuai", "title": "Kuai", "version": env!("CARGO_PKG_VERSION") } })
 }
 
-pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
-    let (tree, pipes) = crate::launch_env::spawn(
-        &start.command,
-        &["app-server".to_string()],
-        &start.cwd,
-        &[],
-        &super::kuai_env(start),
-    )?;
-    let killer = tree.killer();
-    let mut stdin = pipes.stdin.context(tr("无法获取标准输入"))?;
-    let stdout = pipes.stdout.context(tr("无法获取标准输出"))?;
-    let stderr = pipes.stderr.context(tr("无法获取标准错误"))?;
-    let tail = Arc::new(crate::launch_env::Tail::default());
-    {
-        let tail = tail.clone();
-        std::thread::spawn(move || {
-            keep_stderr(stderr, &tail.lines, crate::launch_env::text_of);
-            tail.finish();
-        });
+/// 发出去的请求等回答的。
+enum Waiter {
+    /// 会话发的：回答交给它
+    Driver(Weak<Codex>, Pending),
+    /// 有人在等（问模型、额度）
+    Call(mpsc::Sender<Result<Value, String>>),
+    /// 开线程（`thread/start`、`thread/resume`）：回答到了先登记会话再交出去，这个线程之后的通知
+    /// 都交给它
+    Open(Weak<Codex>, mpsc::Sender<Result<Value, String>>),
+    /// 不用回答（退订、停下）
+    Ignore,
+}
+
+/// 等回答等到的（[`Server::wait`]）。
+enum Waited {
+    Answer(Value),
+    /// 回了出错
+    Refused(String),
+    /// 服务没了
+    Gone,
+    /// 超时
+    Late,
+}
+
+/// 一个 `codex app-server`（见模块说明）。
+struct Server {
+    /// 是哪套会话的（[`super::Sink::store`]）：常驻进程里只有一套；单元测试里各个 `Agents` 各用各的，
+    /// 结束时只结束自己的
+    store: Option<PathBuf>,
+    /// 同一套会话里按什么分（[`server_key`]）
+    key: String,
+    stdin: Mutex<ChildStdin>,
+    next_id: AtomicU64,
+    waiters: Mutex<HashMap<u64, Waiter>>,
+    /// 线程号 → 会话的驱动
+    drivers: Mutex<HashMap<String, Weak<Codex>>>,
+    killer: fr_core::exec::Killer,
+    alive: AtomicBool,
+    tail: Arc<crate::launch_env::Tail>,
+    /// `initialize` 报的版本
+    version: String,
+    /// Codex 本体的程序文件和它的修改时刻：装了新版的，新会话换新的服务（[`Server::stale`]）
+    program: Option<(PathBuf, SystemTime)>,
+    /// 装了新版、换下来了：新会话不再用它，正在用的会话用到结束
+    retired: AtomicBool,
+    /// 还有会话要用（[`keep`]）
+    wanted: AtomicBool,
+    /// 从什么时候起没有会话在用、也没有会话要用
+    idle_since: Mutex<Option<Instant>>,
+}
+
+static SERVERS: Mutex<Vec<Arc<Server>>> = Mutex::new(Vec::new());
+
+/// 服务按什么分：预设命令，和启动时的代理（代理的环境变量在启动服务时定：改了代理的另起一个，新会话
+/// 用新的，旧的没人用了自己停）。
+fn server_key(command: &str, proxy: Option<&fr_core::proxy::Proxy>) -> String {
+    match proxy {
+        Some(proxy) => format!("{command}\n{}", proxy.url),
+        None => command.to_string(),
     }
+}
+
+/// 会话存在 `store` 下、用预设命令 `command` 的服务；没有就启动一个。装了新版的：旧的留给正在用它的
+/// 会话，新会话换新的。
+fn server(command: &str, store: Option<&Path>) -> Result<Arc<Server>> {
+    let key = server_key(command, crate::proxy::current().as_ref());
+    let mut servers = lock(&SERVERS);
+    servers.retain(|server| server.alive.load(Ordering::SeqCst));
+    let found = (servers.iter())
+        .find(|server| server.store.as_deref() == store && server.key == key && !server.retired());
+    if let Some(found) = found {
+        if !found.stale() {
+            // 交出去以后马上要用：这时不算闲着（闲着的结束也拿着这把锁，见 [`Server::stop_if_idle`]）
+            *lock(&found.idle_since) = None;
+            return Ok(found.clone());
+        }
+        crate::daemon::log("Codex 已更新，对话会话换用新版的服务");
+        found.retired.store(true, Ordering::SeqCst);
+        found.wanted.store(false, Ordering::SeqCst);
+        found.touch();
+    }
+    let server = Server::start(command, store, key)?;
+    servers.push(server.clone());
+    Ok(server)
+}
+
+/// 这个预设命令正在运行的服务（不启动；哪套会话的都行）。
+fn running(command: &str) -> Option<Arc<Server>> {
+    let key = server_key(command, crate::proxy::current().as_ref());
+    let servers = lock(&SERVERS);
+    (servers.iter())
+        .find(|server| {
+            server.key == key
+                && server.alive.load(Ordering::SeqCst)
+                && !server.retired()
+                && !server.stale()
+        })
+        .cloned()
+}
+
+/// 还有会话要用的服务留着，没有的过 [`IDLE_STOP`] 结束（[`super::Agents::keep_servers`] 隔一会儿
+/// 叫一次）。`commands`：存在 `store` 下的 Codex 对话会话（休眠的、程序没在运行的也算）的预设命令。
+/// 别的线程正在启动服务（拿着锁）时这次不看。
+pub(crate) fn keep(store: Option<&Path>, commands: &[&str]) {
+    let servers = match SERVERS.try_lock() {
+        Ok(servers) => servers,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return,
+    };
+    let proxy = crate::proxy::current();
+    let wanted: HashSet<String> = (commands.iter())
+        .map(|command| server_key(command, proxy.as_ref()))
+        .collect();
+    for server in (servers.iter()).filter(|server| server.store.as_deref() == store) {
+        let keep = !server.retired() && wanted.contains(&server.key);
+        server.wanted.store(keep, Ordering::SeqCst);
+        server.touch();
+    }
+}
+
+/// 常驻进程退出前：结束存在 `store` 下的那套会话的全部服务，结束完才返回。
+pub(crate) fn stop_all(store: Option<&Path>) {
+    let servers: Vec<Arc<Server>> = {
+        let mut all = lock(&SERVERS);
+        let (mine, others) = (all.drain(..)).partition(|server| server.store.as_deref() == store);
+        *all = others;
+        mine
+    };
+    for server in servers {
+        server.alive.store(false, Ordering::SeqCst);
+        server.killer.kill_wait();
+    }
+}
+
+impl Server {
+    /// 启动、做完 `initialize`（最多等 [`HANDSHAKE_WAIT`]）。服务在家目录里运行，各会话的目录开线程
+    /// 时给；会话编号（`KUAI_TERM`）按线程设（见 [`start`]）。
+    fn start(command: &str, store: Option<&Path>, key: String) -> Result<Arc<Server>> {
+        let home = PathBuf::from(fr_core::dir::home());
+        let (tree, pipes) =
+            crate::launch_env::spawn(command, &["app-server".to_string()], &home, &[], &[])?;
+        let killer = tree.killer();
+        let mut stdin = pipes.stdin.context(tr("无法获取标准输入"))?;
+        let stdout = pipes.stdout.context(tr("无法获取标准输出"))?;
+        let stderr = pipes.stderr.context(tr("无法获取标准错误"))?;
+        let tail = Arc::new(crate::launch_env::Tail::default());
+        {
+            let tail = tail.clone();
+            std::thread::spawn(move || {
+                keep_stderr(stderr, &tail.lines, crate::launch_env::text_of);
+                tail.finish();
+            });
+        }
+        let mut lines = Lines {
+            reader: BufReader::new(stdout),
+        };
+        let shaken = handshake(
+            &mut stdin,
+            &mut lines,
+            &[(1, "initialize", client_info())],
+            &killer,
+        );
+        let results = match shaken {
+            Ok(done) => done,
+            Err(err) => {
+                killer.kill();
+                let tail = tail.settled().join("\n");
+                match tail.is_empty() {
+                    true => return Err(err),
+                    false => bail!("{err:#}\n{tail}"),
+                }
+            }
+        };
+        let version = results[0]["userAgent"]
+            .as_str()
+            .and_then(|agent| agent.split('/').nth(1))
+            .and_then(|rest| rest.split_whitespace().next())
+            .unwrap_or_default()
+            .to_string();
+        let program = killer.pid().and_then(program_file);
+        let server = Arc::new(Server {
+            store: store.map(Path::to_path_buf),
+            key,
+            stdin: Mutex::new(stdin),
+            next_id: AtomicU64::new(10),
+            waiters: Mutex::default(),
+            drivers: Mutex::default(),
+            killer,
+            alive: AtomicBool::new(true),
+            tail: tail.clone(),
+            version,
+            program,
+            retired: AtomicBool::new(false),
+            wanted: AtomicBool::new(false),
+            idle_since: Mutex::new(Some(Instant::now())),
+        });
+        // 读输出，读到头了（进程没了）告诉各会话
+        {
+            let server = server.clone();
+            std::thread::spawn(move || {
+                let mut reader = lines.reader;
+                let mut line = String::new();
+                loop {
+                    match crate::launch_env::read_json_line(&mut reader, &mut line) {
+                        Ok(false) | Err(_) => break,
+                        Ok(true) => {}
+                    }
+                    super::debug_log("codex", line.trim_end());
+                    if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                        server.on_line(&value);
+                    }
+                }
+                let status = tree.wait();
+                server.died(status.is_ok_and(|status| status.success()));
+            });
+        }
+        // 没有会话在用、也没有会话要用，过一会儿结束
+        {
+            let weak = Arc::downgrade(&server);
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(IDLE_CHECK);
+                    let Some(server) = weak.upgrade() else {
+                        return;
+                    };
+                    if !server.alive.load(Ordering::SeqCst) || server.stop_if_idle() {
+                        return;
+                    }
+                }
+            });
+        }
+        Ok(server)
+    }
+
+    fn retired(&self) -> bool {
+        self.retired.load(Ordering::SeqCst)
+    }
+
+    /// 装了新版（程序文件换了、没了）。认不出程序文件的当没换。
+    fn stale(&self) -> bool {
+        let Some((path, at)) = &self.program else {
+            return false;
+        };
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .map_or(true, |now| now != *at)
+    }
+
+    /// 有没有会话在用、要用变了：重算从什么时候起闲着。
+    fn touch(&self) {
+        let used = !lock(&self.drivers).is_empty() || self.wanted.load(Ordering::SeqCst);
+        let mut since = lock(&self.idle_since);
+        match (used, *since) {
+            (true, _) => *since = None,
+            (false, None) => *since = Some(Instant::now()),
+            (false, Some(_)) => {}
+        }
+    }
+
+    fn write(&self, value: &Value) -> Result<()> {
+        write_line(&mut lock(&self.stdin), value)
+    }
+
+    /// 发一个请求，回答交给 `waiter`。返回请求编号。
+    fn request(&self, method: &str, params: Value, waiter: Waiter) -> Result<u64> {
+        if !self.alive.load(Ordering::SeqCst) {
+            bail!(tr("程序已退出"));
+        }
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        lock(&self.waiters).insert(id, waiter);
+        let written = self.write(&json!({ "id": id, "method": method, "params": params }));
+        if written.is_err() {
+            lock(&self.waiters).remove(&id);
+        }
+        written.map(|()| id)
+    }
+
+    /// 发一个请求，等它的回答（最多 [`HANDSHAKE_WAIT`]）。
+    fn call(&self, method: &str, params: Value) -> Result<Value> {
+        let (tx, rx) = mpsc::channel();
+        self.request(method, params, Waiter::Call(tx))?;
+        self.answer(self.wait(&rx))
+    }
+
+    /// 给会话 `driver` 开线程（`thread/start`、`thread/resume`）：回答到了已经登记好，之后这个线程的
+    /// 通知都交给它。等不到的（超时、服务没了）报错；超时以后才回的线程退订掉。
+    fn open(&self, driver: &Arc<Codex>, method: &str, params: Value) -> Result<Value> {
+        let (tx, rx) = mpsc::channel();
+        self.request(method, params, Waiter::Open(Arc::downgrade(driver), tx))?;
+        let waited = self.wait(&rx);
+        // 一直不回的服务可能卡住了：新会话换一个（正在用它的会话照旧）
+        if matches!(waited, Waited::Late) {
+            self.retired.store(true, Ordering::SeqCst);
+            self.wanted.store(false, Ordering::SeqCst);
+            self.touch();
+        }
+        self.answer(waited)
+    }
+
+    /// 等回答，最多 [`HANDSHAKE_WAIT`]。
+    fn wait(&self, rx: &mpsc::Receiver<Result<Value, String>>) -> Waited {
+        let begun = Instant::now();
+        loop {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(Ok(value)) => return Waited::Answer(value),
+                Ok(Err(error)) => return Waited::Refused(error),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Waited::Gone,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if !self.alive.load(Ordering::SeqCst) {
+                        return Waited::Gone;
+                    }
+                    if begun.elapsed() >= HANDSHAKE_WAIT {
+                        return Waited::Late;
+                    }
+                }
+            }
+        }
+    }
+
+    fn answer(&self, waited: Waited) -> Result<Value> {
+        match waited {
+            Waited::Answer(value) => Ok(value),
+            Waited::Refused(error) => bail!("{error}"),
+            Waited::Gone => Err(self.exited()),
+            Waited::Late => bail!(tr("Codex 未响应")),
+        }
+    }
+
+    /// 服务没了：带上它最后写的几行。
+    fn exited(&self) -> anyhow::Error {
+        let tail = self.tail.settled().join("\n");
+        match tail.is_empty() {
+            true => anyhow!(tr("程序已退出")),
+            false => anyhow!("{}\n{tail}", tr("程序已退出")),
+        }
+    }
+
+    fn driver(&self, thread: &str) -> Option<Arc<Codex>> {
+        lock(&self.drivers).get(thread).and_then(Weak::upgrade)
+    }
+
+    fn drivers_now(&self) -> Vec<Arc<Codex>> {
+        (lock(&self.drivers).values())
+            .filter_map(Weak::upgrade)
+            .collect()
+    }
+
+    fn register(&self, thread: &str, driver: &Arc<Codex>) {
+        let replaced = lock(&self.drivers).insert(thread.to_string(), Arc::downgrade(driver));
+        if replaced.is_some_and(|old| old.strong_count() > 0) {
+            super::debug_log("codex", &format!("线程 {thread} 换了会话"));
+        }
+        self.touch();
+    }
+
+    /// 会话 `driver` 不再用线程 `thread`（换成别的会话的不动）。
+    fn unregister(&self, thread: &str, driver: &Weak<Codex>) {
+        {
+            let mut drivers = lock(&self.drivers);
+            if drivers.get(thread).is_some_and(|now| now.ptr_eq(driver)) {
+                drivers.remove(thread);
+            }
+            drivers.retain(|_, driver| driver.strong_count() > 0);
+        }
+        self.touch();
+    }
+
+    fn on_line(&self, value: &Value) {
+        let has_method = value.get("method").is_some();
+        match (has_method, value.get("id").filter(|id| !id.is_null())) {
+            (false, Some(id)) => self.on_response(id, value),
+            (true, Some(_)) => self.on_request(value),
+            (true, None) => self.on_notification(value),
+            (false, None) => {}
+        }
+    }
+
+    /// 我们发的请求的回答。
+    fn on_response(&self, id: &Value, value: &Value) {
+        let Some(waiter) = id.as_u64().and_then(|id| lock(&self.waiters).remove(&id)) else {
+            return;
+        };
+        let error =
+            (value.get("error")).map(|e| e["message"].as_str().unwrap_or("error").to_string());
+        let result = &value["result"];
+        let answer = || match &error {
+            Some(error) => Err(error.clone()),
+            None => Ok(result.clone()),
+        };
+        match waiter {
+            Waiter::Driver(driver, pending) => {
+                if let Some(driver) = driver.upgrade() {
+                    driver.on_response(pending, result, error);
+                }
+            }
+            Waiter::Call(tx) => {
+                let _ = tx.send(answer());
+            }
+            Waiter::Open(driver, tx) => {
+                let thread = result["thread"]["id"].as_str().unwrap_or_default();
+                if error.is_none() && !thread.is_empty() {
+                    match driver.upgrade() {
+                        Some(driver) => {
+                            lock(&driver.handler).thread = thread.to_string();
+                            self.register(thread, &driver);
+                        }
+                        // 等的那边已经不等了：这个线程不要了
+                        None => {
+                            let params = json!({ "threadId": thread });
+                            let _ = self.request("thread/unsubscribe", params, Waiter::Ignore);
+                        }
+                    }
+                }
+                let _ = tx.send(answer());
+            }
+            Waiter::Ignore => {}
+        }
+    }
+
+    /// Codex 发来的请求（批准、提问）：交给线程的会话。不认得的线程（已退订）、不带线程的（换登录
+    /// 凭据这类）回绝。
+    fn on_request(&self, value: &Value) {
+        let thread = value["params"]["threadId"].as_str().unwrap_or_default();
+        let replies = match self.driver(thread) {
+            Some(driver) => driver.on_request(value),
+            None => vec![json!({
+                "id": value["id"],
+                "error": {
+                    "code": -32601,
+                    "message": format!("unsupported: {}", value["method"].as_str().unwrap_or_default()),
+                },
+            })],
+        };
+        for reply in replies {
+            let _ = self.write(&reply);
+        }
+    }
+
+    /// 通知：带线程的交给那个会话，不带的（额度变了这类）各会话都给。还没登记的线程（开线程的回答
+    /// 到之前）的不要。
+    fn on_notification(&self, value: &Value) {
+        let params = &value["params"];
+        match (params["threadId"].as_str()).or_else(|| params["thread"]["id"].as_str()) {
+            Some(thread) => {
+                if let Some(driver) = self.driver(thread) {
+                    driver.on_notification(value);
+                }
+            }
+            None => {
+                for driver in self.drivers_now() {
+                    driver.on_global(value);
+                }
+            }
+        }
+    }
+
+    /// 进程没了：不再等回答；在用的会话没被我们结束的，告诉它们（`clean`：好好退出的不算出错）。出错
+    /// 只写给在干活、等回答的会话：闲着的会话下一句话另起服务接着，用不着看这个。
+    fn died(&self, clean: bool) {
+        let expected = !self.alive.swap(false, Ordering::SeqCst);
+        // 放掉等着的：在等回答的马上知道服务没了
+        let waiters = std::mem::take(&mut *lock(&self.waiters));
+        drop(waiters);
+        let drivers: Vec<Arc<Codex>> = (lock(&self.drivers).drain())
+            .filter_map(|(_, driver)| driver.upgrade())
+            .collect();
+        let tail = self.tail.settled().join("\n");
+        for driver in drivers {
+            if driver.killed.load(Ordering::SeqCst) {
+                continue;
+            }
+            let busy = {
+                let handler = lock(&driver.handler);
+                handler.turn.is_some() || !handler.asks.is_empty()
+            };
+            let error = match (expected || clean || !busy, tail.is_empty()) {
+                (true, _) => None,
+                (false, true) => Some(tr("程序意外退出").to_string()),
+                (false, false) => Some(tail.clone()),
+            };
+            driver.sink.exited(error);
+        }
+        lock(&SERVERS).retain(|server| !std::ptr::eq(Arc::as_ptr(server), self));
+    }
+
+    fn stop(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        self.killer.kill();
+        lock(&SERVERS).retain(|server| !std::ptr::eq(Arc::as_ptr(server), self));
+    }
+
+    /// 闲了 [`IDLE_STOP`] 就结束，返回结束了没有。拿着 [`SERVERS`] 的锁看：[`server`] 刚把它交给要用的
+    /// 会话的，不会在这时结束。
+    fn stop_if_idle(&self) -> bool {
+        let mut servers = lock(&SERVERS);
+        if !lock(&self.idle_since).is_some_and(|since| since.elapsed() > IDLE_STOP) {
+            return false;
+        }
+        self.alive.store(false, Ordering::SeqCst);
+        servers.retain(|server| !std::ptr::eq(Arc::as_ptr(server), self));
+        drop(servers);
+        crate::daemon::log("Codex 服务闲置，已结束");
+        self.killer.kill();
+        true
+    }
+}
+
+/// 测试用：这个预设命令在用的服务的进程号，和从什么时候起闲着（多久了；有会话在用、要用的是 None）。
+#[cfg(test)]
+pub(super) fn server_state(command: &str) -> Option<(u32, Option<Duration>)> {
+    let server = running(command)?;
+    let pid = server.killer.pid()?;
+    let idle = lock(&server.idle_since).map(|since| since.elapsed());
+    Some((pid, idle))
+}
+
+/// 测试用：经在运行的服务永久删掉 Codex 的线程 `thread`（真程序测试留下的会话）。
+#[cfg(test)]
+pub(super) fn delete_thread(command: &str, thread: &str) -> Result<()> {
+    let server = running(command).context("没有在运行的服务")?;
+    server.call("thread/delete", json!({ "threadId": thread }))?;
+    Ok(())
+}
+
+/// 服务里 Codex 本体（不是外面包的 cmd、shell、node）的程序文件和它的修改时刻：装了新版就变了。
+/// `root` 是启动的那个进程。
+fn program_file(root: u32) -> Option<(PathBuf, SystemTime)> {
+    let procs = crate::term::Procs::take();
+    let below = crate::term::descendants(&procs, root);
+    std::iter::once(root).chain(below).find_map(|pid| {
+        let path = PathBuf::from(process_file(pid)?);
+        let name = path.file_stem()?.to_str()?.to_ascii_lowercase();
+        if name != "codex" {
+            return None;
+        }
+        let at = std::fs::metadata(&path)
+            .and_then(|meta| meta.modified())
+            .ok()?;
+        Some((path, at))
+    })
+}
+
+#[cfg(windows)]
+fn process_file(pid: u32) -> Option<String> {
+    crate::term::process_image(pid)
+}
+
+#[cfg(target_os = "linux")]
+fn process_file(pid: u32) -> Option<String> {
+    let path = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    Some(path.to_string_lossy().into_owned())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn process_file(_pid: u32) -> Option<String> {
+    None
+}
+
+pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
+    let server = server(&start.command, sink.store().as_deref())?;
     let policy = policy(&start.mode);
     let cwd = start.cwd.to_string_lossy().to_string();
     let mut thread = json!({
@@ -208,53 +756,57 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
     if !start.tier.is_empty() {
         thread["serviceTier"] = json!(start.tier);
     }
-    // 自动压缩阈值：只改这个会话（不动 config.toml）
+    // 只改这个会话的设置（不动 config.toml）：自动压缩阈值；程序运行的命令带上会话编号（服务几个会话
+    // 共用，环境变量按线程设）
+    let mut config = serde_json::Map::new();
     if start.prefs.compact_at > 0 {
-        thread["config"] = json!({ "model_auto_compact_token_limit": start.prefs.compact_at });
+        config.insert(
+            "model_auto_compact_token_limit".into(),
+            json!(start.prefs.compact_at),
+        );
+    }
+    for (name, value) in super::kuai_env(start) {
+        config.insert(format!("shell_environment_policy.set.{name}"), json!(value));
+    }
+    if !config.is_empty() {
+        thread["config"] = Value::Object(config);
     }
     let (method, params) = match start.resume.is_empty() {
         true => ("thread/start", thread),
         false => {
             let mut params = thread;
             params["threadId"] = json!(start.resume);
+            // 对话 Kuai 自己存着，不用 Codex 把整段记录再发一遍（长对话很大）
+            params["excludeTurns"] = json!(true);
             ("thread/resume", params)
         }
     };
-    let mut lines = Lines {
-        reader: BufReader::new(stdout),
-    };
-    let shaken = handshake(
-        &mut stdin,
-        &mut lines,
-        &[(1, "initialize", client_info()), (2, method, params)],
-        &killer,
-    );
-    let results = match shaken {
-        Ok(done) => done,
-        Err(err) => {
-            killer.kill();
-            let tail = tail.settled().join("\n");
-            match tail.is_empty() {
-                true => return Err(err),
-                false => bail!("{err:#}\n{tail}"),
-            }
-        }
-    };
-    let version = results[0]["userAgent"]
-        .as_str()
-        .and_then(|agent| agent.split('/').nth(1))
-        .and_then(|rest| rest.split_whitespace().next())
-        .unwrap_or_default()
-        .to_string();
-    let thread_id = results[1]["thread"]["id"]
-        .as_str()
-        .context(tr("Codex 未返回会话 ID"))?
-        .to_string();
+    let codex = Arc::new_cyclic(|me| Codex {
+        me: me.clone(),
+        server: server.clone(),
+        handler: Mutex::new(Handler {
+            command: start.command.clone(),
+            ..Default::default()
+        }),
+        killed: AtomicBool::new(false),
+        sink: sink.clone(),
+        settings: Mutex::new(Settings {
+            model: start.model.clone(),
+            effort: start.effort.clone(),
+            mode: start.mode.clone(),
+            tier: start.tier.clone(),
+        }),
+    });
+    let result = server.open(&codex, method, params)?;
+    let thread_id = codex.thread();
+    if thread_id.is_empty() {
+        bail!(tr("Codex 未返回会话 ID"));
+    }
     // 实际的速度档：没指定时是配置里的；模型不支持指定的那档时 Codex 去掉它（标准）
-    let tier = tier_of(&results[1]["serviceTier"]);
+    let tier = tier_of(&result["serviceTier"]);
     sink.info(|info| {
         info.session = thread_id.clone();
-        info.version = version.clone();
+        info.version = server.version.clone();
         if info.mode.is_empty() {
             info.mode = "auto".into();
         }
@@ -268,60 +820,8 @@ pub(crate) fn start(sink: Sink, start: &StartArgs) -> Result<Arc<dyn Driver>> {
     if sink.current().status == Status::Starting {
         sink.status(Status::Idle);
     }
-    let codex = Arc::new(Codex {
-        inner: Mutex::new(Inner {
-            stdin,
-            next_id: 10,
-            pending: HashMap::new(),
-            handler: Handler {
-                thread: thread_id,
-                cwd,
-                command: start.command.clone(),
-                ..Default::default()
-            },
-        }),
-        killer,
-        killed: AtomicBool::new(false),
-        sink: sink.clone(),
-        settings: Mutex::new(Settings {
-            model: start.model.clone(),
-            effort: start.effort.clone(),
-            mode: start.mode.clone(),
-            tier: start.tier.clone(),
-        }),
-    });
-    {
-        let codex = codex.clone();
-        std::thread::spawn(move || {
-            let mut reader = lines.reader;
-            let mut line = String::new();
-            loop {
-                match crate::launch_env::read_json_line(&mut reader, &mut line) {
-                    Ok(false) | Err(_) => break,
-                    Ok(true) => {}
-                }
-                super::debug_log("codex", line.trim_end());
-                if let Ok(value) = serde_json::from_str::<Value>(&line) {
-                    codex.on_line(&value);
-                }
-            }
-            let status = tree.wait();
-            if codex.killed.load(Ordering::SeqCst) {
-                return;
-            }
-            let failed = !status.as_ref().is_ok_and(|status| status.success());
-            let tail = tail.settled().join("\n");
-            let error = match (failed, tail.is_empty()) {
-                (false, _) => None,
-                (true, true) => Some(tr("程序意外退出").to_string()),
-                (true, false) => Some(tail),
-            };
-            codex.sink.exited(error);
-        });
-    }
     codex.request("model/list", json!({}), Pending::Models)?;
     codex.request("account/rateLimits/read", json!({}), Pending::Limits)?;
-    let cwd = lock(&codex.inner).handler.cwd.clone();
     codex.request(
         "skills/list",
         json!({ "cwds": [cwd.clone()] }),
@@ -362,49 +862,23 @@ fn skills_of(result: &Value) -> (Vec<(String, String)>, Vec<Command>) {
     (skills, commands)
 }
 
-/// 新建会话页列模型、技能用：启动一次、问 `model/list` 和用户的技能（仓库里的开了会话才有），
-/// 读完就结束。
-pub(crate) fn probe(command: &str) -> Result<Caps> {
-    let home = std::path::PathBuf::from(fr_core::dir::home());
-    let (tree, pipes) =
-        crate::launch_env::spawn(command, &["app-server".to_string()], &home, &[], &[])?;
-    let killer = tree.killer();
-    std::thread::spawn(move || {
-        let _ = tree.wait();
-    });
-    let mut stdin = pipes.stdin.context(tr("无法获取标准输入"))?;
-    let stdout = pipes.stdout.context(tr("无法获取标准输出"))?;
-    let mut lines = Lines {
-        reader: BufReader::new(stdout),
-    };
-    let shaken = handshake(
-        &mut stdin,
-        &mut lines,
-        &[
-            (1, "initialize", client_info()),
-            (2, "model/list", json!({})),
-        ],
-        &killer,
-    );
+/// 新建会话页列模型、技能用：问共用的服务（没有就启动，接着开的会话不用再等它）`model/list` 和用户的
+/// 技能（仓库里的开了会话才有）。
+pub(crate) fn probe(command: &str, store: Option<&Path>) -> Result<Caps> {
+    let server = server(command, store)?;
+    let home = fr_core::dir::home();
+    let listed = server.call("model/list", json!({}))?;
     // 技能、配置问不到（旧版没有这些方法）不影响模型列表
-    let skills = shaken.is_ok().then(|| {
-        let ask = json!({ "cwds": [home.to_string_lossy()] });
-        handshake(&mut stdin, &mut lines, &[(3, "skills/list", ask)], &killer)
-    });
-    let config = shaken.is_ok().then(|| {
-        let ask = json!({ "cwd": home.to_string_lossy() });
-        handshake(&mut stdin, &mut lines, &[(4, "config/read", ask)], &killer)
-    });
-    killer.kill();
-    let results = shaken?;
+    let skills = server.call("skills/list", json!({ "cwds": [home] }));
+    let config = server.call("config/read", json!({ "cwd": home }));
     let commands = match skills {
-        Some(Ok(skills)) => skills_of(&skills[0]).1,
-        _ => Vec::new(),
+        Ok(skills) => skills_of(&skills).1,
+        Err(_) => Vec::new(),
     };
-    let models = models(&results[1]);
+    let models = models(&listed);
     let tier = match config {
-        Some(Ok(config)) => config_tier(&config[0], &models),
-        _ => String::new(),
+        Ok(config) => config_tier(&config, &models),
+        Err(_) => String::new(),
     };
     Ok(Caps {
         models,
@@ -415,10 +889,15 @@ pub(crate) fn probe(command: &str) -> Result<Caps> {
     })
 }
 
-/// 额度（`quota.get`，见 `quota.rs`）：启动一次 `app-server`，返回 `account/read`、
-/// `account/rateLimits/read` 的回答（不花额度）。
+/// 额度（`quota.get`，见 `quota.rs`）：`account/read`、`account/rateLimits/read` 的回答（不花额度）。
+/// 有在运行的服务就问它，没有的启动一次、问完结束（额度隔几分钟问一次，不为它留着服务）。
 pub(crate) fn usage(command: &str) -> Result<(Value, Value)> {
-    let home = std::path::PathBuf::from(fr_core::dir::home());
+    if let Some(server) = running(command) {
+        let account = server.call("account/read", json!({}))?;
+        let limits = server.call("account/rateLimits/read", json!({}))?;
+        return Ok((account, limits));
+    }
+    let home = PathBuf::from(fr_core::dir::home());
     let (tree, pipes) =
         crate::launch_env::spawn(command, &["app-server".to_string()], &home, &[], &[])?;
     let killer = tree.killer();
@@ -548,64 +1027,66 @@ struct Settings {
     tier: String,
 }
 
+/// 一个会话：服务里的一个线程（线程号在 [`Handler::thread`]）。
 struct Codex {
-    inner: Mutex<Inner>,
-    killer: fr_core::exec::Killer,
+    me: Weak<Codex>,
+    server: Arc<Server>,
+    handler: Mutex<Handler>,
     killed: AtomicBool,
     sink: Sink,
     settings: Mutex<Settings>,
 }
 
-struct Inner {
-    stdin: ChildStdin,
-    next_id: u64,
-    pending: HashMap<u64, Pending>,
-    handler: Handler,
-}
-
 impl Codex {
     fn request(&self, method: &str, params: Value, pending: Pending) -> Result<()> {
-        let mut inner = lock(&self.inner);
-        inner.next_id += 1;
-        let id = inner.next_id;
-        inner.pending.insert(id, pending);
-        write_line(
-            &mut inner.stdin,
-            &json!({ "id": id, "method": method, "params": params }),
-        )
+        let waiter = Waiter::Driver(self.me.clone(), pending);
+        self.server.request(method, params, waiter).map(|_| ())
     }
 
-    fn on_line(&self, value: &Value) {
+    fn thread(&self) -> String {
+        lock(&self.handler).thread.clone()
+    }
+
+    fn on_response(&self, pending: Pending, result: &Value, error: Option<String>) {
         self.sink.alive();
-        let mut inner = lock(&self.inner);
-        let has_method = value.get("method").is_some();
-        let has_id = value.get("id").is_some_and(|id| !id.is_null());
-        if !has_method && has_id {
-            // 我们发的请求的回答
-            let Some(pending) = value["id"]
-                .as_u64()
-                .and_then(|id| inner.pending.remove(&id))
-            else {
-                return;
-            };
-            let error = value
-                .get("error")
-                .map(|e| e["message"].as_str().unwrap_or("error").to_string());
-            inner
-                .handler
-                .on_response(&self.sink, pending, &value["result"], error);
+        lock(&self.handler).on_response(&self.sink, pending, result, error);
+    }
+
+    /// Codex 发来的请求：返回要回的。
+    fn on_request(&self, value: &Value) -> Vec<Value> {
+        self.sink.alive();
+        lock(&self.handler).on_request(&self.sink, value)
+    }
+
+    fn on_notification(&self, value: &Value) {
+        self.sink.alive();
+        lock(&self.handler).on_notification(&self.sink, value);
+    }
+
+    /// 不分线程的通知（额度变了这类）：不算这个会话有输出。
+    fn on_global(&self, value: &Value) {
+        lock(&self.handler).on_notification(&self.sink, value);
+    }
+
+    /// 停下这一轮（在跑的话）、退订线程，不再管它。
+    fn release(&self) {
+        let (thread, turn) = {
+            let handler = lock(&self.handler);
+            (handler.thread.clone(), handler.turn.clone())
+        };
+        if thread.is_empty() {
             return;
         }
-        let replies = match has_id {
-            true => inner.handler.on_request(&self.sink, value),
-            false => {
-                inner.handler.on_notification(&self.sink, value);
-                Vec::new()
-            }
-        };
-        for reply in replies {
-            let _ = write_line(&mut inner.stdin, &reply);
+        if let Some(turn) = turn {
+            let params = json!({ "threadId": thread, "turnId": turn });
+            let _ = self
+                .server
+                .request("turn/interrupt", params, Waiter::Ignore);
         }
+        let params = json!({ "threadId": thread });
+        let _ = self
+            .server
+            .request("thread/unsubscribe", params, Waiter::Ignore);
     }
 
     fn input(&self, message: &Message) -> Vec<Value> {
@@ -617,8 +1098,8 @@ impl Codex {
             input.push(json!({ "type": "localImage", "path": image.path.to_string_lossy() }));
         }
         // 文字里提到的技能（`$名字`）
-        let inner = lock(&self.inner);
-        for (name, path) in &inner.handler.skills {
+        let handler = lock(&self.handler);
+        for (name, path) in &handler.skills {
             if mentions(&message.text, name) {
                 input.push(json!({ "type": "skill", "name": name, "path": path }));
             }
@@ -642,8 +1123,8 @@ impl Driver for Codex {
     fn send(&self, message: &Message, how: Delivery) -> Result<()> {
         let input = self.input(message);
         let (thread, turn) = {
-            let inner = lock(&self.inner);
-            (inner.handler.thread.clone(), inner.handler.turn.clone())
+            let handler = lock(&self.handler);
+            (handler.thread.clone(), handler.turn.clone())
         };
         match (how, turn) {
             (Delivery::Steer, Some(turn)) | (Delivery::Queue, Some(turn)) => self.request(
@@ -679,12 +1160,8 @@ impl Driver for Codex {
     }
 
     fn answer(&self, ask: &Ask, answer: &Answer) -> Result<()> {
-        let mut inner = lock(&self.inner);
-        let pending = inner
-            .handler
-            .asks
-            .remove(&ask.id)
-            .context(tr("此问题已回答"))?;
+        let mut handler = lock(&self.handler);
+        let pending = handler.asks.remove(&ask.id).context(tr("此问题已回答"))?;
         let result = match &pending.kind {
             AskSource::Question => {
                 let mut answers = serde_json::Map::new();
@@ -714,18 +1191,15 @@ impl Driver for Codex {
                     .cloned()
                     .unwrap_or_else(|| json!("decline"));
                 if picked == "decline" || picked == "cancel" {
-                    inner.handler.declined.insert(pending.item.clone());
+                    handler.declined.insert(pending.item.clone());
                 }
                 json!({ "decision": picked })
             }
         };
-        let written = write_line(
-            &mut inner.stdin,
-            &json!({ "id": pending.request, "result": result }),
-        );
+        let written = (self.server).write(&json!({ "id": pending.request, "result": result }));
         // 没写进去：放回待答，卡片还能再点（同 OpenCode）
         if written.is_err() {
-            inner.handler.asks.insert(ask.id.clone(), pending);
+            handler.asks.insert(ask.id.clone(), pending);
         }
         written
     }
@@ -736,13 +1210,13 @@ impl Driver for Codex {
 
     fn interrupt(&self) -> Result<()> {
         let (thread, turn) = {
-            let inner = lock(&self.inner);
-            (inner.handler.thread.clone(), inner.handler.turn.clone())
+            let handler = lock(&self.handler);
+            (handler.thread.clone(), handler.turn.clone())
         };
         let Some(turn) = turn else {
             return Ok(());
         };
-        lock(&self.inner).handler.interrupted = true;
+        lock(&self.handler).interrupted = true;
         self.request(
             "turn/interrupt",
             json!({ "threadId": thread, "turnId": turn }),
@@ -752,7 +1226,7 @@ impl Driver for Codex {
 
     /// 压缩对话：Codex 照常报一轮（开始、压缩那一条、结束）。
     fn compact(&self) -> Result<()> {
-        let thread = lock(&self.inner).handler.thread.clone();
+        let thread = self.thread();
         self.request(
             "thread/compact/start",
             json!({ "threadId": thread }),
@@ -791,13 +1265,32 @@ impl Driver for Codex {
         Ok(())
     }
 
+    /// 结束会话（关闭、归档、休眠、转交）：服务几个会话共用，留着；这一轮在跑的先停下，再退订线程
+    /// （没人订阅的线程 Codex 从内存里卸下），下一句话时接着（`thread/resume`）。
     fn kill(&self) {
         self.killed.store(true, Ordering::SeqCst);
-        self.killer.kill();
+        self.release();
+        self.server.unregister(&self.thread(), &self.me);
     }
 
+    /// 强制结束（停不下、未响应）：服务可能卡住了，别的会话都没在干活的，服务一起结束（下一句话时
+    /// 重新启动）；有的只退订，写不进去也不等（另起线程写）。
+    fn force(&self) {
+        self.killed.store(true, Ordering::SeqCst);
+        self.server.unregister(&self.thread(), &self.me);
+        let others = self.server.drivers_now();
+        if !(others.iter()).any(|driver| lock(&driver.handler).turn.is_some()) {
+            self.server.stop();
+            return;
+        }
+        if let Some(me) = self.me.upgrade() {
+            std::thread::spawn(move || me.release());
+        }
+    }
+
+    /// 服务几个会话共用：结束会话时不跟着结束（见 [`keep`]）
     fn process(&self) -> Option<(u32, bool)> {
-        self.killer.pid().map(|pid| (pid, true))
+        self.server.killer.pid().map(|pid| (pid, false))
     }
 }
 
@@ -830,8 +1323,8 @@ struct PendingAsk {
 /// 读 Codex 的通知和请求、改会话（不碰进程，测试直接喂 JSON）。
 #[derive(Default)]
 struct Handler {
+    /// 线程号（开线程的回答到了时填上，见 [`Server::on_response`]）
     thread: String,
-    cwd: String,
     /// 正在进行的这一轮
     turn: Option<String>,
     asks: HashMap<String, PendingAsk>,
