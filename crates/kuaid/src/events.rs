@@ -320,6 +320,7 @@ fn key(id: u64, topic: Topic) -> Key {
         Topic::Archives => 2,
         Topic::Sessions => 3,
         Topic::Repo => 4,
+        Topic::Glance => 5,
     };
     (id, index)
 }
@@ -351,7 +352,11 @@ fn hide_new_agents(event: &Event, hidden: &[&str]) -> Event {
 
 /// 给订阅 `id` 的一条；`hidden`：它不认得的程序。
 fn frame_for(id: u64, event: &Event, hidden: &[&str]) -> Response {
-    match !hidden.is_empty() && matches!(event.topic, Topic::Sessions | Topic::Archives) {
+    match !hidden.is_empty()
+        && matches!(
+            event.topic,
+            Topic::Sessions | Topic::Glance | Topic::Archives
+        ) {
         true => frame(id, &hide_new_agents(event, hidden)),
         false => frame(id, event),
     }

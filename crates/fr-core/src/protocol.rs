@@ -55,6 +55,7 @@ pub const API: u32 = 1;
 /// - `ssh_pair`：SSH 页的主机当手机的跳板机（`ssh.pair.*`、`ssh.phone.*`，[`crate::pair::SshJump`]）
 /// - `acp`：通用的 ACP 程序的对话会话（`chat.open` 的 [`crate::agent::Agent::Acp`]）。没有它的
 ///   kuaid 读不了这一种程序，客户端开之前先看，说清楚要更新
+/// - `glance`：订阅主题 `glance`（[`crate::events::Topic::Glance`]，会话列表只在状态变了时推）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -78,6 +79,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_PAIR,
     CAP_SSH_PAIR,
     CAP_ACP,
+    CAP_GLANCE,
 ];
 
 /// 见 [`CAPABILITIES`]。
@@ -145,6 +147,9 @@ pub const CAP_SSH_PAIR: &str = "ssh_pair";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_ACP: &str = "acp";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_GLANCE: &str = "glance";
 
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {

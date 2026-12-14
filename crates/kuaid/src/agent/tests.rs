@@ -802,6 +802,55 @@ impl Driver for OptionsOnly {
     }
 }
 
+#[test]
+fn 列表里带上等着回答的_问的那条命令不带输出() {
+    let session = quiet_session();
+    {
+        let mut core = lock(&session.core);
+        core.state.items.push(fr_core::agent::Item {
+            id: "c1".into(),
+            body: fr_core::agent::Body::Command {
+                command: "git push".into(),
+                cwd: String::new(),
+                detail: String::new(),
+                output: "x".repeat(5000),
+                exit: None,
+                background: false,
+            },
+            ..Default::default()
+        });
+        core.state.asks.push(Ask {
+            id: "q1".into(),
+            item: "c1".into(),
+            kind: AskKind::Approve {
+                title: String::new(),
+                detail: String::new(),
+                choices: Vec::new(),
+                custom: false,
+            },
+        });
+    }
+    let ask = session
+        .list_info()
+        .agent
+        .unwrap()
+        .ask
+        .expect("带上等着回答的");
+    assert_eq!(ask.ask.id, "q1");
+    let Some(fr_core::agent::Body::Command {
+        command, output, ..
+    }) = ask.item.map(|item| item.body)
+    else {
+        panic!("带上问的那条命令");
+    };
+    assert_eq!((command.as_str(), output.as_str()), ("git push", ""));
+    lock(&session.core).state.asks.clear();
+    assert!(
+        session.list_info().agent.unwrap().ask.is_none(),
+        "答了就没有"
+    );
+}
+
 /// 弹一张批准卡。
 fn ask_approve(session: &Arc<Session>, id: &str) {
     session.sink().ask(Ask {

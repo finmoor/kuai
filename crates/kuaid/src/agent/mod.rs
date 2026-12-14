@@ -2048,7 +2048,11 @@ impl Session {
             // 通用的 ACP 程序报命令里的程序名，界面照它画图标（Qwen Code、Kimi、Copilot 有自己的）
             programs: (self.agent == Agent::Acp)
                 .then(|| vec![fr_core::preset::program_of(&self.command)]),
-            agent: Some(info.brief()),
+            agent: Some(fr_core::agent::Brief {
+                ask: (core.state.asks.first())
+                    .map(|ask| fr_core::agent::AskBrief::of(ask, &core.state.items)),
+                ..info.brief()
+            }),
             ssh: None,
             wait: info.wait.clone(),
             made: core.made.clone(),

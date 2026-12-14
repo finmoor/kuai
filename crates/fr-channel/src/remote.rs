@@ -1187,9 +1187,22 @@ impl Connection {
 
     /// 订阅这台电脑上的终端列表：先给现在的整份，之后有变化再给。
     pub fn term_watch(&self) -> TermListStream {
+        self.list_watch(Topic::Sessions)
+    }
+
+    /// 同 [`Self::term_watch`]，只在会话的状态变了时给（不跟最后一行、「还在输出」，见
+    /// [`Topic::Glance`]）：手机在后台用。主机的 kuaid 没有 `glance` 能力的照 [`Self::term_watch`]。
+    pub fn glance_watch(&self) -> TermListStream {
+        match self.can(protocol::CAP_GLANCE) {
+            true => self.list_watch(Topic::Glance),
+            false => self.list_watch(Topic::Sessions),
+        }
+    }
+
+    fn list_watch(&self, topic: Topic) -> TermListStream {
         let (tx, rx) = mpsc::unbounded();
         let pending = Pending::TermList(tx.clone(), Items::default());
-        let _cancel = self.subscribe(Topic::Sessions, pending, move |err| {
+        let _cancel = self.subscribe(topic, pending, move |err| {
             let _ = tx.unbounded_send(Err(err));
         });
         TermListStream { rx, _cancel }

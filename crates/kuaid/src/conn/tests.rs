@@ -227,6 +227,7 @@ fn 握手和未知方法() {
         protocol::CAP_PAIR,
         protocol::CAP_SSH_PAIR,
         protocol::CAP_ACP,
+        protocol::CAP_GLANCE,
     ]);
     assert_eq!(hello.capabilities, capabilities);
     assert_eq!(hello.build, "1.0.0-abc");
