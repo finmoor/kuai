@@ -1,7 +1,7 @@
 //! AI 干活时不让这台电脑睡眠（「常驻进程」里的开关，`Store::awake_off` 关掉）。
 //!
-//! 每 10 秒看一次：对话会话在启动、干活，或者终端里的 AI 程序（归档认得的那几个）最近一分钟干过活，
-//! 就挡住睡眠；都停了再过两分钟放开，干一阵停一阵的不来回切。只挡睡眠，屏幕照常关闭。
+//! 每 10 秒看一次：对话会话在启动、干活、等你确认或回答，或者终端里的 AI 程序（归档认得的那几个）
+//! 最近一分钟干过活、钩子报着等人确认，就挡住睡眠（等你的也挡：睡了就没法在手机上批）；都停了再过两分钟放开，干一阵停一阵的不来回切。只挡睡眠，屏幕照常关闭。
 //! Windows 用 `SetThreadExecutionState`（只对调用的线程算数，放在自己的线程里）；Linux 起
 //! `systemd-inhibit --what=sleep … cat`，放开时关掉它的标准输入。挡不了（没有 systemd）的，原因报给
 //! 界面，下次又有会话干活时再试。
@@ -134,12 +134,15 @@ impl Awake {
     }
 }
 
-/// 在干活的会话有几个：对话会话（启动中、干活中），最近一分钟干过活的 AI 终端。
+/// 在干活的会话有几个：对话会话（启动中、干活中、等你），最近一分钟干过活、钩子报着等人确认的 AI 终端。
 fn working(shared: &Shared) -> usize {
     let procs = Procs::take();
     let terms = (shared.terms.all().iter())
         .filter(|session| session.is_alive())
-        .filter(|session| (session.last_work()).is_some_and(|at| at.elapsed() < timing().recent))
+        .filter(|session| {
+            session.hook_state() == Some(fr_core::protocol::HookState::Asking)
+                || (session.last_work()).is_some_and(|at| at.elapsed() < timing().recent)
+        })
         .filter(|session| {
             (session.running(&procs).iter()).any(|name| crate::archive::agent_of(name).is_some())
         })
