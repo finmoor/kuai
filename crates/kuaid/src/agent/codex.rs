@@ -26,6 +26,7 @@ use fr_core::i18n::tr;
 use serde_json::{Value, json};
 
 use super::{Delivery, Driver, Message, Sink, StartArgs, lock, now_ms, shell};
+use crate::term::Procs;
 
 /// 握手每一步、开线程、问模型最多等多久（`thread/start` 要等 MCP 服务起来）
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(90);
@@ -179,7 +180,11 @@ fn write_line(stdin: &mut ChildStdin, value: &Value) -> Result<()> {
 }
 
 fn client_info() -> Value {
-    json!({ "clientInfo": { "name": "kuai", "title": "Kuai", "version": env!("CARGO_PKG_VERSION") } })
+    json!({
+        "clientInfo": { "name": "kuai", "title": "Kuai", "version": env!("CARGO_PKG_VERSION") },
+        // 后台终端（`thread/backgroundTerminals/*`）是实验接口
+        "capabilities": { "experimentalApi": true },
+    })
 }
 
 /// 发出去的请求等回答的。
@@ -461,9 +466,14 @@ impl Server {
 
     /// 发一个请求，等它的回答（最多 [`HANDSHAKE_WAIT`]）。
     fn call(&self, method: &str, params: Value) -> Result<Value> {
+        self.call_within(method, params, HANDSHAKE_WAIT)
+    }
+
+    /// 同 [`Self::call`]，最多等 `limit`。
+    fn call_within(&self, method: &str, params: Value, limit: Duration) -> Result<Value> {
         let (tx, rx) = mpsc::channel();
         self.request(method, params, Waiter::Call(tx))?;
-        self.answer(self.wait(&rx))
+        self.answer(self.wait(&rx, limit))
     }
 
     /// 给会话 `driver` 开线程（`thread/start`、`thread/resume`）：回答到了已经登记好，之后这个线程的
@@ -471,7 +481,7 @@ impl Server {
     fn open(&self, driver: &Arc<Codex>, method: &str, params: Value) -> Result<Value> {
         let (tx, rx) = mpsc::channel();
         self.request(method, params, Waiter::Open(Arc::downgrade(driver), tx))?;
-        let waited = self.wait(&rx);
+        let waited = self.wait(&rx, HANDSHAKE_WAIT);
         // 一直不回的服务可能卡住了：新会话换一个（正在用它的会话照旧）
         if matches!(waited, Waited::Late) {
             self.retired.store(true, Ordering::SeqCst);
@@ -481,8 +491,8 @@ impl Server {
         self.answer(waited)
     }
 
-    /// 等回答，最多 [`HANDSHAKE_WAIT`]。
-    fn wait(&self, rx: &mpsc::Receiver<Result<Value, String>>) -> Waited {
+    /// 等回答，最多 `limit`。
+    fn wait(&self, rx: &mpsc::Receiver<Result<Value, String>>, limit: Duration) -> Waited {
         let begun = Instant::now();
         loop {
             match rx.recv_timeout(Duration::from_millis(200)) {
@@ -493,7 +503,7 @@ impl Server {
                     if !self.alive.load(Ordering::SeqCst) {
                         return Waited::Gone;
                     }
-                    if begun.elapsed() >= HANDSHAKE_WAIT {
+                    if begun.elapsed() >= limit {
                         return Waited::Late;
                     }
                 }
@@ -1068,7 +1078,8 @@ impl Codex {
         lock(&self.handler).on_notification(&self.sink, value);
     }
 
-    /// 停下这一轮（在跑的话）、退订线程，不再管它。
+    /// 停下这一轮（在跑的话）、结束这个线程在后台跑着的命令、退订线程，不再管它。后台命令不结束的话
+    /// 一直跑到服务结束（服务几个会话共用）；休眠的会话没有后台命令（见 [`Driver::commands_running`]）。
     fn release(&self) {
         let (thread, turn) = {
             let handler = lock(&self.handler);
@@ -1083,10 +1094,10 @@ impl Codex {
                 .server
                 .request("turn/interrupt", params, Waiter::Ignore);
         }
-        let params = json!({ "threadId": thread });
-        let _ = self
-            .server
-            .request("thread/unsubscribe", params, Waiter::Ignore);
+        for method in ["thread/backgroundTerminals/clean", "thread/unsubscribe"] {
+            let params = json!({ "threadId": thread });
+            let _ = self.server.request(method, params, Waiter::Ignore);
+        }
     }
 
     fn input(&self, message: &Message) -> Vec<Value> {
@@ -1265,8 +1276,8 @@ impl Driver for Codex {
         Ok(())
     }
 
-    /// 结束会话（关闭、归档、休眠、转交）：服务几个会话共用，留着；这一轮在跑的先停下，再退订线程
-    /// （没人订阅的线程 Codex 从内存里卸下），下一句话时接着（`thread/resume`）。
+    /// 结束会话（关闭、归档、休眠、转交）：服务几个会话共用，留着；见 [`Codex::release`]。下一句话时
+    /// 接着原来的线程（`thread/resume`）。
     fn kill(&self) {
         self.killed.store(true, Ordering::SeqCst);
         self.release();
@@ -1291,6 +1302,27 @@ impl Driver for Codex {
     /// 服务几个会话共用：结束会话时不跟着结束（见 [`keep`]）
     fn process(&self) -> Option<(u32, bool)> {
         self.server.killer.pid().map(|pid| (pid, false))
+    }
+
+    /// 服务下面的命令分不出是哪个会话的：问它这个线程的后台终端。问不到的（旧版没有、出错）看服务
+    /// 下面有没有。
+    fn commands_running(&self, procs: &mut Option<Procs>) -> bool {
+        let thread = self.thread();
+        if !thread.is_empty() {
+            let params = json!({ "threadId": thread, "limit": 1 });
+            let listed = (self.server).call_within(
+                "thread/backgroundTerminals/list",
+                params,
+                Duration::from_secs(5),
+            );
+            if let Ok(listed) = listed {
+                return listed["data"]
+                    .as_array()
+                    .is_some_and(|data| !data.is_empty());
+            }
+        }
+        self.process()
+            .is_some_and(|(pid, _)| super::commands_below(pid, procs))
     }
 }
 

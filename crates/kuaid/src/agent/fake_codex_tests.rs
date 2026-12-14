@@ -1,7 +1,7 @@
 //! Codex 共用的服务（`codex.rs` 的 `Server`）整条路：kuaid 真的启动一个假的 `codex app-server`
 //! （`tests/fake_codex.py`，把收到的每条消息连同进程号记在 `log.jsonl`）。几个会话共用一个进程、会话编号
-//! 按线程设；休眠只退订线程，服务留着，下一句话在同一个进程里接着原来的线程；服务没了各会话都知道，
-//! 下一句话另起一个。没有 Python 的同假 ACP 程序（`KUAI_SKIP_FAKE_ACP=1` 明说跳过）。
+//! 按线程设；休眠只退订线程，服务留着，下一句话在同一个进程里接着原来的线程；后台有命令的不休眠（按线程
+//! 问），结束会话只清它自己的后台命令；服务没了各会话都知道，下一句话另起一个。没有 Python 的同假 ACP 程序（`KUAI_SKIP_FAKE_ACP=1` 明说跳过）。
 
 use super::*;
 use serde_json::Value;
@@ -108,6 +108,18 @@ impl Fake {
         (self.log().into_iter())
             .filter(|message| message["method"] == method)
             .collect()
+    }
+
+    /// 同 [`Self::sent`]，等到有 `n` 条（最多十秒）：发了不等回答的（退订这些）假程序收到要一会儿。
+    fn sent_wait(&self, method: &str, n: usize) -> Vec<Value> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let sent = self.sent(method);
+            if sent.len() >= n || Instant::now() >= deadline {
+                return sent;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// 服务的进程号、闲了多久（有会话在用、要用的是 None）；没有在运行的服务是 None。
@@ -230,7 +242,7 @@ fn 假_codex_休眠只退订线程_服务留着_下一句话接着原来的线�
         &slept.items.last().unwrap().body,
         Body::Notice { text, .. } if !text.contains("释放")
     ));
-    let unsubscribed = fake.sent("thread/unsubscribe");
+    let unsubscribed = fake.sent_wait("thread/unsubscribe", 1);
     assert_eq!(unsubscribed.len(), 1);
     assert_eq!(unsubscribed[0]["params"]["threadId"], thread.as_str());
     // 服务还在；会话还在（休眠的），常驻进程看过以后不算闲着
@@ -255,6 +267,44 @@ fn 假_codex_休眠只退订线程_服务留着_下一句话接着原来的线�
     // 会话都关了：没有会话要用，开始算闲着
     fake.agents.close(&a, false);
     fake.keep_until(true);
+}
+
+#[test]
+fn 假_codex_后台有命令的不休眠_结束会话只清它自己的() {
+    let Some(fake) = Fake::new("background") else {
+        return;
+    };
+    let (a, first) = fake.open("background");
+    let thread_a = wait(&first, turns(1)).info.session;
+    let (_, second) = fake.open("background");
+    wait(&second, turns(1));
+    let (_, third) = fake.open("plain");
+    let thread_c = wait(&third, turns(1)).info.session;
+    // 服务下面的命令分不出是谁的：按线程问，只有没有后台命令的休眠
+    assert_eq!(fake.agents.sleep_idle(Duration::ZERO, 30, &|_, _| false), 1);
+    assert_eq!(fake.sent("thread/backgroundTerminals/list").len(), 3);
+    assert!(lock(&third.core).state.info.slept);
+    assert!(!lock(&first.core).state.info.slept);
+    assert!(!lock(&second.core).state.info.slept);
+    // 关掉 A：先清 A 的后台命令再退订；B 的留着，还是不休眠
+    fake.agents.close(&a, false);
+    assert_eq!(fake.sent_wait("thread/unsubscribe", 2).len(), 2);
+    let log = fake.log();
+    let to_a: Vec<&str> = (log.iter())
+        .filter(|message| message["params"]["threadId"] == thread_a.as_str())
+        .filter_map(|message| message["method"].as_str())
+        .collect();
+    assert_eq!(
+        to_a[to_a.len() - 2..],
+        ["thread/backgroundTerminals/clean", "thread/unsubscribe"]
+    );
+    let cleaned: Vec<&str> = (log.iter())
+        .filter(|message| message["method"] == "thread/backgroundTerminals/clean")
+        .filter_map(|message| message["params"]["threadId"].as_str())
+        .collect();
+    assert_eq!(cleaned, [thread_c.as_str(), thread_a.as_str()]);
+    assert_eq!(fake.agents.sleep_idle(Duration::ZERO, 30, &|_, _| false), 0);
+    assert!(!lock(&second.core).state.info.slept);
 }
 
 #[test]
