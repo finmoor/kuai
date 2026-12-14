@@ -114,12 +114,18 @@ pub enum WaitWhy {
     Quiet,
 }
 
-/// 待查看的一个会话（首页「待查看」、通知）。
+/// 待查看的一个会话（首页「待查看」、通知），或者定时任务的一次运行。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct WaitingRow {
     pub host: String,
     pub host_name: String,
+    /// 会话的编号；定时任务启动失败、跑完的是运行的编号
     pub session: String,
+    /// 定时任务的哪个任务、哪一次；别的会话是空的
+    pub task: String,
+    pub run: String,
+    /// 只发通知，不进「待查看」、不计数（开着「完成时通知」的任务跑完了）
+    pub notice: bool,
     pub chat: bool,
     pub tool: Tool,
     pub title: String,
@@ -326,9 +332,15 @@ impl Board {
         };
         Some(RunTerm {
             state,
+            hook: item.info.hook,
             seen,
             last: item.info.last.clone(),
         })
+    }
+
+    /// 一个任务的定义。
+    pub(crate) fn task_def(&self, id: &str) -> Option<&fr_core::tasks::Task> {
+        self.task_file.task(id)
     }
 
     /// 看过的变了（要存），取走这个标记。
@@ -370,19 +382,94 @@ impl Board {
         }
     }
 
-    /// 待查看的有几个（主机列表、切换主机的小圆点）。
+    /// 待查看的有几个（主机列表、切换主机的小圆点）：会话，加上定时任务要人处理的运行。
     pub fn waiting(&self, online: bool) -> u32 {
         let (now, now_ms) = (Instant::now(), now_ms());
-        self.shown()
+        let sessions = self
+            .shown()
             .filter(|item| {
                 item.info.alive && self.state(item, online, now, now_ms) == TermState::Waiting
             })
-            .count() as u32
+            .count();
+        let runs = (self.task_rows("", "").iter())
+            .filter(|row| !row.notice)
+            .count();
+        (sessions + runs) as u32
     }
 
-    /// 待查看的会话（`host`、`host_name`：这台在主机列表里的编号、名字）。照最后知道的算，不管现在连没
-    /// 连着：断一下线，通知不会没了又来。
+    /// 待查看的会话（`host`、`host_name`：这台在主机列表里的编号、名字），连同定时任务要人处理的、
+    /// 只发通知的运行（[`Self::task_rows`]）。照最后知道的算，不管现在连没连着：断一下线，通知不会没了
+    /// 又来。
     pub(crate) fn waiting_rows(&self, host: &str, host_name: &str) -> Vec<WaitingRow> {
+        let mut rows = self.session_rows(host, host_name);
+        rows.extend(self.task_rows(host, host_name));
+        rows
+    }
+
+    /// 定时任务的运行：等待确认的、最近一次启动失败的（进「待查看」），开着「完成时通知」刚跑完的
+    /// （只发通知）。
+    fn task_rows(&self, host: &str, host_name: &str) -> Vec<WaitingRow> {
+        let file = &self.task_file;
+        let now = now_ms() / 1000;
+        let mut rows = Vec::new();
+        for run in &file.runs {
+            let Some(task) = file.task(&run.task) else {
+                continue;
+            };
+            let term = (run.term.as_deref()).and_then(|id| self.run_term(id, true));
+            let state = crate::tasks::run_state(run, term.as_ref(), true);
+            let attention = fr_core::tasks::attention(file, run, state);
+            let notice = !attention && crate::tasks::notice(task.notify_done, run, state, now);
+            if !attention && !notice {
+                continue;
+            }
+            let listed = (run.term.as_deref()).and_then(|id| self.info(id));
+            let (session, why, text, preview, since) = match (state, listed) {
+                (fr_core::tasks::RunState::Asking, Some(info)) => {
+                    let (why, text, _) = why_of(info, kind_of_info(info));
+                    let since = (self.listed.iter())
+                        .find(|item| item.info.term == info.term)
+                        .and_then(|item| item.active_at(kind_of_info(info)))
+                        .map_or(now, |ms| ms / 1000);
+                    (info.term.clone(), why, text, info.last.clone(), since)
+                }
+                (fr_core::tasks::RunState::Failed, _) => (
+                    run.id.clone(),
+                    WaitWhy::Failed,
+                    tr("启动失败").to_string(),
+                    fr_core::task_text::reason(&run.reason).to_string(),
+                    run.started,
+                ),
+                _ => (
+                    run.id.clone(),
+                    WaitWhy::Done,
+                    tr("已完成").to_string(),
+                    run.last.clone(),
+                    crate::tasks::done_at(run).unwrap_or(run.started),
+                ),
+            };
+            rows.push(WaitingRow {
+                host: host.to_string(),
+                host_name: host_name.to_string(),
+                session,
+                task: task.id.clone(),
+                run: run.id.clone(),
+                notice,
+                chat: false,
+                tool: crate::tasks::tool_of(task),
+                title: task.name.clone(),
+                place: crate::tasks::place_of(self, task),
+                why,
+                text,
+                preview,
+                since,
+                ask: None,
+            });
+        }
+        rows
+    }
+
+    fn session_rows(&self, host: &str, host_name: &str) -> Vec<WaitingRow> {
         let (now, now_ms) = (Instant::now(), now_ms());
         self.shown()
             .filter(|item| {
@@ -397,6 +484,9 @@ impl Board {
                     host: host.to_string(),
                     host_name: host_name.to_string(),
                     session: info.term.clone(),
+                    task: String::new(),
+                    run: String::new(),
+                    notice: false,
                     chat: info.kind == SessionKind::Chat,
                     tool: tool_of(info, kind),
                     title: shown(info),

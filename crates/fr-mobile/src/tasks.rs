@@ -1,18 +1,24 @@
-//! 定时任务：只查看、启用、立即运行（原型第二版定的范围）。kuaid 推来整份任务和运行记录，运行的状态
-//! 照电脑版任务页（`fr-tasks` 的 `run_state`）用会话列表算。
+//! 定时任务：查看、启用、立即运行，看运行的回答、继续对话（原型第六版）。kuaid 推来整份任务和运行
+//! 记录，运行的状态照电脑版（`fr_core::tasks::run_state`）用会话列表算。要人处理的只有等待确认、启动
+//! 失败（[`fr_core::tasks::attention`]）；正常跑完的写「已完成」，任务开着「完成时通知」时只发通知。
 
 use std::sync::Arc;
 
 use fr_core::i18n::tr;
+use fr_core::protocol::HookState;
 use fr_core::session_state::TermState;
 use fr_core::task::ArgStyle;
 use fr_core::task_text;
-use fr_core::tasks::{Outcome, Run, Task, TaskFile, TaskOp};
+use fr_core::tasks::{self, Outcome, Run, RunLook, Task, TaskFile, TaskOp};
 
 use crate::app::{Core, CoreError};
 use crate::board::{Board, GroupKind, Tool, tool_named};
+use crate::chat::{ChatHandle, ChatListener};
 use crate::ssh::runtime;
 use crate::term::{Shared, TermHandle, TermListener};
+
+/// 跑完的「完成时通知」留多久（之后不再算，通知收回）
+const NOTICE_SECS: u64 = 24 * 3600;
 
 /// 一个定时任务（任务页的卡片、详情页）。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -31,21 +37,23 @@ pub struct TaskView {
     pub tool: Tool,
     /// 下一次（「明天 02:00」）；暂停了、不会再运行的是空的
     pub next: String,
-    /// 待查看的运行有几次
-    pub unseen: u32,
+    /// 要人处理的运行有几次（等待确认、启动失败）
+    pub attention: u32,
     /// 新的在前
     pub runs: Vec<RunView>,
 }
 
-/// 一次运行（详情页的运行记录）。
+/// 一次运行（详情页的运行记录、运行页）。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct RunView {
     pub id: String,
     /// 本该运行的时间（「今天 02:00」），按主机的时区
     pub at: String,
     pub state: RunState,
-    /// 状态写成的字（「待查看」）
+    /// 状态写成的字（「已完成」）
     pub label: String,
+    /// 要人处理（等待确认，最近一次启动失败）
+    pub attention: bool,
     /// 用了多久（「5 分 48 秒」）；没记的是空的
     pub took: String,
     /// 最后要紧的一行；跳过、失败的是原因
@@ -54,25 +62,28 @@ pub struct RunView {
     pub term: Option<String>,
     /// 结束了、存着最后的画面
     pub screen: bool,
+    /// 读得到 AI 的回答（Claude Code、Codex，跑完了的）：运行页先显示回答
+    pub answer: bool,
+    /// 能「继续对话」
+    pub can_continue: bool,
+    /// 交互的 AI 程序不能继续对话的原因；能的、不是 AI 程序的是空的
+    pub no_continue: String,
+    /// 「继续对话」开的对话会话还在：「打开对话」进它
+    pub chat: Option<String>,
 }
 
-/// 一次运行现在怎么样（和电脑版任务页同一套）。
+/// 一次运行现在怎么样（`fr_core::tasks::RunState`，电脑版同一套）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum RunState {
     Running,
-    /// 停下来了、还没看过
-    Waiting,
-    /// 看过最近一次输出以后的样子了
-    Seen,
-    /// 还没看过，程序没有输出：普通命令不提醒，AI 助手还没到所设的时长
-    Quiet,
-    /// 回到了 shell 的提示符
-    Idle,
-    /// AI 程序回答完闲置久了由 kuaid 结束、最后的画面还没人看过
-    Unseen,
+    /// 程序在等人确认
+    Asking,
+    /// 程序停下了，会话还开着
+    Done,
+    /// 会话结束了
+    Ended,
     /// 主机没连着，不知道
     Unknown,
-    Ended,
     /// 会话转成了普通会话，在会话列表里
     Detached,
     Skipped,
@@ -81,38 +92,19 @@ pub enum RunState {
     Proxy,
 }
 
-impl RunState {
-    fn label(self) -> &'static str {
-        match self {
-            RunState::Running => tr("运行中"),
-            RunState::Waiting | RunState::Unseen => tr("待查看"),
-            RunState::Seen => tr("已查看"),
-            RunState::Quiet => tr("静默"),
-            RunState::Idle => tr("空闲"),
-            RunState::Unknown => tr("状态未知"),
-            RunState::Ended => tr("已结束"),
-            RunState::Detached => tr("已转为会话"),
-            RunState::Skipped => tr("已跳过"),
-            RunState::Failed => tr("启动失败"),
-            RunState::Proxy => tr("等待代理就绪"),
+impl From<tasks::RunState> for RunState {
+    fn from(state: tasks::RunState) -> RunState {
+        match state {
+            tasks::RunState::Running => RunState::Running,
+            tasks::RunState::Asking => RunState::Asking,
+            tasks::RunState::Done => RunState::Done,
+            tasks::RunState::Ended => RunState::Ended,
+            tasks::RunState::Unknown => RunState::Unknown,
+            tasks::RunState::Detached => RunState::Detached,
+            tasks::RunState::Skipped => RunState::Skipped,
+            tasks::RunState::Failed => RunState::Failed,
+            tasks::RunState::Proxy => RunState::Proxy,
         }
-    }
-
-    /// 会话还开着、能进它的终端。
-    fn open(self) -> bool {
-        matches!(
-            self,
-            RunState::Running
-                | RunState::Waiting
-                | RunState::Seen
-                | RunState::Quiet
-                | RunState::Idle
-                | RunState::Unknown
-        )
-    }
-
-    fn wants_look(self) -> bool {
-        matches!(self, RunState::Waiting | RunState::Unseen)
     }
 }
 
@@ -120,6 +112,7 @@ impl RunState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RunTerm {
     pub state: TermState,
+    pub hook: Option<HookState>,
     /// 在手机上看过它最近一次输出以后的样子
     pub seen: bool,
     /// 屏幕上最后一行
@@ -127,39 +120,17 @@ pub(crate) struct RunTerm {
 }
 
 /// 这次运行现在怎么样。`term`：它的终端在会话列表里的样子（不在是 None）；`online`：主机连着。
-pub(crate) fn run_state(run: &Run, term: Option<&RunTerm>, online: bool) -> RunState {
-    match run.outcome {
-        Outcome::Skipped => return RunState::Skipped,
-        Outcome::Failed => return RunState::Failed,
-        Outcome::Waiting => return RunState::Proxy,
-        Outcome::Started => {}
-    }
-    if run.detached {
-        return RunState::Detached;
-    }
-    if run.ended.is_some() {
-        return match run.unseen {
-            true => RunState::Unseen,
-            false => RunState::Ended,
-        };
-    }
-    match term {
-        Some(term) => match term.state {
-            TermState::Running => RunState::Running,
-            TermState::Waiting => RunState::Waiting,
-            TermState::Unknown => RunState::Unknown,
-            _ if term.seen => RunState::Seen,
-            TermState::Quiet => RunState::Quiet,
-            TermState::Idle => RunState::Idle,
-        },
-        None if !online => RunState::Unknown,
-        // 会话已经没了，kuaid 下一次看的时候记上结束
-        None => RunState::Ended,
-    }
+pub(crate) fn run_state(run: &Run, term: Option<&RunTerm>, online: bool) -> tasks::RunState {
+    let look = term.map(|term| RunLook {
+        state: term.state,
+        hook: term.hook,
+        seen: term.seen,
+    });
+    tasks::run_state(run, look, online)
 }
 
 /// 任务运行的程序画哪个图标。
-fn tool_of(task: &Task) -> Tool {
+pub(crate) fn tool_of(task: &Task) -> Tool {
     match task.style() {
         Some(ArgStyle::Claude) => Tool::Claude,
         Some(ArgStyle::Codex) => Tool::Codex,
@@ -176,17 +147,36 @@ fn tool_of(task: &Task) -> Tool {
     }
 }
 
-/// 任务页要的全部任务（`online`：主机连着）。
+/// 任务在哪运行：仓库的名字，没选仓库的写「不选仓库」。
+pub(crate) fn place_of(board: &Board, task: &Task) -> String {
+    match task.in_task_dir() {
+        true => tr("不选仓库").to_string(),
+        false => board.name_of(GroupKind::Repo, &task.repo),
+    }
+}
+
+/// 跑完的时刻（1970 年以来的秒数）：开始加用时；还没记用时的是 None。
+pub(crate) fn done_at(run: &Run) -> Option<u64> {
+    run.seconds.map(|took| run.started + took)
+}
+
+/// 开着「完成时通知」（`notify_done`）的任务刚跑完的这一次（只发通知，不算要人处理）。`now`：现在（秒）。
+pub(crate) fn notice(notify_done: bool, run: &Run, state: tasks::RunState, now: u64) -> bool {
+    notify_done
+        && state.finished()
+        && done_at(run).is_some_and(|at| now.saturating_sub(at) < NOTICE_SECS)
+}
+
+/// 任务页要的全部任务（`online`：主机连着）：有要人处理的排前面。
 pub(crate) fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
     let now = file.clock.as_ref().map(|clock| clock.host_now());
-    file.tasks
+    let mut views: Vec<TaskView> = file
+        .tasks
         .iter()
         .map(|task| {
             let runs: Vec<RunView> = file
-                .runs
-                .iter()
-                .filter(|run| run.task == task.id)
-                .map(|run| run_view(board, run, now.as_ref(), online))
+                .runs_of(&task.id)
+                .map(|run| run_view(board, file, task, run, now.as_ref(), online))
                 .collect();
             let next = match (task.enabled, &now) {
                 (true, Some(now)) => task
@@ -208,22 +198,23 @@ pub(crate) fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskVie
                 prompt: task.prompt.trim().to_string(),
                 enabled: task.enabled,
                 schedule: task_text::schedule(&task.schedule),
-                place: match task.in_task_dir() {
-                    true => tr("不选仓库").to_string(),
-                    false => board.name_of(GroupKind::Repo, &task.repo),
-                },
+                place: place_of(board, task),
                 program,
                 tool: tool_of(task),
                 next,
-                unseen: runs.iter().filter(|run| run.state.wants_look()).count() as u32,
+                attention: runs.iter().filter(|run| run.attention).count() as u32,
                 runs,
             }
         })
-        .collect()
+        .collect();
+    views.sort_by_key(|view| view.attention == 0);
+    views
 }
 
 fn run_view(
     board: &Board,
+    file: &TaskFile,
+    task: &Task,
     run: &Run,
     now: Option<&fr_core::schedule::Wall>,
     online: bool,
@@ -234,25 +225,41 @@ fn run_view(
         .and_then(|id| board.run_term(id, online));
     let state = run_state(run, term.as_ref(), online);
     let last = match state {
-        RunState::Skipped | RunState::Failed => task_text::reason(&run.reason).to_string(),
+        tasks::RunState::Skipped | tasks::RunState::Failed => {
+            task_text::reason(&run.reason).to_string()
+        }
         // 会话还开着：屏幕上现在的最后一行
         _ => match term.as_ref().filter(|term| !term.last.is_empty()) {
             Some(term) if state.open() => term.last.clone(),
             _ => run.last.clone(),
         },
     };
+    let interactive = match run.launch.is_empty() {
+        false => run.stays,
+        true => task.stays(),
+    };
+    let target = tasks::continue_target(run);
+    let started = run.outcome == Outcome::Started && !run.detached;
     RunView {
         id: run.id.clone(),
         at: match now {
             Some(now) => task_text::when(&run.at, now),
             None => task_text::short_when(&run.at, None),
         },
-        state,
+        state: state.into(),
         label: state.label().to_string(),
+        attention: tasks::attention(file, run, state),
         took: run.seconds.map(task_text::duration).unwrap_or_default(),
         last,
         term: run.term.clone().filter(|_| state.open()),
         screen: run.screen && run.ended.is_some(),
+        answer: tasks::turn_readable(run) && state.finished(),
+        can_continue: started && interactive && target.is_ok() && state.finished(),
+        no_continue: match (target, interactive && started) {
+            (Err(why), true) => why.to_string(),
+            _ => String::new(),
+        },
+        chat: run.chat.clone().filter(|chat| board.info(chat).is_some()),
     }
 }
 
@@ -276,7 +283,7 @@ impl Core {
         Ok(())
     }
 
-    /// 打开一次结束了的运行存下的最后画面（只看）。闲置结束时没人看过的，记成看过。
+    /// 打开一次结束了的运行存下的最后画面（只看）。
     pub fn open_run_screen(
         &self,
         host: String,
@@ -294,19 +301,67 @@ impl Core {
             Some(run) => (run.cols, run.rows),
             None => (120, 36),
         };
-        if found.is_some_and(|run| run.unseen) {
-            let op = TaskOp::Seen { run: run.clone() };
-            let _ = runtime().block_on(conn.task_apply(vec![op]));
-        }
         let shared = Shared::still(&run, cols, rows, &bytes, listener);
         Ok(Arc::new(TermHandle { shared }))
+    }
+
+    /// 打开一次运行的对话（只看）：程序自己存的，kuaid 读出来（`task.turn`），读到了推给 `listener`；
+    /// 读不到时推「连接中断」写原因。
+    pub fn open_run_chat(
+        &self,
+        host: String,
+        run: String,
+        listener: Arc<dyn ChatListener>,
+    ) -> Arc<ChatHandle> {
+        let found = (self.inner)
+            .read_board(&host, |board| {
+                let run = board.task_run(&run)?.clone();
+                let task = board.task_def(&run.task).cloned();
+                Some((run, task))
+            })
+            .flatten();
+        let (cwd, agent) = match &found {
+            Some((run, task)) => (
+                run.worktree
+                    .clone()
+                    .unwrap_or_else(|| match run.repo.is_empty() {
+                        false => run.repo.clone(),
+                        true => task
+                            .as_ref()
+                            .map(|task| task.repo.clone())
+                            .unwrap_or_default(),
+                    }),
+                tasks::continue_target(run).ok().map(|(agent, _)| agent),
+            ),
+            None => (String::new(), None),
+        };
+        let shared = crate::chat::Shared::archived(&run, &cwd, listener);
+        match self.live(&host) {
+            Ok(conn) => {
+                let weak = Arc::downgrade(&shared);
+                runtime().spawn(async move {
+                    let items = (conn.task_turn(&run).await).map_err(|err| format!("{err:#}"));
+                    if let Some(shared) = weak.upgrade() {
+                        shared.fill(agent, items);
+                    }
+                });
+            }
+            Err(err) => shared.fill(agent, Err(err.to_string())),
+        }
+        Arc::new(ChatHandle { shared })
+    }
+
+    /// 「继续对话」：主机上开对话会话接着这次运行（带上这次的对话，接着程序那边的会话），返回会话
+    /// 编号。要等主机回话，在 IO 线程上调。
+    pub fn task_continue(&self, host: String, run: String) -> Result<String, CoreError> {
+        let conn = self.live(&host)?;
+        Ok(runtime().block_on(conn.task_continue(&run))?)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fr_core::tasks::{Outcome, Run};
 
     fn started() -> Run {
         Run {
@@ -314,61 +369,37 @@ mod tests {
             task: "t1".into(),
             outcome: Outcome::Started,
             term: Some("t7".into()),
+            started: 1000,
             ..Run::default()
         }
     }
 
-    fn term(state: TermState, seen: bool) -> RunTerm {
-        RunTerm {
-            state,
-            seen,
+    #[test]
+    fn 完成时通知_只算刚跑完的() {
+        let mut run = started();
+        run.seconds = Some(60);
+        let finished = tasks::RunState::Done;
+        assert!(!notice(false, &run, finished, 1100), "没开「完成时通知」");
+        assert!(notice(true, &run, finished, 1100));
+        assert!(!notice(true, &run, tasks::RunState::Running, 1100));
+        assert!(
+            !notice(true, &run, finished, 1060 + NOTICE_SECS),
+            "过了一天"
+        );
+        run.seconds = None;
+        assert!(!notice(true, &run, finished, 1100), "还没记用时");
+    }
+
+    #[test]
+    fn 终端的钩子_算等待确认() {
+        let run = started();
+        let term = RunTerm {
+            state: TermState::Waiting,
+            hook: Some(HookState::Asking),
+            seen: false,
             last: String::new(),
-        }
-    }
-
-    #[test]
-    fn outcome_first() {
-        let mut run = started();
-        run.outcome = Outcome::Skipped;
-        assert_eq!(run_state(&run, None, true), RunState::Skipped);
-        run.outcome = Outcome::Failed;
-        assert_eq!(run_state(&run, None, true), RunState::Failed);
-        run.outcome = Outcome::Waiting;
-        assert_eq!(run_state(&run, None, true), RunState::Proxy);
-    }
-
-    #[test]
-    fn ended_and_detached() {
-        let mut run = started();
-        run.ended = Some(100);
-        assert_eq!(run_state(&run, None, true), RunState::Ended);
-        run.unseen = true;
-        assert_eq!(run_state(&run, None, true), RunState::Unseen);
-        assert!(RunState::Unseen.wants_look());
-        let mut run = started();
-        run.detached = true;
-        assert_eq!(run_state(&run, None, true), RunState::Detached);
-    }
-
-    #[test]
-    fn follows_the_terminal() {
-        let run = started();
-        let at = |state, seen| run_state(&run, Some(&term(state, seen)), true);
-        assert_eq!(at(TermState::Running, false), RunState::Running);
-        assert_eq!(at(TermState::Waiting, false), RunState::Waiting);
-        assert_eq!(at(TermState::Quiet, false), RunState::Quiet);
-        assert_eq!(at(TermState::Quiet, true), RunState::Seen);
-        assert_eq!(at(TermState::Idle, true), RunState::Seen);
-        assert_eq!(at(TermState::Idle, false), RunState::Idle);
-        assert!(RunState::Seen.open());
-    }
-
-    #[test]
-    fn gone_terminal() {
-        let run = started();
-        // 主机没连着：不知道；连着却不在列表里：已经结束了
-        assert_eq!(run_state(&run, None, false), RunState::Unknown);
-        assert_eq!(run_state(&run, None, true), RunState::Ended);
-        assert!(!RunState::Ended.open());
+        };
+        assert_eq!(run_state(&run, Some(&term), true), tasks::RunState::Asking);
+        assert_eq!(RunState::from(tasks::RunState::Asking), RunState::Asking);
     }
 }

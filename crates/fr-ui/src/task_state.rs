@@ -558,6 +558,16 @@ impl AppState {
         Some(conn.task_screen(run))
     }
 
+    /// 「继续对话」：主机 `key` 上开对话会话接着这次运行，返回会话编号；没连着是 None。
+    pub fn task_continue(
+        &self,
+        key: &str,
+        run: &str,
+    ) -> Option<futures::future::BoxFuture<'static, anyhow::Result<String>>> {
+        let conn = self.links.get(key).filter(|conn| conn.is_alive())?;
+        Some(conn.task_continue(run))
+    }
+
     // ---- 常驻进程 ----
 
     /// 主机 `key` 的常驻进程的情况，问到过的话。

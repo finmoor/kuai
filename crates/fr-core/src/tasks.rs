@@ -84,9 +84,9 @@ pub struct Task {
     /// 保留最近几次运行的会话；0 是全部保留
     #[serde(default = "default_keep")]
     pub keep: u32,
-    /// 停下时通知
-    #[serde(default = "yes")]
-    pub notify: bool,
+    /// 跑完时也通知（[`RunState::Done`]、[`RunState::Ended`]）。等待确认、启动失败总是通知
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notify_done: bool,
     /// 修订号：每改一次加一，由 kuaid 维护（[`TaskFile::apply`]）。保存时带着打开时的号，
     /// 号对不上说明别处改过或删了，保存被拒；0 是没有号（新建的、旧客户端发来的），不检查
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -306,9 +306,6 @@ pub struct Run {
     /// AI 程序回答完、没人在看，闲置久了由 kuaid 结束的
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub idle_closed: bool,
-    /// 闲置结束时，它最后干完活以后没有客户端接着看过：客户端照旧写「待查看」
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub unseen: bool,
     /// 开了终端、命令还没输完（等提示符、等程序起来再粘贴提示词）。输完清掉；常驻进程这时退出了，
     /// 重启后记成失败，到点的那次照错过的重新排
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -319,6 +316,150 @@ pub struct Run {
     pub launch: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stays: bool,
+    /// 「继续对话」开的对话会话（`task.continue`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
+}
+
+/// 一次运行现在怎么样（电脑版的运行记录、手机的任务页共用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunState {
+    /// 程序在跑（含一阵没有输出）
+    Running,
+    /// 程序在等人确认（终端的钩子报的）
+    Asking,
+    /// 程序停下了，会话还开着：AI 答完了、命令跑完回到了提示符
+    Done,
+    /// 会话结束了
+    Ended,
+    /// 主机没连着，不知道
+    Unknown,
+    /// 会话转成了普通会话，在会话页里
+    Detached,
+    Skipped,
+    Failed,
+    /// 在等主机的代理就绪，还没开终端
+    Proxy,
+}
+
+impl RunState {
+    pub fn label(self) -> &'static str {
+        match self {
+            RunState::Running => tr("运行中"),
+            RunState::Asking => tr("等待确认"),
+            RunState::Done | RunState::Ended => tr("已完成"),
+            RunState::Unknown => tr("状态未知"),
+            RunState::Detached => tr("已转为会话"),
+            RunState::Skipped => tr("已跳过"),
+            RunState::Failed => tr("启动失败"),
+            RunState::Proxy => tr("等待代理就绪"),
+        }
+    }
+
+    /// 要人处理的那两种（等待确认、启动失败）。算不算数还要看是哪一次，见 [`attention`]。
+    pub fn needs_hand(self) -> bool {
+        matches!(self, RunState::Asking | RunState::Failed)
+    }
+
+    /// 跑完了（「完成时通知」的那种）。
+    pub fn finished(self) -> bool {
+        matches!(self, RunState::Done | RunState::Ended)
+    }
+
+    /// 会话还开着、能进它的终端。
+    pub fn open(self) -> bool {
+        matches!(
+            self,
+            RunState::Running | RunState::Asking | RunState::Done | RunState::Unknown
+        )
+    }
+}
+
+/// 一次运行开的终端在会话列表里的样子（[`run_state`] 要看的）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunLook {
+    pub state: crate::session_state::TermState,
+    /// 钩子报的状态；没报过是 None
+    pub hook: Option<crate::protocol::HookState>,
+    /// 看过它最近一次输出以后的样子
+    pub seen: bool,
+}
+
+/// 这次运行现在怎么样。`term`：它的终端在会话列表里的样子（不在是 None）；`online`：主机连着。
+/// 钩子报着状态的（Claude Code、Codex）照钩子；别的看屏幕：静默了没看过的可能还在想，算运行中。
+pub fn run_state(run: &Run, term: Option<RunLook>, online: bool) -> RunState {
+    use crate::protocol::HookState;
+    use crate::session_state::TermState;
+    match run.outcome {
+        Outcome::Skipped => return RunState::Skipped,
+        Outcome::Failed => return RunState::Failed,
+        Outcome::Waiting => return RunState::Proxy,
+        Outcome::Started => {}
+    }
+    if run.detached {
+        return RunState::Detached;
+    }
+    if run.ended.is_some() {
+        return RunState::Ended;
+    }
+    let Some(look) = term else {
+        // 会话已经没了，kuaid 下一次看的时候记上结束
+        return match online {
+            true => RunState::Ended,
+            false => RunState::Unknown,
+        };
+    };
+    match (look.state, look.hook) {
+        (TermState::Unknown, _) => RunState::Unknown,
+        (_, Some(HookState::Asking)) => RunState::Asking,
+        (_, Some(HookState::Working | HookState::Ready)) => RunState::Running,
+        (_, Some(HookState::Done)) => RunState::Done,
+        (TermState::Running, None) => RunState::Running,
+        (TermState::Quiet, None) if !look.seen => RunState::Running,
+        (TermState::Quiet | TermState::Waiting | TermState::Idle, None) => RunState::Done,
+    }
+}
+
+/// 这次运行要人处理（任务上计数、进「待查看」、通知）：等待确认的；启动失败的只算任务最近的一次，
+/// 任务还启用着（再运行成功了、暂停了就不算）。正常跑完的不算，要通知见 [`Task::notify_done`]。
+pub fn attention(file: &TaskFile, run: &Run, state: RunState) -> bool {
+    match state {
+        RunState::Asking => true,
+        RunState::Failed => {
+            file.task(&run.task).is_some_and(|task| task.enabled)
+                && file
+                    .runs_of(&run.task)
+                    .next()
+                    .is_some_and(|last| last.id == run.id)
+        }
+        _ => false,
+    }
+}
+
+/// 「继续对话」接着哪个程序的哪个会话；接不上的写为什么。只看交互的 AI 程序开过终端的运行。
+pub fn continue_target(
+    run: &Run,
+) -> std::result::Result<(crate::agent::Agent, &str), &'static str> {
+    use crate::agent::Agent;
+    let agent = match run.program.as_str() {
+        "claude" => Agent::Claude,
+        "codex" => Agent::Codex,
+        "opencode" => Agent::OpenCode,
+        "agy" => Agent::Agy,
+        _ => return Err(tr("未识别到原会话，无法继续对话")),
+    };
+    match run.resume.as_deref() {
+        Some(id) if crate::claude_code::valid_session(id) => Ok((agent, id)),
+        _ => Err(tr("未识别到原会话，无法继续对话")),
+    }
+}
+
+/// 读得出这次运行的对话（`task.turn`）：Claude Code、Codex 认出了会话号的。
+pub fn turn_readable(run: &Run) -> bool {
+    matches!(run.program.as_str(), "claude" | "codex")
+        && run.outcome == Outcome::Started
+        && !run.detached
+        && continue_target(run).is_ok()
 }
 
 /// 一个修改动作。
@@ -338,8 +479,6 @@ pub enum TaskOp {
     Enable { id: String, enabled: bool },
     /// 把一次运行的会话转成普通会话：会话不结束，运行记成结束（[`Run::detached`]）
     Detach { run: String },
-    /// 看过了闲置结束时没人看过的那次运行（去掉 [`Run::unseen`]）
-    Seen { run: String },
 }
 
 /// 主机的钟：推给客户端时带上，客户端拿它算「下次运行」、显示时区。
@@ -534,9 +673,6 @@ impl TaskFile {
                     run.ended = Some(now);
                     // 还没停下过：用时记到转的时候
                     run.seconds.get_or_insert(now.saturating_sub(run.started));
-                }
-                TaskOp::Seen { run } => {
-                    next.run_mut(run).context(tr("运行记录不存在"))?.unseen = false;
                 }
             }
         }
@@ -994,7 +1130,7 @@ mod tests {
             missed: Missed::CatchUp,
             overlap: Overlap::Skip,
             keep: 3,
-            notify: true,
+            notify_done: false,
             rev: 0,
         }
     }
@@ -1090,26 +1226,98 @@ mod tests {
     }
 
     #[test]
-    fn 看过闲置结束的运行_去掉待查看() {
-        let mut file = TaskFile::default();
-        file.apply(&[TaskOp::Set {
-            task: Box::new(task("a")),
-            new: false,
-        }])
-        .unwrap();
-        let run = file.add_run(Run {
-            task: "a".into(),
-            ended: Some(now_secs()),
-            idle_closed: true,
-            unseen: true,
+    fn 运行的状态_钩子优先_正常跑完的不要人处理() {
+        use crate::protocol::HookState;
+        use crate::session_state::TermState;
+        let started = Run {
+            term: Some("t1".into()),
             ..Default::default()
-        });
-        assert!(file.apply(&[TaskOp::Seen { run: run.clone() }]).unwrap());
-        let seen = file.runs.iter().find(|r| r.id == run).unwrap();
-        assert!(!seen.unseen && seen.idle_closed);
-        // 再看一遍不算改动；不存在的报错
-        assert!(!file.apply(&[TaskOp::Seen { run }]).unwrap());
-        assert!(file.apply(&[TaskOp::Seen { run: "r99".into() }]).is_err());
+        };
+        let look = |state, hook, seen| Some(RunLook { state, hook, seen });
+        let at = |term| run_state(&started, term, true);
+        assert_eq!(
+            at(look(TermState::Waiting, Some(HookState::Asking), false)),
+            RunState::Asking
+        );
+        assert_eq!(
+            at(look(TermState::Quiet, Some(HookState::Done), true)),
+            RunState::Done
+        );
+        assert_eq!(
+            at(look(TermState::Waiting, Some(HookState::Done), false)),
+            RunState::Done
+        );
+        assert_eq!(
+            at(look(TermState::Running, Some(HookState::Working), false)),
+            RunState::Running
+        );
+        // 没有钩子：静默没看过的可能还在想，算运行中；待查看、看过的、回到提示符的算跑完
+        assert_eq!(at(look(TermState::Quiet, None, false)), RunState::Running);
+        assert_eq!(at(look(TermState::Quiet, None, true)), RunState::Done);
+        assert_eq!(at(look(TermState::Waiting, None, false)), RunState::Done);
+        assert_eq!(at(look(TermState::Idle, None, false)), RunState::Done);
+        assert_eq!(
+            at(look(TermState::Unknown, Some(HookState::Asking), false)),
+            RunState::Unknown
+        );
+        // 终端不在列表里：连着是结束了，没连着不知道
+        assert_eq!(run_state(&started, None, true), RunState::Ended);
+        assert_eq!(run_state(&started, None, false), RunState::Unknown);
+        let failed = Run {
+            outcome: Outcome::Failed,
+            ..Default::default()
+        };
+        assert_eq!(run_state(&failed, None, true), RunState::Failed);
+        let need: Vec<bool> = [
+            RunState::Asking,
+            RunState::Failed,
+            RunState::Done,
+            RunState::Ended,
+        ]
+        .iter()
+        .map(|state| state.needs_hand())
+        .collect();
+        assert_eq!(need, [true, true, false, false]);
+    }
+
+    #[test]
+    fn 要人处理的_启动失败只算最近一次() {
+        let mut file = TaskFile::default();
+        file.tasks.push(task("t1"));
+        let run = |id: &str, outcome| Run {
+            id: id.into(),
+            task: "t1".into(),
+            outcome,
+            ..Default::default()
+        };
+        file.runs = vec![run("r2", Outcome::Failed), run("r1", Outcome::Failed)];
+        let (latest, older) = (file.runs[0].clone(), file.runs[1].clone());
+        assert!(attention(&file, &latest, RunState::Failed));
+        assert!(!attention(&file, &older, RunState::Failed), "之后又运行过");
+        assert!(attention(&file, &older, RunState::Asking));
+        assert!(!attention(&file, &latest, RunState::Done));
+        file.tasks[0].enabled = false;
+        assert!(!attention(&file, &latest, RunState::Failed), "暂停了");
+    }
+
+    #[test]
+    fn 继续对话_认出程序和会话号才接得上() {
+        let mut run = Run {
+            program: "claude".into(),
+            resume: Some("6f1c2a9e-1111-2222-3333-444455556666".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            continue_target(&run).map(|(agent, _)| agent),
+            Ok(crate::agent::Agent::Claude)
+        );
+        assert!(turn_readable(&run));
+        run.program = "opencode".into();
+        assert!(continue_target(&run).is_ok() && !turn_readable(&run));
+        run.resume = Some("bad id; rm".into());
+        assert!(continue_target(&run).is_err());
+        run.program = "vim".into();
+        assert!(continue_target(&run).is_err());
     }
 
     #[test]
@@ -1261,7 +1469,7 @@ mod tests {
             "schedule":{"kind":"hourly"}}]}"#;
         let old: TaskFile = serde_json::from_str(text).unwrap();
         let task = &old.tasks[0];
-        assert!(task.enabled && task.notify);
+        assert!(task.enabled && !task.notify_done);
         assert_eq!(task.keep, 3);
         assert_eq!(task.missed, Missed::CatchUp);
         assert_eq!(task.overlap, Overlap::Skip);

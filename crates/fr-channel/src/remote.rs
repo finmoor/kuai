@@ -794,6 +794,22 @@ impl Connection {
         async move { Ok(call.await?.1) }.boxed()
     }
 
+    /// 一次运行的对话：程序自己存的（Claude Code、Codex）。
+    pub fn task_turn(&self, run: &str) -> BoxFuture<'static, Result<Vec<fr_core::agent::Item>>> {
+        let call = self.call(m::TASK_TURN, json!({ "run": run }), Vec::new());
+        async move { parsed(call.await?.0["items"].take()) }.boxed()
+    }
+
+    /// 「继续对话」：开对话会话接着这次运行的程序会话，返回会话编号。
+    pub fn task_continue(&self, run: &str) -> BoxFuture<'static, Result<String>> {
+        let call = self.call(m::TASK_CONTINUE, json!({ "run": run }), Vec::new());
+        async move {
+            let (result, _) = call.await?;
+            Ok(result["id"].as_str().unwrap_or_default().to_string())
+        }
+        .boxed()
+    }
+
     /// 所选程序在这台主机上能用的模型。读不到回错误。
     pub fn task_models(&self, ask: &ModelAsk) -> BoxFuture<'static, Result<ModelList>> {
         let call = self.call(m::MODELS_LIST, json!(ask), Vec::new());

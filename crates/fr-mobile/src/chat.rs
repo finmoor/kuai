@@ -590,6 +590,30 @@ impl Shared {
         shared
     }
 
+    /// 放上只看的一段对话（不连主机）：定时任务一次运行的对话（`task.turn` 读出来的）。读不出的推
+    /// 「连接中断」写原因。
+    pub(crate) fn fill(self: &Arc<Self>, agent: Option<Agent>, items: Result<Vec<Item>, String>) {
+        let items = match items {
+            Ok(items) => items,
+            Err(reason) => return self.set_phase(TermPhase::Lost { reason }),
+        };
+        let cwd = self.state.lock().unwrap().cwd.clone();
+        let mut info = agent::Info {
+            status: Status::Idle,
+            cwd,
+            ..Default::default()
+        };
+        if let Some(agent) = agent {
+            info.agent = agent;
+        }
+        let snapshot = agent::Snapshot {
+            info,
+            items,
+            ..Default::default()
+        };
+        self.apply(vec![Event::Snapshot(Box::new(snapshot))]);
+    }
+
     pub(crate) fn new(id: &str, cwd: &str, listener: Arc<dyn ChatListener>) -> Arc<Shared> {
         Arc::new(Shared {
             id: id.to_string(),

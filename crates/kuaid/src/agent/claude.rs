@@ -1761,7 +1761,7 @@ fn write_edit(path: &str, content: &str) -> FileEdit {
 }
 
 /// 工具调用 → 一条的内容（还没有结果）。
-fn tool_body(name: &str, input: &Value) -> Body {
+pub(super) fn tool_body(name: &str, input: &Value) -> Body {
     let arg = |key: &str| input[key].as_str().unwrap_or_default().to_string();
     let tool = |class: ToolClass, target: String, detail: String| Body::Tool {
         class,
@@ -1885,7 +1885,7 @@ fn tool_body(name: &str, input: &Value) -> Body {
 }
 
 /// 工具结果的文字（字符串，或者一组 `{type: text}`）。
-fn result_text(content: &Value) -> String {
+pub(super) fn result_text(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),
         Value::Array(parts) => parts
@@ -1898,7 +1898,7 @@ fn result_text(content: &Value) -> String {
 }
 
 /// 把结果放进那一条：命令的输出、改文件的对比（Claude Code 记的 `structuredPatch`）。
-fn apply_result(body: &mut Body, text: &str, detail: &Value, error: bool) {
+pub(super) fn apply_result(body: &mut Body, text: &str, detail: &Value, error: bool) {
     match body {
         Body::Command { output, .. } => {
             let stdout = detail["stdout"].as_str().unwrap_or_default();
@@ -1984,7 +1984,7 @@ fn join_strings(values: &[Value]) -> String {
 }
 
 /// 本地命令的输出（`<local-command-stdout>Set model to …</local-command-stdout>`）。
-fn local_output(text: &str) -> Option<String> {
+pub(super) fn local_output(text: &str) -> Option<String> {
     let inner = text
         .strip_prefix("<local-command-stdout>")?
         .trim_end()
@@ -1996,7 +1996,7 @@ fn local_output(text: &str) -> Option<String> {
 
 /// 按行排好的文字（本地命令的输出）当 Markdown 画时不走样：行尾加硬换行，行首的空格换成不会被
 /// 吃掉的。本来就是 Markdown 的行（标题、列表、表格、引用、代码块）不动。
-fn keep_lines(text: &str) -> String {
+pub(super) fn keep_lines(text: &str) -> String {
     fn fence(line: &str) -> bool {
         let line = line.trim_start();
         line.starts_with("```") || line.starts_with("~~~")

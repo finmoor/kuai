@@ -338,6 +338,10 @@ pub struct Workspace {
     applied: Option<Applied>,
     /// 已经决定退出（问过了、升级重启、收到信号）：这次关闭不再问
     quitting: Rc<Cell<bool>>,
+    /// 定时任务的提醒：各次运行上次看到的状态
+    task_alerts: fr_tasks::tasks::alerts::TaskAlerts,
+    /// 任务页「继续对话」开的对话会话：会话列表里有了就到会话页看它
+    pending_chat: Option<TermId>,
     _subscriptions: Vec<Subscription>,
     _prompts: Task<()>,
 }
@@ -432,8 +436,9 @@ impl Workspace {
                         this.show_page(Page::Servers, window, cx);
                     }
                     TaskPageEvent::OpenRepo(entry) => this.open_repo_git(entry, window, cx),
-                    TaskPageEvent::Continue(entry, start) => {
-                        this.new_terminal_for(entry.clone(), Some(start.clone()), window, cx)
+                    TaskPageEvent::OpenChat(id) => {
+                        this.pending_chat = Some(id.clone());
+                        this.open_pending_chat(window, cx);
                     }
                     TaskPageEvent::OpenFile {
                         entry,
@@ -447,6 +452,7 @@ impl Workspace {
             // 经别的电脑连的那台认出来是哪一台了，它上面的标签页换过去；
             // 主题、语言的选项变了就应用到窗口上
             cx.observe_in(&app, window, |this, _, window, cx| {
+                this.watch_tasks(window, cx);
                 this.leave_removed_host(window, cx);
                 this.sync_title(window, cx);
                 this.drop_tabs_of_removed_servers(window, cx);
@@ -488,7 +494,11 @@ impl Workspace {
             }),
             // 标题栏上「会话」那一项的个数跟着变；会话页里换了选中的、任务页里打开了一次运行的终端，
             // 也要重新告诉 `board`
-            cx.observe(&board, |_, _, cx| cx.notify()),
+            cx.observe_in(&board, window, |this, _, window, cx| {
+                this.open_pending_chat(window, cx);
+                this.watch_tasks(window, cx);
+                cx.notify()
+            }),
             cx.observe(&overview, |_, _, cx| cx.notify()),
             cx.observe(&tasks_page, |_, _, cx| cx.notify()),
             cx.subscribe_in(
@@ -784,6 +794,8 @@ impl Workspace {
             hwnd: win::hwnd(window),
             applied: None,
             quitting,
+            task_alerts: Default::default(),
+            pending_chat: None,
             _subscriptions: subscriptions,
             _prompts: match prompts {
                 Some(prompts) => prompt::show_in_front(prompts, cx),
@@ -2375,13 +2387,8 @@ impl Workspace {
         if !self.alerts_here(row, cx) {
             return;
         }
-        // 定时任务关了「停下时通知」：标题栏上照样计数，不弹通知
-        if self
-            .app
-            .read(cx)
-            .task_run_of(&row.id.machine, &row.id.term)
-            .is_some_and(|(task, _)| !task.notify)
-        {
+        // 定时任务的运行另外提醒（[`Self::watch_tasks`]）
+        if row.task.is_some() {
             return;
         }
         let app = self.app.read(cx);
@@ -2483,6 +2490,122 @@ impl Workspace {
                 title: toast_title.to_string(),
                 body: toast_body.to_string(),
             });
+        }
+    }
+
+    /// 任务页「继续对话」开的对话会话列进来了：到会话页看它。
+    fn open_pending_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = &self.pending_chat else {
+            return;
+        };
+        let Some(row) = self.board.read(cx).row(id) else {
+            return;
+        };
+        self.pending_chat = None;
+        self.go_to_terminal(&row, window, cx);
+    }
+
+    /// 定时任务的运行要人处理了（等待确认、启动失败），或者跑完了而任务开着「完成时通知」：右下角说一声，
+    /// 带「前往」；Kuai 不在前台时再发系统通知（和终端待查看一样受设置管）。
+    fn watch_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let alerts = {
+            let (app, board) = (self.app.read(cx), self.board.read(cx));
+            self.task_alerts.check(app, board)
+        };
+        if alerts.is_empty() || !self.app.read(cx).settings.notify_terminal_stopped {
+            return;
+        }
+        for alert in alerts {
+            if self.alerts_here_host(&alert.machine, cx) {
+                self.task_alert(alert, window, cx);
+            }
+        }
+    }
+
+    /// 提醒一次运行（[`Self::watch_tasks`]）。
+    fn task_alert(
+        &mut self,
+        alert: fr_tasks::tasks::alerts::Alert,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use fr_core::tasks::RunState;
+        let name = alert.task.name.clone();
+        let title = match alert.state {
+            RunState::Asking => tf!("定时任务「{name}」等待确认", name = name.as_str()),
+            RunState::Failed => tf!("定时任务「{name}」启动失败", name = name.as_str()),
+            _ => tf!("定时任务「{name}」已完成", name = name.as_str()),
+        };
+        let body = match alert.state {
+            RunState::Failed => alert.run.reason.clone(),
+            _ => alert.run.last.clone(),
+        };
+        let key = format!("task-run:{}:{}", alert.machine, alert.run.id);
+        let (this, machine, task, run) = (
+            cx.entity().downgrade(),
+            alert.machine.clone(),
+            alert.task.id.clone(),
+            alert.run.id.clone(),
+        );
+        let note = ui::action_note(NotificationType::Info, title.clone(), move |_, _, _| {
+            let (this, machine, task, run) =
+                (this.clone(), machine.clone(), task.clone(), run.clone());
+            Button::new("task-run-go")
+                .small()
+                .primary()
+                .label(tr("前往"))
+                .on_click(move |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.show_page(Page::Tasks, window, cx);
+                        this.tasks_page.update(cx, |page, cx| {
+                            page.open_run(&machine, &task, &run, window, cx)
+                        });
+                    })
+                    .ok();
+                })
+        })
+        .id1::<TaskRunNote>(SharedString::from(key.clone()))
+        .autohide(true);
+        log::info!("提醒定时任务：{}，{:?}", alert.run.id, alert.state);
+        window.push_notification(note, cx);
+        if in_front(window) {
+            return;
+        }
+        if let Some(hwnd) = self.hwnd {
+            cx.spawn(async move |_, _| win::flash(hwnd)).detach();
+        }
+        let system = self.app.read(cx).settings.notify_terminal_system;
+        if !cfg!(windows) && !system {
+            window.request_attention();
+        }
+        if system {
+            self.toast_job(ToastJob::Show {
+                key,
+                title: title.to_string(),
+                body,
+            });
+        }
+    }
+
+    /// 开着几个窗口时只在一个窗口里提醒主机 `machine` 上的事：看这台主机的那个窗口；没有就是最前面的。
+    fn alerts_here_host(&self, machine: &str, cx: &App) -> bool {
+        let host = scope::host_of_machine(machine);
+        let shows = |ws: &Workspace| ws.host == host && !ws.parked.get();
+        let owner = crate::windows::all(cx).into_iter().find(|open| {
+            match open.workspace.entity_id() == self.me {
+                true => shows(self),
+                false => open
+                    .workspace
+                    .upgrade()
+                    .is_some_and(|ws| shows(ws.read(cx))),
+            }
+        });
+        match owner {
+            Some(open) => open.workspace.entity_id() == self.me,
+            None => match crate::windows::front(cx) {
+                Some(open) => open.workspace.entity_id() == self.me,
+                None => self.primary,
+            },
         }
     }
 
@@ -3308,6 +3431,9 @@ pub(crate) fn machine_status(state: &AppState, machine: &str, cx: &App) -> (Shar
 
 /// 「终端待查看」那条提醒的类别（同一个终端只留一条，前往以后去掉）。
 struct TerminalStopped;
+
+/// 定时任务的运行那条提醒的类别（同一次运行只留一条）。
+struct TaskRunNote;
 
 /// 交给发系统通知的那个任务做的事（见 `Workspace::toasts`）。
 enum ToastJob {

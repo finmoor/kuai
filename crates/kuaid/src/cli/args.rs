@@ -1148,8 +1148,8 @@ pub struct TaskFields {
     pub missed: Option<MissedArg>,
     #[arg(long, value_enum, value_name = trc("参数名", "方式"), help = tr("上次运行尚未结束时"))]
     pub overlap: Option<OverlapArg>,
-    #[arg(long, value_name = "yes|no", help = tr("停下时通知"))]
-    pub notify: Option<Toggle>,
+    #[arg(long = "notify-done", value_name = "yes|no", help = tr("完成时通知（等待确认、启动失败总是通知）"))]
+    pub notify_done: Option<Toggle>,
     #[arg(long, value_name = "yes|no", help = tr("启用"))]
     pub enabled: Option<Toggle>,
     #[arg(long, value_name = trc("参数名", "文件"), help = tr("从 JSON 文件读取全部字段"))]

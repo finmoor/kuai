@@ -212,7 +212,7 @@ enum Waited {
 }
 
 /// 一个 `codex app-server`（见模块说明）。
-struct Server {
+pub(super) struct Server {
     /// 是哪套会话的（[`super::Sink::store`]）：常驻进程里只有一套；单元测试里各个 `Agents` 各用各的，
     /// 结束时只结束自己的
     store: Option<PathBuf>,
@@ -251,7 +251,7 @@ fn server_key(command: &str, proxy: Option<&fr_core::proxy::Proxy>) -> String {
 
 /// 会话存在 `store` 下、用预设命令 `command` 的服务；没有就启动一个。装了新版的：旧的留给正在用它的
 /// 会话，新会话换新的。
-fn server(command: &str, store: Option<&Path>) -> Result<Arc<Server>> {
+pub(super) fn server(command: &str, store: Option<&Path>) -> Result<Arc<Server>> {
     let key = server_key(command, crate::proxy::current().as_ref());
     let mut servers = lock(&SERVERS);
     servers.retain(|server| server.alive.load(Ordering::SeqCst));
@@ -436,7 +436,7 @@ impl Server {
     }
 
     /// 有没有会话在用、要用变了：重算从什么时候起闲着。
-    fn touch(&self) {
+    pub(super) fn touch(&self) {
         let used = !lock(&self.drivers).is_empty() || self.wanted.load(Ordering::SeqCst);
         let mut since = lock(&self.idle_since);
         match (used, *since) {
@@ -465,7 +465,7 @@ impl Server {
     }
 
     /// 发一个请求，等它的回答（最多 [`HANDSHAKE_WAIT`]）。
-    fn call(&self, method: &str, params: Value) -> Result<Value> {
+    pub(super) fn call(&self, method: &str, params: Value) -> Result<Value> {
         self.call_within(method, params, HANDSHAKE_WAIT)
     }
 
@@ -1846,7 +1846,7 @@ fn sink_caps(sink: &Sink) -> Caps {
 }
 
 /// Codex 的一条 → 我们的一条。不画的（用户的话：我们自己加了）是 None。
-fn item_body(item: &Value, completed: bool) -> Option<(Body, ItemStatus)> {
+pub(super) fn item_body(item: &Value, completed: bool) -> Option<(Body, ItemStatus)> {
     let text = |key: &str| item[key].as_str().unwrap_or_default().to_string();
     let running = if completed {
         ItemStatus::Done

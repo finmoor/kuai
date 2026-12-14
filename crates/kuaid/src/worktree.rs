@@ -120,6 +120,37 @@ pub fn restore(made: &Made, setup: &WorktreeSetup) -> Result<(Vec<String>, bool)
     Ok((copy_ignored(root, dir, &setup.copy), true))
 }
 
+/// 定时任务的「继续对话」：那次运行新建的工作树删了的，建回原处（Claude Code 按目录找会话）。分支还在
+/// 的照分支建；没有改动才会连分支一起删，删了的照开出来的提交重建分支，内容和当时一样。目录还在的
+/// 不动。
+pub fn rebuild(made: &Made) -> Result<()> {
+    let (root, dir) = (Path::new(&made.repo), Path::new(&made.path));
+    if dir.is_dir() {
+        return Ok(());
+    }
+    let _ = fr_core::git::run(root, &["worktree", "prune"]);
+    if branch_exists(root, &made.branch) {
+        fr_core::git::run(root, &["worktree", "add", &made.path, &made.branch])?;
+        return Ok(());
+    }
+    if made.base.is_empty() {
+        bail!(
+            "{}",
+            tf!(
+                "分支 {branch} 已不存在，无法重建工作树",
+                branch = made.branch.as_str()
+            )
+        );
+    }
+    add(
+        &made.repo,
+        made.path.clone(),
+        made.branch.clone(),
+        made.base.clone(),
+    )?;
+    Ok(())
+}
+
 /// 从哪个提交开：仓库当前的，或者先获取、用远程默认分支最新的。
 fn start_of(repo: &Path, base: WorktreeBase, env: &[(String, String)]) -> Result<String> {
     let start = match base {
