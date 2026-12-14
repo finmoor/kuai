@@ -247,6 +247,17 @@ pub struct Look {
     pub quiet_for: Option<Duration>,
     /// 对话会话已转交给终端
     pub handed: bool,
+    /// 对话会话出了要人处理的事：停止未生效、未响应（[`trouble`]）
+    pub trouble: Option<&'static str>,
+}
+
+/// 对话会话要人处理（强制结束）的事：「停止未生效」「未响应」；没有是 None。
+pub fn trouble(brief: Option<&crate::agent::Brief>) -> Option<&'static str> {
+    match brief {
+        Some(brief) if brief.stuck => Some(tr("停止未生效")),
+        Some(brief) if brief.silent => Some(tr("未响应")),
+        _ => None,
+    }
 }
 
 /// 状态写成一个词（行尾、标签、提示里）：静默的、待查看的带上多久。等人看的休眠会话照样写待查看。
@@ -256,6 +267,9 @@ pub fn words(look: &Look) -> String {
     }
     if !look.alive {
         return tr("已退出").to_string();
+    }
+    if let Some(trouble) = look.trouble {
+        return trouble.to_string();
     }
     if let Some(slept) = look.slept.filter(|_| !look.wants_look) {
         return match (slept.waking, slept.failed) {

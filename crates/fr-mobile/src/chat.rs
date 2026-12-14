@@ -294,8 +294,12 @@ pub enum ChatStatus {
 pub enum ActivityKind {
     /// 在干活、在启动：转圈
     Busy,
-    /// 等确认、等回答：提醒的颜色
+    /// 等确认：提醒的颜色
     Waiting,
+    /// 等回答（提问、问要不要压缩对话）：提醒的颜色、对话的图标
+    Answer,
+    /// 等确认计划：提醒的颜色、清单的图标
+    Plan,
     /// 等代理就绪
     Proxy,
     /// 出了问题、要人处理（未响应、停止未生效）：提醒的颜色、警告的图标
@@ -1217,10 +1221,16 @@ fn plain_row(state: &ChatState, at: usize) -> Option<ChatRow> {
                 && !live(state)
                 && (state.conn.as_ref()).is_some_and(|conn| conn.can(CAP_CHAT_RECOVER));
             let remedy = can.then(|| view::remedy(&item.body, info.agent)).flatten();
+            let title = view::error_title(&item.body, info.agent, info.label()).unwrap_or_default();
+            // 写了原因的，原话只留状态码和说明
+            let text = match title.is_empty() {
+                true => text.clone(),
+                false => view::error_detail(text),
+            };
             Some(ChatRow::Error {
                 key: item.id.clone(),
-                text: text.clone(),
-                title: view::error_title(&item.body, info.agent, info.label()).unwrap_or_default(),
+                text,
+                title,
                 retry: remedy == Some(view::Remedy::Retry),
                 compact: remedy == Some(view::Remedy::Compact),
             })
@@ -1606,16 +1616,21 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
         });
     }
     if let Some(ask) = chat.asks.first() {
-        let text = match &ask.kind {
-            AskKind::Question { .. } | AskKind::Compact { .. } => tr("等待回答").to_string(),
-            AskKind::Plan { .. } => tr("等待确认计划").to_string(),
-            _ => match ctx.ask_doing(ask) {
-                Some(what) => tf!("等待确认 · {what}", what),
-                None => tr("等待确认").to_string(),
-            },
+        let (kind, text) = match &ask.kind {
+            AskKind::Question { .. } | AskKind::Compact { .. } => {
+                (ActivityKind::Answer, tr("等待回答").to_string())
+            }
+            AskKind::Plan { .. } => (ActivityKind::Plan, tr("等待确认计划").to_string()),
+            _ => (
+                ActivityKind::Waiting,
+                match ctx.ask_doing(ask) {
+                    Some(what) => tf!("等待确认 · {what}", what),
+                    None => tr("等待确认").to_string(),
+                },
+            ),
         };
         return Some(Activity {
-            kind: ActivityKind::Waiting,
+            kind,
             text,
             stop: false,
             kill: false,

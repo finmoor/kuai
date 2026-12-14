@@ -88,7 +88,7 @@ pub fn agent_icon(row: &Row, cx: &App) -> Div {
     }
 }
 
-/// 会话的状态（行尾）：未连接、已退出、等待代理、待查看、运行中、正在恢复（休眠的终端）、已转交，
+/// 会话的状态（行尾）：未连接、已退出、等待代理、停止未生效、未响应、待查看、运行中、正在恢复（休眠的终端）、已转交，
 /// 别的写多久以前有过输出（休眠的也是：整行淡一半，见 [`Row::dimmed`]）。仓库页的详情面板也用它。
 pub fn row_status(row: &Row, cx: &App) -> Div {
     let theme = cx.theme();
@@ -110,6 +110,13 @@ pub fn row_status(row: &Row, cx: &App) -> Div {
             .text_color(theme.warning)
             .child(icon(IconName::LoaderCircle))
             .child(tr("等待代理"));
+    }
+    // 对话会话停止没生效、程序未响应：要人处理（强制结束）
+    if let Some(text) = fr_core::session_state::trouble(row.agent.as_ref()) {
+        return base
+            .text_color(theme.warning)
+            .child(icon(IconName::TriangleAlert))
+            .child(text);
     }
     if row.wants_look() {
         return base

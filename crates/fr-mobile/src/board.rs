@@ -441,6 +441,7 @@ impl Board {
             state,
             quiet_for,
             handed: info.agent.as_ref().is_some_and(|brief| brief.handed),
+            trouble: session_state::trouble(info.agent.as_ref()),
         };
         let row_state = match (online, info.alive, slept.filter(|_| !wants_look), state) {
             (false, ..) => RowState::Unknown,

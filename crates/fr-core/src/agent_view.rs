@@ -359,12 +359,14 @@ pub fn sig(item: &Item) -> u64 {
     h.finish()
 }
 
-/// 结束了的一轮折起来的那一行：「用时 1 分 12 秒」「已停止」「失败」；没写怎么结束的写几步。
+/// 结束了的一轮折起来的那一行：「用时 1 分 12 秒」「已停止」「失败 · 12 秒」（不到一秒的只写「失败」）；
+/// 没写怎么结束的写几步。
 pub fn fold_label(end: End, tools: usize) -> String {
     match end {
         End::Done(ms) => tf!("用时 {time}", time = duration_label(ms)),
         End::Stopped(_) => tr("已停止").to_string(),
-        End::Failed(_) => tr("失败").to_string(),
+        End::Failed(0..1000) => tr("失败").to_string(),
+        End::Failed(ms) => tf!("失败 · {time}", time = duration_label(ms)),
         End::Running | End::Open => match tools {
             0 => String::new(),
             n => tf!("{n} 步", n = n.to_string()),
@@ -460,14 +462,42 @@ pub fn fail_label(fail: Fail) -> &'static str {
     }
 }
 
-/// 在终端里重新登录的命令；没有（经 ACP 登录的）是 None。
-fn login_command(agent: Agent) -> Option<&'static str> {
+/// 在终端里重新登录：命令行程序的名字、命令；没有（经 ACP 登录的）是 None。
+fn login_command(agent: Agent) -> Option<(&'static str, &'static str)> {
     match agent {
-        Agent::Claude => Some("claude auth login"),
-        Agent::Codex => Some("codex login"),
-        Agent::OpenCode => Some("opencode auth login"),
+        Agent::Claude => Some(("Claude Code", "claude auth login")),
+        Agent::Codex => Some(("Codex", "codex login")),
+        Agent::OpenCode => Some(("OpenCode", "opencode auth login")),
         Agent::Agy | Agent::Acp => None,
     }
+}
+
+/// 出错那一条第二行的原话：`API Error: 529 {"type":"error","error":{…,"message":"Overloaded"}}`
+/// 只写状态码和说明（「API Error: 529 Overloaded」），别的照原话。
+pub fn error_detail(text: &str) -> String {
+    let short = || {
+        let rest = text.trim().strip_prefix("API Error: ")?;
+        let (status, json) = rest.split_once(' ')?;
+        let json = json.trim_start();
+        if status.len() != 3
+            || !status.bytes().all(|b| b.is_ascii_digit())
+            || !json.starts_with('{')
+        {
+            return None;
+        }
+        // 后面可能还跟着别的字：只读第一个 JSON
+        let value = serde_json::Deserializer::from_str(json)
+            .into_iter::<serde_json::Value>()
+            .next()?
+            .ok()?;
+        let error = value.get("error").unwrap_or(&value);
+        let said = |key: &str| error.get(key).and_then(|v| v.as_str()).map(str::trim);
+        let what = said("message")
+            .filter(|s| !s.is_empty())
+            .or_else(|| said("type").filter(|s| !s.is_empty()))?;
+        Some(format!("API Error: {status} {what}"))
+    };
+    short().unwrap_or_else(|| text.to_string())
 }
 
 /// 出错那一条的第一行（原因）；没归类的、用量上限（见 [`limit_reached`]）是 None：照原话显示。
@@ -493,7 +523,7 @@ pub fn error_title(body: &Body, agent: Agent, program: &str) -> Option<String> {
         }
         Fail::ContextFull => tf!("请求失败：{reason}", reason = fail_label(Fail::ContextFull)),
         Fail::Auth => match login_command(agent) {
-            Some(command) => tf!(
+            Some((program, command)) => tf!(
                 "{program} 登录已失效。请在终端中运行 {command}。",
                 program,
                 command
@@ -1595,8 +1625,25 @@ mod tests {
         );
         assert_eq!(
             title(&failure(Fail::Auth, 0)).as_deref(),
-            Some("Claude 登录已失效。请在终端中运行 claude auth login。")
+            Some("Claude Code 登录已失效。请在终端中运行 claude auth login。")
         );
+        // 第二行只写状态码和说明
+        assert_eq!(
+            error_detail(
+                r#"API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired."},"request_id":"req_1"}"#
+            ),
+            "API Error: 401 OAuth token has expired."
+        );
+        assert_eq!(
+            error_detail(
+                r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error"}} (retried)"#
+            ),
+            "API Error: 529 overloaded_error"
+        );
+        assert_eq!(error_detail("Prompt is too long"), "Prompt is too long");
+        assert_eq!(error_detail("API Error: 500 oops"), "API Error: 500 oops");
+        assert_eq!(fold_label(End::Failed(12_000), 0), "失败 · 12 秒");
+        assert_eq!(fold_label(End::Failed(40), 0), "失败");
         assert_eq!(
             error_title(&failure(Fail::Auth, 0), Agent::Acp, "Qwen Code").as_deref(),
             Some("Qwen Code 登录已失效，请重新登录。")

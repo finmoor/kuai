@@ -218,18 +218,32 @@ impl TermOverview {
             .into_any_element()
     }
 
-    /// 行尾的状态（第五版 `.rt`）：等待确认（琥珀）、待查看（绿，离开期间有更新的也算）、运行中，
-    /// 别的写多久以前；主机没连着写「未连接」，程序结束了写「已退出」。
+    /// 行尾的状态（第五版 `.rt`）：等待确认、等待回答（琥珀）、待查看（绿，离开期间有更新的也算）、
+    /// 运行中，别的写多久以前；主机没连着写「未连接」，程序结束了写「已退出」。
     pub(super) fn status_badge(&self, row: &Row, cx: &App) -> Div {
         if row.online && row.alive && self.asking(row, cx) {
+            use fr_core::agent::AskKind;
             let theme = cx.theme();
+            // 提问、问要不要压缩对话的是等回答，别的是等确认（同对话里那一行）
+            let answer = (row.agent.as_ref())
+                .and_then(|agent| agent.ask.as_ref())
+                .is_some_and(|asked| {
+                    matches!(
+                        asked.ask.kind,
+                        AskKind::Question { .. } | AskKind::Compact { .. }
+                    )
+                });
+            let (icon, text) = match answer {
+                true => (IconName::MessageSquare, tr("等待回答")),
+                false => (IconName::ShieldAlert, tr("等待确认")),
+            };
             return h_flex()
                 .flex_none()
                 .gap(px(5.))
                 .text_size(ui::text_px(12.))
                 .text_color(theme.warning)
-                .child(Icon::new(IconName::ShieldAlert).size(px(13.)).flex_none())
-                .child(tr("等待确认"));
+                .child(Icon::new(icon).size(px(13.)).flex_none())
+                .child(text);
         }
         fr_term::term_look::row_status(row, cx)
     }
