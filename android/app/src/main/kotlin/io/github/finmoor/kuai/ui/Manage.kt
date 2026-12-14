@@ -1,5 +1,8 @@
 package io.github.finmoor.kuai.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -45,7 +50,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import io.github.finmoor.kuai.Notifier
+import io.github.finmoor.kuai.NotifyLevel
 import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.SystemSide
 import io.github.finmoor.kuai.Updater
 import io.github.finmoor.kuai.core.ArchivedRow
 import io.github.finmoor.kuai.core.Core
@@ -380,9 +389,103 @@ fun HostScreen(
     }
 }
 
-/** 设置：此手机的名称、密钥指纹，版本和检查更新。 */
+/** 一行设置：名称（下面可有一句说明）、右边的值；能点的带箭头。 */
 @Composable
-fun SettingsScreen(core: Core, updater: Updater, onBack: () -> Unit) {
+internal fun ValueRow(title: String, value: String, sub: String? = null, valueColor: Color? = null, onClick: (() -> Unit)? = null) {
+    val p = kuai
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = p.fg, fontSize = 15.5.sp)
+            if (sub != null) Text(sub, color = p.mute, fontSize = 12.5.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp))
+        }
+        Text(value, color = valueColor ?: p.mute, fontSize = 14.5.sp, maxLines = 1)
+        if (onClick != null) Ico(R.drawable.ic_chevron_right, p.mute, size = 18.dp)
+    }
+}
+
+/**
+ * 设置 → 通知：待查看时通知的范围（全部、仅等待确认、关闭）；开着时下面写后台运行受不受限制。系统禁止了
+ * 通知时写「系统已禁止」，点了请求权限或打开系统设置。
+ */
+@Composable
+private fun NotifySection(notifier: Notifier) {
+    val p = kuai
+    val context = LocalContext.current
+    val level by notifier.level.collectAsState()
+    val decided by notifier.decided.collectAsState()
+    val allowed by notifier.allowed.collectAsState()
+    val unrestricted by notifier.unrestricted.collectAsState()
+    val enable = rememberNotifyEnabler(notifier)
+    var picking by remember { mutableStateOf(false) }
+    // 首页卡片还没答的算关着
+    val on = decided && level != NotifyLevel.OFF
+    SectionLabel(stringResource(R.string.notify_section))
+    Group {
+        if (on && !allowed) {
+            ValueRow(stringResource(R.string.notify_when), stringResource(R.string.notify_blocked), valueColor = p.red) {
+                // 没请求过权限的先请求；请求过、被拒了的系统不再弹框，打开系统设置
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+                    !notifier.askedPermission
+                ) {
+                    enable(level)
+                } else {
+                    SystemSide.openNotificationSettings(context)
+                }
+            }
+        } else {
+            ValueRow(stringResource(R.string.notify_when), levelName(if (on) level else NotifyLevel.OFF)) { picking = true }
+        }
+        if (on && allowed) {
+            Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(1.dp).background(p.line))
+            if (unrestricted) {
+                ValueRow(stringResource(R.string.background_run), stringResource(R.string.background_allowed))
+            } else {
+                ValueRow(
+                    stringResource(R.string.background_run),
+                    stringResource(R.string.background_limited),
+                    sub = stringResource(R.string.background_limited_sub),
+                    valueColor = p.waitText,
+                ) { SystemSide.askUnrestricted(context) }
+            }
+        }
+    }
+    if (picking) {
+        PickSheet(stringResource(R.string.notify_when), onDismiss = { picking = false }) {
+            listOf(
+                Triple(NotifyLevel.ALL, R.string.notify_all, R.string.notify_all_sub),
+                Triple(NotifyLevel.ASK, R.string.notify_ask, R.string.notify_ask_sub),
+                Triple(NotifyLevel.OFF, R.string.notify_off, R.string.notify_off_sub),
+            ).forEach { (choice, name, sub) ->
+                PickLine(stringResource(name), on = (if (on) level else NotifyLevel.OFF) == choice, sub = stringResource(sub)) {
+                    picking = false
+                    if (choice == NotifyLevel.OFF) notifier.setLevel(choice) else enable(choice)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun levelName(level: NotifyLevel): String = stringResource(
+    when (level) {
+        NotifyLevel.ALL -> R.string.notify_all
+        NotifyLevel.ASK -> R.string.notify_ask
+        NotifyLevel.OFF -> R.string.notify_off
+    },
+)
+
+/** 设置：通知，此手机的名称、密钥指纹，版本和检查更新。 */
+@Composable
+fun SettingsScreen(core: Core, updater: Updater, notifier: Notifier, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val p = kuai
     var name by remember { mutableStateOf("") }
@@ -394,6 +497,7 @@ fun SettingsScreen(core: Core, updater: Updater, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         TopBar(stringResource(R.string.settings), onBack)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            NotifySection(notifier)
             SectionLabel(stringResource(R.string.this_phone))
             Group {
                 if (name.isNotEmpty()) Field(stringResource(R.string.name), name)

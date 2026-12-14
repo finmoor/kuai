@@ -13,13 +13,13 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ICONS = [
-    "archive", "arrow-left", "arrow-right-left", "arrow-up", "bot", "brain", "camera", "check",
+    "archive", "arrow-left", "arrow-right-left", "arrow-up", "bell", "bot", "brain", "camera", "check",
     "chevron-down", "chevron-right", "chevron-up", "circle", "circle-check", "circle-x", "clock",
     "cloud-off", "copy", "corner-down-left", "download", "ellipsis-vertical", "file", "file-diff",
     "file-minus", "file-plus", "file-text", "folder", "folder-search", "globe", "image", "info",
-    "list-todo", "menu", "message-square", "monitor", "moon", "paperclip", "pencil", "play",
+    "list", "list-todo", "lock", "menu", "message-square", "monitor", "moon", "paperclip", "pen", "pencil", "play",
     "plug", "plus", "power", "refresh-cw", "scan-line", "search", "server", "settings",
-    "shield-alert", "smartphone", "sparkles", "square", "terminal", "trash", "triangle-alert",
+    "shield", "shield-alert", "smartphone", "sparkles", "square", "terminal", "trash", "triangle-alert",
     "wrench", "x", "zap",
 ]
 LOGOS = {

@@ -94,6 +94,7 @@ internal fun WaitPill(text: String) {
         fontSize = 12.sp,
         fontWeight = FontWeight.SemiBold,
         maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
             .background(p.waitBg)

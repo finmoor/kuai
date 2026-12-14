@@ -417,6 +417,20 @@ impl Core {
         self.inner.update_keep_ticker();
     }
 
+    /// 界面语言换了（`zh`、`en`）：之后的文字按新的写，主机、会话列表、待查看重算一次。
+    /// 开着通知时进程一直在，不重开就一直是旧的语言。
+    pub fn set_lang(&self, lang: String) {
+        let Some(lang) = fr_core::i18n::Lang::parse(&lang) else {
+            return;
+        };
+        if fr_core::i18n::lang() == lang {
+            return;
+        }
+        fr_core::i18n::set_lang(lang);
+        self.inner.publish_hosts();
+        self.inner.publish_all();
+    }
+
     /// 各台待查看的会话（新停下的在前）：前台服务起来时先拿一份，之后看 [`Listener::waiting_changed`]。
     pub fn waiting(&self) -> Vec<WaitingRow> {
         self.inner.waiting_rows()

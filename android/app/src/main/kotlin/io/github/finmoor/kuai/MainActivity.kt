@@ -1,7 +1,6 @@
 package io.github.finmoor.kuai
 
-import android.net.ConnectivityManager
-import android.net.Network
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -18,24 +17,12 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val kuai get() = application as Kuai
 
-    /** 默认网络换了（Wi-Fi 和移动数据之间）：让核心重新选线路。注册时立刻来的那一次不算。 */
-    private val network = object : ConnectivityManager.NetworkCallback() {
-        private var last: Network? = null
-
-        override fun onAvailable(network: Network) {
-            val before = last
-            last = network
-            if (before != null && before != network) {
-                android.util.Log.i(Kuai.TAG, "默认网络换了：$before -> $network")
-                kuai.core?.networkChanged()
-            }
-        }
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
+        kuai.setLang(resources.configuration.locales[0].language)
+        // 从通知点进来的（重建窗口时不再打开一次）
+        if (savedInstanceState == null) opened(intent)
         // 显示着时每秒重算一次状态（「静默 3 分钟」的时长会变）
         lifecycleScope.launch(Dispatchers.Default) {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -64,24 +51,34 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        opened(intent)
+    }
+
+    /** 点了待查看的通知：交给界面打开那个会话。 */
+    private fun opened(intent: Intent?) {
+        if (intent?.action != Notifier.ACTION_OPEN) return
+        val host = intent.getStringExtra(Notifier.EXTRA_HOST) ?: return
+        val session = intent.getStringExtra(Notifier.EXTRA_SESSION) ?: return
+        kuai.openRequest.value = host to session
+    }
+
     override fun onStart() {
         super.onStart()
         kuai.setForeground(true)
     }
 
-    // 回到前台查更新、接着装：系统的安装程序是对话框样式，关掉时只经过 onResume
+    // 回到前台查更新、接着装：系统的安装程序是对话框样式，关掉时只经过 onResume。
+    // 系统的通知权限、后台运行对话框关掉时也只经过这里：重读，按设置起停前台服务
     override fun onResume() {
         super.onResume()
         kuai.updater.foreground()
+        kuai.notifier.refresh()
     }
 
     override fun onStop() {
         super.onStop()
         kuai.setForeground(false)
-    }
-
-    override fun onDestroy() {
-        getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network)
-        super.onDestroy()
     }
 }

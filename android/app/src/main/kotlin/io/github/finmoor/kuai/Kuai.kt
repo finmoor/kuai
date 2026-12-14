@@ -2,6 +2,8 @@ package io.github.finmoor.kuai
 
 import android.app.Application
 import android.content.pm.ApplicationInfo
+import android.net.ConnectivityManager
+import android.net.Network
 import android.util.Log
 import io.github.finmoor.kuai.core.ArchiveGroup
 import io.github.finmoor.kuai.core.Core
@@ -92,16 +94,47 @@ class Kuai : Application() {
     /** 现在看的主机（记在设置里，下次打开还是它）。 */
     val current = MutableStateFlow<String?>(null)
 
+    /** 屏幕上正打开着的会话（主机、编号）：App 在前台时不为它发通知。 */
+    val shown = MutableStateFlow<Pair<String, String>?>(null)
+
+    /** 点了通知要打开的会话（主机、编号）：界面打开后清掉。 */
+    val openRequest = MutableStateFlow<Pair<String, String>?>(null)
+
     /** 终端字号（sp）：在终端上双指缩放调，记在设置里。 */
     var termFont = TERM_FONT
         private set
 
     @Volatile
-    private var foreground = true
+    private var foreground = false
+
+    /** 开着通知（前台服务在跑）：切到后台也保持连接 */
+    @Volatile
+    private var keep = false
+
+    @Volatile
+    private var lang: String = Locale.getDefault().language
 
     /** 检查更新、安装新版 */
     lateinit var updater: Updater
         private set
+
+    /** 待查看的通知、后台保持连接 */
+    lateinit var notifier: Notifier
+        private set
+
+    /** 默认网络换了（Wi-Fi 和移动数据之间）：让核心重新选线路。注册时立刻来的那一次不算。在后台也要收到。 */
+    private val network = object : ConnectivityManager.NetworkCallback() {
+        private var last: Network? = null
+
+        override fun onAvailable(network: Network) {
+            val before = last
+            last = network
+            if (before != null && before != network) {
+                Log.i(TAG, "默认网络换了：$before -> $network")
+                core?.networkChanged()
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -109,9 +142,11 @@ class Kuai : Application() {
         val ui = getSharedPreferences("ui", MODE_PRIVATE)
         current.value = ui.getString("host", null)
         termFont = ui.getFloat("term_font", TERM_FONT)
+        notifier = Notifier(this)
+        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
         thread(name = "core-start") {
             try {
-                val core = Core(filesDir.path, Locale.getDefault().language, board)
+                val core = Core(filesDir.path, lang, board)
                 // 调试版：添加主机做好以前，从 adb 推进外部目录的 hosts.json 和 key 导入
                 val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
                 val external = getExternalFilesDir(null)
@@ -124,17 +159,36 @@ class Kuai : Application() {
                     Log.e(TAG, "密钥库不可用", e)
                 }
                 core.setForeground(foreground)
+                core.setKeep(keep)
                 core.start()
                 this.core = core
+                // 建好之前改过的
+                core.setForeground(foreground)
+                core.setKeep(keep)
+                core.setLang(lang)
             } catch (e: Exception) {
                 Log.e(TAG, "启动失败", e)
             }
         }
+        // 开着通知：拉起前台服务（被系统结束后重开、开机后都走这里）
+        notifier.sync()
     }
 
     fun setForeground(on: Boolean) {
         foreground = on
         core?.setForeground(on)
+    }
+
+    /** 前台服务起来、停下时调。 */
+    fun setKeep(on: Boolean) {
+        keep = on
+        core?.setKeep(on)
+    }
+
+    /** 界面语言（系统或本应用的语言设置换了窗口会重建，那时调）。 */
+    fun setLang(lang: String) {
+        this.lang = lang
+        core?.setLang(lang)
     }
 
     fun select(host: String) {
