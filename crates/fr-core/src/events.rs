@@ -5,7 +5,8 @@
 //! kuaid 补发不了、客户端跟不上时随时再推一份快照，收到就整份换掉。
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use anyhow::{Context as _, Result, bail};
 use serde::de::DeserializeOwned;

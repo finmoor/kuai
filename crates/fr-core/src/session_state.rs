@@ -19,7 +19,9 @@
 //! 不准的情况：AI 程序想得久、跑不出字的命令时也会变成静默、待查看；kuaid 认不出 node 运行的是什么
 //! 时，要靠「从哪个预设开的」认出是哪家（[`kind_of`]）。
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+// 和标准库的是同一个类型；编成 WebAssembly 时换成浏览器的时钟（标准库的在那里用不了）
+use web_time::Instant;
 
 use crate::i18n::tr;
 use crate::program::Program;

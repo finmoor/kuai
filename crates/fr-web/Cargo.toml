@@ -1,0 +1,24 @@
+[package]
+name = "fr-web"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# 网页端的 Rust 核心：编成 WebAssembly（wasm-bindgen），给浏览器里的界面（仓库根 web/）用。
+# 会话列表的状态和分组、对话的排版、界面文字的中英文，和电脑版、手机用同一套规则（fr-core）。
+# 不碰网络：WebSocket、请求和订阅在 TypeScript 里做，这里只算，进出都是 JSON。
+[lib]
+# cdylib 给浏览器，rlib 给测试
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+fr-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# 时钟：浏览器里用它的，本机（跑测试）就是标准库的
+web-time = "1"
+# 版本要和打包时用的 wasm-bindgen 命令行一致
+wasm-bindgen = "=0.2.130"

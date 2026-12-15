@@ -1643,8 +1643,8 @@ pub fn update_raw(path: &Path, change: impl FnOnce(&mut Store) -> Result<bool>) 
 
 /// 现在（Unix 毫秒）。
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64)
 }
 
@@ -1769,7 +1769,7 @@ fn replace_machine_id(file: &Path) -> Result<String> {
 /// 每用一次换一个），不为它另外引一个库。
 pub fn new_machine_id() -> String {
     use std::hash::{BuildHasher as _, RandomState};
-    let seed = (std::process::id(), std::time::SystemTime::now());
+    let seed = (std::process::id(), web_time::SystemTime::now());
     let high = RandomState::new().hash_one(seed);
     let low = RandomState::new().hash_one((seed, high));
     format!("{high:016x}{low:016x}")

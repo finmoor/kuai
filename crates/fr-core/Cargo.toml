@@ -15,6 +15,8 @@ serde_json.workspace = true
 notify = "8"
 # 存着的密码对哪种登录作数，记的是摘要（secrets.rs）
 sha2.workspace = true
+# 时钟：本机上就是标准库的那两个类型，编成 WebAssembly（网页端，见 fr-web）时用浏览器的
+web-time = "1"
 
 [target.'cfg(unix)'.dependencies]
 # 只用来给进程组发信号（取消 git 时连子进程一起杀）
