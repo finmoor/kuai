@@ -2447,7 +2447,7 @@ fn 替程序信任目录_写进它自己的配置_删工作树时一起删掉() 
     make_repo(&repo);
     let mut client = home.connect(&exe);
     client.hello();
-    let ask = |style: &str, grant: bool| json!({ "style": style, "command": style, "repo": repo, "grant": grant });
+    let ask = |style: &str, grant: bool| json!({ "command": style, "repo": repo, "grant": grant });
     // Claude Code：记在 `.claude.json` 的 projects 里，原来的设置留着
     assert_eq!(
         client.call("trust.get", ask("claude", false))["trusted"],
@@ -2496,7 +2496,7 @@ fn 替程序信任目录_写进它自己的配置_删工作树时一起删掉() 
                 "worktree": "head",
                 "trust": true,
                 "schedule": { "kind": "manual" },
-                "preset": { "name": style, "command": style, "style": style },
+                "preset": { "name": style, "command": style },
             }),
         )
     };
@@ -2558,7 +2558,7 @@ fn 真程序_替它信任以后不再问() {
         let plain = base.join(format!("plain-{style}"));
         std::fs::create_dir_all(&plain).unwrap();
         for (what, dir) in [("新目录", &plain), ("工作树", &worktree)] {
-            let ask = |grant: bool| json!({ "style": style, "command": command, "repo": dir, "grant": grant });
+            let ask = |grant: bool| json!({ "command": command, "repo": dir, "grant": grant });
             let before = client.call("trust.get", ask(false))["trusted"].clone();
             let asked_before = screen_after(&mut client, dir, command);
             let granted = client.call("trust.grant", ask(true))["trusted"].clone();
@@ -2609,8 +2609,7 @@ fn 真程序_归档认出_opencode_agy_的会话号_继续接得上() {
         let repo = base.join(program);
         make_repo(&repo);
         if program == "agy" {
-            let ask =
-                json!({ "style": "antigravity", "command": "agy", "repo": repo, "grant": true });
+            let ask = json!({ "command": "agy", "repo": repo, "grant": true });
             client.call("trust.grant", ask);
         }
         let token = format!("kuai-resume-{program}-{}", std::process::id());
