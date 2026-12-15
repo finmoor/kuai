@@ -37,6 +37,7 @@ use fr_core::tf;
 
 use crate::clock;
 use crate::conn::Shared;
+use crate::deliver;
 use crate::events::{Events, Item, Now};
 use crate::out::Outbox;
 use crate::term::{Glance, Session, Size, session_key};
@@ -59,8 +60,6 @@ const SIZE: (u16, u16) = (120, 36);
 const PROMPT_WAIT: Duration = Duration::from_secs(8);
 /// 屏幕上的字这么久没变、光标不在行首，算提示符出来了
 const PROMPT_QUIET: Duration = Duration::from_millis(300);
-/// 要粘贴提示词的：程序启动后屏幕这么久没变再粘贴
-const PASTE_QUIET: Duration = Duration::from_secs(3);
 /// 刚开的会话这么久之内算「仍在运行」（命令还没敲完、程序还没起来）
 const LAUNCHING: Duration = Duration::from_secs(20);
 /// 刚开的会话还没输出过（AI 助手还没干过活）时，这么久之内也算「仍在运行」
@@ -81,6 +80,7 @@ const SETTLED: Duration = Duration::from_secs(10);
 const RESUMED: Duration = Duration::from_secs(60);
 /// 提示词没送到的原因（记在运行记录的 `reason`）
 const NOT_DELIVERED: &str = fr_core::i18n::tr_key("提示词发送失败：程序未启动或已退出");
+const NOT_READY: &str = fr_core::i18n::tr_key("提示词发送失败：程序一直在忙或在等待确认");
 /// 工作树留着的原因（记在运行记录的 `reason`）
 const KEPT_UNKNOWN: &str = fr_core::i18n::tr_key("无法确认工作树是否有改动，已保留");
 const KEPT_IGNORED: &str = fr_core::i18n::tr_key("工作树中有新的被 Git 忽略的文件，已保留");
@@ -102,7 +102,24 @@ struct Job {
 struct Typing {
     session: Arc<Session>,
     line: String,
-    paste: Option<String>,
+    paste: Option<Paste>,
+}
+
+/// 程序起来以后粘贴进去的提示词。
+struct Paste {
+    text: String,
+    /// 运行的程序（程序表里的命令名；表里没有的是 None）：等它起来、能收字
+    program: Option<&'static str>,
+}
+
+impl Paste {
+    /// `launch` 要粘贴提示词（[`Launch::prompt_via`]）时的 `text`。
+    fn of(launch: &task::Launch, shell: Shell, text: String) -> Option<Paste> {
+        (launch.prompt_via(shell) == PromptVia::Paste).then(|| Paste {
+            text,
+            program: Program::of_command(&launch.command).map(Program::bin),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -958,7 +975,7 @@ impl Tasks {
         // 带上状态钩子（见 `crate::hooks`）：程序做完了就知道，不用看屏幕猜
         let launch = crate::hooks::adjust(&crate::proxy::adjust(&task.launch), &session.cwd);
         let line = launch.typed_line(shell);
-        let paste = (launch.prompt_via(shell) == PromptVia::Paste).then(|| task.prompt.clone());
+        let paste = Paste::of(&launch, shell, task.prompt.clone());
         Ok(Some(Typing {
             session,
             line,
@@ -1979,7 +1996,9 @@ pub(crate) fn type_first_now(
     };
     // 等的时候改了、清了代理：shell 里还是开的时候那份，先换成现在的
     let line = crate::proxy::env_prefix(opened.as_ref(), shell) + &line;
-    let paste = (asked && launch.prompt_via(shell) == PromptVia::Paste).then_some(first.prompt);
+    let paste = asked
+        .then(|| Paste::of(&launch, shell, first.prompt))
+        .flatten();
     if !session.glance().alive {
         return false;
     }
@@ -2019,12 +2038,12 @@ pub(crate) fn type_prep(
 }
 
 /// 等提示符出来（屏幕安静了、光标不在行首），输入命令、回车；等不到也照样输入。提示词要粘贴的，
-/// 等程序起来（屏幕又安静下来）再粘贴、回车。提示词没有送到的返回原因：程序没起来、粘贴前后已经
-/// 退出，这时不发回车，免得粘进 shell 的提示词被当成命令执行。
+/// 等程序能收字再粘贴、回车，回车没算数再补按（见 [`crate::deliver`]）。提示词没有送到的返回原因：
+/// 程序没起来、已经退出（不粘贴，免得粘进 shell 的提示词被当成命令执行），一直没闲下来（在等人确认）。
 fn type_when_ready(
     session: Arc<Session>,
     line: String,
-    paste: Option<String>,
+    paste: Option<Paste>,
 ) -> Option<&'static str> {
     let start = Instant::now();
     loop {
@@ -2040,36 +2059,17 @@ fn type_when_ready(
         }
     }
     session.input(format!("{line}\r").into_bytes());
-    let text = paste?;
-    let typed = Instant::now();
-    loop {
-        std::thread::sleep(Duration::from_millis(200));
-        let glance = session.glance();
-        if !glance.alive {
-            return Some(NOT_DELIVERED);
-        }
-        let settled = typed.elapsed() >= Duration::from_secs(1)
-            && glance.quiet.is_some_and(|quiet| quiet >= PASTE_QUIET);
-        if settled || typed.elapsed() >= Duration::from_secs(60) {
-            break;
-        }
-    }
-    // 程序没起来（没装、马上退出了）：屏幕上是 shell 的提示符，粘贴进去会被当成命令执行，不粘贴
-    if !session.busy() {
+    let Paste { text, program } = paste?;
+    if deliver::wait_ready(&session, program, Instant::now()) == deliver::Up::Gone {
         return Some(NOT_DELIVERED);
     }
-    // 括号粘贴：多行的提示词不会被当成几次回车
-    let mut bytes = b"\x1b[200~".to_vec();
-    bytes.extend_from_slice(text.as_bytes());
-    bytes.extend_from_slice(b"\x1b[201~");
-    session.input(bytes);
-    std::thread::sleep(Duration::from_millis(300));
-    // 回车之前再看一眼：程序在这一会儿里退出了，提示词停在 shell 的输入行上，不回车就不会执行
-    if !session.glance().alive || !session.busy() {
-        return Some(NOT_DELIVERED);
+    if deliver::deliver(&session, program, &text, true, deliver::Via::Input) {
+        return None;
     }
-    session.input(b"\r".to_vec());
-    None
+    match session.is_alive() && deliver::runs(&session, &crate::term::Procs::take(), program) {
+        true => Some(NOT_READY),
+        false => Some(NOT_DELIVERED),
+    }
 }
 
 #[cfg(test)]

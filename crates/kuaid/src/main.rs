@@ -36,6 +36,7 @@ mod daemon;
 #[cfg(windows)]
 #[path = "daemon_win.rs"]
 mod daemon;
+mod deliver;
 mod dial;
 mod dirs;
 mod doze;
