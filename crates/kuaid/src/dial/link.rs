@@ -444,7 +444,31 @@ impl Link {
     ) -> Result<(Pipes, Arc<AtomicBool>)> {
         let params =
             json!({ "server": server, "command": command, "quiet": quiet, "plain": plain });
-        let (id, line) = self.request(m::RELAY_OPEN, params);
+        self.open_relay(m::RELAY_OPEN, params, ask)
+    }
+
+    /// 请那台主机连 `host:port`、最多等 `wait` 毫秒（它的 `net.open`），交回这条 TCP 连接的管子：标准
+    /// 输入写过去，标准输出是它收到的；没连上时原因在标准错误里，结束时没有退出码。
+    pub fn net(self: &Arc<Self>, (host, port): (&str, u16), wait: u64) -> Result<Pipes> {
+        let ask = fr_core::protocol::NetOpen {
+            host: host.to_string(),
+            port,
+            wait,
+            ..Default::default()
+        };
+        let params = serde_json::to_value(ask)?;
+        let (pipes, _) = self.open_relay(m::NET_OPEN, params, Arc::new(|_| None))?;
+        Ok(pipes)
+    }
+
+    /// 发一个结果是转接的请求（`relay.open`、`net.open`），交回它的管子。
+    fn open_relay(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+        ask: Asker,
+    ) -> Result<(Pipes, Arc<AtomicBool>)> {
+        let (id, line) = self.request(method, params);
         let (stdout, out) = mpsc::channel();
         let (stderr, err) = mpsc::channel();
         let exit = Arc::new(RelayExit::default());

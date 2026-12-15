@@ -69,7 +69,10 @@ fn hop_args(hops: &[Hop], index: usize, host: &str, port: &str, helper: &Path) -
     let hop = &hops[index];
     let mut args = hop.args.clone();
     let mut add = |items: &[&str]| args.extend(items.iter().map(|item| item.to_string()));
+    // 第一台自带 ProxyCommand 的（kuaid 替它找路，见 kuaid 的 `sshx::route`）：等多久由它定
+    let proxied = hop.args.iter().any(|arg| arg.starts_with("ProxyCommand="));
     match index {
+        0 if proxied => {}
         // 第一台从本机直接连：连不上 10 秒就放弃
         0 => add(&["-o", "ConnectTimeout=10"]),
         // 后面的经前一台转接。不设超时：前一台可能正等着用户输密码，等多久由主程序看着办
@@ -185,5 +188,15 @@ mod tests {
             second[second.len() - 4..],
             ["-W", "[fd00::7]:22", "--", "ssh://me@10.0.0.5:2222"]
         );
+    }
+
+    #[test]
+    fn 第一台由_kuaid_找路的_不另设连接超时() {
+        let mut list = hops();
+        list[0]
+            .args
+            .extend(["-o".into(), "ProxyCommand=kuaid --ssh-via h1 %h %p".into()]);
+        let first = hop_args(&list, 0, "10.0.0.5", "2222", Path::new("kuaid"));
+        assert!(!first.iter().any(|arg| arg.starts_with("ConnectTimeout")));
     }
 }

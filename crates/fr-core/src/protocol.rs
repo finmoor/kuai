@@ -386,6 +386,12 @@ pub mod method {
 
     pub const RELAY_OPEN: &str = "relay.open";
     pub const RELAY_INPUT: &str = "relay.input";
+    /// 开一条 TCP 连接，字节同转接（[`super::NetOpen`]）：这台自己连，或经名单里的一台
+    pub const NET_OPEN: &str = "net.open";
+    /// `kuaid --ssh-via` 问连 SSH 页的主机走哪几条路径（[`super::RouteAsk`]）
+    pub const SSH_ROUTE: &str = "ssh.route";
+    /// `kuaid --ssh-via` 报直连试的结果（[`super::RouteReport`]）
+    pub const SSH_ROUTE_REPORT: &str = "ssh.route.report";
 
     /// 见 [`super::ScopeOpen`]
     pub const SCOPE_OPEN: &str = "scope.open";
@@ -1421,6 +1427,105 @@ pub struct SshBrief {
     /// 正在把输出记到这个文件（发起连接的那台电脑上的路径，见 `term.record`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<String>,
+    /// 找路：依次试的路径（直连、经别的主机）；没找路（固定直连以外的、自带 ProxyJump 的）是空的
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route: Vec<PathTry>,
+    /// 连上以后经的那台断开了：它的名称
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost: Option<String>,
+}
+
+/// 连 SSH 页的主机时一条路径试连的情况（连接图的一行）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathTry {
+    /// 经的那台的机器标识；直连是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub via: String,
+    /// 经的那台的名称
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// 到经的那台（直连的不用）
+    #[serde(default)]
+    pub hop: Leg,
+    /// 到第一台（跳板机或目标主机）的 TCP 连接
+    #[serde(default)]
+    pub tcp: Leg,
+    /// 不通时的原因
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub said: String,
+    /// 用了多久（毫秒），连通了才有
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub took: u64,
+}
+
+/// 连接图里的一段。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Leg {
+    /// 还没试
+    #[default]
+    Idle,
+    /// 正在连
+    Run,
+    Ok,
+    Bad,
+}
+
+/// `ssh.route` 的参数：连 SSH 页的主机 `host` 时，第一台（`to_host`、`to_port`，ssh 的 `%h`、`%p`）走哪几条
+/// 路径。`tag` 是那个 ssh 的 askpass 标记，认出是哪个会话（报进度用）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RouteAsk {
+    pub host: String,
+    pub to_host: String,
+    pub to_port: u16,
+    #[serde(default)]
+    pub tag: String,
+}
+
+/// `ssh.route` 的结果：依次试的路径。`run` 是这次找路的编号（报结果、开连接时带上）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RoutePlan {
+    pub run: u64,
+    pub steps: Vec<RouteStep>,
+}
+
+/// 一条路径：`via` 是经的那台（名单里的 id，`name` 是它的名称），空着直连；`wait` 是连第一台最多等
+/// 多久（毫秒）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteStep {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub via: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    pub wait: u64,
+}
+
+/// `ssh.route.report` 的参数：第 `step` 条（直连）试的结果。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RouteReport {
+    pub run: u64,
+    pub step: usize,
+    pub ok: bool,
+    #[serde(default)]
+    pub took: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub said: String,
+}
+
+/// `net.open` 的参数：连 `host:port`，最多等 `wait` 毫秒；`via` 是名单里的一台（经它连），空着这台
+/// 自己连。连上了字节同转接（`relay.input` 写进去，输出一块块回来，结束时回 `{code}`）。经别的主机
+/// 时带上 `run`、`step`（找路的编号、第几条），报进度用。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NetOpen {
+    pub host: String,
+    pub port: u16,
+    pub wait: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub via: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub run: u64,
+    #[serde(default)]
+    pub step: usize,
 }
 
 /// `ssh.load` 的参数（SSH 页的「负载」）。

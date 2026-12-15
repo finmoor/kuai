@@ -82,6 +82,10 @@ pub struct Store {
     /// 各主机上次连接的时刻（Unix 秒），按主机 id
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub recent: BTreeMap<String, u64>,
+    /// 连 SSH 页的主机时各条路径试过的结果，按 [`route_key`]（主机、发起的那台），再按 [`DIRECT`] 或
+    /// 经的那台的机器标识。在各台之间同步
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub routes: BTreeMap<String, BTreeMap<String, RouteTry>>,
     /// 这台电脑的代理（规整过的 `http://主机:端口`，见 [`crate::proxy`]）：Kuai 在这台电脑上启动的
     /// 终端、对话会话和 git 经它访问网络。空着不设
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -248,6 +252,9 @@ pub struct Host {
     /// 跳板机：另一台 SSH 页主机的 id
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump: Option<String>,
+    /// 固定的连接路径：[`DIRECT`] 或经的那台的机器标识；空着用分组的，再没有自动找路
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
     /// 分组（[`Group::id`]）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
@@ -283,6 +290,31 @@ pub struct Group {
     /// 跳板机：SSH 页主机的 id
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump: Option<String>,
+    /// 固定的连接路径，同 [`Host::route`]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+}
+
+/// 固定的连接路径里的「直连」；别的值是经的那台的机器标识
+pub const DIRECT: &str = "direct";
+
+/// 一条路径试过一次的结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RouteTry {
+    /// 什么时候试的（Unix 毫秒）
+    pub at: u64,
+    pub ok: bool,
+    /// 用了多久（毫秒）
+    #[serde(default)]
+    pub took: u64,
+    /// 不通时的原因
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub said: String,
+}
+
+/// [`Store::routes`] 的键：从机器 `origin` 发起连主机 `host`。
+pub fn route_key(host: &str, origin: &str) -> String {
+    format!("{host}@{origin}")
 }
 
 /// SSH 页的一把密钥。私钥由 kuaid 存（状态文件旁边的 `ssh-keys/<id>`），和这份列表一起在各台主机
@@ -314,6 +346,7 @@ pub enum GroupField {
     User,
     Key,
     Jump,
+    Route,
     Color,
 }
 
@@ -324,6 +357,7 @@ impl Group {
             GroupField::User => &self.user,
             GroupField::Key => &self.key,
             GroupField::Jump => &self.jump,
+            GroupField::Route => &self.route,
             GroupField::Color => &self.color,
         };
         value.as_deref().filter(|value| !value.trim().is_empty())
@@ -617,6 +651,14 @@ pub enum Op {
     TouchHost {
         id: String,
         at: u64,
+    },
+    /// 记下一条路径试的结果（[`Store::routes`]）：从 `origin` 连 `host`，经 `via`（[`DIRECT`] 或机器
+    /// 标识）。kuaid 连接时自己记；没有这台主机就不记
+    RouteTried {
+        host: String,
+        origin: String,
+        via: String,
+        tried: RouteTry,
     },
     /// 设代理（写法见 [`crate::proxy::Proxy::parse`]，存规整过的）；空的是不设
     SetProxy {
@@ -1017,6 +1059,17 @@ impl Store {
                     self.recent.insert(id.clone(), *at);
                 }
             }
+            Op::RouteTried {
+                host,
+                origin,
+                via,
+                tried,
+            } => {
+                if self.host(host).is_some() && !origin.is_empty() && !via.is_empty() {
+                    let tries = self.routes.entry(route_key(host, origin)).or_default();
+                    tries.insert(via.clone(), tried.clone());
+                }
+            }
             Op::SetProxy { proxy } => {
                 self.proxy = match proxy.trim() {
                     "" => String::new(),
@@ -1166,8 +1219,8 @@ impl Store {
         GroupTree(&self.groups)
     }
 
-    /// SSH 页的主机 `id` 连接时实际用的设置：没填的用户名、密钥、跳板机用它分组的默认值，分组没填
-    /// 的逐级沿用上级（跳板机就是它自己时不用）。
+    /// SSH 页的主机 `id` 连接时实际用的设置：没填的用户名、密钥、跳板机、连接路径用它分组的默认值，
+    /// 分组没填的逐级沿用上级（跳板机就是它自己时不用）；密钥再没有用默认密钥。
     pub fn resolved(&self, id: &str) -> Option<Host> {
         let mut host = self.host(id)?.clone();
         let Some(group) = host.group.clone() else {
@@ -1190,10 +1243,27 @@ impl Store {
         if host.jump.is_none() {
             host.jump = value(GroupField::Jump).filter(|jump| *jump != host.id);
         }
+        if host.route.is_none() {
+            host.route = value(GroupField::Route);
+        }
         if host.key.is_none() && !host.password_auth {
             host.key = self.default_key().map(|key| key.id.clone());
         }
         Some(host)
+    }
+
+    /// 从机器 `origin` 连主机 `host`：各条路径试过的结果（[`DIRECT`] 或机器标识）。
+    pub fn route_tries(&self, host: &str, origin: &str) -> Option<&BTreeMap<String, RouteTry>> {
+        self.routes.get(&route_key(host, origin))
+    }
+
+    /// 从机器 `origin` 连主机 `host` 上次连通走的路径（[`DIRECT`] 或机器标识）。
+    pub fn last_route(&self, host: &str, origin: &str) -> Option<&str> {
+        let tries = self.route_tries(host, origin)?;
+        (tries.iter())
+            .filter(|(_, tried)| tried.ok)
+            .max_by_key(|(_, tried)| tried.at)
+            .map(|(via, _)| via.as_str())
     }
 
     /// 密钥 `id`。
@@ -1264,6 +1334,10 @@ impl Store {
         let ids: std::collections::BTreeSet<String> =
             self.hosts.iter().map(|host| host.id.clone()).collect();
         self.recent.retain(|id, _| ids.contains(id));
+        self.routes.retain(|key, _| {
+            let host = key.rsplit_once('@').map_or(key.as_str(), |(host, _)| host);
+            ids.contains(host)
+        });
         self.forwards.retain(|forward| ids.contains(&forward.host));
         let lost = |jump: &Option<String>| jump.as_ref().is_some_and(|id| !ids.contains(id));
         for group in &mut self.groups {

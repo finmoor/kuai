@@ -2425,3 +2425,105 @@ fn 同步_本机改了_过一会儿自己推给名单里的主机() {
                 .contains_key(&me)
     });
 }
+
+#[test]
+fn 找路_经名单里的主机开连接_字节来回_结果记下() {
+    use fr_core::store::Host;
+    let world = world(false);
+    world.host.entry.store(true, Ordering::SeqCst);
+    // 只有主机那边连得到的服务：先打招呼（同 sshd），再收到什么回什么，前面加上 pong:
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.write_all(b"hi;").unwrap();
+        let mut buf = [0u8; 64];
+        let n = stream.read(&mut buf).unwrap();
+        let mut reply = b"pong:".to_vec();
+        reply.extend_from_slice(&buf[..n]);
+        stream.write_all(&reply).unwrap();
+    });
+    let host = Host {
+        id: "h1".into(),
+        name: "web".into(),
+        destination: "10.0.0.1".into(),
+        ..Default::default()
+    };
+    (world.local.workspaces)
+        .apply(&[Op::PutHost { host }])
+        .unwrap();
+    let (mut a, _) = world.front();
+    let plan = a.call(
+        "ssh.route",
+        json!({ "host": "h1", "to_host": "127.0.0.1", "to_port": port }),
+    );
+    let steps = plan["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(
+        (steps[0]["via"].as_str(), steps[0]["wait"].as_u64()),
+        (None, Some(3000))
+    );
+    assert_eq!(steps[1]["via"], "s1");
+    let run = plan["run"].as_u64().unwrap();
+    // 直连不通（报上来），经 s1 开
+    a.send(
+        "ssh.route.report",
+        json!({ "run": run, "step": 0, "ok": false, "said": "超时（3 秒）" }),
+        &[],
+    );
+    let open = json!({
+        "host": "127.0.0.1", "port": port, "wait": 3000, "via": "s1", "run": run, "step": 1,
+    });
+    let id = a.send("net.open", open, &[]);
+    let mut got = Vec::new();
+    let end = loop {
+        let (response, payload) = a.next();
+        assert_eq!(response.id, id, "{response:?}");
+        if response.chunk {
+            assert!(!response.err, "{}", String::from_utf8_lossy(&payload));
+            // 连上了（头一块来了）才写：没连上的不吃掉写的
+            if got.is_empty() {
+                a.send("relay.input", json!({ "relay": id, "eof": true }), b"ping");
+            }
+            got.extend_from_slice(&payload);
+            continue;
+        }
+        break response;
+    };
+    assert_eq!(got, b"hi;pong:ping");
+    assert_eq!(end.error, None);
+    // 结果记下了：从本机连 h1，直连不通、经 s1 通了
+    let store = world.local.workspaces.get();
+    let me = world.local.workspaces.machine().to_string();
+    assert_eq!(store.last_route("h1", &me), Some("s1"));
+    let tries = store.route_tries("h1", &me).unwrap();
+    assert!(!tries[fr_core::store::DIRECT].ok);
+
+    // 主机那边也连不上的：报原因
+    let refused = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let open = json!({ "host": "127.0.0.1", "port": refused, "wait": 8000, "via": "s1" });
+    let error = failed_or_said(&mut a, open);
+    assert!(error.contains(fr_core::i18n::tr("连接被拒绝")), "{error}");
+}
+
+/// `net.open` 没连上：出错的原因，或者标准错误里说的。
+fn failed_or_said(client: &mut Client, open: Value) -> String {
+    let id = client.send("net.open", open, &[]);
+    let mut said = Vec::new();
+    loop {
+        let (response, payload) = client.next();
+        assert_eq!(response.id, id);
+        if response.chunk {
+            assert!(response.err, "不该连上");
+            said.extend_from_slice(&payload);
+            continue;
+        }
+        return match response.error {
+            Some(error) => error.message,
+            None => String::from_utf8_lossy(&said).into_owned(),
+        };
+    }
+}

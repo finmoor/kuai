@@ -4518,5 +4518,17 @@
   "此主机": "This host",
   "没有未导入的私钥": "No private keys to import",
   "无法识别的私钥": "Unrecognized private key",
-  "{n} 个密钥": "{n} {n|key|keys}"
+  "{n} 个密钥": "{n} {n|key|keys}",
+  "连接路径：direct（直连）或经名单中的哪台主机；- 表示沿用分组或自动": "Connection path: direct, or a host in the list to go through; - uses the group's or automatic",
+  "默认连接路径：direct（直连）或经名单中的哪台主机；- 表示沿用上级": "Default connection path: direct, or a host in the list to go through; - inherits from the parent",
+  "{name} 还没连接过，无法固定经它连接": "{name} has never been connected, so it can't be pinned as the path",
+  "{route}（上次{last}）": "{route} (last: {last})",
+  "经 {m}": "Via {m}",
+  "超时": "Timed out",
+  "固定的路径经过的主机不在名单里": "The pinned path goes through a host that isn't in the list",
+  "无法解析 {host}": "Couldn't resolve {host}",
+  "直连：{said}": "Direct: {said}",
+  "端口无效：{port}": "Invalid port: {port}",
+  "经 {m}：{said}": "Via {m}: {said}",
+  "超时（{n} 秒）": "Timed out ({n} s)"
 }

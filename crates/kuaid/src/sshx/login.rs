@@ -66,11 +66,23 @@ pub struct Asker<'a> {
 /// `askpass_env` 是密码转发要的环境变量，没开成是空的：只用密钥，要密码直接失败。
 /// 返回的标记用完撤掉（[`answers::forget`]）。
 pub fn command(
-    (target, route): (&Node, &[Node]),
+    nodes: (&Node, &[Node]),
     secret_of: &dyn Fn(&str) -> Option<String>,
     asker: &Asker,
     askpass_env: &[(String, String)],
     remote: &str,
+) -> (Command, Vec<String>) {
+    command_via(nodes, secret_of, asker, askpass_env, (remote, None))
+}
+
+/// 同 [`command`]；`proxy` 是第一台（第一台跳板机，没有是目标）的 `ProxyCommand`（SSH 页的主机由
+/// kuaid 找路，见 [`super::route`]），没有是直接连。
+pub fn command_via(
+    (target, route): (&Node, &[Node]),
+    secret_of: &dyn Fn(&str) -> Option<String>,
+    asker: &Asker,
+    askpass_env: &[(String, String)],
+    (remote, proxy): (&str, Option<&str>),
 ) -> (Command, Vec<String>) {
     let available = !askpass_env.is_empty();
     let client_tag = (asker.env.iter())
@@ -106,10 +118,15 @@ pub fn command(
         };
         (args, tag)
     };
+    let via = proxy.map(|proxy| format!("ProxyCommand={proxy}"));
     let hops: Vec<Hop> = route
         .iter()
-        .map(|jump| {
+        .enumerate()
+        .map(|(index, jump)| {
             let (mut args, tag) = login(jump, false);
+            if let (0, Some(via)) = (index, &via) {
+                args.extend(["-o".to_string(), via.clone()]);
+            }
             args.extend(ssh::STAGE_OPTIONS.iter().map(|item| item.to_string()));
             Hop {
                 destination: jump.destination.clone(),
@@ -126,9 +143,16 @@ pub fn command(
     if let Some(tag) = tag {
         cmd.env(fr_core::askpass::TAG_ENV, tag);
     }
-    if hops.is_empty() {
-        cmd.args(["-o", "ConnectTimeout=10"]);
-    } else {
+    match (hops.is_empty(), &via) {
+        (true, Some(via)) => {
+            cmd.args(["-o", via]);
+        }
+        (true, None) => {
+            cmd.args(["-o", "ConnectTimeout=10"]);
+        }
+        (false, _) => {}
+    }
+    if !hops.is_empty() {
         cmd.env(hop::HOPS_ENV, hop::encode(&hops));
         let proxy = hop::proxy_command(asker.helper, hops.len() - 1);
         cmd.args(["-o", &format!("ProxyCommand={proxy}")]);

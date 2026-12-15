@@ -67,8 +67,8 @@ enum Input {
 struct Relay {
     input: mpsc::Sender<Input>,
     ctl: Arc<dyn Ctl>,
-    /// 照什么连的
-    way: Way,
+    /// 照什么连的；TCP 连接（`net.open`）没有
+    way: Option<Way>,
 }
 
 /// 一个客户端开着的转接，按请求的编号记。
@@ -83,7 +83,7 @@ impl Relays {
     pub fn open(
         self: &Arc<Self>,
         id: u64,
-        (pipes, way, keyed): (Pipes, Way, bool),
+        (pipes, way, keyed): (Pipes, Option<Way>, bool),
         out: &Outbox,
         on_login: impl Fn(Login) + Send + 'static,
     ) {
@@ -183,7 +183,7 @@ impl Relays {
     /// 名单变了（现在是 `store`）：照旧设置连着的转接结束掉。
     pub fn follow(&self, store: &Store) {
         let stale: Vec<Arc<dyn Ctl>> = (self.0.locked().values())
-            .filter(|relay| !relay.way.holds(store))
+            .filter(|relay| relay.way.as_ref().is_some_and(|way| !way.holds(store)))
             .map(|relay| relay.ctl.clone())
             .collect();
         for ctl in stale {
@@ -397,7 +397,7 @@ mod tests {
         cmd.args(["hash-object", "--stdin"]);
         let pipes = crate::dial::pipes::spawn(cmd).unwrap();
         let way = Way::of(&store(), "s49").unwrap();
-        relays.open(5, (pipes, way, false), &out, |_| {});
+        relays.open(5, (pipes, Some(way), false), &out, |_| {});
         relays.input(5, b"hel".to_vec(), false);
         relays.input(5, b"lo\n".to_vec(), true);
         let mut reader = std::io::BufReader::new(reader);
@@ -450,7 +450,7 @@ mod tests {
             let way = Way::of(&store(), "s49").unwrap();
             let seen = Arc::new(Mutex::new(None));
             let noted = seen.clone();
-            relays.open(9, (pipes, way, keyed), &out, move |result| {
+            relays.open(9, (pipes, Some(way), keyed), &out, move |result| {
                 *noted.locked() = Some(result);
             });
             let mut reader = std::io::BufReader::new(reader);
