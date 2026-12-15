@@ -567,7 +567,7 @@ impl Render for WebPage {
                 ),
                 warning,
             ),
-            _ => note("", muted),
+            _ => note(tr("默认 5824"), muted),
         };
         let rows = [
             row(
