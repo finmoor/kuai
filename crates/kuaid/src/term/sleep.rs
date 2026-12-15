@@ -577,6 +577,7 @@ impl Registry {
                 marks: Vec::new(),
                 viewed: None,
                 hook: None,
+                held: None,
             }),
             registry: Arc::downgrade(&self.0),
             // 换上去以前结束了不归档
@@ -667,6 +668,7 @@ impl Registry {
                 marks: snapshot.marks.clone(),
                 viewed: None,
                 hook: None,
+                held: None,
             }),
             registry: Arc::downgrade(&self.0),
             discard: AtomicBool::new(false),
