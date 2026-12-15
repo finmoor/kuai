@@ -67,8 +67,10 @@ pub struct RunView {
     pub can_continue: bool,
     /// 交互的 AI 程序不能继续对话的原因；能的、不是 AI 程序的是空的
     pub no_continue: String,
-    /// 「继续对话」开的对话会话还在：「打开对话」进它
+    /// 「继续对话」开的对话会话还在、算这次运行的：运行页原地是它，接着聊
     pub chat: Option<String>,
+    /// 那个对话会话转成了普通会话、还在：「打开对话」到会话列表里看它
+    pub moved_chat: Option<String>,
 }
 
 /// 一次运行现在怎么样（`fr_core::tasks::RunState`，电脑版同一套）。
@@ -118,14 +120,20 @@ pub(crate) struct RunTerm {
     pub last: String,
 }
 
-/// 这次运行现在怎么样。`term`：它的终端在会话列表里的样子（不在是 None）；`online`：主机连着。
-pub(crate) fn run_state(run: &Run, term: Option<&RunTerm>, online: bool) -> tasks::RunState {
+/// 这次运行现在怎么样。`term`：它的终端在会话列表里的样子（不在是 None）；`chat`：它名下接着聊的
+/// 对话会话报的状态（[`Board::run_chat`]）；`online`：主机连着。
+pub(crate) fn run_state(
+    run: &Run,
+    term: Option<&RunTerm>,
+    chat: Option<fr_core::agent::Status>,
+    online: bool,
+) -> tasks::RunState {
     let look = term.map(|term| RunLook {
         state: term.state,
         hook: term.hook,
         seen: term.seen,
     });
-    tasks::run_state(run, look, online)
+    tasks::run_state(run, look, chat, online)
 }
 
 /// 任务运行的程序画哪个图标。
@@ -214,7 +222,9 @@ fn run_view(
         .term
         .as_deref()
         .and_then(|id| board.run_term(id, online));
-    let state = run_state(run, term.as_ref(), online);
+    let state = run_state(run, term.as_ref(), board.run_chat(run), online);
+    // 接着聊的对话：会话列表里还有它才算（结束了的 kuaid 过一会儿清掉记录）
+    let chat = (run.chat.clone()).filter(|chat| board.info(chat).is_some());
     let last = match state {
         tasks::RunState::Skipped | tasks::RunState::Failed => {
             task_text::reason(&run.reason).to_string()
@@ -242,7 +252,7 @@ fn run_view(
         attention: tasks::attention(file, run, state),
         took: run.seconds.map(task_text::duration).unwrap_or_default(),
         last,
-        term: run.term.clone().filter(|_| state.open()),
+        term: (run.term.clone()).filter(|_| run.ended.is_none() && state.open()),
         screen: run.screen && run.ended.is_some(),
         answer: tasks::turn_readable(run) && state.finished(),
         can_continue: started && interactive && target.is_ok() && state.finished(),
@@ -250,7 +260,8 @@ fn run_view(
             (Err(why), true) => why.to_string(),
             _ => String::new(),
         },
-        chat: run.chat.clone().filter(|chat| board.info(chat).is_some()),
+        chat: chat.clone().filter(|_| !run.chat_free),
+        moved_chat: chat.filter(|_| run.chat_free),
     }
 }
 
@@ -390,7 +401,20 @@ mod tests {
             seen: false,
             last: String::new(),
         };
-        assert_eq!(run_state(&run, Some(&term), true), tasks::RunState::Asking);
+        assert_eq!(
+            run_state(&run, Some(&term), None, true),
+            tasks::RunState::Asking
+        );
+        // 终端结束了、接着聊的对话在等确认：也算等待确认；转成了普通会话的不算
+        let mut run = Run {
+            ended: Some(2000),
+            chat: Some("a1".into()),
+            ..run
+        };
+        let asking = Some(fr_core::agent::Status::Waiting);
+        assert_eq!(run_state(&run, None, asking, true), tasks::RunState::Asking);
+        run.chat_free = true;
+        assert_eq!(run_state(&run, None, asking, true), tasks::RunState::Ended);
         assert_eq!(RunState::from(tasks::RunState::Asking), RunState::Asking);
     }
 }

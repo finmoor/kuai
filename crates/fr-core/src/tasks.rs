@@ -312,9 +312,20 @@ pub struct Run {
     pub launch: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stays: bool,
-    /// 「继续对话」开的对话会话（`task.continue`）
+    /// 「继续对话」开的对话会话（`task.continue`）。它算这次运行的：只在任务页这次运行里看、接着聊，
+    /// 会话页不列；会话结束了由 kuaid 清掉。还在的运行不裁剪（[`TaskFile::add_run`]）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<String>,
+    /// 那个对话会话转成了普通会话（[`TaskOp::Detach`]）：列在会话页里，不再算这次运行的
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chat_free: bool,
+}
+
+impl Run {
+    /// 这次运行名下的对话会话（「继续对话」开的、没转成普通会话的）。
+    pub fn own_chat(&self) -> Option<&str> {
+        self.chat.as_deref().filter(|_| !self.chat_free)
+    }
 }
 
 /// 一次运行现在怎么样（电脑版的运行记录、手机的任务页共用）。
@@ -381,9 +392,17 @@ pub struct RunLook {
     pub seen: bool,
 }
 
-/// 这次运行现在怎么样。`term`：它的终端在会话列表里的样子（不在是 None）；`online`：主机连着。
+/// 这次运行现在怎么样。`term`：它的终端在会话列表里的样子（不在是 None）；`chat`：它名下的对话会话
+/// （[`Run::own_chat`]）在会话列表里报的状态（没有、不在是 None）；`online`：主机连着。
 /// 钩子报着状态的（Claude Code、Codex）照钩子；别的看屏幕：静默了没看过的可能还在想，算运行中。
-pub fn run_state(run: &Run, term: Option<RunLook>, online: bool) -> RunState {
+/// 终端结束以后接着聊的：对话在等确认、在回答的照它，答完了、休眠着的仍是已完成。
+pub fn run_state(
+    run: &Run,
+    term: Option<RunLook>,
+    chat: Option<crate::agent::Status>,
+    online: bool,
+) -> RunState {
+    use crate::agent::Status;
     use crate::protocol::HookState;
     use crate::session_state::TermState;
     match run.outcome {
@@ -396,7 +415,11 @@ pub fn run_state(run: &Run, term: Option<RunLook>, online: bool) -> RunState {
         return RunState::Detached;
     }
     if run.ended.is_some() {
-        return RunState::Ended;
+        return match chat.filter(|_| run.own_chat().is_some()) {
+            Some(Status::Waiting) => RunState::Asking,
+            Some(Status::Starting | Status::Running) => RunState::Running,
+            _ => RunState::Ended,
+        };
     }
     let Some(look) = term else {
         // 会话已经没了，kuaid 下一次看的时候记上结束
@@ -470,7 +493,8 @@ pub enum TaskOp {
     Remove { id: String },
     /// 启用、暂停
     Enable { id: String, enabled: bool },
-    /// 把一次运行的会话转成普通会话：会话不结束，运行记成结束（[`Run::detached`]）
+    /// 把一次运行的会话转成普通会话：会话不结束，运行记成结束（[`Run::detached`]）。终端已经结束、
+    /// 名下有接着聊的对话的，转的是那个对话（[`Run::chat_free`]）
     Detach { run: String },
 }
 
@@ -658,6 +682,11 @@ impl TaskFile {
                     if run.detached {
                         continue;
                     }
+                    // 终端结束了、接着聊的对话还在：转的是对话
+                    if run.ended.is_some() && run.chat.is_some() {
+                        run.chat_free = true;
+                        continue;
+                    }
                     if run.term.is_none() || run.ended.is_some() {
                         bail!(tr("本次运行无活动会话"));
                     }
@@ -684,8 +713,8 @@ impl TaskFile {
     }
 
     /// 加一条运行记录（放在最前面），返回它的编号（占好了的照用，见 [`Self::reserve_run`]）。每个任务
-    /// 的历史（已结束、跳过、失败的）只留最近 [`RUNS_KEPT`] 条；会话还开着的运行不裁剪，免得重叠检查、
-    /// 会话归属和工作树清理失去依据。
+    /// 的历史（已结束、跳过、失败的）只留最近 [`RUNS_KEPT`] 条；会话还开着的、名下有对话会话的运行
+    /// 不裁剪，免得重叠检查、会话归属和工作树清理失去依据。
     pub fn add_run(&mut self, mut run: Run) -> String {
         if run.id.is_empty() {
             run.id = self.reserve_run();
@@ -698,7 +727,7 @@ impl TaskFile {
             if run.task != task {
                 return true;
             }
-            if run.term.is_some() && run.ended.is_none() {
+            if run.term.is_some() && run.ended.is_none() || run.own_chat().is_some() {
                 return true;
             }
             seen += 1;
@@ -1216,6 +1245,59 @@ mod tests {
     }
 
     #[test]
+    fn 接着聊的对话算这次运行的_转成普通会话后不算() {
+        use crate::agent::Status;
+        let mut file = TaskFile::default();
+        file.apply(&[TaskOp::Set {
+            task: Box::new(task("a")),
+            new: false,
+        }])
+        .unwrap();
+        let id = file.add_run(Run {
+            task: "a".into(),
+            term: Some("t1".into()),
+            ended: Some(10),
+            chat: Some("a1".into()),
+            ..Default::default()
+        });
+        let run = file.runs[0].clone();
+        assert_eq!(run.own_chat(), Some("a1"));
+        // 对话在等确认、在回答的照它；答完了、不在列表里的仍是已完成
+        let at = |chat| run_state(&run, None, chat, true);
+        assert_eq!(at(Some(Status::Waiting)), RunState::Asking);
+        assert_eq!(at(Some(Status::Running)), RunState::Running);
+        assert_eq!(at(Some(Status::Idle)), RunState::Ended);
+        assert_eq!(at(None), RunState::Ended);
+        assert!(attention(&file, &run, RunState::Asking));
+        // 名下有对话的运行不裁剪
+        for _ in 0..RUNS_KEPT + 5 {
+            file.add_run(Run {
+                task: "a".into(),
+                outcome: Outcome::Skipped,
+                ..Default::default()
+            });
+        }
+        assert!(file.runs.iter().any(|run| run.id == id));
+        // 转成普通会话：终端结束了的转的是对话，之后不算这次运行的，状态也不跟它
+        assert!(file.apply(&[TaskOp::Detach { run: id.clone() }]).unwrap());
+        let run = file.runs.iter().find(|run| run.id == id).unwrap().clone();
+        assert!(run.chat_free && !run.detached);
+        assert_eq!(run.own_chat(), None);
+        assert_eq!(
+            run_state(&run, None, Some(Status::Waiting), true),
+            RunState::Ended
+        );
+        assert!(!file.apply(&[TaskOp::Detach { run: id.clone() }]).unwrap());
+        // 之后照常裁剪
+        file.add_run(Run {
+            task: "a".into(),
+            outcome: Outcome::Skipped,
+            ..Default::default()
+        });
+        assert!(!file.runs.iter().any(|run| run.id == id));
+    }
+
+    #[test]
     fn 运行的状态_钩子优先_正常跑完的不要人处理() {
         use crate::protocol::HookState;
         use crate::session_state::TermState;
@@ -1224,7 +1306,7 @@ mod tests {
             ..Default::default()
         };
         let look = |state, hook, seen| Some(RunLook { state, hook, seen });
-        let at = |term| run_state(&started, term, true);
+        let at = |term| run_state(&started, term, None, true);
         assert_eq!(
             at(look(TermState::Waiting, Some(HookState::Asking), false)),
             RunState::Asking
@@ -1251,13 +1333,13 @@ mod tests {
             RunState::Unknown
         );
         // 终端不在列表里：连着是结束了，没连着不知道
-        assert_eq!(run_state(&started, None, true), RunState::Ended);
-        assert_eq!(run_state(&started, None, false), RunState::Unknown);
+        assert_eq!(run_state(&started, None, None, true), RunState::Ended);
+        assert_eq!(run_state(&started, None, None, false), RunState::Unknown);
         let failed = Run {
             outcome: Outcome::Failed,
             ..Default::default()
         };
-        assert_eq!(run_state(&failed, None, true), RunState::Failed);
+        assert_eq!(run_state(&failed, None, None, true), RunState::Failed);
         let need: Vec<bool> = [
             RunState::Asking,
             RunState::Failed,

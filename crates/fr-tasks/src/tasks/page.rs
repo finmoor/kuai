@@ -12,11 +12,16 @@
 //! 交互的 AI 程序回答完闲置久了由 kuaid 结束（第六版原型 `scheduled-tasks-v6.html`）。只有等待确认、
 //! 启动失败的算「待查看」，正常跑完的写「已完成」。结束了的运行和会话页的归档一样显示：上面一条横幅
 //! （什么时候结束、为什么；「继续对话」开对话会话，带上这次的对话接着聊），下面是存下的画面（只读）。
+//!
+//! 「继续对话」开出来的对话会话算那次运行的（[`Run::own_chat`]）：和任务的终端一样只在这一页里看，
+//! 右边原地换成对话页接着聊，会话页不列；它在等确认时这次运行算「等待确认」。「转为普通会话」后才
+//! 挪进会话页（横幅上「打开对话」到那边看它）。
 
 use std::rc::Rc;
 use std::sync::Arc;
 
 use fr_channel::Channel;
+use fr_chat::chat::{ChatEvent, ChatView};
 use fr_core::i18n::{tr, trc};
 use fr_core::schedule::{Schedule, Wall};
 use fr_core::task::PromptVia;
@@ -54,7 +59,7 @@ const OLD_SCREEN: (u16, u16) = (120, 36);
 pub enum TaskPageEvent {
     /// 到会话页看这个终端（转为普通会话以后的）
     OpenTerminal(TermId),
-    /// 「继续对话」开出来的对话会话：到会话页看它
+    /// 转成了普通会话的对话会话（「继续对话」开出来的）：到会话页看它
     OpenChat(TermId),
     /// 到主机页看这台（设开机时启动）
     ShowHost(String),
@@ -76,6 +81,14 @@ struct RunPeek {
     id: TermId,
     view: Entity<TerminalView>,
     /// 终端里按住 Ctrl 单击了仓库里的文件
+    _events: Subscription,
+}
+
+/// 打开着的那次运行接着聊的对话会话（[`Run::own_chat`]）：右边是它的对话页。
+struct RunChat {
+    id: TermId,
+    view: Entity<ChatView>,
+    /// 点了回复里仓库中的文件、选了转交
     _events: Subscription,
 }
 
@@ -104,6 +117,10 @@ pub struct TaskPage {
     peek: Option<RunPeek>,
     /// 那次运行已经结束：存下的画面
     screen: Option<RunScreen>,
+    /// 那次运行接着聊的对话会话的对话页；主机没连着、会话列表里还没有它时没有
+    chat: Option<RunChat>,
+    /// 刚点了「继续对话」：对话页建好以后光标进它的输入框
+    chat_focus: bool,
     /// 这一页显示着
     visible: bool,
     /// 关掉终端画面时焦点放回这里，不然键盘没人接
@@ -146,7 +163,18 @@ pub(crate) fn run_state(run: &Run, machine: &str, live: bool, board: &TermBoard)
                 seen: row.seen,
             })
     });
-    fr_core::tasks::run_state(run, look, live)
+    let chat = own_chat(run, machine)
+        .and_then(|id| board.row(&id))
+        .and_then(|row| row.agent.map(|brief| brief.status));
+    fr_core::tasks::run_state(run, look, chat, live)
+}
+
+/// 这次运行接着聊的对话会话（[`Run::own_chat`]）在主机 `machine` 上的编号。
+fn own_chat(run: &Run, machine: &str) -> Option<TermId> {
+    run.own_chat().map(|chat| TermId {
+        machine: machine.to_string(),
+        term: chat.to_string(),
+    })
 }
 
 /// 那次运行的仓库：照运行时记下的（[`Run::repo`]），旧版本的记录没记的用任务现在的。
@@ -198,6 +226,8 @@ impl TaskPage {
             open_run: None,
             peek: None,
             screen: None,
+            chat: None,
+            chat_focus: false,
             visible: false,
             focus: cx.focus_handle(),
             tick: None,
@@ -247,6 +277,7 @@ impl TaskPage {
             self.open_run = None;
             self.peek = None;
             self.screen = None;
+            self.chat = None;
             cx.notify();
         }
     }
@@ -277,6 +308,7 @@ impl TaskPage {
         self.open_run = None;
         self.peek = None;
         self.screen = None;
+        self.chat = None;
         self.selected = Some((machine.to_string(), id.to_string()));
         cx.notify();
     }
@@ -300,7 +332,11 @@ impl TaskPage {
 
     /// 回到任务的详情（「←」、选了别的任务、那次运行结束了）。焦点在终端里的放回这一页。
     fn close_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_run.is_none() && self.peek.is_none() && self.screen.is_none() {
+        if self.open_run.is_none()
+            && self.peek.is_none()
+            && self.screen.is_none()
+            && self.chat.is_none()
+        {
             return;
         }
         if self.typing(window, cx) {
@@ -309,27 +345,39 @@ impl TaskPage {
         self.open_run = None;
         self.peek = None;
         self.screen = None;
+        self.chat = None;
         cx.notify();
     }
 
-    /// 焦点放进打开着的那次运行的终端里。
+    /// 焦点放进打开着的那次运行的终端里（接着聊的是对话页的输入框）。
     fn focus_run(&self, window: &mut Window, cx: &mut App) {
         if let Some(peek) = &self.peek {
             peek.view.focus_handle(cx).focus(window, cx);
+        } else if let Some(chat) = &self.chat {
+            chat.view.focus_handle(cx).focus(window, cx);
         }
     }
 
-    /// 焦点在终端里：敲的字都归它。
+    /// 焦点在终端、对话页里：敲的字都归它。
     fn typing(&self, window: &Window, cx: &App) -> bool {
-        self.peek
-            .as_ref()
-            .is_some_and(|peek| peek.view.focus_handle(cx).is_focused(window))
+        let term =
+            (self.peek.as_ref()).is_some_and(|peek| peek.view.focus_handle(cx).is_focused(window));
+        let chat =
+            (self.chat.as_ref()).is_some_and(|chat| chat.view.read(cx).contains_focus(window, cx));
+        term || chat
     }
 
-    /// 告诉 [`TermBoard`] 正显示着哪个终端：打开着的那次运行的（这一页显示着时）。
+    /// 告诉 [`TermBoard`] 正显示着哪个会话：打开着的那次运行的终端、接着聊的对话（这一页显示着时）。
     pub fn shown_for_board(&self) -> Option<Shown> {
-        let peek = self.peek.as_ref().filter(|_| self.visible)?;
-        Some(Shown::Task(peek.id.clone()))
+        if !self.visible {
+            return None;
+        }
+        let id = match (&self.peek, &self.chat) {
+            (Some(peek), _) => &peek.id,
+            (None, Some(chat)) => &chat.id,
+            (None, None) => return None,
+        };
+        Some(Shown::Task(id.clone()))
     }
 
     /// 打开着的那次运行：(主机, 任务, 运行)。
@@ -359,6 +407,7 @@ impl TaskPage {
         if self.open_run.is_none() {
             self.peek = None;
             self.screen = None;
+            self.chat = None;
             return;
         }
         let Some((machine, task, run)) = self.opened(cx) else {
@@ -370,6 +419,12 @@ impl TaskPage {
             return;
         }
         let Some(term) = live else {
+            // 接着聊的对话还在：右边是它的对话页
+            if self.sync_chat(&machine, &run, window, cx) {
+                self.peek = None;
+                self.screen = None;
+                return;
+            }
             if run.detached || !run.screen {
                 return self.close_run(window, cx);
             }
@@ -380,6 +435,7 @@ impl TaskPage {
             return self.load_screen(&machine, &task, &run, window, cx);
         };
         self.screen = None;
+        self.chat = None;
         let id = TermId {
             machine: machine.clone(),
             term,
@@ -436,6 +492,64 @@ impl TaskPage {
             view,
             _events: events,
         });
+    }
+
+    /// 打开着的那次运行有接着聊的对话会话（[`Run::own_chat`]）、它在会话列表里：让对话页接着它，返回
+    /// true。没有、已经结束了（kuaid 过一会儿清掉记录）、主机没连着的返回 false，对话页收起。
+    fn sync_chat(
+        &mut self,
+        machine: &str,
+        run: &Run,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let found = own_chat(run, machine).and_then(|id| {
+            let board = self.board.read(cx);
+            let row = board.row(&id)?;
+            Some((id, row.entry, board.conn(machine)?))
+        });
+        let Some((id, entry, conn)) = found else {
+            if self.typing(window, cx) {
+                self.focus.focus(window, cx);
+            }
+            self.chat = None;
+            return false;
+        };
+        let focus = std::mem::take(&mut self.chat_focus);
+        if let Some(chat) = self.chat.as_ref().filter(|chat| chat.id == id) {
+            if focus {
+                chat.view.focus_handle(cx).focus(window, cx);
+            }
+            return true;
+        }
+        let view = cx.new(|cx| ChatView::new(conn, id.clone(), entry.clone(), false, window, cx));
+        let events =
+            cx.subscribe_in(
+                &view,
+                window,
+                move |_, _, event: &ChatEvent, window, cx| match event {
+                    ChatEvent::OpenFile { path, at, dir } => cx.emit(TaskPageEvent::OpenFile {
+                        entry: entry.clone(),
+                        path: path.clone(),
+                        at: *at,
+                        dir: *dir,
+                    }),
+                    // 接手的新会话开在会话页里：这次运行的对话先转过去
+                    ChatEvent::HandOff { .. } => {
+                        let text = tr("此对话属于定时任务的运行。请先转为普通会话，再转交。");
+                        window.push_notification(fr_ui::failure::from_text(text), cx);
+                    }
+                },
+            );
+        if focus {
+            view.focus_handle(cx).focus(window, cx);
+        }
+        self.chat = Some(RunChat {
+            id,
+            view,
+            _events: events,
+        });
+        true
     }
 
     /// 打开着的那次运行结束了：读它存下的画面，和归档一样只读显示（读着、读过的不再读）。主机没连着时
@@ -544,6 +658,9 @@ impl TaskPage {
         let Some((machine, task, run)) = self.opened(cx) else {
             return;
         };
+        if run.ended.is_some() {
+            return self.end_chat(&machine, &run, window, cx);
+        }
         let Some(term) = run.term.clone() else {
             return;
         };
@@ -589,18 +706,61 @@ impl TaskPage {
         });
     }
 
+    /// 接着聊的对话的「结束」：先问一句，确定了结束那个对话会话（不归档；这次运行可以再「继续对话」，
+    /// 之前说的话程序自己记着）。
+    fn end_chat(&mut self, machine: &str, run: &Run, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = own_chat(run, machine) else {
+            return;
+        };
+        let page = cx.entity().downgrade();
+        fr_ui::ui::confirm_in(
+            tr("结束此对话？").to_string(),
+            tr("结束后仍可从这次运行继续对话。").to_string(),
+            tr("结束"),
+            true,
+            window,
+            cx,
+            move |window, cx| {
+                let id = id.clone();
+                page.update(cx, |page, cx| {
+                    let Some(conn) = page.board.read(cx).conn(&id.machine) else {
+                        let text = tf!("结束对话失败：{err}", err = tr("未连接"));
+                        window.push_notification(fr_ui::failure::from_text(&text), cx);
+                        return;
+                    };
+                    let closing = conn.term_close(&id.term);
+                    cx.spawn_in(window, async move |this, cx| {
+                        let Err(err) = closing.await else {
+                            return;
+                        };
+                        this.update_in(cx, |_, window, cx| {
+                            let text = tf!("结束对话失败：{err}", err = format!("{err:#}"));
+                            window.push_notification(fr_ui::failure::from_text(&text), cx);
+                        })
+                        .ok();
+                    })
+                    .detach();
+                })
+                .ok();
+            },
+        );
+    }
+
     /// 「转为普通会话」：先问一句（转过去就挪不回任务了），确定了那次运行记成结束，终端挪进会话页
-    /// （叫「任务名 时间」），不再计入「保留会话」。
+    /// （叫「任务名 时间」），不再计入「保留会话」。终端已经结束、接着聊的是对话的，挪的是那个对话。
     fn detach_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((machine, task, run)) = self.opened(cx) else {
             return;
         };
-        let Some(term) = run.term.clone() else {
+        let chat = own_chat(&run, &machine).filter(|_| run.ended.is_some());
+        let chatting = chat.is_some();
+        let Some(id) = chat.or_else(|| {
+            run.term.clone().map(|term| TermId {
+                machine: machine.clone(),
+                term,
+            })
+        }) else {
             return;
-        };
-        let id = TermId {
-            machine: machine.clone(),
-            term,
         };
         let app = self.app.read(cx);
         let now = app
@@ -614,12 +774,16 @@ impl TaskPage {
         let run = run.id;
         // 不删东西、终端照常开着，按钮不用红的，回车就是确定。AI 任务没有「保留会话」，是闲置结束
         let repo = repo.to_string();
-        let text = match task.stays() {
-            true => tf!(
+        let text = match (chatting, task.stays()) {
+            (true, _) => tf!(
+                "对话将移至会话页的「{repo}」，不再属于这次运行。此操作无法撤销。",
+                repo
+            ),
+            (false, true) => tf!(
                 "终端将移至会话页的「{repo}」，程序继续运行，不再自动结束。此操作无法撤销。",
                 repo
             ),
-            false => tf!(
+            (false, false) => tf!(
                 "终端将移至会话页的「{repo}」，程序继续运行，不再计入「保留会话」。此操作无法撤销。",
                 repo
             ),
@@ -773,7 +937,8 @@ impl TaskPage {
     }
 
     /// 「继续对话」：请主机开对话会话接着这次运行（kuaid 的 `task.continue`：带上这次的对话，接着程序
-    /// 那边的会话），开好了到会话页看它。
+    /// 那边的会话）。开出来的算这次运行的：运行记录推过来以后右边原地换成它的对话页（[`Self::sync_chat`]），
+    /// 光标进输入框。
     fn continue_run(
         &mut self,
         machine: &str,
@@ -792,13 +957,16 @@ impl TaskPage {
         };
         self.continuing = Some(run.to_string());
         cx.notify();
-        let machine = machine.to_string();
         cx.spawn_in(window, async move |this, cx| {
             let result = call.await;
             this.update_in(cx, |this, window, cx| {
                 this.continuing = None;
                 match result {
-                    Ok(term) => cx.emit(TaskPageEvent::OpenChat(TermId { machine, term })),
+                    Ok(term) => {
+                        log::info!("任务页：运行接着聊的对话 {term}");
+                        this.chat_focus = true;
+                        this.sync_run(window, cx);
+                    }
                     Err(err) => {
                         let text = tf!("无法继续对话：{err}", err = format!("{err:#}"));
                         window.push_notification(fr_ui::failure::from_text(&text), cx);
@@ -1890,7 +2058,9 @@ impl TaskPage {
             };
             // 会话还开着的：点这一行（或者「打开」）右边换成它的终端；结束了、存了画面的：点这一行
             // （或者「查看」）右边换成存下的画面
-            let opens = state.open() && run.term.is_some() && live;
+            // 接着聊的对话还在的：点这一行右边是它的对话页
+            let chatting = own_chat(run, machine).is_some_and(|id| board.row(&id).is_some());
+            let opens = (state.open() && run.term.is_some() || chatting) && live;
             let views = state == RunState::Ended && run.screen && live;
             let open = {
                 let (machine, task_id, run_id) =
@@ -2036,7 +2206,7 @@ impl TaskPage {
     }
 
     /// 打开着的一次运行：顶上一条（「←」回到任务、什么时候的运行、状态、用时和位置、「转为普通会话」
-    /// 「结束」），下面一行说明，再下面全是它的终端。
+    /// 「结束」），下面一行说明，再下面全是它的终端；终端结束了、接着聊的对话还在的，下面是对话页。
     fn render_run(
         &self,
         machine: &str,
@@ -2106,6 +2276,11 @@ impl TaskPage {
         let title = text::when(&run.at, &now);
         // 结束了的：存下的画面，上面一条和归档一样的横幅；没有转为普通会话、结束
         let ended = run.ended.is_some();
+        // 结束了、接着聊的对话还在：和开着的终端一样，右边是它，顶上有转为普通会话、结束
+        let chat = (self.chat.as_ref())
+            .filter(|chat| ended && own_chat(run, machine).as_ref() == Some(&chat.id))
+            .map(|chat| chat.view.clone());
+        let chatting = chat.is_some();
         let hollow = state == RunState::Ended;
         let chip = h_flex()
             .flex_none()
@@ -2144,7 +2319,7 @@ impl TaskPage {
                     .text_xs()
                     .text_color(muted),
             )
-            .when(!ended && !in_task_dir, |head| {
+            .when((!ended || chatting) && !in_task_dir, |head| {
                 head.child(
                     Button::new("task-run-detach")
                         .small()
@@ -2154,7 +2329,7 @@ impl TaskPage {
                         .on_click(cx.listener(|this, _, window, cx| this.detach_run(window, cx))),
                 )
             })
-            .when(!ended, |head| {
+            .when(!ended || chatting, |head| {
                 head.child(
                     Button::new("task-run-end")
                         .small()
@@ -2164,7 +2339,7 @@ impl TaskPage {
                         .on_click(cx.listener(|this, _, window, cx| this.end_run(window, cx))),
                 )
             });
-        if ended {
+        if ended && !chatting {
             let banner = self.render_ended_banner(machine, task, run, cx);
             let body = self.render_screen(&host, &centered_text(muted), cx);
             return v_flex()
@@ -2188,6 +2363,13 @@ impl TaskPage {
             .child(Icon::new(IconName::Info).size(px(13.)))
             .child(div().min_w_0().whitespace_normal().child(
                 match (in_task_dir, task.stays()) {
+                    (true, _) if chatting => {
+                        tr("可继续对话。未关联仓库的任务仅在定时任务中查看运行。").to_string()
+                    }
+                    (false, _) if chatting => tf!(
+                        "可继续对话。转为普通会话后，对话将移至会话页的「{repo}」。",
+                        repo = repo.to_string()
+                    ),
                     (true, _) => {
                         tr("可继续输入。未关联仓库的任务仅在定时任务中查看运行。").to_string()
                     }
@@ -2205,6 +2387,7 @@ impl TaskPage {
         let typing = self.typing(window, cx);
         let centered = centered_text(muted);
         let body = match &self.peek {
+            _ if chatting => div().flex_1().min_h_0().children(chat).into_any_element(),
             Some(peek) => div()
                 .relative()
                 .flex_1()
@@ -2270,10 +2453,11 @@ impl TaskPage {
         }
         let busy = self.continuing.as_deref() == Some(run.id.as_str());
         let target = (machine.to_string(), run.id.clone());
-        // 已经继续过、那个对话会话还在：打开它，不再新开
+        // 接着聊的对话转成了普通会话、还在：到会话页打开它，不再新开
         let opened = run
             .chat
             .as_ref()
+            .filter(|_| run.chat_free)
             .map(|chat| TermId {
                 machine: machine.to_string(),
                 term: chat.clone(),
@@ -2302,7 +2486,7 @@ impl TaskPage {
                         .small()
                         .primary()
                         .label(tr("继续对话"))
-                        .tooltip(tr("新建对话会话，接续本次运行的对话"))
+                        .tooltip(tr("在此接续本次运行的对话"))
                         .loading(busy)
                         .disabled(busy)
                         .on_click(cx.listener(move |this, _, window, cx| {

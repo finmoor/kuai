@@ -214,7 +214,7 @@
     <string name="run_screen">终端画面</string>
     <string name="continue_chat">继续对话</string>
     <string name="open_chat">打开对话</string>
-    <string name="run_continued">已开启对话会话，可在「会话」中继续。</string>
+    <string name="run_continued">对话已转为普通会话，可在「会话」中继续。</string>
     <string name="run_failed">启动失败</string>
     <string name="run_failed_sub">未打开终端。问题解决后可点击「立即运行」重试。</string>
     <string name="took">用时 %1$s</string>

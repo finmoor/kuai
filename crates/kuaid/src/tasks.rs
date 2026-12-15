@@ -370,9 +370,17 @@ impl Tasks {
 
     /// `task.continue`：开对话会话接着这次运行的程序会话聊，先放上它的对话（读得到的）；返回会话编号。
     /// 会话还开着的先像闲置结束那样结束（存下画面，记成结束）。新建的工作树交给对话会话管，删了的
-    /// 建回原处（Claude Code 按目录找会话）。
+    /// 建回原处（Claude Code 按目录找会话）。开出来的对话算这次运行的（[`Run::own_chat`]）：已经开着
+    /// 的不再开一个，回它的编号。
     pub fn continue_run(&self, shared: &Shared, id: &str) -> Result<String> {
         let (task, mut run) = self.task_run(id)?;
+        if let Some(chat) = run
+            .chat
+            .as_ref()
+            .filter(|chat| shared.agents.get(chat).is_some())
+        {
+            return Ok(chat.clone());
+        }
         let (agent, session) = tasks::continue_target(&run)
             .map(|(agent, session)| (agent, session.to_string()))
             .map_err(|err| anyhow::anyhow!(err))?;
@@ -446,6 +454,7 @@ impl Tasks {
         let mut file = self.file.locked();
         if let Some(run) = file.run_mut(id) {
             run.chat = Some(chat.clone());
+            run.chat_free = false;
             self.commit(&file);
         }
         Ok(chat)
@@ -1342,6 +1351,14 @@ impl Tasks {
                 .any(|(run, ..)| run.term.as_deref() == Some(term.as_str()))
         });
         let mut changed = self.take_cleanups(&mut file);
+        // 接着聊的对话已经不在了（结束了、归档了）：不再记着，这次运行可以再「继续对话」
+        for run in &mut file.runs {
+            if (run.chat.as_ref()).is_some_and(|chat| shared.agents.get(chat).is_none()) {
+                run.chat = None;
+                run.chat_free = false;
+                changed = true;
+            }
+        }
         for (run, replies, stays) in open {
             let id = run.id.clone();
             let Some(session) = self.session_of(shared, &run) else {
