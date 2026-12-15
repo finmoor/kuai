@@ -1,13 +1,16 @@
-//! 密钥页（左栏「密钥」）：窗口的那台主机 `~/.ssh` 里的私钥。
+//! 密钥页（左栏「密钥」）：Kuai 保存的密钥（[`fr_core::store::Store::keys`]），和主机表一起在各台主机
+//! 之间同步，连接时交给 ssh。下面「未导入」是窗口那台和它名单里各台 `~/.ssh` 里的私钥
+//! （`ssh.key.scan`，打开这一页时读一遍），点「导入」存进 Kuai。
 //!
-//! 打开这一页时向那台主机的 kuaid 读一遍（`ssh.key.list`），「生成…」「导入…」之后它回新的一份。
-//! 「安装到主机」把公钥加进所选主机的 `authorized_keys`，登录照那台主机现在的设置，要密码照常问。
-//! 主机表单的「私钥文件」能直接选这里的（表单自己读一遍，见 `host_form`）。
+//! 「生成…」「导入…」由窗口那台的 kuaid 存下。「安装到主机」把公钥加进所选主机的
+//! `authorized_keys`，登录照那台主机现在的设置，要密码照常问。分组、主机表单里选密钥用
+//! [`key_picker`]。
 
 use std::path::Path;
 
 use fr_core::protocol::method as m;
-use fr_core::protocol::{SshKey, SshKeyAsk};
+use fr_core::protocol::{ScannedMachine, SshKeyAsk};
+use fr_core::store::{Key, Store};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::DropdownMenu as _;
@@ -18,21 +21,24 @@ use super::*;
 const NAME: Col = Col::Share(1., 140.);
 const KIND: Col = Col::Fixed(84.);
 const PRINT: Col = Col::Share(1.4, 0.);
-const USED: Col = Col::Fixed(84.);
-const ACTIONS: Col = Col::Fixed(176.);
+const USED: Col = Col::Fixed(72.);
+const ACTIONS: Col = Col::Fixed(196.);
 
 /// 密钥页的状态。
 #[derive(Default)]
 pub(super) struct Keys {
-    /// 读到的；还没读到是 None
-    list: Option<Vec<SshKey>>,
+    /// 各台 `~/.ssh` 里的；还没读到是 None
+    scan: Option<Vec<ScannedMachine>>,
     /// 没读到的原因
     error: Option<SharedString>,
     draft: Option<Draft>,
-    /// 正在生成、导入
+    renaming: Option<Renaming>,
+    /// 正在生成、导入文件
     saving: bool,
     /// 正在安装公钥的密钥
     installing: Vec<String>,
+    /// 正在导入的（名单里的哪台，文件名）
+    adopting: Vec<(String, String)>,
     /// 第几次读：晚回来的旧结果不算
     turn: u64,
 }
@@ -45,32 +51,89 @@ struct Draft {
     _watch: [Subscription; 2],
 }
 
-/// 私钥文件 `file` 写的是不是 `~/.ssh` 里的一把：是的话它的名字。`home_dir` 是那台电脑的主目录。
-fn key_name(file: &str, home_dir: &str) -> Option<String> {
-    let norm = |text: &str| {
-        let text = text.trim().replace('\\', "/");
-        text.trim_start_matches('/').to_string()
-    };
-    let file = norm(file);
-    let dir = format!("{}/.ssh/", norm(home_dir));
-    let rest = match file.strip_prefix("~/.ssh/") {
-        Some(rest) => rest,
-        None => {
-            let head = file.get(..dir.len())?;
-            head.eq_ignore_ascii_case(&dir)
-                .then(|| &file[dir.len()..])?
-        }
-    };
-    (!rest.is_empty() && !rest.contains('/')).then(|| rest.to_string())
+/// 正在改名的那一把。
+struct Renaming {
+    id: String,
+    input: Entity<InputState>,
+    _watch: Subscription,
 }
 
-/// 主机登录时用不用得上这把密钥：指定了它；没指定的用默认名字的那几把。密码登录的不算。
-fn uses_key(server: &Host, key: &SshKey, home_dir: &str) -> bool {
-    match (&server.identity_file, server.password_auth) {
-        (_, true) => false,
-        (Some(file), false) => key_name(file, home_dir).as_deref() == Some(key.name.as_str()),
-        (None, false) => key.default,
+/// 密钥 `id` 的名称；不在了写 id。
+pub(crate) fn key_name(keys: &[Key], id: &str) -> String {
+    (keys.iter().find(|key| key.id == id)).map_or_else(|| id.to_string(), |key| key.name.clone())
+}
+
+/// 主机、分组都没选密钥时用哪一把的说法。
+pub(crate) fn fallback(keys: &[Key]) -> SharedString {
+    match keys.iter().find(|key| key.default) {
+        Some(key) => tf!("默认密钥：{name}", name = key.name).into(),
+        None => tr("默认密钥和 ssh-agent").into(),
     }
+}
+
+/// 选密钥的下拉（分组面板、主机表单）：`none` 是不选时那一项的说法；选了调 `pick`（None 是不选）。
+pub(crate) fn key_picker(
+    id: &'static str,
+    keys: &[Key],
+    now: Option<&str>,
+    none: SharedString,
+    pick: impl Fn(Option<String>, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let chosen: SharedString = match now {
+        Some(id) => key_name(keys, id).into(),
+        None => none.clone(),
+    };
+    let (keys, now, pick) = (
+        keys.to_vec(),
+        now.map(str::to_string),
+        std::rc::Rc::new(pick),
+    );
+    Button::new(id)
+        .outline()
+        .w_full()
+        .child(h_flex().min_w_0().child(div().truncate().child(chosen)))
+        .dropdown_caret(true)
+        .dropdown_menu(move |menu, _, _| {
+            let item = |label: SharedString, to: Option<String>| {
+                let pick = pick.clone();
+                let checked = now == to;
+                PopupMenuItem::new(label)
+                    .checked(checked)
+                    .on_click(move |_, window, cx| pick(to.clone(), window, cx))
+            };
+            let mut menu = (menu.min_w(px(260.)).max_h(px(360.)).scrollable(true))
+                .item(item(none.clone(), None));
+            if !keys.is_empty() {
+                menu = menu.separator();
+            }
+            for key in &keys {
+                menu = menu.item(item(key.name.clone().into(), Some(key.id.clone())));
+            }
+            menu
+        })
+}
+
+/// 用这把密钥登录的主机有几台（套上分组、默认密钥以后的，密码登录的不算）。
+fn users(store: &Store, key: &str) -> usize {
+    (store.hosts.iter())
+        .filter_map(|host| store.resolved(&host.id))
+        .filter(|host| !host.password_auth && host.key.as_deref() == Some(key))
+        .count()
+}
+
+/// 「未导入」：各台 `~/.ssh` 里指纹不在 Kuai 里的；一把都不剩的那台不列。
+fn loose(scan: &[ScannedMachine], keys: &[Key]) -> Vec<ScannedMachine> {
+    let kept = |print: &str| !print.is_empty() && keys.iter().any(|key| key.fingerprint == print);
+    (scan.iter())
+        .map(|machine| ScannedMachine {
+            server: machine.server.clone(),
+            keys: (machine.keys.iter())
+                .filter(|key| !kept(&key.fingerprint))
+                .cloned()
+                .collect(),
+        })
+        .filter(|machine| !machine.keys.is_empty())
+        .collect()
 }
 
 /// 读要导入的私钥和它旁边的 `.pub`。
@@ -95,80 +158,78 @@ fn read_key_file(path: &Path) -> Result<(SshKeyAsk, Vec<u8>), String> {
     Ok((ask, private))
 }
 
+/// 改完密钥以后要做的（[`SshPage::ask_key`]）。
+type Done = Box<dyn FnOnce(&mut SshPage, Result<(), String>, &mut Window, &mut Context<SshPage>)>;
+
+/// 没成：说一声，不自动消失。
+fn complain(err: String, window: &mut Window, cx: &mut App) {
+    window.push_notification(Notification::error(err).autohide(false), cx);
+}
+
 impl SshPage {
     pub(super) fn show_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.scene = Scene::Keys;
         self.focus.focus(window, cx);
-        self.ask_keys(
-            m::SSH_KEY_LIST,
-            SshKeyAsk::default(),
-            Vec::new(),
-            window,
-            cx,
-        );
+        self.scan_keys(window, cx);
         cx.notify();
     }
 
-    /// 向窗口的那台主机要一份密钥列表；`method` 不是 `ssh.key.list` 的先生成、导入。
-    fn ask_keys(
+    /// 读一遍各台 `~/.ssh` 里的私钥。
+    fn scan_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keys.turn += 1;
+        self.keys.error = None;
+        let (turn, home) = (self.keys.turn, self.home.clone());
+        let connecting = self.app.update(cx, |app, cx| app.ssh_connect(&home, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let scanned = async {
+                let conn = connecting.await.map_err(|err| err.to_string())?;
+                conn.ssh_key_scan().await.map_err(|err| err.to_string())
+            }
+            .await;
+            this.update(cx, |this, cx| {
+                if this.home != home || turn != this.keys.turn {
+                    return;
+                }
+                match scanned {
+                    Ok(scan) => this.keys.scan = Some(scan.machines),
+                    Err(err) => this.keys.error = Some(err.into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// 让窗口的那台主机的 kuaid 改密钥（`ssh.key.*`）；完了调 `done`。
+    fn ask_key(
         &mut self,
         method: &'static str,
         ask: SshKeyAsk,
         payload: Vec<u8>,
         window: &mut Window,
         cx: &mut Context<Self>,
+        done: Done,
     ) {
-        self.keys.turn += 1;
-        let (turn, home) = (self.keys.turn, self.home.clone());
+        let home = self.home.clone();
         let connecting = self.app.update(cx, |app, cx| app.ssh_connect(&home, cx));
         cx.spawn_in(window, async move |this, cx| {
-            let listed = async {
+            let result = async {
                 let conn = connecting.await.map_err(|err| err.to_string())?;
-                let listed = conn.ssh_key(method, ask, payload).await;
-                listed.map_err(|err| err.to_string())
+                let reply = conn.ssh_key(method, ask, payload).await;
+                reply.map(|_| ()).map_err(|err| err.to_string())
             }
             .await;
             this.update_in(cx, |this, window, cx| {
                 if this.home == home {
-                    this.keys_listed(turn, method, listed, window, cx);
+                    done(this, result, window, cx);
                 }
+                cx.notify();
             })
             .ok();
         })
         .detach();
-    }
-
-    fn keys_listed(
-        &mut self,
-        turn: u64,
-        method: &'static str,
-        listed: Result<Vec<SshKey>, String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let changing = method != m::SSH_KEY_LIST;
-        self.keys.saving &= !changing;
-        match listed {
-            Ok(list) => {
-                if turn == self.keys.turn {
-                    self.keys.list = Some(list);
-                    self.keys.error = None;
-                }
-                if method == m::SSH_KEY_CREATE {
-                    self.close_key_draft(window, cx);
-                }
-            }
-            // 生成、导入没成：说一声，表格照旧
-            Err(err) if changing => {
-                window.push_notification(Notification::error(err).autohide(false), cx);
-            }
-            Err(err) => {
-                if turn == self.keys.turn && self.keys.list.is_none() {
-                    self.keys.error = Some(err.into());
-                }
-            }
-        }
-        cx.notify();
     }
 
     fn open_key_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -227,11 +288,18 @@ impl SshPage {
             ..Default::default()
         };
         self.keys.saving = true;
-        self.ask_keys(m::SSH_KEY_CREATE, ask, Vec::new(), window, cx);
+        let done: Done = Box::new(|this, made, window, cx| {
+            this.keys.saving = false;
+            match made {
+                Ok(()) => this.close_key_draft(window, cx),
+                Err(err) => complain(err, window, cx),
+            }
+        });
+        self.ask_key(m::SSH_KEY_CREATE, ask, Vec::new(), window, cx, done);
         cx.notify();
     }
 
-    /// 「导入…」：选这台电脑上的一个私钥文件，存进窗口的那台主机的 `~/.ssh`。
+    /// 「导入…」：选这台电脑上的一个私钥文件，存进 Kuai。
     fn import_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -252,7 +320,13 @@ impl SshPage {
             this.update_in(cx, |this, window, cx| match read {
                 Ok((ask, private)) => {
                     this.keys.saving = true;
-                    this.ask_keys(m::SSH_KEY_IMPORT, ask, private, window, cx);
+                    let done: Done = Box::new(|this, done, window, cx| {
+                        this.keys.saving = false;
+                        if let Err(err) = done {
+                            complain(err, window, cx);
+                        }
+                    });
+                    this.ask_key(m::SSH_KEY_IMPORT, ask, private, window, cx, done);
                     cx.notify();
                 }
                 Err(text) => window.push_notification(fr_ui::failure::from_text(&text), cx),
@@ -262,65 +336,178 @@ impl SshPage {
         .detach();
     }
 
+    /// 「未导入」里的「导入」：`server` 是名单里的哪台（空的是窗口那台），`name` 是 `~/.ssh` 里的
+    /// 文件名。
+    fn adopt_key(&mut self, server: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let at = (server.to_string(), name.to_string());
+        if self.keys.adopting.contains(&at) {
+            return;
+        }
+        self.keys.adopting.push(at.clone());
+        let ask = SshKeyAsk {
+            name: name.to_string(),
+            server: server.to_string(),
+            ..Default::default()
+        };
+        let done: Done = Box::new(move |this, done, window, cx| {
+            this.keys.adopting.retain(|item| *item != at);
+            if let Err(err) = done {
+                complain(
+                    tf!("无法导入 {name}：{err}", name = at.1, err = err),
+                    window,
+                    cx,
+                );
+            }
+        });
+        self.ask_key(m::SSH_KEY_ADOPT, ask, Vec::new(), window, cx, done);
+        cx.notify();
+    }
+
     /// 把密钥 `key` 的公钥装到主机 `host` 上。
     fn install_key(
         &mut self,
-        key: &str,
+        key: &Key,
         (host, host_name): (&str, &SharedString),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (home, key, host_name) = (self.home.clone(), key.to_string(), host_name.clone());
+        let (id, key_name, host_name) = (key.id.clone(), key.name.clone(), host_name.clone());
         let ask = SshKeyAsk {
-            name: key.clone(),
+            key: id.clone(),
             host: host.to_string(),
             ..Default::default()
         };
-        self.keys.installing.push(key.clone());
-        let connecting = self.app.update(cx, |app, cx| app.ssh_connect(&home, cx));
-        cx.spawn_in(window, async move |this, cx| {
-            let installed = async {
-                let conn = connecting.await.map_err(|err| err.to_string())?;
-                let installed = conn.ssh_key(m::SSH_KEY_INSTALL, ask, Vec::new()).await;
-                installed.map_err(|err| err.to_string())
+        self.keys.installing.push(id.clone());
+        let done: Done = Box::new(move |this, done, window, cx| {
+            if let Some(at) = this.keys.installing.iter().position(|now| *now == id) {
+                this.keys.installing.remove(at);
             }
-            .await;
-            this.update_in(cx, |this, window, cx| {
-                let at = this.keys.installing.iter().position(|name| *name == key);
-                if let (Some(at), true) = (at, this.home == home) {
-                    this.keys.installing.remove(at);
-                }
-                // 结果不在界面上，成了也说一声
-                let note = match installed {
-                    Ok(_) => Notification::success(tf!(
+            // 结果不在界面上，成了也说一声
+            match done {
+                Ok(()) => window.push_notification(
+                    Notification::success(tf!(
                         "公钥 {key} 已安装到 {host}",
-                        key = key,
+                        key = key_name,
                         host = host_name
                     )),
-                    Err(err) => Notification::error(tf!(
+                    cx,
+                ),
+                Err(err) => complain(
+                    tf!(
                         "无法将公钥安装到 {host}：{err}",
                         host = host_name,
                         err = err
-                    ))
-                    .autohide(false),
-                };
-                window.push_notification(note, cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+                    ),
+                    window,
+                    cx,
+                ),
+            }
+        });
+        self.ask_key(m::SSH_KEY_INSTALL, ask, Vec::new(), window, cx, done);
         cx.notify();
     }
 
-    /// 「安装到主机」点开的菜单：窗口的那台主机上保存的主机。
+    /// 设成默认密钥：主机、分组都没选密钥的用它。
+    fn set_default_key(&mut self, key: &Key, cx: &mut Context<Self>) {
+        let home = self.home.clone();
+        let key = Key {
+            default: true,
+            ..key.clone()
+        };
+        self.app.update(cx, |app, cx| app.put_key(&home, key, cx));
+        cx.notify();
+    }
+
+    fn start_key_rename(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("名称")));
+        input.update(cx, |state, cx| {
+            state.set_value(key.name.clone(), window, cx);
+            state.select_all(window, cx);
+        });
+        let watch =
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        this.finish_key_rename(true, window, cx)
+                    }
+                    _ => {}
+                },
+            );
+        input.update(cx, |state, cx| state.focus(window, cx));
+        self.keys.renaming = Some(Renaming {
+            id: key.id.clone(),
+            input,
+            _watch: watch,
+        });
+        cx.notify();
+    }
+
+    /// 改完名：`keep` 是确认（Enter、点别处），不然是取消（Esc）。留空不改。
+    fn finish_key_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(renaming) = self.keys.renaming.take() else {
+            return;
+        };
+        let name = renaming.input.read(cx).value().trim().to_string();
+        let keys = self.app.read(cx).ssh_keys(&self.home);
+        let key = keys.into_iter().find(|key| key.id == renaming.id);
+        if let Some(key) = key.filter(|key| keep && !name.is_empty() && key.name != name) {
+            let home = self.home.clone();
+            let key = Key { name, ..key };
+            self.app.update(cx, |app, cx| app.put_key(&home, key, cx));
+        }
+        if self.scene == Scene::Keys {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// 「删除…」：先问一句。各台主机上的私钥一起删。
+    fn remove_key(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
+        let used = (self.app.read(cx).machine(&self.home))
+            .map_or(0, |machine| users(&machine.store, &key.id));
+        let detail = match used {
+            0 => tr("各台主机上的这把私钥一并删除。").to_string(),
+            n => tf!(
+                "各台主机上的这把私钥一并删除，用它登录的 {n} 台主机改用默认密钥。",
+                n = n.to_string()
+            ),
+        };
+        let (this, id) = (cx.entity().downgrade(), key.id.clone());
+        fr_ui::ui::confirm_in(
+            tf!("删除密钥 {name}？", name = key.name),
+            detail,
+            tr("删除"),
+            true,
+            window,
+            cx,
+            move |window, cx| {
+                this.update(cx, |this, cx| {
+                    let ask = SshKeyAsk {
+                        key: id.clone(),
+                        ..Default::default()
+                    };
+                    let done: Done = Box::new(|_, done, window, cx| {
+                        if let Err(err) = done {
+                            complain(err, window, cx);
+                        }
+                    });
+                    this.ask_key(m::SSH_KEY_DELETE, ask, Vec::new(), window, cx, done);
+                })
+                .ok();
+            },
+        );
+    }
+
+    /// 「安装到主机」点开的菜单：SSH 页的主机。
     fn install_menu(
         &self,
-        key: &SshKey,
+        key: &Key,
         hosts: &[(String, SharedString)],
         cx: &mut Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-        let (this, key, hosts) = (cx.entity().downgrade(), key.name.clone(), hosts.to_vec());
+        let (this, key, hosts) = (cx.entity().downgrade(), key.clone(), hosts.to_vec());
         move |mut menu, _, _| {
             if hosts.is_empty() {
                 return menu.item(PopupMenuItem::new(tr("暂无主机")).disabled(true));
@@ -338,6 +525,42 @@ impl SshPage {
                 ));
             }
             menu
+        }
+    }
+
+    /// 一把的「⋯」和右键菜单：重命名、设为默认、删除。
+    fn key_menu(
+        &self,
+        key: &Key,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let (this, key) = (cx.entity().downgrade(), key.clone());
+        move |menu, _, _| {
+            let at = || (this.clone(), key.clone());
+            let ((rename, a), (main, b), (remove, c)) = (at(), at(), at());
+            menu.item(
+                PopupMenuItem::new(tr("重命名")).on_click(move |_, window, cx| {
+                    rename
+                        .update(cx, |this, cx| this.start_key_rename(&a, window, cx))
+                        .ok();
+                }),
+            )
+            .item(
+                PopupMenuItem::new(tr("设为默认"))
+                    .disabled(key.default)
+                    .on_click(move |_, _, cx| {
+                        main.update(cx, |this, cx| this.set_default_key(&b, cx))
+                            .ok();
+                    }),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new(tr("删除…")).on_click(move |_, window, cx| {
+                    remove
+                        .update(cx, |this, cx| this.remove_key(&c, window, cx))
+                        .ok();
+                }),
+            )
         }
     }
 
@@ -381,41 +604,62 @@ impl SshPage {
             )
     }
 
+    /// 指纹那一格：没有（设了口令、又没有 .pub）写一道杠。
+    fn print_cell(id: (&'static str, usize), print: &str, cx: &App) -> AnyElement {
+        match print.is_empty() {
+            true => div()
+                .text_color(cx.theme().muted_foreground)
+                .child("—")
+                .into_any_element(),
+            false => table::mono(id, print.to_string(), cx).into_any_element(),
+        }
+    }
+
     fn render_key_row(
         &self,
         index: usize,
-        key: &SshKey,
+        key: &Key,
         used: usize,
         hosts: &[(String, SharedString)],
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let name = table::name_cell(
-            ("key-name", index),
-            IconName::KeyRound,
-            muted,
-            key.name.clone(),
-        )
-        .children(key.default.then(|| table::tag(tr("默认"), cx)));
-        let plain = |text: SharedString| div().text_color(muted).child(text);
-        let print = match key.fingerprint.is_empty() {
-            true => plain("—".into()).into_any_element(),
-            false => {
-                table::mono(("key-print", index), key.fingerprint.clone(), cx).into_any_element()
-            }
+        let name: AnyElement = match &self.keys.renaming {
+            Some(renaming) if renaming.id == key.id => div()
+                .id("key-rename")
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        this.finish_key_rename(false, window, cx);
+                    }
+                }))
+                .child(Input::new(&renaming.input).small())
+                .into_any_element(),
+            _ => table::name_cell(
+                ("key-name", index),
+                IconName::KeyRound,
+                muted,
+                key.name.clone(),
+            )
+            .when(key.encrypted, |cell| {
+                cell.child(
+                    div()
+                        .id(("key-lock", index))
+                        .flex_none()
+                        .tooltip(|window, cx| ui::tip(tr("有口令"), window, cx))
+                        .child(Icon::new(IconName::Lock).size(px(13.)).text_color(muted)),
+                )
+            })
+            .children(key.default.then(|| table::tag(tr("默认"), cx)))
+            .into_any_element(),
         };
-        let used = tf!("{n} 台主机", n = used.to_string());
-        // 没有公钥的（设了口令、又没有 .pub）：复制不了，也装不了
-        let (bare, installing) = (
-            key.public.is_empty(),
-            self.keys.installing.contains(&key.name),
-        );
+        let plain = |text: SharedString| div().text_color(muted).child(text);
+        let installing = self.keys.installing.contains(&key.id);
         let public = key.public.clone();
         let copy = Button::new(("key-copy", index))
             .ghost()
             .small()
             .icon(ui::icon(IconName::Copy))
-            .disabled(bare)
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(public.clone()));
             });
@@ -424,12 +668,8 @@ impl SshPage {
             .label(tr("安装到主机"))
             .dropdown_caret(true)
             .loading(installing)
-            .disabled(bare || installing)
+            .disabled(installing)
             .dropdown_menu_with_anchor(Anchor::TopRight, self.install_menu(key, hosts, cx));
-        let copy_tip = match bare {
-            true => tr("未找到公钥文件"),
-            false => tr("复制公钥"),
-        };
         let tools = h_flex()
             .justify_end()
             .gap(px(4.))
@@ -437,31 +677,114 @@ impl SshPage {
                 div()
                     .id(("key-copy-tip", index))
                     .flex_none()
-                    .tooltip(move |window, cx| ui::tip(copy_tip, window, cx))
+                    .tooltip(|window, cx| ui::tip(tr("复制公钥"), window, cx))
                     .child(copy),
             )
-            .child(install);
+            .child(install)
+            .child(
+                Button::new(("key-more", index))
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(IconName::Ellipsis))
+                    .dropdown_menu_with_anchor(Anchor::TopRight, self.key_menu(key, cx)),
+            );
         table::row(("key-row", index), cx)
             .child(NAME.cell().child(name))
             .child(KIND.cell().child(plain(key.kind.clone().into())))
-            .child(PRINT.cell().child(print))
-            .child(USED.cell().child(plain(used.into())))
+            .child(
+                PRINT
+                    .cell()
+                    .child(Self::print_cell(("key-print", index), &key.fingerprint, cx)),
+            )
+            .child(
+                USED.cell()
+                    .child(plain(tf!("{n} 台", n = used.to_string()).into())),
+            )
             .child(ACTIONS.cell().child(tools))
+            .context_menu(self.key_menu(key, cx))
             .into_any_element()
+    }
+
+    /// 「未导入」里的一把：`index` 在这一段里数。
+    fn render_loose_row(
+        &self,
+        index: usize,
+        server: &str,
+        key: &fr_core::protocol::SshKey,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let adopting =
+            (self.keys.adopting.iter()).any(|(at, name)| at == server && *name == key.name);
+        let (at, name) = (server.to_string(), key.name.clone());
+        let adopt = Button::new(("key-adopt", index))
+            .small()
+            .label(tr("导入"))
+            .loading(adopting)
+            .disabled(adopting)
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.adopt_key(&at, &name, window, cx)),
+            );
+        table::row(("key-loose", index), cx)
+            .text_color(muted)
+            .child(NAME.cell().child(table::name_cell(
+                ("key-loose-name", index),
+                IconName::KeyRound,
+                muted,
+                key.name.clone(),
+            )))
+            .child(KIND.cell().child(key.kind.clone()))
+            .child(PRINT.cell().child(Self::print_cell(
+                ("key-loose-print", index),
+                &key.fingerprint,
+                cx,
+            )))
+            .child(USED.cell())
+            .child(ACTIONS.cell().child(h_flex().justify_end().child(adopt)))
+            .into_any_element()
+    }
+
+    /// 一段的小标题（「未导入」「本机的 ~/.ssh」）。
+    fn key_section(text: SharedString, count: Option<usize>, cx: &App) -> AnyElement {
+        h_flex()
+            .h(px(32.))
+            .mt(px(8.))
+            .px(px(12.))
+            .gap(px(8.))
+            .text_size(ui::text_px(12.))
+            .text_color(cx.theme().muted_foreground)
+            .child(text)
+            .children(count.map(|n| div().child(n.to_string())))
+            .into_any_element()
+    }
+
+    /// 名单里那台 `server`（空的是窗口那台）的 `~/.ssh` 叫什么。
+    fn ssh_dir_name(&self, store: &Store, server: &str, cx: &App) -> SharedString {
+        match (server.is_empty(), self.is_local()) {
+            (true, true) => tr("本机的 ~/.ssh").into(),
+            (true, false) => tf!("{m} 的 ~/.ssh", m = self.home_name(cx)).into(),
+            (false, _) => {
+                let name = store
+                    .server(server)
+                    .map_or(server, |server| server.name.as_str());
+                tf!("{m} 的 ~/.ssh", m = name).into()
+            }
+        }
     }
 
     pub(super) fn render_keys(&self, cx: &mut Context<Self>) -> AnyElement {
         let (bg, muted) = (cx.theme().background, cx.theme().muted_foreground);
-        let keys = &self.keys;
-        let count = keys.list.as_ref().map(|list| list.len().to_string());
-        let place =
-            (!self.is_local()).then(|| tf!("{home} 的 ~/.ssh", home = self.home_name(cx)).into());
-        let title = trc("列表", "密钥");
-        let head = table::head(title, count.unwrap_or_default().into(), place, cx)
+        let store = (self.app.read(cx).machine(&self.home))
+            .map(|machine| machine.store.clone())
+            .unwrap_or_default();
+        let keys = &store.keys;
+        let state = &self.keys;
+        let head = table::head(trc("列表", "密钥"), keys.len().to_string().into(), None, cx)
+            .children(self.render_sync(cx))
             .child(
                 Button::new("key-import")
                     .label(tr("导入…"))
-                    .disabled(keys.saving)
+                    .disabled(state.saving)
                     .on_click(cx.listener(|this, _, window, cx| this.import_key(window, cx))),
             )
             .child(
@@ -471,7 +794,7 @@ impl SshPage {
                     .label(tr("生成…"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_key_draft(window, cx))),
             );
-        let draft = (keys.draft.as_ref()).map(|draft| self.render_key_draft(draft, cx));
+        let draft = (state.draft.as_ref()).map(|draft| self.render_key_draft(draft, cx));
         let page = v_flex()
             .flex_1()
             .min_w_0()
@@ -479,56 +802,63 @@ impl SshPage {
             .bg(bg)
             .child(head)
             .children(draft);
-        let centered = || {
-            v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap(px(10.))
-        };
-        let list = match (&keys.list, &keys.error) {
-            (Some(list), _) => list,
-            (None, Some(error)) => {
-                let retry = Button::new("key-retry")
-                    .small()
-                    .label(tr("重试"))
-                    .on_click(cx.listener(|this, _, window, cx| this.show_keys(window, cx)));
-                let text = div()
-                    .max_w(px(420.))
-                    .text_size(ui::text_px(13.))
-                    .text_color(muted)
-                    .child(error.clone());
-                return page
-                    .child(centered().child(text).child(retry))
-                    .into_any_element();
-            }
-            (None, None) => {
-                return page
-                    .child(centered().child(Spinner::new().color(muted)))
-                    .into_any_element();
-            }
-        };
-        if list.is_empty() {
+        let loose = (state.scan.as_deref()).map(|scan| loose(scan, keys));
+        let nothing = loose.as_ref().is_some_and(Vec::is_empty) && state.error.is_none();
+        if keys.is_empty() && nothing {
             return page
                 .child(table::empty(tr("暂无密钥"), cx))
                 .into_any_element();
         }
-        let hosts = self.app.read(cx).ssh_hosts(&self.home);
-        let home_dir = (self.app.read(cx).ssh_conn(&self.home))
-            .map(|conn| conn.hello.home.clone())
-            .unwrap_or_default();
-        let users = |key: &SshKey| {
-            (hosts.iter())
-                .filter(|server| uses_key(server, key, &home_dir))
-                .count()
-        };
-        let choices: Vec<(String, SharedString)> = hosts
-            .iter()
+        let hosts: Vec<(String, SharedString)> = (store.hosts.iter())
             .map(|host| (host.id.clone(), host.name.clone().into()))
             .collect();
-        let rows = (list.iter().enumerate())
-            .map(|(index, key)| self.render_key_row(index, key, users(key), &choices, cx))
+        let mut rows: Vec<AnyElement> = (keys.iter().enumerate())
+            .map(|(index, key)| {
+                let used = users(&store, &key.id);
+                self.render_key_row(index, key, used, &hosts, cx)
+            })
             .collect();
+        match (&loose, &state.error) {
+            (_, Some(error)) => {
+                let retry = Button::new("key-retry")
+                    .ghost()
+                    .small()
+                    .label(tr("重试"))
+                    .on_click(cx.listener(|this, _, window, cx| this.scan_keys(window, cx)));
+                rows.push(Self::key_section(tr("未导入").into(), None, cx));
+                rows.push(
+                    h_flex()
+                        .px(px(12.))
+                        .gap(px(8.))
+                        .text_size(ui::text_px(12.5))
+                        .text_color(muted)
+                        .child(div().min_w_0().truncate().child(error.clone()))
+                        .child(retry)
+                        .into_any_element(),
+                );
+            }
+            (None, None) => rows.push(
+                h_flex()
+                    .h(px(40.))
+                    .px(px(12.))
+                    .child(Spinner::new().small().color(muted))
+                    .into_any_element(),
+            ),
+            (Some(loose), None) if !loose.is_empty() => {
+                let total = loose.iter().map(|machine| machine.keys.len()).sum();
+                rows.push(Self::key_section(tr("未导入").into(), Some(total), cx));
+                let mut index = 0;
+                for machine in loose {
+                    let dir = self.ssh_dir_name(&store, &machine.server, cx);
+                    rows.push(Self::key_section(dir, None, cx));
+                    for key in &machine.keys {
+                        rows.push(self.render_loose_row(index, &machine.server, key, cx));
+                        index += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
         page.child(table::header(
             &[
                 (NAME, tr("名称")),
@@ -546,51 +876,84 @@ impl SshPage {
 
 #[cfg(test)]
 mod tests {
-    use super::{Host, SshKey, key_name, uses_key};
+    use fr_core::protocol::{ScannedMachine, SshKey};
+    use fr_core::store::{Group, Host, Key, Store};
 
-    #[test]
-    fn 私钥文件写的是哪一把() {
-        let name = |file, home| key_name(file, home);
-        assert_eq!(name("~/.ssh/id_ed25519", "").as_deref(), Some("id_ed25519"));
-        assert_eq!(
-            name("/home/me/.ssh/work", "/home/me").as_deref(),
-            Some("work")
-        );
-        assert_eq!(
-            name(r"C:\Users\Me\.ssh\work", "/c:/Users/Me").as_deref(),
-            Some("work")
-        );
-        // 别处的、子目录里的不算
-        assert_eq!(name("/home/me/keys/work", "/home/me"), None);
-        assert_eq!(name("~/.ssh/sub/work", "/home/me"), None);
-        assert_eq!(name("/home/you/.ssh/work", "/home/me"), None);
+    use super::{loose, users};
+
+    fn key(id: &str, print: &str, default: bool) -> Key {
+        Key {
+            id: id.into(),
+            name: id.into(),
+            fingerprint: print.into(),
+            default,
+            ..Key::default()
+        }
     }
 
     #[test]
-    fn 主机用不用得上这把密钥() {
-        let key = |name: &str, default| SshKey {
-            name: name.into(),
-            default,
-            ..Default::default()
-        };
-        let host = |file: Option<&str>, password_auth| Host {
-            identity_file: file.map(str::to_string),
+    fn 用这把密钥登录的主机() {
+        let host = |id: &str, key: Option<&str>, group: Option<&str>, password_auth| Host {
+            id: id.into(),
+            destination: format!("{id}.example"),
+            key: key.map(str::to_string),
+            group: group.map(str::to_string),
             password_auth,
-            ..Default::default()
+            ..Host::default()
         };
-        let (plain, named) = (host(None, false), host(Some("~/.ssh/work"), false));
-        // 没指定的用默认的那几把
-        assert!(uses_key(&plain, &key("id_ed25519", true), ""));
-        assert!(!uses_key(&plain, &key("work", false), ""));
-        // 指定了的只用那一把
-        assert!(uses_key(&named, &key("work", false), ""));
-        assert!(!uses_key(&named, &key("id_ed25519", true), ""));
-        // 密码登录的都不算
-        assert!(!uses_key(&host(None, true), &key("id_ed25519", true), ""));
-        assert!(!uses_key(
-            &host(Some("~/.ssh/work"), true),
-            &key("work", false),
-            ""
-        ));
+        let store = Store {
+            keys: vec![key("k1", "SHA256:a", true), key("k2", "SHA256:b", false)],
+            groups: vec![Group {
+                id: "g".into(),
+                name: "g".into(),
+                key: Some("k2".into()),
+                ..Group::default()
+            }],
+            hosts: vec![
+                // 没选的用默认的
+                host("a", None, None, false),
+                host("b", Some("k2"), None, false),
+                // 分组给的
+                host("c", None, Some("g"), false),
+                // 密码登录的不算
+                host("d", Some("k1"), None, true),
+            ],
+            ..Store::default()
+        };
+        assert_eq!(users(&store, "k1"), 1);
+        assert_eq!(users(&store, "k2"), 2);
+    }
+
+    #[test]
+    fn 未导入的_指纹已导入的不列() {
+        let ssh = |name: &str, print: &str| SshKey {
+            name: name.into(),
+            fingerprint: print.into(),
+            ..SshKey::default()
+        };
+        let scan = vec![
+            ScannedMachine {
+                server: String::new(),
+                keys: vec![ssh("id_ed25519", "SHA256:a"), ssh("work", "SHA256:c")],
+            },
+            // 都导入过的那台不列
+            ScannedMachine {
+                server: "s1".into(),
+                keys: vec![ssh("id_ed25519", "SHA256:a")],
+            },
+            // 读不出指纹的照列
+            ScannedMachine {
+                server: "s2".into(),
+                keys: vec![ssh("locked", "")],
+            },
+        ];
+        let left = loose(&scan, &[key("k1", "SHA256:a", true)]);
+        let names: Vec<(&str, Vec<&str>)> = (left.iter())
+            .map(|m| {
+                let keys = m.keys.iter().map(|k| k.name.as_str()).collect();
+                (m.server.as_str(), keys)
+            })
+            .collect();
+        assert_eq!(names, vec![("", vec!["work"]), ("s2", vec!["locked"])]);
     }
 }

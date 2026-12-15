@@ -160,7 +160,7 @@ kuai host forward <主机> <端口> [--listen <端口>]           # 将主机上
 
 ## SSH
 
-Kuai「SSH」页的数据，由此主机发起连接。
+Kuai「SSH」页的数据，由此主机发起连接；和名单中的主机自动同步。
 
 ```sh
 kuai ssh host list [--group <分组>] | show <主机> | add <名称> <目标> | set <主机> | delete <主机>…
@@ -168,12 +168,14 @@ kuai ssh group list | add <名称> [--parent <分组>] | set | rename | move | d
 kuai ssh secret list | set <主机> --stdin | delete <主机>…    # 只列出保存了密码的主机，读不出密码
 kuai ssh forward list | add <名称> | set | start <转发>… | stop <转发>… | delete <转发>…
 kuai ssh snippet list | add <名称> <命令> | set | delete
-kuai ssh key list | show <密钥> | new <文件名> [--type ed25519|rsa] | import <文件> | install <密钥> --to <主机>
+kuai ssh key list | show <密钥> | new <名称> [--type ed25519|rsa] | import <文件> | rename <密钥> <名称> | default <密钥> | install <密钥> --to <主机> | delete <密钥>…
+kuai ssh key scan | adopt <文件名> [--from <主机>]           # 各台 ~/.ssh 中未导入的私钥
+kuai ssh sync status | now | on <主机> | off <主机>
 kuai ssh import ssh-config [--dry-run]
 kuai ssh import electerm <文件> [--dry-run]
 ```
 
-- 目标：`user@host`、`ssh://user@host:port` 或 `~/.ssh/config` 中的别名。主机的选项：`--group`、`--jump`、`--identity-file`、`--forward-agent yes|no`、`--password-auth yes|no`、`--start-dir`、`--run <快捷命令>`、`--note`。
+- 目标：`user@host`、`ssh://user@host:port` 或 `~/.ssh/config` 中的别名。主机的选项：`--group`、`--jump`、`--key <密钥>`、`--forward-agent yes|no`、`--password-auth yes|no`、`--start-dir`、`--run <快捷命令>`、`--note`。没选密钥的用分组的，再没有用默认密钥。
 - 端口转发：`--via <SSH 主机> --kind local|remote|dynamic --port <监听端口> --target <地址:端口>`。`local` 监听此主机的端口、转到 SSH 主机一侧；`remote` 相反；`dynamic` 是 SOCKS5 代理。例如将 SSH 主机 dev 上的 3000 端口转到此主机：
 
   ```sh

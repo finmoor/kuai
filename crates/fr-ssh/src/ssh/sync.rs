@@ -5,7 +5,7 @@
 
 use chrono::{Local, TimeZone as _};
 use fr_core::protocol::{CAP_SSH_SYNC, SyncStatus};
-use fr_core::replica::{FORWARD, GROUP, HOST, SNIPPET, Stamp};
+use fr_core::replica::{FORWARD, GROUP, HOST, KEY, SNIPPET, Stamp};
 use fr_core::store::Store;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::switch::Switch;
@@ -205,6 +205,7 @@ fn changes(store: &Store) -> Vec<(u64, String, String)> {
             FORWARD => {
                 (store.forwards.iter().find(|item| item.id == id)).map(|item| item.name.clone())
             }
+            KEY => store.key(id).map(|key| key.name.clone()),
             _ => None,
         }
     };
@@ -284,6 +285,9 @@ fn sync_popover(view: &WeakEntity<SshPage>, cx: &mut App) -> AnyElement {
     }
     if status.secrets > 0 {
         counts.push(tf!("{n} 个密码", n = status.secrets));
+    }
+    if !store.keys.is_empty() {
+        counts.push(tf!("{n} 个密钥", n = store.keys.len()));
     }
     let name_of = |machine: &str| {
         (rows.iter().find(|row| row.machine == machine))

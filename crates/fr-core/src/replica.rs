@@ -23,16 +23,18 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
-use crate::store::{Forward, Group, Host, Snippet, Store};
+use crate::store::{Forward, Group, Host, Key, Snippet, Store};
 
 /// 种类：记录的键是「种类:id」（[`key`]）。
 pub const HOST: &str = "h";
 pub const GROUP: &str = "g";
 pub const SNIPPET: &str = "s";
 pub const FORWARD: &str = "f";
+pub const KEY: &str = "k";
 
-/// 同步的几种记录，按合并的先后（分组在主机前：认重复的主机要用分组的默认用户名；主机在转发前）。
-const KINDS: [&str; 4] = [GROUP, HOST, SNIPPET, FORWARD];
+/// 同步的几种记录，按合并的先后（密钥在前：分组、主机引用它；分组在主机前：认重复的主机要用分组的
+/// 默认用户名；主机在转发前）。
+const KINDS: [&str; 5] = [KEY, GROUP, HOST, SNIPPET, FORWARD];
 
 /// 每种记录里只归本机的字段：不同步、不盖时间戳、不算进摘要。转发开没开是各台自己的事。
 fn local_fields(kind: &str) -> &'static [&'static str] {
@@ -201,6 +203,8 @@ pub struct Shared {
     #[serde(default)]
     pub forwards: Vec<Forward>,
     #[serde(default)]
+    pub keys: Vec<Key>,
+    #[serde(default)]
     pub recent: BTreeMap<String, u64>,
     #[serde(default)]
     pub meta: BTreeMap<String, Meta>,
@@ -239,6 +243,7 @@ fn table(store: &Store, kind: &str) -> Vec<(String, Map<String, Value>)> {
         GROUP => rows_of(&store.groups),
         SNIPPET => rows_of(&store.snippets),
         FORWARD => rows_of(&store.forwards),
+        KEY => rows_of(&store.keys),
         _ => Vec::new(),
     }
 }
@@ -255,6 +260,7 @@ fn put_table(store: &mut Store, kind: &str, rows: Vec<Map<String, Value>>) {
         GROUP => store.groups = items(rows),
         SNIPPET => store.snippets = items(rows),
         FORWARD => store.forwards = items(rows),
+        KEY => store.keys = items(rows),
         _ => {}
     }
 }
@@ -356,6 +362,7 @@ pub fn shared(store: &mut Store, me: &str, wall: u64) -> Shared {
         groups: store.groups.clone(),
         snippets: store.snippets.clone(),
         forwards: store.forwards.clone(),
+        keys: store.keys.clone(),
         recent: store.recent.clone(),
         meta: store.replica.meta.clone(),
         gone: store.replica.gone.clone(),
@@ -397,6 +404,7 @@ pub fn digest(shared: &Shared) -> String {
         "groups": sorted(GROUP, &shared.groups),
         "snippets": sorted(SNIPPET, &shared.snippets),
         "forwards": sorted(FORWARD, &shared.forwards),
+        "keys": sorted(KEY, &shared.keys),
         "recent": shared.recent,
         "meta": shared.meta,
         "gone": shared.gone,
@@ -493,6 +501,7 @@ fn split_clashes(store: &mut Store, theirs: &mut Shared) -> Vec<(String, String)
         store.groups = mine.groups;
         store.snippets = mine.snippets;
         store.forwards = mine.forwards;
+        store.keys = mine.keys;
         store.recent = mine.recent;
         store.replica.meta = mine.meta;
     }
@@ -506,6 +515,7 @@ fn parts(store: &Store) -> Shared {
         groups: store.groups.clone(),
         snippets: store.snippets.clone(),
         forwards: store.forwards.clone(),
+        keys: store.keys.clone(),
         recent: store.recent.clone(),
         meta: store.replica.meta.clone(),
         ..Default::default()
@@ -518,6 +528,7 @@ fn rows_of_kind(parts: &Shared, kind: &str) -> Vec<(String, Map<String, Value>)>
         GROUP => rows_of(&parts.groups),
         SNIPPET => rows_of(&parts.snippets),
         FORWARD => rows_of(&parts.forwards),
+        KEY => rows_of(&parts.keys),
         _ => Vec::new(),
     }
 }
@@ -575,6 +586,19 @@ fn rename(parts: &mut Shared, kind: &str, from: &str, to: &str) {
                 if forward.id == from {
                     forward.id = to.to_string();
                 }
+            }
+        }
+        KEY => {
+            for item in &mut parts.keys {
+                if item.id == from {
+                    item.id = to.to_string();
+                }
+            }
+            for host in &mut parts.hosts {
+                swap(&mut host.key);
+            }
+            for group in &mut parts.groups {
+                swap(&mut group.key);
             }
         }
         _ => {}
@@ -649,6 +673,7 @@ pub fn merge(store: &mut Store, theirs: &mut Shared, me: &str, wall: u64) -> Out
             GROUP => rows_of(&theirs.groups),
             SNIPPET => rows_of(&theirs.snippets),
             FORWARD => rows_of(&theirs.forwards),
+            KEY => rows_of(&theirs.keys),
             _ => Vec::new(),
         };
         for (id, row) in theirs_table {
@@ -713,6 +738,7 @@ pub fn merge(store: &mut Store, theirs: &mut Shared, me: &str, wall: u64) -> Out
         }
         put_table(store, kind, out);
     }
+    single_default(store);
     store.prune(cfg!(windows));
     // 合并带进来的、被收掉的（转发的主机没了等）不留时间戳
     let live: BTreeSet<String> = (KINDS.iter())
@@ -728,11 +754,29 @@ pub fn merge(store: &mut Store, theirs: &mut Shared, me: &str, wall: u64) -> Out
     }
 }
 
+/// 默认密钥只留一把：各台各设了一把的，留后设的那把（时间戳各台一样，结果也一样）。
+fn single_default(store: &mut Store) {
+    let set_at = |id: &str| {
+        (store.replica.meta.get(&key(KEY, id)))
+            .map(|meta| meta.of("default").clone())
+            .unwrap_or_default()
+    };
+    let keep = (store.keys.iter())
+        .filter(|key| key.default)
+        .map(|key| (set_at(&key.id), key.id.clone()))
+        .max();
+    if let Some((_, keep)) = keep {
+        for key in &mut store.keys {
+            key.default &= key.id == keep;
+        }
+    }
+}
+
 /// 同步的那几项（判断合并有没有改动用）。
 fn shared_part(store: &Store) -> Value {
     serde_json::json!({
         "hosts": store.hosts, "groups": store.groups, "snippets": store.snippets,
-        "forwards": store.forwards, "recent": store.recent, "meta": store.replica.meta,
+        "forwards": store.forwards, "keys": store.keys, "recent": store.recent, "meta": store.replica.meta,
         "gone": store.replica.gone, "merged": store.replica.merged, "members": store.replica.members,
     })
 }
@@ -816,10 +860,12 @@ fn fold_merged(
                     fix(row, "jump", HOST);
                     fix(row, "group", GROUP);
                     fix(row, "run", SNIPPET);
+                    fix(row, "key", KEY);
                 }
                 GROUP => {
                     fix(row, "parent", GROUP);
                     fix(row, "jump", HOST);
+                    fix(row, "key", KEY);
                 }
                 FORWARD => fix(row, "host", HOST),
                 _ => {}
@@ -919,6 +965,10 @@ fn identity(
         SNIPPET => {
             let command = text("command");
             (!command.is_empty()).then(|| format!("{}\n{command}", text("name")))
+        }
+        KEY => {
+            let print = text("fingerprint");
+            (!print.is_empty()).then_some(print)
         }
         FORWARD => {
             let kind = row.get("kind").and_then(Value::as_str).unwrap_or("local");

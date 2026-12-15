@@ -25,7 +25,7 @@ impl From<&Host> for Node {
         Node {
             id: host.id.clone(),
             destination: host.destination.clone(),
-            identity_file: host.identity_file.clone(),
+            identity_file: super::vault::key_file(host),
             password_auth: host.password_auth,
             forward_agent: host.forward_agent,
         }

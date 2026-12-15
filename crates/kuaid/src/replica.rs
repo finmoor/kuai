@@ -69,6 +69,8 @@ impl Replicator {
     /// 本机改过（存了盘）：同步的那几项变了才排一次交换。
     pub fn changed(&self, shared: &Shared) {
         let store = shared.workspaces.get();
+        // 列表里没有了的密钥（这台删的、别的主机删的），文件也删掉
+        crate::sshx::vault::prune(&shared.ssh_keys(), &store);
         let digest = digest_of(shared, &store);
         let mut state = self.state.locked();
         if state.digest != digest {
@@ -104,9 +106,9 @@ impl Replicator {
             })
             .collect();
         let secrets = crate::sshx::secrets::export(&shared.ssh_secrets(), &store);
-        let secrets = secrets
-            .values()
-            .filter(|secret| secret.value.is_some())
+        // 密码、口令（私钥的内容另算在密钥里）
+        let secrets = (secrets.iter())
+            .filter(|(key, secret)| key.starts_with("h:") && secret.value.is_some())
             .count();
         SyncStatus {
             me: shared.workspaces.machine().to_string(),
@@ -131,6 +133,7 @@ fn parts_of(store: &Store) -> Part {
         groups: store.groups.clone(),
         snippets: store.snippets.clone(),
         forwards: store.forwards.clone(),
+        keys: store.keys.clone(),
         recent: store.recent.clone(),
         meta: store.replica.meta.clone(),
         gone: store.replica.gone.clone(),
@@ -162,6 +165,13 @@ fn peers_of<'a>(store: &'a Store, me: &str) -> Vec<&'a Server> {
 
 /// 起干活的线程（常驻进程启动时）。
 pub fn start(shared: &Arc<Shared>) {
+    // 升级上来的主机、分组填的是私钥文件：导入成密钥
+    let ops = crate::sshx::vault::migrate(&shared.ssh_keys(), &shared.workspaces.get());
+    if !ops.is_empty()
+        && let Err(err) = shared.workspaces.apply(&ops)
+    {
+        crate::daemon::log(&format!("导入主机用的私钥失败：{err:#}"));
+    }
     let weak = Arc::downgrade(shared);
     let hook = weak.clone();
     shared.workspaces.on_change(Arc::new(move || {
@@ -351,6 +361,25 @@ fn absorb(shared: &Shared, mut theirs: Part) -> Result<bool> {
     })?;
     if !outcome.folded.is_empty() {
         crate::daemon::log(&format!("同步：合并重复 {} 项", outcome.folded.len()));
+    }
+    // 私钥文件跟着列表改：改了 id、并掉的挪过去，删了的删掉
+    let keys = shared.ssh_keys();
+    for (from, to) in &outcome.renamed {
+        if let (Some(from), Some(to)) = (from.strip_prefix("k:"), to.strip_prefix("k:")) {
+            crate::sshx::vault::rename(&keys, from, to);
+        }
+    }
+    for (kind, from, to) in &outcome.folded {
+        if kind == replica::KEY {
+            crate::sshx::vault::rename(&keys, from, to);
+        }
+    }
+    for key in before
+        .keys
+        .iter()
+        .filter(|key| store.key(&key.id).is_none())
+    {
+        crate::sshx::vault::remove(&keys, &key.id);
     }
     let secrets = crate::sshx::secrets::import(
         &shared.ssh_secrets(),

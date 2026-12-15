@@ -82,6 +82,9 @@ impl Shared {
             }));
         }
         let events = Arc::new(Events::default());
+        if !cfg!(test) {
+            crate::sshx::vault::init(workspaces.path());
+        }
         workspaces.attach(events.clone());
         tasks.attach(events.clone());
         archive.attach(events.clone());
@@ -288,6 +291,13 @@ impl Shared {
                 crate::daemon::log(&format!("删不掉主机 {} 存着的密码、口令：{err:#}", old.id));
             }
         }
+    }
+
+    /// Kuai 保存的密钥放在哪（状态文件旁边，见 [`crate::sshx::vault`]）。
+    pub fn ssh_keys(&self) -> PathBuf {
+        self.workspaces
+            .path()
+            .with_file_name(crate::sshx::vault::FOLDER)
     }
 
     /// SSH 主机的密码、口令存在哪（状态文件旁边，见 [`crate::sshx::secrets`]）。

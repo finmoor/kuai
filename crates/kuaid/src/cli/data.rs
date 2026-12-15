@@ -915,7 +915,7 @@ fn current_state(
     state.filter(|state| state.url == proxy.url)
 }
 
-fn find_server<'a>(store: &'a Store, query: &str) -> Result<&'a Server> {
+pub(super) fn find_server<'a>(store: &'a Store, query: &str) -> Result<&'a Server> {
     out::resolve(&store.servers, query, trc("对象", "主机"), |server| {
         (&server.id, &server.name)
     })

@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use fr_channel::Connection;
 use fr_core::ssh_import::{Candidate, Plan};
-use fr_core::store::{Forward, Group, Host, Op, Snippet, Store};
+use fr_core::store::{Forward, Group, Host, Key, Op, Snippet, Store};
 use gpui_kit::*;
 
 use crate::app_state::{AppState, ConnStatus, Connecting};
@@ -31,7 +31,7 @@ pub const GROUP_COLORS: [&str; 6] = [
 ];
 
 /// 表单里填的一台主机（设置里的写法）写成 SSH 页主机表里的样子（不含密码）。分组、备注、连接后
-/// 运行不在那种写法里，另填。
+/// 运行不在那种写法里，另填。密钥写作 `key:<id>`（见 [`loose`]）。
 pub fn kept(server: &Server) -> Host {
     Host {
         id: server.id.clone(),
@@ -39,7 +39,9 @@ pub fn kept(server: &Server) -> Host {
         destination: server.destination.clone(),
         forward_agent: server.forward_agent,
         password_auth: server.auth == Auth::Password,
-        identity_file: server.key_file().map(str::to_string),
+        key: (server.key_file())
+            .and_then(|file| file.strip_prefix("key:"))
+            .map(str::to_string),
         jump: server.jump.clone(),
         start_dir: server.start_dir.clone(),
         ..Host::default()
@@ -57,7 +59,8 @@ pub fn loose(host: &Host) -> Server {
             true => Auth::Password,
             false => Auth::Key,
         },
-        identity_file: host.identity_file.clone(),
+        // 密钥按 id 认（`key:<id>`，同 kuaid 存密码时的绑定），各台主机上一样
+        identity_file: host.key.as_ref().map(|id| format!("key:{id}")),
         jump: host.jump.clone(),
         start_dir: host.start_dir.clone(),
         ..Server::default()
@@ -114,6 +117,12 @@ impl AppState {
     pub fn ssh_snippets(&self, home: &str) -> Vec<Snippet> {
         self.machine(home)
             .map(|machine| machine.store.snippets.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn ssh_keys(&self, home: &str) -> Vec<Key> {
+        self.machine(home)
+            .map(|machine| machine.store.keys.clone())
             .unwrap_or_default()
     }
 
@@ -235,6 +244,7 @@ impl AppState {
         let store = Store {
             hosts: vec![host.clone()],
             groups: self.ssh_groups(home),
+            keys: self.ssh_keys(home),
             ..Store::default()
         };
         loose(&store.resolved(&host.id).unwrap_or_else(|| host.clone()))
@@ -270,6 +280,11 @@ impl AppState {
 
     pub fn remove_forward(&mut self, home: &str, id: &str, cx: &mut Context<Self>) -> bool {
         self.apply(home, vec![Op::RemoveForward { id: id.to_string() }], cx)
+    }
+
+    /// 改密钥的名称、设成默认（私钥不变）。
+    pub fn put_key(&mut self, home: &str, key: Key, cx: &mut Context<Self>) -> bool {
+        self.apply(home, vec![Op::PutKey { key }], cx)
     }
 
     pub fn put_group(&mut self, home: &str, group: Group, cx: &mut Context<Self>) -> bool {
@@ -315,7 +330,7 @@ mod tests {
             destination: "dev@203.0.113.7:2222".into(),
             forward_agent: true,
             auth: Auth::Key,
-            identity_file: Some("~/.ssh/id_web".into()),
+            identity_file: Some("key:k1".into()),
             jump: Some("h0".into()),
             start_dir: Some("/srv".into()),
             ..Server::default()
@@ -324,12 +339,13 @@ mod tests {
         assert_eq!(loose(&host), server);
         // 分组、备注、连接后运行不在表单的那种写法里
         assert_eq!((host.group, host.note, host.run), (None, None, None));
-        // 用密码登录的不带私钥文件
+        assert_eq!(host.key.as_deref(), Some("k1"));
+        // 用密码登录的不带密钥
         let password = Server {
             auth: Auth::Password,
             ..server
         };
-        assert_eq!(kept(&password).identity_file, None);
+        assert_eq!(kept(&password).key, None);
         assert!(kept(&password).password_auth);
     }
 

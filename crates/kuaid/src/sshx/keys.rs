@@ -113,7 +113,7 @@ fn plain(name: &str) -> bool {
 }
 
 /// 是不是私钥：看开头那一行。
-fn is_private(dir: &Path, name: &str) -> bool {
+pub fn is_private(dir: &Path, name: &str) -> bool {
     let path = dir.join(name);
     let sized = |meta: std::fs::Metadata| meta.is_file() && meta.len() <= MAX;
     if !plain(name) || !std::fs::metadata(&path).is_ok_and(sized) {
@@ -191,6 +191,15 @@ fn take_field<'a>(bytes: &'a [u8], at: &mut usize) -> Option<&'a [u8]> {
     Some(value)
 }
 
+/// 公钥的 base64 写成 `.pub` 里那样的一行（`类型 base64`，类型是它开头那一段）。
+fn public_line(blob: &str) -> Option<String> {
+    let bytes = fr_core::b64::decode(blob)?;
+    let kind = take_field(&bytes, &mut 0)?;
+    let kind = std::str::from_utf8(kind).ok()?;
+    (kind.starts_with("ssh-") || kind.starts_with("ecdsa-") || kind.starts_with("sk-"))
+        .then(|| format!("{kind} {blob}"))
+}
+
 /// 公钥那一行（`类型 base64 备注`）里的 base64。
 fn key_blob(line: &str) -> Option<&str> {
     line.split_whitespace().nth(1)
@@ -199,12 +208,13 @@ fn key_blob(line: &str) -> Option<&str> {
 /// 密钥的公钥，和私钥对过的：能从私钥里取的（没设口令）用取出来的；取不出的用 `.pub`，私钥文件里
 /// 带着公钥（新格式）就先对一遍，对不上是 Err。设了口令的旧格式（PEM）对不了，照旧用 `.pub`。
 /// 没有 `.pub` 又取不出来是 Ok(None)。
-fn checked_public(private: &Path) -> Result<Option<String>> {
+pub fn checked_public(private: &Path) -> Result<Option<String>> {
     if let Some(public) = derive_public(private) {
         return Ok(Some(public));
     }
     let Some(side) = read_public(&public_path(private)) else {
-        return Ok(None);
+        // 没有 .pub：新格式的私钥里带着公钥（ssh-keygen 嫌私钥文件权限太宽时取不出来）
+        return Ok(embedded_public(private).and_then(|blob| public_line(&blob)));
     };
     match embedded_public(private) {
         Some(blob) if key_blob(&side) == Some(blob.as_str()) => Ok(Some(side)),
@@ -351,8 +361,8 @@ pub fn import(dir: &Path, name: &str, private: &[u8], public: &str) -> Result<St
     Ok(saved)
 }
 
-/// 新建一个文件写进去；私钥建的时候就只有自己能读。
-fn write_new(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
+/// 新建一个文件写进去；私钥建的时候就只有自己能读（Windows 上写之前先改权限）。
+pub(super) fn write_new(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -360,23 +370,22 @@ fn write_new(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(if private { 0o600 } else { 0o644 });
     }
-    #[cfg(not(unix))]
-    let _ = private;
-    options
-        .open(path)
-        .and_then(|mut file| file.write_all(bytes))
-        .with_context(|| tf!("无法写入 {path}", path = path.display()))
+    let failed = || tf!("无法写入 {path}", path = path.display());
+    let mut file = options.open(path).with_context(failed)?;
+    #[cfg(windows)]
+    if private {
+        crate::pipe::own_only(path).with_context(failed)?;
+    }
+    file.write_all(bytes).with_context(failed)
 }
 
-/// 把 `dir` 里密钥 `name` 的公钥装到主机 `host` 上。
-pub fn install(dial: &Dial, dir: &Path, name: &str, host: &str) -> Result<()> {
-    if !is_private(dir, name) {
-        bail!(tr("未找到密钥"));
+/// 把公钥那一行 `public` 装到主机 `host` 上（Kuai 保存的密钥，公钥在列表里）。
+pub fn install_public(dial: &Dial, public: &str, host: &str) -> Result<()> {
+    if public.trim().is_empty() {
+        bail!(tr("未找到公钥文件"));
     }
-    // 装的公钥要和私钥对过：`.pub` 放错、过期的不装
-    let public = checked_public(&dir.join(name))?.with_context(|| tr("未找到公钥文件"))?;
     let (cmd, tags) = super::command(dial, (host, INSTALL), false)?;
-    let result = push(cmd, &dial.run, &public);
+    let result = push(cmd, &dial.run, public);
     // 没成的当作没登录上：输入过的密码不留，下次再问
     match &result {
         Ok(()) => answers::confirm(&tags),
@@ -544,10 +553,24 @@ mod tests {
                 .public,
             ""
         );
-        // 没有 .pub、又取不出来：没有公钥
+        // 没有 .pub：用私钥里带着的那段；旧格式（不带公钥）的没有
         std::fs::write(dir.join("bare"), private_with(blob)).unwrap();
-        assert_eq!(checked_public(&dir.join("bare")).unwrap(), None);
+        let embedded = format!("ssh-ed25519 {}", fr_core::b64::encode(blob));
+        assert_eq!(checked_public(&dir.join("bare")).unwrap(), Some(embedded));
+        std::fs::write(dir.join("pem"), PRIVATE).unwrap();
+        assert_eq!(checked_public(&dir.join("pem")).unwrap(), None);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn 写下的私钥_ssh_认() {
+        let dir = scratch("own");
+        generate(&dir, "made", "ed25519", "").unwrap();
+        let private = std::fs::read(dir.join("made")).unwrap();
+        // 文件夹的权限再宽，写下的私钥也只给本人（Windows 的 ssh 不然不用）
+        write_new(&dir.join("copy"), &private, true).unwrap();
+        assert!(derive_public(&dir.join("copy")).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

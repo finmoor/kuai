@@ -421,6 +421,55 @@ pub fn user_sid() -> io::Result<String> {
     Sid::current()?.text()
 }
 
+/// 文件只给本人和 SYSTEM：不再沿用文件夹的权限（Windows 的 ssh 不用别人也能读的私钥）。
+pub fn own_only(path: &std::path::Path) -> io::Result<()> {
+    use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
+    use windows_sys::Win32::Security::{
+        ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl,
+        PROTECTED_DACL_SECURITY_INFORMATION,
+    };
+    let sid = Sid::current()?.text()?;
+    let sddl = wide(&format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)"));
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: 字符串以 0 结尾；拿到的内存下面还回去
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let (mut present, mut defaulted, mut dacl): (BOOL, BOOL, *mut ACL) = (0, 0, null_mut());
+    // SAFETY: sd 是上面建的；dacl 指在它里面，用完才还
+    let found = unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) };
+    let path = wide(&path.to_string_lossy());
+    let err = match found {
+        0 => io::Error::last_os_error().raw_os_error().unwrap_or(1) as u32,
+        // SAFETY: 路径以 0 结尾，dacl 有效
+        _ => unsafe {
+            SetNamedSecurityInfoW(
+                path.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                dacl,
+                null(),
+            )
+        },
+    };
+    // SAFETY: ConvertStringSecurityDescriptorToSecurityDescriptorW 分配的
+    unsafe { LocalFree(sd) };
+    match err {
+        0 => Ok(()),
+        err => Err(io::Error::from_raw_os_error(err as i32)),
+    }
+}
+
 /// 当前账号写成 `计算机\用户名`（域账户是 `域\用户名`）：存密码的任务以它登录（见 `logon`）。
 pub fn account_name() -> io::Result<String> {
     use windows_sys::Win32::Security::{LookupAccountSidW, SID_NAME_USE};

@@ -160,7 +160,7 @@ kuai host forward <host> <port> [--listen <port>]             # Forward a port o
 
 ## SSH
 
-Data on the SSH page in Kuai. Connections originate from this host.
+Data on the SSH page in Kuai. Connections originate from this host; the data syncs with the hosts in its list.
 
 ```sh
 kuai ssh host list [--group <group>] | show <host> | add <name> <target> | set <host> | delete <host>…
@@ -168,12 +168,14 @@ kuai ssh group list | add <name> [--parent <group>] | set | rename | move | dele
 kuai ssh secret list | set <host> --stdin | delete <host>…    # List only hosts with saved passwords; passwords cannot be retrieved
 kuai ssh forward list | add <name> | set | start <forward>… | stop <forward>… | delete <forward>…
 kuai ssh snippet list | add <name> <command> | set | delete
-kuai ssh key list | show <key> | new <file-name> [--type ed25519|rsa] | import <file> | install <key> --to <host>
+kuai ssh key list | show <key> | new <name> [--type ed25519|rsa] | import <file> | rename <key> <name> | default <key> | install <key> --to <host> | delete <key>…
+kuai ssh key scan | adopt <file-name> [--from <host>]        # private keys in each host's ~/.ssh not yet imported
+kuai ssh sync status | now | on <host> | off <host>
 kuai ssh import ssh-config [--dry-run]
 kuai ssh import electerm <file> [--dry-run]
 ```
 
-- Target: `user@host`, `ssh://user@host:port`, or an alias in `~/.ssh/config`. Host options: `--group`, `--jump`, `--identity-file`, `--forward-agent yes|no`, `--password-auth yes|no`, `--start-dir`, `--run <snippet>`, `--note`.
+- Target: `user@host`, `ssh://user@host:port`, or an alias in `~/.ssh/config`. Host options: `--group`, `--jump`, `--key <key>`, `--forward-agent yes|no`, `--password-auth yes|no`, `--start-dir`, `--run <snippet>`, `--note`. Without a key, the group's key is used, then the default key.
 - Port forwarding: `--via <ssh-host> --kind local|remote|dynamic --port <listen-port> --target <host:port>`. `local` listens on a port on this host and forwards to the SSH host side; `remote` does the reverse; `dynamic` is a SOCKS5 proxy. For example, forward port 3000 on the SSH host dev to this host:
 
   ```sh
