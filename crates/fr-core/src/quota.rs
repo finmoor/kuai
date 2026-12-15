@@ -44,6 +44,33 @@ pub fn window_label(window: &Window) -> String {
     }
 }
 
+/// 每周一档的长度（分钟）。
+const WEEK: u32 = 7 * 1440;
+
+/// 短的一档（`long` 为假：5 小时这样不到一天的）或每周一档（`long` 为真）已用多少，同类有几档取
+/// 最高的。每天、每月这样的只在详情里列，不算进「本周」。只算某个模型的（本周（Fable））不算，只在
+/// 详情里列；同类全是分模型的（Antigravity CLI 有几组模型时）才算它们。
+pub fn span_used(account: &Account, long: bool) -> Option<u8> {
+    let same = |window: &&Window| match long {
+        true => window.minutes == WEEK,
+        false => window.minutes < 1440,
+    };
+    let plain = (account.windows.iter())
+        .filter(same)
+        .filter(|window| window.scope.is_empty())
+        .map(|window| window.used)
+        .max();
+    plain.or_else(|| account.windows.iter().filter(same).map(|w| w.used).max())
+}
+
+/// 一个订阅一行写的数：本周的，没有每周一档时是短的，都没有的（只有每天一档这样的）取各档最高的。
+pub fn headline(account: &Account) -> u8 {
+    span_used(account, true)
+        .or_else(|| span_used(account, false))
+        .or_else(|| account.windows.iter().map(|window| window.used).max())
+        .unwrap_or(0)
+}
+
 /// `quota.get` 的参数。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuotaAsk {

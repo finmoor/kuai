@@ -35,6 +35,9 @@
 .none.big { padding: 60px 0; text-align: center; font-size: 14px; }
 .field.srch { height: 30px; min-width: 0; width: 100%; margin-bottom: 6px; }
 .pop .field.srch { width: calc(100% - 4px); margin: 2px 2px 6px; }
+.pop.hosts { min-width: 260px; }
+.pop h4:first-child { margin-top: 6px; }
+.banner .why { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pop.models { width: 320px; } .pop.modes { width: 340px; } .pop.repos { width: 340px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 8px 8px; }
 .chips button { height: 26px; padding: 0 11px; border-radius: 13px; border: 1px solid var(--line2); font-size: 12.5px; color: var(--mute); }
@@ -61,6 +64,9 @@ select.field { appearance: auto; color: var(--fg); }
 .rr .add svg { width: 14px; height: 14px; }
 .nr .att { margin-left: auto; }
 .empty.home { align-content: center; }
+
+.q b { width: 88px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q .pc { flex: none; white-space: nowrap; }
 
 /* 对话 */
 .chat { position: relative; scrollbar-gutter: stable both-edges; }

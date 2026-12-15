@@ -4,8 +4,63 @@ import { computed, signal } from "@preact/signals";
 import init, { Host, set_lang } from "./core/fr_web";
 import wasmUrl from "./core/fr_web_bg.wasm?url";
 import { whoami, type Guest, type Me } from "./api";
-import { Conn, Disconnected } from "./conn";
-import { lang } from "./i18n";
+import { Conn, Disconnected, type Ask } from "./conn";
+import { lang, t, tf } from "./i18n";
+import { confirm, input } from "./ui";
+
+// ---------- 看的是哪台主机 ----------
+
+/**
+ * 登录的这台主机名单里的另一台（经它连）：地址以 `/h/<主机>` 开头，`<主机>` 是名单里的 id，再往后一台
+ * 写 `sa>sb`。空的是登录的这台自己。换主机是换地址整页重开，一个标签页一台主机。
+ */
+export const via: string = decodeURIComponent(/^\/h\/([^/]+)/.exec(location.pathname)?.[1] ?? "");
+const base = via ? `/h/${encodeURIComponent(via)}` : "";
+
+/** 换到另一台（空的是登录的这台）；`name` 记下来给标题栏写。 */
+export function switchHost(chain: string, name: string): void {
+  if (chain) sessionStorage.setItem(`kuai.host:${chain}`, name);
+  location.assign(chain ? `/h/${encodeURIComponent(chain)}/` : "/");
+}
+
+/** 经它连的那台叫什么（换过去时记下的；直接开地址的只知道 id）。 */
+export function viaName(): string {
+  return sessionStorage.getItem(`kuai.host:${via}`) ?? via.split(">").pop() ?? "";
+}
+
+/** 存在浏览器里的东西各台分开记。 */
+export function keyed(name: string): string {
+  return via ? `${name}:${via}` : name;
+}
+
+/** 名单里的一台主机。 */
+export interface Server {
+  id: string;
+  name: string;
+  destination: string;
+  disabled?: boolean;
+}
+
+/** 连另一台时 kuaid 问的：密码、口令、要不要信任主机密钥。 */
+async function asked(conn: Conn, ask: Ask): Promise<void> {
+  if (ask.kind === "host_key") {
+    const ok = await confirm({
+      title: t("确认主机密钥"),
+      body: `${tf("首次连接 {host}，请核对密钥指纹。", { host: ask.host ?? "" })}\n${ask.key_type ?? ""} ${ask.fingerprint ?? ""}`,
+      action: t("信任并连接"),
+    });
+    conn.answer(ask.id, ok ? "yes" : null);
+    return;
+  }
+  const answer = await input({
+    title: ask.kind === "password" ? t("请输入密码") : ask.kind === "passphrase" ? t("请输入口令") : viaName(),
+    label: ask.prompt,
+    value: "",
+    action: t("确定"),
+    secret: ask.kind !== "text",
+  });
+  conn.answer(ask.id, answer);
+}
 
 // ---------- 核心给的数据 ----------
 
@@ -71,6 +126,10 @@ export const link = signal<Link>({ phase: "connecting" });
 export const tick = signal(0);
 /** 每连上一次加一：终端、对话据此重新接上。 */
 export const generation = signal(0);
+/** 另一台主机连不上的原因（经登录的这台连它时）。 */
+export const failure = signal<string | null>(null);
+/** 不再自己重连了（另一台主机连了几次都不行）。 */
+export const held = signal(false);
 /** 页面打开以后 kuaid 换了版本：该刷新了。 */
 export const updated = signal<string | null>(null);
 
@@ -185,7 +244,7 @@ export function termSize(): { cols: number; rows: number } {
   };
 }
 
-const SEEN = "kuai.seen";
+const SEEN = keyed("kuai.seen");
 
 function bump(): void {
   tick.value += 1;
@@ -321,10 +380,14 @@ async function connect(attempt: number): Promise<void> {
     return lost(attempt);
   }
   try {
+    next.onAsk = (ask) => void asked(next, ask);
+    next.onDown = (message) => (failure.value = message);
     const shook = await next.call<Hello>("hello", {
       api: 1,
       client: `kuai-web/${__VERSION__}`,
       lang: lang.value,
+      // 经登录的这台连它名单里的另一台；重连时不再问密码（要问的失败，等人点「立即重试」）
+      ...(via ? { host: via, quiet: attempt > 1 } : {}),
     });
     if (hello && (hello.version !== shook.version || hello.build !== shook.build)) {
       updated.value = shook.version;
@@ -347,26 +410,42 @@ async function connect(attempt: number): Promise<void> {
       bump();
       lost(1);
     };
+    failure.value = null;
+    held.value = false;
     link.value = { phase: "live" };
     generation.value += 1;
-  } catch {
+  } catch (err) {
     next.close();
+    // 另一台连不上的原因写在横幅上
+    failure.value = via && err instanceof Error && !(err instanceof Disconnected) ? err.message : null;
     lost(attempt);
   }
 }
 
 function lost(attempt: number): void {
   link.value = { phase: "lost", attempt };
+  // 另一台主机说了连不上的原因（要密码、地址不对）：试几次就停，等人点「立即重试」
+  held.value = failure.value !== null && attempt >= 5;
+  if (held.value) return;
   // 1、2、4、8 秒，之后每 15 秒一次
   const delay = Math.min(1000 * 2 ** (attempt - 1), 15000);
   retry = window.setTimeout(() => void connect(attempt + 1), delay);
 }
 
-/** 马上再连一次（横幅上的「立即重试」）。 */
+/** 马上再连一次（横幅上的「立即重试」）：人点的，要密码就问。 */
 export function reconnect(): void {
-  const attempt = link.value.phase === "lost" ? link.value.attempt : 1;
-  void connect(attempt);
+  held.value = false;
+  link.value = { phase: "connecting" };
+  void connect(1);
 }
+
+/** 这台主机名单里的主机（经它能连的）。 */
+export const servers = computed<Server[]>(() => {
+  void tick.value;
+  if (!host) return [];
+  const store = JSON.parse(host.store()) as { servers?: Server[] };
+  return (store.servers ?? []).filter((server) => !server.disabled);
+});
 
 /** 启动：装好核心，看登录着没有，登录着就连。 */
 export async function start(): Promise<void> {
@@ -406,7 +485,8 @@ export type Route =
   | { page: "settings" };
 
 function parse(address: string): Route {
-  const [path, query = ""] = address.split("?");
+  const [full, query = ""] = address.split("?");
+  const path = base && full.startsWith(base) ? full.slice(base.length) : full;
   const parts = path.split("/").filter(Boolean).map(decodeURIComponent);
   switch (parts[0]) {
     case "s":
@@ -430,9 +510,10 @@ window.addEventListener("popstate", () => (route.value = parse(location.pathname
 
 /** 换一页。每一页有自己的网址，后退前进用浏览器的。 */
 export function go(path: string, replace = false): void {
-  if (path !== location.pathname + location.search) {
-    if (replace) history.replaceState(null, "", path);
-    else history.pushState(null, "", path);
+  const address = base + path;
+  if (address !== location.pathname + location.search) {
+    if (replace) history.replaceState(null, "", address);
+    else history.pushState(null, "", address);
   }
-  route.value = parse(path);
+  route.value = parse(address);
 }

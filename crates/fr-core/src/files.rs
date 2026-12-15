@@ -18,7 +18,9 @@ use std::time::UNIX_EPOCH;
 use anyhow::{Context as _, Result, bail};
 
 use crate::i18n::tr;
-use crate::protocol::{FsEntry, FsExpect, FsSpace, FsStat, FsWrite, FsWritten, SubRepos};
+#[cfg(any(windows, unix))]
+use crate::protocol::FsSpace;
+use crate::protocol::{FsEntry, FsExpect, FsStat, FsWrite, FsWritten, SubRepos};
 use crate::tf;
 
 /// 一次最多读这么多字节；更大的文件分几次读。
@@ -871,6 +873,7 @@ pub fn space(repo: &str) -> Result<FsSpace> {
 pub fn rename_over(repo: &str, from: &str, to: &str) -> Result<()> {
     let source = resolve_inside(repo, from)?;
     let target = resolve_inside(repo, to)?;
+    #[cfg(any(windows, unix))]
     let existing = fs::symlink_metadata(&target).ok();
     #[cfg(windows)]
     if existing.as_ref().is_some_and(|meta| meta.is_dir()) && source != target {

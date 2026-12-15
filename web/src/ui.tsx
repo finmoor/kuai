@@ -64,6 +64,8 @@ interface Input {
   label?: string;
   value: string;
   action: string;
+  /** 输的是密码：不显示 */
+  secret?: boolean;
   done: (value: string | null) => void;
 }
 
@@ -117,7 +119,7 @@ export function Modal() {
   const ok = () => {
     modal.value = null;
     if (now.kind === "confirm") now.done(true);
-    else now.done(text.trim());
+    else now.done(now.secret ? text : text.trim());
   };
   return (
     <Dialog title={now.title} onClose={close}>
@@ -127,6 +129,9 @@ export function Modal() {
           {now.label && <span>{now.label}</span>}
           <input
             class="field"
+            // 类型定义按 type 分了几种，写成变量就对不上：都当文本框的属性
+            type={(now.secret ? "password" : "text") as "text"}
+            autocomplete="off"
             value={text}
             ref={autofocus}
             onInput={(event) => setText(event.currentTarget.value)}
