@@ -54,6 +54,7 @@ mod upload;
 
 use files::{FilesEvent, FilesView};
 use fr_core::store::Host;
+pub(crate) use keys::{fallback as key_fallback, key_name, key_picker};
 
 /// 顶栏的高度（和会话页一样）
 const HEAD_HEIGHT: f32 = 48.;

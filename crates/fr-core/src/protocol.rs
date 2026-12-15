@@ -407,10 +407,19 @@ pub mod method {
     pub const SSH_SECRET_LIST: &str = "ssh.secret.list";
     pub const SSH_SECRET_SET: &str = "ssh.secret.set";
     pub const SSH_SECRET_DELETE: &str = "ssh.secret.delete";
+    /// 这台 `~/.ssh` 里的私钥
     pub const SSH_KEY_LIST: &str = "ssh.key.list";
     pub const SSH_KEY_CREATE: &str = "ssh.key.create";
     pub const SSH_KEY_IMPORT: &str = "ssh.key.import";
     pub const SSH_KEY_INSTALL: &str = "ssh.key.install";
+    /// 这台和名单里各台 `~/.ssh` 里的私钥（「未导入」，[`super::KeyScan`]）
+    pub const SSH_KEY_SCAN: &str = "ssh.key.scan";
+    /// 把这台或名单里某台 `~/.ssh` 里的一把导入成 Kuai 的密钥
+    pub const SSH_KEY_ADOPT: &str = "ssh.key.adopt";
+    /// 读这台 `~/.ssh` 里一把私钥的内容（别的主机导入它时，经链路问）
+    pub const SSH_KEY_READ: &str = "ssh.key.read";
+    /// 删掉 Kuai 的一把密钥
+    pub const SSH_KEY_DELETE: &str = "ssh.key.delete";
     pub const SSH_CONFIG_LIST: &str = "ssh.config.list";
     pub const SSH_IMPORT: &str = "ssh.import";
     pub const SSH_FORWARD_START: &str = "ssh.forward.start";
@@ -1499,10 +1508,10 @@ pub struct SshImported {
     pub unsaved_error: Option<String>,
 }
 
-/// `~/.ssh` 里的一把私钥（SSH 页的「密钥」）。
+/// `~/.ssh` 里的一把私钥（`ssh.key.list`，密钥页的「未导入」）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshKey {
-    /// 文件名；主机的「私钥文件」里写 `~/.ssh/<name>`
+    /// 文件名
     pub name: String,
     /// 类型（`ED25519`、`RSA 4096`）；认不出是空的
     #[serde(default)]
@@ -1518,10 +1527,11 @@ pub struct SshKey {
     pub default: bool,
 }
 
-/// `ssh.key.create`、`ssh.key.import`、`ssh.key.install` 的参数。
+/// `ssh.key.*` 的参数。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SshKeyAsk {
-    /// 密钥的文件名
+    /// `ssh.key.create`、`ssh.key.import`：密钥的名称；`ssh.key.adopt`、`ssh.key.read`：`~/.ssh` 里的
+    /// 文件名
     #[serde(default)]
     pub name: String,
     /// `ssh.key.create`：`ed25519`、`rsa`（4096 位）
@@ -1536,6 +1546,12 @@ pub struct SshKeyAsk {
     /// `ssh.key.install`：装到哪台主机
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub host: String,
+    /// `ssh.key.install`、`ssh.key.delete`：Kuai 的密钥（[`crate::store::Key::id`]）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    /// `ssh.key.adopt`：在名单里哪台的 `~/.ssh` 里；空的是这台
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server: String,
     /// `ssh.key.install`：同 [`SshOpen::secrets`]
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub secrets: std::collections::BTreeMap<String, String>,
@@ -2599,4 +2615,21 @@ pub struct SyncPeer {
     /// 最近一次失败的原因（成功以后清掉）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// `ssh.key.scan` 的结果：各台 `~/.ssh` 里的私钥。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyScan {
+    #[serde(default)]
+    pub machines: Vec<ScannedMachine>,
+}
+
+/// 一台主机 `~/.ssh` 里的私钥。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScannedMachine {
+    /// 名单里的 id；空的是这台
+    #[serde(default)]
+    pub server: String,
+    #[serde(default)]
+    pub keys: Vec<SshKey>,
 }

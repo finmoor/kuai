@@ -861,6 +861,8 @@ pub struct HostFields {
     pub start_dir: Option<String>,
     #[arg(long, value_name = trc("参数名", "快捷命令"), help = tr("连接后运行的快捷命令；- 表示不运行"))]
     pub run: Option<String>,
+    #[arg(long, value_name = trc("参数名", "密钥"), help = tr("密钥：名称或编号；- 表示沿用分组或默认密钥"))]
+    pub key: Option<String>,
     #[arg(long, value_name = trc("参数名", "文件"), help = tr("从 JSON 文件读取全部字段"))]
     pub from: Option<PathBuf>,
 }
@@ -914,8 +916,8 @@ pub struct GroupFields {
     pub color: Option<String>,
     #[arg(long, value_name = trc("参数名", "用户"), help = tr("默认用户；- 表示沿用上级"))]
     pub user: Option<String>,
-    #[arg(long, value_name = trc("参数名", "文件"), help = tr("默认私钥文件；- 表示沿用上级"))]
-    pub identity_file: Option<String>,
+    #[arg(long, value_name = trc("参数名", "密钥"), help = tr("默认密钥：名称或编号；- 表示沿用上级"))]
+    pub key: Option<String>,
     #[arg(long, value_name = trc("参数名", "主机"), help = tr("默认跳板机；- 表示沿用上级"))]
     pub jump: Option<String>,
 }
@@ -1035,7 +1037,7 @@ pub enum SshKeyCmd {
     },
     #[command(about = tr("生成密钥"))]
     New {
-        #[arg(value_name = trc("参数名", "名称"), help = tr("文件名，如 id_ed25519"))]
+        #[arg(value_name = trc("参数名", "名称"))]
         name: String,
         #[arg(long = "type", value_enum, default_value = "ed25519", value_name = trc("参数名", "类型"), help = tr("类型"))]
         kind: KeyKindArg,
@@ -1046,8 +1048,29 @@ pub enum SshKeyCmd {
     Import {
         #[arg(value_name = trc("参数名", "文件"))]
         file: PathBuf,
-        #[arg(long, value_name = trc("参数名", "名称"), help = tr("保存为指定文件名；默认沿用原文件名"))]
+        #[arg(long, value_name = trc("参数名", "名称"), help = tr("默认沿用文件名"))]
         name: Option<String>,
+    },
+    #[command(about = tr("列出各台 ~/.ssh 中未导入的私钥"))]
+    Scan,
+    #[command(about = tr("导入 ~/.ssh 中的私钥"))]
+    Adopt {
+        #[arg(value_name = trc("参数名", "文件名"), help = tr("~/.ssh 中的文件名，如 id_ed25519"))]
+        name: String,
+        #[arg(long, value_name = trc("参数名", "主机"), help = tr("名单中的哪台主机；默认此主机"))]
+        from: Option<String>,
+    },
+    #[command(about = tr("重命名密钥"))]
+    Rename {
+        #[arg(value_name = trc("参数名", "密钥"))]
+        key: String,
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+    },
+    #[command(about = tr("设为默认密钥"))]
+    Default {
+        #[arg(value_name = trc("参数名", "密钥"))]
+        key: String,
     },
     #[command(about = tr("将公钥安装到 SSH 主机"))]
     Install {
@@ -1055,6 +1078,11 @@ pub enum SshKeyCmd {
         key: String,
         #[arg(long, value_name = trc("参数名", "主机"), help = tr("安装公钥的 SSH 主机"))]
         to: String,
+    },
+    #[command(about = tr("删除密钥（各台主机上的私钥一并删除）"))]
+    Delete {
+        #[arg(required = true, value_name = trc("参数名", "密钥"), help = tr("编号或名称；- 表示从标准输入读取"))]
+        keys: Vec<String>,
     },
 }
 

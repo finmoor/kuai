@@ -184,3 +184,63 @@ fn 名单里关了同步的不交换() {
     store.replica.members.insert("m0".into(), member(true));
     assert!(ids(&store).is_empty());
 }
+
+#[test]
+fn 密钥连同私钥过去_重复的并起来_删了各台都删() {
+    use crate::sshx::vault;
+    let dir = TempDir::new();
+    let (a, b) = (machine(&dir, "a"), machine(&dir, "b"));
+    crate::sshx::keys::generate(&dir.0, "id_k", "ed25519", "").unwrap();
+    let private = std::fs::read_to_string(dir.0.join("id_k")).unwrap();
+    let add = |shared: &Shared, name: &str| {
+        let store = shared.workspaces.get();
+        let (ops, key) =
+            vault::add(&shared.ssh_keys(), &store, name, private.as_bytes(), "").unwrap();
+        shared.workspaces.apply(&ops).unwrap();
+        key
+    };
+    // 两台各自导入了同一把：交换后按指纹并成先导入的那一把
+    let first = add(&a, "work");
+    let second = add(&b, "work-copy");
+    assert_ne!(first.id, second.id);
+    sync(&a, &b);
+    for shared in [&a, &b] {
+        let keys = shared.workspaces.get().keys;
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].id, first.id);
+        assert_eq!(
+            vault::read(&shared.ssh_keys(), &first.id).as_deref(),
+            Some(private.as_str())
+        );
+        assert!(vault::read(&shared.ssh_keys(), &second.id).is_none());
+    }
+    // 私钥不算在密码里
+    assert_eq!(a.replica.status(&a).secrets, 0);
+
+    // 只在 a 上的一把：私钥跟着过去
+    crate::sshx::keys::generate(&dir.0, "id_other", "ed25519", "").unwrap();
+    let other = std::fs::read_to_string(dir.0.join("id_other")).unwrap();
+    let (ops, key) = vault::add(
+        &a.ssh_keys(),
+        &a.workspaces.get(),
+        "other",
+        other.as_bytes(),
+        "",
+    )
+    .unwrap();
+    a.workspaces.apply(&ops).unwrap();
+    sync(&a, &b);
+    assert_eq!(
+        vault::read(&b.ssh_keys(), &key.id).as_deref(),
+        Some(other.as_str())
+    );
+
+    // b 上删掉：a 的列表和私钥文件跟着删
+    b.workspaces
+        .apply(&[Op::RemoveKey { id: key.id.clone() }])
+        .unwrap();
+    vault::remove(&b.ssh_keys(), &key.id);
+    sync(&a, &b);
+    assert!(a.workspaces.get().key(&key.id).is_none());
+    assert!(vault::read(&a.ssh_keys(), &key.id).is_none());
+}

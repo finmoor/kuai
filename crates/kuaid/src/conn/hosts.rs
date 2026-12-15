@@ -414,19 +414,118 @@ pub(super) fn ssh_key_request(
     request: Request,
     payload: &[u8],
 ) -> Result<Value> {
-    use crate::sshx::keys;
+    use crate::sshx::{keys, vault};
     let ask: fr_core::protocol::SshKeyAsk = serde_json::from_value(request.params).map_err(bad)?;
-    let dir = keys::dir();
-    // 新建、导入的：实际存下的名字（导入重名的在后面加了序号）
-    let saved = match request.method.as_str() {
-        "ssh.key.list" => None,
-        "ssh.key.create" => {
-            keys::generate(&dir, &ask.name, &ask.kind, &ask.passphrase)?;
-            Some(ask.name.clone())
+    let home = keys::dir();
+    let dir = shared.ssh_keys();
+    // 新的一把：加进列表，回给前端
+    let added = |name: &str, private: &[u8], public: &str| -> Result<Value> {
+        let store = shared.workspaces.get();
+        let (ops, key) = vault::add(&dir, &store, name, private, public)?;
+        if !ops.is_empty() {
+            shared.workspaces.apply(&ops)?;
         }
-        "ssh.key.import" => Some(keys::import(&dir, &ask.name, payload, &ask.public)?),
-        "ssh.key.install" => {
+        Ok(json!({ "key": key }))
+    };
+    match request.method.as_str() {
+        m::SSH_KEY_LIST => Ok(json!({ "items": keys::list(&home) })),
+        m::SSH_KEY_READ => {
+            if !keys::is_private(&home, &ask.name) {
+                bail!(gone(tr("未找到密钥")));
+            }
+            let path = home.join(&ask.name);
+            let private = std::fs::read_to_string(&path)?;
+            let public = keys::checked_public(&path)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            Ok(json!({ "private": private, "public": public }))
+        }
+        m::SSH_KEY_SCAN => {
             let store = shared.workspaces.get();
+            let mut machines = vec![fr_core::protocol::ScannedMachine {
+                server: String::new(),
+                keys: keys::list(&home),
+            }];
+            let local = crate::dial::Local {
+                store: store.clone(),
+                build: shared.build.clone(),
+                exe: own_exe()?,
+            };
+            // 名单里的各台一起问：连不上的不等它、不列
+            let asked: Vec<_> = std::thread::scope(|scope| {
+                let asking: Vec<_> = (store.servers.iter())
+                    .filter(|server| !server.disabled)
+                    .map(|server| {
+                        let local = &local;
+                        scope.spawn(move || {
+                            let (link, _hold) = shared.hosts.quiet_link(&server.id, local).ok()?;
+                            let mut reply = link.call(m::SSH_KEY_LIST, json!({})).ok()?;
+                            let keys = serde_json::from_value(reply["items"].take()).ok()?;
+                            Some(fr_core::protocol::ScannedMachine {
+                                server: server.id.clone(),
+                                keys,
+                            })
+                        })
+                    })
+                    .collect();
+                asking
+                    .into_iter()
+                    .filter_map(|ask| ask.join().ok().flatten())
+                    .collect()
+            });
+            machines.extend(asked);
+            Ok(serde_json::to_value(fr_core::protocol::KeyScan {
+                machines,
+            })?)
+        }
+        m::SSH_KEY_ADOPT => {
+            let (private, public) = match ask.server.is_empty() {
+                true => {
+                    if !keys::is_private(&home, &ask.name) {
+                        bail!(gone(tr("未找到密钥")));
+                    }
+                    let path = home.join(&ask.name);
+                    let public = keys::checked_public(&path)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    (std::fs::read(&path)?, public)
+                }
+                false => {
+                    let local = crate::dial::Local {
+                        store: shared.workspaces.get(),
+                        build: shared.build.clone(),
+                        exe: own_exe()?,
+                    };
+                    let (link, _hold) = shared.hosts.quiet_link(&ask.server, &local)?;
+                    let reply = link.call(m::SSH_KEY_READ, json!({ "name": ask.name }))?;
+                    let text = |field: &str| reply[field].as_str().unwrap_or_default().to_string();
+                    (text("private").into_bytes(), text("public"))
+                }
+            };
+            added(&ask.name, &private, &public)
+        }
+        m::SSH_KEY_CREATE => {
+            let scratch = vault::Scratch::new(&dir)?;
+            let temp = scratch.path();
+            keys::generate(temp, "key", &ask.kind, &ask.passphrase)?;
+            let private = std::fs::read(temp.join("key"))?;
+            let public = std::fs::read_to_string(temp.join("key.pub")).unwrap_or_default();
+            added(&ask.name, &private, &public)
+        }
+        m::SSH_KEY_IMPORT => added(&ask.name, payload, &ask.public),
+        m::SSH_KEY_DELETE => {
+            shared.workspaces.apply(&[fr_core::store::Op::RemoveKey {
+                id: ask.key.clone(),
+            }])?;
+            vault::remove(&dir, &ask.key);
+            Ok(json!({}))
+        }
+        m::SSH_KEY_INSTALL => {
+            let store = shared.workspaces.get();
+            let key = store.key(&ask.key).cloned();
+            let key = key.ok_or_else(|| gone(tr("未找到密钥")))?;
             let mut secrets = crate::sshx::secrets::load(&shared.ssh_secrets(), &store);
             secrets.extend(ask.secrets);
             let dial = crate::sshx::sftp::Dial {
@@ -437,16 +536,11 @@ pub(super) fn ssh_key_request(
                 helper: own_exe()?,
                 run: shared.ssh_run_dir(),
             };
-            keys::install(&dial, &dir, &ask.name, &ask.host)?;
-            return Ok(json!({}));
+            keys::install_public(&dial, &key.public, &ask.host)?;
+            Ok(json!({}))
         }
-        other => return Err(unknown(other)),
-    };
-    let mut reply = json!({ "items": keys::list(&dir) });
-    if let Some(name) = saved {
-        reply["name"] = name.into();
+        other => Err(unknown(other)),
     }
-    Ok(reply)
 }
 
 /// SSH 页的主机当手机的跳板机（见 [`crate::sshx::phone`]）。

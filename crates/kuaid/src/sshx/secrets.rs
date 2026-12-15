@@ -61,15 +61,19 @@ impl Kept {
 /// 存的、输入的密码或口令对哪种登录作数：密码对地址，私钥口令对私钥文件
 /// （[`fr_core::secrets::binding`]）。`host` 是套上分组默认值以后的（[`Store::resolved`]）。
 pub fn binding_of(host: &Host) -> String {
-    fr_core::secrets::binding(login(host))
+    with_login(host, fr_core::secrets::binding)
 }
 
-fn login(host: &Host) -> Login<'_> {
-    Login {
+/// 主机这种登录（[`Login`]）：密钥按它在 Kuai 里的 id 认（`key:<id>`），各台主机上一样。
+fn with_login<T>(host: &Host, f: impl FnOnce(Login) -> T) -> T {
+    let key = (host.key.as_deref())
+        .filter(|_| !host.password_auth)
+        .map(|id| format!("key:{id}"));
+    f(Login {
         password_auth: host.password_auth,
         destination: &host.destination,
-        key_file: (host.identity_file.as_deref()).filter(|_| !host.password_auth),
-    }
+        key_file: key.as_deref(),
+    })
 }
 
 /// 主机 `id` 现在这种登录（不在了是 None）。
@@ -135,7 +139,7 @@ mod cred {
 /// 凭据管理器里主机 `host`（套上分组默认值以后的）那一条对得上它现在这种登录的；没有、读不了是 None。
 fn cred_usable(host: &Host) -> Option<String> {
     (cred::read(&host.id).ok()?.into_iter())
-        .find(|entry: &Entry| fr_core::secrets::usable(entry, login(host)))
+        .find(|entry: &Entry| with_login(host, |login| fr_core::secrets::usable(entry, login)))
         .map(|entry| entry.secret)
 }
 
@@ -257,9 +261,10 @@ pub fn prune(path: &Path, store: &Store, changed: &[String]) -> Vec<String> {
     // 时间戳只留还作数的（墓碑留着）：整理掉的各台自己整理，不传墓碑
     let mut marks: BTreeMap<String, Mark> = private::load(&meta_path(path));
     let before = marks.len();
-    marks.retain(|key, mark| {
-        let id = key.strip_prefix("h:").unwrap_or(key);
-        mark.gone || current(store, id).is_some_and(|now| now == mark.binding)
+    marks.retain(|key, mark| match key.split_once(':') {
+        Some((replica::KEY, id)) => store.key(id).is_some(),
+        Some((_, id)) => mark.gone || current(store, id).is_some_and(|now| now == mark.binding),
+        None => false,
     });
     if marks.len() != before {
         let _ = private::save(&meta_path(path), (!marks.is_empty()).then_some(&marks));
@@ -282,6 +287,9 @@ struct Mark {
 fn meta_path(path: &Path) -> PathBuf {
     path.with_file_name(META)
 }
+
+/// 私钥那一条的绑定：私钥只认它的 id
+const KEY_BINDING: &str = "key";
 
 /// 本机发的下一个时间戳：不小于记着的最大的加一。
 fn next_stamp(marks: &BTreeMap<String, Mark>, path: &Path) -> Stamp {
@@ -359,18 +367,34 @@ fn export_locked(path: &Path, store: &Store) -> BTreeMap<String, Secret> {
             added = true;
         }
     }
+    // Kuai 保存的密钥：私钥文件在本机的
+    let keys = path.with_file_name(super::vault::FOLDER);
+    for item in &store.keys {
+        let key = replica::key(replica::KEY, &item.id);
+        if !marks.contains_key(&key) && super::vault::read(&keys, &item.id).is_some() {
+            let at = next_stamp(&marks, path);
+            let binding = KEY_BINDING.to_string();
+            marks.insert(
+                key,
+                Mark {
+                    at,
+                    binding,
+                    gone: false,
+                },
+            );
+            added = true;
+        }
+    }
     if added {
         let _ = private::save(&meta, Some(&marks));
     }
     (marks.into_iter())
         .filter_map(|(key, mark)| {
-            let value = match mark.gone {
-                true => None,
-                false => {
-                    let id = key.strip_prefix("h:")?;
-                    // 读不出来的（凭据管理器一时读不了）这次不给，免得被当成删了
-                    Some(stored(&all, id, &mark.binding)?)
-                }
+            let value = match (mark.gone, key.split_once(':')?) {
+                (true, _) => None,
+                (false, (replica::KEY, id)) => Some(super::vault::read(&keys, id)?),
+                // 读不出来的（凭据管理器一时读不了）这次不给，免得被当成删了
+                (false, (_, id)) => Some(stored(&all, id, &mark.binding)?),
             };
             let secret = Secret {
                 value,
@@ -417,8 +441,20 @@ pub fn import(
             }
         }
     }
+    let keys = path.with_file_name(super::vault::FOLDER);
     for (key, secret) in &mine {
         if !moved && before.get(key) == Some(secret) {
+            continue;
+        }
+        if let Some(id) = key.strip_prefix("k:") {
+            match (&secret.value, store.key(id)) {
+                (Some(value), Some(item)) => {
+                    if let Err(err) = super::vault::write(&keys, item, value) {
+                        crate::daemon::log(&format!("同步：存不下密钥 {id}：{err:#}"));
+                    }
+                }
+                _ => super::vault::remove(&keys, id),
+            }
             continue;
         }
         let Some(id) = key.strip_prefix("h:") else {

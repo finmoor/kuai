@@ -20,8 +20,7 @@
 
 use fr_channel::{SecretKind, SecretStatus, TermItem, TestSecret};
 use fr_core::i18n::tr;
-use fr_core::protocol::method as m;
-use fr_core::store::{GroupField, GroupTree, Host};
+use fr_core::store::{GroupField, GroupTree, Host, Key};
 use fr_core::tf;
 use fr_ui::app_state::{AppState, ConnStatus};
 use fr_ui::machines::LOCAL;
@@ -169,6 +168,8 @@ struct SshSide {
     /// 连接后运行的快捷命令（它的 id）
     run: Option<String>,
     note: Entity<InputState>,
+    /// 密钥（[`fr_core::store::Key::id`]）；None 沿用分组的，再没有用默认密钥
+    key: Option<String>,
     /// 改已有的：载入表单时分组、连接后运行、备注的样子
     base: Extras,
     /// 添加时试着连的那一次
@@ -273,8 +274,6 @@ pub struct HostForm {
     load_gen: u64,
     /// `~/.ssh/config` 里的主机别名，后台读
     ssh_hosts: Vec<String>,
-    /// SSH 页的表单：窗口的那台电脑 `~/.ssh` 里的密钥，「私钥文件」可以直接选
-    keys: Vec<SharedString>,
     /// 改已有的：它存着的密码或口令是什么情况
     saved: Saved,
     /// 点了「清除」：存着的密码、口令不要了
@@ -374,6 +373,7 @@ impl HostForm {
             group: None,
             run: None,
             note,
+            key: None,
             base: Extras::default(),
             probe: Probe::Idle,
             probing: None,
@@ -398,7 +398,6 @@ impl HostForm {
             baseline: None,
             load_gen: 0,
             ssh_hosts: Vec::new(),
-            keys: Vec::new(),
             saved: Saved::Absent,
             forget: false,
             problem: None,
@@ -408,19 +407,6 @@ impl HostForm {
             _subscriptions: subscriptions,
         };
         this.load(&old, window, cx);
-        let conn = (this.ssh.as_ref()).and_then(|ssh| this.app.read(cx).ssh_conn(&ssh.home));
-        if let Some(conn) = conn {
-            let listing = conn.ssh_key(m::SSH_KEY_LIST, Default::default(), Vec::new());
-            cx.spawn(async move |this, cx| {
-                let keys = listing.await.unwrap_or_default();
-                this.update(cx, |this, cx| {
-                    this.keys = keys.into_iter().map(|key| key.name.into()).collect();
-                    cx.notify();
-                })
-                .ok();
-            })
-            .detach();
-        }
         // ~/.ssh/config 是这台电脑的：别的主机的窗口里由那台发起连接，不列
         if this.remote_home().is_none() {
             let reading = cx
@@ -535,6 +521,10 @@ impl HostForm {
             ssh.note
                 .update(cx, |state, cx| state.set_value(note, window, cx));
             ssh.base = extras.clone();
+            // SSH 页的主机：密钥写作 `key:<id>`（见 `kept`）
+            ssh.key = (old.identity_file.as_deref())
+                .and_then(|file| file.strip_prefix("key:"))
+                .map(str::to_string);
         }
         if editing {
             let generation = self.load_gen;
@@ -587,7 +577,10 @@ impl HostForm {
             .filter(|jump| self.can_jump(&old.id, jump, cx));
         self.forward_agent = old.forward_agent;
         self.auto_connect = !old.manual_connect;
-        let key = old.identity_file.clone().unwrap_or_default();
+        let key = match self.ssh {
+            Some(_) => String::new(),
+            None => old.identity_file.clone().unwrap_or_default(),
+        };
         let start_dir = old.start_dir.clone().unwrap_or_default();
         self.key_open = !key.is_empty();
         // 改一台这几项不是默认值的主机时展开着，免得看不到它设了什么
@@ -601,7 +594,8 @@ impl HostForm {
         self.forget = false;
         self.problem = None;
         self.address_len = target.host.chars().count();
-        let (user_hint, key_hint) = (self.user_hint(cx), self.key_hint(cx));
+        let user_hint = self.user_hint(cx);
+        let key_hint = tr("留空则使用默认密钥和 ssh-agent").into();
         let address_hint = self.address_hint(cx);
         let mut set = |input: &Entity<InputState>, value: &str, hint: SharedString| {
             input.update(cx, |state, cx| {
@@ -725,8 +719,14 @@ impl HostForm {
         if !target.port.is_empty() && !target.port_ok() {
             return Err(tr("端口须为 1～65535 的整数").into());
         }
-        let key = read(&self.key_file).trim().to_string();
-        if check_files && self.auth == Auth::Key && !key.is_empty() {
+        let key = match &self.ssh {
+            Some(ssh) => ssh
+                .key
+                .as_ref()
+                .map_or_else(String::new, |id| format!("key:{id}")),
+            None => read(&self.key_file).trim().to_string(),
+        };
+        if check_files && self.ssh.is_none() && self.auth == Auth::Key && !key.is_empty() {
             if key.to_lowercase().ends_with(".pub") {
                 return Err(tr("请选择私钥文件（非 .pub）").into());
             }
@@ -1776,17 +1776,39 @@ impl HostForm {
         }
     }
 
-    /// 「私钥文件」留空时用哪个：所选分组（逐级往上）设了密钥就是它，否则是默认密钥和 ssh-agent。
-    fn key_hint(&self, cx: &App) -> SharedString {
-        match self.inherited(GroupField::IdentityFile, cx) {
-            Some((file, group)) => tf!(
-                "留空沿用分组：{file}（{group}）",
-                file = fr_ui::settings::base_name(&file),
+    /// SSH 页的表单：「密钥」不选时用哪一把的说法（所选分组逐级往上设了的，再没有是默认密钥）。
+    fn key_none(&self, keys: &[Key], cx: &App) -> SharedString {
+        match self.inherited(GroupField::Key, cx) {
+            Some((id, group)) => tf!(
+                "沿用分组：{value}（{group}）",
+                value = crate::ssh::key_name(keys, &id),
                 group
             )
             .into(),
-            None => tr("留空则使用默认密钥和 ssh-agent").into(),
+            None => crate::ssh::key_fallback(keys),
         }
+    }
+
+    /// SSH 页的表单：连接时实际用的那把密钥（选的、分组给的、默认的）。
+    fn key_used(&self, keys: &[Key], cx: &App) -> Option<Key> {
+        let ssh = self.ssh.as_ref()?;
+        let id = (ssh.key.clone())
+            .or_else(|| self.inherited(GroupField::Key, cx).map(|(id, _)| id))
+            .or_else(|| {
+                keys.iter()
+                    .find(|key| key.default)
+                    .map(|key| key.id.clone())
+            })?;
+        keys.iter().find(|key| key.id == id).cloned()
+    }
+
+    /// SSH 页的表单选了一把密钥（None 是不选）。
+    fn pick_ssh_key(&mut self, to: Option<String>, cx: &mut Context<Self>) {
+        if let Some(ssh) = &mut self.ssh {
+            ssh.key = to;
+            self.problem = None;
+        }
+        cx.notify();
     }
 
     /// SSH 页的表单：所选分组给的一项默认值（它没填的逐级沿用上级）和给它的分组的名称。
@@ -1809,7 +1831,7 @@ impl HostForm {
         Some((id, name.into(), group))
     }
 
-    /// SSH 页的表单换了分组：用户名、私钥文件留空时用谁的，主机地址那一格的提示跟着变。
+    /// SSH 页的表单换了分组：用户名、密钥留空时用谁的，主机地址那一格的提示跟着变。
     pub(crate) fn set_ssh_group(
         &mut self,
         group: Option<String>,
@@ -1820,10 +1842,9 @@ impl HostForm {
             return;
         };
         ssh.group = group;
-        let (user_hint, key_hint) = (self.user_hint(cx), self.key_hint(cx));
+        let user_hint = self.user_hint(cx);
         let address_hint = self.address_hint(cx);
         (self.user).update(cx, |state, cx| state.set_placeholder(user_hint, window, cx));
-        (self.key_file).update(cx, |state, cx| state.set_placeholder(key_hint, window, cx));
         (self.address).update(cx, |state, cx| {
             state.set_placeholder(address_hint, window, cx)
         });
@@ -2064,23 +2085,41 @@ impl Render for HostForm {
             .child(self.segment(tr("密码"), Auth::Password, cx))
             .child(self.segment(tr("密钥"), Auth::Key, cx));
         let key_empty = self.key_file.read(cx).value().trim().is_empty();
-        let secret: AnyElement = match self.auth {
-            Auth::Password => self
+        // SSH 页：密钥从 Kuai 保存的里选；用的那把设了口令才填口令
+        let ssh_keys = (self.ssh.as_ref()).map(|ssh| self.app.read(cx).ssh_keys(&ssh.home));
+        let locked = (ssh_keys.as_deref())
+            .and_then(|keys| self.key_used(keys, cx))
+            .is_some_and(|key| key.encrypted);
+        let secret: AnyElement = match (self.auth, &ssh_keys) {
+            (Auth::Password, _) => self
                 .secret_field(tr("密码"), &self.password, old_auth, cx)
                 .into_any_element(),
+            (Auth::Key, Some(keys)) => {
+                let this = cx.entity().downgrade();
+                let now = self.ssh.as_ref().and_then(|ssh| ssh.key.as_deref());
+                let picker = crate::ssh::key_picker(
+                    "ssh-host-key",
+                    keys,
+                    now,
+                    self.key_none(keys, cx),
+                    move |to, _, cx| {
+                        this.update(cx, |this, cx| this.pick_ssh_key(to, cx)).ok();
+                    },
+                );
+                let passphrase = locked
+                    .then(|| self.secret_field(tr("私钥口令"), &self.passphrase, old_auth, cx));
+                v_flex()
+                    .gap(px(14.))
+                    .child(Self::field(tr("密钥"), None, picker, cx))
+                    .children(passphrase)
+                    .into_any_element()
+            }
             // 没指定私钥文件：一句话，点了才摆出私钥文件、口令两格
-            Auth::Key if !self.key_open && key_empty => h_flex()
+            (Auth::Key, None) if !self.key_open && key_empty => h_flex()
                 .gap(px(6.))
                 .text_xs()
                 .text_color(muted)
-                .child(match self.inherited(GroupField::IdentityFile, cx) {
-                    Some((file, group)) => tf!(
-                        "沿用分组的密钥 {file}（{group}）。",
-                        file = fr_ui::settings::base_name(&file),
-                        group
-                    ),
-                    None => tr("使用默认密钥和 ssh-agent。").to_string(),
-                })
+                .child(tr("使用默认密钥和 ssh-agent。"))
                 .child(
                     div()
                         .id("key-open")
@@ -2093,56 +2132,29 @@ impl Render for HostForm {
                         })),
                 )
                 .into_any_element(),
-            Auth::Key => v_flex()
+            (Auth::Key, None) => v_flex()
                 .gap(px(14.))
                 .child(Self::field(
                     tr("私钥文件"),
-                    // 别的主机的窗口：私钥是那台上的文件，这里选不了
-                    remote.clone().map(|home| {
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(tf!("使用 {home} 上的密钥。", home = home.as_ref()))
-                            .into_any_element()
-                    }),
+                    None,
                     h_flex()
                         .gap_2()
                         .child(div().flex_1().min_w_0().child(Input::new(&self.key_file)))
-                        .when(!self.keys.is_empty(), |row| {
-                            let (keys, input) = (self.keys.clone(), self.key_file.clone());
-                            let choose = Button::new("key-choices")
-                                .label(tr("选择"))
-                                .dropdown_caret(true)
-                                .dropdown_menu(move |mut menu, _, _| {
-                                    menu = menu.max_h(px(360.)).scrollable(true);
-                                    for key in &keys {
-                                        let (path, input) =
-                                            (format!("~/.ssh/{key}"), input.clone());
-                                        menu = menu.item(PopupMenuItem::new(key.clone()).on_click(
-                                            move |_, window, cx| {
-                                                let path = path.clone();
-                                                input.update(cx, |state, cx| {
-                                                    state.set_value(path, window, cx)
-                                                });
-                                            },
-                                        ));
-                                    }
-                                    menu
-                                });
-                            row.child(choose)
-                        })
-                        .when(remote.is_none(), |row| {
-                            row.child(Button::new("browse").label(tr("浏览…")).on_click(
-                                cx.listener(|this, _, window, cx| this.pick_key_file(window, cx)),
-                            ))
-                        }),
+                        .child(Button::new("browse").label(tr("浏览…")).on_click(
+                            cx.listener(|this, _, window, cx| this.pick_key_file(window, cx)),
+                        )),
                     cx,
                 ))
                 .child(self.secret_field(tr("私钥口令"), &self.passphrase, old_auth, cx))
                 .into_any_element(),
         };
         // 填密码、口令的格子摆着时，下面写一句存在哪里
-        let stored = (self.auth == Auth::Password || self.key_open || !key_empty).then(|| {
+        let typing = match (self.auth, ssh_keys.is_some()) {
+            (Auth::Password, _) => true,
+            (Auth::Key, true) => locked,
+            (Auth::Key, false) => self.key_open || !key_empty,
+        };
+        let stored = typing.then(|| {
             let text: SharedString = match (&remote, cfg!(windows)) {
                 (Some(home), _) => {
                     tf!("密码和私钥口令保存在 {home}。", home = home.as_ref()).into()

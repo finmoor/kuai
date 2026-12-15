@@ -15,6 +15,7 @@ pub mod phone;
 pub mod record;
 pub mod secrets;
 pub mod sftp;
+pub mod vault;
 
 use crate::sync::LockExt as _;
 use fr_core::i18n::tr;
@@ -74,7 +75,7 @@ pub fn plan(
         let tag = answers::register(conn, &server.id, secret, server.password_auth);
         tags.push(tag.clone());
         let mut args = ssh::login_args(
-            server.identity_file.as_deref(),
+            vault::key_file(server).as_deref(),
             server.password_auth,
             key_only,
             forward_agent,
@@ -236,7 +237,7 @@ pub fn route_sig(store: &Store, host: &str) -> String {
                 node.id,
                 node.destination,
                 node.password_auth,
-                node.identity_file.as_deref().unwrap_or_default(),
+                node.key.as_deref().unwrap_or_default(),
                 node.forward_agent
             )
         })
@@ -680,6 +681,51 @@ mod tests {
     }
 
     #[test]
+    fn 选了密钥的_连接时把保存的私钥交给_ssh() {
+        let dir = std::env::temp_dir().join(format!("kuaid-plan-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let key = fr_core::store::Key {
+            id: "k1".into(),
+            public: "ssh-ed25519 AAAA".into(),
+            ..Default::default()
+        };
+        vault::write(&dir, &key, "private\n").unwrap();
+        vault::set_test_dir(Some(dir.clone()));
+        let mut web = host("web", "root@web");
+        web.key = Some("k1".into());
+        // 分组、默认都没有的：ssh 照它默认的试
+        let plain = host("db", "root@db");
+        let mut store = Store::default();
+        let ops = [
+            Op::PutKey { key },
+            Op::PutHost { host: web },
+            Op::PutHost { host: plain },
+        ];
+        store.apply(&ops, false).unwrap();
+        let dial = Dial {
+            store,
+            secrets: BTreeMap::new(),
+            conn: 7,
+            env: Vec::new(),
+            helper: PathBuf::from("/home/me/.kuai/1.40.0-abc/kuaid"),
+            run: PathBuf::from("."),
+        };
+        let askpass = vec![("SSH_ASKPASS".to_string(), "kuaid".to_string())];
+        let file = vault::file_of(&dir, "k1").to_string_lossy().into_owned();
+        let (cmd, tags) = build(&dial, ("web", "true"), &askpass, false).unwrap();
+        let list = args(&cmd);
+        let at = list.iter().position(|arg| *arg == "-i").expect("-i");
+        assert_eq!(list[at + 1], file);
+        assert!(list.contains(&"IdentitiesOnly=yes".into()));
+        tags.iter().for_each(|tag| answers::forget(tag));
+        let (cmd, tags) = build(&dial, ("db", "true"), &askpass, false).unwrap();
+        assert!(!args(&cmd).contains(&"-i".into()));
+        tags.iter().for_each(|tag| answers::forget(tag));
+        vault::set_test_dir(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn 不带终端的命令_存着的密码自动回答_不许问人时也答但不问() {
         let askpass = vec![("SSH_ASKPASS".to_string(), "kuaid".to_string())];
         let password = "u@h's password: ";
@@ -688,7 +734,7 @@ mod tests {
         web.password_auth = true;
         web.jump = Some("bastion".into());
         let mut bastion = host("bastion", "ssh://root@bastion:2222");
-        bastion.identity_file = Some("~/.ssh/id_bastion".into());
+        bastion.key = Some("k-bastion".into());
         let mut store = Store::default();
         let ops = [Op::PutHost { host: bastion }, Op::PutHost { host: web }];
         store.apply(&ops, false).unwrap();
@@ -831,7 +877,7 @@ mod tests {
         bastion.password_auth = true;
         let mut db = host("db", "dba@203.0.113.20");
         db.jump = Some("bastion".into());
-        db.identity_file = Some("~/.ssh/db".into());
+        db.key = Some("k-db".into());
         store
             .apply(
                 &[Op::PutHost { host: bastion }, Op::PutHost { host: db }],

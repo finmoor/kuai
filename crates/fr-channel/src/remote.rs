@@ -1528,23 +1528,29 @@ impl Connection {
         .boxed()
     }
 
-    /// SSH 页的「密钥」：`ssh.key.list` 列出这台电脑 `~/.ssh` 里的私钥；`ssh.key.create` 生成、
-    /// `ssh.key.import` 导入（私钥的内容是 `payload`），返回新的一份；`ssh.key.install` 把公钥装到
-    /// 主机 `ask.host` 上，返回空的。
+    /// SSH 页的「密钥」：`ssh.key.create` 生成、`ssh.key.import` 导入（私钥的内容是 `payload`）、
+    /// `ssh.key.adopt` 导入某台 `~/.ssh` 里的一把，返回新的那把（[`fr_core::store::Key`]）；
+    /// `ssh.key.delete` 删掉、`ssh.key.install` 把公钥装到主机 `ask.host` 上，返回 None。
     pub fn ssh_key(
         &self,
         method: &'static str,
         ask: fr_core::protocol::SshKeyAsk,
         payload: Vec<u8>,
-    ) -> BoxFuture<'static, Result<Vec<fr_core::protocol::SshKey>>> {
+    ) -> BoxFuture<'static, Result<Option<fr_core::store::Key>>> {
         let call = self.call(method, json!(ask), payload);
         async move {
-            match call.await?.0["items"].take() {
-                Value::Null => Ok(Vec::new()),
-                keys => parsed(keys),
+            match call.await?.0["key"].take() {
+                Value::Null => Ok(None),
+                key => parsed(key).map(Some),
             }
         }
         .boxed()
+    }
+
+    /// 这台电脑和它名单里各台 `~/.ssh` 里的私钥（密钥页的「未导入」）。
+    pub fn ssh_key_scan(&self) -> BoxFuture<'static, Result<fr_core::protocol::KeyScan>> {
+        let call = self.call(m::SSH_KEY_SCAN, json!({}), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
     }
 
     /// SSH 页的端口转发：开、关这台电脑保存的一条，开着的由它的 kuaid 一直开着。

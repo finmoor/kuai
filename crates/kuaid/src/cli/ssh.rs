@@ -3,9 +3,9 @@
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::{tr, trc};
-use fr_core::protocol::{ForwardState, SshImported, SshKey, method as m};
+use fr_core::protocol::{ForwardState, KeyScan, SshImported, SshKey, method as m};
 use fr_core::ssh_import::Candidate;
-use fr_core::store::{Forward, ForwardKind, Group, Host, Op, Snippet, Store};
+use fr_core::store::{Forward, ForwardKind, Group, Host, Key, Op, Snippet, Store};
 use fr_core::tf;
 use serde_json::{Value, json};
 
@@ -15,7 +15,7 @@ use super::args::{
     SshSyncCmd,
 };
 use super::client::Client;
-use super::data::{optional, read_json, read_secret, toggle};
+use super::data::{find_server, optional, read_json, read_secret, toggle};
 use super::out::{self, Ctx, Table};
 
 pub fn ssh(ctx: &Ctx, cmd: SshCmd) -> Result<()> {
@@ -133,6 +133,13 @@ fn find_host<'a>(store: &'a Store, query: &str) -> Result<&'a Host> {
     })
 }
 
+/// 密钥：编号或名称。
+fn find_key<'a>(store: &'a Store, query: &str) -> Result<&'a fr_core::store::Key> {
+    out::resolve(&store.keys, query, trc("对象", "密钥"), |key| {
+        (&key.id, &key.name)
+    })
+}
+
 /// 分组：编号、完整路径（`生产/web`）或名字。同级可以重名：完整路径对上几个就报歧义，列出编号。
 fn find_group<'a>(store: &'a Store, query: &str) -> Result<&'a Group> {
     if let Some(found) = store.groups.iter().find(|group| group.id == query) {
@@ -213,8 +220,8 @@ fn edit_server(store: &Store, host: &mut Host, fields: &ServerFields) -> Result<
             Some(query) => Some(find_host(store, &query)?.id.clone()),
         };
     }
-    if let Some(file) = &fields.identity_file {
-        host.identity_file = optional(file);
+    if fields.identity_file.is_some() {
+        return Err(out::usage(tr("SSH 主机请用 --key 选择密钥")));
     }
     host.forward_agent = toggle(fields.forward_agent, host.forward_agent);
     host.password_auth = toggle(fields.password_auth, host.password_auth);
@@ -239,6 +246,12 @@ fn edit_host(store: &Store, host: &mut Host, fields: &HostFields) -> Result<()> 
         host.run = match optional(run) {
             None => None,
             Some(query) => Some(find_snippet(store, &query)?.id.clone()),
+        };
+    }
+    if let Some(key) = &fields.key {
+        host.key = match optional(key) {
+            None => None,
+            Some(query) => Some(find_key(store, &query)?.id.clone()),
         };
     }
     Ok(())
@@ -327,8 +340,11 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
                 ),
                 (tr("跳板机"), name_of_host(&store, &host.jump)),
                 (
-                    tr("私钥文件"),
-                    host.identity_file.clone().unwrap_or_default(),
+                    tr("密钥"),
+                    (host.key.as_deref())
+                        .and_then(|id| store.key(id))
+                        .map(|key| key.name.clone())
+                        .unwrap_or_default(),
                 ),
                 (tr("转发 ssh-agent"), out::yes_no(host.forward_agent)),
                 (tr("用密码登录"), out::yes_no(host.password_auth)),
@@ -439,8 +455,11 @@ fn edit_group(store: &Store, group: &mut Group, fields: &GroupFields) -> Result<
     if let Some(user) = &fields.user {
         group.user = optional(user);
     }
-    if let Some(file) = &fields.identity_file {
-        group.identity_file = optional(file);
+    if let Some(key) = &fields.key {
+        group.key = match optional(key) {
+            None => None,
+            Some(query) => Some(find_key(store, &query)?.id.clone()),
+        };
     }
     if let Some(jump) = &fields.jump {
         group.jump = match optional(jump) {
@@ -835,33 +854,34 @@ fn snippet(ctx: &Ctx, client: &mut Client, cmd: SshSnippetCmd) -> Result<()> {
 }
 
 fn key(ctx: &Ctx, client: &mut Client, cmd: SshKeyCmd) -> Result<()> {
-    let list = |client: &mut Client| -> Result<Vec<SshKey>> {
-        let listed = client.call(m::SSH_KEY_LIST, json!({}))?;
-        serde_json::from_value(listed["items"].clone()).context(tr("常驻进程返回的结果格式错误"))
-    };
-    let find = |keys: &[SshKey], query: &str| -> Result<SshKey> {
-        out::resolve(keys, query, trc("对象", "密钥"), |key| {
-            (&key.name, &key.name)
-        })
-        .cloned()
+    let store = client.store()?;
+    // 新的那把：输出编号
+    let made = |reply: Value| -> Result<()> {
+        let key: Key = serde_json::from_value(reply["key"].clone())
+            .context(tr("常驻进程返回的结果格式错误"))?;
+        created(ctx, &key.id)
     };
     match cmd {
         SshKeyCmd::List => {
-            let keys = list(client)?;
             if ctx.json {
-                return out::json(&json!({ "items": keys }));
+                return out::json(&json!({ "items": store.keys }));
             }
             if ctx.quiet {
-                return out::ids(keys.iter().map(|key| key.name.as_str()));
+                return out::ids(store.keys.iter().map(|key| key.id.as_str()));
             }
-            if keys.is_empty() {
+            if store.keys.is_empty() {
                 errln!("{}", tr("暂无密钥"));
                 return Ok(());
             }
-            let mut table = Table::new(&[tr("名称"), tr("类型"), tr("指纹")]);
-            for key in &keys {
+            let mut table = Table::new(&[tr("编号"), tr("名称"), tr("类型"), tr("指纹")]);
+            for key in &store.keys {
+                let name = match key.default {
+                    true => tf!("{name}（默认）", name = key.name),
+                    false => key.name.clone(),
+                };
                 table.row(vec![
-                    key.name.clone(),
+                    key.id.clone(),
+                    name,
                     key.kind.clone(),
                     key.fingerprint.clone(),
                 ]);
@@ -869,15 +889,17 @@ fn key(ctx: &Ctx, client: &mut Client, cmd: SshKeyCmd) -> Result<()> {
             table.print()
         }
         SshKeyCmd::Show { key } => {
-            let key = find(&list(client)?, &key)?;
+            let key = find_key(&store, &key)?;
             if ctx.json {
-                return out::json(&key);
+                return out::json(key);
             }
             out::fields(&[
+                (tr("编号"), key.id.clone()),
                 (tr("名称"), key.name.clone()),
                 (tr("类型"), key.kind.clone()),
                 (tr("指纹"), key.fingerprint.clone()),
-                (tr("ssh 默认尝试"), out::yes_no(key.default)),
+                (tr("有口令"), out::yes_no(key.encrypted)),
+                (tr("默认"), out::yes_no(key.default)),
                 (tr("公钥"), key.public.clone()),
             ])
         }
@@ -905,8 +927,7 @@ fn key(ctx: &Ctx, client: &mut Client, cmd: SshKeyCmd) -> Result<()> {
                 KeyKindArg::Rsa => "rsa",
             };
             let params = json!({ "name": name, "kind": kind, "passphrase": passphrase });
-            client.call(m::SSH_KEY_CREATE, params)?;
-            created(ctx, &name)
+            made(client.call(m::SSH_KEY_CREATE, params)?)
         }
         SshKeyCmd::Import { file, name } => {
             let bytes = std::fs::read(&file)
@@ -922,17 +943,73 @@ fn key(ctx: &Ctx, client: &mut Client, cmd: SshKeyCmd) -> Result<()> {
             let public = std::fs::read_to_string(public).unwrap_or_default();
             let params = json!({ "name": name, "public": public.trim() });
             let (reply, _) = client.call_with(m::SSH_KEY_IMPORT, params, &bytes)?;
-            // 重名的主机上在后面加了序号：报实际存下的（旧版 kuaid 不回，报请求的）
-            let saved = reply["name"].as_str().map_or(name, str::to_string);
-            created(ctx, &saved)
+            made(reply)
+        }
+        SshKeyCmd::Scan => {
+            let scan: KeyScan = serde_json::from_value(client.call(m::SSH_KEY_SCAN, json!({}))?)
+                .context(tr("常驻进程返回的结果格式错误"))?;
+            // 指纹已在 Kuai 里的不列
+            let kept = |print: &str| {
+                !print.is_empty() && store.keys.iter().any(|key| key.fingerprint == print)
+            };
+            let rows: Vec<(String, &SshKey)> = (scan.machines.iter())
+                .flat_map(|machine| {
+                    let from = match machine.server.as_str() {
+                        "" => tr("此主机").to_string(),
+                        id => store.server(id).map_or(id.to_string(), |s| s.name.clone()),
+                    };
+                    (machine.keys.iter())
+                        .filter(|key| !kept(&key.fingerprint))
+                        .map(move |key| (from.clone(), key))
+                })
+                .collect();
+            if ctx.json {
+                return out::json(&scan);
+            }
+            if rows.is_empty() {
+                errln!("{}", tr("没有未导入的私钥"));
+                return Ok(());
+            }
+            let mut table = Table::new(&[tr("主机"), tr("文件名"), tr("类型"), tr("指纹")]);
+            for (from, key) in rows {
+                table.row(vec![
+                    from,
+                    key.name.clone(),
+                    key.kind.clone(),
+                    key.fingerprint.clone(),
+                ]);
+            }
+            table.print()
+        }
+        SshKeyCmd::Adopt { name, from } => {
+            let server = match from {
+                Some(query) => find_server(&store, &query)?.id.clone(),
+                None => String::new(),
+            };
+            made(client.call(m::SSH_KEY_ADOPT, json!({ "name": name, "server": server }))?)
+        }
+        SshKeyCmd::Rename { key, name } => {
+            let key = Key {
+                name,
+                ..find_key(&store, &key)?.clone()
+            };
+            client.apply(vec![Op::PutKey { key }])?;
+            Ok(())
+        }
+        SshKeyCmd::Default { key } => {
+            let key = Key {
+                default: true,
+                ..find_key(&store, &key)?.clone()
+            };
+            client.apply(vec![Op::PutKey { key }])?;
+            Ok(())
         }
         SshKeyCmd::Install { key, to } => {
-            let key = find(&list(client)?, &key)?;
-            let store = client.store()?;
+            let key = find_key(&store, &key)?;
             let host = find_host(&store, &to)?;
             client.call(
                 m::SSH_KEY_INSTALL,
-                json!({ "name": key.name, "host": host.id }),
+                json!({ "key": key.id, "host": host.id }),
             )?;
             if !ctx.quiet && !ctx.json {
                 outln!(
@@ -943,6 +1020,23 @@ fn key(ctx: &Ctx, client: &mut Client, cmd: SshKeyCmd) -> Result<()> {
                         host = host.name
                     )
                 );
+            }
+            Ok(())
+        }
+        SshKeyCmd::Delete { keys } => {
+            let picked = (out::targets(keys)?.iter())
+                .map(|query| find_key(&store, query))
+                .collect::<Result<Vec<_>>>()?;
+            let impact: Vec<String> = (picked.iter())
+                .map(|key| format!("  {}  {}  {}", key.id, key.name, key.fingerprint))
+                .collect();
+            let question = tf!(
+                "删除 {n} 把密钥？各台主机上的私钥一并删除。",
+                n = picked.len()
+            );
+            out::confirm(ctx, &impact, &question)?;
+            for key in picked {
+                client.call(m::SSH_KEY_DELETE, json!({ "key": key.id }))?;
             }
             Ok(())
         }

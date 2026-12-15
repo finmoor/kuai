@@ -48,7 +48,8 @@ pub(super) struct GroupForm {
     id: Option<String>,
     name: Entity<InputState>,
     user: Entity<InputState>,
-    key: Entity<InputState>,
+    /// 密钥（[`fr_core::store::Key::id`]）；None 沿用上级
+    key: Option<String>,
     /// 上级分组；None 是顶层
     parent: Option<String>,
     /// 显示的颜色：没设自己的颜色时是沿用的那个
@@ -122,24 +123,14 @@ fn group_of<'a>(tree: GroupTree<'a>, host: &Host) -> Option<&'a Group> {
     host.group.as_deref().and_then(|id| tree.get(id))
 }
 
-/// 分组面板里用户名、密钥两格的提示：上级填了的写沿用的值和填它的分组。
-fn group_hints(tree: GroupTree, parent: Option<&str>) -> (SharedString, SharedString) {
-    let hint = |field: GroupField, none: &'static str| -> SharedString {
-        match parent.and_then(|parent| tree.value(parent, field)) {
-            Some((value, from)) => {
-                let value = match field {
-                    GroupField::IdentityFile => fr_ui::settings::base_name(value),
-                    _ => value,
-                };
-                tf!("留空沿用上级：{value}（{group}）", value, group = from.name).into()
-            }
-            None => none.into(),
+/// 分组面板里用户名那一格的提示：上级填了的写沿用的值和填它的分组。
+fn user_hint(tree: GroupTree, parent: Option<&str>) -> SharedString {
+    match parent.and_then(|parent| tree.value(parent, GroupField::User)) {
+        Some((value, from)) => {
+            tf!("留空沿用上级：{value}（{group}）", value, group = from.name).into()
         }
-    };
-    (
-        hint(GroupField::User, tr("未设置")),
-        hint(GroupField::IdentityFile, tr("默认密钥和 ssh-agent")),
-    )
+        None => tr("未设置").into(),
+    }
 }
 
 /// 列出来的主机按分组分段：(分组, 标题, 主机)。`under` 是左边选中的分组：它自己那段写它的名称，
@@ -513,7 +504,7 @@ impl SshPage {
             (None, Some(parent)) => (group_hex(tree, parent), false),
             (None, None) => (COLORS[groups.len() % COLORS.len()].to_string(), true),
         };
-        let (user_hint, key_hint) = group_hints(tree, parent.as_deref());
+        let user_hint = user_hint(tree, parent.as_deref());
         let old = group.clone().unwrap_or_default();
         let mut input = |hint: SharedString, value: &str| {
             cx.new(|cx| {
@@ -526,7 +517,7 @@ impl SshPage {
             id: group.map(|group| group.id),
             name: input(tr("例如「生产」").into(), &old.name),
             user: input(user_hint, old.user.as_deref().unwrap_or_default()),
-            key: input(key_hint, old.identity_file.as_deref().unwrap_or_default()),
+            key: old.key,
             parent,
             color,
             own_color,
@@ -555,8 +546,8 @@ impl SshPage {
         }
     }
 
-    /// 分组面板里换了上级：没设自己颜色的跟着新上级的颜色（改到顶层的就用现在这个），用户名、
-    /// 密钥两格的提示跟着换。
+    /// 分组面板里换了上级：没设自己颜色的跟着新上级的颜色（改到顶层的就用现在这个），用户名
+    /// 那一格的提示跟着换。
     fn set_group_parent(
         &mut self,
         parent: Option<String>,
@@ -575,10 +566,9 @@ impl SshPage {
             }
         }
         form.parent = parent;
-        let (user_hint, key_hint) = group_hints(tree, form.parent.as_deref());
-        let (user, key) = (form.user.clone(), form.key.clone());
-        user.update(cx, |state, cx| state.set_placeholder(user_hint, window, cx));
-        key.update(cx, |state, cx| state.set_placeholder(key_hint, window, cx));
+        let hint = user_hint(tree, form.parent.as_deref());
+        let user = form.user.clone();
+        user.update(cx, |state, cx| state.set_placeholder(hint, window, cx));
         cx.notify();
     }
 
@@ -602,8 +592,9 @@ impl SshPage {
             parent: form.parent.clone(),
             color: form.own_color.then(|| form.color.clone()),
             user: filled(read(&form.user)),
-            identity_file: filled(read(&form.key)),
+            key: form.key.clone(),
             jump: form.jump.clone(),
+            ..Group::default()
         };
         let fresh = form.id.is_none();
         let home = self.home.clone();
@@ -1295,12 +1286,16 @@ impl SshPage {
             true => tr("默认").into(),
             false => used.user.clone().into(),
         };
-        let auth: SharedString = match (server.password_auth, &resolved.identity_file) {
-            (true, _) => tr("密码").into(),
-            (false, Some(file)) => {
-                tf!("密钥 {file}", file = fr_ui::settings::base_name(file)).into()
+        let keys = app.ssh_keys(&self.home);
+        // 主机、分组都没选的用默认密钥
+        let own_key = server.key.is_some()
+            || group.is_some_and(|group| tree.value(&group.id, GroupField::Key).is_some());
+        let auth: SharedString = match (server.password_auth, resolved.key.as_deref(), own_key) {
+            (true, _, _) => tr("密码").into(),
+            (false, Some(id), true) => {
+                tf!("密钥 {file}", file = super::keys::key_name(&keys, id)).into()
             }
-            (false, None) => tr("密钥").into(),
+            (false, _, _) => super::keys::fallback(&keys),
         };
         let jump: SharedString = match &resolved.jump {
             Some(id) => name_of(id),
@@ -1329,10 +1324,8 @@ impl SshPage {
             own.user.is_empty() && !used.user.is_empty(),
         );
         let key_from = from(
-            GroupField::IdentityFile,
-            !server.password_auth
-                && server.identity_file.is_none()
-                && resolved.identity_file.is_some(),
+            GroupField::Key,
+            !server.password_auth && server.key.is_none(),
         );
         let jump_from = from(
             GroupField::Jump,
@@ -1611,6 +1604,37 @@ impl SshPage {
                 }
                 menu
             });
+        // 密钥：没选的沿用上级的，上级也没有用默认密钥
+        let keys = self.app.read(cx).ssh_keys(&self.home);
+        let key_none: SharedString = match form
+            .parent
+            .as_deref()
+            .and_then(|parent| tree.value(parent, GroupField::Key))
+        {
+            Some((key, from)) => tf!(
+                "沿用上级：{value}（{group}）",
+                value = super::keys::key_name(&keys, key),
+                group = from.name
+            )
+            .into(),
+            None => super::keys::fallback(&keys),
+        };
+        let this = cx.entity().downgrade();
+        let key = super::keys::key_picker(
+            "ssh-group-key",
+            &keys,
+            form.key.as_deref(),
+            key_none,
+            move |to, _, cx| {
+                this.update(cx, |this, cx| {
+                    if let Some(form) = &mut this.group_form {
+                        form.key = to;
+                    }
+                    cx.notify();
+                })
+                .ok();
+            },
+        );
         let title = match form.id.is_some() {
             true => tr("编辑分组"),
             false => tr("新建分组"),
@@ -1652,7 +1676,7 @@ impl SshPage {
                     }),
             )
             .child(field(tr("用户名"), &form.user))
-            .child(field(tr("密钥"), &form.key))
+            .child(v_flex().gap(px(5.)).child(label(tr("密钥"))).child(key))
             .child(v_flex().gap(px(5.)).child(label(tr("跳板机"))).child(jump))
             .child(
                 div()
