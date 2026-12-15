@@ -23,7 +23,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
-use crate::store::{Forward, Group, Host, Key, Snippet, Store};
+use crate::store::{Forward, Group, Host, Key, RouteTry, Snippet, Store};
 
 /// 种类：记录的键是「种类:id」（[`key`]）。
 pub const HOST: &str = "h";
@@ -207,6 +207,8 @@ pub struct Shared {
     #[serde(default)]
     pub recent: BTreeMap<String, u64>,
     #[serde(default)]
+    pub routes: BTreeMap<String, BTreeMap<String, RouteTry>>,
+    #[serde(default)]
     pub meta: BTreeMap<String, Meta>,
     #[serde(default)]
     pub gone: BTreeMap<String, Gone>,
@@ -364,6 +366,7 @@ pub fn shared(store: &mut Store, me: &str, wall: u64) -> Shared {
         forwards: store.forwards.clone(),
         keys: store.keys.clone(),
         recent: store.recent.clone(),
+        routes: store.routes.clone(),
         meta: store.replica.meta.clone(),
         gone: store.replica.gone.clone(),
         merged: store.replica.merged.clone(),
@@ -406,6 +409,7 @@ pub fn digest(shared: &Shared) -> String {
         "forwards": sorted(FORWARD, &shared.forwards),
         "keys": sorted(KEY, &shared.keys),
         "recent": shared.recent,
+        "routes": shared.routes,
         "meta": shared.meta,
         "gone": shared.gone,
         "merged": shared.merged,
@@ -503,6 +507,7 @@ fn split_clashes(store: &mut Store, theirs: &mut Shared) -> Vec<(String, String)
         store.forwards = mine.forwards;
         store.keys = mine.keys;
         store.recent = mine.recent;
+        store.routes = mine.routes;
         store.replica.meta = mine.meta;
     }
     renamed
@@ -517,6 +522,7 @@ fn parts(store: &Store) -> Shared {
         forwards: store.forwards.clone(),
         keys: store.keys.clone(),
         recent: store.recent.clone(),
+        routes: store.routes.clone(),
         meta: store.replica.meta.clone(),
         ..Default::default()
     }
@@ -559,6 +565,9 @@ fn rename(parts: &mut Shared, kind: &str, from: &str, to: &str) {
             if let Some(at) = parts.recent.remove(from) {
                 parts.recent.insert(to.to_string(), at);
             }
+            move_routes(&mut parts.routes, |host| {
+                (host == from).then(|| to.to_string())
+            });
         }
         GROUP => {
             for group in &mut parts.groups {
@@ -658,6 +667,9 @@ pub fn merge(store: &mut Store, theirs: &mut Shared, me: &str, wall: u64) -> Out
         let mine = store.recent.entry(id.clone()).or_default();
         *mine = (*mine).max(*at);
     }
+    for (key, tries) in &theirs.routes {
+        merge_tries(store.routes.entry(key.clone()).or_default(), tries);
+    }
 
     let mut tables: BTreeMap<&str, BTreeMap<String, Row>> = BTreeMap::new();
     for kind in KINDS {
@@ -699,7 +711,11 @@ pub fn merge(store: &mut Store, theirs: &mut Shared, me: &str, wall: u64) -> Out
     }
 
     let mut folded = Vec::new();
-    fold_merged(&mut tables, &store.replica.merged, &mut store.recent);
+    fold_merged(
+        &mut tables,
+        &store.replica.merged,
+        (&mut store.recent, &mut store.routes),
+    );
     for kind in KINDS {
         let found = duplicates(kind, &tables);
         for (from, to) in found {
@@ -714,7 +730,11 @@ pub fn merge(store: &mut Store, theirs: &mut Shared, me: &str, wall: u64) -> Out
             store.replica.merged.insert(key(kind, &from), entry);
             folded.push((kind.to_string(), from, to));
         }
-        fold_merged(&mut tables, &store.replica.merged, &mut store.recent);
+        fold_merged(
+            &mut tables,
+            &store.replica.merged,
+            (&mut store.recent, &mut store.routes),
+        );
     }
 
     for kind in KINDS {
@@ -776,7 +796,7 @@ fn single_default(store: &mut Store) {
 fn shared_part(store: &Store) -> Value {
     serde_json::json!({
         "hosts": store.hosts, "groups": store.groups, "snippets": store.snippets,
-        "forwards": store.forwards, "keys": store.keys, "recent": store.recent, "meta": store.replica.meta,
+        "forwards": store.forwards, "keys": store.keys, "recent": store.recent, "routes": store.routes, "meta": store.replica.meta,
         "gone": store.replica.gone, "merged": store.replica.merged, "members": store.replica.members,
     })
 }
@@ -820,7 +840,7 @@ fn settle<'a>(merged: &'a BTreeMap<String, Merged>, kind: &str, id: &'a str) -> 
 fn fold_merged(
     tables: &mut BTreeMap<&str, BTreeMap<String, Row>>,
     merged: &BTreeMap<String, Merged>,
-    recent: &mut BTreeMap<String, u64>,
+    (recent, routes): (&mut BTreeMap<String, u64>, &mut Routes),
 ) {
     for kind in KINDS {
         let Some(rows) = tables.get_mut(kind) else {
@@ -880,6 +900,38 @@ fn fold_merged(
         if let Some(at) = recent.remove(&from) {
             let mine = recent.entry(to).or_default();
             *mine = (*mine).max(at);
+        }
+    }
+    move_routes(routes, |host| {
+        let to = settle(merged, HOST, host);
+        (to != host).then(|| to.to_string())
+    });
+}
+
+/// 各条路径试过的结果（[`Store::routes`]）
+type Routes = BTreeMap<String, BTreeMap<String, RouteTry>>;
+
+/// 两份试过的结果并起来：每条路径取后试的那次。
+fn merge_tries(mine: &mut BTreeMap<String, RouteTry>, theirs: &BTreeMap<String, RouteTry>) {
+    for (via, tried) in theirs {
+        let newer = mine.get(via).is_none_or(|kept| tried > kept);
+        if newer {
+            mine.insert(via.clone(), tried.clone());
+        }
+    }
+}
+
+/// 主机改了 id、并掉了：它试过的结果挪到 `to` 给的新 id 下（同一台发起的并起来）。
+fn move_routes(routes: &mut Routes, to: impl Fn(&str) -> Option<String>) {
+    let moved: Vec<(String, String)> = (routes.keys())
+        .filter_map(|key| {
+            let (host, origin) = key.rsplit_once('@')?;
+            Some((key.clone(), crate::store::route_key(&to(host)?, origin)))
+        })
+        .collect();
+    for (from, to) in moved {
+        if let Some(tries) = routes.remove(&from) {
+            merge_tries(routes.entry(to).or_default(), &tries);
         }
     }
 }

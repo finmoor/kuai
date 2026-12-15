@@ -175,7 +175,7 @@ kuai ssh import ssh-config [--dry-run]
 kuai ssh import electerm <文件> [--dry-run]
 ```
 
-- 目标：`user@host`、`ssh://user@host:port` 或 `~/.ssh/config` 中的别名。主机的选项：`--group`、`--jump`、`--key <密钥>`、`--forward-agent yes|no`、`--password-auth yes|no`、`--start-dir`、`--run <快捷命令>`、`--note`。没选密钥的用分组的，再没有用默认密钥。
+- 目标：`user@host`、`ssh://user@host:port` 或 `~/.ssh/config` 中的别名。主机的选项：`--group`、`--jump`、`--key <密钥>`、`--route direct|<主机>`、`--forward-agent yes|no`、`--password-auth yes|no`、`--start-dir`、`--run <快捷命令>`、`--note`。没选密钥的用分组的，再没有用默认密钥。连接路径默认自动：先直连，不通再经名单中的其他主机。
 - 端口转发：`--via <SSH 主机> --kind local|remote|dynamic --port <监听端口> --target <地址:端口>`。`local` 监听此主机的端口、转到 SSH 主机一侧；`remote` 相反；`dynamic` 是 SOCKS5 代理。例如将 SSH 主机 dev 上的 3000 端口转到此主机：
 
   ```sh

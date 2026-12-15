@@ -199,15 +199,16 @@ pub(super) fn handle(
                     let pipes = shared.hosts.spawn(cmd)?;
                     // 客户端答的密码、口令登录上了就记着：它这次连接后面的 ssh、之后重连不用再问
                     let hosts = shared.hosts.clone();
-                    conn.relays.open(
-                        id,
-                        (pipes, way, keyed),
-                        &conn.out,
-                        move |login| match login {
-                            Login::Passed => hosts.remember(&store, &tags.0),
-                            Login::Denied => hosts.distrust(&tags.0, |_| false),
-                        },
-                    );
+                    conn.relays
+                        .open(
+                            id,
+                            (pipes, Some(way), keyed),
+                            &conn.out,
+                            move |login| match login {
+                                Login::Passed => hosts.remember(&store, &tags.0),
+                                Login::Denied => hosts.distrust(&tags.0, |_| false),
+                            },
+                        );
                     Ok(())
                 });
             if let Err(err) = opened {
@@ -795,6 +796,23 @@ pub(super) fn handle(
         m::HOST_FORWARD => {
             let (shared, conn) = (shared.clone(), conn.clone());
             spawn(move || forward_host(&shared, &conn, id, request.params));
+        }
+        // 找路（见 `sshx::route`）：`kuaid --ssh-via` 问、报；开 TCP 连接要拨号、要等，另起线程
+        m::SSH_ROUTE => {
+            let planned = serde_json::from_value(request.params)
+                .map_err(bad)
+                .and_then(|ask| crate::sshx::route::begin(shared, &ask))
+                .and_then(|plan| Ok(serde_json::to_value(plan)?));
+            conn.reply(id, planned);
+        }
+        m::SSH_ROUTE_REPORT => {
+            if let Ok(report) = serde_json::from_value(request.params) {
+                crate::sshx::route::report(shared, &report);
+            }
+        }
+        m::NET_OPEN => {
+            let (shared, conn) = (shared.clone(), conn.clone());
+            spawn(move || net_open(&shared, &conn, id, request.params));
         }
         legacy::INFO => legacy::info(shared, conn, id),
         // 带着代理的状态：要连一下代理（连不上的等到超时），不卡住这条连接

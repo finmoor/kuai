@@ -254,7 +254,47 @@ fn edit_host(store: &Store, host: &mut Host, fields: &HostFields) -> Result<()> 
             Some(query) => Some(find_key(store, &query)?.id.clone()),
         };
     }
+    if let Some(route) = &fields.route {
+        host.route = find_route(store, route)?;
+    }
     Ok(())
+}
+
+/// 连接路径：`direct`、名单里的主机（编号或名称，存它的机器标识）；`-` 是不固定。
+fn find_route(store: &Store, query: &str) -> Result<Option<String>> {
+    let Some(query) = optional(query) else {
+        return Ok(None);
+    };
+    if query == fr_core::store::DIRECT {
+        return Ok(Some(query));
+    }
+    let server = find_server(store, &query)?;
+    match &server.machine {
+        Some(machine) => Ok(Some(machine.clone())),
+        None => Err(out::usage(tf!(
+            "{name} 还没连接过，无法固定经它连接",
+            name = server.name
+        ))),
+    }
+}
+
+/// 连接路径写给人看：自动、直连、经哪台。
+fn route_text(store: &Store, route: Option<&str>) -> String {
+    match route {
+        None => tr("自动").to_string(),
+        Some(fr_core::store::DIRECT) => tr("直连").to_string(),
+        Some(machine) => tf!("经 {m}", m = machine_name(store, machine)),
+    }
+}
+
+/// 机器标识对应的名称：名单里的、同步里记着的；都没有写标识。
+fn machine_name(store: &Store, machine: &str) -> String {
+    (store.servers.iter())
+        .find(|server| server.machine.as_deref() == Some(machine))
+        .map(|server| server.name.clone())
+        .or_else(|| (store.replica.members.get(machine)).map(|member| member.name.clone()))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| machine.to_string())
 }
 
 fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
@@ -346,6 +386,16 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
                         .map(|key| key.name.clone())
                         .unwrap_or_default(),
                 ),
+                (tr("连接路径"), {
+                    let route = store.resolved(&host.id).and_then(|host| host.route);
+                    let mut text = route_text(&store, route.as_deref());
+                    let me = client.hello.machine.clone();
+                    if let Some(last) = store.last_route(&host.id, &me) {
+                        let last = route_text(&store, Some(last));
+                        text = tf!("{route}（上次{last}）", route = text, last);
+                    }
+                    text
+                }),
                 (tr("转发 ssh-agent"), out::yes_no(host.forward_agent)),
                 (tr("用密码登录"), out::yes_no(host.password_auth)),
                 (tr("已保存密码"), out::yes_no(secrets.contains(&host.id))),
@@ -466,6 +516,9 @@ fn edit_group(store: &Store, group: &mut Group, fields: &GroupFields) -> Result<
             None => None,
             Some(query) => Some(find_host(store, &query)?.id.clone()),
         };
+    }
+    if let Some(route) = &fields.route {
+        group.route = find_route(store, route)?;
     }
     Ok(())
 }

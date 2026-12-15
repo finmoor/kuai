@@ -117,6 +117,181 @@ pub(super) fn forward_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, para
     conn.reply(id, ended);
 }
 
+/// `net.open`：开一条 TCP 连接，字节同转接（见 [`crate::sshx::route`]）。经名单里的一台的：先接通到
+/// 它的链路，再请它开；进度报给这次找路。在自己的线程里做。
+pub(super) fn net_open(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params: Value) {
+    use crate::sshx::route::{self, Progress};
+    let opened = (|| -> Result<()> {
+        let ask: fr_core::protocol::NetOpen = serde_json::from_value(params).map_err(bad)?;
+        if ask.via.is_empty() {
+            let stream = route::connect(&ask.host, ask.port, ask.wait)?;
+            let pipes = crate::dial::pipes::tcp(stream)?;
+            conn.relays
+                .open(id, (pipes, None, false), &conn.out, |_| {});
+            return Ok(());
+        }
+        let report = {
+            let shared = shared.clone();
+            let (run, step) = (ask.run, ask.step);
+            move |said: Progress| {
+                if run != 0 {
+                    route::progress(&shared, run, step, said);
+                }
+            }
+        };
+        let linked = link_within(shared, &ask.via);
+        let (link, hold) = match linked {
+            Ok(linked) => linked,
+            Err(err) => {
+                report(Progress::Hop(Err(ApiError::from_anyhow(&err).message)));
+                return Err(err);
+            }
+        };
+        report(Progress::Hop(Ok(())));
+        let pipes = link.net((&ask.host, ask.port), ask.wait);
+        drop(hold);
+        let pipes = match pipes {
+            Ok(pipes) => pipes,
+            Err(err) => {
+                report(Progress::Tcp(Err(ApiError::from_anyhow(&err).message)));
+                return Err(err);
+            }
+        };
+        let (run, step) = (ask.run, ask.step);
+        let pipes = watched(pipes, report, move || {
+            if link.is_down() && run != 0 {
+                route::lost(run, step);
+            }
+        });
+        conn.relays
+            .open(id, (pipes, None, false), &conn.out, |_| {});
+        Ok(())
+    })();
+    if let Err(err) = opened {
+        conn.reply(id, Err(err));
+    }
+}
+
+/// 接通到名单里的 `server` 的链路（不许问人），最多等一会儿。
+fn link_within(
+    shared: &Arc<Shared>,
+    server: &str,
+) -> Result<(Arc<crate::dial::link::Link>, crate::dial::link::Hold)> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (shared, server) = (shared.clone(), server.to_string());
+    std::thread::spawn(move || {
+        let linked = own_exe().and_then(|exe| {
+            let local = Local {
+                store: shared.workspaces.get(),
+                build: shared.build.clone(),
+                exe,
+            };
+            shared.hosts.quiet_link(&server, &local)
+        });
+        let _ = tx.send(linked);
+    });
+    match rx.recv_timeout(crate::sshx::route::LINK_WAIT) {
+        Ok(linked) => linked,
+        Err(_) => bail!(tr("超时")),
+    }
+}
+
+/// 经别的主机开的 TCP 连接：头一块收到时报连上了，没收到就结束了报原因（标准错误里的），收到过的结束时
+/// 调 `ended`。
+fn watched(
+    pipes: crate::dial::pipes::Pipes,
+    report: impl Fn(crate::sshx::route::Progress) + Send + Sync + 'static,
+    ended: impl Fn() + Send + Sync + 'static,
+) -> crate::dial::pipes::Pipes {
+    use crate::dial::pipes::{Ctl, Pipes};
+    use crate::sshx::route::Progress;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let seen = Arc::new(AtomicBool::new(false));
+    let said = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let report = Arc::new(report);
+    struct Out<R> {
+        inner: R,
+        seen: Arc<AtomicBool>,
+        report: Arc<dyn Fn(Progress) + Send + Sync>,
+    }
+    impl<R: std::io::Read> std::io::Read for Out<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            if n > 0 && !self.seen.swap(true, Ordering::AcqRel) {
+                (self.report)(Progress::Tcp(Ok(())));
+            }
+            Ok(n)
+        }
+    }
+    struct Err<R> {
+        inner: R,
+        said: Arc<Mutex<Vec<u8>>>,
+    }
+    impl<R: std::io::Read> std::io::Read for Err<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.said.locked().extend_from_slice(&buf[..n]);
+            Ok(n)
+        }
+    }
+    struct Watch {
+        inner: Arc<dyn Ctl>,
+        seen: Arc<AtomicBool>,
+        said: Arc<Mutex<Vec<u8>>>,
+        report: Arc<dyn Fn(Progress) + Send + Sync>,
+        ended: Box<dyn Fn() + Send + Sync>,
+    }
+    impl Ctl for Watch {
+        fn kill(&self) {
+            self.inner.kill();
+        }
+
+        /// 转接在两根管子都读到头了才等（见 [`crate::relay::Relays::open`]）
+        fn wait(&self) -> Option<i32> {
+            let code = self.inner.wait();
+            match self.seen.load(Ordering::Acquire) {
+                true => (self.ended)(),
+                false => {
+                    let text = String::from_utf8_lossy(&self.said.locked())
+                        .trim()
+                        .to_string();
+                    let text = match text.is_empty() {
+                        true => tr("连接已断开").to_string(),
+                        false => text,
+                    };
+                    (self.report)(Progress::Tcp(Result::Err(text)));
+                }
+            }
+            code
+        }
+    }
+    let Pipes {
+        stdin,
+        stdout,
+        stderr,
+        ctl,
+    } = pipes;
+    Pipes {
+        stdin,
+        stdout: Box::new(Out {
+            inner: stdout,
+            seen: seen.clone(),
+            report: report.clone(),
+        }),
+        stderr: Box::new(Err {
+            inner: stderr,
+            said: said.clone(),
+        }),
+        ctl: Arc::new(Watch {
+            inner: ctl,
+            seen,
+            said,
+            report,
+            ended: Box::new(ended),
+        }),
+    }
+}
+
 /// `ssh.open`：有同名的会话就接上，没有就起 ssh 连过去（见 [`crate::sshx`]）。
 pub(super) fn open_ssh(
     shared: &Arc<Shared>,

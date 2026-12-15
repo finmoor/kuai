@@ -135,6 +135,7 @@ fn parts_of(store: &Store) -> Part {
         forwards: store.forwards.clone(),
         keys: store.keys.clone(),
         recent: store.recent.clone(),
+        routes: store.routes.clone(),
         meta: store.replica.meta.clone(),
         gone: store.replica.gone.clone(),
         merged: store.replica.merged.clone(),

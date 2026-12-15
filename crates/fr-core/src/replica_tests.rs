@@ -572,3 +572,46 @@ fn 两台各有默认密钥_合并后只留后设的那把() {
     assert_eq!(b.keys.iter().filter(|key| key.default).count(), 1);
     assert_eq!(dig(&mut a, A), dig(&mut b, B));
 }
+
+#[test]
+fn 找路的结果各台各记一份_同一条取后试的_主机并掉时跟着挪() {
+    use crate::store::{DIRECT, RouteTry};
+    let tried = |at: u64, ok: bool| RouteTry {
+        at,
+        ok,
+        took: 100,
+        ..Default::default()
+    };
+    let routed = |host: &str, origin: &str, via: &str, at: u64, ok: bool| Op::RouteTried {
+        host: host.into(),
+        origin: origin.into(),
+        via: via.into(),
+        tried: tried(at, ok),
+    };
+    let (mut a, mut b) = (Store::default(), Store::default());
+    let web = host("h1", "web", "deploy@10.0.0.1");
+    local(&mut a, A, 1000, &[Op::PutHost { host: web.clone() }]);
+    swap(&mut a, A, &mut b, B, 1500);
+    // a 发起：直连不通、经 c 通了；b 发起：直连通了
+    local(
+        &mut a,
+        A,
+        2000,
+        &[
+            routed("h1", A, DIRECT, 2000, false),
+            routed("h1", A, C, 2001, true),
+        ],
+    );
+    local(&mut b, B, 2100, &[routed("h1", B, DIRECT, 2100, true)]);
+    // b 上也记过一次 a 发起的旧结果（之前同步来的）：取后试的
+    swap(&mut a, A, &mut b, B, 3000);
+    for store in [&a, &b] {
+        assert_eq!(store.last_route("h1", A), Some(C));
+        assert_eq!(store.last_route("h1", B), Some(DIRECT));
+        assert!(!store.route_tries("h1", A).unwrap()[DIRECT].ok);
+    }
+    assert_eq!(dig(&mut a, A), dig(&mut b, B));
+    // 删了主机：结果不留
+    local(&mut a, A, 4000, &[Op::RemoveHost { id: "h1".into() }]);
+    assert!(a.routes.is_empty());
+}

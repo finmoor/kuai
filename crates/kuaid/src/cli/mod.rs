@@ -35,7 +35,7 @@ macro_rules! err {
 }
 
 mod args;
-mod client;
+pub(crate) mod client;
 mod daemon;
 mod data;
 mod files;

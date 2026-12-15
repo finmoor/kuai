@@ -48,7 +48,7 @@ mod requests;
 mod shared;
 use dispatch::handle;
 use hosts::{
-    connect_host, forward_host, host_secret, open_ssh, sftp_request, ssh_forward_request,
+    connect_host, forward_host, host_secret, net_open, open_ssh, sftp_request, ssh_forward_request,
     ssh_import, ssh_key_request, ssh_load_request, ssh_pair_request, test_host,
 };
 pub(crate) use requests::refind_git;

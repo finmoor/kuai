@@ -68,6 +68,59 @@ pub fn spawn(mut cmd: Command) -> Result<Pipes> {
     })
 }
 
+/// 一条 TCP 连接当作管子（`net.open`）：标准输入写过去，丢掉时只关写的那一半；标准输出是收到的；
+/// 没有标准错误。
+pub fn tcp(stream: std::net::TcpStream) -> Result<Pipes> {
+    let _ = stream.set_nodelay(true);
+    let failed = |err| anyhow::Error::new(err).context(tr("套接字不可用"));
+    let reader = stream.try_clone().map_err(failed)?;
+    let writer = stream.try_clone().map_err(failed)?;
+    Ok(Pipes {
+        stdin: Box::new(TcpIn(writer)),
+        stdout: Box::new(reader),
+        stderr: Box::new(std::io::empty()),
+        ctl: Arc::new(TcpCtl {
+            stream,
+            killed: AtomicBool::new(false),
+        }),
+    })
+}
+
+struct TcpIn(std::net::TcpStream);
+
+impl Write for TcpIn {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Drop for TcpIn {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Write);
+    }
+}
+
+struct TcpCtl {
+    stream: std::net::TcpStream,
+    killed: AtomicBool,
+}
+
+impl Ctl for TcpCtl {
+    fn kill(&self) {
+        self.killed.store(true, Ordering::Release);
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+
+    /// 调用的一方读到头了才等：那时已经结束。正常关掉的算 0
+    fn wait(&self) -> Option<i32> {
+        (!self.killed.load(Ordering::Acquire)).then_some(0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -13,6 +13,7 @@ pub mod load;
 pub mod login;
 pub mod phone;
 pub mod record;
+pub mod route;
 pub mod secrets;
 pub mod sftp;
 pub mod vault;
@@ -90,10 +91,18 @@ pub fn plan(
         }
         (args, tag)
     };
+    // 第一台由 kuaid 找路（见 [`route`]）
+    let first = route.first().unwrap_or(&target);
+    let via =
+        (route::routable(&first.destination)).then(|| route::proxy_command(helper, &target.id));
     let hops: Vec<Hop> = route
         .iter()
-        .map(|jump| {
+        .enumerate()
+        .map(|(index, jump)| {
             let (mut args, tag) = login(jump, false);
+            if let (0, Some(via)) = (index, &via) {
+                args.extend(["-o".to_string(), format!("ProxyCommand={via}")]);
+            }
             args.extend(ssh::STAGE_OPTIONS.iter().map(|item| item.to_string()));
             Hop {
                 destination: jump.destination.clone(),
@@ -113,9 +122,12 @@ pub fn plan(
     let mut vars: Vec<(String, String)> = askpass_env.to_vec();
     vars.extend(env.iter().cloned());
     vars.push((fr_core::askpass::TAG_ENV.to_string(), tag));
-    if hops.is_empty() {
-        program.extend(["-o".to_string(), "ConnectTimeout=10".to_string()]);
-    } else {
+    match (hops.is_empty(), &via) {
+        (true, Some(via)) => program.extend(["-o".to_string(), format!("ProxyCommand={via}")]),
+        (true, None) => program.extend(["-o".to_string(), "ConnectTimeout=10".to_string()]),
+        (false, _) => {}
+    }
+    if !hops.is_empty() {
         vars.push((hop::HOPS_ENV.to_string(), hop::encode(&hops)));
         let proxy = hop::proxy_command(helper, hops.len() - 1);
         program.extend(["-o".to_string(), format!("ProxyCommand={proxy}")]);
@@ -136,6 +148,7 @@ pub fn plan(
         tags,
         state: Mutex::default(),
     });
+    route::watch(&link);
     Ok(Plan {
         program,
         env: vars,
@@ -215,12 +228,17 @@ fn build(
         quiet,
     };
     let nodes = (&login::Node::from(&target), route.as_slice());
-    Ok(login::command(
+    // 第一台由 kuaid 找路（见 [`route`]）
+    let first = route
+        .first()
+        .map_or(&target.destination, |node| &node.destination);
+    let via = (route::routable(first)).then(|| route::proxy_command(&dial.helper, host));
+    Ok(login::command_via(
         nodes,
         &secret_of,
         &asker,
         askpass_env,
-        remote,
+        (remote, via.as_deref()),
     ))
 }
 
@@ -397,6 +415,12 @@ struct LinkState {
     since: Option<u64>,
     /// 「记录输出」开着：输出写进这个文件
     record: Option<record::Recorder>,
+    /// 找路：依次试的路径（见 [`route`]）
+    route: Vec<fr_core::protocol::PathTry>,
+    /// 连上以后经的那台断开了：它的名称
+    lost: Option<String>,
+    /// 找路有了进展，还没告诉接着的客户端
+    dirty: bool,
 }
 
 fn now_secs() -> u64 {
@@ -444,7 +468,28 @@ impl Link {
             since: state.since,
             record: (state.record.as_ref())
                 .map(|recorder| recorder.path().to_string_lossy().to_string()),
+            route: state.route.clone(),
+            lost: state.lost.clone(),
         }
+    }
+
+    /// askpass 的标记（找路时认出是哪个会话，见 [`route`]）。
+    pub fn tags(&self) -> &[String] {
+        &self.tags
+    }
+
+    /// 找路有了进展：改连接图，下次 [`Self::refresh`] 时告诉接着的客户端。
+    pub fn set_route(&self, change: impl FnOnce(&mut Vec<fr_core::protocol::PathTry>)) {
+        let mut state = self.state.locked();
+        change(&mut state.route);
+        state.dirty = true;
+    }
+
+    /// 连上以后经的那台（名称 `name`）断开了。
+    pub fn set_lost(&self, name: &str) {
+        let mut state = self.state.locked();
+        state.lost = Some(name.to_string());
+        state.dirty = true;
     }
 
     /// 程序的一块输出（终端 `cols` 列宽）：「记录输出」开着就写进文件。写不进去（磁盘满了）就停下，
@@ -498,11 +543,12 @@ impl Link {
     /// 读一遍日志：登录上了几台（每台一行，从跳板机到目标主机）。返回变了没有。
     pub fn refresh(&self) -> bool {
         let mut state = self.state.locked();
+        let dirty = std::mem::take(&mut state.dirty);
         if state.connected || state.ended {
-            return false;
+            return dirty;
         }
         let stage = (ssh::authenticated(&self.read_log()) as u32).min(self.hops);
-        let changed = stage != state.stage;
+        let changed = dirty || stage != state.stage;
         state.stage = stage;
         state.connected = stage == self.hops;
         if state.connected {
@@ -572,6 +618,7 @@ impl Link {
                 since: kept.since,
                 record: (kept.record)
                     .and_then(|path| record::Recorder::resume(path, cols, line).ok()),
+                ..LinkState::default()
             }),
         })
     }
@@ -840,8 +887,13 @@ mod tests {
         assert!(log.starts_with(&run) && log.exists());
         assert_eq!(program[3], path_text(&ssh::program()));
         assert!(has(program, "-t") && has(program, "-A") && !has(program, "-E"));
-        assert!(has(program, "ConnectTimeout=10") && has(program, "LogLevel=VERBOSE"));
-        assert!(!program.iter().any(|arg| arg.starts_with("ProxyCommand")));
+        assert!(has(program, "LogLevel=VERBOSE"));
+        // 第一台由 kuaid 找路：不另设连接超时
+        let via = r#"ProxyCommand="/k/kuaid" --ssh-via web %h %p"#;
+        assert!(
+            has(program, via) && !has(program, "ConnectTimeout=10"),
+            "{program:?}"
+        );
         let at = program.iter().position(|arg| arg == "--").unwrap();
         assert_eq!(program[at + 1], "deploy@203.0.113.10");
         assert_eq!(
