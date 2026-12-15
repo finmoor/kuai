@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::args::{
     AwakeCmd, HostCmd, HostSecretCmd, PresetCmd, PresetFields, ProxyCmd, RepoCmd, ServerSettings,
-    SleepCmd, Toggle, WorkspaceCmd,
+    SleepCmd, Toggle, WebCmd, WorkspaceCmd,
 };
 use super::client::{self, Client};
 use super::out::{self, Ctx, Table};
@@ -854,6 +854,135 @@ pub fn sleep(ctx: &Ctx, cmd: SleepCmd) -> Result<()> {
     };
     outln!("{line}");
     Ok(())
+}
+
+/// `kuai web`：网页访问（内置的网关，见 `crate::web`）。没有桌面端的主机用它开、关、出登录码。
+pub fn web(ctx: &Ctx, cmd: WebCmd) -> Result<()> {
+    use fr_core::protocol::method as m;
+    use fr_core::web::{Code, Set, Status};
+    let mut client = Client::connect(true)?;
+    client.require(fr_core::protocol::CAP_WEB)?;
+    let mut enabled_now = false;
+    let status: Status = match cmd {
+        WebCmd::Status => client.call_as(m::WEB_GET, json!({}))?,
+        WebCmd::Enable { port, origin } => {
+            enabled_now = true;
+            let set = Set {
+                enabled: Some(true),
+                port,
+                origin,
+            };
+            client.call_as(m::WEB_SET, serde_json::to_value(set)?)?
+        }
+        WebCmd::Disable => {
+            let set = Set {
+                enabled: Some(false),
+                ..Default::default()
+            };
+            client.call_as(m::WEB_SET, serde_json::to_value(set)?)?
+        }
+        WebCmd::Login => {
+            let code: Code = client.call_as(m::WEB_CODE, json!({}))?;
+            if ctx.json {
+                let mut value = serde_json::to_value(&code)?;
+                out::times(&mut value, &["expires"], &[]);
+                return out::json(&value);
+            }
+            if ctx.quiet {
+                outln!("{}", code.code);
+                return Ok(());
+            }
+            outln!("{}", code.code);
+            if !code.url.is_empty() {
+                outln!("{}", code.url);
+            }
+            outln!("{}", tr("10 分钟内有效 · 仅可使用一次"));
+            return Ok(());
+        }
+        WebCmd::Revoke { browser } => {
+            let status: Status = client.call_as(m::WEB_GET, json!({}))?;
+            let by_id = status.browsers.iter().find(|have| have.id == browser);
+            let named: Vec<_> = (status.browsers.iter())
+                .filter(|have| have.name == browser)
+                .collect();
+            let id = match (by_id, named.as_slice()) {
+                (Some(found), _) => found.id.clone(),
+                (None, [found]) => found.id.clone(),
+                (None, []) => bail!(tf!("未找到浏览器 {name}", name = browser)),
+                (None, _) => bail!(tf!(
+                    "有 {n} 个浏览器名为 {name}，请使用编号",
+                    n = named.len(),
+                    name = browser
+                )),
+            };
+            client.call(m::WEB_REVOKE, json!({ "id": id }))?;
+            client.call_as(m::WEB_GET, json!({}))?
+        }
+    };
+    if ctx.json {
+        let mut value = serde_json::to_value(&status)?;
+        if let Some(browsers) = value["browsers"].as_array_mut() {
+            for browser in browsers {
+                out::times(browser, &["created", "seen", "expires"], &[]);
+            }
+        }
+        return out::json(&value);
+    }
+    if ctx.quiet {
+        return Ok(());
+    }
+    let line = match (status.enabled, status.listening, &status.error) {
+        (false, ..) => tr("网页访问：未开启").to_string(),
+        (true, Some(port), _) => tf!("网页访问：已开启 · http://127.0.0.1:{port}", port = port),
+        (true, None, Some(error)) => tf!("网页访问：已开启 · {error}", error = error.as_str()),
+        (true, None, None) => tr("网页访问：已开启 · 未在监听").to_string(),
+    };
+    outln!("{line}");
+    if !status.enabled {
+        return Ok(());
+    }
+    if !status.bundled {
+        outln!("{}", tr("此版本未包含网页"));
+    }
+    outln!("{}", tf!("账号：{user}", user = status.user.as_str()));
+    if !status.origin.is_empty() {
+        outln!(
+            "{}",
+            tf!("外部地址：{origin}", origin = status.origin.as_str())
+        );
+    }
+    outln!(
+        "{}",
+        tf!("开机时启动：{on}", on = out::yes_no(status.autostart))
+    );
+    if enabled_now && let Some(port) = status.listening {
+        outln!(
+            "{}",
+            tf!(
+                "从其他电脑访问：ssh -N -L {port}:127.0.0.1:{port} {user}@<主机地址>",
+                port = port,
+                user = status.user.as_str()
+            )
+        );
+    }
+    if status.browsers.is_empty() {
+        return Ok(());
+    }
+    let now = out::now();
+    let mut table = Table::new(&[tr("编号"), tr("名称"), tr("最近使用"), tr("有效期至")]);
+    for browser in &status.browsers {
+        let seen = match browser.online {
+            true => tr("已连接").to_string(),
+            false => out::ago(now.saturating_sub(browser.seen)),
+        };
+        table.row(vec![
+            browser.id.clone(),
+            browser.name.clone(),
+            seen,
+            out::local(browser.expires),
+        ]);
+    }
+    table.print()
 }
 
 /// `kuai proxy`：看、设、清此主机的代理（存在状态文件里，和桌面端「常驻进程」页的是同一项）。

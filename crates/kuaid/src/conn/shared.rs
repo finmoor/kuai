@@ -88,8 +88,13 @@ impl Shared {
         workspaces.attach(events.clone());
         tasks.attach(events.clone());
         archive.attach(events.clone());
+        let web = crate::web::Web::new(
+            workspaces.path().with_file_name("web.json"),
+            workspaces.machine(),
+        );
         let shared = Arc::new(Shared {
             terms,
+            web: Arc::new(web),
             conns: Mutex::default(),
             next_conn: AtomicU64::new(1),
             control,
@@ -196,6 +201,8 @@ impl Shared {
             || self.agents.busy()
             || self.forwards.busy()
             || self.hosts.busy()
+            // 开着网页访问：退出了浏览器就打不开了
+            || self.web.enabled()
         {
             *last_busy = Instant::now();
             return Duration::ZERO;

@@ -105,6 +105,8 @@ pub struct Shared {
     pub awake: crate::awake::Awake,
     /// SSH 页的数据和名单里各台主机同步
     pub replica: crate::replica::Replicator,
+    /// 网页访问（内置的网关）
+    pub web: Arc<crate::web::Web>,
     /// 最近一次有客户端连着的时间：闲了多久从它算
     last_busy: Mutex<Instant>,
     /// 这个程序什么时候开始运行的
@@ -697,6 +699,37 @@ pub fn serve_peer(
     hangup: impl Fn() + Send + Sync + 'static,
     peer: Option<Peer>,
 ) {
+    serve_from(shared, reader, writer, hangup, peer, false);
+}
+
+/// 同 [`serve`]，浏览器经网关（[`crate::web`]）连上来的：只放行名单里的方法
+/// （[`fr_core::web::method_allowed`]）。
+pub fn serve_web(
+    shared: &Arc<Shared>,
+    reader: impl Read,
+    writer: impl Write + Send + 'static,
+    hangup: impl Fn() + Send + Sync + 'static,
+) {
+    serve_from(shared, reader, writer, hangup, None, true);
+}
+
+/// 一条消息的头里只看这两样（网页来的先核对方法，再决定收不收）。
+#[derive(serde::Deserialize)]
+struct Peek {
+    #[serde(default)]
+    id: u64,
+    #[serde(default)]
+    method: String,
+}
+
+fn serve_from(
+    shared: &Arc<Shared>,
+    reader: impl Read,
+    writer: impl Write + Send + 'static,
+    hangup: impl Fn() + Send + Sync + 'static,
+    peer: Option<Peer>,
+    web: bool,
+) {
     let wire = Wire::new(writer);
     let root = Conn::join_peer(
         shared,
@@ -718,6 +751,24 @@ pub fn serve_peer(
                 break;
             }
         };
+        // 网页来的：名单以外的方法不收。通到别的主机的也在这里把住（那头只当是这台 kuaid 来的）
+        if web {
+            let peek: Option<Peek> = serde_json::from_str(&frame.line).ok();
+            let allowed = frame.scope == protocol::ROOT
+                && (peek.as_ref()).is_some_and(|peek| fr_core::web::method_allowed(&peek.method));
+            if !allowed {
+                if let Some(id) = peek.map(|peek| peek.id).filter(|id| *id != 0) {
+                    let _lang = fr_core::i18n::scoped(*root.lang.locked());
+                    let denied = Response {
+                        id,
+                        error: Some(ApiError::new(ErrorCode::Denied, tr("网页端无法执行此操作"))),
+                        ..Default::default()
+                    };
+                    wire.write_now(frame.scope, &denied);
+                }
+                continue;
+            }
+        }
         // 通到别的主机的连接：不解析，原样转过去（主机收得慢时在这里等，客户端跟着慢下来）。写不进去
         // 是那头断了：等它把原因告诉客户端、挂断这条连接（见 [`FrontSink`]），这里不抢着收尾
         if tunnel.is_none() {

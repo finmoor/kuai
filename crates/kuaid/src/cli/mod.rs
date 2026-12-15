@@ -168,6 +168,7 @@ fn dispatch(which: Cmd, ctx: &Ctx) -> anyhow::Result<()> {
         Cmd::Daemon(cmd) => daemon::daemon(ctx, cmd),
         Cmd::Autostart(cmd) => daemon::autostart(ctx, cmd),
         Cmd::Proxy(cmd) => data::proxy(ctx, cmd),
+        Cmd::Web(cmd) => data::web(ctx, cmd),
         Cmd::Awake(cmd) => data::awake(ctx, cmd),
         Cmd::Sleep(cmd) => data::sleep(ctx, cmd),
         Cmd::Worktree(cmd) => worktree::run(ctx, cmd),

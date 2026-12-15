@@ -59,6 +59,7 @@ pub mod term_link;
 pub mod term_text;
 pub mod user_path;
 pub mod watch;
+pub mod web;
 pub mod workfile;
 pub mod worktree;
 pub mod write;
