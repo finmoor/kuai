@@ -89,6 +89,8 @@ pub struct ManagerView {
     worktrees: Option<(Entity<crate::worktree_page::WorktreePage>, Subscription)>,
     /// 「AI 程序」那一页（哪台主机的）
     programs: Option<(Entity<crate::programs_page::ProgramsPage>, Subscription)>,
+    /// 「网页」那一页（哪台主机的）
+    web: Option<Entity<crate::web_page::WebPage>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -110,6 +112,8 @@ pub enum Section {
     Presets,
     /// 主机上的 AI 程序（见 `programs_page.rs`）
     Programs,
+    /// 常驻进程内置的网页访问（见 `web_page.rs`）
+    Web,
     Conn,
     Daemon,
     Maps,
@@ -207,6 +211,7 @@ impl ManagerView {
             discovered: std::collections::HashMap::new(),
             worktrees: None,
             programs: None,
+            web: None,
             _subscriptions: subscriptions,
         }
     }
@@ -745,6 +750,22 @@ impl ManagerView {
         page
     }
 
+    /// 「网页」那一页：换了主机重新建。
+    fn web_page(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::web_page::WebPage> {
+        if let Some(page) = self.web.as_ref().filter(|p| p.read(cx).key() == key) {
+            return page.clone();
+        }
+        let app = self.app.clone();
+        let page = cx.new(|cx| crate::web_page::WebPage::new(app, key, window, cx));
+        self.web = Some(page.clone());
+        page
+    }
+
     /// 打开仓库 `entry` 的工作树页。
     fn open_worktrees(&mut self, entry: RepoEntry, window: &mut Window, cx: &mut Context<Self>) {
         use crate::worktree_page::{WorktreePage, WorktreePageEvent};
@@ -844,6 +865,12 @@ impl ManagerView {
             && let Some((page, _)) = &self.programs
         {
             page.update(cx, |page, cx| page.load(true, cx));
+        }
+        // 回到「网页」：再读一遍（浏览器可能在别处登录、移除过）
+        if section == Section::Web
+            && let Some(page) = &self.web
+        {
+            page.update(cx, |page, cx| page.load(cx));
         }
         // 回到预设页时「kuai 技能」再读一次：命令行可能装过、卸过
         if section == Section::Presets
@@ -1062,6 +1089,11 @@ impl ManagerView {
     pub fn shown(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.visible = true;
         self.want_scan(cx);
+        if self.section == Section::Web
+            && let Some(page) = &self.web
+        {
+            page.update(cx, |page, cx| page.load(cx));
+        }
         // 从终端（刚装完、登录完）回到「AI 程序」：再问一遍
         if self.section == Section::Programs
             && let Some((page, _)) = &self.programs
@@ -1365,6 +1397,7 @@ impl ManagerView {
         // 主机认得 `programs` 才有「AI 程序」
         let programs =
             (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_PROGRAMS));
+        let web = (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_WEB));
         let item = |section: Section, icon: IconName, label: &'static str, count: Option<usize>| {
             Self::nav_row(
                 label,
@@ -1407,6 +1440,9 @@ impl ManagerView {
             rows.push(item(Section::Conn, IconName::Plug, tr("连接"), None).into_any_element());
         }
         rows.push(item(Section::Daemon, IconName::Cpu, tr("常驻进程"), None).into_any_element());
+        if web {
+            rows.push(item(Section::Web, IconName::Globe, tr("网页"), None).into_any_element());
+        }
         if server.is_some() {
             rows.push(
                 item(
@@ -2791,6 +2827,9 @@ impl Render for ManagerView {
         }
         if !relay && self.section == Section::Programs {
             parts.push(self.programs_page(&selected, cx).into_any_element());
+        }
+        if !relay && self.section == Section::Web {
+            parts.push(self.web_page(&selected, window, cx).into_any_element());
         }
         if !relay && self.section == Section::Presets {
             parts.push(fr_ui::presets::host_section(&self.app, &selected, cx));

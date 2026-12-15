@@ -2753,7 +2753,7 @@ impl AddPhone {
 }
 
 /// 画二维码：黑块、四格白边。过期的淡下去。
-fn qr_view(code: &qrcode::QrCode, dim: bool) -> AnyElement {
+pub(crate) fn qr_view(code: &qrcode::QrCode, dim: bool) -> AnyElement {
     let width = code.width();
     let dark: Vec<bool> = code
         .to_colors()
