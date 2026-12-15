@@ -1881,6 +1881,33 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    /// 网页访问的设置、已登录的浏览器（`web.get`，能力 `web`）。
+    pub fn web_get(&self) -> BoxFuture<'static, Result<fr_core::web::Status>> {
+        let call = self.call(m::WEB_GET, json!({}), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 改网页访问的设置（`web.set`）：没给的不变；返回新的状态。
+    pub fn web_set(
+        &self,
+        set: &fr_core::web::Set,
+    ) -> BoxFuture<'static, Result<fr_core::web::Status>> {
+        let call = self.call(m::WEB_SET, json!(set), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 生成一次有效的登录码（`web.code`）。
+    pub fn web_code(&self) -> BoxFuture<'static, Result<fr_core::web::Code>> {
+        let call = self.call(m::WEB_CODE, json!({}), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 让一个浏览器重新登录（`web.revoke`）。
+    pub fn web_revoke(&self, id: &str) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::WEB_REVOKE, json!({ "id": id }), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
     /// 仓库 `repo` 的工作树（`worktree.list`）。
     pub fn worktree_list(
         &self,

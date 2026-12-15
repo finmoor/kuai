@@ -18,6 +18,7 @@ mod testkit;
 mod ui_tests;
 mod update;
 mod update_view;
+mod web_page;
 mod windows;
 mod workspace;
 mod worktree_page;
