@@ -26,7 +26,7 @@ pub struct Choice {
 pub fn choices(machine: &str, cx: &App) -> Vec<Choice> {
     (presets::all(machine, cx).into_iter())
         .filter(|preset| preset.shown)
-        .filter(|preset| preset.chat_agent().is_some())
+        .filter(|preset| preset.chat_program().is_some())
         .map(|preset| Choice {
             used: fr_ui::quota_state::weekly_used(machine, &preset.name, cx)
                 .map(|used| tf!("{window}额度已用 {n}%", window = tr("本周"), n = used)),

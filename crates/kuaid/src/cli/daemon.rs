@@ -10,11 +10,11 @@ use fr_core::protocol::{
     DaemonPath, DaemonStatus, LogAsk, LogLines, Logon, LogonReply, LogonState, SessionKind,
     method as m,
 };
-use fr_core::quota::{Program, Quota, QuotaAsk};
+use fr_core::quota::{Quota, QuotaAsk};
 use fr_core::tf;
 use serde_json::{Value, json};
 
-use super::args::{ApiArgs, AutostartCmd, DaemonCmd, LogArgs, PasswordCmd, Provider, QuotaArgs};
+use super::args::{ApiArgs, AutostartCmd, DaemonCmd, LogArgs, PasswordCmd, QuotaArgs};
 use super::client::{self, Client};
 use super::out::{self, Ctx, Table};
 
@@ -519,12 +519,7 @@ pub fn quota(ctx: &Ctx, args: QuotaArgs) -> Result<()> {
     let mut client = Client::connect(true)?;
     let store = client.store()?;
     let mut sources = fr_core::quota::sources(&fr_core::preset::resolved(&store));
-    if let Some(provider) = args.provider {
-        let program = match provider {
-            Provider::Claude => Program::Claude,
-            Provider::Codex => Program::Codex,
-            Provider::Agy => Program::Agy,
-        };
+    if let Some(program) = args.provider {
         sources.retain(|source| source.program == program);
     }
     let ask = QuotaAsk {
@@ -639,12 +634,7 @@ pub fn programs(ctx: &Ctx, args: super::args::ProgramsArgs) -> Result<()> {
             (false, Login::Yes) => tr("已登录").to_string(),
             (false, Login::No) => tr("未登录").to_string(),
         };
-        table.row(vec![
-            state.program.label().to_string(),
-            version,
-            latest,
-            login,
-        ]);
+        table.row(vec![state.program.name.to_string(), version, latest, login]);
     }
     table.print()
 }

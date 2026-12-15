@@ -533,7 +533,6 @@ impl Connection {
             api: protocol::API,
             client: format!("kuai/{}", env!("CARGO_PKG_VERSION")),
             lang: fr_core::i18n::lang().code().into(),
-            agents: protocol::known_agents(),
             host: host.to_string(),
             quiet: options.quiet,
             redial: options.redial,
@@ -1313,23 +1312,8 @@ impl Connection {
         &self,
         open: &fr_core::agent::Open,
     ) -> BoxFuture<'static, Result<fr_core::agent::Opened>> {
-        if let Some(err) = self.no_acp(open.agent) {
-            return async move { Err(err) }.boxed();
-        }
         let call = self.call(m::CHAT_OPEN, json!(open), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
-    }
-
-    /// 旧的 kuaid 读不了通用的 ACP 程序，报的是一句看不懂的格式错误：发请求前先看，说清楚要更新。
-    fn no_acp(&self, agent: fr_core::agent::Agent) -> Option<anyhow::Error> {
-        if agent != fr_core::agent::Agent::Acp || self.can(fr_core::protocol::CAP_ACP) {
-            return None;
-        }
-        let text = tf!(
-            "此主机的 kuaid {version} 不支持此功能，请更新",
-            version = self.hello.version.as_str()
-        );
-        Some(ApiError::new(fr_core::protocol::ErrorCode::Unsupported, text).into())
     }
 
     /// 订阅对话会话 `id`：先给整份，之后给改动。
@@ -1455,9 +1439,6 @@ impl Connection {
         &self,
         ask: &fr_core::agent::CapsAsk,
     ) -> BoxFuture<'static, Result<fr_core::agent::Caps>> {
-        if let Some(err) = self.no_acp(ask.agent) {
-            return async move { Err(err) }.boxed();
-        }
         let call = self.call(m::CHAT_CAPS, json!(ask), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
@@ -2898,7 +2879,6 @@ fn start(pipes: Pipes, remote: Option<&str>) -> Result<(Arc<Inner>, Hello)> {
             api: protocol::API,
             client: format!("kuai/{}", env!("CARGO_PKG_VERSION")),
             lang: fr_core::i18n::lang().code().into(),
-            agents: protocol::known_agents(),
             ..Default::default()
         }),
         bytes: 0,
@@ -3301,38 +3281,6 @@ mod tests {
             typed: TypedSecret::default(),
             inner,
         }
-    }
-
-    /// 旧的 kuaid（握手里没报 `acp`）读不了通用的 ACP 程序：不发给它，直接说要更新；别的程序照发。
-    #[test]
-    fn 旧的_kuaid_上开通用_acp_程序的对话_说清楚要更新() {
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let seen = asked.clone();
-        let conn = fake_kuaid(move |request, reply| {
-            seen.lock().unwrap().push(request.method.clone());
-            reply(Response {
-                id: request.id,
-                result: Some(json!({ "id": "chat-1" })),
-                ..Response::default()
-            });
-        });
-        let open = |agent| fr_core::agent::Open {
-            agent,
-            ..fr_core::agent::Open::default()
-        };
-        let err = within(conn.agent_open(&open(fr_core::agent::Agent::Acp))).unwrap_err();
-        assert_eq!(ApiError::code_of(&err), Some(ErrorCode::Unsupported));
-        assert_eq!(
-            err.to_string(),
-            tf!(
-                "此主机的 kuaid {version} 不支持此功能，请更新",
-                version = "local"
-            )
-        );
-        assert!(asked.lock().unwrap().is_empty());
-        let opened = within(conn.agent_open(&open(fr_core::agent::Agent::Claude))).unwrap();
-        assert_eq!(opened.id, "chat-1");
-        assert_eq!(*asked.lock().unwrap(), [m::CHAT_OPEN]);
     }
 
     /// 手机那条路（调用方给连接底下那一段）：启动脚本走固定入口；标记前登录时打印的东西跳过，之后照常

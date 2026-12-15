@@ -28,10 +28,7 @@ const LAST_TEXT: usize = 200;
 /// 没写完的转义序列最多记这么长（剪贴板序列可以很长），再长就不管了
 const TAIL_LIMIT: usize = 256 * 1024;
 
-/// 这一行是不是 AI 助手的回复、调用的工具：Claude Code 以「●」开头，Codex 以「•」开头。
-pub fn is_reply(text: &str) -> bool {
-    text.starts_with(['\u{25cf}', '\u{2022}'])
-}
+use fr_core::program::is_reply;
 /// 画样式要看的那几位（其余的是换行、宽字符占位这些排版标记）
 const STYLE: Flags = Flags::INVERSE
     .union(Flags::BOLD)

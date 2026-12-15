@@ -14,6 +14,7 @@ use std::sync::{LazyLock, Mutex};
 
 use anyhow::{Result, bail};
 use fr_core::i18n::{Lang, tr, trc};
+use fr_core::program::{Program, Skills};
 use fr_core::protocol::{ApiError, ErrorCode, Request, method as m};
 use fr_core::skill::{
     InstallAsk, Marker, Records, ShowAsk, SkillDir, SkillList, SkillState, UninstallAsk, dir_key,
@@ -92,47 +93,50 @@ pub fn request(store: &Store, request: &Request) -> Result<Value> {
     }
 }
 
-/// 运行预设命令 `command` 的程序读技能的目录。不读技能的程序（`npm run dev`）是 None；推不出来
-/// （`CLAUDE_CONFIG_DIR` 展开不了、读不到登录 shell 的环境）是错误。
+/// 运行预设命令 `command` 的程序读技能的目录（程序表的 [`Skills`]）。不读技能的程序（`npm run dev`）
+/// 是 None；推不出来（配置目录的变量展开不了、读不到登录 shell 的环境）是错误。
 fn preset_dir(command: &str) -> Option<Result<PathBuf>> {
-    let program = fr_core::preset::program_of(command);
-    let env = || Env::for_command(command);
-    match program.as_str() {
-        "claude" => Some(claude_dir(command, &env())),
-        // gemini CLI 也读这里（有它就不读自己的 ~/.gemini/skills）
-        "codex" | "opencode" | "gemini" => Some(Ok(env().home().join(".agents").join("skills"))),
-        "agy" => Some(Ok(env()
-            .home()
-            .join(".gemini")
-            .join("config")
-            .join("skills"))),
-        _ => None,
-    }
+    let program = Program::of_command(command)?;
+    let env = Env::for_command(command);
+    Some(match program.skills? {
+        Skills::Config(default) => config_dir(program, default, command, &env),
+        Skills::Home(path) => Ok(under(env.home(), path)),
+    })
 }
 
-/// Claude Code：配置目录下的 `skills`。`--settings` 里设的 `CLAUDE_CONFIG_DIR` 优先（Windows 的预设常
-/// 这样换配置目录），其次命令前面、登录 shell 里设的，都没有是 `~/.claude`。
-fn claude_dir(command: &str, env: &Env) -> Result<PathBuf> {
-    const NAME: &str = "CLAUDE_CONFIG_DIR";
-    // 写了 `--settings` 却读不出来（相对路径按哪个目录算不知道）：它可能换了配置目录，不猜
-    if fr_core::task::command_settings_unreadable(command, None) {
-        bail!(tr(
-            "无法读取预设的 --settings（相对路径请改为绝对路径），请指定技能目录"
-        ));
+/// 配置目录下的 `skills`。配置目录的变量（[`fr_core::program::Spec::config_env`]）：`--settings` 里设的
+/// 优先（Windows 的 Claude Code 预设常这样换配置目录），其次命令前面、登录 shell 里设的，都没有是主目录
+/// 下的 `default`。
+fn config_dir(program: Program, default: &str, command: &str, env: &Env) -> Result<PathBuf> {
+    let Some(name) = program.config_env else {
+        return Ok(under(env.home(), default).join("skills"));
+    };
+    if program.settings {
+        // 写了 `--settings` 却读不出来（相对路径按哪个目录算不知道）：它可能换了配置目录，不猜
+        if fr_core::task::command_settings_unreadable(command, None) {
+            bail!(tr(
+                "无法读取预设的 --settings（相对路径请改为绝对路径），请指定技能目录"
+            ));
+        }
+        let settings = fr_core::task::command_settings_env(command, None);
+        if let Some((_, value)) = settings.iter().rev().find(|(key, _)| key == name) {
+            return Ok(env.path(name, value)?.join("skills"));
+        }
     }
-    let settings = fr_core::task::command_settings_env(command, None);
-    if let Some((_, value)) = settings.iter().rev().find(|(key, _)| key == NAME) {
-        return Ok(env.path(NAME, value)?.join("skills"));
-    }
-    let config = match env.dir(NAME)? {
+    let config = match env.dir(name)? {
         Some(dir) => dir,
         None => {
             // 登录 shell 里可能设了，读不到时不猜
             env.check()?;
-            env.home().join(".claude")
+            under(env.home(), default)
         }
     };
     Ok(config.join("skills"))
+}
+
+/// `dir` 下的 `path`（程序表里用 `/` 分隔）。
+fn under(dir: PathBuf, path: &str) -> PathBuf {
+    path.split('/').fold(dir, |dir, part| dir.join(part))
 }
 
 /// 客户端给的技能目录：绝对路径，或以 `~` 开头（这台主机的主目录）。给的是 `kuai` 本身的目录时报错。

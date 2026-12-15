@@ -7,7 +7,6 @@ use std::sync::Arc;
 use fr_core::i18n::tr;
 use fr_core::protocol::HookState;
 use fr_core::session_state::TermState;
-use fr_core::task::ArgStyle;
 use fr_core::task_text;
 use fr_core::tasks::{self, Outcome, Run, RunLook, Task, TaskFile, TaskOp};
 
@@ -131,19 +130,11 @@ pub(crate) fn run_state(run: &Run, term: Option<&RunTerm>, online: bool) -> task
 
 /// 任务运行的程序画哪个图标。
 pub(crate) fn tool_of(task: &Task) -> Tool {
-    match task.style() {
-        Some(ArgStyle::Claude) => Tool::Claude,
-        Some(ArgStyle::Codex) => Tool::Codex,
-        Some(ArgStyle::OpenCode) => Tool::OpenCode,
-        Some(ArgStyle::Antigravity) => Tool::Agy,
-        None => {
-            let command = task.program_command();
-            match tool_named(&fr_core::preset::program_of(command)) {
-                Some(tool) => tool,
-                None if command.trim().is_empty() => Tool::Shell,
-                None => Tool::Command,
-            }
-        }
+    let command = task.program_command();
+    match tool_named(&fr_core::preset::program_of(command)) {
+        Some(tool) => tool,
+        None if command.trim().is_empty() => Tool::Shell,
+        None => Tool::Command,
     }
 }
 
@@ -187,8 +178,8 @@ pub(crate) fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskVie
                 _ => String::new(),
             };
             // 预设的名字；没有的写程序，认不出的（自定义命令）写命令本身
-            let program = match (task.preset.name.trim(), task.style()) {
-                ("", Some(style)) => task_text::program(style).to_string(),
+            let program = match (task.preset.name.trim(), task.program()) {
+                ("", Some(program)) => program.name.to_string(),
                 ("", None) => task.program_command().trim().to_string(),
                 (name, _) => name.to_string(),
             };

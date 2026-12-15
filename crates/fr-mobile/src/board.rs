@@ -11,10 +11,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fr_core::agent_view::Ctx;
 use fr_core::i18n::tr;
+use fr_core::program::Program;
 use fr_core::protocol::{Archived, HookState, SessionKind, TermInfo, is_session_dir};
 use fr_core::session_name::{shown, split_key};
 use fr_core::session_state::{
-    self, Agent, Kind, Look, Slept, TermState, chat_state, hook_state, kind_of_info, state_of,
+    self, Kind, Look, Slept, TermState, chat_state, hook_state, kind_of_info, state_of,
 };
 use fr_core::store::Store;
 use fr_core::tasks::{Run, TaskFile};
@@ -68,21 +69,28 @@ pub struct SessionRow {
 }
 
 /// 图标画哪个程序。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum Tool {
-    Claude,
-    Codex,
-    OpenCode,
-    Agy,
-    Qwen,
-    Kimi,
-    Copilot,
+    /// 程序表里的一家（[`fr_core::program::Spec::id`]），没有图标的画 AI 程序
+    Program { id: String },
     /// 别的 AI 程序
     Agent,
     /// 别的命令
     Command,
     /// 只有 shell
     Shell,
+}
+
+impl Tool {
+    /// 程序表里的一家；通用的 ACP 程序画 AI 程序。
+    fn of(program: Program) -> Tool {
+        match program == Program::ACP {
+            true => Tool::Agent,
+            false => Tool::Program {
+                id: program.id.to_string(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -374,7 +382,7 @@ impl Board {
             (None, Some(hook)) => hook_state(hook, item.last_work, seen),
             (None, None) => {
                 let wait = match kind {
-                    Kind::Agent(agent) => session_state::wait_after(agent.default_wait_minutes()),
+                    Kind::Agent(agent) => session_state::wait_after(agent.wait_minutes()),
                     _ => Duration::MAX,
                 };
                 state_of(item.active(kind), seen, kind, wait, now)
@@ -773,7 +781,7 @@ fn why_of(info: &TermInfo, kind: Kind) -> (WaitWhy, String, Option<AskView>) {
         (None, Some(_)) => say(WaitWhy::Done, "本轮已结束"),
         (None, None) => {
             let wait = match kind {
-                Kind::Agent(agent) => session_state::wait_after(agent.default_wait_minutes()),
+                Kind::Agent(agent) => session_state::wait_after(agent.wait_minutes()),
                 Kind::Shell | Kind::Command => session_state::QUIET,
             };
             let text = tf!("静默超过 {span}", span = session_state::span(wait));
@@ -784,16 +792,10 @@ fn why_of(info: &TermInfo, kind: Kind) -> (WaitWhy, String, Option<AskView>) {
 
 /// 认得出的程序画它的图标，别的按在跑什么画（AI 程序、命令、shell）。
 fn tool_of(info: &TermInfo, kind: Kind) -> Tool {
-    // 通用的 ACP 程序：按运行的程序认（Qwen Code、Kimi、Copilot 有自己的图标）
-    let acp = info.agent.as_ref().map(|brief| brief.agent) == Some(fr_core::agent::Agent::Acp);
+    // 通用的 ACP 程序：按运行的程序认
+    let acp = info.agent.as_ref().map(|brief| brief.agent) == Some(Program::ACP);
     if let Some(brief) = info.agent.as_ref().filter(|_| !acp) {
-        return match brief.agent {
-            fr_core::agent::Agent::Claude => Tool::Claude,
-            fr_core::agent::Agent::Codex => Tool::Codex,
-            fr_core::agent::Agent::OpenCode => Tool::OpenCode,
-            fr_core::agent::Agent::Agy => Tool::Agy,
-            fr_core::agent::Agent::Acp => Tool::Agent,
-        };
+        return Tool::of(brief.agent);
     }
     let named = info
         .programs
@@ -814,32 +816,20 @@ fn tool_of(info: &TermInfo, kind: Kind) -> Tool {
     }
 }
 
+/// 程序名 `program`（`qwen`、`Kimi.exe`）是程序表里的哪家。
 pub(crate) fn tool_named(program: &str) -> Option<Tool> {
-    let name = program.trim().to_lowercase();
-    match name.strip_suffix(".exe").unwrap_or(&name) {
-        "claude" => Some(Tool::Claude),
-        "codex" => Some(Tool::Codex),
-        "opencode" => Some(Tool::OpenCode),
-        "agy" => Some(Tool::Agy),
-        "qwen" => Some(Tool::Qwen),
-        "kimi" => Some(Tool::Kimi),
-        "copilot" => Some(Tool::Copilot),
-        _ => None,
-    }
+    Program::by_bin(program.trim())
+        .filter(|program| *program != Program::ACP)
+        .map(Tool::of)
 }
 
 fn archived_row(info: &Archived) -> ArchivedRow {
-    let tool = match info.agent {
-        Some(fr_core::agent::Agent::Claude) => Tool::Claude,
-        Some(fr_core::agent::Agent::Codex) => Tool::Codex,
-        Some(fr_core::agent::Agent::OpenCode) => Tool::OpenCode,
-        Some(fr_core::agent::Agent::Agy) => Tool::Agy,
-        Some(fr_core::agent::Agent::Acp) => tool_named(&info.program).unwrap_or(Tool::Agent),
-        None => tool_named(&info.program).unwrap_or(match Agent::of(&info.program) {
-            Some(_) => Tool::Agent,
-            None if info.program.is_empty() => Tool::Shell,
-            None => Tool::Command,
-        }),
+    let tool = match (info.agent, tool_named(&info.program)) {
+        (Some(agent), _) if agent != Program::ACP => Tool::of(agent),
+        (_, Some(tool)) => tool,
+        (Some(_), None) => Tool::Agent,
+        (None, None) if info.program.is_empty() => Tool::Shell,
+        (None, None) => Tool::Command,
     };
     let title = match (info.name.is_empty(), info.title.is_empty()) {
         (false, _) => info.name.clone(),
@@ -1011,7 +1001,7 @@ mod tests {
             cwd: "/w/app".into(),
             work_ms: Some(work),
             agent: Some(Brief {
-                agent: fr_core::agent::Agent::Codex,
+                agent: Program::CODEX,
                 status,
                 ask,
                 ..Default::default()
@@ -1084,18 +1074,18 @@ mod tests {
     }
 
     #[test]
-    fn 内置的_acp_程序有自己的图标() {
-        assert_eq!(tool_named("qwen"), Some(Tool::Qwen));
-        assert_eq!(tool_named("Kimi.exe"), Some(Tool::Kimi));
-        assert_eq!(tool_named("copilot"), Some(Tool::Copilot));
-        assert_eq!(tool_named("goose"), None);
-        // 通用的 ACP 对话会话的归档：认得的程序画它的，别的画 AI 程序
+    fn 程序表里的程序按_id_画图标() {
+        let tool = |id: &str| Tool::Program { id: id.into() };
+        assert_eq!(tool_named("qwen"), Some(tool("qwen")));
+        assert_eq!(tool_named("Kimi.exe"), Some(tool("kimi")));
+        assert_eq!(tool_named("npm"), None);
+        // 通用的 ACP 对话会话的归档：表里的程序画它的，别的画 AI 程序
         let archived = |program: &str| Archived {
-            agent: Some(fr_core::agent::Agent::Acp),
+            agent: Some(Program::ACP),
             program: program.into(),
             ..Default::default()
         };
-        assert_eq!(archived_row(&archived("qwen")).tool, Tool::Qwen);
-        assert_eq!(archived_row(&archived("goose")).tool, Tool::Agent);
+        assert_eq!(archived_row(&archived("qwen")).tool, tool("qwen"));
+        assert_eq!(archived_row(&archived("mine")).tool, Tool::Agent);
     }
 }

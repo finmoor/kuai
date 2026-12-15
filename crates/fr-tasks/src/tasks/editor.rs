@@ -16,8 +16,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use fr_core::i18n::{tr, trc};
+use fr_core::program::{Models as ModelSource, Program};
 use fr_core::schedule::{Cron, CronError, Date, Schedule, Time};
-use fr_core::task::{self, ArgStyle, Confirm, EFFORTS, PromptVia};
+use fr_core::task::{self, Confirm, EFFORTS, PromptVia};
 use fr_core::tasks::{
     self as model, Missed, ModelInfo, ModelList, Overlap, PresetRef, TaskOp, WorktreeBase,
 };
@@ -120,15 +121,10 @@ fn examples() -> [(&'static str, &'static str); 3] {
     ]
 }
 
-/// 各程序常用的几个模型，点了填进去（也可以自己输入）。主机没连着时只有这几个；
+/// 各程序常用的几个模型（程序表的 `common`），点了填进去（也可以自己输入）。主机没连着时只有这几个；
 /// 连着的列主机上读到的，这几个在列表里有的排在前面。
-fn models(style: Option<ArgStyle>) -> &'static [&'static str] {
-    match style {
-        Some(ArgStyle::Claude) => &["fable", "opus", "sonnet", "haiku"],
-        Some(ArgStyle::Codex) => &["gpt-6.2-sol", "gpt-6-astra"],
-        Some(ArgStyle::OpenCode) => &["openai/gpt-6.2-sol"],
-        _ => &[],
-    }
+fn models(program: Option<Program>) -> &'static [&'static str] {
+    program.map_or(&[], Program::common_models)
 }
 
 /// Claude Code 内置的别名：和手机版共用。
@@ -307,7 +303,7 @@ fn new_dir_tag() -> String {
 }
 
 /// 模型列表在哪：主机、程序、预设的命令。
-type ModelsAt = (String, ArgStyle, String);
+type ModelsAt = (String, Program, String);
 
 fn preset_ref(preset: &Preset) -> PresetRef {
     PresetRef {
@@ -316,7 +312,6 @@ fn preset_ref(preset: &Preset) -> PresetRef {
         icon: preset.icon.clone(),
         hue: preset.hue,
         command: preset.command.clone(),
-        style: ArgStyle::detect(&preset.command),
     }
 }
 
@@ -663,8 +658,18 @@ impl TaskEditor {
         self.app.read(cx).task_book(self.machine.as_deref()?)
     }
 
-    fn style(&self) -> Option<ArgStyle> {
-        self.preset.style
+    fn program(&self) -> Option<Program> {
+        Program::with_args(&self.preset.command)
+    }
+
+    /// 模型列表从哪来（[`Program::model_list`]）。
+    fn model_source(&self) -> Option<ModelSource> {
+        self.program().and_then(Program::model_list)
+    }
+
+    /// 列表按提供方分组（[`ModelSource::by_provider`]）。
+    fn by_provider(&self) -> bool {
+        self.model_source().is_some_and(ModelSource::by_provider)
     }
 
     fn model_text(&self, cx: &App) -> String {
@@ -672,22 +677,22 @@ impl TaskEditor {
     }
 
     /// 思考深度能不能选：认得出程序；OpenCode 要先选模型；Antigravity CLI 的模型名里带了档位的不能
-    /// 再选（[`ArgStyle::effort_in_model`]）。
+    /// 再选（[`Program::effort_in_model`]）。
     fn effort_usable(&self, cx: &App) -> bool {
         let model = self.model_text(cx);
-        match self.style() {
+        match self.program() {
             None => false,
-            Some(style) => {
-                (!style.effort_needs_model() || !model.is_empty())
-                    && style.effort_in_model(&model).is_none()
+            Some(program) => {
+                (!program.effort_needs_model() || !model.is_empty())
+                    && program.effort_in_model(&model).is_none()
             }
         }
     }
 
     /// 模型名里带着的思考深度（Antigravity CLI 的 `gemini-4-hydrogen-high` 这种）。
     fn effort_in_model(&self, cx: &App) -> Option<&'static str> {
-        self.style()
-            .and_then(|style| style.effort_in_model(&self.model_text(cx)))
+        self.program()
+            .and_then(|program| program.effort_in_model(&self.model_text(cx)))
     }
 
     /// 所选主机连着：问信任、列主机上的模型要它。
@@ -721,13 +726,13 @@ impl TaskEditor {
     }
 
     /// 实际运行的程序和它的命令：自定义的看写的命令，不然看预设。
-    fn run_program(&self, cx: &App) -> (Option<ArgStyle>, String) {
+    fn run_program(&self, cx: &App) -> (Option<Program>, String) {
         match self.custom {
             true => {
                 let command = self.command.read(cx).value().to_string();
-                (ArgStyle::detect(&command), command)
+                (Program::with_args(&command), command)
             }
-            false => (self.style(), self.preset.command.clone()),
+            false => (self.program(), self.preset.command.clone()),
         }
     }
 
@@ -735,8 +740,8 @@ impl TaskEditor {
     fn trust_key(&self, cx: &App) -> Option<TrustKey> {
         let machine = self.machine.as_deref()?;
         let repo = self.repo.as_deref()?;
-        let (style, command) = self.run_program(cx);
-        TrustKey::new(machine, style?, &command, repo, "")
+        let (program, command) = self.run_program(cx);
+        TrustKey::new(machine, program?, &command, repo, "")
     }
 
     /// 问到了：程序还没信任所选的仓库（位置下面提示，「保存时信任此目录」）。
@@ -751,8 +756,8 @@ impl TaskEditor {
 
     /// 模型列表在哪读：选了主机、认得出程序、不是 Claude Code（它的是内置的别名）。
     fn models_at(&self) -> Option<ModelsAt> {
-        let style = self.style().filter(|style| style.lists_models())?;
-        Some((self.machine.clone()?, style, self.preset.command.clone()))
+        let program = self.program().filter(|program| program.lists_models())?;
+        Some((self.machine.clone()?, program, self.preset.command.clone()))
     }
 
     /// 去问信任、读模型列表：要问的变了才问。画的时候看，推到这一轮之后去做。
@@ -774,8 +779,8 @@ impl TaskEditor {
                 if let Some(key) = &trust {
                     app.look_trust(key, cx);
                 }
-                if let Some((machine, style, command)) = &models {
-                    app.load_task_models(machine, *style, command, false, cx);
+                if let Some((machine, program, command)) = &models {
+                    app.load_task_models(machine, *program, command, false, cx);
                 }
             });
         });
@@ -783,10 +788,10 @@ impl TaskEditor {
 
     /// 模型能从哪儿列。
     fn list_state<'a>(&self, cx: &'a App) -> ListState<'a> {
-        let Some(style) = self.style() else {
+        let Some(program) = self.program() else {
             return ListState::Common;
         };
-        if style == ArgStyle::Claude {
+        if !program.lists_models() {
             return ListState::Aliases;
         }
         let Some(machine) = self.machine.as_deref() else {
@@ -798,7 +803,7 @@ impl TaskEditor {
         match self
             .app
             .read(cx)
-            .task_models(machine, style, &self.preset.command)
+            .task_models(machine, program, &self.preset.command)
         {
             None | Some(Models::Loading) => ListState::Loading,
             Some(Models::Failed(err)) => ListState::Failed(err),
@@ -808,13 +813,13 @@ impl TaskEditor {
 
     /// 点了「重新读取」、还在读（列表照旧显示上次读到的）。
     fn refreshing(&self, cx: &App) -> bool {
-        let (Some(machine), Some(style)) = (self.machine.as_deref(), self.style()) else {
+        let (Some(machine), Some(program)) = (self.machine.as_deref(), self.program()) else {
             return false;
         };
         matches!(
             self.app
                 .read(cx)
-                .task_models(machine, style, &self.preset.command),
+                .task_models(machine, program, &self.preset.command),
             Some(Models::Refreshing(_))
         )
     }
@@ -842,7 +847,7 @@ impl TaskEditor {
             }
             ListState::Ready(list) => {
                 // OpenCode 的按提供方分组（`openai/…`），别的不分
-                let by_provider = self.style() == Some(ArgStyle::OpenCode);
+                let by_provider = self.by_provider();
                 for model in list.models.iter().filter(|model| hit(model)) {
                     let group = match by_provider {
                         true => model.id.split('/').next().unwrap_or_default().to_string(),
@@ -876,7 +881,7 @@ impl TaskEditor {
     /// 模型下面直接点的几个：这台主机上别的任务用这个程序时填过的，加上常用的（主机上有的），
     /// Codex、Antigravity CLI 不够三个时补上列表里排在前面的（OpenCode 的列表按名字排，不补）。
     fn model_chips(&self, cx: &App) -> Vec<String> {
-        let style = self.style();
+        let program = self.program();
         let mut chips: Vec<String> = Vec::new();
         let push = |chips: &mut Vec<String>, id: &str| {
             if !id.is_empty() && !chips.iter().any(|c| c == id) && chips.len() < 4 {
@@ -885,7 +890,7 @@ impl TaskEditor {
         };
         match self.list_state(cx) {
             ListState::Aliases | ListState::Common => {
-                for id in models(style) {
+                for id in models(program) {
                     push(&mut chips, id);
                 }
             }
@@ -897,7 +902,7 @@ impl TaskEditor {
                         book.file
                             .tasks
                             .iter()
-                            .filter(|task| task.preset.style == style && !task.custom)
+                            .filter(|task| task.program() == program && !task.custom)
                             .map(|task| task.model.clone())
                             .collect()
                     })
@@ -905,13 +910,13 @@ impl TaskEditor {
                 for id in used
                     .iter()
                     .map(String::as_str)
-                    .chain(models(style).iter().copied())
+                    .chain(models(program).iter().copied())
                 {
                     if listed(id) && chips.len() < 3 {
                         push(&mut chips, id);
                     }
                 }
-                if style != Some(ArgStyle::OpenCode) {
+                if !self.by_provider() {
                     for model in &list.models {
                         if chips.len() >= 3 {
                             break;
@@ -965,8 +970,8 @@ impl TaskEditor {
     /// 全部跳过）按程序设置。
     fn confirm_used(&self, cx: &App) -> Confirm {
         let usable = self
-            .style()
-            .is_some_and(|style| style.confirm_usable(self.confirm, self.host_root(cx)));
+            .program()
+            .is_some_and(|program| program.confirm_usable(self.confirm, self.host_root(cx)));
         match usable {
             true => self.confirm,
             false => Confirm::Default,
@@ -976,11 +981,11 @@ impl TaskEditor {
     /// 现在选的是交互的 AI 程序（同 [`TaskDef::stays`]）：闲置久了由 kuaid 结束，没有「保留会话」。
     fn stays(&self, cx: &App) -> bool {
         let launch = self.launch(cx);
-        let style = match self.custom {
-            true => ArgStyle::detect(&launch.command),
-            false => self.style(),
+        let program = match self.custom {
+            true => Program::with_args(&launch.command),
+            false => self.program(),
         };
-        style.is_some() && !launch.exits
+        program.is_some() && !launch.exits
     }
 
     /// 现在要运行的命令：自定义的是写的那条（提示词怎么给看它运行的是哪个程序），不然按预设拼。
@@ -997,13 +1002,13 @@ impl TaskEditor {
             true => self.effort.as_str(),
             false => "",
         };
-        let model = match self.style() {
+        let model = match self.program() {
             Some(_) => self.model_text(cx),
             None => String::new(),
         };
         task::compose(
             &self.preset.command,
-            self.style(),
+            self.program(),
             &model,
             effort,
             self.confirm_used(cx),
@@ -1113,7 +1118,7 @@ impl TaskEditor {
             return Err(tr("请填写命令").into());
         }
         let schedule = self.schedule(cx)?;
-        let model = match self.style() {
+        let model = match self.program() {
             Some(_) => self.model_text(cx),
             None => String::new(),
         };
@@ -1143,7 +1148,7 @@ impl TaskEditor {
         let asks = self
             .run_program(cx)
             .0
-            .is_some_and(|style| style.asks_trust());
+            .is_some_and(|program| program.asks_trust());
         let trust = asks
             && match &self.editing {
                 // 编辑：没提示「尚未信任」时保持原来的，提示了按勾的来
@@ -1555,12 +1560,12 @@ impl TaskEditor {
         if !self.untrusted(cx) {
             return None;
         }
-        let style = self.run_program(cx).0?;
+        let program = self.run_program(cx).0?;
         let windows = app.machine(machine).is_some_and(|m| m.windows);
         let name = app
             .repo_name(&fr_ui::machines::own_entry(machine, windows, repo))
             .to_string();
-        let program = text::program(style);
+        let program = program.name;
         let mut after = tr("信任后将启用项目设置（钩子、MCP 服务器等）。").to_string();
         if self.worktree {
             after.push_str(tr("新工作树也将自动信任。"));
@@ -1635,7 +1640,8 @@ impl TaskEditor {
                         // 换到另一个程序：模型是各家自己的名字（Claude Code 的 sonnet 给 Antigravity CLI
                         // 不认），悄悄清掉，不另外提示；同一种写法的
                         // （Claude Code 和自己加的 Claude）留着
-                        if picked.style != this.preset.style && !this.model_text(cx).is_empty() {
+                        let changed = Program::with_args(&picked.command) != this.program();
+                        if changed && !this.model_text(cx).is_empty() {
                             this.model
                                 .update(cx, |state, cx| state.set_value("", window, cx));
                         }
@@ -1688,7 +1694,7 @@ impl TaskEditor {
     }
 
     fn render_model(&self, cx: &mut Context<Self>) -> AnyElement {
-        let style = self.style();
+        let program = self.program();
         let muted = cx.theme().muted_foreground;
         let current = self.model_text(cx);
         let mut chips: Vec<AnyElement> = vec![
@@ -1775,17 +1781,21 @@ impl TaskEditor {
             );
         }
         chips.extend(status);
-        let note: Option<&'static str> = match style {
+        let note: Option<SharedString> = match program {
             // 命令是自定义的：灰着，说明写在思考深度下面
             _ if self.custom => None,
-            None => Some(tr("无法识别预设程序。请在预设命令中指定模型和思考深度。")),
-            Some(ArgStyle::OpenCode) if !current.is_empty() => Some(tr(
-                "指定模型时使用 opencode run，完成即退出，输出保留在终端。",
-            )),
+            None => Some(tr("无法识别预设程序。请在预设命令中指定模型和思考深度。").into()),
+            Some(program) if !program.term_model() && !current.is_empty() => Some(
+                tf!(
+                    "指定模型时使用 {command}，完成即退出，输出保留在终端。",
+                    command = format!("{} run", program.bin())
+                )
+                .into(),
+            ),
             _ => None,
         };
         // 填错了的模型名边填边说（保存时 `model::check` 也拦）
-        let problem = task::model_problem(&current).filter(|_| style.is_some() && !self.custom);
+        let problem = task::model_problem(&current).filter(|_| program.is_some() && !self.custom);
         let danger = cx.theme().danger;
         let listed = total > 0 && !self.custom;
         let width = self.model_width.clone();
@@ -1801,7 +1811,7 @@ impl TaskEditor {
                     .child(
                         Input::new(&self.model)
                             .small()
-                            .disabled(style.is_none() || self.custom)
+                            .disabled(program.is_none() || self.custom)
                             .when(listed, |input| {
                                 input.suffix(
                                     div()
@@ -1846,7 +1856,7 @@ impl TaskEditor {
                         )
                     }),
             )
-            .when(style.is_some() && !self.custom, |col| {
+            .when(program.is_some() && !self.custom, |col| {
                 col.child(h_flex().flex_wrap().gap(px(6.)).children(chips))
             })
             .children(problem.map(|problem| {
@@ -1931,8 +1941,8 @@ impl TaskEditor {
         let at_host = |text: String| text::fit_host(text, &host);
         match this.list_state(cx) {
             ListState::Loading => {
-                body = body.child(empty(at_host(match this.style() {
-                    Some(ArgStyle::Codex) => {
+                body = body.child(empty(at_host(match this.model_source() {
+                    Some(ModelSource::CodexCache) => {
                         tf!("正在读取 {host} 的 Codex 模型记录…", host = host.as_str())
                     }
                     _ => tf!(
@@ -1958,8 +1968,8 @@ impl TaskEditor {
                     }
                     ListState::Ready(list) => {
                         let ago = text::ago(list.fetched, super::now_secs());
-                        source = Some(at_host(match this.style() {
-                            Some(ArgStyle::Codex) => tf!(
+                        source = Some(at_host(match this.model_source() {
+                            Some(ModelSource::CodexCache) => tf!(
                                 "{host} · Codex 账号可用模型 · {ago}",
                                 host = host.as_str(),
                                 ago
@@ -2127,11 +2137,11 @@ impl TaskEditor {
 
     /// 「重新读取」：去主机上重新读模型列表。
     fn reload_models(&mut self, cx: &mut Context<Self>) {
-        let Some((machine, style, command)) = self.models_at() else {
+        let Some((machine, program, command)) = self.models_at() else {
             return;
         };
         self.app.update(cx, |app, cx| {
-            app.load_task_models(&machine, style, &command, true, cx)
+            app.load_task_models(&machine, program, &command, true, cx)
         });
         cx.notify();
     }
@@ -2149,10 +2159,12 @@ impl TaskEditor {
             (None, true) => self.effort.clone(),
             (None, false) => String::new(),
         };
-        let tip = match self.style() {
-            _ if self.custom => Some(tr("模型、思考深度及确认方式以自定义命令为准。")),
-            _ if in_model.is_some() => Some(tr("模型名称已含思考深度。")),
-            Some(ArgStyle::OpenCode) if !usable => Some(tr("请先选择 OpenCode 模型。")),
+        let tip: Option<SharedString> = match self.program() {
+            _ if self.custom => Some(tr("模型、思考深度及确认方式以自定义命令为准。").into()),
+            _ if in_model.is_some() => Some(tr("模型名称已含思考深度。").into()),
+            Some(program) if program.effort_needs_model() && !usable => {
+                Some(tf!("请先选择 {program} 模型。", program = program.name).into())
+            }
             _ => None,
         };
         v_flex()
@@ -2441,10 +2453,10 @@ impl TaskEditor {
         if !self.more {
             return header.into_any_element();
         }
-        let style = self.style();
+        let program = self.program();
         let stays = self.stays(cx);
         // 控件只占标签右边剩下的宽度：窗口窄、英文长时下拉按钮截断，勾选框的字换行，不伸出对话框
-        let row = |label: &'static str, control: AnyElement, note: Option<&'static str>| {
+        let row = |label: &'static str, control: AnyElement, note: Option<SharedString>| {
             v_flex()
                 .gap(px(4.))
                 .child(
@@ -2479,10 +2491,10 @@ impl TaskEditor {
             .min_w_0()
             .label(text::confirm(self.confirm))
             .dropdown_caret(true)
-            .disabled(style.is_none() || self.custom)
+            .disabled(program.is_none() || self.custom)
             .dropdown_menu(move |mut menu, _, _| {
                 for choice in std::iter::once(Confirm::Default).chain(Confirm::CHOICES) {
-                    let usable = style.is_some_and(|s| s.confirm_usable(choice, root));
+                    let usable = program.is_some_and(|s| s.confirm_usable(choice, root));
                     let pick = confirm_pick.clone();
                     menu = menu.item(
                         PopupMenuItem::new(text::confirm(choice))
@@ -2590,7 +2602,7 @@ impl TaskEditor {
             row(
                 tr("运行前检查"),
                 Input::new(&self.check).small().into_any_element(),
-                Some(tr("退出码非 0 时跳过本次运行。")),
+                Some(tr("退出码非 0 时跳过本次运行。").into()),
             )
         });
         v_flex()
@@ -2600,7 +2612,7 @@ impl TaskEditor {
             .child(row(
                 tr("需要确认时"),
                 confirm_button,
-                (!self.custom).then(|| text::confirm_tip(style, self.confirm, root)),
+                (!self.custom).then(|| text::confirm_tip(program, self.confirm, root).into()),
             ))
             .child(row(tr("错过运行时间"), missed_button, None))
             .child(row(tr("上一次仍在运行"), overlap_button, None))
@@ -2609,13 +2621,13 @@ impl TaskEditor {
                 list.child(row(
                     tr("保留会话"),
                     keep_button,
-                    Some(tr("较早的会话将结束，仅保留最终画面。")),
+                    Some(tr("较早的会话将结束，仅保留最终画面。").into()),
                 ))
             })
             .child(row(
                 trc("选项", "通知"),
                 notify,
-                Some(tr("等待确认、启动失败时总会通知。")),
+                Some(tr("等待确认、启动失败时总会通知。").into()),
             ))
             .when(stays, |list| {
                 list.child(

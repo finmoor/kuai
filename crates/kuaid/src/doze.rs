@@ -16,12 +16,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use fr_core::protocol::{HookState, SleepReason};
 use fr_core::task::{Launch, PromptVia};
 
+use fr_core::program::Program;
+
 use crate::archive::{Recovered, agent_of};
 use crate::conn::Shared;
 use crate::term::{Plan, Procs, Session, Size, Sleep, Snapshot};
 
-/// 接得上的 AI 程序（恢复的命令见 [`fr_core::preset::resume_command`]）
-const PROGRAMS: [&str; 4] = ["claude", "codex", "opencode", "agy"];
 /// 没接上时看整个屏幕（恢复时新开的 shell，屏幕上只有输入的命令和程序写的）
 const FAILURE_ROWS: usize = 100;
 /// 等 shell 的提示符最多多久，到了照样输入（同 `crate::tasks`）
@@ -150,34 +150,37 @@ fn idle_plan(
     )
 }
 
-/// 终端里认出的 AI 程序和它的会话号：接得上的才有（见 [`PROGRAMS`]）。
+/// 终端里认出的 AI 程序和它的会话号：接得上的才有（见 [`resumes`]）。
 fn resumable(shared: &Shared, session: &Session) -> Option<(String, String)> {
     let (program, resume) = shared.archive.resume_of(session)?;
     let resume = resume.filter(|id| fr_core::claude_code::valid_session(id))?;
-    PROGRAMS
-        .contains(&program.as_str())
-        .then_some((program, resume))
+    resumes(&program).then_some((program, resume))
+}
+
+/// 程序 `program` 接得上：程序表写了怎么按会话号继续（[`fr_core::program::Resume`]）。
+fn resumes(program: &str) -> bool {
+    Program::by_bin(program).is_some_and(|program| program.term.resume.is_some())
 }
 
 /// `program` 正在 `session` 里跑。
 fn runs(session: &Session, procs: &Procs, program: &str) -> bool {
-    (session.running(procs).iter()).any(|name| agent_of(name) == Some(program))
+    (session.running(procs).iter()).any(|name| agent_of(name).is_some_and(|p| p.bin() == program))
 }
 
-/// 终端里跑着 OpenCode 的后台服务（`opencode serve --service`）：第一个用到它的 OpenCode 拉起、挂在那个
-/// 终端下面，别的 OpenCode 共用。休眠结束整个终端，会连它一起结束。
+/// 终端里跑着 AI 程序的后台服务（`opencode serve --service`，见 [`fr_core::program::Server`]）：第一个用到
+/// 它的拉起、挂在那个终端下面，别的共用。休眠结束整个终端，会连它一起结束。
 fn hosts_service(procs: &Procs, shell: u32) -> bool {
     (crate::term::descendants(procs, shell).into_iter())
         .any(|pid| is_service(&crate::term::process_args(pid)))
 }
 
-/// 命令行 `args` 是 OpenCode 的后台服务。
+/// 命令行 `args` 是 AI 程序的后台服务。
 fn is_service(args: &[String]) -> bool {
-    let program = args
-        .first()
-        .map(|exe| exe.rsplit(['\\', '/']).next().unwrap_or(exe));
-    program.is_some_and(|name| agent_of(name) == Some("opencode"))
-        && args.iter().skip(1).any(|arg| arg == "serve")
+    let program = (args.first())
+        .map(|exe| exe.rsplit(['\\', '/']).next().unwrap_or(exe))
+        .and_then(agent_of);
+    let service = program.and_then(|program| program.spec().term.server.as_ref());
+    service.is_some_and(|server| args.iter().skip(1).any(|arg| arg == server.service))
 }
 
 /// 终端的程序结束时（[`crate::archive::Archive::ended`]，`code` 是退出码）：终端是被结束的（电脑重启、
@@ -274,7 +277,7 @@ pub fn recovered(shared: &Shared, recovered: Recovered) -> bool {
         dump,
         changed,
     } = recovered;
-    if !PROGRAMS.contains(&program.as_str()) || !fr_core::claude_code::valid_session(&resume) {
+    if !resumes(&program) || !fr_core::claude_code::valid_session(&resume) {
         return false;
     }
     let size = match (cols, rows) {
@@ -327,9 +330,8 @@ fn plan_for(
                 .map_or_else(|| program.to_string(), |start| start.command)
         }
     };
-    let base = without_resume(program, &base);
     let mut command = fr_core::preset::resume_command(program, &base, resume)?;
-    if program == "claude" {
+    if Program::by_bin(program) == Some(Program::CLAUDE) {
         command = with_mode(&command, mode);
     }
     Some(Plan {
@@ -341,82 +343,6 @@ fn plan_for(
         freed,
         at: unix_now(),
     })
-}
-
-/// 去掉命令里原来的「继续」参数（`claude -c`、`codex resume --last`、`--session <会话号>` 这些）：恢复时
-/// 换成指名会话号的。别的参数、写法原样留着。
-fn without_resume(program: &str, command: &str) -> String {
-    let words = fr_core::task::word_spans(command);
-    let Some(word) = fr_core::task::program_word(command) else {
-        return command.to_string();
-    };
-    let Some(at) = (words.iter()).position(|(start, end, _)| command[*start..*end] == *word) else {
-        return command.to_string();
-    };
-    // 不带值的、带一个值的（值写在后面一个词里，或者用等号连着）
-    let (flags, valued): (&[&str], &[&str]) = match program {
-        "claude" => (&["-c", "--continue", "--fork-session"], &["--session-id"]),
-        "opencode" => (&["-c", "--continue", "--fork"], &["-s", "--session"]),
-        "agy" => (&["-c", "--continue"], &["--conversation"]),
-        _ => (&[], &[]),
-    };
-    let mut drop = vec![false; words.len()];
-    let mut i = at + 1;
-    // Codex 的子命令：`codex resume [会话号 | --last]`、`codex fork …`
-    if program == "codex"
-        && let Some((_, _, sub)) = words.get(i)
-        && (sub == "resume" || sub == "fork")
-    {
-        drop[i] = true;
-        i += 1;
-        while let Some((_, _, word)) = words.get(i) {
-            if word == "--last" || word == "--all" {
-                drop[i] = true;
-            } else if !word.starts_with('-') && fr_core::claude_code::valid_session(word) {
-                drop[i] = true;
-                break;
-            } else if !word.starts_with('-') {
-                break;
-            }
-            i += 1;
-        }
-    }
-    while let Some((_, _, word)) = words.get(i) {
-        let name = word.split_once('=').map_or(word.as_str(), |(name, _)| name);
-        if flags.contains(&word.as_str()) {
-            drop[i] = true;
-        } else if program == "claude" && (name == "-r" || name == "--resume") {
-            // 会话号可以不写
-            drop[i] = true;
-            if !word.contains('=')
-                && let Some((_, _, next)) = words.get(i + 1)
-                && !next.starts_with('-')
-                && fr_core::claude_code::valid_session(next)
-            {
-                drop[i + 1] = true;
-                i += 1;
-            }
-        } else if valued.contains(&name) {
-            drop[i] = true;
-            if !word.contains('=') && words.get(i + 1).is_some() {
-                drop[i + 1] = true;
-                i += 1;
-            }
-        }
-        i += 1;
-    }
-    // 去掉一个词连同它前面的空白
-    let mut out = String::new();
-    let mut from = 0;
-    for (index, (start, end, _)) in words.iter().enumerate() {
-        if drop[index] {
-            let before = index.checked_sub(1).map_or(*start, |prev| words[prev].1);
-            out.push_str(&command[from..before]);
-            from = *end;
-        }
-    }
-    out.push_str(&command[from..]);
-    out
 }
 
 /// Claude Code 恢复的命令 `command` 带上休眠前的权限模式 `mode`：只认输入框下面状态行上写的（见
@@ -724,55 +650,6 @@ mod tests {
             said_after(&lines, &plan),
             [missing.as_str(), "PS C:\\code>"]
         );
-    }
-
-    #[test]
-    fn 去掉原来的继续参数_别的原样留着() {
-        let id = "49fe8e84-b38b-4794-9ba4-5e4da514d632";
-        let cases = [
-            ("claude", "claude -c", "claude"),
-            (
-                "claude",
-                &format!("claude --model opus --resume {id}") as &str,
-                "claude --model opus",
-            ),
-            (
-                "claude",
-                "claude --resume --model opus",
-                "claude --model opus",
-            ),
-            (
-                "claude",
-                r#"claude --settings '{"env":{"A":"B"}}' --continue --effort max"#,
-                r#"claude --settings '{"env":{"A":"B"}}' --effort max"#,
-            ),
-            (
-                "claude",
-                "CLAUDE_CONFIG_DIR=~/x claude -r",
-                "CLAUDE_CONFIG_DIR=~/x claude",
-            ),
-            (
-                "codex",
-                "codex resume --last --no-alt-screen",
-                "codex --no-alt-screen",
-            ),
-            (
-                "codex",
-                &format!("codex resume {id} --no-alt-screen"),
-                "codex --no-alt-screen",
-            ),
-            ("codex", "codex --no-alt-screen", "codex --no-alt-screen"),
-            ("opencode", "opencode -c", "opencode"),
-            (
-                "opencode",
-                "opencode --session ses_abc --model x",
-                "opencode --model x",
-            ),
-            ("agy", "agy --conversation=abc -c", "agy"),
-        ];
-        for (program, command, want) in cases {
-            assert_eq!(without_resume(program, command), want, "{command}");
-        }
     }
 
     #[test]

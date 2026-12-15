@@ -3,8 +3,9 @@
 
 use std::rc::Rc;
 
-use fr_core::agent::{Agent, Model, TIER_STANDARD, Tier};
+use fr_core::agent::{Model, TIER_STANDARD, Tier};
 use fr_core::i18n::tr;
+use fr_core::program::Program;
 use fr_ui::{fonts, presets, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputState};
@@ -333,7 +334,7 @@ pub type OnMode = Rc<dyn Fn(&'static str, &mut App)>;
 /// `on_pick`。`key` 让各处的元素编号不重。
 pub fn modes_section(
     key: &str,
-    agent: Agent,
+    agent: Program,
     current: &str,
     modes: &[&'static ModeInfo],
     on_pick: OnMode,
@@ -392,25 +393,19 @@ pub fn modes_section(
         )
 }
 
-/// 各家的图标（和预设里的一样）。
-pub fn agent_icon(agent: Agent, size: f32, cx: &App) -> Icon {
-    let name = match agent {
-        Agent::Claude => "claude-code",
-        Agent::Codex => "openai",
-        Agent::OpenCode => "opencode",
-        Agent::Agy => "antigravity",
-        Agent::Acp => "bot",
-    };
+/// 各家的图标（程序表的 `logo`，和预设里的一样）；没有的画机器人。
+pub fn agent_icon(agent: Program, size: f32, cx: &App) -> Icon {
+    let name = agent.spec().logo.unwrap_or("bot");
     presets::icon(name)
         .size(px(size))
         .text_color(presets::color(name, None, cx))
 }
 
-/// 开对话会话时程序的图标：通用的 ACP 程序 Kuai 认不出是哪家，画开它的预设的图标（`icon`、`hue`，空的
-/// 画 [`agent_icon`] 的）。
-pub fn chat_icon(agent: Agent, icon: &str, hue: Option<usize>, size: f32, cx: &App) -> Icon {
-    match (agent, icon.is_empty()) {
-        (Agent::Acp, false) => presets::icon(icon)
+/// 开对话会话时程序的图标：程序表里没有图标的（通用的 ACP 程序），画开它的预设的图标（`icon`、`hue`，
+/// 空的画 [`agent_icon`] 的）。
+pub fn chat_icon(agent: Program, icon: &str, hue: Option<usize>, size: f32, cx: &App) -> Icon {
+    match (agent.logo, icon.is_empty()) {
+        (None, false) => presets::icon(icon)
             .size(px(size))
             .text_color(presets::color(icon, hue, cx)),
         _ => agent_icon(agent, size, cx),
@@ -515,24 +510,24 @@ mod tests {
     /// 模式说明照各家自己的客户端，不认得的用通用的。
     #[test]
     fn 模式说明按程序() {
-        use fr_core::agent::Agent;
+        use fr_core::program::Program;
         assert_eq!(
-            mode_about(Agent::Codex, "auto"),
+            mode_about(Program::CODEX, "auto"),
             "仅在操作可能不安全时询问。"
         );
         assert_eq!(
-            mode_about(Agent::Claude, "auto"),
+            mode_about(Program::CLAUDE, "auto"),
             "仅在操作可能不安全时询问。"
         );
         assert_ne!(
-            mode_about(Agent::OpenCode, "plan"),
-            mode_about(Agent::Claude, "plan")
+            mode_about(Program::OPENCODE, "plan"),
+            mode_about(Program::CLAUDE, "plan")
         );
         // OpenCode 没有「自动」，用通用的
         assert_eq!(
-            mode_about(Agent::OpenCode, "auto"),
+            mode_about(Program::OPENCODE, "auto"),
             fr_core::agent_view::mode_text("auto").unwrap().about
         );
-        assert_eq!(mode_about(Agent::Claude, "nope"), "");
+        assert_eq!(mode_about(Program::CLAUDE, "nope"), "");
     }
 }

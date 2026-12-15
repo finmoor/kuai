@@ -9,7 +9,7 @@ use fr_core::agent::{Fail, Info, Question, State, Status};
 fn session() -> (Arc<Session>, Sink) {
     let session = Session::build(
         "a3".into(),
-        fr_core::agent::Agent::Agy,
+        fr_core::program::Program::AGY,
         "agy".into(),
         "/w#1".into(),
         "/w".into(),
@@ -323,8 +323,10 @@ fn 要先登录时说怎么登录() {
         agent_name(&json!({ "agentInfo": { "name": "kimi" } })),
         "kimi"
     );
-    assert_eq!(Flavor::Generic.args("kimi acp"), ["acp"]);
-    assert_eq!(Flavor::Agy.args("agy --x"), ["acp"]);
+    let kimi = Program::by_id("kimi").unwrap();
+    assert_eq!(acp_args(kimi, "kimi acp"), ["acp"]);
+    assert_eq!(acp_args(Program::ACP, "qwen --acp"), ["--acp"]);
+    assert_eq!(acp_args(Program::AGY, "agy --x"), ["acp"]);
 }
 
 #[test]

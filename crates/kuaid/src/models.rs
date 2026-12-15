@@ -16,7 +16,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::tr;
-use fr_core::task::{self, ArgStyle};
+use fr_core::program::{Models, Program};
+use fr_core::task;
 use fr_core::tasks::{ModelAsk, ModelInfo, ModelList};
 use fr_core::tf;
 use serde_json::Value;
@@ -28,42 +29,46 @@ const KEPT: Duration = Duration::from_secs(600);
 /// 运行 `models` 最多等多久（agy 要去服务器上取，本机 7 秒）
 const WAIT: Duration = Duration::from_secs(45);
 
-type Key = (ArgStyle, String);
+type Key = (Program, String);
 
 static CACHE: Mutex<Option<HashMap<Key, (Instant, ModelList)>>> = Mutex::new(None);
 
-/// 所选程序在这台主机上能用的模型。
+/// 所选程序在这台主机上能用的模型（程序表的 [`Models`]）。
 pub fn list(ask: &ModelAsk) -> Result<ModelList> {
     let prefix = task::program_prefix(&ask.command)
         .context(tr("预设命令为空"))?
         .to_string();
-    // OpenCode 连哪个服务（命令里写的、主机的代理设置要它用自己的）不同，模型也不同：分开存
-    let server = task::opencode_server(&ask.command);
-    let standalone =
-        ask.style == ArgStyle::OpenCode && server.is_empty() && crate::proxy::opencode_standalone();
-    let key = (
-        ask.style,
-        format!(
-            "{prefix}{server}{}",
-            match standalone {
-                true => " --standalone",
-                false => "",
-            }
-        ),
-    );
+    let program = Program::with_args(&ask.command).context(tr("无法列出该程序的模型"))?;
+    let source = (program.spec().term.args.as_ref()).map(|args| args.models);
+    // 连哪个服务（命令里写的、主机的代理设置要它用自己的）不同，模型也不同：分开存
+    let server = match task::server_args(&ask.command) {
+        server if !server.is_empty() => server,
+        _ => match program.spec().term.server.as_ref() {
+            Some(own) if crate::proxy::opencode_standalone() => format!(" {}", own.standalone),
+            _ => String::new(),
+        },
+    };
+    let key = (program, format!("{prefix}{server}"));
     if !ask.refresh
         && let Some(list) = cached(&key)
     {
         return Ok(list);
     }
-    let list = match ask.style {
-        ArgStyle::Codex => codex(&ask.command)?,
-        ArgStyle::OpenCode if standalone => {
-            run_models(&ask.command, "models --standalone", parse_opencode)?
+    let list = match source {
+        Some(Models::CodexCache) => codex(&ask.command)?,
+        Some(Models::OpenCode) => {
+            run_models(&ask.command, &format!("models{server}"), parse_opencode)?
         }
-        ArgStyle::OpenCode => run_models(&ask.command, &format!("models{server}"), parse_opencode)?,
-        ArgStyle::Antigravity => run_models(&ask.command, "models", parse_agy)?,
-        ArgStyle::Claude => bail!(tr("Claude Code 不支持列出模型")),
+        Some(Models::Agy) => {
+            let args = crate::programs::quiet_args(program, "models");
+            run_models(&ask.command, &args, parse_agy)?
+        }
+        Some(Models::ClaudeAliases) | None => {
+            bail!(
+                "{}",
+                tf!("{program} 不支持列出模型", program = program.name)
+            )
+        }
     };
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     cache

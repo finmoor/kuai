@@ -429,7 +429,7 @@ private fun RunTile(task: TaskView?, run: RunView) {
         RunState.ASKING -> RowState.WAITING
         else -> null
     }
-    ToolTile(task?.tool ?: io.github.finmoor.kuai.core.Tool.SHELL, state, terminal = false, size = 34.dp, radius = 10.dp)
+    ToolTile(task?.tool ?: io.github.finmoor.kuai.core.Tool.Shell, state, terminal = false, size = 34.dp, radius = 10.dp)
 }
 
 /**

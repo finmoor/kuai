@@ -31,11 +31,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::agent::{
-    Agent, Answer, Ask, AskKind, Body, Caps, CapsAsk, Changed, Event, Fail, History, HistoryAsk,
-    Idle, Image, Info, Item, ItemStatus, NewImage, Open, Queued, Retry, Set, State, Status,
-    TurnEnd,
+    Answer, Ask, AskKind, Body, Caps, CapsAsk, Changed, Event, Fail, History, HistoryAsk, Idle,
+    Image, Info, Item, ItemStatus, NewImage, Open, Queued, Retry, Set, State, Status, TurnEnd,
 };
 use fr_core::i18n::tr;
+use fr_core::program::{Driver as ChatDriver, Program};
 use fr_core::protocol::{ArchiveReason, Archived, Response, TermInfo};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -247,7 +247,7 @@ pub(crate) trait Driver: Send + Sync {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Meta {
     id: String,
-    agent: Agent,
+    agent: Program,
     #[serde(default)]
     command: String,
     #[serde(default)]
@@ -394,7 +394,7 @@ struct Core {
 
 pub struct Session {
     pub id: String,
-    pub agent: Agent,
+    pub agent: Program,
     command: String,
     key: String,
     cwd: String,
@@ -1324,10 +1324,10 @@ impl Session {
             cwd: self.cwd.clone(),
             name: String::new(),
             title: info.title.clone(),
-            // 别的 ACP 程序记命令里的程序名（归档列表照它画图标、写名字）
-            program: match self.agent {
-                Agent::Acp => fr_core::preset::program_of(&self.command),
-                agent => agent.program().to_string(),
+            // 记命令里的程序名（归档列表照它画图标、写名字；表里没有的 ACP 程序也认得出）
+            program: match fr_core::preset::program_of(&self.command) {
+                program if program.is_empty() => self.agent.bin().to_string(),
+                program => program,
             },
             resume: (!info.session.is_empty()).then(|| info.session.clone()),
             agent: Some(self.agent),
@@ -1510,12 +1510,13 @@ impl Session {
             }
         };
         let sink = self.sink();
-        let driver = match self.agent {
-            Agent::Claude => claude::start(sink, &args),
-            Agent::Codex => codex::start(sink, &args),
-            Agent::OpenCode => opencode::start(sink, &args),
-            Agent::Agy => acp::start(sink, &args, acp::Flavor::Agy),
-            Agent::Acp => acp::start(sink, &args, acp::Flavor::Generic),
+        let driver = match self.agent.driver() {
+            Some(ChatDriver::Claude) => claude::start(sink, &args),
+            Some(ChatDriver::Codex) => codex::start(sink, &args),
+            Some(ChatDriver::OpenCode) => opencode::start(sink, &args),
+            Some(ChatDriver::Agy) => acp::start(sink, &args, self.agent),
+            Some(ChatDriver::Acp) => acp::start(sink, &args, self.agent),
+            None => Err(anyhow::anyhow!(tr("此程序不能开成对话会话"))),
         }?;
         // 启动的时候会话关了（关闭、归档；`Agents::close` 先标 `closed` 再取驱动）：刚起来的程序结束掉，
         // 不再交话
@@ -2191,14 +2192,18 @@ impl Session {
     /// 自动压缩阈值的，到了阈值也先压（它几个会话共用一个服务，阈值设不到会话上）。刚答过、刚压完的
     /// 不再问。
     fn idle_ask(&self, core: &Core, unattended: bool) -> Option<IdlePlan> {
-        if !matches!(self.agent, Agent::Codex | Agent::OpenCode)
+        if !self.agent.driver().is_some_and(ChatDriver::asks_compact)
             || self.skip_idle.swap(false, Ordering::SeqCst)
         {
             return None;
         }
         let used = core.state.info.context.map_or(0, |context| context.used);
         let prefs = core.prefs;
-        if self.agent == Agent::OpenCode && prefs.compact_at > 0 && used >= prefs.compact_at {
+        // 自动压缩阈值设不到会话上的（几个会话共用一个服务）
+        if self.agent.driver() == Some(ChatDriver::OpenCode)
+            && prefs.compact_at > 0
+            && used >= prefs.compact_at
+        {
             return Some(IdlePlan::Compact);
         }
         let idle = now_ms().saturating_sub(last_activity(&core.state.items));
@@ -2539,7 +2544,7 @@ impl Session {
 
     /// 转交出去了（[`Agents::open`] 带 `from`）：结束程序，会话留着（[`Info::handed`]，再说话就在
     /// 这里接着），写一句转给了哪家；这一轮按停下收尾，不再到点自动继续，排着的话作罢。
-    fn retire(self: &Arc<Self>, to: Agent) {
+    fn retire(self: &Arc<Self>, to: &str) {
         // 正在启动的等它起来再结束，不然起来以后又在跑
         let _starting = lock(&self.starting);
         // 排着的话作罢：在对话里留成没送达的
@@ -2581,7 +2586,7 @@ impl Session {
                 end: Some(now),
                 status: ItemStatus::Done,
                 body: Body::Notice {
-                    text: fr_core::tf!("已转交给 {program}", program = to.label()),
+                    text: fr_core::tf!("已转交给 {program}", program = to),
                     warn: false,
                 },
             })));
@@ -2687,8 +2692,8 @@ impl Session {
             idle_ms: Some(core.last_event.elapsed().as_millis() as u64),
             work_ms: core.last_work.map(|at| at.elapsed().as_millis() as u64),
             last,
-            // 通用的 ACP 程序报命令里的程序名，界面照它画图标（Qwen Code、Kimi、Copilot 有自己的）
-            programs: (self.agent == Agent::Acp)
+            // 表里没有的 ACP 程序报命令里的程序名，界面照它画图标
+            programs: (self.agent == Program::ACP)
                 .then(|| vec![fr_core::preset::program_of(&self.command)]),
             agent: Some(fr_core::agent::Brief {
                 ask: (core.state.asks.first())
@@ -2830,7 +2835,7 @@ struct Inner {
     /// `~/.kuai/agents`；单元测试里是 None（不存）
     dir: Option<PathBuf>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
-    caps: Mutex<HashMap<(Agent, String), (Instant, Caps)>>,
+    caps: Mutex<HashMap<(Program, String), (Instant, Caps)>>,
     /// 上一个新会话编号用的数（见 [`Agents::create`]）
     last_id: Mutex<u64>,
     /// 这台主机上最近一句带了设置的话的 [`Prefs`]：没带设置的新会话（手机开的）照它
@@ -3108,16 +3113,17 @@ impl Agents {
         if old.id == session.id {
             bail!(tr("无法转交给自身"));
         }
-        let (items, title, work) = {
+        let (items, title, work, label) = {
             let core = lock(&old.core);
             let info = &core.state.info;
             (
                 core.state.items.clone(),
                 info.title.clone(),
                 info.work.clone(),
+                info.label().to_string(),
             )
         };
-        let mut carried = handoff::carry(&items, old.agent, &old.id);
+        let mut carried = handoff::carry(&items, &label, &old.id);
         if !work.is_empty() {
             let line = fr_core::tf!("之前在此工作树中修改：{dir}", dir = work.as_str());
             carried.preface = format!("{line}\n{}", carried.preface);
@@ -3140,7 +3146,7 @@ impl Agents {
                 .map(|item| item.turn)
                 .max()
                 .unwrap_or(0);
-            let text = handoff::divider(old.agent, carried.messages, carried.full);
+            let text = handoff::divider(&label, carried.messages, carried.full);
             let mut events: Vec<Event> = (carried.items.into_iter())
                 .map(|item| Event::Item(Box::new(item)))
                 .collect();
@@ -3164,7 +3170,8 @@ impl Agents {
             session.apply_quiet(&mut core, events);
         }
         if self.get(from).is_some() {
-            old.retire(session.agent);
+            let name = lock(&session.core).state.info.name.clone();
+            old.retire(session.agent.label(&name));
         }
         crate::daemon::log(&format!("对话会话 {} 转交给 {}", old.id, session.id));
         Ok(())
@@ -3175,20 +3182,20 @@ impl Agents {
     /// 的目录（Claude Code 按目录存记录）。
     pub fn program_items(
         &self,
-        agent: Agent,
+        agent: Program,
         command: &str,
         cwd: &str,
         session: &str,
     ) -> Result<Vec<Item>> {
-        match agent {
-            Agent::Claude => {
+        match agent.driver() {
+            Some(ChatDriver::Claude) => {
                 let path = crate::claude_code::transcript_of(command, cwd, session)
                     .ok_or_else(|| ApiError::not_found(tr("未找到会话记录")))?;
                 transcript::claude_file(&path)
             }
-            Agent::Codex => {
+            Some(ChatDriver::Codex) => {
                 let command = match command.trim() {
-                    "" => Agent::Codex.program(),
+                    "" => agent.bin(),
                     command => command,
                 };
                 transcript::codex_thread(command, self.0.dir.as_deref(), session)
@@ -3208,7 +3215,7 @@ impl Agents {
     /// （已有的——以前用过这个编号——换下一个）。
     fn create(&self, open: &Open) -> Result<Arc<Session>> {
         let command = match open.command.trim() {
-            "" => open.agent.program().to_string(),
+            "" => open.agent.bin().to_string(),
             command => command.to_string(),
         };
         if command.is_empty() {
@@ -3436,7 +3443,7 @@ impl Agents {
     /// （没在运行先启动）。干活时不压。
     pub fn compact(&self, id: &str) -> Result<()> {
         let session = self.session(id)?;
-        if session.agent == Agent::Claude {
+        if session.agent.driver() == Some(ChatDriver::Claude) {
             return session.send("/compact".to_string(), Vec::new()).map(drop);
         }
         if lock(&session.core).state.info.status.busy() {
@@ -3617,7 +3624,7 @@ impl Agents {
     /// `chat.caps`：新建会话页列模型用。开着的会话读到过就用它的，没有就启动程序问一次。
     pub fn caps(&self, ask: &CapsAsk) -> Result<Caps> {
         let command = match ask.command.trim() {
-            "" => ask.agent.program().to_string(),
+            "" => ask.agent.bin().to_string(),
             command => command.to_string(),
         };
         if command.is_empty() {
@@ -3630,12 +3637,14 @@ impl Agents {
         {
             return Ok(caps.clone());
         }
-        let caps = match ask.agent {
-            Agent::Claude => claude::probe(&command)?,
-            Agent::Codex => codex::probe(&command, self.0.dir.as_deref())?,
-            Agent::OpenCode => opencode::probe(&command)?,
-            Agent::Agy => acp::probe(&command, ask.refresh, acp::Flavor::Agy)?,
-            Agent::Acp => acp::probe(&command, ask.refresh, acp::Flavor::Generic)?,
+        let caps = match ask.agent.driver() {
+            Some(ChatDriver::Claude) => claude::probe(&command)?,
+            Some(ChatDriver::Codex) => codex::probe(&command, self.0.dir.as_deref())?,
+            Some(ChatDriver::OpenCode) => opencode::probe(&command)?,
+            Some(ChatDriver::Agy | ChatDriver::Acp) => {
+                acp::probe(&command, ask.refresh, ask.agent)?
+            }
+            None => bail!(tr("此程序不能开成对话会话")),
         };
         lock(&self.0.caps).insert(key, (Instant::now(), caps.clone()));
         Ok(caps)
@@ -3740,14 +3749,14 @@ impl Agents {
     /// 服务启动。没有会话要用的过一会儿结束（各自的 `keep`）。
     pub fn keep_servers(&self) {
         let sessions: Vec<Arc<Session>> = lock(&self.0.sessions).values().cloned().collect();
-        let commands = |agent: Agent| -> Vec<&str> {
+        let commands = |driver: ChatDriver| -> Vec<&str> {
             (sessions.iter())
-                .filter(|session| session.agent == agent)
+                .filter(|session| session.agent.driver() == Some(driver))
                 .map(|session| session.command.as_str())
                 .collect()
         };
-        codex::keep(self.0.dir.as_deref(), &commands(Agent::Codex));
-        opencode::keep(&commands(Agent::OpenCode));
+        codex::keep(self.0.dir.as_deref(), &commands(ChatDriver::Codex));
+        opencode::keep(&commands(ChatDriver::OpenCode));
     }
 }
 
@@ -3840,7 +3849,7 @@ impl Session {
     #[allow(clippy::too_many_arguments)]
     fn build(
         id: String,
-        agent: Agent,
+        agent: Program,
         command: String,
         key: String,
         cwd: String,

@@ -1,8 +1,9 @@
 //! 定时任务的说法：时间怎么写、多久以后、用了多久、各个选项叫什么。桌面端的任务页和命令行共用。
 
 use crate::i18n::{tr, trc};
+use crate::program::Program;
 use crate::schedule::{Schedule, Time, Wall};
-use crate::task::{ArgStyle, Confirm, Launch};
+use crate::task::{Confirm, Launch};
 use crate::tasks::{Missed, Overlap};
 use crate::tf;
 
@@ -145,16 +146,6 @@ pub fn uptime(seconds: u64) -> String {
     }
 }
 
-/// 程序的名字（信任的提示里用：写的是程序，不是预设的名字）。
-pub fn program(style: ArgStyle) -> &'static str {
-    match style {
-        ArgStyle::Claude => "Claude Code",
-        ArgStyle::Codex => "Codex",
-        ArgStyle::OpenCode => "OpenCode",
-        ArgStyle::Antigravity => "Antigravity CLI",
-    }
-}
-
 /// 没选仓库的任务运行的目录，给人看的写法（`~/.kuai/tasks/<dir>`）。
 pub fn task_dir(dir: &str) -> String {
     format!("~/.kuai/tasks/{dir}")
@@ -260,23 +251,32 @@ pub fn confirm(confirm: Confirm) -> &'static str {
     }
 }
 
-/// 「需要确认时」选项下面的说明。各工具的做法不全一样：Codex 的「自动接受文件修改」是工作区
-/// 沙箱加从不询问（`-s workspace-write -a never`），命令也直接跑，越界的由沙箱拦下。`root`：任务所在
-/// 主机的常驻进程以 root 运行（Claude Code 这时不许「全部跳过」）。
-pub fn confirm_tip(style: Option<ArgStyle>, confirm: Confirm, root: bool) -> &'static str {
-    match (style, confirm) {
-        (Some(ArgStyle::Claude), Confirm::SkipAll) if root => {
-            tr("Claude Code 以 root 运行时不能跳过全部确认，保存时改为「按程序设置」。")
+/// 「需要确认时」选项下面的说明：程序表里这家做法不一样的照表（[`crate::program::Args::confirm_notes`]）。
+/// `root`：任务所在主机的常驻进程以 root 运行（有的程序这时不许「全部跳过」）。
+pub fn confirm_tip(program: Option<Program>, confirm: Confirm, root: bool) -> String {
+    let args = program.and_then(|program| program.spec().term.args.as_ref());
+    if let (Some(program), Some(args)) = (program, args) {
+        if confirm == Confirm::SkipAll && root && args.no_root_skip {
+            return tf!(
+                "{program} 以 root 运行时不能跳过全部确认，保存时改为「按程序设置」。",
+                program = program.name
+            );
         }
-        (Some(ArgStyle::Codex), Confirm::AcceptEdits) => {
-            tr("仓库内修改文件和运行命令无需确认；仓库外写入和联网将被直接拦截。")
+        let index = Confirm::CHOICES
+            .iter()
+            .position(|choice| *choice == confirm);
+        if let Some(note) = index.and_then(|index| args.confirm_notes[index]) {
+            return tr(note).to_string();
         }
-        (_, Confirm::Default) => tr("沿用程序设置；需要确认时等待响应。"),
-        (_, Confirm::ReadOnly) => tr("不修改文件，不运行会造成改动的命令。"),
-        (_, Confirm::AcceptEdits) => tr("修改仓库内的文件无需确认，其他命令仍需确认。"),
-        (_, Confirm::Auto) => tr("程序自动判断是否需要确认。"),
-        (_, Confirm::SkipAll) => tr("不经确认执行任何命令。仅在隔离环境中使用。"),
     }
+    match confirm {
+        Confirm::Default => tr("沿用程序设置；需要确认时等待响应。"),
+        Confirm::ReadOnly => tr("不修改文件，不运行会造成改动的命令。"),
+        Confirm::AcceptEdits => tr("修改仓库内的文件无需确认，其他命令仍需确认。"),
+        Confirm::Auto => tr("程序自动判断是否需要确认。"),
+        Confirm::SkipAll => tr("不经确认执行任何命令。仅在隔离环境中使用。"),
+    }
+    .to_string()
 }
 
 pub fn missed(missed: Missed) -> &'static str {

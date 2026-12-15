@@ -5,7 +5,7 @@
 //! [`FULL`] 条消息的原文，更早的只列要点（用户说过的话、改过的文件），要全文时用 `kuai session
 //! capture` 读原会话。原会话的程序结束、标「已转交」（`Session::retire`）。
 
-use fr_core::agent::{Agent, Body, CARRIED, Item, ItemStatus};
+use fr_core::agent::{Body, CARRIED, Item, ItemStatus};
 use fr_core::i18n::{tr, trc};
 use fr_core::tf;
 
@@ -56,7 +56,7 @@ fn cut(text: &str, max: usize) -> String {
 }
 
 /// 从原会话（`from` 家的程序，Kuai 的编号 `id`）的条目里算出要带过去的。
-pub(super) fn carry(items: &[Item], from: Agent, id: &str) -> Carried {
+pub(super) fn carry(items: &[Item], from: &str, id: &str) -> Carried {
     let picked: Vec<(&Item, String)> = (items.iter())
         .filter_map(|item| Some((item, message(item)?)))
         .collect();
@@ -64,7 +64,7 @@ pub(super) fn carry(items: &[Item], from: Agent, id: &str) -> Carried {
     let (earlier, recent) = picked.split_at(picked.len() - full);
     let mut out = tf!(
         "以下是此前在 {program} 中的对话（共 {n} 条消息），请接着做。",
-        program = from.label(),
+        program = from,
         n = picked.len()
     );
     out.push('\n');
@@ -122,7 +122,7 @@ pub(super) fn carry(items: &[Item], from: Agent, id: &str) -> Carried {
     for (item, text) in recent {
         let who = match item.body {
             Body::User { .. } => trc("转交", "用户"),
-            _ => from.label(),
+            _ => from,
         };
         out.push_str(&format!("【{who}】\n{}\n\n", cut(text, MESSAGE_MAX)));
     }
@@ -148,17 +148,17 @@ fn carried_item(item: &Item) -> Item {
 }
 
 /// 新会话开头那条提示：从哪家转来、带了多少。
-pub(super) fn divider(from: Agent, messages: usize, full: usize) -> String {
+pub(super) fn divider(from: &str, messages: usize, full: usize) -> String {
     match messages > full {
         true => tf!(
             "已从 {program} 转交 · {n} 条消息（{full} 条完整）",
-            program = from.label(),
+            program = from,
             n = messages,
             full
         ),
         false => tf!(
             "已从 {program} 转交 · {n} 条消息",
-            program = from.label(),
+            program = from,
             n = messages
         ),
     }
@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn 几条消息全带原文() {
         let items = vec![user("u1", 1, "修一下合计"), reply("m1", 2, "已修改")];
-        let carried = carry(&items, Agent::Claude, "a1");
+        let carried = carry(&items, "Claude", "a1");
         assert_eq!((carried.messages, carried.full), (2, 2));
         let text = &carried.preface;
         assert!(text.starts_with("以下是此前在 Claude 中的对话（共 2 条消息），请接着做。"));
@@ -221,7 +221,7 @@ mod tests {
         assert!(text.ends_with("新的请求："), "{text}");
         assert_eq!(carried.items[0].id, "h-u1");
         assert!(carried.items.iter().all(Item::carried));
-        assert_eq!(divider(Agent::Claude, 2, 2), "已从 Claude 转交 · 2 条消息");
+        assert_eq!(divider("Claude", 2, 2), "已从 Claude 转交 · 2 条消息");
     }
 
     #[test]
@@ -246,7 +246,7 @@ mod tests {
                 ));
             }
         }
-        let carried = carry(&items, Agent::Codex, "a9");
+        let carried = carry(&items, "Codex", "a9");
         assert_eq!((carried.messages, carried.full), (60, 20));
         let text = &carried.preface;
         assert!(
@@ -263,7 +263,7 @@ mod tests {
         assert!(text.contains("【Codex】\n回复 29"), "{text}");
         assert!(!text.contains("【用户】\n第 19 句"), "{text}");
         assert_eq!(
-            divider(Agent::Codex, 60, 20),
+            divider("Codex", 60, 20),
             "已从 Codex 转交 · 60 条消息（20 条完整）"
         );
     }
@@ -273,7 +273,7 @@ mod tests {
         let mut running = reply("m1", 5, &"字".repeat(MESSAGE_MAX + 10));
         running.status = ItemStatus::Running;
         running.end = None;
-        let carried = carry(&[running], Agent::Claude, "a1");
+        let carried = carry(&[running], "Claude", "a1");
         assert_eq!(carried.items[0].status, ItemStatus::Stopped);
         assert_eq!(carried.items[0].end, Some(5));
         assert!(carried.preface.contains("…（已截断）"));

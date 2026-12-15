@@ -8,7 +8,7 @@ use fr_core::agent::{Fail, Info, State, Status};
 fn session() -> (Arc<Session>, Sink) {
     let session = Session::build(
         "a2".into(),
-        fr_core::agent::Agent::Codex,
+        fr_core::program::Program::CODEX,
         "codex".into(),
         "/w#1".into(),
         "/w".into(),

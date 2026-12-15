@@ -87,7 +87,7 @@ pub fn current() -> Option<Proxy> {
 }
 
 /// 设了代理，并且选了 OpenCode 以 `--standalone` 启动：kuaid 输入 OpenCode 的命令、列它的模型时
-/// 加上（[`fr_core::task::opencode_standalone`]）。
+/// 加上（[`fr_core::task::standalone`]）。
 pub fn opencode_standalone() -> bool {
     let setting = setting();
     setting.proxy.is_some() && setting.opencode_standalone
@@ -183,7 +183,7 @@ pub fn env_prefix(opened: Option<&Proxy>, shell: fr_core::task::Shell) -> String
 pub fn adjust(launch: &fr_core::task::Launch) -> fr_core::task::Launch {
     let mut launch = launch.clone();
     if opencode_standalone() {
-        launch.command = fr_core::task::opencode_standalone(&launch.command);
+        launch.command = fr_core::task::standalone(&launch.command);
     }
     launch
 }

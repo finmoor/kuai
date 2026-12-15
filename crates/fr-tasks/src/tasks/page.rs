@@ -1197,7 +1197,7 @@ impl TaskPage {
                 )
                 .child(div().flex_1().min_w_0().whitespace_normal().child(tf!(
                     "{program} 尚未信任 {repo}，运行将等待确认。",
-                    program = text::program(key.style),
+                    program = key.program.name,
                     repo = repo.to_string()
                 )))
                 .child(
@@ -1539,10 +1539,8 @@ impl TaskPage {
                 .into_any_element(),
         };
         // Antigravity CLI 的模型名里带了档位的，写那一档（任务里存的思考深度是空的）
-        let in_model = task
-            .preset
-            .style
-            .and_then(|style| style.effort_in_model(&task.model));
+        let in_model = (fr_core::program::Program::with_args(&task.preset.command))
+            .and_then(|program| program.effort_in_model(&task.model));
         let effort = match task.custom {
             true => in_command(),
             false => value(
@@ -1765,7 +1763,7 @@ impl TaskPage {
         if runs.is_empty() {
             // AI 程序第一次在一个仓库里运行时先问信任不信任这个文件夹（OpenCode 不问）：没人在场的运行
             // 会停在那里。连着时常驻进程替程序信任（选了仓库又没信任的，上面有一条提示），不用再说
-            let asks = task.style().is_some_and(|style| style.asks_trust())
+            let asks = task.program().is_some_and(|program| program.asks_trust())
                 && app.live_conn(machine).is_none();
             let empty = match asks {
                 true => tr("暂无运行记录。首次运行可能需要确认信任目录。"),

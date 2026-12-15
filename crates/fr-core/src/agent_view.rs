@@ -10,10 +10,11 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::agent::{
-    Agent, Ask, AskKind, Body, ChoiceKind, EditOp, Fail, Hunk, Item, ItemStatus, Model, Retry,
+    Ask, AskKind, Body, ChoiceKind, EditOp, Fail, Hunk, Item, ItemStatus, Model, Retry,
     SILENT_AFTER, TIER_STANDARD, Tier, TodoState, ToolClass, TurnEnd,
 };
 use crate::i18n::{tr, tr_key, trc};
+use crate::program::Program;
 use crate::tf;
 
 /// 过程里的一行：一条，或者连着的几条读取、改文件合成一行（值是条目在 `items` 里的位置）。
@@ -463,13 +464,8 @@ pub fn fail_label(fail: Fail) -> &'static str {
 }
 
 /// 在终端里重新登录：命令行程序的名字、命令；没有（经 ACP 登录的）是 None。
-fn login_command(agent: Agent) -> Option<(&'static str, &'static str)> {
-    match agent {
-        Agent::Claude => Some(("Claude Code", "claude auth login")),
-        Agent::Codex => Some(("Codex", "codex login")),
-        Agent::OpenCode => Some(("OpenCode", "opencode auth login")),
-        Agent::Agy | Agent::Acp => None,
-    }
+fn login_command(program: Program) -> Option<(&'static str, &'static str)> {
+    Some((program.name, program.setup.login?))
 }
 
 /// 出错那一条第二行的原话：`API Error: 529 {"type":"error","error":{…,"message":"Overloaded"}}`
@@ -502,7 +498,7 @@ pub fn error_detail(text: &str) -> String {
 
 /// 出错那一条的第一行（原因）；没归类的、用量上限（见 [`limit_reached`]）是 None：照原话显示。
 /// `program` 是界面上的程序名（[`crate::agent::Info::label`]）。
-pub fn error_title(body: &Body, agent: Agent, program: &str) -> Option<String> {
+pub fn error_title(body: &Body, agent: Program, program: &str) -> Option<String> {
     let Body::Error {
         text,
         fail,
@@ -547,7 +543,7 @@ pub enum Remedy {
 }
 
 /// 出错那一条给什么按钮：请求失败、执行失败的重试，上下文满了的压缩（程序能压缩的才给）。
-pub fn remedy(body: &Body, agent: Agent) -> Option<Remedy> {
+pub fn remedy(body: &Body, agent: Program) -> Option<Remedy> {
     let Body::Error { fail, .. } = body else {
         return None;
     };
@@ -560,8 +556,8 @@ pub fn remedy(body: &Body, agent: Agent) -> Option<Remedy> {
 }
 
 /// 程序能不能由 Kuai 叫它压缩对话（ACP 没有通用的压缩命令）。
-pub fn can_compact(agent: Agent) -> bool {
-    matches!(agent, Agent::Claude | Agent::Codex | Agent::OpenCode)
+pub fn can_compact(agent: Program) -> bool {
+    agent.driver().is_some_and(crate::program::Driver::compacts)
 }
 
 /// 到了哪一项用量上限：「已达到 5 小时用量上限」。`limit` 是 [`crate::agent::Limit::name`] 的编号。
@@ -1275,28 +1271,12 @@ pub fn mode_text(id: &str) -> Option<&'static ModeText> {
     MODES.iter().find(|mode| mode.id == id)
 }
 
-/// 模式的说明，照各家自己的客户端：Claude、Codex 照各自桌面版的模式菜单，OpenCode 照它两个主代理
-/// （build、plan）的说明，Codex 的「每次询问」（`untrusted`）照它命令行的帮助，Antigravity 照它 ACP
-/// 报的模式说明。其余用 [`MODES`] 里的。返回的是译文的键（用 [`tr`] 写出来）。
-pub fn mode_about(agent: Agent, id: &str) -> &'static str {
-    match (agent, id) {
-        (Agent::Claude, "supervised") => tr_key("使用新工具、打开新网站前先询问。"),
-        (Agent::Claude, "edits") => tr_key("自动接受所有文件修改。"),
-        (Agent::Claude, "plan") => tr_key("先制定计划，再修改文件。"),
-        (Agent::Claude, "auto") => tr_key("仅在操作可能不安全时询问。"),
-        (Agent::Claude, "full") => tr_key("从不询问，包括不安全的操作。"),
-        (Agent::Codex, "supervised") => tr_key("仅可信命令（如 ls、cat）直接运行，其余先询问。"),
-        (Agent::Codex, "edits") => tr_key("修改工作区外的文件或联网前先询问。"),
-        (Agent::Codex, "auto") => tr_key("仅在操作可能不安全时询问。"),
-        (Agent::Codex, "full") => tr_key("联网及访问主机文件均不受限。"),
-        (Agent::OpenCode, "edits") => tr_key("默认代理，按配置的权限执行工具。"),
-        (Agent::OpenCode, "plan") => tr_key("只读代理，只规划，不修改文件。"),
-        (Agent::Agy, "supervised") => tr_key("按权限设置，编辑文件和运行命令前先询问。"),
-        (Agent::Agy, "edits") => tr_key("工作区内的文件修改直接接受。"),
-        (Agent::Agy, "auto") => tr_key("修改和安全的命令直接执行，不可撤销的操作前先询问。"),
-        (Agent::Agy, "plan") => tr_key("先制定计划，再执行。"),
-        _ => mode_text(id).map_or("", |mode| mode.about),
-    }
+/// 模式的说明，照各家自己的客户端（程序表的 [`crate::program::Chat::mode_notes`]）；没写的用 [`MODES`]
+/// 里的。返回的是译文的键（用 [`tr`] 写出来）。
+pub fn mode_about(program: Program, id: &str) -> &'static str {
+    (program.mode_note(id))
+        .or_else(|| mode_text(id).map(|mode| mode.about))
+        .unwrap_or("")
 }
 
 /// 速度档写成字：标准、快速（Codex 的 `priority`、Claude 的 `fast`）、极速（`ultrafast`）；别的照
@@ -1614,7 +1594,7 @@ mod tests {
             limit: String::new(),
             resets: None,
         };
-        let title = |body: &Body| error_title(body, Agent::Claude, "Claude");
+        let title = |body: &Body| error_title(body, Program::CLAUDE, "Claude");
         assert_eq!(
             title(&failure(Fail::Overloaded, 10)).as_deref(),
             Some("请求失败：服务器过载 · 已重试 10 次")
@@ -1645,7 +1625,7 @@ mod tests {
         assert_eq!(fold_label(End::Failed(12_000), 0), "失败 · 12 秒");
         assert_eq!(fold_label(End::Failed(40), 0), "失败");
         assert_eq!(
-            error_title(&failure(Fail::Auth, 0), Agent::Acp, "Qwen Code").as_deref(),
+            error_title(&failure(Fail::Auth, 0), Program::ACP, "Qwen Code").as_deref(),
             Some("Qwen Code 登录已失效，请重新登录。")
         );
         let compaction = Body::failure(
@@ -1659,15 +1639,15 @@ mod tests {
         // 认不出的照原话，不另写一行
         assert_eq!(title(&Body::error("boom")), None);
         assert_eq!(
-            remedy(&failure(Fail::Network, 3), Agent::Codex),
+            remedy(&failure(Fail::Network, 3), Program::CODEX),
             Some(Remedy::Retry)
         );
         assert_eq!(
-            remedy(&failure(Fail::ContextFull, 0), Agent::OpenCode),
+            remedy(&failure(Fail::ContextFull, 0), Program::OPENCODE),
             Some(Remedy::Compact)
         );
-        assert_eq!(remedy(&failure(Fail::ContextFull, 0), Agent::Agy), None);
-        assert_eq!(remedy(&failure(Fail::Auth, 0), Agent::Claude), None);
+        assert_eq!(remedy(&failure(Fail::ContextFull, 0), Program::AGY), None);
+        assert_eq!(remedy(&failure(Fail::Auth, 0), Program::CLAUDE), None);
     }
 
     #[test]

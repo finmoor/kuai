@@ -11,6 +11,7 @@ use anyhow::{Context as _, Result};
 use fr_core::agent::{self, Body, Event as ChatEvent, Status};
 use fr_core::events::{Event, Items, Subscribe, Topic};
 use fr_core::i18n::{tr, trc};
+use fr_core::program::{Driver, Program};
 use fr_core::protocol::{
     ArchiveReason, Archived, HookState, SessionKind, SessionStart, TermExit, TermInfo, TermLaunch,
     TermOpened, method as m,
@@ -1091,47 +1092,41 @@ fn start_input(
 
 // ---------- chat ----------
 
-/// 程序（claude、codex、opencode、agy）或能开成对话的预设：哪家和交给 kuaid 的命令（写程序名时
-/// 命令空着，用程序名）。预设运行的不是这四家时，填了「ACP 命令」的照 ACP 开（[`Preset::chat_agent`]）。
+/// 程序（程序表里能开对话的编号：claude、qwen 这些）或能开成对话的预设：哪家和交给 kuaid 的命令。
+/// 写程序编号时照表（走 ACP 的拼上表里的参数，别的空着用程序名）。
 ///
-/// 预设优先：内置预设的编号就是程序名（`claude`），用户改过它的命令（换了配置目录、可执行文件）时，
-/// 和桌面端一样照改过的运行；没有这个预设才按程序名。
+/// 预设优先：内置预设的编号就是程序编号（`claude`），用户改过它的命令（换了配置目录、可执行文件）时，
+/// 和桌面端一样照改过的运行；没有这个预设才按程序编号（[`Preset::chat_program`]）。
 ///
-/// [`Preset::chat_agent`]: fr_core::preset::Preset::chat_agent
-fn resolve_program(client: &mut Client, query: &str) -> Result<(agent::Agent, String)> {
-    const NAMED: [(&str, agent::Agent); 4] = [
-        ("claude", agent::Agent::Claude),
-        ("codex", agent::Agent::Codex),
-        ("opencode", agent::Agent::OpenCode),
-        ("agy", agent::Agent::Agy),
-    ];
+/// [`Preset::chat_program`]: fr_core::preset::Preset::chat_program
+fn resolve_program(client: &mut Client, query: &str) -> Result<(Program, String)> {
     let store = client.store()?;
     let known = (fr_core::preset::resolved(&store).iter())
         .any(|preset| preset.id == query || preset.name.to_lowercase() == query.to_lowercase());
     if !known {
-        return match NAMED
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(query))
-        {
-            Some((_, agent)) => Ok((*agent, String::new())),
-            None => Err(out::usage(tf!("未找到程序或预设：{name}", name = query))),
+        let program = Program::by_id(&query.to_lowercase())
+            .filter(|program| program.chat.is_some() && *program != Program::ACP)
+            .ok_or_else(|| out::usage(tf!("未找到程序或预设：{name}", name = query)))?;
+        let command = match program.spec().chat.as_ref() {
+            Some(chat) if program.driver() == Some(Driver::Acp) => std::iter::once(program.bin())
+                .chain(chat.acp.iter().copied())
+                .collect::<Vec<_>>()
+                .join(" "),
+            _ => String::new(),
         };
+        return Ok((program, command));
     }
     let preset = find_preset(&store, query)?;
-    let agent = preset.chat_agent().ok_or_else(|| {
+    let program = preset.chat_program().ok_or_else(|| {
         out::usage(tf!(
-            "预设「{name}」须运行 Claude、Codex、OpenCode 或 Antigravity CLI，或填写 ACP 命令",
+            "预设「{name}」运行的程序不能开成对话，请填写 ACP 命令",
             name = preset.name.as_str()
         ))
     })?;
-    // 经 `--host` 连的主机可能还是旧版：它读不了通用的 ACP 程序，问模型、开会话前先说清楚要更新
-    if agent == agent::Agent::Acp {
-        client.require(fr_core::protocol::CAP_ACP)?;
-    }
-    Ok((agent, preset.chat_command()))
+    Ok((program, preset.chat_command()))
 }
 
-/// `session new --chat`：程序（claude、codex、opencode、agy）或运行其中之一的预设。`--wait` 时首条消息
+/// `session new --chat`：程序（见 [`resolve_program`]）或能开成对话的预设。`--wait` 时首条消息
 /// 在开好以后再发，等这一轮的回复（同 `send --wait`）；新会话的编号写在标准错误（`--json` 时是
 /// 第一行）。
 fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
@@ -1163,7 +1158,7 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
             if !ids.is_empty() && !ids.contains(&mode.id()) {
                 return Err(out::usage(tf!(
                     "{program} 不支持权限模式 {mode}，可用：{modes}",
-                    program = agent.label(),
+                    program = agent.label(""),
                     mode = mode.id(),
                     modes = ids.join(", ")
                 )));

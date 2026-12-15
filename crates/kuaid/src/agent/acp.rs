@@ -26,6 +26,7 @@ use fr_core::agent::{
     ItemStatus, Mode, Model, Set, Status, Todo, TodoState, ToolClass, TurnEnd,
 };
 use fr_core::i18n::tr;
+use fr_core::program::{Driver as ChatDriver, Program};
 use serde_json::{Value, json};
 
 use super::{Delivery, Driver, Message, Sink, StartArgs, lock, now_ms};
@@ -36,8 +37,8 @@ const HANDSHAKE_WAIT: Duration = Duration::from_secs(90);
 /// 命令、工具的输出最多留这么多（尾部）
 const OUTPUT_MAX: usize = 64 * 1024;
 
-/// 哪种 ACP 程序。Antigravity CLI 有几处自己的写法（`agy acp` 启动、思考深度写在模型名里、新建会话页
-/// 问 `agy models`、默认用 `auto`），照它原来的；别的照协议本身读。
+/// 哪种 ACP 程序（程序表的 [`Driver`]）。Antigravity CLI 有几处自己的写法（思考深度写在模型名里、新建
+/// 会话页问 `agy models`、默认用 `auto`），照它原来的；别的照协议本身读。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Flavor {
     #[default]
@@ -47,12 +48,19 @@ pub(crate) enum Flavor {
 }
 
 impl Flavor {
-    /// 启动程序时跟在程序后面的参数：agy 是 `acp`，别的是预设里 ACP 命令写的参数。
-    fn args(self, command: &str) -> Vec<String> {
-        match self {
-            Flavor::Agy => vec!["acp".to_string()],
-            Flavor::Generic => fr_core::task::program_args(command),
+    fn of(program: Program) -> Flavor {
+        match program.driver() {
+            Some(ChatDriver::Agy) => Flavor::Agy,
+            _ => Flavor::Generic,
         }
+    }
+}
+
+/// 启动程序时跟在程序后面的参数：agy 的命令是终端预设的，照程序表（`acp`）；别的是 ACP 命令里写的。
+fn acp_args(program: Program, command: &str) -> Vec<String> {
+    match (Flavor::of(program), program.spec().chat.as_ref()) {
+        (Flavor::Agy, Some(chat)) => chat.acp.iter().map(|arg| arg.to_string()).collect(),
+        _ => fr_core::task::program_args(command),
     }
 }
 
@@ -804,10 +812,10 @@ struct Proc {
 }
 
 /// 启动程序（还没握手）。
-fn launch(start: &StartArgs, flavor: Flavor) -> Result<Proc> {
+fn launch(start: &StartArgs, program: Program) -> Result<Proc> {
     let (tree, pipes) = crate::launch_env::spawn(
         &start.command,
-        &flavor.args(&start.command),
+        &acp_args(program, &start.command),
         &start.cwd,
         &[],
         &super::kuai_env(start),
@@ -830,10 +838,11 @@ fn launch(start: &StartArgs, flavor: Flavor) -> Result<Proc> {
 fn shake(
     sink: &Sink,
     start: &StartArgs,
-    flavor: Flavor,
+    program: Program,
     cwd: &str,
     proc: &mut Proc,
 ) -> Result<Shaken> {
+    let flavor = Flavor::of(program);
     let initialize = |proc: &mut Proc| {
         // 通用的程序握手时问人的，卡片放进这个会话（agy 没说支持提问，照原来的）
         if flavor == Flavor::Generic {
@@ -878,7 +887,7 @@ fn shake(
                 if done == login::Done::Restart {
                     // 先结束原来的再起新的：有的程序同时只让开一个
                     proc.killer.end();
-                    *proc = launch(start, flavor)?;
+                    *proc = launch(start, program)?;
                     init = initialize(proc)?;
                 }
             }
@@ -891,7 +900,8 @@ fn shake(
     })
 }
 
-pub(crate) fn start(sink: Sink, start: &StartArgs, flavor: Flavor) -> Result<Arc<dyn Driver>> {
+pub(crate) fn start(sink: Sink, start: &StartArgs, program: Program) -> Result<Arc<dyn Driver>> {
+    let flavor = Flavor::of(program);
     // 程序报自己的名字前（没装、握手失败的）先叫命令里的程序名，不叫「ACP」
     if flavor == Flavor::Generic && sink.current().name.is_empty() {
         let program = fr_core::preset::program_of(&start.command);
@@ -902,8 +912,8 @@ pub(crate) fn start(sink: Sink, start: &StartArgs, flavor: Flavor) -> Result<Arc
         Flavor::Agy => start.cwd.to_string_lossy().to_string(),
         Flavor::Generic => tidy_path(&start.cwd).to_string_lossy().to_string(),
     };
-    let mut proc = launch(start, flavor)?;
-    let shaken = shake(&sink, start, flavor, &cwd, &mut proc);
+    let mut proc = launch(start, program)?;
+    let shaken = shake(&sink, start, program, &cwd, &mut proc);
     let Proc {
         tree,
         killer,
@@ -1280,12 +1290,11 @@ fn keep_tail(from: impl std::io::Read, tail: &Mutex<Vec<String>>, decode: fn(&[u
 /// `refresh`：不用存着的，重新问程序），不开会话：`session/new` 会在程序那边留下一个会话。别的程序
 /// 没有列模型的命令，只能照协议问：支持 `session/options` 的问它（不开会话），不然开一个会话读完
 /// 就关（支持 `session/close` 的先关）。
-pub(crate) fn probe(command: &str, refresh: bool, flavor: Flavor) -> Result<Caps> {
-    if flavor == Flavor::Generic {
+pub(crate) fn probe(command: &str, refresh: bool, program: Program) -> Result<Caps> {
+    if Flavor::of(program) == Flavor::Generic {
         return probe_session(command);
     }
     let list = crate::models::list(&fr_core::tasks::ModelAsk {
-        style: fr_core::task::ArgStyle::Antigravity,
         command: command.to_string(),
         refresh,
     })?;
@@ -1304,7 +1313,8 @@ pub(crate) fn probe(command: &str, refresh: bool, flavor: Flavor) -> Result<Caps
 fn probe_session(command: &str) -> Result<Caps> {
     let home = std::path::PathBuf::from(fr_core::dir::home());
     let flavor = Flavor::Generic;
-    let (tree, pipes) = crate::launch_env::spawn(command, &flavor.args(command), &home, &[], &[])?;
+    let args = fr_core::task::program_args(command);
+    let (tree, pipes) = crate::launch_env::spawn(command, &args, &home, &[], &[])?;
     let killer = tree.killer();
     std::thread::spawn(move || {
         let _ = tree.wait();

@@ -10,6 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use fr_core::program::Program;
 use fr_core::quota as q;
 use fr_ui::quota_state::{Book, span_used};
 use gpui_kit::component::skeleton::Skeleton;
@@ -34,7 +35,7 @@ const ROW_SHUT: f32 = 22.;
 const COLUMN: f32 = 40.;
 
 /// 界面上认一个订阅用的：程序加名字（kuaid 合并以后第一个预设的名字）。
-type Key = (q::Program, String);
+type Key = (Program, String);
 
 /// 这一块现在画成什么样。
 enum View {
@@ -173,14 +174,7 @@ fn mark(host: &str, key: &Key, size: f32, cx: &App) -> Div {
         .find(|preset| preset.name == key.1 && !preset.icon.is_empty());
     let (icon, hue) = match preset {
         Some(preset) => (preset.icon, preset.hue),
-        None => {
-            let icon = match key.0 {
-                q::Program::Claude => "claude-code",
-                q::Program::Codex => "openai",
-                q::Program::Agy => "antigravity",
-            };
-            (icon.to_string(), None)
-        }
+        None => (key.0.spec().logo.unwrap_or("bot").to_string(), None),
     };
     h_flex().flex_none().size(px(15.)).justify_center().child(
         presets::icon(&icon)

@@ -400,20 +400,11 @@ pub(super) fn handle(
             }
         }
         m::SESSION_LIST => {
-            let mut items = shared.terms.sessions();
-            let hidden = shared.events.hidden(conn.id);
-            items.retain(|info| {
-                (info.agent.as_ref()).is_none_or(|brief| !hidden.contains(&brief.agent.wire()))
-            });
+            let items = shared.terms.sessions();
             conn.reply(id, Ok(json!({ "items": items })));
         }
         m::ARCHIVE_LIST => {
-            let mut items = shared.archive.list();
-            let hidden = shared.events.hidden(conn.id);
-            items.retain(|info| {
-                info.agent
-                    .is_none_or(|agent| !hidden.contains(&agent.wire()))
-            });
+            let items = shared.archive.list();
             conn.reply(id, Ok(json!({ "items": items })));
         }
         m::SESSION_SET => {
@@ -782,7 +773,6 @@ pub(super) fn handle(
             }
             let lang = Lang::parse(&ask.lang);
             *conn.lang.locked() = lang;
-            (shared.events).set_hidden(conn.id, Agent::hidden_for(&ask.client, &ask.agents));
             *conn.client.locked() = ask.client.clone();
             // 握手时说的语言马上就用：版本对不上的错误也照它的语言写
             let _lang = fr_core::i18n::scoped(lang);

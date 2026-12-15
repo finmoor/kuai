@@ -10,6 +10,7 @@
 
 use crate::sync::LockExt as _;
 use fr_core::i18n::tr;
+use fr_core::program::{Finder, Program};
 use fr_core::protocol::ApiError;
 use fr_core::tf;
 use std::collections::{HashMap, HashSet};
@@ -45,9 +46,6 @@ const CODEX_TAIL: usize = 64 * 1024;
 const RETIRED_KEEP: usize = 256;
 /// 不在跑了以后这么久之内写的还算它的（Codex 退出时最后写一次）
 const RETIRED_SLACK: Duration = Duration::from_secs(15);
-
-/// 认作 AI 程序的进程名（去掉 `.exe`、小写）。
-const AGENTS: [&str; 5] = ["claude", "codex", "opencode", "agy", "gemini"];
 
 /// 常驻进程意外退出时在跑、里面跑着 AI 程序的会话（[`Archive::recover`] 交给 `crate::doze`）。
 pub struct Recovered {
@@ -177,7 +175,7 @@ impl State {
     /// 不再记这个会话：认过的 Codex 会话号记进 `retired`。
     fn drop_live(&mut self, term: &str) -> Option<Live> {
         let live = self.live.remove(term)?;
-        if live.program == "codex"
+        if live.program == Program::CODEX.bin()
             && let Some(id) = &live.resume
         {
             self.retired.insert(id.clone(), SystemTime::now());
@@ -551,7 +549,7 @@ impl Archive {
         let mut state = self.state.locked();
         let mut changed = false;
         for stored in state.list.iter_mut() {
-            if stored.info.program != "codex" || stored.info.agent.is_some() {
+            if stored.info.program != Program::CODEX.bin() || stored.info.agent.is_some() {
                 continue;
             }
             let Some(parent) =
@@ -750,10 +748,10 @@ impl Archive {
                 .find_map(|name| agent_of(name));
             // 换了程序：上一个的会话号接不上这一个
             if let Some(agent) = agent
-                && live.program != agent
+                && live.program != agent.bin()
             {
                 live = Live {
-                    program: agent.to_string(),
+                    program: agent.bin().to_string(),
                     resume: None,
                     dir: None,
                     since: None,
@@ -779,15 +777,17 @@ impl Archive {
                 }
             }
             // Linux 上读得到进程的工作目录（Claude Code 的按它登记的，见下面）
+            let finder = agent.and_then(|agent| agent.term.finder);
             if let (Some(agent), Some(shell)) = (agent, shell)
-                && agent != "claude"
+                && finder != Some(Finder::Claude)
                 && let Some(dir) = agent_cwd(&procs, shell, agent)
             {
                 live.dir = Some(dir);
             }
             let cwd = live.dir.clone().unwrap_or_else(|| session.cwd.clone());
-            match (agent, shell) {
-                (Some("claude"), Some(shell)) => {
+            // 认会话号（程序表的 [`Finder`]）
+            match (finder, shell) {
+                (Some(Finder::Claude), Some(shell)) => {
                     let found = crate::claude_code::find(&crate::claude_code::claude_dir(), shell);
                     if let Some((dir, _, registered)) = found
                         && fr_core::claude_code::valid_session(&registered.session)
@@ -801,8 +801,8 @@ impl Archive {
                         live.dir = Some(registered.cwd).filter(|cwd| !cwd.is_empty());
                     }
                 }
-                (Some("codex"), shell) => {
-                    let taken = self.taken("codex", &session.id);
+                (Some(Finder::Codex), shell) => {
+                    let taken = self.taken(&live.program, &session.id);
                     // 读过的记录只有这个线程用：拿出来用完放回去，读文件时不拿着锁
                     let (retired, mut scan) = {
                         let mut state = self.state.locked();
@@ -817,7 +817,7 @@ impl Archive {
                         live.resume = Some(id);
                     }
                 }
-                (Some("agy"), Some(shell)) => {
+                (Some(Finder::Agy), Some(shell)) => {
                     let dir = crate::resume::agy_dir();
                     let before = live.agy.as_ref().map(|log| log.pid());
                     let found =
@@ -830,7 +830,7 @@ impl Archive {
                         None => {}
                     }
                 }
-                (Some("opencode"), Some(shell)) => {
+                (Some(Finder::OpenCode), Some(shell)) => {
                     let title = session.title();
                     let title = crate::resume::opencode_title(&title);
                     // 换了会话（标题里的会话名变了）：旧的会话号不是现在这个对话的，问到以前不认
@@ -838,7 +838,7 @@ impl Archive {
                         live.resume = None;
                     }
                     if live.opencode.due(title) {
-                        let taken = self.taken("opencode", &session.id);
+                        let taken = self.taken(&live.program, &session.id);
                         let found = crate::resume::opencode_session(
                             &procs, shell, &cwd, title, since, &taken,
                         );
@@ -1004,7 +1004,7 @@ fn items(list: &[Stored]) -> Vec<Item> {
 }
 
 /// 终端（shell 进程号 `shell`）里的 AI 程序 `agent` 的工作目录：只有 Linux 读得到。
-fn agent_cwd(procs: &Procs, shell: u32, agent: &str) -> Option<String> {
+fn agent_cwd(procs: &Procs, shell: u32, agent: Program) -> Option<String> {
     if !cfg!(target_os = "linux") {
         return None;
     }
@@ -1015,11 +1015,9 @@ fn agent_cwd(procs: &Procs, shell: u32, agent: &str) -> Option<String> {
     Some(dir.to_string_lossy().into_owned())
 }
 
-/// 进程名是哪个 AI 程序；不是的是 None。
-pub(crate) fn agent_of(name: &str) -> Option<&'static str> {
-    let name = name.trim().to_lowercase();
-    let name = name.strip_suffix(".exe").unwrap_or(&name);
-    AGENTS.into_iter().find(|agent| *agent == name)
+/// 进程名是哪个 AI 程序（程序表里的）；不是的是 None。
+pub(crate) fn agent_of(name: &str) -> Option<Program> {
+    Program::by_bin(name)
 }
 
 /// 同一个目录的归档放在一起数：Windows 上目录的写法统一了再比。
@@ -1806,8 +1804,9 @@ mod tests {
 
     #[test]
     fn ai_程序的进程名() {
-        assert_eq!(agent_of("Claude.exe"), Some("claude"));
-        assert_eq!(agent_of("codex"), Some("codex"));
+        assert_eq!(agent_of("Claude.exe"), Some(Program::CLAUDE));
+        assert_eq!(agent_of("codex"), Some(Program::CODEX));
+        assert_eq!(agent_of("qwen").map(|p| p.id), Some("qwen"));
         assert_eq!(agent_of("node"), None);
     }
 }

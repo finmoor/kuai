@@ -6,8 +6,8 @@
 //! - 空闲：只有 shell（回到了提示符），或者还没输出过。
 //! - 静默：有程序在跑、超过 [`QUIET`] 没有输出。普通命令（`pnpm dev`、`cargo test`）一直是静默，
 //!   不提醒：长时间不出字是常态。
-//! - 待查看：AI 终端（[`Kind::Agent`]）静默超过给这家定的时长，之后还没看过。时长默认 Claude Code、
-//!   Codex 3 分钟，别的 2 分钟（[`Agent::default_wait_minutes`]，电脑版设置 → 终端 → 提醒里能改）。
+//! - 待查看：AI 终端（[`Kind::Agent`]）静默超过给这家定的时长，之后还没看过。时长默认照程序表
+//!   （[`Program::wait_minutes`]），电脑版设置 → 终端 → 提醒里能改。
 //!
 //! AI 终端的「输出」只算干活（kuaid 的 `work_ms`）：屏幕上的字连续变了几秒以上，冒出了
 //! 「esc to interrupt」，或者有人按过回车之后的变化。闲着的 Claude Code 自己会改屏幕（检查更新、
@@ -22,8 +22,8 @@
 use std::time::{Duration, Instant};
 
 use crate::i18n::tr;
+use crate::program::Program;
 use crate::protocol::SessionStart;
-use crate::session_name::AGENTS;
 use crate::tf;
 
 /// 这么久没有新输出就不算在运行了
@@ -43,49 +43,6 @@ pub enum TermState {
     Unknown,
 }
 
-/// 认作 AI 助手的程序分几档，提醒的时长各设各的。
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum Agent {
-    Claude,
-    Codex,
-    OpenCode,
-    /// 别的（[`AGENTS`] 里的）
-    Other,
-}
-
-impl Agent {
-    /// 对话会话的程序算哪一档。
-    pub fn of_chat(agent: crate::agent::Agent) -> Agent {
-        match agent {
-            crate::agent::Agent::Claude => Agent::Claude,
-            crate::agent::Agent::Codex => Agent::Codex,
-            crate::agent::Agent::OpenCode => Agent::OpenCode,
-            crate::agent::Agent::Agy | crate::agent::Agent::Acp => Agent::Other,
-        }
-    }
-
-    /// 进程名（或者命令的第一个词）是哪家的；不是 AI 程序是 None。
-    pub fn of(program: &str) -> Option<Agent> {
-        let name = program.trim().to_lowercase();
-        let name = name.strip_suffix(".exe").unwrap_or(&name);
-        match name {
-            "claude" => Some(Agent::Claude),
-            "codex" => Some(Agent::Codex),
-            "opencode" => Some(Agent::OpenCode),
-            _ if AGENTS.contains(&name) => Some(Agent::Other),
-            _ => None,
-        }
-    }
-
-    /// 静默几分钟算「待查看」的默认值。
-    pub fn default_wait_minutes(self) -> u32 {
-        match self {
-            Agent::Claude | Agent::Codex => 3,
-            Agent::OpenCode | Agent::Other => 2,
-        }
-    }
-}
-
 /// 静默 `minutes` 分钟算「待查看」：换成时长，至少 1 分钟。
 pub fn wait_after(minutes: u32) -> Duration {
     Duration::from_secs(u64::from(minutes.max(1)) * 60)
@@ -98,7 +55,7 @@ pub enum Kind {
     Shell,
     /// 别的命令，不提醒；不知道在跑什么也算这一类
     Command,
-    Agent(Agent),
+    Agent(Program),
 }
 
 /// 进程名是这些的认不出是什么程序（kuaid 认不出 node 运行的是哪个 npm 命令时报 node，脚本叫 python）：
@@ -118,15 +75,15 @@ pub fn kind_of(programs: Option<&[String]>, alive: bool, start: Option<&SessionS
     if programs.is_empty() {
         return Kind::Shell;
     }
-    if let Some(agent) = programs.iter().find_map(|name| Agent::of(name)) {
-        return Kind::Agent(agent);
+    if let Some(program) = Program::of_names(programs.iter().map(String::as_str)) {
+        return Kind::Agent(program);
     }
     let launcher = programs.iter().any(|name| {
         let name = name.trim().to_lowercase();
         let name = name.strip_suffix(".exe").unwrap_or(&name);
         name.is_empty() || LAUNCHERS.contains(&name)
     });
-    let started = start.and_then(|start| Agent::of(&crate::preset::program_of(&start.command)));
+    let started = start.and_then(|start| Program::of_command(&start.command));
     match (launcher, started) {
         (true, Some(agent)) => Kind::Agent(agent),
         _ => Kind::Command,
@@ -136,7 +93,7 @@ pub fn kind_of(programs: Option<&[String]>, alive: bool, start: Option<&SessionS
 /// 列表里的一个会话算哪一类：对话会话按它的程序，终端按里面跑的（[`kind_of`]）。
 pub fn kind_of_info(info: &crate::protocol::TermInfo) -> Kind {
     match &info.agent {
-        Some(brief) => Kind::Agent(Agent::of_chat(brief.agent)),
+        Some(brief) => Kind::Agent(brief.agent),
         None => kind_of(info.programs.as_deref(), info.alive, info.start.as_ref()),
     }
 }
@@ -294,14 +251,14 @@ pub fn words(look: &Look) -> String {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{Agent, Kind, TermState, hook_state, kind_of, state_of};
+    use super::{Kind, Program, TermState, hook_state, kind_of, state_of};
     use crate::protocol::SessionStart;
 
     #[test]
     fn 终端的状态_只有_ai_终端静默久了才待查看() {
         let now = Instant::now() + Duration::from_secs(3600);
         let ago = |secs| Some(now - Duration::from_secs(secs));
-        let claude = Kind::Agent(Agent::Claude);
+        let claude = Kind::Agent(Program::CLAUDE);
         let wait = Duration::from_secs(180);
         let state = |last, seen, kind| state_of(last, seen, kind, wait, now);
         // 还没输出过：空闲
@@ -341,10 +298,15 @@ mod tests {
     #[test]
     fn 认出是哪家_ai_程序() {
         let names = |list: &[&str]| -> Vec<String> { list.iter().map(|s| s.to_string()).collect() };
-        assert_eq!(Agent::of("claude"), Some(Agent::Claude));
-        assert_eq!(Agent::of("Codex.exe"), Some(Agent::Codex));
-        assert_eq!(Agent::of("gemini"), Some(Agent::Other));
-        assert_eq!(Agent::of("cargo"), None);
+        assert_eq!(
+            kind_of(Some(&names(&["Codex.exe"])), true, None),
+            Kind::Agent(Program::CODEX)
+        );
+        assert!(matches!(
+            kind_of(Some(&names(&["gemini"])), true, None),
+            Kind::Agent(program) if program.id == "gemini"
+        ));
+        assert_eq!(kind_of(Some(&names(&["cargo"])), true, None), Kind::Command);
         assert_eq!(kind_of(Some(&names(&[])), true, None), Kind::Shell);
         assert_eq!(kind_of(None, true, None), Kind::Command, "没报程序");
         assert_eq!(
@@ -354,20 +316,20 @@ mod tests {
         );
         assert_eq!(
             kind_of(Some(&names(&["opencode"])), true, None),
-            Kind::Agent(Agent::OpenCode)
+            Kind::Agent(Program::OPENCODE)
         );
         // Windows 上 npm 装的 Codex 进程名是 node：看从哪个预设开的
         let codex = SessionStart::command("codex --yolo");
         assert_eq!(
             kind_of(Some(&names(&["node"])), true, Some(&codex)),
-            Kind::Agent(Agent::Codex)
+            Kind::Agent(Program::CODEX)
         );
         assert_eq!(kind_of(Some(&names(&["node"])), true, None), Kind::Command);
         // 命令写的是脚本（定时任务的自定义命令、npm 的 .cmd）：进程名是 cmd，按命令认
         let script = SessionStart::command("C:\\npm\\claude.cmd --model x");
         assert_eq!(
             kind_of(Some(&names(&["cmd"])), true, Some(&script)),
-            Kind::Agent(Agent::Claude)
+            Kind::Agent(Program::CLAUDE)
         );
         // 从 Codex 的预设开的终端里后来跑了 cargo：不算
         assert_eq!(

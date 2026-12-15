@@ -56,8 +56,6 @@ pub const API: u32 = 1;
 /// - `repo_vars`：新开终端时由 kuaid 照仓库展开命令里的仓库变量（[`TermLaunch::repo_vars`]）
 /// - `pair`：添加手机（`pair.*`、`phone.*`，见 [`crate::pair`]）
 /// - `ssh_pair`：SSH 页的主机当手机的跳板机（`ssh.pair.*`、`ssh.phone.*`，[`crate::pair::SshJump`]）
-/// - `acp`：通用的 ACP 程序的对话会话（`chat.open` 的 [`crate::agent::Agent::Acp`]）。没有它的
-///   kuaid 读不了这一种程序，客户端开之前先看，说清楚要更新
 /// - `glance`：订阅主题 `glance`（[`crate::events::Topic::Glance`]，会话列表只在状态变了时推）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
@@ -82,7 +80,6 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_REPO_VARS,
     CAP_PAIR,
     CAP_SSH_PAIR,
-    CAP_ACP,
     CAP_GLANCE,
 ];
 
@@ -151,9 +148,6 @@ pub const CAP_PAIR: &str = "pair";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_SSH_PAIR: &str = "ssh_pair";
-
-/// 见 [`CAPABILITIES`]。
-pub const CAP_ACP: &str = "acp";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_GLANCE: &str = "glance";
@@ -634,18 +628,6 @@ pub struct HelloAsk {
     /// 同系统同架构的主机（用它自己这份）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle: Option<Bundle>,
-    /// 客户端认得的程序（[`crate::agent::Agent::wire`]，填 [`known_agents`]）。会话、归档列表里
-    /// 别的程序的不给它。加通用的 ACP 程序以前的客户端（到 2.12.0 为止）不报：照版本算，通用的 ACP
-    /// 程序一律不给（[`crate::agent::Agent::hidden_for`]）
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub agents: Vec<String>,
-}
-
-/// 这一版认得的程序（[`HelloAsk::agents`]）。
-pub fn known_agents() -> Vec<String> {
-    (crate::agent::Agent::ALL.into_iter())
-        .map(|agent| agent.wire().to_string())
-        .collect()
 }
 
 /// 客户端随带的各平台 kuaid（[`HelloAsk::bundle`]）。文件在 kuaid 那台电脑上：只有和 kuaid 同一台
@@ -823,9 +805,6 @@ pub struct ScopeOpen {
     pub client: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub lang: String,
-    /// 见 [`HelloAsk::agents`]
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub agents: Vec<String>,
 }
 
 /// `host.forward` 的参数：把名单里一台主机上的端口转到 kuaid 这台电脑上。kuaid 另起一个只做转发的
@@ -981,7 +960,7 @@ pub struct Hello {
     /// 这台电脑的标识（[`crate::store::machine_id`]）：经不同的路连到的是不是同一台电脑，靠它认
     pub machine: String,
     /// 常驻进程以 root 运行（Claude Code 不许 root 跳过全部确认，见
-    /// [`crate::task::ArgStyle::confirm_usable`]）
+    /// [`crate::program::Program::confirm_usable`]）
     #[serde(default)]
     pub root: bool,
     /// Windows 上终端默认开的 shell（程序路径，sshd 配的或找到的）：客户端按它引用命令里的参数。
@@ -1883,16 +1862,12 @@ pub struct Archived {
     /// 认出的 AI 程序（`claude`、`codex` 这样的进程名）；没认出是空
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub program: String,
-    /// 能接着对话的会话号（Claude Code、Codex、OpenCode、Antigravity CLI）
+    /// 能接着对话的会话号（程序表里认得出会话号的，[`crate::program::Term::finder`]）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
     /// 对话会话的：恢复时接着用存下的对话，`resume` 是程序那边的会话号
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
-    pub agent: Option<crate::agent::Agent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<crate::program::Program>,
     /// 开出来、结束的时刻（1970 年以来的秒数）
     #[serde(default)]
     pub created: u64,
@@ -2355,8 +2330,8 @@ fn read_payload<R: BufRead>(r: &mut R, len: u64) -> Result<Vec<u8>> {
     Ok(payload)
 }
 
-/// 读不懂就当没有：以后的版本加了新的一家（像 2.4 加的 Antigravity），旧的这一条认不出不至于让
-/// 整份会话列表、归档列表都读不了。
+/// 读不懂就当没有：以后的版本加的东西认不出，不至于让整份会话列表都读不了（程序认不出的见
+/// [`crate::program::Program`] 的反序列化）。
 fn lenient<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -2552,18 +2527,18 @@ mod tests {
         assert_eq!(line, r#"{"id":1}"#);
     }
     #[test]
-    fn 认不出的程序当作没有_整份列表照读() {
+    fn 认不出的程序当作表里没有的_acp_程序_整份列表照读() {
         let mut info = serde_json::to_value(TermInfo::default()).unwrap();
         info["agent"] = serde_json::json!({ "agent": "future", "status": "idle" });
         let read: TermInfo = serde_json::from_value(info).unwrap();
-        assert!(read.agent.is_none());
+        assert_eq!(read.agent.unwrap().agent, crate::program::Program::ACP);
         let mut gone = serde_json::to_value(Archived::default()).unwrap();
         gone["agent"] = serde_json::json!("future");
         let read: Archived = serde_json::from_value(gone).unwrap();
-        assert!(read.agent.is_none());
+        assert_eq!(read.agent, Some(crate::program::Program::ACP));
         let mut known = serde_json::to_value(Archived::default()).unwrap();
         known["agent"] = serde_json::json!("agy");
         let read: Archived = serde_json::from_value(known).unwrap();
-        assert_eq!(read.agent, Some(crate::agent::Agent::Agy));
+        assert_eq!(read.agent, Some(crate::program::Program::AGY));
     }
 }

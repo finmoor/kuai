@@ -79,7 +79,7 @@ impl ProgramsPage {
 
     fn run(&mut self, state: &State, name: String, command: String, cx: &mut Context<Self>) {
         log::info!("AI 程序：{command}");
-        let icon = presets::builtin_icon(state.program.bin()).unwrap_or_default();
+        let icon = state.program.spec().logo.unwrap_or_default();
         cx.emit(ProgramsEvent::Run(Start {
             name,
             command,
@@ -96,8 +96,8 @@ impl ProgramsPage {
             theme.success,
             theme.warning,
         );
-        let label = state.program.label();
-        let icon = presets::builtin_icon(state.program.bin()).unwrap_or_default();
+        let label = state.program.spec().name;
+        let icon = state.program.spec().logo.unwrap_or_default();
         let color = presets::color(icon, None, cx);
         let version: AnyElement = match (state.version.is_empty(), state.outdated()) {
             (true, _) => div()
@@ -131,9 +131,7 @@ impl ProgramsPage {
             // 和终端里找不到程序时提示的同一条命令（Claude Code 用官方脚本，不要 Node.js）
             let windows = (self.app.read(cx).live_conn(&self.key))
                 .is_some_and(|conn| conn.hello.os == "windows");
-            if let Some(command) = state
-                .program
-                .install(windows)
+            if let Some(command) = fr_core::programs::install_for(state.program.bin(), windows)
                 .map(|(command, _)| command.to_string())
             {
                 let name = tf!("安装 {program}", program = label);
@@ -150,8 +148,10 @@ impl ProgramsPage {
                 );
             }
         } else {
-            if state.outdated() {
-                let (me, command) = (state.clone(), state.program.update());
+            if state.outdated()
+                && let Some(command) = state.program.spec().setup.update
+            {
+                let (me, command) = (state.clone(), command.to_string());
                 let name = tf!("更新 {program}", program = label);
                 actions = actions.child(
                     Button::new(("program-update", index))
@@ -165,8 +165,10 @@ impl ProgramsPage {
                         })),
                 );
             }
-            if state.login == Login::No {
-                let (me, command) = (state.clone(), state.program.login());
+            if state.login == Login::No
+                && let Some(command) = state.program.spec().setup.login
+            {
+                let (me, command) = (state.clone(), command.to_string());
                 let name = tf!("登录 {program}", program = label);
                 actions = actions.child(
                     Button::new(("program-login", index))

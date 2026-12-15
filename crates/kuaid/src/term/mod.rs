@@ -75,15 +75,16 @@ const HOLD_GRACE: Duration = Duration::from_secs(3);
 const BURST_GAP: Duration = Duration::from_secs(10);
 /// Claude Code 压缩对话时转圈写的话（2.1.332）。闲着快到提示缓存过期时它自己压缩，转好一阵
 const COMPACTING: &str = "Compacting conversation";
-/// AI 助手干活时写着、闲着时不写的提示：Claude Code（2.1.332）写在底栏、Codex（0.172）写在输入框上面
-/// 的状态行的「esc to interrupt」，OpenCode（2.3.2）底栏的「esc interrupt」，Antigravity（agy 1.5.18）
-/// 底栏的「esc to cancel」（闲着时那里是「? for shortcuts」）。冒出来就算干活，不用等连续变了
+/// AI 助手干活时写着、闲着时不写的提示（程序表的 `busy`：Claude Code、Codex 的「esc to interrupt」，
+/// OpenCode 的「esc interrupt」，Antigravity 的「esc to cancel」）。冒出来就算干活，不用等连续变了
 /// [`SUSTAINED`]：AI 自己接着干、两三秒就干完的也认得出（真的 Claude Code 后台命令跑完接着干，一阵只有
 /// 一两秒）。压缩对话时 Claude Code 的底栏也写着，靠 [`COMPACTING`] 排除。别的程序的对话框里也常写
 /// 「Esc to cancel」，AI 程序里冒出这样的框多半是在等人确认，算上了正好提醒；别的程序不看干活（见
 /// [`Activity::work`]）
-const INTERRUPT_HINTS: [&str; 3] = ["esc to interrupt", "esc interrupt", "esc to cancel"];
-/// 在最后一行有字的往上这么多行里找 [`COMPACTING`]、[`INTERRUPT_HINTS`]：转圈、Codex 的状态行在输入框
+pub(crate) fn interrupt_hints() -> &'static [&'static str] {
+    fr_core::program::busy_hints()
+}
+/// 在最后一行有字的往上这么多行里找 [`COMPACTING`]、[`interrupt_hints`]：转圈、Codex 的状态行在输入框
 /// 和底栏上面
 const SPINNER_ROWS: usize = 12;
 
@@ -103,7 +104,7 @@ struct Activity {
     last_change: Option<Instant>,
     /// 最近一次「干活」的变化（终端列表里的「多久没干活了」，客户端拿它算 AI 终端的运行中、静默、
     /// 待查看）。一阵变化（前后两次隔不到 [`BURST_GAP`]）连续了 [`SUSTAINED`] 以上，或者这一阵里冒出了
-    /// [`INTERRUPT_HINTS`] 里的一句，或者这一阵前后有人按过回车，这一阵里的变化才算。闲着的 Claude Code 自己会
+    /// [`interrupt_hints`] 里的一句，或者这一阵前后有人按过回车，这一阵里的变化才算。闲着的 Claude Code 自己会
     /// 改屏幕：检查更新时底栏闪一秒「Checking for updates…」，闲久了底栏加「new task? /clear to save …」，
     /// 闲了半个钟头左右加一段「※ recap: …」，都是一下子，不算；快到提示缓存过期时自己压缩对话，转好
     /// 一阵，靠转圈的字（[`COMPACTING`]）认出来，也不算。原来这些都算，看过的终端过一阵又成了「待查看」，
@@ -111,7 +112,7 @@ struct Activity {
     work: Option<Instant>,
     /// 眼下这一阵变化
     burst: Option<Burst>,
-    /// 上一次核对时最后几行里有没有 [`INTERRUPT_HINTS`] 里的话：算的是冒出来的那一下。一直在的不算，
+    /// 上一次核对时最后几行里有没有 [`interrupt_hints`] 里的话：算的是冒出来的那一下。一直在的不算，
     /// 对话里正好写着这几个字时，闲着时的一下子变化不会因此算成干活
     hint: bool,
     /// 上一次核对时的摘要、核对的时候
@@ -139,7 +140,7 @@ impl Activity {
             last_change: None,
             work: None,
             burst: None,
-            hint: screen.shows_near_end(SPINNER_ROWS, &INTERRUPT_HINTS),
+            hint: screen.shows_near_end(SPINNER_ROWS, interrupt_hints()),
             digest: screen.digest(),
             checked: None,
             pending: None,
@@ -167,7 +168,7 @@ impl Activity {
         let digest = screen.digest();
         if digest != self.digest {
             // 改大小以后的重画也跟着记下有没有，免得过后被当成冒出来
-            let hint = screen.shows_near_end(SPINNER_ROWS, &INTERRUPT_HINTS);
+            let hint = screen.shows_near_end(SPINNER_ROWS, interrupt_hints());
             let appeared = hint && !self.hint;
             self.hint = hint;
             let resizing = self
@@ -182,7 +183,7 @@ impl Activity {
     }
 
     /// 屏幕上的字在 `at` 变了：记下，再看这一阵算不算干活（见 [`Self::work`]）。`appeared`：这一下
-    /// 冒出了 [`INTERRUPT_HINTS`] 里的一句。
+    /// 冒出了 [`interrupt_hints`] 里的一句。
     fn changed(&mut self, screen: &Screen, at: Instant, entered: Option<Instant>, appeared: bool) {
         let fresh = self
             .last_change
@@ -213,7 +214,7 @@ impl Activity {
     /// 改了大小（仿真器已经按新的大小折好了行）：折行带来的变化不算。
     fn resized(&mut self, screen: &Screen, now: Instant) {
         self.digest = screen.digest();
-        self.hint = screen.shows_near_end(SPINNER_ROWS, &INTERRUPT_HINTS);
+        self.hint = screen.shows_near_end(SPINNER_ROWS, interrupt_hints());
         self.resized = Some(now);
     }
 }
@@ -996,10 +997,10 @@ impl Session {
         self.state.locked().hook.map(|hook| hook.state)
     }
 
-    /// 最后几行里有 AI 程序干活时、弹出确认框时写的提示（见 [`INTERRUPT_HINTS`]）。
+    /// 最后几行里有 AI 程序干活时、弹出确认框时写的提示（见 [`interrupt_hints`]）。
     pub(crate) fn shows_busy(&self) -> bool {
         let state = self.state.locked();
-        state.screen.shows_near_end(SPINNER_ROWS, &INTERRUPT_HINTS)
+        state.screen.shows_near_end(SPINNER_ROWS, interrupt_hints())
     }
 
     /// 输入区里有字（打了没发出去的，见 [`Screen::entered`]）。全屏程序（OpenCode 这样）屏幕上认不出

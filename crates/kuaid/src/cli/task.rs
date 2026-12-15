@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use fr_core::i18n::{tr, trc};
+use fr_core::program::Program;
 use fr_core::schedule::{Cron, Date, Schedule, Time};
-use fr_core::task::{self, ArgStyle, Confirm};
+use fr_core::task::{self, Confirm};
 use fr_core::task_text;
 use fr_core::tasks::{
     Missed, Outcome, Overlap, PresetRef, Run, Task, TaskFile, TaskOp, WorktreeBase,
@@ -581,24 +582,26 @@ const CONFIRMS: [(Confirm, &str); 5] = [
     (Confirm::SkipAll, "skip-all"),
 ];
 
-/// 「需要确认时」选的这种在这台主机上用不了的原因：程序没有这种写法（列出能用的），和 root 上的
-/// Claude Code 不能全部跳过，分开说。
-fn confirm_problem(style: ArgStyle, confirm: Confirm, root: bool) -> Option<String> {
-    if style.confirm_usable(confirm, root) {
+/// 「需要确认时」选的这种在这台主机上用不了的原因：程序没有这种写法（列出能用的），和 root 上不许
+/// 全部跳过的，分开说。
+fn confirm_problem(program: Program, confirm: Confirm, root: bool) -> Option<String> {
+    if program.confirm_usable(confirm, root) {
         return None;
     }
-    if style.confirm_args(confirm).is_some() {
-        return Some(tr("以 root 运行时 Claude Code 不能跳过全部确认").to_string());
+    if program.confirm_args(confirm).is_some() {
+        return Some(tf!(
+            "以 root 运行时 {program} 不能跳过全部确认",
+            program = program.name
+        ));
     }
     let id = |wanted: Confirm| (CONFIRMS.iter()).find(|(confirm, _)| *confirm == wanted);
     let usable: Vec<&str> = (CONFIRMS.iter())
-        .filter(|(confirm, _)| style.confirm_usable(*confirm, root))
+        .filter(|(confirm, _)| program.confirm_usable(*confirm, root))
         .map(|(_, id)| *id)
         .collect();
-    let program = fr_core::agent::Agent::of_style(style).map_or("", |agent| agent.label());
     Some(tf!(
         "{program} 不支持确认方式 {mode}，可用：{modes}",
-        program = program,
+        program = program.short,
         mode = id(confirm).map_or("", |(_, id)| *id),
         modes = usable.join(", ")
     ))
@@ -639,7 +642,6 @@ fn edit(
             name: preset.name.clone(),
             icon: preset.icon.clone(),
             hue: preset.hue,
-            style: ArgStyle::detect(&preset.command),
             command: preset.command.clone(),
         };
     }
@@ -721,17 +723,17 @@ fn edit(
         }
         task.launch = task::compose(
             &task.preset.command,
-            task.preset.style,
+            Program::with_args(&task.preset.command),
             &task.model,
             &task.effort,
             task.confirm,
         );
     }
     // 新建时：替会问信任的程序信任运行的目录，没人在场时才不会停在确认上
-    let asks = task.style().is_some_and(ArgStyle::asks_trust);
+    let asks = task.program().is_some_and(Program::asks_trust);
     task.trust = trust_of(fields.trust, default_trust, task.trust, asks);
-    if let Some(style) = task.style()
-        && let Some(problem) = confirm_problem(style, task.confirm, client.hello.root)
+    if let Some(program) = task.program()
+        && let Some(problem) = confirm_problem(program, task.confirm, client.hello.root)
     {
         return Err(out::usage(problem));
     }
@@ -763,20 +765,20 @@ mod tests {
 
     #[test]
     fn 确认方式用不了_程序不支持和_root_限制分开说() {
-        let problem = confirm_problem(ArgStyle::OpenCode, Confirm::ReadOnly, false).unwrap();
+        let problem = confirm_problem(Program::OPENCODE, Confirm::ReadOnly, false).unwrap();
         assert!(
             problem.contains("read-only") && problem.contains("auto"),
             "{problem}"
         );
         assert!(!problem.contains("root"), "{problem}");
-        let problem = confirm_problem(ArgStyle::Claude, Confirm::SkipAll, true).unwrap();
+        let problem = confirm_problem(Program::CLAUDE, Confirm::SkipAll, true).unwrap();
         assert!(problem.contains("root"), "{problem}");
         assert_eq!(
-            confirm_problem(ArgStyle::Claude, Confirm::SkipAll, false),
+            confirm_problem(Program::CLAUDE, Confirm::SkipAll, false),
             None
         );
         assert_eq!(
-            confirm_problem(ArgStyle::OpenCode, Confirm::Auto, true),
+            confirm_problem(Program::OPENCODE, Confirm::Auto, true),
             None
         );
     }

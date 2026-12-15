@@ -12,11 +12,12 @@ use std::time::{Duration, Instant};
 
 use fr_channel::Connection;
 use fr_core::agent::{
-    self, Agent, Answer, Ask, AskKind, Body, ChoiceKind, EditOp, Event, HistoryAsk, Hunk, Item,
-    NewImage, Set, Status, TIER_STANDARD, TodoState,
+    self, Answer, Ask, AskKind, Body, ChoiceKind, EditOp, Event, HistoryAsk, Hunk, Item, NewImage,
+    Set, Status, TIER_STANDARD, TodoState,
 };
 use fr_core::agent_view::{self as view, Block, Ctx, End, Glyph, Line, Live, Step};
 use fr_core::i18n::tr;
+use fr_core::program::Program;
 use fr_core::protocol::{CAP_CHAT_RECOVER, CAP_CHAT_UNQUEUE};
 use fr_core::tf;
 use futures::StreamExt as _;
@@ -592,7 +593,7 @@ impl Shared {
 
     /// 放上只看的一段对话（不连主机）：定时任务一次运行的对话（`task.turn` 读出来的）。读不出的推
     /// 「连接中断」写原因。
-    pub(crate) fn fill(self: &Arc<Self>, agent: Option<Agent>, items: Result<Vec<Item>, String>) {
+    pub(crate) fn fill(self: &Arc<Self>, agent: Option<Program>, items: Result<Vec<Item>, String>) {
         let items = match items {
             Ok(items) => items,
             Err(reason) => return self.set_phase(TermPhase::Lost { reason }),
@@ -1683,7 +1684,7 @@ fn modes(chat: &agent::State) -> Vec<ModeView> {
         .collect()
 }
 
-pub(crate) fn mode_view(agent: Agent, id: &str) -> ModeView {
+pub(crate) fn mode_view(agent: Program, id: &str) -> ModeView {
     ModeView {
         id: id.to_string(),
         name: view::mode_text(id).map_or(id.to_string(), |mode| tr(mode.name).to_string()),
@@ -1966,9 +1967,7 @@ pub(crate) fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
 #[cfg(test)]
 mod tests {
     use super::{ChatRow, ChatState, DiffKind, file_view, info_of, rows_of, settings_of};
-    use fr_core::agent::{
-        self, Agent, Body, EditOp, Hunk, Item, TIER_STANDARD, ToolClass, TurnEnd,
-    };
+    use fr_core::agent::{self, Body, EditOp, Hunk, Item, TIER_STANDARD, ToolClass, TurnEnd};
 
     fn item(id: &str, body: Body) -> Item {
         Item {
@@ -2005,7 +2004,7 @@ mod tests {
     #[test]
     fn 输入框上方的模型_思考深度_速度_模式() {
         let mut chat = state(Vec::new());
-        chat.chat.info.agent = Agent::Codex;
+        chat.chat.info.agent = fr_core::program::Program::CODEX;
         chat.chat.caps = agent::Caps {
             models: vec![
                 agent::Model {

@@ -11,6 +11,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::program::Program;
+
 /// 对话会话的编号的开头（终端是 `t`）。
 pub const ID_PREFIX: &str = "a";
 
@@ -39,137 +41,6 @@ pub const KEEP: &str = "keep";
 pub fn is_agent_id(id: &str) -> bool {
     id.strip_prefix(ID_PREFIX)
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric()))
-}
-
-/// 哪家的程序。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Agent {
-    #[default]
-    Claude,
-    Codex,
-    #[serde(rename = "opencode")]
-    OpenCode,
-    /// Antigravity CLI，经 ACP（`agy acp`）
-    Agy,
-    /// 别的说 ACP 的程序（Qwen Code、Kimi CLI、Copilot CLI 这些）：预设里填的 ACP 命令
-    /// （[`crate::preset::Preset::acp`]）原样运行，模型、模式照程序在协议里报的
-    Acp,
-}
-
-impl Agent {
-    pub const ALL: [Agent; 5] = [
-        Agent::Claude,
-        Agent::Codex,
-        Agent::OpenCode,
-        Agent::Agy,
-        Agent::Acp,
-    ];
-
-    /// 程序的命令名（预设里没写命令时用它）。通用的 ACP 程序没有，是空的：命令得写在预设里。
-    pub fn program(self) -> &'static str {
-        match self {
-            Agent::Claude => "claude",
-            Agent::Codex => "codex",
-            Agent::OpenCode => "opencode",
-            Agent::Agy => "agy",
-            Agent::Acp => "",
-        }
-    }
-
-    /// 协议里的名字（`"agy"`、`"acp"`）。
-    pub fn wire(self) -> &'static str {
-        match self {
-            Agent::Claude => "claude",
-            Agent::Codex => "codex",
-            Agent::OpenCode => "opencode",
-            Agent::Agy => "agy",
-            Agent::Acp => "acp",
-        }
-    }
-
-    /// 从哪一版的 Kuai 起认得它。更早的客户端读到一条不认识的，整份会话、归档列表都读不了，
-    /// kuaid 给它们的不带这几条（[`Self::unknown_to`]）。Antigravity 是 2.4 加的。
-    ///
-    /// 通用的 ACP 程序没有这样一个版本号（None）：它和「客户端握手时自己报认得哪些」
-    /// （[`crate::protocol::HelloAsk::agents`]）是一起加的，认得它的客户端都报；没报的，不管版本号
-    /// 是多少都不认得。照版本号划线划不准：这个功能合进去以前 2.12.0 已经发布了，写「2.12 起」的话
-    /// 2.12.0 的客户端会被当成认得，一有 ACP 会话整份列表就读不出来。以后新加的程序也照这样，
-    /// 不再往这里填版本号。
-    pub fn since(self) -> Option<(u32, u32, u32)> {
-        match self {
-            Agent::Claude | Agent::Codex | Agent::OpenCode => Some((0, 0, 0)),
-            Agent::Agy => Some((2, 4, 0)),
-            Agent::Acp => None,
-        }
-    }
-
-    /// 握手报的 `client`（`kuai/2.10.1`）没报认得哪些程序时，它不认识的程序（协议里的名字）：比它
-    /// 新的，和压根没有版本界线的（见 [`Self::since`]）。不报版本的（测试、探测工具）当新的。
-    pub fn unknown_to(client: &str) -> Vec<&'static str> {
-        let Some(version) = crate::tasks::client_version(client) else {
-            return Vec::new();
-        };
-        (Agent::ALL.into_iter())
-            .filter(|agent| agent.since().is_none_or(|since| version < since))
-            .map(Agent::wire)
-            .collect()
-    }
-
-    /// 不给这个客户端的程序：报了认得哪些（[`crate::protocol::HelloAsk::agents`]）的照它报的，没报的
-    /// 照版本（[`Self::unknown_to`]）。
-    pub fn hidden_for(client: &str, agents: &[String]) -> Vec<&'static str> {
-        match agents.is_empty() {
-            true => Agent::unknown_to(client),
-            false => (Agent::ALL.into_iter())
-                .map(Agent::wire)
-                .filter(|wire| !agents.iter().any(|known| known == wire))
-                .collect(),
-        }
-    }
-
-    /// 界面上的名字（Kuai 驱动的会话不叫「Claude Code」）。通用的 ACP 程序用它自己报的名字
-    /// （[`Info::name`]、[`Brief::name`]），没报时才用这个。
-    pub fn label(self) -> &'static str {
-        match self {
-            Agent::Claude => "Claude",
-            Agent::Codex => "Codex",
-            Agent::OpenCode => "OpenCode",
-            Agent::Agy => "Antigravity",
-            Agent::Acp => "ACP",
-        }
-    }
-
-    /// 界面上的名字：通用的 ACP 程序有自己报的名字 `name`（`Qwen Code`）就用它。
-    pub fn label_or(self, name: &str) -> &str {
-        match (self, name.trim()) {
-            (Agent::Acp, name) if !name.is_empty() => name,
-            _ => self.label(),
-        }
-    }
-
-    /// 预设的参数风格对应的程序。
-    pub fn of_style(style: crate::task::ArgStyle) -> Option<Agent> {
-        use crate::task::ArgStyle;
-        match style {
-            ArgStyle::Claude => Some(Agent::Claude),
-            ArgStyle::Codex => Some(Agent::Codex),
-            ArgStyle::OpenCode => Some(Agent::OpenCode),
-            ArgStyle::Antigravity => Some(Agent::Agy),
-        }
-    }
-
-    /// 定时任务、终端用的参数风格；通用的 ACP 程序没有（只开对话会话）。
-    pub fn style(self) -> Option<crate::task::ArgStyle> {
-        use crate::task::ArgStyle;
-        match self {
-            Agent::Claude => Some(ArgStyle::Claude),
-            Agent::Codex => Some(ArgStyle::Codex),
-            Agent::OpenCode => Some(ArgStyle::OpenCode),
-            Agent::Agy => Some(ArgStyle::Antigravity),
-            Agent::Acp => None,
-        }
-    }
 }
 
 /// 会话现在在干什么。
@@ -204,7 +75,7 @@ impl Status {
 /// 会话列表里带的一点（[`crate::protocol::TermInfo::agent`]）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Brief {
-    pub agent: Agent,
+    pub agent: Program,
     /// [`Info::name`]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
@@ -290,18 +161,18 @@ fn cut(text: &mut String, max: usize) {
 }
 
 impl Brief {
-    /// 界面上写的程序名（[`Agent::label_or`]）。
+    /// 界面上写的程序名（[`Program::label`]）。
     pub fn label(&self) -> &str {
-        self.agent.label_or(&self.name)
+        self.agent.label(&self.name)
     }
 }
 
 /// 会话常变的那些（变了整份重发，所以不放大的东西）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Info {
-    pub agent: Agent,
+    pub agent: Program,
     /// 程序自己报的名字（ACP 的 `agentInfo`，`Qwen Code` 这样）：通用的 ACP 程序界面上写它
-    /// （[`Agent::label_or`]）。别的几家空着
+    /// （[`Program::label`]）。别的几家空着
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
     pub status: Status,
@@ -377,9 +248,9 @@ pub struct Info {
 }
 
 impl Info {
-    /// 界面上写的程序名（[`Agent::label_or`]）。
+    /// 界面上写的程序名（[`Program::label`]）。
     pub fn label(&self) -> &str {
-        self.agent.label_or(&self.name)
+        self.agent.label(&self.name)
     }
 
     /// 会话列表里带的一点；等着回答的（[`Brief::ask`]）在 [`State::asks`] 里，由调用的填。
@@ -594,16 +465,12 @@ pub fn effort_levels(model: &Model) -> Vec<String> {
     levels
 }
 
-/// 开会话时没选模式（[`Open::mode`] 空着）实际用的：Claude 是「完全访问」（root 上没有这一种，是
-/// 「自动」），Codex 是「自动」，别的是程序报的默认。`modes` 是程序报的（[`Caps::modes`]）；空的是
-/// 程序没有模式。
-pub fn open_mode(agent: Agent, modes: &[Mode]) -> &str {
+/// 开会话时没选模式（[`Open::mode`] 空着）实际用的：程序表里这家先用的（[`crate::program::Chat::modes`]）
+/// 程序报了的那一种，没有再用程序报的默认。`modes` 是程序报的（[`Caps::modes`]）；空的是程序没有模式。
+pub fn open_mode(program: Program, modes: &[Mode]) -> &str {
     let has = |id: &str| modes.iter().any(|mode| mode.id == id);
-    let preferred = match agent {
-        Agent::Claude => ["full", "auto"].into_iter().find(|id| has(id)),
-        Agent::Codex => Some("auto").filter(|id| has(id)),
-        _ => None,
-    };
+    let preferred =
+        (program.chat.as_ref()).and_then(|chat| chat.modes.iter().copied().find(|id| has(id)));
     preferred
         .or_else(|| {
             modes
@@ -1209,9 +1076,9 @@ pub enum Changed {
 /// `chat.open` 的参数。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Open {
-    pub agent: Agent,
+    pub agent: Program,
     /// 预设的命令：用其中的程序、前面设的环境变量（`CLAUDE_CONFIG_DIR=… claude`），Claude 还用
-    /// `--settings` 里的 `env`；别的参数不用。空着用 [`Agent::program`]
+    /// `--settings` 里的 `env`；别的参数不用。空着用 [`Program::bin`]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub command: String,
     /// 会话列表里的名字（和终端的键一样算）
@@ -1352,7 +1219,7 @@ pub struct History {
 /// `chat.caps` 的参数：新建会话页列模型用，会话还没开。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapsAsk {
-    pub agent: Agent,
+    pub agent: Program,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub command: String,
     /// 不用存着的，重新读
@@ -1579,37 +1446,6 @@ mod tests {
             status: ItemStatus::Running,
             body,
         }
-    }
-
-    #[test]
-    fn 旧客户端不认识的程序() {
-        // 名字和序列化的一样
-        for agent in Agent::ALL {
-            assert_eq!(serde_json::to_value(agent).unwrap(), agent.wire());
-        }
-        assert_eq!(Agent::unknown_to("kuai/2.3.9"), ["agy", "acp"]);
-        assert_eq!(Agent::unknown_to("kuai/2.4.0"), ["acp"]);
-        assert_eq!(Agent::unknown_to("kuai-mobile/2.11.0"), ["acp"]);
-        // 通用的 ACP 程序不照版本号：已经发布的 2.12.0 不认得它，版本号再大、没报认得哪些的也
-        // 当不认得
-        assert_eq!(Agent::unknown_to("kuai/2.12.0"), ["acp"]);
-        assert_eq!(Agent::unknown_to("kuai-mobile/2.12.0"), ["acp"]);
-        assert_eq!(Agent::unknown_to("kuai/2.12.0-dev"), ["acp"]);
-        assert_eq!(Agent::unknown_to("kuai/9.0.0"), ["acp"]);
-        assert!(Agent::unknown_to("test").is_empty());
-        // 报了认得哪些的照报的：不管版本号是多少
-        let known = crate::protocol::known_agents();
-        assert!(Agent::hidden_for("kuai/2.11.0", &known).is_empty());
-        assert!(Agent::hidden_for("kuai/2.12.0", &known).is_empty());
-        assert_eq!(Agent::hidden_for("kuai/2.11.0", &[]), ["acp"]);
-        assert_eq!(Agent::hidden_for("kuai/2.12.0", &[]), ["acp"]);
-        let old = vec![
-            "claude".to_string(),
-            "codex".into(),
-            "opencode".into(),
-            "agy".into(),
-        ];
-        assert_eq!(Agent::hidden_for("kuai/9.0.0", &old), ["acp"]);
     }
 
     #[test]
@@ -1975,21 +1811,21 @@ mod tests {
             &["supervised", "edits", "auto", "full", "plan"],
             "supervised",
         );
-        assert_eq!(open_mode(Agent::Claude, &claude), "full");
+        assert_eq!(open_mode(Program::CLAUDE, &claude), "full");
         let root = modes(&["supervised", "edits", "auto", "plan"], "supervised");
         assert_eq!(
-            open_mode(Agent::Claude, &root),
+            open_mode(Program::CLAUDE, &root),
             "auto",
             "root 上没有完全访问"
         );
         let codex = modes(&["supervised", "edits", "auto", "full"], "auto");
-        assert_eq!(open_mode(Agent::Codex, &codex), "auto");
+        assert_eq!(open_mode(Program::CODEX, &codex), "auto");
         let opencode = modes(&["edits", "plan"], "edits");
-        assert_eq!(open_mode(Agent::OpenCode, &opencode), "edits");
+        assert_eq!(open_mode(Program::OPENCODE, &opencode), "edits");
         assert_eq!(
-            open_mode(Agent::Agy, &modes(&["supervised", "plan"], "plan")),
+            open_mode(Program::AGY, &modes(&["supervised", "plan"], "plan")),
             "plan"
         );
-        assert_eq!(open_mode(Agent::Agy, &[]), "");
+        assert_eq!(open_mode(Program::AGY, &[]), "");
     }
 }

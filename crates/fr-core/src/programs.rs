@@ -1,128 +1,28 @@
-//! 「管理此主机 → AI 程序」（`programs.status`，能力 `programs`）：主机上四家 AI 程序装没装、哪一版、
-//! 有没有新版、登录了没有。安装、更新、登录在主机的新终端里运行官方的命令（[`Program::install`]
-//! 等），要输入的（登录的网页、验证码）由人在终端里完成。
+//! 「管理此主机 → AI 程序」（`programs.status`，能力 `programs`）：主机上的 AI 程序（[`listed`]）装没装、
+//! 哪一版、有没有新版、登录了没有。安装、更新、登录在主机的新终端里运行程序表里官方的命令
+//! （[`crate::program::Setup`]），要输入的（登录的网页、验证码）由人在终端里完成。
 
 use serde::{Deserialize, Serialize};
 
-/// 列出的程序，按这个先后。
-pub const ALL: [Program; 4] = [
-    Program::Claude,
-    Program::Codex,
-    Program::Opencode,
-    Program::Agy,
-];
+use crate::program::Program;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Program {
-    #[default]
-    Claude,
-    Codex,
-    Opencode,
-    /// Antigravity CLI
-    Agy,
+/// 列出的程序（程序表里写了怎么查登录状态的，[`crate::program::Setup::status`]），按表的先后。
+pub fn listed() -> impl Iterator<Item = Program> {
+    Program::all().filter(|program| program.setup.status.is_some())
 }
 
-impl Program {
-    pub fn label(self) -> &'static str {
-        match self {
-            Program::Claude => "Claude Code",
-            Program::Codex => "Codex",
-            Program::Opencode => "OpenCode",
-            Program::Agy => "Antigravity CLI",
-        }
-    }
-
-    /// 在终端里运行的程序名。
-    pub fn bin(self) -> &'static str {
-        match self {
-            Program::Claude => "claude",
-            Program::Codex => "codex",
-            Program::Opencode => "opencode",
-            Program::Agy => "agy",
-        }
-    }
-
-    /// npm 上的包：查最新的版本、安装。Antigravity CLI 不在 npm 上。
-    pub fn package(self) -> Option<&'static str> {
-        match self {
-            Program::Claude => Some("@anthropic-ai/claude-code"),
-            Program::Codex => Some("@openai/codex"),
-            Program::Opencode => Some("@opencode/cli"),
-            Program::Agy => None,
-        }
-    }
-
-    /// 终端里运行的程序名 `bin` 是哪一家。
-    pub fn of_bin(bin: &str) -> Option<Program> {
-        ALL.into_iter().find(|program| program.bin() == bin)
-    }
-
-    /// 安装的命令，和装的时候要不要 Node.js、npm；没有的（Antigravity CLI）照它官网的说明装。终端里
-    /// 找不到程序的提示、「AI 程序」的安装按钮都用它。`windows`：装在 Windows 主机上。
-    ///
-    /// Claude Code 用官方安装脚本：不要 Node.js，普通用户就能装（新开的 VPS 上常没有 npm，系统源的
-    /// Node.js 又不够新，普通用户全局安装还没有权限）。Windows 上交给 `powershell` 跑：终端里可能是
-    /// PowerShell、命令提示符或 Git Bash，哪种里都能直接运行。OpenCode 2 在 `@opencode/cli` 上
-    /// （`opencode-ai` 还停在 1.x）。
-    pub fn install(self, windows: bool) -> Option<(&'static str, bool)> {
-        match (self, windows) {
-            (Program::Claude, false) => {
-                Some(("curl -fsSL https://claude.ai/install.sh | bash", false))
-            }
-            (Program::Claude, true) => Some((
-                r#"powershell -NoProfile -Command "irm https://claude.ai/install.ps1 | iex""#,
-                false,
-            )),
-            (Program::Codex, _) => Some(("npm install -g @openai/codex", true)),
-            (Program::Opencode, _) => Some(("npm install -g @opencode/cli", true)),
-            (Program::Agy, _) => None,
-        }
-    }
-
-    /// 更新的命令：程序自己的（Claude Code 不论用什么装的都认 `claude update`），没有的用 npm。
-    pub fn update(self) -> String {
-        match self {
-            Program::Claude => "claude update".into(),
-            Program::Codex => "npm i -g @openai/codex@latest".into(),
-            Program::Opencode => "opencode upgrade".into(),
-            Program::Agy => "agy update".into(),
-        }
-    }
-
-    /// 登录的命令。Antigravity CLI 没有单独的登录命令，启动时没登录就让人登录。
-    pub fn login(self) -> String {
-        match self {
-            Program::Claude => "claude auth login".into(),
-            Program::Codex => "codex login".into(),
-            Program::Opencode => "opencode auth login".into(),
-            Program::Agy => "agy".into(),
-        }
-    }
-}
-
-/// 终端里的程序名 `bin` 的安装命令，和装的时候要不要 Node.js、npm：「AI 程序」里那四家照
-/// [`Program::install`]，另外是内置了预设、开对话走 ACP 的几家（Qwen Code、Kimi Code CLI、GitHub
-/// Copilot CLI，命令照各家官方文档）。终端里找不到程序的提示、对话会话开不起来的提示都用它。
-/// `windows`：装在 Windows 主机上。认不出的是 None。
+/// 终端里的程序名 `bin` 的安装命令，和装的时候要不要 Node.js、npm（程序表的
+/// [`crate::program::Setup::install`]）。终端里找不到程序的提示、对话会话开不起来的提示、「AI 程序」
+/// 的安装按钮都用它。`windows`：装在 Windows 主机上。认不出、没写的是 None。
 pub fn install_for(bin: &str, windows: bool) -> Option<(&'static str, bool)> {
-    if let Some(program) = Program::of_bin(bin) {
-        return program.install(windows);
-    }
-    match (bin, windows) {
-        ("qwen", _) => Some(("npm install -g @qwen-code/qwen-code", true)),
-        ("kimi", false) => Some((
-            "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
-            false,
-        )),
-        ("kimi", true) => Some((
-            r#"powershell -NoProfile -Command "irm https://code.kimi.com/kimi-code/install.ps1 | iex""#,
-            false,
-        )),
-        ("copilot", false) => Some(("curl -fsSL https://gh.io/copilot-install | bash", false)),
-        ("copilot", true) => Some(("winget install GitHub.Copilot", false)),
-        _ => None,
-    }
+    let install = Program::by_bin(bin)?.spec().setup.install.as_ref()?;
+    Some((
+        match windows {
+            true => install.windows,
+            false => install.unix,
+        },
+        install.node,
+    ))
 }
 
 /// 这一行是不是 shell 说找不到 `word` 这个命令。只认几种 shell 的固定说法，免得程序自己的输出里碰巧
@@ -239,18 +139,20 @@ mod tests {
 
     #[test]
     fn 安装命令按系统给_npm_装的和查新版用同一个包() {
-        assert_eq!(Program::of_bin("opencode"), Some(Program::Opencode));
-        assert_eq!(Program::of_bin("vim"), None);
-        let (claude, npm) = Program::Claude.install(false).unwrap();
+        let (claude, npm) = install_for("claude", false).unwrap();
         assert!(claude.contains("install.sh") && !npm, "不要 Node.js");
-        let (claude, npm) = Program::Claude.install(true).unwrap();
+        let (claude, npm) = install_for("Claude.exe", true).unwrap();
         assert!(claude.starts_with("powershell") && claude.contains("install.ps1") && !npm);
-        for program in [Program::Codex, Program::Opencode] {
-            let (command, npm) = program.install(false).unwrap();
+        for program in [Program::CODEX, Program::OPENCODE] {
+            let (command, npm) = install_for(program.bin(), false).unwrap();
             assert!(npm);
-            assert!(command.ends_with(program.package().unwrap()), "{command}");
+            assert!(command.ends_with(program.setup.npm.unwrap()), "{command}");
         }
-        assert_eq!(Program::Agy.install(false), None);
+        assert_eq!(install_for("agy", false), None);
+        assert_eq!(install_for("vim", false), None);
+        assert!(install_for("kimi", true).unwrap().0.contains("install.ps1"));
+        let listed: Vec<_> = listed().map(|program| program.id).collect();
+        assert_eq!(listed, ["claude", "codex", "opencode", "agy"]);
     }
 
     #[test]

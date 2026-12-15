@@ -14,13 +14,14 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use fr_channel::TermItem;
-use fr_core::agent::{self, Agent};
+use fr_core::agent;
 use fr_core::i18n::tr;
 use fr_core::preset::{self, Preset};
+use fr_core::program::Program;
 use fr_core::protocol::{SessionStart, TermLaunch, TermOpen};
 use fr_core::quota;
 use fr_core::session_name::split_key;
-use fr_core::task::{self, ArgStyle, Confirm, EFFORTS};
+use fr_core::task::{self, Confirm, EFFORTS};
 use fr_core::tasks::{ModelAsk, SessionDirAsk};
 use futures::StreamExt as _;
 use serde::{Deserialize, Serialize};
@@ -182,23 +183,14 @@ fn listed(presets: Vec<Preset>) -> Vec<Preset> {
         .collect()
 }
 
-/// 预设能开成哪家的对话会话。
-fn agent_of(preset: &Preset) -> Option<Agent> {
-    preset.chat_agent()
-}
-
-/// 开成终端时能不能指定模型、思考深度：Claude Code、Codex、Antigravity CLI 有参数；OpenCode 的交互
-/// 界面没有模型参数（同电脑版）。
-fn term_takes_model(style: Option<ArgStyle>) -> bool {
-    matches!(
-        style,
-        Some(ArgStyle::Claude | ArgStyle::Codex | ArgStyle::Antigravity)
-    )
+/// 开成终端时能不能指定模型、思考深度（[`Program::term_model`]，同电脑版）。
+fn term_takes_model(program: Option<Program>) -> bool {
+    program.is_some_and(Program::term_model)
 }
 
 /// 终端能选的思考深度：模型名里已经带着档位的（Antigravity CLI）不另选。
-fn term_efforts(style: ArgStyle, model: &str) -> Vec<String> {
-    match style.effort_in_model(model) {
+fn term_efforts(program: Program, model: &str) -> Vec<String> {
+    match program.effort_in_model(model) {
         Some(_) => Vec::new(),
         None => std::iter::once("")
             .chain(EFFORTS)
@@ -281,18 +273,14 @@ impl Core {
             let presets = listed(preset::resolved(store));
             let views: Vec<PresetView> = presets
                 .iter()
-                .map(|preset| {
-                    let style = ArgStyle::detect(&preset.command);
-                    PresetView {
-                        id: preset.id.clone(),
-                        name: preset.name.clone(),
-                        tool: tool_named(&preset::program_of(&preset.command))
-                            .unwrap_or(Tool::Command),
-                        chat: agent_of(preset).is_some(),
-                        term_model: term_takes_model(style),
-                        chat_pick: form.chat_picks.get(&preset.id).cloned().unwrap_or_default(),
-                        term_pick: form.term_picks.get(&preset.id).cloned().unwrap_or_default(),
-                    }
+                .map(|preset| PresetView {
+                    id: preset.id.clone(),
+                    name: preset.name.clone(),
+                    tool: tool_named(&preset::program_of(&preset.command)).unwrap_or(Tool::Command),
+                    chat: preset.chat_program().is_some(),
+                    term_model: term_takes_model(Program::with_args(&preset.command)),
+                    chat_pick: form.chat_picks.get(&preset.id).cloned().unwrap_or_default(),
+                    term_pick: form.term_picks.get(&preset.id).cloned().unwrap_or_default(),
                 })
                 .collect();
             // 记着的预设删了：对话换成第一个能开对话的，终端换成只开 shell
@@ -331,9 +319,10 @@ impl Core {
     ) -> Result<ModelChoices, CoreError> {
         let (conn, preset) = self.target(&host, &preset)?;
         let preset = preset.ok_or_else(|| failed(tr("未选择程序")))?;
-        let style = ArgStyle::detect(&preset.command);
+        let program = Program::with_args(&preset.command);
         if chat {
-            let agent = agent_of(&preset).ok_or_else(|| failed(tr("此程序只能在终端中运行")))?;
+            let agent =
+                (preset.chat_program()).ok_or_else(|| failed(tr("此程序只能在终端中运行")))?;
             let ask = agent::CapsAsk {
                 agent,
                 command: preset.chat_command(),
@@ -362,7 +351,7 @@ impl Core {
                 mode,
             });
         }
-        let Some(style) = style.filter(|style| term_takes_model(Some(*style))) else {
+        let Some(program) = program.filter(|program| program.term_model()) else {
             return Ok(ModelChoices {
                 models: Vec::new(),
                 efforts: Vec::new(),
@@ -370,15 +359,15 @@ impl Core {
                 mode: String::new(),
             });
         };
-        let efforts = term_efforts(style, "");
-        if !style.lists_models() {
+        let efforts = term_efforts(program, "");
+        if !program.lists_models() {
             let models = fr_core::task_text::claude_aliases()
                 .iter()
                 .map(|(id, name, group)| ModelView {
                     id: id.to_string(),
                     name: name.to_string(),
                     detail: group.to_string(),
-                    efforts: term_efforts(style, id),
+                    efforts: term_efforts(program, id),
                     default: false,
                 })
                 .collect();
@@ -390,7 +379,6 @@ impl Core {
             });
         }
         let ask = ModelAsk {
-            style,
             command: preset.command.clone(),
             refresh: false,
         };
@@ -405,7 +393,7 @@ impl Core {
                     false => model.name.clone(),
                 },
                 detail: String::new(),
-                efforts: term_efforts(style, &model.id),
+                efforts: term_efforts(program, &model.id),
                 default: false,
             })
             .collect();
@@ -423,7 +411,7 @@ impl Core {
         let Some(chosen) = chosen else {
             return Ok(None);
         };
-        if quota::Program::of(&preset::program_of(&chosen.command)).is_none() {
+        if quota::of(&chosen.command).is_none() {
             return Ok(None);
         }
         let presets = self
@@ -464,7 +452,7 @@ impl Core {
     /// 开始：开好会话、等它出现在列表里，返回它的编号。记住这次选的。
     pub fn start_session(&self, host: String, request: NewRequest) -> Result<String, CoreError> {
         let (conn, preset) = self.target(&host, &request.preset)?;
-        let agent = preset.as_ref().and_then(agent_of);
+        let agent = preset.as_ref().and_then(Preset::chat_program);
         let chat = request.chat && agent.is_some();
         let command = preset
             .as_ref()
@@ -512,10 +500,10 @@ impl Core {
                 };
                 return Ok(conn.agent_open(&open).await?.id);
             }
-            let style = ArgStyle::detect(&command);
-            let (model, effort) = match term_takes_model(style) {
+            let program = Program::with_args(&command);
+            let (model, effort) = match term_takes_model(program) {
                 true => {
-                    let in_model = style.and_then(|style| style.effort_in_model(&request.model));
+                    let in_model = program.and_then(|p| p.effort_in_model(&request.model));
                     (
                         request.model.as_str(),
                         match in_model {
@@ -527,7 +515,7 @@ impl Core {
                 false => ("", ""),
             };
             let launch = preset.as_ref().map(|preset| TermLaunch {
-                launch: task::compose(&preset.command, style, model, effort, Confirm::default()),
+                launch: task::compose(&preset.command, program, model, effort, Confirm::default()),
                 prompt: text.clone(),
                 // 命令里的仓库变量由 kuaid 照仓库换掉（电脑上开终端也是）
                 repo_vars: fr_core::preset::repo_vars_in(&preset.command),
@@ -655,10 +643,10 @@ mod tests {
 
     #[test]
     fn 终端的思考深度() {
-        assert_eq!(term_efforts(ArgStyle::Codex, "gpt-6.2-sol")[0], "");
-        assert!(term_efforts(ArgStyle::Antigravity, "gemini-4-hydrogen-high").is_empty());
-        assert!(term_takes_model(Some(ArgStyle::Claude)));
-        assert!(!term_takes_model(Some(ArgStyle::OpenCode)));
+        assert_eq!(term_efforts(Program::CODEX, "gpt-6.2-sol")[0], "");
+        assert!(term_efforts(Program::AGY, "gemini-4-hydrogen-high").is_empty());
+        assert!(term_takes_model(Some(Program::CLAUDE)));
+        assert!(!term_takes_model(Some(Program::OPENCODE)));
         assert!(!term_takes_model(None));
     }
 

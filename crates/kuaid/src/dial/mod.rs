@@ -511,7 +511,6 @@ impl Hosts {
             api: ask.api,
             client: ask.client.clone(),
             lang: ask.lang.clone(),
-            agents: ask.agents.clone(),
         };
         let mut retried = false;
         loop {

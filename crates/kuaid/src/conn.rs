@@ -15,7 +15,6 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
-use fr_core::agent::Agent;
 use fr_core::events::{Subscribe, Topic};
 use fr_core::exec::{self, Killer, OnStderr};
 use fr_core::i18n::{Lang, tr};

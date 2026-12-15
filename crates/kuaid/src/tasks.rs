@@ -27,8 +27,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use fr_core::events::Topic;
 use fr_core::i18n::tr;
+use fr_core::program::Program;
 use fr_core::schedule::{Schedule, Wall};
-use fr_core::task::{self, ArgStyle, PROMPT_ENV, PromptVia, Shell, TASK_ENV, TERM_KEY_SEPARATOR};
+use fr_core::task::{self, PROMPT_ENV, PromptVia, Shell, TASK_ENV, TERM_KEY_SEPARATOR};
 use fr_core::tasks::{
     self, Missed, Outcome, Overlap, Run, Task, TaskFile, TaskOp, Trigger, TrustAsk, TrustState,
 };
@@ -38,9 +39,9 @@ use crate::clock;
 use crate::conn::Shared;
 use crate::events::{Events, Item, Now};
 use crate::out::Outbox;
-use crate::term::screen::is_reply;
 use crate::term::{Glance, Session, Size, session_key};
 use crate::trust::Granted;
+use fr_core::program::is_reply;
 
 /// 隔这么久看一次时间（`FR_KUAID_TASK_TICK` 毫秒可以改，测试用）
 const TICK: Duration = Duration::from_secs(5);
@@ -1463,12 +1464,15 @@ fn derive(
 /// `task_trust`：所选程序信任了任务运行的目录没有，`grant` 时没信任就替它信任。
 pub fn trust(ask: &TrustAsk) -> Result<TrustState> {
     let dir = run_dir(&ask.repo, &ask.dir)?;
+    let Some(program) = Program::with_args(&ask.command) else {
+        return Ok(TrustState { trusted: None });
+    };
     let trusted = match ask.grant {
-        true => match crate::trust::grant(ask.style, &ask.command, &dir)? {
+        true => match crate::trust::grant(program, &ask.command, &dir)? {
             Granted::NoConfig => None,
             Granted::Already | Granted::Added => Some(true),
         },
-        false => crate::trust::check(ask.style, &ask.command, &dir)?,
+        false => crate::trust::check(program, &ask.command, &dir)?,
     };
     Ok(TrustState { trusted })
 }
@@ -1492,8 +1496,8 @@ pub fn session_dir(ask: &fr_core::tasks::SessionDirAsk) -> Result<fr_core::tasks
         })
         .find(|dir| std::fs::create_dir(dir).is_ok())
         .with_context(|| tf!("无法在 {dir} 中新建目录", dir = root.display()))?;
-    if let Some(style) = ArgStyle::detect(&ask.command).filter(|style| style.asks_trust())
-        && let Err(err) = crate::trust::grant(style, &ask.command, &dir)
+    if let Some(program) = Program::of_command(&ask.command).filter(|p| p.asks_trust())
+        && let Err(err) = crate::trust::grant(program, &ask.command, &dir)
     {
         crate::daemon::log(&format!(
             "无法替程序信任会话目录 {}：{err:#}",
@@ -1607,8 +1611,8 @@ fn claim_dir(dir: &Path, id: &str, ran: bool) -> Result<()> {
 /// 运行记录里（[`Run::trusted`]、写的是哪个配置文件），删工作树时一起删掉。写不了、配置还没有
 /// 时照样运行（会停在程序的确认上），返回原因，记进这次运行（[`Run::reason`]）。
 fn ensure_trust(task: &Task, dir: &str, run: &mut Run) -> Option<String> {
-    let style = task.style().filter(|style| style.asks_trust())?;
-    match crate::trust::grant_at(style, task.program_command(), Path::new(dir)) {
+    let program = task.program().filter(|program| program.asks_trust())?;
+    match crate::trust::grant_at(program, task.program_command(), Path::new(dir)) {
         Ok((Granted::Added, file)) => {
             if run.worktree.is_some() {
                 run.trusted = true;
@@ -1661,12 +1665,12 @@ fn cleanup_target(run: &Run, task: Option<&Task>) -> Option<Target> {
 /// 删掉替程序写的对 `dir` 的信任（工作树删掉了）：写在哪个文件就去哪个文件撤，旧记录没存文件的
 /// 才按命令重新找。删不了记日志。
 fn untrust(command: &str, file: Option<&str>, dir: &str) {
-    let Some(style) = ArgStyle::detect(command) else {
+    let Some(program) = Program::of_command(command) else {
         return;
     };
     let result = match file {
-        Some(file) => crate::trust::revoke_file(style, Path::new(file), Path::new(dir)),
-        None => crate::trust::revoke(style, command, Path::new(dir)),
+        Some(file) => crate::trust::revoke_file(program, Path::new(file), Path::new(dir)),
+        None => crate::trust::revoke(program, command, Path::new(dir)),
     };
     if let Err(err) = result {
         crate::daemon::log(&format!("无法删除对 {dir} 的信任记录：{err:#}"));
@@ -1676,7 +1680,7 @@ fn untrust(command: &str, file: Option<&str>, dir: &str) {
 /// 这个任务运行的是不是 AI 助手（预设认得出是 Claude Code、Codex 这类；命令是自定义的看命令本身）：
 /// 运行记录的「最后一行」找它的回复（见 `Screen::summary_text`）。
 fn replies(task: &Task) -> bool {
-    task.style().is_some()
+    task.program().is_some()
 }
 
 /// 运行的是交互的 AI 助手：回答完不退出，停在输入框上等下一句。`opencode run` 这类运行结束即退出的
@@ -2267,10 +2271,15 @@ mod tests {
                 "schedule": { "kind": "daily", "time": "03:00" },
             }))
             .unwrap();
-            task.preset.style = ArgStyle::detect(preset);
             task.launch = match custom {
                 Some(text) => task::custom_launch(text),
-                None => task::compose(preset, task.preset.style, model, "", Default::default()),
+                None => task::compose(
+                    preset,
+                    Program::with_args(preset),
+                    model,
+                    "",
+                    Default::default(),
+                ),
             };
             task.custom = custom.is_some();
             task
@@ -2345,12 +2354,11 @@ mod tests {
                 icon: "claude-code".into(),
                 hue: None,
                 command: "claude".into(),
-                style: Some(ArgStyle::Claude),
             },
             model: String::new(),
             effort: String::new(),
             confirm: Confirm::ReadOnly,
-            launch: compose("claude", Some(ArgStyle::Claude), "", "", Confirm::ReadOnly),
+            launch: compose("claude", Some(Program::CLAUDE), "", "", Confirm::ReadOnly),
             custom: false,
             shell: Vec::new(),
             schedule,
@@ -2578,7 +2586,6 @@ mod tests {
         let mut task = sample("a", once_at(3), Missed::CatchUp);
         task.repo = dir.0.to_string_lossy().into_owned();
         task.custom = true;
-        task.preset.style = None;
         task.launch = fr_core::task::custom_launch("kuai-test-program");
         shared
             .tasks
