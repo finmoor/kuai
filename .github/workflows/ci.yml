@@ -37,3 +37,24 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libzstd-dev
       - name: 测试（含 kuaid 的 tests/linux.rs）
         run: cargo test --workspace
+
+  # 网页端（web/）：核心编成 WebAssembly，界面过类型检查、打包（缺英文译文时打包不过）
+  web:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: 装 wasm-bindgen（版本同 crates/fr-web/Cargo.toml）
+        run: |
+          version=$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' crates/fr-web/Cargo.toml)
+          cargo install wasm-bindgen-cli --version "$version" --locked
+      - name: 打包
+        run: node web/scripts/all.mjs

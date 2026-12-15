@@ -60,8 +60,19 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-musl
+          targets: x86_64-unknown-linux-musl,wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      # 网页端（web/）打包进 kuaid：界面用 Node 打包，核心用 wasm-bindgen 编成 WebAssembly
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: 装 wasm-bindgen（版本同 crates/fr-web/Cargo.toml）
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path crates/fr-web/Cargo.toml -Pattern '^wasm-bindgen = "=(.+)"').Matches[0].Groups[1].Value
+          cargo install wasm-bindgen-cli --version $version --locked
 
       - name: 标签和 Cargo.toml 的版本号要一致
         if: startsWith(github.ref, 'refs/tags/')
@@ -79,6 +90,14 @@ jobs:
         run: |
           $kind = & target\release\kuaid.exe --profile
           if ($kind -ne 'release') { throw "kuaid 不是正式版：$kind" }
+
+      # 没带上网页的 kuaid 照样能编出来（回一页「此版本未包含网页」）：发布的两份都要带着
+      - name: 核对带着网页
+        shell: pwsh
+        run: |
+          foreach ($file in 'kuaid-out\x86_64-pc-windows-msvc\kuaid.exe', 'kuaid-out\x86_64-unknown-linux-musl\kuaid') {
+            if (-not (Select-String -Path $file -Pattern 'index.html.gz' -SimpleMatch -Quiet)) { throw "$file 里没有网页" }
+          }
 
       - uses: actions/upload-artifact@v4
         with:

@@ -4,7 +4,7 @@
   "type": "module",
   "license": "GPL-3.0-or-later",
   "scripts": {
-    "core": "cargo build -p fr-web --target wasm32-unknown-unknown --release && wasm-bindgen --target web --out-dir src/core ../target/wasm32-unknown-unknown/release/fr_web.wasm",
+    "core": "cargo build -p fr-web --target wasm32-unknown-unknown --profile web && wasm-bindgen --target web --remove-name-section --remove-producers-section --out-dir src/core ../target/wasm32-unknown-unknown/web/fr_web.wasm",
     "dev": "vite",
     "check": "tsc --noEmit",
     "build": "tsc --noEmit && vite build && node scripts/pack.mjs"
