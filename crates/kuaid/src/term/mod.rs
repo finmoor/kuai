@@ -68,6 +68,9 @@ const CHECK_EVERY: Duration = Duration::from_millis(250);
 const RESIZE_GRACE: Duration = Duration::from_secs(2);
 /// 屏幕上的字连续变了这么久，才算程序在干活（AI 助手干活时转圈、计时每秒都在变，见 [`Activity::work`]）
 const SUSTAINED: Duration = Duration::from_secs(3);
+/// 看着时改的大小（见 [`Held`]）：那一头不看了这么久才改回去。它重接（输出跟不上、换连接）时先断开
+/// 再接上，不等一会儿的话程序要来回重画两次
+const HOLD_GRACE: Duration = Duration::from_secs(3);
 /// 两次变化隔了这么久，后一次算新的一阵
 const BURST_GAP: Duration = Duration::from_secs(10);
 /// Claude Code 压缩对话时转圈写的话（2.1.332）。闲着快到提示缓存过期时它自己压缩，转好一阵
@@ -356,9 +359,40 @@ struct State {
     viewed: Option<Instant>,
     /// 里面的 AI 程序的钩子报的（见 `crate::hooks`）：有就不看屏幕猜干没干活。回到 shell 时去掉
     hook: Option<crate::hooks::Hooked>,
+    /// 现在的大小只在某个客户端看着时有效（见 [`Session::resize`]）
+    held: Option<Held>,
+}
+
+/// 只在一个客户端看着时有效的大小：手机打开电脑上的终端，改成手机的大小；手机不看了（切走、切到
+/// 后台、断开），改回原来的。不然手机看一眼以后，程序一直按手机的宽度输出，电脑上往回翻全是窄的
+/// （Claude Code 这类程序自己折行，宽度改回来也重画不了已经滚上去的）。
+struct Held {
+    /// 哪条连接改的
+    conn: u64,
+    /// 改之前的大小
+    base: Size,
+    /// 这条连接什么时候不看了（没有接着的了）；还看着是 None
+    left: Option<Instant>,
 }
 
 impl State {
+    /// 看着时改的大小，那一头不看了 [`HOLD_GRACE`]：改回原来的，返回要改成的大小。
+    fn release(&mut self, now: Instant) -> Option<Size> {
+        let held = self.held.as_ref()?;
+        if !held
+            .left
+            .is_some_and(|at| now.saturating_duration_since(at) >= HOLD_GRACE)
+        {
+            return None;
+        }
+        let base = self.held.take()?.base;
+        (self.exit.is_none() && self.screen.size() != base).then(|| {
+            self.screen.resize(base);
+            self.activity.resized(&self.screen, now);
+            base
+        })
+    }
+
     /// 最近一次干活的时候：有钩子按钩子（在干的是现在），没有看屏幕（[`Activity::work`]）。
     fn work(&self, now: Instant) -> Option<Instant> {
         match self.hook {
@@ -399,7 +433,12 @@ impl Session {
             client.lagging = !client.out.try_send(&header, bytes);
         }
         catch_up(state);
+        // 一直有输出时等不到 `tick`：看着时改的大小在这里也改回去
+        let restore = state.release(Instant::now());
         drop(guard);
+        if let Some(size) = restore {
+            self.backend.resize(size);
+        }
         if answer {
             self.backend.write(reply);
         }
@@ -434,6 +473,11 @@ impl Session {
             .check(&state.screen, Instant::now(), state.asked);
         state.clients.retain(|client| !client.out.is_closed());
         catch_up(state);
+        let restore = state.release(Instant::now());
+        drop(guard);
+        if let Some(size) = restore {
+            self.backend.resize(size);
+        }
     }
 
     /// 程序结束了。接着的客户端收到退出码；有人看到了就不用再留着这个会话。
@@ -539,10 +583,17 @@ impl Session {
     fn attach(&self, caller: Caller, out: &Outbox, size: Size, created: bool, watch: bool) {
         let Caller { conn, request, .. } = caller;
         let mut state = self.state.locked();
-        // 先改大小再拍屏幕：还原的是改过大小的样子
+        // 先改大小再拍屏幕：还原的是改过大小的样子。正经接上来的按它的大小，看着时改的不再改回
+        if !watch {
+            state.held = None;
+        }
         if !watch && state.exit.is_none() && state.screen.size() != size {
             state.screen.resize(size);
             self.backend.resize(size);
+        }
+        // 看着时改了大小的那一头接回来了（重接）：接着算它看着
+        if let Some(held) = state.held.as_mut().filter(|held| held.conn == conn) {
+            held.left = None;
         }
         let parts = match created {
             true => Vec::new(),
@@ -608,7 +659,8 @@ impl Session {
         }
     }
 
-    /// 断开一个客户端（`request` 为空时是这条连接上所有的）。程序接着跑。
+    /// 断开一个客户端（`request` 为空时是这条连接上所有的）。程序接着跑。看着时改了大小的那一头
+    /// 都断开了：过一会儿改回原来的大小（见 [`Held`]）。
     fn detach(&self, conn: u64, request: Option<u64>) {
         let mut state = self.state.locked();
         let before = state.clients.len();
@@ -617,6 +669,12 @@ impl Session {
             .retain(|client| client.conn != conn || request.is_some_and(|r| r != client.request));
         if state.clients.len() < before {
             state.viewed = Some(Instant::now());
+        }
+        let watching = state.clients.iter().any(|client| client.conn == conn);
+        if let Some(held) = state.held.as_mut().filter(|held| held.conn == conn)
+            && !watching
+        {
+            held.left.get_or_insert_with(Instant::now);
         }
     }
 
@@ -753,12 +811,25 @@ impl Session {
         Ok(())
     }
 
-    pub fn resize(&self, size: Size) {
+    /// `term.resize`。`hold` 是只在这条连接看着时有效（手机打开电脑上的终端，见 [`Held`]）：记下改之前
+    /// 的大小，它不看了改回去。不带的（电脑上往里输入、拖窗口）改了就是它的，不再改回。
+    pub fn resize(&self, size: Size, hold: Option<u64>) {
         let mut guard = self.state.locked();
         let state = &mut *guard;
-        if state.exit.is_none() && state.screen.size() != size {
+        if state.exit.is_some() {
+            return;
+        }
+        let now = Instant::now();
+        state.held = hold.map(|conn| Held {
+            conn,
+            // 别的手机正看着时又一台来改：改回的还是最早那个
+            base: (state.held.as_ref()).map_or(state.screen.size(), |held| held.base),
+            // 手机先改大小再接上：改了却一直没接上的也要改回去
+            left: (!state.clients.iter().any(|client| client.conn == conn)).then_some(now),
+        });
+        if state.screen.size() != size {
             state.screen.resize(size);
-            state.activity.resized(&state.screen, Instant::now());
+            state.activity.resized(&state.screen, now);
             self.backend.resize(size);
         }
     }
@@ -1663,6 +1734,7 @@ impl Registry {
                 marks: Vec::new(),
                 viewed: None,
                 hook: None,
+                held: None,
             }),
             registry: Arc::downgrade(&self.0),
             discard: AtomicBool::new(false),
@@ -1999,6 +2071,7 @@ impl Registry {
                 viewed: frozen.viewed.and_then(ago),
                 // 钩子报的不带过来：下一次报来以前看屏幕（干活的时刻带过来了）
                 hook: None,
+                held: None,
             }),
             registry: Arc::downgrade(&self.0),
             // SSH 会话不归档
@@ -2242,8 +2315,104 @@ pub(crate) mod tests {
         // 敲的字、改的大小交给伪终端
         registry.get(&opened.term).unwrap().input(b"ls\r".to_vec());
         assert_eq!(*fake.written.locked(), b"ls\r");
-        registry.get(&opened.term).unwrap().resize(Size::new(30, 8));
+        registry
+            .get(&opened.term)
+            .unwrap()
+            .resize(Size::new(30, 8), None);
         assert_eq!(*fake.size.locked(), Some(Size::new(30, 8)));
+    }
+
+    /// 那一头不看了已经过了 [`HOLD_GRACE`]（还看着的不动）。
+    fn left_long_ago(session: &Session) {
+        if let Some(held) = session.state.locked().held.as_mut() {
+            held.left = held.left.map(|_| Instant::now() - HOLD_GRACE);
+        }
+    }
+
+    #[test]
+    fn 手机看着时改的大小_不看了改回原来的() {
+        let (registry, fakes) = fake_registry();
+        let (out, mut inbox) = mailbox();
+        open(&registry, "/repo", 1, 10, &out);
+        let term = inbox.opened().term;
+        let fake = fakes.locked()[0].clone();
+        let session = registry.get(&term).unwrap();
+        let size = || *fake.size.locked();
+        let (desk, phone) = (Size::new(30, 8), Size::new(12, 6));
+        session.resize(desk, None);
+        // 手机（连接 2）先改大小再只看地接上
+        let mut inboxes = Vec::new();
+        let mut watch = |conn: u64, request: u64| {
+            let (out, inbox) = mailbox();
+            registry
+                .attach(&term, Size::new(0, 0), true, caller(conn, request), &out)
+                .unwrap();
+            inboxes.push(inbox);
+        };
+        session.resize(phone, Some(2));
+        watch(2, 7);
+        assert_eq!(size(), Some(phone));
+        left_long_ago(&session);
+        session.tick();
+        assert_eq!(size(), Some(phone), "还看着");
+
+        // 切走：过一会儿才改回去，一直有输出时也改
+        registry.detach(2, Some(7));
+        session.tick();
+        assert_eq!(size(), Some(phone), "刚断开（可能是重接）");
+        left_long_ago(&session);
+        session.output(b"x");
+        assert_eq!(size(), Some(desk));
+        assert_eq!(registry.list()[0].cols, 30);
+
+        // 断开后马上接回来（重接）：不改回
+        session.resize(phone, Some(2));
+        watch(2, 8);
+        registry.detach(2, Some(8));
+        watch(2, 9);
+        left_long_ago(&session);
+        session.tick();
+        assert_eq!(size(), Some(phone));
+
+        // 电脑上往里输入改了大小：归电脑，手机走了也不改
+        session.resize(Size::new(40, 10), None);
+        registry.detach(2, None);
+        left_long_ago(&session);
+        session.tick();
+        assert_eq!(size(), Some(Size::new(40, 10)));
+
+        // 两台手机先后看：都走了才改回最早的
+        session.resize(phone, Some(3));
+        watch(3, 1);
+        session.resize(Size::new(10, 5), Some(4));
+        watch(4, 1);
+        registry.detach(3, None);
+        left_long_ago(&session);
+        session.tick();
+        assert_eq!(size(), Some(Size::new(10, 5)));
+        registry.detach(4, None);
+        left_long_ago(&session);
+        session.tick();
+        assert_eq!(size(), Some(Size::new(40, 10)));
+
+        // 改了大小却没接上：也改回去
+        session.resize(phone, Some(5));
+        left_long_ago(&session);
+        session.tick();
+        assert_eq!(size(), Some(Size::new(40, 10)));
+
+        // 正经接上来的（电脑）按它的大小，手机走了不改
+        session.resize(phone, Some(6));
+        watch(6, 1);
+        let (out7, _inbox7) = mailbox();
+        registry
+            .attach(&term, desk, false, caller(7, 1), &out7)
+            .unwrap();
+        assert_eq!(size(), Some(desk));
+        registry.detach(6, None);
+        left_long_ago(&session);
+        session.tick();
+        assert_eq!(size(), Some(desk));
     }
 
     #[test]

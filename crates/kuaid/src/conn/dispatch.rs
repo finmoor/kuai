@@ -700,7 +700,10 @@ pub(super) fn handle(
             if let Ok(params) = term_params(&request)
                 && let Some(session) = shared.terms.get(&params.term)
             {
-                session.resize(Size::new(params.cols, params.rows));
+                session.resize(
+                    Size::new(params.cols, params.rows),
+                    params.hold.then_some(conn.id),
+                );
             }
         }
         "fs.upload" => {

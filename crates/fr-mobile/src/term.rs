@@ -4,7 +4,8 @@
 //! 宽度照「谁最后操作按谁的」：手机上打开、回到前台、输入、点「改为手机宽度」都算手机操作，终端改成
 //! 手机放得下的行列数（接之前先改，kuaid 给的屏幕就是这个大小）。之后电脑上有人操作改回去了，kuaid
 //! 推来的会话列表里行列数变了，这里跟着改（[`Shared::follow`]），照电脑的列数显示、界面里横着滑。
-//! 在后台不接、不改大小。
+//! 在后台不接、不改大小。手机改的大小只在手机看着时有效（`term_hold`）：切走、切到后台、断开后
+//! kuaid 改回原来的，程序接着按电脑的宽度输出。
 //!
 //! 断线重连后按编号重新接上，kuaid 先给一份现在的屏幕；输出处理不过来（`Lagging`）时也这样重接。
 
@@ -551,7 +552,7 @@ impl Shared {
                 false => {
                     let mut size = state.emu.size;
                     if let Some(view) = state.view.filter(|_| take && state.mine) {
-                        conn.term_resize(&self.id, view.cols, view.rows);
+                        conn.term_hold(&self.id, view.cols, view.rows);
                         state.asked = Some((view, Instant::now()));
                         size = view;
                     }
@@ -735,7 +736,7 @@ impl State {
         };
         self.emu.resize(view);
         if let Some(conn) = &self.conn {
-            conn.term_resize(id, view.cols, view.rows);
+            conn.term_hold(id, view.cols, view.rows);
             self.asked = Some((view, Instant::now()));
         }
     }

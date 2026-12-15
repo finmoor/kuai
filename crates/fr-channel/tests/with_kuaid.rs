@@ -319,6 +319,48 @@ fn 线路断了再连上_终端还在_断线前的输出还原得出来() {
 }
 
 #[test]
+fn 手机看着时改的大小_切走或断开后改回电脑的() {
+    let home = Home::new();
+    let desk = home.connect();
+    let mut stream = open_term(&desk, "hold", &home.files(), None);
+    let (term, _, _) = opened(&mut stream);
+    let (_desk_stream, _) = read_until(stream, "PS ");
+    let size = || {
+        let list = wait(desk.term_list(), TIMEOUT).unwrap().unwrap();
+        let info = list.iter().find(|info| info.term == term).unwrap();
+        (info.cols, info.rows)
+    };
+    let back_to_desk = || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while size() != (100, 30) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert_eq!(size(), (100, 30));
+    };
+
+    // 手机先改大小再只看地接上；切走（流丢掉）以后过一会儿改回电脑的
+    let phone = home.connect();
+    phone.term_hold(&term, 40, 20);
+    let mut view = phone.term_view(&term);
+    opened(&mut view);
+    assert_eq!(size(), (40, 20));
+    drop(view);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(size(), (40, 20), "刚切走（可能是重接）");
+    back_to_desk();
+
+    // 连接断了（流还拿着）：一样改回去
+    phone.term_hold(&term, 40, 20);
+    let mut view = phone.term_view(&term);
+    opened(&mut view);
+    assert_eq!(size(), (40, 20));
+    drop(phone);
+    back_to_desk();
+    drop(view);
+    assert!(wait(desk.term_close(&term), TIMEOUT).unwrap().is_ok());
+}
+
+#[test]
 fn 新开的会话带着要输入的命令_第一句话原样给到程序() {
     let home = Home::new();
     let conn = home.connect();

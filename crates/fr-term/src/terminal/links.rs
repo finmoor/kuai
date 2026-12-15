@@ -56,6 +56,8 @@ const PATH_WRAP_ROWS: i32 = 8;
 const EDGE_SLACK: usize = 2;
 /// 程序自己换行的一段最多接这么多行
 const HARD_WRAP_ROWS: usize = 8;
+/// 程序自己换行、宽度又改过（见 [`hard_wrapped`]）：往上看这么多行，定当时写到哪一列算到了头
+const WIDTH_SCAN: i32 = 8;
 
 /// 认链接里的路径用的：终端开在哪个仓库、哪个目录，怎么去问文件在不在。
 #[derive(Clone)]
@@ -380,9 +382,12 @@ fn urlish(c: char) -> bool {
 /// （离右边不超过 [`EDGE_SLACK`] 格）、下一行去掉开头的空白紧接着又是一段字，就当成同一段接起来，
 /// 最多接 [`HARD_WRAP_ROWS`] 行。鼠标那里的链接没有跨行时是 None。
 ///
+/// 终端改过宽度（手机看过、拖过窗口）以后，之前按原来的宽度折的行到不了现在的右边：路径的话，写到了
+/// 上面 [`WIDTH_SCAN`] 行里最靠右的地方也算写到了头。
+///
 /// 也会接错：一行字正好写满、路径后面的词换到了下一行。路径要问过在不在才算，接错的查不到，退回只看
 /// 这一行的（见 [`candidates`]）；网址不问，所以每处接口都要像网址里的（前一截以 `/`、`.` 这些结尾，
-/// 或者后一截里有）才接。
+/// 或者后一截里有）才接，也只认写到终端最右边的。
 fn hard_wrapped(term: &Term<Proxy>, point: GridPoint) -> Option<(GridPoint, GridPoint, Target)> {
     let grid = term.grid();
     let cols = grid.columns();
@@ -398,14 +403,23 @@ fn hard_wrapped(term: &Term<Proxy>, point: GridPoint) -> Option<(GridPoint, Grid
     };
     let row = |line: i32| -> (Vec<char>, Vec<GridPoint>) { line_cells(term, line).unzip() };
     let is_path = |c: &char| term_link::path_char(*c);
-    // 这一行最后一段字，写到了最右边才算
-    let tail = |chars: &[char], cells: &[GridPoint]| {
+    // 这一行最后一段字，写到了头才算：写到了最右边；或者写到了上面几行里最靠右的地方（只认路径，
+    // 第二项为真）
+    let tail = |line: i32, chars: &[char], cells: &[GridPoint]| {
         let end = chars.iter().rposition(|c| !c.is_whitespace())? + 1;
-        if cells[end - 1].column.0 + 1 + EDGE_SLACK < cols {
-            return None;
+        let right = cells[end - 1].column.0 + 1;
+        let narrow = right + EDGE_SLACK < cols;
+        if narrow {
+            let widest = ((line - WIDTH_SCAN).max(top)..line)
+                .map(|above| line_right(term, above))
+                .max()
+                .unwrap_or(0);
+            if widest == 0 || right + EDGE_SLACK < widest {
+                return None;
+            }
         }
         let start = end - chars[..end].iter().rev().take_while(|c| is_path(c)).count();
-        (start < end).then_some(start..end)
+        (start < end).then_some((start..end, narrow))
     };
     // 这一行开头的一段字（去掉缩进）
     let head = |chars: &[char]| {
@@ -428,17 +442,19 @@ fn hard_wrapped(term: &Term<Proxy>, point: GridPoint) -> Option<(GridPoint, Grid
     let mut places: Vec<GridPoint> = cells[start..end].to_vec();
     // 鼠标那一格在接起来的字里是第几个
     let mut index = at - start;
-    let (mut joins, mut url_ok) = (0, true);
-    // 往上接：鼠标那一段在行首（前面只有缩进），上一行最后一段写到了最右边
+    // 接了几行；有没有按上面几行定的头接的（只认路径）
+    let (mut joins, mut url_ok, mut narrow) = (0, true, false);
+    // 往上接：鼠标那一段在行首（前面只有缩进），上一行最后一段写到了头
     let (mut line, mut at_head) = (
         point.line.0,
         chars[..start].iter().all(|c| c.is_whitespace()),
     );
     while at_head && line > top && joins < HARD_WRAP_ROWS && !soft(line - 1) {
         let (above, above_cells) = row(line - 1);
-        let Some(piece) = tail(&above, &above_cells) else {
+        let Some((piece, short)) = tail(line - 1, &above, &above_cells) else {
             break;
         };
+        narrow |= short;
         url_ok &= url_join(&above[piece.clone()], &text);
         index += piece.len();
         text.splice(0..0, above[piece.clone()].iter().copied());
@@ -447,19 +463,24 @@ fn hard_wrapped(term: &Term<Proxy>, point: GridPoint) -> Option<(GridPoint, Grid
         line -= 1;
         joins += 1;
     }
-    // 往下接：鼠标那一段写到了最右边，下一行开头接着一段
+    // 往下接：鼠标那一段写到了头，下一行开头接着一段
     let mut line = point.line.0;
-    let mut at_edge = tail(&chars, &cells).is_some_and(|piece| piece.end == end);
-    while at_edge && line < bottom && joins < HARD_WRAP_ROWS && !soft(line) {
+    let mut edge = tail(line, &chars, &cells).filter(|(piece, _)| piece.end == end);
+    while let Some((_, short)) = edge
+        && line < bottom
+        && joins < HARD_WRAP_ROWS
+        && !soft(line)
+    {
         let (below, below_cells) = row(line + 1);
         let Some(piece) = head(&below) else {
             break;
         };
+        narrow |= short;
         url_ok &= url_join(&text, &below[piece.clone()]);
         text.extend_from_slice(&below[piece.clone()]);
         places.extend_from_slice(&below_cells[piece.clone()]);
         // 下一行整行就是这一段、又写到了头：再往下接
-        at_edge = tail(&below, &below_cells).is_some_and(|whole| whole == piece);
+        edge = tail(line + 1, &below, &below_cells).filter(|(whole, _)| *whole == piece);
         line += 1;
         joins += 1;
     }
@@ -470,10 +491,19 @@ fn hard_wrapped(term: &Term<Proxy>, point: GridPoint) -> Option<(GridPoint, Grid
     let link = term_link::link_at(&joined, index)?;
     let (first, last) = (places[link.span.start], places[link.span.end - 1]);
     // 认出来的没跨行（行尾的标点去掉以后只剩这一行的）：和只看这一行的一样
-    if first.line == last.line || (matches!(link.target, Target::Url(_)) && !url_ok) {
+    let url = matches!(link.target, Target::Url(_));
+    if first.line == last.line || (url && (!url_ok || narrow)) {
         return None;
     }
     Some((first, last, link.target))
+}
+
+/// 一行最后一个不是空白的字到第几列为止（列号从 0 数，加 1；空行是 0）。
+fn line_right(term: &Term<Proxy>, line: i32) -> usize {
+    line_cells(term, line)
+        .filter(|(c, _)| !c.is_whitespace())
+        .last()
+        .map_or(0, |(_, cell)| cell.column.0 + 1)
 }
 
 /// 网格上 `point` 那里可能的链接，按先后：从哪一格到哪一格、指向哪。程序用 OSC 8 写的超链接、Codex
@@ -1508,6 +1538,49 @@ mod tests {
                 at(0, 6),
                 at(0, 29),
                 Target::Url("https://example.com/docs".into())
+            )]
+        );
+    }
+
+    #[test]
+    fn 宽度改过以后_按原来的宽度折的路径照样接() {
+        // 手机看着时 30 列写的：路径写到第 30 列断开。之后改回 60 列，这几行到不了现在的右边
+        let first = r"  C:\work\kuai\docs\design\ssh";
+        assert_eq!(first.len(), 30);
+        let output =
+            format!("● Opened all pages and checked\r\n\r\n{first}\r\n  -sync\\v2.html\r\n");
+        let mut t = term(30, 6, output.as_bytes());
+        t.resize(Grid { cols: 60, rows: 6 });
+        let joined = r"C:\work\kuai\docs\design\ssh-sync\v2.html";
+        for point in [at(2, 5), at(2, 29), at(3, 2), at(3, 10)] {
+            let found = candidates(&t, point);
+            assert_eq!(found[0], (at(2, 2), at(3, 14), path(joined)), "{point:?}");
+        }
+        // 接起来的问过不在时退回只看这一行的
+        assert_eq!(
+            candidates(&t, at(2, 5))[1],
+            (at(2, 2), at(2, 29), path(r"C:\work\kuai\docs\design\ssh"))
+        );
+
+        // 上面有更宽的行：没写到当时的头，不接
+        let wide = format!("{}\r\n{first}\r\n  -sync\\v2.html", "x".repeat(50));
+        let t = term(60, 4, wide.as_bytes());
+        assert_eq!(
+            candidates(&t, at(1, 5)),
+            vec![(at(1, 2), at(1, 29), path(r"C:\work\kuai\docs\design\ssh"))]
+        );
+
+        // 网址不问在不在：只认写到终端最右边的
+        let first = "  see https://example.com/docs/ver";
+        let output = format!("{}\r\n{first}\r\n  sion/guide.html", "y".repeat(34));
+        let mut t = term(first.len(), 4, output.as_bytes());
+        t.resize(Grid { cols: 60, rows: 4 });
+        assert_eq!(
+            candidates(&t, at(1, 10)),
+            vec![(
+                at(1, 6),
+                at(1, 33),
+                Target::Url("https://example.com/docs/ver".into())
             )]
         );
     }

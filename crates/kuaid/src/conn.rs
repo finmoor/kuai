@@ -546,6 +546,9 @@ struct TermParams {
     /// 只看：不改会话的大小
     #[serde(default)]
     watch: bool,
+    /// `term.resize`：只在这一头看着时有效，它不看了改回原来的大小（手机）
+    #[serde(default)]
+    hold: bool,
 }
 
 /// 一个客户端装的仓库监听，按请求编号记。

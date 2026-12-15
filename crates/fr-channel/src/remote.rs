@@ -1898,10 +1898,20 @@ impl Connection {
     }
 
     pub fn term_resize(&self, term: &str, cols: u16, rows: u16) {
+        self.resize_term(json!({ "term": term, "cols": cols, "rows": rows }));
+    }
+
+    /// 同 [`Self::term_resize`]，只在这一头看着时有效（手机）：不看了（断开、切走）kuaid 改回原来的
+    /// 大小。旧的 kuaid 不认，当成一般的改大小。
+    pub fn term_hold(&self, term: &str, cols: u16, rows: u16) {
+        self.resize_term(json!({ "term": term, "cols": cols, "rows": rows, "hold": true }));
+    }
+
+    fn resize_term(&self, params: Value) {
         let request = Request {
             id: 0,
             method: m::TERM_RESIZE.into(),
-            params: json!({ "term": term, "cols": cols, "rows": rows }),
+            params,
             bytes: 0,
         };
         let _ = self.inner.send(request, Vec::new());
