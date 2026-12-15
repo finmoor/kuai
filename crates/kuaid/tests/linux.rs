@@ -1279,7 +1279,7 @@ fn 替程序信任目录_写进它自己的配置_删工作树时一起删掉() 
     make_repo(&repo);
     let mut client = home.connect(&exe);
     client.hello();
-    let ask = |style: &str, grant: bool| json!({ "style": style, "command": style, "repo": repo, "grant": grant });
+    let ask = |style: &str, grant: bool| json!({ "command": style, "repo": repo, "grant": grant });
     // Claude Code：记在 `.claude.json` 的 projects 里，原来的设置留着
     let trusted = |client: &mut Client, style: &str, grant: bool| {
         client.call(
@@ -1315,7 +1315,7 @@ fn 替程序信任目录_写进它自己的配置_删工作树时一起删掉() 
             "repo": repo,
             "worktree": "head",
             "trust": true,
-            "preset": { "name": style, "command": style, "style": style },
+            "preset": { "name": style, "command": style },
         }))
     };
     client.call("task.apply", task("claude"));
@@ -1360,9 +1360,10 @@ fn 主机上的模型列表_照终端里的登录_shell_找程序和配置() {
         &home.dir.join("kbin").join("opencode"),
         "[ \"$1\" = models ] || exit 2\necho 'Some notice line'\nprintf 'openai/gpt-x\\nopencode/big-pickle\\n'",
     );
+    // 照程序表不写日志：`agy --log-file /dev/null models`
     script(
         &home.dir.join("kbin").join("agy"),
-        "[ \"$1\" = models ] || exit 2\necho 'Fetching available models...'\nprintf 'gem-x-high\\tGem X (High)\\n'",
+        "[ \"$1\" = --log-file ] && shift 2\n[ \"$1\" = models ] || exit 2\necho 'Fetching available models...'\nprintf 'gem-x-high\\tGem X (High)\\n'",
     );
     // Codex 读它记下的，按 priority 排，hide 的不列
     let cache = json!({ "models": [
@@ -1395,34 +1396,33 @@ fn 主机上的模型列表_照终端里的登录_shell_找程序和配置() {
             .map(|model| model["id"].as_str().unwrap().to_string())
             .collect()
     };
-    let models = |client: &mut Client, style: &str, command: &str| {
+    let models = |client: &mut Client, command: &str| {
         client.call(
             "models.list",
-            json!({ "style": style, "command": command, "refresh": true }),
+            json!({ "command": command, "refresh": true }),
         )
     };
-    let list = models(&mut client, "opencode", "opencode");
+    let list = models(&mut client, "opencode");
     assert_eq!(
         ids(&list),
         ["openai/gpt-x", "opencode/big-pickle"],
         "{list}"
     );
     assert!(list["fetched"].as_u64().unwrap() > 0, "{list}");
-    let list = models(&mut client, "antigravity", "agy");
+    let list = models(&mut client, "agy");
     assert_eq!(ids(&list), ["gem-x-high"], "{list}");
     assert_eq!(list["models"][0]["name"], "Gem X (High)", "{list}");
-    let list = models(&mut client, "codex", "codex");
+    let list = models(&mut client, "codex");
     assert_eq!(ids(&list), ["a", "b"], "{list}");
     let list = models(
         &mut client,
-        "codex",
         &format!("CODEX_HOME={} codex", other.display()),
     );
     assert_eq!(ids(&list), ["z"], "{list}");
     // 没装的程序：说找不到
     let id = client.send(
         "models.list",
-        json!({ "style": "opencode", "command": "kuai-no-such-opencode", "refresh": true }),
+        json!({ "command": "kuai-no-such-opencode", "refresh": true }),
         &[],
     );
     let (response, _) = client.reply(id, "没装的程序的回答");
