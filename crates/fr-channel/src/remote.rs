@@ -1507,6 +1507,15 @@ impl Connection {
         saved_hosts(self.call(m::SSH_SECRET_LIST, json!({}), Vec::new()))
     }
 
+    /// SSH 页的数据和名单里各台同步得怎么样；`now`：马上同步一次。
+    pub fn ssh_sync_status(
+        &self,
+        now: bool,
+    ) -> BoxFuture<'static, Result<fr_core::protocol::SyncStatus>> {
+        let call = self.call(m::SSH_SYNC_STATUS, json!({ "now": now }), Vec::new());
+        async move { Ok(serde_json::from_value(call.await?.0)?) }.boxed()
+    }
+
     /// 这台电脑的 `~/.ssh/config` 里写的主机（导入用）。
     pub fn ssh_config(&self) -> BoxFuture<'static, Result<Vec<fr_core::protocol::SshConfigHost>>> {
         let call = self.call(m::SSH_CONFIG_LIST, json!({}), Vec::new());

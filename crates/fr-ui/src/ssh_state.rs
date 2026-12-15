@@ -245,6 +245,15 @@ impl AppState {
         self.apply(home, vec![Op::PutHost { host }], cx)
     }
 
+    /// 开、关一台主机（机器标识）的同步：各台都照这个。
+    pub fn set_sync_off(&mut self, home: &str, machine: &str, off: bool, cx: &mut Context<Self>) {
+        let op = Op::SetSyncOff {
+            machine: machine.to_string(),
+            off,
+        };
+        self.apply(home, vec![op], cx);
+    }
+
     pub fn put_snippet(&mut self, home: &str, snippet: Snippet, cx: &mut Context<Self>) -> bool {
         self.apply(home, vec![Op::PutSnippet { snippet }], cx)
     }

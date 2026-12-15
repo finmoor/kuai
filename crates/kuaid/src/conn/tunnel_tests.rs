@@ -2391,3 +2391,37 @@ fn 同步_经链路和名单里的主机交换_不许问人() {
     assert!(crate::replica::exchange(&world.local, &server).is_err());
     assert!(started.elapsed() < Duration::from_secs(5));
 }
+
+#[test]
+fn 同步_本机改了_过一会儿自己推给名单里的主机() {
+    use fr_core::store::Host;
+    let world = world(false);
+    world.host.entry.store(true, Ordering::SeqCst);
+    crate::replica::start(&world.local);
+    let host = Host {
+        id: "h1".into(),
+        name: "web".into(),
+        destination: "10.0.0.1".into(),
+        ..Default::default()
+    };
+    (world.local.workspaces)
+        .apply(&[Op::PutHost { host }])
+        .unwrap();
+    let remote = world.host.remote.clone();
+    wait_until("主机推过去", || {
+        !remote.workspaces.get().hosts.is_empty()
+    });
+    assert_eq!(remote.workspaces.get().hosts[0].name, "web");
+    // 本机在「参与的主机」里报了自己的摘要
+    let me = world.local.workspaces.machine().to_string();
+    wait_until("报了自己", || {
+        remote.workspaces.get().replica.members.contains_key(&me)
+            || world
+                .local
+                .workspaces
+                .get()
+                .replica
+                .members
+                .contains_key(&me)
+    });
+}

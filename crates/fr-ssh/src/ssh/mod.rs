@@ -47,6 +47,7 @@ mod keys;
 mod nav;
 mod snippets;
 mod split;
+mod sync;
 mod table;
 mod transfer;
 mod upload;
@@ -174,6 +175,8 @@ pub struct SshPage {
     group_form: Option<hosts::GroupForm>,
     /// 主机页右边的导入面板（见 [`import`]）
     import: Option<import::Import>,
+    /// 顶上「已同步」的情况（见 [`sync`]）
+    sync: sync::Sync,
     form: Option<Entity<form::FormPage>>,
     /// 快捷命令页里新建、编辑的那一行
     snippet_draft: Option<snippets::Draft>,
@@ -300,6 +303,7 @@ impl SshPage {
             armed: None,
             group_form: None,
             import: None,
+            sync: Default::default(),
             form: None,
             snippet_draft: None,
             keys: keys::Keys::default(),
@@ -1786,6 +1790,7 @@ impl SshPage {
 
 impl Render for SshPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_refresh(false, cx);
         let viewport = f32::from(window.viewport_size().width);
         let collapsed = self.app.read(cx).settings.layout.sidebar_collapsed;
         let full = match collapsed {

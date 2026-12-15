@@ -103,9 +103,15 @@ impl Replicator {
                 }
             })
             .collect();
+        let secrets = crate::sshx::secrets::export(&shared.ssh_secrets(), &store);
+        let secrets = secrets
+            .values()
+            .filter(|secret| secret.value.is_some())
+            .count();
         SyncStatus {
             me: shared.workspaces.machine().to_string(),
             digest: digest_of(shared, &store),
+            secrets,
             peers,
         }
     }

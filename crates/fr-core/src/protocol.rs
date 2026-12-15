@@ -2578,6 +2578,9 @@ pub struct SyncReply {
 pub struct SyncStatus {
     pub me: String,
     pub digest: String,
+    /// 存着的密码、口令有几个
+    #[serde(default)]
+    pub secrets: usize,
     #[serde(default)]
     pub peers: Vec<SyncPeer>,
 }
