@@ -1,0 +1,526 @@
+use super::*;
+use crate::store::{ForwardKind, Op};
+
+const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const C: &str = "cccccccccccccccccccccccccccccccc";
+
+fn host(id: &str, name: &str, destination: &str) -> Host {
+    Host {
+        id: id.into(),
+        name: name.into(),
+        destination: destination.into(),
+        ..Default::default()
+    }
+}
+
+/// 在 `me` 这台、`wall` 毫秒时执行一串改动（同 `store::update_with`）。
+fn local(store: &mut Store, me: &str, wall: u64, ops: &[Op]) {
+    let before = store.clone();
+    assert!(store.apply(ops, false).unwrap(), "没有改动");
+    stamp(&before, store, me, wall);
+}
+
+/// `to` 合并 `from` 的那份。
+fn pull(to: &mut Store, to_me: &str, from: &mut Store, from_me: &str, wall: u64) -> Outcome {
+    let mut theirs = shared(from, from_me, wall);
+    merge(to, &mut theirs, to_me, wall)
+}
+
+/// 两台互相交换一次（先 a 拉 b，再 b 拉 a）。
+fn swap(a: &mut Store, a_me: &str, b: &mut Store, b_me: &str, wall: u64) {
+    pull(a, a_me, b, b_me, wall);
+    pull(b, b_me, a, a_me, wall);
+}
+
+fn dig(store: &mut Store, me: &str) -> String {
+    digest(&shared(store, me, 0))
+}
+
+fn names(store: &Store) -> Vec<(String, String)> {
+    let mut list: Vec<(String, String)> = (store.hosts.iter())
+        .map(|host| (host.id.clone(), host.name.clone()))
+        .collect();
+    list.sort();
+    list
+}
+
+#[test]
+fn 时间戳_序列化成一段文字() {
+    let stamp = Stamp {
+        at: 1734250000123,
+        by: A.into(),
+    };
+    let text = serde_json::to_string(&stamp).unwrap();
+    assert_eq!(text, format!("\"1734250000123.{A}\""));
+    assert_eq!(serde_json::from_str::<Stamp>(&text).unwrap(), stamp);
+    assert!(serde_json::from_str::<Stamp>("\"abc\"").is_err());
+}
+
+#[test]
+fn 本机改动_只给变了的字段盖时间戳_删除记墓碑() {
+    let mut store = Store::default();
+    local(
+        &mut store,
+        A,
+        1000,
+        &[Op::PutHost {
+            host: host("h1", "web", "web.lan"),
+        }],
+    );
+    let meta = store.replica.meta[&key(HOST, "h1")].clone();
+    assert_eq!(meta.base.at, 1000);
+    assert!(meta.fields.is_empty());
+
+    let mut renamed = store.hosts[0].clone();
+    renamed.name = "web-01".into();
+    local(&mut store, A, 2000, &[Op::PutHost { host: renamed }]);
+    let meta = &store.replica.meta[&key(HOST, "h1")];
+    assert_eq!(meta.of("name").at, 2000);
+    assert_eq!(meta.of("destination").at, 1000);
+
+    local(&mut store, A, 3000, &[Op::RemoveHost { id: "h1".into() }]);
+    assert!(!store.replica.meta.contains_key(&key(HOST, "h1")));
+    let gone = &store.replica.gone[&key(HOST, "h1")];
+    assert_eq!((gone.at.at, gone.name.as_str()), (3000, "web-01"));
+}
+
+#[test]
+fn 钟慢的主机_发的时间戳也大于见过的() {
+    let mut a = Store::default();
+    let mut b = Store::default();
+    local(
+        &mut a,
+        A,
+        5000,
+        &[Op::PutHost {
+            host: host("h1", "web", "web.lan"),
+        }],
+    );
+    swap(&mut a, A, &mut b, B, 5000);
+    // b 的钟慢了 4 秒，改名照样排在 a 建它之后
+    let mut renamed = b.hosts[0].clone();
+    renamed.name = "web-b".into();
+    local(&mut b, B, 1000, &[Op::PutHost { host: renamed }]);
+    assert!(b.replica.meta[&key(HOST, "h1")].of("name").at > 5000);
+    swap(&mut a, A, &mut b, B, 1000);
+    assert_eq!(a.hosts[0].name, "web-b");
+}
+
+#[test]
+fn 两台改同一台主机的不同字段_两处都留下() {
+    let mut a = Store::default();
+    let mut b = Store::default();
+    local(
+        &mut a,
+        A,
+        1000,
+        &[Op::PutHost {
+            host: host("h1", "web", "web.lan"),
+        }],
+    );
+    swap(&mut a, A, &mut b, B, 1000);
+
+    let mut on_a = a.hosts[0].clone();
+    on_a.name = "web-a".into();
+    local(&mut a, A, 2000, &[Op::PutHost { host: on_a }]);
+    let mut on_b = b.hosts[0].clone();
+    on_b.note = Some("机房".into());
+    local(&mut b, B, 2500, &[Op::PutHost { host: on_b }]);
+
+    swap(&mut a, A, &mut b, B, 3000);
+    for store in [&a, &b] {
+        assert_eq!(store.hosts.len(), 1);
+        assert_eq!(store.hosts[0].name, "web-a");
+        assert_eq!(store.hosts[0].note.as_deref(), Some("机房"));
+    }
+    assert_eq!(dig(&mut a, A), dig(&mut b, B));
+}
+
+#[test]
+fn 同一个字段两台都改_取后改的_先后不影响结果() {
+    let base = {
+        let mut store = Store::default();
+        local(
+            &mut store,
+            A,
+            1000,
+            &[Op::PutHost {
+                host: host("h1", "web", "web.lan"),
+            }],
+        );
+        store
+    };
+    let (mut a, mut b, mut c) = (base.clone(), base.clone(), base.clone());
+    let edit = |store: &mut Store, me: &str, wall: u64, name: &str| {
+        let mut changed = store.hosts[0].clone();
+        changed.name = name.into();
+        local(store, me, wall, &[Op::PutHost { host: changed }]);
+    };
+    edit(&mut a, A, 2000, "甲");
+    edit(&mut b, B, 3000, "乙");
+    edit(&mut c, C, 2500, "丙");
+
+    // 两种转达的先后：a←b←c 与 c←a←b
+    let (mut x, mut y) = (a.clone(), c.clone());
+    let (mut b1, mut c1) = (b.clone(), c.clone());
+    pull(&mut b1, B, &mut c1, C, 4000);
+    pull(&mut x, A, &mut b1, B, 4000);
+    let (mut a2, mut b2) = (a.clone(), b.clone());
+    pull(&mut a2, A, &mut b2, B, 4000);
+    pull(&mut y, C, &mut a2, A, 4000);
+    assert_eq!(x.hosts[0].name, "乙");
+    assert_eq!(y.hosts[0].name, "乙");
+    assert_eq!(dig(&mut x, A), dig(&mut y, C));
+}
+
+#[test]
+fn 删除与修改_取后发生的() {
+    let base = {
+        let mut store = Store::default();
+        local(
+            &mut store,
+            A,
+            1000,
+            &[Op::PutHost {
+                host: host("h1", "web", "web.lan"),
+            }],
+        );
+        store
+    };
+    // 先删、后改：留下
+    let (mut a, mut b) = (base.clone(), base.clone());
+    local(&mut a, A, 2000, &[Op::RemoveHost { id: "h1".into() }]);
+    let mut edited = b.hosts[0].clone();
+    edited.name = "web-02".into();
+    local(&mut b, B, 3000, &[Op::PutHost { host: edited }]);
+    swap(&mut a, A, &mut b, B, 4000);
+    assert_eq!(names(&a), vec![("h1".into(), "web-02".into())]);
+    assert_eq!(names(&b), names(&a));
+
+    // 先改、后删：删掉
+    let (mut a, mut b) = (base.clone(), base);
+    let mut edited = b.hosts[0].clone();
+    edited.name = "web-02".into();
+    local(&mut b, B, 2000, &[Op::PutHost { host: edited }]);
+    local(&mut a, A, 3000, &[Op::RemoveHost { id: "h1".into() }]);
+    swap(&mut a, A, &mut b, B, 4000);
+    assert!(a.hosts.is_empty() && b.hosts.is_empty());
+    assert_eq!(dig(&mut a, A), dig(&mut b, B));
+}
+
+#[test]
+fn 各台原来各存一份_地址端口用户名相同的并成一台() {
+    // 升级前：各台各有一份，没有时间戳
+    let mut a = Store {
+        hosts: vec![
+            host("h1", "web", "deploy@10.0.0.1"),
+            host("h2", "db", "dba@10.0.0.2"),
+        ],
+        ..Default::default()
+    };
+    a.recent.insert("h1".into(), 100);
+    let mut b = Store {
+        hosts: vec![
+            host("h9", "web-01", "ssh://deploy@10.0.0.1:22"),
+            host("h8", "nas", "admin@192.168.1.20"),
+        ],
+        forwards: vec![Forward {
+            id: "f1".into(),
+            name: "web".into(),
+            host: "h9".into(),
+            kind: ForwardKind::Local,
+            port: 8080,
+            target: "127.0.0.1:80".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    b.recent.insert("h9".into(), 200);
+    // a 的列表早建
+    let mut start = a.clone();
+    stamp(&start.clone(), &mut start, A, 1000);
+    a = start;
+
+    let outcome = pull(&mut a, A, &mut b, B, 5000);
+    assert_eq!(
+        outcome.folded,
+        vec![(HOST.into(), "h9".into(), "h1".into())]
+    );
+    assert_eq!(a.hosts.len(), 3);
+    assert_eq!(a.forwards[0].host, "h1", "转发改指留下的那台");
+    assert_eq!(a.recent.get("h1"), Some(&200));
+    assert!(!a.recent.contains_key("h9"));
+
+    pull(&mut b, B, &mut a, A, 6000);
+    assert_eq!(names(&a), names(&b));
+    assert_eq!(dig(&mut a, A), dig(&mut b, B));
+    // 并掉的那台再从别处（没同步过的旧副本）传来，并进留下的
+    let mut stale = Store {
+        hosts: vec![host("h9", "web-old", "deploy@10.0.0.1")],
+        ..Default::default()
+    };
+    stamp(&stale.clone(), &mut stale, B, 500);
+    pull(&mut a, A, &mut stale, B, 7000);
+    assert_eq!(a.hosts.len(), 3);
+    assert!(a.hosts.iter().all(|host| host.id != "h9"));
+}
+
+#[test]
+fn 同一台建的重复是有意的_不并() {
+    let mut a = Store::default();
+    local(
+        &mut a,
+        A,
+        1000,
+        &[
+            Op::PutHost {
+                host: host("h1", "web", "deploy@10.0.0.1"),
+            },
+            Op::PutHost {
+                host: host("h2", "web 备用", "deploy@10.0.0.1"),
+            },
+        ],
+    );
+    let mut b = Store::default();
+    swap(&mut a, A, &mut b, B, 2000);
+    assert_eq!(a.hosts.len(), 2);
+    assert_eq!(b.hosts.len(), 2);
+}
+
+#[test]
+fn 用户名沿用分组的_也认得出重复() {
+    let group = Group {
+        id: "g1".into(),
+        name: "生产".into(),
+        user: Some("deploy".into()),
+        ..Default::default()
+    };
+    let mut on_a = host("h1", "web", "10.0.0.1");
+    on_a.group = Some("g1".into());
+    let mut a = Store::default();
+    local(
+        &mut a,
+        A,
+        1000,
+        &[Op::PutGroup { group }, Op::PutHost { host: on_a }],
+    );
+    let mut b = Store::default();
+    local(
+        &mut b,
+        B,
+        2000,
+        &[Op::PutHost {
+            host: host("h5", "web", "deploy@10.0.0.1"),
+        }],
+    );
+    pull(&mut a, A, &mut b, B, 3000);
+    assert_eq!(a.hosts.len(), 1);
+    assert_eq!(a.hosts[0].id, "h1");
+}
+
+#[test]
+fn 同名分组并成一个_主机跟着改指() {
+    let mut a = Store::default();
+    let mut b = Store::default();
+    let group = |id: &str| Group {
+        id: id.into(),
+        name: "客户".into(),
+        ..Default::default()
+    };
+    let mut nas = host("h2", "nas", "192.168.1.20");
+    nas.group = Some("g9".into());
+    local(&mut a, A, 1000, &[Op::PutGroup { group: group("g1") }]);
+    local(
+        &mut b,
+        B,
+        2000,
+        &[
+            Op::PutGroup { group: group("g9") },
+            Op::PutHost { host: nas },
+        ],
+    );
+    swap(&mut a, A, &mut b, B, 3000);
+    for store in [&a, &b] {
+        assert_eq!(store.groups.len(), 1);
+        assert_eq!(store.groups[0].id, "g1");
+        assert_eq!(store.hosts[0].group.as_deref(), Some("g1"));
+    }
+}
+
+#[test]
+fn 升级前撞了号_后建的改_id() {
+    let mut a = Store {
+        hosts: vec![host("h100", "web", "10.0.0.1")],
+        ..Default::default()
+    };
+    stamp(&a.clone(), &mut a, A, 1000);
+    let mut b = Store {
+        hosts: vec![host("h100", "nas", "192.168.1.20")],
+        recent: [("h100".to_string(), 50)].into(),
+        ..Default::default()
+    };
+    stamp(&b.clone(), &mut b, B, 2000);
+
+    let outcome = pull(&mut b, B, &mut a, A, 3000);
+    let moved = format!("h100~{}", &B[..8]);
+    assert_eq!(
+        outcome.renamed,
+        vec![(key(HOST, "h100"), key(HOST, &moved))]
+    );
+    assert_eq!(b.recent.get(&moved), Some(&50));
+    pull(&mut a, A, &mut b, B, 3000);
+    let expected = vec![("h100".into(), "web".into()), (moved, "nas".into())];
+    assert_eq!(names(&a), expected);
+    assert_eq!(names(&b), expected);
+}
+
+#[test]
+fn 三台_经中间那台转达() {
+    let mut a = Store::default();
+    let mut b = Store::default();
+    let mut c = Store::default();
+    local(
+        &mut a,
+        A,
+        1000,
+        &[Op::PutHost {
+            host: host("h1", "web", "10.0.0.1"),
+        }],
+    );
+    // a、c 从不直接相连
+    swap(&mut a, A, &mut b, B, 1500);
+    swap(&mut b, B, &mut c, C, 2000);
+    assert_eq!(names(&c), names(&a));
+    local(&mut c, C, 3000, &[Op::RemoveHost { id: "h1".into() }]);
+    swap(&mut b, B, &mut c, C, 3500);
+    swap(&mut a, A, &mut b, B, 4000);
+    assert!(a.hosts.is_empty());
+    assert_eq!(dig(&mut a, A), dig(&mut c, C));
+}
+
+#[test]
+fn 转发开没开归各台自己() {
+    let mut a = Store::default();
+    local(
+        &mut a,
+        A,
+        1000,
+        &[Op::PutHost {
+            host: host("h1", "web", "10.0.0.1"),
+        }],
+    );
+    let forward = Forward {
+        id: "f1".into(),
+        name: "web".into(),
+        host: "h1".into(),
+        port: 8080,
+        target: "80".into(),
+        on: true,
+        ..Default::default()
+    };
+    local(&mut a, A, 1100, &[Op::PutForward { forward }]);
+    let mut b = Store::default();
+    swap(&mut a, A, &mut b, B, 2000);
+    assert!(a.forwards[0].on);
+    assert!(!b.forwards[0].on);
+    assert_eq!(dig(&mut a, A), dig(&mut b, B));
+}
+
+#[test]
+fn 合并_反复做结果不变() {
+    let mut a = Store::default();
+    local(
+        &mut a,
+        A,
+        1000,
+        &[Op::PutHost {
+            host: host("h1", "web", "10.0.0.1"),
+        }],
+    );
+    let mut b = Store::default();
+    let first = pull(&mut b, B, &mut a, A, 2000);
+    assert!(first.changed);
+    let again = pull(&mut b, B, &mut a, A, 2000);
+    assert!(!again.changed);
+}
+
+#[test]
+fn 参与的主机_各自的那项取新的_开关取后改的() {
+    let mut a = Store::default();
+    let mut b = Store::default();
+    assert!(touch_member(&mut a, A, "atlas", "d1", 1000));
+    assert!(!touch_member(&mut a, A, "atlas", "d1", 1100));
+    touch_member(&mut b, B, "laptop", "d2", 1000);
+    swap(&mut a, A, &mut b, B, 1200);
+    assert_eq!(b.replica.members[A].name, "atlas");
+    assert_eq!(a.replica.members[B].digest, "d2");
+
+    // b 关掉 a 的同步
+    let before = b.clone();
+    b.replica.members.get_mut(A).unwrap().off = true;
+    stamp(&before, &mut b, B, 2000);
+    pull(&mut a, A, &mut b, B, 2100);
+    assert!(a.replica.members[A].off);
+    // a 自己更新名称不影响开关
+    touch_member(&mut a, A, "atlas-2", "d3", 2200);
+    pull(&mut b, B, &mut a, A, 2300);
+    assert!(b.replica.members[A].off);
+    assert_eq!(b.replica.members[A].name, "atlas-2");
+}
+
+#[test]
+fn 密码_取后改的_并掉的主机挪到留下的() {
+    let secret = |value: Option<&str>, at: u64, by: &str| Secret {
+        value: value.map(str::to_string),
+        binding: "addr".into(),
+        at: Stamp { at, by: by.into() },
+    };
+    let mut mine: BTreeMap<String, Secret> = [
+        ("h:h1".to_string(), secret(Some("old"), 1000, A)),
+        ("h:h9".to_string(), secret(Some("nine"), 3000, A)),
+    ]
+    .into();
+    let theirs: BTreeMap<String, Secret> = [
+        ("h:h1".to_string(), secret(Some("new"), 2000, B)),
+        ("h:h2".to_string(), secret(None, 2000, B)),
+    ]
+    .into();
+    let merged: BTreeMap<String, Merged> = [(
+        "h:h9".to_string(),
+        Merged {
+            to: "h1".into(),
+            at: Stamp {
+                at: 4000,
+                by: A.into(),
+            },
+            name: String::new(),
+        },
+    )]
+    .into();
+    assert!(merge_secrets(&mut mine, &theirs, &merged));
+    assert_eq!(mine["h:h1"].value.as_deref(), Some("nine"));
+    assert!(!mine.contains_key("h:h9"));
+    assert_eq!(mine["h:h2"].value, None, "墓碑也传");
+}
+
+#[test]
+fn 摘要_不管列表的先后() {
+    let mut a = Store::default();
+    local(
+        &mut a,
+        A,
+        1000,
+        &[
+            Op::PutHost {
+                host: host("h1", "a", "10.0.0.1"),
+            },
+            Op::PutHost {
+                host: host("h2", "b", "10.0.0.2"),
+            },
+        ],
+    );
+    let mut b = a.clone();
+    b.hosts.reverse();
+    assert_eq!(dig(&mut a, A), dig(&mut b, A));
+}

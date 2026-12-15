@@ -103,6 +103,8 @@ pub struct Shared {
     pub operations: crate::operation::Operations,
     /// AI 干活时不让电脑睡眠
     pub awake: crate::awake::Awake,
+    /// SSH 页的数据和名单里各台主机同步
+    pub replica: crate::replica::Replicator,
     /// 最近一次有客户端连着的时间：闲了多久从它算
     last_busy: Mutex<Instant>,
     /// 这个程序什么时候开始运行的

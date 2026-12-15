@@ -527,6 +527,37 @@ impl Hosts {
         }
     }
 
+    /// 后台用（同步）：接通名单里的 `key`，有现成的链路就用。不许问人：要密码、要确认主机密钥而没存着
+    /// 的直接失败。返回链路和占着它的 [`Hold`]（丢掉才算没人用）。
+    pub fn quiet_link(&self, key: &str, local: &Local) -> Result<(Arc<Link>, Hold)> {
+        let way = Way::of(&local.store, key)?;
+        let abort = Abort::default();
+        let front = Front {
+            conn: 0,
+            request: 0,
+            quiet: true,
+            bundle: None,
+            env: Vec::new(),
+            abort: &abort,
+            progress: Arc::new(|_| {}),
+            asking: Arc::new(|| false),
+            ask: Arc::new(|_| None),
+        };
+        let (link, _) = self.link((key, &way), &front, local)?;
+        let hold = link.hold().ok_or_else(|| anyhow!("{}", tr("连接已断开")))?;
+        Ok((link, hold))
+    }
+
+    /// 现在连着的链路（主机的键）。
+    pub fn live(&self) -> Vec<String> {
+        (self.slots.locked().iter())
+            .filter_map(|(key, slot)| match slot {
+                Slot::Up(link, _) if !link.is_down() => Some(key.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// 到 `key` 的链路（照 `way` 连的）；第二项是这条是不是刚拨出来的。
     fn link(
         &self,

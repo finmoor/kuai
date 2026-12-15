@@ -23,6 +23,8 @@ pub struct Workspaces {
     machine: OnceLock<String>,
     /// 改动推给哪（见 [`Self::attach`]）
     events: OnceLock<Arc<Events>>,
+    /// 改过了告诉谁（同步，见 [`Self::on_change`]）
+    changed: OnceLock<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Workspaces {
@@ -32,7 +34,47 @@ impl Workspaces {
             store: Mutex::new(None),
             machine: OnceLock::new(),
             events: OnceLock::new(),
+            changed: OnceLock::new(),
         }
+    }
+
+    /// 每次改完（存了盘）调 `hook`（同步引擎看要不要交换）。
+    pub fn on_change(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.changed.set(hook);
+    }
+
+    /// 在跨进程的锁里直接改（合并别的主机给的一份）：`change` 返回改没改和要交回的东西。改了就存、
+    /// 推快照给订阅的。返回改完的和交回的东西。
+    pub fn change<T>(
+        &self,
+        change: impl FnOnce(&mut Store) -> Result<(bool, T)>,
+    ) -> Result<(Store, T)> {
+        let mut guard = self.store.locked();
+        let mut out = None;
+        let updated = store::update_raw(&self.path, |store| {
+            let (changed, value) = change(store)?;
+            out = Some(value);
+            Ok(changed)
+        })?;
+        let moved = guard.as_ref() != Some(&updated.after);
+        *guard = Some(updated.after.clone());
+        if (updated.changed || moved)
+            && let Some(events) = self.events.get()
+        {
+            let now = Now::State {
+                store: value(&updated.after),
+                via: None,
+            };
+            events.publish(Topic::State, now);
+        }
+        drop(guard);
+        if updated.changed
+            && let Some(hook) = self.changed.get()
+        {
+            hook();
+        }
+        let out = out.ok_or_else(|| anyhow::anyhow!("change"))?;
+        Ok((updated.after, out))
     }
 
     /// 改动推给 `events`（建 `Shared` 时接上）。
@@ -121,6 +163,11 @@ impl Workspaces {
             events.publish(Topic::State, now);
         }
         drop(guard);
+        if updated.changed
+            && let Some(hook) = self.changed.get()
+        {
+            hook();
+        }
         Ok((updated.before, updated.after))
     }
 

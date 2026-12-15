@@ -102,6 +102,7 @@ impl Shared {
             repos: Arc::new(crate::repo::Repos::new(events.clone())),
             operations: Default::default(),
             awake: Default::default(),
+            replica: Default::default(),
             events,
             last_busy: Mutex::new(Instant::now()),
             started: Instant::now(),
@@ -302,6 +303,25 @@ impl Shared {
         }
         crate::sshx::secrets::prune(&self.ssh_secrets(), &self.workspaces.get(), ids);
         self.ssh_forget_cached(ids);
+    }
+
+    /// SSH 页的数据从 `before` 变成了 `after`（合并了别的主机给的，见 [`crate::replica`]）：做和
+    /// `state.apply` 一样的后续：登录变了的不再交出存着的密码，删了的主机结束开着的会话，转发对一遍。
+    pub fn ssh_store_changed(&self, before: &Store, after: &Store) {
+        self.ssh_logins_changed(&crate::sshx::changed_logins(before, after));
+        let removed: Vec<String> = (before.hosts.iter())
+            .filter(|host| after.host(&host.id).is_none())
+            .map(|host| host.id.clone())
+            .collect();
+        if !removed.is_empty() {
+            self.terms.close_ssh_hosts(&removed);
+        }
+        let routes = |store: &Store| {
+            serde_json::json!([store.hosts, store.groups, store.forwards]).to_string()
+        };
+        if routes(before) != routes(after) {
+            self.sync_forwards(None);
+        }
     }
 
     /// SSH 页这几台主机：各个客户端连着的期间输入过、带来过的密码和口令不再用。

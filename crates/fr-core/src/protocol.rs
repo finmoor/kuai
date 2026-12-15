@@ -81,6 +81,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_PAIR,
     CAP_SSH_PAIR,
     CAP_GLANCE,
+    CAP_SSH_SYNC,
 ];
 
 /// 见 [`CAPABILITIES`]。
@@ -151,6 +152,9 @@ pub const CAP_SSH_PAIR: &str = "ssh_pair";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_GLANCE: &str = "glance";
+
+/// SSH 页的数据在各台主机之间自动同步（`ssh.sync`，见 [`crate::replica`]）。
+pub const CAP_SSH_SYNC: &str = "ssh_sync";
 
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {
@@ -396,6 +400,10 @@ pub mod method {
 
     pub const SSH_OPEN: &str = "ssh.open";
     pub const SSH_LOAD: &str = "ssh.load";
+    /// 两台主机的 kuaid 交换 SSH 页的数据（[`super::SyncAsk`]、[`super::SyncReply`]）
+    pub const SSH_SYNC: &str = "ssh.sync";
+    /// 这台和名单里各台同步得怎么样（[`super::SyncStatus`]）；`now` 为真时马上同步一次
+    pub const SSH_SYNC_STATUS: &str = "ssh.sync.status";
     pub const SSH_SECRET_LIST: &str = "ssh.secret.list";
     pub const SSH_SECRET_SET: &str = "ssh.secret.set";
     pub const SSH_SECRET_DELETE: &str = "ssh.secret.delete";
@@ -2541,4 +2549,51 @@ mod tests {
         let read: Archived = serde_json::from_value(known).unwrap();
         assert_eq!(read.agent, Some(crate::program::Program::AGY));
     }
+}
+
+/// `ssh.sync` 的参数：发起的一方手上那份的摘要和参与的主机；`state` 是它的整份（对方说不一样以后再发）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SyncAsk {
+    /// 发起的那台（机器标识）
+    pub from: String,
+    pub digest: String,
+    #[serde(default)]
+    pub members: std::collections::BTreeMap<String, crate::replica::Member>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<crate::replica::Shared>,
+}
+
+/// `ssh.sync` 的结果：对方（合并以后）那份的摘要和参与的主机；摘要和发来的不一样时带上整份。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SyncReply {
+    pub digest: String,
+    #[serde(default)]
+    pub members: std::collections::BTreeMap<String, crate::replica::Member>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<crate::replica::Shared>,
+}
+
+/// `ssh.sync.status` 的结果：本机的标识、摘要，和名单里各台最近一次同步的情况。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncStatus {
+    pub me: String,
+    pub digest: String,
+    #[serde(default)]
+    pub peers: Vec<SyncPeer>,
+}
+
+/// 名单里的一台同步得怎么样。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncPeer {
+    /// 名单里的 id
+    pub server: String,
+    /// 它的机器标识（连上过才知道）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub machine: String,
+    /// 最近一次交换成功的时刻（Unix 毫秒）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok_at: Option<u64>,
+    /// 最近一次失败的原因（成功以后清掉）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }

@@ -37,6 +37,7 @@ pub mod pwsh;
 pub mod quota;
 pub mod rebase;
 pub mod refs;
+pub mod replica;
 pub mod repo;
 pub mod schedule;
 pub mod secrets;

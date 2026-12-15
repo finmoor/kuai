@@ -99,6 +99,9 @@ pub struct Store {
     /// 各仓库的工作树设置，按仓库路径；没设的用默认（见 [`Store::worktree_of`]）
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub worktrees: BTreeMap<String, WorktreeSetup>,
+    /// SSH 页的数据在各台主机之间同步要记的（见 [`crate::replica`]）
+    #[serde(default, skip_serializing_if = "crate::replica::Replica::is_empty")]
+    pub replica: crate::replica::Replica,
 }
 
 /// 仓库的工作树设置：新建会话开新工作树时用（[`crate::worktree::NewWorktree`]），此仓库的所有会话
@@ -1155,7 +1158,7 @@ impl Store {
     /// 理一遍：工作区里指向已经不在的服务器的仓库去掉；SSH 页的主机不在了，它的端口转发、上次连接
     /// 的时刻不留，选它当跳板机的主机、分组改为直接连接；上级不在了的分组改到顶层，绕成圈的断开；
     /// 起的名字只留还用得着的（列表里的仓库、它们目录下面的子仓库、工作区里的）。
-    fn prune(&mut self, windows: bool) {
+    pub(crate) fn prune(&mut self, windows: bool) {
         let servers = &self.servers;
         for workspace in &mut self.workspaces {
             workspace.repos.retain(|r| match &r.server {
@@ -1381,6 +1384,8 @@ pub fn update_with(
     let mut after = before.clone();
     let changed = after.apply(&plan(&before)?, windows)?;
     if changed {
+        let me = machine_id(path).unwrap_or_default();
+        crate::replica::stamp(&before, &mut after, &me, now_ms());
         save(path, &after)?;
     }
     Ok(Updated {
@@ -1388,6 +1393,31 @@ pub fn update_with(
         after,
         changed,
     })
+}
+
+/// 在跨进程的锁里改状态文件，改法由 `change` 直接动手（合并别的主机传来的一份，见 kuaid 的 `replica`）。
+/// 它返回 Err 就不存；`change` 说没改就不存。
+pub fn update_raw(path: &Path, change: impl FnOnce(&mut Store) -> Result<bool>) -> Result<Updated> {
+    let _lock = lock(path)?;
+    let before = load_locked(path)?;
+    let mut after = before.clone();
+    let changed = change(&mut after)? && after != before;
+    if changed {
+        after.version = before.version + 1;
+        save(path, &after)?;
+    }
+    Ok(Updated {
+        before,
+        after,
+        changed,
+    })
+}
+
+/// 现在（Unix 毫秒）。
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
 }
 
 /// 状态文件旁边的锁文件，拿到独占锁才返回；返回的文件关掉时锁就放了。
