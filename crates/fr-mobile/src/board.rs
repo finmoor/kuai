@@ -206,6 +206,8 @@ pub struct Board {
     fresh: bool,
     /// 主机是 Windows：路径不分大小写
     windows: bool,
+    /// 主机的机器标识（握手时报的）：SSH 页看它连各台走哪条
+    machine: String,
     /// 看过的有变化，要存
     dirty: bool,
 }
@@ -235,6 +237,15 @@ impl Board {
 
     pub fn set_windows(&mut self, windows: bool) {
         self.windows = windows;
+    }
+
+    pub fn set_machine(&mut self, machine: String) {
+        self.machine = machine;
+    }
+
+    /// 主机的机器标识；还没连上过是空的。
+    pub(crate) fn machine(&self) -> &str {
+        &self.machine
     }
 
     pub fn seen(&self) -> &HashMap<String, u64> {

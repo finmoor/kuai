@@ -1119,8 +1119,11 @@ fn subscribe(
     conn: Arc<Connection>,
     hub_machine: Option<String>,
 ) -> Live {
-    let windows = conn.hello.os == "windows";
-    inner.with_board(id, |board| board.set_windows(windows));
+    let (windows, machine) = (conn.hello.os == "windows", conn.hello.machine.clone());
+    inner.with_board(id, |board| {
+        board.set_windows(windows);
+        board.set_machine(machine);
+    });
     let mut tasks = Vec::new();
     let down = {
         let (inner, id) = (inner.clone(), id.to_string());

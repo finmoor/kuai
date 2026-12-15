@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use fr_channel::TermItem;
 use fr_core::i18n::tr;
-use fr_core::protocol::{SSH_KEY, SessionKind, TermInfo};
+use fr_core::protocol::{Leg, SSH_KEY, SessionKind, TermInfo};
 use fr_core::ssh::Target;
-use fr_core::store::{GroupField, GroupTree, Host, Op, Store};
+use fr_core::store::{DIRECT, GroupField, GroupTree, Host, Op, Store};
 use futures::StreamExt as _;
 
 use crate::app::{Core, CoreError};
@@ -48,6 +48,8 @@ pub struct SshTermRow {
     pub state: SshState,
     /// 连接失败的原因
     pub reason: String,
+    /// 连着时经过的几台（经的电脑、跳板机，「 › 」隔开）；直连的是空的
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -79,6 +81,10 @@ pub struct SshHostRow {
     pub address: String,
     /// 有连着的终端
     pub connected: bool,
+    /// 路径标记：经的那台的名称，固定直连的写「直连」；自动直连的是空的
+    pub route: String,
+    /// 路径是固定的
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -171,6 +177,30 @@ fn target_of(host: &Host, tree: GroupTree) -> Target {
     target
 }
 
+/// 主机行上的路径标记（同电脑版的卡片）：经别的电脑的写它的名称，固定直连的写「直连」。
+fn route_tag(store: &Store, id: &str, me: &str) -> (String, bool) {
+    let me = Some(me).filter(|me| !me.is_empty());
+    let (pin, via) = store.route_now(id, me);
+    let text = match (&via, &pin) {
+        (Some(via), _) => store.machine_name(via).unwrap_or_else(|| via.clone()),
+        (None, Some(pin)) if pin == DIRECT || Some(pin.as_str()) == me => tr("直连").to_string(),
+        (None, Some(pin)) => store.machine_name(pin).unwrap_or_else(|| pin.clone()),
+        (None, None) => String::new(),
+    };
+    (text, pin.is_some())
+}
+
+/// 连着的终端经过的几台：这次经的电脑、跳板机。
+fn path_of(store: &Store, info: &TermInfo, host: &str) -> String {
+    let via = (info.ssh.iter().flat_map(|brief| &brief.route))
+        .find(|path| path.tcp == Leg::Ok && !path.via.is_empty())
+        .map(|path| path.name.clone());
+    let jumps = (store.host_route(host).ok())
+        .map(|(_, jumps)| jumps.into_iter().map(|jump| jump.name).collect::<Vec<_>>())
+        .unwrap_or_default();
+    via.into_iter().chain(jumps).collect::<Vec<_>>().join(" › ")
+}
+
 fn address_of(target: &Target) -> String {
     match target.port.as_str() {
         "" | "22" => target.host.clone(),
@@ -203,6 +233,10 @@ pub(crate) fn page(board: &Board, online: bool) -> SshPage {
                 None => (info.ssh.as_ref()?.host.clone(), 1),
             };
             let (state, reason) = state_of(info, online);
+            let path = match state {
+                SshState::Connected => path_of(store, info, &host),
+                _ => String::new(),
+            };
             Some(SshTermRow {
                 id: info.term.clone(),
                 name: name_of(&host),
@@ -214,6 +248,7 @@ pub(crate) fn page(board: &Board, online: bool) -> SshPage {
                 preview: info.last.clone(),
                 state,
                 reason,
+                path,
             })
         })
         .collect();
@@ -225,11 +260,14 @@ pub(crate) fn page(board: &Board, online: bool) -> SshPage {
         .collect();
     let row = |host: &Host| {
         let target = target_of(host, tree);
+        let (route, pinned) = route_tag(store, &host.id, board.machine());
         SshHostRow {
             id: host.id.clone(),
             name: host.name.clone(),
             address: shown_address(&target),
             connected: connected.contains(host.id.as_str()),
+            route,
+            pinned,
         }
     };
     let mut groups: Vec<SshGroupView> = tree
@@ -547,5 +585,67 @@ mod tests {
         assert_eq!(shown_address(&target), "deploy@203.0.113.10:2222");
         let plain = Target::parse("ops@198.51.100.7");
         assert_eq!(shown_address(&plain), "ops@198.51.100.7");
+    }
+
+    #[test]
+    fn 主机标经哪台_终端写经过的几台() {
+        use fr_core::protocol::{PathTry, SshBrief};
+        use fr_core::store::{RouteTry, Server, route_key};
+        let host = |id: &str, jump: Option<&str>, route: Option<&str>| Host {
+            id: id.into(),
+            name: id.into(),
+            destination: format!("ops@{id}"),
+            jump: jump.map(str::to_string),
+            route: route.map(str::to_string),
+            ..Default::default()
+        };
+        let mut store = Store {
+            hosts: vec![
+                host("web", Some("gw"), None),
+                host("gw", None, None),
+                host("db", None, Some(DIRECT)),
+                host("nas", None, Some("m-hub")),
+            ],
+            servers: vec![Server {
+                id: "s1".into(),
+                name: "laptop".into(),
+                machine: Some("m-laptop".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let tried = RouteTry {
+            at: 1,
+            ok: true,
+            ..Default::default()
+        };
+        let tries = BTreeMap::from([("m-laptop".to_string(), tried)]);
+        store.routes.insert(route_key("gw", "m-hub"), tries);
+        // 上次经 laptop 连通的标它；固定直连、固定经自己的写「直连」；自动直连的不标
+        assert_eq!(route_tag(&store, "gw", "m-hub"), ("laptop".into(), false));
+        assert_eq!(route_tag(&store, "db", "m-hub"), ("直连".into(), true));
+        assert_eq!(route_tag(&store, "nas", "m-hub"), ("直连".into(), true));
+        assert_eq!(route_tag(&store, "web", "m-hub"), (String::new(), false));
+        // 终端：这次经的那台、跳板机
+        let info = TermInfo {
+            ssh: Some(SshBrief {
+                route: vec![
+                    PathTry {
+                        tcp: Leg::Bad,
+                        ..Default::default()
+                    },
+                    PathTry {
+                        via: "m-laptop".into(),
+                        name: "laptop".into(),
+                        tcp: Leg::Ok,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(path_of(&store, &info, "web"), "laptop › gw");
+        assert_eq!(path_of(&store, &TermInfo::default(), "db"), "");
     }
 }

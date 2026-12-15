@@ -1270,6 +1270,28 @@ impl Store {
             .map(|(via, _)| via.as_str())
     }
 
+    /// 从机器 `origin` 连主机 `host` 现在走哪条：固定的路径（[`DIRECT`] 或机器标识，没固定是 None），
+    /// 经的那台（机器标识：固定的，没固定的是上次连通的；直连、经 `origin` 自己是 None）。
+    pub fn route_now(&self, host: &str, origin: Option<&str>) -> (Option<String>, Option<String>) {
+        let pin = self.resolved(host).and_then(|host| host.route);
+        let route = match &pin {
+            Some(pin) => Some(pin.as_str()),
+            None => origin.and_then(|origin| self.last_route(host, origin)),
+        };
+        let via = route.filter(|route| *route != DIRECT && Some(*route) != origin);
+        let via = via.map(str::to_string);
+        (pin, via)
+    }
+
+    /// 机器标识对应的名称：名单里的主机、同步里记着的；都没有是 None。
+    pub fn machine_name(&self, machine: &str) -> Option<String> {
+        (self.servers.iter())
+            .find(|server| server.machine.as_deref() == Some(machine))
+            .map(|server| server.name.clone())
+            .or_else(|| (self.replica.members.get(machine)).map(|member| member.name.clone()))
+            .filter(|name| !name.is_empty())
+    }
+
     /// 密钥 `id`。
     pub fn key(&self, id: &str) -> Option<&Key> {
         self.keys.iter().find(|key| key.id == id)
