@@ -2526,6 +2526,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "web-time",
  "winapi-util",
  "windows-sys 0.59.0",
 ]
@@ -2667,6 +2668,18 @@ dependencies = [
  "winreg",
  "x11rb",
  "zbus 6.2.1",
+]
+
+[[package]]
+name = "fr-web"
+version = "2.17.0"
+dependencies = [
+ "anyhow",
+ "fr-core",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "web-time",
 ]
 
 [[package]]

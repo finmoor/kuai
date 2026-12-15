@@ -177,6 +177,12 @@ impl DirId {
                 index: info.file_index(),
             })
         }
+        // 浏览器里（WebAssembly）没有文件
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = meta;
+            None
+        }
     }
 }
 

@@ -266,8 +266,8 @@ pub fn free_id(list: &[Preset]) -> String {
 /// 那边的撞上（复制过去的要留着原来的 id，快捷键、记住的模型两边都认）。
 pub fn new_id(list: &[Preset]) -> String {
     const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let nanos = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos() as u64);
     let mut seed = (nanos ^ (u64::from(std::process::id()) << 32)) | 1;
     loop {

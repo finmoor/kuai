@@ -136,6 +136,9 @@ fn check_identity(file: &File, full: &Path, id: u64) -> std::io::Result<()> {
     let code = libc::ESTALE;
     #[cfg(windows)]
     let code = 1006; // ERROR_FILE_INVALID
+    // 浏览器里（WebAssembly）没有文件，走不到这里
+    #[cfg(not(any(unix, windows)))]
+    let code = 116;
     Err(std::io::Error::from_raw_os_error(code))
 }
 

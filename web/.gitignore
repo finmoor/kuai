@@ -1,0 +1,4 @@
+node_modules/
+dist/
+# wasm-bindgen 生成的（见 package.json 的 core 脚本）
+src/core/

@@ -507,8 +507,8 @@ pub struct Clock {
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub second: u32,
     /// 客户端收到的时刻（不传）：客户端按它从 `now` 往后数，不用自己的钟，两台电脑的钟差多少都不影响
-    #[serde(skip, default = "std::time::Instant::now")]
-    pub seen: std::time::Instant,
+    #[serde(skip, default = "web_time::Instant::now")]
+    pub seen: web_time::Instant,
     /// 比 UTC 快多少分钟（东八区是 480）
     pub offset: i32,
     /// 时区的名字（`Asia/Shanghai`、`中国标准时间`）；不知道是空的
@@ -529,7 +529,7 @@ impl Default for Clock {
         Clock {
             now: Wall::default(),
             second: 0,
-            seen: std::time::Instant::now(),
+            seen: web_time::Instant::now(),
             offset: 0,
             zone: String::new(),
         }
@@ -848,8 +848,8 @@ pub struct SessionDir {
 
 /// 现在是 1970 年以来的第几秒。
 fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
 }
 
