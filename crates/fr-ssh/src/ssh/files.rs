@@ -1,7 +1,8 @@
 //! SSH 页的「文件」（第五版）：左右两栏，下面是传输队列。
 //!
-//! 右栏是这个终端连的主机。左栏可选本机、窗口的那台主机（不是本机时）、它上面另一台连着的主机。
-//! 列目录、新建、重命名、删除请管着那一处的 kuaid 做（[`Site`]）；传输见 [`transfer`]。
+//! 右栏是这个终端连的主机。左栏可选本机、名单里的各台电脑，或 SSH 页的任一台主机（不必开着终端）。
+//! 列目录、新建、重命名、删除请管着那一处的 kuaid 做（[`Site`]）；传输由哪台做、怎么写见
+//! [`transfer`]，队列每条标「直传」或「经 X」。
 //!
 //! 「编辑」：下载一份到本机的临时目录，用默认程序打开；副本存盘后自动传回去。
 //! 「跟随终端目录」：终端的目录从它的标题里认（[`title_dir`]），变了右栏跟着进去。
@@ -23,8 +24,8 @@ use chrono::{Datelike as _, Local, TimeZone as _};
 use fr_core::i18n::tr;
 use fr_core::protocol::method as m;
 use fr_core::protocol::{Place, SftpAsk, SftpEntry, SftpListing, SftpProgress, sftp_name_ok};
+use fr_core::store::DIRECT;
 use fr_core::tf;
-use fr_term::term_board::TermBoard;
 use fr_ui::app_state::AppState;
 use fr_ui::machines::LOCAL;
 use fr_ui::text::human_size;
@@ -32,14 +33,18 @@ use fr_ui::ui;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Selectable, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::transfer::{self, Site, Spot, Step, join};
+use super::transfer::{self, Reach, Relay, Site, Spot, Step, Way, join, pick_relay};
 
 /// 一行的高度
 const ROW: f32 = 30.;
@@ -192,6 +197,8 @@ struct Job {
     up: bool,
     /// 「本机 → web-01:/srv/www」
     route: SharedString,
+    /// 由哪台传
+    way: Way,
     state: JobState,
     step: SftpProgress,
     /// 最近几次进度（时刻、已传字节）：算速度
@@ -273,7 +280,6 @@ type Act = fn(&mut FilesView, &Target, &mut Window, &mut Context<FilesView>);
 
 pub(crate) struct FilesView {
     app: Entity<AppState>,
-    board: Entity<TermBoard>,
     /// 窗口的那台主机
     home: String,
     /// 右栏的主机
@@ -294,7 +300,10 @@ pub(crate) struct FilesView {
     /// 左栏换来换去时各处上次看的目录
     last_dirs: HashMap<Site, String>,
     focus: FocusHandle,
+    /// 左栏选一处的弹层里的搜索框
+    query: Entity<InputState>,
     _poll: Option<Task<()>>,
+    _watch: Subscription,
 }
 
 impl EventEmitter<FilesEvent> for FilesView {}
@@ -365,7 +374,6 @@ fn child_name<'a>(parent: &str, path: &'a str) -> Option<&'a str> {
 impl FilesView {
     pub(crate) fn new(
         app: Entity<AppState>,
-        board: Entity<TermBoard>,
         home: String,
         host: String,
         window: &mut Window,
@@ -379,9 +387,10 @@ impl FilesView {
             via: home.clone(),
             host: Some(host.clone()),
         };
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索主机")));
+        let watch = cx.subscribe(&query, |_, _, _: &InputEvent, cx| cx.notify());
         let mut this = Self {
             app,
-            board,
             home,
             host,
             panes: [Pane::new(left), Pane::new(right)],
@@ -395,7 +404,9 @@ impl FilesView {
             homes: HashMap::new(),
             last_dirs: HashMap::new(),
             focus: cx.focus_handle(),
+            query,
             _poll: None,
+            _watch: watch,
         };
         this.load(Side::Left, String::new(), window, cx);
         this.load(Side::Right, String::new(), window, cx);
@@ -452,6 +463,15 @@ impl FilesView {
 
     fn pane(&self, side: Side) -> &Pane {
         &self.panes[side.ix()]
+    }
+
+    /// 一处的图标：本机、别的电脑、SSH 主机（分组颜色）。
+    fn glyph(&self, site: &Site, cx: &App) -> AnyElement {
+        match (&site.host, site.via == LOCAL) {
+            (Some(_), _) => super::host_chip(self.site_color(site, cx), 17.).into_any_element(),
+            (None, true) => ui::icon(IconName::Monitor).into_any_element(),
+            (None, false) => ui::icon(IconName::Server).into_any_element(),
+        }
     }
 
     fn site_name(&self, site: &Site, cx: &App) -> SharedString {
@@ -619,30 +639,153 @@ impl FilesView {
         self.load(Side::Left, path, window, cx);
     }
 
-    /// 左栏可选的：本机、窗口的那台主机（不是本机时）、它上面另外几台连着的主机。
+    /// 左栏可选的：本机、名单里的各台电脑，SSH 页的各台主机（右栏那台除外）。主机由和右栏那台之间
+    /// 传输的那台电脑来列（见 [`Self::way`]），传的时候连接接着用。
     fn sources(&self, cx: &App) -> Vec<Site> {
-        let mut sites = vec![Self::local_site()];
-        if self.home != LOCAL {
+        let app = self.app.read(cx);
+        let mut sites: Vec<Site> = (app.machine_keys().into_iter())
+            .map(|via| Site { via, host: None })
+            .collect();
+        for host in app.ssh_hosts(&self.home) {
+            if host.id == self.host {
+                continue;
+            }
+            let way = self.relay_way(&host.id, &self.host, cx);
             sites.push(Site {
-                via: self.home.clone(),
-                host: None,
+                via: way.runner.unwrap_or_else(|| self.home.clone()),
+                host: Some(host.id),
             });
         }
-        let mut seen: Vec<String> = Vec::new();
-        for row in self.board.read(cx).ssh_rows(&self.home) {
-            let connected = row.ssh.as_ref().is_some_and(|brief| brief.connected);
-            let Some(id) = super::data::host_of(&row.entry) else {
-                continue;
-            };
-            if row.alive && connected && id != self.host && !seen.iter().any(|other| other == id) {
-                seen.push(id.to_string());
+        sites
+    }
+
+    // ---- 由哪台传 ----
+
+    /// 电脑 `key` 连 SSH 主机 `id` 走哪条：固定的，没固定的看上次连通的。
+    fn reach(&self, key: &str, id: &str, cx: &App) -> Reach {
+        let app = self.app.read(cx);
+        let store = app.ssh_store(key);
+        let me = app.ssh_machine(key);
+        let route = match store.resolved(id).and_then(|host| host.route) {
+            Some(pin) => Some(pin),
+            None => (me.as_deref())
+                .and_then(|me| store.last_route(id, me))
+                .map(str::to_string),
+        };
+        match route {
+            None => Reach::Unknown,
+            Some(route) if route == DIRECT || Some(&route) == me.as_ref() => Reach::Direct,
+            Some(route) => Reach::Via(route),
+        }
+    }
+
+    /// 机器标识是名单里的哪台电脑。
+    fn machine_key(&self, machine: &str, cx: &App) -> Option<String> {
+        let app = self.app.read(cx);
+        (app.machine_keys().into_iter())
+            .find(|key| app.ssh_machine(key).as_deref() == Some(machine))
+    }
+
+    /// 「经 X」：X 是这台电脑写「经本机」。
+    fn via_label(&self, key: &str, cx: &App) -> SharedString {
+        match key == LOCAL {
+            true => tr("经本机").into(),
+            false => tf!("经 {m}", m = self.app.read(cx).machine_name(key)).into(),
+        }
+    }
+
+    /// 经机器标识 `machine` 那台。
+    fn via_machine(&self, machine: &str, cx: &App) -> SharedString {
+        match self.machine_key(machine, cx) {
+            Some(key) => self.via_label(&key, cx),
+            None => {
+                let name = self.app.read(cx).ssh_machine_name(&self.home, machine);
+                tf!("经 {m}", m = name).into()
             }
         }
-        sites.extend(seen.into_iter().map(|id| Site {
-            via: self.home.clone(),
-            host: Some(id),
-        }));
-        sites
+    }
+
+    /// 电脑 `key` 的列表里有 SSH 主机 `id`（关了同步的那台可能没有）。
+    fn knows(&self, key: &str, id: &str, cx: &App) -> bool {
+        self.app.read(cx).ssh_store(key).host(id).is_some()
+    }
+
+    /// `a`、`b` 两处之间由哪台传。
+    fn way(&self, a: &Site, b: &Site, cx: &App) -> Way {
+        match (&a.host, &b.host) {
+            (None, Some(id)) => self.machine_way(&a.via, id, &b.via, cx),
+            (Some(id), None) => self.machine_way(&b.via, id, &a.via, cx),
+            (Some(from), Some(to)) => self.relay_way(from, to, cx),
+            (None, None) if a.via == b.via => Way {
+                runner: Some(a.via.clone()),
+                label: tr("直传").into(),
+                direct: true,
+            },
+            (None, None) => Way {
+                runner: None,
+                label: tr("经本机").into(),
+                direct: false,
+            },
+        }
+    }
+
+    /// 电脑 `machine` 自己的文件和 SSH 主机 `id`（由 `home` 列着）之间：由那台电脑传，它直连那台
+    /// 主机是直传。
+    fn machine_way(&self, machine: &str, id: &str, home: &str, cx: &App) -> Way {
+        if self.knows(machine, id, cx) {
+            let (label, direct) = match self.reach(machine, id, cx) {
+                Reach::Via(via) => (self.via_machine(&via, cx), false),
+                _ => (tr("直传").into(), true),
+            };
+            return Way {
+                runner: Some(machine.to_string()),
+                label,
+                direct,
+            };
+        }
+        // 那台的列表里没有这台主机（关了同步）：两边的 kuaid 各管一头，这边在中间传
+        let label = match machine == LOCAL {
+            true => self.via_label(home, cx),
+            false => self.via_label(LOCAL, cx),
+        };
+        Way {
+            runner: None,
+            label,
+            direct: false,
+        }
+    }
+
+    /// 两台 SSH 主机之间：由两边都能直连的那台中转，先看右栏终端走的那台；没有就经本机。
+    fn relay_way(&self, from: &str, to: &str, cx: &App) -> Way {
+        let first = match self.reach(&self.home, &self.host, cx) {
+            Reach::Via(via) => (self.machine_key(&via, cx)).unwrap_or_else(|| self.home.clone()),
+            _ => self.home.clone(),
+        };
+        let app = self.app.read(cx);
+        let mut keys = vec![first];
+        for key in app.machine_keys() {
+            if !keys.contains(&key) && app.ssh_conn(&key).is_some() {
+                keys.push(key);
+            }
+        }
+        let both = |key: &String| self.knows(key, from, cx) && self.knows(key, to, cx);
+        let relays: Vec<Relay> = (keys.iter().filter(|key| both(key)))
+            .map(|key| Relay {
+                key: key.clone(),
+                from: self.reach(key, from, cx),
+                to: self.reach(key, to, cx),
+            })
+            .collect();
+        let mut runner = pick_relay(&relays).unwrap_or(LOCAL).to_string();
+        // 本机的列表里没有这两台（关了同步）：交给窗口那台
+        if !both(&runner) {
+            runner = self.home.clone();
+        }
+        Way {
+            label: self.via_label(&runner, cx),
+            runner: Some(runner),
+            direct: false,
+        }
     }
 
     fn toggle_follow(&mut self, cx: &mut Context<Self>) {
@@ -916,7 +1059,15 @@ impl FilesView {
         for (name, from, to) in plan.items {
             let replace = overwrite.contains(&name);
             let route = plan.route.clone();
-            self.push_job(name, from, to, (replace, plan.up), route, After::Nothing);
+            self.push_job(
+                name,
+                from,
+                to,
+                (replace, plan.up),
+                route,
+                After::Nothing,
+                cx,
+            );
         }
         self.kick(window, cx);
     }
@@ -1072,6 +1223,7 @@ impl FilesView {
                 (overwrite.contains(name), true),
                 route.clone(),
                 After::Nothing,
+                cx,
             );
         }
         self.kick(window, cx);
@@ -1085,8 +1237,10 @@ impl FilesView {
         (overwrite, up): (bool, bool),
         route: SharedString,
         after: After,
+        cx: &App,
     ) {
         self.serial += 1;
+        let way = self.way(&from.0, &to.0, cx);
         self.jobs.push(Job {
             id: self.serial,
             name: name.into(),
@@ -1095,6 +1249,7 @@ impl FilesView {
             overwrite,
             up,
             route,
+            way,
             state: JobState::Waiting,
             step: SftpProgress::default(),
             marks: VecDeque::new(),
@@ -1136,11 +1291,20 @@ impl FilesView {
         };
         let ((from_site, from_path), (to_site, to_path)) = (job.from.clone(), job.to.clone());
         let overwrite = job.overwrite;
-        let direct = from_site.via == to_site.via;
-        let connecting = (
-            self.connect(&from_site.via, cx),
-            self.connect(&to_site.via, cx),
-        );
+        // 有做这次传输的那台：两头都交给它；没有的两头各归各的 kuaid
+        let (direct, connecting) = match job.way.runner.clone() {
+            Some(runner) => {
+                let conn = self.connect(&runner, cx);
+                (true, (conn.clone(), conn))
+            }
+            None => (
+                from_site.via == to_site.via,
+                (
+                    self.connect(&from_site.via, cx),
+                    self.connect(&to_site.via, cx),
+                ),
+            ),
+        };
         let executor = cx.background_executor().clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let outcome = async {
@@ -1356,6 +1520,7 @@ impl FilesView {
             (true, false),
             route,
             After::Open(id),
+            cx,
         );
         self.kick(window, cx);
     }
@@ -1480,7 +1645,7 @@ impl FilesView {
             local.to_string_lossy().replace('\\', "/"),
         );
         let after = After::Saved(id, now);
-        self.push_job(name, from, (site, path), (true, true), route, after);
+        self.push_job(name, from, (site, path), (true, true), route, after, cx);
         self.kick(window, cx);
     }
 
@@ -1877,68 +2042,49 @@ impl FilesView {
         let card = ui::tones(cx).card;
         let pane = self.pane(side);
         let name = self.site_name(&pane.site, cx);
-        let glyph = |site: &Site, this: &Self, cx: &App| match (&site.host, site.via == LOCAL) {
-            (Some(_), _) => super::host_chip(this.site_color(site, cx), 17.).into_any_element(),
-            (None, true) => ui::icon(IconName::Monitor).into_any_element(),
-            (None, false) => ui::icon(IconName::Server).into_any_element(),
-        };
-        // 左栏可选的几处；只有现在这一处就不用选
-        let choices: Vec<(Site, SharedString)> = match side {
-            Side::Left => (self.sources(cx).into_iter())
-                .map(|site| {
-                    let name = self.site_name(&site, cx);
-                    (site, name)
-                })
-                .collect(),
-            Side::Right => Vec::new(),
-        };
-        let choosable = side == Side::Left
-            && (choices.len() > 1 || !choices.iter().any(|(site, _)| *site == pane.site));
-        let who = match choosable {
-            false => h_flex()
+        let who = match side {
+            Side::Right => h_flex()
                 .flex_none()
                 .max_w(px(200.))
                 .gap(px(7.))
                 .text_size(ui::text_px(13.))
-                .child(glyph(&pane.site, self, cx))
+                .child(self.glyph(&pane.site, cx))
                 .child(ui::clipped(("files-who", side.ix()), name).min_w_0())
                 .into_any_element(),
-            true => {
-                let (view, current) = (cx.entity().downgrade(), pane.site.clone());
-                Button::new("files-source")
-                    .ghost()
-                    .small()
+            // 左栏任选一处；旁边写和右栏之间怎么传
+            Side::Left => {
+                let view = cx.entity().downgrade();
+                let query = self.query.clone();
+                let chip = SourceChip {
+                    content: h_flex()
+                        .max_w(px(180.))
+                        .gap(px(7.))
+                        .child(self.glyph(&pane.site, cx))
+                        .child(ui::clipped("files-source-name", name).min_w_0())
+                        .into_any_element(),
+                    open: false,
+                };
+                let way = self.way(&pane.site, &self.pane(Side::Right).site, cx);
+                h_flex()
                     .flex_none()
-                    .ml(px(-8.))
+                    .gap(px(6.))
                     .child(
-                        h_flex()
-                            .max_w(px(180.))
-                            .gap(px(7.))
-                            .child(glyph(&pane.site, self, cx))
-                            .child(ui::clipped("files-source-name", name).min_w_0()),
+                        Popover::new("files-source")
+                            .anchor(Anchor::TopLeft)
+                            .p_0()
+                            .track_focus(&self.query.focus_handle(cx))
+                            .on_open_change(move |open, window, cx| {
+                                if !*open {
+                                    query.update(cx, |state, cx| state.set_value("", window, cx));
+                                }
+                            })
+                            .trigger(chip)
+                            .content(move |_, _, cx| {
+                                let popover = cx.entity();
+                                source_list(&view, &popover, cx)
+                            }),
                     )
-                    .dropdown_caret(true)
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for (at, (site, name)) in choices.iter().enumerate() {
-                            // 本机、窗口的那台主机在上面，另外连着的主机隔开
-                            if site.host.is_some() && at > 0 && choices[at - 1].0.host.is_none() {
-                                menu = menu.separator();
-                            }
-                            let (view, pick) = (view.clone(), site.clone());
-                            menu = menu.item(
-                                PopupMenuItem::new(name.clone())
-                                    .checked(*site == current)
-                                    .on_click(move |_, window, cx| {
-                                        let pick = pick.clone();
-                                        view.update(cx, |this, cx| {
-                                            this.set_source(pick, window, cx)
-                                        })
-                                        .ok();
-                                    }),
-                            );
-                        }
-                        menu
-                    })
+                    .child(way_tag("files-way", &way, cx))
                     .into_any_element()
             }
         };
@@ -2324,6 +2470,7 @@ impl FilesView {
                         .flex_1()
                         .min_w_0(),
                     )
+                    .child(way_tag(("files-job-way", ix), &job.way, cx))
                     .child(
                         ui::clipped_with_tip(("files-job-status", ix), status.clone(), status)
                             .flex_shrink(1.)
@@ -2390,6 +2537,196 @@ impl FilesView {
                 .children(rows)
                 .into_any_element(),
         )
+    }
+}
+
+/// 「直传」「经 X」的小标记。
+fn way_tag(id: impl Into<ElementId>, way: &Way, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let icon = match way.direct {
+        true => IconName::Zap,
+        false => IconName::Route,
+    };
+    h_flex()
+        .id(id)
+        .flex_none()
+        .h(px(18.))
+        .px(px(6.))
+        .gap(px(4.))
+        .rounded(px(5.))
+        .bg(theme.secondary)
+        .text_size(ui::text_px(11.5))
+        .text_color(theme.muted_foreground)
+        .whitespace_nowrap()
+        .child(Icon::new(icon).size(px(11.)).flex_none())
+        .child(way.label.clone())
+}
+
+/// 左栏换一处的弹层：本机和名单里的各台电脑，下面是 SSH 主机（多时可搜）；每行右边写和右栏之间
+/// 怎么传。
+fn source_list(
+    view: &WeakEntity<FilesView>,
+    popover: &Entity<PopoverState>,
+    cx: &mut App,
+) -> AnyElement {
+    let Some(entity) = view.upgrade() else {
+        return div().into_any_element();
+    };
+    let this = entity.read(cx);
+    let sources = this.sources(cx);
+    let (current, right) = (
+        this.pane(Side::Left).site.clone(),
+        this.pane(Side::Right).site.clone(),
+    );
+    let search = sources.len() > ui::SEARCH_FROM;
+    let query = match search {
+        true => this.query.read(cx).value().trim().to_lowercase(),
+        false => String::new(),
+    };
+    let app = this.app.read(cx);
+    let tint = ui::pick_tint(cx);
+    let (muted, dim) = (cx.theme().muted_foreground, ui::tones(cx).dim);
+    let mut list = v_flex()
+        .id("files-sources")
+        .p(px(6.))
+        .max_h(px(360.))
+        .overflow_y_scroll();
+    let mut hosts_head = false;
+    let mut shown = 0;
+    for (at, site) in sources.into_iter().enumerate() {
+        let name = this.site_name(&site, cx);
+        let address = (site.host.as_deref())
+            .and_then(|id| app.ssh_host(&site.via, id))
+            .map(|host| app.ssh_destination(&site.via, &host))
+            .unwrap_or_default();
+        let hit = query.is_empty()
+            || name.to_lowercase().contains(&query)
+            || address.to_lowercase().contains(&query);
+        if !hit {
+            continue;
+        }
+        if site.host.is_some() && !hosts_head {
+            hosts_head = true;
+            list = list.child(
+                div()
+                    .px(px(10.))
+                    .pt(px(8.))
+                    .pb(px(4.))
+                    .when(shown > 0, |el| el.mt(px(4.)))
+                    .text_size(ui::text_px(12.))
+                    .text_color(dim)
+                    .child(tr("SSH 主机")),
+            );
+        }
+        shown += 1;
+        let on = site == current;
+        let way = this.way(&site, &right, cx);
+        let (view, popover) = (view.clone(), popover.downgrade());
+        list = list.child(
+            h_flex()
+                .id(("files-source-row", at))
+                .w_full()
+                .h(px(32.))
+                .px(px(10.))
+                .gap(px(8.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .text_size(ui::text_px(13.))
+                .when(on, |el| el.bg(tint.picked))
+                .hover(move |s| match on {
+                    true => s.bg(tint.picked_hover),
+                    false => s.bg(tint.hover),
+                })
+                .child(div().flex_none().child(this.glyph(&site, cx)))
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(ui::text_px(12.))
+                        .text_color(muted)
+                        .child(way.label),
+                )
+                .child(div().flex_none().w(px(14.)).when(on, |el| {
+                    el.child(
+                        Icon::new(IconName::Check)
+                            .size(px(14.))
+                            .text_color(tint.mark),
+                    )
+                }))
+                .on_click(move |_, window, cx| {
+                    popover
+                        .update(cx, |popover, cx| popover.dismiss(window, cx))
+                        .ok();
+                    let site = site.clone();
+                    view.update(cx, |this, cx| this.set_source(site, window, cx))
+                        .ok();
+                }),
+        );
+    }
+    if shown == 0 {
+        list = list.child(
+            div()
+                .px(px(10.))
+                .py(px(7.))
+                .text_size(ui::text_px(13.))
+                .text_color(dim)
+                .child(tr("没有匹配的主机")),
+        );
+    }
+    v_flex()
+        .w(px(320.))
+        .when(search, |el| {
+            el.child(
+                div()
+                    .px(px(6.))
+                    .pt(px(6.))
+                    .child(ui::filter_field(&this.query, cx)),
+            )
+        })
+        .child(list)
+        .into_any_element()
+}
+
+/// 左栏「在哪」的按钮：点开选一处。
+#[derive(IntoElement)]
+struct SourceChip {
+    content: AnyElement,
+    open: bool,
+}
+
+impl Selectable for SourceChip {
+    fn selected(mut self, selected: bool) -> Self {
+        self.open = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.open
+    }
+}
+
+impl RenderOnce for SourceChip {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let (hover, muted) = (theme.list_hover, theme.muted_foreground);
+        h_flex()
+            .id("files-source-chip")
+            .flex_none()
+            .ml(px(-8.))
+            .h(px(28.))
+            .px(px(8.))
+            .gap(px(6.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .text_size(ui::text_px(13.))
+            .when(self.open, |el| el.bg(hover))
+            .hover(move |s| s.bg(hover))
+            .child(self.content)
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .size(px(12.))
+                    .text_color(muted),
+            )
     }
 }
 

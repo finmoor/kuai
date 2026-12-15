@@ -192,10 +192,11 @@ impl AppState {
         peers
     }
 
-    /// 机器标识对应的名称：`home` 名单里的、同步里记着的；都没有写标识。`home` 自己是「本机」。
+    /// 机器标识对应的名称：`home` 名单里的、同步里记着的；都没有写标识。`home` 自己写它的名称
+    /// （这台电脑是「本机」）。
     pub fn ssh_machine_name(&self, home: &str, machine: &str) -> SharedString {
         if self.ssh_machine(home).as_deref() == Some(machine) {
-            return tr("本机").into();
+            return self.machine_name(home);
         }
         let store = self.ssh_store(home);
         (store.servers.iter())
@@ -213,7 +214,7 @@ impl AppState {
             None | Some(AUTO) => tr("自动").into(),
             Some(DIRECT) => tr("直连").into(),
             Some(machine) if self.ssh_machine(home).as_deref() == Some(machine) => {
-                tr("本机").into()
+                self.machine_name(home)
             }
             Some(machine) => tf!("经 {m}", m = self.ssh_machine_name(home, machine)).into(),
         }
