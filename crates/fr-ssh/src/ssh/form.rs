@@ -114,6 +114,10 @@ impl FormPage {
             stops.push((tr("本机").into(), SharedString::default(), origin));
         }
         stops.push((home, tr("发起连接").into(), origin));
+        // 经的那台：开了 TCP 才登录第一台，和发起的那台一起算
+        if let Some((name, note)) = &outline.via {
+            stops.push((name.clone(), note.clone(), origin));
+        }
         let done = done.unwrap_or(0) as usize;
         let state = |at: usize| match (all, started) {
             (true, _) => Stop::Done,

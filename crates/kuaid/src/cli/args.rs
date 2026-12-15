@@ -863,7 +863,7 @@ pub struct HostFields {
     pub run: Option<String>,
     #[arg(long, value_name = trc("参数名", "密钥"), help = tr("密钥：名称或编号；- 表示沿用分组或默认密钥"))]
     pub key: Option<String>,
-    #[arg(long, value_name = trc("参数名", "路径"), help = tr("连接路径：direct（直连）或经名单中的哪台主机；- 表示沿用分组或自动"))]
+    #[arg(long, value_name = trc("参数名", "路径"), help = tr("连接路径：auto（自动）、direct（直连）或经名单中的哪台主机；- 表示沿用分组"))]
     pub route: Option<String>,
     #[arg(long, value_name = trc("参数名", "文件"), help = tr("从 JSON 文件读取全部字段"))]
     pub from: Option<PathBuf>,
@@ -922,7 +922,7 @@ pub struct GroupFields {
     pub key: Option<String>,
     #[arg(long, value_name = trc("参数名", "主机"), help = tr("默认跳板机；- 表示沿用上级"))]
     pub jump: Option<String>,
-    #[arg(long, value_name = trc("参数名", "路径"), help = tr("默认连接路径：direct（直连）或经名单中的哪台主机；- 表示沿用上级"))]
+    #[arg(long, value_name = trc("参数名", "路径"), help = tr("默认连接路径：auto（自动）、direct（直连）或经名单中的哪台主机；- 表示沿用上级"))]
     pub route: Option<String>,
 }
 

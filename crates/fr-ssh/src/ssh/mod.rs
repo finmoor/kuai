@@ -17,6 +17,7 @@
 use std::collections::{HashMap, HashSet};
 
 use fr_core::i18n::{tr, trc};
+use fr_core::protocol::Leg;
 use fr_core::tf;
 use fr_term::term_board::{Row, TermBoard, TermId, free_number};
 use fr_term::terminal::{self, Launch, SshLaunch, SshState, TerminalView};
@@ -45,6 +46,7 @@ mod hosts;
 mod import;
 mod keys;
 mod nav;
+mod route;
 mod snippets;
 mod split;
 mod sync;
@@ -55,6 +57,7 @@ mod upload;
 use files::{FilesEvent, FilesView};
 use fr_core::store::Host;
 pub(crate) use keys::{fallback as key_fallback, key_name, key_picker};
+pub(crate) use route::{choices as route_choices, picker as route_picker};
 
 /// 顶栏的高度（和会话页一样）
 const HEAD_HEIGHT: f32 = 48.;
@@ -1481,12 +1484,13 @@ impl SshPage {
             )
             .children(address.map(|address| {
                 ui::clipped("ssh-head-address", address)
-                    .flex_1()
+                    .min_w_0()
                     .ml(px(6.))
                     .font_family(fr_ui::fonts::mono())
                     .text_size(ui::text_px(12.))
                     .text_color(dim)
-            }));
+            }))
+            .children(self.render_path_chip(host, line, cx));
         h_flex()
             .h(px(HEAD_HEIGHT))
             .flex_none()
@@ -1506,6 +1510,53 @@ impl SshPage {
             .into_any_element()
     }
 
+    /// 顶栏上的路径：连着的时候，经别的主机、跳板机的写出经过的几台。
+    fn render_path_chip(
+        &self,
+        host: &HostLines,
+        line: &Line,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let tab = self.tab(&line.slot)?;
+        let view = tab.view.read(cx);
+        if view.ssh_state() != SshState::Ready {
+            return None;
+        }
+        let brief = view.ssh_brief()?;
+        let via = (brief.route.iter())
+            .find(|path| path.tcp == Leg::Ok && !path.via.is_empty())
+            .map(|path| SharedString::from(path.name.clone()));
+        let mut mid: Vec<SharedString> = via.into_iter().collect();
+        mid.extend(self.app.read(cx).ssh_jumps(&self.home, &host.id));
+        if mid.is_empty() {
+            return None;
+        }
+        let names: Vec<&str> = mid.iter().map(|name| name.as_ref()).collect();
+        let shown = names.join(" › ");
+        let mut path = vec![self.home_name(cx).to_string()];
+        path.extend(names.iter().map(|name| name.to_string()));
+        path.push(host.name.to_string());
+        let tip: SharedString = tf!("经由 {path}", path = path.join(" → ")).into();
+        let primary = cx.theme().primary;
+        Some(
+            h_flex()
+                .id("ssh-head-path")
+                .flex_none()
+                .max_w(px(260.))
+                .h(px(22.))
+                .ml(px(4.))
+                .px(px(8.))
+                .gap(px(5.))
+                .rounded(px(6.))
+                .bg(primary.opacity(0.12))
+                .text_color(primary)
+                .text_size(ui::text_px(12.))
+                .child(Icon::new(IconName::Route).size(px(11.)).flex_none())
+                .child(div().min_w_0().truncate().child(shown))
+                .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx)),
+        )
+    }
+
     /// 盖在终端画面上的那一层：正在连、连不上（居中，盖住画面）；断开了（底下一条）。
     fn render_overlay(
         &self,
@@ -1516,120 +1567,143 @@ impl SshPage {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let theme = cx.theme();
-        let (bg, muted, danger, border, bar) = (
+        let (bg, muted, danger, border, bar, primary) = (
             theme.background,
             theme.muted_foreground,
             theme.danger,
             theme.border,
             theme.sidebar,
+            theme.primary,
         );
         let dim = ui::tones(cx).dim;
-        let cover = || {
-            v_flex()
+        let cover = |inner: Div| {
+            div()
                 .absolute()
                 .inset_0()
                 .bg(bg)
+                .flex()
                 .items_center()
                 .justify_center()
-                .gap(px(12.))
                 .px(px(24.))
+                .child(inner.w(px(680.)).max_w_full().items_start().gap(px(18.)))
         };
         let slot = line.slot.clone();
         let address = match server {
             Some(host) => where_text(&self.app.read(cx).ssh_destination(&self.home, host)),
             None => host.name.to_string(),
         };
+        let brief = self
+            .tab(&slot)
+            .and_then(|tab| tab.view.read(cx).ssh_brief().cloned());
+        // 连接图：发起连接的那台、跳板机、目标主机
+        let graph = |failed: bool, cx: &mut Context<Self>| {
+            let brief = brief.as_ref()?;
+            let mut chain = self.app.read(cx).ssh_jumps(&self.home, &host.id);
+            chain.push(host.name.clone());
+            let rows = route::rows(
+                &brief.route,
+                &self.home_name(cx),
+                &chain,
+                brief.stage,
+                failed,
+            );
+            Some(route::graph(rows, cx))
+        };
         match state {
             SshState::Ready | SshState::Ended(_) => None,
             SshState::Connecting { .. } => {
-                // 要经过的：发起连接的那台主机（不是本机时）、各台跳板机
-                let mut via: Vec<SharedString> = Vec::new();
-                if !self.is_local() {
-                    via.push(self.home_name(cx));
-                }
-                via.extend(self.app.read(cx).ssh_route(&self.home, &host.id));
-                let via = (!via.is_empty()).then(|| {
-                    let names: Vec<&str> = via.iter().map(|name| name.as_ref()).collect();
-                    tf!("经由 {names}", names = names.join(tr("、")))
-                });
                 let cancel = slot.clone();
+                let graph = graph(false, cx);
                 Some(
-                    cover()
-                        .child(
-                            h_flex().gap(px(10.)).child(Spinner::new().small()).child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(tf!("正在连接 {name}…", name = address)),
-                            ),
-                        )
-                        .children(via.map(|via| {
-                            div()
-                                .text_size(ui::text_px(13.))
-                                .text_color(muted)
-                                .child(via)
-                        }))
-                        .child(
-                            Button::new("ssh-cancel")
-                                .label(tr("取消"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                    cover(
+                        v_flex()
+                            .child(
+                                h_flex()
+                                    .gap(px(10.))
+                                    .child(Spinner::new().small().color(primary))
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(tf!("正在连接 {name}…", name = address)),
+                                    ),
+                            )
+                            .children(graph)
+                            .child(Button::new("ssh-cancel").label(tr("取消")).on_click(
+                                cx.listener(move |this, _, window, cx| {
                                     this.end_now(&cancel, window, cx)
-                                })),
-                        )
-                        .into_any_element(),
+                                }),
+                            )),
+                    )
+                    .into_any_element(),
                 )
             }
             SshState::Failed(reason) => {
                 let (retry, edit) = (slot.clone(), host.id.clone());
                 let editable = server.is_some();
+                let graph = graph(true, cx);
+                // 各条都没连通：原因都在图上了；连通了以后出的错（登录等）照写
+                let through = brief.as_ref().is_some_and(|brief| {
+                    brief.route.is_empty() || (brief.route.iter()).any(|path| path.tcp == Leg::Ok)
+                });
+                let reason =
+                    (!reason.is_empty() && (graph.is_none() || through)).then(|| reason.clone());
                 Some(
-                    cover()
-                        .child(
-                            h_flex()
-                                .gap(px(8.))
-                                .child(div().size(px(8.)).rounded_full().bg(danger))
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(tf!("无法连接 {host}", host = host.name)),
-                                ),
-                        )
-                        .when(!reason.is_empty(), |cover| {
-                            cover.child(
+                    cover(
+                        v_flex()
+                            .child(
+                                h_flex()
+                                    .gap(px(10.))
+                                    .child(div().size(px(8.)).rounded_full().bg(danger))
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(tf!("无法连接 {host}", host = host.name)),
+                                    ),
+                            )
+                            .children(graph)
+                            .children(reason.map(|reason| {
                                 div()
                                     .max_w(px(560.))
                                     .font_family(fr_ui::fonts::mono())
                                     .text_size(ui::text_px(12.5))
                                     .text_color(muted)
                                     .whitespace_normal()
-                                    .child(reason.clone()),
-                            )
-                        })
-                        .child(
-                            h_flex()
-                                .gap(px(8.))
-                                .child(
-                                    Button::new("ssh-retry")
-                                        .primary()
-                                        .label(tr("重试"))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.reconnect(&retry, window, cx)
-                                        })),
-                                )
-                                .when(editable, |row| {
-                                    row.child(Button::new("ssh-edit").label(tr("编辑…")).on_click(
-                                        cx.listener(move |this, _, window, cx| {
-                                            this.edit_host(&edit, window, cx)
-                                        }),
-                                    ))
-                                }),
-                        )
-                        .into_any_element(),
+                                    .child(reason)
+                            }))
+                            .child(
+                                h_flex()
+                                    .gap(px(8.))
+                                    .child(
+                                        Button::new("ssh-retry")
+                                            .primary()
+                                            .label(tr("重试"))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.reconnect(&retry, window, cx)
+                                            })),
+                                    )
+                                    .when(editable, |row| {
+                                        row.child(
+                                            Button::new("ssh-edit").label(tr("编辑…")).on_click(
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.edit_host(&edit, window, cx)
+                                                }),
+                                            ),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .into_any_element(),
                 )
             }
             SshState::Lost(_) | SshState::Offline => {
                 let offline = matches!(state, SshState::Offline);
-                let (title, why): (SharedString, SharedString) = match state {
-                    SshState::Lost(reason) => (tr("连接已断开").into(), reason.clone()),
+                // 经的那台断开了：写它，不写 ssh 报的
+                let lost = brief.as_ref().and_then(|brief| brief.lost.clone());
+                let (title, why): (SharedString, SharedString) = match (state, lost) {
+                    (SshState::Lost(_), Some(name)) => {
+                        (tr("连接已断开").into(), tf!("{m} 已断开", m = name).into())
+                    }
+                    (SshState::Lost(reason), None) => (tr("连接已断开").into(), reason.clone()),
                     _ => (
                         tf!("{host} 未连接", host = self.home_name(cx)).into(),
                         tr("终端仍在主机上运行。").into(),
