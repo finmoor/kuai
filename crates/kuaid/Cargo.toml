@@ -36,6 +36,9 @@ encoding_rs.workspace = true
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 getrandom = "0.3"
+# 同一跳板机后的两台主机直传：kuaid 自己当只认对方、只签一次的 ssh-agent（见 `sshx::direct`）
+ssh-key = { version = "=0.7.0-rc.12", default-features = false, features = ["std", "alloc", "ed25519", "p256", "p384", "p521", "encryption"] }
+signature = "3"
 
 [target.'cfg(unix)'.dependencies]
 # 伪终端、套接字的锁、给进程发信号

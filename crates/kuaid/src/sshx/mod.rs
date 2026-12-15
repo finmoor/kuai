@@ -5,6 +5,7 @@
 //! 从里面看登录上了几台、失败时最先报的什么错（[`Link`]）。密码、口令：存着的自动回答一次，别的照旧
 //! 问发起的客户端（[`answers`]）。
 
+pub mod agent;
 pub mod answers;
 pub mod config;
 pub mod forward;

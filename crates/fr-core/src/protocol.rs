@@ -1837,6 +1837,10 @@ pub struct SftpCopy {
     /// 目标已有时：文件换掉，目录合并进去。不给就报错
     #[serde(default, skip_serializing_if = "is_false")]
     pub overwrite: bool,
+    /// 两头是同一跳板机后的两台主机时让来源直接传给目标（见 kuaid 的 `sshx::direct`）；条件不够、
+    /// 直传不成改由这台中转
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub direct: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub secrets: std::collections::BTreeMap<String, String>,
 }
@@ -1854,6 +1858,9 @@ pub struct SftpProgress {
     /// 传完了几个文件
     #[serde(default)]
     pub files: u32,
+    /// 这次是来源直接传给目标（[`SftpCopy::direct`]）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub direct: bool,
 }
 
 /// 会话是哪一种（[`TermInfo::kind`]）。

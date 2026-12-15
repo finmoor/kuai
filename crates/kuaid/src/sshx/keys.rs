@@ -47,7 +47,7 @@ pub fn dir() -> PathBuf {
 }
 
 /// 和 ssh 在一处的 ssh-keygen。
-fn keygen() -> PathBuf {
+pub(super) fn keygen() -> PathBuf {
     let name = match cfg!(windows) {
         true => "ssh-keygen.exe",
         false => "ssh-keygen",
