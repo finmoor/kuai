@@ -19,7 +19,7 @@ use std::io::BufReader;
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -48,8 +48,10 @@ type Verify = Box<dyn Fn(&str) -> Result<bool> + Send + Sync>;
 pub struct Web {
     auth: Auth,
     /// Cookie 的名字：带着这台主机的标识。Cookie 不分端口，同一台电脑上经不同端口开两台主机的
-    /// 网页时不互相盖掉
-    cookie: String,
+    /// 网页时不互相盖掉。头一次用到才算：机器标识没有的要新建文件，不在常驻进程一启动时就建
+    cookie: OnceLock<String>,
+    /// 状态文件（`workspaces.json`）在哪：机器标识和它放在一起
+    store: PathBuf,
     state: Mutex<State>,
     next_live: AtomicU64,
     /// 核对密码（测试里换成假的）。一次核对一个：系统那边本来就慢，不让几个浏览器一起试
@@ -80,17 +82,29 @@ enum Outcome {
 }
 
 impl Web {
-    pub fn new(path: PathBuf, machine: &str) -> Web {
-        let tag: String = (Sha256::digest(machine.as_bytes()).iter().take(4))
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+    /// `path`：设置和登录着的浏览器存在哪；`store`：状态文件（`workspaces.json`）在哪。
+    pub fn new(path: PathBuf, store: PathBuf) -> Web {
         Web {
             auth: Auth::load(path),
-            cookie: format!("kuai_{tag}"),
+            cookie: OnceLock::new(),
+            store,
             state: Mutex::default(),
             next_live: AtomicU64::new(1),
             verify: Mutex::new(Box::new(password::verify)),
         }
+    }
+
+    fn cookie(&self) -> &str {
+        self.cookie.get_or_init(|| {
+            let machine = fr_core::store::machine_id(&self.store).unwrap_or_else(|err| {
+                crate::daemon::log(&format!("{err:#}"));
+                String::new()
+            });
+            let tag: String = (Sha256::digest(machine.as_bytes()).iter().take(4))
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            format!("kuai_{tag}")
+        })
     }
 
     /// 密码改由 `verify` 核对（测试用）。
@@ -254,7 +268,7 @@ impl Web {
 
     /// 这个请求带没带登录着的浏览器的 Cookie。
     fn browser_of(&self, request: &Request) -> Option<String> {
-        self.auth.check(request.cookie(&self.cookie)?)
+        self.auth.check(request.cookie(self.cookie())?)
     }
 
     /// `Host` 是不是本机或设置的外部地址。别的名字解析到这里的（DNS 重绑定）不理。
@@ -355,7 +369,7 @@ impl Web {
                             .is_some_and(|from| from.eq_ignore_ascii_case(origin)));
                 let cookie = format!(
                     "{}={}; Path=/; Max-Age={}; HttpOnly; SameSite=Strict{}",
-                    self.cookie,
+                    self.cookie(),
                     granted.token,
                     fr_core::web::SESSION_TTL,
                     if https { "; Secure" } else { "" },
@@ -378,7 +392,7 @@ impl Web {
             "Set-Cookie",
             format!(
                 "{}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict",
-                self.cookie
+                self.cookie()
             ),
         )
     }
