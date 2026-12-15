@@ -539,7 +539,7 @@ fn scanned_keys(text: &str) -> Vec<String> {
 }
 
 /// 当前账户的名字（手机用它登录）。
-fn user_name() -> String {
+pub(crate) fn user_name() -> String {
     #[cfg(unix)]
     {
         // SAFETY: getpwuid 返回的指针在下一次调用前有效，这里马上拷出来

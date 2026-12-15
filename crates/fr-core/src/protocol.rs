@@ -82,6 +82,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_SSH_PAIR,
     CAP_GLANCE,
     CAP_SSH_SYNC,
+    CAP_WEB,
 ];
 
 /// 见 [`CAPABILITIES`]。
@@ -155,6 +156,9 @@ pub const CAP_GLANCE: &str = "glance";
 
 /// SSH 页的数据在各台主机之间自动同步（`ssh.sync`，见 [`crate::replica`]）。
 pub const CAP_SSH_SYNC: &str = "ssh_sync";
+
+/// 网页访问：内置的网关（`web.*`，见 [`crate::web`]）。
+pub const CAP_WEB: &str = "web";
 
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {
@@ -468,6 +472,14 @@ pub mod method {
     pub const SKILL_SHOW: &str = "skill.show";
     pub const TRUST_GET: &str = "trust.get";
     pub const TRUST_GRANT: &str = "trust.grant";
+    /// 网页访问的设置和登录着的浏览器（[`crate::web::Status`]）
+    pub const WEB_GET: &str = "web.get";
+    /// 改网页访问的设置（[`crate::web::Set`]），回新的 [`crate::web::Status`]
+    pub const WEB_SET: &str = "web.set";
+    /// 出一个一次有效的登录码（[`crate::web::Code`]）
+    pub const WEB_CODE: &str = "web.code";
+    /// 移除一个登录着的浏览器：`{id}`
+    pub const WEB_REVOKE: &str = "web.revoke";
 }
 
 /// 错误码：程序只认它，[`ApiError::message`] 给人看。

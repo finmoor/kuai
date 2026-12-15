@@ -45,6 +45,8 @@ pub enum Cmd {
     Autostart(AutostartCmd),
     #[command(subcommand, about = tr("此主机的代理"))]
     Proxy(ProxyCmd),
+    #[command(subcommand, about = tr("网页访问：在浏览器中使用此主机的 Kuai"))]
+    Web(WebCmd),
     #[command(subcommand, about = tr("AI 工作时阻止此主机睡眠"))]
     Awake(AwakeCmd),
     #[command(subcommand, about = tr("休眠闲置的 AI 会话"))]
@@ -178,6 +180,32 @@ pub enum SleepCmd {
     },
     #[command(about = tr("关闭：不再休眠"))]
     Disable,
+}
+
+#[derive(Subcommand)]
+pub enum WebCmd {
+    #[command(about = tr("网页访问的状态、已登录的浏览器"))]
+    Status,
+    #[command(about = tr("开启：仅监听此主机，使用此账号的密码登录"))]
+    Enable {
+        #[arg(long, value_name = trc("参数名", "端口"), help = tr("默认 5824"))]
+        port: Option<u16>,
+        #[arg(
+            long,
+            value_name = trc("参数名", "地址"),
+            help = tr("经反向代理访问时的外部地址，例如 https://kuai.example.com")
+        )]
+        origin: Option<String>,
+    },
+    #[command(about = tr("关闭，已连接的浏览器断开"))]
+    Disable,
+    #[command(about = tr("生成登录码：仅可使用一次，10 分钟后失效"))]
+    Login,
+    #[command(about = tr("移除已登录的浏览器"))]
+    Revoke {
+        #[arg(value_name = trc("参数名", "浏览器"), help = tr("编号，或唯一的名称"))]
+        browser: String,
+    },
 }
 
 #[derive(Subcommand)]

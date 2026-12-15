@@ -825,6 +825,11 @@ pub(super) fn handle(
             let (shared, conn) = (shared.clone(), conn.clone());
             spawn(move || conn.reply(id, simple(&shared, &request)));
         }
+        // 网页访问：开、关要起停监听，核对开机时启动要跑系统命令
+        m::WEB_GET | m::WEB_SET | m::WEB_CODE | m::WEB_REVOKE => {
+            let (shared, conn) = (shared.clone(), conn.clone());
+            spawn(move || conn.reply(id, crate::web::request(&shared, &request)));
+        }
         #[cfg(windows)]
         m::DAEMON_LOGON
         | m::DAEMON_LOGON_TAKE

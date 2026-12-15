@@ -1,0 +1,292 @@
+//! 网页访问（kuaid 内置的网关）：设置、已登录的浏览器、登录码。各端共用的数据和小工具。
+
+use serde::{Deserialize, Serialize};
+
+/// 默认端口（拨号键盘上的 KUAI）。
+pub const DEFAULT_PORT: u16 = 5824;
+/// 登录码多久过期（秒）。
+pub const CODE_TTL: u64 = 600;
+/// 浏览器登录后多久不用就失效（秒）。
+pub const SESSION_TTL: u64 = 30 * 24 * 3600;
+/// 密码、登录码连续错这么多次以后要等。
+pub const MAX_FAILS: u32 = 5;
+/// 错满以后等多久（秒）。
+pub const LOCK_SECS: u64 = 300;
+
+/// `web.get` 的结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    pub enabled: bool,
+    /// 设置的端口
+    pub port: u16,
+    /// 正在监听的端口（设置的被占用时是换的那个）；没在监听没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listening: Option<u16>,
+    /// 开着却没监听上的原因
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// 外部地址（经反向代理访问时的 `https://主机名`），没设为空
+    #[serde(default)]
+    pub origin: String,
+    /// 登录用的账号（运行 kuaid 的那个）
+    #[serde(default)]
+    pub user: String,
+    /// 这一版带没带网页（自己编的开发版可能没带）
+    #[serde(default)]
+    pub bundled: bool,
+    /// 开着的时候，常驻进程开不开机启动
+    #[serde(default)]
+    pub autostart: bool,
+    #[serde(default)]
+    pub browsers: Vec<Browser>,
+}
+
+/// 一个登录着的浏览器。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Browser {
+    pub id: String,
+    /// 名称（默认照 User-Agent 写的「Chrome · Windows」，可在网页里改）
+    pub name: String,
+    /// 登录的时间（Unix 秒）
+    pub created: u64,
+    /// 最近一次用（Unix 秒）
+    pub seen: u64,
+    /// 到什么时候失效（Unix 秒）
+    pub expires: u64,
+    /// 现在连着
+    #[serde(default)]
+    pub online: bool,
+}
+
+/// `web.set` 的参数：没给的不变。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Set {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+}
+
+/// `web.code` 的结果：一次有效的登录码。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Code {
+    /// 写成 `XXXX-XXXX-XXXX`
+    pub code: String,
+    /// 到什么时候失效（Unix 秒）
+    pub expires: u64,
+    /// 带着登录码的地址（`#k=` 后面，不会发给服务器）；没在监听为空
+    #[serde(default)]
+    pub url: String,
+}
+
+/// 登录码用的字符：去掉了容易认错的 0、1、I、O。
+const CODE_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+/// 登录码的位数（每位 5 比特，共 60 比特）。
+pub const CODE_LEN: usize = 12;
+
+/// 由随机字节拼出登录码（不带横线）。
+pub fn code_from(random: &[u8; CODE_LEN]) -> String {
+    (random.iter())
+        .map(|byte| CODE_ALPHABET[(byte & 31) as usize] as char)
+        .collect()
+}
+
+/// 登录码写给人看：四位一组。
+pub fn code_shown(code: &str) -> String {
+    (code.as_bytes().chunks(4))
+        .map(|group| String::from_utf8_lossy(group).into_owned())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// 人输入的登录码规整成存的写法：去掉横线和空白、转大写。位数、字符不对是 None。
+pub fn code_typed(typed: &str) -> Option<String> {
+    let code: String = (typed.chars())
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    (code.len() == CODE_LEN && code.bytes().all(|byte| CODE_ALPHABET.contains(&byte)))
+        .then_some(code)
+}
+
+/// 外部地址规整成 `scheme://主机[:端口]`：只收 http、https，不带路径；空的是清除。不对是 None。
+pub fn origin_typed(typed: &str) -> Option<String> {
+    let typed = typed.trim().trim_end_matches('/');
+    if typed.is_empty() {
+        return Some(String::new());
+    }
+    let (scheme, rest) = typed.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']');
+    ((scheme == "http" || scheme == "https") && !rest.is_empty() && rest.chars().all(plain))
+        .then(|| format!("{scheme}://{}", rest.to_ascii_lowercase()))
+}
+
+/// 照 User-Agent 写浏览器的默认名称：「Chrome · Windows」。认不出的部分不写，都认不出是空的。
+pub fn browser_name(user_agent: &str) -> String {
+    let has = |needle: &str| user_agent.contains(needle);
+    // 先认套壳的：Edge、Opera 的 UA 里也有 Chrome，Chrome 的里也有 Safari
+    let browser = if has("Edg/") || has("EdgA/") || has("EdgiOS/") {
+        "Edge"
+    } else if has("OPR/") {
+        "Opera"
+    } else if has("Firefox/") || has("FxiOS/") {
+        "Firefox"
+    } else if has("Chrome/") || has("CriOS/") {
+        "Chrome"
+    } else if has("Safari/") {
+        "Safari"
+    } else {
+        ""
+    };
+    let os = if has("iPhone") {
+        "iPhone"
+    } else if has("iPad") {
+        "iPad"
+    } else if has("Android") {
+        "Android"
+    } else if has("Windows") {
+        "Windows"
+    } else if has("Mac OS X") || has("Macintosh") {
+        "macOS"
+    } else if has("CrOS") {
+        "ChromeOS"
+    } else if has("Linux") {
+        "Linux"
+    } else {
+        ""
+    };
+    [browser, os]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// 网页连上来以后能调用的方法：只放网页用得到的。存着的密码和私钥、升级和关闭常驻进程、到别处的
+/// 原始中转、网页访问自己的设置都不在里面。能开终端就等于有这个账号的权限，这张表不是沙箱，只是
+/// 不把凭据和中转直接交给一个网页。
+pub fn method_allowed(method: &str) -> bool {
+    const EXACT: &[&str] = &[
+        "hello",
+        "ping",
+        "cancel",
+        "answer",
+        "daemon.info",
+        "daemon.status",
+        "events.subscribe",
+        "dir.list",
+        "quota.get",
+        "models.list",
+        "state.get",
+        "state.apply",
+        "programs.status",
+    ];
+    const PREFIX: &[&str] = &[
+        "session.",
+        "term.",
+        "chat.",
+        "archive.",
+        "task.",
+        "trust.",
+        "fs.",
+        "drop.",
+        "repo.",
+        "operation.",
+        "worktree.",
+    ];
+    EXACT.contains(&method) || PREFIX.iter().any(|prefix| method.starts_with(prefix))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 登录码的写法() {
+        let code = code_from(&[0, 1, 2, 3, 4, 5, 31, 32, 33, 255, 128, 64]);
+        assert_eq!(code, "234567Z23Z22");
+        assert_eq!(code_shown(&code), "2345-67Z2-3Z22");
+        assert_eq!(
+            code_typed(" 2345-67z2 3z22\n").as_deref(),
+            Some("234567Z23Z22")
+        );
+        // 少一位、有不在表里的字符
+        assert_eq!(code_typed("2345-67Z2-3Z2"), None);
+        assert_eq!(code_typed("2345-67Z2-3Z2O"), None);
+    }
+
+    #[test]
+    fn 外部地址的写法() {
+        assert_eq!(origin_typed("  "), Some(String::new()));
+        assert_eq!(
+            origin_typed("HTTPS://Kuai.Example.com/").as_deref(),
+            Some("https://kuai.example.com")
+        );
+        assert_eq!(
+            origin_typed("http://10.0.0.2:8080").as_deref(),
+            Some("http://10.0.0.2:8080")
+        );
+        assert_eq!(origin_typed("kuai.example.com"), None);
+        assert_eq!(origin_typed("ftp://x"), None);
+        assert_eq!(origin_typed("https://x/path"), None);
+        assert_eq!(origin_typed("https://a b"), None);
+    }
+
+    #[test]
+    fn 浏览器的默认名称() {
+        let chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+        assert_eq!(browser_name(chrome), "Chrome · Windows");
+        assert_eq!(
+            browser_name(&format!("{chrome} Edg/131.0.0.0")),
+            "Edge · Windows"
+        );
+        let safari = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15";
+        assert_eq!(browser_name(safari), "Safari · macOS");
+        let ipad = "Mozilla/5.0 (iPad; CPU OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+        assert_eq!(browser_name(ipad), "Safari · iPad");
+        let firefox = "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0";
+        assert_eq!(browser_name(firefox), "Firefox · Linux");
+        assert_eq!(browser_name("curl/8.10"), "");
+    }
+
+    #[test]
+    fn 网页能调用的方法() {
+        for method in [
+            "hello",
+            "session.list",
+            "term.open",
+            "chat.send",
+            "repo.log",
+            "fs.read",
+        ] {
+            assert!(method_allowed(method), "{method}");
+        }
+        for method in [
+            "daemon.upgrade",
+            "daemon.shutdown",
+            "host.secret.set",
+            "ssh.secret.list",
+            "ssh.key.read",
+            "net.open",
+            "relay.open",
+            "scope.open",
+            "bridge.agent",
+            "web.set",
+            "web.code",
+            "pair.start",
+            "logon.set",
+            "git.exec",
+            "ssh.open",
+            "sftp.list",
+            "host.test",
+            "skill.install",
+            "autostart.set",
+            "sessionx",
+        ] {
+            assert!(!method_allowed(method), "{method}");
+        }
+    }
+}

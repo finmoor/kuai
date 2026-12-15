@@ -69,6 +69,7 @@ mod sync;
 mod tasks;
 mod term;
 mod trust;
+mod web;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
