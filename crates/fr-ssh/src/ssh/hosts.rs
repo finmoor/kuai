@@ -1869,20 +1869,7 @@ impl SshPage {
                     .child(unmatched()),
             );
         }
-        // 别的主机的窗口：写明由谁发起连接
-        let via = (!self.is_local()).then(|| {
-            let home = self.home_name(cx);
-            let tip = tf!("主机保存在 {home}，由它发起连接。", home);
-            h_flex()
-                .id("ssh-via")
-                .flex_none()
-                .gap(px(6.))
-                .text_size(ui::text_px(12.5))
-                .text_color(muted)
-                .child(Icon::new(IconName::Server).size(px(13.)))
-                .child(tf!("由 {home} 发起连接", home))
-                .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
-        });
+        let sync = self.render_sync(cx);
         let list_head = self.render_list_head(&filter, searching, shown.len(), tree, cx);
         page.capture_any_mouse_down(cx.listener(Self::double_click))
             .child(
@@ -1904,7 +1891,7 @@ impl SshPage {
                             .flex_none()
                             .ml_auto()
                             .gap(px(8.))
-                            .children(via)
+                            .children(sync)
                             .child(import)
                             .child(add),
                     ),

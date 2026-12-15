@@ -567,6 +567,11 @@ pub enum Op {
     RemoveForward {
         id: String,
     },
+    /// 开、关一台主机的同步（机器标识，见 [`crate::replica::Member::off`]）
+    SetSyncOff {
+        machine: String,
+        off: bool,
+    },
     /// 记下主机上次连接的时刻（Unix 秒）。kuaid 连上时自己记；没有这台主机就不记
     TouchHost {
         id: String,
@@ -932,6 +937,12 @@ impl Store {
                         host.run = None;
                     }
                 }
+            }
+            Op::SetSyncOff { machine, off } => {
+                if machine.trim().is_empty() {
+                    bail!("machine");
+                }
+                (self.replica.members.entry(machine.clone()).or_default()).off = *off;
             }
             Op::TouchHost { id, at } => {
                 if self.host(id).is_some() {

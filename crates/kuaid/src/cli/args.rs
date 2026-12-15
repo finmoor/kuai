@@ -788,6 +788,26 @@ pub enum SshCmd {
     Key(SshKeyCmd),
     #[command(subcommand, about = tr("导入主机"))]
     Import(SshImportCmd),
+    #[command(subcommand, about = tr("和其他主机同步"))]
+    Sync(SshSyncCmd),
+}
+
+#[derive(Subcommand)]
+pub enum SshSyncCmd {
+    #[command(about = tr("查看各台主机的同步状态"))]
+    Status,
+    #[command(about = tr("立即同步"))]
+    Now,
+    #[command(about = tr("开启某台主机的同步"))]
+    On {
+        #[arg(value_name = trc("参数名", "主机"), help = tr("名称或机器标识"))]
+        machine: String,
+    },
+    #[command(about = tr("关闭某台主机的同步"))]
+    Off {
+        #[arg(value_name = trc("参数名", "主机"), help = tr("名称或机器标识"))]
+        machine: String,
+    },
 }
 
 #[derive(Subcommand)]
