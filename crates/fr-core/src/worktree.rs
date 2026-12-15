@@ -326,16 +326,13 @@ pub fn short_path(path: &str, repo: &str) -> String {
     original.to_string()
 }
 
-/// 这个工作树是哪个命令行工具建的（按它们放工作树的目录认）；认不出来没有。
+/// 这个工作树是哪个命令行工具建的（按它们放工作树的目录认，程序表的
+/// [`crate::program::Spec::worktrees`]）；认不出来没有。
 pub fn made_by(path: &str) -> Option<&'static str> {
     let path = path.replace('\\', "/");
-    if path.contains("/.claude/worktrees/") {
-        Some("Claude Code")
-    } else if path.contains("/.codex/worktrees/") {
-        Some("Codex")
-    } else {
-        None
-    }
+    crate::program::Program::all()
+        .find(|program| program.worktrees.is_some_and(|dir| path.contains(dir)))
+        .map(|program| program.spec().name)
 }
 
 #[cfg(test)]

@@ -26,7 +26,7 @@ fn capture() -> (Outbox, impl Fn() -> Vec<String>) {
 fn quiet_session() -> Arc<Session> {
     Session::build(
         "a1".into(),
-        Agent::Claude,
+        Program::CLAUDE,
         "claude".into(),
         "/w#1".into(),
         "/w".into(),
@@ -243,7 +243,7 @@ fn 转交_新会话带上原来的对话_第一句话垫上_原会话结束程�
     });
     let new = Session::build(
         "a2".into(),
-        Agent::Codex,
+        Program::CODEX,
         "codex".into(),
         "/w#2".into(),
         "/w".into(),
@@ -481,7 +481,7 @@ fn 常驻进程重启后_没交出去的话留成未送达() {
     std::fs::create_dir_all(&cwd).unwrap();
     let session = agents
         .create(&Open {
-            agent: Agent::Codex,
+            agent: Program::CODEX,
             key: "k#1".into(),
             cwd: cwd.to_string_lossy().into(),
             ..Default::default()
@@ -526,7 +526,7 @@ fn saved_session(agents: &Agents, root: &Path, busy: bool) -> Arc<Session> {
     std::fs::create_dir_all(&cwd).unwrap();
     let session = agents
         .create(&Open {
-            agent: Agent::Codex,
+            agent: Program::CODEX,
             key: format!("k#{busy}"),
             cwd: cwd.to_string_lossy().into(),
             ..Default::default()
@@ -645,7 +645,7 @@ fn 记录写不进盘时提示一次_写得进了补上() {
     let dir = root.join("a1");
     let session = Session::build(
         "a1".into(),
-        Agent::Claude,
+        Program::CLAUDE,
         "claude".into(),
         "/w#1".into(),
         "/w".into(),
@@ -690,7 +690,7 @@ fn 新建对话附的图坏了_当场报错不建会话() {
     let agents = Agents::new(None);
     let opened = agents.open(
         Open {
-            agent: Agent::Claude,
+            agent: Program::CLAUDE,
             cwd: ".".into(),
             text: "看这张图".into(),
             images: vec![NewImage {
@@ -715,7 +715,7 @@ fn 新建对话存不了图_第一句话留在对话里() {
     std::fs::write(&blocker, b"x").unwrap();
     let session = Session::build(
         "a1".into(),
-        Agent::Claude,
+        Program::CLAUDE,
         "claude".into(),
         "/w#1".into(),
         "/w".into(),
@@ -757,7 +757,7 @@ fn 同时新建的对话编号各不相同() {
     let cwd = root.join("work");
     std::fs::create_dir_all(&cwd).unwrap();
     let open = Open {
-        agent: Agent::Claude,
+        agent: Program::CLAUDE,
         key: "k#1".into(),
         cwd: cwd.to_string_lossy().into(),
         ..Default::default()
@@ -905,7 +905,7 @@ fn 存下的会话重启后读回来() {
     std::fs::create_dir_all(&cwd).unwrap();
     let session = agents
         .create(&Open {
-            agent: Agent::Codex,
+            agent: Program::CODEX,
             key: "k#1".into(),
             cwd: cwd.to_string_lossy().into(),
             model: "m".into(),
@@ -953,7 +953,7 @@ fn 存下的会话重启后读回来() {
     }
     // 归档：目录留着，下次启动不列
     let archived = again.close(&id, true).expect("说过话的存下");
-    assert_eq!(archived.agent, Some(Agent::Codex));
+    assert_eq!(archived.agent, Some(Program::CODEX));
     assert_eq!(archived.resume.as_deref(), Some("thread-1"));
     assert!(Agents::new(Some(root.clone())).get(&id).is_none());
     assert!(root.join(&id).join("items.jsonl").is_file());
@@ -976,7 +976,7 @@ fn 归档条目存不成时会话照旧在线_存成了才结束() {
     std::fs::create_dir_all(&cwd).unwrap();
     let session = agents
         .create(&Open {
-            agent: Agent::Codex,
+            agent: Program::CODEX,
             key: "k#1".into(),
             cwd: cwd.to_string_lossy().into(),
             ..Default::default()
@@ -1028,7 +1028,7 @@ fn 名字在_windows_上统一成一种写法() {
     std::fs::create_dir_all(&cwd).unwrap();
     let session = agents
         .create(&Open {
-            agent: Agent::Claude,
+            agent: Program::CLAUDE,
             key: given.into(),
             cwd: cwd.to_string_lossy().into(),
             ..Default::default()
@@ -1091,7 +1091,7 @@ fn 跟着程序实际在改的工作树() {
     );
     let session = Session::build(
         "a1".into(),
-        Agent::Claude,
+        Program::CLAUDE,
         "claude".into(),
         "k#1".into(),
         crate::dirs::shown(main.to_str().unwrap()),
@@ -1284,7 +1284,7 @@ fn 真程序_claude() {
     let id = agents
         .open(
             Open {
-                agent: Agent::Claude,
+                agent: Program::CLAUDE,
                 key: "live#1".into(),
                 cwd: cwd.to_string_lossy().into(),
                 model: "haiku".into(),
@@ -1403,7 +1403,7 @@ fn 真程序_codex() {
     let id = agents
         .open(
             Open {
-                agent: Agent::Codex,
+                agent: Program::CODEX,
                 key: "live#2".into(),
                 cwd: cwd.to_string_lossy().into(),
                 effort: "low".into(),
@@ -1532,7 +1532,7 @@ fn 真程序_codex_后台命令() {
     let id = agents
         .open(
             Open {
-                agent: Agent::Codex,
+                agent: Program::CODEX,
                 key: "live#3".into(),
                 cwd: cwd.to_string_lossy().into(),
                 effort: "low".into(),
@@ -1594,7 +1594,7 @@ fn 真程序_opencode() {
     let agents = Agents::new(Some(root.join("agents")));
     let caps = agents
         .caps(&fr_core::agent::CapsAsk {
-            agent: Agent::OpenCode,
+            agent: Program::OPENCODE,
             ..Default::default()
         })
         .expect("模型列表");
@@ -1614,7 +1614,7 @@ fn 真程序_opencode() {
     let id = agents
         .open(
             Open {
-                agent: Agent::OpenCode,
+                agent: Program::OPENCODE,
                 key: "live#3".into(),
                 cwd: cwd.to_string_lossy().into(),
                 model: model.clone(),
@@ -1696,26 +1696,22 @@ fn 真程序_opencode() {
 #[test]
 #[ignore]
 fn 真程序_休眠后发消息接着原来的会话() {
-    let agent = match std::env::var("FR_LIVE_AGENT").as_deref() {
-        Ok("codex") => Agent::Codex,
-        Ok("opencode") => Agent::OpenCode,
-        Ok("agy") => Agent::Agy,
-        // 通用的 ACP 程序：命令在 FR_LIVE_COMMAND 里（`qwen --acp`）
-        Ok("acp") => Agent::Acp,
-        _ => Agent::Claude,
-    };
+    // 通用的 ACP 程序（`acp`）：命令在 FR_LIVE_COMMAND 里（`qwen --acp`）
+    let agent = (std::env::var("FR_LIVE_AGENT").ok())
+        .and_then(|id| Program::by_id(&id))
+        .unwrap_or(Program::CLAUDE);
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/tmp/agent-live")
         .join(now_ms().to_string());
     let cwd = root.join("work");
     std::fs::create_dir_all(&cwd).unwrap();
     let agents = Agents::new(Some(root.join("agents")));
-    let (model, effort) = match agent {
-        Agent::Claude => ("haiku", ""),
-        Agent::Codex => ("", "low"),
-        Agent::OpenCode => ("openai/gpt-6.2-sol", "low"),
-        Agent::Agy => ("gemini-4-hydrogen", "low"),
-        Agent::Acp => ("", ""),
+    let (model, effort) = match agent.id {
+        "claude" => ("haiku", ""),
+        "codex" => ("", "low"),
+        "opencode" => ("openai/gpt-6.2-sol", "low"),
+        "agy" => ("gemini-4-hydrogen", "low"),
+        _ => ("", ""),
     };
     let opened = Instant::now();
     let id = agents
@@ -1795,19 +1791,17 @@ fn 真程序_休眠后发消息接着原来的会话() {
     assert!(answer.contains("pineapple"), "没接上原来的会话：{answer}");
     let program_session = state.info.session.clone();
     agents.close(&id, false);
-    let note = match agent {
-        Agent::OpenCode => {
-            super::opencode::delete_session("opencode", &program_session).expect("删掉测试会话");
-            "已删"
-        }
-        Agent::Codex => {
-            super::codex::delete_thread("codex", &program_session).expect("删掉测试会话");
-            "已删"
-        }
-        _ => "要自己清",
+    let note = if agent == Program::OPENCODE {
+        super::opencode::delete_session("opencode", &program_session).expect("删掉测试会话");
+        "已删"
+    } else if agent == Program::CODEX {
+        super::codex::delete_thread("codex", &program_session).expect("删掉测试会话");
+        "已删"
+    } else {
+        "要自己清"
     };
     agents.stop_all();
-    eprintln!("{} session: {program_session}（{note}）", agent.program());
+    eprintln!("{} session: {program_session}（{note}）", agent.bin());
 }
 
 /// 真程序：新建会话页问一个 ACP 程序的模型和模式（命令在 `FR_LIVE_COMMAND` 里，如 `qwen --acp`），
@@ -1819,7 +1813,7 @@ fn 真程序_acp_列模型() {
     let command = std::env::var("FR_LIVE_COMMAND").expect("FR_LIVE_COMMAND");
     let agents = Agents::new(None);
     let ask = fr_core::agent::CapsAsk {
-        agent: Agent::Acp,
+        agent: Program::ACP,
         command,
         refresh: true,
     };
@@ -1865,7 +1859,7 @@ fn 真程序_acp_工具要批准() {
     let id = agents
         .open(
             Open {
-                agent: Agent::Acp,
+                agent: Program::ACP,
                 command,
                 key: "live#9".into(),
                 cwd: cwd.to_string_lossy().into(),
@@ -1941,7 +1935,7 @@ fn 真程序_转交给另一家_接得上原来的对话() {
     let from = agents
         .open(
             Open {
-                agent: Agent::Claude,
+                agent: Program::CLAUDE,
                 key: "live#10".into(),
                 cwd: cwd.to_string_lossy().into(),
                 model: "haiku".into(),
@@ -1957,7 +1951,7 @@ fn 真程序_转交给另一家_接得上原来的对话() {
     let id = agents
         .open(
             Open {
-                agent: Agent::Codex,
+                agent: Program::CODEX,
                 key: "live#11".into(),
                 cwd: cwd.to_string_lossy().into(),
                 effort: "low".into(),
@@ -2165,7 +2159,7 @@ impl Driver for Compacting {
 fn long_idle(agents: &Agents, driver: Arc<dyn Driver>) -> Arc<Session> {
     let session = Session::build(
         "a1".into(),
-        Agent::Codex,
+        Program::CODEX,
         "codex".into(),
         "/w#1".into(),
         "/w".into(),

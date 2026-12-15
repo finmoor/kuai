@@ -1,5 +1,7 @@
 //! 等代理、预设的程序找不到时终端上面的提示条。
 
+use fr_core::program::Program;
+
 use super::*;
 
 /// 预设的程序在主机上找不到时终端上面那条提示。
@@ -7,7 +9,7 @@ use super::*;
 pub(super) struct MissingTool {
     text: SharedString,
     /// 安装命令（认得的几个常用程序才有）
-    install: Option<&'static str>,
+    install: Option<SharedString>,
 }
 
 /// 这一行是不是 shell 说找不到 `word` 这个命令（[`fr_core::programs::not_found_line`]）。
@@ -21,21 +23,27 @@ pub(super) fn install_command(word: &str, windows: bool) -> Option<(&'static str
     fr_core::programs::install_for(word, windows)
 }
 
-/// 把 `%USERPROFILE%\.local\bin` 加进用户的 PATH。Windows 上 Claude Code 的官方安装脚本装在那里，
-/// 却不把它加进 PATH（只提示去系统设置里加），装完新开终端还是找不到 claude。同样交给 `powershell`；
-/// 不写 `$env:`，Git Bash 会把双引号里的 `$` 当成变量展开。
-pub(super) const ADD_LOCAL_BIN: &str = r#"powershell -NoProfile -Command "[Environment]::SetEnvironmentVariable('Path', ([string][Environment]::GetEnvironmentVariable('Path', 'User')).TrimEnd(';') + ';' + [Environment]::GetFolderPath('UserProfile') + '\.local\bin', 'User')""#;
+/// 把用户目录下的 `dir`（程序表的 `user_bin`，`.local/bin`）加进用户的 PATH。Windows 上 Claude Code
+/// 的官方安装脚本装在那里，却不把它加进 PATH（只提示去系统设置里加），装完新开终端还是找不到 claude。
+/// 同样交给 `powershell`；不写 `$env:`，Git Bash 会把双引号里的 `$` 当成变量展开。
+pub(super) fn add_user_bin(dir: &str) -> String {
+    let dir = dir.replace('/', "\\");
+    format!(
+        r#"powershell -NoProfile -Command "[Environment]::SetEnvironmentVariable('Path', ([string][Environment]::GetEnvironmentVariable('Path', 'User')).TrimEnd(';') + ';' + [Environment]::GetFolderPath('UserProfile') + '\{dir}', 'User')""#
+    )
+}
 
-/// 本机（Windows）装过 Claude Code，只是 `%USERPROFILE%\.local\bin` 不在 PATH 中。
-pub(super) fn claude_off_path() -> bool {
-    cfg!(windows)
-        && std::env::var_os("USERPROFILE").is_some_and(|home| {
-            std::path::Path::new(&home)
-                .join(".local")
-                .join("bin")
-                .join("claude.exe")
-                .is_file()
-        })
+/// 本机（Windows）装过程序 `word`，只是用户目录下的 `user_bin` 不在 PATH 中：给那个目录。
+pub(super) fn off_path(word: &str) -> Option<(Program, &'static str)> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let program = Program::by_bin(word)?;
+    let dir = program.spec().setup.user_bin?;
+    let home = std::path::PathBuf::from(std::env::var_os("USERPROFILE")?);
+    let exe = (dir.split('/').fold(home, |path, part| path.join(part)))
+        .join(format!("{}.exe", program.bin()));
+    exe.is_file().then_some((program, dir))
 }
 
 /// 找不到的是哪个程序：常用的几个给出安装命令，装好后再运行一次登录。`remote` 是终端开在主机上
@@ -43,13 +51,16 @@ pub(super) fn claude_off_path() -> bool {
 pub(super) fn missing_tool(word: &str, name: &str, remote: bool, windows: bool) -> MissingTool {
     // 本机的终端里找不到、其实已经装了：给加进 PATH 的命令（kuaid 新开终端时从注册表现读环境变量，
     // 加完新开的终端就找得到）
-    if word == "claude" && !remote && windows && claude_off_path() {
+    if let Some((program, dir)) = off_path(word).filter(|_| !remote && windows) {
+        let shown = format!("%USERPROFILE%\\{}", dir.replace('/', "\\"));
         return MissingTool {
-            text: tr(
-                "Claude Code 所在的 %USERPROFILE%\\.local\\bin 不在 PATH 中。请运行下方命令，再打开新终端：",
+            text: tf!(
+                "{program} 所在的 {dir} 不在 PATH 中。请运行下方命令，再打开新终端：",
+                program = program.name,
+                dir = shown
             )
             .into(),
-            install: Some(ADD_LOCAL_BIN),
+            install: Some(add_user_bin(dir).into()),
         };
     }
     let install = install_command(word, windows);
@@ -72,7 +83,7 @@ pub(super) fn missing_tool(word: &str, name: &str, remote: bool, windows: bool) 
     };
     MissingTool {
         text: format!("{missing}{gap}{then}").into(),
-        install: install.map(|(command, _)| command),
+        install: install.map(|(command, _)| command.into()),
     }
 }
 
@@ -180,6 +191,7 @@ impl TerminalView {
                             .gap_1()
                             .child(div().whitespace_normal().child(missing.text.clone()))
                             .children(missing.install.map(|command| {
+                                let copied = command.clone();
                                 // 终端窄时按钮折到命令下面
                                 h_flex()
                                     .flex_wrap()
@@ -191,7 +203,7 @@ impl TerminalView {
                                             .whitespace_normal()
                                             .font_family(fr_ui::fonts::mono())
                                             .text_color(muted)
-                                            .child(command),
+                                            .child(command.clone()),
                                     )
                                     // 点击即在此终端中运行，提示条随之收起
                                     .child(
@@ -212,7 +224,7 @@ impl TerminalView {
                                             .label(tr("复制"))
                                             .on_click(move |_, _, cx| {
                                                 cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    command.to_string(),
+                                                    copied.to_string(),
                                                 ))
                                             }),
                                     )
@@ -234,7 +246,15 @@ impl TerminalView {
 
 #[cfg(test)]
 mod missing_tests {
-    use super::{install_command, missing_tool, not_found_line};
+    use super::{add_user_bin, install_command, missing_tool, not_found_line};
+
+    #[test]
+    fn 用户目录加进_path_的命令() {
+        assert_eq!(
+            add_user_bin(".local/bin"),
+            r#"powershell -NoProfile -Command "[Environment]::SetEnvironmentVariable('Path', ([string][Environment]::GetEnvironmentVariable('Path', 'User')).TrimEnd(';') + ';' + [Environment]::GetFolderPath('UserProfile') + '\.local\bin', 'User')""#
+        );
+    }
 
     #[test]
     fn 认出_shell_说找不到命令() {

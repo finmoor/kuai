@@ -1,6 +1,6 @@
 //! 定时任务要运行的命令：在终端预设的命令后面加上模型、思考深度、「需要确认时」的参数。
 //!
-//! 各个命令行工具的写法不一样（[`ArgStyle`]），都是在各工具的 `--help` 里核对过的，版本和出处见
+//! 各个命令行工具的写法不一样（程序表的 [`Args`]），都是在各工具的 `--help` 里核对过的，版本和出处见
 //! `docs/design/scheduled-tasks/product-facts.md`。认不出是哪个工具的命令不加参数，提示词等程序
 //! 启动以后粘贴进去。
 //!
@@ -10,6 +10,8 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+
+use crate::program::{Args, EffortArg, ModelArg, Models, Program, PromptArg};
 
 /// 提示词放在哪个环境变量里。
 pub const PROMPT_ENV: &str = "KUAI_TASK_PROMPT";
@@ -26,17 +28,6 @@ pub fn term_key(repo: &str, number: u32) -> String {
         0 | 1 => repo.to_string(),
         n => format!("{repo}{TERM_KEY_SEPARATOR}{n}"),
     }
-}
-
-/// 模型、思考深度这些参数是哪个工具的写法。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ArgStyle {
-    Claude,
-    Codex,
-    #[serde(rename = "opencode")]
-    OpenCode,
-    Antigravity,
 }
 
 /// 程序停下来等人确认（改文件、运行命令）时怎么办。
@@ -101,72 +92,73 @@ pub fn shell_word(value: &str) -> String {
     }
 }
 
-impl ArgStyle {
-    /// 看命令运行的是哪个程序：跳过前面的 `名字=值`、`env`，取第一个词，去掉目录和 `.exe`
-    /// `.cmd` 这类后缀，不分大小写。`CLAUDE_CONFIG_DIR=~/.claude-finn claude` 是 Claude Code。
-    pub fn detect(command: &str) -> Option<ArgStyle> {
-        let (start, end) = program_span(command)?;
-        match program_name(&command[start..end]).as_str() {
-            "claude" => Some(ArgStyle::Claude),
-            "codex" => Some(ArgStyle::Codex),
-            "opencode" => Some(ArgStyle::OpenCode),
-            "agy" => Some(ArgStyle::Antigravity),
-            _ => None,
-        }
+/// 命令参数的写法（程序表的 [`Args`]）。
+impl Program {
+    /// 命令运行的、程序表里写了参数写法的程序：看程序那个词（跳过前面的 `名字=值`、`env`，去掉目录和
+    /// `.exe` `.cmd` 这类后缀，不分大小写）。`CLAUDE_CONFIG_DIR=~/.claude-finn claude` 是 Claude Code。
+    pub fn with_args(command: &str) -> Option<Program> {
+        Program::of_command(command).filter(|program| program.term.args.is_some())
     }
 
-    /// 「需要确认时」选这一种要加的参数；这个工具没有对应的写法是 None（界面上灰着）。
+    fn args(self) -> Option<&'static Args> {
+        self.spec().term.args.as_ref()
+    }
+
+    /// 「需要确认时」选这一种要加的参数；这个程序没有对应的写法是 None（界面上灰着）。
     pub fn confirm_args(self, confirm: Confirm) -> Option<&'static str> {
-        use Confirm::*;
-        match (self, confirm) {
-            (_, Default) => Some(""),
-            (ArgStyle::Claude, ReadOnly) => Some("--permission-mode plan"),
-            (ArgStyle::Claude, AcceptEdits) => Some("--permission-mode acceptEdits"),
-            (ArgStyle::Claude, Auto) => Some("--permission-mode auto"),
-            (ArgStyle::Claude, SkipAll) => Some("--dangerously-skip-permissions"),
-            (ArgStyle::Codex, ReadOnly) => Some("-s read-only"),
-            // 沙箱限在仓库里，里面的事不问
-            (ArgStyle::Codex, AcceptEdits) => Some("-s workspace-write -a never"),
-            (ArgStyle::Codex, Auto) => Some("--approve-for-me"),
-            (ArgStyle::Codex, SkipAll) => Some("--dangerously-bypass-approvals-and-sandbox"),
-            (ArgStyle::OpenCode, Auto) => Some("--auto"),
-            (ArgStyle::OpenCode, _) => None,
-            (ArgStyle::Antigravity, ReadOnly) => Some("--mode plan"),
-            (ArgStyle::Antigravity, AcceptEdits) => Some("--mode accept-edits"),
-            (ArgStyle::Antigravity, Auto) => Some("--mode auto"),
-            (ArgStyle::Antigravity, SkipAll) => Some("--dangerously-skip-permissions"),
+        match Confirm::CHOICES
+            .iter()
+            .position(|choice| *choice == confirm)
+        {
+            None => Some(""),
+            Some(index) => self.args()?.confirm[index],
         }
     }
 
-    /// 这一种在这台主机上能不能用：这个工具有对应的写法，而且不是 root 上 Claude Code 的「全部跳过」
-    /// （Claude Code 不许 root 用 `--dangerously-skip-permissions`，一启动就报错退出，2.1.332 实测）。
+    /// 这一种在这台主机上能不能用：这个程序有对应的写法，而且不是 root 上不许的「全部跳过」。
     pub fn confirm_usable(self, confirm: Confirm, root: bool) -> bool {
-        let refused = root && self == ArgStyle::Claude && confirm == Confirm::SkipAll;
+        let refused = root
+            && confirm == Confirm::SkipAll
+            && self.args().is_some_and(|args| args.no_root_skip);
         self.confirm_args(confirm).is_some() && !refused
     }
 
-    /// 思考深度能不能单独指定。OpenCode 的写在模型名后面，没选模型就指定不了。
+    /// 开成终端时能不能选模型、思考深度：交互界面有模型参数的（OpenCode 的没有，见 [`ModelArg::Run`]）。
+    pub fn term_model(self) -> bool {
+        self.args()
+            .is_some_and(|args| matches!(args.model, ModelArg::Flags { .. }))
+    }
+
+    /// 思考深度能不能单独指定：写在模型名后面的（`run -m 模型#深度`），没选模型就指定不了。
     pub fn effort_needs_model(self) -> bool {
-        self == ArgStyle::OpenCode
+        self.args().is_some_and(|args| args.model == ModelArg::Run)
     }
 
-    /// 第一次在一个目录里运行时会不会问信任不信任它（没人在场就停在那里）：Claude Code、Codex、
-    /// Antigravity CLI 会问，OpenCode 不问（见 product-facts.md）。
+    /// 第一次在一个目录里运行时会不会问信任不信任它（没人在场就停在那里）。
     pub fn asks_trust(self) -> bool {
-        self != ArgStyle::OpenCode
+        self.trust.is_some()
     }
 
-    /// 能不能去主机上读它的模型列表（`models.list`）：Codex 读它自己记下的模型，
-    /// OpenCode、Antigravity CLI 运行 `models`。Claude Code 没有列模型的命令，客户端列它内置的别名。
+    /// 模型列表从哪来；不认参数写法的是 None。
+    pub fn model_list(self) -> Option<Models> {
+        self.args().map(|args| args.models)
+    }
+
+    /// 常用的几个模型（主机没连着时只列它们）。
+    pub fn common_models(self) -> &'static [&'static str] {
+        self.args().map_or(&[], |args| args.common)
+    }
+
+    /// 能不能去主机上读它的模型列表（`models.list`）。内置别名的不去问。
     pub fn lists_models(self) -> bool {
-        self != ArgStyle::Claude
+        self.args()
+            .is_some_and(|args| args.models != Models::ClaudeAliases)
     }
 
-    /// 模型名里已经带着的思考深度。Antigravity CLI 的模型一档一个名字（`agy models` 列的是
-    /// `gemini-4-hydrogen-high`、`-low` 这样的），选了这种模型就不再单独加 `--effort`，免得两个说法
-    /// 对不上（`--model gemini-4-hydrogen-high --effort low`）。别的程序没有这种写法，是 None。
+    /// 模型名里已经带着的思考深度（`gemini-4-hydrogen-high`）：选了这种模型就不再单独加深度，免得两个
+    /// 说法对不上。不这样写的程序是 None。
     pub fn effort_in_model(self, model: &str) -> Option<&'static str> {
-        if self != ArgStyle::Antigravity {
+        if !self.args().is_some_and(|args| args.effort_in_name) {
             return None;
         }
         let (_, tail) = model.trim().rsplit_once('-')?;
@@ -174,6 +166,14 @@ impl ArgStyle {
             .iter()
             .copied()
             .find(|effort| tail.eq_ignore_ascii_case(effort))
+    }
+
+    /// 提示词前面跟的参数（[`Launch::prompt_flag`]）：`-- 提示词` 的是空的。
+    fn prompt_flag(self) -> &'static str {
+        match self.args().map(|args| args.prompt) {
+            Some(PromptArg::Equals(flag) | PromptArg::Flag(flag)) => flag,
+            Some(PromptArg::Dashes) | None => "",
+        }
     }
 }
 
@@ -420,8 +420,8 @@ pub struct Launch {
     /// 不含提示词的那一段，界面上「将运行」显示它
     pub command: String,
     pub prompt: PromptVia,
-    /// 提示词前面要跟的参数：Antigravity CLI 是 `-i`，OpenCode 的交互界面是 `--prompt`，
-    /// 别的是空的（提示词直接跟在最后）
+    /// 提示词前面要跟的参数（程序表的 [`PromptArg`]）：`-i`、`--prompt` 这样的；空的是提示词直接跟在
+    /// 最后（[`PromptArg::Dashes`] 的跟在 `--` 后面）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prompt_flag: String,
     /// 运行结束程序自己退出（OpenCode 指定了模型时），不留在会话里
@@ -576,23 +576,24 @@ impl Launch {
         self.exits && self.prompt == PromptVia::Arg && self.prompt_via(shell) == PromptVia::Paste
     }
 
-    /// kuaid 替用户输入的整行（[`Launch::line`] 之外再加几个界面上不写的参数）：Codex 不在启动时
-    /// 问要不要更新。不然 Windows 上粘贴提示词后的回车会选中「更新」（全局 `npm install` 一遍，
-    /// 提示词也没送到），Linux 上没人回答就一直停在那里。
+    /// kuaid 替用户输入的整行：[`Launch::line`] 之外再加程序表里界面上不写的参数（[`Args::typed`]）。
     pub fn typed_line(&self, shell: Shell) -> String {
         let mut launch = self.clone();
-        if ArgStyle::detect(&launch.command) == Some(ArgStyle::Codex) {
-            launch
-                .command
-                .push_str(" -c check_for_update_on_startup=false");
+        let typed = Program::with_args(&launch.command).and_then(|program| program.args());
+        if let Some(typed) = typed
+            .map(|args| args.typed)
+            .filter(|typed| !typed.is_empty())
+        {
+            launch.command.push(' ');
+            launch.command.push_str(typed);
         }
         launch.line(shell)
     }
 
     /// 在 shell 里输入的整行。提示词是粘贴的（含 [`Launch::prompt_via`] 改成粘贴的）就只有命令。
     ///
-    /// 提示词以 `-` 开头（Markdown 列表）时不能被程序当成选项：Claude Code、Codex 前面加 `--`，
-    /// `--prompt` 用等号连着，别的在前面补一个空格。
+    /// 提示词以 `-` 开头（Markdown 列表）时不能被程序当成选项：照程序表的 [`PromptArg`]，`--` 后面跟、
+    /// 用等号连着，别的在前面补一个空格。
     pub fn line(&self, shell: Shell) -> String {
         if self.prompt_via(shell) == PromptVia::Paste {
             return self.command.clone();
@@ -604,33 +605,35 @@ impl Launch {
             Shell::PowerShell => format!("\" {reference}\""),
             _ => spaced,
         };
-        match self.prompt_flag.as_str() {
-            "" => match ArgStyle::detect(&self.command) {
-                Some(ArgStyle::Claude | ArgStyle::Codex) => {
-                    format!("{} -- {reference}", self.command)
-                }
-                _ => format!("{} {spaced}", self.command),
-            },
-            "--prompt" => format!("{} --prompt={reference}", self.command),
-            flag => format!("{} {flag} {spaced}", self.command),
+        let prompt = Program::with_args(&self.command)
+            .and_then(|program| program.args())
+            .map(|args| args.prompt);
+        match (self.prompt_flag.as_str(), prompt) {
+            ("", Some(PromptArg::Dashes)) => format!("{} -- {reference}", self.command),
+            ("", _) => format!("{} {spaced}", self.command),
+            (flag, Some(PromptArg::Equals(equals))) if flag == equals => {
+                format!("{} {flag}={reference}", self.command)
+            }
+            (flag, _) => format!("{} {flag} {spaced}", self.command),
         }
     }
 }
 
-/// 在预设的命令 `base` 后面加上模型、思考深度、「需要确认时」的参数。
+/// 在预设的命令 `base` 后面加上模型、思考深度、「需要确认时」的参数，照程序表里这家的写法
+/// （[`Args`]）。
 ///
-/// `style` 是 None（认不出是哪个工具）时什么都不加，提示词用粘贴的。`model`、`effort` 空着是不指定。
-/// 这个工具没有对应写法的 `confirm`（[`ArgStyle::confirm_args`] 是 None）当成「按程序设置」。
+/// `program` 是 None（认不出、没写参数写法的程序）时什么都不加，提示词用粘贴的。`model`、`effort` 空着
+/// 是不指定。这个程序没有对应写法的 `confirm`（[`Program::confirm_args`] 是 None）当成「按程序设置」。
 pub fn compose(
     base: &str,
-    style: Option<ArgStyle>,
+    program: Option<Program>,
     model: &str,
     effort: &str,
     confirm: Confirm,
 ) -> Launch {
     let base = base.trim();
     let (model, effort) = (model.trim(), effort.trim());
-    let Some(style) = style else {
+    let Some((program, args)) = program.and_then(|program| Some((program, program.args()?))) else {
         return Launch {
             command: base.to_string(),
             prompt: PromptVia::Paste,
@@ -639,7 +642,7 @@ pub fn compose(
         };
     };
     let mut command = base.to_string();
-    let mut prompt_flag = "";
+    let mut prompt_flag = program.prompt_flag();
     let mut exits = false;
     fn add(command: &mut String, text: &str) {
         if !text.is_empty() {
@@ -647,31 +650,27 @@ pub fn compose(
             command.push_str(text);
         }
     }
-    match style {
-        ArgStyle::Claude | ArgStyle::Antigravity => {
+    match args.model {
+        ModelArg::Flags {
+            model: model_flag,
+            effort: effort_arg,
+        } => {
             if !model.is_empty() {
-                add(&mut command, &format!("--model {}", shell_word(model)));
+                add(&mut command, &format!("{model_flag} {}", shell_word(model)));
             }
-            if !effort.is_empty() && style.effort_in_model(model).is_none() {
-                add(&mut command, &format!("--effort {}", shell_word(effort)));
-            }
-            if style == ArgStyle::Antigravity {
-                // 交互运行第一条消息、之后留在会话里
-                prompt_flag = "-i";
-            }
-        }
-        ArgStyle::Codex => {
-            if !model.is_empty() {
-                add(&mut command, &format!("-m {}", shell_word(model)));
-            }
-            if !effort.is_empty() {
-                let config = format!("model_reasoning_effort={effort}");
-                add(&mut command, &format!("-c {}", shell_word(&config)));
+            if !effort.is_empty() && program.effort_in_model(model).is_none() {
+                let arg = match effort_arg {
+                    EffortArg::Flag(flag) => format!("{flag} {}", shell_word(effort)),
+                    EffortArg::Config(key) => {
+                        format!("-c {}", shell_word(&format!("{key}={effort}")))
+                    }
+                };
+                add(&mut command, &arg);
             }
         }
         // 交互界面没有模型参数：指定了模型只能用 `run`（运行结束即退出），思考深度写在模型名后面。
         // 预设的命令里程序名后面的参数是给交互界面的，`run` 不一定认，不带过去
-        ArgStyle::OpenCode if !model.is_empty() => {
+        ModelArg::Run if !model.is_empty() => {
             let end = program_span(base).map_or(base.len(), |(_, end)| end);
             command = base[..end].to_string();
             let variant = match effort.is_empty() {
@@ -681,12 +680,13 @@ pub fn compose(
             let model = shell_word(&format!("{model}{variant}"));
             add(&mut command, &format!("run -m {model}"));
             // 预设选了哪个服务照带：列模型、交互界面用的也是它
-            command.push_str(&opencode_server(base));
+            command.push_str(&server_args(base));
+            prompt_flag = "";
             exits = true;
         }
-        ArgStyle::OpenCode => prompt_flag = "--prompt",
+        ModelArg::Run => {}
     }
-    add(&mut command, style.confirm_args(confirm).unwrap_or(""));
+    add(&mut command, program.confirm_args(confirm).unwrap_or(""));
     Launch {
         command,
         prompt: PromptVia::Arg,
@@ -703,23 +703,30 @@ pub fn model_in(base: &str, command: &str) -> Option<(String, String)> {
     if command == base.trim() {
         return Some((String::new(), String::new()));
     }
-    let style = ArgStyle::detect(base)?;
+    let program = Program::with_args(base)?;
     // 只看预设命令后面加的：预设里原有的 `--model`、`-c` 不算
     let all = words(command.strip_prefix(base.trim()).unwrap_or(command));
     let after = |flag: &str| {
         let at = all.iter().position(|word| word == flag)?;
         all.get(at + 1).cloned()
     };
-    let (model, effort) = match style {
-        ArgStyle::Claude | ArgStyle::Antigravity => (after("--model"), after("--effort")),
-        ArgStyle::Codex => {
+    let (model, effort) = match program.args()?.model {
+        ModelArg::Flags {
+            model,
+            effort: EffortArg::Flag(effort),
+        } => (after(model), after(effort)),
+        ModelArg::Flags {
+            model,
+            effort: EffortArg::Config(key),
+        } => {
+            let key = format!("{key}=");
             let effort = (all.windows(2))
                 .filter(|pair| pair[0] == "-c")
-                .find_map(|pair| pair[1].strip_prefix("model_reasoning_effort="))
+                .find_map(|pair| pair[1].strip_prefix(key.as_str()))
                 .map(str::to_string);
-            (after("-m"), effort)
+            (after(model), effort)
         }
-        ArgStyle::OpenCode => match after("-m") {
+        ModelArg::Run => match after("-m") {
             Some(spec) => match spec.split_once('#') {
                 Some((model, effort)) => (Some(model.to_string()), Some(effort.to_string())),
                 None => (Some(spec), None),
@@ -728,17 +735,16 @@ pub fn model_in(base: &str, command: &str) -> Option<(String, String)> {
         },
     };
     let (model, effort) = (model.unwrap_or_default(), effort.unwrap_or_default());
-    let again = compose(base, Some(style), &model, &effort, Confirm::default()).command;
+    let again = compose(base, Some(program), &model, &effort, Confirm::default()).command;
     (again == command).then_some((model, effort))
 }
 
 /// 人写的命令（任务的「将运行」切到「自定义」）：原样运行，不加模型、思考深度、「需要确认时」的
-/// 参数，只按运行的是哪个程序决定提示词怎么给，和 [`compose`] 一样：Antigravity CLI 跟在 `-i` 后面，
-/// OpenCode 的交互界面跟在 `--prompt` 后面，`opencode run` 直接跟在最后、运行结束即退出，Claude Code、
-/// Codex 直接跟在最后，认不出的程序启动以后粘贴进去。换行当成空格（命令是一行输入的）。
+/// 参数，只按运行的是哪个程序决定提示词怎么给，和 [`compose`] 一样（[`PromptArg`]）：`opencode run`
+/// 直接跟在最后、运行结束即退出，认不出的程序启动以后粘贴进去。换行当成空格（命令是一行输入的）。
 pub fn custom_launch(text: &str) -> Launch {
     let command = text.replace(['\r', '\n'], " ").trim().to_string();
-    let Some(style) = ArgStyle::detect(&command) else {
+    let Some(program) = Program::with_args(&command) else {
         return Launch {
             command,
             prompt: PromptVia::Paste,
@@ -746,11 +752,10 @@ pub fn custom_launch(text: &str) -> Launch {
             exits: false,
         };
     };
-    let (prompt_flag, exits) = match style {
-        ArgStyle::Claude | ArgStyle::Codex => ("", false),
-        ArgStyle::Antigravity => ("-i", false),
-        ArgStyle::OpenCode if subcommand(&command) == Some("run") => ("", true),
-        ArgStyle::OpenCode => ("--prompt", false),
+    let run = program.effort_needs_model() && subcommand(&command) == Some("run");
+    let (prompt_flag, exits) = match run {
+        true => ("", true),
+        false => (program.prompt_flag(), false),
     };
     Launch {
         command,
@@ -768,33 +773,15 @@ fn subcommand(command: &str) -> Option<&str> {
     (!word.is_empty()).then_some(word)
 }
 
-/// OpenCode 管理用的子命令（不是打开会话）：不加 `--standalone`。
-const OPENCODE_MANAGE: &[&str] = &[
-    "upgrade",
-    "update",
-    "uninstall",
-    "acp",
-    "api",
-    "debug",
-    "auth",
-    "mcp",
-    "plugin",
-    "models",
-    "stats",
-    "session",
-    "service",
-    "reload",
-    "pair",
-    "serve",
-];
-
-/// OpenCode 命令里选服务的参数（` --standalone`、` --server <网址>`，带前面的空格、原样）：列模型、运行
-/// 任务都照带，连的是同一个服务。不是 OpenCode、没写的是空的。
-pub fn opencode_server(command: &str) -> String {
+/// 命令里选服务的参数（程序表的 [`crate::program::Server`]，` --standalone`、` --server <网址>`，带前面的
+/// 空格、原样）：列模型、运行任务都照带，连的是同一个服务。程序没有服务、没写的是空的。
+pub fn server_args(command: &str) -> String {
     let mut out = String::new();
-    if ArgStyle::detect(command) != Some(ArgStyle::OpenCode) {
+    let Some(server) =
+        Program::of_command(command).and_then(|program| program.spec().term.server.as_ref())
+    else {
         return out;
-    }
+    };
     let Some((_, end)) = program_span(command) else {
         return out;
     };
@@ -802,12 +789,13 @@ pub fn opencode_server(command: &str) -> String {
     let mut i = (words.iter())
         .position(|(_, word_end, _)| *word_end == end)
         .map_or(words.len(), |at| at + 1);
+    let url_eq = format!("{}=", server.url);
     while let Some((start, stop, word)) = words.get(i) {
         let text = &command[*start..*stop];
-        if word == "--standalone" || word.starts_with("--server=") {
+        if word == server.standalone || word.starts_with(&url_eq) {
             out.push(' ');
             out.push_str(text);
-        } else if word == "--server"
+        } else if word == server.url
             && let Some((from, to, _)) = words.get(i + 1)
         {
             out.push(' ');
@@ -821,18 +809,23 @@ pub fn opencode_server(command: &str) -> String {
     out
 }
 
-/// OpenCode 的命令加上 `--standalone`：用自己的服务，不连这台电脑上已在运行的后台服务（主机设了
-/// 代理、选了以 `--standalone` 启动时 kuaid 输入前加，见 `Store::opencode_standalone`）。不是
-/// OpenCode、管理用的子命令、已带 `--standalone` 或 `--server` 的原样返回。
-pub fn opencode_standalone(command: &str) -> String {
-    let keep = ArgStyle::detect(command) != Some(ArgStyle::OpenCode)
-        || subcommand(command).is_some_and(|word| OPENCODE_MANAGE.contains(&word))
+/// 命令加上自己起服务的参数（[`crate::program::Server::standalone`]）：不连这台电脑上已在运行的后台
+/// 服务（主机设了代理、选了以 `--standalone` 启动时 kuaid 输入前加，见 `Store::opencode_standalone`）。
+/// 程序没有服务、不连服务的子命令、已选了服务的原样返回。
+pub fn standalone(command: &str) -> String {
+    let Some(server) =
+        Program::of_command(command).and_then(|program| program.spec().term.server.as_ref())
+    else {
+        return command.to_string();
+    };
+    let url_eq = format!("{}=", server.url);
+    let keep = subcommand(command).is_some_and(|word| server.skip.contains(&word))
         || command.split_whitespace().any(|word| {
-            word == "--standalone" || word == "--server" || word.starts_with("--server=")
+            word == server.standalone || word == server.url || word.starts_with(&url_eq)
         });
     match keep {
         true => command.to_string(),
-        false => format!("{} --standalone", command.trim_end()),
+        false => format!("{} {}", command.trim_end(), server.standalone),
     }
 }
 
@@ -936,7 +929,7 @@ mod tests {
     }
 
     fn line(base: &str, model: &str, effort: &str, confirm: Confirm) -> String {
-        compose(base, ArgStyle::detect(base), model, effort, confirm).line(Shell::Posix)
+        compose(base, Program::with_args(base), model, effort, confirm).line(Shell::Posix)
     }
 
     #[test]
@@ -953,7 +946,7 @@ mod tests {
         ] {
             let command = compose(
                 base,
-                ArgStyle::detect(base),
+                Program::with_args(base),
                 model,
                 effort,
                 Confirm::default(),
@@ -975,19 +968,19 @@ mod tests {
 
     #[test]
     fn opencode_选的服务_列模型和运行任务照带() {
-        assert_eq!(opencode_server("opencode --standalone"), " --standalone");
+        assert_eq!(server_args("opencode --standalone"), " --standalone");
         assert_eq!(
-            opencode_server("X=1 opencode --server http://h:4096 --x"),
+            server_args("X=1 opencode --server http://h:4096 --x"),
             " --server http://h:4096"
         );
         assert_eq!(
-            opencode_server("opencode --server=http://h"),
+            server_args("opencode --server=http://h"),
             " --server=http://h"
         );
-        assert_eq!(opencode_server("claude --server x"), "");
+        assert_eq!(server_args("claude --server x"), "");
         let run = compose(
             "opencode --server http://h:4096",
-            Some(ArgStyle::OpenCode),
+            Some(Program::OPENCODE),
             "a/b",
             "",
             Confirm::ReadOnly,
@@ -1001,7 +994,7 @@ mod tests {
     fn 命令提示符里送不到_opencode_run_的提示词() {
         let run = compose(
             "opencode",
-            Some(ArgStyle::OpenCode),
+            Some(Program::OPENCODE),
             "a/b",
             "",
             Confirm::ReadOnly,
@@ -1011,7 +1004,7 @@ mod tests {
         assert!(!run.unreachable_in(Shell::Posix));
         let tui = compose(
             "opencode",
-            Some(ArgStyle::OpenCode),
+            Some(Program::OPENCODE),
             "",
             "",
             Confirm::ReadOnly,
@@ -1021,41 +1014,41 @@ mod tests {
 
     #[test]
     fn 认出是哪个工具() {
-        assert_eq!(ArgStyle::detect("claude"), Some(ArgStyle::Claude));
-        assert_eq!(ArgStyle::detect("claude -c"), Some(ArgStyle::Claude));
+        assert_eq!(Program::with_args("claude"), Some(Program::CLAUDE));
+        assert_eq!(Program::with_args("claude -c"), Some(Program::CLAUDE));
         assert_eq!(
-            ArgStyle::detect("codex --no-alt-screen"),
-            Some(ArgStyle::Codex)
+            Program::with_args("codex --no-alt-screen"),
+            Some(Program::CODEX)
         );
-        assert_eq!(ArgStyle::detect("opencode"), Some(ArgStyle::OpenCode));
-        assert_eq!(ArgStyle::detect("agy"), Some(ArgStyle::Antigravity));
+        assert_eq!(Program::with_args("opencode"), Some(Program::OPENCODE));
+        assert_eq!(Program::with_args("agy"), Some(Program::AGY));
         // 前面的环境变量、env 跳过
         assert_eq!(
-            ArgStyle::detect("CLAUDE_CONFIG_DIR=~/.claude-finn claude"),
-            Some(ArgStyle::Claude)
+            Program::with_args("CLAUDE_CONFIG_DIR=~/.claude-finn claude"),
+            Some(Program::CLAUDE)
         );
         assert_eq!(
-            ArgStyle::detect("env A=1 B=\"x y\" codex"),
-            Some(ArgStyle::Codex)
+            Program::with_args("env A=1 B=\"x y\" codex"),
+            Some(Program::CODEX)
         );
         // 带目录、带后缀、带引号、大小写
         assert_eq!(
-            ArgStyle::detect("~/.local/bin/claude"),
-            Some(ArgStyle::Claude)
+            Program::with_args("~/.local/bin/claude"),
+            Some(Program::CLAUDE)
         );
         assert_eq!(
-            ArgStyle::detect(r#""C:\Program Files\nodejs\Codex.CMD" --no-alt-screen"#),
-            Some(ArgStyle::Codex)
+            Program::with_args(r#""C:\Program Files\nodejs\Codex.CMD" --no-alt-screen"#),
+            Some(Program::CODEX)
         );
-        assert_eq!(ArgStyle::detect("claude.exe"), Some(ArgStyle::Claude));
+        assert_eq!(Program::with_args("claude.exe"), Some(Program::CLAUDE));
         // 认不出的
-        assert_eq!(ArgStyle::detect("npm run dev"), None);
-        assert_eq!(ArgStyle::detect("devbot chat"), None);
-        assert_eq!(ArgStyle::detect("claude-wrapper"), None);
-        assert_eq!(ArgStyle::detect(""), None);
-        assert_eq!(ArgStyle::detect("A=1"), None);
+        assert_eq!(Program::with_args("npm run dev"), None);
+        assert_eq!(Program::with_args("devbot chat"), None);
+        assert_eq!(Program::with_args("claude-wrapper"), None);
+        assert_eq!(Program::with_args(""), None);
+        assert_eq!(Program::with_args("A=1"), None);
         // 参数里出现的不算
-        assert_eq!(ArgStyle::detect("echo claude"), None);
+        assert_eq!(Program::with_args("echo claude"), None);
     }
 
     #[test]
@@ -1082,8 +1075,8 @@ mod tests {
             Some("A=1 env opencode")
         );
         // 会问信任的、能读模型列表的
-        assert!(ArgStyle::Claude.asks_trust() && !ArgStyle::OpenCode.asks_trust());
-        assert!(!ArgStyle::Claude.lists_models() && ArgStyle::Antigravity.lists_models());
+        assert!(Program::CLAUDE.asks_trust() && !Program::OPENCODE.asks_trust());
+        assert!(!Program::CLAUDE.lists_models() && Program::AGY.lists_models());
     }
 
     fn settings_env_in(args: &[String]) -> Vec<(String, String)> {
@@ -1236,7 +1229,7 @@ mod tests {
     fn 替用户输入时_codex_不问更新() {
         let codex = compose(
             "codex --no-alt-screen",
-            Some(ArgStyle::Codex),
+            Some(Program::CODEX),
             "",
             "",
             Confirm::Default,
@@ -1252,7 +1245,7 @@ mod tests {
         );
         // 界面上「将运行」那一行不变；别的程序不加
         assert!(!codex.line(Shell::Posix).contains("check_for_update"));
-        let claude = compose("claude", Some(ArgStyle::Claude), "", "", Confirm::Default);
+        let claude = compose("claude", Some(Program::CLAUDE), "", "", Confirm::Default);
         assert_eq!(claude.typed_line(Shell::Posix), claude.line(Shell::Posix));
     }
 
@@ -1267,7 +1260,7 @@ mod tests {
         assert_eq!(
             compose(
                 "claude",
-                Some(ArgStyle::Claude),
+                Some(Program::CLAUDE),
                 "Haiku 5.5",
                 "low",
                 Confirm::Default
@@ -1316,7 +1309,7 @@ mod tests {
             line("agy", "gemini-4-hydrogen-high", "low", Confirm::Default),
             r#"agy --model gemini-4-hydrogen-high -i " $KUAI_TASK_PROMPT""#
         );
-        let agy = ArgStyle::Antigravity;
+        let agy = Program::AGY;
         assert_eq!(agy.effort_in_model("gemini-4-hydrogen-high"), Some("high"));
         assert_eq!(
             agy.effort_in_model("gemini-4-hydrogen-xhigh"),
@@ -1332,7 +1325,7 @@ mod tests {
             r#"agy --effort low -i " $KUAI_TASK_PROMPT""#
         );
         // 别的程序不按名字认
-        assert_eq!(ArgStyle::Claude.effort_in_model("claude-opus-high"), None);
+        assert_eq!(Program::CLAUDE.effort_in_model("claude-opus-high"), None);
         assert_eq!(
             line("claude", "x-high", "low", Confirm::Default),
             r#"claude --model x-high --effort low -- "$KUAI_TASK_PROMPT""#
@@ -1369,7 +1362,7 @@ mod tests {
     fn opencode_选了模型用_run() {
         let launch = compose(
             "opencode",
-            Some(ArgStyle::OpenCode),
+            Some(Program::OPENCODE),
             "openai/gpt-6-astra",
             "high",
             Confirm::Auto,
@@ -1391,7 +1384,7 @@ mod tests {
         // 没选模型：交互界面，提示词用 --prompt；思考深度指定不了，不写
         let launch = compose(
             "opencode",
-            Some(ArgStyle::OpenCode),
+            Some(Program::OPENCODE),
             "",
             "high",
             Confirm::Auto,
@@ -1412,26 +1405,26 @@ mod tests {
             ),
             r#"XDG_CONFIG_HOME=~/alt opencode run -m openai/gpt-6.2-sol#xhigh --standalone " $KUAI_TASK_PROMPT""#
         );
-        assert!(ArgStyle::OpenCode.effort_needs_model());
-        assert!(!ArgStyle::Claude.effort_needs_model());
+        assert!(Program::OPENCODE.effort_needs_model());
+        assert!(!Program::CLAUDE.effort_needs_model());
     }
 
     #[test]
     fn opencode_加_standalone_管理命令和已指定服务的不加() {
-        assert_eq!(opencode_standalone("opencode"), "opencode --standalone");
+        assert_eq!(standalone("opencode"), "opencode --standalone");
         assert_eq!(
-            opencode_standalone("XDG_CONFIG_HOME=~/alt opencode mini "),
+            standalone("XDG_CONFIG_HOME=~/alt opencode mini "),
             "XDG_CONFIG_HOME=~/alt opencode mini --standalone"
         );
         // 加在提示词前面
         let mut launch = compose(
             "opencode",
-            Some(ArgStyle::OpenCode),
+            Some(Program::OPENCODE),
             "openai/gpt-6-astra",
             "high",
             Confirm::Default,
         );
-        launch.command = opencode_standalone(&launch.command);
+        launch.command = standalone(&launch.command);
         assert_eq!(
             launch.line(Shell::Posix),
             r#"opencode run -m openai/gpt-6-astra#high --standalone " $KUAI_TASK_PROMPT""#
@@ -1445,7 +1438,7 @@ mod tests {
             "claude",
             "codex --yolo",
         ] {
-            assert_eq!(opencode_standalone(same), same);
+            assert_eq!(standalone(same), same);
         }
     }
 
@@ -1507,15 +1500,15 @@ mod tests {
 
     #[test]
     fn 这个工具没有的确认方式当成按程序设置() {
-        assert_eq!(ArgStyle::OpenCode.confirm_args(Confirm::ReadOnly), None);
-        assert_eq!(ArgStyle::OpenCode.confirm_args(Confirm::SkipAll), None);
-        assert_eq!(ArgStyle::OpenCode.confirm_args(Confirm::Default), Some(""));
+        assert_eq!(Program::OPENCODE.confirm_args(Confirm::ReadOnly), None);
+        assert_eq!(Program::OPENCODE.confirm_args(Confirm::SkipAll), None);
+        assert_eq!(Program::OPENCODE.confirm_args(Confirm::Default), Some(""));
         assert_eq!(
             line("opencode", "", "", Confirm::ReadOnly),
             r#"opencode --prompt="$KUAI_TASK_PROMPT""#
         );
         // 别的三个工具四种都有
-        for style in [ArgStyle::Claude, ArgStyle::Codex, ArgStyle::Antigravity] {
+        for style in [Program::CLAUDE, Program::CODEX, Program::AGY] {
             for confirm in Confirm::CHOICES {
                 assert!(
                     style
@@ -1527,17 +1520,17 @@ mod tests {
             }
         }
         // root 上 Claude Code 不能「全部跳过」，别的照常
-        assert!(!ArgStyle::Claude.confirm_usable(Confirm::SkipAll, true));
-        assert!(ArgStyle::Claude.confirm_usable(Confirm::AcceptEdits, true));
-        assert!(ArgStyle::Codex.confirm_usable(Confirm::SkipAll, true));
-        assert!(!ArgStyle::OpenCode.confirm_usable(Confirm::ReadOnly, false));
+        assert!(!Program::CLAUDE.confirm_usable(Confirm::SkipAll, true));
+        assert!(Program::CLAUDE.confirm_usable(Confirm::AcceptEdits, true));
+        assert!(Program::CODEX.confirm_usable(Confirm::SkipAll, true));
+        assert!(!Program::OPENCODE.confirm_usable(Confirm::ReadOnly, false));
     }
 
     #[test]
     fn 各种_shell_里引用提示词() {
         let launch = compose(
             "claude",
-            Some(ArgStyle::Claude),
+            Some(Program::CLAUDE),
             "fable",
             "",
             Confirm::Default,
@@ -1553,7 +1546,7 @@ mod tests {
             assert_eq!(launch.line(shell), "claude --model fable");
         }
         assert_eq!(launch.prompt_via(Shell::Posix), PromptVia::Arg);
-        let launch = compose("agy", Some(ArgStyle::Antigravity), "", "", Confirm::Default);
+        let launch = compose("agy", Some(Program::AGY), "", "", Confirm::Default);
         assert_eq!(launch.line(Shell::PowerShell), "agy");
         assert_eq!(launch.line(Shell::Cmd), "agy");
     }
@@ -1562,7 +1555,7 @@ mod tests {
     fn 减号开头的提示词不会被当成选项() {
         // 值在环境变量里，双引号引用不会再被解析；前面补 `--`、空格或等号
         let posix = |base: &str| {
-            let launch = compose(base, ArgStyle::detect(base), "", "", Confirm::Default);
+            let launch = compose(base, Program::with_args(base), "", "", Confirm::Default);
             launch.line(Shell::Posix)
         };
         assert_eq!(posix("claude"), r#"claude -- "$KUAI_TASK_PROMPT""#);
@@ -1586,7 +1579,7 @@ mod tests {
     fn 存成的样子() {
         let launch = compose(
             "claude",
-            Some(ArgStyle::Claude),
+            Some(Program::CLAUDE),
             "fable",
             "",
             Confirm::Default,
@@ -1597,7 +1590,7 @@ mod tests {
         );
         let launch = compose(
             "opencode",
-            Some(ArgStyle::OpenCode),
+            Some(Program::OPENCODE),
             "openai/gpt-6-astra",
             "",
             Confirm::Default,
@@ -1609,7 +1602,7 @@ mod tests {
         );
         assert_eq!(serde_json::from_str::<Launch>(&json).unwrap(), launch);
         assert_eq!(
-            serde_json::to_string(&(ArgStyle::OpenCode, Confirm::AcceptEdits)).unwrap(),
+            serde_json::to_string(&(Program::OPENCODE, Confirm::AcceptEdits)).unwrap(),
             r#"["opencode","accept_edits"]"#
         );
     }

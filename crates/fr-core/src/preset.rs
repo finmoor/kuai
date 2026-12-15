@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
+use crate::program::{Driver, Place as ResumePlace, Program};
 use crate::task::Shell;
 use crate::tf;
 
@@ -38,33 +39,45 @@ pub struct Preset {
     /// 从右键菜单运行时不开终端，在后台运行、输出显示在底部的「输出」里
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background: bool,
-    /// 开对话会话时运行的 ACP 命令（`qwen --acp`、`kimi acp`、`copilot --acp`）：命令里的程序 Kuai
-    /// 不认得（不是 Claude Code、Codex、OpenCode、Antigravity CLI）时，填了它就能开成对话会话，
-    /// 照 ACP 驱动（[`crate::agent::Agent::Acp`]）。终端照旧运行 [`Self::command`]。空着是不开对话
+    /// 开对话会话时运行的 ACP 命令（`qwen --acp`）：程序表里走 ACP 的空着用表里的参数
+    /// （[`crate::program::Chat::acp`]）；表里没有的程序填了它就能开成对话会话（[`Program::ACP`]）。
+    /// 终端照旧运行 [`Self::command`]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub acp: String,
 }
 
 impl Preset {
-    /// 开成对话会话的话是哪家：认得的程序照它的写法；不认得、填了 ACP 命令的走通用的 ACP 驱动。
-    /// 都不是的只能开终端。
-    pub fn chat_agent(&self) -> Option<crate::agent::Agent> {
-        let known =
-            crate::task::ArgStyle::detect(&self.command).and_then(crate::agent::Agent::of_style);
-        match known {
-            Some(agent) => Some(agent),
-            None if !program_of(&self.acp).is_empty() => Some(crate::agent::Agent::Acp),
-            None => None,
+    /// 开成对话会话的话是哪家：程序表里能开对话的照表；别的填了 ACP 命令的走 ACP（ACP 命令里的程序表里
+    /// 有的照表，没有的是 [`Program::ACP`]）。都不是的只能开终端。
+    pub fn chat_program(&self) -> Option<Program> {
+        if let Some(program) = Program::of_command(&self.command).filter(|p| p.chat.is_some()) {
+            return Some(program);
         }
+        if program_of(&self.acp).is_empty() {
+            return None;
+        }
+        let acp = Program::of_command(&self.acp).filter(|p| p.driver().is_some_and(Driver::acp));
+        Some(acp.unwrap_or(Program::ACP))
     }
 
-    /// 开对话会话时交给 kuaid 的命令：通用的 ACP 程序是 ACP 命令，别的是整条预设命令（kuaid 只用
-    /// 其中的程序、前面设的环境变量，终端界面的参数不带）。
+    /// 开对话会话时交给 kuaid 的命令：走 ACP 的是 ACP 命令（空着的照表拼：程序那个词连同前面的环境变量，
+    /// 加表里的参数），别的是整条预设命令（kuaid 只用其中的程序、前面设的环境变量，终端界面的参数不带）。
     pub fn chat_command(&self) -> String {
-        match self.chat_agent() {
-            Some(crate::agent::Agent::Acp) => self.acp.trim().to_string(),
-            _ => self.command.trim().to_string(),
+        let program = self.chat_program();
+        if program.and_then(Program::driver) != Some(Driver::Acp) {
+            return self.command.trim().to_string();
         }
+        if !self.acp.trim().is_empty() {
+            return self.acp.trim().to_string();
+        }
+        let args = program
+            .and_then(|p| p.spec().chat.as_ref())
+            .map_or(&[][..], |chat| chat.acp);
+        let prefix = crate::task::program_prefix(&self.command).unwrap_or_default();
+        std::iter::once(prefix)
+            .chain(args.iter().copied())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -99,91 +112,25 @@ impl Place {
     }
 }
 
-/// 内置的预设。命令核对过的版本和出处见 `docs/design/terminal-presets/product-facts.md`。
+/// 内置的预设：程序表里有内置预设的那几家，按表的先后（[`crate::program::Spec::preset`]）。
 pub fn builtins() -> Vec<Preset> {
-    let preset = |id: &str, name: &str, command: &str, resume: &str, icon: &str| Preset {
-        id: id.to_string(),
-        name: name.to_string(),
-        command: command.to_string(),
-        resume: resume.to_string(),
-        icon: icon.to_string(),
-        hue: None,
-        shown: true,
-        places: Vec::new(),
-        background: false,
-        acp: String::new(),
-    };
-    vec![
-        preset(
-            "claude",
-            "Claude Code",
-            "claude",
-            "claude -c",
-            "claude-code",
-        ),
-        preset(
-            "codex",
-            "Codex",
-            "codex --no-alt-screen",
-            "codex resume --last --no-alt-screen",
-            "openai",
-        ),
-        // 完整的界面（用备用屏）：`opencode mini` 不占满屏幕，可是进去以后换不了模型
-        preset(
-            "opencode",
-            "OpenCode",
-            "opencode",
-            "opencode -c",
-            "opencode",
-        ),
-        preset("agy", "Antigravity CLI", "agy", "agy -c", "antigravity"),
-        // 下面几家 Kuai 不认得它们的写法：开对话会话走通用的 ACP 驱动（`acp`），终端照旧运行命令
-        Preset {
-            acp: "qwen --acp".into(),
-            ..preset("qwen", "Qwen Code", "qwen", "qwen --continue", "qwen")
-        },
-        Preset {
-            acp: "kimi acp".into(),
-            ..preset("kimi", "Kimi Code CLI", "kimi", "kimi --continue", "kimi")
-        },
-        Preset {
-            acp: "copilot --acp".into(),
-            ..preset(
-                "copilot",
-                "GitHub Copilot CLI",
-                "copilot",
-                "copilot --continue",
-                "githubcopilot",
-            )
-        },
-    ]
-}
-
-/// 内置预设换过的命令：(id, 以前的命令, 以前的继续命令, 现在的命令, 现在的继续命令)。
-const RETIRED: [(&str, &str, &str, &str, &str); 1] = [(
-    "opencode",
-    "opencode mini",
-    "opencode mini -c",
-    "opencode",
-    "opencode -c",
-)];
-
-/// 改过预设列表的设置里还存着内置预设以前的命令（[`RETIRED`]）：还是原样的换成现在的，自己改过的
-/// 不动。读设置时调用。
-pub fn upgrade_builtins(list: &mut [Preset]) {
-    for preset in list {
-        for (id, command, resume, new_command, new_resume) in RETIRED {
-            if preset.id != id {
-                continue;
-            }
-            if preset.command == command {
-                preset.command = new_command.to_string();
-            }
-            if preset.resume == resume {
-                preset.resume = new_resume.to_string();
-            }
-        }
-    }
+    (Program::all())
+        .filter_map(|program| {
+            let builtin = program.preset.as_ref()?;
+            Some(Preset {
+                id: program.id.to_string(),
+                name: program.name.to_string(),
+                command: builtin.command.to_string(),
+                resume: builtin.resume.to_string(),
+                icon: program.logo.unwrap_or_default().to_string(),
+                hue: None,
+                shown: true,
+                places: Vec::new(),
+                background: false,
+                acp: String::new(),
+            })
+        })
+        .collect()
 }
 
 /// 命令运行的程序：程序那个词（跳过前面的环境变量赋值和 `env`；带空格的路径加了引号的，是引号里的）
@@ -197,32 +144,32 @@ pub fn program_of(command: &str) -> String {
 }
 
 /// 接着 `program`（`claude` 这样）的会话 `id` 运行的命令：`command` 是平时启动它的命令，里面原来的
-/// 「继续」参数先去掉（[`without_resume`]）。认不出的程序是 None。归档的「继续」、定时任务的「继续
-/// 对话」、休眠的终端恢复都用它。
+/// 「继续」参数先去掉（[`without_resume`]），照程序表的 [`crate::program::Resume`] 加上会话号。程序表里
+/// 没写的是 None。归档的「继续」、定时任务的「继续对话」、休眠的终端恢复都用它。
 pub fn resume_command(program: &str, command: &str, id: &str) -> Option<String> {
+    let resume = Program::by_bin(program)?.spec().term.resume.as_ref()?;
     let command = without_resume(program, command.trim());
     let command = command.trim();
-    match program {
-        "claude" => Some(format!("{command} --resume {id}")),
-        // `codex resume <会话号>` 紧跟程序那个词（前面的环境变量、带引号的路径不拆开），后面照带预设里
-        // 的参数（`--no-alt-screen`）
-        "codex" => {
+    Some(match resume.place {
+        ResumePlace::Flag(flag) => format!("{command} {flag} {id}"),
+        // 紧跟程序那个词（前面的环境变量、带引号的路径不拆开），后面照带预设里的参数（`--no-alt-screen`）
+        ResumePlace::Subcommand(sub) => {
             let end = crate::task::program_span(command).map_or(command.len(), |(_, end)| end);
             let (exe, rest) = command.split_at(end);
-            Some(match rest.trim() {
-                "" => format!("{exe} resume {id}"),
-                rest => format!("{exe} resume {id} {rest}"),
-            })
+            match rest.trim() {
+                "" => format!("{exe} {sub} {id}"),
+                rest => format!("{exe} {sub} {id} {rest}"),
+            }
         }
-        "opencode" => Some(format!("{command} --session {id}")),
-        "agy" => Some(format!("{command} --conversation {id}")),
-        _ => None,
-    }
+    })
 }
 
-/// 去掉命令里原来的「继续」参数（`claude -c`、`codex resume --last`、`--session <会话号>` 这些）：继续时
-/// 换成指名会话号的。别的参数、写法原样留着。
+/// 去掉命令里原来的「继续」参数（`claude -c`、`codex resume --last`、`--session <会话号>` 这些，见
+/// [`crate::program::Resume`]）：继续时换成指名会话号的。别的参数、写法原样留着。
 pub fn without_resume(program: &str, command: &str) -> String {
+    let Some(resume) = Program::by_bin(program).and_then(|p| p.spec().term.resume.as_ref()) else {
+        return command.to_string();
+    };
     let words = crate::task::word_spans(command);
     let Some((_, end)) = crate::task::program_span(command) else {
         return command.to_string();
@@ -230,19 +177,11 @@ pub fn without_resume(program: &str, command: &str) -> String {
     let Some(at) = (words.iter()).position(|(_, word_end, _)| *word_end == end) else {
         return command.to_string();
     };
-    // 不带值的、带一个值的（值写在后面一个词里，或者用等号连着）
-    let (flags, valued): (&[&str], &[&str]) = match program {
-        "claude" => (&["-c", "--continue", "--fork-session"], &["--session-id"]),
-        "opencode" => (&["-c", "--continue", "--fork"], &["-s", "--session"]),
-        "agy" => (&["-c", "--continue"], &["--conversation"]),
-        _ => (&[], &[]),
-    };
     let mut drop = vec![false; words.len()];
     let mut i = at + 1;
-    // Codex 的子命令：`codex resume [会话号 | --last]`、`codex fork …`
-    if program == "codex"
-        && let Some((_, _, sub)) = words.get(i)
-        && (sub == "resume" || sub == "fork")
+    // 子命令：`codex resume [会话号 | --last]`、`codex fork …`
+    if let Some((_, _, sub)) = words.get(i)
+        && resume.subcommands.contains(&sub.as_str())
     {
         drop[i] = true;
         i += 1;
@@ -260,9 +199,9 @@ pub fn without_resume(program: &str, command: &str) -> String {
     }
     while let Some((_, _, word)) = words.get(i) {
         let name = word.split_once('=').map_or(word.as_str(), |(name, _)| name);
-        if flags.contains(&word.as_str()) {
+        if resume.flags.contains(&word.as_str()) {
             drop[i] = true;
-        } else if program == "claude" && (name == "-r" || name == "--resume") {
+        } else if resume.optional.contains(&name) {
             // 会话号可以不写
             drop[i] = true;
             if !word.contains('=')
@@ -273,7 +212,7 @@ pub fn without_resume(program: &str, command: &str) -> String {
                 drop[i + 1] = true;
                 i += 1;
             }
-        } else if valued.contains(&name) {
+        } else if resume.valued.contains(&name) {
             drop[i] = true;
             if !word.contains('=') && words.get(i + 1).is_some() {
                 drop[i + 1] = true;
@@ -296,61 +235,9 @@ pub fn without_resume(program: &str, command: &str) -> String {
     out
 }
 
-/// 预设后来才加的字段（现在只有 `acp`）。整份换预设列表的客户端报上自己认得哪些
-/// （[`crate::store::Op::SetPresets`] 的 `fields`）：不认得的客户端读到的预设里没有这一项，存回来的
-/// 也就没有，那不是人清掉的（见 [`keep_acp`]、[`fill_acp`]）。
-pub const FIELDS: [&str; 1] = ["acp"];
-
-/// [`FIELDS`]，发给 kuaid 的写法。
-pub fn fields() -> Vec<String> {
-    FIELDS.iter().map(|field| field.to_string()).collect()
-}
-
-/// `fields`（客户端报的、主机上记的）里有没有 ACP 命令这一项。
-pub fn knows_acp(fields: &[String]) -> bool {
-    fields.iter().any(|field| field == "acp")
-}
-
-/// 不认得 ACP 命令的客户端（2.12.0 以前的）整份存回来的列表 `list`：照 id 把主机上原来的
-/// （`have`）ACP 命令留着。它新加的预设本来就没有。
-pub fn keep_acp(list: &mut [Preset], have: &[Preset]) {
-    for preset in list {
-        if !preset.acp.is_empty() {
-            continue;
-        }
-        if let Some(old) = have.iter().find(|old| old.id == preset.id) {
-            preset.acp = old.acp.clone();
-        }
-    }
-}
-
-/// 列表是不认得 ACP 命令的那一边存下来的（新的客户端存到旧的 kuaid 上，kuaid 把这一项丢了，后来
-/// kuaid 升级了）：内置预设空着的 ACP 命令照内置的补上，不然 Qwen Code 这几家开不成对话会话。
-/// 命令改成别的程序的不补；自己加的预设没有可补的。
-pub fn fill_acp(list: &mut [Preset]) {
-    let builtins = builtins();
-    for preset in list {
-        if !preset.acp.is_empty() {
-            continue;
-        }
-        let Some(builtin) = builtins.iter().find(|builtin| builtin.id == preset.id) else {
-            continue;
-        };
-        if program_of(&preset.command) == program_of(&builtin.command) {
-            preset.acp = builtin.acp.clone();
-        }
-    }
-}
-
-/// 主机上现在的预设：没改过（`presets` 为 None）用内置的；内置预设以前的命令换成现在的；列表是
-/// 不认得 ACP 命令的那一边存的，内置预设的 ACP 命令补上（[`fill_acp`]）。
+/// 主机上现在的预设：没改过（`presets` 为 None）用内置的。
 pub fn resolved(store: &crate::store::Store) -> Vec<Preset> {
-    let mut presets = store.presets.clone().unwrap_or_else(builtins);
-    upgrade_builtins(&mut presets);
-    if !knows_acp(&store.preset_fields) {
-        fill_acp(&mut presets);
-    }
-    presets
+    store.presets.clone().unwrap_or_else(builtins)
 }
 
 /// 存之前查一遍：名称、命令不能空着（菜单里成了没名字、点了只开 shell 的一项）。返回原因。
@@ -800,36 +687,38 @@ mod tests {
     #[test]
     fn 内置的_acp_程序开成对话走通用驱动() {
         let all = builtins();
-        for id in ["qwen", "kimi", "copilot"] {
+        for (id, command) in [
+            ("qwen", "qwen --acp"),
+            ("kimi", "kimi acp"),
+            ("copilot", "copilot --acp"),
+        ] {
             let preset = all.iter().find(|p| p.id == id).unwrap();
-            assert_eq!(preset.chat_agent(), Some(crate::agent::Agent::Acp), "{id}");
-            assert!(crate::programs::install_for(&program_of(&preset.command), false).is_some());
-            assert!(crate::programs::install_for(&program_of(&preset.command), true).is_some());
+            let program = preset.chat_program().unwrap();
+            assert_eq!(program.id, id);
+            assert_eq!(program.driver(), Some(Driver::Acp));
+            assert!(program.setup.install.is_some(), "{id}");
+            assert_eq!(preset.chat_command(), command);
         }
-        assert_eq!(
-            all.iter().find(|p| p.id == "qwen").unwrap().chat_command(),
-            "qwen --acp"
-        );
-        // 认得的四家还是自己的驱动
+        // 自己的驱动
         let agy = all.iter().find(|p| p.id == "agy").unwrap();
-        assert_eq!(agy.chat_agent(), Some(crate::agent::Agent::Agy));
+        assert_eq!(agy.chat_program(), Some(Program::AGY));
+        assert_eq!(agy.chat_command(), "agy");
     }
 
     #[test]
     fn 不认得的程序填了_acp_命令才开成对话() {
-        let mut preset = builtins().into_iter().find(|p| p.id == "agy").unwrap();
-        assert_eq!(preset.chat_agent(), Some(crate::agent::Agent::Agy));
-        // 认得的程序照它自己的写法，填的 ACP 命令不管
-        preset.acp = "agy acp".into();
-        assert_eq!(preset.chat_agent(), Some(crate::agent::Agent::Agy));
-        assert_eq!(preset.chat_command(), "agy");
-
-        preset.command = "qwen".into();
-        preset.acp = " ".into();
-        assert_eq!(preset.chat_agent(), None);
+        let mut preset = builtins().into_iter().find(|p| p.id == "qwen").unwrap();
+        preset.command = "X=1 qwen --yolo".into();
+        assert_eq!(preset.chat_command(), "X=1 qwen --acp", "照表拼");
         preset.acp = " OPENAI_MODEL=x qwen --acp ".into();
-        assert_eq!(preset.chat_agent(), Some(crate::agent::Agent::Acp));
-        assert_eq!(preset.chat_command(), "OPENAI_MODEL=x qwen --acp");
+        assert_eq!(preset.chat_command(), "OPENAI_MODEL=x qwen --acp", "照填的");
+
+        preset.command = "devbot".into();
+        preset.acp = " ".into();
+        assert_eq!(preset.chat_program(), None);
+        preset.acp = "devbot --acp".into();
+        assert_eq!(preset.chat_program(), Some(Program::ACP));
+        assert_eq!(preset.chat_command(), "devbot --acp");
         assert_eq!(
             crate::task::program_args(&preset.acp),
             ["--acp".to_string()]
@@ -843,5 +732,54 @@ mod tests {
             ]
         );
         assert!(crate::task::program_args("").is_empty());
+    }
+
+    #[test]
+    fn 去掉原来的继续参数_别的原样留着() {
+        let id = "49fe8e84-b38b-4794-9ba4-5e4da514d632";
+        let cases = [
+            ("claude", "claude -c", "claude"),
+            (
+                "claude",
+                &format!("claude --model opus --resume {id}") as &str,
+                "claude --model opus",
+            ),
+            (
+                "claude",
+                "claude --resume --model opus",
+                "claude --model opus",
+            ),
+            (
+                "claude",
+                r#"claude --settings '{"env":{"A":"B"}}' --continue --effort max"#,
+                r#"claude --settings '{"env":{"A":"B"}}' --effort max"#,
+            ),
+            (
+                "claude",
+                "CLAUDE_CONFIG_DIR=~/x claude -r",
+                "CLAUDE_CONFIG_DIR=~/x claude",
+            ),
+            (
+                "codex",
+                "codex resume --last --no-alt-screen",
+                "codex --no-alt-screen",
+            ),
+            (
+                "codex",
+                &format!("codex resume {id} --no-alt-screen"),
+                "codex --no-alt-screen",
+            ),
+            ("codex", "codex --no-alt-screen", "codex --no-alt-screen"),
+            ("opencode", "opencode -c", "opencode"),
+            (
+                "opencode",
+                "opencode --session ses_abc --model x",
+                "opencode --model x",
+            ),
+            ("agy", "agy --conversation=abc -c", "agy"),
+        ];
+        for (program, command, want) in cases {
+            assert_eq!(without_resume(program, command), want, "{command}");
+        }
     }
 }

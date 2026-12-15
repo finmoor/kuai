@@ -104,7 +104,7 @@ fn transcript(dir: &Path, cwd: &str, session: &str) -> Option<PathBuf> {
 /// 运行命令 `command` 的 Claude Code 存的会话 `session` 的记录：先找命令换了的配置目录（命令前面、
 /// `--settings` 里设的 `CLAUDE_CONFIG_DIR`），再找默认的。
 pub(crate) fn transcript_of(command: &str, cwd: &str, session: &str) -> Option<PathBuf> {
-    let login = crate::agent::quota::Login::of(fr_core::quota::Program::Claude, command);
+    let login = crate::agent::quota::Login::of(fr_core::program::Program::CLAUDE, command);
     let own = match login.home.as_str() {
         "" => None,
         home if home.starts_with('?') => None,

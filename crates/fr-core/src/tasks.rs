@@ -15,8 +15,9 @@ use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
+use crate::program::Program;
 use crate::schedule::{Schedule, Wall};
-use crate::task::{ArgStyle, Confirm, Launch};
+use crate::task::{Confirm, Launch};
 use crate::tf;
 
 /// 文件名，和仓库列表（`workspaces.json`）放在同一个目录里。
@@ -98,12 +99,10 @@ fn is_zero(n: &u64) -> bool {
 }
 
 impl Task {
-    /// 运行的是哪个程序（认得出的话）：命令是自定义的看命令本身，不然看预设。
-    pub fn style(&self) -> Option<ArgStyle> {
-        match self.custom {
-            true => ArgStyle::detect(&self.launch.command),
-            false => self.preset.style,
-        }
+    /// 运行的是哪个程序（程序表里写了参数写法的，[`Program::with_args`]）：命令是自定义的看命令本身，
+    /// 不然看预设。
+    pub fn program(&self) -> Option<Program> {
+        Program::with_args(self.program_command())
     }
 
     /// 运行的程序的命令（认是哪家 AI 助手用）：自定义的是写的那条，不然是预设的。
@@ -122,7 +121,7 @@ impl Task {
     /// 运行的是交互的 AI 程序：回答完不退出，停在输入框上等下一句，kuaid 闲置久了结束它，不按「保留
     /// 会话」结束。`opencode run` 这类运行结束即退出的不算。
     pub fn stays(&self) -> bool {
-        self.style().is_some() && !self.launch.exits
+        self.program().is_some() && !self.launch.exits
     }
 
     /// 改成 `schedule` 以后启不启用（没说要启用、暂停时）：仅一次的任务运行过就停用了，改了时间算
@@ -155,9 +154,6 @@ pub struct PresetRef {
     pub hue: Option<usize>,
     /// 预设的命令
     pub command: String,
-    /// 模型、思考深度这些参数按哪个工具的写法；None 是认不出
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub style: Option<ArgStyle>,
 }
 
 /// 工作树从哪个提交开出来。
@@ -437,26 +433,23 @@ pub fn attention(file: &TaskFile, run: &Run, state: RunState) -> bool {
 }
 
 /// 「继续对话」接着哪个程序的哪个会话；接不上的写为什么。只看交互的 AI 程序开过终端的运行。
-pub fn continue_target(
-    run: &Run,
-) -> std::result::Result<(crate::agent::Agent, &str), &'static str> {
-    use crate::agent::Agent;
-    let agent = match run.program.as_str() {
-        "claude" => Agent::Claude,
-        "codex" => Agent::Codex,
-        "opencode" => Agent::OpenCode,
-        "agy" => Agent::Agy,
-        _ => return Err(tr("未识别到原会话，无法继续对话")),
-    };
+pub fn continue_target(run: &Run) -> std::result::Result<(Program, &str), &'static str> {
+    // 接得上的：程序表里认得出会话号、能开对话的
+    let agent = Program::by_bin(&run.program)
+        .filter(|program| program.term.finder.is_some() && program.chat.is_some())
+        .ok_or_else(|| tr("未识别到原会话，无法继续对话"))?;
     match run.resume.as_deref() {
         Some(id) if crate::claude_code::valid_session(id) => Ok((agent, id)),
         _ => Err(tr("未识别到原会话，无法继续对话")),
     }
 }
 
-/// 读得出这次运行的对话（`task.turn`）：Claude Code、Codex 认出了会话号的。
+/// 读得出这次运行的对话（`task.turn`）：程序自己存的会话记录读得到（[`crate::program::Driver::transcript`]）、
+/// 认出了会话号的。
 pub fn turn_readable(run: &Run) -> bool {
-    matches!(run.program.as_str(), "claude" | "codex")
+    Program::by_bin(&run.program)
+        .and_then(Program::driver)
+        .is_some_and(crate::program::Driver::transcript)
         && run.outcome == Outcome::Started
         && !run.detached
         && continue_target(run).is_ok()
@@ -566,7 +559,7 @@ pub struct TaskFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock: Option<Clock>,
     /// 常驻进程以 root 运行（Claude Code 不许 root 跳过全部确认，见
-    /// [`crate::task::ArgStyle::confirm_usable`]）：客户端按握手的 `root` 填，不传不存
+    /// [`Program::confirm_usable`]）：客户端按握手的 `root` 填，不传不存
     #[serde(skip)]
     pub root: bool,
     /// 启动时任务文件读不了（不是没有，也不是内容坏了）的原因：这时任务是空的、不许存盘（见
@@ -758,8 +751,7 @@ pub fn client_version(client: &str) -> Option<(u32, u32, u32)> {
 /// `models.list` 的参数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelAsk {
-    pub style: ArgStyle,
-    /// 预设的命令：运行哪个程序、前面设的环境变量
+    /// 预设的命令：运行哪个程序（[`Program::with_args`]）、前面设的环境变量
     pub command: String,
     /// 不用存着的，重新读
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -788,8 +780,7 @@ pub struct ModelInfo {
 /// `task_trust` 的参数：`repo` 和 `dir` 只给一个，和 [`Task`] 一样。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustAsk {
-    pub style: ArgStyle,
-    /// 预设的命令：前面设的环境变量（`CLAUDE_CONFIG_DIR=…`）决定信任记在哪
+    /// 预设的命令：运行哪个程序（[`Program::with_args`]）、前面设的环境变量（`CLAUDE_CONFIG_DIR=…`）决定信任记在哪
     pub command: String,
     #[serde(default)]
     pub repo: String,
@@ -1108,14 +1099,13 @@ mod tests {
                 icon: "claude-code".into(),
                 hue: None,
                 command: "claude".into(),
-                style: Some(ArgStyle::Claude),
             },
             model: "fable".into(),
             effort: "high".into(),
             confirm: Confirm::ReadOnly,
             launch: compose(
                 "claude",
-                Some(ArgStyle::Claude),
+                Some(Program::CLAUDE),
                 "fable",
                 "high",
                 Confirm::ReadOnly,
@@ -1309,7 +1299,7 @@ mod tests {
         };
         assert_eq!(
             continue_target(&run).map(|(agent, _)| agent),
-            Ok(crate::agent::Agent::Claude)
+            Ok(Program::CLAUDE)
         );
         assert!(turn_readable(&run));
         run.program = "opencode".into();
@@ -1740,13 +1730,12 @@ mod tests {
 
     #[test]
     fn 命令提示符里指定了模型的_opencode_任务保存时拒绝() {
-        use crate::task::{ArgStyle, Confirm};
+        use crate::task::Confirm;
         let mut one = task("a");
         one.preset.command = "opencode".into();
-        one.preset.style = Some(ArgStyle::OpenCode);
         one.launch = compose(
             "opencode",
-            Some(ArgStyle::OpenCode),
+            Some(Program::OPENCODE),
             "anthropic/claude",
             "",
             Confirm::ReadOnly,
@@ -1762,7 +1751,7 @@ mod tests {
         // 交互的 OpenCode 起来以后粘贴，cmd 里也行
         one.launch = compose(
             "opencode",
-            Some(ArgStyle::OpenCode),
+            Some(Program::OPENCODE),
             "",
             "",
             Confirm::ReadOnly,

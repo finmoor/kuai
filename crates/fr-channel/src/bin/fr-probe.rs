@@ -203,10 +203,8 @@ fn main() -> Result<()> {
         let mut sources = Vec::new();
         for item in &quota {
             let (name, command) = item.split_once('=').context("--quota 写成 名字=命令")?;
-            let program = fr_core::task::program_word(command)
-                .map(fr_core::task::program_name)
-                .and_then(|word| fr_core::quota::Program::of(&word))
-                .with_context(|| format!("{command}：只认 claude、codex、agy"))?;
+            let program = fr_core::quota::of(command)
+                .with_context(|| format!("{command}：程序表里没有查得到额度的程序"))?;
             sources.push(fr_core::quota::Source {
                 name: name.to_string(),
                 program,
@@ -248,8 +246,8 @@ fn main() -> Result<()> {
         let Channel::Remote(conn) = &channel else {
             anyhow::bail!("对话会话只有连 kuaid 时能测");
         };
-        let agent: fr_core::agent::Agent = serde_json::from_value(serde_json::json!(name))
-            .context("--agent 写 claude、codex、opencode 或 agy")?;
+        let agent = fr_core::program::Program::by_id(&name)
+            .with_context(|| format!("--agent：程序表里没有 {name}"))?;
         let command = value("--agent-command").unwrap_or_default();
         if agent_caps.is_some() {
             let caps = block_on(conn.agent_caps(&fr_core::agent::CapsAsk {
@@ -897,7 +895,7 @@ fn ms(d: Duration) -> f64 {
 /// `--agent`：开一个对话会话，打出推来的每件事，要批准的选第一个选项，最后结束会话。
 fn agent_session(
     conn: &Connection,
-    agent: fr_core::agent::Agent,
+    agent: fr_core::program::Program,
     command: &str,
     cwd: &str,
     text: &str,

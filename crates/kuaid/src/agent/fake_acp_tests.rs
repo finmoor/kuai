@@ -10,7 +10,7 @@ use serde_json::Value;
 /// 一个假程序：会话、工作目录、记消息的目录。
 struct Fake {
     agents: Agents,
-    agent: Agent,
+    agent: Program,
     command: String,
     cwd: PathBuf,
     dir: PathBuf,
@@ -53,7 +53,7 @@ impl Fake {
         );
         Some(Fake {
             agents: Agents::new(Some(root.join("agents"))),
-            agent: Agent::Acp,
+            agent: Program::ACP,
             command: command.trim().to_string(),
             cwd,
             dir,
@@ -86,7 +86,7 @@ impl Fake {
             std::fs::write(&path, format!("@{} %*\r\n", fake.command)).unwrap();
             path
         };
-        fake.agent = Agent::Agy;
+        fake.agent = Program::AGY;
         fake.command = format!("\"{}\"", wrapper.display());
         Some(fake)
     }
@@ -963,7 +963,7 @@ fn 假_acp_程序_每个模型的思考深度不一样_只标给现在的模型(
     let caps = fake
         .agents
         .caps(&CapsAsk {
-            agent: Agent::Acp,
+            agent: Program::ACP,
             command: fake.command.clone(),
             refresh: true,
         })
@@ -1137,7 +1137,7 @@ fn 假_acp_程序_新建会话页问模型_问完关掉会话() {
     let caps = fake
         .agents
         .caps(&CapsAsk {
-            agent: Agent::Acp,
+            agent: Program::ACP,
             command: fake.command.clone(),
             refresh: true,
         })
@@ -1152,7 +1152,7 @@ fn 假_acp_程序_新建会话页问模型_问完关掉会话() {
     let err = fake
         .agents
         .caps(&CapsAsk {
-            agent: Agent::Acp,
+            agent: Program::ACP,
             command: String::new(),
             refresh: true,
         })
@@ -1168,7 +1168,7 @@ fn 没装的_acp_程序_说怎么装() {
     let err = fake
         .agents
         .caps(&CapsAsk {
-            agent: Agent::Acp,
+            agent: Program::ACP,
             command: "kuai-no-such-acp-program --acp".into(),
             refresh: true,
         })
@@ -1191,7 +1191,7 @@ fn 假_acp_程序_标准错误里有_gbk_后面的行也报出来() {
     let err = fake
         .agents
         .caps(&CapsAsk {
-            agent: Agent::Acp,
+            agent: Program::ACP,
             command: fake.command.clone(),
             refresh: true,
         })
@@ -1523,7 +1523,7 @@ fn 假_acp_程序_新建会话页问模型时程序问人_回取消() {
     let caps = fake
         .agents
         .caps(&CapsAsk {
-            agent: Agent::Acp,
+            agent: Program::ACP,
             command: fake.command.clone(),
             refresh: true,
         })

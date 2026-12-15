@@ -9,7 +9,7 @@ use std::io::BufReader;
 fn session() -> (Arc<crate::agent::Session>, Sink) {
     let session = Session::build(
         "a3".into(),
-        fr_core::agent::Agent::OpenCode,
+        fr_core::program::Program::OPENCODE,
         "opencode".into(),
         "/w#1".into(),
         "/w".into(),

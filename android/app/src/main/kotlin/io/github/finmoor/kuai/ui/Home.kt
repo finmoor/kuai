@@ -673,7 +673,7 @@ private fun InboxLine(row: WaitingRow, hub: Boolean, onClick: () -> Unit) {
                 Ico(R.drawable.ic_clock, if (failed) p.red else p.wait, size = 20.dp)
             }
         } else {
-            ToolTile(row.tool, RowState.WAITING, terminal = !row.chat && row.tool != Tool.SHELL)
+            ToolTile(row.tool, RowState.WAITING, terminal = !row.chat && row.tool != Tool.Shell)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             TitleLine(row.title, FontWeight.SemiBold) { WaitPill(why, bad = failed) }
@@ -931,7 +931,7 @@ private fun SessionLine(row: SessionRow, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ToolTile(row.tool, row.state, terminal = !row.chat && row.tool != Tool.SHELL)
+        ToolTile(row.tool, row.state, terminal = !row.chat && row.tool != Tool.Shell)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             TitleLine(row.title, if (row.state == RowState.WAITING) FontWeight.SemiBold else FontWeight.Medium) {
                 StateText(row)

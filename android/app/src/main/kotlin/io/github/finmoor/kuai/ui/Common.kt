@@ -41,17 +41,22 @@ fun Ico(@DrawableRes id: Int, tint: Color, size: Dp = 24.dp, modifier: Modifier 
 
 @DrawableRes
 fun toolIcon(tool: Tool): Int = when (tool) {
-    Tool.CLAUDE -> R.drawable.logo_claude
-    Tool.CODEX -> R.drawable.logo_codex
-    Tool.OPEN_CODE -> R.drawable.logo_opencode
-    Tool.AGY -> R.drawable.logo_agy
-    Tool.QWEN -> R.drawable.logo_qwen
-    Tool.KIMI -> R.drawable.logo_kimi
-    Tool.COPILOT -> R.drawable.logo_copilot
-    Tool.AGENT -> R.drawable.ic_sparkles
-    Tool.COMMAND -> R.drawable.ic_play
-    Tool.SHELL -> R.drawable.ic_terminal
+    is Tool.Program -> logos[tool.id] ?: R.drawable.ic_sparkles
+    Tool.Agent -> R.drawable.ic_sparkles
+    Tool.Command -> R.drawable.ic_play
+    Tool.Shell -> R.drawable.ic_terminal
 }
+
+/** 程序表里有标志的程序（按 id）；别的画 AI 程序。 */
+private val logos = mapOf(
+    "claude" to R.drawable.logo_claude,
+    "codex" to R.drawable.logo_codex,
+    "opencode" to R.drawable.logo_opencode,
+    "agy" to R.drawable.logo_agy,
+    "qwen" to R.drawable.logo_qwen,
+    "kimi" to R.drawable.logo_kimi,
+    "copilot" to R.drawable.logo_copilot,
+)
 
 /** 权限模式的图标（同电脑版）。 */
 @DrawableRes
@@ -64,7 +69,7 @@ fun modeIcon(id: String): Int = when (id) {
 }
 
 /** 程序的线条图标画小一点，和填充的标志看着一样大。 */
-private fun Tool.lined() = this == Tool.AGENT || this == Tool.COMMAND || this == Tool.SHELL
+private fun Tool.lined() = toolIcon(this).let { it == R.drawable.ic_sparkles || it == R.drawable.ic_play || it == R.drawable.ic_terminal }
 
 /**
  * 会话前面的程序图标：形状认程序，颜色表示状态（待查看黄、运行中蓝，休眠的淡一半）。跑着 AI 程序的

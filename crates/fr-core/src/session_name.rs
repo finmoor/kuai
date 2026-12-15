@@ -13,33 +13,6 @@ use crate::schedule::Wall;
 use crate::task::TERM_KEY_SEPARATOR;
 use crate::tf;
 
-/// 认作 AI 助手的程序名（小写，Windows 上去掉了 `.exe`；Linux 上是 `comm`，最长 15 个字符）。
-pub const AGENTS: &[&str] = &[
-    "claude",
-    "codex",
-    "gemini",
-    "opencode",
-    "agy",
-    "aider",
-    "qwen",
-    "codebuddy",
-    "cursor-agent",
-    "copilot",
-    "amp",
-    "goose",
-    "crush",
-    "kimi",
-    "droid",
-    "auggie",
-];
-
-/// 进程名是不是认得出的 AI 助手（见 [`AGENTS`]）。
-pub fn is_agent(program: &str) -> bool {
-    let name = program.trim().to_lowercase();
-    let name = name.strip_suffix(".exe").unwrap_or(&name);
-    AGENTS.contains(&name)
-}
-
 /// 会话的名字（`key`）拆成仓库路径和序号：第 1 个就是路径，之后的是路径、分隔符和序号。
 pub fn split_key(key: &str) -> (&str, u32) {
     match key.rsplit_once(TERM_KEY_SEPARATOR) {
@@ -146,7 +119,9 @@ fn base(item: &Item, path: &str, presets: &[Preset]) -> Option<String> {
     let program = match &info.start {
         Some(_) => None,
         None => (info.programs.as_deref())
-            .filter(|programs| programs.iter().any(|name| is_agent(name)))
+            .filter(|programs| {
+                crate::program::Program::of_names(programs.iter().map(String::as_str)).is_some()
+            })
             .and_then(|programs| program_start(programs, presets)),
     };
     display_name(title, info.start.as_ref().or(program.as_ref()))
@@ -243,22 +218,27 @@ pub fn display_name(title: Option<&str>, start: Option<&SessionStart>) -> Option
     }
 }
 
-/// AI 助手写在标题前面、表示在干活还是闲着的符号。Claude Code（2.1.332）干活时 ◐、◑ 每秒轮换，闲着
-/// 是 ✳；Codex（0.172）干活时是转圈的盲文点阵（⠋⠙⠹……），闲着不写。行上、标签上已经有形状认程序、
-/// 颜色表示状态的图标，名字里再带它就重复了，而且状态一变名字跟着变。
+/// AI 助手写在标题前面、表示在干活还是闲着的符号（程序表的 [`crate::program::Term::title_marks`]、
+/// [`crate::program::Term::title_range`]）。行上、标签上已经有形状认程序、颜色表示状态的图标，名字里
+/// 再带它就重复了，而且状态一变名字跟着变。
 fn status_mark(c: char) -> bool {
-    matches!(c, '\u{25D0}' | '\u{25D1}' | '\u{2733}') || ('\u{2800}'..='\u{28FF}').contains(&c)
+    crate::program::Program::all().any(|program| {
+        program.term.title_marks.contains(&c)
+            || (program.term.title_range).is_some_and(|(from, to)| (from..=to).contains(&c))
+    })
 }
 
-/// 写在会话名前面表示是哪个程序的：OpenCode（2.3.2）的「OC | 会话名」。和图标重复，去掉。
-const PROGRAM_TAGS: [&str; 1] = ["OC | "];
+/// 写在会话名前面表示是哪个程序的（[`crate::program::Term::title_tag`]，OpenCode 的「OC | 会话名」）。
+/// 和图标重复，去掉。
+fn program_tags() -> impl Iterator<Item = &'static str> {
+    crate::program::Program::all().filter_map(|program| program.term.title_tag)
+}
 
-/// 去掉标题前面的状态符（[`status_mark`]，后面跟着空格的才算）和程序标记（[`PROGRAM_TAGS`]）；
+/// 去掉标题前面的状态符（[`status_mark`]，后面跟着空格的才算）和程序标记（[`program_tags`]）；
 /// 都没有的原样。
 pub fn without_status(title: &str) -> &str {
     let rest = without_mark(title);
-    PROGRAM_TAGS
-        .iter()
+    program_tags()
         .find_map(|tag| rest.strip_prefix(tag))
         .map_or(rest, str::trim_start)
 }
@@ -286,10 +266,7 @@ fn without_mark(title: &str) -> &str {
 /// 目录同名时不能当目录名去掉。
 pub fn without_folder<'a>(title: &'a str, folder: &str) -> &'a str {
     let title = title.trim_end();
-    if PROGRAM_TAGS
-        .iter()
-        .any(|tag| without_mark(title).starts_with(tag))
-    {
+    if program_tags().any(|tag| without_mark(title).starts_with(tag)) {
         return title;
     }
     let folder = folder.trim();

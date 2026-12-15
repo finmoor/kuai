@@ -96,7 +96,7 @@ impl TermOverview {
         else {
             return;
         };
-        let Some(agent) = preset.chat_agent() else {
+        let Some(agent) = preset.chat_program() else {
             return;
         };
         // 模型、思考深度、速度档照新建会话页给这个预设记下的

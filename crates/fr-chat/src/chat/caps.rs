@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use fr_channel::Connection;
-use fr_core::agent::{Agent, Caps, CapsAsk};
+use fr_core::agent::{Caps, CapsAsk};
+use fr_core::program::Program;
 use gpui_kit::*;
 
 /// 问到哪一步了。
@@ -16,19 +17,19 @@ pub enum CapsState {
     Failed(String),
 }
 
-type Key = (String, Agent, String);
+type Key = (String, Program, String);
 
 #[derive(Default)]
 struct CapsBook(HashMap<Key, CapsState>);
 
 impl Global for CapsBook {}
 
-fn key(machine: &str, agent: Agent, command: &str) -> Key {
+fn key(machine: &str, agent: Program, command: &str) -> Key {
     (machine.to_string(), agent, command.trim().to_string())
 }
 
 /// 主机 `machine` 上程序 `command`（空的是程序本名）的能力；还没问过是 None。
-pub fn get(machine: &str, agent: Agent, command: &str, cx: &App) -> Option<CapsState> {
+pub fn get(machine: &str, agent: Program, command: &str, cx: &App) -> Option<CapsState> {
     cx.try_global::<CapsBook>()?
         .0
         .get(&key(machine, agent, command))
@@ -39,7 +40,7 @@ pub fn get(machine: &str, agent: Agent, command: &str, cx: &App) -> Option<CapsS
 pub fn load(
     conn: Arc<Connection>,
     machine: &str,
-    agent: Agent,
+    agent: Program,
     command: &str,
     refresh: bool,
     cx: &mut App,
@@ -66,7 +67,7 @@ pub fn load(
         let state = match call.await {
             Ok(caps) => CapsState::Ready(caps),
             Err(err) => {
-                log::info!("读不到 {} 的模型列表：{err:#}", agent.label());
+                log::info!("读不到 {} 的模型列表：{err:#}", agent.name);
                 CapsState::Failed(format!("{err:#}"))
             }
         };

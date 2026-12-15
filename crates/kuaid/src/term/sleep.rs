@@ -23,8 +23,8 @@ use fr_core::tf;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Activity, Caller, Client, Ended, INTERRUPT_HINTS, Inner, Launch, Registry, SPINNER_ROWS,
-    Screen, Session, Size, Spawn, State, marks_message, now_secs, push_dump,
+    Activity, Caller, Client, Ended, Inner, Launch, Registry, SPINNER_ROWS, Screen, Session, Size,
+    Spawn, State, interrupt_hints, marks_message, now_secs, push_dump,
 };
 
 /// 只读画面（休眠的、归档的）不再把鼠标、焦点交给程序：程序已经不在了，拖选、滚轮、复制都由客户端自己
@@ -729,7 +729,7 @@ fn idle_for(state: &mut State, after: Duration) -> bool {
         && long(state.viewed)
         && !draft
         && !hooked
-        && !state.screen.shows_near_end(SPINNER_ROWS, &INTERRUPT_HINTS)
+        && !state.screen.shows_near_end(SPINNER_ROWS, interrupt_hints())
 }
 
 /// 把客户端 `clients` 搬到另一个会话（它的状态 `state`）上：先重置再还原它现在的画面（同 `catch_up`）。

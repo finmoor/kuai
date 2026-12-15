@@ -79,7 +79,7 @@ fn our_mode(mode: &str) -> &'static str {
 
 /// 是不是 root。Claude Code 不许 root 跳过权限（带 `--allow-dangerously-skip-permissions` 也一启动就
 /// 报错退出，2.1.336 实测），root 上不带这个参数、不列「完全访问」（定时任务同样，见
-/// `ArgStyle::confirm_usable`）。
+/// `Program::confirm_usable`）。
 fn root() -> bool {
     #[cfg(unix)]
     {
@@ -1538,7 +1538,7 @@ impl Handler {
             Pending::Usage if ok => {
                 if let Ok(read) = super::quota::claude_read(&self.init, body) {
                     super::quota::update(
-                        fr_core::quota::Program::Claude,
+                        fr_core::program::Program::CLAUDE,
                         self.command.clone(),
                         read,
                     );

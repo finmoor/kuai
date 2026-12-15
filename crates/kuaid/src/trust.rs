@@ -31,7 +31,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::tr;
-use fr_core::task::ArgStyle;
+use fr_core::program::{Program, Trust};
 use fr_core::tf;
 use serde_json::{Map, Value, json};
 
@@ -49,8 +49,8 @@ pub enum Granted {
 }
 
 /// 程序信任了 `dir` 没有；看不出来（这个程序不问、配置文件还没有）是 None。
-pub fn check(style: ArgStyle, command: &str, dir: &Path) -> Result<Option<bool>> {
-    let Some(store) = Store::find(style, command)? else {
+pub fn check(program: Program, command: &str, dir: &Path) -> Result<Option<bool>> {
+    let Some(store) = Store::find(program, command)? else {
         return Ok(None);
     };
     let Some(config) = store.read()? else {
@@ -105,13 +105,13 @@ fn modify(
 }
 
 /// 程序没信任 `dir` 就替它信任。
-pub fn grant(style: ArgStyle, command: &str, dir: &Path) -> Result<Granted> {
-    grant_at(style, command, dir).map(|(granted, _)| granted)
+pub fn grant(program: Program, command: &str, dir: &Path) -> Result<Granted> {
+    grant_at(program, command, dir).map(|(granted, _)| granted)
 }
 
 /// 同 [`grant`]，再带回写的是哪个配置文件（以后撤销用 [`revoke_file`] 去同一个文件）。
-pub fn grant_at(style: ArgStyle, command: &str, dir: &Path) -> Result<(Granted, Option<PathBuf>)> {
-    match Store::find(style, command)? {
+pub fn grant_at(program: Program, command: &str, dir: &Path) -> Result<(Granted, Option<PathBuf>)> {
+    match Store::find(program, command)? {
         Some(store) => Ok((grant_in(&store, dir)?, Some(store.path))),
         None => Ok((Granted::NoConfig, None)),
     }
@@ -142,19 +142,22 @@ fn grant_in(store: &Store, dir: &Path) -> Result<Granted> {
 }
 
 /// 删掉 [`grant`] 替 `dir` 写的那条（工作树删掉了）。没有那条、配置文件没有的不动。
-pub fn revoke(style: ArgStyle, command: &str, dir: &Path) -> Result<()> {
-    match Store::find(style, command)? {
+pub fn revoke(program: Program, command: &str, dir: &Path) -> Result<()> {
+    match Store::find(program, command)? {
         Some(store) => revoke_in(&store, dir),
         None => Ok(()),
     }
 }
 
 /// 去 `file`（[`grant_at`] 记下的）里撤销，不重新推算配置在哪。
-pub fn revoke_file(style: ArgStyle, file: &Path, dir: &Path) -> Result<()> {
+pub fn revoke_file(program: Program, file: &Path, dir: &Path) -> Result<()> {
+    let Some(kind) = program.trust else {
+        return Ok(());
+    };
     let store = Store {
-        style,
+        kind,
         path: file.to_path_buf(),
-        backup: Some(backup_path(style)),
+        backup: Some(backup_path(kind)),
     };
     revoke_in(&store, dir)
 }
@@ -213,7 +216,7 @@ fn main_repo(root: &str) -> Option<String> {
 
 /// 一个程序的信任记在哪个文件里。
 struct Store {
-    style: ArgStyle,
+    kind: Trust,
     path: PathBuf,
     /// 改之前把原来的存到哪
     backup: Option<PathBuf>,
@@ -222,35 +225,40 @@ struct Store {
 impl Store {
     /// 预设的命令 `command` 运行的程序把信任记在哪；不问信任的程序是 None。配置位置确定不了
     /// （没读到登录 shell 的环境、目录的写法展开不了）报错：不猜，不写。
-    fn find(style: ArgStyle, command: &str) -> Result<Option<Store>> {
+    fn find(program: Program, command: &str) -> Result<Option<Store>> {
+        let Some(kind) = program.trust else {
+            return Ok(None);
+        };
         let env = Env::for_command(command);
         env.check()?;
-        let path = match style {
-            ArgStyle::Claude => env
-                .dir("CLAUDE_CONFIG_DIR")?
+        // 配置目录的环境变量（程序表的 `config_env`）
+        let dir = match program.config_env {
+            Some(var) => env.dir(var)?,
+            None => None,
+        };
+        let path = match kind {
+            Trust::Claude => dir
                 .map(|dir| dir.join(".claude.json"))
                 .unwrap_or_else(|| env.home().join(".claude.json")),
-            ArgStyle::Codex => env
-                .dir("CODEX_HOME")?
+            Trust::Codex => dir
                 .unwrap_or_else(|| env.home().join(".codex"))
                 .join("config.toml"),
-            ArgStyle::Antigravity => env
+            Trust::Agy => env
                 .home()
                 .join(".gemini")
                 .join("antigravity-cli")
                 .join("settings.json"),
-            ArgStyle::OpenCode => return Ok(None),
         };
         Ok(Some(Store {
-            style,
+            kind,
             path,
-            backup: Some(backup_path(style)),
+            backup: Some(backup_path(kind)),
         }))
     }
 
     /// 文件没有时能不能新建：只有 Codex，而且它的配置目录在（见模块说明）。
     fn creatable(&self) -> bool {
-        self.style == ArgStyle::Codex && self.path.parent().is_some_and(Path::is_dir)
+        self.kind == Trust::Codex && self.path.parent().is_some_and(Path::is_dir)
     }
 
     fn empty(&self) -> Config {
@@ -268,10 +276,10 @@ impl Store {
             }
         };
         let bad = || tf!("{path} 格式错误", path = self.path.display());
-        let config = match self.style {
-            ArgStyle::Codex => Config::Toml(text.parse().with_context(bad)?),
-            ArgStyle::Claude => Config::Claude(serde_json::from_str(&text).with_context(bad)?),
-            _ => Config::Agy(serde_json::from_str(&text).with_context(bad)?),
+        let config = match self.kind {
+            Trust::Codex => Config::Toml(text.parse().with_context(bad)?),
+            Trust::Claude => Config::Claude(serde_json::from_str(&text).with_context(bad)?),
+            Trust::Agy => Config::Agy(serde_json::from_str(&text).with_context(bad)?),
         };
         Ok(Some(config))
     }
@@ -597,11 +605,11 @@ fn replace_file(
 }
 
 /// 改之前把原来的存到哪：`~/.kuai/backups/` 下，每个程序只留最近的一份。
-fn backup_path(style: ArgStyle) -> PathBuf {
-    let name = match style {
-        ArgStyle::Claude => "claude.json",
-        ArgStyle::Codex => "codex-config.toml",
-        _ => "antigravity-settings.json",
+fn backup_path(kind: Trust) -> PathBuf {
+    let name = match kind {
+        Trust::Claude => "claude.json",
+        Trust::Codex => "codex-config.toml",
+        Trust::Agy => "antigravity-settings.json",
     };
     crate::dirs::kuai_root().join("backups").join(name)
 }
@@ -641,11 +649,11 @@ mod tests {
         // `--settings` 设的 CLAUDE_CONFIG_DIR 只换会话登记、记录的目录，信任仍在原来的 .claude.json
         let dir = path(&["kuai-settings-only"]);
         let settings = json!({"env": {"CLAUDE_CONFIG_DIR": dir}}).to_string();
-        let store = Store::find(ArgStyle::Claude, &format!("claude --settings '{settings}'"))
+        let store = Store::find(Program::CLAUDE, &format!("claude --settings '{settings}'"))
             .unwrap()
             .unwrap();
         assert!(!store.path.starts_with(&dir), "{}", store.path.display());
-        let store = Store::find(ArgStyle::Claude, &format!("CLAUDE_CONFIG_DIR={dir} claude"))
+        let store = Store::find(Program::CLAUDE, &format!("CLAUDE_CONFIG_DIR={dir} claude"))
             .unwrap()
             .unwrap();
         assert_eq!(store.path, Path::new(&dir).join(".claude.json"));
@@ -838,7 +846,7 @@ note = \"x\"
         let path = temp.join(".claude.json");
         std::fs::write(&path, text).unwrap();
         let store = Store {
-            style: ArgStyle::Claude,
+            kind: Trust::Claude,
             path,
             backup: None,
         };

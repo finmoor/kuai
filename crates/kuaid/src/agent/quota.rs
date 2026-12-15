@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use fr_core::i18n::tr;
-use fr_core::quota::{Account, Program, Quota, QuotaAsk, Window, parse_time, span_of};
+use fr_core::program::{Program, Quota as Kind};
+use fr_core::quota::{Account, Quota, QuotaAsk, Window, parse_time, span_of};
 use fr_core::tf;
 use serde_json::Value;
 
@@ -24,12 +25,6 @@ const KEPT: u64 = 300;
 const RETRY: u64 = 60;
 /// `agy usage --json` 最多等多久
 const AGY_WAIT: Duration = Duration::from_secs(30);
-/// agy 每运行一次在 `~/.gemini/antigravity-cli/log/` 留一个日志、从不清理，几分钟问一次会越积越多：
-/// 问额度时不写（这样它会在 `crashes/` 留一个空文件，最多两个，下次正常启动时自己删掉）
-const AGY_ARGS: &str = match cfg!(windows) {
-    true => "--log-file NUL usage --json",
-    false => "--log-file /dev/null usage --json",
-};
 
 /// [`Login::home`] 以它开头的：Claude Code 预设的 `--settings` 是相对路径或读不出来，配置目录随运行
 /// 的目录变，算不出是哪个登录（后面接着命令，各条分开）。不去读，有对话会话读到的照用。
@@ -46,25 +41,22 @@ impl Login {
     /// 预设命令 `command` 运行时的登录：命令前面设的、Claude Code `--settings` 里设的、终端环境里的
     /// 配置目录，先找到的算。
     pub(crate) fn of(program: Program, command: &str) -> Login {
-        let var = match program {
-            Program::Claude => "CLAUDE_CONFIG_DIR",
-            Program::Codex => "CODEX_HOME",
-            Program::Agy => {
-                return Login {
-                    program,
-                    home: String::new(),
-                };
-            }
+        // 配置目录的环境变量（程序表的 `config_env`）；没有的只有一个登录
+        let Some(var) = program.config_env else {
+            return Login {
+                program,
+                home: String::new(),
+            };
         };
-        if program == Program::Claude && fr_core::task::command_settings_unreadable(command, None) {
+        if program.settings && fr_core::task::command_settings_unreadable(command, None) {
             return Login {
                 program,
                 home: format!("{UNSURE}{command}"),
             };
         }
-        let settings = match program {
-            Program::Claude => fr_core::task::command_settings_env(command, None),
-            _ => Vec::new(),
+        let settings = match program.settings {
+            true => fr_core::task::command_settings_env(command, None),
+            false => Vec::new(),
         };
         let home = settings
             .into_iter()
@@ -211,17 +203,21 @@ fn probe(program: Program, command: &str) -> Result<Read> {
     if let Some(proxy) = crate::proxy::blocked() {
         bail!("{}", tf!("代理 {proxy} 尚未就绪", proxy = proxy.as_str()));
     }
-    match program {
-        Program::Claude => {
+    match program.quota {
+        Some(Kind::Claude) => {
             let (init, usage) = super::claude::usage(command)?;
             claude_read(&init, &usage)
         }
-        Program::Codex => {
+        Some(Kind::Codex) => {
             let (account, limits) = super::codex::usage(command)?;
             codex_read(&account, &limits)
         }
-        Program::Agy => {
-            let mut output = crate::launch_env::run(command, AGY_ARGS, AGY_WAIT)?;
+        None => bail!("{}", tr("无法读取额度")),
+        Some(Kind::Agy) => {
+            // 不写日志（`crate::programs::quiet_args`）：几分钟问一次会越积越多。这样它会在 `crashes/`
+            // 留一个空文件，最多两个，下次正常启动时自己删掉
+            let args = crate::programs::quiet_args(program, "usage --json");
+            let output = crate::launch_env::run(command, &args, AGY_WAIT)?;
             // 找不到命令：sh 是 127，cmd 是 9009
             if matches!(output.code, Some(127 | 9009)) {
                 let program = fr_core::task::program_word(command)
@@ -231,10 +227,6 @@ fn probe(program: Program, command: &str) -> Result<Read> {
                     "{}",
                     tf!("未找到 {program} 命令", program = program.as_str())
                 );
-            }
-            // 不认 `--log-file` 的（参数不对，Go 的 flag 退出码是 2）照普通的写法再问一次
-            if output.code == Some(2) && output.stdout.is_empty() {
-                output = crate::launch_env::run(command, "usage --json", AGY_WAIT)?;
             }
             let text = String::from_utf8_lossy(&output.stdout);
             let value: Value =
@@ -479,7 +471,7 @@ pub(crate) fn codex_read(account: &Value, limits: &Value) -> Result<Read> {
 pub(crate) fn codex_update(command: &str, rate: &Value) {
     let plan = rate["planType"].as_str().unwrap_or_default();
     update(
-        Program::Codex,
+        Program::CODEX,
         command.to_string(),
         Read {
             plan: plan_name(plan),

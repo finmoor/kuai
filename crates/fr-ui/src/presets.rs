@@ -10,7 +10,7 @@
 //! - 内置的几个用各家的图标（`assets/logos/`，单色，画的时候填颜色）；自己加的从一组线条图标里挑。
 //! - 内置的命令都不用备用屏（`CSI ?1049h`）：用了的话程序的画面不进往回翻的记录，往回翻、消息刻度、
 //!   固定输入区都用不上。所以 Codex 带 `--no-alt-screen`。OpenCode 例外，用完整的界面：不占满屏幕的
-//!   `opencode mini` 进去以后换不了模型（2026-11-25 改回来的，旧设置里存着的见 [`upgrade_builtins`]）。
+//!   `opencode mini` 进去以后换不了模型。
 //!
 //! 先开 shell、再输入命令（而不是让程序当终端里唯一的进程）：这些工具多半装在靠 `.bashrc` 加进 PATH
 //! 的地方，只有交互式的 shell 找得到；程序退出后终端还在；也不用改 kuaid 和协议。
@@ -22,8 +22,9 @@ use std::rc::Rc;
 
 use fr_core::i18n::tr;
 pub use fr_core::preset::{
-    Place, Preset, Vars, builtins, expand, new_id, program_of, repo_vars_in, upgrade_builtins,
+    Place, Preset, Vars, builtins, expand, new_id, program_of, repo_vars_in,
 };
+use fr_core::program::Program;
 use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -58,7 +59,7 @@ fn examples() -> Vec<Preset> {
         command: command.to_string(),
         resume: String::new(),
         acp: String::new(),
-        icon: "claude-code".to_string(),
+        icon: Program::CLAUDE.spec().logo.unwrap_or_default().to_string(),
         hue: None,
         shown: false,
         places: vec![place],
@@ -269,43 +270,29 @@ pub fn program_start(machine: &str, programs: &[String], cx: &App) -> Option<Sta
 
 // ---------- 图标 ----------
 
-/// 各家的图标：名字、文件、菜单和设置里的颜色（None 是文字的颜色：这家的标志是黑白的）。
-/// 出处见 `assets/logos/README.md`。
-const LOGOS: [(&str, &[u8], Option<u32>); 7] = [
+/// 各家的图标文件（程序表的 `logo`）。出处见 `assets/logos/README.md`。
+const LOGOS: [(&str, &[u8]); 7] = [
     (
         "claude-code",
         include_bytes!("../../fr-app/assets/logos/claude-code.svg"),
-        Some(0xD97757),
     ),
     (
         "openai",
         include_bytes!("../../fr-app/assets/logos/openai.svg"),
-        None,
     ),
     (
         "opencode",
         include_bytes!("../../fr-app/assets/logos/opencode.svg"),
-        None,
     ),
     (
         "antigravity",
         include_bytes!("../../fr-app/assets/logos/antigravity.svg"),
-        Some(0x3186FF),
     ),
-    (
-        "qwen",
-        include_bytes!("../../fr-app/assets/logos/qwen.svg"),
-        Some(0x6950EF),
-    ),
-    (
-        "kimi",
-        include_bytes!("../../fr-app/assets/logos/kimi.svg"),
-        None,
-    ),
+    ("qwen", include_bytes!("../../fr-app/assets/logos/qwen.svg")),
+    ("kimi", include_bytes!("../../fr-app/assets/logos/kimi.svg")),
     (
         "githubcopilot",
         include_bytes!("../../fr-app/assets/logos/githubcopilot.svg"),
-        None,
     ),
 ];
 
@@ -336,14 +323,16 @@ fn glyph(name: &str) -> Option<IconName> {
     })
 }
 
-fn logo(name: &str) -> Option<&'static (&'static str, &'static [u8], Option<u32>)> {
-    LOGOS.iter().find(|(logo, ..)| *logo == name)
+fn logo(name: &str) -> Option<&'static [u8]> {
+    (LOGOS.iter())
+        .find(|(logo, _)| *logo == name)
+        .map(|(_, bytes)| *bytes)
 }
 
 /// 预设的图标（没设颜色、大小）。认不出的名字画成三角。
 pub fn icon(name: &str) -> Icon {
     match logo(name) {
-        Some((logo, ..)) => Icon::empty().path(format!("{LOGO_DIR}{logo}.svg")),
+        Some(_) => Icon::empty().path(format!("{LOGO_DIR}{name}.svg")),
         None => Icon::new(glyph(name).unwrap_or(IconName::Play)),
     }
 }
@@ -353,33 +342,19 @@ pub fn color(icon: &str, hue: Option<usize>, cx: &App) -> Hsla {
     if let Some(hue) = hue {
         return ui::hue(hue, cx);
     }
-    match logo(icon) {
-        Some((_, _, Some(hex))) => rgb(*hex).into(),
-        Some((_, _, None)) => cx.theme().foreground,
-        None => cx.theme().muted_foreground,
+    if logo(icon).is_none() {
+        return cx.theme().muted_foreground;
+    }
+    // 程序表的 `hue`；没有的标志是黑白的，用文字的颜色
+    let hue = Program::all().find(|program| program.logo == Some(icon));
+    match hue.and_then(|program| program.hue) {
+        Some(hex) => rgb(hex).into(),
+        None => cx.theme().foreground,
     }
 }
 
-/// 内置的那几个程序的进程名和图标：内置的预设删了、手敲的 `claude` 也认得出。
-const PROGRAMS: [(&str, &str); 7] = [
-    ("claude", "claude-code"),
-    ("codex", "openai"),
-    ("opencode", "opencode"),
-    ("agy", "antigravity"),
-    ("qwen", "qwen"),
-    ("kimi", "kimi"),
-    ("copilot", "githubcopilot"),
-];
-
-/// 内置的那几个程序（进程名 `bin`）的图标。
-pub fn builtin_icon(bin: &str) -> Option<&'static str> {
-    (PROGRAMS.iter())
-        .find(|(program, _)| *program == bin)
-        .map(|(_, icon)| *icon)
-}
-
 /// 终端里在跑的程序画哪个图标（会话页、仓库终端页侧栏的行）：先按预设的命令认（第一个词是这个
-/// 程序），再按内置的那几个的进程名认。认不出是 None。
+/// 程序），再按程序表认（内置的预设删了、手敲的 `claude` 也认得出）。认不出是 None。
 pub fn program_icon(machine: &str, programs: &[String], cx: &App) -> Option<String> {
     let presets = all(machine, cx);
     programs.iter().find_map(|name| {
@@ -392,10 +367,7 @@ pub fn program_icon(machine: &str, programs: &[String], cx: &App) -> Option<Stri
             .find(|preset| program_of(&preset.command) == name)
             .map(|preset| preset.icon.clone())
             .or_else(|| {
-                PROGRAMS
-                    .iter()
-                    .find(|(program, _)| *program == name)
-                    .map(|(_, icon)| icon.to_string())
+                (Program::by_bin(&name).and_then(|program| program.spec().logo)).map(str::to_string)
             })
     })
 }
@@ -408,8 +380,8 @@ impl AssetSource for Assets {
         let wanted = path
             .strip_prefix(LOGO_DIR)
             .and_then(|file| file.strip_suffix(".svg"));
-        if let Some((_, bytes, _)) = wanted.and_then(logo) {
-            return Ok(Some(Cow::Borrowed(*bytes)));
+        if let Some(bytes) = wanted.and_then(logo) {
+            return Ok(Some(Cow::Borrowed(bytes)));
         }
         gpui_kit::assets::AllAssets.load(path)
     }
@@ -419,7 +391,7 @@ impl AssetSource for Assets {
         found.extend(
             LOGOS
                 .iter()
-                .map(|(name, ..)| format!("{LOGO_DIR}{name}.svg"))
+                .map(|(name, _)| format!("{LOGO_DIR}{name}.svg"))
                 .filter(|file| file.starts_with(path))
                 .map(SharedString::from),
         );
@@ -1607,7 +1579,7 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
         let chosen_hue = hue_choice.get();
         let icons = LOGOS
             .iter()
-            .map(|(logo, ..)| *logo)
+            .map(|(logo, _)| *logo)
             .chain(GLYPHS)
             .enumerate()
             .map(|(ix, choice)| {
@@ -1792,16 +1764,16 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
 /// 弹层、按钮上写的程序名：开成对话时内置的那几家写程序的名字（Kuai 驱动的会话不叫「Claude Code」），
 /// 自己起了名字的照写。
 pub fn program_name(preset: &Preset, chat: bool) -> String {
-    let agent = preset.chat_agent();
     let builtin = || {
         builtins()
             .iter()
             .any(|own| own.id == preset.id && own.name == preset.name)
     };
-    match agent {
-        // 走通用 ACP 驱动的没有自己的名字（`ACP`）：写预设的名字
-        Some(fr_core::agent::Agent::Acp) => preset.name.clone(),
-        Some(agent) if chat && builtin() => agent.label().to_string(),
+    match preset.chat_program() {
+        // 表里没有的 ACP 程序没有自己的名字：写预设的名字
+        Some(program) if chat && program != Program::ACP && builtin() => {
+            program.label("").to_string()
+        }
         _ => preset.name.clone(),
     }
 }
@@ -1814,7 +1786,7 @@ mod tests {
     // 不用 `super::*`：那样会把界面库的 `test` 宏也带进来，盖掉标准的 `#[test]`
     use super::{
         Compared, Preset, Start, builtins, compare, copy_into, drop_index, logo, new_id,
-        program_of, restore_builtins, upgrade_builtins,
+        program_of, restore_builtins,
     };
 
     #[test]
@@ -1873,42 +1845,20 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), all.len());
         for preset in &all {
-            assert!(logo(&preset.icon).is_some(), "{}", preset.id);
-            let program = program_of(&preset.command);
+            let program = fr_core::program::Program::by_bin(&program_of(&preset.command));
             assert_eq!(
-                super::builtin_icon(&program),
+                program.and_then(|program| program.spec().logo),
                 Some(preset.icon.as_str()),
                 "{}",
                 preset.id
             );
         }
-    }
-
-    #[test]
-    fn 存着的内置预设旧命令_原样的换成现在的() {
-        let old = |command: &str, resume: &str| Preset {
-            command: command.into(),
-            resume: resume.into(),
-            ..builtins().into_iter().find(|p| p.id == "opencode").unwrap()
-        };
-        let mut list = vec![old("opencode mini", "opencode mini -c")];
-        upgrade_builtins(&mut list);
-        assert_eq!(
-            (list[0].command.as_str(), list[0].resume.as_str()),
-            ("opencode", "opencode -c")
-        );
-        // 自己改过的不动；别的预设的同样命令也不动
-        let mut list = vec![old("opencode mini --model x/y", "opencode mini -c")];
-        upgrade_builtins(&mut list);
-        assert_eq!(
-            (list[0].command.as_str(), list[0].resume.as_str()),
-            ("opencode mini --model x/y", "opencode -c")
-        );
-        let mut mine = old("opencode mini", "");
-        mine.id = "custom-1".into();
-        let mut list = vec![mine];
-        upgrade_builtins(&mut list);
-        assert_eq!(list[0].command, "opencode mini");
+        // 程序表里写了图标的都有文件
+        for program in fr_core::program::Program::all() {
+            if let Some(name) = program.spec().logo {
+                assert!(logo(name).is_some(), "{}", program.id);
+            }
+        }
     }
 
     #[test]

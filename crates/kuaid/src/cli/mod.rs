@@ -53,6 +53,7 @@ use std::ffi::OsString;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Arg, ArgAction, Command, CommandFactory as _, FromArgMatches as _};
 use fr_core::i18n::{Lang, tr, trc};
+use fr_core::program::Hooks;
 use fr_core::tf;
 
 use args::{Cli, Cmd};
@@ -103,8 +104,9 @@ pub fn hook(args: &[&str]) -> i32 {
     let Some(&program) = args.first() else {
         return 0;
     };
+    let hooks = crate::hooks::hooks_of(program);
     // 串在后面的用户自己的 notify（见 `hooks::user_notify`）照常运行
-    if program == "codex"
+    if hooks == Some(Hooks::Codex)
         && let Some(mut theirs) = crate::hooks::user_notify(args)
     {
         let _ = theirs.spawn();
@@ -113,9 +115,9 @@ pub fn hook(args: &[&str]) -> i32 {
     if term.is_empty() {
         return 0;
     }
-    let payload: serde_json::Value = match program {
+    let payload: serde_json::Value = match hooks {
         // Claude Code 从标准输入给
-        "claude" => {
+        Some(Hooks::Claude) => {
             use std::io::Read as _;
             let mut text = String::new();
             let _ = std::io::stdin().take(1 << 20).read_to_string(&mut text);

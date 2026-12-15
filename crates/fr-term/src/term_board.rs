@@ -59,7 +59,7 @@ const REDRAW_EVERY: u32 = 30;
 /// 「看过」有变化时隔这么多次存一次盘
 const SAVE_EVERY: u32 = 30;
 
-pub use fr_core::session_state::{Agent, Kind, QUIET, TermState, span};
+pub use fr_core::session_state::{Kind, QUIET, TermState, span};
 pub(crate) use fr_core::session_state::{chat_state, hook_state, kind_of, state_of};
 
 /// 哪台电脑上的哪个终端。
@@ -211,7 +211,7 @@ impl Row {
         if programs.is_empty() {
             return Program::Shell;
         }
-        let agent = programs.iter().any(|name| Agent::of(name).is_some());
+        let agent = (programs.iter()).any(|name| fr_core::program::Program::by_bin(name).is_some());
         match agent {
             true => Program::Agent,
             false => Program::Command,
@@ -780,7 +780,7 @@ impl TermBoard {
                 }
                 let info = &listed.info;
                 let kind = match &info.agent {
-                    Some(brief) => Kind::Agent(Agent::of_chat(brief.agent)),
+                    Some(brief) => Kind::Agent(brief.agent),
                     None => kind_of(info.programs.as_deref(), info.alive, info.start.as_ref()),
                 };
                 self.kinds.insert(id.clone(), kind);
@@ -1202,8 +1202,8 @@ impl TermBoard {
             // 对话会话没有进程列表：报它的程序，图标、类别照终端的认
             // （通用的 ACP 程序 kuaid 报命令里的程序）
             programs: match &listed.info.agent {
-                Some(brief) if brief.agent != fr_core::agent::Agent::Acp => {
-                    Some(vec![brief.agent.program().to_string()])
+                Some(brief) if brief.agent != fr_core::program::Program::ACP => {
+                    Some(vec![brief.agent.bin().to_string()])
                 }
                 _ => listed.info.programs.clone(),
             },
@@ -1617,7 +1617,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::testing::plain_row;
-    use super::{Agent, ByRepo, Kind, TermState, free_number, group_unbound, kind_of, state_of};
+    use super::{ByRepo, Kind, TermState, free_number, group_unbound, kind_of, state_of};
     use super::{GroupKey, Program, RepoEntry, Row, TermId, WorkspaceKey, group_by_workspace};
     use super::{Listed, TermInfo};
 
@@ -1772,7 +1772,7 @@ mod tests {
             ),
             born: 0,
         };
-        let claude = Kind::Agent(Agent::Claude);
+        let claude = Kind::Agent(fr_core::program::Program::CLAUDE);
         let wait = Duration::from_secs(180);
         let state = |kind, seen| state_of(listed.active(kind), seen, kind, wait, now);
         // 干完以后看过：还是静默，不因为那一下变回待查看；没看过：待查看，从干完算起

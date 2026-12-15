@@ -665,13 +665,7 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
     // 整份换掉：只在主机上还是读到的那一份时存（别处刚改过的不盖掉，报冲突）
     let rev = store.version;
     let save = |client: &mut Client, presets: Option<Vec<Preset>>, default: String| -> Result<()> {
-        // 报上认得 ACP 命令：列表里空着的是人清掉的，不是这一端不认得
-        let fields = fr_core::preset::fields();
-        let op = Op::SetPresets {
-            presets,
-            default,
-            fields,
-        };
+        let op = Op::SetPresets { presets, default };
         client.apply_at(vec![op], rev)?;
         Ok(())
     };

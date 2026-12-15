@@ -901,10 +901,8 @@ impl SettingsPage {
                 "未显示且尚未查看的 AI 终端静默超时后提醒。Kuai 不在前台时，任务栏按钮闪烁。",
             ))
         };
-        // AI 程序静默多久算待查看：各家分开设
-        let wait = |label: &'static str,
-                    field: fn(&mut fr_ui::settings::TermAlerts) -> &mut u32,
-                    default: u32| {
+        // AI 程序静默多久算待查看：程序表里设了 `wait` 的各家分开设（`id`），None 是别的 AI 程序
+        let wait = |label: SharedString, id: Option<&'static str>, default: u32| {
             let (get, set) = (app.clone(), app.clone());
             SettingItem::new(
                 label,
@@ -920,13 +918,13 @@ impl SettingsPage {
                         })
                         .collect(),
                     move |cx| {
-                        let mut alerts = get.read(cx).settings.term_alerts.clone();
-                        (*field(&mut alerts)).to_string().into()
+                        let alerts = &get.read(cx).settings.term_alerts;
+                        alerts.minutes(id).to_string().into()
                     },
                     move |value: SharedString, cx| {
                         let minutes: u32 = value.parse().unwrap_or(default);
                         set.update(cx, |app, cx| {
-                            app.update_settings(cx, |s| *field(&mut s.term_alerts) = minutes)
+                            app.update_settings(cx, |s| s.term_alerts.set_minutes(id, minutes))
                         });
                     },
                 )
@@ -934,28 +932,29 @@ impl SettingsPage {
             )
         };
         let defaults_alerts = fr_ui::settings::TermAlerts::default();
-        let wait_claude = wait(
-            tr("Claude Code 静默超时"),
-            |a| &mut a.claude,
-            defaults_alerts.claude,
-        )
-        .description(tr("静默时长过短可能误报。"));
-        let wait_codex = wait(
-            tr("Codex 静默超时"),
-            |a| &mut a.codex,
-            defaults_alerts.codex,
-        );
-        let wait_opencode = wait(
-            tr("OpenCode 静默超时"),
-            |a| &mut a.opencode,
-            defaults_alerts.opencode,
-        );
+        let waits: Vec<SettingItem> = (fr_ui::settings::TermAlerts::programs().enumerate())
+            .map(|(ix, program)| {
+                let label = tf!("{program} 静默超时", program = program.name);
+                let id = program.spec().id;
+                let item = wait(label.into(), Some(id), defaults_alerts.minutes(Some(id)));
+                match ix {
+                    0 => item.description(tr("静默时长过短可能误报。")),
+                    _ => item,
+                }
+            })
+            .collect();
+        // 别的：程序表里没分开设的前三家
+        let others: Vec<&str> = (fr_core::program::Program::all())
+            .filter(|program| program.wait.is_none() && *program != fr_core::program::Program::ACP)
+            .take(3)
+            .map(|program| program.spec().name)
+            .collect();
         let wait_other = wait(
-            tr("其他 AI 程序静默超时"),
-            |a| &mut a.other,
+            tr("其他 AI 程序静默超时").into(),
+            None,
             defaults_alerts.other,
         )
-        .description(tr("Gemini、Aider、Antigravity 等。"));
+        .description(tf!("{programs} 等。", programs = others.join(tr("、"))));
         let away = {
             let (get, set) = (app.clone(), app.clone());
             SettingItem::new(
@@ -1048,9 +1047,7 @@ impl SettingsPage {
                     .title(tr("提醒"))
                     .item(notify)
                     .item(notify_system)
-                    .item(wait_claude)
-                    .item(wait_codex)
-                    .item(wait_opencode)
+                    .items(waits)
                     .item(wait_other)
                     .item(away),
             )

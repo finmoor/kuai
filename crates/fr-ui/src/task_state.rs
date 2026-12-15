@@ -7,8 +7,8 @@ use std::time::Instant;
 
 use fr_channel::{Connection, DaemonStatus};
 use fr_core::i18n::tr;
+use fr_core::program::Program;
 use fr_core::schedule::Wall;
-use fr_core::task::ArgStyle;
 use fr_core::tasks::{Clock, ModelAsk, ModelList, Run, TaskFile, TaskOp, TrustAsk};
 use fr_core::tf;
 use futures::StreamExt as _;
@@ -41,14 +41,14 @@ pub enum Models {
 }
 
 /// 模型列表按主机、程序、命令里到程序名为止的那段分开存（同一个程序的几个预设共用）。
-type ModelKey = (String, ArgStyle, String);
+type ModelKey = (String, Program, String);
 
 /// 问程序信任了一个目录没有（`task_trust`）：按主机、程序、命令里到程序名为止的那段
 /// （前面设的 `CLAUDE_CONFIG_DIR` 决定信任记在哪）、仓库或任务目录分开存。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TrustKey {
     pub(crate) machine: String,
-    pub style: ArgStyle,
+    pub program: Program,
     pub(crate) command: String,
     pub(crate) repo: String,
     pub(crate) dir: String,
@@ -59,7 +59,7 @@ impl TrustKey {
     pub fn of(machine: &str, task: &fr_core::tasks::Task) -> Option<TrustKey> {
         TrustKey::new(
             machine,
-            task.style()?,
+            task.program()?,
             task.program_command(),
             &task.repo,
             &task.dir,
@@ -68,17 +68,17 @@ impl TrustKey {
 
     pub fn new(
         machine: &str,
-        style: ArgStyle,
+        program: Program,
         command: &str,
         repo: &str,
         dir: &str,
     ) -> Option<TrustKey> {
-        if !style.asks_trust() || (repo.is_empty() && dir.is_empty()) {
+        if !program.asks_trust() || (repo.is_empty() && dir.is_empty()) {
             return None;
         }
         Some(TrustKey {
             machine: machine.to_string(),
-            style,
+            program,
             command: fr_core::task::program_prefix(command)?.to_string(),
             repo: repo.to_string(),
             dir: dir.to_string(),
@@ -87,7 +87,6 @@ impl TrustKey {
 
     fn ask(&self, grant: bool) -> TrustAsk {
         TrustAsk {
-            style: self.style,
             command: self.command.clone(),
             repo: self.repo.clone(),
             dir: self.dir.clone(),
@@ -381,19 +380,19 @@ impl AppState {
         .detach();
     }
 
-    /// 主机 `machine` 上程序 `style`（预设的命令是 `command`）的模型列表；还没去读过是 None。
-    pub fn task_models(&self, machine: &str, style: ArgStyle, command: &str) -> Option<&Models> {
+    /// 主机 `machine` 上程序 `program`（预设的命令是 `command`）的模型列表；还没去读过是 None。
+    pub fn task_models(&self, machine: &str, program: Program, command: &str) -> Option<&Models> {
         let command = models_command(command)?;
         self.tasks
             .models
-            .get(&(machine.to_string(), style, command))
+            .get(&(machine.to_string(), program, command))
     }
 
     /// 去主机上读模型列表：没读过的读，`refresh` 时读过的也重新读（正在读的不重复读）。
     pub fn load_task_models(
         &mut self,
         machine: &str,
-        style: ArgStyle,
+        program: Program,
         command: &str,
         refresh: bool,
         cx: &mut Context<Self>,
@@ -401,7 +400,7 @@ impl AppState {
         let Some(command) = models_command(command) else {
             return;
         };
-        let key = (machine.to_string(), style, command.clone());
+        let key = (machine.to_string(), program, command.clone());
         let skip = match self.tasks.models.get(&key) {
             Some(Models::Loading | Models::Refreshing(_)) => true,
             // 失败的缓存过一阵就重读，编辑器里不必有「重新读取」也能再试
@@ -416,17 +415,13 @@ impl AppState {
             Some(_) => !refresh,
             None => false,
         };
-        if skip || !style.lists_models() || self.live_conn(machine).is_none() {
+        if skip || !program.lists_models() || self.live_conn(machine).is_none() {
             return;
         }
         let Some(conn) = self.links.get(machine).filter(|c| c.is_alive()).cloned() else {
             return;
         };
-        let read = conn.task_models(&ModelAsk {
-            style,
-            command,
-            refresh,
-        });
+        let read = conn.task_models(&ModelAsk { command, refresh });
         let reading = match self.tasks.models.remove(&key) {
             Some(Models::Ready(list)) => Models::Refreshing(list),
             _ => Models::Loading,
@@ -744,16 +739,13 @@ impl AppState {
     }
 }
 
-/// 现在是 1970 年以来的第几秒（算还在运行的那一次已经运行了多久）。
-/// 读模型列表时交给主机的命令，也是缓存的键：程序前缀加连的 OpenCode 服务（不同服务的模型不一样）。
+/// 读模型列表时交给主机的命令，也是缓存的键：程序前缀加连的服务（不同服务的模型不一样）。
 fn models_command(command: &str) -> Option<String> {
     let prefix = fr_core::task::program_prefix(command)?;
-    Some(format!(
-        "{prefix}{}",
-        fr_core::task::opencode_server(command)
-    ))
+    Some(format!("{prefix}{}", fr_core::task::server_args(command)))
 }
 
+/// 现在是 1970 年以来的第几秒（算还在运行的那一次已经运行了多久）。
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

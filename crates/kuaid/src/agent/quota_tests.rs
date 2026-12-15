@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
-use fr_core::quota::{Program, Window};
+use fr_core::program::Program;
+use fr_core::quota::Window;
 use serde_json::json;
 
 use super::*;
@@ -188,11 +189,11 @@ fn entry(identity: &str, used: u8, error: &str) -> Entry {
 
 #[test]
 fn 同一个订阅合成一项() {
-    let a = login(Program::Claude, "");
-    let b = login(Program::Claude, "~/.claude-b");
-    let c = login(Program::Claude, "~/.claude-c");
-    let x = login(Program::Codex, "");
-    let none = login(Program::Agy, "");
+    let a = login(Program::CLAUDE, "");
+    let b = login(Program::CLAUDE, "~/.claude-b");
+    let c = login(Program::CLAUDE, "~/.claude-c");
+    let x = login(Program::CODEX, "");
+    let none = login(Program::AGY, "");
     let logins = vec![
         (
             a.clone(),
@@ -243,7 +244,7 @@ fn 同一个订阅合成一项() {
     );
     assert_eq!(quota.accounts[1].error, "无法连接");
     assert_eq!(quota.accounts[1].read, 100);
-    assert_eq!(quota.accounts[2].program, Program::Codex);
+    assert_eq!(quota.accounts[2].program, Program::CODEX);
 }
 
 #[test]
@@ -263,7 +264,7 @@ fn 短的档在前() {
             window("5h", "", 300),
         ];
     }
-    let a = login(Program::Agy, "");
+    let a = login(Program::AGY, "");
     let logins = vec![(
         a.clone(),
         "agy".to_string(),
@@ -282,17 +283,17 @@ fn 短的档在前() {
 #[test]
 fn 相对路径的_settings_算不出登录_各自一组不去读() {
     let relative = "claude --settings work/claude.json";
-    let a = Login::of(Program::Claude, relative);
+    let a = Login::of(Program::CLAUDE, relative);
     assert!(a.home.starts_with(UNSURE));
     // 和不带 --settings 的默认登录分开，两条相对路径的也分开
-    assert_ne!(a, Login::of(Program::Claude, "claude"));
+    assert_ne!(a, Login::of(Program::CLAUDE, "claude"));
     assert_ne!(
         a,
-        Login::of(Program::Claude, "claude --settings other.json")
+        Login::of(Program::CLAUDE, "claude --settings other.json")
     );
     // 写在命令里的 JSON 照读
     let inline = r#"claude --settings '{"env":{"CLAUDE_CONFIG_DIR":"/opt/c"}}'"#;
-    assert_eq!(Login::of(Program::Claude, inline).home, "/opt/c");
+    assert_eq!(Login::of(Program::CLAUDE, inline).home, "/opt/c");
     refresh(&a, relative, true);
     let cache = lock(cache());
     let entry = &cache[&a];

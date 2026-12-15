@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use fr_core::i18n::{tr, trc};
+use fr_core::program::Program;
 
 #[derive(Parser)]
 #[command(
@@ -215,22 +216,24 @@ pub struct ProgramsArgs {
 
 #[derive(Args)]
 pub struct QuotaArgs {
-    #[arg(long, value_enum, value_name = trc("参数名", "程序"), help = tr("仅显示指定提供方"))]
-    pub provider: Option<Provider>,
+    #[arg(long, value_parser = quota_program(), value_name = trc("参数名", "程序"), help = tr("仅显示指定提供方"))]
+    pub provider: Option<Program>,
     #[arg(long, help = tr("重新读取，不使用缓存"))]
     pub refresh: bool,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-pub enum Provider {
-    Claude,
-    Codex,
-    Agy,
+/// 查得到订阅额度的程序（程序表的 `quota`），按 id 选。
+fn quota_program() -> impl clap::builder::TypedValueParser<Value = Program> {
+    use clap::builder::TypedValueParser as _;
+    let ids = (Program::all())
+        .filter(|program| program.quota.is_some())
+        .map(|program| program.spec().id);
+    clap::builder::PossibleValuesParser::new(ids).try_map(|id| Program::by_id(&id).ok_or(id))
 }
 
 #[derive(Args)]
 pub struct ModelsArgs {
-    #[arg(value_name = trc("参数名", "程序"), help = tr("claude、codex、opencode、agy 或预设的名称"))]
+    #[arg(value_name = trc("参数名", "程序"), help = tr("程序（claude、codex、qwen 等）或预设的名称"))]
     pub program: String,
     #[arg(long, help = tr("重新读取，不使用缓存"))]
     pub refresh: bool,
@@ -381,7 +384,7 @@ pub struct SessionTarget {
 /// `session new`：默认新建终端；`--chat` 新建对话会话。
 #[derive(Args)]
 pub struct SessionNew {
-    #[arg(long, value_name = trc("参数名", "程序"), help = tr("新建对话会话：claude、codex、opencode、agy 或预设的名称"))]
+    #[arg(long, value_name = trc("参数名", "程序"), help = tr("新建对话会话：程序（claude、codex、qwen 等）或预设的名称"))]
     pub chat: Option<String>,
     #[arg(value_name = trc("参数名", "文字"), help = tr("对话的首条消息"))]
     pub text: Option<String>,

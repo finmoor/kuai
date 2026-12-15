@@ -13,8 +13,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use fr_core::program::{Hooks, Program};
 use fr_core::protocol::{HookEvent, HookState};
-use fr_core::task::{ArgStyle, Launch};
+use fr_core::task::Launch;
 use serde_json::{Value, json};
 
 /// Claude Code 在输入框闲了这么久报一次 `idle_prompt`
@@ -40,9 +41,14 @@ impl Hooked {
     }
 }
 
+/// 进程名是 `program` 的程序的钩子（程序表的 [`Hooks`]）。
+pub(crate) fn hooks_of(program: &str) -> Option<Hooks> {
+    Program::by_bin(program).and_then(|program| program.term.hooks)
+}
+
 /// 程序会不会报开始干活。
 fn reports_start(program: &str) -> bool {
-    program == "claude"
+    hooks_of(program) == Some(Hooks::Claude)
 }
 
 /// 钩子报来一件事以后的状态。
@@ -112,13 +118,13 @@ pub(crate) fn typed(prev: Option<Hooked>, bytes: &[u8], now: Instant) -> Option<
 /// （`type`）。不认得的是 None。
 pub fn event_of(program: &str, payload: &Value) -> Option<HookEvent> {
     let text = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default();
-    match program {
-        "claude" => match text("hook_event_name") {
+    match hooks_of(program)? {
+        Hooks::Claude => match text("hook_event_name") {
             "SessionStart" => Some(HookEvent::Ready),
-            "UserPromptSubmit" | "PostToolUse" => Some(HookEvent::Work),
+            "UserPromptSubmit" => Some(HookEvent::Work),
             "Stop" | "StopFailure" => Some(HookEvent::Stop),
-            // AskUserQuestion（只挂了它）、要权限
-            "PreToolUse" | "PermissionRequest" => Some(HookEvent::Ask),
+            // AskUserQuestion（只挂了它）；要权限的见 `Notification`
+            "PreToolUse" => Some(HookEvent::Ask),
             "Notification" => match text("notification_type") {
                 "permission_prompt" | "elicitation_dialog" => Some(HookEvent::Ask),
                 "idle_prompt" => Some(HookEvent::Idle),
@@ -137,12 +143,11 @@ pub fn event_of(program: &str, payload: &Value) -> Option<HookEvent> {
             },
             _ => None,
         },
-        "codex" => match text("type") {
+        Hooks::Codex => match text("type") {
             "agent-turn-complete" => Some(HookEvent::Stop),
             kind if kind.contains("approval") => Some(HookEvent::Ask),
             _ => None,
         },
-        _ => None,
     }
 }
 
@@ -189,15 +194,15 @@ fn with_hooks(command: &str, found: &Found) -> Option<String> {
     })?;
     let after = words.get(program + 1).map(|(_, _, word)| word.as_str());
     let insert = words[program].1;
-    match ArgStyle::detect(command)? {
-        ArgStyle::Claude => {
+    match Program::of_command(command)?.term.hooks? {
+        Hooks::Claude => {
             // 子命令（`update`、`mcp`）、写在命令里的第一条消息
             if after.is_some_and(|word| !word.starts_with('-')) {
                 return None;
             }
             claude(command, &words, insert, found)
         }
-        ArgStyle::Codex => {
+        Hooks::Codex => {
             if after.is_some_and(|word| !word.starts_with('-') && word != "resume") {
                 return None;
             }
@@ -224,7 +229,6 @@ fn with_hooks(command: &str, found: &Found) -> Option<String> {
             let arg = format!(" -c \"notify=[{}]\"", list.join(","));
             Some(format!("{}{arg}{}", &command[..insert], &command[insert..]))
         }
-        _ => None,
     }
 }
 
@@ -284,12 +288,14 @@ fn add_claude_hooks(settings: &mut Value, command: &str) -> Option<()> {
         }
         group
     };
-    let events: [(&str, Option<&str>); 5] = [
+    // 出错结束的一轮报 `StopFailure`，不报 `Stop`
+    let events: [(&str, Option<&str>); 6] = [
         ("SessionStart", None),
         ("UserPromptSubmit", None),
         ("PreToolUse", Some("AskUserQuestion")),
         ("Notification", None),
         ("Stop", None),
+        ("StopFailure", None),
     ];
     for (event, matcher) in events {
         let list = hooks.entry(event).or_insert_with(|| json!([]));

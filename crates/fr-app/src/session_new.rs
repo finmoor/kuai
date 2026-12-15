@@ -15,10 +15,11 @@ use fr_chat::chat::attach::{self, Draft, Drafts};
 use fr_chat::chat::caps::{self as chat_caps, CapsState};
 use fr_chat::chat::menu::{self, MenuHost, TokenMenu};
 use fr_chat::chat::picker::{self, Trigger};
-use fr_core::agent::{Agent, Caps, Model};
+use fr_core::agent::{Caps, Model};
 use fr_core::i18n::tr;
+use fr_core::program::Program;
 use fr_core::protocol::TermLaunch;
-use fr_core::task::{self, ArgStyle, Confirm, EFFORTS};
+use fr_core::task::{self, Confirm, EFFORTS};
 use fr_core::tf;
 use fr_tasks::tasks::Models;
 use fr_ui::app_state::AppState;
@@ -124,7 +125,7 @@ pub struct Begin {
 /// 要开的对话会话。
 #[derive(Clone)]
 pub struct ChatBegin {
-    pub agent: Agent,
+    pub agent: Program,
     /// 交给 kuaid 的命令（见 [`Preset::chat_command`]）
     pub command: String,
     /// 程序报的编号；空着是程序的默认
@@ -172,9 +173,9 @@ pub struct NewSession {
     /// 弹层里换了程序、模型列表还没读到：读到后有搜索框就把焦点给它（弹层关了作罢）
     search_focus: bool,
     /// 这一页打开后重读过的读失败的模型列表（程序、命令），见 [`Self::sync_caps`]
-    caps_retried: Vec<(Agent, String)>,
+    caps_retried: Vec<(Program, String)>,
     /// 上次去读模型列表时问的是哪个程序的（变了才再读）
-    looked: Option<(ArgStyle, String)>,
+    looked: Option<(Program, String)>,
     placeholder: Option<SharedString>,
     /// `/ $ @` 菜单（开成对话时）
     menu: TokenMenu,
@@ -239,7 +240,7 @@ impl NewSession {
                 .or_else(|| {
                     presets::all(&machine, cx)
                         .into_iter()
-                        .find(|p| p.shown && p.chat_agent().is_some())
+                        .find(|p| p.shown && p.chat_program().is_some())
                 })
                 .map(|preset| preset.id),
         };
@@ -381,14 +382,15 @@ impl NewSession {
             .find(|preset| preset.id == *id)
     }
 
-    fn style(&self, cx: &App) -> Option<ArgStyle> {
+    /// 选的预设运行的、程序表里写了参数写法的程序。
+    fn program(&self, cx: &App) -> Option<Program> {
         self.chosen(cx)
-            .and_then(|preset| ArgStyle::detect(&preset.command))
+            .and_then(|preset| Program::with_args(&preset.command))
     }
 
     /// 选的程序能开对话会话的话，是哪家。
-    fn agent(&self, cx: &App) -> Option<Agent> {
-        self.chosen(cx).and_then(|preset| preset.chat_agent())
+    fn agent(&self, cx: &App) -> Option<Program> {
+        self.chosen(cx).and_then(|preset| preset.chat_program())
     }
 
     /// 这次开成对话会话：想开对话、程序能开。
@@ -396,13 +398,10 @@ impl NewSession {
         self.chat && self.agent(cx).is_some()
     }
 
-    /// 终端：这个程序的模型、思考深度能不能在交互会话里指定。Claude Code、Codex、Antigravity CLI 有
-    /// 参数；OpenCode 的交互界面没有模型参数（指定模型只能用 `run`，运行完就退出，不是会话）。
+    /// 终端：这个程序的模型、思考深度能不能在交互会话里指定（[`Program::term_model`]；OpenCode 指定
+    /// 模型只能用 `run`，运行完就退出，不是会话）。
     fn takes_model(&self, cx: &App) -> bool {
-        matches!(
-            self.style(cx),
-            Some(ArgStyle::Claude | ArgStyle::Codex | ArgStyle::Antigravity)
-        )
+        self.program(cx).is_some_and(Program::term_model)
     }
 
     /// 会话实际开在哪台电脑上：选了仓库按仓库，没选是窗口的主机。
@@ -557,7 +556,7 @@ impl NewSession {
     }
 
     /// 对话会话现在的模式：选过的（程序有这一种），不然是程序没选模式时用的。
-    fn chat_mode_in(&self, caps: &Caps, agent: Agent) -> String {
+    fn chat_mode_in(&self, caps: &Caps, agent: Program) -> String {
         match caps.modes.iter().any(|mode| mode.id == self.chat_mode) {
             true => self.chat_mode.clone(),
             false => fr_core::agent::open_mode(agent, &caps.modes).to_string(),
@@ -636,13 +635,13 @@ impl NewSession {
         let (start, first) = match (&chat, &preset) {
             (Some(_), _) | (None, None) => (None, None),
             (None, Some(preset)) => {
-                let style = ArgStyle::detect(&preset.command);
+                let program = Program::with_args(&preset.command);
                 let (model, effort) = match self.takes_model(cx) {
                     true => (self.model.as_str(), self.effort_used(cx)),
                     false => ("", ""),
                 };
                 let launch =
-                    task::compose(&preset.command, style, model, effort, Confirm::default());
+                    task::compose(&preset.command, program, model, effort, Confirm::default());
                 let start = Start {
                     command: launch.command.clone(),
                     ..Start::of(preset)
@@ -732,8 +731,8 @@ impl NewSession {
     /// 终端：命令里带的思考深度。模型名里已经带了档位的（Antigravity CLI）不另加。
     fn effort_used(&self, cx: &App) -> &str {
         let in_model = self
-            .style(cx)
-            .and_then(|style| style.effort_in_model(&self.model));
+            .program(cx)
+            .and_then(|program| program.effort_in_model(&self.model));
         match in_model {
             Some(_) => "",
             None => &self.effort,
@@ -746,19 +745,19 @@ impl NewSession {
         let Some(preset) = self.chosen(cx) else {
             return (Vec::new(), None);
         };
-        match ArgStyle::detect(&preset.command) {
-            Some(ArgStyle::Claude) => (
+        match Program::with_args(&preset.command) {
+            Some(program) if !program.lists_models() => (
                 fr_tasks::tasks::editor::claude_aliases()
                     .iter()
                     .map(|(id, name, _)| (id.to_string(), name.to_string()))
                     .collect(),
                 None,
             ),
-            Some(style) => {
+            Some(program) => {
                 match self
                     .app
                     .read(cx)
-                    .task_models(&self.target(), style, &preset.command)
+                    .task_models(&self.target(), program, &preset.command)
                 {
                     Some(Models::Ready(list) | Models::Refreshing(list)) => (
                         list.models
@@ -785,8 +784,8 @@ impl NewSession {
             return;
         }
         let now = self.chosen(cx).and_then(|preset| {
-            let style = ArgStyle::detect(&preset.command).filter(|style| style.lists_models())?;
-            Some((style, preset.command))
+            let program = Program::with_args(&preset.command).filter(|p| p.lists_models())?;
+            Some((program, preset.command))
         });
         if self.looked == now || !self.takes_model(cx) {
             return;
@@ -798,13 +797,13 @@ impl NewSession {
         }
         self.looked = now.clone();
         cx.defer(move |cx| {
-            if let Some((style, command)) = now {
+            if let Some((program, command)) = now {
                 app.update(cx, |app, cx| {
                     let failed = matches!(
-                        app.task_models(&host, style, &command),
+                        app.task_models(&host, program, &command),
                         Some(Models::Failed(_))
                     );
-                    app.load_task_models(&host, style, &command, failed, cx)
+                    app.load_task_models(&host, program, &command, failed, cx)
                 });
             }
         });
@@ -1457,7 +1456,7 @@ fn pick3(
         .overflow_y_scroll();
     for (index, preset) in list.iter().enumerate() {
         let color = presets::color(&preset.icon, preset.hue, cx);
-        let chats = preset.chat_agent().is_some();
+        let chats = preset.chat_program().is_some();
         let on = now.as_ref() == Some(&preset.id);
         programs = programs.child(
             picker::row(("new-pick-program", index), true, on, cx)
@@ -1766,8 +1765,8 @@ fn terminal_columns(
         models = models.child(picker::empty(note, cx));
     }
     let in_model = this
-        .style(cx)
-        .and_then(|style| style.effort_in_model(&this.model));
+        .program(cx)
+        .and_then(|program| program.effort_in_model(&this.model));
     if in_model.is_some() {
         efforts = efforts.child(picker::empty(tr("模型名称已含思考深度。"), cx));
         return (models.into_any_element(), efforts.into_any_element(), first);

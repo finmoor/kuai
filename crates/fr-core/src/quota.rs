@@ -1,5 +1,5 @@
 //! 订阅额度：会话页左栏底部列出窗口那台主机上登录的各个订阅用了
-//! 多少（Claude Code、Codex、Antigravity CLI）。
+//! 多少（程序表里写了怎么查额度的，[`crate::program::Spec::quota`]）。
 //!
 //! 客户端把这台主机上这几个程序的预设（名字和命令）交给 kuaid（`quota.get`，参数 [`QuotaAsk`]），
 //! kuaid 按预设命令运行时的环境分出各个登录（同一个程序、同一个配置目录是同一个登录），逐个去问程序，
@@ -8,35 +8,19 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 认得出额度的程序。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Program {
-    #[default]
-    Claude,
-    Codex,
-    /// Antigravity CLI
-    Agy,
+use crate::program::Program;
+
+/// 程序表里写了怎么查额度的（[`crate::program::Spec::quota`]）：命令运行的是它就能查。
+pub fn of(command: &str) -> Option<Program> {
+    Program::of_command(command).filter(|program| program.quota.is_some())
 }
 
-impl Program {
-    /// 预设命令运行的程序（[`crate::task::program_name`] 认出来的）→ 认得的程序；别的没有额度可查。
-    pub fn of(program: &str) -> Option<Program> {
-        match program {
-            "claude" => Some(Program::Claude),
-            "codex" => Some(Program::Codex),
-            "agy" => Some(Program::Agy),
-            _ => None,
-        }
-    }
-}
-
-/// 能查额度的预设（Claude Code、Codex、Antigravity CLI），按排的先后；隐藏了的不算。
+/// 能查额度的预设（[`of`]），按排的先后；隐藏了的不算。
 pub fn sources(presets: &[crate::preset::Preset]) -> Vec<Source> {
     (presets.iter())
         .filter(|preset| preset.shown)
         .filter_map(|preset| {
-            let program = Program::of(&crate::preset::program_of(&preset.command))?;
+            let program = of(&preset.command)?;
             Some(Source {
                 name: preset.name.clone(),
                 program,

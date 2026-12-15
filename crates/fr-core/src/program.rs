@@ -1,0 +1,1119 @@
+//! 程序表：Kuai 认得的 AI 程序，每家一条（[`Spec`]）。要知道「这家怎么做」的地方都查这张表，不按
+//! 程序名分支。
+//!
+//! 一条分三层：
+//!
+//! - 数据：名字、进程名、图标、安装更新登录的命令、内置预设、命令参数的写法、待查看的时长。
+//! - 能力：有没有（`Option`）、能不能（`bool`），代码按它判断。
+//! - 适配器：每家要写代码的部分（认会话号、钩子、额度、信任、模型列表、对话驱动），表里是枚举，
+//!   代码在用到的地方按枚举分。
+//!
+//! 只认得进程名的（Aider、Goose 这些）也各占一条，只填名字和进程名。命令核对过的版本和出处见
+//! `docs/design/terminal-presets/product-facts.md`。
+
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::ops::Deref;
+use std::sync::LazyLock;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::i18n::tr_key;
+
+/// 一家程序。
+#[derive(Debug)]
+pub struct Spec {
+    /// 协议、存盘、预设都用它：`claude`
+    pub id: &'static str,
+    /// 全名：`Claude Code`
+    pub name: &'static str,
+    /// 对话会话里的名字（Kuai 驱动的会话不叫「Claude Code」）
+    pub short: &'static str,
+    /// 进程名、命令名（小写，不带 `.exe`；Linux 上的 `comm` 最长 15 个字符）
+    pub bins: &'static [&'static str],
+    /// 标志：`assets/logos/<名字>.svg`；None 的画通用的 AI 图标
+    pub logo: Option<&'static str>,
+    /// 标志的颜色；None 是文字的颜色（黑白的标志）
+    pub hue: Option<u32>,
+    /// 静默几分钟算待查看，设置里单列一项；None 归「其他 AI 程序」（[`OTHER_WAIT`]）
+    pub wait: Option<u32>,
+    pub setup: Setup,
+    /// 内置预设；None 的不内置
+    pub preset: Option<Builtin>,
+    pub term: Term,
+    /// 能开成对话会话；None 的只能开终端
+    pub chat: Option<Chat>,
+    /// 订阅额度怎么查
+    pub quota: Option<Quota>,
+    /// 第一次在一个目录里运行时问信任不信任，信任记在哪（替定时任务信任）
+    pub trust: Option<Trust>,
+    /// 读技能的目录
+    pub skills: Option<Skills>,
+    /// 配置目录的环境变量（`CLAUDE_CONFIG_DIR`）：同一个程序、同一个配置目录是同一个登录
+    pub config_env: Option<&'static str>,
+    /// 命令行的 `--settings` 里能设环境变量（Claude Code）：找配置目录先看它
+    pub settings: bool,
+    /// 程序自己开的工作树放在哪（路径里含这一段，`/` 分隔）
+    pub worktrees: Option<&'static str>,
+}
+
+/// 「其他 AI 程序」静默几分钟算待查看（[`Spec::wait`] 是 None 的）。
+pub const OTHER_WAIT: u32 = 2;
+
+/// 各家干活时屏幕底部的字（[`Term::busy`]）：屏幕上分不出是哪家时都认。
+pub fn busy_hints() -> &'static [&'static str] {
+    static HINTS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+        let mut hints: Vec<_> = (SPECS.iter())
+            .flat_map(|spec| spec.term.busy.iter().copied())
+            .collect();
+        hints.sort_unstable();
+        hints.dedup();
+        hints
+    });
+    &HINTS
+}
+
+/// 这一行是 AI 程序的回答、调用的工具：以某家的 [`Term::reply`] 开头。
+pub fn is_reply(text: &str) -> bool {
+    (text.chars().next()).is_some_and(|c| SPECS.iter().any(|spec| spec.term.reply == Some(c)))
+}
+
+/// 安装、更新、登录。
+#[derive(Debug, Default)]
+pub struct Setup {
+    pub install: Option<Install>,
+    /// npm 上的包：查最新的版本
+    pub npm: Option<&'static str>,
+    pub update: Option<&'static str>,
+    /// 在终端里登录的命令
+    pub login: Option<&'static str>,
+    /// 查登录状态；有的列进「管理此主机 → AI 程序」
+    pub status: Option<Status>,
+    /// 不写日志的参数，查版本、额度时加（agy 每次运行都写一份日志）：后面跟 `NUL` 或 `/dev/null`
+    pub no_log: Option<&'static str>,
+    /// Windows 上官方安装脚本装到用户目录下的这里，却不加进 PATH（`.local/bin`）
+    pub user_bin: Option<&'static str>,
+}
+
+/// 安装的命令。
+#[derive(Debug)]
+pub struct Install {
+    /// Linux、macOS
+    pub unix: &'static str,
+    pub windows: &'static str,
+    /// 要 Node.js 和 npm
+    pub node: bool,
+}
+
+/// 查登录状态的办法（kuaid 的 `programs.rs`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// `claude auth status --json` 的 `loggedIn`
+    Claude,
+    /// `codex login status` 的输出
+    Codex,
+    /// `opencode auth list` 有没有存着的
+    OpenCode,
+    /// `agy usage --json` 成不成
+    Agy,
+}
+
+/// 内置预设。
+#[derive(Debug)]
+pub struct Builtin {
+    pub command: &'static str,
+    /// 继续上次的对话
+    pub resume: &'static str,
+}
+
+/// 在终端里运行时。
+#[derive(Debug, Default)]
+pub struct Term {
+    /// 按会话号继续（归档的「继续」、休眠的终端恢复、定时任务的「继续对话」）
+    pub resume: Option<Resume>,
+    /// 认出终端里的会话号
+    pub finder: Option<Finder>,
+    /// 状态钩子
+    pub hooks: Option<Hooks>,
+    /// 在干活时屏幕底部的字（不分大小写）
+    pub busy: &'static [&'static str],
+    /// 回答那一段开头的符号（定时任务的「最后一行」先找回答）
+    pub reply: Option<char>,
+    /// 标题前面表示在干活还是闲着的符号
+    pub title_marks: &'static [char],
+    /// 同上，一段范围（Codex 转圈的盲文点阵）
+    pub title_range: Option<(char, char)>,
+    /// 标题前面表示是哪个程序的（OpenCode 的「OC | 会话名」）
+    pub title_tag: Option<&'static str>,
+    /// 命令参数的写法（定时任务、新建会话选模型）
+    pub args: Option<Args>,
+    /// 用代理时要连自己起的服务（OpenCode 的 `--standalone`）
+    pub server: Option<Server>,
+}
+
+/// 按会话号继续的写法。
+#[derive(Debug)]
+pub struct Resume {
+    pub place: Place,
+    /// 原来的「继续」参数：不带值的
+    pub flags: &'static [&'static str],
+    /// 带一个值的
+    pub valued: &'static [&'static str],
+    /// 值可以不写的（会话号）
+    pub optional: &'static [&'static str],
+    /// 子命令（`codex resume [会话号 | --last]`、`codex fork …`）
+    pub subcommands: &'static [&'static str],
+}
+
+/// 会话号加在哪。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// 命令后面加 `<参数> <会话号>`
+    Flag(&'static str),
+    /// 程序那个词后面加 `<子命令> <会话号>`，原来的参数跟在后面
+    Subcommand(&'static str),
+}
+
+/// 认出终端里的会话号（kuaid 的 `archive.rs`、`resume.rs`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Finder {
+    /// `~/.claude/sessions/<进程号>.json`
+    Claude,
+    /// `~/.codex/sessions/` 的会话记录
+    Codex,
+    /// `opencode session list`
+    OpenCode,
+    /// 启动日志
+    Agy,
+}
+
+/// 状态钩子（kuaid 的 `hooks.rs`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hooks {
+    /// `--settings` 带上 hooks：报开始、等确认、做完
+    Claude,
+    /// `-c notify=[…]`：只报做完
+    Codex,
+}
+
+/// 命令参数的写法。
+#[derive(Debug)]
+pub struct Args {
+    /// 「需要确认时」只读、自动接受修改、自动处理、全部跳过的参数；None 是没有这一种
+    pub confirm: [Option<&'static str>; 4],
+    /// 这几种和别家做法不一样的，选项下面的说明（译文的键）
+    pub confirm_notes: [Option<&'static str>; 4],
+    /// root 上不能全部跳过（一启动就报错退出）
+    pub no_root_skip: bool,
+    pub model: ModelArg,
+    /// 思考深度写在模型名末尾（`gemini-4-hydrogen-high`），这样的模型不再单加深度
+    pub effort_in_name: bool,
+    pub prompt: PromptArg,
+    /// kuaid 替人输入时多加的（界面上「将运行」不写）
+    pub typed: &'static str,
+    /// 模型列表
+    pub models: Models,
+    /// 常用的几个模型（主机没连着时只列它们）
+    pub common: &'static [&'static str],
+}
+
+/// 模型、思考深度的参数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelArg {
+    /// `<model> 模型`、思考深度见 [`EffortArg`]
+    Flags {
+        model: &'static str,
+        effort: EffortArg,
+    },
+    /// 交互界面选不了模型：`<程序> run -m 模型#深度`，运行结束即退出（OpenCode）
+    Run,
+}
+
+/// 思考深度的参数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffortArg {
+    /// `--effort 深度`
+    Flag(&'static str),
+    /// `-c 键=深度`
+    Config(&'static str),
+}
+
+/// 第一条消息怎么交给程序。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptArg {
+    /// `-- 提示词`
+    Dashes,
+    /// `--prompt=提示词`
+    Equals(&'static str),
+    /// `-i 提示词`（前面补空格，免得以 `-` 开头的被当成参数）
+    Flag(&'static str),
+}
+
+/// 模型列表从哪来。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Models {
+    /// 客户端内置的别名（[`crate::task_text::claude_aliases`]），不去主机上问
+    ClaudeAliases,
+    /// `~/.codex/models_cache.json`
+    CodexCache,
+    /// `opencode models`：一行一个 `提供方/模型`
+    OpenCode,
+    /// `agy models`：一行一个 `名字<Tab>显示名`
+    Agy,
+}
+
+impl Models {
+    /// 模型写成 `提供方/模型`、按名字排：按提供方分组，排在前面的不当常用的补。
+    pub fn by_provider(self) -> bool {
+        self == Models::OpenCode
+    }
+}
+
+/// 连哪个服务的参数（OpenCode）。
+#[derive(Debug)]
+pub struct Server {
+    /// 自己起一个服务
+    pub standalone: &'static str,
+    /// 连已有的服务，后面跟地址
+    pub url: &'static str,
+    /// 不连服务的子命令：不加 [`Self::standalone`]
+    pub skip: &'static [&'static str],
+    /// 后台服务的子命令（`opencode serve`）
+    pub service: &'static str,
+}
+
+/// 开成对话会话。
+#[derive(Debug)]
+pub struct Chat {
+    pub driver: Driver,
+    /// ACP 程序的参数，接在程序那个词后面（`acp`、`--acp`）；预设填了 ACP 命令的照预设
+    pub acp: &'static [&'static str],
+    /// 开会话没选模式时先用的几种（程序报的里面有的话），没有再用程序报的默认
+    pub modes: &'static [&'static str],
+    /// 模式的说明，照这家自己的客户端（译文的键）；没列的用通用的
+    pub mode_notes: &'static [(&'static str, &'static str)],
+}
+
+/// 对话驱动（kuaid 的 `agent/`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Driver {
+    /// stream-json
+    Claude,
+    /// app-server
+    Codex,
+    /// serve
+    OpenCode,
+    /// ACP，Antigravity CLI 的几处写法（深度拼在模型名里、四种模式）
+    Agy,
+    /// ACP
+    Acp,
+}
+
+impl Driver {
+    /// Kuai 能叫它压缩对话。ACP 没有通用的压缩方法。
+    pub fn compacts(self) -> bool {
+        matches!(self, Driver::Claude | Driver::Codex | Driver::OpenCode)
+    }
+
+    /// 恢复闲置的长对话前由 Kuai 问要不要压缩。Claude Code 自己问；ACP 压不了，不问。
+    pub fn asks_compact(self) -> bool {
+        matches!(self, Driver::Codex | Driver::OpenCode)
+    }
+
+    /// 几个会话共用一个程序服务（结束一个会话不结束服务）。
+    pub fn shared(self) -> bool {
+        matches!(self, Driver::Codex | Driver::OpenCode)
+    }
+
+    /// 读得到程序自己存的会话记录（定时任务的回答原文）。
+    pub fn transcript(self) -> bool {
+        matches!(self, Driver::Claude | Driver::Codex)
+    }
+
+    /// 走 ACP。
+    pub fn acp(self) -> bool {
+        matches!(self, Driver::Agy | Driver::Acp)
+    }
+}
+
+/// 订阅额度怎么查（kuaid 的 `agent/quota.rs`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Quota {
+    /// 控制请求 `get_usage`，按组织合并
+    Claude,
+    /// `account/rateLimits/read`，按账号合并
+    Codex,
+    /// `agy usage --json`
+    Agy,
+}
+
+/// 信任记在哪（kuaid 的 `trust.rs`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Trust {
+    /// `~/.claude.json` 的 `projects["<路径>"].hasTrustDialogAccepted`
+    Claude,
+    /// `~/.codex/config.toml` 的 `[projects.'<路径>'] trust_level`
+    Codex,
+    /// `~/.gemini/antigravity-cli/settings.json` 的 `trustedWorkspaces`
+    Agy,
+}
+
+/// 读技能的目录。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Skills {
+    /// 配置目录（[`Spec::config_env`]，没设的是主目录下的这个）下的 `skills`
+    Config(&'static str),
+    /// 主目录下的这个
+    Home(&'static str),
+}
+
+/// 一家程序：表里一条的引用。比较、哈希、存盘都按 [`Spec::id`]。
+#[derive(Clone, Copy)]
+pub struct Program(&'static Spec);
+
+impl Program {
+    /// Claude Code
+    pub const CLAUDE: Program = Program(&SPECS[0]);
+    /// Codex
+    pub const CODEX: Program = Program(&SPECS[1]);
+    /// OpenCode
+    pub const OPENCODE: Program = Program(&SPECS[2]);
+    /// Antigravity CLI
+    pub const AGY: Program = Program(&SPECS[3]);
+    /// 表里没有、预设填了 ACP 命令的程序
+    pub const ACP: Program = Program(&SPECS[SPECS.len() - 1]);
+
+    /// 表里的全部，按这个先后。
+    pub fn all() -> impl Iterator<Item = Program> {
+        SPECS.iter().map(Program)
+    }
+
+    /// 编号是 `id` 的。
+    pub fn by_id(id: &str) -> Option<Program> {
+        Program::all().find(|program| program.id == id)
+    }
+
+    /// 进程名、命令名是 `name` 的：去掉目录和 `.exe` 这类后缀、不分大小写（[`crate::task::program_name`]）。
+    pub fn by_bin(name: &str) -> Option<Program> {
+        let name = crate::task::program_name(name.trim());
+        match name.is_empty() {
+            true => None,
+            false => Program::all().find(|program| program.bins.contains(&name.as_str())),
+        }
+    }
+
+    /// 命令运行的是哪家：程序那个词（跳过前面的环境变量），见 [`Self::by_bin`]。
+    pub fn of_command(command: &str) -> Option<Program> {
+        Program::by_bin(crate::task::program_word(command)?)
+    }
+
+    /// 几个进程名里头一个认得的。
+    pub fn of_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<Program> {
+        names.into_iter().find_map(Program::by_bin)
+    }
+
+    pub fn spec(self) -> &'static Spec {
+        self.0
+    }
+
+    /// 平时运行的命令名。
+    pub fn bin(self) -> &'static str {
+        self.bins.first().copied().unwrap_or("")
+    }
+
+    /// 对话里的名字：表里没有的 ACP 程序用它自己报的名字 `reported`（`Qwen Code`），没报时用表里的。
+    pub fn label(self, reported: &str) -> &str {
+        match (self == Program::ACP, reported.trim()) {
+            (true, name) if !name.is_empty() => name,
+            _ => self.short,
+        }
+    }
+
+    /// 对话驱动；开不成对话的是 None。
+    pub fn driver(self) -> Option<Driver> {
+        self.chat.as_ref().map(|chat| chat.driver)
+    }
+
+    /// 静默多久算待查看（默认）。
+    pub fn wait_minutes(self) -> u32 {
+        self.wait.unwrap_or(OTHER_WAIT)
+    }
+
+    /// 「需要确认时」这一种的参数：`confirm` 的编号同 [`crate::task::Confirm::CHOICES`]。
+    pub fn confirm_arg(self, index: usize) -> Option<&'static str> {
+        self.term
+            .args
+            .as_ref()?
+            .confirm
+            .get(index)
+            .copied()
+            .flatten()
+    }
+
+    /// 模式 `id` 的说明（译文的键）；这家没写的是 None。
+    pub fn mode_note(self, id: &str) -> Option<&'static str> {
+        let chat = self.chat.as_ref()?;
+        (chat.mode_notes.iter())
+            .find(|(mode, _)| *mode == id)
+            .map(|(_, note)| *note)
+    }
+}
+
+impl Deref for Program {
+    type Target = Spec;
+
+    fn deref(&self) -> &Spec {
+        self.0
+    }
+}
+
+impl PartialEq for Program {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.id == other.0.id
+    }
+}
+
+impl Eq for Program {}
+
+impl Hash for Program {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.id.hash(state);
+    }
+}
+
+impl PartialOrd for Program {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Program {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.id.cmp(other.0.id)
+    }
+}
+
+impl Default for Program {
+    fn default() -> Self {
+        Program::CLAUDE
+    }
+}
+
+impl fmt::Debug for Program {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0.id)
+    }
+}
+
+impl fmt::Display for Program {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0.id)
+    }
+}
+
+impl Serialize for Program {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0.id)
+    }
+}
+
+/// 不认得的编号（更新的 kuaid 表里加的）当成表里没有的 ACP 程序：界面写它自己报的名字。
+impl<'de> Deserialize<'de> for Program {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        Ok(Program::by_id(&id).unwrap_or(Program::ACP))
+    }
+}
+
+const fn only(id: &'static str, name: &'static str, bins: &'static [&'static str]) -> Spec {
+    Spec {
+        id,
+        name,
+        short: name,
+        bins,
+        logo: None,
+        hue: None,
+        wait: None,
+        setup: Setup {
+            install: None,
+            npm: None,
+            update: None,
+            login: None,
+            status: None,
+            no_log: None,
+            user_bin: None,
+        },
+        preset: None,
+        term: Term {
+            resume: None,
+            finder: None,
+            hooks: None,
+            busy: &[],
+            reply: None,
+            title_marks: &[],
+            title_range: None,
+            title_tag: None,
+            args: None,
+            server: None,
+        },
+        chat: None,
+        quota: None,
+        trust: None,
+        skills: None,
+        config_env: None,
+        settings: false,
+        worktrees: None,
+    }
+}
+
+const NO_SETUP: Setup = Setup {
+    install: None,
+    npm: None,
+    update: None,
+    login: None,
+    status: None,
+    no_log: None,
+    user_bin: None,
+};
+
+/// 说 ACP 的程序：内置预设、ACP 参数、安装命令。
+const fn acp(
+    id: &'static str,
+    name: &'static str,
+    logo: &'static str,
+    hue: Option<u32>,
+    resume: &'static str,
+    args: &'static [&'static str],
+    install: Install,
+) -> Spec {
+    Spec {
+        logo: Some(logo),
+        hue,
+        setup: Setup {
+            install: Some(install),
+            ..NO_SETUP
+        },
+        preset: Some(Builtin {
+            command: id,
+            resume,
+        }),
+        chat: Some(Chat {
+            driver: Driver::Acp,
+            acp: args,
+            modes: &[],
+            mode_notes: &[],
+        }),
+        ..only(id, name, &[])
+    }
+}
+
+/// 程序表。前四条是 [`Program`] 的常量，最后一条是 [`Program::ACP`]；内置预设按这个先后。
+static SPECS: [Spec; 17] = [
+    Spec {
+        id: "claude",
+        name: "Claude Code",
+        short: "Claude",
+        bins: &["claude"],
+        logo: Some("claude-code"),
+        hue: Some(0xD97757),
+        wait: Some(3),
+        setup: Setup {
+            // 官方安装脚本：不要 Node.js，普通用户就能装（新开的 VPS 上常没有 npm，系统源的 Node.js
+            // 又不够新）。Windows 上交给 `powershell`：终端里是 PowerShell、cmd 还是 Git Bash 都能运行
+            install: Some(Install {
+                unix: "curl -fsSL https://claude.ai/install.sh | bash",
+                windows: r#"powershell -NoProfile -Command "irm https://claude.ai/install.ps1 | iex""#,
+                node: false,
+            }),
+            npm: Some("@anthropic-ai/claude-code"),
+            // 不论用什么装的都认
+            update: Some("claude update"),
+            login: Some("claude auth login"),
+            status: Some(Status::Claude),
+            no_log: None,
+            user_bin: Some(".local/bin"),
+        },
+        preset: Some(Builtin {
+            command: "claude",
+            resume: "claude -c",
+        }),
+        term: Term {
+            resume: Some(Resume {
+                place: Place::Flag("--resume"),
+                flags: &["-c", "--continue", "--fork-session"],
+                valued: &["--session-id"],
+                optional: &["-r", "--resume"],
+                subcommands: &[],
+            }),
+            finder: Some(Finder::Claude),
+            hooks: Some(Hooks::Claude),
+            busy: &["esc to interrupt"],
+            reply: Some('●'),
+            // 2.1.332：干活时 ◐、◑ 每秒轮换，闲着是 ✳
+            title_marks: &['\u{25D0}', '\u{25D1}', '\u{2733}'],
+            title_range: None,
+            title_tag: None,
+            args: Some(Args {
+                confirm: [
+                    Some("--permission-mode plan"),
+                    Some("--permission-mode acceptEdits"),
+                    Some("--permission-mode auto"),
+                    Some("--dangerously-skip-permissions"),
+                ],
+                confirm_notes: [None; 4],
+                // 2.1.332 实测：root 用 `--dangerously-skip-permissions` 一启动就报错退出
+                no_root_skip: true,
+                model: ModelArg::Flags {
+                    model: "--model",
+                    effort: EffortArg::Flag("--effort"),
+                },
+                effort_in_name: false,
+                prompt: PromptArg::Dashes,
+                typed: "",
+                models: Models::ClaudeAliases,
+                common: &["fable", "opus", "sonnet", "haiku"],
+            }),
+            server: None,
+        },
+        chat: Some(Chat {
+            driver: Driver::Claude,
+            acp: &[],
+            // root 上没有「完全访问」，用「自动」
+            modes: &["full", "auto"],
+            mode_notes: &[
+                ("supervised", tr_key("使用新工具、打开新网站前先询问。")),
+                ("edits", tr_key("自动接受所有文件修改。")),
+                ("plan", tr_key("先制定计划，再修改文件。")),
+                ("auto", tr_key("仅在操作可能不安全时询问。")),
+                ("full", tr_key("从不询问，包括不安全的操作。")),
+            ],
+        }),
+        quota: Some(Quota::Claude),
+        trust: Some(Trust::Claude),
+        skills: Some(Skills::Config(".claude")),
+        config_env: Some("CLAUDE_CONFIG_DIR"),
+        settings: true,
+        worktrees: Some("/.claude/worktrees/"),
+    },
+    Spec {
+        id: "codex",
+        name: "Codex",
+        short: "Codex",
+        bins: &["codex"],
+        logo: Some("openai"),
+        hue: None,
+        wait: Some(3),
+        setup: Setup {
+            install: Some(Install {
+                unix: "npm install -g @openai/codex",
+                windows: "npm install -g @openai/codex",
+                node: true,
+            }),
+            npm: Some("@openai/codex"),
+            update: Some("npm i -g @openai/codex@latest"),
+            login: Some("codex login"),
+            status: Some(Status::Codex),
+            no_log: None,
+            user_bin: None,
+        },
+        preset: Some(Builtin {
+            command: "codex --no-alt-screen",
+            resume: "codex resume --last --no-alt-screen",
+        }),
+        term: Term {
+            resume: Some(Resume {
+                place: Place::Subcommand("resume"),
+                flags: &[],
+                valued: &[],
+                optional: &[],
+                subcommands: &["resume", "fork"],
+            }),
+            finder: Some(Finder::Codex),
+            hooks: Some(Hooks::Codex),
+            busy: &["esc to interrupt"],
+            reply: Some('•'),
+            title_marks: &[],
+            // 0.172：干活时是转圈的盲文点阵（⠋⠙⠹……），闲着不写
+            title_range: Some(('\u{2800}', '\u{28FF}')),
+            title_tag: None,
+            args: Some(Args {
+                confirm: [
+                    Some("-s read-only"),
+                    // 沙箱限在仓库里，里面的事不问
+                    Some("-s workspace-write -a never"),
+                    Some("--approve-for-me"),
+                    Some("--dangerously-bypass-approvals-and-sandbox"),
+                ],
+                // 工作区沙箱加从不询问：命令也直接跑，越界的由沙箱拦下
+                confirm_notes: [
+                    None,
+                    Some(tr_key(
+                        "仓库内修改文件和运行命令无需确认；仓库外写入和联网将被直接拦截。",
+                    )),
+                    None,
+                    None,
+                ],
+                no_root_skip: false,
+                model: ModelArg::Flags {
+                    model: "-m",
+                    effort: EffortArg::Config("model_reasoning_effort"),
+                },
+                effort_in_name: false,
+                prompt: PromptArg::Dashes,
+                // 不在启动时问要不要更新：Windows 上粘贴提示词后的回车会选中「更新」，Linux 上没人回答
+                // 就一直停在那里
+                typed: "-c check_for_update_on_startup=false",
+                models: Models::CodexCache,
+                common: &["gpt-6.2-sol", "gpt-6-astra"],
+            }),
+            server: None,
+        },
+        chat: Some(Chat {
+            driver: Driver::Codex,
+            acp: &[],
+            modes: &["auto"],
+            mode_notes: &[
+                (
+                    "supervised",
+                    tr_key("仅可信命令（如 ls、cat）直接运行，其余先询问。"),
+                ),
+                ("edits", tr_key("修改工作区外的文件或联网前先询问。")),
+                ("auto", tr_key("仅在操作可能不安全时询问。")),
+                ("full", tr_key("联网及访问主机文件均不受限。")),
+            ],
+        }),
+        quota: Some(Quota::Codex),
+        trust: Some(Trust::Codex),
+        skills: Some(Skills::Home(".agents/skills")),
+        config_env: Some("CODEX_HOME"),
+        settings: false,
+        worktrees: Some("/.codex/worktrees/"),
+    },
+    Spec {
+        id: "opencode",
+        name: "OpenCode",
+        short: "OpenCode",
+        bins: &["opencode"],
+        logo: Some("opencode"),
+        hue: None,
+        wait: Some(2),
+        setup: Setup {
+            // OpenCode 2 在 `@opencode/cli` 上（`opencode-ai` 还停在 1.x）
+            install: Some(Install {
+                unix: "npm install -g @opencode/cli",
+                windows: "npm install -g @opencode/cli",
+                node: true,
+            }),
+            npm: Some("@opencode/cli"),
+            update: Some("opencode upgrade"),
+            login: Some("opencode auth login"),
+            status: Some(Status::OpenCode),
+            no_log: None,
+            user_bin: None,
+        },
+        // 完整的界面（用备用屏）：`opencode mini` 不占满屏幕，可是进去以后换不了模型
+        preset: Some(Builtin {
+            command: "opencode",
+            resume: "opencode -c",
+        }),
+        term: Term {
+            resume: Some(Resume {
+                place: Place::Flag("--session"),
+                flags: &["-c", "--continue", "--fork"],
+                valued: &["-s", "--session"],
+                optional: &[],
+                subcommands: &[],
+            }),
+            finder: Some(Finder::OpenCode),
+            hooks: None,
+            busy: &["esc interrupt"],
+            reply: None,
+            title_marks: &[],
+            title_range: None,
+            // 2.3.2
+            title_tag: Some("OC | "),
+            args: Some(Args {
+                confirm: [None, None, Some("--auto"), None],
+                confirm_notes: [None; 4],
+                no_root_skip: false,
+                model: ModelArg::Run,
+                effort_in_name: false,
+                prompt: PromptArg::Equals("--prompt"),
+                typed: "",
+                models: Models::OpenCode,
+                common: &["openai/gpt-6.2-sol"],
+            }),
+            server: Some(Server {
+                standalone: "--standalone",
+                url: "--server",
+                skip: &[
+                    "upgrade",
+                    "update",
+                    "uninstall",
+                    "acp",
+                    "api",
+                    "debug",
+                    "auth",
+                    "mcp",
+                    "plugin",
+                    "models",
+                    "stats",
+                    "session",
+                    "service",
+                    "reload",
+                    "pair",
+                    "serve",
+                ],
+                service: "serve",
+            }),
+        },
+        chat: Some(Chat {
+            driver: Driver::OpenCode,
+            acp: &[],
+            modes: &[],
+            mode_notes: &[
+                ("edits", tr_key("默认代理，按配置的权限执行工具。")),
+                ("plan", tr_key("只读代理，只规划，不修改文件。")),
+            ],
+        }),
+        quota: None,
+        trust: None,
+        skills: Some(Skills::Home(".agents/skills")),
+        config_env: None,
+        settings: false,
+        worktrees: None,
+    },
+    Spec {
+        id: "agy",
+        name: "Antigravity CLI",
+        short: "Antigravity",
+        bins: &["agy"],
+        logo: Some("antigravity"),
+        hue: Some(0x3186FF),
+        wait: None,
+        setup: Setup {
+            // 不在 npm 上，照它官网的说明装
+            install: None,
+            npm: None,
+            update: Some("agy update"),
+            // 没有单独的登录命令：启动时没登录就让人登录
+            login: Some("agy"),
+            status: Some(Status::Agy),
+            no_log: Some("--log-file"),
+            user_bin: None,
+        },
+        preset: Some(Builtin {
+            command: "agy",
+            resume: "agy -c",
+        }),
+        term: Term {
+            resume: Some(Resume {
+                place: Place::Flag("--conversation"),
+                flags: &["-c", "--continue"],
+                valued: &["--conversation"],
+                optional: &[],
+                subcommands: &[],
+            }),
+            finder: Some(Finder::Agy),
+            hooks: None,
+            busy: &["esc to cancel"],
+            reply: None,
+            title_marks: &[],
+            title_range: None,
+            title_tag: None,
+            args: Some(Args {
+                confirm: [
+                    Some("--mode plan"),
+                    Some("--mode accept-edits"),
+                    Some("--mode auto"),
+                    Some("--dangerously-skip-permissions"),
+                ],
+                confirm_notes: [None; 4],
+                no_root_skip: false,
+                model: ModelArg::Flags {
+                    model: "--model",
+                    effort: EffortArg::Flag("--effort"),
+                },
+                // `agy models` 列的是 `gemini-4-hydrogen-high`、`-low` 这样一档一个名字
+                effort_in_name: true,
+                // 交互运行第一条消息、之后留在会话里
+                prompt: PromptArg::Flag("-i"),
+                typed: "",
+                models: Models::Agy,
+                common: &[],
+            }),
+            server: None,
+        },
+        chat: Some(Chat {
+            driver: Driver::Agy,
+            acp: &["acp"],
+            modes: &[],
+            mode_notes: &[
+                (
+                    "supervised",
+                    tr_key("按权限设置，编辑文件和运行命令前先询问。"),
+                ),
+                ("edits", tr_key("工作区内的文件修改直接接受。")),
+                (
+                    "auto",
+                    tr_key("修改和安全的命令直接执行，不可撤销的操作前先询问。"),
+                ),
+                ("plan", tr_key("先制定计划，再执行。")),
+            ],
+        }),
+        quota: Some(Quota::Agy),
+        trust: Some(Trust::Agy),
+        skills: Some(Skills::Home(".gemini/config/skills")),
+        config_env: None,
+        settings: false,
+        worktrees: None,
+    },
+    Spec {
+        bins: &["qwen"],
+        ..acp(
+            "qwen",
+            "Qwen Code",
+            "qwen",
+            Some(0x6950EF),
+            "qwen --continue",
+            &["--acp"],
+            Install {
+                unix: "npm install -g @qwen-code/qwen-code",
+                windows: "npm install -g @qwen-code/qwen-code",
+                node: true,
+            },
+        )
+    },
+    Spec {
+        bins: &["kimi"],
+        ..acp(
+            "kimi",
+            "Kimi Code CLI",
+            "kimi",
+            None,
+            "kimi --continue",
+            &["acp"],
+            Install {
+                unix: "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
+                windows: r#"powershell -NoProfile -Command "irm https://code.kimi.com/kimi-code/install.ps1 | iex""#,
+                node: false,
+            },
+        )
+    },
+    Spec {
+        bins: &["copilot"],
+        ..acp(
+            "copilot",
+            "GitHub Copilot CLI",
+            "githubcopilot",
+            None,
+            "copilot --continue",
+            &["--acp"],
+            Install {
+                unix: "curl -fsSL https://gh.io/copilot-install | bash",
+                windows: "winget install GitHub.Copilot",
+                node: false,
+            },
+        )
+    },
+    Spec {
+        skills: Some(Skills::Home(".agents/skills")),
+        ..only("gemini", "Gemini CLI", &["gemini"])
+    },
+    only("aider", "Aider", &["aider"]),
+    only("codebuddy", "CodeBuddy", &["codebuddy"]),
+    only("cursor-agent", "Cursor Agent", &["cursor-agent"]),
+    only("amp", "Amp", &["amp"]),
+    only("goose", "Goose", &["goose"]),
+    only("crush", "Crush", &["crush"]),
+    only("droid", "Droid", &["droid"]),
+    only("auggie", "Auggie", &["auggie"]),
+    Spec {
+        chat: Some(Chat {
+            driver: Driver::Acp,
+            acp: &[],
+            modes: &[],
+            mode_notes: &[],
+        }),
+        ..only("acp", "ACP", &[])
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 编号不重复_进程名不重复() {
+        let ids: Vec<_> = Program::all().map(|program| program.id).collect();
+        let mut unique = ids.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), ids.len());
+        let bins: Vec<_> = Program::all().flat_map(|program| program.bins).collect();
+        let mut unique = bins.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), bins.len());
+    }
+
+    #[test]
+    fn 常量指向对的那一条() {
+        assert_eq!(Program::CLAUDE.id, "claude");
+        assert_eq!(Program::CODEX.id, "codex");
+        assert_eq!(Program::OPENCODE.id, "opencode");
+        assert_eq!(Program::AGY.id, "agy");
+        assert_eq!(Program::ACP.id, "acp");
+    }
+
+    #[test]
+    fn 按命令认程序() {
+        assert_eq!(Program::of_command("claude -c"), Some(Program::CLAUDE));
+        assert_eq!(
+            Program::of_command(r"CLAUDE_CONFIG_DIR=~/x C:\bin\Claude.CMD --x"),
+            Some(Program::CLAUDE)
+        );
+        assert_eq!(Program::by_bin("agy.exe"), Some(Program::AGY));
+        assert_eq!(Program::by_bin("qwen").map(|p| p.id), Some("qwen"));
+        assert_eq!(Program::of_command("npm run dev"), None);
+        assert_eq!(Program::by_bin(""), None);
+    }
+
+    #[test]
+    fn 存盘按编号_不认得的当_acp() {
+        assert_eq!(serde_json::to_string(&Program::AGY).unwrap(), r#""agy""#);
+        let read: Program = serde_json::from_str(r#""codex""#).unwrap();
+        assert_eq!(read, Program::CODEX);
+        let read: Program = serde_json::from_str(r#""newer""#).unwrap();
+        assert_eq!(read, Program::ACP);
+    }
+
+    #[test]
+    fn 干活提示合在一起_回答按各家的开头认() {
+        assert_eq!(
+            busy_hints(),
+            ["esc interrupt", "esc to cancel", "esc to interrupt"]
+        );
+        assert!(is_reply("\u{25cf} 好的"));
+        assert!(is_reply("\u{2022} done"));
+        assert!(!is_reply("PS C:\\>"));
+        assert!(!is_reply(""));
+    }
+
+    #[test]
+    fn 名字() {
+        assert_eq!(Program::CLAUDE.label("x"), "Claude");
+        assert_eq!(Program::ACP.label("Qwen Code"), "Qwen Code");
+        assert_eq!(Program::ACP.label(" "), "ACP");
+    }
+
+    #[test]
+    fn 能开对话的都有驱动_acp_的有参数() {
+        for program in Program::all() {
+            let Some(chat) = &program.chat else { continue };
+            if chat.driver.acp() && program != Program::ACP {
+                assert!(!chat.acp.is_empty(), "{}", program.id);
+            }
+        }
+    }
+}

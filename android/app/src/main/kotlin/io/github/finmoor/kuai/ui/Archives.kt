@@ -215,7 +215,7 @@ private fun Header(row: ArchivedRow, sub: String, onBack: () -> Unit) {
         ) {
             Ico(R.drawable.ic_arrow_left, p.fg)
         }
-        ToolTile(row.tool, null, terminal = !row.chat && row.tool != Tool.SHELL, size = 32.dp, radius = 10.dp)
+        ToolTile(row.tool, null, terminal = !row.chat && row.tool != Tool.Shell, size = 32.dp, radius = 10.dp)
         Column(Modifier.weight(1f)) {
             Text(row.title, color = p.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(sub, color = p.mute, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -310,7 +310,7 @@ private fun ArchivedLine(row: ArchivedRow, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ToolTile(row.tool, null, terminal = !row.chat && row.tool != Tool.SHELL)
+        ToolTile(row.tool, null, terminal = !row.chat && row.tool != Tool.Shell)
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(

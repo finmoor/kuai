@@ -5,7 +5,8 @@ use crate::sync::LockExt as _;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use fr_core::programs::{ALL, Login, Program, Programs, State, version_in};
+use fr_core::program::{Program, Status as Check};
+use fr_core::programs::{Login, Programs, State, listed, version_in};
 
 /// 读到的存多久
 const KEPT: Duration = Duration::from_secs(60);
@@ -13,15 +14,24 @@ const KEPT: Duration = Duration::from_secs(60);
 const WAIT: Duration = Duration::from_secs(20);
 /// `npm view` 最多等多久（要上网）
 const NPM_WAIT: Duration = Duration::from_secs(30);
-/// agy 每运行一次留一个日志、从不清理（见 `agent::quota`）：不写
-const AGY_QUIET: &str = match cfg!(windows) {
-    true => "--log-file NUL",
-    false => "--log-file /dev/null",
+/// 丢掉输出的文件
+const NULL: &str = match cfg!(windows) {
+    true => "NUL",
+    false => "/dev/null",
 };
+
+/// `args` 前面加上不写日志的参数（程序表的 `no_log`）：agy 每运行一次留一个日志、从不清理。查版本、
+/// 登录状态、额度、模型都用它。
+pub(crate) fn quiet_args(program: Program, args: &str) -> String {
+    match program.setup.no_log {
+        Some(flag) => format!("{flag} {NULL} {args}"),
+        None => args.to_string(),
+    }
+}
 
 static KEPT_STATUS: Mutex<Option<(Instant, Programs)>> = Mutex::new(None);
 
-/// 四家的情况；`refresh` 时不用存着的。
+/// 列出的几家（[`listed`]）的情况；`refresh` 时不用存着的。
 pub fn status(refresh: bool) -> Programs {
     if !refresh
         && let Some((at, kept)) = KEPT_STATUS.locked().as_ref()
@@ -29,8 +39,8 @@ pub fn status(refresh: bool) -> Programs {
     {
         return kept.clone();
     }
-    let probes: Vec<_> = (ALL.iter())
-        .map(|&program| std::thread::spawn(move || probe(program)))
+    let probes: Vec<_> = listed()
+        .map(|program| std::thread::spawn(move || probe(program)))
         .collect();
     let node = std::thread::spawn(|| {
         (run("node", "--version", WAIT))
@@ -49,11 +59,7 @@ pub fn status(refresh: bool) -> Programs {
 }
 
 fn probe(program: Program) -> State {
-    let version_args = match program {
-        Program::Agy => format!("{AGY_QUIET} --version"),
-        _ => "--version".to_string(),
-    };
-    let version = (run(program.bin(), &version_args, WAIT))
+    let version = (run(program.bin(), &quiet_args(program, "--version"), WAIT))
         .filter(|out| out.code == Some(0))
         .map(|out| version_in(&out.text))
         .unwrap_or_default();
@@ -64,7 +70,7 @@ fn probe(program: Program) -> State {
         };
     }
     let latest = std::thread::spawn(move || {
-        let package = program.package()?;
+        let package = program.setup.npm?;
         let out = run("npm", &format!("view {package} version"), NPM_WAIT)?;
         (out.code == Some(0)).then(|| version_in(&out.text))
     });
@@ -77,25 +83,28 @@ fn probe(program: Program) -> State {
     }
 }
 
-/// 问登录了没有：Claude Code `auth status`、Codex `login status`、OpenCode `auth list`、Antigravity CLI
-/// 问一次额度（没有单独的命令）。
+/// 问登录了没有（程序表的 [`Check`]）：Claude Code `auth status`、Codex `login status`、OpenCode
+/// `auth list`、Antigravity CLI 问一次额度（没有单独的命令）。
 fn login_of(program: Program) -> Login {
-    let args = match program {
-        Program::Claude => "auth status --json".to_string(),
-        Program::Codex => "login status".to_string(),
-        // 不经常驻的服务（没开着的话会替用户拉起一个），用自己的
-        Program::Opencode => "auth list --standalone".to_string(),
-        Program::Agy => format!("{AGY_QUIET} usage --json"),
-    };
-    let Some(out) = run(program.bin(), &args, WAIT) else {
+    let Some(check) = program.setup.status else {
         return Login::Unknown;
     };
-    match program {
-        Program::Claude => claude_login(&out.text),
-        Program::Codex => codex_login(&out.text),
-        Program::Opencode if out.code == Some(0) => opencode_login(&out.text),
-        Program::Opencode => Login::Unknown,
-        Program::Agy => agy_login(out.code, &out.text),
+    let args = match check {
+        Check::Claude => "auth status --json",
+        Check::Codex => "login status",
+        // 不经常驻的服务（没开着的话会替用户拉起一个），用自己的
+        Check::OpenCode => "auth list --standalone",
+        Check::Agy => "usage --json",
+    };
+    let Some(out) = run(program.bin(), &quiet_args(program, args), WAIT) else {
+        return Login::Unknown;
+    };
+    match check {
+        Check::Claude => claude_login(&out.text),
+        Check::Codex => codex_login(&out.text),
+        Check::OpenCode if out.code == Some(0) => opencode_login(&out.text),
+        Check::OpenCode => Login::Unknown,
+        Check::Agy => agy_login(out.code, &out.text),
     }
 }
 

@@ -76,7 +76,7 @@ kuai session new --chat codex --cwd <dir> --name <name> '<task-description>' --w
 kuai session send <chat> '<follow-up>' --wait
 ```
 
-- `--chat` accepts `claude`, `codex`, `opencode`, `agy`, or the name of a preset that runs one of them.
+- `--chat` accepts a program that supports chat (`claude`, `codex`, `opencode`, `agy`, `qwen`, `kimi`, `copilot`) or a preset name.
 - `--wait` prints only what follows your message in the turn that contains it (with `--json`, one item per line, limited to that turn); replies to earlier queued messages or to messages from others are excluded. `--timeout` counts from sending the message.
 - Set the model with `--model`, reasoning effort with `--effort`, speed tier with `--tier`, and permission mode with `--mode`: `supervised` asks every time, `edits` auto-accepts edits, `plan` is read-only planning, `auto` is automatic, and `full` grants full access. Defaults: `full` for Claude (`auto` as root), `auto` for Codex and Antigravity, `edits` for OpenCode. Check what is available on this host with `kuai models <program-or-preset>`. `--chat` and `models` look up presets first, then program names.
 - State in the task description whether file changes are allowed and what may be changed. Use `--mode plan` if you only need findings (Codex has no plan mode; say in the task description that no changes are allowed).

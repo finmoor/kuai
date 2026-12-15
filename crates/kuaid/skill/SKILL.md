@@ -76,7 +76,7 @@ kuai session new --chat codex --cwd <目录> --name <名称> '<任务说明>' --
 kuai session send <对话> '<追问>' --wait
 ```
 
-- `--chat` 接 `claude`、`codex`、`opencode`、`agy` 或运行它们的预设名称。
+- `--chat` 接能开对话的程序（`claude`、`codex`、`opencode`、`agy`、`qwen`、`kimi`、`copilot`）或预设名称。
 - `--wait` 只输出这句话所在那一轮里它之后的内容（`--json` 时每行一条，同样只含这一轮）；排在前面的话、别人插的话的回复不算。`--timeout` 从发出消息算起。
 - `--model`、`--effort` 指定模型、思考深度，`--tier` 指定速度档，`--mode` 指定权限模式：`supervised` 每次询问、`edits` 自动接受修改、`plan` 规划（只读）、`auto` 自动、`full` 完全访问；默认 Claude 为 `full`（root 上为 `auto`），Codex、Antigravity 为 `auto`，OpenCode 为 `edits`。此主机可用的：`kuai models <程序或预设>`。`--chat` 和 `models` 先按预设找，再按程序名。
 - 任务说明中写明能否修改文件、修改范围；只要结论的用 `--mode plan`（Codex 没有，在任务说明中写明不得修改）。

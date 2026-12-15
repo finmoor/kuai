@@ -26,9 +26,6 @@ pub(super) fn open_scope(
     )?;
     let conn = Conn::join(shared, wire.outbox(open.scope), Some(root), Arc::new(|| {}));
     *conn.lang.locked() = lang;
-    shared
-        .events
-        .set_hidden(conn.id, Agent::hidden_for(&open.client, &open.agents));
     *conn.client.locked() = open.client;
     root.carrier.store(true, Ordering::Relaxed);
     scopes.insert(open.scope, (conn, Watchers::new()));

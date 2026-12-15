@@ -6,11 +6,13 @@
 //! 仓库列表和工作区（名字、有哪些仓库）1.14 起不在这里，保存在各台电脑上，见 `machines`。
 
 use fr_core::tf;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context as _, Result};
 use fr_core::i18n::{Language, tr};
+use fr_core::program::Program;
 use serde::{Deserialize, Serialize};
 
 use crate::machines::WorkspaceKey;
@@ -818,11 +820,11 @@ impl TermHub {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TermAlerts {
-    /// 各家 AI 程序静默超过几分钟、之后又没看过，算「待查看」（进标题栏的角标、提醒）
-    pub claude: u32,
-    pub codex: u32,
-    pub opencode: u32,
-    /// 别的 AI 程序（Gemini、Aider 这些，见 `term_board::AGENTS`）
+    /// AI 程序静默超过几分钟、之后又没看过，算「待查看」（进标题栏的角标、提醒）：分开设的几家
+    /// （[`TermAlerts::programs`]）按 id 存
+    #[serde(flatten)]
+    pub waits: BTreeMap<String, u32>,
+    /// 别的 AI 程序
     pub other: u32,
     /// 重开 Kuai、重新连上主机以后，标出离开期间有新输出的 AI 终端
     pub away: bool,
@@ -832,12 +834,11 @@ pub struct TermAlerts {
 
 impl Default for TermAlerts {
     fn default() -> Self {
-        use fr_core::session_state::Agent;
         TermAlerts {
-            claude: Agent::Claude.default_wait_minutes(),
-            codex: Agent::Codex.default_wait_minutes(),
-            opencode: Agent::OpenCode.default_wait_minutes(),
-            other: Agent::Other.default_wait_minutes(),
+            waits: (TermAlerts::programs())
+                .filter_map(|program| Some((program.id.to_string(), program.wait?)))
+                .collect(),
+            other: fr_core::program::OTHER_WAIT,
             away: true,
             last_line: false,
         }
@@ -845,15 +846,35 @@ impl Default for TermAlerts {
 }
 
 impl TermAlerts {
-    /// 这家 AI 程序静默多久算「待查看」。
-    pub fn wait(&self, agent: fr_core::session_state::Agent) -> std::time::Duration {
-        use fr_core::session_state::{Agent, wait_after};
-        wait_after(match agent {
-            Agent::Claude => self.claude,
-            Agent::Codex => self.codex,
-            Agent::OpenCode => self.opencode,
-            Agent::Other => self.other,
-        })
+    /// 静默超时分开设的几家：程序表里设了 `wait` 的。
+    pub fn programs() -> impl Iterator<Item = Program> {
+        Program::all().filter(|program| program.wait.is_some())
+    }
+
+    /// 程序 `id` 静默几分钟算「待查看」；None 是别的 AI 程序。
+    pub fn minutes(&self, id: Option<&str>) -> u32 {
+        let program = id.and_then(Program::by_id).filter(|p| p.wait.is_some());
+        match program {
+            Some(program) => {
+                (self.waits.get(program.id).copied()).unwrap_or_else(|| program.wait_minutes())
+            }
+            None => self.other,
+        }
+    }
+
+    pub fn set_minutes(&mut self, id: Option<&str>, minutes: u32) {
+        match id {
+            Some(id) => {
+                self.waits.insert(id.to_string(), minutes);
+            }
+            None => self.other = minutes,
+        }
+    }
+
+    /// 程序 `program` 静默多久算「待查看」。
+    pub fn wait(&self, program: Program) -> std::time::Duration {
+        let id = program.wait.map(|_| program.id);
+        fr_core::session_state::wait_after(self.minutes(id))
     }
 
     /// 设置里能选的分钟数
@@ -863,14 +884,10 @@ impl TermAlerts {
         *self == Self::default()
     }
 
-    /// 手改设置文件写了 0 这类：至少 1 分钟。
+    /// 手改设置文件写了 0 这类：至少 1 分钟。不分开设的程序去掉。
     pub(crate) fn normalize(&mut self) {
-        for minutes in [
-            &mut self.claude,
-            &mut self.codex,
-            &mut self.opencode,
-            &mut self.other,
-        ] {
+        (self.waits).retain(|id, _| Program::by_id(id).is_some_and(|p| p.wait.is_some()));
+        for minutes in self.waits.values_mut().chain([&mut self.other]) {
             *minutes = (*minutes).clamp(1, 24 * 60);
         }
     }
@@ -1178,12 +1195,9 @@ impl Settings {
             .map(|size| size.clamp(*CHAT_SIZES.start(), *CHAT_SIZES.end()));
         self.terminal.normalize();
         self.term_alerts.normalize();
-        // 预设列表里内置预设以前的命令换成现在的；换完和内置的一样就不存列表（同 `presets::edit`）
-        if let Some(list) = &mut self.terminal_presets {
-            crate::presets::upgrade_builtins(list);
-            if *list == crate::presets::builtins() {
-                self.terminal_presets = None;
-            }
+        // 和内置的一样就不存列表（同 `presets::edit`）
+        if self.terminal_presets.as_ref() == Some(&crate::presets::builtins()) {
+            self.terminal_presets = None;
         }
         // 2.1 以前「上次打开的目录」、映射记在主机名单里：挪进这台电脑的偏好
         for server in &mut self.old_servers {

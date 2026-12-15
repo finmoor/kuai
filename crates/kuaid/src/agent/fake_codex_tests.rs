@@ -71,7 +71,7 @@ impl Fake {
             .agents
             .open(
                 Open {
-                    agent: Agent::Codex,
+                    agent: Program::CODEX,
                     command: self.command.clone(),
                     key: "fake#1".into(),
                     cwd: self.cwd.to_string_lossy().into(),
@@ -350,7 +350,7 @@ fn 假_codex_新建会话页问模型_用同一个服务() {
         return;
     };
     let ask = fr_core::agent::CapsAsk {
-        agent: Agent::Codex,
+        agent: Program::CODEX,
         command: fake.command.clone(),
         refresh: true,
     };

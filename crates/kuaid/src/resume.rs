@@ -16,6 +16,7 @@ use std::io::{BufRead as _, BufReader, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use fr_core::program::{Program, Server};
 use serde::Deserialize;
 
 use crate::term::Procs;
@@ -245,11 +246,12 @@ pub(crate) fn opencode_session(
 /// 服务，会话就在哪），一个参数一项。它自己起的服务（`serve`）也叫 opencode，先认界面那个。没有在跑的、
 /// 查不到程序路径的是 None（不按名字去找别的 opencode）。
 fn opencode_process(procs: &Procs, shell: u32) -> Option<(PathBuf, Vec<String>)> {
+    let service = opencode_server()?.service;
     let (pid, args) = crate::term::descendants(procs, shell)
         .into_iter()
-        .filter(|pid| program_name(*pid).as_deref() == Some("opencode"))
+        .filter(|pid| program_name(*pid).as_deref() == Some(Program::OPENCODE.bin()))
         .map(|pid| (pid, crate::term::process_args(pid)))
-        .min_by_key(|(_, args)| args.get(1).is_some_and(|sub| sub == "serve"))?;
+        .min_by_key(|(_, args)| args.get(1).is_some_and(|sub| sub == service))?;
     let program = PathBuf::from(image(pid)?);
     Some((program, service_flags(&args)))
 }
@@ -257,20 +259,27 @@ fn opencode_process(procs: &Procs, shell: u32) -> Option<(PathBuf, Vec<String>)>
 /// OpenCode 命令行 `args` 里要照带的 `--standalone`、`--server <网址>`。
 fn service_flags(args: &[String]) -> Vec<String> {
     let mut flags = Vec::new();
-    if args.iter().any(|arg| arg == "--standalone") {
-        flags.push("--standalone".to_string());
+    let Some(server) = opencode_server() else {
+        return flags;
+    };
+    if args.iter().any(|arg| arg == server.standalone) {
+        flags.push(server.standalone.to_string());
     }
-    let server = (args.iter())
-        .position(|arg| arg == "--server")
+    let prefix = format!("{}=", server.url);
+    let url = (args.iter())
+        .position(|arg| arg == server.url)
         .and_then(|at| args.get(at + 1))
         .cloned()
-        .or_else(|| {
-            (args.iter()).find_map(|arg| arg.strip_prefix("--server=").map(str::to_string))
-        });
-    if let Some(url) = server {
-        flags.extend(["--server".to_string(), url]);
+        .or_else(|| (args.iter()).find_map(|arg| arg.strip_prefix(&prefix).map(str::to_string)));
+    if let Some(url) = url {
+        flags.extend([server.url.to_string(), url]);
     }
     flags
+}
+
+/// 程序表里 OpenCode 连服务的参数。
+fn opencode_server() -> Option<&'static Server> {
+    Program::OPENCODE.spec().term.server.as_ref()
 }
 
 /// 进程的程序名（小写，去掉 `.exe`）。
