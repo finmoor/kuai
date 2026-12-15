@@ -1,0 +1,32 @@
+/* 原型里没有的：真的输入框、终端的容器、空着的主区 */
+button:disabled { opacity: .5; cursor: default; }
+a { color: var(--acc-t); cursor: pointer; }
+input.field { outline: none; width: 100%; }
+input.field:focus { border-color: var(--acc); }
+input.field::placeholder { color: var(--dim); }
+.lg input.field.f2 { height: 40px; }
+.lg input.field.code { font: 15px var(--mono); letter-spacing: .08em; text-align: center; }
+.lg .btn.pri { border: 0; }
+.empty { flex: 1; display: grid; place-items: center; color: var(--dim); font-size: 14px; }
+.hd .tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.termwrap { flex: 1; min-height: 0; margin: 0 12px 12px; position: relative; display: flex; background: var(--term); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.termwrap .term { flex: 1; min-width: 0; margin: 0; border: 0; border-radius: 0; padding: 10px 4px 6px 14px; white-space: normal; }
+.termwrap:fullscreen { margin: 0; border: 0; border-radius: 0; }
+.termwrap .xterm { height: 100%; }
+.termwrap .xterm-viewport { background: transparent !important; }
+.keypop { right: 10px; top: 6px; width: 330px; }
+.ended { position: absolute; left: 0; right: 0; bottom: 0; padding: 8px 16px; font-size: 13px; color: var(--mute); background: var(--side); border-top: 1px solid var(--line); }
+
+/* 左栏：状态的几种颜色、仓库的色块 */
+.st.bad { color: var(--del); }
+.st.new { color: var(--acc-t); }
+.sr.unread .nm { font-weight: 600; }
+.rr { cursor: default; }
+.rr .cv2 { width: 16px; height: 16px; color: var(--mute); }
+.av.hue0 { background: rgba(244,114,128,.18); color: #f87185; }
+.av.hue1 { background: rgba(96,165,250,.18); color: #60a5fa; }
+.av.hue2 { background: rgba(167,139,250,.18); color: #a78bfa; }
+.av.hue3 { background: rgba(251,191,36,.16); color: #fbbf24; }
+.av.hue4 { background: rgba(52,211,153,.16); color: #34d399; }
+.av.hue5 { background: rgba(34,211,238,.16); color: #22d3ee; }

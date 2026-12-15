@@ -1,0 +1,209 @@
+// 终端会话：kuaid 发来的是原始输出（接上时先发一段还原屏幕的），交给 xterm.js 画；键盘输入原样发回。
+import { FitAddon } from "@xterm/addon-fit";
+import { Terminal, type ITheme } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { bytes, type Stream } from "./conn";
+import { Icon } from "./icons";
+import { t, tf } from "./i18n";
+import { connection, generation, type SessionRow } from "./state";
+import { isLight, theme } from "./theme";
+
+/** 终端流的第一条。`restore`：后面紧跟着的还原屏幕用的输出分几段、每段多少字节。 */
+interface Opened {
+  term: string;
+  restore?: number[];
+}
+
+/** 终端流的最后一条：程序结束了。 */
+interface Exit {
+  exit?: number | null;
+  reason?: string | null;
+}
+
+function palette(): ITheme {
+  const css = getComputedStyle(document.documentElement);
+  const pick = (name: string) => css.getPropertyValue(name).trim();
+  const light = isLight();
+  return {
+    background: pick("--term"),
+    foreground: pick("--t-fg"),
+    cursor: pick("--t-fg"),
+    cursorAccent: pick("--term"),
+    selectionBackground: light ? "rgba(47,91,216,.22)" : "rgba(138,170,255,.28)",
+    // 16 色照桌面端的深浅两套
+    black: light ? "#27272a" : "#1c1c1e",
+    red: light ? "#dc2626" : "#f87171",
+    green: light ? "#16a34a" : "#4ade80",
+    yellow: light ? "#b45309" : "#fbbf24",
+    blue: light ? "#2563eb" : "#60a5fa",
+    magenta: light ? "#9333ea" : "#c084fc",
+    cyan: light ? "#0891b2" : "#22d3ee",
+    white: light ? "#52525b" : "#d4d4d4",
+    brightBlack: light ? "#71717a" : "#8b8b8b",
+    brightRed: light ? "#ef4444" : "#fca5a5",
+    brightGreen: light ? "#22c55e" : "#86efac",
+    brightYellow: light ? "#d97706" : "#fde68a",
+    brightBlue: light ? "#3b82f6" : "#93c5fd",
+    brightMagenta: light ? "#a855f7" : "#d8b4fe",
+    brightCyan: light ? "#06b6d4" : "#67e8f9",
+    brightWhite: light ? "#18181b" : "#fafafa",
+  };
+}
+
+/** 浏览器自己占着、终端里按不出来的键：从菜单发。键名同 `term.keys`。 */
+const BROWSER_KEYS = ["Ctrl+W", "Ctrl+T", "Ctrl+N", "Ctrl+Tab", "Ctrl+Shift+T", "Ctrl+Shift+N", "F5", "F11", "F12"];
+
+export function TermView(props: { row: SessionRow }) {
+  const id = props.row.id;
+  const box = useRef<HTMLDivElement>(null);
+  const term = useRef<Terminal | null>(null);
+  const [ended, setEnded] = useState<string | null>(null);
+  const [keys, setKeys] = useState(false);
+  const round = generation.value;
+
+  // 终端本身只建一次；每连上一次重新接（画面由 kuaid 还原）
+  useEffect(() => {
+    const terminal = new Terminal({
+      fontFamily: '"Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace',
+      fontSize: Number(localStorage.getItem("kuai.term.size")) || 14,
+      lineHeight: 1.2,
+      cursorBlink: true,
+      scrollback: 10000,
+      allowProposedApi: true,
+      theme: palette(),
+    });
+    const fit = new FitAddon();
+    terminal.loadAddon(fit);
+    terminal.open(box.current!);
+    fit.fit();
+    term.current = terminal;
+    const send = (data: string | Uint8Array) => {
+      const payload = typeof data === "string" ? bytes(data) : data;
+      connection()?.send("term.input", { term: id }, payload);
+    };
+    const typed = terminal.onData(send);
+    const binary = terminal.onBinary((data) => send(Uint8Array.from(data, (char) => char.charCodeAt(0))));
+    const resized = terminal.onResize(({ cols, rows }) => {
+      connection()?.send("term.resize", { term: id, cols, rows });
+    });
+    const watch = new ResizeObserver(() => fit.fit());
+    watch.observe(box.current!);
+    terminal.focus();
+    return () => {
+      watch.disconnect();
+      typed.dispose();
+      binary.dispose();
+      resized.dispose();
+      terminal.dispose();
+      term.current = null;
+    };
+  }, [id]);
+
+  useEffect(() => {
+    if (term.current) term.current.options.theme = palette();
+  }, [theme.value]);
+
+  useEffect(() => {
+    const terminal = term.current;
+    const conn = connection();
+    if (!terminal || !conn) return;
+    setEnded(null);
+    // 还原屏幕用的几段：一段收齐了才一起画（慢线路上照着一块块画，看到的是从头滚下来）
+    let restore: number[] = [];
+    let held: Uint8Array[] = [];
+    let got = 0;
+    const draw = (payload: Uint8Array) => {
+      while (payload.length > 0 && restore.length > 0) {
+        const want = restore[0] - got;
+        const part = payload.subarray(0, want);
+        held.push(part);
+        got += part.length;
+        payload = payload.subarray(part.length);
+        if (got < restore[0]) return;
+        // 第二段开头带着终端重置：前一段只是先垫上的屏幕
+        for (const piece of held) terminal.write(piece);
+        restore = restore.slice(1);
+        held = [];
+        got = 0;
+      }
+      if (payload.length > 0) terminal.write(payload);
+    };
+    let first = true;
+    const stream: Stream = conn.stream(
+      "term.attach",
+      { term: id, cols: terminal.cols, rows: terminal.rows },
+      (head, payload) => {
+        if (first) {
+          first = false;
+          terminal.reset();
+          restore = ((head.result as Opened | undefined)?.restore ?? []).filter((size) => size > 0);
+        }
+        draw(payload);
+      },
+    );
+    stream.done.then(
+      ({ head }) => {
+        const exit = (head.result ?? {}) as Exit;
+        setEnded(
+          exit.reason ||
+            (exit.exit == null ? t("会话已结束") : tf("会话已结束 · 退出码 {code}", { code: exit.exit })),
+        );
+      },
+      () => undefined,
+    );
+    return () => stream.cancel();
+  }, [id, round]);
+
+  const press = (key: string) => {
+    setKeys(false);
+    void connection()
+      ?.call("term.keys", { term: id, keys: [key] })
+      .catch(() => undefined);
+    term.current?.focus();
+  };
+
+  return (
+    <>
+      <div class="hd">
+        <span class="tt">{props.row.title}</span>
+        <span class="sp" />
+        <button class={`ib ${keys ? "on" : ""}`} title={t("发送按键")} onClick={() => setKeys(!keys)}>
+          <Icon name="kbd" />
+        </button>
+        <button class="ib" title={t("全屏")} onClick={() => void fullscreen(box.current!, term.current)}>
+          <Icon name="full" />
+        </button>
+      </div>
+      <div class="termwrap">
+        <div class="term" ref={box} />
+        {keys && (
+          <div class="pop keypop">
+            <h4>{t("发送按键")}</h4>
+            <div class="keys">
+              {BROWSER_KEYS.map((key) => (
+                <button key={key} onClick={() => press(key)}>
+                  {key}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {ended && <div class="ended">{ended}</div>}
+      </div>
+    </>
+  );
+}
+
+/** 全屏：浏览器占着的键（Ctrl+W、Ctrl+T）也进终端（支持键盘锁定的浏览器），长按 Esc 退出。 */
+async function fullscreen(box: HTMLElement, terminal: Terminal | null): Promise<void> {
+  const wrap = box.parentElement!;
+  try {
+    await wrap.requestFullscreen();
+    const keyboard = (navigator as Navigator & { keyboard?: { lock?: () => Promise<void> } }).keyboard;
+    await keyboard?.lock?.();
+  } catch {
+    // 不让全屏的浏览器：照旧
+  }
+  terminal?.focus();
+}

@@ -1,0 +1,18 @@
+import { render } from "preact";
+import "./styles.css";
+import "./app.css";
+import { Login } from "./Login";
+import { Shell } from "./Shell";
+import { account, start } from "./state";
+import { applyTheme } from "./theme";
+
+function App() {
+  const state = account.value;
+  if (state.phase === "loading") return <div class="login" />;
+  if (state.phase === "guest") return <Login guest={state.guest} />;
+  return <Shell me={state.me} />;
+}
+
+applyTheme();
+render(<App />, document.getElementById("app")!);
+void start();

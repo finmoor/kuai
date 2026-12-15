@@ -4661,5 +4661,21 @@
   "网页访问：已开启 · 未在监听": "Web access: on · not listening",
   "网页访问：未开启": "Web access: off",
   "账号：{user}": "Account: {user}",
-  "默认 5824": "Default 5824"
+  "默认 5824": "Default 5824",
+  "Kuai 已更新至 {version}": "Kuai updated to {version}",
+  "{what} · 剩余 {n} 次": "{what} · {n} attempts left",
+  "会话已结束 · 退出码 {code}": "Session ended · exit code {code}",
+  "使用密码": "Use password",
+  "使用登录码": "Use a sign-in code",
+  "全屏": "Full screen",
+  "发送按键": "Send keys",
+  "密码错误": "Incorrect password",
+  "尝试次数过多，请 {n} 分钟后重试": "Too many attempts. Try again in {n} minutes.",
+  "无法连接主机": "Cannot connect to the host",
+  "登录 {host}": "Sign in to {host}",
+  "登录码": "Sign-in code",
+  "登录码无效或已过期": "Code is invalid or expired",
+  "立即重试": "Retry now",
+  "账号": "Account",
+  "连接已断开 · 正在重新连接… 第 {n} 次": "Disconnected · reconnecting… attempt {n}"
 }
