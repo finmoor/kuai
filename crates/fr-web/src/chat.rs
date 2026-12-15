@@ -225,6 +225,13 @@ pub enum TodoMark {
     Done,
 }
 
+/// 对话里附的一张图。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ImageRef {
+    pub id: String,
+    pub name: String,
+}
+
 /// 对话里的一行。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -232,7 +239,8 @@ pub enum ChatRow {
     User {
         key: String,
         text: String,
-        images: u32,
+        /// 附的图：`chat.image` 用 `id` 取
+        images: Vec<ImageRef>,
     },
     /// 结束了的一轮的过程折成的一行：「用时 1 分 12 秒」，点开是 `steps`
     Fold {
@@ -370,6 +378,18 @@ pub struct ChatInfo {
     /// 前面还有更早的对话；`loading_older`：正在读
     pub older: bool,
     pub loading_older: bool,
+    /// 上下文用了多少、一共多少（token）；程序没报是 0
+    pub context_used: u64,
+    pub context_max: u64,
+    /// `/` 菜单列的命令和技能
+    pub commands: Vec<CommandView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CommandView {
+    pub name: String,
+    pub detail: String,
+    pub hint: String,
 }
 
 /// 一种权限模式。
@@ -662,7 +682,12 @@ fn rows_of(state: &ChatState) -> Vec<ChatRow> {
             rows.push(ChatRow::User {
                 key: items[head].id.clone(),
                 text: text.clone(),
-                images: images.len() as u32,
+                images: (images.iter())
+                    .map(|image| ImageRef {
+                        id: image.id.clone(),
+                        name: image.name.clone(),
+                    })
+                    .collect(),
             });
         }
         if turn.end == End::Running {
@@ -1142,6 +1167,15 @@ fn info_of(state: &ChatState) -> ChatInfo {
         },
         older: chat.first > 0,
         loading_older: state.older,
+        context_used: info.context.as_ref().map_or(0, |context| context.used),
+        context_max: info.context.as_ref().map_or(0, |context| context.max),
+        commands: (chat.caps.commands.iter())
+            .map(|command| CommandView {
+                name: command.name.clone(),
+                detail: command.detail.clone(),
+                hint: command.hint.clone(),
+            })
+            .collect(),
     }
 }
 

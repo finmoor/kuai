@@ -21,14 +21,17 @@ export function setLang(next: Lang): void {
   document.documentElement.lang = next;
 }
 
-/** 一句界面文字。 */
+/** 一句界面文字。同一句中文在两处英文不同的，后面用 `|` 带上是哪一处（「标准|速度」）。 */
 export function t(text: string): string {
-  return lang.value === "en" ? (english[text] ?? text) : text;
+  if (lang.value === "en") return english[text] ?? text.split("|")[0];
+  return text.split("|")[0];
 }
 
-/** 带 `{名字}` 的一句。 */
+/** 带 `{名字}` 的一句。英文里 `{n|file|files}` 照 `n` 是不是 1 选一个。 */
 export function tf(text: string, args: Record<string, string | number>): string {
-  return t(text).replace(/\{(\w+)\}/g, (whole, name: string) =>
-    name in args ? String(args[name]) : whole,
-  );
+  return t(text).replace(/\{(\w+)(?:\|([^|}]*)\|([^}]*))?\}/g, (whole, name: string, one?: string, many?: string) => {
+    if (!(name in args)) return whole;
+    if (one === undefined) return String(args[name]);
+    return Number(args[name]) === 1 ? one : (many ?? "");
+  });
 }

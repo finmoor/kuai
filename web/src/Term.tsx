@@ -2,11 +2,13 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { bytes, type Stream } from "./conn";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { connection, generation, type SessionRow } from "./state";
+import { call, connection, generation } from "./state";
+import { attempt } from "./ui";
 import { isLight, theme } from "./theme";
 
 /** 终端流的第一条。`restore`：后面紧跟着的还原屏幕用的输出分几段、每段多少字节。 */
@@ -54,8 +56,27 @@ function palette(): ITheme {
 /** 浏览器自己占着、终端里按不出来的键：从菜单发。键名同 `term.keys`。 */
 const BROWSER_KEYS = ["Ctrl+W", "Ctrl+T", "Ctrl+N", "Ctrl+Tab", "Ctrl+Shift+T", "Ctrl+Shift+N", "F5", "F11", "F12"];
 
-export function TermView(props: { row: SessionRow }) {
-  const id = props.row.id;
+function options() {
+  return {
+    fontFamily: '"Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace',
+    fontSize: Number(localStorage.getItem("kuai.term.size")) || 14,
+    lineHeight: 1.2,
+    scrollback: 10000,
+    allowProposedApi: true,
+    theme: palette(),
+  };
+}
+
+/**
+ * 一个开着的终端。`head`：顶栏怎么画，给它终端自己的两个按钮（发送按键、全屏）。
+ * `asleep`：休眠了（程序结束了、画面留着），点「继续」恢复。
+ */
+export function TermView(props: {
+  id: string;
+  asleep?: boolean;
+  head: (buttons: ComponentChildren) => ComponentChildren;
+}) {
+  const id = props.id;
   const box = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   const [ended, setEnded] = useState<string | null>(null);
@@ -64,15 +85,7 @@ export function TermView(props: { row: SessionRow }) {
 
   // 终端本身只建一次；每连上一次重新接（画面由 kuaid 还原）
   useEffect(() => {
-    const terminal = new Terminal({
-      fontFamily: '"Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace',
-      fontSize: Number(localStorage.getItem("kuai.term.size")) || 14,
-      lineHeight: 1.2,
-      cursorBlink: true,
-      scrollback: 10000,
-      allowProposedApi: true,
-      theme: palette(),
-    });
+    const terminal = new Terminal({ ...options(), cursorBlink: true });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(box.current!);
@@ -86,6 +99,8 @@ export function TermView(props: { row: SessionRow }) {
     const binary = terminal.onBinary((data) => send(Uint8Array.from(data, (char) => char.charCodeAt(0))));
     const resized = terminal.onResize(({ cols, rows }) => {
       connection()?.send("term.resize", { term: id, cols, rows });
+      // 新开的终端照这个大小开
+      localStorage.setItem("kuai.term.view", `${cols}x${rows}`);
     });
     const watch = new ResizeObserver(() => fit.fit());
     watch.observe(box.current!);
@@ -165,16 +180,16 @@ export function TermView(props: { row: SessionRow }) {
 
   return (
     <>
-      <div class="hd">
-        <span class="tt">{props.row.title}</span>
-        <span class="sp" />
-        <button class={`ib ${keys ? "on" : ""}`} title={t("发送按键")} onClick={() => setKeys(!keys)}>
-          <Icon name="kbd" />
-        </button>
-        <button class="ib" title={t("全屏")} onClick={() => void fullscreen(box.current!, term.current)}>
-          <Icon name="full" />
-        </button>
-      </div>
+      {props.head(
+        <>
+          <button class={`ib ${keys ? "on" : ""}`} title={t("发送按键")} onClick={() => setKeys(!keys)}>
+            <Icon name="kbd" />
+          </button>
+          <button class="ib" title={t("全屏")} onClick={() => void fullscreen(box.current!, term.current)}>
+            <Icon name="full" />
+          </button>
+        </>,
+      )}
       <div class="termwrap">
         <div class="term" ref={box} />
         {keys && (
@@ -189,9 +204,45 @@ export function TermView(props: { row: SessionRow }) {
             </div>
           </div>
         )}
-        {ended && <div class="ended">{ended}</div>}
+        {ended && !props.asleep && <div class="ended">{ended}</div>}
+        {props.asleep && (
+          <div class="ended">
+            {t("已休眠")}
+            <button class="btn" onClick={() => void attempt(() => call("term.wake", { id }))}>
+              {t("继续")}
+            </button>
+          </div>
+        )}
       </div>
     </>
+  );
+}
+
+/** 存下来的一屏（归档、定时任务跑完的画面）：只看，能往回翻。`bytes` 还没读到是 null。 */
+export function StillTerm(props: { bytes: Uint8Array | null; cols: number; rows: number }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!props.bytes) return;
+    const terminal = new Terminal({
+      ...options(),
+      cols: props.cols,
+      rows: props.rows,
+      disableStdin: true,
+      cursorInactiveStyle: "none",
+    });
+    terminal.open(box.current!);
+    terminal.write(props.bytes);
+    return () => terminal.dispose();
+  }, [props.bytes, props.cols, props.rows, theme.value]);
+  return (
+    <div class="termwrap still">
+      <div class="term" ref={box} />
+      {!props.bytes && (
+        <div class="empty in">
+          <i class="spin" />
+        </div>
+      )}
+    </div>
   );
 }
 
