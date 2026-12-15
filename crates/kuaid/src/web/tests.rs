@@ -169,7 +169,8 @@ fn read_reply(reader: &mut BufReader<TcpStream>) -> Reply {
         (reply.header("content-length")).map_or(0, |length| length.parse().unwrap());
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
-    reply.body = String::from_utf8(body).unwrap();
+    // 打包过网页的，页面文件是压好的（gzip），不是文字
+    reply.body = String::from_utf8_lossy(&body).into_owned();
     reply
 }
 

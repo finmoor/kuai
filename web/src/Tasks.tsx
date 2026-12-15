@@ -5,7 +5,7 @@ import { Head } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { toolIcon } from "./Shell";
-import { call, connection, core, generation, go, listed, see, tasks, type RunView, type TaskView } from "./state";
+import { call, connection, core, generation, go, sessionInfo, tasks, type RunView, type TaskView } from "./state";
 import { TaskEdit } from "./TaskEdit";
 import { StillTerm, TermView } from "./Term";
 import { attempt, confirm, fail, Item, Popup, reason, Switch } from "./ui";
@@ -194,6 +194,39 @@ function RunPage(props: { task: TaskView; run: RunView }) {
   const [screen, setScreen] = useState(!run.answer);
   const title = `${task.name} · ${run.at}`;
   const sub = [run.label, run.took].filter(Boolean).join(" · ");
+  // 「继续对话」开的对话算这次运行的：原地接着聊，不进会话列表；转为普通会话后才挪过去
+  if (run.chat) {
+    const chat = run.chat;
+    const end = async () => {
+      const sure = await confirm({
+        title: t("结束此对话？"),
+        body: t("结束后仍可从这次运行继续对话。"),
+        action: t("结束"),
+        danger: true,
+      });
+      if (sure) void attempt(() => call("session.close", { id: chat }));
+    };
+    const detach = async () => {
+      const sure = await confirm({
+        title: tf("将「{name}」转为普通会话？", { name: task.name }),
+        action: t("转为普通会话"),
+      });
+      if (sure) void attempt(() => call("task.apply", { ops: [{ op: "detach", run: run.id }] }));
+    };
+    return (
+      <>
+        <Head back={back} title={title} sub={sub}>
+          <button class="btn" onClick={() => void detach()}>
+            {t("转为普通会话")}
+          </button>
+          <button class="btn" onClick={() => void end()}>
+            {t("结束")}
+          </button>
+        </Head>
+        <ChatPane key={chat} source={{ kind: "live", id: chat, cwd: sessionInfo(chat)?.cwd ?? "" }} />
+      </>
+    );
+  }
   if (run.term) {
     return (
       <TermView
@@ -213,12 +246,10 @@ function RunPage(props: { task: TaskView; run: RunView }) {
       />
     );
   }
+  // 开出来的对话算这次运行的：主机把运行记录推过来以后，这一页原地换成对话
   const resume = async () => {
     try {
-      const { id } = await call<{ id: string }>("task.continue", { run: run.id });
-      await listed(id);
-      see(id);
-      go(`/s/${encodeURIComponent(id)}`);
+      await call("task.continue", { run: run.id });
     } catch (err) {
       fail(tf("无法继续对话：{err}", { err: reason(err) }));
     }
@@ -236,12 +267,12 @@ function RunPage(props: { task: TaskView; run: RunView }) {
             </button>
           </span>
         )}
-        {run.chat != null ? (
-          <button class="btn" onClick={() => go(`/s/${encodeURIComponent(run.chat!)}`)}>
+        {run.moved_chat != null ? (
+          <button class="btn" onClick={() => go(`/s/${encodeURIComponent(run.moved_chat!)}`)}>
             {t("打开对话")}
           </button>
         ) : run.can_continue ? (
-          <button class="btn" title={t("在新会话中继续")} onClick={() => void resume()}>
+          <button class="btn" onClick={() => void resume()}>
             {t("继续对话")}
           </button>
         ) : (
