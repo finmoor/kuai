@@ -217,7 +217,8 @@ pub fn trouble(brief: Option<&crate::agent::Brief>) -> Option<&'static str> {
     }
 }
 
-/// 状态写成一个词（行尾、标签、提示里）：静默的、待查看的带上多久。等人看的休眠会话照样写待查看。
+/// 状态写成一个词（行尾、标签、提示里）：静默的、有新回复的带上多久。等人看的休眠会话照样写有新回复。
+/// 等确认、等回答的由调用方先写（这里只看得到状态）。
 pub fn words(look: &Look) -> String {
     if !look.online {
         return tr("状态未知").to_string();
@@ -237,8 +238,8 @@ pub fn words(look: &Look) -> String {
     }
     match (look.state, look.quiet_for) {
         (TermState::Running, _) => tr("运行中").to_string(),
-        (TermState::Waiting, Some(quiet)) => tf!("待查看 · {span}", span = span(quiet)),
-        (TermState::Waiting, None) => tr("待查看").to_string(),
+        (TermState::Waiting, Some(quiet)) => tf!("有新回复 · {span}前", span = span(quiet)),
+        (TermState::Waiting, None) => tr("有新回复").to_string(),
         (TermState::Quiet, Some(quiet)) => tf!("静默 {span}", span = span(quiet)),
         (TermState::Quiet, None) => tr("静默").to_string(),
         (TermState::Idle, _) if look.handed => tr("已转交").to_string(),

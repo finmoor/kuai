@@ -38,6 +38,45 @@ const STYLE: Flags = Flags::INVERSE
     .union(Flags::HIDDEN)
     .union(Flags::STRIKEOUT);
 
+/// 行两头要去掉的：空白、制表线和方块字符（全屏程序爱画框）。
+fn edge(c: char) -> bool {
+    c.is_whitespace() || ('\u{2500}'..='\u{259f}').contains(&c)
+}
+
+/// Codex 的工具调用那一行：「• Ran cargo test」「• Explored」「• Edited a.rs (+3 -1)」。
+const CODEX_TOOLS: &[&str] = &[
+    "Ran ",
+    "Running ",
+    "Explored",
+    "Exploring",
+    "Edited ",
+    "Added ",
+    "Deleted ",
+    "Read ",
+    "Searched ",
+    "Listed ",
+    "Called ",
+    "Calling ",
+    "Updated Plan",
+    "Waiting for ",
+    "Working (",
+];
+
+/// 回复符号开头的这一行（`text`，`below` 是下面紧挨着的一行）是工具调用，不是文字回复：下面是工具的
+/// 结果（Claude Code 的「⎿」、Codex 的「└」），收起来的（「ctrl+o to expand」），Claude Code 的
+/// 「● Bash(…)」「● 服务 - 工具 (MCP)(…)」，Codex 的 [`CODEX_TOOLS`]。
+fn tool_call(text: &str, below: &str) -> bool {
+    if below.starts_with(['\u{23bf}', '\u{2514}']) || text.contains("to expand)") {
+        return true;
+    }
+    let rest = text.chars().skip(1).collect::<String>();
+    let rest = rest.trim_start();
+    let named = rest.split_once('(').is_some_and(|(head, _)| {
+        !head.is_empty() && head.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    });
+    named || rest.contains("(MCP)(") || CODEX_TOOLS.iter().any(|verb| rest.starts_with(verb))
+}
+
 /// 几行几列。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Size {
@@ -336,13 +375,41 @@ impl Screen {
         }
     }
 
+    /// AI 助手最后一段文字回复的头一行，去掉开头的符号（列表、通知里给人看）：光标上面（光标在第一行
+    /// 时整屏）从下往上第一条回复（[`is_reply`]），跳过工具调用（[`tool_call`]）。没有是空的。
+    pub fn reply_text(&self) -> String {
+        let cursor = self.term.grid().cursor.point.line.0;
+        let end = match cursor > 0 {
+            true => cursor as usize,
+            false => self.term.grid().screen_lines(),
+        };
+        // 下面紧挨着的一行（只去两头的空白）：工具调用下面是它的结果
+        let mut below = String::new();
+        for raw in self.lines(end) {
+            let line = raw.trim();
+            let text = line.trim_matches(edge);
+            if is_reply(text) && !tool_call(text, &below) {
+                let body = text.chars().skip(1).collect::<String>();
+                return body.trim().chars().take(LAST_TEXT).collect();
+            }
+            below = line.to_string();
+        }
+        String::new()
+    }
+
     /// 屏幕上第 `end` 行以上有字的行，从下往上：太长折到下一行的连起来算一行，跳过空行和只有框线
     /// 的行，去掉两头的空白和框线（全屏程序爱画框），每行最多 [`LAST_TEXT`] 个字。
     fn texts(&self, end: usize) -> impl Iterator<Item = String> + '_ {
+        self.lines(end).filter_map(|text| {
+            let text = text.trim_matches(edge);
+            (!text.is_empty()).then(|| text.chars().take(LAST_TEXT).collect())
+        })
+    }
+
+    /// 屏幕上第 `end` 行以上的行，从下往上，原样：太长折到下一行的连起来算一行。
+    fn lines(&self, end: usize) -> impl Iterator<Item = String> + '_ {
         let grid = self.term.grid();
         let columns = grid.columns();
-        // 制表线和方块字符
-        let edge = |c: char| c.is_whitespace() || ('\u{2500}'..='\u{259f}').contains(&c);
         let row_text = move |line: usize| -> String {
             let row = &grid[Line(line as i32)];
             (0..columns)
@@ -364,19 +431,16 @@ impl Screen {
         };
         let mut line = end.min(grid.screen_lines());
         std::iter::from_fn(move || {
-            while line > 0 {
-                line -= 1;
-                let mut text = row_text(line);
-                while line > 0 && wraps(line - 1) {
-                    line -= 1;
-                    text.insert_str(0, &row_text(line));
-                }
-                let text = text.trim_matches(edge);
-                if !text.is_empty() {
-                    return Some(text.chars().take(LAST_TEXT).collect());
-                }
+            if line == 0 {
+                return None;
             }
-            None
+            line -= 1;
+            let mut text = row_text(line);
+            while line > 0 && wraps(line - 1) {
+                line -= 1;
+                text.insert_str(0, &row_text(line));
+            }
+            Some(text)
         })
     }
 
@@ -1154,6 +1218,40 @@ mod tests {
         let top = screen("first\r\nsecond\x1b[1;1H");
         assert_eq!(top.summary_text(false), "second");
         assert_eq!(screen("").summary_text(true), "");
+    }
+
+    #[test]
+    fn 最后一段文字回复_跳过工具调用() {
+        let screen = |text: &str| {
+            let mut screen = Screen::new(Size::new(60, 16));
+            screen.advance(text.as_bytes());
+            screen
+        };
+        // Claude Code：回复在工具调用上面，下面是输入框和状态栏
+        let claude = screen(concat!(
+            "\u{25cf} 先看一下测试。\r\n\r\n",
+            "\u{25cf} Bash(cargo test)\r\n  \u{23bf}  test result: ok\r\n\r\n",
+            "\u{25cf} 测试全部通过，已推送。\r\n  第二行\r\n\r\n",
+            "\u{25cf} Read 2 files (ctrl+o to expand)\r\n\r\n",
+            "\u{25cf} chrome - tabs (MCP)(profile: 1)\r\n\r\n",
+            "\u{2500}\u{2500}\u{2500}\u{2500}\r\n\u{276f} \r\n\u{2500}\u{2500}\u{2500}\u{2500}\r\n",
+            "  ? for shortcuts",
+            "\x1b[2A\x1b[3G"
+        ));
+        assert_eq!(claude.reply_text(), "测试全部通过，已推送。");
+        // Codex：「• Ran」「• Edited」是工具调用
+        let codex = screen(concat!(
+            "\u{2022} 改好了，测试通过。\r\n\r\n",
+            "\u{2022} Ran git status\r\n  \u{2514} ?? a.txt\r\n\r\n",
+            "\u{2022} Edited a.rs (+1 -1)\r\n    1 fn main() {}\r\n\r\n",
+            "\u{203a} Ask Codex to do anything\r\n",
+            "\x1b[1A\x1b[3G"
+        ));
+        assert_eq!(codex.reply_text(), "改好了，测试通过。");
+        // 只有工具调用、没有回复：空的
+        let tools = screen("\u{25cf} Bash(ls)\r\n  \u{23bf}  a\r\n\u{276f} ");
+        assert_eq!(tools.reply_text(), "");
+        assert_eq!(screen("$ ls\r\na b\r\n$ ").reply_text(), "");
     }
 
     #[test]

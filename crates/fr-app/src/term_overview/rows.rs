@@ -59,14 +59,9 @@ impl TermOverview {
         cx.notify();
     }
 
-    /// 格头前面圆点的颜色。
+    /// 格头前面圆点的颜色：要人处理的警示色（出错的红色），有新回复、运行中主色。
     pub(super) fn dot_color(row: &Row, cx: &App) -> Hsla {
-        let theme = cx.theme();
-        match (row.wants_look(), row.online && row.alive, row.state) {
-            (true, _, _) => theme.warning,
-            (false, true, TermState::Running) => theme.primary,
-            _ => theme.muted_foreground,
-        }
+        fr_term::term_look::state_color(row, cx)
     }
 
     /// 鼠标停在一个终端上时的提示：叫什么、哪个仓库的、状态，里面除了 shell 还在跑的程序（图标只分得
@@ -218,39 +213,11 @@ impl TermOverview {
             .into_any_element()
     }
 
-    /// 行尾的状态（第五版 `.rt`）：等待确认、等待回答（琥珀）、待查看（绿，离开期间有更新的也算）、
-    /// 运行中，别的写多久以前；主机没连着写「未连接」，程序结束了写「已退出」。
+    /// 行尾的状态（第五版 `.rt`，见 [`fr_term::term_look::row_status`]）：等待确认、等待回答（琥珀）、
+    /// 出错（红）、有新回复（主色的点加多久以前，离开期间有更新的也算）、运行中，别的写多久以前；主机没
+    /// 连着写「未连接」，程序结束了写「已退出」。
     pub(super) fn status_badge(&self, row: &Row, cx: &App) -> Div {
-        if row.online && row.alive && self.asking(row, cx) {
-            use fr_core::agent::AskKind;
-            let theme = cx.theme();
-            // 提问、问要不要压缩对话的是等回答，别的是等确认（同对话里那一行）
-            let answer = (row.agent.as_ref())
-                .and_then(|agent| agent.ask.as_ref())
-                .is_some_and(|asked| {
-                    matches!(
-                        asked.ask.kind,
-                        AskKind::Question { .. } | AskKind::Compact { .. }
-                    )
-                });
-            let (icon, text) = match answer {
-                true => (IconName::MessageSquare, tr("等待回答")),
-                false => (IconName::ShieldAlert, tr("等待确认")),
-            };
-            return h_flex()
-                .flex_none()
-                .gap(px(5.))
-                .text_size(ui::text_px(12.))
-                .text_color(theme.warning)
-                .child(Icon::new(icon).size(px(13.)).flex_none())
-                .child(text);
-        }
         fr_term::term_look::row_status(row, cx)
-    }
-
-    /// 对话会话在等人确认、回答（kuaid 随列表报的）。终端会话看不出来，只知道停下了（待查看）。
-    pub(super) fn asking(&self, row: &Row, _: &App) -> bool {
-        row.asking
     }
 
     /// 在这个仓库里新建定时任务（仓库行的右键菜单）。
@@ -324,7 +291,8 @@ impl TermOverview {
         );
     }
 
-    /// 会话的名字：主机没连着、程序结束了的淡一档；双击改名。正在改名时换成输入框。
+    /// 会话的名字：主机没连着、程序结束了的淡一档，要人处理、有新回复的加粗；双击改名。正在改名时换成
+    /// 输入框。
     pub(super) fn term_label(
         &self,
         id: impl Into<ElementId>,
@@ -347,6 +315,9 @@ impl TermOverview {
                 (true, false) => fg,
                 (true, true) => fg.opacity(0.5),
                 (false, _) => muted,
+            })
+            .when(row.needs() || row.unread(), |el| {
+                el.font_weight(FontWeight::SEMIBOLD)
             })
             .child(fr_term::term_look::term_name(row, cx))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -538,8 +509,8 @@ impl TermOverview {
             .into_any_element()
     }
 
-    /// 一层的头（第五版 `.fh`）：色块、名字；收起时写收起了几个，里面有要处理的加一个点（绿待查看、
-    /// 蓝运行中）；右边箭头。悬停时个数换成「+」（`plus`）。
+    /// 一层的头（第五版 `.fh`）：色块、名字；收起时写收起了几个，里面有要看的加一个点（琥珀要人处理、
+    /// 主色有新回复、蓝运行中）；右边箭头。悬停时个数换成「+」（`plus`）。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn folder_head(
         &self,
@@ -564,7 +535,8 @@ impl TermOverview {
         let dim = ui::tones(cx).dim;
         let running = |row: &Row| row.online && row.alive && row.state == TermState::Running;
         let dot = match () {
-            _ if hidden.iter().any(Row::wants_look) => Some((theme.success, tr("有会话待查看"))),
+            _ if hidden.iter().any(Row::needs) => Some((theme.warning, tr("有会话待查看"))),
+            _ if hidden.iter().any(Row::unread) => Some((theme.primary, tr("有新回复"))),
             _ if hidden.iter().any(running) => Some((theme.info, tr("有会话正在运行"))),
             _ => None,
         };

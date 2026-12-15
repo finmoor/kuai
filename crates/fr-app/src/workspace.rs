@@ -2405,40 +2405,48 @@ impl Workspace {
             }
             false => row.label.clone(),
         };
+        // 在等什么：等待确认、等待回答、出错这些（同会话页行尾），别的是有新回复
+        let what = match row.needs() {
+            true => fr_term::term_board::need_words(row).to_string(),
+            false => tr("有新回复").to_string(),
+        };
         let text = tf!(
-            "{name} 待查看（{repo}）",
+            "{name} {what}（{repo}）",
             name = name.clone(),
+            what = what.clone(),
             repo = repo.clone()
         );
-        // 对话会话知道自己在等什么（kuaid 报的）；终端只知道静默了多久
-        let answer = |agent: &fr_core::agent::Brief| {
-            agent.ask.as_ref().is_some_and(|asked| {
-                matches!(
-                    asked.ask.kind,
-                    fr_core::agent::AskKind::Question { .. }
-                        | fr_core::agent::AskKind::Compact { .. }
-                )
-            })
+        // 第二行：要确认的写要做什么（对话会话知道），有新回复的写 AI 最后一段回复，认不出回复的终端写
+        // 静默了多久
+        let doing = (row.agent.as_ref())
+            .and_then(|agent| agent.ask.as_ref())
+            .and_then(|asked| {
+                let items: Vec<_> = asked.item.iter().cloned().collect();
+                let ctx = fr_core::agent_view::Ctx {
+                    items: &items,
+                    cwd: &row.cwd,
+                    asked: &asked.ask.item,
+                };
+                ctx.ask_doing(&asked.ask)
+            });
+        let detail = match (row.needs(), doing, row.reply.trim()) {
+            (true, doing, _) => doing.unwrap_or_default(),
+            (false, _, reply) if !reply.is_empty() => reply.to_string(),
+            (false, ..) if row.agent.is_none() && row.hook.is_none() => {
+                tf!("静默超过 {span}", span = fr_term::term_board::span(wait))
+            }
+            _ => String::new(),
         };
-        let trouble = fr_core::session_state::trouble(row.agent.as_ref());
-        let line = match (&row.agent, row.asking, trouble) {
-            (Some(_), _, Some(state)) => tf!("{repo} · {state}", repo, state),
-            (Some(agent), true, None) if answer(agent) => tf!("{repo} · 等待回答", repo),
-            (Some(_), true, None) => tf!("{repo} · 等待确认", repo),
-            (Some(_), false, None) => tf!("{repo} · 本轮已结束", repo),
-            (None, ..) => tf!(
-                "{repo} · 静默超过 {span}",
-                repo,
-                span = fr_term::term_board::span(wait)
-            ),
+        let body = match detail.is_empty() {
+            true => repo.to_string(),
+            false => format!("{repo}\n{detail}"),
         };
-        let body = match row.last.trim() {
-            "" => line,
-            last => format!("{line}\n{last}"),
-        };
-        // 系统通知：标题是谁待查看，正文是在哪、静默多久，和屏幕上最后一行（多半是程序在问什么）
-        let (toast_key, toast_title, toast_body) =
-            (stopped_note_key(&row.id), tf!("{name} 待查看", name), body);
+        // 系统通知：标题是谁、在等什么，正文是在哪和上面那一行
+        let (toast_key, toast_title, toast_body) = (
+            stopped_note_key(&row.id),
+            tf!("{name} {what}", name, what),
+            body,
+        );
         let path = row.entry.path.clone();
         let (this, key, row) = (
             cx.entity().downgrade(),

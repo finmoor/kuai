@@ -93,8 +93,8 @@ pub struct Block {
     pub folded: bool,
     /// 开着的标签页
     pub open: Rc<Vec<RepoEntry>>,
-    /// 这个仓库的终端：几个、最要紧的那个的状态（已停下、运行中、空闲）
-    pub terms: Option<(usize, TermState)>,
+    /// 这个仓库的终端：几个、最要紧的那个的状态（有新回复、运行中、空闲），有没有要人处理的
+    pub terms: Option<(usize, TermState, bool)>,
     /// 小标签前面那一项（服务器页：映射到本机的路径）。放不下时它先缩短，自己定好能缩多少
     pub badge: Option<AnyElement>,
     /// 名字和已打开之间的小标签（服务器页：它在哪些工作区里）
@@ -221,7 +221,16 @@ pub fn render_block<T: 'static>(
                 false => tf!("{n} 个子仓库", n),
             })
     });
-    let terms = block.terms.map(|(count, state)| {
+    let terms = block.terms.map(|(count, state, needs)| {
+        // 有要人处理的：警示色的点
+        let dot = match needs {
+            true => div()
+                .flex_none()
+                .size(px(7.))
+                .rounded_full()
+                .bg(cx.theme().warning),
+            false => fr_term::term_look::dot(state, 7., cx),
+        };
         let chip = h_flex()
             .id(("block-terms", key))
             .flex_none()
@@ -233,7 +242,7 @@ pub fn render_block<T: 'static>(
             .border_color(border)
             .text_xs()
             .text_color(strong)
-            .child(fr_term::term_look::dot(state, 7., cx))
+            .child(dot)
             .child(Icon::new(IconName::SquareTerminal).size_3())
             .child(count.to_string());
         match handlers.terms.clone() {

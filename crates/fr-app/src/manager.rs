@@ -130,12 +130,12 @@ fn computer_name() -> Option<String> {
 /// 未加入工作区的仓库在筛选里记成这个。
 const UNBOUND: &str = "-";
 
-/// 一个仓库的终端：几个还在的，和最要紧的那个的状态（待查看比运行中要紧，运行中比静默、空闲要紧；
-/// 离开期间有更新的算待查看）。
+/// 一个仓库的终端：几个还在的，和最要紧的那个的状态（要人处理、有新回复的比运行中要紧，运行中比静默、
+/// 空闲要紧；离开期间有更新的也算有新回复）。
 pub(crate) fn terminal_summary(
     board: &TermBoard,
     entry: &RepoEntry,
-) -> Option<(usize, fr_term::term_board::TermState)> {
+) -> Option<(usize, fr_term::term_board::TermState, bool)> {
     use fr_term::term_board::TermState;
     let rows = board.terms_of(entry)?;
     let alive: Vec<_> = rows.iter().filter(|row| row.alive).collect();
@@ -151,7 +151,8 @@ pub(crate) fn terminal_summary(
         false => row.state,
     };
     let worst = alive.iter().map(state).min_by_key(|s| rank(*s))?;
-    Some((alive.len(), worst))
+    let needs = alive.iter().any(|row| row.needs());
+    Some((alive.len(), worst, needs))
 }
 
 /// 工作区 `key` 里有没有这个仓库。

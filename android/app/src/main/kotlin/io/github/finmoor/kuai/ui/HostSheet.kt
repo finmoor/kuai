@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -43,7 +44,7 @@ import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
 
-/** 切换主机：电脑在前，经它连接的列在下面；各台的状态、别的主机上有几个待查看。主机在电脑版中添加、移除。 */
+/** 切换主机：电脑在前，经它连接的列在下面；各台的状态、别的主机上有几个待查看和新回复。主机在电脑版中添加、移除。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HostSheet(
@@ -129,15 +130,20 @@ private fun HostLine(host: HostView, hub: HostView?, on: Boolean, onInfo: () -> 
     val status = host.status
     val (dot, words, bad) = hostState(status)
     val waiting = stringResource(R.string.waiting_count, host.waiting.toInt())
+    val unread = pluralStringResource(R.plurals.new_replies, host.unread.toInt(), host.unread.toInt())
     // 电脑连着时写线路：直连还是经跳板机
     val route = (status as? HostStatus.Connected)?.takeIf { host.hub }?.let {
         stringResource(if (it.jump) R.string.route_via_jump else R.string.route_direct)
     }
     val sub = buildAnnotatedString {
         withStyle(SpanStyle(color = if (bad) p.red else p.mute)) { append(if (route != null) "$words · $route" else words) }
-        if (host.waiting > 0u && !on && status is HostStatus.Connected) {
-            withStyle(SpanStyle(color = p.mute)) { append(" · ") }
-            withStyle(SpanStyle(color = p.waitText)) { append(waiting) }
+        if (!on && status is HostStatus.Connected) {
+            // 要处理的、新回复各写几个
+            for ((n, text, color) in listOf(Triple(host.waiting, waiting, p.waitText), Triple(host.unread, unread, p.accText))) {
+                if (n == 0u) continue
+                withStyle(SpanStyle(color = p.mute)) { append(" · ") }
+                withStyle(SpanStyle(color = color)) { append(text) }
+            }
         }
     }
     val cut = hub != null && status is HostStatus.Unavailable

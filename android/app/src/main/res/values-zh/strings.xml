@@ -7,6 +7,7 @@
     <string name="host_disabled">已停用</string>
     <string name="host_connecting">正在连接…</string>
     <string name="waiting_count">%1$d 个待查看</string>
+    <plurals name="new_replies"><item quantity="other">%d 条新回复</item></plurals>
     <string name="no_hosts">暂无主机</string>
     <string name="no_hosts_body">二维码在电脑版「设置 → 手机」中。</string>
     <string name="no_sessions">暂无会话</string>
@@ -287,7 +288,7 @@
     <string name="notify_section">通知</string>
     <string name="notify_when">待查看时通知</string>
     <string name="notify_all">全部</string>
-    <string name="notify_all_sub">等待确认、等待回答、本轮已结束、终端静默</string>
+    <string name="notify_all_sub">等待确认、等待回答、出错、有新回复</string>
     <string name="notify_ask">仅等待确认</string>
     <string name="notify_ask_sub">等待确认、等待回答</string>
     <string name="notify_off">关闭</string>

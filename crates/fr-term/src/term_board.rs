@@ -148,8 +148,10 @@ pub struct Row {
     pub task: Option<TaskMark>,
     /// 对话会话（见 [`crate::chat`]）：kuaid 报的程序和状态。终端是 None
     pub agent: Option<fr_core::agent::Brief>,
-    /// 对话会话在等人确认、回答
+    /// 在等人确认、回答：对话会话在等，终端里的程序的钩子报着等确认
     pub asking: bool,
+    /// AI 最后一段文字回复的头一行（kuaid 报的，提醒的正文用）；认不出是空的
+    pub reply: String,
     /// 终端里的 AI 程序的钩子报的状态（Claude Code、Codex）；没报过是 None
     pub hook: Option<fr_core::protocol::HookState>,
     /// SSH 页的终端：连的哪台、连到哪一步。只在 SSH 页列（[`TermBoard::ssh_rows`]）
@@ -226,9 +228,29 @@ impl Row {
         }
     }
 
-    /// 要人看一眼：待查看，或者离开期间有更新（主机没连着的不算：状态未知）。
+    /// 要人看一眼：要人处理（[`Self::needs`]）、有新回复（[`Self::unread`]），或者离开期间有更新
+    /// （主机没连着的不算：状态未知）。
     pub fn wants_look(&self) -> bool {
         self.online && (self.state == TermState::Waiting || self.away)
+    }
+
+    /// 要人处理：等待确认、等待回答，出错、未响应、停止未生效（[`Self::trouble`]）。
+    pub fn needs(&self) -> bool {
+        self.online && self.alive && (self.asking || self.trouble().is_some())
+    }
+
+    /// 有新回复：要人看一眼、又不用人处理（做完一轮还没看、离开期间有更新）。
+    pub fn unread(&self) -> bool {
+        self.wants_look() && !self.needs()
+    }
+
+    /// 对话会话出了要人处理的事：停止未生效、未响应，出错停下了还没看（「出错」）。
+    pub fn trouble(&self) -> Option<&'static str> {
+        let failed = (self.agent.as_ref())
+            .is_some_and(|brief| brief.status == fr_core::agent::Status::Failed);
+        fr_core::session_state::trouble(self.agent.as_ref()).or_else(|| {
+            (failed && self.state == TermState::Waiting).then(|| fr_core::i18n::tr("出错"))
+        })
     }
 
     /// 整行淡一档：休眠了、没在恢复。待查看的照常显示，看过再淡
@@ -248,8 +270,11 @@ impl Row {
     }
 }
 
-/// 状态写成一个词（行尾、标签、提示里）：静默的、待查看的带上多久。
+/// 状态写成一个词（行尾、标签、提示里）：要人处理的写在等什么，静默的、有新回复的带上多久。
 pub(crate) fn state_words(row: &Row) -> String {
+    if row.needs() {
+        return need_words(row).to_string();
+    }
     fr_core::session_state::words(&fr_core::session_state::Look {
         online: row.online,
         alive: row.alive,
@@ -266,6 +291,27 @@ pub(crate) fn state_words(row: &Row) -> String {
         handed: row.agent.as_ref().is_some_and(|agent| agent.handed),
         trouble: fr_core::session_state::trouble(row.agent.as_ref()),
     })
+}
+
+/// 要人处理的在等什么（[`Row::needs`]）：未响应、停止未生效、出错，等待回答（提问、问要不要压缩对话），
+/// 等待确认。
+pub fn need_words(row: &Row) -> &'static str {
+    use fr_core::agent::AskKind;
+    if let Some(trouble) = row.trouble() {
+        return trouble;
+    }
+    let answer = (row.agent.as_ref())
+        .and_then(|agent| agent.ask.as_ref())
+        .is_some_and(|asked| {
+            matches!(
+                asked.ask.kind,
+                AskKind::Question { .. } | AskKind::Compact { .. }
+            )
+        });
+    match answer {
+        true => fr_core::i18n::tr("等待回答"),
+        false => fr_core::i18n::tr("等待确认"),
+    }
 }
 
 /// 一台主机的会话里属于仓库 `entry` 的（SSH 终端不算；`agents`：对话会话也算），带上在这个仓库里的
@@ -1209,11 +1255,11 @@ impl TermBoard {
             },
             task,
             agent: listed.info.agent.clone(),
-            asking: listed
-                .info
-                .agent
-                .as_ref()
-                .is_some_and(|brief| brief.status == fr_core::agent::Status::Waiting),
+            // 对话会话在等，终端里的程序的钩子报着等确认
+            asking: (listed.info.agent.as_ref())
+                .is_some_and(|brief| brief.status == fr_core::agent::Status::Waiting)
+                || listed.info.hook == Some(fr_core::protocol::HookState::Asking),
+            reply: listed.info.reply.clone(),
             hook: listed.info.hook,
             ssh: listed.info.ssh.clone(),
             start: listed.info.start.clone(),
@@ -1601,6 +1647,7 @@ pub mod testing {
             ssh: None,
             agent: None,
             asking: false,
+            reply: String::new(),
             hook: None,
             start: None,
             wait: None,

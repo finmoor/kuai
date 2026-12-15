@@ -41,7 +41,7 @@ import kotlin.concurrent.thread
 
 /** 待查看时通知到什么程度（设置 → 通知）。 */
 enum class NotifyLevel(val key: String) {
-    /** 等待确认、等待回答、本轮已结束、出错、终端静默 */
+    /** 等待确认、等待回答、出错、有新回复（含终端静默） */
     ALL("all"),
 
     /** 等待确认、等待回答 */
@@ -268,11 +268,13 @@ class Notifier(private val app: Kuai) {
         val approve = row.ask?.kind as? AskViewKind.Approve
         val what = approve?.what.orEmpty()
         val first = what.lineSequence().firstOrNull().orEmpty()
-        // 一句里已写了命令的头一行（「等待确认 · 运行 npm test」）；没写的（网址这些）接在后面；别的写原因和最后一行（同电脑版）
+        // 一句里已写了命令的头一行（「等待确认 · 运行 npm test」）；没写的（网址这些）接在后面；有新回复的写 AI 最后
+        // 一段回复；别的写原因和回复（同电脑版）
         val text = when {
             error != null -> error
             first.isNotEmpty() && !row.text.contains(first) -> row.text + " · " + first
             what.isNotEmpty() -> row.text
+            !row.needs && row.run.isEmpty() && row.preview.isNotEmpty() -> row.preview
             row.preview.isNotEmpty() && row.why != WaitWhy.ASK -> row.text + " · " + row.preview
             else -> row.text
         }

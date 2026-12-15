@@ -1926,6 +1926,9 @@ pub struct TermInfo {
     /// 屏幕上最后一行有字的内容，列表里给人看一眼用
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last: String,
+    /// AI 最后一段文字回复的头一行（不含工具调用、开头的符号），通知正文用；认不出、不是 AI 是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reply: String,
     /// 除了 shell 还有哪些程序在跑（和 `term.programs` 一样；程序已经结束的是空的）。休眠的终端报
     /// 休眠前的程序（图标照它），`term.programs` 是空的
     #[serde(default, skip_serializing_if = "Option::is_none")]
