@@ -169,7 +169,13 @@ impl Reader {
             .unwrap_or(self.last);
         match value["type"].as_str() {
             Some("user") => self.user(value, at),
-            Some("assistant") if self.turn > 0 => self.assistant(value, at),
+            // 没认出第一句人说的话：回答照样记，不整段丢掉
+            Some("assistant") => {
+                if self.turn == 0 {
+                    self.open_turn(at);
+                }
+                self.assistant(value, at)
+            }
             Some("system") if self.turn > 0 => self.system(value, at),
             _ => return,
         }
@@ -199,7 +205,7 @@ impl Reader {
             }
             _ => {}
         }
-        let text = texts.join("\n");
+        let text = unwrap_pasted(&texts.join("\n"));
         let text = text.trim();
         if text.is_empty() {
             return;
@@ -225,14 +231,18 @@ impl Reader {
             None => text.to_string(),
         };
         self.close_turn();
-        self.turn += 1;
-        self.started = at;
-        self.stopped = false;
+        self.open_turn(at);
         let body = Body::User {
             text,
             images: Vec::new(),
         };
         self.push(None, at, ItemStatus::Done, body);
+    }
+
+    fn open_turn(&mut self, at: u64) {
+        self.turn += 1;
+        self.started = at;
+        self.stopped = false;
     }
 
     fn assistant(&mut self, value: &Value, at: u64) {
@@ -358,6 +368,31 @@ impl Reader {
     }
 }
 
+/// 命令行传进去的长提示词，Claude Code 记成 `<pasted_content id="e10c">…</pasted_content id="e10c">`：
+/// 换回原文。
+fn unwrap_pasted(text: &str) -> String {
+    const OPEN: &str = "<pasted_content";
+    const CLOSE: &str = "</pasted_content";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(from) = rest.find(OPEN) {
+        let Some(body) = rest[from..].find('>').map(|end| from + end + 1) else {
+            break;
+        };
+        let Some(close) = rest[body..].find(CLOSE).map(|at| body + at) else {
+            break;
+        };
+        let Some(after) = rest[close..].find('>').map(|end| close + end + 1) else {
+            break;
+        };
+        out.push_str(&rest[..from]);
+        out.push_str(rest[body..close].trim_matches(['\r', '\n']));
+        rest = &rest[after..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// `<command-name>/model</command-name><command-args>opus</command-args>` → `/model opus`。
 fn command_line(text: &str) -> Option<String> {
     let inner = |tag: &str| {
@@ -433,6 +468,43 @@ mod tests {
         assert!(matches!(bodies[7], Body::Turn { .. }));
         assert_eq!(items.len(), 8, "子任务、垫的话不算");
         assert_eq!((items[0].turn, items[5].turn), (1, 2));
+    }
+
+    #[test]
+    fn claude_的记录_命令行传的长提示词包着标签() {
+        let prompt = "\n\n<pasted_content id=\"e10c\">\n你是定时任务。\n先读 <赛道>/docs 照做。\n</pasted_content id=\"e10c\">\n";
+        let text = [
+            line(json!({"type": "user", "uuid": "u1", "message": {"role": "user", "content": prompt}, "timestamp": "2026-12-15T01:00:00Z"})),
+            line(json!({"type": "assistant", "uuid": "a1", "message": {"id": "m1", "content": [{"type": "text", "text": "都排好了"}]}, "timestamp": "2026-12-15T01:00:09Z"})),
+        ]
+        .join("\n");
+        let items = claude_lines(&text);
+        assert!(
+            matches!(&items[0].body, Body::User { text, .. } if text == "你是定时任务。\n先读 <赛道>/docs 照做。"),
+            "{:?}",
+            items[0].body
+        );
+        assert!(matches!(&items[1].body, Body::Assistant { text } if text == "都排好了"));
+        assert_eq!(items.len(), 3);
+        assert_eq!(
+            unwrap_pasted(
+                "看这段 <pasted_content id=\"1\">\nA\n</pasted_content id=\"1\"> 和 <pasted_content id=\"2\">B</pasted_content id=\"2\">"
+            ),
+            "看这段 A 和 B"
+        );
+    }
+
+    #[test]
+    fn claude_的记录_认不出第一句也留回答() {
+        let text = [
+            line(json!({"type": "user", "uuid": "u1", "message": {"role": "user", "content": "<some-new-wrapper>做点事</some-new-wrapper>"}, "timestamp": "2026-12-15T01:00:00Z"})),
+            line(json!({"type": "assistant", "uuid": "a1", "message": {"id": "m1", "content": [{"type": "text", "text": "做完了"}]}, "timestamp": "2026-12-15T01:00:05Z"})),
+        ]
+        .join("\n");
+        let items = claude_lines(&text);
+        assert!(matches!(&items[0].body, Body::Assistant { text } if text == "做完了"));
+        assert!(matches!(items[1].body, Body::Turn { .. }));
+        assert_eq!(items[0].turn, 1);
     }
 
     #[test]
