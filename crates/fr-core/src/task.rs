@@ -704,7 +704,8 @@ pub fn model_in(base: &str, command: &str) -> Option<(String, String)> {
         return Some((String::new(), String::new()));
     }
     let style = ArgStyle::detect(base)?;
-    let all = words(command);
+    // 只看预设命令后面加的：预设里原有的 `--model`、`-c` 不算
+    let all = words(command.strip_prefix(base.trim()).unwrap_or(command));
     let after = |flag: &str| {
         let at = all.iter().position(|word| word == flag)?;
         all.get(at + 1).cloned()
@@ -713,8 +714,8 @@ pub fn model_in(base: &str, command: &str) -> Option<(String, String)> {
         ArgStyle::Claude | ArgStyle::Antigravity => (after("--model"), after("--effort")),
         ArgStyle::Codex => {
             let effort = (all.windows(2))
-                .find(|pair| pair[0] == "-c")
-                .and_then(|pair| pair[1].strip_prefix("model_reasoning_effort="))
+                .filter(|pair| pair[0] == "-c")
+                .find_map(|pair| pair[1].strip_prefix("model_reasoning_effort="))
                 .map(str::to_string);
             (after("-m"), effort)
         }
@@ -944,6 +945,8 @@ mod tests {
         for (base, model, effort) in [
             ("claude --settings x.json", "opus", "high"),
             ("codex --no-alt-screen", "gpt-6", "xhigh"),
+            ("codex -c x=1", "gpt-6", "high"),
+            ("claude --model sonnet", "opus", "high"),
             ("opencode", "openai/gpt-6", "high"),
             ("agy", "gemini-4", ""),
             ("claude", "my model", ""),
