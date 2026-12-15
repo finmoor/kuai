@@ -383,10 +383,10 @@ impl AppState {
 
     /// 主机 `machine` 上程序 `style`（预设的命令是 `command`）的模型列表；还没去读过是 None。
     pub fn task_models(&self, machine: &str, style: ArgStyle, command: &str) -> Option<&Models> {
-        let prefix = fr_core::task::program_prefix(command)?;
+        let command = models_command(command)?;
         self.tasks
             .models
-            .get(&(machine.to_string(), style, prefix.to_string()))
+            .get(&(machine.to_string(), style, command))
     }
 
     /// 去主机上读模型列表：没读过的读，`refresh` 时读过的也重新读（正在读的不重复读）。
@@ -398,13 +398,10 @@ impl AppState {
         refresh: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(prefix) = fr_core::task::program_prefix(command) else {
+        let Some(command) = models_command(command) else {
             return;
         };
-        // 连的哪个 OpenCode 服务也算进去：不同服务的模型不一样
-        let prefix = format!("{prefix}{}", fr_core::task::opencode_server(command));
-        let prefix = prefix.as_str();
-        let key = (machine.to_string(), style, prefix.to_string());
+        let key = (machine.to_string(), style, command.clone());
         let skip = match self.tasks.models.get(&key) {
             Some(Models::Loading | Models::Refreshing(_)) => true,
             // 失败的缓存过一阵就重读，编辑器里不必有「重新读取」也能再试
@@ -427,7 +424,7 @@ impl AppState {
         };
         let read = conn.task_models(&ModelAsk {
             style,
-            command: prefix.to_string(),
+            command,
             refresh,
         });
         let reading = match self.tasks.models.remove(&key) {
@@ -748,6 +745,15 @@ impl AppState {
 }
 
 /// 现在是 1970 年以来的第几秒（算还在运行的那一次已经运行了多久）。
+/// 读模型列表时交给主机的命令，也是缓存的键：程序前缀加连的 OpenCode 服务（不同服务的模型不一样）。
+fn models_command(command: &str) -> Option<String> {
+    let prefix = fr_core::task::program_prefix(command)?;
+    Some(format!(
+        "{prefix}{}",
+        fr_core::task::opencode_server(command)
+    ))
+}
+
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
