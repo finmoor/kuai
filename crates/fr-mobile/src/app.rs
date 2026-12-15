@@ -53,8 +53,10 @@ pub struct HostView {
     pub name: String,
     pub address: String,
     pub status: HostStatus,
-    /// 待查看的会话有几个
+    /// 要人处理的（等确认、等回答、出错）有几个
     pub waiting: u32,
+    /// 有新回复的会话有几个
+    pub unread: u32,
     /// 上次连上的时刻（1970 年以来的秒数）；没连上过是 0
     pub connected_at: u64,
     /// 是手机登录的那台电脑；别的经它连接
@@ -883,12 +885,14 @@ impl Inner {
         let view = |id: &str, name: &str, address: String, hub: bool| {
             let run = state.runs.get(id)?;
             let online = matches!(run.status, HostStatus::Connected { .. });
+            let (waiting, unread) = run.board.counts(online);
             Some(HostView {
                 id: id.to_string(),
                 name: name.to_string(),
                 address,
                 status: run.status.clone(),
-                waiting: run.board.waiting(online),
+                waiting,
+                unread,
                 connected_at: run.connected_at,
                 hub,
             })

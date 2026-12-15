@@ -2692,6 +2692,7 @@ impl Session {
             idle_ms: Some(core.last_event.elapsed().as_millis() as u64),
             work_ms: core.last_work.map(|at| at.elapsed().as_millis() as u64),
             last,
+            reply: session_reply(&core.state.items),
             // 表里没有的 ACP 程序报命令里的程序名，界面照它画图标
             programs: (self.agent == Program::ACP)
                 .then(|| vec![fr_core::preset::program_of(&self.command)]),
@@ -3776,6 +3777,22 @@ fn default_title(text: &str) -> String {
 }
 
 /// 列表里看一眼用的（`TermInfo::last`、`Archived::last`）：最近一段回复或你的话的头一行，去掉 Markdown 记号。
+/// 最后一段回复的头一行（列表的 `reply`，通知正文用）：最后一句是用户说的、还没回复时是空的。
+fn session_reply(items: &[Item]) -> String {
+    items
+        .iter()
+        .rev()
+        .find_map(|item| match &item.body {
+            Body::Assistant { text } if !text.trim().is_empty() => Some(glance(text)),
+            Body::User { .. } => Some(String::new()),
+            _ => None,
+        })
+        .unwrap_or_default()
+        .chars()
+        .take(200)
+        .collect()
+}
+
 fn session_last(items: &[Item]) -> String {
     items
         .iter()

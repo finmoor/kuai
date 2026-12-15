@@ -919,6 +919,11 @@ impl Session {
             work_ms: (state.work(Instant::now())).map(|at| at.elapsed().as_millis() as u64),
             hook: state.hook.map(|hook| hook.state),
             last: state.screen.last_text(),
+            // 有程序在跑才找（Windows 上 npm 装的 AI 程序进程名是 node，这里认不出是不是 AI，客户端认）
+            reply: match programs.is_empty() {
+                true => String::new(),
+                false => state.screen.reply_text(),
+            },
             programs: Some(programs),
             agent: None,
             ssh: self.ssh.as_ref().map(|link| link.brief()),
@@ -1326,6 +1331,7 @@ struct Brief {
     alive: bool,
     attached: usize,
     last: String,
+    reply: String,
     known: bool,
     busy: Option<u64>,
     programs: Option<Vec<String>>,
@@ -1351,6 +1357,7 @@ fn brief(info: &TermInfo, beat: u64) -> Brief {
         alive: info.alive,
         attached: info.attached,
         last: info.last.clone(),
+        reply: info.reply.clone(),
         known: info.idle_ms.is_some(),
         busy: info
             .idle_ms

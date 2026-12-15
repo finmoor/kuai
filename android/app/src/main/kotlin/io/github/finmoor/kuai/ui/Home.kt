@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -344,10 +345,14 @@ fun App(app: Kuai) {
                         )
                     }
                 },
-                others = hosts.any { it.id != host.id && it.waiting > 0u },
+                others = hosts.any { it.id != host.id && it.waiting + it.unread > 0u },
                 hosts = hosts,
                 waiting = waiting.filter { !it.notice },
                 onWaiting = { if (it.run.isNotEmpty()) openRun(it.host, it.task, it.run) else openAt(it.host, it.session) },
+                onSwitch = {
+                    leaveAll(it)
+                    homeTab = HomeTab.SESSIONS
+                },
                 optin = if (!decided && hub != null) {
                     { OptinCard(app.notifier, hub.name) }
                 } else {
@@ -514,6 +519,7 @@ private fun Home(
     hosts: List<HostView>,
     waiting: List<WaitingRow>,
     onWaiting: (WaitingRow) -> Unit,
+    onSwitch: (String) -> Unit,
     optin: (@Composable () -> Unit)?,
     groups: List<SessionGroup>?,
     onHosts: () -> Unit,
@@ -573,9 +579,13 @@ private fun Home(
                     if (!connected) Banner(stringResource(R.string.connecting_to, host.name))
                     val header = @Composable {
                         optin?.invoke()
-                        Inbox(waiting, hosts, onWaiting)
+                        Inbox(waiting.filter { it.needs }, hosts, host.id, onWaiting)
+                        OtherNews(waiting, hosts, host.id, onSwitch)
                     }
-                    Sessions(groups, onOpen, header = header) {
+                    // 顶部「待查看」里列了的这台的会话，下面不再列
+                    val top = waiting.filter { it.needs && it.host == host.id && it.run.isEmpty() }.map { it.session }.toSet()
+                    val shown = groups.map { g -> g.copy(sessions = g.sessions.filter { it.id !in top }) }.filter { it.sessions.isNotEmpty() }
+                    Sessions(shown, empty = groups.isEmpty(), onOpen, header = header) {
                         if (archived > 0) ArchivesLine(archived, onArchives)
                     }
                 }
@@ -611,9 +621,9 @@ private fun Home(
     }
 }
 
-/** 首页「待查看」：各台待查看的会话放在一起，新的在前；点了切到那台主机并打开。 */
+/** 首页「待查看」：各台要人处理的（等待确认、等待回答、出错）放在一起，新的在前；点了切到那台主机并打开。 */
 @Composable
-private fun Inbox(rows: List<WaitingRow>, hosts: List<HostView>, onOpen: (WaitingRow) -> Unit) {
+private fun Inbox(rows: List<WaitingRow>, hosts: List<HostView>, current: String, onOpen: (WaitingRow) -> Unit) {
     if (rows.isEmpty()) return
     val p = kuai
     Row(
@@ -639,54 +649,109 @@ private fun Inbox(rows: List<WaitingRow>, hosts: List<HostView>, onOpen: (Waitin
             .background(p.surf),
     ) {
         rows.forEachIndexed { i, row ->
-            if (i > 0) Divider(66.dp)
-            InboxLine(row, hub = hosts.firstOrNull { it.id == row.host }?.hub == true) { onOpen(row) }
+            if (i > 0) Divider(ROW_INSET)
+            val other = hosts.firstOrNull { it.id == row.host }?.takeIf { it.id != current }
+            InboxLine(row, other) { onOpen(row) }
         }
     }
 }
 
+/** 一行要人处理的：图标、名称、（别的主机的写主机名）、在等什么。`other`：在别的主机上。 */
 @Composable
-private fun InboxLine(row: WaitingRow, hub: Boolean, onClick: () -> Unit) {
+private fun InboxLine(row: WaitingRow, other: HostView?, onClick: () -> Unit) {
     val p = kuai
-    // 「等待确认 · 运行 npm test」：前半句做标签，后半句（没有就是最后一行）写在第二行
+    // 「等待确认 · 运行 npm test」只写前半句
     val why = row.text.substringBefore(" · ")
-    val detail = row.text.substringAfter(" · ", "").ifEmpty { row.preview }
+    val failed = row.why == WaitWhy.FAILED
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 66.dp)
+            .heightIn(min = ROW_HEIGHT)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
         // 定时任务的运行：钟表，启动失败的标红
-        val failed = row.run.isNotEmpty() && row.why == WaitWhy.FAILED
         if (row.run.isNotEmpty()) {
             Box(
                 Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(if (failed) p.red.copy(alpha = 0.12f) else p.waitBg),
                 contentAlignment = Alignment.Center,
             ) {
-                Ico(R.drawable.ic_clock, if (failed) p.red else p.wait, size = 20.dp)
+                Ico(R.drawable.ic_clock, if (failed) p.red else p.wait, size = 17.dp)
             }
         } else {
-            ToolTile(row.tool, RowState.WAITING, terminal = !row.chat && row.tool != Tool.Shell)
+            val state = if (failed) RowState.FAILED else RowState.WAITING
+            ToolTile(row.tool, state, terminal = !row.chat && row.tool != Tool.Shell, size = 32.dp, radius = 10.dp)
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            TitleLine(row.title, FontWeight.SemiBold) { WaitPill(why, bad = failed) }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Ico(if (hub) R.drawable.ic_monitor else R.drawable.ic_server, p.mute, size = 13.dp)
+        Box(Modifier.weight(1f)) {
+            TitleLine(row.title, FontWeight.SemiBold) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (other != null) HostTag(other)
+                    WaitPill(why, bad = failed)
+                }
+            }
+        }
+    }
+}
+
+/** 会话所在的别的主机：图标和名字，淡色小字。 */
+@Composable
+private fun HostTag(host: HostView) {
+    val p = kuai
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        Ico(if (host.hub) R.drawable.ic_monitor else R.drawable.ic_server, p.dim, size = 13.dp)
+        Text(host.name, color = p.dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** 别的主机上的新回复：一台一行「T14P · 3 条新回复」，点了切过去（要处理的在「待查看」里）。 */
+@Composable
+private fun OtherNews(rows: List<WaitingRow>, hosts: List<HostView>, current: String, onSwitch: (String) -> Unit) {
+    val p = kuai
+    val counts = rows.filter { !it.needs && it.host != current }.groupingBy { it.host }.eachCount()
+    for (h in hosts) {
+        val n = counts[h.id] ?: continue
+        Row(
+            Modifier
+                .padding(start = 12.dp, end = 12.dp, top = 10.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(p.surf)
+                .clickable { onSwitch(h.id) }
+                .padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Ico(if (h.hub) R.drawable.ic_monitor else R.drawable.ic_server, p.mute, size = 16.dp)
+            // 名字长了省略，条数照写；箭头靠右
+            Row(
+                Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
-                    if (detail.isEmpty()) row.hostName else row.hostName + " · " + detail,
-                    color = p.mute,
-                    fontSize = 13.5.sp,
+                    h.name,
+                    color = p.fg,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Box(Modifier.size(8.dp).background(p.acc, CircleShape))
+                Text(
+                    pluralStringResource(R.plurals.new_replies, n, n),
+                    color = p.accText,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
                 )
             }
+            Ico(R.drawable.ic_chevron_right, p.dim, size = 16.dp)
         }
     }
 }
@@ -812,10 +877,14 @@ private fun HostButton(name: String, hub: Boolean, others: Boolean, onClick: () 
     }
 }
 
-/** 首页的会话列表：只列有会话的仓库。`header` 在最上面（定时任务），`footer` 在最后（已归档）。 */
+/**
+ * 首页的会话列表：只列有会话的仓库。`header` 在最上面（待查看），`footer` 在最后（已归档）。`empty`：这台一个
+ * 会话都没有（会话都列在「待查看」里时不写「暂无会话」）。
+ */
 @Composable
 private fun Sessions(
     groups: List<SessionGroup>,
+    empty: Boolean,
     onOpen: (String) -> Unit,
     header: @Composable () -> Unit,
     footer: @Composable () -> Unit,
@@ -824,13 +893,15 @@ private fun Sessions(
     if (groups.isEmpty()) {
         Column(Modifier.wide()) {
             header()
-            Text(
-                stringResource(R.string.no_sessions),
-                color = p.mute,
-                fontSize = 14.5.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
-            )
+            if (empty) {
+                Text(
+                    stringResource(R.string.no_sessions),
+                    color = p.mute,
+                    fontSize = 14.5.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
+                )
+            }
             footer()
         }
         return
@@ -862,7 +933,7 @@ private fun SessionList(
                     .background(p.surf),
             ) {
                 group.sessions.forEachIndexed { i, row ->
-                    if (i > 0) Divider(66.dp)
+                    if (i > 0) Divider(ROW_INSET)
                     SessionLine(row) { onOpen(row.id) }
                 }
             }
@@ -919,31 +990,27 @@ private fun GroupHeader(group: SessionGroup) {
     }
 }
 
+/** 首页一行会话的高度、行间分隔线左边空出的宽（图标右边对齐）。 */
+private val ROW_HEIGHT = 52.dp
+private val ROW_INSET = 57.dp
+
+/** 一行会话：图标、名称、状态或多久以前；有新回复的名称加粗。 */
 @Composable
 private fun SessionLine(row: SessionRow, onClick: () -> Unit) {
-    val p = kuai
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 66.dp)
+            .heightIn(min = ROW_HEIGHT)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
-        ToolTile(row.tool, row.state, terminal = !row.chat && row.tool != Tool.Shell)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            TitleLine(row.title, if (row.state == RowState.WAITING) FontWeight.SemiBold else FontWeight.Medium) {
+        ToolTile(row.tool, row.state, terminal = !row.chat && row.tool != Tool.Shell, size = 32.dp, radius = 10.dp)
+        Box(Modifier.weight(1f)) {
+            val strong = row.state == RowState.UNREAD || row.state == RowState.WAITING || row.state == RowState.FAILED
+            TitleLine(row.title, if (strong) FontWeight.SemiBold else FontWeight.Medium) {
                 StateText(row)
-            }
-            if (row.preview.isNotEmpty()) {
-                Text(
-                    row.preview,
-                    color = p.mute,
-                    fontSize = 13.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         }
     }
@@ -985,6 +1052,15 @@ private fun StateText(row: SessionRow) {
     }
     when (row.state) {
         RowState.WAITING -> WaitPill(row.status)
+        RowState.FAILED -> WaitPill(row.status, bad = true)
+        // 有新回复：蓝点加多久以前
+        RowState.UNREAD -> Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(Modifier.size(8.dp).background(p.acc, CircleShape))
+            Text(row.status, color = p.accText, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         RowState.RUNNING -> Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -992,8 +1068,7 @@ private fun StateText(row: SessionRow) {
             Pulse(p.accText)
             Text(row.status, color = p.accText, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        RowState.ASLEEP, RowState.WAKING -> plain(p.dim)
-        else -> plain(p.mute)
+        else -> plain(p.dim)
     }
 }
 

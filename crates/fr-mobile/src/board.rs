@@ -62,10 +62,8 @@ pub struct SessionRow {
     pub tool: Tool,
     pub title: String,
     pub state: RowState,
-    /// 状态写成的字（「待查看 · 3 分钟」）
+    /// 状态写成的字：「等待确认」「出错」「运行中」，有新回复、闲着的写多久以前（「6 分钟前」）
     pub status: String,
-    /// 屏幕上最后一行字；对话会话是最近一段回复的头一行
-    pub preview: String,
 }
 
 /// 图标画哪个程序。
@@ -96,7 +94,12 @@ impl Tool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum RowState {
     Running,
+    /// 等待确认、等待回答
     Waiting,
+    /// 出错、未响应、停止未生效
+    Failed,
+    /// 做完一轮（终端静默久了）还没看：有新回复
+    Unread,
     Quiet,
     Idle,
     /// 休眠了
@@ -122,6 +125,13 @@ pub enum WaitWhy {
     Quiet,
 }
 
+impl WaitWhy {
+    /// 要人处理：等确认、等回答、出错（首页「待查看」）；别的是有新回复。
+    pub fn needs(self) -> bool {
+        matches!(self, WaitWhy::Ask | WaitWhy::Question | WaitWhy::Failed)
+    }
+}
+
 /// 待查看的一个会话（首页「待查看」、通知），或者定时任务的一次运行。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct WaitingRow {
@@ -140,9 +150,12 @@ pub struct WaitingRow {
     /// 仓库、目录的名字；临时会话是「临时会话」
     pub place: String,
     pub why: WaitWhy,
-    /// 一句：「等待确认 · 运行 npm test」「本轮已结束」「静默超过 3 分钟」
+    /// 要人处理（[`WaitWhy::needs`]，定时任务的运行等确认、启动失败）：进首页「待查看」；别的是新回复
+    pub needs: bool,
+    /// 一句：「等待确认 · 运行 npm test」「有新回复」「静默超过 3 分钟」
     pub text: String,
-    /// 屏幕上最后一行；对话会话是最近一段回复的头一行
+    /// 通知正文：AI 最后一段文字回复的头一行（认不出的是空的）；定时任务跑完是运行记录的最后一行、
+    /// 启动失败是原因
     pub preview: String,
     /// 停下的时刻（1970 年以来的秒数）
     pub since: u64,
@@ -401,19 +414,23 @@ impl Board {
         }
     }
 
-    /// 待查看的有几个（主机列表、切换主机的小圆点）：会话，加上定时任务要人处理的运行。
-    pub fn waiting(&self, online: bool) -> u32 {
+    /// 要人处理的（会话，加上定时任务要人处理的运行）、有新回复的各有几个：主机列表、切换主机的小圆点。
+    pub fn counts(&self, online: bool) -> (u32, u32) {
         let (now, now_ms) = (Instant::now(), now_ms());
-        let sessions = self
-            .shown()
-            .filter(|item| {
-                item.info.alive && self.state(item, online, now, now_ms) == TermState::Waiting
-            })
-            .count();
-        let runs = (self.task_rows("", "").iter())
+        let (mut needs, mut unread) = (0, 0);
+        for item in self.shown() {
+            if !item.info.alive || self.state(item, online, now, now_ms) != TermState::Waiting {
+                continue;
+            }
+            match why_of(&item.info, kind_of_info(&item.info)).0.needs() {
+                true => needs += 1,
+                false => unread += 1,
+            }
+        }
+        needs += (self.task_rows("", "").iter())
             .filter(|row| !row.notice)
-            .count();
-        (sessions + runs) as u32
+            .count() as u32;
+        (needs, unread)
     }
 
     /// 待查看的会话（`host`、`host_name`：这台在主机列表里的编号、名字），连同定时任务要人处理的、
@@ -450,7 +467,7 @@ impl Board {
                         .find(|item| item.info.term == info.term)
                         .and_then(|item| item.active_at(kind_of_info(info)))
                         .map_or(now, |ms| ms / 1000);
-                    (info.term.clone(), why, text, info.last.clone(), since)
+                    (info.term.clone(), why, text, info.reply.clone(), since)
                 }
                 (fr_core::tasks::RunState::Failed, _) => (
                     run.id.clone(),
@@ -479,6 +496,7 @@ impl Board {
                 title: task.name.clone(),
                 place: crate::tasks::place_of(self, task),
                 why,
+                needs: attention,
                 text,
                 preview,
                 since,
@@ -511,8 +529,9 @@ impl Board {
                     title: shown(info),
                     place: self.name_of(place, &key),
                     why,
+                    needs: why.needs(),
                     text,
-                    preview: info.last.clone(),
+                    preview: info.reply.clone(),
                     since: item.active_at(kind).unwrap_or(now_ms) / 1000,
                     ask,
                 }
@@ -542,6 +561,7 @@ impl Board {
             _ => None,
         };
         let wants_look = state == TermState::Waiting;
+        let handed = info.agent.as_ref().is_some_and(|brief| brief.handed);
         let look = Look {
             online,
             alive: info.alive,
@@ -549,19 +569,37 @@ impl Board {
             wants_look,
             state,
             quiet_for,
-            handed: info.agent.as_ref().is_some_and(|brief| brief.handed),
+            handed,
             trouble: session_state::trouble(info.agent.as_ref()),
         };
+        // 在等什么：等确认、等回答、出错的写这个（「等待确认 · 运行 npm test」只写前半句）
+        let why = (wants_look && info.alive).then(|| why_of(info, kind));
         let row_state = match (online, info.alive, slept.filter(|_| !wants_look), state) {
             (false, ..) => RowState::Unknown,
             (_, false, ..) => RowState::Exited,
             (_, _, Some(slept), _) if slept.waking => RowState::Waking,
             (_, _, Some(_), _) => RowState::Asleep,
             (_, _, None, TermState::Running) => RowState::Running,
-            (_, _, None, TermState::Waiting) => RowState::Waiting,
+            (_, _, None, TermState::Waiting) => match why.as_ref().map(|(why, ..)| *why) {
+                Some(WaitWhy::Ask | WaitWhy::Question) => RowState::Waiting,
+                Some(WaitWhy::Failed) => RowState::Failed,
+                _ => RowState::Unread,
+            },
             (_, _, None, TermState::Quiet) => RowState::Quiet,
             (_, _, None, TermState::Idle) => RowState::Idle,
             (_, _, None, TermState::Unknown) => RowState::Unknown,
+        };
+        // 多久以前停下的（AI 看最近一次干活，别的看最近一次输出）
+        let ago =
+            (item.active_at(kind)).map(|ms| fr_core::task_text::ago(ms / 1000, now_ms / 1000));
+        let status = match (row_state, &why, ago) {
+            (RowState::Waiting | RowState::Failed, Some((_, text, _)), _) => {
+                text.split(" · ").next().unwrap_or_default().to_string()
+            }
+            (RowState::Unread, _, Some(ago)) => ago,
+            (RowState::Unread, ..) => tr("有新回复").to_string(),
+            (RowState::Quiet | RowState::Idle, _, Some(ago)) if !handed => ago,
+            _ => session_state::words(&look),
         };
         SessionRow {
             id: info.term.clone(),
@@ -569,8 +607,7 @@ impl Board {
             tool: tool_of(info, kind),
             title: shown(info),
             state: row_state,
-            status: session_state::words(&look),
-            preview: info.last.clone(),
+            status,
         }
     }
 
@@ -786,10 +823,10 @@ fn why_of(info: &TermInfo, kind: Kind) -> (WaitWhy, String, Option<AskView>) {
             _ if brief.silent => say(WaitWhy::Failed, "未响应"),
             (Status::Waiting, None) => say(WaitWhy::Ask, "等待确认"),
             (Status::Failed, _) => say(WaitWhy::Failed, "出错"),
-            _ => say(WaitWhy::Done, "本轮已结束"),
+            _ => say(WaitWhy::Done, "有新回复"),
         },
         (None, Some(HookState::Asking)) => say(WaitWhy::Ask, "等待确认"),
-        (None, Some(_)) => say(WaitWhy::Done, "本轮已结束"),
+        (None, Some(_)) => say(WaitWhy::Done, "有新回复"),
         (None, None) => {
             let wait = match kind {
                 Kind::Agent(agent) => session_state::wait_after(agent.wait_minutes()),
@@ -1054,7 +1091,7 @@ mod tests {
             shape,
             [
                 ("a1", WaitWhy::Ask, "等待确认 · 运行 npm test"),
-                ("a2", WaitWhy::Done, "本轮已结束"),
+                ("a2", WaitWhy::Done, "有新回复"),
                 ("t1", WaitWhy::Ask, "等待确认"),
                 ("t2", WaitWhy::Quiet, "静默超过 2 分钟"),
             ],
@@ -1074,6 +1111,31 @@ mod tests {
         assert_eq!(id, "q1");
         assert_eq!(allow.as_ref().map(|c| c.id.as_str()), Some("yes"));
         assert_eq!(deny.as_ref().map(|c| c.id.as_str()), Some("no"));
+        let needs: Vec<_> = rows.iter().map(|row| row.needs).collect();
+        assert_eq!(
+            needs,
+            [true, false, true, false],
+            "等确认的要处理，做完的是新回复"
+        );
+        assert_eq!(board.counts(true), (2, 2));
+
+        // 列表的一行：要处理的写在等什么，新回复、闲着的写多久以前
+        let groups = board.groups(true);
+        let shape: Vec<(&str, RowState, &str)> = (groups[0].sessions.iter())
+            .map(|row| (row.id.as_str(), row.state, row.status.as_str()))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                ("a1", RowState::Waiting, "等待确认"),
+                ("a2", RowState::Unread, "2 分钟前"),
+                ("a3", RowState::Running, "运行中"),
+                ("t1", RowState::Waiting, "等待确认"),
+                ("t2", RowState::Unread, "5 分钟前"),
+                ("t3", RowState::Quiet, "刚刚"),
+                ("t4", RowState::Quiet, "10 分钟前"),
+            ]
+        );
 
         // 看过的不再待查看；等确认的看过了也还在等
         board.see("a1");

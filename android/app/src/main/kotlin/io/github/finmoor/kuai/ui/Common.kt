@@ -80,6 +80,7 @@ fun ToolTile(tool: Tool, state: RowState?, terminal: Boolean, size: Dp = 40.dp, 
     val p = kuai
     val (fg, bg, edge) = when (state) {
         RowState.WAITING -> Triple(p.wait, p.waitBg, p.waitLine)
+        RowState.FAILED -> Triple(p.red, p.red.copy(alpha = 0.12f), Color.Transparent)
         RowState.RUNNING, RowState.WAKING -> Triple(p.accText, p.tonal, Color.Transparent)
         else -> Triple(p.mute, p.high, Color.Transparent)
     }
@@ -97,16 +98,19 @@ fun ToolTile(tool: Tool, state: RowState?, terminal: Boolean, size: Dp = 40.dp, 
             )
         }
         if (terminal && !tool.lined()) {
+            // 小图标（一行的列表）配小一号的终端角标
+            val small = size < 36.dp
+            val badge = RoundedCornerShape(if (small) 6.dp else 7.dp)
             Box(
                 Modifier
                     .align(Alignment.BottomEnd)
-                    .offset(4.dp, 4.dp)
-                    .size(20.dp)
-                    .background(p.raised, RoundedCornerShape(7.dp))
-                    .border(2.dp, p.surf, RoundedCornerShape(7.dp)),
+                    .offset(if (small) 3.dp else 4.dp, if (small) 3.dp else 4.dp)
+                    .size(if (small) 16.dp else 20.dp)
+                    .background(p.raised, badge)
+                    .border(2.dp, p.surf, badge),
                 contentAlignment = Alignment.Center,
             ) {
-                Ico(R.drawable.ic_terminal, p.fg, size = 10.dp)
+                Ico(R.drawable.ic_terminal, p.fg, size = if (small) 8.dp else 10.dp)
             }
         }
     }

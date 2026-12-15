@@ -8,6 +8,7 @@
     <string name="host_disabled">Disabled</string>
     <string name="host_connecting">Connecting…</string>
     <string name="waiting_count">%1$d waiting</string>
+    <plurals name="new_replies"><item quantity="one">%d new reply</item><item quantity="other">%d new replies</item></plurals>
     <string name="no_hosts">No hosts yet</string>
     <string name="no_hosts_body">Find the QR code in Kuai on your computer: Settings → Phone.</string>
     <string name="no_sessions">No sessions</string>
@@ -288,7 +289,7 @@
     <string name="notify_section">Notifications</string>
     <string name="notify_when">Notify when attention is needed</string>
     <string name="notify_all">All</string>
-    <string name="notify_all_sub">Approvals, questions, finished turns, quiet terminals</string>
+    <string name="notify_all_sub">Approvals, questions, errors, new replies</string>
     <string name="notify_ask">Approvals only</string>
     <string name="notify_ask_sub">Approvals and questions</string>
     <string name="notify_off">Off</string>
