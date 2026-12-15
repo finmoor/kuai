@@ -73,6 +73,8 @@ if [ "$build_kuaid" = 1 ]; then
     echo '先运行 rustup target add x86_64-unknown-linux-musl' >&2
     exit 1
   fi
+  # 网页端先打包（产物 web/dist 编进 kuaid）
+  node web/scripts/all.mjs
   cargo build --release -p kuaid --target x86_64-unknown-linux-musl
 fi
 

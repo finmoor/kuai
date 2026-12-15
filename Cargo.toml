@@ -111,3 +111,12 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 3
 debug = "line-tables-only"
+
+# 网页端的核心（fr-web，编成 WebAssembly）：浏览器要下载它，照体积优化
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

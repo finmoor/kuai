@@ -34,6 +34,9 @@ $out = Join-Path $Dist "$name\Kuai"
 
 # 编 kuaid，放进 $dest\<编译目标>\ 下
 function New-KuaidFolder([string] $dest) {
+    # 网页端先打包（产物 web\dist 编进 kuaid）：要 Node、wasm32-unknown-unknown 编译目标、wasm-bindgen
+    node web/scripts/all.mjs
+    if ($LASTEXITCODE -ne 0) { throw '网页端打包失败' }
     # Windows 版 kuaid：和客户端同一个编译目标，编在 target\release 下
     cargo build --release -p kuaid
     if ($LASTEXITCODE -ne 0) { throw 'kuaid（Windows）编译失败' }
