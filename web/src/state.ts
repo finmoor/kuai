@@ -334,7 +334,10 @@ export interface RunView {
   answer: boolean;
   can_continue: boolean;
   no_continue: string;
+  /** 「继续对话」开的对话，还算这次运行的：运行页原地是它 */
   chat: string | null;
+  /** 那个对话转成了普通会话：在会话列表里 */
+  moved_chat: string | null;
 }
 
 export interface TaskView {
