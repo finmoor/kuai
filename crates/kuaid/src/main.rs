@@ -58,6 +58,7 @@ mod private;
 mod programs;
 mod proxy;
 mod relay;
+mod replica;
 mod repo;
 mod resume;
 mod secrets;

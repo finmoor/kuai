@@ -2338,3 +2338,56 @@ fn 主机的名单里名下那台改了_停用了_它起的_ssh_结束_再连照
     assert_eq!(build_of(&mut editor), "9.9.9-remote");
     assert_eq!(world.host.runs().len(), 1);
 }
+
+#[test]
+fn 同步_经链路和名单里的主机交换_不许问人() {
+    use fr_core::store::Host;
+    let world = world(false);
+    // 主机上有够新的固定入口：后台拨号不装东西
+    world.host.entry.store(true, Ordering::SeqCst);
+    let host = |id: &str, name: &str, destination: &str| Host {
+        id: id.into(),
+        name: name.into(),
+        destination: destination.into(),
+        ..Default::default()
+    };
+    (world.local.workspaces)
+        .apply(&[Op::PutHost {
+            host: host("h1", "web", "10.0.0.1"),
+        }])
+        .unwrap();
+    (world.host.remote.workspaces)
+        .apply(&[Op::PutHost {
+            host: host("h2", "nas", "10.0.0.8"),
+        }])
+        .unwrap();
+    crate::replica::exchange(&world.local, &world.server()).unwrap();
+    let names = |shared: &Shared| {
+        let mut names: Vec<String> = (shared.workspaces.get().hosts.into_iter())
+            .map(|host| host.name)
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&world.local), ["nas", "web"]);
+    assert_eq!(names(&world.host.remote), ["nas", "web"]);
+    let (a, b) = (
+        world.local.replica.status(&world.local),
+        world.host.remote.replica.status(&world.host.remote),
+    );
+    assert_eq!(a.digest, b.digest);
+
+    // 要密码的主机：不许问人，直接失败，不卡住
+    let mut server = world.server();
+    server.password_auth = true;
+    (world.local.workspaces)
+        .apply(&[Op::SetServer {
+            server: server.clone(),
+        }])
+        .unwrap();
+    world.local.hosts.stop_all();
+    world.host.require("pw");
+    let started = std::time::Instant::now();
+    assert!(crate::replica::exchange(&world.local, &server).is_err());
+    assert!(started.elapsed() < Duration::from_secs(5));
+}

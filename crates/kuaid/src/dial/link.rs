@@ -542,7 +542,7 @@ impl Link {
     }
 
     /// 在链路自己的连接上发一个请求，等结果。
-    pub(super) fn call(&self, method: &str, params: Value) -> Result<Value> {
+    pub(crate) fn call(&self, method: &str, params: Value) -> Result<Value> {
         let (id, line) = self.request(method, params);
         let (tx, rx) = mpsc::channel();
         {

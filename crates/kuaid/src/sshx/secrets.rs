@@ -8,6 +8,10 @@
 //!
 //! 每条记着它对哪种登录作数（[`binding_of`]：套上分组默认值以后的地址，或私钥文件），取的时候对一遍：
 //! 主机改了地址、换了分组、分组改了默认用户名或私钥，存着的都不再交出去（[`prune`] 顺手删掉）。
+//!
+//! 同步（见 `crate::replica`）：各条存、删的时间戳记在旁边的 `ssh-secrets-meta.json`（[`Mark`]，删的留
+//! 墓碑），交换时连同密码一起给出去（[`export`]），收到的按时间戳合并写回（[`import`]）。整理掉的
+//! （主机没了、登录改了）不留墓碑：各台收到同样的改动，各自整理。
 
 use crate::sync::LockExt as _;
 use std::collections::BTreeMap;
@@ -15,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::Result;
+use fr_core::replica::{self, Merged, Secret, Stamp};
 use fr_core::secrets::{Entry, Login};
 use fr_core::store::{Host, Store};
 use serde::{Deserialize, Serialize};
@@ -22,6 +27,8 @@ use serde::{Deserialize, Serialize};
 use crate::private;
 
 const FILE: &str = "ssh-secrets.json";
+/// 各条存、删的时间戳
+const META: &str = "ssh-secrets-meta.json";
 
 /// 读写排着队做
 static LOCK: Mutex<()> = Mutex::new(());
@@ -163,6 +170,8 @@ pub fn saved(path: &Path, store: &Store) -> Vec<String> {
 pub fn set(path: &Path, store: &Store, host: &str, secret: Option<&str>) -> Result<Vec<String>> {
     {
         let _lock = LOCK.locked();
+        let binding = store.resolved(host).as_ref().map(binding_of);
+        mark(path, host, binding.unwrap_or_default(), secret.is_none())?;
         match secret {
             Some(secret) => {
                 let resolved = store
@@ -245,7 +254,224 @@ pub fn prune(path: &Path, store: &Store, changed: &[String]) -> Vec<String> {
     {
         crate::daemon::log(&format!("删不掉 SSH 主机不再作数的密码、口令：{err:#}"));
     }
+    // 时间戳只留还作数的（墓碑留着）：整理掉的各台自己整理，不传墓碑
+    let mut marks: BTreeMap<String, Mark> = private::load(&meta_path(path));
+    let before = marks.len();
+    marks.retain(|key, mark| {
+        let id = key.strip_prefix("h:").unwrap_or(key);
+        mark.gone || current(store, id).is_some_and(|now| now == mark.binding)
+    });
+    if marks.len() != before {
+        let _ = private::save(&meta_path(path), (!marks.is_empty()).then_some(&marks));
+    }
     dropped
+}
+
+/// 一条存、删的时间戳。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Mark {
+    at: Stamp,
+    /// 对哪种登录作数（存的时候的）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    binding: String,
+    /// 删了
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    gone: bool,
+}
+
+fn meta_path(path: &Path) -> PathBuf {
+    path.with_file_name(META)
+}
+
+/// 本机发的下一个时间戳：不小于记着的最大的加一。
+fn next_stamp(marks: &BTreeMap<String, Mark>, path: &Path) -> Stamp {
+    let last = marks.values().map(|mark| mark.at.at).max().unwrap_or(0);
+    Stamp {
+        at: fr_core::store::now_ms().max(last + 1),
+        by: fr_core::store::machine_id(path).unwrap_or_default(),
+    }
+}
+
+/// 记下主机 `host` 的密码存了（对 `binding` 作数）还是删了（持着 [`LOCK`] 调）。
+fn mark(path: &Path, host: &str, binding: String, gone: bool) -> Result<()> {
+    let meta = meta_path(path);
+    let mut marks: BTreeMap<String, Mark> = private::read(&meta)?;
+    let at = next_stamp(&marks, path);
+    marks.insert(
+        replica::key(replica::HOST, host),
+        Mark { at, binding, gone },
+    );
+    private::save(&meta, Some(&marks))
+}
+
+/// 存着的原样读出来（不看现在作不作数）：主机 `id`、对 `binding` 作数的那一条。
+fn stored(all: &BTreeMap<String, Kept>, id: &str, binding: &str) -> Option<String> {
+    if credman()
+        && let Ok(entries) = cred::read(id)
+        && let Some(entry) = entries
+            .into_iter()
+            .find(|entry| entry.binding.as_deref() == Some(binding))
+    {
+        return Some(entry.secret);
+    }
+    match all.get(id) {
+        Some(Kept::Bound {
+            secret,
+            binding: saved,
+        }) if saved == binding => Some(secret.clone()),
+        _ => None,
+    }
+}
+
+/// 交换用：存着的密码、口令和墓碑，带着时间戳（键是 `h:<主机 id>`）。没记过时间戳的（升级上来的）现在
+/// 补上、存下，之后每次给出去的都一样。
+pub fn export(path: &Path, store: &Store) -> BTreeMap<String, Secret> {
+    let _lock = LOCK.locked();
+    export_locked(path, store)
+}
+
+fn export_locked(path: &Path, store: &Store) -> BTreeMap<String, Secret> {
+    let meta = meta_path(path);
+    let Ok(mut marks) = private::read::<BTreeMap<String, Mark>>(&meta) else {
+        return BTreeMap::new();
+    };
+    let all: BTreeMap<String, Kept> = private::load(path);
+    let mut added = false;
+    // 升级上来的：存着、还作数，但没有时间戳
+    for host in &store.hosts {
+        let key = replica::key(replica::HOST, &host.id);
+        if marks.contains_key(&key) {
+            continue;
+        }
+        let Some(binding) = current(store, &host.id) else {
+            continue;
+        };
+        if stored(&all, &host.id, &binding).is_some() {
+            let at = next_stamp(&marks, path);
+            marks.insert(
+                key,
+                Mark {
+                    at,
+                    binding,
+                    gone: false,
+                },
+            );
+            added = true;
+        }
+    }
+    if added {
+        let _ = private::save(&meta, Some(&marks));
+    }
+    (marks.into_iter())
+        .filter_map(|(key, mark)| {
+            let value = match mark.gone {
+                true => None,
+                false => {
+                    let id = key.strip_prefix("h:")?;
+                    // 读不出来的（凭据管理器一时读不了）这次不给，免得被当成删了
+                    Some(stored(&all, id, &mark.binding)?)
+                }
+            };
+            let secret = Secret {
+                value,
+                binding: mark.binding,
+                at: mark.at,
+            };
+            Some((key, secret))
+        })
+        .collect()
+}
+
+/// 把别的主机给的（`theirs`）按时间戳合并进来：新的存进凭据管理器或文件，删的删掉。`renamed` 是本机
+/// 撞了号、改了 id 的主机（旧键、新键），`merged` 是并掉的重复项（见 [`fr_core::replica`]）。`store`
+/// 是合并以后的。返回变没变。
+pub fn import(
+    path: &Path,
+    store: &Store,
+    theirs: &BTreeMap<String, Secret>,
+    renamed: &[(String, String)],
+    merged: &BTreeMap<String, Merged>,
+) -> Result<bool> {
+    let _lock = LOCK.locked();
+    let mut mine = export_locked(path, store);
+    let mut all: BTreeMap<String, Kept> = private::read(path)?;
+    let mut moved = false;
+    for (from, to) in renamed {
+        if let Some(secret) = mine.remove(from) {
+            mine.insert(to.clone(), secret);
+            moved = true;
+        }
+    }
+    let before = mine.clone();
+    let changed = replica::merge_secrets(&mut mine, theirs, merged) || moved;
+    if !changed {
+        return Ok(false);
+    }
+    let mut file_changed = false;
+    // 撞了号改 id 的：旧 id 下存的不要了（新键下存一份）
+    for (from, _) in renamed {
+        if let Some(id) = from.strip_prefix("h:") {
+            file_changed |= all.remove(id).is_some();
+            if credman() {
+                let _ = cred::delete(id);
+            }
+        }
+    }
+    for (key, secret) in &mine {
+        if !moved && before.get(key) == Some(secret) {
+            continue;
+        }
+        let Some(id) = key.strip_prefix("h:") else {
+            continue;
+        };
+        match &secret.value {
+            Some(value) => {
+                let account =
+                    (store.host(id).map(|host| host.destination.clone())).unwrap_or_default();
+                let stored = credman() && cred::write(id, &account, &secret.binding, value).is_ok();
+                if stored {
+                    file_changed |= all.remove(id).is_some();
+                } else {
+                    let kept = Kept::Bound {
+                        secret: value.clone(),
+                        binding: secret.binding.clone(),
+                    };
+                    all.insert(id.to_string(), kept);
+                    file_changed = true;
+                }
+            }
+            None => {
+                file_changed |= all.remove(id).is_some();
+                if credman() {
+                    let _ = cred::delete(id);
+                }
+            }
+        }
+    }
+    // 并掉的主机的键已经挪走了
+    for key in before.keys().filter(|key| !mine.contains_key(*key)) {
+        if let Some(id) = key.strip_prefix("h:") {
+            file_changed |= all.remove(id).is_some();
+            if credman() {
+                let _ = cred::delete(id);
+            }
+        }
+    }
+    if file_changed {
+        write(path, &all)?;
+    }
+    let marks: BTreeMap<String, Mark> = (mine.into_iter())
+        .map(|(key, secret)| {
+            let mark = Mark {
+                gone: secret.value.is_none(),
+                binding: secret.binding,
+                at: secret.at,
+            };
+            (key, mark)
+        })
+        .collect();
+    private::save(&meta_path(path), (!marks.is_empty()).then_some(&marks))?;
+    Ok(true)
 }
 
 /// 整份换掉；一条都没有了，文件也不留。

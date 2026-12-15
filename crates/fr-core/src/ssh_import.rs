@@ -253,7 +253,8 @@ pub fn add_groups(
     added
 }
 
-/// 一批新的 id：`<前缀><毫秒>` 往后数，主机表里、`taken` 里已有的跳过。
+/// 一批新的 id：`<前缀><毫秒><4 位随机十六进制>`，毫秒往后数，主机表里、`taken` 里已有的跳过。带随机数：
+/// 各台主机同步同一份列表，两台同时新建不能撞号。
 pub fn new_ids(
     store: &Store,
     prefix: char,
@@ -271,8 +272,12 @@ pub fn new_ids(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64);
     let mut ids = Vec::with_capacity(count);
+    let salt = {
+        use std::hash::{BuildHasher as _, RandomState};
+        RandomState::new().hash_one((std::process::id(), at)) as u16
+    };
     while ids.len() < count {
-        let id = format!("{prefix}{at}");
+        let id = format!("{prefix}{at}{salt:04x}");
         if !used(&id) {
             ids.push(id);
         }

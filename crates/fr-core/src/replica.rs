@@ -1,0 +1,983 @@
+//! SSH 页的数据在各台主机之间同步。设计见私有文档库 `design/ssh-sync/`。
+//!
+//! 每台主机存一份完整的：[`Store`] 里的主机、分组、快捷命令、端口转发和上次连接，在哪台改都传给其他
+//! 几台。
+//!
+//! - **按字段合并**：每条记录记着各字段最后一次改动的时间戳（[`Meta`]），两份相遇时每个字段取时间戳
+//!   大的那边。
+//! - **删除**：记墓碑（[`Gone`]）。记录最后一次改动晚于墓碑才留着，即删除与修改取后发生的。
+//! - **结果唯一**：合并和先后、次数无关，几台主机怎么转达都得到同一份。
+//! - **时间戳**：（毫秒，机器标识）。本机发出的不小于见过的最大值加一（[`Replica::clock`]），钟慢的
+//!   主机改的也排在它见过的改动后面。
+//! - **去重**：不同主机建的、地址端口用户名相同的主机并成一台（各台原来各存一份，头一次同步时把重复的
+//!   并起来）。先建的那条留下，另一条记进 [`Replica::merged`]，字段照样按时间戳合并，指向它的引用都
+//!   改指留下的那条。同一台主机上建的重复项是有意的，不并。
+//!
+//! 密码、口令、私钥不在 [`Store`] 里（它会推给所有前端），由 kuaid 另存，同步时放进 [`Shared::secrets`]，
+//! 同样按时间戳合并（[`merge_secrets`]）。
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::de::{self, DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value};
+use sha2::{Digest as _, Sha256};
+
+use crate::store::{Forward, Group, Host, Snippet, Store};
+
+/// 种类：记录的键是「种类:id」（[`key`]）。
+pub const HOST: &str = "h";
+pub const GROUP: &str = "g";
+pub const SNIPPET: &str = "s";
+pub const FORWARD: &str = "f";
+
+/// 同步的几种记录，按合并的先后（分组在主机前：认重复的主机要用分组的默认用户名；主机在转发前）。
+const KINDS: [&str; 4] = [GROUP, HOST, SNIPPET, FORWARD];
+
+/// 每种记录里只归本机的字段：不同步、不盖时间戳、不算进摘要。转发开没开是各台自己的事。
+fn local_fields(kind: &str) -> &'static [&'static str] {
+    match kind {
+        FORWARD => &["on"],
+        _ => &[],
+    }
+}
+
+/// 记录的键。
+pub fn key(kind: &str, id: &str) -> String {
+    format!("{kind}:{id}")
+}
+
+/// 一次改动的时间戳：先比毫秒，再比机器标识（同一毫秒两台都改了也分得出先后，各台比出来一样）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Stamp {
+    /// Unix 毫秒
+    pub at: u64,
+    /// 哪台主机（[`crate::store::machine_id`]）
+    pub by: String,
+}
+
+impl Serialize for Stamp {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&format!("{}.{}", self.at, self.by))
+    }
+}
+
+impl<'de> Deserialize<'de> for Stamp {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let (at, by) = text
+            .split_once('.')
+            .ok_or_else(|| de::Error::custom("stamp"))?;
+        let at = at.parse().map_err(|_| de::Error::custom("stamp"))?;
+        Ok(Stamp {
+            at,
+            by: by.to_string(),
+        })
+    }
+}
+
+/// 一条记录各字段最后一次改动的时间戳：`fields` 里没有的字段是 `base`。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Meta {
+    pub base: Stamp,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, Stamp>,
+    /// 建它的时间戳，和 `base` 不一样时才记（并进了别处建的重复项以后 `base` 会变）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub born: Option<Stamp>,
+}
+
+impl Meta {
+    fn new(base: Stamp) -> Meta {
+        Meta {
+            base,
+            fields: BTreeMap::new(),
+            born: None,
+        }
+    }
+
+    /// 建它的时间戳：先后照它排，`by` 是建它的主机。
+    pub fn born(&self) -> &Stamp {
+        self.born.as_ref().unwrap_or(&self.base)
+    }
+
+    /// 字段 `field` 最后一次改动的时间戳。
+    pub fn of(&self, field: &str) -> &Stamp {
+        self.fields.get(field).unwrap_or(&self.base)
+    }
+
+    /// 这条记录最后一次改动的时间戳。
+    pub fn latest(&self) -> &Stamp {
+        (self.fields.values()).fold(&self.base, |latest, stamp| latest.max(stamp))
+    }
+}
+
+/// 墓碑：什么时候删的，删的叫什么（「最近的更改」里写）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gone {
+    pub at: Stamp,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+}
+
+/// 一条重复的记录并进了哪条（[`Replica::merged`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Merged {
+    /// 留下的那条的 id
+    pub to: String,
+    pub at: Stamp,
+    /// 并掉的那条叫什么
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+}
+
+/// 参与同步的一台主机。`name`、`digest`、`at` 只由它自己写；`off` 谁都能改，`switched` 定先后。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    pub name: String,
+    /// 它手上那份的摘要（[`digest`]）：和本机的一样就是已同步
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub digest: String,
+    /// 它最后一次更新这一项的时刻（Unix 毫秒）
+    #[serde(default)]
+    pub at: u64,
+    /// 关了同步：别的主机不和它交换，它自己也不发
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+    /// 最后一次开、关同步的时间戳
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switched: Option<Stamp>,
+}
+
+/// [`Store`] 里同步要记的：各条记录的时间戳、墓碑、并掉的重复项、参与的主机。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Replica {
+    /// 按 [`key`]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub meta: BTreeMap<String, Meta>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gone: BTreeMap<String, Gone>,
+    /// 并掉的那条的 [`key`] → 留下的那条
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub merged: BTreeMap<String, Merged>,
+    /// 按机器标识
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub members: BTreeMap<String, Member>,
+    /// 本机发过、见过的最大的时间戳（毫秒）。只归本机，不同步
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub clock: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+impl Replica {
+    pub fn is_empty(&self) -> bool {
+        *self == Replica::default()
+    }
+}
+
+/// 一个密码、口令或私钥：`value` 是 None 的是删了（墓碑）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Secret {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// 对哪种登录作数（见 kuaid 的 `sshx::secrets::binding_of`）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub binding: String,
+    pub at: Stamp,
+}
+
+/// 两台主机交换的一份：同步的记录和它们的时间戳。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shared {
+    #[serde(default)]
+    pub hosts: Vec<Host>,
+    #[serde(default)]
+    pub groups: Vec<Group>,
+    #[serde(default)]
+    pub snippets: Vec<Snippet>,
+    #[serde(default)]
+    pub forwards: Vec<Forward>,
+    #[serde(default)]
+    pub recent: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub meta: BTreeMap<String, Meta>,
+    #[serde(default)]
+    pub gone: BTreeMap<String, Gone>,
+    #[serde(default)]
+    pub merged: BTreeMap<String, Merged>,
+    #[serde(default)]
+    pub members: BTreeMap<String, Member>,
+    /// 按 kuaid 定的键（主机的密码是 `h:<id>`）
+    #[serde(default)]
+    pub secrets: BTreeMap<String, Secret>,
+}
+
+/// 发时间戳的钟：不小于见过的最大值加一。
+struct Clock<'a> {
+    last: u64,
+    wall: u64,
+    by: &'a str,
+}
+
+impl Clock<'_> {
+    fn next(&mut self) -> Stamp {
+        self.last = self.wall.max(self.last + 1);
+        Stamp {
+            at: self.last,
+            by: self.by.to_string(),
+        }
+    }
+}
+
+/// 一种记录的一张表：id → 记录（JSON 对象），带着原来的先后。
+fn table(store: &Store, kind: &str) -> Vec<(String, Map<String, Value>)> {
+    match kind {
+        HOST => rows_of(&store.hosts),
+        GROUP => rows_of(&store.groups),
+        SNIPPET => rows_of(&store.snippets),
+        FORWARD => rows_of(&store.forwards),
+        _ => Vec::new(),
+    }
+}
+
+/// 把一张表写回 `store`。读不回来的（不该有）丢掉。
+fn put_table(store: &mut Store, kind: &str, rows: Vec<Map<String, Value>>) {
+    fn items<T: DeserializeOwned>(rows: Vec<Map<String, Value>>) -> Vec<T> {
+        (rows.into_iter())
+            .filter_map(|row| serde_json::from_value(Value::Object(row)).ok())
+            .collect()
+    }
+    match kind {
+        HOST => store.hosts = items(rows),
+        GROUP => store.groups = items(rows),
+        SNIPPET => store.snippets = items(rows),
+        FORWARD => store.forwards = items(rows),
+        _ => {}
+    }
+}
+
+fn name_of(row: &Map<String, Value>) -> String {
+    (row.get("name").and_then(Value::as_str))
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// 两条记录有哪些字段不同（不算 id 和只归本机的）。
+fn changed_fields(kind: &str, old: &Map<String, Value>, new: &Map<String, Value>) -> Vec<String> {
+    let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    (names.into_iter())
+        .filter(|name| *name != "id" && !local_fields(kind).contains(&name.as_str()))
+        .filter(|name| old.get(*name) != new.get(*name))
+        .cloned()
+        .collect()
+}
+
+/// 本机的一串改动做完以后：`before` 是改之前的，`after` 是改完的。变了的字段盖上新的时间戳，删掉的
+/// 记墓碑，开关同步的记下先后。没有时间戳的记录（升级上来的）补上，先后照列表里的顺序。`me` 是本机的
+/// 标识，`wall` 是现在（Unix 毫秒）。
+pub fn stamp(before: &Store, after: &mut Store, me: &str, wall: u64) {
+    let start = after.replica.clock.max(before.replica.clock);
+    let mut clock = Clock {
+        last: start,
+        wall,
+        by: me,
+    };
+    let now = clock.next();
+    // 这次盖没盖时间戳：没盖就不推进钟（交换时补时间戳，什么都没补不该算改动）
+    let issued = |after: &Store| after.replica != before.replica;
+    for kind in KINDS {
+        let old: BTreeMap<String, Map<String, Value>> = table(before, kind).into_iter().collect();
+        let new = table(after, kind);
+        let count = new.len() as u64;
+        let ids: BTreeSet<&String> = new.iter().map(|(id, _)| id).collect();
+        for (index, (id, row)) in new.iter().enumerate() {
+            let key = key(kind, id);
+            match (after.replica.meta.get_mut(&key), old.get(id)) {
+                (Some(meta), Some(prev)) => {
+                    for field in changed_fields(kind, prev, row) {
+                        meta.fields.insert(field, now.clone());
+                    }
+                }
+                // 升级上来、还没有时间戳的：照列表的先后补上，都早于这次改动
+                (None, Some(prev)) => {
+                    let base = Stamp {
+                        at: now.at.saturating_sub(count - index as u64),
+                        by: me.to_string(),
+                    };
+                    let mut meta = Meta::new(base);
+                    for field in changed_fields(kind, prev, row) {
+                        meta.fields.insert(field, now.clone());
+                    }
+                    after.replica.meta.insert(key, meta);
+                }
+                (_, None) => {
+                    after.replica.meta.insert(key, Meta::new(now.clone()));
+                }
+            }
+        }
+        for (id, row) in &old {
+            if !ids.contains(id) {
+                let key = key(kind, id);
+                after.replica.meta.remove(&key);
+                let gone = Gone {
+                    at: now.clone(),
+                    name: name_of(row),
+                };
+                after.replica.gone.insert(key, gone);
+            }
+        }
+    }
+    // 记录没了、时间戳还在的（手改了状态文件）清掉
+    let live: BTreeSet<String> = (KINDS.iter())
+        .flat_map(|kind| table(after, kind).into_iter().map(|(id, _)| key(kind, &id)))
+        .collect();
+    after.replica.meta.retain(|key, _| live.contains(key));
+    for (machine, member) in &mut after.replica.members {
+        let was = before.replica.members.get(machine).map(|old| old.off);
+        if was.is_some_and(|was| was != member.off) || (was.is_none() && member.off) {
+            member.switched = Some(now.clone());
+        }
+    }
+    after.replica.clock = match issued(after) {
+        true => clock.last,
+        false => start,
+    };
+}
+
+/// 本机这份要交换的（密码另由 kuaid 放进去）。没有时间戳的记录先补上。
+pub fn shared(store: &mut Store, me: &str, wall: u64) -> Shared {
+    let before = store.clone();
+    stamp(&before, store, me, wall);
+    Shared {
+        hosts: store.hosts.clone(),
+        groups: store.groups.clone(),
+        snippets: store.snippets.clone(),
+        forwards: store.forwards.clone(),
+        recent: store.recent.clone(),
+        meta: store.replica.meta.clone(),
+        gone: store.replica.gone.clone(),
+        merged: store.replica.merged.clone(),
+        members: store.replica.members.clone(),
+        secrets: BTreeMap::new(),
+    }
+}
+
+/// 一份的摘要（十六进制）：两份同步的内容一样，摘要就一样。不含 `members`、只归本机的字段；密码只算它
+/// 的摘要。记录按 id 排，列表里的先后不算。
+pub fn digest(shared: &Shared) -> String {
+    fn sorted<T: Serialize>(kind: &str, list: &[T]) -> Vec<Value> {
+        let mut rows: Vec<(String, Value)> = (list.iter())
+            .filter_map(|item| match serde_json::to_value(item).ok()? {
+                Value::Object(mut map) => {
+                    for field in local_fields(kind) {
+                        map.remove(*field);
+                    }
+                    let id = map.get("id")?.as_str()?.to_string();
+                    Some((id, Value::Object(map)))
+                }
+                _ => None,
+            })
+            .collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        rows.into_iter().map(|(_, row)| row).collect()
+    }
+    let secrets: BTreeMap<&String, (String, &str, &Stamp)> = (shared.secrets.iter())
+        .map(|(key, secret)| {
+            let value = (secret.value.as_deref())
+                .map(|value| hex(&Sha256::digest(value.as_bytes())))
+                .unwrap_or_default();
+            (key, (value, secret.binding.as_str(), &secret.at))
+        })
+        .collect();
+    let whole = serde_json::json!({
+        "hosts": sorted(HOST, &shared.hosts),
+        "groups": sorted(GROUP, &shared.groups),
+        "snippets": sorted(SNIPPET, &shared.snippets),
+        "forwards": sorted(FORWARD, &shared.forwards),
+        "recent": shared.recent,
+        "meta": shared.meta,
+        "gone": shared.gone,
+        "merged": shared.merged,
+        "secrets": secrets,
+    });
+    hex(&Sha256::digest(whole.to_string().as_bytes()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 一条记录（JSON）带着它的时间戳。
+type Row = (Map<String, Value>, Meta);
+
+/// 两边的同一条记录按字段合并：每个字段取时间戳大的那边（一样大的取本机的）。只归本机的字段用本机的。
+fn merge_row(kind: &str, mine: Row, theirs: Row) -> Row {
+    let (mut row, meta) = mine;
+    let (other, other_meta) = theirs;
+    let names: BTreeSet<String> = (row.keys())
+        .chain(other.keys())
+        .chain(meta.fields.keys())
+        .chain(other_meta.fields.keys())
+        .filter(|name| *name != "id" && !local_fields(kind).contains(&name.as_str()))
+        .cloned()
+        .collect();
+    let base = meta.base.clone().max(other_meta.base.clone());
+    let born = meta.born().clone().min(other_meta.born().clone());
+    let mut fields = BTreeMap::new();
+    for name in names {
+        let (mine_at, theirs_at) = (meta.of(&name), other_meta.of(&name));
+        if theirs_at > mine_at {
+            match other.get(&name) {
+                Some(value) => row.insert(name.clone(), value.clone()),
+                None => row.remove(&name),
+            };
+        }
+        let at = mine_at.max(theirs_at).clone();
+        if at > base {
+            fields.insert(name, at);
+        }
+    }
+    let born = (born != base).then_some(born);
+    (row, Meta { base, fields, born })
+}
+
+/// 合并的经过：本机这份变没变，这次并掉了几条重复的。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Outcome {
+    pub changed: bool,
+    /// 这次新并掉的重复项（种类、并掉的 id、留下的 id）
+    pub folded: Vec<(String, String, String)>,
+    /// 本机的记录撞了号、改了 id 的（旧键、新键）：kuaid 照着改密码的键
+    pub renamed: Vec<(String, String)>,
+}
+
+/// 升级前各台各自建的、恰好同一个 id 的两条（建它们的主机不同）：后建的那条改 id，加上建它的主机标识
+/// 的前 8 位，指向它的引用跟着改。各台照同一个规矩改，结果一样。本机改了的记在返回值里。
+fn split_clashes(store: &mut Store, theirs: &mut Shared) -> Vec<(String, String)> {
+    let mut mine = parts(store);
+    let mut renamed = Vec::new();
+    for kind in KINDS {
+        let ids: Vec<String> = (rows_of_kind(&mine, kind).into_iter())
+            .map(|(id, _)| id)
+            .filter(|id| {
+                rows_of_kind(theirs, kind)
+                    .iter()
+                    .any(|(other, _)| other == id)
+            })
+            .collect();
+        for id in ids {
+            let key = key(kind, &id);
+            let (Some(a), Some(b)) = (mine.meta.get(&key), theirs.meta.get(&key)) else {
+                continue;
+            };
+            if a.born().by == b.born().by {
+                continue;
+            }
+            let mine_later = a.born() > b.born();
+            let later = if mine_later { a.born() } else { b.born() };
+            let short: String = later.by.chars().take(8).collect();
+            let to = format!("{id}~{short}");
+            if mine_later {
+                rename(&mut mine, kind, &id, &to);
+                renamed.push((key, self::key(kind, &to)));
+            } else {
+                rename(theirs, kind, &id, &to);
+            }
+        }
+    }
+    if !renamed.is_empty() {
+        store.hosts = mine.hosts;
+        store.groups = mine.groups;
+        store.snippets = mine.snippets;
+        store.forwards = mine.forwards;
+        store.recent = mine.recent;
+        store.replica.meta = mine.meta;
+    }
+    renamed
+}
+
+/// 本机同步的那几项（改 id 用）。
+fn parts(store: &Store) -> Shared {
+    Shared {
+        hosts: store.hosts.clone(),
+        groups: store.groups.clone(),
+        snippets: store.snippets.clone(),
+        forwards: store.forwards.clone(),
+        recent: store.recent.clone(),
+        meta: store.replica.meta.clone(),
+        ..Default::default()
+    }
+}
+
+fn rows_of_kind(parts: &Shared, kind: &str) -> Vec<(String, Map<String, Value>)> {
+    match kind {
+        HOST => rows_of(&parts.hosts),
+        GROUP => rows_of(&parts.groups),
+        SNIPPET => rows_of(&parts.snippets),
+        FORWARD => rows_of(&parts.forwards),
+        _ => Vec::new(),
+    }
+}
+
+/// 一份里把 `kind` 的 `from` 改成 `to`：记录、时间戳、引用、上次连接、密码的键。
+fn rename(parts: &mut Shared, kind: &str, from: &str, to: &str) {
+    let swap = |slot: &mut Option<String>| {
+        if slot.as_deref() == Some(from) {
+            *slot = Some(to.to_string());
+        }
+    };
+    match kind {
+        HOST => {
+            for host in &mut parts.hosts {
+                if host.id == from {
+                    host.id = to.to_string();
+                }
+                swap(&mut host.jump);
+            }
+            for group in &mut parts.groups {
+                swap(&mut group.jump);
+            }
+            for forward in &mut parts.forwards {
+                if forward.host == from {
+                    forward.host = to.to_string();
+                }
+            }
+            if let Some(at) = parts.recent.remove(from) {
+                parts.recent.insert(to.to_string(), at);
+            }
+        }
+        GROUP => {
+            for group in &mut parts.groups {
+                if group.id == from {
+                    group.id = to.to_string();
+                }
+                swap(&mut group.parent);
+            }
+            for host in &mut parts.hosts {
+                swap(&mut host.group);
+            }
+        }
+        SNIPPET => {
+            for snippet in &mut parts.snippets {
+                if snippet.id == from {
+                    snippet.id = to.to_string();
+                }
+            }
+            for host in &mut parts.hosts {
+                swap(&mut host.run);
+            }
+        }
+        FORWARD => {
+            for forward in &mut parts.forwards {
+                if forward.id == from {
+                    forward.id = to.to_string();
+                }
+            }
+        }
+        _ => {}
+    }
+    if let Some(meta) = parts.meta.remove(&key(kind, from)) {
+        parts.meta.insert(key(kind, to), meta);
+    }
+    if let Some(secret) = parts.secrets.remove(&key(kind, from)) {
+        parts.secrets.insert(key(kind, to), secret);
+    }
+}
+
+/// 把 `theirs` 合并进本机的 `store`（只动同步的那几项）。`me` 是本机的标识，`wall` 是现在（Unix 毫秒）。
+/// `theirs` 里撞了号的记录先改了 id（连同它的密码的键），之后拿它合并密码（[`merge_secrets`]），本机的
+/// 密码照 [`Outcome::renamed`] 改键。
+pub fn merge(store: &mut Store, theirs: &mut Shared, me: &str, wall: u64) -> Outcome {
+    let start = store.clone();
+    stamp(&start, store, me, wall);
+    let before = store.clone();
+    let renamed = split_clashes(store, theirs);
+    let theirs = &*theirs;
+    let mut clock = Clock {
+        last: store.replica.clock.max(latest_seen(theirs)),
+        wall,
+        by: me,
+    };
+    let replica = &mut store.replica;
+    for (key, gone) in &theirs.gone {
+        let newer = replica.gone.get(key).is_none_or(|mine| gone.at > mine.at);
+        if newer {
+            replica.gone.insert(key.clone(), gone.clone());
+        }
+    }
+    for (key, merged) in &theirs.merged {
+        let keep = match replica.merged.get(key) {
+            None => true,
+            // 两台各自并了同一条：取先并的（一样就比留下的 id），各台结果一样
+            Some(mine) => (&merged.at, &merged.to) < (&mine.at, &mine.to),
+        };
+        if keep {
+            replica.merged.insert(key.clone(), merged.clone());
+        }
+    }
+    for (machine, member) in &theirs.members {
+        let mine = replica.members.entry(machine.clone()).or_default();
+        if member.at > mine.at {
+            mine.name = member.name.clone();
+            mine.digest = member.digest.clone();
+            mine.at = member.at;
+        }
+        if member.switched > mine.switched {
+            mine.off = member.off;
+            mine.switched = member.switched.clone();
+        }
+    }
+    for (id, at) in &theirs.recent {
+        let mine = store.recent.entry(id.clone()).or_default();
+        *mine = (*mine).max(*at);
+    }
+
+    let mut tables: BTreeMap<&str, BTreeMap<String, Row>> = BTreeMap::new();
+    for kind in KINDS {
+        let mut rows: BTreeMap<String, Row> = BTreeMap::new();
+        for (id, row) in table(store, kind) {
+            let meta = (store.replica.meta.get(&key(kind, &id)))
+                .cloned()
+                .unwrap_or_default();
+            rows.insert(id, (row, meta));
+        }
+        let theirs_table = match kind {
+            HOST => rows_of(&theirs.hosts),
+            GROUP => rows_of(&theirs.groups),
+            SNIPPET => rows_of(&theirs.snippets),
+            FORWARD => rows_of(&theirs.forwards),
+            _ => Vec::new(),
+        };
+        for (id, row) in theirs_table {
+            let meta = theirs
+                .meta
+                .get(&key(kind, &id))
+                .cloned()
+                .unwrap_or_default();
+            let merged = match rows.remove(&id) {
+                Some(mine) => merge_row(kind, mine, (row, meta)),
+                None => {
+                    // 新来的：只归本机的字段用默认的
+                    let mut row = row;
+                    for field in local_fields(kind) {
+                        row.remove(*field);
+                    }
+                    (row, meta)
+                }
+            };
+            rows.insert(id, merged);
+        }
+        tables.insert(kind, rows);
+    }
+
+    let mut folded = Vec::new();
+    fold_merged(&mut tables, &store.replica.merged, &mut store.recent);
+    for kind in KINDS {
+        let found = duplicates(kind, &tables);
+        for (from, to) in found {
+            let name = (tables.get(kind).and_then(|rows| rows.get(&from)))
+                .map(|(row, _)| name_of(row))
+                .unwrap_or_default();
+            let entry = Merged {
+                to: to.clone(),
+                at: clock.next(),
+                name,
+            };
+            store.replica.merged.insert(key(kind, &from), entry);
+            folded.push((kind.to_string(), from, to));
+        }
+        fold_merged(&mut tables, &store.replica.merged, &mut store.recent);
+    }
+
+    for kind in KINDS {
+        let rows = tables.remove(kind).unwrap_or_default();
+        let mut live: Vec<(Stamp, String, Row)> = Vec::new();
+        for (id, (row, meta)) in rows {
+            let key = key(kind, &id);
+            let dead = (store.replica.gone.get(&key)).is_some_and(|gone| gone.at >= *meta.latest());
+            if dead {
+                store.replica.meta.remove(&key);
+                continue;
+            }
+            live.push((meta.born().clone(), id, (row, meta)));
+        }
+        // 各台的先后一样：按建的先后
+        live.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        let mut out = Vec::new();
+        for (_, id, (row, meta)) in live {
+            store.replica.meta.insert(key(kind, &id), meta);
+            out.push(row);
+        }
+        put_table(store, kind, out);
+    }
+    store.prune(cfg!(windows));
+    // 合并带进来的、被收掉的（转发的主机没了等）不留时间戳
+    let live: BTreeSet<String> = (KINDS.iter())
+        .flat_map(|kind| table(store, kind).into_iter().map(|(id, _)| key(kind, &id)))
+        .collect();
+    store.replica.meta.retain(|key, _| live.contains(key));
+    store.replica.clock = clock.last;
+    let changed = shared_part(store) != shared_part(&before);
+    Outcome {
+        changed,
+        folded,
+        renamed,
+    }
+}
+
+/// 同步的那几项（判断合并有没有改动用）。
+fn shared_part(store: &Store) -> Value {
+    serde_json::json!({
+        "hosts": store.hosts, "groups": store.groups, "snippets": store.snippets,
+        "forwards": store.forwards, "recent": store.recent, "meta": store.replica.meta,
+        "gone": store.replica.gone, "merged": store.replica.merged, "members": store.replica.members,
+    })
+}
+
+fn rows_of<T: Serialize>(list: &[T]) -> Vec<(String, Map<String, Value>)> {
+    (list.iter())
+        .filter_map(|item| match serde_json::to_value(item).ok()? {
+            Value::Object(map) => {
+                let id = map.get("id")?.as_str()?.to_string();
+                Some((id, map))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `theirs` 里最大的时间戳（毫秒）：本机之后发的都要比它大。
+fn latest_seen(theirs: &Shared) -> u64 {
+    let metas = (theirs.meta.values()).map(|meta| meta.latest().at);
+    let gones = theirs.gone.values().map(|gone| gone.at.at);
+    let merged = theirs.merged.values().map(|merged| merged.at.at);
+    let secrets = theirs.secrets.values().map(|secret| secret.at.at);
+    (metas.chain(gones).chain(merged).chain(secrets))
+        .max()
+        .unwrap_or(0)
+}
+
+/// 顺着 `merged` 找到最后留下的那条（并的链不会绕圈：留下的总是先建的；万一绕了也停）。
+fn settle<'a>(merged: &'a BTreeMap<String, Merged>, kind: &str, id: &'a str) -> &'a str {
+    let mut at = id;
+    for _ in 0..16 {
+        match merged.get(&key(kind, at)) {
+            Some(next) if next.to != at => at = &next.to,
+            _ => break,
+        }
+    }
+    at
+}
+
+/// 并掉的记录：字段按时间戳并进留下的那条，自己去掉；引用它的改指留下的那条。
+fn fold_merged(
+    tables: &mut BTreeMap<&str, BTreeMap<String, Row>>,
+    merged: &BTreeMap<String, Merged>,
+    recent: &mut BTreeMap<String, u64>,
+) {
+    for kind in KINDS {
+        let Some(rows) = tables.get_mut(kind) else {
+            continue;
+        };
+        let gone: Vec<String> = (rows.keys())
+            .filter(|id| settle(merged, kind, id) != id.as_str())
+            .cloned()
+            .collect();
+        for from in gone {
+            let to = settle(merged, kind, &from).to_string();
+            let Some((mut row, meta)) = rows.remove(&from) else {
+                continue;
+            };
+            row.insert("id".into(), Value::String(to.clone()));
+            let folded = match rows.remove(&to) {
+                Some(keep) => merge_row(kind, keep, (row, meta)),
+                // 留下的那条这里还没有（另一台并的、它还没传过来）：先用并掉的这条顶上
+                None => (row, meta),
+            };
+            rows.insert(to, folded);
+        }
+    }
+    // 引用：主机的跳板机、分组、连接后运行；分组的上级、跳板机；转发经的主机
+    let fix = |row: &mut Map<String, Value>, field: &str, kind: &str| {
+        if let Some(Value::String(id)) = row.get(field) {
+            let to = settle(merged, kind, id);
+            if to != id {
+                row.insert(field.into(), Value::String(to.to_string()));
+            }
+        }
+    };
+    for (kind, rows) in tables.iter_mut() {
+        for (row, _) in rows.values_mut() {
+            match *kind {
+                HOST => {
+                    fix(row, "jump", HOST);
+                    fix(row, "group", GROUP);
+                    fix(row, "run", SNIPPET);
+                }
+                GROUP => {
+                    fix(row, "parent", GROUP);
+                    fix(row, "jump", HOST);
+                }
+                FORWARD => fix(row, "host", HOST),
+                _ => {}
+            }
+        }
+    }
+    let moved: Vec<(String, String)> = (recent.keys())
+        .map(|id| (id.clone(), settle(merged, HOST, id).to_string()))
+        .filter(|(from, to)| from != to)
+        .collect();
+    for (from, to) in moved {
+        if let Some(at) = recent.remove(&from) {
+            let mine = recent.entry(to).or_default();
+            *mine = (*mine).max(at);
+        }
+    }
+}
+
+/// 这一种里该并的重复项（并掉的 id、留下的 id）：认的特征一样、建它们的主机不同。一组里先建的留下，
+/// 和它不是同一台主机建的都并进它；同一台建的重复是有意的，不并。
+fn duplicates(kind: &str, tables: &BTreeMap<&str, BTreeMap<String, Row>>) -> Vec<(String, String)> {
+    let Some(rows) = tables.get(kind) else {
+        return Vec::new();
+    };
+    let groups = tables.get(GROUP);
+    let mut by_trait: BTreeMap<String, Vec<(&Stamp, &String)>> = BTreeMap::new();
+    for (id, (row, meta)) in rows {
+        if let Some(mark) = identity(kind, row, groups) {
+            by_trait.entry(mark).or_default().push((meta.born(), id));
+        }
+    }
+    let mut out = Vec::new();
+    for mut same in by_trait.into_values() {
+        if same.len() < 2 {
+            continue;
+        }
+        same.sort();
+        let (first, keep) = same[0];
+        for (base, id) in &same[1..] {
+            if base.by != first.by {
+                out.push(((*id).clone(), keep.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// 认重复用的特征；认不出的（地址空着）是 None。
+fn identity(
+    kind: &str,
+    row: &Map<String, Value>,
+    groups: Option<&BTreeMap<String, Row>>,
+) -> Option<String> {
+    let text = |field: &str| {
+        (row.get(field).and_then(Value::as_str))
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    match kind {
+        HOST => {
+            let target = crate::ssh::Target::parse(&text("destination"));
+            if target.host.is_empty() {
+                return None;
+            }
+            let mut user = target.user.clone();
+            // 没写用户名的用分组（逐级向上）的默认值
+            let mut group = row.get("group").and_then(Value::as_str).map(str::to_string);
+            let mut hops = 0;
+            while user.is_empty()
+                && let Some(id) = group.take()
+                && hops < 16
+            {
+                hops += 1;
+                let Some((parent, _)) = groups.and_then(|groups| groups.get(&id)) else {
+                    break;
+                };
+                user = (parent.get("user").and_then(Value::as_str))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                group = parent
+                    .get("parent")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+            }
+            let port = match target.port.as_str() {
+                "" => "22",
+                port => port,
+            };
+            Some(format!("{}\n{port}\n{user}", target.host.to_lowercase()))
+        }
+        GROUP => {
+            let name = text("name");
+            (!name.is_empty()).then(|| format!("{}\n{name}", text("parent")))
+        }
+        SNIPPET => {
+            let command = text("command");
+            (!command.is_empty()).then(|| format!("{}\n{command}", text("name")))
+        }
+        FORWARD => {
+            let kind = row.get("kind").and_then(Value::as_str).unwrap_or("local");
+            let client = row.get("client").and_then(Value::as_bool).unwrap_or(false);
+            let port = row.get("port").and_then(Value::as_u64).unwrap_or(0);
+            Some(format!(
+                "{}\n{kind}\n{port}\n{}\n{client}",
+                text("host"),
+                text("target")
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// 把 `theirs` 的密码合并进 `mine`：每个键取时间戳大的；并掉的主机的改到留下的那台。返回变没变。
+pub fn merge_secrets(
+    mine: &mut BTreeMap<String, Secret>,
+    theirs: &BTreeMap<String, Secret>,
+    merged: &BTreeMap<String, Merged>,
+) -> bool {
+    let before = mine.clone();
+    for (key, secret) in theirs {
+        let newer = mine.get(key).is_none_or(|kept| secret.at > kept.at);
+        if newer {
+            mine.insert(key.clone(), secret.clone());
+        }
+    }
+    let moved: Vec<(String, String)> = (mine.keys())
+        .filter_map(|key| {
+            let (kind, id) = key.split_once(':')?;
+            let to = settle(merged, kind, id);
+            (to != id).then(|| (key.clone(), self::key(kind, to)))
+        })
+        .collect();
+    for (from, to) in moved {
+        let Some(secret) = mine.remove(&from) else {
+            continue;
+        };
+        let newer = mine.get(&to).is_none_or(|kept| secret.at > kept.at);
+        if newer && secret.value.is_some() {
+            mine.insert(to, secret);
+        }
+    }
+    *mine != before
+}
+
+/// 更新本机在 `members` 里的那一项（名称、摘要）；有变化才改时刻。返回变没变。
+pub fn touch_member(store: &mut Store, me: &str, name: &str, digest: &str, wall: u64) -> bool {
+    let member = store.replica.members.entry(me.to_string()).or_default();
+    if member.name == name && member.digest == digest && member.at != 0 {
+        return false;
+    }
+    member.name = name.to_string();
+    member.digest = digest.to_string();
+    member.at = wall.max(member.at + 1);
+    true
+}
+
+#[cfg(test)]
+#[path = "replica_tests.rs"]
+mod tests;
