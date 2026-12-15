@@ -18,7 +18,7 @@ ICONS = [
     "cloud-off", "copy", "corner-down-left", "download", "ellipsis-vertical", "external-link", "file", "file-diff",
     "file-minus", "file-plus", "file-text", "fingerprint-pattern", "folder", "folder-search", "globe", "image", "info",
     "list", "list-todo", "lock", "menu", "message-square", "monitor", "moon", "paperclip", "pen", "pencil", "play",
-    "plug", "plus", "power", "refresh-cw", "scan-line", "search", "server", "settings",
+    "pin", "plug", "plus", "power", "refresh-cw", "route", "scan-line", "search", "server", "settings",
     "shield", "shield-alert", "shield-check", "smartphone", "sparkles", "square", "terminal", "trash", "triangle-alert",
     "wrench", "x", "zap",
 ]

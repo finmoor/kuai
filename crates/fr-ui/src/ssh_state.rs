@@ -198,12 +198,7 @@ impl AppState {
         if self.ssh_machine(home).as_deref() == Some(machine) {
             return self.machine_name(home);
         }
-        let store = self.ssh_store(home);
-        (store.servers.iter())
-            .find(|server| server.machine.as_deref() == Some(machine))
-            .map(|server| server.name.clone())
-            .or_else(|| (store.replica.members.get(machine)).map(|member| member.name.clone()))
-            .filter(|name| !name.is_empty())
+        (self.ssh_store(home).machine_name(machine))
             .unwrap_or_else(|| machine.to_string())
             .into()
     }
@@ -248,16 +243,12 @@ impl AppState {
 
     /// 从 `home` 连主机 `id` 现在走哪条：固定的，没固定的是上次连通的。
     pub fn ssh_route_now(&self, home: &str, id: &str) -> RouteNow {
-        let store = self.ssh_store(home);
         let me = self.ssh_machine(home);
-        let pin = store.resolved(id).and_then(|host| host.route);
-        let route = match &pin {
-            Some(pin) => Some(pin.as_str()),
-            None => me.as_deref().and_then(|me| store.last_route(id, me)),
-        };
-        let via = route
-            .filter(|route| *route != DIRECT && Some(*route) != me.as_deref())
-            .map(|machine| (machine.to_string(), self.ssh_machine_name(home, machine)));
+        let (pin, via) = self.ssh_store(home).route_now(id, me.as_deref());
+        let via = via.map(|machine| {
+            let name = self.ssh_machine_name(home, &machine);
+            (machine, name)
+        });
         RouteNow { pin, via }
     }
 

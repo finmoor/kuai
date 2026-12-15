@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -380,7 +381,18 @@ private fun HostLine(row: SshHostRow, color: Color?, busy: Boolean, onInfo: () -
             Ico(R.drawable.ic_server, tint, size = 20.dp)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(row.name, color = p.fg, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    row.name,
+                    color = p.fg,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (row.route.isNotEmpty()) RouteTag(row.route, row.pinned)
+            }
             Text(row.address, color = p.mute, fontSize = 13.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         when {
@@ -388,6 +400,21 @@ private fun HostLine(row: SshHostRow, color: Color?, busy: Boolean, onInfo: () -
             row.connected -> Box(Modifier.size(8.dp).background(p.green, CircleShape))
         }
         ToolButton(R.drawable.ic_info, stringResource(R.string.host_info), tint = p.mute, onClick = onInfo)
+    }
+}
+
+/** 主机行上的路径标记：经哪台连（路径图标），固定的标图钉。 */
+@Composable
+private fun RouteTag(text: String, pinned: Boolean) {
+    val p = kuai
+    Row(
+        Modifier.widthIn(max = 120.dp).background(p.high, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        // 比名字矮，带标记的行和不带的一样高
+        Ico(if (pinned) R.drawable.ic_pin else R.drawable.ic_route, p.mute, size = 12.dp)
+        Text(text, color = p.mute, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -738,7 +765,9 @@ fun SshTermScreen(core: Core, host: HostView, id: String, page: SshPage?, onSwit
         }
     }
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-        TitleBar(row?.name ?: "", row?.let { stringResource(R.string.ssh_term_sub, it.label, host.name) }, onBack) {
+        // 「经由」后面是这次经过的几台：发起的电脑、经的那台、跳板机
+        val via = row?.path?.takeIf { it.isNotEmpty() }?.let { "${host.name} › $it" } ?: host.name
+        TitleBar(row?.name ?: "", row?.let { stringResource(R.string.ssh_term_sub, it.label, via) }, onBack) {
             ToolButton(R.drawable.ic_zap, stringResource(R.string.snippets)) { snippets = true }
             ToolButton(R.drawable.ic_ellipsis_vertical, stringResource(R.string.more)) { menu = true }
         }
