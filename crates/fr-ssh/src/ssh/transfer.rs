@@ -4,6 +4,10 @@
 //!
 //! 传输放在后台跑，进度从 [`start`] 给的流里来。取消是丢掉 [`Stopper`]：后台那边自己收尾（关上打开的
 //! 文件，传了一半的删掉）。
+//!
+//! 由哪台的 kuaid 传（[`Way`]）：SSH 主机在各台之间同步，哪台的 kuaid 都能连。一头是某台电脑自己的
+//! 文件时就由它传（它直连那台主机是「直传」）；两头都是 SSH 主机时，由两边都能直连的那台中转（先看
+//! 终端走的那台，见 [`pick_relay`]），没有就经本机。
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -26,6 +30,53 @@ use gpui_kit::BackgroundExecutor;
 pub(crate) struct Site {
     pub(crate) via: String,
     pub(crate) host: Option<String>,
+}
+
+/// 从一台电脑连一台 SSH 主机走哪条：固定的，没固定的看上次连通的。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    Direct,
+    /// 经这台（机器标识）
+    Via(String),
+    /// 没固定、也没连通过
+    Unknown,
+}
+
+/// 一次传输由哪台的 kuaid 做、队列里怎么写。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Way {
+    /// 做这次传输的电脑（键同主机列表），两头都交给它（`sftp.copy`）；None 是两头各归各的 kuaid，
+    /// 这边在中间一块块传
+    pub(crate) runner: Option<String>,
+    /// 「直传」「经 X」
+    pub(crate) label: gpui_kit::SharedString,
+    /// 不经第三台
+    pub(crate) direct: bool,
+}
+
+/// 能中转的一台：电脑（键同主机列表）、它连两头各走哪条。它的列表里得两头都有。
+pub(crate) struct Relay {
+    pub(crate) key: String,
+    pub(crate) from: Reach,
+    pub(crate) to: Reach,
+}
+
+/// 两台 SSH 主机之间由哪台中转：两头都不经别的电脑的，直连的越多越好，一样多的取排在前面的（终端
+/// 走的那台排第一）。都不行是 None（经本机）。
+pub(crate) fn pick_relay(relays: &[Relay]) -> Option<&str> {
+    let score = |relay: &Relay| match (&relay.from, &relay.to) {
+        (Reach::Via(_), _) | (_, Reach::Via(_)) => None,
+        (from, to) => Some((*from == Reach::Direct) as u8 + (*to == Reach::Direct) as u8),
+    };
+    let mut best: Option<(u8, &str)> = None;
+    for relay in relays {
+        if let Some(score) = score(relay)
+            && best.is_none_or(|(top, _)| score > top)
+        {
+            best = Some((score, relay.key.as_str()));
+        }
+    }
+    best.map(|(_, key)| key)
 }
 
 /// 传输的一头。
@@ -307,7 +358,51 @@ async fn relay_file(
 
 #[cfg(test)]
 mod tests {
-    use super::join;
+    use super::{Reach, Relay, join, pick_relay};
+
+    fn relay(key: &str, from: Reach, to: Reach) -> Relay {
+        Relay {
+            key: key.to_string(),
+            from,
+            to,
+        }
+    }
+
+    #[test]
+    fn 中转选两头都直连的_一样时取终端走的() {
+        use Reach::*;
+        let via = || Via("m".to_string());
+        // 终端走的 atlas 两头都直连，排第一：选它
+        let relays = [
+            relay("atlas", Direct, Direct),
+            relay("devops", Direct, Direct),
+        ];
+        assert_eq!(pick_relay(&relays), Some("atlas"));
+        // 它连来源要经别的：跳过
+        let relays = [
+            relay("atlas", via(), Direct),
+            relay("devops", Direct, Direct),
+        ];
+        assert_eq!(pick_relay(&relays), Some("devops"));
+        // 没连过的算可能直连，比不上确定直连的
+        let relays = [
+            relay("atlas", Unknown, Direct),
+            relay("devops", Direct, Direct),
+        ];
+        assert_eq!(pick_relay(&relays), Some("devops"));
+        let relays = [
+            relay("atlas", Unknown, Direct),
+            relay("devops", Unknown, Unknown),
+        ];
+        assert_eq!(pick_relay(&relays), Some("atlas"));
+        // 都要经别的：经本机
+        let relays = [
+            relay("atlas", via(), Direct),
+            relay("devops", Direct, via()),
+        ];
+        assert_eq!(pick_relay(&relays), None);
+        assert_eq!(pick_relay(&[]), None);
+    }
 
     #[test]
     fn 路径后面接一段() {

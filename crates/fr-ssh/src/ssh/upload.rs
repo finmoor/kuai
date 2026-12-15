@@ -16,9 +16,9 @@ impl SshPage {
         if let Some(view) = self.files.get(host) {
             return view.clone();
         }
-        let (app, board, home) = (self.app.clone(), self.board.clone(), self.home.clone());
+        let (app, home) = (self.app.clone(), self.home.clone());
         let id = host.to_string();
-        let view = cx.new(|cx| FilesView::new(app, board, home, id, window, cx));
+        let view = cx.new(|cx| FilesView::new(app, home, id, window, cx));
         let of = host.to_string();
         cx.subscribe_in(
             &view,
