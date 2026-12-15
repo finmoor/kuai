@@ -215,7 +215,7 @@
     <string name="run_screen">Terminal screen</string>
     <string name="continue_chat">Continue chat</string>
     <string name="open_chat">Open chat</string>
-    <string name="run_continued">A chat session is open. Continue it under Sessions.</string>
+    <string name="run_continued">This chat was moved to Sessions. Continue it there.</string>
     <string name="run_failed">Failed to start</string>
     <string name="run_failed_sub">No terminal was opened. Fix the problem, then tap Run now to try again.</string>
     <string name="took">Took %1$s</string>

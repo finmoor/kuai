@@ -2610,6 +2610,7 @@ name = "fr-tasks"
 version = "2.17.0"
 dependencies = [
  "fr-channel",
+ "fr-chat",
  "fr-core",
  "fr-term",
  "fr-ui",

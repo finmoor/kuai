@@ -254,14 +254,21 @@ fun App(app: Kuai) {
                 val run = task.runs.firstOrNull { it.id == runOpen }
                 when {
                     run != null && runTerm -> RunTermScreen(core, host, task, run) { runTerm = false }
-                    run != null -> RunScreen(
-                        core,
-                        host,
-                        task,
-                        run,
-                        onBack = { runOpen = null },
-                        onScreen = { runTerm = true },
-                    ) { chat -> openAt(host.id, chat) }
+                    // 接着聊的对话没发的字：离开运行页再回来还在
+                    run != null -> drafts.SaveableStateProvider("run/${host.id}/${run.id}") {
+                        RunScreen(
+                            core,
+                            host,
+                            task,
+                            run,
+                            onBack = { runOpen = null },
+                            onScreen = { runTerm = true },
+                        ) { chat ->
+                            // 转成了普通会话的对话：盖在这次运行上面打开，返回时回到运行页、仍在「任务」标签下
+                            openHost = host.id
+                            openId = chat
+                        }
+                    }
                     else -> TaskScreen(core, host, task, onBack = { taskOpen = null }) {
                         runOpen = it.id
                         runTerm = false

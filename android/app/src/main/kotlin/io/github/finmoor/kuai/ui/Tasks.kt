@@ -24,6 +24,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -219,11 +220,14 @@ fun TasksTab(core: Core, host: HostView, tasks: List<TaskView>?, modifier: Modif
     }
 }
 
-/** 一张任务卡片：程序、名字；什么时候运行、在哪；最后一次运行（要处理的标出来）；右边开关。 */
+/**
+ * 一张任务卡片：程序、名字；什么时候运行、在哪；最后一次运行（要处理的标出来）；右边开关。有要处理的运行时写它：
+ * 接着聊的对话在等确认的那一次不一定是最后一次。
+ */
 @Composable
 private fun TaskCard(task: TaskView, onClick: () -> Unit, onToggle: (Boolean) -> Unit) {
     val p = kuai
-    val last = task.runs.firstOrNull()
+    val last = task.runs.firstOrNull { it.attention } ?: task.runs.firstOrNull()
     val shape = RoundedCornerShape(20.dp)
     Row(
         Modifier
@@ -434,8 +438,11 @@ private fun RunTile(task: TaskView?, run: RunView) {
 
 /**
  * 一次运行。还在运行、等待确认的是它的终端（照常能输入，确认可以直接答）；跑完了的先看 AI 的回答（Claude Code、
- * Codex 自己存的对话），底下「终端画面」看电脑上的最后一屏，「继续对话」开成对话会话接着说；读不到回答的
+ * Codex 自己存的对话），底下「终端画面」看电脑上的最后一屏，「继续对话」开对话会话接着说；读不到回答的
  * 看终端画面；启动失败的写原因。
+ *
+ * 「继续对话」开的对话会话算这次运行的：这一页原地换成它（带输入框），会话列表不列。在电脑上转成了普通
+ * 会话的才在会话列表里，这里「打开对话」（[onChat]）去看它。
  */
 @Composable
 fun RunScreen(
@@ -452,13 +459,20 @@ fun RunScreen(
     val scope = rememberCoroutineScope()
     var continuing by remember(run.id) { mutableStateOf(false) }
     var error by remember(run.id) { mutableStateOf<String?>(null) }
-    // 打开时定下看哪个：看着的时候程序停下了、会话结束了，不换掉正看着的
-    val live = remember(run.id) { run.term != null && !run.answer && run.state != RunState.DONE }
-    val answer = remember(run.id) { run.answer }
+    // 这次运行接着聊的对话；转成了普通会话的那个
+    val chat = run.chat
+    val moved = run.movedChat
+    // 对话开出来了（运行记录推过来了）：按钮不用再转
+    LaunchedEffect(chat) { if (chat != null) continuing = false }
+    // 打开时定下看哪个：看着的时候程序停下了、会话结束了，不换掉正看着的。接着聊的对话结束了重新定一次
+    // （打开时它可能正等确认，那时还不算读得到回答）
+    val live = remember(run.id, chat != null) { run.term != null && !run.answer && run.state != RunState.DONE }
+    val answer = remember(run.id, chat != null) { run.answer }
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         TitleBar(task?.name ?: "", run.at + " · " + stateText(run), onBack, leading = { RunTile(task, run) })
         val term = run.term
         when {
+            chat != null -> Box(Modifier.weight(1f)) { ChatBody(core, host.id, chat, task?.tool) }
             live && term != null -> Box(Modifier.weight(1f)) { TerminalBody(core, host.id, term) }
             run.state == RunState.FAILED -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide()) {
                 FailBlock(run.last)
@@ -472,9 +486,9 @@ fun RunScreen(
                 Text(run.last.ifEmpty { run.label }, color = p.mute, fontSize = 14.5.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(24.dp))
             }
         }
-        val chat = run.chat
         val note = when {
-            chat != null -> stringResource(R.string.run_continued)
+            chat != null -> null
+            moved != null -> stringResource(R.string.run_continued)
             run.noContinue.isNotEmpty() && !live -> run.noContinue
             else -> null
         }
@@ -488,10 +502,12 @@ fun RunScreen(
             )
         }
         ErrorLine(error)
-        // 看着回答时可以另看终端画面；看着终端的不用
-        val screen = answer && run.state != RunState.FAILED
-        val next = chat != null || run.canContinue
-        if (screen || next) {
+        // 看着回答时可以另看终端画面；看着终端、接着聊的不用（对话页自己有输入框）
+        val screen = chat == null && answer && run.state != RunState.FAILED
+        val next = chat == null && (moved != null || run.canContinue)
+        if (chat != null) {
+            // 对话页的输入框自己让开导航栏
+        } else if (screen || next) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -509,17 +525,20 @@ fun RunScreen(
                 if (next) {
                     Box(Modifier.weight(1f)) {
                         AccentButton(
-                            stringResource(if (chat != null) R.string.open_chat else R.string.continue_chat),
+                            stringResource(if (moved != null) R.string.open_chat else R.string.continue_chat),
                             icon = R.drawable.ic_message_square,
                             busy = continuing,
                         ) {
-                            if (chat != null) return@AccentButton onChat(chat)
+                            if (moved != null) return@AccentButton onChat(moved)
                             if (continuing) return@AccentButton
                             continuing = true
                             error = null
                             scope.launch {
-                                call { core.taskContinue(host.id, run.id) }.fold({ onChat(it) }, { error = it.reason() })
-                                continuing = false
+                                // 开好了不换页：运行记录推过来，这一页原地换成对话
+                                call { core.taskContinue(host.id, run.id) }.onFailure {
+                                    error = it.reason()
+                                    continuing = false
+                                }
                             }
                         }
                     }

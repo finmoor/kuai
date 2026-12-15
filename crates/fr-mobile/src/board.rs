@@ -327,12 +327,12 @@ impl Board {
     }
 
     pub fn set_tasks(&mut self, file: &TaskFile) {
-        self.tasks = file
-            .runs
-            .iter()
+        // 任务的会话：还开着的终端，和「继续对话」开的、还算那次运行的对话
+        let terms = (file.runs.iter())
             .filter(|run| run.ended.is_none())
-            .filter_map(|run| run.term.clone())
-            .collect();
+            .filter_map(|run| run.term.clone());
+        let chats = (file.runs.iter()).filter_map(|run| run.own_chat().map(str::to_string));
+        self.tasks = terms.chain(chats).collect();
         self.task_file = file.clone();
     }
 
@@ -368,6 +368,12 @@ impl Board {
             seen,
             last: item.info.last.clone(),
         })
+    }
+
+    /// 一次运行名下接着聊的对话会话（[`Run::own_chat`]）报的状态；没有、不在列表里是 None。
+    pub(crate) fn run_chat(&self, run: &Run) -> Option<fr_core::agent::Status> {
+        let info = self.info(run.own_chat()?)?;
+        info.agent.as_ref().map(|brief| brief.status)
     }
 
     /// 一个任务的定义。
@@ -453,13 +459,18 @@ impl Board {
                 continue;
             };
             let term = (run.term.as_deref()).and_then(|id| self.run_term(id, true));
-            let state = crate::tasks::run_state(run, term.as_ref(), true);
+            let state = crate::tasks::run_state(run, term.as_ref(), self.run_chat(run), true);
             let attention = fr_core::tasks::attention(file, run, state);
             let notice = !attention && crate::tasks::notice(task.notify_done, run, state, now);
             if !attention && !notice {
                 continue;
             }
-            let listed = (run.term.as_deref()).and_then(|id| self.info(id));
+            // 等确认的是哪个会话：终端还开着是它，结束了是接着聊的对话
+            let asking = match run.ended {
+                None => run.term.as_deref(),
+                Some(_) => run.own_chat(),
+            };
+            let listed = asking.and_then(|id| self.info(id));
             let (session, why, text, preview, since) = match (state, listed) {
                 (fr_core::tasks::RunState::Asking, Some(info)) => {
                     let (why, text, _) = why_of(info, kind_of_info(info));

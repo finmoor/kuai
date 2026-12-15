@@ -282,11 +282,9 @@ impl AppState {
     /// 终端 `term`（主机 `key` 上的）是哪个任务的哪一次运行。已经结束、转成了普通会话的不算。
     pub fn task_run_of(&self, key: &str, term: &str) -> Option<(&fr_core::tasks::Task, &Run)> {
         let book = self.tasks.books.get(key)?;
-        let run = book
-            .file
-            .runs
-            .iter()
-            .find(|run| run.term.as_deref() == Some(term) && run.ended.is_none())?;
+        let run = book.file.runs.iter().find(|run| {
+            run.term.as_deref() == Some(term) && run.ended.is_none() || run.own_chat() == Some(term)
+        })?;
         Some((book.file.task(&run.task)?, run))
     }
 

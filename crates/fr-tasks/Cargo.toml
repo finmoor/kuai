@@ -11,6 +11,7 @@ fr-core.workspace = true
 fr-channel.workspace = true
 fr-ui.workspace = true
 fr-term.workspace = true
+fr-chat.workspace = true
 gpui-kit.workspace = true
 log.workspace = true
 
