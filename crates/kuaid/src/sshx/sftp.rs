@@ -22,6 +22,8 @@ use fr_core::protocol::{Place, SftpCopy, SftpEntry, SftpListing, SftpProgress};
 use fr_core::store::Store;
 use fr_core::{ssh, tf};
 
+mod direct;
+
 /// 一块读写这么多字节：各家服务器都认
 const BLOCK: usize = 32 * 1024;
 /// 在途的读、写请求最多这么多个
@@ -1758,8 +1760,14 @@ struct Item {
     entry: SftpEntry,
 }
 
-/// 目录里要传的全部：目录、文件，一层层往下。指向目录的符号链接不跟（可能绕回来）。
-fn walk(src: &mut End, root: &str, rel: &str, items: &mut Vec<Item>, job: &Job) -> Result<()> {
+/// 目录里要传的全部：目录、文件，一层层往下。指向目录的符号链接不跟（可能绕回来），遇到了 `linked`
+/// 记下。
+fn walk(
+    src: &mut End,
+    (root, rel): (&str, &str),
+    (items, linked): (&mut Vec<Item>, &mut bool),
+    job: &Job,
+) -> Result<()> {
     job.check()?;
     let dir = match rel.is_empty() {
         true => root.to_string(),
@@ -1778,13 +1786,13 @@ fn walk(src: &mut End, root: &str, rel: &str, items: &mut Vec<Item>, job: &Job) 
             false => join(rel, &entry.name),
         };
         match (entry.dir, entry.link) {
-            (true, true) => {}
+            (true, true) => *linked = true,
             (true, false) => {
                 items.push(Item {
                     rel: child.clone(),
                     entry,
                 });
-                walk(src, root, &child, items, job)?;
+                walk(src, (root, &child), (items, linked), job)?;
             }
             (false, _) => items.push(Item { rel: child, entry }),
         }
@@ -1843,7 +1851,7 @@ pub fn copy(
             return Err(err);
         }
     };
-    let outcome = copy_between(&mut src, &mut dst, (ask, &dial.run), job, progress);
+    let outcome = copy_between(&mut src, &mut dst, (ask, dial), job, progress);
     src.close(pool, &ask.from);
     dst.close(pool, &ask.to);
     match job.cancelled() {
@@ -1855,10 +1863,11 @@ pub fn copy(
 fn copy_between(
     src: &mut End,
     dst: &mut End,
-    (ask, spool): (&SftpCopy, &Path),
+    (ask, dial): (&SftpCopy, &Dial),
     job: &Job,
     progress: &mut dyn FnMut(SftpProgress),
 ) -> Result<(u32, u64)> {
+    let spool = dial.run.as_path();
     let from = src.resolve(&ask.from.path)?;
     let to = dst.resolve(&ask.to.path)?;
     let root = src.stat(&from)?.context(tr("文件或目录不存在"))?;
@@ -1869,12 +1878,9 @@ fn copy_between(
         (Some(target), false) if target.dir => bail!(tr("目标已存在同名目录")),
         _ => {}
     }
-    let mut items = Vec::new();
+    let (mut items, mut linked) = (Vec::new(), false);
     if root.dir {
-        walk(src, &from, "", &mut items, job)?;
-        if target.is_none() {
-            dst.mkdir(&to)?;
-        }
+        walk(src, (&from, ""), (&mut items, &mut linked), job)?;
     }
     let total: u64 = match root.dir {
         true => (items.iter().filter(|item| !item.entry.dir))
@@ -1882,7 +1888,7 @@ fn copy_between(
             .sum(),
         false => root.size,
     };
-    let (mut files, mut bytes) = (0u32, 0u64);
+    let direct = std::cell::Cell::new(false);
     let mut last = Instant::now();
     let mut report = |file: &str, files: u32, bytes: u64, force: bool| {
         if force || last.elapsed() >= Duration::from_millis(120) {
@@ -1893,9 +1899,43 @@ fn copy_between(
                 // 传的时候文件变大了：总数跟着涨，不出现超过 100%
                 total: total.max(bytes),
                 files,
+                direct: direct.get(),
             });
         }
     };
+    // 直传：目标已有的（要合并、覆盖）、目录里有指向目录的链接的（scp 会跟进去）照常中转
+    if let (true, None, false, Some(from_host), Some(to_host), End::Remote(client)) = (
+        ask.direct,
+        &target,
+        linked,
+        &ask.from.host,
+        &ask.to.host,
+        &mut *dst,
+    ) {
+        direct.set(true);
+        report("", 0, 0, true);
+        let plan = direct::Plan {
+            from: from_host,
+            to: to_host,
+            source: &from,
+            target: &to,
+            dir: root.dir,
+            items: &items,
+            total,
+        };
+        let sent = direct::send(dial, &plan, client, job, &mut |file, files, bytes| {
+            report(file, files, bytes, false)
+        })?;
+        if let Some(sent) = sent {
+            report("", sent.0, sent.1, true);
+            return Ok(sent);
+        }
+        direct.set(false);
+    }
+    if root.dir && target.is_none() {
+        dst.mkdir(&to)?;
+    }
+    let (mut files, mut bytes) = (0u32, 0u64);
     report("", 0, 0, true);
     if !root.dir {
         copy_file(
@@ -2156,7 +2196,7 @@ mod tests {
                 from: place(from),
                 to: place(to),
                 overwrite: true,
-                secrets: BTreeMap::new(),
+                ..SftpCopy::default()
             };
             copy(&pool, &dial, &ask, &job, &mut |_| {}).unwrap();
         }
@@ -2318,7 +2358,7 @@ mod tests {
             from: place("src"),
             to: place("dst"),
             overwrite: false,
-            secrets: BTreeMap::new(),
+            ..SftpCopy::default()
         };
         let mut seen = Vec::new();
         let job = Job::default();

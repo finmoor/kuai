@@ -7,7 +7,8 @@
 //!
 //! 由哪台的 kuaid 传（[`Way`]）：SSH 主机在各台之间同步，哪台的 kuaid 都能连。一头是某台电脑自己的
 //! 文件时就由它传（它直连那台主机是「直传」）；两头都是 SSH 主机时，由两边都能直连的那台中转（先看
-//! 终端走的那台，见 [`pick_relay`]），没有就经本机。
+//! 终端走的那台，见 [`pick_relay`]），没有就经本机。两台在同一内网（同一跳板机后）的，请中转的那台
+//! 让来源直接传给目标（[`SftpCopy::direct`]），做不了它照常中转。
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -52,6 +53,8 @@ pub(crate) struct Way {
     pub(crate) label: gpui_kit::SharedString,
     /// 不经第三台
     pub(crate) direct: bool,
+    /// 两台 SSH 主机在同一内网：请 `runner` 让来源直接传给目标
+    pub(crate) pair: bool,
 }
 
 /// 能中转的一台：电脑（键同主机列表）、它连两头各走哪条。它的列表里得两头都有。
@@ -137,12 +140,13 @@ async fn check(stop: &Stop) -> Result<()> {
     or_stop(stop, async { Ok(()) }).await
 }
 
-/// 把 `from` 传到 `to`（完整的目标路径）：文件，或者目录连同里面的全部内容。`direct`：两头归同一个
-/// kuaid。目标已有时，`overwrite` 是文件换掉、目录合并，不然报错。
+/// 把 `from` 传到 `to`（完整的目标路径）：文件，或者目录连同里面的全部内容。`one`：两头归同一个
+/// kuaid；`pair`：请它让来源直接传给目标（[`Way::pair`]）。目标已有时，`overwrite` 是文件换掉、目录
+/// 合并，不然报错。
 pub(crate) fn start(
     from: Spot,
     to: Spot,
-    direct: bool,
+    (one, pair): (bool, bool),
     overwrite: bool,
     executor: &BackgroundExecutor,
 ) -> (mpsc::UnboundedReceiver<Step>, Stopper) {
@@ -154,8 +158,8 @@ pub(crate) fn start(
             let mut report = |step: SftpProgress| {
                 let _ = tx.unbounded_send(Step::Progress(step));
             };
-            let outcome = match direct {
-                true => copy(from, to, overwrite, &stop, &mut report).await,
+            let outcome = match one {
+                true => copy(from, to, (overwrite, pair), &stop, &mut report).await,
                 false => relay(&from, &to, overwrite, &stop, &mut report).await,
             };
             let last = match outcome {
@@ -172,7 +176,7 @@ pub(crate) fn start(
 async fn copy(
     from: Spot,
     to: Spot,
-    overwrite: bool,
+    (overwrite, direct): (bool, bool),
     stop: &Stop,
     report: &mut (dyn FnMut(SftpProgress) + Send),
 ) -> Result<(u32, u64)> {
@@ -187,6 +191,7 @@ async fn copy(
         },
         overwrite,
         secrets: BTreeMap::new(),
+        direct,
     };
     // 取消时丢掉这个流，kuaid 那边跟着停下
     let mut stream = from.conn.sftp_copy(ask);
@@ -292,6 +297,7 @@ async fn relay(
                 done: bytes,
                 total: total.max(bytes),
                 files,
+                ..Default::default()
             });
         };
         relay_file((from, &source), (to, &dest), stop, &mut moved).await?;
@@ -301,6 +307,7 @@ async fn relay(
             done: bytes,
             total: total.max(bytes),
             files,
+            ..Default::default()
         });
     }
     Ok((files, bytes))

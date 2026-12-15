@@ -1310,6 +1310,26 @@ impl Store {
         Ok((target, route))
     }
 
+    /// 主机 `from` 能不能把文件直接传给 `to`（SFTP 直传）：两台在同一内网（`to` 的跳板机就是 `from`，
+    /// 或者两台经同一台跳板机），`to` 用密钥登录。
+    pub fn direct_pair(&self, from: &str, to: &str) -> bool {
+        let (Some(source), Some(target)) = (self.resolved(from), self.resolved(to)) else {
+            return false;
+        };
+        if from == to || target.password_auth || target.key.is_none() {
+            return false;
+        }
+        // 地址写的是跳板机自己（127.0.0.1、localhost）：只有跳板机连得到
+        let host = crate::ssh::Target::parse(&target.destination).host;
+        let own = host.eq_ignore_ascii_case("localhost")
+            || (host.parse::<std::net::IpAddr>()).is_ok_and(|ip| ip.is_loopback());
+        match (&source.jump, &target.jump) {
+            (_, Some(jump)) if jump == from => true,
+            (Some(a), Some(b)) => a == b && !own,
+            _ => false,
+        }
+    }
+
     /// 删掉 SSH 页的主机 `id` 以后连接路线会变的其他主机：选它当跳板机的，包括经分组的默认跳板机、
     /// 经别的跳板机间接经过它的（删了以后改为直接连接）。删除前的确认里列出来。
     pub fn rerouted_without(&self, id: &str) -> Vec<&Host> {
@@ -2431,6 +2451,45 @@ mod tests {
             destination: destination.into(),
             ..Host::default()
         }
+    }
+
+    #[test]
+    fn 同一跳板机后的两台能直传() {
+        let behind = |id: &str, jump: Option<&str>| Host {
+            jump: jump.map(str::to_string),
+            key: Some("k".into()),
+            ..host(id, &format!("ops@{id}"))
+        };
+        let mut store = Store {
+            hosts: vec![
+                behind("gw", None),
+                behind("a", Some("gw")),
+                behind("b", Some("gw")),
+                behind("c", Some("a")),
+                behind("pub", None),
+                Host {
+                    jump: Some("gw".into()),
+                    key: Some("k".into()),
+                    ..host("gw-self", "ops@127.0.0.1")
+                },
+            ],
+            ..Store::default()
+        };
+        // 地址是跳板机自己的：跳板机后的别的主机连不到，跳板机自己能
+        assert!(!store.direct_pair("a", "gw-self") && store.direct_pair("gw-self", "a"));
+        assert!(store.direct_pair("gw", "gw-self"));
+        // 同一台跳板机后、跳板机传给它后面的
+        assert!(store.direct_pair("a", "b") && store.direct_pair("b", "a"));
+        assert!(store.direct_pair("gw", "a") && store.direct_pair("a", "c"));
+        // 反过来（后面的传给跳板机）、跳板机不同、没有跳板机、同一台：不算
+        assert!(!store.direct_pair("a", "gw") && !store.direct_pair("b", "c"));
+        assert!(!store.direct_pair("gw", "pub") && !store.direct_pair("a", "a"));
+        // 目标用密码登录、没有密钥
+        store.hosts[2].password_auth = true;
+        assert!(!store.direct_pair("a", "b"));
+        store.hosts[2].password_auth = false;
+        store.hosts[2].key = None;
+        assert!(!store.direct_pair("a", "b"));
     }
 
     #[test]

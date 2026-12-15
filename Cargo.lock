@@ -4856,6 +4856,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "signature",
+ "ssh-key",
  "toml_edit 0.25.19+spec-1.1.0",
  "unicode-width",
  "windows 0.62.2",

@@ -720,11 +720,13 @@ impl FilesView {
                 runner: Some(a.via.clone()),
                 label: tr("直传").into(),
                 direct: true,
+                pair: false,
             },
             (None, None) => Way {
                 runner: None,
                 label: tr("经本机").into(),
                 direct: false,
+                pair: false,
             },
         }
     }
@@ -741,6 +743,7 @@ impl FilesView {
                 runner: Some(machine.to_string()),
                 label,
                 direct,
+                pair: false,
             };
         }
         // 那台的列表里没有这台主机（关了同步）：两边的 kuaid 各管一头，这边在中间传
@@ -752,10 +755,12 @@ impl FilesView {
             runner: None,
             label,
             direct: false,
+            pair: false,
         }
     }
 
-    /// 两台 SSH 主机之间：由两边都能直连的那台中转，先看右栏终端走的那台；没有就经本机。
+    /// 两台 SSH 主机之间：由两边都能直连的那台中转，先看右栏终端走的那台；没有就经本机。同一内网的
+    /// 由那台让来源直接传给目标。
     fn relay_way(&self, from: &str, to: &str, cx: &App) -> Way {
         let first = match self.reach(&self.home, &self.host, cx) {
             Reach::Via(via) => (self.machine_key(&via, cx)).unwrap_or_else(|| self.home.clone()),
@@ -781,10 +786,19 @@ impl FilesView {
         if !both(&runner) {
             runner = self.home.clone();
         }
+        if app.ssh_store(&runner).direct_pair(from, to) {
+            return Way {
+                runner: Some(runner),
+                label: tr("直传").into(),
+                direct: true,
+                pair: true,
+            };
+        }
         Way {
             label: self.via_label(&runner, cx),
             runner: Some(runner),
             direct: false,
+            pair: false,
         }
     }
 
@@ -1292,7 +1306,8 @@ impl FilesView {
         let ((from_site, from_path), (to_site, to_path)) = (job.from.clone(), job.to.clone());
         let overwrite = job.overwrite;
         // 有做这次传输的那台：两头都交给它；没有的两头各归各的 kuaid
-        let (direct, connecting) = match job.way.runner.clone() {
+        let pair = job.way.pair;
+        let (one, connecting) = match job.way.runner.clone() {
             Some(runner) => {
                 let conn = self.connect(&runner, cx);
                 (true, (conn.clone(), conn))
@@ -1319,7 +1334,8 @@ impl FilesView {
                     path: to_path,
                 };
                 // 这个任务被丢掉（取消）时 `_stopper` 跟着丢掉，后台那边收尾
-                let (mut steps, _stopper) = transfer::start(from, to, direct, overwrite, &executor);
+                let (mut steps, _stopper) =
+                    transfer::start(from, to, (one, pair), overwrite, &executor);
                 while let Some(step) = steps.next().await {
                     match step {
                         Step::Progress(step) => {
@@ -1344,9 +1360,22 @@ impl FilesView {
     }
 
     fn progress(&mut self, id: u64, step: SftpProgress, cx: &mut Context<Self>) {
+        // 请了直传、那台改了中转：队列里改写「经 X」
+        let fallback = (self.jobs.iter().find(|job| job.id == id))
+            .filter(|job| job.way.pair && !step.direct)
+            .and_then(|job| job.way.runner.clone())
+            .map(|runner| (self.via_label(&runner, cx), runner));
         let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) else {
             return;
         };
+        if let Some((label, runner)) = fallback {
+            job.way = Way {
+                runner: Some(runner),
+                label,
+                direct: false,
+                pair: false,
+            };
+        }
         let now = Instant::now();
         job.marks.push_back((now, step.done));
         while job.marks.len() > 2
