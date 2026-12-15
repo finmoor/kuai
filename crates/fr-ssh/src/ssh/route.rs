@@ -496,6 +496,10 @@ pub(crate) fn choices(
 fn tried_text(tried: &RouteTry) -> SharedString {
     let when = fr_core::task_text::ago(tried.at / 1000, fr_core::store::now_ms() / 1000);
     match tried.ok {
+        // 不到 1 秒的写毫秒，免得写成「0.0 秒」
+        true if tried.took < 1000 => {
+            tf!("用时 {ms} 毫秒 · {d}", ms = tried.took.max(1), d = when).into()
+        }
         true => tf!(
             "用时 {s} 秒 · {d}",
             s = format!("{:.1}", tried.took as f64 / 1000.),
@@ -673,5 +677,7 @@ mod tests {
             said: String::new(),
         };
         assert_eq!(tried_text(&ok), "用时 1.4 秒 · 刚刚");
+        let quick = RouteTry { took: 42, ..ok };
+        assert_eq!(tried_text(&quick), "用时 42 毫秒 · 刚刚");
     }
 }

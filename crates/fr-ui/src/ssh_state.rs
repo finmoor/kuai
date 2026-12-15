@@ -172,9 +172,9 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    /// 电脑 `home` 的机器标识（它的 kuaid 握手时报的）；还没连上过的没有。
-    pub fn ssh_machine(&self, home: &str) -> Option<&str> {
-        self.machine_ids.get(home).map(String::as_str)
+    /// 电脑 `home` 的机器标识（握手时报的、名单里记着的）；认不出的没有。
+    pub fn ssh_machine(&self, home: &str) -> Option<String> {
+        self.ids().of(home).map(str::to_string)
     }
 
     /// 连接路径能固定经的那几台：`home` 名单里连过的主机（机器标识、名称），不含它自己。
@@ -186,7 +186,7 @@ impl AppState {
             let Some(machine) = server.machine.as_deref() else {
                 continue;
             };
-            if Some(machine) != me && !peers.iter().any(|(seen, _)| seen == machine) {
+            if Some(machine) != me.as_deref() && !peers.iter().any(|(seen, _)| seen == machine) {
                 peers.push((machine.to_string(), server.name.clone().into()));
             }
         }
@@ -195,7 +195,7 @@ impl AppState {
 
     /// 机器标识对应的名称：`home` 名单里的、同步里记着的；都没有写标识。`home` 自己是「本机」。
     pub fn ssh_machine_name(&self, home: &str, machine: &str) -> SharedString {
-        if self.ssh_machine(home) == Some(machine) {
+        if self.ssh_machine(home).as_deref() == Some(machine) {
             return tr("本机").into();
         }
         let store = self.ssh_store(home);
@@ -213,7 +213,9 @@ impl AppState {
         match route {
             None | Some(AUTO) => tr("自动").into(),
             Some(DIRECT) => tr("直连").into(),
-            Some(machine) if self.ssh_machine(home) == Some(machine) => tr("本机").into(),
+            Some(machine) if self.ssh_machine(home).as_deref() == Some(machine) => {
+                tr("本机").into()
+            }
             Some(machine) => tf!("经 {m}", m = self.ssh_machine_name(home, machine)).into(),
         }
     }
@@ -221,7 +223,7 @@ impl AppState {
     /// 从 `home` 连主机 `id` 各条路径上次试的结果（[`DIRECT`] 或机器标识）。
     pub fn ssh_route_tries(&self, home: &str, id: &str) -> BTreeMap<String, RouteTry> {
         let (store, me) = (self.ssh_store(home), self.ssh_machine(home));
-        me.and_then(|me| store.route_tries(id, me))
+        me.and_then(|me| store.route_tries(id, &me))
             .cloned()
             .unwrap_or_default()
     }
@@ -229,7 +231,7 @@ impl AppState {
     /// 从 `home` 连主机 `id` 上次连通走的路径（[`DIRECT`] 或机器标识）。
     pub fn ssh_route_last(&self, home: &str, id: &str) -> Option<String> {
         let me = self.ssh_machine(home)?;
-        self.ssh_store(home).last_route(id, me).map(str::to_string)
+        self.ssh_store(home).last_route(id, &me).map(str::to_string)
     }
 
     /// 新加到分组 `group` 的主机大概经哪条：同组的主机（没分组的是没分组的）从 `home` 最近一次连通走的。
@@ -238,7 +240,7 @@ impl AppState {
         let store = self.ssh_store(home);
         (store.hosts.iter())
             .filter(|host| host.group.as_deref() == group)
-            .filter_map(|host| store.route_tries(&host.id, me))
+            .filter_map(|host| store.route_tries(&host.id, &me))
             .flat_map(|tries| tries.iter().filter(|(_, tried)| tried.ok))
             .max_by_key(|(_, tried)| tried.at)
             .map(|(via, _)| via.clone())
@@ -251,10 +253,10 @@ impl AppState {
         let pin = store.resolved(id).and_then(|host| host.route);
         let route = match &pin {
             Some(pin) => Some(pin.as_str()),
-            None => me.and_then(|me| store.last_route(id, me)),
+            None => me.as_deref().and_then(|me| store.last_route(id, me)),
         };
         let via = route
-            .filter(|route| *route != DIRECT && Some(*route) != me)
+            .filter(|route| *route != DIRECT && Some(*route) != me.as_deref())
             .map(|machine| (machine.to_string(), self.ssh_machine_name(home, machine)));
         RouteNow { pin, via }
     }
