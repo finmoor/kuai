@@ -4704,5 +4704,6 @@
   "安装为应用": "Install as an app",
   "在独立窗口中打开，Ctrl+W、Ctrl+T 等按键可传入终端。": "Opens in its own window, so keys such as Ctrl+W and Ctrl+T reach the terminal.",
   "下次运行 {time}": "Next run {time}",
-  "在所选目录中打开终端。": "Opens a terminal in the selected folder."
+  "在所选目录中打开终端。": "Opens a terminal in the selected folder.",
+  "未知浏览器": "Unknown browser"
 }
