@@ -345,7 +345,6 @@ impl SshPage {
         }
         self.armed = None;
         self.group_form = None;
-        self.import = None;
         cx.notify();
     }
 

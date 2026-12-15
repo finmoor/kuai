@@ -1,9 +1,7 @@
-//! 导入 `~/.ssh/config`（`ssh.config.list`）：这台电脑的 ssh 设置里写的主机。`Include` 的文件
-//! 一并读。
+//! 读这台电脑的 ssh 设置（导入 `~/.ssh/config` 时）：`Include` 的文件一并读。
 
 use std::path::{Path, PathBuf};
 
-use fr_core::protocol::SshConfigHost;
 use fr_core::ssh;
 
 /// `Include` 最多套几层
@@ -11,14 +9,8 @@ const DEPTH: u8 = 4;
 /// 一共最多读几个文件
 const FILES: usize = 64;
 
-/// 这台电脑的 `~/.ssh/config` 里写的主机。没有这个文件是空的。
-pub fn hosts() -> Vec<SshConfigHost> {
-    let dir = super::keys::dir();
-    ssh::config_entries(&read(&dir.join("config"), &dir))
-}
-
 /// 读设置文件，`Include` 的那一行换成那些文件的内容（相对路径从 `dir` 算）。读不了的当它是空的。
-fn read(path: &Path, dir: &Path) -> String {
+pub fn read(path: &Path, dir: &Path) -> String {
     let (mut text, mut left) = (String::new(), FILES);
     flatten(path, dir, DEPTH, &mut left, &mut text);
     text

@@ -3,16 +3,19 @@
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::{tr, trc};
-use fr_core::protocol::{ForwardState, KeyScan, SshImported, SshKey, method as m};
-use fr_core::ssh_import::Candidate;
+use fr_core::protocol::{
+    ExportFormat, ForwardState, ImportFile, ImportScan, KeyScan, SshExportAsk, SshExported,
+    SshImported, SshKey, method as m,
+};
+use fr_core::ssh_import::{Batch, Candidate, Source};
 use fr_core::store::{Forward, ForwardKind, Group, Host, Key, Op, Snippet, Store};
 use fr_core::tf;
 use serde_json::{Value, json};
 
 use super::args::{
-    ForwardFields, ForwardKindArg, GroupFields, HostFields, KeyKindArg, ServerFields, SshCmd,
-    SshForwardCmd, SshGroupCmd, SshHostCmd, SshImportCmd, SshKeyCmd, SshSecretCmd, SshSnippetCmd,
-    SshSyncCmd,
+    ExportFormatArg, ForwardFields, ForwardKindArg, GroupFields, HostFields, ImportGroupsArg,
+    ImportSourceArg, KeyKindArg, ServerFields, SshCmd, SshExportArgs, SshForwardCmd, SshGroupCmd,
+    SshHostCmd, SshImportArgs, SshKeyCmd, SshSecretCmd, SshSnippetCmd, SshSyncCmd,
 };
 use super::client::Client;
 use super::data::{find_server, optional, read_json, read_secret, toggle};
@@ -32,7 +35,8 @@ pub fn ssh(ctx: &Ctx, cmd: SshCmd) -> Result<()> {
         SshCmd::Forward(cmd) => forward(ctx, &mut client, cmd),
         SshCmd::Snippet(cmd) => snippet(ctx, &mut client, cmd),
         SshCmd::Key(cmd) => key(ctx, &mut client, cmd),
-        SshCmd::Import(cmd) => import(ctx, &mut client, cmd),
+        SshCmd::Import(args) => import(ctx, &mut client, args),
+        SshCmd::Export(args) => export(ctx, &mut client, args),
         SshCmd::Sync(cmd) => sync(ctx, &mut client, cmd),
     }
 }
@@ -1096,58 +1100,226 @@ fn key(ctx: &Ctx, client: &mut Client, cmd: SshKeyCmd) -> Result<()> {
     }
 }
 
-fn import(ctx: &Ctx, client: &mut Client, cmd: SshImportCmd) -> Result<()> {
-    let (source, text, dry_run) = match cmd {
-        SshImportCmd::SshConfig { dry_run } => ("ssh_config", String::new(), dry_run),
-        SshImportCmd::Electerm { file, dry_run } => {
-            let text = std::fs::read_to_string(&file)
-                .with_context(|| tf!("无法读取 {path}", path = file.display()))?;
-            ("electerm", text, dry_run)
+fn import(ctx: &Ctx, client: &mut Client, args: SshImportArgs) -> Result<()> {
+    let Some(source) = args.source else {
+        let scan: ImportScan = client.call_as(m::SSH_IMPORT_SCAN, json!({}))?;
+        if ctx.json {
+            return out::json(&scan);
         }
+        let mut table = Table::new(&[tr("来源"), tr("主机")]);
+        for found in &scan.found {
+            table.row(vec![
+                found.source.label().to_string(),
+                found.count.to_string(),
+            ]);
+        }
+        match table.is_empty() {
+            true => outln!("{}", tr("此主机上未找到可导入的程序")),
+            false => table.print()?,
+        }
+        return Ok(());
     };
-    let params = json!({ "source": source, "text": text, "apply": !dry_run });
-    let done: SshImported = client.call_as(m::SSH_IMPORT, params)?;
+    let source = import_source(source);
+    let files = match &args.path {
+        Some(path) => import_files(path)?,
+        None if source.is_file() => bail!(out::usage(tr("请指定文件"))),
+        None => Vec::new(),
+    };
+    let passphrase = match source == Source::Kuai && args.stdin {
+        true => read_secret(true, "")?,
+        false => String::new(),
+    };
+    let read = json!({ "source": source, "files": files, "passphrase": passphrase, "secrets": !args.dry_run });
+    let mut batch: Batch = client.call_as(m::SSH_IMPORT_READ, read)?;
+    let picked = |item: &Candidate| item.on || (args.update && item.existing.is_some());
+    let mark = |item: &Candidate| match (picked(item), item.existing.is_some()) {
+        (true, true) => tr("将更新"),
+        (true, false) => tr("将导入"),
+        (false, true) => tr("已存在"),
+        _ if item.jump_lost => tr("跳板未导入"),
+        _ => tr("跳过"),
+    };
+    if ctx.json && args.dry_run {
+        return out::json(&batch);
+    }
+    if !ctx.quiet && !ctx.json {
+        let mut table = Table::new(&[tr("名称"), tr("目标"), tr("分组"), tr("结果")]);
+        for item in &batch.items {
+            table.row(vec![
+                item.name.clone(),
+                item.destination.clone(),
+                item.groups.join("/"),
+                mark(item).into(),
+            ]);
+        }
+        table.print()?;
+        if batch.skipped > 0 {
+            outln!("{}", tf!("已跳过 {n} 条非 SSH 会话", n = batch.skipped));
+        }
+    }
+    if args.dry_run {
+        return Ok(());
+    }
+    batch.items.retain(picked);
+    let into: Vec<String> = (args.into.as_deref().unwrap_or_default().split('/'))
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect();
+    for item in &mut batch.items {
+        if matches!(args.groups, ImportGroupsArg::None) {
+            item.groups.clear();
+        }
+        item.groups.splice(0..0, into.iter().cloned());
+        if args.no_passwords {
+            item.password = None;
+        }
+        if args.no_keys {
+            item.key = None;
+        }
+    }
+    for group in &mut batch.groups {
+        group.path.splice(0..0, into.iter().cloned());
+    }
+    if batch.items.is_empty() {
+        outln!("{}", tr("没有需要导入的主机"));
+        return Ok(());
+    }
+    let done: SshImported = client.call_as(m::SSH_IMPORT_APPLY, serde_json::to_value(&batch)?)?;
     if ctx.json {
         return out::json(&done);
     }
-    // 「已导入」只算这次新加的，导入前就有的是「已有」
-    let mark = |item: &Candidate| match (item.exists, dry_run, item.on) {
-        (true, false, _) if item.imported => tr("已导入"),
-        (true, _, _) => tr("已有"),
-        (false, true, true) => tr("将导入"),
-        // 原来经跳板机连接、跳板导入不了的不导入（导入了会改走直连）
-        (false, _, _) if item.jump_lost => tr("跳板未导入"),
-        _ => tr("跳过"),
-    };
-    let mut table = Table::new(&[tr("名称"), tr("目标"), tr("分组"), tr("结果")]);
-    for item in &done.items {
-        table.row(vec![
-            item.name.clone(),
-            item.destination.clone(),
-            item.groups.join("/"),
-            mark(item).into(),
-        ]);
-    }
-    if !table.is_empty() && !ctx.quiet {
-        table.print()?;
-    }
-    if !dry_run {
-        outln!(
-            "{}",
-            tf!(
-                "已导入 {hosts} 台主机，新建 {groups} 个分组",
-                hosts = done.hosts,
-                groups = done.groups
-            )
-        );
-    }
-    if done.skipped > 0 {
-        outln!("{}", tf!("已跳过 {n} 条非 SSH 书签", n = done.skipped));
+    outln!("{}", imported_text(&done));
+    if let Some(err) = &done.key_error {
+        let names = done.unkeyed.join(tr("、"));
+        outln!("{}", tf!("{names} 的密钥未导入：{err}", names, err));
     }
     // 主机加上了、密码没存成的：报错退出，用 `kuai ssh secret set` 补存
     if let Some(err) = &done.unsaved_error {
-        let names = done.unsaved.join("、");
+        let names = done.unsaved.join(tr("、"));
         bail!(tf!("{names} 已导入，密码未保存：{err}", names, err));
+    }
+    Ok(())
+}
+
+/// 「已导入 3 台，更新 1 台，新建 2 个分组」：是 0 的不写。
+fn imported_text(done: &SshImported) -> String {
+    let mut parts = vec![tf!("已导入 {n} 台", n = done.added)];
+    let more = [
+        (done.updated, tf!("更新 {n} 台", n = done.updated)),
+        (done.groups, tf!("新建 {n} 个分组", n = done.groups)),
+        (done.keys, tf!("新增 {n} 把密钥", n = done.keys)),
+        (done.forwards, tf!("新增 {n} 条端口转发", n = done.forwards)),
+        (done.snippets, tf!("新增 {n} 条快捷命令", n = done.snippets)),
+    ];
+    parts.extend(
+        more.into_iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(_, text)| text),
+    );
+    parts.join(tr("，"))
+}
+
+fn import_source(source: ImportSourceArg) -> Source {
+    match source {
+        ImportSourceArg::SshConfig => Source::Openssh,
+        ImportSourceArg::Xshell => Source::Xshell,
+        ImportSourceArg::Putty => Source::Putty,
+        ImportSourceArg::Mobaxterm => Source::Mobaxterm,
+        ImportSourceArg::Securecrt => Source::Securecrt,
+        ImportSourceArg::Finalshell => Source::Finalshell,
+        ImportSourceArg::Windterm => Source::Windterm,
+        ImportSourceArg::Tabby => Source::Tabby,
+        ImportSourceArg::Winscp => Source::Winscp,
+        ImportSourceArg::Electerm => Source::Electerm,
+        ImportSourceArg::Csv => Source::Csv,
+        ImportSourceArg::Kuai => Source::Kuai,
+    }
+}
+
+/// 选的文件或文件夹（这台电脑上的）交给 kuaid 读。
+fn import_files(path: &std::path::Path) -> Result<Vec<ImportFile>> {
+    use crate::sshx::import::Files;
+    let files = match path.is_dir() {
+        true => Files::dir(path, |_| true),
+        false => Files::file(path),
+    };
+    let files = files.with_context(|| tf!("无法读取 {path}", path = path.display()))?;
+    let list = (files.iter())
+        .map(|(name, data)| ImportFile {
+            path: name.to_string(),
+            data: fr_core::b64::encode(data),
+        })
+        .collect();
+    Ok(list)
+}
+
+fn export(ctx: &Ctx, client: &mut Client, args: SshExportArgs) -> Result<()> {
+    let store = client.store()?;
+    let format = match args.format {
+        Some(ExportFormatArg::Kuai) => ExportFormat::Kuai,
+        Some(ExportFormatArg::Openssh) => ExportFormat::Openssh,
+        Some(ExportFormatArg::Csv) => ExportFormat::Csv,
+        None => {
+            let name = args.file.to_string_lossy().to_lowercase();
+            match () {
+                _ if name.ends_with(".csv") => ExportFormat::Csv,
+                _ if name.ends_with("config") || name.ends_with(".conf") => ExportFormat::Openssh,
+                _ => ExportFormat::Kuai,
+            }
+        }
+    };
+    let mut hosts: Vec<String> = (args.hosts.iter())
+        .map(|query| find_host(&store, query).map(|host| host.id.clone()))
+        .collect::<Result<_>>()?;
+    if let Some(group) = &args.group {
+        let group = find_group(&store, group)?;
+        let tree = store.group_tree();
+        let under = tree.subtree(&group.id);
+        let inside = |host: &&Host| host.group.as_deref().is_some_and(|id| under.contains(&id));
+        hosts.extend(
+            store
+                .hosts
+                .iter()
+                .filter(inside)
+                .map(|host| host.id.clone()),
+        );
+    }
+    if args.hosts.is_empty() && args.group.is_none() {
+        hosts = store.hosts.iter().map(|host| host.id.clone()).collect();
+    }
+    let kuai = format == ExportFormat::Kuai;
+    if !kuai && args.passwords {
+        bail!(out::usage(tr("只有 Kuai 文件能带密码")));
+    }
+    let secret = kuai && (args.passwords || args.keys);
+    let passphrase = match secret {
+        true => read_secret(args.stdin, tr("加密口令："))?,
+        false => String::new(),
+    };
+    if secret && passphrase.is_empty() {
+        bail!(out::usage(tr("带密码、密钥的 Kuai 文件须设口令")));
+    }
+    if args.file.exists() {
+        let question = tf!("覆盖 {path}？", path = args.file.display());
+        out::confirm(ctx, &[], &question)?;
+    }
+    let ask = SshExportAsk {
+        format,
+        hosts,
+        groups: !args.bare,
+        snippets: !args.bare && kuai,
+        forwards: !args.bare,
+        passwords: args.passwords,
+        keys: args.keys,
+        passphrase,
+    };
+    let done: SshExported = client.call_as(m::SSH_EXPORT, serde_json::to_value(&ask)?)?;
+    let data = fr_core::b64::decode(&done.data).context("data")?;
+    std::fs::write(&args.file, data)
+        .with_context(|| tf!("无法写入 {path}", path = args.file.display()))?;
+    if !ctx.quiet && !ctx.json {
+        outln!("{}", tf!("已导出到 {path}", path = args.file.display()));
     }
     Ok(())
 }

@@ -492,6 +492,11 @@ pub(super) fn handle(
                 conn.reply(id, ssh_key_request(&shared, &conn, request, &payload));
             });
         }
+        // 读别的程序存的会话、起 ssh-keygen、派生口令：同上
+        m::SSH_IMPORT_SCAN | m::SSH_IMPORT_READ | m::SSH_IMPORT_APPLY | m::SSH_EXPORT => {
+            let (shared, conn) = (shared.clone(), conn.clone());
+            spawn(move || conn.reply(id, ssh_import_request(&shared, request)));
+        }
         // 一直开着，隔几秒回一份：同上
         "ssh.load" => {
             let (shared, conn) = (shared.clone(), conn.clone());

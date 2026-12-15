@@ -426,8 +426,13 @@ pub mod method {
     pub const SSH_KEY_READ: &str = "ssh.key.read";
     /// 删掉 Kuai 的一把密钥
     pub const SSH_KEY_DELETE: &str = "ssh.key.delete";
-    pub const SSH_CONFIG_LIST: &str = "ssh.config.list";
-    pub const SSH_IMPORT: &str = "ssh.import";
+    /// 这台上哪些程序存着会话、各几台
+    pub const SSH_IMPORT_SCAN: &str = "ssh.import.scan";
+    /// 读出一个来源里的主机（程序存的会话，选的文件）
+    pub const SSH_IMPORT_READ: &str = "ssh.import.read";
+    /// 把勾选的存进主机表
+    pub const SSH_IMPORT_APPLY: &str = "ssh.import.apply";
+    pub const SSH_EXPORT: &str = "ssh.export";
     pub const SSH_FORWARD_START: &str = "ssh.forward.start";
     pub const SSH_FORWARD_STOP: &str = "ssh.forward.stop";
     pub const SSH_FORWARD_STATES: &str = "ssh.forward.states";
@@ -1555,62 +1560,116 @@ pub struct SshLoad {
     pub disk_used: u64,
 }
 
-/// `~/.ssh/config` 里写的一台主机（`ssh.config.list`，导入时列出来）。连接用别名，ssh 自己读
-/// 设置；别的几项只给人看。
+/// `ssh.import.scan` 的结果：这台上存着会话的程序，各有几台。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SshConfigHost {
-    pub alias: String,
-    /// `HostName`；没写、和别名一样的是 None
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user: Option<String>,
-    /// 不是 22 的端口
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub port: Option<u16>,
+pub struct ImportScan {
+    #[serde(default)]
+    pub found: Vec<ImportCount>,
 }
 
-/// `ssh.import` 从哪读。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ImportSource {
-    /// 这台主机的 `~/.ssh/config`
-    SshConfig,
-    /// electerm 导出的书签，内容放在 `text`
-    Electerm,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportCount {
+    pub source: crate::ssh_import::Source,
+    pub count: usize,
 }
 
-/// `ssh.import` 的参数：读出候选（见 [`crate::ssh_import`]）；`apply` 时存进主机表，密码存在这台
-/// 主机上。
+/// `ssh.import.read` 的参数。结果是 [`crate::ssh_import::Batch`]，已和这台的主机表对照过
+/// （[`crate::ssh_import::settle`]）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SshImportAsk {
-    pub source: ImportSource,
+pub struct SshImportRead {
+    pub source: crate::ssh_import::Source,
+    /// 选的文件（或文件夹里的）；空着是读这台上那个程序存的
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ImportFile>,
+    /// Kuai 文件的口令
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub text: String,
+    pub passphrase: String,
+    /// 带上密码、私钥（别处应用时要转交）
     #[serde(default, skip_serializing_if = "is_false")]
-    pub apply: bool,
-    /// 导入哪几条（`items` 里的下标）；空着是默认勾上的（[`crate::ssh_import::Candidate::on`]）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub picks: Option<Vec<usize>>,
+    pub secrets: bool,
 }
 
-/// `ssh.import` 的结果。候选里不带密码。
+/// 选的一个文件。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportFile {
+    /// 相对选的文件夹的路径（`/` 分隔）；选的是文件的是文件名
+    pub path: String,
+    /// 内容（base64）
+    pub data: String,
+}
+
+/// `ssh.import.apply` 的结果。参数是只放了勾选的 [`crate::ssh_import::Batch`]。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SshImported {
-    pub items: Vec<crate::ssh_import::Candidate>,
-    /// 跳过了几条不是 SSH 的书签
+    /// 新加、更新了几台主机，新建了几个分组、几把密钥、几条端口转发、几条快捷命令
     #[serde(default)]
-    pub skipped: usize,
-    /// 导入了几台主机、新建了几个分组
+    pub added: usize,
     #[serde(default)]
-    pub hosts: usize,
+    pub updated: usize,
     #[serde(default)]
     pub groups: usize,
-    /// 导入了、密码没存成的主机（名称）；`unsaved_error` 是最后一次的原因
+    #[serde(default)]
+    pub keys: usize,
+    #[serde(default)]
+    pub forwards: usize,
+    #[serde(default)]
+    pub snippets: usize,
+    /// 密码没存成的主机（名称）；`unsaved_error` 是最后一次的原因
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsaved: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsaved_error: Option<String>,
+    /// 存不成的私钥（名称）；`key_error` 是最后一次的原因
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unkeyed: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_error: Option<String>,
+}
+
+/// 导出的格式。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportFormat {
+    /// Kuai 文件：可带密码、密钥（须设口令）
+    #[default]
+    Kuai,
+    /// `~/.ssh/config` 的写法：带端口转发、密钥文件
+    Openssh,
+    /// 名称,主机地址,端口,用户名,分组
+    Csv,
+}
+
+/// `ssh.export` 的参数。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SshExportAsk {
+    #[serde(default)]
+    pub format: ExportFormat,
+    /// 导出哪几台（[`crate::store::Host::id`]）
+    pub hosts: Vec<String>,
+    /// 带上分组（Kuai 文件、CSV）、快捷命令（Kuai 文件）、端口转发（Kuai 文件、OpenSSH）、
+    /// 密码（Kuai 文件）、密钥（Kuai 文件；OpenSSH 写密钥文件的路径）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub groups: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub snippets: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub forwards: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub passwords: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keys: bool,
+    /// 加密口令：带密码、密钥的 Kuai 文件必填
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub passphrase: String,
+}
+
+/// `ssh.export` 的结果。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SshExported {
+    /// 建议的文件名
+    pub name: String,
+    /// 内容（base64）
+    pub data: String,
 }
 
 /// `~/.ssh` 里的一把私钥（`ssh.key.list`，密钥页的「未导入」）。

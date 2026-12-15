@@ -165,10 +165,29 @@ pub fn config_include(line: &str) -> Option<Vec<String>> {
     (key == "include").then(|| paths.map(str::to_string).collect())
 }
 
-/// `~/.ssh/config` 里写的各台主机（[`config_hosts`] 的那些别名），连同照这份设置连它时的地址、
-/// 用户名、端口：每一项用最先写的、对得上这个别名的那一段里的。只给人看（导入时认得出是哪台），
-/// 连接时 ssh 自己读设置。`Match` 里写的不算。
-pub fn config_entries(text: &str) -> Vec<crate::protocol::SshConfigHost> {
+/// `~/.ssh/config` 里写的一台主机：照这份设置连它时的各项。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConfigHost {
+    pub alias: String,
+    /// `HostName`；没写、和别名一样的是 None
+    pub host: Option<String>,
+    pub user: Option<String>,
+    /// 不是 22 的端口
+    pub port: Option<u16>,
+    /// `IdentityFile`，按写的先后
+    pub identity: Vec<String>,
+    /// `ProxyJump`（`none` 不算）
+    pub jump: Option<String>,
+    /// 写了 `ProxyCommand`（`none` 不算）
+    pub proxy_command: bool,
+    /// `LocalForward`、`RemoteForward`、`DynamicForward`：关键字（小写）和后面写的
+    pub forwards: Vec<(String, String)>,
+}
+
+/// `~/.ssh/config` 里写的各台主机（[`config_hosts`] 的那些别名），连同照这份设置连它时的各项：
+/// 只取一个值的用最先写的、对得上这个别名的那一段里的；`IdentityFile`、转发是各段的都算。
+/// `Match` 里写的不算。
+pub fn config_entries(text: &str) -> Vec<ConfigHost> {
     // 一段：`Host` 后面的那些名字、这一段里的设置。开头没有 `Host` 的几行对谁都算
     type Block = (Vec<String>, Vec<(String, String)>);
     let mut blocks: Vec<Block> = vec![(vec!["*".to_string()], Vec::new())];
@@ -185,7 +204,7 @@ pub fn config_entries(text: &str) -> Vec<crate::protocol::SshConfigHost> {
             "match" => blocks.push((Vec::new(), Vec::new())),
             _ => {
                 if let Some((_, options)) = blocks.last_mut() {
-                    options.push((key, rest.trim_matches('"').to_string()));
+                    options.push((key, rest.trim().trim_matches('"').to_string()));
                 }
             }
         }
@@ -201,18 +220,36 @@ pub fn config_entries(text: &str) -> Vec<crate::protocol::SshConfigHost> {
         hit && !barred
     };
     let hosts = config_hosts(text).into_iter().map(|alias| {
+        let mine: Vec<&(String, String)> = (blocks.iter())
+            .filter(|(names, _)| applies(names, &alias))
+            .flat_map(|(_, options)| options)
+            .collect();
         let first = |key: &str| {
-            let mut mine = blocks.iter().filter(|(names, _)| applies(names, &alias));
-            mine.find_map(|(_, options)| {
-                let mut named = options.iter().filter(|(name, _)| name == key);
-                named.next().map(|(_, value)| value.clone())
-            })
+            let mut named = mine.iter().filter(|(name, _)| name == key);
+            named.next().map(|(_, value)| value.clone())
         };
+        let all = |key: &str| -> Vec<String> {
+            let named = mine.iter().filter(|(name, _)| name == key);
+            named.map(|(_, value)| value.clone()).collect()
+        };
+        let set = |value: Option<String>| value.filter(|value| !value.eq_ignore_ascii_case("none"));
         let host = first("hostname").map(|name| name.replace("%h", &alias));
-        crate::protocol::SshConfigHost {
+        let forwards = mine.iter().filter(|(name, _)| {
+            matches!(
+                name.as_str(),
+                "localforward" | "remoteforward" | "dynamicforward"
+            )
+        });
+        ConfigHost {
             host: host.filter(|name| *name != alias),
             user: first("user"),
             port: (first("port").and_then(|port| port.parse().ok())).filter(|port| *port != 22),
+            identity: all("identityfile"),
+            jump: set(first("proxyjump")),
+            proxy_command: set(first("proxycommand")).is_some(),
+            forwards: forwards
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
             alias,
         }
     });
@@ -607,6 +644,46 @@ mod tests {
             Some(vec!["conf.d/*".into(), "~/.orbstack/ssh/config".into()])
         );
         assert_eq!(super::config_include("Host include"), None);
+    }
+
+    #[test]
+    fn ssh_config_里的私钥_跳板_转发() {
+        let text = [
+            "IdentityFile ~/.ssh/id_ed25519",
+            "Host web",
+            "  HostName 203.0.113.7",
+            "  IdentityFile \"~/.ssh/web key\"",
+            "  ProxyJump bastion",
+            "  LocalForward 5432 127.0.0.1:5432",
+            "  DynamicForward 1080",
+            "Host db",
+            "  ProxyJump none",
+            "  ProxyCommand ssh -W %h:%p gw",
+            "Host *",
+            "  RemoteForward 9000 localhost:9000",
+        ]
+        .join("\n");
+        let hosts = super::config_entries(&text);
+        let web = &hosts[0];
+        assert_eq!(web.identity, ["~/.ssh/id_ed25519", "~/.ssh/web key"]);
+        assert_eq!(
+            (web.jump.as_deref(), web.proxy_command),
+            (Some("bastion"), false)
+        );
+        let forwards: Vec<(&str, &str)> = (web.forwards.iter())
+            .map(|(kind, spec)| (kind.as_str(), spec.as_str()))
+            .collect();
+        assert_eq!(
+            forwards,
+            [
+                ("localforward", "5432 127.0.0.1:5432"),
+                ("dynamicforward", "1080"),
+                ("remoteforward", "9000 localhost:9000")
+            ]
+        );
+        // 写的 none 不算
+        let db = &hosts[1];
+        assert_eq!((db.jump.as_deref(), db.proxy_command), (None, true));
     }
 
     #[test]

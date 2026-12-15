@@ -24,6 +24,18 @@ clap_complete = "4.5"
 clap_mangen = "0.2"
 # 表格按显示宽度对齐（中文占两格）
 unicode-width = "0.2"
+# 导入别的程序存的会话：解它们存的密码（Xshell、SecureCRT、FinalShell），读 GBK、UTF-16 的文件；
+# 测试里也按 GBK 解中文 Windows 上 cmd 的报错
+sha2.workspace = true
+md-5 = "0.10"
+des = "0.9"
+blowfish = { version = "0.10", features = ["bcrypt"] }
+aes = "0.9"
+encoding_rs.workspace = true
+# Kuai 文件：口令经 Argon2id 派生密钥，AES-256-GCM 加密
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+getrandom = "0.3"
 
 [target.'cfg(unix)'.dependencies]
 # 伪终端、套接字的锁、给进程发信号
@@ -35,6 +47,3 @@ libc.workspace = true
 windows-sys.workspace = true
 windows.workspace = true
 
-[dev-dependencies]
-# 测试里按 GBK 解中文 Windows 上 cmd 的报错（Linux 上没有系统代码页可借）
-encoding_rs.workspace = true

@@ -1516,16 +1516,37 @@ impl Connection {
         async move { Ok(serde_json::from_value(call.await?.0)?) }.boxed()
     }
 
-    /// 这台电脑的 `~/.ssh/config` 里写的主机（导入用）。
-    pub fn ssh_config(&self) -> BoxFuture<'static, Result<Vec<fr_core::protocol::SshConfigHost>>> {
-        let call = self.call(m::SSH_CONFIG_LIST, json!({}), Vec::new());
-        async move {
-            match call.await?.0["items"].take() {
-                Value::Null => Ok(Vec::new()),
-                hosts => parsed(hosts),
-            }
-        }
-        .boxed()
+    /// 导入：这台上存着会话的程序，各有几台。
+    pub fn ssh_import_scan(&self) -> BoxFuture<'static, Result<fr_core::protocol::ImportScan>> {
+        let call = self.call(m::SSH_IMPORT_SCAN, json!({}), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 导入：读出一个来源里的主机（见 [`fr_core::protocol::SshImportRead`]）。
+    pub fn ssh_import_read(
+        &self,
+        ask: &fr_core::protocol::SshImportRead,
+    ) -> BoxFuture<'static, Result<fr_core::ssh_import::Batch>> {
+        let call = self.call(m::SSH_IMPORT_READ, json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 导入：勾选的存进这台的主机表。
+    pub fn ssh_import_apply(
+        &self,
+        batch: &fr_core::ssh_import::Batch,
+    ) -> BoxFuture<'static, Result<fr_core::protocol::SshImported>> {
+        let call = self.call(m::SSH_IMPORT_APPLY, json!(batch), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 导出。
+    pub fn ssh_export(
+        &self,
+        ask: &fr_core::protocol::SshExportAsk,
+    ) -> BoxFuture<'static, Result<fr_core::protocol::SshExported>> {
+        let call = self.call(m::SSH_EXPORT, json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
     }
 
     /// SSH 页的「密钥」：`ssh.key.create` 生成、`ssh.key.import` 导入（私钥的内容是 `payload`）、

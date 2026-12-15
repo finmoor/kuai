@@ -372,7 +372,7 @@ fn 发进终端的文件_列出_删除() {
 }
 
 #[test]
-fn 导入_electerm_书签_先看再存_密码存在这台主机上() {
+fn 导入_electerm_书签_先读再存_密码存在这台主机上() {
     let dir = files::tests::TempDir::new();
     let (terms, _) = fake_registry();
     let shared = Shared::with_dirs(
@@ -390,27 +390,23 @@ fn 导入_electerm_书签_先看再存_密码存在这台主机上() {
         {"id": "b2", "title": "串口", "type": "serial"}
       ]
     }"#;
-    let ask = json!({ "source": "electerm", "text": text });
-    let seen = client.call("ssh.import", ask.clone());
-    assert_eq!(
-        (seen["skipped"].as_u64(), seen["hosts"].as_u64()),
-        (Some(1), Some(0))
-    );
+    let file = json!([{ "path": "bookmarks.json", "data": fr_core::b64::encode(text.as_bytes()) }]);
+    let read = |secrets: bool| json!({ "source": "electerm", "files": file, "secrets": secrets });
+    // 不要密码时只标出有密码
+    let seen = client.call("ssh.import.read", read(false));
+    assert_eq!(seen["skipped"].as_u64(), Some(1));
     assert_eq!(seen["items"][0]["name"], "web");
-    assert!(
-        seen["items"][0].get("password").is_none(),
-        "回的候选里不带密码"
-    );
-    assert!(shared.workspaces.get().hosts.is_empty(), "只是看，不存");
+    assert_eq!(seen["items"][0]["has_password"], true);
+    assert!(seen["items"][0].get("password").is_none());
+    assert!(shared.workspaces.get().hosts.is_empty(), "只是读，不存");
 
-    let mut apply = ask.clone();
-    apply["apply"] = json!(true);
-    let done = client.call("ssh.import", apply.clone());
+    let batch = client.call("ssh.import.read", read(true));
+    assert_eq!(batch["items"][0]["password"], "pw");
+    let done = client.call("ssh.import.apply", batch.clone());
     assert_eq!(
-        (done["hosts"].as_u64(), done["groups"].as_u64()),
+        (done["added"].as_u64(), done["groups"].as_u64()),
         (Some(1), Some(1))
     );
-    assert_eq!(done["items"][0]["exists"], true);
     let store = shared.workspaces.get();
     let host = &store.hosts[0];
     assert_eq!(
@@ -421,14 +417,37 @@ fn 导入_electerm_书签_先看再存_密码存在这台主机上() {
     assert_eq!(host.group.as_deref(), Some(store.groups[0].id.as_str()));
     let saved = crate::sshx::secrets::load(&shared.ssh_secrets(), &store);
     assert_eq!(saved.get(&host.id).map(String::as_str), Some("pw"));
-    // 再导一遍：已经有了，不再加
-    let again = client.call("ssh.import", apply);
-    assert_eq!(again["hosts"].as_u64(), Some(0));
+    // 再读一遍：已存在、默认不勾；照样交过去是更新那一台
+    let again = client.call("ssh.import.read", read(true));
+    assert_eq!(again["items"][0]["existing"], host.id.as_str());
+    assert_eq!(again["items"][0]["on"], false);
+    let done = client.call("ssh.import.apply", again);
+    assert_eq!(
+        (done["added"].as_u64(), done["updated"].as_u64()),
+        (Some(0), Some(1))
+    );
     assert_eq!(shared.workspaces.get().hosts.len(), 1);
-    // 不是书签文件
-    let bad = json!({ "source": "electerm", "text": "{}" });
-    client.send("ssh.import", bad, &[]);
-    assert_eq!(client.next().0.error.unwrap().code, ErrorCode::BadRequest);
+    // 不是书签文件；文件来源没给文件
+    let bad = json!([{ "path": "x.json", "data": fr_core::b64::encode(b"{}") }]);
+    client.send(
+        "ssh.import.read",
+        json!({ "source": "electerm", "files": bad }),
+        &[],
+    );
+    assert!(client.next().0.error.is_some());
+    client.send("ssh.import.read", json!({ "source": "csv" }), &[]);
+    assert!(client.next().0.error.is_some());
+    // 导出 CSV
+    let out = client.call(
+        "ssh.export",
+        json!({ "format": "csv", "hosts": [host.id], "groups": true }),
+    );
+    let data = fr_core::b64::decode(out["data"].as_str().unwrap()).unwrap();
+    assert!(
+        String::from_utf8(data)
+            .unwrap()
+            .contains("web,198.51.100.1,22,,生产")
+    );
 }
 
 #[test]
