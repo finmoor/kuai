@@ -977,7 +977,11 @@ pub fn web(ctx: &Ctx, cmd: WebCmd) -> Result<()> {
         };
         table.row(vec![
             browser.id.clone(),
-            browser.name.clone(),
+            // 认不出是什么浏览器的（脚本、少见的浏览器）没有默认名称
+            match browser.name.is_empty() {
+                true => tr("未知浏览器").to_string(),
+                false => browser.name.clone(),
+            },
             seen,
             out::local(browser.expires),
         ]);
