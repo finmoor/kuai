@@ -11,16 +11,28 @@
 //!
 //! 删主机（连同会话、密码）用到终端和主机表单，在 `ssh::data`。
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use fr_channel::Connection;
+use fr_core::i18n::tr;
 use fr_core::ssh_import::{Candidate, Plan};
-use fr_core::store::{Forward, Group, Host, Key, Op, Snippet, Store};
+use fr_core::store::{AUTO, DIRECT, Forward, Group, Host, Key, Op, RouteTry, Snippet, Store};
+use fr_core::tf;
 use gpui_kit::*;
 
 use crate::app_state::{AppState, ConnStatus, Connecting};
 use crate::machines::LOCAL;
 use crate::settings::{Auth, RepoEntry, Server};
+
+/// 连一台 SSH 页主机现在走哪条（[`AppState::ssh_route_now`]）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RouteNow {
+    /// 主机或分组固定的路径：[`DIRECT`] 或机器标识
+    pub pin: Option<String>,
+    /// 经的那台（机器标识、名称）：固定的，没固定的是上次连通的；直连的没有
+    pub via: Option<(String, SharedString)>,
+}
 
 /// SSH 终端在 kuaid 里的会话名字的开头（后面是主机 id），也是它在终端列表里那个「仓库」的路径。
 pub const KEY: &str = fr_core::protocol::SSH_KEY;
@@ -151,13 +163,100 @@ impl AppState {
     }
 
     /// 连主机 `id` 要依次经过的跳板机的名字。
-    pub fn ssh_route(&self, home: &str, id: &str) -> Vec<SharedString> {
+    pub fn ssh_jumps(&self, home: &str, id: &str) -> Vec<SharedString> {
         let route = self
             .machine(home)
             .and_then(|machine| machine.store.host_route(id).ok());
         route
             .map(|(_, jumps)| jumps.into_iter().map(|jump| jump.name.into()).collect())
             .unwrap_or_default()
+    }
+
+    /// 电脑 `home` 的机器标识（它的 kuaid 握手时报的）；还没连上过的没有。
+    pub fn ssh_machine(&self, home: &str) -> Option<&str> {
+        self.machine_ids.get(home).map(String::as_str)
+    }
+
+    /// 连接路径能固定经的那几台：`home` 名单里连过的主机（机器标识、名称），不含它自己。
+    pub fn ssh_route_peers(&self, home: &str) -> Vec<(String, SharedString)> {
+        let me = self.ssh_machine(home);
+        let store = self.ssh_store(home);
+        let mut peers: Vec<(String, SharedString)> = Vec::new();
+        for server in store.servers.iter().filter(|server| !server.disabled) {
+            let Some(machine) = server.machine.as_deref() else {
+                continue;
+            };
+            if Some(machine) != me && !peers.iter().any(|(seen, _)| seen == machine) {
+                peers.push((machine.to_string(), server.name.clone().into()));
+            }
+        }
+        peers
+    }
+
+    /// 机器标识对应的名称：`home` 名单里的、同步里记着的；都没有写标识。`home` 自己是「本机」。
+    pub fn ssh_machine_name(&self, home: &str, machine: &str) -> SharedString {
+        if self.ssh_machine(home) == Some(machine) {
+            return tr("本机").into();
+        }
+        let store = self.ssh_store(home);
+        (store.servers.iter())
+            .find(|server| server.machine.as_deref() == Some(machine))
+            .map(|server| server.name.clone())
+            .or_else(|| (store.replica.members.get(machine)).map(|member| member.name.clone()))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| machine.to_string())
+            .into()
+    }
+
+    /// 连接路径写给人看：自动、直连、经哪台。
+    pub fn ssh_route_name(&self, home: &str, route: Option<&str>) -> SharedString {
+        match route {
+            None | Some(AUTO) => tr("自动").into(),
+            Some(DIRECT) => tr("直连").into(),
+            Some(machine) if self.ssh_machine(home) == Some(machine) => tr("本机").into(),
+            Some(machine) => tf!("经 {m}", m = self.ssh_machine_name(home, machine)).into(),
+        }
+    }
+
+    /// 从 `home` 连主机 `id` 各条路径上次试的结果（[`DIRECT`] 或机器标识）。
+    pub fn ssh_route_tries(&self, home: &str, id: &str) -> BTreeMap<String, RouteTry> {
+        let (store, me) = (self.ssh_store(home), self.ssh_machine(home));
+        me.and_then(|me| store.route_tries(id, me))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// 从 `home` 连主机 `id` 上次连通走的路径（[`DIRECT`] 或机器标识）。
+    pub fn ssh_route_last(&self, home: &str, id: &str) -> Option<String> {
+        let me = self.ssh_machine(home)?;
+        self.ssh_store(home).last_route(id, me).map(str::to_string)
+    }
+
+    /// 新加到分组 `group` 的主机大概经哪条：同组的主机（没分组的是没分组的）从 `home` 最近一次连通走的。
+    pub fn ssh_route_guess(&self, home: &str, group: Option<&str>) -> Option<String> {
+        let me = self.ssh_machine(home)?;
+        let store = self.ssh_store(home);
+        (store.hosts.iter())
+            .filter(|host| host.group.as_deref() == group)
+            .filter_map(|host| store.route_tries(&host.id, me))
+            .flat_map(|tries| tries.iter().filter(|(_, tried)| tried.ok))
+            .max_by_key(|(_, tried)| tried.at)
+            .map(|(via, _)| via.clone())
+    }
+
+    /// 从 `home` 连主机 `id` 现在走哪条：固定的，没固定的是上次连通的。
+    pub fn ssh_route_now(&self, home: &str, id: &str) -> RouteNow {
+        let store = self.ssh_store(home);
+        let me = self.ssh_machine(home);
+        let pin = store.resolved(id).and_then(|host| host.route);
+        let route = match &pin {
+            Some(pin) => Some(pin.as_str()),
+            None => me.and_then(|me| store.last_route(id, me)),
+        };
+        let via = route
+            .filter(|route| *route != DIRECT && Some(*route) != me)
+            .map(|machine| (machine.to_string(), self.ssh_machine_name(home, machine)));
+        RouteNow { pin, via }
     }
 
     /// 给新主机、分组、快捷命令起 id：小写（Windows 上的 kuaid 把会话名统一成小写），和 `home`

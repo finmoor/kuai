@@ -57,6 +57,8 @@ pub(super) struct GroupForm {
     /// 设了自己的颜色（没设的沿用上级）
     own_color: bool,
     jump: Option<String>,
+    /// 连接路径；None 沿用上级
+    route: Option<String>,
 }
 
 /// 拖着的主机卡片：拖到左边的分组上是移过去。
@@ -522,6 +524,7 @@ impl SshPage {
             color,
             own_color,
             jump: old.jump,
+            route: old.route,
         };
         form.name.focus_handle(cx).focus(window, cx);
         self.group_form = Some(form);
@@ -594,6 +597,7 @@ impl SshPage {
             user: filled(read(&form.user)),
             key: form.key.clone(),
             jump: form.jump.clone(),
+            route: form.route.clone(),
             ..Group::default()
         };
         let fresh = form.id.is_none();
@@ -1091,6 +1095,17 @@ impl SshPage {
             color,
             page: cx.entity().downgrade(),
         };
+        let tag = {
+            let app = self.app.read(cx);
+            let now = app.ssh_route_now(&self.home, &server.id);
+            let path = super::route::stops(
+                self.home_name(cx),
+                &now,
+                &app.ssh_jumps(&self.home, &server.id),
+                server.name.clone().into(),
+            );
+            super::route::tag(("ssh-card-route", index), app, &self.home, &now, &path, cx)
+        };
         h_flex()
             .id(("ssh-card", index))
             .group("ssh-card")
@@ -1113,12 +1128,19 @@ impl SshPage {
                     .min_w_0()
                     .gap(px(2.))
                     .child(
-                        div()
-                            .truncate()
-                            .text_size(ui::text_px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(fg)
-                            .child(server.name.clone()),
+                        h_flex()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(ui::text_px(14.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(fg)
+                                    .child(server.name.clone()),
+                            )
+                            .children(tag),
                     )
                     .child(
                         div()
@@ -1405,6 +1427,7 @@ impl SshPage {
                 (server.note.clone())
                     .map(|note| Self::detail_row(tr("备注"), note.into(), None, cx)),
             );
+        let body = body.child(self.render_route_section(server, cx));
         // 连着的才有负载
         let body = match self.render_load(&server.id, cx) {
             Some(load) => body.child(load.pt(px(6.))),
@@ -1434,6 +1457,82 @@ impl SshPage {
                     ),
             );
         Self::panel(head, body, foot, cx)
+    }
+
+    /// 详情里的「连接路径」：选自动、直连还是经哪台（各附上次的结果），下面是要经过的几台。
+    fn render_route_section(&self, host: &Host, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        let app = self.app.read(cx);
+        let now = app.ssh_route_now(&self.home, &host.id);
+        let tries = app.ssh_route_tries(&self.home, &host.id);
+        let last = app.ssh_route_last(&self.home, &host.id);
+        let inherit = (self.inherited_route(host.group.as_deref(), cx))
+            .map(|(value, group)| tf!("沿用分组：{value}（{group}）", value, group).into());
+        let list = super::route::choices(
+            app,
+            &self.home,
+            inherit,
+            host.route.as_deref(),
+            Some((&tries, last.as_deref())),
+        );
+        let path = super::route::stops(
+            self.home_name(cx),
+            &now,
+            &app.ssh_jumps(&self.home, &host.id),
+            host.name.clone().into(),
+        );
+        let (this, id) = (cx.entity().downgrade(), host.id.clone());
+        let picker = super::route::picker(
+            "ssh-detail-route",
+            list,
+            host.route.clone(),
+            true,
+            move |to, _, cx| {
+                this.update(cx, |this, cx| this.pin_route(&id, to, cx)).ok();
+            },
+        );
+        v_flex()
+            .mt(px(8.))
+            .pt(px(12.))
+            .gap(px(10.))
+            .border_t_1()
+            .border_color(border)
+            .child(
+                h_flex()
+                    .justify_between()
+                    .gap(px(8.))
+                    .text_size(ui::text_px(13.))
+                    .text_color(muted)
+                    .child(tr("连接路径"))
+                    .child(picker),
+            )
+            .child(super::route::chain(&path, cx))
+    }
+
+    /// 分组 `group`（主机所在的、或上级）逐级往上固定的路径：写给人看的、哪个分组的；没固定是 None。
+    fn inherited_route(&self, group: Option<&str>, cx: &App) -> Option<(SharedString, String)> {
+        let app = self.app.read(cx);
+        let groups = app.ssh_groups(&self.home);
+        let (value, from) = GroupTree(&groups).value(group?, GroupField::Route)?;
+        Some((
+            app.ssh_route_name(&self.home, Some(value)),
+            from.name.clone(),
+        ))
+    }
+
+    /// 详情里改了主机的连接路径：马上存。
+    fn pin_route(&mut self, id: &str, to: Option<String>, cx: &mut Context<Self>) {
+        let Some(mut host) = self.app.read(cx).ssh_host(&self.home, id) else {
+            return;
+        };
+        if host.route == to {
+            return;
+        }
+        host.route = to;
+        let home = self.home.clone();
+        self.app.update(cx, |app, cx| app.put_host(&home, host, cx));
+        cx.notify();
     }
 
     fn render_group_form(&self, form: &GroupForm, cx: &mut Context<Self>) -> AnyElement {
@@ -1635,6 +1734,34 @@ impl SshPage {
                 .ok();
             },
         );
+        // 连接路径：没选的沿用上级的，上级也没有是自动
+        let route = {
+            let inherit = (self.inherited_route(form.parent.as_deref(), cx))
+                .map(|(value, group)| tf!("沿用上级：{value}（{group}）", value, group).into());
+            let list = super::route::choices(
+                self.app.read(cx),
+                &self.home,
+                inherit,
+                form.route.as_deref(),
+                None,
+            );
+            let this = cx.entity().downgrade();
+            super::route::picker(
+                "ssh-group-route",
+                list,
+                form.route.clone(),
+                false,
+                move |to, _, cx| {
+                    this.update(cx, |this, cx| {
+                        if let Some(form) = &mut this.group_form {
+                            form.route = to;
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                },
+            )
+        };
         let title = match form.id.is_some() {
             true => tr("编辑分组"),
             false => tr("新建分组"),
@@ -1678,6 +1805,12 @@ impl SshPage {
             .child(field(tr("用户名"), &form.user))
             .child(v_flex().gap(px(5.)).child(label(tr("密钥"))).child(key))
             .child(v_flex().gap(px(5.)).child(label(tr("跳板机"))).child(jump))
+            .child(
+                v_flex()
+                    .gap(px(5.))
+                    .child(label(tr("连接路径")))
+                    .child(route),
+            )
             .child(
                 div()
                     .text_size(ui::text_px(12.))

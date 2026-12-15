@@ -20,7 +20,7 @@
 
 use fr_channel::{SecretKind, SecretStatus, TermItem, TestSecret};
 use fr_core::i18n::tr;
-use fr_core::store::{GroupField, GroupTree, Host, Key};
+use fr_core::store::{AUTO, DIRECT, GroupField, GroupTree, Host, Key};
 use fr_core::tf;
 use fr_ui::app_state::{AppState, ConnStatus};
 use fr_ui::machines::LOCAL;
@@ -123,6 +123,8 @@ struct Extras {
     /// 连接后运行的快捷命令（它的 id）
     run: Option<String>,
     note: Option<String>,
+    /// 连接路径（[`Host::route`]）；None 沿用分组
+    route: Option<String>,
 }
 
 impl Extras {
@@ -131,6 +133,7 @@ impl Extras {
             group: host.group.clone(),
             run: host.run.clone(),
             note: host.note.clone(),
+            route: host.route.clone(),
         }
     }
 
@@ -146,6 +149,7 @@ impl Extras {
             group: pick(self.group, &base.group, now.group),
             run: pick(self.run, &base.run, now.run),
             note: pick(self.note, &base.note, now.note),
+            route: pick(self.route, &base.route, now.route),
         }
     }
 }
@@ -156,6 +160,7 @@ fn ssh_host(server: &Server, extras: Extras) -> Host {
         group: extras.group,
         run: extras.run,
         note: extras.note,
+        route: extras.route,
         ..kept(server)
     }
 }
@@ -170,6 +175,8 @@ struct SshSide {
     note: Entity<InputState>,
     /// 密钥（[`fr_core::store::Key::id`]）；None 沿用分组的，再没有用默认密钥
     key: Option<String>,
+    /// 连接路径；None 沿用分组的，再没有自动
+    route: Option<String>,
     /// 改已有的：载入表单时分组、连接后运行、备注的样子
     base: Extras,
     /// 添加时试着连的那一次
@@ -192,6 +199,8 @@ pub(crate) struct Outline {
     pub(crate) name: SharedString,
     /// `用户名@地址[:端口]`
     pub(crate) address: SharedString,
+    /// 经的那台：名字、说明（已固定、预计）；直连的没有
+    pub(crate) via: Option<(SharedString, SharedString)>,
     /// 依次经过的跳板机的名字
     pub(crate) jumps: Vec<SharedString>,
     /// 连到一半：已经登录上几台
@@ -374,6 +383,7 @@ impl HostForm {
             run: None,
             note,
             key: None,
+            route: None,
             base: Extras::default(),
             probe: Probe::Idle,
             probing: None,
@@ -445,6 +455,7 @@ impl HostForm {
             group: ssh.group.clone(),
             run: ssh.run.clone(),
             note: (!note.is_empty()).then_some(note),
+            route: ssh.route.clone(),
         }
     }
 
@@ -517,6 +528,7 @@ impl HostForm {
         if let Some(ssh) = &mut self.ssh {
             ssh.group = extras.group.clone();
             ssh.run = extras.run.clone();
+            ssh.route = extras.route.clone();
             let note = extras.note.clone().unwrap_or_default();
             ssh.note
                 .update(cx, |state, cx| state.set_value(note, window, cx));
@@ -590,7 +602,8 @@ impl HostForm {
                 || old.forward_agent
                 || old.manual_connect
                 || extras.run.is_some()
-                || extras.note.is_some());
+                || extras.note.is_some()
+                || extras.route.is_some());
         self.forget = false;
         self.problem = None;
         self.address_len = target.host.chars().count();
@@ -797,6 +810,7 @@ impl HostForm {
         Outline {
             name,
             address,
+            via: self.route_via(cx),
             jumps,
             stage,
         }
@@ -931,7 +945,7 @@ impl HostForm {
             return match &ssh.probe {
                 Probe::Idle => Step::Connecting(tr("正在连接…").into()),
                 Probe::Running(stage) => {
-                    let jumps = app.ssh_route(&ssh.home, id);
+                    let jumps = app.ssh_jumps(&ssh.home, id);
                     Step::Connecting(match jumps.get(*stage as usize) {
                         Some(name) => tf!("正在连接跳板机 {name}…", name = name.as_ref()).into(),
                         None => tr("正在连接…").into(),
@@ -1486,7 +1500,7 @@ impl HostForm {
             return hosts
                 .filter(|host| self.can_jump(&id, &host.id, cx))
                 .map(|host| JumpChoice {
-                    via: app.ssh_route(home, &host.id),
+                    via: app.ssh_jumps(home, &host.id),
                     id: host.id,
                     name: host.name.into(),
                     destination: host.destination.into(),
@@ -1651,6 +1665,36 @@ impl HostForm {
                 )
             })
         });
+        // 连接路径：SSH 页的主机才有，和跳板机并排
+        let route_field = self.ssh.as_ref().map(|ssh| {
+            let app = self.app.read(cx);
+            let inherit = self.inherited(GroupField::Route, cx).map(|(value, group)| {
+                let value = app.ssh_route_name(&ssh.home, Some(&value));
+                tf!("沿用分组：{value}（{group}）", value, group).into()
+            });
+            let list =
+                crate::ssh::route_choices(app, &ssh.home, inherit, ssh.route.as_deref(), None);
+            let this = cx.entity().downgrade();
+            let now = ssh.route.clone();
+            let picker = crate::ssh::route_picker("route", list, now, false, move |to, _, cx| {
+                this.update(cx, |this, cx| {
+                    if let Some(ssh) = &mut this.ssh {
+                        ssh.route = to;
+                    }
+                    cx.notify();
+                })
+                .ok();
+            });
+            Self::field(tr("连接路径"), None, picker, cx)
+        });
+        let jump_row = match route_field {
+            Some(route) => h_flex()
+                .gap_3()
+                .items_start()
+                .child(div().flex_1().min_w_0().child(route))
+                .child(div().flex_1().min_w_0().child(jump_field)),
+            None => h_flex().child(div().flex_1().min_w_0().child(jump_field)),
+        };
         let run_field = self.render_run(cx);
         let note_field =
             (self.ssh.as_ref()).map(|ssh| Self::field(tr("备注"), None, Input::new(&ssh.note), cx));
@@ -1671,7 +1715,7 @@ impl HostForm {
             .rounded(px(9.))
             .border_1()
             .border_color(border)
-            .child(v_flex().gap_2().child(jump_field).children(route_line))
+            .child(v_flex().gap_2().child(jump_row).children(route_line))
             .children(run_field)
             .child(
                 h_flex()
@@ -1818,6 +1862,32 @@ impl HostForm {
         let groups = self.app.read(cx).ssh_groups(&ssh.home);
         let (value, from) = GroupTree(&groups).value(id, field)?;
         Some((value.to_string(), from.name.clone()))
+    }
+
+    /// SSH 页的表单：经的那台（名字、已固定还是预计）。没固定的：改的是这台上次经的，新加的按同组
+    /// 主机最近一次连通的。
+    fn route_via(&self, cx: &App) -> Option<(SharedString, SharedString)> {
+        let ssh = self.ssh.as_ref()?;
+        let app = self.app.read(cx);
+        let pin = (ssh.route.clone()).or_else(|| {
+            self.inherited(GroupField::Route, cx)
+                .map(|(value, _)| value)
+        });
+        let me = app.ssh_machine(&ssh.home);
+        let (machine, note) = match pin.as_deref() {
+            None | Some(AUTO) => {
+                let last = match &self.mode {
+                    Mode::Edit(id) => app.ssh_route_last(&ssh.home, id),
+                    Mode::Add => app.ssh_route_guess(&ssh.home, ssh.group.as_deref()),
+                };
+                (last?, tr("预计"))
+            }
+            Some(machine) => (machine.to_string(), tr("已固定")),
+        };
+        if machine == DIRECT || Some(machine.as_str()) == me {
+            return None;
+        }
+        Some((app.ssh_machine_name(&ssh.home, &machine), note.into()))
     }
 
     /// SSH 页的表单：跳板机不选时沿用的（所选分组给的，不是这台自己）：那台的 id、名称，给它的分组。
@@ -2174,6 +2244,15 @@ impl Render for HostForm {
                 .and_then(|id| choices.iter().find(|choice| choice.id == id))
             {
                 parts.push(tf!("经 {name}", name = choice.name));
+            }
+            if let Some(ssh) = &self.ssh
+                && ssh.route.is_some()
+            {
+                let route = self
+                    .app
+                    .read(cx)
+                    .ssh_route_name(&ssh.home, ssh.route.as_deref());
+                parts.push(tf!("连接路径：{route}", route));
             }
             let dir = self.start_dir.read(cx).value().trim().to_string();
             if !dir.is_empty() {

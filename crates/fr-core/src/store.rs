@@ -252,7 +252,7 @@ pub struct Host {
     /// 跳板机：另一台 SSH 页主机的 id
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump: Option<String>,
-    /// 固定的连接路径：[`DIRECT`] 或经的那台的机器标识；空着用分组的，再没有自动找路
+    /// 连接路径：[`AUTO`]、[`DIRECT`] 或经的那台的机器标识；空着用分组的，再没有自动找路
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
     /// 分组（[`Group::id`]）
@@ -295,8 +295,10 @@ pub struct Group {
     pub route: Option<String>,
 }
 
-/// 固定的连接路径里的「直连」；别的值是经的那台的机器标识
+/// 连接路径里的「直连」；别的值是经的那台的机器标识
 pub const DIRECT: &str = "direct";
+/// 连接路径里的「自动」：分组固定了路径时主机改回自动找路
+pub const AUTO: &str = "auto";
 
 /// 一条路径试过一次的结果。
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1227,6 +1229,7 @@ impl Store {
             if host.key.is_none() && !host.password_auth {
                 host.key = self.default_key().map(|key| key.id.clone());
             }
+            host.route = host.route.filter(|route| route != AUTO);
             return Some(host);
         };
         let tree = self.group_tree();
@@ -1246,6 +1249,7 @@ impl Store {
         if host.route.is_none() {
             host.route = value(GroupField::Route);
         }
+        host.route = host.route.filter(|route| route != AUTO);
         if host.key.is_none() && !host.password_auth {
             host.key = self.default_key().map(|key| key.id.clone());
         }
@@ -2585,6 +2589,56 @@ mod tests {
             .unwrap();
         assert!(store.hosts.iter().all(|host| host.group.is_none()));
         assert!(store.host_route("web").unwrap().1.is_empty());
+    }
+
+    #[test]
+    fn 连接路径沿用分组_主机或子分组选自动的不沿用() {
+        let mut store = Store::default();
+        let group = |id: &str, parent: Option<&str>, route: Option<&str>| Group {
+            id: id.into(),
+            name: id.into(),
+            parent: parent.map(Into::into),
+            route: route.map(Into::into),
+            ..Group::default()
+        };
+        let in_group = |id: &str, group: Option<&str>, route: Option<&str>| {
+            let mut host = host(id, "203.0.113.10");
+            host.group = group.map(Into::into);
+            host.route = route.map(Into::into);
+            host
+        };
+        let ops = [
+            Op::PutGroup {
+                group: group("co", None, Some("m-atlas")),
+            },
+            Op::PutGroup {
+                group: group("lab", Some("co"), Some(AUTO)),
+            },
+            Op::PutHost {
+                host: in_group("a", Some("co"), None),
+            },
+            Op::PutHost {
+                host: in_group("b", Some("co"), Some(AUTO)),
+            },
+            Op::PutHost {
+                host: in_group("c", Some("lab"), None),
+            },
+            Op::PutHost {
+                host: in_group("d", Some("lab"), Some(DIRECT)),
+            },
+            Op::PutHost {
+                host: in_group("e", None, Some(AUTO)),
+            },
+        ];
+        store.apply(&ops, false).unwrap();
+        let route = |id: &str| store.resolved(id).unwrap().route;
+        assert_eq!(route("a").as_deref(), Some("m-atlas"));
+        assert_eq!(route("b"), None);
+        assert_eq!(route("c"), None);
+        assert_eq!(route("d").as_deref(), Some(DIRECT));
+        assert_eq!(route("e"), None);
+        // 存着的还是选的样子
+        assert_eq!(store.host("b").unwrap().route.as_deref(), Some(AUTO));
     }
 
     #[test]

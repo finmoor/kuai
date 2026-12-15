@@ -175,7 +175,7 @@ kuai ssh import ssh-config [--dry-run]
 kuai ssh import electerm <file> [--dry-run]
 ```
 
-- Target: `user@host`, `ssh://user@host:port`, or an alias in `~/.ssh/config`. Host options: `--group`, `--jump`, `--key <key>`, `--route direct|<host>`, `--forward-agent yes|no`, `--password-auth yes|no`, `--start-dir`, `--run <snippet>`, `--note`. Without a key, the group's key is used, then the default key. The connection path is automatic by default: direct first, then through other hosts in the list.
+- Target: `user@host`, `ssh://user@host:port`, or an alias in `~/.ssh/config`. Host options: `--group`, `--jump`, `--key <key>`, `--route auto|direct|<host>`, `--forward-agent yes|no`, `--password-auth yes|no`, `--start-dir`, `--run <snippet>`, `--note`. Without a key, the group's key is used, then the default key. The connection path is automatic by default: direct first, then through other hosts in the list.
 - Port forwarding: `--via <ssh-host> --kind local|remote|dynamic --port <listen-port> --target <host:port>`. `local` listens on a port on this host and forwards to the SSH host side; `remote` does the reverse; `dynamic` is a SOCKS5 proxy. For example, forward port 3000 on the SSH host dev to this host:
 
   ```sh

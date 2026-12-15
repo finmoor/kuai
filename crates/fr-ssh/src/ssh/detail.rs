@@ -335,7 +335,7 @@ impl SshPage {
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
             });
-        let route = self.app.read(cx).ssh_route(&self.home, &host.id);
+        let route = self.app.read(cx).ssh_jumps(&self.home, &host.id);
         let route = (!route.is_empty()).then(|| {
             let names: Vec<&str> = route.iter().map(|name| name.as_ref()).collect();
             SharedString::from(names.join(tr("、")))

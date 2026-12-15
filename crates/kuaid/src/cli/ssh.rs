@@ -260,12 +260,12 @@ fn edit_host(store: &Store, host: &mut Host, fields: &HostFields) -> Result<()> 
     Ok(())
 }
 
-/// 连接路径：`direct`、名单里的主机（编号或名称，存它的机器标识）；`-` 是不固定。
+/// 连接路径：`auto`、`direct`、名单里的主机（编号或名称，存它的机器标识）；`-` 是沿用分组。
 fn find_route(store: &Store, query: &str) -> Result<Option<String>> {
     let Some(query) = optional(query) else {
         return Ok(None);
     };
-    if query == fr_core::store::DIRECT {
+    if [fr_core::store::AUTO, fr_core::store::DIRECT].contains(&query.as_str()) {
         return Ok(Some(query));
     }
     let server = find_server(store, &query)?;
@@ -281,7 +281,7 @@ fn find_route(store: &Store, query: &str) -> Result<Option<String>> {
 /// 连接路径写给人看：自动、直连、经哪台。
 fn route_text(store: &Store, route: Option<&str>) -> String {
     match route {
-        None => tr("自动").to_string(),
+        None | Some(fr_core::store::AUTO) => tr("自动").to_string(),
         Some(fr_core::store::DIRECT) => tr("直连").to_string(),
         Some(machine) => tf!("经 {m}", m = machine_name(store, machine)),
     }
