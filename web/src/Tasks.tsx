@@ -6,10 +6,12 @@ import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { toolIcon } from "./Shell";
 import { call, connection, core, generation, go, listed, see, tasks, type RunView, type TaskView } from "./state";
+import { TaskEdit } from "./TaskEdit";
 import { StillTerm, TermView } from "./Term";
-import { attempt, fail, reason, Switch } from "./ui";
+import { attempt, confirm, fail, Item, Popup, reason, Switch } from "./ui";
 
-export function TasksPage(props: { task?: string; run?: string }) {
+export function TasksPage(props: { task?: string; run?: string; edit?: boolean; host: string }) {
+  if (props.edit && !props.run) return <TaskEdit key={props.task ?? ""} id={props.task} host={props.host} />;
   const task = props.task ? tasks.value.find((one) => one.id === props.task) : undefined;
   if (props.task && !task) return <div class="empty">{connection() ? t("暂无定时任务") : ""}</div>;
   if (task && props.run) {
@@ -29,6 +31,17 @@ function runNow(task: TaskView): void {
   void attempt(() => call("task.run", { id: task.id }));
 }
 
+async function remove(task: TaskView): Promise<void> {
+  const sure = await confirm({
+    title: tf("删除定时任务「{name}」？", { name: task.name }),
+    body: t("将删除运行记录，已打开的会话不受影响。此操作无法撤销。"),
+    action: t("删除"),
+    danger: true,
+  });
+  if (!sure) return;
+  if (await attempt(() => call("task.apply", { ops: [{ op: "remove", id: task.id }] }))) go("/tasks", true);
+}
+
 function TaskList() {
   const list = tasks.value;
   return (
@@ -39,6 +52,11 @@ function TaskList() {
             <Icon name="left" />
           </button>
           {t("定时任务")}
+          <span class="sp" />
+          <button class="btn" disabled={!connection()} onClick={() => go("/tasks?new")}>
+            <Icon name="plus" />
+            {t("新建任务")}
+          </button>
         </h3>
         {list.length === 0 && <div class="none big">{t("暂无定时任务")}</div>}
         {list.map((task) => {
@@ -103,6 +121,35 @@ function TaskPage(props: { task: TaskView }) {
           {t("立即运行")}
         </button>
         <Switch on={task.enabled} label={t("启用任务")} onChange={(on) => enable(task, on)} />
+        <Popup
+          button={(isOpen, toggle) => (
+            <button class={`ib ${isOpen ? "on" : ""}`} title={t("更多")} onClick={toggle}>
+              <Icon name="more" />
+            </button>
+          )}
+        >
+          {(close) => (
+            <>
+              <Item
+                icon="pen"
+                text={t("编辑")}
+                onClick={() => {
+                  close();
+                  go(`/tasks/${encodeURIComponent(task.id)}?edit`);
+                }}
+              />
+              <Item
+                icon="trash"
+                text={t("删除…")}
+                danger
+                onClick={() => {
+                  close();
+                  void remove(task);
+                }}
+              />
+            </>
+          )}
+        </Popup>
       </Head>
       <div class="chat">
         <div class="list">
