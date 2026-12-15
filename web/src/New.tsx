@@ -19,7 +19,7 @@ interface PresetView {
   term_model: boolean;
 }
 
-interface RepoView {
+export interface RepoView {
   path: string;
   name: string;
   workspace: string;
@@ -31,14 +31,14 @@ interface NewForm {
   workspaces: string[];
 }
 
-interface ModelChoices {
+export interface ModelChoices {
   models: ModelView[];
   efforts: string[];
   modes: ModeView[];
   mode: string;
 }
 
-interface Pick {
+export interface Pick {
   model: string;
   effort: string;
   mode: string;
@@ -67,11 +67,40 @@ function load(): Saved | null {
   }
 }
 
-type Models =
+export type Models =
   | { state: "none" }
   | { state: "loading" }
   | { state: "failed"; why: string }
   | { state: "ready"; choices: ModelChoices };
+
+/** 预设能选的模型：读着、读到了、没读到。`wanted` 为假（这个预设不能选模型）时不读。 */
+export function useModels(preset: string, chat: boolean, wanted: boolean): Models {
+  const host = core();
+  const [models, setModels] = useState<Models>({ state: "none" });
+  useEffect(() => {
+    if (!host || !wanted) {
+      setModels({ state: "none" });
+      return;
+    }
+    let gone = false;
+    setModels({ state: "loading" });
+    (async () => {
+      const source = JSON.parse(host.models(preset, chat, false)) as
+        | { kind: "ready"; choices: ModelChoices }
+        | { kind: "ask"; call: Call };
+      if (source.kind === "ready") return source.choices;
+      const result = await call(source.call.method, source.call.params);
+      return JSON.parse(host.models_from(preset, chat, JSON.stringify(result))) as ModelChoices;
+    })().then(
+      (choices) => !gone && setModels({ state: "ready", choices }),
+      (err) => !gone && setModels({ state: "failed", why: reason(err) }),
+    );
+    return () => {
+      gone = true;
+    };
+  }, [host, preset, chat, wanted]);
+  return models;
+}
 
 export function NewPage(props: { dir?: string }) {
   void tick.value;
@@ -87,7 +116,6 @@ export function NewPage(props: { dir?: string }) {
   const [pick, setPick] = useState<Pick>(NO_PICK);
   const [text, setText] = useState("");
   const [images, setImages] = useState<Attached[]>([]);
-  const [models, setModels] = useState<Models>({ state: "none" });
   const [busy, setBusy] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
 
@@ -114,27 +142,8 @@ export function NewPage(props: { dir?: string }) {
   useEffect(() => {
     const picks = asChat ? saved.chatPicks : saved.termPicks;
     setPick(picks[preset] ?? NO_PICK);
-    if (!host || !chosen || (!asChat && !chosen.term_model)) {
-      setModels({ state: "none" });
-      return;
-    }
-    let gone = false;
-    setModels({ state: "loading" });
-    (async () => {
-      const source = JSON.parse(host.models(preset, asChat, false)) as
-        | { kind: "ready"; choices: ModelChoices }
-        | { kind: "ask"; call: Call };
-      if (source.kind === "ready") return source.choices;
-      const result = await call(source.call.method, source.call.params);
-      return JSON.parse(host.models_from(preset, asChat, JSON.stringify(result))) as ModelChoices;
-    })().then(
-      (choices) => !gone && setModels({ state: "ready", choices }),
-      (err) => !gone && setModels({ state: "failed", why: reason(err) }),
-    );
-    return () => {
-      gone = true;
-    };
   }, [host, preset, asChat, chosen?.id]);
+  const models = useModels(chosen?.id ?? "", asChat, chosen != null && (asChat || chosen.term_model));
 
   if (!form) return <div class="empty" />;
 
@@ -286,8 +295,10 @@ export function NewPage(props: { dir?: string }) {
         >
           {(close) => (
             <RepoMenu
-              form={form}
+              repos={form.repos}
               dir={dir}
+              noneNote={t("主机临时目录")}
+              other
               onPick={(path) => {
                 setDir(path);
                 close();
@@ -300,11 +311,17 @@ export function NewPage(props: { dir?: string }) {
   );
 }
 
-function RepoMenu(props: { form: NewForm; dir: string; onPick: (dir: string) => void }) {
-  const { form } = props;
+/** 选仓库的菜单。`noneNote`：「不选仓库」后面的说明；`other`：能填仓库以外的目录。 */
+export function RepoMenu(props: {
+  repos: RepoView[];
+  dir: string;
+  noneNote: string;
+  other?: boolean;
+  onPick: (dir: string) => void;
+}) {
   const [query, setQuery] = useState("");
   const wanted = query.trim().toLowerCase();
-  const repos = form.repos.filter(
+  const repos = props.repos.filter(
     (one) => !wanted || one.name.toLowerCase().includes(wanted) || one.path.toLowerCase().includes(wanted),
   );
   const other = async () => {
@@ -318,7 +335,7 @@ function RepoMenu(props: { form: NewForm; dir: string; onPick: (dir: string) => 
   };
   return (
     <>
-      {form.repos.length > 8 && (
+      {props.repos.length > 8 && (
         <input
           class="field srch"
           placeholder={t("按仓库名称或路径查找")}
@@ -329,7 +346,7 @@ function RepoMenu(props: { form: NewForm; dir: string; onPick: (dir: string) => 
       )}
       <div class="mlist">
         {!wanted && (
-          <Item icon="folder" text={t("不选仓库")} note={t("主机临时目录")} on={!props.dir} onClick={() => props.onPick("")} />
+          <Item icon="folder" text={t("不选仓库")} note={props.noneNote} on={!props.dir} onClick={() => props.onPick("")} />
         )}
         {repos.map((one) => (
           <button key={one.path} class="mi" title={one.path} onClick={() => props.onPick(one.path)}>
@@ -341,13 +358,17 @@ function RepoMenu(props: { form: NewForm; dir: string; onPick: (dir: string) => 
         ))}
         {wanted && repos.length === 0 && <div class="none">{t("没有匹配的仓库")}</div>}
       </div>
-      <div class="psep" />
-      <Item icon="plus" text={t("其他目录…")} onClick={() => void other()} />
+      {props.other && (
+        <>
+          <div class="psep" />
+          <Item icon="plus" text={t("其他目录…")} onClick={() => void other()} />
+        </>
+      )}
     </>
   );
 }
 
-function ModelPicker(props: { models: Models; pick: Pick; chat: boolean; onPick: (pick: Pick) => void }) {
+export function ModelPicker(props: { models: Models; pick: Pick; chat: boolean; onPick: (pick: Pick) => void }) {
   const { models, pick } = props;
   const [query, setQuery] = useState("");
   if (models.state === "none") return null;
@@ -383,7 +404,7 @@ function ModelPicker(props: { models: Models; pick: Pick; chat: boolean; onPick:
       class="models"
       button={(isOpen, toggle) => (
         <button class={`mdl ${isOpen ? "on" : ""}`} onClick={toggle}>
-          {model?.name ?? t("默认模型")}
+          {model?.name ?? (pick.model || t("默认模型"))}
           {label && <span>{label}</span>}
           <Icon name="down" class="cv" />
         </button>

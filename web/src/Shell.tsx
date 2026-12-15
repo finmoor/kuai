@@ -406,7 +406,7 @@ function Main(props: { at: Route; me: Me }) {
     case "new":
       return <NewPage key={at.dir ?? ""} dir={at.dir} />;
     case "tasks":
-      return <TasksPage task={at.task} run={at.run} />;
+      return <TasksPage task={at.task} run={at.run} edit={at.edit} host={props.me.host} />;
     case "archive":
       return <ArchivePage id={at.id} />;
     case "settings":

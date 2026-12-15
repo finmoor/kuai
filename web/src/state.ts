@@ -480,7 +480,7 @@ export type Route =
   | { page: "home" }
   | { page: "session"; id: string }
   | { page: "new"; dir?: string }
-  | { page: "tasks"; task?: string; run?: string }
+  | { page: "tasks"; task?: string; run?: string; edit?: boolean }
   | { page: "archive"; id?: string }
   | { page: "settings" };
 
@@ -494,7 +494,8 @@ function parse(address: string): Route {
     case "new":
       return { page: "new", dir: new URLSearchParams(query).get("dir") ?? undefined };
     case "tasks":
-      return { page: "tasks", task: parts[1], run: parts[2] };
+      // `/tasks?new` 新建，`/tasks/<任务>?edit` 编辑
+      return { page: "tasks", task: parts[1], run: parts[2], edit: query === "new" || query === "edit" };
     case "archive":
       return { page: "archive", id: parts[1] };
     case "settings":

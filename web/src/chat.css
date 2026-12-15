@@ -299,3 +299,30 @@ button.mdl:hover, .mdl.on { background: var(--hover); }
   .newp h2 { font-size: 20px; }
   .keypop { width: calc(100% - 20px); }
 }
+
+/* 新建、编辑定时任务 */
+.tform { padding-bottom: 28px; }
+.tform .dfield { margin-top: 14px; }
+.list.set.tform .dfield input.field { width: 100%; }
+textarea.field { display: block; width: 100%; height: auto; padding: 8px 10px; line-height: 1.55; resize: vertical; outline: none; color: var(--fg); font: 13.5px var(--ui); }
+textarea.field:focus { border-color: var(--acc); }
+textarea.field::placeholder { color: var(--dim); }
+.tform .dfield small, .tform .when small { font-size: 12px; color: var(--mute); }
+.tform .it .btn { max-width: 300px; min-width: 0; }
+.tform .it .btn .cut { overflow: hidden; text-overflow: ellipsis; }
+.tform .it .btn .av { width: 16px; height: 16px; }
+.tform .it select.field { min-width: 0; width: auto; max-width: 300px; }
+.tform .it.wrap { flex-wrap: wrap; row-gap: 10px; }
+.tform .it.wrap .chips { padding: 0; width: 100%; }
+.tform .cmd { width: 100%; font: 12.5px var(--mono); }
+.tform div.cmd { padding: 8px 10px; border-radius: 8px; background: var(--hover); color: var(--fg); overflow-wrap: anywhere; }
+.tform div.cmd i { font-style: normal; color: var(--mute); }
+.list.set.tform input.field.cmd { width: 100%; }
+.tform .when { display: flex; align-items: center; gap: 10px; width: 100%; flex-wrap: wrap; }
+.list.set.tform .when input.field { width: auto; min-width: 0; color: var(--fg); color-scheme: light dark; }
+.list.set.tform .when input.field.cron { width: 220px; font-family: var(--mono); }
+.tform .tnote { width: 100%; font-size: 12.5px; color: var(--mute); line-height: 1.5; }
+.tform .bad { color: var(--del); }
+.tfoot { display: flex; align-items: center; gap: 8px; margin-top: 20px; }
+.tfoot .bad { font-size: 13px; min-width: 0; }
+.list h3 .btn { font-weight: 400; }

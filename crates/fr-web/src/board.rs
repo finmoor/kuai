@@ -379,6 +379,11 @@ impl Board {
         })
     }
 
+    /// 主机推来的那份任务和运行记录。
+    pub(crate) fn task_file(&self) -> &TaskFile {
+        &self.task_file
+    }
+
     /// 一个任务的定义。
     pub(crate) fn task_def(&self, id: &str) -> Option<&fr_core::tasks::Task> {
         self.task_file.task(id)

@@ -12,6 +12,7 @@ pub mod board;
 pub mod chat;
 pub mod quota;
 pub mod start;
+pub mod task_form;
 pub mod tasks;
 
 use std::collections::HashMap;
@@ -184,6 +185,26 @@ impl Host {
         let result = serde_json::from_str(result).map_err(bad)?;
         (start::models_from(&self.board, preset, chat, result).map(|choices| json(&choices)))
             .map_err(bad)
+    }
+
+    /// 新建、编辑定时任务的表单里先填好的（[`task_form::Draft`]）；`id` 空着是新建。
+    pub fn task_draft(&self, id: &str) -> Result<String, JsError> {
+        (task_form::draft(&self.board, id).map(|draft| json(&draft))).map_err(bad)
+    }
+
+    /// 表单跟着填的内容变的选项和说明（[`task_form::Look`]）。`host`：这台主机的名称。
+    pub fn task_look(&self, draft: &str, host: &str) -> Result<String, JsError> {
+        let draft: task_form::Draft = serde_json::from_str(draft).map_err(bad)?;
+        Ok(json(&task_form::look(&self.board, &draft, host, self.root)))
+    }
+
+    /// 「保存」要调的和存的是哪个任务（[`task_form::Save`]）；填得不对的是错误（说明）。`millis`：现在；
+    /// `can_check`：主机认得「运行前检查」。
+    pub fn task_save(&self, draft: &str, millis: f64, can_check: bool) -> Result<String, JsError> {
+        let draft: task_form::Draft = serde_json::from_str(draft).map_err(bad)?;
+        (task_form::save(&self.board, &draft, self.root, millis as u64, can_check)
+            .map(|save| json(&save)))
+        .map_err(bad)
     }
 
     /// 不选仓库时请主机建临时目录要调的。
