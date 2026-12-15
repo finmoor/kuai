@@ -20,6 +20,7 @@ use fr_core::program::Program;
 
 use crate::archive::{Recovered, agent_of};
 use crate::conn::Shared;
+use crate::deliver;
 use crate::term::{Plan, Procs, Session, Size, Sleep, Snapshot};
 
 /// 没接上时看整个屏幕（恢复时新开的 shell，屏幕上只有输入的命令和程序写的）
@@ -28,19 +29,6 @@ const FAILURE_ROWS: usize = 100;
 const PROMPT_WAIT: Duration = Duration::from_secs(8);
 /// 屏幕这么久没变、光标不在行首，算提示符出来了
 const PROMPT_QUIET: Duration = Duration::from_millis(300);
-/// 输入恢复的命令以后这么久程序还没起来，算没接上
-const START_WAIT: Duration = Duration::from_secs(20);
-/// 程序起来以后至少等这么久再看就绪。Codex 0.175 起来后屏幕早就不动了，还要再忙两秒左右，这时交的字
-/// 会丢 `?`、按回车发不出去
-const READY_MIN: Duration = Duration::from_secs(5);
-/// 屏幕这么久没变、程序没在干活，算就绪
-const READY_QUIET: Duration = Duration::from_secs(3);
-/// 最多等程序就绪这么久：到了程序还在跑，也算接上了
-const READY_WAIT: Duration = Duration::from_secs(90);
-/// 交了字、按了回车，过这么久字还在输入框里（程序还在忙，回车没发出去），再按一次回车
-const SENT_CHECK: Duration = Duration::from_secs(3);
-/// 粘贴以后等这么久再按回车（同 `crate::term` 的 `term.send`）
-const PASTE_SETTLE: Duration = Duration::from_millis(300);
 
 /// 常驻进程启动时：休眠的终端存在哪、点「继续」时恢复；读回存着的。
 pub fn start(shared: &Arc<Shared>) {
@@ -448,21 +436,12 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
             if text.is_empty() {
                 return;
             }
-            if !ready || !takes_input(&woke, &plan.program) {
+            let program = Some(plan.program.as_str());
+            if !ready || !deliver::deliver(&woke, program, &text, enter, deliver::Via::Typed) {
                 crate::daemon::log(&format!(
                     "终端 {} 恢复后程序未就绪，输入的字没有交出",
                     dormant.id
                 ));
-                return;
-            }
-            woke.send(&text, true, false);
-            if enter {
-                // 粘贴以后、按回车以前再看一眼
-                std::thread::sleep(PASTE_SETTLE);
-                if takes_input(&woke, &plan.program) {
-                    woke.typed(b"\r".to_vec());
-                    confirm_sent(&woke, &plan.program);
-                }
             }
         }
         Err(why) => {
@@ -472,19 +451,8 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
     }
 }
 
-/// 程序 `program` 在会话 `session` 里跑着、等着输入：没在干活、没在等人确认（钩子报的、屏幕上的提示）。
-fn takes_input(session: &Session, program: &str) -> bool {
-    session.is_alive()
-        && runs(session, &Procs::take(), program)
-        && !matches!(
-            session.hook_state(),
-            Some(HookState::Working | HookState::Asking)
-        )
-        && !session.shows_busy()
-}
-
-/// 在恢复的终端 `woke` 里输入恢复的命令，等程序就绪。返回就绪了没有：等到 [`READY_WAIT`] 程序还在忙、
-/// 在等人确认的照样换上去（让人看到），但不算就绪。没接上返回原因（程序在屏幕上写的）。
+/// 在恢复的终端 `woke` 里输入恢复的命令，等程序就绪（[`deliver::wait_ready`]）。返回就绪了没有：等到
+/// 最后程序还在忙、在等人确认的照样换上去（让人看到），但不算就绪。没接上返回原因（程序在屏幕上写的）。
 fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Result<bool, String> {
     let shell = (shared.terms.names()).shell(&woke.id, woke.created_at());
     let shell = crate::tasks::shell_kind(&shell);
@@ -520,52 +488,10 @@ fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Result<bool, S
         }
     }
     woke.input(format!("{line}\r").into_bytes());
-    let typed = Instant::now();
-    let mut started: Option<Instant> = None;
-    loop {
-        std::thread::sleep(Duration::from_millis(200));
-        let glance = woke.glance();
-        if !glance.alive {
-            return Err(failure(woke, plan));
-        }
-        let running = runs(woke, &Procs::take(), &plan.program);
-        match (running, started) {
-            (true, None) => started = Some(Instant::now()),
-            // 起来了又退出了（会话号接不上、没登录）
-            (false, Some(_)) => return Err(failure(woke, plan)),
-            (false, None) if typed.elapsed() >= START_WAIT => return Err(failure(woke, plan)),
-            _ => {}
-        }
-        let Some(at) = started else {
-            continue;
-        };
-        let busy = matches!(
-            woke.hook_state(),
-            Some(HookState::Working | HookState::Asking)
-        ) || woke.shows_busy();
-        let quiet = glance.quiet.is_some_and(|quiet| quiet >= READY_QUIET);
-        if at.elapsed() >= READY_MIN && quiet && !busy {
-            return Ok(true);
-        }
-        if typed.elapsed() >= READY_WAIT {
-            return Ok(false);
-        }
-    }
-}
-
-/// 交了字、按了回车以后（见 [`SENT_CHECK`]）：字还留在输入框里、这期间没人再打字，程序 `program` 还在
-/// 等着输入（不是退出后露出的 shell、不是确认框），再按一次回车。
-fn confirm_sent(woke: &Session, program: &str) {
-    let keys = woke.keystrokes();
-    let begun = Instant::now();
-    while begun.elapsed() < SENT_CHECK {
-        std::thread::sleep(Duration::from_millis(250));
-        if !woke.has_draft() || woke.keystrokes() != keys {
-            return;
-        }
-    }
-    if takes_input(woke, program) {
-        woke.typed(b"\r".to_vec());
+    match deliver::wait_ready(woke, Some(&plan.program), Instant::now()) {
+        deliver::Up::Ready => Ok(true),
+        deliver::Up::Busy => Ok(false),
+        deliver::Up::Gone => Err(failure(woke, plan)),
     }
 }
 

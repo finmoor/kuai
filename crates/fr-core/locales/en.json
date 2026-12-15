@@ -3451,6 +3451,7 @@
   "无法通过客户端设置远程转发": "Cannot set up remote forwarding through the client",
   "未为 --ssh-run 指定程序": "No program specified for --ssh-run",
   "提示词发送失败：程序未启动或已退出": "Could not deliver the prompt: the program did not start or has exited",
+  "提示词发送失败：程序一直在忙或在等待确认": "Could not deliver the prompt: the program stayed busy or was waiting for confirmation",
   "命令发送失败：常驻进程已退出": "Could not send the command: the daemon exited",
   "未找到程序配置，无法信任运行目录。运行时可能需要确认。": "Program configuration not found; cannot trust the working directory. The run may ask for confirmation.",
   "未找到终端会话（可能已结束）": "Terminal session not found (it may have ended)",

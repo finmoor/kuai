@@ -2027,6 +2027,74 @@ fn 定时任务_ai_助手干完停在输入上_不算仍在运行() {
     assert_eq!(next["outcome"], "started", "{next}");
 }
 
+/// 假的 Claude Code（`claude.cmd` 运行 PowerShell 脚本）：画一个 `❯ ` 输入框，敲的字照样显示；第一下
+/// 回车不算（像 Claude Code 画好界面以前收到的），第二下才发出去，写 `SUBMITTED <第几下回车>: <字>`。
+fn fake_lost_enter(home: &Home) -> PathBuf {
+    let bin = home.dir.join("lost-enter");
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = bin.join("fake.ps1");
+    let lines = [
+        "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
+        "$marks = [regex]::Escape([string][char]27) + '\\[20[01]~'",
+        "$prompt = [string][char]0x276F + ' '",
+        "$buf = ''",
+        "$enters = 0",
+        "[Console]::Write($prompt)",
+        "while ($true) {",
+        "  $k = [Console]::ReadKey($true)",
+        "  if ($k.Key -eq 'Enter') {",
+        "    $enters++",
+        "    if ($enters -eq 1) { continue }",
+        "    [Console]::WriteLine()",
+        "    [Console]::WriteLine('SUBMITTED ' + $enters + ': ' + ($buf -replace $marks, ''))",
+        "    [Console]::Write($prompt)",
+        "    $buf = ''",
+        "    continue",
+        "  }",
+        "  $buf += $k.KeyChar",
+        "  [Console]::Write(\"`r\" + $prompt + ($buf -replace $marks, ''))",
+        "}",
+    ];
+    std::fs::write(&script, lines.join("\r\n") + "\r\n").unwrap();
+    let path = bin.join("claude.cmd");
+    let wrapper = format!(
+        "@echo off\r\npowershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File \"{}\"\r\n",
+        script.display()
+    );
+    std::fs::write(&path, wrapper).unwrap();
+    path
+}
+
+#[test]
+fn 新开终端写的第一句话_回车没算数时补按一次() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-lost-enter");
+    let agent = fake_lost_enter(&home);
+    let mut client = home.connect(&exe);
+    client.hello();
+    let command = agent.to_string_lossy().into_owned();
+    let id = client.send(
+        "term.open",
+        json!({
+            "key": home.dir, "cwd": home.dir, "cols": 160, "rows": 30, "shell": shell(),
+            "launch": { "launch": { "command": command, "prompt": "arg" }, "prompt": "hello there" },
+        }),
+        &[],
+    );
+    let (response, _) = client.take("term.open 的回答", |r| r.id == id && r.ask.is_none());
+    assert_eq!(response.error, None, "开不了终端");
+    let term = serde_json::from_value::<TermOpened>(response.result.unwrap())
+        .unwrap()
+        .term;
+    wait_until("补按回车发出去", || {
+        screen_of(&mut client, &term).contains("SUBMITTED 2: hello there")
+    });
+    // 发出去以后输入框空了：不再按
+    std::thread::sleep(Duration::from_secs(3));
+    let screen = screen_of(&mut client, &term);
+    assert!(!screen.contains("SUBMITTED 3"), "{screen}");
+}
+
 /// 假的 Codex：命令提示符拷成 `codex.exe`（进程名认作 Codex），干 5 秒活（ping 每秒一行），干完停在
 /// 输入上，一直不退出。`background`：干完时起一个在后台睡这么多秒的 PowerShell（像 Claude Code 的后台
 /// 任务）。返回任务里写的命令。
