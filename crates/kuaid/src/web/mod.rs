@@ -513,7 +513,8 @@ fn page(request: &Request) -> Response {
             .header(
                 "Content-Security-Policy",
                 format!(
-                    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
+                    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
+                     style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
                      font-src 'self' data:; connect-src 'self' ws://{host} wss://{host}; \
                      frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
                 ),
