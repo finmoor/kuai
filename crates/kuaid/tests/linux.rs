@@ -1419,15 +1419,16 @@ fn 主机上的模型列表_照终端里的登录_shell_找程序和配置() {
         &format!("CODEX_HOME={} codex", other.display()),
     );
     assert_eq!(ids(&list), ["z"], "{list}");
-    // 没装的程序：说找不到
+    // 没装的程序：说找不到它
+    let missing = home.dir.join("none").join("opencode");
     let id = client.send(
         "models.list",
-        json!({ "command": "kuai-no-such-opencode", "refresh": true }),
+        json!({ "command": missing.display().to_string(), "refresh": true }),
         &[],
     );
     let (response, _) = client.reply(id, "没装的程序的回答");
     let error = response.error.expect("没装的程序该报错").message;
-    assert!(error.contains("kuai-no-such-opencode"), "{error}");
+    assert!(error.contains("opencode"), "{error}");
 }
 
 #[test]
