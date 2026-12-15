@@ -39,6 +39,7 @@ use gpui_kit::*;
 
 pub(crate) mod data;
 mod detail;
+mod export;
 mod files;
 mod form;
 mod forwards;
@@ -177,8 +178,6 @@ pub struct SshPage {
     /// 上一下单击的是哪张卡片（见 [`Self::double_click`]）
     armed: Option<String>,
     group_form: Option<hosts::GroupForm>,
-    /// 主机页右边的导入面板（见 [`import`]）
-    import: Option<import::Import>,
     /// 顶上「已同步」的情况（见 [`sync`]）
     sync: sync::Sync,
     form: Option<Entity<form::FormPage>>,
@@ -306,7 +305,6 @@ impl SshPage {
             picks: Vec::new(),
             armed: None,
             group_form: None,
-            import: None,
             sync: Default::default(),
             form: None,
             snippet_draft: None,
@@ -345,7 +343,6 @@ impl SshPage {
         self.broadcast = false;
         self.drop_load();
         self.group_form = None;
-        self.import = None;
         self.form = None;
         self.snippet_draft = None;
         self.keys = keys::Keys::default();

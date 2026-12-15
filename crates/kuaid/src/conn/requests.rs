@@ -325,7 +325,6 @@ pub(super) fn simple(shared: &Shared, request: &Request) -> Result<Value> {
             host_secret(shared, request)
         }
         m::SSH_FORWARD_STATES => Ok(json!({ "items": shared.forwards.states() })),
-        m::SSH_CONFIG_LIST => Ok(json!({ "items": crate::sshx::config::hosts() })),
         "term.record" => {
             let session = shared.terms.get(param("term").unwrap_or_default());
             let session = session.ok_or_else(|| gone(tr("终端已结束")))?;
@@ -367,7 +366,6 @@ pub(super) fn simple(shared: &Shared, request: &Request) -> Result<Value> {
             Ok(json!({}))
         }
         m::DAEMON_PATHS => Ok(json!({ "items": crate::inspect::paths(shared) })),
-        m::SSH_IMPORT => ssh_import(shared, &request.params),
         m::TERM_PROGRAMS => Ok(json!({
             "items": shared.terms.programs(param("term").unwrap_or_default())
         })),

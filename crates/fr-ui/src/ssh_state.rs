@@ -16,7 +16,6 @@ use std::sync::Arc;
 
 use fr_channel::Connection;
 use fr_core::i18n::tr;
-use fr_core::ssh_import::{Candidate, Plan};
 use fr_core::store::{AUTO, DIRECT, Forward, Group, Host, Key, Op, RouteTry, Snippet, Store};
 use fr_core::tf;
 use gpui_kit::*;
@@ -274,14 +273,8 @@ impl AppState {
         fr_core::ssh_import::new_ids(self.ssh_store(home), prefix, count, taken)
     }
 
-    /// 把导入勾选的一批存进 `home` 的主机表的改动（见 [`fr_core::ssh_import::plan`]）。
-    pub fn ssh_import_plan(&self, home: &str, picked: &[Candidate]) -> Plan {
-        let taken = |id: &str| self.settings.server(id).is_some();
-        fr_core::ssh_import::plan(self.ssh_store(home), picked, taken)
-    }
-
     /// `home` 的状态；还没读到是空的。
-    fn ssh_store(&self, home: &str) -> &Store {
+    pub fn ssh_store(&self, home: &str) -> &Store {
         static EMPTY: std::sync::LazyLock<Store> = std::sync::LazyLock::new(Store::default);
         self.machine(home).map_or(&EMPTY, |machine| &machine.store)
     }

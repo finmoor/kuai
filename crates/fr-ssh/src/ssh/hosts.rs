@@ -306,7 +306,6 @@ impl SshPage {
         self.picked = Some(id.to_string());
         self.picks.clear();
         self.group_form = None;
-        self.import = None;
         cx.notify();
     }
 
@@ -529,7 +528,6 @@ impl SshPage {
         form.name.focus_handle(cx).focus(window, cx);
         self.group_form = Some(form);
         self.picked = None;
-        self.import = None;
         cx.notify();
     }
 
@@ -885,8 +883,7 @@ impl SshPage {
         app.machine(&self.home).is_some()
             && !(app.ssh_hosts(&self.home).is_empty()
                 && app.ssh_groups(&self.home).is_empty()
-                && self.group_form.is_none()
-                && self.import.is_none())
+                && self.group_form.is_none())
     }
 
     /// 分组栏里的分组树。
@@ -1918,8 +1915,7 @@ impl SshPage {
             None if typed.is_empty() => tr("暂无主机").to_string(),
             None => tr("没有匹配的主机").to_string(),
         };
-        if all.is_empty() && groups.is_empty() && self.group_form.is_none() && self.import.is_none()
-        {
+        if all.is_empty() && groups.is_empty() && self.group_form.is_none() {
             let hint = (!self.is_local()).then(|| {
                 div()
                     .text_size(ui::text_px(13.))
@@ -1947,7 +1943,7 @@ impl SshPage {
                     .child(
                         h_flex()
                             .gap(px(8.))
-                            .child(self.render_import_button(cx))
+                            .child(self.render_port_buttons(cx))
                             .child(add),
                     ),
                 false => middle
@@ -1967,15 +1963,14 @@ impl SshPage {
                 .child(middle)
                 .into_any_element();
         }
-        let panel = match (&self.import, &self.group_form, &self.picked) {
-            (Some(import), ..) => Some(self.render_import(import, cx)),
-            (None, Some(form), _) => Some(self.render_group_form(form, cx)),
-            (None, None, _) if self.picks.len() >= 2 => Some(self.render_picks(&all, lines, cx)),
-            (None, None, Some(id)) => (all.iter().find(|host| host.id == *id))
+        let panel = match (&self.group_form, &self.picked) {
+            (Some(form), _) => Some(self.render_group_form(form, cx)),
+            (None, _) if self.picks.len() >= 2 => Some(self.render_picks(&all, lines, cx)),
+            (None, Some(id)) => (all.iter().find(|host| host.id == *id))
                 .map(|host| self.render_details(host, live(id), cx)),
-            (None, None, None) => None,
+            (None, None) => None,
         };
-        let import = self.render_import_button(cx);
+        let import = self.render_port_buttons(cx);
         // 一行排几张卡片
         let avail = room - 40. - if panel.is_some() { PANEL_WIDTH } else { 0. };
         let columns = (((avail + CARD_GAP) / (CARD_MIN + CARD_GAP)).floor()).max(1.);

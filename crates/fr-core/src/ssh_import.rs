@@ -1,85 +1,252 @@
-//! SSH 页的「导入」：`~/.ssh/config`、electerm 导出的书签读成候选，勾选的一批变成主机表的改动。
-//! 桌面端和 kuaid 的 `ssh.import`（命令行、以后的网页）共用。
+//! SSH 页的「导入」：各程序保存的会话、几种文件读成候选（读法在 kuaid 的 `sshx::import`，electerm 的
+//! 书签在这里），勾选的一批变成主机表的改动。桌面端、命令行都经 kuaid 的 `ssh.import.*`。
 //!
-//! - `~/.ssh/config` 里的主机存的是别名：连接时 ssh 照那份设置连（地址、端口、用户名、私钥、跳板都在
-//!   那里），候选里的地址只是给人认的。
-//! - electerm 的书签存地址、端口、用户名、登录方式、分类（多级的照样建成各级分组，同一上级下同名的
-//!   并进已有的）、备注、初始目录、密码；只有一级跳转、跳的那台也在主机表或这一批里时设成跳板机。
-//!   写在书签里的私钥内容、多级跳转不导入；不是 SSH 的书签跳过。
+//! - 已有的按地址、端口、用户名认（[`same_target`]）：默认不勾，勾上即更新那一台。
+//! - 分组按候选里的路径逐级对，同一上级下同名的并进已有的，没有的新建。
+//! - 跳板机只认一级，按地址对到主机表里的、这一批里的；对不上的记着跳板没了，默认不勾。
+//! - 密码另存在应用的那台；私钥由 kuaid 存成密钥（同一把按指纹认），主机改用它。
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::protocol::SshConfigHost;
+use crate::i18n::tr;
 use crate::ssh::Target;
-use crate::store::{Group, GroupTree, Host, Op, Store};
+use crate::store::{
+    Forward, ForwardKind, Group, GroupTree, Host, Op, Snippet, Store, forward_target,
+};
 
-/// 书签文件最大这么大
+/// 读的文件最大这么大
 pub const FILE_MAX: u64 = 16 << 20;
+
+/// 从哪读：九种程序保存的会话，三种文件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    /// `~/.ssh/config`
+    Openssh,
+    Xshell,
+    Putty,
+    Mobaxterm,
+    Securecrt,
+    Finalshell,
+    Windterm,
+    Tabby,
+    Winscp,
+    /// electerm 导出的书签
+    Electerm,
+    /// 名称,主机地址,端口,用户名,分组
+    Csv,
+    /// Kuai 导出的文件
+    Kuai,
+}
+
+impl Source {
+    /// 九种程序，界面里的先后
+    pub const PROGRAMS: [Source; 9] = [
+        Source::Openssh,
+        Source::Xshell,
+        Source::Putty,
+        Source::Mobaxterm,
+        Source::Securecrt,
+        Source::Finalshell,
+        Source::Windterm,
+        Source::Tabby,
+        Source::Winscp,
+    ];
+    /// 三种文件
+    pub const FILES: [Source; 3] = [Source::Electerm, Source::Csv, Source::Kuai];
+
+    pub fn is_file(self) -> bool {
+        Self::FILES.contains(&self)
+    }
+
+    /// 给人看的名称：程序名不译。
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Openssh => tr("OpenSSH 配置"),
+            Source::Xshell => "Xshell",
+            Source::Putty => "PuTTY",
+            Source::Mobaxterm => "MobaXterm",
+            Source::Securecrt => "SecureCRT",
+            Source::Finalshell => "FinalShell",
+            Source::Windterm => "WindTerm",
+            Source::Tabby => "Tabby",
+            Source::Winscp => "WinSCP",
+            Source::Electerm => "electerm",
+            Source::Csv => "CSV",
+            Source::Kuai => tr("Kuai 文件"),
+        }
+    }
+}
 
 /// 读出来的一台。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Candidate {
     pub name: String,
-    /// 交给 ssh 的目标
+    /// 交给 ssh 的目标（地址、端口、用户名写全，不用别名）
     pub destination: String,
-    /// 给人认的地址（和名字一样就不写）
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub detail: String,
     /// 分组：从顶层起各级的名称，空的是未分组
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<String>,
     #[serde(default)]
     pub password_auth: bool,
+    /// 存着的密码（私钥登录的是私钥口令）：读的时候要了才有，见 [`Self::has_password`]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    /// 来源里存着密码、解得出来
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_password: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<ImportKey>,
     /// 跳板机的目标
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forwards: Vec<ImportForward>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_dir: Option<String>,
-    /// 主机表里已经有这个地址
-    #[serde(default)]
-    pub exists: bool,
-    /// 默认勾上：托管平台的（`User git`）、已经有的不勾
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forward_agent: bool,
+    /// 连接路径（Kuai 文件里的）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    /// 连接后运行的快捷命令（Kuai 文件里的）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<Snippet>,
+    /// 主机表里地址、端口、用户名相同的那台：勾上即更新它
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing: Option<String>,
+    /// 默认勾上：托管平台的（`User git`）、已经有的、跳板没了的不勾
     #[serde(default)]
     pub on: bool,
-    /// 这次导入新加的（导入前主机表里没有）
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub imported: bool,
-    /// 原来经跳板机连接，导入后跳板没了、会改走直连（多级跳板不保留；跳板机不在主机表、这一批里）：
-    /// 默认不勾
+    /// 原来经跳板机连接，导入后跳板没了、会改走直连（多级跳板、`ProxyCommand` 不保留；跳板机不在
+    /// 主机表、这一批里）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub jump_lost: bool,
 }
 
-/// `~/.ssh/config` 里的一台：存别名。
-pub fn from_config(host: SshConfigHost) -> Candidate {
-    let mut detail = host.host.clone().unwrap_or_else(|| host.alias.clone());
-    if let Some(user) = &host.user {
-        detail = format!("{user}@{detail}");
-    }
-    if let Some(port) = host.port {
-        detail = format!("{detail}:{port}");
-    }
-    Candidate {
-        // 托管平台的（`User git`）一般不是要登录的主机：默认不勾
-        on: host.user.as_deref() != Some("git"),
-        detail: match detail == host.alias {
-            true => String::new(),
-            false => detail,
-        },
-        name: host.alias.clone(),
-        destination: host.alias,
-        ..Candidate::default()
+/// 候选带的私钥。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportKey {
+    /// 存成密钥时的名称：私钥的文件名，写在会话里的用会话的名称
+    pub name: String,
+    /// 私钥文件（读的那台上的路径）；写在会话里的是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub fingerprint: String,
+    #[serde(default)]
+    pub public: String,
+    /// 私钥内容：读的时候要了才有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private: Option<String>,
+    /// Kuai 里已有这一把（按指纹）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub known: bool,
+}
+
+/// 候选带的端口转发。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportForward {
+    #[serde(default)]
+    pub kind: ForwardKind,
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target: String,
+}
+
+/// Kuai 文件里分组的设置：按路径对，新建这个分组时用。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupProps {
+    pub path: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<ImportKey>,
+    /// 跳板机的目标
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+}
+
+/// 读出来的一批（`ssh.import.read` 的结果），也是 `ssh.import.apply` 的参数（只放勾选的）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Batch {
+    pub items: Vec<Candidate>,
+    /// 跳过了几条（不是 SSH 的会话、没写地址的）
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skipped: usize,
+    /// Kuai 文件里分组的设置
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<GroupProps>,
+    /// Kuai 文件里的快捷命令
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snippets: Vec<Snippet>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+impl Batch {
+    /// 去掉密码、私钥（命令行列出来、只看数量时）。
+    pub fn without_secrets(mut self) -> Self {
+        for item in &mut self.items {
+            item.password = None;
+            if let Some(key) = &mut item.key {
+                key.private = None;
+            }
+        }
+        for group in &mut self.groups {
+            if let Some(key) = &mut group.key {
+                key.private = None;
+            }
+        }
+        self
     }
 }
 
+/// Kuai 文件加没加密：最外层写着 `cipher`。
+pub fn kuai_encrypted(data: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(data)
+        .is_ok_and(|value| value.get("cipher").is_some_and(|cipher| !cipher.is_null()))
+}
+
+/// 地址、端口、用户名都一样：主机名不分大小写，没写端口的是 22。
+pub fn same_target(a: &str, b: &str) -> bool {
+    let (a, b) = (Target::parse(a), Target::parse(b));
+    let port = |target: &Target| target.port.parse::<u16>().unwrap_or(22);
+    a.host.eq_ignore_ascii_case(&b.host) && a.user == b.user && port(&a) == port(&b)
+}
+
+/// 地址、用户名、端口拼成目标；地址写得不对是 None。
+pub fn target_of(host: &str, user: &str, port: Option<u16>) -> Option<String> {
+    let host = host.trim();
+    let target = Target {
+        host: host.trim_matches(['[', ']']).to_string(),
+        user: user.trim().to_string(),
+        port: (port.filter(|port| ![0, 22].contains(port)))
+            .map(|port| port.to_string())
+            .unwrap_or_default(),
+    };
+    let destination = target.compose();
+    (!target.host.is_empty() && Target::well_formed(&destination)).then_some(destination)
+}
+
 /// electerm 导出的书签（`bookmarks-*.json`）：`{bookmarkGroups, bookmarks}`，也认只有书签的数组。
-/// 返回 SSH 的那些，和跳过了几条别的（串口、远程桌面之类，没写地址的）。不是这种文件是 None。
-pub fn parse_electerm(text: &str) -> Option<(Vec<Candidate>, usize)> {
+/// 存地址、端口、用户名、登录方式、分类（多级的照样建成各级分组）、备注、初始目录、密码、写在书签
+/// 里的私钥和口令；只有一级跳转。返回 SSH 的那些，和跳过了几条别的（串口、远程桌面之类，没写地址
+/// 的）。不是这种文件是 None。
+pub fn parse_electerm(text: &str) -> Option<Batch> {
     let list = |value: Option<Value>| match value {
         Some(Value::Array(list)) => list,
         _ => Vec::new(),
@@ -101,32 +268,13 @@ pub fn parse_electerm(text: &str) -> Option<(Vec<Candidate>, usize)> {
         value[key].as_str().unwrap_or_default().trim().to_string()
     };
     let filled = |text: String| (!text.is_empty()).then_some(text);
-    // 地址、用户名、端口：交给 ssh 的目标，和给人认的写法
-    let target_of = |value: &Value| -> Option<(String, String)> {
-        let (host, user) = (text_of(value, "host"), text_of(value, "username"));
+    let target = |value: &Value| -> Option<String> {
         let port = match &value["port"] {
             Value::Number(port) => port.as_u64().and_then(|port| u16::try_from(port).ok()),
             Value::String(port) => port.trim().parse().ok(),
             _ => None,
         };
-        let port = port.filter(|port| ![0, 22].contains(port));
-        let target = Target {
-            host: host.clone(),
-            user: user.clone(),
-            port: port.map(|port| port.to_string()).unwrap_or_default(),
-        };
-        let destination = target.compose();
-        if host.is_empty() || !Target::well_formed(&destination) {
-            return None;
-        }
-        let mut detail = match user.is_empty() {
-            true => host,
-            false => format!("{user}@{host}"),
-        };
-        if let Some(port) = port {
-            detail = format!("{detail}:{port}");
-        }
-        Some((destination, detail))
+        target_of(&text_of(value, "host"), &text_of(value, "username"), port)
     };
     // 书签所在的分类和它的各级上级（子分类记在上级的 bookmarkGroupIds 里），从顶层起的名称；默认的
     // 那个分类在顶层、不算分组；绕成圈的到重复处为止
@@ -150,63 +298,89 @@ pub fn parse_electerm(text: &str) -> Option<(Vec<Candidate>, usize)> {
         names.reverse();
         names
     };
-    let (mut items, mut skipped) = (Vec::new(), 0);
+    let mut batch = Batch::default();
     for bookmark in &bookmarks {
         let ssh = matches!(bookmark["type"].as_str(), None | Some("" | "ssh"));
-        let Some((destination, detail)) = target_of(bookmark).filter(|_| ssh) else {
-            skipped += 1;
+        let Some(destination) = target(bookmark).filter(|_| ssh) else {
+            batch.skipped += 1;
             continue;
         };
+        let name = filled(text_of(bookmark, "title")).unwrap_or_else(|| text_of(bookmark, "host"));
         // 密码不去空格
         let password = bookmark["password"].as_str().unwrap_or_default();
+        let private = text_of(bookmark, "privateKey");
         let password_auth = match bookmark["authType"].as_str() {
             Some("password") => true,
             Some(_) => false,
-            None => !password.is_empty(),
+            None => !password.is_empty() && private.is_empty(),
+        };
+        let key = (!password_auth && !private.is_empty()).then(|| ImportKey {
+            name: name.clone(),
+            private: Some(format!("{private}\n")),
+            ..ImportKey::default()
+        });
+        // 私钥登录的存口令
+        let password = match password_auth {
+            true => filled(password.to_string()),
+            false => (key.is_some())
+                .then(|| {
+                    bookmark["passphrase"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .and_then(filled),
         };
         // 一级跳板记下跳的那台；多级的不保留，记着跳板没了
         let hops = bookmark["connectionHoppings"].as_array();
         let (jump, jump_lost) = match hops.map(Vec::as_slice) {
             None | Some([]) => (None, false),
-            Some([only]) => match target_of(only) {
-                Some((destination, _)) => (Some(destination), false),
+            Some([only]) => match target(only) {
+                Some(destination) => (Some(destination), false),
                 None => (None, true),
             },
             Some(_) => (None, true),
         };
-        items.push(Candidate {
-            name: filled(text_of(bookmark, "title")).unwrap_or_else(|| text_of(bookmark, "host")),
+        batch.items.push(Candidate {
+            name,
             destination,
-            detail,
             groups: groups_of(bookmark["id"].as_str().unwrap_or_default()),
             password_auth,
-            password: filled(password.to_string()).filter(|_| password_auth),
+            has_password: password.is_some(),
+            password,
+            key,
             jump,
             note: filled(text_of(bookmark, "description")),
             start_dir: filled(text_of(bookmark, "startDirectory")),
-            exists: false,
-            imported: false,
             jump_lost,
             on: true,
+            ..Candidate::default()
         });
     }
-    Some((items, skipped))
+    Some(batch)
 }
 
-/// 主机表里已经有的地址标出来，不勾。
-pub fn settle(items: &mut [Candidate], hosts: &[Host]) {
-    // 跳板机要在主机表里或者这一批里，不然导入后没有跳板
-    let known: Vec<String> = (hosts.iter().map(|host| host.destination.clone()))
-        .chain(items.iter().map(|item| item.destination.clone()))
-        .collect();
-    for item in items {
-        item.exists = hosts
-            .iter()
-            .any(|host| host.destination == item.destination);
-        if item.jump.as_ref().is_some_and(|jump| !known.contains(jump)) {
+/// 对照主机表：已有的（[`same_target`]）记下是哪台、不勾；Kuai 里已有的私钥标出来；跳板机不在主机表、
+/// 这一批里的记着跳板没了、不勾。
+pub fn settle(items: &mut [Candidate], store: &Store) {
+    let batch: Vec<String> = items.iter().map(|item| item.destination.clone()).collect();
+    let known = |jump: &str| {
+        (store.hosts.iter()).any(|host| same_target(&host.destination, jump))
+            || batch
+                .iter()
+                .any(|destination| same_target(destination, jump))
+    };
+    for item in items.iter_mut() {
+        item.existing = (store.hosts.iter())
+            .find(|host| same_target(&host.destination, &item.destination))
+            .map(|host| host.id.clone());
+        if let Some(key) = &mut item.key {
+            key.known = (store.keys.iter()).any(|known| known.fingerprint == key.fingerprint);
+        }
+        if item.jump.as_deref().is_some_and(|jump| !known(jump)) {
             item.jump_lost = true;
         }
-        item.on &= !item.exists && !item.jump_lost;
+        item.on &= item.existing.is_none() && !item.jump_lost;
     }
 }
 
@@ -267,6 +441,7 @@ pub fn new_ids(
             || store.group(id).is_some()
             || store.snippets.iter().any(|snippet| snippet.id == id)
             || store.forwards.iter().any(|forward| forward.id == id)
+            || store.key(id).is_some()
     };
     let mut at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -274,7 +449,7 @@ pub fn new_ids(
     let mut ids = Vec::with_capacity(count);
     let salt = {
         use std::hash::{BuildHasher as _, RandomState};
-        RandomState::new().hash_one((std::process::id(), at)) as u16
+        RandomState::new().hash_one((std::process::id(), at, prefix)) as u16
     };
     while ids.len() < count {
         let id = format!("{prefix}{at}{salt:04x}");
@@ -286,296 +461,202 @@ pub fn new_ids(
     ids
 }
 
-/// 导入的改动：新建的分组、主机，和要另存的密码（主机 id、密码）。
+/// 导入的改动，和要另存的密码（主机、密码）。
 #[derive(Debug, Default)]
 pub struct Plan {
     pub ops: Vec<Op>,
     pub secrets: Vec<(Host, String)>,
+    /// 新加、更新了几台主机，新建了几个分组、几条端口转发、几条快捷命令
+    pub added: usize,
+    pub updated: usize,
+    pub groups: usize,
+    pub forwards: usize,
+    pub snippets: usize,
 }
 
-/// 把 `picked` 存进主机表的改动：分组按路径逐级对（没有的新建），跳板机按地址对到主机表里的、这一批
-/// 里的。`taken`：主机表以外不能用的 id（桌面端设置里的服务器）。
-pub fn plan(store: &Store, picked: &[Candidate], taken: impl Fn(&str) -> bool) -> Plan {
+/// 把 `batch`（勾选的）存进主机表的改动：分组按路径逐级对（没有的新建，Kuai 文件里的设置一并
+/// 带上），已有的那台更新（来源里写了的项），跳板机按地址对到主机表里的、这一批里的，快捷命令按名称
+/// 和内容对。`keys`：私钥的指纹对到的密钥 id（kuaid 已经存好）。`taken`：主机表以外不能用的 id。
+pub fn plan(
+    store: &Store,
+    batch: &Batch,
+    keys: &BTreeMap<String, String>,
+    taken: impl Fn(&str) -> bool,
+) -> Plan {
+    let picked = &batch.items;
+    let mut plan = Plan::default();
+    let key_of = |key: &Option<ImportKey>| {
+        (key.as_ref()).and_then(|key| keys.get(&key.fingerprint).cloned())
+    };
+    // 主机：已有的用原来的 id
+    let fresh = picked.iter().filter(|item| item.existing.is_none()).count();
+    let mut fresh = new_ids(store, 'h', fresh, &taken).into_iter();
+    let ids: Vec<String> = (picked.iter())
+        .map(|item| {
+            item.existing
+                .clone()
+                .or_else(|| fresh.next())
+                .unwrap_or_default()
+        })
+        .collect();
+    let host_of = |target: &str| {
+        let known = store
+            .hosts
+            .iter()
+            .find(|host| same_target(&host.destination, target));
+        let batch = picked
+            .iter()
+            .position(|item| same_target(&item.destination, target));
+        (known.map(|host| host.id.clone())).or_else(|| batch.map(|at| ids[at].clone()))
+    };
+    // 快捷命令：名称、内容都一样的用已有的
+    let mut snippets: Vec<Snippet> = store.snippets.clone();
+    let wanted = (batch.snippets.iter()).chain(picked.iter().filter_map(|item| item.run.as_ref()));
+    let mut snippet_ids =
+        new_ids(store, 'c', batch.snippets.len() + picked.len(), &taken).into_iter();
+    for snippet in wanted {
+        let same = |have: &Snippet| have.name == snippet.name && have.command == snippet.command;
+        if snippets.iter().any(same) || snippet.command.trim().is_empty() {
+            continue;
+        }
+        let Some(id) = snippet_ids.next() else {
+            break;
+        };
+        let snippet = Snippet {
+            id,
+            ..snippet.clone()
+        };
+        snippets.push(snippet.clone());
+        plan.ops.push(Op::PutSnippet { snippet });
+        plan.snippets += 1;
+    }
+    let snippet_of = |run: &Option<Snippet>| {
+        let run = run.as_ref()?;
+        let same = |have: &&Snippet| have.name == run.name && have.command == run.command;
+        snippets.iter().find(same).map(|snippet| snippet.id.clone())
+    };
+    // 分组：没有的逐级新建，Kuai 文件里写了设置的带上
     let mut groups = store.groups.clone();
     let paths: Vec<Vec<String>> = picked.iter().map(|item| item.groups.clone()).collect();
     let group_ids = new_ids(store, 'g', paths.iter().map(Vec::len).sum(), &taken);
-    let mut ops: Vec<Op> = (add_groups(&mut groups, &paths, group_ids.into_iter()).into_iter())
-        .map(|group| Op::PutGroup { group })
-        .collect();
-    let ids = new_ids(store, 'h', picked.len(), &taken);
-    let jump_of = |target: &str| {
-        let known = store.hosts.iter().find(|host| host.destination == target);
-        let batch = picked.iter().position(|item| item.destination == target);
-        (known.map(|host| host.id.clone())).or_else(|| batch.map(|at| ids[at].clone()))
-    };
-    let mut secrets = Vec::new();
-    for ((item, id), path) in picked.iter().zip(&ids).zip(&paths) {
-        let host = Host {
-            id: id.clone(),
-            name: item.name.clone(),
-            destination: item.destination.clone(),
-            password_auth: item.password_auth,
-            group: group_at(&groups, path).map(|group| group.id.clone()),
-            jump: (item.jump.as_deref().and_then(jump_of)).filter(|jump| jump != id),
-            note: item.note.clone(),
-            start_dir: item.start_dir.clone(),
-            ..Host::default()
+    for mut group in add_groups(&mut groups, &paths, group_ids.into_iter()) {
+        let path = path_of(&groups, &group.id);
+        if let Some(props) = batch.groups.iter().find(|props| props.path == path) {
+            group.color = props.color.clone();
+            group.user = props.user.clone();
+            group.key = key_of(&props.key);
+            group.jump = props.jump.as_deref().and_then(host_of);
+            group.route = props.route.clone();
+        }
+        plan.ops.push(Op::PutGroup { group });
+        plan.groups += 1;
+    }
+    let mut forward_ids = new_ids(
+        store,
+        'f',
+        picked.iter().map(|item| item.forwards.len()).sum(),
+        &taken,
+    )
+    .into_iter();
+    for (item, id) in picked.iter().zip(&ids) {
+        let group = group_at(&groups, &item.groups).map(|group| group.id.clone());
+        let jump = (item.jump.as_deref().and_then(host_of)).filter(|jump| jump != id);
+        let (key, run) = (key_of(&item.key), snippet_of(&item.run));
+        let host = match item.existing.as_deref().and_then(|id| store.host(id)) {
+            // 已有的：来源里写了的项换掉，没写的留着
+            Some(have) => {
+                plan.updated += 1;
+                Host {
+                    name: item.name.clone(),
+                    password_auth: item.password_auth,
+                    key: key.or_else(|| have.key.clone()),
+                    jump: jump.or_else(|| have.jump.clone()),
+                    group: group.or_else(|| have.group.clone()),
+                    note: item.note.clone().or_else(|| have.note.clone()),
+                    start_dir: item.start_dir.clone().or_else(|| have.start_dir.clone()),
+                    forward_agent: item.forward_agent || have.forward_agent,
+                    route: item.route.clone().or_else(|| have.route.clone()),
+                    run: run.or_else(|| have.run.clone()),
+                    ..have.clone()
+                }
+            }
+            None => {
+                plan.added += 1;
+                Host {
+                    id: id.clone(),
+                    name: item.name.clone(),
+                    destination: item.destination.clone(),
+                    password_auth: item.password_auth,
+                    key,
+                    jump,
+                    group,
+                    note: item.note.clone(),
+                    start_dir: item.start_dir.clone(),
+                    forward_agent: item.forward_agent,
+                    route: item.route.clone(),
+                    run,
+                    ..Host::default()
+                }
+            }
         };
         if let Some(password) = &item.password {
-            secrets.push((host.clone(), password.clone()));
+            plan.secrets.push((host.clone(), password.clone()));
         }
-        ops.push(Op::PutHost { host });
+        // 端口转发：这台上已有同样的不再加；目标写得不对的不要
+        for forward in &item.forwards {
+            let target = match forward.kind {
+                ForwardKind::Dynamic => Some(String::new()),
+                _ => forward_target(&forward.target),
+            };
+            let Some(target) = target.filter(|_| forward.port != 0) else {
+                continue;
+            };
+            let same = |have: &Forward| {
+                have.host == *id
+                    && have.kind == forward.kind
+                    && have.port == forward.port
+                    && have.target == target
+            };
+            if store.forwards.iter().any(same) {
+                continue;
+            }
+            let Some(forward_id) = forward_ids.next() else {
+                break;
+            };
+            plan.ops.push(Op::PutForward {
+                forward: Forward {
+                    id: forward_id,
+                    name: format!("{} {}", host.name, forward.port),
+                    host: id.clone(),
+                    kind: forward.kind,
+                    port: forward.port,
+                    target,
+                    ..Forward::default()
+                },
+            });
+            plan.forwards += 1;
+        }
+        plan.ops.push(Op::PutHost { host });
     }
-    Plan { ops, secrets }
+    // 主机在前：转发经的主机得先有
+    plan.ops.sort_by_key(|op| match op {
+        Op::PutSnippet { .. } | Op::PutGroup { .. } => 0,
+        Op::PutHost { .. } => 1,
+        _ => 2,
+    });
+    plan
+}
+
+/// 分组从顶层起各级的名称。
+pub fn path_of(groups: &[Group], id: &str) -> Vec<String> {
+    let tree = GroupTree(groups);
+    let mut names: Vec<String> = (tree.chain(id).into_iter())
+        .map(|group| group.name.clone())
+        .collect();
+    names.reverse();
+    names
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ssh_config_里的主机存别名_地址只给人看() {
-        let web = from_config(SshConfigHost {
-            alias: "web".into(),
-            host: Some("203.0.113.7".into()),
-            user: Some("deploy".into()),
-            port: Some(2222),
-        });
-        assert_eq!(
-            (web.name.as_str(), web.destination.as_str(), web.on),
-            ("web", "web", true)
-        );
-        assert_eq!(web.detail, "deploy@203.0.113.7:2222");
-        // 没写地址的不重复写一遍别名；托管平台的默认不勾
-        let bare = from_config(SshConfigHost {
-            alias: "db".into(),
-            ..SshConfigHost::default()
-        });
-        assert_eq!(bare.detail, "");
-        let forge = from_config(SshConfigHost {
-            alias: "git.example.com".into(),
-            user: Some("git".into()),
-            ..SshConfigHost::default()
-        });
-        assert!(!forge.on);
-        assert_eq!(forge.detail, "git@git.example.com");
-    }
-
-    #[test]
-    fn 读_electerm_的书签() {
-        let text = r#"{
-          "bookmarkGroups": [
-            {"id": "default", "title": "default", "bookmarkIds": ["b1"]},
-            {"id": "g1", "title": "生产", "bookmarkIds": ["b2", "b3", "b5"]}
-          ],
-          "bookmarks": [
-            {"id": "b1", "title": "web", "host": "203.0.113.7", "port": 22, "username": "deploy",
-             "authType": "password", "password": " p w ", "description": "前端", "type": "ssh"},
-            {"id": "b2", "host": "198.51.100.5", "port": "2222", "username": "ops",
-             "authType": "privateKey", "privateKey": "-----BEGIN-----", "password": "unused",
-             "startDirectory": "/srv",
-             "connectionHoppings": [{"host": "203.0.113.7", "port": 22, "username": "deploy"}]},
-            {"id": "b3", "title": "串口", "type": "serial", "path": "COM3"},
-            {"id": "b4", "title": "没写地址", "host": " "},
-            {"id": "b5", "title": "两级", "host": "192.0.2.9",
-             "connectionHoppings": [{"host": "a"}, {"host": "b"}]}
-          ]
-        }"#;
-        let (items, skipped) = parse_electerm(text).unwrap();
-        assert_eq!((items.len(), skipped), (3, 2));
-        let web = &items[0];
-        assert_eq!(
-            (web.name.as_str(), web.destination.as_str()),
-            ("web", "deploy@203.0.113.7")
-        );
-        assert_eq!(web.detail, "deploy@203.0.113.7");
-        assert!(web.password_auth && web.on);
-        assert_eq!(web.password.as_deref(), Some(" p w "));
-        assert_eq!(
-            (web.groups.is_empty(), web.note.as_deref()),
-            (true, Some("前端"))
-        );
-        // 没起名字的用地址；带端口的写成 ssh://；私钥登录的不带密码；一级跳转记下跳的那台
-        let db = &items[1];
-        assert_eq!(db.name, "198.51.100.5");
-        assert_eq!(db.destination, "ssh://ops@198.51.100.5:2222");
-        assert_eq!(db.detail, "ops@198.51.100.5:2222");
-        assert!(!db.password_auth && db.password.is_none());
-        assert_eq!(db.groups, ["生产"]);
-        assert_eq!(db.start_dir.as_deref(), Some("/srv"));
-        assert_eq!(db.jump.as_deref(), Some("deploy@203.0.113.7"));
-        // 多级跳转不认：记着跳板没了
-        assert_eq!(
-            (items[2].name.as_str(), items[2].jump.as_deref()),
-            ("两级", None)
-        );
-        assert!(!items[2].password_auth && items[2].jump_lost && !db.jump_lost);
-        // 只有书签的数组、单独一条书签
-        let (list, _) = parse_electerm(r#"[{"host": "a.example.com", "password": "x"}]"#).unwrap();
-        assert!(list[0].password_auth && list[0].password.is_some());
-        // 不是书签文件
-        assert!(parse_electerm("{}").is_none());
-        assert!(parse_electerm(r#"{"host": "a.example.com", "language": "en"}"#).is_none());
-        assert!(parse_electerm(r#"[1, {"host": "a.example.com"}]"#).is_none());
-        assert!(parse_electerm(r#"{"bookmarks": [{"name": "x"}]}"#).is_none());
-        assert!(parse_electerm("not json").is_none());
-        assert!(parse_electerm("").is_none());
-    }
-
-    #[test]
-    fn 跳板没了的认得出来_默认不勾() {
-        let item = |name: &str, jump: Option<&str>| Candidate {
-            name: name.into(),
-            destination: name.into(),
-            jump: jump.map(str::to_string),
-            on: true,
-            ..Candidate::default()
-        };
-        let known = Host {
-            id: "h1".into(),
-            destination: "bastion".into(),
-            ..Host::default()
-        };
-        // 跳板在主机表里、在这一批里的照常；都不在的跳板没了
-        let mut items = vec![
-            item("a", Some("bastion")),
-            item("b", Some("c")),
-            item("c", None),
-            item("d", Some("gone")),
-        ];
-        settle(&mut items, &[known]);
-        let lost: Vec<bool> = items.iter().map(|item| item.jump_lost).collect();
-        assert_eq!(lost, [false, false, false, true]);
-        let on: Vec<bool> = items.iter().map(|item| item.on).collect();
-        assert_eq!(on, [true, true, true, false]);
-    }
-
-    #[test]
-    fn electerm_的多级分类_从顶层起各级的名称() {
-        let text = r#"{
-          "bookmarkGroups": [
-            {"id": "default", "title": "default", "bookmarkIds": ["b1"], "bookmarkGroupIds": ["g9"]},
-            {"id": "g1", "title": "客户", "bookmarkIds": [], "bookmarkGroupIds": ["g2"], "level": 1},
-            {"id": "g2", "title": "甲公司", "bookmarkIds": ["b2"], "bookmarkGroupIds": ["g3"], "level": 2},
-            {"id": "g3", "title": "生产", "bookmarkIds": ["b3"]},
-            {"id": "g9", "title": "默认下面的", "bookmarkIds": ["b4"]},
-            {"id": "g7", "title": "甲", "bookmarkIds": ["b5"], "bookmarkGroupIds": ["g8"]},
-            {"id": "g8", "title": "乙", "bookmarkGroupIds": ["g7"]}
-          ],
-          "bookmarks": [
-            {"id": "b1", "host": "192.0.2.1"}, {"id": "b2", "host": "192.0.2.2"},
-            {"id": "b3", "host": "192.0.2.3"}, {"id": "b4", "host": "192.0.2.4"},
-            {"id": "b5", "host": "192.0.2.5"}, {"id": "b6", "host": "192.0.2.6"}
-          ]
-        }"#;
-        let (items, _) = parse_electerm(text).unwrap();
-        let groups: Vec<Vec<&str>> = (items.iter())
-            .map(|item| item.groups.iter().map(String::as_str).collect())
-            .collect();
-        // 默认的分类、没有分类的是未分组；默认分类下面的子分类算顶层
-        assert_eq!(groups[0], Vec::<&str>::new());
-        assert_eq!(groups[1], ["客户", "甲公司"]);
-        assert_eq!(groups[2], ["客户", "甲公司", "生产"]);
-        assert_eq!(groups[3], ["默认下面的"]);
-        // 绕成圈的到重复处为止
-        assert_eq!(groups[4], ["乙", "甲"]);
-        assert_eq!(groups[5], Vec::<&str>::new());
-    }
-
-    #[test]
-    fn 导入的分组按路径逐级对_没有的新建() {
-        let group = |id: &str, name: &str, parent: Option<&str>| Group {
-            id: id.into(),
-            name: name.into(),
-            parent: parent.map(Into::into),
-            ..Group::default()
-        };
-        let mut groups = vec![
-            group("c", "客户", None),
-            group("a", "甲公司", Some("c")),
-            // 同名的顶层分组不算「客户 / 甲公司 / 生产」里的那一级
-            group("p", "生产", None),
-        ];
-        let path =
-            |names: &[&str]| -> Vec<String> { names.iter().map(|name| name.to_string()).collect() };
-        let paths = [
-            path(&["客户", "甲公司", "生产"]),
-            path(&["客户", "乙公司"]),
-            path(&[]),
-            path(&["客户", "甲公司", "生产"]),
-            path(&["实验室"]),
-        ];
-        let ids = (1..).map(|n| format!("n{n}"));
-        let added = add_groups(&mut groups, &paths, ids);
-        let shown: Vec<(&str, &str, Option<&str>)> = (added.iter())
-            .map(|group| {
-                (
-                    group.id.as_str(),
-                    group.name.as_str(),
-                    group.parent.as_deref(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            shown,
-            [
-                ("n1", "生产", Some("a")),
-                ("n2", "乙公司", Some("c")),
-                ("n3", "实验室", None)
-            ]
-        );
-        let at = |names: &[&str]| group_at(&groups, &path(names)).map(|group| group.id.clone());
-        assert_eq!(at(&["客户", "甲公司", "生产"]).as_deref(), Some("n1"));
-        assert_eq!(at(&["生产"]).as_deref(), Some("p"));
-        assert_eq!(at(&[]), None);
-        assert_eq!(at(&["客户", "丙公司"]), None);
-    }
-
-    #[test]
-    fn 导入的改动_分组_跳板机_密码() {
-        let text = r#"{
-          "bookmarkGroups": [{"id": "g1", "title": "生产", "bookmarkIds": ["b1", "b2"]}],
-          "bookmarks": [
-            {"id": "b1", "title": "跳板", "host": "198.51.100.1", "password": "pw"},
-            {"id": "b2", "title": "数据库", "host": "198.51.100.2",
-             "connectionHoppings": [{"host": "198.51.100.1"}]},
-            {"id": "b3", "title": "已有的", "host": "198.51.100.3"}
-          ]
-        }"#;
-        let (mut items, _) = parse_electerm(text).unwrap();
-        let mut store = Store::default();
-        store.hosts.push(Host {
-            id: "h1".into(),
-            destination: "198.51.100.3".into(),
-            ..Host::default()
-        });
-        settle(&mut items, &store.hosts);
-        assert!(items[2].exists && !items[2].on);
-        let picked: Vec<Candidate> = items.into_iter().filter(|item| item.on).collect();
-        let plan = plan(&store, &picked, |_| false);
-        let mut group = None;
-        let mut hosts = Vec::new();
-        for op in &plan.ops {
-            match op {
-                Op::PutGroup { group: made } => group = Some(made.clone()),
-                Op::PutHost { host } => hosts.push(host.clone()),
-                other => panic!("{other:?}"),
-            }
-        }
-        let group = group.unwrap();
-        assert_eq!(group.name, "生产");
-        assert_eq!(hosts.len(), 2);
-        assert!(
-            hosts
-                .iter()
-                .all(|host| host.group.as_deref() == Some(group.id.as_str()))
-        );
-        // 跳板机对到这一批里的那台；密码另存
-        assert_eq!(hosts[1].jump.as_deref(), Some(hosts[0].id.as_str()));
-        assert_eq!(plan.secrets.len(), 1);
-        assert_eq!(
-            (plan.secrets[0].0.id.as_str(), plan.secrets[0].1.as_str()),
-            (hosts[0].id.as_str(), "pw")
-        );
-    }
-}
+#[path = "ssh_import_tests.rs"]
+mod tests;

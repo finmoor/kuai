@@ -154,7 +154,7 @@ kuai host secret set <主机> --stdin | delete <主机>…        # 登录密码
 kuai host forward <主机> <端口> [--listen <端口>]           # 将主机上的端口转发过来，按 Ctrl+C 停止
 ```
 
-- 加 `--host <主机>` 在那台主机上执行，例如 `kuai --host dev session list`；名单中 A 名下的 B 写作 `A>B`。命令的路径参数（相对路径和 `~`）从那台主机的主目录算；`--from <JSON 文件>`、`ssh import electerm <文件>`、`ssh key import <文件>`、`api --input`/`--output` 读写的是运行 kuai 的这台电脑上的文件。`daemon upgrade` 不支持 `--host`。不能和 `--current` 同用。
+- 加 `--host <主机>` 在那台主机上执行，例如 `kuai --host dev session list`；名单中 A 名下的 B 写作 `A>B`。命令的路径参数（相对路径和 `~`）从那台主机的主目录算；`--from <JSON 文件>`、`ssh import <来源> <文件>`、`ssh export <文件>`、`ssh key import <文件>`、`api --input`/`--output` 读写的是运行 kuai 的这台电脑上的文件。`daemon upgrade` 不支持 `--host`。不能和 `--current` 同用。
 - 主机的选项：`--jump`（跳板机）、`--identity-file`、`--forward-agent yes|no`、`--password-auth yes|no`、`--start-dir`、`--auto-connect yes|no`、`--enabled yes|no`、`--from <JSON 文件>`。
 - `host forward` 在执行命令的主机上监听（带 `--host` 时是那台，输出里写明）；不会自行结束，须在后台运行并加超时，用完结束它。
 
@@ -171,9 +171,13 @@ kuai ssh snippet list | add <名称> <命令> | set | delete
 kuai ssh key list | show <密钥> | new <名称> [--type ed25519|rsa] | import <文件> | rename <密钥> <名称> | default <密钥> | install <密钥> --to <主机> | delete <密钥>…
 kuai ssh key scan | adopt <文件名> [--from <主机>]           # 各台 ~/.ssh 中未导入的私钥
 kuai ssh sync status | now | on <主机> | off <主机>
-kuai ssh import ssh-config [--dry-run]
-kuai ssh import electerm <文件> [--dry-run]
+kuai ssh import                                    # 列出此主机上可导入的程序
+kuai ssh import <来源> [<文件或文件夹>] [--dry-run] [--update] [--groups source|none] [--into <分组>]
+kuai ssh export <文件> [--format kuai|openssh|csv] [--group <分组>] [--hosts <主机>…] [--passwords] [--keys] [--stdin]
 ```
+
+- 导入的来源：`ssh-config`、`xshell`、`putty`、`mobaxterm`、`securecrt`、`finalshell`、`windterm`、`tabby`、`winscp`（不给文件时读此主机上程序保存的会话，存着的密码一并导入），`electerm`、`csv`、`kuai`（须给文件）。已存在的（地址、端口、用户名相同）默认跳过，`--update` 改为更新。先 `--dry-run` 看结果。
+- 导出：带密码、密钥的只能是 Kuai 文件，口令经 `--stdin` 传入；默认导出全部主机。
 
 - 目标：`user@host`、`ssh://user@host:port` 或 `~/.ssh/config` 中的别名。主机的选项：`--group`、`--jump`、`--key <密钥>`、`--route auto|direct|<主机>`、`--forward-agent yes|no`、`--password-auth yes|no`、`--start-dir`、`--run <快捷命令>`、`--note`。没选密钥的用分组的，再没有用默认密钥。连接路径默认自动：先直连，不通再经名单中的其他主机。
 - 端口转发：`--via <SSH 主机> --kind local|remote|dynamic --port <监听端口> --target <地址:端口>`。`local` 监听此主机的端口、转到 SSH 主机一侧；`remote` 相反；`dynamic` 是 SOCKS5 代理。例如将 SSH 主机 dev 上的 3000 端口转到此主机：

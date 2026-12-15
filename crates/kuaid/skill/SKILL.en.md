@@ -154,7 +154,7 @@ kuai host secret set <host> --stdin | delete <host>…          # Login password
 kuai host forward <host> <port> [--listen <port>]             # Forward a port on the host; press Ctrl+C to stop
 ```
 
-- Add `--host <host>` to run a command on that host, for example `kuai --host dev session list`. Refer to B under A in the list as `A>B`. Path arguments (relative paths and `~`) are resolved against that host's home directory; `--from <json-file>`, `ssh import electerm <file>`, `ssh key import <file>`, and `api --input`/`--output` read and write files on the computer running kuai. `daemon upgrade` does not support `--host`. Do not combine `--host` with `--current`.
+- Add `--host <host>` to run a command on that host, for example `kuai --host dev session list`. Refer to B under A in the list as `A>B`. Path arguments (relative paths and `~`) are resolved against that host's home directory; `--from <json-file>`, `ssh import <source> <file>`, `ssh export <file>`, `ssh key import <file>`, and `api --input`/`--output` read and write files on the computer running kuai. `daemon upgrade` does not support `--host`. Do not combine `--host` with `--current`.
 - Host options: `--jump` (jump host), `--identity-file`, `--forward-agent yes|no`, `--password-auth yes|no`, `--start-dir`, `--auto-connect yes|no`, `--enabled yes|no`, `--from <json-file>`.
 - `host forward` listens on the host running the command (with `--host`, that host, as the output says). It does not exit on its own. Run it in the background with a timeout and stop it when done.
 
@@ -171,9 +171,13 @@ kuai ssh snippet list | add <name> <command> | set | delete
 kuai ssh key list | show <key> | new <name> [--type ed25519|rsa] | import <file> | rename <key> <name> | default <key> | install <key> --to <host> | delete <key>…
 kuai ssh key scan | adopt <file-name> [--from <host>]        # private keys in each host's ~/.ssh not yet imported
 kuai ssh sync status | now | on <host> | off <host>
-kuai ssh import ssh-config [--dry-run]
-kuai ssh import electerm <file> [--dry-run]
+kuai ssh import                                    # list programs on this host to import from
+kuai ssh import <source> [<file-or-folder>] [--dry-run] [--update] [--groups source|none] [--into <group>]
+kuai ssh export <file> [--format kuai|openssh|csv] [--group <group>] [--hosts <host>…] [--passwords] [--keys] [--stdin]
 ```
+
+- Import sources: `ssh-config`, `xshell`, `putty`, `mobaxterm`, `securecrt`, `finalshell`, `windterm`, `tabby`, `winscp` (without a file, reads the sessions the program saved on this host, including saved passwords), and `electerm`, `csv`, `kuai` (a file is required). Existing hosts (same address, port and username) are skipped; `--update` updates them. Run `--dry-run` first.
+- Export: only a Kuai file can include passwords or keys; pass the passphrase with `--stdin`. All hosts are exported by default.
 
 - Target: `user@host`, `ssh://user@host:port`, or an alias in `~/.ssh/config`. Host options: `--group`, `--jump`, `--key <key>`, `--route auto|direct|<host>`, `--forward-agent yes|no`, `--password-auth yes|no`, `--start-dir`, `--run <snippet>`, `--note`. Without a key, the group's key is used, then the default key. The connection path is automatic by default: direct first, then through other hosts in the list.
 - Port forwarding: `--via <ssh-host> --kind local|remote|dynamic --port <listen-port> --target <host:port>`. `local` listens on a port on this host and forwards to the SSH host side; `remote` does the reverse; `dynamic` is a SOCKS5 proxy. For example, forward port 3000 on the SSH host dev to this host:

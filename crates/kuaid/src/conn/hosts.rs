@@ -380,67 +380,91 @@ pub(super) fn ssh_connected(shared: &Shared, session: &Arc<crate::term::Session>
     session.input(format!("{command}\r").into_bytes());
 }
 
-/// `ssh.import`：读出候选；`apply` 时把勾选的存进主机表（主机表这期间被改过就回 `conflict`），
-/// 密码存进这台主机的密码文件。
-pub(super) fn ssh_import(shared: &Shared, params: &Value) -> Result<Value> {
-    use fr_core::protocol::{ImportSource, SshImportAsk, SshImported};
-    use fr_core::ssh_import::{self, Candidate};
-    let ask: SshImportAsk = serde_json::from_value(params.clone()).map_err(bad)?;
-    let (mut items, skipped) = match ask.source {
-        ImportSource::SshConfig => {
-            let hosts = crate::sshx::config::hosts().into_iter();
-            (hosts.map(ssh_import::from_config).collect(), 0)
+/// `ssh.import.*`、`ssh.export`（见 [`crate::sshx::import`]）。
+pub(super) fn ssh_import_request(shared: &Arc<Shared>, request: Request) -> Result<Value> {
+    use crate::sshx::import;
+    use fr_core::protocol::{SshExportAsk, SshImportRead};
+    match request.method.as_str() {
+        m::SSH_IMPORT_SCAN => Ok(serde_json::to_value(import::scan())?),
+        m::SSH_IMPORT_READ => {
+            let ask: SshImportRead = serde_json::from_value(request.params).map_err(bad)?;
+            let batch = import::read(&ask, &shared.workspaces.get())?;
+            Ok(serde_json::to_value(batch)?)
         }
-        ImportSource::Electerm => ssh_import::parse_electerm(&ask.text).ok_or_else(|| {
-            ApiError::new(
-                ErrorCode::BadRequest,
-                tr("所选文件不是 electerm 导出的书签"),
-            )
-        })?,
-    };
+        m::SSH_IMPORT_APPLY => {
+            let batch = serde_json::from_value(request.params).map_err(bad)?;
+            Ok(serde_json::to_value(import_apply(shared, batch)?)?)
+        }
+        _ => {
+            let ask: SshExportAsk = serde_json::from_value(request.params).map_err(bad)?;
+            let store = shared.workspaces.get();
+            let passwords = match ask.passwords {
+                true => crate::sshx::secrets::load(&shared.ssh_secrets(), &store),
+                false => Default::default(),
+            };
+            let dir = shared.ssh_keys();
+            let private = |id: &str| crate::sshx::vault::read(&dir, id);
+            Ok(serde_json::to_value(import::export::export(
+                &ask, &store, &passwords, private,
+            )?)?)
+        }
+    }
+}
+
+/// `ssh.import.apply`：私钥存成密钥（同一把按指纹认），勾选的存进主机表（主机表这期间被改过就回
+/// `conflict`），密码存进这台主机的密码文件。
+fn import_apply(
+    shared: &Arc<Shared>,
+    mut batch: fr_core::ssh_import::Batch,
+) -> Result<fr_core::protocol::SshImported> {
+    use fr_core::ssh_import;
+    use std::collections::BTreeMap;
     let store = shared.workspaces.get();
-    ssh_import::settle(&mut items, &store.hosts);
-    let mut done = SshImported {
-        skipped,
-        ..SshImported::default()
-    };
-    if ask.apply {
-        let picked: Vec<Candidate> = match &ask.picks {
-            Some(picks) => (picks.iter())
-                .map(|&at| items.get(at).cloned().ok_or_else(|| bad_param("picks")))
-                .collect::<Result<_>>()?,
-            None => items.iter().filter(|item| item.on).cloned().collect(),
+    ssh_import::settle(&mut batch.items, &store);
+    let mut done = fr_core::protocol::SshImported::default();
+    let (dir, mut working) = (shared.ssh_keys(), store.clone());
+    let (mut ops, mut keys) = (Vec::new(), BTreeMap::new());
+    let wanted = (batch.items.iter().filter_map(|item| item.key.as_ref()))
+        .chain(batch.groups.iter().filter_map(|group| group.key.as_ref()));
+    for key in wanted {
+        let Some(private) = key
+            .private
+            .as_deref()
+            .filter(|_| !keys.contains_key(&key.fingerprint))
+        else {
+            continue;
         };
-        let picked: Vec<Candidate> = picked.into_iter().filter(|item| !item.exists).collect();
-        let plan = ssh_import::plan(&store, &picked, |_| false);
-        for op in &plan.ops {
-            match op {
-                fr_core::store::Op::PutGroup { .. } => done.groups += 1,
-                _ => done.hosts += 1,
+        match crate::sshx::vault::add(&dir, &working, &key.name, private.as_bytes(), &key.public) {
+            Ok((added, made)) => {
+                if !added.is_empty() {
+                    done.keys += 1;
+                    working.keys.push(made.clone());
+                    ops.extend(added);
+                }
+                keys.insert(made.fingerprint.clone(), made.id.clone());
+                keys.insert(key.fingerprint.clone(), made.id);
+            }
+            Err(err) => {
+                done.unkeyed.push(key.name.clone());
+                done.key_error = Some(format!("{err:#}"));
             }
         }
-        let after = shared.workspaces.apply_at(&plan.ops, Some(store.version))?;
-        // 密码一台一台存：存不了的接着存别的，一起报出来（主机已经加上了，之后可以补存）
-        for (host, secret) in &plan.secrets {
-            let saved =
-                crate::sshx::secrets::set(&shared.ssh_secrets(), &after, &host.id, Some(secret));
-            if let Err(err) = saved {
-                done.unsaved.push(host.name.clone());
-                done.unsaved_error = Some(format!("{err:#}"));
-            }
-        }
-        // 导入前就有的不算这次导入的
-        let before: Vec<bool> = items.iter().map(|item| item.exists).collect();
-        ssh_import::settle(&mut items, &after.hosts);
-        for (item, was) in items.iter_mut().zip(before) {
-            item.imported = item.exists && !was;
+    }
+    let plan = ssh_import::plan(&working, &batch, &keys, |_| false);
+    ops.extend(plan.ops);
+    let after = shared.workspaces.apply_at(&ops, Some(store.version))?;
+    (done.added, done.updated, done.groups) = (plan.added, plan.updated, plan.groups);
+    (done.forwards, done.snippets) = (plan.forwards, plan.snippets);
+    // 密码一台一台存：存不了的接着存别的，一起报出来（主机已经加上了，之后可以补存）
+    for (host, secret) in &plan.secrets {
+        let saved =
+            crate::sshx::secrets::set(&shared.ssh_secrets(), &after, &host.id, Some(secret));
+        if let Err(err) = saved {
+            done.unsaved.push(host.name.clone());
+            done.unsaved_error = Some(format!("{err:#}"));
         }
     }
-    for item in &mut items {
-        item.password = None;
-    }
-    done.items = items;
-    Ok(serde_json::to_value(done)?)
+    Ok(done)
 }
 
 /// `host.secret.*`：名单里的主机存着的密码、口令。只能存、删、问有没有，取只给拨号用。结果都是它

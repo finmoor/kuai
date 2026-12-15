@@ -786,8 +786,10 @@ pub enum SshCmd {
     Snippet(SshSnippetCmd),
     #[command(subcommand, about = tr("~/.ssh 中的密钥"))]
     Key(SshKeyCmd),
-    #[command(subcommand, about = tr("导入主机"))]
-    Import(SshImportCmd),
+    #[command(about = tr("导入主机；不指定来源时列出可导入的程序"))]
+    Import(SshImportArgs),
+    #[command(about = tr("导出主机"))]
+    Export(SshExportArgs),
     #[command(subcommand, about = tr("和其他主机同步"))]
     Sync(SshSyncCmd),
 }
@@ -1097,20 +1099,78 @@ pub enum KeyKindArg {
     Rsa,
 }
 
-#[derive(Subcommand)]
-pub enum SshImportCmd {
-    #[command(name = "ssh-config", about = tr("从 ~/.ssh/config 导入主机"))]
-    SshConfig {
-        #[arg(long, help = tr("仅列出待导入项"))]
-        dry_run: bool,
-    },
-    #[command(about = tr("导入 electerm 导出的书签"))]
-    Electerm {
-        #[arg(value_name = trc("参数名", "文件"))]
-        file: PathBuf,
-        #[arg(long, help = tr("仅列出待导入项"))]
-        dry_run: bool,
-    },
+#[derive(Args)]
+pub struct SshImportArgs {
+    #[arg(value_enum, value_name = trc("参数名", "来源"))]
+    pub source: Option<ImportSourceArg>,
+    #[arg(value_name = trc("参数名", "路径"), help = tr("文件或文件夹（运行 kuai 的电脑上）；省略时读取程序保存的会话"))]
+    pub path: Option<PathBuf>,
+    #[arg(long, help = tr("仅列出待导入项"))]
+    pub dry_run: bool,
+    #[arg(long, help = tr("同时更新已存在的主机"))]
+    pub update: bool,
+    #[arg(long, value_enum, default_value = "source", value_name = trc("参数名", "方式"), help = tr("分组"))]
+    pub groups: ImportGroupsArg,
+    #[arg(long, value_name = trc("参数名", "分组"), help = tr("全部放入此分组（多级用 / 分隔），来源的文件夹作为子分组"))]
+    pub into: Option<String>,
+    #[arg(long, help = tr("不导入密码"))]
+    pub no_passwords: bool,
+    #[arg(long, help = tr("不导入密钥"))]
+    pub no_keys: bool,
+    #[arg(long, help = tr("从标准输入读取 Kuai 文件的口令"))]
+    pub stdin: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum ImportSourceArg {
+    #[value(name = "ssh-config")]
+    SshConfig,
+    Xshell,
+    Putty,
+    Mobaxterm,
+    Securecrt,
+    Finalshell,
+    Windterm,
+    Tabby,
+    Winscp,
+    Electerm,
+    Csv,
+    Kuai,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum ImportGroupsArg {
+    #[value(help = tr("按来源的文件夹分组"))]
+    Source,
+    #[value(help = tr("不分组"))]
+    None,
+}
+
+#[derive(Args)]
+pub struct SshExportArgs {
+    #[arg(value_name = trc("参数名", "文件"))]
+    pub file: PathBuf,
+    #[arg(long, value_enum, value_name = trc("参数名", "格式"), help = tr("默认按扩展名判断，无法判断时为 Kuai 文件"))]
+    pub format: Option<ExportFormatArg>,
+    #[arg(long, num_args = 1.., value_name = trc("参数名", "主机"), help = tr("只导出这些主机"))]
+    pub hosts: Vec<String>,
+    #[arg(long, value_name = trc("参数名", "分组"), help = tr("只导出此分组（含子分组）"))]
+    pub group: Option<String>,
+    #[arg(long, help = tr("包含密码（仅 Kuai 文件）"))]
+    pub passwords: bool,
+    #[arg(long, help = tr("包含密钥（Kuai 文件；OpenSSH 配置写入密钥文件路径）"))]
+    pub keys: bool,
+    #[arg(long, help = tr("不包含分组、快捷命令、端口转发"))]
+    pub bare: bool,
+    #[arg(long, help = tr("从标准输入读取加密口令"))]
+    pub stdin: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum ExportFormatArg {
+    Kuai,
+    Openssh,
+    Csv,
 }
 
 // ---------- 定时任务 ----------
