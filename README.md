@@ -151,6 +151,19 @@ kuai task run nightly-review --wait         # 立即运行定时任务，等它�
 - **给脚本用**：`--json` 输出稳定的字段，`-q` 只输出编号；删除、停止等操作在终端中先列出影响再确认，在脚本中须加 `--yes`
 - 命令行中的改动，Kuai 窗口中即时可见；帮助跟随系统语言，`kuai completion` 生成 bash、zsh、fish、PowerShell 的补全
 
+## 网页端
+
+手边的电脑没有装 Kuai 时，用浏览器也能打开主机上的会话。kuaid 自带网页，默认关闭：
+
+```bash
+kuai web enable                               # 在主机上开启：只监听 127.0.0.1:5824
+ssh -N -L 5824:127.0.0.1:5824 user@host       # 在电脑上把端口转发过来
+```
+
+浏览器打开 `http://localhost:5824`，输入主机账号的密码登录；只用密钥登录的账号，用 `kuai web login` 生成一次性登录码。也可以在 Kuai 的「管理此主机 › 网页」中开启，点「在浏览器中打开」直接进入。
+
+目前可查看和操作会话、终端、对话、归档和定时任务，手机浏览器上同样可用；Git 页和文件页尚未提供。
+
 ## 重活交给服务器，把电脑还给你
 
 在自己的电脑上运行 Claude Code，占用的不只是一个终端窗口：每个 Claude Code 进程占用几百 MB 内存，它启动的安装依赖、编译、测试、开发服务器再各占一份。放到服务器上，用 Kuai 操作：
@@ -258,6 +271,7 @@ Kuai 不自建连接和认证，全部交给 SSH。思路与 VS Code 的 Remote 
 - **连接即 SSH。** 使用系统的 OpenSSH 客户端（Windows 自带的，或 Linux 上的 ssh），认证和加密由它完成，沿用 `~/.ssh/config`、密钥和 ssh-agent。Kuai 与 kuaid 之间的全部数据，都经这条 SSH 连接的标准输入输出传输。
 - **没有中转服务器，没有账号。** 数据只在电脑和主机之间传输，不经过第三方服务器。Kuai 不收集使用数据；除 SSH 连接和 git 自身的操作外，它只向 GitHub 检查和下载更新，可在设置中关闭。
 - **主机上不需要 root，不对外开放端口。** kuaid 安装在用户目录中，以登录用户的身份运行，权限不超过该用户经 SSH 登录后原有的权限。Linux 主机上它不监听任何端口，只使用 `~/.kuai/run` 中的 Unix 套接字，目录和套接字仅本人可访问，并核对连接方是否为本人；Windows 主机上它只接受本账号经命名管道的连接，不监听端口，也不接受来自网络的连接。
+- **网页端默认关闭。** 开启后 kuaid 只监听 127.0.0.1，不接受来自网络的连接；从其他电脑访问须经 SSH 端口转发，或自行配置 HTTPS 反向代理。登录用主机账号的密码，由系统核对，Kuai 不保存；连续输错 5 次须等 5 分钟。存在主机上的密码和私钥、升级和关闭 kuaid，网页端调用不到。
 - **主机上的程序接触不到电脑。** Kuai 的协议中只有电脑向主机发请求（主机一侧只会在需要密码时请你输入），主机上的程序（包括 Claude Code）不能反过来读写电脑上的文件；主机上的文件，只在你打开、下载或映射到本机时才到电脑上。终端的剪贴板读取请求（OSC 52）不应答，程序只能写入剪贴板，读不到其中的内容；终端中打印的网址和路径，由你点击才打开，转发主机的 `localhost` 端口前先询问。例外是 ssh-agent 转发：开启后（主机设置中的选项，或 `~/.ssh/config` 中的 `ForwardAgent yes`），连接期间主机上的程序可以用你的密钥登录其他机器，非必要不要开启。
 - **主机密钥。** 首次连接一台主机时，Kuai 显示其密钥指纹，确认后才记入 `known_hosts` 并继续连接；此后密钥发生变化，Kuai 拒绝连接。指纹可在主机上用 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 查看（文件名随密钥类型而定）。
 - **密码和私钥口令**保存在 Windows 凭据管理器中，Linux 上保存在 `~/.kuai` 下仅本人可读的文件中，不写入设置文件，不出现在命令行和日志中。ssh-agent 转发默认关闭，可按主机开启。
@@ -359,6 +373,7 @@ Kuai 不自建连接和认证，全部交给 SSH。思路与 VS Code 的 Remote 
 | `crates/fr-ssh` | SSH 页 |
 | `crates/fr-app` | 客户端程序：窗口和工作区、会话页、主机页、设置、升级，把上面几个包组装起来 |
 | `crates/kuaid` | 常驻程序 `kuaid` 和命令行 `kuai`（Linux、Windows）：执行 git、托管终端会话，命令行在 `src/cli/`；装在主机上，Windows 电脑自己也用它开终端 |
+| `crates/fr-web`、`web/` | 网页端：`fr-web` 是编成 WebAssembly 的核心（会话列表、对话排版、新建会话、定时任务，逻辑和客户端共用 `fr-core`），`web/` 是界面（TypeScript、Preact、xterm.js）；打包后编进 kuaid，由它的网关（`crates/kuaid/src/web/`）提供 |
 | `crates/fr-mount` | 把主机上的目录映射成本机的盘符或文件夹，读写变成 kuaid 的 `fs.*` 请求：Windows 上是 WinFsp 的薄绑定（运行时加载它的 DLL），Linux 上是 FUSE（fuser，经系统的 fusermount3） |
 | `tools/gen-test-repo.py` | 生成性能测试用的大仓库 |
 | `tools/ui-test/` | 界面测试脚本：建测试仓库、截窗口、往测试窗口投递点击和输入（不动真实鼠标） |
@@ -405,6 +420,11 @@ cargo test --no-run --release -p kuaid --target x86_64-unknown-linux-musl
 
 # Windows 版 kuaid：连 Windows 主机、开本机终端时，客户端从自己旁边（target/release/kuaid.exe）取它
 cargo build --release -p kuaid
+
+# 网页端：打包到 web/dist，之后编的 kuaid 就带着它（没打包过的 kuaid 照常能用，只是网页是一页说明）。
+# 要 Node.js 22、rustup target add wasm32-unknown-unknown、cargo install wasm-bindgen-cli（版本同 Cargo.lock）
+node web/scripts/all.mjs
+# 改界面时：web/ 里 npx vite，转给本机开着网页访问的 kuaid（见 web/vite.config.ts）
 
 # 命令行：开发版自己就不碰在用的常驻进程；FR_KUAID_HOME 再换一个目录
 FR_KUAID_HOME=/tmp/kuai-test cargo run -p kuaid -- daemon start

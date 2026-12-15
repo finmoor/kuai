@@ -151,6 +151,19 @@ kuai task run nightly-review --wait         # run a scheduled task now and wait 
 - **For scripts**: `--json` gives stable fields and `-q` prints only IDs; deleting, stopping and the like list what will be affected and ask first in a terminal, and need `--yes` in a script
 - Changes made on the command line show up in Kuai's window right away; help follows the system language, and `kuai completion` generates completions for bash, zsh, fish and PowerShell
 
+## In the browser
+
+On a computer without Kuai, a browser can open the sessions on a host. `kuaid` ships with a web page that is off by default:
+
+```bash
+kuai web enable                               # on the host: listens on 127.0.0.1:5824 only
+ssh -N -L 5824:127.0.0.1:5824 user@host       # on your computer: forward the port
+```
+
+Open `http://localhost:5824` and sign in with the password of your account on the host; for accounts that sign in with keys only, `kuai web login` creates a single-use sign-in code. You can also turn it on in Kuai under "Manage this host › Web" and click "Open in browser" to go straight in.
+
+For now it covers sessions, terminals, chats, the archive and scheduled tasks, on phones too; the Git and Files pages are not there yet.
+
 ## Leave the heavy lifting to the server
 
 Running Claude Code on your own computer takes more than a terminal window: each Claude Code process uses a few hundred MB of memory, and the installs, builds, tests and dev servers it starts each take their share. Put them on a server and drive them from Kuai:
@@ -258,6 +271,7 @@ Kuai does not implement its own connection or authentication; it leaves both to 
 - **The connection is SSH.** Kuai runs the system OpenSSH client (the one that ships with Windows, or ssh on Linux), which does the authentication and encryption with your `~/.ssh/config`, keys and ssh-agent. Everything between Kuai and `kuaid` travels through the stdin and stdout of that SSH connection.
 - **No relay server, no account.** Data moves only between your computer and your host, never through a third-party server. Kuai collects no usage data; apart from the SSH connections and git's own operations, it only contacts GitHub to check for and download updates, which you can turn off in Settings.
 - **No root and no port open to the network on the host.** `kuaid` lives in the user's home directory and runs as the signed-in user, with no more rights than that user already has over SSH. On Linux hosts it listens on no port at all, only on a Unix socket in `~/.kuai/run`; the directory and the socket are accessible to that user alone, and it checks that whoever connects is that user. On Windows hosts it accepts connections only from that user's account through a named pipe; it listens on no port and refuses connections from the network.
+- **The web page is off by default.** When turned on, `kuaid` listens on 127.0.0.1 only and accepts nothing from the network; reaching it from another computer takes SSH port forwarding or an HTTPS reverse proxy you set up. You sign in with the password of your account on the host, which the system checks and Kuai never stores; five wrong attempts in a row mean a five-minute wait. The web page cannot reach passwords and private keys stored on the host, nor upgrade or shut down `kuaid`.
 - **Programs on the host cannot reach your computer.** In Kuai's protocol only your computer sends requests to the host (the host side only ever asks you to type a password when one is needed), so programs on the host, Claude Code included, cannot read or write files on your computer; files on the host arrive on your computer only when you open, download or map them. Clipboard read requests from the terminal (OSC 52) go unanswered: a program can write to the clipboard but cannot read what is in it. URLs and paths printed in a terminal open only when you click them, and Kuai asks before forwarding a `localhost` port from the host. The exception is ssh-agent forwarding: when it is on (the option in the host's settings, or `ForwardAgent yes` in `~/.ssh/config`), programs on the host can use your keys to sign in to other machines for as long as you are connected, so leave it off unless you need it.
 - **Host keys.** The first time you connect to a host, Kuai shows its key fingerprint and records it in `known_hosts` only after you confirm; if the key later changes, Kuai refuses to connect. To look up a fingerprint, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host (the file name depends on the key type).
 - **Passwords and key passphrases** are kept in Windows Credential Manager, and on Linux in a file under `~/.kuai` that only you can read, not in the settings file, and never appear on a command line or in logs. ssh-agent forwarding is off by default and can be enabled per host.
@@ -344,6 +358,10 @@ cargo run --release -p fr-app -- [directory]
 # kuaid for Windows hosts and for local terminals
 cargo build --release -p kuaid
 
+# the web page, into web/dist; a kuaid built afterwards includes it
+# (needs Node.js 22, the wasm32-unknown-unknown target and wasm-bindgen-cli)
+node web/scripts/all.mjs
+
 # tests
 cargo test --workspace
 
@@ -365,6 +383,7 @@ The Linux client is built on Linux after installing the GPUI development package
 | `crates/fr-ssh` | The SSH page |
 | `crates/fr-app` | The client program: windows and workspaces, the sessions page, host management, settings, updates; puts the crates above together |
 | `crates/kuaid` | The resident program `kuaid` and the command line `kuai` for Linux and Windows hosts: runs git, hosts terminal sessions; the command line is in `src/cli/` |
+| `crates/fr-web`, `web/` | The web page: `fr-web` is the core compiled to WebAssembly (shares `fr-core` with the client), `web/` is the UI (TypeScript, Preact, xterm.js); built into `kuaid` and served by its gateway (`crates/kuaid/src/web/`) |
 | `crates/fr-mount` | Maps a directory on a host to a drive letter or folder (WinFsp on Windows, FUSE on Linux) |
 | `tools/` | Packaging, installer script, UI test scripts |
 
