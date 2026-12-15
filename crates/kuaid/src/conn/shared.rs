@@ -90,7 +90,7 @@ impl Shared {
         archive.attach(events.clone());
         let web = crate::web::Web::new(
             workspaces.path().with_file_name("web.json"),
-            workspaces.machine(),
+            workspaces.path().to_path_buf(),
         );
         let shared = Arc::new(Shared {
             terms,
