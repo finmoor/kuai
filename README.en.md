@@ -130,7 +130,7 @@ The Git page is a full graphical Git client, modelled on [Fork](https://fork.dev
 - **Files → Terminal**: open a new terminal in the file's directory
 - <kbd>Ctrl</kbd>+<kbd>&#96;</kbd> switches between the current repository's sessions and the page you were on, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> goes to the Files page, and <kbd>Ctrl</kbd>+<kbd>P</kbd> finds repositories, commands, branches and files
 
-The SSH page is an SSH client: sign in to any host's terminal, browse and transfer files, set up port forwards and quick commands, with no `kuaid` needed on the host.
+The SSH page is an SSH client: sign in to any host's terminal, browse and transfer files, set up port forwards and quick commands, with no `kuaid` needed on the host. SSH hosts, passwords and keys sync across your hosts, and a host that can't be reached directly is reached through another one.
 
 Also: Chinese and English UI, 13 color themes, start at sign-in, several windows for the same host, customizable shortcuts, and one-click updates verified by SHA-256.
 
