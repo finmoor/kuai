@@ -1699,6 +1699,8 @@ impl SshPage {
                 let offline = matches!(state, SshState::Offline);
                 // 经的那台断开了：写它，不写 ssh 报的
                 let lost = brief.as_ref().and_then(|brief| brief.lost.clone());
+                // ssh 报的原因用等宽字，自己写的一句不用
+                let said = matches!(state, SshState::Lost(_)) && lost.is_none();
                 let (title, why): (SharedString, SharedString) = match (state, lost) {
                     (SshState::Lost(_), Some(name)) => {
                         (tr("连接已断开").into(), tf!("{m} 已断开", m = name).into())
@@ -1734,8 +1736,10 @@ impl SshPage {
                         .child(
                             ui::clipped("ssh-lost-why", why)
                                 .flex_1()
-                                .font_family(fr_ui::fonts::mono())
-                                .text_size(ui::text_px(12.))
+                                .when(said, |why| {
+                                    why.font_family(fr_ui::fonts::mono())
+                                        .text_size(ui::text_px(12.))
+                                })
                                 .text_color(muted),
                         )
                         .child(

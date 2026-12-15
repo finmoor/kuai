@@ -1132,7 +1132,6 @@ impl SshPage {
                             .gap(px(6.))
                             .child(
                                 div()
-                                    .flex_1()
                                     .min_w_0()
                                     .truncate()
                                     .text_size(ui::text_px(14.))

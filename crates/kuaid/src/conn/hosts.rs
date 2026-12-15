@@ -192,7 +192,10 @@ fn link_within(
     });
     match rx.recv_timeout(crate::sshx::route::LINK_WAIT) {
         Ok(linked) => linked,
-        Err(_) => bail!(tr("超时")),
+        Err(_) => bail!(tf!(
+            "超时（{n} 秒）",
+            n = crate::sshx::route::LINK_WAIT.as_secs()
+        )),
     }
 }
 

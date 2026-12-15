@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow};
 use fr_core::i18n::tr;
 use fr_core::protocol::{
     Leg, NetOpen, PathTry, RouteAsk, RoutePlan, RouteReport, RouteStep, method as m,
@@ -388,6 +388,7 @@ pub fn connect(host: &str, port: u16, wait: u64) -> Result<TcpStream> {
         .to_socket_addrs()
         .with_context(|| tf!("无法解析 {host}", host))?
         .collect();
+    let timeout = || anyhow!(tf!("超时（{n} 秒）", n = wait.div_ceil(1000)));
     let mut last = anyhow!(tf!("无法解析 {host}", host));
     for addr in addrs {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -396,24 +397,24 @@ pub fn connect(host: &str, port: u16, wait: u64) -> Result<TcpStream> {
         }
         match TcpStream::connect_timeout(&addr, left) {
             Ok(stream) => return Ok(stream),
-            Err(err) => last = anyhow!(said_of(&err)),
+            Err(err) => last = said_of(&err).map_or_else(timeout, |said| anyhow!(said)),
         }
     }
     if Instant::now() >= deadline {
-        bail!(tf!("超时（{n} 秒）", n = wait.div_ceil(1000)));
+        return Err(timeout());
     }
     Err(last)
 }
 
-/// 连不上的原因，写成界面上的一句。
-fn said_of(err: &std::io::Error) -> String {
+/// 连不上的原因，写成界面上的一句；超时是 None（由调用的写明等了几秒）。
+fn said_of(err: &std::io::Error) -> Option<String> {
     use std::io::ErrorKind as K;
-    match err.kind() {
-        K::TimedOut | K::WouldBlock => tr("超时").to_string(),
+    Some(match err.kind() {
+        K::TimedOut | K::WouldBlock => return None,
         K::ConnectionRefused => tr("连接被拒绝").to_string(),
         K::NetworkUnreachable | K::HostUnreachable => tr("网络不可达").to_string(),
         _ => err.to_string(),
-    }
+    })
 }
 
 // ---- kuaid --ssh-via ----

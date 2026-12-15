@@ -1884,7 +1884,7 @@ impl HostForm {
             }
             Some(machine) => (machine.to_string(), tr("已固定")),
         };
-        if machine == DIRECT || Some(machine.as_str()) == me {
+        if machine == DIRECT || Some(&machine) == me.as_ref() {
             return None;
         }
         Some((app.ssh_machine_name(&ssh.home, &machine), note.into()))
