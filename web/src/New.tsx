@@ -8,7 +8,7 @@ import { Avatar } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { toolIcon } from "./Shell";
-import { call, core, go, listed, listedKeys, open, see, termSize, tick, type Call, type Tool } from "./state";
+import { call, core, go, keyed, listed, listedKeys, open, see, termSize, tick, type Call, type Tool } from "./state";
 import { autofocus, fail, input, Item, Popup, reason } from "./ui";
 
 interface PresetView {
@@ -53,7 +53,7 @@ interface Saved {
   termPicks: Record<string, Pick>;
 }
 
-const KEY = "kuai.new";
+const KEY = keyed("kuai.new");
 const NO_PICK: Pick = { model: "", effort: "", mode: "" };
 
 /** 没记过（头一次用）是 null。 */

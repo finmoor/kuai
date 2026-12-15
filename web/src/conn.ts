@@ -69,6 +69,8 @@ export class Conn {
   private closed = false;
   /** kuaid 发问时叫它（没设的当作取消）。 */
   onAsk: ((ask: Ask) => void) | null = null;
+  /** 经这台连的另一台主机断了：kuaid 先说原因（一条 `id` 为 0 的错误），再关连接。 */
+  onDown: ((message: string) => void) | null = null;
   /** 断开时叫一次。`code` 是 WebSocket 的关闭码。 */
   onClose: ((code: number) => void) | null = null;
 
@@ -149,6 +151,10 @@ export class Conn {
     if (head.ask) {
       if (this.onAsk) this.onAsk(head.ask);
       else this.answer(head.ask.id, null);
+      return;
+    }
+    if (head.id === 0 && head.error) {
+      this.onDown?.(head.error.message);
       return;
     }
     const waiting = this.pending.get(head.id);

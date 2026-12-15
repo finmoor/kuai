@@ -1,5 +1,5 @@
 // 登录以后的外壳：标题栏、左栏、主区，照桌面端的布局。
-import { useEffect } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { Me } from "./api";
 import { ArchivePage } from "./Archive";
 import { ChatPane } from "./Chat";
@@ -11,19 +11,27 @@ import { announce, badge, type WaitingRow } from "./notify";
 import { SettingsPage } from "./Settings";
 import {
   archives,
+  call,
   core,
+  generation,
   counts,
+  failure,
   go,
   groups,
+  held,
   link,
   reconnect,
   route,
   rowOf,
   see,
+  servers,
   sessionInfo,
+  switchHost,
   tasks,
   tick,
   updated,
+  via,
+  viaName,
   type Route,
   type SessionGroup,
   type SessionRow,
@@ -31,10 +39,13 @@ import {
 } from "./state";
 import { TasksPage } from "./Tasks";
 import { TermView } from "./Term";
-import { Modal, Notice } from "./ui";
+import { clock, Item, Modal, Notice, Popup } from "./ui";
 
 export function Shell(props: { me: Me }) {
   const at = route.value;
+  // 登录的是 `props.me.host`；看的可以是它名单里的另一台
+  const login = props.me.host;
+  props = via ? { me: { ...props.me, host: viaName() } } : props;
   // 标签页标题：在看什么 · 主机；有要处理的在前面带数字
   useEffect(() => {
     const needs = counts.value.needs;
@@ -60,7 +71,7 @@ export function Shell(props: { me: Me }) {
   }, [beat, at.page === "session" ? at.id : ""]);
   return (
     <>
-      <TitleBar me={props.me} />
+      <TitleBar me={props.me} login={login} />
       {/* 窄屏上一次只显示一栏：在首页是列表，别的页是主区 */}
       <div class={`body ${at.page === "home" ? "at-list" : "at-main"}`}>
         <Side at={at} />
@@ -90,14 +101,54 @@ function pageName(at: Route): string {
   }
 }
 
-function TitleBar(props: { me: Me }) {
+function TitleBar(props: { me: Me; login: string }) {
   const live = link.value.phase === "live";
+  const others = live ? servers.value : [];
   return (
     <div class="tb">
-      <button class="host" title={props.me.user}>
-        <i class={`dot ${live ? "" : "off"}`} />
-        {props.me.host}
-      </button>
+      <Popup
+        align="left"
+        class="hosts"
+        button={(open, toggle) => (
+          <button class={`host ${open ? "open" : ""}`} title={props.me.user} onClick={toggle}>
+            <i class={`dot ${live ? "" : "off"}`} />
+            {props.me.host}
+            <Icon name="down" />
+          </button>
+        )}
+      >
+        {(close) => (
+          <>
+            <Item
+              icon="monitor"
+              text={props.login}
+              on={!via}
+              onClick={() => (via ? switchHost("", "") : close())}
+            />
+            {via && (
+              <Item
+                icon="server"
+                text={props.me.host}
+                note={tf("经 {name}", { name: props.login })}
+                on
+                onClick={close}
+              />
+            )}
+            {others.length > 0 && <h4>{t("经此主机连接")}</h4>}
+            {others.map((server) => (
+              <Item
+                key={server.id}
+                icon="server"
+                text={server.name || server.destination}
+                note={server.name ? server.destination : undefined}
+                onClick={() =>
+                  switchHost(via ? `${via}>${server.id}` : server.id, server.name || server.destination)
+                }
+              />
+            ))}
+          </>
+        )}
+      </Popup>
       <div class="ptabs">
         <button class="ptab on" onClick={() => go("/")}>
           <Icon name="term" />
@@ -119,6 +170,28 @@ function TitleBar(props: { me: Me }) {
 /** 断开、有新版本时主区顶上的一条。 */
 function Banner() {
   const state = link.value;
+  if (via && state.phase === "connecting") {
+    return (
+      <div class="banner info">
+        <i class="spin" />
+        {tf("正在连接 {name}…", { name: viaName() })}
+      </div>
+    );
+  }
+  if (state.phase === "lost" && failure.value) {
+    // 另一台主机连不上：写原因
+    return (
+      <div class="banner">
+        {held.value ? <Icon name="warn" /> : <i class="spin" />}
+        <span class="why" title={failure.value}>
+          {failure.value}
+        </span>
+        <button class="btn" onClick={reconnect}>
+          {t("立即重试")}
+        </button>
+      </div>
+    );
+  }
   if (state.phase === "lost") {
     return (
       <div class="banner">
@@ -168,6 +241,72 @@ function Side(props: { at: Route }) {
           <span class="n">{archives.value.reduce((sum, group) => sum + group.rows.length, 0) || ""}</span>
         </button>
       </div>
+      <Quota />
+    </div>
+  );
+}
+
+interface QuotaRow {
+  name: string;
+  tool: Tool;
+  plan: string;
+  label: string;
+  used: number;
+  high: boolean;
+  windows: { label: string; used: number; resets: number | null }[];
+  error: string;
+}
+
+/** 多久问一次额度（主机那边也存 5 分钟） */
+const QUOTA_POLL = 5 * 60 * 1000;
+
+/** 左栏底部：这台主机上各个订阅已用多少。没有能查额度的程序、没登录的不显示。 */
+function Quota() {
+  const [rows, setRows] = useState<QuotaRow[]>([]);
+  const round = generation.value;
+  useEffect(() => {
+    let gone = false;
+    const load = () => {
+      const host = core();
+      const ask = host?.quota_ask(false);
+      // 预设还没推来：过一会儿再看
+      if (!host || !ask) return false;
+      call("quota.get", JSON.parse(ask) as object).then(
+        (got) => !gone && setRows(JSON.parse(host.quota_rows(JSON.stringify(got))) as QuotaRow[]),
+        () => undefined,
+      );
+      return true;
+    };
+    const early = window.setTimeout(() => load() || window.setTimeout(load, 5000), 1500);
+    const timer = window.setInterval(load, QUOTA_POLL);
+    return () => {
+      gone = true;
+      window.clearTimeout(early);
+      window.clearInterval(timer);
+    };
+  }, [round]);
+  if (rows.length === 0) return null;
+  return (
+    <div class="quota">
+      {rows.map((row) => {
+        const detail = row.windows.map((one) =>
+          [one.label, `${one.used}%`, one.resets ? tf("{time} 重置", { time: clock(one.resets) }) : ""]
+            .filter(Boolean)
+            .join(" · "),
+        );
+        if (row.error) detail.push(row.error);
+        return (
+          <div key={row.name} class="q" title={[row.plan ? `${row.name} · ${row.plan}` : row.name, ...detail].join("\n")}>
+            <b>{row.name}</b>
+            <span class="bar">
+              <i class={row.high ? "hi" : ""} style={{ width: `${Math.min(row.used, 100)}%` }} />
+            </span>
+            <span class="pc">
+              {row.label} {row.used}%
+            </span>
+          </div>
+        );
+      })}
     </div>
   );
 }

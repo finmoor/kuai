@@ -10,6 +10,7 @@
 
 pub mod board;
 pub mod chat;
+pub mod quota;
 pub mod start;
 pub mod tasks;
 
@@ -217,6 +218,17 @@ impl Host {
         let listed: Vec<String> = serde_json::from_str(listed).map_err(bad)?;
         (start::continue_archive(&self.board, archive, listed, cols, rows).map(|call| json(&call)))
             .map_err(bad)
+    }
+
+    /// 问额度要带的参数（`quota.get`）；这台主机上没有能查额度的预设是 `undefined`。
+    pub fn quota_ask(&self, refresh: bool) -> Option<String> {
+        quota::ask(&self.board, refresh).map(|ask| json(&ask))
+    }
+
+    /// `quota.get` 问到的排成行。
+    pub fn quota_rows(&self, result: &str) -> Result<String, JsError> {
+        let got: fr_core::quota::Quota = serde_json::from_str(result).map_err(bad)?;
+        Ok(json(&quota::rows(&got)))
     }
 
     /// 定时任务的一次运行的对话：工作目录和程序；没有这次运行是 `undefined`。

@@ -84,7 +84,7 @@ pub enum Tool {
 
 impl Tool {
     /// 程序表里的一家；通用的 ACP 程序画 AI 程序。
-    fn of(program: Program) -> Tool {
+    pub(crate) fn of(program: Program) -> Tool {
         match program == Program::ACP {
             true => Tool::Agent,
             false => Tool::Program {

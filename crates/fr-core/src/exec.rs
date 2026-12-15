@@ -223,7 +223,7 @@ pub fn wait_kills(limit: Duration) {
             .1
             .wait_timeout_while(count, limit, |count| *count > 0);
     }
-    #[cfg(unix)]
+    #[cfg(not(windows))]
     let _ = limit;
 }
 
