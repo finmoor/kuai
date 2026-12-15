@@ -1,0 +1,518 @@
+//! 新建会话、继续归档：照 `fr-mobile/src/start.rs`、`manage.rs` 改写的。这里不碰连接：要问主机的由界面
+//! 去问，这里只管说「问什么」（方法名和参数）和把问到的结果算成界面要的。
+//!
+//! - 对话：运行 Claude Code、Codex、OpenCode、Antigravity CLI 的预设才能开（kuaid 直接驱动）；模型、
+//!   思考深度、模式列程序报的（`chat.caps`）。
+//! - 终端：照预设开，命令照定时任务的拼法（[`task::compose`]）带上模型、思考深度；写了第一句话的由
+//!   kuaid 在程序起来后输入。不选预设是只开 shell。
+//! - 不选仓库：请主机建一个临时目录（`session.dir`）。会话的名字（键）取这个目录里没用过的最小序号，
+//!   终端和对话一起排。
+
+use anyhow::{Result, anyhow};
+use fr_core::agent;
+use fr_core::i18n::tr;
+use fr_core::preset::{self, Preset};
+use fr_core::program::Program;
+use fr_core::protocol::{Archived, SessionStart, TermLaunch, TermOpen, method as m};
+use fr_core::session_name::split_key;
+use fr_core::task::{self, Confirm, EFFORTS};
+use fr_core::tasks::{ModelAsk, ModelList, SessionDirAsk};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::board::{Board, RepoView, Tool, tool_named};
+use crate::chat::{ModeView, ModelView, mode_view, model_view};
+
+/// 新建页的选项。上次选的由界面记在浏览器里。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NewForm {
+    /// 主机上的预设，按排的先后（隐藏了的不列）
+    pub presets: Vec<PresetView>,
+    pub repos: Vec<RepoView>,
+    /// 主机上的工作区（筛仓库用）
+    pub workspaces: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PresetView {
+    pub id: String,
+    pub name: String,
+    pub tool: Tool,
+    /// 能开成对话
+    pub chat: bool,
+    /// 开成终端时能选模型、思考深度
+    pub term_model: bool,
+}
+
+/// 能选的模型。
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ModelChoices {
+    pub models: Vec<ModelView>,
+    /// 模型选「默认」时能选的思考深度
+    pub efforts: Vec<String>,
+    /// 能选的权限模式（开对话、程序能切的有两种以上时）；`mode`：没选时用的
+    pub modes: Vec<ModeView>,
+    pub mode: String,
+}
+
+/// 「开始」。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct NewRequest {
+    pub chat: bool,
+    /// 预设；空着是只开 shell（只能开终端）
+    #[serde(default)]
+    pub preset: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub effort: String,
+    /// 权限模式（对话）；空着是 [`ModelChoices::mode`]
+    #[serde(default)]
+    pub mode: String,
+    /// 第一句话（可以空）
+    #[serde(default)]
+    pub text: String,
+    /// 第一句话附的图（对话）
+    #[serde(default)]
+    pub images: Vec<agent::NewImage>,
+}
+
+/// 要界面去调的一个方法。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Call {
+    pub method: &'static str,
+    pub params: Value,
+}
+
+/// 模型从哪来：直接就有，或者要问主机（问到的交给 [`models_from`]）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ModelSource {
+    Ready { choices: ModelChoices },
+    Ask { call: Call },
+}
+
+/// 新建页列哪些预设：显示着的，右键菜单里在后台跑的不算。
+fn listed(presets: Vec<Preset>) -> Vec<Preset> {
+    presets
+        .into_iter()
+        .filter(|preset| preset.shown && !preset.background)
+        .collect()
+}
+
+/// 开成终端时能不能指定模型、思考深度（[`Program::term_model`]，同电脑版）。
+fn term_takes_model(program: Option<Program>) -> bool {
+    program.is_some_and(Program::term_model)
+}
+
+/// 终端能选的思考深度：模型名里已经带着档位的（Antigravity CLI）不另选。
+fn term_efforts(program: Program, model: &str) -> Vec<String> {
+    match program.effort_in_model(model) {
+        Some(_) => Vec::new(),
+        None => std::iter::once("")
+            .chain(EFFORTS)
+            .map(str::to_string)
+            .collect(),
+    }
+}
+
+/// `dir` 里下一个空着的序号（Windows 路径不分大小写、两种斜杠一样）。
+pub(crate) fn next_number(keys: &[String], dir: &str) -> u32 {
+    let windows = dir.as_bytes().get(1) == Some(&b':');
+    let norm = |path: &str| {
+        let path = path.replace('\\', "/");
+        let path = path.trim_end_matches('/').to_string();
+        match windows {
+            true => path.to_lowercase(),
+            false => path,
+        }
+    };
+    let used: Vec<u32> = keys
+        .iter()
+        .map(|key| split_key(key))
+        .filter(|(path, _)| norm(path) == norm(dir))
+        .map(|(_, number)| number)
+        .collect();
+    (1..).find(|n| !used.contains(n)).unwrap_or(1)
+}
+
+fn preset_of(board: &Board, id: &str) -> Result<Option<Preset>> {
+    if id.is_empty() {
+        return Ok(None);
+    }
+    preset::resolved(board.store())
+        .into_iter()
+        .find(|preset| preset.id == id)
+        .map(Some)
+        .ok_or_else(|| anyhow!(tr("未找到预设").to_string()))
+}
+
+pub fn new_form(board: &Board) -> NewForm {
+    let store = board.store();
+    let presets = listed(preset::resolved(store))
+        .iter()
+        .map(|preset| PresetView {
+            id: preset.id.clone(),
+            name: preset.name.clone(),
+            tool: tool_named(&preset::program_of(&preset.command)).unwrap_or(Tool::Command),
+            chat: preset.chat_program().is_some(),
+            term_model: term_takes_model(Program::with_args(&preset.command)),
+        })
+        .collect();
+    NewForm {
+        presets,
+        workspaces: store.workspaces.iter().map(|ws| ws.name.clone()).collect(),
+        repos: board.repo_views(),
+    }
+}
+
+/// 预设能选的模型：开对话列程序报的，开终端列主机上读到的（Claude Code 是内置的别名）。
+pub fn models(board: &Board, preset: &str, chat: bool, refresh: bool) -> Result<ModelSource> {
+    let preset = preset_of(board, preset)?.ok_or_else(|| anyhow!(tr("未选择程序").to_string()))?;
+    if chat {
+        let agent = (preset.chat_program())
+            .ok_or_else(|| anyhow!(tr("此程序只能在终端中运行").to_string()))?;
+        let ask = agent::CapsAsk {
+            agent,
+            command: preset.chat_command(),
+            refresh,
+        };
+        return Ok(ModelSource::Ask {
+            call: Call {
+                method: m::CHAT_CAPS,
+                params: json!(ask),
+            },
+        });
+    }
+    let Some(program) = Program::with_args(&preset.command).filter(|program| program.term_model())
+    else {
+        return Ok(ModelSource::Ready {
+            choices: ModelChoices::default(),
+        });
+    };
+    if !program.lists_models() {
+        let models = fr_core::task_text::claude_aliases()
+            .iter()
+            .map(|(id, name, group)| ModelView {
+                id: id.to_string(),
+                name: name.to_string(),
+                detail: group.to_string(),
+                efforts: term_efforts(program, id),
+                default: false,
+            })
+            .collect();
+        return Ok(ModelSource::Ready {
+            choices: ModelChoices {
+                models,
+                efforts: term_efforts(program, ""),
+                ..ModelChoices::default()
+            },
+        });
+    }
+    let ask = ModelAsk {
+        command: preset.command.clone(),
+        refresh,
+    };
+    Ok(ModelSource::Ask {
+        call: Call {
+            method: m::MODELS_LIST,
+            params: json!(ask),
+        },
+    })
+}
+
+/// [`models`] 叫去问的，问到了：算成能选的。
+pub fn models_from(board: &Board, preset: &str, chat: bool, result: Value) -> Result<ModelChoices> {
+    let preset = preset_of(board, preset)?.ok_or_else(|| anyhow!(tr("未选择程序").to_string()))?;
+    if chat {
+        let agent = (preset.chat_program())
+            .ok_or_else(|| anyhow!(tr("此程序只能在终端中运行").to_string()))?;
+        let caps: agent::Caps = serde_json::from_value(result)?;
+        let models: Vec<ModelView> = caps.models.iter().map(model_view).collect();
+        let efforts = (models.iter())
+            .find(|model| model.default)
+            .or(models.first())
+            .map(|model| model.efforts.clone())
+            .unwrap_or_default();
+        let modes: Vec<_> = (fr_core::agent_view::MODES.iter())
+            .filter(|mode| caps.modes.iter().any(|m| m.id == mode.id))
+            .map(|mode| mode_view(agent, mode.id))
+            .collect();
+        let (modes, mode) = match modes.len() > 1 {
+            true => (modes, agent::open_mode(agent, &caps.modes).to_string()),
+            false => (Vec::new(), String::new()),
+        };
+        return Ok(ModelChoices {
+            models,
+            efforts,
+            modes,
+            mode,
+        });
+    }
+    let program =
+        Program::with_args(&preset.command).ok_or_else(|| anyhow!(tr("未选择程序").to_string()))?;
+    let list: ModelList = serde_json::from_value(result)?;
+    let models = (list.models.iter())
+        .map(|model| ModelView {
+            id: model.id.clone(),
+            name: match model.name.is_empty() {
+                true => model.id.clone(),
+                false => model.name.clone(),
+            },
+            detail: String::new(),
+            efforts: term_efforts(program, &model.id),
+            default: false,
+        })
+        .collect();
+    Ok(ModelChoices {
+        models,
+        efforts: term_efforts(program, ""),
+        ..ModelChoices::default()
+    })
+}
+
+/// 不选仓库：请主机建一个临时目录。
+pub fn dir_ask(board: &Board, preset: &str) -> Result<Call> {
+    let command = preset_of(board, preset)?
+        .map(|preset| preset.command.trim().to_string())
+        .unwrap_or_default();
+    Ok(Call {
+        method: m::SESSION_DIR,
+        params: json!(SessionDirAsk { command }),
+    })
+}
+
+/// 开始：在 `dir` 里开。`listed`：主机现在的会话的名字（`session.list` 问来的），和列表里的一起排序号。
+/// `cols`、`rows`：终端开多大。
+pub fn start(
+    board: &Board,
+    request: &NewRequest,
+    dir: &str,
+    listed: Vec<String>,
+    cols: u16,
+    rows: u16,
+) -> Result<Call> {
+    let preset = preset_of(board, &request.preset)?;
+    let agent = preset.as_ref().and_then(Preset::chat_program);
+    let command = preset
+        .as_ref()
+        .map(|preset| preset.command.trim().to_string())
+        .unwrap_or_default();
+    let text = request.text.trim().to_string();
+    let dir = dir.replace('\\', "/");
+    let mut keys = listed;
+    keys.extend(board.keys());
+    let key = task::term_key(&dir, next_number(&keys, &dir));
+    if let (true, Some(agent)) = (request.chat, agent) {
+        let open = agent::Open {
+            agent,
+            command: preset
+                .as_ref()
+                .map(Preset::chat_command)
+                .unwrap_or_default(),
+            key,
+            cwd: dir,
+            model: request.model.clone(),
+            effort: request.effort.clone(),
+            mode: request.mode.clone(),
+            text,
+            images: request.images.clone(),
+            ..agent::Open::default()
+        };
+        return Ok(Call {
+            method: m::CHAT_OPEN,
+            params: json!(open),
+        });
+    }
+    let program = Program::with_args(&command);
+    let (model, effort) = match term_takes_model(program) {
+        true => {
+            let in_model = program.and_then(|p| p.effort_in_model(&request.model));
+            (
+                request.model.as_str(),
+                match in_model {
+                    Some(_) => "",
+                    None => request.effort.as_str(),
+                },
+            )
+        }
+        false => ("", ""),
+    };
+    let launch = preset.as_ref().map(|preset| TermLaunch {
+        launch: task::compose(&preset.command, program, model, effort, Confirm::default()),
+        prompt: text.clone(),
+        // 命令里的仓库变量由 kuaid 照仓库换掉（电脑上开终端也是）
+        repo_vars: fr_core::preset::repo_vars_in(&preset.command),
+    });
+    let start = preset
+        .as_ref()
+        .zip(launch.as_ref())
+        .map(|(preset, launch)| SessionStart {
+            command: launch.launch.command.clone(),
+            ..SessionStart::of(preset)
+        });
+    let open = TermOpen {
+        key,
+        cwd: dir,
+        cols,
+        rows,
+        launch,
+        start,
+        ..TermOpen::default()
+    };
+    Ok(Call {
+        method: m::TERM_OPEN,
+        params: json!(open),
+    })
+}
+
+/// 这条归档能不能「继续」（对话会话、记着 AI 程序会话号的终端）。
+pub(crate) fn can_continue(info: &Archived) -> bool {
+    info.agent.is_some()
+        || info.resume.as_deref().is_some_and(|id| {
+            fr_core::preset::resume_command(&info.program, &info.program, id).is_some()
+        })
+}
+
+/// 继续：在原目录新开一个会话接着原来的对话。归档由 kuaid 在接上后删掉。
+pub fn continue_archive(
+    board: &Board,
+    archive: &str,
+    listed: Vec<String>,
+    cols: u16,
+    rows: u16,
+) -> Result<Call> {
+    let no = || anyhow!(tr("此归档无法继续").to_string());
+    let info = (board.archive(archive)).ok_or_else(|| anyhow!(tr("归档已不存在").to_string()))?;
+    let dir = match split_key(&info.key).0 {
+        "" => info.cwd.clone(),
+        dir => dir.to_string(),
+    };
+    let mut keys = listed;
+    keys.extend(board.keys());
+    let key = task::term_key(&dir, next_number(&keys, &dir));
+    if let Some(agent) = info.agent {
+        let open = agent::Open {
+            agent,
+            key,
+            cwd: info.cwd.clone(),
+            archive: info.id.clone(),
+            ..Default::default()
+        };
+        return Ok(Call {
+            method: m::CHAT_OPEN,
+            params: json!(open),
+        });
+    }
+    let id = (info.resume.as_deref())
+        .filter(|id| fr_core::claude_code::valid_session(id))
+        .ok_or_else(no)?;
+    let presets = preset::resolved(board.store());
+    let start = fr_core::session_name::program_start(std::slice::from_ref(&info.program), &presets)
+        .ok_or_else(no)?;
+    let command =
+        fr_core::preset::resume_command(&info.program, &start.command, id).ok_or_else(no)?;
+    let open = TermOpen {
+        key,
+        cwd: info.cwd.clone(),
+        cols,
+        rows,
+        launch: Some(TermLaunch {
+            launch: task::Launch {
+                command: command.clone(),
+                prompt: task::PromptVia::Paste,
+                prompt_flag: String::new(),
+                exits: false,
+            },
+            prompt: String::new(),
+            repo_vars: false,
+        }),
+        start: Some(SessionStart { command, ..start }),
+        archive: Some(info.id.clone()),
+        ..Default::default()
+    };
+    Ok(Call {
+        method: m::TERM_OPEN,
+        params: json!(open),
+    })
+}
+
+/// 会话的「⋯」里有什么。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SessionActions {
+    /// 跑着 AI 程序（有「不自动休眠」）
+    pub ai: bool,
+    pub no_sleep: bool,
+    /// 会话所在的仓库或目录；临时会话是空的
+    pub dir: String,
+    /// 起的名字（归档时带上）；没起是空的
+    pub name: String,
+}
+
+/// `sleeps`：主机会让闲着的 AI 会话休眠（能力 `term_sleep`）。
+pub fn session_actions(board: &Board, session: &str, sleeps: bool) -> Option<SessionActions> {
+    board.info(session).map(|info| SessionActions {
+        // 和电脑版一样：对话会话、跑着 AI 程序的终端、休眠了的
+        ai: sleeps
+            && (info.agent.is_some()
+                || info.slept.is_some()
+                || matches!(
+                    fr_core::session_state::kind_of_info(info),
+                    fr_core::session_state::Kind::Agent(_)
+                )),
+        no_sleep: info.no_sleep,
+        dir: match split_key(&info.key).0 {
+            path if fr_core::protocol::is_session_dir(path) => String::new(),
+            path => path.to_string(),
+        },
+        name: info.name.clone(),
+    })
+}
+
+/// 定时任务的一次运行的对话在哪看：工作目录和程序（[`crate::Chat::fill`] 用）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RunChat {
+    pub cwd: String,
+    pub agent: Option<Program>,
+}
+
+pub fn run_chat(board: &Board, run: &str) -> Option<RunChat> {
+    let run = board.task_run(run)?;
+    let task = board.task_def(&run.task);
+    Some(RunChat {
+        cwd: (run.worktree.clone()).unwrap_or_else(|| match run.repo.is_empty() {
+            false => run.repo.clone(),
+            true => task.map(|task| task.repo.clone()).unwrap_or_default(),
+        }),
+        agent: fr_core::tasks::continue_target(run)
+            .ok()
+            .map(|(agent, _)| agent),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 序号_取没用过的最小的() {
+        let keys = vec![
+            task::term_key("/srv/app", 1),
+            task::term_key("/srv/app", 3),
+            task::term_key("/srv/other", 2),
+        ];
+        assert_eq!(next_number(&keys, "/srv/app"), 2);
+        assert_eq!(next_number(&keys, "/srv/app/"), 2);
+        assert_eq!(next_number(&keys, "/srv/new"), 1);
+        let keys = vec![task::term_key("C:/Work/App", 1)];
+        assert_eq!(next_number(&keys, "c:\\work\\app"), 2, "Windows 不分大小写");
+    }
+
+    #[test]
+    fn 终端能选的思考深度() {
+        assert_eq!(term_efforts(Program::CODEX, "gpt-6.2-sol")[0], "");
+        assert!(term_efforts(Program::AGY, "gemini-4-hydrogen-high").is_empty());
+        assert!(term_takes_model(Some(Program::CLAUDE)));
+        assert!(!term_takes_model(Some(Program::OPENCODE)));
+    }
+}

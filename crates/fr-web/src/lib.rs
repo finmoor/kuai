@@ -10,6 +10,7 @@
 
 pub mod board;
 pub mod chat;
+pub mod start;
 pub mod tasks;
 
 use std::collections::HashMap;
@@ -52,6 +53,12 @@ pub fn core_version() -> String {
 #[wasm_bindgen]
 pub fn method_allowed(method: &str) -> bool {
     fr_core::web::method_allowed(method)
+}
+
+/// 思考深度的编号写成字（空的是「默认」）。
+#[wasm_bindgen]
+pub fn effort_name(level: &str) -> String {
+    fr_core::task_text::effort_label(level)
 }
 
 /// 一台主机。
@@ -155,6 +162,83 @@ impl Host {
     pub fn session(&self, id: &str) -> Option<String> {
         self.board.info(id).map(json)
     }
+
+    /// 会话的「⋯」里有什么。`sleeps`：主机有能力 `term_sleep`。
+    pub fn session_actions(&self, id: &str, sleeps: bool) -> Option<String> {
+        start::session_actions(&self.board, id, sleeps).map(|actions| json(&actions))
+    }
+
+    /// 新建页的选项：预设、仓库、工作区。
+    pub fn new_form(&self) -> String {
+        json(&start::new_form(&self.board))
+    }
+
+    /// 预设能选的模型从哪来：`{kind: "ready", choices}`，或者 `{kind: "ask", call}` 要界面去问，问到的
+    /// 交给 [`Host::models_from`]。
+    pub fn models(&self, preset: &str, chat: bool, refresh: bool) -> Result<String, JsError> {
+        (start::models(&self.board, preset, chat, refresh).map(|source| json(&source))).map_err(bad)
+    }
+
+    pub fn models_from(&self, preset: &str, chat: bool, result: &str) -> Result<String, JsError> {
+        let result = serde_json::from_str(result).map_err(bad)?;
+        (start::models_from(&self.board, preset, chat, result).map(|choices| json(&choices)))
+            .map_err(bad)
+    }
+
+    /// 不选仓库时请主机建临时目录要调的。
+    pub fn dir_ask(&self, preset: &str) -> Result<String, JsError> {
+        (start::dir_ask(&self.board, preset).map(|call| json(&call))).map_err(bad)
+    }
+
+    /// 「开始」要调的（`chat.open` 或 `term.open`）。`request`：[`start::NewRequest`]；`dir`：仓库、目录
+    /// （不选仓库的是主机刚建的）；`listed`：`session.list` 问来的各会话的 `key`（JSON 数组）。
+    pub fn start(
+        &self,
+        request: &str,
+        dir: &str,
+        listed: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<String, JsError> {
+        let request: start::NewRequest = serde_json::from_str(request).map_err(bad)?;
+        let listed: Vec<String> = serde_json::from_str(listed).map_err(bad)?;
+        (start::start(&self.board, &request, dir, listed, cols, rows).map(|call| json(&call)))
+            .map_err(bad)
+    }
+
+    /// 「继续」一条归档要调的。
+    pub fn continue_archive(
+        &self,
+        archive: &str,
+        listed: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<String, JsError> {
+        let listed: Vec<String> = serde_json::from_str(listed).map_err(bad)?;
+        (start::continue_archive(&self.board, archive, listed, cols, rows).map(|call| json(&call)))
+            .map_err(bad)
+    }
+
+    /// 定时任务的一次运行的对话：工作目录和程序；没有这次运行是 `undefined`。
+    pub fn run_chat(&self, run: &str) -> Option<String> {
+        start::run_chat(&self.board, run).map(|chat| json(&chat))
+    }
+
+    /// 一次运行存下的画面多大（没记的是 120×36）：`[列, 行]`。
+    pub fn run_size(&self, run: &str) -> Vec<u16> {
+        match (self.board.task_run(run)).filter(|run| run.cols > 0 && run.rows > 0) {
+            Some(run) => vec![run.cols, run.rows],
+            None => vec![120, 36],
+        }
+    }
+
+    /// 一条归档存下的画面多大（没记的是 120×36）：`[列, 行]`。
+    pub fn archive_size(&self, archive: &str) -> Vec<u16> {
+        match (self.board.archive(archive)).filter(|info| info.cols > 0 && info.rows > 0) {
+            Some(info) => vec![info.cols, info.rows],
+            None => vec![120, 36],
+        }
+    }
 }
 
 impl Host {
@@ -244,15 +328,44 @@ impl Chat {
         self.state.pending = text.map(|text| (text, Instant::now()));
     }
 
-    /// `chat.watch` 推来的一条（[`fr_core::agent::Event`]）。
-    pub fn event(&mut self, text: &str) -> Result<(), JsError> {
-        let event: fr_core::agent::Event = serde_json::from_str(text).map_err(bad)?;
-        if let fr_core::agent::Event::Snapshot(snapshot) = &event
-            && snapshot.now > 0
-        {
-            self.state.skew = snapshot.now as i64 - board::now_ms() as i64;
+    /// `chat.watch` 推来的一块（`{"events": [...]}`，每件是 [`fr_core::agent::Event`]）。
+    pub fn feed(&mut self, chunk: &str) -> Result<(), JsError> {
+        #[derive(serde::Deserialize)]
+        struct Chunk {
+            #[serde(default)]
+            events: Vec<fr_core::agent::Event>,
         }
-        self.state.chat.apply(event);
+        let chunk: Chunk = serde_json::from_str(chunk).map_err(bad)?;
+        for event in chunk.events {
+            if let fr_core::agent::Event::Snapshot(snapshot) = &event
+                && snapshot.now > 0
+            {
+                self.state.skew = snapshot.now as i64 - board::now_ms() as i64;
+            }
+            self.state.chat.apply(event);
+        }
+        Ok(())
+    }
+
+    /// 只看的一段对话（定时任务的一次运行，`task.turn` 读来的各条）：当成一份闲着的会话。`agent`：
+    /// [`Host::run_chat`] 给的程序（JSON，没有是 `null`）。
+    pub fn fill(&mut self, agent: &str, items: &str) -> Result<(), JsError> {
+        let agent: Option<fr_core::program::Program> = serde_json::from_str(agent).map_err(bad)?;
+        let items: Vec<fr_core::agent::Item> = serde_json::from_str(items).map_err(bad)?;
+        let mut info = fr_core::agent::Info {
+            status: fr_core::agent::Status::Idle,
+            cwd: self.state.cwd.clone(),
+            ..Default::default()
+        };
+        if let Some(agent) = agent {
+            info.agent = agent;
+        }
+        let snapshot = fr_core::agent::Snapshot {
+            info,
+            items,
+            ..Default::default()
+        };
+        (self.state.chat).apply(fr_core::agent::Event::Snapshot(Box::new(snapshot)));
         Ok(())
     }
 

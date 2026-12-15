@@ -178,6 +178,11 @@ pub struct ArchivedRow {
     pub ended: u64,
     /// 为什么归档的
     pub reason: String,
+    /// 原来的会话编号（对话会话的归档用它 `chat.watch`）、工作目录
+    pub term: String,
+    pub cwd: String,
+    /// 能「继续」
+    pub resume: bool,
 }
 
 /// 一个会话和按收到时倒推的时刻。
@@ -268,11 +273,6 @@ impl Board {
 
     pub fn set_machine(&mut self, machine: String) {
         self.machine = machine;
-    }
-
-    /// 主机的机器标识；还没连上过是空的。
-    pub(crate) fn machine(&self) -> &str {
-        &self.machine
     }
 
     pub fn seen(&self) -> &HashMap<String, u64> {
@@ -705,11 +705,6 @@ impl Board {
         groups
     }
 
-    /// 列表里全部会话（终端、对话、SSH，定时任务开的也算）。
-    pub(crate) fn infos(&self) -> impl Iterator<Item = &TermInfo> {
-        self.listed.iter().map(|item| &item.info)
-    }
-
     /// 列表里全部会话的名字（终端、对话，定时任务开的也算）。
     pub(crate) fn keys(&self) -> Vec<String> {
         self.listed
@@ -900,5 +895,8 @@ fn archived_row(info: &Archived) -> ArchivedRow {
         title,
         ended: info.ended,
         reason: info.reason_text().unwrap_or_default(),
+        term: info.term.clone(),
+        cwd: info.cwd.clone(),
+        resume: crate::start::can_continue(info),
     }
 }

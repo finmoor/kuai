@@ -1,6 +1,7 @@
 import { render } from "preact";
 import "./styles.css";
 import "./app.css";
+import "./chat.css";
 import { Login } from "./Login";
 import { Shell } from "./Shell";
 import { account, start } from "./state";

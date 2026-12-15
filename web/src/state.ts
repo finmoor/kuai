@@ -4,7 +4,7 @@ import { computed, signal } from "@preact/signals";
 import init, { Host, set_lang } from "./core/fr_web";
 import wasmUrl from "./core/fr_web_bg.wasm?url";
 import { whoami, type Guest, type Me } from "./api";
-import { Conn } from "./conn";
+import { Conn, Disconnected } from "./conn";
 import { lang } from "./i18n";
 
 // ---------- 核心给的数据 ----------
@@ -87,6 +87,104 @@ export function handshake(): Hello | null {
   return hello;
 }
 
+/** 主机有没有这项能力（握手时报的）。 */
+export function can(capability: string): boolean {
+  return hello?.capabilities.includes(capability) ?? false;
+}
+
+/** 核心里的这台主机；还没连上过是 null。 */
+export function core(): Host | null {
+  return host;
+}
+
+/** 调一个方法；没连着是 reject。 */
+export function call<T = unknown>(method: string, params: object = {}): Promise<T> {
+  const live = connection();
+  if (!live) return Promise.reject(new Disconnected());
+  return live.call<T>(method, params);
+}
+
+/** 核心说要调的一个方法（`{method, params}`）。 */
+export interface Call {
+  method: string;
+  params: object;
+}
+
+/** 列表里的一个会话（`TermInfo` 里界面用得到的）。 */
+export interface TermInfo {
+  id: string;
+  key: string;
+  cwd: string;
+  name: string;
+  no_sleep?: boolean;
+}
+
+export function sessionInfo(id: string): TermInfo | null {
+  const text = host?.session(id);
+  return text ? (JSON.parse(text) as TermInfo) : null;
+}
+
+/** 会话的「⋯」里有什么。 */
+export interface SessionActions {
+  ai: boolean;
+  no_sleep: boolean;
+  dir: string;
+  name: string;
+}
+
+export function sessionActions(id: string): SessionActions | null {
+  const text = host?.session_actions(id, can("term_sleep"));
+  return text ? (JSON.parse(text) as SessionActions) : null;
+}
+
+/** 主机现在所有会话的名字（开新会话排序号用）。 */
+export async function listedKeys(): Promise<string> {
+  const list = await call<{ items: { key: string }[] }>("session.list");
+  return JSON.stringify(list.items.map((info) => info.key));
+}
+
+/** 开一个会话（核心给的 `chat.open` 或 `term.open`），返回它的编号。终端拿到编号就放下流，界面另外接上。 */
+export function open(what: Call): Promise<string> {
+  const live = connection();
+  if (!live) return Promise.reject(new Disconnected());
+  if (what.method !== "term.open") {
+    return live.call<{ id: string }>(what.method, what.params).then((opened) => opened.id);
+  }
+  return new Promise((resolve, reject) => {
+    let got = false;
+    const stream = live.stream(what.method, what.params, (head) => {
+      const term = (head.result as { term?: string } | undefined)?.term;
+      if (term && !got) {
+        got = true;
+        stream.cancel();
+        resolve(term);
+      }
+    });
+    stream.done.then(
+      () => !got && reject(new Error("no session")),
+      (err: Error) => !got && reject(err),
+    );
+  });
+}
+
+/** 列表里出现这个会话再往下走（标题、图标照列表里的），最多等 5 秒。 */
+export async function listed(id: string): Promise<void> {
+  const until = Date.now() + 5000;
+  while (Date.now() < until && !host?.session(id)) {
+    await new Promise((done) => window.setTimeout(done, 100));
+  }
+}
+
+/** 终端开多大：照上次终端页的大小，没开过的按窗口估。 */
+export function termSize(): { cols: number; rows: number } {
+  const saved = (localStorage.getItem("kuai.term.view") ?? "").split("x").map(Number);
+  if (saved.length === 2 && saved[0] > 0 && saved[1] > 0) return { cols: saved[0], rows: saved[1] };
+  return {
+    cols: Math.max(80, Math.floor((window.innerWidth - 330) / 8.4)),
+    rows: Math.max(24, Math.floor((window.innerHeight - 130) / 17)),
+  };
+}
+
 const SEEN = "kuai.seen";
 
 function bump(): void {
@@ -111,12 +209,95 @@ export const counts = computed<{ needs: number; unread: number }>(() => {
 
 /** 这个会话在列表里的那一行。 */
 export function rowOf(id: string): SessionRow | undefined {
-  for (const group of groups.value) {
-    const row = group.sessions.find((row) => row.id === id);
+  return groupOf(id)?.sessions.find((row) => row.id === id);
+}
+
+/** 这个会话在哪一组（仓库、目录、临时会话）。 */
+export function groupOf(id: string): SessionGroup | undefined {
+  return groups.value.find((group) => group.sessions.some((row) => row.id === id));
+}
+
+export interface ArchivedRow {
+  id: string;
+  chat: boolean;
+  tool: Tool;
+  title: string;
+  ended: number;
+  reason: string;
+  term: string;
+  cwd: string;
+  resume: boolean;
+}
+
+export interface ArchiveGroup {
+  key: string;
+  kind: SessionGroup["kind"];
+  name: string;
+  rows: ArchivedRow[];
+}
+
+/** 归档，按仓库分组。 */
+export const archives = computed<ArchiveGroup[]>(() => {
+  void tick.value;
+  void lang.value;
+  return host ? (JSON.parse(host.archive_groups()) as ArchiveGroup[]) : [];
+});
+
+export function archiveOf(id: string): ArchivedRow | undefined {
+  for (const group of archives.value) {
+    const row = group.rows.find((row) => row.id === id);
     if (row) return row;
   }
   return undefined;
 }
+
+export type RunState =
+  | "running"
+  | "asking"
+  | "done"
+  | "ended"
+  | "unknown"
+  | "detached"
+  | "skipped"
+  | "failed"
+  | "proxy";
+
+export interface RunView {
+  id: string;
+  at: string;
+  state: RunState;
+  label: string;
+  attention: boolean;
+  took: string;
+  last: string;
+  term: string | null;
+  screen: boolean;
+  answer: boolean;
+  can_continue: boolean;
+  no_continue: string;
+  chat: string | null;
+}
+
+export interface TaskView {
+  id: string;
+  name: string;
+  prompt: string;
+  enabled: boolean;
+  schedule: string;
+  place: string;
+  program: string;
+  tool: Tool;
+  next: string;
+  attention: number;
+  runs: RunView[];
+}
+
+/** 定时任务。 */
+export const tasks = computed<TaskView[]>(() => {
+  void tick.value;
+  void lang.value;
+  return host ? (JSON.parse(host.tasks()) as TaskView[]) : [];
+});
 
 /** 在这个浏览器里看了这个会话。 */
 export function see(id: string): void {
@@ -219,22 +400,23 @@ export async function enter(): Promise<void> {
 export type Route =
   | { page: "home" }
   | { page: "session"; id: string }
-  | { page: "new" }
-  | { page: "tasks" }
-  | { page: "archive" }
+  | { page: "new"; dir?: string }
+  | { page: "tasks"; task?: string; run?: string }
+  | { page: "archive"; id?: string }
   | { page: "settings" };
 
-function parse(path: string): Route {
+function parse(address: string): Route {
+  const [path, query = ""] = address.split("?");
   const parts = path.split("/").filter(Boolean).map(decodeURIComponent);
   switch (parts[0]) {
     case "s":
       return parts[1] ? { page: "session", id: parts[1] } : { page: "home" };
     case "new":
-      return { page: "new" };
+      return { page: "new", dir: new URLSearchParams(query).get("dir") ?? undefined };
     case "tasks":
-      return { page: "tasks" };
+      return { page: "tasks", task: parts[1], run: parts[2] };
     case "archive":
-      return { page: "archive" };
+      return { page: "archive", id: parts[1] };
     case "settings":
       return { page: "settings" };
     default:
@@ -242,13 +424,13 @@ function parse(path: string): Route {
   }
 }
 
-export const route = signal<Route>(parse(location.pathname));
+export const route = signal<Route>(parse(location.pathname + location.search));
 
-window.addEventListener("popstate", () => (route.value = parse(location.pathname)));
+window.addEventListener("popstate", () => (route.value = parse(location.pathname + location.search)));
 
 /** 换一页。每一页有自己的网址，后退前进用浏览器的。 */
 export function go(path: string, replace = false): void {
-  if (path !== location.pathname) {
+  if (path !== location.pathname + location.search) {
     if (replace) history.replaceState(null, "", path);
     else history.pushState(null, "", path);
   }

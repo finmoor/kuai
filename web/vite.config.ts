@@ -61,6 +61,7 @@ function english(): Plugin {
 const gateway = process.env.KUAI_WEB ?? "http://127.0.0.1:5824";
 const forward = {
   target: gateway,
+  changeOrigin: true,
   headers: { origin: gateway },
 };
 

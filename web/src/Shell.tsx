@@ -1,9 +1,17 @@
 // 登录以后的外壳：标题栏、左栏、主区，照桌面端的布局。
 import { useEffect } from "preact/hooks";
 import type { Me } from "./api";
+import { ArchivePage } from "./Archive";
+import { ChatPane } from "./Chat";
+import { Avatar, groupName, SessionHead } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { NewPage } from "./New";
+import { announce, badge, type WaitingRow } from "./notify";
+import { SettingsPage } from "./Settings";
 import {
+  archives,
+  core,
   counts,
   go,
   groups,
@@ -12,13 +20,18 @@ import {
   route,
   rowOf,
   see,
+  sessionInfo,
+  tasks,
+  tick,
   updated,
   type Route,
   type SessionGroup,
   type SessionRow,
   type Tool,
 } from "./state";
+import { TasksPage } from "./Tasks";
 import { TermView } from "./Term";
+import { Modal, Notice } from "./ui";
 
 export function Shell(props: { me: Me }) {
   const at = route.value;
@@ -28,17 +41,36 @@ export function Shell(props: { me: Me }) {
     const what = at.page === "session" ? (rowOf(at.id)?.title ?? "") : pageName(at);
     const name = [what, props.me.host].filter(Boolean).join(" · ");
     document.title = needs > 0 ? `(${needs}) ${name}` : name;
+    badge(needs);
   });
+  // 要处理的：发通知（设置里开了的话）
+  const beat = tick.value;
+  useEffect(() => {
+    const host = core();
+    if (!host) return;
+    const rows = JSON.parse(host.waiting("", props.me.host)) as WaitingRow[];
+    announce(rows, at.page === "session" ? at.id : null, (row) => {
+      if (row.task) go(`/tasks/${encodeURIComponent(row.task)}/${encodeURIComponent(row.run)}`);
+      else go(`/s/${encodeURIComponent(row.session)}`);
+    });
+  }, [beat]);
+  // 正在看的会话有了新动静：算看过
+  useEffect(() => {
+    if (at.page === "session" && !document.hidden) see(at.id);
+  }, [beat, at.page === "session" ? at.id : ""]);
   return (
     <>
       <TitleBar me={props.me} />
-      <div class="body">
+      {/* 窄屏上一次只显示一栏：在首页是列表，别的页是主区 */}
+      <div class={`body ${at.page === "home" ? "at-list" : "at-main"}`}>
         <Side at={at} />
         <div class="col2">
           <Banner />
-          <Main at={at} />
+          <Main at={at} me={props.me} />
         </div>
       </div>
+      <Modal />
+      <Notice />
     </>
   );
 }
@@ -124,6 +156,7 @@ function Side(props: { at: Route }) {
         <button class={`nr ${at.page === "tasks" ? "on" : ""}`} onClick={() => go("/tasks")}>
           <Icon name="clock" />
           {t("定时任务")}
+          {tasks.value.some((task) => task.attention > 0) && <i class="att" />}
         </button>
         {groups.value.map((group) => (
           <Group key={`${group.kind}:${group.key}`} group={group} at={at} />
@@ -132,6 +165,7 @@ function Side(props: { at: Route }) {
         <button class={`nr ${at.page === "archive" ? "on" : ""}`} onClick={() => go("/archive")}>
           <Icon name="archive" />
           {t("已归档")}
+          <span class="n">{archives.value.reduce((sum, group) => sum + group.rows.length, 0) || ""}</span>
         </button>
       </div>
     </div>
@@ -140,27 +174,27 @@ function Side(props: { at: Route }) {
 
 function Group(props: { group: SessionGroup; at: Route }) {
   const { group, at } = props;
-  const name = group.kind === "scratch" ? t("临时会话") : group.name;
+  const name = groupName(group);
   return (
     <>
       <div class="rr" title={group.key}>
         <Avatar name={name} kind={group.kind} />
         <span class="nm">{name}</span>
+        {group.kind !== "scratch" && (
+          <button
+            class="ib add"
+            title={tf("在 {repo} 中新建会话", { repo: name })}
+            onClick={() => go(`/new?dir=${encodeURIComponent(group.key)}`)}
+          >
+            <Icon name="plus" />
+          </button>
+        )}
       </div>
       {group.sessions.map((row) => (
         <Row key={row.id} row={row} on={at.page === "session" && at.id === row.id} />
       ))}
     </>
   );
-}
-
-/** 仓库名前面的小方块：两个字母，颜色照名字定。 */
-function Avatar(props: { name: string; kind: SessionGroup["kind"] }) {
-  if (props.kind === "scratch") return <Icon name="term" class="cv2" />;
-  const letters = (props.name.match(/[A-Za-z0-9]/g) ?? []).slice(0, 2).join("").toUpperCase();
-  let hash = 0;
-  for (const char of props.name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return <span class={`av hue${hash % 6}`}>{letters || props.name.slice(0, 1)}</span>;
 }
 
 export function toolIcon(tool: Tool): { name: string; class: string } {
@@ -204,16 +238,50 @@ function Row(props: { row: SessionRow; on: boolean }) {
   );
 }
 
-function Main(props: { at: Route }) {
+function Main(props: { at: Route; me: Me }) {
   const at = props.at;
-  if (at.page === "session") {
-    const row = rowOf(at.id);
-    if (!row) {
-      // 列表还没到，或者这个会话已经结束了
-      return <div class="empty">{link.value.phase === "live" ? t("会话已结束") : ""}</div>;
+  switch (at.page) {
+    case "session": {
+      const row = rowOf(at.id);
+      if (!row) {
+        // 列表还没到，或者这个会话已经结束了
+        return <div class="empty">{link.value.phase === "live" && core() ? t("会话已结束") : ""}</div>;
+      }
+      if (row.chat) {
+        return (
+          <>
+            <SessionHead row={row} />
+            <ChatPane key={row.id} source={{ kind: "live", id: row.id, cwd: sessionInfo(row.id)?.cwd ?? "" }} />
+          </>
+        );
+      }
+      return (
+        <TermView
+          key={row.id}
+          id={row.id}
+          asleep={row.state === "asleep"}
+          head={(buttons) => <SessionHead row={row}>{buttons}</SessionHead>}
+        />
+      );
     }
-    if (row.chat) return <div class="empty">{row.title}</div>;
-    return <TermView key={row.id} row={row} />;
+    case "new":
+      return <NewPage key={at.dir ?? ""} dir={at.dir} />;
+    case "tasks":
+      return <TasksPage task={at.task} run={at.run} />;
+    case "archive":
+      return <ArchivePage id={at.id} />;
+    case "settings":
+      return <SettingsPage me={props.me} />;
+    default:
+      return (
+        <div class="empty home">
+          {groups.value.length === 0 && link.value.phase === "live" && (
+            <button class="btn pri" onClick={() => go("/new")}>
+              <Icon name="pen" />
+              {t("新建会话")}
+            </button>
+          )}
+        </div>
+      );
   }
-  return <div class="empty" />;
 }
