@@ -353,6 +353,8 @@ impl Stream for AgentStream {
 pub enum UploadSource {
     /// 本机的一个文件，边读边传
     File(PathBuf),
+    /// 已经打开的文件，边读边传（手机上选的文件：系统只给句柄，不给路径）
+    Open(std::fs::File),
     /// 已经在内存里的（比如剪贴板里的图片）
     Bytes(Vec<u8>),
 }

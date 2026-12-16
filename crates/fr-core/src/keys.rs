@@ -200,9 +200,80 @@ pub fn paste(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
+/// 把几个文件路径变成写给程序的字节：每个路径是一次粘贴（程序开了「括号粘贴」就包上标记），
+/// 后面跟一个空格。Claude Code、Codex 这类程序按「一次粘贴是不是一个图片路径」来认图片。
+/// `windows`：路径是 Windows 上的（引号的加法不一样）。电脑、手机往终端里发文件都走这里。
+pub fn paste_paths(paths: &[String], bracketed: bool, windows: bool) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for path in paths {
+        bytes.extend(paste(&quote_path(path, windows), bracketed));
+        bytes.push(b' ');
+    }
+    bytes
+}
+
+/// 路径里有空格、引号这些就加引号，没有就原样。
+pub fn quote_path(path: &str, windows: bool) -> String {
+    if windows {
+        // PowerShell（和 Git Bash）的双引号里 `$(…)`、`$变量`、反引号会被展开执行：带这两个字符的
+        // 用单引号，里面的单引号写两遍，原样不展开
+        if path.contains(['$', '`']) {
+            return format!("'{}'", path.replace('\'', "''"));
+        }
+        // 别的和 Windows 终端拖文件进去一样：有空格（或者 shell 里有特殊意思的字符）才加双引号
+        let special = |c: char| c.is_whitespace() || "&()^;'`$,{}[]".contains(c);
+        return match path.contains(special) {
+            true => format!("\"{path}\""),
+            false => path.to_string(),
+        };
+    }
+    crate::git::sh_quote(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 每个路径是一次粘贴_后面跟空格() {
+        let paths = [
+            "/root/.kuai/drop/a.png".to_string(),
+            "/tmp/b c.txt".to_string(),
+        ];
+        assert_eq!(
+            paste_paths(&paths, true, false),
+            b"\x1b[200~/root/.kuai/drop/a.png\x1b[201~ \x1b[200~'/tmp/b c.txt'\x1b[201~ "
+        );
+        assert_eq!(
+            paste_paths(&paths, false, false),
+            b"/root/.kuai/drop/a.png '/tmp/b c.txt' "
+        );
+        assert!(paste_paths(&[], true, false).is_empty());
+    }
+
+    #[test]
+    fn 路径里有空格和引号才加引号() {
+        // 服务器上（POSIX shell）
+        assert_eq!(
+            quote_path("/root/.kuai/drop/截图-2.png", false),
+            "/root/.kuai/drop/截图-2.png"
+        );
+        assert_eq!(
+            quote_path("/a/it's here.png", false),
+            r"'/a/it'\''s here.png'"
+        );
+        assert_eq!(quote_path("/a/$(x).png", false), "'/a/$(x).png'");
+        // Windows 上
+        assert_eq!(quote_path(r"C:\Users\me\a.png", true), r"C:\Users\me\a.png");
+        assert_eq!(
+            quote_path(r"C:\Users\me\图 1.png", true),
+            "\"C:\\Users\\me\\图 1.png\""
+        );
+        assert_eq!(quote_path(r"D:\a&b\c.txt", true), "\"D:\\a&b\\c.txt\"");
+        // PowerShell 的双引号里会展开的：用单引号，单引号写两遍
+        assert_eq!(quote_path(r"D:\a$(calc).txt", true), r"'D:\a$(calc).txt'");
+        assert_eq!(quote_path(r"D:\it's `x`.txt", true), r"'D:\it''s `x`.txt'");
+    }
 
     fn sent(name: &str) -> String {
         String::from_utf8(bytes(name, false).unwrap()).unwrap()

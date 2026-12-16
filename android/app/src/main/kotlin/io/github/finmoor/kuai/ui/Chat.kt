@@ -2,7 +2,6 @@ package io.github.finmoor.kuai.ui
 
 import android.content.ClipData
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -121,7 +120,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import android.text.format.DateUtils
 import java.text.DateFormat
 import java.util.Date
@@ -247,9 +245,6 @@ private fun entries(rows: List<ChatRow>): List<Entry> {
 
 /** 选好的一张图：发出去的字节、预览。 */
 private class Picked(val input: ImageInput, val thumb: ImageBitmap)
-
-/** 一张图超过这么大就缩小（长边 2048）再发：手机拍的照片动辄几 MB，经 4G 传太慢 */
-private const val IMAGE_SHRINK = 2 shl 20
 
 /** 输入框上方选择器点开的弹层。 */
 private enum class ChatSheet { MODEL, MODE }
@@ -1518,26 +1513,16 @@ private fun thumbOf(input: ImageInput): Picked? = runCatching {
     Picked(input, thumb.asImageBitmap())
 }.getOrNull()
 
-/** 读一张选好的图：太大的缩小成 JPEG；读不了的不要。 */
+/** 读一张选好的图（太大的、程序不认的格式已转成 JPEG，见 [readImage]），做个预览；读不了的不要。 */
 private fun load(context: Context, uri: Uri): Picked? = runCatching {
-    val resolver = context.contentResolver
-    var bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
-    var mime = resolver.getType(uri) ?: "image/png"
+    val image = readImage(context, uri) ?: return null
+    val bytes = image.bytes
+    // 转过的那张已经缩小过，照它现在的大小算预览缩几倍
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bytes.size > IMAGE_SHRINK) {
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048) sample *= 2
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
-        bytes = ByteArrayOutputStream().use { out ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
-            out.toByteArray()
-        }
-        mime = "image/jpeg"
-    }
     var sample = 1
     while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 256) sample *= 2
     val thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
     val name = uri.lastPathSegment.orEmpty().substringAfterLast('/')
-    Picked(ImageInput(mime, bytes, name), thumb.asImageBitmap())
+    Picked(ImageInput(image.mime, bytes, name), thumb.asImageBitmap())
 }.getOrNull()

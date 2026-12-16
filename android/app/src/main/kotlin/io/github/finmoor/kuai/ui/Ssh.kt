@@ -781,7 +781,7 @@ fun SshTermScreen(core: Core, host: HostView, id: String, page: SshPage?, onSwit
             }
             row?.state == SshState.FAILED && row.reason.isNotEmpty() -> Strip(R.drawable.ic_triangle_alert, row.reason)
         }
-        TerminalBody(core, host.id, id, control, onReconnect = ::reconnect)
+        TerminalBody(core, host.id, id, control, files = false, onReconnect = ::reconnect)
     }
     if (snippets) {
         Sheet({ snippets = false }) {

@@ -4195,6 +4195,7 @@
   "可用变量：$sha、$branch、$file、$repo、$remote": "Variables: $sha, $branch, $file, $repo, $remote",
   "会话已休眠，请先点击「继续」。": "The session is asleep. Click “Continue” first.",
   "会话已休眠，未粘贴文件路径。": "The session is asleep; the file path was not pasted.",
+  "会话已休眠，恢复后才能发送文件。": "The session is asleep. Wake it before sending files.",
   "已复制 SSH 主机上的地址。请在「端口转发」中添加转发后打开。": "Copied an address on the SSH host. Add a port forward to open it here.",
   "常驻进程握手失败：{err}": "Daemon handshake failed: {err}",
   "常驻进程握手响应格式错误": "Invalid daemon handshake response",

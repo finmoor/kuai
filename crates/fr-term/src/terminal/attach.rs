@@ -7,7 +7,8 @@
 //! - 服务器上的终端：先把文件传到服务器（`fr_channel::Connection::upload`，kuaid 放在
 //!   `~/.kuai/drop/` 下），给它服务器上的路径。
 //!
-//! 每个路径单独作为一次粘贴写进去，后面跟一个空格：这些程序是按「一次粘贴是不是一个图片路径」来认的。
+//! 每个路径单独作为一次粘贴写进去，后面跟一个空格：这些程序是按「一次粘贴是不是一个图片路径」来认的
+//! （[`fr_core::keys::paste_paths`]，手机往终端里发文件也走它）。
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -17,8 +18,6 @@ use fr_channel::UploadSource;
 use fr_core::i18n::tr;
 use fr_core::tf;
 use gpui_kit::{ClipboardEntry, ClipboardItem, Image, ImageFormat};
-
-use super::keys;
 
 /// 本机终端里贴的图片存成的临时文件，留这么久
 const KEEP_LOCAL: Duration = Duration::from_secs(7 * 24 * 3600);
@@ -229,77 +228,10 @@ fn sweep(dir: &Path, now: SystemTime) {
     }
 }
 
-/// 把几个路径变成写给程序的字节：每个路径是一次粘贴（程序开了「括号粘贴」就包上标记），
-/// 后面跟一个空格。`windows`：路径是本机 Windows 的（引号的加法不一样）。
-pub(crate) fn paste_paths(paths: &[String], bracketed: bool, windows: bool) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    for path in paths {
-        bytes.extend(keys::paste(&quote(path, windows), bracketed));
-        bytes.push(b' ');
-    }
-    bytes
-}
-
-/// 路径里有空格、引号这些就加引号，没有就原样。
-fn quote(path: &str, windows: bool) -> String {
-    if windows {
-        // PowerShell（和 Git Bash）的双引号里 `$(…)`、`$变量`、反引号会被展开执行：带这两个字符的
-        // 用单引号，里面的单引号写两遍，原样不展开
-        if path.contains(['$', '`']) {
-            return format!("'{}'", path.replace('\'', "''"));
-        }
-        // 别的和 Windows 终端拖文件进去一样：有空格（或者 shell 里有特殊意思的字符）才加双引号
-        let special = |c: char| c.is_whitespace() || "&()^;'`$,{}[]".contains(c);
-        return match path.contains(special) {
-            true => format!("\"{path}\""),
-            false => path.to_string(),
-        };
-    }
-    fr_core::git::sh_quote(path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::TimeZone as _;
-
-    #[test]
-    fn 每个路径是一次粘贴_后面跟空格() {
-        let paths = [
-            "/root/.kuai/drop/a.png".to_string(),
-            "/tmp/b c.txt".to_string(),
-        ];
-        assert_eq!(
-            paste_paths(&paths, true, false),
-            b"\x1b[200~/root/.kuai/drop/a.png\x1b[201~ \x1b[200~'/tmp/b c.txt'\x1b[201~ "
-        );
-        assert_eq!(
-            paste_paths(&paths, false, false),
-            b"/root/.kuai/drop/a.png '/tmp/b c.txt' "
-        );
-        assert!(paste_paths(&[], true, false).is_empty());
-    }
-
-    #[test]
-    fn 路径里有空格和引号才加引号() {
-        // 服务器上（POSIX shell）
-        assert_eq!(
-            quote("/root/.kuai/drop/截图-2.png", false),
-            "/root/.kuai/drop/截图-2.png"
-        );
-        assert_eq!(quote("/a/it's here.png", false), r"'/a/it'\''s here.png'");
-        assert_eq!(quote("/a/$(x).png", false), "'/a/$(x).png'");
-        // 本机（Windows）
-        assert_eq!(quote(r"C:\Users\me\a.png", true), r"C:\Users\me\a.png");
-        assert_eq!(
-            quote(r"C:\Users\me\图 1.png", true),
-            "\"C:\\Users\\me\\图 1.png\""
-        );
-        assert_eq!(quote(r"D:\a&b\c.txt", true), "\"D:\\a&b\\c.txt\"");
-        // PowerShell 的双引号里会展开的：用单引号，单引号写两遍
-        assert_eq!(quote(r"D:\a$(calc).txt", true), r"'D:\a$(calc).txt'");
-        assert_eq!(quote(r"D:\it's `x`.txt", true), r"'D:\it''s `x`.txt'");
-    }
 
     #[test]
     fn 剪贴板里的位图转成_png_别的原样() {

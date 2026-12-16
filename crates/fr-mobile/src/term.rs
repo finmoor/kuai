@@ -9,7 +9,7 @@
 //!
 //! 断线重连后按编号重新接上，kuaid 先给一份现在的屏幕；输出处理不过来（`Lagging`）时也这样重接。
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -18,11 +18,14 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, Rgb};
-use fr_channel::{Connection, Restore, TermItem};
+use anyhow::{Context as _, bail};
+use fr_channel::{Connection, Restore, TermItem, UploadItem, UploadSource};
+use fr_core::i18n::tr;
 use fr_core::protocol::{CAP_TERM_WAKE, TermInfo};
-use fr_core::term_colors;
+use fr_core::{term_colors, tf};
 use futures::StreamExt as _;
 
+use crate::app::CoreError;
 use crate::ssh::runtime;
 
 /// 往回翻最多这么多行（和 kuaid 记的一样多）
@@ -31,6 +34,54 @@ const HISTORY: usize = 2000;
 const FRAME: Duration = Duration::from_millis(33);
 /// 手机改了大小以后这么久里，会话列表报的别的大小当作改之前发出的，不跟（见 [`Shared::follow`]）
 const ASK_GRACE: Duration = Duration::from_secs(3);
+/// 发文件时主机正在重连（选文件那一会儿 App 在后台，连接可能断过）：最多等这么久
+const SEND_WAIT: Duration = Duration::from_secs(20);
+
+/// 要发给终端里的程序的一个文件：名字和内容。
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SendFile {
+    pub name: String,
+    pub source: SendSource,
+}
+
+/// 要发的文件的内容从哪来。
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum SendSource {
+    /// 已经在内存里的（从相册选的图片，界面转好了格式）
+    Bytes { data: Vec<u8> },
+    /// 系统给的文件句柄（文件选择器选的，只给句柄不给路径），边读边传。交过来就归核心：发完、
+    /// 没发成都由核心关，界面不要再关
+    Fd { fd: i32 },
+}
+
+impl SendSource {
+    /// 变成上传用的来源。句柄在这里就接过来：后面不管传没传，放下时都会关上。
+    fn open(self) -> anyhow::Result<UploadSource> {
+        match self {
+            SendSource::Bytes { data } => Ok(UploadSource::Bytes(data)),
+            #[cfg(unix)]
+            SendSource::Fd { fd } => {
+                use std::os::fd::FromRawFd as _;
+                if fd < 0 {
+                    bail!(tr("读取文件失败"));
+                }
+                // SAFETY：界面交过来的是它刚从系统拿到、已经放手的句柄（`detachFd`），只有这里拿着
+                Ok(UploadSource::Open(unsafe {
+                    std::fs::File::from_raw_fd(fd)
+                }))
+            }
+            #[cfg(not(unix))]
+            SendSource::Fd { .. } => bail!(tr("读取文件失败")),
+        }
+    }
+}
+
+/// 发文件的进度（在调 [`TermHandle::send_files`] 的那个线程上调）。
+#[uniffi::export(with_foreign)]
+pub trait SendListener: Send + Sync {
+    /// 第 `index` 个（从 0 起）传了多少字节、一共多少
+    fn progress(&self, index: u32, sent: u64, total: u64);
+}
 
 /// 交给界面的一屏。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -438,6 +489,8 @@ pub(crate) struct Shared {
     state: Mutex<State>,
     /// 算好、交给界面在这把锁里一起做：晚算的画面不会被早算的盖掉
     out: Mutex<()>,
+    /// 发了几批文件、取消过几次：正在传的那一批看到数变了就停（见 [`Shared::send_files`]）
+    sends: AtomicU64,
 }
 
 struct State {
@@ -493,6 +546,7 @@ impl Shared {
                 still: false,
             }),
             out: Mutex::new(()),
+            sends: AtomicU64::new(0),
         });
         if let Some(info) = info {
             shared.follow(info);
@@ -726,6 +780,132 @@ impl Shared {
         conn.term_input(&self.id, bytes);
         self.schedule();
     }
+
+    /// 把文件发给终端里的程序：传到会话所在的主机（kuaid 放在 `~/.kuai/drop/` 下），再把主机上的路径
+    /// 贴进终端，和电脑上往终端里拖文件一样（`fr-term` 的 `attach.rs`）。传完才返回。中途有一个没传上去
+    /// 就停：传上去了的照样贴，返回那一个的错。取消了（[`TermHandle::cancel_send`]）什么都不贴。
+    fn send_files(
+        self: &Arc<Self>,
+        files: Vec<SendFile>,
+        listener: &dyn SendListener,
+    ) -> anyhow::Result<()> {
+        let round = self.sends.fetch_add(1, Ordering::Relaxed) + 1;
+        let cancelled = || self.sends.load(Ordering::Relaxed) != round;
+        // 先把句柄都接过来：下面哪一步不往下走了，没传的也会关上
+        let files: Vec<(String, anyhow::Result<UploadSource>)> = (files.into_iter())
+            .map(|file| (file.name, file.source.open()))
+            .collect();
+        let conn = self.conn_for_send(&cancelled)?;
+        let mut paths = Vec::new();
+        let mut failed = None;
+        for (index, (name, source)) in files.into_iter().enumerate() {
+            let source = match source {
+                Ok(source) => source,
+                Err(err) => {
+                    let err = format!("{err:#}");
+                    failed = Some(tf!("{name} 上传失败：{err}", name, err));
+                    break;
+                }
+            };
+            let mut stream = conn.upload(&name, source);
+            let mut path = None;
+            // 上传在它自己的线程上做，这里只是等它报进度
+            while let Some(item) = futures::executor::block_on(stream.next()) {
+                // 取消了：放下这条流，上传的线程发现没人等了就停，让 kuaid 删掉收到的那一半
+                if cancelled() {
+                    return Ok(());
+                }
+                match item {
+                    Ok(UploadItem::Progress { sent, total }) => {
+                        listener.progress(index as u32, sent, total);
+                    }
+                    Ok(UploadItem::Done(remote)) => path = Some(remote),
+                    Err(err) => {
+                        let err = format!("{err:#}");
+                        failed = Some(tf!("{name} 上传失败：{err}", name, err));
+                    }
+                }
+            }
+            match path {
+                Some(path) => paths.push(path),
+                None => {
+                    failed.get_or_insert_with(|| tf!("{name} 上传失败：主机连接中断", name));
+                    break;
+                }
+            }
+        }
+        if cancelled() {
+            return Ok(());
+        }
+        let pasted = self.paste_paths(&conn, &paths);
+        match failed {
+            Some(failed) => bail!(failed),
+            None => pasted,
+        }
+    }
+
+    /// 发文件用的连接。主机正在重连就等一会儿（[`SEND_WAIT`]）；终端已经结束、休眠着的不发。
+    fn conn_for_send(&self, cancelled: &dyn Fn() -> bool) -> anyhow::Result<Arc<Connection>> {
+        let begun = Instant::now();
+        loop {
+            {
+                let state = self.state.lock().unwrap();
+                if state.still
+                    || matches!(
+                        state.phase,
+                        TermPhase::Exited { .. } | TermPhase::Lost { .. }
+                    )
+                {
+                    bail!(tr("终端未运行，无法发送。"));
+                }
+                if state.slept.is_some() {
+                    bail!(tr("会话已休眠，恢复后才能发送文件。"));
+                }
+                if let Some(conn) = state.conn.clone() {
+                    return Ok(conn);
+                }
+            }
+            if cancelled() || begun.elapsed() > SEND_WAIT {
+                bail!(tr("主机未连接"));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// 把主机上的几个路径贴给程序。名字里有控制字符（换行这些）的不贴：怎么加引号都可能被 shell 当成别的。
+    fn paste_paths(self: &Arc<Self>, conn: &Connection, paths: &[String]) -> anyhow::Result<()> {
+        let usable: Vec<String> = (paths.iter())
+            .filter(|path| !path.chars().any(char::is_control))
+            .cloned()
+            .collect();
+        if usable.is_empty() {
+            match paths.is_empty() {
+                true => return Ok(()),
+                false => bail!(tr("已跳过名称含控制字符的文件。")),
+            }
+        }
+        let bracketed = {
+            let state = self.state.lock().unwrap();
+            // 传的这一会儿休眠了、结束了：贴不进去，说一声，不悄悄丢掉
+            if state.slept.is_some() {
+                bail!(tr("会话已休眠，未粘贴文件路径。"));
+            }
+            if matches!(
+                state.phase,
+                TermPhase::Exited { .. } | TermPhase::Lost { .. }
+            ) {
+                bail!(tr("终端未运行，无法发送。"));
+            }
+            state.conn.as_ref().context(tr("主机未连接"))?;
+            state.emu.term.mode().contains(TermMode::BRACKETED_PASTE)
+        };
+        let windows = conn.hello.os == "windows";
+        self.input(fr_core::keys::paste_paths(&usable, bracketed, windows));
+        if usable.len() != paths.len() {
+            bail!(tr("已跳过名称含控制字符的文件。"));
+        }
+        Ok(())
+    }
 }
 
 impl State {
@@ -911,6 +1091,20 @@ impl TermHandle {
                 }
             });
         }
+    }
+
+    /// 把文件发给终端里的程序（见 [`Shared::send_files`]）：传完、贴好路径才返回，界面在后台线程上调。
+    pub fn send_files(
+        &self,
+        files: Vec<SendFile>,
+        listener: Arc<dyn SendListener>,
+    ) -> Result<(), CoreError> {
+        Ok(self.shared.send_files(files, listener.as_ref())?)
+    }
+
+    /// 不发了（点了取消、离开了这个终端）：正在传的停下，传上去了的也不贴。
+    pub fn cancel_send(&self) {
+        self.shared.sends.fetch_add(1, Ordering::Relaxed);
     }
 
     /// 往回翻 `lines` 行（正的往上，负的往下）。
