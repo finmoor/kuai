@@ -864,3 +864,181 @@ async fn 结束仓库里最后一个会话_右边换到别处的会话_都结束
     .await;
     ui.finish(cx);
 }
+
+#[gpui_kit::test]
+async fn 换到别的主机再换回来_回到原来的会话和页面(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "place");
+    let mut settings = Ui::settings();
+    // 命令提示符、sh 不把输入记进历史文件
+    settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    let mut view = HostView::default();
+    view.form.preset = Some(String::new());
+    view.form.terminal = true;
+    settings.host_views.insert(LOCAL.to_string(), view);
+    let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
+
+    // 另一台主机：停用着，换过去不会去连
+    let other_host = ui.kuai(&[
+        "host",
+        "add",
+        "other",
+        "nobody@127.0.0.1",
+        "--enabled",
+        "no",
+        "-q",
+    ]);
+    let other_host = other_host.trim().to_string();
+    assert!(!other_host.is_empty(), "没加上主机");
+    cx.wait_for(handle, WAIT, |_, cx| {
+        ws.read(cx).knows_host(&other_host, cx)
+    })
+    .await;
+
+    // 仓库里开一个会话；再开一个不绑仓库的，它排在左栏最下面。默认显示的是仓库里那个
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.terminal_in_active(window, cx))
+    });
+    let mine = new_terminal(&ui, handle, "overview-new-repo", cx).await;
+    let scratch = ui.dir.join("kuaid-home/.kuai/sessions/scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    ui.kuai(&["session", "new", "--cwd", &scratch.to_string_lossy()]);
+    let listed: serde_json::Value =
+        serde_json::from_str(&ui.kuai(&["session", "list", "--json"])).unwrap();
+    let last = (listed["items"].as_array().into_iter().flatten())
+        .filter_map(|item| item["term"].as_str())
+        .find(|term| *term != mine)
+        .unwrap_or_else(|| panic!("没有第二个会话：{listed}"))
+        .to_string();
+    cx.wait_for(handle, WAIT, |window, cx| {
+        term_rows(window).len() == 2
+            && ws.read(cx).shown_term_id(cx).as_deref() == Some(mine.as_str())
+    })
+    .await;
+
+    // 点左栏最下面那个会话：右边换成它
+    let row = in_window(cx, handle, |window, _| term_rows(window));
+    let row = *row.last().expect("左栏里没有会话");
+    in_window(cx, handle, |window, cx| window.click(("hub-term", row), cx));
+    cx.wait_for(handle, WAIT, |_, cx| {
+        ws.read(cx).shown_term_id(cx).as_deref() == Some(last.as_str())
+    })
+    .await;
+
+    // 换到另一台（上面没有会话），再换回来：还是刚才那个会话，不是第一个
+    let hop = |cx: &mut TestAppContext, to: &str| {
+        let to = to.to_string();
+        in_window(cx, handle, |window, cx| {
+            ws.update(cx, |ws, cx| ws.set_host(to, window, cx))
+        });
+    };
+    hop(cx, &other_host);
+    cx.wait_for(handle, WAIT, |window, cx| {
+        let ws = ws.read(cx);
+        ws.host_id() != LOCAL && ws.shown_term_id(cx).is_none() && term_rows(window).is_empty()
+    })
+    .await;
+    assert_eq!(cx.read(|cx| ws.read(cx).front_page(cx)), "sessions");
+    hop(cx, LOCAL);
+    cx.wait_for(handle, WAIT, |window, cx| {
+        term_rows(window).len() == 2
+            && ws.read(cx).shown_term_id(cx).as_deref() == Some(last.as_str())
+    })
+    .await;
+
+    // 在仓库的 Git 页上换走再换回来：回到 Git 页；文件页同样
+    for (files, page) in [(false, "git"), (true, "files")] {
+        in_window(cx, handle, |window, cx| {
+            ws.update(cx, |ws, cx| ws.show_side(files, window, cx))
+        });
+        cx.wait_for(handle, WAIT, |_, cx| ws.read(cx).front_page(cx) == page)
+            .await;
+        hop(cx, &other_host);
+        // 没看过那台的仓库页：它上次在会话页
+        cx.wait_for(handle, WAIT, |_, cx| {
+            let ws = ws.read(cx);
+            ws.host_id() != LOCAL && ws.front_page(cx) == "sessions"
+        })
+        .await;
+        hop(cx, LOCAL);
+        cx.wait_for(handle, WAIT, |_, cx| {
+            let ws = ws.read(cx);
+            ws.host_id() == LOCAL && ws.front_page(cx) == page
+        })
+        .await;
+    }
+
+    // 没登记的仓库（只开了标签页，像从会话的目录打开的）同样回得来
+    let loose = ui.git_repo("loose", &[]);
+    let loose = fr_ui::settings::RepoEntry {
+        server: None,
+        path: loose.to_string_lossy().replace('\\', "/"),
+    };
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.show_side(false, window, cx);
+            ws.open(loose.clone(), window, cx)
+        })
+    });
+    let on_loose = |ws: &Workspace, cx: &gpui_kit::App| {
+        ws.front_page(cx) == "git"
+            && (ws.front_repo_path()).is_some_and(|path| path.ends_with("/loose"))
+    };
+    cx.wait_for(handle, WAIT, |_, cx| on_loose(ws.read(cx), cx))
+        .await;
+    hop(cx, &other_host);
+    cx.wait_for(handle, WAIT, |_, cx| ws.read(cx).host_id() != LOCAL)
+        .await;
+    hop(cx, LOCAL);
+    cx.wait_for(handle, WAIT, |_, cx| {
+        let ws = ws.read(cx);
+        ws.host_id() == LOCAL && on_loose(ws, cx)
+    })
+    .await;
+
+    // 定时任务页打开着一个任务的详情：回来还是它的详情，不是任务卡片。任务手动运行，不会自己跑
+    let task = ui.kuai(&[
+        "task", "add", "--name", "nightly", "--preset", "claude", "--prompt", "hi", "--repo", "-",
+        "-q",
+    ]);
+    let task = task.trim().to_string();
+    assert!(!task.is_empty(), "没建出任务");
+    cx.wait_for(handle, WAIT, |_, cx| ws.read(cx).knows_task(&task, cx))
+        .await;
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.select_task(&task, window, cx))
+    });
+    let on_task = |ws: &Workspace, cx: &gpui_kit::App| {
+        ws.front_page(cx) == "tasks" && ws.selected_task(cx).as_deref() == Some(task.as_str())
+    };
+    cx.wait_for(handle, WAIT, |_, cx| on_task(ws.read(cx), cx))
+        .await;
+    hop(cx, &other_host);
+    cx.wait_for(handle, WAIT, |_, cx| {
+        let ws = ws.read(cx);
+        ws.host_id() != LOCAL && ws.selected_task(cx).is_none()
+    })
+    .await;
+    hop(cx, LOCAL);
+    cx.wait_for(handle, WAIT, |_, cx| {
+        let ws = ws.read(cx);
+        ws.host_id() == LOCAL && on_task(ws, cx)
+    })
+    .await;
+    // 画过几帧还在：没被「任务不在了」那一处清掉
+    for _ in 0..3 {
+        cx.executor().timer(Duration::from_millis(100)).await;
+        in_window(cx, handle, |window, cx| window.render_frame(cx));
+    }
+    assert!(cx.read(|cx| on_task(ws.read(cx), cx)), "任务详情没留住");
+
+    // 回到会话页：显示的还是之前选的那个会话
+    hop(cx, LOCAL);
+    cx.wait_for(handle, WAIT, |_, cx| {
+        let ws = ws.read(cx);
+        ws.front_page(cx) == "sessions" && ws.shown_term_id(cx).as_deref() == Some(last.as_str())
+    })
+    .await;
+    ui.finish(cx);
+}
