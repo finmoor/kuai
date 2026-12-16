@@ -1,0 +1,684 @@
+// Git 页的状态：打开着的仓库（订阅主题 `repo`）、选中的文件和它的改动、正在做的写操作。
+// 仓库的状态由核心还原（crates/fr-web 的 git.rs），这里管订阅、请求和通知界面重画。
+import { computed, signal } from "@preact/signals";
+import { Diff, Repo, op_end } from "./core/fr_web";
+import { ApiError, Disconnected, type Stream } from "./conn";
+import { t, tf } from "./i18n";
+import { connection, core, generation, tick, type Call } from "./state";
+import { confirm, fail, reason, say } from "./ui";
+
+// ---------- 这台主机上的仓库 ----------
+
+export interface RepoItem {
+  path: string;
+  name: string;
+  /** 在哪个工作区里；空的是未加入 */
+  workspace: string;
+}
+
+/** 主机上登记的仓库（工作区里的、打开过的）。 */
+export const repos = computed<RepoItem[]>(() => {
+  void tick.value;
+  const host = core();
+  return host ? (JSON.parse(host.repos()) as RepoItem[]) : [];
+});
+
+/** 仓库在网址里怎么写：名字；重名的后面带「~序号」；名单里没有的写 `:` 加路径。 */
+export function slugOf(path: string): string {
+  const all = repos.value;
+  const mine = all.find((repo) => repo.path === path);
+  if (!mine) return `:${path}`;
+  const same = all.filter((repo) => repo.name === mine.name);
+  return same.length === 1 ? mine.name : `${mine.name}~${same.indexOf(mine) + 1}`;
+}
+
+export function pathOf(slug: string): string | null {
+  if (slug.startsWith(":")) return slug.slice(1);
+  const all = repos.value;
+  const exact = all.filter((repo) => repo.name === slug);
+  if (exact.length >= 1) return exact[0].path;
+  const numbered = /^(.*)~(\d+)$/.exec(slug);
+  if (!numbered) return null;
+  return all.filter((repo) => repo.name === numbered[1])[Number(numbered[2]) - 1]?.path ?? null;
+}
+
+export function nameOf(path: string): string {
+  const known = repos.value.find((repo) => repo.path === path);
+  return known?.name ?? path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? path;
+}
+
+/** 仓库的地址。 */
+export function gitUrl(path: string, rest = ""): string {
+  return `/git/${encodeURIComponent(slugOf(path))}${rest}`;
+}
+
+// ---------- 核心给的数据 ----------
+
+export interface Counts {
+  staged: number;
+  unstaged: number;
+  untracked: number;
+  conflicted: number;
+}
+
+export type InProgress = "merge" | "rebase" | "cherry_pick" | "revert";
+
+export interface HeadView {
+  ready: boolean;
+  label: string;
+  detached: boolean;
+  branch?: string;
+  head?: string;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  op?: InProgress;
+  rebase?: { stopped?: string; step?: [number, number]; branch?: string; curating?: boolean };
+  counts: Counts;
+  changes: number;
+  files_truncated?: boolean;
+  last?: { time: number; subject: string };
+  fetched?: number;
+  history: string;
+  stash: string;
+}
+
+export type Area = "unstaged" | "staged";
+
+export type Kind =
+  | "added"
+  | "modified"
+  | "deleted"
+  | "renamed"
+  | "copied"
+  | "type_changed"
+  | "untracked"
+  | "conflicted";
+
+export interface FileRow {
+  path: string;
+  old_path?: string;
+  name: string;
+  dir: string;
+  kind: Kind;
+  letter: string;
+  submodule?: boolean;
+  partial?: boolean;
+}
+
+export interface ChangesView {
+  unstaged: FileRow[];
+  staged: FileRow[];
+  unstaged_total: number;
+  staged_total: number;
+  conflicted: number;
+  /** 改动的文件太多，只列了前面的：提交框下面写的那句话 */
+  truncated?: string;
+}
+
+/** 停在一半的合并、变基、挑拣、还原（核心照电脑版写好的句子）。 */
+export interface BannerView {
+  op: InProgress;
+  name: string;
+  at?: string;
+  step?: string;
+  text: string;
+  more?: string;
+  go: string;
+  can_go: boolean;
+  can_skip: boolean;
+  conflicts: number;
+}
+
+export interface Branch {
+  name: string;
+  target: string;
+  current?: boolean;
+  upstream?: string;
+  ahead?: number;
+  behind?: number;
+  gone?: boolean;
+}
+
+export interface Node {
+  name: string;
+  full: string;
+  children?: Node[];
+  branch?: Branch;
+  count?: number;
+}
+
+export interface RemoteNode {
+  name: string;
+  url?: string;
+  head?: string;
+  children: Node[];
+}
+
+export interface StashRow {
+  selector: string;
+  target: string;
+  time: number;
+  title: string;
+  message: string;
+}
+
+export interface RefsView {
+  branches: Node[];
+  remotes: RemoteNode[];
+  tags: { name: string; target: string }[];
+  stashes: StashRow[];
+  submodules: string[];
+  worktrees: { path: string; name: string; branch?: string; here: boolean }[];
+  branch_total: number;
+  tag_total: number;
+}
+
+export interface LineView {
+  k: " " | "+" | "-";
+  o?: number;
+  n?: number;
+  t: string;
+  m?: [number, number][];
+  nonl?: boolean;
+}
+
+export interface HunkView {
+  range: string;
+  section: string;
+  changed: number;
+  lines: LineView[];
+}
+
+export interface FileView {
+  path: string;
+  old_path?: string;
+  status: string;
+  binary: boolean;
+  submodule: boolean;
+  combined: boolean;
+  added: number;
+  removed: number;
+  /** 太大，内容没给：要写的那句话 */
+  omitted?: string;
+  editable: boolean;
+  meta: string[];
+  hunks: HunkView[];
+}
+
+export interface DiffView {
+  files: FileView[];
+  truncated: boolean;
+}
+
+/** 一次写的结局（核心的 `OpEnd`）。 */
+export interface OpEnd {
+  ok: boolean;
+  data?: Record<string, unknown>;
+  title?: string;
+  hint?: string;
+  detail?: string;
+  changed: boolean;
+  cancelled: boolean;
+  broken: boolean;
+  push_unknown: boolean;
+  stopped?: InProgress;
+  kept_autostash: boolean;
+}
+
+interface Operation {
+  id: string;
+  done?: boolean;
+  items: { state: string; progress?: string; steps?: { command: string; net?: boolean }[] }[];
+}
+
+// ---------- 打开着的仓库 ----------
+
+let repo: Repo | null = null;
+let feed: Stream | null = null;
+let again: number | undefined;
+
+/** 打开着哪个仓库（路径）；没开是空的。 */
+export const repoPath = signal("");
+/** 仓库的数据每变一次加一。 */
+export const rtick = signal(0);
+/** 读不了的原因（不是仓库、目录没了）。 */
+export const repoError = signal<string | null>(null);
+
+function subscribe(path: string): void {
+  window.clearTimeout(again);
+  feed?.cancel();
+  feed = null;
+  const live = connection();
+  if (!live || !repo || repoPath.value !== path) return;
+  const mine = repo;
+  const what = JSON.parse(mine.subscribe()) as Call;
+  const stream = live.stream(what.method, what.params, (head) => {
+    if (repo !== mine) return;
+    try {
+      mine.event(JSON.stringify(head.result));
+      repoError.value = null;
+      rtick.value += 1;
+    } catch (err) {
+      console.error("repo", err);
+    }
+  });
+  feed = stream;
+  stream.done.then(
+    () => undefined,
+    (err: Error) => {
+      if (repo !== mine || feed !== stream) return;
+      feed = null;
+      if (err instanceof Disconnected) return;
+      // 仓库目录删了、换了：说原因，过一会儿再订
+      repoError.value = reason(err);
+      again = window.setTimeout(() => subscribe(path), 3000);
+    },
+  );
+}
+
+/** 打开一个仓库（订阅它）；返回的函数是关掉。连接重新接上时再调一次。 */
+export function openRepo(path: string): () => void {
+  if (repoPath.value !== path || !repo) {
+    feed?.cancel();
+    feed = null;
+    repo = new Repo(path);
+    repoPath.value = path;
+    repoError.value = null;
+    selected.value = null;
+    diff.value = null;
+    rtick.value += 1;
+  }
+  subscribe(path);
+  return () => {
+    window.clearTimeout(again);
+    feed?.cancel();
+    feed = null;
+  };
+}
+
+export const head = computed<HeadView | null>(() => {
+  void rtick.value;
+  return repo ? (JSON.parse(repo.head()) as HeadView) : null;
+});
+
+export const banner = computed<BannerView | null>(() => {
+  void rtick.value;
+  return repo ? (JSON.parse(repo.banner()) as BannerView | null) : null;
+});
+
+export const changesFilter = signal("");
+
+export const changes = computed<ChangesView | null>(() => {
+  void rtick.value;
+  return repo ? (JSON.parse(repo.changes(changesFilter.value)) as ChangesView) : null;
+});
+
+export const refsFilter = signal("");
+
+export const refs = computed<RefsView | null>(() => {
+  void rtick.value;
+  return repo ? (JSON.parse(repo.refs(refsFilter.value)) as RefsView) : null;
+});
+
+/** 核心里的这个仓库（拼请求用）。 */
+export function current(): Repo | null {
+  return repo;
+}
+
+// ---------- 别的仓库的状态（左栏的数字） ----------
+
+export interface RepoStatus {
+  branch?: string;
+  ahead: number;
+  behind: number;
+  changes: number;
+  conflicted: number;
+  op?: InProgress;
+  error?: string;
+}
+
+export const statuses = signal<Record<string, RepoStatus>>({});
+
+/** 读各仓库的头部。打开着的那个用订阅的，不靠这个。 */
+export async function loadStatuses(): Promise<void> {
+  const live = connection();
+  const list = repos.value.map((item) => item.path);
+  if (!live || list.length === 0) return;
+  try {
+    const got = await live.call<{ items: { repo: string; head?: HeadView; error?: string }[] }>("repo.status", {
+      repos: list,
+    });
+    const next: Record<string, RepoStatus> = {};
+    for (const item of got.items) {
+      next[item.repo] = item.head
+        ? {
+            branch: item.head.branch,
+            ahead: item.head.ahead ?? 0,
+            behind: item.head.behind ?? 0,
+            changes: item.head.changes ?? 0,
+            conflicted: item.head.counts?.conflicted ?? 0,
+            op: item.head.op,
+          }
+        : { ahead: 0, behind: 0, changes: 0, conflicted: 0, error: item.error };
+    }
+    statuses.value = next;
+  } catch {
+    // 读不到：左栏不写数字
+  }
+}
+
+/** 一个仓库现在的状态：打开着的照订阅的。 */
+export function statusOf(path: string): RepoStatus | undefined {
+  const now = head.value;
+  if (path === repoPath.value && now?.ready) {
+    return {
+      branch: now.branch,
+      ahead: now.ahead,
+      behind: now.behind,
+      changes: now.changes,
+      conflicted: now.counts.conflicted,
+      op: now.op,
+    };
+  }
+  return statuses.value[path];
+}
+
+// ---------- 两栏各文件增删的行数 ----------
+
+type LineCounts = Record<string, [number, number]>;
+
+export const lineCounts = signal<{ staged: LineCounts; unstaged: LineCounts }>({ staged: {}, unstaged: {} });
+let countsTimer: number | undefined;
+let countsRound = 0;
+
+/** 改动变了以后读一遍行数（攒一会儿再读）。 */
+export function loadCounts(): void {
+  window.clearTimeout(countsTimer);
+  countsTimer = window.setTimeout(async () => {
+    const live = connection();
+    const mine = repo;
+    if (!live || !mine) return;
+    const round = ++countsRound;
+    const asks = JSON.parse(mine.counts_ask()) as Call[];
+    type Files = { items: { path: string; added?: number; removed?: number }[] };
+    const read = async (ask: Call): Promise<LineCounts> => {
+      const table: LineCounts = {};
+      try {
+        const got = await live.call<Files>(ask.method, ask.params);
+        for (const file of got.items) {
+          if (file.added !== undefined) table[file.path] = [file.added, file.removed ?? 0];
+        }
+      } catch {
+        // 还没有提交的仓库比不了 HEAD：不写行数
+      }
+      return table;
+    };
+    const [staged, unstaged] = await Promise.all(asks.map(read));
+    if (round === countsRound && repo === mine) lineCounts.value = { staged, unstaged };
+  }, 250);
+}
+
+// ---------- 选中的文件和它的改动 ----------
+
+export interface Picked {
+  area: Area;
+  path: string;
+}
+
+export const selected = signal<Picked | null>(null);
+
+export interface DiffState {
+  area: Area;
+  path: string;
+  /** 正在读 */
+  loading: boolean;
+  view: DiffView | null;
+  error: string | null;
+}
+
+export const diff = signal<DiffState | null>(null);
+/** 读来的那一份（按块按行写时用）。 */
+let diffCore: Diff | null = null;
+let diffRound = 0;
+
+export function diffObject(): Diff | null {
+  return diffCore;
+}
+
+/** 读选中文件的改动。仓库变了以后再调一次：内容照新的换，滚到哪不动。 */
+export async function loadDiff(): Promise<void> {
+  const pick = selected.value;
+  const live = connection();
+  const mine = repo;
+  if (!pick || !live || !mine) {
+    diff.value = null;
+    diffCore = null;
+    return;
+  }
+  const round = ++diffRound;
+  const same = diff.value?.area === pick.area && diff.value.path === pick.path;
+  let ask: Call;
+  try {
+    ask = JSON.parse(mine.diff_ask(pick.area, pick.path, undefined)) as Call;
+  } catch {
+    // 这个文件不在这一栏了（暂存了、提交了）
+    diff.value = null;
+    diffCore = null;
+    return;
+  }
+  if (!same) diff.value = { ...pick, loading: true, view: null, error: null };
+  try {
+    const got = await live.fetch(ask.method, ask.params);
+    if (round !== diffRound) return;
+    diffCore = new Diff(JSON.stringify(ask.params), JSON.stringify(got.result), got.payload);
+    diff.value = { ...pick, loading: false, view: JSON.parse(diffCore.view()) as DiffView, error: null };
+  } catch (err) {
+    if (round !== diffRound) return;
+    diffCore = null;
+    diff.value = { ...pick, loading: false, view: null, error: reason(err) };
+  }
+}
+
+// ---------- 写 ----------
+
+/** 正在做的事（顶栏右边转圈的那一条）。 */
+export const busy = signal<{ label: string; progress: string; op: string; net: boolean } | null>(null);
+/** 有几个小的写（暂存、取消暂存）在路上。 */
+export const pending = signal(0);
+
+export interface WriteOptions {
+  /** 占着顶栏的那一条（获取、拉取、推送、提交）：一次只做一个 */
+  live?: boolean;
+  /** 是推送：断开、取消时结果未知 */
+  push?: boolean;
+  /** 没成时不出提示（调用方自己说） */
+  quiet?: boolean;
+}
+
+function ended(end: Partial<OpEnd>): OpEnd {
+  return { ok: false, changed: false, cancelled: false, broken: false, push_unknown: false, kept_autostash: false, ...end };
+}
+
+/** 做一个写：等 kuaid 做完，没成的出提示。`label` 是这次做的事（「推送」）。 */
+export async function write(label: string, what: Call, options: WriteOptions = {}): Promise<OpEnd> {
+  const live = connection();
+  if (!live) {
+    fail(t("主机未连接"));
+    return ended({ broken: true });
+  }
+  if (options.live) {
+    if (busy.value) return ended({ cancelled: true });
+    busy.value = { label, progress: "", op: "", net: false };
+  } else {
+    pending.value += 1;
+  }
+  let last: Operation | null = null;
+  let failed: string | null = null;
+  const seen = (op: Operation) => {
+    last = op;
+    if (!options.live) return;
+    const item = op.items[0];
+    busy.value = {
+      label,
+      progress: item?.progress ?? "",
+      op: op.id,
+      net: item?.steps?.some((step) => step.net) ?? false,
+    };
+  };
+  try {
+    const stream = live.stream(what.method, what.params, (head) => seen(head.result as Operation));
+    const { head } = await stream.done;
+    seen(head.result as Operation);
+  } catch (err) {
+    // 接口直接拒了（参数不对、主机不认这个方法）是它的原话；断了的照最后一份算
+    if (err instanceof ApiError) failed = err.message;
+  } finally {
+    if (options.live) busy.value = null;
+    else pending.value -= 1;
+  }
+  if (failed !== null) {
+    if (!options.quiet) say({ title: tf("{label}失败", { label }), text: failed });
+    return ended({ title: tf("{label}失败", { label }), hint: failed });
+  }
+  const end = JSON.parse(op_end(label, JSON.stringify(last), options.push ?? false)) as OpEnd;
+  if (!end.ok && !options.quiet) report(end);
+  if (end.ok && end.kept_autostash) {
+    say({
+      title: t("自动贮藏未完整恢复"),
+      text: t("改动仍在贮藏「autostash」中。请解决冲突并核对改动后再删除。"),
+      sticky: true,
+    });
+  }
+  return end;
+}
+
+/** 没成的结局说出来。取消的不说（除非推送可能已经到了远程）。 */
+export function report(end: OpEnd): void {
+  if (end.cancelled && !end.push_unknown) return;
+  if (!end.title && !end.hint) return;
+  say({ title: end.title || undefined, text: end.hint ?? "", detail: end.detail || undefined });
+}
+
+/** 取消正在做的（联网的一步）。 */
+export function cancelBusy(): void {
+  const now = busy.value;
+  if (now?.op) connection()?.send("operation.cancel", { id: now.op });
+}
+
+/** 核心拼请求时出的错（填得不对）当提示说出来。 */
+export function ask<T>(build: () => string): T | null {
+  try {
+    return JSON.parse(build()) as T;
+  } catch (err) {
+    fail(reason(err));
+    return null;
+  }
+}
+
+/** 暂存这几个文件；空的是全部。 */
+export async function stage(paths: string[]): Promise<void> {
+  const plan = ask<{ call?: Call; skipped: number }>(() => repo!.stage(JSON.stringify(paths)));
+  if (!plan) return;
+  if (plan.call) await write(t("暂存"), plan.call);
+  if (plan.skipped > 0) fail(tf("{skipped} 个冲突文件未暂存，请先解决冲突。", { skipped: plan.skipped }));
+}
+
+export async function unstage(paths: string[]): Promise<void> {
+  const what = ask<Call>(() => repo!.unstage(JSON.stringify(paths)));
+  if (what) await write(t("取消暂存"), what);
+}
+
+interface DiscardPlan {
+  title: string;
+  body: string;
+  done: string;
+  fingerprint: Call;
+  tracked: string[];
+  untracked: string[];
+}
+
+/** 做完能撤销的写：出一条带「撤销」的提示。 */
+function undoable(done: string, end: OpEnd): void {
+  const record = end.data?.overwritten;
+  if (!end.ok || !record) return;
+  say({
+    text: done,
+    info: true,
+    action: {
+      label: t("撤销"),
+      run: () => {
+        const what = ask<Call>(() => repo!.undo_overwrite(JSON.stringify(record)));
+        if (what) void write(t("撤销"), what);
+      },
+    },
+  });
+}
+
+/** 丢弃这几个文件在工作区里的改动：先问，确认框开着时文件又被改了的不丢。 */
+export async function discard(paths: string[]): Promise<void> {
+  const live = connection();
+  if (!repo || !live) return;
+  const text = repo.discard_plan(JSON.stringify(paths));
+  if (!text) return;
+  const plan = JSON.parse(text) as DiscardPlan;
+  let token: string;
+  try {
+    token = (await live.call<{ token: string }>(plan.fingerprint.method, plan.fingerprint.params)).token;
+  } catch (err) {
+    fail(tf("无法核对文件内容，未执行：{err}", { err: reason(err) }));
+    return;
+  }
+  const ok = await confirm({ title: plan.title, body: plan.body, action: t("丢弃"), danger: true });
+  if (!ok || !repo) return;
+  const what = ask<Call>(() => repo!.discard(JSON.stringify({ tracked: plan.tracked, untracked: plan.untracked, token })));
+  if (!what) return;
+  undoable(plan.done, await write(t("丢弃"), what));
+}
+
+interface ApplyPlan {
+  call: Call;
+  count: number;
+  confirm?: [string, string];
+  done: string;
+}
+
+/** 暂存、取消暂存、丢弃整块（`hunk`）或选中的行。 */
+export async function applyLines(
+  action: "stage" | "unstage" | "discard",
+  hunk: number | undefined,
+  lines: [number, number][],
+): Promise<boolean> {
+  const mine = diffCore;
+  if (!mine) return false;
+  const plan = ask<ApplyPlan>(() => mine.apply(action, hunk, JSON.stringify(lines)));
+  if (!plan) return false;
+  if (plan.confirm) {
+    const ok = await confirm({ title: plan.confirm[0], body: plan.confirm[1], action: t("丢弃"), danger: true });
+    if (!ok) return false;
+    // 确认框开着的这一会儿改动变了：补丁对不上了，不拿它去丢弃
+    if (diffCore !== mine) {
+      fail(t("改动已变化，请重新选择要丢弃的行。"));
+      return false;
+    }
+  }
+  const label = action === "stage" ? t("暂存") : action === "unstage" ? t("取消暂存") : t("丢弃");
+  const end = await write(label, plan.call);
+  if (action === "discard") undoable(plan.done, end);
+  return end.ok;
+}
+
+/** 写前核对：HEAD 还是现在这样（`head`），几个引用还指着原来的提交（`revs`，`id` 空着是应不存在），没有停在一半的操作（`idle`）。 */
+export interface Expect {
+  head?: boolean;
+  revs?: { rev: string; id?: string }[];
+  idle?: boolean;
+}
+
+/** 任意一个写（分支、标签、贮藏这些）：参数照 fr-core 里那个写的结构。 */
+export function writeCall(method: string, params: object, expect?: Expect): Call | null {
+  return ask<Call>(() => repo!.write(method, JSON.stringify(params), expect ? JSON.stringify(expect) : ""));
+}
+
+/** 连上以后、换了仓库以后要重读的：在页面里用 `generation` 触发。 */
+export const round = computed(() => `${generation.value}:${repoPath.value}`);

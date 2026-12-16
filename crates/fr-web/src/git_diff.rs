@@ -68,8 +68,9 @@ pub struct FileView {
     pub combined: bool,
     pub added: u32,
     pub removed: u32,
-    /// 太大，内容没给
-    pub omitted: bool,
+    /// 太大，内容没给：要写的那句话（不能说成没有改动）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub omitted: Option<String>,
     /// 能按块、按行操作
     pub editable: bool,
     /// 头部里值得显示的行（改名、权限、二进制）
@@ -147,7 +148,10 @@ impl DiffState {
                 combined: parsed.is_combined() || file.status == Status::Unmerged,
                 added: file.added,
                 removed: file.removed,
-                omitted: file.omitted,
+                omitted: file.omitted.then(|| {
+                    let size = fr_core::files::human_size(self.ask.max_bytes.unwrap_or(16 << 20));
+                    fr_core::tf!("改动超过 {size}，无法显示。", size)
+                }),
                 editable: self.editable(index),
                 meta: (parsed.header.iter())
                     .filter(|line| SHOWN_HEADERS.iter().any(|shown| line.starts_with(shown)))

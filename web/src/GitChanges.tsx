@@ -1,0 +1,701 @@
+// 本地修改：左边未暂存、已暂存两栏和提交框，右边是选中文件的改动。
+import { useEffect, useRef, useState } from "preact/hooks";
+import { Icon } from "./icons";
+import { t, tf } from "./i18n";
+import {
+  applyLines,
+  ask,
+  banner,
+  busy,
+  changes,
+  changesFilter,
+  current,
+  diff,
+  discard,
+  head,
+  lineCounts,
+  loadCounts,
+  loadDiff,
+  repoPath,
+  report,
+  rtick,
+  selected,
+  stage,
+  unstage,
+  write,
+  writeCall,
+  type Area,
+  type FileRow,
+} from "./gitState";
+import { conflictTake, opAbort, opContinue, opSkip, push, sideLabels, stashPush } from "./gitActions";
+import { Badge, DiffBody, DiffHead, SplitToggle, useSplit } from "./GitDiff";
+import { connection, generation, type Call } from "./state";
+import { confirm, form, Item, menu, Popup, type MenuEntry } from "./ui";
+
+// ---------- 文件列表 ----------
+
+/** 多选的：在哪一栏、哪几个文件。 */
+interface Multi {
+  area: Area;
+  paths: Set<string>;
+}
+
+async function hasMarkers(path: string): Promise<boolean> {
+  const live = connection();
+  if (!live) return false;
+  try {
+    const got = await live.fetch("repo.file.read", { repo: repoPath.value, path });
+    const text = new TextDecoder().decode(got.payload);
+    return /^<{7}( |$)/m.test(text) && /^>{7}( |$)/m.test(text);
+  } catch {
+    return false;
+  }
+}
+
+/** 有冲突的文件标记为已解决（就是暂存它）；文件里还有冲突标记的先问。 */
+async function resolve(path: string): Promise<void> {
+  if (await hasMarkers(path)) {
+    const ok = await confirm({
+      title: t("文件中仍有冲突标记"),
+      body: tf("{path} 标记为已解决后，冲突标记（<<<<<<<、=======、>>>>>>>）将随提交进入仓库。", { path }),
+      action: t("仍然标记为已解决"),
+      danger: true,
+    });
+    if (!ok) return;
+  }
+  await stage([path]);
+}
+
+function stageOne(row: FileRow): void {
+  if (row.kind === "conflicted") void resolve(row.path);
+  else void stage([row.path]);
+}
+
+function rowMenu(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
+  const many = picked.length > 1;
+  const copy: MenuEntry = { text: t("复制路径"), icon: "copy", run: () => void navigator.clipboard?.writeText(row.path) };
+  if (area === "staged") {
+    return [
+      many
+        ? { text: tf("取消暂存 {count} 个文件", { count: picked.length }), icon: "min", run: () => void unstage(picked) }
+        : { text: t("取消暂存"), icon: "min", run: () => void unstage([row.path]) },
+      { sep: true },
+      copy,
+    ];
+  }
+  if (many) {
+    return [
+      { text: tf("暂存 {count} 个文件", { count: picked.length }), icon: "plus", run: () => void stage(picked) },
+      { text: tf("贮藏 {count} 个文件…", { count: picked.length }), icon: "archive", run: () => void stashPush(picked) },
+      { sep: true },
+      {
+        text: tf("丢弃 {count} 个文件的改动…", { count: picked.length }),
+        icon: "trash",
+        danger: true,
+        run: () => void discard(picked),
+      },
+    ];
+  }
+  if (row.kind === "conflicted") {
+    const [ours, theirs] = sideLabels();
+    return [
+      { text: tf("整个文件采用{ours}（ours）…", { ours }), run: () => void conflictTake(row.path, "ours") },
+      { text: tf("整个文件采用{theirs}（theirs）…", { theirs }), run: () => void conflictTake(row.path, "theirs") },
+      { text: t("标记为已解决"), icon: "check", run: () => void resolve(row.path) },
+      { sep: true },
+      copy,
+    ];
+  }
+  const items: MenuEntry[] = [
+    { text: t("暂存"), icon: "plus", run: () => void stage([row.path]) },
+    { text: tf("贮藏 {count} 个文件…", { count: 1 }), icon: "archive", run: () => void stashPush([row.path]) },
+  ];
+  if (row.kind === "untracked") {
+    items.push({
+      text: t("添加到 .gitignore"),
+      run: () => {
+        const what = ask<Call>(() => current()!.ignore(row.path));
+        if (what) void write(t("添加到 .gitignore"), what);
+      },
+    });
+  }
+  items.push(
+    { sep: true },
+    { text: t("丢弃改动…"), icon: "trash", danger: true, run: () => void discard([row.path]) },
+    { sep: true },
+    copy,
+  );
+  return items;
+}
+
+function Row(props: {
+  row: FileRow;
+  area: Area;
+  on: boolean;
+  multi: boolean;
+  press: (event: MouseEvent) => void;
+  menu: (event: MouseEvent | HTMLElement) => void;
+}) {
+  const { row, area } = props;
+  const counts = lineCounts.value[area][row.path];
+  return (
+    <div
+      class={`gfr ${props.on ? "on" : ""} ${props.multi ? "multi" : ""}`}
+      title={row.old_path ? `${row.old_path} → ${row.path}` : row.path}
+      onClick={props.press}
+      onDblClick={() => (area === "unstaged" ? stageOne(row) : void unstage([row.path]))}
+      onContextMenu={props.menu}
+    >
+      <Badge letter={row.letter} />
+      <span class="nm">{row.name}</span>
+      <span class="dir">{row.dir}</span>
+      {counts && (
+        <>
+          <span class="pm plus">+{counts[0]}</span>
+          <span class="pm minus">−{counts[1]}</span>
+        </>
+      )}
+      <button
+        class="ib quick"
+        title={area === "unstaged" ? (row.kind === "conflicted" ? t("标记为已解决") : t("暂存")) : t("取消暂存")}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (area === "unstaged") stageOne(row);
+          else void unstage([row.path]);
+        }}
+      >
+        <Icon name={area === "unstaged" ? "plus" : "min"} />
+      </button>
+      <button
+        class="ib dots"
+        title={t("更多")}
+        onClick={(event) => {
+          event.stopPropagation();
+          props.menu(event.currentTarget);
+        }}
+      >
+        <Icon name="more" />
+      </button>
+    </div>
+  );
+}
+
+// ---------- 提交框 ----------
+
+const RECENT_MAX = 10;
+
+function recentKey(): string {
+  return `kuai.git.recent:${repoPath.value}`;
+}
+
+function recent(): string[] {
+  try {
+    return JSON.parse(localStorage.getItem(recentKey()) ?? "[]") as string[];
+  } catch {
+    return [];
+  }
+}
+
+function remember(message: string): void {
+  const list = [message, ...recent().filter((one) => one !== message)].slice(0, RECENT_MAX);
+  localStorage.setItem(recentKey(), JSON.stringify(list));
+}
+
+interface Ident {
+  name: string;
+  email: string;
+}
+
+async function setAuthor(now: Ident | null, note?: string): Promise<boolean> {
+  const got = await form({
+    title: t("设置提交作者"),
+    body: note,
+    fields: [
+      { name: "name", label: t("名称"), value: now?.name ?? "" },
+      { name: "email", label: t("邮箱"), value: now?.email ?? "" },
+      { name: "global", check: true, label: t("用于该主机上的所有仓库"), value: false },
+    ],
+    action: t("保存"),
+    validate: (values) => (values.name === "" ? "" : values.email === "" ? t("请填写邮箱") : null),
+  });
+  if (!got) return false;
+  const what = writeCall("repo.ident.set", {
+    name: String(got.name),
+    email: String(got.email),
+    ...(got.global === true ? { global: true } : {}),
+  });
+  if (!what) return false;
+  return (await write(t("设置提交作者"), what)).ok;
+}
+
+function CommitCard() {
+  const [text, setText] = useState("");
+  const [amend, setAmend] = useState(false);
+  const [ident, setIdent] = useState<Ident | null | undefined>(undefined);
+  /** 「修改上次提交」填进来的那句：取消勾选时如果没改过就清掉 */
+  const filled = useRef<string | null>(null);
+  const now = head.value;
+  const list = changes.value;
+  const path = repoPath.value;
+  const round = generation.value;
+  const loadIdent = () => {
+    const live = connection();
+    if (!live || !path) return;
+    live.call<{ author?: Ident }>("repo.ident", { repo: path }).then(
+      (got) => setIdent(got.author ?? null),
+      () => undefined,
+    );
+  };
+  useEffect(() => {
+    setText("");
+    setAmend(false);
+    setIdent(undefined);
+    loadIdent();
+  }, [path, round]);
+  const merging = banner.value?.op === "merge";
+  const conflicted = (list?.conflicted ?? 0) > 0;
+  const staged = list?.staged_total ?? 0;
+  const unstaged = list?.unstaged_total ?? 0;
+
+  const toggleAmend = async () => {
+    const next = !amend;
+    setAmend(next);
+    if (!next) {
+      if (filled.current !== null && filled.current === text) setText("");
+      filled.current = null;
+      return;
+    }
+    if (text.trim() !== "") return;
+    const live = connection();
+    if (!live) return;
+    try {
+      const got = await live.call<{ items: { message: string }[] }>("repo.commit.get", { repo: path, ids: ["HEAD"] });
+      const message = got.items[0]?.message.trimEnd() ?? "";
+      setText((old) => {
+        if (old.trim() !== "") return old;
+        filled.current = message;
+        return message;
+      });
+    } catch {
+      // 还没有提交：没有可修改的
+    }
+  };
+
+  const commit = async (options: { push?: boolean; noVerify?: boolean } = {}) => {
+    if (busy.value) return;
+    const sent = text;
+    if (merging) {
+      // 合并没有别的事要做：冲突解决完，提交就是了。说明空着用 git 准备好的
+      if (await opContinue(sent.trim() || undefined)) setText((old) => (old === sent ? "" : old));
+      return;
+    }
+    const mine = current();
+    if (!mine) return;
+    const what = ask<Call>(() => mine.commit(sent, amend, options.noVerify ?? false));
+    if (!what) return;
+    if (amend) {
+      // 上次提交已经推送过的，先确认
+      const live = connection();
+      const remotes = await live
+        ?.call<{ items: string[] }>("repo.branch.contains", { repo: path, commit: "HEAD", remote: true })
+        .then((got) => got.items)
+        .catch(() => [] as string[]);
+      if (remotes && remotes.length > 0) {
+        const ok = await confirm({
+          title: t("修改已推送的提交？"),
+          body: tf(
+            "上次提交 {head} 已推送到 {remotes}。修改后需要强制推送；其他人如已基于它继续提交，将与修改后的提交分叉。",
+            { head: (now?.head ?? "").slice(0, 8), remotes: remotes.join(t("、")) },
+          ),
+          action: t("修改提交"),
+        });
+        if (!ok) return;
+      }
+    }
+    const label = amend ? t("修改提交") : t("提交");
+    const end = await write(label, what, { live: true, quiet: true });
+    if (!end.ok) {
+      // 没设置作者时直接弹出设置框（提交说明还在，设好再提交）；git 的报错跟着主机的语言变，不按文字认
+      const live = connection();
+      const author = await live
+        ?.call<{ author?: Ident }>("repo.ident", { repo: path })
+        .then((got) => got.author ?? null)
+        .catch(() => undefined);
+      if (author === null && !end.changed && !end.cancelled) {
+        setIdent(null);
+        if (await setAuthor(null, t("提交失败：未设置作者。请填写名称和邮箱；提交说明已保留。"))) loadIdent();
+        return;
+      }
+      report(end);
+      return;
+    }
+    remember(sent.trim());
+    // 提交期间又接着打字的：留着，只把「修改上次提交」取消掉
+    setText((old) => (old === sent ? "" : old));
+    setAmend(false);
+    filled.current = null;
+    if (options.push) void push();
+  };
+
+  const title = text.split("\n")[0].trimEnd().length;
+  const can = merging ? !conflicted : text.trim() !== "" && (amend || staged > 0);
+  const hint = list?.truncated
+    ? list.truncated
+    : unstaged > 0 && (amend || staged > 0)
+      ? tf("{n} 个文件的改动未暂存，不会提交", { n: unstaged })
+      : "";
+  const label = merging ? t("提交合并") : amend ? t("修改提交") : t("提交");
+  return (
+    <div class="ccard">
+      <textarea
+        placeholder={t("提交说明（首行为标题）")}
+        aria-label={t("提交说明")}
+        value={text}
+        spellcheck={false}
+        onInput={(event) => setText(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+            event.preventDefault();
+            if (can) void commit();
+          }
+        }}
+      />
+      {(hint || title > 0) && (
+        <div class="chint">
+          <span title={hint}>{hint}</span>
+          {title > 0 && <b class={title > 72 ? "bad" : title > 50 ? "warn" : ""}>{title}</b>}
+        </div>
+      )}
+      <div class="row">
+        {!merging && (
+          <button class={`lk ${amend ? "on" : ""}`} aria-pressed={amend} onClick={() => void toggleAmend()}>
+            <Icon name="refresh" />
+            <span>{t("修改上次提交")}</span>
+          </button>
+        )}
+        <Popup
+          align="left"
+          up
+          class="recent"
+          button={(open, toggle) => (
+            <button class={`ib ${open ? "on" : ""}`} title={t("最近使用")} onClick={toggle}>
+              <Icon name="clock" />
+            </button>
+          )}
+        >
+          {(close) => {
+            const list = recent();
+            if (list.length === 0) return <div class="gnone">{t("暂无最近的说明")}</div>;
+            return (
+              <>
+                {list.map((message) => (
+                  <Item
+                    key={message}
+                    text={message.split("\n")[0]}
+                    onClick={() => {
+                      setText(message);
+                      close();
+                    }}
+                  />
+                ))}
+              </>
+            );
+          }}
+        </Popup>
+        <span class="sp" />
+        {ident !== undefined && (
+          <button
+            class={`who ${ident ? "" : "unset"}`}
+            title={ident ? tf("作者：{name} <{email}>", { name: ident.name, email: ident.email }) : t("未设置提交作者")}
+            onClick={() => void setAuthor(ident).then((saved) => saved && loadIdent())}
+          >
+            {ident ? ident.name.slice(0, 1).toUpperCase() : "?"}
+          </button>
+        )}
+        <span class={`cbtn ${can ? "" : "off"}`}>
+          <button disabled={!can} onClick={() => void commit()}>
+            {label}
+          </button>
+          {!merging && (
+            <Popup
+              up
+              button={(_, toggle) => (
+                <button disabled={!can} title={t("更多")} onClick={toggle}>
+                  <Icon name="down" />
+                </button>
+              )}
+            >
+              {(close) => (
+                <>
+                  <Item
+                    icon="ul"
+                    text={amend ? t("修改上次提交并推送") : t("提交并推送")}
+                    onClick={() => {
+                      close();
+                      void commit({ push: true });
+                    }}
+                  />
+                  <Item
+                    text={amend ? t("修改上次提交，跳过钩子（--no-verify）") : t("提交，跳过钩子（--no-verify）")}
+                    onClick={() => {
+                      close();
+                      void commit({ noVerify: true });
+                    }}
+                  />
+                </>
+              )}
+            </Popup>
+          )}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+// ---------- 整页 ----------
+
+export function ChangesPane() {
+  const list = changes.value;
+  const pick = selected.value;
+  const [multi, setMulti] = useState<Multi | null>(null);
+  const [split, toggleSplit] = useSplit();
+  const [pickedLines, setPickedLines] = useState<[number, number][]>([]);
+  const beat = rtick.value;
+  // 仓库变了：行数、选中文件的改动跟着重读；选中的文件不在了就换一个
+  useEffect(() => {
+    if (!list) return;
+    loadCounts();
+    const rows = (area: Area) => (area === "unstaged" ? list.unstaged : list.staged);
+    const still = pick && rows(pick.area).some((row) => row.path === pick.path);
+    if (!still) {
+      // 暂存、取消暂存以后跟着它到另一栏；没有了就选第一个
+      const other: Area | null = pick ? (pick.area === "unstaged" ? "staged" : "unstaged") : null;
+      const moved = other && pick && rows(other).some((row) => row.path === pick.path);
+      const first = list.unstaged[0] ? { area: "unstaged" as Area, path: list.unstaged[0].path } : null;
+      const next = moved && other && pick ? { area: other, path: pick.path } : (first ?? (list.staged[0] ? { area: "staged" as Area, path: list.staged[0].path } : null));
+      // 过滤着的时候不乱跳
+      if (changesFilter.value === "" || next) selected.value = next;
+      return;
+    }
+    void loadDiff();
+  }, [beat, pick?.area, pick?.path]);
+  useEffect(() => setPickedLines([]), [pick?.area, pick?.path]);
+
+  if (!list) return null;
+  const rows = (area: Area) => (area === "unstaged" ? list.unstaged : list.staged);
+  const press = (area: Area, row: FileRow, event: MouseEvent) => {
+    const all = rows(area);
+    if ((event.ctrlKey || event.metaKey) && (!multi || multi.area === area)) {
+      const paths = new Set(multi?.paths ?? (pick?.area === area ? [pick.path] : []));
+      if (paths.has(row.path)) paths.delete(row.path);
+      else paths.add(row.path);
+      setMulti({ area, paths });
+    } else if (event.shiftKey && pick?.area === area) {
+      const from = all.findIndex((one) => one.path === pick.path);
+      const to = all.findIndex((one) => one.path === row.path);
+      const [low, high] = from <= to ? [from, to] : [to, from];
+      setMulti({ area, paths: new Set(all.slice(Math.max(low, 0), high + 1).map((one) => one.path)) });
+      return;
+    } else {
+      setMulti(null);
+    }
+    selected.value = { area, path: row.path };
+  };
+  const pickedOf = (area: Area, row: FileRow): string[] =>
+    multi && multi.area === area && multi.paths.has(row.path) && multi.paths.size > 1
+      ? rows(area)
+          .filter((one) => multi.paths.has(one.path))
+          .map((one) => one.path)
+      : [row.path];
+  const section = (area: Area) =>
+    rows(area).map((row) => (
+      <Row
+        key={row.path}
+        row={row}
+        area={area}
+        on={pick?.area === area && pick.path === row.path}
+        multi={multi?.area === area && multi.paths.has(row.path)}
+        press={(event) => press(area, row, event)}
+        menu={(at) => menu(at, rowMenu(row, area, pickedOf(area, row)))}
+      />
+    ));
+  const filtering = changesFilter.value.trim() !== "";
+  return (
+    <div class={`gmain ${pick ? "has-file" : ""}`}>
+      <div class="gcol">
+        <div class="gsearch">
+          <label class="f">
+            <Icon name="search" />
+            <input
+              type="text"
+              placeholder={t("过滤文件…")}
+              value={changesFilter.value}
+              spellcheck={false}
+              onInput={(event) => (changesFilter.value = event.currentTarget.value)}
+            />
+          </label>
+        </div>
+        <div class="glist">
+          <div class="gs">
+            {t("未暂存")} <span class="n">{list.unstaged_total}</span>
+            {list.unstaged_total > 0 && (
+              <button class="act" onClick={() => void stage(filtering ? list.unstaged.map((row) => row.path) : [])}>
+                {t("全部暂存")}
+              </button>
+            )}
+          </div>
+          {section("unstaged")}
+          {list.unstaged_total === 0 && <div class="gnone">{t("工作区无改动")}</div>}
+          <div class="gs second">
+            {t("已暂存")} <span class="n">{list.staged_total}</span>
+            {list.staged_total > 0 && (
+              <button class="act" onClick={() => void unstage(filtering ? list.staged.map((row) => row.path) : [])}>
+                {t("全部取消暂存")}
+              </button>
+            )}
+          </div>
+          {section("staged")}
+          {list.staged_total === 0 && <div class="gnone">{t("暂无已暂存的改动")}</div>}
+        </div>
+        <CommitCard />
+      </div>
+      <FileDiff split={split} toggleSplit={toggleSplit} picked={pickedLines} setPicked={setPickedLines} />
+    </div>
+  );
+}
+
+function FileDiff(props: {
+  split: boolean;
+  toggleSplit: () => void;
+  picked: [number, number][];
+  setPicked: (lines: [number, number][]) => void;
+}) {
+  const now = diff.value;
+  const pick = selected.value;
+  const list = changes.value;
+  if (!pick || !now || !list) {
+    return (
+      <div class="dcard empty">
+        {list && list.unstaged_total + list.staged_total === 0 ? t("工作区和暂存区均无改动") : ""}
+      </div>
+    );
+  }
+  const row = (pick.area === "unstaged" ? list.unstaged : list.staged).find((one) => one.path === pick.path);
+  const file = now.view?.files[0];
+  const counts = lineCounts.value[pick.area][pick.path];
+  const conflicted = row?.kind === "conflicted";
+  const [ours, theirs] = sideLabels();
+  const n = props.picked.length;
+  const back = () => (selected.value = null);
+  return (
+    <div class="dcard">
+      <DiffHead
+        letter={row?.letter ?? "M"}
+        path={pick.path}
+        oldPath={row?.old_path}
+        added={file && !file.binary ? file.added : counts?.[0]}
+        removed={file && !file.binary ? file.removed : counts?.[1]}
+      >
+        {n > 0 && <span class="npick">{tf("已选中 {count} 行", { count: n })}</span>}
+        {conflicted ? (
+          <>
+            <button class="btn" onClick={() => void resolve(pick.path)}>
+              {t("标记为已解决")}
+            </button>
+            <button
+              class="btn ghost"
+              onClick={(event) =>
+                menu(event.currentTarget, [
+                  { text: tf("整个文件采用{ours}（ours）…", { ours }), run: () => void conflictTake(pick.path, "ours") },
+                  { text: tf("整个文件采用{theirs}（theirs）…", { theirs }), run: () => void conflictTake(pick.path, "theirs") },
+                ])
+              }
+            >
+              {t("解决冲突")}
+            </button>
+          </>
+        ) : pick.area === "unstaged" ? (
+          n > 0 ? (
+            <>
+              <button class="btn" onClick={() => void applyLines("stage", undefined, props.picked)}>
+                {t("暂存所选行")}
+              </button>
+              <button class="btn ghost" onClick={() => void applyLines("discard", undefined, props.picked)}>
+                {t("丢弃所选行…")}
+              </button>
+            </>
+          ) : (
+            <>
+              <button class="btn" onClick={() => void stage([pick.path])}>
+                {t("暂存文件")}
+              </button>
+              <button class="btn ghost" onClick={() => void discard([pick.path])}>
+                {t("丢弃…")}
+              </button>
+            </>
+          )
+        ) : n > 0 ? (
+          <button class="btn" onClick={() => void applyLines("unstage", undefined, props.picked)}>
+            {t("取消暂存所选行")}
+          </button>
+        ) : (
+          <button class="btn" onClick={() => void unstage([pick.path])}>
+            {t("取消暂存文件")}
+          </button>
+        )}
+        <SplitToggle split={props.split} toggle={props.toggleSplit} />
+        <button class="ib close" title={t("关闭")} onClick={back}>
+          <Icon name="x" />
+        </button>
+      </DiffHead>
+      <div class={`dview ${props.split ? "split" : ""}`}>
+        {now.loading && <div class="dnote">{t("正在读取…")}</div>}
+        {now.error && <div class="dnote bad">{now.error}</div>}
+        {file && (
+          <DiffBody
+            file={file}
+            area={pick.area}
+            split={props.split}
+            actions={{
+              hunk: (action, hunk) => void applyLines(action, hunk, []),
+              lines: (action, lines) => void applyLines(action, undefined, lines),
+            }}
+            onPicked={props.setPicked}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 顶栏和页面之间的一条：合并、变基、挑拣、还原停在一半。 */
+export function OpBanner() {
+  const now = banner.value;
+  if (!now) return null;
+  const idle = !busy.value;
+  // 合并是提交：说明用提交框里写的，按钮也在那里
+  const merge = now.op === "merge";
+  return (
+    <div class="opb">
+      <Icon name="warn" />
+      {now.step && <span class="step">{now.step}</span>}
+      <div class="tx">
+        {now.text}
+        {now.more && <div class="mu">{now.more}</div>}
+      </div>
+      {!merge && (
+        <button class="btn pri" disabled={!now.can_go || !idle} onClick={() => void opContinue()}>
+          {now.go}
+        </button>
+      )}
+      {now.can_skip && (
+        <button class="btn" disabled={!idle} onClick={() => void opSkip()}>
+          {t("跳过此提交")}
+        </button>
+      )}
+      <button class="btn" disabled={!idle} onClick={() => void opAbort()}>
+        {t("中止")}
+      </button>
+    </div>
+  );
+}

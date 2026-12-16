@@ -15,6 +15,7 @@ pub mod chat;
 pub mod git;
 pub mod git_diff;
 pub mod git_log;
+pub mod git_ops;
 pub mod quota;
 pub mod start;
 pub mod task_form;
@@ -479,6 +480,11 @@ impl Repo {
         json(&self.state.head())
     }
 
+    /// 停在一半的操作（顶栏下面那一条）；没有是 `null`。
+    pub fn banner(&self) -> String {
+        json(&self.state.banner())
+    }
+
     /// 改动的文件，分未暂存、已暂存两栏。
     pub fn changes(&self, filter: &str) -> String {
         json(&self.state.changes(filter))
@@ -549,10 +555,12 @@ impl Repo {
         call_json(self.state.commit(message, amend, no_verify))
     }
 
-    /// 别的写：`method` 是写的方法，`params` 是它自己的字段；`guard` 时核对 HEAD 还是现在这样。
-    pub fn write(&self, method: &str, params: &str, guard: bool) -> Result<String, JsError> {
+    /// 别的写：`method` 是写的方法，`params` 是它自己的字段。`expect` 是写前核对：空的不核对，`head` 是
+    /// 「HEAD 还是现在这样」，别的是核对的 JSON（`head: true` 换成现在的 HEAD）。
+    pub fn write(&self, method: &str, params: &str, expect: &str) -> Result<String, JsError> {
         let params = serde_json::from_str(params).map_err(bad)?;
-        call_json(self.state.write_call(method, params, guard))
+        let expect = self.state.expect_from(expect).map_err(bad)?;
+        call_json(self.state.write_call(method, params, expect))
     }
 
     /// `repo.log` 回的一页排成行（引用拆成标签）。
@@ -560,6 +568,14 @@ impl Repo {
         let page: fr_core::repo::LogPage = serde_json::from_str(page).map_err(bad)?;
         Ok(json(&self.state.log_page(page)))
     }
+}
+
+/// 一次写的结局（[`git_ops::OpEnd`]）。`label`：这次做的事（「推送」）；`op`：操作的最后一份（JSON，连接
+/// 断了没拿到给 `null`）；`push`：是推送。
+#[wasm_bindgen]
+pub fn op_end(label: &str, op: &str, push: bool) -> Result<String, JsError> {
+    let op = serde_json::from_str(op).map_err(bad)?;
+    Ok(json(&git_ops::op_end(label, op, push)))
 }
 
 /// 读来的一份改动。

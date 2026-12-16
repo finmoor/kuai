@@ -1,0 +1,331 @@
+// 一个文件的改动：按块列出各行，行内改了的词着重标出。本地修改里能点选几行（Shift 连选、Ctrl 加选、
+// 拖着选、双击选整块），只暂存或丢弃这几行；提交详情里是只读的。
+import type { ComponentChildren } from "preact";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { Icon } from "./icons";
+import { t, tf } from "./i18n";
+import type { FileView, HunkView, LineView } from "./gitState";
+
+/** 一份改动一次最多画这么多行，再多的点「显示全部」。 */
+const MAX_ROWS = 3000;
+
+/** 方块里的字母照改动的种类上色。 */
+export function Badge(props: { letter: string }) {
+  return <span class={`sb k${props.letter === "?" ? "N" : props.letter}`}>{props.letter}</span>;
+}
+
+/** `repo.diff` 里文件的状态写成方块里的字母。 */
+export function statusLetter(status: string): string {
+  return (
+    { added: "A", deleted: "D", renamed: "R", copied: "C", type_changed: "T", unmerged: "U", modified: "M" }[status] ?? "M"
+  );
+}
+
+/** 一行的字，改了的几段包起来。 */
+function LineText(props: { line: LineView }) {
+  const { t: text, m: marks } = props.line;
+  if (!marks || marks.length === 0) return <>{text || " "}</>;
+  const parts: ComponentChildren[] = [];
+  let at = 0;
+  for (const [from, to] of marks) {
+    if (from > at) parts.push(text.slice(at, from));
+    parts.push(<mark key={from}>{text.slice(from, to)}</mark>);
+    at = to;
+  }
+  if (at < text.length) parts.push(text.slice(at));
+  return <>{parts}</>;
+}
+
+export type LineKey = `${number}:${number}`;
+
+export interface DiffActions {
+  /** 按块：暂存（未暂存一栏）、取消暂存（已暂存一栏）、丢弃 */
+  hunk: (action: "stage" | "unstage" | "discard", hunk: number) => void;
+  /** 选中的行 */
+  lines: (action: "stage" | "unstage" | "discard", lines: [number, number][]) => void;
+}
+
+/**
+ * 改动的正文。`area` 给了是本地修改里的（能按块、按行操作）；`split` 是并排显示。
+ * `picked` 交回选中了几行改动（文件头上写「已选中 N 行」）。
+ */
+export function DiffBody(props: {
+  file: FileView;
+  area?: "unstaged" | "staged";
+  split?: boolean;
+  actions?: DiffActions;
+  onPicked?: (lines: [number, number][]) => void;
+}) {
+  const { file, area, actions } = props;
+  const editable = !!area && !!actions && file.editable;
+  const [picked, setPicked] = useState<Set<LineKey>>(new Set());
+  const [all, setAll] = useState(false);
+  const anchor = useRef<number | null>(null);
+  const dragging = useRef(false);
+  // 各行排成一列（选一段用）
+  const flat = useMemo(() => {
+    const list: { h: number; l: number; line: LineView }[] = [];
+    file.hunks.forEach((hunk, h) => hunk.lines.forEach((line, l) => list.push({ h, l, line })));
+    return list;
+  }, [file]);
+  // 换了一份改动：选中的作废
+  useEffect(() => {
+    setPicked(new Set());
+    anchor.current = null;
+  }, [file]);
+  useEffect(() => {
+    props.onPicked?.(
+      [...picked]
+        .map((key) => key.split(":").map(Number) as [number, number])
+        .filter(([h, l]) => file.hunks[h]?.lines[l]?.k !== " "),
+    );
+  }, [picked]);
+  useEffect(() => {
+    const up = () => (dragging.current = false);
+    window.addEventListener("mouseup", up);
+    return () => window.removeEventListener("mouseup", up);
+  }, []);
+
+  const range = (from: number, to: number): LineKey[] => {
+    const [low, high] = from <= to ? [from, to] : [to, from];
+    return flat.slice(low, high + 1).map((row) => `${row.h}:${row.l}` as LineKey);
+  };
+  const press = (index: number, event: MouseEvent) => {
+    if (!editable || event.button !== 0) return;
+    const key = `${flat[index].h}:${flat[index].l}` as LineKey;
+    if (event.detail >= 2) {
+      // 双击：选整块
+      const h = flat[index].h;
+      setPicked(new Set(file.hunks[h].lines.map((_, l) => `${h}:${l}` as LineKey)));
+      return;
+    }
+    if (event.shiftKey && anchor.current !== null) {
+      const next = event.ctrlKey || event.metaKey ? new Set(picked) : new Set<LineKey>();
+      for (const one of range(anchor.current, index)) next.add(one);
+      setPicked(next);
+    } else if (event.ctrlKey || event.metaKey) {
+      const next = new Set(picked);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      setPicked(next);
+      anchor.current = index;
+    } else {
+      // 再点一下唯一选中的那行：取消选中
+      setPicked(picked.size === 1 && picked.has(key) ? new Set() : new Set([key]));
+      anchor.current = index;
+    }
+    dragging.current = true;
+    event.preventDefault();
+  };
+  const drag = (index: number) => {
+    if (!dragging.current || anchor.current === null) return;
+    setPicked(new Set(range(anchor.current, index)));
+  };
+
+  if (file.omitted) return <div class="dnote">{file.omitted}</div>;
+  const notes: string[] = [];
+  if (file.combined && area) notes.push(t("存在冲突。若已在外部解决，请点击「标记为已解决」。"));
+  else if (file.binary) notes.push(area ? t("二进制文件，仅支持整个文件操作") : t("二进制文件"));
+  else if (file.submodule) notes.push(t("子模块"));
+
+  const total = flat.length;
+  const shown = all ? total : Math.min(total, MAX_ROWS);
+  let index = 0;
+  const hunks: ComponentChildren[] = [];
+  for (let h = 0; h < file.hunks.length && index < shown; h++) {
+    const hunk = file.hunks[h];
+    const first = index;
+    const rows = hunk.lines.slice(0, shown - index);
+    index += rows.length;
+    hunks.push(
+      <Hunk
+        key={h}
+        hunk={hunk}
+        h={h}
+        rows={rows}
+        first={first}
+        split={props.split ?? false}
+        picked={picked}
+        editable={editable}
+        area={area}
+        actions={actions}
+        press={press}
+        drag={drag}
+      />,
+    );
+  }
+  return (
+    <>
+      {file.meta.map((line) => (
+        <div key={line} class="dmeta">
+          {line}
+        </div>
+      ))}
+      {notes.map((note) => (
+        <div key={note} class="dnote">
+          {note}
+        </div>
+      ))}
+      {file.hunks.length === 0 && notes.length === 0 && file.meta.length === 0 && (
+        <div class="dnote">{t("没有内容改动")}</div>
+      )}
+      {hunks}
+      {shown < total && (
+        <button class="dmore" onClick={() => setAll(true)}>
+          {tf("显示其余 {n} 行", { n: total - shown })}
+        </button>
+      )}
+    </>
+  );
+}
+
+function Hunk(props: {
+  hunk: HunkView;
+  h: number;
+  rows: LineView[];
+  first: number;
+  split: boolean;
+  picked: Set<LineKey>;
+  editable: boolean;
+  area?: "unstaged" | "staged";
+  actions?: DiffActions;
+  press: (index: number, event: MouseEvent) => void;
+  drag: (index: number) => void;
+}) {
+  const { hunk, h, rows, first, picked, editable, area, actions } = props;
+  const row = (line: LineView, l: number, side?: "old" | "new") => {
+    const key = `${h}:${l}` as LineKey;
+    const kind = line.k === "+" ? "ad" : line.k === "-" ? "rm" : "";
+    return (
+      <div
+        key={`${side ?? ""}${l}`}
+        class={`l ${kind} ${picked.has(key) ? "pick" : ""} ${editable ? "can" : ""}`}
+        onMouseDown={(event) => props.press(first + l, event)}
+        onMouseEnter={() => props.drag(first + l)}
+      >
+        {side !== "new" && <span class="n">{line.o ?? ""}</span>}
+        {side !== "old" && <span class="n">{line.n ?? ""}</span>}
+        <span class="s">{line.k === "+" ? "+" : line.k === "-" ? "−" : ""}</span>
+        <span class="tx">
+          <LineText line={line} />
+          {line.nonl && <i class="nonl" title={t("文件末尾没有换行")} />}
+        </span>
+      </div>
+    );
+  };
+  return (
+    <div class="hunk">
+      <div class="hk">
+        <span class="rg">{hunk.range}</span>
+        <span class="fn">{hunk.section}</span>
+        <span class="sp" />
+        {editable && area === "unstaged" && (
+          <>
+            <button class="act" onClick={() => actions?.hunk("stage", h)}>
+              {t("暂存此块")}
+            </button>
+            <button class="act" onClick={() => actions?.hunk("discard", h)}>
+              {t("丢弃此块…")}
+            </button>
+          </>
+        )}
+        {editable && area === "staged" && (
+          <button class="act" onClick={() => actions?.hunk("unstage", h)}>
+            {t("取消暂存此块")}
+          </button>
+        )}
+      </div>
+      {props.split ? <SplitRows rows={rows} render={row} /> : rows.map((line, l) => row(line, l))}
+    </div>
+  );
+}
+
+/** 并排：旧版在左，新版在右；连着的删除和增加一一对齐，多出来的那边空着。 */
+function SplitRows(props: {
+  rows: LineView[];
+  render: (line: LineView, l: number, side: "old" | "new") => ComponentChildren;
+}) {
+  const { rows, render } = props;
+  const out: ComponentChildren[] = [];
+  const blank = (key: string) => <div key={key} class="l blank" />;
+  let at = 0;
+  while (at < rows.length) {
+    if (rows[at].k === " ") {
+      out.push(
+        <div key={at} class="pair">
+          {render(rows[at], at, "old")}
+          {render(rows[at], at, "new")}
+        </div>,
+      );
+      at += 1;
+      continue;
+    }
+    let removed = 0;
+    while (rows[at + removed]?.k === "-") removed += 1;
+    let added = 0;
+    while (rows[at + removed + added]?.k === "+") added += 1;
+    for (let k = 0; k < Math.max(removed, added); k++) {
+      out.push(
+        <div key={`${at}:${k}`} class="pair">
+          {k < removed ? render(rows[at + k], at + k, "old") : blank("o")}
+          {k < added ? render(rows[at + removed + k], at + removed + k, "new") : blank("n")}
+        </div>,
+      );
+    }
+    at += removed + added;
+  }
+  return <>{out}</>;
+}
+
+/** 文件头：方块、名字、目录、增删的行数，右边是这一处自己的按钮。 */
+export function DiffHead(props: {
+  letter: string;
+  path: string;
+  oldPath?: string;
+  added?: number;
+  removed?: number;
+  children?: ComponentChildren;
+}) {
+  const at = props.path.replace(/\/$/, "").lastIndexOf("/");
+  const name = at < 0 ? props.path : props.path.slice(at + 1);
+  const dir = at < 0 ? "" : props.path.slice(0, at);
+  return (
+    <div class="dhd">
+      <Badge letter={props.letter} />
+      <span class="nm" title={props.oldPath ? `${props.oldPath} → ${props.path}` : props.path}>
+        {name}
+      </span>
+      <span class="dir">{dir}</span>
+      {props.added !== undefined && (
+        <>
+          <span class="pm plus">+{props.added}</span>
+          <span class="pm minus">−{props.removed ?? 0}</span>
+        </>
+      )}
+      <span class="sp" />
+      {props.children}
+    </div>
+  );
+}
+
+const SPLIT_KEY = "kuai.git.split";
+
+/** 「并排显示」记在浏览器里，各处共用。 */
+export function useSplit(): [boolean, () => void] {
+  const [split, setSplit] = useState(localStorage.getItem(SPLIT_KEY) === "1");
+  return [
+    split,
+    () => {
+      localStorage.setItem(SPLIT_KEY, split ? "0" : "1");
+      setSplit(!split);
+    },
+  ];
+}
+
+export function SplitToggle(props: { split: boolean; toggle: () => void }) {
+  return (
+    <button class={`ib ${props.split ? "on" : ""}`} title={t("并排显示：旧版在左，新版在右")} onClick={props.toggle}>
+      <Icon name="cols" />
+    </button>
+  );
+}

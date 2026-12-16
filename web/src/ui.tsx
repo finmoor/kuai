@@ -6,16 +6,36 @@ import { ApiError, Disconnected } from "./conn";
 import { Icon } from "./icons";
 import { t } from "./i18n";
 
-// ---------- 出错的提示 ----------
+// ---------- 提示 ----------
 
-/** 屏幕下方的一条：只在出错时出现，几秒后自己消失。 */
-export const notice = signal<string | null>(null);
+/** 屏幕下方的一条：出错了，或者刚做的事能撤销。 */
+export interface Note {
+  text: string;
+  /** 粗体的一行（「推送失败」） */
+  title?: string;
+  /** 原话（git 的报错）：放在一个能滚动的小块里，带「复制全部」 */
+  detail?: string;
+  /** 带的按钮（「撤销」） */
+  action?: { label: string; run: () => void };
+  /** 不是出错：不用警告的颜色 */
+  info?: boolean;
+  /** 不自己消失 */
+  sticky?: boolean;
+}
+
+export const notice = signal<Note | null>(null);
 let noticeTimer: number | undefined;
 
-export function fail(text: string): void {
-  notice.value = text;
+/** 出一条提示：带原话的不自己消失，带按钮的 10 秒，别的 6 秒。 */
+export function say(note: Note): void {
+  notice.value = note;
   window.clearTimeout(noticeTimer);
-  noticeTimer = window.setTimeout(() => (notice.value = null), 6000);
+  if (note.sticky || note.detail) return;
+  noticeTimer = window.setTimeout(() => (notice.value = null), note.action ? 10000 : 6000);
+}
+
+export function fail(text: string): void {
+  say({ text });
 }
 
 /** 接口报的错写成一句。 */
@@ -37,12 +57,39 @@ export async function attempt(work: () => Promise<unknown>): Promise<boolean> {
 }
 
 export function Notice() {
-  const text = notice.value;
-  if (!text) return null;
+  const note = notice.value;
+  if (!note) return null;
+  const close = () => (notice.value = null);
+  const plain = !note.detail && !note.action;
   return (
-    <div class="toast" role="alert" onClick={() => (notice.value = null)}>
-      <Icon name="warn" />
-      <span>{text}</span>
+    <div class={`toast ${note.info ? "info" : ""} ${plain ? "" : "rich"}`} role="alert" onClick={plain ? close : undefined}>
+      <Icon name={note.info ? "info" : "warn"} />
+      <div class="tx">
+        {note.title && <b>{note.title}</b>}
+        {note.text && <span>{note.text}</span>}
+        {note.detail && <pre>{note.detail}</pre>}
+      </div>
+      {note.action && (
+        <button
+          class="btn"
+          onClick={() => {
+            close();
+            note.action?.run();
+          }}
+        >
+          {note.action.label}
+        </button>
+      )}
+      {note.detail && (
+        <button class="btn" onClick={() => void navigator.clipboard?.writeText(note.detail ?? "")}>
+          {t("复制全部")}
+        </button>
+      )}
+      {!plain && (
+        <button class="ib" title={t("关闭")} onClick={close}>
+          <Icon name="x" />
+        </button>
+      )}
     </div>
   );
 }
@@ -69,7 +116,39 @@ interface Input {
   done: (value: string | null) => void;
 }
 
-const modal = signal<Confirm | Input | null>(null);
+/** 几样里选一样，下面可以带几个勾选。 */
+interface Choose {
+  kind: "choose";
+  title: string;
+  body?: string;
+  options: { label: string; detail?: string }[];
+  selected: number;
+  checks?: { label: string; on: boolean }[];
+  action: string;
+  danger?: boolean;
+  done: (picked: { index: number; checks: boolean[] } | null) => void;
+}
+
+/** 表单里的一栏：一行字、几行字，或者一个勾选。 */
+export type Field =
+  | { name: string; label?: string; placeholder?: string; value: string; area?: boolean; mono?: boolean }
+  | { name: string; check: true; label: string; value: boolean };
+
+export type Values = Record<string, string | boolean>;
+
+interface Form {
+  kind: "form";
+  title: string;
+  body?: string;
+  fields: Field[];
+  action: string;
+  danger?: boolean;
+  /** 填得不对时的说明（写在按钮上面），对的是 null */
+  validate?: (values: Values) => string | null;
+  done: (values: Values | null) => void;
+}
+
+const modal = signal<Confirm | Input | Choose | Form | null>(null);
 
 /** 问一句「确定吗」。 */
 export function confirm(ask: Omit<Confirm, "kind" | "done">): Promise<boolean> {
@@ -79,6 +158,16 @@ export function confirm(ask: Omit<Confirm, "kind" | "done">): Promise<boolean> {
 /** 让人填一行字；取消是 null。 */
 export function input(ask: Omit<Input, "kind" | "done">): Promise<string | null> {
   return new Promise((done) => (modal.value = { kind: "input", ...ask, done }));
+}
+
+/** 几样里选一样；取消是 null。 */
+export function choose(ask: Omit<Choose, "kind" | "done">): Promise<{ index: number; checks: boolean[] } | null> {
+  return new Promise((done) => (modal.value = { kind: "choose", ...ask, done }));
+}
+
+/** 填几栏；取消是 null。文字两头的空白去掉。 */
+export function form(ask: Omit<Form, "kind" | "done">): Promise<Values | null> {
+  return new Promise((done) => (modal.value = { kind: "form", ...ask, done }));
 }
 
 export function Dialog(props: { title: string; onClose: () => void; children: ComponentChildren; wide?: boolean }) {
@@ -107,8 +196,16 @@ export function Dialog(props: { title: string; onClose: () => void; children: Co
 export function Modal() {
   const now = modal.value;
   const [text, setText] = useState("");
+  const [picked, setPicked] = useState(0);
+  const [checks, setChecks] = useState<boolean[]>([]);
+  const [values, setValues] = useState<Values>({});
   useEffect(() => {
     if (now?.kind === "input") setText(now.value);
+    if (now?.kind === "choose") {
+      setPicked(now.selected);
+      setChecks((now.checks ?? []).map((check) => check.on));
+    }
+    if (now?.kind === "form") setValues(Object.fromEntries(now.fields.map((field) => [field.name, field.value])));
   }, [now]);
   if (!now) return null;
   const close = () => {
@@ -116,14 +213,23 @@ export function Modal() {
     if (now.kind === "confirm") now.done(false);
     else now.done(null);
   };
+  const trimmed = (): Values =>
+    Object.fromEntries(Object.entries(values).map(([name, value]) => [name, typeof value === "string" ? value.trim() : value]));
+  const problem = now.kind === "form" ? (now.validate?.(trimmed()) ?? null) : null;
   const ok = () => {
+    if (problem) return;
     modal.value = null;
     if (now.kind === "confirm") now.done(true);
-    else now.done(now.secret ? text : text.trim());
+    else if (now.kind === "input") now.done(now.secret ? text : text.trim());
+    else if (now.kind === "choose") now.done({ index: picked, checks });
+    else now.done(trimmed());
   };
+  const danger = now.kind !== "input" && now.danger;
+  // 破坏性的操作按回车不执行，要明确点那个按钮
+  const enter = (event: KeyboardEvent) => event.key === "Enter" && !event.isComposing && !danger && ok();
   return (
     <Dialog title={now.title} onClose={close}>
-      {now.kind === "confirm" && now.body && <p class="dbody">{now.body}</p>}
+      {now.kind !== "input" && now.body && <p class="dbody">{now.body}</p>}
       {now.kind === "input" && (
         <label class="dfield">
           {now.label && <span>{now.label}</span>}
@@ -135,19 +241,89 @@ export function Modal() {
             value={text}
             ref={autofocus}
             onInput={(event) => setText(event.currentTarget.value)}
-            onKeyDown={(event) => event.key === "Enter" && !event.isComposing && ok()}
+            onKeyDown={enter}
           />
         </label>
+      )}
+      {now.kind === "choose" && (
+        <div class="dopts">
+          {now.options.map((option, index) => (
+            <button key={index} class={`dopt ${index === picked ? "on" : ""}`} onClick={() => setPicked(index)}>
+              <i class="radio" />
+              <span>
+                <b>{option.label}</b>
+                {option.detail && <small>{option.detail}</small>}
+              </span>
+            </button>
+          ))}
+          {(now.checks ?? []).map((check, index) => (
+            <Check
+              key={check.label}
+              label={check.label}
+              on={checks[index] ?? check.on}
+              onChange={(on) => setChecks(checks.map((old, at) => (at === index ? on : old)))}
+            />
+          ))}
+        </div>
+      )}
+      {now.kind === "form" && (
+        <div class="dform">
+          {now.fields.map((field, index) =>
+            "check" in field ? (
+              <Check
+                key={field.name}
+                label={field.label}
+                on={values[field.name] === true}
+                onChange={(on) => setValues({ ...values, [field.name]: on })}
+              />
+            ) : (
+              <label key={field.name} class="dfield">
+                {field.label && <span>{field.label}</span>}
+                {field.area ? (
+                  <textarea
+                    class="field area"
+                    placeholder={field.placeholder}
+                    value={String(values[field.name] ?? "")}
+                    onInput={(event) => setValues({ ...values, [field.name]: event.currentTarget.value })}
+                  />
+                ) : (
+                  <input
+                    class={`field ${field.mono ? "mono" : ""}`}
+                    type="text"
+                    autocomplete="off"
+                    spellcheck={false}
+                    placeholder={field.placeholder}
+                    value={String(values[field.name] ?? "")}
+                    ref={index === 0 ? autofocus : undefined}
+                    onInput={(event) => setValues({ ...values, [field.name]: event.currentTarget.value })}
+                    onKeyDown={enter}
+                  />
+                )}
+              </label>
+            ),
+          )}
+          {problem && <p class="dbad">{problem}</p>}
+        </div>
       )}
       <div class="dbtns">
         <button class="btn" onClick={close}>
           {t("取消")}
         </button>
-        <button class={`btn ${now.kind === "confirm" && now.danger ? "dgr" : "pri"}`} onClick={ok}>
+        <button class={`btn ${danger ? "dgr" : "pri"}`} disabled={problem !== null} onClick={ok}>
           {now.action}
         </button>
       </div>
     </Dialog>
+  );
+}
+
+/** 一个勾选。 */
+export function Check(props: { label: string; on: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <button class="dcheck" role="checkbox" aria-checked={props.on} onClick={() => props.onChange(!props.on)}>
+      <i class={`cx ${props.on ? "on" : ""}`}>{props.on && <Icon name="check" />}</i>
+      {props.label}
+    </button>
   );
 }
 
@@ -211,6 +387,100 @@ export function Item(props: {
       {props.note && <span class="r">{props.note}</span>}
       {props.on && <Icon name="check" class="tick" />}
     </button>
+  );
+}
+
+/** 右键菜单（触屏上是长按，或行尾的「⋯」）里的一项。 */
+export type MenuEntry =
+  | { sep: true }
+  | {
+      text: string;
+      icon?: string;
+      danger?: boolean;
+      /** 缩进一级（上一项的几种做法） */
+      sub?: boolean;
+      /** 打着勾 */
+      on?: boolean;
+      /** 只是一行说明，点不了 */
+      head?: boolean;
+      run?: () => void;
+    };
+
+const context = signal<{ x: number; y: number; items: MenuEntry[] } | null>(null);
+
+/** 在鼠标的位置（或一个按钮下面）弹出菜单。 */
+export function menu(at: MouseEvent | HTMLElement, items: MenuEntry[]): void {
+  if (items.length === 0) return;
+  if (at instanceof HTMLElement) {
+    const box = at.getBoundingClientRect();
+    context.value = { x: box.left, y: box.bottom + 4, items };
+    return;
+  }
+  at.preventDefault();
+  context.value = { x: at.clientX, y: at.clientY, items };
+}
+
+export function ContextMenu() {
+  const now = context.value;
+  const box = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
+  useEffect(() => {
+    setPlace(null);
+    if (!now) return;
+    const close = () => (context.value = null);
+    const down = (event: Event) => {
+      if (!box.current?.contains(event.target as Node)) close();
+    };
+    const key = (event: KeyboardEvent) => event.key === "Escape" && close();
+    window.addEventListener("mousedown", down, true);
+    window.addEventListener("keydown", key);
+    window.addEventListener("resize", close);
+    window.addEventListener("blur", close);
+    return () => {
+      window.removeEventListener("mousedown", down, true);
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("blur", close);
+    };
+  }, [now]);
+  // 画出来以后量一下，放不下的往回挪
+  useEffect(() => {
+    if (!now || !box.current) return;
+    const size = box.current.getBoundingClientRect();
+    setPlace({
+      left: Math.max(8, Math.min(now.x, window.innerWidth - size.width - 8)),
+      top: Math.max(8, Math.min(now.y, window.innerHeight - size.height - 8)),
+    });
+  }, [now]);
+  if (!now) return null;
+  return (
+    <div
+      class="pop ctx"
+      ref={box}
+      style={{ left: `${place?.left ?? now.x}px`, top: `${place?.top ?? now.y}px`, visibility: place ? "visible" : "hidden" }}
+      onContextMenu={(event) => event.preventDefault()}
+    >
+      {now.items.map((item, index) =>
+        "sep" in item ? (
+          <div key={index} class="psep" />
+        ) : item.head ? (
+          <h4 key={index}>{item.text}</h4>
+        ) : (
+          <button
+            key={index}
+            class={`mi ${item.danger ? "dgr" : ""} ${item.sub ? "sub" : ""}`}
+            onClick={() => {
+              context.value = null;
+              item.run?.();
+            }}
+          >
+            {item.icon ? <Icon name={item.icon} /> : <span class="noic" />}
+            <span class="mt">{item.text}</span>
+            {item.on && <Icon name="check" class="tick" />}
+          </button>
+        ),
+      )}
+    </div>
   );
 }
 

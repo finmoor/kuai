@@ -6,7 +6,9 @@ use fr_core::events::{Event, Items};
 use fr_core::i18n::tr;
 use fr_core::refs::Branch;
 use fr_core::repo::{DiffAsk, End, Head, Snapshot};
+use fr_core::state::InProgress;
 use fr_core::status::{Entry, Kind};
+use fr_core::tf;
 use fr_core::write::{self, Expect, Write, WriteAsk};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,6 +38,30 @@ pub struct HeadView {
     pub head: Head,
     /// 贮藏的版本：变了提交图（画着贮藏时）要重读
     pub stash: String,
+}
+
+/// 停在一半的合并、变基、挑拣、还原：顶栏下面那一条。句子和电脑版同一套。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BannerView {
+    pub op: InProgress,
+    /// 叫什么：「整理提交」起的变基叫「整理」
+    pub name: String,
+    /// 变基停在的提交，写的时候 kuaid 核对
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// 「步骤 2/5」；只有一步的不写
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    pub text: String,
+    /// 第二句（灰字）：还差什么才能继续
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub more: Option<String>,
+    /// 主按钮上的字：「提交合并」或「继续」
+    pub go: String,
+    pub can_go: bool,
+    pub can_skip: bool,
+    /// 有冲突的文件数
+    pub conflicts: usize,
 }
 
 /// 在哪一栏。
@@ -75,8 +101,9 @@ pub struct ChangesView {
     pub staged_total: usize,
     /// 有冲突的有几个
     pub conflicted: u32,
-    /// 改动的文件太多，只列了前面的
-    pub truncated: bool,
+    /// 改动的文件太多，只列了前面的：提交框下面写的那句话
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<String>,
 }
 
 /// 分支树的一个节点：目录，或者一个分支。
@@ -191,6 +218,109 @@ impl RepoState {
         }
     }
 
+    /// 停在一半的操作；没有就是 `None`。停下修改（清单里的 `edit`、`break`）时 `op` 是空的，只有
+    /// `rebase`，也算变基。
+    pub fn banner(&self) -> Option<BannerView> {
+        let head = &self.snap.head;
+        let state = match (head.op, &head.rebase) {
+            (Some(op), _) => op,
+            (None, Some(_)) => InProgress::Rebase,
+            (None, None) => return None,
+        };
+        let entries = &self.snap.status.entries;
+        let conflicts = (entries.iter())
+            .filter(|e| e.unstaged == Some(Kind::Conflicted))
+            .count();
+        let staged = entries.iter().any(|e| e.staged.is_some());
+        // 已跟踪文件里没暂存的改动：停下修改时有它，`rebase --continue` 不肯往下走
+        let unstaged = (entries.iter())
+            .filter(|e| {
+                e.unstaged
+                    .is_some_and(|kind| kind != Kind::Untracked && kind != Kind::Conflicted)
+            })
+            .count();
+        let paused = head.rebase.as_ref().filter(|_| state == InProgress::Rebase);
+        let name = match paused {
+            Some(paused) if paused.curating => tr("整理"),
+            _ => state.name(),
+        };
+        let go = match state {
+            InProgress::Merge => tr("提交合并"),
+            _ => tr("继续"),
+        };
+        let stopped: String = paused
+            .and_then(|p| p.stopped.as_deref())
+            .map(|id| id.chars().take(8).collect())
+            .unwrap_or_default();
+        let pending = || match unstaged {
+            0 => None,
+            unstaged => Some(tf!(
+                "{unstaged} 个文件有未暂存改动。请暂存或丢弃。",
+                unstaged
+            )),
+        };
+        let mut more = None;
+        let (text, can_go, can_skip) = if conflicts > 0 {
+            let text = tf!(
+                "{name}已暂停：{conflicts} 个文件有冲突。请在「本地修改」中解决后点击「{go}」。",
+                name,
+                conflicts,
+                go
+            );
+            (text, false, true)
+        } else if paused.is_some_and(|p| p.splitting()) {
+            // 拆分：改动放回工作区、分批提交，都提交完才能继续
+            more = Some(match unstaged > 0 || staged {
+                false => tr("改动已全部提交。").to_string(),
+                true => tr("还有改动未提交。").to_string(),
+            });
+            let text = tf!(
+                "整理已暂停：{id} 的改动已恢复至「本地修改」。请分批提交后继续。",
+                id = stopped
+            );
+            (text, unstaged == 0 && !staged, false)
+        } else if paused.is_some_and(|p| p.amend.is_some()) {
+            more = pending();
+            let text = tf!(
+                "{name}已暂停于 {id}。暂存改动后点击「继续」，即可并入该提交。",
+                name,
+                id = stopped
+            );
+            (text, unstaged == 0, false)
+        } else if paused.is_some_and(|p| p.stopped.is_none()) {
+            more = pending();
+            // 改说明那行被提交钩子拒绝：git 不会重跑，继续就保留旧说明
+            if paused.is_some_and(|p| p.reword_failed) {
+                more = Some(tr("钩子拒绝新说明。继续将保留原说明。").to_string());
+            }
+            (tf!("{name}已按清单暂停。", name), unstaged == 0, false)
+        } else if !staged && state != InProgress::Merge {
+            // 没有冲突、也没有暂存的改动：这个提交在当前分支上不带来任何改动（内容已经有了）
+            (tf!("{name}已暂停：提交内容已存在。", name), false, true)
+        } else if state == InProgress::Merge {
+            let text = tr("冲突已全部解决。说明留空时使用默认说明。").to_string();
+            (text, true, false)
+        } else {
+            (tf!("{name}已暂停：冲突已全部解决。", name), true, true)
+        };
+        let step = paused
+            .and_then(|p| p.step)
+            .filter(|(_, total)| *total > 1)
+            .map(|(done, total)| tf!("步骤 {done}/{total}", done, total));
+        Some(BannerView {
+            op: state,
+            name: name.to_string(),
+            at: paused.and_then(|p| p.stopped.clone()),
+            step,
+            text,
+            more,
+            go: go.to_string(),
+            can_go,
+            can_skip: can_skip && state != InProgress::Merge,
+            conflicts,
+        })
+    }
+
     /// 改动的文件，分两栏；`filter` 按路径过滤（不分大小写）。
     pub fn changes(&self, filter: &str) -> ChangesView {
         let needle = filter.trim().to_lowercase();
@@ -210,7 +340,12 @@ impl RepoState {
             unstaged_total: entries.iter().filter(|e| e.unstaged.is_some()).count(),
             staged_total: entries.iter().filter(|e| e.staged.is_some()).count(),
             conflicted: self.snap.head.counts.conflicted,
-            truncated: self.snap.head.files_truncated,
+            truncated: self.snap.head.files_truncated.then(|| {
+                tf!(
+                    "改动的文件超过 {n} 个，只列出了前 {n} 个",
+                    n = fr_core::repo::MAX_FILES
+                )
+            }),
         }
     }
 
@@ -520,9 +655,9 @@ impl RepoState {
         self.write(commit, expect)
     }
 
-    /// 任意一个写：`method` 是写的方法，`params` 是它自己的字段（不带 `repo`、`expect`）；`guard` 时带上
-    /// 「HEAD 还是现在这样」的核对。参数不合这个方法的结构是错误。
-    pub fn write_call(&self, method: &str, params: Value, guard: bool) -> Result<Call> {
+    /// 任意一个写：`method` 是写的方法，`params` 是它自己的字段（不带 `repo`、`expect`），`expect` 是
+    /// 写前核对。参数不合这个方法的结构是错误。
+    pub fn write_call(&self, method: &str, params: Value, expect: Expect) -> Result<Call> {
         let mut full = params;
         if let Value::Object(map) = &mut full {
             map.insert("repo".into(), Value::String(self.path.clone()));
@@ -530,12 +665,28 @@ impl RepoState {
         let Some(ask) = WriteAsk::parse(method, full, Vec::new()) else {
             bail!("not a write: {method}");
         };
-        let ask = ask?;
-        let expect = match guard {
-            true => self.head_expect(),
-            false => Expect::default(),
-        };
-        self.write(ask.write, expect)
+        self.write(ask?.write, expect)
+    }
+
+    /// 界面给的写前核对：空的是不核对，`head` 是「HEAD 还是现在这样」，别的是 [`Expect`] 的 JSON
+    /// （其中 `head` 写成 `true` 的换成现在的 HEAD）。
+    pub fn expect_from(&self, text: &str) -> Result<Expect> {
+        match text {
+            "" => Ok(Expect::default()),
+            "head" => Ok(self.head_expect()),
+            _ => {
+                let mut value: Value = serde_json::from_str(text)?;
+                let with_head = value.get("head") == Some(&Value::Bool(true));
+                if with_head && let Value::Object(map) = &mut value {
+                    map.remove("head");
+                }
+                let mut expect: Expect = serde_json::from_value(value)?;
+                if with_head {
+                    expect.head = self.head_expect().head;
+                }
+                Ok(expect)
+            }
+        }
     }
 }
 
@@ -753,6 +904,71 @@ mod tests {
     }
 
     #[test]
+    fn 停在一半的横幅() {
+        let head = |data: Value| json!({"kind": "head", "id": "", "data": data});
+        assert_eq!(sample().banner(), None);
+        // 合并有冲突：不能提交，也没有「跳过」
+        let merge = repo(vec![
+            head(json!({"branch": "main", "head": "a1", "op": "merge"})),
+            entry("a.txt", None, Some(Kind::Conflicted)),
+        ])
+        .banner()
+        .unwrap();
+        assert_eq!(
+            merge.text,
+            "合并已暂停：1 个文件有冲突。请在「本地修改」中解决后点击「提交合并」。"
+        );
+        assert!(!merge.can_go && !merge.can_skip);
+        assert_eq!((merge.go.as_str(), merge.conflicts), ("提交合并", 1));
+        // 解决完了
+        let merged = repo(vec![
+            head(json!({"branch": "main", "head": "a1", "op": "merge"})),
+            entry("a.txt", Some(Kind::Modified), None),
+        ])
+        .banner()
+        .unwrap();
+        assert!(merged.can_go);
+        // 变基：冲突解决完能继续、能跳过；带着停在哪个提交和第几步
+        let paused = json!({"stopped": "0123456789abcdef", "step": [2, 5], "head": "b2"});
+        let rebase = repo(vec![
+            head(json!({"head": "b2", "op": "rebase", "rebase": paused})),
+            entry("a.txt", Some(Kind::Modified), None),
+        ])
+        .banner()
+        .unwrap();
+        assert_eq!(rebase.text, "变基已暂停：冲突已全部解决。");
+        assert!(rebase.can_go && rebase.can_skip);
+        assert_eq!(rebase.at.as_deref(), Some("0123456789abcdef"));
+        assert_eq!(rebase.step.as_deref(), Some("步骤 2/5"));
+        // 没有暂存的改动：内容已经有了，只能跳过
+        let empty = repo(vec![head(json!({"head": "b2", "op": "cherry_pick"}))])
+            .banner()
+            .unwrap();
+        assert_eq!(empty.text, "挑拣已暂停：提交内容已存在。");
+        assert!(!empty.can_go && empty.can_skip);
+        // 停下修改：没有 `op`，只有 `rebase`；「整理提交」起的叫整理，有没暂存的改动不能继续
+        let edit = json!({
+            "stopped": "0123456789abcdef", "amend": "0123456789abcdef", "head": "c3", "curating": true,
+        });
+        let edit = repo(vec![
+            head(json!({"head": "c3", "rebase": edit})),
+            entry("a.txt", None, Some(Kind::Modified)),
+        ])
+        .banner()
+        .unwrap();
+        assert_eq!(edit.op, InProgress::Rebase);
+        assert_eq!(
+            edit.text,
+            "整理已暂停于 01234567。暂存改动后点击「继续」，即可并入该提交。"
+        );
+        assert_eq!(
+            edit.more.as_deref(),
+            Some("1 个文件有未暂存改动。请暂存或丢弃。")
+        );
+        assert!(!edit.can_go && !edit.can_skip);
+    }
+
+    #[test]
     fn 改动分两栏() {
         let repo = sample();
         let view = repo.changes("");
@@ -879,18 +1095,32 @@ mod tests {
     #[test]
     fn 别的写照结构核对() {
         let repo = sample();
+        let head = repo.expect_from("head").unwrap();
         let call = repo
-            .write_call("repo.branch.checkout", json!({"target": "main"}), true)
+            .write_call("repo.branch.checkout", json!({"target": "main"}), head)
             .unwrap();
         assert_eq!(
             call.params["expect"]["head"]["branch"],
             "refs/heads/feat/home"
         );
         assert_eq!(call.params["target"], "main");
-        assert!(repo.write_call("repo.diff", json!({}), false).is_err());
+        let none = Expect::default();
         assert!(
-            repo.write_call("repo.branch.checkout", json!({}), false)
+            repo.write_call("repo.diff", json!({}), none.clone())
                 .is_err()
         );
+        assert!(
+            repo.write_call("repo.branch.checkout", json!({}), none)
+                .is_err()
+        );
+        // 核对里的 head 写成 true：换成现在的 HEAD，别的照给的
+        let mixed = repo
+            .expect_from(
+                r#"{"head": true, "revs": [{"rev": "stash@{0}", "id": "b2"}], "idle": true}"#,
+            )
+            .unwrap();
+        assert_eq!(mixed.head.unwrap().id.as_deref(), Some("9f3c2a1e0b5d"));
+        assert_eq!(mixed.revs[0].rev, "stash@{0}");
+        assert!(mixed.idle && repo.expect_from("").unwrap().is_empty());
     }
 }
