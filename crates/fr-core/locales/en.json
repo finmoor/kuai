@@ -4734,5 +4734,6 @@
   "文件末尾没有换行": "No newline at end of file",
   "过滤分支…": "Filter branches…",
   "此文件只能整个操作": "This file can only be staged or discarded as a whole",
-  "未选中改动的行": "No changed lines selected"
+  "未选中改动的行": "No changed lines selected",
+  "复制远程地址": "Copy remote URL"
 }

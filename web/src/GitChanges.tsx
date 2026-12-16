@@ -422,8 +422,9 @@ function CommitCard() {
   const can = merging ? !conflicted : text.trim() !== "" && (amend || staged > 0);
   const hint = list?.truncated
     ? list.truncated
-    : unstaged > 0 && (amend || staged > 0)
-      ? tf("{n} 个文件的改动未暂存，不会提交", { n: unstaged })
+    : // 有冲突的算在未暂存里，要先解决（横幅里写着），不说「不会提交」
+      unstaged - (list?.conflicted ?? 0) > 0 && (amend || staged > 0)
+      ? tf("{n} 个文件的改动未暂存，不会提交", { n: unstaged - (list?.conflicted ?? 0) })
       : "";
   const label = merging ? t("提交合并") : amend ? t("修改提交") : t("提交");
   return (
@@ -542,6 +543,10 @@ export function ChangesPane() {
   const [pickedLines, setPickedLines] = useState<[number, number][]>([]);
   const beat = rtick.value;
   const small = narrow.value;
+  // 窄屏一次一栏：进来先看文件列表
+  useEffect(() => {
+    if (narrow.value) selected.value = null;
+  }, []);
   /** 选中的文件在它那一栏的第几个：它不在了就选同一位置的下一个 */
   const at = useRef(0);
   // 仓库变了：行数、选中文件的改动跟着重读；选中的文件不在了就换一个
@@ -577,7 +582,8 @@ export function ChangesPane() {
   }, [beat, pick?.area, pick?.path, small]);
   useEffect(() => setPickedLines([]), [pick?.area, pick?.path]);
 
-  if (!list) return null;
+  // 第一份还没到：不说「无改动」
+  if (!list || !head.value?.ready) return <div class="gmain" />;
   const rows = (area: Area) => (area === "unstaged" ? list.unstaged : list.staged);
   const press = (area: Area, row: FileRow, event: MouseEvent) => {
     const all = rows(area);
@@ -691,6 +697,7 @@ function FileDiff(props: {
         oldPath={row?.old_path}
         added={file && !file.binary ? file.added : counts?.[0]}
         removed={file && !file.binary ? file.removed : counts?.[1]}
+        onClose={back}
       >
         {n > 0 && <span class="npick">{tf("已选中 {count} 行", { count: n })}</span>}
         {conflicted ? (
@@ -740,9 +747,6 @@ function FileDiff(props: {
           </button>
         )}
         {!conflicted && <SplitToggle split={props.split} toggle={props.toggleSplit} />}
-        <button class="ib close" title={t("关闭")} onClick={back}>
-          <Icon name="x" />
-        </button>
       </DiffHead>
       <div class={`dview ${props.split ? "split" : ""}`}>
         {now.loading && <div class="dnote">{t("正在读取…")}</div>}

@@ -421,7 +421,7 @@ export function HistoryPane(props: { path: string; commit?: string }) {
         if (!loading && cursor.current && el.scrollTop + el.clientHeight > (rows.length - 60) * ROW) void load(false);
       }} onKeyDown={keys}>
         {error && <div class="dnote bad">{error}</div>}
-        {!error && rows.length === 0 && <div class="dnote">{loading ? t("正在读取提交历史…") : t("暂无提交")}</div>}
+        {!error && rows.length === 0 && <div class="dnote">{loading || !now?.ready ? t("正在读取提交历史…") : t("暂无提交")}</div>}
         <div style={{ height: `${rows.length * ROW}px`, position: "relative" }}>
           {rows.slice(first, last).map((one, offset) => {
             const index = first + offset;
@@ -559,9 +559,6 @@ function Detail(props: { path: string; row: LogRow }) {
   return (
     <div class={`hdet ${file ? "has-file" : ""}`}>
       <div class="hinfo">
-        <button class="ib back" title={t("返回所有提交")} onClick={() => go(gitUrl(path, "/log"))}>
-          <Icon name="left" />
-        </button>
         <div class="ar">
           <Who name={author} big />
           <div>
@@ -636,11 +633,9 @@ function Detail(props: { path: string; row: LogRow }) {
             oldPath={picked.old_path}
             added={picked.added}
             removed={picked.removed}
+            onClose={() => setFile(null)}
           >
             <SplitToggle split={split} toggle={toggleSplit} />
-            <button class="ib close" title={t("关闭")} onClick={() => setFile(null)}>
-              <Icon name="x" />
-            </button>
           </DiffHead>
           <div class={`dview ${split ? "split" : ""}`}>
             {!shown && <div class="dnote">{tf("正在读取 {id} 的改动…", { id: row.short })}</div>}
