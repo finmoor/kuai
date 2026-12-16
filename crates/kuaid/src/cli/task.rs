@@ -276,7 +276,10 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 (tr("模型"), task.model.clone()),
                 (tr("思考深度"), task_text::effort(&task.effort)),
                 (tr("需要确认时"), task_text::confirm(task.confirm).into()),
-                (tr("将运行"), task.launch.command.clone()),
+                (
+                    tr("将运行"),
+                    fr_core::task::shown_command(&task.launch.command),
+                ),
                 (tr("运行前检查"), task.check.clone()),
                 (tr("新建工作树"), worktree.into()),
                 (tr("替程序信任目录"), out::yes_no(task.trust)),
@@ -642,7 +645,7 @@ fn edit(
             name: preset.name.clone(),
             icon: preset.icon.clone(),
             hue: preset.hue,
-            command: preset.command.clone(),
+            command: preset.run(),
         };
     }
     if let Some(model) = &fields.model {

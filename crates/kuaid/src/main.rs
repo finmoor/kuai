@@ -43,6 +43,7 @@ mod doze;
 mod entry;
 mod events;
 mod files;
+mod homes;
 mod hooks;
 mod inspect;
 mod launch_env;

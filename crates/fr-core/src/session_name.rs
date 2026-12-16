@@ -293,7 +293,7 @@ pub fn program_start(programs: &[String], presets: &[Preset]) -> Option<SessionS
         presets
             .iter()
             .chain(&builtins)
-            .find(|preset| program_of(&preset.command) == name)
+            .find(|preset| program_of(&preset.run()) == name)
             .map(SessionStart::of)
     })
 }

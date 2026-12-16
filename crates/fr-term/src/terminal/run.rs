@@ -246,10 +246,14 @@ impl TerminalView {
         // 命令由 kuaid 输入的：程序没装时一样要说清楚（它等提示符出来才输入，多看一会儿）
         if std::mem::take(&mut self.run_remote) && created {
             if let Some(start) = &self.run
-                && let Some(word) = start.command.split_whitespace().next()
+                && let Some(word) = fr_core::task::program_word(&start.command)
             {
                 let until = Instant::now() + MISSING_CHECK;
-                self.run_check = Some((word.to_string(), start.name.clone(), until));
+                self.run_check = Some((
+                    word.trim_matches(['"', '\'']).to_string(),
+                    start.name.clone(),
+                    until,
+                ));
             }
             return;
         }
@@ -297,11 +301,17 @@ impl TerminalView {
         if let Some(start) = &self.run {
             // 只记是哪个预设，不记命令：命令里可能带着密码、令牌（日志会转给别人看）
             log::info!("新终端里输入预设「{}」的命令", start.name);
-            self.write(format!("{}\r", start.command).into_bytes());
+            // 指定程序的标记是 Kuai 自己认程序用的，不输入
+            let line = fr_core::task::shown_command(&start.command);
+            self.write(format!("{line}\r").into_bytes());
             // 程序没装时 shell 只留一行「command not found」：看一会儿，认出来了在终端上面说清楚
-            if let Some(word) = start.command.split_whitespace().next() {
+            if let Some(word) = fr_core::task::program_word(&start.command) {
                 let until = Instant::now() + MISSING_CHECK;
-                self.run_check = Some((word.to_string(), start.name.clone(), until));
+                self.run_check = Some((
+                    word.trim_matches(['"', '\'']).to_string(),
+                    start.name.clone(),
+                    until,
+                ));
             }
         }
     }

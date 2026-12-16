@@ -81,7 +81,7 @@ impl SkillCard {
     fn presets(&self, cx: &App) -> Vec<(String, String)> {
         fr_ui::presets::all(&self.key, cx)
             .into_iter()
-            .map(|preset| (preset.name, preset.command))
+            .map(|preset| (preset.name.clone(), preset.run()))
             .collect()
     }
 

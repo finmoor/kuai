@@ -346,10 +346,32 @@ pub(super) fn handle(
         m::PROGRAMS_STATUS => {
             let ask = serde_json::from_value::<fr_core::programs::ProgramsAsk>(request.params)
                 .unwrap_or_default();
+            let (conn, shared) = (conn.clone(), shared.clone());
+            spawn(move || {
+                let presets = fr_core::preset::resolved(&shared.workspaces.get());
+                let status = crate::programs::status(ask.refresh, &presets);
+                conn.reply(id, Ok(serde_json::to_value(status).unwrap_or_default()));
+            });
+        }
+        // 要运行程序问登录、读脚本：也放到自己的线程里
+        m::PRESET_HOMES => {
+            let ask = serde_json::from_value::<fr_core::programs::HomesAsk>(request.params);
             let conn = conn.clone();
             spawn(move || {
-                let status = crate::programs::status(ask.refresh);
-                conn.reply(id, Ok(serde_json::to_value(status).unwrap_or_default()));
+                let homes = ask.map(|ask| crate::homes::homes(&ask)).map_err(bad);
+                conn.reply(
+                    id,
+                    homes.map(|homes| serde_json::to_value(homes).unwrap_or_default()),
+                );
+            });
+        }
+        m::PRESET_INSPECT => {
+            let ask = serde_json::from_value::<fr_core::programs::InspectAsk>(request.params)
+                .unwrap_or_default();
+            let conn = conn.clone();
+            spawn(move || {
+                let found = crate::homes::inspect(&ask.command);
+                conn.reply(id, Ok(serde_json::to_value(found).unwrap_or_default()));
             });
         }
         m::WORKTREE_STATUS | m::WORKTREE_REMOVE | m::WORKTREE_LIST => {

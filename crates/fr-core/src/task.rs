@@ -19,6 +19,14 @@ pub const PROMPT_ENV: &str = "KUAI_TASK_PROMPT";
 /// 终端里的程序看这个环境变量知道自己是哪个定时任务运行的。
 pub const TASK_ENV: &str = "KUAI_TASK";
 
+/// 命令前面写 `KUAI_PROGRAM=<编号>` 指定它运行的是程序表里的哪家（`KUAI_PROGRAM=claude claude-work`）：
+/// 包装脚本、别名的程序名认不出来。预设的「程序」选了的由 [`crate::preset::Preset::run`] 加上，认程序的
+/// 地方（[`Program::of_command`]）先看它；kuaid 往终端里输入命令前去掉。
+pub const PROGRAM_ENV: &str = "KUAI_PROGRAM";
+
+/// [`PROGRAM_ENV`] 的值：哪家都不是，只当命令运行。
+pub const PROGRAM_NONE: &str = "none";
+
 /// 终端会话名字里仓库路径和序号之间的分隔符（客户端、kuaid 一样）。
 pub const TERM_KEY_SEPARATOR: char = '\u{1f}';
 
@@ -202,6 +210,75 @@ pub fn program_span(command: &str) -> Option<(usize, usize)> {
     }
 }
 
+/// 命令前面用 [`PROGRAM_ENV`] 指定的程序：`Some(None)` 是指定了哪家都不是。没写、写的编号不认得（更新
+/// 的版本加的）是 None，照程序那个词认。
+pub fn marked_program(command: &str) -> Option<Option<Program>> {
+    let (_, id) = (leading_env(command).into_iter()).find(|(name, _)| name == PROGRAM_ENV)?;
+    match id.as_str() {
+        PROGRAM_NONE => Some(None),
+        id => Program::by_id(id)
+            .filter(|program| *program != Program::ACP)
+            .map(Some),
+    }
+}
+
+/// 命令前面的一个 `名字=值`：值里没有空白、引号的原样写；有的加引号（值里有双引号的用单引号），开头的
+/// `~` 写成 `$HOME`（引号里的 `~` shell 不展开；kuaid 自己展开时两种都认）。
+pub fn env_word(name: &str, value: &str) -> String {
+    let plain = !value.is_empty()
+        && !value
+            .chars()
+            .any(|c| c.is_whitespace() || c == '"' || c == '\'');
+    if plain {
+        return format!("{name}={value}");
+    }
+    let value = match value.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => format!("$HOME{rest}"),
+        _ => value.to_string(),
+    };
+    let quote = match value.contains('"') {
+        true => '\'',
+        false => '"',
+    };
+    format!("{name}={quote}{value}{quote}")
+}
+
+/// 界面上显示的命令：去掉前面指定程序的那个标记（[`PROGRAM_ENV`]，Kuai 自己认程序用的，不是给人看的）。
+pub fn shown_command(command: &str) -> String {
+    match marked_program(command) {
+        Some(_) => without_env(command, &[PROGRAM_ENV]),
+        None => command.to_string(),
+    }
+}
+
+/// 去掉命令前面那一段里名字在 `names` 里的 `名字=值`，别的原样留着（`env`、别的变量、后面的命令）。
+pub fn without_env(command: &str, names: &[&str]) -> String {
+    let mut out = String::with_capacity(command.len());
+    let mut at = 0;
+    loop {
+        let rest = &command[at..];
+        let start = at + (rest.len() - rest.trim_start().len());
+        let word = &command[start..];
+        let end = start + word_len(word);
+        let text = &command[start..end];
+        let name = text.split_once('=').map(|(name, _)| name);
+        let assignment = name.is_some_and(|name| {
+            !name.is_empty()
+                && !name.starts_with(|c: char| c.is_ascii_digit())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        if word.is_empty() || !(assignment || text == "env") {
+            out.push_str(command[start..].trim_start());
+            return out;
+        }
+        if !name.is_some_and(|name| names.contains(&name)) || text == "env" {
+            out.push_str(text);
+            out.push(' ');
+        }
+        at = end;
+    }
+}
+
 /// 命令里的程序那个词（`CLAUDE_CONFIG_DIR=~/x claude --x` 的 `claude`），带引号的连引号。
 pub fn program_word(command: &str) -> Option<&str> {
     let (start, end) = program_span(command)?;
@@ -229,8 +306,15 @@ pub fn program_args(command: &str) -> Vec<String> {
 
 /// 命令前面给程序设的环境变量（`CLAUDE_CONFIG_DIR=~/.claude-finn claude` 的那一段），值去掉外面的
 /// 引号，`~` 不展开。kuaid 看它找程序的配置目录（信任记在哪），在 Windows 上读模型列表时设上它们
-/// （shell 不认这种写法）。
+/// （shell 不认这种写法）。[`PROGRAM_ENV`] 不是给程序的，不算。
 pub fn command_env(command: &str) -> Vec<(String, String)> {
+    let mut env = leading_env(command);
+    env.retain(|(name, _)| name != PROGRAM_ENV);
+    env
+}
+
+/// 命令前面那一段 `名字=值`，全部（含 [`PROGRAM_ENV`]）。
+fn leading_env(command: &str) -> Vec<(String, String)> {
     let mut env = Vec::new();
     let mut at = 0;
     loop {

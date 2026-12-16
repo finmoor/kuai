@@ -775,10 +775,7 @@ fn term_new(ctx: &Ctx, args: SessionNew) -> Result<()> {
                 true => store.preset_default.as_str(),
             };
             let preset = find_preset(&store, query)?;
-            (
-                Some(preset.command.clone()),
-                Some(SessionStart::of(&preset)),
-            )
+            (Some(preset.run()), Some(SessionStart::of(&preset)))
         }
         (None, false) if argv => (None, None),
         (None, false) => (Some(command_line(&args.command, client.windows())), None),

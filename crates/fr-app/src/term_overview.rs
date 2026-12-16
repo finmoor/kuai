@@ -394,7 +394,7 @@ fn started_with(
     first
         .chain(rest)
         .find_map(|preset| {
-            let (model, effort) = fr_core::task::model_in(&preset.command, &start.command)?;
+            let (model, effort) = fr_core::task::model_in(&preset.run(), &start.command)?;
             Some((preset.id.clone(), model, effort))
         })
         .or_else(|| {

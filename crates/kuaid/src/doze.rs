@@ -473,7 +473,8 @@ fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Result<bool, S
     let dir = plan.cwd.as_deref().unwrap_or(&woke.cwd);
     let launch = crate::hooks::adjust(&crate::proxy::adjust(&launch), dir);
     // 等的时候改了代理：shell 里还是开的时候那份，先换成现在的
-    let line = crate::proxy::env_prefix(opened.as_ref(), shell) + &launch.typed_line(shell);
+    let line = woke.typed_line(&launch.typed_line(shell));
+    let line = crate::proxy::env_prefix(opened.as_ref(), shell) + &line;
     let begun = Instant::now();
     loop {
         std::thread::sleep(Duration::from_millis(100));

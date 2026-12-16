@@ -143,7 +143,7 @@ fn preset_ref(preset: &Preset) -> PresetRef {
         name: preset.name.clone(),
         icon: preset.icon.clone(),
         hue: preset.hue,
-        command: preset.command.clone(),
+        command: preset.run(),
     }
 }
 
@@ -171,7 +171,7 @@ pub fn draft(board: &Board, id: &str) -> Result<Draft> {
     if id.is_empty() {
         let presets = listed(board);
         let preset = (presets.iter())
-            .find(|preset| Program::with_args(&preset.command).is_some())
+            .find(|preset| Program::with_args(&preset.run()).is_some())
             .or(presets.first());
         return Ok(Draft {
             id: String::new(),
@@ -349,7 +349,7 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
         .map(|preset| PresetChoice {
             id: preset.id.clone(),
             name: preset.name.clone(),
-            tool: tool_named(&preset::program_of(&preset.command)).unwrap_or(Tool::Command),
+            tool: tool_named(&preset::program_of(&preset.run())).unwrap_or(Tool::Command),
             gone: false,
         })
         .collect();

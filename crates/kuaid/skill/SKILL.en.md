@@ -140,7 +140,7 @@ kuai preset list | show <preset> | add | set <preset> | delete <preset>…
 kuai preset default [<preset> | --none]
 ```
 
-A preset defines the command to run when creating a terminal: `--name`, `--command` (the command to run in the shell), `--resume` (the command to resume the previous chat), `--shown yes|no` (whether to show it in the New Terminal menu), `--from <json-file>`. Use `preset default` to view or set the default preset, run by New Terminal on the desktop and by `session new --preset`.
+A preset defines the command to run when creating a terminal: `--name`, `--command` (the command to run in the shell), `--resume` (the command to resume the previous chat), `--shown yes|no` (whether to show it in the New Terminal menu), `--program <id>|auto|none` (the AI program the command runs when it is a wrapper script or alias, such as `claude`; detected from the command by default), `--home <dir>` (the program's config directory, that is `CLAUDE_CONFIG_DIR` or `CODEX_HOME`; a different directory is a different sign-in), `--from <json-file>`. Built-in presets accept only `--shown` and cannot be deleted. Use `preset default` to view or set the default preset, run by New Terminal on the desktop and by `session new --preset`.
 
 ## Hosts
 

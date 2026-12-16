@@ -4,7 +4,9 @@
 //! - 预设存在主机上（`fr_core::store::Store::presets`；没改过是 None，用 [`builtins`]）：命令是
 //!   在主机上运行的，连着它的电脑看到、改的是同一份。「新终端」按钮、Ctrl+Shift+` 开哪个看那台主机的
 //!   「默认运行」。界面各处按主机读全局的一份副本（[`sync`]），在「管理此主机 → 预设」里改
-//!   （[`host_section`]）。旧设置里的预设第一次连上每台主机时并进去一次（`machines.rs`）。
+//!   （[`host_section`]）。
+//! - 内置的预设始终都在、内容照程序表（[`fr_core::preset::arrange`]）：不能改、不能删，只能开关
+//!   「显示」、挪位置；要改就「复制为新预设」。自己加的可以指定程序和配置目录（`preset_form.rs`）。
 //! - 会话是从哪个预设开的由 kuaid 记（开会话时交给它，[`Start`]）：重启这个终端时再输入一遍，程序没设
 //!   标题时会话叫预设的名字，各个客户端看到的一样。接上已有的会话（重开 Kuai、在别处开着的）不再输入。
 //! - 内置的几个用各家的图标（`assets/logos/`，单色，画的时候填颜色）；自己加的从一组线条图标里挑。
@@ -64,6 +66,8 @@ fn examples() -> Vec<Preset> {
         shown: false,
         places: vec![place],
         background: false,
+        program: String::new(),
+        home: String::new(),
     };
     vec![
         example(
@@ -175,7 +179,7 @@ pub fn init(app: &Entity<AppState>, cx: &mut App) {
 }
 
 /// 改主机 `machine` 的预设、「默认运行」，交给那台主机保存（它断开着、常驻进程太旧时改不了，会说一声）。
-/// 改完和内置的一样就不存列表（以后内置的有变化也跟着变）。
+/// 存的写法见 [`fr_core::preset::stored`]：内置的只存「显示」和位置，和内置的全一样就不存列表。
 fn edit(machine: &str, cx: &mut App, f: impl FnOnce(&mut Vec<Preset>, &mut String) + 'static) {
     let Some(app) = cx.try_global::<Store>().and_then(|store| store.0.upgrade()) else {
         return;
@@ -191,7 +195,7 @@ fn edit(machine: &str, cx: &mut App, f: impl FnOnce(&mut Vec<Preset>, &mut Strin
     if !list.iter().any(|preset| preset.id == default) {
         default.clear();
     }
-    let presets = (list != builtins()).then_some(list);
+    let presets = fr_core::preset::stored(&list);
     let machine = machine.to_string();
     app.update(cx, |app, cx| {
         app.set_presets(&machine, presets, default, cx);
@@ -229,11 +233,11 @@ fn drop_index(from: usize, index: usize) -> usize {
     }
 }
 
-/// `list` 里和 `preset` 是同一个预设的那一个：id 一样的，没有再找名称一样的。
+/// `list` 里和 `preset` 是同一个预设的那一个：id 一样的，没有再找名称一样的（内置的不能换，不算）。
 fn matching(list: &[Preset], preset: &Preset) -> Option<usize> {
     list.iter()
         .position(|have| have.id == preset.id)
-        .or_else(|| list.iter().position(|have| have.name == preset.name))
+        .or_else(|| (list.iter()).position(|have| have.name == preset.name && !have.builtin()))
 }
 
 /// 从别的主机复制一个预设进来：这边有同一个（[`matching`]）就换成那边的（id 也用那边的），没有就加在
@@ -364,7 +368,7 @@ pub fn program_icon(machine: &str, programs: &[String], cx: &App) -> Option<Stri
         }
         presets
             .iter()
-            .find(|preset| program_of(&preset.command) == name)
+            .find(|preset| program_of(&preset.run()) == name)
             .map(|preset| preset.icon.clone())
             .or_else(|| {
                 (Program::by_bin(&name).and_then(|program| program.spec().logo)).map(str::to_string)
@@ -689,6 +693,8 @@ pub(crate) fn run_dialog(
                         shown: true,
                         places: Vec::new(),
                         background: false,
+                        program: String::new(),
+                        home: String::new(),
                     },
                     cx,
                 );
@@ -989,8 +995,10 @@ fn copy_dialog(app: Entity<AppState>, machine: SharedString, window: &mut Window
         );
         let from = source.borrow().clone();
         let mine = all(&machine, cx);
+        // 内置的各台主机都有、内容一样，不列
         let rows: Vec<(Preset, Compared)> = all(&from, cx)
             .into_iter()
+            .filter(|preset| !preset.builtin())
             .map(|preset| {
                 let compared = compare(&mine, &preset);
                 (preset, compared)
@@ -1023,7 +1031,9 @@ fn copy_dialog(app: Entity<AppState>, machine: SharedString, window: &mut Window
             move |mut menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>| {
                 for (key, name) in &sources {
                     let (source, picked, key) = (source.clone(), picked.clone(), key.clone());
-                    let n = all(&key, cx).len();
+                    let n = (all(&key, cx).iter())
+                        .filter(|preset| !preset.builtin())
+                        .count();
                     let on = key == from;
                     menu = menu.item(
                         PopupMenuItem::new(tf!("{name} · {n} 个预设", name = name.clone(), n))
@@ -1149,7 +1159,17 @@ fn copy_dialog(app: Entity<AppState>, machine: SharedString, window: &mut Window
                             .rounded(px(ui::RADIUS))
                             .border_1()
                             .border_color(border)
-                            .children(list),
+                            .children(list)
+                            .when(rows.is_empty(), |list| {
+                                list.child(
+                                    div()
+                                        .px_2()
+                                        .py_1()
+                                        .text_sm()
+                                        .text_color(muted)
+                                        .child(tr("暂无自定义预设")),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -1198,9 +1218,10 @@ impl Render for DragPreset {
     }
 }
 
-/// 主机 `machine` 的预设表：图标、名字、命令、继续上次的对话、在菜单里显不显示、编辑、删除；拖着行
-/// 排序。下面是「添加预设」「添加示例」「从其他主机复制」「恢复内置预设」。`writable`：现在能改
-/// （不能改时按钮都灰着）；`has_sources`：有别的主机可以复制。
+/// 主机 `machine` 的预设表：图标、名字（下面是指定的程序、配置目录）、命令、继续上次的对话、在菜单里
+/// 显不显示；拖着行排序。内置的行尾只有「复制为新预设」，自己加的是编辑、删除。下面是「添加预设」
+/// 「添加示例」「从其他主机复制」。`writable`：现在能改（不能改时按钮都灰着）；`has_sources`：有别的
+/// 主机可以复制。
 fn table(
     app: &Entity<AppState>,
     machine: &str,
@@ -1210,7 +1231,6 @@ fn table(
 ) -> AnyElement {
     let presets = all(machine, cx);
     let machine: SharedString = machine.to_string().into();
-    let builtin_ids: Vec<String> = builtins().into_iter().map(|preset| preset.id).collect();
     let theme = cx.theme();
     let (muted, border, hover, mono) = (
         theme.muted_foreground,
@@ -1234,7 +1254,7 @@ fn table(
         .child(div().w(px(36.)).flex_none().child(tr("显示")))
         .child(div().w(px(52.)).flex_none());
     let rows = presets.iter().enumerate().map(|(index, preset)| {
-        let builtin = builtin_ids.contains(&preset.id);
+        let builtin = preset.builtin();
         let drag = DragPreset {
             index,
             name: preset.name.clone().into(),
@@ -1247,6 +1267,72 @@ fn table(
             machine.clone(),
             machine.clone(),
         );
+        // 指定了程序、填了配置目录的：名称下面写出来（按命令认的、用默认目录的不写）
+        let runs = (preset.program())
+            .filter(|_| !preset.program.trim().is_empty() || preset.home_env().is_some())
+            .map(|program| match preset.home_env() {
+                Some((_, home)) => format!("{} · {home}", program.name),
+                None => program.name.to_string(),
+            });
+        let resume: AnyElement = match (preset.resume.is_empty(), preset.resume_command()) {
+            (false, _) => ui::clipped(("preset-resume", index), preset.resume.clone())
+                .text_xs()
+                .font_family(mono.clone())
+                .into_any_element(),
+            // 留空、照程序表得出的：悬停看是哪一条
+            (true, Some(derived)) => div()
+                .id(("preset-resume", index))
+                .text_xs()
+                .text_color(muted)
+                .child(tr("自动"))
+                .tooltip(move |window, cx| ui::tip(derived.clone(), window, cx))
+                .into_any_element(),
+            (true, None) => div()
+                .text_xs()
+                .text_color(muted)
+                .child("—")
+                .into_any_element(),
+        };
+        let actions = match builtin {
+            true => h_flex().w(px(52.)).flex_none().justify_end().child(
+                Button::new(("preset-duplicate", index))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Copy)
+                    .tooltip(tr("复制为新预设"))
+                    .disabled(!writable)
+                    .on_click(move |_, window, cx| {
+                        edit_dialog(edit_on.clone(), Some(duplicate(&edit_one)), window, cx)
+                    }),
+            ),
+            false => h_flex()
+                .w(px(52.))
+                .flex_none()
+                .gap_1()
+                .child(
+                    Button::new(("preset-edit", index))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Pencil)
+                        .tooltip(tr("编辑"))
+                        .disabled(!writable)
+                        .on_click(move |_, window, cx| {
+                            edit_dialog(edit_on.clone(), Some(edit_one.clone()), window, cx)
+                        }),
+                )
+                .child(
+                    Button::new(("preset-delete", index))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Trash)
+                        .tooltip(tr("删除"))
+                        .disabled(!writable)
+                        .on_click(move |_, _, cx| {
+                            let id = delete_id.clone();
+                            edit(&delete_on, cx, move |list, _| list.retain(|p| p.id != id));
+                        }),
+                ),
+        };
         h_flex()
             .id(("preset-row", index))
             .px_2()
@@ -1292,6 +1378,12 @@ fn table(
                                 )
                             }),
                     )
+                    .children(runs.map(|runs| {
+                        ui::clipped(("preset-runs", index), runs)
+                            .pl(px(24.))
+                            .text_xs()
+                            .text_color(muted)
+                    }))
                     // 还出现在哪些右键菜单里：「显示」只管新建终端的菜单，关着也照样在右键菜单里
                     .when(!preset.places.is_empty(), |name| {
                         let places: Vec<&str> =
@@ -1314,19 +1406,7 @@ fn table(
                         .font_family(mono.clone()),
                 ),
             )
-            .child(
-                cmd_col(div()).child(match preset.resume.is_empty() {
-                    true => div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("—")
-                        .into_any_element(),
-                    false => ui::clipped(("preset-resume", index), preset.resume.clone())
-                        .text_xs()
-                        .font_family(mono.clone())
-                        .into_any_element(),
-                }),
-            )
+            .child(cmd_col(div()).child(resume))
             .child(
                 div().w(px(36.)).flex_none().child(
                     Switch::new(("preset-shown", index))
@@ -1344,43 +1424,11 @@ fn table(
                         }),
                 ),
             )
-            .child(
-                h_flex()
-                    .w(px(52.))
-                    .flex_none()
-                    .gap_1()
-                    .child(
-                        Button::new(("preset-edit", index))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Pencil)
-                            .tooltip(tr("编辑"))
-                            .disabled(!writable)
-                            .on_click(move |_, window, cx| {
-                                edit_dialog(edit_on.clone(), Some(edit_one.clone()), window, cx)
-                            }),
-                    )
-                    .child(
-                        Button::new(("preset-delete", index))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Trash)
-                            .tooltip(tr("删除"))
-                            .disabled(!writable)
-                            .on_click(move |_, _, cx| {
-                                let id = delete_id.clone();
-                                edit(&delete_on, cx, move |list, _| list.retain(|p| p.id != id));
-                            }),
-                    ),
-            )
+            .child(actions)
     });
-    let missing = builtins()
-        .into_iter()
-        .any(|builtin| !presets.iter().any(|preset| preset.id == builtin.id));
     // 拖到底下这一行：排到最后（每一行的指示线都画在上边，拖到一行上是排到它前面）
     let count = presets.len();
-    let (end_on, add_on, example_on, copy_on, restore_on) = (
-        machine.clone(),
+    let (end_on, add_on, example_on, copy_on) = (
         machine.clone(),
         machine.clone(),
         machine.clone(),
@@ -1433,13 +1481,6 @@ fn table(
                 .on_click(move |_, window, cx| {
                     copy_dialog(copy_app.clone(), copy_on.clone(), window, cx)
                 }),
-        )
-        .child(
-            Button::new("preset-restore")
-                .small()
-                .label(tr("恢复内置预设"))
-                .disabled(!missing || !writable)
-                .on_click(move |_, _, cx| edit(&restore_on, cx, restore_builtins)),
         );
     v_flex()
         .w_full()
@@ -1456,37 +1497,33 @@ fn table(
         .into_any_element()
 }
 
-/// 删掉的内置预设加回原来的位置（按内置的先后，插在前一个内置预设后面）。
-fn restore_builtins(list: &mut Vec<Preset>, _: &mut String) {
-    for (order, builtin) in builtins().into_iter().enumerate() {
-        if list.iter().any(|preset| preset.id == builtin.id) {
-            continue;
-        }
-        let earlier: Vec<String> = builtins()
-            .into_iter()
-            .take(order)
-            .map(|preset| preset.id)
-            .collect();
-        let at = list
-            .iter()
-            .rposition(|preset| earlier.contains(&preset.id))
-            .map_or(0, |ix| ix + 1);
-        list.insert(at, builtin);
+/// 「复制为新预设」：照 `preset` 起一个新的（还没有 id）。继续上次的对话和照程序表得出的一样就留空，
+/// 以后改了命令它跟着变。
+fn duplicate(preset: &Preset) -> Preset {
+    let mut copy = Preset {
+        id: String::new(),
+        shown: true,
+        ..preset.clone()
+    };
+    let derived = Preset {
+        resume: String::new(),
+        ..copy.clone()
     }
+    .resume_command();
+    if derived.as_deref() == Some(copy.resume.as_str()) {
+        copy.resume.clear();
+    }
+    copy
 }
 
-/// 添加、编辑主机 `machine` 的预设的对话框：名称、命令、继续上次的对话、图标和颜色。
+/// 添加、编辑主机 `machine` 的预设的对话框（表单见 [`crate::preset_form`]）。`existing` 没有 id 的是照它
+/// 新加一个。
 fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Window, cx: &mut App) {
     ui::cancel_pending_tip(window, cx);
-    let field = |value: &str, placeholder: &'static str, window: &mut Window, cx: &mut App| {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        if !value.is_empty() {
-            let value = value.to_string();
-            input.update(cx, |state, cx| state.set_value(value, window, cx));
-        }
-        input
+    let Some(app) = cx.try_global::<Store>().and_then(|store| store.0.upgrade()) else {
+        return;
     };
-    let base = existing.clone().unwrap_or(Preset {
+    let base = existing.unwrap_or(Preset {
         id: String::new(),
         name: String::new(),
         command: String::new(),
@@ -1497,55 +1534,16 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
         shown: true,
         places: Vec::new(),
         background: false,
+        program: String::new(),
+        home: String::new(),
     });
-    let name = field(&base.name, tr("例如 开发服务器"), window, cx);
-    let command = field(&base.command, tr("例如 npm run dev"), window, cx);
-    let resume = field(&base.resume, tr("例如 claude -c"), window, cx);
-    let acp = field(&base.acp, tr("例如 qwen --acp"), window, cx);
-    let icon_choice = Rc::new(RefCell::new(base.icon.clone()));
-    let hue_choice = Rc::new(Cell::new(base.hue));
-    // 出现在哪：新建终端的菜单，提交、分支、文件的右键菜单
-    let shown_choice = Rc::new(Cell::new(base.shown));
-    let places_choice = Rc::new(RefCell::new(base.places.clone()));
-    let background_choice = Rc::new(Cell::new(base.background));
-    let problem: Rc<RefCell<Option<SharedString>>> = Rc::default();
-    let submit: Submit = {
-        let (name, command, resume, acp) =
-            (name.clone(), command.clone(), resume.clone(), acp.clone());
-        let (icon_choice, hue_choice, problem) =
-            (icon_choice.clone(), hue_choice.clone(), problem.clone());
-        let (shown_choice, places_choice, background_choice) = (
-            shown_choice.clone(),
-            places_choice.clone(),
-            background_choice.clone(),
-        );
-        Rc::new(move |window, cx| {
-            let text =
-                |input: &Entity<InputState>, cx: &App| input.read(cx).value().trim().to_string();
-            let preset = Preset {
-                id: base.id.clone(),
-                name: text(&name, cx),
-                command: text(&command, cx),
-                resume: text(&resume, cx),
-                acp: text(&acp, cx),
-                icon: icon_choice.borrow().clone(),
-                hue: hue_choice.get(),
-                shown: shown_choice.get(),
-                places: places_choice.borrow().clone(),
-                background: background_choice.get(),
-            };
-            let found = if preset.name.is_empty() {
-                Some(tr("请填写名称"))
-            } else if preset.command.is_empty() {
-                Some(tr("请填写命令"))
-            } else {
-                None
-            };
-            if let Some(found) = found {
-                *problem.borrow_mut() = Some(found.into());
-                window.refresh();
-                return;
-            }
+    let title: SharedString = match base.id.is_empty() {
+        true => tr("添加预设").into(),
+        false => tr("编辑预设").into(),
+    };
+    let on_save: crate::preset_form::OnSave = {
+        let machine = machine.clone();
+        Rc::new(move |preset, window, cx| {
             window.close_dialog(cx);
             if preset.id.is_empty() {
                 add(&machine, preset, cx);
@@ -1558,192 +1556,23 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
             }
         })
     };
-    let title: SharedString = match existing {
-        Some(_) => tr("编辑预设").into(),
-        None => tr("添加预设").into(),
-    };
+    let form =
+        cx.new(|cx| crate::preset_form::PresetForm::new(app, machine, base, on_save, window, cx));
     let first_build = Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if first_build.replace(false) {
+            let name = form.read(cx).name_input();
             name.focus_handle(cx).focus(window, cx);
         }
-        let theme = cx.theme();
-        let (muted, danger, primary, border) = (
-            theme.muted_foreground,
-            theme.danger,
-            theme.primary,
-            theme.border,
-        );
-        let label = |text: &'static str| div().text_sm().child(text);
-        let chosen_icon = icon_choice.borrow().clone();
-        let chosen_hue = hue_choice.get();
-        let icons = LOGOS
-            .iter()
-            .map(|(logo, _)| *logo)
-            .chain(GLYPHS)
-            .enumerate()
-            .map(|(ix, choice)| {
-                let on = choice == chosen_icon;
-                let pick = icon_choice.clone();
-                div()
-                    .id(("preset-icon", ix))
-                    .size(px(28.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(ui::RADIUS))
-                    .border_1()
-                    .border_color(if on { primary } else { border })
-                    .cursor_pointer()
-                    .child(
-                        icon(choice)
-                            .size_4()
-                            .text_color(color(choice, chosen_hue, cx)),
-                    )
-                    .on_click(move |_, window, _| {
-                        *pick.borrow_mut() = choice.to_string();
-                        window.refresh();
-                    })
-            });
-        let colors = std::iter::once(None)
-            .chain((0..ui::HUES).map(Some))
-            .map(|hue| {
-                let on = hue == chosen_hue;
-                let pick = hue_choice.clone();
-                let swatch = match hue {
-                    Some(hue) => ui::hue(hue, cx),
-                    None => color(&chosen_icon, None, cx),
-                };
-                div()
-                    .id(("preset-hue", hue.map_or(0, |hue| hue + 1)))
-                    .size(px(22.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .border_2()
-                    .border_color(if on { primary } else { transparent_black() })
-                    .cursor_pointer()
-                    .child(div().size(px(14.)).rounded_full().bg(swatch))
-                    .when(hue.is_none(), |el| {
-                        el.tooltip(|window, cx| ui::tip(tr("默认颜色"), window, cx))
-                    })
-                    .on_click(move |_, window, _| {
-                        pick.set(hue);
-                        window.refresh();
-                    })
-            });
-        let mut body = v_flex()
-            .gap_3()
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(label(tr("名称")))
-                    .child(Input::new(&name)),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(label(tr("命令")))
-                    .child(Input::new(&command))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(tr("在仓库目录中运行。")),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(label(tr("继续上次的对话（可选）")))
-                    .child(Input::new(&resume)),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(label(tr("ACP 命令（可选）")))
-                    .child(Input::new(&acp))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(tr("以对话会话打开时运行。")),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(label(tr("图标和颜色")))
-                    .child(h_flex().gap_1().flex_wrap().children(icons))
-                    .child(h_flex().gap_1().children(colors)),
-            )
-            .child({
-                let shown = shown_choice.clone();
-                let chosen = places_choice.borrow().clone();
-                let places = Place::ALL.into_iter().enumerate().map(|(ix, place)| {
-                    let pick = places_choice.clone();
-                    Checkbox::new(("preset-place", ix))
-                        .label(place.label())
-                        .checked(chosen.contains(&place))
-                        .on_click(move |on, window, _| {
-                            let mut list = pick.borrow_mut();
-                            list.retain(|have| *have != place);
-                            if *on {
-                                list.push(place);
-                            }
-                            window.refresh();
-                        })
-                });
-                let background = background_choice.clone();
-                v_flex()
-                    .gap_2()
-                    .child(label(tr("出现在")))
-                    .child(
-                        h_flex()
-                            .gap_4()
-                            .flex_wrap()
-                            .child(
-                                Checkbox::new("preset-place-new")
-                                    .label(tr("新建终端"))
-                                    .checked(shown.get())
-                                    .on_click(move |on, window, _| {
-                                        shown.set(*on);
-                                        window.refresh();
-                                    }),
-                            )
-                            .children(places),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(tr("可用变量：$sha、$branch、$file、$repo、$remote")),
-                    )
-                    .when(!chosen.is_empty(), |d| {
-                        d.child(
-                            Checkbox::new("preset-background")
-                                .label(tr("右键菜单命令在后台运行并显示输出"))
-                                .checked(background.get())
-                                .on_click(move |on, window, _| {
-                                    background.set(*on);
-                                    window.refresh();
-                                }),
-                        )
-                    })
-            });
-        if let Some(found) = problem.borrow().clone() {
-            body = body.child(div().text_sm().text_color(danger).child(found));
-        }
-        let (ok, enter) = (submit.clone(), submit.clone());
+        let (ok, enter) = (form.clone(), form.clone());
         dialog
             .title(title.clone())
-            .w(px(520.))
+            .w(px(560.))
             .on_ok(move |_, window, cx| {
-                enter(window, cx);
+                enter.update(cx, |form, cx| form.submit(window, cx));
                 false
             })
-            .child(body)
+            .child(form.clone())
             .footer(
                 DialogFooter::new()
                     .child(
@@ -1751,12 +1580,9 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
                             .label(tr("取消"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
-                    .child(
-                        Button::new("ok")
-                            .primary()
-                            .label(tr("保存"))
-                            .on_click(move |_, window, cx| ok(window, cx)),
-                    ),
+                    .child(Button::new("ok").primary().label(tr("保存")).on_click(
+                        move |_, window, cx| ok.update(cx, |form, cx| form.submit(window, cx)),
+                    )),
             )
     });
 }
@@ -1785,8 +1611,8 @@ pub use fr_core::agent::effort_levels;
 mod tests {
     // 不用 `super::*`：那样会把界面库的 `test` 宏也带进来，盖掉标准的 `#[test]`
     use super::{
-        Compared, Preset, Start, builtins, compare, copy_into, drop_index, logo, new_id,
-        program_of, restore_builtins,
+        Compared, Preset, builtins, compare, copy_into, drop_index, duplicate, logo, new_id,
+        program_of,
     };
 
     #[test]
@@ -1862,18 +1688,26 @@ mod tests {
     }
 
     #[test]
-    fn 恢复内置预设_加回原来的位置() {
-        let mut list = builtins();
-        list.retain(|p| p.id != "codex" && p.id != "claude");
-        list.push(Preset {
-            id: "custom-1".into(),
-            ..preset_of(Start::command("npm run dev"))
-        });
-        restore_builtins(&mut list, &mut String::new());
-        let ids: Vec<&str> = list.iter().map(|p| p.id.as_str()).collect();
-        let mut want: Vec<String> = builtins().into_iter().map(|p| p.id).collect();
-        want.push("custom-1".into());
-        assert_eq!(ids, want);
+    fn 复制为新预设_没有编号_继续的命令留给程序表得出() {
+        let all = builtins();
+        for preset in &all {
+            let copy = duplicate(preset);
+            assert!(copy.id.is_empty() && !copy.builtin(), "{}", preset.id);
+            assert_eq!(copy.command, preset.command);
+            // 留空了的，得出来的还是原来那条
+            assert_eq!(
+                copy.resume_command().unwrap_or_default(),
+                preset.resume,
+                "{}",
+                preset.id
+            );
+        }
+        let claude = duplicate(all.iter().find(|p| p.id == "claude").unwrap());
+        assert_eq!(claude.resume, "");
+        // 关着的内置预设复制出来是显示的
+        let mut hidden = all[0].clone();
+        hidden.shown = false;
+        assert!(duplicate(&hidden).shown);
     }
 
     #[test]
@@ -1908,19 +1742,20 @@ mod tests {
             ..builtins().remove(0)
         };
         let mut mine = vec![
-            preset("claude", "Claude Code", "claude"),
+            builtins().remove(0),
+            preset("custom-0", "Claude Work", "claude-work"),
             preset("custom-1", "开发服务器", "npm run dev"),
             preset("custom-2", "格式化", "cargo fmt"),
         ];
         // 一样的、不一样的、没有的
-        assert_eq!(compare(&mine, &mine[0].clone()), Compared::Same);
-        let theirs = preset("claude", "Claude Code", "claude --verbose");
+        assert_eq!(compare(&mine, &mine[1].clone()), Compared::Same);
+        let theirs = preset("custom-0", "Claude Work", "claude-work --verbose");
         assert_eq!(compare(&mine, &theirs), Compared::Replace);
         assert_eq!(
             copy_into(&mut mine, theirs),
-            Some(("claude".into(), "claude".into()))
+            Some(("custom-0".into(), "custom-0".into()))
         );
-        assert_eq!(mine[0].command, "claude --verbose");
+        assert_eq!(mine[1].command, "claude-work --verbose");
         // 名称一样、id 不一样：换成那边的，id 也用那边的
         let theirs = preset("custom-9", "开发服务器", "pnpm dev");
         assert_eq!(compare(&mine, &theirs), Compared::Replace);
@@ -1937,22 +1772,16 @@ mod tests {
         let theirs = preset("custom-5", "单元测试", "cargo test");
         assert_eq!(compare(&mine, &theirs), Compared::New);
         assert_eq!(copy_into(&mut mine, theirs), None);
+        // 和内置的同名：内置的不能换，加成新的
+        let theirs = preset("custom-6", "Claude Code", "claude --verbose");
+        assert_eq!(compare(&mine, &theirs), Compared::New);
+        assert_eq!(copy_into(&mut mine, theirs), None);
         let ids: Vec<&str> = mine.iter().map(|preset| preset.id.as_str()).collect();
-        assert_eq!(ids, ["claude", "custom-9", "custom-2", "custom-5"]);
-    }
-
-    fn preset_of(start: Start) -> Preset {
-        Preset {
-            id: String::new(),
-            name: start.name,
-            command: start.command,
-            resume: String::new(),
-            acp: String::new(),
-            icon: start.icon,
-            hue: start.hue,
-            shown: true,
-            places: Vec::new(),
-            background: false,
-        }
+        assert_eq!(
+            ids,
+            [
+                "claude", "custom-0", "custom-9", "custom-2", "custom-5", "custom-6"
+            ]
+        );
     }
 }

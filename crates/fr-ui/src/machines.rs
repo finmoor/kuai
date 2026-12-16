@@ -1057,14 +1057,9 @@ impl AppState {
 
     /// 本机的 kuaid 连不上：攒着的改动直接写进状态文件。
     pub(crate) fn local_unavailable(&mut self, cx: &mut Context<Self>) {
-        // 旧设置里的预设也在这时交给本机
-        let mut ops: Vec<Op> = self.presets_merge_op(LOCAL).into_iter().collect();
-        let merging = !ops.is_empty();
-        ops.extend(self.pending.remove(LOCAL).unwrap_or_default());
-        // 没写成的旧预设下次再交
-        let written = ops.is_empty() || self.write_local_file(ops, cx);
-        if merging && written {
-            self.note_presets_merged(LOCAL);
+        let ops = self.pending.remove(LOCAL).unwrap_or_default();
+        if !ops.is_empty() {
+            self.write_local_file(ops, cx);
         }
         self.settle(LOCAL);
     }
@@ -1107,29 +1102,6 @@ impl AppState {
         self.apply(machine, vec![Op::SetPresets { presets, default }], cx)
     }
 
-    /// 旧设置里的预设、「默认运行」第一次交给电脑 `key`（[`Op::MergePresets`]）。交过了的、经别的电脑
-    /// 连的没有；设置里本来就没改过的也没有，顺手记成交过了。
-    fn presets_merge_op(&mut self, key: &str) -> Option<Op> {
-        if split_relay(key).is_some() || self.settings.presets_merged.iter().any(|id| id == key) {
-            return None;
-        }
-        if self.settings.terminal_presets.is_none() && self.settings.terminal_default.is_empty() {
-            self.note_presets_merged(key);
-            return None;
-        }
-        Some(Op::MergePresets {
-            presets: self.settings.terminal_presets.clone(),
-            default: self.settings.terminal_default.clone(),
-        })
-    }
-
-    fn note_presets_merged(&mut self, key: &str) {
-        if !self.settings.presets_merged.iter().any(|id| id == key) {
-            self.settings.presets_merged.push(key.to_string());
-            self.save();
-        }
-    }
-
     /// 和一台电脑接上了：先交攒着的改动（和旧设置里它上面的仓库），再订阅它的改动。
     /// 订阅的第一份就是改完的。
     pub(crate) fn machine_connected(
@@ -1153,10 +1125,6 @@ impl AppState {
         let merge = merge_ops(&self.settings, key);
         let merging = !merge.is_empty();
         let mut ops = merge;
-        // 旧设置里的预设第一次交给这台
-        let presets = self.presets_merge_op(key);
-        let merging_presets = presets.is_some();
-        ops.extend(presets);
         ops.extend(self.pending.remove(key).unwrap_or_default());
         if !merging && split_relay(key).is_none() && key != LOCAL {
             self.note_merged(key);
@@ -1184,9 +1152,6 @@ impl AppState {
                             Ok(_) => {
                                 if merging {
                                     this.note_merged(&key);
-                                }
-                                if merging_presets {
-                                    this.note_presets_merged(&key);
                                 }
                             }
                             Err(err) => {

@@ -788,7 +788,12 @@ impl Archive {
             // 认会话号（程序表的 [`Finder`]）
             match (finder, shell) {
                 (Some(Finder::Claude), Some(shell)) => {
-                    let found = crate::claude_code::find(&crate::claude_code::claude_dir(), shell);
+                    let lifted = session.lifted_dir("CLAUDE_CONFIG_DIR");
+                    let found = crate::claude_code::find(
+                        &crate::claude_code::claude_dir(),
+                        lifted.as_deref(),
+                        shell,
+                    );
                     if let Some((dir, _, registered)) = found
                         && fr_core::claude_code::valid_session(&registered.session)
                     {
@@ -808,8 +813,10 @@ impl Archive {
                         let mut state = self.state.locked();
                         (state.retired.clone(), std::mem::take(&mut state.codex))
                     };
-                    // 程序自己设的目录（预设命令里写了 `CODEX_HOME=…`）优先
+                    // 程序自己设的目录（预设命令里写了 `CODEX_HOME=…`）优先；读不到进程环境的（Windows）
+                    // 用开终端时设进去的（预设的「配置目录」）
                     let home = (shell.and_then(|shell| codex_home_of(&procs, shell)))
+                        .or_else(|| session.lifted_dir("CODEX_HOME"))
                         .unwrap_or_else(codex_home);
                     let found = codex_session(&home, &cwd, since, &taken, &retired, &mut scan);
                     self.state.locked().codex = scan;

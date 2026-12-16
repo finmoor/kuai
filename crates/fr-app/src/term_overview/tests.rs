@@ -17,6 +17,8 @@ fn 设为定时任务_认出开会话的预设和加的模型() {
         shown: true,
         places: Vec::new(),
         background: false,
+        program: String::new(),
+        home: String::new(),
     };
     let all = [
         preset("a", "Claude Code", "claude"),

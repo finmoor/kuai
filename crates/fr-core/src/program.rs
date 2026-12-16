@@ -51,6 +51,8 @@ pub struct Spec {
     pub skills: Option<Skills>,
     /// 配置目录的环境变量（`CLAUDE_CONFIG_DIR`）：同一个程序、同一个配置目录是同一个登录
     pub config_env: Option<&'static str>,
+    /// 没设 [`Self::config_env`] 时的配置目录，主目录下的这个（`.claude`）；没有这个变量的是 None
+    pub config_dir: Option<&'static str>,
     /// 命令行的 `--settings` 里能设环境变量（Claude Code）：找配置目录先看它
     pub settings: bool,
     /// 程序自己开的工作树放在哪（路径里含这一段，`/` 分隔）
@@ -402,9 +404,13 @@ impl Program {
         }
     }
 
-    /// 命令运行的是哪家：程序那个词（跳过前面的环境变量），见 [`Self::by_bin`]。
+    /// 命令运行的是哪家：前面指定了的（[`crate::task::PROGRAM_ENV`]）照指定的；没指定的看程序那个词
+    /// （跳过前面的环境变量），见 [`Self::by_bin`]。
     pub fn of_command(command: &str) -> Option<Program> {
-        Program::by_bin(crate::task::program_word(command)?)
+        match crate::task::marked_program(command) {
+            Some(marked) => marked,
+            None => Program::by_bin(crate::task::program_word(command)?),
+        }
     }
 
     /// 几个进程名里头一个认得的。
@@ -561,6 +567,7 @@ const fn only(id: &'static str, name: &'static str, bins: &'static [&'static str
         trust: None,
         skills: None,
         config_env: None,
+        config_dir: None,
         settings: false,
         worktrees: None,
     }
@@ -692,6 +699,7 @@ static SPECS: [Spec; 17] = [
         trust: Some(Trust::Claude),
         skills: Some(Skills::Config(".claude")),
         config_env: Some("CLAUDE_CONFIG_DIR"),
+        config_dir: Some(".claude"),
         settings: true,
         worktrees: Some("/.claude/worktrees/"),
     },
@@ -786,6 +794,7 @@ static SPECS: [Spec; 17] = [
         trust: Some(Trust::Codex),
         skills: Some(Skills::Home(".agents/skills")),
         config_env: Some("CODEX_HOME"),
+        config_dir: Some(".codex"),
         settings: false,
         worktrees: Some("/.codex/worktrees/"),
     },
@@ -880,6 +889,7 @@ static SPECS: [Spec; 17] = [
         trust: None,
         skills: Some(Skills::Home(".agents/skills")),
         config_env: None,
+        config_dir: None,
         settings: false,
         worktrees: None,
     },
@@ -965,6 +975,7 @@ static SPECS: [Spec; 17] = [
         trust: Some(Trust::Agy),
         skills: Some(Skills::Home(".gemini/config/skills")),
         config_env: None,
+        config_dir: None,
         settings: false,
         worktrees: None,
     },

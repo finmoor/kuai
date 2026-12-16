@@ -20,11 +20,11 @@ pub fn sources(presets: &[crate::preset::Preset]) -> Vec<Source> {
     (presets.iter())
         .filter(|preset| preset.shown)
         .filter_map(|preset| {
-            let program = of(&preset.command)?;
+            let program = of(&preset.run())?;
             Some(Source {
                 name: preset.name.clone(),
                 program,
-                command: preset.command.clone(),
+                command: preset.run(),
             })
         })
         .collect()

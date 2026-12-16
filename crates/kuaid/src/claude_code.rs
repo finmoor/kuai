@@ -23,12 +23,20 @@ fn read_registered(dir: &Path, pid: u32) -> Option<Registered> {
     Registered::parse(&text)
 }
 
-/// 找这个终端里在跑的 Claude Code，返回它的目录、进程号和登记：先找默认目录 `default` 里登记了的；
-/// 没有再看 `shell` 起的各个进程自己设的目录（[`own_dir`]）里有没有它的登记。
-pub(crate) fn find(default: &Path, shell: u32) -> Option<(PathBuf, u32, Registered)> {
+/// 找这个终端里在跑的 Claude Code，返回它的目录、进程号和登记：先找默认目录 `default` 里登记了的，
+/// 再找开这个终端时设进环境的目录 `lifted`（预设的「配置目录」，见 [`crate::term::Session::lifted_dir`]；
+/// Windows 上读不到进程的环境变量，靠它）；没有再看 `shell` 起的各个进程自己设的目录（[`own_dir`]）里
+/// 有没有它的登记。
+pub(crate) fn find(
+    default: &Path,
+    lifted: Option<&Path>,
+    shell: u32,
+) -> Option<(PathBuf, u32, Registered)> {
     let procs = crate::term::Procs::take();
-    if let Some((pid, registered)) = find_in(default, &procs, shell) {
-        return Some((default.to_path_buf(), pid, registered));
+    for dir in std::iter::once(default).chain(lifted) {
+        if let Some((pid, registered)) = find_in(dir, &procs, shell) {
+            return Some((dir.to_path_buf(), pid, registered));
+        }
     }
     crate::term::descendants(&procs, shell)
         .into_iter()
@@ -174,9 +182,9 @@ mod tests {
         let (_temp, dir) = temp();
         // 进程号 1 不是这个进程的后代
         register(&dir, 1, "s1");
-        assert!(find(&dir, std::process::id()).is_none());
+        assert!(find(&dir, None, std::process::id()).is_none());
         register(&dir, std::process::id(), "s2");
-        let (found, _, registered) = find(&dir, std::process::id()).unwrap();
+        let (found, _, registered) = find(&dir, None, std::process::id()).unwrap();
         assert_eq!((found, registered.session.as_str()), (dir, "s2"));
     }
 
@@ -226,10 +234,10 @@ mod tests {
         let pid = child.id();
         assert_eq!(own_dir(pid).as_deref(), Some(own.as_path()));
         register(&own, pid, "s1");
-        let found = find(&default, std::process::id());
+        let found = find(&default, None, std::process::id());
         // 默认目录里登记了的先认
         register(&default, std::process::id(), "s0");
-        let default_first = find(&default, std::process::id());
+        let default_first = find(&default, None, std::process::id());
         // 没有 --settings 时（Linux）认启动时的环境变量
         let mut plain = spawn_with_settings("{}", &root.join("env"));
         let env_dir = own_dir(plain.id());

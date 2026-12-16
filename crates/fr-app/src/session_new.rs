@@ -385,7 +385,7 @@ impl NewSession {
     /// 选的预设运行的、程序表里写了参数写法的程序。
     fn program(&self, cx: &App) -> Option<Program> {
         self.chosen(cx)
-            .and_then(|preset| Program::with_args(&preset.command))
+            .and_then(|preset| Program::with_args(&preset.run()))
     }
 
     /// 选的程序能开对话会话的话，是哪家。
@@ -422,7 +422,7 @@ impl NewSession {
         let id = start.and_then(|start| {
             presets::all(&self.target(), cx)
                 .into_iter()
-                .find(|preset| preset.name == start.name && preset.command == start.command)
+                .find(|preset| preset.name == start.name && preset.run() == start.command)
                 .map(|preset| preset.id)
         });
         // 认不出是哪个预设（改过了）就保持页面上选的
@@ -635,13 +635,13 @@ impl NewSession {
         let (start, first) = match (&chat, &preset) {
             (Some(_), _) | (None, None) => (None, None),
             (None, Some(preset)) => {
-                let program = Program::with_args(&preset.command);
+                let program = Program::with_args(&preset.run());
                 let (model, effort) = match self.takes_model(cx) {
                     true => (self.model.as_str(), self.effort_used(cx)),
                     false => ("", ""),
                 };
                 let launch =
-                    task::compose(&preset.command, program, model, effort, Confirm::default());
+                    task::compose(&preset.run(), program, model, effort, Confirm::default());
                 let start = Start {
                     command: launch.command.clone(),
                     ..Start::of(preset)
@@ -745,7 +745,7 @@ impl NewSession {
         let Some(preset) = self.chosen(cx) else {
             return (Vec::new(), None);
         };
-        match Program::with_args(&preset.command) {
+        match Program::with_args(&preset.run()) {
             Some(program) if !program.lists_models() => (
                 fr_tasks::tasks::editor::claude_aliases()
                     .iter()
@@ -757,7 +757,7 @@ impl NewSession {
                 match self
                     .app
                     .read(cx)
-                    .task_models(&self.target(), program, &preset.command)
+                    .task_models(&self.target(), program, &preset.run())
                 {
                     Some(Models::Ready(list) | Models::Refreshing(list)) => (
                         list.models
@@ -784,7 +784,7 @@ impl NewSession {
             return;
         }
         let now = self.chosen(cx).and_then(|preset| {
-            let program = Program::with_args(&preset.command).filter(|p| p.lists_models())?;
+            let program = Program::with_args(&preset.run()).filter(|p| p.lists_models())?;
             Some((program, preset.command))
         });
         if self.looked == now || !self.takes_model(cx) {

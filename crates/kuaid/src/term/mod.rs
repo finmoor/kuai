@@ -989,6 +989,27 @@ impl Session {
         }
     }
 
+    /// 开这个终端时设进环境的配置目录（照开它的预设，见 `crate::launch_env::lift`）。Windows 上读不到
+    /// 别的进程的环境变量，找终端里的程序把会话记在哪要靠它。
+    pub fn lifted(&self) -> Vec<(String, String)> {
+        (self.registry.upgrade())
+            .and_then(|inner| inner.names.start(&self.id, self.created))
+            .map(|start| crate::launch_env::lift(&start.command))
+            .unwrap_or_default()
+    }
+
+    /// 设进环境的变量 `name` 指的目录。
+    pub fn lifted_dir(&self, name: &str) -> Option<std::path::PathBuf> {
+        (self.lifted().into_iter())
+            .find(|(var, _)| var == name)
+            .map(|(_, dir)| dir.into())
+    }
+
+    /// 往这个终端里输入的一行（见 `crate::launch_env::typed`）。
+    pub fn typed_line(&self, line: &str) -> String {
+        crate::launch_env::typed(line, &self.lifted())
+    }
+
     /// shell 的进程号：程序已经结束、查不到时是 None。对话视图靠它认出终端里的 Claude Code（`chat.rs`）。
     pub fn shell_pid(&self) -> Option<u32> {
         if !self.is_alive() {
@@ -1733,6 +1754,11 @@ impl Registry {
             made,
         } = new;
         let cwd = cwd.as_str();
+        // 预设的配置目录设进终端的环境（见 `crate::launch_env::lift`）
+        let mut env = env;
+        if let Some(start) = &start {
+            env.extend(crate::launch_env::lift(&start.command));
+        }
         let id = format!("t{}", self.0.next.fetch_add(1, Ordering::Relaxed));
         self.save_next();
         let created = now_secs();
