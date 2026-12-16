@@ -5,6 +5,8 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import type { FileView, HunkView, LineView } from "./gitState";
+import { languageOf, paint, type Token } from "./paint";
+import { narrow } from "./state";
 
 /** 一份改动一次最多画这么多行，再多的点「显示全部」。 */
 const MAX_ROWS = 3000;
@@ -21,18 +23,93 @@ export function statusLetter(status: string): string {
   );
 }
 
-/** 一行的字，改了的几段包起来。 */
-function LineText(props: { line: LineView }) {
-  const { t: text, m: marks } = props.line;
-  if (!marks || marks.length === 0) return <>{text || " "}</>;
+/** 各块各行的着色，和 `file.hunks` 一一对着；没着色的行空着。 */
+type Painted = (Token[] | undefined)[][];
+
+/** 一份改动最多着色这么多行，后面的不着色。 */
+const MAX_PAINTED = 20_000;
+
+/**
+ * 给一份改动着色（认得出语言的）。每块里旧的一份（没变的和删掉的）、新的一份（没变的和加上的）各自
+ * 连着着色，跨行的注释、字符串才对。改动重读以后先用着上一份的：各行对得上字的照用，不闪。
+ */
+function usePaint(file: FileView): Painted | null {
+  const [painted, setPainted] = useState<Painted | null>(null);
+  useEffect(() => {
+    const language = languageOf(file.path);
+    if (!language) {
+      setPainted(null);
+      return;
+    }
+    let gone = false;
+    void (async () => {
+      const out: Painted = [];
+      let budget = MAX_PAINTED;
+      for (const hunk of file.hunks) {
+        const rows: (Token[] | undefined)[] = new Array(hunk.lines.length);
+        out.push(rows);
+        if (budget <= 0) continue;
+        budget -= hunk.lines.length;
+        const olds: number[] = [];
+        const news: number[] = [];
+        hunk.lines.forEach((line, l) => {
+          if (line.k !== "+") olds.push(l);
+          if (line.k !== "-") news.push(l);
+        });
+        const removed = olds.some((l) => hunk.lines[l].k === "-");
+        const [before, after] = await Promise.all([
+          removed ? paint(language, olds.map((l) => hunk.lines[l].t)) : null,
+          paint(language, news.map((l) => hunk.lines[l].t)),
+        ]);
+        if (gone) return;
+        before && olds.forEach((l, at) => hunk.lines[l].k === "-" && (rows[l] = before[at]));
+        after && news.forEach((l, at) => (rows[l] = after[at]));
+      }
+      setPainted(out);
+    })();
+    return () => {
+      gone = true;
+    };
+  }, [file]);
+  return painted;
+}
+
+/** 一行的字：照着色分成段，行内改了的几段包起来。 */
+function LineText(props: { line: LineView; tokens?: Token[] }) {
+  const { t: text, m } = props.line;
+  // 上一份改动留下的着色：字对不上的不用
+  const fits = props.tokens && props.tokens.reduce((sum, [part]) => sum + part.length, 0) === text.length;
+  const tokens: Token[] | undefined = fits && props.tokens!.map(([part]) => part).join("") === text ? props.tokens : undefined;
+  const marks = m ?? [];
+  if (!tokens && marks.length === 0) return <>{text || " "}</>;
   const parts: ComponentChildren[] = [];
-  let at = 0;
-  for (const [from, to] of marks) {
-    if (from > at) parts.push(text.slice(at, from));
-    parts.push(<mark key={from}>{text.slice(from, to)}</mark>);
-    at = to;
+  /** 正在攒的一段着重 */
+  let group: ComponentChildren[] | null = null;
+  let offset = 0;
+  let r = 0;
+  for (const [part, kind] of tokens ?? ([[text, ""]] as Token[])) {
+    const end = offset + part.length;
+    let start = offset;
+    while (start < end) {
+      while (r < marks.length && marks[r][1] <= start) r += 1;
+      const inside = r < marks.length && marks[r][0] <= start;
+      const stop = Math.min(end, inside ? marks[r][1] : r < marks.length ? marks[r][0] : end);
+      const piece = text.slice(start, stop);
+      const node = kind ? <span class={`k-${kind}`}>{piece}</span> : piece;
+      if (inside) {
+        (group ??= []).push(node);
+        if (stop === marks[r][1]) {
+          parts.push(<mark>{group}</mark>);
+          group = null;
+        }
+      } else {
+        parts.push(node);
+      }
+      start = stop;
+    }
+    offset = end;
   }
-  if (at < text.length) parts.push(text.slice(at));
+  if (group) parts.push(<mark>{group}</mark>);
   return <>{parts}</>;
 }
 
@@ -60,6 +137,7 @@ export function DiffBody(props: {
   const editable = !!area && !!actions && file.editable;
   const [picked, setPicked] = useState<Set<LineKey>>(new Set());
   const [all, setAll] = useState(false);
+  const painted = usePaint(file);
   const anchor = useRef<number | null>(null);
   const dragging = useRef(false);
   // 各行排成一列（选一段用）
@@ -143,6 +221,7 @@ export function DiffBody(props: {
         hunk={hunk}
         h={h}
         rows={rows}
+        paint={painted?.[h]}
         first={first}
         split={props.split ?? false}
         picked={picked}
@@ -183,6 +262,7 @@ function Hunk(props: {
   hunk: HunkView;
   h: number;
   rows: LineView[];
+  paint?: (Token[] | undefined)[];
   first: number;
   split: boolean;
   picked: Set<LineKey>;
@@ -207,7 +287,7 @@ function Hunk(props: {
         {side !== "old" && <span class="n">{line.n ?? ""}</span>}
         <span class="s">{line.k === "+" ? "+" : line.k === "-" ? "−" : ""}</span>
         <span class="tx">
-          <LineText line={line} />
+          <LineText line={line} tokens={props.paint?.[l]} />
           {line.nonl && <i class="nonl" title={t("文件末尾没有换行")} />}
         </span>
       </div>
@@ -284,6 +364,8 @@ export function DiffHead(props: {
   oldPath?: string;
   added?: number;
   removed?: number;
+  /** 窄屏一次一栏：回到文件列表 */
+  onClose?: () => void;
   children?: ComponentChildren;
 }) {
   const at = props.path.replace(/\/$/, "").lastIndexOf("/");
@@ -291,6 +373,11 @@ export function DiffHead(props: {
   const dir = at < 0 ? "" : props.path.slice(0, at);
   return (
     <div class="dhd">
+      {props.onClose && (
+        <button class="ib close" title={t("关闭")} onClick={props.onClose}>
+          <Icon name="x" />
+        </button>
+      )}
       <Badge letter={props.letter} />
       <span class="nm" title={props.oldPath ? `${props.oldPath} → ${props.path}` : props.path}>
         {name}
@@ -303,7 +390,8 @@ export function DiffHead(props: {
         </>
       )}
       <span class="sp" />
-      {props.children}
+      {/* 窄屏时按钮单独一行：选中行前后头部一样高，下面的行不跟着跳 */}
+      <span class="acts">{props.children}</span>
     </div>
   );
 }
@@ -314,7 +402,8 @@ const SPLIT_KEY = "kuai.git.split";
 export function useSplit(): [boolean, () => void] {
   const [split, setSplit] = useState(localStorage.getItem(SPLIT_KEY) === "1");
   return [
-    split,
+    // 窄屏放不下两栏：一律上下排
+    split && !narrow.value,
     () => {
       localStorage.setItem(SPLIT_KEY, split ? "0" : "1");
       setSplit(!split);
@@ -323,6 +412,7 @@ export function useSplit(): [boolean, () => void] {
 }
 
 export function SplitToggle(props: { split: boolean; toggle: () => void }) {
+  if (narrow.value) return null;
   return (
     <button class={`ib ${props.split ? "on" : ""}`} title={t("并排显示：旧版在左，新版在右")} onClick={props.toggle}>
       <Icon name="cols" />

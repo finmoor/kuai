@@ -4,7 +4,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { ChangesPane, OpBanner } from "./GitChanges";
 import { HistoryPane } from "./GitLog";
-import { Avatar, Back } from "./Head";
+import { Avatar } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import {
@@ -21,6 +21,7 @@ import {
   repoError,
   repoPath,
   repos,
+  selected,
   statusOf,
   type Branch,
   type Node,
@@ -138,6 +139,7 @@ function remoteMenu(remote: RemoteNode): MenuEntry[] {
     { text: tf("从 {remote} 获取", { remote: remote.name }), icon: "dn", run: () => fetch({ remote: remote.name }) },
     { sep: true },
     { text: t("复制远程名称"), icon: "copy", run: () => copy(remote.name) },
+    ...(remote.url ? [{ text: t("复制远程地址"), run: () => copy(remote.url!) } as MenuEntry] : []),
   ];
 }
 
@@ -360,7 +362,7 @@ export function GitSide(props: { at: GitRoute }) {
         )}
         <button class="gh2" onClick={() => toggle("repos")}>
           <Icon name={reposShut ? "right" : "down"} />
-          {t("仓库")}
+          {t("仓库|分组")}
           <span class="n">{shown.length}</span>
         </button>
         {(reposShut ? shown.filter((repo) => repo.path === path) : shown).map(row)}
@@ -513,7 +515,7 @@ function BranchPicker() {
       button={(open, toggle) => (
         <button class={`brb ${open ? "on" : ""}`} title={now?.upstream ? `${now.label} → ${now.upstream}` : now?.label} onClick={toggle}>
           <Icon name="branch" />
-          <span class="nm">{now?.label || t("暂无提交")}</span>
+          <span class="nm">{now?.ready ? now.label || t("暂无提交") : ""}</span>
           <Icon name="down" class="cv" />
         </button>
       )}
@@ -558,7 +560,7 @@ function BranchPicker() {
   );
 }
 
-function GitHead(props: { path: string }) {
+function GitHead(props: { path: string; back: string; changes: boolean }) {
   const now = head.value;
   const doing = busy.value;
   const name = nameOf(props.path);
@@ -568,7 +570,17 @@ function GitHead(props: { path: string }) {
   const behind = now?.behind ? `↓${now.behind}` : "";
   return (
     <div class="hd ghd">
-      <Back to="/git" />
+      {/* 窄屏一次一栏，一次退一层：看着文件的改动时先回到文件列表 */}
+      <button
+        class="ib back"
+        title={t("返回")}
+        onClick={() => {
+          if (props.changes && selected.value) selected.value = null;
+          else go(props.back);
+        }}
+      >
+        <Icon name="left" />
+      </button>
       <Avatar name={name} kind="repo" />
       <span class="rp">{name}</span>
       <span class="sl">/</span>
@@ -596,7 +608,7 @@ function GitHead(props: { path: string }) {
       <Split icon="dl" text={t("拉取")} count={behind} disabled={off} onClick={() => void pull()}>
         {(close) => (
           <>
-            <Item icon="dl" text={t("拉取")} onClick={() => (close(), void pull())} />
+            <Item text={t("拉取")} onClick={() => (close(), void pull())} />
             <Item text={t("拉取并变基（--rebase）")} onClick={() => (close(), void pull("rebase"))} />
             <Item text={t("仅快进（--ff-only）")} onClick={() => (close(), void pull("ff_only"))} />
             <div class="psep" />
@@ -614,7 +626,7 @@ function GitHead(props: { path: string }) {
       <Split icon="ul" text={t("推送")} count={ahead} disabled={off} onClick={() => void push()}>
         {(close) => (
           <>
-            <Item icon="ul" text={t("推送")} onClick={() => (close(), void push())} />
+            <Item text={t("推送")} onClick={() => (close(), void push())} />
             <Item text={t("推送并设置上游…")} onClick={() => (close(), pushSetUpstream())} />
             <Item text={t("强制推送（--force-with-lease）…")} onClick={() => (close(), void forcePush())} />
             <div class="psep" />
@@ -626,13 +638,37 @@ function GitHead(props: { path: string }) {
       <Split icon="box" text={t("贮藏")} disabled={off} onClick={() => void stashPush()}>
         {(close) => (
           <>
-            <Item icon="box" text={t("贮藏…")} onClick={() => (close(), void stashPush())} />
+            <Item text={t("贮藏…")} onClick={() => (close(), void stashPush())} />
             {stashes.length > 0 && (
               <Item text={t("弹出最近的贮藏…")} onClick={() => (close(), void stashPop(stashes[0], true))} />
             )}
           </>
         )}
       </Split>
+      {/* 窄屏上四个按钮不带下拉：别的做法收在这里 */}
+      <button
+        class="ib more"
+        title={t("更多")}
+        disabled={off}
+        onClick={(event) =>
+          menu(event.currentTarget, [
+            { text: t("获取，并清理远程已删除的分支（--prune）"), run: () => fetch({ prune: true }) },
+            { sep: true },
+            { text: t("拉取并变基（--rebase）"), run: () => void pull("rebase") },
+            { text: t("仅快进（--ff-only）"), run: () => void pull("ff_only") },
+            { text: t("拉取前自动贮藏本地修改"), on: pullAutostash(), run: togglePullAutostash },
+            { sep: true },
+            { text: t("推送并设置上游…"), run: pushSetUpstream },
+            { text: t("强制推送（--force-with-lease）…"), run: () => void forcePush() },
+            { text: t("推送所有标签（--tags）"), run: () => void pushTags() },
+            ...(stashes.length > 0
+              ? [{ sep: true } as MenuEntry, { text: t("弹出最近的贮藏…"), run: () => void stashPop(stashes[0], true) } as MenuEntry]
+              : []),
+          ])
+        }
+      >
+        <Icon name="more" />
+      </button>
     </div>
   );
 }
@@ -663,7 +699,8 @@ export function GitPage(props: { at: GitRoute }) {
   const error = repoError.value;
   return (
     <>
-      <GitHead path={path} />
+      {/* 窄屏一次一栏：看着提交时退回提交列表，别的退回左栏 */}
+      <GitHead path={path} back={at.commit ? gitUrl(path, "/log") : "/git"} changes={at.view === "changes"} />
       <OpBanner />
       {error ? (
         <div class="empty">{error}</div>

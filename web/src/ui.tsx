@@ -453,9 +453,11 @@ export function ContextMenu() {
     });
   }, [now]);
   if (!now) return null;
+  // 没有一项带图标的：不留图标的位置
+  const icons = now.items.some((item) => !("sep" in item) && item.icon);
   return (
     <div
-      class="pop rmenu"
+      class={`pop rmenu ${icons ? "" : "flat"}`}
       ref={box}
       style={{ left: `${place?.left ?? now.x}px`, top: `${place?.top ?? now.y}px`, visibility: place ? "visible" : "hidden" }}
       onContextMenu={(event) => event.preventDefault()}
@@ -474,7 +476,7 @@ export function ContextMenu() {
               item.run?.();
             }}
           >
-            {item.icon ? <Icon name={item.icon} /> : <span class="noic" />}
+            {item.icon ? <Icon name={item.icon} /> : icons && <span class="noic" />}
             <span class="mt">{item.text}</span>
             {item.on && <Icon name="check" class="tick" />}
           </button>
