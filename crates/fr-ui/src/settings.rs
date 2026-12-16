@@ -448,10 +448,6 @@ pub struct Settings {
     /// 旧设置里各台服务器上的仓库（和起的名字）已经并进那台服务器的列表了：服务器的 id
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) merged_servers: Vec<String>,
-    /// 旧设置里的预设（[`Self::terminal_presets`]、[`Self::terminal_default`]）已经交给了哪些电脑
-    /// （本机是空串；预设存在主机上，见 `machines.rs` 的 `presets_merge_op`）
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) presets_merged: Vec<String>,
     /// 工作区页上选中的工作区（1.16 以前是「现在用的工作区」，标题栏的标签页跟着它换）
     #[serde(default)]
     pub(crate) current: WorkspaceKey,
@@ -585,13 +581,6 @@ pub struct Settings {
     /// 终端的字体、光标、滚动和复制（所有终端共用）
     #[serde(default, skip_serializing_if = "TerminalSettings::is_default")]
     pub terminal: TerminalSettings,
-    /// 1.39 以前的新建终端的预设；没改过是 None。现在预设存在主机上（`fr_core::store::Store::presets`），
-    /// 这一份只在第一次连上每台主机时并过去（[`Self::presets_merged`]），不再改
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) terminal_presets: Option<Vec<crate::presets::Preset>>,
-    /// 1.39 以前「默认运行」的预设（它的 id）；和上面那一份一起并过去，不再改
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub(crate) terminal_default: String,
     /// 改过的快捷键：操作（`keymap.rs` 里的 id）→ 现在的键（GPUI 的写法，空的是去掉了）。没改过的
     /// 不存，用默认的
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1075,7 +1064,6 @@ impl Default for Settings {
             active_workspace: 0,
             store_migrated: false,
             merged_servers: Vec::new(),
-            presets_merged: Vec::new(),
             current: WorkspaceKey::default(),
             views: Vec::new(),
             tabs: None,
@@ -1122,8 +1110,6 @@ impl Default for Settings {
             term_alerts: TermAlerts::default(),
             terminal_shell: String::new(),
             terminal: TerminalSettings::default(),
-            terminal_presets: None,
-            terminal_default: String::new(),
             keymap: std::collections::BTreeMap::new(),
             layout: Layout::default(),
             folded_subs: Vec::new(),
@@ -1195,10 +1181,6 @@ impl Settings {
             .map(|size| size.clamp(*CHAT_SIZES.start(), *CHAT_SIZES.end()));
         self.terminal.normalize();
         self.term_alerts.normalize();
-        // 和内置的一样就不存列表（同 `presets::edit`）
-        if self.terminal_presets.as_ref() == Some(&crate::presets::builtins()) {
-            self.terminal_presets = None;
-        }
         // 2.1 以前「上次打开的目录」、映射记在主机名单里：挪进这台电脑的偏好
         for server in &mut self.old_servers {
             let prefs = HostPrefs {

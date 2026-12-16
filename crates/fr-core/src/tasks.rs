@@ -152,7 +152,7 @@ pub struct PresetRef {
     pub icon: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hue: Option<usize>,
-    /// 预设的命令
+    /// 预设运行的命令（[`crate::preset::Preset::run`]：前面带着指定的程序、配置目录）
     pub command: String,
 }
 

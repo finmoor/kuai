@@ -1891,6 +1891,27 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    /// 一家程序在主机上的配置目录和登录的账号（`preset.homes`，能力 `preset_program`）。
+    pub fn preset_homes(
+        &self,
+        ask: &fr_core::programs::HomesAsk,
+    ) -> BoxFuture<'static, Result<fr_core::programs::Homes>> {
+        let call = self.call(m::PRESET_HOMES, json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 预设的命令是包装脚本、别名时它运行的程序和设的配置目录（`preset.inspect`，能力 `preset_program`）。
+    pub fn preset_inspect(
+        &self,
+        command: &str,
+    ) -> BoxFuture<'static, Result<fr_core::programs::Inspected>> {
+        let ask = fr_core::programs::InspectAsk {
+            command: command.to_string(),
+        };
+        let call = self.call(m::PRESET_INSPECT, json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
     /// 网页访问的设置、已登录的浏览器（`web.get`，能力 `web`）。
     pub fn web_get(&self) -> BoxFuture<'static, Result<fr_core::web::Status>> {
         let call = self.call(m::WEB_GET, json!({}), Vec::new());

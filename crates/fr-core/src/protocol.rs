@@ -83,7 +83,13 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_GLANCE,
     CAP_SSH_SYNC,
     CAP_WEB,
+    CAP_PRESET_PROGRAM,
 ];
+
+/// 预设的程序和配置目录：主机上这家程序的配置目录和登录的账号（`preset.homes`）、命令是包装脚本时读出它
+/// 运行的程序和设的目录（`preset.inspect`），`programs.status` 带账号和别的配置目录的登录状态；终端带着
+/// 预设的配置目录启动（见 [`crate::preset::Preset::run`]）。见 [`CAPABILITIES`]。
+pub const CAP_PRESET_PROGRAM: &str = "preset_program";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_PROXY: &str = "proxy";
@@ -371,6 +377,12 @@ pub mod method {
     pub const WORKTREE_LIST: &str = "worktree.list";
     /// 主机上 AI 程序的情况（[`crate::programs::ProgramsAsk`]；回 [`crate::programs::Programs`]）
     pub const PROGRAMS_STATUS: &str = "programs.status";
+    /// 一家程序在主机上的配置目录和登录的账号（[`crate::programs::HomesAsk`]；回
+    /// [`crate::programs::Homes`]）。能力 `preset_program`
+    pub const PRESET_HOMES: &str = "preset.homes";
+    /// 命令是包装脚本、别名时读出它运行的程序和设的配置目录（[`crate::programs::InspectAsk`]；回
+    /// [`crate::programs::Inspected`]）。能力 `preset_program`
+    pub const PRESET_INSPECT: &str = "preset.inspect";
 
     pub const FS_LIST: &str = "fs.list";
     pub const FS_STAT: &str = "fs.stat";
@@ -1257,7 +1269,7 @@ pub struct TermOpen {
 pub struct SessionStart {
     /// 预设的名字（程序自己没设标题时会话叫它）
     pub name: String,
-    /// 在 shell 里输入的命令
+    /// 运行的命令（预设的是 [`crate::preset::Preset::run`]：前面带着指定的程序、配置目录）
     pub command: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub icon: String,
@@ -1269,7 +1281,7 @@ impl SessionStart {
     pub fn of(preset: &crate::preset::Preset) -> SessionStart {
         SessionStart {
             name: preset.name.clone(),
-            command: preset.command.clone(),
+            command: preset.run(),
             icon: preset.icon.clone(),
             hue: preset.hue,
         }
@@ -1277,8 +1289,8 @@ impl SessionStart {
 
     /// 继续上次的对话；这个预设没有这条命令是 None。
     pub fn resume_of(preset: &crate::preset::Preset) -> Option<SessionStart> {
-        (!preset.resume.trim().is_empty()).then(|| SessionStart {
-            command: preset.resume.clone(),
+        preset.run_resume().map(|command| SessionStart {
+            command,
             ..SessionStart::of(preset)
         })
     }

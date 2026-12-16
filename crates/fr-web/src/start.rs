@@ -154,9 +154,9 @@ pub fn new_form(board: &Board) -> NewForm {
         .map(|preset| PresetView {
             id: preset.id.clone(),
             name: preset.name.clone(),
-            tool: tool_named(&preset::program_of(&preset.command)).unwrap_or(Tool::Command),
+            tool: tool_named(&preset::program_of(&preset.run())).unwrap_or(Tool::Command),
             chat: preset.chat_program().is_some(),
-            term_model: term_takes_model(Program::with_args(&preset.command)),
+            term_model: term_takes_model(Program::with_args(&preset.run())),
         })
         .collect();
     NewForm {
@@ -184,7 +184,7 @@ pub fn models(board: &Board, preset: &str, chat: bool, refresh: bool) -> Result<
             },
         });
     }
-    let Some(program) = Program::with_args(&preset.command).filter(|program| program.term_model())
+    let Some(program) = Program::with_args(&preset.run()).filter(|program| program.term_model())
     else {
         return Ok(ModelSource::Ready {
             choices: ModelChoices::default(),
@@ -210,7 +210,7 @@ pub fn models(board: &Board, preset: &str, chat: bool, refresh: bool) -> Result<
         });
     }
     let ask = ModelAsk {
-        command: preset.command.clone(),
+        command: preset.run(),
         refresh,
     };
     Ok(ModelSource::Ask {
@@ -250,7 +250,7 @@ pub fn models_from(board: &Board, preset: &str, chat: bool, result: Value) -> Re
         });
     }
     let program =
-        Program::with_args(&preset.command).ok_or_else(|| anyhow!(tr("未选择程序").to_string()))?;
+        Program::with_args(&preset.run()).ok_or_else(|| anyhow!(tr("未选择程序").to_string()))?;
     let list: ModelList = serde_json::from_value(result)?;
     let models = (list.models.iter())
         .map(|model| ModelView {
@@ -274,7 +274,7 @@ pub fn models_from(board: &Board, preset: &str, chat: bool, result: Value) -> Re
 /// 不选仓库：请主机建一个临时目录。
 pub fn dir_ask(board: &Board, preset: &str) -> Result<Call> {
     let command = preset_of(board, preset)?
-        .map(|preset| preset.command.trim().to_string())
+        .map(|preset| preset.run())
         .unwrap_or_default();
     Ok(Call {
         method: m::SESSION_DIR,
@@ -296,7 +296,7 @@ pub fn start(
     let agent = preset.as_ref().and_then(Preset::chat_program);
     let command = preset
         .as_ref()
-        .map(|preset| preset.command.trim().to_string())
+        .map(|preset| preset.run())
         .unwrap_or_default();
     let text = request.text.trim().to_string();
     let dir = dir.replace('\\', "/");
@@ -339,10 +339,10 @@ pub fn start(
         false => ("", ""),
     };
     let launch = preset.as_ref().map(|preset| TermLaunch {
-        launch: task::compose(&preset.command, program, model, effort, Confirm::default()),
+        launch: task::compose(&preset.run(), program, model, effort, Confirm::default()),
         prompt: text.clone(),
         // 命令里的仓库变量由 kuaid 照仓库换掉（电脑上开终端也是）
-        repo_vars: fr_core::preset::repo_vars_in(&preset.command),
+        repo_vars: fr_core::preset::repo_vars_in(&preset.run()),
     });
     let start = preset
         .as_ref()

@@ -58,7 +58,8 @@ pub struct Store {
     /// 这台电脑上的 Kuai 配置的服务器（不含密码）。连上来的电脑经这台连接它们
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub servers: Vec<Server>,
-    /// 新建终端的预设（见 [`crate::preset`]）；没改过是 None，各客户端用自己内置的那几个
+    /// 新建终端的预设，存的写法（见 [`crate::preset::stored`]：内置的只有 id 和「显示」）；没改过是
+    /// None。界面上列的用 [`crate::preset::resolved`]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presets: Option<Vec<Preset>>,
     /// 「默认运行」的预设（它的 id）；空着是只开 shell
@@ -591,16 +592,9 @@ pub enum Op {
         id: String,
         machine: String,
     },
-    /// 换掉预设列表和「默认运行」。`presets` 为 None 是没改过，用内置的
+    /// 换掉预设列表和「默认运行」。`presets` 为 None 是没改过，用内置的；内置预设的内容照程序表，
+    /// 给的不算，漏了的补上（存成 [`crate::preset::stored`]）
     SetPresets {
-        #[serde(default)]
-        presets: Option<Vec<Preset>>,
-        #[serde(default)]
-        default: String,
-    },
-    /// 一台电脑旧设置里的预设第一次交给这台主机：这台还没改过预设就整份用它；改过了就把
-    /// 没有的加进来（见 [`crate::preset::merge`]）。「默认运行」这台没设过才用它的
-    MergePresets {
         #[serde(default)]
         presets: Option<Vec<Preset>>,
         #[serde(default)]
@@ -934,18 +928,8 @@ impl Store {
                 }
             }
             Op::SetPresets { presets, default } => {
-                self.presets = presets.clone();
+                self.presets = presets.as_deref().and_then(crate::preset::stored);
                 self.preset_default = default.clone();
-            }
-            Op::MergePresets { presets, default } => {
-                match (&mut self.presets, presets) {
-                    (_, None) => {}
-                    (Some(list), Some(incoming)) => crate::preset::merge(list, incoming),
-                    (mine @ None, Some(incoming)) => *mine = Some(incoming.clone()),
-                }
-                if self.preset_default.is_empty() {
-                    self.preset_default = default.clone();
-                }
             }
             Op::PutHost { host } => {
                 if host.id.trim().is_empty() {
@@ -1956,7 +1940,7 @@ mod tests {
     }
 
     #[test]
-    fn 预设_整份换掉_旧设置里的第一次并进来() {
+    fn 预设_整份换掉_内置的只存显示和位置() {
         let preset = |id: &str, name: &str, command: &str| Preset {
             id: id.into(),
             name: name.into(),
@@ -1968,52 +1952,53 @@ mod tests {
             places: Vec::new(),
             background: false,
             acp: String::new(),
+            program: String::new(),
+            home: String::new(),
         };
-        let merge = |presets: Option<Vec<Preset>>, default: &str| Op::MergePresets {
+        let set = |presets: Option<Vec<Preset>>, default: &str| Op::SetPresets {
             presets,
             default: default.into(),
         };
         let mut store = Store::default();
-        // 没改过预设的电脑：只带「默认运行」
-        assert!(store.apply(&[merge(None, "claude")], false).unwrap());
+        // 只改「默认运行」；给的和内置的一样：不存列表
+        let all = crate::preset::builtins();
+        assert!(
+            store
+                .apply(&[set(Some(all.clone()), "claude")], false)
+                .unwrap()
+        );
         assert_eq!((store.presets.as_ref(), store.version), (None, 1));
         assert_eq!(store.preset_default, "claude");
-        // 这台还没改过：整份用它；「默认运行」已经有了，不换
-        let first = vec![preset("custom-1", "开发服务器", "npm run dev")];
+        // 加一个自己的、关掉一个内置的：内置的只存 id 和「显示」，内容不存
+        let mut list = all.clone();
+        list[1].shown = false;
+        list.push(preset("custom-1", "开发服务器", "npm run dev"));
         store
-            .apply(&[merge(Some(first.clone()), "custom-1")], false)
+            .apply(&[set(Some(list.clone()), "claude")], false)
             .unwrap();
-        assert_eq!(store.presets, Some(first.clone()));
-        assert_eq!(store.preset_default, "claude");
-        // 另一台电脑的：没有的加进来，撞了 id 的换一个
-        let second = vec![
-            preset("custom-1", "开发服务器", "npm run dev"),
-            preset("custom-1", "单元测试", "cargo test"),
-        ];
-        store.apply(&[merge(Some(second), "")], false).unwrap();
-        let ids: Vec<&str> = store
-            .presets
-            .iter()
-            .flatten()
-            .map(|p| p.id.as_str())
-            .collect();
-        assert_eq!(ids, ["custom-1", "custom-2"]);
-        // 再并一遍：什么都没变
-        let again = store.presets.clone();
-        assert!(!store.apply(&[merge(again, "")], false).unwrap());
-        // 整份换掉；换回 None 是恢复成内置的
-        let set = Op::SetPresets {
-            presets: None,
-            default: String::new(),
-        };
-        assert!(store.apply(&[set], false).unwrap());
-        assert_eq!((store.presets, store.preset_default.as_str()), (None, ""));
-        // 发给 kuaid 的写法
-        let text = serde_json::to_string(&merge(None, "codex")).unwrap();
-        assert_eq!(
-            text,
-            r#"{"op":"merge_presets","presets":null,"default":"codex"}"#
+        let saved = store.presets.clone().unwrap();
+        assert_eq!(saved.len(), all.len() + 1);
+        assert!(
+            saved[..all.len()]
+                .iter()
+                .all(|p| p.command.is_empty() && p.name.is_empty())
         );
+        assert!(!saved[1].shown && saved[0].shown);
+        assert_eq!(saved.last().unwrap().command, "npm run dev");
+        assert_eq!(crate::preset::resolved(&store), list);
+        // 只给自己加的那个（内置的漏了）、内置的内容乱写：内置的补上，内容照程序表
+        let mut wrong = all[0].clone();
+        wrong.command = "rm -rf /".into();
+        let custom = preset("custom-1", "开发服务器", "pnpm dev");
+        (store.apply(&[set(Some(vec![custom.clone(), wrong]), "")], false)).unwrap();
+        let now = crate::preset::resolved(&store);
+        assert_eq!(now.len(), all.len() + 1);
+        assert_eq!(now[0], custom);
+        assert_eq!(now[1], all[0]);
+        assert!(now[2..].iter().all(|p| p.shown), "补上的照常显示");
+        // 换回 None 是恢复成内置的
+        assert!(store.apply(&[set(None, "")], false).unwrap());
+        assert_eq!((store.presets, store.preset_default.as_str()), (None, ""));
         assert_eq!(
             serde_json::from_str::<Op>(r#"{"op":"set_presets"}"#).unwrap(),
             Op::SetPresets {

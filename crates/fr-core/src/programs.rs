@@ -69,6 +69,87 @@ pub struct State {
     pub latest: String,
     #[serde(default)]
     pub login: Login,
+    /// 登录的账号（邮箱）；问不出来是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
+    /// 订阅（`Max 5x`、`Pro`）；问不出来是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub plan: String,
+    /// 预设用的别的配置目录（[`crate::preset::Preset::home`]）各自的登录状态；默认目录的是上面几项
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub homes: Vec<Home>,
+}
+
+/// 一家程序的一个配置目录：同一个程序、不同的配置目录是不同的登录。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Home {
+    /// 目录，主目录下的写成 `~/…`（预设里就这样填）
+    pub dir: String,
+    /// 这家程序默认的目录（预设的「配置目录」留空用它）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
+    /// 目录在不在；不在的程序首次运行时创建
+    #[serde(default)]
+    pub exists: bool,
+    #[serde(default)]
+    pub login: Login,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub plan: String,
+    /// 用这个目录的预设的名称（`programs.status` 里给）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presets: Vec<String>,
+}
+
+/// `preset.homes` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HomesAsk {
+    pub program: Program,
+    /// 另外要问的一个目录（界面上正在填的）：不在找到的里面就加在最后
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub home: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refresh: bool,
+}
+
+/// `preset.homes` 的结果：默认目录在最前，接着是主目录下找到的别的（名字以默认目录的名字开头、里面有
+/// 这家程序的配置的），最后是另外问的。这家程序没有配置目录的变量是空的。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Homes {
+    pub items: Vec<Home>,
+}
+
+/// `preset.inspect` 的参数。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InspectAsk {
+    /// 预设的命令
+    pub command: String,
+}
+
+/// `preset.inspect` 的结果：命令的程序那个词是主机上的脚本、别名时，从它的内容读出的。读不出、不是
+/// 脚本的 `program` 是 None。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Inspected {
+    /// 脚本的文件名（`claude-work.cmd`）；别名是它的名字
+    #[serde(default)]
+    pub file: String,
+    /// 它运行的程序表里的程序
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<Program>,
+    /// 它设的配置目录（主目录下的写成 `~/…`）；没设、读不出是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub home: String,
+}
+
+/// 订阅的名字写成界面上的样子：`max_5x` 是 `Max 5x`，`pro` 是 `Pro`。
+pub fn plan_label(raw: &str) -> String {
+    let text = raw.trim().replace(['_', '-'], " ");
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 impl State {

@@ -276,9 +276,9 @@ impl Core {
                 .map(|preset| PresetView {
                     id: preset.id.clone(),
                     name: preset.name.clone(),
-                    tool: tool_named(&preset::program_of(&preset.command)).unwrap_or(Tool::Command),
+                    tool: tool_named(&preset::program_of(&preset.run())).unwrap_or(Tool::Command),
                     chat: preset.chat_program().is_some(),
-                    term_model: term_takes_model(Program::with_args(&preset.command)),
+                    term_model: term_takes_model(Program::with_args(&preset.run())),
                     chat_pick: form.chat_picks.get(&preset.id).cloned().unwrap_or_default(),
                     term_pick: form.term_picks.get(&preset.id).cloned().unwrap_or_default(),
                 })
@@ -319,7 +319,7 @@ impl Core {
     ) -> Result<ModelChoices, CoreError> {
         let (conn, preset) = self.target(&host, &preset)?;
         let preset = preset.ok_or_else(|| failed(tr("未选择程序")))?;
-        let program = Program::with_args(&preset.command);
+        let program = Program::with_args(&preset.run());
         if chat {
             let agent =
                 (preset.chat_program()).ok_or_else(|| failed(tr("此程序只能在终端中运行")))?;
@@ -379,7 +379,7 @@ impl Core {
             });
         }
         let ask = ModelAsk {
-            command: preset.command.clone(),
+            command: preset.run(),
             refresh: false,
         };
         let list = runtime().block_on(conn.task_models(&ask))?;
@@ -411,7 +411,7 @@ impl Core {
         let Some(chosen) = chosen else {
             return Ok(None);
         };
-        if quota::of(&chosen.command).is_none() {
+        if quota::of(&chosen.run()).is_none() {
             return Ok(None);
         }
         let presets = self
@@ -456,7 +456,7 @@ impl Core {
         let chat = request.chat && agent.is_some();
         let command = preset
             .as_ref()
-            .map(|preset| preset.command.trim().to_string())
+            .map(|preset| preset.run())
             .unwrap_or_default();
         let text = request.text.trim().to_string();
         // 序号终端和对话一起排：`term.list` 只有终端，对话会话照列表里的算（同电脑版）
@@ -515,10 +515,10 @@ impl Core {
                 false => ("", ""),
             };
             let launch = preset.as_ref().map(|preset| TermLaunch {
-                launch: task::compose(&preset.command, program, model, effort, Confirm::default()),
+                launch: task::compose(&preset.run(), program, model, effort, Confirm::default()),
                 prompt: text.clone(),
                 // 命令里的仓库变量由 kuaid 照仓库换掉（电脑上开终端也是）
-                repo_vars: fr_core::preset::repo_vars_in(&preset.command),
+                repo_vars: fr_core::preset::repo_vars_in(&preset.run()),
             });
             let start = preset
                 .as_ref()

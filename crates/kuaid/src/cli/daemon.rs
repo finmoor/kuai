@@ -619,7 +619,19 @@ pub fn programs(ctx: &Ctx, args: super::args::ProgramsArgs) -> Result<()> {
     if ctx.json {
         return out::json(&serde_json::to_value(&status)?);
     }
-    let mut table = Table::new(&[tr("程序"), tr("版本"), tr("最新"), tr("登录")]);
+    let mut table = Table::new(&[tr("程序"), tr("版本"), tr("最新"), tr("登录"), tr("账号")]);
+    let signed = |login: Login| match login {
+        Login::Unknown => String::new(),
+        Login::Yes => tr("已登录").to_string(),
+        Login::No => tr("未登录").to_string(),
+    };
+    let who = |account: &str, plan: &str| {
+        let parts: Vec<&str> = [account, plan]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect();
+        parts.join(" · ")
+    };
     for state in &status.items {
         let version = match state.version.is_empty() {
             true => tr("未安装").to_string(),
@@ -629,12 +641,27 @@ pub fn programs(ctx: &Ctx, args: super::args::ProgramsArgs) -> Result<()> {
             true => state.latest.clone(),
             false => String::new(),
         };
-        let login = match (state.version.is_empty(), state.login) {
-            (true, _) | (_, Login::Unknown) => String::new(),
-            (false, Login::Yes) => tr("已登录").to_string(),
-            (false, Login::No) => tr("未登录").to_string(),
+        let login = match state.version.is_empty() {
+            true => String::new(),
+            false => signed(state.login),
         };
-        table.row(vec![state.program.name.to_string(), version, latest, login]);
+        table.row(vec![
+            state.program.name.to_string(),
+            version,
+            latest,
+            login,
+            who(&state.account, &state.plan),
+        ]);
+        // 预设用的别的配置目录：各一行，「版本」那一列写用它的预设
+        for home in &state.homes {
+            table.row(vec![
+                format!("  {}", home.dir),
+                home.presets.join(tr("、")),
+                String::new(),
+                signed(home.login),
+                who(&home.account, &home.plan),
+            ]);
+        }
     }
     table.print()
 }

@@ -140,7 +140,7 @@ kuai preset list | show <预设> | add | set <预设> | delete <预设>…
 kuai preset default [<预设> | --none]
 ```
 
-预设是新建终端时运行的命令：`--name`、`--command`（在 shell 中运行的命令）、`--resume`（继续上次对话的命令）、`--shown yes|no`（是否在「新建终端」菜单中显示）、`--from <JSON 文件>`。`preset default` 查看或设置默认预设：桌面「新终端」和 `session new --preset` 运行它。
+预设是新建终端时运行的命令：`--name`、`--command`（在 shell 中运行的命令）、`--resume`（继续上次对话的命令）、`--shown yes|no`（是否在「新建终端」菜单中显示）、`--program <编号>|auto|none`（命令是包装脚本、别名时指定它运行的 AI 程序，如 `claude`；默认按命令识别）、`--home <目录>`（程序的配置目录，即 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`；另一个目录是另一个登录）、`--from <JSON 文件>`。内置预设只能改 `--shown`，不能删除。`preset default` 查看或设置默认预设：桌面「新终端」和 `session new --preset` 运行它。
 
 ## 主机
 

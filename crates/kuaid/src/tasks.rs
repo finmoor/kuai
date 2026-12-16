@@ -983,7 +983,7 @@ impl Tasks {
         let shell = shell_kind(&task.shell);
         // 带上状态钩子（见 `crate::hooks`）：程序做完了就知道，不用看屏幕猜
         let launch = crate::hooks::adjust(&crate::proxy::adjust(&task.launch), &session.cwd);
-        let line = launch.typed_line(shell);
+        let line = session.typed_line(&launch.typed_line(shell));
         let paste = Paste::of(&launch, shell, task.prompt.clone());
         Ok(Some(Typing {
             session,
@@ -2011,6 +2011,7 @@ pub(crate) fn type_first_now(
         true => launch.typed_line(shell),
         false => launch.line(shell),
     };
+    let line = session.typed_line(&line);
     // 等的时候改了、清了代理：shell 里还是开的时候那份，先换成现在的
     let line = crate::proxy::env_prefix(opened.as_ref(), shell) + &line;
     let paste = asked

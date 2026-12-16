@@ -683,10 +683,27 @@ pub struct PresetFields {
     pub resume: Option<String>,
     #[arg(long, value_name = trc("参数名", "命令"), help = tr("以对话会话打开时运行的 ACP 命令（例如 qwen --acp）；空字符串表示不使用"))]
     pub acp: Option<String>,
+    #[arg(long, value_name = trc("参数名", "程序"), help = tr("命令运行的 AI 程序：claude、codex 等编号，auto 按命令识别，none 仅运行命令"))]
+    pub program: Option<String>,
+    #[arg(long, value_name = trc("参数名", "目录"), help = tr("程序的配置目录（CLAUDE_CONFIG_DIR、CODEX_HOME）；空字符串表示使用默认目录"))]
+    pub home: Option<String>,
     #[arg(long, value_name = "yes|no", help = tr("是否在「新建终端」菜单中显示"))]
     pub shown: Option<Toggle>,
     #[arg(long, value_name = trc("参数名", "文件"), help = tr("从 JSON 文件读取全部字段"))]
     pub from: Option<PathBuf>,
+}
+
+impl PresetFields {
+    /// 除了「显示」还改了别的：内置预设不许。
+    pub fn edits(&self) -> bool {
+        self.name.is_some()
+            || self.command.is_some()
+            || self.resume.is_some()
+            || self.acp.is_some()
+            || self.program.is_some()
+            || self.home.is_some()
+            || self.from.is_some()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]

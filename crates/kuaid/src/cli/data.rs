@@ -5,6 +5,7 @@ use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::{tr, trc};
 use fr_core::operation::{ItemState, Operation};
 use fr_core::preset::Preset;
+use fr_core::program::Program;
 use fr_core::protocol::{
     CAP_GIT, FsStat, HostEvent, HostForward, HostSecret, HostTested, SecretStatus, method as m,
 };
@@ -632,7 +633,30 @@ pub fn read_secret(stdin: bool, prompt: &str) -> Result<String> {
 }
 
 /// 照选项改预设。
-fn edit_preset(preset: &mut Preset, fields: &PresetFields) {
+fn edit_preset(preset: &mut Preset, fields: &PresetFields) -> Result<()> {
+    if let Some(program) = &fields.program {
+        preset.program = match program.trim() {
+            "" | "auto" => String::new(),
+            fr_core::task::PROGRAM_NONE => fr_core::task::PROGRAM_NONE.to_string(),
+            id => match Program::by_id(id).filter(|program| *program != Program::ACP) {
+                Some(program) => program.id.to_string(),
+                None => {
+                    let known: Vec<&str> = Program::all()
+                        .filter(|program| *program != Program::ACP)
+                        .map(|program| program.id)
+                        .collect();
+                    return Err(out::usage(tf!(
+                        "未知的程序 {id}。可用：{known}、auto、none",
+                        id = id,
+                        known = known.join(tr("、"))
+                    )));
+                }
+            },
+        };
+    }
+    if let Some(home) = &fields.home {
+        preset.home = home.trim().to_string();
+    }
     if let Some(name) = &fields.name {
         preset.name = name.clone();
     }
@@ -646,6 +670,7 @@ fn edit_preset(preset: &mut Preset, fields: &PresetFields) {
         preset.acp = acp.trim().to_string();
     }
     preset.shown = toggle(fields.shown, preset.shown);
+    Ok(())
 }
 
 pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
@@ -705,8 +730,17 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                 (tr("编号"), preset.id.clone()),
                 (tr("名称"), preset.name.clone()),
                 (tr("命令"), preset.command.clone()),
-                (tr("继续上次对话"), preset.resume.clone()),
+                (
+                    tr("程序"),
+                    (preset.program()).map_or(String::new(), |program| program.name.to_string()),
+                ),
+                (tr("配置目录"), preset.home.clone()),
+                (
+                    tr("继续上次对话"),
+                    preset.resume_command().unwrap_or_default(),
+                ),
                 (tr("ACP 命令"), preset.acp.clone()),
+                (tr("内置"), out::yes_no(preset.builtin())),
                 (tr("在菜单中显示"), out::yes_no(preset.shown)),
                 (tr("默认运行"), out::yes_no(preset.id == default)),
             ])
@@ -725,11 +759,20 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                     places: Vec::new(),
                     background: false,
                     acp: String::new(),
+                    program: String::new(),
+                    home: String::new(),
                 },
             };
-            edit_preset(&mut preset, &fields);
+            edit_preset(&mut preset, &fields)?;
             if preset.name.trim().is_empty() || preset.command.trim().is_empty() {
                 return Err(out::usage(tr("请指定 --name 和 --command")));
+            }
+            fr_core::preset::check(&preset).map_err(out::usage)?;
+            // 没给图标的用程序的（和桌面端「添加预设」一样）
+            if preset.icon.is_empty()
+                && let Some(logo) = preset.program().and_then(|program| program.spec().logo)
+            {
+                preset.icon = logo.to_string();
             }
             if preset.id.is_empty() || list.iter().any(|have| have.id == preset.id) {
                 preset.id = fr_core::preset::new_id(&list);
@@ -741,12 +784,18 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
         }
         PresetCmd::Set { preset, fields } => {
             let at = find(&list, &preset)?;
+            // 内置预设的内容照程序表：只能开关「显示」
+            if list[at].builtin() && fields.edits() {
+                return Err(out::usage(tr(
+                    "内置预设无法修改，仅可用 --shown 设置是否显示。",
+                )));
+            }
             if let Some(path) = &fields.from {
                 let mut read: Preset = read_json(path)?;
                 read.id = list[at].id.clone();
                 list[at] = read;
             }
-            edit_preset(&mut list[at], &fields);
+            edit_preset(&mut list[at], &fields)?;
             // 和新建、桌面端一样：名称、命令空着的不存，原来的留着
             fr_core::preset::check(&list[at]).map_err(out::usage)?;
             save(&mut client, Some(list), default)
@@ -755,6 +804,13 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
             let picked = (out::targets(presets)?.iter())
                 .map(|query| find(&list, query).map(|at| list[at].clone()))
                 .collect::<Result<Vec<_>>>()?;
+            if let Some(builtin) = picked.iter().find(|preset| preset.builtin()) {
+                return Err(out::usage(tf!(
+                    "内置预设 {name} 无法删除。隐藏请用 kuai preset set {id} --shown no",
+                    name = builtin.name.as_str(),
+                    id = builtin.id.as_str()
+                )));
+            }
             let impact: Vec<String> = (picked.iter())
                 .map(|preset| format!("  {}  {}", preset.id, preset.name))
                 .collect();

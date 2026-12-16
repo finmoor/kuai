@@ -311,7 +311,7 @@ fn preset_ref(preset: &Preset) -> PresetRef {
         name: preset.name.clone(),
         icon: preset.icon.clone(),
         hue: preset.hue,
-        command: preset.command.clone(),
+        command: preset.run(),
     }
 }
 
@@ -386,7 +386,7 @@ impl TaskEditor {
                     preset.id == task.preset.id
                         && (presets::builtins().iter().any(|b| b.id == preset.id)
                             || (preset.name == task.preset.name
-                                && preset.command == task.preset.command))
+                                && preset.run() == task.preset.command))
                 })
                 .map(preset_ref)
                 .unwrap_or_else(|| task.preset.clone()),
@@ -2676,7 +2676,7 @@ impl TaskEditor {
                 .font_family(fr_ui::fonts::mono())
                 .child(Input::new(&self.command).small())
                 .into_any_element(),
-            false => ui::clipped("task-editor-command", launch.command.clone())
+            false => ui::clipped("task-editor-command", task::shown_command(&launch.command))
                 .flex_shrink(1.)
                 .font_family(fr_ui::fonts::mono())
                 .into_any_element(),

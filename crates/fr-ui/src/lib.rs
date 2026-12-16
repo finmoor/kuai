@@ -27,6 +27,7 @@ pub mod open_with;
 pub mod packaging;
 pub mod palette;
 pub mod port_forward;
+mod preset_form;
 pub mod presets;
 pub mod proxy;
 pub mod quota_state;

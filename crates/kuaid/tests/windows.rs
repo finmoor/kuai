@@ -918,6 +918,114 @@ fn 命令行_逐条() {
 }
 
 /// 刚开、shell 起得慢的终端（这里晚 2 秒才有提示符）：`send --wait` 等它起来再送，等得到输出。
+/// 预设指定了程序和配置目录（[`fr_core::preset::Preset::program`]、`home`）：包装脚本拿到配置目录的
+/// 环境变量，指定程序的标记不输入终端、也不到它手里；内置预设只能开关「显示」。
+#[test]
+fn 预设指定程序和配置目录_终端里带着配置目录运行_内置的只能开关() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-presetprog");
+    let run = |args: &[&str]| cli(&home, &exe, args);
+    let ok = |args: &[&str]| ok(&home, &exe, args);
+    let config = home.dir.join("claude-two");
+    let config = config.to_str().unwrap();
+    // 名字里带 token：这一行 PSReadLine 不写进用户的历史
+    let bin = home.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let wrapper = bin.join("claude-token.cmd");
+    let script = [
+        "@echo off".to_string(),
+        format!(
+            "if \"%CLAUDE_CONFIG_DIR%\"==\"{config}\" (echo HOME-GIVEN) else (echo HOME-WRONG)"
+        ),
+        "if defined KUAI_PROGRAM (echo MARK-LEAKED) else (echo MARK-NONE)".to_string(),
+    ];
+    std::fs::write(&wrapper, script.join("\r\n") + "\r\n").unwrap();
+    let wrapper = wrapper.to_str().unwrap();
+
+    let added = [
+        "preset",
+        "add",
+        "--name",
+        "Claude Two",
+        "--command",
+        wrapper,
+        "--program",
+        "claude",
+        "--home",
+        config,
+        "-q",
+    ];
+    let id = ok(&added);
+    assert!(id.starts_with("custom-"), "{id}");
+    let shown: Value = serde_json::from_str(&ok(&["preset", "show", &id, "--json"])).unwrap();
+    assert_eq!(shown["program"], "claude");
+    assert_eq!(shown["home"], config);
+    // 写法不对的配置目录、不认识的程序不存
+    let (code, _, err) = run(&["preset", "set", &id, "--home", "relative/dir"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("配置目录须为绝对路径"), "{err}");
+    let (code, _, err) = run(&["preset", "set", &id, "--program", "nosuch"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("未知的程序"), "{err}");
+
+    // 从它开终端：输入的是包装脚本那一条，配置目录在环境里
+    let cwd = home.dir.to_str().unwrap();
+    let term = ok(&[
+        "session",
+        "new",
+        "--cwd",
+        cwd,
+        "--preset",
+        "Claude Two",
+        "-q",
+    ]);
+    let mut seen = String::new();
+    wait_until("包装脚本运行了", || {
+        seen = ok(&["session", "capture", &term]);
+        seen.lines().any(|line| line.trim() == "MARK-NONE")
+    });
+    assert!(
+        seen.lines().any(|line| line.trim() == "HOME-GIVEN"),
+        "配置目录没到包装脚本手里：{seen}"
+    );
+    assert!(!seen.contains("KUAI_PROGRAM"), "标记输入了终端：{seen}");
+    assert!(
+        !seen.contains("CLAUDE_CONFIG_DIR"),
+        "变量输入了终端：{seen}"
+    );
+    // 记着是从哪个预设开的：命令带着指定的程序和配置目录，重启、继续时照它来
+    let info: Value = serde_json::from_str(&ok(&["session", "show", &term, "--json"])).unwrap();
+    let started = info["start"]["command"].as_str().unwrap_or_default();
+    assert!(
+        started.starts_with("KUAI_PROGRAM=claude CLAUDE_CONFIG_DIR="),
+        "{info}"
+    );
+    ok(&["session", "close", &term, "--yes"]);
+
+    // 内置的预设：都在；只能开关「显示」，不能改、不能删
+    let listed: Value = serde_json::from_str(&ok(&["preset", "list", "--json"])).unwrap();
+    let ids: Vec<&str> = (listed["items"].as_array().unwrap().iter())
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    for builtin in ["claude", "codex", "opencode"] {
+        assert!(ids.contains(&builtin), "{ids:?}");
+    }
+    assert_eq!(ids.last(), Some(&id.as_str()));
+    let (code, _, err) = run(&["preset", "set", "claude", "--command", "claude --verbose"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("内置预设无法修改"), "{err}");
+    let (code, _, err) = run(&["preset", "delete", "claude", "--yes"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("无法删除"), "{err}");
+    ok(&["preset", "set", "claude", "--shown", "no"]);
+    let claude: Value = serde_json::from_str(&ok(&["preset", "show", "claude", "--json"])).unwrap();
+    assert_eq!(claude["shown"], false);
+    assert_eq!(claude["command"], "claude", "内容照程序表：{claude}");
+    // 自己加的照样能删
+    ok(&["preset", "delete", &id, "--yes"]);
+    assert_eq!(ok(&["preset", "list", "-q"]).lines().count(), ids.len() - 1);
+}
+
 #[test]
 fn 命令行_刚开的终端等_shell_起来再送() {
     let home = Home::new();

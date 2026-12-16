@@ -1744,9 +1744,13 @@ impl TaskPage {
             .text_xs()
             .child(div().flex_none().text_color(muted).child(tr("将运行")))
             .child(
-                ui::clipped_with_tip("task-command", task.launch.command.clone(), line)
-                    .flex_shrink(1.)
-                    .font_family(fr_ui::fonts::mono()),
+                ui::clipped_with_tip(
+                    "task-command",
+                    fr_core::task::shown_command(&task.launch.command),
+                    line,
+                )
+                .flex_shrink(1.)
+                .font_family(fr_ui::fonts::mono()),
             )
             .child(
                 div()

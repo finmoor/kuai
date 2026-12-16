@@ -1,8 +1,9 @@
-//! 「管理此主机 → AI 程序」（见 [`fr_core::programs`]）：四家的版本、新版、登录状态；安装、更新、登录在
-//! 这台主机的新终端里运行官方的命令，要输入的在终端里完成，回到这一页时再问一遍。
+//! 「管理此主机 → AI 程序」（见 [`fr_core::programs`]）：四家的版本、新版、登录状态和账号；安装、更新、
+//! 登录在这台主机的新终端里运行官方的命令，要输入的在终端里完成，回到这一页时再问一遍。预设用了别的
+//! 配置目录的（[`fr_core::preset::Preset::home`]），程序下面每个目录多一行：是另一个登录。
 
 use fr_core::i18n::{tr, tr_key};
-use fr_core::programs::{Login, Programs, ProgramsAsk, State};
+use fr_core::programs::{Home, Login, Programs, ProgramsAsk, State};
 use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::presets::{self, Start};
@@ -90,12 +91,7 @@ impl ProgramsPage {
 
     fn render_row(&self, index: usize, state: &State, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
-        let (muted, border, success, warning) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.success,
-            theme.warning,
-        );
+        let (muted, border, warning) = (theme.muted_foreground, theme.border, theme.warning);
         let label = state.program.spec().name;
         let icon = state.program.spec().logo.unwrap_or_default();
         let color = presets::color(icon, None, cx);
@@ -112,18 +108,15 @@ impl ProgramsPage {
                 .into_any_element(),
             (false, false) => div().child(state.version.clone()).into_any_element(),
         };
-        let login: AnyElement = match (state.version.is_empty(), state.login) {
-            (true, _) | (_, Login::Unknown) => div().into_any_element(),
-            (false, Login::Yes) => h_flex()
-                .gap(px(4.))
-                .text_color(success)
-                .child(ui::icon(IconName::Check).size(px(13.)))
-                .child(tr("已登录"))
-                .into_any_element(),
-            (false, Login::No) => div()
-                .text_color(warning)
-                .child(tr("未登录"))
-                .into_any_element(),
+        let login: AnyElement = match state.version.is_empty() {
+            true => div().into_any_element(),
+            false => login_cell(
+                ("program-account", index),
+                state.login,
+                &state.account,
+                &state.plan,
+                cx,
+            ),
         };
         let mut actions = h_flex().gap(px(6.)).justify_end();
         let me = state.clone();
@@ -193,6 +186,110 @@ impl ProgramsPage {
             login,
             actions.into_any_element(),
         )
+    }
+}
+
+impl ProgramsPage {
+    /// 预设用的别的配置目录一行：目录、用它的预设、登录状态；没登录的带「登录…」（带着这个目录运行
+    /// 登录命令）。
+    fn render_home(&self, id: usize, state: &State, home: &Home, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let (muted, border, mono) = (
+            theme.muted_foreground,
+            theme.border,
+            theme.mono_font_family.clone(),
+        );
+        let presets = home.presets.join(tr("、"));
+        let login: AnyElement = match home.exists {
+            true => login_cell(
+                ("home-account", id),
+                home.login,
+                &home.account,
+                &home.plan,
+                cx,
+            ),
+            false => div()
+                .text_color(muted)
+                .child(tr("目录不存在"))
+                .into_any_element(),
+        };
+        let mut actions = h_flex().gap(px(6.)).justify_end();
+        if home.login != Login::Yes
+            && let Some(login) = state.program.spec().setup.login
+            && let Some(var) = state.program.config_env
+        {
+            let command = format!("{} {login}", fr_core::task::env_word(var, &home.dir));
+            let name = tf!("登录 {program}", program = state.program.spec().name);
+            let me = state.clone();
+            actions = actions.child(
+                Button::new(("home-login", id))
+                    .small()
+                    .outline()
+                    .label(tr("登录…"))
+                    .tooltip(command.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.run(&me, name.clone(), command.clone(), cx)
+                    })),
+            );
+        }
+        cells(
+            border,
+            ui::clipped(("home-dir", id), home.dir.clone())
+                .pl(px(23.))
+                .text_xs()
+                .font_family(mono)
+                .into_any_element(),
+            ui::clipped(("home-presets", id), presets)
+                .text_color(muted)
+                .into_any_element(),
+            login,
+            actions.into_any_element(),
+        )
+        .min_h(px(36.))
+    }
+}
+
+/// 「登录」那一格：已登录（后面是账号、订阅）、未登录；不知道的空着。
+fn login_cell(
+    id: impl Into<ElementId>,
+    login: Login,
+    account: &str,
+    plan: &str,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let (muted, success, warning) = (theme.muted_foreground, theme.success, theme.warning);
+    match login {
+        Login::Unknown => div().into_any_element(),
+        Login::No => div()
+            .text_color(warning)
+            .child(tr("未登录"))
+            .into_any_element(),
+        Login::Yes => {
+            let who: Vec<&str> = [account, plan]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect();
+            h_flex()
+                .gap(px(8.))
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap(px(4.))
+                        .text_color(success)
+                        .child(ui::icon(IconName::Check).size(px(13.)))
+                        .child(tr("已登录")),
+                )
+                .when(!who.is_empty(), |cell| {
+                    cell.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(ui::clipped(id, who.join(" · ")).text_color(muted)),
+                    )
+                })
+                .into_any_element()
+        }
     }
 }
 
@@ -300,9 +397,13 @@ impl Render for ProgramsPage {
                 );
             }
             Some(Ok(status)) => {
-                let rows: Vec<Div> = (status.items.iter().enumerate())
-                    .map(|(index, state)| self.render_row(index, state, cx))
-                    .collect();
+                let mut rows: Vec<Div> = Vec::new();
+                for (index, state) in status.items.iter().enumerate() {
+                    rows.push(self.render_row(index, state, cx));
+                    for (sub, home) in state.homes.iter().enumerate() {
+                        rows.push(self.render_home(index * 100 + sub, state, home, cx));
+                    }
+                }
                 table = table.children(rows);
             }
         }

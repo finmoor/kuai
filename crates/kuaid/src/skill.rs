@@ -194,8 +194,10 @@ fn records_to_change(path: &Path) -> Records {
 /// `skill.list`：从预设推出的技能目录，加上记着装过、不在其中的（手动添加的），各自现在的状态。
 pub fn list(store: &Store, records_path: &Path) -> SkillList {
     let presets = fr_core::preset::resolved(store);
+    // 关掉「显示」的（不用的内置预设）不算
     let found: Vec<(String, Option<Result<PathBuf>>)> = (presets.iter())
-        .map(|preset| (preset.name.clone(), preset_dir(&preset.command)))
+        .filter(|preset| preset.shown || !preset.places.is_empty())
+        .map(|preset| (preset.name.clone(), preset_dir(&preset.run())))
         .collect();
     let records = records(records_path);
     let items = gather(found, &records)
@@ -290,7 +292,7 @@ pub fn install(store: &Store, ask: &InstallAsk, records_path: &Path) -> Result<S
                         query = wanted
                     ))
                 })?;
-            match preset_dir(&preset.command) {
+            match preset_dir(&preset.run()) {
                 Some(dir) => dir?,
                 None => {
                     return Err(bad(tf!(
@@ -323,7 +325,7 @@ pub fn install(store: &Store, ask: &InstallAsk, records_path: &Path) -> Result<S
     crate::daemon::log(&format!("已安装 kuai 技能：{}", dir.display()));
     let presets = (fr_core::preset::resolved(store).iter())
         .filter(|preset| {
-            matches!(preset_dir(&preset.command), Some(Ok(found)) if dir_key(&found) == dir_key(&dir))
+            matches!(preset_dir(&preset.run()), Some(Ok(found)) if dir_key(&found) == dir_key(&dir))
         })
         .map(|preset| preset.name.clone())
         .collect();

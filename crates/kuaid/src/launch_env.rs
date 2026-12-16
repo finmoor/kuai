@@ -51,6 +51,11 @@ impl Env {
     pub fn for_command(command: &str) -> Env {
         let (mut vars, failed) = base();
         for (name, value) in fr_core::task::command_env(command) {
+            // Windows 上这些变量直接设给程序，不经 shell：开头的 `~`、`$HOME` 在这里展开
+            let value = match cfg!(windows) {
+                true => expand_home(&value).unwrap_or(value),
+                false => value,
+            };
             set(&mut vars, name, value);
         }
         Env { vars, failed }
@@ -148,6 +153,59 @@ impl Env {
         out.push_str(rest);
         Ok(out)
     }
+}
+
+/// 像 shell 那样展开开头的 `~`、`$HOME`、`${HOME}`。还引用别的变量、带命令替换的是 None（kuaid 不知道
+/// 它们在终端里是什么，留给 shell）。
+pub fn expand_home(value: &str) -> Option<String> {
+    let home = fr_core::dir::home();
+    let rest = [("~", true), ("$HOME", false), ("${HOME}", false)]
+        .into_iter()
+        .find_map(|(prefix, tilde)| {
+            let rest = value.strip_prefix(prefix)?;
+            let boundary = rest.is_empty()
+                || rest.starts_with(['/', '\\'])
+                || (!tilde && !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'));
+            boundary.then_some(rest)
+        });
+    let out = match rest {
+        Some(rest) => format!("{home}{rest}"),
+        None => value.to_string(),
+    };
+    if out[rest.map_or(0, |_| home.len())..].contains(['$', '`']) {
+        return None;
+    }
+    Some(match cfg!(windows) {
+        true => out.replace('/', "\\"),
+        false => out,
+    })
+}
+
+/// 运行命令 `command` 的终端要多带的环境变量：命令前面给这家程序设的配置目录（程序表的
+/// [`fr_core::program::Spec::config_env`]，预设的「配置目录」由 [`fr_core::preset::Preset::run`] 写在
+/// 那里），展开成绝对路径。终端的 shell 带着它启动，输入命令时不再写（[`typed`]）：PowerShell、cmd
+/// 不认 `名字=值 命令`，各种 shell 里因此一样；这个终端里再运行这家程序也还是这个配置目录。
+///
+/// 展开不了（引用了别的变量）、不是绝对路径的不带，照原样输入、留给 shell。
+pub fn lift(command: &str) -> Vec<(String, String)> {
+    let Some(var) = fr_core::program::Program::of_command(command).and_then(|p| p.config_env)
+    else {
+        return Vec::new();
+    };
+    let dir = (fr_core::task::command_env(command).into_iter().rev())
+        .find(|(name, _)| name == var)
+        .and_then(|(_, value)| expand_home(&value))
+        .filter(|dir| std::path::Path::new(dir).is_absolute());
+    dir.map(|dir| vec![(var.to_string(), dir)])
+        .unwrap_or_default()
+}
+
+/// 往终端里输入的一行 `line`：去掉前面指定程序的那一个（[`fr_core::task::PROGRAM_ENV`]，只是给 Kuai
+/// 认的）和已经设进终端环境的 `lifted`（[`lift`]）。
+pub fn typed(line: &str, lifted: &[(String, String)]) -> String {
+    let mut names = vec![fr_core::task::PROGRAM_ENV];
+    names.extend(lifted.iter().map(|(name, _)| name.as_str()));
+    fr_core::task::without_env(line, &names)
 }
 
 fn same_name(a: &str, b: &str) -> bool {
@@ -261,7 +319,9 @@ pub fn run(command: &str, args: &str, wait: Duration) -> Result<Output> {
 pub fn run_in(command: &str, args: &str, dir: &std::path::Path, wait: Duration) -> Result<Output> {
     #[cfg(unix)]
     {
-        let prefix = fr_core::task::program_prefix(command).context(tr("命令不能为空"))?;
+        // 指定程序的标记是 Kuai 自己认程序用的，不设给程序
+        let command = fr_core::task::shown_command(command);
+        let prefix = fr_core::task::program_prefix(&command).context(tr("命令不能为空"))?;
         run_shell(&format!("{prefix} {args}"), dir, wait)
     }
     #[cfg(windows)]
@@ -630,7 +690,9 @@ pub fn spawn(
     #[cfg(unix)]
     let mut cmd = {
         use std::os::unix::process::CommandExt as _;
-        let prefix = fr_core::task::program_prefix(command).context(tr("命令不能为空"))?;
+        // 指定程序的标记是 Kuai 自己认程序用的，不设给程序
+        let command = fr_core::task::shown_command(command);
+        let prefix = fr_core::task::program_prefix(&command).context(tr("命令不能为空"))?;
         let mut script = prefix.to_string();
         for arg in args {
             script.push(' ');
@@ -845,6 +907,56 @@ mod tests {
         assert_eq!(env.dir("NOT_SET").unwrap(), None);
         for bad in ["C", "D", "E"] {
             assert!(env.dir(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn 配置目录设进终端的环境_输入的那一行不再写() {
+        let home = fr_core::dir::home();
+        let under = |rest: &str| match cfg!(windows) {
+            true => format!("{home}{}", rest.replace('/', "\\")),
+            false => format!("{home}{rest}"),
+        };
+        assert_eq!(expand_home("~").unwrap(), home);
+        assert_eq!(
+            expand_home("~/.claude-work").unwrap(),
+            under("/.claude-work")
+        );
+        assert_eq!(expand_home("$HOME/my codex").unwrap(), under("/my codex"));
+        assert_eq!(expand_home("${HOME}/x").unwrap(), under("/x"));
+        assert_eq!(
+            &under("/opt/x")[home.len()..],
+            expand_home("/opt/x").unwrap()
+        );
+        for kept in ["~user/x", "$HOMEX/x", "$OTHER/x", "~/$(pwd)", "`pwd`/x"] {
+            assert!(
+                lift(&format!("CLAUDE_CONFIG_DIR={kept} claude")).is_empty(),
+                "{kept}"
+            );
+        }
+        // 预设的「配置目录」：设进环境，输入的只有命令
+        let run = "KUAI_PROGRAM=claude CLAUDE_CONFIG_DIR=~/.claude-work claude-work --model opus";
+        let lifted = lift(run);
+        assert_eq!(
+            lifted,
+            [("CLAUDE_CONFIG_DIR".to_string(), under("/.claude-work"))]
+        );
+        assert_eq!(typed(run, &lifted), "claude-work --model opus");
+        assert_eq!(
+            lift(r#"CODEX_HOME="$HOME/my codex" codex"#),
+            [("CODEX_HOME".to_string(), under("/my codex"))]
+        );
+        // 别的变量、别的程序的不动；指定程序的那一个总去掉
+        assert!(lift("CLAUDE_CONFIG_DIR=~/x npm run dev").is_empty());
+        assert!(lift("FOO=1 claude").is_empty());
+        assert_eq!(typed("KUAI_PROGRAM=none FOO=1 claude", &[]), "FOO=1 claude");
+        // 展开不了、相对路径：不设，留在输入的那一行里
+        for kept in [
+            "CLAUDE_CONFIG_DIR=$OTHER/x claude",
+            "CLAUDE_CONFIG_DIR=rel/dir claude",
+        ] {
+            assert!(lift(kept).is_empty(), "{kept}");
+            assert_eq!(typed(kept, &lift(kept)), kept);
         }
     }
 

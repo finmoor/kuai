@@ -128,7 +128,7 @@ impl RepoView {
             true => fr_core::task::Shell::Posix,
             false => self.terminal_shell(cx),
         };
-        let command = match presets::expand(&preset.command, &self.custom_vars(&at, cx), shell) {
+        let command = match presets::expand(&preset.run(), &self.custom_vars(&at, cx), shell) {
             Ok(command) => command,
             Err(text) => {
                 window.push_notification(fr_ui::failure::from_text(&text), cx);

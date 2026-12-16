@@ -542,6 +542,9 @@ impl Registry {
             Waking(self.0.clone())
         };
         let shell = self.0.names.shell(&dormant.id, dormant.created);
+        // 和新开时一样带上预设的配置目录
+        let mut env = env;
+        env.extend(dormant.lifted());
         let size = dormant.state.locked().screen.size();
         // 程序当初开在哪就在哪恢复（目录没了的开在终端的目录）；会话照旧算终端的目录
         let dir = (asleep.plan.cwd.clone())

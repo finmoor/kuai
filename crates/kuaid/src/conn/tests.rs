@@ -230,6 +230,7 @@ fn 握手和未知方法() {
         protocol::CAP_GLANCE,
         protocol::CAP_SSH_SYNC,
         protocol::CAP_WEB,
+        protocol::CAP_PRESET_PROGRAM,
     ]);
     assert_eq!(hello.capabilities, capabilities);
     assert_eq!(hello.build, "1.0.0-abc");
@@ -1140,26 +1141,42 @@ fn 预设_存在这台电脑上_订阅的都收到() {
     let mut feed = StateFeed::new(cfg!(windows));
     let mut pushed = |client: &mut Client| pushed_state(client, watch, &mut feed);
     pushed(&mut second);
-    // 一台电脑旧设置里的预设第一次交过来：这台还没改过，整份用它
+    // 只给自己加的：内置的补在前面（存的只有 id 和「显示」）
     let dev = json!({ "id": "custom-1", "name": "开发服务器", "command": "npm run dev" });
-    let merge = json!({ "ops": [
-        { "op": "merge_presets", "presets": [dev], "default": "custom-1" },
+    let set = json!({ "ops": [
+        { "op": "set_presets", "presets": [dev], "default": "custom-1" },
     ]});
-    let applied = first.call("state.apply", merge.clone());
-    assert_eq!(applied["presets"][0]["command"], "npm run dev");
+    let builtins = fr_core::preset::builtins().len();
+    let applied = first.call("state.apply", set.clone());
+    assert_eq!(applied["presets"].as_array().unwrap().len(), builtins + 1);
+    assert_eq!(applied["presets"][builtins]["command"], "npm run dev");
+    assert_eq!(applied["presets"][0]["id"], "claude");
+    assert_eq!(applied["presets"][0]["command"], "");
     assert_eq!(applied["preset_default"], "custom-1");
     let store = pushed(&mut second);
-    assert_eq!(store.presets.as_ref().unwrap()[0].id, "custom-1");
-    // 再交一遍：没有变化，版本号不动
-    assert_eq!(first.call("state.apply", merge)["version"], 1);
-    // 整份换掉；存进了文件
-    let test = json!({ "id": "custom-2", "name": "单元测试", "command": "cargo test" });
-    let set = json!({ "ops": [{ "op": "set_presets", "presets": [dev, test], "default": "" }] });
+    assert_eq!(store.presets.as_ref().unwrap()[builtins].id, "custom-1");
+    let listed = fr_core::preset::resolved(&store);
+    assert_eq!(listed[0].command, "claude");
+    // 再存一遍：没有变化，版本号不动
+    assert_eq!(first.call("state.apply", set)["version"], 1);
+    // 整份换掉：带着指定的程序、配置目录；存进了文件
+    let second_account = json!({
+        "id": "custom-2", "name": "Claude Work", "command": "claude-work",
+        "program": "claude", "home": "~/.claude-work",
+    });
+    let set = json!({ "ops": [
+        { "op": "set_presets", "presets": [dev, second_account], "default": "" },
+    ]});
     assert_eq!(first.call("state.apply", set)["version"], 2);
     let store = pushed(&mut second);
-    assert_eq!(store.presets.as_ref().unwrap()[1].id, "custom-2");
+    let listed = fr_core::preset::resolved(&store);
+    assert_eq!(listed[builtins + 1].id, "custom-2");
+    assert_eq!(
+        listed[builtins + 1].run(),
+        "KUAI_PROGRAM=claude CLAUDE_CONFIG_DIR=~/.claude-work claude-work"
+    );
     let saved = fr_core::store::load(&file);
-    assert_eq!(saved.presets.map(|list| list.len()), Some(2));
+    assert_eq!(saved.presets.map(|list| list.len()), Some(builtins + 2));
     assert_eq!(saved.preset_default, "");
     // 恢复成内置的：不存列表
     let reset = json!({ "ops": [{ "op": "set_presets" }] });
