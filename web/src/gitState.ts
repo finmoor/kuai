@@ -4,7 +4,7 @@ import { computed, signal } from "@preact/signals";
 import { Diff, Repo, op_end } from "./core/fr_web";
 import { ApiError, Disconnected, type Stream } from "./conn";
 import { t, tf } from "./i18n";
-import { connection, core, generation, tick, type Call } from "./state";
+import { connection, core, generation, go, tick, type Call } from "./state";
 import { confirm, fail, reason, say } from "./ui";
 
 // ---------- 这台主机上的仓库 ----------
@@ -240,7 +240,7 @@ let again: number | undefined;
 
 /** 打开着哪个仓库（路径）；没开是空的。 */
 export const repoPath = signal("");
-/** 仓库的数据每变一次加一。 */
+/** 仓库的数据每变一次加一。自己写完、切回页面时也加：内容变了而改动类型没变的，主机不推。 */
 export const rtick = signal(0);
 /** 读不了的原因（不是仓库、目录没了）。 */
 export const repoError = signal<string | null>(null);
@@ -290,7 +290,19 @@ export function openRepo(path: string): () => void {
     rtick.value += 1;
   }
   subscribe(path);
+  // 切回页面：请主机重读一遍（监听不到的也读得到），看着的改动跟着重读
+  const back = () => {
+    if (document.visibilityState !== "visible" || repoPath.value !== path) return;
+    connection()?.call("repo.refresh", { repo: path }).then(
+      () => (rtick.value += 1),
+      () => undefined,
+    );
+  };
+  document.addEventListener("visibilitychange", back);
+  window.addEventListener("focus", back);
   return () => {
+    document.removeEventListener("visibilitychange", back);
+    window.removeEventListener("focus", back);
     window.clearTimeout(again);
     feed?.cancel();
     feed = null;
@@ -536,12 +548,21 @@ export async function write(label: string, what: Call, options: WriteOptions = {
   } finally {
     if (options.live) busy.value = null;
     else pending.value -= 1;
+    // 主机回话前已经把变了的推过来了；没变的（只改了文件内容）也要重读看着的改动
+    rtick.value += 1;
   }
   if (failed !== null) {
     if (!options.quiet) say({ title: tf("{label}失败", { label }), text: failed });
     return ended({ title: tf("{label}失败", { label }), hint: failed });
   }
   const end = JSON.parse(op_end(label, JSON.stringify(last), options.push ?? false)) as OpEnd;
+  // 遇到冲突停下了：不算失败，回到「本地修改」，怎么解决、继续，横幅里写着
+  if (end.stopped && !end.ok && !end.changed && !end.cancelled) {
+    go(gitUrl(repoPath.value));
+    const name = banner.value?.name;
+    if (name) say({ text: tf("{name}遇到冲突，已暂停。", { name }) });
+    return { ...end, title: "", hint: "" };
+  }
   if (!end.ok && !options.quiet) report(end);
   if (end.ok && end.kept_autostash) {
     say({

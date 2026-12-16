@@ -810,13 +810,13 @@ fn tree<'a>(items: impl Iterator<Item = (&'a str, &'a Branch)>) -> Vec<Node> {
     roots
 }
 
-/// 贮藏列表里写的：`On main: 自己写的说明` 只留说明；git 自己写的（`WIP on main: …`）原样。
-fn stash_title(message: &str) -> String {
-    match message
-        .strip_prefix("On ")
-        .and_then(|rest| rest.split_once(": "))
-    {
-        Some((_, own)) if !own.trim().is_empty() => own.to_string(),
+/// 贮藏列表里写的，去掉 git 加的前缀（同电脑版）：`On main: 说明` → `说明`，
+/// `WIP on main: abc 说明` → `abc 说明`。
+pub(crate) fn stash_title(message: &str) -> String {
+    match message.split_once(": ") {
+        Some((prefix, rest)) if prefix.starts_with("On ") || prefix.starts_with("WIP on ") => {
+            rest.to_string()
+        }
         _ => message.to_string(),
     }
 }
@@ -1007,7 +1007,7 @@ mod tests {
         assert_eq!(view.remotes[1].children[0].full, "team/a/dev");
         assert_eq!(view.remotes[0].head.as_deref(), Some("main"));
         assert_eq!(view.stashes[0].title, "另一种排法");
-        assert_eq!(view.stashes[1].title, "WIP on main: 1234abc 说明");
+        assert_eq!(view.stashes[1].title, "1234abc 说明");
         // 过滤：没有匹配的远程不列
         let only = sample().refs("search");
         assert_eq!(only.branches[0].children.len(), 1);

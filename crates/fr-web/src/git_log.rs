@@ -95,7 +95,11 @@ fn row_view(row: LogRow, is_remote: &dyn Fn(&str) -> bool) -> LogRowView {
         parents: row.parents,
         author: row.author,
         time: row.time,
-        subject: row.subject,
+        // 贮藏去掉 git 加的前缀，同侧栏
+        subject: match row.stash {
+            true => crate::git::stash_title(&row.subject),
+            false => row.subject,
+        },
         stash: row.stash,
         refs,
         graph: row.graph,

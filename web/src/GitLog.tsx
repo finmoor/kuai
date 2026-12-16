@@ -99,7 +99,7 @@ function Graph(props: { row: LogRow; width: number }) {
   const cx = x(graph.lane);
   const hollow = props.row.refs?.some((label) => label.kind === "current" || label.kind === "head");
   return (
-    <svg class="g" width={props.width} height={ROW} viewBox={`0 0 ${props.width} ${ROW}`}>
+    <svg class="g" style={{ width: `${props.width}px`, height: `${ROW}px` }} viewBox={`0 0 ${props.width} ${ROW}`}>
       {paths}
       {props.row.stash ? (
         <rect x={cx - 4} y={mid - 4} width="8" height="8" rx="2" class={`n g${graph.color % 8}`} />
@@ -318,6 +318,12 @@ export function HistoryPane(props: { path: string; commit?: string }) {
   };
 
   const keys = (event: KeyboardEvent) => {
+    // Esc：不看哪个提交了，列表占满
+    if (event.key === "Escape" && props.commit) {
+      event.preventDefault();
+      go(gitUrl(path, "/log"), true);
+      return;
+    }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
     const next = Math.max(0, Math.min(rows.length - 1, selected + (event.key === "ArrowDown" ? 1 : -1)));
@@ -438,10 +444,10 @@ export function HistoryPane(props: { path: string; commit?: string }) {
                   {(one.refs ?? []).map((label) => (
                     <Chip key={`${label.kind}:${label.name}`} label={label} />
                   ))}
-                  <span class="tx">{one.subject}</span>
+                  <span class={`tx ${one.stash ? "mu" : ""}`}>{one.subject}</span>
                 </span>
                 <span class="au">
-                  <Who name={one.author} />
+                  {!one.stash && <Who name={one.author} />}
                   <span>{one.author}</span>
                 </span>
                 <span class="tm">{when(one.time)}</span>
@@ -468,7 +474,6 @@ export function HistoryPane(props: { path: string; commit?: string }) {
         )}
       </div>
       {row && (open || narrow.value) && <Detail key={row.id} path={path} row={row} />}
-      {!row && rows.length > 0 && !narrow.value && <div class="hdet idle">{t("选择提交以查看改动")}</div>}
     </div>
   );
 }

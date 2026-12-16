@@ -261,7 +261,7 @@ export function Modal() {
               key={check.label}
               label={check.label}
               on={checks[index] ?? check.on}
-              onChange={(on) => setChecks(checks.map((old, at) => (at === index ? on : old)))}
+              onChange={(on) => setChecks((all) => all.map((old, at) => (at === index ? on : old)))}
             />
           ))}
         </div>
@@ -274,7 +274,7 @@ export function Modal() {
                 key={field.name}
                 label={field.label}
                 on={values[field.name] === true}
-                onChange={(on) => setValues({ ...values, [field.name]: on })}
+                onChange={(on) => setValues((old) => ({ ...old, [field.name]: on }))}
               />
             ) : (
               <label key={field.name} class="dfield">
@@ -284,7 +284,7 @@ export function Modal() {
                     class="field area"
                     placeholder={field.placeholder}
                     value={String(values[field.name] ?? "")}
-                    onInput={(event) => setValues({ ...values, [field.name]: event.currentTarget.value })}
+                    onInput={(event) => { const value = event.currentTarget.value; setValues((old) => ({ ...old, [field.name]: value })); }}
                   />
                 ) : (
                   <input
@@ -295,7 +295,7 @@ export function Modal() {
                     placeholder={field.placeholder}
                     value={String(values[field.name] ?? "")}
                     ref={index === 0 ? autofocus : undefined}
-                    onInput={(event) => setValues({ ...values, [field.name]: event.currentTarget.value })}
+                    onInput={(event) => { const value = event.currentTarget.value; setValues((old) => ({ ...old, [field.name]: value })); }}
                     onKeyDown={enter}
                   />
                 )}
@@ -455,7 +455,7 @@ export function ContextMenu() {
   if (!now) return null;
   return (
     <div
-      class="pop ctx"
+      class="pop rmenu"
       ref={box}
       style={{ left: `${place?.left ?? now.x}px`, top: `${place?.top ?? now.y}px`, visibility: place ? "visible" : "hidden" }}
       onContextMenu={(event) => event.preventDefault()}
