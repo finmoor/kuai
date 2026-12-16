@@ -5,11 +5,16 @@
 //! - [`Host`]：一台主机的会话列表、归档、定时任务。把 `events.subscribe` 推来的每一条原样交进来
 //!   （[`Host::event`]），要画的时候取分好组、算好状态的那一份。
 //! - [`Chat`]：一个打开着的对话会话。把 `chat.watch` 推来的每一条交进来，取排好的行。
+//! - [`Repo`]：Git 页打开着的一个仓库。把订阅 `repo` 推来的每一条交进来，取头部、改动的文件、分支树；
+//!   写操作由它拼请求。[`Diff`]：读来的一份改动，拆成行、按块按行暂存。
 //!
 //! 连接、请求、订阅在界面那边（TypeScript）；这里不碰网络，也不存东西（「看过」由界面存进浏览器）。
 
 pub mod board;
 pub mod chat;
+pub mod git;
+pub mod git_diff;
+pub mod git_log;
 pub mod quota;
 pub mod start;
 pub mod task_form;
@@ -435,5 +440,158 @@ impl Chat {
     /// 「显示更早的对话」一次读多少条。
     pub fn history_page() -> usize {
         chat::HISTORY_PAGE
+    }
+}
+
+/// Git 页打开着的一个仓库。
+#[wasm_bindgen]
+pub struct Repo {
+    state: git::RepoState,
+}
+
+fn call_json(call: Result<start::Call>) -> Result<String, JsError> {
+    call.map(|call| json(&call)).map_err(bad)
+}
+
+#[wasm_bindgen]
+impl Repo {
+    /// `path`：工作树的根（主机上的路径）。
+    #[wasm_bindgen(constructor)]
+    pub fn new(path: &str) -> Repo {
+        Repo {
+            state: git::RepoState::new(path),
+        }
+    }
+
+    /// 订阅它要调的（流）。
+    pub fn subscribe(&self) -> String {
+        json(&self.state.subscribe())
+    }
+
+    /// 订阅推来的一条。
+    pub fn event(&mut self, text: &str) -> Result<(), JsError> {
+        let event: Event = serde_json::from_str(text).map_err(bad)?;
+        self.state.apply(event).map_err(bad)
+    }
+
+    /// 头部：分支、上游、领先落后、停在一半的操作、改动的计数。
+    pub fn head(&self) -> String {
+        json(&self.state.head())
+    }
+
+    /// 改动的文件，分未暂存、已暂存两栏。
+    pub fn changes(&self, filter: &str) -> String {
+        json(&self.state.changes(filter))
+    }
+
+    /// 分支树、远程、标签、贮藏、子模块、工作树。
+    pub fn refs(&self, filter: &str) -> String {
+        json(&self.state.refs(filter))
+    }
+
+    /// 读一个文件的改动要调的（`repo.diff`）。`area`：`unstaged`、`staged`。
+    pub fn diff_ask(
+        &self,
+        area: &str,
+        path: &str,
+        context: Option<u32>,
+    ) -> Result<String, JsError> {
+        let area: git::Area = serde_json::from_value(area.into()).map_err(bad)?;
+        let ask = self.state.diff_ask(area, path, context).map_err(bad)?;
+        Ok(json(&start::Call {
+            method: "repo.diff",
+            params: serde_json::to_value(ask).map_err(bad)?,
+        }))
+    }
+
+    /// 两栏各文件增删的行数要调的：`[暂存区对 HEAD, 工作区对暂存区]`。
+    pub fn counts_ask(&self) -> String {
+        json(&self.state.counts_ask())
+    }
+
+    /// 暂存这几个文件（JSON 数组，空的是全部）：`{call?, skipped}`。
+    pub fn stage(&self, paths: &str) -> Result<String, JsError> {
+        let paths: Vec<String> = serde_json::from_str(paths).map_err(bad)?;
+        (self.state.stage(&paths).map(|staging| json(&staging))).map_err(bad)
+    }
+
+    /// 取消暂存这几个文件（空的是全部）。
+    pub fn unstage(&self, paths: &str) -> Result<String, JsError> {
+        let paths: Vec<String> = serde_json::from_str(paths).map_err(bad)?;
+        call_json(self.state.unstage(&paths))
+    }
+
+    /// 要丢弃这几个文件的改动：先问的话和要先调的 `repo.fingerprint`；没有可丢弃的是 `undefined`。
+    pub fn discard_plan(&self, paths: &str) -> Result<Option<String>, JsError> {
+        let paths: Vec<String> = serde_json::from_str(paths).map_err(bad)?;
+        Ok(self.state.discard_plan(&paths).map(|plan| json(&plan)))
+    }
+
+    /// 确认以后真的丢弃：`{tracked, untracked, token}`。
+    pub fn discard(&self, ask: &str) -> Result<String, JsError> {
+        let ask: git::DiscardAsk = serde_json::from_str(ask).map_err(bad)?;
+        call_json(self.state.discard(&ask))
+    }
+
+    /// 撤销一次丢弃（结果的 `data.overwritten`）。
+    pub fn undo_overwrite(&self, record: &str) -> Result<String, JsError> {
+        let record = serde_json::from_str(record).map_err(bad)?;
+        call_json(self.state.undo_overwrite(record))
+    }
+
+    /// 加进 `.gitignore`。
+    pub fn ignore(&self, path: &str) -> Result<String, JsError> {
+        call_json(self.state.ignore(path))
+    }
+
+    /// 提交暂存区；填得不对的是错误（说明）。
+    pub fn commit(&self, message: &str, amend: bool, no_verify: bool) -> Result<String, JsError> {
+        call_json(self.state.commit(message, amend, no_verify))
+    }
+
+    /// 别的写：`method` 是写的方法，`params` 是它自己的字段；`guard` 时核对 HEAD 还是现在这样。
+    pub fn write(&self, method: &str, params: &str, guard: bool) -> Result<String, JsError> {
+        let params = serde_json::from_str(params).map_err(bad)?;
+        call_json(self.state.write_call(method, params, guard))
+    }
+
+    /// `repo.log` 回的一页排成行（引用拆成标签）。
+    pub fn log_page(&self, page: &str) -> Result<String, JsError> {
+        let page: fr_core::repo::LogPage = serde_json::from_str(page).map_err(bad)?;
+        Ok(json(&self.state.log_page(page)))
+    }
+}
+
+/// 读来的一份改动。
+#[wasm_bindgen]
+pub struct Diff {
+    state: git_diff::DiffState,
+}
+
+#[wasm_bindgen]
+impl Diff {
+    /// `ask`：问 `repo.diff` 时带的参数；`result`、`payload`：它的结果和载荷。
+    #[wasm_bindgen(constructor)]
+    pub fn new(ask: &str, result: &str, payload: &[u8]) -> Result<Diff, JsError> {
+        let ask = serde_json::from_str(ask).map_err(bad)?;
+        let result = serde_json::from_str(result).map_err(bad)?;
+        Ok(Diff {
+            state: git_diff::DiffState::new(ask, result, payload),
+        })
+    }
+
+    /// 各文件、各块、各行。
+    pub fn view(&self) -> String {
+        json(&self.state.view())
+    }
+
+    /// 暂存（`stage`）、取消暂存（`unstage`）、丢弃（`discard`）整块（`hunk`）或选中的行（`lines`：
+    /// `[[块, 行]]`）：`{call, count, confirm?, done}`。
+    pub fn apply(&self, action: &str, hunk: Option<u32>, lines: &str) -> Result<String, JsError> {
+        let action = serde_json::from_value(action.into()).map_err(bad)?;
+        let lines: Vec<(usize, usize)> = serde_json::from_str(lines).map_err(bad)?;
+        (self.state.apply(action, hunk.map(|h| h as usize), &lines))
+            .map(|plan| json(&plan))
+            .map_err(bad)
     }
 }
