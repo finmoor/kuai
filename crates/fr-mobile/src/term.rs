@@ -109,6 +109,8 @@ pub struct TermSlept {
     pub waking: bool,
     /// 上次恢复没接上：程序最后的几行输出
     pub failed: Option<String>,
+    /// 读得出里面那个 AI 程序存的对话（[`crate::Core::open_term_chat`]）：界面把对话盖在存下的画面上
+    pub transcript: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -712,6 +714,7 @@ impl Shared {
                 freed: slept.freed.unwrap_or_default(),
                 waking: slept.waking,
                 failed: slept.failed.clone(),
+                transcript: slept.transcript().is_some(),
             });
         }
         self.schedule();

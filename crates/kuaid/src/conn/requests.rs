@@ -221,6 +221,38 @@ pub(super) fn archive_term(
 }
 
 /// `term.capture`、`term.send`、`term.keys`。
+/// `term.transcript`：休眠的终端里那个 AI 程序的对话，程序自己存的（见 `Agents::program_items`）。
+/// 一次给一页（`before` 为 0 是最后一页）。没休眠的不读：程序开着时历史在它自己的画面里翻。
+pub(super) fn term_transcript(
+    shared: &Shared,
+    ask: &fr_core::agent::HistoryAsk,
+) -> Result<fr_core::agent::History> {
+    let (items, first) = page_of(term_items(shared, &ask.id)?, ask.before, ask.limit);
+    Ok(fr_core::agent::History { items, first })
+}
+
+/// 一页：第 `before` 条之前的最多 `limit` 条（`before` 为 0 是最后的 `limit` 条），和它的第一条是第几条。
+fn page_of<T>(mut items: Vec<T>, before: usize, limit: usize) -> (Vec<T>, usize) {
+    let end = match before {
+        0 => items.len(),
+        before => before.min(items.len()),
+    };
+    let first = end.saturating_sub(limit);
+    items.truncate(end);
+    (items.split_off(first), first)
+}
+
+fn term_items(shared: &Shared, term: &str) -> Result<Vec<fr_core::agent::Item>> {
+    let session = (shared.terms.get(term))
+        .ok_or_else(|| ApiError::not_found(tr("未找到终端会话（可能已结束）")))?;
+    let asleep = (session.asleep()).ok_or_else(|| anyhow::anyhow!(tr("无法读取该程序的对话")))?;
+    let plan = &asleep.plan;
+    let agent = fr_core::program::Program::by_bin(&plan.program)
+        .ok_or_else(|| anyhow::anyhow!(tr("无法读取该程序的对话")))?;
+    let cwd = plan.cwd.as_deref().unwrap_or(&session.cwd);
+    (shared.agents).program_items(agent, &plan.command, cwd, &plan.resume)
+}
+
 pub(super) fn term_request(shared: &Shared, request: Request) -> Result<Value> {
     let session = |term: &str| {
         (shared.terms.get(term))
@@ -851,4 +883,23 @@ pub(crate) fn refind_git() -> Option<String> {
         return Some(found);
     }
     None
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::page_of;
+
+    #[test]
+    fn 对话一页页往前取() {
+        let all: Vec<u32> = (0..10).collect();
+        // 最后一页
+        assert_eq!(page_of(all.clone(), 0, 4), (vec![6, 7, 8, 9], 6));
+        // 接着往前
+        assert_eq!(page_of(all.clone(), 6, 4), (vec![2, 3, 4, 5], 2));
+        assert_eq!(page_of(all.clone(), 2, 4), (vec![0, 1], 0));
+        // 不够一页、越界、空的
+        assert_eq!(page_of(all.clone(), 0, 300), (all.clone(), 0));
+        assert_eq!(page_of(all.clone(), 99, 3), (vec![7, 8, 9], 7));
+        assert_eq!(page_of(Vec::<u32>::new(), 0, 4), (vec![], 0));
+    }
 }

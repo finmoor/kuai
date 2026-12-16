@@ -480,7 +480,7 @@ impl TermOverview {
                 .children(chat)
                 .into_any_element(),
             // 终端的画面放在一个圆角框里（第五版 `.tview`）。正往里输入时框是主色的：F6 回到左栏。
-            // 休眠的上面一条横幅，和归档的在同一个位置
+            // 休眠的上面一条横幅，和归档的在同一个位置；读得出对话的把对话盖在画面上（`sync_transcript`）
             (Some(peek), _, _) => v_flex()
                 .flex_1()
                 .min_w_0()
@@ -633,6 +633,7 @@ impl Render for TermOverview {
         };
         let hub = self.hub(cx);
         self.sync_archive(window, cx);
+        self.sync_transcript(window, cx);
         let side = self.side(&hub, cx);
         // 详情面板排得下就排在旁边；开着的话读它要的分支、改动
         self.details_inline = viewport - width >= details::INLINE_MIN;

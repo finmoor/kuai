@@ -370,6 +370,8 @@ pub struct TerminalView {
     dormant: Cell<bool>,
     /// 休眠着时敲了字：下一帧提示点「继续」
     blocked: Cell<bool>,
+    /// 休眠着时盖在存下的画面上的东西（见 [`Self::set_cover`]）
+    cover: Option<AnyView>,
     /// SSH 页的终端：连接中、连不上、断开由外面那一层画（见 [`Self::ssh_state`]），这里不写提示；
     /// 连不上、断开后按 Enter 是重新连接
     ssh: bool,
@@ -674,6 +676,7 @@ impl TerminalView {
             banner_outside: false,
             dormant: Cell::new(false),
             blocked: Cell::new(false),
+            cover: None,
             machine: None,
             listed: None,
             run_quiet: None,

@@ -562,6 +562,58 @@ impl Core {
         Arc::new(ChatHandle { shared })
     }
 
+    /// 打开休眠的终端里那个 AI 程序存的对话（只看，[`crate::term::TermSlept::transcript`] 时才有）：
+    /// kuaid 读出来（`term.transcript`），读到了推给 `listener`；读不到时推「连接中断」写原因，界面照旧
+    /// 显示存下的画面。
+    pub fn open_term_chat(
+        &self,
+        host: String,
+        term: String,
+        listener: Arc<dyn ChatListener>,
+    ) -> Arc<ChatHandle> {
+        let found = (self.inner)
+            .read_board(&host, |board| {
+                let info = board.info(&term)?;
+                let agent = info.slept.as_ref()?.transcript()?;
+                Some((info.cwd.clone(), agent))
+            })
+            .flatten();
+        let cwd = found.as_ref().map_or("", |(cwd, _)| cwd.as_str());
+        let shared = chat::Shared::archived(&term, cwd, listener.clone());
+        let lost = |reason: String| listener.phase_changed(TermPhase::Lost { reason });
+        match (found, self.live(&host)) {
+            (Some((_, agent)), Ok(conn)) => {
+                let weak = Arc::downgrade(&shared);
+                runtime().spawn(async move {
+                    let ask = fr_core::agent::HistoryAsk {
+                        id: term,
+                        before: 0,
+                        limit: chat::HISTORY_PAGE,
+                    };
+                    let page = (conn.term_transcript(&ask).await).map_err(|err| format!("{err:#}"));
+                    match &page {
+                        Ok(page) => log::info!(
+                            "{}：读到终端里的对话 {} 条，前面还有 {} 条",
+                            ask.id,
+                            page.items.len(),
+                            page.first
+                        ),
+                        Err(err) => log::warn!("{}：没读到终端里的对话：{err}", ask.id),
+                    }
+                    if let Some(shared) = weak.upgrade() {
+                        shared.fill_page(agent, conn, page);
+                    }
+                });
+            }
+            (None, _) => {
+                log::warn!("打开终端里的对话：列表里没有这个休眠的终端，或者读不出它的程序");
+                lost(fr_core::i18n::tr("无法读取该程序的对话").to_string())
+            }
+            (_, Err(err)) => lost(err.to_string()),
+        }
+        Arc::new(ChatHandle { shared })
+    }
+
     /// 打开一条对话会话的归档（只看）：kuaid 推一份存下的整的。找不到、没连上时推「连接中断」。
     pub fn open_archive_chat(
         &self,

@@ -687,6 +687,17 @@ pub(super) fn handle(
             });
             conn.reply(id, woke);
         }
+        // 读对话（Codex 要先起它的服务）要等一会儿：放到自己的线程里
+        m::TERM_TRANSCRIPT => {
+            let (shared, conn) = (shared.clone(), conn.clone());
+            spawn(move || {
+                let page = serde_json::from_value::<fr_core::agent::HistoryAsk>(request.params)
+                    .map_err(bad)
+                    .and_then(|ask| term_transcript(&shared, &ask))
+                    .and_then(|page| Ok(serde_json::to_value(page)?));
+                conn.reply(id, page);
+            });
+        }
         m::TERM_CAPTURE | m::TERM_SEND | m::TERM_KEYS => {
             // `term.send` 回车前要等一会儿：放到自己的线程里，等完再回
             let (shared, conn) = (shared.clone(), conn.clone());

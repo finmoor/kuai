@@ -130,6 +130,7 @@ impl Asleep {
             failed: wake.failed.clone(),
             typed: wake.typed.clone(),
             enter: wake.enter,
+            program: self.plan.program.clone(),
         }
     }
 
