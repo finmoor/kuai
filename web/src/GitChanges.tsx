@@ -16,6 +16,7 @@ import {
   lineCounts,
   loadCounts,
   loadDiff,
+  type Picked,
   repoPath,
   report,
   rtick,
@@ -29,7 +30,7 @@ import {
 } from "./gitState";
 import { conflictTake, opAbort, opContinue, opSkip, push, sideLabels, stashPush } from "./gitActions";
 import { Badge, DiffBody, DiffHead, SplitToggle, useSplit } from "./GitDiff";
-import { connection, generation, type Call } from "./state";
+import { connection, generation, narrow, type Call } from "./state";
 import { confirm, form, Item, menu, Popup, type MenuEntry } from "./ui";
 
 // ---------- 文件列表 ----------
@@ -64,6 +65,77 @@ async function resolve(path: string): Promise<void> {
     if (!ok) return;
   }
   await stage([path]);
+}
+
+type Side = "" | "mark" | "ours" | "base" | "theirs";
+
+/** 带冲突标记的文本分成行：标记行、各边的内容。没有标记的回 null。 */
+function conflictLines(text: string): { text: string; side: Side }[] | null {
+  let side: Side = "";
+  let found = false;
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  if (lines[lines.length - 1] === "") lines.pop();
+  const out = lines.map((line) => {
+    const mark = /^(<{7}|\|{7}|={7}|>{7})( |$)/.exec(line)?.[1][0];
+    if (mark === "<" && side === "") {
+      side = "ours";
+      found = true;
+      return { text: line, side: "mark" as Side };
+    }
+    if (mark === "|" && side === "ours") {
+      side = "base";
+      return { text: line, side: "mark" as Side };
+    }
+    if (mark === "=" && (side === "ours" || side === "base")) {
+      side = "theirs";
+      return { text: line, side: "mark" as Side };
+    }
+    if (mark === ">" && side === "theirs") {
+      side = "";
+      return { text: line, side: "mark" as Side };
+    }
+    return { text: line, side };
+  });
+  return found ? out : null;
+}
+
+const MAX_CONFLICT_ROWS = 3000;
+
+/** 有冲突的文件：工作区里的那一份，两边的内容各自上色。逐处取舍要等合并编辑器。 */
+function ConflictText(props: { path: string }) {
+  const [lines, setLines] = useState<{ text: string; side: Side }[] | null | undefined>(undefined);
+  const beat = rtick.value;
+  const [ours, theirs] = sideLabels();
+  useEffect(() => {
+    const live = connection();
+    if (!live) return;
+    let gone = false;
+    live.fetch("repo.file.read", { repo: repoPath.value, path: props.path }).then(
+      (got) => !gone && setLines(conflictLines(new TextDecoder().decode(got.payload))),
+      () => !gone && setLines(null),
+    );
+    return () => {
+      gone = true;
+    };
+  }, [props.path, beat]);
+  const note = <div class="dnote">{t("存在冲突。若已在外部解决，请点击「标记为已解决」。")}</div>;
+  if (!lines) return lines === null ? note : null;
+  const name = (line: string) => (line.startsWith("<") ? ours : line.startsWith(">") ? theirs : "");
+  return (
+    <>
+      {lines.slice(0, MAX_CONFLICT_ROWS).map((line, index) => (
+        <div key={index} class={`l c-${line.side}`}>
+          <span class="n">{index + 1}</span>
+          <span class="s" />
+          <span class="tx">
+            {line.text}
+            {line.side === "mark" && name(line.text) && <i class="cside">{name(line.text)}</i>}
+          </span>
+        </div>
+      ))}
+      {lines.length > MAX_CONFLICT_ROWS && <div class="dnote">{tf("另有 {n} 项未显示", { n: lines.length - MAX_CONFLICT_ROWS })}</div>}
+    </>
+  );
 }
 
 function stageOne(row: FileRow): void {
@@ -253,6 +325,15 @@ function CommitCard() {
     loadIdent();
   }, [path, round]);
   const merging = banner.value?.op === "merge";
+  // 合并停下了：说明框空着就填上 git 准备好的合并说明
+  useEffect(() => {
+    const live = connection();
+    if (!merging || !live || !path) return;
+    live.call<{ message?: string }>("repo.op.message", { repo: path }).then(
+      (got) => got.message && setText((old) => (old.trim() === "" ? got.message!.trimEnd() : old)),
+      () => undefined,
+    );
+  }, [merging, path, round]);
   const conflicted = (list?.conflicted ?? 0) > 0;
   const staged = list?.staged_total ?? 0;
   const unstaged = list?.unstaged_total ?? 0;
@@ -368,7 +449,7 @@ function CommitCard() {
       )}
       <div class="row">
         {!merging && (
-          <button class={`lk ${amend ? "on" : ""}`} aria-pressed={amend} onClick={() => void toggleAmend()}>
+          <button class={`amend ${amend ? "on" : ""}`} aria-pressed={amend} onClick={() => void toggleAmend()}>
             <Icon name="refresh" />
             <span>{t("修改上次提交")}</span>
           </button>
@@ -428,7 +509,6 @@ function CommitCard() {
               {(close) => (
                 <>
                   <Item
-                    icon="ul"
                     text={amend ? t("修改上次提交并推送") : t("提交并推送")}
                     onClick={() => {
                       close();
@@ -461,24 +541,40 @@ export function ChangesPane() {
   const [split, toggleSplit] = useSplit();
   const [pickedLines, setPickedLines] = useState<[number, number][]>([]);
   const beat = rtick.value;
+  const small = narrow.value;
+  /** 选中的文件在它那一栏的第几个：它不在了就选同一位置的下一个 */
+  const at = useRef(0);
   // 仓库变了：行数、选中文件的改动跟着重读；选中的文件不在了就换一个
   useEffect(() => {
     if (!list) return;
     loadCounts();
     const rows = (area: Area) => (area === "unstaged" ? list.unstaged : list.staged);
-    const still = pick && rows(pick.area).some((row) => row.path === pick.path);
-    if (!still) {
-      // 暂存、取消暂存以后跟着它到另一栏；没有了就选第一个
-      const other: Area | null = pick ? (pick.area === "unstaged" ? "staged" : "unstaged") : null;
-      const moved = other && pick && rows(other).some((row) => row.path === pick.path);
-      const first = list.unstaged[0] ? { area: "unstaged" as Area, path: list.unstaged[0].path } : null;
-      const next = moved && other && pick ? { area: other, path: pick.path } : (first ?? (list.staged[0] ? { area: "staged" as Area, path: list.staged[0].path } : null));
-      // 过滤着的时候不乱跳
-      if (changesFilter.value === "" || next) selected.value = next;
+    const index = pick ? rows(pick.area).findIndex((row) => row.path === pick.path) : -1;
+    if (pick && index >= 0) {
+      at.current = index;
+      void loadDiff();
       return;
     }
-    void loadDiff();
-  }, [beat, pick?.area, pick?.path]);
+    // 窄屏一次一栏：没有选中的就留在文件列表
+    if (small) {
+      selected.value = null;
+      return;
+    }
+    const first = (area: Area): Picked | null => {
+      const row = rows(area)[0];
+      return row ? { area, path: row.path } : null;
+    };
+    if (!pick) {
+      selected.value = first("unstaged") ?? first("staged");
+      return;
+    }
+    // 同一栏里同一位置的下一个（接着暂存下一个）；这一栏空了就跟到另一栏
+    const same = rows(pick.area);
+    const other: Area = pick.area === "unstaged" ? "staged" : "unstaged";
+    const next = same[Math.min(at.current, same.length - 1)];
+    const moved = rows(other).find((row) => row.path === pick.path);
+    selected.value = next ? { area: pick.area, path: next.path } : moved ? { area: other, path: moved.path } : first(other);
+  }, [beat, pick?.area, pick?.path, small]);
   useEffect(() => setPickedLines([]), [pick?.area, pick?.path]);
 
   if (!list) return null;
@@ -643,7 +739,7 @@ function FileDiff(props: {
             {t("取消暂存文件")}
           </button>
         )}
-        <SplitToggle split={props.split} toggle={props.toggleSplit} />
+        {!conflicted && <SplitToggle split={props.split} toggle={props.toggleSplit} />}
         <button class="ib close" title={t("关闭")} onClick={back}>
           <Icon name="x" />
         </button>
@@ -651,7 +747,8 @@ function FileDiff(props: {
       <div class={`dview ${props.split ? "split" : ""}`}>
         {now.loading && <div class="dnote">{t("正在读取…")}</div>}
         {now.error && <div class="dnote bad">{now.error}</div>}
-        {file && (
+        {conflicted && <ConflictText path={pick.path} />}
+        {file && !conflicted && (
           <DiffBody
             file={file}
             area={pick.area}
