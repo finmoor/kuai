@@ -2,6 +2,10 @@ package io.github.finmoor.kuai.ui
 
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -49,6 +53,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -80,14 +85,19 @@ import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.Screen
+import io.github.finmoor.kuai.core.SendFile
+import io.github.finmoor.kuai.core.SendListener
+import io.github.finmoor.kuai.core.SendSource
 import io.github.finmoor.kuai.core.TermHandle
 import io.github.finmoor.kuai.core.TermKey
 import io.github.finmoor.kuai.core.TermListener
 import io.github.finmoor.kuai.core.TermPhase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.floor
 
 /** 核心推来的画面和连接状态（在 Rust 的线程上写）。 */
@@ -126,10 +136,24 @@ class TermControl {
     }
 }
 
+/** 一次最多选这么多张图片发给终端 */
+private const val SEND_IMAGES_MAX = 9
+
+/** 正在往终端里发的那一批：传到第几个（从 0 起）、它的名字、传了多少。`name` 为空是还在准备。 */
+private class Sending(val name: String, val index: Int, val count: Int, val sent: Long, val total: Long)
+
 /** 一个终端会话：画面、按键栏、输入框。离开时算看过。`onReconnect`：SSH 终端没连上、断了时提示条上的
- * 「重新连接」。 */
+ * 「重新连接」。`files`：能不能往里发图片、文件（传到会话所在的主机，贴路径）；SSH 终端里的程序在另一台
+ * 机器上，读不到那个路径，不给发。 */
 @Composable
-fun TerminalBody(core: Core, host: String, id: String, control: TermControl? = null, onReconnect: (() -> Unit)? = null) {
+fun TerminalBody(
+    core: Core,
+    host: String,
+    id: String,
+    control: TermControl? = null,
+    files: Boolean = true,
+    onReconnect: (() -> Unit)? = null,
+) {
     val feed = remember(host, id) { TermFeed() }
     val handle = remember(host, id) { core.openTerm(host, id, feed) }
     DisposableEffect(handle) {
@@ -140,7 +164,7 @@ fun TerminalBody(core: Core, host: String, id: String, control: TermControl? = n
             core.see(host, id)
         }
     }
-    TermView(handle, feed, draftKey = "$host/$id", onReconnect)
+    TermView(handle, feed, draftKey = "$host/$id", files, onReconnect)
 }
 
 /** 定时任务一次运行结束时存下的最后画面：只看，没有按键栏和输入框。 */
@@ -178,9 +202,10 @@ private fun StillBody(host: String, key: String, open: (TermFeed) -> TermHandle)
 
 /** 终端画面加按键栏、输入框。`draftKey` 为空是只看的画面：不显示按键栏、输入框和阶段的提示条。 */
 @Composable
-private fun TermView(handle: TermHandle, feed: TermFeed, draftKey: String?, onReconnect: (() -> Unit)? = null) {
+private fun TermView(handle: TermHandle, feed: TermFeed, draftKey: String?, files: Boolean = false, onReconnect: (() -> Unit)? = null) {
     val p = kuai
-    val app = LocalContext.current.applicationContext as Kuai
+    val context = LocalContext.current
+    val app = context.applicationContext as Kuai
     val readOnly = draftKey == null
     LaunchedEffect(handle, p.dark) { handle.setDark(p.dark) }
     val screen by feed.screen.collectAsState()
@@ -194,6 +219,86 @@ private fun TermView(handle: TermHandle, feed: TermFeed, draftKey: String?, onRe
     val land = isLandscape()
     // 手机上一行放得下几列：存下的画面比它宽时提示可横向滑动
     var fit by remember { mutableIntStateOf(0) }
+
+    // 往终端里发图片、文件：准备、传到主机、贴路径都在后台做，这里只显示进度和没发成的原因
+    val scope = rememberCoroutineScope()
+    val progress = remember(handle) { MutableStateFlow<Sending?>(null) }
+    val sending by progress.collectAsState()
+    // 点了取消、离开了这一页：还在准备的那一批不再交给核心
+    val stopped = remember(handle) { AtomicBoolean(false) }
+    var notice by remember(handle) { mutableStateOf<String?>(null) }
+    var choosing by remember { mutableStateOf(false) }
+    val unreadable = stringResource(R.string.send_unreadable)
+    val unreadableSome = stringResource(R.string.send_unreadable_some)
+    val asleep = stringResource(R.string.send_asleep)
+    val sendPicked = { uris: List<Uri>, images: Boolean ->
+        if (uris.isNotEmpty() && progress.value == null) {
+            notice = null
+            stopped.set(false)
+            progress.value = Sending("", 0, uris.size, 0, 0)
+            scope.launch {
+                // 离开这一页时协程取消了这一段也会跑完：打开的文件一定交出去或者关上
+                val failed = withContext(Dispatchers.IO) {
+                    try {
+                        val batch = stage(context, uris, images)
+                        if (stopped.get()) {
+                            batch.files.forEach { it.file?.close() }
+                            return@withContext null
+                        }
+                        val names = batch.files.map { it.name }
+                        // 句柄交过去就归核心关
+                        val files = batch.files.map { staged ->
+                            val source = when (val bytes = staged.bytes) {
+                                null -> SendSource.Fd(staged.file?.detachFd() ?: -1)
+                                else -> SendSource.Bytes(bytes)
+                            }
+                            SendFile(staged.name, source)
+                        }
+                        val sent = runCatching {
+                            if (files.isNotEmpty()) {
+                                handle.sendFiles(files, object : SendListener {
+                                    override fun progress(index: UInt, sent: ULong, total: ULong) {
+                                        val at = index.toInt()
+                                        progress.value = Sending(names.getOrElse(at) { "" }, at, names.size, sent.toLong(), total.toLong())
+                                    }
+                                })
+                            }
+                        }
+                        when {
+                            sent.isFailure -> sent.exceptionOrNull()?.reason()
+                            stopped.get() -> null
+                            files.isEmpty() -> unreadable
+                            batch.unreadable > 0 -> unreadableSome
+                            else -> null
+                        }
+                    } finally {
+                        progress.value = null
+                    }
+                }
+                notice = failed
+            }
+        }
+    }
+    val stopSending = {
+        stopped.set(true)
+        handle.cancelSend()
+    }
+    val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(SEND_IMAGES_MAX)) { sendPicked(it, true) }
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { sendPicked(it, false) }
+    // 离开这个终端：正在传的停下，不往没人看着的终端里贴路径
+    DisposableEffect(handle) { onDispose { stopSending() } }
+    // 没发成的原因过一会儿自己收起
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay(8000)
+            notice = null
+        }
+    }
+    val attach: (() -> Unit)? = if (files && !readOnly) {
+        { if (slept != null) notice = asleep else choosing = true }
+    } else {
+        null
+    }
 
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         val shown = screen
@@ -250,6 +355,23 @@ private fun TermView(handle: TermHandle, feed: TermFeed, draftKey: String?, onRe
                         is TermPhase.Live -> {}
                     }
                 }
+                // 发文件的进度、没发成的原因也盖在画面上：传的这一会儿不改终端的行数
+                val now = sending
+                val warned = notice
+                when {
+                    now != null -> Strip(
+                        null,
+                        when {
+                            now.name.isEmpty() -> stringResource(R.string.send_preparing)
+                            now.count > 1 -> stringResource(R.string.send_uploading_n, now.name, now.index + 1, now.count, percent(now.sent, now.total))
+                            else -> stringResource(R.string.send_uploading, now.name, percent(now.sent, now.total))
+                        },
+                        spin = true,
+                        action = stringResource(R.string.cancel),
+                        onAction = { stopSending() },
+                    )
+                    warned != null -> Strip(R.drawable.ic_triangle_alert, warned)
+                }
             }
         }
         val failed = slept?.failed
@@ -273,6 +395,7 @@ private fun TermView(handle: TermHandle, feed: TermFeed, draftKey: String?, onRe
             handle.sendLine(draft)
             draft = ""
         }
+        val attachable = live && sending == null
         if (land) {
             // 横屏：按键和输入框并成一行
             Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
@@ -282,16 +405,41 @@ private fun TermView(handle: TermHandle, feed: TermFeed, draftKey: String?, onRe
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 KeyBar(enabled = live, compact = true) { handle.sendKey(it) }
-                InputBar(draft, { draft = it }, enabled = live, focus = focus, compact = true, modifier = Modifier.weight(1f), onSend = send)
+                InputBar(
+                    draft,
+                    { draft = it },
+                    enabled = live,
+                    focus = focus,
+                    compact = true,
+                    modifier = Modifier.weight(1f),
+                    onAttach = attach,
+                    attachable = attachable,
+                    onSend = send,
+                )
             }
         } else {
             KeyBar(enabled = live) { handle.sendKey(it) }
-            InputBar(draft, { draft = it }, enabled = live, focus = focus, onSend = send)
+            InputBar(draft, { draft = it }, enabled = live, focus = focus, onAttach = attach, attachable = attachable, onSend = send)
+        }
+    }
+    if (choosing) {
+        Sheet(onDismiss = { choosing = false }) {
+            MenuRow(R.drawable.ic_image, stringResource(R.string.send_images)) {
+                choosing = false
+                pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+            MenuRow(R.drawable.ic_file, stringResource(R.string.send_files)) {
+                choosing = false
+                pickFiles.launch(arrayOf("*/*"))
+            }
         }
     }
 }
 
 private fun megabytes(bytes: ULong): String = "${(bytes.toLong() + (1 shl 19)) shr 20} MB"
+
+/** 传了百分之几（还不知道一共多少时是 0）。 */
+private fun percent(sent: Long, total: Long): Int = if (total <= 0) 0 else (sent * 100 / total).toInt().coerceIn(0, 100)
 
 /** 画面上方、下方的一条说明（终端、对话共用）。 */
 @Composable
@@ -503,7 +651,8 @@ private fun KeyBar(enabled: Boolean, compact: Boolean = false, onKey: (TermKey) 
     }
 }
 
-/** 输入框：竖屏时自带四周的留白；[compact]（横屏，和按键并排）时矮一些、不留白。 */
+/** 输入框：竖屏时自带四周的留白；[compact]（横屏，和按键并排）时矮一些、不留白。[onAttach] 不为空时
+ * 左边有回形针（发图片、文件），[attachable] 为假时点不动。 */
 @Composable
 private fun InputBar(
     value: String,
@@ -512,10 +661,17 @@ private fun InputBar(
     focus: FocusRequester,
     compact: Boolean = false,
     modifier: Modifier = Modifier,
+    onAttach: (() -> Unit)? = null,
+    attachable: Boolean = false,
     onSend: () -> Unit,
 ) {
     val p = kuai
     val send = stringResource(R.string.send)
+    val start = when {
+        onAttach != null -> if (compact) 3.dp else 4.dp
+        compact -> 16.dp
+        else -> 18.dp
+    }
     Row(
         modifier
             .then(if (compact) Modifier else Modifier.background(p.bg).padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 10.dp))
@@ -523,9 +679,23 @@ private fun InputBar(
             .clip(RoundedCornerShape(26.dp))
             .background(p.surf)
             .border(1.dp, p.line, RoundedCornerShape(26.dp))
-            .padding(start = if (compact) 16.dp else 18.dp, end = if (compact) 5.dp else 6.dp, top = if (compact) 4.dp else 6.dp, bottom = if (compact) 4.dp else 6.dp),
+            .padding(start = start, end = if (compact) 5.dp else 6.dp, top = if (compact) 4.dp else 6.dp, bottom = if (compact) 4.dp else 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (onAttach != null) {
+            val attach = stringResource(R.string.term_attach)
+            Box(
+                Modifier
+                    .size(if (compact) 34.dp else 40.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = attachable, onClick = onAttach)
+                    .semantics { contentDescription = attach },
+                contentAlignment = Alignment.Center,
+            ) {
+                Ico(R.drawable.ic_paperclip, p.mute.copy(alpha = if (attachable) 1f else 0.45f), size = if (compact) 18.dp else 20.dp)
+            }
+            Spacer(Modifier.width(4.dp))
+        }
         val hint = stringResource(R.string.term_input_hint)
         BasicTextField(
             value = value,

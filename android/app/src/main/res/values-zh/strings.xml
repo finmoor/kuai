@@ -58,6 +58,15 @@
     <string name="retry">重试</string>
     <string name="term_input_hint">输入后发送到终端</string>
     <string name="send">发送</string>
+    <string name="term_attach">发送图片或文件</string>
+    <string name="send_images">图片</string>
+    <string name="send_files">文件</string>
+    <string name="send_preparing">正在准备…</string>
+    <string name="send_uploading">正在上传 %1$s · %2$d%%</string>
+    <string name="send_uploading_n">正在上传 %1$s（%2$d/%3$d）· %4$d%%</string>
+    <string name="send_unreadable">无法读取所选文件。</string>
+    <string name="send_unreadable_some">部分文件无法读取，其余已发送。</string>
+    <string name="send_asleep">会话已休眠，恢复后才能发送文件。</string>
     <string name="chat_ended">会话已结束</string>
     <string name="chat_lost">会话已关闭</string>
     <string name="no_messages">暂无消息</string>

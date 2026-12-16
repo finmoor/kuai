@@ -2264,6 +2264,11 @@ fn upload_blocking(
             let total = file.metadata().map(|meta| meta.len()).unwrap_or(0);
             (Box::new(file), total)
         }
+        UploadSource::Open(file) => {
+            // 管道这类问不出大小的是 0：进度里的总数跟着已经传的走
+            let total = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+            (Box::new(file), total)
+        }
         UploadSource::Bytes(bytes) => {
             let total = bytes.len() as u64;
             (Box::new(Cursor::new(bytes)), total)

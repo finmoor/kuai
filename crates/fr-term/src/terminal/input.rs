@@ -326,7 +326,7 @@ impl TerminalView {
         }
         let bracketed = self.mode().contains(TermMode::BRACKETED_PASTE);
         let windows = self.session.as_ref().is_some_and(Session::on_windows);
-        self.input(attach::paste_paths(paths, bracketed, windows), cx);
+        self.input(fr_core::keys::paste_paths(paths, bracketed, windows), cx);
     }
 
     /// 从外面拖文件进来。
