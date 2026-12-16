@@ -120,6 +120,13 @@ enum Nav {
     Empty,
 }
 
+/// 窗口换到别的主机时记下的：原来那台上在哪一页；仓库页是 Git 还是文件。
+#[derive(Clone, Debug)]
+struct Place {
+    nav: Nav,
+    files: bool,
+}
+
 /// 还回得去：工作区删了、主机移除了就回不去，后退、前进时跳过（提示里也不写）。
 fn reachable(tabs: &[RepoTab], app: &AppState, nav: &Nav) -> bool {
     match nav {
@@ -308,6 +315,9 @@ pub struct Workspace {
     page: Page,
     /// 按 Ctrl+Shift+A 打开会话页之前在哪一页：再按一次回去
     before_terms: Page,
+    /// 这个窗口看过的各台主机离开时在哪一页（见 `bar.rs` 的 `leave_host`、`return_to_place`）：换回那台时
+    /// 回到原处，不是一律回会话页
+    places: std::collections::HashMap<String, Place>,
     /// 那一页是仓库标签页时是哪个仓库：回去时按它找。下标靠不住，在会话页上关了、固定了别的标签页
     /// 位置就变了，原来会回到别的仓库，或者一个没有标签页的空页
     before_terms_repo: Option<RepoEntry>,
@@ -780,6 +790,7 @@ impl Workspace {
             clock: 0,
             page: Page::Terms,
             before_terms: Page::Terms,
+            places: Default::default(),
             before_terms_repo: None,
             history: History::default(),
             traveling: false,
@@ -2110,6 +2121,60 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn shown_term_id(&self, cx: &App) -> Option<String> {
         self.overview.read(cx).shown_term_id(cx)
+    }
+
+    /// 显示着的仓库页是哪个目录的（界面测试核对用）。
+    #[cfg(test)]
+    pub(crate) fn front_repo_path(&self) -> Option<String> {
+        self.front_repo().map(|entry| entry.path)
+    }
+
+    /// 标题栏上亮着的是哪一页（界面测试核对用）。
+    #[cfg(test)]
+    pub(crate) fn front_page(&self, cx: &App) -> &'static str {
+        match (self.side(cx), self.page) {
+            (Some(bar::Side::Sessions), Page::Tasks) => "tasks",
+            (Some(bar::Side::Sessions), _) => "sessions",
+            (Some(bar::Side::Git), _) => "git",
+            (Some(bar::Side::Files), _) => "files",
+            (Some(bar::Side::Ssh), _) => "ssh",
+            (None, _) => "other",
+        }
+    }
+
+    /// 这台主机的任务里有没有 `id`（界面测试核对用）。
+    #[cfg(test)]
+    pub(crate) fn knows_task(&self, id: &str, cx: &App) -> bool {
+        (self.app.read(cx).task_book(&self.host))
+            .is_some_and(|book| book.file.tasks.iter().any(|task| task.id == id))
+    }
+
+    /// 打开这台主机上任务 `id` 的详情（界面测试用，同点了任务卡片）。
+    #[cfg(test)]
+    pub(crate) fn select_task(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        self.show_page(Page::Tasks, window, cx);
+        self.tasks_page
+            .update(cx, |page, cx| page.select(&host, id, cx));
+    }
+
+    /// 定时任务页打开着详情的任务（界面测试核对用）。
+    #[cfg(test)]
+    pub(crate) fn selected_task(&self, cx: &App) -> Option<String> {
+        let page = self.tasks_page.read(cx);
+        page.selected().map(|(_, id)| id.clone())
+    }
+
+    /// 主机名单里有没有这台（界面测试核对用）。
+    #[cfg(test)]
+    pub(crate) fn knows_host(&self, host: &str, cx: &App) -> bool {
+        self.app.read(cx).server(host).is_some()
+    }
+
+    /// 窗口看的是哪台主机（界面测试核对用）。
+    #[cfg(test)]
+    pub(crate) fn host_id(&self) -> String {
+        self.host.clone()
     }
 
     /// 设置页开着没有（界面测试核对用）。

@@ -69,7 +69,8 @@ impl Workspace {
         }
     }
 
-    /// 窗口换到主机 `host`，回到会话页；开着管理页时换成那台的管理页，停在同一栏。已经是它就只回到
+    /// 窗口换到主机 `host`：这个窗口看过它就回到上次离开它时的那一页（会话、定时任务、SSH、哪个仓库的
+    /// Git 或文件），没看过的到会话页；开着管理页时换成那台的管理页，停在同一栏。已经是它就只回到
     /// 会话页。
     pub fn set_host(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {
         let managing = (self.page == Page::Servers && !self.showing_settings)
@@ -83,13 +84,62 @@ impl Workspace {
                     .update(cx, |manager, cx| manager.keep_section(section, cx));
                 return;
             }
+            self.return_to_place(window, cx);
+            return;
         }
         self.show_terms(window, cx);
+    }
+
+    /// 要离开现在这台主机了：记下在哪一页。管理页不记（换主机时它跟着换成那台的），留着之前记的。
+    fn leave_host(&mut self, cx: &App) {
+        let nav = self.here(cx);
+        if nav == Nav::Servers {
+            return;
+        }
+        let files = match &nav {
+            Nav::Repo(_) => self.side(cx) == Some(Side::Files),
+            _ => self.want_files,
+        };
+        self.places.insert(self.host.clone(), Place { nav, files });
+    }
+
+    /// 刚换到一台主机：回到上次离开它时的那一页；没记过、记的仓库已经不在这台上了就到会话页。会话页里
+    /// 选中哪个会话、定时任务页里选中哪个任务，由那两页自己记（它们的 `set_host`）。
+    fn return_to_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.places.get(&self.host).cloned() else {
+            return self.show_terms(window, cx);
+        };
+        log::info!("回到这台主机上次所在的页面：{:?}", place.nav);
+        match place.nav {
+            Nav::Repo(entry) => {
+                // 这台上的仓库不用登记过（从会话的目录打开的没登记）；别的主机上的要还在这台的
+                // 工作区里，不然一打开窗口就跟到它那台去了（见 `note_repo`）
+                let here = scope::on_host(&self.host, &entry)
+                    || scope::candidates(self.app.read(cx), &self.host)
+                        .iter()
+                        .any(|repo| repo.same_repo(&entry) || repo.contains(&entry));
+                match here {
+                    true => {
+                        self.want_files = place.files;
+                        self.open_in_side(entry, window, cx);
+                    }
+                    false => self.show_terms(window, cx),
+                }
+            }
+            Nav::Empty => {
+                self.want_files = place.files;
+                self.show_side(place.files, window, cx);
+            }
+            Nav::Tasks => self.show_page(Page::Tasks, window, cx),
+            Nav::Ssh => self.show_page(Page::Ssh, window, cx),
+            Nav::Terms | Nav::Servers => self.show_terms(window, cx),
+        }
     }
 
     /// 窗口换到主机 `host`：会话、定时任务、仓库那一行都只列它的；没连着就连。
     pub(super) fn adopt_host(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {
         log::info!("窗口换到主机 {host:?}");
+        self.leave_host(cx);
         self.host = host.clone();
         self.group = self.app.read(cx).host_view(&host).group;
         let primary = self.primary;

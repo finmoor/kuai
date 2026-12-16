@@ -111,6 +111,8 @@ pub struct TaskPage {
     host: String,
     /// 打开着详情的：哪台主机上的哪个任务。没有时是任务卡片
     selected: Option<(String, String)>,
+    /// 这个窗口看过的各台主机离开时选中的任务（见 [`Self::set_host`]）
+    left: std::collections::HashMap<String, (String, String)>,
     /// 打开着的一次运行：哪台主机上的哪一次（运行记录的编号）。右边是它的终端，不是任务的详情
     open_run: Option<(String, String)>,
     /// 那次运行的终端画面；主机没连着、终端列表里还没有它、这一页没显示时没有
@@ -223,6 +225,7 @@ impl TaskPage {
             board,
             host,
             selected: None,
+            left: Default::default(),
             open_run: None,
             peek: None,
             screen: None,
@@ -269,17 +272,27 @@ impl TaskPage {
         cx.notify();
     }
 
-    /// 窗口换到另一台主机：只列它的任务，回到卡片。
+    /// 窗口换到另一台主机：只列它的任务。记下原来那台打开着哪个任务的详情，换回来时接着看它（任务
+    /// 已经删了的回到卡片，见 `render`）；打开着的那次运行收起。
     pub fn set_host(&mut self, host: String, cx: &mut Context<Self>) {
         if self.host != host {
-            self.host = host;
-            self.selected = None;
+            let old = std::mem::replace(&mut self.host, host);
+            match self.selected.take() {
+                Some(selected) => self.left.insert(old, selected),
+                None => self.left.remove(&old),
+            };
+            self.selected = self.left.get(&self.host).cloned();
             self.open_run = None;
             self.peek = None;
             self.screen = None;
             self.chat = None;
             cx.notify();
         }
+    }
+
+    /// 打开着详情的任务：(主机, 任务编号)。
+    pub fn selected(&self) -> Option<&(String, String)> {
+        self.selected.as_ref()
     }
 
     /// 回到任务卡片（左边的「定时任务」、详情上面的「← 定时任务」）。
@@ -2649,14 +2662,17 @@ impl Render for TaskPage {
                 })
                 .collect()
         };
-        // 打开着详情的不在了（删了、主机移除了）：回到卡片
+        // 打开着详情的不在了（删了、主机移除了）：回到卡片。那台的任务还没读到时先留着：刚换回这台
+        // 主机、它还在连，读到了接着显示
         let current = self.selected.as_ref().and_then(|(machine, id)| {
             tasks
                 .iter()
                 .find(|(m, task)| m == machine && task.id == *id)
                 .cloned()
         });
-        if current.is_none() {
+        let loaded = (self.selected.as_ref())
+            .is_none_or(|(machine, _)| self.app.read(cx).task_book(machine).is_some());
+        if current.is_none() && loaded {
             self.selected = None;
         }
         self.sync_trust(current.as_ref(), cx);

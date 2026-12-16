@@ -286,6 +286,10 @@ pub struct TermOverview {
     parked_task: Option<Task<()>>,
     /// 这一页正在开（新建、重启）的终端：等它出现在列表里
     opening: Option<TermSlot>,
+    /// 这个窗口看过的各台主机离开时显示着的会话（见 [`Self::set_host`]）
+    left: std::collections::HashMap<String, TermSlot>,
+    /// 刚换回一台主机：它上次显示着的会话。列表里有了就选它（见 [`Self::sync`]），不是选第一个
+    back_to: Option<TermSlot>,
     /// 这一页说了要结束的终端：列表里还有它的那一小会儿当它不在了
     ending: Vec<TermId>,
     /// 这一页显示着
@@ -500,6 +504,8 @@ impl TermOverview {
             parked: Vec::new(),
             parked_task: None,
             opening: None,
+            left: Default::default(),
+            back_to: None,
             ending: Vec::new(),
             visible: false,
             unpin: None,
@@ -559,12 +565,18 @@ impl TermOverview {
         }
     }
 
-    /// 窗口换到另一台主机：列那台的会话，原来显示的画面放掉。
+    /// 窗口换到另一台主机：列那台的会话，原来显示的画面放掉。记下原来那台显示着哪个会话，换回来时
+    /// 接着显示它（它还在的话）。
     pub fn set_host(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.host == host {
             return;
         }
-        self.host = host.clone();
+        let old = std::mem::replace(&mut self.host, host.clone());
+        match self.focused_slot().cloned() {
+            Some(slot) => self.left.insert(old, slot),
+            None => self.left.remove(&old),
+        };
+        self.back_to = self.left.get(&host).cloned();
         self.quota.update(cx, |quota, cx| quota.set_host(host, cx));
         self.repo = None;
         self.shown = None;
@@ -872,15 +884,24 @@ impl TermOverview {
                 self.show_elsewhere(&hub);
             }
         }
-        // 刚打开时列表还没读到、什么都没选：读到了就和打开这一页时一样先选一个（待查看的优先）
+        // 刚打开时列表还没读到、什么都没选：读到了就和打开这一页时一样先选一个（待查看的优先）。刚换回
+        // 这台主机的先选上次显示着的那个；它已经不在了才照旧选
         if self.shown.is_none() && self.repo.is_none() && self.opening.is_none() {
             let seen = self.seen(&hub);
-            let first = seen.iter().find(|row| row.wants_look()).or(seen.first());
+            let back = (self.back_to.as_ref())
+                .and_then(|slot| seen.iter().find(|row| row.slot() == *slot));
+            let first = back
+                .or_else(|| seen.iter().find(|row| row.wants_look()))
+                .or(seen.first());
             if let Some(row) = first {
                 self.repo = Some(row.entry.clone());
                 self.cursor = Cursor::Term;
                 self.shown = Some(row.slot());
+                self.back_to = None;
             }
+        } else {
+            // 已经选了别的（点了一个、新开了一个）：不再往回跳
+            self.back_to = None;
         }
         let Some(slot) = self.shown.clone() else {
             self.peek = None;
