@@ -3,7 +3,8 @@
 //! 屏幕猜（[`Hooked`]，见 `term::Session::hook`）。
 //!
 //! - Claude Code：`--settings <文件>` 带上 hooks，不改用户的配置文件；命令里原有的 `--settings` 合进
-//!   同一个文件。报开始、等确认、做完。被 Esc、Ctrl+C 打断时它不报，按键推断（[`typed`]）。
+//!   同一个文件。报开始、等确认、做完。被 Esc、Ctrl+C 打断时它不报，按键推断（[`typed`]）；
+//!   被后台任务叫醒、自己接着干时不报开始，看屏幕推断（[`screen`]）。
 //! - Codex：`-c notify=[…]`，只报做完，开始照旧看屏幕。用户自己配了 `notify` 的串在后面：`kuai hook`
 //!   照原样运行它（[`user_notify`]）。
 //! - OpenCode（插件要放进它的配置目录）、Antigravity CLI（没有钩子）照旧看屏幕。
@@ -29,6 +30,10 @@ pub(crate) struct Hooked {
     pub stopped: Option<Instant>,
     /// 程序会报开始干活（Claude Code）。只报做完的（Codex）回车以后改回看屏幕
     pub starts: bool,
+    /// 这家干活时屏幕底部的字（程序表的 `busy`），见 [`screen`]
+    pub busy: &'static [&'static str],
+    /// 上一次看屏幕时 `busy` 在不在
+    pub busy_shown: bool,
 }
 
 impl Hooked {
@@ -60,10 +65,13 @@ pub(crate) fn next(
 ) -> Option<Hooked> {
     let base = Hooked {
         starts: reports_start(program),
+        busy: Program::by_bin(program).map_or(&[], |program| program.term.busy),
         ..prev.unwrap_or(Hooked {
             state: HookState::Ready,
             stopped: None,
             starts: false,
+            busy: &[],
+            busy_shown: false,
         })
     };
     let state = match event {
@@ -91,6 +99,19 @@ pub(crate) fn next(
         stopped,
         ..base
     })
+}
+
+/// 屏幕变了以后的状态：`shown` 是这家干活时的字（[`Hooked::busy`]，压缩对话时的不算）在不在。闲着时
+/// 冒出来是它自己接着干了：Claude Code 被后台任务做完叫醒时只在干完报做完，不报开始。不改的话一直当它
+/// 在上次做完时闲下，定时任务干到一半被当成闲置结束（12-16）。
+pub(crate) fn screen(prev: Hooked, shown: bool) -> Hooked {
+    let woke =
+        shown && !prev.busy_shown && matches!(prev.state, HookState::Done | HookState::Ready);
+    Hooked {
+        state: if woke { HookState::Working } else { prev.state },
+        busy_shown: shown,
+        ..prev
+    }
 }
 
 /// 客户端敲进来的键以后的状态：干活、等确认时按 Esc、Ctrl+C 是打断（Claude Code 不报做完），等确认时

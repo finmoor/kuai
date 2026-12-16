@@ -149,24 +149,22 @@ impl Activity {
     }
 
     /// 来了一块输出（已经交给了仿真器）：离上一次核对够久了就核对。`entered` 是最后一次往里按回车
-    /// 的时候（客户端发来的、定时任务自己敲的都算，见 `State::asked`）。
-    fn output(&mut self, screen: &Screen, now: Instant, entered: Option<Instant>) {
+    /// 的时候（客户端发来的、定时任务自己敲的都算，见 `State::asked`）。核对了、屏幕上的字变了返回 true。
+    fn output(&mut self, screen: &Screen, now: Instant, entered: Option<Instant>) -> bool {
         self.pending = Some(now);
-        if self
-            .checked
+        self.checked
             .is_none_or(|at| now.saturating_duration_since(at) >= CHECK_EVERY)
-        {
-            self.check(screen, now, entered);
-        }
+            && self.check(screen, now, entered)
     }
 
-    /// 有没核对过的输出就核对：屏幕上的字变了，又不是刚改过大小，记下那块输出来的时候。
-    fn check(&mut self, screen: &Screen, now: Instant, entered: Option<Instant>) {
+    /// 有没核对过的输出就核对：屏幕上的字变了，又不是刚改过大小，记下那块输出来的时候。字变了返回 true。
+    fn check(&mut self, screen: &Screen, now: Instant, entered: Option<Instant>) -> bool {
         let Some(at) = self.pending.take() else {
-            return;
+            return false;
         };
         let digest = screen.digest();
-        if digest != self.digest {
+        let differs = digest != self.digest;
+        if differs {
             // 改大小以后的重画也跟着记下有没有，免得过后被当成冒出来
             let hint = screen.shows_near_end(SPINNER_ROWS, interrupt_hints());
             let appeared = hint && !self.hint;
@@ -180,6 +178,7 @@ impl Activity {
         }
         self.digest = digest;
         self.checked = Some(now);
+        differs
     }
 
     /// 屏幕上的字在 `at` 变了：记下，再看这一阵算不算干活（见 [`Self::work`]）。`appeared`：这一下
@@ -394,6 +393,20 @@ impl State {
         })
     }
 
+    /// 屏幕上的字变了：钩子报的状态对一下屏幕（[`crate::hooks::screen`]）。
+    fn screen_changed(&mut self) {
+        if let Some(hook) = self.hook {
+            let shown = self.busy_shown(hook.busy);
+            self.hook = Some(crate::hooks::screen(hook, shown));
+        }
+    }
+
+    /// 屏幕底部写着这家干活时的字（`busy`），又不是在压缩对话。
+    fn busy_shown(&self, busy: &[&str]) -> bool {
+        self.screen.shows_near_end(SPINNER_ROWS, busy)
+            && !self.screen.shows_near_end(SPINNER_ROWS, &[COMPACTING])
+    }
+
     /// 最近一次干活的时候：有钩子按钩子（在干的是现在），没有看屏幕（[`Activity::work`]）。
     fn work(&self, now: Instant) -> Option<Instant> {
         match self.hook {
@@ -414,9 +427,12 @@ impl Session {
         let mut guard = self.state.locked();
         let state = &mut *guard;
         let reply = state.screen.advance(bytes);
-        state
+        if state
             .activity
-            .output(&state.screen, Instant::now(), state.asked);
+            .output(&state.screen, Instant::now(), state.asked)
+        {
+            state.screen_changed();
+        }
         // 「记录输出」开着的 SSH 会话：写进文件；写不进去就停了，下面告诉接着的客户端
         let cols = usize::from(state.screen.size().cols);
         let unrecorded = (self.ssh.as_ref()).is_some_and(|link| link.output(bytes, cols));
@@ -469,9 +485,12 @@ impl Session {
         let mut guard = self.state.locked();
         let state = &mut *guard;
         state.screen.flush_sync();
-        state
+        if state
             .activity
-            .check(&state.screen, Instant::now(), state.asked);
+            .check(&state.screen, Instant::now(), state.asked)
+        {
+            state.screen_changed();
+        }
         state.clients.retain(|client| !client.out.is_closed());
         catch_up(state);
         let restore = state.release(Instant::now());
@@ -954,7 +973,12 @@ impl Session {
         }
         let mut state = self.state.locked();
         if state.exit.is_none() {
-            state.hook = crate::hooks::next(state.hook, program, event, Instant::now());
+            let next = crate::hooks::next(state.hook, program, event, Instant::now());
+            // 报做完时干活的字可能还没擦掉：记下现在的，擦掉以后再冒出来才算接着干
+            state.hook = next.map(|hook| crate::hooks::Hooked {
+                busy_shown: state.busy_shown(hook.busy),
+                ..hook
+            });
         }
     }
 
@@ -2935,6 +2959,53 @@ pub(crate) mod tests {
         session.hook("claude", HookEvent::Work);
         registry.sweep();
         assert_eq!(session.state.locked().hook, None);
+    }
+
+    #[test]
+    fn 钩子报了做完_屏幕上冒出干活的字_算接着干() {
+        use fr_core::protocol::{HookEvent, HookState};
+        let (registry, fakes) = fake_registry();
+        let (out, mut inbox) = mailbox();
+        // 宽到放得下一整行转圈的字（只看一行里的，折行不连）
+        let params = TermOpen {
+            key: "/repo".into(),
+            cwd: "/repo".into(),
+            cols: 60,
+            rows: 6,
+            ..TermOpen::default()
+        };
+        registry
+            .open(&params, Vec::new(), caller(1, 1), &out)
+            .unwrap();
+        inbox.opened();
+        let fake = fakes.locked()[0].clone();
+        let session = fake.session.locked().clone().unwrap();
+        *fake.programs.locked() = vec!["claude".to_string()];
+        let hook = || registry.list()[0].hook;
+        session.hook("claude", HookEvent::Work);
+        session.output(b"* Working (3s) esc to interrupt");
+        session.tick();
+        // 报做完时字还没擦掉：不算接着干
+        session.hook("claude", HookEvent::Stop);
+        session.output(b"\r\n* Done (12s) esc to interrupt");
+        session.tick();
+        assert_eq!(hook(), Some(HookState::Done));
+        session.output(b"\x1b[2J\x1b[H> ");
+        session.tick();
+        assert_eq!(hook(), Some(HookState::Done));
+        // 自己压缩对话：不算
+        session.output(b"\r\n* Compacting conversation esc to interrupt");
+        session.tick();
+        assert_eq!(hook(), Some(HookState::Done));
+        session.output(b"\x1b[2J\x1b[H> ");
+        session.tick();
+        // 后台任务做完叫醒了它（不报开始）：干活的字冒出来就算在干
+        session.output(b"\r\n* Hashing (2s) esc to interrupt");
+        session.tick();
+        assert_eq!(hook(), Some(HookState::Working));
+        assert_eq!(registry.list()[0].work_ms, Some(0));
+        session.hook("claude", HookEvent::Stop);
+        assert_eq!(hook(), Some(HookState::Done));
     }
 
     #[test]
