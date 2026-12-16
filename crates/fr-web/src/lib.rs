@@ -69,6 +69,25 @@ pub fn effort_name(level: &str) -> String {
     fr_core::task_text::effort_label(level)
 }
 
+/// 主机上的 git、ssh 问的一句（密码、口令、用户名）怎么摆进对话框：标题、一句说明（认不出时没有）、
+/// 要不要遮住输入、上次答错的提示（`retry`）。句子同电脑版的密码弹窗。
+#[wasm_bindgen]
+pub fn ask_view(prompt: &str, retry: bool) -> String {
+    use fr_core::askpass::{PromptKind, classify, is_secret, prompt_kind};
+    let secret = is_secret(prompt);
+    let (title, explain) = classify(prompt, secret);
+    let wrong = retry.then(|| match prompt_kind(prompt) {
+        PromptKind::Passphrase => fr_core::i18n::tr("口令错误，请重试。"),
+        _ => fr_core::i18n::tr("密码错误，请重试。"),
+    });
+    json(&serde_json::json!({
+        "title": title,
+        "explain": explain,
+        "secret": secret,
+        "wrong": wrong,
+    }))
+}
+
 /// 一台主机。
 #[wasm_bindgen]
 pub struct Host {

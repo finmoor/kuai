@@ -162,7 +162,7 @@ ssh -N -L 5824:127.0.0.1:5824 user@host       # 在电脑上把端口转发过�
 
 浏览器打开 `http://localhost:5824`，输入主机账号的密码登录；只用密钥登录的账号，用 `kuai web login` 生成一次性登录码。也可以在 Kuai 的「管理此主机 › 网页」中开启，点「在浏览器中打开」直接进入。
 
-目前可查看和操作会话、终端、对话、归档和定时任务，手机浏览器上同样可用；Git 页和文件页尚未提供。
+目前可查看和操作会话、终端、对话、归档和定时任务，Git 页可暂存、提交、推送和拉取、查看提交历史、管理分支、解决冲突，手机浏览器上同样可用；文件页尚未提供。
 
 ## 重活交给服务器，把电脑还给你
 
@@ -373,7 +373,7 @@ Kuai 不自建连接和认证，全部交给 SSH。思路与 VS Code 的 Remote 
 | `crates/fr-ssh` | SSH 页 |
 | `crates/fr-app` | 客户端程序：窗口和工作区、会话页、主机页、设置、升级，把上面几个包组装起来 |
 | `crates/kuaid` | 常驻程序 `kuaid` 和命令行 `kuai`（Linux、Windows）：执行 git、托管终端会话，命令行在 `src/cli/`；装在主机上，Windows 电脑自己也用它开终端 |
-| `crates/fr-web`、`web/` | 网页端：`fr-web` 是编成 WebAssembly 的核心（会话列表、对话排版、新建会话、定时任务，逻辑和客户端共用 `fr-core`），`web/` 是界面（TypeScript、Preact、xterm.js）；打包后编进 kuaid，由它的网关（`crates/kuaid/src/web/`）提供 |
+| `crates/fr-web`、`web/` | 网页端：`fr-web` 是编成 WebAssembly 的核心（会话列表、对话排版、新建会话、定时任务、Git 页，逻辑和客户端共用 `fr-core`），`web/` 是界面（TypeScript、Preact、xterm.js）；打包后编进 kuaid，由它的网关（`crates/kuaid/src/web/`）提供 |
 | `crates/fr-mount` | 把主机上的目录映射成本机的盘符或文件夹，读写变成 kuaid 的 `fs.*` 请求：Windows 上是 WinFsp 的薄绑定（运行时加载它的 DLL），Linux 上是 FUSE（fuser，经系统的 fusermount3） |
 | `tools/gen-test-repo.py` | 生成性能测试用的大仓库 |
 | `tools/ui-test/` | 界面测试脚本：建测试仓库、截窗口、往测试窗口投递点击和输入（不动真实鼠标） |

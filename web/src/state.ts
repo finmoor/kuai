@@ -1,7 +1,7 @@
 // 整个网页的状态：登录着没有、连着没有、这台主机的会话列表、现在看哪一页。
 // 列表的分组和状态由核心算（WebAssembly，见 crates/fr-web），这里只管把推来的事件交给它、通知界面重画。
 import { computed, signal } from "@preact/signals";
-import init, { Host, set_lang } from "./core/fr_web";
+import init, { Host, ask_view, set_lang } from "./core/fr_web";
 import wasmUrl from "./core/fr_web_bg.wasm?url";
 import { whoami, type Guest, type Me } from "./api";
 import { Conn, Disconnected, type Ask } from "./conn";
@@ -52,12 +52,30 @@ async function asked(conn: Conn, ask: Ask): Promise<void> {
     conn.answer(ask.id, ok ? "yes" : null);
     return;
   }
+  // 认出是哪一种（主机登录密码、私钥口令、远程仓库的用户名或密码），标题和说明写清楚；原话照样列在下面
+  const view = JSON.parse(ask_view(ask.prompt, ask.retry ?? false)) as {
+    title: string;
+    explain?: string;
+    secret: boolean;
+    wrong?: string;
+  };
+  // 写明是替哪台问的：跳板机问的尤其要写，不然会当成是要连的那台的密码。git 问的没有 `server`
+  const target = via.split(">").pop() ?? "";
+  const host = !ask.server
+    ? ""
+    : ask.server === target
+      ? tf("主机：{name}", { name: viaName() })
+      : tf("跳板机：{name}", { name: servers.value.find((server) => server.id === ask.server)?.name ?? ask.server });
   const answer = await input({
-    title: ask.kind === "password" ? t("请输入密码") : ask.kind === "passphrase" ? t("请输入口令") : viaName(),
-    label: ask.prompt,
+    title: view.title,
+    body: [host, view.explain ?? ""].filter(Boolean).join("\n") || undefined,
+    bad: view.wrong,
+    label: ask.prompt.trim(),
+    raw: true,
+    note: t("上方是 Git 或 SSH 的原始提示。输入不保存。"),
     value: "",
     action: t("确定"),
-    secret: ask.kind !== "text",
+    secret: view.secret,
   });
   conn.answer(ask.id, answer);
 }

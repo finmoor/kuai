@@ -442,6 +442,63 @@ pub fn host_key_raw_lines(prompt: &str) -> Vec<String> {
         .collect()
 }
 
+/// 网址的主机是 github.com（`https://github.com`、`https://me@github.com/…`）。
+fn github(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    let host = host.split(':').next().unwrap_or_default();
+    host.eq_ignore_ascii_case("github.com")
+}
+
+/// 认出提示问的是什么：密码弹窗的标题，和一句说明（认不出时没有，只列原文）。看 ssh、git 固定的英文说法；
+/// 主机上的 git 翻译了的提示认不出，照旧按「需要密码」「需要输入」。电脑版、网页端共用。
+pub fn classify(prompt: &str, secret: bool) -> (&'static str, Option<String>) {
+    let lower = prompt.to_lowercase();
+    // 引号里的东西：私钥的路径、仓库的网址
+    let quoted = || {
+        let start = prompt.find('\'')? + 1;
+        let end = start + prompt[start..].find('\'')?;
+        Some(prompt[start..end].to_string())
+    };
+    if lower.contains("passphrase") {
+        let key = quoted().unwrap_or_default();
+        return (
+            tr("解锁私钥"),
+            Some(crate::tf!("请输入私钥 {key} 的口令，而非主机密码。", key)),
+        );
+    }
+    if lower.starts_with("username for") || lower.starts_with("password for") {
+        let url = quoted().unwrap_or_default();
+        // 放在句子中间：英文要小写
+        let what = match lower.starts_with("username") {
+            true => crate::i18n::trc("句中", "用户名"),
+            false => tr("密码或访问令牌"),
+        };
+        let mut explain = crate::tf!("{url}：请输入代码托管平台的{what}。", url, what);
+        // GitHub 不收账号密码：不说的话，新手照常填密码，然后认证失败
+        if github(&url) {
+            let gap = match crate::i18n::lang() {
+                crate::i18n::Lang::En => " ",
+                crate::i18n::Lang::Zh => "",
+            };
+            explain.push_str(gap);
+            explain.push_str(tr(
+                "密码处请填写 GitHub 的个人访问令牌（在 Settings → Developer settings 中创建）。",
+            ));
+        }
+        return (tr("远程仓库要求登录"), Some(explain));
+    }
+    // ssh 的登录密码：`user@host's password:`，或 `(user@host) Password:`
+    if secret && lower.contains("password") {
+        return (tr("主机登录密码"), None);
+    }
+    match secret {
+        true => (tr("需要密码"), None),
+        false => (tr("需要输入"), None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -684,5 +741,38 @@ mod tests {
         assert_eq!(ask(&token, "别的").unwrap().answer, None);
         // 口令不对：直接断开，不回答
         assert!(ask("wrong", "问").is_none());
+    }
+
+    #[test]
+    fn 认出是哪一种密码() {
+        let (title, explain) = classify(
+            "Enter passphrase for key '/home/me/.ssh/id_ed25519': ",
+            true,
+        );
+        assert_eq!(title, "解锁私钥");
+        assert!(explain.unwrap().contains("/home/me/.ssh/id_ed25519"));
+        let (title, explain) = classify("Password for 'https://me@github.com': ", true);
+        assert_eq!(title, "远程仓库要求登录");
+        assert!(explain.unwrap().contains("https://me@github.com"));
+        let (title, _) = classify("Username for 'https://github.com': ", false);
+        assert_eq!(title, "远程仓库要求登录");
+        let (title, _) = classify("root@203.0.113.8's password: ", true);
+        assert_eq!(title, "主机登录密码");
+        let (title, explain) = classify("Verification code: ", false);
+        assert_eq!((title, explain), ("需要输入", None));
+    }
+
+    #[test]
+    fn github_的登录框提示用访问令牌() {
+        let (_, explain) = classify("Password for 'https://me@github.com': ", true);
+        assert!(explain.unwrap().contains("个人访问令牌"));
+        let (_, explain) = classify("Username for 'https://github.com': ", false);
+        assert!(explain.unwrap().contains("个人访问令牌"));
+        // 别的托管平台不说
+        let (_, explain) = classify("Username for 'https://gitea.example.com': ", false);
+        assert!(!explain.unwrap().contains("个人访问令牌"));
+        assert!(github("https://GitHub.com:443/me/repo.git"));
+        assert!(!github("https://github.com.evil.example/x"));
+        assert!(!github("https://gitlab.com"));
     }
 }
