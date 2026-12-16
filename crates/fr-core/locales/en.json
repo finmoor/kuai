@@ -4728,5 +4728,11 @@
   "10 分钟内有效，仅可使用一次。": "Valid for 10 minutes, single use.",
   "无法生成登录码：{err}": "Cannot create a sign-in code: {err}",
   "无法打开：{err}": "Cannot open: {err}",
-  "无法移除：{err}": "Cannot remove: {err}"
+  "无法移除：{err}": "Cannot remove: {err}",
+  "子模块": "Submodule",
+  "显示其余 {n} 行": "Show the remaining {n} {n|line|lines}",
+  "文件末尾没有换行": "No newline at end of file",
+  "过滤分支…": "Filter branches…",
+  "此文件只能整个操作": "This file can only be staged or discarded as a whole",
+  "未选中改动的行": "No changed lines selected"
 }

@@ -3,6 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { Me } from "./api";
 import { ArchivePage } from "./Archive";
 import { ChatPane } from "./Chat";
+import { GitPage, GitSide } from "./GitPage";
 import { Avatar, groupName, SessionHead } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -39,7 +40,7 @@ import {
 } from "./state";
 import { TasksPage } from "./Tasks";
 import { TermView } from "./Term";
-import { clock, Item, Modal, Notice, Popup } from "./ui";
+import { clock, ContextMenu, Item, Modal, Notice, Popup } from "./ui";
 
 export function Shell(props: { me: Me }) {
   const at = route.value;
@@ -49,6 +50,8 @@ export function Shell(props: { me: Me }) {
   // 标签页标题：在看什么 · 主机；有要处理的在前面带数字
   useEffect(() => {
     const needs = counts.value.needs;
+    // Git 页的标题由它自己写（仓库名）
+    if (at.page === "git" && at.repo) return;
     const what = at.page === "session" ? (rowOf(at.id)?.title ?? "") : pageName(at);
     const name = [what, props.me.host].filter(Boolean).join(" · ");
     document.title = needs > 0 ? `(${needs}) ${name}` : name;
@@ -73,14 +76,15 @@ export function Shell(props: { me: Me }) {
     <>
       <TitleBar me={props.me} login={login} />
       {/* 窄屏上一次只显示一栏：在首页是列表，别的页是主区 */}
-      <div class={`body ${at.page === "home" ? "at-list" : "at-main"}`}>
-        <Side at={at} />
+      <div class={`body ${at.page === "home" || (at.page === "git" && !at.repo) ? "at-list" : "at-main"}`}>
+        {at.page === "git" ? <GitSide at={at} /> : <Side at={at} />}
         <div class="col2">
           <Banner />
           <Main at={at} me={props.me} />
         </div>
       </div>
       <Modal />
+      <ContextMenu />
       <Notice />
     </>
   );
@@ -96,6 +100,8 @@ function pageName(at: Route): string {
       return t("已归档");
     case "settings":
       return t("设置");
+    case "git":
+      return "Git";
     default:
       return "";
   }
@@ -150,9 +156,13 @@ function TitleBar(props: { me: Me; login: string }) {
         )}
       </Popup>
       <div class="ptabs">
-        <button class="ptab on" onClick={() => go("/")}>
+        <button class={`ptab ${route.value.page === "git" ? "" : "on"}`} onClick={() => go("/")}>
           <Icon name="term" />
           {t("会话")}
+        </button>
+        <button class={`ptab ${route.value.page === "git" ? "on" : ""}`} onClick={() => go("/git")}>
+          <Icon name="branch" />
+          Git
         </button>
       </div>
       <span class="sp" />
@@ -411,6 +421,8 @@ function Main(props: { at: Route; me: Me }) {
       return <ArchivePage id={at.id} />;
     case "settings":
       return <SettingsPage me={props.me} />;
+    case "git":
+      return <GitPage at={at} />;
     default:
       return (
         <div class="empty home">
