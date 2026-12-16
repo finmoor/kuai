@@ -124,6 +124,44 @@ pub struct QuotaWindow {
     pub used: u8,
 }
 
+/// 这台主机上各个订阅的额度（首页的「额度」）。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct QuotaBoard {
+    /// 一个订阅一行，按预设的先后；没装、没登录的不列
+    pub rows: Vec<QuotaRow>,
+    /// 各行里最高的一行写的数（顶栏的环画它）；没有行是 0
+    pub worst: u8,
+    /// 多久以前读的（秒）：各行里最久的；刚读的是 0
+    pub age: u64,
+}
+
+/// 一个订阅。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct QuotaRow {
+    /// 用它的预设的名称（几个预设是同一个订阅的写第一个）
+    pub name: String,
+    pub tool: Tool,
+    /// 订阅（Max、Pro）；没报是空的
+    pub plan: String,
+    /// 一行写的数是哪一档的（「本周」「5 小时」）、已用百分之多少
+    pub label: String,
+    pub used: u8,
+    /// 各档
+    pub windows: Vec<QuotaSpan>,
+    /// 最近一次没读到的原因；上面是之前读到的
+    pub error: String,
+}
+
+/// 一档。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct QuotaSpan {
+    /// 「5 小时」「本周」「本周（Fable）」
+    pub label: String,
+    pub used: u8,
+    /// 什么时候重置（1970 年以来的秒数）；不知道是 0
+    pub resets: u64,
+}
+
 /// 「开始」。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct NewRequest {
@@ -449,6 +487,21 @@ impl Core {
         }))
     }
 
+    /// 这台主机上各个订阅的额度；`refresh` 时主机不用存着的、都重新读。没有能查额度的预设时没有行。
+    pub fn quotas(&self, host: String, refresh: bool) -> Result<QuotaBoard, CoreError> {
+        let (conn, _) = self.target(&host, "")?;
+        let presets = self
+            .inner
+            .read_board(&host, |board| preset::resolved(board.store()))
+            .unwrap_or_default();
+        let sources = quota::sources(&presets);
+        if sources.is_empty() {
+            return Ok(quota_board(&quota::Quota::default()));
+        }
+        let ask = quota::QuotaAsk { sources, refresh };
+        Ok(quota_board(&runtime().block_on(conn.agent_quota(&ask))?))
+    }
+
     /// 开始：开好会话、等它出现在列表里，返回它的编号。记住这次选的。
     pub fn start_session(&self, host: String, request: NewRequest) -> Result<String, CoreError> {
         let (conn, preset) = self.target(&host, &request.preset)?;
@@ -625,9 +678,91 @@ fn failed(reason: &str) -> CoreError {
     }
 }
 
+/// `quota.get` 问到的排成行。
+fn quota_board(got: &quota::Quota) -> QuotaBoard {
+    let rows: Vec<QuotaRow> = (got.accounts.iter())
+        .map(|account| QuotaRow {
+            name: account.name.clone(),
+            tool: Tool::of(account.program),
+            plan: account.plan.clone(),
+            label: quota::headline_label(account),
+            used: quota::headline(account),
+            windows: (account.windows.iter())
+                .map(|window| QuotaSpan {
+                    label: quota::window_label(window),
+                    used: window.used,
+                    resets: window.resets.unwrap_or(0),
+                })
+                .collect(),
+            error: account.error.clone(),
+        })
+        .collect();
+    QuotaBoard {
+        worst: rows.iter().map(|row| row.used).max().unwrap_or(0),
+        age: (got.accounts.iter())
+            .filter(|account| account.read > 0)
+            .map(|account| got.now.saturating_sub(account.read))
+            .max()
+            .unwrap_or(0),
+        rows,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 额度排成行_一行写本周的_环画最高的一行() {
+        let window = |span: &str, scope: &str, used: u8, minutes: u32| quota::Window {
+            span: span.into(),
+            scope: scope.into(),
+            used,
+            resets: Some(1_800_000_000),
+            minutes,
+        };
+        let got = quota::Quota {
+            now: 1_000,
+            accounts: vec![
+                quota::Account {
+                    program: Program::CLAUDE,
+                    name: "Claude Code".into(),
+                    plan: "Max".into(),
+                    windows: vec![
+                        window("5h", "", 2, 300),
+                        window("7d", "", 78, 7 * 1440),
+                        window("7d", "Fable", 90, 7 * 1440),
+                    ],
+                    read: 940,
+                    ..Default::default()
+                },
+                quota::Account {
+                    program: Program::CODEX,
+                    name: "Codex".into(),
+                    windows: vec![window("5h", "", 31, 300)],
+                    read: 1_000,
+                    error: "登录已过期".into(),
+                    ..Default::default()
+                },
+            ],
+        };
+        let board = quota_board(&got);
+        // 只算某个模型的那一档不当一行的数，详情里照列
+        let claude = &board.rows[0];
+        assert_eq!((claude.label.as_str(), claude.used), ("本周", 78));
+        assert_eq!(claude.windows.len(), 3);
+        assert_eq!(claude.windows[2].label, "本周（Fable）");
+        assert_eq!(claude.windows[0].resets, 1_800_000_000);
+        assert_eq!(claude.tool, Tool::of(Program::CLAUDE));
+        // 没有每周一档的写短的那一档
+        let codex = &board.rows[1];
+        assert_eq!((codex.label.as_str(), codex.used), ("5 小时", 31));
+        assert_eq!(codex.error, "登录已过期");
+        assert_eq!((board.worst, board.age), (78, 60));
+        // 没有订阅
+        let none = quota_board(&quota::Quota::default());
+        assert!(none.rows.is_empty() && none.worst == 0 && none.age == 0);
+    }
 
     #[test]
     fn 序号取没用过的最小的() {

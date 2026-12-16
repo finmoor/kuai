@@ -7,9 +7,6 @@ use serde::Serialize;
 
 use crate::board::{Board, Tool};
 
-/// 已用到这么多变黄（同电脑版）
-const WARN: u8 = 75;
-
 /// 一个订阅。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct QuotaRow {
@@ -46,29 +43,14 @@ pub fn rows(got: &Quota) -> Vec<QuotaRow> {
     (got.accounts.iter())
         .map(|account| {
             let used = quota::headline(account);
-            // 一行写的是哪一档：和 [`quota::headline`] 取数的先后一样
-            let label = match (
-                quota::span_used(account, true),
-                quota::span_used(account, false),
-            ) {
-                (Some(_), _) => fr_core::i18n::tr("本周").to_string(),
-                (None, Some(_)) => (account.windows.iter())
-                    .filter(|window| window.minutes < 1440)
-                    .max_by_key(|window| window.used)
-                    .map(quota::window_label)
-                    .unwrap_or_default(),
-                (None, None) => (account.windows.iter())
-                    .max_by_key(|window| window.used)
-                    .map(quota::window_label)
-                    .unwrap_or_default(),
-            };
+            let label = quota::headline_label(account);
             QuotaRow {
                 name: account.name.clone(),
                 tool: Tool::of(account.program),
                 plan: account.plan.clone(),
                 label,
                 used,
-                high: used >= WARN,
+                high: used >= quota::HIGH,
                 windows: (account.windows.iter())
                     .map(|window| WindowRow {
                         label: quota::window_label(window),

@@ -71,6 +71,25 @@ pub fn headline(account: &Account) -> u8 {
         .unwrap_or(0)
 }
 
+/// [`headline`] 写的数是哪一档的：「本周」；没有每周一档的是用得最多的那一档的名字。
+pub fn headline_label(account: &Account) -> String {
+    let most = |short: bool| {
+        (account.windows.iter())
+            .filter(|window| !short || window.minutes < 1440)
+            .max_by_key(|window| window.used)
+            .map(window_label)
+            .unwrap_or_default()
+    };
+    match (span_used(account, true), span_used(account, false)) {
+        (Some(_), _) => crate::i18n::tr("本周").to_string(),
+        (None, Some(_)) => most(true),
+        (None, None) => most(false),
+    }
+}
+
+/// 已用到这么多算快用完（界面上变黄）。
+pub const HIGH: u8 = 75;
+
 /// `quota.get` 的参数。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuotaAsk {

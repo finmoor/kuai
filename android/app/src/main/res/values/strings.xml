@@ -341,4 +341,9 @@
     <string name="unlock_title">Unlock Kuai</string>
     <string name="locked_title">Kuai is locked</string>
     <string name="unlock">Unlock</string>
+    <string name="quota">Quota</string>
+    <string name="quota_ring">Quota, %1$d%% used</string>
+    <string name="quota_read_now">Read just now</string>
+    <string name="quota_read_ago">Read %1$d min ago</string>
+    <string name="quota_failed">Could not read: %1$s</string>
 </resources>
