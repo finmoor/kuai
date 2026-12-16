@@ -164,7 +164,9 @@ fun TerminalBody(
             core.see(host, id)
         }
     }
-    TermView(handle, feed, draftKey = "$host/$id", files, onReconnect)
+    TermView(handle, feed, draftKey = "$host/$id", files, onReconnect) {
+        ChatBody(core, host, id, tool = null, asleep = true)
+    }
 }
 
 /** 定时任务一次运行结束时存下的最后画面：只看，没有按键栏和输入框。 */
@@ -202,7 +204,15 @@ private fun StillBody(host: String, key: String, open: (TermFeed) -> TermHandle)
 
 /** 终端画面加按键栏、输入框。`draftKey` 为空是只看的画面：不显示按键栏、输入框和阶段的提示条。 */
 @Composable
-private fun TermView(handle: TermHandle, feed: TermFeed, draftKey: String?, files: Boolean = false, onReconnect: (() -> Unit)? = null) {
+private fun TermView(
+    handle: TermHandle,
+    feed: TermFeed,
+    draftKey: String?,
+    files: Boolean = false,
+    onReconnect: (() -> Unit)? = null,
+    // 休眠着、读得出里面那个 AI 程序存的对话时盖在画面上的对话（全屏的 AI 程序休眠后只剩最后一屏，往回翻不了）
+    transcript: (@Composable () -> Unit)? = null,
+) {
     val p = kuai
     val context = LocalContext.current
     val app = context.applicationContext as Kuai
@@ -320,6 +330,7 @@ private fun TermView(handle: TermHandle, feed: TermFeed, draftKey: String?, file
                 onScroll = { handle.scroll(it) },
                 onTap = { if (live) focus.requestFocus() },
             )
+            if (transcript != null && slept != null && !slept.waking && slept.transcript) transcript()
             // 盖在画面上、不占它的高度：提示条出现、消失时终端行数不变，里面的程序不用跟着重画
             Column(Modifier.fillMaxWidth()) {
                 if (shown != null && shown.wide) {

@@ -793,6 +793,16 @@ impl Connection {
         async move { Ok(call.await?.1) }.boxed()
     }
 
+    /// 休眠的终端里那个 AI 程序的对话：程序自己存的（Claude Code、Codex）。`ask.id` 是终端的编号，
+    /// `ask.before` 为 0 取最后一页。
+    pub fn term_transcript(
+        &self,
+        ask: &fr_core::agent::HistoryAsk,
+    ) -> BoxFuture<'static, Result<fr_core::agent::History>> {
+        let call = self.call(m::TERM_TRANSCRIPT, json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
     /// 一次运行的对话：程序自己存的（Claude Code、Codex）。
     pub fn task_turn(&self, run: &str) -> BoxFuture<'static, Result<Vec<fr_core::agent::Item>>> {
         let call = self.call(m::TASK_TURN, json!({ "run": run }), Vec::new());

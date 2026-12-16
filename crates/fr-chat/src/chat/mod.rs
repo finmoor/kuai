@@ -30,10 +30,11 @@ use std::time::{Duration, Instant};
 
 use fr_channel::Connection;
 use fr_core::agent::{
-    self, Answer, Ask, AskKind, Body, Event, HistoryAsk, Image as AgentImage, NewImage, Set, State,
-    Status,
+    self, Answer, Ask, AskKind, Body, Event, HistoryAsk, Image as AgentImage, Info, NewImage, Set,
+    Snapshot, State, Status,
 };
 use fr_core::i18n::tr;
+use fr_core::program::Program;
 use fr_core::tf;
 use futures::StreamExt as _;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
@@ -278,6 +279,8 @@ pub struct ChatView {
     conn: Arc<Connection>,
     /// 看的是归档：只读
     archived: bool,
+    /// 看的是休眠的终端里这家程序存的对话（[`Self::transcript`]）：只读，不接会话
+    transcript: Option<Program>,
     state: State,
     /// 整份到了
     loaded: bool,
@@ -379,6 +382,39 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::build(conn, id, entry, archived, None, window, cx)
+    }
+
+    /// 只看的一段对话：休眠的终端 `id` 里那个 AI 程序（`agent`）自己存的（`term.transcript`）。全屏的
+    /// AI 程序休眠后只剩最后一屏、往回翻不了，会话页改成显示这个。不接会话，没有输入框。
+    pub fn transcript(
+        conn: Arc<Connection>,
+        id: TermId,
+        entry: RepoEntry,
+        agent: Program,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(conn, id, entry, true, Some(agent), window, cx)
+    }
+
+    /// 读出来了、有内容（[`Self::transcript`] 建的）：没读到、读不出时外面照旧显示终端存下的画面。
+    pub fn transcript_ready(&self) -> bool {
+        self.transcript.is_some()
+            && self.loaded
+            && self.ended.is_none()
+            && !self.state.items.is_empty()
+    }
+
+    fn build(
+        conn: Arc<Connection>,
+        id: TermId,
+        entry: RepoEntry,
+        archived: bool,
+        transcript: Option<Program>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let saved = cx
             .try_global::<Composers>()
             .and_then(|composers| composers.0.get(&id).cloned());
@@ -421,12 +457,16 @@ impl ChatView {
         ];
         let list = ListState::new(0, ListAlignment::Top, px(800.));
         list.set_follow_mode(FollowMode::Tail);
-        let watch = Self::subscribe(&conn, &id.term, archived, cx);
+        let watch = match transcript {
+            Some(agent) => Self::load_transcript(&conn, &id.term, agent, &entry.path, cx),
+            None => Self::subscribe(&conn, &id.term, archived, cx),
+        };
         let mut view = Self {
             id,
             entry,
             conn,
             archived,
+            transcript,
             state: State::default(),
             loaded: false,
             ended: None,
@@ -505,6 +545,52 @@ impl ChatView {
                     this.ended = Some(tr("会话已结束或主机连接已断开。").into());
                 }
                 this.status_changed(cx);
+                this.sync_list();
+                cx.notify();
+            })
+            .ok();
+        })
+    }
+
+    /// 读休眠的终端里那个程序的对话（最后一页），当成整份放上；更早的往回翻时再取（[`Self::load_older`]）。
+    fn load_transcript(
+        conn: &Connection,
+        term: &str,
+        agent: Program,
+        cwd: &str,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let call = conn.term_transcript(&HistoryAsk {
+            id: term.to_string(),
+            before: 0,
+            limit: HISTORY_PAGE,
+        });
+        let cwd = cwd.to_string();
+        cx.spawn(async move |this, cx| {
+            let page = call.await;
+            this.update(cx, |this, cx| {
+                match page {
+                    Ok(page) => {
+                        let snapshot = Snapshot {
+                            info: Info {
+                                agent,
+                                status: Status::Idle,
+                                cwd,
+                                ..Default::default()
+                            },
+                            items: page.items,
+                            first: page.first,
+                            ..Default::default()
+                        };
+                        this.on_events(vec![Event::Snapshot(Box::new(snapshot))], cx);
+                    }
+                    Err(err) => {
+                        let err = format!("{err:#}");
+                        log::info!("对话页：没读到终端里的对话：{err}");
+                        this.loaded = true;
+                        this.ended = Some(tf!("无法读取会话：{err}", err).into());
+                    }
+                }
                 this.sync_list();
                 cx.notify();
             })
@@ -910,11 +996,15 @@ impl ChatView {
             .iter()
             .find(|(key, _)| key != "~older")
             .map(|(key, _)| key.clone());
-        let call = self.conn.agent_history(&HistoryAsk {
+        let ask = HistoryAsk {
             id: self.id.term.clone(),
             before: self.state.first,
             limit: HISTORY_PAGE,
-        });
+        };
+        let call = match self.transcript {
+            Some(_) => self.conn.term_transcript(&ask),
+            None => self.conn.agent_history(&ask),
+        };
         let first = self.state.first;
         self.older = Some(cx.spawn(async move |this, cx| {
             let result = call.await;

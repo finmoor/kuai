@@ -38,7 +38,7 @@ const DIFF_LINES: usize = 150;
 /// 刚发的话多久还没出现在会话里就不再淡显
 const PENDING: Duration = Duration::from_secs(30);
 /// 「显示更早的对话」一次读这么多条（同电脑版）
-const HISTORY_PAGE: usize = 300;
+pub(crate) const HISTORY_PAGE: usize = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum StepIcon {
@@ -581,6 +581,8 @@ struct ChatState {
     older: bool,
     /// 看的是归档（[`Shared::archived`]）
     archived: bool,
+    /// 看的是休眠的终端里那个程序存的对话（[`Shared::fill_page`]）：更早的经这条连接再取
+    transcript: Option<Arc<Connection>>,
 }
 
 impl Shared {
@@ -615,6 +617,37 @@ impl Shared {
         self.apply(vec![Event::Snapshot(Box::new(snapshot))]);
     }
 
+    /// 放上休眠的终端里那个程序存的对话的最后一页（`term.transcript`）；更早的往回翻时经 `conn` 再取
+    /// （[`ChatHandle::load_older`]）。读不出的推「连接中断」写原因。
+    pub(crate) fn fill_page(
+        self: &Arc<Self>,
+        agent: Program,
+        conn: Arc<Connection>,
+        page: Result<agent::History, String>,
+    ) {
+        let page = match page {
+            Ok(page) => page,
+            Err(reason) => return self.set_phase(TermPhase::Lost { reason }),
+        };
+        let cwd = {
+            let mut state = self.state.lock().unwrap();
+            state.transcript = Some(conn);
+            state.cwd.clone()
+        };
+        let snapshot = agent::Snapshot {
+            info: agent::Info {
+                agent,
+                status: Status::Idle,
+                cwd,
+                ..Default::default()
+            },
+            items: page.items,
+            first: page.first,
+            ..Default::default()
+        };
+        self.apply(vec![Event::Snapshot(Box::new(snapshot))]);
+    }
+
     pub(crate) fn new(id: &str, cwd: &str, listener: Arc<dyn ChatListener>) -> Arc<Shared> {
         Arc::new(Shared {
             id: id.to_string(),
@@ -636,6 +669,7 @@ impl Shared {
                 info: None,
                 older: false,
                 archived: false,
+                transcript: None,
             }),
             out: Mutex::new(()),
         })
@@ -1067,23 +1101,28 @@ impl ChatHandle {
     /// 读更早的一段对话，接在前面（[`ChatInfo::older`] 时才有）。没读到告诉界面。
     pub fn load_older(&self) {
         let shared = &self.shared;
-        let (conn, before) = {
+        let (conn, before, transcript) = {
             let mut state = shared.state.lock().unwrap();
-            let Some(conn) = state.conn.clone() else {
+            let transcript = state.transcript.is_some();
+            let Some(conn) = state.transcript.clone().or_else(|| state.conn.clone()) else {
                 return;
             };
             if state.older || state.chat.first == 0 {
                 return;
             }
             state.older = true;
-            (conn, state.chat.first)
+            (conn, state.chat.first, transcript)
         };
         shared.schedule();
-        let call = conn.agent_history(&HistoryAsk {
+        let ask = HistoryAsk {
             id: shared.id.clone(),
             before,
             limit: HISTORY_PAGE,
-        });
+        };
+        let call = match transcript {
+            true => conn.term_transcript(&ask),
+            false => conn.agent_history(&ask),
+        };
         let weak = Arc::downgrade(shared);
         runtime().spawn(async move {
             let result = call.await;
@@ -1998,6 +2037,7 @@ mod tests {
             info: None,
             older: false,
             archived: false,
+            transcript: None,
         }
     }
 

@@ -333,6 +333,10 @@ pub mod method {
     pub const TERM_HOOK: &str = "term.hook";
     /// 恢复休眠的终端，不带输入（能力 `term_wake`）
     pub const TERM_WAKE: &str = "term.wake";
+    /// 休眠的终端里那个 AI 程序的对话（程序自己存的，见 kuaid 的 `agent::transcript`）：参数是
+    /// [`crate::agent::HistoryAsk`]（`id` 是终端的编号；`before` 为 0 取最后的 `limit` 条，否则取第
+    /// `before` 条之前的），回 [`crate::agent::History`]。读得出的看 [`TermSlept::transcript`]
+    pub const TERM_TRANSCRIPT: &str = "term.transcript";
 
     pub const ARCHIVE_LIST: &str = "archive.list";
     pub const ARCHIVE_VIEW: &str = "archive.view";
@@ -1997,6 +2001,18 @@ pub struct TermSlept {
     /// 输入了回车：交出去时按回车
     #[serde(default, skip_serializing_if = "is_false")]
     pub enter: bool,
+    /// 休眠前里面跑的 AI 程序（`claude` 这样）。没有 `term.transcript` 的旧版 kuaid 不报，是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub program: String,
+}
+
+impl TermSlept {
+    /// 读得出它的对话（`term.transcript`）：休眠后只剩最后一屏，全屏的 AI 程序（历史在它自己手里）
+    /// 往回翻不了，客户端改成显示对话。只有 Claude Code、Codex 读得出。
+    pub fn transcript(&self) -> Option<crate::program::Program> {
+        crate::program::Program::by_bin(&self.program)
+            .filter(|program| (program.driver()).is_some_and(crate::program::Driver::transcript))
+    }
 }
 
 /// 终端为什么休眠（[`TermSlept::reason`]）。

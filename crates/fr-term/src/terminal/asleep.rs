@@ -31,6 +31,24 @@ impl TerminalView {
         self.slept(cx).is_some_and(|slept| !slept.waking)
     }
 
+    /// 休眠着（没在恢复）、读得出里面那个 AI 程序存的对话（`term.transcript`）：哪个终端、哪家程序、
+    /// 什么时候休眠的。全屏的 AI 程序休眠后只剩最后一屏、往回翻不了，会话页改成显示对话（对话页在
+    /// `fr-chat` 里，这里够不着，由外面那一层盖在画面上）。
+    pub fn asleep_transcript(
+        &self,
+        cx: &App,
+    ) -> Option<(crate::term_board::TermId, fr_core::program::Program, u64)> {
+        let slept = self.slept(cx).filter(|slept| !slept.waking)?;
+        Some((self.board_id()?, slept.transcript()?, slept.at))
+    }
+
+    /// 休眠着（没在恢复）时盖在存下的画面上的东西：会话页读到了对话就把对话页交进来。终端照旧画在
+    /// 底下（焦点、大小都不动，恢复时直接露出来），底栏的提示（敲了字提示点「继续」）露在它上面。
+    pub fn set_cover(&mut self, cover: Option<AnyView>, cx: &mut Context<Self>) {
+        self.cover = cover;
+        cx.notify();
+    }
+
     /// 休眠的横幅由外面那一层画在画面上方（会话页），这里不画。
     pub fn banner_outside(&mut self) {
         self.banner_outside = true;
@@ -42,6 +60,8 @@ impl TerminalView {
         let (Some(conn), Some(term)) = (self.conn(), self.term_id()) else {
             return;
         };
+        // 敲了字时提示的「点击继续」不用再留着
+        self.flash = None;
         if !conn.can(CAP_TERM_WAKE) {
             let keys: &'static [u8] = match retry {
                 true => b"\r",

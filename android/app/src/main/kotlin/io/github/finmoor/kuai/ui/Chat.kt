@@ -250,20 +250,22 @@ private class Picked(val input: ImageInput, val thumb: ImageBitmap)
 private enum class ChatSheet { MODEL, MODE }
 
 /** 一个对话会话：对话、要回答的事、输入框。离开时算看过。`tool`：程序的图标（列表还没到时不知道）。
- * `archive`：看的是这条归档存下的对话；`run`：看的是定时任务这次运行的对话（程序自己存的）。这两种只看，
- * 没有输入框。 */
+ * `archive`：看的是这条归档存下的对话；`run`：看的是定时任务这次运行的对话（程序自己存的）；`asleep`：
+ * `id` 是休眠的终端，看的是里面那个 AI 程序存的对话，盖在终端存下的画面上（读到了才画，读不出就不画，
+ * 底下的画面照旧）。这三种只看，没有输入框。 */
 @Composable
-fun ChatBody(core: Core, host: String, id: String, tool: Tool?, archive: String? = null, run: String? = null) {
+fun ChatBody(core: Core, host: String, id: String, tool: Tool?, archive: String? = null, run: String? = null, asleep: Boolean = false) {
     val p = kuai
     val feed = remember(host, id) { ChatFeed() }
     val handle = remember(host, id) {
         when {
             archive != null -> core.openArchiveChat(host, archive, feed)
             run != null -> core.openRunChat(host, run, feed)
+            asleep -> core.openTermChat(host, id, feed)
             else -> core.openChat(host, id, feed)
         }
     }
-    val still = archive != null || run != null
+    val still = archive != null || run != null || asleep
     KeepAwake(!still)
     DisposableEffect(handle) {
         onDispose {
@@ -341,9 +343,16 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?, archive: String?
         }
     }
 
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
+    // 盖在终端画面上的：读到了才画
+    if (asleep && (rows.isEmpty() || phase is TermPhase.Lost)) return
+    Column(
+        Modifier
+            .fillMaxSize()
+            .then(if (asleep) Modifier.background(p.bg) else Modifier)
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+    ) {
         when (phase) {
-            is TermPhase.Connecting -> Strip(null, stringResource(R.string.term_connecting), spin = true)
+            is TermPhase.Connecting -> if (!asleep) Strip(null, stringResource(R.string.term_connecting), spin = true)
             is TermPhase.Exited -> Strip(R.drawable.ic_square, stringResource(R.string.chat_ended))
             // 读不出这次运行的对话：写原因
             is TermPhase.Lost -> Strip(
