@@ -556,10 +556,14 @@ impl RepoState {
             (entries.iter()).partition(|entry| entry.unstaged == Some(Kind::Untracked));
         let paths = |list: &[&Entry]| list.iter().map(|e| e.path.clone()).collect::<Vec<_>>();
         let (title, body, done) = match entries.as_slice() {
+            // 句子同电脑版（fr-git 的 changes.rs `discard_file`）
             [one] if one.unstaged == Some(Kind::Untracked) => (
-                tr("删除未跟踪的文件？").to_string(),
-                fr_core::tf!("将删除 {path}。可在通知中撤销。", path = one.path),
-                fr_core::tf!("已删除 {path}", path = one.path),
+                tr("丢弃改动？").to_string(),
+                fr_core::tf!(
+                    "未跟踪文件 {path} 将被删除。可在通知中撤销。",
+                    path = one.path
+                ),
+                fr_core::tf!("已丢弃 {file} 的改动", file = one.path),
             ),
             [one] => (
                 tr("丢弃改动？").to_string(),
@@ -567,7 +571,7 @@ impl RepoState {
                     "将丢弃 {path} 的未暂存改动。可在通知中撤销。",
                     path = one.path
                 ),
-                fr_core::tf!("已丢弃 {path} 的改动", path = one.path),
+                fr_core::tf!("已丢弃 {file} 的改动", file = one.path),
             ),
             _ => (
                 fr_core::tf!("丢弃 {entries} 个文件的改动？", entries = entries.len()),

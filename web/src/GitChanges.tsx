@@ -450,7 +450,14 @@ function CommitCard() {
       )}
       <div class="row">
         {!merging && (
-          <button class={`amend ${amend ? "on" : ""}`} aria-pressed={amend} onClick={() => void toggleAmend()}>
+          <button
+            class={`amend ${amend ? "on" : ""}`}
+            aria-pressed={amend}
+            // 还没有提交的仓库：没有可修改的
+            disabled={now?.ready === true && !now.head}
+            title={now?.ready === true && !now.head ? t("暂无提交") : undefined}
+            onClick={() => void toggleAmend()}
+          >
             <Icon name="refresh" />
             <span>{t("修改上次提交")}</span>
           </button>

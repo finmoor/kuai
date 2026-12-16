@@ -108,7 +108,15 @@ interface Confirm {
 interface Input {
   kind: "input";
   title: string;
+  /** 输入框上面的几句说明 */
+  body?: string;
+  /** 上次填的不对 */
+  bad?: string;
   label?: string;
+  /** `label` 是程序的原话：等宽显示 */
+  raw?: boolean;
+  /** 输入框下面的小字 */
+  note?: string;
   value: string;
   action: string;
   /** 输的是密码：不显示 */
@@ -150,24 +158,30 @@ interface Form {
 
 const modal = signal<Confirm | Input | Choose | Form | null>(null);
 
+/** 打开一个对话框。上一件事的出错提示收掉：带原话的那种高，会盖住对话框的按钮；能撤销的留着。 */
+function open(next: Confirm | Input | Choose | Form): void {
+  if (notice.value && !notice.value.action) notice.value = null;
+  modal.value = next;
+}
+
 /** 问一句「确定吗」。 */
 export function confirm(ask: Omit<Confirm, "kind" | "done">): Promise<boolean> {
-  return new Promise((done) => (modal.value = { kind: "confirm", ...ask, done }));
+  return new Promise((done) => open({ kind: "confirm", ...ask, done }));
 }
 
 /** 让人填一行字；取消是 null。 */
 export function input(ask: Omit<Input, "kind" | "done">): Promise<string | null> {
-  return new Promise((done) => (modal.value = { kind: "input", ...ask, done }));
+  return new Promise((done) => open({ kind: "input", ...ask, done }));
 }
 
 /** 几样里选一样；取消是 null。 */
 export function choose(ask: Omit<Choose, "kind" | "done">): Promise<{ index: number; checks: boolean[] } | null> {
-  return new Promise((done) => (modal.value = { kind: "choose", ...ask, done }));
+  return new Promise((done) => open({ kind: "choose", ...ask, done }));
 }
 
 /** 填几栏；取消是 null。文字两头的空白去掉。 */
 export function form(ask: Omit<Form, "kind" | "done">): Promise<Values | null> {
-  return new Promise((done) => (modal.value = { kind: "form", ...ask, done }));
+  return new Promise((done) => open({ kind: "form", ...ask, done }));
 }
 
 export function Dialog(props: { title: string; onClose: () => void; children: ComponentChildren; wide?: boolean }) {
@@ -229,10 +243,11 @@ export function Modal() {
   const enter = (event: KeyboardEvent) => event.key === "Enter" && !event.isComposing && !danger && ok();
   return (
     <Dialog title={now.title} onClose={close}>
-      {now.kind !== "input" && now.body && <p class="dbody">{now.body}</p>}
+      {now.body && <p class="dbody">{now.body}</p>}
+      {now.kind === "input" && now.bad && <p class="dbad">{now.bad}</p>}
       {now.kind === "input" && (
         <label class="dfield">
-          {now.label && <span>{now.label}</span>}
+          {now.label && <span class={now.raw ? "mono" : undefined}>{now.label}</span>}
           <input
             class="field"
             // 类型定义按 type 分了几种，写成变量就对不上：都当文本框的属性
@@ -243,6 +258,7 @@ export function Modal() {
             onInput={(event) => setText(event.currentTarget.value)}
             onKeyDown={enter}
           />
+          {now.note && <small>{now.note}</small>}
         </label>
       )}
       {now.kind === "choose" && (
