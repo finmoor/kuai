@@ -340,4 +340,9 @@
     <string name="unlock_title">解锁 Kuai</string>
     <string name="locked_title">Kuai 已锁定</string>
     <string name="unlock">解锁</string>
+    <string name="quota">额度</string>
+    <string name="quota_ring">额度，已用 %1$d%%</string>
+    <string name="quota_read_now">刚刚读取</string>
+    <string name="quota_read_ago">%1$d 分钟前读取</string>
+    <string name="quota_failed">读取失败：%1$s</string>
 </resources>

@@ -40,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -87,6 +88,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.launch
 
 @Composable
 fun App(app: Kuai) {
@@ -142,6 +144,10 @@ fun App(app: Kuai) {
     var sshTermHost by rememberSaveable { mutableStateOf<String?>(null) }
     var sshTermId by rememberSaveable { mutableStateOf<String?>(null) }
     val core = app.core
+    // 当前主机的额度（顶栏的环）；弹层开着
+    val quota = rememberQuota(core, host?.id, host?.status is HostStatus.Connected)
+    var quotaOpen by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     /** 切到别的主机上（首页「待查看」、点了通知）：关掉别的页面。 */
     fun leaveAll(hostId: String) {
@@ -160,6 +166,7 @@ fun App(app: Kuai) {
         sshAddOn = null
         sshTermId = null
         sheet = false
+        quotaOpen = false
         openId = null
     }
 
@@ -382,6 +389,12 @@ fun App(app: Kuai) {
                 onHostInfo = { hostPage = host.id },
                 onSettings = { settings = true },
                 onUpdate = { updating = true },
+                quota = quota,
+                onQuota = {
+                    quotaOpen = true
+                    // 点开时再读一次（主机上存着刚读到的就直接给）
+                    if (core != null) scope.launch { quota.load(core, host.id, refresh = false) }
+                },
             )
         }
         // kuaid 替 ssh 问的话（主机密钥、密码）：一次一个，先来的先问
@@ -405,6 +418,14 @@ fun App(app: Kuai) {
             )
         }
         if (updating) UpdateSheet(app.updater) { updating = false }
+        if (quotaOpen && core != null && host != null) {
+            QuotaSheet(
+                quota,
+                host.name,
+                onRefresh = { scope.launch { quota.load(core, host.id, refresh = true) } },
+                onDismiss = { quotaOpen = false },
+            )
+        }
     }
 }
 
@@ -539,6 +560,8 @@ private fun Home(
     onHostInfo: () -> Unit,
     onSettings: () -> Unit,
     onUpdate: () -> Unit,
+    quota: QuotaHolder,
+    onQuota: () -> Unit,
 ) {
     val p = kuai
     Column(
@@ -563,6 +586,7 @@ private fun Home(
             HostButton(host.name, host.hub, others, onHosts)
             Spacer(Modifier.weight(1f))
             UpdatePill(updater, onUpdate)
+            if (host.status is HostStatus.Connected) QuotaRing(quota, onQuota)
             val settingsLabel = stringResource(R.string.settings)
             Box(
                 Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onSettings).semantics { contentDescription = settingsLabel },
