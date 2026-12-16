@@ -2678,6 +2678,7 @@ dependencies = [
  "fr-core",
  "serde",
  "serde_json",
+ "similar",
  "wasm-bindgen",
  "web-time",
 ]

@@ -20,5 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 # 时钟：浏览器里用它的，本机（跑测试）就是标准库的
 web-time = "1"
+# 行内差异（同 fr-git）
+similar = "2"
 # 版本要和打包时用的 wasm-bindgen 命令行一致
 wasm-bindgen = "=0.2.130"

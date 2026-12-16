@@ -1,0 +1,896 @@
+//! Git 页：一个仓库的状态（订阅主题 `repo` 推来的），和界面要画的那几份：头部、改动的文件、分支树。
+//! 写操作照「核心给方法名和参数，界面去调」：这里只拼请求（[`fr_core::write::WriteAsk`]）。
+
+use anyhow::{Result, bail};
+use fr_core::events::{Event, Items};
+use fr_core::i18n::tr;
+use fr_core::refs::Branch;
+use fr_core::repo::{DiffAsk, End, Head, Snapshot};
+use fr_core::status::{Entry, Kind};
+use fr_core::write::{self, Expect, Write, WriteAsk};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::start::Call;
+
+/// 一个打开着的仓库。
+#[derive(Default)]
+pub struct RepoState {
+    /// 工作树的根（主机上的路径）
+    pub path: String,
+    items: Items,
+    snap: Snapshot,
+    /// 收到过快照了
+    ready: bool,
+}
+
+/// 顶栏、左栏要的头部。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HeadView {
+    /// 还没收到第一份
+    pub ready: bool,
+    /// 顶栏写的：分支名；分离的 HEAD 是提交号的前 7 位；还没有提交的是空的
+    pub label: String,
+    pub detached: bool,
+    #[serde(flatten)]
+    pub head: Head,
+    /// 贮藏的版本：变了提交图（画着贮藏时）要重读
+    pub stash: String,
+}
+
+/// 在哪一栏。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Area {
+    Unstaged,
+    Staged,
+}
+
+/// 改动列表的一行。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FileRow {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    /// 文件名
+    pub name: String,
+    /// 所在目录（相对仓库根，不带末尾的 `/`；根目录是空的）
+    pub dir: String,
+    pub kind: Kind,
+    /// 方块里的字母
+    pub letter: &'static str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub submodule: bool,
+    /// 另一栏里也有它（暂存了一部分）
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ChangesView {
+    pub unstaged: Vec<FileRow>,
+    pub staged: Vec<FileRow>,
+    /// 过滤之前各有几个
+    pub unstaged_total: usize,
+    pub staged_total: usize,
+    /// 有冲突的有几个
+    pub conflicted: u32,
+    /// 改动的文件太多，只列了前面的
+    pub truncated: bool,
+}
+
+/// 分支树的一个节点：目录，或者一个分支。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Node {
+    /// 这一级的名字
+    pub name: String,
+    /// 分支的短名（`feat/x`、`origin/feat/x`）；目录是到这一级的前缀
+    pub full: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<Node>,
+    /// 是分支时有
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<Branch>,
+    /// 里面有几个分支（目录）
+    #[serde(skip_serializing_if = "is_zero")]
+    pub count: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RemoteNode {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// 默认分支
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    pub children: Vec<Node>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StashRow {
+    pub selector: String,
+    pub target: String,
+    pub time: i64,
+    /// 列表里写的：自己起的说明，没起的是 git 写的那句
+    pub title: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WorktreeRow {
+    pub path: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// 是打开着的这一个
+    pub here: bool,
+}
+
+/// 左栏的分支、远程、标签、贮藏。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RefsView {
+    pub branches: Vec<Node>,
+    pub remotes: Vec<RemoteNode>,
+    pub tags: Vec<fr_core::refs::Tag>,
+    pub stashes: Vec<StashRow>,
+    pub submodules: Vec<String>,
+    pub worktrees: Vec<WorktreeRow>,
+    /// 过滤之前各有几个
+    pub branch_total: usize,
+    pub tag_total: usize,
+}
+
+impl RepoState {
+    pub fn new(path: &str) -> RepoState {
+        RepoState {
+            path: path.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// 订阅它要调的（流）。
+    pub fn subscribe(&self) -> Call {
+        Call {
+            method: "events.subscribe",
+            params: json!({"topics": ["repo"], "repo": self.path}),
+        }
+    }
+
+    /// 订阅推来的一条。
+    pub fn apply(&mut self, event: Event) -> Result<()> {
+        self.items.apply(event)?;
+        self.snap = Snapshot::from_items(&self.items)?;
+        self.ready = true;
+        Ok(())
+    }
+
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.snap
+    }
+
+    pub fn head(&self) -> HeadView {
+        let head = self.snap.head.clone();
+        let label = match (&head.branch, &head.head) {
+            (Some(branch), _) => branch.clone(),
+            (None, Some(commit)) => commit.chars().take(7).collect(),
+            (None, None) => String::new(),
+        };
+        HeadView {
+            ready: self.ready,
+            label,
+            detached: head.branch.is_none() && head.head.is_some(),
+            head,
+            stash: fr_core::repo::digest([
+                fr_core::refs::stash_key(&self.snap.refs.stashes).as_bytes()
+            ]),
+        }
+    }
+
+    /// 改动的文件，分两栏；`filter` 按路径过滤（不分大小写）。
+    pub fn changes(&self, filter: &str) -> ChangesView {
+        let needle = filter.trim().to_lowercase();
+        let entries = &self.snap.status.entries;
+        let keep =
+            |entry: &&Entry| needle.is_empty() || entry.path.to_lowercase().contains(&needle);
+        let rows = |area: Area| -> Vec<FileRow> {
+            (entries.iter())
+                .filter(|entry| kind_in(entry, area).is_some())
+                .filter(keep)
+                .map(|entry| file_row(entry, area))
+                .collect()
+        };
+        ChangesView {
+            unstaged: rows(Area::Unstaged),
+            staged: rows(Area::Staged),
+            unstaged_total: entries.iter().filter(|e| e.unstaged.is_some()).count(),
+            staged_total: entries.iter().filter(|e| e.staged.is_some()).count(),
+            conflicted: self.snap.head.counts.conflicted,
+            truncated: self.snap.head.files_truncated,
+        }
+    }
+
+    fn entry(&self, path: &str) -> Option<&Entry> {
+        (self.snap.status.entries.iter()).find(|entry| entry.path == path)
+    }
+
+    /// 分支树、远程、标签、贮藏；`filter` 按名字过滤（不分大小写）。
+    pub fn refs(&self, filter: &str) -> RefsView {
+        let needle = filter.trim().to_lowercase();
+        let keep = |name: &str| needle.is_empty() || name.to_lowercase().contains(&needle);
+        let refs = &self.snap.refs;
+        let branches: Vec<&Branch> = refs.branches.iter().filter(|b| keep(&b.name)).collect();
+        // 远程名可能带 `/`：照名单里最长的那个认；名单里没有的按第一段
+        let mut names: Vec<&str> = self.snap.remotes.iter().map(|(n, _)| n.as_str()).collect();
+        names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+        let split = |full: &str| -> (String, String) {
+            for name in &names {
+                if let Some(rest) = full.strip_prefix(name).and_then(|r| r.strip_prefix('/')) {
+                    return (name.to_string(), rest.to_string());
+                }
+            }
+            match full.split_once('/') {
+                Some((remote, rest)) => (remote.to_string(), rest.to_string()),
+                None => (full.to_string(), String::new()),
+            }
+        };
+        let mut remotes: Vec<RemoteNode> = (self.snap.remotes.iter())
+            .map(|(name, remote)| RemoteNode {
+                name: name.clone(),
+                url: remote.url.clone(),
+                head: remote.head.clone(),
+                children: Vec::new(),
+            })
+            .collect();
+        let mut by_remote: Vec<(String, Vec<(String, &Branch)>)> = Vec::new();
+        for branch in refs.remotes.iter().filter(|b| keep(&b.name)) {
+            let (remote, rest) = split(&branch.name);
+            match by_remote.iter_mut().find(|(name, _)| *name == remote) {
+                Some((_, list)) => list.push((rest, branch)),
+                None => by_remote.push((remote, vec![(rest, branch)])),
+            }
+        }
+        for (remote, list) in by_remote {
+            let children = tree(list.iter().map(|(rest, branch)| (rest.as_str(), *branch)));
+            match remotes.iter_mut().find(|node| node.name == remote) {
+                Some(node) => node.children = children,
+                None => remotes.push(RemoteNode {
+                    name: remote,
+                    url: None,
+                    head: None,
+                    children,
+                }),
+            }
+        }
+        if !needle.is_empty() {
+            remotes.retain(|node| !node.children.is_empty() || keep(&node.name));
+        }
+        let stashes = (refs.stashes.iter())
+            .filter(|stash| keep(&stash.message))
+            .map(|stash| StashRow {
+                selector: stash.selector.clone(),
+                target: stash.target.clone(),
+                time: stash.time,
+                title: stash_title(&stash.message),
+                message: stash.message.clone(),
+            })
+            .collect();
+        let worktrees = (self.snap.worktrees.iter())
+            .map(|tree| WorktreeRow {
+                name: leaf(&tree.path).to_string(),
+                branch: tree.branch.clone(),
+                here: same_dir(&tree.path, &self.path),
+                path: tree.path.clone(),
+            })
+            .collect();
+        RefsView {
+            branches: tree(branches.iter().map(|b| (b.name.as_str(), *b))),
+            remotes,
+            tags: refs
+                .tags
+                .iter()
+                .filter(|t| keep(&t.name))
+                .cloned()
+                .collect(),
+            stashes,
+            submodules: self.snap.submodules.clone(),
+            worktrees,
+            branch_total: refs.branches.len(),
+            tag_total: refs.tags.len(),
+        }
+    }
+
+    // ---------- 读 ----------
+
+    /// 读一个文件的改动要调的（`repo.diff`，补丁在载荷里）。未跟踪的整个当新增；改名的带上原路径。
+    pub fn diff_ask(&self, area: Area, path: &str, context: Option<u32>) -> Result<DiffAsk> {
+        let Some(entry) = self.entry(path) else {
+            bail!("no such file");
+        };
+        let (from, to) = match area {
+            Area::Unstaged if entry.unstaged == Some(Kind::Untracked) => {
+                (Some(End::Empty), End::Worktree)
+            }
+            Area::Unstaged => (None, End::Worktree),
+            Area::Staged => (None, End::Index),
+        };
+        let mut ask = DiffAsk::new(self.path.clone(), to);
+        ask.from = from;
+        ask.paths = vec![entry.path.clone()];
+        if area == Area::Staged {
+            ask.paths.extend(entry.orig_path.clone());
+        }
+        ask.context = context;
+        ask.max_bytes = Some(fr_core::repo::PATCH_VIEW_MAX.min(32 << 20));
+        Ok(ask)
+    }
+
+    /// 两栏各文件增删的行数要调的两个 `repo.diff.files`：`[暂存区对 HEAD, 工作区对暂存区]`。
+    pub fn counts_ask(&self) -> [Call; 2] {
+        let ask = |to: End| Call {
+            method: "repo.diff.files",
+            params: serde_json::to_value(DiffAsk::new(self.path.clone(), to)).unwrap_or_default(),
+        };
+        [ask(End::Index), ask(End::Worktree)]
+    }
+
+    // ---------- 写 ----------
+
+    fn write(&self, write: Write, expect: Expect) -> Result<Call> {
+        let ask = WriteAsk::new(self.path.clone(), write).expect(expect);
+        let (method, params) = ask.request()?;
+        Ok(Call { method, params })
+    }
+
+    /// HEAD 还是现在这样（在哪个分支、指向哪个提交）。
+    pub fn head_expect(&self) -> Expect {
+        let head = &self.snap.head;
+        Expect {
+            head: Some(write::Head {
+                branch: head.branch.as_ref().map(|b| format!("refs/heads/{b}")),
+                id: head.head.clone(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// 暂存这几个文件；空的是全部。有冲突的不在里面（暂存它等于标记为已解决，要一个一个来）：
+    /// `skipped` 是跳过了几个。
+    pub fn stage(&self, paths: &[String]) -> Result<Staging> {
+        if paths.is_empty() {
+            let stage = Write::Stage(write::Stage::default());
+            return Ok(Staging {
+                call: Some(self.write(stage, Expect::default())?),
+                skipped: 0,
+            });
+        }
+        let conflicted = |path: &String| {
+            self.entry(path)
+                .is_some_and(|entry| entry.unstaged == Some(Kind::Conflicted))
+        };
+        // 只点了一个：就是要标记为已解决
+        let one = paths.len() == 1;
+        let rest: Vec<String> = (paths.iter())
+            .filter(|path| one || !conflicted(path))
+            .cloned()
+            .collect();
+        let skipped = paths.len() - rest.len();
+        let call = match rest.is_empty() {
+            true => None,
+            false => Some(self.write(
+                Write::Stage(write::Stage {
+                    paths: Some(rest),
+                    tracked_only: false,
+                }),
+                Expect::default(),
+            )?),
+        };
+        Ok(Staging { call, skipped })
+    }
+
+    /// 取消暂存这几个文件；空的是全部。改名的把原路径也带上。
+    pub fn unstage(&self, paths: &[String]) -> Result<Call> {
+        let paths = match paths.is_empty() {
+            true => None,
+            false => Some(
+                (paths.iter())
+                    .flat_map(|path| {
+                        let orig = self.entry(path).and_then(|entry| entry.orig_path.clone());
+                        std::iter::once(path.clone()).chain(orig)
+                    })
+                    .collect(),
+            ),
+        };
+        self.write(Write::Unstage(write::Unstage { paths }), Expect::default())
+    }
+
+    /// 要丢弃这几个文件在工作区里的改动：先确认。有冲突的丢弃不了，不在里面；一个都没有是 None。
+    pub fn discard_plan(&self, paths: &[String]) -> Option<DiscardPlan> {
+        let entries: Vec<&Entry> = (paths.iter())
+            .filter_map(|path| self.entry(path))
+            .filter(|entry| entry.unstaged.is_some() && entry.unstaged != Some(Kind::Conflicted))
+            .collect();
+        if entries.is_empty() {
+            return None;
+        }
+        let (untracked, tracked): (Vec<&Entry>, Vec<&Entry>) =
+            (entries.iter()).partition(|entry| entry.unstaged == Some(Kind::Untracked));
+        let paths = |list: &[&Entry]| list.iter().map(|e| e.path.clone()).collect::<Vec<_>>();
+        let (title, body, done) = match entries.as_slice() {
+            [one] if one.unstaged == Some(Kind::Untracked) => (
+                tr("删除未跟踪的文件？").to_string(),
+                fr_core::tf!("将删除 {path}。可在通知中撤销。", path = one.path),
+                fr_core::tf!("已删除 {path}", path = one.path),
+            ),
+            [one] => (
+                tr("丢弃改动？").to_string(),
+                fr_core::tf!(
+                    "将丢弃 {path} 的未暂存改动。可在通知中撤销。",
+                    path = one.path
+                ),
+                fr_core::tf!("已丢弃 {path} 的改动", path = one.path),
+            ),
+            _ => (
+                fr_core::tf!("丢弃 {entries} 个文件的改动？", entries = entries.len()),
+                fr_core::tf!(
+                    "将丢弃 {entries} 个文件的未暂存改动，并删除其中 {untracked} 个未跟踪文件。可在通知中撤销。\n\n{entries2}",
+                    entries = entries.len(),
+                    untracked = untracked.len(),
+                    entries2 = name_list(&entries)
+                ),
+                fr_core::tf!("已丢弃 {count} 个文件的改动", count = entries.len()),
+            ),
+        };
+        let (tracked, untracked) = (paths(&tracked), paths(&untracked));
+        let fingerprint = write::FingerprintAsk {
+            repo: self.path.clone(),
+            tracked: tracked.clone(),
+            untracked: untracked.clone(),
+        };
+        Some(DiscardPlan {
+            title,
+            body,
+            done,
+            fingerprint: Call {
+                method: "repo.fingerprint",
+                params: serde_json::to_value(fingerprint).unwrap_or_default(),
+            },
+            tracked,
+            untracked,
+        })
+    }
+
+    /// 确认以后真的丢弃：`token` 是确认框打开时 `repo.fingerprint` 回的，这些文件之后又被改了就不做。
+    pub fn discard(&self, plan: &DiscardAsk) -> Result<Call> {
+        let expect = Expect {
+            content: Some(write::Content {
+                tracked: plan.tracked.clone(),
+                untracked: plan.untracked.clone(),
+                token: plan.token.clone(),
+            }),
+            ..Default::default()
+        };
+        let discard = Write::Discard(write::Discard {
+            tracked: plan.tracked.clone(),
+            untracked: plan.untracked.clone(),
+        });
+        self.write(discard, expect)
+    }
+
+    /// 撤销一次丢弃（结果的 `data.overwritten` 原样交回来）。
+    pub fn undo_overwrite(&self, record: Value) -> Result<Call> {
+        let record: write::Overwritten = serde_json::from_value(record)?;
+        let undo = Write::UndoOverwrite(write::UndoOverwrite { record });
+        self.write(undo, Expect::default())
+    }
+
+    /// 把 `path` 加进 `.gitignore`。
+    pub fn ignore(&self, path: &str) -> Result<Call> {
+        let ignore = Write::IgnoreAdd(write::IgnoreAdd { path: path.into() });
+        self.write(ignore, Expect::default())
+    }
+
+    /// 提交暂存区。提交的是现在列着的这一份：在别处又暂存、取消暂存了就不提交（写前核对）。
+    /// 说明空着、没有暂存的改动（不是修改上次提交时）是错误，原话给人看。
+    pub fn commit(&self, message: &str, amend: bool, no_verify: bool) -> Result<Call> {
+        let message = message.trim();
+        if message.is_empty() {
+            bail!(tr("请先填写提交说明"));
+        }
+        let status = &self.snap.status;
+        if !amend && status.staged().next().is_none() {
+            bail!(tr("没有已暂存的改动"));
+        }
+        let expect = Expect {
+            staged: Some(write::staged_digest(
+                status.head.as_deref(),
+                status.entries.iter(),
+            )),
+            ..Default::default()
+        };
+        let commit = Write::Commit(write::Commit {
+            message: message.to_string(),
+            amend,
+            no_verify,
+        });
+        self.write(commit, expect)
+    }
+
+    /// 任意一个写：`method` 是写的方法，`params` 是它自己的字段（不带 `repo`、`expect`）；`guard` 时带上
+    /// 「HEAD 还是现在这样」的核对。参数不合这个方法的结构是错误。
+    pub fn write_call(&self, method: &str, params: Value, guard: bool) -> Result<Call> {
+        let mut full = params;
+        if let Value::Object(map) = &mut full {
+            map.insert("repo".into(), Value::String(self.path.clone()));
+        }
+        let Some(ask) = WriteAsk::parse(method, full, Vec::new()) else {
+            bail!("not a write: {method}");
+        };
+        let ask = ask?;
+        let expect = match guard {
+            true => self.head_expect(),
+            false => Expect::default(),
+        };
+        self.write(ask.write, expect)
+    }
+}
+
+/// [`RepoState::stage`] 的结果。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Staging {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call: Option<Call>,
+    /// 跳过的冲突文件
+    pub skipped: usize,
+}
+
+/// 丢弃之前要问的话，和确认框打开时要先调的 `repo.fingerprint`。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DiscardPlan {
+    pub title: String,
+    pub body: String,
+    /// 做完以后说的
+    pub done: String,
+    pub fingerprint: Call,
+    pub tracked: Vec<String>,
+    pub untracked: Vec<String>,
+}
+
+/// 确认以后交回来的。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct DiscardAsk {
+    #[serde(default)]
+    pub tracked: Vec<String>,
+    #[serde(default)]
+    pub untracked: Vec<String>,
+    pub token: String,
+}
+
+/// 这个文件在这一栏里算哪种改动；不在这一栏是 None。
+fn kind_in(entry: &Entry, area: Area) -> Option<Kind> {
+    match area {
+        Area::Unstaged => entry.unstaged,
+        Area::Staged => entry.staged,
+    }
+}
+
+fn file_row(entry: &Entry, area: Area) -> FileRow {
+    let kind = kind_in(entry, area).unwrap_or(Kind::Modified);
+    let (dir, name) = match entry.path.trim_end_matches('/').rsplit_once('/') {
+        Some((dir, name)) => (dir.to_string(), name.to_string()),
+        None => (String::new(), entry.path.trim_end_matches('/').to_string()),
+    };
+    FileRow {
+        path: entry.path.clone(),
+        // 改名前的路径只跟着已暂存的那一栏
+        old_path: match area {
+            Area::Staged => entry.orig_path.clone(),
+            Area::Unstaged => None,
+        },
+        name,
+        dir,
+        kind,
+        letter: kind.letter(),
+        submodule: entry.submodule,
+        partial: entry.staged.is_some() && entry.unstaged.is_some(),
+    }
+}
+
+/// 确认框里列的文件名：最多 8 个，再多写「等 N 个」。
+fn name_list(entries: &[&Entry]) -> String {
+    const SHOWN: usize = 8;
+    let mut text = (entries.iter().take(SHOWN))
+        .map(|entry| entry.path.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if entries.len() > SHOWN {
+        text.push('\n');
+        text.push_str(&fr_core::tf!("等 {count} 个文件", count = entries.len()));
+    }
+    text
+}
+
+/// 按 `/` 拆成树：先出现的排前面，目录排在它第一个分支的位置。
+fn tree<'a>(items: impl Iterator<Item = (&'a str, &'a Branch)>) -> Vec<Node> {
+    let mut roots: Vec<Node> = Vec::new();
+    for (path, branch) in items {
+        let mut level = &mut roots;
+        let mut prefix = String::new();
+        let mut parts = path.split('/').peekable();
+        while let Some(part) = parts.next() {
+            if parts.peek().is_none() {
+                level.push(Node {
+                    name: part.to_string(),
+                    full: branch.name.clone(),
+                    children: Vec::new(),
+                    branch: Some(branch.clone()),
+                    count: 0,
+                });
+                break;
+            }
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            let at = match level
+                .iter()
+                .position(|node| node.branch.is_none() && node.name == part)
+            {
+                Some(at) => at,
+                None => {
+                    level.push(Node {
+                        name: part.to_string(),
+                        full: prefix.clone(),
+                        children: Vec::new(),
+                        branch: None,
+                        count: 0,
+                    });
+                    level.len() - 1
+                }
+            };
+            level[at].count += 1;
+            level = &mut level[at].children;
+        }
+    }
+    roots
+}
+
+/// 贮藏列表里写的：`On main: 自己写的说明` 只留说明；git 自己写的（`WIP on main: …`）原样。
+fn stash_title(message: &str) -> String {
+    match message
+        .strip_prefix("On ")
+        .and_then(|rest| rest.split_once(": "))
+    {
+        Some((_, own)) if !own.trim().is_empty() => own.to_string(),
+        _ => message.to_string(),
+    }
+}
+
+/// 路径的最后一段。
+fn leaf(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed)
+}
+
+fn same_dir(a: &str, b: &str) -> bool {
+    let norm = |path: &str| path.trim_end_matches(['/', '\\']).replace('\\', "/");
+    norm(a) == norm(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fr_core::events::Topic;
+
+    fn entry(path: &str, staged: Option<Kind>, unstaged: Option<Kind>) -> Value {
+        json!({"kind": "file", "id": path, "data": {"path": path, "staged": staged, "unstaged": unstaged}})
+    }
+
+    fn branch(kind: &str, name: &str, current: bool) -> Value {
+        json!({"kind": kind, "id": name, "data": {"name": name, "target": "a1", "current": current}})
+    }
+
+    fn repo(items: Vec<Value>) -> RepoState {
+        let mut repo = RepoState::new("/src/mochi");
+        let event: Event = serde_json::from_value(json!({
+            "topic": "repo", "rev": 1, "snapshot": items,
+        }))
+        .unwrap();
+        assert_eq!(event.topic, Topic::Repo);
+        repo.apply(event).unwrap();
+        repo
+    }
+
+    fn sample() -> RepoState {
+        repo(vec![
+            json!({"kind": "head", "id": "", "data": {
+                "branch": "feat/home", "head": "9f3c2a1e0b5d", "upstream": "origin/feat/home", "ahead": 1,
+                "counts": {"staged": 2, "unstaged": 2, "untracked": 1, "conflicted": 1}, "changes": 5,
+            }}),
+            entry(
+                "src/pages/Home.tsx",
+                Some(Kind::Modified),
+                Some(Kind::Modified),
+            ),
+            entry("docs/notes.md", None, Some(Kind::Untracked)),
+            entry("src/login.ts", None, Some(Kind::Conflicted)),
+            json!({"kind": "file", "id": "src/new.css", "data": {
+                "path": "src/new.css", "orig_path": "src/old.css", "staged": "renamed",
+            }}),
+            branch("branch", "feat/home", true),
+            branch("branch", "feat/search", false),
+            branch("branch", "main", false),
+            branch("remote_branch", "origin/main", false),
+            branch("remote_branch", "origin/feat/home", false),
+            branch("remote_branch", "team/a/dev", false),
+            json!({"kind": "remote", "id": "origin", "data": {"url": "git@example.com:x/mochi.git", "head": "main"}}),
+            json!({"kind": "remote", "id": "team/a", "data": {}}),
+            json!({"kind": "tag", "id": "v1.0", "data": {"name": "v1.0", "target": "a1"}}),
+            json!({"kind": "stash", "id": "stash@{0}", "data": {
+                "selector": "stash@{0}", "target": "b2", "time": 1, "message": "On main: 另一种排法",
+            }}),
+            json!({"kind": "stash", "id": "stash@{1}", "data": {
+                "selector": "stash@{1}", "target": "b3", "time": 1, "message": "WIP on main: 1234abc 说明",
+            }}),
+        ])
+    }
+
+    #[test]
+    fn 头部写分支名或提交号() {
+        let head = sample().head();
+        assert!(head.ready && !head.detached);
+        assert_eq!(head.label, "feat/home");
+        let detached = repo(vec![
+            json!({"kind": "head", "id": "", "data": {"head": "9f3c2a1e0b5d"}}),
+        ]);
+        assert_eq!(detached.head().label, "9f3c2a1");
+        assert!(detached.head().detached);
+        assert!(!RepoState::new("/x").head().ready);
+    }
+
+    #[test]
+    fn 改动分两栏() {
+        let repo = sample();
+        let view = repo.changes("");
+        let names = |rows: &[FileRow]| rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&view.unstaged), ["Home.tsx", "notes.md", "login.ts"]);
+        assert_eq!(names(&view.staged), ["Home.tsx", "new.css"]);
+        assert_eq!(view.unstaged[0].dir, "src/pages");
+        assert!(view.unstaged[0].partial && view.staged[0].partial);
+        assert_eq!(view.unstaged[1].letter, "?");
+        assert_eq!(view.unstaged[2].letter, "U");
+        assert_eq!(view.staged[1].old_path.as_deref(), Some("src/old.css"));
+        assert_eq!(view.conflicted, 1);
+        // 过滤不分大小写，总数还是过滤前的
+        let filtered = repo.changes("HOME");
+        assert_eq!(names(&filtered.unstaged), ["Home.tsx"]);
+        assert_eq!((filtered.unstaged_total, filtered.staged_total), (3, 2));
+    }
+
+    #[test]
+    fn 分支拆成树() {
+        let view = sample().refs("");
+        assert_eq!(view.branches.len(), 2);
+        let feat = &view.branches[0];
+        assert_eq!(
+            (feat.name.as_str(), feat.full.as_str(), feat.count),
+            ("feat", "feat", 2)
+        );
+        assert_eq!(feat.children[0].full, "feat/home");
+        assert!(feat.children[0].branch.as_ref().unwrap().current);
+        assert_eq!(view.branches[1].name, "main");
+        // 远程名带 `/` 的照名单认
+        let remotes: Vec<(&str, usize)> = (view.remotes.iter())
+            .map(|r| (r.name.as_str(), r.children.len()))
+            .collect();
+        assert_eq!(remotes, [("origin", 2), ("team/a", 1)]);
+        assert_eq!(view.remotes[1].children[0].full, "team/a/dev");
+        assert_eq!(view.remotes[0].head.as_deref(), Some("main"));
+        assert_eq!(view.stashes[0].title, "另一种排法");
+        assert_eq!(view.stashes[1].title, "WIP on main: 1234abc 说明");
+        // 过滤：没有匹配的远程不列
+        let only = sample().refs("search");
+        assert_eq!(only.branches[0].children.len(), 1);
+        assert!(only.remotes.is_empty() && only.tags.is_empty());
+        assert_eq!(only.branch_total, 3);
+    }
+
+    #[test]
+    fn 暂存跳过冲突的() {
+        let repo = sample();
+        let all = repo.stage(&[]).unwrap();
+        assert_eq!(all.call.unwrap().params, json!({"repo": "/src/mochi"}));
+        let some = repo
+            .stage(&["src/login.ts".into(), "docs/notes.md".into()])
+            .unwrap();
+        assert_eq!(some.skipped, 1);
+        assert_eq!(some.call.unwrap().params["paths"], json!(["docs/notes.md"]));
+        // 只点一个冲突的：标记为已解决
+        let one = repo.stage(&["src/login.ts".into()]).unwrap();
+        assert_eq!((one.skipped, one.call.is_some()), (0, true));
+    }
+
+    #[test]
+    fn 取消暂存带上改名前的路径() {
+        let call = sample().unstage(&["src/new.css".into()]).unwrap();
+        assert_eq!(call.method, "repo.index.unstage");
+        assert_eq!(call.params["paths"], json!(["src/new.css", "src/old.css"]));
+    }
+
+    #[test]
+    fn 丢弃先问再核对内容() {
+        let repo = sample();
+        let plan = repo
+            .discard_plan(&[
+                "src/pages/Home.tsx".into(),
+                "docs/notes.md".into(),
+                "src/login.ts".into(),
+            ])
+            .unwrap();
+        assert_eq!(plan.tracked, ["src/pages/Home.tsx"]);
+        assert_eq!(plan.untracked, ["docs/notes.md"]);
+        assert_eq!(plan.fingerprint.method, "repo.fingerprint");
+        let call = repo
+            .discard(&DiscardAsk {
+                tracked: plan.tracked,
+                untracked: plan.untracked,
+                token: "t1".into(),
+            })
+            .unwrap();
+        assert_eq!(call.method, "repo.index.discard");
+        assert_eq!(call.params["expect"]["content"]["token"], "t1");
+        // 只有冲突的：没有可丢弃的
+        assert!(repo.discard_plan(&["src/login.ts".into()]).is_none());
+    }
+
+    #[test]
+    fn 提交核对暂存区() {
+        let repo = sample();
+        assert!(repo.commit("  ", false, false).is_err());
+        let call = repo.commit(" 首页改成单列\n", false, false).unwrap();
+        assert_eq!(call.method, "repo.commit.create");
+        assert_eq!(call.params["message"], "首页改成单列");
+        assert!(call.params["expect"]["staged"].is_string());
+        let empty = super::tests::repo(vec![entry("a", None, Some(Kind::Modified))]);
+        assert!(empty.commit("x", false, false).is_err());
+        assert!(empty.commit("x", true, false).is_ok());
+    }
+
+    #[test]
+    fn 读改动的参数() {
+        let repo = sample();
+        let untracked = repo
+            .diff_ask(Area::Unstaged, "docs/notes.md", None)
+            .unwrap();
+        assert_eq!(
+            (untracked.from, untracked.to),
+            (Some(End::Empty), End::Worktree)
+        );
+        let renamed = repo.diff_ask(Area::Staged, "src/new.css", Some(8)).unwrap();
+        assert_eq!(renamed.paths, ["src/new.css", "src/old.css"]);
+        assert_eq!((renamed.to, renamed.context), (End::Index, Some(8)));
+        assert!(repo.diff_ask(Area::Staged, "nope", None).is_err());
+    }
+
+    #[test]
+    fn 别的写照结构核对() {
+        let repo = sample();
+        let call = repo
+            .write_call("repo.branch.checkout", json!({"target": "main"}), true)
+            .unwrap();
+        assert_eq!(
+            call.params["expect"]["head"]["branch"],
+            "refs/heads/feat/home"
+        );
+        assert_eq!(call.params["target"], "main");
+        assert!(repo.write_call("repo.diff", json!({}), false).is_err());
+        assert!(
+            repo.write_call("repo.branch.checkout", json!({}), false)
+                .is_err()
+        );
+    }
+}
