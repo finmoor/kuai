@@ -6,6 +6,7 @@ import { ApiError, Disconnected, type Stream } from "./conn";
 import { t, tf } from "./i18n";
 import { connection, core, generation, go, tick, type Call } from "./state";
 import { confirm, fail, reason, say } from "./ui";
+import { track } from "./gitActivity";
 
 // ---------- 这台主机上的仓库 ----------
 
@@ -224,12 +225,19 @@ export interface OpEnd {
   push_unknown: boolean;
   stopped?: InProgress;
   kept_autostash: boolean;
+  /** 这次操作（活动记录里「查看输出」） */
+  op?: string;
 }
 
-interface Operation {
+export interface Operation {
   id: string;
   done?: boolean;
-  items: { state: string; progress?: string; steps?: { command: string; net?: boolean }[] }[];
+  items: {
+    target: string;
+    state: string;
+    progress?: string;
+    steps?: { command: string; net?: boolean; done?: boolean; code?: number; ms?: number; stdout?: string; stderr?: string; said?: string }[];
+  }[];
 }
 
 // ---------- 打开着的仓库 ----------
@@ -535,6 +543,7 @@ export async function write(label: string, what: Call, options: WriteOptions = {
   let failed: string | null = null;
   const seen = (op: Operation) => {
     last = op;
+    track(label, op);
     if (!options.live) return;
     const item = op.items[0];
     busy.value = {
@@ -561,7 +570,7 @@ export async function write(label: string, what: Call, options: WriteOptions = {
     if (!options.quiet) say({ title: tf("{label}失败", { label }), text: failed });
     return ended({ title: tf("{label}失败", { label }), hint: failed });
   }
-  const end = JSON.parse(op_end(label, JSON.stringify(last), options.push ?? false)) as OpEnd;
+  const end = { ...(JSON.parse(op_end(label, JSON.stringify(last), options.push ?? false)) as OpEnd), op: (last as Operation | null)?.id };
   // 遇到冲突停下了：不算失败，回到「本地修改」，怎么解决、继续，横幅里写着
   if (end.stopped && !end.ok && !end.changed && !end.cancelled) {
     go(gitUrl(repoPath.value));

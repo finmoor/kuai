@@ -835,6 +835,8 @@
   "位置：仓库根目录": "Location: repository root",
   "使用磁盘版本": "Use version on disk",
   "使用主机上的版本": "Use version on host",
+  "仅记录此浏览器中修改仓库或联网的命令，刷新页面后清空。": "Only commands from this browser that change the repository or use the network are listed. Cleared when the page reloads.",
+  "「其他」仅支持打开仓库首页。": "\u201cOther\u201d can only open the repository home page.",
   "已添加的手机": "Added phones",
   "手机经此主机访问全部主机；此主机关机或睡眠时无法访问。": "Phones reach all hosts through this host. They cannot connect while it is off or asleep.",
   "手机连接此主机的地址": "Address phones use to reach this host",

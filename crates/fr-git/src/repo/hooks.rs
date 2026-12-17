@@ -360,7 +360,7 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         // 照这次推送的参数写推的是什么：推别的分支、标签、删远程分支的都写明
-        let what = push_summary(&push, branch.as_deref());
+        let what = push.summary(branch.as_deref());
         let description = tf!(
             "仅本次跳过 pre-push 钩子（--no-verify），重新推送：{what}。",
             what
@@ -571,47 +571,6 @@ fn pushed_sources(push: &write::Push) -> impl Iterator<Item = &str> {
         .filter(|src| !src.is_empty())
 }
 
-/// 一次推送推的是什么，给人看：每个远程一段，「main → origin」「删除 origin 的 x」「全部标签 → origin」。
-/// 没写引用的是按 Git 配置推当前分支。
-fn push_summary(push: &write::Push, branch: Option<&str>) -> String {
-    let short = |r: &str| {
-        let r = r.trim_start_matches('+');
-        (r.strip_prefix("refs/heads/")
-            .or_else(|| r.strip_prefix("refs/tags/")))
-        .unwrap_or(r)
-        .to_string()
-    };
-    let mut parts: Vec<String> = Vec::new();
-    for to in &push.to {
-        let remote = to.remote.as_str();
-        if to.refs.is_empty() && !to.tags {
-            parts.push(match branch {
-                Some(branch) => tf!("{src} → {remote}", src = branch, remote),
-                None => tf!("当前分支 → {remote}", remote),
-            });
-        }
-        for spec in &to.refs {
-            let (src, dst) = spec.split_once(':').unwrap_or((spec, spec));
-            parts.push(match src.is_empty() {
-                true => tf!("删除 {remote} 的 {name}", remote, name = short(dst)),
-                false if short(src) == short(dst) => {
-                    tf!("{src} → {remote}", src = short(src), remote)
-                }
-                false => tf!(
-                    "{src} → {remote} 的 {name}",
-                    src = short(src),
-                    remote,
-                    name = short(dst)
-                ),
-            });
-        }
-        if to.tags {
-            parts.push(tf!("全部标签 → {remote}", remote));
-        }
-    }
-    parts.join(tr("；"))
-}
-
 fn looks_like_hook(detail: &str) -> bool {
     let rejected = detail.contains("[rejected]") || detail.contains("[remote rejected]");
     let fatal = detail
@@ -652,7 +611,7 @@ fn fix_rows(impact: fr_core::repo::Impact) -> Vec<FixRow> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fix_rows, looks_like_hook, push_summary, pushed_sources};
+    use super::{fix_rows, looks_like_hook, pushed_sources};
     use fr_core::repo::{CommitRow, Impact, ImpactCommit};
 
     #[test]
@@ -677,7 +636,7 @@ mod tests {
             no_verify: false,
         };
         assert_eq!(
-            push_summary(&push, Some("main")),
+            push.summary(Some("main")),
             "feat → origin；删除 origin 的 old；全部标签 → up"
         );
         assert_eq!(
@@ -691,7 +650,7 @@ mod tests {
             }],
             no_verify: false,
         };
-        assert_eq!(push_summary(&plain, Some("main")), "main → origin");
+        assert_eq!(plain.summary(Some("main")), "main → origin");
     }
 
     #[test]
