@@ -633,12 +633,65 @@ pub fn request(
             probe(&serde_json::from_value::<Probe>(params)?)?;
             serde_json::json!({})
         }
+        m::PAIR_ADDRESSES => serde_json::to_value(addresses(&serde_json::from_value(params)?))?,
         m::PHONE_LIST => serde_json::to_value(phones(origin, stopped)?)?,
         m::PHONE_REMOVE => {
             let remove = serde_json::from_value::<pair::Remove>(params)?;
             serde_json::to_value(remove_phone(&remove.key, origin, stopped)?)?
         }
         _ => bail!("unknown method {method}"),
+    })
+}
+
+/// `pair.addresses`：这台电脑给手机连的地址（各自试连本机的 sshd）、跳板机候选解析出来的地址、填的
+/// 地址是不是内网的（网页端用，见 [`pair::Addresses`]）。试连要等到超时（3 秒），各个一起试。
+pub fn addresses(ask: &pair::Addresses) -> pair::AddressesReply {
+    use pair::{Address, Resolved, Spot};
+    let resolved = |address: Address| Resolved {
+        private: pair::private_host(&address.host, address.port),
+        address,
+    };
+    std::thread::scope(|scope| {
+        let local = ask.local.then(|| {
+            scope.spawn(|| {
+                let listed = pair::local_addresses();
+                std::thread::scope(|inner| {
+                    let tries: Vec<_> = (listed.iter())
+                        .map(|(address, _)| inner.spawn(|| pair::reachable(&address.with_port())))
+                        .collect();
+                    (listed.iter().zip(tries))
+                        .map(|((address, name), open)| Spot {
+                            address: address.clone(),
+                            name: name.clone(),
+                            open: open.join().unwrap_or(false),
+                            private: (address.host.parse::<std::net::IpAddr>())
+                                .is_ok_and(pair::private_ip),
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+        });
+        let lookups: Vec<_> = (ask.resolve.iter())
+            .map(|destination| scope.spawn(move || pair::resolve(destination).map(resolved)))
+            .collect();
+        let checked = (ask.check.as_deref().and_then(Address::parse)).map(|address| {
+            scope.spawn(move || {
+                let open = pair::reachable(&address.with_port());
+                (resolved(address), open)
+            })
+        });
+        let (checked, open) = match checked.map(|job| job.join()) {
+            Some(Ok((checked, open))) => (Some(checked), open),
+            _ => (None, false),
+        };
+        pair::AddressesReply {
+            local: local.and_then(|job| job.join().ok()).unwrap_or_default(),
+            resolved: (lookups.into_iter())
+                .map(|job| job.join().ok().flatten())
+                .collect(),
+            checked,
+            open,
+        }
     })
 }
 
