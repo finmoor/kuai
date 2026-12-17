@@ -213,7 +213,7 @@ export function WebSection() {
             onClick={() => void toggle(!view.enabled)}
           />
         </div>
-        <div class="drow">
+        <div class="drow stack">
           <span class="dmain">
             <b>{t("地址")}</b>
             <small class={view.address_bad ? "warn" : ""}>{view.address_note}</small>
@@ -242,7 +242,7 @@ export function WebSection() {
             onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
           />
         </div>
-        <div class="drow">
+        <div class="drow stack">
           <span class="dmain">
             <b>{t("外部地址")}</b>
             <small>{t("经反向代理访问时填写。")}</small>
