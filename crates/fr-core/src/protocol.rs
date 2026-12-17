@@ -1622,6 +1622,10 @@ pub struct SshImportRead {
     /// 带上密码、私钥（别处应用时要转交）
     #[serde(default, skip_serializing_if = "is_false")]
     pub secrets: bool,
+    /// 密码、私钥留在这台，给出去的不带，在这台应用时取回（网页读的；见
+    /// [`crate::ssh_import::Batch::hold`]）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hold: bool,
 }
 
 /// 选的一个文件。

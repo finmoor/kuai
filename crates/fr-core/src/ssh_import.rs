@@ -19,6 +19,11 @@ use crate::store::{
 
 /// 读的文件最大这么大
 pub const FILE_MAX: u64 = 16 << 20;
+/// 选的文件夹最多读这么多个文件、这么深、一共这么大（编成 base64 后一行消息放得下，见
+/// [`crate::protocol`] 的一行上限）
+pub const FILES_MAX: usize = 4096;
+pub const DEPTH_MAX: usize = 8;
+pub const TOTAL_MAX: u64 = 44 << 20;
 
 /// 从哪读：九种程序保存的会话，三种文件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -60,6 +65,32 @@ impl Source {
 
     pub fn is_file(self) -> bool {
         Self::FILES.contains(&self)
+    }
+
+    /// 选文件时选文件夹（会话一个文件一个的程序）。
+    pub fn folder(self) -> bool {
+        matches!(
+            self,
+            Source::Xshell | Source::Securecrt | Source::Finalshell
+        )
+    }
+
+    /// 来源列表里的小方块：缩写和颜色（RGB）。
+    pub fn badge(self) -> (&'static str, u32) {
+        match self {
+            Source::Openssh => ("SSH", 0x94a3b8),
+            Source::Xshell => ("Xs", 0xfb923c),
+            Source::Putty => ("Pu", 0x60a5fa),
+            Source::Mobaxterm => ("Mx", 0x4ade80),
+            Source::Securecrt => ("Cr", 0xa78bfa),
+            Source::Finalshell => ("Fs", 0x38bdf8),
+            Source::Windterm => ("Wt", 0xf472b6),
+            Source::Tabby => ("Tb", 0xfacc15),
+            Source::Winscp => ("Ws", 0x2dd4bf),
+            Source::Electerm => ("el", 0x86efac),
+            Source::Csv => ("CSV", 0x94a3b8),
+            Source::Kuai => ("K", 0x8aaaff),
+        }
     }
 
     /// 给人看的名称：程序名不译。
@@ -123,6 +154,9 @@ pub struct Candidate {
     /// 默认勾上：托管平台的（`User git`）、已经有的、跳板没了的不勾
     #[serde(default)]
     pub on: bool,
+    /// 密码、私钥留在读的那台（[`Batch::hold`]）时，这一台在留下的那批里是第几个
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<usize>,
     /// 原来经跳板机连接，导入后跳板没了、会改走直连（多级跳板、`ProxyCommand` 不保留；跳板机不在
     /// 主机表、这一批里）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -191,6 +225,9 @@ pub struct Batch {
     /// Kuai 文件里的快捷命令
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub snippets: Vec<Snippet>,
+    /// 密码、私钥留在读的那台 kuaid（网页读的），应用时按这个取回（[`Batch::restore`]）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<String>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -198,6 +235,49 @@ fn is_zero(n: &usize) -> bool {
 }
 
 impl Batch {
+    /// 密码、私钥留在这台（记在 `id` 下）：给出去的这批不带，各台记着在留下的那批里的位置。
+    pub fn held(&self, id: &str) -> Self {
+        let mut out = self.clone().without_secrets();
+        for (at, item) in out.items.iter_mut().enumerate() {
+            item.held = Some(at);
+        }
+        out.hold = Some(id.to_string());
+        out
+    }
+
+    /// 从留下的那批（`held`）取回密码、私钥：密码只给还要（`has_password`、没带密码）的，私钥按指纹对，
+    /// 只给还带着这把密钥、没带私钥的。
+    pub fn restore(&mut self, held: &Batch) {
+        let privates: BTreeMap<&str, &str> =
+            (held.items.iter().filter_map(|item| item.key.as_ref()))
+                .chain(held.groups.iter().filter_map(|group| group.key.as_ref()))
+                .filter_map(|key| Some((key.fingerprint.as_str(), key.private.as_deref()?)))
+                .filter(|(fingerprint, _)| !fingerprint.is_empty())
+                .collect();
+        let fill = |key: &mut Option<ImportKey>| {
+            if let Some(key) = key.as_mut().filter(|key| key.private.is_none())
+                && let Some(private) = privates.get(key.fingerprint.as_str())
+            {
+                key.private = Some(private.to_string());
+            }
+        };
+        for item in &mut self.items {
+            let kept = (item.held).and_then(|at| held.items.get(at));
+            if item.has_password
+                && item.password.is_none()
+                && let Some(kept) = kept
+            {
+                item.password = kept.password.clone();
+            }
+            fill(&mut item.key);
+            item.held = None;
+        }
+        for group in &mut self.groups {
+            fill(&mut group.key);
+        }
+        self.hold = None;
+    }
+
     /// 去掉密码、私钥（命令行列出来、只看数量时）。
     pub fn without_secrets(mut self) -> Self {
         for item in &mut self.items {

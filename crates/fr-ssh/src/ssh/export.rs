@@ -1,10 +1,10 @@
 //! 「导出」对话框：范围（全部、所在分组、已选）、格式（Kuai 文件、OpenSSH 配置、CSV）、带哪些。含密码、
 //! 密钥只能导出为 Kuai 文件，须设口令。由窗口那台的 kuaid 写好（`ssh.export`），在这台电脑上选存到哪。
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use fr_core::protocol::{ExportFormat, SshExportAsk};
+use fr_core::ssh_export::{self, PARTS, Part};
 use fr_core::store::Store;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::input::Input;
@@ -20,24 +20,6 @@ enum Scope {
     /// 主机页选中的几台
     Picked,
 }
-
-/// 带哪几样。
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Part {
-    Groups,
-    Snippets,
-    Forwards,
-    Passwords,
-    Keys,
-}
-
-const PARTS: [Part; 5] = [
-    Part::Groups,
-    Part::Snippets,
-    Part::Forwards,
-    Part::Passwords,
-    Part::Keys,
-];
 
 pub(super) struct ExportDialog {
     app: Entity<AppState>,
@@ -154,62 +136,19 @@ impl ExportDialog {
         let store = self.store(cx);
         match scope {
             Scope::All => store.hosts.iter().map(|host| host.id.clone()).collect(),
-            Scope::Group(id) => {
-                let tree = store.group_tree();
-                let under = tree.subtree(id);
-                (store.hosts.iter())
-                    .filter(|host| host.group.as_deref().is_some_and(|id| under.contains(&id)))
-                    .map(|host| host.id.clone())
-                    .collect()
-            }
+            Scope::Group(id) => ssh_export::group_hosts(store, id),
             Scope::Picked => self.picks.clone(),
         }
     }
 
     /// 这种格式能带的。
     fn allowed(&self, part: Part) -> bool {
-        match self.format {
-            ExportFormat::Kuai => true,
-            ExportFormat::Openssh => matches!(part, Part::Forwards | Part::Keys),
-            ExportFormat::Csv => part == Part::Groups,
-        }
+        ssh_export::allowed(self.format, part)
     }
 
     /// 范围里各样有几个。
     fn count(&self, part: Part, hosts: &[String], cx: &App) -> usize {
-        let store = self.store(cx);
-        let ids: BTreeSet<&str> = hosts.iter().map(String::as_str).collect();
-        let mine = || {
-            store
-                .hosts
-                .iter()
-                .filter(|host| ids.contains(host.id.as_str()))
-        };
-        match part {
-            Part::Groups => {
-                let tree = store.group_tree();
-                let groups: BTreeSet<&str> = (mine().filter_map(|host| host.group.as_deref()))
-                    .flat_map(|id| tree.chain(id))
-                    .map(|group| group.id.as_str())
-                    .collect();
-                groups.len()
-            }
-            Part::Snippets => store.snippets.len(),
-            Part::Forwards => (store.forwards.iter())
-                .filter(|forward| ids.contains(forward.host.as_str()))
-                .count(),
-            Part::Passwords => self
-                .saved
-                .iter()
-                .filter(|id| ids.contains(id.as_str()))
-                .count(),
-            Part::Keys => {
-                let keys: BTreeSet<String> = (mine())
-                    .filter_map(|host| store.resolved(&host.id).and_then(|host| host.key))
-                    .collect();
-                keys.len()
-            }
-        }
+        ssh_export::count(self.store(cx), part, hosts, &self.saved)
     }
 
     /// 勾着、这种格式能带、范围里有的。
@@ -219,8 +158,8 @@ impl ExportDialog {
 
     /// 要设口令：Kuai 文件带了密码、密钥。
     fn secret(&self, hosts: &[String], cx: &App) -> bool {
-        self.format == ExportFormat::Kuai
-            && (self.included(Part::Passwords, hosts, cx) || self.included(Part::Keys, hosts, cx))
+        let has = |part| self.included(part, hosts, cx);
+        ssh_export::secret(self.format, has(Part::Passwords), has(Part::Keys))
     }
 
     /// 「导出…」：窗口那台写好，在这台选存到哪。
@@ -372,13 +311,6 @@ impl Render for ExportDialog {
                 )),
             );
         }
-        let names = [
-            tr("分组"),
-            tr("快捷命令"),
-            tr("端口转发"),
-            tr("密码"),
-            tr("密钥"),
-        ];
         let mut parts = h_flex().flex_wrap().gap_x(px(24.)).gap_y(px(8.));
         for (at, part) in PARTS.into_iter().enumerate() {
             let n = self.count(part, &hosts, cx);
@@ -391,7 +323,7 @@ impl Render for ExportDialog {
                 .when(!usable, |el| el.opacity(0.45))
                 .when(usable, |el| el.cursor_pointer())
                 .child(super::import::check_box(Some(on), cx))
-                .child(names[at])
+                .child(part.label())
                 .child(div().text_color(muted).child(n.to_string()))
                 .when(usable, |el| {
                     el.on_click(cx.listener(move |this, _, _, cx| {

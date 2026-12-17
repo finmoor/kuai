@@ -407,10 +407,51 @@ pub fn read(ask: &SshImportRead, store: &Store) -> Result<Batch> {
     let mut batch = load(ask.source, files.as_ref(), &ask.passphrase)?.unwrap_or_default();
     resolve_keys(&mut batch);
     ssh_import::settle(&mut batch.items, store);
-    Ok(match ask.secrets {
-        true => batch,
-        false => batch.without_secrets(),
+    Ok(match (ask.hold, ask.secrets) {
+        (true, _) => hold(batch),
+        (false, true) => batch,
+        (false, false) => batch.without_secrets(),
     })
+}
+
+/// 留下的批次（[`Batch::held`]）：留多久、最多留几批。
+const HOLD_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+const HOLDS: usize = 8;
+
+static HELD: std::sync::Mutex<Vec<(String, std::time::Instant, Batch)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// 密码、私钥留在这里，给出去的不带。
+fn hold(batch: Batch) -> Batch {
+    let id = fr_core::askpass::random_token();
+    let out = batch.held(&id);
+    let mut held = HELD.lock().unwrap_or_else(|err| err.into_inner());
+    held.retain(|(_, at, _)| at.elapsed() < HOLD_FOR);
+    if held.len() >= HOLDS {
+        held.remove(0);
+    }
+    held.push((id, std::time::Instant::now(), batch));
+    out
+}
+
+/// 应用前取回留下的密码、私钥（`batch.hold`）；过期了（或这台重启过）报错，要重新读。
+pub fn restore(batch: &mut Batch) -> Result<()> {
+    let Some(id) = batch.hold.clone() else {
+        return Ok(());
+    };
+    let held = HELD.lock().unwrap_or_else(|err| err.into_inner());
+    let found = (held.iter()).find(|(have, at, _)| *have == id && at.elapsed() < HOLD_FOR);
+    let Some((_, _, kept)) = found else {
+        bail!(tr("读取的结果已过期，请重新读取"));
+    };
+    batch.restore(kept);
+    Ok(())
+}
+
+/// 应用成功了：留下的不要了。
+pub fn release(id: &str) {
+    let mut held = HELD.lock().unwrap_or_else(|err| err.into_inner());
+    held.retain(|(have, _, _)| have != id);
 }
 
 /// 私钥：文件读出来（`.ppk` 转成 OpenSSH 的格式），认出类型、指纹、公钥；读不了、认不出的不要。

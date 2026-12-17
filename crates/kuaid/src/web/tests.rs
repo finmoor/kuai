@@ -427,7 +427,6 @@ fn 接口经_websocket_通_名单以外的方法不收() {
         "daemon.logon",
         "host.forward",
         "ssh.key.read",
-        "ssh.export",
         "net.open",
         "scope.open",
     ] {
@@ -436,6 +435,53 @@ fn 接口经_websocket_通_名单以外的方法不收() {
         assert_eq!(error.code, ErrorCode::Denied, "{method}");
     }
     assert!(host.shared.web.enabled());
+    // 导入读出来不带密码、私钥，导出不带密码
+    let csv = fr_core::b64::encode(
+        "名称,主机地址,端口,用户名,分组\nweb,198.51.100.1,22,root,生产\n".as_bytes(),
+    );
+    let file = json!([{ "path": "hosts.csv", "data": csv }]);
+    for (method, params) in [
+        (
+            "ssh.import.read",
+            json!({ "source": "csv", "files": file, "secrets": true }),
+        ),
+        (
+            "ssh.export",
+            json!({ "format": "kuai", "hosts": [], "passwords": true }),
+        ),
+        (
+            "ssh.export",
+            json!({ "format": "kuai", "hosts": [], "keys": true }),
+        ),
+    ] {
+        let denied = api.call(method, params);
+        let error = denied.error.unwrap_or_else(|| panic!("{method} 没被拦下"));
+        assert_eq!(error.code, ErrorCode::Denied, "{method}");
+    }
+    // 留在 kuaid 读：给回一批，带着留下的编号，应用时取回
+    let read = api.call(
+        "ssh.import.read",
+        json!({ "source": "csv", "files": file, "hold": true }),
+    );
+    let batch = read.result.clone().unwrap_or_else(|| panic!("{read:?}"));
+    assert!(batch["hold"].is_string(), "{batch}");
+    assert_eq!(batch["items"][0]["held"], json!(0));
+    let done = api.call("ssh.import.apply", batch);
+    assert_eq!(done.error, None, "{done:?}");
+    assert_eq!(done.result.unwrap()["added"], json!(1));
+    let hosts = host.shared.workspaces.get().hosts;
+    assert_eq!(
+        hosts
+            .iter()
+            .map(|host| host.name.as_str())
+            .collect::<Vec<_>>(),
+        ["web"]
+    );
+    let export = api.call(
+        "ssh.export",
+        json!({ "format": "csv", "hosts": [hosts[0].id], "groups": true }),
+    );
+    assert_eq!(export.error, None, "{export:?}");
 
     // 移除这个浏览器：连着的断开，Cookie 不再认
     let id = host.shared.web.status().browsers[0].id.clone();

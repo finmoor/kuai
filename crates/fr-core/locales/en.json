@@ -4657,6 +4657,8 @@
   "经反向代理访问时的外部地址，例如 https://kuai.example.com": "External address when behind a reverse proxy, e.g. https://kuai.example.com",
   "编号，或唯一的名称": "ID, or a unique name",
   "网页端无法执行此操作": "Not available in the web app",
+  "读取的结果已过期，请重新读取": "The read results have expired. Read again.",
+  "网页端不导出密码和私钥": "The web app does not export passwords or private keys.",
   "网页访问未开启": "Web access is off",
   "网页访问的状态、已登录的浏览器": "Web access status and signed-in browsers",
   "网页访问：在浏览器中使用此主机的 Kuai": "Web access: use Kuai on this host from a browser",

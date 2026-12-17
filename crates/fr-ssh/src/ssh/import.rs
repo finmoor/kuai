@@ -15,10 +15,6 @@ use gpui_kit::component::menu::DropdownMenu as _;
 
 use super::*;
 
-/// 选的文件夹最多读这么多个文件、一共这么大
-const FILES: usize = 4096;
-const TOTAL: u64 = 64 << 20;
-
 /// 导入后的分组。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Grouping {
@@ -136,7 +132,7 @@ fn read_picked(path: &Path) -> Result<Vec<ImportFile>, String> {
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            if kind.is_dir() && depth < 8 {
+            if kind.is_dir() && depth < ssh_import::DEPTH_MAX {
                 stack.push((entry.path(), rel, depth + 1));
                 continue;
             }
@@ -144,7 +140,7 @@ fn read_picked(path: &Path) -> Result<Vec<ImportFile>, String> {
             if !kind.is_file() || size > ssh_import::FILE_MAX {
                 continue;
             }
-            if out.len() >= FILES || total + size > TOTAL {
+            if out.len() >= ssh_import::FILES_MAX || total + size > ssh_import::TOTAL_MAX {
                 return Ok(out);
             }
             total += size;
@@ -163,32 +159,6 @@ fn kuai_locked(files: &[ImportFile]) -> bool {
         return false;
     };
     ssh_import::kuai_encrypted(&data)
-}
-
-/// 左栏来源的小方块：缩写和颜色。
-fn badge(source: Source) -> (&'static str, u32) {
-    match source {
-        Source::Openssh => ("SSH", 0x94a3b8),
-        Source::Xshell => ("Xs", 0xfb923c),
-        Source::Putty => ("Pu", 0x60a5fa),
-        Source::Mobaxterm => ("Mx", 0x4ade80),
-        Source::Securecrt => ("Cr", 0xa78bfa),
-        Source::Finalshell => ("Fs", 0x38bdf8),
-        Source::Windterm => ("Wt", 0xf472b6),
-        Source::Tabby => ("Tb", 0xfacc15),
-        Source::Winscp => ("Ws", 0x2dd4bf),
-        Source::Electerm => ("el", 0x86efac),
-        Source::Csv => ("CSV", 0x94a3b8),
-        Source::Kuai => ("K", 0x8aaaff),
-    }
-}
-
-/// 选文件时选文件夹的来源（会话一个文件一个）。
-fn wants_folder(source: Source) -> bool {
-    matches!(
-        source,
-        Source::Xshell | Source::Securecrt | Source::Finalshell
-    )
 }
 
 /// 勾选框：勾上、部分勾上（None）、没勾。
@@ -421,6 +391,7 @@ impl ImportDialog {
             files,
             passphrase: self.passphrase.read(cx).value().to_string(),
             secrets: true,
+            hold: false,
         };
         self.turn += 1;
         let turn = self.turn;
@@ -455,7 +426,7 @@ impl ImportDialog {
 
     /// 「选择文件…」：在这台电脑上选文件（会话一个文件一个的程序选文件夹）。
     fn pick_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let folder = wants_folder(self.source);
+        let folder = self.source.folder();
         let prompt = match folder {
             true => tf!("选择 {s} 的会话文件夹", s = self.source.label()),
             false => tf!("选择 {s} 的文件", s = self.source.label()),
@@ -729,7 +700,7 @@ impl ImportDialog {
             let on = self.source == source;
             let count = counts.get(&source).copied();
             let missing = !source.is_file() && scanned && count.is_none();
-            let (text, color) = badge(source);
+            let (text, color) = source.badge();
             let color: Hsla = match missing {
                 true => dim,
                 false => rgb(color).into(),
