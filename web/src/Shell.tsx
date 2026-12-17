@@ -13,7 +13,7 @@ import { NewPage } from "./New";
 import { announce, badge, type WaitingRow } from "./notify";
 import { RepoTabs } from "./RepoTabs";
 import { nameOf, pathOf } from "./gitState";
-import { SettingsPage } from "./Settings";
+import { SettingsPage, SettingsSide } from "./Settings";
 import { ManagePage, ManageSide, manageListing } from "./Manage";
 import { AddHostDialog } from "./ManageConn";
 import { SshPage, SshSide } from "./SshPage";
@@ -29,6 +29,7 @@ import {
   groups,
   held,
   link,
+  narrow,
   parse,
   reconnect,
   revealGroup,
@@ -87,6 +88,12 @@ export function Shell(props: { me: Me }) {
         event.preventDefault();
         toggleSide();
       }
+      // Ctrl+, 打开、关上设置（同电脑版）
+      if (event.ctrlKey && !event.shiftKey && !event.altKey && event.key === ",") {
+        event.preventDefault();
+        if (route.value.page === "settings") closeAdmin();
+        else go("/settings");
+      }
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
@@ -109,6 +116,8 @@ export function Shell(props: { me: Me }) {
           <SshSide at={at} />
         ) : at.page === "manage" ? (
           <ManageSide at={at} />
+        ) : at.page === "settings" ? (
+          <SettingsSide me={props.me} />
         ) : (
           <Side at={at} />
         )}
@@ -130,6 +139,7 @@ function listing(at: Route): boolean {
   if (at.page === "git") return !at.repo;
   if (at.page === "files") return !at.path;
   if (at.page === "manage") return manageListing(at);
+  if (at.page === "settings") return narrow.value && !at.section;
   return false;
 }
 
@@ -574,12 +584,16 @@ function Main(props: { at: Route; me: Me }) {
       return <ManagePage at={at} />;
     default:
       return (
+        // 没选中会话（同电脑版）：终端图标和「新建会话」
         <div class="empty home">
-          {groups.value.length === 0 && link.value.phase === "live" && (
-            <button class="btn pri" onClick={() => go("/new")}>
-              <Icon name="pen" />
-              {t("新建会话")}
-            </button>
+          {link.value.phase === "live" && (
+            <div class="hnew">
+              <Icon name="term" />
+              <button class="btn pri" onClick={() => go("/new")}>
+                <Icon name="plus" />
+                {t("新建会话")}
+              </button>
+            </div>
           )}
         </div>
       );

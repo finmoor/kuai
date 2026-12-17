@@ -5,6 +5,7 @@ import type { Attached, ModelView, ModeView } from "./chat-types";
 import { readImages, Thumbs } from "./Chat";
 import { effort_name } from "./core/fr_web";
 import { Avatar } from "./Head";
+import { statusOf } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { toolIcon } from "./Shell";
@@ -227,16 +228,35 @@ export function NewPage(props: { dir?: string }) {
           }}
         />
         <div class="row">
+          {asChat && (
+            <label class="ib clip" title={t("添加图片或文件")}>
+              <Icon name="clip" />
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                hidden
+                onChange={(event) => {
+                  const files = event.currentTarget.files;
+                  if (files?.length) void readImages(files).then((more) => setImages((now) => [...now, ...more]));
+                  event.currentTarget.value = "";
+                }}
+              />
+            </label>
+          )}
           <span class="seg">
             <button class={asChat ? "on" : ""} disabled={!chosen?.chat} onClick={() => setChat(true)}>
+              <Icon name="chat" />
               {t("对话")}
             </button>
             <button class={asChat ? "" : "on"} onClick={() => setChat(false)}>
+              <Icon name="term" />
               {t("终端")}
             </button>
           </span>
+          <span class="sp" />
           <Popup
-            align="left"
+            align="right"
             button={(isOpen, toggle) => (
               <button class={`chipb ${isOpen ? "on" : ""}`} onClick={toggle}>
                 <Icon name={icon.name} class={icon.class} />
@@ -277,21 +297,21 @@ export function NewPage(props: { dir?: string }) {
               </>
             )}
           </Popup>
-          <span class="sp" />
           <ModelPicker models={models} pick={pick} chat={asChat} onPick={setPick} />
           <button class="send on" title={t("开始（Enter）")} disabled={busy} onClick={() => void start()}>
             {busy ? <i class="spin sm" /> : <Icon name="up" />}
           </button>
         </div>
       </div>
+      {/* 卡片下面：在哪个仓库或目录（同电脑版 `render_where`）：仓库写分支，目录写完整路径，都不选是临时会话 */}
       <div class="loc">
         <Popup
           align="left"
           class="repos"
           button={(isOpen, toggle) => (
-            <button class={`chipb ${isOpen ? "on" : ""}`} title={dir} onClick={toggle}>
-              {repo ? <Avatar name={repo.name} kind="repo" /> : <Icon name="folder" />}
-              {repo ? repo.name : dir ? dir : t("不选仓库")}
+            <button class={`where ${isOpen ? "on" : ""}`} title={t("仓库或目录")} onClick={toggle}>
+              {repo ? <Avatar name={repo.name} kind="repo" /> : dir ? <Icon name="folder" /> : <i class="tchip" />}
+              {repo ? repo.name : dir ? (dir.split(/[\\/]/).filter(Boolean).pop() ?? dir) : t("临时会话")}
               <Icon name="down" class="cv" />
             </button>
           )}
@@ -309,6 +329,13 @@ export function NewPage(props: { dir?: string }) {
             />
           )}
         </Popup>
+        {!repo && <span class="tail">{dir || t("主机临时目录")}</span>}
+        {repo && statusOf(repo.path)?.branch && (
+          <span class="tail">
+            <Icon name="branch" />
+            {statusOf(repo.path)?.branch}
+          </span>
+        )}
       </div>
     </div>
   );

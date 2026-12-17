@@ -53,12 +53,26 @@ function TaskList() {
           </button>
           {t("定时任务")}
           <span class="sp" />
-          <button class="btn" disabled={!connection()} onClick={() => go("/tasks?new")}>
-            <Icon name="plus" />
-            {t("新建任务")}
-          </button>
+          {list.length > 0 && (
+            <button class="btn pri" disabled={!connection()} onClick={() => go("/tasks?new")}>
+              <Icon name="plus" />
+              {t("新建任务")}
+            </button>
+          )}
         </h3>
-        {list.length === 0 && <div class="none big">{t("暂无定时任务")}</div>}
+        {/* 空的（同电脑版）：时钟、一句说明、「新建任务」 */}
+        {list.length === 0 && (
+          <div class="tempty">
+            <Icon name="clock" />
+            <b>{t("暂无定时任务")}</b>
+            <span>{t("主机按计划在终端运行程序并发送提示词，无需打开 Kuai。")}</span>
+            <button class="btn pri" disabled={!connection()} onClick={() => go("/tasks?new")}>
+              <Icon name="plus" />
+              {t("新建任务")}
+            </button>
+            {!connection() && <small>{t("连接主机后才能新建任务。")}</small>}
+          </div>
+        )}
         {list.map((task) => {
           const icon = toolIcon(task.tool);
           const last = task.runs[0];

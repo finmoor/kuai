@@ -602,7 +602,7 @@ export type Route =
   | { page: "new"; dir?: string }
   | { page: "tasks"; task?: string; run?: string; edit?: boolean }
   | { page: "archive"; id?: string }
-  | { page: "settings" }
+  | { page: "settings"; section?: string }
   /** Git 页：`repo` 是仓库在网址里的写法（见 git.ts 的 `slugOf`）；没有是 Git 的首页（窄屏上的左栏） */
   | { page: "git"; repo?: string; view: GitView; commit?: string; file?: string; rev?: string }
   /** 文件页：`repo` 同 Git 页，`path` 是仓库里的文件（相对仓库根） */
@@ -635,7 +635,7 @@ export function parse(address: string): Route {
     case "archive":
       return { page: "archive", id: parts[1] };
     case "settings":
-      return { page: "settings" };
+      return { page: "settings", section: parts[1] };
     case "git":
       // `/git/<仓库>` 本地修改，`/git/<仓库>/log` 所有提交，`/git/<仓库>/commit/<提交>` 选中一个提交
       // `/git/<仓库>/file/<路径>?commit=<提交>` 文件历史，`/git/<仓库>/blame/<路径>?rev=<版本>` 逐行追溯；
