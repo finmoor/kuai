@@ -9,6 +9,8 @@ pub mod app;
 pub mod board;
 pub mod changes;
 pub mod chat;
+pub mod files;
+pub mod forward;
 pub mod hosts;
 pub mod keys;
 pub mod manage;

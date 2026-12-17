@@ -536,12 +536,13 @@ impl Core {
             let mut state = self.inner.state.lock().unwrap();
             match state.runs.get_mut(&host) {
                 Some(run) => {
-                    let cwd = run
+                    let (cwd, root) = run
                         .board
                         .info(&session)
-                        .map(|info| info.cwd.clone())
+                        .map(|info| (info.cwd.clone(), root_of(&info.key)))
                         .unwrap_or_default();
                     let shared = chat::Shared::new(&session, &cwd, listener);
+                    shared.set_root(&root);
                     run.open_chats();
                     run.chats.push(Arc::downgrade(&shared));
                     if let Some(conn) = run.conn.clone() {
@@ -575,14 +576,17 @@ impl Core {
             .read_board(&host, |board| {
                 let info = board.info(&term)?;
                 let agent = info.slept.as_ref()?.transcript()?;
-                Some((info.cwd.clone(), agent))
+                Some((info.cwd.clone(), root_of(&info.key), agent))
             })
             .flatten();
-        let cwd = found.as_ref().map_or("", |(cwd, _)| cwd.as_str());
+        let cwd = found.as_ref().map_or("", |(cwd, _, _)| cwd.as_str());
         let shared = chat::Shared::archived(&term, cwd, listener.clone());
+        if let Some((_, root, _)) = &found {
+            shared.set_root(root);
+        }
         let lost = |reason: String| listener.phase_changed(TermPhase::Lost { reason });
         match (found, self.live(&host)) {
-            (Some((_, agent)), Ok(conn)) => {
+            (Some((_, _, agent)), Ok(conn)) => {
                 let weak = Arc::downgrade(&shared);
                 runtime().spawn(async move {
                     let ask = fr_core::agent::HistoryAsk {
@@ -624,11 +628,12 @@ impl Core {
         let mut state = self.inner.state.lock().unwrap();
         let found = (state.runs.get_mut(&host)).and_then(|run| {
             let info = run.board.archive(&archive)?;
-            Some((info.term.clone(), info.cwd.clone(), run))
+            Some((info.term.clone(), info.cwd.clone(), root_of(&info.key), run))
         });
         let shared = match found {
-            Some((term, cwd, run)) => {
+            Some((term, cwd, root, run)) => {
                 let shared = chat::Shared::archived(&term, &cwd, listener);
+                shared.set_root(&root);
                 run.open_chats();
                 run.chats.push(Arc::downgrade(&shared));
                 if let Some(conn) = run.conn.clone() {
@@ -685,6 +690,18 @@ impl Inner {
     pub(crate) fn read_board<T>(&self, host: &str, f: impl FnOnce(&Board) -> T) -> Option<T> {
         let state = self.state.lock().unwrap();
         state.runs.get(host).map(|run| f(&run.board))
+    }
+
+    /// 开着的对话会话 `session` 现在的工作目录（见 [`chat::Shared::cwd_now`]）；没开着是 None。
+    pub(crate) fn chat_cwd(&self, host: &str, session: &str) -> Option<String> {
+        let mut state = self.state.lock().unwrap();
+        let run = state.runs.get_mut(host)?;
+        let chat = run
+            .open_chats()
+            .into_iter()
+            .find(|chat| chat.id == session)?;
+        drop(state);
+        Some(chat.cwd_now())
     }
 
     /// 电脑和经它连接的主机（电脑上的那条）。
@@ -780,6 +797,11 @@ impl Inner {
     }
 
     /// 电脑的会话和第几个。
+    /// 电脑现在的 SSH 会话（没连上是 None）。
+    pub(crate) fn hub_session(&self) -> Option<Arc<Session>> {
+        self.state.lock().unwrap().session.clone()
+    }
+
     fn session(&self) -> (Option<Arc<Session>>, u64) {
         let state = self.state.lock().unwrap();
         (state.session.clone(), state.session_gen)
@@ -1279,6 +1301,11 @@ fn retry_after(inner: &Inner, failures: usize) -> Option<Duration> {
         (false, true) => Some(pick(&RETRY_KEEP)),
         (false, false) => None,
     }
+}
+
+/// 会话名字里的目录（仓库根，或临时会话自己的目录）：回复里的相对路径从这里算。
+fn root_of(key: &str) -> String {
+    fr_core::session_name::split_key(key).0.to_string()
 }
 
 /// 登录电脑、接上它的常驻进程：添加了电脑才连。

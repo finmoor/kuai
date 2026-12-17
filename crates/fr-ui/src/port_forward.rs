@@ -44,48 +44,9 @@ struct Forwards {
 
 impl Global for Forwards {}
 
-/// 网址是不是主机自己的本地地址（localhost、127.0.0.1、0.0.0.0、[::1]）：是的话返回端口和端口后面
-/// 那一截（路径、查询、锚点）。没写端口的按 http 80、https 443。
-pub fn loopback(url: &str) -> Option<(u16, String)> {
-    let (scheme, rest) = url.split_once("://")?;
-    let default_port = match scheme.to_ascii_lowercase().as_str() {
-        "http" => 80,
-        "https" => 443,
-        _ => return None,
-    };
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(end);
-    // 带用户名的（user@host）不认
-    if authority.contains('@') {
-        return None;
-    }
-    let (host, port) = match authority.strip_prefix('[') {
-        Some(v6) => {
-            let (host, after) = v6.split_once(']')?;
-            (host, after.strip_prefix(':'))
-        }
-        None => match authority.rsplit_once(':') {
-            Some((host, port)) => (host, Some(port)),
-            None => (authority, None),
-        },
-    };
-    let local = matches!(
-        host.to_ascii_lowercase().as_str(),
-        "localhost" | "127.0.0.1" | "0.0.0.0" | "::1"
-    );
-    if !local {
-        return None;
-    }
-    let port = match port {
-        Some(port) => port.parse().ok()?,
-        None => default_port,
-    };
-    Some((port, tail.to_string()))
-}
-
-/// 主机 `host` 上的终端里点了 `url`（[`loopback`] 认出来的本地地址）：转发好了直接打开，没转发先问。
+/// 主机 `host` 上的终端里点了 `url`（[`fr_core::term_link::loopback`] 认出来的本地地址）：转发好了直接打开，没转发先问。
 pub fn open(app: Entity<AppState>, host: String, url: String, window: &mut Window, cx: &mut App) {
-    let Some((port, tail)) = loopback(&url) else {
+    let Some((port, tail)) = fr_core::term_link::loopback(&url) else {
         return crate::shell::report(crate::shell::open_link(&url), window, cx);
     };
     if app.read(cx).server_disabled(&host) {
@@ -251,33 +212,5 @@ pub fn stop(host: &str, port: u16, cx: &mut App) {
 pub fn stop_all(cx: &mut App) {
     if cx.has_global::<Forwards>() {
         cx.global_mut::<Forwards>().open.clear();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::loopback;
-
-    #[test]
-    fn 认出主机自己的本地地址() {
-        assert_eq!(
-            loopback("http://localhost:3000/app?x=1"),
-            Some((3000, "/app?x=1".into()))
-        );
-        assert_eq!(
-            loopback("http://127.0.0.1:5173"),
-            Some((5173, String::new()))
-        );
-        assert_eq!(loopback("http://0.0.0.0:8000/"), Some((8000, "/".into())));
-        assert_eq!(
-            loopback("http://[::1]:4000/#top"),
-            Some((4000, "/#top".into()))
-        );
-        assert_eq!(loopback("https://localhost/"), Some((443, "/".into())));
-        assert_eq!(loopback("http://LOCALHOST:80"), Some((80, String::new())));
-        assert_eq!(loopback("https://example.com:3000/"), None);
-        assert_eq!(loopback("http://192.168.1.5:3000/"), None);
-        assert_eq!(loopback("http://user@localhost:3000/"), None);
-        assert_eq!(loopback("ftp://localhost:21/"), None);
     }
 }

@@ -145,6 +145,20 @@ fn resumable(shared: &Shared, session: &Session) -> Option<(String, String)> {
     resumes(&program).then_some((program, resume))
 }
 
+/// 醒着的终端里认得出、接得上的 AI 程序：照休眠时的算法算出恢复要用的（读它的对话记录用，见
+/// `crate::mentions`）。认不出是 None。
+pub(crate) fn live_plan(shared: &Shared, session: &Session) -> Option<Plan> {
+    let (program, resume) = resumable(shared, session)?;
+    plan_for(
+        shared,
+        (session.id.as_str(), session.created_at()),
+        (&program, &resume, shared.archive.agent_dir(session)),
+        None,
+        SleepReason::Idle,
+        None,
+    )
+}
+
 /// 程序 `program` 接得上：程序表写了怎么按会话号继续（[`fr_core::program::Resume`]）。
 fn resumes(program: &str) -> bool {
     Program::by_bin(program).is_some_and(|program| program.term.resume.is_some())
