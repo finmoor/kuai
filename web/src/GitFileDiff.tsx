@@ -4,8 +4,9 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Diff, image_limit, image_mime } from "./core/fr_web";
 import { readAll, sizeText } from "./filesState";
-import { Badge, DiffBody, DiffHead, SplitToggle, statusLetter, useSplit } from "./GitDiff";
-import type { DiffView } from "./gitState";
+import { Badge, ChangeNav, DiffBody, DiffHead, SplitToggle, statusLetter, useSplit } from "./GitDiff";
+import { diffWhole, diffWs, toggleDiffWhole, toggleDiffWs, WHOLE_FILE, type DiffView } from "./gitState";
+import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { connection } from "./state";
 import { reason } from "./ui";
@@ -62,13 +63,20 @@ export function FileDiffCard(props: {
   const [split, toggleSplit] = useSplit();
   const image = props.sides ? image_mime(file.path) : "";
   const [shown, setShown] = useState<{ key: string; view: DiffView["files"][number] | null; error: string | null } | null>(null);
-  const key = JSON.stringify([repo, ends, file.path, file.old_path]);
+  const key = JSON.stringify([repo, ends, file.path, file.old_path, diffWs.value, diffWhole.value]);
   useEffect(() => {
     if (image) return;
     const live = connection();
     if (!live) return;
     let gone = false;
-    const params = { repo, ...ends, paths: [file.path, ...(file.old_path ? [file.old_path] : [])] };
+    // 忽略空白、显示整个文件和「本地修改」共用（同电脑版：一个仓库标签页里三处改动一起变）
+    const params = {
+      repo,
+      ...ends,
+      paths: [file.path, ...(file.old_path ? [file.old_path] : [])],
+      ...(diffWs.value ? { ignore_ws: true } : {}),
+      ...(diffWhole.value ? { context: WHOLE_FILE } : {}),
+    };
     live.fetch("repo.diff", params).then(
       (got) => {
         if (gone) return;
@@ -96,7 +104,18 @@ export function FileDiffCard(props: {
           onClose={props.onClose}
         >
           {props.children}
-          {!image && <SplitToggle split={split} toggle={toggleSplit} />}
+          {!image && (
+            <>
+              <ChangeNav />
+              <button class={`ib ${diffWs.value ? "on" : ""}`} aria-pressed={diffWs.value} title={t("忽略空白")} onClick={toggleDiffWs}>
+                <Icon name="pilcrow" />
+              </button>
+              <button class={`ib ${diffWhole.value ? "on" : ""}`} aria-pressed={diffWhole.value} title={t("显示整个文件")} onClick={toggleDiffWhole}>
+                <Icon name="unfold" />
+              </button>
+              <SplitToggle split={split} toggle={toggleSplit} />
+            </>
+          )}
         </DiffHead>
       </div>
       {image && props.sides ? (
@@ -105,7 +124,7 @@ export function FileDiffCard(props: {
         <div class={`dview ${split ? "split" : ""}`}>
           {!current && <div class="dnote">{props.loading ?? t("正在读取…")}</div>}
           {current?.error && <div class="dnote bad">{current.error}</div>}
-          {current && !current.error && !current.view && <div class="dnote">{t("两端没有差异。")}</div>}
+          {current && !current.error && !current.view && <div class="dnote">{diffWs.value ? t("忽略空白后无差异") : t("两端没有差异。")}</div>}
           {current?.view && <DiffBody file={current.view} split={split} />}
         </div>
       )}
