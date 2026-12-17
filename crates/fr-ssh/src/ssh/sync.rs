@@ -5,8 +5,7 @@
 
 use chrono::{Local, TimeZone as _};
 use fr_core::protocol::{CAP_SSH_SYNC, SyncStatus};
-use fr_core::replica::{FORWARD, GROUP, HOST, KEY, SNIPPET, Stamp};
-use fr_core::store::Store;
+use fr_core::sync_view;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Selectable};
@@ -20,20 +19,6 @@ pub(super) struct Sync {
     /// 按哪一版主机表问的
     asked: Option<u64>,
     _task: Option<Task<()>>,
-}
-
-/// 弹层里的一台主机。
-#[derive(Clone)]
-struct Row {
-    machine: String,
-    name: String,
-    /// 窗口的那台
-    me: bool,
-    /// 和本机这份一样
-    synced: bool,
-    /// 它最后一次更新状态的时刻（毫秒）；0 是从没同步过
-    at: u64,
-    off: bool,
 }
 
 impl SshPage {
@@ -68,10 +53,7 @@ impl SshPage {
     pub(super) fn render_sync(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let status = self.sync.status.clone()?;
         let store = self.app.read(cx).machine(&self.home)?.store.clone();
-        let rows = rows(&store, &status);
-        if rows.len() < 2 {
-            return None;
-        }
+        let rows = sync_view::rows(&store, &status);
         let theme = cx.theme();
         let (fg, muted, hover, ok) = (
             theme.foreground,
@@ -79,11 +61,7 @@ impl SshPage {
             theme.list_hover,
             theme.success,
         );
-        let others = rows.iter().filter(|row| !row.me && !row.off);
-        let label = match others.clone().any(|row| row.synced) || others.count() == 0 {
-            true => tr("已同步"),
-            false => tr("未同步"),
-        };
+        let label = sync_view::label(&rows)?;
         let dots =
             (rows.iter().filter(|row| !row.off)).map(|row| dot(row.me || row.synced, ok, muted));
         let pill = Pill {
@@ -122,55 +100,6 @@ fn dot(full: bool, ok: Hsla, muted: Hsla) -> Div {
     }
 }
 
-/// 参与同步的各台：窗口的那台在前，别的按名称。名单里有、还没同步过的也列上。
-fn rows(store: &Store, status: &SyncStatus) -> Vec<Row> {
-    let name_of = |machine: &str, fallback: &str| {
-        (store.servers.iter())
-            .find(|server| server.machine.as_deref() == Some(machine))
-            .map(|server| server.name.clone())
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| fallback.to_string())
-    };
-    let mut rows: Vec<Row> = (store.replica.members.iter())
-        .map(|(machine, member)| Row {
-            machine: machine.clone(),
-            name: name_of(machine, &member.name),
-            me: *machine == status.me,
-            synced: member.digest == status.digest,
-            at: member.at,
-            off: member.off,
-        })
-        .collect();
-    for peer in &status.peers {
-        let known = !peer.machine.is_empty() && rows.iter().any(|row| row.machine == peer.machine);
-        if known {
-            continue;
-        }
-        let name =
-            (store.server(&peer.server).map(|server| server.name.clone())).unwrap_or_default();
-        rows.push(Row {
-            machine: peer.machine.clone(),
-            name,
-            me: false,
-            synced: false,
-            at: 0,
-            off: false,
-        });
-    }
-    if !rows.iter().any(|row| row.me) {
-        rows.push(Row {
-            machine: status.me.clone(),
-            name: tr("本机").to_string(),
-            me: true,
-            synced: true,
-            at: 0,
-            off: false,
-        });
-    }
-    rows.sort_by(|a, b| (!a.me, a.name.to_lowercase()).cmp(&(!b.me, b.name.to_lowercase())));
-    rows
-}
-
 /// 毫秒时刻写成「刚刚」「14:05」「昨天 21:10」「12-13 09:00」。
 fn when(ms: u64) -> String {
     let now = Local::now();
@@ -193,74 +122,6 @@ fn when(ms: u64) -> String {
     }
 }
 
-/// 最近的更改：时刻、做了什么、在哪台（机器标识）。相邻的同一台、同一种、同一秒的合成一条。
-fn changes(store: &Store) -> Vec<(u64, String, String)> {
-    let name = |kind: &str, id: &str| -> Option<String> {
-        match kind {
-            HOST => store.host(id).map(|host| host.name.clone()),
-            GROUP => store.group(id).map(|group| group.name.clone()),
-            SNIPPET => {
-                (store.snippets.iter().find(|item| item.id == id)).map(|item| item.name.clone())
-            }
-            FORWARD => {
-                (store.forwards.iter().find(|item| item.id == id)).map(|item| item.name.clone())
-            }
-            KEY => store.key(id).map(|key| key.name.clone()),
-            _ => None,
-        }
-    };
-    // （时刻、机器、种类：0 添加 1 修改 2 删除 3 合并、名称）
-    let mut all: Vec<(Stamp, u8, String)> = Vec::new();
-    for (key, meta) in &store.replica.meta {
-        let Some((kind, id)) = key.split_once(':') else {
-            continue;
-        };
-        let Some(name) = name(kind, id) else {
-            continue;
-        };
-        let latest = meta.latest().clone();
-        let verb = if latest == *meta.born() { 0 } else { 1 };
-        all.push((latest, verb, name));
-    }
-    for gone in store.replica.gone.values() {
-        all.push((gone.at.clone(), 2, gone.name.clone()));
-    }
-    for merged in store.replica.merged.values() {
-        all.push((merged.at.clone(), 3, merged.name.clone()));
-    }
-    all.sort_by(|a, b| b.0.cmp(&a.0));
-    let mut out: Vec<(u64, String, String, u8, usize)> = Vec::new();
-    for (stamp, verb, name) in all {
-        if let Some(last) = out.last_mut()
-            && last.2 == stamp.by
-            && last.3 == verb
-            && last.0.abs_diff(stamp.at) < 1000
-        {
-            last.4 += 1;
-            continue;
-        }
-        if out.len() == 4 {
-            break;
-        }
-        out.push((stamp.at, name, stamp.by, verb, 1));
-    }
-    (out.into_iter())
-        .map(|(at, name, by, verb, n)| {
-            let text = match (verb, n) {
-                (0, 1) => tf!("添加 {name}", name),
-                (1, 1) => tf!("修改 {name}", name),
-                (2, 1) => tf!("删除 {name}", name),
-                (3, 1) => tf!("合并 {name}", name),
-                (0, n) => tf!("添加 {n} 项", n),
-                (1, n) => tf!("修改 {n} 项", n),
-                (2, n) => tf!("删除 {n} 项", n),
-                (_, n) => tf!("合并重复 {n} 项", n),
-            };
-            (at, text, by)
-        })
-        .collect()
-}
-
 /// 弹层：数量、各台（带开关）、最近的更改。
 fn sync_popover(view: &WeakEntity<SshPage>, cx: &mut App) -> AnyElement {
     let Some(page) = view.upgrade() else {
@@ -275,33 +136,15 @@ fn sync_popover(view: &WeakEntity<SshPage>, cx: &mut App) -> AnyElement {
     };
     let theme = cx.theme();
     let (muted, ok, border) = (theme.muted_foreground, theme.success, theme.border);
-    let rows = rows(&store, &status);
-    let mut counts = vec![tf!("{n} 台主机", n = store.hosts.len())];
-    if !store.snippets.is_empty() {
-        counts.push(tf!("{n} 条快捷命令", n = store.snippets.len()));
-    }
-    if !store.forwards.is_empty() {
-        counts.push(tf!("{n} 条端口转发", n = store.forwards.len()));
-    }
-    if status.secrets > 0 {
-        counts.push(tf!("{n} 个密码", n = status.secrets));
-    }
-    if !store.keys.is_empty() {
-        counts.push(tf!("{n} 个密钥", n = store.keys.len()));
-    }
+    let rows = sync_view::rows(&store, &status);
+    let counts = sync_view::counts(&store, &status);
     let name_of = |machine: &str| {
         (rows.iter().find(|row| row.machine == machine))
             .map_or(String::new(), |row| row.name.clone())
     };
     let mut list = v_flex().px(px(6.)).pb(px(4.));
     for (index, row) in rows.iter().enumerate() {
-        let sub = match (row.me, row.off, row.synced, row.at) {
-            (true, ..) => tr("本机").to_string(),
-            (_, true, ..) => tr("已关闭").to_string(),
-            (_, _, true, at) => tf!("已同步 · {time}", time = when(at)),
-            (_, _, false, 0) => tr("未连接").to_string(),
-            (_, _, false, at) => tf!("未连接 · 上次同步 {time}", time = when(at)),
-        };
+        let sub = sync_view::sub(row, when);
         let (view, home, machine) = (view.clone(), home.clone(), row.machine.clone());
         let switch = Switch::new(("ssh-sync-on", index))
             .small()
@@ -340,7 +183,7 @@ fn sync_popover(view: &WeakEntity<SshPage>, cx: &mut App) -> AnyElement {
                 .child(switch),
         );
     }
-    let changes = changes(&store);
+    let changes = sync_view::changes(&store);
     let log = (!changes.is_empty()).then(|| {
         let mut log = v_flex()
             .px(px(14.))
@@ -355,7 +198,7 @@ fn sync_popover(view: &WeakEntity<SshPage>, cx: &mut App) -> AnyElement {
                     .text_color(muted)
                     .child(tr("最近的更改")),
             );
-        for (at, text, by) in changes {
+        for sync_view::Change { at, text, by } in changes {
             log = log.child(
                 h_flex()
                     .gap(px(10.))
