@@ -174,20 +174,6 @@ pub(super) fn name_cell(
         )
 }
 
-/// 名字后面的小标（「默认」）。
-pub(super) fn tag(text: &'static str, cx: &App) -> Div {
-    let theme = cx.theme();
-    div()
-        .flex_none()
-        .px(px(5.))
-        .rounded(px(5.))
-        .border_1()
-        .border_color(theme.border)
-        .text_size(ui::text_px(12.))
-        .text_color(theme.muted_foreground)
-        .child(text)
-}
-
 /// 等宽、淡色的一格（命令、指纹）。
 pub(super) fn mono(
     id: impl Into<ElementId>,

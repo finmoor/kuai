@@ -173,7 +173,7 @@ struct SshSide {
     /// 连接后运行的快捷命令（它的 id）
     run: Option<String>,
     note: Entity<InputState>,
-    /// 密钥（[`fr_core::store::Key::id`]）；None 沿用分组的，再没有用默认密钥
+    /// 密钥（[`fr_core::store::Key::id`]）；None 沿用分组的，再没有照 ssh 自己的
     key: Option<String>,
     /// 连接路径；None 沿用分组的，再没有自动
     route: Option<String>,
@@ -1816,7 +1816,7 @@ impl HostForm {
         }
     }
 
-    /// SSH 页的表单：「密钥」不选时用哪一把的说法（所选分组逐级往上设了的，再没有是默认密钥）。
+    /// SSH 页的表单：「密钥」不选时用哪一把的说法（所选分组逐级往上设了的，再没有照 ssh 自己的）。
     fn key_none(&self, keys: &[Key], cx: &App) -> SharedString {
         match self.inherited(GroupField::Key, cx) {
             Some((id, group)) => tf!(
@@ -1825,20 +1825,15 @@ impl HostForm {
                 group
             )
             .into(),
-            None => crate::ssh::key_fallback(keys),
+            None => crate::ssh::key_fallback(),
         }
     }
 
-    /// SSH 页的表单：连接时实际用的那把密钥（选的、分组给的、默认的）。
+    /// SSH 页的表单：连接时实际用的那把密钥（选的、分组给的）。
     fn key_used(&self, keys: &[Key], cx: &App) -> Option<Key> {
         let ssh = self.ssh.as_ref()?;
-        let id = (ssh.key.clone())
-            .or_else(|| self.inherited(GroupField::Key, cx).map(|(id, _)| id))
-            .or_else(|| {
-                keys.iter()
-                    .find(|key| key.default)
-                    .map(|key| key.id.clone())
-            })?;
+        let id =
+            (ssh.key.clone()).or_else(|| self.inherited(GroupField::Key, cx).map(|(id, _)| id))?;
         keys.iter().find(|key| key.id == id).cloned()
     }
 

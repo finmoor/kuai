@@ -198,7 +198,6 @@ pub fn add(
         fingerprint: seen.fingerprint,
         public: seen.public,
         encrypted: text.contains("ENCRYPTED") || encrypted_openssh(&text),
-        default: store.keys.is_empty(),
     };
     write(dir, &key, &text)?;
     Ok((vec![Op::PutKey { key: key.clone() }], key))
@@ -307,17 +306,14 @@ mod tests {
     }
 
     #[test]
-    fn 加密钥_同一把按指纹认_第一把是默认() {
+    fn 加密钥_同一把按指纹认() {
         let home = Dir::new("add");
         let vault = home.0.join(FOLDER);
         let file = generated(&home.0, "id_work");
         let private = std::fs::read(&file).unwrap();
         let mut store = Store::default();
         let (ops, key) = add(&vault, &store, " work ", &private, "").unwrap();
-        assert_eq!(
-            (key.name.as_str(), key.default, key.encrypted),
-            ("work", true, false)
-        );
+        assert_eq!((key.name.as_str(), key.encrypted), ("work", false));
         assert!(
             key.fingerprint.starts_with("SHA256:") && key.public.starts_with("ssh-ed25519 "),
             "{key:?}"
@@ -333,10 +329,6 @@ mod tests {
         assert!(again.is_empty());
         assert_eq!(same.id, key.id);
         assert!(read(&vault, &key.id).is_some());
-        // 第二把不是默认
-        let second = std::fs::read(generated(&home.0, "id_second")).unwrap();
-        let (_, second) = add(&vault, &store, "second", &second, "").unwrap();
-        assert!(!second.default);
         // 不是私钥的不收；临时目录用完删掉
         assert!(add(&vault, &store, "bad", b"hello", "").is_err());
         let work = std::fs::read_dir(vault.join(".work")).map_or(0, |dir| dir.count());

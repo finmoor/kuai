@@ -1305,7 +1305,7 @@ impl SshPage {
             false => used.user.clone().into(),
         };
         let keys = app.ssh_keys(&self.home);
-        // 主机、分组都没选的用默认密钥
+        // 主机、分组都没选的照 ssh 自己的
         let own_key = server.key.is_some()
             || group.is_some_and(|group| tree.value(&group.id, GroupField::Key).is_some());
         let auth: SharedString = match (server.password_auth, resolved.key.as_deref(), own_key) {
@@ -1313,7 +1313,7 @@ impl SshPage {
             (false, Some(id), true) => {
                 tf!("密钥 {file}", file = super::keys::key_name(&keys, id)).into()
             }
-            (false, _, _) => super::keys::fallback(&keys),
+            (false, _, _) => super::keys::fallback(),
         };
         let jump: SharedString = match &resolved.jump {
             Some(id) => name_of(id),
@@ -1699,7 +1699,7 @@ impl SshPage {
                 }
                 menu
             });
-        // 密钥：没选的沿用上级的，上级也没有用默认密钥
+        // 密钥：没选的沿用上级的，上级也没有照 ssh 自己的
         let keys = self.app.read(cx).ssh_keys(&self.home);
         let key_none: SharedString = match form
             .parent
@@ -1712,7 +1712,7 @@ impl SshPage {
                 group = from.name
             )
             .into(),
-            None => super::keys::fallback(&keys),
+            None => super::keys::fallback(),
         };
         let this = cx.entity().downgrade();
         let key = super::keys::key_picker(

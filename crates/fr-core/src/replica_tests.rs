@@ -526,54 +526,6 @@ fn 摘要_不管列表的先后() {
 }
 
 #[test]
-fn 两台各有默认密钥_合并后只留后设的那把() {
-    let key = |id: &str, print: &str| crate::store::Key {
-        id: id.into(),
-        name: id.into(),
-        fingerprint: print.into(),
-        default: true,
-        ..Default::default()
-    };
-    let (mut a, mut b) = (Store::default(), Store::default());
-    local(
-        &mut a,
-        A,
-        1000,
-        &[Op::PutKey {
-            key: key("k1", "SHA256:1"),
-        }],
-    );
-    local(
-        &mut b,
-        B,
-        2000,
-        &[Op::PutKey {
-            key: key("k2", "SHA256:2"),
-        }],
-    );
-    swap(&mut a, A, &mut b, B, 3000);
-    for store in [&a, &b] {
-        let defaults: Vec<&str> = (store.keys.iter())
-            .filter(|key| key.default)
-            .map(|key| key.id.as_str())
-            .collect();
-        assert_eq!(defaults, ["k2"]);
-        assert_eq!(store.keys.len(), 2);
-    }
-    assert_eq!(dig(&mut a, A), dig(&mut b, B));
-    // a 上再把 k1 设成默认：两台都跟着换
-    let mut k1 = a.keys.iter().find(|key| key.id == "k1").unwrap().clone();
-    k1.default = true;
-    local(&mut a, A, 4000, &[Op::PutKey { key: k1 }]);
-    swap(&mut a, A, &mut b, B, 5000);
-    let default = |store: &Store| store.default_key().map(|key| key.id.clone());
-    assert_eq!(default(&a).as_deref(), Some("k1"));
-    assert_eq!(default(&b).as_deref(), Some("k1"));
-    assert_eq!(b.keys.iter().filter(|key| key.default).count(), 1);
-    assert_eq!(dig(&mut a, A), dig(&mut b, B));
-}
-
-#[test]
 fn 找路的结果各台各记一份_同一条取后试的_主机并掉时跟着挪() {
     use crate::store::{DIRECT, RouteTry};
     let tried = |at: u64, ok: bool| RouteTry {

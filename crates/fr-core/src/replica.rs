@@ -758,7 +758,6 @@ pub fn merge(store: &mut Store, theirs: &mut Shared, me: &str, wall: u64) -> Out
         }
         put_table(store, kind, out);
     }
-    single_default(store);
     store.prune(cfg!(windows));
     // 合并带进来的、被收掉的（转发的主机没了等）不留时间戳
     let live: BTreeSet<String> = (KINDS.iter())
@@ -771,24 +770,6 @@ pub fn merge(store: &mut Store, theirs: &mut Shared, me: &str, wall: u64) -> Out
         changed,
         folded,
         renamed,
-    }
-}
-
-/// 默认密钥只留一把：各台各设了一把的，留后设的那把（时间戳各台一样，结果也一样）。
-fn single_default(store: &mut Store) {
-    let set_at = |id: &str| {
-        (store.replica.meta.get(&key(KEY, id)))
-            .map(|meta| meta.of("default").clone())
-            .unwrap_or_default()
-    };
-    let keep = (store.keys.iter())
-        .filter(|key| key.default)
-        .map(|key| (set_at(&key.id), key.id.clone()))
-        .max();
-    if let Some((_, keep)) = keep {
-        for key in &mut store.keys {
-            key.default &= key.id == keep;
-        }
     }
 }
 

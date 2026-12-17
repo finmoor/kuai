@@ -857,10 +857,7 @@ impl Board {
         let auth = match (host.password_auth, resolved.key.as_deref(), own_key) {
             (true, _, _) => tr("密码").to_string(),
             (false, Some(id), true) => tf!("密钥 {file}", file = key_name(id)),
-            (false, _, _) => match store.default_key() {
-                Some(key) => tf!("默认密钥：{name}", name = key.name),
-                None => tr("默认密钥和 ssh-agent").to_string(),
-            },
+            (false, _, _) => tr("默认密钥和 ssh-agent").to_string(),
         };
         let mut rows = vec![
             [tr("主机地址").to_string(), used.host.clone(), String::new()],
@@ -983,8 +980,7 @@ pub struct KeyRow {
     pub fingerprint: String,
     pub public: String,
     pub encrypted: bool,
-    pub default: bool,
-    /// 实际用它的主机数（分组的、默认的都算）
+    /// 实际用它的主机数（沿用分组的也算）
     pub used: usize,
 }
 
@@ -1029,7 +1025,6 @@ impl Board {
                 fingerprint: key.fingerprint.clone(),
                 public: key.public.clone(),
                 encrypted: key.encrypted,
-                default: key.default,
                 used: used(&key.id),
             })
             .collect()
@@ -1180,10 +1175,7 @@ fn hints(store: &Store, group: &str) -> (String, String, String, String) {
             value = store.key(id).map_or(id, |key| key.name.as_str()),
             group = from.name
         ),
-        None => match store.default_key() {
-            Some(key) => tf!("默认密钥：{name}", name = key.name),
-            None => tr("默认密钥和 ssh-agent").to_string(),
-        },
+        None => tr("默认密钥和 ssh-agent").to_string(),
     };
     let jump = match value(GroupField::Jump) {
         Some((id, from)) => tf!(

@@ -244,7 +244,7 @@ pub struct Host {
     /// 用密码登录，不试密钥
     #[serde(default, skip_serializing_if = "is_false")]
     pub password_auth: bool,
-    /// 密钥（[`Store::keys`] 里的 id）；空着用分组的，再没有用默认密钥
+    /// 密钥（[`Store::keys`] 里的 id）；空着用分组的，再没有照 ssh 自己的（`~/.ssh`、ssh-agent）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     /// 升级前填的私钥文件（那台主机上的路径）：常驻进程启动时导入成密钥、改填 `key`，不再写回
@@ -338,9 +338,6 @@ pub struct Key {
     /// 设了口令
     #[serde(default, skip_serializing_if = "is_false")]
     pub encrypted: bool,
-    /// 默认密钥：主机、分组都没选时用它
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub default: bool,
 }
 
 /// 分组里逐级沿用的一项。
@@ -630,7 +627,7 @@ pub enum Op {
     RemoveForward {
         id: String,
     },
-    /// 加密钥，或者按 id 换掉（私钥由 kuaid 另存）。设成默认的，别的不再是默认
+    /// 加密钥，或者按 id 换掉（私钥由 kuaid 另存）
     PutKey {
         key: Key,
     },
@@ -1013,11 +1010,6 @@ impl Store {
                 }
                 let mut key = key.clone();
                 key.name = key.name.trim().to_string();
-                if key.default {
-                    for other in &mut self.keys {
-                        other.default = false;
-                    }
-                }
                 let id = key.id.clone();
                 put(&mut self.keys, key, |k| k.id == id);
             }
@@ -1206,13 +1198,10 @@ impl Store {
     }
 
     /// SSH 页的主机 `id` 连接时实际用的设置：没填的用户名、密钥、跳板机、连接路径用它分组的默认值，
-    /// 分组没填的逐级沿用上级（跳板机就是它自己时不用）；密钥再没有用默认密钥。
+    /// 分组没填的逐级沿用上级（跳板机就是它自己时不用）。密钥都没选的照 ssh 自己的。
     pub fn resolved(&self, id: &str) -> Option<Host> {
         let mut host = self.host(id)?.clone();
         let Some(group) = host.group.clone() else {
-            if host.key.is_none() && !host.password_auth {
-                host.key = self.default_key().map(|key| key.id.clone());
-            }
             host.route = host.route.filter(|route| route != AUTO);
             return Some(host);
         };
@@ -1234,9 +1223,6 @@ impl Store {
             host.route = value(GroupField::Route);
         }
         host.route = host.route.filter(|route| route != AUTO);
-        if host.key.is_none() && !host.password_auth {
-            host.key = self.default_key().map(|key| key.id.clone());
-        }
         Some(host)
     }
 
@@ -1279,11 +1265,6 @@ impl Store {
     /// 密钥 `id`。
     pub fn key(&self, id: &str) -> Option<&Key> {
         self.keys.iter().find(|key| key.id == id)
-    }
-
-    /// 默认密钥：主机、分组都没选密钥时用它。
-    pub fn default_key(&self) -> Option<&Key> {
-        self.keys.iter().find(|key| key.default)
     }
 
     /// 连 SSH 页的主机 `id`：它的设置（见 [`Store::resolved`]），和要依次经过的跳板机（从直接连的
@@ -2586,19 +2567,14 @@ mod tests {
         };
         let mut db = in_group("db", "dba@203.0.113.20");
         db.password_auth = true;
-        let key = |id: &str, default: bool| Key {
+        let key = |id: &str| Key {
             id: id.into(),
             name: id.into(),
-            default,
             ..Key::default()
         };
         let ops = [
-            Op::PutKey {
-                key: key("k-prod", false),
-            },
-            Op::PutKey {
-                key: key("k-home", true),
-            },
+            Op::PutKey { key: key("k-prod") },
+            Op::PutKey { key: key("k-home") },
             Op::PutGroup { group },
             Op::PutHost {
                 host: in_group("bastion", "ssh://198.51.100.7:2222"),
@@ -2621,7 +2597,7 @@ mod tests {
         let (db, _) = store.host_route("db").unwrap();
         assert_eq!(db.destination, "dba@203.0.113.20");
         assert_eq!(db.key, None);
-        // 不在分组里、没选密钥的：用默认密钥；删了密钥，选它的不再选
+        // 不在分组里、没选密钥的：不选（照 ssh 自己的），存着的密钥再多也不套；删了密钥，选它的不再选
         store
             .apply(
                 &[Op::PutHost {
@@ -2630,10 +2606,7 @@ mod tests {
                 false,
             )
             .unwrap();
-        assert_eq!(
-            store.resolved("solo").unwrap().key.as_deref(),
-            Some("k-home")
-        );
+        assert_eq!(store.resolved("solo").unwrap().key, None);
         store
             .apply(
                 &[Op::RemoveKey {
@@ -2643,10 +2616,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(store.groups[0].key, None);
-        assert_eq!(
-            store.resolved("web").unwrap().key.as_deref(),
-            Some("k-home")
-        );
+        assert_eq!(store.resolved("web").unwrap().key, None);
         // 存着的还是没填的样子
         assert_eq!(store.host("web").unwrap().destination, "203.0.113.10");
         // 删分组：主机变成未分组，直接连
