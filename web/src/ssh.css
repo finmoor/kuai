@@ -426,3 +426,10 @@
 .sform .sinfo { flex: 1 1 300px; min-width: 0; }
 .sform .sfm { flex: 0 1 540px; min-width: 0; }
 .sfm .fhint { font-size: 12px; color: var(--mute); }
+/* 主机页（同电脑版）：搜索框占满到按钮前，分组名加粗、正文色，卡片地址用正文字体 */
+.shbar .gfilter { max-width: none; }
+.sseg { font-size: 13px; color: var(--fg); }
+.sseg b { font-weight: 600; }
+.hc .t b { font-weight: 600; }
+.hc .t span { font-family: inherit; font-size: 12.5px; }
+.shbar > .sp { flex: 0 0 32px; }
