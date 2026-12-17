@@ -7,7 +7,7 @@ import { ChangesPane, OpBanner } from "./GitChanges";
 import { ActivityDialog } from "./ActivityDialog";
 import { activityOpen, runningIn } from "./gitActivity";
 import { branchWebItems, remoteBranchWebItems, webMenu } from "./gitWeb";
-import { HistoryPane } from "./GitLog";
+import { HistoryPane, scopeItems } from "./GitLog";
 import { BlamePane } from "./GitBlame";
 import { compareItems, ComparePane } from "./GitCompare";
 import { RecoverPane } from "./RecoverPane";
@@ -194,6 +194,7 @@ export function branchMenu(branch: Branch): MenuEntry[] {
     items.push({ text: t("删除…"), icon: "trash", danger: true, run: () => void deleteBranch(branch) });
   }
   items.push({ sep: true }, ...compareItems(repoPath.value, { rev: name, kind: "branch" }, !!branch.current));
+  items.push({ sep: true }, ...scopeItems(repoPath.value, `refs/heads/${name}`, name, !branch.current));
   items.push(...branchWebItems(name));
   items.push({ sep: true }, { text: t("复制分支名"), icon: "copy", run: () => copy(name) }, ...customItems("branch", { branch: name }));
   return items;
@@ -213,6 +214,8 @@ export function remoteBranchMenu(branch: Branch): MenuEntry[] {
     { text: t("删除远程分支…"), icon: "trash", danger: true, run: () => void deleteRemoteBranch(name) },
     { sep: true },
     ...compareItems(repoPath.value, { rev: name, kind: "remote" }),
+    { sep: true },
+    ...scopeItems(repoPath.value, `refs/remotes/${name}`, name, true),
     ...remoteBranchWebItems(name),
     { sep: true },
     { text: t("复制分支名"), icon: "copy", run: () => copy(name) },
@@ -244,6 +247,8 @@ export function tagMenu(tag: { name: string; target: string }): MenuEntry[] {
     { text: t("删除本地标签…"), icon: "trash", danger: true, run: () => void deleteTag(tag.name) },
     { sep: true },
     ...compareItems(repoPath.value, { rev: tag.name, kind: "tag" }),
+    { sep: true },
+    ...scopeItems(repoPath.value, `refs/tags/${tag.name}`, tag.name, true),
     { sep: true },
     { text: t("复制标签名"), icon: "copy", run: () => copy(tag.name) },
   ];
