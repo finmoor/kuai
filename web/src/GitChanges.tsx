@@ -13,6 +13,10 @@ import {
   changesFilter,
   current,
   diff,
+  diffWhole,
+  diffWs,
+  toggleDiffWhole,
+  toggleDiffWs,
   gitUrl,
   discard,
   head,
@@ -888,21 +892,38 @@ function FileDiff(props: {
             {t("取消暂存文件")}
           </button>
         )}
-        {!conflicted && <SplitToggle split={props.split} toggle={props.toggleSplit} />}
+        {/* 同电脑版：忽略空白、显示整个文件、并排 */}
+        {!conflicted && (
+          <>
+            <button class={`ib ${diffWs.value ? "on" : ""}`} aria-pressed={diffWs.value} title={t("忽略空白")} onClick={toggleDiffWs}>
+              <Icon name="pilcrow" />
+            </button>
+            <button class={`ib ${diffWhole.value ? "on" : ""}`} aria-pressed={diffWhole.value} title={t("显示整个文件")} onClick={toggleDiffWhole}>
+              <Icon name="unfold" />
+            </button>
+            <SplitToggle split={props.split} toggle={props.toggleSplit} />
+          </>
+        )}
       </DiffHead>
       <div class={`dview ${props.split ? "split" : ""}`}>
         {now.loading && <div class="dnote">{t("正在读取…")}</div>}
         {now.error && <div class="dnote bad">{now.error}</div>}
         {conflicted && <ConflictText path={pick.path} />}
+        {diffWs.value && !now.loading && !now.error && now.view && !file && !conflicted && <div class="dnote">{t("忽略空白后无差异")}</div>}
         {file && !conflicted && (
           <DiffBody
             file={file}
             area={pick.area}
             split={props.split}
-            actions={{
-              hunk: (action, hunk) => void applyLines(action, hunk, []),
-              lines: (action, lines) => void applyLines(action, undefined, lines),
-            }}
+            // 忽略空白时显示的补丁和文件对不上：不能按块、按行操作（同电脑版）
+            actions={
+              diffWs.value
+                ? undefined
+                : {
+                    hunk: (action, hunk) => void applyLines(action, hunk, []),
+                    lines: (action, lines) => void applyLines(action, undefined, lines),
+                  }
+            }
             onPicked={props.setPicked}
           />
         )}

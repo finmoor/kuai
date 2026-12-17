@@ -488,6 +488,23 @@ export function diffObject(): Diff | null {
   return diffCore;
 }
 
+/** 「本地修改」的改动显示整个文件（同电脑版，不记） */
+export const diffWhole = signal(false);
+/** 忽略空白（同电脑版，不记）：显示的补丁和文件对不上，这时不能按块、按行暂存 */
+export const diffWs = signal(false);
+/** 电脑版的「整个文件」：上下文给这么多行（`fr_core::patch::WHOLE_FILE`） */
+const WHOLE_FILE = 1_000_000;
+
+export function toggleDiffWhole(): void {
+  diffWhole.value = !diffWhole.value;
+  void loadDiff();
+}
+
+export function toggleDiffWs(): void {
+  diffWs.value = !diffWs.value;
+  void loadDiff();
+}
+
 /** 读选中文件的改动。仓库变了以后再调一次：内容照新的换，滚到哪不动。 */
 export async function loadDiff(): Promise<void> {
   const pick = selected.value;
@@ -502,7 +519,8 @@ export async function loadDiff(): Promise<void> {
   const same = diff.value?.area === pick.area && diff.value.path === pick.path;
   let ask: Call;
   try {
-    ask = JSON.parse(mine.diff_ask(pick.area, pick.path, undefined)) as Call;
+    ask = JSON.parse(mine.diff_ask(pick.area, pick.path, diffWhole.value ? WHOLE_FILE : undefined)) as Call;
+    if (diffWs.value) ask.params = { ...(ask.params as object), ignore_ws: true };
   } catch {
     // 这个文件不在这一栏了（暂存了、提交了）
     diff.value = null;
