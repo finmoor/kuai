@@ -522,14 +522,17 @@ export function KeysPage() {
     setBusy(false);
     if (ok) setMaking(null);
   };
+  // 可以连同 .pub 一起选（加了密的私钥读不出公钥，电脑版读的是旁边的 .pub）
   const importKey = () => {
     const picker = document.createElement("input");
     picker.type = "file";
+    picker.multiple = true;
     picker.onchange = async () => {
-      const file = picker.files?.[0];
-      if (!file) return;
-      if (file.name.toLowerCase().endsWith(".pub")) {
-        fail(t("请选择私钥文件（非 .pub）"));
+      const files = Array.from(picker.files ?? []);
+      const isPub = (one: File) => one.name.toLowerCase().endsWith(".pub");
+      const file = files.find((one) => !isPub(one));
+      if (!file) {
+        if (files.length > 0) fail(t("请选择私钥文件（非 .pub）"));
         return;
       }
       const data = new Uint8Array(await file.arrayBuffer());
@@ -537,10 +540,12 @@ export function KeysPage() {
         fail(t("所选文件不是私钥"));
         return;
       }
+      const pub = files.find((one) => one.name === `${file.name}.pub`) ?? files.find(isPub);
+      const line = pub && pub.size < 64 << 10 ? ((await pub.text()).split("\n")[0] ?? "").trim() : "";
       const live = connection();
       if (!live) return;
       try {
-        await live.call("ssh.key.import", { name: file.name }, data);
+        await live.call("ssh.key.import", { name: file.name, ...(line ? { public: line } : {}) }, data);
       } catch (err) {
         fail(tf("无法导入 {name}：{err}", { name: file.name, err: reason(err) }));
       }

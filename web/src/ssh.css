@@ -332,3 +332,12 @@
   .ihead .gfilter { width: 120px; }
   .exr { flex-wrap: wrap; } .exnote { margin-left: 0; }
 }
+
+/* 主机表单：格子右上角的小按钮（选别名、清除），添加时连到哪了 */
+.flab { display: flex; align-items: center; gap: 8px; }
+.fclr { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; font-size: 12px; } .fclr svg { width: 12px; height: 12px; }
+.sprobe { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 14px; font-weight: 600; }
+.sinfo .why { margin: 0 0 10px; font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+.sinfo .bs { margin-top: 12px; }
+.sfm > .sinfo { margin-top: 20px; }
+.sform .lab > .field { min-width: 0; width: 100%; height: 34px; color: var(--fg); }

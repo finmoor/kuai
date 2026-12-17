@@ -724,35 +724,64 @@ fn tried_text(tried: &fr_core::store::RouteTry, now: u64) -> String {
     }
 }
 
-/// 主机详情里「连接路径」的选项（同电脑版 `route::choices`）。`inherit` 是分组固定的路径（说法）。
+/// 主机详情里「连接路径」的选项（同电脑版 `route::choices`）。
 fn route_choices(store: &Store, host: &Host, me: &str, now: u64) -> Vec<RouteChoice> {
-    let tries = store.route_tries(&host.id, me);
-    let last = store.last_route(&host.id, me);
+    let inherit = (host.group.as_deref()).and_then(|group| route_inherited(store, group));
+    let inherit = inherit.map(|(value, group)| tf!("沿用分组：{value}（{group}）", value, group));
+    route_list(
+        store,
+        me,
+        now,
+        inherit,
+        host.route.as_deref(),
+        Some(&host.id),
+    )
+}
+
+/// 分组 `group`（含上级）固定的连接路径：说法、固定在哪个分组。
+fn route_inherited(store: &Store, group: &str) -> Option<(String, String)> {
+    let tree = store.group_tree();
+    let (value, from) = tree.value(group, GroupField::Route)?;
+    let value = match value {
+        DIRECT => tr("直连").to_string(),
+        AUTO => tr("自动").to_string(),
+        machine => tf!(
+            "经 {m}",
+            m = store
+                .machine_name(machine)
+                .unwrap_or_else(|| machine.to_string())
+        ),
+    };
+    Some((value, from.name.clone()))
+}
+
+/// 「连接路径」的选项：`inherit` 是不固定时沿用的（说法），`current` 是现在固定的；`host` 是主机（分组的没有
+/// 各条上次的结果）。
+fn route_list(
+    store: &Store,
+    me: &str,
+    now: u64,
+    inherit: Option<String>,
+    current: Option<&str>,
+    host: Option<&str>,
+) -> Vec<RouteChoice> {
+    let tries = host.and_then(|host| store.route_tries(host, me));
     let name_of = |machine: &str| {
         store
             .machine_name(machine)
             .unwrap_or_else(|| machine.to_string())
     };
-    let result = |key: &str| match tries.and_then(|tries| tries.get(key)) {
-        Some(tried) => tried_text(tried, now),
-        None => tr("尚未使用").to_string(),
+    let result = |key: &str| match (host, tries.and_then(|tries| tries.get(key))) {
+        (None, _) => String::new(),
+        (_, Some(tried)) => tried_text(tried, now),
+        (_, None) => tr("尚未使用").to_string(),
     };
-    let auto_sub = match last {
-        None => tr("先直连，不通再经其他主机").to_string(),
-        Some(DIRECT) => tr("当前直连").to_string(),
-        Some(machine) => tf!("当前经 {m}", m = name_of(machine)),
+    let auto_sub = match host.map(|host| store.last_route(host, me)) {
+        None => String::new(),
+        Some(None) => tr("先直连，不通再经其他主机").to_string(),
+        Some(Some(DIRECT)) => tr("当前直连").to_string(),
+        Some(Some(machine)) => tf!("当前经 {m}", m = name_of(machine)),
     };
-    let tree = store.group_tree();
-    let inherit = (host.group.as_deref())
-        .and_then(|group| tree.value(group, GroupField::Route))
-        .map(|(value, from)| {
-            let value = match value {
-                DIRECT => tr("直连").to_string(),
-                AUTO => tr("自动").to_string(),
-                machine => tf!("经 {m}", m = name_of(machine)),
-            };
-            tf!("沿用分组：{value}（{group}）", value, group = from.name)
-        });
     let auto = |value: Option<String>| RouteChoice {
         value,
         name: tr("自动").to_string(),
@@ -779,10 +808,7 @@ fn route_choices(store: &Store, host: &Host, me: &str, now: u64) -> Vec<RouteCho
         .filter_map(|server| Some((server.machine.clone()?, server.name.clone())))
         .filter(|(machine, _)| machine != me)
         .collect();
-    if let Some(now) = host
-        .route
-        .as_deref()
-        .filter(|now| ![AUTO, DIRECT].contains(now))
+    if let Some(now) = current.filter(|now| ![AUTO, DIRECT].contains(now))
         && !peers.iter().any(|(machine, _)| machine == now)
     {
         peers.push((now.to_string(), name_of(now)));
@@ -813,6 +839,8 @@ pub struct HostDetail {
     pub stops: Vec<String>,
     /// 经它的端口转发：id、名称（没起名的写端口和目标）、种类
     pub forwards: Vec<[String; 3]>,
+    /// 「上次连接 3 分钟前」「从未连接」（编辑主机页的卡片）
+    pub last: String,
 }
 
 impl Board {
@@ -926,7 +954,12 @@ impl Board {
             stops.extend(jumps.into_iter().map(|jump| jump.name));
         }
         stops.push(host.name.clone());
+        let last = match store.recent.get(id) {
+            Some(at) => tf!("上次连接 {when}", when = fr_core::task_text::ago(*at, now)),
+            None => tr("从未连接").to_string(),
+        };
         Some(HostDetail {
+            last,
             id: host.id.clone(),
             name: host.name.clone(),
             color: host_hex(tree, host),
@@ -1529,6 +1562,8 @@ pub struct GroupForm {
     pub user: String,
     pub key: String,
     pub jump: String,
+    /// 连接路径：空的沿用上级
+    pub route: String,
 }
 
 /// 分组表单要的：值、上级能选的（不能是它自己和它下面的）、用户名留空时沿用的。
@@ -1543,6 +1578,17 @@ pub struct GroupView {
 }
 
 impl Board {
+    /// 分组表单里「连接路径」的选项：上级是 `parent`，现在固定的是 `current`；`me` 是发起连接的这台。
+    pub fn ssh_group_routes(&self, parent: &str, current: &str, me: &str) -> Vec<RouteChoice> {
+        let store = self.store();
+        let inherit = Some(parent)
+            .filter(|parent| !parent.is_empty())
+            .and_then(|parent| route_inherited(store, parent))
+            .map(|(value, group)| tf!("沿用上级：{value}（{group}）", value, group));
+        let current = Some(current).filter(|current| !current.is_empty());
+        route_list(store, me, 0, inherit, current, None)
+    }
+
     /// 分组表单：`id` 为空是新建（在 `parent` 下）。
     pub fn ssh_group_form(&self, id: &str, parent: &str) -> GroupView {
         let store = self.store();
@@ -1556,6 +1602,7 @@ impl Board {
                 user: group.user.clone().unwrap_or_default(),
                 key: group.key.clone().unwrap_or_default(),
                 jump: group.jump.clone().unwrap_or_default(),
+                route: group.route.clone().unwrap_or_default(),
             },
             None => GroupForm {
                 parent: Some(parent)
@@ -1635,7 +1682,14 @@ pub fn save_group(
         user: text(&form.user),
         key: text(&form.key).filter(|key| store.key(key).is_some()),
         jump: text(&form.jump).filter(|jump| store.host(jump).is_some()),
-        route: old.and_then(|old| old.route.clone()),
+        route: text(&form.route).filter(|route| {
+            [AUTO, DIRECT].contains(&route.as_str())
+                || store
+                    .servers
+                    .iter()
+                    .any(|server| server.machine.as_deref() == Some(route.as_str()))
+                || old.and_then(|old| old.route.as_deref()) == Some(route.as_str())
+        }),
         ..Group::default()
     };
     Ok((id, Op::PutGroup { group }))
@@ -1726,6 +1780,55 @@ mod tests {
         board.set_store(store);
         board.set_sessions(infos);
         board
+    }
+
+    #[test]
+    fn 分组的连接路径_沿用上级_存时只认得出的() {
+        let mut store = store();
+        store.groups[0].route = Some(DIRECT.into());
+        let board = board(store.clone(), Vec::new());
+        // 在「生产」下新建：不固定的那一项写沿用上级
+        let routes = board.ssh_group_routes("g1", "", "me");
+        let names: Vec<_> = routes
+            .iter()
+            .map(|choice| (choice.value.as_deref(), choice.name.clone()))
+            .collect();
+        assert_eq!(
+            names[0],
+            (
+                None,
+                tf!(
+                    "沿用上级：{value}（{group}）",
+                    value = tr("直连"),
+                    group = "生产"
+                )
+            )
+        );
+        assert_eq!(names[1].0, Some(AUTO));
+        // 顶层的：只有自动、直连
+        let top = board.ssh_group_routes("", "", "me");
+        assert_eq!(
+            top.iter()
+                .map(|choice| choice.value.as_deref())
+                .collect::<Vec<_>>(),
+            [None, Some(DIRECT)]
+        );
+        // 分组的没有各条上次的结果
+        assert!(top.iter().all(|choice| choice.sub.is_empty()));
+        let form = |route: &str| GroupForm {
+            id: "g2".into(),
+            name: "网站".into(),
+            parent: "g1".into(),
+            route: route.into(),
+            ..GroupForm::default()
+        };
+        let saved = |route: &str| match save_group(&store, &form(route), 1, 0).unwrap().1 {
+            Op::PutGroup { group } => group.route,
+            _ => unreachable!(),
+        };
+        assert_eq!(saved(AUTO).as_deref(), Some(AUTO));
+        assert_eq!(saved("").as_deref(), None);
+        assert_eq!(saved("不认得的机器").as_deref(), None);
     }
 
     #[test]
