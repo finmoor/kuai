@@ -4727,6 +4727,8 @@
   "{when} · 有效期至 {date}": "{when} · expires {date}",
   "移除「{name}」？": "Remove “{name}”?",
   "此浏览器须重新登录。": "This browser will have to sign in again.",
+  "关闭网页访问？": "Turn off web access?",
+  "所有浏览器将断开，须在该主机上重新开启。": "All browsers will be disconnected. Turn it back on from that host.",
   "链接": "Link",
   "10 分钟内有效，仅可使用一次。": "Valid for 10 minutes, single use.",
   "无法生成登录码：{err}": "Cannot create a sign-in code: {err}",

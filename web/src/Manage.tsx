@@ -8,11 +8,13 @@ import { WorktreePage } from "./ManageWorktrees";
 import { PresetsSection } from "./ManagePresets";
 import { ProgramsSection } from "./ManagePrograms";
 import { DaemonSection } from "./ManageDaemon";
+import { ConnSection } from "./ManageConn";
+import { WebSection } from "./ManageWeb";
 import { termMenu } from "./termMenu";
 import { Back } from "./Head";
 import { Icon } from "./icons";
 import { lang, t, tf } from "./i18n";
-import { call, core, generation, go, handshake, hostName, link, narrow, tick, type ManageSection, type Route } from "./state";
+import { call, can, core, generation, go, handshake, hostName, link, via, narrow, tick, type ManageSection, type Route } from "./state";
 import { pathOf, slugOf } from "./gitState";
 import { attempt, confirm, input, menu, Popup, type MenuEntry } from "./ui";
 import "./manage.css";
@@ -22,8 +24,11 @@ export type ManageRoute = Extract<Route, { page: "manage" }>;
 const SECTIONS: { key: ManageSection; icon: string; text: () => string; when?: () => boolean }[] = [
   { key: "repos", icon: "folder", text: () => t("仓库|列表") },
   { key: "presets", icon: "play", text: () => t("预设|列表") },
-  { key: "programs", icon: "bot", text: () => t("AI 程序"), when: () => handshake()?.capabilities.includes("programs") ?? false },
+  { key: "programs", icon: "bot", text: () => t("AI 程序"), when: () => can("programs") },
+  // 经由转接看的这台：它在上一台名单里的连接设置（登录的这台没有）
+  { key: "conn", icon: "plug", text: () => t("连接"), when: () => Boolean(via) },
   { key: "daemon", icon: "server", text: () => t("常驻进程") },
+  { key: "web", icon: "globe", text: () => t("网页"), when: () => can("web") },
 ];
 
 /** 窄屏上没选一节时显示左栏。 */
@@ -32,6 +37,8 @@ export function manageListing(at: ManageRoute): boolean {
 }
 
 export function ManageSide(props: { at: ManageRoute }) {
+  // 能力在握手时才知道：跟着连接重画
+  void link.value;
   void lang.value;
   const now = props.at.section ?? (narrow.value ? null : "repos");
   return (
@@ -61,8 +68,12 @@ export function ManagePage(props: { at: ManageRoute }) {
       return <PresetsSection />;
     case "programs":
       return <ProgramsSection />;
+    case "conn":
+      return <ConnSection />;
     case "daemon":
       return <DaemonSection />;
+    case "web":
+      return <WebSection />;
     default: {
       const repo = props.at.repo ? pathOf(props.at.repo) : null;
       return repo ? <WorktreePage key={repo} repo={repo} /> : <ReposSection />;

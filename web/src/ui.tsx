@@ -417,10 +417,13 @@ export function Item(props: {
   note?: string;
   on?: boolean;
   danger?: boolean;
+  /** 淡着（停用的主机这类） */
+  dim?: boolean;
+  disabled?: boolean;
   onClick: () => void;
 }) {
   return (
-    <button class={`mi ${props.danger ? "dgr" : ""}`} onClick={props.onClick}>
+    <button class={`mi ${props.danger ? "dgr" : ""} ${props.dim ? "faint" : ""}`} disabled={props.disabled} onClick={props.onClick}>
       {props.icon && <Icon name={props.icon} />}
       <span class="mt">{props.text}</span>
       {props.note && <span class="r">{props.note}</span>}

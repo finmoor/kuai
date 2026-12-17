@@ -13,6 +13,7 @@
 pub mod ai;
 pub mod board;
 pub mod chat;
+pub mod conn;
 pub mod daemon;
 pub mod files;
 pub mod git;
@@ -27,6 +28,7 @@ pub mod ssh;
 pub mod start;
 pub mod task_form;
 pub mod tasks;
+pub mod web_access;
 
 use std::collections::HashMap;
 
@@ -125,6 +127,121 @@ pub fn host_join(parent: &str, name: &str, os: &str) -> String {
 pub fn programs_view(status: &str, windows: bool) -> Result<String, JsError> {
     let status: fr_core::programs::Programs = serde_json::from_str(status).map_err(bad)?;
     Ok(json(&ai::programs_view(&status, windows)))
+}
+
+/// 网页访问页：`web.get` 问来的（JSON）算成 [`web_access::WebView`]。`offset`：浏览器的时区（分钟，东为正）。
+#[wasm_bindgen]
+pub fn web_view(status: &str, offset: i32) -> Result<String, JsError> {
+    let status: fr_core::web::Status = serde_json::from_str(status).map_err(bad)?;
+    let now = board::now_ms() / 1000;
+    Ok(json(&web_access::web_view(&status, now, offset)))
+}
+
+/// 端口框里填的：能用、和现在的不同才给；不然是 0。
+#[wasm_bindgen]
+pub fn web_port_typed(text: &str, current: u16) -> u16 {
+    web_access::port_typed(text, current).unwrap_or(0)
+}
+
+/// `text` 的二维码（[`web_access::Qr`]，JSON）；画不了是 `null`。
+#[wasm_bindgen]
+pub fn qr(text: &str) -> String {
+    json(&web_access::qr(text))
+}
+
+/// 「连接」表单页（[`conn::ConnView`]）：`store` 是名单所在那台主机的 `state.get`（JSON）；`id` 空的是添加。
+#[wasm_bindgen]
+pub fn conn_view(store: &str, id: &str) -> Result<String, JsError> {
+    let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
+    Ok(json(&conn::conn_view(&store, id)))
+}
+
+/// 粘进主机地址的整串拆开：`{host,user,port}`；拆不出是 `null`。
+#[wasm_bindgen]
+pub fn conn_split(text: &str) -> String {
+    json(&conn::split_pasted(text).map(|target| {
+        serde_json::json!({ "host": target.host, "user": target.user, "port": target.port })
+    }))
+}
+
+/// 表单写成名单里的样子（JSON 的 `Server`，「测试连接」用）；没填对报错（提示）。
+#[wasm_bindgen]
+pub fn conn_collect(form: &str) -> Result<String, JsError> {
+    let form: conn::ConnForm = serde_json::from_str(form).map_err(bad)?;
+    conn::collect(&form)
+        .map(|server| json(&server))
+        .map_err(bad)
+}
+
+/// 保存改已有的主机：[`conn::Saved`]。`saved`：`host.secret.status` 问到的（`usable`…）。
+#[wasm_bindgen]
+pub fn conn_save(
+    store: &str,
+    base: &str,
+    form: &str,
+    secret: &str,
+    forget: bool,
+    saved: &str,
+) -> Result<String, JsError> {
+    let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
+    let base: conn::ConnForm = serde_json::from_str(base).map_err(bad)?;
+    let form: conn::ConnForm = serde_json::from_str(form).map_err(bad)?;
+    let saved: fr_core::protocol::SecretStatus =
+        serde_json::from_value(serde_json::Value::String(saved.into())).map_err(bad)?;
+    (conn::save(&store, &base, &form, secret, forget, saved))
+        .map(|saved| json(&saved))
+        .map_err(bad)
+}
+
+/// 添加：[`conn::Saved`]（`ops` 是 `add_server`）。
+#[wasm_bindgen]
+pub fn conn_add(store: &str, form: &str) -> Result<String, JsError> {
+    let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
+    let form: conn::ConnForm = serde_json::from_str(form).map_err(bad)?;
+    (conn::add(&store, &form, board::now_ms()))
+        .map(|saved| json(&saved))
+        .map_err(bad)
+}
+
+/// 停用、启用要套用的（JSON 的 ops）；没有这台是 `null`。
+#[wasm_bindgen]
+pub fn conn_disable(store: &str, id: &str, disabled: bool) -> Result<String, JsError> {
+    let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
+    Ok(json(&conn::set_disabled(&store, id, disabled)))
+}
+
+/// 「测试连接」各步（[`conn::Check`] 的数组）。`server`：[`conn_collect`] 给的；`tested`：[`conn::Tested`]；
+/// `kuaid`：名单所在那台的 kuaid 版本。
+#[wasm_bindgen]
+pub fn conn_checks(
+    store: &str,
+    server: &str,
+    tested: &str,
+    kuaid: &str,
+) -> Result<String, JsError> {
+    let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
+    let server: fr_core::store::Server = serde_json::from_str(server).map_err(bad)?;
+    let tested: conn::Tested = serde_json::from_str(tested).map_err(bad)?;
+    Ok(json(&conn::checks(&store, &server, &tested, kuaid)))
+}
+
+/// 状态卡上主机 git 的提醒：`[说明, 命令]`；没问题是 `null`。`raw`：握手报的 `git`。
+#[wasm_bindgen]
+pub fn git_warning(raw: &str, windows: bool) -> String {
+    json(&conn::git_warning(raw, windows))
+}
+
+/// 握手报的 git 写成「git 2.45.1」，没有是「未找到 git」。
+#[wasm_bindgen]
+pub fn git_label(raw: &str) -> String {
+    fr_core::git::label(raw)
+}
+
+/// 「移除主机…」的确认：`[标题, 正文]`；没有这台是 `null`。
+#[wasm_bindgen]
+pub fn conn_removal(store: &str, id: &str) -> Result<String, JsError> {
+    let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
+    Ok(json(&conn::removal(&store, id)))
 }
 
 /// 代理地址填的：存的写法；写法不对报错（说明）。

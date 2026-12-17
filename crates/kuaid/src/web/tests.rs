@@ -419,10 +419,13 @@ fn 接口经_websocket_通_名单以外的方法不收() {
     assert_eq!(sessions.error, None, "{sessions:?}");
     assert!(host.shared.web.status().browsers[0].online);
 
+    // 「管理此主机 → 网页」：网页自己能看、能出登录码
+    let code = api.call("web.code", json!({}));
+    assert_eq!(code.error, None, "{code:?}");
     for method in [
-        "web.set",
-        "web.code",
         "daemon.shutdown",
+        "daemon.logon",
+        "host.forward",
         "ssh.key.read",
         "ssh.export",
         "net.open",
@@ -488,6 +491,12 @@ fn 经反向代理来的认外部地址() {
     assert_eq!(reply.status, 200, "{}", reply.body);
     // 经 HTTPS 来的 Cookie 只在 HTTPS 上带
     assert!(reply.header("set-cookie").unwrap().contains("; Secure"));
+    // 登录码的链接用外部地址：别的电脑打开的是它，不是自己的 localhost
+    let code = host.shared.web.code().unwrap();
+    assert_eq!(
+        code.url,
+        format!("https://kuai.example.com/#k={}", code.code)
+    );
     let bad = Set {
         origin: Some("kuai.example.com".into()),
         ..Default::default()

@@ -235,7 +235,7 @@ export function DaemonSection() {
           </div>
         )}
       </div>
-      <p class="mnote">{t("退出 Kuai 后，终端和定时任务继续运行。更新 Kuai 时终端不中断。")}</p>
+      <p class="mfoot">{t("退出 Kuai 后，终端和定时任务继续运行。更新 Kuai 时终端不中断。")}</p>
     </div>
   );
 }
