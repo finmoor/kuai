@@ -3,6 +3,9 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { ChangesPane, OpBanner } from "./GitChanges";
+import { ActivityDialog } from "./ActivityDialog";
+import { activityOpen, runningIn } from "./gitActivity";
+import { branchWebItems, remoteBranchWebItems, webMenu } from "./gitWeb";
 import { HistoryPane } from "./GitLog";
 import { Avatar } from "./Head";
 import { Icon } from "./icons";
@@ -118,6 +121,7 @@ function branchMenu(branch: Branch): MenuEntry[] {
   if (!branch.current) {
     items.push({ text: t("删除…"), icon: "trash", danger: true, run: () => void deleteBranch(branch) });
   }
+  items.push(...branchWebItems(name));
   items.push({ sep: true }, { text: t("复制分支名"), icon: "copy", run: () => copy(name) });
   return items;
 }
@@ -134,6 +138,7 @@ function remoteBranchMenu(branch: Branch): MenuEntry[] {
     { text: tf("将 {cur} 变基到 {name}…", { cur, name }), run: () => void rebase(name) },
     { sep: true },
     { text: t("删除远程分支…"), icon: "trash", danger: true, run: () => void deleteRemoteBranch(name) },
+    ...remoteBranchWebItems(name),
     { sep: true },
     { text: t("复制分支名"), icon: "copy", run: () => copy(name) },
   ];
@@ -650,29 +655,45 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
           </>
         )}
       </Split>
-      {/* 窄屏上四个按钮不带下拉：别的做法收在这里 */}
+      {/* 活动、在浏览器中打开；窄屏上四个按钮不带下拉，别的做法也收在这里 */}
       <button
         class="ib more"
         title={t("更多")}
-        disabled={off}
-        onClick={(event) =>
+        onClick={(event) => {
+          const running = runningIn(props.path);
+          const narrowItems: MenuEntry[] = narrow.value
+            ? [
+                { text: t("获取，并清理远程已删除的分支（--prune）"), disabled: off, run: () => fetch({ prune: true }) },
+                { sep: true },
+                { text: t("拉取并变基（--rebase）"), disabled: off, run: () => void pull("rebase") },
+                { text: t("仅快进（--ff-only）"), disabled: off, run: () => void pull("ff_only") },
+                { text: t("拉取前自动贮藏本地修改"), on: pullAutostash(), run: togglePullAutostash },
+                { sep: true },
+                { text: t("推送并设置上游…"), disabled: off, run: pushSetUpstream },
+                { text: t("强制推送（--force-with-lease）…"), disabled: off, run: () => void forcePush() },
+                { text: t("推送所有标签（--tags）"), disabled: off, run: () => void pushTags() },
+                ...(stashes.length > 0
+                  ? [{ sep: true } as MenuEntry, { text: t("弹出最近的贮藏…"), disabled: off, run: () => void stashPop(stashes[0], true) } as MenuEntry]
+                  : []),
+                { sep: true },
+              ]
+            : [];
           menu(event.currentTarget, [
-            { text: t("获取，并清理远程已删除的分支（--prune）"), run: () => fetch({ prune: true }) },
+            ...narrowItems,
+            {
+              text: t("活动"),
+              icon: "activity",
+              trail: running > 0 ? String(running) : undefined,
+              run: () => (activityOpen.value = { repo: props.path }),
+            },
+            ...webMenu(),
             { sep: true },
-            { text: t("拉取并变基（--rebase）"), run: () => void pull("rebase") },
-            { text: t("仅快进（--ff-only）"), run: () => void pull("ff_only") },
-            { text: t("拉取前自动贮藏本地修改"), on: pullAutostash(), run: togglePullAutostash },
-            { sep: true },
-            { text: t("推送并设置上游…"), run: pushSetUpstream },
-            { text: t("强制推送（--force-with-lease）…"), run: () => void forcePush() },
-            { text: t("推送所有标签（--tags）"), run: () => void pushTags() },
-            ...(stashes.length > 0
-              ? [{ sep: true } as MenuEntry, { text: t("弹出最近的贮藏…"), run: () => void stashPop(stashes[0], true) } as MenuEntry]
-              : []),
-          ])
-        }
+            { text: t("复制仓库路径"), icon: "copy", run: () => copy(props.path) },
+          ]);
+        }}
       >
         <Icon name="more" />
+        {runningIn(props.path) > 0 && <span class="dotn" />}
       </button>
     </div>
   );
@@ -707,6 +728,7 @@ export function GitPage(props: { at: GitRoute }) {
       {/* 窄屏一次一栏：看着提交时退回提交列表，别的退回左栏 */}
       <GitHead path={path} back={at.commit ? gitUrl(path, "/log") : "/git"} changes={at.view === "changes"} />
       <OpBanner />
+      <ActivityDialog />
       {error ? (
         <div class="empty">{error}</div>
       ) : at.view === "log" ? (

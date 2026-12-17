@@ -8,6 +8,7 @@ import {
   head,
   refs,
   report,
+  repoPath,
   write,
   writeCall,
   type Branch,
@@ -17,6 +18,9 @@ import {
   type StashRow,
 } from "./gitState";
 import { choose, confirm, fail, form, say } from "./ui";
+import { push_summary } from "./core/fr_web";
+import { activityOpen } from "./gitActivity";
+import { connection } from "./state";
 
 // ---------- 小件 ----------
 
@@ -215,11 +219,46 @@ function pushTo(branch: string, remote: string, remoteBranch: string, setUpstrea
   };
 }
 
-async function runPush(label: string, params: object, expect?: Expect): Promise<boolean> {
+async function runPush(label: string, params: { to?: unknown[]; no_verify?: boolean }, expect?: Expect): Promise<boolean> {
   const what = writeCall("repo.push", params, expect);
   if (!what) return false;
-  const end = await write(label, what, { live: true, push: true });
-  return end.ok;
+  const end = await write(label, what, { live: true, push: true, quiet: true });
+  if (end.ok) return true;
+  // 装着 pre-push 钩子、又不像远程拒绝的：按钩子没通过报，可以只这次跳过钩子再推
+  const repo = repoPath.value;
+  const detail = end.detail || end.hint || "";
+  if (!params.no_verify && !end.changed && !end.cancelled && !end.push_unknown && pushLooksLikeHook(detail)) {
+    if ((await hooksPresent(repo, ["pre-push"])).length > 0) {
+      // 推的还是钩子拦下的那些：现在就拼好（核对这时的分支、HEAD），之后动了就不推
+      const branch = head.value?.branch ?? "";
+      // 没写推到哪的是当前分支推到上游
+      const upstream = head.value?.upstream ?? "";
+      const remote = (upstream && splitRemote(upstream)?.[0]) || defaultRemote();
+      const summary =
+        push_summary(JSON.stringify(params), branch) ||
+        (branch ? tf("{src} → {remote}", { src: branch, remote }) : tf("当前分支 → {remote}", { remote }));
+      const retry = writeCall("repo.push", { ...params, no_verify: true }, { ...(expect ?? {}), head: true });
+      say({
+        text: t("pre-push 钩子未通过，未推送。"),
+        sticky: true,
+        actions: [
+          ...(end.op ? [{ label: t("查看输出"), run: () => (activityOpen.value = { repo, op: end.op }) }] : []),
+          {
+            label: t("跳过钩子并推送…"),
+            run: () =>
+              void confirm({
+                title: t("跳过钩子并推送？"),
+                body: tf("仅本次跳过 pre-push 钩子（--no-verify），重新推送：{what}。", { what: summary }),
+                action: t("跳过钩子并推送"),
+              }).then((ok) => ok && retry && void write(label, retry, { live: true, push: true })),
+          },
+        ],
+      });
+      return false;
+    }
+  }
+  report(end);
+  return false;
 }
 
 /** 选远程推送 `branch`：`fresh` 是从没推送过的，否则是「推送并设置上游…」。 */
@@ -749,4 +788,44 @@ export async function conflictTake(path: string, side: "ours" | "theirs"): Promi
 
 export function busyRepo(): boolean {
   return current() === null;
+}
+
+// ---------- 钩子（同电脑版 fr-git/src/repo/hooks.rs） ----------
+
+/** 提交时会跑的钩子 */
+export const COMMIT_HOOKS = ["pre-commit", "commit-msg"];
+
+/** `names` 里的钩子哪几个装着（存在、能执行，按 `core.hooksPath`）。读不到按没有算。 */
+export async function hooksPresent(repo: string, names: string[]): Promise<string[]> {
+  const present = await connection()
+    ?.call<{ items: string[] }>("repo.hooks", { repo, names })
+    .then((got) => got.items)
+    .catch(() => [] as string[]);
+  return names.filter((name) => present?.includes(name));
+}
+
+/** 提交自己出的错（不是钩子）：git 的这些报错不跟着语言变。 */
+export function commitFailedWithoutHook(detail: string): boolean {
+  const own = [
+    "index.lock",
+    "nothing to commit",
+    "nothing added to commit",
+    "no changes added to commit",
+    "empty commit message",
+    "gpg failed to sign",
+    "failed to write commit object",
+    "cannot lock ref",
+    "Unable to create",
+    "cannot do a partial commit",
+    "unmerged files",
+    "could not read",
+  ];
+  return own.some((needle) => detail.includes(needle));
+}
+
+/** 推送没成像不像钩子拦的：远程拒绝、fatal 的不是。 */
+export function pushLooksLikeHook(detail: string): boolean {
+  const rejected = detail.includes("[rejected]") || detail.includes("[remote rejected]");
+  const fatal = detail.split("\n").some((line) => line.trimStart().startsWith("fatal:"));
+  return !rejected && !fatal;
 }

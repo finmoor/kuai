@@ -710,6 +710,49 @@ pub struct Push {
     pub no_verify: bool,
 }
 
+impl Push {
+    /// 一次推送推的是什么，给人看：每个远程一段，「main → origin」「删除 origin 的 x」「全部标签 → origin」。
+    /// 没写引用的是按 Git 配置推当前分支。
+    pub fn summary(&self, branch: Option<&str>) -> String {
+        let short = |r: &str| {
+            let r = r.trim_start_matches('+');
+            (r.strip_prefix("refs/heads/")
+                .or_else(|| r.strip_prefix("refs/tags/")))
+            .unwrap_or(r)
+            .to_string()
+        };
+        let mut parts: Vec<String> = Vec::new();
+        for to in &self.to {
+            let remote = to.remote.as_str();
+            if to.refs.is_empty() && !to.tags {
+                parts.push(match branch {
+                    Some(branch) => crate::tf!("{src} → {remote}", src = branch, remote),
+                    None => crate::tf!("当前分支 → {remote}", remote),
+                });
+            }
+            for spec in &to.refs {
+                let (src, dst) = spec.split_once(':').unwrap_or((spec, spec));
+                parts.push(match src.is_empty() {
+                    true => crate::tf!("删除 {remote} 的 {name}", remote, name = short(dst)),
+                    false if short(src) == short(dst) => {
+                        crate::tf!("{src} → {remote}", src = short(src), remote)
+                    }
+                    false => crate::tf!(
+                        "{src} → {remote} 的 {name}",
+                        src = short(src),
+                        remote,
+                        name = short(dst)
+                    ),
+                });
+            }
+            if to.tags {
+                parts.push(crate::tf!("全部标签 → {remote}", remote));
+            }
+        }
+        parts.join(crate::i18n::tr("；"))
+    }
+}
+
 /// 推到一个远程的：`refs` 是完整引用名，`本地:远程`（本地空着是删除远程的），或只写一个（推到同名的）；
 /// `tags` 推全部标签；`set_upstream` 设为上游；`lease` 是强推（`--force-with-lease`）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -17,6 +17,8 @@ export interface Note {
   detail?: string;
   /** 带的按钮（「撤销」） */
   action?: { label: string; run: () => void };
+  /** 几个按钮（「查看输出」「跳过钩子并提交…」） */
+  actions?: { label: string; run: () => void }[];
   /** 不是出错：不用警告的颜色 */
   info?: boolean;
   /** 不自己消失 */
@@ -31,7 +33,7 @@ export function say(note: Note): void {
   notice.value = note;
   window.clearTimeout(noticeTimer);
   if (note.sticky || note.detail) return;
-  noticeTimer = window.setTimeout(() => (notice.value = null), note.action ? 10000 : 6000);
+  noticeTimer = window.setTimeout(() => (notice.value = null), note.action || note.actions?.length ? 10000 : 6000);
 }
 
 export function fail(text: string): void {
@@ -60,7 +62,8 @@ export function Notice() {
   const note = notice.value;
   if (!note) return null;
   const close = () => (notice.value = null);
-  const plain = !note.detail && !note.action;
+  const buttons = [...(note.action ? [note.action] : []), ...(note.actions ?? [])];
+  const plain = !note.detail && buttons.length === 0;
   return (
     <div class={`toast ${note.info ? "info" : ""} ${plain ? "" : "rich"}`} role="alert" onClick={plain ? close : undefined}>
       <Icon name={note.info ? "info" : "warn"} />
@@ -69,17 +72,18 @@ export function Notice() {
         {note.text && <span>{note.text}</span>}
         {note.detail && <pre>{note.detail}</pre>}
       </div>
-      {note.action && (
+      {buttons.map((button) => (
         <button
+          key={button.label}
           class="btn"
           onClick={() => {
             close();
-            note.action?.run();
+            button.run();
           }}
         >
-          {note.action.label}
+          {button.label}
         </button>
-      )}
+      ))}
       {note.detail && (
         <button class="btn" onClick={() => void navigator.clipboard?.writeText(note.detail ?? "")}>
           {t("复制全部")}
@@ -447,6 +451,8 @@ export type MenuEntry =
       head?: boolean;
       /** 灰着，点不了 */
       disabled?: boolean;
+      /** 行尾一段弱化的字（个数） */
+      trail?: string;
       run?: () => void;
     };
 
@@ -528,6 +534,7 @@ export function ContextMenu() {
           >
             {item.icon ? <Icon name={item.icon} /> : icons && <span class="noic" />}
             <span class="mt">{item.text}</span>
+            {item.trail && <span class="trail">{item.trail}</span>}
             {item.on && <Icon name="check" class="tick" />}
           </button>
         ),

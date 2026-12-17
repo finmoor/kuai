@@ -20,6 +20,7 @@ pub mod git;
 pub mod git_diff;
 pub mod git_log;
 pub mod git_ops;
+pub mod hosting;
 pub mod links;
 pub mod manage;
 pub mod pair;
@@ -37,6 +38,7 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 use fr_core::events::{Event, Items, StateFeed, Topic};
+use fr_core::hosting::Flavor;
 use fr_core::i18n::Lang;
 use fr_core::protocol::{Archived, TermInfo};
 use fr_core::tasks::TaskFile;
@@ -144,6 +146,22 @@ pub fn web_view(status: &str, offset: i32) -> Result<String, JsError> {
 #[wasm_bindgen]
 pub fn web_port_typed(text: &str, current: u16) -> u16 {
     web_access::port_typed(text, current).unwrap_or(0)
+}
+
+/// 一次推送推的是什么（「main → origin」）：`push` 是 `repo.push` 的参数，`branch` 是当前分支（空的是分离 HEAD）。
+#[wasm_bindgen]
+pub fn push_summary(push: &str, branch: &str) -> String {
+    let push: fr_core::write::Push = serde_json::from_str(push).unwrap_or_default();
+    push.summary((!branch.is_empty()).then_some(branch))
+}
+
+/// 托管平台的几种（问「使用哪种托管平台」时列的）：`[{key, label, request}]`。
+#[wasm_bindgen]
+pub fn hosting_flavors() -> String {
+    let rows: Vec<_> = (Flavor::ALL.iter())
+        .map(|flavor| serde_json::json!({ "key": flavor, "label": flavor.label(), "request": flavor.request() }))
+        .collect();
+    json(&rows)
 }
 
 /// `text` 的二维码（[`web_access::Qr`]，JSON）；画不了是 `null`。
@@ -1294,6 +1312,40 @@ impl Repo {
     /// 分支树、远程、标签、贮藏、子模块、工作树。
     pub fn refs(&self, filter: &str) -> String {
         json(&self.state.refs(filter))
+    }
+
+    /// 有网页的远程（[`hosting::WebRemote`]）。
+    pub fn web_remotes(&self) -> String {
+        json(&hosting::web_remotes(self.state.snapshot()))
+    }
+
+    /// 看提交、建合并请求用哪个远程；没有远程是空的。
+    pub fn web_remote(&self) -> String {
+        hosting::web_remote(self.state.snapshot()).unwrap_or_default()
+    }
+
+    /// 本地分支 `branch` 推到了哪：`[远程, 分支]`；没推过是 `null`。
+    pub fn request_source(&self, branch: &str) -> String {
+        json(&hosting::request_source(self.state.snapshot(), branch))
+    }
+
+    /// 远程分支名拆成 `[远程, 分支]`。
+    pub fn split_remote_ref(&self, name: &str) -> String {
+        json(&hosting::split_remote_ref(self.state.snapshot(), name))
+    }
+
+    /// 远程 `remote` 上的网页：`kind` 是 `commit`、`branch`、`new_request`，`flavor` 是平台（[`Flavor`]
+    /// 的写法）。回 `{url, fallback}`（`fallback`：拼不出，退回仓库首页）；不是托管平台的地址是 `null`。
+    pub fn web_page(&self, remote: &str, flavor: &str, kind: &str, arg: &str) -> String {
+        let flavor = serde_json::from_value(serde_json::Value::String(flavor.into()))
+            .unwrap_or(Flavor::Other);
+        let page = match kind {
+            "commit" => hosting::Page::Commit(arg),
+            "branch" => hosting::Page::Branch(arg),
+            _ => hosting::Page::NewRequest(arg),
+        };
+        let url = hosting::page_url(self.state.snapshot(), remote, flavor, page);
+        json(&url.map(|(url, fallback)| serde_json::json!({ "url": url, "fallback": fallback })))
     }
 
     /// 读一个文件的改动要调的（`repo.diff`）。`area`：`unstaged`、`staged`。

@@ -7,7 +7,8 @@ import { current, gitUrl, head, type DiffView, type FileView } from "./gitState"
 import { checkoutBranch, checkoutCommit, cherryPick, currentName, newBranch, newTag, rebase, reset, revert } from "./gitActions";
 import { Badge, DiffBody, DiffHead, SplitToggle, statusLetter, useSplit } from "./GitDiff";
 import { connection, generation, go, narrow } from "./state";
-import { Item, menu, Popup, reason, type MenuEntry } from "./ui";
+import { Item, menu, menuAt, Popup, reason, type MenuEntry } from "./ui";
+import { commitWebItems } from "./gitWeb";
 
 const ROW = 32;
 const LANE = 14;
@@ -126,7 +127,8 @@ function Chip(props: { label: RefLabel }) {
   );
 }
 
-function commitMenu(row: LogRow): MenuEntry[] {
+/** `web`：在网页查看提交、复制提交链接（[`commitWebItems`]）。 */
+function commitMenu(row: LogRow, web: MenuEntry[] = []): MenuEntry[] {
   const cur = currentName();
   const merge = row.parents.length > 1;
   const locals = (row.refs ?? []).filter((label) => label.kind === "local");
@@ -148,6 +150,7 @@ function commitMenu(row: LogRow): MenuEntry[] {
     { text: t("保留改动，不暂存（mixed）…"), sub: true, run: () => void reset(row.id, "mixed") },
     { text: t("丢弃所有改动（hard）…"), sub: true, danger: true, run: () => void reset(row.id, "hard") },
     { text: tf("将 {cur} 变基到此提交…", { cur }), run: () => void rebase(row.id, row.short) },
+    ...web,
     { sep: true },
     { text: t("复制哈希"), icon: "copy", run: () => void navigator.clipboard?.writeText(row.id) },
     { text: t("复制说明"), run: () => void navigator.clipboard?.writeText(row.subject) },
@@ -431,7 +434,13 @@ export function HistoryPane(props: { path: string; commit?: string }) {
                 class={`hr ${index === selected ? "on" : ""} ${marked.has(index) ? "hit" : ""}`}
                 style={{ top: `${index * ROW}px` }}
                 onClick={() => pick(one)}
-                onContextMenu={(event) => menu(event, one.stash ? stashRowMenu(one) : commitMenu(one))}
+                onContextMenu={(event) => {
+                  if (one.stash) return menu(event, stashRowMenu(one));
+                  // 提交推送了没有要问主机（「在网页查看提交」没推送的灰着）
+                  event.preventDefault();
+                  const [x, y] = [event.clientX, event.clientY];
+                  void commitWebItems(one.id).then((web) => menuAt(x, y, commitMenu(one, web)));
+                }}
               >
                 <Graph row={one} width={width} />
                 <span class="sj">

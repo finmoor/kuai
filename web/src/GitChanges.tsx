@@ -29,10 +29,11 @@ import {
   type FileRow,
 } from "./gitState";
 import { openInFiles } from "./filesState";
-import { conflictTake, opAbort, opContinue, opSkip, push, sideLabels, stashPush } from "./gitActions";
+import { COMMIT_HOOKS, commitFailedWithoutHook, conflictTake, hooksPresent, opAbort, opContinue, opSkip, push, sideLabels, stashPush } from "./gitActions";
+import { activityOpen } from "./gitActivity";
 import { Badge, DiffBody, DiffHead, SplitToggle, useSplit } from "./GitDiff";
 import { connection, generation, narrow, type Call } from "./state";
-import { confirm, form, Item, menu, Popup, type MenuEntry } from "./ui";
+import { confirm, form, Item, menu, Popup, say, type MenuEntry } from "./ui";
 
 // ---------- 文件列表 ----------
 
@@ -415,6 +416,30 @@ function CommitCard() {
         setIdent(null);
         if (await setAuthor(null, t("提交失败：未设置作者。请填写名称和邮箱；提交说明已保留。"))) loadIdent();
         return;
+      }
+      // 装着钩子、又不是提交自己出的错：按钩子没通过报（已经跳过钩子了还失败，就不是钩子的事）
+      if (!options.noVerify && !end.changed && !end.cancelled) {
+        const hooks = await hooksPresent(path, COMMIT_HOOKS);
+        if (hooks.length > 0 && !commitFailedWithoutHook(end.detail || end.hint || "")) {
+          const names = hooks.join(t("、"));
+          say({
+            text: tf("{names} 钩子未通过，未提交。", { names }),
+            sticky: true,
+            actions: [
+              ...(end.op ? [{ label: t("查看输出"), run: () => (activityOpen.value = { repo: path, op: end.op }) }] : []),
+              {
+                label: t("跳过钩子并提交…"),
+                run: () =>
+                  void confirm({
+                    title: t("跳过钩子并提交？"),
+                    body: tf("仅本次提交跳过 {names} 钩子（--no-verify）。", { names }),
+                    action: t("跳过钩子并提交"),
+                  }).then((ok) => ok && void commit({ ...options, noVerify: true })),
+              },
+            ],
+          });
+          return;
+        }
       }
       report(end);
       return;
