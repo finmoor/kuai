@@ -524,6 +524,28 @@ pub enum Shell {
 }
 
 impl Shell {
+    /// Windows 上的 shell 程序 `program` 按哪种规则引用参数。空（不知道）按 PowerShell：kuaid 找不到
+    /// sshd 配的就先找它。
+    pub fn of_windows_program(program: &str) -> Shell {
+        let name = (program.rsplit(['\\', '/']).next())
+            .unwrap_or_default()
+            .to_lowercase();
+        match name.trim_end_matches(".exe") {
+            "cmd" => Shell::Cmd,
+            "" | "pwsh" | "powershell" => Shell::PowerShell,
+            _ => Shell::Posix,
+        }
+    }
+
+    /// 主机上新开的终端用哪种 shell：Windows 看握手里 kuaid 说的默认 shell（[`crate::protocol::Hello`]
+    /// 的 `os`、`shell`，旧版 kuaid 不说，按 PowerShell），别的是 sh 一类。
+    pub fn of_host(os: &str, shell: &str) -> Shell {
+        match os {
+            "windows" => Shell::of_windows_program(shell),
+            _ => Shell::Posix,
+        }
+    }
+
     /// 引用提示词的那一段（cmd 没有安全的写法，见 [`Launch::prompt_via`]，这里的只是占位）。
     ///
     /// PowerShell 传给原生程序：Windows PowerShell 5.1 和旧传参模式不转义内部的双引号，提示词会被
@@ -916,6 +938,25 @@ pub fn standalone(command: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 按主机实际的_shell_引用() {
+        assert_eq!(
+            Shell::of_windows_program(r"C:\Windows\System32\cmd.exe"),
+            Shell::Cmd
+        );
+        assert_eq!(
+            Shell::of_windows_program(r"C:\Program Files\Git\bin\bash.exe"),
+            Shell::Posix
+        );
+        assert_eq!(
+            Shell::of_windows_program(r"C:\Program Files\PowerShell\7\pwsh.exe"),
+            Shell::PowerShell
+        );
+        // 旧版 kuaid 不说：照它默认的 PowerShell
+        assert_eq!(Shell::of_host("windows", ""), Shell::PowerShell);
+        assert_eq!(Shell::of_host("linux", "cmd.exe"), Shell::Posix);
+    }
 
     #[test]
     fn 程序和参数按各家_shell_加引号() {

@@ -453,6 +453,20 @@ pub(crate) fn term_call(
     cols: u16,
     rows: u16,
 ) -> Call {
+    let vars = (start.as_ref()).is_some_and(|start| preset::repo_vars_in(&start.command));
+    term_call_with(board, dir, start, listed, cols, rows, vars)
+}
+
+/// 同 [`term_call`]，`repo_vars` 是要不要 kuaid 照仓库换掉命令里的变量（已经换过的不再换）。
+fn term_call_with(
+    board: &Board,
+    dir: &str,
+    start: Option<SessionStart>,
+    listed: Vec<String>,
+    cols: u16,
+    rows: u16,
+    repo_vars: bool,
+) -> Call {
     let launch = start.as_ref().map(|start| TermLaunch {
         launch: task::compose(
             &start.command,
@@ -462,7 +476,7 @@ pub(crate) fn term_call(
             Confirm::default(),
         ),
         prompt: String::new(),
-        repo_vars: preset::repo_vars_in(&start.command),
+        repo_vars,
     });
     let start = start
         .zip(launch.as_ref())
@@ -486,6 +500,99 @@ pub(crate) fn term_call(
         method: m::TERM_OPEN,
         params: json!(open),
     }
+}
+
+// ---------- 自定义命令 ----------
+
+/// 出现在右键菜单里的一条自定义命令。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CustomView {
+    #[serde(flatten)]
+    pub preset: PresetView,
+    /// 不开终端，在后台运行
+    pub background: bool,
+}
+
+/// 出现在 `place`（`commit`、`branch`、`file`）这种对象右键菜单里的自定义命令（同电脑版 `presets::for_place`）。
+pub fn custom_commands(board: &Board, place: &str) -> Vec<CustomView> {
+    let Ok(place) = serde_json::from_value::<preset::Place>(json!(place)) else {
+        return Vec::new();
+    };
+    preset::resolved(board.store())
+        .iter()
+        .filter(|preset| preset.places.contains(&place))
+        .map(|preset| CustomView {
+            preset: preset_view(preset),
+            background: preset.background,
+        })
+        .collect()
+}
+
+/// 命令里的变量换成什么（[`preset::Vars`]）：点的那个对象，没点着的界面填当前的分支、HEAD。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct CustomVars {
+    pub sha: String,
+    pub branch: String,
+    pub file: String,
+    pub repo: String,
+    pub remote: String,
+}
+
+/// 运行一条自定义命令要做的：在新终端里输入（`term.open`），或者交给 kuaid 在后台跑的命令
+/// （`repo.custom.run` 的 `command`）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CustomRun {
+    Term(Call),
+    Background(String),
+}
+
+/// 运行预设 `id`（同电脑版 `RepoView::run_custom`）：变量换好，在仓库目录 `dir` 的新终端里输入；勾了
+/// 「在后台运行」的由 kuaid 用 sh 跑。`os`、`shell` 是握手里的，终端里按那种 shell 引用值。
+#[allow(clippy::too_many_arguments)]
+pub fn custom_run(
+    board: &Board,
+    id: &str,
+    vars: CustomVars,
+    dir: &str,
+    listed: Vec<String>,
+    cols: u16,
+    rows: u16,
+    os: &str,
+    shell: &str,
+) -> Result<CustomRun> {
+    let preset = preset_of(board, id)?.ok_or_else(|| anyhow!(tr("未找到预设").to_string()))?;
+    let vars = preset::Vars {
+        sha: vars.sha,
+        branch: vars.branch,
+        file: vars.file,
+        repo: vars.repo,
+        remote: vars.remote,
+    };
+    // 后台运行由 kuaid 用 sh 跑，终端里按终端的 shell 引用
+    let shell = match preset.background {
+        true => task::Shell::Posix,
+        false => task::Shell::of_host(os, shell),
+    };
+    let command = preset::expand(&preset.run(), &vars, shell).map_err(|text| anyhow!(text))?;
+    if preset.background {
+        return Ok(CustomRun::Background(command));
+    }
+    let start = SessionStart {
+        command,
+        ..SessionStart::of(&preset)
+    };
+    // 变量已经换过：不再让 kuaid 换，免得值里的 `$file` 之类再被换一遍
+    Ok(CustomRun::Term(term_call_with(
+        board,
+        dir,
+        Some(start),
+        listed,
+        cols,
+        rows,
+        false,
+    )))
 }
 
 /// 这条归档能不能「继续」（对话会话、记着 AI 程序会话号的终端）。
@@ -627,6 +734,97 @@ mod tests {
         assert_eq!(next_number(&keys, "/srv/new"), 1);
         let keys = vec![task::term_key("C:/Work/App", 1)];
         assert_eq!(next_number(&keys, "c:\\work\\app"), 2, "Windows 不分大小写");
+    }
+
+    #[test]
+    fn 自定义命令_换好变量_不再让主机换() {
+        use fr_core::store::Store;
+        let mut store = Store::default();
+        let custom = |id: &str, name: &str, command: &str, places, background| Preset {
+            id: id.into(),
+            name: name.into(),
+            command: command.into(),
+            resume: String::new(),
+            icon: "play".into(),
+            hue: None,
+            shown: true,
+            places,
+            background,
+            acp: String::new(),
+            program: String::new(),
+            home: String::new(),
+        };
+        let review = custom(
+            "custom-review",
+            "评审",
+            "claude \"评审 $sha 在 $branch\"",
+            vec![preset::Place::Commit],
+            false,
+        );
+        let pull = custom(
+            "custom-log",
+            "日志",
+            "git log -1 $sha",
+            vec![preset::Place::Commit, preset::Place::Branch],
+            true,
+        );
+        store.presets = Some(vec![review, pull]);
+        let mut board = Board::default();
+        board.set_store(store);
+        let names = |place| -> Vec<String> {
+            (custom_commands(&board, place).into_iter())
+                .map(|one| one.preset.name)
+                .collect()
+        };
+        assert_eq!(names("commit"), ["评审", "日志"]);
+        assert_eq!(names("branch"), ["日志"]);
+        assert!(names("file").is_empty());
+        let vars = || CustomVars {
+            sha: "abc123".into(),
+            // 别人推送的分支名：不能在 shell 里被执行
+            branch: "x$(rm)".into(),
+            ..CustomVars::default()
+        };
+        let run = custom_run(
+            &board,
+            "custom-review",
+            vars(),
+            "/srv/app",
+            vec![],
+            80,
+            24,
+            "linux",
+            "",
+        )
+        .unwrap();
+        let CustomRun::Term(call) = run else {
+            panic!("{run:?}")
+        };
+        assert_eq!(call.method, m::TERM_OPEN);
+        let start = &call.params["start"];
+        assert_eq!(start["name"], "评审");
+        let command = start["command"].as_str().unwrap();
+        assert!(command.contains("abc123"), "{command}");
+        assert!(!command.contains("$sha"), "{command}");
+        assert!(call.params["launch"].is_object());
+        assert_ne!(call.params["launch"]["repo_vars"], true, "换过的不再换");
+        let run = custom_run(
+            &board,
+            "custom-log",
+            vars(),
+            "/srv/app",
+            vec![],
+            80,
+            24,
+            "windows",
+            "",
+        )
+        .unwrap();
+        assert_eq!(
+            run,
+            CustomRun::Background("git log -1 abc123".into()),
+            "后台按 sh 引用"
+        );
     }
 
     #[test]

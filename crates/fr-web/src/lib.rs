@@ -482,6 +482,18 @@ pub fn fixup_rows(impact: &str) -> Result<String, JsError> {
     Ok(json(&fr_core::rebase::fixup_rows(impact)))
 }
 
+/// 新建工作树默认放在哪（见 [`fr_core::worktree::default_path`]）。
+#[wasm_bindgen]
+pub fn worktree_default_path(repo: &str, branch: &str) -> String {
+    fr_core::worktree::default_path(repo, branch)
+}
+
+/// 两个路径是不是同一个目录（见 [`fr_core::worktree::same_path`]）。
+#[wasm_bindgen]
+pub fn worktree_same_path(a: &str, b: &str) -> bool {
+    fr_core::worktree::same_path(a, b)
+}
+
 /// 主机的 git（握手里报的 `git version …`）不低于这个版本；认不出算不够。
 #[wasm_bindgen]
 pub fn git_at_least(raw: &str, major: u32, minor: u32, patch: u32) -> bool {
@@ -1053,6 +1065,32 @@ impl Host {
         json(&start::term_choices(&self.board))
     }
 
+    /// 出现在 `place`（commit、branch、file）右键菜单里的自定义命令。
+    pub fn custom_commands(&self, place: &str) -> String {
+        json(&start::custom_commands(&self.board, place))
+    }
+
+    /// 运行自定义命令 `id`：`{term: 调用}` 或 `{background: 命令}`（见 [`start::custom_run`]）。`vars` 是
+    /// `{sha, branch, file, repo, remote}`，`os`、`shell` 是握手里的。
+    #[allow(clippy::too_many_arguments)]
+    pub fn custom_run(
+        &self,
+        id: &str,
+        vars: &str,
+        dir: &str,
+        listed: &str,
+        cols: u16,
+        rows: u16,
+        os: &str,
+        shell: &str,
+    ) -> Result<String, JsError> {
+        let vars: start::CustomVars = serde_json::from_str(vars).map_err(bad)?;
+        let listed: Vec<String> = serde_json::from_str(listed).map_err(bad)?;
+        (start::custom_run(&self.board, id, vars, dir, listed, cols, rows, os, shell))
+            .map(|run| json(&run))
+            .map_err(bad)
+    }
+
     /// 在 `dir` 开一个终端要调的 `term.open`（`what` 见 [`start::open_term`]）。
     pub fn open_term(
         &self,
@@ -1564,6 +1602,11 @@ impl Repo {
     /// 改动的文件，分未暂存、已暂存两栏。
     pub fn changes(&self, filter: &str) -> String {
         json(&self.state.changes(filter))
+    }
+
+    /// 工作树总览的各行（[`git::WorktreeView`]）。
+    pub fn worktrees(&self) -> String {
+        json(&self.state.worktree_list())
     }
 
     /// 分支树、远程、标签、贮藏、子模块、工作树。

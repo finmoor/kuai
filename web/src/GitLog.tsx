@@ -1,4 +1,5 @@
 // 所有提交：上面是提交图和列表（只画看得见的那几行），下面是选中提交的说明、文件和改动。
+import { customItems } from "./gitCustom";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -183,6 +184,7 @@ export function commitMenu(row: Pick<LogRow, "id" | "short" | "subject" | "paren
     { sep: true },
     { text: t("复制哈希"), icon: "copy", run: () => void navigator.clipboard?.writeText(row.id) },
     { text: t("复制说明"), run: () => void navigator.clipboard?.writeText(row.subject) },
+    ...customItems("commit", { sha: row.id }),
   );
   return items;
 }
@@ -775,6 +777,8 @@ export function commitFileMenu(path: string, id: string, parent: string | undefi
     { text: t("恢复到此提交之前的版本…"), run: () => void restoreFile(path, file.path, id, true) },
     { sep: true },
     { text: t("复制路径"), icon: "copy", run: () => void navigator.clipboard?.writeText(file.path) },
+    // 提交详情里的文件：`$sha` 是正在看的那个提交
+    ...customItems("file", { sha: id, file: file.path }),
   ];
 }
 

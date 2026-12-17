@@ -149,30 +149,21 @@ mod tests {
     }
 
     fn snapshot() -> Snapshot {
-        let mut snapshot = Snapshot::default();
-        snapshot.remotes = vec![
-            (
-                "origin".into(),
-                Remote {
-                    url: Some("git@github.com:me/kuai.git".into()),
-                    ..Remote::default()
-                },
-            ),
-            (
-                "team/x".into(),
-                Remote {
-                    url: Some("https://git.example.com/team/x.git".into()),
-                    ..Remote::default()
-                },
-            ),
-            (
-                "local".into(),
-                Remote {
-                    url: Some("/srv/git/kuai.git".into()),
-                    ..Remote::default()
-                },
-            ),
-        ];
+        let remote = |url: &str| Remote {
+            url: Some(url.into()),
+            ..Remote::default()
+        };
+        let mut snapshot = Snapshot {
+            remotes: vec![
+                ("origin".into(), remote("git@github.com:me/kuai.git")),
+                (
+                    "team/x".into(),
+                    remote("https://git.example.com/team/x.git"),
+                ),
+                ("local".into(), remote("/srv/git/kuai.git")),
+            ],
+            ..Snapshot::default()
+        };
         snapshot.refs.branches = vec![
             branch("feat", Some("team/x/feat")),
             branch("solo", None),

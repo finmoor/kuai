@@ -213,54 +213,21 @@ impl RepoView {
     /// 仓库里新开的终端用哪种 shell：本机看设置里选的；Windows 主机看 kuaid 说的默认 shell（sshd
     /// 配的，旧版 kuaid 不说，按 PowerShell），别的是 sh 一类。
     fn terminal_shell(&self, cx: &App) -> fr_core::task::Shell {
-        let program = match &self.entry.server {
-            None if cfg!(windows) => fr_ui::shell::local_shell_command(&self.app, cx)
-                .into_iter()
-                .next()
-                .unwrap_or_default(),
-            None => return fr_core::task::Shell::Posix,
+        use fr_core::task::Shell;
+        match &self.entry.server {
+            None if cfg!(windows) => Shell::of_windows_program(
+                &fr_ui::shell::local_shell_command(&self.app, cx)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default(),
+            ),
+            None => Shell::Posix,
             Some(id) => match self.app.read(cx).status(id) {
-                fr_ui::app_state::ConnStatus::Ready(conn) if conn.hello.os == "windows" => {
-                    conn.hello.shell.clone()
+                fr_ui::app_state::ConnStatus::Ready(conn) => {
+                    Shell::of_host(&conn.hello.os, &conn.hello.shell)
                 }
-                _ => return fr_core::task::Shell::Posix,
+                _ => Shell::Posix,
             },
-        };
-        windows_shell(&program)
-    }
-}
-
-/// Windows 上的 shell 程序按哪种规则引用参数。空（不知道）按 PowerShell：kuaid 找不到 sshd 配的
-/// 就先找它。
-fn windows_shell(program: &str) -> fr_core::task::Shell {
-    use fr_core::task::Shell;
-    let name = (program.rsplit(['\\', '/']).next())
-        .unwrap_or_default()
-        .to_lowercase();
-    match name.trim_end_matches(".exe") {
-        "cmd" => Shell::Cmd,
-        "" | "pwsh" | "powershell" => Shell::PowerShell,
-        _ => Shell::Posix,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::windows_shell;
-    use fr_core::task::Shell;
-
-    #[test]
-    fn 按主机实际的_shell_引用() {
-        assert_eq!(windows_shell(r"C:\Windows\System32\cmd.exe"), Shell::Cmd);
-        assert_eq!(
-            windows_shell(r"C:\Program Files\Git\bin\bash.exe"),
-            Shell::Posix
-        );
-        assert_eq!(
-            windows_shell(r"C:\Program Files\PowerShell\7\pwsh.exe"),
-            Shell::PowerShell
-        );
-        // 旧版 kuaid 不说：照它默认的 PowerShell
-        assert_eq!(windows_shell(""), Shell::PowerShell);
+        }
     }
 }
