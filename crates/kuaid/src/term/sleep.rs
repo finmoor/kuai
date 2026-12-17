@@ -131,6 +131,8 @@ impl Asleep {
             typed: wake.typed.clone(),
             enter: wake.enter,
             program: self.plan.program.clone(),
+            // 看画面，`Session::info` 填
+            full_screen: false,
         }
     }
 
@@ -887,6 +889,23 @@ mod tests {
         woke.typed(b"x".to_vec());
         assert_eq!(*fake.written.locked(), b"x");
         assert!(!woke.discarded(), "换上去以后结束了照常归档");
+    }
+
+    #[test]
+    fn 存下的画面在备用屏上才显示对话_主屏上的照旧显示终端() {
+        let slept = |bytes: &[u8]| {
+            let (registry, _fakes, live, _inbox) = opened();
+            live.output(bytes);
+            registry.put_to_sleep(&live, plan(), Sleep::Gone).unwrap();
+            registry.list().remove(0).slept.unwrap()
+        };
+        let main = slept(b"\r\n1\r\n2\r\n3\r\n4\r\n5");
+        assert!(
+            !main.full_screen && main.transcript().is_none(),
+            "主屏：往回翻的记录都在"
+        );
+        let full = slept(b"\x1b[?1049h\x1b[?1000hfull");
+        assert!(full.full_screen && full.transcript().is_some(), "全屏程序");
     }
 
     #[test]
