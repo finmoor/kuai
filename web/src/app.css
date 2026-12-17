@@ -30,3 +30,6 @@ input.field::placeholder { color: var(--dim); }
 .av.hue3 { background: rgba(251,191,36,.16); color: #fbbf24; }
 .av.hue4 { background: rgba(52,211,153,.16); color: #34d399; }
 .av.hue5 { background: rgba(34,211,238,.16); color: #22d3ee; }
+/* 终端和右边的面板（SSH 终端的详情） */
+.termrow { flex: 1; min-height: 0; display: flex; }
+.termrow > .termwrap { min-width: 0; }

@@ -81,6 +81,8 @@ export function TermView(props: {
   onSsh?: (brief: { host: string; connected?: boolean; reason?: string }) => void;
   onExit?: (exit: Exit) => void;
   children?: ComponentChildren;
+  /** 终端右边的面板（SSH 终端的详情） */
+  side?: ComponentChildren;
 }) {
   const id = props.id;
   const box = useRef<HTMLDivElement>(null);
@@ -202,6 +204,7 @@ export function TermView(props: {
           </button>
         </>,
       )}
+      <div class="termrow">
       <div class="termwrap">
         <div class="term" ref={box} />
         {keys && (
@@ -226,6 +229,8 @@ export function TermView(props: {
             </button>
           </div>
         )}
+      </div>
+      {props.side}
       </div>
     </>
   );

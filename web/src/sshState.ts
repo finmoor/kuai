@@ -154,7 +154,15 @@ export interface Brief {
   lost?: string;
   record?: string;
   route?: unknown[];
+  /** 连上的时刻（Unix 秒） */
+  since?: number;
 }
+
+/** 终端右边的详情面板开着（记在浏览器里，同电脑版） */
+export const showDetail = signal(localStorage.getItem("kuai.ssh.detail") !== "0");
+showDetail.subscribe((on) => localStorage.setItem("kuai.ssh.detail", on ? "1" : "0"));
+/** 窄屏上详情盖在终端上（抽屉）：默认收起，不记 */
+export const detailDrawer = signal(false);
 
 /** 终端流最后的一条。 */
 export interface Exit {

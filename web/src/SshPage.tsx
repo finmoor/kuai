@@ -6,6 +6,7 @@ import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { SshFiles } from "./SshFiles";
+import { HostForwards, HostLoad, TermDetail } from "./SshDetail";
 import * as S from "./sshState";
 import { ForwardsPage, KeysPage, SnippetMenu, SnippetsPage, forwardCount } from "./SshTools";
 import { core, generation, go, link, narrow, tick, type Route } from "./state";
@@ -463,17 +464,8 @@ function HostDetail(props: { id: string }) {
           </select>
         </div>
         <Chain stops={detail.stops.map((name) => [name, ""])} />
-        {detail.forwards.length > 0 && (
-          <>
-            <h5>{t("端口转发")}</h5>
-            {detail.forwards.map(([id, label, kind]) => (
-              <div key={id} class="skv">
-                <span>{kind}</span>
-                <b title={label}>{label}</b>
-              </div>
-            ))}
-          </>
-        )}
+        {detail.live > 0 && <HostLoad host={detail.id} />}
+        <HostForwards host={detail.id} />
       </div>
       <div class="bs">
         <button class="btn pri" onClick={() => S.connectHost(detail.id)}>
@@ -841,6 +833,7 @@ function TermPane(props: { host: string; n: number; files: boolean }) {
   const page = S.termPage(key);
   const pending = S.opening.value[key];
   const brief = useRef<S.Brief | null>(null);
+  const [since, setSince] = useState<number | undefined>(undefined);
   // 列表里有了：不再算正在开
   useEffect(() => {
     if (page?.term) S.opened(key);
@@ -924,8 +917,17 @@ function TermPane(props: { host: string; n: number; files: boolean }) {
         id={page.term}
         watch={watch}
         head={head}
-        onSsh={(next) => (brief.current = next)}
+        onSsh={(next) => {
+          brief.current = next;
+          const at = (next as S.Brief).since;
+          if (at && at !== since) setSince(at);
+        }}
         onExit={exit}
+        side={
+          page.state === "connected" && (narrow.value ? S.detailDrawer.value : S.showDetail.value) ? (
+            <TermDetail page={page} row={row} since={since} />
+          ) : undefined
+        }
       >
         <Cover page={page} row={row} />
       </TermView>
@@ -959,6 +961,18 @@ function TermHead(props: { page: S.TermPage; row: S.TermRow; files: boolean; but
         </button>
       </span>
       {!files && page.state === "connected" && <SnippetMenu term={page.term} />}
+      {!files && page.state === "connected" && (
+        <button
+          class={`ib ${(narrow.value ? S.detailDrawer.value : S.showDetail.value) ? "on" : ""}`}
+          title={t("详情")}
+          onClick={() => {
+            const open = narrow.value ? S.detailDrawer : S.showDetail;
+            open.value = !open.value;
+          }}
+        >
+          <Icon name="info" />
+        </button>
+      )}
       {props.buttons}
       <button class="ib" title={t("更多")} onClick={(event) => menu(event.currentTarget, termMenu(row, page.name))}>
         <Icon name="more" />
