@@ -1085,6 +1085,15 @@ fn finish_running(core: &mut Core, now: u64, end: TurnEnd) -> Vec<Event> {
 }
 
 impl Session {
+    /// 会话列表里的名字（仓库或目录、名字）。
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// 现在的信息。
+    pub fn info_now(&self) -> Info {
+        lock(&self.core).state.info.clone()
+    }
     fn sink(self: &Arc<Self>) -> Sink {
         Sink(Arc::downgrade(self))
     }

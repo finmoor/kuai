@@ -49,6 +49,7 @@ mod inspect;
 mod launch_env;
 #[cfg(windows)]
 mod logon;
+mod mentions;
 mod models;
 mod names;
 mod operation;

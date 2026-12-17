@@ -1,0 +1,982 @@
+//! 手机上看文件：会话里写过、提到的文件和网址（kuaid 的 `session.mentions`）、点了链接或长按的路径
+//! 指到哪、浏览会话的目录、读文件给查看页。都只读。
+//!
+//! 读文件一律限定在读取范围里（[`FileRef::root`]，`fs.*` 带 `confine`）：在会话的仓库里的是仓库根，仓库
+//! 外的是它所在的仓库（问 `repo.locate`），不在仓库里的是它所在的目录。HTML 里引用的样式、脚本、图片
+//! 也只从这个范围里读（见安卓的查看页）。
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use fr_channel::{Channel, Connection};
+use fr_core::i18n::tr;
+use fr_core::mentions::Act;
+use fr_core::protocol::{CAP_SESSION_MENTIONS, FsStat};
+use fr_core::repo::FilesKind;
+use fr_core::term_link::{self, Place, Target};
+use fr_core::textfile::{self, Class};
+
+use crate::app::{Core, CoreError};
+use crate::md::{self, MdBlock};
+use crate::ssh::runtime;
+
+/// 文本最多读这么多（超过的只显示开头）
+const TEXT_MAX: u64 = fr_core::files::READ_MAX;
+/// 图片、网页里的资源最多读这么大
+pub const BLOB_MAX: u64 = 32 << 20;
+/// 比这长的不当路径
+const PATH_MAX: usize = 400;
+/// 搜索最多列这么多个
+const SEARCH_MAX: usize = 200;
+/// 不在仓库里的目录搜索时最多往下走这么多层、看这么多项
+const WALK_DEPTH: usize = 6;
+const WALK_MAX: usize = 5000;
+/// 仓库里忽略的文件记这么久（浏览时一层一层点进去不用每次都问）
+const IGNORED_KEPT: Duration = Duration::from_secs(30);
+
+fn failed(reason: impl Into<String>) -> CoreError {
+    CoreError::Failed {
+        reason: reason.into(),
+    }
+}
+
+/// 一个能读的文件（或目录）：读取范围和相对它的路径（`/` 分隔，空的是范围自己）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct FileRef {
+    pub root: String,
+    pub path: String,
+    /// 主机上的完整路径（显示、复制用）
+    pub full: String,
+}
+
+/// 查看页怎么显示。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FileKind {
+    Html,
+    Markdown,
+    Image,
+    Text,
+    /// 手机上不显示（压缩包、PDF、视频、安装包……）
+    Other,
+}
+
+/// 按扩展名分。
+#[uniffi::export]
+pub fn file_kind(path: String) -> FileKind {
+    kind_of(&path)
+}
+
+pub(crate) fn kind_of(path: &str) -> FileKind {
+    match textfile::extension(path).as_str() {
+        "html" | "htm" | "xhtml" => return FileKind::Html,
+        "md" | "markdown" | "mdx" => return FileKind::Markdown,
+        _ => {}
+    }
+    match textfile::classify(path) {
+        Class::Text => FileKind::Text,
+        Class::Image(_) => FileKind::Image,
+        Class::Opaque(_) => FileKind::Other,
+    }
+}
+
+/// 不显示的文件是哪一类（「PDF 文档」）；认不出是空的。
+#[uniffi::export]
+pub fn file_label(path: String) -> String {
+    match textfile::classify(&path) {
+        Class::Opaque(label) => tr(label).to_string(),
+        _ => String::new(),
+    }
+}
+
+/// 网页里的资源、图片交给 WebView 时的类型。
+#[uniffi::export]
+pub fn mime_of(path: String) -> String {
+    let ext = textfile::extension(&path);
+    let mime = match ext.as_str() {
+        "html" | "htm" => "text/html",
+        "xhtml" => "application/xhtml+xml",
+        "css" => "text/css",
+        "js" | "mjs" | "cjs" => "text/javascript",
+        "json" | "map" => "application/json",
+        "wasm" => "application/wasm",
+        "txt" | "md" | "csv" | "log" => "text/plain",
+        "xml" => "application/xml",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "pdf" => "application/pdf",
+        _ => match textfile::classify(&path) {
+            Class::Image(image) => image.mime(),
+            Class::Text => "text/plain",
+            Class::Opaque(_) => "application/octet-stream",
+        },
+    };
+    mime.to_string()
+}
+
+/// 查看页里相对 `dir`（读取范围里的目录，`/` 分隔）写的 `link`（Markdown 里的图片、链接）指到范围里的
+/// 哪：`..` 跳出范围、绝对路径、网址是 None。`#`、`?` 后面的去掉。
+#[uniffi::export]
+pub fn rel_join(dir: String, link: String) -> Option<String> {
+    let link = link.split(['#', '?']).next().unwrap_or_default();
+    let link = percent_decode(link);
+    if link.is_empty()
+        || link.starts_with(['/', '\\'])
+        || link.contains("://")
+        || link.as_bytes().get(1) == Some(&b':')
+    {
+        return None;
+    }
+    let mut parts: Vec<&str> = dir.split('/').filter(|part| !part.is_empty()).collect();
+    for part in link.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = (bytes[at] == b'%')
+            .then(|| text.get(at + 1..at + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match hex {
+            Some(byte) => {
+                out.push(byte);
+                at += 3;
+            }
+            None => {
+                out.push(bytes[at]);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// 读取范围里的相对路径接成完整路径（照范围用的斜杠）。
+pub(crate) fn full_of(root: &str, path: &str) -> String {
+    if path.is_empty() {
+        return root.to_string();
+    }
+    let sep = if root.contains('\\') { '\\' } else { '/' };
+    let path = match sep {
+        '\\' => path.replace('/', "\\"),
+        _ => path.to_string(),
+    };
+    format!("{}{sep}{path}", root.trim_end_matches(['/', '\\']))
+}
+
+/// 主机上的绝对路径拆成（根、相对根的路径）：`/tmp/a.log` → (`/`, `tmp/a.log`)，Windows 主机的
+/// `C:\logs\a.log` → (`C:/`, `logs/a.log`)。不是绝对路径的没有。
+fn split_absolute(path: &str) -> Option<(String, String)> {
+    let path = path.replace('\\', "/");
+    if let Some(rest) = path.strip_prefix('/') {
+        return Some(("/".to_string(), rest.to_string()));
+    }
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
+        return Some((path[..3].to_string(), path[3..].to_string()));
+    }
+    None
+}
+
+/// 网络路径（`\\主机\共享`）：看它在不在会去连那台主机，不碰。
+fn network_path(path: &str) -> bool {
+    path.starts_with(r"\\") || path.starts_with("//")
+}
+
+/// 找到的一处：读取范围里的文件（或目录）。
+#[derive(Debug, Clone)]
+pub(crate) struct Located {
+    pub file: FileRef,
+    pub dir: bool,
+}
+
+/// 路径 `raw`（回复、终端里的写法）指的文件或目录，照电脑版对话页的规则找：从工作目录 `cwd` 算、
+/// 从仓库根 `root` 算，`a/`、`b/` 开头的去掉再试。不在是 None。
+pub(crate) async fn locate(
+    conn: &Arc<Connection>,
+    root: &str,
+    cwd: &str,
+    raw: &str,
+) -> Option<Located> {
+    if raw.len() > PATH_MAX || network_path(raw) {
+        return None;
+    }
+    let channel = Channel::Remote(conn.clone());
+    let home = Some(conn.hello.home.as_str()).filter(|home| !home.is_empty());
+    let mut tries: Vec<Place> = Vec::new();
+    for path in term_link::alternatives(raw) {
+        let places = [
+            (!cwd.is_empty())
+                .then(|| term_link::resolve_at(root, cwd, home, path))
+                .flatten(),
+            (!root.is_empty())
+                .then(|| term_link::resolve(root, "", path))
+                .flatten(),
+            // 不知道仓库根（临时会话、归档）：只认绝对路径
+            root.is_empty()
+                .then(|| split_absolute(path).map(|_| Place::Outside(path.to_string())))
+                .flatten(),
+        ];
+        for place in places.into_iter().flatten() {
+            if !tries.contains(&place) {
+                tries.push(place);
+            }
+        }
+    }
+    for place in tries {
+        match place {
+            Place::Repo(rel) => {
+                let Ok(stat) = channel.fs_stat_confined(root, &rel).await else {
+                    continue;
+                };
+                if stat.exists {
+                    return Some(Located {
+                        file: FileRef {
+                            root: root.to_string(),
+                            full: full_of(root, &rel),
+                            path: rel,
+                        },
+                        dir: stat.dir,
+                    });
+                }
+            }
+            Place::Outside(path) => {
+                if network_path(&path) {
+                    continue;
+                }
+                let Some((base, rel)) = split_absolute(&path) else {
+                    continue;
+                };
+                let Ok(stat) = channel.fs_stat(&base, &rel).await else {
+                    continue;
+                };
+                if !stat.exists {
+                    continue;
+                }
+                return Some(Located {
+                    file: scope_of(&channel, &path, stat.dir).await,
+                    dir: stat.dir,
+                });
+            }
+        }
+    }
+    None
+}
+
+/// 仓库外的文件（目录）`path` 的读取范围：所在的仓库（问 kuaid），不在仓库里用它所在的目录（目录用
+/// 它自己）。
+async fn scope_of(channel: &Channel, path: &str, dir: bool) -> FileRef {
+    let normal = path.trim_end_matches(['/', '\\']);
+    let (parent, name) = match normal.rfind(['/', '\\']) {
+        Some(at) => (&normal[..at.max(1)], &normal[at + 1..]),
+        None => ("", normal),
+    };
+    let base = if dir { normal } else { parent };
+    let repo = channel.repo_locate(base).await.ok().flatten();
+    if let Some(repo) = repo {
+        let lower = |text: &str| text.replace('\\', "/").to_lowercase();
+        let root = repo.trim_end_matches(['/', '\\']);
+        if lower(normal).starts_with(&lower(root)) {
+            let rel = normal[root.len()..]
+                .trim_start_matches(['/', '\\'])
+                .replace('\\', "/");
+            return FileRef {
+                root: repo.clone(),
+                path: rel,
+                full: normal.to_string(),
+            };
+        }
+    }
+    match dir {
+        true => FileRef {
+            root: normal.to_string(),
+            path: String::new(),
+            full: normal.to_string(),
+        },
+        false => FileRef {
+            root: parent.to_string(),
+            path: name.to_string(),
+            full: normal.to_string(),
+        },
+    }
+}
+
+// ---------- 给界面的 ----------
+
+/// 一个文件现在的情况。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FileStatView {
+    pub exists: bool,
+    pub dir: bool,
+    pub size: u64,
+    /// 修改时间（1970 年以来的毫秒数）
+    pub mtime: u64,
+}
+
+impl From<FsStat> for FileStatView {
+    fn from(stat: FsStat) -> Self {
+        FileStatView {
+            exists: stat.exists,
+            dir: stat.dir,
+            size: stat.size,
+            mtime: stat.mtime,
+        }
+    }
+}
+
+/// 读出来的文字。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct TextView {
+    pub text: String,
+    /// 是二进制：`text` 是空的
+    pub binary: bool,
+    /// 文件多大
+    pub size: u64,
+    /// 只读了开头（超过 [`TEXT_MAX`]）
+    pub cut: bool,
+    pub mtime: u64,
+}
+
+/// Markdown 文件：排好的块和原文。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct MarkdownView {
+    pub blocks: Vec<MdBlock>,
+    pub text: TextView,
+}
+
+/// 读出来的字节（图片、网页里的资源）。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct BlobView {
+    pub bytes: Vec<u8>,
+    pub size: u64,
+    pub mtime: u64,
+    /// 比上限大，没读
+    pub too_big: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MentionAct {
+    Write,
+    Edit,
+    Mention,
+}
+
+impl From<Act> for MentionAct {
+    fn from(act: Act) -> Self {
+        match act {
+            Act::Write => MentionAct::Write,
+            Act::Edit => MentionAct::Edit,
+            Act::Mention => MentionAct::Mention,
+        }
+    }
+}
+
+/// 「文件和网址」里的一个文件。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct MentionRow {
+    pub file: FileRef,
+    pub name: String,
+    /// 所在的目录：仓库里的相对仓库根写，仓库外的写完整路径
+    pub place: String,
+    pub act: MentionAct,
+    /// 最后一次出现的时刻（主机的钟，1970 年以来的毫秒数）
+    pub at: u64,
+    pub kind: FileKind,
+}
+
+/// 「文件和网址」里的一个网址。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct UrlRow {
+    pub url: String,
+    /// 显示的写法：去掉 `https://`
+    pub shown: String,
+    pub at: u64,
+    /// 主机上的本机地址（localhost）：经主机转发，在 Kuai 里打开
+    pub local: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct MentionsView {
+    pub files: Vec<MentionRow>,
+    pub urls: Vec<UrlRow>,
+}
+
+/// 浏览从哪开始：读取范围（仓库根，或会话的目录）、范围的名字、会话所在的那一层（相对范围）。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct BrowseStart {
+    pub root: String,
+    pub name: String,
+    pub dir: String,
+}
+
+/// 目录里的一项。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct DirRow {
+    pub name: String,
+    pub dir: bool,
+    pub size: u64,
+    pub mtime: u64,
+    /// 被 `.gitignore` 忽略
+    pub ignored: bool,
+    /// 目录里有几项（不知道是 -1）
+    pub count: i32,
+}
+
+/// 搜到的一个。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FoundRow {
+    /// 相对读取范围
+    pub path: String,
+    pub name: String,
+    /// 所在的目录（相对范围；空的是范围自己）
+    pub dir: String,
+    pub is_dir: bool,
+}
+
+/// 点了链接、长按的路径指到哪。
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum LinkTarget {
+    File {
+        file: FileRef,
+    },
+    Dir {
+        file: FileRef,
+    },
+    /// 网址：`local` 是主机上的本机地址
+    Url {
+        url: String,
+        local: bool,
+    },
+    /// 主机上没有
+    Missing {
+        shown: String,
+    },
+}
+
+/// 网址显示的写法。
+fn shown_url(url: &str) -> String {
+    url.strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url)
+        .to_string()
+}
+
+fn url_target(url: &str) -> LinkTarget {
+    LinkTarget::Url {
+        url: url.to_string(),
+        local: term_link::loopback(url).is_some(),
+    }
+}
+
+/// 记着的忽略清单：（主机、读取范围）→（什么时候问的、清单）。
+type IgnoredCache = Mutex<HashMap<(String, String), (Instant, Arc<Vec<String>>)>>;
+
+/// 仓库里被忽略的（`repo.files` 的 `ignored`，目录末尾带 `/`），记一会儿。
+fn ignored_cache() -> &'static IgnoredCache {
+    static CACHE: OnceLock<IgnoredCache> = OnceLock::new();
+    CACHE.get_or_init(Mutex::default)
+}
+
+async fn ignored_of(conn: &Arc<Connection>, host: &str, root: &str) -> Arc<Vec<String>> {
+    let key = (host.to_string(), root.to_string());
+    if let Some((at, list)) = ignored_cache().lock().unwrap().get(&key)
+        && at.elapsed() < IGNORED_KEPT
+    {
+        return list.clone();
+    }
+    let channel = Channel::Remote(conn.clone());
+    let list = Arc::new(
+        channel
+            .repo_files(root, FilesKind::Ignored)
+            .await
+            .unwrap_or_default(),
+    );
+    (ignored_cache().lock().unwrap()).insert(key, (Instant::now(), list.clone()));
+    list
+}
+
+/// `path`（相对仓库根）被忽略：自己在清单里，或者在清单里某个目录下面。
+fn is_ignored(list: &[String], path: &str, dir: bool) -> bool {
+    let probe = match dir {
+        true => format!("{path}/"),
+        false => path.to_string(),
+    };
+    list.iter()
+        .any(|item| *item == probe || (item.ends_with('/') && probe.starts_with(item.as_str())))
+}
+
+#[uniffi::export]
+impl Core {
+    /// 这台主机能列会话里的文件（kuaid 够新）。
+    pub fn can_view_files(&self, host: String) -> bool {
+        self.inner
+            .conn_of(&host)
+            .is_some_and(|conn| conn.can(CAP_SESSION_MENTIONS))
+    }
+
+    /// 会话里写过、提到的文件和网址（主机上确实在的，新的在前）。要等一会儿：在后台线程上调。
+    pub fn session_mentions(
+        &self,
+        host: String,
+        session: String,
+    ) -> Result<MentionsView, CoreError> {
+        let conn = self.live(&host)?;
+        if !conn.can(CAP_SESSION_MENTIONS) {
+            return Err(failed(tr("主机上的 Kuai 版本过旧，请先更新")));
+        }
+        let found = runtime().block_on(conn.session_mentions(&session))?;
+        let files = found
+            .files
+            .into_iter()
+            .map(|file| {
+                let (dir, name) = match file.path.rfind('/') {
+                    Some(at) => (file.path[..at].to_string(), file.path[at + 1..].to_string()),
+                    None => (String::new(), file.path.clone()),
+                };
+                let place = match (dir.is_empty(), root_name(&file.root)) {
+                    (true, root) => root,
+                    (false, root) => format!("{root}/{dir}"),
+                };
+                MentionRow {
+                    kind: kind_of(&name),
+                    name,
+                    place,
+                    act: file.act.into(),
+                    at: file.at,
+                    file: FileRef {
+                        root: file.root,
+                        path: file.path,
+                        full: file.full,
+                    },
+                }
+            })
+            .collect();
+        let urls = found
+            .urls
+            .into_iter()
+            .map(|url| UrlRow {
+                shown: shown_url(&url.url),
+                local: term_link::loopback(&url.url).is_some(),
+                at: url.at,
+                url: url.url,
+            })
+            .collect();
+        Ok(MentionsView { files, urls })
+    }
+
+    /// 浏览会话的目录从哪开始。
+    pub fn browse_start(&self, host: String, session: String) -> Result<BrowseStart, CoreError> {
+        let (root, cwd) = self.session_dirs(&host, &session);
+        if root.is_empty() {
+            return Err(failed(tr("未找到会话所在的目录")));
+        }
+        let dir = match term_link::resolve(&root, "", &cwd) {
+            Some(Place::Repo(rel)) if !cwd.is_empty() => rel,
+            _ => String::new(),
+        };
+        Ok(BrowseStart {
+            name: root_name(&root),
+            root,
+            dir,
+        })
+    }
+
+    /// 读取范围 `root` 里 `dir` 这一层：目录在前，按名字排；带上是不是被忽略。
+    pub fn list_dir(
+        &self,
+        host: String,
+        root: String,
+        dir: String,
+    ) -> Result<Vec<DirRow>, CoreError> {
+        let conn = self.live(&host)?;
+        let channel = Channel::Remote(conn.clone());
+        let (entries, ignored) = runtime().block_on(async {
+            let entries = channel.fs_list_confined(&root, &dir).await;
+            let ignored = ignored_of(&conn, &host, &root).await;
+            (entries, ignored)
+        });
+        let mut rows: Vec<DirRow> = entries?
+            .into_iter()
+            .map(|entry| {
+                let path = match dir.is_empty() {
+                    true => entry.name.clone(),
+                    false => format!("{dir}/{}", entry.name),
+                };
+                DirRow {
+                    ignored: is_ignored(&ignored, &path, entry.dir),
+                    name: entry.name,
+                    dir: entry.dir,
+                    size: entry.size,
+                    mtime: entry.mtime,
+                    count: -1,
+                }
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            (b.dir.cmp(&a.dir)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Ok(rows)
+    }
+
+    /// 按名称搜读取范围里的文件（仓库里的照 `git ls-files`，被忽略的只在 `ignored` 时算；不在仓库里的
+    /// 往下走几层）。照过滤框的规则排（[`textfile::filter_paths`]），最多 [`SEARCH_MAX`] 个。
+    pub fn search_files(
+        &self,
+        host: String,
+        root: String,
+        query: String,
+        ignored: bool,
+    ) -> Result<Vec<FoundRow>, CoreError> {
+        if query.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.live(&host)?;
+        let channel = Channel::Remote(conn.clone());
+        let files: Vec<String> = runtime().block_on(async {
+            match channel.repo_files(&root, FilesKind::All).await {
+                Ok(mut files) => {
+                    if ignored {
+                        let extra = ignored_of(&conn, &host, &root).await;
+                        files.extend(extra.iter().cloned());
+                    }
+                    Ok(files)
+                }
+                // 不是仓库：往下走几层
+                Err(_) => walk(&channel, &root).await,
+            }
+        })?;
+        let found = textfile::filter_paths(files.iter().map(String::as_str), &query);
+        Ok(found
+            .into_iter()
+            .take(SEARCH_MAX)
+            .map(|path| {
+                let is_dir = path.ends_with('/');
+                let path = path.trim_end_matches('/');
+                let (dir, name) = match path.rfind('/') {
+                    Some(at) => (&path[..at], &path[at + 1..]),
+                    None => ("", path),
+                };
+                FoundRow {
+                    path: path.to_string(),
+                    name: name.to_string(),
+                    dir: dir.to_string(),
+                    is_dir,
+                }
+            })
+            .collect())
+    }
+
+    /// 文件现在的情况（看主机上改了没有）。
+    pub fn stat_file(
+        &self,
+        host: String,
+        root: String,
+        path: String,
+    ) -> Result<FileStatView, CoreError> {
+        let conn = self.live(&host)?;
+        let channel = Channel::Remote(conn);
+        Ok(runtime()
+            .block_on(channel.fs_stat_confined(&root, &path))?
+            .into())
+    }
+
+    /// 读文字：认编码（UTF-8、GB18030、UTF-16）；太大的只读开头。
+    pub fn read_text(
+        &self,
+        host: String,
+        root: String,
+        path: String,
+    ) -> Result<TextView, CoreError> {
+        let conn = self.live(&host)?;
+        let channel = Channel::Remote(conn);
+        let (stat, bytes) =
+            runtime().block_on(channel.fs_read_confined(&root, &path, 0, TEXT_MAX, None))?;
+        if !stat.exists {
+            return Err(failed(tr("未找到文件")));
+        }
+        let cut = stat.size > bytes.len() as u64;
+        // 截在多字节字的中间：去掉最后半个字
+        let decoded = match cut {
+            true => textfile::decode(trim_partial(&bytes)),
+            false => textfile::decode(&bytes),
+        };
+        Ok(match decoded {
+            Some(decoded) => TextView {
+                text: decoded.text,
+                binary: false,
+                size: stat.size,
+                cut,
+                mtime: stat.mtime,
+            },
+            None => TextView {
+                text: String::new(),
+                binary: true,
+                size: stat.size,
+                cut,
+                mtime: stat.mtime,
+            },
+        })
+    }
+
+    /// 读 Markdown：排好的块（照对话里的排法）和原文。
+    pub fn read_markdown(
+        &self,
+        host: String,
+        root: String,
+        path: String,
+    ) -> Result<MarkdownView, CoreError> {
+        let text = self.read_text(host, root, path)?;
+        Ok(MarkdownView {
+            blocks: md::parse(&text.text),
+            text,
+        })
+    }
+
+    /// 读整个文件（图片、网页里的资源）：比 `max` 大的不读（`too_big`）。
+    pub fn read_blob(
+        &self,
+        host: String,
+        root: String,
+        path: String,
+        max: u64,
+    ) -> Result<BlobView, CoreError> {
+        let conn = self.live(&host)?;
+        let channel = Channel::Remote(conn);
+        let limit = max.min(BLOB_MAX);
+        let (stat, bytes) = runtime().block_on(channel.fs_open_confined(&root, &path, limit))?;
+        if !stat.exists {
+            return Err(failed(tr("未找到文件")));
+        }
+        Ok(BlobView {
+            too_big: stat.size > limit,
+            bytes,
+            size: stat.size,
+            mtime: stat.mtime,
+        })
+    }
+
+    /// 把文件存到手机上的 `dest`（分享用）。
+    pub fn save_file(
+        &self,
+        host: String,
+        root: String,
+        path: String,
+        dest: String,
+    ) -> Result<(), CoreError> {
+        let conn = self.live(&host)?;
+        let channel = Channel::Remote(conn);
+        let mut file = std::fs::File::create(&dest).map_err(|err| failed(err.to_string()))?;
+        let mut offset = 0u64;
+        loop {
+            let (stat, bytes) = runtime().block_on(channel.fs_read_confined(
+                &root,
+                &path,
+                offset,
+                fr_core::files::READ_MAX,
+                None,
+            ))?;
+            if !stat.exists {
+                return Err(failed(tr("未找到文件")));
+            }
+            if bytes.is_empty() {
+                break;
+            }
+            std::io::Write::write_all(&mut file, &bytes).map_err(|err| failed(err.to_string()))?;
+            offset += bytes.len() as u64;
+            if offset >= stat.size {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// 对话里点的链接（改写出来的 `kuai:` 地址，或回复里自己写的 Markdown 链接）指到哪。路径要问主机：
+    /// 在后台线程上调。
+    pub fn resolve_link(
+        &self,
+        host: String,
+        session: String,
+        url: String,
+    ) -> Result<LinkTarget, CoreError> {
+        match fr_core::md_link::clicked(&url) {
+            Some((_, Target::Url(url))) => Ok(url_target(&url)),
+            Some((shown, Target::Path { path, .. })) => {
+                self.resolve_path(&host, &session, &path, shown)
+            }
+            None => Ok(url_target(url.trim())),
+        }
+    }
+
+    /// 回复、步骤、终端里写的路径（或网址）`raw` 指到哪。路径要问主机：在后台线程上调。
+    pub fn resolve_text(
+        &self,
+        host: String,
+        session: String,
+        raw: String,
+    ) -> Result<LinkTarget, CoreError> {
+        let raw = raw.trim();
+        if raw.starts_with("http://") || raw.starts_with("https://") {
+            return Ok(url_target(raw));
+        }
+        self.resolve_path(&host, &session, raw, raw.to_string())
+    }
+}
+
+impl Core {
+    /// 会话的仓库根（或临时会话的目录）和工作目录：开着的对话用程序报的（切了工作树的用那个），
+    /// 别的用会话列表里的。
+    pub(crate) fn session_dirs(&self, host: &str, session: &str) -> (String, String) {
+        let listed = (self.inner)
+            .read_board(host, |board| {
+                board.info(session).map(|info| {
+                    let root = fr_core::session_name::split_key(&info.key).0.to_string();
+                    (root, info.cwd.clone())
+                })
+            })
+            .flatten();
+        let (root, cwd) = listed.unwrap_or_default();
+        let cwd = self.inner.chat_cwd(host, session).unwrap_or(cwd);
+        (root, cwd)
+    }
+
+    fn resolve_path(
+        &self,
+        host: &str,
+        session: &str,
+        path: &str,
+        shown: String,
+    ) -> Result<LinkTarget, CoreError> {
+        let conn = self.live(host)?;
+        let (root, cwd) = self.session_dirs(host, session);
+        let found = runtime().block_on(locate(&conn, &root, &cwd, path));
+        Ok(match found {
+            Some(Located { file, dir: true }) => LinkTarget::Dir { file },
+            Some(Located { file, dir: false }) => LinkTarget::File { file },
+            None => LinkTarget::Missing { shown },
+        })
+    }
+}
+
+/// 读取范围的名字：最后一段（`C:\work\kuai` → `kuai`），根目录照写。
+fn root_name(root: &str) -> String {
+    let trimmed = root.trim_end_matches(['/', '\\']);
+    match trimmed.rsplit(['/', '\\']).next() {
+        Some(name) if !name.is_empty() => name.to_string(),
+        _ => root.to_string(),
+    }
+}
+
+/// 截在多字节字中间的 UTF-8：去掉最后不完整的那个字。
+fn trim_partial(bytes: &[u8]) -> &[u8] {
+    match std::str::from_utf8(bytes) {
+        Ok(_) => bytes,
+        Err(err) if err.error_len().is_none() => &bytes[..err.valid_up_to()],
+        Err(_) => bytes,
+    }
+}
+
+/// 不在仓库里的目录：往下走几层列出文件（目录末尾带 `/`）。
+async fn walk(channel: &Channel, root: &str) -> anyhow::Result<Vec<String>> {
+    let mut out = Vec::new();
+    let mut queue = vec![(String::new(), 0usize)];
+    while let Some((dir, depth)) = queue.pop() {
+        let Ok(entries) = channel.fs_list_confined(root, &dir).await else {
+            continue;
+        };
+        for entry in entries {
+            let path = match dir.is_empty() {
+                true => entry.name.clone(),
+                false => format!("{dir}/{}", entry.name),
+            };
+            if entry.dir {
+                out.push(format!("{path}/"));
+                // node_modules 这类大目录不往下走
+                if depth + 1 < WALK_DEPTH && !matches!(entry.name.as_str(), "node_modules" | ".git")
+                {
+                    queue.push((path, depth + 1));
+                }
+            } else {
+                out.push(path);
+            }
+            if out.len() >= WALK_MAX {
+                return Ok(out);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 相对路径接到范围里() {
+        assert_eq!(
+            rel_join("docs/design".into(), "shots/a.png".into()),
+            Some("docs/design/shots/a.png".into())
+        );
+        assert_eq!(
+            rel_join("docs/design".into(), "../spec%20v2.md#top".into()),
+            Some("docs/spec v2.md".into())
+        );
+        assert_eq!(rel_join("".into(), "../x.md".into()), None);
+        assert_eq!(rel_join("docs".into(), "/etc/passwd".into()), None);
+        assert_eq!(rel_join("docs".into(), "https://x.dev/a.png".into()), None);
+        assert_eq!(rel_join("docs".into(), "C:/a.png".into()), None);
+    }
+
+    #[test]
+    fn 分类和类型() {
+        assert_eq!(kind_of("a/b.html"), FileKind::Html);
+        assert_eq!(kind_of("README.md"), FileKind::Markdown);
+        assert_eq!(kind_of("x.png"), FileKind::Image);
+        assert_eq!(kind_of("src/main.rs"), FileKind::Text);
+        assert_eq!(kind_of("kuai.apk"), FileKind::Other);
+        assert_eq!(mime_of("v2.css".into()), "text/css");
+        assert_eq!(mime_of("a.svg".into()), "image/svg+xml");
+    }
+
+    #[test]
+    fn 被忽略的() {
+        let list = vec!["target/".to_string(), "a/.env".to_string()];
+        assert!(is_ignored(&list, "target", true));
+        assert!(is_ignored(&list, "target/debug/x.exe", false));
+        assert!(is_ignored(&list, "a/.env", false));
+        assert!(!is_ignored(&list, "a", true));
+        assert!(!is_ignored(&list, "targets.md", false));
+    }
+
+    #[test]
+    fn 完整路径_范围名字() {
+        assert_eq!(full_of(r"C:\w\kuai", "docs/a.md"), r"C:\w\kuai\docs\a.md");
+        assert_eq!(
+            full_of("/home/x/kuai/", "docs/a.md"),
+            "/home/x/kuai/docs/a.md"
+        );
+        assert_eq!(root_name(r"C:\w\kuai"), "kuai");
+        assert_eq!(root_name("/"), "/");
+        assert_eq!(
+            split_absolute(r"C:\a\b.txt"),
+            Some(("C:/".into(), "a/b.txt".into()))
+        );
+    }
+}

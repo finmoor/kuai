@@ -84,6 +84,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_SSH_SYNC,
     CAP_WEB,
     CAP_PRESET_PROGRAM,
+    CAP_SESSION_MENTIONS,
 ];
 
 /// 预设的程序和配置目录：主机上这家程序的配置目录和登录的账号（`preset.homes`）、命令是包装脚本时读出它
@@ -165,6 +166,9 @@ pub const CAP_SSH_SYNC: &str = "ssh_sync";
 
 /// 网页访问：内置的网关（`web.*`，见 [`crate::web`]）。
 pub const CAP_WEB: &str = "web";
+
+/// 会话里写过、提到的文件和网址（`session.mentions`，见 [`crate::mentions`]）。
+pub const CAP_SESSION_MENTIONS: &str = "session_mentions";
 
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {
@@ -304,6 +308,8 @@ pub mod method {
     pub const SESSION_ARCHIVE: &str = "session.archive";
     pub const SESSION_SET: &str = "session.set";
     pub const SESSION_DIR: &str = "session.dir";
+    /// 会话里写过、提到的文件和网址（[`crate::mentions::MentionsAsk`]，回 [`crate::mentions::Mentions`]）
+    pub const SESSION_MENTIONS: &str = "session.mentions";
 
     /// 添加手机（见 [`crate::pair`]，能力 `pair`）
     pub const PAIR_CHECK: &str = "pair.check";

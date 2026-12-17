@@ -460,6 +460,74 @@ fn snapshot(emu: &Emu, palette: &Palette) -> (Vec<TermLine>, i32, i32, bool) {
     (lines, row, col, offset > 0)
 }
 
+/// 终端里长按处认出来的路径或网址。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TermLink {
+    /// 路径（照原样，可能是相对的）或网址
+    pub text: String,
+    pub url: bool,
+}
+
+/// [`TermHandle::link_at`]：屏幕上 `row` 行（显示着的那一屏）`col` 列上的路径、网址。
+fn link_at(term: &alacritty_terminal::Term<Quiet>, row: i32, col: usize) -> Option<TermLink> {
+    use alacritty_terminal::index::{Column, Line};
+    let grid = term.grid();
+    let line = Line(row - grid.display_offset() as i32);
+    let (top, bottom) = (grid.topmost_line(), grid.bottommost_line());
+    if line < top || line > bottom {
+        return None;
+    }
+    let cols = grid.columns();
+    let wraps = |line: Line| grid[line][Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+    // 自动折行的接回一行：往上找到这一段的头，往下找到尾
+    let mut start = line;
+    while start > top && wraps(start - 1) {
+        start -= 1;
+    }
+    let mut end = line;
+    while end < bottom && wraps(end) {
+        end += 1;
+    }
+    let mut text = String::new();
+    let mut at = None;
+    let mut chars = 0usize;
+    let mut current = start;
+    loop {
+        for column in 0..cols {
+            let cell = &grid[current][Column(column)];
+            if cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                if current == line && column == col && at.is_none() {
+                    at = Some(chars.saturating_sub(1));
+                }
+                continue;
+            }
+            if current == line && column == col {
+                at = Some(chars);
+            }
+            text.push(cell.c);
+            chars += 1;
+        }
+        if current >= end {
+            break;
+        }
+        current += 1;
+    }
+    let link = fr_core::term_link::link_at(&text, at?)?;
+    Some(match link.target {
+        fr_core::term_link::Target::Url(url) => TermLink {
+            text: url,
+            url: true,
+        },
+        fr_core::term_link::Target::Path { path, .. } => TermLink {
+            text: path,
+            url: false,
+        },
+    })
+}
+
 /// 最近一次量的手机上放得下几列几行（高 16 位列、低 16 位行）：新开的终端照它开
 static LAST_VIEW: AtomicU32 = AtomicU32::new(0);
 
@@ -1110,6 +1178,13 @@ impl TermHandle {
         self.shared.sends.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// 屏幕上第 `row` 行、第 `col` 列（显示着的那一屏，从 0 起）是不是在一个路径或网址上（长按弹菜单用）：
+    /// 自动折到下一行的接回一行再认，规则同电脑版终端（[`fr_core::term_link::link_at`]）。不是是 None。
+    pub fn link_at(&self, row: u32, col: u32) -> Option<TermLink> {
+        let state = self.shared.state.lock().unwrap();
+        link_at(&state.emu.term, row as i32, col as usize)
+    }
+
     /// 往回翻 `lines` 行（正的往上，负的往下）。
     pub fn scroll(&self, lines: i32) {
         self.shared
@@ -1130,7 +1205,9 @@ mod tests {
 
     use fr_core::protocol::TermInfo;
 
-    use super::{Emu, Palette, Screen, Shared, Size, TermListener, TermPhase, snapshot};
+    use super::{
+        Emu, Palette, Screen, Shared, Size, TermLink, TermListener, TermPhase, link_at, snapshot,
+    };
 
     struct Blind;
 
@@ -1221,5 +1298,28 @@ mod tests {
         assert_eq!(lines[0].runs[4].bg, palette.fg);
         assert!(lines[1].runs.is_empty());
         assert_eq!((row, col, scrolled), (1, 0, false));
+    }
+
+    /// 长按处的路径、网址：自动折到下一行的接回来认；中文字占两格。
+    #[test]
+    fn 长按处的路径和网址() {
+        let mut emu = Emu::new(Size::new(20, 6));
+        emu.feed("看 docs/design/android/a.html 和\r\nhttp://localhost:5173/x\r\n".as_bytes());
+        // 第一行：「看」占两格，路径从第 3 列起，折到第二行
+        let path = TermLink {
+            text: "docs/design/android/a.html".into(),
+            url: false,
+        };
+        assert_eq!(link_at(&emu.term, 0, 5), Some(path.clone()));
+        assert_eq!(link_at(&emu.term, 1, 2), Some(path));
+        assert_eq!(link_at(&emu.term, 0, 0), None);
+        let url = link_at(&emu.term, 2, 3).unwrap();
+        assert_eq!(url.text, "http://localhost:5173/x");
+        assert!(url.url);
+        assert_eq!(
+            link_at(&emu.term, 3, 1).map(|link| link.text),
+            Some(url.text)
+        );
+        assert_eq!(link_at(&emu.term, 4, 0), None);
     }
 }

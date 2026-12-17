@@ -504,6 +504,22 @@ impl Session {
         self.timings.line
     }
 
+    /// 在主机上开一条 direct-tcpip 通道连它那边的 `host:port`（转发主机上的本机网址，见
+    /// [`crate::forward`]）。
+    pub(crate) async fn direct(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> Result<russh::Channel<client::Msg>> {
+        let open = self.target.channel_open_direct_tcpip(
+            host.to_string(),
+            u32::from(port),
+            "127.0.0.1",
+            0,
+        );
+        Ok(tokio::time::timeout(STEP_TIMEOUT, open).await??)
+    }
+
     /// 还连着（跳板机那段也是）。
     pub fn is_alive(&self) -> bool {
         !self.target.is_closed() && self.jump.as_ref().is_none_or(|jump| !jump.is_closed())

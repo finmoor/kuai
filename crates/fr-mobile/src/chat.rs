@@ -7,6 +7,8 @@
 //! 会话里换模型、思考深度、速度、模式（[`ChatHandle::set`]），撤回排着的话，读更早的对话，照电脑版
 //! 对话页（`fr-chat`）。
 
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -19,6 +21,7 @@ use fr_core::agent_view::{self as view, Block, Ctx, End, Glyph, Line, Live, Step
 use fr_core::i18n::tr;
 use fr_core::program::Program;
 use fr_core::protocol::{CAP_CHAT_RECOVER, CAP_CHAT_UNQUEUE};
+use fr_core::term_link::Target;
 use fr_core::tf;
 use futures::StreamExt as _;
 
@@ -39,6 +42,8 @@ const DIFF_LINES: usize = 150;
 const PENDING: Duration = Duration::from_secs(30);
 /// 「显示更早的对话」一次读这么多条（同电脑版）
 pub(crate) const HISTORY_PAGE: usize = 300;
+/// 一条回复里最多问这么多个路径（同电脑版）
+const LINKS_PER_ITEM: usize = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum StepIcon {
@@ -583,6 +588,66 @@ struct ChatState {
     archived: bool,
     /// 看的是休眠的终端里那个程序存的对话（[`Shared::fill_page`]）：更早的经这条连接再取
     transcript: Option<Arc<Connection>>,
+    /// 回复里的路径（见 [`Links`]）
+    links: Links,
+}
+
+/// 回复里的路径：问过主机确实在的才改写成链接（`kuai:` 地址，见 [`fr_core::md_link`]），点了由界面
+/// 调 [`crate::app::Core::resolve_link`]。同电脑版对话页：正在写的那一条先不问；一轮结束时把问过不在
+/// 的忘掉（这一轮可能新建了）。
+#[derive(Default)]
+struct Links {
+    /// 会话的仓库根（临时会话的目录）；不知道是空的，用工作目录
+    root: String,
+    /// 问过的路径（回复里的写法）：在不在
+    checked: HashMap<String, bool>,
+    asking: HashSet<String>,
+    /// 上次排行时程序在干活
+    busy: bool,
+}
+
+/// 排行时改写回复里的链接，顺手记下没问过的路径。
+struct Linker<'a> {
+    checked: &'a HashMap<String, bool>,
+    /// 正在写的那一条（不问）
+    writing: Option<&'a str>,
+    want: RefCell<Vec<String>>,
+}
+
+impl<'a> Linker<'a> {
+    fn new(state: &'a ChatState) -> Linker<'a> {
+        let writing = (live(state) && !state.archived)
+            .then(|| state.chat.items.last().map(|item| item.id.as_str()))
+            .flatten();
+        Linker {
+            checked: &state.links.checked,
+            writing,
+            want: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// 回复 `text`（条目 `key` 的）排成块：确实在的路径、行内代码里的网址变成链接。
+    fn md(&self, key: &str, text: &str) -> Vec<MdBlock> {
+        let spots = fr_core::md_link::scan(text);
+        if self.writing != Some(key) {
+            let mut want = self.want.borrow_mut();
+            let mut asked = 0;
+            for spot in &spots {
+                if let Target::Path { path, .. } = &spot.target
+                    && asked < LINKS_PER_ITEM
+                    && !self.checked.contains_key(path)
+                {
+                    asked += 1;
+                    want.push(path.clone());
+                }
+            }
+        }
+        let text = fr_core::md_link::rewrite(text, &spots, |spot| match &spot.target {
+            Target::Url(_) => true,
+            Target::Path { path, .. } => self.checked.get(path) == Some(&true),
+        });
+        md::parse(&text)
+    }
 }
 
 impl Shared {
@@ -670,9 +735,65 @@ impl Shared {
                 older: false,
                 archived: false,
                 transcript: None,
+                links: Links::default(),
             }),
             out: Mutex::new(()),
         })
+    }
+
+    /// 会话的仓库根（临时会话的目录）：回复里的相对路径从这里、从程序的工作目录算。
+    pub(crate) fn set_root(&self, root: &str) {
+        self.state.lock().unwrap().links.root = root.to_string();
+    }
+
+    /// 问主机回复里的这些路径在不在（`want` 已记进 `asking`）；问到了重排。没连着就先不问。
+    fn ask_links(self: &Arc<Self>, state: &ChatState, want: Vec<String>) {
+        let conn = match (&state.conn, &state.transcript) {
+            (Some(conn), _) | (None, Some(conn)) => conn.clone(),
+            (None, None) => {
+                // 没连着：等连上了排行时再问
+                return;
+            }
+        };
+        let cwd = match state.chat.info.work.is_empty() {
+            true => cwd_of(state).to_string(),
+            false => state.chat.info.work.clone(),
+        };
+        let root = match state.links.root.is_empty() {
+            true => cwd.clone(),
+            false => state.links.root.clone(),
+        };
+        let weak = Arc::downgrade(self);
+        runtime().spawn(async move {
+            let found = futures::future::join_all(want.into_iter().map(|path| {
+                let (conn, root, cwd) = (&conn, &root, &cwd);
+                async move {
+                    let found = crate::files::locate(conn, root, cwd, &path).await.is_some();
+                    (path, found)
+                }
+            }))
+            .await;
+            let Some(shared) = weak.upgrade() else {
+                return;
+            };
+            {
+                let mut state = shared.state.lock().unwrap();
+                for (path, found) in found {
+                    state.links.asking.remove(&path);
+                    state.links.checked.insert(path, found);
+                }
+            }
+            shared.schedule();
+        });
+    }
+
+    /// 程序现在的工作目录：切了工作树的是那个（[`fr_core::agent::Info::work`]），没报的用会话列表里的。
+    pub(crate) fn cwd_now(&self) -> String {
+        let state = self.state.lock().unwrap();
+        match state.chat.info.work.is_empty() {
+            true => cwd_of(&state).to_string(),
+            false => state.chat.info.work.clone(),
+        }
     }
 
     fn set_phase(&self, phase: TermPhase) {
@@ -817,7 +938,22 @@ impl Shared {
                     state.pending = None;
                 }
             }
-            let rows = rows_of(&state);
+            // 一轮结束：问过不在的忘掉，下次排到时再问
+            let busy = live(&state);
+            if state.links.busy && !busy {
+                state.links.checked.retain(|_, found| *found);
+            }
+            state.links.busy = busy;
+            let linker = Linker::new(&state);
+            let rows = rows_with(&state, &linker);
+            let want = linker.want.into_inner();
+            let want: Vec<String> = want
+                .into_iter()
+                .filter(|path| state.links.asking.insert(path.clone()))
+                .collect();
+            if !want.is_empty() {
+                self.ask_links(&state, want);
+            }
             let info = info_of(&state);
             let from = state
                 .rows
@@ -1171,7 +1307,12 @@ fn live(state: &ChatState) -> bool {
         && (chat.info.status.busy() || chat.info.status == Status::Waiting || !chat.asks.is_empty())
 }
 
+#[cfg(test)]
 fn rows_of(state: &ChatState) -> Vec<ChatRow> {
+    rows_with(state, &Linker::new(state))
+}
+
+fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
     let chat = &state.chat;
     let items = &chat.items;
     let ctx = Ctx {
@@ -1183,7 +1324,7 @@ fn rows_of(state: &ChatState) -> Vec<ChatRow> {
     for block in view::blocks(items, live(state)) {
         let turn = match block {
             Block::Plain(at) => {
-                rows.extend(plain_row(state, at));
+                rows.extend(plain_row(state, at, linker));
                 continue;
             }
             Block::Turn(turn) => turn,
@@ -1209,7 +1350,7 @@ fn rows_of(state: &ChatState) -> Vec<ChatRow> {
                     // 在等确认的那一步不另列一行：最下面「等待确认 · …」说了
                     Live::One(at) if ctx.waiting_in(turn.steps[at].items()).is_some() => {}
                     Live::One(at) => {
-                        let step = step_view(&ctx, &turn.steps[at]);
+                        let step = step_view(&ctx, linker, &turn.steps[at]);
                         rows.push(ChatRow::Step {
                             key: step_key(items, &turn.steps[at]),
                             step,
@@ -1223,7 +1364,7 @@ fn rows_of(state: &ChatState) -> Vec<ChatRow> {
                             line: line.into(),
                             steps: run
                                 .iter()
-                                .map(|&at| step_view(&ctx, &turn.steps[at]))
+                                .map(|&at| step_view(&ctx, linker, &turn.steps[at]))
                                 .collect(),
                         });
                     }
@@ -1251,7 +1392,7 @@ fn rows_of(state: &ChatState) -> Vec<ChatRow> {
                 steps: turn
                     .steps
                     .iter()
-                    .map(|step| step_view(&ctx, step))
+                    .map(|step| step_view(&ctx, linker, step))
                     .collect(),
             });
         }
@@ -1259,7 +1400,7 @@ fn rows_of(state: &ChatState) -> Vec<ChatRow> {
             if let Body::Plan { text } = &items[at].body {
                 rows.push(ChatRow::Plan {
                     key: items[at].id.clone(),
-                    md: md::parse(text),
+                    md: linker.md(&items[at].id, text),
                 });
             }
         }
@@ -1270,10 +1411,10 @@ fn rows_of(state: &ChatState) -> Vec<ChatRow> {
                     answers.push(text.trim().to_string());
                     rows.push(ChatRow::Answer {
                         key: items[at].id.clone(),
-                        md: md::parse(text),
+                        md: linker.md(&items[at].id, text),
                     });
                 }
-                _ => rows.extend(plain_row(state, at)),
+                _ => rows.extend(plain_row(state, at, linker)),
             }
         }
         if !answers.is_empty() {
@@ -1346,7 +1487,7 @@ fn resume_item(items: &[Item]) -> Option<usize> {
 }
 
 /// 一轮外的提示、出错，一轮最后的出错。出错先写原因，能处理的给按钮（最后一轮的、闲着时）。
-fn plain_row(state: &ChatState, at: usize) -> Option<ChatRow> {
+fn plain_row(state: &ChatState, at: usize, linker: &Linker) -> Option<ChatRow> {
     let items = &state.chat.items;
     let item = &items[at];
     let info = &state.chat.info;
@@ -1393,7 +1534,7 @@ fn plain_row(state: &ChatState, at: usize) -> Option<ChatRow> {
         }
         Body::Assistant { text } => Some(ChatRow::Answer {
             key: item.id.clone(),
-            md: md::parse(text),
+            md: linker.md(&item.id, text),
         }),
         _ => None,
     }
@@ -1409,7 +1550,7 @@ fn step_key(items: &[Item], step: &Step) -> String {
 }
 
 /// 过程里的一步：一行和点开看的。
-fn step_view(ctx: &Ctx, step: &Step) -> StepView {
+fn step_view(ctx: &Ctx, linker: &Linker, step: &Step) -> StepView {
     let items = ctx.items;
     let key = step_key(items, step);
     let line = |detail: Option<StepDetail>| StepView::Line {
@@ -1450,8 +1591,8 @@ fn step_view(ctx: &Ctx, step: &Step) -> StepView {
             let item = &items[*at];
             match &item.body {
                 Body::Assistant { text } => StepView::Say {
+                    md: linker.md(&item.id, text),
                     key,
-                    md: md::parse(text),
                 },
                 Body::Plan { text } => StepView::Line {
                     key: key.clone(),
@@ -1461,7 +1602,7 @@ fn step_view(ctx: &Ctx, step: &Step) -> StepView {
                     }
                     .into(),
                     detail: Some(StepDetail::Markdown {
-                        md: md::parse(text),
+                        md: linker.md(&item.id, text),
                     }),
                 },
                 Body::Notice { text, warn } => StepView::Note {
@@ -2038,6 +2179,7 @@ mod tests {
             older: false,
             archived: false,
             transcript: None,
+            links: super::Links::default(),
         }
     }
 
@@ -2267,5 +2409,52 @@ mod tests {
             ]
         );
         assert_eq!(view.more, 0);
+    }
+
+    /// 回复里的路径：问过确实在的变成链接，不在的、没问过的照原样；没问过的记下要问。
+    #[test]
+    fn 回复里在的路径变成链接() {
+        let mut chat = state(vec![
+            item(
+                "u",
+                Body::User {
+                    text: "出原型".into(),
+                    images: Vec::new(),
+                },
+            ),
+            item(
+                "a",
+                Body::Assistant {
+                    text: "原型：`docs/a.html`，旧的 `docs/old.html`，说明 docs/spec.md。".into(),
+                },
+            ),
+            item(
+                "t",
+                Body::Turn {
+                    ms: 1000,
+                    outcome: TurnEnd::default(),
+                },
+            ),
+        ]);
+        chat.links.checked.insert("docs/a.html".into(), true);
+        chat.links.checked.insert("docs/old.html".into(), false);
+        let linker = super::Linker::new(&chat);
+        let rows = super::rows_with(&chat, &linker);
+        let links: Vec<String> = rows
+            .iter()
+            .filter_map(|row| match row {
+                ChatRow::Answer { md, .. } => Some(md),
+                _ => None,
+            })
+            .flatten()
+            .flat_map(|block| block.spans.iter())
+            .filter(|span| !span.link.is_empty())
+            .map(|span| format!("{}={}", span.text, span.link))
+            .collect();
+        assert_eq!(
+            links,
+            vec!["docs/a.html=kuai:p:0:0:docs/a.html".to_string()]
+        );
+        assert_eq!(linker.want.into_inner(), vec!["docs/spec.md".to_string()]);
     }
 }

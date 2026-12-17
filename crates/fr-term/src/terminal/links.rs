@@ -1060,7 +1060,7 @@ impl TerminalView {
             .as_ref()
             .filter(|base| !base.local)
             .and_then(|base| base.server.clone());
-        let loopback = fr_ui::port_forward::loopback(&url).is_some();
+        let loopback = fr_core::term_link::loopback(&url).is_some();
         match host {
             Some(host) if loopback => {
                 fr_ui::hooks::with_app(cx, move |app, window, cx| {

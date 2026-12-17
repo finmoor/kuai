@@ -803,6 +803,16 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    /// 会话 `id` 里写过、提到的文件和网址（主机上确实在的，新的在前，见 [`fr_core::mentions`]）。
+    pub fn session_mentions(
+        &self,
+        id: &str,
+    ) -> BoxFuture<'static, Result<fr_core::mentions::Mentions>> {
+        let ask = fr_core::mentions::MentionsAsk { id: id.to_string() };
+        let call = self.call(m::SESSION_MENTIONS, json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
     /// 一次运行的对话：程序自己存的（Claude Code、Codex）。
     pub fn task_turn(&self, run: &str) -> BoxFuture<'static, Result<Vec<fr_core::agent::Item>>> {
         let call = self.call(m::TASK_TURN, json!({ "run": run }), Vec::new());

@@ -720,6 +720,18 @@ pub(super) fn handle(
                 conn.reply(id, page);
             });
         }
+        // 读程序的对话（Codex 要先起它的服务）、核对路径要等一会儿：放到自己的线程里
+        m::SESSION_MENTIONS => {
+            let (shared, conn) = (shared.clone(), conn.clone());
+            spawn(move || {
+                let found =
+                    serde_json::from_value::<fr_core::mentions::MentionsAsk>(request.params)
+                        .map_err(bad)
+                        .and_then(|ask| crate::mentions::session_mentions(&shared, &ask.id))
+                        .and_then(|found| Ok(serde_json::to_value(found)?));
+                conn.reply(id, found);
+            });
+        }
         m::TERM_CAPTURE | m::TERM_SEND | m::TERM_KEYS => {
             // `term.send` 回车前要等一会儿：放到自己的线程里，等完再回
             let (shared, conn) = (shared.clone(), conn.clone());
