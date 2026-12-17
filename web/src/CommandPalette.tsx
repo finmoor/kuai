@@ -11,12 +11,12 @@ import { Palette } from "./core/fr_web";
 import { fileIconOf, Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { activityOpen } from "./gitActivity";
-import { fetch, pull, pushSetUpstream } from "./gitActions";
+import { addRemote, fetch, pull, pushSetUpstream, stagedStashOk, stashMode } from "./gitActions";
 import { openCurate } from "./gitCurate";
 import { blameUrl, fileHistoryUrl } from "./gitHistory";
 import { applyFromClipboard, pickPatchFile } from "./gitPatch";
 import { webMenu } from "./gitWeb";
-import { current, gitUrl, head, repoPath, repos, type Node } from "./gitState";
+import { changes, current, gitUrl, head, repoPath, repos, type Node } from "./gitState";
 import { openInFiles, filesUrl } from "./filesState";
 import { FilePicker } from "./GitFilePicker";
 import { branchMenu, remoteBranchMenu, tagMenu } from "./GitPage";
@@ -100,6 +100,7 @@ function commands(): Cmd[] {
   const offPage = repo ? undefined : t("不在仓库页");
   const ready = repo && now?.ready ? undefined : (offPage ?? t("仓库尚未就绪"));
   const onBranch = !!now?.branch;
+  const staged = (changes.value?.staged_total ?? 0) > 0;
   const hasRemote = (current() ? (JSON.parse(current()!.refs("")) as { remotes: unknown[] }).remotes.length : 0) > 0;
   const need = (ok: boolean, why: string) => (ok ? undefined : why);
   const web = repo ? runnable(webMenu()) : [];
@@ -126,10 +127,19 @@ function commands(): Cmd[] {
     { id: "git.curate", name: t("整理待推送的提交…"), group: "Git", off: ready ?? need((now?.ahead ?? 0) > 0, t("没有待推送的提交")), run: () => openCurate() },
     { id: "git.patch.apply", name: t("应用补丁…"), group: "Git", off: ready, run: pickPatchFile },
     { id: "git.patch.clipboard", name: t("从剪贴板应用补丁"), group: "Git", off: ready, run: () => void applyFromClipboard() },
+    {
+      id: "git.stash.staged",
+      name: t("仅贮藏已暂存的改动…"),
+      group: "Git",
+      off: ready ?? need(staged, t("没有已暂存的改动")) ?? need(stagedStashOk(), t("需要 git 2.35")),
+      run: () => void stashMode("staged"),
+    },
+    { id: "git.stash.keep", name: t("贮藏并保留已暂存改动…"), group: "Git", off: ready ?? need(staged, t("没有已暂存的改动")), run: () => void stashMode("keep_index") },
     { id: "git.fetch.prune", name: t("获取并清理已删除的远程分支"), group: "Git", off: ready ?? need(hasRemote, t("未配置远程")), run: () => fetch({ prune: true }) },
     { id: "git.pull.rebase", name: t("拉取（变基）"), group: "Git", off: ready ?? need(hasRemote && onBranch, t("当前分支无法拉取")), run: () => void pull("rebase") },
     { id: "git.pull.ff", name: t("拉取（仅快进）"), group: "Git", off: ready ?? need(hasRemote && onBranch, t("当前分支无法拉取")), run: () => void pull("ff_only") },
     { id: "git.push.upstream", name: t("推送并设置上游…"), group: "Git", off: ready ?? need(hasRemote && onBranch, t("当前分支无法推送")), run: pushSetUpstream },
+    { id: "git.remote.add", name: t("添加远程…"), group: "Git", off: ready, run: () => void addRemote() },
     { id: "git.compare", name: t("比较…"), group: "Git", off: offPage, run: () => go(gitUrl(repo, "/compare")) },
     { id: "git.recover", name: t("找回提交"), group: "Git", off: offPage, run: () => go(gitUrl(repo, "/recover")) },
     { id: "git.file_history", name: t("文件历史…"), group: "Git", off: offPage, run: () => (picking.value = repo) },

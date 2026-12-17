@@ -1302,6 +1302,7 @@
   "初始化子模块？": "Initialize submodule?",
   "地址不能以 - 开头。": "The URL cannot start with -.",
   "子模块 {path} 尚未初始化。初始化将从远程获取内容。": "Submodule {path} is not initialized. Initialization downloads its contents from the remote.",
+  "单独的推送地址：{push}": "Separate push URL: {push}",
   "推送也改用此地址": "Use this URL for pushing as well",
   "推送地址 {push} 不变。": "Push URL {push} is unchanged.",
   "将删除单独的推送地址 {push}，获取和推送共用此地址。": "Remove the separate push URL {push} and use this URL for both fetch and push.",

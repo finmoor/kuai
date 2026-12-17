@@ -23,7 +23,7 @@ import { choose, confirm, fail, form, say } from "./ui";
 import { push_summary } from "./core/fr_web";
 import { activityOpen } from "./gitActivity";
 import { rememberDeleted } from "./gitRecover";
-import { connection } from "./state";
+import { connection, handshake } from "./state";
 
 // ---------- 小件 ----------
 
@@ -173,6 +173,14 @@ async function run(label: string, method: string, params: object, expect?: Expec
 
 export function fetch(options: { remote?: string; prune?: boolean } = {}): void {
   void run(t("获取"), "repo.remote.fetch", options, undefined, true);
+}
+
+/** 当前分支的上游在哪个远程（同电脑版 `upstream_remote`：远程名可能带斜杠，取最长的那个前缀）。 */
+export function upstreamRemote(): string | null {
+  const upstream = head.value?.upstream;
+  if (!upstream) return null;
+  const names = (refs.value?.remotes ?? []).map((one) => one.name).filter((name) => upstream.startsWith(`${name}/`));
+  return names.sort((a, b) => b.length - a.length)[0] ?? null;
 }
 
 export type PullMode = "default" | "rebase" | "ff_only";
@@ -503,6 +511,68 @@ export async function setUpstream(remote: string): Promise<void> {
   await run(t("设置上游"), "repo.branch.upstream", { upstream: remote });
 }
 
+// ---------- 远程（同电脑版 menus.rs 的「远程、子模块」） ----------
+
+/** 添加远程：添加后自动获取，获取失败仍保留。 */
+export async function addRemote(): Promise<void> {
+  const names = (refs.value?.remotes ?? []).map((one) => one.name);
+  const got = await form({
+    title: t("添加远程"),
+    body: t("添加后自动获取；获取失败仍保留远程。"),
+    fields: [
+      { name: "name", placeholder: t("名称，例如 upstream"), value: "" },
+      { name: "url", placeholder: t("地址，例如 https://example.com/team/project.git"), value: "", mono: true },
+    ],
+    action: t("添加"),
+    validate: (values) => {
+      const name = String(values.name).trim();
+      if (!name) return "";
+      if (!String(values.url).trim()) return t("请填写地址");
+      if (/[\s/]/.test(name)) return t("远程名称不能包含空格和斜杠");
+      return names.includes(name) ? tf("远程 {text} 已存在", { text: name }) : null;
+    },
+  });
+  if (!got) return;
+  await run(t("添加远程"), "repo.remote.create", { name: String(got.name).trim(), url: String(got.url).trim(), fetch: true }, undefined, true);
+}
+
+/** 修改远程的地址：先读出现在的地址填进去。推送单独配了地址（pushurl）时写明，可勾选把它删掉。 */
+export async function editRemoteUrl(remote: string): Promise<void> {
+  const live = connection();
+  if (!live) return;
+  const read = (key: string) =>
+    live.call<{ items: string[] }>("repo.config.get", { repo: repoPath.value, key: `remote.${remote}.${key}` }).then(
+      (got) => got.items,
+      () => [] as string[],
+    );
+  const [urls, pushes] = await Promise.all([read("url"), read("pushurl")]);
+  const push = pushes.join(t("、"));
+  const got = await form({
+    title: tf("修改 {remote} 的地址", { remote }),
+    body: push ? tf("单独的推送地址：{push}", { push }) : t("获取和推送均使用此地址。"),
+    fields: [
+      { name: "url", placeholder: t("新地址"), value: urls[0] ?? "", mono: true },
+      ...(push ? [{ name: "clear", check: true as const, label: t("推送也改用此地址"), value: false }] : []),
+    ],
+    action: t("修改"),
+    validate: (values) => (String(values.url).trim() === "" ? "" : String(values.url).startsWith("-") ? t("地址不能以 - 开头。") : null),
+  });
+  if (!got) return;
+  await run(t("修改远程"), "repo.remote.update", { name: remote, url: String(got.url).trim(), clear_push: got.clear === true });
+}
+
+/** 删除远程的本地配置和跟踪分支，远程仓库不受影响。 */
+export async function removeRemote(remote: string): Promise<void> {
+  const ok = await confirm({
+    title: t("删除远程？"),
+    body: tf("删除 {remote} 的本地配置和跟踪分支，远程仓库不受影响。", { remote }),
+    action: t("删除"),
+    danger: true,
+  });
+  if (!ok) return;
+  await run(t("删除远程"), "repo.remote.delete", { name: remote });
+}
+
 // ---------- 合并、变基、挑拣、还原、重置 ----------
 
 /** 把 `rev`（分支、远程分支）合进当前分支。 */
@@ -681,6 +751,43 @@ export async function stashPush(paths?: string[]): Promise<void> {
     ...(got.message ? { message: String(got.message) } : {}),
     ...(got.untracked === true || paths ? { include_untracked: true } : {}),
     ...(paths ? { paths } : {}),
+  };
+  const end = await run(t("贮藏"), "repo.stash.push", params);
+  if (end?.ok && end.data?.saved === false) fail(t("没有可贮藏的改动"));
+}
+
+/** 主机上的 git 够不够 `--staged`（2.35 起，同 fr_core::stash::STAGED_GIT）。 */
+export function stagedStashOk(): boolean {
+  const found = /(\d+)\.(\d+)/.exec(handshake()?.git ?? "");
+  return !!found && (Number(found[1]) > 2 || (Number(found[1]) === 2 && Number(found[2]) >= 35));
+}
+
+/** 按暂存状态贮藏（同电脑版 stash_mode_dialog）：只贮藏已暂存的，或全都贮藏但留着已暂存的。 */
+export async function stashMode(mode: "staged" | "keep_index"): Promise<void> {
+  const now = changes.value;
+  if (!now || now.staged_total === 0) {
+    fail(t("没有已暂存的改动"));
+    return;
+  }
+  if (mode === "staged" && !stagedStashOk()) {
+    fail(t("仅贮藏已暂存的改动需要 git 2.35"));
+    return;
+  }
+  const untracked = mode === "keep_index" && now.unstaged.some((row) => row.kind === "untracked");
+  const got = await form({
+    title: mode === "staged" ? t("仅贮藏已暂存的改动") : t("贮藏并保留已暂存改动"),
+    body: mode === "staged" ? t("未暂存的改动保留在工作区。") : t("贮藏全部改动；已暂存的改动仍保留在工作区和暂存区。"),
+    fields: [
+      { name: "message", placeholder: t("说明（可选）"), value: "" },
+      ...(untracked ? [{ name: "untracked", check: true as const, label: t("包含未跟踪的文件"), value: false }] : []),
+    ],
+    action: t("贮藏"),
+  });
+  if (!got) return;
+  const params = {
+    mode,
+    ...(got.message ? { message: String(got.message) } : {}),
+    ...(got.untracked === true ? { include_untracked: true } : {}),
   };
   const end = await run(t("贮藏"), "repo.stash.push", params);
   if (end?.ok && end.data?.saved === false) fail(t("没有可贮藏的改动"));
