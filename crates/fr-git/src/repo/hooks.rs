@@ -579,40 +579,22 @@ fn looks_like_hook(detail: &str) -> bool {
     !rejected && !fatal
 }
 
-/// 候选的提交（新的在前）。遇到合并提交起，它和它之前的都不能选：并入要把所选提交之后的提交
-/// 重放一遍，重放不了合并提交。推送过的数不清时都不标。
+/// 候选的提交（见 [`fr_core::rebase::fixup_rows`]），带上作者和日期。
 fn fix_rows(impact: fr_core::repo::Impact) -> Vec<FixRow> {
-    let known = impact.pushed.is_some();
-    let mut blocked = None;
-    (impact.commits.into_iter())
-        .map(|listed| {
-            let commit = listed.commit;
-            let parents = commit.parents.len();
-            if parents > 1 && blocked.is_none() {
-                blocked = Some(tr("无法并入：其后有合并提交"));
-            }
-            FixRow {
-                unpushed: known && !listed.pushed,
-                note: format!(
-                    "{} · {}",
-                    commit.author,
-                    super::history::format_date(commit.time)
-                ),
-                blocked: match parents > 1 {
-                    true => Some(tr("合并提交")),
-                    false => blocked,
-                },
-                id: commit.id,
-                subject: commit.subject,
-            }
+    (fr_core::rebase::fixup_rows(impact).into_iter())
+        .map(|row| FixRow {
+            note: format!("{} · {}", row.author, super::history::format_date(row.time)),
+            unpushed: row.unpushed,
+            blocked: row.blocked,
+            id: row.id,
+            subject: row.subject,
         })
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{fix_rows, looks_like_hook, pushed_sources};
-    use fr_core::repo::{CommitRow, Impact, ImpactCommit};
+    use super::{looks_like_hook, pushed_sources};
 
     #[test]
     fn 跳过钩子的确认照推送参数写() {
@@ -667,38 +649,5 @@ mod tests {
         assert!(!looks_like_hook(
             "fatal: unable to access 'https://h/': Could not resolve host: h"
         ));
-    }
-
-    #[test]
-    fn 合并提交和它之前的不能选() {
-        let commit = |id: &str, parents: &[&str], subject: &str, pushed: bool| ImpactCommit {
-            commit: CommitRow {
-                id: id.into(),
-                parents: parents.iter().map(|p| p.to_string()).collect(),
-                author: "Alice".into(),
-                time: 1_700_000_000,
-                subject: subject.into(),
-                ..Default::default()
-            },
-            pushed,
-        };
-        let impact = |pushed: Option<usize>| Impact {
-            total: 3,
-            pushed,
-            commits: vec![
-                commit("c3", &["b2"], "最新的", false),
-                commit("b2", &["a1", "x9"], "合并 x", true),
-                commit("a1", &[], "最早的", true),
-            ],
-        };
-        let rows = fix_rows(impact(Some(2)));
-        assert_eq!(rows.len(), 3);
-        assert!(rows[0].blocked.is_none() && rows[0].unpushed);
-        assert_eq!(rows[1].blocked, Some("合并提交"));
-        assert_eq!(rows[2].blocked, Some("无法并入：其后有合并提交"));
-        assert!(!rows[2].unpushed);
-        assert_eq!(rows[2].subject, "最早的");
-        // 推送过的数不清：都不标
-        assert!(fix_rows(impact(None)).iter().all(|row| !row.unpushed));
     }
 }

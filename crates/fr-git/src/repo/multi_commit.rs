@@ -33,35 +33,6 @@ pub(super) struct Picked {
     pub(super) merge: bool,
 }
 
-/// 能不能把选中的压缩成一个：要是当前分支上连着的一段（一个接一个的第一个父提交）、没有合并提交、
-/// 最旧的那个有父提交。能的话返回变基的起点（最旧的那个的父提交）。
-pub(super) fn squash_base(
-    picked: &[Picked],
-    parents: impl Fn(usize) -> Vec<u32>,
-) -> Result<String, &'static str> {
-    let (Some(newest), Some(oldest)) = (picked.first(), picked.last()) else {
-        return Err(tr("请至少选中两个提交"));
-    };
-    if picked.len() < 2 {
-        return Err(tr("请至少选中两个提交"));
-    }
-    if picked.iter().any(|p| p.merge) {
-        return Err(tr("无法压缩：所选提交含合并提交"));
-    }
-    for pair in picked.windows(2) {
-        let (newer, older) = (&pair[0], &pair[1]);
-        let first = parents(newer.ix).first().copied();
-        if older.ix != newer.ix + 1 || first != Some(older.ix as u32) {
-            return Err(tr("仅能压缩连续的提交"));
-        }
-    }
-    if parents(oldest.ix).is_empty() {
-        return Err(tr("无法压缩：所选提交含根提交"));
-    }
-    let _ = newest;
-    Ok(format!("{}^", oldest.id))
-}
-
 impl RepoView {
     /// 多选着的提交（两个以上才算），按列表的顺序（新的在前）。
     pub(super) fn picked_commits(&self) -> Vec<Picked> {
@@ -148,12 +119,21 @@ impl RepoView {
 
     /// 压缩选中的提交能不能做；能的话是变基的起点。
     fn squash_check(&self, picked: &[Picked]) -> Result<String, &'static str> {
-        squash_base(picked, |ix| {
-            self.history
-                .commit_at(ix)
-                .map(|c| c.parents.clone())
+        // 提交图里的父提交记的是列表里的下标：换成哈希
+        let id_at = |ix: u32| {
+            (self.history.commit_at(ix as usize))
+                .map(|c| c.id.to_string())
                 .unwrap_or_default()
-        })
+        };
+        let rows: Vec<(String, Vec<String>)> = (picked.iter())
+            .map(|p| {
+                let parents = (self.history.commit_at(p.ix))
+                    .map(|c| c.parents.iter().map(|&at| id_at(at)).collect())
+                    .unwrap_or_default();
+                (p.id.clone(), parents)
+            })
+            .collect();
+        fr_core::rebase::squash_base(&rows)
     }
 
     /// 挑拣选中的提交到当前分支（从旧到新）。
@@ -454,52 +434,5 @@ impl RepoView {
                 )
                 .into_any_element(),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Picked, squash_base};
-
-    fn picked(ix: usize, merge: bool) -> Picked {
-        Picked {
-            ix,
-            id: format!("c{ix}"),
-            subject: String::new(),
-            merge,
-        }
-    }
-
-    #[test]
-    fn 能不能压缩() {
-        // 0 → 1 → 2 → 3 一条线（parents 是列表里的下标）
-        let line = |ix: usize| vec![(ix + 1) as u32];
-        assert_eq!(
-            squash_base(&[picked(1, false), picked(2, false)], line),
-            Ok("c2^".into())
-        );
-        // 中间隔着一个
-        assert!(squash_base(&[picked(0, false), picked(2, false)], line).is_err());
-        // 有合并提交
-        assert!(squash_base(&[picked(0, true), picked(1, false)], line).is_err());
-        // 第一个父提交不是下一个（另一条分支上的）
-        let other = |ix: usize| {
-            if ix == 0 {
-                vec![5]
-            } else {
-                vec![(ix + 1) as u32]
-            }
-        };
-        assert!(squash_base(&[picked(0, false), picked(1, false)], other).is_err());
-        // 最早的是第一个提交
-        let root = |ix: usize| {
-            if ix == 1 {
-                Vec::new()
-            } else {
-                vec![(ix + 1) as u32]
-            }
-        };
-        assert!(squash_base(&[picked(0, false), picked(1, false)], root).is_err());
-        assert!(squash_base(&[picked(0, false)], line).is_err());
     }
 }

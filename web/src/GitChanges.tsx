@@ -32,6 +32,8 @@ import {
 import { openInFiles } from "./filesState";
 import { COMMIT_HOOKS, commitFailedWithoutHook, conflictTake, hooksPresent, opAbort, opContinue, opSkip, push, sideLabels, stashPush } from "./gitActions";
 import { activityOpen } from "./gitActivity";
+import { commitMessage, notifyWritten, undoPoint } from "./gitCurate";
+import { openFixup } from "./FixupDialog";
 import { Badge, DiffBody, DiffHead, SplitToggle, useSplit } from "./GitDiff";
 import { connection, generation, go, narrow, type Call } from "./state";
 import { encodePath } from "./gitHistory";
@@ -358,6 +360,15 @@ function CommitCard() {
     loadIdent();
   }, [path, round]);
   const merging = banner.value?.op === "merge";
+  // 拆分：要拆的提交的改动放回工作区以后，说明框空着就先填上它原来的说明，免得重写（每个提交填一次）
+  const paused = now?.rebase;
+  const splitting = paused?.amend && paused.stopped && paused.split?.includes(paused.stopped) && !now?.split_pending ? paused.stopped : "";
+  const prefilled = useRef("");
+  useEffect(() => {
+    if (!splitting || prefilled.current === splitting || !path) return;
+    prefilled.current = splitting;
+    void commitMessage(path, splitting).then((message) => message && setText((old) => (old.trim() === "" ? message : old)));
+  }, [splitting, path]);
   // 合并停下了：说明框空着就填上 git 准备好的合并说明
   useEffect(() => {
     const live = connection();
@@ -427,6 +438,9 @@ function CommitCard() {
       }
     }
     const label = amend ? t("修改提交") : t("提交");
+    // 修改上次提交当场能撤销：改动回到暂存区（--soft）
+    const before = amend ? undoPoint() : null;
+    const point = before && { ...before, soft: true };
     const end = await write(label, what, { live: true, quiet: true });
     if (!end.ok) {
       // 没设置作者时直接弹出设置框（提交说明还在，设好再提交）；git 的报错跟着主机的语言变，不按文字认
@@ -472,6 +486,7 @@ function CommitCard() {
     setText((old) => (old === sent ? "" : old));
     setAmend(false);
     filled.current = null;
+    if (point && !options.push) notifyWritten(t("已修改上次提交"), point, end);
     if (options.push) void push();
   };
 
@@ -580,6 +595,16 @@ function CommitCard() {
                       void commit({ push: true });
                     }}
                   />
+                  {/* 把已暂存的改动补进更早的提交，不新增提交 */}
+                  {!amend && (
+                    <Item
+                      text={t("并入之前的提交…")}
+                      onClick={() => {
+                        close();
+                        void openFixup();
+                      }}
+                    />
+                  )}
                   <Item
                     text={amend ? t("修改上次提交，跳过钩子（--no-verify）") : t("提交，跳过钩子（--no-verify）")}
                     onClick={() => {

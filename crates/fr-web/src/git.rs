@@ -38,6 +38,9 @@ pub struct HeadView {
     pub head: Head,
     /// 贮藏的版本：变了提交图（画着贮藏时）要重读
     pub stash: String,
+    /// 整理停在要拆分的提交上、改动还没放回工作区（见 [`fr_core::rebase::Paused::split_pending`]）
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub split_pending: bool,
 }
 
 /// 停在一半的合并、变基、挑拣、还原：顶栏下面那一条。句子和电脑版同一套。
@@ -215,6 +218,8 @@ impl RepoState {
             stash: fr_core::repo::digest([
                 fr_core::refs::stash_key(&self.snap.refs.stashes).as_bytes()
             ]),
+            split_pending: (self.snap.head.rebase.as_ref())
+                .is_some_and(fr_core::rebase::Paused::split_pending),
         }
     }
 
@@ -681,12 +686,26 @@ impl RepoState {
             _ => {
                 let mut value: Value = serde_json::from_str(text)?;
                 let with_head = value.get("head") == Some(&Value::Bool(true));
-                if with_head && let Value::Object(map) = &mut value {
-                    map.remove("head");
+                // 暂存的内容还是现在这样（并入之前的提交：确认框开着时又暂存了别的就不做）
+                let with_staged = value.get("staged") == Some(&Value::Bool(true));
+                if let Value::Object(map) = &mut value {
+                    if with_head {
+                        map.remove("head");
+                    }
+                    if with_staged {
+                        map.remove("staged");
+                    }
                 }
                 let mut expect: Expect = serde_json::from_value(value)?;
                 if with_head {
                     expect.head = self.head_expect().head;
+                }
+                if with_staged {
+                    let head = self.snap.head.head.as_deref();
+                    expect.staged = Some(fr_core::write::staged_digest(
+                        head,
+                        self.snap.status.entries.iter(),
+                    ));
                 }
                 Ok(expect)
             }

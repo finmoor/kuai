@@ -10,9 +10,13 @@ import { HistoryPane } from "./GitLog";
 import { BlamePane } from "./GitBlame";
 import { compareItems, ComparePane } from "./GitCompare";
 import { RecoverPane } from "./RecoverPane";
+import { CuratePane } from "./CuratePane";
+// 待推送的提交、拆分时把改动放回工作区：在 Git 页一直看着
+import "./gitCurate";
 import { MergePane } from "./MergePane";
 import { applyFromClipboard, copyPatch, exportPatch, patchItems, pickPatchFile, type PatchSource } from "./gitPatch";
 import { PatchDialog } from "./PatchDialog";
+import { FixupDialog } from "./FixupDialog";
 import { Avatar } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -399,7 +403,7 @@ export function GitSide(props: { at: GitRoute }) {
               {t("本地修改")}
               <span class="n">{now?.ready && path === repoPath.value ? now.changes || "" : ""}</span>
             </button>
-            <button class={`nr ${at.repo && (at.view === "log" || at.view === "file" || at.view === "blame") ? "on" : ""}`} onClick={() => go(gitUrl(path, "/log"))}>
+            <button class={`nr ${at.repo && (at.view === "log" || at.view === "file" || at.view === "blame" || at.view === "curate") ? "on" : ""}`} onClick={() => go(gitUrl(path, "/log"))}>
               <Icon name="commit" />
               {t("所有提交")}
             </button>
@@ -770,6 +774,7 @@ export function GitPage(props: { at: GitRoute }) {
       <OpBanner />
       <ActivityDialog />
       <PatchDialog />
+      <FixupDialog />
       {error ? (
         <div class="empty">{error}</div>
       ) : at.view === "log" ? (
@@ -784,6 +789,8 @@ export function GitPage(props: { at: GitRoute }) {
         <MergePane repo={path} path={at.file} />
       ) : at.view === "recover" ? (
         <RecoverPane repo={path} />
+      ) : at.view === "curate" ? (
+        <CuratePane repo={path} />
       ) : (
         <ChangesPane />
       )}

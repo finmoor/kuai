@@ -17,6 +17,7 @@ import {
   type OpEnd,
   type StashRow,
 } from "./gitState";
+import { dropUndo, notifyWritten, rebaseUndoPoint, undoPoint } from "./gitCurate";
 import { choose, confirm, fail, form, say } from "./ui";
 import { push_summary } from "./core/fr_web";
 import { activityOpen } from "./gitActivity";
@@ -203,7 +204,9 @@ export async function pull(mode: PullMode = "default"): Promise<void> {
   }
   const params = { ...(mode === "default" ? {} : { mode }), autostash, ...(upstream ? { upstream } : {}) };
   // 拉到的是现在这个分支：问的时候切了分支、HEAD 动了就不拉
-  await run(t("拉取"), "repo.branch.pull", params, { head: true }, true);
+  const point = undoPoint();
+  const end = await run(t("拉取"), "repo.branch.pull", params, { head: true }, true);
+  if (end) notifyWritten(t("已拉取"), point, end);
 }
 
 function pushTo(branch: string, remote: string, remoteBranch: string, setUpstream: boolean, lease?: string | null): object {
@@ -223,6 +226,8 @@ function pushTo(branch: string, remote: string, remoteBranch: string, setUpstrea
 async function runPush(label: string, params: { to?: unknown[]; no_verify?: boolean }, expect?: Expect): Promise<boolean> {
   const what = writeCall("repo.push", params, expect);
   if (!what) return false;
+  // 已经推出去的不提供撤销
+  dropUndo();
   const end = await write(label, what, { live: true, push: true, quiet: true });
   if (end.ok) return true;
   // 装着 pre-push 钩子、又不像远程拒绝的：按钩子没通过报，可以只这次跳过钩子再推
@@ -521,10 +526,12 @@ export async function merge(rev: string): Promise<void> {
     return;
   }
   const params = { rev, ...(mode ? { mode } : {}), ...(noCommit ? { no_commit: true } : {}) };
+  const point = undoPoint();
   const end = await run(t("合并"), "repo.merge", params, { head: true, idle: true });
-  if (end?.ok && end.data?.result === "squashed") {
-    say({ text: tf("已压缩合并 {name}，请填写说明后提交。", { name: rev }), info: true });
-  }
+  if (!end?.ok) return;
+  // 改动只是放进了暂存区，还要人写说明提交：说一声；停在提交前：横幅里写着，不另提示
+  if (end.data?.result === "squashed") say({ text: tf("已压缩合并 {name}，请填写说明后提交。", { name: rev }), info: true });
+  else if (end.data?.result !== "stopped") notifyWritten(tf("已合并 {name}", { name: rev }), point, end);
 }
 
 /** 把当前分支变基到 `onto`；`shown` 是给人看的写法。 */
@@ -539,15 +546,21 @@ export async function rebase(onto: string, shown = onto): Promise<void> {
     action: t("变基"),
   });
   if (!ok) return;
-  await run(t("变基"), "repo.rebase", { onto }, { head: true, idle: true });
+  const point = undoPoint();
+  const end = await run(t("变基"), "repo.rebase", { onto }, { head: true, idle: true });
+  if (end) notifyWritten(tf("已变基到 {shown}", { shown }), point, end);
 }
 
 export async function cherryPick(ids: string[], merge = false): Promise<void> {
-  await run(t("挑拣"), "repo.cherry_pick", { ids, ...(merge ? { mainline: true } : {}) }, { head: true, idle: true });
+  const point = undoPoint();
+  const end = await run(t("挑拣"), "repo.cherry_pick", { ids, ...(merge ? { mainline: true } : {}) }, { head: true, idle: true });
+  if (end) notifyWritten(tf("已挑拣 {id}", { id: ids[0].slice(0, 8) }), point, end);
 }
 
 export async function revert(ids: string[], merge = false): Promise<void> {
-  await run(t("还原"), "repo.revert", { ids, ...(merge ? { mainline: true } : {}) }, { head: true, idle: true });
+  const point = undoPoint();
+  const end = await run(t("还原"), "repo.revert", { ids, ...(merge ? { mainline: true } : {}) }, { head: true, idle: true });
+  if (end) notifyWritten(tf("已还原 {id}", { id: ids[0].slice(0, 8) }), point, end);
 }
 
 /** 把当前分支重置到 `target`。 */
@@ -573,7 +586,9 @@ export async function reset(target: string, mode: "soft" | "mixed" | "hard"): Pr
   }[mode];
   const ok = await confirm({ title, body, action: t("重置"), danger: mode === "hard" });
   if (!ok) return;
-  await run(t("重置"), "repo.reset", { target, mode }, { head: true, idle: true });
+  const point = undoPoint();
+  const end = await run(t("重置"), "repo.reset", { target, mode }, { head: true, idle: true });
+  if (end) notifyWritten(tf("{cur} 已重置到 {id}", { cur, id: target.slice(0, 8) }), point, end);
 }
 
 /** 检出一个提交、标签（分离 HEAD）。 */
@@ -730,7 +745,12 @@ export async function opContinue(message?: string): Promise<boolean> {
   const state = opState();
   if (!state) return false;
   const { name, ...op } = state;
+  // 做完能撤销：变基回到开始前的位置（这时 HEAD 是分离的，开始前的位置记在变基目录里），别的回到现在的
+  // HEAD（合并、挑拣、还原停下时 HEAD 还没动）
+  const point = op.op === "rebase" ? rebaseUndoPoint() : undoPoint();
   const end = await run(tf("继续{name}", { name }), "repo.op.continue", { ...op, ...(message ? { message } : {}) }, { head: true }, true);
+  // 又按清单停下了（下一处停下修改、拆分）：横幅里写着，不算完成
+  if (end && !end.paused) notifyWritten(tf("{name}已完成", { name }), point, end);
   return end?.ok ?? false;
 }
 

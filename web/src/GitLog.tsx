@@ -2,15 +2,18 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { current, gitUrl, head, repoPath } from "./gitState";
+import { banner, busy, changes, current, gitUrl, head, repoPath } from "./gitState";
+import { openFixup } from "./FixupDialog";
 import { checkoutBranch, checkoutCommit, cherryPick, currentName, newBranch, newTag, rebase, reset, revert } from "./gitActions";
 import { FileDiffCard, FileRow, sidesOf, type Changed, type End } from "./GitFileDiff";
 import { blameUrl, fileHistoryUrl, restoreFile } from "./gitHistory";
 import { FilePicker } from "./GitFilePicker";
-import { compareItems } from "./GitCompare";
-import { patchItems } from "./gitPatch";
+import { compareEnds, compareItems } from "./GitCompare";
+import { squash_base } from "./core/fr_web";
+import { exportPatch, patchItems } from "./gitPatch";
+import { curateOne, curateUnpushed, openCurate, pendingCommits } from "./gitCurate";
 import { connection, generation, go, narrow } from "./state";
-import { Item, menu, menuAt, Popup, reason, type MenuEntry } from "./ui";
+import { confirm, fail, Item, menu, menuAt, Popup, reason, type MenuEntry } from "./ui";
 import { commitWebItems } from "./gitWeb";
 
 const ROW = 32;
@@ -156,6 +159,23 @@ export function commitMenu(row: Pick<LogRow, "id" | "short" | "subject" | "paren
     { text: t("保留改动，不暂存（mixed）…"), sub: true, run: () => void reset(row.id, "mixed") },
     { text: t("丢弃所有改动（hard）…"), sub: true, danger: true, run: () => void reset(row.id, "hard") },
     { text: tf("将 {cur} 变基到此提交…", { cur }), run: () => void rebase(row.id, row.short) },
+  );
+  const isHead = head.value?.head === row.id;
+  if (!isHead) items.push({ text: t("整理此后的提交…"), run: () => openCurate(row.id) });
+  // 待推送的提交：只改这一个。都进整理视图（这一行先设好），在那里确认
+  const staged = (changes.value?.staged_total ?? 0) > 0;
+  if (pendingCommits.value.ahead.has(row.id) && !merge) {
+    items.push(
+      { text: t("整理此提交"), head: true },
+      { text: t("修改说明…"), sub: true, run: () => curateOne(row.id, "reword") },
+      { text: t("停下修改…"), sub: true, run: () => curateOne(row.id, "edit") },
+      { text: t("拆分…"), sub: true, run: () => curateOne(row.id, "split") },
+      { text: t("并入上一个提交…"), sub: true, run: () => curateOne(row.id, "fixup") },
+      { text: t("丢弃此提交…"), sub: true, danger: true, run: () => curateOne(row.id, "drop") },
+    );
+  }
+  if (staged && !merge) items.push({ text: t("将暂存改动并入此提交…"), run: () => void openFixup(row.id) });
+  items.push(
     { sep: true },
     ...compareItems(repoPath.value, { rev: row.id, kind: "commit" }),
     ...patchItems({ kind: "commits", ids: [row.id] }),
@@ -165,6 +185,125 @@ export function commitMenu(row: Pick<LogRow, "id" | "short" | "subject" | "paren
     { text: t("复制说明"), run: () => void navigator.clipboard?.writeText(row.subject) },
   );
   return items;
+}
+
+// ---------- 多选 ----------
+
+/** 能不能把选中的压缩成一个；能的话是整理的起点（最旧的那个的父提交）。 */
+function squashOf(picked: LogRow[]): { base?: string; error?: string } {
+  return JSON.parse(squash_base(JSON.stringify(picked.map((one) => [one.id, one.parents])))) as { base?: string; error?: string };
+}
+
+/** 比较这两个提交：旧的当基准。 */
+function compareTwo(path: string, picked: LogRow[]): void {
+  compareEnds(path, { rev: picked[1].id, kind: "commit" }, { rev: picked[0].id, kind: "commit" });
+}
+
+/** 挑拣选中的提交到当前分支：从旧到新；合并提交相对第一个父提交，和界面上显示的改动一致。 */
+async function pickMany(picked: LogRow[], clear: () => void): Promise<void> {
+  await cherryPick(
+    picked.map((one) => one.id).reverse(),
+    picked.some((one) => one.parents.length > 1),
+  );
+  clear();
+}
+
+/** 还原选中的提交：从新到旧，各生成一个还原提交。 */
+async function revertMany(picked: LogRow[], clear: () => void): Promise<void> {
+  const count = picked.length;
+  const ok = await confirm({
+    title: tf("还原 {count} 个提交？", { count }),
+    body: tf("将为 {count} 个提交各创建一个还原提交，顺序从新到旧。", { count }),
+    action: t("还原"),
+  });
+  if (!ok) return;
+  await revert(
+    picked.map((one) => one.id),
+    picked.some((one) => one.parents.length > 1),
+  );
+  clear();
+}
+
+/** 压缩选中的提交：打开整理提交，最旧的保留，其余的预先设成并入下方提交。 */
+function squashMany(picked: LogRow[]): void {
+  const squash = squashOf(picked);
+  if (!squash.base) return fail(squash.error ?? "");
+  openCurate(squash.base, { squash: picked.slice(0, -1).map((one) => one.id) });
+}
+
+/** 多选着时的右键菜单。 */
+function multiItems(path: string, picked: LogRow[], clear: () => void): MenuEntry[] {
+  const count = picked.length;
+  const ids = picked.map((one) => one.id);
+  const items: MenuEntry[] = [];
+  if (count === 2) items.push({ text: t("比较这两个提交"), run: () => compareTwo(path, picked) }, { sep: true });
+  items.push(
+    { text: tf("挑拣 {count} 个提交到当前分支", { count }), disabled: !head.value?.branch, run: () => void pickMany(picked, clear) },
+    { text: tf("还原 {count} 个提交…", { count }), run: () => void revertMany(picked, clear) },
+    { text: tf("压缩 {count} 个提交为一个…", { count }), disabled: !squashOf(picked).base, run: () => squashMany(picked) },
+    { sep: true },
+    { text: t("复制哈希"), icon: "copy", run: () => void navigator.clipboard?.writeText(ids.join("\n")) },
+    ...patchItems({ kind: "commits", ids }),
+  );
+  return items;
+}
+
+/** 多选着提交时，下面的详情区换成这一块：选了哪些、能做什么。 */
+function MultiPanel(props: { path: string; picked: LogRow[]; clear: () => void }) {
+  const { path, picked, clear } = props;
+  const count = picked.length;
+  const working = !!busy.value;
+  const squash = squashOf(picked);
+  const ids = picked.map((one) => one.id);
+  const more = Math.max(0, count - 12);
+  return (
+    <div class="hmulti">
+      <div class="hm-hd">
+        <Icon name="list" />
+        <b>{tf("已选 {count} 个提交", { count })}</b>
+        <span>{t("Ctrl+点击增减，Shift+点击连选，Esc 取消多选")}</span>
+      </div>
+      <div class="hm-acts">
+        {count === 2 && (
+          <button class="btn sm pri" onClick={() => compareTwo(path, picked)}>
+            <Icon name="compare" />
+            {t("比较这两个提交")}
+          </button>
+        )}
+        <button class="btn sm" title={t("按从旧到新的顺序")} disabled={working || !head.value?.branch} onClick={() => void pickMany(picked, clear)}>
+          {tf("挑拣到当前分支（{count}）", { count })}
+        </button>
+        <button class="btn sm" title={t("从新到旧，各创建一个还原提交")} disabled={working} onClick={() => void revertMany(picked, clear)}>
+          {t("还原…")}
+        </button>
+        <button
+          class="btn sm"
+          title={squash.base ? t("其余提交将并入最早的提交，可在「整理提交」中调整") : squash.error}
+          disabled={working || !squash.base}
+          onClick={() => squashMany(picked)}
+        >
+          {t("压缩为一个…")}
+        </button>
+        <button class="btn sm ghost" onClick={() => void navigator.clipboard?.writeText(ids.join("\n"))}>
+          <Icon name="copy" />
+          {t("复制哈希")}
+        </button>
+        <button class="btn sm ghost" onClick={() => void exportPatch({ kind: "commits", ids })}>
+          <Icon name="dl" />
+          {t("导出为补丁…")}
+        </button>
+      </div>
+      <div class="hm-list">
+        {picked.slice(0, 12).map((one) => (
+          <div key={one.id}>
+            <span class="id">{one.id.slice(0, 8)}</span>
+            <span class="tx">{one.subject}</span>
+          </div>
+        ))}
+        {more > 0 && <div class="mu">{tf("另有 {more} 个", { more })}</div>}
+      </div>
+    </div>
+  );
 }
 
 function stashRowMenu(row: LogRow): MenuEntry[] {
@@ -187,6 +326,8 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
   const [top, setTop] = useState(0);
   const [height, setHeight] = useState(400);
   const [open, setOpen] = useState(localStorage.getItem("kuai.git.detail") !== "0");
+  /** 多选着的提交（两个以上才算） */
+  const [multi, setMulti] = useState<string[]>([]);
   const box = useRef<HTMLDivElement>(null);
   const cursor = useRef<string | undefined>(undefined);
   const round = useRef(0);
@@ -241,6 +382,8 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
     }
   };
 
+  // 换了列表：多选不留着
+  useEffect(() => setMulti([]), [JSON.stringify(view), path]);
   // 历史变了（提交、拉取、分支动了、贮藏变了）、换了看法：从头读，读到和原来一样多
   const history = now?.ready ? `${now.history}|${look.stashes ? now.stash : ""}` : null;
   const viewKey = JSON.stringify(view);
@@ -333,6 +476,11 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
   };
 
   const keys = (event: KeyboardEvent) => {
+    if (event.key === "Escape" && multi.length > 0) {
+      event.preventDefault();
+      setMulti([]);
+      return;
+    }
     // Esc：不看哪个提交了，列表占满
     if (event.key === "Escape" && props.commit) {
       event.preventDefault();
@@ -366,8 +514,46 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
           ? tf("前 {n} 个提交 · 正在加载…", { n: rows.length })
           : tf("前 {n} 个提交", { n: rows.length });
   const row = rows[selected];
+  const multiSet = new Set(multi.length >= 2 ? multi : []);
+  /** 多选着的，按列表的顺序（新的在前） */
+  const picked = multiSet.size >= 2 ? rows.filter((one) => multiSet.has(one.id)) : [];
+  /** 点一行：Ctrl 加点击加减，Shift 加点击从选中的那个连到它，别的是单选。 */
+  const press = (event: MouseEvent, one: LogRow, index: number) => {
+    if (one.stash || file) {
+      setMulti([]);
+      return pick(one);
+    }
+    if (event.ctrlKey || event.metaKey) {
+      // 原来只选了一个的，那一个也算进来
+      const start = multi.length >= 2 ? multi : row && !row.stash ? [row.id] : [];
+      const next = start.includes(one.id) ? start.filter((id) => id !== one.id) : [...start, one.id];
+      if (next.length < 2) {
+        // 只剩一个：回到普通的单选，选它
+        setMulti([]);
+        return pick(rows.find((other) => other.id === next[0]) ?? one);
+      }
+      setMulti(next);
+      // 去掉的是主选中的那个：换成多选里最后点的，高亮、详情和批量操作说的是同一批
+      if (!row || !next.includes(row.id)) {
+        const last = rows.find((other) => other.id === next[next.length - 1]);
+        if (last) pick(last);
+      }
+      return;
+    }
+    if (event.shiftKey && selected >= 0) {
+      const [low, high] = selected <= index ? [selected, index] : [index, selected];
+      const ids = rows.slice(low, high + 1).filter((other) => !other.stash).map((other) => other.id);
+      if (ids.length >= 2) return setMulti(ids);
+    }
+    setMulti([]);
+    pick(one);
+  };
+  const pend = pendingCommits.value;
+  // 待推送的标 ↑；待拉取的标 ↓，整行淡一些（还不在当前分支上）
+  const marks = pend.ahead.size + pend.behind.size > 0;
+  const curatable = pend.ahead.size >= 2 && !!now?.branch && !!now.upstream && !banner.value && !file;
   return (
-    <div class={`hcol ${row ? "has-commit" : ""}`}>
+    <div class={`hcol ${row || picked.length ? "has-commit" : ""} ${marks ? "marks" : ""}`}>
       {file && (
         <div class="fhist">
           <Icon name="clock" />
@@ -408,6 +594,30 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
           />
           <span class="by">{t("说明、作者、哈希")}</span>
         </label>
+        {marks && (
+          <span class="hpend">
+            {pend.ahead.size > 0 && (
+              <span title={tf("{n} 个提交待推送", { n: pend.ahead.size })}>
+                <i class="up">↑</i>
+                {pend.ahead.size}
+                <span class="lb">{t("待推送")}</span>
+              </span>
+            )}
+            {pend.behind.size > 0 && (
+              <span title={tf("{n} 个提交待拉取", { n: pend.behind.size })}>
+                <i>↓</i>
+                {pend.behind.size}
+                <span class="lb">{t("待拉取")}</span>
+              </span>
+            )}
+          </span>
+        )}
+        {curatable && (
+          <button class="o" title={t("整理提交：调整顺序、合并、修改说明、拆分")} disabled={!!busy.value} onClick={curateUnpushed}>
+            <Icon name="list" />
+            <span class="lb">{tf("整理待推送的 {count} 个提交…", { count: pend.ahead.size })}</span>
+          </button>
+        )}
         <span class="sp" />
         {!file && (
           <button class="o" title={t("查看文件历史或逐行追溯")} onClick={() => setPicking(true)}>
@@ -464,20 +674,31 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
         <div style={{ height: `${rows.length * ROW}px`, position: "relative" }}>
           {rows.slice(first, last).map((one, offset) => {
             const index = first + offset;
+            const up = marks && pend.ahead.has(one.id);
+            const down = marks && pend.behind.has(one.id);
             return (
               <div
                 key={one.id + (one.stash ? "s" : "")}
-                class={`hr ${index === selected ? "on" : ""} ${marked.has(index) ? "hit" : ""}`}
+                class={`hr ${index === selected || multiSet.has(one.id) ? "on" : ""} ${marked.has(index) ? "hit" : ""} ${down ? "unpulled" : ""}`}
                 style={{ top: `${index * ROW}px` }}
-                onClick={() => pick(one)}
+                onClick={(event) => press(event, one, index)}
                 onContextMenu={(event) => {
                   if (one.stash) return menu(event, stashRowMenu(one));
+                  if (multiSet.has(one.id)) return menu(event, multiItems(path, picked, () => setMulti([])));
                   // 提交推送了没有要问主机（「在网页查看提交」没推送的灰着）
                   event.preventDefault();
                   const [x, y] = [event.clientX, event.clientY];
                   void commitWebItems(one.id).then((web) => menuAt(x, y, commitMenu(one, web)));
                 }}
               >
+                {marks && (
+                  <span
+                    class={`pm ${up ? "up" : ""}`}
+                    title={up ? t("待推送：上游分支不含此提交") : down ? t("待拉取：当前分支不含此提交") : undefined}
+                  >
+                    {up ? "↑" : down ? "↓" : ""}
+                  </span>
+                )}
                 <Graph row={one} width={width} />
                 <span class="sj">
                   {one.stash && (
@@ -518,7 +739,11 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
           </button>
         )}
       </div>
-      {row && (open || narrow.value) && <Detail key={row.id} path={path} row={row} focus={file} />}
+      {picked.length >= 2 ? (
+        <MultiPanel path={path} picked={picked} clear={() => setMulti([])} />
+      ) : (
+        row && (open || narrow.value) && <Detail key={row.id} path={path} row={row} focus={file} />
+      )}
       {picking && <FilePicker repo={path} onClose={() => setPicking(false)} />}
     </div>
   );
