@@ -31,7 +31,7 @@ fn failed(reason: impl Into<String>) -> CoreError {
     }
 }
 
-/// 开着的一个转发：界面显示网页时拿着，离开时 `close()`（或放下）。
+/// 开着的一个转发：界面显示网页时拿着，离开时 `stop()`（或放下）。
 #[derive(uniffi::Object)]
 pub struct WebForward {
     url: String,
@@ -58,7 +58,8 @@ impl WebForward {
         self.broken.load(Ordering::Relaxed)
     }
 
-    pub fn close(&self) {
+    /// 停止转发（Kotlin 的 `close()` 是放下对象，名字让给它）。
+    pub fn stop(&self) {
         for task in self.tasks.lock().unwrap().drain(..) {
             task.abort();
         }
@@ -67,7 +68,7 @@ impl WebForward {
 
 impl Drop for WebForward {
     fn drop(&mut self) {
-        self.close();
+        self.stop();
     }
 }
 
@@ -91,7 +92,7 @@ impl Core {
             .to_ascii_lowercase();
         let inner = self.inner.clone();
         if inner.hub_session().is_none() {
-            return Err(failed(tr("电脑未连接")));
+            return Err(failed(tr("主机未连接")));
         }
         let broken = Arc::new(AtomicBool::new(false));
         let mut tasks = Vec::new();
@@ -179,8 +180,8 @@ fn forward_on_hub(
     let forwarded = match first {
         Ok(Some(Ok(port))) => port,
         Ok(Some(Err(err))) => return Err(err.into()),
-        Ok(None) => return Err(failed(tr("转发已停止"))),
-        Err(_) => return Err(failed(tr("转发超时"))),
+        Ok(None) => return Err(failed(tr("端口转发已断开"))),
+        Err(_) => return Err(failed(tr("端口转发超时"))),
     };
     let keep = runtime().spawn(async move {
         while let Some(item) = stream.next().await {
@@ -231,7 +232,7 @@ async fn pipe(
 ) -> anyhow::Result<()> {
     let session = inner
         .hub_session()
-        .ok_or_else(|| anyhow::anyhow!(tr("电脑未连接")))?;
+        .ok_or_else(|| anyhow::anyhow!(tr("主机未连接")))?;
     let first = preferred
         .load(Ordering::Relaxed)
         .min(target.hosts.len() - 1);

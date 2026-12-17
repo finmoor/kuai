@@ -1,0 +1,1012 @@
+package io.github.finmoor.kuai.ui
+
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.webkit.CookieManager
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.max
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.core.FileKind
+import io.github.finmoor.kuai.core.FileRef
+import io.github.finmoor.kuai.core.MdBlock
+import io.github.finmoor.kuai.core.WebForward
+import io.github.finmoor.kuai.core.fileAt
+import io.github.finmoor.kuai.core.fileKind
+import io.github.finmoor.kuai.core.fileLabel
+import io.github.finmoor.kuai.core.mimeOf
+import io.github.finmoor.kuai.core.relJoin
+import io.github.finmoor.kuai.core.rootLabel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.ByteArrayInputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+
+/** 网页里取主机上文件用的地址：拦下来经核心读（见 [PageView]）。`.invalid` 不会真的去解析。 */
+private const val FILES_HOST = "files.kuai.invalid"
+
+/** 图片、网页里的资源最多读这么大（同 fr-mobile 的 files.rs） */
+private const val BLOB_MAX: ULong = 32uL * 1024uL * 1024uL
+
+/** 不换行时一行最多显示这么多列；更长的默认换行。 */
+private const val LINE_MAX = 2000
+
+/** 「电脑」宽度按多宽排版 */
+private const val DESKTOP_WIDTH = 1280
+
+/** 查看页的 Markdown 里单独成段的图片怎么画（对话里不给，画成链接）。 */
+internal val LocalMdImage = staticCompositionLocalOf<(@Composable (MdBlock) -> Unit)?> { null }
+
+/** 读出来要显示的。 */
+private sealed class Content {
+    data object Busy : Content()
+    data object Missing : Content()
+    data class Failed(val reason: String) : Content()
+    data class Dir(val file: FileRef) : Content()
+
+    /** 网页：WebView 自己读，这里只记修改时间 */
+    data class Page(val mtime: ULong) : Content()
+    class Lines(val lines: List<String>, val cols: Int, val size: ULong, val cut: Boolean, val mtime: ULong) : Content()
+    class Md(val blocks: List<MdBlock>, val mtime: ULong) : Content()
+    class Picture(val bitmap: ImageBitmap, val width: Int, val height: Int, val size: ULong, val mtime: ULong) : Content()
+
+    /** 显示不了：二进制、太大、认不出的图片 */
+    data class Other(val size: ULong, val mtime: ULong) : Content()
+}
+
+private fun Content.mtime(): ULong? = when (this) {
+    is Content.Page -> mtime
+    is Content.Lines -> mtime
+    is Content.Md -> mtime
+    is Content.Picture -> mtime
+    is Content.Other -> mtime
+    else -> null
+}
+
+/** 怎么看：SVG 交给 WebView。 */
+private fun viewKind(path: String): FileKind =
+    if (path.lowercase().endsWith(".svg")) FileKind.HTML else fileKind(path)
+
+/** 文字切成行（制表符换成 4 个空格），顺带算最长一行占几列（中日韩字算两列）。 */
+private fun linesOf(text: String): Pair<List<String>, Int> {
+    val lines = text.split('\n').map { it.removeSuffix("\r").replace("\t", "    ") }
+    var cols = 0
+    for (line in lines) {
+        var n = 0
+        for (ch in line) n += if (ch.code >= 0x1100 && wide(ch.code)) 2 else 1
+        if (n > cols) cols = n
+    }
+    return (if (lines.size > 1 && lines.last().isEmpty()) lines.dropLast(1) else lines) to cols
+}
+
+private fun wide(c: Int): Boolean =
+    c in 0x1100..0x115F || c in 0x2E80..0xA4CF || c in 0xAC00..0xD7A3 || c in 0xF900..0xFAFF || c in 0xFE30..0xFE4F || c in 0xFF00..0xFF60 || c in 0xFFE0..0xFFE6
+
+/** 解出图片，边长超过 `maxSide` 的按 2 的倍数缩小（原来的大小另外给出）。认不出的是 null。 */
+private fun decodeImage(bytes: ByteArray, maxSide: Int = 3000): Triple<Bitmap, Int, Int>? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxSide) sample *= 2
+    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+    return Triple(bitmap, bounds.outWidth, bounds.outHeight)
+}
+
+/**
+ * 查看一个文件（只读）：网页、Markdown、图片、文字各有各的样子，显示不了的给出大小、可分享。每 3 秒看一次
+ * 主机上的修改时间，改了在「刷新」上亮个点。
+ */
+@Composable
+internal fun FileViewer(nav: FileNav, page: FilePage.View) {
+    BackHandler { nav.pop() }
+    val file = page.file
+    val kind = remember(file.path) { viewKind(file.path) }
+    var round by remember { mutableIntStateOf(0) }
+    var content by remember { mutableStateOf<Content>(Content.Busy) }
+    var changed by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    var bars by remember { mutableStateOf(true) }
+    var info by remember { mutableStateOf<String?>(null) }
+    val source = page.source && (kind == FileKind.HTML || kind == FileKind.MARKDOWN)
+    LaunchedEffect(file, round, source) {
+        if (content !is Content.Lines && content !is Content.Md) content = Content.Busy
+        content = load(nav, file, kind, source)
+    }
+    val now = content
+    LaunchedEffect(now) {
+        changed = false
+        val stamp = now.mtime() ?: return@LaunchedEffect
+        while (true) {
+            delay(3000)
+            val stat = call { nav.core.statFile(nav.host, file.root, file.path) }.getOrNull() ?: continue
+            changed = !stat.exists || stat.mtime != stamp
+        }
+    }
+    // 链接点到的是目录：换成浏览
+    LaunchedEffect(now) {
+        if (now is Content.Dir) {
+            nav.pop()
+            nav.push(FilePage.Browse(now.file.root, rootLabel(now.file.root), now.file.path))
+        }
+    }
+    val name = baseName(file.path).ifEmpty { rootLabel(file.root) }
+    val sub = nav.hostName + " · " + parentOf(file.path).ifEmpty { rootLabel(file.root) }
+    val refreshable = now !is Content.Missing && now !is Content.Other && now !is Content.Busy
+    val header: @Composable () -> Unit = {
+        TitleBar(name, sub, { nav.pop() }) {
+            if (refreshable) {
+                BarButton(R.drawable.ic_refresh_cw, stringResource(R.string.refresh), dot = changed) {
+                    changed = false
+                    round++
+                }
+            }
+            BarButton(R.drawable.ic_ellipsis_vertical, stringResource(R.string.more)) { menu = true }
+        }
+    }
+    if (now is Content.Picture) {
+        // 图片铺满黑底，顶栏和下面的尺寸点一下收起；状态栏用浅色字
+        LightStatusIcons()
+        CompositionLocalProvider(LocalPalette provides DarkPalette) {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                ImageBody(now.bitmap) { bars = !bars }
+                if (bars) {
+                    Box(Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.6f)).statusBarsPadding()) { header() }
+                    Text(
+                        "${now.width} × ${now.height} · ${sizeText(now.size)}",
+                        color = Color(0xFFC9CED6),
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .background(Color.Black.copy(alpha = 0.6f))
+                            .navigationBarsPadding()
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                    )
+                }
+            }
+        }
+    } else {
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            header()
+            when (now) {
+                is Content.Busy, is Content.Dir -> Box(Modifier.fillMaxWidth().padding(top = 64.dp), contentAlignment = Alignment.Center) { Spinner(22.dp) }
+                is Content.Missing -> MissingBody(file.full)
+                is Content.Failed -> Empty(R.drawable.ic_triangle_alert, stringResource(R.string.file_failed), now.reason, action = stringResource(R.string.retry)) { round++ }
+                is Content.Other -> OtherBody(nav, file, now)
+                is Content.Page -> FilePageView(nav, file, page.width, round) { info = it }
+                is Content.Md -> MarkdownDoc(nav, file, now.blocks, page.scroll)
+                is Content.Lines -> CodeLines(
+                    now.lines,
+                    wrap = page.wrap ?: (now.cols > LINE_MAX),
+                    band = if (now.cut) stringResource(R.string.file_cut, sizeText(now.size)) else null,
+                    state = page.list,
+                    cols = now.cols,
+                )
+                is Content.Picture -> {}
+            }
+        }
+    }
+    if (menu) {
+        ViewerMenu(nav, page, kind, now, info) { menu = false }
+    }
+}
+
+private suspend fun load(nav: FileNav, file: FileRef, kind: FileKind, source: Boolean): Content {
+    val core = nav.core
+    val stat = call { core.statFile(nav.host, file.root, file.path) }.getOrElse { return Content.Failed(it.reason()) }
+    if (!stat.exists) return Content.Missing
+    if (stat.dir) return Content.Dir(file)
+    if (source || kind == FileKind.TEXT) {
+        return call {
+            val text = core.readText(nav.host, file.root, file.path)
+            if (text.binary) {
+                Content.Other(text.size, text.mtime)
+            } else {
+                val (lines, cols) = linesOf(text.text)
+                Content.Lines(lines, cols, text.size, text.cut, text.mtime)
+            }
+        }.getOrElse { Content.Failed(it.reason()) }
+    }
+    return when (kind) {
+        FileKind.HTML -> Content.Page(stat.mtime)
+        FileKind.MARKDOWN -> call {
+            val md = core.readMarkdown(nav.host, file.root, file.path)
+            Content.Md(md.blocks, md.text.mtime)
+        }.getOrElse { Content.Failed(it.reason()) }
+        FileKind.IMAGE -> call {
+            val blob = core.readBlob(nav.host, file.root, file.path, BLOB_MAX)
+            val image = if (blob.tooBig) null else decodeImage(blob.bytes)
+            if (image == null) {
+                Content.Other(blob.size, blob.mtime)
+            } else {
+                Content.Picture(image.first.asImageBitmap(), image.second, image.third, blob.size, blob.mtime)
+            }
+        }.getOrElse { Content.Failed(it.reason()) }
+        else -> Content.Other(stat.size, stat.mtime)
+    }
+}
+
+/** 显示着时状态栏用浅色的字和图标（黑底上看得清），离开时还原。 */
+@Composable
+private fun LightStatusIcons() {
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val window = view.context.activity()?.window ?: return@DisposableEffect onDispose {}
+        val bars = WindowCompat.getInsetsController(window, view)
+        val was = bars.isAppearanceLightStatusBars
+        bars.isAppearanceLightStatusBars = false
+        onDispose { bars.isAppearanceLightStatusBars = was }
+    }
+}
+
+/** 未找到：可能已被删除或移动，可复制路径。 */
+@Composable
+private fun MissingBody(full: String) {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    Empty(
+        R.drawable.ic_file_x,
+        stringResource(R.string.file_missing),
+        stringResource(R.string.file_missing_body),
+        action = stringResource(R.string.copy_path),
+    ) { copyText(clipboard, scope, full) }
+}
+
+/** 显示不了的文件：类型、大小、修改时间，可分享、复制路径。 */
+@Composable
+private fun OtherBody(nav: FileNav, file: FileRef, other: Content.Other) {
+    val p = kuai
+    val context = LocalContext.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    var sharing by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val label = remember(file.path) { fileLabel(file.path) }
+    val meta = listOf(label, sizeText(other.size), if (other.mtime > 0u) whenText(other.mtime / 1000u) else "")
+        .filter { it.isNotEmpty() }
+        .joinToString(" · ")
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 36.dp, vertical = 64.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(Modifier.clip(CircleShape).background(p.surf).padding(16.dp)) { Ico(R.drawable.ic_file, p.mute, size = 36.dp) }
+        Spacer(Modifier.height(16.dp))
+        Text(stringResource(R.string.file_unpreviewable), color = p.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(4.dp))
+        Text(meta, color = p.mute, fontSize = 14.5.sp, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.weight(1f)) {
+                SecondaryButton(stringResource(R.string.share), R.drawable.ic_share_2, busy = sharing) {
+                    if (sharing) return@SecondaryButton
+                    sharing = true
+                    scope.launch {
+                        shareFile(context, nav.core, nav.host, file).onFailure { error = it.reason() }
+                        sharing = false
+                    }
+                }
+            }
+            Box(Modifier.weight(1f)) {
+                SecondaryButton(stringResource(R.string.copy_path), R.drawable.ic_copy) { copyText(clipboard, scope, file.full) }
+            }
+        }
+        ErrorLine(error)
+    }
+}
+
+/** 查看页的「⋯」：页面宽度、查看源码、自动换行、分享、复制路径。 */
+@Composable
+private fun ViewerMenu(nav: FileNav, page: FilePage.View, kind: FileKind, content: Content, info: String?, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    var sharing by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    Sheet(onDismiss) {
+        if (kind == FileKind.HTML && !page.source && content is Content.Page) {
+            WidthRow(page.width, info) { page.width = it }
+        }
+        if (kind == FileKind.HTML) {
+            MenuRow(
+                if (page.source) R.drawable.ic_monitor else R.drawable.ic_code,
+                stringResource(if (page.source) R.string.view_page else R.string.view_source),
+            ) {
+                page.source = !page.source
+                onDismiss()
+            }
+        }
+        if (kind == FileKind.MARKDOWN) {
+            MenuRow(
+                if (page.source) R.drawable.ic_file_text else R.drawable.ic_code,
+                stringResource(if (page.source) R.string.view_formatted else R.string.view_source),
+            ) {
+                page.source = !page.source
+                onDismiss()
+            }
+        }
+        if (content is Content.Lines) {
+            val wrap = page.wrap ?: (content.cols > LINE_MAX)
+            MenuRow(R.drawable.ic_text_wrap, stringResource(R.string.wrap_lines), checked = wrap) {
+                page.wrap = !wrap
+                onDismiss()
+            }
+        }
+        if (content !is Content.Missing) {
+            if (sharing) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) { Spinner(18.dp) }
+                    Text(stringResource(R.string.sharing), color = kuai.mute, fontSize = 16.sp)
+                }
+            } else {
+                MenuRow(R.drawable.ic_share_2, stringResource(R.string.share)) {
+                    sharing = true
+                    scope.launch {
+                        shareFile(context, nav.core, nav.host, page.file).fold({ onDismiss() }, { error = it.reason() })
+                        sharing = false
+                    }
+                }
+            }
+        }
+        MenuRow(R.drawable.ic_copy, stringResource(R.string.copy_path)) {
+            copyText(clipboard, scope, page.file.full)
+            onDismiss()
+        }
+        ErrorLine(error)
+    }
+}
+
+/** 「页面宽度」：自动、手机、电脑三段，下面一行写现在怎么排的。 */
+@Composable
+private fun WidthRow(width: PageWidth, info: String?, onPick: (PageWidth) -> Unit) {
+    val p = kuai
+    Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Ico(R.drawable.ic_monitor, p.fg, size = 22.dp)
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.page_width), color = p.fg, fontSize = 16.sp)
+                if (!info.isNullOrEmpty()) Text(info, color = p.dim, fontSize = 12.5.sp)
+            }
+        }
+        Row(
+            Modifier.padding(start = 36.dp, top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.track).padding(4.dp),
+        ) {
+            listOf(PageWidth.AUTO to R.string.width_auto, PageWidth.PHONE to R.string.width_phone, PageWidth.DESKTOP to R.string.width_desktop)
+                .forEach { (value, label) ->
+                    // 选中的那块同首页的三个标签
+                    val on = value == width
+                    val shape = RoundedCornerShape(9.dp)
+                    Text(
+                        stringResource(label),
+                        color = if (on) p.fg else p.mute,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(if (on) Modifier.shadow(2.dp, shape) else Modifier)
+                            .clip(shape)
+                            .background(if (on) p.raised else Color.Transparent)
+                            .selectable(selected = on, role = Role.Tab) { onPick(value) }
+                            .padding(vertical = 7.dp),
+                    )
+                }
+        }
+    }
+}
+
+// ---------------- 文字 ----------------
+
+/** 等宽的文字带行号。不换行时整块横着滑（宽度照最长的一行，最多 [LINE_MAX] 列）。 */
+@Composable
+private fun CodeLines(lines: List<String>, wrap: Boolean, band: String?, state: LazyListState, cols: Int) {
+    val p = kuai
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 19.sp)
+    val charW = remember(density) { measurer.measure("0000000000", style).size.width / 10f }
+    val digits = lines.size.toString().length
+    val gutter = with(density) { (charW * digits).toDp() } + 22.dp
+    Column(Modifier.fillMaxSize()) {
+        if (band != null) {
+            Text(
+                band,
+                color = p.waitText,
+                fontSize = 12.5.sp,
+                modifier = Modifier.fillMaxWidth().background(p.waitBg).padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+        val row: @Composable (Int) -> Unit = { i ->
+            Row(Modifier.fillMaxWidth().padding(end = 12.dp)) {
+                Text(
+                    (i + 1).toString(),
+                    color = p.dim,
+                    style = style,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.alignByBaseline().width(gutter).padding(end = 12.dp),
+                )
+                val line = lines[i]
+                Text(
+                    if (!wrap && line.length > LINE_MAX) line.take(LINE_MAX) + "…" else line,
+                    color = p.fg,
+                    style = style,
+                    softWrap = wrap,
+                    maxLines = if (wrap) Int.MAX_VALUE else 1,
+                    modifier = if (wrap) Modifier.alignByBaseline().weight(1f) else Modifier.alignByBaseline(),
+                )
+            }
+        }
+        if (wrap) {
+            LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
+                items(lines.size) { row(it) }
+                item { Spacer(Modifier.navigationBarsPadding()) }
+            }
+        } else {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val width = max(with(density) { (charW * cols.coerceAtMost(LINE_MAX + 1)).toDp() } + gutter + 24.dp, maxWidth)
+                Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
+                    LazyColumn(
+                        Modifier.width(width).fillMaxHeight(),
+                        state = state,
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+                    ) {
+                        items(lines.size) { row(it) }
+                        item { Spacer(Modifier.navigationBarsPadding()) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------- Markdown ----------------
+
+/** Markdown 排好显示；里面的相对链接、图片按这个文件所在的目录找，网址照对话里的规则开。 */
+@Composable
+private fun MarkdownDoc(nav: FileNav, file: FileRef, blocks: List<MdBlock>, scroll: ScrollState) {
+    val dir = parentOf(file.path)
+    val handler = remember(file) {
+        object : UriHandler {
+            override fun openUri(uri: String) {
+                when {
+                    uri.startsWith("#") -> {}
+                    uri.contains("://") || uri.startsWith("mailto:") -> nav.openLink(uri)
+                    else -> when (val rel = relJoin(dir, uri)) {
+                        null -> nav.openText(uri)
+                        else -> if (uri.substringBefore('#').substringBefore('?').endsWith("/")) {
+                            nav.push(FilePage.Browse(file.root, rootLabel(file.root), rel.trimEnd('/')))
+                        } else {
+                            nav.push(FilePage.View(fileAt(file.root, rel)))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    val image: @Composable (MdBlock) -> Unit = { MdImage(nav, file, dir, it) }
+    CompositionLocalProvider(LocalUriHandler provides handler, LocalMdImage provides image) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 16.dp + sideOf(maxWidth), vertical = 12.dp)) {
+                Markdown(blocks)
+                Spacer(Modifier.height(24.dp).navigationBarsPadding())
+            }
+        }
+    }
+}
+
+/** Markdown 里单独成段的图片：读主机上的文件画出来，点了单独查看；读不到的写成链接。 */
+@Composable
+private fun MdImage(nav: FileNav, file: FileRef, dir: String, block: MdBlock) {
+    val p = kuai
+    val rel = remember(block.code) { relJoin(dir, block.code) }
+    var image by remember(rel) { mutableStateOf<ImageBitmap?>(null) }
+    var failed by remember(rel) { mutableStateOf(rel == null) }
+    LaunchedEffect(rel) {
+        if (rel == null) return@LaunchedEffect
+        call {
+            val blob = nav.core.readBlob(nav.host, file.root, rel, BLOB_MAX)
+            if (blob.tooBig) null else decodeImage(blob.bytes, 2000)?.first?.asImageBitmap()
+        }.fold({ if (it == null) failed = true else image = it }, { failed = true })
+    }
+    val shown = image
+    when {
+        shown != null -> {
+            val density = LocalDensity.current
+            val natural = with(density) { shown.width.toDp() }
+            Image(
+                shown,
+                contentDescription = block.spans.joinToString("") { it.text },
+                contentScale = ContentScale.FillWidth,
+                modifier = Modifier
+                    .widthIn(max = natural)
+                    .fillMaxWidth()
+                    .aspectRatio(shown.width.toFloat() / shown.height)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { if (rel != null) nav.push(FilePage.View(fileAt(file.root, rel))) },
+            )
+        }
+        failed -> ImageLink(block)
+        else -> Box(Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(10.dp)).background(p.surf), contentAlignment = Alignment.Center) {
+            Spinner(18.dp)
+        }
+    }
+}
+
+/** 图片画成一行链接：图标和说明文字（没有就写文件名），点了打开。 */
+@Composable
+internal fun ImageLink(block: MdBlock) {
+    val p = kuai
+    val uri = LocalUriHandler.current
+    val alt = block.spans.joinToString("") { it.text }.ifEmpty { baseName(block.code) }
+    Row(
+        Modifier.clip(RoundedCornerShape(8.dp)).clickable { uri.openUri(block.code) }.padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Ico(R.drawable.ic_image, p.accText, size = 18.dp)
+        Text(alt, color = p.accText, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+// ---------------- 图片 ----------------
+
+/** 图片：双指缩放、拖动，双击放大或复原，单击 `onTap`。 */
+@Composable
+private fun ImageBody(bitmap: ImageBitmap, onTap: () -> Unit) {
+    var scale by remember(bitmap) { mutableFloatStateOf(1f) }
+    var offset by remember(bitmap) { mutableStateOf(Offset.Zero) }
+    var box by remember { mutableStateOf(IntSize.Zero) }
+    val tap by rememberUpdatedState(onTap)
+    fun clamp(o: Offset): Offset {
+        val maxX = box.width * (scale - 1) / 2
+        val maxY = box.height * (scale - 1) / 2
+        return Offset(o.x.coerceIn(-maxX, maxX), o.y.coerceIn(-maxY, maxY))
+    }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .onSizeChanged { box = it }
+            .pointerInput(bitmap) {
+                detectTapGestures(
+                    onTap = { tap() },
+                    onDoubleTap = { at ->
+                        if (scale > 1.01f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            scale = 2.5f
+                            // 点哪放大哪
+                            val center = Offset(box.width / 2f, box.height / 2f)
+                            offset = clamp((center - at) * (scale - 1))
+                        }
+                    },
+                )
+            }
+            .pointerInput(bitmap) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    scale = (scale * zoom).coerceIn(1f, 8f)
+                    offset = if (scale <= 1f) Offset.Zero else clamp(offset + pan)
+                }
+            },
+    ) {
+        Image(
+            bitmap,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = offset.x
+                translationY = offset.y
+            },
+        )
+    }
+}
+
+// ---------------- 网页 ----------------
+
+/**
+ * 量网页：内容宽、排版宽（CSS 像素）。排版宽量的是初始包含块（没写 viewport 的页面 WebView 按 980 排，
+ * `clientWidth` 却报成内容宽），用一个铺满它的绝对定位块。
+ */
+private const val MEASURE = """(function(){var d=document.documentElement,e=document.createElement('div');
+e.style.cssText='position:absolute;left:0;top:0;width:100%;height:0;visibility:hidden';d.appendChild(e);
+var w=Math.round(e.getBoundingClientRect().width);e.remove();return [d.scrollWidth,w]})()"""
+
+/** 网页量出来的宽度（CSS 像素）：内容、排版、屏幕。 */
+private class Measured(val content: Int, val layout: Int, val screen: Int)
+
+@Composable
+private fun widthInfo(width: PageWidth, m: Measured): String {
+    val fit = maxOf(m.content, m.layout)
+    val pct = { total: Int -> if (total <= 0) 100 else (m.screen * 100 + total / 2) / total }
+    return when (width) {
+        PageWidth.AUTO ->
+            if (fit > m.screen + 1) stringResource(R.string.width_info_fit, fit, pct(fit)) else stringResource(R.string.width_info_plain, m.content)
+        PageWidth.PHONE ->
+            stringResource(if (m.content > m.screen + 1) R.string.width_info_phone_wide else R.string.width_info_phone, m.screen)
+        PageWidth.DESKTOP ->
+            if (m.content > DESKTOP_WIDTH + 1) {
+                stringResource(R.string.width_info_desktop_wide, m.content, pct(fit))
+            } else {
+                stringResource(R.string.width_info_desktop, pct(maxOf(fit, DESKTOP_WIDTH)))
+            }
+    }
+}
+
+/** 把网页里的 viewport 换成按 `width` 排版（字节上改，不管页面用什么编码）。 */
+private fun rewriteViewport(bytes: ByteArray, width: Int): ByteArray {
+    val text = String(bytes, Charsets.ISO_8859_1)
+    val cleaned = Regex("<meta[^>]*name\\s*=\\s*[\"']?viewport[\"']?[^>]*>", RegexOption.IGNORE_CASE).replace(text, "")
+    val tag = "<meta name=\"viewport\" content=\"width=$width\">"
+    val after = Regex("<head[^>]*>", RegexOption.IGNORE_CASE).find(cleaned)
+        ?: Regex("<html[^>]*>", RegexOption.IGNORE_CASE).find(cleaned)
+        ?: Regex("<!doctype[^>]*>", RegexOption.IGNORE_CASE).find(cleaned)
+    val out = if (after == null) tag + cleaned else cleaned.substring(0, after.range.last + 1) + tag + cleaned.substring(after.range.last + 1)
+    return out.toByteArray(Charsets.ISO_8859_1)
+}
+
+private fun respond(status: Int, reason: String) =
+    WebResourceResponse("text/plain", "utf-8", status, reason, emptyMap(), ByteArrayInputStream(ByteArray(0)))
+
+/** 主机上的网页文件：资源从 [FILES_HOST] 拦下来经核心读（限在读取范围中），一页内读过的记着。 */
+@Composable
+private fun FilePageView(nav: FileNav, file: FileRef, width: PageWidth, round: Int, onInfo: (String) -> Unit) {
+    val cache = remember(file, round) { ConcurrentHashMap<String, ByteArray>() }
+    val url = remember(file) {
+        Uri.Builder().scheme("https").authority(FILES_HOST).apply { file.path.split('/').forEach { appendPath(it) } }.build().toString()
+    }
+    PageView(
+        url = url,
+        width = width,
+        round = round,
+        // 点到别的文件：叠一页查看它（同电脑版、Markdown 里的链接），返回回到这里
+        own = { target ->
+            when {
+                target.host != FILES_HOST -> false
+                (target.path ?: "").trimStart('/') == file.path -> true
+                else -> {
+                    val path = (target.path ?: "").trim('/')
+                    if ((target.path ?: "").endsWith("/")) {
+                        nav.push(FilePage.Browse(file.root, rootLabel(file.root), path))
+                    } else {
+                        nav.push(FilePage.View(fileAt(file.root, path)))
+                    }
+                    null
+                }
+            }
+        },
+        serve = { request, viewport ->
+            if (request.url.host != FILES_HOST) return@PageView null
+            val path = (request.url.path ?: "").trimStart('/')
+            val bytes = cache[path] ?: runCatching { nav.core.readBlob(nav.host, file.root, path, BLOB_MAX) }.getOrNull()?.let {
+                if (it.tooBig) return@PageView respond(413, "Too Large")
+                it.bytes.also { bytes -> cache[path] = bytes }
+            } ?: return@PageView respond(404, "Not Found")
+            val body = if (request.isForMainFrame && viewport > 0) rewriteViewport(bytes, viewport) else bytes
+            WebResourceResponse(mimeOf(path), null, 200, "OK", mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(body))
+        },
+        onInfo = onInfo,
+    )
+}
+
+/**
+ * 一个 WebView：宽度「手机」按屏幕宽排（不认页面的 viewport），「电脑」按 1280 排再缩到一屏，「自动」
+ * 照页面自己的，内容比屏幕宽时按内容宽重排、缩到一屏（量过一次再重载，资源都记着）。改 viewport 是在
+ * `serve` 交出主页面时（`viewport` 为 0 不改）。别处的网址交给浏览器；页面里点进去的能返回。
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun PageView(
+    url: String,
+    width: PageWidth,
+    round: Int,
+    // 页面里点的链接：true 在这里打开，false 交给浏览器，null 是已经处理了
+    own: (Uri) -> Boolean?,
+    serve: (WebResourceRequest, Int) -> WebResourceResponse?,
+    onInfo: (String) -> Unit,
+    onMainError: (() -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current.density
+    // WebView 的回调里改的状态：不随页面、宽度换实例（回调拿着的是同一个），换的时候在下面清零
+    val widen = remember { mutableIntStateOf(0) }
+    val measured = remember { mutableStateOf<Measured?>(null) }
+    var back by remember { mutableStateOf(false) }
+    val viewport = when (width) {
+        PageWidth.DESKTOP -> DESKTOP_WIDTH
+        PageWidth.AUTO -> widen.intValue
+        PageWidth.PHONE -> 0
+    }
+    val now by rememberUpdatedState(viewport)
+    val serveNow by rememberUpdatedState(serve)
+    val ownNow by rememberUpdatedState(own)
+    val error by rememberUpdatedState(onMainError)
+    val auto by rememberUpdatedState(width == PageWidth.AUTO)
+    val web = remember {
+        WebView(context).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.loadWithOverviewMode = true
+            settings.builtInZoomControls = true
+            settings.displayZoomControls = false
+            settings.setSupportZoom(true)
+            // 照页面设计的字号排（系统字号调大时 WebView 默认跟着放大文字，原型就走样了），要大用双指缩放
+            settings.textZoom = 100
+        }
+    }
+    DisposableEffect(web) {
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                serveNow(request, now)
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                when (ownNow(request.url)) {
+                    true -> return false
+                    false -> openUrl(context, request.url.toString())
+                    null -> {}
+                }
+                return true
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                back = view.canGoBack()
+            }
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, err: WebResourceError) {
+                // 重新加载时取消的那次不算
+                if (request.isForMainFrame && !err.description.contains("ERR_ABORTED")) error?.invoke()
+            }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                view.evaluateJavascript(MEASURE) { result ->
+                    val nums = result.trim('[', ']', '"').split(',').mapNotNull { it.trim().toIntOrNull() }
+                    if (nums.size < 2) return@evaluateJavascript
+                    val screen = (view.width / density).toInt()
+                    measured.value = Measured(nums[0], nums[1], screen)
+                    // 自动：内容比排版宽，按内容宽重排一次
+                    if (auto && widen.intValue == 0 && nums[0] > maxOf(nums[1], screen) + 2) {
+                        widen.intValue = nums[0]
+                    }
+                }
+            }
+        }
+        onDispose {
+            web.stopLoading()
+            web.destroy()
+        }
+    }
+    fun load(target: String) {
+        measured.value = null
+        web.settings.useWideViewPort = width != PageWidth.PHONE
+        web.loadUrl(target)
+    }
+    LaunchedEffect(url, width, round) {
+        widen.intValue = 0
+        load(url)
+    }
+    // 按内容宽重排：重载现在这一页（转发来的网页可能已经点到别处）
+    LaunchedEffect(widen.intValue) { if (widen.intValue > 0) load(web.url ?: url) }
+    val m = measured.value
+    val text = if (m != null) widthInfo(width, m) else null
+    LaunchedEffect(text) { if (text != null) onInfo(text) }
+    BackHandler(enabled = back) { web.goBack() }
+    // WebView 画的底色会超出自己的范围盖住顶栏：裁到自己的范围
+    AndroidView({ web }, Modifier.fillMaxSize().clipToBounds())
+}
+
+/** 主机上的本机网址：经主机转发到手机上，在这里打开。 */
+@Composable
+internal fun WebScreen(nav: FileNav, page: FilePage.Web) {
+    BackHandler { nav.pop() }
+    val p = kuai
+    val parsed = remember(page.url) { Uri.parse(page.url) }
+    val port = parsed.port.takeIf { it > 0 } ?: if (parsed.scheme == "https") 443 else 80
+    val shown = page.url.substringAfter("://").trimEnd('/')
+    val place = "${parsed.host ?: "localhost"}:$port"
+    var attempt by remember { mutableIntStateOf(0) }
+    var forward by remember { mutableStateOf<WebForward?>(null) }
+    // null：正在转发；"" 已转发；别的是没转发成的原因（"-" 是端口上没有服务）
+    var state by remember { mutableStateOf<String?>(null) }
+    var round by remember { mutableIntStateOf(0) }
+    var menu by remember { mutableStateOf(false) }
+    var info by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(attempt) {
+        state = null
+        call { nav.core.forwardUrl(nav.host, page.url) }.fold(
+            { forward = it; state = "" },
+            { state = it.reason() },
+        )
+    }
+    val shownForward = forward
+    DisposableEffect(shownForward) {
+        onDispose {
+            shownForward?.stop()
+            shownForward?.close()
+        }
+    }
+    LaunchedEffect(shownForward) {
+        val f = shownForward ?: return@LaunchedEffect
+        while (true) {
+            delay(2000)
+            if (call { f.broken() }.getOrDefault(false)) {
+                state = "-"
+                break
+            }
+        }
+    }
+    fun retry() {
+        forward = null
+        attempt++
+    }
+    val sub = nav.hostName + when (state) {
+        null -> " · " + stringResource(R.string.forwarding)
+        "" -> " · " + stringResource(R.string.forwarded)
+        else -> ""
+    }
+    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+        TitleBar(shown, sub, { nav.pop() }) {
+            if (state == "") BarButton(R.drawable.ic_refresh_cw, stringResource(R.string.refresh)) { round++ }
+            BarButton(R.drawable.ic_ellipsis_vertical, stringResource(R.string.more)) { menu = true }
+        }
+        when (val now = state) {
+            null -> Column(Modifier.fillMaxWidth().padding(top = 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Spinner(22.dp)
+                Spacer(Modifier.height(14.dp))
+                Text(stringResource(R.string.forwarding_port, port), color = p.mute, fontSize = 14.5.sp)
+            }
+            "" -> {
+                val f = shownForward
+                if (f != null) {
+                    val local = remember(f) { Uri.parse(f.url()) }
+                    PageView(
+                        url = f.url(),
+                        width = page.width,
+                        round = round,
+                        own = { it.host == local.host && it.port == local.port },
+                        serve = { request, viewport -> fetchRewritten(request, viewport, local) },
+                        onInfo = { info = it },
+                        onMainError = { state = "-" },
+                    )
+                }
+            }
+            else -> Empty(
+                R.drawable.ic_monitor,
+                stringResource(R.string.cannot_connect, place),
+                if (now == "-") stringResource(R.string.port_no_service, port) else now,
+                action = stringResource(R.string.retry),
+            ) { retry() }
+        }
+    }
+    if (menu) {
+        val clipboard = LocalClipboard.current
+        val scope = rememberCoroutineScope()
+        Sheet({ menu = false }) {
+            if (state == "") WidthRow(page.width, info) { page.width = it }
+            MenuRow(R.drawable.ic_copy, stringResource(R.string.copy_url)) {
+                copyText(clipboard, scope, page.url)
+                menu = false
+            }
+        }
+    }
+}
+
+/**
+ * 转发来的网页要改 viewport 时，主页面自己去取（带上 WebView 的 Cookie），改好交出去；别的照常由 WebView
+ * 去取。
+ */
+private fun fetchRewritten(request: WebResourceRequest, viewport: Int, local: Uri): WebResourceResponse? {
+    if (viewport <= 0 || !request.isForMainFrame || request.method != "GET") return null
+    if (request.url.host != local.host || request.url.port != local.port) return null
+    return runCatching {
+        val conn = URL(request.url.toString()).openConnection() as HttpURLConnection
+        request.requestHeaders.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+        CookieManager.getInstance().getCookie(request.url.toString())?.let { conn.setRequestProperty("Cookie", it) }
+        conn.connectTimeout = 10_000
+        conn.readTimeout = 30_000
+        val status = conn.responseCode
+        val type = conn.contentType ?: "text/html"
+        val stream = if (status >= 400) conn.errorStream else conn.inputStream
+        val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
+        val mime = type.substringBefore(';').trim()
+        val charset = Regex("charset=([^;]+)", RegexOption.IGNORE_CASE).find(type)?.groupValues?.get(1)?.trim()
+        val body = if (mime.equals("text/html", ignoreCase = true)) rewriteViewport(bytes, viewport) else bytes
+        val headers = conn.headerFields.filterKeys { it != null && !it.equals("content-length", true) && !it.equals("content-encoding", true) }
+            .mapValues { it.value.joinToString(", ") }
+        conn.headerFields["Set-Cookie"]?.forEach { CookieManager.getInstance().setCookie(request.url.toString(), it) }
+        WebResourceResponse(mime, charset, status, conn.responseMessage?.ifEmpty { "OK" } ?: "OK", headers, ByteArrayInputStream(body))
+    }.getOrNull()
+}

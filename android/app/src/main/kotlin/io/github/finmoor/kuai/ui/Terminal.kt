@@ -68,9 +68,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -89,6 +91,7 @@ import io.github.finmoor.kuai.core.SendFile
 import io.github.finmoor.kuai.core.SendListener
 import io.github.finmoor.kuai.core.SendSource
 import io.github.finmoor.kuai.core.TermHandle
+import io.github.finmoor.kuai.core.TermLink
 import io.github.finmoor.kuai.core.TermKey
 import io.github.finmoor.kuai.core.TermListener
 import io.github.finmoor.kuai.core.TermPhase
@@ -229,6 +232,10 @@ private fun TermView(
     val land = isLandscape()
     // 手机上一行放得下几列：存下的画面比它宽时提示可横向滑动
     var fit by remember { mutableIntStateOf(0) }
+    // 长按的路径、网址（会话页中才有）
+    val nav = LocalFileNav.current
+    val haptic = LocalHapticFeedback.current
+    var pressed by remember(handle) { mutableStateOf<TermLink?>(null) }
 
     // 往终端里发图片、文件：准备、传到主机、贴路径都在后台做，这里只显示进度和没发成的原因
     val scope = rememberCoroutineScope()
@@ -329,6 +336,16 @@ private fun TermView(
                 },
                 onScroll = { handle.scroll(it) },
                 onTap = { if (live) focus.requestFocus() },
+                onLongPress = if (nav == null) {
+                    null
+                } else {
+                    { row, col ->
+                        handle.linkAt(row.toUInt(), col.toUInt())?.let {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            pressed = it
+                        }
+                    }
+                },
             )
             if (transcript != null && slept != null && !slept.waking && slept.transcript) transcript()
             // 盖在画面上、不占它的高度：提示条出现、消失时终端行数不变，里面的程序不用跟着重画
@@ -445,6 +462,8 @@ private fun TermView(
             }
         }
     }
+    val press = pressed
+    if (press != null && nav != null) PressSheet(nav, press) { pressed = null }
 }
 
 private fun megabytes(bytes: ULong): String = "${(bytes.toLong() + (1 shl 19)) shr 20} MB"
@@ -498,6 +517,7 @@ private fun TermCanvas(
     onSize: (Int, Int) -> Unit,
     onScroll: (Int) -> Unit,
     onTap: () -> Unit,
+    onLongPress: ((row: Int, col: Int) -> Unit)? = null,
 ) {
     val p = kuai
     val density = LocalDensity.current
@@ -551,6 +571,8 @@ private fun TermCanvas(
             onSize(viewCols, viewRows)
         }
         if (screen == null) return@BoxWithConstraints
+        val shownNow by rememberUpdatedState(screen)
+        val pressNow by rememberUpdatedState(onLongPress)
         val cols = screen.cols.toInt()
         val contentW = if (cols > viewCols) with(density) { (cols * cellW + padX * 2).toDp() } else maxWidth
         var drag by remember { mutableFloatStateOf(0f) }
@@ -568,13 +590,23 @@ private fun TermCanvas(
                         }
                     }
                 }
-                .pointerInput(Unit) { detectTapGestures(onTap = { onTap() }) },
+                .pointerInput(cellW, cellH, onLongPress != null) {
+                    detectTapGestures(
+                        onTap = { onTap() },
+                        // 长按处是第几行第几列（坐标已含横滑的距离）：和下面画的时候一样往上挪
+                        onLongPress = if (onLongPress == null) null else { at ->
+                            val now = shownNow
+                            val top = topOf(now, cellH, size.height.toFloat(), padY)
+                            val row = floor((at.y - top) / cellH).toInt()
+                            val col = floor((at.x - padX) / cellW).toInt()
+                            if (row >= 0 && col >= 0 && row < now.lines.size) pressNow?.invoke(row, col)
+                        },
+                    )
+                },
         ) {
             Canvas(Modifier.width(contentW).fillMaxHeight().alpha(if (dim) 0.5f else 1f)) {
                 val c = drawContext.canvas.nativeCanvas
-                // 行数比屏幕多（电脑上的窗口更高）时往上挪，让光标那一行（没有光标时最后一行有字的）露出来
-                val anchor = if (screen.cursorRow >= 0) screen.cursorRow else screen.lines.indexOfLast { it.runs.isNotEmpty() }
-                val top = padY - ((anchor + 1) * cellH - (size.height - padY * 2)).coerceAtLeast(0f)
+                val top = topOf(screen, cellH, size.height, padY)
                 screen.lines.forEachIndexed { row, line ->
                     val y = top + row * cellH
                     for (run in line.runs) {
@@ -609,6 +641,12 @@ private fun TermCanvas(
             }
         }
     }
+}
+
+/** 第一行画在哪：行数比屏幕多（电脑上的窗口更高）时往上挪，让光标那一行（没有光标时最后一行有字的）露出来。 */
+private fun topOf(screen: Screen, cellH: Float, height: Float, padY: Float): Float {
+    val anchor = if (screen.cursorRow >= 0) screen.cursorRow else screen.lines.indexOfLast { it.runs.isNotEmpty() }
+    return padY - ((anchor + 1) * cellH - (height - padY * 2)).coerceAtLeast(0f)
 }
 
 /** 底色、光标：和核心里的默认颜色一致（fr-mobile 的 term.rs）。 */

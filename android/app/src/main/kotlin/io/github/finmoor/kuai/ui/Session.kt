@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,6 +25,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -57,11 +62,25 @@ fun SessionScreen(
     groups?.firstNotNullOfOrNull { g -> g.sessions.firstOrNull { it.id == id }?.let { Found(g, it) } }?.let { last.found = it }
     val found = last.found
     var menu by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().background(kuai.bg).statusBarsPadding()) {
-        Header(found, host.name, onBack) { menu = true }
-        // 对话会话的编号以 a 开头（终端是 t），列表还没到时也分得出
-        if (found?.row?.chat ?: id.startsWith("a")) ChatBody(core, host.id, id, found?.row?.tool) else TerminalBody(core, host.id, id)
+    var files by remember { mutableStateOf(false) }
+    // 会话中打开文件、网址：对话里的链接、终端里长按都经它，打开的页叠在会话上（会话照常连着）
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val nav = remember(host.id, id) { FileNav(core, host.id, host.name, id, scope, context) }
+    val links = remember(nav) { object : UriHandler { override fun openUri(uri: String) = nav.openLink(uri) } }
+    // 主机的 kuaid 列得出会话中的文件时才有顶栏「文件」；列表刷新时再看一次（连上以后）
+    val canFiles = remember(groups) { core.canViewFiles(host.id) }
+    CompositionLocalProvider(LocalFileNav provides nav, LocalUriHandler provides links) {
+        Box(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().background(kuai.bg).statusBarsPadding()) {
+                Header(found, host.name, onBack, if (canFiles) ({ files = true }) else null) { menu = true }
+                // 对话会话的编号以 a 开头（终端是 t），列表还没到时也分得出
+                if (found?.row?.chat ?: id.startsWith("a")) ChatBody(core, host.id, id, found?.row?.tool) else TerminalBody(core, host.id, id)
+            }
+            nav.pages.lastOrNull()?.let { FilePageHost(nav, it) }
+        }
     }
+    if (files) FilesSheet(nav, id) { files = false }
     if (menu) {
         SessionMenu(
             core,
@@ -73,6 +92,10 @@ fun SessionScreen(
                 menu = false
                 onChanges(dir, found?.group?.name ?: dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\'))
             },
+            onBrowse = {
+                menu = false
+                nav.browse()
+            },
         ) {
             menu = false
             onBack()
@@ -82,7 +105,7 @@ fun SessionScreen(
 
 /** 顶栏。横屏时矮一些、名字和「仓库 · 主机」排在一行，输入法弹出着时收起。 */
 @Composable
-private fun Header(found: Found?, hostName: String, onBack: () -> Unit, onMenu: () -> Unit) {
+private fun Header(found: Found?, hostName: String, onBack: () -> Unit, onFiles: (() -> Unit)?, onMenu: () -> Unit) {
     if (headerHidden()) return
     val p = kuai
     val back = stringResource(R.string.back)
@@ -140,6 +163,7 @@ private fun Header(found: Found?, hostName: String, onBack: () -> Unit, onMenu: 
             // 列表还没到：先只写主机，「⋯」照常能用
             Text(hostName, color = p.mute, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         }
+        if (onFiles != null) BarButton(R.drawable.ic_files, stringResource(R.string.files_and_links), onClick = onFiles)
         val more = stringResource(R.string.more)
         Box(
             Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onMenu).semantics { contentDescription = more },
