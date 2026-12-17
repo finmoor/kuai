@@ -2457,7 +2457,7 @@ dependencies = [
 
 [[package]]
 name = "fr-app"
-version = "2.19.0"
+version = "2.20.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2490,7 +2490,7 @@ dependencies = [
 
 [[package]]
 name = "fr-channel"
-version = "2.19.0"
+version = "2.20.0"
 dependencies = [
  "anyhow",
  "fr-core",
@@ -2502,7 +2502,7 @@ dependencies = [
 
 [[package]]
 name = "fr-chat"
-version = "2.19.0"
+version = "2.20.0"
 dependencies = [
  "chrono",
  "fr-channel",
@@ -2518,7 +2518,7 @@ dependencies = [
 
 [[package]]
 name = "fr-core"
-version = "2.19.0"
+version = "2.20.0"
 dependencies = [
  "anyhow",
  "encoding_rs",
@@ -2534,7 +2534,7 @@ dependencies = [
 
 [[package]]
 name = "fr-git"
-version = "2.19.0"
+version = "2.20.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2556,7 +2556,7 @@ dependencies = [
 
 [[package]]
 name = "fr-mobile"
-version = "2.19.0"
+version = "2.20.0"
 dependencies = [
  "alacritty_terminal",
  "android_logger",
@@ -2575,14 +2575,14 @@ dependencies = [
 
 [[package]]
 name = "fr-mobile-bindgen"
-version = "2.19.0"
+version = "2.20.0"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
 name = "fr-mount"
-version = "2.19.0"
+version = "2.20.0"
 dependencies = [
  "anyhow",
  "fr-channel",
@@ -2595,7 +2595,7 @@ dependencies = [
 
 [[package]]
 name = "fr-ssh"
-version = "2.19.0"
+version = "2.20.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2609,7 +2609,7 @@ dependencies = [
 
 [[package]]
 name = "fr-tasks"
-version = "2.19.0"
+version = "2.20.0"
 dependencies = [
  "fr-channel",
  "fr-chat",
@@ -2622,7 +2622,7 @@ dependencies = [
 
 [[package]]
 name = "fr-term"
-version = "2.19.0"
+version = "2.20.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -2638,7 +2638,7 @@ dependencies = [
 
 [[package]]
 name = "fr-ui"
-version = "2.19.0"
+version = "2.20.0"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
@@ -2673,7 +2673,7 @@ dependencies = [
 
 [[package]]
 name = "fr-web"
-version = "2.19.0"
+version = "2.20.0"
 dependencies = [
  "anyhow",
  "fr-core",
@@ -4852,7 +4852,7 @@ dependencies = [
 
 [[package]]
 name = "kuaid"
-version = "2.19.0"
+version = "2.20.0"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm",
