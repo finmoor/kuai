@@ -26,6 +26,7 @@ use fr_core::i18n::tr;
 pub use fr_core::preset::{
     Place, Preset, Vars, builtins, expand, new_id, program_of, repo_vars_in,
 };
+use fr_core::preset_edit::{Compared, compare, copy_into, drop_index, duplicate, examples};
 use fr_core::program::Program;
 use fr_core::tf;
 use gpui_kit::assets::IconName;
@@ -51,36 +52,6 @@ pub fn for_place(machine: &str, place: Place, cx: &App) -> Vec<Preset> {
         .into_iter()
         .filter(|preset| preset.places.contains(&place))
         .collect()
-}
-
-/// 现成的例子（设置里「添加示例」）：把右键点的对象交给终端里的 AI。
-fn examples() -> Vec<Preset> {
-    let example = |name: &str, command: &str, place: Place| Preset {
-        id: String::new(),
-        name: name.to_string(),
-        command: command.to_string(),
-        resume: String::new(),
-        acp: String::new(),
-        icon: Program::CLAUDE.spec().logo.unwrap_or_default().to_string(),
-        hue: None,
-        shown: false,
-        places: vec![place],
-        background: false,
-        program: String::new(),
-        home: String::new(),
-    };
-    vec![
-        example(
-            tr("让 Claude Code 评审此提交"),
-            "claude \"评审提交 $sha，指出有风险的改动\"",
-            Place::Commit,
-        ),
-        example(
-            tr("让 Claude Code 讲解此文件"),
-            "claude \"讲解 $file 的结构和关键逻辑\"",
-            Place::File,
-        ),
-    ]
 }
 
 /// 新开的终端要替用户输入的命令：从预设开的，或者「运行命令」当场敲的。kuaid 记着它：会话叫它的
@@ -224,41 +195,6 @@ fn move_preset(machine: &str, from: usize, index: usize, cx: &mut App) {
     });
 }
 
-/// 第 `from` 个放到第 `index` 个前面以后在第几个：往下拖时先拿了出来，后面的都往前挪了一位。原来
-/// 照 `index` 插，往下拖的落到了指示线下面那一行的后面。
-fn drop_index(from: usize, index: usize) -> usize {
-    match from < index {
-        true => index - 1,
-        false => index,
-    }
-}
-
-/// `list` 里和 `preset` 是同一个预设的那一个：id 一样的，没有再找名称一样的（内置的不能换，不算）。
-fn matching(list: &[Preset], preset: &Preset) -> Option<usize> {
-    list.iter()
-        .position(|have| have.id == preset.id)
-        .or_else(|| (list.iter()).position(|have| have.name == preset.name && !have.builtin()))
-}
-
-/// 从别的主机复制一个预设进来：这边有同一个（[`matching`]）就换成那边的（id 也用那边的），没有就加在
-/// 最后。返回被换掉的那个原来的 id 和现在的 id（「默认运行」指着它时跟着改）。
-fn copy_into(list: &mut Vec<Preset>, mut preset: Preset) -> Option<(String, String)> {
-    match matching(list, &preset) {
-        Some(at) => {
-            let renamed = (list[at].id.clone(), preset.id.clone());
-            list[at] = preset;
-            Some(renamed)
-        }
-        None => {
-            if list.iter().any(|have| have.id == preset.id) {
-                preset.id = new_id(list);
-            }
-            list.push(preset);
-            None
-        }
-    }
-}
-
 /// 终端叫什么：开在 Kuai 进程里的、还不在会话列表里的用（列表里的由 kuaid 算好），见
 /// [`fr_core::session_name::display_name`]。
 pub fn display_name(title: Option<&str>, start: Option<&Start>) -> Option<SharedString> {
@@ -302,12 +238,6 @@ const LOGOS: [(&str, &[u8]); 7] = [
 
 /// 资源里的路径前缀（[`Assets`]）。
 const LOGO_DIR: &str = "kuai/logos/";
-
-/// 自己加的预设可以挑的线条图标。
-pub(crate) const GLYPHS: [&str; 12] = [
-    "play", "terminal", "sparkles", "code", "rocket", "globe", "wrench", "package", "server",
-    "database", "bot", "zap",
-];
 
 fn glyph(name: &str) -> Option<IconName> {
     Some(match name {
@@ -946,32 +876,6 @@ pub fn host_section(app: &Entity<AppState>, machine: &str, cx: &mut App) -> AnyE
         .into_any_element()
 }
 
-/// 别的主机上的一个预设和这台的比。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Compared {
-    /// 这台有同一个，内容也一样
-    Same,
-    /// 这台有同一个，内容不一样：复制过来是替换
-    Replace,
-    New,
-}
-
-fn compare(mine: &[Preset], theirs: &Preset) -> Compared {
-    match matching(mine, theirs) {
-        None => Compared::New,
-        Some(at) => {
-            let same = Preset {
-                id: theirs.id.clone(),
-                ..mine[at].clone()
-            } == *theirs;
-            match same {
-                true => Compared::Same,
-                false => Compared::Replace,
-            }
-        }
-    }
-}
-
 /// 「从其他主机复制…」：挑别的主机上的预设复制到 `machine`。这台有同一个的换成那边的，没有的加进来；
 /// 一样的不用选。默认勾着没有的那些。
 fn copy_dialog(app: Entity<AppState>, machine: SharedString, window: &mut Window, cx: &mut App) {
@@ -1495,25 +1399,6 @@ fn table(
                 .child(tr("在仓库目录中运行，程序退出后返回 shell。")),
         )
         .into_any_element()
-}
-
-/// 「复制为新预设」：照 `preset` 起一个新的（还没有 id）。继续上次的对话和照程序表得出的一样就留空，
-/// 以后改了命令它跟着变。
-fn duplicate(preset: &Preset) -> Preset {
-    let mut copy = Preset {
-        id: String::new(),
-        shown: true,
-        ..preset.clone()
-    };
-    let derived = Preset {
-        resume: String::new(),
-        ..copy.clone()
-    }
-    .resume_command();
-    if derived.as_deref() == Some(copy.resume.as_str()) {
-        copy.resume.clear();
-    }
-    copy
 }
 
 /// 添加、编辑主机 `machine` 的预设的对话框（表单见 [`crate::preset_form`]）。`existing` 没有 id 的是照它
