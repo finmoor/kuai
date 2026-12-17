@@ -282,7 +282,7 @@ impl SshPage {
                 let id = self.app.read(cx).ssh_new_id(&self.home, 'h');
                 let host = Host {
                     id: id.clone(),
-                    name: target.host.clone(),
+                    name: target.default_name(),
                     destination,
                     ..Host::default()
                 };

@@ -1,0 +1,647 @@
+// SSH 页：主机、分组、终端的状态和动作。主机表在主机推来的 Store 里，整理由核心做（crates/fr-web/src/ssh.rs），
+// 改走 `state.apply`。连接由这台主机的 kuaid 发起；密码、口令只写不读（能存、能删，读不出来）。
+import { computed, signal } from "@preact/signals";
+import { ssh_key } from "./core/fr_web";
+import { lang, t, tf } from "./i18n";
+import { account, askTargets, call, connection, core, go, keyed, termSize, tick, via, viaName } from "./state";
+import { attempt, confirm, fail, input, reason, say } from "./ui";
+
+// ---------- 核心给的 ----------
+
+export interface HostCard {
+  id: string;
+  name: string;
+  address: string;
+  color: string;
+  live: number;
+  route: string;
+  pinned: boolean;
+}
+
+export interface Section {
+  group: string;
+  title: string;
+  hosts: HostCard[];
+}
+
+export interface TreeRow {
+  id: string;
+  name: string;
+  depth: number;
+  count: number;
+  color: string;
+  parent: boolean;
+}
+
+export interface HostsView {
+  total: number;
+  recent: number;
+  loose: number;
+  tree: TreeRow[];
+  sections: Section[];
+  direct?: string;
+}
+
+export type TermState = "connecting" | "connected" | "failed" | "lost" | "unknown";
+
+export interface TermRow {
+  term: string;
+  host: string;
+  number: number;
+  label: string;
+  named: boolean;
+  state: TermState;
+  reason: string;
+  record?: string;
+}
+
+export interface TermHost {
+  id: string;
+  name: string;
+  color: string;
+  terms: TermRow[];
+}
+
+export interface RouteChoice {
+  value: string | null;
+  name: string;
+  sub: string;
+}
+
+export interface Detail {
+  id: string;
+  name: string;
+  color: string;
+  live: number;
+  rows: [string, string, string][];
+  route: string | null;
+  routes: RouteChoice[];
+  stops: string[];
+  forwards: [string, string, string][];
+}
+
+export interface Choice {
+  id: string;
+  name: string;
+}
+
+export interface HostForm {
+  id: string;
+  address: string;
+  port: string;
+  user: string;
+  password_auth: boolean;
+  key: string;
+  name: string;
+  group: string;
+  jump: string;
+  route: string;
+  start_dir: string;
+  run: string;
+  note: string;
+  forward_agent: boolean;
+}
+
+export interface FormView {
+  form: HostForm;
+  groups: Choice[];
+  keys: Choice[];
+  jumps: Choice[];
+  snippets: Choice[];
+  routes: Choice[];
+  user_hint: string;
+  key_hint: string;
+  jump_hint: string;
+  route_hint: string;
+}
+
+export interface GroupForm {
+  id: string;
+  name: string;
+  parent: string;
+  color: string;
+  user: string;
+  key: string;
+  jump: string;
+}
+
+export interface GroupView {
+  form: GroupForm;
+  parents: Choice[];
+  colors: string[];
+  color: string;
+  user_hint: string;
+}
+
+export type Leg = "idle" | "run" | "ok" | "bad";
+
+export interface GraphRow {
+  label: string;
+  stops: { name: string; machine: boolean }[];
+  links: Leg[];
+  result: string;
+  bad: boolean;
+  dim: boolean;
+}
+
+/** kuaid 报的 SSH 连接的样子（`SshBrief`）。 */
+export interface Brief {
+  host: string;
+  stage?: number;
+  hops?: number;
+  connected?: boolean;
+  reason?: string;
+  lost?: string;
+  record?: string;
+  route?: unknown[];
+}
+
+/** 终端流最后的一条。 */
+export interface Exit {
+  exit?: number | null;
+  reason?: string | null;
+}
+
+/** 这个浏览器看着结束的终端（kuaid 见有人看到了就不留，列表里没了）：照样列、照样画，见 ssh.rs 的 `Ended`。 */
+interface Ended {
+  key: string;
+  term: string;
+  name: string;
+  brief: Brief;
+}
+
+export interface TermPage {
+  term: string;
+  host: string;
+  number: number;
+  label: string;
+  named: boolean;
+  name: string;
+  address: string;
+  path: string;
+  state: TermState;
+  reason: string;
+  show_reason: boolean;
+  lost?: string;
+  record?: string;
+  known: boolean;
+  graph: GraphRow[];
+}
+
+interface Saved {
+  id: string;
+  op: object;
+  moved: boolean;
+}
+
+// ---------- 主机页 ----------
+
+/** 发起连接的这台（网页连着的主机）叫什么。 */
+export function origin(): string {
+  if (via) return viaName();
+  const me = account.value;
+  return me.phase === "in" ? me.me.host : "";
+}
+
+const SCOPE = keyed("kuai.ssh.scope");
+const FOLD = keyed("kuai.ssh.fold");
+
+/** 左边选中的：`all`、`recent`、`loose` 或分组的 id。 */
+export const scope = signal(localStorage.getItem(SCOPE) || "all");
+export const search = signal("");
+/** 右边看着详情的主机 */
+export const picked = signal<string | null>(null);
+/** 分组面板：改哪个分组（新建是空的 id），在谁下面新建 */
+export const grouping = signal<{ id: string; parent: string } | null>(null);
+/** 收起来的分组 */
+export const folded = signal<string[]>(JSON.parse(localStorage.getItem(FOLD) ?? "[]") as string[]);
+
+export function setScope(next: string): void {
+  scope.value = next;
+  search.value = "";
+  localStorage.setItem(SCOPE, next);
+}
+
+export function toggleFold(id: string): void {
+  const next = folded.value.includes(id) ? folded.value.filter((one) => one !== id) : [...folded.value, id];
+  folded.value = next;
+  localStorage.setItem(FOLD, JSON.stringify(next));
+}
+
+export const hostsView = computed<HostsView | null>(() => {
+  void tick.value;
+  void lang.value;
+  const host = core();
+  return host ? (JSON.parse(host.ssh_hosts(scope.value, search.value)) as HostsView) : null;
+});
+
+export const ended = signal<Ended[]>([]);
+
+/** 左栏的终端，按主机分。 */
+export const termHosts = computed<TermHost[]>(() => {
+  void tick.value;
+  void lang.value;
+  const host = core();
+  return host ? (JSON.parse(host.ssh_terms(JSON.stringify(ended.value))) as TermHost[]) : [];
+});
+
+/**
+ * 一个终端的流结束了（开连接的、终端页接着的）：远程的 shell 自己正常退出的不留（同电脑版），连不上、断了的
+ * 记下。`brief` 是它最后报的样子。返回是不是正常退出。
+ */
+export function streamEnded(key: string, term: string, name: string, brief: Brief | null, exit: Exit): boolean {
+  if (closing.has(term)) return true;
+  const connected = brief?.connected ?? false;
+  const why = exit.reason || brief?.reason || "";
+  if (connected && !why && exit.exit != null && exit.exit !== 255) {
+    forgetEnd(key);
+    return true;
+  }
+  const gone: Ended = { key, term, name, brief: { ...(brief ?? { host: "" }), ...(why ? { reason: why } : {}) } };
+  ended.value = [...ended.value.filter((one) => one.key !== key), gone];
+  return false;
+}
+
+export function forgetEnd(key: string): void {
+  if (ended.value.some((one) => one.key === key)) ended.value = ended.value.filter((one) => one.key !== key);
+}
+
+/** 正在由这里结束的终端：收到的退出码不算断线 */
+const closing = new Set<string>();
+
+export function detail(id: string): Detail | null {
+  const text = core()?.ssh_detail(id, origin(), Date.now() / 1000);
+  return text ? (JSON.parse(text) as Detail) : null;
+}
+
+/** 终端页：会话名 `key`。 */
+export function termPage(key: string): TermPage | null {
+  void tick.value;
+  const text = core()?.ssh_page(key, origin(), JSON.stringify(ended.value));
+  return text ? (JSON.parse(text) as TermPage) : null;
+}
+
+/** Store 里的主机（只要 id 和名称的地方用）。 */
+export function hostName(id: string): string {
+  const store = JSON.parse(core()?.store() ?? "{}") as { hosts?: { id: string; name: string }[] };
+  return store.hosts?.find((host) => host.id === id)?.name ?? id;
+}
+
+export function termPath(host: string, n: number, files = false): string {
+  return `/ssh/t/${encodeURIComponent(host)}/${n}${files ? "/files" : ""}`;
+}
+
+/** 新 id 用的：现在的毫秒数，和一个随机数（各台同时新建不撞号）。 */
+function stamp(): [number, number] {
+  return [Date.now(), Math.floor(Math.random() * 0x10000)];
+}
+
+export function apply(ops: object[]): Promise<boolean> {
+  return attempt(() => call("state.apply", { ops }));
+}
+
+/** 存着密码、口令的主机（只知道有没有，读不到内容）。 */
+export const secrets = signal<string[]>([]);
+
+export async function loadSecrets(): Promise<void> {
+  try {
+    const got = await call<{ items: string[] }>("ssh.secret.list");
+    secrets.value = got.items;
+  } catch {
+    // 读不到：表单里按没存过写提示
+  }
+}
+
+// ---------- 终端 ----------
+
+/** 正在开、列表里还没有的终端：会话名 → 出的错（还在开是 null）。 */
+export const opening = signal<Record<string, string | null>>({});
+
+function setOpening(key: string, error: string | null | undefined): void {
+  const next = { ...opening.value };
+  if (error === undefined) delete next[key];
+  else next[key] = error;
+  opening.value = next;
+}
+
+/** 列表里有了：不再算正在开。 */
+export function opened(key: string): void {
+  if (key in opening.value) setOpening(key, undefined);
+}
+
+/** 主机 `host` 第 `n` 个终端的会话名。 */
+export function keyOf(host: string, n: number): string {
+  return ssh_key(host, n);
+}
+
+/** 等 kuaid 问密码、确认主机密钥最多这么久：问的跟着开连接的那条流，登录上、出错以后才放下 */
+const ASK_WAIT = 10 * 60 * 1000;
+
+/**
+ * 由这台主机连 SSH 主机 `host`，会话名用它的第 `n` 个，转到这个终端。画面由终端页另外接上；这条流留到
+ * 登录上、出错或结束，期间 kuaid 问的密码、主机密钥跟着它来。`name`：重新连接时接着用原来起的名字。
+ */
+export function startSsh(host: string, n: number, dir?: string, name?: string): void {
+  const key = keyOf(host, n);
+  go(termPath(host, n));
+  const live = connection();
+  if (!live) {
+    setOpening(key, t("主机未连接"));
+    return;
+  }
+  setOpening(key, null);
+  forgetEnd(key);
+  const { cols, rows } = termSize();
+  let timer = 0;
+  let dropped = false;
+  let term = "";
+  let last: Brief | null = null;
+  const stream = live.stream("ssh.open", { host, key, cols, rows, ...(dir ? { dir } : {}) }, (head) => {
+    const got = head.result as { term?: string; ssh?: Brief } | undefined;
+    if (got?.term && !term && name) void call("session.set", { id: got.term, name }).catch(() => undefined);
+    if (got?.term) term = got.term;
+    if (got?.ssh) last = got.ssh;
+    if (got?.ssh?.connected) drop();
+  });
+  // 登录上了就放下：画面由终端页接着，之后的退出码由它收
+  const drop = () => {
+    window.clearTimeout(timer);
+    askTargets.delete(stream.id);
+    if (dropped) return;
+    dropped = true;
+    stream.cancel();
+  };
+  askTargets.set(stream.id, host);
+  timer = window.setTimeout(drop, ASK_WAIT);
+  stream.done.then(
+    ({ head }) => {
+      const was = dropped;
+      drop();
+      if (!was) streamEnded(key, term, "", last, (head.result ?? {}) as Exit);
+      setOpening(key, undefined);
+    },
+    (err: unknown) => {
+      const was = dropped;
+      drop();
+      if (!was) setOpening(key, reason(err));
+    },
+  );
+}
+
+/** 主机 `id` 的终端里空着的最小序号。 */
+function freeNumber(id: string): number {
+  const used = new Set(termHosts.value.find((one) => one.id === id)?.terms.map((row) => row.number));
+  let n = 1;
+  while (used.has(n)) n += 1;
+  return n;
+}
+
+/** 「连接」「打开终端」：连着、正在连的打开它；都断了的重新连第一个；没有就新开一个。 */
+export function connectHost(id: string): void {
+  const terms = termHosts.value.find((one) => one.id === id)?.terms ?? [];
+  const live = terms.find((row) => row.state === "connected") ?? terms.find((row) => row.state === "connecting");
+  if (live) {
+    go(termPath(id, live.number));
+    return;
+  }
+  const dead = terms.find((row) => row.state === "failed" || row.state === "lost");
+  if (dead) {
+    void reconnect(dead);
+    return;
+  }
+  startSsh(id, freeNumber(id));
+}
+
+/** 「新建终端」：再开一个。 */
+export function newTerminal(id: string, dir?: string): void {
+  startSsh(id, freeNumber(id), dir);
+}
+
+/** 「重新连接」「重试」：结束的那个先忘掉（不然按名字开是接上它），再用同一个名字连。 */
+export async function reconnect(row: Pick<TermRow, "term" | "host" | "number"> & Partial<Pick<TermRow, "named" | "label">>): Promise<void> {
+  if (row.term && listedTerm(row.term)) {
+    closing.add(row.term);
+    await call("session.close", { id: row.term }).catch(() => undefined);
+  }
+  startSsh(row.host, row.number, undefined, row.named ? row.label : undefined);
+}
+
+/** kuaid 的列表里还有这个会话。 */
+function listedTerm(term: string): boolean {
+  return core()?.session(term) != null;
+}
+
+/** 「结束终端」：连着的先问一句。结束后到同一台的另一个终端，没有就回主机页。 */
+export async function endTerm(row: TermRow, hostName: string): Promise<void> {
+  if (row.state === "connected") {
+    const ok = await confirm({
+      title: t("结束终端？"),
+      body: tf("将断开与 {host} 的 SSH 连接，终止「{name}」中的程序。此操作无法撤销。", {
+        host: hostName,
+        name: row.label,
+      }),
+      action: t("结束"),
+      danger: true,
+    });
+    if (!ok) return;
+  }
+  forgetEnd(keyOf(row.host, row.number));
+  if (row.term && listedTerm(row.term)) {
+    closing.add(row.term);
+    if (!(await attempt(() => call("session.close", { id: row.term })))) return;
+  }
+  leave(row);
+}
+
+/** 这个终端没了：到同一台的另一个，没有就到别的，都没有回主机页。 */
+export function leave(row: Pick<TermRow, "term" | "host">): void {
+  const all = termHosts.value.flatMap((one) => one.terms).filter((other) => other.term !== row.term);
+  const next = all.find((other) => other.host === row.host) ?? all[0];
+  go(next ? termPath(next.host, next.number) : "/ssh", true);
+}
+
+export async function renameTerm(row: TermRow): Promise<void> {
+  const name = await input({
+    title: t("重命名终端"),
+    label: t("留空使用默认名称"),
+    value: row.named ? row.label : "",
+    action: t("重命名"),
+  });
+  if (name == null) return;
+  await attempt(() => call("session.set", { id: row.term, name: name.trim() }));
+}
+
+/** 「记录输出」：输出写进这台主机上的一个文件。停下时说文件在哪。 */
+export async function toggleRecord(row: TermRow): Promise<void> {
+  const was = row.record;
+  try {
+    await call("term.record", { term: row.term, on: !was });
+    if (was) say({ text: tf("输出已保存到 {path}", { path: was }), info: true });
+  } catch (err) {
+    fail(tf("无法记录输出：{err}", { err: reason(err) }));
+  }
+}
+
+// ---------- 主机 ----------
+
+/** 搜索框里按回车：`用户名@主机地址` 直接连（表里没有的先存一台）；只筛出一台时连它。 */
+export async function searchEnter(): Promise<void> {
+  const host = core();
+  const text = search.value.trim();
+  if (!host || !text) return;
+  const [millis, salt] = stamp();
+  const direct = host.ssh_direct(text, millis, salt);
+  if (direct) {
+    const { id, op } = JSON.parse(direct) as { id: string; op: object | null };
+    if (op && !(await apply([op]))) return;
+    search.value = "";
+    connectHost(id);
+    return;
+  }
+  const hosts = hostsView.value?.sections.flatMap((section) => section.hosts) ?? [];
+  if (hosts.length === 1) {
+    search.value = "";
+    connectHost(hosts[0].id);
+  }
+}
+
+export function formView(id: string, group: string): FormView | null {
+  const host = core();
+  return host ? (JSON.parse(host.ssh_form(id, group)) as FormView) : null;
+}
+
+export function hints(group: string): [string, string, string, string] {
+  return JSON.parse(core()?.ssh_hints(group) ?? '["","","",""]') as [string, string, string, string];
+}
+
+export function formStops(form: HostForm): [string, string][] {
+  return JSON.parse(core()?.ssh_form_stops(JSON.stringify(form), origin()) ?? "[]") as [string, string][];
+}
+
+/**
+ * 存表单：主机写进主机表；填了密码（口令）的交给这台主机保存。地址改了、没填新密码的，存着的清掉。
+ * 返回主机的 id，或者填得不对的原因（写在表单上）；存不上的另外提示，原因是空的。
+ */
+export async function saveHost(form: HostForm, secret: string): Promise<{ id: string } | { error: string }> {
+  const host = core();
+  if (!host) return { error: t("主机未连接") };
+  const [millis, salt] = stamp();
+  let saved: Saved;
+  try {
+    saved = JSON.parse(host.ssh_save(JSON.stringify(form), millis, salt)) as Saved;
+  } catch (err) {
+    return { error: reason(err) };
+  }
+  if (!(await apply([saved.op]))) return { error: "" };
+  if (secret) {
+    try {
+      await call("ssh.secret.set", { host: saved.id, secret });
+    } catch (err) {
+      fail(tf("密码保存失败：{err}。连接时请重新输入。", { err: reason(err) }));
+    }
+  } else if (saved.moved && secrets.value.includes(saved.id)) {
+    const cleared = await attempt(() => call("ssh.secret.delete", { host: saved.id }));
+    if (cleared) say({ text: t("地址已修改，保存的密码已清除。"), info: true });
+  }
+  void loadSecrets();
+  return { id: saved.id };
+}
+
+/** 「复制主机」：照它再存一台，打开表单改。 */
+export async function duplicateHost(id: string): Promise<void> {
+  const [millis, salt] = stamp();
+  const text = core()?.ssh_duplicate(id, millis, salt);
+  if (!text) return;
+  const saved = JSON.parse(text) as Saved;
+  if (await apply([saved.op])) {
+    picked.value = saved.id;
+    go(`/ssh/edit/${encodeURIComponent(saved.id)}`);
+  }
+}
+
+/** 「移除主机…」：写明经它连的、开着的终端会怎样。存着的密码、开着的终端由主机一并清掉。 */
+export async function removeHost(id: string): Promise<void> {
+  const store = JSON.parse(core()?.store() ?? "{}") as {
+    hosts?: { id: string; name: string; destination: string; jump?: string }[];
+  };
+  const host = store.hosts?.find((one) => one.id === id);
+  if (!host) return;
+  const lines = [host.destination];
+  const users = (store.hosts ?? []).filter((one) => one.jump === id).map((one) => one.name);
+  if (users.length > 0) {
+    lines.push(tf("{names} 经此主机连接，移除后改为直接连接，需重新选择跳板机。\n", { names: users.join(t("、")) }).trim());
+  }
+  const count = termHosts.value.find((one) => one.id === id)?.terms.length ?? 0;
+  if (count > 0) lines.push(tf("将结束 {n} 个终端。", { n: count }));
+  const ok = await confirm({
+    title: tf("移除主机 {name}？", { name: host.name }),
+    body: lines.join("\n"),
+    action: t("移除主机"),
+    danger: true,
+  });
+  if (!ok) return;
+  if (await apply([{ op: "remove_host", id }])) {
+    if (picked.value === id) picked.value = null;
+    void loadSecrets();
+  }
+}
+
+/** 详情里改了连接路径：马上存（`null` 是不固定）。 */
+export async function pinRoute(id: string, route: string | null): Promise<void> {
+  const store = JSON.parse(core()?.store() ?? "{}") as { hosts?: ({ id: string } & Record<string, unknown>)[] };
+  const host = store.hosts?.find((one) => one.id === id);
+  if (!host) return;
+  const next = { ...host };
+  if (route) next.route = route;
+  else delete next.route;
+  await apply([{ op: "put_host", host: next }]);
+}
+
+/** 主机拖到分组上（`""` 是未分组）。 */
+export async function moveHost(id: string, group: string): Promise<void> {
+  const store = JSON.parse(core()?.store() ?? "{}") as { hosts?: ({ id: string; group?: string } & Record<string, unknown>)[] };
+  const host = store.hosts?.find((one) => one.id === id);
+  if (!host || (host.group ?? "") === group) return;
+  const next = { ...host };
+  if (group) next.group = group;
+  else delete next.group;
+  await apply([{ op: "put_host", host: next }]);
+}
+
+// ---------- 分组 ----------
+
+export function groupView(id: string, parent: string): GroupView | null {
+  const host = core();
+  return host ? (JSON.parse(host.ssh_group_form(id, parent)) as GroupView) : null;
+}
+
+/** 存分组；新建的选中它。 */
+export async function saveGroup(form: GroupForm): Promise<boolean> {
+  const host = core();
+  if (!host) return false;
+  const [millis, salt] = stamp();
+  let saved: [string, object];
+  try {
+    saved = JSON.parse(host.ssh_group_save(JSON.stringify(form), millis, salt)) as [string, object];
+  } catch (err) {
+    fail(reason(err));
+    return false;
+  }
+  if (!(await apply([saved[1]]))) return false;
+  if (!form.id) setScope(saved[0]);
+  if (form.parent && folded.value.includes(form.parent)) toggleFold(form.parent);
+  return true;
+}
+
+/** 「删除分组…」：写明子分组、主机移到哪。 */
+export async function removeGroup(id: string): Promise<void> {
+  const text = core()?.ssh_group_removal(id);
+  if (!text) return;
+  const [title, body] = JSON.parse(text) as [string, string];
+  const ok = await confirm({ title, body, action: t("删除分组"), danger: true });
+  if (!ok) return;
+  if (await apply([{ op: "remove_group", id }])) {
+    if (scope.value === id) setScope("all");
+    if (grouping.value?.id === id) grouping.value = null;
+  }
+}

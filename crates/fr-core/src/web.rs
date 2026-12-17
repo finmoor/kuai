@@ -165,9 +165,10 @@ pub fn browser_name(user_agent: &str) -> String {
         .join(" · ")
 }
 
-/// 网页连上来以后能调用的方法：只放网页用得到的。存着的密码和私钥、升级和关闭常驻进程、到别处的
-/// 原始中转、网页访问自己的设置都不在里面。能开终端就等于有这个账号的权限，这张表不是沙箱，只是
-/// 不把凭据和中转直接交给一个网页。
+/// 网页连上来以后能调用的方法：只放网页用得到的。升级和关闭常驻进程、到别处的原始中转、网页访问
+/// 自己的设置都不在里面；SSH 页的密码、私钥只写不读（能存、能删、能用，读不出来：不放读私钥、
+/// 导入导出主机表）。能开终端就等于有这个账号的权限，这张表不是沙箱，只是不把凭据和中转直接交给
+/// 一个网页。
 pub fn method_allowed(method: &str) -> bool {
     const EXACT: &[&str] = &[
         "hello",
@@ -183,6 +184,23 @@ pub fn method_allowed(method: &str) -> bool {
         "state.get",
         "state.apply",
         "programs.status",
+        // SSH 页
+        "ssh.open",
+        "ssh.load",
+        "ssh.sync.status",
+        "ssh.secret.list",
+        "ssh.secret.set",
+        "ssh.secret.delete",
+        "ssh.key.list",
+        "ssh.key.scan",
+        "ssh.key.adopt",
+        "ssh.key.create",
+        "ssh.key.import",
+        "ssh.key.install",
+        "ssh.key.delete",
+        "ssh.forward.start",
+        "ssh.forward.stop",
+        "ssh.forward.states",
     ];
     const PREFIX: &[&str] = &[
         "session.",
@@ -196,6 +214,7 @@ pub fn method_allowed(method: &str) -> bool {
         "repo.",
         "operation.",
         "worktree.",
+        "sftp.",
     ];
     EXACT.contains(&method) || PREFIX.iter().any(|prefix| method.starts_with(prefix))
 }
@@ -261,6 +280,11 @@ mod tests {
             "chat.send",
             "repo.log",
             "fs.read",
+            "ssh.open",
+            "ssh.secret.set",
+            "ssh.secret.list",
+            "ssh.key.create",
+            "sftp.list",
         ] {
             assert!(method_allowed(method), "{method}");
         }
@@ -268,8 +292,16 @@ mod tests {
             "daemon.upgrade",
             "daemon.shutdown",
             "host.secret.set",
-            "ssh.secret.list",
             "ssh.key.read",
+            "ssh.import.read",
+            "ssh.import.scan",
+            "ssh.import.apply",
+            "ssh.export",
+            "ssh.sync",
+            "ssh.route",
+            "ssh.pair.start",
+            "ssh.phone.list",
+            "ssh.forward.open",
             "net.open",
             "relay.open",
             "scope.open",
@@ -279,8 +311,6 @@ mod tests {
             "pair.start",
             "logon.set",
             "git.exec",
-            "ssh.open",
-            "sftp.list",
             "host.test",
             "skill.install",
             "autostart.set",

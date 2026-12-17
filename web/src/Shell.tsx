@@ -11,6 +11,7 @@ import { t, tf } from "./i18n";
 import { NewPage } from "./New";
 import { announce, badge, type WaitingRow } from "./notify";
 import { SettingsPage } from "./Settings";
+import { SshPage, SshSide } from "./SshPage";
 import {
   archives,
   call,
@@ -51,8 +52,8 @@ export function Shell(props: { me: Me }) {
   // 标签页标题：在看什么 · 主机；有要处理的在前面带数字
   useEffect(() => {
     const needs = counts.value.needs;
-    // Git 页的标题由它自己写（仓库名）
-    if ((at.page === "git" || at.page === "files") && at.repo) return;
+    // Git 页的标题由它自己写（仓库名），SSH 页同
+    if (((at.page === "git" || at.page === "files") && at.repo) || at.page === "ssh") return;
     const what = at.page === "session" ? (rowOf(at.id)?.title ?? "") : pageName(at);
     const name = [what, props.me.host].filter(Boolean).join(" · ");
     document.title = needs > 0 ? `(${needs}) ${name}` : name;
@@ -78,7 +79,15 @@ export function Shell(props: { me: Me }) {
       <TitleBar me={props.me} login={login} />
       {/* 窄屏上一次只显示一栏：在首页是列表，别的页是主区 */}
       <div class={`body ${listing(at) ? "at-list" : "at-main"}`}>
-        {at.page === "git" ? <GitSide at={at} /> : at.page === "files" ? <FilesSide at={at} /> : <Side at={at} />}
+        {at.page === "git" ? (
+          <GitSide at={at} />
+        ) : at.page === "files" ? (
+          <FilesSide at={at} />
+        ) : at.page === "ssh" ? (
+          <SshSide at={at} />
+        ) : (
+          <Side at={at} />
+        )}
         <div class="col2">
           <Banner />
           <Main at={at} me={props.me} />
@@ -113,6 +122,8 @@ function pageName(at: Route): string {
       return "Git";
     case "files":
       return t("文件");
+    case "ssh":
+      return "SSH";
     default:
       return "";
   }
@@ -129,7 +140,7 @@ function TitleBar(props: { me: Me; login: string }) {
         button={(open, toggle) => (
           <button class={`host ${open ? "open" : ""}`} title={props.me.user} onClick={toggle}>
             <i class={`dot ${live ? "" : "off"}`} />
-            {props.me.host}
+            <span class="hn">{props.me.host}</span>
             <Icon name="down" />
           </button>
         )}
@@ -167,17 +178,26 @@ function TitleBar(props: { me: Me; login: string }) {
         )}
       </Popup>
       <div class="ptabs">
-        <button class={`ptab ${route.value.page === "git" || route.value.page === "files" ? "" : "on"}`} onClick={() => go("/")}>
+        {/* 窄屏只有当前页带文字 */}
+        <button
+          class={`ptab ${["git", "files", "ssh"].includes(route.value.page) ? "" : "on"}`}
+          title={t("会话")}
+          onClick={() => go("/")}
+        >
           <Icon name="term" />
-          {t("会话")}
+          <span class="pl">{t("会话")}</span>
         </button>
-        <button class={`ptab ${route.value.page === "git" ? "on" : ""}`} onClick={() => go("/git")}>
+        <button class={`ptab ${route.value.page === "git" ? "on" : ""}`} title="Git" onClick={() => go("/git")}>
           <Icon name="branch" />
-          Git
+          <span class="pl">Git</span>
         </button>
-        <button class={`ptab ${route.value.page === "files" ? "on" : ""}`} onClick={() => go("/files")}>
+        <button class={`ptab ${route.value.page === "files" ? "on" : ""}`} title={t("文件")} onClick={() => go("/files")}>
           <Icon name="files" />
-          {t("文件")}
+          <span class="pl">{t("文件")}</span>
+        </button>
+        <button class={`ptab ${route.value.page === "ssh" ? "on" : ""}`} title="SSH" onClick={() => go("/ssh")}>
+          <Icon name="server" />
+          <span class="pl">SSH</span>
         </button>
       </div>
       <span class="sp" />
@@ -440,6 +460,8 @@ function Main(props: { at: Route; me: Me }) {
       return <GitPage at={at} />;
     case "files":
       return <FilesPage at={at} />;
+    case "ssh":
+      return <SshPage at={at} />;
     default:
       return (
         <div class="empty home">

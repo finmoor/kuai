@@ -18,6 +18,7 @@ pub mod git_diff;
 pub mod git_log;
 pub mod git_ops;
 pub mod quota;
+pub mod ssh;
 pub mod start;
 pub mod task_form;
 pub mod tasks;
@@ -147,6 +148,8 @@ pub struct Host {
     /// 常驻进程以 root 运行（握手时报的）
     root: bool,
     online: bool,
+    /// 收到过主机的仓库、预设、SSH 主机这些（`state`）
+    stated: bool,
 }
 
 #[wasm_bindgen]
@@ -168,7 +171,13 @@ impl Host {
             tasks: Items::default(),
             root,
             online: true,
+            stated: false,
         }
+    }
+
+    /// 收到过主机的仓库、预设、SSH 主机这些没有：没收到时表里空着不算没有。
+    pub fn has_store(&self) -> bool {
+        self.stated
     }
 
     /// 连着没有：断开时状态都写成不确定。
@@ -345,6 +354,152 @@ impl Host {
             None => vec![120, 36],
         }
     }
+
+    // ---------- SSH 页（见 ssh.rs）。`millis`、`salt` 是新 id 用的现在的毫秒数和随机数 ----------
+
+    /// 左栏的 SSH 终端，按主机分（[`ssh::TermHost`]）。`ended` 是这个浏览器记下的、列表里没了的
+    /// （[`ssh::Ended`] 的数组）。
+    pub fn ssh_terms(&self, ended: &str) -> Result<String, JsError> {
+        let ended: Vec<ssh::Ended> = serde_json::from_str(ended).map_err(bad)?;
+        Ok(json(&self.board.ssh_terms(self.online, &ended)))
+    }
+
+    /// 主机页（[`ssh::HostsView`]）：`scope` 是 `all`、`recent`、`loose` 或分组的 id。
+    pub fn ssh_hosts(&self, scope: &str, search: &str) -> String {
+        json(&self.board.ssh_hosts(scope, search, self.online))
+    }
+
+    /// 主机详情（[`ssh::HostDetail`]）。`me` 是这台主机的名称，`now` 是现在（Unix 秒）。
+    pub fn ssh_detail(&self, id: &str, me: &str, now: f64) -> Option<String> {
+        let detail = self.board.ssh_detail(id, me, now as u64, self.online)?;
+        Some(json(&detail))
+    }
+
+    /// 主机表单（[`ssh::FormView`]）：`id` 为空是新建，放进分组 `group`。
+    pub fn ssh_form(&self, id: &str, group: &str) -> String {
+        json(&self.board.ssh_form(id, group))
+    }
+
+    /// 选了分组 `group` 时用户名、密钥、跳板机、连接路径留空用什么。
+    pub fn ssh_hints(&self, group: &str) -> String {
+        json(&self.board.ssh_hints(group))
+    }
+
+    /// 表单写成主机（[`ssh::Saved`]：`op` 交给 `state.apply`）；填得不对的报原因。
+    pub fn ssh_save(&self, form: &str, millis: f64, salt: u16) -> Result<String, JsError> {
+        let form: ssh::HostForm = serde_json::from_str(form).map_err(bad)?;
+        let saved = ssh::save_form(self.board.store(), &form, millis as u64, salt).map_err(bad)?;
+        Ok(json(&saved))
+    }
+
+    /// 复制一台主机（[`ssh::Saved`]）。
+    pub fn ssh_duplicate(&self, id: &str, millis: f64, salt: u16) -> Option<String> {
+        let saved = ssh::duplicate(self.board.store(), id, millis as u64, salt)?;
+        Some(json(&saved))
+    }
+
+    /// 搜索框里的 `用户名@主机地址`：`{ id, op? }`（表里没有这个地址的要先加）；不是这种写法是 None。
+    pub fn ssh_direct(&self, text: &str, millis: f64, salt: u16) -> Option<String> {
+        let (id, op) = ssh::direct_host(self.board.store(), text, millis as u64, salt)?;
+        Some(json(&serde_json::json!({ "id": id, "op": op })))
+    }
+
+    /// 主机 `id` 连着、正在连的终端和再开一个用的会话名（[`ssh::Slot`]）。
+    pub fn ssh_slot(&self, id: &str) -> String {
+        json(&self.board.ssh_slot(id))
+    }
+
+    /// 会话 `term` 是哪台主机的第几个终端：`[主机, 序号]`。
+    pub fn ssh_term_of(&self, term: &str) -> Option<String> {
+        let (host, n) = self.board.ssh_term_of(term)?;
+        Some(json(&(host, n)))
+    }
+
+    /// 主机 `host` 的第 `n` 个终端（会话编号）。
+    pub fn ssh_term_at(&self, host: &str, n: u32) -> Option<String> {
+        self.board.ssh_term_at(host, n)
+    }
+
+    /// 终端页（[`ssh::TermPage`]）：会话名 `key`，`origin` 是这台主机的名称（发起连接的），`ended`
+    /// 同 [`Host::ssh_terms`]。
+    pub fn ssh_page(
+        &self,
+        key: &str,
+        origin: &str,
+        ended: &str,
+    ) -> Result<Option<String>, JsError> {
+        let ended: Vec<ssh::Ended> = serde_json::from_str(ended).map_err(bad)?;
+        let page = self.board.ssh_page(key, origin, self.online, &ended);
+        Ok(page.map(|page| json(&page)))
+    }
+
+    /// 表单右边的连接路径：`[[名称, 说明]]`。
+    pub fn ssh_form_stops(&self, form: &str, origin: &str) -> Result<String, JsError> {
+        let form: ssh::HostForm = serde_json::from_str(form).map_err(bad)?;
+        Ok(json(&self.board.ssh_form_stops(&form, origin)))
+    }
+
+    /// 终端连着时经过的几台。
+    pub fn ssh_path(&self, term: &str) -> String {
+        self.board.ssh_path(term)
+    }
+
+    /// 密钥页（[`ssh::KeyRow`]）。
+    pub fn ssh_keys(&self) -> String {
+        json(&self.board.ssh_key_rows())
+    }
+
+    /// 端口转发页（[`ssh::ForwardRow`]）：`origin` 是这台主机的名称。
+    pub fn ssh_forwards(&self, origin: &str) -> String {
+        json(&self.board.ssh_forward_rows(origin))
+    }
+
+    /// 存一条端口转发（`Forward` 的 JSON，新建的 `id` 是空的）：要交给 `state.apply` 的改动；填得不对的报原因。
+    pub fn ssh_forward_save(&self, form: &str, millis: f64, salt: u16) -> Result<String, JsError> {
+        let form: fr_core::store::Forward = serde_json::from_str(form).map_err(bad)?;
+        let op = ssh::save_forward(self.board.store(), &form, millis as u64, salt).map_err(bad)?;
+        Ok(json(&op))
+    }
+
+    /// 存一条快捷命令（新建的 `id` 是空的）：要交给 `state.apply` 的改动。
+    pub fn ssh_snippet_save(
+        &self,
+        id: &str,
+        name: &str,
+        command: &str,
+        millis: f64,
+        salt: u16,
+    ) -> String {
+        let store = self.board.store();
+        let id = match store.snippets.iter().any(|snippet| snippet.id == id) {
+            true => id.to_string(),
+            false => ssh::new_id(store, 's', millis as u64, salt),
+        };
+        let snippet = fr_core::store::Snippet {
+            id,
+            name: name.trim().to_string(),
+            command: command.to_string(),
+        };
+        json(&fr_core::store::Op::PutSnippet { snippet })
+    }
+
+    /// 分组表单（[`ssh::GroupView`]）：`id` 为空是新建，放在 `parent` 下。
+    pub fn ssh_group_form(&self, id: &str, parent: &str) -> String {
+        json(&self.board.ssh_group_form(id, parent))
+    }
+
+    /// 分组表单写成分组：`[id, op]`；填得不对的报原因。
+    pub fn ssh_group_save(&self, form: &str, millis: f64, salt: u16) -> Result<String, JsError> {
+        let form: ssh::GroupForm = serde_json::from_str(form).map_err(bad)?;
+        let saved = ssh::save_group(self.board.store(), &form, millis as u64, salt).map_err(bad)?;
+        Ok(json(&saved))
+    }
+
+    /// 删分组前问的：`[标题, 说明]`。
+    pub fn ssh_group_removal(&self, id: &str) -> Option<String> {
+        let (title, body) = ssh::group_removal(self.board.store(), id)?;
+        Some(json(&[title, body]))
+    }
 }
 
 impl Host {
@@ -353,6 +508,7 @@ impl Host {
             Topic::State => {
                 let store = self.state.apply(event)?.clone();
                 self.board.set_store(store);
+                self.stated = true;
             }
             Topic::Sessions => {
                 self.sessions.apply(event)?;
@@ -640,6 +796,12 @@ impl Repo {
         let page: fr_core::repo::LogPage = serde_json::from_str(page).map_err(bad)?;
         Ok(json(&self.state.log_page(page)))
     }
+}
+
+/// 主机 `host` 的第 `n` 个 SSH 终端的会话名。
+#[wasm_bindgen]
+pub fn ssh_key(host: &str, n: u32) -> String {
+    ssh::key_of(host, n)
 }
 
 /// 一次写的结局（[`git_ops::OpEnd`]）。`label`：这次做的事（「推送」）；`op`：操作的最后一份（JSON，连接

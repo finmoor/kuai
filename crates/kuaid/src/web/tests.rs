@@ -423,7 +423,8 @@ fn 接口经_websocket_通_名单以外的方法不收() {
         "web.set",
         "web.code",
         "daemon.shutdown",
-        "ssh.secret.list",
+        "ssh.key.read",
+        "ssh.export",
         "net.open",
         "scope.open",
     ] {

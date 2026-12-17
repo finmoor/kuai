@@ -4765,5 +4765,9 @@
   "全词匹配": "Whole word",
   "全部替换": "Replace all",
   "下载（打包为 zip）": "Download as ZIP",
-  "松开以上传到 {place}": "Drop to upload to {place}"
+  "松开以上传到 {place}": "Drop to upload to {place}",
+  "传到 {place}": "Copy to {place}",
+  "传输": "Transfers",
+  "这台电脑": "This computer",
+  "打开它的电脑": "The computer that opened it"
 }

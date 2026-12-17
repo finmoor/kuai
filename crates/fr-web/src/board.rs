@@ -279,6 +279,16 @@ impl Board {
         &self.seen
     }
 
+    /// 这台主机的机器标识（握手时报的）。
+    pub(crate) fn machine(&self) -> &str {
+        &self.machine
+    }
+
+    /// 列表里的全部会话（SSH 的也在）。
+    pub(crate) fn infos(&self) -> impl Iterator<Item = &TermInfo> {
+        self.listed.iter().map(|item| &item.info)
+    }
+
     /// 列表里的这个会话。
     pub fn info(&self, id: &str) -> Option<&TermInfo> {
         self.listed

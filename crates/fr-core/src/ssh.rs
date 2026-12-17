@@ -426,11 +426,34 @@ impl Target {
     pub fn port_ok(&self) -> bool {
         self.port.parse::<u16>().is_ok_and(|port| port > 0)
     }
+
+    /// 没起名字的主机叫什么：主机地址，不是默认端口的带上端口（同一个地址上的几台分得开）。
+    pub fn default_name(&self) -> String {
+        if self.port.is_empty() || self.port == "22" {
+            self.host.clone()
+        } else if self.host.contains(':') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 没起名字的主机按地址和端口叫() {
+        for (text, name) in [
+            ("root@192.0.2.8", "192.0.2.8"),
+            ("root@192.0.2.8:22", "192.0.2.8"),
+            ("nobody@127.0.0.1:2", "127.0.0.1:2"),
+            ("ssh://u@[2001:db8::1]:2222", "[2001:db8::1]:2222"),
+        ] {
+            assert_eq!(Target::parse(text).default_name(), name, "{text}");
+        }
+    }
 
     #[test]
     fn ssh目标拆开再拼回去() {

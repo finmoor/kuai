@@ -755,11 +755,7 @@ impl HostForm {
             Auth::Password => read(&self.password),
         };
         let name = match read(&self.name).trim() {
-            // 不是默认端口的带上端口：同一个地址上的几台分得开
-            "" if !target.port.is_empty() && target.port != "22" => {
-                format!("{}:{}", target.host, target.port)
-            }
-            "" => target.host.clone(),
+            "" => target.default_name(),
             name => name.to_string(),
         };
         let start_dir = read(&self.start_dir).trim().to_string();
