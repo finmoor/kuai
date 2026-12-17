@@ -18,12 +18,12 @@
 .mrow .mname .tx { min-width: 0; display: flex; flex-direction: column; line-height: 1.35; padding: 6px 0; }
 .mrow .mname b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
 .mrow .mname small { font: 12px var(--mono); color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
-.mrow .mws { flex: none; max-width: 180px; display: flex; }
+.mrow .mws { flex: none; width: 150px; display: flex; justify-content: flex-end; }
 .mrow .mterm { width: 52px; flex: none; display: flex; }
 .mrow .mbr { width: 150px; flex: none; display: inline-flex; align-items: center; gap: 6px; color: var(--mute); font-size: 12.5px; overflow: hidden; }
 .mrow .mbr > svg { width: 13px; height: 13px; flex: none; }
 .mrow .mch { width: 80px; flex: none; color: var(--mute); font-size: 12.5px; }
-.mrow .mact { flex: none; display: inline-flex; gap: 2px; visibility: hidden; }
+.mrow .mact { flex: none; width: 120px; display: inline-flex; justify-content: flex-end; gap: 2px; visibility: hidden; }
 .mrow:hover .mact, .mrow .mact:focus-within { visibility: visible; }
 .wtag { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; height: 24px; padding: 0 8px; border-radius: 6px; font-size: 12px; color: var(--mute); background: var(--hover); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wtag > svg { width: 12px; height: 12px; flex: none; }
@@ -34,7 +34,9 @@
 @media (max-width: 760px) {
   .mrow .mws, .mrow .mch { display: none; }
   .mrow .mbr { width: 96px; }
-  .mrow .mact { visibility: visible; }
+  .mrow .mact { visibility: visible; width: 32px; }
+  .mrow .mact .ib:not(:last-child) { display: none; }
+  .mrow .mterm { width: 40px; }
 }
 
 /* 主机上的目录浏览 */
@@ -55,3 +57,63 @@ button.dbr-row:hover, .dbr-row:hover { background: var(--hover); }
 .dbr-hint.bad { color: var(--del); } .dbr-hint.ok { color: var(--ok); }
 .dbr-act { flex-wrap: wrap; align-items: center; margin-top: 14px; }
 .dbr-act .sp { flex: 1; }
+
+/* 克隆、新建项目 */
+.dlg .dfield + .dfield { margin-top: 12px; }
+.rhead { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.rhead small { font-size: 12px; color: var(--dim); }
+.rab { display: flex; gap: 8px; } .rab .field { flex: 1; min-width: 0; }
+.rnote { margin: 12px 0 0; font-size: 12.5px; color: var(--mute); line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+.rnote.mono { font-family: var(--mono); font-size: 12px; }
+.rnote.bad { color: var(--del); }
+
+/* 空主机：下一步 */
+.mnext { display: flex; flex-direction: column; gap: 14px; margin-top: 6px; }
+.mnext h4 { margin: 0; font-size: 13px; color: var(--mute); font-weight: 600; }
+.mcards { display: flex; flex-wrap: wrap; gap: 12px; }
+.mcard { flex: 1 1 200px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; text-align: left; background: var(--panel); }
+.mcard:hover { border-color: var(--line2); background: var(--hover); }
+.mcard svg { width: 18px; height: 18px; color: var(--acc-t); }
+.mcard b { font-size: 14px; font-weight: 600; } .mcard span { font-size: 12.5px; color: var(--mute); }
+.mfound { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.mfh { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.mfh svg { width: 14px; height: 14px; color: var(--mute); } .mfh b { flex: 1; font-size: 13px; font-weight: 600; }
+.mfr { display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-top: 1px solid var(--line); }
+.mfr:first-of-type { border-top: 0; } .mfr:hover { background: var(--hover); }
+.mfr > svg { width: 15px; height: 15px; color: var(--mute); flex: none; }
+.mfr .tx { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 13.5px; }
+.mfr small { font-size: 12px; color: var(--mute); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mfmore { padding: 9px 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--mute); }
+.mfnone { margin: 0 4px; font-size: 12.5px; color: var(--mute); }
+
+/* 工作树设置 */
+.mwt h2 { flex-wrap: wrap; row-gap: 2px; }
+.mwt-note { flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+.mwt-form { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.mwt-row { display: flex; gap: 16px; align-items: flex-start; padding: 12px 14px; border-top: 1px solid var(--line); }
+.mwt-row:first-child { border-top: 0; }
+.mwt-row .lb { width: 180px; flex: none; display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; padding-top: 5px; }
+.mwt-row .lb small { font-size: 12px; color: var(--mute); }
+.mwt-row .field { flex: 1; min-width: 0; }
+.mwt-row textarea.field { resize: vertical; font-family: var(--mono); font-size: 12.5px; }
+.mwt-foot { display: flex; justify-content: flex-end; padding: 10px 14px; border-top: 1px solid var(--line); }
+.mwt-h { margin: 22px 0 10px; font-size: 14px; font-weight: 600; }
+.mwt-err { display: flex; align-items: center; gap: 12px; color: var(--del); font-size: 13px; white-space: pre-wrap; }
+.mwt-tbl .trw { display: grid; grid-template-columns: minmax(120px, 1.2fr) minmax(160px, 2fr) minmax(100px, 1fr) 64px; gap: 12px; align-items: center; }
+.mwt-tbl .br { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.mwt-tbl .br svg { width: 13px; height: 13px; flex: none; color: var(--mute); }
+.mwt-tbl .tx, .mwt-tbl .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.mwt-tbl .mono { font-family: var(--mono); font-size: 12px; }
+.mwt-tbl .mut { color: var(--mute); } .mwt-tbl .warn { color: var(--warn); }
+@media (max-width: 760px) {
+  .mwt-row { flex-direction: column; gap: 8px; } .mwt-row .lb { width: auto; padding-top: 0; }
+  .mwt-tbl .trw { grid-template-columns: 1fr auto; } .mwt-tbl .trw > :nth-child(2), .mwt-tbl .trw > :nth-child(3) { display: none; }
+}
+
+/* 子仓库 */
+.mexp { width: 18px; height: 18px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; color: var(--mute); }
+button.mexp:hover { background: var(--hover); color: var(--fg); }
+.mexp svg { width: 12px; height: 12px; }
+.msubn { margin-left: 8px; font-style: normal; font-weight: 400; font-size: 11.5px; color: var(--mute); }
+.mrow.msub { background: var(--bg2, transparent); }
+.mrow.msub .mname { padding-left: 20px; }

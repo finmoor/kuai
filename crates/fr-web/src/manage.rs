@@ -3,7 +3,8 @@
 
 use anyhow::{Result, bail};
 use fr_core::i18n::tr;
-use fr_core::store::{Op, RepoRef, new_workspace_id, unique_name};
+use fr_core::store::{Op, RepoRef, WorktreeSetup, new_workspace_id, unique_name};
+use fr_core::tf;
 use serde::Serialize;
 
 use crate::board::{Board, GroupKind};
@@ -213,6 +214,108 @@ impl Board {
     }
 }
 
+/// 工作树设置页上面的表单：存着的设置、「新工作树的位置」空着时用的位置。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WorktreeForm {
+    pub setup: WorktreeSetup,
+    pub example: String,
+}
+
+/// 「此仓库的工作树」的一行。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WorktreeRow {
+    /// 显示的目录（仓库路径用反斜杠写的，这里也换成反斜杠）
+    pub path: String,
+    /// 打开时用的（git 给的写法）；主工作树、目录没了的是空的
+    pub open: String,
+    /// 分支；分离的 HEAD 写成「（分离的 HEAD）」
+    pub branch: String,
+    /// 状态：主工作树、目录不存在、几个会话、几个文件未提交，都不是是空的
+    pub state: String,
+    /// 状态的颜色：`mut`（主工作树、目录不存在）、`warn`（有没提交的文件），别的是空的
+    pub tone: &'static str,
+}
+
+impl Board {
+    pub fn worktree_form(&self, path: &str) -> WorktreeForm {
+        WorktreeForm {
+            setup: self.store().worktree_of(path, self.windows()),
+            example: fr_core::worktree::default_path(path, ""),
+        }
+    }
+
+    /// 保存工作树设置。`after`：只改「会话结束后」（点了马上存，没保存的字不带上）。
+    pub fn worktree_save(&self, path: &str, typed: WorktreeSetup, after_only: bool) -> Vec<Op> {
+        let stored = self.store().worktree_of(path, self.windows());
+        let setup = match after_only {
+            true => WorktreeSetup {
+                after: typed.after,
+                ..stored.clone()
+            },
+            false => WorktreeSetup {
+                after: stored.after,
+                dir: typed.dir.trim().to_string(),
+                prep: typed.prep.trim().to_string(),
+                copy: (typed.copy.iter())
+                    .map(|line| line.trim().to_string())
+                    .filter(|line| !line.is_empty())
+                    .collect(),
+            },
+        };
+        if setup == stored {
+            return Vec::new();
+        }
+        vec![Op::SetWorktree {
+            path: path.to_string(),
+            setup,
+        }]
+    }
+
+    /// `worktree.list` 问来的行，算成表格里的。
+    pub fn worktree_rows(&self, repo: &str, rows: Vec<WorktreeRowRaw>) -> Vec<WorktreeRow> {
+        (rows.into_iter())
+            .map(|tree| {
+                let sessions = match tree.main {
+                    true => 0,
+                    false => self.sessions_in(&tree.path),
+                };
+                let state = match (tree.main, tree.gone, sessions, tree.changed) {
+                    (true, ..) => tr("主工作树").to_string(),
+                    (_, true, ..) => tr("目录不存在").to_string(),
+                    (_, _, n, _) if n > 0 => tf!("{n} 个会话", n = n.to_string()),
+                    (_, _, _, n) if n > 0 => tf!("{n} 个文件未提交", n = n.to_string()),
+                    _ => String::new(),
+                };
+                let tone = match (tree.main || tree.gone, sessions, tree.changed) {
+                    (true, ..) => "mut",
+                    (false, 0, n) if n > 0 => "warn",
+                    _ => "",
+                };
+                // git 给的是正斜杠：仓库路径用反斜杠写的（Windows）也换成反斜杠
+                let path = match repo.contains('\\') {
+                    true => tree.path.replace('/', "\\"),
+                    false => tree.path.clone(),
+                };
+                WorktreeRow {
+                    open: match tree.main || tree.gone {
+                        true => String::new(),
+                        false => tree.path.clone(),
+                    },
+                    path,
+                    branch: match tree.branch.is_empty() {
+                        true => tr("（分离的 HEAD）").to_string(),
+                        false => tree.branch,
+                    },
+                    state,
+                    tone,
+                }
+            })
+            .collect()
+    }
+}
+
+pub use fr_core::worktree::Row as WorktreeRowRaw;
+
 /// 路径的最后一段。
 fn dir_name(path: &str) -> String {
     let path = path.replace('\\', "/");
@@ -303,5 +406,44 @@ mod tests {
         assert_eq!(name(" 蜂 ").as_deref(), Some("蜂"));
         assert_eq!(name(""), None);
         assert_eq!(name("b"), None);
+    }
+
+    #[test]
+    fn 工作树设置_只改结束后不带上没保存的字_没变不存() {
+        use fr_core::store::AfterEnd;
+        let mut board = board();
+        let mut store = board.store().clone();
+        store.worktrees.insert(
+            "/work/a".into(),
+            WorktreeSetup {
+                prep: "npm ci".into(),
+                ..WorktreeSetup::default()
+            },
+        );
+        board.set_store(store);
+        let typed = WorktreeSetup {
+            dir: " /trees ".into(),
+            prep: "pnpm i".into(),
+            copy: vec![" .env* ".into(), "  ".into()],
+            after: AfterEnd::Clean,
+        };
+        let ops = board.worktree_save("/work/a", typed.clone(), true);
+        let [Op::SetWorktree { setup, .. }] = ops.as_slice() else {
+            panic!("只改结束后");
+        };
+        assert_eq!(
+            (setup.prep.as_str(), setup.dir.as_str(), setup.after),
+            ("npm ci", "", AfterEnd::Clean)
+        );
+        let ops = board.worktree_save("/work/a", typed, false);
+        let [Op::SetWorktree { setup, .. }] = ops.as_slice() else {
+            panic!("保存");
+        };
+        assert_eq!(setup.dir, "/trees");
+        assert_eq!(setup.copy, [".env*"]);
+        assert_eq!(setup.after, AfterEnd::Ask, "保存不改结束后");
+        let same = board.worktree_form("/work/a").setup;
+        assert!(board.worktree_save("/work/a", same, false).is_empty());
+        assert_eq!(board.worktree_form("/work/b").example, "/work/b.worktrees/");
     }
 }

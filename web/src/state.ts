@@ -526,8 +526,11 @@ export type Route =
   | { page: "files"; repo?: string; path?: string }
   /** SSH 页：`host` 是主机的 id，`n` 是它的第几个终端 */
   | { page: "ssh"; view: SshView; host?: string; n?: number; group?: string }
-  /** 管理此主机：`section` 是哪一节，没有是左栏（窄屏） */
-  | { page: "manage"; section?: "repos" };
+  /** 管理此主机：`section` 是哪一节，没有是左栏（窄屏）；`repo` 是看哪个仓库的工作树设置（同 Git 页） */
+  | { page: "manage"; section?: ManageSection; repo?: string };
+
+export type ManageSection = "repos" | "presets" | "programs" | "conn" | "daemon" | "web";
+const MANAGE_SECTIONS: ManageSection[] = ["repos", "presets", "programs", "conn", "daemon", "web"];
 
 export type SshView = "hosts" | "new" | "edit" | "forwards" | "snippets" | "keys" | "term" | "files";
 
@@ -555,8 +558,12 @@ function parse(address: string): Route {
       // `/files/<仓库>/<文件的路径>`
       return { page: "files", repo: parts[1], path: parts.slice(2).join("/") || undefined };
     case "manage":
-      // `/manage/<一节>`
-      return { page: "manage", section: parts[1] === "repos" ? parts[1] : undefined };
+      // `/manage/<一节>`，`/manage/repos/<仓库>` 是它的工作树设置
+      return {
+        page: "manage",
+        section: MANAGE_SECTIONS.find((one) => one === parts[1]),
+        repo: parts[1] === "repos" ? parts[2] : undefined,
+      };
     case "ssh":
       // `/ssh/new?group=<分组>`、`/ssh/edit/<主机>`、`/ssh/t/<主机>/<n>`（`/files` 是它的文件）
       switch (parts[1]) {
