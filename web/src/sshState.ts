@@ -3,7 +3,7 @@
 import { computed, signal } from "@preact/signals";
 import { ssh_key } from "./core/fr_web";
 import { lang, t, tf } from "./i18n";
-import { account, askTargets, call, connection, core, go, keyed, termSize, tick, via, viaName } from "./state";
+import { askTargets, call, connection, core, go, hostName as currentHost, keyed, termSize, tick } from "./state";
 import { attempt, confirm, fail, input, reason, say } from "./ui";
 
 // ---------- 核心给的 ----------
@@ -198,9 +198,7 @@ interface Saved {
 
 /** 发起连接的这台（网页连着的主机）叫什么。 */
 export function origin(): string {
-  if (via) return viaName();
-  const me = account.value;
-  return me.phase === "in" ? me.me.host : "";
+  return currentHost();
 }
 
 const SCOPE = keyed("kuai.ssh.scope");

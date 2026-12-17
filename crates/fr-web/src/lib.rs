@@ -18,6 +18,7 @@ pub mod git_diff;
 pub mod git_log;
 pub mod git_ops;
 pub mod links;
+pub mod manage;
 pub mod quota;
 pub mod ssh;
 pub mod start;
@@ -241,6 +242,44 @@ impl Host {
     /// 主机上存的那一份（仓库、工作区、预设、名单），原样给界面。
     pub fn store(&self) -> String {
         json(self.board.store())
+    }
+
+    /// 管理此主机的仓库页（[`manage::ReposPage`]）：`filter` 是筛选的键。
+    pub fn repos_page(&self, filter: &str) -> String {
+        json(&self.board.repos_page(filter, self.online))
+    }
+
+    /// 新建工作区：`{id, ops}`，`repo` 给了一并加进去。
+    pub fn workspace_new(&self, name: &str, repo: Option<String>) -> String {
+        json(&self.board.workspace_new(name, repo.as_deref()))
+    }
+
+    /// 工作区改名要发的动作。
+    pub fn workspace_rename(&self, id: &str, name: &str) -> String {
+        json(&self.board.workspace_rename(id, name))
+    }
+
+    /// 删工作区要发的动作；最后一个不能删。
+    pub fn workspace_remove(&self, id: &str) -> Result<String, JsError> {
+        self.board
+            .workspace_remove(id)
+            .map(|ops| json(&ops))
+            .map_err(bad)
+    }
+
+    /// 仓库加进（`on`）、移出工作区要发的动作。
+    pub fn workspace_member(&self, id: &str, repo: &str, on: bool) -> String {
+        json(&self.board.workspace_member(id, repo, on))
+    }
+
+    /// 仓库改名要发的动作（空的、和目录名一样的是去掉名字）。
+    pub fn repo_rename(&self, path: &str, name: &str) -> String {
+        json(&self.board.repo_rename(path, name))
+    }
+
+    /// 仓库从列表里移除要发的动作。
+    pub fn repo_remove(&self, path: &str) -> String {
+        json(&self.board.repo_remove(path))
     }
 
     /// 列表里的这个会话（`TermInfo`）；没有是 `undefined`。

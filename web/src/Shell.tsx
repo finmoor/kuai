@@ -11,6 +11,7 @@ import { t, tf } from "./i18n";
 import { NewPage } from "./New";
 import { announce, badge, type WaitingRow } from "./notify";
 import { SettingsPage } from "./Settings";
+import { ManagePage, ManageSide, manageListing } from "./Manage";
 import { SshPage, SshSide } from "./SshPage";
 import {
   archives,
@@ -85,6 +86,8 @@ export function Shell(props: { me: Me }) {
           <FilesSide at={at} />
         ) : at.page === "ssh" ? (
           <SshSide at={at} />
+        ) : at.page === "manage" ? (
+          <ManageSide at={at} />
         ) : (
           <Side at={at} />
         )}
@@ -105,6 +108,7 @@ function listing(at: Route): boolean {
   if (at.page === "home") return true;
   if (at.page === "git") return !at.repo;
   if (at.page === "files") return !at.path;
+  if (at.page === "manage") return manageListing(at);
   return false;
 }
 
@@ -124,6 +128,8 @@ function pageName(at: Route): string {
       return t("文件");
     case "ssh":
       return "SSH";
+    case "manage":
+      return t("管理此主机");
     default:
       return "";
   }
@@ -174,13 +180,23 @@ function TitleBar(props: { me: Me; login: string }) {
                 }
               />
             ))}
+            <div class="psep" />
+            <Item
+              icon="gear"
+              text={t("管理此主机")}
+              on={route.value.page === "manage"}
+              onClick={() => {
+                close();
+                go("/manage");
+              }}
+            />
           </>
         )}
       </Popup>
       <div class="ptabs">
         {/* 窄屏只有当前页带文字 */}
         <button
-          class={`ptab ${["git", "files", "ssh"].includes(route.value.page) ? "" : "on"}`}
+          class={`ptab ${["git", "files", "ssh", "manage"].includes(route.value.page) ? "" : "on"}`}
           title={t("会话")}
           onClick={() => go("/")}
         >
@@ -482,6 +498,8 @@ function Main(props: { at: Route; me: Me }) {
       return <FilesPage at={at} />;
     case "ssh":
       return <SshPage at={at} />;
+    case "manage":
+      return <ManagePage at={at} />;
     default:
       return (
         <div class="empty home">

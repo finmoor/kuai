@@ -800,7 +800,7 @@ impl Board {
         }
     }
 
-    fn same(&self, a: &str, b: &str) -> bool {
+    pub(crate) fn same(&self, a: &str, b: &str) -> bool {
         self.norm(a) == self.norm(b)
     }
 

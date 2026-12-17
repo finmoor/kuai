@@ -123,6 +123,8 @@ interface Input {
   action: string;
   /** 输的是密码：不显示 */
   secret?: boolean;
+  /** 空着时的提示 */
+  placeholder?: string;
   done: (value: string | null) => void;
 }
 
@@ -262,6 +264,7 @@ export function Modal() {
             // 类型定义按 type 分了几种，写成变量就对不上：都当文本框的属性
             type={(now.secret ? "password" : "text") as "text"}
             autocomplete="off"
+            placeholder={now.placeholder}
             value={text}
             ref={autofocus}
             onInput={(event) => setText(event.currentTarget.value)}

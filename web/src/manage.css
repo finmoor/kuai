@@ -1,0 +1,57 @@
+/* 管理此主机 */
+.mside .mh { margin: 4px 10px 8px; font-size: 12.5px; font-weight: 400; color: var(--mute); }
+.mpg { max-width: 1100px; }
+
+/* 仓库：工作区筛选 */
+.mchips { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+.mchip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; border-radius: 14px; border: 1px solid var(--line); font-size: 13px; color: var(--mute); }
+.mchip:hover { background: var(--hover); }
+.mchip.on { background: var(--sel); color: var(--fg); border-color: transparent; }
+.mchip .n { font-size: 12px; color: var(--dim); }
+.mchips .sp { flex: 1; }
+
+/* 仓库：一行 */
+.mrow { cursor: default; }
+.mrow:hover { background: var(--hover); }
+.mrow .mname { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
+.mrow .mname > svg { width: 16px; height: 16px; color: var(--mute); flex: none; }
+.mrow .mname .tx { min-width: 0; display: flex; flex-direction: column; line-height: 1.35; padding: 6px 0; }
+.mrow .mname b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+.mrow .mname small { font: 12px var(--mono); color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
+.mrow .mws { flex: none; max-width: 180px; display: flex; }
+.mrow .mterm { width: 52px; flex: none; display: flex; }
+.mrow .mbr { width: 150px; flex: none; display: inline-flex; align-items: center; gap: 6px; color: var(--mute); font-size: 12.5px; overflow: hidden; }
+.mrow .mbr > svg { width: 13px; height: 13px; flex: none; }
+.mrow .mch { width: 80px; flex: none; color: var(--mute); font-size: 12.5px; }
+.mrow .mact { flex: none; display: inline-flex; gap: 2px; visibility: hidden; }
+.mrow:hover .mact, .mrow .mact:focus-within { visibility: visible; }
+.wtag { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; height: 24px; padding: 0 8px; border-radius: 6px; font-size: 12px; color: var(--mute); background: var(--hover); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wtag > svg { width: 12px; height: 12px; flex: none; }
+.wtag:hover, .wtag.on { color: var(--fg); background: var(--sel); }
+.wtag.add { background: none; border: 1px dashed var(--line2); visibility: hidden; }
+.mrow:hover .wtag.add, .wtag.add.on { visibility: visible; }
+
+@media (max-width: 760px) {
+  .mrow .mws, .mrow .mch { display: none; }
+  .mrow .mbr { width: 96px; }
+  .mrow .mact { visibility: visible; }
+}
+
+/* 主机上的目录浏览 */
+.dbr-go { display: flex; gap: 8px; align-items: center; }
+.dbr-go .field { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12.5px; }
+.dbr-list { margin-top: 10px; height: min(340px, calc(100vh - 320px)); min-height: 140px; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; padding: 4px; }
+.dbr-row { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 8px; border-radius: 7px; font-size: 13.5px; text-align: left; }
+button.dbr-row:hover, .dbr-row:hover { background: var(--hover); }
+.dbr-row .cbx { width: 13px; flex: none; }
+.dbr-row .field { flex: 1; height: 26px; }
+.dbr-row.hid .nm { color: var(--mute); }
+.dbr-row > svg, .dbr-in > svg { width: 15px; height: 15px; color: var(--mute); flex: none; }
+.dbr-in { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 100%; text-align: left; }
+.dbr-in .nm, .dbr-row .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbr-repo { font-size: 11.5px; color: var(--ok); flex: none; }
+.dbr-none { padding: 24px; text-align: center; color: var(--dim); font-size: 13px; }
+.dbr-hint { margin: 10px 2px 0; min-height: 18px; font-size: 12.5px; color: var(--mute); white-space: pre-wrap; }
+.dbr-hint.bad { color: var(--del); } .dbr-hint.ok { color: var(--ok); }
+.dbr-act { flex-wrap: wrap; align-items: center; margin-top: 14px; }
+.dbr-act .sp { flex: 1; }

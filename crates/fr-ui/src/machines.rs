@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use fr_channel::Connection;
 use fr_core::i18n::tr;
-use fr_core::store::{Op, RepoRef, Store, Workspace};
+use fr_core::store::{Op, RepoRef, Store, Workspace, new_workspace_id, unique_name};
 use fr_core::tf;
 use futures::StreamExt as _;
 use gpui_kit::*;
@@ -427,22 +427,6 @@ impl Identities<'_> {
         }
         keys
     }
-}
-
-/// 名字去掉首尾空白；空的话叫「工作区」；和已有的重了就加上 2、3……
-pub(crate) fn unique_name<'a>(name: &str, existing: impl Iterator<Item = &'a str>) -> String {
-    let base = match name.trim() {
-        "" => tr("工作区"),
-        name => name,
-    };
-    let existing: Vec<&str> = existing.collect();
-    if !existing.contains(&base) {
-        return base.to_string();
-    }
-    (2..)
-        .map(|n| format!("{base} {n}"))
-        .find(|candidate| !existing.contains(&candidate.as_str()))
-        .unwrap_or_else(|| base.to_string())
 }
 
 fn now_millis() -> u64 {
@@ -1884,23 +1868,12 @@ impl AppState {
     }
 }
 
-/// 新工作区的 id：`w` 加毫秒数，同一毫秒里重了就往后加。
-pub(crate) fn new_workspace_id(store: &Store) -> String {
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    (millis..)
-        .map(|n| format!("w{n}"))
-        .find(|id| !store.workspaces.iter().any(|w| w.id == *id))
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     // 不能 `use super::*`：gpui_kit 里也有个叫 test 的属性宏，会盖住标准库的 #[test]
     use super::{
         Identities, LOCAL, Machine, WorkspaceKey, changed_routes, machine_of, member_entry,
-        member_ref, merge_ops, migration_ops, new_workspace_id, split_relay, unique_name,
+        member_ref, merge_ops, migration_ops, split_relay,
     };
     use crate::settings::{Front, RepoEntry, Settings};
     use fr_core::store::{Op, RepoRef, Store, Workspace};
@@ -2259,31 +2232,6 @@ mod tests {
         assert_eq!(split_relay("sa"), None);
         assert_eq!(machine_of(&relayed), "sa>sb");
         assert_eq!(machine_of(&entry(None, "x")), LOCAL);
-    }
-
-    #[test]
-    fn 工作区的名字不重复() {
-        let existing = ["默认", "工作", "工作 2"];
-        assert_eq!(unique_name(" 新的 ", existing.iter().copied()), "新的");
-        assert_eq!(unique_name("工作", existing.iter().copied()), "工作 3");
-        assert_eq!(unique_name("  ", existing.iter().copied()), "工作区");
-    }
-
-    #[test]
-    fn 新工作区的_id_不和已有的重() {
-        let mut store = Store::default();
-        let first = new_workspace_id(&store);
-        assert!(first.starts_with('w'));
-        store
-            .apply(
-                &[fr_core::store::Op::AddWorkspace {
-                    id: first.clone(),
-                    name: "a".into(),
-                }],
-                false,
-            )
-            .unwrap();
-        assert_ne!(new_workspace_id(&store), first);
     }
 
     #[test]

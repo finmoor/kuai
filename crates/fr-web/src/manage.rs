@@ -1,0 +1,307 @@
+//! 「管理此主机」的仓库页：主机上登记的仓库、工作区筛选、所属工作区、改名、移除（同电脑版
+//! `fr-app/src/manager.rs` 的「仓库」一节）。写都走 `state.apply`：这里只拼动作，界面去调。
+
+use anyhow::{Result, bail};
+use fr_core::i18n::tr;
+use fr_core::store::{Op, RepoRef, new_workspace_id, unique_name};
+use serde::Serialize;
+
+use crate::board::{Board, GroupKind};
+
+/// 筛选里「未加入工作区」的键。
+pub const UNBOUND: &str = "-";
+
+#[derive(Debug, Serialize)]
+pub struct ReposPage {
+    /// 登记的仓库数
+    pub total: usize,
+    /// 「全部」、各工作区、有工作区时的「未加入」
+    pub filters: Vec<Filter>,
+    /// 筛过的
+    pub rows: Vec<RepoRow>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Filter {
+    /// 空的是「全部」，[`UNBOUND`] 是「未加入」，别的是工作区 id
+    pub key: String,
+    pub name: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RepoRow {
+    /// 登记的写法
+    pub path: String,
+    /// 显示的名字：起了名字的用名字，没起是目录名
+    pub name: String,
+    /// 目录名（改名框留空时用它）
+    pub dir: String,
+    /// 起了名字
+    pub named: bool,
+    /// 所在的工作区（这台主机上的），按工作区的先后
+    pub workspaces: Vec<WorkspaceRef>,
+    /// 开着的终端（不算对话、定时任务）
+    pub terms: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkspaceRef {
+    pub id: String,
+    pub name: String,
+}
+
+/// 新建工作区：起好的 id 和要发的动作。
+#[derive(Debug, Serialize)]
+pub struct Made {
+    pub id: String,
+    pub ops: Vec<Op>,
+}
+
+impl Board {
+    /// 仓库页：`filter` 是 [`Filter::key`]。工作区没了的筛选当「全部」。
+    pub fn repos_page(&self, filter: &str, online: bool) -> ReposPage {
+        let store = self.store();
+        let repos: Vec<&String> = {
+            let mut seen: Vec<&String> = Vec::new();
+            // 主机上同一个仓库登记了两次的只列一次
+            for repo in &store.repos {
+                if !seen.iter().any(|known| self.same(known, repo)) {
+                    seen.push(repo);
+                }
+            }
+            seen
+        };
+        let terms = self.terms_by_repo(online);
+        let rows: Vec<RepoRow> = (repos.iter())
+            .map(|path| {
+                let workspaces = (store.workspaces.iter())
+                    .filter(|ws| ws.repos.iter().any(|r| self.is_local(r, path)))
+                    .map(|ws| WorkspaceRef {
+                        id: ws.id.clone(),
+                        name: ws.name.clone(),
+                    })
+                    .collect();
+                let terms = (terms.iter())
+                    .filter(|(key, _)| self.same(key, path))
+                    .map(|(_, n)| *n)
+                    .sum();
+                RepoRow {
+                    name: self.name_of(GroupKind::Repo, path),
+                    dir: dir_name(path),
+                    named: (store.names.iter()).any(|(key, _)| self.same(key, path)),
+                    path: path.to_string(),
+                    workspaces,
+                    terms,
+                }
+            })
+            .collect();
+        let mut filters = vec![Filter {
+            key: String::new(),
+            name: tr("全部").to_string(),
+            count: rows.len(),
+        }];
+        for ws in &store.workspaces {
+            filters.push(Filter {
+                key: ws.id.clone(),
+                name: ws.name.clone(),
+                count: (rows.iter())
+                    .filter(|row| row.workspaces.iter().any(|w| w.id == ws.id))
+                    .count(),
+            });
+        }
+        if !store.workspaces.is_empty() {
+            filters.push(Filter {
+                key: UNBOUND.to_string(),
+                name: tr("未加入").to_string(),
+                count: rows.iter().filter(|row| row.workspaces.is_empty()).count(),
+            });
+        }
+        let known = filters.iter().any(|f| f.key == filter);
+        let rows = (rows.into_iter())
+            .filter(|row| match filter {
+                _ if !known => true,
+                "" => true,
+                UNBOUND => row.workspaces.is_empty(),
+                id => row.workspaces.iter().any(|w| w.id == id),
+            })
+            .collect();
+        ReposPage {
+            total: repos.len(),
+            filters,
+            rows,
+        }
+    }
+
+    /// 新建工作区（名字重了加数字），`repo` 给了一并加进去。
+    pub fn workspace_new(&self, name: &str, repo: Option<&str>) -> Made {
+        let store = self.store();
+        let id = new_workspace_id(store);
+        let name = unique_name(name, store.workspaces.iter().map(|w| w.name.as_str()));
+        let mut ops = vec![Op::AddWorkspace {
+            id: id.clone(),
+            name,
+        }];
+        if let Some(repo) = repo {
+            ops.push(Op::AddToWorkspace {
+                id: id.clone(),
+                repo: RepoRef::local(repo),
+            });
+        }
+        Made { id, ops }
+    }
+
+    /// 工作区改名（和别的重了加数字）。
+    pub fn workspace_rename(&self, id: &str, name: &str) -> Vec<Op> {
+        let others = (self.store().workspaces.iter())
+            .filter(|w| w.id != id)
+            .map(|w| w.name.as_str());
+        vec![Op::RenameWorkspace {
+            id: id.to_string(),
+            name: unique_name(name, others),
+        }]
+    }
+
+    /// 删工作区（仓库还在列表里）。最后一个不能删。
+    pub fn workspace_remove(&self, id: &str) -> Result<Vec<Op>> {
+        if self.store().workspaces.len() <= 1 {
+            bail!(tr("无法删除最后一个工作区。"));
+        }
+        Ok(vec![Op::RemoveWorkspace { id: id.to_string() }])
+    }
+
+    /// 仓库加进（`on`）、移出工作区。
+    pub fn workspace_member(&self, id: &str, repo: &str, on: bool) -> Vec<Op> {
+        let (id, repo) = (id.to_string(), RepoRef::local(repo));
+        vec![match on {
+            true => Op::AddToWorkspace { id, repo },
+            false => Op::RemoveFromWorkspace { id, repo },
+        }]
+    }
+
+    /// 仓库改名：空的、和目录名一样的是不要起的名字了。
+    pub fn repo_rename(&self, path: &str, name: &str) -> Vec<Op> {
+        let name = name.trim();
+        let name = (!name.is_empty() && name != dir_name(path)).then(|| name.to_string());
+        vec![Op::RenameRepo {
+            path: path.to_string(),
+            name,
+        }]
+    }
+
+    /// 仓库从列表里移除（工作区里的一并去掉，仓库本身不动）。
+    pub fn repo_remove(&self, path: &str) -> Vec<Op> {
+        vec![Op::RemoveRepo {
+            path: path.to_string(),
+        }]
+    }
+
+    /// 工作区里这台主机上的一个仓库是不是 `path`。
+    fn is_local(&self, repo: &RepoRef, path: &str) -> bool {
+        repo.server.is_none() && self.same(&repo.path, path)
+    }
+
+    /// 各组（按会话的目录）开着的终端数：不算对话会话。
+    fn terms_by_repo(&self, online: bool) -> Vec<(String, usize)> {
+        (self.groups(online).into_iter())
+            .filter(|group| group.kind == GroupKind::Repo)
+            .map(|group| {
+                let n = group.sessions.iter().filter(|row| !row.chat).count();
+                (group.key, n)
+            })
+            .collect()
+    }
+}
+
+/// 路径的最后一段。
+fn dir_name(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let path = path.trim_end_matches('/');
+    path.rsplit('/').next().unwrap_or(path).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use fr_core::store::{Store, Workspace};
+
+    use super::*;
+
+    fn board() -> Board {
+        let mut board = Board::new(None, false);
+        board.set_store(Store {
+            repos: vec!["/work/a".into(), "/work/b".into(), "/work/c/".into()],
+            names: [("/work/b".to_string(), "Bee".to_string())].into(),
+            workspaces: vec![
+                Workspace {
+                    id: "w1".into(),
+                    name: "公司".into(),
+                    repos: vec![RepoRef::local("/work/a"), RepoRef::local("/work/b")],
+                },
+                Workspace {
+                    id: "w2".into(),
+                    name: "个人".into(),
+                    repos: vec![RepoRef {
+                        server: Some("s1".into()),
+                        path: "/work/c".into(),
+                    }],
+                },
+            ],
+            ..Store::default()
+        });
+        board
+    }
+
+    #[test]
+    fn 仓库页_筛选和所属工作区() {
+        let board = board();
+        let page = board.repos_page("", true);
+        let keys: Vec<(&str, usize)> = (page.filters.iter())
+            .map(|f| (f.key.as_str(), f.count))
+            .collect();
+        assert_eq!(keys, [("", 3), ("w1", 2), ("w2", 0), (UNBOUND, 1)]);
+        let b = &page.rows[1];
+        assert_eq!(
+            (b.name.as_str(), b.dir.as_str(), b.named),
+            ("Bee", "b", true)
+        );
+        // 别的主机上同路径的仓库不算这台的
+        assert!(page.rows[2].workspaces.is_empty());
+        assert_eq!(board.repos_page(UNBOUND, true).rows.len(), 1);
+        // 没有的工作区当「全部」
+        assert_eq!(board.repos_page("w9", true).rows.len(), 3);
+    }
+
+    #[test]
+    fn 工作区_重名加数字_最后一个不能删() {
+        let board = board();
+        let made = board.workspace_new("公司", Some("/work/c"));
+        assert!(matches!(&made.ops[0], Op::AddWorkspace { name, .. } if name == "公司 2"));
+        assert_eq!(made.ops.len(), 2);
+        assert!(
+            matches!(&board.workspace_rename("w2", " 公司 ")[0], Op::RenameWorkspace { name, .. } if name == "公司 2")
+        );
+        assert!(board.workspace_remove("w1").is_ok());
+        let mut one = Board::new(None, false);
+        one.set_store(Store {
+            workspaces: vec![Workspace {
+                id: "w1".into(),
+                name: "x".into(),
+                repos: vec![],
+            }],
+            ..Store::default()
+        });
+        assert!(one.workspace_remove("w1").is_err());
+    }
+
+    #[test]
+    fn 仓库改名_空的和目录名一样的是去掉名字() {
+        let board = board();
+        let name = |text: &str| match &board.repo_rename("/work/b", text)[0] {
+            Op::RenameRepo { name, .. } => name.clone(),
+            _ => unreachable!(),
+        };
+        assert_eq!(name(" 蜂 ").as_deref(), Some("蜂"));
+        assert_eq!(name(""), None);
+        assert_eq!(name("b"), None);
+    }
+}
