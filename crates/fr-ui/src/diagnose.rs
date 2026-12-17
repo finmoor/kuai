@@ -442,36 +442,7 @@ fn fill_connected(
     fill_git(&mut steps[layout.git()], &hello.git, hello.os == "windows");
 }
 
-/// 握手报的 git（`git --version` 的输出）在状态里怎么写：「git 2.45.1」，没有 git 是「未找到 git」。
-pub fn git_label(raw: &str) -> String {
-    match raw.trim() {
-        "" => tr("未找到 git").to_string(),
-        raw => format!("git {}", raw.trim_start_matches("git version ")),
-    }
-}
-
-/// 主机上装（`old` 是升级）git 的命令，和它前面那一句（「Debian、Ubuntu 安装命令：」这类）。
-/// Ubuntu 20.04 这类旧系统自带的低于要求，要从 git 官方的 PPA 装；Windows 用 winget。
-pub fn git_command(windows: bool, old: bool) -> (&'static str, &'static str) {
-    match (windows, old) {
-        (false, false) => (
-            tr("Debian、Ubuntu 安装命令："),
-            "sudo apt update && sudo apt install -y git",
-        ),
-        (false, true) => (
-            tr("Ubuntu 升级命令："),
-            "sudo add-apt-repository -y ppa:git-core/ppa && sudo apt update && sudo apt install -y git",
-        ),
-        (true, false) => (
-            tr("Windows 安装命令："),
-            "winget install --id Git.Git -e --source winget",
-        ),
-        (true, true) => (
-            tr("Windows 升级命令："),
-            "winget upgrade --id Git.Git -e --source winget",
-        ),
-    }
-}
+pub use fr_core::git::{install_command as git_command, label as git_label};
 
 /// 主机上的 git：`raw` 是 `git --version` 的输出，空的是没找到 git。没有、太旧时下面给出这台主机的
 /// 系统用的安装命令（[`git_command`]），不只说「版本过低」。

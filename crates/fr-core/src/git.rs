@@ -1,5 +1,6 @@
 //! 执行 git 命令。
 
+use crate::i18n::tr;
 use crate::tf;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -86,6 +87,37 @@ pub fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
 
 /// Kuai 要的最低 git 版本：提交详情用的 `show --diff-merges`（2.31）。用到的还有 `merge
 /// --autostash`（2.27）、`stash push --pathspec-from-file`（2.26）。工作树清单的 `-z` 要 2.36，
+/// 握手报的 git（`git --version` 的输出）在状态里怎么写：「git 2.45.1」，没有 git 是「未找到 git」。
+pub fn label(raw: &str) -> String {
+    match raw.trim() {
+        "" => tr("未找到 git").to_string(),
+        raw => format!("git {}", raw.trim_start_matches("git version ")),
+    }
+}
+
+/// 主机上装（`old` 是升级）git 的命令，和它前面那一句（「Debian、Ubuntu 安装命令：」这类）。
+/// Ubuntu 20.04 这类旧系统自带的低于要求，要从 git 官方的 PPA 装；Windows 用 winget。
+pub fn install_command(windows: bool, old: bool) -> (&'static str, &'static str) {
+    match (windows, old) {
+        (false, false) => (
+            tr("Debian、Ubuntu 安装命令："),
+            "sudo apt update && sudo apt install -y git",
+        ),
+        (false, true) => (
+            tr("Ubuntu 升级命令："),
+            "sudo add-apt-repository -y ppa:git-core/ppa && sudo apt update && sudo apt install -y git",
+        ),
+        (true, false) => (
+            tr("Windows 安装命令："),
+            "winget install --id Git.Git -e --source winget",
+        ),
+        (true, true) => (
+            tr("Windows 升级命令："),
+            "winget upgrade --id Git.Git -e --source winget",
+        ),
+    }
+}
+
 /// 更老的按行读（Ubuntu 22.04 自带 2.34），见 [`crate::worktree::has_nul`]。
 pub const MIN_VERSION: (u32, u32, u32) = (2, 31, 0);
 

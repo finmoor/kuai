@@ -41,8 +41,14 @@ export interface Server {
   disabled?: boolean;
 }
 
+/** 提问是替哪台问的：`target` 是要连的那台的 id，`names` 是名单里各台的名字（另开的连接用，见 [`openOn`]）。 */
+interface AskWho {
+  target: string;
+  names: Map<string, string>;
+}
+
 /** 连另一台时 kuaid 问的：密码、口令、要不要信任主机密钥。 */
-async function asked(conn: Conn, ask: Ask): Promise<void> {
+async function asked(conn: Conn, ask: Ask, who?: AskWho): Promise<void> {
   if (ask.kind === "host_key") {
     const ok = await confirm({
       title: t("确认主机密钥"),
@@ -67,7 +73,9 @@ async function asked(conn: Conn, ask: Ask): Promise<void> {
   const sshTarget = askTargets.get(ask.request);
   const host = !ask.server
     ? ""
-    : sshHost
+    : who
+      ? tf(ask.server === who.target ? "主机：{name}" : "跳板机：{name}", { name: who.names.get(ask.server) ?? ask.server })
+      : sshHost
       ? tf(!sshTarget || sshTarget === sshHost.id ? "主机：{name}" : "跳板机：{name}", { name: sshHost.name })
       : ask.server === target
         ? tf("主机：{name}", { name: viaName() })
@@ -123,6 +131,8 @@ export interface SessionGroup {
 export interface Hello {
   version: string;
   build: string;
+  /** `git --version` 的输出；没有 git 是空的 */
+  git: string;
   os: string;
   home: string;
   machine: string;
@@ -401,7 +411,10 @@ export function see(id: string): void {
   bump();
 }
 
-async function connect(attempt: number): Promise<void> {
+/** 这一次连上用了多久（毫秒）。 */
+export let connectMs = 0;
+
+async function connect(attempt: number, redial = false): Promise<void> {
   window.clearTimeout(retry);
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   let next: Conn;
@@ -419,13 +432,15 @@ async function connect(attempt: number): Promise<void> {
   try {
     next.onAsk = (ask) => void asked(next, ask);
     next.onDown = (message) => (failure.value = message);
+    const began = performance.now();
     const shook = await next.call<Hello>("hello", {
       api: 1,
       client: `kuai-web/${__VERSION__}`,
       lang: lang.value,
       // 经登录的这台连它名单里的另一台；重连时不再问密码（要问的失败，等人点「立即重试」）
-      ...(via ? { host: via, quiet: attempt > 1 } : {}),
+      ...(via ? { host: via, quiet: attempt > 1, ...(redial ? { redial: true } : {}) } : {}),
     });
+    connectMs = Math.round(performance.now() - began);
     if (hello && (hello.version !== shook.version || hello.build !== shook.build)) {
       updated.value = shook.version;
     }
@@ -469,14 +484,21 @@ function lost(attempt: number): void {
   retry = window.setTimeout(() => void connect(attempt + 1), delay);
 }
 
-/** 马上再连一次（横幅上的「立即重试」）：人点的，要密码就问。 */
-export function reconnect(): void {
+/** 马上再连一次（横幅上的「立即重试」）：人点的，要密码就问。`redial`：到主机的 ssh 也重新建（「重新连接」）。 */
+export function reconnect(redial = false): void {
   held.value = false;
+  window.clearTimeout(retry);
+  // 连着的（「重新连接」）：关掉旧的，不让它的断开再排一次重连
+  if (conn) {
+    conn.onClose = null;
+    conn.close();
+    conn = null;
+    host?.set_online(false);
+  }
   link.value = { phase: "connecting" };
-  void connect(1);
+  void connect(1, redial);
 }
 
-/** 这台主机名单里的主机（经它能连的）。 */
 /**
  * 另一台主机（`chain`：经登录的这台连的那台，`a>b` 是再经 a；空的是登录的这台）存的主机状态：另开一条连接
  * 问一次、问完关掉。要输密码、确认主机密钥的不问，直接报错。
@@ -508,12 +530,38 @@ export function otherHosts(): { chain: string; name: string }[] {
   return via ? [{ chain: "", name: login }, ...listed] : listed;
 }
 
-export const servers = computed<Server[]>(() => {
+/** 这台主机名单里的主机，停用的也在。 */
+export const allServers = computed<Server[]>(() => {
   void tick.value;
   if (!host) return [];
   const store = JSON.parse(host.store()) as { servers?: Server[] };
-  return (store.servers ?? []).filter((server) => !server.disabled);
+  return store.servers ?? [];
 });
+
+/** 经这台能连的主机（名单里没停用的）。 */
+export const servers = computed<Server[]>(() => allServers.value.filter((server) => !server.disabled));
+
+/**
+ * 另开一条连接到 `chain`（经登录的这台连的那台，`a>b` 是再经 a；空的是登录的这台），提问照常弹框。用完
+ * `close`。「管理此主机 → 连接」用它改上一台主机名单里的这一台。
+ */
+export async function openOn(chain: string, who?: AskWho): Promise<{ conn: Conn; hello: Hello }> {
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  const other = await Conn.open(`${scheme}://${location.host}/ws`);
+  other.onAsk = (ask) => void asked(other, ask, who);
+  try {
+    const shook = await other.call<Hello>("hello", {
+      api: 1,
+      client: `kuai-web/${__VERSION__}`,
+      lang: lang.value,
+      ...(chain ? { host: chain } : {}),
+    });
+    return { conn: other, hello: shook };
+  } catch (err) {
+    other.close();
+    throw err;
+  }
+}
 
 /** 启动：装好核心，看登录着没有，登录着就连。 */
 export async function start(): Promise<void> {

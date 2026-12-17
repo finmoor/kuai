@@ -12,8 +12,10 @@ import { NewPage } from "./New";
 import { announce, badge, type WaitingRow } from "./notify";
 import { SettingsPage } from "./Settings";
 import { ManagePage, ManageSide, manageListing } from "./Manage";
+import { AddHostDialog } from "./ManageConn";
 import { SshPage, SshSide } from "./SshPage";
 import {
+  allServers,
   archives,
   call,
   core,
@@ -28,7 +30,6 @@ import {
   route,
   rowOf,
   see,
-  servers,
   sessionInfo,
   switchHost,
   tasks,
@@ -137,7 +138,9 @@ function pageName(at: Route): string {
 
 function TitleBar(props: { me: Me; login: string }) {
   const live = link.value.phase === "live";
-  const others = live ? servers.value : [];
+  // 停用的也列（灰着）：点进它的「连接」页启用
+  const others = live ? allServers.value : [];
+  const [adding, setAdding] = useState(false);
   return (
     <div class="tb">
       <Popup
@@ -174,12 +177,26 @@ function TitleBar(props: { me: Me; login: string }) {
                 key={server.id}
                 icon="server"
                 text={server.name || server.destination}
-                note={server.name ? server.destination : undefined}
-                onClick={() =>
-                  switchHost(via ? `${via}>${server.id}` : server.id, server.name || server.destination)
-                }
+                note={server.disabled ? t("已停用") : server.name ? server.destination : undefined}
+                dim={server.disabled}
+                onClick={() => {
+                  const chain = via ? `${via}>${server.id}` : server.id;
+                  const name = server.name || server.destination;
+                  if (!server.disabled) return switchHost(chain, name);
+                  sessionStorage.setItem(`kuai.host:${chain}`, name);
+                  location.assign(`/h/${encodeURIComponent(chain)}/manage/conn`);
+                }}
               />
             ))}
+            <Item
+              icon="plus"
+              text={t("添加主机…")}
+              disabled={!live}
+              onClick={() => {
+                close();
+                setAdding(true);
+              }}
+            />
             <div class="psep" />
             <Item
               icon="gear"
@@ -193,6 +210,7 @@ function TitleBar(props: { me: Me; login: string }) {
           </>
         )}
       </Popup>
+      {adding && <AddHostDialog onClose={() => setAdding(false)} />}
       <div class="ptabs">
         {/* 窄屏只有当前页带文字 */}
         <button
@@ -247,7 +265,7 @@ function Banner() {
         <span class="why" title={failure.value}>
           {failure.value}
         </span>
-        <button class="btn" onClick={reconnect}>
+        <button class="btn" onClick={() => reconnect()}>
           {t("立即重试")}
         </button>
       </div>
@@ -258,7 +276,7 @@ function Banner() {
       <div class="banner">
         <i class="spin" />
         {tf("连接已断开 · 正在重新连接… 第 {n} 次", { n: state.attempt })}
-        <button class="btn" onClick={reconnect}>
+        <button class="btn" onClick={() => reconnect()}>
           {t("立即重试")}
         </button>
       </div>

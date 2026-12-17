@@ -2677,6 +2677,7 @@ version = "2.20.0"
 dependencies = [
  "anyhow",
  "fr-core",
+ "qrcode",
  "serde",
  "serde_json",
  "similar",

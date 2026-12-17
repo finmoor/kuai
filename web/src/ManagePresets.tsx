@@ -454,7 +454,7 @@ function PresetForm(props: { draft: Preset; onClose: () => void }) {
             <small>{view.program_hint}</small>
           </div>
           {view.config_var && (
-            <div class="dfield grow">
+            <div class="dfield pgrow">
               <span>
                 {t("配置目录")} <code>{view.config_var}</code>
               </span>

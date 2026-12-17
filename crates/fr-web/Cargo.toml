@@ -22,5 +22,7 @@ serde_json.workspace = true
 web-time = "1"
 # 行内差异（同 fr-git）
 similar = "2"
+# 登录码的二维码（同 fr-app）
+qrcode = { version = "0.14", default-features = false }
 # 版本要和打包时用的 wasm-bindgen 命令行一致
 wasm-bindgen = "=0.2.130"

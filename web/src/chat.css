@@ -1,7 +1,8 @@
 /* 小件：提示、对话框、菜单 */
 .toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 30; display: flex; align-items: center; gap: 10px; max-width: min(560px, calc(100vw - 32px)); padding: 10px 16px; border-radius: 10px; background: var(--pop); border: 1px solid var(--line2); box-shadow: var(--shadow); font-size: 13.5px; line-height: 1.5; cursor: pointer; }
 .toast svg { color: var(--warn); }
-.dim { position: fixed; z-index: 20; }
+/* 对话框比窗口高时整层滚动（不裁掉对话框里的弹出菜单），放不下时顶部对齐 */
+.dim { position: fixed; z-index: 20; overflow-y: auto; padding: 16px; place-items: safe center; }
 .dlg { max-width: calc(100vw - 32px); }
 .dlg.wide { width: 720px; }
 .dlg h3 { align-items: flex-start; gap: 12px; line-height: 1.4; }

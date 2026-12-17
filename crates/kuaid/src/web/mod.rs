@@ -174,9 +174,12 @@ impl Web {
         }
         let (code, expires) = self.auth.new_code()?;
         let shown = fr_core::web::code_shown(&code);
-        let url = match self.state.locked().listening {
-            Some(port) => format!("http://localhost:{port}/#k={shown}"),
-            None => String::new(),
+        // 设了外部地址（经反向代理访问）用它：别的电脑、手机打开的是它，不是它们自己的 localhost
+        let origin = self.auth.settings().origin;
+        let url = match (origin.is_empty(), self.state.locked().listening) {
+            (false, _) => format!("{}/#k={shown}", origin.trim_end_matches('/')),
+            (true, Some(port)) => format!("http://localhost:{port}/#k={shown}"),
+            (true, None) => String::new(),
         };
         Ok(Code {
             code: shown,
