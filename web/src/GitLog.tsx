@@ -1,11 +1,13 @@
 // 所有提交：上面是提交图和列表（只画看得见的那几行），下面是选中提交的说明、文件和改动。
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { Diff } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { current, gitUrl, head, type DiffView, type FileView } from "./gitState";
+import { current, gitUrl, head, repoPath } from "./gitState";
 import { checkoutBranch, checkoutCommit, cherryPick, currentName, newBranch, newTag, rebase, reset, revert } from "./gitActions";
-import { Badge, DiffBody, DiffHead, SplitToggle, statusLetter, useSplit } from "./GitDiff";
+import { FileDiffCard, FileRow, sidesOf, type Changed, type End } from "./GitFileDiff";
+import { blameUrl, fileHistoryUrl, restoreFile } from "./gitHistory";
+import { FilePicker } from "./GitFilePicker";
+import { compareItems } from "./GitCompare";
 import { connection, generation, go, narrow } from "./state";
 import { Item, menu, menuAt, Popup, reason, type MenuEntry } from "./ui";
 import { commitWebItems } from "./gitWeb";
@@ -150,6 +152,8 @@ function commitMenu(row: LogRow, web: MenuEntry[] = []): MenuEntry[] {
     { text: t("保留改动，不暂存（mixed）…"), sub: true, run: () => void reset(row.id, "mixed") },
     { text: t("丢弃所有改动（hard）…"), sub: true, danger: true, run: () => void reset(row.id, "hard") },
     { text: tf("将 {cur} 变基到此提交…", { cur }), run: () => void rebase(row.id, row.short) },
+    { sep: true },
+    ...compareItems(repoPath.value, { rev: row.id, kind: "commit" }),
     ...web,
     { sep: true },
     { text: t("复制哈希"), icon: "copy", run: () => void navigator.clipboard?.writeText(row.id) },
@@ -162,8 +166,10 @@ function stashRowMenu(row: LogRow): MenuEntry[] {
   return [{ text: t("复制哈希"), icon: "copy", run: () => void navigator.clipboard?.writeText(row.id) }];
 }
 
-export function HistoryPane(props: { path: string; commit?: string }) {
-  const { path } = props;
+/** 所有提交；`file` 给了是文件历史（只列改了它的提交）。 */
+export function HistoryPane(props: { path: string; commit?: string; file?: string }) {
+  const { path, file } = props;
+  const [picking, setPicking] = useState(false);
   const [look, setLook] = useState<Look>(savedLook);
   const [rows, setRows] = useState<LogRow[]>([]);
   const [lanes, setLanes] = useState(1);
@@ -193,9 +199,10 @@ export function HistoryPane(props: { path: string; commit?: string }) {
     return {
       ...(refs ? { refs } : {}),
       ...(look.first_parent ? { first_parent: true } : {}),
-      ...(look.stashes && look.scope === "all" ? { stashes: true } : {}),
+      ...(look.stashes && look.scope === "all" && !file ? { stashes: true } : {}),
+      ...(file ? { file } : {}),
     };
-  }, [look, now?.upstream]);
+  }, [look, now?.upstream, file]);
 
   /** 读一页接在后面；`reset` 是从头读（读到和原来一样多）。 */
   const load = async (reset: boolean, least = PAGE): Promise<void> => {
@@ -281,7 +288,7 @@ export function HistoryPane(props: { path: string; commit?: string }) {
     if (selected >= 0) reveal(selected);
   }, [selected, props.commit]);
 
-  const pick = (row: LogRow) => go(gitUrl(path, `/commit/${row.id}`), !!props.commit);
+  const pick = (row: LogRow) => go(file ? fileHistoryUrl(path, file, row.id) : gitUrl(path, `/commit/${row.id}`), !!props.commit);
   const jump = async (index: number) => {
     if (index >= rows.length) await load(false, index - rows.length + 50);
     want.current = index;
@@ -324,7 +331,7 @@ export function HistoryPane(props: { path: string; commit?: string }) {
     // Esc：不看哪个提交了，列表占满
     if (event.key === "Escape" && props.commit) {
       event.preventDefault();
-      go(gitUrl(path, "/log"), true);
+      go(file ? fileHistoryUrl(path, file) : gitUrl(path, "/log"), true);
       return;
     }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -356,6 +363,24 @@ export function HistoryPane(props: { path: string; commit?: string }) {
   const row = rows[selected];
   return (
     <div class={`hcol ${row ? "has-commit" : ""}`}>
+      {file && (
+        <div class="fhist">
+          <Icon name="clock" />
+          <b>{file.endsWith("/") ? t("目录历史") : t("文件历史")}</b>
+          <span class="fp" title={file}>
+            {file}
+          </span>
+          <span class="sp" />
+          {!file.endsWith("/") && (
+            <button class="btn" onClick={() => go(blameUrl(path, file))}>
+              {t("逐行追溯")}
+            </button>
+          )}
+          <button class="btn" onClick={() => go(gitUrl(path, "/log"))}>
+            {t("返回所有提交")}
+          </button>
+        </div>
+      )}
       <div class="hbar">
         <label class="f">
           <Icon name="search" />
@@ -379,6 +404,12 @@ export function HistoryPane(props: { path: string; commit?: string }) {
           <span class="by">{t("说明、作者、哈希")}</span>
         </label>
         <span class="sp" />
+        {!file && (
+          <button class="o" title={t("查看文件历史或逐行追溯")} onClick={() => setPicking(true)}>
+            <Icon name="clock" />
+            <span class="lb">{t("文件历史…")}</span>
+          </button>
+        )}
         <Popup
           button={(on, toggle) => (
             <button class={`o ${on ? "on" : ""}`} onClick={toggle}>
@@ -482,7 +513,8 @@ export function HistoryPane(props: { path: string; commit?: string }) {
           </button>
         )}
       </div>
-      {row && (open || narrow.value) && <Detail key={row.id} path={path} row={row} />}
+      {row && (open || narrow.value) && <Detail key={row.id} path={path} row={row} focus={file} />}
+      {picking && <FilePicker repo={path} onClose={() => setPicking(false)} />}
     </div>
   );
 }
@@ -498,22 +530,30 @@ interface Commit {
   message: string;
 }
 
-interface Changed {
-  path: string;
-  old_path?: string;
-  status: string;
-  added?: number;
-  removed?: number;
+/** 提交详情里改动的文件的右键菜单：文件历史、逐行追溯这个版本（删掉的追溯删除前的）、恢复、复制路径。 */
+export function commitFileMenu(path: string, id: string, parent: string | undefined, file: Changed): MenuEntry[] {
+  const deleted = file.status === "deleted";
+  return [
+    { text: t("文件历史"), icon: "clock", run: () => go(fileHistoryUrl(path, file.path)) },
+    {
+      text: deleted ? t("逐行追溯删除前的版本") : t("逐行追溯此版本"),
+      disabled: deleted && !parent,
+      run: () => go(blameUrl(path, deleted ? (file.old_path ?? file.path) : file.path, deleted ? parent : id)),
+    },
+    { sep: true },
+    ...(deleted ? [] : [{ text: t("恢复到此提交中的版本…"), run: () => void restoreFile(path, file.path, id, false) } as MenuEntry]),
+    { text: t("恢复到此提交之前的版本…"), run: () => void restoreFile(path, file.path, id, true) },
+    { sep: true },
+    { text: t("复制路径"), icon: "copy", run: () => void navigator.clipboard?.writeText(file.path) },
+  ];
 }
 
-/** 下半：选中提交的作者、说明、哈希、改动的文件和选中文件的改动。 */
-function Detail(props: { path: string; row: LogRow }) {
+/** 下半：选中提交的作者、说明、哈希、改动的文件和选中文件的改动。`focus`：文件历史里先选中这个文件。 */
+function Detail(props: { path: string; row: LogRow; focus?: string }) {
   const { path, row } = props;
   const [commit, setCommit] = useState<Commit | null>(null);
   const [files, setFiles] = useState<Changed[] | null>(null);
   const [file, setFile] = useState<string | null>(null);
-  const [shown, setShown] = useState<{ path: string; view: FileView | null; error: string | null } | null>(null);
-  const [split, toggleSplit] = useSplit();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     const live = connection();
@@ -527,7 +567,8 @@ function Detail(props: { path: string; row: LogRow }) {
       (got) => {
         if (gone) return;
         setFiles(got.items);
-        if (!narrow.value) setFile(got.items[0]?.path ?? null);
+        const focus = props.focus && got.items.find((one) => one.path === props.focus || one.old_path === props.focus);
+        if (!narrow.value || focus) setFile(focus ? focus.path : (got.items[0]?.path ?? null));
       },
       () => !gone && setFiles([]),
     );
@@ -536,35 +577,11 @@ function Detail(props: { path: string; row: LogRow }) {
     };
   }, [row.id]);
   const picked = files?.find((one) => one.path === file);
-  useEffect(() => {
-    const live = connection();
-    if (!live || !picked) {
-      setShown(null);
-      return;
-    }
-    let gone = false;
-    const params = {
-      repo: path,
-      to: { commit: row.id },
-      paths: [picked.path, ...(picked.old_path ? [picked.old_path] : [])],
-    };
-    live.fetch("repo.diff", params).then(
-      (got) => {
-        if (gone) return;
-        const core = new Diff(JSON.stringify(params), JSON.stringify(got.result), got.payload);
-        const view = JSON.parse(core.view()) as DiffView;
-        core.free();
-        setShown({ path: picked.path, view: view.files[0] ?? null, error: null });
-      },
-      (err) => !gone && setShown({ path: picked.path, view: null, error: tf("读取改动失败：{err}", { err: reason(err) }) }),
-    );
-    return () => {
-      gone = true;
-    };
-  }, [row.id, picked?.path]);
   const author = commit?.author ?? row.author;
   const [subject, ...rest] = (commit?.message ?? row.subject).trimEnd().split("\n");
   const body = rest.join("\n").trim();
+  const ends = { to: { commit: row.id } as End };
+  const parent = row.parents[0];
   return (
     <div class={`hdet ${file ? "has-file" : ""}`}>
       <div class="hinfo">
@@ -601,57 +618,36 @@ function Detail(props: { path: string; row: LogRow }) {
           <div class="kv">
             <span class="k1">{t("父提交")}</span>
             <span class="v">
-              {row.parents.map((parent) => (
-                <button key={parent} class="lnk" onClick={() => go(gitUrl(path, `/commit/${parent}`), true)}>
-                  {parent.slice(0, 7)}
+              {row.parents.map((one) => (
+                <button key={one} class="lnk" onClick={() => go(gitUrl(path, `/commit/${one}`), true)}>
+                  {one.slice(0, 7)}
                 </button>
               ))}
             </span>
           </div>
         )}
-        <div class="gs">
-          {tf("改动的文件（{files}）", { files: files?.length ?? "…" })}
-        </div>
-        {(files ?? []).map((one) => {
-          const at = one.path.lastIndexOf("/");
-          return (
-            <div
-              key={one.path}
-              class={`gfr ${one.path === file ? "on" : ""}`}
-              title={one.old_path ? `${one.old_path} → ${one.path}` : one.path}
-              onClick={() => setFile(one.path)}
-            >
-              <Badge letter={statusLetter(one.status)} />
-              <span class="nm">{at < 0 ? one.path : one.path.slice(at + 1)}</span>
-              <span class="dir">{at < 0 ? "" : one.path.slice(0, at)}</span>
-              {one.added !== undefined && (
-                <>
-                  <span class="pm plus">+{one.added}</span>
-                  <span class="pm minus">−{one.removed ?? 0}</span>
-                </>
-              )}
-            </div>
-          );
-        })}
+        <div class="gs">{tf("改动的文件（{files}）", { files: files?.length ?? "…" })}</div>
+        {(files ?? []).map((one) => (
+          <FileRow
+            key={one.path}
+            file={one}
+            on={one.path === file}
+            onClick={() => setFile(one.path)}
+            onMenu={(event) => menu(event, commitFileMenu(path, row.id, parent, one))}
+          />
+        ))}
       </div>
       {picked && (
-        <div class="dcard">
-          <DiffHead
-            letter={statusLetter(picked.status)}
-            path={picked.path}
-            oldPath={picked.old_path}
-            added={picked.added}
-            removed={picked.removed}
-            onClose={() => setFile(null)}
-          >
-            <SplitToggle split={split} toggle={toggleSplit} />
-          </DiffHead>
-          <div class={`dview ${split ? "split" : ""}`}>
-            {!shown && <div class="dnote">{tf("正在读取 {id} 的改动…", { id: row.short })}</div>}
-            {shown?.error && <div class="dnote bad">{shown.error}</div>}
-            {shown?.view && shown.path === picked.path && <DiffBody file={shown.view} split={split} />}
-          </div>
-        </div>
+        <FileDiffCard
+          key={`${row.id}:${picked.path}`}
+          repo={path}
+          ends={ends}
+          file={picked}
+          sides={sidesOf(ends, picked, parent)}
+          loading={tf("正在读取 {id} 的改动…", { id: row.short })}
+          onClose={() => setFile(null)}
+          onMenu={(event) => menu(event, commitFileMenu(path, row.id, parent, picked))}
+        />
       )}
     </div>
   );

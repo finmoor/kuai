@@ -148,6 +148,22 @@ pub fn web_port_typed(text: &str, current: u16) -> u16 {
     web_access::port_typed(text, current).unwrap_or(0)
 }
 
+/// 按图片显示改动的文件（图片对比）：浏览器认的类型名；不是图片、SVG（看文本改动）是空的。
+#[wasm_bindgen]
+pub fn image_mime(path: &str) -> String {
+    match fr_core::textfile::classify(path) {
+        fr_core::textfile::Class::Image(fr_core::textfile::ImageKind::Svg) => String::new(),
+        fr_core::textfile::Class::Image(kind) => kind.mime().to_string(),
+        _ => String::new(),
+    }
+}
+
+/// 图片对比最大读多少字节（超过的只写大小）。
+#[wasm_bindgen]
+pub fn image_limit() -> f64 {
+    fr_core::textfile::IMAGE_LIMIT as f64
+}
+
 /// 一次推送推的是什么（「main → origin」）：`push` 是 `repo.push` 的参数，`branch` 是当前分支（空的是分离 HEAD）。
 #[wasm_bindgen]
 pub fn push_summary(push: &str, branch: &str) -> String {

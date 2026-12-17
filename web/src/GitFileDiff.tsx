@@ -1,0 +1,313 @@
+// 一个文件的改动（提交详情、比较、文件历史共用）：文本看补丁；图片（SVG 除外）看新旧两张图，并排、滑动、叠加三种
+// 看法（同电脑版 fr-git/src/repo/image_diff.rs）。
+import type { ComponentChildren } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { Diff, image_limit, image_mime } from "./core/fr_web";
+import { readAll, sizeText } from "./filesState";
+import { Badge, DiffBody, DiffHead, SplitToggle, statusLetter, useSplit } from "./GitDiff";
+import type { DiffView } from "./gitState";
+import { t, tf } from "./i18n";
+import { connection } from "./state";
+import { reason } from "./ui";
+
+/** 改了的一个文件（`repo.diff.files` 的一项）。 */
+export interface Changed {
+  path: string;
+  old_path?: string;
+  status: string;
+  added?: number;
+  removed?: number;
+  /** 未跟踪的（比较时一端是本地修改才有，git 不列，从工作区状态补上） */
+  untracked?: boolean;
+}
+
+/** diff 的一端（`repo.diff`）。 */
+export type End = { commit: string } | "index" | "worktree" | "empty";
+
+/** 改动从哪比到哪：`from` 不给时同主机的默认（提交比它的父提交）。 */
+export interface DiffEnds {
+  from?: End;
+  to: End;
+  merge_base?: boolean;
+  disk?: boolean;
+}
+
+/** 图片的一边从哪读：提交里的、暂存区的、工作区的；没有这一边是 null。 */
+export type Source = { rev: string } | { index: true } | { worktree: true } | null;
+
+/** 照两端推出图片两边从哪读。`base` 是旧的一端实际比的提交（从共同祖先比较时是共同祖先；提交详情是父提交）。 */
+export function sidesOf(ends: DiffEnds, file: Changed, base?: string): { old: Source; new: Source } {
+  const of = (end: End | undefined): Source =>
+    end === undefined ? (base ? { rev: base } : null) : end === "index" ? { index: true } : end === "worktree" ? { worktree: true } : end === "empty" ? null : { rev: end.commit };
+  return {
+    old: file.status === "added" || file.status === "untracked" ? null : of(ends.from),
+    new: file.status === "deleted" ? null : of(ends.to),
+  };
+}
+
+/** 文件的改动卡片：头部（名字、增删数、并排开关、调用方加的按钮）、下面补丁或图片。 */
+export function FileDiffCard(props: {
+  repo: string;
+  ends: DiffEnds;
+  file: Changed;
+  /** 图片两边从哪读（给了才按图片看） */
+  sides?: { old: Source; new: Source };
+  /** 读的时候写什么（「正在读取 abc123 的改动…」） */
+  loading?: string;
+  onClose?: () => void;
+  onMenu?: (event: MouseEvent) => void;
+  children?: ComponentChildren;
+}) {
+  const { repo, ends, file } = props;
+  const [split, toggleSplit] = useSplit();
+  const image = props.sides ? image_mime(file.path) : "";
+  const [shown, setShown] = useState<{ key: string; view: DiffView["files"][number] | null; error: string | null } | null>(null);
+  const key = JSON.stringify([repo, ends, file.path, file.old_path]);
+  useEffect(() => {
+    if (image) return;
+    const live = connection();
+    if (!live) return;
+    let gone = false;
+    const params = { repo, ...ends, paths: [file.path, ...(file.old_path ? [file.old_path] : [])] };
+    live.fetch("repo.diff", params).then(
+      (got) => {
+        if (gone) return;
+        const core = new Diff(JSON.stringify(params), JSON.stringify(got.result), got.payload);
+        const view = JSON.parse(core.view()) as DiffView;
+        core.free();
+        setShown({ key, view: view.files[0] ?? null, error: null });
+      },
+      (err) => !gone && setShown({ key, view: null, error: tf("读取改动失败：{err}", { err: reason(err) }) }),
+    );
+    return () => {
+      gone = true;
+    };
+  }, [key, image]);
+  const current = shown?.key === key ? shown : null;
+  return (
+    <div class="dcard">
+      <div onContextMenu={props.onMenu}>
+        <DiffHead
+          letter={statusLetter(file.status)}
+          path={file.path}
+          oldPath={file.old_path}
+          added={file.added}
+          removed={file.removed}
+          onClose={props.onClose}
+        >
+          {props.children}
+          {!image && <SplitToggle split={split} toggle={toggleSplit} />}
+        </DiffHead>
+      </div>
+      {image && props.sides ? (
+        <ImageDiff repo={repo} path={file.path} oldPath={file.old_path ?? file.path} sides={props.sides} mime={image} />
+      ) : (
+        <div class={`dview ${split ? "split" : ""}`}>
+          {!current && <div class="dnote">{props.loading ?? t("正在读取…")}</div>}
+          {current?.error && <div class="dnote bad">{current.error}</div>}
+          {current && !current.error && !current.view && <div class="dnote">{t("两端没有差异。")}</div>}
+          {current?.view && <DiffBody file={current.view} split={split} />}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------- 图片对比 ----------
+
+interface Picture {
+  url: string;
+  bytes: number;
+  width?: number;
+  height?: number;
+  /** 太大没读 */
+  big?: boolean;
+  error?: string;
+}
+
+/** 读一边的图片；超过上限只回大小。 */
+async function loadPicture(repo: string, path: string, source: Source, mime: string): Promise<Picture | null> {
+  const live = connection();
+  if (!live || !source) return null;
+  const limit = image_limit();
+  try {
+    let bytes: Uint8Array;
+    let size: number;
+    if ("worktree" in source) {
+      const stat = await live.call<{ size: number }>("fs.stat", { repo, path });
+      size = stat.size;
+      if (size > limit) return { url: "", bytes: size, big: true };
+      bytes = await readAll(repo, path, size);
+    } else {
+      const got = await live.fetch("repo.blob.get", {
+        repo,
+        path,
+        ...("rev" in source ? { rev: source.rev } : {}),
+        stage: 0,
+        filters: true,
+        max_bytes: limit,
+      });
+      const result = got.result as { size: number; truncated?: boolean };
+      size = result.size;
+      if (result.truncated) return { url: "", bytes: size, big: true };
+      bytes = got.payload;
+    }
+    return { url: URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime })), bytes: size };
+  } catch (err) {
+    return { url: "", bytes: 0, error: tf("读取图片失败：{err}", { err: reason(err) }) };
+  }
+}
+
+type Mode = "side" | "slide" | "fade";
+const MODE = "kuai.git.imageMode";
+
+function ImageDiff(props: { repo: string; path: string; oldPath: string; sides: { old: Source; new: Source }; mime: string }) {
+  const { repo, path, oldPath, sides, mime } = props;
+  const [pics, setPics] = useState<{ old: Picture | null; new: Picture | null } | null>(null);
+  const [mode, setMode] = useState<Mode>((localStorage.getItem(MODE) as Mode) || "side");
+  const [cut, setCut] = useState(50);
+  const [fade, setFade] = useState(50);
+  const key = JSON.stringify([repo, path, oldPath, sides]);
+  useEffect(() => {
+    let gone = false;
+    setPics(null);
+    let made: Picture[] = [];
+    void Promise.all([loadPicture(repo, oldPath, sides.old, mime), loadPicture(repo, path, sides.new, mime)]).then(([old, fresh]) => {
+      made = [old, fresh].filter((one): one is Picture => !!one);
+      if (gone) made.forEach((one) => one.url && URL.revokeObjectURL(one.url));
+      else setPics({ old, new: fresh });
+    });
+    return () => {
+      gone = true;
+      made.forEach((one) => one.url && URL.revokeObjectURL(one.url));
+    };
+  }, [key]);
+  const pick = (next: Mode) => {
+    localStorage.setItem(MODE, next);
+    setMode(next);
+  };
+  if (!pics) return <div class="dview"><div class="dnote">{t("正在读取图片…")}</div></div>;
+  const { old, new: fresh } = pics;
+  const sized = (pic: Picture) => (pic.width ? `${pic.width} × ${pic.height} · ${sizeText(pic.bytes)}` : sizeText(pic.bytes));
+  const measure = (which: "old" | "new") => (event: Event) => {
+    const img = event.currentTarget as HTMLImageElement;
+    setPics((now) => (now && now[which] ? { ...now, [which]: { ...now[which]!, width: img.naturalWidth, height: img.naturalHeight } } : now));
+  };
+  const broken = (which: "old" | "new") => () =>
+    setPics((now) => (now && now[which] ? { ...now, [which]: { ...now[which]!, url: "", error: t("不是图片文件") } } : now));
+  const pane = (pic: Picture | null, which: "old" | "new") => (
+    <div class="imgpane">
+      <div class="imgcap">
+        <b>{which === "old" ? t("旧") : t("新")}</b>
+        {pic && <span>{pic.big ? tf("超过 {limit}", { limit: sizeText(image_limit()) }) : sized(pic)}</span>}
+      </div>
+      <div class="imgbox chk">
+        {!pic ? (
+          <span class="dnote">{t("暂无图片")}</span>
+        ) : pic.error ? (
+          <span class="dnote bad">{pic.error}</span>
+        ) : pic.big ? (
+          <span class="dnote">{sizeText(pic.bytes)}</span>
+        ) : (
+          <img src={pic.url} alt="" onLoad={measure(which)} onError={broken(which)} />
+        )}
+      </div>
+    </div>
+  );
+  const both = !!old?.url && !!fresh?.url;
+  const only = !old ? t("新增的图片") : !fresh ? t("已删除的图片") : "";
+  return (
+    <div class="imgdiff">
+      <div class="imgbar">
+        {only ? (
+          <span class="imgonly">{only}</span>
+        ) : (
+          <div class="seg">
+            {(["side", "slide", "fade"] as Mode[]).map((one) => (
+              <button key={one} class={mode === one ? "on" : ""} onClick={() => pick(one)}>
+                {one === "side" ? t("并排") : one === "slide" ? t("滑动") : t("叠加")}
+              </button>
+            ))}
+          </div>
+        )}
+        <span class="sp" />
+        {old && fresh && old.width && fresh.width && (
+          <span class="imgsz">
+            {old.width === fresh.width && old.height === fresh.height && old.bytes === fresh.bytes
+              ? tf("同为 {size}", { size: sized(old) })
+              : `${tf("旧：{size}", { size: sized(old) })}  ${tf("新：{size}", { size: sized(fresh) })}`}
+          </span>
+        )}
+      </div>
+      {!both || mode === "side" ? (
+        <div class="imgside">
+          {(old || !fresh) && pane(old, "old")}
+          {(fresh || !old) && pane(fresh, "new")}
+        </div>
+      ) : mode === "slide" ? (
+        <div class="imgstack" title={t("分界线左侧旧图，右侧新图")}>
+          <div class="imglayer chk">
+            <img src={fresh!.url} alt="" onLoad={measure("new")} />
+          </div>
+          <div class="imglayer chk" style={{ clipPath: `inset(0 ${100 - cut}% 0 0)` }}>
+            <img src={old!.url} alt="" onLoad={measure("old")} />
+          </div>
+          <div class="imgcut" style={{ left: `${cut}%` }} />
+          <input type="range" min={0} max={100} value={cut} class="imgrange" onInput={(event) => setCut(Number(event.currentTarget.value))} />
+        </div>
+      ) : (
+        <div class="imgstack" title={t("拖动滑块调整透明度")}>
+          <div class="imglayer chk">
+            <img src={old!.url} alt="" onLoad={measure("old")} />
+          </div>
+          <div class="imglayer" style={{ opacity: fade / 100 }}>
+            <img src={fresh!.url} alt="" onLoad={measure("new")} />
+          </div>
+          <input type="range" min={0} max={100} value={fade} class="imgrange" onInput={(event) => setFade(Number(event.currentTarget.value))} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 文件列表的一行（提交详情、比较、文件历史共用）。 */
+export function FileRow(props: { file: Changed; on: boolean; onClick: () => void; onMenu?: (event: MouseEvent) => void }) {
+  const { file } = props;
+  const at = file.path.lastIndexOf("/");
+  return (
+    <div
+      class={`gfr ${props.on ? "on" : ""}`}
+      title={file.old_path ? `${file.old_path} → ${file.path}` : file.path}
+      onClick={props.onClick}
+      onContextMenu={props.onMenu}
+    >
+      <Badge letter={statusLetter(file.status)} />
+      <span class="nm">{at < 0 ? file.path : file.path.slice(at + 1)}</span>
+      <span class="dir">{at < 0 ? "" : file.path.slice(0, at)}</span>
+      {file.added !== undefined && (
+        <>
+          <span class="pm plus">+{file.added}</span>
+          <span class="pm minus">−{file.removed ?? 0}</span>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** 列表太长时少画一些：滚动到哪画到哪。 */
+export function useVisible(count: number, row: number): [(el: HTMLElement | null) => void, number, number] {
+  const box = useRef<HTMLElement | null>(null);
+  const [range, setRange] = useState<[number, number]>([0, 80]);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const update = () => {
+      const first = Math.max(0, Math.floor(el.scrollTop / row) - 20);
+      setRange([first, Math.min(count, first + Math.ceil(el.clientHeight / row) + 40)]);
+    };
+    update();
+    el.addEventListener("scroll", update);
+    return () => el.removeEventListener("scroll", update);
+  }, [count, row]);
+  return [(el) => (box.current = el), range[0], range[1]];
+}

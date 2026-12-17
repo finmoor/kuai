@@ -501,7 +501,8 @@ export function docOf(path: string): Doc | undefined {
   return space().docs.find((doc) => doc.path === path);
 }
 
-async function readAll(repo: string, path: string, size: number, progress?: (done: number) => void): Promise<Uint8Array> {
+/** 分块读完工作区里的一个文件。 */
+export async function readAll(repo: string, path: string, size: number, progress?: (done: number) => void): Promise<Uint8Array> {
   const live = connection();
   if (!live) throw new Error(t("未连接"));
   const parts: Uint8Array[] = [];

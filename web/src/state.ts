@@ -602,13 +602,16 @@ export type Route =
   | { page: "archive"; id?: string }
   | { page: "settings" }
   /** Git 页：`repo` 是仓库在网址里的写法（见 git.ts 的 `slugOf`）；没有是 Git 的首页（窄屏上的左栏） */
-  | { page: "git"; repo?: string; view: "changes" | "log"; commit?: string }
+  | { page: "git"; repo?: string; view: GitView; commit?: string; file?: string; rev?: string }
   /** 文件页：`repo` 同 Git 页，`path` 是仓库里的文件（相对仓库根） */
   | { page: "files"; repo?: string; path?: string }
   /** SSH 页：`host` 是主机的 id，`n` 是它的第几个终端 */
   | { page: "ssh"; view: SshView; host?: string; n?: number; group?: string }
   /** 管理此主机：`section` 是哪一节，没有是左栏（窄屏）；`repo` 是看哪个仓库的工作树设置（同 Git 页） */
   | { page: "manage"; section?: ManageSection; repo?: string };
+
+/** Git 页的几种主区：本地修改、所有提交、比较、文件历史、逐行追溯、找回提交、子仓库、工作树 */
+export type GitView = "changes" | "log" | "compare" | "file" | "blame" | "recover" | "subrepos" | "worktrees";
 
 export type ManageSection = "repos" | "presets" | "programs" | "conn" | "daemon" | "phones" | "web";
 const MANAGE_SECTIONS: ManageSection[] = ["repos", "presets", "programs", "conn", "daemon", "phones", "web"];
@@ -633,8 +636,25 @@ function parse(address: string): Route {
       return { page: "settings" };
     case "git":
       // `/git/<仓库>` 本地修改，`/git/<仓库>/log` 所有提交，`/git/<仓库>/commit/<提交>` 选中一个提交
+      // `/git/<仓库>/file/<路径>?commit=<提交>` 文件历史，`/git/<仓库>/blame/<路径>?rev=<版本>` 逐行追溯；
+      // `/compare`、`/recover`、`/subrepos`、`/worktrees`
       if (parts[2] === "commit") return { page: "git", repo: parts[1], view: "log", commit: parts[3] };
-      return { page: "git", repo: parts[1], view: parts[2] === "log" ? "log" : "changes" };
+      if (parts[2] === "file" || parts[2] === "blame") {
+        const ask = new URLSearchParams(query);
+        return {
+          page: "git",
+          repo: parts[1],
+          view: parts[2],
+          file: parts.slice(3).join("/"),
+          commit: ask.get("commit") ?? undefined,
+          rev: ask.get("rev") ?? undefined,
+        };
+      }
+      return {
+        page: "git",
+        repo: parts[1],
+        view: (["log", "compare", "recover", "subrepos", "worktrees"] as GitView[]).find((one) => one === parts[2]) ?? "changes",
+      };
     case "files":
       // `/files/<仓库>/<文件的路径>`
       return { page: "files", repo: parts[1], path: parts.slice(2).join("/") || undefined };

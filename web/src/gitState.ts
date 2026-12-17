@@ -634,8 +634,15 @@ interface DiscardPlan {
   untracked: string[];
 }
 
+/** 这个文件在工作区的状态：没有改动是 null；`untracked` 是未跟踪的。只看列出来的（太多时没列全）。 */
+export function statusEntryOf(path: string): { untracked: boolean } | null {
+  const now = changes.value;
+  const row = [...(now?.unstaged ?? []), ...(now?.staged ?? [])].find((one) => one.path === path);
+  return row ? { untracked: row.kind === "untracked" } : null;
+}
+
 /** 做完能撤销的写：出一条带「撤销」的提示。 */
-function undoable(done: string, end: OpEnd): void {
+export function undoable(done: string, end: OpEnd): void {
   const record = end.data?.overwritten;
   if (!end.ok || !record) return;
   say({
