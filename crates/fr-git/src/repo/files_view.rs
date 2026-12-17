@@ -35,36 +35,20 @@ const OPEN_MAX_SHARE: f32 = 0.3;
 /// 没打开文件时列出改动的文件，最多这么多个
 const EMPTY_MAX: usize = 12;
 
-/// 文件名前面的图标。
+/// 文件名前面的图标：分类在核心（[`fr_core::textfile::file_icon`]），网页同一套。
 fn file_icon(path: &str) -> IconName {
-    use super::files::{Class, classify, extension, language};
-    match classify(path) {
-        Class::Image(_) => return IconName::FileImage,
-        Class::Opaque(_) => {
-            return match extension(path).as_str() {
-                "pdf" | "doc" | "docx" | "rtf" | "odt" | "wps" => IconName::FileText,
-                "xls" | "xlsx" | "xlsm" | "ods" | "et" => IconName::FileSpreadsheet,
-                "ppt" | "pptx" | "odp" | "dps" => IconName::Presentation,
-                "mp4" | "mov" | "mkv" | "avi" | "webm" | "flv" | "wmv" | "m4v" => {
-                    IconName::FilePlay
-                }
-                "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "opus" | "wma" => {
-                    IconName::FileHeadphone
-                }
-                "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "xz" | "bz2" | "zst" => {
-                    IconName::FileArchive
-                }
-                "ttf" | "otf" | "woff" | "woff2" | "eot" => IconName::FileType,
-                "tif" | "tiff" | "psd" | "ai" | "heic" | "avif" | "raw" => IconName::FileImage,
-                _ => IconName::Binary,
-            };
-        }
-        Class::Text => {}
-    }
-    match language(path).0 {
-        "markdown" | "text" => IconName::FileText,
-        "json" | "toml" | "yaml" => IconName::Braces,
-        "bash" | "make" | "cmake" => IconName::FileTerminal,
+    match fr_core::textfile::file_icon(path) {
+        "image" => IconName::FileImage,
+        "text" => IconName::FileText,
+        "sheet" => IconName::FileSpreadsheet,
+        "slides" => IconName::Presentation,
+        "video" => IconName::FilePlay,
+        "audio" => IconName::FileHeadphone,
+        "archive" => IconName::FileArchive,
+        "font" => IconName::FileType,
+        "binary" => IconName::Binary,
+        "braces" => IconName::Braces,
+        "script" => IconName::FileTerminal,
         _ => IconName::FileCode,
     }
 }

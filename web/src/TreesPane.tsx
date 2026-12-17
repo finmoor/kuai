@@ -3,7 +3,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { worktree_default_path } from "./core/fr_web";
 import { openInFiles } from "./filesState";
-import { when } from "./GitLog";
+import { stamp } from "./GitLog";
 import {
   addTree,
   bulkSubs,
@@ -86,7 +86,7 @@ function Row(props: { line: Line }) {
     >
       <div class="c-name">
         <div class="nm">
-          <Icon name="branch" class="ic" />
+          <Icon name="folderGit" class="ic" />
           <span class="tx" title={line.full}>
             {line.name}
           </span>
@@ -128,7 +128,8 @@ function Row(props: { line: Line }) {
             <span class="tx" title={s.subject}>
               {s.subject}
             </span>
-            <span class="mu">{when(s.time)}</span>
+            {/* 年月日时分（同电脑版） */}
+            <span class="mu">{stamp(s.time)}</span>
           </>
         )}
       </div>

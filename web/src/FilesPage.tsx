@@ -57,7 +57,8 @@ import {
 import { changes, gitUrl, nameOf, openRepo, pathOf, repoPath, repos, rtick, selected } from "./gitState";
 import { lastRepo, rememberRepo } from "./RepoTabs";
 import { fileHistoryUrl } from "./gitHistory";
-import { Icon } from "./icons";
+import { fileIconOf, Icon } from "./icons";
+import { DetailsButton, DetailsCard } from "./RepoDetails";
 import { t, tf } from "./i18n";
 import { markdownFile } from "./md";
 import { generation, go, link, narrow, type Route } from "./state";
@@ -274,8 +275,9 @@ function TreeLine(props: { repo: string; row: TreeRow; active: string }) {
       onContextMenu={(event) => menu(event, rowMenu(repo, row))}
       {...dropProps(target)}
     >
-      {row.dir ? <Icon name={row.open ? "down" : "right"} class="cv" /> : <span class="cvs" />}
-      <Icon name={row.dir ? "folder" : "file"} />
+      {/* 同电脑版：目录只有箭头（链接多一个图标），文件只有按类型的图标 */}
+      {row.dir && <Icon name={row.open ? "down" : "right"} class="cv" />}
+      {row.dir ? row.link && <Icon name="folderSym" /> : <Icon name={row.link ? "fileSym" : fileIconOf(row.path)} />}
       <span class="nm">{row.name}</span>
       {dirty && <i class="dotm" />}
       {!row.dir && <Mark path={row.path} />}
@@ -392,7 +394,7 @@ export function FilesSide(props: { at: FilesRoute }) {
                           onDblClick={() => openFile(one.path, true)}
                           onContextMenu={(event) => menu(event, rowMenu(path, { path: one.path, dir: false }))}
                         >
-                          <Icon name={one.kind === "image" ? "image" : "file"} />
+                          <Icon name={fileIconOf(one.path)} />
                           <span class="nm">{name}</span>
                           <span class="dir">{dir}</span>
                           {one.dirty && <i class="un" />}
@@ -454,7 +456,7 @@ function Matches(props: { repo: string; active: string }) {
           onDblClick={() => openFile(one.path, true)}
           onContextMenu={(event) => menu(event, rowMenu(props.repo, { path: one.path, dir: false }))}
         >
-          <Icon name="file" />
+          <Icon name={fileIconOf(one.path)} />
           <span class="nm">{one.name}</span>
           <span class="dir">{one.dir}</span>
           <Mark path={one.path} />
@@ -484,7 +486,7 @@ function Tabs() {
           }}
           onContextMenu={(event) => menu(event, [{ text: t("在目录树中显示"), run: () => reveal(doc.path) }, ...rowMenu(doc.repo, { path: doc.path, dir: false })])}
         >
-          <Icon name={doc.kind === "image" ? "image" : "file"} />
+          <Icon name={fileIconOf(doc.path)} />
           <span class="nm">{split(doc.path)[1]}</span>
           {doc.dirty && <i class="un" />}
           <span
@@ -602,9 +604,11 @@ function DocHead(props: { doc?: Doc; repo: string }) {
       <button class="ib" disabled={!doc} title={t("下载")} onClick={() => doc && void download(doc.path)}>
         <Icon name="dl" />
       </button>
+      <DetailsButton />
       <button class="ib" disabled={!doc} title={t("更多")} onClick={(event) => menu(event.currentTarget, more())}>
         <Icon name="more" />
       </button>
+      <DetailsCard repo={repo} sub={!repos.value.some((one) => one.path === repo)} />
     </div>
   );
 }
