@@ -1,0 +1,1900 @@
+//! SSH 页：主机、分组、开着的 SSH 终端、主机表单。数据在主机推来的 Store 里（改走 `state.apply`），
+//! 规矩照电脑版（`fr-ssh`）：分组的默认值逐级沿用、会话名 `ssh/<主机>`、连接路径的说法。
+//! 连接、文件、端口转发的请求由界面去调。
+
+use std::collections::HashSet;
+
+use fr_core::i18n::tr;
+use fr_core::protocol::{Leg, SSH_KEY, SessionKind, TermInfo};
+use fr_core::ssh::Target;
+use fr_core::store::{AUTO, DIRECT, Group, GroupField, GroupTree, Host, Op, Store};
+use fr_core::tf;
+use serde::{Deserialize, Serialize};
+
+use crate::board::Board;
+
+/// 同一台主机的第二个起的终端：会话名在主机 id 后面加它和序号（同电脑版、手机）
+const KEY_SEPARATOR: char = '\u{1f}';
+/// 卡片分段、树的标题里分组的路径
+const PATH_SEP: &str = " › ";
+/// 详情里分组的路径
+const FIELD_SEP: &str = " / ";
+/// 分组没设颜色时按顶层分组的名称落在这几种上（同电脑版）
+const COLORS: [&str; 6] = [
+    "#fb7185", "#fbbf24", "#34d399", "#8aaaff", "#c4a7ff", "#94a3b8",
+];
+/// 「最近」最多列这么多台
+const RECENT_MAX: usize = 12;
+
+/// 会话是 SSH 页哪台主机的：`ssh/<主机>`，同一台的第二个起后面加分隔符和序号。返回（主机，序号）。
+pub fn parse_key(key: &str) -> Option<(&str, u32)> {
+    let rest = key.strip_prefix(SSH_KEY)?;
+    match rest.split_once(KEY_SEPARATOR) {
+        Some((host, n)) => Some((host, n.parse().ok()?)),
+        None => Some((rest, 1)),
+    }
+}
+
+/// 主机 `number` 号终端的会话名。
+pub fn key_of(host: &str, number: u32) -> String {
+    match number {
+        0 | 1 => format!("{SSH_KEY}{host}"),
+        n => format!("{SSH_KEY}{host}{KEY_SEPARATOR}{n}"),
+    }
+}
+
+/// 名字落在几种颜色里的哪一种（FNV-1a，同电脑版：各台算出来一样）。
+fn name_slot(name: &str, slots: usize) -> usize {
+    let mut hash: u32 = 0x811c9dc5;
+    for byte in name.trim().to_lowercase().bytes() {
+        hash ^= byte as u32;
+        hash = hash.wrapping_mul(0x01000193);
+    }
+    hash as usize % slots.max(1)
+}
+
+fn is_hex(text: &str) -> bool {
+    text.len() == 7 && text.starts_with('#') && text[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// 分组实际用的颜色：设了的用设的，没设的沿用上级；都没设按顶层分组的名称落在 [`COLORS`] 上。
+pub fn group_hex(tree: GroupTree, id: &str) -> String {
+    if let Some((color, _)) = tree.value(id, GroupField::Color)
+        && is_hex(color)
+    {
+        return color.to_string();
+    }
+    let root = tree
+        .chain(id)
+        .last()
+        .map_or("", |group| group.name.as_str());
+    COLORS[name_slot(root, COLORS.len())].to_string()
+}
+
+/// 主机的颜色：所在分组的；没分组是空的（界面用灰色）。
+fn host_hex(tree: GroupTree, host: &Host) -> String {
+    match host.group.as_deref().filter(|id| tree.get(id).is_some()) {
+        Some(id) => group_hex(tree, id),
+        None => String::new(),
+    }
+}
+
+fn address_of(target: &Target) -> String {
+    match target.port.as_str() {
+        "" | "22" => target.host.clone(),
+        port => format!("{}:{port}", target.host),
+    }
+}
+
+fn shown_address(target: &Target) -> String {
+    match target.user.is_empty() {
+        true => address_of(target),
+        false => format!("{}@{}", target.user, address_of(target)),
+    }
+}
+
+/// SSH 终端连到哪一步了。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TermState {
+    Connecting,
+    Connected,
+    /// 没登录上目标主机就结束了
+    Failed,
+    /// 登录上以后 ssh 结束了（断线、远程的 shell 退出）
+    Lost,
+    /// 主机没连着
+    Unknown,
+}
+
+/// 状态和原因（ssh 最后报的错）。
+fn state_of(info: &TermInfo, online: bool) -> (TermState, String) {
+    if !online {
+        return (TermState::Unknown, String::new());
+    }
+    let brief = info.ssh.as_ref();
+    let connected = brief.is_some_and(|brief| brief.connected);
+    let reason = (brief.and_then(|brief| brief.reason.clone())).unwrap_or_default();
+    let state = match (info.alive, connected) {
+        (true, true) => TermState::Connected,
+        (true, false) => TermState::Connecting,
+        (false, false) => TermState::Failed,
+        (false, true) => TermState::Lost,
+    };
+    (state, reason)
+}
+
+/// 连接图里的一站：发起连接的那台、经的那台、跳板机、目标主机。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GraphStop {
+    pub name: String,
+    /// 装着 kuaid 的电脑
+    pub machine: bool,
+}
+
+/// 连接图的一行：一条路径（同电脑版 `route::rows`）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GraphRow {
+    /// 「直连」「经 X」；没找路的是空的
+    pub label: String,
+    pub stops: Vec<GraphStop>,
+    /// 相邻两站之间各段
+    pub links: Vec<Leg>,
+    pub result: String,
+    pub bad: bool,
+    /// 还没试
+    pub dim: bool,
+}
+
+/// 连接图各行。`route` 是找路试的各条（空的是没找路：一行，按登录进度）；`origin` 发起连接的那台；
+/// `chain` 跳板机和目标主机；`stage` 已登录上几台；`failed` 没连上。
+pub fn graph(
+    route: &[fr_core::protocol::PathTry],
+    origin: &str,
+    chain: &[String],
+    stage: u32,
+    failed: bool,
+) -> Vec<GraphRow> {
+    let stage = stage as usize;
+    // 第一台以后的各段：登录上前一台才开始连
+    let logins = |passed: bool| -> Vec<Leg> {
+        (1..chain.len())
+            .map(|at| match () {
+                _ if !passed || stage < at => Leg::Idle,
+                _ if stage > at => Leg::Ok,
+                _ if failed => Leg::Bad,
+                _ => Leg::Run,
+            })
+            .collect()
+    };
+    let stops = |via: Option<&str>| {
+        let mut stops = vec![GraphStop {
+            name: origin.to_string(),
+            machine: true,
+        }];
+        stops.extend(via.map(|name| GraphStop {
+            name: name.to_string(),
+            machine: true,
+        }));
+        stops.extend(chain.iter().map(|name| GraphStop {
+            name: name.clone(),
+            machine: false,
+        }));
+        stops
+    };
+    if route.is_empty() {
+        let first = match () {
+            _ if stage > 0 => Leg::Ok,
+            _ if failed => Leg::Bad,
+            _ => Leg::Run,
+        };
+        let mut links = vec![first];
+        links.extend(logins(true));
+        return vec![GraphRow {
+            label: String::new(),
+            stops: stops(None),
+            links,
+            result: match failed {
+                true => String::new(),
+                false => tr("正在连接…").to_string(),
+            },
+            bad: false,
+            dim: false,
+        }];
+    }
+    (route.iter())
+        .map(|path| {
+            let via = (!path.via.is_empty()).then_some(path.name.as_str());
+            let passed = path.tcp == Leg::Ok;
+            let mut links = Vec::new();
+            if via.is_some() {
+                links.push(path.hop);
+            }
+            links.push(path.tcp);
+            links.extend(logins(passed));
+            let label = match via {
+                Some(name) => tf!("经 {m}", m = name),
+                None => tr("直连").to_string(),
+            };
+            let tried = path.hop != Leg::Idle || path.tcp != Leg::Idle;
+            let bad = path.hop == Leg::Bad || path.tcp == Leg::Bad;
+            let (result, tone) = match () {
+                _ if passed && failed => (tr("未连接").to_string(), true),
+                _ if passed => (tr("正在登录…").to_string(), false),
+                _ if bad && !path.said.is_empty() => (path.said.clone(), true),
+                _ if bad || (failed && tried) => (tr("未连接").to_string(), true),
+                _ if tried => (tr("正在连接…").to_string(), false),
+                _ if failed => (tr("未尝试").to_string(), false),
+                _ => (String::new(), false),
+            };
+            GraphRow {
+                label,
+                stops: stops(via),
+                links,
+                result,
+                bad: tone,
+                dim: !tried,
+            }
+        })
+        .collect()
+}
+
+/// 终端页要画的：顶栏、连接中和连不上的画面、断开的横条。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TermPage {
+    pub term: String,
+    pub host: String,
+    pub number: u32,
+    pub label: String,
+    pub named: bool,
+    /// 主机的名称
+    pub name: String,
+    /// `用户@地址`
+    pub address: String,
+    /// 经过的几台（「 › 」隔开）；直连的是空的
+    pub path: String,
+    pub state: TermState,
+    pub reason: String,
+    /// 连不上时原因另写一行（各条都没连通时原因都在图上了）
+    pub show_reason: bool,
+    /// 连上以后经的那台断开了：它的名称
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record: Option<String>,
+    /// 主机表里还有它（能「编辑…」）
+    pub known: bool,
+    pub graph: Vec<GraphRow>,
+}
+
+/// 这个浏览器看着结束的 SSH 终端：kuaid 见有人看到了结束就不再留它（列表里没了），连不上的原因、
+/// 连接图由界面记下交回来，照样列、照样画（同电脑版留着标签页）。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Ended {
+    pub key: String,
+    pub term: String,
+    /// 起过的名字
+    pub name: String,
+    /// 最后的样子（`reason` 是怎么断的）
+    pub brief: fr_core::protocol::SshBrief,
+}
+
+/// 列表里的 SSH 会话，加上列表里已经没有的 `ended`。
+fn ssh_infos<'a>(listed: impl Iterator<Item = &'a TermInfo>, ended: &[Ended]) -> Vec<TermInfo> {
+    let mut infos: Vec<TermInfo> = listed
+        .filter(|info| info.kind == SessionKind::Ssh)
+        .cloned()
+        .collect();
+    for gone in ended {
+        if infos.iter().any(|info| info.key == gone.key) {
+            continue;
+        }
+        infos.push(TermInfo {
+            term: gone.term.clone(),
+            key: gone.key.clone(),
+            kind: SessionKind::Ssh,
+            name: gone.name.clone(),
+            ssh: Some(gone.brief.clone()),
+            ..TermInfo::default()
+        });
+    }
+    infos
+}
+
+/// 左栏的一个 SSH 终端。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TermRow {
+    /// 会话的编号
+    pub term: String,
+    pub host: String,
+    pub number: u32,
+    /// 起过名字的写名字，不然「终端 N」
+    pub label: String,
+    pub named: bool,
+    pub state: TermState,
+    pub reason: String,
+    /// 正在记录输出到这个文件
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record: Option<String>,
+}
+
+/// 左栏按主机分的终端。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TermHost {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub terms: Vec<TermRow>,
+}
+
+/// 分组树的一行。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TreeRow {
+    pub id: String,
+    pub name: String,
+    pub depth: usize,
+    /// 这一级和下面各级的主机数
+    pub count: usize,
+    pub color: String,
+    /// 下面还有分组
+    pub parent: bool,
+}
+
+/// 主机卡片。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HostCard {
+    pub id: String,
+    pub name: String,
+    /// `用户@地址`，端口不是 22 的带上
+    pub address: String,
+    pub color: String,
+    /// 连着的终端数
+    pub live: usize,
+    /// 路径标记：经的那台的名称，固定直连的写「直连」；自动直连的是空的
+    pub route: String,
+    pub pinned: bool,
+}
+
+/// 卡片按分组分段。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Section {
+    /// 分组的 id；未分组的是空的
+    pub group: String,
+    pub title: String,
+    pub hosts: Vec<HostCard>,
+}
+
+/// 主机页要画的。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HostsView {
+    pub total: usize,
+    pub recent: usize,
+    pub loose: usize,
+    pub tree: Vec<TreeRow>,
+    pub sections: Vec<Section>,
+    /// 搜索框里是 `用户名@主机地址`：回车直接连它
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct: Option<String>,
+}
+
+/// 左边选中的是哪一项：`all`、`recent`、`loose` 或分组的 id。
+fn scoped(store: &Store, tree: GroupTree, scope: &str, recent: &[(String, u64)]) -> Vec<Host> {
+    let mut hosts = store.hosts.clone();
+    match scope {
+        "recent" => {
+            let order: Vec<&str> = recent.iter().map(|(id, _)| id.as_str()).collect();
+            hosts.retain(|host| order.contains(&host.id.as_str()));
+            hosts.sort_by_key(|host| order.iter().position(|id| *id == host.id));
+        }
+        "loose" => hosts.retain(|host| {
+            host.group
+                .as_deref()
+                .is_none_or(|id| tree.get(id).is_none())
+        }),
+        "" | "all" => {}
+        group if tree.get(group).is_some() => {
+            let ids = tree.subtree(group);
+            hosts.retain(|host| host.group.as_deref().is_some_and(|id| ids.contains(&id)));
+        }
+        _ => {}
+    }
+    hosts
+}
+
+/// 搜索框里的字是不是一个能直接连的地址（`用户名@主机地址`，可以带端口）。
+pub fn direct_target(text: &str) -> Option<Target> {
+    let text = text.trim();
+    if text.contains(char::is_whitespace) || !text.contains('@') || !Target::well_formed(text) {
+        return None;
+    }
+    let target = Target::parse(text);
+    let ok = !target.host.is_empty()
+        && !target.user.is_empty()
+        && (target.port.is_empty() || target.port_ok());
+    ok.then_some(target)
+}
+
+/// 主机的用户、地址、端口：没写用户的沿用分组的。
+fn target_of(store: &Store, host: &Host) -> Target {
+    let resolved = store.resolved(&host.id);
+    Target::parse(&resolved.as_ref().unwrap_or(host).destination)
+}
+
+/// 主机卡片上的路径标记（同电脑版）：经别的电脑的写它的名称，固定直连的写「直连」。
+fn route_tag(store: &Store, id: &str, me: &str) -> (String, bool) {
+    let me = Some(me).filter(|me| !me.is_empty());
+    let (pin, via) = store.route_now(id, me);
+    let text = match (&via, &pin) {
+        (Some(via), _) => store.machine_name(via).unwrap_or_else(|| via.clone()),
+        (None, Some(pin)) if pin == DIRECT || Some(pin.as_str()) == me => tr("直连").to_string(),
+        (None, Some(pin)) => store.machine_name(pin).unwrap_or_else(|| pin.clone()),
+        (None, None) => String::new(),
+    };
+    (text, pin.is_some())
+}
+
+impl Board {
+    /// 列表里的 SSH 终端，按主机分（主机名排）。
+    pub fn ssh_terms(&self, online: bool, ended: &[Ended]) -> Vec<TermHost> {
+        let store = self.store();
+        let tree = store.group_tree();
+        let mut hosts: Vec<TermHost> = Vec::new();
+        for info in &ssh_infos(self.infos(), ended) {
+            let (host, number) = match parse_key(&info.key) {
+                Some((host, number)) => (host.to_string(), number),
+                None => match &info.ssh {
+                    Some(brief) => (brief.host.clone(), 1),
+                    None => continue,
+                },
+            };
+            let (state, reason) = state_of(info, online);
+            let named = !info.name.trim().is_empty();
+            let row = TermRow {
+                term: info.term.clone(),
+                host: host.clone(),
+                number,
+                label: match named {
+                    true => info.name.trim().to_string(),
+                    false => tf!("终端 {n}", n = number.to_string()),
+                },
+                named,
+                state,
+                reason,
+                record: info.ssh.as_ref().and_then(|brief| brief.record.clone()),
+            };
+            match hosts.iter_mut().find(|group| group.id == host) {
+                Some(group) => group.terms.push(row),
+                None => {
+                    let known = store.host(&host);
+                    hosts.push(TermHost {
+                        name: known.map_or_else(|| host.clone(), |known| known.name.clone()),
+                        color: known.map(|known| host_hex(tree, known)).unwrap_or_default(),
+                        id: host,
+                        terms: vec![row],
+                    });
+                }
+            }
+        }
+        for host in &mut hosts {
+            host.terms.sort_by_key(|row| row.number);
+        }
+        hosts.sort_by_key(|host| host.name.to_lowercase());
+        hosts
+    }
+
+    /// 终端页：会话名 `key`（列表里没有的看 `ended`）；`origin` 是发起连接的这台的名称。
+    pub fn ssh_page(
+        &self,
+        key: &str,
+        origin: &str,
+        online: bool,
+        ended: &[Ended],
+    ) -> Option<TermPage> {
+        let infos = ssh_infos(self.infos(), ended);
+        let info = infos.iter().find(|info| info.key == key)?;
+        let (host, number) = parse_key(&info.key)?;
+        let store = self.store();
+        let known = store.host(host);
+        let (state, reason) = state_of(info, online);
+        let brief = info.ssh.clone().unwrap_or_default();
+        let name = known.map_or_else(|| host.to_string(), |known| known.name.clone());
+        let graph = match state {
+            TermState::Connecting | TermState::Failed => {
+                let mut chain: Vec<String> = (store.host_route(host).ok())
+                    .map(|(_, jumps)| jumps.into_iter().map(|jump| jump.name).collect())
+                    .unwrap_or_default();
+                chain.push(name.clone());
+                graph(
+                    &brief.route,
+                    origin,
+                    &chain,
+                    brief.stage,
+                    state == TermState::Failed,
+                )
+            }
+            _ => Vec::new(),
+        };
+        let through = brief.route.is_empty() || brief.route.iter().any(|path| path.tcp == Leg::Ok);
+        let named = !info.name.trim().is_empty();
+        Some(TermPage {
+            term: info.term.clone(),
+            host: host.to_string(),
+            number,
+            label: match named {
+                true => info.name.trim().to_string(),
+                false => tf!("终端 {n}", n = number.to_string()),
+            },
+            named,
+            address: known
+                .map(|known| shown_address(&target_of(store, known)))
+                .unwrap_or_default(),
+            path: self.ssh_path(&info.term),
+            show_reason: !reason.is_empty() && through,
+            state,
+            reason,
+            lost: brief.lost.clone(),
+            record: brief.record.clone(),
+            known: known.is_some(),
+            graph,
+            name,
+        })
+    }
+
+    /// 主机 `id` 连着的终端数。
+    fn live(&self, id: &str, online: bool) -> usize {
+        self.infos()
+            .filter(|info| info.kind == SessionKind::Ssh)
+            .filter(|info| parse_key(&info.key).is_some_and(|(host, _)| host == id))
+            .filter(|info| state_of(info, online).0 == TermState::Connected)
+            .count()
+    }
+
+    /// 主机页：`scope` 是左边选中的那一项，`search` 是搜索框里的字（有字时在全部主机里找）。
+    pub fn ssh_hosts(&self, scope: &str, search: &str, online: bool) -> HostsView {
+        let store = self.store();
+        let tree = store.group_tree();
+        let mut recent: Vec<(String, u64)> = (store.recent.iter())
+            .filter(|(id, _)| store.host(id).is_some())
+            .map(|(id, at)| (id.clone(), *at))
+            .collect();
+        recent.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+        recent.truncate(RECENT_MAX);
+        let card = |host: &Host| {
+            let (route, pinned) = route_tag(store, &host.id, self.machine());
+            HostCard {
+                id: host.id.clone(),
+                name: host.name.clone(),
+                address: shown_address(&target_of(store, host)),
+                color: host_hex(tree, host),
+                live: self.live(&host.id, online),
+                route,
+                pinned,
+            }
+        };
+        let text = search.trim().to_lowercase();
+        let scope = match scope {
+            group
+                if !["", "all", "recent", "loose"].contains(&group)
+                    && tree.get(group).is_none() =>
+            {
+                "all"
+            }
+            scope => scope,
+        };
+        let listed: Vec<Host> = match text.is_empty() {
+            true => scoped(store, tree, scope, &recent),
+            false => (store.hosts.iter())
+                .filter(|host| {
+                    let path = (host.group.as_deref())
+                        .filter(|id| tree.get(id).is_some())
+                        .map(|id| tree.path(id, " "))
+                        .unwrap_or_default();
+                    let used = target_of(store, host).compose();
+                    [&host.name, &host.destination, &used, &path]
+                        .iter()
+                        .any(|field| field.to_lowercase().contains(&text))
+                })
+                .cloned()
+                .collect(),
+        };
+        // 分段：最近、搜索结果按列出的顺序一段；别的按分组分段
+        let sections = match (text.is_empty(), scope) {
+            (false, _) => vec![Section {
+                group: String::new(),
+                title: tr("搜索结果").to_string(),
+                hosts: listed.iter().map(card).collect(),
+            }],
+            (true, "recent") => vec![Section {
+                group: String::new(),
+                title: tr("最近").to_string(),
+                hosts: listed.iter().map(card).collect(),
+            }],
+            (true, scope) => {
+                let under = Some(scope).filter(|scope| !["", "all", "loose"].contains(scope));
+                let order: Vec<&Group> = match under {
+                    Some(id) => tree.get(id).into_iter().chain(tree.below(id)).collect(),
+                    None if scope == "loose" => Vec::new(),
+                    None => tree.walk().into_iter().map(|(group, _)| group).collect(),
+                };
+                let mut out = Vec::new();
+                for group in order {
+                    let mine: Vec<HostCard> = (listed.iter())
+                        .filter(|host| host.group.as_deref() == Some(group.id.as_str()))
+                        .map(card)
+                        .collect();
+                    if mine.is_empty() {
+                        continue;
+                    }
+                    let title = match Some(group.id.as_str()) == under {
+                        true => group.name.clone(),
+                        false => tree.path_under(&group.id, under, PATH_SEP),
+                    };
+                    out.push(Section {
+                        group: group.id.clone(),
+                        title,
+                        hosts: mine,
+                    });
+                }
+                if under.is_none() {
+                    let loose: Vec<HostCard> = (listed.iter())
+                        .filter(|host| {
+                            host.group
+                                .as_deref()
+                                .is_none_or(|id| tree.get(id).is_none())
+                        })
+                        .map(card)
+                        .collect();
+                    if !loose.is_empty() {
+                        out.push(Section {
+                            group: String::new(),
+                            title: tr("未分组").to_string(),
+                            hosts: loose,
+                        });
+                    }
+                }
+                out
+            }
+        };
+        let count = |id: &str| {
+            let ids = tree.subtree(id);
+            (store.hosts.iter())
+                .filter(|host| host.group.as_deref().is_some_and(|g| ids.contains(&g)))
+                .count()
+        };
+        HostsView {
+            total: store.hosts.len(),
+            recent: recent.len(),
+            loose: (store.hosts.iter())
+                .filter(|host| {
+                    host.group
+                        .as_deref()
+                        .is_none_or(|id| tree.get(id).is_none())
+                })
+                .count(),
+            tree: (tree.walk().into_iter())
+                .map(|(group, depth)| TreeRow {
+                    id: group.id.clone(),
+                    name: group.name.clone(),
+                    depth,
+                    count: count(&group.id),
+                    color: group_hex(tree, &group.id),
+                    parent: !tree.children(Some(&group.id)).is_empty(),
+                })
+                .collect(),
+            sections,
+            direct: direct_target(search).map(|target| shown_address(&target)),
+        }
+    }
+}
+
+/// 连接路径的一个选项。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RouteChoice {
+    /// 存进 [`Host::route`] 的；`None` 是不固定（自动，或沿用分组）
+    pub value: Option<String>,
+    pub name: String,
+    pub sub: String,
+}
+
+/// 一条路径上次的结果：「用时 1.4 秒 · 3 分钟前」「超时 · 昨天」（同电脑版）。
+fn tried_text(tried: &fr_core::store::RouteTry, now: u64) -> String {
+    let when = fr_core::task_text::ago(tried.at / 1000, now);
+    match tried.ok {
+        true if tried.took < 1000 => tf!("用时 {ms} 毫秒 · {d}", ms = tried.took.max(1), d = when),
+        true => tf!(
+            "用时 {s} 秒 · {d}",
+            s = format!("{:.1}", tried.took as f64 / 1000.0),
+            d = when
+        ),
+        false => {
+            // 「超时（3 秒）」只留「超时」
+            let said = tried
+                .said
+                .split(['（', '('])
+                .next()
+                .unwrap_or_default()
+                .trim();
+            let said = match said.is_empty() {
+                true => tr("未连接").to_string(),
+                false => said.to_string(),
+            };
+            tf!("{why} · {d}", why = said, d = when)
+        }
+    }
+}
+
+/// 主机详情里「连接路径」的选项（同电脑版 `route::choices`）。`inherit` 是分组固定的路径（说法）。
+fn route_choices(store: &Store, host: &Host, me: &str, now: u64) -> Vec<RouteChoice> {
+    let tries = store.route_tries(&host.id, me);
+    let last = store.last_route(&host.id, me);
+    let name_of = |machine: &str| {
+        store
+            .machine_name(machine)
+            .unwrap_or_else(|| machine.to_string())
+    };
+    let result = |key: &str| match tries.and_then(|tries| tries.get(key)) {
+        Some(tried) => tried_text(tried, now),
+        None => tr("尚未使用").to_string(),
+    };
+    let auto_sub = match last {
+        None => tr("先直连，不通再经其他主机").to_string(),
+        Some(DIRECT) => tr("当前直连").to_string(),
+        Some(machine) => tf!("当前经 {m}", m = name_of(machine)),
+    };
+    let tree = store.group_tree();
+    let inherit = (host.group.as_deref())
+        .and_then(|group| tree.value(group, GroupField::Route))
+        .map(|(value, from)| {
+            let value = match value {
+                DIRECT => tr("直连").to_string(),
+                AUTO => tr("自动").to_string(),
+                machine => tf!("经 {m}", m = name_of(machine)),
+            };
+            tf!("沿用分组：{value}（{group}）", value, group = from.name)
+        });
+    let auto = |value: Option<String>| RouteChoice {
+        value,
+        name: tr("自动").to_string(),
+        sub: auto_sub.clone(),
+    };
+    let mut list = match inherit {
+        Some(inherit) => vec![
+            RouteChoice {
+                value: None,
+                name: inherit,
+                sub: String::new(),
+            },
+            auto(Some(AUTO.to_string())),
+        ],
+        None => vec![auto(None)],
+    };
+    list.push(RouteChoice {
+        value: Some(DIRECT.to_string()),
+        name: tr("直连").to_string(),
+        sub: result(DIRECT),
+    });
+    // 经名单里的别的电脑（认得出是哪台的）
+    let mut peers: Vec<(String, String)> = (store.servers.iter())
+        .filter_map(|server| Some((server.machine.clone()?, server.name.clone())))
+        .filter(|(machine, _)| machine != me)
+        .collect();
+    if let Some(now) = host
+        .route
+        .as_deref()
+        .filter(|now| ![AUTO, DIRECT].contains(now))
+        && !peers.iter().any(|(machine, _)| machine == now)
+    {
+        peers.push((now.to_string(), name_of(now)));
+    }
+    for (machine, name) in peers {
+        let sub = result(&machine);
+        list.push(RouteChoice {
+            value: Some(machine),
+            name: tf!("经 {m}", m = name),
+            sub,
+        });
+    }
+    list
+}
+
+/// 主机详情。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HostDetail {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub live: usize,
+    /// 各行：名称、值、沿用自哪个分组（没有是空的）
+    pub rows: Vec<[String; 3]>,
+    pub route: Option<String>,
+    pub routes: Vec<RouteChoice>,
+    /// 要依次经过的：发起连接的这台、跳板机、它自己
+    pub stops: Vec<String>,
+    /// 经它的端口转发：id、名称（没起名的写端口和目标）、种类
+    pub forwards: Vec<[String; 3]>,
+}
+
+impl Board {
+    /// 主机 `id` 的详情；`host_name` 是发起连接的这台的名称，`now` 是现在（Unix 秒）。
+    pub fn ssh_detail(
+        &self,
+        id: &str,
+        host_name: &str,
+        now: u64,
+        online: bool,
+    ) -> Option<HostDetail> {
+        let store = self.store();
+        let host = store.host(id)?;
+        let resolved = store.resolved(id).unwrap_or_else(|| host.clone());
+        let (own, used) = (
+            Target::parse(&host.destination),
+            Target::parse(&resolved.destination),
+        );
+        let tree = store.group_tree();
+        let group = host.group.as_deref().and_then(|id| tree.get(id));
+        let from = |field: GroupField, inherits: bool| -> String {
+            match group.filter(|_| inherits) {
+                Some(group) => tree
+                    .value(&group.id, field)
+                    .map(|(_, from)| from.name.clone())
+                    .unwrap_or_default(),
+                None => String::new(),
+            }
+        };
+        let name_of = |id: &str| {
+            store
+                .host(id)
+                .map_or_else(|| id.to_string(), |host| host.name.clone())
+        };
+        let key_name = |id: &str| {
+            store
+                .key(id)
+                .map_or_else(|| id.to_string(), |key| key.name.clone())
+        };
+        let own_key = host.key.is_some()
+            || group.is_some_and(|group| tree.value(&group.id, GroupField::Key).is_some());
+        let auth = match (host.password_auth, resolved.key.as_deref(), own_key) {
+            (true, _, _) => tr("密码").to_string(),
+            (false, Some(id), true) => tf!("密钥 {file}", file = key_name(id)),
+            (false, _, _) => match store.default_key() {
+                Some(key) => tf!("默认密钥：{name}", name = key.name),
+                None => tr("默认密钥和 ssh-agent").to_string(),
+            },
+        };
+        let mut rows = vec![
+            [tr("主机地址").to_string(), used.host.clone(), String::new()],
+            [
+                tr("端口").to_string(),
+                match used.port.is_empty() {
+                    true => "22".to_string(),
+                    false => used.port.clone(),
+                },
+                String::new(),
+            ],
+            [
+                tr("用户名").to_string(),
+                match used.user.is_empty() {
+                    true => tr("默认").to_string(),
+                    false => used.user.clone(),
+                },
+                from(
+                    GroupField::User,
+                    own.user.is_empty() && !used.user.is_empty(),
+                ),
+            ],
+            [
+                tr("登录方式").to_string(),
+                auth,
+                from(GroupField::Key, !host.password_auth && host.key.is_none()),
+            ],
+            [
+                tr("跳板机").to_string(),
+                resolved
+                    .jump
+                    .as_deref()
+                    .map_or_else(|| tr("无").to_string(), name_of),
+                from(
+                    GroupField::Jump,
+                    host.jump.is_none() && resolved.jump.is_some(),
+                ),
+            ],
+            [
+                tr("分组").to_string(),
+                group.map_or_else(
+                    || tr("未分组").to_string(),
+                    |group| tree.path(&group.id, FIELD_SEP),
+                ),
+                String::new(),
+            ],
+            [
+                tr("上次连接").to_string(),
+                match store.recent.get(id) {
+                    Some(at) => fr_core::task_text::ago(*at, now),
+                    None => tr("从未连接").to_string(),
+                },
+                String::new(),
+            ],
+        ];
+        if let Some(note) = host.note.as_ref().filter(|note| !note.trim().is_empty()) {
+            rows.push([tr("备注").to_string(), note.clone(), String::new()]);
+        }
+        let me = self.machine();
+        let (_, via) = store.route_now(id, Some(me).filter(|me| !me.is_empty()));
+        let mut stops = vec![host_name.to_string()];
+        if let Some(via) = via {
+            stops.push(store.machine_name(&via).unwrap_or(via));
+        }
+        if let Ok((_, jumps)) = store.host_route(id) {
+            stops.extend(jumps.into_iter().map(|jump| jump.name));
+        }
+        stops.push(host.name.clone());
+        Some(HostDetail {
+            id: host.id.clone(),
+            name: host.name.clone(),
+            color: host_hex(tree, host),
+            live: self.live(id, online),
+            rows,
+            route: host.route.clone(),
+            routes: route_choices(store, host, me, now),
+            stops,
+            forwards: (store.forwards.iter())
+                .filter(|forward| forward.host == id)
+                .map(|forward| {
+                    let label = match forward.name.trim() {
+                        "" => forward_rule(forward),
+                        name => name.to_string(),
+                    };
+                    [
+                        forward.id.clone(),
+                        label,
+                        forward_kind(forward.kind).to_string(),
+                    ]
+                })
+                .collect(),
+        })
+    }
+}
+
+/// 端口转发的种类（同电脑版）。
+pub fn forward_kind(kind: fr_core::store::ForwardKind) -> &'static str {
+    use fr_core::store::ForwardKind;
+    match kind {
+        ForwardKind::Local => tr("本地"),
+        ForwardKind::Remote => tr("远程"),
+        ForwardKind::Dynamic => tr("动态"),
+    }
+}
+
+/// 没起名字的转发显示成什么：端口和目标（同电脑版）。
+pub fn forward_rule(forward: &fr_core::store::Forward) -> String {
+    match forward.kind {
+        fr_core::store::ForwardKind::Dynamic => format!("{} SOCKS5", forward.port),
+        _ => format!("{} → {}", forward.port, forward.target),
+    }
+}
+
+/// 密钥页的一行。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct KeyRow {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub fingerprint: String,
+    pub public: String,
+    pub encrypted: bool,
+    pub default: bool,
+    /// 实际用它的主机数（分组的、默认的都算）
+    pub used: usize,
+}
+
+/// 端口转发页的一行。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ForwardRow {
+    pub id: String,
+    /// 起的名字；没起的写端口和目标
+    pub label: String,
+    pub name: String,
+    pub kind: fr_core::store::ForwardKind,
+    pub kind_name: String,
+    pub host: String,
+    pub port: u16,
+    pub target: String,
+    /// 监听在打开它的电脑上：网页开不了
+    pub client: bool,
+    pub on: bool,
+    /// 经过的几台：名称、后面跟的（端口、目标），监听的一端在最前（同电脑版）
+    pub hops: Vec<[String; 2]>,
+}
+
+impl Board {
+    pub fn ssh_key_rows(&self) -> Vec<KeyRow> {
+        let store = self.store();
+        let used = |id: &str| {
+            (store.hosts.iter())
+                .filter(|host| {
+                    store
+                        .resolved(&host.id)
+                        .and_then(|host| host.key)
+                        .as_deref()
+                        == Some(id)
+                })
+                .count()
+        };
+        (store.keys.iter())
+            .map(|key| KeyRow {
+                id: key.id.clone(),
+                name: key.name.clone(),
+                kind: key.kind.clone(),
+                fingerprint: key.fingerprint.clone(),
+                public: key.public.clone(),
+                encrypted: key.encrypted,
+                default: key.default,
+                used: used(&key.id),
+            })
+            .collect()
+    }
+
+    /// 端口转发页：`origin` 是保存、开着它们的这台的名称。
+    pub fn ssh_forward_rows(&self, origin: &str) -> Vec<ForwardRow> {
+        use fr_core::store::ForwardKind;
+        let store = self.store();
+        (store.forwards.iter())
+            .map(|forward| {
+                let host = store
+                    .host(&forward.host)
+                    .map_or_else(|| forward.host.clone(), |h| h.name.clone());
+                let listen = format!(":{}", forward.port);
+                let target = match forward.kind {
+                    ForwardKind::Dynamic => "SOCKS5".to_string(),
+                    _ => forward.target.clone(),
+                };
+                let hops = match (forward.kind, forward.client) {
+                    (ForwardKind::Remote, _) => {
+                        vec![[host.clone(), listen], [origin.to_string(), target]]
+                    }
+                    (_, false) => vec![[origin.to_string(), listen], [host.clone(), target]],
+                    (_, true) => vec![
+                        [tr("打开它的电脑").to_string(), listen],
+                        [origin.to_string(), String::new()],
+                        [host.clone(), target],
+                    ],
+                };
+                ForwardRow {
+                    id: forward.id.clone(),
+                    label: match forward.name.trim() {
+                        "" => forward_rule(forward),
+                        name => name.to_string(),
+                    },
+                    name: forward.name.clone(),
+                    kind: forward.kind,
+                    kind_name: forward_kind(forward.kind).to_string(),
+                    host: forward.host.clone(),
+                    port: forward.port,
+                    target: forward.target.clone(),
+                    client: forward.client,
+                    on: forward.on,
+                    hops,
+                }
+            })
+            .collect()
+    }
+}
+
+/// 存一条端口转发（新建的 `id` 是空的）：填得不对的报原因。
+pub fn save_forward(
+    store: &Store,
+    form: &fr_core::store::Forward,
+    millis: u64,
+    salt: u16,
+) -> Result<Op, String> {
+    use fr_core::store::ForwardKind;
+    if store.host(&form.host).is_none() {
+        return Err(tr("选择主机").to_string());
+    }
+    if form.port == 0 {
+        return Err(tr("端口须为 1～65535 的整数").to_string());
+    }
+    let target = match form.kind {
+        ForwardKind::Dynamic => String::new(),
+        _ => fr_core::store::forward_target(&form.target)
+            .ok_or_else(|| tr("目标（地址:端口）").to_string())?,
+    };
+    let old = store.forwards.iter().find(|forward| forward.id == form.id);
+    let forward = fr_core::store::Forward {
+        id: match old {
+            Some(old) => old.id.clone(),
+            None => new_id(store, 'f', millis, salt),
+        },
+        name: form.name.trim().to_string(),
+        target,
+        // 网页建、改的都由这台主机开着（监听在打开它的电脑上的那种网页做不了）
+        client: old.is_some_and(|old| old.client) && form.kind != ForwardKind::Remote,
+        on: old.is_some_and(|old| old.on),
+        ..form.clone()
+    };
+    Ok(Op::PutForward { forward })
+}
+
+/// 主机表单（新建是空的）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HostForm {
+    /// 新建是空的
+    pub id: String,
+    pub address: String,
+    pub port: String,
+    pub user: String,
+    /// 用密码登录；不然用密钥
+    pub password_auth: bool,
+    /// 密钥的 id；空的用分组的或默认的
+    pub key: String,
+    pub name: String,
+    pub group: String,
+    pub jump: String,
+    pub route: String,
+    pub start_dir: String,
+    pub run: String,
+    pub note: String,
+    pub forward_agent: bool,
+}
+
+/// 下拉里的一项。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Choice {
+    pub id: String,
+    pub name: String,
+}
+
+/// 打开表单要的：填好的值、各个下拉、留空时的说法。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FormView {
+    pub form: HostForm,
+    pub groups: Vec<Choice>,
+    pub keys: Vec<Choice>,
+    pub jumps: Vec<Choice>,
+    pub snippets: Vec<Choice>,
+    pub routes: Vec<Choice>,
+    /// 用户名、密钥、跳板机留空时用什么（按选的分组；电脑版的提示）
+    pub user_hint: String,
+    pub key_hint: String,
+    pub jump_hint: String,
+    pub route_hint: String,
+}
+
+/// 照选的分组写留空时的提示。
+fn hints(store: &Store, group: &str) -> (String, String, String, String) {
+    let tree = store.group_tree();
+    let value = |field| {
+        Some(group)
+            .filter(|group| tree.get(group).is_some())
+            .and_then(|group| tree.value(group, field))
+    };
+    let user = match value(GroupField::User) {
+        Some((user, from)) => tf!("留空沿用分组：{user}（{group}）", user, group = from.name),
+        None => tr("留空则使用 ssh 默认值").to_string(),
+    };
+    let key = match value(GroupField::Key) {
+        Some((id, from)) => tf!(
+            "沿用分组：{value}（{group}）",
+            value = store.key(id).map_or(id, |key| key.name.as_str()),
+            group = from.name
+        ),
+        None => match store.default_key() {
+            Some(key) => tf!("默认密钥：{name}", name = key.name),
+            None => tr("默认密钥和 ssh-agent").to_string(),
+        },
+    };
+    let jump = match value(GroupField::Jump) {
+        Some((id, from)) => tf!(
+            "沿用分组：{value}（{group}）",
+            value = store.host(id).map_or(id, |host| host.name.as_str()),
+            group = from.name
+        ),
+        None => tr("直接连接").to_string(),
+    };
+    let route = match value(GroupField::Route) {
+        Some((value, from)) => {
+            let value = match value {
+                DIRECT => tr("直连").to_string(),
+                AUTO => tr("自动").to_string(),
+                machine => tf!(
+                    "经 {m}",
+                    m = store
+                        .machine_name(machine)
+                        .unwrap_or_else(|| machine.to_string())
+                ),
+            };
+            tf!("沿用分组：{value}（{group}）", value, group = from.name)
+        }
+        None => tr("自动").to_string(),
+    };
+    (user, key, jump, route)
+}
+
+impl Board {
+    /// 主机表单：`id` 为空是新建（`group` 是新建时选好的分组）。
+    pub fn ssh_form(&self, id: &str, group: &str) -> FormView {
+        let store = self.store();
+        let tree = store.group_tree();
+        let form = match store.host(id) {
+            Some(host) => {
+                let target = Target::parse(&host.destination);
+                HostForm {
+                    id: host.id.clone(),
+                    address: target.host,
+                    port: target.port,
+                    user: target.user,
+                    password_auth: host.password_auth,
+                    key: host.key.clone().unwrap_or_default(),
+                    name: host.name.clone(),
+                    group: host
+                        .group
+                        .clone()
+                        .filter(|g| tree.get(g).is_some())
+                        .unwrap_or_default(),
+                    jump: host.jump.clone().unwrap_or_default(),
+                    route: host.route.clone().unwrap_or_default(),
+                    start_dir: host.start_dir.clone().unwrap_or_default(),
+                    run: host.run.clone().unwrap_or_default(),
+                    note: host.note.clone().unwrap_or_default(),
+                    forward_agent: host.forward_agent,
+                }
+            }
+            None => HostForm {
+                group: Some(group)
+                    .filter(|g| tree.get(g).is_some())
+                    .unwrap_or_default()
+                    .to_string(),
+                ..HostForm::default()
+            },
+        };
+        let (user_hint, key_hint, jump_hint, route_hint) = hints(store, &form.group);
+        let me = self.machine();
+        let mut routes = vec![
+            Choice {
+                id: AUTO.to_string(),
+                name: tr("自动").to_string(),
+            },
+            Choice {
+                id: DIRECT.to_string(),
+                name: tr("直连").to_string(),
+            },
+        ];
+        routes.extend(
+            (store.servers.iter())
+                .filter_map(|server| Some((server.machine.clone()?, server.name.clone())))
+                .filter(|(machine, _)| machine != me)
+                .map(|(id, name)| Choice {
+                    id,
+                    name: tf!("经 {m}", m = name),
+                }),
+        );
+        FormView {
+            groups: (tree.walk().into_iter())
+                .map(|(group, _)| Choice {
+                    id: group.id.clone(),
+                    name: tree.path(&group.id, PATH_SEP),
+                })
+                .collect(),
+            keys: (store.keys.iter())
+                .map(|key| Choice {
+                    id: key.id.clone(),
+                    name: key.name.clone(),
+                })
+                .collect(),
+            // 跳板机：别的主机（不能是它自己）
+            jumps: (store.hosts.iter())
+                .filter(|host| host.id != form.id)
+                .map(|host| Choice {
+                    id: host.id.clone(),
+                    name: host.name.clone(),
+                })
+                .collect(),
+            snippets: (store.snippets.iter())
+                .map(|snippet| Choice {
+                    id: snippet.id.clone(),
+                    name: snippet.name.clone(),
+                })
+                .collect(),
+            routes,
+            user_hint,
+            key_hint,
+            jump_hint,
+            route_hint,
+            form,
+        }
+    }
+
+    /// 表单右边的连接路径（按表单现在填的）：`[名称, 说明]`，从发起连接的这台 `origin` 起。
+    pub fn ssh_form_stops(&self, form: &HostForm, origin: &str) -> Vec<[String; 2]> {
+        let store = self.store();
+        let tree = store.group_tree();
+        let jump = Some(form.jump.trim().to_string())
+            .filter(|jump| !jump.is_empty())
+            .or_else(|| {
+                let group = Some(form.group.as_str()).filter(|group| tree.get(group).is_some())?;
+                Some(tree.value(group, GroupField::Jump)?.0.to_string())
+            })
+            .filter(|jump| *jump != form.id);
+        let mut stops = vec![[origin.to_string(), tr("发起连接").to_string()]];
+        if let Some((jump, before)) = jump.and_then(|jump| store.host_route(&jump).ok()) {
+            for host in before.into_iter().chain([jump]) {
+                stops.push([host.name, tr("跳板机").to_string()]);
+            }
+        }
+        let target = [form.name.trim(), form.address.trim()]
+            .into_iter()
+            .find(|text| !text.is_empty())
+            .map_or_else(|| tr("目标主机").to_string(), str::to_string);
+        stops.push([target, tr("目标主机").to_string()]);
+        stops
+    }
+
+    /// 选了别的分组：留空时的提示跟着变。
+    pub fn ssh_hints(&self, group: &str) -> [String; 4] {
+        let (user, key, jump, route) = hints(self.store(), group);
+        [user, key, jump, route]
+    }
+}
+
+/// 存表单的结果：主机和要交给 `state.apply` 的改动；`moved` 是地址、用户名改了（存着的密码不再对）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Saved {
+    pub id: String,
+    pub op: Op,
+    pub moved: bool,
+}
+
+/// 新的 id：`<前缀><毫秒><4 位十六进制>`（同 `fr_core::ssh_import::new_ids`）。毫秒、随机数由界面给
+/// （WebAssembly 里拿不到时钟和进程号），已有的往后数。
+pub fn new_id(store: &Store, prefix: char, millis: u64, salt: u16) -> String {
+    let used = |id: &str| {
+        store.host(id).is_some()
+            || store.group(id).is_some()
+            || store.snippets.iter().any(|snippet| snippet.id == id)
+            || store.forwards.iter().any(|forward| forward.id == id)
+            || store.key(id).is_some()
+            || store.servers.iter().any(|server| server.id == id)
+    };
+    let mut at = millis;
+    loop {
+        let id = format!("{prefix}{at}{salt:04x}");
+        if !used(&id) {
+            return id;
+        }
+        at += 1;
+    }
+}
+
+/// 表单写成主机（校验同电脑版 `HostForm::collect`）。
+pub fn save_form(store: &Store, form: &HostForm, millis: u64, salt: u16) -> Result<Saved, String> {
+    let address = form.address.trim();
+    if !address.is_empty() && !Target::well_formed(address) {
+        return Err(tr("主机地址格式不正确").to_string());
+    }
+    let mut target = Target::parse(address);
+    if !form.user.trim().is_empty() {
+        target.user = form.user.trim().to_string();
+    }
+    if !form.port.trim().is_empty() {
+        target.port = form.port.trim().to_string();
+    }
+    if target.port == "22" {
+        target.port.clear();
+    }
+    if target.host.is_empty() {
+        return Err(tr("请填写主机").to_string());
+    }
+    if !target.port.is_empty() && !target.port_ok() {
+        return Err(tr("端口须为 1～65535 的整数").to_string());
+    }
+    let old = store.host(&form.id);
+    let id = match old {
+        Some(old) => old.id.clone(),
+        None => new_id(store, 'h', millis, salt),
+    };
+    let name = match form.name.trim() {
+        "" => target.default_name(),
+        name => name.to_string(),
+    };
+    let text = |value: &str| Some(value.trim().to_string()).filter(|value| !value.is_empty());
+    let destination = target.compose();
+    let host = Host {
+        id: id.clone(),
+        name,
+        destination: destination.clone(),
+        forward_agent: form.forward_agent,
+        password_auth: form.password_auth,
+        key: text(&form.key).filter(|key| store.key(key).is_some()),
+        jump: text(&form.jump).filter(|jump| *jump != id && store.host(jump).is_some()),
+        route: text(&form.route),
+        group: text(&form.group).filter(|group| store.group(group).is_some()),
+        note: text(&form.note),
+        start_dir: text(&form.start_dir),
+        run: text(&form.run).filter(|run| store.snippets.iter().any(|s| s.id == *run)),
+        ..Host::default()
+    };
+    let moved = old.is_some_and(|old| old.destination != destination);
+    Ok(Saved {
+        id,
+        op: Op::PutHost { host },
+        moved,
+    })
+}
+
+/// 复制一台主机：名字后面加「副本」，id 另起。
+pub fn duplicate(store: &Store, id: &str, millis: u64, salt: u16) -> Option<Saved> {
+    let mut host = store.host(id)?.clone();
+    host.id = new_id(store, 'h', millis, salt);
+    host.name = tf!("{name} 副本", name = host.name);
+    Some(Saved {
+        id: host.id.clone(),
+        op: Op::PutHost { host },
+        moved: false,
+    })
+}
+
+/// 搜索框里的 `用户名@主机地址`：表里有这个地址的用它，没有的新加一台。返回 id 和要加的（已有的是 None）。
+pub fn direct_host(
+    store: &Store,
+    text: &str,
+    millis: u64,
+    salt: u16,
+) -> Option<(String, Option<Op>)> {
+    let target = direct_target(text)?;
+    let destination = target.compose();
+    if let Some(host) = store
+        .hosts
+        .iter()
+        .find(|host| host.destination == destination)
+    {
+        return Some((host.id.clone(), None));
+    }
+    let id = new_id(store, 'h', millis, salt);
+    let host = Host {
+        id: id.clone(),
+        name: target.default_name(),
+        destination,
+        ..Host::default()
+    };
+    Some((id, Some(Op::PutHost { host })))
+}
+
+/// 主机 `id` 再开一个终端用的会话名（序号接着已有的往后）；`existing` 是它连着、正在连的终端。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Slot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub existing: Option<String>,
+    pub key: String,
+}
+
+impl Board {
+    pub fn ssh_slot(&self, id: &str) -> Slot {
+        let mine: Vec<&TermInfo> = self
+            .infos()
+            .filter(|info| info.kind == SessionKind::Ssh)
+            .filter(|info| parse_key(&info.key).is_some_and(|(owner, _)| owner == id))
+            .filter(|info| info.alive)
+            .collect();
+        let existing = (mine.iter())
+            .find(|info| state_of(info, true).0 == TermState::Connected)
+            .or_else(|| mine.first())
+            .map(|info| info.term.clone());
+        let used: HashSet<String> = self.keys().into_iter().collect();
+        let key = (1..)
+            .map(|n| key_of(id, n))
+            .find(|key| !used.contains(key))
+            .unwrap_or_default();
+        Slot { existing, key }
+    }
+
+    /// 会话 `term` 是 SSH 页哪台主机的第几个终端。
+    pub fn ssh_term_of(&self, term: &str) -> Option<(String, u32)> {
+        let info = self.info(term)?;
+        let (host, n) = parse_key(&info.key)?;
+        Some((host.to_string(), n))
+    }
+
+    /// 主机 `host` 的第 `n` 个终端（地址里写的）。
+    pub fn ssh_term_at(&self, host: &str, n: u32) -> Option<String> {
+        let key = key_of(host, n);
+        self.infos()
+            .find(|info| info.kind == SessionKind::Ssh && info.key == key)
+            .map(|info| info.term.clone())
+    }
+
+    /// 连着时经过的几台（这次经的电脑、跳板机，「 › 」隔开）；直连的是空的。
+    pub fn ssh_path(&self, term: &str) -> String {
+        let Some(info) = self.info(term) else {
+            return String::new();
+        };
+        let Some((host, _)) = parse_key(&info.key) else {
+            return String::new();
+        };
+        let store = self.store();
+        let via = (info.ssh.iter().flat_map(|brief| &brief.route))
+            .find(|path| path.tcp == Leg::Ok && !path.via.is_empty())
+            .map(|path| path.name.clone());
+        let jumps = (store.host_route(host).ok())
+            .map(|(_, jumps)| jumps.into_iter().map(|jump| jump.name).collect::<Vec<_>>())
+            .unwrap_or_default();
+        via.into_iter()
+            .chain(jumps)
+            .collect::<Vec<_>>()
+            .join(PATH_SEP)
+    }
+}
+
+/// 分组表单。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GroupForm {
+    pub id: String,
+    pub name: String,
+    pub parent: String,
+    pub color: String,
+    pub user: String,
+    pub key: String,
+    pub jump: String,
+}
+
+/// 分组表单要的：值、上级能选的（不能是它自己和它下面的）、用户名留空时沿用的。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GroupView {
+    pub form: GroupForm,
+    pub parents: Vec<Choice>,
+    pub colors: Vec<String>,
+    /// 实际用的颜色
+    pub color: String,
+    pub user_hint: String,
+}
+
+impl Board {
+    /// 分组表单：`id` 为空是新建（在 `parent` 下）。
+    pub fn ssh_group_form(&self, id: &str, parent: &str) -> GroupView {
+        let store = self.store();
+        let tree = store.group_tree();
+        let form = match tree.get(id) {
+            Some(group) => GroupForm {
+                id: group.id.clone(),
+                name: group.name.clone(),
+                parent: group.parent.clone().unwrap_or_default(),
+                color: group.color.clone().unwrap_or_default(),
+                user: group.user.clone().unwrap_or_default(),
+                key: group.key.clone().unwrap_or_default(),
+                jump: group.jump.clone().unwrap_or_default(),
+            },
+            None => GroupForm {
+                parent: Some(parent)
+                    .filter(|p| tree.get(p).is_some())
+                    .unwrap_or_default()
+                    .to_string(),
+                ..GroupForm::default()
+            },
+        };
+        let mine: Vec<&str> = match form.id.is_empty() {
+            true => Vec::new(),
+            false => tree.subtree(&form.id),
+        };
+        let user_hint = match Some(form.parent.as_str())
+            .filter(|p| !p.is_empty())
+            .and_then(|parent| tree.value(parent, GroupField::User))
+        {
+            Some((value, from)) => {
+                tf!("留空沿用上级：{value}（{group}）", value, group = from.name)
+            }
+            None => tr("未设置").to_string(),
+        };
+        GroupView {
+            parents: (tree.walk().into_iter())
+                .filter(|(group, _)| !mine.contains(&group.id.as_str()))
+                .map(|(group, _)| Choice {
+                    id: group.id.clone(),
+                    name: tree.path(&group.id, PATH_SEP),
+                })
+                .collect(),
+            colors: COLORS.iter().map(|color| color.to_string()).collect(),
+            color: match form.id.is_empty() {
+                true => String::new(),
+                false => group_hex(tree, &form.id),
+            },
+            user_hint,
+            form,
+        }
+    }
+}
+
+/// 分组表单写成分组。新建的顶层分组没选颜色时按已有的个数轮着给一种（同电脑版）。
+pub fn save_group(
+    store: &Store,
+    form: &GroupForm,
+    millis: u64,
+    salt: u16,
+) -> Result<(String, Op), String> {
+    let name = form.name.trim();
+    if name.is_empty() {
+        return Err(tr("请填写名称").to_string());
+    }
+    let tree = store.group_tree();
+    let text = |value: &str| Some(value.trim().to_string()).filter(|value| !value.is_empty());
+    let old = tree.get(&form.id);
+    let id = match old {
+        Some(old) => old.id.clone(),
+        None => new_id(store, 'g', millis, salt),
+    };
+    let parent = text(&form.parent).filter(|parent| {
+        tree.get(parent).is_some()
+            && (old.is_none() || !tree.subtree(&id).contains(&parent.as_str()))
+    });
+    let color = text(&form.color).filter(|color| is_hex(color)).or_else(|| {
+        let top = store
+            .groups
+            .iter()
+            .filter(|group| group.parent.is_none())
+            .count();
+        (old.is_none() && parent.is_none()).then(|| COLORS[top % COLORS.len()].to_string())
+    });
+    let group = Group {
+        id: id.clone(),
+        name: name.to_string(),
+        parent,
+        color,
+        user: text(&form.user),
+        key: text(&form.key).filter(|key| store.key(key).is_some()),
+        jump: text(&form.jump).filter(|jump| store.host(jump).is_some()),
+        route: old.and_then(|old| old.route.clone()),
+        ..Group::default()
+    };
+    Ok((id, Op::PutGroup { group }))
+}
+
+/// 删分组前说清楚会怎样：「删除分组 {name}？」和后果。
+pub fn group_removal(store: &Store, id: &str) -> Option<(String, String)> {
+    let tree = store.group_tree();
+    let group = tree.get(id)?;
+    // 同电脑版的说法
+    let subs = tree.children(Some(id)).len();
+    let direct = (store.hosts.iter())
+        .filter(|host| host.group.as_deref() == Some(id))
+        .count();
+    let parent = group.parent.as_deref().and_then(|parent| tree.get(parent));
+    let body = match (subs + direct, parent) {
+        (0, _) => tr("该分组为空。").to_string(),
+        (_, Some(parent)) => {
+            let items: Vec<String> = [
+                (subs > 0).then(|| tf!("{n} 个子分组", n = subs)),
+                (direct > 0).then(|| tf!("{n} 台主机", n = direct)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            tf!(
+                "其中的 {items}将移到 {parent} 下，不会移除。",
+                items = items.join(tr("、")),
+                parent = parent.name
+            )
+        }
+        (_, None) => {
+            let parts: Vec<String> = [
+                (subs > 0).then(|| tf!("{n} 个子分组将移到顶层", n = subs)),
+                (direct > 0).then(|| tf!("{n} 台主机将变为未分组", n = direct)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            tf!("其中的 {parts}，不会移除。", parts = parts.join(tr("，")))
+        }
+    };
+    Some((tf!("删除分组 {name}？", name = group.name), body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fr_core::protocol::SshBrief;
+
+    fn store() -> Store {
+        Store {
+            groups: vec![
+                Group {
+                    id: "g1".into(),
+                    name: "生产".into(),
+                    user: Some("deploy".into()),
+                    ..Default::default()
+                },
+                Group {
+                    id: "g2".into(),
+                    name: "网站".into(),
+                    parent: Some("g1".into()),
+                    ..Default::default()
+                },
+            ],
+            hosts: vec![
+                Host {
+                    id: "h1".into(),
+                    name: "web-01".into(),
+                    destination: "ssh://203.0.113.10:2222".into(),
+                    group: Some("g2".into()),
+                    ..Default::default()
+                },
+                Host {
+                    id: "h2".into(),
+                    name: "nas".into(),
+                    destination: "admin@192.0.2.20".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    fn board(store: Store, infos: Vec<TermInfo>) -> Board {
+        let mut board = Board::new(None, false);
+        board.set_store(store);
+        board.set_sessions(infos);
+        board
+    }
+
+    #[test]
+    fn 会话名往返() {
+        assert_eq!(key_of("h1", 1), "ssh/h1");
+        assert_eq!(parse_key("ssh/h1"), Some(("h1", 1)));
+        assert_eq!(parse_key(&key_of("h1", 2)), Some(("h1", 2)));
+        assert_eq!(parse_key("/home/me/repo"), None);
+    }
+
+    #[test]
+    fn 主机按分组分段_地址带沿用的用户名和端口() {
+        let board = board(store(), Vec::new());
+        let view = board.ssh_hosts("all", "", true);
+        assert_eq!(view.total, 2);
+        assert_eq!(view.loose, 1);
+        assert_eq!(view.tree.len(), 2);
+        assert_eq!(view.tree[0].count, 1);
+        assert!(view.tree[0].parent);
+        let titles: Vec<&str> = view.sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["生产 › 网站", "未分组"]);
+        assert_eq!(
+            view.sections[0].hosts[0].address,
+            "deploy@203.0.113.10:2222"
+        );
+        // 选了上级分组：它自己那段写名称，下面的写相对路径
+        let view = board.ssh_hosts("g1", "", true);
+        assert_eq!(view.sections[0].title, "网站");
+        // 搜索在全部主机里找，分组路径也算
+        let view = board.ssh_hosts("loose", "生产", true);
+        assert_eq!(view.sections[0].hosts[0].id, "h1");
+        assert_eq!(
+            board
+                .ssh_hosts("all", "ops@10.0.0.1", true)
+                .direct
+                .as_deref(),
+            Some("ops@10.0.0.1")
+        );
+    }
+
+    #[test]
+    fn 终端按主机分_状态() {
+        let term = |id: &str, key: &str, connected: bool| TermInfo {
+            term: id.into(),
+            key: key.into(),
+            kind: SessionKind::Ssh,
+            alive: true,
+            ssh: Some(SshBrief {
+                host: "h1".into(),
+                connected,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let board = board(
+            store(),
+            vec![
+                term("t2", &key_of("h1", 2), false),
+                term("t1", "ssh/h1", true),
+            ],
+        );
+        let hosts = board.ssh_terms(true, &[]);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].name, "web-01");
+        assert_eq!(hosts[0].terms[0].term, "t1");
+        assert_eq!(hosts[0].terms[0].state, TermState::Connected);
+        assert_eq!(hosts[0].terms[1].label, "终端 2");
+        assert_eq!(hosts[0].terms[1].state, TermState::Connecting);
+        assert_eq!(board.ssh_slot("h1").existing.as_deref(), Some("t1"));
+        assert_eq!(board.ssh_slot("h1").key, key_of("h1", 3));
+        assert_eq!(board.ssh_term_at("h1", 2).as_deref(), Some("t2"));
+        assert_eq!(
+            board.ssh_hosts("all", "", true).sections[0].hosts[0].live,
+            1
+        );
+    }
+
+    #[test]
+    fn 看着结束的终端照样列_连接图按进度() {
+        use fr_core::protocol::PathTry;
+        let board = board(store(), Vec::new());
+        let ended = [Ended {
+            key: key_of("h1", 2),
+            term: "t9".into(),
+            brief: SshBrief {
+                host: "h1".into(),
+                reason: Some("Connection refused".into()),
+                route: vec![PathTry {
+                    tcp: Leg::Bad,
+                    said: "拒绝连接".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        }];
+        let hosts = board.ssh_terms(true, &ended);
+        assert_eq!(hosts[0].terms[0].state, TermState::Failed);
+        assert_eq!(hosts[0].terms[0].number, 2);
+        let page = board
+            .ssh_page(&key_of("h1", 2), "atlas", true, &ended)
+            .unwrap();
+        assert_eq!(page.state, TermState::Failed);
+        assert_eq!(page.address, "deploy@203.0.113.10:2222");
+        // 各条都没连通：原因在图上，不另写
+        assert!(!page.show_reason);
+        let row = &page.graph[0];
+        assert_eq!(
+            (row.label.as_str(), row.result.as_str(), row.bad),
+            ("直连", "拒绝连接", true)
+        );
+        let names: Vec<&str> = row.stops.iter().map(|stop| stop.name.as_str()).collect();
+        assert_eq!(names, ["atlas", "web-01"]);
+        // 没找路：一行，按登录进度
+        let rows = graph(&[], "atlas", &["jump".into(), "web".into()], 1, false);
+        assert_eq!(rows[0].links, [Leg::Ok, Leg::Run]);
+    }
+
+    #[test]
+    fn 表单校验_端口22不写_名字带端口() {
+        let store = store();
+        let form = |address: &str, port: &str| HostForm {
+            address: address.into(),
+            port: port.into(),
+            ..HostForm::default()
+        };
+        assert!(save_form(&store, &form("", ""), 1, 0).is_err());
+        assert!(save_form(&store, &form("a b", ""), 1, 0).is_err());
+        assert!(save_form(&store, &form("10.0.0.1", "70000"), 1, 0).is_err());
+        let saved = save_form(&store, &form("10.0.0.1", "22"), 1, 0x1f).unwrap();
+        assert_eq!(saved.id, "h1001f");
+        let Op::PutHost { host } = &saved.op else {
+            panic!()
+        };
+        assert_eq!(
+            (host.name.as_str(), host.destination.as_str()),
+            ("10.0.0.1", "10.0.0.1")
+        );
+        let saved = save_form(&store, &form("ops@10.0.0.1", "2200"), 1, 0).unwrap();
+        let Op::PutHost { host } = &saved.op else {
+            panic!()
+        };
+        assert_eq!(host.name, "10.0.0.1:2200");
+        assert_eq!(host.destination, "ssh://ops@10.0.0.1:2200");
+        // 改了地址：存着的密码不再对
+        let edit = HostForm {
+            id: "h2".into(),
+            address: "192.0.2.21".into(),
+            user: "admin".into(),
+            ..HostForm::default()
+        };
+        assert!(save_form(&store, &edit, 1, 0).unwrap().moved);
+    }
+
+    #[test]
+    fn 删分组说清后果() {
+        let store = store();
+        let (title, body) = group_removal(&store, "g1").unwrap();
+        assert_eq!(title, "删除分组 生产？");
+        assert_eq!(body, "其中的 1 个子分组将移到顶层，不会移除。");
+        let (_, body) = group_removal(&store, "g2").unwrap();
+        assert_eq!(body, "其中的 1 台主机将移到 生产 下，不会移除。");
+    }
+}

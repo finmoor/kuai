@@ -294,6 +294,9 @@ button.mdl:hover, .mdl.on { background: var(--hover); }
   .termwrap { margin: 0; border-radius: 0; border-left: 0; border-right: 0; border-bottom: 0; }
   .u { max-width: 88%; }
   .ptab { padding: 0 9px; }
+  .ptab:not(.on) { padding: 0 8px; }
+  .ptab:not(.on) .pl { display: none; }
+  .tb .ptabs { flex: none; margin-left: 4px; }
   .dlg { padding: 18px; }
   .pop.models, .pop.modes, .pop.repos { width: min(320px, calc(100vw - 32px)); }
   .list.set input.field { width: 150px; min-width: 0; }

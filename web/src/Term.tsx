@@ -18,7 +18,7 @@ interface Opened {
 }
 
 /** 终端流的最后一条：程序结束了。 */
-interface Exit {
+export interface Exit {
   exit?: number | null;
   reason?: string | null;
 }
@@ -70,11 +70,17 @@ function options() {
 /**
  * 一个开着的终端。`head`：顶栏怎么画，给它终端自己的两个按钮（发送按键、全屏）。
  * `asleep`：休眠了（程序结束了、画面留着），点「继续」恢复。
+ * SSH 页的：`watch` 只看（已经结束的会话，看了 kuaid 也接着留），`onSsh` 收连接的样子，`onExit` 收退出码，
+ * 结束的样子由外面画；`children` 盖在画面上（连接中、连不上、断开）。
  */
 export function TermView(props: {
   id: string;
   asleep?: boolean;
   head: (buttons: ComponentChildren) => ComponentChildren;
+  watch?: boolean;
+  onSsh?: (brief: { host: string; connected?: boolean; reason?: string }) => void;
+  onExit?: (exit: Exit) => void;
+  children?: ComponentChildren;
 }) {
   const id = props.id;
   const box = useRef<HTMLDivElement>(null);
@@ -147,19 +153,25 @@ export function TermView(props: {
     let first = true;
     const stream: Stream = conn.stream(
       "term.attach",
-      { term: id, cols: terminal.cols, rows: terminal.rows },
+      { term: id, cols: terminal.cols, rows: terminal.rows, ...(props.watch ? { watch: true } : {}) },
       (head, payload) => {
         if (first) {
           first = false;
           terminal.reset();
           restore = ((head.result as Opened | undefined)?.restore ?? []).filter((size) => size > 0);
         }
+        const brief = (head.result as { ssh?: Parameters<NonNullable<typeof props.onSsh>>[0] } | undefined)?.ssh;
+        if (brief) props.onSsh?.(brief);
         draw(payload);
       },
     );
     stream.done.then(
       ({ head }) => {
         const exit = (head.result ?? {}) as Exit;
+        if (props.onExit) {
+          props.onExit(exit);
+          return;
+        }
         setEnded(
           exit.reason ||
             (exit.exit == null ? t("会话已结束") : tf("会话已结束 · 退出码 {code}", { code: exit.exit })),
@@ -205,6 +217,7 @@ export function TermView(props: {
           </div>
         )}
         {ended && !props.asleep && <div class="ended">{ended}</div>}
+        {props.children}
         {props.asleep && (
           <div class="ended">
             {t("已休眠")}

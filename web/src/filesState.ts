@@ -5,6 +5,7 @@ import { FileIndex, file_decode, file_encode, file_name_error, file_opening } fr
 import { current, nameOf as nameOfRepo, repoPath, rtick, slugOf } from "./gitState";
 import { t, tf } from "./i18n";
 import { connection, go } from "./state";
+import { MEMORY_MAX, STREAM_FROM, ZIP_BYTES_MAX, ZIP_ITEMS_MAX, sink, writeZip, type ZipItem } from "./save";
 import { confirm, confirmAlt, fail, form, reason } from "./ui";
 
 export interface FsEntry {
@@ -1091,67 +1092,6 @@ export async function upload(dir: string, picked: Picked[]): Promise<void> {
   }
 }
 
-interface Sink {
-  write(chunk: Uint8Array): Promise<void>;
-  close(): Promise<void>;
-  abort(): Promise<void>;
-}
-
-interface SavePicker {
-  showSaveFilePicker?: (options: { suggestedName: string }) => Promise<{
-    createWritable(): Promise<{ write(data: BufferSource): Promise<void>; close(): Promise<void>; abort(): Promise<void> }>;
-  }>;
-}
-
-/** 存到这台电脑：能选位置的浏览器边下边写，别的攒在内存里，最后交给浏览器下载。取消了是 null。 */
-async function sink(name: string, stream: boolean): Promise<Sink | null> {
-  const picker = (window as unknown as SavePicker).showSaveFilePicker;
-  if (stream && picker) {
-    try {
-      const handle = await picker({ suggestedName: name });
-      const out = await handle.createWritable();
-      return { write: (chunk) => out.write(chunk as BufferSource), close: () => out.close(), abort: () => out.abort() };
-    } catch (err) {
-      if ((err as Error).name === "AbortError") return null;
-      // 这个环境不让用（不是安全的地址）：走下面的
-    }
-  }
-  const parts: Uint8Array[] = [];
-  return {
-    write: async (chunk) => void parts.push(chunk),
-    close: async () => {
-      const url = URL.createObjectURL(new Blob(parts as BlobPart[]));
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = name;
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    },
-    abort: async () => undefined,
-  };
-}
-
-/** 攒在内存里下载的上限 */
-const MEMORY_MAX = 2 * 1024 ** 3;
-/** 这么大以上的才问存到哪（边下边写） */
-const STREAM_FROM = 64 << 20;
-
-const CRC = (() => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    table[n] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc(state: number, bytes: Uint8Array): number {
-  let c = state;
-  for (let at = 0; at < bytes.length; at++) c = CRC[(c ^ bytes[at]) & 0xff] ^ (c >>> 8);
-  return c >>> 0;
-}
-
 /** 把一个文件下载到这台电脑。 */
 export async function download(path: string): Promise<void> {
   const repo = repoPath.value;
@@ -1220,7 +1160,7 @@ export async function downloadDir(dir: string): Promise<void> {
   }
   const total = files.reduce((sum, file) => sum + file.size, 0);
   // 不带 ZIP64：整个包得在 4 GB 以内，项数不过 65535
-  if (total > 0xf000_0000 || files.length + dirs.length > 65000) {
+  if (total > ZIP_BYTES_MAX || files.length + dirs.length > ZIP_ITEMS_MAX) {
     fail(tf("下载 {name} 失败：{err}", { name, err: t("文件过大") }));
     return;
   }
@@ -1233,95 +1173,32 @@ export async function downloadDir(dir: string): Promise<void> {
   if (!out) return;
   let stop = false;
   const update = track({ id: nextTransfer++, up: false, name, at: 0, total: files.length, done: 0, size: total, cancel: () => (stop = true) });
-  const encoder = new TextEncoder();
   const base = dir ? dir.length + 1 : 0;
-  const central: Uint8Array[] = [];
-  let offset = 0;
-  let count = 0;
-  const stamp = (mtime: number): [time: number, date: number] => {
-    const when = new Date(mtime || Date.now());
-    return [
-      (when.getHours() << 11) | (when.getMinutes() << 5) | (when.getSeconds() >> 1),
-      (Math.max(when.getFullYear() - 1980, 0) << 9) | ((when.getMonth() + 1) << 5) | when.getDate(),
-    ];
-  };
-  // 一项：本地文件头（大小、校验写在数据后面的描述里）+ 数据 + 描述；目录没有数据
-  const entry = async (rel: string, mtime: number, body: (() => AsyncGenerator<Uint8Array>) | null) => {
-    const nameBytes = encoder.encode(rel);
-    const [time, date] = stamp(mtime);
-    const local = new DataView(new ArrayBuffer(30));
-    local.setUint32(0, 0x04034b50, true);
-    local.setUint16(4, 20, true);
-    local.setUint16(6, body ? 0x0808 : 0x0800, true);
-    local.setUint16(10, time, true);
-    local.setUint16(12, date, true);
-    local.setUint16(26, nameBytes.length, true);
-    const start = offset;
-    await out.write(new Uint8Array(local.buffer));
-    await out.write(nameBytes);
-    offset += 30 + nameBytes.length;
-    let sum = 0xffffffff;
-    let size = 0;
-    if (body) {
-      for await (const chunk of body()) {
-        sum = crc(sum, chunk);
-        size += chunk.length;
-        await out.write(chunk);
-      }
-      offset += size;
-      const tail = new DataView(new ArrayBuffer(16));
-      tail.setUint32(0, 0x08074b50, true);
-      tail.setUint32(4, (sum ^ 0xffffffff) >>> 0, true);
-      tail.setUint32(8, size, true);
-      tail.setUint32(12, size, true);
-      await out.write(new Uint8Array(tail.buffer));
-      offset += 16;
-    }
-    const head = new DataView(new ArrayBuffer(46));
-    head.setUint32(0, 0x02014b50, true);
-    head.setUint16(4, 20, true);
-    head.setUint16(6, 20, true);
-    head.setUint16(8, body ? 0x0808 : 0x0800, true);
-    head.setUint16(12, time, true);
-    head.setUint16(14, date, true);
-    head.setUint32(16, body ? (sum ^ 0xffffffff) >>> 0 : 0, true);
-    head.setUint32(20, size, true);
-    head.setUint32(24, size, true);
-    head.setUint16(28, nameBytes.length, true);
-    head.setUint32(38, body ? 0 : 0x10, true);
-    head.setUint32(42, start, true);
-    central.push(new Uint8Array(head.buffer), nameBytes);
-    count += 1;
-  };
   try {
     const live = connection();
     if (!live) throw new Error(t("未连接"));
-    for (const sub of dirs) await entry(`${sub.slice(base)}/`, 0, null);
     let sent = 0;
-    for (const [index, file] of files.entries()) {
-      update({ name: split(file.path)[1], at: index + 1 });
-      await entry(file.path.slice(base), file.mtime, async function* () {
-        let done = 0;
-        for (;;) {
-          if (stop) throw new Error("");
-          const { payload } = await live.fetch("fs.read", { repo, path: file.path, offset: done, len: READ });
-          done += payload.length;
-          sent += payload.length;
-          update({ done: sent });
-          if (payload.length > 0) yield payload;
-          if (payload.length < READ) break;
-        }
-      });
-    }
-    const size = central.reduce((sum, part) => sum + part.length, 0);
-    for (const part of central) await out.write(part);
-    const end = new DataView(new ArrayBuffer(22));
-    end.setUint32(0, 0x06054b50, true);
-    end.setUint16(8, count, true);
-    end.setUint16(10, count, true);
-    end.setUint32(12, size, true);
-    end.setUint32(16, offset, true);
-    await out.write(new Uint8Array(end.buffer));
+    const items: ZipItem[] = [
+      ...dirs.map((sub) => ({ path: `${sub.slice(base)}/`, mtime: 0, read: null })),
+      ...files.map((file, index) => ({
+        path: file.path.slice(base),
+        mtime: file.mtime,
+        read: async function* () {
+          update({ name: split(file.path)[1], at: index + 1 });
+          let done = 0;
+          for (;;) {
+            if (stop) throw new Error("");
+            const { payload } = await live.fetch("fs.read", { repo, path: file.path, offset: done, len: READ });
+            done += payload.length;
+            sent += payload.length;
+            update({ done: sent });
+            if (payload.length > 0) yield payload;
+            if (payload.length < READ) break;
+          }
+        },
+      })),
+    ];
+    await writeZip(out, items);
     await out.close();
   } catch (err) {
     await out.abort().catch(() => undefined);

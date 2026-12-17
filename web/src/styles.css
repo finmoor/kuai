@@ -48,6 +48,8 @@ input { font: inherit; color: inherit; }
 .tb { height: 40px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 8px; background: var(--side); border-bottom: 1px solid var(--line); }
 .tb.pwa { padding-right: 0; }
 .host { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 8px; margin-left: 2px; border-radius: 7px; font-size: 13px; font-weight: 500; white-space: nowrap; }
+.host { min-width: 0; }
+.host .hn { overflow: hidden; text-overflow: ellipsis; }
 .host:hover, .host.open { background: var(--hover); }
 .host .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
 .host .dot.off { background: var(--warn); }

@@ -1,0 +1,1057 @@
+// SSH 页：只用 ssh 连、不装常驻进程的机器。左栏是去处和开着的终端，右边是主机、表单、终端、文件，照桌面端。
+// 主机、分组、密码存在这台主机上，由它发起连接（见 sshState.ts）。
+import type { ComponentChildren } from "preact";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { Back } from "./Head";
+import { Icon } from "./icons";
+import { t, tf } from "./i18n";
+import { SshFiles } from "./SshFiles";
+import * as S from "./sshState";
+import { ForwardsPage, KeysPage, SnippetMenu, SnippetsPage, forwardCount } from "./SshTools";
+import { core, generation, go, link, narrow, tick, type Route } from "./state";
+import { type Exit, TermView } from "./Term";
+import { autofocus, menu, type MenuEntry } from "./ui";
+
+type SshRoute = Extract<Route, { page: "ssh" }>;
+
+/** 状态点的样子 */
+const DOT: Record<S.TermState, string> = {
+  connecting: "ing",
+  connected: "",
+  failed: "bad",
+  lost: "off",
+  unknown: "off",
+};
+
+/** 卡片上的主机方块：分组的颜色，没分组的灰色。 */
+function Chip(props: { color: string; size?: number }) {
+  const size = props.size ?? 34;
+  return (
+    <span class="sq" style={{ background: props.color || "var(--dim)", width: `${size}px`, height: `${size}px` }}>
+      <Icon name="server" />
+    </span>
+  );
+}
+
+// ---------- 左栏 ----------
+
+export function SshSide(props: { at: SshRoute }) {
+  const at = props.at;
+  const hosts = S.termHosts.value;
+  const nav = (on: boolean, icon: string, text: string, to: string, n?: number) => (
+    <button class={`nr ${on ? "on" : ""}`} onClick={() => go(to)}>
+      <Icon name={icon} />
+      {text}
+      {n ? <span class="n">{n}</span> : null}
+    </button>
+  );
+  const shown = at.view === "term" || at.view === "files" ? S.keyOf(at.host ?? "", at.n ?? 1) : "";
+  return (
+    <div class="side sside">
+      <div class="sbody">
+        {nav(["hosts", "new", "edit"].includes(at.view), "plus", t("新建连接"), "/ssh")}
+        {nav(at.view === "forwards", "fwd", t("端口转发"), "/ssh/forwards", forwardCount.value)}
+        {nav(at.view === "snippets", "cmd2", t("快捷命令"), "/ssh/snippets")}
+        {nav(at.view === "keys", "key", t("密钥|列表"), "/ssh/keys")}
+        {hosts.length > 0 && <div class="gsep" />}
+        {hosts.map((host) => (
+          <div key={host.id}>
+            <div class="sh" title={host.name}>
+              <i class="cb" style={{ background: host.color || "var(--dim)" }} />
+              <span class="nm">{host.name}</span>
+              <button class="ib ad" title={t("新建终端")} onClick={() => S.newTerminal(host.id)}>
+                <Icon name="plus" />
+              </button>
+            </div>
+            {host.terms.map((row) => (
+              <button
+                key={row.number}
+                class={`sl2 ${S.keyOf(row.host, row.number) === shown ? "on" : ""}`}
+                title={row.reason || row.label}
+                onClick={() => go(S.termPath(row.host, row.number, at.view === "files"))}
+                onContextMenu={(event) => menu(event, termMenu(row, host.name))}
+              >
+                <Icon name="term" />
+                <span class="nm">{row.label}</span>
+                <i class={`sd ${DOT[row.state]}`} />
+              </button>
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** 终端的菜单（左栏右键、顶栏的「更多」）。 */
+function termMenu(row: S.TermRow, hostName: string): MenuEntry[] {
+  const alive = row.state === "connected" || row.state === "connecting";
+  const items: MenuEntry[] = [];
+  if (alive) items.push({ text: t("重命名…"), icon: "pen", run: () => void S.renameTerm(row) });
+  items.push({ text: t("新建终端"), icon: "plus", run: () => S.newTerminal(row.host) });
+  if (row.state === "connected") {
+    items.push({ text: t("记录输出"), icon: "file", on: Boolean(row.record), run: () => void S.toggleRecord(row) });
+  }
+  items.push({ sep: true });
+  if (!alive) items.push({ text: t("重新连接"), icon: "refresh", run: () => void S.reconnect(row) });
+  items.push({ text: t("结束终端"), icon: "x", danger: true, run: () => void S.endTerm(row, hostName) });
+  return items;
+}
+
+// ---------- 右边 ----------
+
+export function SshPage(props: { at: SshRoute }) {
+  const at = props.at;
+  const round = generation.value;
+  // 存着密码的主机（表单的提示用）、端口转发的状态：连上一次读一次
+  useEffect(() => {
+    if (link.value.phase === "live") void S.loadSecrets();
+  }, [round]);
+  useEffect(() => {
+    document.title = `SSH · ${S.origin()}`;
+  });
+  switch (at.view) {
+    case "new":
+    case "edit":
+      return <HostFormPage key={`${at.view}:${at.host ?? ""}:${at.group ?? ""}`} id={at.host} group={at.group} />;
+    case "term":
+    case "files":
+      return <TermPane key={`${at.host}:${at.n}`} host={at.host ?? ""} n={at.n ?? 1} files={at.view === "files"} />;
+    case "forwards":
+      return <ForwardsPage />;
+    case "snippets":
+      return <SnippetsPage />;
+    case "keys":
+      return <KeysPage />;
+    default:
+      return <HostsPage />;
+  }
+}
+
+// ---------- 主机页 ----------
+
+function HostsPage() {
+  const view = S.hostsView.value;
+  const picked = S.picked.value;
+  const grouping = S.grouping.value;
+  if (!view) return <div class="empty" />;
+  // 选着的主机删了（别处删的）：不显示详情
+  const all = view.sections.flatMap((section) => section.hosts);
+  const shown = picked && core()?.store().includes(`"${picked}"`) ? picked : null;
+  const searching = S.search.value.trim() !== "";
+  const add = () => {
+    const scope = S.scope.value;
+    const group = view.tree.some((row) => row.id === scope) ? scope : "";
+    go(group ? `/ssh/new?group=${encodeURIComponent(group)}` : "/ssh/new");
+  };
+  const empty =
+    view.total === 0
+      ? t("暂无主机")
+      : searching
+        ? t("没有匹配的主机")
+        : all.length === 0 && S.scope.value !== "all"
+          ? t("该分组为空。")
+          : "";
+  return (
+    <div class="sspage">
+      {!narrow.value && <GroupTree view={view} />}
+      <div class="shosts">
+        <div class="shbar">
+          <label class="gfilter">
+            <Icon name="search" />
+            <input
+              placeholder={t("搜索主机或输入 用户名@主机地址")}
+              value={S.search.value}
+              onInput={(event) => (S.search.value = event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") void S.searchEnter();
+                if (event.key === "Escape") S.search.value = "";
+              }}
+            />
+          </label>
+          <span class="sp" />
+          {!narrow.value && (
+            <button class="btn pri" onClick={add}>
+              <Icon name="plus" />
+              {t("添加 SSH 主机")}
+            </button>
+          )}
+        </div>
+        <div class="slist">
+          {narrow.value && <NarrowTerms />}
+          {view.direct && <div class="sdirect">{tf("按 Enter 连接 {address}", { address: view.direct })}</div>}
+          {view.sections.map((section) => (
+            <div key={`${section.group}:${section.title}`}>
+              <div class="sseg">
+                {section.title}
+                <span class="n">{section.hosts.length}</span>
+              </div>
+              <div class="cards">
+                {section.hosts.map((host) => (
+                  <Card key={host.id} host={host} on={host.id === shown} />
+                ))}
+              </div>
+            </div>
+          ))}
+          {empty && <div class="empty in">{empty}</div>}
+        </div>
+        {narrow.value && (
+          <div class="sfoot">
+            <button class="btn" onClick={() => go("/ssh/forwards")}>
+              <Icon name="fwd" />
+              {t("端口转发")}
+            </button>
+            <button class="btn" onClick={() => go("/ssh/snippets")}>
+              <Icon name="cmd2" />
+              {t("快捷命令")}
+            </button>
+            <button class="btn" onClick={() => go("/ssh/keys")}>
+              <Icon name="key" />
+              {t("密钥|列表")}
+            </button>
+            <button class="btn pri" onClick={add}>
+              <Icon name="plus" />
+              {t("添加")}
+            </button>
+          </div>
+        )}
+      </div>
+      {!narrow.value && grouping && <GroupPanel key={`${grouping.id}:${grouping.parent}`} at={grouping} />}
+      {!narrow.value && !grouping && shown && <HostDetail id={shown} />}
+    </div>
+  );
+}
+
+/** 窄屏上主机页顶上：开着的终端。 */
+function NarrowTerms() {
+  const rows = S.termHosts.value.flatMap((host) => host.terms.map((row) => ({ row, host })));
+  if (rows.length === 0) return null;
+  return (
+    <>
+      <div class="sseg">{t("终端")}</div>
+      <div class="nterms">
+        {rows.map(({ row, host }) => (
+          <button key={`${row.host}:${row.number}`} class="sl2" onClick={() => go(S.termPath(row.host, row.number))}>
+            <i class="cb" style={{ background: host.color || "var(--dim)" }} />
+            <span class="nm">
+              {host.name} · {row.label}
+            </span>
+            <i class={`sd ${DOT[row.state]}`} />
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/** 主机的菜单（卡片右键、详情的「更多」）。 */
+function hostMenu(id: string, live: number): MenuEntry[] {
+  return [
+    { text: live > 0 ? t("打开终端") : t("连接"), icon: "term", run: () => S.connectHost(id) },
+    { text: t("新建终端"), icon: "plus", run: () => S.newTerminal(id) },
+    { text: t("编辑…"), icon: "pen", run: () => go(`/ssh/edit/${encodeURIComponent(id)}`) },
+    { text: t("复制主机"), icon: "copy", run: () => void S.duplicateHost(id) },
+    { sep: true },
+    { text: t("移除主机…"), icon: "trash", danger: true, run: () => void S.removeHost(id) },
+  ];
+}
+
+function Card(props: { host: S.HostCard; on: boolean }) {
+  const { host } = props;
+  // 窄屏上点一下就连；宽屏上点一下看详情，双击连接
+  const click = () => {
+    if (narrow.value) S.connectHost(host.id);
+    else {
+      S.grouping.value = null;
+      S.picked.value = host.id;
+    }
+  };
+  return (
+    <div
+      class={`hc ${props.on ? "on" : ""}`}
+      draggable
+      onDragStart={(event) => event.dataTransfer?.setData("text/x-kuai-host", host.id)}
+      onClick={click}
+      onDblClick={() => S.connectHost(host.id)}
+      onContextMenu={(event) => menu(event, hostMenu(host.id, host.live))}
+    >
+      <Chip color={host.color} />
+      <span class="t">
+        <b>{host.name}</b>
+        <span title={host.address}>{host.address}</span>
+      </span>
+      {host.route && <span class={`rtag ${host.pinned ? "pin" : ""}`}>{host.route}</span>}
+      {host.live > 0 && <i class="sd" title={tf("{n} 个终端", { n: host.live })} />}
+      {props.on && (
+        <button
+          class="btn"
+          onClick={(event) => {
+            event.stopPropagation();
+            S.connectHost(host.id);
+          }}
+        >
+          {host.live > 0 ? t("打开") : t("连接")}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** 左边的分组树：全部、最近、各分组、未分组。主机拖到分组上是移过去。 */
+function GroupTree(props: { view: S.HostsView }) {
+  const { view } = props;
+  const scope = S.scope.value;
+  const [over, setOver] = useState<string | null>(null);
+  const drop = (group: string) => ({
+    onDragOver: (event: DragEvent) => {
+      if (!event.dataTransfer?.types.includes("text/x-kuai-host")) return;
+      event.preventDefault();
+      setOver(group);
+    },
+    onDragLeave: () => setOver(null),
+    onDrop: (event: DragEvent) => {
+      event.preventDefault();
+      setOver(null);
+      const id = event.dataTransfer?.getData("text/x-kuai-host");
+      if (id) void S.moveHost(id, group);
+    },
+  });
+  const pick = (id: string) => {
+    S.setScope(id);
+    S.picked.value = null;
+  };
+  // 收起的分组下面的不列
+  let hideBelow: number | null = null;
+  const rows = view.tree.filter((row) => {
+    if (hideBelow !== null && row.depth > hideBelow) return false;
+    hideBelow = row.parent && S.folded.value.includes(row.id) ? row.depth : null;
+    return true;
+  });
+  return (
+    <div class="sgrp">
+      <button class={`tr ${scope === "all" ? "on" : ""}`} onClick={() => pick("all")}>
+        <Icon name="server" />
+        <span class="nm">{t("全部主机")}</span>
+        <span class="n">{view.total || ""}</span>
+      </button>
+      <button class={`tr ${scope === "recent" ? "on" : ""}`} onClick={() => pick("recent")}>
+        <Icon name="clock" />
+        <span class="nm">{t("最近")}</span>
+        <span class="n">{view.recent || ""}</span>
+      </button>
+      <div class="gh2">
+        {t("分组")}
+        <button
+          class="ib"
+          title={t("新建分组")}
+          onClick={() => {
+            S.picked.value = null;
+            S.grouping.value = { id: "", parent: "" };
+          }}
+        >
+          <Icon name="plus" />
+        </button>
+      </div>
+      {rows.map((row) => (
+        <button
+          key={row.id}
+          class={`tr ${scope === row.id ? "on" : ""} ${over === row.id ? "dropon" : ""}`}
+          style={{ paddingLeft: `${10 + row.depth * 16}px` }}
+          onClick={() => pick(row.id)}
+          onContextMenu={(event) => menu(event, groupMenu(row.id))}
+          {...drop(row.id)}
+        >
+          {row.parent ? (
+            <span
+              class="tfold"
+              onClick={(event) => {
+                event.stopPropagation();
+                S.toggleFold(row.id);
+              }}
+            >
+              <Icon name={S.folded.value.includes(row.id) ? "right" : "down"} class="cv" />
+            </span>
+          ) : (
+            <span class="tfold" />
+          )}
+          <i class="cb" style={{ background: row.color }} />
+          <span class="nm">{row.name}</span>
+          <span class="n">{row.count}</span>
+        </button>
+      ))}
+      {view.loose > 0 && (
+        <button
+          class={`tr ${scope === "loose" ? "on" : ""} ${over === "" ? "dropon" : ""}`}
+          onClick={() => pick("loose")}
+          {...drop("")}
+        >
+          <span class="tfold" />
+          <i class="cb" style={{ background: "var(--dim)" }} />
+          <span class="nm">{t("未分组")}</span>
+          <span class="n">{view.loose}</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
+function groupMenu(id: string): MenuEntry[] {
+  return [
+    { text: t("打开"), run: () => S.setScope(id) },
+    {
+      text: t("新建子分组"),
+      run: () => {
+        S.picked.value = null;
+        S.grouping.value = { id: "", parent: id };
+      },
+    },
+    {
+      text: t("编辑分组"),
+      run: () => {
+        S.picked.value = null;
+        S.grouping.value = { id, parent: "" };
+      },
+    },
+    { sep: true },
+    { text: t("删除分组…"), danger: true, run: () => void S.removeGroup(id) },
+  ];
+}
+
+function HostDetail(props: { id: string }) {
+  void tick.value;
+  const detail = S.detail(props.id);
+  if (!detail) return null;
+  const route = detail.route ?? "";
+  return (
+    <div class="sdet">
+      <div class="sdh">
+        <Chip color={detail.color} size={30} />
+        <div class="t">
+          <b title={detail.name}>{detail.name}</b>
+          <span class="stt">
+            <i class={`sd ${detail.live > 0 ? "" : "off"}`} />
+            {detail.live > 0 ? tf("{n} 个终端", { n: detail.live }) : t("未连接")}
+          </span>
+        </div>
+        <button class="ib" title={t("更多")} onClick={(event) => menu(event.currentTarget, hostMenu(detail.id, detail.live))}>
+          <Icon name="more" />
+        </button>
+        <button class="ib" title={t("关闭")} onClick={() => (S.picked.value = null)}>
+          <Icon name="x" />
+        </button>
+      </div>
+      <div class="dbody">
+        {detail.rows.map(([name, value, from]) => (
+          <div key={name} class="skv">
+            <span>{name}</span>
+            <b title={value}>{value}</b>
+            {from && <em>{tf("来自 {group}", { group: from })}</em>}
+          </div>
+        ))}
+        <div class="sroute">
+          <span>{t("连接路径")}</span>
+          <select
+            class="field"
+            value={route}
+            onChange={(event) => void S.pinRoute(detail.id, event.currentTarget.value || null)}
+          >
+            {detail.routes.map((choice) => (
+              <option key={choice.value ?? ""} value={choice.value ?? ""}>
+                {choice.sub ? `${choice.name} · ${choice.sub}` : choice.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <Chain stops={detail.stops.map((name) => [name, ""])} />
+        {detail.forwards.length > 0 && (
+          <>
+            <h5>{t("端口转发")}</h5>
+            {detail.forwards.map(([id, label, kind]) => (
+              <div key={id} class="skv">
+                <span>{kind}</span>
+                <b title={label}>{label}</b>
+              </div>
+            ))}
+          </>
+        )}
+      </div>
+      <div class="bs">
+        <button class="btn pri" onClick={() => S.connectHost(detail.id)}>
+          {detail.live > 0 ? t("打开终端") : t("连接")}
+        </button>
+        <button class="btn" onClick={() => go(`/ssh/edit/${encodeURIComponent(detail.id)}`)}>
+          {t("编辑…")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** 一串经过的几台：名称，下面一行小字（发起连接、跳板机、目标主机）。 */
+function Chain(props: { stops: [string, string][] }) {
+  return (
+    <div class="schain">
+      {props.stops.map(([name, role], index) => (
+        <>
+          {index > 0 && <i class="wire" />}
+          <span class={`nd ${index === 0 ? "me" : ""}`} title={name}>
+            <b>{name}</b>
+            {role && <small>{role}</small>}
+          </span>
+        </>
+      ))}
+    </div>
+  );
+}
+
+/** 新建、改分组：主机页右边的面板（同桌面端）。 */
+function GroupPanel(props: { at: { id: string; parent: string } }) {
+  const view = useMemo(() => S.groupView(props.at.id, props.at.parent), [props.at.id, props.at.parent]);
+  const lists = useMemo(() => S.formView("", ""), []);
+  const [form, setForm] = useState<S.GroupForm | null>(view?.form ?? null);
+  const [hint, setHint] = useState(view?.user_hint ?? "");
+  if (!view || !form || !lists) return null;
+  const set = (patch: Partial<S.GroupForm>) => setForm({ ...form, ...patch });
+  const editing = form.id !== "";
+  const color = form.color || view.color || (form.parent ? "" : view.colors[0]);
+  const close = () => (S.grouping.value = null);
+  const save = async () => {
+    if (await S.saveGroup(form)) close();
+  };
+  return (
+    <div class="sdet sgform">
+      <div class="sdh">
+        <div class="t">
+          <b>{editing ? t("编辑分组") : t("新建分组")}</b>
+        </div>
+        <button class="ib" title={t("关闭")} onClick={close}>
+          <Icon name="x" />
+        </button>
+      </div>
+      <div class="dbody">
+        <label>
+          {t("名称")}
+          <input
+            class="field"
+            ref={autofocus}
+            placeholder={t("例如「生产」")}
+            value={form.name}
+            onInput={(event) => set({ name: event.currentTarget.value })}
+            onKeyDown={(event) => event.key === "Enter" && void save()}
+          />
+        </label>
+        <label>
+          {t("上级分组")}
+          <select
+            class="field"
+            value={form.parent}
+            onChange={(event) => {
+              const parent = event.currentTarget.value;
+              set({ parent });
+              setHint(S.groupView(form.id, parent)?.user_hint ?? "");
+            }}
+          >
+            <option value="">{t("无（顶层）")}</option>
+            {view.parents.map((one) => (
+              <option key={one.id} value={one.id}>
+                {one.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div class="lab" role="group" aria-label={t("颜色")}>
+          {t("颜色")}
+          <span class="swatch">
+            {view.colors.map((one) => (
+              <button
+                key={one}
+                class={color === one ? "on" : ""}
+                style={{ background: one }}
+                title={one}
+                onClick={() => set({ color: one })}
+              />
+            ))}
+          </span>
+        </div>
+        <label>
+          {t("用户名")}
+          <input
+            class="field"
+            placeholder={hint}
+            value={form.user}
+            onInput={(event) => set({ user: event.currentTarget.value })}
+          />
+        </label>
+        <label>
+          {t("密钥")}
+          <select class="field" value={form.key} onChange={(event) => set({ key: event.currentTarget.value })}>
+            <option value="">{t("默认值")}</option>
+            {lists.keys.map((one) => (
+              <option key={one.id} value={one.id}>
+                {one.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          {t("跳板机")}
+          <select class="field" value={form.jump} onChange={(event) => set({ jump: event.currentTarget.value })}>
+            <option value="">{t("无")}</option>
+            {lists.jumps.map((one) => (
+              <option key={one.id} value={one.id}>
+                {one.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <small class="snote">{t("留空沿用上级；主机留空沿用所在分组。")}</small>
+      </div>
+      <div class="bs">
+        <button class="btn pri" disabled={!form.name.trim()} onClick={() => void save()}>
+          {editing ? t("保存") : t("创建")}
+        </button>
+        <button class="btn" onClick={close}>
+          {t("取消")}
+        </button>
+        {editing && (
+          <button class="btn dg" onClick={() => void S.removeGroup(form.id)}>
+            {t("删除分组…")}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------- 添加、编辑主机 ----------
+
+function HostFormPage(props: { id?: string; group?: string }) {
+  void tick.value;
+  // 主机表推来以后才填（直接打开这一页时还没到）
+  const ready = core()?.has_store() ?? false;
+  const view = ready ? S.formView(props.id ?? "", props.group ?? "") : null;
+  const [form, setForm] = useState<S.HostForm | null>(null);
+  const [secret, setSecret] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [more, setMore] = useState(false);
+  useEffect(() => {
+    if (form || !view || (props.id && !view.form.id)) return;
+    const f = view.form;
+    setForm(f);
+    setMore(Boolean(f.jump || f.route || f.start_dir || f.run || f.note || f.forward_agent));
+  }, [ready, view?.form.id]);
+  if (view && props.id && !view.form.id && !form) {
+    return <div class="empty">{tf("未找到主机 {id}", { id: props.id })}</div>;
+  }
+  if (!view || !form) return <div class="empty" />;
+  const set = (patch: Partial<S.HostForm>) => {
+    setForm({ ...form, ...patch });
+    setError("");
+  };
+  const [userHint, keyHint, jumpHint, routeHint] = S.hints(form.group);
+  const saved = S.secrets.value.includes(form.id);
+  const secretHint = saved ? t("留空保留原值") : t("留空则在连接时输入");
+  const adding = !form.id;
+  const submit = async (connect: boolean) => {
+    setBusy(true);
+    const done = await S.saveHost(form, secret);
+    setBusy(false);
+    if ("error" in done) {
+      setError(done.error);
+      return;
+    }
+    setSecret("");
+    if (connect) S.connectHost(done.id);
+    else {
+      S.picked.value = done.id;
+      go("/ssh");
+    }
+  };
+  const field = (label: string, input: ComponentChildren, width?: number) => (
+    <label style={width ? { flex: "none", width: `${width}px` } : undefined}>
+      {label}
+      {input}
+    </label>
+  );
+  // 一组按钮不能包在 label 里：点字会按下第一个，读屏也把字算到它头上
+  const group = (label: string, input: ComponentChildren, width?: number) => (
+    <div class="lab" role="group" aria-label={label} style={width ? { flex: "none", width: `${width}px` } : undefined}>
+      {label}
+      {input}
+    </div>
+  );
+  const text = (key: keyof S.HostForm, placeholder = "") => (
+    <input
+      class="field"
+      placeholder={placeholder}
+      value={form[key] as string}
+      onInput={(event) => set({ [key]: event.currentTarget.value })}
+      onKeyDown={(event) => event.key === "Enter" && void submit(adding)}
+    />
+  );
+  const select = (key: keyof S.HostForm, none: string, list: S.Choice[]) => (
+    <select class="field" value={form[key] as string} onChange={(event) => set({ [key]: event.currentTarget.value })}>
+      <option value="">{none}</option>
+      {list.map((one) => (
+        <option key={one.id} value={one.id}>
+          {one.name}
+        </option>
+      ))}
+    </select>
+  );
+  return (
+    <div class="sform">
+      <div class="sfm">
+        <h2>
+          {narrow.value && <Back to="/ssh" />}
+          {adding ? t("添加 SSH 主机") : form.name || form.address}
+        </h2>
+        <div class="row">
+          {field(
+            t("主机地址"),
+            <input
+              class="field"
+              ref={adding ? autofocus : undefined}
+              placeholder={t("主机名、IP 或 ~/.ssh/config 中的别名")}
+              value={form.address}
+              onInput={(event) => set({ address: event.currentTarget.value })}
+              onKeyDown={(event) => event.key === "Enter" && void submit(adding)}
+            />,
+          )}
+          {field(t("端口"), text("port", t("默认 22")), 96)}
+        </div>
+        <div class="row">
+          {field(t("用户名"), text("user", userHint))}
+          {group(
+            t("登录方式"),
+            <span class="seg">
+              <button class={form.password_auth ? "on" : ""} onClick={() => set({ password_auth: true })}>
+                {t("密码")}
+              </button>
+              <button class={form.password_auth ? "" : "on"} onClick={() => set({ password_auth: false })}>
+                {t("密钥")}
+              </button>
+            </span>,
+            170,
+          )}
+        </div>
+        {form.password_auth ? (
+          field(
+            t("密码"),
+            <input
+              class="field"
+              type="password"
+              autocomplete="new-password"
+              placeholder={secretHint}
+              value={secret}
+              onInput={(event) => setSecret(event.currentTarget.value)}
+            />,
+          )
+        ) : (
+          <div class="row">
+            {field(t("密钥"), select("key", keyHint, view.keys))}
+            {field(
+              t("私钥口令"),
+              <input
+                class="field"
+                type="password"
+                autocomplete="new-password"
+                placeholder={secretHint}
+                value={secret}
+                onInput={(event) => setSecret(event.currentTarget.value)}
+              />,
+            )}
+          </div>
+        )}
+        <small class="snote">{tf("密码和私钥口令保存在 {home}。", { home: S.origin() })}</small>
+        <div class="row">
+          {field(t("名称"), text("name", t("留空使用主机地址")))}
+          {field(t("分组"), select("group", t("未分组"), view.groups))}
+        </div>
+        <button class="adv" onClick={() => setMore(!more)}>
+          <Icon name={more ? "down" : "right"} />
+          {t("高级选项")}
+        </button>
+        {more && (
+          <>
+            <div class="row">
+              {field(t("跳板机"), select("jump", jumpHint, view.jumps))}
+              {field(t("连接路径"), select("route", routeHint, view.routes))}
+            </div>
+            <div class="row">
+              {field(t("初始目录"), text("start_dir", t("留空则为主目录")))}
+              {field(t("连接后运行"), select("run", t("无"), view.snippets))}
+            </div>
+            {field(t("备注"), text("note"))}
+            <label class="chk">
+              <input
+                type="checkbox"
+                checked={form.forward_agent}
+                onChange={(event) => set({ forward_agent: event.currentTarget.checked })}
+              />
+              {t("转发 ssh-agent")}
+            </label>
+          </>
+        )}
+        {error && <div class="sferr">{error}</div>}
+        <div class="bs">
+          {adding ? (
+            <>
+              <button class="btn pri" disabled={busy} onClick={() => void submit(true)}>
+                {t("连接")}
+              </button>
+              <button class="btn" disabled={busy} title={t("保存此主机，稍后连接")} onClick={() => void submit(false)}>
+                {t("保存")}
+              </button>
+            </>
+          ) : (
+            <button class="btn pri" disabled={busy} onClick={() => void submit(false)}>
+              {t("保存")}
+            </button>
+          )}
+          <button class="btn" onClick={() => history.length > 1 ? history.back() : go("/ssh")}>
+            {t("取消")}
+          </button>
+        </div>
+      </div>
+      {!narrow.value && (
+        <div class="sinfo">
+          <div class="skv">
+            <span>{t("用途")}</span>
+            <b>{t("终端、文件传输、端口转发")}</b>
+          </div>
+          <div class="skv">
+            <span>{t("常驻进程")}</span>
+            <b>{t("不安装")}</b>
+          </div>
+          <h5>{t("连接路径")}</h5>
+          <Chain stops={S.formStops(form)} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------- 终端 ----------
+
+function TermPane(props: { host: string; n: number; files: boolean }) {
+  const { host, n, files } = props;
+  const key = S.keyOf(host, n);
+  const page = S.termPage(key);
+  const pending = S.opening.value[key];
+  const brief = useRef<S.Brief | null>(null);
+  // 列表里有了：不再算正在开
+  useEffect(() => {
+    if (page?.term) S.opened(key);
+  }, [page?.term]);
+  // 一开始就是结束的（不是在这里看着结束的）：只看，免得 kuaid 看过就不留
+  const watch = useMemo(() => page != null && !["connected", "connecting"].includes(page.state), [page?.term]);
+  if (!page) {
+    const name = S.hostName(host);
+    if (pending === undefined) {
+      return (
+        <div class="empty">
+          {link.value.phase === "live" && core() ? t("终端已结束") : ""}
+        </div>
+      );
+    }
+    const row = { term: "", host, number: n };
+    return (
+      <div class="spane">
+        <div class="hd">
+          {narrow.value && <Back to="/ssh" />}
+          <span class="tt">{name}</span>
+        </div>
+        <div class="termwrap">
+          <div class="scover">
+            {pending === null ? (
+              <div class="in">
+                <h3>
+                  <i class="spin" />
+                  {tf("正在连接 {name}…", { name })}
+                </h3>
+              </div>
+            ) : (
+              <div class="in">
+                <h3>
+                  <i class="sd bad" />
+                  {tf("无法连接 {host}", { host: name })}
+                </h3>
+                <p class="why">{pending}</p>
+                <div class="bs">
+                  <button class="btn pri" onClick={() => void S.reconnect(row)}>
+                    {t("重试")}
+                  </button>
+                  <button class="btn" onClick={() => go(`/ssh/edit/${encodeURIComponent(host)}`)}>
+                    {t("编辑…")}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+  const row: S.TermRow = {
+    term: page.term,
+    host,
+    number: n,
+    label: page.label,
+    named: page.named,
+    state: page.state,
+    reason: page.reason,
+    record: page.record,
+  };
+  const head = (buttons?: ComponentChildren) => <TermHead page={page} row={row} files={files} buttons={buttons} />;
+  if (files) {
+    return (
+      <div class="spane">
+        {head()}
+        <SshFiles host={host} term={page.state === "connected" ? page.term : ""} />
+      </div>
+    );
+  }
+  const exit = (ended: Exit) => {
+    const name = page.named ? page.label : "";
+    if (S.streamEnded(key, page.term, name, brief.current, ended)) S.leave(row);
+  };
+  return (
+    <div class="spane">
+      <TermView
+        key={page.term}
+        id={page.term}
+        watch={watch}
+        head={head}
+        onSsh={(next) => (brief.current = next)}
+        onExit={exit}
+      >
+        <Cover page={page} row={row} />
+      </TermView>
+    </div>
+  );
+}
+
+/** 终端顶栏：主机 / 终端、地址、经过哪几台；终端｜文件；快捷命令和终端自己的按钮；更多。 */
+function TermHead(props: { page: S.TermPage; row: S.TermRow; files: boolean; buttons?: ComponentChildren }) {
+  const { page, row, files } = props;
+  return (
+    <div class="hd thead">
+      {narrow.value && <Back to="/ssh" />}
+      <span class="rp">{page.name}</span>
+      <span class="sl">/</span>
+      <span class="tt">{page.label}</span>
+      {page.address && !narrow.value && <span class="sub">{page.address}</span>}
+      {page.path && !narrow.value && <span class="via">{tf("经由 {path}", { path: page.path })}</span>}
+      {page.record && (
+        <span class="via rec" title={page.record}>
+          {t("正在记录…")}
+        </span>
+      )}
+      <span class="sp" />
+      <span class="seg">
+        <button class={files ? "" : "on"} onClick={() => go(S.termPath(row.host, row.number), true)}>
+          {t("终端")}
+        </button>
+        <button class={files ? "on" : ""} onClick={() => go(S.termPath(row.host, row.number, true), true)}>
+          {t("文件")}
+        </button>
+      </span>
+      {!files && page.state === "connected" && <SnippetMenu term={page.term} />}
+      {props.buttons}
+      <button class="ib" title={t("更多")} onClick={(event) => menu(event.currentTarget, termMenu(row, page.name))}>
+        <Icon name="more" />
+      </button>
+    </div>
+  );
+}
+
+/** 盖在终端上的：连接中、连不上（连接图），断开（底下一条）。 */
+function Cover(props: { page: S.TermPage; row: S.TermRow }) {
+  const { page, row } = props;
+  switch (page.state) {
+    case "connecting":
+      return (
+        <div class="scover">
+          <div class="in">
+            <h3>
+              <i class="spin" />
+              {tf("正在连接 {name}…", { name: page.address || page.name })}
+            </h3>
+            <Graph rows={page.graph} />
+            <button class="btn" onClick={() => void S.endTerm(row, page.name)}>
+              {t("取消")}
+            </button>
+          </div>
+        </div>
+      );
+    case "failed":
+      return (
+        <div class="scover">
+          <div class="in">
+            <h3>
+              <i class="sd bad" />
+              {tf("无法连接 {host}", { host: page.name })}
+            </h3>
+            <Graph rows={page.graph} />
+            {page.show_reason && <p class="why">{page.reason}</p>}
+            <div class="bs">
+              <button class="btn pri" onClick={() => void S.reconnect(row)}>
+                {t("重试")}
+              </button>
+              {page.known && (
+                <button class="btn" onClick={() => go(`/ssh/edit/${encodeURIComponent(row.host)}`)}>
+                  {t("编辑…")}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    case "lost":
+      return (
+        <div class="slost">
+          <i class="sd off" />
+          <b>{t("连接已断开")}</b>
+          <span class={`why ${page.lost ? "" : "raw"}`} title={page.lost ?? page.reason}>
+            {page.lost ? tf("{m} 已断开", { m: page.lost }) : page.reason}
+          </span>
+          <button class="btn pri" onClick={() => void S.reconnect(row)}>
+            {t("重新连接")}
+          </button>
+          <button class="btn" onClick={() => void S.endTerm(row, page.name)}>
+            {t("结束终端")}
+          </button>
+        </div>
+      );
+    default:
+      return null;
+  }
+}
+
+/** 连接图：一条路径一行，各站之间的连线标出连到哪了（同桌面端）。 */
+function Graph(props: { rows: S.GraphRow[] }) {
+  return (
+    <div class="sgraph">
+      {props.rows.map((row, index) => (
+        <div key={index} class={`grow ${row.dim ? "dim2" : ""}`}>
+          {row.label && <span class="gl">{row.label}</span>}
+          {row.stops.map((stop, at) => {
+            const leg = at > 0 ? row.links[at - 1] : "ok";
+            return (
+              <>
+                {at > 0 && <i class={`wire ${leg}`} />}
+                <span class={`nd ${leg}`} title={stop.name}>
+                  <Icon name={stop.machine ? "monitor" : "server"} />
+                  {stop.name}
+                </span>
+              </>
+            );
+          })}
+          {row.result && <span class={`gr ${row.bad ? "bad" : ""}`}>{row.result}</span>}
+        </div>
+      ))}
+    </div>
+  );
+}

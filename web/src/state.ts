@@ -61,11 +61,17 @@ async function asked(conn: Conn, ask: Ask): Promise<void> {
   };
   // 写明是替哪台问的：跳板机问的尤其要写，不然会当成是要连的那台的密码。git 问的没有 `server`
   const target = via.split(">").pop() ?? "";
+  // SSH 页的主机：开连接时记下了要连哪台，不是它的就是跳板机
+  const sshHosts = (JSON.parse(core()?.store() ?? "{}") as { hosts?: { id: string; name: string }[] }).hosts ?? [];
+  const sshHost = sshHosts.find((one) => one.id === ask.server);
+  const sshTarget = askTargets.get(ask.request);
   const host = !ask.server
     ? ""
-    : ask.server === target
-      ? tf("主机：{name}", { name: viaName() })
-      : tf("跳板机：{name}", { name: servers.value.find((server) => server.id === ask.server)?.name ?? ask.server });
+    : sshHost
+      ? tf(!sshTarget || sshTarget === sshHost.id ? "主机：{name}" : "跳板机：{name}", { name: sshHost.name })
+      : ask.server === target
+        ? tf("主机：{name}", { name: viaName() })
+        : tf("跳板机：{name}", { name: servers.value.find((server) => server.id === ask.server)?.name ?? ask.server });
   const answer = await input({
     title: view.title,
     body: [host, view.explain ?? ""].filter(Boolean).join("\n") || undefined,
@@ -173,6 +179,9 @@ export function can(capability: string): boolean {
 export function core(): Host | null {
   return host;
 }
+
+/** SSH 页开着的连接：请求编号 → 要连的主机（问密码时分清是主机还是跳板机）。 */
+export const askTargets = new Map<number, string>();
 
 /** 调一个方法；没连着是 reject。 */
 export function call<T = unknown>(method: string, params: object = {}): Promise<T> {
@@ -507,7 +516,11 @@ export type Route =
   /** Git 页：`repo` 是仓库在网址里的写法（见 git.ts 的 `slugOf`）；没有是 Git 的首页（窄屏上的左栏） */
   | { page: "git"; repo?: string; view: "changes" | "log"; commit?: string }
   /** 文件页：`repo` 同 Git 页，`path` 是仓库里的文件（相对仓库根） */
-  | { page: "files"; repo?: string; path?: string };
+  | { page: "files"; repo?: string; path?: string }
+  /** SSH 页：`host` 是主机的 id，`n` 是它的第几个终端 */
+  | { page: "ssh"; view: SshView; host?: string; n?: number; group?: string };
+
+export type SshView = "hosts" | "new" | "edit" | "forwards" | "snippets" | "keys" | "term" | "files";
 
 function parse(address: string): Route {
   const [full, query = ""] = address.split("?");
@@ -532,6 +545,22 @@ function parse(address: string): Route {
     case "files":
       // `/files/<仓库>/<文件的路径>`
       return { page: "files", repo: parts[1], path: parts.slice(2).join("/") || undefined };
+    case "ssh":
+      // `/ssh/new?group=<分组>`、`/ssh/edit/<主机>`、`/ssh/t/<主机>/<n>`（`/files` 是它的文件）
+      switch (parts[1]) {
+        case "new":
+          return { page: "ssh", view: "new", group: new URLSearchParams(query).get("group") ?? undefined };
+        case "edit":
+          return { page: "ssh", view: "edit", host: parts[2] };
+        case "forwards":
+        case "snippets":
+        case "keys":
+          return { page: "ssh", view: parts[1] };
+        case "t":
+          return { page: "ssh", view: parts[4] === "files" ? "files" : "term", host: parts[2], n: Number(parts[3]) || 1 };
+        default:
+          return { page: "ssh", view: "hosts" };
+      }
     default:
       return { page: "home" };
   }
