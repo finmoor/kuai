@@ -28,6 +28,9 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
+// 同 DOMPurify 默认的，多认 `kuai:`（核心把回复里在的路径改写成的链接，点了由对话页处理）
+const ALLOWED_URI = /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|kuai):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i;
+
 const cache = new Map<string, string>();
 /** 正在排的是仓库里的文件：相对地址的图片留着（见上面的钩子） */
 let local = false;
@@ -36,6 +39,7 @@ function clean(text: string): string {
   return DOMPurify.sanitize(marked.parse(text, { async: false }), {
     USE_PROFILES: { html: true },
     FORBID_TAGS: ["style", "form", "input", "button", "textarea", "select", "iframe"],
+    ALLOWED_URI_REGEXP: ALLOWED_URI,
   });
 }
 

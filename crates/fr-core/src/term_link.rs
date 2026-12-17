@@ -596,6 +596,25 @@ fn strip_drive_slash(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+/// 主机上的绝对路径拆成（根、相对根的路径），`fs.*` 的 `repo`、`path` 照这个给：`/tmp/a.log` →
+/// (`/`, `tmp/a.log`)，Windows 主机的 `C:\logs\a.log` → (`C:/`, `logs/a.log`)。不是绝对路径的没有。
+pub fn split_absolute(path: &str) -> Option<(String, String)> {
+    let path = path.replace('\\', "/");
+    if let Some(rest) = path.strip_prefix('/') {
+        return Some(("/".to_string(), rest.to_string()));
+    }
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
+        return Some((path[..3].to_string(), path[3..].to_string()));
+    }
+    None
+}
+
+/// 网络路径（`\\主机\共享`）：Windows 上看它在不在会去连那台主机，可能把登录凭据发过去，不主动问。
+pub fn network_path(path: &str) -> bool {
+    path.starts_with(r"\\") || path.starts_with("//")
+}
+
 /// 照原样找不到时再试的写法：git 的改动里文件写成 `a/src/x.rs`、`b/src/x.rs`。
 pub fn alternatives(path: &str) -> Vec<&str> {
     let mut all = vec![path];

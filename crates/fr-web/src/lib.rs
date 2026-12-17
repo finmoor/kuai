@@ -17,6 +17,7 @@ pub mod git;
 pub mod git_diff;
 pub mod git_log;
 pub mod git_ops;
+pub mod links;
 pub mod quota;
 pub mod ssh;
 pub mod start;
@@ -245,6 +246,11 @@ impl Host {
     /// 列表里的这个会话（`TermInfo`）；没有是 `undefined`。
     pub fn session(&self, id: &str) -> Option<String> {
         self.board.info(id).map(json)
+    }
+
+    /// 会话开在哪（登记的仓库，或它开在的目录）：对话回复里的相对路径从这里算。
+    pub fn session_root(&self, id: &str) -> Option<String> {
+        self.board.root_of(id)
     }
 
     /// 会话的「⋯」里有什么。`sleeps`：主机有能力 `term_sleep`。
@@ -659,6 +665,37 @@ impl Chat {
     /// 会话里能换的：模型、思考深度、速度、模式。
     pub fn settings(&self) -> String {
         json(&self.state.settings())
+    }
+
+    /// 回复里的路径从哪算：`root` 是会话开在的仓库、目录（[`Host::session_root`]；不知道的给空的，
+    /// 用工作目录），`home` 是主机上的主目录。
+    pub fn set_links(&mut self, root: &str, home: &str) {
+        self.state.links.root = root.to_string();
+        self.state.links.home = home.to_string();
+    }
+
+    /// 排行时记下的回复里的路径，交给界面去问：`[{path, tries: [{repo, path, confine}]}]`，依次调
+    /// `fs.stat`，问到的交给 [`Chat::link_found`]。
+    pub fn link_asks(&mut self) -> String {
+        json(&self.state.link_asks())
+    }
+
+    /// 点的时候没问过（问过不在）的路径：现在问，同 [`Chat::link_asks`] 的一项；不用问的（认不出、
+    /// 网络路径）是 `undefined`。
+    pub fn link_ask_now(&mut self, path: &str) -> Option<String> {
+        self.state.link_ask_now(path).map(|ask| json(&ask))
+    }
+
+    /// 问到了：`at` 是 `tries` 里第一个在的（都不在给 -1），`dir` 它是不是目录。
+    pub fn link_found(&mut self, path: &str, at: i32, dir: bool) {
+        let at = usize::try_from(at).ok();
+        self.state.links.found(path, at, dir);
+    }
+
+    /// 点了回复里的链接 `url`（`href`）：要做什么（[`links::LinkOpen`]）；别的协议（`mailto:`）是
+    /// `undefined`，照浏览器的。
+    pub fn link_open(&self, url: &str) -> Option<String> {
+        self.state.links.open(url).map(|open| json(&open))
     }
 
     /// 「显示更早的对话」一次读多少条。

@@ -602,8 +602,8 @@ struct Links {
     /// 问过的路径（回复里的写法）：在不在
     checked: HashMap<String, bool>,
     asking: HashSet<String>,
-    /// 上次排行时程序在干活
-    busy: bool,
+    /// 上次排行时结束了几轮
+    turns: usize,
 }
 
 /// 排行时改写回复里的链接，顺手记下没问过的路径。
@@ -938,12 +938,15 @@ impl Shared {
                     state.pending = None;
                 }
             }
-            // 一轮结束：问过不在的忘掉，下次排到时再问
-            let busy = live(&state);
-            if state.links.busy && !busy {
+            // 又结束了一轮：问过不在的忘掉，下次排到时再问。按结束了几轮算：一轮很快的，两次排行之间
+            // 就结束了，看不到它在干活
+            let turns = (state.chat.items.iter())
+                .filter(|item| matches!(item.body, Body::Turn { .. }))
+                .count();
+            if turns != state.links.turns {
                 state.links.checked.retain(|_, found| *found);
+                state.links.turns = turns;
             }
-            state.links.busy = busy;
             let linker = Linker::new(&state);
             let rows = rows_with(&state, &linker);
             let want = linker.want.into_inner();

@@ -237,6 +237,8 @@ interface Operation {
 let repo: Repo | null = null;
 let feed: Stream | null = null;
 let again: number | undefined;
+/** 订阅接连失败了几次（重订一次比一次等得久） */
+let failures = 0;
 
 /** 打开着哪个仓库（路径）；没开是空的。 */
 export const repoPath = signal("");
@@ -258,6 +260,7 @@ function subscribe(path: string): void {
     try {
       mine.event(JSON.stringify(head.result));
       repoError.value = null;
+      failures = 0;
       rtick.value += 1;
     } catch (err) {
       console.error("repo", err);
@@ -270,9 +273,11 @@ function subscribe(path: string): void {
       if (repo !== mine || feed !== stream) return;
       feed = null;
       if (err instanceof Disconnected) return;
-      // 仓库目录删了、换了：说原因，过一会儿再订
+      // 仓库目录删了、换了，不是仓库（对话里的链接打开的目录）：说原因，过一会儿再订，从 3 秒起
+      // 每次翻倍，最多等 1 分钟
       repoError.value = reason(err);
-      again = window.setTimeout(() => subscribe(path), 3000);
+      again = window.setTimeout(() => subscribe(path), Math.min(3000 * 2 ** failures, 60000));
+      failures += 1;
     },
   );
 }
@@ -285,6 +290,7 @@ export function openRepo(path: string): () => void {
     repo = new Repo(path);
     repoPath.value = path;
     repoError.value = null;
+    failures = 0;
     selected.value = null;
     diff.value = null;
     rtick.value += 1;

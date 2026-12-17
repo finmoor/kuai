@@ -462,6 +462,8 @@ export interface Doc {
   url?: string;
   line: number;
   col: number;
+  /** 编辑器要跳到的行列（别的页要的，跳完清掉） */
+  goto?: { line: number; col: number };
   /** 状态条上写的语言名 */
   lang: string;
   /** 编辑器里现在的文字（保存时取） */
@@ -603,9 +605,33 @@ export function show(path: string, keep: boolean): void {
   bump();
 }
 
-/** 别的页里的「在文件页中打开」。 */
-export function openInFiles(repo: string, path: string): void {
-  go(filesUrl(repo, path));
+/** 别的页要文件页做的：打开文件后跳到的行列、要展开的目录。 */
+let wanted: { repo: string; path: string; line?: number; col?: number; dir?: boolean } | null = null;
+
+/** 别的页里的「在文件页中打开」：文件（`line`、`col` 跳到那里），目录（`dir`）在树里展开。 */
+export function openInFiles(repo: string, path: string, at: { line?: number; col?: number; dir?: boolean } = {}): void {
+  wanted = { repo, path, ...at };
+  go(filesUrl(repo, at.dir ? "" : path));
+}
+
+/** 文件页换好了仓库 `repo`：照别的页要的做。 */
+export function takeWanted(repo: string): void {
+  const want = wanted;
+  if (!want || want.repo !== repo) return;
+  wanted = null;
+  if (want.dir) {
+    if (want.path) reveal(join(want.path, "·"));
+    requestAnimationFrame(() =>
+      document.querySelector(`.ftree [data-path="${CSS.escape(want.path)}"]`)?.scrollIntoView({ block: "center" }),
+    );
+    return;
+  }
+  const doc = docOf(want.path);
+  if (!doc || !want.line) return;
+  doc.goto = { line: want.line, col: want.col ?? 1 };
+  // Markdown 先看的是预览：要跳到行的看源文件
+  if (doc.preview) doc.preview = false;
+  bump();
 }
 
 /** 打开一个文件并换到它的地址。 */
@@ -1092,9 +1118,8 @@ export async function upload(dir: string, picked: Picked[]): Promise<void> {
   }
 }
 
-/** 把一个文件下载到这台电脑。 */
-export async function download(path: string): Promise<void> {
-  const repo = repoPath.value;
+/** 把一个文件下载到这台电脑。`repo`：不是文件页开着的仓库时给。 */
+export async function download(path: string, repo = repoPath.value): Promise<void> {
   const name = split(path)[1];
   let stat: FsStat;
   try {

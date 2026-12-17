@@ -40,6 +40,7 @@ import {
   showIgnored,
   sizeText,
   split,
+  takeWanted,
   toggleDir,
   toggleIgnored,
   togglePin,
@@ -859,9 +860,13 @@ export function FilesPage(props: { at: FilesRoute }) {
   // 地址里的文件：打开它（后退、前进、粘贴的地址）。仓库换好了再开
   const opened = !!path && repoPath.value === path;
   useEffect(() => {
-    if (!opened || !at.path) return;
-    const now = activeDoc();
-    if (now?.path !== at.path || now.state === "idle") show(at.path, false);
+    if (!opened) return;
+    if (at.path) {
+      const now = activeDoc();
+      if (now?.path !== at.path || now.state === "idle") show(at.path, false);
+    }
+    // 别的页要跳到的行、要展开的目录
+    takeWanted(path);
   }, [opened, path, at.path]);
   // 开着的文件被别的程序改了（内容变而改动类型没变的，仓库那边不推）：隔一会儿看一眼
   useEffect(() => {

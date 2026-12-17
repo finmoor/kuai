@@ -70,24 +70,7 @@ pub fn middle_cut(text: &str, max: usize) -> String {
     format!("{start}…{end}")
 }
 
-/// 网络路径（`\\主机\共享`）：Windows 上看它在不在会去连那台主机，可能把登录凭据发过去。
-pub fn network_path(path: &str) -> bool {
-    path.starts_with(r"\\") || path.starts_with("//")
-}
-
-/// 主机上的绝对路径拆成仓库通道要的（根、相对根的路径）：`/tmp/a.log` → (`/`, `tmp/a.log`)，
-/// Windows 主机的 `C:\logs\a.log` → (`C:/`, `logs/a.log`)。不是绝对路径的没有。
-pub fn remote_split(path: &str) -> Option<(String, String)> {
-    let path = path.replace('\\', "/");
-    if let Some(rest) = path.strip_prefix('/') {
-        return Some(("/".to_string(), rest.to_string()));
-    }
-    let bytes = path.as_bytes();
-    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
-        return Some((path[..3].to_string(), path[3..].to_string()));
-    }
-    None
-}
+pub use fr_core::term_link::{network_path, split_absolute as remote_split};
 
 /// `place` 在不在：在的话是不是目录。仓库里的问仓库通道（`root` 是仓库根）；仓库外的，仓库在这台
 /// 电脑上（`local`）就看本机的文件系统，在主机上从那边文件系统的根问起。没有通道、问不到的算不在。

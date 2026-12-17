@@ -15,13 +15,15 @@ import { FileRow, Markdown, Row, type RowActions } from "./ChatRows";
 import { Chat, effort_name } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { call, can, connection, core, generation } from "./state";
+import { askLinks, linkEvent } from "./chatLinks";
+import { call, can, connection, core, generation, handshake } from "./state";
 import { attempt, autofocus, clock, confirm, fail, Item, Popup, reason } from "./ui";
 
+/** `root`：会话开在的仓库、目录，回复里的相对路径从这里、从工作目录算。 */
 export type ChatSource =
-  | { kind: "live"; id: string; cwd: string }
+  | { kind: "live"; id: string; cwd: string; root?: string }
   /** 归档：`id` 是原来的会话编号 */
-  | { kind: "archive"; id: string; cwd: string }
+  | { kind: "archive"; id: string; cwd: string; root?: string }
   | { kind: "run"; run: string };
 
 /** 核心里的一个对话，加上「变了」的通知。 */
@@ -32,16 +34,20 @@ function useChat(source: ChatSource) {
     const cwd = source.kind === "run" ? "" : source.cwd;
     const made = new Chat(cwd);
     made.set_caps(can("chat_unqueue"), can("chat_recover"));
+    made.set_links(source.kind === "run" ? "" : (source.root ?? ""), handshake()?.home ?? "");
     made.set_archived(source.kind !== "live");
     return made;
   }, [key]);
-  useEffect(
-    () => () => {
+  // 释放以后不能再碰（问路径的回来晚了）
+  const freed = useRef(false);
+  useEffect(() => {
+    freed.current = false;
+    return () => {
       window.clearTimeout(frame.current);
+      freed.current = true;
       chat.free();
-    },
-    [chat],
-  );
+    };
+  }, [chat]);
   const [version, setVersion] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [lost, setLost] = useState<string | null>(null);
@@ -91,16 +97,22 @@ function useChat(source: ChatSource) {
     );
     return () => stream.cancel();
   }, [chat, round]);
-  return { chat, version, bump, loaded, lost };
+  return { chat, version, bump, loaded, lost, alive: () => !freed.current };
 }
 
 export function ChatPane(props: { source: ChatSource }) {
   const { source } = props;
-  const { chat, version, bump, loaded, lost } = useChat(source);
+  const { chat, version, bump, loaded, lost, alive } = useChat(source);
   const live = source.kind === "live";
   const id = source.kind === "run" ? null : source.id;
   const rows = useMemo(() => JSON.parse(chat.rows()) as ChatRow[], [chat, version]);
   const info = useMemo(() => JSON.parse(chat.info()) as ChatInfo, [chat, version]);
+  // 回复里没问过的路径：问主机在不在，在的变成链接
+  const round = generation.value;
+  useEffect(() => {
+    if (connection()) askLinks(chat, alive, bump);
+  }, [chat, version, round]);
+  const onLink = (event: MouseEvent) => linkEvent(chat, event, alive, bump);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [zoom, setZoom] = useState<string | null>(null);
   const [draft, setDraft] = useState<{ text: string; images: Attached[] } | null>(null);
@@ -189,6 +201,9 @@ export function ChatPane(props: { source: ChatSource }) {
       <div
         class="chat"
         ref={scroller}
+        onClick={onLink}
+        onAuxClick={(event) => event.button === 1 && onLink(event)}
+        onContextMenu={onLink}
         onScroll={(event) => {
           const el = event.currentTarget;
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;

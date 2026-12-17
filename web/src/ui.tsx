@@ -453,7 +453,12 @@ export function menu(at: MouseEvent | HTMLElement, items: MenuEntry[]): void {
     return;
   }
   at.preventDefault();
-  context.value = { x: at.clientX, y: at.clientY, items };
+  menuAt(at.clientX, at.clientY, items);
+}
+
+/** 在页面的这一点弹出菜单。 */
+export function menuAt(x: number, y: number, items: MenuEntry[]): void {
+  if (items.length > 0) context.value = { x, y, items };
 }
 
 export function ContextMenu() {

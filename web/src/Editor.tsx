@@ -236,5 +236,21 @@ export default function Editor(props: { doc: Doc }) {
     const line = made.state.doc.lineAt(head);
     moved(doc, line.number, head - line.from + 1);
   }, [doc, doc.version, doc.readonly, isWrap, words]);
+  // 别的页要跳到的行列（对话里带行号的路径）。排在上面那个之后（换好了状态再跳）；不重设状态（重设会
+  // 回到顶上）。刚建的编辑器还没量过尺寸：下一帧再跳
+  const goto = doc.goto;
+  useEffect(() => {
+    const made = view.current;
+    if (!goto || !made) return;
+    doc.goto = undefined;
+    requestAnimationFrame(() => {
+      if (shown !== doc || view.current !== made) return;
+      const text = made.state.doc;
+      const line = text.line(Math.max(1, Math.min(goto.line, text.lines)));
+      const at = line.from + Math.max(0, Math.min(goto.col - 1, line.length));
+      made.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
+      made.focus();
+    });
+  }, [doc, goto]);
   return <div class="cmbox" ref={box} />;
 }
