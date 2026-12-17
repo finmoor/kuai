@@ -1,0 +1,29 @@
+/* 命令面板（同电脑版 command_palette.rs）：宽 680，输入框、范围、按组的列表、底下一行提示 */
+.cpal { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.cpal-in { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px; border-radius: 10px; background: var(--hover); color: var(--dim); }
+.cpal-in:focus-within { box-shadow: 0 0 0 1px var(--acc); }
+.cpal-in svg { width: 15px; height: 15px; flex: none; }
+.cpal-in input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--fg); font-size: 14px; }
+.cpal-scopes { display: flex; flex-wrap: wrap; gap: 6px; }
+.cpal-scopes button { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 13px; border: 1px solid var(--line); font-size: 12.5px; color: var(--mute); }
+.cpal-scopes button:hover { background: var(--hover); }
+.cpal-scopes button.on { border-color: var(--acc); color: var(--acc-t); }
+.cpal-scopes em { font-style: normal; font-family: var(--mono); color: var(--dim); }
+.cpal-list { height: min(420px, 55vh); overflow-y: auto; }
+.cpal-gh { display: flex; align-items: center; gap: 6px; height: 28px; padding: 6px 10px 0; font-size: 12px; color: var(--mute); }
+.cpal-gh .n { color: var(--dim); }
+.cpal-gh .lnk { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--mute); }
+.cpal-gh .lnk svg { width: 14px; height: 14px; }
+.cpal-row { display: flex; align-items: center; gap: 10px; width: 100%; height: 34px; padding: 0 10px; border-radius: 8px; text-align: left; font-size: 13.5px; color: var(--fg); min-width: 0; }
+.cpal-row.on { background: var(--sel); }
+.cpal-row > svg, .cpal-row > .ico { width: 15px; height: 15px; flex: none; color: var(--mute); }
+.cpal-row .nm { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cpal-row .cpal-note { min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--dim); direction: rtl; text-align: left; }
+.cpal-row .sp { flex: 1; }
+.cpal-row .cpal-trail { flex: none; font-size: 12px; color: var(--mute); }
+.cpal-row.off .nm { color: var(--mute); }
+.cpal-row.bad .nm { color: var(--del); }
+.cpal-more { display: block; width: 100%; height: 28px; padding: 0 10px 0 35px; text-align: left; font-size: 12.5px; color: var(--acc-t); }
+.cpal-more:hover { text-decoration: underline; }
+.cpal-empty { padding: 18px 10px; font-size: 13px; color: var(--mute); text-align: center; }
+.cpal-foot { font-size: 12px; color: var(--mute); padding: 2px 2px 0; border-top: 1px solid var(--line); padding-top: 8px; }
