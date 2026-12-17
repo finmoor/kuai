@@ -393,3 +393,29 @@
 .srec { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border-radius: 7px; font-size: 12.5px; color: var(--del); background: color-mix(in srgb, var(--del) 10%, transparent); }
 .srec:hover { background: color-mix(in srgb, var(--del) 18%, transparent); }
 .srec i { width: 7px; height: 7px; border-radius: 50%; background: var(--del); }
+
+/* 主机页、添加主机：左栏缩到一半，分组栏是叠在右边的圆角卡片（同电脑版 `render_left`：宽 236、压住 14） */
+.side.sside.layered { flex-direction: row; width: 358px; background: transparent; border-right: 0; }
+.sside.layered > .sbody { width: 136px; flex: none; background: var(--side); border-right: 1px solid var(--line); overflow-x: hidden; }
+.sside.layered .nr, .sside.layered .sl2, .sside.layered .sh { overflow: hidden; text-overflow: ellipsis; }
+.sgcard { position: relative; z-index: 1; width: 236px; flex: none; margin: 8px 0 8px -14px; border-radius: 14px; border: 1px solid var(--line2); background: var(--card); box-shadow: -14px 0 30px rgba(0,0,0,.5); overflow: hidden; display: flex; }
+:root[data-theme="light"] .sgcard { box-shadow: -14px 0 30px rgba(0,0,0,.12); }
+.sgcard .sgrp { width: auto; flex: 1; border-right: 0; }
+.sgrp .tr .sgf { width: 15px; height: 15px; flex: none; color: var(--dim); }
+/* 列表顶上一行：选中的是什么、几台 */
+.slhead { flex: none; height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 20px; }
+.slhead b { font-size: 14.5px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slhead .n { flex: none; font-size: 12.5px; color: var(--mute); }
+.slhead .btn.sm { height: 26px; padding: 0 10px; font-size: 12.5px; gap: 6px; }
+.slhead .btn.sm svg { width: 13px; height: 13px; }
+/* 分节头：8 的色块、名字、台数（同电脑版 `section_head`） */
+.sseg { padding: 6px 20px 0; }
+.sseg .hm { flex: none; width: 8px; height: 8px; border-radius: 2px; }
+.sseg b { color: var(--fg); font-weight: 500; }
+.cards { padding: 4px 20px 10px; }
+/* 地址用正文字体（同电脑版） */
+.hc .t span { font: 12px var(--ui); }
+.shbar { padding: 14px 20px 12px; height: auto; }
+.shbar .gfilter { max-width: 560px; }
+.tbl2.none { display: none; }
+.pg > .empty { height: calc(100% - 50px); }

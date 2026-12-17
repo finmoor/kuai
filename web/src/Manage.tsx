@@ -22,16 +22,29 @@ import "./manage.css";
 
 export type ManageRoute = Extract<Route, { page: "manage" }>;
 
-const SECTIONS: { key: ManageSection; icon: string; text: () => string; when?: () => boolean }[] = [
-  { key: "repos", icon: "folder", text: () => t("仓库|列表") },
-  { key: "presets", icon: "play", text: () => t("预设|列表") },
-  { key: "programs", icon: "bot", text: () => t("AI 程序"), when: () => can("programs") },
+/** 左栏各节（图标、先后同电脑版 manager.rs `render_side`；「手机」是网页的：电脑版在设置里）。 */
+const SECTIONS: { key: ManageSection; icon: string; text: () => string; when?: () => boolean; count?: () => number | undefined }[] = [
+  { key: "repos", icon: "folderGit", text: () => t("仓库|列表"), count: () => countOf((host) => (JSON.parse(host.repos_page("")) as { total: number }).total) },
+  { key: "presets", icon: "play", text: () => t("预设|列表"), count: () => countOf((host) => (JSON.parse(host.presets_page()) as { rows: unknown[] }).rows.length) },
+  { key: "programs", icon: "bolt", text: () => t("AI 程序"), when: () => can("programs") },
   // 经由转接看的这台：它在上一台名单里的连接设置（登录的这台没有）
   { key: "conn", icon: "plug", text: () => t("连接"), when: () => Boolean(via) },
-  { key: "daemon", icon: "server", text: () => t("常驻进程") },
+  { key: "daemon", icon: "cpu", text: () => t("常驻进程") },
   { key: "phones", icon: "phone", text: () => t("手机"), when: () => can("pair") },
   { key: "web", icon: "globe", text: () => t("网页"), when: () => can("web") },
 ];
+
+/** 左栏的个数：主机连着、读得到才写。 */
+function countOf(read: (host: NonNullable<ReturnType<typeof core>>) => number): number | undefined {
+  const host = core();
+  if (!host || link.value.phase !== "live") return undefined;
+  void tick.value;
+  try {
+    return read(host);
+  } catch {
+    return undefined;
+  }
+}
 
 /** 窄屏上没选一节时显示左栏。 */
 export function manageListing(at: ManageRoute): boolean {
@@ -45,18 +58,27 @@ export function ManageSide(props: { at: ManageRoute }) {
   const now = props.at.section ?? (narrow.value ? null : "repos");
   return (
     <div class="side mside">
+      {/* 顶上是这台主机（同电脑版）：名字，下面是连接状态 */}
+      <div class="mhost">
+        <span class="mhi">
+          <Icon name={via ? "server" : "monitor"} />
+        </span>
+        <span class="mht">
+          <b>{hostName()}</b>
+          <small>{link.value.phase === "live" ? t("已连接") : link.value.phase === "connecting" ? t("正在连接…") : t("未连接")}</small>
+        </span>
+      </div>
       <div class="sbody">
-        <h4 class="mh">{t("管理此主机")}</h4>
-        {SECTIONS.filter((section) => section.when?.() ?? true).map((section) => (
-          <button
-            key={section.key}
-            class={`nr ${now === section.key ? "on" : ""}`}
-            onClick={() => go(`/manage/${section.key}`)}
-          >
-            <Icon name={section.icon} />
-            {section.text()}
-          </button>
-        ))}
+        {SECTIONS.filter((section) => section.when?.() ?? true).map((section) => {
+          const count = section.count?.();
+          return (
+            <button key={section.key} class={`nr ${now === section.key ? "on" : ""}`} onClick={() => go(`/manage/${section.key}`)}>
+              <Icon name={section.icon} />
+              {section.text()}
+              {count !== undefined && <span class="n">{count}</span>}
+            </button>
+          );
+        })}
       </div>
     </div>
   );

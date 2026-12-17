@@ -1,5 +1,6 @@
 // 登录以后的外壳：标题栏、左栏、主区，照桌面端的布局。
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { worktree_same_path as same_dir } from "./core/fr_web";
 import type { Me } from "./api";
 import { ArchivePage } from "./Archive";
 import { ChatPane } from "./Chat";
@@ -10,6 +11,8 @@ import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { NewPage } from "./New";
 import { announce, badge, type WaitingRow } from "./notify";
+import { RepoTabs } from "./RepoTabs";
+import { nameOf, pathOf } from "./gitState";
 import { SettingsPage } from "./Settings";
 import { ManagePage, ManageSide, manageListing } from "./Manage";
 import { AddHostDialog } from "./ManageConn";
@@ -26,7 +29,12 @@ import {
   groups,
   held,
   link,
+  parse,
   reconnect,
+  revealGroup,
+  sideHidden,
+  toggleSide,
+  closeAdmin,
   route,
   rowOf,
   see,
@@ -44,7 +52,7 @@ import {
 } from "./state";
 import { TasksPage } from "./Tasks";
 import { TermView } from "./Term";
-import { clock, ContextMenu, Item, Modal, Notice, Popup } from "./ui";
+import { clock, ContextMenu, menu, Modal, Notice } from "./ui";
 
 export function Shell(props: { me: Me }) {
   const at = route.value;
@@ -72,6 +80,17 @@ export function Shell(props: { me: Me }) {
       else go(`/s/${encodeURIComponent(row.session)}`);
     });
   }, [beat]);
+  // Ctrl+Shift+B 收起、展开左栏（同电脑版）
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.ctrlKey && event.shiftKey && !event.altKey && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        toggleSide();
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
   // 正在看的会话有了新动静：算看过
   useEffect(() => {
     if (at.page === "session" && !document.hidden) see(at.id);
@@ -79,8 +98,9 @@ export function Shell(props: { me: Me }) {
   return (
     <>
       <TitleBar me={props.me} login={login} />
+      {(at.page === "git" || at.page === "files") && <RepoTabs at={at} />}
       {/* 窄屏上一次只显示一栏：在首页是列表，别的页是主区 */}
-      <div class={`body ${listing(at) ? "at-list" : "at-main"}`}>
+      <div class={`body ${listing(at) ? "at-list" : "at-main"} ${sideHidden.value ? "noside" : ""}`}>
         {at.page === "git" ? (
           <GitSide at={at} />
         ) : at.page === "files" ? (
@@ -136,114 +156,140 @@ function pageName(at: Route): string {
   }
 }
 
+/** 在浏览器的新窗口里打开一台主机（同电脑版「在新窗口打开」）。 */
+function openWindow(chain: string, name: string): void {
+  if (chain) sessionStorage.setItem(`kuai.host:${chain}`, name);
+  const url = chain ? `/h/${encodeURIComponent(chain)}/` : "/";
+  window.open(url, "_blank", `popup,width=${window.outerWidth},height=${window.outerHeight}`);
+}
+
 function TitleBar(props: { me: Me; login: string }) {
   const live = link.value.phase === "live";
   // 停用的也列（灰着）：点进它的「连接」页启用
   const others = live ? allServers.value : [];
   const [adding, setAdding] = useState(false);
+  const at = route.value;
   return (
     <div class="tb">
-      <Popup
-        align="left"
-        class="hosts"
-        button={(open, toggle) => (
-          <button class={`host ${open ? "open" : ""}`} title={props.me.user} onClick={toggle}>
-            <i class={`dot ${live ? "" : "off"}`} />
-            <span class="hn">{props.me.host}</span>
-            <Icon name="down" />
-          </button>
-        )}
+      <button class="ib sidet" title={sideHidden.value ? t("展开侧栏（Ctrl+Shift+B）") : t("收起侧栏（Ctrl+Shift+B）")} onClick={toggleSide}>
+        <Icon name={sideHidden.value ? "panelLOpen" : "panelLClose"} />
+      </button>
+      <button
+        class="host"
+        title={tf("主机：{name}", { name: props.me.host })}
+        onClick={(event) => {
+          // 同电脑版：各台主机（当前的打勾），在新窗口打开，添加主机，管理这一台
+          const hosts = [
+            { chain: "", name: props.login, icon: "monitor", on: !via, dim: false },
+            ...(via ? [{ chain: via, name: props.me.host, icon: "server", on: true, dim: false }] : []),
+            ...others.map((server) => ({
+              chain: via ? `${via}>${server.id}` : server.id,
+              name: server.name || server.destination,
+              icon: "server",
+              on: false,
+              dim: !!server.disabled,
+              id: server.id,
+            })),
+          ];
+          menu(event.currentTarget, [
+            ...hosts.map((one) => ({
+              text: one.name,
+              icon: one.icon,
+              on: one.on,
+              trail: one.dim ? t("已停用") : undefined,
+              run: () => {
+                if (one.on) return;
+                if (!one.dim) return switchHost(one.chain, one.name);
+                // 停用的：到它的「连接」页启用
+                sessionStorage.setItem(`kuai.host:${one.chain}`, one.name);
+                location.assign(`/h/${encodeURIComponent(one.chain)}/manage/conn`);
+              },
+            })),
+            { sep: true },
+            {
+              text: t("在新窗口打开"),
+              children: hosts
+                .filter((one) => !one.dim)
+                .map((one) => ({ text: one.name, icon: one.icon, run: () => openWindow(one.chain, one.name) })),
+            },
+            { sep: true },
+            { text: t("添加主机…"), icon: "plus", disabled: !live, run: () => setAdding(true) },
+            { text: tf("管理 {name}…", { name: props.me.host }), icon: "gear", run: () => go("/manage") },
+          ]);
+        }}
       >
-        {(close) => (
-          <>
-            <Item
-              icon="monitor"
-              text={props.login}
-              on={!via}
-              onClick={() => (via ? switchHost("", "") : close())}
-            />
-            {via && (
-              <Item
-                icon="server"
-                text={props.me.host}
-                note={tf("经 {name}", { name: props.login })}
-                on
-                onClick={close}
-              />
-            )}
-            {others.length > 0 && <h4>{t("经此主机连接")}</h4>}
-            {others.map((server) => (
-              <Item
-                key={server.id}
-                icon="server"
-                text={server.name || server.destination}
-                note={server.disabled ? t("已停用") : server.name ? server.destination : undefined}
-                dim={server.disabled}
-                onClick={() => {
-                  const chain = via ? `${via}>${server.id}` : server.id;
-                  const name = server.name || server.destination;
-                  if (!server.disabled) return switchHost(chain, name);
-                  sessionStorage.setItem(`kuai.host:${chain}`, name);
-                  location.assign(`/h/${encodeURIComponent(chain)}/manage/conn`);
-                }}
-              />
-            ))}
-            <Item
-              icon="plus"
-              text={t("添加主机…")}
-              disabled={!live}
-              onClick={() => {
-                close();
-                setAdding(true);
-              }}
-            />
-            <div class="psep" />
-            <Item
-              icon="gear"
-              text={t("管理此主机")}
-              on={route.value.page === "manage"}
-              onClick={() => {
-                close();
-                go("/manage");
-              }}
-            />
-          </>
-        )}
-      </Popup>
+        <i class={`dot ${live ? "" : "off"}`} />
+        <span class="hn">{props.me.host}</span>
+        <Icon name="down" />
+      </button>
       {adding && <AddHostDialog onClose={() => setAdding(false)} />}
+      <Travel back />
+      <Travel />
+      {/* 会话、Git、文件一个底槽；SSH 单独一个（它不跟着前三个的仓库、工作区走）。窄屏只有当前页带文字 */}
       <div class="ptabs">
-        {/* 窄屏只有当前页带文字 */}
-        <button
-          class={`ptab ${["git", "files", "ssh", "manage"].includes(route.value.page) ? "" : "on"}`}
-          title={t("会话")}
-          onClick={() => go("/")}
-        >
+        <button class={`ptab ${["git", "files", "ssh", "manage", "settings"].includes(at.page) ? "" : "on"}`} title={t("会话")} onClick={() => go("/")}>
           <Icon name="term" />
           <span class="pl">{t("会话")}</span>
         </button>
-        <button class={`ptab ${route.value.page === "git" ? "on" : ""}`} title="Git" onClick={() => go("/git")}>
+        <button class={`ptab ${at.page === "git" ? "on" : ""}`} title="Git" onClick={() => go("/git")}>
           <Icon name="branch" />
           <span class="pl">Git</span>
         </button>
-        <button class={`ptab ${route.value.page === "files" ? "on" : ""}`} title={t("文件")} onClick={() => go("/files")}>
+        <button class={`ptab ${at.page === "files" ? "on" : ""}`} title={t("文件")} onClick={() => go("/files")}>
           <Icon name="files" />
           <span class="pl">{t("文件")}</span>
         </button>
-        <button class={`ptab ${route.value.page === "ssh" ? "on" : ""}`} title="SSH" onClick={() => go("/ssh")}>
+      </div>
+      <div class="ptabs">
+        <button class={`ptab ${at.page === "ssh" ? "on" : ""}`} title="SSH" onClick={() => go("/ssh")}>
           <Icon name="server" />
           <span class="pl">SSH</span>
         </button>
       </div>
+      {(at.page === "manage" || at.page === "settings") && (
+        <span class="ptab on admin">
+          <Icon name={at.page === "settings" ? "gear" : via ? "server" : "monitor"} />
+          <span class="pl">{at.page === "settings" ? t("设置") : props.me.host}</span>
+          <button class="ax" title={t("关闭")} onClick={closeAdmin}>
+            <Icon name="x" />
+          </button>
+        </span>
+      )}
       <span class="sp" />
-      <button
-        class={`ib ${route.value.page === "settings" ? "on" : ""}`}
-        title={t("设置")}
-        onClick={() => go("/settings")}
-      >
+      <button class="ib" title={t("设置（Ctrl+,）")} onClick={() => (at.page === "settings" ? closeAdmin() : go("/settings"))}>
         <Icon name="gear" />
       </button>
     </div>
   );
+}
+
+/** 后退、前进（同电脑版标题栏）：浏览器的前后一页，停上去看是哪一页。 */
+function Travel(props: { back?: boolean }) {
+  void route.value;
+  const nav = (window as unknown as { navigation?: { entries(): { url: string | null }[]; currentEntry?: { index: number } } }).navigation;
+  const entries = nav?.entries() ?? [];
+  const index = nav?.currentEntry?.index ?? -1;
+  const to = entries[props.back ? index - 1 : index + 1]?.url;
+  const label = to ? routeLabel(parse(new URL(to).pathname + new URL(to).search)) : "";
+  const tip = to
+    ? props.back
+      ? tf("返回：{to}（Alt+←）", { to: label })
+      : tf("前进：{to}（Alt+→）", { to: label })
+    : props.back
+      ? t("没有可返回的页面")
+      : t("没有可前进的页面");
+  return (
+    <button class="ib nav" title={tip} disabled={!to && !!nav} onClick={() => (props.back ? history.back() : history.forward())}>
+      <Icon name={props.back ? "arrowL" : "arrowR"} />
+    </button>
+  );
+}
+
+/** 一页叫什么（后退、前进的提示里）：会话是标题，Git、文件页是仓库名。 */
+function routeLabel(at: Route): string {
+  if (at.page === "session") return rowOf(at.id)?.title || t("会话");
+  if ((at.page === "git" || at.page === "files") && at.repo) return `${at.page === "git" ? "Git" : t("文件")} · ${nameOf(pathOf(at.repo) ?? at.repo)}`;
+  return pageName(at) || t("会话");
 }
 
 /** 断开、有新版本时主区顶上的一条。 */
@@ -393,9 +439,17 @@ function Quota() {
 function Group(props: { group: SessionGroup; at: Route }) {
   const { group, at } = props;
   const name = groupName(group);
+  const box = useRef<HTMLDivElement>(null);
+  const shown = revealGroup.value !== null && group.kind !== "scratch" && same_dir(revealGroup.value, group.key);
+  useEffect(() => {
+    if (!shown) return;
+    box.current?.scrollIntoView({ block: "nearest" });
+    const done = setTimeout(() => (revealGroup.value = null), 1600);
+    return () => clearTimeout(done);
+  }, [shown]);
   return (
     <>
-      <div class="rr" title={group.key}>
+      <div class={`rr ${shown ? "flash" : ""}`} title={group.key} ref={box}>
         <Avatar name={name} kind={group.kind} />
         <span class="nm">{name}</span>
         {group.kind !== "scratch" && (

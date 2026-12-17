@@ -620,7 +620,7 @@ const MANAGE_SECTIONS: ManageSection[] = ["repos", "presets", "programs", "conn"
 
 export type SshView = "hosts" | "new" | "edit" | "forwards" | "snippets" | "keys" | "term" | "files";
 
-function parse(address: string): Route {
+export function parse(address: string): Route {
   const [full, query = ""] = address.split("?");
   const path = base && full.startsWith(base) ? full.slice(base.length) : full;
   const parts = path.split("/").filter(Boolean).map(decodeURIComponent);
@@ -693,6 +693,23 @@ export const route = signal<Route>(parse(location.pathname + location.search));
 /** 窄屏（手机、平板竖屏）：一次只显示一栏。 */
 const narrowQuery = window.matchMedia("(max-width: 760px)");
 export const narrow = signal(narrowQuery.matches);
+
+/** 左栏收起（标题栏最左的按钮、Ctrl+Shift+B，同电脑版）：各页共用一个开关，记在这个浏览器里。 */
+export const sideHidden = signal(localStorage.getItem("kuai.side.hidden") === "1");
+
+export function toggleSide(): void {
+  sideHidden.value = !sideHidden.value;
+  localStorage.setItem("kuai.side.hidden", sideHidden.value ? "1" : "0");
+}
+
+/** 管理此主机、设置是标题栏上一个能关的标签：关掉回到打开它之前看的那一页。 */
+export function closeAdmin(): void {
+  const back = sessionStorage.getItem("kuai.admin.from");
+  go(back && !/\/(manage|settings)(\/|$)/.test(back) ? back : "/");
+}
+
+/** 会话页左栏要显示出来的仓库（仓库标签右键「查看会话」）：滚到它那一组、闪一下。 */
+export const revealGroup = signal<string | null>(null);
 narrowQuery.addEventListener("change", (event) => (narrow.value = event.matches));
 
 window.addEventListener("popstate", () => (route.value = parse(location.pathname + location.search)));
@@ -700,6 +717,9 @@ window.addEventListener("popstate", () => (route.value = parse(location.pathname
 /** 换一页。每一页有自己的网址，后退前进用浏览器的。 */
 export function go(path: string, replace = false): void {
   const address = base + path;
+  // 进管理此主机、设置时记下从哪来（关掉标签回到那里）
+  const now = route.value.page;
+  if (now !== "manage" && now !== "settings") sessionStorage.setItem("kuai.admin.from", (location.pathname + location.search).slice(base.length) || "/");
   if (address !== location.pathname + location.search) {
     if (replace) history.replaceState(null, "", address);
     else history.pushState(null, "", address);

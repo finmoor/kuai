@@ -3956,6 +3956,7 @@
   "更多仓库": "More repositories",
   "切换工作区": "Switch workspace",
   "子仓库有改动": "Sub-repositories have changes",
+  "此主机上的仓库都已在该工作区中。": "All repositories on this host are already in this workspace.",
   "此主机上的仓库…": "Repositories on this host…",
   "添加到「{name}」": "Add to “{name}”",
   "未选仓库的任务无法继续对话": "Tasks without a repository cannot be continued",

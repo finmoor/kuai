@@ -43,15 +43,7 @@ pub fn key_of(host: &str, number: u32) -> String {
     }
 }
 
-/// 名字落在几种颜色里的哪一种（FNV-1a，同电脑版：各台算出来一样）。
-fn name_slot(name: &str, slots: usize) -> usize {
-    let mut hash: u32 = 0x811c9dc5;
-    for byte in name.trim().to_lowercase().bytes() {
-        hash ^= byte as u32;
-        hash = hash.wrapping_mul(0x01000193);
-    }
-    hash as usize % slots.max(1)
-}
+use fr_core::chip::name_slot;
 
 fn is_hex(text: &str) -> bool {
     text.len() == 7 && text.starts_with('#') && text[1..].chars().all(|c| c.is_ascii_hexdigit())

@@ -172,7 +172,7 @@ export function ForwardsPage() {
   const enabled = rows.filter((row) => row.on && !row.client).length;
   return (
     <div class="pg">
-      <PageHead title={t("端口转发")} note={enabled ? tf("已启用 {n} 条", { n: enabled }) : undefined}>
+      <PageHead title={t("端口转发")} note={tf("已启用 {n} 条", { n: enabled })}>
         <button
           class="btn pri"
           disabled={hosts.length === 0}
@@ -186,7 +186,9 @@ export function ForwardsPage() {
           {t("添加…")}
         </button>
       </PageHead>
-      <div class="tbl2">
+      {/* 空的：主区中间一句（同电脑版 `table::empty`），不出表头 */}
+      {rows.length === 0 && !draft && <div class="empty">{t("暂无端口转发")}</div>}
+      <div class={`tbl2 ${rows.length === 0 && !draft ? "none" : ""}`}>
         <div class="trw h">
           <span class="c0" />
           <span class="c1">{t("名称")}</span>
@@ -219,7 +221,6 @@ export function ForwardsPage() {
             </div>
           );
         })}
-        {rows.length === 0 && !draft && <div class="trw empty2">{t("暂无端口转发")}</div>}
         {draft && (
           <div class="trw ed">
             <div class="frm">
@@ -344,13 +345,14 @@ export function SnippetsPage() {
   const live = targets();
   return (
     <div class="pg">
-      <PageHead title={t("快捷命令")}>
+      <PageHead title={t("快捷命令")} note={String(snippets.length)}>
         <button class="btn pri" onClick={() => void editSnippet()}>
           <Icon name="plus" />
           {t("新建…")}
         </button>
       </PageHead>
-      <div class="tbl2">
+      {snippets.length === 0 && <div class="empty">{t("暂无快捷命令")}</div>}
+      <div class={`tbl2 ${snippets.length === 0 ? "none" : ""}`}>
         <div class="trw h">
           <span class="c1">{t("名称")}</span>
           <span class="c3">{t("命令")}</span>
@@ -422,7 +424,6 @@ export function SnippetsPage() {
             </div>
           );
         })}
-        {snippets.length === 0 && <div class="trw empty2">{t("暂无快捷命令")}</div>}
       </div>
     </div>
   );
@@ -601,7 +602,7 @@ export function KeysPage() {
   ];
   return (
     <div class="pg">
-      <PageHead title={t("密钥|列表")}>
+      <PageHead title={t("密钥|列表")} note={String(rows.length)}>
         <button class="btn" onClick={importKey}>
           {t("导入…")}
         </button>
@@ -610,7 +611,8 @@ export function KeysPage() {
           {t("生成…")}
         </button>
       </PageHead>
-      <div class="tbl2">
+      {rows.length === 0 && !making && <div class="empty">{t("暂无密钥")}</div>}
+      <div class={`tbl2 ${rows.length === 0 && !making ? "none" : ""}`}>
         <div class="trw h">
           <span class="c1">{t("名称")}</span>
           <span class="c2">{t("类型")}</span>
@@ -667,7 +669,6 @@ export function KeysPage() {
             </span>
           </div>
         ))}
-        {rows.length === 0 && !making && <div class="trw empty2">{t("暂无密钥")}</div>}
         {making && (
           <div class="trw ed">
             <div class="frm">

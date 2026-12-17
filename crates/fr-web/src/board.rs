@@ -804,7 +804,7 @@ impl Board {
             .collect()
     }
 
-    fn norm(&self, path: &str) -> String {
+    pub(crate) fn norm(&self, path: &str) -> String {
         let path = path.replace('\\', "/");
         let path = path.trim_end_matches('/');
         match self.windows {

@@ -12,7 +12,7 @@ import { compareItems, ComparePane } from "./GitCompare";
 import { RecoverPane } from "./RecoverPane";
 import { CuratePane } from "./CuratePane";
 import { NewTreeDialog, SubreposPane, WorktreesPane } from "./TreesPane";
-import { AddRepoButton, AddRepoDialogs } from "./RepoAdd";
+import { lastRepo, rememberRepo } from "./RepoTabs";
 import { customItems } from "./gitCustom";
 import { entered, findSubrepos, hasTreesItem, leaveChild, newTreeAsk, openSubmodule, subrepos, treeHolding, updateSubmodules, worktrees } from "./gitTrees";
 // 待推送的提交、拆分时把改动放回工作区：在 Git 页一直看着
@@ -21,7 +21,6 @@ import { MergePane } from "./MergePane";
 import { applyFromClipboard, copyPatch, exportPatch, patchItems, pickPatchFile, type PatchSource } from "./gitPatch";
 import { PatchDialog } from "./PatchDialog";
 import { FixupDialog } from "./FixupDialog";
-import { Avatar } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import {
@@ -29,7 +28,6 @@ import {
   cancelBusy,
   gitUrl,
   head,
-  loadStatuses,
   nameOf,
   openRepo,
   pathOf,
@@ -40,7 +38,6 @@ import {
   repoPath,
   repos,
   selected,
-  statusOf,
   type Branch,
   type Node,
   type RemoteNode,
@@ -77,25 +74,10 @@ import {
   stashRename,
   togglePullAutostash,
 } from "./gitActions";
-import { generation, go, link, narrow, tick, type Route } from "./state";
+import { generation, go, link, narrow, type Route } from "./state";
 import { autofocus, Item, menu, Popup, type MenuEntry } from "./ui";
 
 type GitRoute = Extract<Route, { page: "git" }>;
-
-const LAST = "kuai.git.repo";
-
-/** 记下正在看的仓库（Git 页、文件页共用）。 */
-export function rememberRepo(path: string): void {
-  localStorage.setItem(LAST, path);
-}
-
-/** 上次看的仓库（路径）；没看过、不在了的是名单里的第一个。 */
-export function lastRepo(): string | null {
-  const saved = localStorage.getItem(LAST);
-  const all = repos.value;
-  if (saved && all.some((repo) => repo.path === saved)) return saved;
-  return all[0]?.path ?? null;
-}
 
 /** 这一页看的是哪个仓库（路径）。 */
 function repoOf(at: GitRoute): string | null {
@@ -342,21 +324,11 @@ function Section(props: {
   );
 }
 
-const WORKSPACE = "kuai.git.workspace";
-
 export function GitSide(props: { at: GitRoute }) {
   const { at } = props;
-  const all = repos.value;
   const path = repoOf(at);
   const [shut, toggle] = useFold();
-  const [workspace, setWorkspace] = useState(localStorage.getItem(WORKSPACE) ?? "");
-  const names = [...new Set(all.map((repo) => repo.workspace).filter(Boolean))];
-  const scope = names.includes(workspace) ? workspace : "";
-  const shown = scope ? all.filter((repo) => repo.workspace === scope || repo.path === path) : all;
-  // 别的仓库的数字：进来时、连上时读一遍，之后隔一会儿读一遍
   const round = generation.value;
-  const beat = tick.value;
-  useEffect(() => void loadStatuses(), [round, beat, all.length]);
   // 子仓库：打开时找一遍
   useEffect(() => {
     if (path && subrepos.value[path] === undefined) void findSubrepos(path);
@@ -377,27 +349,6 @@ export function GitSide(props: { at: GitRoute }) {
   const view = refs.value;
   const now = head.value;
   const filtering = refsFilter.value.trim() !== "";
-  const reposShut = shut("repos");
-  const row = (repo: { path: string; name: string }) => {
-    const status = statusOf(repo.path);
-    return (
-      <button
-        key={repo.path}
-        class={`rr ${repo.path === path ? "on" : ""}`}
-        title={status?.error ?? repo.path}
-        onClick={() => {
-          localStorage.setItem(LAST, repo.path);
-          go(narrow.value ? "/git" : gitUrl(repo.path));
-          if (narrow.value) openRepo(repo.path);
-        }}
-      >
-        <Avatar name={repo.name} kind="repo" />
-        <span class="nm">{repo.name}</span>
-        {status?.conflicted || status?.op ? <span class="c bad">!</span> : status?.changes ? <span class="c">{status.changes}</span> : null}
-        <Tracking ahead={status?.ahead} behind={status?.behind} />
-      </button>
-    );
-  };
   const subs = path && !from ? (subrepos.value[path]?.repos.length ?? 0) : 0;
   const trees = path && view && hasTreesItem(path) ? worktrees().filter((tree) => tree.prunable === undefined).length : 0;
   return (
@@ -413,49 +364,10 @@ export function GitSide(props: { at: GitRoute }) {
             {tf("返回 {name}", { name: nameOf(from.root) })}
           </button>
         )}
-        {names.length > 0 && (
-          <Popup
-            align="left"
-            button={(open, pop) => (
-              <button class={`ws ${open ? "on" : ""}`} onClick={pop}>
-                <Icon name="layers" />
-                {scope || t("全部仓库")}
-                <Icon name="down" class="cv" />
-              </button>
-            )}
-          >
-            {(close) => (
-              <>
-                {["", ...names].map((name) => (
-                  <Item
-                    key={name}
-                    text={name || t("全部仓库")}
-                    on={name === scope}
-                    onClick={() => {
-                      localStorage.setItem(WORKSPACE, name);
-                      setWorkspace(name);
-                      close();
-                    }}
-                  />
-                ))}
-              </>
-            )}
-          </Popup>
-        )}
-        <button class="gh2" onClick={() => toggle("repos")}>
-          <Icon name={reposShut ? "right" : "down"} />
-          {t("仓库|分组")}
-          <span class="n">{shown.length}</span>
-          {link.value.phase === "live" && <AddRepoButton workspace={scope} />}
-        </button>
-        {(reposShut ? shown.filter((repo) => repo.path === path) : shown).map(row)}
-        {all.length === 0 && link.value.phase === "live" && <div class="gnone side">{t("此主机暂无仓库")}</div>}
-        <AddRepoDialogs />
         {path && (
           <>
-            <div class="gsep" />
             <button class={`nr ${at.repo && at.view === "changes" ? "on" : ""}`} onClick={() => go(gitUrl(path))}>
-              <Icon name="filePlus" />
+              <Icon name="fileDiff" />
               {t("本地修改")}
               <span class="n">{now?.ready && path === repoPath.value ? now.changes || "" : ""}</span>
             </button>
@@ -467,24 +379,25 @@ export function GitSide(props: { at: GitRoute }) {
               <Icon name="compare" />
               {t("比较")}
             </button>
-            <button class={`nr ${at.repo && at.view === "recover" ? "on" : ""}`} onClick={() => go(gitUrl(path, "/recover"))}>
-              <Icon name="undo" />
-              {t("找回提交")}
-            </button>
-            {trees > 0 && (
-              <button class={`nr ${at.repo && at.view === "worktrees" ? "on" : ""}`} onClick={() => go(gitUrl(path, "/worktrees"))}>
-                <Icon name="layers" />
-                {t("工作树")}
-                <span class="n">{trees}</span>
-              </button>
-            )}
             {subs > 0 && (
               <button class={`nr ${at.repo && at.view === "subrepos" ? "on" : ""}`} onClick={() => go(gitUrl(path, "/subrepos"))}>
-                <Icon name="folder" />
+                <Icon name="folderTree" />
                 {t("子仓库")}
                 <span class="n">{subs}</span>
               </button>
             )}
+            {trees > 0 && (
+              <button class={`nr ${at.repo && at.view === "worktrees" ? "on" : ""}`} onClick={() => go(gitUrl(path, "/worktrees"))}>
+                <Icon name="layers" />
+                {t("工作树")}
+                {/* 只有主工作树时不写数字 */}
+                <span class="n">{trees > 1 ? trees : ""}</span>
+              </button>
+            )}
+            <button class={`nr ${at.repo && at.view === "recover" ? "on" : ""}`} onClick={() => go(gitUrl(path, "/recover"))}>
+              <Icon name="archiveRestore" />
+              {t("找回提交")}
+            </button>
           </>
         )}
         {path && view && path === repoPath.value && (
@@ -701,7 +614,6 @@ function BranchPicker() {
 function GitHead(props: { path: string; back: string; changes: boolean }) {
   const now = head.value;
   const doing = busy.value;
-  const name = nameOf(props.path);
   const stashes = refs.value?.stashes ?? [];
   const off = !now?.ready || !!doing;
   const ahead = now?.ahead ? `↑${now.ahead}` : "";
@@ -719,9 +631,6 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
       >
         <Icon name="left" />
       </button>
-      <Avatar name={name} kind="repo" />
-      <span class="rp">{name}</span>
-      <span class="sl">/</span>
       <BranchPicker />
       <span class="sp" />
       {doing && (
@@ -858,7 +767,7 @@ export function GitPage(props: { at: GitRoute }) {
   }, [at.repo, path, narrow.value]);
   useEffect(() => {
     if (!path || !live) return;
-    localStorage.setItem(LAST, path);
+    rememberRepo(path);
     return openRepo(path);
   }, [path, round, live]);
   // 标签页标题
