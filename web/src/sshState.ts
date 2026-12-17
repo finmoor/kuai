@@ -301,6 +301,11 @@ export function hostName(id: string): string {
   return store.hosts?.find((host) => host.id === id)?.name ?? id;
 }
 
+/** 主机 `id` 的颜色（所在分组的）。 */
+export function hostColor(id: string): string {
+  return detail(id)?.color ?? "";
+}
+
 export function termPath(host: string, n: number, files = false): string {
   return `/ssh/t/${encodeURIComponent(host)}/${n}${files ? "/files" : ""}`;
 }
@@ -427,6 +432,119 @@ export function connectHost(id: string): void {
   startSsh(id, freeNumber(id));
 }
 
+// ---------- 并排、多选（同电脑版 fr-ssh/src/ssh/split.rs） ----------
+
+/** 用左栏的 ↑↓ 换的终端：打开时不抢焦点，焦点留在左栏（Enter、→ 才进去） */
+export const side = { keep: false };
+
+/** 最多并排几个 */
+export const SPLIT_MAX = 4;
+/** 并排着的几个终端（会话名），左栏选了其中一个时右边是并排的样子；不到两个是没在并排 */
+export const split = signal<string[]>([]);
+/** 「同时输入」：在一个里敲的字也送进其余几个 */
+export const broadcast = signal(false);
+/** 主机页按住 Ctrl 多选的几台 */
+export const picks = signal<string[]>([]);
+
+/** 会话名 `key` 的那一行（左栏里的）。 */
+export function rowOf(key: string): TermRow | null {
+  for (const host of termHosts.value) {
+    const row = host.terms.find((one) => keyOf(one.host, one.number) === key);
+    if (row) return row;
+  }
+  return null;
+}
+
+/** 右边现在是不是并排着：显示着的 `shown` 在并排的那几个里。 */
+export function splitting(shown: string): boolean {
+  return split.value.length >= 2 && split.value.includes(shown);
+}
+
+/** 把终端 `key` 和眼前的 `shown` 排在一起；已经在并排里的拿出来。回之后该显示哪个。 */
+export function toggleSplit(shown: string, key: string): string {
+  if (splitting(shown) && split.value.includes(key)) {
+    const beside = unsplit(key);
+    return shown === key ? (beside ?? shown) : shown;
+  }
+  // 眼前这个不在并排里：从它开始另排
+  let next = splitting(shown) ? [...split.value] : [shown];
+  if (!splitting(shown)) broadcast.value = false;
+  if (next.length < SPLIT_MAX && !next.includes(key)) next.push(key);
+  if (next.length < 2) next = [];
+  split.value = next;
+  return shown;
+}
+
+/** 终端 `key` 不在并排里了（移出、结束了）。回它旁边的那个；剩下不到两个就不算并排了。 */
+export function unsplit(key: string): string | null {
+  const at = split.value.indexOf(key);
+  if (at < 0) return null;
+  const next = split.value.filter((one) => one !== key);
+  const beside = next[at] ?? next.at(-1) ?? null;
+  if (next.length < 2) {
+    split.value = [];
+    broadcast.value = false;
+  } else split.value = next;
+  return beside;
+}
+
+export function endSplit(): void {
+  split.value = [];
+  broadcast.value = false;
+}
+
+/** 主机 `id` 的第一个终端（没有就新开一个，不转过去）；连不上、断开了的再连一次。回它的序号。 */
+export function wakeHost(id: string): number {
+  const first = termHosts.value.find((one) => one.id === id)?.terms[0];
+  if (!first) {
+    startSsh(id, 1, undefined, undefined, false);
+    return 1;
+  }
+  if (first.state === "failed" || first.state === "lost") {
+    void (async () => {
+      if (first.term && listedTerm(first.term)) {
+        closing.add(first.term);
+        await call("session.close", { id: first.term }).catch(() => undefined);
+      }
+      startSsh(first.host, first.number, undefined, first.named ? first.label : undefined, false);
+    })();
+  }
+  return first.number;
+}
+
+/** 「并排打开」：选的各台的第一个终端排在一起（没有的开一个）。 */
+export function openBeside(ids: string[]): void {
+  const opened = ids.slice(0, SPLIT_MAX).map((id) => [id, wakeHost(id)] as const);
+  if (opened.length === 0) return;
+  split.value = opened.length >= 2 ? opened.map(([id, n]) => keyOf(id, n)) : [];
+  broadcast.value = false;
+  picks.value = [];
+  go(termPath(opened[0][0], opened[0][1]));
+}
+
+/** 「全部连接」：选的各台都连上，留在主机页。 */
+export function connectAll(ids: string[]): void {
+  for (const id of ids) wakeHost(id);
+}
+
+/** 按住 Ctrl 点卡片：加进多选，已经选了的去掉。选了两台以上右边是多选的面板。 */
+export function togglePick(id: string): void {
+  // 头一回：正看着详情的那台也算上
+  let next = picks.value.length === 0 && picked.value ? [picked.value] : [...picks.value];
+  next = next.includes(id) ? next.filter((one) => one !== id) : [...next, id];
+  // 只剩一台：看它的详情
+  picked.value = next.at(-1) ?? null;
+  picks.value = next.length >= 2 ? next : [];
+  grouping.value = null;
+}
+
+/** 各台里能运行命令的那个终端（第一个连着的）。 */
+export function liveTerms(ids: string[]): string[] {
+  return termHosts.value
+    .filter((host) => ids.includes(host.id))
+    .flatMap((host) => host.terms.find((row) => row.state === "connected")?.term ?? []);
+}
+
 /** 「新建终端」：再开一个。 */
 export function newTerminal(id: string, dir?: string): void {
   startSsh(id, freeNumber(id), dir);
@@ -479,7 +597,16 @@ export async function endTerm(row: TermRow, hostName: string): Promise<void> {
 }
 
 /** 这个终端没了：到同一台的另一个，没有就到别的，都没有回主机页。 */
-export function leave(row: Pick<TermRow, "term" | "host">): void {
+export function leave(row: Pick<TermRow, "term" | "host"> & Partial<Pick<TermRow, "number">>): void {
+  // 并排着的：拿出来，转到旁边那个
+  if (row.number !== undefined) {
+    const beside = unsplit(keyOf(row.host, row.number));
+    const at = beside ? rowOf(beside) : null;
+    if (at) {
+      go(termPath(at.host, at.number), true);
+      return;
+    }
+  }
   const all = termHosts.value.flatMap((one) => one.terms).filter((other) => other.term !== row.term);
   const next = all.find((other) => other.host === row.host) ?? all[0];
   go(next ? termPath(next.host, next.number) : "/ssh", true);

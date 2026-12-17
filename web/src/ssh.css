@@ -341,3 +341,29 @@
 .sinfo .bs { margin-top: 12px; }
 .sfm > .sinfo { margin-top: 20px; }
 .sform .lab > .field { min-width: 0; width: 100%; height: 34px; color: var(--fg); }
+
+/* 并排（同电脑版）：两、三个一行，四个两行 */
+.sgrid { flex: 1; min-height: 0; display: grid; gap: 10px; margin: 0 12px 12px; grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); }
+.sgrid.n3 { --cols: 3; } .sgrid.n4 { --cols: 2; }
+.scell { min-width: 0; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--term); }
+.scell.lit { border-color: var(--acc); }
+.scell-hd { display: flex; align-items: center; gap: 8px; height: 32px; flex: none; padding: 0 6px 0 10px; border-bottom: 1px solid var(--line); background: var(--card); font-size: 12.5px; }
+.scell-hd .tt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scell-hd .sq svg { width: 10px; height: 10px; }
+.scell .termrow { min-height: 0; }
+.scell .termwrap { margin: 0; border: 0; border-radius: 0; }
+.spick { display: flex; align-items: center; gap: 10px; height: 32px; } .spick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sdet .bs.col { flex-direction: column; align-items: stretch; } .sdet .bs.col .popbox, .sdet .bs.col .popbox > .btn { width: 100%; }
+@media (max-width: 760px) { .sgrid, .sgrid.n3, .sgrid.n4 { --cols: 1; } }
+
+/* 主机页顶栏放不下（旁边开着详情）：导入、导出只留图标，同步只留点 */
+.shosts { container-type: inline-size; }
+.shbar .gfilter input { min-width: 0; }
+.sybtn { white-space: nowrap; flex: none; } .shbar .btn { flex: none; white-space: nowrap; }
+.shbar .btn.port svg { width: 14px; height: 14px; }
+@container (max-width: 680px) {
+  .shbar .btn.port .lb, .sybtn .lb { display: none; }
+  .shbar .btn.port { padding: 0 9px; }
+}
+.sdet .bs.col .btn { flex: none; }
+.sside .sbody:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }

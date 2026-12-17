@@ -445,6 +445,8 @@ export type MenuEntry =
       on?: boolean;
       /** 只是一行说明，点不了 */
       head?: boolean;
+      /** 灰着，点不了 */
+      disabled?: boolean;
       run?: () => void;
     };
 
@@ -518,6 +520,7 @@ export function ContextMenu() {
           <button
             key={index}
             class={`mi ${item.danger ? "dgr" : ""} ${item.sub ? "sub" : ""}`}
+            disabled={item.disabled}
             onClick={() => {
               context.value = null;
               item.run?.();

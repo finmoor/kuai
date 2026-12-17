@@ -429,16 +429,24 @@ export function SnippetsPage() {
 }
 
 /** 终端顶栏的「快捷命令」：点一条送进这个终端。 */
-export function SnippetMenu(props: { term: string }) {
+/** 「快捷命令」：点一条送进终端 `terms`（并排同时输入、主机页多选时是几个）。`label`：按钮上写字。 */
+export function SnippetMenu(props: { terms: string[]; label?: string; disabled?: boolean }) {
   void tick.value;
   const snippets = store().snippets ?? [];
   return (
     <Popup
-      button={(open, toggle) => (
-        <button class={`ib ${open ? "on" : ""}`} title={t("快捷命令")} onClick={toggle}>
-          <Icon name="cmd2" />
-        </button>
-      )}
+      button={(open, toggle) =>
+        props.label ? (
+          <button class={`btn ${open ? "on" : ""}`} disabled={props.disabled} onClick={toggle}>
+            <Icon name="bolt" />
+            {props.label}
+          </button>
+        ) : (
+          <button class={`ib ${open ? "on" : ""}`} title={t("快捷命令")} disabled={props.disabled} onClick={toggle}>
+            <Icon name="cmd2" />
+          </button>
+        )
+      }
     >
       {(close) => (
         <>
@@ -450,7 +458,7 @@ export function SnippetMenu(props: { term: string }) {
               title={snippet.command}
               onClick={() => {
                 close();
-                runIn(props.term, snippet.command);
+                for (const term of props.terms) runIn(term, snippet.command);
               }}
             >
               <Icon name="play" />

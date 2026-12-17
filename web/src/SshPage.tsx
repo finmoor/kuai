@@ -8,6 +8,7 @@ import { t, tf } from "./i18n";
 import { SshFiles } from "./SshFiles";
 import { HostForwards, HostLoad, TermDetail } from "./SshDetail";
 import * as S from "./sshState";
+import { PicksPanel, SplitButton, SplitView } from "./SshSplit";
 import { SyncButton } from "./SshSync";
 import { ExportDialog, ImportDialog } from "./SshPort";
 import { ForwardsPage, KeysPage, SnippetMenu, SnippetsPage, forwardCount } from "./SshTools";
@@ -18,7 +19,7 @@ import { autofocus, input, menu, type MenuEntry } from "./ui";
 type SshRoute = Extract<Route, { page: "ssh" }>;
 
 /** 状态点的样子 */
-const DOT: Record<S.TermState, string> = {
+export const DOT: Record<S.TermState, string> = {
   connecting: "ing",
   connected: "",
   failed: "bad",
@@ -27,7 +28,7 @@ const DOT: Record<S.TermState, string> = {
 };
 
 /** 卡片上的主机方块：分组的颜色，没分组的灰色。 */
-function Chip(props: { color: string; size?: number }) {
+export function Chip(props: { color: string; size?: number }) {
   const size = props.size ?? 34;
   return (
     <span class="sq" style={{ background: props.color || "var(--dim)", width: `${size}px`, height: `${size}px` }}>
@@ -49,9 +50,28 @@ export function SshSide(props: { at: SshRoute }) {
     </button>
   );
   const shown = at.view === "term" || at.view === "files" ? S.keyOf(at.host ?? "", at.n ?? 1) : "";
+  // 焦点在左栏时的键（同电脑版）：↑↓ 换终端，Enter、→ 进到终端里，F2 改名
+  const keys = (event: KeyboardEvent) => {
+    if (event.target !== event.currentTarget || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
+    const rows = hosts.flatMap((host) => host.terms);
+    const index = rows.findIndex((row) => S.keyOf(row.host, row.number) === shown);
+    const now = index >= 0 ? rows[index] : null;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (rows.length === 0) return;
+      // 没选着的从第一个起，到头了停在头上
+      const next = index < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
+      S.side.keep = true;
+      go(S.termPath(rows[next].host, rows[next].number, at.view === "files"));
+    } else if ((event.key === "Enter" || event.key === "ArrowRight") && now) {
+      focusMain();
+    } else if (event.key === "F2" && now) {
+      void S.renameTerm(now);
+    } else return;
+    event.preventDefault();
+  };
   return (
     <div class="side sside">
-      <div class="sbody">
+      <div class="sbody" tabIndex={0} onKeyDown={keys} onMouseDown={() => (S.side.keep = false)}>
         {nav(["hosts", "new", "edit"].includes(at.view), "plus", t("新建连接"), "/ssh")}
         {nav(at.view === "forwards", "fwd", t("端口转发"), "/ssh/forwards", forwardCount.value)}
         {nav(at.view === "snippets", "cmd2", t("快捷命令"), "/ssh/snippets")}
@@ -86,6 +106,31 @@ export function SshSide(props: { at: SshRoute }) {
   );
 }
 
+/** 焦点到右边：显示着的终端，没有就是主机页的搜索框。 */
+function focusMain(): void {
+  S.side.keep = false;
+  const target =
+    document.querySelector<HTMLElement>(".spane .scell.on .xterm-helper-textarea") ??
+    document.querySelector<HTMLElement>(".spane .xterm-helper-textarea") ??
+    document.querySelector<HTMLElement>(".shbar .gfilter input");
+  target?.focus();
+}
+
+/** F6、Shift+F6：焦点在左栏和右边（终端、搜索框）之间换。 */
+function useFocusSwitch(): void {
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "F6" || event.ctrlKey || event.altKey || event.metaKey) return;
+      event.preventDefault();
+      const side = document.querySelector<HTMLElement>(".sside .sbody");
+      if (side && side.contains(document.activeElement)) focusMain();
+      else side?.focus();
+    };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  }, []);
+}
+
 /** 终端的菜单（左栏右键、顶栏的「更多」）。 */
 function termMenu(row: S.TermRow, hostName: string): MenuEntry[] {
   const alive = row.state === "connected" || row.state === "connecting";
@@ -106,6 +151,7 @@ function termMenu(row: S.TermRow, hostName: string): MenuEntry[] {
 export function SshPage(props: { at: SshRoute }) {
   const at = props.at;
   const round = generation.value;
+  useFocusSwitch();
   // 存着密码的主机（表单的提示用）、端口转发的状态：连上一次读一次
   useEffect(() => {
     if (link.value.phase === "live") void S.loadSecrets();
@@ -118,8 +164,12 @@ export function SshPage(props: { at: SshRoute }) {
     case "edit":
       return <HostFormPage key={`${at.view}:${at.host ?? ""}:${at.group ?? ""}`} id={at.host} group={at.group} />;
     case "term":
-    case "files":
+    case "files": {
+      const key = S.keyOf(at.host ?? "", at.n ?? 1);
+      // 选的是并排着的一个：右边是并排的样子（同一个视图，换着看不重新接终端）
+      if (at.view === "term" && S.splitting(key)) return <SplitView key="split" shown={key} />;
       return <TermPane key={`${at.host}:${at.n}`} host={at.host ?? ""} n={at.n ?? 1} files={at.view === "files"} />;
+    }
     case "forwards":
       return <ForwardsPage />;
     case "snippets":
@@ -145,12 +195,14 @@ function HostsPage() {
   const [porting, setPorting] = useState<"import" | "export" | null>(null);
   const ports = (
     <>
-      <button class="btn" onClick={() => setPorting("import")}>
-        {t("导入…")}
+      <button class="btn port" title={t("导入…")} onClick={() => setPorting("import")}>
+        <Icon name="dl" />
+        <span class="lb">{t("导入…")}</span>
       </button>
       {view.total > 0 && (
-        <button class="btn" onClick={() => setPorting("export")}>
-          {t("导出…")}
+        <button class="btn port" title={t("导出…")} onClick={() => setPorting("export")}>
+          <Icon name="up" />
+          <span class="lb">{t("导出…")}</span>
         </button>
       )}
     </>
@@ -220,7 +272,7 @@ function HostsPage() {
               </div>
               <div class="cards">
                 {section.hosts.map((host) => (
-                  <Card key={host.id} host={host} on={host.id === shown} />
+                  <Card key={host.id} host={host} on={S.picks.value.length >= 2 ? S.picks.value.includes(host.id) : host.id === shown} />
                 ))}
               </div>
             </div>
@@ -249,7 +301,8 @@ function HostsPage() {
         )}
       </div>
       {!narrow.value && grouping && <GroupPanel key={`${grouping.id}:${grouping.parent}`} at={grouping} />}
-      {!narrow.value && !grouping && shown && <HostDetail id={shown} />}
+      {!narrow.value && !grouping && S.picks.value.length >= 2 && <PicksPanel />}
+      {!narrow.value && !grouping && S.picks.value.length < 2 && shown && <HostDetail id={shown} />}
       {porting === "import" && <ImportDialog onClose={() => setPorting(null)} />}
       {porting === "export" && (
         <ExportDialog
@@ -298,10 +351,12 @@ function hostMenu(id: string, live: number): MenuEntry[] {
 
 function Card(props: { host: S.HostCard; on: boolean }) {
   const { host } = props;
-  // 窄屏上点一下就连；宽屏上点一下看详情，双击连接
-  const click = () => {
+  // 窄屏上点一下就连；宽屏上点一下看详情，双击连接；按住 Ctrl 点是多选
+  const click = (event: MouseEvent) => {
     if (narrow.value) S.connectHost(host.id);
+    else if (event.ctrlKey || event.metaKey) S.togglePick(host.id);
     else {
+      S.picks.value = [];
       S.grouping.value = null;
       S.picked.value = host.id;
     }
@@ -1140,6 +1195,7 @@ function TermPane(props: { host: string; n: number; files: boolean }) {
         key={page.term}
         id={page.term}
         watch={watch}
+        quiet={S.side.keep}
         head={head}
         onSsh={(next) => {
           brief.current = next;
@@ -1184,7 +1240,8 @@ function TermHead(props: { page: S.TermPage; row: S.TermRow; files: boolean; but
           {t("文件")}
         </button>
       </span>
-      {!files && page.state === "connected" && <SnippetMenu term={page.term} />}
+      {!files && <SplitButton shown={S.keyOf(row.host, row.number)} />}
+      {!files && page.state === "connected" && <SnippetMenu terms={[page.term]} />}
       {!files && page.state === "connected" && (
         <button
           class={`ib ${(narrow.value ? S.detailDrawer.value : S.showDetail.value) ? "on" : ""}`}
@@ -1206,7 +1263,7 @@ function TermHead(props: { page: S.TermPage; row: S.TermRow; files: boolean; but
 }
 
 /** 盖在终端上的：连接中、连不上（连接图），断开（底下一条）。 */
-function Cover(props: { page: S.TermPage; row: S.TermRow }) {
+export function Cover(props: { page: S.TermPage; row: S.TermRow }) {
   const { page, row } = props;
   switch (page.state) {
     case "connecting":
