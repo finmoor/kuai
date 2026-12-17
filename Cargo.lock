@@ -2474,7 +2474,6 @@ dependencies = [
  "futures",
  "gpui-kit",
  "gpui-pre",
- "if-addrs",
  "log",
  "qrcode",
  "self-replace",
@@ -2522,6 +2521,7 @@ version = "2.20.0"
 dependencies = [
  "anyhow",
  "encoding_rs",
+ "if-addrs",
  "libc",
  "notify",
  "serde",
@@ -2681,6 +2681,7 @@ dependencies = [
  "serde",
  "serde_json",
  "similar",
+ "ssh-key",
  "wasm-bindgen",
  "web-time",
 ]

@@ -294,6 +294,7 @@ pub(super) fn handle(
         | m::PAIR_ANSWER
         | m::PAIR_CANCEL
         | m::PAIR_PROBE
+        | m::PAIR_ADDRESSES
         | m::PAIR_WAIT
         | m::PHONE_LIST
         | m::PHONE_REMOVE => {

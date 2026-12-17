@@ -1,4 +1,4 @@
-// 管理此主机：仓库、预设、AI 程序、连接、常驻进程、网页（同电脑版的「管理此主机」）。
+// 管理此主机：仓库、预设、AI 程序、连接、常驻进程、手机、网页（同电脑版的「管理此主机」）。
 import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { host_join } from "./core/fr_web";
@@ -10,6 +10,7 @@ import { ProgramsSection } from "./ManagePrograms";
 import { DaemonSection } from "./ManageDaemon";
 import { ConnSection } from "./ManageConn";
 import { WebSection } from "./ManageWeb";
+import { PhonesSection } from "./ManagePhones";
 import { termMenu } from "./termMenu";
 import { Back } from "./Head";
 import { Icon } from "./icons";
@@ -28,6 +29,7 @@ const SECTIONS: { key: ManageSection; icon: string; text: () => string; when?: (
   // 经由转接看的这台：它在上一台名单里的连接设置（登录的这台没有）
   { key: "conn", icon: "plug", text: () => t("连接"), when: () => Boolean(via) },
   { key: "daemon", icon: "server", text: () => t("常驻进程") },
+  { key: "phones", icon: "phone", text: () => t("手机"), when: () => can("pair") },
   { key: "web", icon: "globe", text: () => t("网页"), when: () => can("web") },
 ];
 
@@ -72,6 +74,8 @@ export function ManagePage(props: { at: ManageRoute }) {
       return <ConnSection />;
     case "daemon":
       return <DaemonSection />;
+    case "phones":
+      return <PhonesSection />;
     case "web":
       return <WebSection />;
     default: {

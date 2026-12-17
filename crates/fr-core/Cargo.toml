@@ -19,6 +19,10 @@ sha2.workspace = true
 # 时钟：本机上就是标准库的那两个类型，编成 WebAssembly（网页端，见 fr-web）时用浏览器的
 web-time = "1"
 
+[target.'cfg(any(unix, windows))'.dependencies]
+# 列网卡：手机连这台电脑的地址（pair.rs 的 local_addresses）；编成 WebAssembly 时用不着
+if-addrs = "0.16"
+
 [target.'cfg(unix)'.dependencies]
 # 只用来给进程组发信号（取消 git 时连子进程一起杀）
 libc.workspace = true

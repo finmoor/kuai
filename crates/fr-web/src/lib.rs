@@ -22,6 +22,7 @@ pub mod git_log;
 pub mod git_ops;
 pub mod links;
 pub mod manage;
+pub mod pair;
 pub mod presets;
 pub mod quota;
 pub mod ssh;
@@ -149,6 +150,34 @@ pub fn web_port_typed(text: &str, current: u16) -> u16 {
 #[wasm_bindgen]
 pub fn qr(text: &str) -> String {
     json(&web_access::qr(text))
+}
+
+/// 添加手机的临时密钥（浏览器生成的 ed25519，见 [`pair::temp_key`]）：`{k, public}`，`k` 是二维码里的
+/// 私钥；长度不对是 `null`。
+#[wasm_bindgen]
+pub fn pair_temp_key(seed: &[u8], public: &[u8], check: u32) -> String {
+    let key = pair::temp_key(seed, public, check);
+    json(&key.map(|(k, public)| serde_json::json!({ "k": k, "public": public })))
+}
+
+/// 添加手机的二维码：`qr` 是 [`fr_core::pair::Qr`] 的 JSON；画不了是 `null`。
+#[wasm_bindgen]
+pub fn pair_qr(qr: &str) -> String {
+    json(&pair::qr(qr))
+}
+
+/// 读填的地址（`地址[:端口]`，[`fr_core::pair::Address`]）：`{host, port, shown, with_port}`；读不懂是 `null`。
+#[wasm_bindgen]
+pub fn pair_address(text: &str) -> String {
+    let address = fr_core::pair::Address::parse(text);
+    json(&address.map(|address| {
+        serde_json::json!({
+            "host": address.host,
+            "port": address.port,
+            "shown": address.shown(),
+            "with_port": address.with_port(),
+        })
+    }))
 }
 
 /// 「连接」表单页（[`conn::ConnView`]）：`store` 是名单所在那台主机的 `state.get`（JSON）；`id` 空的是添加。

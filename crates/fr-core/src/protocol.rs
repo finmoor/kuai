@@ -319,6 +319,8 @@ pub mod method {
     pub const PAIR_CANCEL: &str = "pair.cancel";
     /// 跳板机试连主机的 SSH 端口
     pub const PAIR_PROBE: &str = "pair.probe";
+    /// 手机连这台电脑、连跳板机的地址（[`crate::pair::Addresses`]）：网页端用，网页列不了这台电脑的网卡
+    pub const PAIR_ADDRESSES: &str = "pair.addresses";
     /// 等弹 UAC 代写公钥的那件办完（[`crate::pair::Wait`]）
     pub const PAIR_WAIT: &str = "pair.wait";
     pub const PHONE_LIST: &str = "phone.list";

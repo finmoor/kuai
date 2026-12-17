@@ -217,6 +217,24 @@ pub fn method_allowed(method: &str) -> bool {
         "ssh.import.read",
         "ssh.import.apply",
         "ssh.export",
+        // 添加手机（管理此主机 › 手机）：登记临时密钥、列出、移除手机的公钥。要以管理员身份代写的
+        // （Windows 主机上 `pair.wait` 等 UAC）浏览器办不了，不放
+        "pair.check",
+        "pair.addresses",
+        "pair.start",
+        "pair.list",
+        "pair.answer",
+        "pair.cancel",
+        "pair.probe",
+        "phone.list",
+        "phone.remove",
+        "ssh.pair.check",
+        "ssh.pair.probe",
+        "ssh.pair.start",
+        "ssh.pair.allow",
+        "ssh.pair.cancel",
+        "ssh.phone.list",
+        "ssh.phone.remove",
     ];
     const PREFIX: &[&str] = &[
         "session.",
@@ -357,6 +375,11 @@ mod tests {
             "ssh.import.read",
             "ssh.import.apply",
             "ssh.export",
+            "pair.start",
+            "pair.addresses",
+            "phone.remove",
+            "ssh.pair.start",
+            "ssh.phone.list",
         ] {
             assert!(method_allowed(method), "{method}");
         }
@@ -366,14 +389,12 @@ mod tests {
             "ssh.key.read",
             "ssh.sync",
             "ssh.route",
-            "ssh.pair.start",
-            "ssh.phone.list",
+            "pair.wait",
             "ssh.forward.open",
             "net.open",
             "relay.open",
             "scope.open",
             "bridge.agent",
-            "pair.start",
             "logon.set",
             "git.exec",
             "skill.install",

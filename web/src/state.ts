@@ -39,6 +39,8 @@ export interface Server {
   name: string;
   destination: string;
   disabled?: boolean;
+  /** 它是哪台电脑（[`Hello.machine`]）；连上过才知道 */
+  machine?: string;
 }
 
 /** 提问是替哪台问的：`target` 是要连的那台的 id，`names` 是名单里各台的名字（另开的连接用，见 [`openOn`]）。 */
@@ -608,8 +610,8 @@ export type Route =
   /** 管理此主机：`section` 是哪一节，没有是左栏（窄屏）；`repo` 是看哪个仓库的工作树设置（同 Git 页） */
   | { page: "manage"; section?: ManageSection; repo?: string };
 
-export type ManageSection = "repos" | "presets" | "programs" | "conn" | "daemon" | "web";
-const MANAGE_SECTIONS: ManageSection[] = ["repos", "presets", "programs", "conn", "daemon", "web"];
+export type ManageSection = "repos" | "presets" | "programs" | "conn" | "daemon" | "phones" | "web";
+const MANAGE_SECTIONS: ManageSection[] = ["repos", "presets", "programs", "conn", "daemon", "phones", "web"];
 
 export type SshView = "hosts" | "new" | "edit" | "forwards" | "snippets" | "keys" | "term" | "files";
 

@@ -426,9 +426,236 @@ pub struct Probe {
     pub address: String,
 }
 
+// ---------- 地址（手机连主机用的，`pair.addresses`） ----------
+
+/// 一台主机的地址（手机连它用的）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Address {
+    pub host: String,
+    pub port: u16,
+}
+
+impl Address {
+    /// 给人看的：端口是 22 不写。
+    pub fn shown(&self) -> String {
+        match self.port {
+            22 => self.host.clone(),
+            port => format!("{}:{port}", self.bracketed()),
+        }
+    }
+
+    /// `主机:端口`（跳板机试连、`permitopen` 用）
+    pub fn with_port(&self) -> String {
+        format!("{}:{}", self.bracketed(), self.port)
+    }
+
+    fn bracketed(&self) -> String {
+        match self.host.contains(':') {
+            true => format!("[{}]", self.host),
+            false => self.host.clone(),
+        }
+    }
+
+    /// 读用户填的 `地址[:端口]`。
+    pub fn parse(text: &str) -> Option<Address> {
+        let target = crate::ssh::Target::parse(text.trim());
+        if target.host.is_empty() || !crate::ssh::Target::well_formed(text.trim()) {
+            return None;
+        }
+        Some(Address {
+            host: target.host,
+            port: target.port.parse().unwrap_or(22),
+        })
+    }
+}
+
+/// 主机的 ssh 目标换成地址：`ssh -G` 解析（`~/.ssh/config` 里的别名也认），不行就按写的拆。会阻塞。
+pub fn resolve(destination: &str) -> Option<Address> {
+    let mut cmd = std::process::Command::new(crate::ssh::program());
+    cmd.args(["-G", "--", destination]);
+    crate::ssh::no_window(&mut cmd);
+    if let Ok(out) = cmd.output()
+        && out.status.success()
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let field = |name: &str| {
+            text.lines()
+                .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
+                .map(str::trim)
+                .map(str::to_string)
+        };
+        if let Some(host) = field("hostname") {
+            return Some(Address {
+                host,
+                port: field("port")
+                    .and_then(|port| port.parse().ok())
+                    .unwrap_or(22),
+            });
+        }
+    }
+    let target = crate::ssh::Target::parse(destination);
+    (!target.host.is_empty()).then(|| Address {
+        host: target.host,
+        port: target.port.parse().unwrap_or(22),
+    })
+}
+
+/// 连得上 `address`（`主机:端口`）的 TCP，最多等 3 秒。会阻塞。
+pub fn reachable(address: &str) -> bool {
+    use std::net::ToSocketAddrs as _;
+    address.to_socket_addrs().is_ok_and(|mut addrs| {
+        addrs.any(|addr| {
+            std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3)).is_ok()
+        })
+    })
+}
+
+/// 本机给手机连的地址和网卡名，好的在前：出网那块网卡的（UDP 套接字指向外面时系统选的源地址，不
+/// 发包），再是别的启用着的网卡的内网地址（隧道、别的局域网）。别的网卡的公网地址不要：经跳板机
+/// 试连它就是去连别人的电脑。只要 IPv4；回环、链路本地、代理软件虚拟网卡的（198.18.0.0/15）不要。
+/// 端口是 sshd 的。会阻塞（读 `sshd_config`、列网卡）。
+#[cfg(any(unix, windows))]
+pub fn local_addresses() -> Vec<(Address, String)> {
+    use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+    let outbound = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+        .ok()
+        .and_then(|socket| {
+            // 文档用的地址（192.0.2.0/24）：只为让系统按路由选出网卡
+            socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+            socket.local_addr().ok()
+        })
+        .map(|addr| addr.ip());
+    let interfaces: Vec<if_addrs::Interface> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(if_addrs::Interface::is_oper_up)
+        .collect();
+    let others = (interfaces.iter())
+        .map(|interface| interface.ip())
+        .filter(|ip| private_ip(*ip));
+    let mut ips: Vec<Ipv4Addr> = Vec::new();
+    for ip in outbound.into_iter().chain(others) {
+        if let IpAddr::V4(ip) = ip
+            && usable_local(ip)
+            && !ips.contains(&ip)
+        {
+            ips.push(ip);
+        }
+    }
+    let port = local_sshd_port();
+    ips.into_iter()
+        .map(|ip| {
+            let name = (interfaces.iter())
+                .find(|interface| interface.ip() == IpAddr::V4(ip))
+                .map(|interface| interface.name.clone())
+                .unwrap_or_default();
+            let address = Address {
+                host: ip.to_string(),
+                port,
+            };
+            (address, name)
+        })
+        .collect()
+}
+
+#[cfg(any(unix, windows))]
+fn usable_local(ip: std::net::Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    !(ip.is_unspecified()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || (a == 198 && (b & 0xfe) == 18))
+}
+
+/// `pair.addresses` 的参数：手机连这台电脑、连跳板机用哪个地址，要在这台电脑上看的几样（网页端用：
+/// 网页不在这台电脑上，列不了它的网卡、跑不了它的 `ssh -G`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Addresses {
+    /// 列这台电脑的地址（[`local_addresses`]）、试连各个的 sshd
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub local: bool,
+    /// 要解析的 ssh 目标（跳板机的候选，[`resolve`]）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolve: Vec<String>,
+    /// 看这个地址（`地址[:端口]`）是不是内网的、这台电脑自己连不连得上（手机连它填的地址）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// 这台电脑的一个地址。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Spot {
+    #[serde(flatten)]
+    pub address: Address,
+    /// 网卡名
+    pub name: String,
+    /// 这台电脑自己连得上那里的 sshd
+    pub open: bool,
+    /// 内网地址（[`private_ip`]）
+    pub private: bool,
+}
+
+/// 解析出来的地址和它是不是内网的（[`private_host`]）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resolved {
+    #[serde(flatten)]
+    pub address: Address,
+    pub private: bool,
+}
+
+/// `pair.addresses` 的回答。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddressesReply {
+    /// [`Addresses::local`]：好的在前
+    #[serde(default)]
+    pub local: Vec<Spot>,
+    /// [`Addresses::resolve`] 一一对应；解析不了的是 None
+    #[serde(default)]
+    pub resolved: Vec<Option<Resolved>>,
+    /// [`Addresses::check`]：读不懂的是 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<Resolved>,
+    /// [`Addresses::check`] 那个地址这台电脑自己连得上
+    #[serde(default)]
+    pub open: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 本机地址不取回环_链路本地_代理网卡() {
+        let ip = |text: &str| text.parse::<std::net::Ipv4Addr>().unwrap();
+        assert!(usable_local(ip("192.168.1.20")));
+        assert!(usable_local(ip("10.0.0.5")));
+        assert!(usable_local(ip("198.20.0.1")));
+        assert!(!usable_local(ip("127.0.0.1")));
+        assert!(!usable_local(ip("0.0.0.0")));
+        assert!(!usable_local(ip("169.254.3.4")));
+        assert!(!usable_local(ip("198.18.0.1")));
+        assert!(!usable_local(ip("198.19.255.254")));
+    }
+
+    #[test]
+    fn 地址_读填的_给人看的不写22() {
+        let at = Address::parse("10.0.0.5:2222").unwrap();
+        assert_eq!((at.host.as_str(), at.port), ("10.0.0.5", 2222));
+        assert_eq!(at.shown(), "10.0.0.5:2222");
+        assert_eq!(
+            Address::parse("example.com").unwrap().shown(),
+            "example.com"
+        );
+        assert_eq!(
+            Address::parse("[fd00::1]:22").unwrap().with_port(),
+            "[fd00::1]:22"
+        );
+        assert!(Address::parse("").is_none());
+    }
 
     #[test]
     fn 确认码两边算得一样() {
