@@ -19,6 +19,7 @@ pub mod git_log;
 pub mod git_ops;
 pub mod links;
 pub mod manage;
+pub mod presets;
 pub mod quota;
 pub mod ssh;
 pub mod start;
@@ -90,6 +91,72 @@ pub fn ask_view(prompt: &str, retry: bool) -> String {
         "secret": secret,
         "wrong": wrong,
     }))
+}
+
+/// 主机上的位置换成 git、kuaid 认得的写法：`~` 换成主目录，Windows 主机只写盘符的补成盘的根目录。
+#[wasm_bindgen]
+pub fn host_dir(parent: &str, home: &str, os: &str) -> String {
+    let hello = fr_core::protocol::Hello {
+        home: home.to_string(),
+        os: os.to_string(),
+        ..Default::default()
+    };
+    fr_core::clone::host_dir(parent.trim(), &hello)
+}
+
+/// 主机上的位置（已经是 [`host_dir`] 的写法）和名字（可以是 `a/b` 这样的相对路径）拼成完整路径，用主机
+/// 自己的分隔符。
+#[wasm_bindgen]
+pub fn host_join(parent: &str, name: &str, os: &str) -> String {
+    match os == "windows" {
+        true => {
+            // 主目录报的是 `C:/Users/me`：整个换成反斜杠，和 git 给的仓库根目录写法一致
+            let trimmed = parent.trim_end_matches(['/', '\\']);
+            format!("{trimmed}\\{name}").replace('/', "\\")
+        }
+        false => fr_core::clone::join(parent, name, false),
+    }
+}
+
+/// 克隆：从地址里取的文件夹名；取不出是 `undefined`。
+#[wasm_bindgen]
+pub fn clone_name(url: &str) -> Option<String> {
+    fr_core::clone::repo_name(url)
+}
+
+/// 克隆要填的哪里不对（地址、存放位置、文件夹名称）；都对是 `undefined`。
+#[wasm_bindgen]
+pub fn clone_problem(url: &str, parent: &str, name: &str) -> Option<String> {
+    if url.trim().is_empty() {
+        return Some(fr_core::i18n::tr("请填写仓库地址").to_string());
+    }
+    if parent.trim().is_empty() {
+        return Some(fr_core::i18n::tr("请填写存放位置").to_string());
+    }
+    fr_core::clone::name_error(name.trim())
+}
+
+/// 克隆没成的说明：`item` 是最后一份结果（`OpItem` 的 JSON），没有就给 `err`（原话）。认得出的原因
+/// 写在前面，后面附上 git 的原话。
+#[wasm_bindgen]
+pub fn clone_failure(item: Option<String>, err: &str, target: &str) -> String {
+    let said = item
+        .and_then(|text| serde_json::from_str::<fr_core::operation::OpItem>(&text).ok())
+        .map(|item| fr_core::clone::failure_text(&item))
+        .unwrap_or_else(|| err.to_string());
+    fr_core::clone::explain(&said, target)
+}
+
+/// 新建项目：名称哪里不对（空的不算）；没问题是 `undefined`。
+#[wasm_bindgen]
+pub fn project_problem(name: &str) -> Option<String> {
+    fr_core::clone::name_problem(name.trim()).map(str::to_string)
+}
+
+/// 位置 `parent` 下已有的 `existing` 和要建的 `name` 算不算重名（Windows 的位置不分大小写）。
+#[wasm_bindgen]
+pub fn same_name(parent: &str, existing: &str, name: &str) -> bool {
+    fr_core::clone::same_name(parent, existing, name)
 }
 
 /// 文件页：一个文件怎么打开（[`files::Opening`]）。
@@ -352,6 +419,53 @@ impl Host {
         let request: start::NewRequest = serde_json::from_str(request).map_err(bad)?;
         let listed: Vec<String> = serde_json::from_str(listed).map_err(bad)?;
         (start::start(&self.board, &request, dir, listed, cols, rows).map(|call| json(&call)))
+            .map_err(bad)
+    }
+
+    /// 工作树设置页的表单：[`manage::WorktreeForm`]。
+    pub fn worktree_form(&self, path: &str) -> String {
+        json(&self.board.worktree_form(path))
+    }
+
+    /// 保存工作树设置要做的（`ops`，没变是空的）。`typed`：表单（`WorktreeSetup` 的 JSON）；`after_only`：
+    /// 只改「会话结束后」。
+    pub fn worktree_save(
+        &self,
+        path: &str,
+        typed: &str,
+        after_only: bool,
+    ) -> Result<String, JsError> {
+        let typed = serde_json::from_str(typed).map_err(bad)?;
+        Ok(json(&self.board.worktree_save(path, typed, after_only)))
+    }
+
+    /// `worktree.list` 的 `items` 算成表格的行：[`manage::WorktreeRow`]。
+    pub fn worktree_rows(&self, repo: &str, items: &str) -> Result<String, JsError> {
+        let items = serde_json::from_str(items).map_err(bad)?;
+        Ok(json(&self.board.worktree_rows(repo, items)))
+    }
+
+    /// 「运行命令…」勾了「同时存为预设」：存这条命令要做的（`state.apply` 的 `ops`）。
+    pub fn preset_add_command(&self, command: &str) -> String {
+        json(&self.board.preset_add_command(command))
+    }
+
+    /// 「新建终端」菜单列的：[`start::TermChoices`]。
+    pub fn term_choices(&self) -> String {
+        json(&start::term_choices(&self.board))
+    }
+
+    /// 在 `dir` 开一个终端要调的 `term.open`（`what` 见 [`start::open_term`]）。
+    pub fn open_term(
+        &self,
+        dir: &str,
+        what: &str,
+        listed: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<String, JsError> {
+        let listed: Vec<String> = serde_json::from_str(listed).map_err(bad)?;
+        (start::open_term(&self.board, dir, what, listed, cols, rows).map(|call| json(&call)))
             .map_err(bad)
     }
 

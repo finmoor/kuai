@@ -267,6 +267,19 @@ impl Board {
         }
     }
 
+    /// 主机是 Windows（路径不分大小写）。
+    pub(crate) fn windows(&self) -> bool {
+        self.windows
+    }
+
+    /// 目录 `dir` 里（含子目录）开着的会话有几个，SSH 的不算（同电脑版 `TermBoard::sessions_in`）。
+    pub(crate) fn sessions_in(&self, dir: &str) -> usize {
+        (self.listed.iter())
+            .filter(|listed| listed.info.ssh.is_none())
+            .filter(|listed| fr_core::worktree::inside(&listed.info.cwd, dir))
+            .count()
+    }
+
     pub fn set_windows(&mut self, windows: bool) {
         self.windows = windows;
     }

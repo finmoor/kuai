@@ -366,6 +366,106 @@ pub fn start(
     })
 }
 
+/// 「新建终端」菜单里列的（同电脑版 `fr-ui` 的 `presets::menu`）：显示的预设，能在新终端接着上次
+/// 对话的预设，主机「默认运行」的那个。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TermChoices {
+    pub presets: Vec<PresetView>,
+    pub resumable: Vec<PresetView>,
+    /// 「默认运行」的预设；只开 shell 是空的
+    pub default: String,
+}
+
+fn preset_view(preset: &Preset) -> PresetView {
+    PresetView {
+        id: preset.id.clone(),
+        name: preset.name.clone(),
+        tool: tool_named(&preset::program_of(&preset.run())).unwrap_or(Tool::Command),
+        chat: preset.chat_program().is_some(),
+        term_model: term_takes_model(Program::with_args(&preset.run())),
+    }
+}
+
+pub fn term_choices(board: &Board) -> TermChoices {
+    let store = board.store();
+    let shown: Vec<Preset> = preset::resolved(store)
+        .into_iter()
+        .filter(|preset| preset.shown)
+        .collect();
+    let default = (shown.iter())
+        .find(|preset| preset.id == store.preset_default)
+        .map(|preset| preset.id.clone())
+        .unwrap_or_default();
+    TermChoices {
+        presets: shown.iter().map(preset_view).collect(),
+        resumable: (shown.iter())
+            .filter(|preset| SessionStart::resume_of(preset).is_some())
+            .map(preset_view)
+            .collect(),
+        default,
+    }
+}
+
+/// 在 `dir` 开一个终端要调的 `term.open`。`what`：空的只开 shell，`preset:<id>` 照预设开，
+/// `resume:<id>` 照预设接着上次的对话，`command:<命令>` 是「运行命令」当场敲的。
+pub fn open_term(
+    board: &Board,
+    dir: &str,
+    what: &str,
+    listed: Vec<String>,
+    cols: u16,
+    rows: u16,
+) -> Result<Call> {
+    let find = |id: &str| -> Result<Preset> {
+        preset_of(board, id)?.ok_or_else(|| anyhow!(tr("未找到预设").to_string()))
+    };
+    let start = match what.split_once(':') {
+        None if what.is_empty() => None,
+        Some(("preset", id)) => Some(SessionStart::of(&find(id)?)),
+        Some(("resume", id)) => Some(
+            SessionStart::resume_of(&find(id)?)
+                .ok_or_else(|| anyhow!(tr("未找到预设").to_string()))?,
+        ),
+        Some(("command", command)) if !command.trim().is_empty() => {
+            Some(SessionStart::command(command.trim()))
+        }
+        _ => return Err(anyhow!("未知的开法：{what}")),
+    };
+    let launch = start.as_ref().map(|start| TermLaunch {
+        launch: task::compose(
+            &start.command,
+            Program::with_args(&start.command),
+            "",
+            "",
+            Confirm::default(),
+        ),
+        prompt: String::new(),
+        repo_vars: preset::repo_vars_in(&start.command),
+    });
+    let start = start
+        .zip(launch.as_ref())
+        .map(|(start, launch)| SessionStart {
+            command: launch.launch.command.clone(),
+            ..start
+        });
+    let dir = dir.replace('\\', "/");
+    let mut keys = listed;
+    keys.extend(board.keys());
+    let open = TermOpen {
+        key: task::term_key(&dir, next_number(&keys, &dir)),
+        cwd: dir,
+        cols,
+        rows,
+        launch,
+        start,
+        ..TermOpen::default()
+    };
+    Ok(Call {
+        method: m::TERM_OPEN,
+        params: json!(open),
+    })
+}
+
 /// 这条归档能不能「继续」（对话会话、记着 AI 程序会话号的终端）。
 pub(crate) fn can_continue(info: &Archived) -> bool {
     info.agent.is_some()

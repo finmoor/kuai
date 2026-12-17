@@ -136,22 +136,12 @@ impl NewProjectView {
         }
     }
 
-    /// 名字有什么不对（空的不算：还没填）；没问题是 None。
-    fn name_problem(name: &str) -> Option<&'static str> {
-        if name == "." || name == ".." {
-            return Some(tr("名称不能是 . 或 .."));
-        }
-        if name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
-            return Some(tr("名称不能包含 / \\ : * ? \" < > |"));
-        }
-        None
-    }
-
     /// 会建在哪里；还没填全、名字不对时是 None。
     fn target(&self, cx: &App) -> Option<String> {
         let parent = self.parent_dir(cx);
         let name = self.name.read(cx).value().trim().to_string();
-        let ok = !parent.is_empty() && !name.is_empty() && Self::name_problem(&name).is_none();
+        let ok =
+            !parent.is_empty() && !name.is_empty() && fr_core::clone::name_problem(&name).is_none();
         ok.then(|| join(&parent, &name, self.server.is_none()))
     }
 
@@ -255,16 +245,6 @@ impl NewProjectView {
     }
 }
 
-/// 位置 `parent` 下已有的 `existing` 和要建的 `name` 算不算重名：Windows 的位置（盘符、`\\` 开头的
-/// 网络路径）不分大小写，别的按原样比。拿不准的（不分大小写的其他盘）由建文件夹的结果兜底。
-fn same_name(parent: &str, existing: &str, name: &str) -> bool {
-    let windows = parent.as_bytes().get(1) == Some(&b':') || parent.starts_with("\\\\");
-    match windows {
-        true => existing.to_lowercase() == name.to_lowercase(),
-        false => existing == name,
-    }
-}
-
 /// 在 `parent` 下建 `name`，初始化成仓库，返回仓库根目录（git 给的写法）。位置得先在；名字重了不建。
 /// `again`：上次在这里建好了文件夹、初始化失败，这次直接接着初始化。失败时第二项是本次建的文件夹
 /// 还留不留着：空的删掉（同名可以直接重试），删不掉的留着下次接着用。
@@ -282,7 +262,8 @@ async fn make(
             .await
             .map_err(|err| failed(tf!("无法访问位置：{err}", err = format!("{err:#}"))))?;
         if let Ok(listing) = channel.list_dir_with(parent, true).await
-            && (listing.items.iter()).any(|entry| same_name(parent, &entry.name, name))
+            && (listing.items.iter())
+                .any(|entry| fr_core::clone::same_name(parent, &entry.name, name))
         {
             return Err(failed(tf!("「{name}」已存在，请换一个名称", name)));
         }
@@ -308,17 +289,18 @@ impl Render for NewProjectView {
         let name = self.name.read(cx).value().trim().to_string();
         let target = self.target(cx);
         // 下面那一行：错误，进度，名字不对，将创建在哪
-        let (line, error): (SharedString, bool) = match (&self.status, Self::name_problem(&name)) {
-            (Some((text, error)), _) => (text.clone(), *error),
-            (None, Some(problem)) => (problem.into(), true),
-            (None, None) => match &target {
-                Some(target) => (
-                    tf!("将创建 {target}", target = target.clone()).into(),
-                    false,
-                ),
-                None => (tr("填写项目名称后创建。").into(), false),
-            },
-        };
+        let (line, error): (SharedString, bool) =
+            match (&self.status, fr_core::clone::name_problem(&name)) {
+                (Some((text, error)), _) => (text.clone(), *error),
+                (None, Some(problem)) => (problem.into(), true),
+                (None, None) => match &target {
+                    Some(target) => (
+                        tf!("将创建 {target}", target = target.clone()).into(),
+                        false,
+                    ),
+                    None => (tr("填写项目名称后创建。").into(), false),
+                },
+            };
         v_flex()
             .gap_3()
             .child(
@@ -377,32 +359,5 @@ impl Render for NewProjectView {
                             .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
                     ),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{NewProjectView, same_name};
-
-    #[test]
-    fn 重名_windows_的位置不分大小写_别的按原样比() {
-        assert!(same_name("C:\\Users\\me", "App", "app"));
-        assert!(same_name("C:/Users/me", "项目", "项目"));
-        assert!(same_name("\\\\nas\\share", "App", "APP"));
-        assert!(
-            !same_name("/home/me", "App", "app"),
-            "Linux 上大小写不同是两个名字"
-        );
-        assert!(same_name("/home/me", "app", "app"));
-    }
-
-    #[test]
-    fn 项目名称里不能有路径的字符() {
-        assert!(NewProjectView::name_problem("my-app").is_none());
-        assert!(NewProjectView::name_problem("中文项目").is_none());
-        assert!(NewProjectView::name_problem("a/b").is_some());
-        assert!(NewProjectView::name_problem("a\\b").is_some());
-        assert!(NewProjectView::name_problem("..").is_some());
-        assert!(NewProjectView::name_problem("x:y").is_some());
     }
 }

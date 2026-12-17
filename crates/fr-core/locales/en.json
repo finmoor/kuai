@@ -1231,6 +1231,8 @@
   "启动时自动连接": "Connect automatically at startup",
   "测试连接": "Test connection",
   "{n} 个子仓库": "{n} {n|sub-repository|sub-repositories}",
+  "展开子仓库": "Show sub-repositories",
+  "收起子仓库": "Hide sub-repositories",
   "{n} 个改动": "{n} {n|change|changes}",
   "从列表中移除…": "Remove from list…",
   "全部打开": "Open all",

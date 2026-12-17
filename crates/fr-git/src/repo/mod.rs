@@ -65,7 +65,6 @@ mod worktrees;
 
 pub(crate) use fr_ui::ui::more_tools;
 pub use layout::side_hidden;
-pub(crate) use ops::explain;
 pub use palette::{
     FILES_MAX, FileAction, PaletteRef, RefAction, RefKind, commands as palette_commands,
 };
