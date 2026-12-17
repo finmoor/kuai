@@ -269,9 +269,10 @@ button.mdl:hover, .mdl.on { background: var(--hover); }
 .termwrap.still { overflow: auto; display: block; }
 .termwrap.still .term { display: inline-block; min-width: 100%; }
 /* 盖在存下的画面上的对话（休眠的、归档的全屏 AI 程序）；读不到时是空的，露出画面。休眠的底下留出「已休眠」那一条 */
-.tcover { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--bg); }
+.tcover { position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; background: var(--term); }
 .tcover:empty { display: none; }
 .tcover.slept .chat { padding-bottom: 44px; }
+.termwrap .ended { z-index: 7; }
 .ended { display: flex; align-items: center; gap: 12px; }
 .ended .btn { height: 26px; }
 
