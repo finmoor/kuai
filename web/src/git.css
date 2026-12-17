@@ -757,3 +757,20 @@ input.field.mono { font-family: var(--mono); }
 .pop.rmenu .mi .more { margin-left: auto; width: 13px; height: 13px; color: var(--dim); }
 .pop.rmenu .mi .trail + .more, .pop.rmenu .mi .tick + .more { margin-left: 8px; }
 .pop.rmenu .mi.open { background: var(--hover); }
+
+/* 提交列表（同电脑版 history.rs）：搜什么的下拉在搜索框左边，列标题一行，时间写年月日时分，哈希 8 位 */
+.hbar .o.by { color: var(--fg); }
+.hhead { flex: none; height: 24px; display: flex; align-items: center; padding-right: 10px; border-bottom: 1px solid var(--line); font-size: 11px; font-weight: 500; color: var(--mute); white-space: nowrap; }
+.hhead .g { flex: none; }
+.hhead .pm { flex: none; width: 14px; margin-left: 4px; }
+.hhead .sj { flex: 1; min-width: 0; }
+.hhead .au { width: 140px; flex: none; }
+.hhead .tm { width: 130px; flex: none; }
+.hhead .id { width: 76px; flex: none; text-align: right; }
+.hr .au { width: 140px; }
+.hr .tm { width: 130px; }
+.hr .id { width: 76px; }
+@media (max-width: 760px) { .hhead .au, .hhead .id { display: none; } }
+.gs .act:disabled { opacity: .45; pointer-events: none; }
+.gsearch { display: flex; align-items: center; gap: 2px; }
+.gsearch .f { flex: 1; min-width: 0; }

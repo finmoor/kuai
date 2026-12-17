@@ -1,5 +1,6 @@
 // 本地修改：左边未暂存、已暂存两栏和提交框，右边是选中文件的改动。
 import { customItems } from "./gitCustom";
+import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -38,7 +39,7 @@ import { openFixup } from "./FixupDialog";
 import { Badge, DiffBody, DiffHead, SplitToggle, useSplit } from "./GitDiff";
 import { connection, generation, go, narrow, type Call } from "./state";
 import { encodePath } from "./gitHistory";
-import { dropPatch, patchItems, type PatchSource } from "./gitPatch";
+import { applyFromClipboard, dropPatch, patchItems, pickPatchFile, type PatchSource } from "./gitPatch";
 import { confirm, form, Item, menu, Popup, say, type MenuEntry } from "./ui";
 
 // ---------- 文件列表 ----------
@@ -294,6 +295,9 @@ function Row(props: {
   );
 }
 
+/** 「显示」里的「隐藏未跟踪的文件」：记在这个浏览器里 */
+const hideUntracked = signal(localStorage.getItem("kuai.git.hideUntracked") === "1");
+
 // ---------- 提交框 ----------
 
 const RECENT_MAX = 10;
@@ -537,7 +541,7 @@ function CommitCard() {
             title={now?.ready === true && !now.head ? t("暂无提交") : undefined}
             onClick={() => void toggleAmend()}
           >
-            <Icon name="refresh" />
+            <Icon name="pen" />
             <span>{t("修改上次提交")}</span>
           </button>
         )}
@@ -680,7 +684,8 @@ export function ChangesPane() {
 
   // 第一份还没到：不说「无改动」
   if (!list || !head.value?.ready) return <div class="gmain" />;
-  const rows = (area: Area) => (area === "unstaged" ? list.unstaged : list.staged);
+  // 「显示」里隐藏了未跟踪的文件：不列（同电脑版）
+  const rows = (area: Area) => (area === "unstaged" ? list.unstaged.filter((row) => !hideUntracked.value || row.kind !== "untracked") : list.staged);
   const press = (area: Area, row: FileRow, event: MouseEvent) => {
     const all = rows(area);
     if ((event.ctrlKey || event.metaKey) && (!multi || multi.area === area)) {
@@ -742,25 +747,52 @@ export function ChangesPane() {
               onInput={(event) => (changesFilter.value = event.currentTarget.value)}
             />
           </label>
+          {/* 「显示」和补丁（同电脑版改动列表上面那一行） */}
+          <button
+            class="ib"
+            title={t("显示")}
+            onClick={(event) =>
+              menu(event.currentTarget, [
+                {
+                  text: t("隐藏未跟踪的文件"),
+                  on: hideUntracked.value,
+                  run: () => {
+                    hideUntracked.value = !hideUntracked.value;
+                    localStorage.setItem("kuai.git.hideUntracked", hideUntracked.value ? "1" : "0");
+                  },
+                },
+              ])
+            }
+          >
+            <Icon name="eye" />
+          </button>
+          <button
+            class="ib"
+            title={t("更多")}
+            onClick={(event) =>
+              menu(event.currentTarget, [
+                { text: t("应用补丁…"), run: pickPatchFile },
+                { text: t("从剪贴板应用补丁"), run: () => void applyFromClipboard() },
+              ])
+            }
+          >
+            <Icon name="more" />
+          </button>
         </div>
         <div class="glist">
           <div class="gs">
             {t("未暂存")} <span class="n">{list.unstaged_total}</span>
-            {list.unstaged_total > 0 && (
-              <button class="act" onClick={() => void stage(filtering ? list.unstaged.map((row) => row.path) : [])}>
-                {t("全部暂存")}
-              </button>
-            )}
+            <button class="act" disabled={list.unstaged_total === 0} onClick={() => void stage(filtering ? list.unstaged.map((row) => row.path) : [])}>
+              {t("全部暂存")}
+            </button>
           </div>
           {section("unstaged")}
           {list.unstaged_total === 0 && <div class="gnone">{t("工作区无改动")}</div>}
           <div class="gs second">
             {t("已暂存")} <span class="n">{list.staged_total}</span>
-            {list.staged_total > 0 && (
-              <button class="act" onClick={() => void unstage(filtering ? list.staged.map((row) => row.path) : [])}>
-                {t("全部取消暂存")}
-              </button>
-            )}
+            <button class="act" disabled={list.staged_total === 0} onClick={() => void unstage(filtering ? list.staged.map((row) => row.path) : [])}>
+              {t("全部取消暂存")}
+            </button>
           </div>
           {section("staged")}
           {list.staged_total === 0 && <div class="gnone">{t("暂无已暂存的改动")}</div>}
@@ -843,7 +875,7 @@ function FileDiff(props: {
                 {t("暂存文件")}
               </button>
               <button class="btn ghost" onClick={() => void discard([pick.path])}>
-                {t("丢弃…")}
+                {t("丢弃文件…")}
               </button>
             </>
           )

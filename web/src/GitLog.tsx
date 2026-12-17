@@ -80,6 +80,30 @@ export function when(secs: number): string {
   return at.getFullYear() === now.getFullYear() ? `${date} ${time}` : `${at.getFullYear()}-${date}`;
 }
 
+/** 提交列表里的时间（同电脑版 `format_time`）：年月日、时分。 */
+export function stamp(secs: number): string {
+  const at = new Date(secs * 1000);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`;
+}
+
+/** 搜索框搜什么（同电脑版 `SearchBy`）：说明、作者、哈希在读到的提交里找；别的交给 git 找。 */
+type SearchBy = "text" | "path" | "content" | "occurrence";
+const SEARCH_BY: SearchBy[] = ["text", "path", "content", "occurrence"];
+
+function byLabel(by: SearchBy): string {
+  return { text: t("说明、作者、哈希"), path: t("文件路径"), content: t("改动内容"), occurrence: t("出现次数变化") }[by];
+}
+
+function byPlaceholder(by: SearchBy): string {
+  return {
+    text: t("搜索提交…"),
+    path: t("路径关键字 · Enter 搜索"),
+    content: t("增删行中的文字 · Enter 搜索"),
+    occurrence: t("查找文字出现次数的变化 · Enter 搜索"),
+  }[by];
+}
+
 /** 名字的第一个字母（头像）。 */
 function Who(props: { name: string; big?: boolean }) {
   let hash = 0;
@@ -324,6 +348,9 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
   const [error, setError] = useState<string | null>(null);
   const [needle, setNeedle] = useState("");
   const [matches, setMatches] = useState<number[] | null>(null);
+  const [by, setBy] = useState<SearchBy>("text");
+  // 交给 git 找的：按回车时的字
+  const [found, setFound] = useState("");
   const [finding, setFinding] = useState(false);
   const [top, setTop] = useState(0);
   const [height, setHeight] = useState(400);
@@ -349,8 +376,9 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
       ...(look.first_parent ? { first_parent: true } : {}),
       ...(look.stashes && look.scope === "all" && !file ? { stashes: true } : {}),
       ...(file ? { file } : {}),
+      ...(!file && by !== "text" && found ? { find: { by, text: found } } : {}),
     };
-  }, [look, now?.upstream, file]);
+  }, [look, now?.upstream, file, by, found]);
 
   /** 读一页接在后面；`reset` 是从头读（读到和原来一样多）。 */
   const load = async (reset: boolean, least = PAGE): Promise<void> => {
@@ -451,6 +479,10 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
 
   const search = async (backward: boolean) => {
     const text = needle.trim();
+    if (by !== "text" && !file) {
+      setFound(text);
+      return;
+    }
     if (!text) {
       setMatches(null);
       return;
@@ -575,26 +607,56 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
         </div>
       )}
       <div class="hbar">
+        {!file && (
+          <Popup
+            align="left"
+            button={(on, toggle) => (
+              <button class={`o by ${on ? "on" : ""}`} onClick={toggle}>
+                <span class="lb">{byLabel(by)}</span>
+                <Icon name="down" class="cv" />
+              </button>
+            )}
+          >
+            {(close) => (
+              <>
+                {SEARCH_BY.map((one) => (
+                  <Item
+                    key={one}
+                    text={byLabel(one)}
+                    on={one === by}
+                    onClick={() => {
+                      close();
+                      setBy(one);
+                      setFound("");
+                      setMatches(null);
+                    }}
+                  />
+                ))}
+              </>
+            )}
+          </Popup>
+        )}
         <label class="f">
           <Icon name="search" />
           <input
             type="text"
-            placeholder={t("搜索提交…")}
+            placeholder={byPlaceholder(file ? "text" : by)}
             value={needle}
             spellcheck={false}
             onInput={(event) => {
               setNeedle(event.currentTarget.value);
               setMatches(null);
+              if (!event.currentTarget.value.trim()) setFound("");
             }}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.isComposing) void search(event.shiftKey);
               if (event.key === "Escape") {
                 setNeedle("");
                 setMatches(null);
+                setFound("");
               }
             }}
           />
-          <span class="by">{t("说明、作者、哈希")}</span>
         </label>
         {marks && (
           <span class="hpend">
@@ -621,16 +683,10 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
           </button>
         )}
         <span class="sp" />
-        {!file && (
-          <button class="o" title={t("查看文件历史或逐行追溯")} onClick={() => setPicking(true)}>
-            <Icon name="clock" />
-            <span class="lb">{t("文件历史…")}</span>
-          </button>
-        )}
         <Popup
           button={(on, toggle) => (
             <button class={`o ${on ? "on" : ""}`} onClick={toggle}>
-              <Icon name="branch" />
+              <Icon name="listFilter" />
               <span class="lb">{scopeName[look.scope]}</span>
               <Icon name="down" class="cv" />
             </button>
@@ -664,6 +720,21 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
             </>
           )}
         </Popup>
+        {!file && (
+          <button class="o" title={t("查看文件历史或逐行追溯")} onClick={() => setPicking(true)}>
+            <Icon name="fileClock" />
+            <span class="lb">{t("文件历史…")}</span>
+          </button>
+        )}
+      </div>
+      {/* 列标题（同电脑版）：提交图那一列不写 */}
+      <div class="hhead">
+        {marks && <span class="pm" />}
+        <span class="g" style={{ width: `${width}px` }} />
+        <span class="sj">{t("说明")}</span>
+        <span class="au">{t("作者")}</span>
+        <span class="tm">{t("时间")}</span>
+        <span class="id">{t("哈希")}</span>
       </div>
       <div class="hrows" ref={box} tabIndex={0} onScroll={(event) => {
         const el = event.currentTarget;
@@ -718,8 +789,8 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
                   {!one.stash && <Who name={one.author} />}
                   <span>{one.author}</span>
                 </span>
-                <span class="tm">{when(one.time)}</span>
-                <span class="id">{one.short}</span>
+                <span class="tm">{stamp(one.time)}</span>
+                <span class="id">{one.id.slice(0, 8)}</span>
               </div>
             );
           })}
