@@ -1,6 +1,7 @@
 // Git 页的外壳：左栏（仓库、本地修改和所有提交、分支树、远程、标签、贮藏）、主区的顶栏（分支、获取、
 // 拉取、推送、贮藏），下面是本地修改或提交历史。布局照桌面端。
 import type { ComponentChildren } from "preact";
+import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
 import { ChangesPane, OpBanner } from "./GitChanges";
 import { ActivityDialog } from "./ActivityDialog";
@@ -39,14 +40,18 @@ import {
   repoPath,
   repos,
   selected,
+  current,
   type Branch,
   type Node,
+  type RefsView,
   type RemoteNode,
   type StashRow,
 } from "./gitState";
 import {
   addRemote,
   checkoutBranch,
+  goneBranches,
+  sweepGone,
   stagedStashOk,
   stashMode,
   upstreamRemote,
@@ -81,7 +86,7 @@ import {
   stashRename,
   togglePullAutostash,
 } from "./gitActions";
-import { generation, go, link, narrow, type Route } from "./state";
+import { generation, go, keyed, link, narrow, type Route } from "./state";
 import { autofocus, Item, menu, Popup, type MenuEntry } from "./ui";
 
 type GitRoute = Extract<Route, { page: "git" }>;
@@ -94,6 +99,58 @@ function repoOf(at: GitRoute): string | null {
 const copy = (text: string) => void navigator.clipboard?.writeText(text);
 
 // ---------- 各种菜单 ----------
+
+// ---------- 置顶的分支（同电脑版 sidebar.rs：按仓库记在这个浏览器里，按添加的先后列在「分支」最上面） ----------
+
+const pinTick = signal(0);
+
+function pinsKey(repo: string): string {
+  return keyed(`kuai.git.pins:${repo}`);
+}
+
+export function pinnedBranches(repo: string): string[] {
+  void pinTick.value;
+  try {
+    return JSON.parse(localStorage.getItem(pinsKey(repo)) ?? "[]") as string[];
+  } catch {
+    return [];
+  }
+}
+
+/** 置顶、取消置顶；顺便清掉已经不存在的分支名。 */
+function togglePin(repo: string, name: string, existing: string[]): void {
+  const now = pinnedBranches(repo).filter((one) => existing.includes(one));
+  const next = now.includes(name) ? now.filter((one) => one !== name) : [...now, name];
+  localStorage.setItem(pinsKey(repo), JSON.stringify(next));
+  pinTick.value += 1;
+}
+
+/** 所有本地分支的名字。 */
+function localNames(nodes: Node[]): string[] {
+  const out: string[] = [];
+  const walk = (list: Node[]) => {
+    for (const node of list) {
+      if (node.branch) out.push(node.branch.name);
+      if (node.children) walk(node.children);
+    }
+  };
+  walk(nodes);
+  return out;
+}
+
+/** 去掉置顶了的分支（空了的目录也去掉）。 */
+function withoutPinned(nodes: Node[], pinned: Set<string>): Node[] {
+  const out: Node[] = [];
+  for (const node of nodes) {
+    if (node.branch) {
+      if (!pinned.has(node.branch.name)) out.push(node);
+      continue;
+    }
+    const children = withoutPinned(node.children ?? [], pinned);
+    if (children.length > 0) out.push({ ...node, children, count: localNames(children).length });
+  }
+  return out;
+}
 
 export function branchMenu(branch: Branch): MenuEntry[] {
   const cur = currentName();
@@ -125,7 +182,14 @@ export function branchMenu(branch: Branch): MenuEntry[] {
   if (branch.upstream) {
     items.push({ text: t("强制推送（--force-with-lease）…"), run: () => void forcePush(branch) });
   }
-  items.push({ sep: true }, { text: t("重命名…"), icon: "pen", run: () => void renameBranch(name) });
+  const repo = repoPath.value;
+  const pinned = pinnedBranches(repo).includes(name);
+  const all = localNames(refs.value ? (JSON.parse(current()!.refs("")) as RefsView).branches : []);
+  items.push(
+    { sep: true },
+    { text: pinned ? t("取消置顶") : t("置顶"), icon: "pin", run: () => togglePin(repo, name, all) },
+    { text: t("重命名…"), icon: "pen", run: () => void renameBranch(name) },
+  );
   if (!branch.current) {
     items.push({ text: t("删除…"), icon: "trash", danger: true, run: () => void deleteBranch(branch) });
   }
@@ -249,6 +313,38 @@ function HeldMark(props: { branch: string }) {
   );
 }
 
+/** 「分支」一组：置顶的在最上面（完整名字，不进目录树），隔一条线，其余的照树列（同电脑版）。 */
+function PinnedBranches(props: {
+  view: RefsView;
+  repo: string;
+  shut: (key: string) => boolean;
+  toggle: (key: string) => void;
+  filtering: boolean;
+}) {
+  const { view, repo } = props;
+  const names = localNames(view.branches);
+  const pinned = pinnedBranches(repo).filter((one) => names.includes(one));
+  const tree = { nodes: view.branches, depth: 0, scope: "b", remote: false, repo, shut: props.shut, toggle: props.toggle, filtering: props.filtering };
+  if (pinned.length === 0) return <Tree {...tree} />;
+  const branches = new Map<string, Branch>();
+  const walk = (list: Node[]) => {
+    for (const node of list) {
+      if (node.branch) branches.set(node.branch.name, node.branch);
+      if (node.children) walk(node.children);
+    }
+  };
+  walk(view.branches);
+  const top: Node[] = pinned.map((name) => ({ name, full: name, branch: branches.get(name) }));
+  const rest = withoutPinned(view.branches, new Set(pinned));
+  return (
+    <>
+      <Tree {...tree} nodes={top} />
+      {rest.length > 0 && <div class="tsep" />}
+      <Tree {...tree} nodes={rest} />
+    </>
+  );
+}
+
 function Tree(props: {
   nodes: Node[];
   depth: number;
@@ -321,6 +417,8 @@ function Section(props: {
   children: ComponentChildren;
   /** 标题的右键菜单 */
   menu?: () => MenuEntry[];
+  /** 标题行尾的小按钮 */
+  extra?: ComponentChildren;
 }) {
   const closed = props.shut(props.id);
   const items = props.menu;
@@ -329,6 +427,7 @@ function Section(props: {
       <button class="gh2" onClick={() => props.toggle(props.id)} onContextMenu={items ? (event) => menu(event, items()) : undefined}>
         <Icon name={closed ? "right" : "down"} />
         {props.title}
+        {props.extra}
         <span class="n">{props.count || ""}</span>
       </button>
       {!closed && props.children}
@@ -423,8 +522,31 @@ export function GitSide(props: { at: GitRoute }) {
                 onInput={(event) => (refsFilter.value = event.currentTarget.value)}
               />
             </label>
-            <Section id="branches" title={t("分支|分组")} count={view.branch_total} shut={shut} toggle={toggle}>
-              <Tree nodes={view.branches} depth={0} scope="b" remote={false} repo={path} shut={shut} toggle={toggle} filtering={filtering} />
+            <Section
+              id="branches"
+              title={t("分支|分组")}
+              count={view.branch_total}
+              shut={shut}
+              toggle={toggle}
+              menu={() => [{ text: t("清理上游已删除的分支…"), icon: "trash", disabled: goneBranches().length === 0, run: () => void sweepGone() }]}
+              extra={
+                // 同电脑版：上游没了的本地分支有几个，点了清理
+                goneBranches().length > 0 && (
+                  <span
+                    class="sweep"
+                    role="button"
+                    title={tf("清理 {n} 个上游已删除的分支…", { n: goneBranches().length })}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      void sweepGone();
+                    }}
+                  >
+                    {tf("清理 {n}", { n: goneBranches().length })}
+                  </span>
+                )
+              }
+            >
+              <PinnedBranches view={view} repo={path} shut={shut} toggle={toggle} filtering={filtering} />
             </Section>
             {/* 没有远程也列这一组：右键可以添加（同电脑版） */}
             {(view.remotes.length > 0 || !filtering) && (

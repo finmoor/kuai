@@ -20,7 +20,7 @@ import {
 import { dropUndo, notifyWritten, rebaseUndoPoint, undoPoint } from "./gitCurate";
 import { offerTreeHolding } from "./gitTrees";
 import { choose, confirm, fail, form, say } from "./ui";
-import { push_summary } from "./core/fr_web";
+import { first_remote_branch, push_summary } from "./core/fr_web";
 import { activityOpen } from "./gitActivity";
 import { rememberDeleted } from "./gitRecover";
 import { connection, handshake } from "./state";
@@ -491,6 +491,68 @@ export async function deleteBranch(branch: Branch): Promise<void> {
   if (!force) return;
   const forced = await run(t("删除分支"), "repo.branch.delete", { names: [name], force: true }, expect);
   if (forced?.ok) rememberDeleted(name, branch.target);
+}
+
+/** 上游已删除的本地分支（不算当前分支）。 */
+export function goneBranches(): Branch[] {
+  const mine = current();
+  if (!mine) return [];
+  const out: Branch[] = [];
+  const walk = (nodes: { branch?: Branch; children?: unknown[] }[]) => {
+    for (const node of nodes) {
+      if (node.branch?.gone && !node.branch.current) out.push(node.branch);
+      if (node.children) walk(node.children as { branch?: Branch; children?: unknown[] }[]);
+    }
+  };
+  walk((JSON.parse(mine.refs("")) as { branches: { branch?: Branch; children?: unknown[] }[] }).branches);
+  return out;
+}
+
+/** 清理上游已删除的分支（同电脑版 sweep.rs）：先逐个看它的提交在不在某个远程分支里，在的默认勾上，不在的标出
+ * 有几个提交会丢；勾选后一起删（`-D`：合并请求常压成一个提交，`-d` 认不出来）。 */
+export async function sweepGone(): Promise<void> {
+  const gone = goneBranches();
+  if (gone.length === 0) {
+    say({ text: t("没有上游已删除的分支。") });
+    return;
+  }
+  const live = connection();
+  if (!live) return;
+  const repo = repoPath.value;
+  const upstream = head.value?.upstream;
+  const rows = await Promise.all(
+    gone.map(async (branch) => {
+      const full = `refs/heads/${branch.name}`;
+      const count = await live
+        .call<{ total: number }>("repo.impact", { repo, range: [full], unpushed: true, limit: 1 })
+        .then((got) => got.total, () => null);
+      if (count === 0) {
+        const found = await live
+          .call<{ items: string[] }>("repo.branch.contains", { repo, commit: full, remote: true })
+          .then((got) => first_remote_branch(got.items.join("\n"), upstream ?? undefined), () => "");
+        return { branch, merged: true, detail: found ? tf("已并入 {remote}", { remote: found }) : t("已并入远程分支") };
+      }
+      return {
+        branch,
+        merged: false,
+        detail: count === null ? t("无法确认是否已并入远程分支") : tf("{n} 个提交未并入远程分支", { n: count }),
+      };
+    }),
+  );
+  const got = await form({
+    title: t("清理上游已删除的分支"),
+    body: t("仅删除本地分支。未并入远程分支的提交难以恢复。"),
+    fields: rows.map((row, ix) => ({ name: `b${ix}`, check: true as const, label: `${row.branch.name} · ${row.detail}`, value: row.merged })),
+    action: t("清理分支"),
+    danger: true,
+    validate: (values) => (rows.some((_, ix) => values[`b${ix}`] === true) ? null : ""),
+  });
+  if (!got) return;
+  const picked = rows.filter((_, ix) => got[`b${ix}`] === true).map((row) => row.branch);
+  // 确认期间又提交了的不删
+  const expect: Expect = { revs: picked.map((branch) => ({ rev: `refs/heads/${branch.name}`, id: branch.target })) };
+  const end = await run(t("删除分支"), "repo.branch.delete", { names: picked.map((branch) => branch.name), force: true }, expect);
+  if (end?.ok) for (const branch of picked) rememberDeleted(branch.name, branch.target);
 }
 
 export async function deleteRemoteBranch(name: string): Promise<void> {

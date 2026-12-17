@@ -782,3 +782,7 @@ input.field.mono { font-family: var(--mono); }
 .tt .c-ch .pill { background: var(--acc); color: #fff; }
 .tt-row .c-act .ib { opacity: 1; color: var(--mute); }
 .kv .v.txt { font-family: inherit; }
+.tsep { height: 1px; margin: 4px 10px; background: var(--line); }
+.gh2 .sweep { margin-left: auto; padding: 0 6px; border-radius: 5px; font-size: 11.5px; color: var(--acc-t); }
+.gh2 .sweep:hover { background: var(--hover); }
+.gh2 .sweep + .n { margin-left: 6px; }

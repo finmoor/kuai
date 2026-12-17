@@ -192,6 +192,15 @@ pub fn repo_chip(name: &str) -> String {
     }))
 }
 
+/// 含有某分支的远程分支里说哪一个（见 [`fr_core::refs::first_remote_branch`]）：`names` 一行一个，`current`
+/// 是当前分支的上游；没有是空的。
+#[wasm_bindgen]
+pub fn first_remote_branch(names: &str, current: Option<String>) -> String {
+    fr_core::refs::first_remote_branch(names, current.as_deref())
+        .unwrap_or_default()
+        .to_string()
+}
+
 /// 文件名前面的图标叫什么（同电脑版，见 [`fr_core::textfile::file_icon`]）。
 #[wasm_bindgen]
 pub fn file_icon(path: &str) -> String {
