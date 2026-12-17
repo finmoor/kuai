@@ -71,12 +71,12 @@ button.dbr-row:hover, .dbr-row:hover { background: var(--hover); }
 .mnext { display: flex; flex-direction: column; gap: 14px; margin-top: 6px; }
 .mnext h4 { margin: 0; font-size: 13px; color: var(--mute); font-weight: 600; }
 .mcards { display: flex; flex-wrap: wrap; gap: 12px; }
-.mcard { flex: 1 1 200px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; text-align: left; background: var(--panel); }
+.mcard { flex: 1 1 200px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; text-align: left; background: var(--card); }
 .mcard:hover { border-color: var(--line2); background: var(--hover); }
 .mcard svg { width: 18px; height: 18px; color: var(--acc-t); }
 .mcard b { font-size: 14px; font-weight: 600; } .mcard span { font-size: 12.5px; color: var(--mute); }
 .mfound { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-.mfh { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.mfh { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: var(--card); border-bottom: 1px solid var(--line); }
 .mfh svg { width: 14px; height: 14px; color: var(--mute); } .mfh b { flex: 1; font-size: 13px; font-weight: 600; }
 .mfr { display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-top: 1px solid var(--line); }
 .mfr:first-of-type { border-top: 0; } .mfr:hover { background: var(--hover); }
@@ -89,7 +89,7 @@ button.dbr-row:hover, .dbr-row:hover { background: var(--hover); }
 /* 工作树设置 */
 .mwt h2 { flex-wrap: wrap; row-gap: 2px; }
 .mwt-note { flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
-.mwt-form { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.mwt-form { border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
 .mwt-row { display: flex; gap: 16px; align-items: flex-start; padding: 12px 14px; border-top: 1px solid var(--line); }
 .mwt-row:first-child { border-top: 0; }
 .mwt-row .lb { width: 180px; flex: none; display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; padding-top: 5px; }
@@ -125,7 +125,7 @@ button.mexp:hover { background: var(--hover); color: var(--fg); }
 .phue0, .picon.phue0 { color: #4f8ff7; } .phue1, .picon.phue1 { color: #c26ad8; } .phue2, .picon.phue2 { color: #22b8cf; }
 .phue3, .picon.phue3 { color: #3fb950; } .phue4, .picon.phue4 { color: #e8833a; } .phue5, .picon.phue5 { color: #e05d8a; }
 .mnote { margin: -6px 0 14px; font-size: 12.5px; color: var(--mute); }
-.mdef { display: flex; align-items: center; gap: 16px; padding: 12px 14px; margin-bottom: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.mdef { display: flex; align-items: center; gap: 16px; padding: 12px 14px; margin-bottom: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
 .mdef .lb { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; } .mdef .lb small { font-size: 12px; color: var(--mute); }
 .btn.sel { display: inline-flex; align-items: center; gap: 8px; max-width: 280px; } .btn.sel .tx { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .btn.sel > svg:last-child { width: 12px; height: 12px; color: var(--mute); }
@@ -192,7 +192,7 @@ button.mexp:hover { background: var(--hover); color: var(--fg); }
 @media (max-width: 760px) { .aitbl .pl { display: none; } .aitbl .pn { width: auto; flex: 1; } .aitbl .pv { width: 110px; } }
 
 /* 常驻进程 */
-.dcard { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.dcard { border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
 .drow { display: flex; align-items: center; gap: 14px; padding: 12px 14px; border-top: 1px solid var(--line); }
 .drow:first-child { border-top: 0; }
 .drow.col { flex-direction: column; align-items: stretch; gap: 8px; }

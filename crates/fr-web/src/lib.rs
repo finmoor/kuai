@@ -244,6 +244,12 @@ pub fn conn_removal(store: &str, id: &str) -> Result<String, JsError> {
     Ok(json(&conn::removal(&store, id)))
 }
 
+/// 运行了多久（「3 小时 12 分钟」）：同电脑版。
+#[wasm_bindgen]
+pub fn uptime_text(seconds: f64) -> String {
+    fr_core::task_text::uptime(seconds.max(0.0) as u64)
+}
+
 /// 代理地址填的：存的写法；写法不对报错（说明）。
 #[wasm_bindgen]
 pub fn proxy_typed(text: &str) -> Result<String, JsError> {

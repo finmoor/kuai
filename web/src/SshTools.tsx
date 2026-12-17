@@ -47,7 +47,7 @@ function PageHead(props: { title: string; note?: string; children?: ComponentChi
 
 type Kind = "local" | "remote" | "dynamic";
 
-interface ForwardRow {
+export interface ForwardRow {
   id: string;
   label: string;
   name: string;
@@ -73,6 +73,58 @@ interface Draft {
 /** 各条现在连上没有（`ssh.forward.states`）：id → 在转发、没连上的原因 */
 const states = signal<Record<string, { on: boolean; reason?: string }>>({});
 const asked = signal(false);
+/** 在看各条状态的地方有几处（转发页、详情面板）：有人看就隔一会儿问一遍 */
+let watchers = 0;
+let timer = 0;
+
+function askStates(): void {
+  void call<{ items: { id: string; on?: boolean; reason?: string }[] }>("ssh.forward.states").then(
+    (got) => {
+      states.value = Object.fromEntries(got.items.map((item) => [item.id, { on: item.on ?? false, reason: item.reason }]));
+      asked.value = true;
+    },
+    () => undefined,
+  );
+}
+
+/** 这个组件显示着时，各条转发的状态隔 3 秒问一遍（几处同时看也只问一份）。 */
+export function useForwardStates(): void {
+  const round = generation.value;
+  useEffect(() => {
+    watchers += 1;
+    askStates();
+    if (watchers === 1) timer = window.setInterval(askStates, 3000);
+    return () => {
+      watchers -= 1;
+      if (watchers === 0) window.clearInterval(timer);
+    };
+  }, [round]);
+}
+
+/** 主机 `host` 的端口转发（各条的样子同转发页）。 */
+export function forwardsOf(host: string): ForwardRow[] {
+  const board = core();
+  if (!board) return [];
+  return (JSON.parse(board.ssh_forwards(S.origin())) as ForwardRow[]).filter((row) => row.host === host);
+}
+
+/** 一条转发现在的情况：文字和色调（`ok`、`bad`、`ing`、空的）。 */
+export function forwardLight(row: ForwardRow): { text: string; tone: string } {
+  const state = states.value[row.id];
+  // 监听在打开它的电脑上的：由那边开，这里不显示
+  if (row.client) return { text: "", tone: "" };
+  if (!row.on) return { text: t("未转发"), tone: "" };
+  if (state?.on) return { text: t("转发中"), tone: "ok" };
+  if (state?.reason) return { text: state.reason, tone: "bad" };
+  return { text: asked.value && !state ? t("未转发") : t("正在连接"), tone: "ing" };
+}
+
+export async function toggleForward(row: ForwardRow, on: boolean): Promise<void> {
+  await attempt(() => call(on ? "ssh.forward.start" : "ssh.forward.stop", { id: row.id }));
+}
+
+/** 「添加端口转发」：到转发页，添加的那一行预选这台主机。 */
+export const forwardFor = signal<string | null>(null);
 
 export function ForwardsPage() {
   void tick.value;
@@ -82,29 +134,16 @@ export function ForwardsPage() {
   const hosts = store().hosts ?? [];
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState("");
-  const round = generation.value;
-  // 这一页开着时隔一会儿问一遍各条连上没有
+  useForwardStates();
+  // 从详情面板「添加端口转发」来的：开一行预选那台
   useEffect(() => {
-    let gone = false;
-    const ask = () =>
-      call<{ items: { id: string; on?: boolean; reason?: string }[] }>("ssh.forward.states").then(
-        (got) => {
-          if (gone) return;
-          states.value = Object.fromEntries(got.items.map((item) => [item.id, { on: item.on ?? false, reason: item.reason }]));
-          asked.value = true;
-        },
-        () => undefined,
-      );
-    void ask();
-    const timer = window.setInterval(() => void ask(), 3000);
-    return () => {
-      gone = true;
-      window.clearInterval(timer);
-    };
-  }, [round]);
-  const toggle = async (row: ForwardRow, on: boolean) => {
-    await attempt(() => call(on ? "ssh.forward.start" : "ssh.forward.stop", { id: row.id }));
-  };
+    const preset = forwardFor.value;
+    if (preset === null) return;
+    forwardFor.value = null;
+    setError("");
+    setDraft({ id: "", name: "", host: preset, kind: "local", port: "", target: "" });
+  }, [forwardFor.value]);
+  const toggle = toggleForward;
   const save = async () => {
     if (!draft || !host) return;
     const [millis, salt] = stamp();
@@ -129,15 +168,7 @@ export function ForwardsPage() {
   };
   const edit = (row: ForwardRow) =>
     setDraft({ id: row.id, name: row.name, host: row.host, kind: row.kind, port: String(row.port), target: row.target });
-  const light = (row: ForwardRow): { text: string; tone: string } => {
-    const state = states.value[row.id];
-    // 监听在打开它的电脑上的：由那边开，这里不显示
-    if (row.client) return { text: "", tone: "" };
-    if (!row.on) return { text: t("未转发"), tone: "" };
-    if (state?.on) return { text: t("转发中"), tone: "ok" };
-    if (state?.reason) return { text: state.reason, tone: "bad" };
-    return { text: asked.value && !state ? t("未转发") : t("正在连接"), tone: "ing" };
-  };
+  const light = forwardLight;
   const enabled = rows.filter((row) => row.on && !row.client).length;
   return (
     <div class="pg">
@@ -257,7 +288,7 @@ export function ForwardsPage() {
 }
 
 /** 经过的几台写成一行：`atlas:8080 → web-01 → 127.0.0.1:80`。 */
-function hopsText(hops: [string, string][]): string {
+export function hopsText(hops: [string, string][]): string {
   return hops
     .map(([name, value]) => (value.startsWith(":") ? `${name}${value}` : value ? `${name} → ${value}` : name))
     .join(" → ");

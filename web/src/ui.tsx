@@ -534,13 +534,14 @@ export function ContextMenu() {
 }
 
 /** 开关。 */
-export function Switch(props: { on: boolean; onChange: (on: boolean) => void; label?: string }) {
+export function Switch(props: { on: boolean; onChange: (on: boolean) => void; label?: string; disabled?: boolean }) {
   return (
     <button
       class={`sw ${props.on ? "on" : ""}`}
       role="switch"
       aria-checked={props.on}
       aria-label={props.label}
+      disabled={props.disabled}
       onClick={() => props.onChange(!props.on)}
     />
   );

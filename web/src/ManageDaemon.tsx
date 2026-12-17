@@ -5,7 +5,7 @@ import { proxy_typed } from "./core/fr_web";
 import { Back } from "./Head";
 import { t, tf } from "./i18n";
 import { call, core, generation, handshake, hostName, link, narrow, tick } from "./state";
-import { attempt, Item, Popup, reason } from "./ui";
+import { attempt, Item, Popup, reason, Switch } from "./ui";
 import { Icon } from "./icons";
 
 interface Line {
@@ -34,19 +34,6 @@ interface View {
 
 function apply(ops: unknown): Promise<boolean> {
   return attempt(() => call("state.apply", { ops }));
-}
-
-function Switch(props: { on: boolean; label: string; disabled?: boolean; onChange: (on: boolean) => void }) {
-  return (
-    <button
-      class={`sw ${props.on ? "on" : ""}`}
-      role="switch"
-      aria-checked={props.on}
-      aria-label={props.label}
-      disabled={props.disabled}
-      onClick={() => props.onChange(!props.on)}
-    />
-  );
 }
 
 export function DaemonSection() {

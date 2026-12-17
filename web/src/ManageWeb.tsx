@@ -6,7 +6,7 @@ import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { account, call, generation, handshake, link, narrow, via } from "./state";
-import { confirm, Dialog, fail, reason } from "./ui";
+import { confirm, Dialog, fail, reason, Switch } from "./ui";
 
 interface BrowserRow {
   id: string;
@@ -204,14 +204,7 @@ export function WebSection() {
             <b>{t("网页访问")}</b>
             <small>{view.enabled_text}</small>
           </span>
-          <button
-            class={`sw ${view.enabled ? "on" : ""}`}
-            role="switch"
-            aria-checked={view.enabled}
-            aria-label={t("网页访问")}
-            disabled={busy}
-            onClick={() => void toggle(!view.enabled)}
-          />
+          <Switch on={view.enabled} label={t("网页访问")} disabled={busy} onChange={(on) => void toggle(on)} />
         </div>
         <div class="drow stack">
           <span class="dmain">

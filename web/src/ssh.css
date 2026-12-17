@@ -229,3 +229,29 @@
   .trw .c7 { min-width: 0; }
   .grow .gl { width: 100%; }
 }
+
+/* 终端右边的详情（同电脑版） */
+.tdet { width: 280px; flex: none; margin: 0 12px 12px 0; border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow-y: auto; font-size: 13px; }
+.dts { padding: 10px 12px; border-top: 1px solid var(--line); } .dts:first-child { border-top: 0; }
+.dts:empty { display: none; }
+.dti { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+.dti > svg { width: 14px; height: 14px; flex: none; color: var(--mute); }
+.dtl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .dtl.mono { font: 12.5px var(--mono); }
+.dtv { max-width: 150px; font-weight: 400; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dta { display: flex; align-items: center; gap: 8px; width: calc(100% + 16px); margin: 0 -8px; padding: 6px 8px; border: 0; border-radius: 6px; background: none; font: inherit; cursor: pointer; color: var(--fg); }
+.dta:hover { background: var(--hover); } .dta.dgr { color: var(--del); } .dta svg { width: 14px; height: 14px; }
+.ldbox h5, .fwbox h5 { margin: 0 0 6px; font-size: 12px; font-weight: 500; color: var(--mute); }
+.ldr { display: flex; align-items: center; gap: 8px; height: 22px; font-size: 12px; }
+.ldl { width: 34px; flex: none; color: var(--mute); }
+.ldbar { flex: 1; height: 6px; border-radius: 3px; background: var(--hover); overflow: hidden; } .ldbar i { display: block; height: 100%; background: var(--acc); border-radius: 3px; }
+.ldv { flex: none; min-width: 40px; text-align: right; font-variant-numeric: tabular-nums; color: var(--mute); }
+.fwr { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.fwk { flex: none; font-size: 11.5px; color: var(--mute); }
+.fwt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fws { flex: none; display: inline-flex; width: 14px; justify-content: center; }
+.fwadd { display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 12.5px; } .fwadd svg { width: 13px; height: 13px; }
+.sdet .ldbox, .sdet .fwbox { margin-top: 14px; }
+@media (max-width: 760px) {
+  .termrow { position: relative; }
+  .tdet { position: absolute; top: 0; right: 0; bottom: 0; z-index: 5; width: min(300px, 86vw); margin: 0 12px 12px 0; box-shadow: 0 8px 30px rgba(0,0,0,.25); }
+}

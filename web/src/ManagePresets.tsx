@@ -7,7 +7,7 @@ import { Back } from "./Head";
 import { Icon, Logo } from "./icons";
 import { t, tf } from "./i18n";
 import { call, core, handshake, hostName, link, narrow, otherHosts, storeOf, tick } from "./state";
-import { attempt, autofocus, Dialog, Item, Popup, reason } from "./ui";
+import { attempt, autofocus, Dialog, Item, Popup, reason, Switch } from "./ui";
 
 export interface IconView {
   name: string;
@@ -236,15 +236,7 @@ export function PresetsSection() {
               {row.resume || (row.resume_auto ? t("自动") : "—")}
             </span>
             <span class="pshow">
-              <button
-                class={`sw ${row.shown ? "on" : ""}`}
-                role="switch"
-                aria-checked={row.shown}
-                title={t("在「新建终端」菜单中显示")}
-                disabled={!live}
-                onClick={() => void apply(JSON.parse(host.preset_set_shown(row.id, !row.shown)))}
-              >
-              </button>
+              <Switch on={row.shown} label={t("在「新建终端」菜单中显示")} disabled={!live} onChange={(on) => void apply(JSON.parse(host.preset_set_shown(row.id, on)))} />
             </span>
             <span class="act">
               {row.builtin ? (
