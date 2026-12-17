@@ -8,6 +8,7 @@ import { t, tf } from "./i18n";
 import { SshFiles } from "./SshFiles";
 import { HostForwards, HostLoad, TermDetail } from "./SshDetail";
 import * as S from "./sshState";
+import { SyncButton } from "./SshSync";
 import { ForwardsPage, KeysPage, SnippetMenu, SnippetsPage, forwardCount } from "./SshTools";
 import { core, generation, go, link, narrow, tick, type Route } from "./state";
 import { type Exit, TermView } from "./Term";
@@ -171,6 +172,7 @@ function HostsPage() {
             />
           </label>
           <span class="sp" />
+          <SyncButton />
           {!narrow.value && (
             <button class="btn pri" onClick={add}>
               <Icon name="plus" />

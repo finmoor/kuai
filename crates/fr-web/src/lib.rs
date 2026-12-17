@@ -26,6 +26,7 @@ pub mod presets;
 pub mod quota;
 pub mod ssh;
 pub mod start;
+pub mod sync;
 pub mod task_form;
 pub mod tasks;
 pub mod web_access;
@@ -462,6 +463,11 @@ impl Host {
         json(self.board.store())
     }
 
+    /// 那一份的版本（每改一次加一）。
+    pub fn store_version(&self) -> f64 {
+        self.board.store().version as f64
+    }
+
     /// 管理此主机的仓库页（[`manage::ReposPage`]）：`filter` 是筛选的键。
     pub fn repos_page(&self, filter: &str) -> String {
         json(&self.board.repos_page(filter, self.online))
@@ -811,6 +817,18 @@ impl Host {
     pub fn ssh_detail(&self, id: &str, me: &str, now: f64) -> Option<String> {
         let detail = self.board.ssh_detail(id, me, now as u64, self.online)?;
         Some(json(&detail))
+    }
+
+    /// 顶上的「已同步」和弹层（[`sync::SyncView`]）；`status` 是 `ssh.sync.status` 的结果，`now` 是现在
+    /// （Unix 毫秒），`offset` 是浏览器所在时区比 UTC 快几分钟。没有别的主机参与时是 null。
+    pub fn ssh_sync(&self, status: &str, now: f64, offset: i32) -> Result<String, JsError> {
+        let status: fr_core::protocol::SyncStatus = serde_json::from_str(status).map_err(bad)?;
+        Ok(json(&sync::view(
+            self.board.store(),
+            &status,
+            now as u64,
+            offset,
+        )))
     }
 
     /// 主机表单（[`ssh::FormView`]）：`id` 为空是新建，放进分组 `group`。
