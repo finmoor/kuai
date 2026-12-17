@@ -2247,6 +2247,7 @@
   "恢复文件": "Restore file",
   "目标版本无此文件，将从工作区删除。": "The file is absent from the target version and will be deleted from the working tree.",
   "将被覆盖，可在通知中撤销。": "Will be overwritten. Undo from the notification.",
+  "未提交的改动将被覆盖，可在通知中撤销。": "Uncommitted changes will be overwritten. Undo from the notification.",
   "{name} → {remote}/{name}（新分支，设为上游）": "{name} → {remote}/{name} (new branch, set as upstream)",
   "仅删除本地分支；当前分支已排除。未并入远程分支的提交难以恢复。": "Only local branches are deleted; the current branch is excluded. Commits not merged into a remote branch are hard to recover.",
   "本地标签（{count} 个）：{shown}。远程同名标签不受影响。": "{count} local {count|tag|tags}: {shown}. Matching remote tags are unaffected.",

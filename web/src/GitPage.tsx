@@ -7,6 +7,8 @@ import { ActivityDialog } from "./ActivityDialog";
 import { activityOpen, runningIn } from "./gitActivity";
 import { branchWebItems, remoteBranchWebItems, webMenu } from "./gitWeb";
 import { HistoryPane } from "./GitLog";
+import { BlamePane } from "./GitBlame";
+import { compareItems, ComparePane } from "./GitCompare";
 import { Avatar } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -121,6 +123,7 @@ function branchMenu(branch: Branch): MenuEntry[] {
   if (!branch.current) {
     items.push({ text: t("删除…"), icon: "trash", danger: true, run: () => void deleteBranch(branch) });
   }
+  items.push({ sep: true }, ...compareItems(repoPath.value, { rev: name, kind: "branch" }, !!branch.current));
   items.push(...branchWebItems(name));
   items.push({ sep: true }, { text: t("复制分支名"), icon: "copy", run: () => copy(name) });
   return items;
@@ -138,6 +141,8 @@ function remoteBranchMenu(branch: Branch): MenuEntry[] {
     { text: tf("将 {cur} 变基到 {name}…", { cur, name }), run: () => void rebase(name) },
     { sep: true },
     { text: t("删除远程分支…"), icon: "trash", danger: true, run: () => void deleteRemoteBranch(name) },
+    { sep: true },
+    ...compareItems(repoPath.value, { rev: name, kind: "remote" }),
     ...remoteBranchWebItems(name),
     { sep: true },
     { text: t("复制分支名"), icon: "copy", run: () => copy(name) },
@@ -161,6 +166,8 @@ function tagMenu(tag: { name: string; target: string }): MenuEntry[] {
     ...(remote ? [{ text: tf("推送到 {remote}", { remote }), icon: "ul", run: () => void pushTag(tag.name) } as MenuEntry] : []),
     { sep: true },
     { text: t("删除本地标签…"), icon: "trash", danger: true, run: () => void deleteTag(tag.name) },
+    { sep: true },
+    ...compareItems(repoPath.value, { rev: tag.name, kind: "tag" }),
     { sep: true },
     { text: t("复制标签名"), icon: "copy", run: () => copy(tag.name) },
   ];
@@ -385,9 +392,13 @@ export function GitSide(props: { at: GitRoute }) {
               {t("本地修改")}
               <span class="n">{now?.ready && path === repoPath.value ? now.changes || "" : ""}</span>
             </button>
-            <button class={`nr ${at.repo && at.view === "log" ? "on" : ""}`} onClick={() => go(gitUrl(path, "/log"))}>
+            <button class={`nr ${at.repo && (at.view === "log" || at.view === "file" || at.view === "blame") ? "on" : ""}`} onClick={() => go(gitUrl(path, "/log"))}>
               <Icon name="commit" />
               {t("所有提交")}
+            </button>
+            <button class={`nr ${at.repo && at.view === "compare" ? "on" : ""}`} onClick={() => go(gitUrl(path, "/compare"))}>
+              <Icon name="compare" />
+              {t("比较")}
             </button>
           </>
         )}
@@ -733,6 +744,12 @@ export function GitPage(props: { at: GitRoute }) {
         <div class="empty">{error}</div>
       ) : at.view === "log" ? (
         <HistoryPane path={path} commit={at.commit} />
+      ) : at.view === "file" && at.file ? (
+        <HistoryPane key={at.file} path={path} commit={at.commit} file={at.file} />
+      ) : at.view === "blame" && at.file ? (
+        <BlamePane repo={path} path={at.file} rev={at.rev} />
+      ) : at.view === "compare" ? (
+        <ComparePane repo={path} />
       ) : (
         <ChangesPane />
       )}
