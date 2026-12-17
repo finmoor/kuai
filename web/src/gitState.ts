@@ -493,16 +493,16 @@ export const diffWhole = signal(false);
 /** 忽略空白（同电脑版，不记）：显示的补丁和文件对不上，这时不能按块、按行暂存 */
 export const diffWs = signal(false);
 /** 电脑版的「整个文件」：上下文给这么多行（`fr_core::patch::WHOLE_FILE`） */
-const WHOLE_FILE = 1_000_000;
+export const WHOLE_FILE = 1_000_000;
 
 export function toggleDiffWhole(): void {
   diffWhole.value = !diffWhole.value;
-  void loadDiff();
+  if (selected.value) void loadDiff();
 }
 
 export function toggleDiffWs(): void {
   diffWs.value = !diffWs.value;
-  void loadDiff();
+  if (selected.value) void loadDiff();
 }
 
 /** 读选中文件的改动。仓库变了以后再调一次：内容照新的换，滚到哪不动。 */

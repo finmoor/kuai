@@ -411,6 +411,45 @@ export function useSplit(): [boolean, () => void] {
   ];
 }
 
+/** 改动正文里一块块改动的开头（连着的增删行算一块；并排时按行对）。 */
+function changeStarts(view: HTMLElement): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const rows = Array.from(view.querySelectorAll<HTMLElement>(".l, .pair"));
+  let inside = false;
+  for (const row of rows) {
+    // 并排的一行（.pair）里的 .l 不单算
+    if (row.classList.contains("l") && row.parentElement?.classList.contains("pair")) continue;
+    const changed = row.classList.contains("pair") ? !!row.querySelector(".l.ad, .l.rm") : row.classList.contains("ad") || row.classList.contains("rm");
+    if (changed && !inside) out.push(row);
+    inside = changed;
+  }
+  return out;
+}
+
+/** 上一处、下一处改动（同电脑版提交详情、比较的改动工具条）：滚到上一块、下一块改动的开头。 */
+export function ChangeNav() {
+  const go = (forward: boolean, event: MouseEvent) => {
+    const view = (event.currentTarget as HTMLElement).closest(".dcard")?.querySelector<HTMLElement>(".dview");
+    if (!view) return;
+    const starts = changeStarts(view);
+    const top = view.getBoundingClientRect().top;
+    // 现在看到的第一行下面一点：比它靠下的第一块是「下一处」，比它靠上的最后一块是「上一处」
+    const at = (el: HTMLElement) => el.getBoundingClientRect().top - top;
+    const target = forward ? starts.find((el) => at(el) > 4) : [...starts].reverse().find((el) => at(el) < -4);
+    target?.scrollIntoView({ block: "start" });
+  };
+  return (
+    <>
+      <button class="ib" title={t("上一处改动")} onClick={(event) => go(false, event)}>
+        <Icon name="up" />
+      </button>
+      <button class="ib" title={t("下一处改动")} onClick={(event) => go(true, event)}>
+        <Icon name="dn" />
+      </button>
+    </>
+  );
+}
+
 export function SplitToggle(props: { split: boolean; toggle: () => void }) {
   if (narrow.value) return null;
   return (
