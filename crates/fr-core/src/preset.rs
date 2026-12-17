@@ -482,7 +482,14 @@ pub fn new_id(list: &[Preset]) -> String {
     let nanos = web_time::SystemTime::now()
         .duration_since(web_time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos() as u64);
-    let mut seed = (nanos ^ (u64::from(std::process::id()) << 32)) | 1;
+    // 网页（WebAssembly）里没有进程号，问了会直接崩：用调用次数代替；时钟也只到毫秒
+    #[cfg(not(target_arch = "wasm32"))]
+    let pid = u64::from(std::process::id());
+    #[cfg(target_arch = "wasm32")]
+    let pid = 0;
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let calls = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut seed = (nanos ^ (pid << 32) ^ calls.wrapping_mul(0x9e37_79b9_7f4a_7c15)) | 1;
     loop {
         // xorshift
         seed ^= seed << 13;

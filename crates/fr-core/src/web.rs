@@ -165,10 +165,10 @@ pub fn browser_name(user_agent: &str) -> String {
         .join(" · ")
 }
 
-/// 网页连上来以后能调用的方法：只放网页用得到的。升级和关闭常驻进程、到别处的原始中转、网页访问
-/// 自己的设置都不在里面；SSH 页的密码、私钥只写不读（能存、能删、能用，读不出来：不放读私钥、
-/// 导入导出主机表）。能开终端就等于有这个账号的权限，这张表不是沙箱，只是不把凭据和中转直接交给
-/// 一个网页。
+/// 网页连上来以后能调用的方法：只放网页用得到的。升级和关闭常驻进程、到别处的原始中转都不在里面；
+/// 密码、私钥只写不读（SSH 页、「管理此主机」的连接：能存、能删、能用，读不出来：不放读私钥、导入
+/// 导出主机表）。能开终端就等于有这个账号的权限，这张表不是沙箱，只是不把凭据和中转直接交给一个
+/// 网页。
 pub fn method_allowed(method: &str) -> bool {
     const EXACT: &[&str] = &[
         "hello",
@@ -184,6 +184,18 @@ pub fn method_allowed(method: &str) -> bool {
         "state.get",
         "state.apply",
         "programs.status",
+        // 管理此主机
+        "preset.homes",
+        "preset.inspect",
+        "autostart.set",
+        "web.get",
+        "web.set",
+        "web.code",
+        "web.revoke",
+        "host.secret.status",
+        "host.secret.set",
+        "host.secret.delete",
+        "host.test",
         // SSH 页
         "ssh.open",
         "ssh.load",
@@ -285,13 +297,16 @@ mod tests {
             "ssh.secret.list",
             "ssh.key.create",
             "sftp.list",
+            "preset.homes",
+            "web.code",
+            "host.secret.set",
+            "host.test",
         ] {
             assert!(method_allowed(method), "{method}");
         }
         for method in [
             "daemon.upgrade",
             "daemon.shutdown",
-            "host.secret.set",
             "ssh.key.read",
             "ssh.import.read",
             "ssh.import.scan",
@@ -306,14 +321,10 @@ mod tests {
             "relay.open",
             "scope.open",
             "bridge.agent",
-            "web.set",
-            "web.code",
             "pair.start",
             "logon.set",
             "git.exec",
-            "host.test",
             "skill.install",
-            "autostart.set",
             "sessionx",
         ] {
             assert!(!method_allowed(method), "{method}");

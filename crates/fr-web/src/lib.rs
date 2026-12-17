@@ -10,8 +10,10 @@
 //!
 //! 连接、请求、订阅在界面那边（TypeScript）；这里不碰网络，也不存东西（「看过」由界面存进浏览器）。
 
+pub mod ai;
 pub mod board;
 pub mod chat;
+pub mod daemon;
 pub mod files;
 pub mod git;
 pub mod git_diff;
@@ -116,6 +118,32 @@ pub fn host_join(parent: &str, name: &str, os: &str) -> String {
         }
         false => fr_core::clone::join(parent, name, false),
     }
+}
+
+/// AI 程序页：`programs.status` 问来的（JSON）算成表格（[`ai::ProgramsView`]）。`windows`：主机是 Windows。
+#[wasm_bindgen]
+pub fn programs_view(status: &str, windows: bool) -> Result<String, JsError> {
+    let status: fr_core::programs::Programs = serde_json::from_str(status).map_err(bad)?;
+    Ok(json(&ai::programs_view(&status, windows)))
+}
+
+/// 代理地址填的：存的写法；写法不对报错（说明）。
+#[wasm_bindgen]
+pub fn proxy_typed(text: &str) -> Result<String, JsError> {
+    daemon::proxy_typed(text).map_err(bad)
+}
+
+/// 命令前面写了程序的配置目录变量：`[去掉它的命令, 变量, 目录]`（JSON）；没写是 `undefined`。
+#[wasm_bindgen]
+pub fn preset_lift(command: &str) -> Option<String> {
+    presets::preset_lift(command).map(|(command, var, home)| json(&(command, var, home)))
+}
+
+/// 配置目录的下拉：`homes` 是 `preset.homes` 问来的 `items`（JSON），`typed` 是现在填的。
+#[wasm_bindgen]
+pub fn preset_home_choices(homes: &str, typed: &str) -> Result<String, JsError> {
+    let homes: Vec<fr_core::programs::Home> = serde_json::from_str(homes).map_err(bad)?;
+    Ok(json(&presets::home_choices(&homes, typed)))
 }
 
 /// 克隆：从地址里取的文件夹名；取不出是 `undefined`。
@@ -443,6 +471,124 @@ impl Host {
     pub fn worktree_rows(&self, repo: &str, items: &str) -> Result<String, JsError> {
         let items = serde_json::from_str(items).map_err(bad)?;
         Ok(json(&self.board.worktree_rows(repo, items)))
+    }
+
+    /// 在临时目录 `dir` 开终端运行 AI 程序的安装、更新、登录命令要调的。
+    #[allow(clippy::too_many_arguments)]
+    pub fn program_run(
+        &self,
+        dir: &str,
+        program: &str,
+        name: &str,
+        command: &str,
+        listed: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<String, JsError> {
+        let listed: Vec<String> = serde_json::from_str(listed).map_err(bad)?;
+        (self
+            .board
+            .program_run(dir, program, name, command, listed, (cols, rows)))
+        .map(|call| json(&call))
+        .map_err(bad)
+    }
+
+    /// 常驻进程页：[`daemon::DaemonView`]。`status`：`daemon.status` 问来的（JSON），还没问到是空字符串；
+    /// `caps`：握手报的能力（JSON 数组）。
+    pub fn daemon_view(
+        &self,
+        status: &str,
+        host: &str,
+        windows: bool,
+        caps: &str,
+    ) -> Result<String, JsError> {
+        let status: Option<fr_core::protocol::DaemonStatus> = match status.is_empty() {
+            true => None,
+            false => Some(serde_json::from_str(status).map_err(bad)?),
+        };
+        let caps: Vec<String> = serde_json::from_str(caps).map_err(bad)?;
+        Ok(json(&self.board.daemon_view(
+            status.as_ref(),
+            host,
+            windows,
+            &caps,
+        )))
+    }
+
+    pub fn set_awake(&self, on: bool) -> String {
+        json(&self.board.set_awake(on))
+    }
+
+    /// 休眠开关和时长（`after` 是 0 时只切开关）。
+    pub fn set_sleep(&self, on: bool, after: u32) -> String {
+        json(&self.board.set_sleep(on, after))
+    }
+
+    pub fn set_opencode_standalone(&self, on: bool) -> String {
+        json(&self.board.set_opencode_standalone(on))
+    }
+
+    /// 预设页：[`presets::PresetsPage`]。
+    pub fn presets_page(&self) -> String {
+        json(&self.board.presets_page())
+    }
+
+    /// 「默认运行」改成 `id`（空的是只开 shell）要做的。
+    pub fn preset_set_default(&self, id: &str) -> String {
+        json(&self.board.preset_set_default(id))
+    }
+
+    pub fn preset_set_shown(&self, id: &str, on: bool) -> String {
+        json(&self.board.preset_set_shown(id, on))
+    }
+
+    /// 第 `from` 个拖到第 `index` 个前面。
+    pub fn preset_move(&self, from: usize, index: usize) -> String {
+        json(&self.board.preset_move(from, index))
+    }
+
+    pub fn preset_delete(&self, id: &str) -> String {
+        json(&self.board.preset_delete(id))
+    }
+
+    pub fn preset_add_example(&self, index: usize) -> String {
+        json(&self.board.preset_add_example(index))
+    }
+
+    /// 表单一开始填的（`Preset` 的 JSON）：`id` 空的是新加的；`copy` 是「复制为新预设」。
+    pub fn preset_draft(&self, id: &str, copy: bool) -> String {
+        json(&self.board.preset_draft(id, copy))
+    }
+
+    /// 表单现在填的算出来的：[`presets::FormView`]。`homes`：`preset.homes` 问来的 `items`（JSON），还没
+    /// 问到是空字符串。
+    pub fn preset_form(&self, draft: &str, homes: &str, asking: bool) -> Result<String, JsError> {
+        let draft = serde_json::from_str(draft).map_err(bad)?;
+        let homes = match homes.is_empty() {
+            true => None,
+            false => Some(serde_json::from_str(homes).map_err(bad)?),
+        };
+        Ok(json(&self.board.preset_form(draft, homes, asking)))
+    }
+
+    /// 保存表单要做的；填得不对报错（说明）。
+    pub fn preset_save(&self, draft: &str) -> Result<String, JsError> {
+        let draft = serde_json::from_str(draft).map_err(bad)?;
+        (self.board.preset_save(draft).map(|ops| json(&ops))).map_err(bad)
+    }
+
+    /// 别的主机的 `Store`（`state.get` 读来的 JSON）里自己加的预设和这台比：[`presets::CopyRow`]。
+    pub fn presets_compare(&self, store: &str) -> Result<String, JsError> {
+        let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
+        Ok(json(
+            &self.board.presets_compare(presets::presets_of(&store)),
+        ))
+    }
+
+    /// 复制勾选的（`Preset` 数组的 JSON）要做的。
+    pub fn presets_copy(&self, picks: &str) -> Result<String, JsError> {
+        let picks = serde_json::from_str(picks).map_err(bad)?;
+        Ok(json(&self.board.presets_copy(picks)))
     }
 
     /// 「运行命令…」勾了「同时存为预设」：存这条命令要做的（`state.apply` 的 `ops`）。

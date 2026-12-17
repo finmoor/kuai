@@ -5,6 +5,9 @@ import { host_join } from "./core/fr_web";
 import { DirBrowser } from "./DirBrowser";
 import { CloneDialog, NewProjectDialog } from "./RepoAdd";
 import { WorktreePage } from "./ManageWorktrees";
+import { PresetsSection } from "./ManagePresets";
+import { ProgramsSection } from "./ManagePrograms";
+import { DaemonSection } from "./ManageDaemon";
 import { termMenu } from "./termMenu";
 import { Back } from "./Head";
 import { Icon } from "./icons";
@@ -16,8 +19,11 @@ import "./manage.css";
 
 export type ManageRoute = Extract<Route, { page: "manage" }>;
 
-const SECTIONS: { key: ManageSection; icon: string; text: () => string }[] = [
+const SECTIONS: { key: ManageSection; icon: string; text: () => string; when?: () => boolean }[] = [
   { key: "repos", icon: "folder", text: () => t("仓库|列表") },
+  { key: "presets", icon: "play", text: () => t("预设|列表") },
+  { key: "programs", icon: "bot", text: () => t("AI 程序"), when: () => handshake()?.capabilities.includes("programs") ?? false },
+  { key: "daemon", icon: "server", text: () => t("常驻进程") },
 ];
 
 /** 窄屏上没选一节时显示左栏。 */
@@ -32,7 +38,7 @@ export function ManageSide(props: { at: ManageRoute }) {
     <div class="side mside">
       <div class="sbody">
         <h4 class="mh">{t("管理此主机")}</h4>
-        {SECTIONS.map((section) => (
+        {SECTIONS.filter((section) => section.when?.() ?? true).map((section) => (
           <button
             key={section.key}
             class={`nr ${now === section.key ? "on" : ""}`}
@@ -51,6 +57,12 @@ export function ManagePage(props: { at: ManageRoute }) {
   const section = props.at.section ?? "repos";
   if (narrow.value && !props.at.section) return null;
   switch (section) {
+    case "presets":
+      return <PresetsSection />;
+    case "programs":
+      return <ProgramsSection />;
+    case "daemon":
+      return <DaemonSection />;
     default: {
       const repo = props.at.repo ? pathOf(props.at.repo) : null;
       return repo ? <WorktreePage key={repo} repo={repo} /> : <ReposSection />;

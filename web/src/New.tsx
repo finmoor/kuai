@@ -29,6 +29,8 @@ interface NewForm {
   presets: PresetView[];
   repos: RepoView[];
   workspaces: string[];
+  /** 主机的「默认运行」 */
+  default: string;
 }
 
 export interface ModelChoices {
@@ -128,11 +130,12 @@ export function NewPage(props: { dir?: string }) {
     el.style.overflowY = el.scrollHeight > 260 ? "auto" : "hidden";
   }, [text]);
 
-  // 记着的预设删了：对话换成第一个能开对话的，终端换成只开 shell
+  // 头一次用先选主机的「默认运行」；记着的预设删了：对话换成第一个能开对话的，终端换成只开 shell
   const presets = form?.presets ?? [];
   const chosen = presets.find((one) => one.id === preset) ?? null;
   useEffect(() => {
     if (!form || chosen || picked === "") return;
+    if (picked === null && form.default) return setPreset(form.default);
     setPreset(chat ? (presets.find((one) => one.chat)?.id ?? "") : "");
   }, [form, picked]);
   // 这个预设开不了对话：改成终端

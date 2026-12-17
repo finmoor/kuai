@@ -477,6 +477,37 @@ export function reconnect(): void {
 }
 
 /** 这台主机名单里的主机（经它能连的）。 */
+/**
+ * 另一台主机（`chain`：经登录的这台连的那台，`a>b` 是再经 a；空的是登录的这台）存的主机状态：另开一条连接
+ * 问一次、问完关掉。要输密码、确认主机密钥的不问，直接报错。
+ */
+export async function storeOf(chain: string): Promise<unknown> {
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  const other = await Conn.open(`${scheme}://${location.host}/ws`);
+  try {
+    other.onAsk = (ask) => other.answer(ask.id, null);
+    await other.call<Hello>("hello", {
+      api: 1,
+      client: `kuai-web/${__VERSION__}`,
+      lang: lang.value,
+      ...(chain ? { host: chain, quiet: true } : {}),
+    });
+    return await other.call("state.get", {});
+  } finally {
+    other.close();
+  }
+}
+
+/** 经这台能连的主机（`chain`：从登录的这台算起）和它们的名字：登录的这台（看的不是它时）、这台名单上的。 */
+export function otherHosts(): { chain: string; name: string }[] {
+  const login = account.value.phase === "in" ? account.value.me.host : "";
+  const listed = servers.value.map((server) => ({
+    chain: via ? `${via}>${server.id}` : server.id,
+    name: server.name || server.destination,
+  }));
+  return via ? [{ chain: "", name: login }, ...listed] : listed;
+}
+
 export const servers = computed<Server[]>(() => {
   void tick.value;
   if (!host) return [];

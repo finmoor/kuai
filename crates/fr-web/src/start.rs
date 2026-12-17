@@ -31,6 +31,8 @@ pub struct NewForm {
     pub repos: Vec<RepoView>,
     /// 主机上的工作区（筛仓库用）
     pub workspaces: Vec<String>,
+    /// 主机的「默认运行」：这个浏览器没选过时先选它（列出来的预设里没有它是空的）
+    pub default: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -149,7 +151,7 @@ fn preset_of(board: &Board, id: &str) -> Result<Option<Preset>> {
 
 pub fn new_form(board: &Board) -> NewForm {
     let store = board.store();
-    let presets = listed(preset::resolved(store))
+    let presets: Vec<PresetView> = listed(preset::resolved(store))
         .iter()
         .map(|preset| PresetView {
             id: preset.id.clone(),
@@ -159,8 +161,16 @@ pub fn new_form(board: &Board) -> NewForm {
             term_model: term_takes_model(Program::with_args(&preset.run())),
         })
         .collect();
+    let default = match presets
+        .iter()
+        .any(|preset| preset.id == store.preset_default)
+    {
+        true => store.preset_default.clone(),
+        false => String::new(),
+    };
     NewForm {
         presets,
+        default,
         workspaces: store.workspaces.iter().map(|ws| ws.name.clone()).collect(),
         repos: board.repo_views(),
     }
@@ -431,6 +441,18 @@ pub fn open_term(
         }
         _ => return Err(anyhow!("未知的开法：{what}")),
     };
+    Ok(term_call(board, dir, start, listed, cols, rows))
+}
+
+/// 在 `dir` 开一个终端替用户输入 `start`（None 是只开 shell）要调的 `term.open`。
+pub(crate) fn term_call(
+    board: &Board,
+    dir: &str,
+    start: Option<SessionStart>,
+    listed: Vec<String>,
+    cols: u16,
+    rows: u16,
+) -> Call {
     let launch = start.as_ref().map(|start| TermLaunch {
         launch: task::compose(
             &start.command,
@@ -460,10 +482,10 @@ pub fn open_term(
         start,
         ..TermOpen::default()
     };
-    Ok(Call {
+    Call {
         method: m::TERM_OPEN,
         params: json!(open),
-    })
+    }
 }
 
 /// 这条归档能不能「继续」（对话会话、记着 AI 程序会话号的终端）。

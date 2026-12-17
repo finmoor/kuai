@@ -1,12 +1,475 @@
-//! 主机上的预设：改了整份写回（`SetPresets`），同电脑版 `fr-ui/src/presets.rs` 的 `edit`。
+//! 「管理此主机 → 预设」（同电脑版 `fr-ui/src/presets.rs`、`preset_form.rs`）：主机上的预设列表、默认运行、
+//! 显示开关、拖动排序、删除、添加示例、添加和编辑的表单、从其他主机复制。改了整份写回（`SetPresets`）；
+//! 排序、复制、表单里的纯计算在 [`fr_core::preset_edit`]，电脑版也用它。
 
-use fr_core::preset::{self, Preset};
+use anyhow::{Result, bail};
+use fr_core::i18n::tr;
+use fr_core::preset::{self, Place, Preset};
+use fr_core::preset_edit::{
+    self, Compared, HomeState, compare, copy_into, drop_index, duplicate, home_state, icon_for,
+    lift_home, same_login,
+};
+use fr_core::program::{Driver, Program};
+use fr_core::programs::{Home, Login};
 use fr_core::protocol::SessionStart;
 use fr_core::store::Op;
+use fr_core::task::PROGRAM_NONE;
+use fr_core::tf;
+use serde::Serialize;
 
 use crate::board::Board;
 
+/// 预设的图标怎么画：`logo` 是程序的标志（实心），不然是线条图标。`color`：`#rrggbb`（标志的颜色）、
+/// `hue<n>`（自己挑的第几种颜色）、`fg`（黑白的标志用文字的颜色）、空的（线条图标用次要文字的颜色）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct IconView {
+    pub name: String,
+    pub logo: bool,
+    pub color: String,
+}
+
+pub fn icon_view(icon: &str, hue: Option<usize>) -> IconView {
+    let program = Program::all().find(|program| program.logo == Some(icon));
+    let logo = program.is_some();
+    let color = match (hue, program.and_then(|program| program.hue)) {
+        (Some(hue), _) => format!("hue{}", hue % 6),
+        (None, Some(hex)) => format!("#{hex:06x}"),
+        (None, None) if logo => "fg".to_string(),
+        (None, None) => String::new(),
+    };
+    IconView {
+        name: icon.to_string(),
+        logo,
+        color,
+    }
+}
+
+/// 列表的一行。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PresetRow {
+    pub id: String,
+    pub name: String,
+    pub builtin: bool,
+    pub icon: IconView,
+    /// 名称下面写的运行的程序：指定了程序或配置目录时写「程序」或「程序 · 目录」
+    pub runs: Option<String>,
+    /// 「右键菜单：提交、文件」
+    pub places: Option<String>,
+    pub command: String,
+    /// 自己填的「继续上次的对话」
+    pub resume: String,
+    /// 没填、照程序表得出的（「自动」，悬停看它）
+    pub resume_auto: Option<String>,
+    pub shown: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PresetsPage {
+    pub rows: Vec<PresetRow>,
+    /// 「默认运行」的预设；只开 shell 是空的
+    pub default: String,
+    /// 「添加示例」的两项（名称）
+    pub examples: Vec<String>,
+}
+
+/// 表单要的：程序的选项。`id` 空的是「按命令识别」，`none` 是「无 · 仅运行命令」。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProgramChoice {
+    pub id: String,
+    pub name: String,
+    pub icon: Option<IconView>,
+}
+
+/// 表单现在填的这些算出来的：程序、各栏的占位、显示哪些栏、配置目录的情况。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FormView {
+    /// 按现在填的认出的程序（显示在程序按钮上）；认不出是 None
+    pub program: Option<String>,
+    pub program_name: String,
+    pub program_icon: Option<IconView>,
+    /// 程序下面那一句
+    pub program_hint: String,
+    /// 配置目录的变量（`CLAUDE_CONFIG_DIR`）；这家程序没有配置目录是 None（不显示那一栏）
+    pub config_var: Option<String>,
+    pub home_placeholder: String,
+    /// 配置目录的情况：`bad`、`checking`、`missing`、`out`、`in`、空的（不知道，不写）
+    pub home_kind: String,
+    pub home_text: String,
+    pub resume_placeholder: String,
+    pub show_acp: bool,
+    pub acp_placeholder: String,
+    /// 没挑过图标时用的
+    pub auto_icon: String,
+    /// 各图标、颜色的候选
+    pub icons: Vec<IconView>,
+    pub programs: Vec<ProgramChoice>,
+    pub places: Vec<(Place, String)>,
+}
+
+/// 「从其他主机复制」里的一行：那边的一个自己的预设和这台比。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CopyRow {
+    pub preset: Preset,
+    pub icon: IconView,
+    /// `same`（这台有一样的，不能勾）、`replace`（这台有同一个、内容不一样，默认不勾）、`new`（默认勾）
+    pub state: &'static str,
+}
+
+fn runs_of(preset: &Preset) -> Option<String> {
+    preset
+        .program()
+        .filter(|_| !preset.program.trim().is_empty() || preset.home_env().is_some())
+        .map(|program| match preset.home_env() {
+            Some((_, home)) => format!("{} · {home}", program.name),
+            None => program.name.to_string(),
+        })
+}
+
+fn program_choice(program: Program) -> ProgramChoice {
+    ProgramChoice {
+        id: program.id.to_string(),
+        name: program.name.to_string(),
+        icon: program.logo.map(|logo| icon_view(logo, None)),
+    }
+}
+
+/// 读到的配置目录的情况写成一句（同电脑版表单）。
+fn home_line(state: HomeState, same: Option<String>) -> (&'static str, String) {
+    match state {
+        HomeState::Bad => ("bad", tr("配置目录须为绝对路径，或以 ~ 开头。").to_string()),
+        HomeState::Checking => ("checking", tr("正在检查…").to_string()),
+        HomeState::Missing => ("missing", tr("目录不存在，首次运行时创建。").to_string()),
+        HomeState::LoggedOut => ("out", tr("未登录").to_string()),
+        HomeState::LoggedIn { account, plan } => {
+            let mut parts = vec![tr("已登录").to_string()];
+            parts.extend([account, plan].into_iter().filter(|part| !part.is_empty()));
+            let mut text = parts.join(" · ").replacen(" · ", " ", 1);
+            if let Some(name) = same {
+                text.push_str(" · ");
+                text.push_str(&tf!("与「{name}」同一登录", name = name));
+            }
+            ("in", text)
+        }
+        HomeState::Unknown => ("", String::new()),
+    }
+}
+
+/// 配置目录下拉里的一项：`路径 · 默认 · 账号或状态`；选了填的值（默认的留空）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HomeChoice {
+    pub text: String,
+    pub value: String,
+    pub on: bool,
+}
+
+pub fn home_choices(homes: &[Home], typed: &str) -> Vec<HomeChoice> {
+    let current = preset_edit::dir_key(typed);
+    (homes.iter())
+        .map(|home| {
+            let who = match (home.exists, home.login) {
+                (false, _) => tr("目录不存在").to_string(),
+                (true, Login::Yes) if !home.account.is_empty() => home.account.clone(),
+                (true, Login::Yes) => tr("已登录").to_string(),
+                (true, Login::No) => tr("未登录").to_string(),
+                (true, Login::Unknown) => String::new(),
+            };
+            let mut parts = vec![home.dir.clone()];
+            if home.default {
+                parts.push(tr("默认").to_string());
+            }
+            parts.extend((!who.is_empty()).then_some(who));
+            let key = preset_edit::dir_key(&home.dir);
+            HomeChoice {
+                text: parts.join(" · "),
+                value: match home.default {
+                    true => String::new(),
+                    false => home.dir.clone(),
+                },
+                on: match home.default {
+                    true => current.is_empty() || current == key,
+                    false => current == key,
+                },
+            }
+        })
+        .collect()
+}
+
+/// 表单里的预设：这家程序没有配置目录的变量就不存目录（同电脑版 `draft`）。
+fn cleaned(mut preset: Preset) -> Preset {
+    for text in [
+        &mut preset.name,
+        &mut preset.command,
+        &mut preset.resume,
+        &mut preset.acp,
+        &mut preset.home,
+    ] {
+        *text = text.trim().to_string();
+    }
+    if (preset.program()).and_then(|p| p.config_env).is_none() {
+        preset.home.clear();
+    }
+    preset
+}
+
 impl Board {
+    pub fn presets_page(&self) -> PresetsPage {
+        let store = self.store();
+        let list = preset::resolved(store);
+        let rows = (list.iter())
+            .map(|preset| {
+                let places: Vec<&str> = preset.places.iter().map(|place| place.label()).collect();
+                let resume_auto = match preset.resume.is_empty() {
+                    true => preset.resume_command(),
+                    false => None,
+                };
+                PresetRow {
+                    id: preset.id.clone(),
+                    name: preset.name.clone(),
+                    builtin: preset.builtin(),
+                    icon: icon_view(&preset.icon, preset.hue),
+                    runs: runs_of(preset),
+                    places: (!places.is_empty())
+                        .then(|| tf!("右键菜单：{places}", places = places.join(tr("、")))),
+                    command: preset.command.clone(),
+                    resume: preset.resume.clone(),
+                    resume_auto,
+                    shown: preset.shown,
+                }
+            })
+            .collect();
+        let default = match list.iter().any(|preset| preset.id == store.preset_default) {
+            true => store.preset_default.clone(),
+            false => String::new(),
+        };
+        PresetsPage {
+            rows,
+            default,
+            examples: preset_edit::examples()
+                .into_iter()
+                .map(|example| example.name)
+                .collect(),
+        }
+    }
+
+    /// 「默认运行」改成 `id`（空的是只开 shell）。
+    pub fn preset_set_default(&self, id: &str) -> Vec<Op> {
+        let id = id.to_string();
+        self.presets_edit(move |_, default| *default = id)
+    }
+
+    /// 「显示」开关。
+    pub fn preset_set_shown(&self, id: &str, on: bool) -> Vec<Op> {
+        let id = id.to_string();
+        self.presets_edit(move |list, _| {
+            if let Some(preset) = list.iter_mut().find(|preset| preset.id == id) {
+                preset.shown = on;
+            }
+        })
+    }
+
+    /// 第 `from` 个放到第 `index` 个前面（`index` 是列表长度时排到最后）。
+    pub fn preset_move(&self, from: usize, index: usize) -> Vec<Op> {
+        if from == index {
+            return Vec::new();
+        }
+        self.presets_edit(move |list, _| {
+            if from < list.len() {
+                let preset = list.remove(from);
+                let to = drop_index(from, index).min(list.len());
+                list.insert(to, preset);
+            }
+        })
+    }
+
+    /// 删除（只有自己加的能删；默认运行指着它的改回只开 shell）。
+    pub fn preset_delete(&self, id: &str) -> Vec<Op> {
+        let id = id.to_string();
+        self.presets_edit(move |list, _| list.retain(|preset| preset.id != id))
+    }
+
+    /// 「添加示例」的第 `index` 项。
+    pub fn preset_add_example(&self, index: usize) -> Vec<Op> {
+        let Some(mut example) = preset_edit::examples().into_iter().nth(index) else {
+            return Vec::new();
+        };
+        self.presets_edit(move |list, _| {
+            example.id = preset::new_id(list);
+            list.push(example);
+        })
+    }
+
+    /// 表单一开始填的：`id` 空的是新加的；`copy` 是「复制为新预设」（照它起一个没有 id 的）。
+    pub fn preset_draft(&self, id: &str, copy: bool) -> Preset {
+        let found = (preset::resolved(self.store()).into_iter()).find(|preset| preset.id == id);
+        match (found, copy) {
+            (Some(preset), true) => duplicate(&preset),
+            (Some(preset), false) => preset,
+            (None, _) => Preset {
+                id: String::new(),
+                name: String::new(),
+                command: String::new(),
+                resume: String::new(),
+                acp: String::new(),
+                icon: "play".to_string(),
+                hue: None,
+                shown: true,
+                places: Vec::new(),
+                background: false,
+                program: String::new(),
+                home: String::new(),
+            },
+        }
+    }
+
+    /// 表单现在填的 `draft` 算出来的。`homes`：主机上这家程序的配置目录（还没问到是 None）；`asking`：
+    /// 正在问。
+    pub fn preset_form(&self, draft: Preset, homes: Option<Vec<Home>>, asking: bool) -> FormView {
+        let draft = cleaned(draft);
+        let program = draft.program();
+        let derived = Preset {
+            resume: String::new(),
+            ..draft.clone()
+        }
+        .resume_command();
+        let acp_default = (program.and_then(Program::driver) == Some(Driver::Acp)).then(|| {
+            Preset {
+                acp: String::new(),
+                ..draft.clone()
+            }
+            .chat_command()
+        });
+        let config_var = program.and_then(|program| program.config_env);
+        let (home_kind, home_text) = match (program, config_var) {
+            (Some(program), Some(_)) => {
+                let same = homes.as_deref().and_then(|homes| {
+                    let others = preset::resolved(self.store());
+                    same_login(&others, &draft.id, program, &draft.home, homes)
+                });
+                home_line(home_state(homes.as_deref(), &draft.home, asking), same)
+            }
+            _ => ("", String::new()),
+        };
+        let mut icons: Vec<&'static str> = Vec::new();
+        for choice in Program::all()
+            .filter_map(|program| program.logo)
+            .chain(preset_edit::GLYPHS)
+        {
+            if !icons.contains(&choice) {
+                icons.push(choice);
+            }
+        }
+        let mut programs = vec![ProgramChoice {
+            id: String::new(),
+            name: tr("按命令识别").to_string(),
+            icon: None,
+        }];
+        programs.extend(
+            Program::all()
+                .filter(|program| program.preset.is_some())
+                .map(program_choice),
+        );
+        programs.push(ProgramChoice {
+            id: PROGRAM_NONE.to_string(),
+            name: tr("无 · 仅运行命令").to_string(),
+            icon: None,
+        });
+        FormView {
+            program: program.map(|program| program.id.to_string()),
+            program_name: program.map_or_else(|| tr("无").to_string(), |p| p.name.to_string()),
+            program_icon: program
+                .and_then(|p| p.logo)
+                .map(|logo| icon_view(logo, None)),
+            program_hint: match (draft.program.is_empty(), program.is_some()) {
+                (true, _) => tr("按命令识别"),
+                (false, true) => tr("用于对话、模型和额度"),
+                (false, false) => tr("仅运行命令"),
+            }
+            .to_string(),
+            config_var: config_var.map(str::to_string),
+            home_placeholder: (program.and_then(|program| program.config_dir))
+                .map(|dir| tf!("留空使用 {dir}", dir = format!("~/{dir}")))
+                .unwrap_or_default(),
+            home_kind: home_kind.to_string(),
+            home_text,
+            resume_placeholder: match derived {
+                Some(command) => tf!("留空使用 {command}", command = command),
+                None => tr("例如 claude -c").to_string(),
+            },
+            // 有自己的对话驱动的几家（Claude Code、Codex、OpenCode、Antigravity CLI）用不上 ACP 命令
+            show_acp: matches!(program.and_then(Program::driver), None | Some(Driver::Acp)),
+            acp_placeholder: match acp_default {
+                Some(command) => tf!("留空使用 {command}", command = command.as_str()),
+                None => tr("例如 qwen --acp").to_string(),
+            },
+            auto_icon: icon_for(program),
+            icons: icons
+                .into_iter()
+                .map(|icon| icon_view(icon, None))
+                .collect(),
+            programs,
+            places: (Place::ALL.into_iter())
+                .map(|place| (place, place.label().to_string()))
+                .collect(),
+        }
+    }
+
+    /// 保存表单：查过了交出写回主机的；`id` 空的是新加的（排到最后），不然原位换掉。
+    pub fn preset_save(&self, draft: Preset) -> Result<Vec<Op>> {
+        let draft = cleaned(draft);
+        if draft.name.is_empty() {
+            bail!(tr("请填写名称").to_string());
+        }
+        if draft.command.is_empty() {
+            bail!(tr("请填写命令").to_string());
+        }
+        if !preset::home_ok(&draft.home) {
+            bail!(tr("配置目录须为绝对路径，或以 ~ 开头。").to_string());
+        }
+        Ok(self.presets_edit(move |list, _| {
+            let mut draft = draft;
+            match list
+                .iter()
+                .position(|preset| preset.id == draft.id && !draft.id.is_empty())
+            {
+                Some(at) => list[at] = draft,
+                None => {
+                    draft.id = preset::new_id(list);
+                    list.push(draft);
+                }
+            }
+        }))
+    }
+
+    /// 别的主机上的预设（那边的 `Store.presets` 展开后的）和这台比：只列那边自己加的。
+    pub fn presets_compare(&self, theirs: Vec<Preset>) -> Vec<CopyRow> {
+        let mine = preset::resolved(self.store());
+        (theirs.into_iter())
+            .filter(|preset| !preset.builtin())
+            .map(|preset| CopyRow {
+                icon: icon_view(&preset.icon, preset.hue),
+                state: match compare(&mine, &preset) {
+                    Compared::Same => "same",
+                    Compared::Replace => "replace",
+                    Compared::New => "new",
+                },
+                preset,
+            })
+            .collect()
+    }
+
+    /// 复制勾选的进来：这台有同一个的换成那边的（默认运行指着它的跟着改），没有的加在最后。
+    pub fn presets_copy(&self, picks: Vec<Preset>) -> Vec<Op> {
+        self.presets_edit(move |list, default| {
+            for preset in picks {
+                if let Some((old, new)) = copy_into(list, preset)
+                    && *default == old
+                {
+                    *default = new;
+                }
+            }
+        })
+    }
+
     /// 改预设：`f` 改列表和「默认运行」，算出写回主机的那一步。默认运行指着的预设没了就改回只开 shell。
     pub(crate) fn presets_edit(&self, f: impl FnOnce(&mut Vec<Preset>, &mut String)) -> Vec<Op> {
         let store = self.store();
@@ -47,15 +510,36 @@ impl Board {
     }
 }
 
+/// 命令前面写了这家程序的配置目录变量：挪进「配置目录」。返回改好的命令、变量、目录；没写是 None。
+pub fn preset_lift(command: &str) -> Option<(String, &'static str, String)> {
+    lift_home(command)
+}
+
+/// 别的主机 `state.get` 读来的 `Store` 里的预设展开（内置的照程序表补齐）。
+pub fn presets_of(store: &fr_core::store::Store) -> Vec<Preset> {
+    preset::resolved(store)
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::board::Board;
-    use fr_core::store::{Op, Store};
+    use super::*;
+    use fr_core::store::Store;
+
+    fn board() -> Board {
+        let mut board = Board::default();
+        board.set_store(Store::default());
+        board
+    }
+
+    fn applied(board: &mut Board, ops: Vec<Op>) {
+        let mut store = board.store().clone();
+        store.apply(&ops, false).unwrap();
+        board.set_store(store);
+    }
 
     #[test]
     fn 运行的命令存成预设_排在最后() {
-        let mut board = Board::default();
-        board.set_store(Store::default());
+        let board = board();
         let ops = board.preset_add_command("  npm run dev ");
         let [Op::SetPresets { presets, default }] = ops.as_slice() else {
             panic!("{ops:?}");
@@ -66,5 +550,104 @@ mod tests {
         assert_eq!(last.icon, "play");
         assert!(last.id.starts_with("custom-"), "{}", last.id);
         assert!(default.is_empty());
+    }
+
+    #[test]
+    fn 添加_编辑_排序_删除_默认跟着走() {
+        let mut board = board();
+        let mut draft = board.preset_draft("", false);
+        draft.name = " 开发服务器 ".into();
+        draft.command = "npm run dev".into();
+        assert!(
+            board
+                .preset_save(Preset {
+                    name: " ".into(),
+                    ..draft.clone()
+                })
+                .is_err()
+        );
+        let ops = board.preset_save(draft).unwrap();
+        applied(&mut board, ops);
+        let page = board.presets_page();
+        let mine = page.rows.last().unwrap();
+        assert_eq!((mine.name.as_str(), mine.builtin), ("开发服务器", false));
+        let id = mine.id.clone();
+        let ops = board.preset_set_default(&id);
+        applied(&mut board, ops);
+        assert_eq!(board.presets_page().default, id);
+        // 拖到最前
+        let last = board.presets_page().rows.len() - 1;
+        let ops = board.preset_move(last, 0);
+        applied(&mut board, ops);
+        assert_eq!(board.presets_page().rows[0].id, id);
+        // 编辑原位换掉
+        let mut edit = board.preset_draft(&id, false);
+        edit.command = "pnpm dev".into();
+        let ops = board.preset_save(edit).unwrap();
+        applied(&mut board, ops);
+        assert_eq!(board.presets_page().rows[0].command, "pnpm dev");
+        // 删了，默认改回只开 shell
+        let ops = board.preset_delete(&id);
+        applied(&mut board, ops);
+        assert!(board.presets_page().default.is_empty());
+        assert!(board.presets_page().rows.iter().all(|row| row.builtin));
+    }
+
+    #[test]
+    fn 表单_认出的程序决定配置目录和_acp() {
+        let board = board();
+        let mut draft = board.preset_draft("", false);
+        draft.command = "claude --verbose".into();
+        let view = board.preset_form(draft.clone(), None, true);
+        assert_eq!(view.config_var.as_deref(), Some("CLAUDE_CONFIG_DIR"));
+        assert!(!view.show_acp, "Claude Code 自己驱动对话");
+        assert_eq!(view.home_kind, "checking");
+        assert_eq!(view.auto_icon, "claude-code");
+        draft.command = "npm run dev".into();
+        let view = board.preset_form(draft, None, false);
+        assert_eq!(view.config_var, None);
+        assert!(view.show_acp);
+        assert_eq!(view.auto_icon, "play");
+    }
+
+    #[test]
+    fn 复制别的主机的_同名替换_新的加上() {
+        let mut board = board();
+        let mut draft = board.preset_draft("", false);
+        (draft.name, draft.command) = ("构建".into(), "make".into());
+        let ops = board.preset_save(draft).unwrap();
+        applied(&mut board, ops);
+        let mine = board.presets_page().rows.last().unwrap().id.clone();
+        let theirs = vec![
+            Preset {
+                id: "custom-other".into(),
+                command: "make all".into(),
+                ..board.preset_draft(&mine, false)
+            },
+            Preset {
+                id: "custom-new".into(),
+                name: "测试".into(),
+                command: "make test".into(),
+                ..board.preset_draft(&mine, false)
+            },
+        ];
+        let rows = board.presets_compare(theirs.clone());
+        assert_eq!(
+            rows.iter().map(|row| row.state).collect::<Vec<_>>(),
+            ["replace", "new"]
+        );
+        let ops = board.presets_copy(theirs);
+        applied(&mut board, ops);
+        let page = board.presets_page();
+        let custom: Vec<_> = page
+            .rows
+            .iter()
+            .filter(|row| !row.builtin)
+            .map(|row| (row.id.as_str(), row.command.as_str()))
+            .collect();
+        assert_eq!(
+            custom,
+            [("custom-other", "make all"), ("custom-new", "make test")]
+        );
     }
 }
