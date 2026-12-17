@@ -29,6 +29,7 @@ pub mod md_link;
 pub mod mentions;
 pub mod operation;
 pub mod pair;
+pub mod palette;
 pub mod patch;
 pub mod patchfile;
 pub mod preset;

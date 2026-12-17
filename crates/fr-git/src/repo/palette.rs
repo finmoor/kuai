@@ -61,8 +61,7 @@ pub enum FileAction {
     CopyPath,
 }
 
-/// 最多列这么多个文件：再多筛起来慢，也翻不过来
-pub const FILES_MAX: usize = 100_000;
+pub use fr_core::palette::FILES_MAX;
 
 type Run = fn(&mut RepoView, &mut Window, &mut Context<RepoView>);
 

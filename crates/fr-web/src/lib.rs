@@ -43,7 +43,7 @@ use fr_core::hosting::Flavor;
 use fr_core::i18n::Lang;
 use fr_core::protocol::{Archived, TermInfo};
 use fr_core::tasks::TaskFile;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 use web_time::Instant;
 
@@ -690,6 +690,87 @@ impl FileIndex {
     /// 对得上的文件（[`files::Match`]），最多 300 个。
     pub fn filter(&self, typed: &str) -> String {
         json(&self.index.filter(typed))
+    }
+}
+
+/// 命令面板（同电脑版 `command_palette.rs`）的搜索：清单交进来一次，每敲一个字问一次该列哪些行。每组列
+/// 什么、选中以后做什么由界面定。
+#[wasm_bindgen]
+pub struct Palette {
+    commands: Vec<PaletteCommand>,
+    refs: Vec<String>,
+    repos: Vec<String>,
+    files: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct PaletteCommand {
+    name: String,
+    group: String,
+    #[serde(default)]
+    off: bool,
+    /// 在「最近用过」里排第几
+    #[serde(default)]
+    recent: Option<usize>,
+}
+
+/// [`Palette::lines`] 回的：输入框里的字拆出来的范围、要找的字，和要画的行（项是各组清单里的下标）。
+#[derive(Serialize)]
+struct PaletteLines {
+    scope: Option<fr_core::palette::Group>,
+    query: String,
+    lines: Vec<fr_core::palette::Line<usize>>,
+}
+
+#[wasm_bindgen]
+impl Palette {
+    /// `commands`：`[{name, group, off, recent}]`；`refs`：分支、标签的名字；`repos`：拿来找仓库的字（名字和路径）。
+    #[wasm_bindgen(constructor)]
+    pub fn new(commands: &str, refs: &str, repos: &str) -> Result<Palette, JsError> {
+        Ok(Palette {
+            commands: serde_json::from_str(commands).map_err(bad)?,
+            refs: serde_json::from_str(refs).map_err(bad)?,
+            repos: serde_json::from_str(repos).map_err(bad)?,
+            files: Vec::new(),
+        })
+    }
+
+    /// 仓库里的文件（`repo.files` 回的 `items`，最多 [`fr_core::palette::FILES_MAX`] 个）。
+    pub fn set_files(&mut self, files: &str) -> Result<(), JsError> {
+        self.files = serde_json::from_str(files).map_err(bad)?;
+        Ok(())
+    }
+
+    /// 该画的行：`raw` 是输入框里的字，`picked` 是点上面的范围选的组（空的是全部），`expanded` 是点过
+    /// 「另有 N 项」的组（JSON 数组）。
+    pub fn lines(&self, raw: &str, picked: &str, expanded: &str) -> Result<String, JsError> {
+        use fr_core::palette::{self, Group};
+        let picked: Option<Group> = match picked {
+            "" => None,
+            some => Some(serde_json::from_value(serde_json::json!(some)).map_err(bad)?),
+        };
+        let expanded: Vec<Group> = serde_json::from_str(expanded).map_err(bad)?;
+        let (scope, query) = palette::parse(raw, picked);
+        let tokens = palette::tokens(&query);
+        let keys: Vec<palette::CommandKey> = (self.commands.iter())
+            .map(|command| palette::CommandKey {
+                name: &command.name,
+                group: &command.group,
+                off: command.off,
+                recent: command.recent,
+            })
+            .collect();
+        let lines = palette::layout(scope, !tokens.is_empty(), &expanded, |group| match group {
+            Group::Repos => palette::filter(&self.repos, &tokens),
+            Group::Commands => palette::rank_commands(&keys, &tokens),
+            Group::Refs => palette::rank_refs(&self.refs, &tokens),
+            Group::Files => palette::rank_files(&self.files, &tokens),
+        });
+        Ok(json(&PaletteLines {
+            scope,
+            query,
+            lines,
+        }))
     }
 }
 
