@@ -989,6 +989,11 @@ impl Host {
         json(&fr_core::store::Op::PutSnippet { snippet })
     }
 
+    /// 分组表单里「连接路径」的选项（[`ssh::RouteChoice`]）：上级是 `parent`，现在固定的是 `current`。
+    pub fn ssh_group_routes(&self, parent: &str, current: &str, me: &str) -> String {
+        json(&self.board.ssh_group_routes(parent, current, me))
+    }
+
     /// 分组表单（[`ssh::GroupView`]）：`id` 为空是新建，放在 `parent` 下。
     pub fn ssh_group_form(&self, id: &str, parent: &str) -> String {
         json(&self.board.ssh_group_form(id, parent))

@@ -78,6 +78,7 @@ export interface Detail {
   routes: RouteChoice[];
   stops: string[];
   forwards: [string, string, string][];
+  last: string;
 }
 
 export interface Choice {
@@ -123,6 +124,7 @@ export interface GroupForm {
   user: string;
   key: string;
   jump: string;
+  route: string;
 }
 
 export interface GroupView {
@@ -275,6 +277,12 @@ export function forgetEnd(key: string): void {
 /** 正在由这里结束的终端：收到的退出码不算断线 */
 const closing = new Set<string>();
 
+/** 分组表单里「连接路径」的选项：上级是 `parent`，现在固定的是 `current`。 */
+export function groupRoutes(parent: string, current: string): RouteChoice[] {
+  const text = core()?.ssh_group_routes(parent, current, origin());
+  return text ? (JSON.parse(text) as RouteChoice[]) : [];
+}
+
 export function detail(id: string): Detail | null {
   const text = core()?.ssh_detail(id, origin(), Date.now() / 1000);
   return text ? (JSON.parse(text) as Detail) : null;
@@ -344,12 +352,13 @@ export function keyOf(host: string, n: number): string {
 const ASK_WAIT = 10 * 60 * 1000;
 
 /**
- * 由这台主机连 SSH 主机 `host`，会话名用它的第 `n` 个，转到这个终端。画面由终端页另外接上；这条流留到
- * 登录上、出错或结束，期间 kuaid 问的密码、主机密钥跟着它来。`name`：重新连接时接着用原来起的名字。
+ * 由这台主机连 SSH 主机 `host`，会话名用它的第 `n` 个，转到这个终端（`show` 为 false 时不转，添加主机页
+ * 在页里看连到哪了）。画面由终端页另外接上；这条流留到登录上、出错或结束，期间 kuaid 问的密码、主机密钥
+ * 跟着它来。`name`：重新连接时接着用原来起的名字。
  */
-export function startSsh(host: string, n: number, dir?: string, name?: string): void {
+export function startSsh(host: string, n: number, dir?: string, name?: string, show = true): void {
   const key = keyOf(host, n);
-  go(termPath(host, n));
+  if (show) go(termPath(host, n));
   const live = connection();
   if (!live) {
     setOpening(key, t("主机未连接"));
@@ -430,6 +439,16 @@ export async function reconnect(row: Pick<TermRow, "term" | "host" | "number"> &
     await call("session.close", { id: row.term }).catch(() => undefined);
   }
   startSsh(row.host, row.number, undefined, row.named ? row.label : undefined);
+}
+
+/** 添加主机页的「连接」「重新连接」：连它的第一个终端，不转过去；上次没连上的先结束。 */
+export async function probeHost(id: string): Promise<void> {
+  const row = termHosts.value.find((one) => one.id === id)?.terms.find((one) => one.number === 1);
+  if (row?.term && listedTerm(row.term)) {
+    closing.add(row.term);
+    await call("session.close", { id: row.term }).catch(() => undefined);
+  }
+  startSsh(id, 1, undefined, undefined, false);
 }
 
 /** kuaid 的列表里还有这个会话。 */
@@ -528,7 +547,8 @@ export function formStops(form: HostForm): [string, string][] {
  * 存表单：主机写进主机表；填了密码（口令）的交给这台主机保存。地址改了、没填新密码的，存着的清掉。
  * 返回主机的 id，或者填得不对的原因（写在表单上）；存不上的另外提示，原因是空的。
  */
-export async function saveHost(form: HostForm, secret: string): Promise<{ id: string } | { error: string }> {
+/** 存下主机表单；`forget`：点了「清除」，存着的密码、口令删掉。 */
+export async function saveHost(form: HostForm, secret: string, forget = false): Promise<{ id: string } | { error: string }> {
   const host = core();
   if (!host) return { error: t("主机未连接") };
   const [millis, salt] = stamp();
@@ -545,6 +565,8 @@ export async function saveHost(form: HostForm, secret: string): Promise<{ id: st
     } catch (err) {
       fail(tf("密码保存失败：{err}。连接时请重新输入。", { err: reason(err) }));
     }
+  } else if (forget && secrets.value.includes(saved.id)) {
+    await attempt(() => call("ssh.secret.delete", { host: saved.id }));
   } else if (saved.moved && secrets.value.includes(saved.id)) {
     const cleared = await attempt(() => call("ssh.secret.delete", { host: saved.id }));
     if (cleared) say({ text: t("地址已修改，保存的密码已清除。"), info: true });
@@ -592,6 +614,14 @@ export async function removeHost(id: string): Promise<void> {
   }
 }
 
+/** 添加到一半不要了：存下的那台移除（连同它开着的终端、存着的密码，由主机一并清掉）。 */
+export async function dropHost(id: string): Promise<void> {
+  if (await apply([{ op: "remove_host", id }])) {
+    if (picked.value === id) picked.value = null;
+    void loadSecrets();
+  }
+}
+
 /** 详情里改了连接路径：马上存（`null` 是不固定）。 */
 export async function pinRoute(id: string, route: string | null): Promise<void> {
   const store = JSON.parse(core()?.store() ?? "{}") as { hosts?: ({ id: string } & Record<string, unknown>)[] };
@@ -622,21 +652,22 @@ export function groupView(id: string, parent: string): GroupView | null {
 }
 
 /** 存分组；新建的选中它。 */
-export async function saveGroup(form: GroupForm): Promise<boolean> {
+/** 存下分组表单，回新建的（或改的）分组 id；没存成是 null。`quiet`：不切到它（主机表单里就地新建的）。 */
+export async function saveGroup(form: GroupForm, quiet = false): Promise<string | null> {
   const host = core();
-  if (!host) return false;
+  if (!host) return null;
   const [millis, salt] = stamp();
   let saved: [string, object];
   try {
     saved = JSON.parse(host.ssh_group_save(JSON.stringify(form), millis, salt)) as [string, object];
   } catch (err) {
     fail(reason(err));
-    return false;
+    return null;
   }
-  if (!(await apply([saved[1]]))) return false;
-  if (!form.id) setScope(saved[0]);
+  if (!(await apply([saved[1]]))) return null;
+  if (!form.id && !quiet) setScope(saved[0]);
   if (form.parent && folded.value.includes(form.parent)) toggleFold(form.parent);
-  return true;
+  return saved[0];
 }
 
 /** 「删除分组…」：写明子分组、主机移到哪。 */

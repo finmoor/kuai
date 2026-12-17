@@ -11,9 +11,9 @@ import * as S from "./sshState";
 import { SyncButton } from "./SshSync";
 import { ExportDialog, ImportDialog } from "./SshPort";
 import { ForwardsPage, KeysPage, SnippetMenu, SnippetsPage, forwardCount } from "./SshTools";
-import { core, generation, go, link, narrow, tick, type Route } from "./state";
+import { call, core, generation, go, link, narrow, tick, type Route } from "./state";
 import { type Exit, TermView } from "./Term";
-import { autofocus, menu, type MenuEntry } from "./ui";
+import { autofocus, input, menu, type MenuEntry } from "./ui";
 
 type SshRoute = Extract<Route, { page: "ssh" }>;
 
@@ -635,6 +635,16 @@ function GroupPanel(props: { at: { id: string; parent: string } }) {
             ))}
           </select>
         </label>
+        <label>
+          {t("连接路径")}
+          <select class="field" value={form.route} onChange={(event) => set({ route: event.currentTarget.value })}>
+            {S.groupRoutes(form.parent, form.route).map((choice) => (
+              <option key={choice.value ?? ""} value={choice.value ?? ""}>
+                {choice.sub ? `${choice.name} · ${choice.sub}` : choice.name}
+              </option>
+            ))}
+          </select>
+        </label>
         <small class="snote">{t("留空沿用上级；主机留空沿用所在分组。")}</small>
       </div>
       <div class="bs">
@@ -662,49 +672,133 @@ function HostFormPage(props: { id?: string; group?: string }) {
   const ready = core()?.has_store() ?? false;
   const view = ready ? S.formView(props.id ?? "", props.group ?? "") : null;
   const [form, setForm] = useState<S.HostForm | null>(null);
+  const [base, setBase] = useState<S.HostForm | null>(null);
   const [secret, setSecret] = useState("");
+  const [forget, setForget] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [more, setMore] = useState(false);
+  // 添加：点了「连接」存下的那台（连得上才算添加，取消就移除）
+  const [added, setAdded] = useState<string | null>(null);
+  // 这台主机 ~/.ssh/config 里配好的主机（连接由它发起）
+  const [aliases, setAliases] = useState<string[]>([]);
   useEffect(() => {
     if (form || !view || (props.id && !view.form.id)) return;
     const f = view.form;
     setForm(f);
+    setBase(f);
     setMore(Boolean(f.jump || f.route || f.start_dir || f.run || f.note || f.forward_agent));
   }, [ready, view?.form.id]);
+  const round = generation.value;
+  useEffect(() => {
+    if (link.value.phase !== "live") return;
+    void call<{ items: { name: string }[] }>("ssh.import.read", { source: "openssh" }).then(
+      (got) => setAliases(got.items.map((item) => item.name)),
+      () => undefined,
+    );
+  }, [round, link.value.phase]);
   if (view && props.id && !view.form.id && !form) {
     return <div class="empty">{tf("未找到主机 {id}", { id: props.id })}</div>;
   }
-  if (!view || !form) return <div class="empty" />;
+  if (!view || !form || !base) return <div class="empty" />;
   const set = (patch: Partial<S.HostForm>) => {
     setForm({ ...form, ...patch });
     setError("");
   };
   const [userHint, keyHint, jumpHint, routeHint] = S.hints(form.group);
-  const saved = S.secrets.value.includes(form.id);
-  const secretHint = saved ? t("留空保留原值") : t("留空则在连接时输入");
-  const adding = !form.id;
-  const submit = async (connect: boolean) => {
+  const editing = Boolean(form.id) && !added;
+  const id = added ?? form.id;
+  const saved = S.secrets.value.includes(id) && !forget;
+  // 存着的对这种登录方式才作数（同电脑版）
+  const clearable = editing && saved && base.password_auth === form.password_auth;
+  const secretHint = clearable ? t("留空保留原值") : t("留空则在连接时输入");
+  const dirty = editing && (secret !== "" || forget || JSON.stringify(form) !== JSON.stringify(base));
+  // 添加时连到哪了：它的第一个终端
+  const key = added ? S.keyOf(added, 1) : "";
+  const page = added ? S.termPage(key) : null;
+  const pending = added ? S.opening.value[key] : undefined;
+  const step: "form" | "connecting" | "failed" | "ready" =
+    !added
+      ? "form"
+      : page?.state === "connected"
+        ? "ready"
+        : page?.state === "connecting" || pending === null
+          ? "connecting"
+          : page || pending
+            ? "failed"
+            : "connecting";
+  const why = page?.state === "failed" || page?.state === "lost" ? (page.show_reason ? page.reason : "") : (pending ?? "");
+  const store = async (): Promise<string | null> => {
     setBusy(true);
-    const done = await S.saveHost(form, secret);
+    const done = await S.saveHost({ ...form, id: added ?? form.id }, secret, forget);
     setBusy(false);
     if ("error" in done) {
       setError(done.error);
-      return;
+      return null;
     }
     setSecret("");
-    if (connect) S.connectHost(done.id);
-    else {
-      S.picked.value = done.id;
-      go("/ssh");
-    }
+    setForget(false);
+    return done.id;
   };
-  const field = (label: string, input: ComponentChildren, width?: number) => (
-    <label style={width ? { flex: "none", width: `${width}px` } : undefined}>
-      {label}
-      {input}
-    </label>
-  );
+  // 添加：存下来去连，连不上可以改了再连
+  const connect = async () => {
+    const saved = await store();
+    if (!saved) return;
+    setAdded(saved);
+    await S.probeHost(saved);
+  };
+  // 「仍然保存」：照现在填的存下，不再连
+  const keep = async () => {
+    const saved = await store();
+    if (!saved) return;
+    S.picked.value = saved;
+    go("/ssh");
+  };
+  // 「取消」：已经存下的移除（连得上才算添加）
+  const cancel = async () => {
+    if (added && step !== "ready") await S.dropHost(added);
+    if (history.length > 1) history.back();
+    else go("/ssh");
+  };
+  const save = async () => {
+    const saved = await store();
+    if (!saved) return;
+    // 存下的就是新的基准
+    setBase(form);
+  };
+  const revert = () => {
+    setForm(base);
+    setSecret("");
+    setForget(false);
+    setError("");
+  };
+  const enter = (event: KeyboardEvent) => {
+    if (event.key !== "Enter") return;
+    if (editing) void save();
+    else if (step !== "connecting" && step !== "ready") void connect();
+  };
+  const newGroup = async () => {
+    const name = await input({ title: t("新建分组"), placeholder: t("例如「生产」"), value: "", action: t("创建") });
+    if (!name?.trim()) return;
+    const made = await S.saveGroup({ id: "", name, parent: form.group, color: "", user: "", key: "", jump: "", route: "" }, true);
+    if (made) set({ group: made });
+  };
+  // 右上角带小按钮的格子不用 label 包（按钮会成了它的控件），输入框自己带名字
+  const field = (label: string, input: ComponentChildren, width?: number, aside?: ComponentChildren) =>
+    aside ? (
+      <div class="lab" style={width ? { flex: "none", width: `${width}px` } : undefined}>
+        <span class="flab">
+          {label}
+          {aside}
+        </span>
+        {input}
+      </div>
+    ) : (
+      <label style={width ? { flex: "none", width: `${width}px` } : undefined}>
+        {label}
+        {input}
+      </label>
+    );
   // 一组按钮不能包在 label 里：点字会按下第一个，读屏也把字算到它头上
   const group = (label: string, input: ComponentChildren, width?: number) => (
     <div class="lab" role="group" aria-label={label} style={width ? { flex: "none", width: `${width}px` } : undefined}>
@@ -713,13 +807,7 @@ function HostFormPage(props: { id?: string; group?: string }) {
     </div>
   );
   const text = (key: keyof S.HostForm, placeholder = "") => (
-    <input
-      class="field"
-      placeholder={placeholder}
-      value={form[key] as string}
-      onInput={(event) => set({ [key]: event.currentTarget.value })}
-      onKeyDown={(event) => event.key === "Enter" && void submit(adding)}
-    />
+    <input class="field" placeholder={placeholder} value={form[key] as string} onInput={(event) => set({ [key]: event.currentTarget.value })} onKeyDown={enter} />
   );
   const select = (key: keyof S.HostForm, none: string, list: S.Choice[]) => (
     <select class="field" value={form[key] as string} onChange={(event) => set({ [key]: event.currentTarget.value })}>
@@ -731,24 +819,121 @@ function HostFormPage(props: { id?: string; group?: string }) {
       ))}
     </select>
   );
+  const secretInput = (
+    <input
+      class="field"
+      type="password"
+      autocomplete="new-password"
+      aria-label={form.password_auth ? t("密码") : t("私钥口令")}
+      placeholder={secretHint}
+      value={secret}
+      onInput={(event) => setSecret(event.currentTarget.value)}
+      onKeyDown={enter}
+    />
+  );
+  const clear = clearable && (
+    <button class="lnk fclr" onClick={() => setForget(true)}>
+      {t("清除")}
+    </button>
+  );
+  const pickAlias = (event: MouseEvent) => {
+    menu(event.currentTarget as HTMLElement, aliases.map((name) => ({ text: name, run: () => set({ address: name }) })));
+  };
+  const detail = id ? S.detail(id) : null;
+  // 右边的卡片：连接路径，点了「连接」以后是连到哪了（同电脑版）
+  const card = (
+    <div class="sinfo">
+      {step === "form" && (
+        <>
+          <h5>{t("连接路径")}</h5>
+          <Chain stops={S.formStops(form)} />
+          {editing ? (
+            <>
+              <p class="snote">{detail?.last}</p>
+              <div class="bs">
+                <button class="btn" disabled={dirty} title={dirty ? t("请先保存修改") : undefined} onClick={() => S.connectHost(form.id)}>
+                  {t("打开终端")}
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p class="snote">{tf("主机、密钥和密码保存在 {home}。", { home: S.origin() })}</p>
+              <h5>{t("SSH 主机|类型")}</h5>
+              <div class="skv">
+                <span>{t("用途")}</span>
+                <b>{t("终端、文件传输、端口转发")}</b>
+              </div>
+              <div class="skv">
+                <span>{t("常驻进程")}</span>
+                <b>{t("不安装")}</b>
+              </div>
+              <p class="snote">{t("要使用会话、Git、文件，请在主机菜单中添加主机。")}</p>
+            </>
+          )}
+        </>
+      )}
+      {step === "connecting" && (
+        <>
+          <h4 class="sprobe">
+            <i class="spin" />
+            {tf("正在连接 {name}…", { name: page?.address || form.address })}
+          </h4>
+          {page && <Graph rows={page.graph} />}
+        </>
+      )}
+      {step === "failed" && (
+        <>
+          <h4 class="sprobe">
+            <i class="sd bad" />
+            {t("连接失败")}
+          </h4>
+          {why && <p class="why">{why}</p>}
+          {page && <Graph rows={page.graph} />}
+        </>
+      )}
+      {step === "ready" && added && (
+        <>
+          <h4 class="sprobe">
+            <i class="sd" />
+            {t("已连接")}
+          </h4>
+          <Chain stops={S.formStops(form)} />
+          <div class="bs">
+            <button class="btn pri" onClick={() => go(S.termPath(added, 1))}>
+              {t("打开终端")}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
   return (
     <div class="sform">
       <div class="sfm">
         <h2>
           {narrow.value && <Back to="/ssh" />}
-          {adding ? t("添加 SSH 主机") : form.name || form.address}
+          {editing ? form.name || form.address : t("添加 SSH 主机")}
         </h2>
         <div class="row">
           {field(
             t("主机地址"),
             <input
               class="field"
-              ref={adding ? autofocus : undefined}
+              ref={!form.id ? autofocus : undefined}
+              aria-label={t("主机地址")}
               placeholder={t("主机名、IP 或 ~/.ssh/config 中的别名")}
               value={form.address}
               onInput={(event) => set({ address: event.currentTarget.value })}
-              onKeyDown={(event) => event.key === "Enter" && void submit(adding)}
+              onKeyDown={enter}
             />,
+            undefined,
+            aliases.length > 0 && (
+              <button class="lnk fclr" onClick={pickAlias}>
+                {t("选择 ~/.ssh/config 中的主机")}
+                <Icon name="down" />
+              </button>
+            ),
           )}
           {field(t("端口"), text("port", t("默认 22")), 96)}
         </div>
@@ -768,37 +953,37 @@ function HostFormPage(props: { id?: string; group?: string }) {
           )}
         </div>
         {form.password_auth ? (
-          field(
-            t("密码"),
-            <input
-              class="field"
-              type="password"
-              autocomplete="new-password"
-              placeholder={secretHint}
-              value={secret}
-              onInput={(event) => setSecret(event.currentTarget.value)}
-            />,
-          )
+          field(t("密码"), secretInput, undefined, clear)
         ) : (
           <div class="row">
             {field(t("密钥"), select("key", keyHint, view.keys))}
-            {field(
-              t("私钥口令"),
-              <input
-                class="field"
-                type="password"
-                autocomplete="new-password"
-                placeholder={secretHint}
-                value={secret}
-                onInput={(event) => setSecret(event.currentTarget.value)}
-              />,
-            )}
+            {field(t("私钥口令"), secretInput, undefined, clear)}
           </div>
         )}
-        <small class="snote">{tf("密码和私钥口令保存在 {home}。", { home: S.origin() })}</small>
         <div class="row">
           {field(t("名称"), text("name", t("留空使用主机地址")))}
-          {field(t("分组"), select("group", t("未分组"), view.groups))}
+          {field(
+            t("分组"),
+            <select
+              class="field"
+              value={form.group}
+              onChange={(event) => {
+                const next = event.currentTarget.value;
+                if (next === NEW_GROUP) {
+                  event.currentTarget.value = form.group;
+                  void newGroup();
+                } else set({ group: next });
+              }}
+            >
+              <option value="">{t("未分组")}</option>
+              {view.groups.map((one) => (
+                <option key={one.id} value={one.id}>
+                  {one.name}
+                </option>
+              ))}
+              <option value={NEW_GROUP}>{t("新建分组…")}</option>
+            </select>,
+          )}
         </div>
         <button class="adv" onClick={() => setMore(!more)}>
           <Icon name={more ? "down" : "right"} />
@@ -816,53 +1001,53 @@ function HostFormPage(props: { id?: string; group?: string }) {
             </div>
             {field(t("备注"), text("note"))}
             <label class="chk">
-              <input
-                type="checkbox"
-                checked={form.forward_agent}
-                onChange={(event) => set({ forward_agent: event.currentTarget.checked })}
-              />
+              <input type="checkbox" checked={form.forward_agent} onChange={(event) => set({ forward_agent: event.currentTarget.checked })} />
               {t("转发 ssh-agent")}
             </label>
           </>
         )}
         {error && <div class="sferr">{error}</div>}
-        <div class="bs">
-          {adding ? (
-            <>
-              <button class="btn pri" disabled={busy} onClick={() => void submit(true)}>
-                {t("连接")}
-              </button>
-              <button class="btn" disabled={busy} title={t("保存此主机，稍后连接")} onClick={() => void submit(false)}>
-                {t("保存")}
-              </button>
-            </>
-          ) : (
-            <button class="btn pri" disabled={busy} onClick={() => void submit(false)}>
+        {editing ? (
+          <div class="bs">
+            <button class="btn pri" disabled={!dirty || busy} onClick={() => void save()}>
               {t("保存")}
             </button>
-          )}
-          <button class="btn" onClick={() => history.length > 1 ? history.back() : go("/ssh")}>
-            {t("取消")}
-          </button>
-        </div>
+            <button class="btn" disabled={!dirty} onClick={revert}>
+              {t("放弃修改")}
+            </button>
+            <span class="sp" />
+            <button class="btn" onClick={() => (history.length > 1 ? history.back() : go("/ssh"))}>
+              {t("关闭")}
+            </button>
+          </div>
+        ) : (
+          step !== "ready" && (
+            <div class="bs">
+              <button class="btn pri" disabled={busy || step === "connecting"} onClick={() => void connect()}>
+                {(busy || step === "connecting") && <i class="spin sm" />}
+                {step === "failed" ? t("重新连接") : t("连接")}
+              </button>
+              <button class="btn" onClick={() => void cancel()}>
+                {t("取消")}
+              </button>
+              <span class="sp" />
+              {step === "failed" && (
+                <button class="btn" title={t("保存此主机，稍后连接")} onClick={() => void keep()}>
+                  {t("仍然保存")}
+                </button>
+              )}
+            </div>
+          )
+        )}
+        {narrow.value && card}
       </div>
-      {!narrow.value && (
-        <div class="sinfo">
-          <div class="skv">
-            <span>{t("用途")}</span>
-            <b>{t("终端、文件传输、端口转发")}</b>
-          </div>
-          <div class="skv">
-            <span>{t("常驻进程")}</span>
-            <b>{t("不安装")}</b>
-          </div>
-          <h5>{t("连接路径")}</h5>
-          <Chain stops={S.formStops(form)} />
-        </div>
-      )}
+      {!narrow.value && card}
     </div>
   );
 }
+
+/** 分组下拉里「新建分组…」那一项。 */
+const NEW_GROUP = "\u0000new";
 
 // ---------- 终端 ----------
 
