@@ -74,64 +74,6 @@ impl TermOverview {
         });
     }
 
-    /// 右边显示着的终端休眠了：读得出里面那个 AI 程序存的对话（Claude Code、Codex）就建一个只读的
-    /// 对话页，读到了盖在终端存下的画面上（[`TerminalView::set_cover`]）。全屏的 AI 程序历史在它
-    /// 自己手里，休眠后只剩最后一屏、往回翻不了。恢复了、换了别的终端就放下。每帧画之前调。
-    pub(super) fn sync_transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let want = self.peek.as_ref().and_then(|peek| {
-            let view = peek.view.read(cx);
-            let (id, agent, at) = view.asleep_transcript(cx)?;
-            let owner = peek.view.clone();
-            Some((id, agent, at, view.conn()?, peek.slot.entry.clone(), owner))
-        });
-        let same = |have: &Transcript| {
-            (want.as_ref()).is_some_and(|(id, _, at, _, _, owner)| {
-                have.id == *id && have.at == *at && have.owner.entity_id() == owner.entity_id()
-            })
-        };
-        if self.transcript.as_ref().is_some_and(same) {
-            return;
-        }
-        if let Some(old) = self.transcript.take() {
-            old.owner.update(cx, |view, cx| view.set_cover(None, cx));
-        }
-        let Some((id, agent, at, conn, entry, owner)) = want else {
-            return;
-        };
-        let view =
-            cx.new(|cx| ChatView::transcript(conn, id.clone(), entry.clone(), agent, window, cx));
-        let events = cx.subscribe(&view, move |_, _, event: &ChatEvent, cx| {
-            if let ChatEvent::OpenFile { path, at, dir } = event {
-                cx.emit(Go::File {
-                    entry: entry.clone(),
-                    path: path.clone(),
-                    at: *at,
-                    dir: *dir,
-                });
-            }
-        });
-        // 读到了就盖上去；之后对话页自己滚、自己画，不用跟着
-        let loaded = cx.observe(&view, |this, view, cx| {
-            if let Some(transcript) = &mut this.transcript
-                && !transcript.shown
-                && transcript.view.entity_id() == view.entity_id()
-                && view.read(cx).transcript_ready()
-            {
-                transcript.shown = true;
-                let cover = AnyView::from(view.clone());
-                (transcript.owner).update(cx, |owner, cx| owner.set_cover(Some(cover), cx));
-            }
-        });
-        self.transcript = Some(Transcript {
-            id,
-            at,
-            view,
-            owner,
-            shown: false,
-            _events: [events, loaded],
-        });
-    }
-
     /// 转交（[`fr_chat::chat::handoff`]）：在 `entry` 里用预设 `preset` 开新的对话会话，带上 `from` 的
     /// 对话（kuaid 结束 `from` 的程序）。开好了显示新会话。
     pub(super) fn hand_off(

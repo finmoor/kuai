@@ -1348,6 +1348,9 @@ impl Session {
             rows: 0,
             last: session_last(&core.state.items),
             made: core.made.clone(),
+            // 对话会话照存下的对话恢复，没有画面
+            start: None,
+            full_screen: false,
         }
     }
 

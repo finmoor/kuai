@@ -231,8 +231,8 @@ export function TermView(props: {
   );
 }
 
-/** 存下来的一屏（归档、定时任务跑完的画面）：只看，能往回翻。`bytes` 还没读到是 null。 */
-export function StillTerm(props: { bytes: Uint8Array | null; cols: number; rows: number }) {
+/** 存下来的一屏（归档、定时任务跑完的画面）：只看，能往回翻。`bytes` 还没读到是 null。`children` 盖在画面上。 */
+export function StillTerm(props: { bytes: Uint8Array | null; cols: number; rows: number; children?: ComponentChildren }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!props.bytes) return;
@@ -255,6 +255,7 @@ export function StillTerm(props: { bytes: Uint8Array | null; cols: number; rows:
           <i class="spin" />
         </div>
       )}
+      {props.children}
     </div>
   );
 }

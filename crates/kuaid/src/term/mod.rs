@@ -579,6 +579,7 @@ impl Session {
             title: state.screen.title().unwrap_or_default().to_string(),
             last: state.screen.last_text(),
             reply: state.screen.reply_text(),
+            full_screen: state.screen.full_screen(),
             cols: size.cols,
             rows: size.rows,
             // 归档、在跑记录还原出来是只读的：程序要的鼠标、焦点不再交给它
@@ -879,6 +880,12 @@ impl Session {
         inner.names.made(&self.id, self.created)
     }
 
+    /// 开它的预设（见 `crate::names`）：归档时带上，「继续」照它。
+    pub fn start(&self) -> Option<fr_core::protocol::SessionStart> {
+        let inner = self.registry.upgrade()?;
+        inner.names.start(&self.id, self.created)
+    }
+
     /// 定时任务用：程序还在不在、光标在第几列（备用屏是 None）、屏幕上的字多久没变了（没变过是
     /// None）、多久没干活了、客户端多久以前按过回车、多久没人看了。
     pub fn glance(&self) -> Glance {
@@ -1115,6 +1122,8 @@ pub struct ArchiveView {
     pub last: String,
     /// AI 程序最后一条回复的头一行（见 [`Screen::reply_text`]）
     pub reply: String,
+    /// 在备用屏上（全屏程序）
+    pub full_screen: bool,
     pub cols: u16,
     pub rows: u16,
     /// 还原画面用的输出

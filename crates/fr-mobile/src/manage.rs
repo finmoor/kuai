@@ -203,9 +203,7 @@ impl Core {
             .as_deref()
             .filter(|id| fr_core::claude_code::valid_session(id))
             .ok_or_else(|| failed(tr("此归档无法继续")))?;
-        let start =
-            fr_core::session_name::program_start(std::slice::from_ref(&info.program), &presets)
-                .ok_or_else(|| failed(tr("此归档无法继续")))?;
+        let start = (info.resume_start(&presets)).ok_or_else(|| failed(tr("此归档无法继续")))?;
         let command = fr_core::preset::resume_command(&info.program, &start.command, id)
             .ok_or_else(|| failed(tr("此归档无法继续")))?;
         let (cols, rows) = crate::term::last_view();

@@ -2123,6 +2123,31 @@ impl Workspace {
         self.overview.read(cx).shown_term_id(cx)
     }
 
+    /// 到会话页（同点标题栏的「会话」，界面测试用）。
+    #[cfg(test)]
+    pub(crate) fn open_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_terms(window, cx);
+    }
+
+    /// 会话页列表里的终端都并排查看（界面测试用）。
+    #[cfg(test)]
+    pub(crate) fn split_listed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overview
+            .update(cx, |overview, cx| overview.split_listed(window, cx));
+    }
+
+    /// 会话页显示着的终端盖没盖着对话（界面测试核对用）。
+    #[cfg(test)]
+    pub(crate) fn shown_covers(&self, cx: &App) -> Vec<bool> {
+        self.overview.read(cx).shown_covers(cx)
+    }
+
+    /// 会话页显示着的归档是哪一条、画面上盖没盖着对话（界面测试核对用）。
+    #[cfg(test)]
+    pub(crate) fn shown_archive_cover(&self, cx: &App) -> Option<(String, bool)> {
+        self.overview.read(cx).shown_archive_cover(cx)
+    }
+
     /// 显示着的仓库页是哪个目录的（界面测试核对用）。
     #[cfg(test)]
     pub(crate) fn front_repo_path(&self) -> Option<String> {

@@ -176,7 +176,11 @@ impl Shared {
         self.archive.recover(
             &adopted,
             |recovered| crate::doze::recovered(self, recovered),
-            |term, created| (names.name(term, created), names.made(term, created)),
+            |term, created| crate::archive::Named {
+                name: names.name(term, created),
+                made: names.made(term, created),
+                start: names.start(term, created),
+            },
         );
         self.archive.repair_codex(&crate::archive::codex_home());
         Archive::start(self);

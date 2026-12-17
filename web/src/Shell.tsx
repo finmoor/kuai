@@ -442,13 +442,30 @@ function Main(props: { at: Route; me: Me }) {
           </>
         );
       }
+      // 全屏的 AI 程序休眠后只剩最后一屏：盖上它自己存的对话
+      const agent = row.state === "asleep" ? core()?.transcript_agent(row.id) : undefined;
       return (
         <TermView
           key={row.id}
           id={row.id}
           asleep={row.state === "asleep"}
           head={(buttons) => <SessionHead row={row}>{buttons}</SessionHead>}
-        />
+        >
+          {agent && (
+            <div class="tcover slept">
+              <ChatPane
+                key={`${row.id}:${agent}`}
+                source={{
+                  kind: "transcript",
+                  id: row.id,
+                  agent,
+                  cwd: sessionInfo(row.id)?.cwd ?? "",
+                  root: core()?.session_root(row.id),
+                }}
+              />
+            </div>
+          )}
+        </TermView>
       );
     }
     case "new":

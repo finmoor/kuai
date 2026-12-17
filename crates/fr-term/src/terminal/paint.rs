@@ -38,9 +38,9 @@ impl Render for TerminalView {
         // 等代理时提示条压在最上面：画面往下挪出它的高度，提示符露在提示条下面（原型
         // `docs/design/proxy/`）。只挪不改大小，终端的行列数不变；挪出去的最下面几行等完再显示
         let shift = px(if wait.is_some() { WAIT_BAR } else { 0. });
-        // 休眠着：外面交进来的对话盖在存下的画面上（见 `set_cover`），滚轮、点按都归它
+        // 休眠着、归档的：外面交进来的对话盖在存下的画面上（见 `set_cover`），滚轮、点按都归它
         let cover = (self.cover.clone())
-            .filter(|_| self.asleep(cx))
+            .filter(|_| self.archived || self.asleep(cx))
             .map(|view| {
                 div()
                     .absolute()

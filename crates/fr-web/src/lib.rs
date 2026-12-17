@@ -353,6 +353,16 @@ impl Host {
         }
     }
 
+    /// 休眠的、归档的（`archive:` 加归档的编号）终端存下的画面换成显示程序自己存的对话（`term.transcript`，
+    /// 见 [`fr_core::protocol::TermSlept::transcript`]）时：那个程序（JSON）；不换是 `undefined`。
+    pub fn transcript_agent(&self, term: &str) -> Option<String> {
+        let agent = match term.strip_prefix(fr_core::protocol::ARCHIVE_TERM) {
+            Some(id) => self.board.archive(id)?.transcript()?,
+            None => self.board.info(term)?.slept.as_ref()?.transcript()?,
+        };
+        Some(json(&agent))
+    }
+
     /// 一条归档存下的画面多大（没记的是 120×36）：`[列, 行]`。
     pub fn archive_size(&self, archive: &str) -> Vec<u16> {
         match (self.board.archive(archive)).filter(|info| info.cols > 0 && info.rows > 0) {
@@ -615,9 +625,10 @@ impl Chat {
         Ok(())
     }
 
-    /// 只看的一段对话（定时任务的一次运行，`task.turn` 读来的各条）：当成一份闲着的会话。`agent`：
-    /// [`Host::run_chat`] 给的程序（JSON，没有是 `null`）。
-    pub fn fill(&mut self, agent: &str, items: &str) -> Result<(), JsError> {
+    /// 只看的一段对话（定时任务的一次运行 `task.turn`、终端里的 `term.transcript` 读来的各条）：当成
+    /// 一份闲着的会话。`agent`：[`Host::run_chat`]、[`Host::transcript_agent`] 给的程序（JSON，没有是
+    /// `null`）；`first`：第一条是整个会话的第几条（前面还有的能往回翻）。
+    pub fn fill(&mut self, agent: &str, items: &str, first: usize) -> Result<(), JsError> {
         let agent: Option<fr_core::program::Program> = serde_json::from_str(agent).map_err(bad)?;
         let items: Vec<fr_core::agent::Item> = serde_json::from_str(items).map_err(bad)?;
         let mut info = fr_core::agent::Info {
@@ -631,6 +642,7 @@ impl Chat {
         let snapshot = fr_core::agent::Snapshot {
             info,
             items,
+            first,
             ..Default::default()
         };
         (self.state.chat).apply(fr_core::agent::Event::Snapshot(Box::new(snapshot)));

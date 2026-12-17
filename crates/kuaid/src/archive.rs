@@ -65,6 +65,21 @@ pub struct Recovered {
     pub changed: Option<u64>,
 }
 
+/// 补归档时照会话编号、开出来的时刻查到的（见 [`Archive::recover`]）。
+#[derive(Default)]
+pub struct Named {
+    pub name: String,
+    pub made: Option<fr_core::worktree::Made>,
+    pub start: Option<fr_core::protocol::SessionStart>,
+}
+
+/// 存下的画面 `dump` 在备用屏上（全屏程序）：画面里写的只有格子里的字，换到备用屏的这一句只在拍的时候
+/// 在备用屏上才有（见 `Screen::picture`）。
+fn full_screen(dump: &[u8]) -> bool {
+    const ALT: &[u8] = b"\x1b[?1049h";
+    dump.windows(ALT.len()).any(|bytes| bytes == ALT)
+}
+
 /// 盘上的一条。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Stored {
@@ -209,7 +224,14 @@ impl Archive {
             .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
             .filter_map(|entry| {
                 let text = std::fs::read_to_string(entry.path()).ok()?;
-                serde_json::from_str(&text).ok()
+                let mut stored: Stored = serde_json::from_str(&text).ok()?;
+                // 读得出对话的才用得上；以前存的没记，照画面补
+                let info = &mut stored.info;
+                if info.resume.is_some() && info.agent.is_none() && !info.program.is_empty() {
+                    let dump = std::fs::read(entry.path().with_extension("bin"));
+                    info.full_screen = dump.is_ok_and(|dump| full_screen(&dump));
+                }
+                Some(stored)
             })
             .collect();
         list.sort_by_key(|stored| stored.info.ended);
@@ -343,6 +365,8 @@ impl Archive {
             rows: view.rows,
             last,
             made: session.made(),
+            start: session.start(),
+            full_screen: view.full_screen,
         };
         let stored = Stored { info: info.clone() };
         write_pair(dir, &info.id, &stored, &view.dump)?;
@@ -523,20 +547,21 @@ impl Archive {
         Ok(())
     }
 
+    /// 一条归档。
+    pub fn info(&self, id: &str) -> Result<Archived> {
+        (self.state.locked().list.iter())
+            .find(|stored| stored.info.id == id)
+            .map(|stored| stored.info.clone())
+            .ok_or_else(|| ApiError::not_found(tr("未找到归档")))
+    }
+
     /// 一条归档和它存下的画面。
     pub fn screen(&self, id: &str) -> Result<(Archived, Vec<u8>)> {
         let dir = self
             .dir
             .as_ref()
             .ok_or_else(|| ApiError::not_found(tr("未找到归档")))?;
-        let info = self
-            .state
-            .locked()
-            .list
-            .iter()
-            .find(|stored| stored.info.id == id)
-            .map(|stored| stored.info.clone())
-            .ok_or_else(|| ApiError::not_found(tr("未找到归档")))?;
+        let info = self.info(id)?;
         let dump = std::fs::read(dir.join(format!("{id}.bin"))).unwrap_or_default();
         Ok((info, dump))
     }
@@ -580,13 +605,13 @@ impl Archive {
     }
 
     /// 启动时：上次在跑、这次接过来了的（`adopted`：会话编号和开出来的时刻）接着记；没接过来的
-    /// （常驻进程意外退出了）按最后存下的归档，名字、为它新建的工作树照 `named`（会话编号、开出来的
-    /// 时刻 → 起的名字、工作树）。读不了的留着下次再补；记录坏了的照存下的画面归档，画面不丢。
+    /// （常驻进程意外退出了）按最后存下的归档，名字、为它新建的工作树、开它的预设照 `named`（会话编号、
+    /// 开出来的时刻 → [`Named`]）。读不了的留着下次再补；记录坏了的照存下的画面归档，画面不丢。
     pub fn recover(
         &self,
         adopted: &[(String, u64)],
         asleep: impl Fn(Recovered) -> bool,
-        named: impl Fn(&str, u64) -> (String, Option<fr_core::worktree::Made>),
+        named: impl Fn(&str, u64) -> Named,
     ) {
         let Some(dir) = &self.dir else {
             return;
@@ -673,7 +698,7 @@ impl Archive {
                     continue;
                 }
             }
-            let (name, made) = named(&term, live.created);
+            let Named { name, made, start } = named(&term, live.created);
             let info = Archived {
                 id: format!("{}-{term}", changed.as_millis()),
                 term: term.clone(),
@@ -692,6 +717,8 @@ impl Archive {
                 rows: live.rows,
                 last: live.last,
                 made,
+                start,
+                full_screen: full_screen(&dump),
             };
             let stored = Stored { info };
             match write_pair(dir, &stored.info.id, &stored, &dump) {
@@ -1346,7 +1373,10 @@ mod tests {
             &[("t2".to_string(), 20)],
             |_| false,
             |term, created| match (term, created) {
-                ("t1", 10) => ("评审".to_string(), None),
+                ("t1", 10) => Named {
+                    name: "评审".to_string(),
+                    ..Default::default()
+                },
                 _ => Default::default(),
             },
         );
@@ -1536,46 +1566,97 @@ mod tests {
 
     #[test]
     fn 列表里的最后一行_ai_程序的取最后一条回复_别的取最后一行() {
-        use crate::term::tests::{fake_registry, mailbox};
+        use crate::term::tests::fake_registry;
         let temp = TempDir::new();
         let archive = Archive::new(temp.0.clone());
         let (registry, fakes) = fake_registry();
+        let rule = "─".repeat(30);
+        let screen = format!("● 改完了\r\n{rule}\r\n❯ \r\n{rule}\r\n  ⏵⏵ auto mode on\x1b[3;3H");
         let saved = |program: &str| {
-            let (out, mut inbox) = mailbox();
-            let params = fr_core::protocol::TermOpen {
-                key: "/repo".into(),
-                cwd: "/repo".into(),
-                cols: 40,
-                rows: 8,
-                ..Default::default()
-            };
-            let caller = crate::term::Caller {
-                conn: 1,
-                request: 1,
-            };
-            registry.open(&params, Vec::new(), caller, &out).unwrap();
-            inbox.opened();
-            let live = (fakes.locked().last().unwrap().session.locked().clone()).unwrap();
-            let rule = "─".repeat(30);
-            live.output(
-                format!("● 改完了\r\n{rule}\r\n❯ \r\n{rule}\r\n  ⏵⏵ auto mode on\x1b[3;3H")
-                    .as_bytes(),
-            );
-            if !program.is_empty() {
-                archive.state.locked().live.insert(
-                    live.id.clone(),
-                    Live {
-                        created: live.created_at(),
-                        program: program.into(),
-                        ..Default::default()
-                    },
-                );
-            }
-            let info = archive.save(&live, ArchiveReason::Manual, "", true);
-            info.unwrap().unwrap().last
+            saved_screen(&archive, (&registry, &fakes), None, program, &screen).last
         };
         assert_eq!(saved("claude"), "改完了");
         assert_eq!(saved(""), "⏵⏵ auto mode on");
+    }
+
+    /// 开一个 40×8 的终端（从预设 `start` 开的），画上 `screen`，在跑记录记着程序 `program`（空的不记）
+    /// 和会话号，归档。
+    fn saved_screen(
+        archive: &Archive,
+        (registry, fakes): (
+            &crate::term::Registry,
+            &Mutex<Vec<Arc<crate::term::tests::Fake>>>,
+        ),
+        start: Option<fr_core::protocol::SessionStart>,
+        program: &str,
+        screen: &str,
+    ) -> Archived {
+        let (out, mut inbox) = crate::term::tests::mailbox();
+        // 名字不同：同名的会接回已有的那个
+        let params = fr_core::protocol::TermOpen {
+            key: format!("/repo\x1f{}", fakes.locked().len() + 1),
+            cwd: "/repo".into(),
+            cols: 40,
+            rows: 8,
+            start,
+            ..Default::default()
+        };
+        let caller = crate::term::Caller {
+            conn: 1,
+            request: 1,
+        };
+        registry.open(&params, Vec::new(), caller, &out).unwrap();
+        inbox.opened();
+        let live = (fakes.locked().last().unwrap().session.locked().clone()).unwrap();
+        live.output(screen.as_bytes());
+        if !program.is_empty() {
+            archive.state.locked().live.insert(
+                live.id.clone(),
+                Live {
+                    created: live.created_at(),
+                    program: program.into(),
+                    resume: Some("49fe8e84-b38b-4794-9ba4-5e4da514d632".into()),
+                    ..Default::default()
+                },
+            );
+        }
+        let info = archive.save(&live, ArchiveReason::Manual, "", true);
+        info.unwrap().unwrap()
+    }
+
+    #[test]
+    fn 记下开它的预设和画面在不在备用屏_读回来时照画面补() {
+        use crate::term::tests::fake_registry;
+        let temp = TempDir::new();
+        let archive = Archive::new(temp.0.clone());
+        let (registry, fakes) = fake_registry();
+        let start = fr_core::protocol::SessionStart {
+            name: "Claude B".into(),
+            command: "KUAI_PROGRAM=claude claude-b".into(),
+            ..Default::default()
+        };
+        let full = saved_screen(
+            &archive,
+            (&registry, &fakes),
+            Some(start.clone()),
+            "claude",
+            "\x1b[?1049h\x1b[Hfull",
+        );
+        assert_eq!(full.start, Some(start));
+        assert!(full.full_screen && full.transcript().is_some());
+        let main = saved_screen(&archive, (&registry, &fakes), None, "codex", "1\r\n2");
+        assert!(!main.full_screen);
+
+        // 以前存的没记：读回来时照画面补上
+        let path = temp.0.join(format!("{}.json", full.id));
+        let mut stored: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        stored.as_object_mut().unwrap().remove("full_screen");
+        std::fs::write(&path, stored.to_string()).unwrap();
+        let list = Archive::new(temp.0.clone()).list();
+        let shown = |id: &str| list.iter().find(|info| info.id == id).unwrap().full_screen;
+        assert!(shown(&full.id));
+        assert!(!shown(&main.id));
     }
 
     #[test]

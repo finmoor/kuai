@@ -154,7 +154,7 @@ fun ArchiveScreen(core: Core, host: HostView, group: ArchiveGroup, row: Archived
         Header(row, listOf(stringResource(R.string.archived), group.name, host.name).joinToString(" · "), onBack)
         // 底栏让开了导航条：里面的对话、终端不再让
         Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(WindowInsets.navigationBars)) {
-            if (row.chat) ChatBody(core, host.id, row.id, row.tool, archive = row.id) else ArchiveScreenBody(core, host.id, row.id)
+            if (row.chat) ChatBody(core, host.id, row.id, row.tool, archive = row.id) else ArchiveScreenBody(core, host.id, row.id, row.transcript)
         }
         error?.let { Strip(R.drawable.ic_triangle_alert, it) }
         Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))

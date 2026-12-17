@@ -42,11 +42,16 @@ impl TerminalView {
         Some((self.board_id()?, slept.transcript()?, slept.at))
     }
 
-    /// 休眠着（没在恢复）时盖在存下的画面上的东西：会话页读到了对话就把对话页交进来。终端照旧画在
-    /// 底下（焦点、大小都不动，恢复时直接露出来），底栏的提示（敲了字提示点「继续」）露在它上面。
+    /// 休眠着（没在恢复）、归档的画面上盖的东西：会话页读到了对话就把对话页交进来。终端照旧画在底下
+    /// （焦点、大小都不动，恢复时直接露出来），底栏的提示（敲了字提示点「继续」）露在它上面。
     pub fn set_cover(&mut self, cover: Option<AnyView>, cx: &mut Context<Self>) {
         self.cover = cover;
         cx.notify();
+    }
+
+    /// 盖着外面交进来的东西（界面测试核对用）。
+    pub fn covered(&self) -> bool {
+        self.cover.is_some()
     }
 
     /// 休眠的横幅由外面那一层画在画面上方（会话页），这里不画。

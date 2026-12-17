@@ -178,15 +178,21 @@ fun RunScreenBody(core: Core, host: String, run: String) {
     StillBody(host, run) { feed -> core.openRunScreen(host, run, feed) }
 }
 
-/** 终端归档存下的画面：只看，能往回翻。 */
+/** 终端归档存下的画面：只看，能往回翻。`transcript`：全屏的 AI 程序存下的只有最后一屏，盖上它自己存的
+ * 对话（读到了才画，`archive:` 加编号同 `fr_core::protocol::ARCHIVE_TERM`）。 */
 @Composable
-fun ArchiveScreenBody(core: Core, host: String, archive: String) {
-    StillBody(host, archive) { feed -> core.openArchiveScreen(host, archive, feed) }
+fun ArchiveScreenBody(core: Core, host: String, archive: String, transcript: Boolean) {
+    val cover: (@Composable () -> Unit)? = if (transcript) {
+        { ChatBody(core, host, "archive:$archive", tool = null, asleep = true) }
+    } else {
+        null
+    }
+    StillBody(host, archive, cover) { feed -> core.openArchiveScreen(host, archive, feed) }
 }
 
-/** 只看的一屏（`key` 是哪一屏）：在后台取来，取不到写原因。 */
+/** 只看的一屏（`key` 是哪一屏）：在后台取来，取不到写原因。`cover` 盖在画面上（见 [TermView]）。 */
 @Composable
-private fun StillBody(host: String, key: String, open: (TermFeed) -> TermHandle) {
+private fun StillBody(host: String, key: String, cover: (@Composable () -> Unit)? = null, open: (TermFeed) -> TermHandle) {
     val feed = remember(host, key) { TermFeed() }
     var handle by remember(host, key) { mutableStateOf<TermHandle?>(null) }
     var error by remember(host, key) { mutableStateOf<String?>(null) }
@@ -199,7 +205,7 @@ private fun StillBody(host: String, key: String, open: (TermFeed) -> TermHandle)
     DisposableEffect(shown) { onDispose { shown?.close() } }
     val failed = error
     when {
-        shown != null -> TermView(shown, feed, draftKey = null)
+        shown != null -> TermView(shown, feed, draftKey = null, transcript = cover)
         failed != null -> Empty(R.drawable.ic_cloud_off, failed)
         else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Spinner(22.dp) }
     }
@@ -213,7 +219,7 @@ private fun TermView(
     draftKey: String?,
     files: Boolean = false,
     onReconnect: (() -> Unit)? = null,
-    // 休眠着、读得出里面那个 AI 程序存的对话时盖在画面上的对话（全屏的 AI 程序休眠后只剩最后一屏，往回翻不了）
+    // 休眠着、归档的，读得出里面那个 AI 程序存的对话时盖在画面上的对话（全屏的 AI 程序只存下最后一屏，往回翻不了）
     transcript: (@Composable () -> Unit)? = null,
 ) {
     val p = kuai
@@ -347,7 +353,7 @@ private fun TermView(
                     }
                 },
             )
-            if (transcript != null && slept != null && !slept.waking && slept.transcript) transcript()
+            if (transcript != null && (readOnly || slept != null && !slept.waking && slept.transcript)) transcript()
             // 盖在画面上、不占它的高度：提示条出现、消失时终端行数不变，里面的程序不用跟着重画
             Column(Modifier.fillMaxWidth()) {
                 if (shown != null && shown.wide) {

@@ -77,6 +77,7 @@ use crate::workspace::{PickDir, Picked, QuickOpen, show_picker};
 
 pub(crate) mod archive;
 mod chat;
+mod cover;
 mod create;
 mod details;
 mod drag;
@@ -151,19 +152,6 @@ struct AgentChat {
     view: Entity<ChatView>,
     /// 点了回复里仓库中的文件
     _events: Subscription,
-}
-
-/// 休眠的终端里那个 AI 程序存的对话（只读的对话页，盖在终端存下的画面上）。
-struct Transcript {
-    id: TermId,
-    /// 什么时候休眠的：恢复过又休眠了就重新读
-    at: u64,
-    view: Entity<ChatView>,
-    /// 盖在哪个终端的画面上
-    owner: Entity<TerminalView>,
-    /// 读出来了，已经盖上去
-    shown: bool,
-    _events: [Subscription; 2],
 }
 
 /// 正在改名的终端：侧栏那一行（标签）的名字换成输入框，Enter、点别处确认，Esc 取消，留空回到默认的。
@@ -314,9 +302,9 @@ pub struct TermOverview {
     chat: Option<AgentChat>,
     /// 刚开、刚选中的对话会话：对话页建好以后光标进它的输入框
     chat_focus: bool,
-    /// 右边显示着的终端休眠了、读得出里面那个 AI 程序的对话：盖在画面上的对话页（只读，见 `chat.rs`
-    /// 的 `sync_transcript`）
-    transcript: Option<Transcript>,
+    /// 显示着的终端（右边的、并排的）休眠了、读得出里面那个 AI 程序的对话：盖在画面上的对话（见
+    /// [`cover::Cover`]）
+    covers: Vec<cover::Cover>,
     /// 正拖着排顺序的终端：左栏里它那一行画淡
     dragging: Option<TermSlot>,
     /// 拖着时鼠标对着的终端
@@ -517,7 +505,7 @@ impl TermOverview {
             picks: Vec::new(),
             split: None,
             chat: None,
-            transcript: None,
+            covers: Vec::new(),
             chat_focus: false,
             dragging: None,
             aim: None,

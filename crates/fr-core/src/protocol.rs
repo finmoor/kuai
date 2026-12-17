@@ -345,9 +345,10 @@ pub mod method {
     pub const TERM_HOOK: &str = "term.hook";
     /// 恢复休眠的终端，不带输入（能力 `term_wake`）
     pub const TERM_WAKE: &str = "term.wake";
-    /// 休眠的终端里那个 AI 程序的对话（程序自己存的，见 kuaid 的 `agent::transcript`）：参数是
-    /// [`crate::agent::HistoryAsk`]（`id` 是终端的编号；`before` 为 0 取最后的 `limit` 条，否则取第
-    /// `before` 条之前的），回 [`crate::agent::History`]。读得出的看 [`TermSlept::transcript`]
+    /// 休眠的、归档的终端里那个 AI 程序的对话（程序自己存的，见 kuaid 的 `agent::transcript`）：参数是
+    /// [`crate::agent::HistoryAsk`]（`id` 是终端的编号，归档的是 [`ARCHIVE_TERM`] 加归档的编号；`before`
+    /// 为 0 取最后的 `limit` 条，否则取第 `before` 条之前的），回 [`crate::agent::History`]。读得出的看
+    /// [`TermSlept::transcript`]、[`Archived::transcript`]
     pub const TERM_TRANSCRIPT: &str = "term.transcript";
 
     pub const ARCHIVE_LIST: &str = "archive.list";
@@ -2028,15 +2029,21 @@ pub struct TermSlept {
 }
 
 impl TermSlept {
-    /// 客户端改成显示它的对话（`term.transcript`）：存下的画面在备用屏上、往回翻不了，且对话读得出
-    /// （Claude Code、Codex）。主屏上的（Codex 默认 `--no-alt-screen`）往回翻的记录都存着，照旧显示终端。
+    /// 客户端改成显示它的对话（`term.transcript`），见 [`transcript_program`]。
     pub fn transcript(&self) -> Option<crate::program::Program> {
-        if !self.full_screen {
-            return None;
-        }
-        crate::program::Program::by_bin(&self.program)
-            .filter(|program| (program.driver()).is_some_and(crate::program::Driver::transcript))
+        transcript_program(&self.program, self.full_screen)
     }
+}
+
+/// 存下的画面换成显示程序 `program` 自己存的对话（休眠的、归档的终端）：画面在备用屏上（`full_screen`，
+/// 全屏程序的历史在它自己手里，只存下最后一屏），且对话读得出（Claude Code、Codex）。主屏上的（Codex
+/// 默认 `--no-alt-screen`）往回翻的记录都存着，照旧显示画面。
+fn transcript_program(program: &str, full_screen: bool) -> Option<crate::program::Program> {
+    if !full_screen {
+        return None;
+    }
+    crate::program::Program::by_bin(program)
+        .filter(|program| (program.driver()).is_some_and(crate::program::Driver::transcript))
 }
 
 /// 终端为什么休眠（[`TermSlept::reason`]）。
@@ -2139,9 +2146,32 @@ pub struct Archived {
     /// 为这个会话新建的工作树：「继续」时目录删了先按分支建回来
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made: Option<crate::worktree::Made>,
+    /// 开它的预设（[`TermInfo::start`]）：「继续」、读对话照它的命令（同一个程序的几个账号各用一个预设）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<SessionStart>,
+    /// 存下的画面在备用屏上（全屏程序）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub full_screen: bool,
 }
 
 impl Archived {
+    /// 显示程序自己存的对话代替画面（`term.transcript`），见 [`transcript_program`]。
+    pub fn transcript(&self) -> Option<crate::program::Program> {
+        match self.agent.is_none() && self.resume.is_some() {
+            true => transcript_program(&self.program, self.full_screen),
+            false => None,
+        }
+    }
+
+    /// 「继续」照的预设：开它的那个（程序对得上的），没记下的照这个程序的预设（`presets` 里的优先）。
+    pub fn resume_start(&self, presets: &[crate::preset::Preset]) -> Option<SessionStart> {
+        let own = (self.start.clone())
+            .filter(|start| crate::preset::program_of(&start.command) == self.program);
+        own.or_else(|| {
+            crate::session_name::program_start(std::slice::from_ref(&self.program), presets)
+        })
+    }
+
     /// 为什么归档的，写成字（列表、详情里）；更新的 kuaid 加的原因是 None。
     pub fn reason_text(&self) -> Option<String> {
         Some(match self.reason {
@@ -2606,6 +2636,62 @@ mod tests {
         assert!(slept("codex", true).transcript().is_some());
         assert!(slept("codex", false).transcript().is_none(), "主屏");
         assert!(slept("opencode", true).transcript().is_none(), "读不出");
+    }
+
+    #[test]
+    fn 归档的终端_备用屏上_记着会话号的才显示对话() {
+        let archived = Archived {
+            program: "claude".into(),
+            resume: Some("s1".into()),
+            full_screen: true,
+            ..Archived::default()
+        };
+        assert!(archived.transcript().is_some());
+        let main = Archived {
+            full_screen: false,
+            ..archived.clone()
+        };
+        assert!(main.transcript().is_none(), "主屏");
+        let lost = Archived {
+            resume: None,
+            ..archived.clone()
+        };
+        assert!(lost.transcript().is_none(), "没认出会话号");
+    }
+
+    #[test]
+    fn 归档继续照开它的预设_程序对不上或没记下的照程序找() {
+        let start = |command: &str| SessionStart {
+            name: "Claude B".into(),
+            command: command.into(),
+            ..SessionStart::default()
+        };
+        let info = Archived {
+            program: "claude".into(),
+            start: Some(start("KUAI_PROGRAM=claude claude-b")),
+            ..Archived::default()
+        };
+        assert_eq!(
+            info.resume_start(&[]).map(|start| start.command),
+            Some("KUAI_PROGRAM=claude claude-b".into())
+        );
+        // 开的是 shell，后来在里面运行了 Claude Code
+        let shell = Archived {
+            start: Some(start("pwsh")),
+            ..info.clone()
+        };
+        assert_eq!(
+            shell.resume_start(&[]).map(|start| start.command),
+            Some("claude".into())
+        );
+        let old = Archived {
+            start: None,
+            ..info
+        };
+        assert_eq!(
+            old.resume_start(&[]).map(|start| start.command),
+            Some("claude".into())
+        );
     }
 
     #[test]

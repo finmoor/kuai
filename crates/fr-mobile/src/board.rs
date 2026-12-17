@@ -173,6 +173,9 @@ pub struct ArchivedRow {
     pub ended: u64,
     /// 为什么归档的
     pub reason: String,
+    /// 全屏的 AI 程序存下的只有最后一屏：盖上它自己存的对话（[`Archived::transcript`]，经
+    /// [`crate::app::Core::open_term_chat`] 读）
+    pub transcript: bool,
 }
 
 /// 一个会话和按收到时倒推的时刻。
@@ -902,6 +905,7 @@ fn archived_row(info: &Archived) -> ArchivedRow {
         title,
         ended: info.ended,
         reason: info.reason_text().unwrap_or_default(),
+        transcript: info.transcript().is_some(),
     }
 }
 
