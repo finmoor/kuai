@@ -4769,5 +4769,11 @@
   "传到 {place}": "Copy to {place}",
   "传输": "Transfers",
   "这台电脑": "This computer",
-  "打开它的电脑": "The computer that opened it"
+  "打开它的电脑": "The computer that opened it",
+  "主机 kuaid 版本过旧。请更新 kuaid。": "Host kuaid is too old. Update kuaid.",
+  "未找到会话所在的目录": "Session directory not found",
+  "未找到文件": "File not found",
+  "不是主机上的本机地址": "Not a local address on the host",
+  "无法监听手机上的端口：{err}": "Cannot listen on a port on the phone: {err}",
+  "端口转发超时": "Port forwarding timed out"
 }

@@ -779,7 +779,7 @@ private fun StepItem(step: StepView, open: MutableMap<String, Boolean>) {
         is StepView.Line -> {
             val detail = step.detail
             val expanded = detail != null && open[step.key] == true
-            LineRow(step.line, expandable = detail != null, expanded = expanded) { open[step.key] = !expanded }
+            LineRow(step.line, expandable = detail != null, expanded = expanded, onTarget = fileOpener(step.line)) { open[step.key] = !expanded }
             if (expanded && detail != null) Detail(detail, step.key, open)
         }
         is StepView.Say -> Markdown(step.md, size = 14.sp, modifier = Modifier.padding(vertical = 6.dp))
@@ -811,9 +811,18 @@ private fun stepIcon(icon: StepIcon): Int = when (icon) {
     StepIcon.CIRCLE -> R.drawable.ic_circle
 }
 
-/** 过程里一步的一行：图标、做的事、对着什么，右边加减的行数、小字、牌子；能点开的带箭头。 */
+/** 步骤对着的是路径、在会话页中（能打开文件）时：点文件名打开它。 */
 @Composable
-private fun LineRow(line: LineView, expandable: Boolean, expanded: Boolean, onClick: () -> Unit) {
+private fun fileOpener(line: LineView): (() -> Unit)? {
+    val nav = LocalFileNav.current ?: return null
+    if (!line.path || line.target.isEmpty()) return null
+    return { nav.openText(line.target) }
+}
+
+/** 过程里一步的一行：图标、做的事、对着什么，右边加减的行数、小字、牌子；能点开的带箭头。`onTarget` 不为空时
+ * 对着的路径能点（打开文件），点别处照常展开。 */
+@Composable
+private fun LineRow(line: LineView, expandable: Boolean, expanded: Boolean, onTarget: (() -> Unit)? = null, onClick: () -> Unit) {
     val p = kuai
     val accent = if (line.waiting) p.waitText else p.mute
     Row(
@@ -828,15 +837,30 @@ private fun LineRow(line: LineView, expandable: Boolean, expanded: Boolean, onCl
     ) {
         if (line.busy) Spinner(14.dp) else Ico(stepIcon(line.icon), accent, size = 16.dp)
         if (line.verb.isNotEmpty()) Text(line.verb, color = accent, fontSize = 13.5.sp, maxLines = 1)
-        Text(
-            line.target,
-            color = if (line.waiting) p.waitText else p.fg,
-            fontSize = if (line.mono) 12.5.sp else 13.5.sp,
-            fontFamily = if (line.mono) FontFamily.Monospace else null,
-            maxLines = 1,
-            overflow = if (line.path) TextOverflow.StartEllipsis else TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        if (onTarget != null) {
+            // 只有文件名那一段能点，右边的空处照常展开
+            Box(Modifier.weight(1f)) {
+                Text(
+                    line.target,
+                    color = if (line.waiting) p.waitText else p.accText,
+                    fontSize = if (line.mono) 12.5.sp else 13.5.sp,
+                    fontFamily = if (line.mono) FontFamily.Monospace else null,
+                    maxLines = 1,
+                    overflow = TextOverflow.StartEllipsis,
+                    modifier = Modifier.clip(RoundedCornerShape(4.dp)).clickable(onClick = onTarget),
+                )
+            }
+        } else {
+            Text(
+                line.target,
+                color = if (line.waiting) p.waitText else p.fg,
+                fontSize = if (line.mono) 12.5.sp else 13.5.sp,
+                fontFamily = if (line.mono) FontFamily.Monospace else null,
+                maxLines = 1,
+                overflow = if (line.path) TextOverflow.StartEllipsis else TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
         if (line.added > 0u) Text("+${line.added}", color = p.green, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace)
         if (line.removed > 0u) Text("−${line.removed}", color = p.red, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace)
         if (line.note.isNotEmpty()) Text(line.note, color = p.mute, fontSize = 12.sp, maxLines = 1)
@@ -922,15 +946,31 @@ private fun FileDiff(file: FileView, header: Boolean, key: String, open: Mutable
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Ico(stepIcon(file.icon), p.mute, size = 16.dp)
-            Text(
-                file.path,
-                color = p.fg,
-                fontSize = 12.5.sp,
-                fontFamily = FontFamily.Monospace,
-                maxLines = 1,
-                overflow = TextOverflow.StartEllipsis,
-                modifier = Modifier.weight(1f),
-            )
+            val nav = LocalFileNav.current
+            // 删掉的文件没得看；能看的文件名点了打开，别处照常展开对比
+            if (nav != null && file.icon != StepIcon.FILE_MINUS) {
+                Box(Modifier.weight(1f)) {
+                    Text(
+                        file.path,
+                        color = p.accText,
+                        fontSize = 12.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.StartEllipsis,
+                        modifier = Modifier.clip(RoundedCornerShape(4.dp)).clickable { nav.openText(file.path) },
+                    )
+                }
+            } else {
+                Text(
+                    file.path,
+                    color = p.fg,
+                    fontSize = 12.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.StartEllipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
             if (file.added > 0u) Text("+${file.added}", color = p.green, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace)
             if (file.removed > 0u) Text("−${file.removed}", color = p.red, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace)
             if (file.lines.isNotEmpty()) Ico(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right, p.mute, size = 15.dp)

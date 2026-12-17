@@ -61,7 +61,7 @@ fun SelectableBlock(block: MdBlock, modifier: Modifier = Modifier, size: TextUni
     SelectionContainer(modifier) { MdBlockView(block, size = size) }
 }
 
-/** 一块：段落、标题、列表项、引用、代码块、分隔线、表格。 */
+/** 一块：段落、标题、列表项、引用、代码块、分隔线、表格、图片。 */
 @Composable
 fun MdBlockView(block: MdBlock, color: Color = kuai.fg, size: TextUnit = 15.sp) {
     val p = kuai
@@ -110,6 +110,8 @@ fun MdBlockView(block: MdBlock, color: Color = kuai.fg, size: TextUnit = 15.sp) 
         MdKind.CODE -> CodeBox(block.code)
         MdKind.RULE -> Box(Modifier.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(p.line))
         MdKind.TABLE -> MdTable(block, color, size)
+        // 查看页画出图片，对话里写成链接
+        MdKind.IMAGE -> LocalMdImage.current?.invoke(block) ?: ImageLink(block)
     }
 }
 

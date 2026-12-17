@@ -169,6 +169,22 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// 读取范围 `root` 里的 `path`（浏览、Markdown 里的相对链接点到的）。
+#[uniffi::export]
+pub fn file_at(root: String, path: String) -> FileRef {
+    FileRef {
+        full: full_of(&root, &path),
+        root,
+        path,
+    }
+}
+
+/// 读取范围的名字（浏览页的标题）。
+#[uniffi::export]
+pub fn root_label(root: String) -> String {
+    root_name(&root)
+}
+
 /// 读取范围里的相对路径接成完整路径（照范围用的斜杠）。
 pub(crate) fn full_of(root: &str, path: &str) -> String {
     if path.is_empty() {
@@ -394,7 +410,7 @@ impl From<Act> for MentionAct {
 pub struct MentionRow {
     pub file: FileRef,
     pub name: String,
-    /// 所在的目录：仓库里的相对仓库根写，仓库外的写完整路径
+    /// 所在的目录：会话所在仓库里的相对仓库根写，别处的写完整路径
     pub place: String,
     pub act: MentionAct,
     /// 最后一次出现的时刻（主机的钟，1970 年以来的毫秒数）
@@ -540,9 +556,10 @@ impl Core {
     ) -> Result<MentionsView, CoreError> {
         let conn = self.live(&host)?;
         if !conn.can(CAP_SESSION_MENTIONS) {
-            return Err(failed(tr("主机上的 Kuai 版本过旧，请先更新")));
+            return Err(failed(tr("主机 kuaid 版本过旧。请更新 kuaid。")));
         }
         let found = runtime().block_on(conn.session_mentions(&session))?;
+        let (home, _) = self.session_dirs(&host, &session);
         let files = found
             .files
             .into_iter()
@@ -551,10 +568,7 @@ impl Core {
                     Some(at) => (file.path[..at].to_string(), file.path[at + 1..].to_string()),
                     None => (String::new(), file.path.clone()),
                 };
-                let place = match (dir.is_empty(), root_name(&file.root)) {
-                    (true, root) => root,
-                    (false, root) => format!("{root}/{dir}"),
-                };
+                let place = place_of(&home, &file.root, &dir, &file.full);
                 MentionRow {
                     kind: kind_of(&name),
                     name,
@@ -875,6 +889,32 @@ impl Core {
     }
 }
 
+/// 「文件和网址」里写的所在目录：会话所在的仓库（目录）里的写相对它的（在它最上面一层的写它的名字），
+/// 别处的写完整路径。
+fn place_of(home: &str, root: &str, dir: &str, full: &str) -> String {
+    let norm = |path: &str| {
+        let path = path.replace('\\', "/");
+        let path = path.trim_end_matches('/');
+        // Windows 主机不分大小写
+        match path.as_bytes().get(1) {
+            Some(b':') => path.to_lowercase(),
+            _ => path.to_string(),
+        }
+    };
+    if !home.is_empty() && norm(home) == norm(root) {
+        return match dir.is_empty() {
+            true => root_name(root),
+            false => dir.to_string(),
+        };
+    }
+    match full.rfind(['/', '\\']) {
+        // 在根目录下：`/`、`C:\`
+        Some(at) if at == 0 || (at == 2 && full.as_bytes()[1] == b':') => full[..=at].to_string(),
+        Some(at) => full[..at].to_string(),
+        None => full.to_string(),
+    }
+}
+
 /// 读取范围的名字：最后一段（`C:\work\kuai` → `kuai`），根目录照写。
 fn root_name(root: &str) -> String {
     let trimmed = root.trim_end_matches(['/', '\\']);
@@ -927,6 +967,28 @@ async fn walk(channel: &Channel, root: &str) -> anyhow::Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 所在目录_会话仓库里的写相对的_别处写完整路径() {
+        use super::place_of;
+        assert_eq!(
+            place_of(
+                "C:\\w\\kuai",
+                "c:/w/kuai/",
+                "docs",
+                "C:\\w\\kuai\\docs\\a.md"
+            ),
+            "docs"
+        );
+        assert_eq!(place_of("/w/kuai", "/w/kuai", "", "/w/kuai/a.md"), "kuai");
+        assert_eq!(
+            place_of("/w/kuai", "/w/other", "src", "/w/other/src/a.rs"),
+            "/w/other/src"
+        );
+        assert_eq!(place_of("/w/kuai", "/tmp", "", "/tmp/a.log"), "/tmp");
+        assert_eq!(place_of("/w/kuai", "/", "", "/a.log"), "/");
+        assert_eq!(place_of("", "C:\\", "", "C:\\a.log"), "C:\\");
+    }
 
     #[test]
     fn 相对路径接到范围里() {

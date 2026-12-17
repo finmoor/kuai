@@ -137,8 +137,8 @@ internal fun ErrorLine(text: String?) {
     Text(text, color = kuai.red, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
 }
 
-/** 会话的「⋯」：查看改动（在仓库、目录里的），不自动休眠（AI 会话）、归档、结束并删除。做完关掉会话页
- * （`onGone`）；「查看改动」把会话所在的目录交给 `onChanges`。 */
+/** 会话的「⋯」：浏览文件（给了 `onBrowse` 时），查看改动（在仓库、目录里的），不自动休眠（AI 会话）、归档、
+ * 结束并删除。做完关掉会话页（`onGone`）；「查看改动」把会话所在的目录交给 `onChanges`。 */
 @Composable
 fun SessionMenu(
     core: Core,
@@ -147,6 +147,7 @@ fun SessionMenu(
     title: String,
     onDismiss: () -> Unit,
     onChanges: (String) -> Unit,
+    onBrowse: (() -> Unit)? = null,
     onGone: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -161,6 +162,9 @@ fun SessionMenu(
     }
     Sheet(onDismiss) {
         val a = actions
+        if (onBrowse != null && a != null && a.dir.isNotEmpty()) {
+            MenuRow(R.drawable.ic_folder, stringResource(R.string.browse_files), onClick = onBrowse)
+        }
         if (a != null && a.dir.isNotEmpty()) {
             MenuRow(R.drawable.ic_file_diff, stringResource(R.string.view_changes)) { onChanges(a.dir) }
         }

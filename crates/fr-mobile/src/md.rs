@@ -15,6 +15,8 @@ pub enum MdKind {
     Rule,
     /// 表格：格子在 `rows`（第一行是表头，各行格数相同），各列的对齐在 `aligns`
     Table,
+    /// 单独成段的图片：地址在 `code`，说明文字在 `spans`
+    Image,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -88,7 +90,10 @@ fn blocks(node: &Node, depth: u8, out: &mut Vec<MdBlock>) {
             .children
             .iter()
             .for_each(|child| blocks(child, depth, out)),
-        Node::Paragraph(p) => out.push(MdBlock::new(MdKind::Paragraph, spans_of(&p.children))),
+        Node::Paragraph(p) => match images_only(&p.children) {
+            Some(images) => out.extend(images),
+            None => out.push(MdBlock::new(MdKind::Paragraph, spans_of(&p.children))),
+        },
         Node::Heading(h) => out.push(MdBlock {
             level: h.depth,
             ..MdBlock::new(MdKind::Heading, spans_of(&h.children))
@@ -206,6 +211,29 @@ fn blocks(node: &Node, depth: u8, out: &mut Vec<MdBlock>) {
     }
 }
 
+/// 段落里只有图片（中间可以有空白、换行）：一张一块。
+fn images_only(children: &[Node]) -> Option<Vec<MdBlock>> {
+    let mut out = Vec::new();
+    for child in children {
+        match child {
+            Node::Image(image) => out.push(MdBlock {
+                code: image.url.clone(),
+                ..MdBlock::new(
+                    MdKind::Image,
+                    vec![MdSpan {
+                        text: image.alt.clone(),
+                        ..MdSpan::default()
+                    }],
+                )
+            }),
+            Node::Text(text) if text.value.trim().is_empty() => {}
+            Node::Break(_) => {}
+            _ => return None,
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// 行内的节点拼成样式段（相邻的同样式合成一段）。
 fn spans_of(children: &[Node]) -> Vec<MdSpan> {
     let mut out: Vec<MdSpan> = Vec::new();
@@ -264,7 +292,21 @@ fn inline(node: &Node, style: &MdSpan, out: &mut Vec<MdSpan>) {
         // 表格里常用 <br> 换行
         Node::Html(html) if is_br(&html.value) => push("\n", style),
         Node::Html(html) => push(&html.value, style),
-        Node::Image(image) => push(&image.alt, style),
+        // 夹在文字里的图片：写说明文字（没有就写地址），点了打开
+        Node::Image(image) => push(
+            match image.alt.is_empty() {
+                true => &image.url,
+                false => &image.alt,
+            },
+            &MdSpan {
+                // 包在链接里的（徽章）照链接走
+                link: match style.link.is_empty() {
+                    true => image.url.clone(),
+                    false => style.link.clone(),
+                },
+                ..style.clone()
+            },
+        ),
         Node::Strong(strong) => nested(
             MdSpan {
                 bold: true,
@@ -338,6 +380,32 @@ mod tests {
             (blocks[4].marker.as_str(), blocks[4].code.as_str()),
             ("rust", "fn a() {}")
         );
+    }
+
+    #[test]
+    fn 图片() {
+        let blocks = parse(
+            "![截图](shots/a.png)\n![](b.png)\n\n看 ![图](c.png) 和 [![徽章](d.svg)](https://e.com)\n",
+        );
+        assert_eq!(
+            blocks
+                .iter()
+                .map(|b| (b.kind.clone(), b.code.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (MdKind::Image, "shots/a.png"),
+                (MdKind::Image, "b.png"),
+                (MdKind::Paragraph, "")
+            ]
+        );
+        assert_eq!(blocks[0].spans[0].text, "截图");
+        let links: Vec<(&str, &str)> = blocks[2]
+            .spans
+            .iter()
+            .filter(|s| !s.link.is_empty())
+            .map(|s| (s.text.as_str(), s.link.as_str()))
+            .collect();
+        assert_eq!(links, [("图", "c.png"), ("徽章", "https://e.com")]);
     }
 
     #[test]

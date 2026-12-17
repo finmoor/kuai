@@ -15,12 +15,13 @@ from pathlib import Path
 ICONS = [
     "archive", "arrow-left", "arrow-right-left", "arrow-up", "bell", "bot", "brain", "camera", "check",
     "chevron-down", "chevron-right", "chevron-up", "circle", "circle-arrow-up", "circle-check", "circle-x", "clock",
-    "cloud-off", "copy", "corner-down-left", "download", "ellipsis-vertical", "external-link", "file", "file-diff",
-    "file-minus", "file-plus", "file-text", "fingerprint-pattern", "folder", "folder-search", "globe", "image", "info",
+    "cloud-off", "code", "copy", "corner-down-left", "download", "ellipsis-vertical", "external-link", "eye", "file",
+    "file-diff", "file-minus", "file-plus", "file-text", "file-x", "files", "fingerprint-pattern", "folder",
+    "folder-search", "globe", "image", "info",
     "list", "list-todo", "lock", "menu", "message-square", "monitor", "moon", "paperclip", "pen", "pencil", "play",
     "pin", "plug", "plus", "power", "refresh-cw", "route", "scan-line", "search", "server", "settings",
-    "shield", "shield-alert", "shield-check", "smartphone", "sparkles", "square", "terminal", "trash", "triangle-alert",
-    "wrench", "x", "zap",
+    "shield", "shield-alert", "shield-check", "share-2", "smartphone", "sparkles", "square", "terminal", "text-wrap",
+    "trash", "triangle-alert", "wrench", "x", "zap",
 ]
 LOGOS = {
     "claude": "claude-code.svg",

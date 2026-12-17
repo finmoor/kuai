@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- FileProvider 能交出去的只有缓存里下好的新版（见 Update.kt） -->
+<!-- FileProvider 能交出去的只有缓存里下好的新版（见 Update.kt）和要分享的文件（见 ui/Files.kt） -->
 <paths>
     <cache-path name="update" path="update/" />
+    <cache-path name="share" path="share/" />
 </paths>
