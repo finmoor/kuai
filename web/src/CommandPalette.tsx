@@ -11,7 +11,7 @@ import { Palette } from "./core/fr_web";
 import { fileIconOf, Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { activityOpen } from "./gitActivity";
-import { addRemote, fetch, pull, pushSetUpstream, stagedStashOk, stashMode } from "./gitActions";
+import { addRemote, fetch, goneBranches, pull, pushSetUpstream, stagedStashOk, stashMode, sweepGone } from "./gitActions";
 import { openCurate } from "./gitCurate";
 import { blameUrl, fileHistoryUrl } from "./gitHistory";
 import { applyFromClipboard, pickPatchFile } from "./gitPatch";
@@ -139,6 +139,7 @@ function commands(): Cmd[] {
     { id: "git.pull.rebase", name: t("拉取（变基）"), group: "Git", off: ready ?? need(hasRemote && onBranch, t("当前分支无法拉取")), run: () => void pull("rebase") },
     { id: "git.pull.ff", name: t("拉取（仅快进）"), group: "Git", off: ready ?? need(hasRemote && onBranch, t("当前分支无法拉取")), run: () => void pull("ff_only") },
     { id: "git.push.upstream", name: t("推送并设置上游…"), group: "Git", off: ready ?? need(hasRemote && onBranch, t("当前分支无法推送")), run: pushSetUpstream },
+    { id: "git.sweep", name: t("清理上游已删除的分支…"), group: "Git", off: ready ?? need(goneBranches().length > 0, t("没有上游已删除的分支")), run: () => void sweepGone() },
     { id: "git.remote.add", name: t("添加远程…"), group: "Git", off: ready, run: () => void addRemote() },
     { id: "git.compare", name: t("比较…"), group: "Git", off: offPage, run: () => go(gitUrl(repo, "/compare")) },
     { id: "git.recover", name: t("找回提交"), group: "Git", off: offPage, run: () => go(gitUrl(repo, "/recover")) },

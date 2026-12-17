@@ -209,9 +209,59 @@ fn parse_track(track: &str) -> (u32, u32, bool) {
     (ahead, behind, track == "gone")
 }
 
+/// 含有这个分支的远程分支里说哪一个，要让人一看就知道「合进去了」：先看当前分支的上游
+/// （`current`），再看主干（main、master、develop），再看发布分支（`release/` 开头），都没有
+/// 才说第一个。「远程名/HEAD」这样的指针不算。
+pub fn first_remote_branch<'a>(output: &'a str, current: Option<&str>) -> Option<&'a str> {
+    let branches = || {
+        output
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.contains('/') && !line.ends_with("/HEAD"))
+    };
+    let name = |line: &str| {
+        line.split_once('/')
+            .map_or("", |(_, name)| name)
+            .to_string()
+    };
+    let trunk = |line: &&str| ["main", "master", "develop", "dev"].contains(&name(line).as_str());
+    branches()
+        .find(|line| Some(*line) == current)
+        .or_else(|| branches().find(trunk))
+        .or_else(|| branches().find(|line| name(line).starts_with("release/")))
+        .or_else(|| branches().next())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 并入了哪个远程分支_跳过指针() {
+        assert_eq!(
+            first_remote_branch("origin\norigin/HEAD\norigin/main\n", None),
+            Some("origin/main")
+        );
+        assert_eq!(first_remote_branch("origin/HEAD\n", None), None);
+        assert_eq!(
+            first_remote_branch("origin/feat/alive\norigin/master\n", None),
+            Some("origin/master")
+        );
+        assert_eq!(
+            first_remote_branch("origin/feat/a\norigin/feat/main\n", None),
+            Some("origin/feat/a")
+        );
+        // 主干不叫 main 的仓库：先说当前分支的上游，再说发布分支
+        let out = "origin/20250411\norigin/feat/x\norigin/release/1.7.x\norigin/release/2.0\n";
+        assert_eq!(
+            first_remote_branch(out, Some("origin/release/2.0")),
+            Some("origin/release/2.0")
+        );
+        assert_eq!(
+            first_remote_branch(out, Some("origin/other")),
+            Some("origin/release/1.7.x")
+        );
+    }
 
     /// 只改了最新一条的说明（对象号不变）：版本也变，提交图、历史搜索跟着重读。
     #[test]
