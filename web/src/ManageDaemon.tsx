@@ -5,7 +5,8 @@ import { proxy_typed } from "./core/fr_web";
 import { Back } from "./Head";
 import { t, tf } from "./i18n";
 import { call, core, generation, handshake, hostName, link, narrow, tick } from "./state";
-import { attempt, Item, Popup, reason, Switch } from "./ui";
+import { attempt, confirm, fail, Item, Popup, reason, Switch } from "./ui";
+import { Disconnected } from "./conn";
 import { Icon } from "./icons";
 
 interface Line {
@@ -40,6 +41,29 @@ export function DaemonSection() {
   void tick.value;
   const host = core();
   const live = link.value.phase === "live";
+  // 重启：叫常驻进程用自己这一版重起一遍（同 `kuai daemon restart`），会话照留。页面跟着断开，自己重连。
+  // 电脑版是结束它、由转接程序再拉起；网页没有转接程序，结束了就没人拉起
+  const [restarting, setRestarting] = useState(false);
+  // 重连上了（新的那个常驻进程）：不再写「正在重启…」
+  useEffect(() => setRestarting(false), [generation.value]);
+  const restart = async () => {
+    const ok = await confirm({
+      title: tf("重启 {host} 上的常驻进程？", { host: hostName() }),
+      body: t("终端和对话会话保留，页面断开片刻后重连。"),
+      action: t("重启"),
+    });
+    if (!ok) return;
+    setRestarting(true);
+    // 办成了不回答、连接直接断（Disconnected）；回答了就是没办成
+    try {
+      await call("daemon.move", {});
+      setRestarting(false);
+    } catch (err) {
+      if (err instanceof Disconnected) return;
+      setRestarting(false);
+      fail(reason(err));
+    }
+  };
   const [status, setStatus] = useState<unknown>(null);
   const [round, setRound] = useState(0);
   const [proxy, setProxy] = useState<string | null>(null);
@@ -89,8 +113,12 @@ export function DaemonSection() {
         {/* 第一行（同电脑版）：点、「运行中」、运行了多久这些写在一行里 */}
         <div class="drow dlive">
           <span class={`dot ${live ? "ok" : "off"}`} />
-          <span class={`dst ${live ? "ok" : ""}`}>{live ? t("运行中") : t("主机未连接")}</span>
+          <span class={`dst ${live && !restarting ? "ok" : ""}`}>{restarting ? t("正在重启…") : live ? t("运行中") : t("主机未连接")}</span>
           {view.facts && <span class="dfacts">{view.facts}</span>}
+          <button class="btn sm" disabled={!live || restarting} onClick={() => void restart()}>
+            <Icon name="refresh" />
+            {t("重启…")}
+          </button>
         </div>
         {view.guarded && <p class="dwarn">{t("常驻进程经 SSH 启动，终端中无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。")}</p>}
         <div class="drow">

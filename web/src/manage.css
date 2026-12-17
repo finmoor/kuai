@@ -350,3 +350,4 @@ button.mexp:hover { background: var(--hover); color: var(--fg); }
 .mpg h2 small.cnt { padding: 0 8px; min-width: 22px; height: 20px; display: inline-grid; place-items: center; border-radius: 10px; background: var(--hover); font-size: 12px; }
 .mpg h2 .btn svg { width: 14px; height: 14px; }
 @media (max-width: 760px) { .mrow .msubn { display: none; } }
+.drow.dlive .btn.sm svg { width: 13px; height: 13px; }

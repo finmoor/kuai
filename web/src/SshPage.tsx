@@ -629,13 +629,16 @@ function HostDetail(props: { id: string }) {
 }
 
 /** 一串经过的几台：名称，下面一行小字（发起连接、跳板机、目标主机）。 */
+/** 连接路径（同电脑版 `chain`）：从发起连接的那台到目标，一台一行，中间一小段竖线；目标是蓝字。 */
 function Chain(props: { stops: [string, string][] }) {
+  const last = props.stops.length - 1;
   return (
     <div class="schain">
       {props.stops.map(([name, role], index) => (
         <>
           {index > 0 && <i class="wire" />}
-          <span class={`nd ${index === 0 ? "me" : ""}`} title={name}>
+          <span class={`nd ${index === last ? "to" : ""}`} title={name}>
+            <i class="mk" />
             <b>{name}</b>
             {role && <small>{role}</small>}
           </span>
@@ -1022,7 +1025,10 @@ function HostFormPage(props: { id?: string; group?: string }) {
     <div class="sform">
       <div class="sfm">
         <h2>
-          {narrow.value && <Back to="/ssh" />}
+          {/* 返回主机页（同电脑版标题前的 ←） */}
+          <button class="ib back2" title={t("返回")} onClick={() => go("/ssh")}>
+            <Icon name="arrowL" />
+          </button>
           {editing ? form.name || form.address : t("添加 SSH 主机")}
         </h2>
         <div class="row">
@@ -1038,37 +1044,38 @@ function HostFormPage(props: { id?: string; group?: string }) {
               onKeyDown={enter}
             />,
             undefined,
-            aliases.length > 0 && (
+            // ~/.ssh/config 里没配主机：写一句 VPS 控制台里哪一项填在这里（同电脑版）
+            aliases.length > 0 ? (
               <button class="lnk fclr" onClick={pickAlias}>
                 {t("选择 ~/.ssh/config 中的主机")}
                 <Icon name="down" />
               </button>
+            ) : (
+              <span class="fhint">{t("VPS 控制台中的公网 IP")}</span>
             ),
           )}
           {field(t("端口"), text("port", t("默认 22")), 96)}
         </div>
-        <div class="row">
-          {field(t("用户名"), text("user", userHint))}
-          {group(
-            t("登录方式"),
-            <span class="seg">
-              <button class={form.password_auth ? "on" : ""} onClick={() => set({ password_auth: true })}>
-                {t("密码")}
-              </button>
-              <button class={form.password_auth ? "" : "on"} onClick={() => set({ password_auth: false })}>
-                {t("密钥")}
-              </button>
-            </span>,
-            170,
-          )}
-        </div>
+        {/* 用户名、登录方式、密码或密钥各占一行（同电脑版） */}
+        {field(t("用户名"), text("user", userHint))}
+        {group(
+          t("登录方式"),
+          <span class="seg">
+            <button class={form.password_auth ? "on" : ""} onClick={() => set({ password_auth: true })}>
+              {t("密码")}
+            </button>
+            <button class={form.password_auth ? "" : "on"} onClick={() => set({ password_auth: false })}>
+              {t("密钥")}
+            </button>
+          </span>,
+        )}
         {form.password_auth ? (
           field(t("密码"), secretInput, undefined, clear)
         ) : (
-          <div class="row">
+          <>
             {field(t("密钥"), select("key", keyHint, view.keys))}
             {field(t("私钥口令"), secretInput, undefined, clear)}
-          </div>
+          </>
         )}
         <div class="row">
           {field(t("名称"), text("name", t("留空使用主机地址")))}
