@@ -180,7 +180,7 @@ button.mexp:hover { background: var(--hover); color: var(--fg); }
 .aitbl .pn { width: 220px; flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aitbl .pv { width: 170px; flex: none; font-size: 12.5px; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aitbl .pl { flex: 1; min-width: 0; font-size: 12.5px; }
-.aitbl .pa { flex: none; display: flex; gap: 6px; justify-content: flex-end; }
+.aitbl .pa { flex: none; min-width: 80px; display: flex; gap: 6px; justify-content: flex-end; }
 .aitbl .pa .btn svg { width: 13px; height: 13px; }
 .aitbl .trw.sub .pn { padding-left: 24px; font: 12px var(--mono); color: var(--mute); }
 .aitbl .trw.sub .pv { font-family: var(--ui); }
@@ -222,7 +222,7 @@ button.mexp:hover { background: var(--hover); color: var(--fg); }
 .wqr { width: 180px; height: 180px; align-self: center; border-radius: 8px; }
 /* 图标的全局样式给 svg 加了描边：二维码只填色 */
 .wqr rect, .wqr path { stroke: none; }
-@media (max-width: 760px) { .mweb .drow { flex-wrap: wrap; } .worigin { width: 100%; } }
+@media (max-width: 760px) { .mweb .drow.stack { flex-direction: column; align-items: stretch; gap: 8px; } .mweb .worigin { width: 100%; } }
 
 /* 连接 */
 .mi.faint .mt, .mi.faint svg { opacity: .5; } .mi:disabled { opacity: .5; pointer-events: none; }
