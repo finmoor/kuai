@@ -505,7 +505,9 @@ export type Route =
   | { page: "archive"; id?: string }
   | { page: "settings" }
   /** Git 页：`repo` 是仓库在网址里的写法（见 git.ts 的 `slugOf`）；没有是 Git 的首页（窄屏上的左栏） */
-  | { page: "git"; repo?: string; view: "changes" | "log"; commit?: string };
+  | { page: "git"; repo?: string; view: "changes" | "log"; commit?: string }
+  /** 文件页：`repo` 同 Git 页，`path` 是仓库里的文件（相对仓库根） */
+  | { page: "files"; repo?: string; path?: string };
 
 function parse(address: string): Route {
   const [full, query = ""] = address.split("?");
@@ -527,6 +529,9 @@ function parse(address: string): Route {
       // `/git/<仓库>` 本地修改，`/git/<仓库>/log` 所有提交，`/git/<仓库>/commit/<提交>` 选中一个提交
       if (parts[2] === "commit") return { page: "git", repo: parts[1], view: "log", commit: parts[3] };
       return { page: "git", repo: parts[1], view: parts[2] === "log" ? "log" : "changes" };
+    case "files":
+      // `/files/<仓库>/<文件的路径>`
+      return { page: "files", repo: parts[1], path: parts.slice(2).join("/") || undefined };
     default:
       return { page: "home" };
   }

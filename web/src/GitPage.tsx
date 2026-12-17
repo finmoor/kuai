@@ -66,6 +66,11 @@ type GitRoute = Extract<Route, { page: "git" }>;
 
 const LAST = "kuai.git.repo";
 
+/** 记下正在看的仓库（Git 页、文件页共用）。 */
+export function rememberRepo(path: string): void {
+  localStorage.setItem(LAST, path);
+}
+
 /** 上次看的仓库（路径）；没看过、不在了的是名单里的第一个。 */
 export function lastRepo(): string | null {
   const saved = localStorage.getItem(LAST);

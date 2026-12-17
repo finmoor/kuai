@@ -2521,6 +2521,7 @@ name = "fr-core"
 version = "2.19.0"
 dependencies = [
  "anyhow",
+ "encoding_rs",
  "libc",
  "notify",
  "serde",

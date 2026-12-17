@@ -57,6 +57,7 @@ pub mod tasks;
 pub mod term_colors;
 pub mod term_link;
 pub mod term_text;
+pub mod textfile;
 pub mod user_path;
 pub mod watch;
 pub mod web;

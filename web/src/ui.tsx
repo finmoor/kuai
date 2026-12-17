@@ -102,7 +102,9 @@ interface Confirm {
   body?: string;
   action: string;
   danger?: boolean;
-  done: (ok: boolean) => void;
+  /** 第三个按钮（在「取消」和 `action` 之间）：点它结果是 "alt" */
+  alt?: string;
+  done: (ok: boolean | "alt") => void;
 }
 
 interface Input {
@@ -161,11 +163,18 @@ const modal = signal<Confirm | Input | Choose | Form | null>(null);
 /** 打开一个对话框。上一件事的出错提示收掉：带原话的那种高，会盖住对话框的按钮；能撤销的留着。 */
 function open(next: Confirm | Input | Choose | Form): void {
   if (notice.value && !notice.value.action) notice.value = null;
+  // 右键菜单（拖放、快捷键打开对话框时可能还开着）一起收掉
+  context.value = null;
   modal.value = next;
 }
 
 /** 问一句「确定吗」。 */
-export function confirm(ask: Omit<Confirm, "kind" | "done">): Promise<boolean> {
+export function confirm(ask: Omit<Confirm, "kind" | "done" | "alt">): Promise<boolean> {
+  return new Promise((done) => open({ kind: "confirm", ...ask, done: (ok) => done(ok === true) }));
+}
+
+/** 问一句，三个按钮：取消是 false，`action` 是 true，`alt` 是 "alt"。 */
+export function confirmAlt(ask: Omit<Confirm, "kind" | "done"> & { alt: string }): Promise<boolean | "alt"> {
   return new Promise((done) => open({ kind: "confirm", ...ask, done }));
 }
 
@@ -325,6 +334,17 @@ export function Modal() {
         <button class="btn" onClick={close}>
           {t("取消")}
         </button>
+        {now.kind === "confirm" && now.alt && (
+          <button
+            class="btn"
+            onClick={() => {
+              modal.value = null;
+              now.done("alt");
+            }}
+          >
+            {now.alt}
+          </button>
+        )}
         <button class={`btn ${danger ? "dgr" : "pri"}`} disabled={problem !== null} onClick={ok}>
           {now.action}
         </button>

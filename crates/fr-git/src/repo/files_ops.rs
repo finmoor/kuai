@@ -30,37 +30,7 @@ const UPLOAD_MAX: usize = 5000;
 /// 比这大的文件，下载到本机打开之前先问一下
 const OPEN_ASK: u64 = 200 << 20;
 
-/// 文件名、目录名里不能有的字符（Windows 上建不出来，传到本机也会出问题）。
-const BAD_CHARS: [char; 8] = ['\\', ':', '*', '?', '"', '<', '>', '|'];
-
-/// 名字合不合规矩；不合时返回给用户看的说明。`nested` 为真时可以用 `/` 带上目录。
-pub(super) fn name_error(name: &str, nested: bool) -> Option<String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Some(tr("请填写名称").into());
-    }
-    if !nested && name.contains('/') {
-        return Some(tr("名称中不能包含 /").into());
-    }
-    if let Some(bad) = name
-        .chars()
-        .find(|c| BAD_CHARS.contains(c) || c.is_control())
-    {
-        return Some(tf!("名称中不能包含 {bad}", bad));
-    }
-    for part in name.split('/') {
-        if part.is_empty() || part == "." || part == ".." {
-            return Some(tr("名称无效").into());
-        }
-        if part.ends_with(' ') || part.ends_with('.') || part.starts_with(' ') {
-            return Some(tr("名称的首尾不能是空格，末尾不能是句点").into());
-        }
-        if fr_core::files::is_git_name(part) {
-            return Some(tr("不能使用 Git 保留名称 .git").into());
-        }
-    }
-    None
-}
+pub(super) use fr_core::textfile::name_error;
 
 /// 计划里哪些文件主机上已经有了（相对 `dir` 的路径，按计划的顺序）。从 `dir` 往下逐层列目录，
 /// 只进计划里有、主机上也有的目录；同名比较不分大小写（Windows 主机上本来就不分，宁可多报）。

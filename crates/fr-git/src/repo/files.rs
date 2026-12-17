@@ -31,127 +31,11 @@ use gpui_kit::*;
 use super::{Page, RepoView};
 pub(crate) use fr_ui::copies::{copies_dir, local_file_name, modified, same_version};
 
-/// 这么大以内的文件在编辑器里打开
-pub(super) const TEXT_LIMIT: u64 = 2 << 20;
-/// 这么大以内的图片直接显示
-pub(super) const IMAGE_LIMIT: u64 = 20 << 20;
-/// 过滤时最多列这么多个文件
-const MATCH_MAX: usize = 300;
-/// 开头这么多字节里有 NUL 就当成二进制
-const SNIFF: usize = 8000;
-
-/// 文件的编码。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Encoding {
-    Utf8,
-    Gb18030,
-    Utf16Le,
-    Utf16Be,
-}
-
-impl Encoding {
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Encoding::Utf8 => "UTF-8",
-            Encoding::Gb18030 => "GB18030",
-            Encoding::Utf16Le => "UTF-16 LE",
-            Encoding::Utf16Be => "UTF-16 BE",
-        }
-    }
-}
-
-/// 解出来的文字，和写回去要用的那几样。
-#[derive(Debug, PartialEq)]
-pub(super) struct Decoded {
-    /// 换行统一成 `\n`
-    pub(crate) text: String,
-    pub(crate) encoding: Encoding,
-    /// 开头有 BOM（写回去时照样带上）
-    pub(crate) bom: bool,
-    /// 换行是 CRLF（两种混着的按多的算）
-    pub(crate) crlf: bool,
-    /// 不能编辑的原因：写回去得不到原来的字节
-    pub(crate) readonly: Option<&'static str>,
-}
-
-/// 把文件内容变成能编辑的文字；`None` 是二进制文件。
-pub(super) fn decode(bytes: &[u8]) -> Option<Decoded> {
-    let (encoding, body, bom) = if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        (Encoding::Utf8, rest, true)
-    } else if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        (Encoding::Utf16Le, rest, true)
-    } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        (Encoding::Utf16Be, rest, true)
-    } else {
-        (Encoding::Utf8, bytes, false)
-    };
-    let mut readonly = None;
-    let (text, encoding) = match encoding {
-        Encoding::Utf16Le | Encoding::Utf16Be => {
-            let decoder = match encoding {
-                Encoding::Utf16Le => encoding_rs::UTF_16LE,
-                _ => encoding_rs::UTF_16BE,
-            };
-            let (text, _) = decoder.decode_without_bom_handling(body);
-            // 编码库写不出 UTF-16
-            readonly = Some(tr("UTF-16 文件只读。"));
-            (text.into_owned(), encoding)
-        }
-        _ => {
-            if body[..body.len().min(SNIFF)].contains(&0) {
-                return None;
-            }
-            match std::str::from_utf8(body) {
-                Ok(text) => (text.to_string(), Encoding::Utf8),
-                Err(_) => {
-                    let (text, _, bad) = encoding_rs::GB18030.decode(body);
-                    // 解出来再编回去和原来一样才让改：不然没动过的地方也会被写坏
-                    let (back, _, lossy) = encoding_rs::GB18030.encode(&text);
-                    if bad || lossy || back.as_ref() != body {
-                        readonly = Some(tr("无法识别文件编码，文件只读。"));
-                    }
-                    (text.into_owned(), Encoding::Gb18030)
-                }
-            }
-        }
-    };
-    let crlf_count = text.matches("\r\n").count();
-    let crlf = crlf_count > 0 && crlf_count * 2 >= text.matches('\n').count();
-    Some(Decoded {
-        text: if crlf_count > 0 {
-            text.replace("\r\n", "\n")
-        } else {
-            text
-        },
-        encoding,
-        bom,
-        crlf,
-        readonly,
-    })
-}
-
-/// 把编辑器里的文字变回要写进文件的字节。读进来时换行已经统一成 `\n`，但粘贴进来的文字（Windows
-/// 剪贴板里一般是 `\r\n`）编辑器不改：先统一成 `\n`，不然 CRLF 文件里会写出 `\r\r\n`、LF 文件里
-/// 混进 `\r\n`。
-pub(super) fn encode(text: &str, encoding: Encoding, bom: bool, crlf: bool) -> Vec<u8> {
-    let text = match (crlf, text.contains("\r\n")) {
-        (true, _) => std::borrow::Cow::Owned(text.replace("\r\n", "\n").replace('\n', "\r\n")),
-        (false, true) => std::borrow::Cow::Owned(text.replace("\r\n", "\n")),
-        (false, false) => std::borrow::Cow::Borrowed(text),
-    };
-    let mut bytes = Vec::with_capacity(text.len() + 3);
-    match encoding {
-        Encoding::Gb18030 => bytes.extend_from_slice(&encoding_rs::GB18030.encode(&text).0),
-        // UTF-16 的文件是只读的，走不到这里；真走到了按 UTF-8 写
-        _ => {
-            if bom {
-                bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-            }
-            bytes.extend_from_slice(text.as_bytes());
-        }
-    }
-    bytes
-}
+// 编码和换行、扩展名、名字和过滤的规矩在 fr-core（和网页端共用）
+pub(super) use fr_core::textfile::{
+    Encoding, IMAGE_LIMIT, TEXT_LIMIT, decode, encode, extension, split,
+};
+use fr_core::textfile::{ImageKind, MATCH_MAX, match_rank};
 
 /// 按扩展名分：在编辑器里打开、当图片显示，还是不在这里显示。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -162,50 +46,20 @@ pub(super) enum Class {
     Opaque(&'static str),
 }
 
-pub(super) fn extension(path: &str) -> String {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => ext.to_lowercase(),
-        _ => String::new(),
-    }
-}
-
 pub(super) fn classify(path: &str) -> Class {
-    match extension(path).as_str() {
-        "png" => Class::Image(ImageFormat::Png),
-        "jpg" | "jpeg" => Class::Image(ImageFormat::Jpeg),
-        "gif" => Class::Image(ImageFormat::Gif),
-        "webp" => Class::Image(ImageFormat::Webp),
-        "svg" => Class::Image(ImageFormat::Svg),
-        "bmp" => Class::Image(ImageFormat::Bmp),
-        "ico" => Class::Image(ImageFormat::Ico),
-        "pdf" => Class::Opaque(tr("PDF 文档")),
-        "doc" | "docx" | "rtf" | "odt" | "wps" => Class::Opaque(tr("Word 文档")),
-        "xls" | "xlsx" | "xlsm" | "ods" | "et" => Class::Opaque(tr("Excel 表格")),
-        "ppt" | "pptx" | "odp" | "dps" => Class::Opaque(tr("PowerPoint 演示文稿")),
-        "mp4" | "mov" | "mkv" | "avi" | "webm" | "flv" | "wmv" | "m4v" | "ts" if is_video(path) => {
-            Class::Opaque(tr("视频"))
-        }
-        "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "opus" | "wma" => {
-            Class::Opaque(tr("音频"))
-        }
-        "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "xz" | "bz2" | "zst" | "jar" | "war"
-        | "whl" | "deb" | "rpm" | "apk" | "iso" | "dmg" => Class::Opaque(tr("压缩包")),
-        "ttf" | "otf" | "woff" | "woff2" | "eot" => Class::Opaque(tr("字体")),
-        "tif" | "tiff" | "psd" | "ai" | "heic" | "avif" | "raw" | "sketch" | "fig" => {
-            Class::Opaque(tr("图片"))
-        }
-        "exe" | "dll" | "so" | "dylib" | "bin" | "o" | "a" | "lib" | "obj" | "class" | "pyc"
-        | "wasm" | "db" | "sqlite" | "sqlite3" | "pdb" | "rlib" | "rmeta" => {
-            Class::Opaque(tr("二进制文件"))
-        }
-        _ => Class::Text,
+    match fr_core::textfile::classify(path) {
+        fr_core::textfile::Class::Text => Class::Text,
+        fr_core::textfile::Class::Opaque(kind) => Class::Opaque(kind),
+        fr_core::textfile::Class::Image(kind) => Class::Image(match kind {
+            ImageKind::Png => ImageFormat::Png,
+            ImageKind::Jpeg => ImageFormat::Jpeg,
+            ImageKind::Gif => ImageFormat::Gif,
+            ImageKind::Webp => ImageFormat::Webp,
+            ImageKind::Svg => ImageFormat::Svg,
+            ImageKind::Bmp => ImageFormat::Bmp,
+            ImageKind::Ico => ImageFormat::Ico,
+        }),
     }
-}
-
-/// `.ts` 多半是 TypeScript，不是视频；别的视频扩展名没有歧义。
-fn is_video(path: &str) -> bool {
-    extension(path) != "ts"
 }
 
 /// 语法高亮用的语言名（组件库认的），和状态栏里显示的名字。
@@ -758,25 +612,6 @@ impl Files {
 
 /// 树里一行是不是子仓库、算不算被忽略：`repo` 是子仓库的目录，`inherited` 是上面的目录被忽略了，
 /// `listed` 是它自己在被忽略的清单里。子仓库自己不算被忽略，下面的行也就不跟着变淡。
-/// 过滤框里的字对得上这个路径（小写）时是第几档：0 名字里有整段字，1 路径里有整段字，2 按斜杠、
-/// 空格拆开的几段依次出现在路径里（`docs/design/reliab` 对得上
-/// `docs/design/reliability/design-demos/reliability.html`，中间的目录可以不写）。对不上是 None。
-fn match_rank(path: &str, needle: &str, parts: &[&str]) -> Option<u8> {
-    let name = split(path).1;
-    if name.contains(needle) {
-        return Some(0);
-    }
-    if path.contains(needle) {
-        return Some(1);
-    }
-    let mut from = 0;
-    for part in parts {
-        let at = path[from..].find(part)?;
-        from += at + part.len();
-    }
-    (!parts.is_empty()).then_some(2)
-}
-
 /// 过滤框里的字筛出来的行。`files` 是排好序的仓库文件（`ls-files` 给的，连同子仓库里的），
 /// `shown` 是树里现在列着的行：里面 `files` 没有的文件也算（被忽略的，显示被忽略的文件时）。按
 /// [`match_rank`] 的档排，最多 [`MATCH_MAX`] 行。反斜杠当斜杠（Windows 上的写法）。
@@ -825,11 +660,6 @@ fn filter_rows(files: &[String], shown: Vec<TreeRow>, needle: &str) -> Vec<TreeR
 
 fn tree_flags(repo: bool, inherited: bool, listed: bool) -> (bool, bool) {
     (repo, !repo && (inherited || listed))
-}
-
-/// 拆成所在的目录和名字。
-pub(super) fn split(path: &str) -> (&str, &str) {
-    path.rsplit_once('/').unwrap_or(("", path))
 }
 
 pub(super) fn join(dir: &str, name: &str) -> String {
