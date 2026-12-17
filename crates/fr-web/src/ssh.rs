@@ -1344,7 +1344,25 @@ impl Board {
             .into_iter()
             .find(|text| !text.is_empty())
             .map_or_else(|| tr("目标主机").to_string(), str::to_string);
-        stops.push([target, tr("目标主机").to_string()]);
+        // 说明写 `用户名@地址[:端口]`（同电脑版），地址没填就空着，不再写一遍「目标主机」
+        let address = form.address.trim();
+        let note = match address.is_empty() {
+            true => String::new(),
+            false => {
+                let user = form.user.trim();
+                let port = form.port.trim();
+                let mut note = match user.is_empty() {
+                    true => address.to_string(),
+                    false => format!("{user}@{address}"),
+                };
+                if !port.is_empty() && port != "22" {
+                    note.push(':');
+                    note.push_str(port);
+                }
+                note
+            }
+        };
+        stops.push([target, note]);
         stops
     }
 

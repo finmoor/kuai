@@ -165,7 +165,8 @@ pub fn browser_name(user_agent: &str) -> String {
         .join(" · ")
 }
 
-/// 网页连上来以后能调用的方法：只放网页用得到的。升级和关闭常驻进程、到别处的原始中转都不在里面；
+/// 网页连上来以后能调用的方法：只放网页用得到的。升级（换成别的程序）和关闭常驻进程、到别处的原始中转都
+/// 不在里面；重启（`daemon.move`，用它自己这一版重起、会话照留）在：和在终端里敲 `kuai daemon restart` 一样；
 /// 密码、私钥只写不读（SSH 页、「管理此主机」的连接：能存、能删、能用，读不出来：不放读私钥；导入时
 /// 留在 kuaid、导出不带，见 [`params_allowed`]）。能开终端就等于有这个账号的权限，这张表不是沙箱，
 /// 只是不把凭据和中转直接交给一个网页。
@@ -177,6 +178,7 @@ pub fn method_allowed(method: &str) -> bool {
         "answer",
         "daemon.info",
         "daemon.status",
+        "daemon.move",
         "events.subscribe",
         "dir.list",
         "quota.get",
@@ -380,6 +382,7 @@ mod tests {
             "phone.remove",
             "ssh.pair.start",
             "ssh.phone.list",
+            "daemon.move",
         ] {
             assert!(method_allowed(method), "{method}");
         }

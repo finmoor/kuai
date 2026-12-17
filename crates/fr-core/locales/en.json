@@ -2290,6 +2290,7 @@
   "登录时启动": "Start when I sign in",
   "此主机无终端。": "No terminals on this host. ",
   "重启 {host} 上的常驻进程？": "Restart the daemon on {host}?",
+  "终端和对话会话保留，页面断开片刻后重连。": "Terminals and chat sessions are kept. This page will reconnect shortly.",
   "重启…": "Restart…",
   "常驻进程|标题": "Daemon",
   "指定模型时使用 {command}，完成即退出，输出保留在终端。": "Selecting a model uses {command}. It exits when finished and leaves its output in the terminal.",
