@@ -12,6 +12,7 @@
 use std::collections::HashSet;
 
 use fr_core::i18n::tr;
+use fr_core::palette::{self, Group, parse, score, tokens};
 use fr_core::tf;
 use fr_git::repo::{FileAction, PaletteRef, RefAction, RefKind, RepoView};
 use fr_ui::app_state::AppState;
@@ -22,11 +23,6 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-
-/// 一组里先列几个
-const GROUP_SHOWN: usize = 5;
-/// 展开、或者只看这一组时最多列几个
-const GROUP_MAX: usize = 60;
 
 /// 面板里选中了什么。
 #[derive(Clone)]
@@ -53,25 +49,6 @@ pub struct CommandRow {
     pub why_not: Option<SharedString>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Group {
-    Repos,
-    Commands,
-    Refs,
-    Files,
-}
-
-impl Group {
-    fn title(self) -> &'static str {
-        match self {
-            Group::Repos => tr("仓库"),
-            Group::Commands => tr("命令"),
-            Group::Refs => tr("分支和标签"),
-            Group::Files => tr("文件"),
-        }
-    }
-}
-
 /// 只看哪一组；None 是全部。
 type Scope = Option<Group>;
 
@@ -80,7 +57,7 @@ enum Files {
     /// 还没读（输入了字、或者只看文件时才读）
     Idle,
     Loading,
-    /// 第二项：文件太多，只读了前面的（[`fr_git::repo::FILES_MAX`]）
+    /// 第二项：文件太多，只读了前面的（[`palette::FILES_MAX`]）
     Ready(Vec<SharedString>, bool),
     Failed(SharedString),
 }
@@ -164,37 +141,6 @@ pub fn show(palette: Entity<Palette>, window: &mut Window, cx: &mut App) {
             })
             .child(palette.clone())
     });
-}
-
-/// 输入的字拆成几段（小写），每段都要出现。
-fn tokens(query: &str) -> Vec<String> {
-    query
-        .split_whitespace()
-        .map(|part| part.to_lowercase())
-        .collect()
-}
-
-/// 这句话里是不是每段都有；有的话给个分，小的排前面：名字开头就对上的最前，其次是出现得早的。
-fn score(text: &str, tokens: &[String]) -> Option<usize> {
-    let lower = text.to_lowercase();
-    let mut total = 0;
-    for token in tokens {
-        total += lower.find(token.as_str())?;
-    }
-    Some(total)
-}
-
-/// 输入框里的字拆成范围和要找的字：`>` 只看命令，`@` 只看分支和标签，`/` 只看文件。
-fn parse(raw: &str, picked: Scope) -> (Scope, String) {
-    let trimmed = raw.trim_start();
-    let mut chars = trimmed.chars();
-    let scope = match chars.next() {
-        Some('>') | Some('＞') => Some(Group::Commands),
-        Some('@') => Some(Group::Refs),
-        Some('/') => Some(Group::Files),
-        _ => return (picked, trimmed.trim().to_string()),
-    };
-    (scope, chars.as_str().trim().to_string())
 }
 
 impl Palette {
@@ -310,46 +256,23 @@ impl Palette {
 
     /// 匹配的命令。没输入字时：最近用过的在前，再是别的能用的。输入了字：能用的在前，按对得多准排。
     fn command_items(&self, tokens: &[String]) -> Vec<Item> {
-        let recent_rank = |id: &str| {
-            self.recent
-                .iter()
-                .position(|recent| recent == id)
-                .unwrap_or(usize::MAX)
-        };
-        let mut found: Vec<(usize, usize)> = self
-            .commands
-            .iter()
-            .enumerate()
-            .filter_map(|(ix, command)| {
-                let text = format!("{} {}", command.name, command.group);
-                Some((ix, score(&text, tokens)?))
+        let keys: Vec<palette::CommandKey> = (self.commands.iter())
+            .map(|command| palette::CommandKey {
+                name: &command.name,
+                group: &command.group,
+                off: command.why_not.is_some(),
+                recent: self.recent.iter().position(|recent| *recent == command.id),
             })
             .collect();
-        found.sort_by_key(|(ix, rank)| {
-            let command = &self.commands[*ix];
-            (
-                command.why_not.is_some(),
-                recent_rank(&command.id),
-                // 名字里对上的排在只有分组名对上的前面
-                score(&command.name, tokens).is_none(),
-                *rank,
-                *ix,
-            )
-        });
-        found.into_iter().map(|(ix, _)| Item::Command(ix)).collect()
+        (palette::rank_commands(&keys, tokens).into_iter())
+            .map(Item::Command)
+            .collect()
     }
 
     fn ref_items(&self, tokens: &[String]) -> Vec<Item> {
-        let mut found: Vec<(&PaletteRef, usize)> = self
-            .refs
-            .iter()
-            .filter_map(|r| Some((r, score(&r.name, tokens)?)))
-            .collect();
-        // 稳定排序：原来的先后（当前分支、本地、远程、标签）在同分时留着
-        found.sort_by_key(|(_, rank)| *rank);
-        found
-            .into_iter()
-            .map(|(r, _)| Item::Ref(r.clone()))
+        let names: Vec<&str> = self.refs.iter().map(|r| r.name.as_str()).collect();
+        (palette::rank_refs(&names, tokens).into_iter())
+            .map(|ix| Item::Ref(self.refs[ix].clone()))
             .collect()
     }
 
@@ -358,19 +281,8 @@ impl Palette {
         let Files::Ready(files, _) = &self.files else {
             return Vec::new();
         };
-        let mut found: Vec<(&SharedString, (bool, usize))> = files
-            .iter()
-            .filter_map(|path| {
-                let rank = score(path, tokens)?;
-                let name = path.rsplit('/').next().unwrap_or(path);
-                Some((path, (score(name, tokens).is_none(), rank)))
-            })
-            .collect();
-        found.sort_by_key(|(_, rank)| *rank);
-        found
-            .into_iter()
-            .take(GROUP_MAX * 4)
-            .map(|(path, _)| Item::File(path.clone()))
+        (palette::rank_files(files, tokens).into_iter())
+            .map(|ix| Item::File(files[ix].clone()))
             .collect()
     }
 
@@ -378,38 +290,20 @@ impl Palette {
     fn lines(&self, cx: &App) -> Vec<Line> {
         let (scope, query) = self.query(cx);
         let tokens = tokens(&query);
-        let typed = !tokens.is_empty();
-        let mut lines = Vec::new();
-        let mut push = |group: Group, items: Vec<Item>| {
-            if items.is_empty() {
-                return;
-            }
-            let limit = match scope == Some(group) || self.expanded.contains(&group) {
-                true => GROUP_MAX,
-                false => GROUP_SHOWN,
-            };
-            let total = items.len();
-            lines.push(Line::Header(group, total));
-            lines.extend(items.into_iter().take(limit).map(Line::Item));
-            if total > limit && limit < GROUP_MAX {
-                lines.push(Line::Item(Item::More(group, total - limit)));
-            }
-        };
-        let wants = |group: Group| scope.is_none_or(|only| only == group);
-        if wants(Group::Repos) {
-            push(Group::Repos, self.repo_items(&tokens, cx));
-        }
-        if wants(Group::Commands) {
-            push(Group::Commands, self.command_items(&tokens));
-        }
-        // 分支、文件：输入了字，或者指明只看这一组时才列
-        if wants(Group::Refs) && (typed || scope == Some(Group::Refs)) {
-            push(Group::Refs, self.ref_items(&tokens));
-        }
-        if wants(Group::Files) && (typed || scope == Some(Group::Files)) {
-            push(Group::Files, self.file_items(&tokens));
-        }
-        lines
+        let expanded: Vec<Group> = self.expanded.iter().copied().collect();
+        palette::layout(scope, !tokens.is_empty(), &expanded, |group| match group {
+            Group::Repos => self.repo_items(&tokens, cx),
+            Group::Commands => self.command_items(&tokens),
+            Group::Refs => self.ref_items(&tokens),
+            Group::Files => self.file_items(&tokens),
+        })
+        .into_iter()
+        .map(|line| match line {
+            palette::Line::Header { group, total } => Line::Header(group, total),
+            palette::Line::Item { item, .. } => Line::Item(item),
+            palette::Line::More { group, more } => Line::Item(Item::More(group, more)),
+        })
+        .collect()
     }
 
     /// 能选的那些行。
@@ -864,7 +758,7 @@ impl Render for Palette {
             (true, Files::Ready(_, true), _) if !query.is_empty() => Some(
                 tf!(
                     "没有匹配的结果。文件太多，只搜索了前 {n} 个，请输入更具体的路径。",
-                    n = fr_git::repo::FILES_MAX
+                    n = palette::FILES_MAX
                 )
                 .into(),
             ),
@@ -913,47 +807,5 @@ impl Render for Palette {
                 .text_xs()
                 .text_color(muted),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Group, parse, score, tokens};
-
-    #[test]
-    fn 开头的符号定范围() {
-        assert_eq!(
-            parse(">  fetch", None),
-            (Some(Group::Commands), "fetch".into())
-        );
-        assert_eq!(parse("@main", None), (Some(Group::Refs), "main".into()));
-        assert_eq!(
-            parse("/src/a.rs", None),
-            (Some(Group::Files), "src/a.rs".into())
-        );
-        assert_eq!(parse(" kuai ", None), (None, "kuai".into()));
-        // 点了范围、输入框里没有符号：照点的；有符号的以符号为准
-        assert_eq!(
-            parse("x", Some(Group::Repos)),
-            (Some(Group::Repos), "x".into())
-        );
-        assert_eq!(
-            parse("@x", Some(Group::Repos)),
-            (Some(Group::Refs), "x".into())
-        );
-        assert_eq!(parse("", None), (None, String::new()));
-    }
-
-    #[test]
-    fn 每一段都要出现() {
-        let t = tokens("Login  UI");
-        assert_eq!(t, ["login", "ui"]);
-        assert!(score("feature/login-ui", &t).is_some());
-        assert!(score("feature/login", &t).is_none());
-        // 没输入字：都算匹配
-        assert_eq!(score("anything", &[]), Some(0));
-        // 出现得早的分小
-        let one = tokens("main");
-        assert!(score("main", &one) < score("origin/main", &one));
     }
 }
