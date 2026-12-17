@@ -829,6 +829,7 @@ interface Commit {
   author_email: string;
   author_time: number;
   committer: string;
+  committer_email: string;
   committer_time: number;
   message: string;
 }
@@ -904,6 +905,13 @@ export function Detail(props: { path: string; row: DetailRow; focus?: string }) 
           <b>{subject}</b>
           {body && <pre>{body}</pre>}
         </div>
+        {/* 提交者和作者不同（改写过历史、别人代提交）时写出来（同电脑版） */}
+        {commit && (commit.committer !== commit.author || commit.committer_time !== commit.author_time) && (
+          <div class="kv">
+            <span class="k1">{t("提交者")}</span>
+            <span class="v txt">{`${commit.committer} <${commit.committer_email}> · ${stamp(commit.committer_time)}`}</span>
+          </div>
+        )}
         <div class="kv">
           <span class="k1">{t("哈希")}</span>
           <button

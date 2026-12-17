@@ -781,3 +781,4 @@ input.field.mono { font-family: var(--mono); }
 .tt .tg.on { background: var(--acc); border-color: var(--acc); color: #fff; }
 .tt .c-ch .pill { background: var(--acc); color: #fff; }
 .tt-row .c-act .ib { opacity: 1; color: var(--mute); }
+.kv .v.txt { font-family: inherit; }

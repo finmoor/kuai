@@ -45,7 +45,13 @@ import {
   type StashRow,
 } from "./gitState";
 import {
+  addRemote,
   checkoutBranch,
+  stagedStashOk,
+  stashMode,
+  upstreamRemote,
+  editRemoteUrl,
+  removeRemote,
   checkoutCommit,
   checkoutRemote,
   currentName,
@@ -154,8 +160,13 @@ function remoteMenu(remote: RemoteNode): MenuEntry[] {
   return [
     { text: tf("从 {remote} 获取", { remote: remote.name }), icon: "dn", run: () => fetch({ remote: remote.name }) },
     { sep: true },
+    { text: tf("修改 {remote} 的地址…", { remote: remote.name }), icon: "pen", run: () => void editRemoteUrl(remote.name) },
+    { text: tf("删除远程 {remote}…", { remote: remote.name }), icon: "trash", danger: true, run: () => void removeRemote(remote.name) },
+    { sep: true },
     { text: t("复制远程名称"), icon: "copy", run: () => copy(remote.name) },
     ...(remote.url ? [{ text: t("复制远程地址"), run: () => copy(remote.url!) } as MenuEntry] : []),
+    { sep: true },
+    { text: t("添加远程…"), icon: "plus", run: () => void addRemote() },
   ];
 }
 
@@ -415,8 +426,16 @@ export function GitSide(props: { at: GitRoute }) {
             <Section id="branches" title={t("分支|分组")} count={view.branch_total} shut={shut} toggle={toggle}>
               <Tree nodes={view.branches} depth={0} scope="b" remote={false} repo={path} shut={shut} toggle={toggle} filtering={filtering} />
             </Section>
-            {view.remotes.length > 0 && (
-              <Section id="remotes" title={t("远程|分组")} count={view.remotes.length} shut={shut} toggle={toggle}>
+            {/* 没有远程也列这一组：右键可以添加（同电脑版） */}
+            {(view.remotes.length > 0 || !filtering) && (
+              <Section
+                id="remotes"
+                title={t("远程|分组")}
+                count={view.remotes.length}
+                shut={shut}
+                toggle={toggle}
+                menu={() => [{ text: t("添加远程…"), icon: "plus", run: () => void addRemote() }]}
+              >
                 {view.remotes.map((remote) => {
                   const key = `r:${remote.name}`;
                   const closed = !filtering && shut(key);
@@ -649,6 +668,20 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
           <>
             <Item text={t("获取全部远程")} onClick={() => (close(), fetch())} />
             <Item text={t("获取，并清理远程已删除的分支（--prune）")} onClick={() => (close(), fetch({ prune: true }))} />
+            {/* 同电脑版：当前分支的上游、选一个远程（只有一个远程时和「获取全部」一样，不列） */}
+            {upstreamRemote() ? (
+              <Item text={tf("获取当前分支的上游（{remote}）", { remote: upstreamRemote()! })} onClick={() => (close(), fetch({ remote: upstreamRemote()! }))} />
+            ) : (
+              <Item text={t("获取当前分支的上游")} disabled onClick={() => {}} />
+            )}
+            {(refs.value?.remotes.length ?? 0) > 1 && (
+              <>
+                <div class="psep" />
+                {refs.value!.remotes.map((one) => (
+                  <Item key={one.name} text={tf("从 {remote} 获取", { remote: one.name })} onClick={() => (close(), fetch({ remote: one.name }))} />
+                ))}
+              </>
+            )}
           </>
         )}
       </Split>
@@ -686,6 +719,18 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
         {(close) => (
           <>
             <Item text={t("贮藏…")} onClick={() => (close(), void stashPush())} />
+            {/* 同电脑版：按暂存状态贮藏；没有已暂存的改动时和普通贮藏一样，不列 */}
+            {(changes.value?.staged_total ?? 0) > 0 && (
+              <>
+                <Item
+                  text={t("仅贮藏已暂存的改动…")}
+                  disabled={!stagedStashOk()}
+                  note={stagedStashOk() ? undefined : t("需要 git 2.35")}
+                  onClick={() => (close(), void stashMode("staged"))}
+                />
+                <Item text={t("贮藏并保留已暂存改动…")} onClick={() => (close(), void stashMode("keep_index"))} />
+              </>
+            )}
             {stashes.length > 0 && (
               <Item text={t("弹出最近的贮藏…")} onClick={() => (close(), void stashPop(stashes[0], true))} />
             )}
