@@ -13,7 +13,11 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   if (node instanceof HTMLImageElement) {
     // 回答里的外链图不自动加载（会把访问记录漏给外面）
     const source = node.getAttribute("src") ?? "";
-    if (!source.startsWith("data:") && !source.startsWith("blob:")) {
+    if (local && source && !/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(source)) {
+      // 仓库里的图片（文件页的预览）：地址先收着，由界面读出来再填
+      node.setAttribute("data-src", source);
+      node.removeAttribute("src");
+    } else if (!source.startsWith("data:") && !source.startsWith("blob:")) {
       const link = document.createElement("a");
       link.href = source;
       link.textContent = node.alt || source;
@@ -25,14 +29,30 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
 });
 
 const cache = new Map<string, string>();
+/** 正在排的是仓库里的文件：相对地址的图片留着（见上面的钩子） */
+let local = false;
+
+function clean(text: string): string {
+  return DOMPurify.sanitize(marked.parse(text, { async: false }), {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ["style", "form", "input", "button", "textarea", "select", "iframe"],
+  });
+}
+
+/** 仓库里的 Markdown 文件：相对地址的图片变成 `<img data-src>`，别的同 [`markdown`]。 */
+export function markdownFile(text: string): string {
+  local = true;
+  try {
+    return clean(text);
+  } finally {
+    local = false;
+  }
+}
 
 export function markdown(text: string): string {
   const known = cache.get(text);
   if (known !== undefined) return known;
-  const html = DOMPurify.sanitize(marked.parse(text, { async: false }), {
-    USE_PROFILES: { html: true },
-    FORBID_TAGS: ["style", "form", "input", "button", "textarea", "select", "iframe"],
-  });
+  const html = clean(text);
   // 正在写的回答每来几个字就重排一次：只记最近的，免得越攒越多
   if (cache.size > 400) cache.clear();
   cache.set(text, html);

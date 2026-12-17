@@ -4757,5 +4757,13 @@
   "程序的配置目录（CLAUDE_CONFIG_DIR、CODEX_HOME）；空字符串表示使用默认目录": "Config directory of the program (CLAUDE_CONFIG_DIR, CODEX_HOME); an empty string uses the default",
   "未知的程序 {id}。可用：{known}、auto、none": "Unknown program {id}. Available: {known}, auto, none",
   "内置预设无法修改，仅可用 --shown 设置是否显示。": "Built-in presets cannot be edited. Use --shown to show or hide one.",
-  "内置预设 {name} 无法删除。隐藏请用 kuai preset set {id} --shown no": "Built-in preset {name} cannot be deleted. To hide it, run kuai preset set {id} --shown no"
+  "内置预设 {name} 无法删除。隐藏请用 kuai preset set {id} --shown no": "Built-in preset {name} cannot be deleted. To hide it, run kuai preset set {id} --shown no",
+  "下一处": "Next",
+  "上一处": "Previous",
+  "全选": "Select all",
+  "正则表达式": "Regular expression",
+  "全词匹配": "Whole word",
+  "全部替换": "Replace all",
+  "下载（打包为 zip）": "Download as ZIP",
+  "松开以上传到 {place}": "Drop to upload to {place}"
 }

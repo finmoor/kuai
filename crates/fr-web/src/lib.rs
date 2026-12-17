@@ -12,6 +12,7 @@
 
 pub mod board;
 pub mod chat;
+pub mod files;
 pub mod git;
 pub mod git_diff;
 pub mod git_log;
@@ -86,6 +87,53 @@ pub fn ask_view(prompt: &str, retry: bool) -> String {
         "secret": secret,
         "wrong": wrong,
     }))
+}
+
+/// 文件页：一个文件怎么打开（[`files::Opening`]）。
+#[wasm_bindgen]
+pub fn file_opening(path: &str) -> String {
+    json(&files::opening(path))
+}
+
+/// 文件内容解成能编辑的文字（[`files::Text`]）。
+#[wasm_bindgen]
+pub fn file_decode(bytes: &[u8]) -> String {
+    json(&files::decode(bytes))
+}
+
+/// 编辑器里的文字照原来的编码、BOM、换行写成字节（`encoding` 是 [`file_decode`] 给的那个）。
+#[wasm_bindgen]
+pub fn file_encode(text: &str, encoding: &str, bom: bool, crlf: bool) -> Vec<u8> {
+    files::encode(text, encoding, bom, crlf)
+}
+
+/// 文件、目录的名字合不合规矩；不合时是给人看的说明。`nested`：可以用 `/` 带上目录。
+#[wasm_bindgen]
+pub fn file_name_error(name: &str, nested: bool) -> Option<String> {
+    fr_core::textfile::name_error(name, nested)
+}
+
+/// 仓库里的全部文件，文件页的过滤框在里面找。
+#[wasm_bindgen]
+pub struct FileIndex {
+    index: files::Index,
+}
+
+#[wasm_bindgen]
+impl FileIndex {
+    /// `items`：`repo.files` 回的 `items`（JSON 数组）。
+    #[wasm_bindgen(constructor)]
+    pub fn new(items: &str) -> Result<FileIndex, JsError> {
+        let files: Vec<String> = serde_json::from_str(items).map_err(bad)?;
+        Ok(FileIndex {
+            index: files::Index::new(files),
+        })
+    }
+
+    /// 对得上的文件（[`files::Match`]），最多 300 个。
+    pub fn filter(&self, typed: &str) -> String {
+        json(&self.index.filter(typed))
+    }
 }
 
 /// 一台主机。
@@ -502,6 +550,11 @@ impl Repo {
     /// 停在一半的操作（顶栏下面那一条）；没有是 `null`。
     pub fn banner(&self) -> String {
         json(&self.state.banner())
+    }
+
+    /// 文件页目录树上的改动标记（[`files::Marks`]）。
+    pub fn marks(&self) -> String {
+        json(&files::marks(&self.state.snapshot().status))
     }
 
     /// 改动的文件，分未暂存、已暂存两栏。

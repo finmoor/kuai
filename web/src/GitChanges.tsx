@@ -28,6 +28,7 @@ import {
   type Area,
   type FileRow,
 } from "./gitState";
+import { openInFiles } from "./filesState";
 import { conflictTake, opAbort, opContinue, opSkip, push, sideLabels, stashPush } from "./gitActions";
 import { Badge, DiffBody, DiffHead, SplitToggle, useSplit } from "./GitDiff";
 import { connection, generation, narrow, type Call } from "./state";
@@ -146,12 +147,18 @@ function stageOne(row: FileRow): void {
 function rowMenu(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
   const many = picked.length > 1;
   const copy: MenuEntry = { text: t("复制路径"), icon: "copy", run: () => void navigator.clipboard?.writeText(row.path) };
+  // 删掉的、子模块没有文件可开
+  const files: MenuEntry[] =
+    row.kind === "deleted" || row.submodule
+      ? []
+      : [{ text: t("在文件页中打开"), icon: "files", run: () => openInFiles(repoPath.value, row.path) }];
   if (area === "staged") {
     return [
       many
         ? { text: tf("取消暂存 {count} 个文件", { count: picked.length }), icon: "min", run: () => void unstage(picked) }
         : { text: t("取消暂存"), icon: "min", run: () => void unstage([row.path]) },
       { sep: true },
+      ...(many ? [] : files),
       copy,
     ];
   }
@@ -175,6 +182,7 @@ function rowMenu(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
       { text: tf("整个文件采用{theirs}（theirs）…", { theirs }), run: () => void conflictTake(row.path, "theirs") },
       { text: t("标记为已解决"), icon: "check", run: () => void resolve(row.path) },
       { sep: true },
+      ...files,
       copy,
     ];
   }
@@ -195,6 +203,7 @@ function rowMenu(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
     { sep: true },
     { text: t("丢弃改动…"), icon: "trash", danger: true, run: () => void discard([row.path]) },
     { sep: true },
+    ...files,
     copy,
   );
   return items;
