@@ -166,9 +166,9 @@ pub fn browser_name(user_agent: &str) -> String {
 }
 
 /// 网页连上来以后能调用的方法：只放网页用得到的。升级和关闭常驻进程、到别处的原始中转都不在里面；
-/// 密码、私钥只写不读（SSH 页、「管理此主机」的连接：能存、能删、能用，读不出来：不放读私钥、导入
-/// 导出主机表）。能开终端就等于有这个账号的权限，这张表不是沙箱，只是不把凭据和中转直接交给一个
-/// 网页。
+/// 密码、私钥只写不读（SSH 页、「管理此主机」的连接：能存、能删、能用，读不出来：不放读私钥；导入时
+/// 留在 kuaid、导出不带，见 [`params_allowed`]）。能开终端就等于有这个账号的权限，这张表不是沙箱，
+/// 只是不把凭据和中转直接交给一个网页。
 pub fn method_allowed(method: &str) -> bool {
     const EXACT: &[&str] = &[
         "hello",
@@ -213,6 +213,10 @@ pub fn method_allowed(method: &str) -> bool {
         "ssh.forward.start",
         "ssh.forward.stop",
         "ssh.forward.states",
+        "ssh.import.scan",
+        "ssh.import.read",
+        "ssh.import.apply",
+        "ssh.export",
     ];
     const PREFIX: &[&str] = &[
         "session.",
@@ -231,9 +235,57 @@ pub fn method_allowed(method: &str) -> bool {
     EXACT.contains(&method) || PREFIX.iter().any(|prefix| method.starts_with(prefix))
 }
 
+/// 网页调用时参数也要核对的：导入读出来不带密码、私钥（`secrets`），导出不带密码、Kuai 文件不带私钥
+/// （OpenSSH 配置的「密钥」只写私钥文件的路径）。
+pub fn params_allowed(method: &str, params: &serde_json::Value) -> bool {
+    let on = |key: &str| params.get(key).and_then(|value| value.as_bool()) == Some(true);
+    match method {
+        "ssh.import.read" => !on("secrets"),
+        "ssh.export" => {
+            let openssh = params.get("format").and_then(|value| value.as_str()) == Some("openssh");
+            !on("passwords") && (openssh || !on("keys"))
+        }
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 网页导入导出不带密码私钥() {
+        use serde_json::json;
+        assert!(params_allowed(
+            "ssh.import.read",
+            &json!({"source": "xshell", "hold": true})
+        ));
+        assert!(!params_allowed(
+            "ssh.import.read",
+            &json!({"source": "xshell", "secrets": true})
+        ));
+        assert!(params_allowed(
+            "ssh.export",
+            &json!({"format": "kuai", "hosts": ["h1"]})
+        ));
+        assert!(!params_allowed(
+            "ssh.export",
+            &json!({"format": "kuai", "passwords": true})
+        ));
+        assert!(!params_allowed(
+            "ssh.export",
+            &json!({"format": "kuai", "keys": true})
+        ));
+        assert!(params_allowed(
+            "ssh.export",
+            &json!({"format": "openssh", "keys": true})
+        ));
+        assert!(!params_allowed(
+            "ssh.export",
+            &json!({"format": "openssh", "passwords": true})
+        ));
+        assert!(params_allowed("term.input", &json!({})));
+    }
 
     #[test]
     fn 登录码的写法() {
@@ -301,6 +353,10 @@ mod tests {
             "web.code",
             "host.secret.set",
             "host.test",
+            // 参数另外核对（见 params_allowed）
+            "ssh.import.read",
+            "ssh.import.apply",
+            "ssh.export",
         ] {
             assert!(method_allowed(method), "{method}");
         }
@@ -308,10 +364,6 @@ mod tests {
             "daemon.upgrade",
             "daemon.shutdown",
             "ssh.key.read",
-            "ssh.import.read",
-            "ssh.import.scan",
-            "ssh.import.apply",
-            "ssh.export",
             "ssh.sync",
             "ssh.route",
             "ssh.pair.start",

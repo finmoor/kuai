@@ -450,3 +450,69 @@ fn kuai_文件里的分组设置_快捷命令一并带上() {
     );
     assert_eq!(plan.snippets, 1);
 }
+
+#[test]
+fn 网页读的_密码私钥留在读的那台_应用时取回() {
+    let key = |private: Option<&str>| ImportKey {
+        name: "id".into(),
+        fingerprint: "SHA256:k".into(),
+        public: "ssh-ed25519 AAAA".into(),
+        private: private.map(str::to_string),
+        ..ImportKey::default()
+    };
+    let batch = Batch {
+        items: vec![
+            Candidate {
+                name: "a".into(),
+                destination: "root@198.51.100.1".into(),
+                has_password: true,
+                password: Some("pa".into()),
+                ..Candidate::default()
+            },
+            Candidate {
+                name: "b".into(),
+                destination: "root@198.51.100.2".into(),
+                has_password: true,
+                password: Some("pb".into()),
+                key: Some(key(Some("PRIVATE"))),
+                ..Candidate::default()
+            },
+        ],
+        groups: vec![GroupProps {
+            path: path(&["g"]),
+            key: Some(key(Some("PRIVATE"))),
+            ..GroupProps::default()
+        }],
+        ..Batch::default()
+    };
+    let out = batch.held("h1");
+    // 给出去的不带密码、私钥，记着各台的位置
+    assert_eq!(out.hold.as_deref(), Some("h1"));
+    assert!(out.items.iter().all(|item| item.password.is_none()));
+    assert!(out.items[1].key.as_ref().unwrap().private.is_none());
+    assert_eq!(out.items[1].held, Some(1));
+    // 只勾了 b、不要密码（界面去掉 has_password）：私钥取回，密码不取
+    let mut picked = Batch {
+        items: vec![Candidate {
+            has_password: false,
+            ..out.items[1].clone()
+        }],
+        groups: out.groups.clone(),
+        hold: out.hold.clone(),
+        ..Batch::default()
+    };
+    picked.restore(&batch);
+    assert_eq!(picked.items[0].password, None);
+    let private = |key: &Option<ImportKey>| key.as_ref().unwrap().private.clone();
+    assert_eq!(private(&picked.items[0].key).as_deref(), Some("PRIVATE"));
+    assert_eq!(private(&picked.groups[0].key).as_deref(), Some("PRIVATE"));
+    assert_eq!((picked.hold, picked.items[0].held), (None, None));
+    // 要密码的取回自己那台的
+    let mut again = Batch {
+        items: vec![out.items[0].clone()],
+        hold: out.hold.clone(),
+        ..Batch::default()
+    };
+    again.restore(&batch);
+    assert_eq!(again.items[0].password.as_deref(), Some("pa"));
+}

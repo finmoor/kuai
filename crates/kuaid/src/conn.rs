@@ -713,13 +713,15 @@ pub fn serve_web(
     serve_from(shared, reader, writer, hangup, None, true);
 }
 
-/// 一条消息的头里只看这两样（网页来的先核对方法，再决定收不收）。
+/// 一条消息的头里只看这几样（网页来的先核对方法、参数，再决定收不收）。
 #[derive(serde::Deserialize)]
 struct Peek {
     #[serde(default)]
     id: u64,
     #[serde(default)]
     method: String,
+    #[serde(default)]
+    params: Value,
 }
 
 fn serve_from(
@@ -755,7 +757,10 @@ fn serve_from(
         if web {
             let peek: Option<Peek> = serde_json::from_str(&frame.line).ok();
             let allowed = frame.scope == protocol::ROOT
-                && (peek.as_ref()).is_some_and(|peek| fr_core::web::method_allowed(&peek.method));
+                && (peek.as_ref()).is_some_and(|peek| {
+                    fr_core::web::method_allowed(&peek.method)
+                        && fr_core::web::params_allowed(&peek.method, &peek.params)
+                });
             if !allowed {
                 if let Some(id) = peek.map(|peek| peek.id).filter(|id| *id != 0) {
                     let _lang = fr_core::i18n::scoped(*root.lang.locked());

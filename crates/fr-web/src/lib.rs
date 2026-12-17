@@ -25,6 +25,7 @@ pub mod manage;
 pub mod presets;
 pub mod quota;
 pub mod ssh;
+pub mod ssh_port;
 pub mod start;
 pub mod sync;
 pub mod task_form;
@@ -243,6 +244,24 @@ pub fn git_label(raw: &str) -> String {
 pub fn conn_removal(store: &str, id: &str) -> Result<String, JsError> {
     let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
     Ok(json(&conn::removal(&store, id)))
+}
+
+/// 交给 ssh 的目标写成给人看的「用户名@地址:端口」（导入的候选）。
+#[wasm_bindgen]
+pub fn ssh_address(destination: &str) -> String {
+    fr_core::ssh::Target::parse(destination).authority()
+}
+
+/// 选的 Kuai 文件加了密（最外层写着 `cipher`）。
+#[wasm_bindgen]
+pub fn import_locked(text: &str) -> bool {
+    fr_core::ssh_import::kuai_encrypted(text.as_bytes())
+}
+
+/// 导入的来源（[`ssh_port::SourceRow`]）：九种程序、三种文件。
+#[wasm_bindgen]
+pub fn import_sources() -> String {
+    json(&ssh_port::sources())
 }
 
 /// 运行了多久（「3 小时 12 分钟」）：同电脑版。
@@ -817,6 +836,37 @@ impl Host {
     pub fn ssh_detail(&self, id: &str, me: &str, now: f64) -> Option<String> {
         let detail = self.board.ssh_detail(id, me, now as u64, self.online)?;
         Some(json(&detail))
+    }
+
+    /// 导入读到的各个文件夹（JSON：路径的数组）在主机表里还没有：「新分组」（JSON：布尔的数组）。
+    pub fn ssh_import_fresh(&self, folders: &str) -> Result<String, JsError> {
+        let folders: Vec<Vec<String>> = serde_json::from_str(folders).map_err(bad)?;
+        Ok(json(&ssh_port::fresh(self.board.store(), &folders)))
+    }
+
+    /// 导出对话框（[`ssh_port::ExportView`]）：`group` 是主机页选着的分组（没有是空的），`picked` 是选着的
+    /// 主机（JSON），`scope` 是选的范围，`format` 是格式，`saved` 是存着密码的主机（JSON）。
+    pub fn ssh_export_view(
+        &self,
+        group: &str,
+        picked: &str,
+        scope: &str,
+        format: &str,
+        saved: &str,
+    ) -> Result<String, JsError> {
+        let picked: Vec<String> = serde_json::from_str(picked).map_err(bad)?;
+        let saved: Vec<String> = serde_json::from_str(saved).map_err(bad)?;
+        let format: fr_core::protocol::ExportFormat =
+            serde_json::from_value(serde_json::Value::String(format.into())).map_err(bad)?;
+        let group = (!group.is_empty()).then_some(group);
+        Ok(json(&ssh_port::export_view(
+            self.board.store(),
+            group,
+            &picked,
+            scope,
+            format,
+            &saved,
+        )))
     }
 
     /// 顶上的「已同步」和弹层（[`sync::SyncView`]）；`status` 是 `ssh.sync.status` 的结果，`now` 是现在

@@ -419,6 +419,8 @@ fn import_apply(
 ) -> Result<fr_core::protocol::SshImported> {
     use fr_core::ssh_import;
     use std::collections::BTreeMap;
+    let hold = batch.hold.clone();
+    crate::sshx::import::restore(&mut batch)?;
     let store = shared.workspaces.get();
     ssh_import::settle(&mut batch.items, &store);
     let mut done = fr_core::protocol::SshImported::default();
@@ -453,6 +455,9 @@ fn import_apply(
     let plan = ssh_import::plan(&working, &batch, &keys, |_| false);
     ops.extend(plan.ops);
     let after = shared.workspaces.apply_at(&ops, Some(store.version))?;
+    if let Some(hold) = &hold {
+        crate::sshx::import::release(hold);
+    }
     (done.added, done.updated, done.groups) = (plan.added, plan.updated, plan.groups);
     (done.forwards, done.snippets) = (plan.forwards, plan.snippets);
     // 密码一台一台存：存不了的接着存别的，一起报出来（主机已经加上了，之后可以补存）

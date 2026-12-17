@@ -9,6 +9,7 @@ import { SshFiles } from "./SshFiles";
 import { HostForwards, HostLoad, TermDetail } from "./SshDetail";
 import * as S from "./sshState";
 import { SyncButton } from "./SshSync";
+import { ExportDialog, ImportDialog } from "./SshPort";
 import { ForwardsPage, KeysPage, SnippetMenu, SnippetsPage, forwardCount } from "./SshTools";
 import { core, generation, go, link, narrow, tick, type Route } from "./state";
 import { type Exit, TermView } from "./Term";
@@ -141,6 +142,19 @@ function HostsPage() {
   const all = view.sections.flatMap((section) => section.hosts);
   const shown = picked && core()?.store().includes(`"${picked}"`) ? picked : null;
   const searching = S.search.value.trim() !== "";
+  const [porting, setPorting] = useState<"import" | "export" | null>(null);
+  const ports = (
+    <>
+      <button class="btn" onClick={() => setPorting("import")}>
+        {t("导入…")}
+      </button>
+      {view.total > 0 && (
+        <button class="btn" onClick={() => setPorting("export")}>
+          {t("导出…")}
+        </button>
+      )}
+    </>
+  );
   const add = () => {
     const scope = S.scope.value;
     const group = view.tree.some((row) => row.id === scope) ? scope : "";
@@ -173,6 +187,21 @@ function HostsPage() {
           </label>
           <span class="sp" />
           <SyncButton />
+          {!narrow.value && ports}
+          {narrow.value && (
+            <button
+              class="ib"
+              title={t("更多")}
+              onClick={(event) =>
+                menu(event.currentTarget, [
+                  { text: t("导入…"), icon: "dl", run: () => setPorting("import") },
+                  ...(view.total > 0 ? [{ text: t("导出…"), icon: "up", run: () => setPorting("export") }] : []),
+                ])
+              }
+            >
+              <Icon name="more" />
+            </button>
+          )}
           {!narrow.value && (
             <button class="btn pri" onClick={add}>
               <Icon name="plus" />
@@ -221,6 +250,14 @@ function HostsPage() {
       </div>
       {!narrow.value && grouping && <GroupPanel key={`${grouping.id}:${grouping.parent}`} at={grouping} />}
       {!narrow.value && !grouping && shown && <HostDetail id={shown} />}
+      {porting === "import" && <ImportDialog onClose={() => setPorting(null)} />}
+      {porting === "export" && (
+        <ExportDialog
+          group={view.tree.some((row) => row.id === S.scope.value) ? S.scope.value : ""}
+          picked={shown ? [shown] : []}
+          onClose={() => setPorting(null)}
+        />
+      )}
     </div>
   );
 }

@@ -51,6 +51,7 @@ pub mod session_state;
 pub mod show;
 pub mod skill;
 pub mod ssh;
+pub mod ssh_export;
 pub mod ssh_import;
 pub mod stash;
 pub mod state;
