@@ -25,7 +25,7 @@ export interface FsStat {
   readonly?: boolean;
 }
 
-interface Opening {
+export interface Opening {
   kind: "text" | "image" | "opaque";
   mime?: string;
   label?: string;
@@ -33,7 +33,7 @@ interface Opening {
   markdown: boolean;
 }
 
-interface Decoded {
+export interface Decoded {
   binary: boolean;
   text: string;
   encoding: string;
@@ -470,6 +470,8 @@ export interface Doc {
   read?: () => string;
   /** 告诉编辑器：这些文字已经存好了 */
   saved?: (text: string) => void;
+  /** 不在仓库里的（SSH 主机上的文件）：自己存，`force` 同 [`save`] */
+  write?: (force: boolean) => Promise<boolean>;
 }
 
 export function docs(): Doc[] {
@@ -571,7 +573,7 @@ async function load(doc: Doc): Promise<void> {
   bump();
 }
 
-function blank(repo: string, path: string, keep: boolean): Doc {
+export function blank(repo: string, path: string, keep: boolean): Doc {
   return {
     repo, path, keep, state: "loading", kind: "text", markdown: false, text: "", encoding: "utf8", encodingLabel: "UTF-8",
     bom: false, crlf: false, version: 0, dirty: false, conflict: false, gone: false, saving: false, preview: false, line: 1, col: 1,
@@ -727,6 +729,7 @@ export async function keepMine(doc: Doc): Promise<void> {
 /** 保存；`force` 是不管磁盘上变没变都换掉。存成了是 true。 */
 export async function save(doc: Doc, force = false): Promise<boolean> {
   if (doc.kind !== "text" || doc.state !== "ready" || doc.saving) return false;
+  if (doc.write) return doc.write(force);
   if (doc.readonly) {
     fail(doc.readonly);
     return false;

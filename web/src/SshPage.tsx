@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { SshFiles } from "./SshFiles";
+import { Queue, SshFiles, useTermDrop } from "./SshFiles";
 import { HostForwards, HostLoad, TermDetail } from "./SshDetail";
 import * as S from "./sshState";
 import { PicksPanel, SplitButton, SplitView } from "./SshSplit";
@@ -121,7 +121,9 @@ function useFocusSwitch(): void {
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.key !== "F6" || event.ctrlKey || event.altKey || event.metaKey) return;
+      // 不交给终端（不然 shell 会收到这个键）
       event.preventDefault();
+      event.stopPropagation();
       const side = document.querySelector<HTMLElement>(".sside .sbody");
       if (side && side.contains(document.activeElement)) focusMain();
       else side?.focus();
@@ -1113,6 +1115,8 @@ function TermPane(props: { host: string; n: number; files: boolean }) {
   const pending = S.opening.value[key];
   const brief = useRef<S.Brief | null>(null);
   const [since, setSince] = useState<number | undefined>(undefined);
+  // 文件拖到终端上：传到终端所在的目录
+  const drop = useTermDrop(host, page?.term ?? "", page?.state === "connected");
   // 列表里有了：不再算正在开
   useEffect(() => {
     if (page?.term) S.opened(key);
@@ -1190,7 +1194,7 @@ function TermPane(props: { host: string; n: number; files: boolean }) {
     if (S.streamEnded(key, page.term, name, brief.current, ended)) S.leave(row);
   };
   return (
-    <div class="spane">
+    <div class="spane" {...drop.handlers}>
       <TermView
         key={page.term}
         id={page.term}
@@ -1210,7 +1214,9 @@ function TermPane(props: { host: string; n: number; files: boolean }) {
         }
       >
         <Cover page={page} row={row} />
+        {drop.tip}
       </TermView>
+      <Queue host={host} />
     </div>
   );
 }
@@ -1227,9 +1233,11 @@ function TermHead(props: { page: S.TermPage; row: S.TermRow; files: boolean; but
       {page.address && !narrow.value && <span class="sub">{page.address}</span>}
       {page.path && !narrow.value && <span class="via">{tf("经由 {path}", { path: page.path })}</span>}
       {page.record && (
-        <span class="via rec" title={page.record}>
+        // 点一下停（同电脑版）
+        <button class="srec" title={tf("停止记录：{path}", { path: page.record })} onClick={() => void S.toggleRecord(row)}>
+          <i />
           {t("正在记录…")}
-        </span>
+        </button>
       )}
       <span class="sp" />
       <span class="seg">
