@@ -453,6 +453,8 @@ export type MenuEntry =
       disabled?: boolean;
       /** 行尾一段弱化的字（个数） */
       trail?: string;
+      /** 子菜单：悬停或点这一项时在旁边弹出（窄屏上就地展开） */
+      children?: MenuEntry[];
       run?: () => void;
     };
 
@@ -475,16 +477,81 @@ export function menuAt(x: number, y: number, items: MenuEntry[]): void {
   if (items.length > 0) context.value = { x, y, items };
 }
 
+/** 窄屏、触屏：子菜单不往旁边弹，就地展开成缩进的几行。 */
+function inlineSubmenus(): boolean {
+  return window.innerWidth < 640 || window.matchMedia("(pointer: coarse)").matches;
+}
+
+/** 子菜单就地展开：带子菜单的一项变成一行说明，下面跟着缩进的几项。 */
+function flatten(items: MenuEntry[]): MenuEntry[] {
+  return items.flatMap((item) =>
+    "sep" in item || !item.children
+      ? [item]
+      : [{ text: item.text, head: true } as MenuEntry, ...item.children.map((child) => ("sep" in child ? child : { ...child, sub: true }))],
+  );
+}
+
+/** 菜单里的几行。`hover` 是鼠标移到第几项上（带子菜单的弹出它）。 */
+function MenuRows(props: { items: MenuEntry[]; close: () => void; hover: (index: number, row: HTMLElement) => void; open?: number }) {
+  // 没有一项带图标的：不留图标的位置
+  const icons = props.items.some((item) => !("sep" in item) && item.icon);
+  return (
+    <>
+      {props.items.map((item, index) =>
+        "sep" in item ? (
+          <div key={index} class="psep" />
+        ) : item.head ? (
+          <h4 key={index}>{item.text}</h4>
+        ) : (
+          <button
+            key={index}
+            class={`mi ${item.danger ? "dgr" : ""} ${item.sub ? "sub" : ""} ${props.open === index ? "open" : ""}`}
+            disabled={item.disabled}
+            onMouseEnter={(event) => props.hover(index, event.currentTarget)}
+            onClick={(event) => {
+              if (item.children) return props.hover(index, event.currentTarget);
+              props.close();
+              item.run?.();
+            }}
+          >
+            {item.icon ? <Icon name={item.icon} /> : icons && <span class="noic" />}
+            <span class="mt">{item.text}</span>
+            {item.trail && <span class="trail">{item.trail}</span>}
+            {item.on && <Icon name="check" class="tick" />}
+            {item.children && <Icon name="right" class="more" />}
+          </button>
+        ),
+      )}
+    </>
+  );
+}
+
+/** 放不下的往回挪：贴着 `x`、`y` 放，`flip` 是右边放不下时改放到哪（子菜单翻到左边）。 */
+function fit(el: HTMLElement, x: number, y: number, flip?: number): { left: number; top: number } {
+  const size = el.getBoundingClientRect();
+  const left = x + size.width > window.innerWidth - 8 && flip !== undefined ? flip - size.width : x;
+  return {
+    left: Math.max(8, Math.min(left, window.innerWidth - size.width - 8)),
+    top: Math.max(8, Math.min(y, window.innerHeight - size.height - 8)),
+  };
+}
+
 export function ContextMenu() {
   const now = context.value;
+  const wrap = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
+  const subBox = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
+  // 弹出的子菜单：第几项的，贴着那一行
+  const [sub, setSub] = useState<{ index: number; row: DOMRect } | null>(null);
+  const [subPlace, setSubPlace] = useState<{ left: number; top: number } | null>(null);
+  const close = () => (context.value = null);
   useEffect(() => {
     setPlace(null);
+    setSub(null);
     if (!now) return;
-    const close = () => (context.value = null);
     const down = (event: Event) => {
-      if (!box.current?.contains(event.target as Node)) close();
+      if (!wrap.current?.contains(event.target as Node)) close();
     };
     const key = (event: KeyboardEvent) => event.key === "Escape" && close();
     window.addEventListener("mousedown", down, true);
@@ -500,44 +567,43 @@ export function ContextMenu() {
   }, [now]);
   // 画出来以后量一下，放不下的往回挪
   useEffect(() => {
-    if (!now || !box.current) return;
-    const size = box.current.getBoundingClientRect();
-    setPlace({
-      left: Math.max(8, Math.min(now.x, window.innerWidth - size.width - 8)),
-      top: Math.max(8, Math.min(now.y, window.innerHeight - size.height - 8)),
-    });
+    if (now && box.current) setPlace(fit(box.current, now.x, now.y));
   }, [now]);
+  useEffect(() => {
+    setSubPlace(null);
+    if (sub && subBox.current) setSubPlace(fit(subBox.current, sub.row.right - 2, sub.row.top - 7, sub.row.left + 2));
+  }, [sub]);
   if (!now) return null;
-  // 没有一项带图标的：不留图标的位置
-  const icons = now.items.some((item) => !("sep" in item) && item.icon);
+  const items = inlineSubmenus() ? flatten(now.items) : now.items;
+  const icons = items.some((item) => !("sep" in item) && item.icon);
+  const opened = sub ? items[sub.index] : undefined;
+  const children = opened && !("sep" in opened) ? opened.children : undefined;
   return (
-    <div
-      class={`pop rmenu ${icons ? "" : "flat"}`}
-      ref={box}
-      style={{ left: `${place?.left ?? now.x}px`, top: `${place?.top ?? now.y}px`, visibility: place ? "visible" : "hidden" }}
-      onContextMenu={(event) => event.preventDefault()}
-    >
-      {now.items.map((item, index) =>
-        "sep" in item ? (
-          <div key={index} class="psep" />
-        ) : item.head ? (
-          <h4 key={index}>{item.text}</h4>
-        ) : (
-          <button
-            key={index}
-            class={`mi ${item.danger ? "dgr" : ""} ${item.sub ? "sub" : ""}`}
-            disabled={item.disabled}
-            onClick={() => {
-              context.value = null;
-              item.run?.();
-            }}
-          >
-            {item.icon ? <Icon name={item.icon} /> : icons && <span class="noic" />}
-            <span class="mt">{item.text}</span>
-            {item.trail && <span class="trail">{item.trail}</span>}
-            {item.on && <Icon name="check" class="tick" />}
-          </button>
-        ),
+    <div ref={wrap} onContextMenu={(event) => event.preventDefault()}>
+      <div
+        class={`pop rmenu ${icons ? "" : "flat"}`}
+        ref={box}
+        style={{ left: `${place?.left ?? now.x}px`, top: `${place?.top ?? now.y}px`, visibility: place ? "visible" : "hidden" }}
+      >
+        <MenuRows
+          items={items}
+          close={close}
+          open={children ? sub?.index : undefined}
+          hover={(index, row) => {
+            const item = items[index];
+            if (sub?.index === index) return;
+            setSub(!("sep" in item) && item.children ? { index, row: row.getBoundingClientRect() } : null);
+          }}
+        />
+      </div>
+      {children && sub && (
+        <div
+          class={`pop rmenu ${children.some((item) => !("sep" in item) && item.icon) ? "" : "flat"}`}
+          ref={subBox}
+          style={{ left: `${subPlace?.left ?? sub.row.right}px`, top: `${subPlace?.top ?? sub.row.top}px`, visibility: subPlace ? "visible" : "hidden" }}
+        >
+          <MenuRows items={children} close={close} hover={() => undefined} />
+        </div>
       )}
     </div>
   );

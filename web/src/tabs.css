@@ -1,0 +1,39 @@
+/* 仓库标签行（同电脑版 fr-app/src/workspace/repo_tabs.rs：高 38，标签高 28、最宽 220、间隔 3） */
+.rtb { height: 38px; flex: none; display: flex; align-items: center; padding: 0 6px 0 8px; background: var(--side); border-bottom: 1px solid var(--line); min-width: 0; }
+.rtb-ws { flex: none; max-width: 220px; height: 28px; padding: 0 7px; border-radius: 8px; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; }
+.rtb-ws:hover { background: var(--hover); }
+.rtb-ws .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rtb-ws .cv { width: 12px; height: 12px; color: var(--mute); flex: none; }
+.rtb-wsi { flex: none; width: 17px; height: 17px; border-radius: 5px; display: inline-grid; place-items: center; color: var(--dim); }
+.rtb-wsi svg { width: 12px; height: 12px; }
+.rtb-wsi.whue0 { color: #4f8ff7; background: rgba(79,143,247,.14); } .rtb-wsi.whue1 { color: #c26ad8; background: rgba(194,106,216,.14); }
+.rtb-wsi.whue2 { color: #22b8cf; background: rgba(34,184,207,.14); } .rtb-wsi.whue3 { color: #3fb950; background: rgba(63,185,80,.14); }
+.rtb-wsi.whue4 { color: #e8833a; background: rgba(232,131,58,.14); } .rtb-wsi.whue5 { color: #e05d8a; background: rgba(224,93,138,.14); }
+.rtb-sep { flex: none; width: 1px; height: 18px; margin: 0 6px 0 5px; background: var(--line); }
+.rtb-strip { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 3px; overflow: hidden; }
+.rtb-tab { position: relative; flex: none; max-width: 220px; height: 28px; padding: 0 9px 0 8px; display: flex; align-items: center; gap: 7px; border-radius: 8px; font-size: 13px; color: var(--mute); cursor: pointer; user-select: none; }
+.rtb-tab.has-subs { padding-right: 3px; }
+.rtb-tab:hover { background: var(--hover); color: var(--fg); }
+.rtb-tab.on { background: var(--seg-on); color: var(--fg); box-shadow: 0 1px 2px rgba(0,0,0,.28), 0 0 0 1px var(--line2); }
+.rtb-tab.on .nm { font-weight: 500; }
+/* 放不下的：照样量宽，不显示 */
+.rtb-tab.folded { position: absolute; visibility: hidden; pointer-events: none; }
+.rtb-tab .lb { display: flex; gap: 4px; min-width: 0; flex-shrink: 1; }
+.rtb-tab .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 1; }
+.rtb-tab .rt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 2; color: var(--mute); }
+.rtb-tab .rtb-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
+.rtb-tab .pinned { flex: none; width: 11px; height: 11px; color: var(--mute); }
+.rtb-tab .spin { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--info); border-right-color: transparent; animation: rtb-spin .8s linear infinite; }
+@keyframes rtb-spin { to { transform: rotate(360deg); } }
+.rtb-tab .subs { flex: none; width: 20px; height: 20px; border-radius: 5px; display: inline-grid; place-items: center; color: var(--mute); }
+.rtb-tab .subs:hover { background: var(--hover); color: var(--fg); }
+.rtb-tab .subs svg { width: 12px; height: 12px; }
+/* 拖着排：放下的位置 */
+.rtb-tab.before::before, .rtb-tab.after::after { content: ""; position: absolute; top: 4px; bottom: 4px; width: 2px; border-radius: 1px; background: var(--acc); }
+.rtb-tab.before::before { left: -2.5px; } .rtb-tab.after::after { right: -2.5px; }
+.rtb-more { flex: none; width: 48px; margin-left: 6px; height: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; gap: 3px; font-size: 12.5px; color: var(--mute); }
+.rtb-more:hover { background: var(--hover); color: var(--fg); }
+.rtb-more svg { width: 12px; height: 12px; }
+.rtb-add { flex: none; margin-left: 4px; width: 28px; height: 28px; border-radius: 7px; display: inline-grid; place-items: center; color: var(--mute); }
+.rtb-add:hover { background: var(--hover); color: var(--fg); }
+.rtb-add svg { width: 15px; height: 15px; }

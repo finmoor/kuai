@@ -1,0 +1,449 @@
+// Git、文件页标题栏下面的一行仓库标签（同电脑版 fr-app/src/workspace/repo_tabs.rs）：最左工作区按钮
+// （换工作区、新建、管理），后面这一组的仓库一个一个标签，最右「+」添加仓库。先后、拖动排序、放不下
+// 收哪些、当前的是哪个由核心算（fr_core::repo_tabs，两端同一套）；先后记在这个浏览器里。
+import { signal } from "@preact/signals";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { fit_tabs } from "./core/fr_web";
+import { Icon } from "./icons";
+import { t, tf } from "./i18n";
+import { busy, gitUrl, loadStatuses, pathOf, repoPath, repos, statusOf } from "./gitState";
+import { filesUrl } from "./filesState";
+import { findSubrepos, subPath, subrepos } from "./gitTrees";
+import { RepoChip } from "./Head";
+import { AddRepoDialogs, askAdd } from "./RepoAdd";
+import { call, core, generation, go, keyed, link, revealGroup, tick, type Route } from "./state";
+import { attempt, choose, input, menu, say, type MenuEntry } from "./ui";
+import "./tabs.css";
+
+interface Choice {
+  pick: string;
+  name: string;
+  hue?: number;
+  count: number;
+}
+interface Tab {
+  path: string;
+  name: string;
+  initials: string;
+  color: number;
+  pinned: boolean;
+  root?: string;
+}
+interface Row {
+  pick: string;
+  choices: Choice[];
+  tabs: Tab[];
+  active?: number;
+}
+interface Order {
+  pinned: string[];
+  order: string[];
+}
+
+/** 一个标签的高度以外：标签之间的空、收起的下拉按钮占的宽（同电脑版） */
+const GAP = 3;
+const MORE = 54;
+
+const PICK = "kuai.tabs.pick";
+/** 改了先后、选了别的组：重画 */
+const stamp = signal(0);
+
+function picked(): string {
+  return localStorage.getItem(keyed(PICK)) ?? "";
+}
+
+function orderOf(pick: string): Order {
+  try {
+    const saved = JSON.parse(localStorage.getItem(keyed(`kuai.tabs.order:${pick}`)) ?? "null") as Order | null;
+    return { pinned: saved?.pinned ?? [], order: saved?.order ?? [] };
+  } catch {
+    return { pinned: [], order: [] };
+  }
+}
+
+function saveOrder(pick: string, order: Order): void {
+  localStorage.setItem(keyed(`kuai.tabs.order:${pick}`), JSON.stringify(order));
+  stamp.value++;
+}
+
+/** 这一行：`current` 是正看着的仓库。它不在选的那一组里时换到它所在的工作区（同电脑版 `note_repo`）。 */
+function rowOf(current: string | null): Row {
+  void tick.value;
+  void stamp.value;
+  void repos.value;
+  const host = core();
+  if (!host) return { pick: "", choices: [], tabs: [] };
+  const read = (pick: string) => {
+    const order = orderOf(pick);
+    return JSON.parse(host.tab_row(pick, JSON.stringify(order.pinned), JSON.stringify(order.order), current ?? undefined)) as Row;
+  };
+  const row = read(picked());
+  if (!current || row.active !== undefined) return row;
+  const home = host.tab_group_of(current);
+  return home === row.pick ? row : read(home);
+}
+
+/** 上次在这一组看的仓库；没看过、不在了的是第一个标签。Git 页、文件页没指定仓库时打开它。 */
+export function lastRepo(): string | null {
+  const row = rowOf(null);
+  const saved = localStorage.getItem(keyed(`kuai.tabs.last:${row.pick}`));
+  if (saved && row.tabs.some((tab) => tab.path === saved)) return saved;
+  return row.tabs[0]?.path ?? null;
+}
+
+/** 记下正在看的仓库：仓库那一行换到它所在的组，这一组上次看的是它。 */
+export function rememberRepo(path: string): void {
+  const row = rowOf(path);
+  if (row.pick !== picked()) {
+    localStorage.setItem(keyed(PICK), row.pick);
+    stamp.value++;
+  }
+  localStorage.setItem(keyed(`kuai.tabs.last:${row.pick}`), path);
+}
+
+type Page = "git" | "files";
+
+function open(page: Page, path: string): void {
+  go(page === "git" ? gitUrl(path) : filesUrl(path));
+}
+
+/** 换一组：打开这一组上次看的，没有就第一个。 */
+function pickGroup(page: Page, pick: string): void {
+  localStorage.setItem(keyed(PICK), pick);
+  stamp.value++;
+  const next = lastRepo();
+  go(next ? (page === "git" ? gitUrl(next) : filesUrl(next)) : `/${page}`);
+}
+
+/** 固定、取消固定。 */
+function togglePin(pick: string, path: string): void {
+  const now = orderOf(pick);
+  const held = now.pinned.includes(path);
+  saveOrder(pick, {
+    pinned: held ? now.pinned.filter((one) => one !== path) : [...now.pinned, path],
+    order: now.order.filter((one) => one !== path),
+  });
+}
+
+/** 改主机上存的：失败说原因。 */
+function apply(ops: unknown): Promise<boolean> {
+  return attempt(() => call("state.apply", { ops }));
+}
+
+async function newWorkspace(page: Page): Promise<void> {
+  const host = core();
+  if (!host) return;
+  const name = await input({ title: t("新建工作区"), label: t("名称"), placeholder: t("例如「公司」或「个人」"), value: "", action: t("新建") });
+  if (name === null) return;
+  const made = JSON.parse(host.workspace_new(name, undefined)) as { id: string; ops: unknown[] };
+  if (await apply(made.ops)) pickGroup(page, made.id);
+}
+
+async function renameRepo(path: string, name: string): Promise<void> {
+  const host = core();
+  if (!host) return;
+  const next = await input({ title: t("重命名仓库"), label: path, raw: true, placeholder: t("留空使用目录名"), value: name, action: t("重命名") });
+  if (next !== null) await apply(JSON.parse(host.repo_rename(path, next)));
+}
+
+/** 「此主机上的仓库…」：选这台主机上还不在工作区 `id` 里的仓库，放进来并打开。 */
+async function pickInto(page: Page, id: string, name: string): Promise<void> {
+  const host = core();
+  if (!host) return;
+  const members = JSON.parse(host.tab_row(id, "[]", "[]", undefined)) as Row;
+  const rest = repos.value.filter((repo) => !members.tabs.some((tab) => tab.path === repo.path));
+  if (rest.length === 0) {
+    say({ text: t("此主机上的仓库都已在该工作区中。") });
+    return;
+  }
+  const got = await choose({
+    title: tf("添加到「{name}」", { name }),
+    options: rest.map((repo) => ({ label: repo.name, detail: repo.path })),
+    selected: 0,
+    action: t("添加"),
+  });
+  if (!got) return;
+  const repo = rest[got.index];
+  if (await apply(JSON.parse(host.workspace_member(id, repo.path, true)))) open(page, repo.path);
+}
+
+/** 仓库属于哪些工作区（右键菜单「打开工作区」「添加到工作区」用）。 */
+function homesOf(path: string): { id: string; name: string; on: boolean }[] {
+  const host = core();
+  if (!host) return [];
+  const page = JSON.parse(host.repos_page("")) as { rows: { path: string; workspaces: { id: string }[] }[]; filters: { key: string; name: string }[] };
+  const mine = page.rows.find((row) => row.path === path)?.workspaces.map((ws) => ws.id) ?? [];
+  return page.filters
+    .filter((one) => one.key !== "" && one.key !== "-")
+    .map((one) => ({ id: one.key, name: one.name, on: mine.includes(one.key) }));
+}
+
+function tabMenu(page: Page, row: Row, tab: Tab, inner: string | null): MenuEntry[] {
+  const host = core();
+  const items: MenuEntry[] = [{ text: tab.pinned ? t("取消固定") : t("固定"), run: () => togglePin(row.pick, tab.path) }];
+  if (inner) items.push({ text: tf("固定「{name}」", { name: inner.split(/[\\/]/).pop() ?? inner }), run: () => togglePin(row.pick, inner) });
+  items.push({ sep: true }, { text: t("查看会话"), run: () => ((revealGroup.value = tab.path), go("/")) }, { sep: true });
+  const homes = homesOf(tab.path);
+  const mine = homes.filter((one) => one.on);
+  const others = homes.filter((one) => !one.on);
+  const add = (id: string) => void (host && apply(JSON.parse(host.workspace_member(id, tab.path, true))));
+  const addItems: MenuEntry[] = [
+    ...others.map((one) => ({ text: one.name, icon: "layers", run: () => add(one.id) })),
+    ...(others.length > 0 ? [{ sep: true } as MenuEntry] : []),
+    {
+      text: t("新建工作区并添加…"),
+      icon: "plus",
+      run: async () => {
+        if (!host) return;
+        const name = await input({ title: t("新建工作区"), label: t("名称"), value: "", action: t("新建") });
+        if (name === null) return;
+        const made = JSON.parse(host.workspace_new(name, tab.path)) as { id: string; ops: unknown[] };
+        if (await apply(made.ops)) pickGroup(page, made.id);
+      },
+    },
+  ];
+  // 子仓库不放进工作区：没有这一项
+  const sub = !!tab.root;
+  if (mine.length === 0) {
+    if (!sub) items.push({ text: t("添加到工作区"), children: addItems });
+  } else {
+    if (mine.length === 1) items.push({ text: t("打开工作区"), run: () => pickGroup(page, mine[0].id) });
+    else items.push({ text: t("打开工作区"), children: mine.map((one) => ({ text: one.name, icon: "layers", run: () => pickGroup(page, one.id) })) });
+    if (!sub) items.push({ text: t("添加到其他工作区"), children: addItems });
+  }
+  items.push(
+    { sep: true },
+    {
+      text: t("在新窗口打开"),
+      run: () => window.open(page === "git" ? gitUrl(tab.path) : filesUrl(tab.path), "_blank", `popup,width=${window.outerWidth},height=${window.outerHeight}`),
+    },
+    { text: t("重命名…"), run: () => void renameRepo(tab.path, tab.name === (tab.path.split(/[\\/]/).pop() ?? "") ? "" : tab.name) },
+    { text: t("复制仓库路径"), run: () => void navigator.clipboard?.writeText(tab.path) },
+  );
+  return items;
+}
+
+/** 停上去看的两行：名字，路径和改动、待推送拉取。 */
+function tipOf(tab: Tab): string {
+  const status = statusOf(tab.path);
+  const parts = [tab.path];
+  if (status?.changes) parts.push(tf("{n} 个改动", { n: status.changes }));
+  if (status?.ahead) parts.push(tf("{n} 个提交待推送", { n: status.ahead }));
+  if (status?.behind) parts.push(tf("{n} 个提交待拉取", { n: status.behind }));
+  return `${tab.name}\n${parts.join(" · ")}`;
+}
+
+/** 工作区的图标：工作区的颜色；全部仓库、未加入工作区是灰的。 */
+function WsIcon(props: { hue?: number }) {
+  return (
+    <span class={`rtb-wsi ${props.hue !== undefined ? `whue${props.hue}` : ""}`}>
+      <Icon name="layers" />
+    </span>
+  );
+}
+
+export function RepoTabs(props: { at: Route }) {
+  const at = props.at;
+  const page: Page = at.page === "files" ? "files" : "git";
+  const current = "repo" in at && at.repo ? pathOf(at.repo) : lastRepo();
+  const row = rowOf(current);
+  const live = link.value.phase === "live";
+  // 各个标签上的改动点：进来时、连上时读一遍，之后隔一会儿读一遍
+  const round = generation.value;
+  const beat = tick.value;
+  useEffect(() => void loadStatuses(), [round, beat, repos.value.length]);
+  // 当前标签有子仓库才有「⌄」：打开时找一遍
+  const active = row.active !== undefined ? row.tabs[row.active] : undefined;
+  useEffect(() => {
+    if (active && !active.root && subrepos.value[active.path] === undefined) void findSubrepos(active.path);
+  }, [active?.path, round]);
+  // 放不下的收起：量各个标签的宽，照核心算的放
+  const strip = useRef<HTMLDivElement>(null);
+  const [shown, setShown] = useState<number[] | null>(null);
+  const [width, setWidth] = useState(0);
+  const key = row.tabs.map((tab) => `${tab.path}:${tab.pinned}`).join("|") + `#${row.active}`;
+  useLayoutEffect(() => {
+    const el = strip.current;
+    if (!el) return;
+    const widths = [...el.querySelectorAll<HTMLElement>(".rtb-tab")].map((tab) => tab.getBoundingClientRect().width);
+    if (widths.length !== row.tabs.length) return;
+    const room = el.getBoundingClientRect().width + (shown && shown.length < row.tabs.length ? MORE : 0);
+    const fits = Array.from(fit_tabs(new Float32Array(widths), row.active ?? -1, room, MORE, GAP));
+    const next = fits.length < row.tabs.length ? fits : null;
+    if (JSON.stringify(next) !== JSON.stringify(shown)) setShown(next);
+  }, [key, width]);
+  useEffect(() => {
+    const el = strip.current?.parentElement;
+    if (!el) return;
+    const watch = new ResizeObserver(() => setWidth(el.getBoundingClientRect().width));
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  // 拖着排先后：放下会排到谁的前面还是后面
+  const [drag, setDrag] = useState<string | null>(null);
+  const [aim, setAim] = useState<{ path: string; after: boolean } | null>(null);
+  const drop = (target: string, after: boolean) => {
+    const host = core();
+    if (!host || !drag) return;
+    const order = orderOf(row.pick);
+    const moved = host.tab_move(row.pick, JSON.stringify(order.pinned), JSON.stringify(order.order), current ?? undefined, drag, target, after);
+    if (moved) saveOrder(row.pick, JSON.parse(moved) as Order);
+  };
+
+  const choice = row.choices.find((one) => one.pick === row.pick);
+  const wsMenu = (event: MouseEvent) =>
+    menu(event.currentTarget as HTMLElement, [
+      ...row.choices.map((one) => ({
+        text: one.name,
+        icon: "layers",
+        on: one.pick === row.pick,
+        trail: String(one.count),
+        run: () => pickGroup(page, one.pick),
+      })),
+      { sep: true },
+      { text: t("新建工作区…"), disabled: !live, run: () => void newWorkspace(page) },
+      { text: t("管理仓库…"), run: () => go("/manage/repos") },
+    ]);
+  const home = row.pick !== "*" && row.pick !== "-" ? row.pick : "";
+  const addMenu = (event: MouseEvent) =>
+    menu(event.currentTarget as HTMLElement, [
+      ...(home
+        ? [
+            { text: t("此主机上的仓库…"), icon: "folder", run: () => void pickInto(page, home, choice?.name ?? "") },
+            { sep: true } as MenuEntry,
+          ]
+        : []),
+      { text: t("打开仓库…"), icon: "folderSearch", run: () => askAdd("open", home) },
+      { text: t("克隆…"), icon: "dl", run: () => askAdd("clone", home) },
+      { text: t("新建项目…"), icon: "plus", run: () => askAdd("new", home) },
+    ]);
+  const hidden = shown ? row.tabs.map((_, ix) => ix).filter((ix) => !shown.includes(ix)) : [];
+  const moreMenu = (event: MouseEvent) => {
+    const pinned = hidden.filter((ix) => row.tabs[ix].pinned);
+    menu(event.currentTarget as HTMLElement, [
+      ...hidden.map((ix) => {
+        const tab = row.tabs[ix];
+        return {
+          text: tab.root ? `${tab.root} / ${tab.name}` : tab.name,
+          trail: statusOf(tab.path)?.changes ? "●" : undefined,
+          icon: tab.pinned ? "pin" : undefined,
+          run: () => open(page, tab.path),
+        };
+      }),
+      ...(pinned.length > 0
+        ? [
+            { sep: true } as MenuEntry,
+            { text: t("取消固定"), children: pinned.map((ix) => ({ text: row.tabs[ix].name, run: () => togglePin(row.pick, row.tabs[ix].path) })) },
+          ]
+        : []),
+    ]);
+  };
+  const opBusy = busy.value !== null;
+
+  return (
+    <div class="rtb">
+      <button class="rtb-ws" title={t("切换工作区")} onClick={wsMenu}>
+        <WsIcon hue={choice?.hue} />
+        <span class="nm">{choice?.name ?? t("未加入工作区")}</span>
+        <Icon name="down" class="cv" />
+      </button>
+      <i class="rtb-sep" />
+      <div class="rtb-strip" ref={strip}>
+        {row.tabs.map((tab, ix) => {
+          const on = ix === row.active;
+          const folded = shown !== null && !shown.includes(ix);
+          const inner = on && current && current !== tab.path ? current : null;
+          const status = statusOf(tab.path);
+          const changed = !!(status?.changes || status?.conflicted);
+          const subs = on && !tab.root && !inner ? (subrepos.value[tab.path]?.repos ?? []) : on && inner ? (subrepos.value[tab.path]?.repos ?? []) : [];
+          const line = aim && aim.path === tab.path && drag && drag !== tab.path ? (aim.after ? "after" : "before") : "";
+          return (
+            <div
+              key={tab.path}
+              class={`rtb-tab ${on ? "on" : ""} ${folded ? "folded" : ""} ${line} ${subs.length > 0 ? "has-subs" : ""}`}
+              title={tipOf(tab)}
+              draggable
+              onClick={() => open(page, tab.path)}
+              onContextMenu={(event) => menu(event, tabMenu(page, row, tab, inner))}
+              onDragStart={(event) => {
+                event.dataTransfer?.setData("text/plain", tab.path);
+                setDrag(tab.path);
+              }}
+              onDragEnd={() => {
+                setDrag(null);
+                setAim(null);
+              }}
+              onDragOver={(event) => {
+                if (!drag) return;
+                event.preventDefault();
+                const box = event.currentTarget.getBoundingClientRect();
+                const after = event.clientX > box.left + box.width / 2;
+                if (aim?.path !== tab.path || aim.after !== after) setAim({ path: tab.path, after });
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                drop(tab.path, aim?.path === tab.path ? aim.after : false);
+                setDrag(null);
+                setAim(null);
+              }}
+            >
+              <RepoChip initials={tab.initials} color={tab.color} />
+              <span class="lb">
+                {tab.root && <span class="rt">{tab.root} /</span>}
+                <span class="nm">{tab.name}</span>
+                {inner && <span class="rt">/ {inner.split(/[\\/]/).pop()}</span>}
+              </span>
+              {changed && <i class="rtb-dot" />}
+              {on && opBusy && repoPath.value === tab.path && <i class="spin" />}
+              {tab.pinned && <Icon name="pin" class="pinned" />}
+              {subs.length > 0 && (
+                <button
+                  class="subs"
+                  title={tf("子仓库（{n}）", { n: subs.length })}
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    const order = orderOf(row.pick);
+                    const entries = subs.map((rel) => ({ rel, path: subPath(tab.path, rel), name: rel.split("/").pop() ?? rel }));
+                    menu(event.currentTarget as HTMLElement, [
+                      { text: tab.name, on: !inner, run: () => open(page, tab.path) },
+                      { sep: true },
+                      ...entries.map((one) => ({
+                        text: one.name,
+                        trail: one.rel !== one.name ? one.rel : undefined,
+                        on: inner === one.path,
+                        run: () => open(page, one.path),
+                      })),
+                      { sep: true },
+                      {
+                        text: t("固定到标签栏"),
+                        children: entries.map((one) => ({
+                          text: one.name,
+                          trail: one.rel !== one.name ? one.rel : undefined,
+                          on: order.pinned.includes(one.path),
+                          run: () => togglePin(row.pick, one.path),
+                        })),
+                      },
+                    ]);
+                  }}
+                >
+                  <Icon name="down" />
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {hidden.length > 0 && (
+        <button class="rtb-more" title={t("更多仓库")} onClick={moreMenu}>
+          +{hidden.length}
+          <Icon name="down" />
+        </button>
+      )}
+      <button class="rtb-add" title={t("添加仓库")} disabled={!live} onClick={addMenu}>
+        <Icon name="plus" />
+      </button>
+      <AddRepoDialogs />
+    </div>
+  );
+}

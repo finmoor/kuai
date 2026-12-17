@@ -1,17 +1,21 @@
 // 主区顶上的一条：在哪个仓库 / 会话叫什么，右边是这一页的按钮和「更多」。
 import type { ComponentChildren } from "preact";
+import { repo_chip } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { call, go, groupOf, sessionActions, type SessionGroup, type SessionRow } from "./state";
 import { attempt, confirm, input, Item, Popup } from "./ui";
 
-/** 仓库名前面的小方块：两个字母，颜色照名字定。 */
+/** 仓库名前面的小方块：缩写，颜色照名字定（同电脑版 `repo_chip`，两端一样）。 */
 export function Avatar(props: { name: string; kind: SessionGroup["kind"] }) {
   if (props.kind === "scratch") return <Icon name="term" class="cv2" />;
-  const letters = (props.name.match(/[A-Za-z0-9]/g) ?? []).slice(0, 2).join("").toUpperCase();
-  let hash = 0;
-  for (const char of props.name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return <span class={`av hue${hash % 6}`}>{letters || props.name.slice(0, 1)}</span>;
+  const chip = JSON.parse(repo_chip(props.name)) as { initials: string; color: number };
+  return <span class={`av rc${chip.color}`}>{chip.initials}</span>;
+}
+
+/** 仓库色块：缩写和颜色由核心算好的（仓库标签行）。 */
+export function RepoChip(props: { initials: string; color: number }) {
+  return <span class={`rc rc${props.color}`}>{props.initials}</span>;
 }
 
 export function groupName(group: Pick<SessionGroup, "kind" | "name">): string {

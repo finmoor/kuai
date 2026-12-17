@@ -55,8 +55,8 @@ import {
   type TreeRow,
 } from "./filesState";
 import { changes, gitUrl, nameOf, openRepo, pathOf, repoPath, repos, rtick, selected } from "./gitState";
-import { lastRepo, rememberRepo } from "./GitPage";
-import { Avatar } from "./Head";
+import { lastRepo, rememberRepo } from "./RepoTabs";
+import { fileHistoryUrl } from "./gitHistory";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { markdownFile } from "./md";
@@ -223,7 +223,9 @@ window.addEventListener("dragend", () => (dropAt.value = null));
 
 // ---------- 左栏 ----------
 
-function Section(props: { id: string; title: string; count?: number; shut: (key: string) => boolean; toggle: (key: string) => void; children: ComponentChildren }) {
+function Section(props: { id: string; title: string; count?: number; bare?: boolean; shut: (key: string) => boolean; toggle: (key: string) => void; children: ComponentChildren }) {
+  // 只有目录树一节时没有标题（同电脑版：有固定的目录、打开的文件时才分节）
+  if (props.bare) return <>{props.children}</>;
   const closed = props.shut(props.id);
   return (
     <>
@@ -312,28 +314,11 @@ function Transfers() {
 
 export function FilesSide(props: { at: FilesRoute }) {
   const path = repoOf(props.at);
-  const all = repos.value;
   const [shut, toggle] = useFold();
   const doc = activeDoc();
   const active = doc?.path ?? "";
   const typed = filter.value;
   const filtering = typed.trim() !== "";
-  const reposShut = shut("repos");
-  const repoRow = (repo: { path: string; name: string }) => (
-    <button
-      key={repo.path}
-      class={`rr ${repo.path === path ? "on" : ""}`}
-      title={repo.path}
-      onClick={() => {
-        rememberRepo(repo.path);
-        filter.value = "";
-        go(filesUrl(repo.path, activeOf(repo.path)));
-      }}
-    >
-      <Avatar name={repo.name} kind="repo" />
-      <span class="nm">{repo.name}</span>
-    </button>
-  );
   const list = docs();
   const pins = pinned();
   const rows = path ? treeRows() : [];
@@ -341,13 +326,6 @@ export function FilesSide(props: { at: FilesRoute }) {
   return (
     <div class="side gside fside">
       <div class="sbody" {...(path ? dropProps("") : {})}>
-        <button class="gh2" onClick={() => toggle("repos")}>
-          <Icon name={reposShut ? "right" : "down"} />
-          {t("仓库|分组")}
-          <span class="n">{all.length || ""}</span>
-        </button>
-        {(reposShut ? all.filter((repo) => repo.path === path) : all).map(repoRow)}
-        {all.length === 0 && link.value.phase === "live" && <div class="gnone side">{t("此主机暂无仓库")}</div>}
         {path && (
           <>
             <div class="ffil">
@@ -434,7 +412,7 @@ export function FilesSide(props: { at: FilesRoute }) {
                     })}
                   </Section>
                 )}
-                <Section id="tree" title={t("文件")} shut={shut} toggle={toggle}>
+                <Section id="tree" title={t("文件")} bare={pins.length === 0 && list.length === 0} shut={shut} toggle={toggle}>
                   <div class={`ftree ${dropAt.value === "" ? "drop" : ""}`}>
                     {broken ? (
                       <div class="gnone">{broken}</div>
@@ -546,44 +524,53 @@ function tagText(letter: string): string {
 
 // 下面几个拿着同一个文件对象（原地改的）：各自订阅 ftick，不然属性没变时不重画
 
-function DocHead(props: { doc: Doc; repo: string }) {
+/** 顶栏（同电脑版 files_view.rs `render_files_head`）：左边面包屑「目录 / 文件名」（仓库名在标签行上）和
+ * 状态，右边保存、改动、历史、新建会话、下载、「⋯」。没打开文件时写「未打开文件」，按钮变淡。 */
+function DocHead(props: { doc?: Doc; repo: string }) {
   void ftick.value;
   const { doc, repo } = props;
-  const [dir, name] = split(doc.path);
-  const mark = marks.value.files[doc.path];
+  const [dir, name] = doc ? split(doc.path) : ["", ""];
+  const mark = doc ? marks.value.files[doc.path] : undefined;
   const parts = dir ? dir.split("/") : [];
-  const text = doc.kind === "text" && doc.state === "ready";
-  const more = (): MenuEntry[] => [
-    ...(text ? ([{ text: t("查找"), icon: "search", run: () => findInFile(doc) }, { text: t("在目录树中显示"), run: () => reveal(doc.path) }, { sep: true }] as MenuEntry[]) : []),
-    { text: t("复制路径"), icon: "copy", run: () => copy(fullPath(repo, doc.path)) },
-    { text: t("复制相对路径"), run: () => copy(doc.path) },
-    { sep: true },
-    { text: t("重命名…"), icon: "pen", run: () => void rename(doc.path) },
-    { text: t("删除…"), icon: "trash", danger: true, run: () => void remove(doc.path, false) },
-  ];
+  const text = !!doc && doc.kind === "text" && doc.state === "ready";
+  const more = (): MenuEntry[] =>
+    doc
+      ? [
+          ...(text ? ([{ text: t("查找"), icon: "search", run: () => findInFile(doc) }, { text: t("在目录树中显示"), run: () => reveal(doc.path) }, { sep: true }] as MenuEntry[]) : []),
+          { text: t("复制路径"), icon: "copy", run: () => copy(fullPath(repo, doc.path)) },
+          { text: t("复制相对路径"), run: () => copy(doc.path) },
+          { sep: true },
+          { text: t("重命名…"), icon: "pen", run: () => void rename(doc.path) },
+          { text: t("删除…"), icon: "trash", danger: true, run: () => void remove(doc.path, false) },
+        ]
+      : [];
   return (
     <div class="hd fhd">
       {/* 窄屏一次一栏：退回目录树 */}
       <button class="ib back" title={t("返回")} onClick={() => go(filesUrl(repo))}>
         <Icon name="left" />
       </button>
-      <span class="crumb" title={fullPath(repo, doc.path)}>
-        <button class="cseg root" onClick={() => go(filesUrl(repo))}>
-          {nameOf(repo)}
-        </button>
-        {parts.map((part, index) => (
-          <span key={index} class="cseg">
-            <Icon name="right" />
-            <button onClick={() => reveal(join(parts.slice(0, index + 1).join("/"), "·"))}>{part}</button>
-          </span>
-        ))}
-        <Icon name="right" />
-        <b>{name}</b>
-      </span>
-      {mark && <span class={`ftag ${mark[1]}`}>{tagText(mark[0])}</span>}
-      {doc.gone && !mark && <span class="ftag del">{t("已删除")}</span>}
-      {doc.readonly && <span class="ftag ro">{t("只读")}</span>}
-      {doc.dirty && <span class="ftag un">{t("未保存")}</span>}
+      {doc ? (
+        <span class="crumb" title={fullPath(repo, doc.path)}>
+          {parts.map((part, index) => (
+            <span key={index} class="cseg">
+              <button title={t("在目录树中显示")} onClick={() => reveal(join(parts.slice(0, index + 1).join("/"), "·"))}>
+                {part}
+              </button>
+              <i class="csl">/</i>
+            </span>
+          ))}
+          <b title={t("在目录树中显示")} onClick={() => reveal(doc.path)}>
+            {name}
+          </b>
+        </span>
+      ) : (
+        <span class="crumb none">{t("未打开文件")}</span>
+      )}
+      {doc && doc.dirty && <span class="ftag pill">{t("未保存")}</span>}
+      {doc && doc.gone && <span class="ftag pill del">{t("已删除")}</span>}
+      {doc && doc.readonly && <span class="ftag pill">{t("只读")}</span>}
+      {mark && !doc?.gone && <span class={`ftag pill ${mark[1]}`}>{tagText(mark[0])}</span>}
       <span class="sp" />
       {text && doc.markdown && (
         <span class="seg">
@@ -595,33 +582,60 @@ function DocHead(props: { doc: Doc; repo: string }) {
           </button>
         </span>
       )}
-      {text && (
-        <button
-          class={`btn sv ${doc.dirty ? "pri" : ""}`}
-          disabled={!doc.dirty || doc.saving || !!doc.readonly}
-          title={doc.dirty ? "Ctrl+S" : t("无未保存的修改")}
-          onClick={() => void save(doc)}
-        >
-          {t("保存")}
-        </button>
-      )}
-      {mark && (
-        <button class="tbtn lb" title={t("在「本地修改」中查看改动")} onClick={() => showChanges(repo, doc.path)}>
-          <Icon name="branch" />
-          <span>{t("改动")}</span>
-        </button>
-      )}
-      <button class="tbtn lb" title={t("在文件所在目录新建会话")} onClick={() => newSession(repo, dir)}>
+      <button
+        class={`btn sv ${doc?.dirty ? "pri" : ""}`}
+        disabled={!text || !doc?.dirty || doc.saving || !!doc.readonly}
+        title={doc?.dirty ? "Ctrl+S" : text ? t("无未保存的修改") : undefined}
+        onClick={() => doc && void save(doc)}
+      >
+        {t("保存")}
+      </button>
+      <button class="ib" disabled={!mark} title={mark ? t("在「本地修改」中查看改动") : t("无未提交的改动")} onClick={() => doc && showChanges(repo, doc.path)}>
+        <Icon name="fileDiff" />
+      </button>
+      <button class="ib" disabled={!doc} title={t("查看改过此文件的提交")} onClick={() => doc && go(fileHistoryUrl(repo, doc.path))}>
+        <Icon name="clock" />
+      </button>
+      <button class="ib" title={doc ? t("在文件所在目录新建会话") : t("新建会话")} onClick={() => newSession(repo, dir)}>
         <Icon name="term" />
-        <span>{t("新建会话")}</span>
       </button>
-      <button class="tbtn lb" title={t("下载")} onClick={() => void download(doc.path)}>
+      <button class="ib" disabled={!doc} title={t("下载")} onClick={() => doc && void download(doc.path)}>
         <Icon name="dl" />
-        <span>{t("下载")}</span>
       </button>
-      <button class="ib" title={t("更多")} onClick={(event) => menu(event.currentTarget, more())}>
+      <button class="ib" disabled={!doc} title={t("更多")} onClick={(event) => menu(event.currentTarget, more())}>
         <Icon name="more" />
       </button>
+    </div>
+  );
+}
+
+/** 改动的文件最多列几个（同电脑版） */
+const EMPTY_MAX = 12;
+
+/** 没打开文件时右边（同电脑版 `render_files_empty`）：列出改动的文件，点一个打开；删掉的打不开，不列。 */
+function FilesEmpty() {
+  const changed = Object.entries(marks.value.files).filter(([, mark]) => mark[0] !== "D");
+  return (
+    <div class="fempty">
+      <div class="fe-box">
+        <div class="fe-t">{t("暂无打开的文件")}</div>
+        {changed.length > 0 && (
+          <>
+            <div class="fe-h">{tf("改动的文件 · {n}", { n: changed.length })}</div>
+            {changed.slice(0, EMPTY_MAX).map(([path, mark]) => {
+              const [dir, name] = split(path);
+              return (
+                <button key={path} class="fe-r" onClick={() => openFile(path, true)}>
+                  <span class={`fm ${mark[1]}`}>{mark[0]}</span>
+                  <span class="nm">{name}</span>
+                  <span class="dir">{dir}</span>
+                </button>
+              );
+            })}
+            {changed.length > EMPTY_MAX && <div class="fe-h">{tf("另有 {n} 个", { n: changed.length - EMPTY_MAX })}</div>}
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -925,14 +939,14 @@ export function FilesPage(props: { at: FilesRoute }) {
       }}
     >
       <Tabs />
+      <DocHead doc={doc ?? undefined} repo={path} />
       {doc ? (
         <>
-          <DocHead doc={doc} repo={path} />
           <Banners doc={doc} />
           <DocBody key={doc.path} doc={doc} />
         </>
       ) : (
-        <div class="empty">{t("未打开文件")}</div>
+        <FilesEmpty />
       )}
       {dropAt.value !== null && dropAt.value === target && (
         <div class="fdrop">

@@ -120,3 +120,22 @@
   .mdv { padding: 18px 18px 30px; }
   .fstat { gap: 12px; }
 }
+
+/* 面包屑（同电脑版：目录一段一段、「/」隔开，文件名不弱化） */
+.crumb .csl { font-style: normal; color: var(--dim); }
+.crumb b { cursor: pointer; }
+.crumb.none { color: var(--dim); }
+/* 状态（电脑版 `.pillst`）：浅底上一个点和字 */
+.ftag.pill { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 11px; background: var(--bz); color: var(--mute); font-size: 12px; }
+.ftag.pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--fg); }
+.ftag.pill.mod::before { background: var(--warn); } .ftag.pill.add::before { background: var(--ok); } .ftag.pill.del::before { background: var(--del); }
+.ftag.pill.mod, .ftag.pill.add, .ftag.pill.del { background: var(--bz); color: var(--mute); }
+/* 没打开文件：改动的文件 */
+.fempty { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; overflow: auto; }
+.fe-box { width: 420px; max-width: 100%; display: flex; flex-direction: column; }
+.fe-t { margin-bottom: 12px; text-align: center; font-size: 15px; font-weight: 500; color: var(--mute); }
+.fe-h { padding: 0 10px 6px; font-size: 12.5px; color: var(--dim); }
+.fe-r { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; border-radius: 8px; font-size: 13.5px; text-align: left; }
+.fe-r:hover { background: var(--hover); }
+.fe-r .nm { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+.fe-r .dir { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--dim); }

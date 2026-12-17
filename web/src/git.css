@@ -754,3 +754,6 @@ input.field.mono { font-family: var(--mono); }
 .gh2 .dots.add { display: inline-grid; width: 20px; height: 20px; margin-left: 4px; border-radius: 6px; place-items: center; color: var(--mute); flex: none; }
 .gh2 .dots.add svg { width: 13px; height: 13px; color: inherit; }
 .gh2 .dots.add:hover { background: var(--sel); color: var(--fg); }
+.pop.rmenu .mi .more { margin-left: auto; width: 13px; height: 13px; color: var(--dim); }
+.pop.rmenu .mi .trail + .more, .pop.rmenu .mi .tick + .more { margin-left: 8px; }
+.pop.rmenu .mi.open { background: var(--hover); }

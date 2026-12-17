@@ -31,6 +31,7 @@ pub mod ssh;
 pub mod ssh_port;
 pub mod start;
 pub mod sync;
+pub mod tab_row;
 pub mod task_form;
 pub mod tasks;
 pub mod web_access;
@@ -182,6 +183,25 @@ pub fn hosting_flavors() -> String {
 }
 
 /// `text` 的二维码（[`web_access::Qr`]，JSON）；画不了是 `null`。
+/// 仓库色块（同电脑版 `repo_chip`）：`{initials, color}`，颜色是第几种。
+#[wasm_bindgen]
+pub fn repo_chip(name: &str) -> String {
+    json(&serde_json::json!({
+        "initials": fr_core::chip::initials(name),
+        "color": fr_core::chip::name_slot(name, fr_core::chip::REPO_HUES),
+    }))
+}
+
+/// 标签放得下哪些（见 [`fr_core::repo_tabs::fit_tabs`]）：`active` 小于 0 是没有当前的。
+#[wasm_bindgen]
+pub fn fit_tabs(widths: Vec<f32>, active: i32, room: f32, more: f32, gap: f32) -> Vec<u32> {
+    let active = usize::try_from(active).ok();
+    fr_core::repo_tabs::fit_tabs(&widths, active, room, more, gap)
+        .into_iter()
+        .map(|ix| ix as u32)
+        .collect()
+}
+
 #[wasm_bindgen]
 pub fn qr(text: &str) -> String {
     json(&web_access::qr(text))
@@ -867,6 +887,57 @@ impl Host {
     /// 定时任务。
     pub fn tasks(&self) -> String {
         json(&self.board.tasks(self.online))
+    }
+
+    /// Git、文件页的仓库标签行（[`tab_row::TabRow`]）：`pinned`、`order` 是这一组记下的先后（JSON）。
+    pub fn tab_row(
+        &self,
+        pick: &str,
+        pinned: &str,
+        order: &str,
+        current: Option<String>,
+    ) -> Result<String, JsError> {
+        let pinned: Vec<String> = serde_json::from_str(pinned).map_err(bad)?;
+        let order: Vec<String> = serde_json::from_str(order).map_err(bad)?;
+        Ok(json(&self.board.tab_row(
+            pick,
+            &pinned,
+            &order,
+            current.as_deref(),
+        )))
+    }
+
+    /// 拖着标签排完的先后（[`tab_row::Order`]）；落回原处、挪不了的是 `undefined`。
+    #[allow(clippy::too_many_arguments)]
+    pub fn tab_move(
+        &self,
+        pick: &str,
+        pinned: &str,
+        order: &str,
+        current: Option<String>,
+        dragged: &str,
+        target: &str,
+        after: bool,
+    ) -> Result<Option<String>, JsError> {
+        let pinned: Vec<String> = serde_json::from_str(pinned).map_err(bad)?;
+        let order: Vec<String> = serde_json::from_str(order).map_err(bad)?;
+        Ok(self
+            .board
+            .tab_move(
+                pick,
+                &pinned,
+                &order,
+                current.as_deref(),
+                dragged,
+                target,
+                after,
+            )
+            .map(|order| json(&order)))
+    }
+
+    /// 仓库在哪个工作区里（id；都不在是 `-`）。
+    pub fn tab_group_of(&self, repo: &str) -> String {
+        self.board.tab_group_of(repo)
     }
 
     /// 新建会话能选的仓库、目录。

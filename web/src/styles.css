@@ -283,3 +283,29 @@ input { font: inherit; color: inherit; }
 .lg .field.bad { border-color: var(--del); letter-spacing: .2em; }
 .lg a { color: var(--acc-t); cursor: pointer; }
 .caret { width: 1.5px; height: 18px; background: var(--fg); }
+
+/* 仓库色块（同电脑版 repo_chip：名字的缩写，底色是仓库颜色的 15%；深色用亮一档的，浅色用深一档的） */
+.rc { flex: none; width: 16px; height: 16px; border-radius: 4.8px; display: inline-grid; place-items: center; font: 700 8px/16px var(--ui); }
+.rc0 { color: #34d399; background: rgba(52,211,153,.15); } .rc1 { color: #a78bfa; background: rgba(167,139,250,.15); }
+.rc2 { color: #2dd4bf; background: rgba(45,212,191,.15); } .rc3 { color: #818cf8; background: rgba(129,140,248,.15); }
+.rc4 { color: #38bdf8; background: rgba(56,189,248,.15); } .rc5 { color: #fb7185; background: rgba(251,113,133,.15); }
+.rc6 { color: #e879f9; background: rgba(232,121,249,.15); } .rc7 { color: #fb923c; background: rgba(251,146,60,.15); }
+:root[data-theme="light"] .rc0 { color: #059669; background: rgba(5,150,105,.15); } :root[data-theme="light"] .rc1 { color: #7c3aed; background: rgba(124,58,237,.15); }
+:root[data-theme="light"] .rc2 { color: #0d9488; background: rgba(13,148,136,.15); } :root[data-theme="light"] .rc3 { color: #4f46e5; background: rgba(79,70,229,.15); }
+:root[data-theme="light"] .rc4 { color: #0284c7; background: rgba(2,132,199,.15); } :root[data-theme="light"] .rc5 { color: #e11d48; background: rgba(225,29,72,.15); }
+:root[data-theme="light"] .rc6 { color: #c026d3; background: rgba(192,38,211,.15); } :root[data-theme="light"] .rc7 { color: #ea580c; background: rgba(234,88,12,.15); }
+
+.rr.flash { animation: rr-flash 1.6s ease-out; }
+@keyframes rr-flash { 0%, 40% { background: var(--sel); } 100% { background: transparent; } }
+
+/* 标题栏（同电脑版）：侧栏开关、主机、后退前进，会话/Git/文件一个底槽，SSH 一个，管理此主机、设置是能关的标签 */
+.tb .sidet { margin-right: 2px; }
+.tb .nav { width: 26px; }
+.tb .nav:disabled { opacity: .4; pointer-events: none; }
+.tb .ptabs + .ptabs { margin-left: 6px; }
+.ptab.admin { margin-left: 6px; background: var(--seg-on); color: var(--fg); box-shadow: 0 1px 2px rgba(0,0,0,.28), 0 0 0 1px var(--line); padding-right: 4px; }
+.ptab.admin .ax { width: 18px; height: 18px; border-radius: 5px; display: inline-grid; place-items: center; color: var(--mute); }
+.ptab.admin .ax:hover { background: var(--hover); color: var(--fg); }
+.ptab.admin .ax svg { width: 12px; height: 12px; }
+@media (min-width: 761px) { .body.noside > .side { display: none; } }
+@media (max-width: 760px) { .tb .sidet, .tb .nav { display: none; } }

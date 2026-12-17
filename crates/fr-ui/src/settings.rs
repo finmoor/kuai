@@ -1810,33 +1810,28 @@ impl RepoEntry {
     /// 终端名字是小写、正斜杠的（见 [`fr_core::dir::windows_key`]），没登记过的子仓库的终端就按那种
     /// 写法列着，从会话页打开它时要认得出它就是开着的那个标签页。
     pub fn same_repo(&self, other: &RepoEntry) -> bool {
-        let windows = |path: &str| path.as_bytes().get(1) == Some(&b':');
-        self.server == other.server
-            && (self.path == other.path
-                || (windows(&self.path)
-                    && windows(&other.path)
-                    && fr_core::dir::windows_key(&self.path)
-                        == fr_core::dir::windows_key(&other.path)))
+        self.server == other.server && fr_core::repo_tabs::same_path(&self.path, &other.path)
     }
 
     /// `other` 是不是在这个仓库的目录下面（同一台机器上、路径以这个仓库的路径加一个斜杠开头）。
     /// Windows 上的路径和 [`Self::same_repo`] 一样不分大小写、正反斜杠：kuaid 报上来的子仓库是小写、
     /// 正斜杠的，原来认不出它在哪个仓库下面（工作区按钮写「未加入工作区」、还能再单独加进去）。
     pub fn contains(&self, other: &RepoEntry) -> bool {
-        if self.server != other.server {
-            return false;
-        }
-        let windows = |path: &str| path.as_bytes().get(1) == Some(&b':');
-        let (root, path) = match windows(&self.path) && windows(&other.path) {
-            true => (
-                fr_core::dir::windows_key(&self.path),
-                fr_core::dir::windows_key(&other.path),
-            ),
-            false => (self.path.clone(), other.path.clone()),
-        };
-        let root = root.trim_end_matches(['/', '\\']);
-        path.strip_prefix(root)
-            .is_some_and(|rest| rest.len() > 1 && rest.starts_with(['/', '\\']))
+        self.server == other.server && fr_core::repo_tabs::path_contains(&self.path, &other.path)
+    }
+}
+
+impl fr_core::repo_tabs::TabRepo for RepoEntry {
+    fn same_repo(&self, other: &Self) -> bool {
+        RepoEntry::same_repo(self, other)
+    }
+
+    fn contains(&self, other: &Self) -> bool {
+        RepoEntry::contains(self, other)
+    }
+
+    fn depth(&self) -> usize {
+        self.path.len()
     }
 }
 

@@ -69,13 +69,16 @@ export function SshSide(props: { at: SshRoute }) {
     } else return;
     event.preventDefault();
   };
+  // 主机页、添加主机的表单：左栏缩到一半，分组栏叠在右边（同电脑版 `render_left`）
+  const view = S.hostsView.value;
+  const layered = !narrow.value && ["hosts", "new", "edit"].includes(at.view) && !!view;
   return (
-    <div class="side sside">
+    <div class={`side sside ${layered ? "layered" : ""}`}>
       <div class="sbody" tabIndex={0} onKeyDown={keys} onMouseDown={() => (S.side.keep = false)}>
-        {nav(["hosts", "new", "edit"].includes(at.view), "plus", t("新建连接"), "/ssh")}
-        {nav(at.view === "forwards", "fwd", t("端口转发"), "/ssh/forwards", forwardCount.value)}
-        {nav(at.view === "snippets", "cmd2", t("快捷命令"), "/ssh/snippets")}
-        {nav(at.view === "keys", "key", t("密钥|列表"), "/ssh/keys")}
+        {nav(["hosts", "new", "edit"].includes(at.view), "squarePen", t("新建连接"), "/ssh")}
+        {nav(at.view === "forwards", "arrowLR", t("端口转发"), "/ssh/forwards", layered ? undefined : forwardCount.value)}
+        {nav(at.view === "snippets", "zap", t("快捷命令"), "/ssh/snippets")}
+        {nav(at.view === "keys", "keyRound", t("密钥|列表"), "/ssh/keys")}
         {hosts.length > 0 && <div class="gsep" />}
         {hosts.map((host) => (
           <div key={host.id}>
@@ -102,6 +105,11 @@ export function SshSide(props: { at: SshRoute }) {
           </div>
         ))}
       </div>
+      {layered && view && (
+        <div class="sgcard">
+          <GroupTree view={view} />
+        </div>
+      )}
     </div>
   );
 }
@@ -197,14 +205,12 @@ function HostsPage() {
   const [porting, setPorting] = useState<"import" | "export" | null>(null);
   const ports = (
     <>
-      <button class="btn port" title={t("导入…")} onClick={() => setPorting("import")}>
-        <Icon name="dl" />
-        <span class="lb">{t("导入…")}</span>
+      <button class="btn port" onClick={() => setPorting("import")}>
+        {t("导入…")}
       </button>
       {view.total > 0 && (
-        <button class="btn port" title={t("导出…")} onClick={() => setPorting("export")}>
-          <Icon name="up" />
-          <span class="lb">{t("导出…")}</span>
+        <button class="btn port" onClick={() => setPorting("export")}>
+          {t("导出…")}
         </button>
       )}
     </>
@@ -224,7 +230,6 @@ function HostsPage() {
           : "";
   return (
     <div class="sspage">
-      {!narrow.value && <GroupTree view={view} />}
       <div class="shosts">
         <div class="shbar">
           <label class="gfilter">
@@ -263,13 +268,15 @@ function HostsPage() {
             </button>
           )}
         </div>
+        {!narrow.value && <ListHead view={view} count={all.length} searching={searching} />}
         <div class="slist">
           {narrow.value && <NarrowTerms />}
           {view.direct && <div class="sdirect">{tf("按 Enter 连接 {address}", { address: view.direct })}</div>}
           {view.sections.map((section) => (
             <div key={`${section.group}:${section.title}`}>
               <div class="sseg">
-                {section.title}
+                <i class="hm" style={{ background: view.tree.find((row) => row.id === section.group)?.color || "var(--dim)" }} />
+                <b>{section.title}</b>
                 <span class="n">{section.hosts.length}</span>
               </div>
               <div class="cards">
@@ -312,6 +319,52 @@ function HostsPage() {
           picked={shown ? [shown] : []}
           onClose={() => setPorting(null)}
         />
+      )}
+    </div>
+  );
+}
+
+/** 列表顶上一行（同电脑版 `render_list_head`）：选中的是什么（分组写完整路径）、几台；选中分组时有
+ * 「新建子分组」「编辑分组」。 */
+function ListHead(props: { view: S.HostsView; count: number; searching: boolean }) {
+  const { view } = props;
+  const scope = S.scope.value;
+  const at = view.tree.findIndex((row) => row.id === scope);
+  const group = at >= 0 ? view.tree[at] : undefined;
+  // 分组的完整路径、上级：树是按先后展开的，往前找深度少一层的
+  const chain: S.TreeRow[] = [];
+  for (let index = at, depth = group?.depth ?? -1; index >= 0 && depth >= 0; index--) {
+    if (view.tree[index].depth === depth) {
+      chain.unshift(view.tree[index]);
+      depth--;
+    }
+  }
+  const parent = chain.length > 1 ? chain[chain.length - 2].id : "";
+  const title = props.searching
+    ? t("搜索结果")
+    : scope === "recent"
+      ? t("最近")
+      : scope === "loose"
+        ? t("未分组")
+        : group
+          ? chain.map((row) => row.name).join(" › ")
+          : t("全部主机");
+  return (
+    <div class="slhead">
+      <b>{title}</b>
+      {(props.searching || scope !== "recent") && <span class="n">{tf("{n} 台", { n: props.count })}</span>}
+      {!props.searching && group && (
+        <>
+          <span class="sp" />
+          <button class="btn sm" onClick={() => (S.grouping.value = { id: "", parent: group.id })}>
+            <Icon name="folderPlus" />
+            {t("新建子分组")}
+          </button>
+          <button class="btn sm" onClick={() => (S.grouping.value = { id: group.id, parent })}>
+            <Icon name="pen" />
+            {t("编辑分组")}
+          </button>
+        </>
       )}
     </div>
   );
@@ -446,7 +499,7 @@ function GroupTree(props: { view: S.HostsView }) {
             S.grouping.value = { id: "", parent: "" };
           }}
         >
-          <Icon name="plus" />
+          <Icon name="folderPlus" />
         </button>
       </div>
       {rows.map((row) => (
@@ -471,7 +524,7 @@ function GroupTree(props: { view: S.HostsView }) {
           ) : (
             <span class="tfold" />
           )}
-          <i class="cb" style={{ background: row.color }} />
+          <Icon name="folder" class="sgf" style={{ color: row.color }} />
           <span class="nm">{row.name}</span>
           <span class="n">{row.count}</span>
         </button>
@@ -483,7 +536,7 @@ function GroupTree(props: { view: S.HostsView }) {
           {...drop("")}
         >
           <span class="tfold" />
-          <i class="cb" style={{ background: "var(--dim)" }} />
+          <Icon name="folder" class="sgf" />
           <span class="nm">{t("未分组")}</span>
           <span class="n">{view.loose}</span>
         </button>
