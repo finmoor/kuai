@@ -325,8 +325,10 @@ private fun TermView(
 
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         val shown = screen
+        // 盖着对话时画面看不见，宽度的提示不用出
+        val covered = transcript != null && (readOnly || slept != null && !slept.waking && slept.transcript)
         // 只看的画面不会因此改行数：提示占一行，不盖住第一行
-        if (readOnly && shown != null && fit > 0 && shown.cols.toInt() > fit) {
+        if (readOnly && !covered && shown != null && fit > 0 && shown.cols.toInt() > fit) {
             Strip(R.drawable.ic_monitor, stringResource(R.string.term_wide_still, shown.cols.toInt()))
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -353,10 +355,10 @@ private fun TermView(
                     }
                 },
             )
-            if (transcript != null && (readOnly || slept != null && !slept.waking && slept.transcript)) transcript()
+            if (covered) transcript?.invoke()
             // 盖在画面上、不占它的高度：提示条出现、消失时终端行数不变，里面的程序不用跟着重画
             Column(Modifier.fillMaxWidth()) {
-                if (shown != null && shown.wide) {
+                if (shown != null && shown.wide && !covered) {
                     Strip(
                         R.drawable.ic_monitor,
                         stringResource(R.string.term_wide, shown.cols.toInt()),
