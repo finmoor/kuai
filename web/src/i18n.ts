@@ -21,6 +21,19 @@ export function setLang(next: Lang): void {
   document.documentElement.lang = next;
 }
 
+/** 设置里选的：跟随系统（浏览器的语言）或者定了一种。 */
+export function langChoice(): Lang | "system" {
+  const saved = localStorage.getItem(KEY);
+  return saved === "zh-CN" || saved === "en" ? saved : "system";
+}
+
+export function setLangChoice(choice: Lang | "system"): void {
+  if (choice !== "system") return setLang(choice);
+  localStorage.removeItem(KEY);
+  lang.value = initial();
+  document.documentElement.lang = lang.value;
+}
+
 /** 一句界面文字。同一句中文在两处英文不同的，后面用 `|` 带上是哪一处（「标准|速度」）。 */
 export function t(text: string): string {
   if (lang.value === "en") return english[text] ?? text.split("|")[0];
