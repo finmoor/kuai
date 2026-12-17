@@ -248,6 +248,9 @@ export interface Operation {
   items: {
     target: string;
     state: string;
+    outcome?: string;
+    message?: string;
+    stderr?: string;
     progress?: string;
     steps?: { command: string; net?: boolean; done?: boolean; code?: number; ms?: number; stdout?: string; stderr?: string; said?: string }[];
   }[];

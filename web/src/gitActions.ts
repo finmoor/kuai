@@ -18,6 +18,7 @@ import {
   type StashRow,
 } from "./gitState";
 import { dropUndo, notifyWritten, rebaseUndoPoint, undoPoint } from "./gitCurate";
+import { offerTreeHolding } from "./gitTrees";
 import { choose, confirm, fail, form, say } from "./ui";
 import { push_summary } from "./core/fr_web";
 import { activityOpen } from "./gitActivity";
@@ -378,6 +379,7 @@ async function switchTo(label: string, method: string, params: object): Promise<
 
 export async function checkoutBranch(name: string): Promise<void> {
   if (head.value?.branch === name) return;
+  if (await offerTreeHolding(name)) return;
   const stash = await withLocalChanges(tf("切换到 {name}", { name }), t("保留改动并切换"));
   if (stash === null) return;
   await switchTo(t("切换分支"), "repo.branch.checkout", { target: name, ...(stash ? { stash } : {}) });

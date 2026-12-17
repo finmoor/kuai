@@ -105,6 +105,16 @@ pub fn push_paths_args(
     args
 }
 
+/// 贮藏的说明去掉 git 加的前缀：`On main: 说明` → `说明`，`WIP on main: abc 说明` → `abc 说明`。
+pub fn stash_label(message: &str) -> String {
+    match message.split_once(": ") {
+        Some((prefix, rest)) if prefix.starts_with("On ") || prefix.starts_with("WIP on ") => {
+            rest.to_string()
+        }
+        _ => message.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Mode, push_args, push_mode_args, push_paths_args, renamed_message};
@@ -278,15 +288,5 @@ mod tests {
         assert_eq!(read("new[1].txt"), "新的\n");
         assert_eq!(read("a.txt"), "2\n");
         std::fs::remove_dir_all(&dir).ok();
-    }
-}
-
-/// 贮藏的说明去掉 git 加的前缀：`On main: 说明` → `说明`，`WIP on main: abc 说明` → `abc 说明`。
-pub fn stash_label(message: &str) -> String {
-    match message.split_once(": ") {
-        Some((prefix, rest)) if prefix.starts_with("On ") || prefix.starts_with("WIP on ") => {
-            rest.to_string()
-        }
-        _ => message.to_string(),
     }
 }

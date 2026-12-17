@@ -20,10 +20,14 @@ interface TermChoices {
 export async function startTerm(dir: string, what: string): Promise<void> {
   const host = core();
   if (!host) return;
+  const { cols, rows } = termSize();
+  await openTerm(async () => JSON.parse(host.open_term(dir, what, await listedKeys(), cols, rows)) as Call);
+}
+
+/** 照 `ask` 给的 `term.open` 开一个终端，开好了去看它。 */
+export async function openTerm(ask: () => Promise<Call>): Promise<void> {
   try {
-    const { cols, rows } = termSize();
-    const ask = JSON.parse(host.open_term(dir, what, await listedKeys(), cols, rows)) as Call;
-    const id = await open(ask);
+    const id = await open(await ask());
     await listed(id);
     see(id);
     go(`/s/${encodeURIComponent(id)}`);

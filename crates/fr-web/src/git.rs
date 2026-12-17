@@ -161,6 +161,24 @@ pub struct WorktreeRow {
     pub here: bool,
 }
 
+/// 工作树总览的一行（同电脑版 `worktrees.rs`）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WorktreeView {
+    #[serde(flatten)]
+    pub tree: fr_core::worktree::Worktree,
+    /// 显示的名字：主工作树叫「主工作树」，别的是目录名
+    pub name: String,
+    /// 目录按这边的写法：本机的 Windows 路径用反斜杠，和单独打开它时一样（git 给的都是正斜杠）
+    pub dir: String,
+    /// 写短的位置（仓库里面的写相对路径，仓库旁边的写 `../…`）
+    pub short: String,
+    /// 哪个命令行工具建的
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made_by: Option<&'static str>,
+    /// 就是打开着的这一个
+    pub here: bool,
+}
+
 /// 左栏的分支、远程、标签、贮藏。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RefsView {
@@ -221,6 +239,28 @@ impl RepoState {
             split_pending: (self.snap.head.rebase.as_ref())
                 .is_some_and(fr_core::rebase::Paused::split_pending),
         }
+    }
+
+    /// 工作树总览：所有工作树（主工作树在前）。
+    pub fn worktree_list(&self) -> Vec<WorktreeView> {
+        let windows = self.path.contains('\\');
+        let here = |path: &str| match windows {
+            true => path.replace('/', "\\"),
+            false => path.to_string(),
+        };
+        (self.snap.worktrees.iter())
+            .map(|tree| WorktreeView {
+                name: match tree.main {
+                    true => tr("主工作树").to_string(),
+                    false => tree.name().to_string(),
+                },
+                dir: here(&tree.path),
+                short: here(&fr_core::worktree::short_path(&tree.path, &self.path)),
+                made_by: fr_core::worktree::made_by(&tree.path),
+                here: fr_core::worktree::same_path(&tree.path, &self.path),
+                tree: tree.clone(),
+            })
+            .collect()
     }
 
     /// 停在一半的操作；没有就是 `None`。停下修改（清单里的 `edit`、`break`）时 `op` 是空的，只有

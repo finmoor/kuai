@@ -11,6 +11,10 @@ import { BlamePane } from "./GitBlame";
 import { compareItems, ComparePane } from "./GitCompare";
 import { RecoverPane } from "./RecoverPane";
 import { CuratePane } from "./CuratePane";
+import { NewTreeDialog, SubreposPane, WorktreesPane } from "./TreesPane";
+import { AddRepoButton, AddRepoDialogs } from "./RepoAdd";
+import { customItems } from "./gitCustom";
+import { entered, findSubrepos, hasTreesItem, leaveChild, newTreeAsk, openSubmodule, subrepos, treeHolding, updateSubmodules, worktrees } from "./gitTrees";
 // 待推送的提交、拆分时把改动放回工作区：在 Git 页一直看着
 import "./gitCurate";
 import { MergePane } from "./MergePane";
@@ -107,8 +111,12 @@ function branchMenu(branch: Branch): MenuEntry[] {
   const name = branch.name;
   const items: MenuEntry[] = [];
   if (!branch.current) {
+    items.push({ text: tf("切换到 {name}", { name }), icon: "check", run: () => void checkoutBranch(name) });
+    // 没在别的工作树里检出：可以另开一个工作树检出它
+    if (hasTreesItem(repoPath.value) && !treeHolding(name)) {
+      items.push({ text: t("在新工作树中检出…"), icon: "layers", run: () => (newTreeAsk.value = { branch: name }) });
+    }
     items.push(
-      { text: tf("切换到 {name}", { name }), icon: "check", run: () => void checkoutBranch(name) },
       { sep: true },
       { text: tf("合并 {name} 到 {cur}…", { name, cur }), icon: "merge", run: () => void merge(name) },
       { text: tf("将 {cur} 变基到 {name}…", { cur, name }), run: () => void rebase(name) },
@@ -134,7 +142,7 @@ function branchMenu(branch: Branch): MenuEntry[] {
   }
   items.push({ sep: true }, ...compareItems(repoPath.value, { rev: name, kind: "branch" }, !!branch.current));
   items.push(...branchWebItems(name));
-  items.push({ sep: true }, { text: t("复制分支名"), icon: "copy", run: () => copy(name) });
+  items.push({ sep: true }, { text: t("复制分支名"), icon: "copy", run: () => copy(name) }, ...customItems("branch", { branch: name }));
   return items;
 }
 
@@ -155,6 +163,7 @@ function remoteBranchMenu(branch: Branch): MenuEntry[] {
     ...remoteBranchWebItems(name),
     { sep: true },
     { text: t("复制分支名"), icon: "copy", run: () => copy(name) },
+    ...customItems("branch", { branch: name }),
   ];
 }
 
@@ -234,6 +243,18 @@ function Tracking(props: { ahead?: number; behind?: number; gone?: boolean }) {
   );
 }
 
+/** 分支已经在别的工作树里检出了：行尾一个标记，提示里写是哪个。 */
+function HeldMark(props: { branch: string }) {
+  const tree = treeHolding(props.branch);
+  if (!tree) return null;
+  const tip = tree.main ? t("已在主工作树中检出") : tf("已在工作树 {name} 中检出", { name: tree.name });
+  return (
+    <span class="held" title={tip}>
+      <Icon name="layers" />
+    </span>
+  );
+}
+
 function Tree(props: {
   nodes: Node[];
   depth: number;
@@ -277,6 +298,7 @@ function Tree(props: {
           >
             <Icon name={branch.current ? "check" : "branch"} class={branch.current ? "c-cur" : remote ? "c-rm" : "c-br"} />
             <span class="nm">{node.name}</span>
+            {!remote && <HeldMark branch={branch.name} />}
             <Tracking ahead={branch.ahead} behind={branch.behind} gone={branch.gone} />
             <span
               class="dots"
@@ -303,11 +325,14 @@ function Section(props: {
   shut: (key: string) => boolean;
   toggle: (key: string) => void;
   children: ComponentChildren;
+  /** 标题的右键菜单 */
+  menu?: () => MenuEntry[];
 }) {
   const closed = props.shut(props.id);
+  const items = props.menu;
   return (
     <>
-      <button class="gh2" onClick={() => props.toggle(props.id)}>
+      <button class="gh2" onClick={() => props.toggle(props.id)} onContextMenu={items ? (event) => menu(event, items()) : undefined}>
         <Icon name={closed ? "right" : "down"} />
         {props.title}
         <span class="n">{props.count || ""}</span>
@@ -332,6 +357,23 @@ export function GitSide(props: { at: GitRoute }) {
   const round = generation.value;
   const beat = tick.value;
   useEffect(() => void loadStatuses(), [round, beat, all.length]);
+  // 子仓库：打开时找一遍
+  useEffect(() => {
+    if (path && subrepos.value[path] === undefined) void findSubrepos(path);
+  }, [path, round]);
+  const from = path ? entered.value[path] : undefined;
+  // 从总览进来的：Alt+← 回到那张总览
+  useEffect(() => {
+    if (!from) return;
+    const key = (event: KeyboardEvent) => {
+      if (event.altKey && event.key === "ArrowLeft" && path) {
+        event.preventDefault();
+        leaveChild(path);
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [path, !!from]);
   const view = refs.value;
   const now = head.value;
   const filtering = refsFilter.value.trim() !== "";
@@ -356,9 +398,21 @@ export function GitSide(props: { at: GitRoute }) {
       </button>
     );
   };
+  const subs = path && !from ? (subrepos.value[path]?.repos.length ?? 0) : 0;
+  const trees = path && view && hasTreesItem(path) ? worktrees().filter((tree) => tree.prunable === undefined).length : 0;
   return (
     <div class="side gside">
       <div class="sbody">
+        {from && path && (
+          <button
+            class="gback"
+            title={from.kind === "worktree" ? tf("返回 {name} 的工作树总览（Alt+←）", { name: nameOf(from.root) }) : tf("返回 {name} 的子仓库总览（Alt+←）", { name: nameOf(from.root) })}
+            onClick={() => leaveChild(path)}
+          >
+            <Icon name="left" />
+            {tf("返回 {name}", { name: nameOf(from.root) })}
+          </button>
+        )}
         {names.length > 0 && (
           <Popup
             align="left"
@@ -392,9 +446,11 @@ export function GitSide(props: { at: GitRoute }) {
           <Icon name={reposShut ? "right" : "down"} />
           {t("仓库|分组")}
           <span class="n">{shown.length}</span>
+          {link.value.phase === "live" && <AddRepoButton workspace={scope} />}
         </button>
         {(reposShut ? shown.filter((repo) => repo.path === path) : shown).map(row)}
         {all.length === 0 && link.value.phase === "live" && <div class="gnone side">{t("此主机暂无仓库")}</div>}
+        <AddRepoDialogs />
         {path && (
           <>
             <div class="gsep" />
@@ -415,6 +471,20 @@ export function GitSide(props: { at: GitRoute }) {
               <Icon name="undo" />
               {t("找回提交")}
             </button>
+            {trees > 0 && (
+              <button class={`nr ${at.repo && at.view === "worktrees" ? "on" : ""}`} onClick={() => go(gitUrl(path, "/worktrees"))}>
+                <Icon name="layers" />
+                {t("工作树")}
+                <span class="n">{trees}</span>
+              </button>
+            )}
+            {subs > 0 && (
+              <button class={`nr ${at.repo && at.view === "subrepos" ? "on" : ""}`} onClick={() => go(gitUrl(path, "/subrepos"))}>
+                <Icon name="folder" />
+                {t("子仓库")}
+                <span class="n">{subs}</span>
+              </button>
+            )}
           </>
         )}
         {path && view && path === repoPath.value && (
@@ -484,13 +554,45 @@ export function GitSide(props: { at: GitRoute }) {
               </Section>
             )}
             {view.submodules.length > 0 && (
-              <Section id="submodules" title={t("子模块|分组")} count={view.submodules.length} shut={shut} toggle={toggle}>
-                {view.submodules.map((sub) => (
-                  <div key={sub} class="tr plain" title={sub}>
-                    <Icon name="cube" />
-                    <span class="nm">{sub}</span>
-                  </div>
-                ))}
+              <Section
+                id="submodules"
+                title={t("子模块|分组")}
+                count={view.submodules.length}
+                shut={shut}
+                toggle={toggle}
+                menu={() => [{ text: t("更新全部子模块"), icon: "refresh", run: () => void updateSubmodules() }]}
+              >
+                {view.submodules.map((sub) => {
+                  const items = (): MenuEntry[] => [
+                    { text: t("打开"), icon: "branch", run: () => void openSubmodule(path, sub) },
+                    { text: t("更新此子模块"), icon: "refresh", run: () => void updateSubmodules(sub) },
+                    { sep: true },
+                    { text: t("复制路径"), icon: "copy", run: () => copy(sub) },
+                  ];
+                  return (
+                    <button
+                      key={sub}
+                      class="tr"
+                      title={sub}
+                      onDblClick={() => void openSubmodule(path, sub)}
+                      onContextMenu={(event) => menu(event, items())}
+                    >
+                      <Icon name="cube" />
+                      <span class="nm">{sub}</span>
+                      <span
+                        class="dots"
+                        role="button"
+                        title={t("更多")}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          menu(event.currentTarget as HTMLElement, items());
+                        }}
+                      >
+                        <Icon name="more" />
+                      </span>
+                    </button>
+                  );
+                })}
               </Section>
             )}
           </>
@@ -775,6 +877,7 @@ export function GitPage(props: { at: GitRoute }) {
       <ActivityDialog />
       <PatchDialog />
       <FixupDialog />
+      {newTreeAsk.value && <NewTreeDialog repo={path} branch={newTreeAsk.value.branch} onClose={() => (newTreeAsk.value = null)} />}
       {error ? (
         <div class="empty">{error}</div>
       ) : at.view === "log" ? (
@@ -791,6 +894,10 @@ export function GitPage(props: { at: GitRoute }) {
         <RecoverPane repo={path} />
       ) : at.view === "curate" ? (
         <CuratePane repo={path} />
+      ) : at.view === "worktrees" ? (
+        <WorktreesPane repo={path} />
+      ) : at.view === "subrepos" ? (
+        <SubreposPane repo={path} />
       ) : (
         <ChangesPane />
       )}

@@ -136,6 +136,8 @@ export interface Hello {
   /** `git --version` 的输出；没有 git 是空的 */
   git: string;
   os: string;
+  /** Windows 上 sshd 配的默认 shell（终端里按它引用）；别的系统、旧版 kuaid 没有 */
+  shell?: string;
   home: string;
   machine: string;
   root: boolean;

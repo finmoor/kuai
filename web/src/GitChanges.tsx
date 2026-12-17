@@ -1,4 +1,5 @@
 // 本地修改：左边未暂存、已暂存两栏和提交框，右边是选中文件的改动。
+import { customItems } from "./gitCustom";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -164,7 +165,13 @@ function entrySource(area: Area, picked: string[]): PatchSource {
   return { kind: "unstaged", paths, untracked: rows.filter((one) => one.kind === "untracked").map((one) => one.path) };
 }
 
+/** 改动文件的右键菜单，最下面是这个文件的自定义命令（选了几个的没有）。 */
 function rowMenu(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
+  const custom = picked.length > 1 || row.kind === "deleted" ? [] : customItems("file", { file: row.path });
+  return [...rowItems(row, area, picked), ...custom];
+}
+
+function rowItems(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
   const many = picked.length > 1;
   const patch: MenuEntry[] = row.kind === "conflicted" ? [] : [{ sep: true }, ...patchItems(entrySource(area, picked))];
   const copy: MenuEntry = { text: t("复制路径"), icon: "copy", run: () => void navigator.clipboard?.writeText(row.path) };
