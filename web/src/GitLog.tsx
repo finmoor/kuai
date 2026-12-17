@@ -35,6 +35,9 @@ interface LogRow {
   graph: { lane: number; color: number; clipped?: boolean; segs?: [number, number, number, number][] };
 }
 
+/** 详情要的：提交、父提交、作者、时间、说明。 */
+export type DetailRow = Pick<LogRow, "id" | "short" | "parents" | "author" | "time" | "subject">;
+
 interface LogPage {
   snapshot: string;
   rows: LogRow[];
@@ -130,7 +133,7 @@ function Chip(props: { label: RefLabel }) {
 }
 
 /** `web`：在网页查看提交、复制提交链接（[`commitWebItems`]）。 */
-function commitMenu(row: LogRow, web: MenuEntry[] = []): MenuEntry[] {
+export function commitMenu(row: Pick<LogRow, "id" | "short" | "subject" | "parents" | "refs">, web: MenuEntry[] = []): MenuEntry[] {
   const cur = currentName();
   const merge = row.parents.length > 1;
   const locals = (row.refs ?? []).filter((label) => label.kind === "local");
@@ -549,7 +552,7 @@ export function commitFileMenu(path: string, id: string, parent: string | undefi
 }
 
 /** 下半：选中提交的作者、说明、哈希、改动的文件和选中文件的改动。`focus`：文件历史里先选中这个文件。 */
-function Detail(props: { path: string; row: LogRow; focus?: string }) {
+export function Detail(props: { path: string; row: DetailRow; focus?: string }) {
   const { path, row } = props;
   const [commit, setCommit] = useState<Commit | null>(null);
   const [files, setFiles] = useState<Changed[] | null>(null);

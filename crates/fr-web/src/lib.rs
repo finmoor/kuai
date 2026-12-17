@@ -26,6 +26,7 @@ pub mod manage;
 pub mod pair;
 pub mod presets;
 pub mod quota;
+pub mod recover;
 pub mod ssh;
 pub mod ssh_port;
 pub mod start;
@@ -415,6 +416,67 @@ pub fn file_encode(text: &str, encoding: &str, bom: bool, crlf: bool) -> Vec<u8>
 #[wasm_bindgen]
 pub fn file_name_error(name: &str, nested: bool) -> Option<String> {
     fr_core::textfile::name_error(name, nested)
+}
+
+/// 「找回提交」的列表：按读的顺序分几步交数据进来（见 [`recover::Recover`]）。
+#[wasm_bindgen]
+pub struct Recover {
+    inner: recover::Recover,
+}
+
+#[wasm_bindgen]
+impl Recover {
+    /// `reflog`：`repo.reflog` 的 `items`；`deleted`：网页记的删掉的分支 `[{name, id, at}]`。
+    #[wasm_bindgen(constructor)]
+    pub fn new(reflog: &str, deleted: &str) -> Result<Recover, JsError> {
+        let raws = serde_json::from_str(reflog).map_err(bad)?;
+        let deleted = serde_json::from_str(deleted).map_err(bad)?;
+        Ok(Recover {
+            inner: recover::Recover::new(raws, deleted),
+        })
+    }
+
+    pub fn deleted_ids(&self) -> String {
+        json(&self.inner.deleted_ids())
+    }
+
+    /// `missing`：删掉的分支指着的、已被清理的提交（JSON 数组）。
+    pub fn ask_ids(&self, missing: &str) -> Result<String, JsError> {
+        let missing = serde_json::from_str(missing).map_err(bad)?;
+        Ok(json(&self.inner.ask_ids(&missing)))
+    }
+
+    /// `subjects`：`{提交: 说明}`；`missing`、`off`：提交的数组；`spans`：`[[开始, 结束]]`（Unix 秒）。
+    pub fn finish(
+        &mut self,
+        subjects: &str,
+        missing: &str,
+        off: &str,
+        since: f64,
+        spans: &str,
+    ) -> Result<(), JsError> {
+        let spans: Vec<(i64, i64)> = serde_json::from_str(spans).map_err(bad)?;
+        self.inner.finish(
+            serde_json::from_str(subjects).map_err(bad)?,
+            serde_json::from_str(missing).map_err(bad)?,
+            serde_json::from_str(off).map_err(bad)?,
+            since as i64,
+            &spans,
+        );
+        Ok(())
+    }
+
+    /// `rows`：`repo.dangling` 的 `items`。
+    pub fn set_loose(&mut self, rows: &str) -> Result<(), JsError> {
+        self.inner
+            .set_loose(serde_json::from_str(rows).map_err(bad)?);
+        Ok(())
+    }
+
+    /// 列表的各行（[`recover::Row`]）。
+    pub fn rows(&self) -> String {
+        json(&self.inner.rows())
+    }
 }
 
 /// 仓库里的全部文件，文件页的过滤框在里面找。

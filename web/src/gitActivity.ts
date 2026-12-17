@@ -18,6 +18,16 @@ export interface Activity {
 }
 
 const MAX_ENTRIES = 200;
+/** 这一页开始记的时候（毫秒） */
+const started = Date.now();
+
+/** 这个仓库里网页执行过的命令的开始、结束（Unix 秒），和从什么时候开始记的（之前的不知道是谁做的）。 */
+export function spansOf(repo: string): { since: number; spans: [number, number][] } {
+  const list = activity.value[repo] ?? [];
+  const since = list.length >= MAX_ENTRIES ? Math.min(...list.map((one) => one.at)) : started;
+  const spans = list.map((one): [number, number] => [Math.floor(one.at / 1000), Math.ceil((one.at + (one.ms ?? Date.now() - one.at)) / 1000)]);
+  return { since: Math.floor(since / 1000), spans };
+}
 /** 一条记录里 git 的输出最多留这么多字（留末尾） */
 const MAX_OUTPUT = 16 * 1024;
 
