@@ -435,7 +435,10 @@ function Main(props: { at: Route; me: Me }) {
         return (
           <>
             <SessionHead row={row} />
-            <ChatPane key={row.id} source={{ kind: "live", id: row.id, cwd: sessionInfo(row.id)?.cwd ?? "" }} />
+            <ChatPane
+              key={row.id}
+              source={{ kind: "live", id: row.id, cwd: sessionInfo(row.id)?.cwd ?? "", root: core()?.session_root(row.id) }}
+            />
           </>
         );
       }

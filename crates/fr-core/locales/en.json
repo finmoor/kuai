@@ -865,6 +865,7 @@
   "覆盖保存": "Overwrite",
   "编辑器文件大小上限：{limit}。": "Editor file size limit: {limit}.",
   "在文件页中打开": "Open in Files",
+  "在新标签页中打开": "Open in new tab",
   "文件（Ctrl+Shift+E）": "Files (Ctrl+Shift+E)",
   "提交历史和本地修改（Ctrl+1、Ctrl+2）": "Commit history and local changes (Ctrl+1, Ctrl+2)",
   "文件": "Files",

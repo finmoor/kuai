@@ -190,7 +190,10 @@ function ArchiveView(props: { id: string }) {
         </button>
       </Head>
       {row.chat ? (
-        <ChatPane key={row.id} source={{ kind: "archive", id: row.term, cwd: row.cwd }} />
+        <ChatPane
+          key={row.id}
+          source={{ kind: "archive", id: row.term, cwd: row.cwd, root: group?.kind === "repo" ? group.key : row.cwd }}
+        />
       ) : (
         <ArchiveScreen key={row.id} id={row.id} />
       )}

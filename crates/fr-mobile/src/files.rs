@@ -14,7 +14,7 @@ use fr_core::i18n::tr;
 use fr_core::mentions::Act;
 use fr_core::protocol::{CAP_SESSION_MENTIONS, FsStat};
 use fr_core::repo::FilesKind;
-use fr_core::term_link::{self, Place, Target};
+use fr_core::term_link::{self, Place, Target, network_path, split_absolute};
 use fr_core::textfile::{self, Class};
 
 use crate::app::{Core, CoreError};
@@ -196,25 +196,6 @@ pub(crate) fn full_of(root: &str, path: &str) -> String {
         _ => path.to_string(),
     };
     format!("{}{sep}{path}", root.trim_end_matches(['/', '\\']))
-}
-
-/// 主机上的绝对路径拆成（根、相对根的路径）：`/tmp/a.log` → (`/`, `tmp/a.log`)，Windows 主机的
-/// `C:\logs\a.log` → (`C:/`, `logs/a.log`)。不是绝对路径的没有。
-fn split_absolute(path: &str) -> Option<(String, String)> {
-    let path = path.replace('\\', "/");
-    if let Some(rest) = path.strip_prefix('/') {
-        return Some(("/".to_string(), rest.to_string()));
-    }
-    let bytes = path.as_bytes();
-    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
-        return Some((path[..3].to_string(), path[3..].to_string()));
-    }
-    None
-}
-
-/// 网络路径（`\\主机\共享`）：看它在不在会去连那台主机，不碰。
-fn network_path(path: &str) -> bool {
-    path.starts_with(r"\\") || path.starts_with("//")
 }
 
 /// 找到的一处：读取范围里的文件（或目录）。

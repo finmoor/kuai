@@ -18,6 +18,7 @@ use fr_core::tf;
 use web_time::Instant;
 
 use crate::board::now_ms;
+use crate::links::{LinkAsk, Linker, Links};
 
 /// 命令、工具的输出最多给最后这么多行
 const OUTPUT_LINES: usize = 60;
@@ -597,6 +598,8 @@ pub struct ChatState {
     pub can_unqueue: bool,
     /// 主机能强制结束、压缩、重新发送（能力 `chat_recover`）
     pub can_recover: bool,
+    /// 回复里的路径
+    pub links: Links,
 }
 
 impl ChatState {
@@ -610,6 +613,7 @@ impl ChatState {
             archived: false,
             can_unqueue: true,
             can_recover: true,
+            links: Links::default(),
         }
     }
 
@@ -627,8 +631,35 @@ impl ChatState {
         }
     }
 
-    pub fn rows(&self) -> Vec<ChatRow> {
-        rows_of(self)
+    /// 排好的行；回复里没问过的路径记下，由 [`Links::asks`] 交给界面去问。
+    pub fn rows(&mut self) -> Vec<ChatRow> {
+        let busy = live(self);
+        let work = self.chat.info.work.clone();
+        let turns = (self.chat.items.iter())
+            .filter(|item| matches!(item.body, Body::Turn { .. }))
+            .count();
+        self.links.settle(turns, &work);
+        // 正在写的那一条：路径可能才写了一半，先不问
+        let writing = busy
+            .then(|| self.chat.items.last().map(|item| item.id.as_str()))
+            .flatten();
+        let linker = Linker::new(&self.links, writing);
+        let rows = rows_with(self, &linker);
+        let want = linker.want.into_inner();
+        self.links.want(want);
+        rows
+    }
+
+    /// 记下的路径交给界面去问（见 [`Links::asks`]）。
+    pub fn link_asks(&mut self) -> Vec<LinkAsk> {
+        let (cwd, work) = (cwd_of(self).to_string(), self.chat.info.work.clone());
+        self.links.asks(&cwd, &work)
+    }
+
+    /// 点的时候没问过（问过不在）的路径：现在问。
+    pub fn link_ask_now(&mut self, path: &str) -> Option<LinkAsk> {
+        let (cwd, work) = (cwd_of(self).to_string(), self.chat.info.work.clone());
+        self.links.ask_now(path, &cwd, &work)
     }
 
     pub fn info(&self) -> ChatInfo {
@@ -656,7 +687,7 @@ fn live(state: &ChatState) -> bool {
         && (chat.info.status.busy() || chat.info.status == Status::Waiting || !chat.asks.is_empty())
 }
 
-fn rows_of(state: &ChatState) -> Vec<ChatRow> {
+fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
     let chat = &state.chat;
     let items = &chat.items;
     let ctx = Ctx {
@@ -668,7 +699,7 @@ fn rows_of(state: &ChatState) -> Vec<ChatRow> {
     for block in view::blocks(items, live(state)) {
         let turn = match block {
             Block::Plain(at) => {
-                rows.extend(plain_row(state, at));
+                rows.extend(plain_row(state, at, linker));
                 continue;
             }
             Block::Turn(turn) => turn,
@@ -699,7 +730,7 @@ fn rows_of(state: &ChatState) -> Vec<ChatRow> {
                     // 在等确认的那一步不另列一行：最下面「等待确认 · …」说了
                     Live::One(at) if ctx.waiting_in(turn.steps[at].items()).is_some() => {}
                     Live::One(at) => {
-                        let step = step_view(&ctx, &turn.steps[at]);
+                        let step = step_view(&ctx, linker, &turn.steps[at]);
                         rows.push(ChatRow::Step {
                             key: step_key(items, &turn.steps[at]),
                             step,
@@ -713,7 +744,7 @@ fn rows_of(state: &ChatState) -> Vec<ChatRow> {
                             line: line.into(),
                             steps: run
                                 .iter()
-                                .map(|&at| step_view(&ctx, &turn.steps[at]))
+                                .map(|&at| step_view(&ctx, linker, &turn.steps[at]))
                                 .collect(),
                         });
                     }
@@ -741,7 +772,7 @@ fn rows_of(state: &ChatState) -> Vec<ChatRow> {
                 steps: turn
                     .steps
                     .iter()
-                    .map(|step| step_view(&ctx, step))
+                    .map(|step| step_view(&ctx, linker, step))
                     .collect(),
             });
         }
@@ -749,7 +780,7 @@ fn rows_of(state: &ChatState) -> Vec<ChatRow> {
             if let Body::Plan { text } = &items[at].body {
                 rows.push(ChatRow::Plan {
                     key: items[at].id.clone(),
-                    md: text.to_string(),
+                    md: linker.md(&items[at].id, text),
                 });
             }
         }
@@ -760,10 +791,10 @@ fn rows_of(state: &ChatState) -> Vec<ChatRow> {
                     answers.push(text.trim().to_string());
                     rows.push(ChatRow::Answer {
                         key: items[at].id.clone(),
-                        md: text.to_string(),
+                        md: linker.md(&items[at].id, text),
                     });
                 }
-                _ => rows.extend(plain_row(state, at)),
+                _ => rows.extend(plain_row(state, at, linker)),
             }
         }
         if !answers.is_empty() {
@@ -836,7 +867,7 @@ fn resume_item(items: &[Item]) -> Option<usize> {
 }
 
 /// 一轮外的提示、出错，一轮最后的出错。出错先写原因，能处理的给按钮（最后一轮的、闲着时）。
-fn plain_row(state: &ChatState, at: usize) -> Option<ChatRow> {
+fn plain_row(state: &ChatState, at: usize, linker: &Linker) -> Option<ChatRow> {
     let items = &state.chat.items;
     let item = &items[at];
     let info = &state.chat.info;
@@ -880,7 +911,7 @@ fn plain_row(state: &ChatState, at: usize) -> Option<ChatRow> {
         }
         Body::Assistant { text } => Some(ChatRow::Answer {
             key: item.id.clone(),
-            md: text.to_string(),
+            md: linker.md(&item.id, text),
         }),
         _ => None,
     }
@@ -896,7 +927,7 @@ fn step_key(items: &[Item], step: &Step) -> String {
 }
 
 /// 过程里的一步：一行和点开看的。
-fn step_view(ctx: &Ctx, step: &Step) -> StepView {
+fn step_view(ctx: &Ctx, linker: &Linker, step: &Step) -> StepView {
     let items = ctx.items;
     let key = step_key(items, step);
     let line = |detail: Option<StepDetail>| StepView::Line {
@@ -938,7 +969,7 @@ fn step_view(ctx: &Ctx, step: &Step) -> StepView {
             match &item.body {
                 Body::Assistant { text } => StepView::Say {
                     key,
-                    md: text.to_string(),
+                    md: linker.md(&item.id, text),
                 },
                 Body::Plan { text } => StepView::Line {
                     key: key.clone(),
@@ -948,7 +979,7 @@ fn step_view(ctx: &Ctx, step: &Step) -> StepView {
                     }
                     .into(),
                     detail: Some(StepDetail::Markdown {
-                        md: text.to_string(),
+                        md: linker.md(&item.id, text),
                     }),
                 },
                 Body::Notice { text, warn } => StepView::Note {

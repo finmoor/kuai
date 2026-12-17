@@ -223,7 +223,7 @@ function RunPage(props: { task: TaskView; run: RunView }) {
             {t("结束")}
           </button>
         </Head>
-        <ChatPane key={chat} source={{ kind: "live", id: chat, cwd: sessionInfo(chat)?.cwd ?? "" }} />
+        <ChatPane key={chat} source={{ kind: "live", id: chat, cwd: sessionInfo(chat)?.cwd ?? "", root: core()?.session_root(chat) }} />
       </>
     );
   }

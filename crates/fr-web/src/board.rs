@@ -297,6 +297,20 @@ impl Board {
             .find(|info| info.term == id)
     }
 
+    /// 会话开在哪：登记的仓库（照登记的写法），别的是它开在的目录（工作目录就是那里的用工作目录的写法，
+    /// key 里的是改成小写的）。不在列表里是 None。
+    pub fn root_of(&self, id: &str) -> Option<String> {
+        let info = self.info(id)?;
+        let dir = split_key(&info.key).0;
+        if let Some(repo) = self.store.repos.iter().find(|repo| self.same(repo, dir)) {
+            return Some(repo.clone());
+        }
+        Some(match self.same(&info.cwd, dir) {
+            true => info.cwd.clone(),
+            false => dir.to_string(),
+        })
+    }
+
     /// kuaid 推来的会话列表。
     pub fn set_sessions(&mut self, list: Vec<TermInfo>) {
         let (now, stamp) = (Instant::now(), now_ms());
