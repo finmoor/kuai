@@ -1,4 +1,5 @@
 // 所有提交：上面是提交图和列表（只画看得见的那几行），下面是选中提交的说明、文件和改动。
+import { signal } from "@preact/signals";
 import { customItems } from "./gitCustom";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon } from "./icons";
@@ -13,7 +14,7 @@ import { compareEnds, compareItems } from "./GitCompare";
 import { squash_base } from "./core/fr_web";
 import { exportPatch, patchItems } from "./gitPatch";
 import { curateOne, curateUnpushed, openCurate, pendingCommits } from "./gitCurate";
-import { connection, generation, go, narrow } from "./state";
+import { connection, generation, go, keyed, narrow } from "./state";
 import { confirm, fail, Item, menu, menuAt, Popup, reason, type MenuEntry } from "./ui";
 import { commitWebItems } from "./gitWeb";
 
@@ -67,6 +68,60 @@ function savedLook(): Look {
   } catch {
     return { scope: "all", first_parent: false, stashes: true };
   }
+}
+
+// ---------- 仅显示某个引用、隐藏引用（同电脑版 history.rs 的 Scope::Only、hidden_refs） ----------
+
+/** 「提交列表仅显示此项」：哪个仓库、完整的引用名、显示的名字；不在仓库页、换了仓库不作数 */
+export const onlyRef = signal<{ repo: string; full: string; name: string } | null>(null);
+const hiddenTick = signal(0);
+
+function hiddenKey(repo: string): string {
+  return keyed(`kuai.git.hidden:${repo}`);
+}
+
+/** 这个仓库在提交列表里隐藏的引用（完整的名字），按仓库记在这个浏览器里。 */
+export function hiddenRefs(repo: string): string[] {
+  void hiddenTick.value;
+  try {
+    return JSON.parse(localStorage.getItem(hiddenKey(repo)) ?? "[]") as string[];
+  } catch {
+    return [];
+  }
+}
+
+function setHidden(repo: string, list: string[]): void {
+  localStorage.setItem(hiddenKey(repo), JSON.stringify(list));
+  hiddenTick.value += 1;
+}
+
+/** 左栏分支、远程分支、标签的右键菜单里这两项。`canHide` 为假（当前分支：HEAD 总是列出来的）不列「隐藏」。 */
+export function scopeItems(repo: string, full: string, name: string, canHide: boolean): MenuEntry[] {
+  const only = onlyRef.value?.repo === repo && onlyRef.value.full === full;
+  const hidden = hiddenRefs(repo).includes(full);
+  const items: MenuEntry[] = [
+    {
+      text: t("提交列表仅显示此项"),
+      on: only,
+      run: () => {
+        onlyRef.value = only ? null : { repo, full, name };
+        go(gitUrl(repo, "/log"));
+      },
+    },
+  ];
+  if (canHide) {
+    items.push({
+      text: t("在提交列表中隐藏"),
+      on: hidden,
+      run: () => setHidden(repo, hidden ? hiddenRefs(repo).filter((one) => one !== full) : [...hiddenRefs(repo), full]),
+    });
+  }
+  return items;
+}
+
+/** 隐藏名单里显示的名字：去掉 refs/heads/ 这些前缀。 */
+function refLabel(full: string): string {
+  return full.replace(/^refs\/(heads|remotes|tags)\//, "");
 }
 
 /** 提交的时间：今天写几点，今年写月日，更早的写年月日。 */
@@ -365,20 +420,25 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
   const conn = generation.value;
 
   const view = useMemo(() => {
-    const refs =
-      look.scope === "head"
+    const only = onlyRef.value?.repo === path ? onlyRef.value : null;
+    const refs = only
+      ? [only.full]
+      : look.scope === "head"
         ? ["HEAD"]
         : look.scope === "current"
           ? ["HEAD", ...(now?.upstream ? [`refs/remotes/${now.upstream}`] : [])]
           : undefined;
+    // 隐藏只在列全部分支时起作用
+    const hidden = !refs ? hiddenRefs(path) : [];
     return {
       ...(refs ? { refs } : {}),
+      ...(hidden.length > 0 ? { hidden } : {}),
       ...(look.first_parent ? { first_parent: true } : {}),
       ...(look.stashes && look.scope === "all" && !file ? { stashes: true } : {}),
       ...(file ? { file } : {}),
       ...(!file && by !== "text" && found ? { find: { by, text: found } } : {}),
     };
-  }, [look, now?.upstream, file, by, found]);
+  }, [look, now?.upstream, file, by, found, onlyRef.value, hiddenTick.value, path]);
 
   /** 读一页接在后面；`reset` 是从头读（读到和原来一样多）。 */
   const load = async (reset: boolean, least = PAGE): Promise<void> => {
@@ -532,6 +592,13 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
     setLook(next);
   };
   const scopeName = { all: t("所有分支"), current: t("当前分支及其上游"), head: t("仅当前 HEAD") };
+  const onlyHere = onlyRef.value?.repo === path ? onlyRef.value : null;
+  const hiddenHere = hiddenRefs(path);
+  const scopeLabel = onlyHere
+    ? tf("仅显示 {name}", { name: onlyHere.name })
+    : look.scope === "all" && hiddenHere.length > 0
+      ? tf("{label}（已隐藏 {n} 个）", { label: scopeName.all, n: hiddenHere.length })
+      : scopeName[look.scope];
   const width = 14 + Math.min(Math.max(lanes, 1), MAX_LANES) * LANE + 8;
   const first = Math.max(0, Math.floor(top / ROW) - 15);
   const last = Math.min(rows.length, Math.ceil((top + height) / ROW) + 15);
@@ -687,7 +754,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
           button={(on, toggle) => (
             <button class={`o ${on ? "on" : ""}`} onClick={toggle}>
               <Icon name="listFilter" />
-              <span class="lb">{scopeName[look.scope]}</span>
+              <span class="lb">{scopeLabel}</span>
               <Icon name="down" class="cv" />
             </button>
           )}
@@ -695,8 +762,28 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
           {(close) => (
             <>
               {(["all", "current", "head"] as Scope[]).map((scope) => (
-                <Item key={scope} text={scopeName[scope]} on={look.scope === scope} onClick={() => (close(), change({ ...look, scope }))} />
+                <Item
+                  key={scope}
+                  text={scopeName[scope]}
+                  on={!onlyHere && look.scope === scope}
+                  onClick={() => {
+                    close();
+                    onlyRef.value = null;
+                    change({ ...look, scope });
+                  }}
+                />
               ))}
+              {onlyHere && <Item text={tf("仅显示 {name}", { name: onlyHere.name })} on onClick={close} />}
+              {hiddenHere.length > 0 && (
+                <>
+                  <div class="psep" />
+                  <div class="phead">{t("已隐藏（点击取消隐藏）")}</div>
+                  {hiddenHere.slice(0, 12).map((full) => (
+                    <Item key={full} text={refLabel(full)} onClick={() => (close(), setHidden(path, hiddenHere.filter((one) => one !== full)))} />
+                  ))}
+                  <Item text={t("全部取消隐藏")} onClick={() => (close(), setHidden(path, []))} />
+                </>
+              )}
             </>
           )}
         </Popup>
