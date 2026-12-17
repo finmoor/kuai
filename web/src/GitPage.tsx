@@ -22,6 +22,7 @@ import { applyFromClipboard, copyPatch, exportPatch, patchItems, pickPatchFile, 
 import { PatchDialog } from "./PatchDialog";
 import { FixupDialog } from "./FixupDialog";
 import { Icon } from "./icons";
+import { DetailsButton, DetailsCard } from "./RepoDetails";
 import { t, tf } from "./i18n";
 import {
   busy,
@@ -390,8 +391,7 @@ export function GitSide(props: { at: GitRoute }) {
               <button class={`nr ${at.repo && at.view === "worktrees" ? "on" : ""}`} onClick={() => go(gitUrl(path, "/worktrees"))}>
                 <Icon name="layers" />
                 {t("工作树")}
-                {/* 只有主工作树时不写数字 */}
-                <span class="n">{trees > 1 ? trees : ""}</span>
+                <span class="n">{trees}</span>
               </button>
             )}
             <button class={`nr ${at.repo && at.view === "recover" ? "on" : ""}`} onClick={() => go(gitUrl(path, "/recover"))}>
@@ -692,6 +692,8 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
           </>
         )}
       </Split>
+      <span class="vsep" />
+      <DetailsButton />
       {/* 活动、在浏览器中打开；窄屏上四个按钮不带下拉，别的做法也收在这里 */}
       <button
         class="ib more"
@@ -750,6 +752,7 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
         <Icon name="more" />
         {runningIn(props.path) > 0 && <span class="dotn" />}
       </button>
+      <DetailsCard repo={props.path} sub={!repos.value.some((one) => one.path === props.path)} />
     </div>
   );
 }

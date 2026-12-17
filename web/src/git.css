@@ -774,3 +774,10 @@ input.field.mono { font-family: var(--mono); }
 .gs .act:disabled { opacity: .45; pointer-events: none; }
 .gsearch { display: flex; align-items: center; gap: 2px; }
 .gsearch .f { flex: 1; min-width: 0; }
+
+/* 工作树表（同电脑版）：列标题加粗，名字中等粗细，「当前」实底蓝，改动数实底蓝圆，行尾图标常在 */
+.tt-hd { font-weight: 600; color: var(--fg2, var(--mute)); }
+.tt .nm .tx { font-weight: 500; }
+.tt .tg.on { background: var(--acc); border-color: var(--acc); color: #fff; }
+.tt .c-ch .pill { background: var(--acc); color: #fff; }
+.tt-row .c-act .ib { opacity: 1; color: var(--mute); }

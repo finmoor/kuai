@@ -192,6 +192,12 @@ pub fn repo_chip(name: &str) -> String {
     }))
 }
 
+/// 文件名前面的图标叫什么（同电脑版，见 [`fr_core::textfile::file_icon`]）。
+#[wasm_bindgen]
+pub fn file_icon(path: &str) -> String {
+    fr_core::textfile::file_icon(path).to_string()
+}
+
 /// 标签放得下哪些（见 [`fr_core::repo_tabs::fit_tabs`]）：`active` 小于 0 是没有当前的。
 #[wasm_bindgen]
 pub fn fit_tabs(widths: Vec<f32>, active: i32, room: f32, more: f32, gap: f32) -> Vec<u32> {

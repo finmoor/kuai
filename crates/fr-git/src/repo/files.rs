@@ -33,7 +33,7 @@ pub(crate) use fr_ui::copies::{copies_dir, local_file_name, modified, same_versi
 
 // 编码和换行、扩展名、名字和过滤的规矩在 fr-core（和网页端共用）
 pub(super) use fr_core::textfile::{
-    Encoding, IMAGE_LIMIT, TEXT_LIMIT, decode, encode, extension, split,
+    Encoding, IMAGE_LIMIT, TEXT_LIMIT, decode, encode, language, split,
 };
 use fr_core::textfile::{ImageKind, MATCH_MAX, match_rank};
 
@@ -59,60 +59,6 @@ pub(super) fn classify(path: &str) -> Class {
             ImageKind::Bmp => ImageFormat::Bmp,
             ImageKind::Ico => ImageFormat::Ico,
         }),
-    }
-}
-
-/// 语法高亮用的语言名（组件库认的），和状态栏里显示的名字。
-pub(super) fn language(path: &str) -> (&'static str, &'static str) {
-    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
-    match name.as_str() {
-        "makefile" | "gnumakefile" => return ("make", "Makefile"),
-        "dockerfile" => return ("bash", "Dockerfile"),
-        "cmakelists.txt" => return ("cmake", "CMake"),
-        "cargo.lock" => return ("toml", "TOML"),
-        ".gitignore" | ".gitattributes" | ".dockerignore" | ".editorconfig" | ".env" => {
-            return ("bash", tr("配置"));
-        }
-        _ => {}
-    }
-    match extension(path).as_str() {
-        "rs" => ("rust", "Rust"),
-        "go" => ("go", "Go"),
-        "py" | "pyi" => ("python", "Python"),
-        "js" | "mjs" | "cjs" | "jsx" => ("javascript", "JavaScript"),
-        "ts" | "mts" | "cts" => ("typescript", "TypeScript"),
-        "tsx" => ("tsx", "TSX"),
-        "json" | "jsonc" | "json5" | "map" => ("json", "JSON"),
-        "toml" => ("toml", "TOML"),
-        "yaml" | "yml" => ("yaml", "YAML"),
-        "md" | "mdx" | "markdown" => ("markdown", "Markdown"),
-        "html" | "htm" | "xml" | "vue" | "xaml" | "plist" => ("html", "HTML"),
-        "svelte" => ("svelte", "Svelte"),
-        "astro" => ("astro", "Astro"),
-        "css" | "scss" | "less" => ("css", "CSS"),
-        "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat" | "cmd" | "conf" | "ini" | "cfg"
-        | "properties" => ("bash", "Shell"),
-        "c" | "h" => ("c", "C"),
-        "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "ino" => ("cpp", "C++"),
-        "cs" => ("csharp", "C#"),
-        "java" => ("java", "Java"),
-        "kt" | "kts" => ("kotlin", "Kotlin"),
-        "swift" => ("swift", "Swift"),
-        "scala" | "sc" => ("scala", "Scala"),
-        "rb" | "gemspec" | "rake" => ("ruby", "Ruby"),
-        "php" => ("php", "PHP"),
-        "lua" => ("lua", "Lua"),
-        "zig" => ("zig", "Zig"),
-        "ex" | "exs" => ("elixir", "Elixir"),
-        "sql" => ("sql", "SQL"),
-        "proto" => ("proto", "Protobuf"),
-        "graphql" | "gql" => ("graphql", "GraphQL"),
-        "cmake" => ("cmake", "CMake"),
-        "mk" => ("make", "Makefile"),
-        "diff" | "patch" => ("diff", "Diff"),
-        "erb" => ("erb", "ERB"),
-        "ejs" => ("ejs", "EJS"),
-        _ => ("text", tr("纯文本")),
     }
 }
 
@@ -1852,10 +1798,11 @@ impl RepoView {
 mod tests {
     // 不能 `use super::*`：界面库也有一个叫 test 的宏，会盖掉标准的 #[test]
     use super::{
-        Class, Encoding, TreeRow, classify, decode, encode, extension, filter_rows, indent_of,
-        language, local_file_name, tree_flags,
+        Class, Encoding, TreeRow, classify, decode, encode, filter_rows, indent_of, language,
+        local_file_name, tree_flags,
     };
     use fr_core::i18n::tr;
+    use fr_core::textfile::extension;
     use gpui_kit::ImageFormat;
 
     #[test]

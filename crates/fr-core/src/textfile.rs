@@ -204,6 +204,88 @@ pub fn classify(path: &str) -> Class {
     }
 }
 
+/// 语法高亮用的语言名（组件库认的），和状态栏里显示的名字。
+pub fn language(path: &str) -> (&'static str, &'static str) {
+    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    match name.as_str() {
+        "makefile" | "gnumakefile" => return ("make", "Makefile"),
+        "dockerfile" => return ("bash", "Dockerfile"),
+        "cmakelists.txt" => return ("cmake", "CMake"),
+        "cargo.lock" => return ("toml", "TOML"),
+        ".gitignore" | ".gitattributes" | ".dockerignore" | ".editorconfig" | ".env" => {
+            return ("bash", tr("配置"));
+        }
+        _ => {}
+    }
+    match extension(path).as_str() {
+        "rs" => ("rust", "Rust"),
+        "go" => ("go", "Go"),
+        "py" | "pyi" => ("python", "Python"),
+        "js" | "mjs" | "cjs" | "jsx" => ("javascript", "JavaScript"),
+        "ts" | "mts" | "cts" => ("typescript", "TypeScript"),
+        "tsx" => ("tsx", "TSX"),
+        "json" | "jsonc" | "json5" | "map" => ("json", "JSON"),
+        "toml" => ("toml", "TOML"),
+        "yaml" | "yml" => ("yaml", "YAML"),
+        "md" | "mdx" | "markdown" => ("markdown", "Markdown"),
+        "html" | "htm" | "xml" | "vue" | "xaml" | "plist" => ("html", "HTML"),
+        "svelte" => ("svelte", "Svelte"),
+        "astro" => ("astro", "Astro"),
+        "css" | "scss" | "less" => ("css", "CSS"),
+        "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat" | "cmd" | "conf" | "ini" | "cfg"
+        | "properties" => ("bash", "Shell"),
+        "c" | "h" => ("c", "C"),
+        "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "ino" => ("cpp", "C++"),
+        "cs" => ("csharp", "C#"),
+        "java" => ("java", "Java"),
+        "kt" | "kts" => ("kotlin", "Kotlin"),
+        "swift" => ("swift", "Swift"),
+        "scala" | "sc" => ("scala", "Scala"),
+        "rb" | "gemspec" | "rake" => ("ruby", "Ruby"),
+        "php" => ("php", "PHP"),
+        "lua" => ("lua", "Lua"),
+        "zig" => ("zig", "Zig"),
+        "ex" | "exs" => ("elixir", "Elixir"),
+        "sql" => ("sql", "SQL"),
+        "proto" => ("proto", "Protobuf"),
+        "graphql" | "gql" => ("graphql", "GraphQL"),
+        "cmake" => ("cmake", "CMake"),
+        "mk" => ("make", "Makefile"),
+        "diff" | "patch" => ("diff", "Diff"),
+        "erb" => ("erb", "ERB"),
+        "ejs" => ("ejs", "EJS"),
+        _ => ("text", tr("纯文本")),
+    }
+}
+
+/// 文件名前面的图标（电脑版、网页的文件树共用）：图片、文档、表格、演示、视频、音频、压缩包、字体、
+/// 二进制；文本按语言分文档、配置、脚本、代码。各端把名字对到自己的图标上。
+pub fn file_icon(path: &str) -> &'static str {
+    match classify(path) {
+        Class::Image(_) => return "image",
+        Class::Opaque(_) => {
+            return match extension(path).as_str() {
+                "pdf" | "doc" | "docx" | "rtf" | "odt" | "wps" => "text",
+                "xls" | "xlsx" | "xlsm" | "ods" | "et" => "sheet",
+                "ppt" | "pptx" | "odp" | "dps" => "slides",
+                "mp4" | "mov" | "mkv" | "avi" | "webm" | "flv" | "wmv" | "m4v" => "video",
+                "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "opus" | "wma" => "audio",
+                "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "xz" | "bz2" | "zst" => "archive",
+                "ttf" | "otf" | "woff" | "woff2" | "eot" => "font",
+                "tif" | "tiff" | "psd" | "ai" | "heic" | "avif" | "raw" => "image",
+                _ => "binary",
+            };
+        }
+        Class::Text => {}
+    }
+    match language(path).0 {
+        "markdown" | "text" => "text",
+        "json" | "toml" | "yaml" => "braces",
+        "bash" | "make" | "cmake" => "script",
+        _ => "code",
+    }
+}
+
 /// `.ts` 多半是 TypeScript，不是视频；别的视频扩展名没有歧义。
 fn is_video(path: &str) -> bool {
     extension(path) != "ts"
