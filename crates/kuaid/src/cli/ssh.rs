@@ -932,13 +932,9 @@ fn key(ctx: &Ctx, client: &mut Client, cmd: SshKeyCmd) -> Result<()> {
             }
             let mut table = Table::new(&[tr("编号"), tr("名称"), tr("类型"), tr("指纹")]);
             for key in &store.keys {
-                let name = match key.default {
-                    true => tf!("{name}（默认）", name = key.name),
-                    false => key.name.clone(),
-                };
                 table.row(vec![
                     key.id.clone(),
-                    name,
+                    key.name.clone(),
                     key.kind.clone(),
                     key.fingerprint.clone(),
                 ]);
@@ -956,7 +952,6 @@ fn key(ctx: &Ctx, client: &mut Client, cmd: SshKeyCmd) -> Result<()> {
                 (tr("类型"), key.kind.clone()),
                 (tr("指纹"), key.fingerprint.clone()),
                 (tr("有口令"), out::yes_no(key.encrypted)),
-                (tr("默认"), out::yes_no(key.default)),
                 (tr("公钥"), key.public.clone()),
             ])
         }
@@ -1053,29 +1048,24 @@ fn key(ctx: &Ctx, client: &mut Client, cmd: SshKeyCmd) -> Result<()> {
             client.apply(vec![Op::PutKey { key }])?;
             Ok(())
         }
-        SshKeyCmd::Default { key } => {
-            let key = Key {
-                default: true,
-                ..find_key(&store, &key)?.clone()
-            };
-            client.apply(vec![Op::PutKey { key }])?;
-            Ok(())
-        }
         SshKeyCmd::Install { key, to } => {
             let key = find_key(&store, &key)?;
             let host = find_host(&store, &to)?;
-            client.call(
+            let reply = client.call(
                 m::SSH_KEY_INSTALL,
                 json!({ "key": key.id, "host": host.id }),
             )?;
-            if !ctx.quiet && !ctx.json {
+            if ctx.json {
+                return out::json(&reply);
+            }
+            if !ctx.quiet {
+                let (key, host) = (&key.name, &host.name);
                 outln!(
                     "{}",
-                    tf!(
-                        "已将公钥 {key} 安装到 {host}",
-                        key = key.name,
-                        host = host.name
-                    )
+                    match reply["used"].as_bool() == Some(true) {
+                        true => tf!("公钥 {key} 已安装到 {host}，此后用它登录", key, host),
+                        false => tf!("公钥 {key} 已安装到 {host}", key, host),
+                    }
                 );
             }
             Ok(())

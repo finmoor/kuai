@@ -63,12 +63,9 @@ pub(crate) fn key_name(keys: &[Key], id: &str) -> String {
     (keys.iter().find(|key| key.id == id)).map_or_else(|| id.to_string(), |key| key.name.clone())
 }
 
-/// 主机、分组都没选密钥时用哪一把的说法。
-pub(crate) fn fallback(keys: &[Key]) -> SharedString {
-    match keys.iter().find(|key| key.default) {
-        Some(key) => tf!("默认密钥：{name}", name = key.name).into(),
-        None => tr("默认密钥和 ssh-agent").into(),
-    }
+/// 主机、分组都没选密钥时的说法：照 ssh 自己的。
+pub(crate) fn fallback() -> SharedString {
+    tr("默认密钥和 ssh-agent").into()
 }
 
 /// 选密钥的下拉（分组面板、主机表单）：`none` 是不选时那一项的说法；选了调 `pick`（None 是不选）。
@@ -372,6 +369,10 @@ impl SshPage {
         cx: &mut Context<Self>,
     ) {
         let (id, key_name, host_name) = (key.id.clone(), key.name.clone(), host_name.clone());
+        // 主机自己没选密钥的，装好后 kuaid 让它改用这把
+        let used = (self.app.read(cx).machine(&self.home))
+            .and_then(|machine| machine.store.host(host).map(|host| host.key.is_none()))
+            .unwrap_or(false);
         let ask = SshKeyAsk {
             key: id.clone(),
             host: host.to_string(),
@@ -384,14 +385,14 @@ impl SshPage {
             }
             // 结果不在界面上，成了也说一声
             match done {
-                Ok(()) => window.push_notification(
-                    Notification::success(tf!(
-                        "公钥 {key} 已安装到 {host}",
-                        key = key_name,
-                        host = host_name
-                    )),
-                    cx,
-                ),
+                Ok(()) => {
+                    let (key, host) = (key_name, host_name);
+                    let text = match used {
+                        true => tf!("公钥 {key} 已安装到 {host}，此后用它登录", key, host),
+                        false => tf!("公钥 {key} 已安装到 {host}", key, host),
+                    };
+                    window.push_notification(Notification::success(text), cx);
+                }
                 Err(err) => complain(
                     tf!(
                         "无法将公钥安装到 {host}：{err}",
@@ -404,17 +405,6 @@ impl SshPage {
             }
         });
         self.ask_key(m::SSH_KEY_INSTALL, ask, Vec::new(), window, cx, done);
-        cx.notify();
-    }
-
-    /// 设成默认密钥：主机、分组都没选密钥的用它。
-    fn set_default_key(&mut self, key: &Key, cx: &mut Context<Self>) {
-        let home = self.home.clone();
-        let key = Key {
-            default: true,
-            ..key.clone()
-        };
-        self.app.update(cx, |app, cx| app.put_key(&home, key, cx));
         cx.notify();
     }
 
@@ -470,7 +460,7 @@ impl SshPage {
         let detail = match used {
             0 => tr("各台主机上的这把私钥一并删除。").to_string(),
             n => tf!(
-                "各台主机上的这把私钥一并删除，用它登录的 {n} 台主机改用默认密钥。",
+                "各台主机上的这把私钥一并删除，用它登录的 {n} 台主机不再指定密钥。",
                 n = n.to_string()
             ),
         };
@@ -528,7 +518,7 @@ impl SshPage {
         }
     }
 
-    /// 一把的「⋯」和右键菜单：重命名、设为默认、删除。
+    /// 一把的「⋯」和右键菜单：重命名、删除。
     fn key_menu(
         &self,
         key: &Key,
@@ -537,21 +527,13 @@ impl SshPage {
         let (this, key) = (cx.entity().downgrade(), key.clone());
         move |menu, _, _| {
             let at = || (this.clone(), key.clone());
-            let ((rename, a), (main, b), (remove, c)) = (at(), at(), at());
+            let ((rename, a), (remove, c)) = (at(), at());
             menu.item(
                 PopupMenuItem::new(tr("重命名")).on_click(move |_, window, cx| {
                     rename
                         .update(cx, |this, cx| this.start_key_rename(&a, window, cx))
                         .ok();
                 }),
-            )
-            .item(
-                PopupMenuItem::new(tr("设为默认"))
-                    .disabled(key.default)
-                    .on_click(move |_, _, cx| {
-                        main.update(cx, |this, cx| this.set_default_key(&b, cx))
-                            .ok();
-                    }),
             )
             .separator()
             .item(
@@ -650,7 +632,6 @@ impl SshPage {
                         .child(Icon::new(IconName::Lock).size(px(13.)).text_color(muted)),
                 )
             })
-            .children(key.default.then(|| table::tag(tr("默认"), cx)))
             .into_any_element(),
         };
         let plain = |text: SharedString| div().text_color(muted).child(text);
@@ -881,12 +862,11 @@ mod tests {
 
     use super::{loose, users};
 
-    fn key(id: &str, print: &str, default: bool) -> Key {
+    fn key(id: &str, print: &str) -> Key {
         Key {
             id: id.into(),
             name: id.into(),
             fingerprint: print.into(),
-            default,
             ..Key::default()
         }
     }
@@ -902,7 +882,7 @@ mod tests {
             ..Host::default()
         };
         let store = Store {
-            keys: vec![key("k1", "SHA256:a", true), key("k2", "SHA256:b", false)],
+            keys: vec![key("k1", "SHA256:a"), key("k2", "SHA256:b")],
             groups: vec![Group {
                 id: "g".into(),
                 name: "g".into(),
@@ -910,7 +890,7 @@ mod tests {
                 ..Group::default()
             }],
             hosts: vec![
-                // 没选的用默认的
+                // 没选的不算（照 ssh 自己的）
                 host("a", None, None, false),
                 host("b", Some("k2"), None, false),
                 // 分组给的
@@ -920,7 +900,7 @@ mod tests {
             ],
             ..Store::default()
         };
-        assert_eq!(users(&store, "k1"), 1);
+        assert_eq!(users(&store, "k1"), 0);
         assert_eq!(users(&store, "k2"), 2);
     }
 
@@ -947,7 +927,7 @@ mod tests {
                 keys: vec![ssh("locked", "")],
             },
         ];
-        let left = loose(&scan, &[key("k1", "SHA256:a", true)]);
+        let left = loose(&scan, &[key("k1", "SHA256:a")]);
         let names: Vec<(&str, Vec<&str>)> = (left.iter())
             .map(|m| {
                 let keys = m.keys.iter().map(|k| k.name.as_str()).collect();

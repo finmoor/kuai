@@ -908,7 +908,7 @@ pub struct HostFields {
     pub start_dir: Option<String>,
     #[arg(long, value_name = trc("参数名", "快捷命令"), help = tr("连接后运行的快捷命令；- 表示不运行"))]
     pub run: Option<String>,
-    #[arg(long, value_name = trc("参数名", "密钥"), help = tr("密钥：名称或编号；- 表示沿用分组或默认密钥"))]
+    #[arg(long, value_name = trc("参数名", "密钥"), help = tr("密钥：名称或编号；- 表示沿用分组"))]
     pub key: Option<String>,
     #[arg(long, value_name = trc("参数名", "路径"), help = tr("连接路径：auto（自动）、direct（直连）或经名单中的哪台主机；- 表示沿用分组"))]
     pub route: Option<String>,
@@ -1117,11 +1117,6 @@ pub enum SshKeyCmd {
         key: String,
         #[arg(value_name = trc("参数名", "名称"))]
         name: String,
-    },
-    #[command(about = tr("设为默认密钥"))]
-    Default {
-        #[arg(value_name = trc("参数名", "密钥"))]
-        key: String,
     },
     #[command(about = tr("将公钥安装到 SSH 主机"))]
     Install {

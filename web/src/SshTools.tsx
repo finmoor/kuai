@@ -452,7 +452,6 @@ interface KeyRow {
   fingerprint: string;
   public: string;
   encrypted: boolean;
-  default: boolean;
   used: number;
 }
 
@@ -519,17 +518,17 @@ export function KeysPage() {
   };
   const install = async (key: KeyRow, target: { id: string; name: string }) => {
     try {
-      await call("ssh.key.install", { key: key.id, host: target.id });
-      say({ text: tf("公钥 {key} 已安装到 {host}", { key: key.name, host: target.name }), info: true });
+      // 主机自己没选密钥的，kuaid 让它此后用这把
+      const { used } = await call<{ used?: boolean }>("ssh.key.install", { key: key.id, host: target.id });
+      const names = { key: key.name, host: target.name };
+      const text = used ? tf("公钥 {key} 已安装到 {host}，此后用它登录", names) : tf("公钥 {key} 已安装到 {host}", names);
+      say({ text, info: true });
     } catch (err) {
       fail(tf("无法将公钥安装到 {host}：{err}", { host: target.name, err: reason(err) }));
     }
   };
   const keyOf = (id: string) => (store().keys ?? []).find((key) => key.id === id);
   const keyMenu = (row: KeyRow): MenuEntry[] => [
-    ...(row.default
-      ? []
-      : [{ text: t("设为默认"), icon: "check", run: () => void S.apply([{ op: "put_key", key: { ...keyOf(row.id), default: true } }]) }]),
     {
       text: t("重命名…"),
       icon: "pen",
@@ -546,7 +545,9 @@ export function KeysPage() {
       run: async () => {
         const ok = await confirm({
           title: tf("删除密钥 {name}？", { name: row.name }),
-          body: t("各台主机上的这把私钥一并删除。"),
+          body: row.used
+            ? tf("各台主机上的这把私钥一并删除，用它登录的 {n} 台主机不再指定密钥。", { n: row.used })
+            : t("各台主机上的这把私钥一并删除。"),
           action: t("删除"),
           danger: true,
         });
@@ -578,7 +579,6 @@ export function KeysPage() {
             <span class="c1" title={row.name}>
               <Icon name="key" />
               <span class="tx">{row.name}</span>
-              {row.default && <span class="ftag ro">{t("默认")}</span>}
               {row.encrypted && <span class="ftag">{t("有口令")}</span>}
             </span>
             <span class="c2">{row.kind}</span>
