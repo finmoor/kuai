@@ -722,10 +722,6 @@ impl Registry {
 fn idle_for(state: &mut State, after: Duration) -> bool {
     let now = Instant::now();
     let long = |at: Option<Instant>| at.is_none_or(|at| now.saturating_duration_since(at) >= after);
-    let draft = match state.screen.full_screen() {
-        true => state.drafting,
-        false => (state.screen.entered()).is_some_and(|(text, _)| !text.trim().is_empty()),
-    };
     let hooked = (state.hook)
         .is_some_and(|hook| matches!(hook.state, HookState::Working | HookState::Asking));
     state.exit.is_none()
@@ -733,7 +729,7 @@ fn idle_for(state: &mut State, after: Duration) -> bool {
         && (state.work(now)).is_some_and(|at| now.saturating_duration_since(at) >= after)
         && long(state.entered)
         && long(state.viewed)
-        && !draft
+        && !state.draft()
         && !hooked
         && !state.screen.shows_near_end(SPINNER_ROWS, interrupt_hints())
 }
