@@ -100,38 +100,6 @@ export function PresetsSection() {
       <h2>
         {narrow.value && <Back to="/manage" />}
         {t("预设|列表")}
-        <span class="sp" />
-        <Popup
-          button={(open, toggle) => (
-            <button class={`btn ${open ? "on" : ""}`} disabled={!live} onClick={toggle}>
-              {t("添加示例")}
-              <Icon name="down" />
-            </button>
-          )}
-        >
-          {(close) => (
-            <>
-              {page.examples.map((name, index) => (
-                <Item
-                  key={name}
-                  icon="plus"
-                  text={name}
-                  onClick={() => {
-                    close();
-                    void apply(JSON.parse(host.preset_add_example(index)));
-                  }}
-                />
-              ))}
-              <p class="pnote">{t("示例显示在提交和文件的右键菜单中。$sha 为提交哈希，$file 为文件路径。")}</p>
-            </>
-          )}
-        </Popup>
-        <button class="btn" disabled={!live || others.length === 0} onClick={() => setCopying(true)}>
-          {t("从其他主机复制…")}
-        </button>
-        <button class="btn pri" disabled={!live} onClick={() => draft("", false)}>
-          {t("添加预设…")}
-        </button>
       </h2>
       <p class="mnote">{tf("{name} · {n} 个预设 · 连接此主机的设备共用", { name: hostName(), n: page.rows.length })}</p>
       <div class="mdef">
@@ -270,6 +238,44 @@ export function PresetsSection() {
         >
           {t("在仓库目录中运行，程序退出后返回 shell。")}
         </div>
+      </div>
+      {/* 表下面一行（同电脑版）：添加预设、添加示例、从其他主机复制 */}
+      <div class="pacts">
+        <button class="btn" disabled={!live} onClick={() => draft("", false)}>
+          <Icon name="plus" />
+          {t("添加预设…")}
+        </button>
+        <Popup
+          up
+          align="left"
+          button={(open, toggle) => (
+            <button class={`btn ${open ? "on" : ""}`} disabled={!live} onClick={toggle}>
+              {t("添加示例")}
+              <Icon name="down" />
+            </button>
+          )}
+        >
+          {(close) => (
+            <>
+              {page.examples.map((name, index) => (
+                <Item
+                  key={name}
+                  icon="plus"
+                  text={name}
+                  onClick={() => {
+                    close();
+                    void apply(JSON.parse(host.preset_add_example(index)));
+                  }}
+                />
+              ))}
+              <p class="pnote">{t("示例显示在提交和文件的右键菜单中。$sha 为提交哈希，$file 为文件路径。")}</p>
+            </>
+          )}
+        </Popup>
+        <button class="btn" disabled={!live || others.length === 0} onClick={() => setCopying(true)}>
+          <Icon name="copy" />
+          {t("从其他主机复制…")}
+        </button>
       </div>
       {editing && <PresetForm draft={editing} onClose={() => setEditing(null)} />}
       {copying && <CopyDialog onClose={() => setCopying(false)} />}
