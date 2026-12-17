@@ -563,7 +563,8 @@ impl Core {
         Arc::new(ChatHandle { shared })
     }
 
-    /// 打开休眠的终端里那个 AI 程序存的对话（只看，[`crate::term::TermSlept::transcript`] 时才有）：
+    /// 打开休眠的、归档的终端里那个 AI 程序存的对话（只看，[`crate::term::TermSlept::transcript`]、
+    /// [`crate::board::ArchivedRow::transcript`] 时才有；归档的 `term` 是 `archive:` 加归档的编号）：
     /// kuaid 读出来（`term.transcript`），读到了推给 `listener`；读不到时推「连接中断」写原因，界面照旧
     /// 显示存下的画面。
     pub fn open_term_chat(
@@ -574,6 +575,10 @@ impl Core {
     ) -> Arc<ChatHandle> {
         let found = (self.inner)
             .read_board(&host, |board| {
+                if let Some(id) = term.strip_prefix(fr_core::protocol::ARCHIVE_TERM) {
+                    let info = board.archive(id)?;
+                    return Some((info.cwd.clone(), root_of(&info.key), info.transcript()?));
+                }
                 let info = board.info(&term)?;
                 let agent = info.slept.as_ref()?.transcript()?;
                 Some((info.cwd.clone(), root_of(&info.key), agent))
@@ -610,7 +615,7 @@ impl Core {
                 });
             }
             (None, _) => {
-                log::warn!("打开终端里的对话：列表里没有这个休眠的终端，或者读不出它的程序");
+                log::warn!("打开终端里的对话：列表里没有这个休眠的终端、归档，或者读不出它的程序");
                 lost(fr_core::i18n::tr("无法读取该程序的对话").to_string())
             }
             (_, Err(err)) => lost(err.to_string()),

@@ -808,6 +808,182 @@ async fn 归档多得要滚动_右键查看归档_那一组贴着滚动区的顶
     ui.finish(cx);
 }
 
+/// 一条 Claude Code 终端的归档：存下的画面是 `dump`，从预设 `start` 开的，会话号 `session`。
+fn seed_claude_archive(ui: &Ui, dir: &Path, number: u32, ended: u64, dump: &[u8], start: &str) {
+    seed_archive(ui, dir, number, ended);
+    let folder = dir.file_name().unwrap_or_default().to_string_lossy();
+    let root = ui.dir.join("kuaid-home/.kuai/archive");
+    let id = format!("{ended}-{folder}-{number}");
+    let path = root.join(format!("{id}.json"));
+    let mut info: fr_core::protocol::Archived =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    info.program = "claude".into();
+    info.resume = Some(format!("49fe8e84-b38b-4794-9ba4-5e4da514d63{number}"));
+    info.start = Some(fr_core::protocol::SessionStart {
+        name: "Claude B".into(),
+        command: start.into(),
+        ..Default::default()
+    });
+    std::fs::write(&path, serde_json::to_string(&info).unwrap()).unwrap();
+    std::fs::write(root.join(format!("{id}.bin")), dump).unwrap();
+}
+
+#[gpui_kit::test]
+async fn 归档的全屏_claude_code_盖上它存的对话_主屏的照旧显示画面(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "cover");
+    // 开它的预设换了配置目录（副号）：对话记录在那里
+    let config = ui.dir.join("claude-b");
+    let start = format!(
+        "CLAUDE_CONFIG_DIR={} claude",
+        config.to_string_lossy().replace('\\', "/")
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for number in [1u32, 2] {
+        seed_claude_transcript(
+            &config,
+            &format!("49fe8e84-b38b-4794-9ba4-5e4da514d63{number}"),
+        );
+    }
+    // 1 号全屏（备用屏上只剩最后一屏），2 号在主屏、往回翻的记录都在
+    let full = b"history\r\n\x1b[?1049h\x1b[H\xe2\x9d\xaf last screen";
+    seed_claude_archive(&ui, &repo, 1, now - 60, full, &start);
+    seed_claude_archive(&ui, &repo, 2, now - 120, b"one\r\ntwo\r\n", &start);
+    let mut settings = Ui::settings();
+    settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
+
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.open_sessions(window, cx))
+    });
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "overview-archives"))
+        .await;
+    in_window(cx, handle, |window, cx| {
+        window.click("overview-archives", cx)
+    });
+    for row in 0..2usize {
+        let item = ("archive-row", row);
+        cx.wait_for(handle, WAIT, move |window, _| shown(window, item))
+            .await;
+        in_window(cx, handle, |window, cx| window.click(item, cx));
+        let wanted = ws.clone();
+        cx.wait_for(handle, WAIT, move |_, cx| {
+            wanted.read(cx).shown_archive_cover(cx).is_some()
+        })
+        .await;
+        let (id, _) = in_window(cx, handle, |_, cx| ws.read(cx).shown_archive_cover(cx)).unwrap();
+        if id.ends_with("-1") {
+            // 读到对话以后才盖上
+            let wanted = ws.clone();
+            cx.wait_for(handle, WAIT, move |_, cx| {
+                wanted
+                    .read(cx)
+                    .shown_archive_cover(cx)
+                    .is_some_and(|(_, covered)| covered)
+            })
+            .await;
+        } else {
+            cx.executor().timer(Duration::from_millis(500)).await;
+            let shown = in_window(cx, handle, |_, cx| ws.read(cx).shown_archive_cover(cx));
+            assert_eq!(shown, Some((id, false)), "主屏的照旧显示画面");
+        }
+        in_window(cx, handle, |window, cx| {
+            ws.update(cx, |ws, cx| ws.go_back(window, cx))
+        });
+    }
+    ui.finish(cx);
+}
+
+/// 写一份 Claude Code 的对话记录（配置目录 `config` 里会话 `session` 的）。
+fn seed_claude_transcript(config: &Path, session: &str) {
+    let projects = config.join("projects/x");
+    std::fs::create_dir_all(&projects).unwrap();
+    let lines = [
+        serde_json::json!({"type": "user", "uuid": "u1", "message": {"role": "user", "content": "看看测试"}, "timestamp": "2026-12-15T01:00:00Z"}),
+        serde_json::json!({"type": "assistant", "uuid": "a1", "message": {"id": "m1", "content": [{"type": "text", "text": "全部通过"}]}, "timestamp": "2026-12-15T01:00:05Z"}),
+    ];
+    let text: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
+    std::fs::write(projects.join(format!("{session}.jsonl")), text.join("\n")).unwrap();
+}
+
+#[gpui_kit::test]
+async fn 休眠的全屏_claude_code_会话页和并排的每一格都盖上它存的对话(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "slept");
+    let config = ui.dir.join("claude-b");
+    let cwd = repo.to_string_lossy().into_owned();
+    let key = match cfg!(windows) {
+        true => fr_core::dir::windows_key(&cwd),
+        false => cwd.clone(),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    // 主机上两个休眠的终端，都是全屏的 Claude Code（备用屏上只剩最后一屏）
+    let dir = ui.dir.join("kuaid-home/.kuai/asleep");
+    std::fs::create_dir_all(&dir).unwrap();
+    for number in [1u32, 2] {
+        let session = format!("49fe8e84-b38b-4794-9ba4-5e4da514d63{number}");
+        seed_claude_transcript(&config, &session);
+        let command = format!(
+            "CLAUDE_CONFIG_DIR={} claude --resume {session}",
+            config.to_string_lossy().replace('\\', "/")
+        );
+        let stored = serde_json::json!({
+            "id": format!("t{number}"),
+            "key": fr_term::terminal::session_key(&key, number),
+            "cwd": cwd,
+            "created": now - 600,
+            "cols": 80,
+            "rows": 24,
+            "plan": {
+                "program": "claude",
+                "resume": session,
+                "command": command,
+                "reason": "idle",
+                "at": now - 60,
+            },
+        });
+        std::fs::write(dir.join(format!("t{number}.json")), stored.to_string()).unwrap();
+        let dump = b"history\r\n\x1b[?1049h\x1b[H\xe2\x9d\xaf last screen";
+        std::fs::write(dir.join(format!("t{number}.bin")), dump).unwrap();
+    }
+    let mut settings = Ui::settings();
+    settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
+
+    // 会话页选中第一个：读到对话就盖上
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.open_sessions(window, cx))
+    });
+    let wanted = ws.clone();
+    cx.wait_for(handle, WAIT, move |_, cx| {
+        wanted.read(cx).shown_covers(cx) == [true]
+    })
+    .await;
+
+    // 两个并排：每一格都盖上
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.split_listed(window, cx))
+    });
+    let wanted = ws.clone();
+    cx.wait_for(handle, WAIT, move |_, cx| {
+        wanted.read(cx).shown_covers(cx) == [true, true]
+    })
+    .await;
+    ui.finish(cx);
+}
+
 #[gpui_kit::test]
 async fn 结束仓库里最后一个会话_右边换到别处的会话_都结束了回到空页(
     cx: &mut TestAppContext,

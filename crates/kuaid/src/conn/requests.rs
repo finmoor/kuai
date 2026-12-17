@@ -221,8 +221,9 @@ pub(super) fn archive_term(
 }
 
 /// `term.capture`、`term.send`、`term.keys`。
-/// `term.transcript`：休眠的终端里那个 AI 程序的对话，程序自己存的（见 `Agents::program_items`）。
-/// 一次给一页（`before` 为 0 是最后一页）。没休眠的不读：程序开着时历史在它自己的画面里翻。
+/// `term.transcript`：休眠的、归档的终端里那个 AI 程序的对话，程序自己存的（见
+/// `Agents::program_items`）。一次给一页（`before` 为 0 是最后一页）。没休眠的不读：程序开着时历史在它
+/// 自己的画面里翻。
 pub(super) fn term_transcript(
     shared: &Shared,
     ask: &fr_core::agent::HistoryAsk,
@@ -243,12 +244,22 @@ fn page_of<T>(mut items: Vec<T>, before: usize, limit: usize) -> (Vec<T>, usize)
 }
 
 fn term_items(shared: &Shared, term: &str) -> Result<Vec<fr_core::agent::Item>> {
+    let unreadable = || anyhow::anyhow!(tr("无法读取该程序的对话"));
+    if let Some(id) = term.strip_prefix(fr_core::protocol::ARCHIVE_TERM) {
+        let info = shared.archive.info(id)?;
+        let agent = info.transcript().ok_or_else(unreadable)?;
+        let resume = info.resume.as_deref().ok_or_else(unreadable)?;
+        let command = (info.start.as_ref())
+            .map(|start| start.command.as_str())
+            .filter(|command| fr_core::preset::program_of(command) == info.program)
+            .unwrap_or_default();
+        return (shared.agents).program_items(agent, command, &info.cwd, resume);
+    }
     let session = (shared.terms.get(term))
         .ok_or_else(|| ApiError::not_found(tr("未找到终端会话（可能已结束）")))?;
-    let asleep = (session.asleep()).ok_or_else(|| anyhow::anyhow!(tr("无法读取该程序的对话")))?;
+    let asleep = session.asleep().ok_or_else(unreadable)?;
     let plan = &asleep.plan;
-    let agent = fr_core::program::Program::by_bin(&plan.program)
-        .ok_or_else(|| anyhow::anyhow!(tr("无法读取该程序的对话")))?;
+    let agent = fr_core::program::Program::by_bin(&plan.program).ok_or_else(unreadable)?;
     let cwd = plan.cwd.as_deref().unwrap_or(&session.cwd);
     (shared.agents).program_items(agent, &plan.command, cwd, &plan.resume)
 }

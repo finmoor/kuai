@@ -408,8 +408,7 @@ pub fn continue_archive(
         .filter(|id| fr_core::claude_code::valid_session(id))
         .ok_or_else(no)?;
     let presets = preset::resolved(board.store());
-    let start = fr_core::session_name::program_start(std::slice::from_ref(&info.program), &presets)
-        .ok_or_else(no)?;
+    let start = info.resume_start(&presets).ok_or_else(no)?;
     let command =
         fr_core::preset::resume_command(&info.program, &start.command, id).ok_or_else(no)?;
     let open = TermOpen {

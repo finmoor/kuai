@@ -195,15 +195,27 @@ function ArchiveView(props: { id: string }) {
           source={{ kind: "archive", id: row.term, cwd: row.cwd, root: group?.kind === "repo" ? group.key : row.cwd }}
         />
       ) : (
-        <ArchiveScreen key={row.id} id={row.id} />
+        <ArchiveScreen key={row.id} row={row} root={group?.kind === "repo" ? group.key : row.cwd} />
       )}
     </>
   );
 }
 
-function ArchiveScreen(props: { id: string }) {
-  const { bytes, why } = useScreen("archive.view", { id: props.id }, [props.id]);
-  const [cols, rows] = Array.from(core()?.archive_size(props.id) ?? [120, 36]);
+function ArchiveScreen(props: { row: ArchivedRow; root: string }) {
+  const { row } = props;
+  const { bytes, why } = useScreen("archive.view", { id: row.id }, [row.id]);
+  const [cols, rows] = Array.from(core()?.archive_size(row.id) ?? [120, 36]);
+  // 全屏的 AI 程序存下的只有最后一屏：盖上它自己存的对话（`archive:` 同 ARCHIVE_TERM）
+  const term = `archive:${row.id}`;
+  const agent = core()?.transcript_agent(term);
   if (why) return <div class="empty">{why}</div>;
-  return <StillTerm bytes={bytes} cols={cols} rows={rows} />;
+  return (
+    <StillTerm bytes={bytes} cols={cols} rows={rows}>
+      {agent && bytes && (
+        <div class="tcover">
+          <ChatPane source={{ kind: "transcript", id: term, agent, cwd: row.cwd, root: props.root }} />
+        </div>
+      )}
+    </StillTerm>
+  );
 }

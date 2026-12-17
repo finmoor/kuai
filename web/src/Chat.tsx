@@ -24,6 +24,9 @@ export type ChatSource =
   | { kind: "live"; id: string; cwd: string; root?: string }
   /** 归档：`id` 是原来的会话编号 */
   | { kind: "archive"; id: string; cwd: string; root?: string }
+  /** 休眠的、归档的（`archive:` 加编号）终端里程序自己存的对话（`term.transcript`）：盖在存下的画面上，
+   * 读到了才画。`agent` 是 `transcript_agent` 给的程序 */
+  | { kind: "transcript"; id: string; agent: string; cwd: string; root?: string }
   | { kind: "run"; run: string };
 
 /** 核心里的一个对话，加上「变了」的通知。 */
@@ -71,12 +74,33 @@ function useChat(source: ChatSource) {
       conn.call<unknown[]>("task.turn", { run: source.run }).then(
         (items) => {
           if (gone) return;
-          chat.fill(agent, JSON.stringify(items));
+          chat.fill(agent, JSON.stringify(items), 0);
           setLoaded(true);
           bump();
         },
         (err) => !gone && setLost(reason(err)),
       );
+      return () => {
+        gone = true;
+      };
+    }
+    if (source.kind === "transcript") {
+      let gone = false;
+      conn
+        .call<{ items: unknown[]; first: number }>("term.transcript", {
+          id: source.id,
+          before: 0,
+          limit: Chat.history_page(),
+        })
+        .then(
+          (page) => {
+            if (gone) return;
+            chat.fill(source.agent, JSON.stringify(page.items), page.first);
+            setLoaded(true);
+            bump();
+          },
+          (err) => !gone && setLost(reason(err)),
+        );
       return () => {
         gone = true;
       };
@@ -146,7 +170,8 @@ export function ChatPane(props: { source: ChatSource }) {
     chat.set_older(true);
     bump();
     try {
-      const history = await call<{ items: unknown[]; first: number }>("chat.history", {
+      const method = source.kind === "transcript" ? "term.transcript" : "chat.history";
+      const history = await call<{ items: unknown[]; first: number }>(method, {
         id,
         before: first,
         limit: Chat.history_page(),
@@ -196,6 +221,8 @@ export function ChatPane(props: { source: ChatSource }) {
 
   const ask = live ? (info.asks[0] ?? null) : null;
   const empty = loaded && rows.length === 0 && !info.activity && !ask;
+  // 盖在画面上的：读到了才画，读不出照旧露出画面
+  if (source.kind === "transcript" && (!loaded || lost != null || rows.length === 0)) return null;
   return (
     <>
       <div

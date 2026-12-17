@@ -109,6 +109,8 @@ pub(super) struct ArchivePeek {
     id: String,
     entry: RepoEntry,
     body: ArchiveBody,
+    /// 全屏的 AI 程序存下的只有最后一屏：盖上它自己存的对话（见 [`super::cover`]）
+    _cover: Option<super::cover::Cover>,
 }
 
 /// 归档右边显示的内容。
@@ -148,8 +150,8 @@ fn can_continue(machine: &str, info: &Archived, cx: &App) -> bool {
     info.agent.is_some() || resume_start(machine, info, cx).is_some()
 }
 
-/// 「继续」在 shell 里输入的命令：照这个程序的预设（自己加的优先），带上会话号。认不出程序、没有会话号
-/// 的、对话会话（照原样恢复）是 None。
+/// 「继续」在 shell 里输入的命令：照开它的预设（见 [`Archived::resume_start`]），带上会话号。认不出
+/// 程序、没有会话号的、对话会话（照原样恢复）是 None。
 fn resume_start(machine: &str, info: &Archived, cx: &App) -> Option<presets::Start> {
     if info.agent.is_some() {
         return None;
@@ -158,7 +160,7 @@ fn resume_start(machine: &str, info: &Archived, cx: &App) -> Option<presets::Sta
         .resume
         .as_deref()
         .filter(|id| fr_core::claude_code::valid_session(id))?;
-    let mut start = presets::program_start(machine, std::slice::from_ref(&info.program), cx)?;
+    let mut start = info.resume_start(&presets::all(machine, cx))?;
     start.command = resume_command(&info.program, &start.command, id)?;
     Some(start)
 }
@@ -239,9 +241,12 @@ impl TermOverview {
                 false => info.title.clone().into(),
             };
         }
-        let start = (!info.program.is_empty())
-            .then(|| presets::program_start(machine, std::slice::from_ref(&info.program), cx))
-            .flatten();
+        // 同在线的会话行：从预设开的叫预设名，不然叫里面那个 AI 程序的预设名
+        let start = info.start.clone().or_else(|| {
+            (!info.program.is_empty())
+                .then(|| presets::program_start(machine, std::slice::from_ref(&info.program), cx))
+                .flatten()
+        });
         // 和在线的会话行一样：Codex 写在标题末尾的「 | 目录名」和仓库同名时去掉
         let folder = fr_ui::settings::base_name(terminal::split_session_key(&info.key).0);
         let title = (!info.title.is_empty()).then(|| presets::without_folder(&info.title, folder));
@@ -998,7 +1003,8 @@ impl TermOverview {
                     term: item.info.term.clone(),
                 };
                 let entry = item.entry.clone();
-                let view = cx.new(|cx| ChatView::new(conn, term, entry.clone(), true, window, cx));
+                let view =
+                    cx.new(|cx| ChatView::new(conn.clone(), term, entry.clone(), true, window, cx));
                 let events = cx.subscribe(&view, move |_, _, event: &ChatEvent, cx| match event {
                     ChatEvent::OpenFile { path, at, dir } => cx.emit(Go::File {
                         entry: entry.clone(),
@@ -1018,16 +1024,40 @@ impl TermOverview {
                 cx.new(|cx| TerminalView::archived(&conn, &id, cols, rows, window, cx)),
             ),
         };
+        let cover = match (&body, item.info.transcript()) {
+            (ArchiveBody::Screen(view), Some(agent)) => {
+                let term = TermId {
+                    machine: item.machine.clone(),
+                    term: format!("{}{id}", fr_core::protocol::ARCHIVE_TERM),
+                };
+                let (entry, owner) = (item.entry.clone(), view.clone());
+                let cover =
+                    super::cover::Cover::new(conn, (term, 0), agent, entry, owner, window, cx);
+                Some(cover)
+            }
+            _ => None,
+        };
         log::info!("会话页：查看归档 {id}");
         self.archive = Some(ArchivePeek {
             machine: item.machine.clone(),
             id,
             entry: item.entry.clone(),
             body,
+            _cover: cover,
         });
         // 搜索框不画了：焦点放到这一页上，Esc 回归档页、F6 这些键才有人接
         self.focus.focus(window, cx);
         cx.notify();
+    }
+
+    /// 显示着的归档是哪一条、存下的画面上盖没盖着对话（界面测试核对用）；显示的不是存下的画面是 None。
+    #[cfg(test)]
+    pub(crate) fn shown_archive_cover(&self, cx: &App) -> Option<(String, bool)> {
+        let peek = self.archive.as_ref()?;
+        match &peek.body {
+            ArchiveBody::Screen(view) => Some((peek.id.clone(), view.read(cx).covered())),
+            ArchiveBody::Chat { .. } => None,
+        }
     }
 
     /// 不再显示归档（左边选了别的、新建会话、会话接上了）：显示着的那一条和归档页一起关掉。
