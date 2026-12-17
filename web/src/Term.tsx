@@ -54,6 +54,22 @@ function palette(): ITheme {
 }
 
 /** 浏览器自己占着、终端里按不出来的键：从菜单发。键名同 `term.keys`。 */
+/** 开着的终端（会话 id → 画面）：并排「同时输入」时按各自的模式编 */
+const open = new Map<string, Terminal>();
+
+/** 把在别的终端里敲的 `data` 送进终端 `id`：方向键、Home、End 照它的光标键模式写（应用模式是 ESC O，
+ * 平时是 ESC [，同电脑版各按自己的模式编）。 */
+export function mirror(id: string, data: string | Uint8Array): void {
+  const target = open.get(id);
+  let out = data;
+  if (typeof data === "string" && target) {
+    out = target.modes.applicationCursorKeysMode
+      ? data.replace(/\x1b\[([ABCDHF])/g, "\x1bO$1")
+      : data.replace(/\x1bO([ABCDHF])/g, "\x1b[$1");
+  }
+  connection()?.send("term.input", { term: id }, typeof out === "string" ? bytes(out) : out);
+}
+
 const BROWSER_KEYS = ["Ctrl+W", "Ctrl+T", "Ctrl+N", "Ctrl+Tab", "Ctrl+Shift+T", "Ctrl+Shift+N", "F5", "F11", "F12"];
 
 function options() {
@@ -83,6 +99,10 @@ export function TermView(props: {
   children?: ComponentChildren;
   /** 终端右边的面板（SSH 终端的详情） */
   side?: ComponentChildren;
+  /** 在这里敲的（送出去以后；并排「同时输入」用） */
+  onTyped?: (data: string | Uint8Array) => void;
+  /** 打开时不抢焦点（并排着的另几个） */
+  quiet?: boolean;
 }) {
   const id = props.id;
   const box = useRef<HTMLDivElement>(null);
@@ -90,6 +110,9 @@ export function TermView(props: {
   const [ended, setEnded] = useState<string | null>(null);
   const [keys, setKeys] = useState(false);
   const round = generation.value;
+  // 最新的回调（终端只建一次，回调跟着换）
+  const typedRef = useRef(props.onTyped);
+  typedRef.current = props.onTyped;
 
   // 终端本身只建一次；每连上一次重新接（画面由 kuaid 还原）
   useEffect(() => {
@@ -99,9 +122,11 @@ export function TermView(props: {
     terminal.open(box.current!);
     fit.fit();
     term.current = terminal;
+    open.set(id, terminal);
     const send = (data: string | Uint8Array) => {
       const payload = typeof data === "string" ? bytes(data) : data;
       connection()?.send("term.input", { term: id }, payload);
+      typedRef.current?.(data);
     };
     const typed = terminal.onData(send);
     const binary = terminal.onBinary((data) => send(Uint8Array.from(data, (char) => char.charCodeAt(0))));
@@ -112,13 +137,14 @@ export function TermView(props: {
     });
     const watch = new ResizeObserver(() => fit.fit());
     watch.observe(box.current!);
-    terminal.focus();
+    if (!props.quiet) terminal.focus();
     return () => {
       watch.disconnect();
       typed.dispose();
       binary.dispose();
       resized.dispose();
       terminal.dispose();
+      if (open.get(id) === terminal) open.delete(id);
       term.current = null;
     };
   }, [id]);

@@ -64,6 +64,7 @@ export function SyncButton() {
       button={(open, toggle) => (
         <button
           class={`sybtn ${open ? "on" : ""}`}
+          title={view.label}
           onClick={() => {
             if (!open) refresh(true);
             toggle();
@@ -74,7 +75,7 @@ export function SyncButton() {
             .map((row) => (
               <Dot key={row.machine || row.name} full={row.full} />
             ))}
-          <span>{view.label}</span>
+          <span class="lb">{view.label}</span>
         </button>
       )}
     >
