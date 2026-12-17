@@ -2022,12 +2022,18 @@ pub struct TermSlept {
     /// 休眠前里面跑的 AI 程序（`claude` 这样）。没有 `term.transcript` 的旧版 kuaid 不报，是空的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub program: String,
+    /// 存下的画面在备用屏上（全屏程序）：历史在程序自己手里，存下的只有最后一屏
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub full_screen: bool,
 }
 
 impl TermSlept {
-    /// 读得出它的对话（`term.transcript`）：休眠后只剩最后一屏，全屏的 AI 程序（历史在它自己手里）
-    /// 往回翻不了，客户端改成显示对话。只有 Claude Code、Codex 读得出。
+    /// 客户端改成显示它的对话（`term.transcript`）：存下的画面在备用屏上、往回翻不了，且对话读得出
+    /// （Claude Code、Codex）。主屏上的（Codex 默认 `--no-alt-screen`）往回翻的记录都存着，照旧显示终端。
     pub fn transcript(&self) -> Option<crate::program::Program> {
+        if !self.full_screen {
+            return None;
+        }
         crate::program::Program::by_bin(&self.program)
             .filter(|program| (program.driver()).is_some_and(crate::program::Driver::transcript))
     }
@@ -2588,6 +2594,19 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 休眠的终端_备用屏上的_claude_code_codex_才显示对话() {
+        let slept = |program: &str, full_screen| TermSlept {
+            program: program.into(),
+            full_screen,
+            ..TermSlept::default()
+        };
+        assert!(slept("claude", true).transcript().is_some());
+        assert!(slept("codex", true).transcript().is_some());
+        assert!(slept("codex", false).transcript().is_none(), "主屏");
+        assert!(slept("opencode", true).transcript().is_none(), "读不出");
+    }
 
     #[test]
     fn 认出不绑仓库的会话的目录() {

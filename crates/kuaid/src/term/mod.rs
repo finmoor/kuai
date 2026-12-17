@@ -947,7 +947,13 @@ impl Session {
             agent: None,
             ssh: self.ssh.as_ref().map(|link| link.brief()),
             wait: self.launch.wait.locked().clone(),
-            slept: self.asleep.as_ref().map(|asleep| asleep.slept()),
+            slept: self
+                .asleep
+                .as_ref()
+                .map(|asleep| fr_core::protocol::TermSlept {
+                    full_screen: state.screen.full_screen(),
+                    ..asleep.slept()
+                }),
             // 起的名字、列表里写的名字、不自动休眠由登记表填（见 `crate::names`）
             ..TermInfo::default()
         }
