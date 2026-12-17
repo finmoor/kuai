@@ -6,6 +6,7 @@ import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { Chip, Cover, DOT } from "./SshPage";
 import * as S from "./sshState";
+import { Queue, useTermDrop } from "./SshFiles";
 import { SnippetMenu } from "./SshTools";
 import { go, narrow, tick } from "./state";
 import { type Exit, mirror, TermView } from "./Term";
@@ -104,6 +105,9 @@ export function SplitView(props: { shown: string }) {
           />
         ))}
       </div>
+      {[...new Set(panes.map((pane) => pane.row.host))].map((host) => (
+        <Queue key={host} host={host} />
+      ))}
     </div>
   );
 }
@@ -134,8 +138,11 @@ function SplitCell(props: {
     else S.unsplit(key);
   };
   const others = props.others;
+  // 文件拖到这一格上：传到它所在的目录
+  const drop = useTermDrop(row.host, page?.term ?? "", page?.state === "connected");
   return (
     <div
+      {...drop.handlers}
       class={`scell ${props.lit ? "lit" : ""} ${key === props.shown ? "on" : ""}`}
       onMouseDown={() => key !== props.shown && show(key)}
       onFocusIn={() => props.focus(true)}
@@ -163,6 +170,7 @@ function SplitCell(props: {
           onTyped={others.length > 0 ? (data) => others.forEach((term) => mirror(term, data)) : undefined}
         >
           <Cover page={page} row={{ ...row, term: page.term }} />
+          {drop.tip}
         </TermView>
       ) : (
         <div class="termwrap still">

@@ -104,7 +104,6 @@
 .thead .rp, .thead .tt { white-space: nowrap; }
 .thead .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .thead .via { font-size: 11.5px; padding: 1px 7px; border-radius: 9px; background: var(--hover); color: var(--mute); white-space: nowrap; }
-.thead .via.rec { background: rgba(248,113,113,.14); color: var(--del); }
 .thead .seg { flex: none; }
 .scover { position: absolute; inset: 0; z-index: 3; background: var(--term); display: grid; place-items: start center; overflow: auto; }
 .scover .in { margin-top: 56px; padding: 0 20px 20px; display: flex; flex-direction: column; align-items: center; gap: 16px; color: var(--mute); font-size: 13.5px; max-width: 100%; }
@@ -367,3 +366,30 @@
 }
 .sdet .bs.col .btn { flex: none; }
 .sside .sbody:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+
+/* 文件栏的键盘：焦点在列表上时光标那一行描个边 */
+.frows:focus { outline: none; }
+.frows:focus .frow.kc { box-shadow: inset 0 0 0 1px var(--acc); }
+
+/* 文件拖到终端上：盖一句传到哪 */
+.tdrop { position: absolute; inset: 0; z-index: 8; display: grid; place-items: center; background: color-mix(in srgb, var(--term) 55%, transparent); pointer-events: none; }
+.tdrop span { display: inline-flex; align-items: center; gap: 8px; max-width: 90%; padding: 8px 14px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--acc) 50%, transparent); background: var(--main); box-shadow: 0 6px 20px rgba(0,0,0,.25); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tdrop svg { width: 15px; height: 15px; color: var(--acc-t); flex: none; }
+.spane > .squeue.strip { max-height: 132px; }
+
+/* 文件栏的「编辑」 */
+.sedit { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0 12px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow: hidden; }
+.sedit .pbar { gap: 8px; padding: 0 8px 0 12px; }
+.sedit .pbar > svg { width: 14px; height: 14px; color: var(--mute); flex: none; }
+.sedit .enm { min-width: 0; display: flex; align-items: baseline; gap: 10px; overflow: hidden; white-space: nowrap; }
+.sedit .enm b { font-weight: 600; font-size: 13px; }
+.sedit .enm span { color: var(--dim); font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; }
+.sedit .ebody { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; background: var(--main); }
+.sedit .ebody > * { flex: 1; min-height: 0; }
+.sedit .fban { margin: 0; border-radius: 0; border-left: 0; border-right: 0; border-top: 0; }
+@media (max-width: 760px) { .sedit .enm span { display: none; } }
+
+/* 顶栏的「正在记录」：点一下停 */
+.srec { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border-radius: 7px; font-size: 12.5px; color: var(--del); background: color-mix(in srgb, var(--del) 10%, transparent); }
+.srec:hover { background: color-mix(in srgb, var(--del) 18%, transparent); }
+.srec i { width: 7px; height: 7px; border-radius: 50%; background: var(--del); }
