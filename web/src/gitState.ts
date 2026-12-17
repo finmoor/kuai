@@ -520,6 +520,8 @@ export interface WriteOptions {
   push?: boolean;
   /** 没成时不出提示（调用方自己说） */
   quiet?: boolean;
+  /** 随请求带上的字节：合并编辑器的结果、要应用的补丁 */
+  payload?: Uint8Array;
 }
 
 function ended(end: Partial<OpEnd>): OpEnd {
@@ -554,7 +556,7 @@ export async function write(label: string, what: Call, options: WriteOptions = {
     };
   };
   try {
-    const stream = live.stream(what.method, what.params, (head) => seen(head.result as Operation));
+    const stream = live.stream(what.method, what.params, (head) => seen(head.result as Operation), options.payload);
     const { head } = await stream.done;
     seen(head.result as Operation);
   } catch (err) {

@@ -9,6 +9,7 @@ pub mod boot;
 pub mod claude_code;
 pub mod clone;
 pub mod compare;
+pub mod conflict;
 pub mod diff;
 pub mod dir;
 pub mod events;

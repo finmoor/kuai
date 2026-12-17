@@ -197,9 +197,9 @@ export class Conn {
     return { result: head.result as T, payload };
   }
 
-  /** 流式请求：每来一块叫一次 `chunk`。 */
-  stream(method: string, params: object, chunk: Chunk): Stream {
-    const { id, done } = this.request(method, params, undefined, chunk);
+  /** 流式请求：每来一块叫一次 `chunk`。`payload` 是随请求带上的字节（写进文件的内容、补丁）。 */
+  stream(method: string, params: object, chunk: Chunk, payload?: Uint8Array): Stream {
+    const { id, done } = this.request(method, params, payload, chunk);
     return {
       id,
       done,

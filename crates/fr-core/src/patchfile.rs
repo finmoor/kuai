@@ -8,11 +8,13 @@
 //! 预检要按文件说清楚能不能应用，只能读 git 的报错。那些话跟着主机的语言变，所以预检时把语言固定成
 //! 英文（[`english`]）；真正应用时不改语言。
 
+use crate::i18n::tr;
+
 /// 补丁太大就不读了：界面要逐个文件列出来，主机上的 git 也要整份读进内存。
 pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
 
 /// 补丁里的一个提交（提交补丁才有）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct MailCommit {
     pub id: String,
     pub author: String,
@@ -408,11 +410,11 @@ pub fn parse_check(stderr: &[u8], known: &[String]) -> Vec<(String, Fit)> {
             Some(Fit::Missing)
         } else if line.contains("already exists in") {
             Some(Fit::Exists)
-        } else if line.contains("patch does not apply")
-            || line.contains("patch failed")
-            || line.contains("does not match index")
-        {
+        } else if line.contains("patch does not apply") || line.contains("patch failed") {
             Some(Fit::Mismatch)
+        } else if line.contains("does not match index") {
+            // 工作区和暂存区不一致（`--index`、`--3way` 才查）：三方合并也救不了，要先暂存或贮藏
+            Some(Fit::Failed)
         } else if line.starts_with("error: while searching for") {
             None
         } else {
@@ -542,6 +544,214 @@ pub fn am_args(three_way: bool) -> Vec<String> {
 
 pub fn am_abort_args() -> Vec<String> {
     vec!["am".into(), "--abort".into()]
+}
+
+// ---------- 界面共用（电脑版 fr-git 的 `repo/patch_io.rs`、网页）----------
+
+/// 未跟踪的文件最多一个个取这么多个；超了不导出（补丁缺文件会让人误以为都搬走了）
+pub const UNTRACKED_MAX: usize = 200;
+
+/// 另存时默认的文件名。
+pub fn file_name(source: &crate::repo::PatchSource) -> String {
+    use crate::repo::PatchSource as Source;
+    let short = |id: &str| id.chars().take(8).collect::<String>();
+    match source {
+        Source::Unstaged { .. } => "unstaged.patch".into(),
+        Source::Staged { .. } => "staged.patch".into(),
+        Source::Commits { ids } => match ids.as_slice() {
+            [one] => format!("{}.patch", short(one)),
+            _ => format!("{}-commits.patch", ids.len()),
+        },
+        Source::Stash { id } => format!("stash-{}.patch", short(id)),
+        Source::Range { .. } => "compare.patch".into(),
+    }
+}
+
+/// 未跟踪的文件超过上限的个数（会漏掉的）；没超是 0。
+pub fn untracked_over(source: &crate::repo::PatchSource) -> usize {
+    match source {
+        crate::repo::PatchSource::Unstaged { untracked, .. } => {
+            untracked.len().saturating_sub(UNTRACKED_MAX)
+        }
+        _ => 0,
+    }
+}
+
+/// 剪贴板经过换行转换时（补丁头的行也是 CRLF）才把 CRLF 还原成 LF；否则内容行里的 `\r` 是文件本身
+/// 的，原样留着，不然 CRLF 文件的补丁应用不上、新文件悄悄变成 LF。
+pub fn normalize_clipboard(text: &str) -> String {
+    let converted = text.split('\n').any(|line| {
+        (line.starts_with("diff --git ") || line.starts_with("@@ ")) && line.ends_with('\r')
+    });
+    match converted {
+        true => text.replace("\r\n", "\n"),
+        false => text.to_string(),
+    }
+}
+
+/// 文件名像不像补丁（`.patch`、`.diff`）。
+pub fn is_patch_name(name: &str) -> bool {
+    let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => {
+            let ext = ext.to_ascii_lowercase();
+            ext == "patch" || ext == "diff"
+        }
+        _ => false,
+    }
+}
+
+/// 一段文字像不像补丁：有 `diff --git`、提交补丁的头，或者老式的 `---`/`+++` 文件头。
+pub fn looks_like_patch(text: &str) -> bool {
+    let mut minus = false;
+    for line in text.lines().take(400) {
+        if line.starts_with("diff --git ") || line.starts_with("From ") && line.contains(" 2001") {
+            return true;
+        }
+        if line.starts_with("--- ") {
+            minus = true;
+        } else if minus && line.starts_with("+++ ") {
+            return true;
+        } else {
+            minus = false;
+        }
+    }
+    false
+}
+
+/// 一种应用方式的预检结果。
+#[derive(Debug, Clone, Default)]
+pub struct Checked {
+    pub fits: std::collections::HashMap<String, Fit>,
+    /// 预检真的跑出了结果；没有（连接中断、命令起不来、输出认不出）就不能当成可应用
+    pub ok: bool,
+}
+
+impl Checked {
+    pub fn from(parsed: Vec<(String, Fit)>) -> Self {
+        Self {
+            ok: !parsed.is_empty(),
+            fits: parsed.into_iter().collect(),
+        }
+    }
+
+    /// 预检没提到的文件按能应用算（预检本身是出了结果的）。
+    pub fn get(&self, path: &str) -> Fit {
+        self.fits.get(path).copied().unwrap_or(Fit::Clean)
+    }
+}
+
+/// 应用补丁对话框里勾的选项。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    /// 应用到工作区并暂存
+    pub index: bool,
+    /// 带提交的补丁原样变回提交
+    pub as_commits: bool,
+    pub three_way: bool,
+}
+
+/// 三种应用方式的预检（`repo.patch.check`）。
+#[derive(Debug, Clone, Default)]
+pub struct Prechecks {
+    pub plain: Checked,
+    pub indexed: Checked,
+    pub three: Checked,
+}
+
+impl Prechecks {
+    pub fn from(check: &crate::repo::PatchCheck) -> Self {
+        Self {
+            plain: Checked::from(check.plain.clone()),
+            indexed: Checked::from(check.indexed.clone()),
+            three: Checked::from(check.three.clone()),
+        }
+    }
+
+    /// 不勾三方合并时直接应用用的那份预检：应用并暂存的要带 `--index`。
+    pub fn direct(&self, options: Options) -> &Checked {
+        match !options.as_commits && options.index {
+            true => &self.indexed,
+            false => &self.plain,
+        }
+    }
+
+    /// 按现在勾的选项，这个文件行不行；预检没跑出结果是 None（不能当成可应用）。
+    pub fn fit(&self, options: Options, path: &str) -> Option<Fit> {
+        let table = match options.three_way {
+            true => &self.three,
+            false => self.direct(options),
+        };
+        table.ok.then(|| table.get(path))
+    }
+
+    /// 不勾三方合并时有几个文件应用不上、其中几个三方合并也救不了。
+    pub fn trouble(&self, options: Options, files: &[PatchFile]) -> (usize, usize) {
+        let direct = self.direct(options);
+        let stuck = |file: &&PatchFile| direct.ok && direct.get(&file.path) != Fit::Clean;
+        let hard =
+            |file: &&PatchFile| stuck(file) && self.three.ok && self.three.get(&file.path).hard();
+        (
+            files.iter().filter(stuck).count(),
+            files.iter().filter(hard).count(),
+        )
+    }
+
+    /// 预检出了结果以后，能不能点「应用」；不能时是为什么。`staged`：暂存区里现在有东西。
+    pub fn blocked(&self, options: Options, files: &[PatchFile], staged: bool) -> Option<String> {
+        let active = match options.three_way {
+            true => &self.three,
+            false => self.direct(options),
+        };
+        if !active.ok {
+            return Some(tr("补丁预检失败，未应用。").into());
+        }
+        let (stuck, hard) = self.trouble(options, files);
+        if hard > 0 {
+            return Some(crate::tf!(
+                "{hard} 个文件无法应用（三方合并也失败）。补丁不会部分应用。",
+                hard
+            ));
+        }
+        if options.as_commits && staged {
+            return Some(tr("暂存区有改动。请提交、取消暂存或改选「仅应用改动」。").into());
+        }
+        if options.as_commits && stuck > 0 {
+            return Some(tr("文件内容不匹配。请改选「仅应用改动」并勾选三方合并。").into());
+        }
+        if stuck > 0 && !options.three_way {
+            return Some(crate::tf!(
+                "{stuck} 个文件无法直接应用。补丁不会部分应用；请勾选三方合并。",
+                stuck
+            ));
+        }
+        None
+    }
+}
+
+/// 预检结果的颜色。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tone {
+    Ok,
+    Warn,
+    Bad,
+}
+
+/// 一个文件预检的结果写成字和颜色。
+pub fn fit_label(file: &PatchFile, fit: Option<Fit>) -> (&'static str, Tone) {
+    let Some(fit) = fit else {
+        return (tr("未检查"), Tone::Warn);
+    };
+    match fit {
+        Fit::Clean if file.created => (tr("新文件"), Tone::Ok),
+        Fit::Clean if file.deleted => (tr("可应用（删除）"), Tone::Ok),
+        Fit::Clean => (tr("可应用"), Tone::Ok),
+        Fit::Mismatch => (tr("与当前内容不一致"), Tone::Warn),
+        Fit::Exists => (tr("文件已存在"), Tone::Warn),
+        Fit::Missing => (tr("文件不存在"), Tone::Bad),
+        Fit::Failed => (tr("无法应用"), Tone::Bad),
+    }
 }
 
 #[cfg(test)]
@@ -863,5 +1073,120 @@ rename to y => z.txt\n";
         let fits = parse_check(indexed.stderr.as_bytes(), &[]);
         assert!(fits.iter().any(|(_, fit)| *fit != Fit::Clean), "{fits:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 工作区和暂存区不一致的算应用不了() {
+        let known = vec!["story.txt".to_string()];
+        let three = "Checking patch story.txt...\nerror: story.txt: does not match index\n";
+        assert_eq!(
+            parse_check(three.as_bytes(), &known),
+            vec![("story.txt".to_string(), Fit::Failed)]
+        );
+    }
+
+    #[test]
+    fn 认出像补丁的文字() {
+        assert!(looks_like_patch("diff --git a/x b/x\nindex 1..2\n"));
+        assert!(looks_like_patch(
+            "From 0123456789012345678901234567890123456789 Mon Sep 17 00:00:00 2001\nFrom: a\n"
+        ));
+        assert!(looks_like_patch("--- a/x\n+++ b/x\n@@ -1 +1 @@\n"));
+        assert!(!looks_like_patch("hello\n--- not a patch\nworld\n"));
+        assert!(!looks_like_patch(""));
+    }
+
+    #[test]
+    fn 按扩展名认补丁文件() {
+        assert!(is_patch_name("a.patch") && is_patch_name("B.DIFF"));
+        assert!(is_patch_name("C:\\x\\y.patch") && is_patch_name("/x/y.diff"));
+        assert!(!is_patch_name("a.txt") && !is_patch_name("patch") && !is_patch_name(".patch"));
+    }
+
+    #[test]
+    fn 补丁的默认文件名() {
+        use crate::repo::PatchSource as Source;
+        let commits = Source::Commits {
+            ids: vec!["abcdef0123".into(), "1234567890".into()],
+        };
+        assert_eq!(file_name(&commits), "2-commits.patch");
+        let one = Source::Commits {
+            ids: vec!["abcdef0123".into()],
+        };
+        assert_eq!(file_name(&one), "abcdef01.patch");
+        let stash = Source::Stash {
+            id: "abcdef0123".into(),
+        };
+        assert_eq!(file_name(&stash), "stash-abcdef01.patch");
+    }
+
+    #[test]
+    fn 剪贴板的换行只在整体被转换时还原() {
+        // 补丁头也是 CRLF：剪贴板转换过
+        let converted = "diff --git a/x b/x\r\n@@ -1 +1 @@\r\n-a\r\n+b\r\n";
+        assert_eq!(
+            normalize_clipboard(converted),
+            "diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+b\n"
+        );
+        // 头是 LF、内容行带 CR：文件本身是 CRLF，原样留着
+        let crlf_file = "diff --git a/x b/x\n@@ -1 +1 @@\n-a\r\n+b\r\n";
+        assert_eq!(normalize_clipboard(crlf_file), crlf_file);
+    }
+
+    #[test]
+    fn 未跟踪文件超限不静默漏掉() {
+        let many = |n: usize| crate::repo::PatchSource::Unstaged {
+            paths: Vec::new(),
+            untracked: (0..n).map(|i| format!("f{i}")).collect(),
+        };
+        assert_eq!(untracked_over(&many(UNTRACKED_MAX)), 0);
+        assert_eq!(untracked_over(&many(UNTRACKED_MAX + 3)), 3);
+    }
+
+    #[test]
+    fn 预检_对不上的要勾三方合并_救不了的不让应用() {
+        let file = |path: &str| PatchFile {
+            path: path.into(),
+            orig: None,
+            lines: Some((1, 1)),
+            created: false,
+            deleted: false,
+        };
+        let files = vec![file("a"), file("b")];
+        let checks = Prechecks {
+            plain: Checked::from(vec![("a".into(), Fit::Clean), ("b".into(), Fit::Mismatch)]),
+            indexed: Checked::default(),
+            three: Checked::from(vec![("a".into(), Fit::Clean), ("b".into(), Fit::Clean)]),
+        };
+        let mut options = Options::default();
+        assert_eq!(checks.trouble(options, &files), (1, 0));
+        assert!(
+            checks
+                .blocked(options, &files, false)
+                .unwrap()
+                .contains('1')
+        );
+        options.three_way = true;
+        assert_eq!(checks.blocked(options, &files, false), None);
+        assert_eq!(fit_label(&files[1], checks.fit(options, "b")).1, Tone::Ok);
+        // 应用并暂存的预检没跑出结果：不当成可应用
+        options = Options {
+            index: true,
+            ..Options::default()
+        };
+        assert_eq!(checks.fit(options, "a"), None);
+        assert!(checks.blocked(options, &files, false).is_some());
+        // 作为提交应用时暂存区有东西不行
+        options = Options {
+            as_commits: true,
+            three_way: false,
+            index: false,
+        };
+        let clean = Prechecks {
+            plain: Checked::from(vec![("a".into(), Fit::Clean)]),
+            ..Prechecks::default()
+        };
+        assert!(clean.blocked(options, &files[..1], true).is_some());
+        assert_eq!(clean.blocked(options, &files[..1], false), None);
     }
 }

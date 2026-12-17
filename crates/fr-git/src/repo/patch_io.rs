@@ -7,12 +7,14 @@
 //! 应用之前先预检（[`fr_core::patchfile`]）：逐个文件说能不能应用。补丁不会部分应用；有文件和现在
 //! 的内容对不上时，勾了三方合并才能应用，冲突留在文件里解决。带提交的补丁可以原样变回提交。
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use fr_core::i18n::tr;
-use fr_core::patchfile::{self, Fit, MailCommit, PatchFile};
+use fr_core::patchfile::{
+    self, Fit, MailCommit, Options, PatchFile, Prechecks, Tone, UNTRACKED_MAX, file_name,
+    is_patch_name, looks_like_patch, normalize_clipboard, untracked_over,
+};
 pub(super) use fr_core::repo::PatchSource as Source;
 use fr_core::tf;
 use fr_core::write::{self, Write, WriteAsk};
@@ -30,49 +32,6 @@ use gpui_kit::*;
 
 use super::RepoView;
 
-/// 未跟踪的文件最多一个个取这么多个；超了不导出（补丁缺文件会让人误以为都搬走了）
-const UNTRACKED_MAX: usize = 200;
-
-/// 另存时默认的文件名。
-fn file_name(source: &Source) -> String {
-    let short = |id: &str| id.chars().take(8).collect::<String>();
-    match source {
-        Source::Unstaged { .. } => "unstaged.patch".into(),
-        Source::Staged { .. } => "staged.patch".into(),
-        Source::Commits { ids } => match ids.as_slice() {
-            [one] => format!("{}.patch", short(one)),
-            _ => format!("{}-commits.patch", ids.len()),
-        },
-        Source::Stash { id } => format!("stash-{}.patch", short(id)),
-        Source::Range { .. } => "compare.patch".into(),
-    }
-}
-
-/// 未跟踪的文件超过上限的个数（会漏掉的）；没超是 0。
-fn untracked_over(source: &Source) -> usize {
-    match source {
-        Source::Unstaged { untracked, .. } => untracked.len().saturating_sub(UNTRACKED_MAX),
-        _ => 0,
-    }
-}
-
-/// 一个文件预检的结果写成字和颜色。
-fn fit_label(file: &PatchFile, fit: Option<Fit>, cx: &App) -> (&'static str, Hsla) {
-    let theme = cx.theme();
-    let Some(fit) = fit else {
-        return (tr("未检查"), theme.warning);
-    };
-    match fit {
-        Fit::Clean if file.created => (tr("新文件"), theme.success),
-        Fit::Clean if file.deleted => (tr("可应用（删除）"), theme.success),
-        Fit::Clean => (tr("可应用"), theme.success),
-        Fit::Mismatch => (tr("与当前内容不一致"), theme.warning),
-        Fit::Exists => (tr("文件已存在"), theme.warning),
-        Fit::Missing => (tr("文件不存在"), theme.danger),
-        Fit::Failed => (tr("无法应用"), theme.danger),
-    }
-}
-
 /// 读进来等着应用的补丁。
 #[derive(Clone)]
 struct Loaded {
@@ -83,40 +42,14 @@ struct Loaded {
     bytes: Arc<Vec<u8>>,
 }
 
-/// 一种应用方式的预检结果。
-#[derive(Default)]
-struct Checked {
-    fits: HashMap<String, Fit>,
-    /// 预检真的跑出了结果；没有（连接中断、命令起不来、输出认不出）就不能当成可应用
-    ok: bool,
-}
-
-impl Checked {
-    fn from(parsed: Vec<(String, Fit)>) -> Self {
-        Self {
-            ok: !parsed.is_empty(),
-            fits: parsed.into_iter().collect(),
-        }
-    }
-
-    /// 预检没提到的文件按能应用算（预检本身是出了结果的）。
-    fn get(&self, path: &str) -> Fit {
-        self.fits.get(path).copied().unwrap_or(Fit::Clean)
-    }
-}
-
 /// 「应用补丁」的对话框。
 struct PatchDialog {
     repo: WeakEntity<RepoView>,
     patch: Loaded,
     commits: Vec<MailCommit>,
     files: Vec<PatchFile>,
-    /// 直接应用到工作区时各文件行不行
-    plain: Checked,
-    /// 应用到工作区并暂存（`--index`）时
-    indexed: Checked,
-    /// 三方合并时
-    three: Checked,
+    /// 三种应用方式的预检
+    checks: Prechecks,
     loading: bool,
     error: Option<SharedString>,
     /// 应用到工作区并暂存
@@ -154,9 +87,7 @@ impl PatchDialog {
             patch,
             commits,
             files: Vec::new(),
-            plain: Checked::default(),
-            indexed: Checked::default(),
-            three: Checked::default(),
+            checks: Prechecks::default(),
             head,
             branch,
             loading: true,
@@ -181,6 +112,7 @@ impl PatchDialog {
                 this.loading = false;
                 match result {
                     Ok(check) => {
+                        this.checks = Prechecks::from(&check);
                         match check.files {
                             Some(files) => this.files = files,
                             None => {
@@ -188,9 +120,6 @@ impl PatchDialog {
                                 this.error = Some(tf!("无法识别补丁：{said}", said = said).into());
                             }
                         }
-                        this.plain = Checked::from(check.plain);
-                        this.indexed = Checked::from(check.indexed);
-                        this.three = Checked::from(check.three);
                     }
                     Err(err) => {
                         this.error =
@@ -206,33 +135,22 @@ impl PatchDialog {
         }));
     }
 
-    /// 不勾三方合并时直接应用用的那份预检：应用并暂存的要带 `--index`。
-    fn direct(&self) -> &Checked {
-        match !self.as_commits && self.index {
-            true => &self.indexed,
-            false => &self.plain,
+    fn options(&self) -> Options {
+        Options {
+            index: self.index,
+            as_commits: self.as_commits,
+            three_way: self.three_way,
         }
     }
 
     /// 按现在勾的选项，这个文件行不行；预检没跑出结果是 None（不能当成可应用）。
     fn fit(&self, file: &PatchFile) -> Option<Fit> {
-        let table = match self.three_way {
-            true => &self.three,
-            false => self.direct(),
-        };
-        table.ok.then(|| table.get(&file.path))
+        self.checks.fit(self.options(), &file.path)
     }
 
     /// 不勾三方合并时有几个文件应用不上、其中几个三方合并也救不了。
     fn trouble(&self) -> (usize, usize) {
-        let direct = self.direct();
-        let stuck = |file: &&PatchFile| direct.ok && direct.get(&file.path) != Fit::Clean;
-        let hard =
-            |file: &&PatchFile| stuck(file) && self.three.ok && self.three.get(&file.path).hard();
-        (
-            self.files.iter().filter(stuck).count(),
-            self.files.iter().filter(hard).count(),
-        )
+        self.checks.trouble(self.options(), &self.files)
     }
 
     /// 能不能点「应用」；不能时是为什么。
@@ -243,39 +161,9 @@ impl PatchDialog {
         if let Some(error) = &self.error {
             return Some(error.clone());
         }
-        let active = match self.three_way {
-            true => &self.three,
-            false => self.direct(),
-        };
-        if !active.ok {
-            return Some(tr("补丁预检失败，未应用。").into());
-        }
-        let (stuck, hard) = self.trouble();
-        if hard > 0 {
-            return Some(
-                tf!(
-                    "{hard} 个文件无法应用（三方合并也失败）。补丁不会部分应用。",
-                    hard
-                )
-                .into(),
-            );
-        }
-        if self.as_commits && self.staged {
-            return Some(tr("暂存区有改动。请提交、取消暂存或改选「仅应用改动」。").into());
-        }
-        if self.as_commits && stuck > 0 {
-            return Some(tr("文件内容不匹配。请改选「仅应用改动」并勾选三方合并。").into());
-        }
-        if stuck > 0 && !self.three_way {
-            return Some(
-                tf!(
-                    "{stuck} 个文件无法直接应用。补丁不会部分应用；请勾选三方合并。",
-                    stuck
-                )
-                .into(),
-            );
-        }
-        None
+        (self.checks)
+            .blocked(self.options(), &self.files, self.staged)
+            .map(SharedString::from)
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -425,7 +313,12 @@ impl Render for PatchDialog {
             .enumerate()
             .map(|(ix, file)| {
                 let fit = self.fit(file);
-                let (label, color) = fit_label(file, fit, cx);
+                let (label, tone) = patchfile::fit_label(file, fit);
+                let color = match tone {
+                    Tone::Ok => cx.theme().success,
+                    Tone::Warn => cx.theme().warning,
+                    Tone::Bad => cx.theme().danger,
+                };
                 let (letter, letter_color) = match (file.created, file.deleted, &file.orig) {
                     (true, _, _) => ("A", added),
                     (_, true, _) => ("D", removed),
@@ -986,7 +879,9 @@ impl RepoView {
     ) {
         let files: Vec<&PathBuf> = paths.paths().iter().collect();
         match files.as_slice() {
-            [one] if is_patch_name(one) => self.open_patch_path((*one).clone(), window, cx),
+            [one] if is_patch_name(&one.to_string_lossy()) => {
+                self.open_patch_path((*one).clone(), window, cx)
+            }
             _ => {
                 let text = tr("只能拖入一个 .patch 或 .diff 文件。");
                 window.push_notification(Notification::warning(text), cx);
@@ -1045,110 +940,5 @@ pub(super) fn entry_source(
                 .map(|entry| entry.path.clone())
                 .collect(),
         },
-    }
-}
-
-/// 剪贴板经过换行转换时（补丁头的行也是 CRLF）才把 CRLF 还原成 LF；否则内容行里的 `\r` 是文件本身
-/// 的，原样留着，不然 CRLF 文件的补丁应用不上、新文件悄悄变成 LF。
-fn normalize_clipboard(text: &str) -> String {
-    let converted = text.split('\n').any(|line| {
-        (line.starts_with("diff --git ") || line.starts_with("@@ ")) && line.ends_with('\r')
-    });
-    match converted {
-        true => text.replace("\r\n", "\n"),
-        false => text.to_string(),
-    }
-}
-
-/// 文件名像不像补丁。
-fn is_patch_name(path: &std::path::Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            let ext = ext.to_ascii_lowercase();
-            ext == "patch" || ext == "diff"
-        })
-}
-
-/// 一段文字像不像补丁：有 `diff --git`、提交补丁的头，或者老式的 `---`/`+++` 文件头。
-fn looks_like_patch(text: &str) -> bool {
-    let mut minus = false;
-    for line in text.lines().take(400) {
-        if line.starts_with("diff --git ") || line.starts_with("From ") && line.contains(" 2001") {
-            return true;
-        }
-        if line.starts_with("--- ") {
-            minus = true;
-        } else if minus && line.starts_with("+++ ") {
-            return true;
-        } else {
-            minus = false;
-        }
-    }
-    false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        Source, UNTRACKED_MAX, file_name, is_patch_name, looks_like_patch, normalize_clipboard,
-        untracked_over,
-    };
-
-    #[test]
-    fn 认出像补丁的文字() {
-        assert!(looks_like_patch("diff --git a/x b/x\nindex 1..2\n"));
-        assert!(looks_like_patch(
-            "From 0123456789012345678901234567890123456789 Mon Sep 17 00:00:00 2001\nFrom: a\n"
-        ));
-        assert!(looks_like_patch("--- a/x\n+++ b/x\n@@ -1 +1 @@\n"));
-        assert!(!looks_like_patch("hello\n--- not a patch\nworld\n"));
-        assert!(!looks_like_patch(""));
-    }
-
-    #[test]
-    fn 按扩展名认补丁文件() {
-        let is = |name: &str| is_patch_name(std::path::Path::new(name));
-        assert!(is("a.patch") && is("B.DIFF"));
-        assert!(!is("a.txt") && !is("patch"));
-    }
-
-    #[test]
-    fn 补丁的默认文件名() {
-        let commits = Source::Commits {
-            ids: vec!["abcdef0123".into(), "1234567890".into()],
-        };
-        assert_eq!(file_name(&commits), "2-commits.patch");
-        let one = Source::Commits {
-            ids: vec!["abcdef0123".into()],
-        };
-        assert_eq!(file_name(&one), "abcdef01.patch");
-        let stash = Source::Stash {
-            id: "abcdef0123".into(),
-        };
-        assert_eq!(file_name(&stash), "stash-abcdef01.patch");
-    }
-
-    #[test]
-    fn 剪贴板的换行只在整体被转换时还原() {
-        // 补丁头也是 CRLF：剪贴板转换过
-        let converted = "diff --git a/x b/x\r\n@@ -1 +1 @@\r\n-a\r\n+b\r\n";
-        assert_eq!(
-            normalize_clipboard(converted),
-            "diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+b\n"
-        );
-        // 头是 LF、内容行带 CR：文件本身是 CRLF，原样留着
-        let crlf_file = "diff --git a/x b/x\n@@ -1 +1 @@\n-a\r\n+b\r\n";
-        assert_eq!(normalize_clipboard(crlf_file), crlf_file);
-    }
-
-    #[test]
-    fn 未跟踪文件超限不静默漏掉() {
-        let many = |n: usize| Source::Unstaged {
-            paths: Vec::new(),
-            untracked: (0..n).map(|i| format!("f{i}")).collect(),
-        };
-        assert_eq!(untracked_over(&many(UNTRACKED_MAX)), 0);
-        assert_eq!(untracked_over(&many(UNTRACKED_MAX + 3)), 3);
     }
 }

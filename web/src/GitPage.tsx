@@ -10,6 +10,9 @@ import { HistoryPane } from "./GitLog";
 import { BlamePane } from "./GitBlame";
 import { compareItems, ComparePane } from "./GitCompare";
 import { RecoverPane } from "./RecoverPane";
+import { MergePane } from "./MergePane";
+import { applyFromClipboard, copyPatch, exportPatch, patchItems, pickPatchFile, type PatchSource } from "./gitPatch";
+import { PatchDialog } from "./PatchDialog";
 import { Avatar } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -23,6 +26,7 @@ import {
   openRepo,
   pathOf,
   refs,
+  changes,
   refsFilter,
   repoError,
   repoPath,
@@ -181,6 +185,8 @@ function stashMenu(stash: StashRow): MenuEntry[] {
     { sep: true },
     { text: t("重命名…"), icon: "pen", run: () => void stashRename(stash) },
     { text: t("转为分支…"), icon: "branch", run: () => void stashBranch(stash) },
+    { sep: true },
+    ...patchItems({ kind: "stash", id: stash.target }),
     { sep: true },
     { text: t("删除…"), icon: "trash", danger: true, run: () => void stashDrop(stash) },
   ];
@@ -677,6 +683,13 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
         title={t("更多")}
         onClick={(event) => {
           const running = runningIn(props.path);
+          // 「本地修改」里的改动：导出、复制成补丁
+          const list = changes.value;
+          const unstagedAll: PatchSource | null =
+            (list?.unstaged_total ?? 0) > 0
+              ? { kind: "unstaged", untracked: (list?.unstaged ?? []).filter((one) => one.kind === "untracked").map((one) => one.path) }
+              : null;
+          const hasStaged = (list?.staged_total ?? 0) > 0;
           const narrowItems: MenuEntry[] = narrow.value
             ? [
                 { text: t("获取，并清理远程已删除的分支（--prune）"), disabled: off, run: () => fetch({ prune: true }) },
@@ -703,6 +716,17 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
               run: () => (activityOpen.value = { repo: props.path }),
             },
             ...webMenu(),
+            { sep: true },
+            { text: t("应用补丁…"), run: pickPatchFile },
+            { text: t("从剪贴板应用补丁"), run: () => void applyFromClipboard() },
+            {
+              text: t("导出未暂存的改动为补丁…"),
+              disabled: !unstagedAll,
+              run: () => void exportPatch(unstagedAll!),
+            },
+            { text: t("复制未暂存的改动为补丁"), disabled: !unstagedAll, run: () => void copyPatch(unstagedAll!) },
+            { text: t("导出已暂存的改动为补丁…"), disabled: !hasStaged, run: () => void exportPatch({ kind: "staged" }) },
+            { text: t("复制已暂存的改动为补丁"), disabled: !hasStaged, run: () => void copyPatch({ kind: "staged" }) },
             { sep: true },
             { text: t("复制仓库路径"), icon: "copy", run: () => copy(props.path) },
           ]);
@@ -745,6 +769,7 @@ export function GitPage(props: { at: GitRoute }) {
       <GitHead path={path} back={at.commit ? gitUrl(path, "/log") : "/git"} changes={at.view === "changes"} />
       <OpBanner />
       <ActivityDialog />
+      <PatchDialog />
       {error ? (
         <div class="empty">{error}</div>
       ) : at.view === "log" ? (
@@ -755,6 +780,8 @@ export function GitPage(props: { at: GitRoute }) {
         <BlamePane repo={path} path={at.file} rev={at.rev} />
       ) : at.view === "compare" ? (
         <ComparePane repo={path} />
+      ) : at.view === "merge" && at.file ? (
+        <MergePane repo={path} path={at.file} />
       ) : at.view === "recover" ? (
         <RecoverPane repo={path} />
       ) : (
