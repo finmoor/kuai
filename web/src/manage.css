@@ -28,8 +28,7 @@
 .wtag { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; height: 24px; padding: 0 8px; border-radius: 6px; font-size: 12px; color: var(--mute); background: var(--hover); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wtag > svg { width: 12px; height: 12px; flex: none; }
 .wtag:hover, .wtag.on { color: var(--fg); background: var(--sel); }
-.wtag.add { background: none; border: 1px dashed var(--line2); visibility: hidden; }
-.mrow:hover .wtag.add, .wtag.add.on { visibility: visible; }
+.wtag.add { background: none; border: 1px dashed var(--line2); }
 
 @media (max-width: 760px) {
   .mrow .mws, .mrow .mch { display: none; }
@@ -333,3 +332,21 @@ button.mexp:hover { background: var(--hover); color: var(--fg); }
 .mside .mht b { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mside .mht small { font-size: 11px; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mside .sbody { padding-top: 8px; }
+.pacts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.pacts .btn svg { width: 14px; height: 14px; }
+.drow.dlive { gap: 8px; padding: 10px 14px; font-size: 12.5px; }
+.drow.dlive .dst { flex: none; color: var(--mute); } .drow.dlive .dst.ok { color: var(--ok); }
+.drow.dlive .dfacts { flex: 1; min-width: 0; color: var(--mute); }
+.drow.dnote { font-size: 12.5px; color: var(--mute); }
+
+/* 仓库页（同电脑版）：选中的筛选描蓝边，工作区带色块；子仓库数单独一列；有改动的上黄色；标题旁的个数是小圆牌 */
+.mchip.on { background: transparent; color: var(--acc-t); border-color: var(--acc); }
+.mchip.on .n { color: var(--acc-t); }
+.whm { flex: none; width: 8px; height: 8px; border-radius: 2px; }
+.whm.whue0 { background: #4f8ff7; } .whm.whue1 { background: #c26ad8; } .whm.whue2 { background: #22b8cf; }
+.whm.whue3 { background: #3fb950; } .whm.whue4 { background: #e8833a; } .whm.whue5 { background: #e05d8a; }
+.mrow .msubn { flex: none; width: 100px; text-align: right; padding-right: 10px; font-size: 12.5px; color: var(--mute); font-style: normal; white-space: nowrap; }
+.mrow .mch.dirty { color: var(--warn); }
+.mpg h2 small.cnt { padding: 0 8px; min-width: 22px; height: 20px; display: inline-grid; place-items: center; border-radius: 10px; background: var(--hover); font-size: 12px; }
+.mpg h2 .btn svg { width: 14px; height: 14px; }
+@media (max-width: 760px) { .mrow .msubn { display: none; } }

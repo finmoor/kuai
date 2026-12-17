@@ -86,12 +86,11 @@ export function DaemonSection() {
         <small>{t("kuaid · 管理终端和定时任务")}</small>
       </h2>
       <div class="dcard">
-        <div class="drow">
+        {/* 第一行（同电脑版）：点、「运行中」、运行了多久这些写在一行里 */}
+        <div class="drow dlive">
           <span class={`dot ${live ? "ok" : "off"}`} />
-          <span class="dmain">
-            <b>{live ? t("运行中") : t("主机未连接")}</b>
-            {view.facts && <small>{view.facts}</small>}
-          </span>
+          <span class={`dst ${live ? "ok" : ""}`}>{live ? t("运行中") : t("主机未连接")}</span>
+          {view.facts && <span class="dfacts">{view.facts}</span>}
         </div>
         {view.guarded && <p class="dwarn">{t("常驻进程经 SSH 启动，终端中无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。")}</p>}
         <div class="drow">
@@ -221,8 +220,8 @@ export function DaemonSection() {
             )}
           </div>
         )}
+        <div class="drow dnote">{t("退出 Kuai 后，终端和定时任务继续运行。更新 Kuai 时终端不中断。")}</div>
       </div>
-      <p class="mfoot">{t("退出 Kuai 后，终端和定时任务继续运行。更新 Kuai 时终端不中断。")}</p>
     </div>
   );
 }

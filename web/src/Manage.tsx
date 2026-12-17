@@ -112,7 +112,7 @@ function Head(props: { title: string; note?: string; children?: ComponentChildre
     <h2>
       {narrow.value && <Back to="/manage" />}
       {props.title}
-      {props.note && <small>{props.note}</small>}
+      {props.note && <small class={/^\d+$/.test(props.note) ? "cnt" : ""}>{props.note}</small>}
       <span class="sp" />
       {props.children}
     </h2>
@@ -215,6 +215,8 @@ function ReposSection() {
   if (!host || !page) return <div class="empty">{t("主机未连接")}</div>;
   // 选着的工作区删了（别处删的）：当「全部」
   const current = page.filters.some((one) => one.key === filter) ? filter : "";
+  // 工作区的颜色（同电脑版、仓库标签行）
+  const hues = new Map((JSON.parse(host.tab_row("*", "[]", "[]", undefined)) as { choices: { pick: string; hue?: number }[] }).choices.map((one) => [one.pick, one.hue]));
   const workspace = current !== "" && current !== UNBOUND ? page.filters.find((one) => one.key === current) : undefined;
   const newWorkspace = async (repo?: string) => {
     const name = await input({
@@ -280,12 +282,15 @@ function ReposSection() {
   const adds = (
     <>
       <button class="btn" disabled={!live} onClick={() => setAdding("new")}>
+        <Icon name="folderPlus" />
         {t("新建项目…")}
       </button>
       <button class="btn" disabled={!live} onClick={() => setAdding("clone")}>
+        <Icon name="dl" />
         {t("克隆…")}
       </button>
-      <button class="btn pri" disabled={!live} onClick={() => setAdding("open")}>
+      <button class="btn" disabled={!live} onClick={() => setAdding("open")}>
+        <Icon name="folderSearch" />
         {t("打开仓库…")}
       </button>
     </>
@@ -351,6 +356,7 @@ function ReposSection() {
       {page.total > 0 && <div class="mchips">
         {page.filters.map((one) => (
           <button key={one.key} class={`mchip ${current === one.key ? "on" : ""}`} onClick={() => setFilter(one.key)}>
+            {hues.get(one.key) !== undefined && <i class={`whm whue${hues.get(one.key)}`} />}
             {one.name}
             <span class="n">{one.count}</span>
           </button>
@@ -389,23 +395,24 @@ function ReposSection() {
             <span class="mname" title={row.path}>
               {found && found.repos.length > 0 ? (
                 <button class="mexp" title={open ? t("收起子仓库") : t("展开子仓库")} onClick={toggle}>
-                  <Icon name={open ? "down" : "fwd"} />
+                  <Icon name={open ? "down" : "right"} />
                 </button>
               ) : (
                 <span class="mexp" />
               )}
-              <Icon name="folder" />
+              <Icon name="folderGit" />
               <span class="tx">
-                <b>
-                  {row.name}
-                  {found && found.repos.length > 0 && !open && (
-                    <em class="msubn">
-                      {found.truncated ? tf("至少 {n} 个子仓库", { n: found.repos.length }) : tf("{n} 个子仓库", { n: found.repos.length })}
-                    </em>
-                  )}
-                </b>
+                <b>{row.name}</b>
                 <small>{row.path}</small>
               </span>
+            </span>
+            {/* 子仓库数单独一列（同电脑版） */}
+            <span class="msubn">
+              {found && found.repos.length > 0 && !open
+                ? found.truncated
+                  ? tf("至少 {n} 个子仓库", { n: found.repos.length })
+                  : tf("{n} 个子仓库", { n: found.repos.length })
+                : ""}
             </span>
             <span class="mws" onClick={(event) => event.stopPropagation()}>
               <Popup
@@ -465,7 +472,7 @@ function ReposSection() {
               <Icon name="branch" />
               {branch(row)}
             </span>
-            <span class="mch">{changes(row)}</span>
+            <span class={`mch ${status[row.path]?.head?.changes ? "dirty" : ""}`}>{changes(row)}</span>
             <span class="mact" onClick={(event) => event.stopPropagation()}>
               <button class="ib" title={t("工作树设置")} onClick={() => go(`/manage/repos/${encodeURIComponent(slugOf(row.path))}`)}>
                 <Icon name="layers" />
