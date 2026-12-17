@@ -2,6 +2,33 @@
 
 use serde::{Deserialize, Serialize};
 
+/// 新分支名最长几个字
+const NAME_MAX: usize = 40;
+
+/// 从提交说明里取一个分支名：字母数字以外的换成 `-`，小写，最多 [`NAME_MAX`] 个字；取不出来用
+/// `detached-<提交号>`。
+pub fn branch_name_from(subject: &str, id: &str) -> String {
+    let mut name = String::new();
+    for ch in subject.chars() {
+        let ch = match ch.is_alphanumeric() {
+            true => ch.to_lowercase().next().unwrap_or(ch),
+            false => '-',
+        };
+        if ch == '-' && (name.is_empty() || name.ends_with('-')) {
+            continue;
+        }
+        if name.chars().count() >= NAME_MAX {
+            break;
+        }
+        name.push(ch);
+    }
+    let name = name.trim_end_matches('-').to_string();
+    match name.is_empty() {
+        true => format!("detached-{}", &id[..id.len().min(7)]),
+        false => name,
+    }
+}
+
 /// 列出本地分支、远程分支和标签。字段之间用 0x1f 分隔；附注标签取它指向的提交（`*objectname`）。
 pub fn args() -> Vec<String> {
     vec![

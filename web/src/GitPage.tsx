@@ -9,6 +9,7 @@ import { branchWebItems, remoteBranchWebItems, webMenu } from "./gitWeb";
 import { HistoryPane } from "./GitLog";
 import { BlamePane } from "./GitBlame";
 import { compareItems, ComparePane } from "./GitCompare";
+import { RecoverPane } from "./RecoverPane";
 import { Avatar } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -400,6 +401,10 @@ export function GitSide(props: { at: GitRoute }) {
               <Icon name="compare" />
               {t("比较")}
             </button>
+            <button class={`nr ${at.repo && at.view === "recover" ? "on" : ""}`} onClick={() => go(gitUrl(path, "/recover"))}>
+              <Icon name="undo" />
+              {t("找回提交")}
+            </button>
           </>
         )}
         {path && view && path === repoPath.value && (
@@ -750,6 +755,8 @@ export function GitPage(props: { at: GitRoute }) {
         <BlamePane repo={path} path={at.file} rev={at.rev} />
       ) : at.view === "compare" ? (
         <ComparePane repo={path} />
+      ) : at.view === "recover" ? (
+        <RecoverPane repo={path} />
       ) : (
         <ChangesPane />
       )}

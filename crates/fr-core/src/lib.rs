@@ -41,6 +41,7 @@ pub mod pull;
 pub mod pwsh;
 pub mod quota;
 pub mod rebase;
+pub mod recover;
 pub mod refs;
 pub mod replica;
 pub mod repo;

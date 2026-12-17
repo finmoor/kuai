@@ -20,6 +20,7 @@ import {
 import { choose, confirm, fail, form, say } from "./ui";
 import { push_summary } from "./core/fr_web";
 import { activityOpen } from "./gitActivity";
+import { rememberDeleted } from "./gitRecover";
 import { connection } from "./state";
 
 // ---------- 小件 ----------
@@ -410,15 +411,16 @@ function branchNameError(name: string): string | null {
 }
 
 /** 新建分支：`start` 是起点（提交、分支），不给是当前 HEAD；`subject` 写在起点后面。 */
-export async function newBranch(start?: string, subject?: string): Promise<void> {
+/** 新建分支；`options`：默认的名字、「创建后切换」默认勾不勾（找回提交时不勾，当前分支不动）。 */
+export async function newBranch(start?: string, subject?: string, options: { name?: string; checkout?: boolean } = {}): Promise<void> {
   const got = await form({
     title: t("新建分支"),
     body: start
       ? tf("起点：{id} {subject}", { id: start.length === 40 ? start.slice(0, 7) : start, subject: subject ?? "" })
       : t("起点：当前 HEAD"),
     fields: [
-      { name: "name", placeholder: t("分支名称，例如 feature/login"), value: "", mono: true },
-      { name: "checkout", check: true, label: t("创建后切换"), value: true },
+      { name: "name", placeholder: t("分支名称，例如 feature/login"), value: options.name ?? "", mono: true },
+      { name: "checkout", check: true, label: t("创建后切换"), value: options.checkout ?? true },
     ],
     action: t("创建"),
     validate: (values) => branchNameError(String(values.name)),
@@ -462,6 +464,7 @@ export async function deleteBranch(branch: Branch): Promise<void> {
   const what = writeCall("repo.branch.delete", { names: [name] }, expect);
   if (!what) return;
   const end = await write(t("删除分支"), what, { quiet: true });
+  if (end.ok) rememberDeleted(name, branch.target);
   if (end.ok || end.cancelled) return;
   if (end.changed || end.broken || !end.detail) return report(end);
   const force = await confirm({
@@ -471,7 +474,8 @@ export async function deleteBranch(branch: Branch): Promise<void> {
     danger: true,
   });
   if (!force) return;
-  await run(t("删除分支"), "repo.branch.delete", { names: [name], force: true }, expect);
+  const forced = await run(t("删除分支"), "repo.branch.delete", { names: [name], force: true }, expect);
+  if (forced?.ok) rememberDeleted(name, branch.target);
 }
 
 export async function deleteRemoteBranch(name: string): Promise<void> {

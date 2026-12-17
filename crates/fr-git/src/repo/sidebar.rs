@@ -1564,15 +1564,7 @@ impl RepoView {
     }
 }
 
-/// 贮藏的说明去掉 git 加的前缀：`On main: 说明` → `说明`，`WIP on main: abc 说明` → `abc 说明`。
-pub(super) fn stash_label(message: &str) -> String {
-    match message.split_once(": ") {
-        Some((prefix, rest)) if prefix.starts_with("On ") || prefix.starts_with("WIP on ") => {
-            rest.to_string()
-        }
-        _ => message.to_string(),
-    }
-}
+pub(super) use fr_core::stash::stash_label;
 
 #[cfg(test)]
 mod tests {
