@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use fr_channel::Channel;
-use fr_core::i18n::tr;
+use fr_core::i18n::{tr, trc};
 use fr_core::tf;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
@@ -60,7 +60,8 @@ impl Row {
         Self {
             tone,
             icon,
-            key: tr(key).into(),
+            // 同一个词在别处另有译法（「重新生成」在手机配对里是 Regenerate）：按「影响」语境查
+            key: trc("影响", key).into(),
             text: text.into(),
             commits: Vec::new(),
             more: 0,

@@ -74,7 +74,18 @@ export interface HeadView {
   ahead: number;
   behind: number;
   op?: InProgress;
-  rebase?: { stopped?: string; step?: [number, number]; branch?: string; curating?: boolean };
+  rebase?: {
+    stopped?: string;
+    amend?: string;
+    step?: [number, number];
+    branch?: string;
+    orig_head?: string;
+    split?: string[];
+    moved?: [string, string][];
+    curating?: boolean;
+  };
+  /** 整理停在要拆分的提交上、改动还没放回工作区 */
+  split_pending?: boolean;
   counts: Counts;
   changes: number;
   files_truncated?: boolean;
@@ -225,6 +236,8 @@ export interface OpEnd {
   push_unknown: boolean;
   stopped?: InProgress;
   kept_autostash: boolean;
+  /** 写完变基停在一半（按清单停下修改、拆分，或改说明被钩子拒绝） */
+  paused?: boolean;
   /** 这次操作（活动记录里「查看输出」） */
   op?: string;
 }
@@ -713,10 +726,14 @@ export async function applyLines(
   return end.ok;
 }
 
-/** 写前核对：HEAD 还是现在这样（`head`），几个引用还指着原来的提交（`revs`，`id` 空着是应不存在），没有停在一半的操作（`idle`）。 */
+/** 写前核对：HEAD 还是现在这样（`head: true`，或写明分支和提交），几个引用还指着原来的提交（`revs`，`id` 空着是
+ * 应不存在），暂存的内容还是现在这样（`staged: true`，或 `expect_now` 定下的摘要），没有停在一半的操作（`idle`）。 */
 export interface Expect {
-  head?: boolean;
+  head?: boolean | { branch?: string; id?: string };
   revs?: { rev: string; id?: string }[];
+  staged?: boolean | string;
+  /** 这几个文件的内容还是 `repo.fingerprint` 读到时那样 */
+  content?: { tracked: string[]; untracked: string[]; token: string };
   idle?: boolean;
 }
 

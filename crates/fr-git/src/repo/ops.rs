@@ -299,6 +299,11 @@ impl RepoView {
                         text
                     }
                 });
+                // 没成、变基却停在一半（整理时改说明那步被钩子拒绝）：整理提交的界面收起来，看横幅
+                if result.is_err() && paused.is_some() && self.curate.is_some() {
+                    self.curate = None;
+                    self.show_changes(cx);
+                }
                 // 做了一半没成：已改文件的撤销记录给 `on_done` 用（见 `write_with_undo`）
                 self.partial = partial.filter(|_| result.is_err());
                 on_done(self, result, window, cx);

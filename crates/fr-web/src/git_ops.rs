@@ -35,6 +35,10 @@ pub struct OpEnd {
     pub stopped: Option<InProgress>,
     /// git 的自动贮藏没能放回工作区
     pub kept_autostash: bool,
+    /// 写完变基停在一半：做成了是按清单停下（停下修改、拆分），没成是清单里的一步没通过（改说明被钩子
+    /// 拒绝）。横幅里写着接下来做什么
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
 }
 
 /// 操作的最后一份（没拿到是 None：连接断了）算成结局。`label`：这次做的事（「推送」）；`push`：是推送。
@@ -59,6 +63,7 @@ pub fn op_end(label: &str, last: Option<Operation>, push: bool) -> OpEnd {
     match item.outcome.as_deref() {
         Some("done") => {
             end.ok = true;
+            end.paused = item.rebase.is_some();
             end.data = item.data;
         }
         Some("changed") => {
@@ -78,6 +83,7 @@ pub fn op_end(label: &str, last: Option<Operation>, push: bool) -> OpEnd {
         }
         _ => {
             end.data = item.data.clone();
+            end.paused = item.rebase.is_some();
             let failed = (item.steps.last()).filter(|step| step.done && step.code != Some(0));
             let detail = match (item.message.clone(), failed) {
                 (Some(text), _) => text,
@@ -147,8 +153,19 @@ mod tests {
             op(json!({"target": "/r", "state": "done", "outcome": "done", "data": {"id": "abc"}})),
             false,
         );
-        assert!(end.ok && !end.changed);
+        assert!(end.ok && !end.changed && !end.paused);
         assert_eq!(end.data.unwrap()["id"], "abc");
+        // 整理按清单停下：做成了，变基还在
+        let paused = op_end(
+            "整理提交",
+            op(
+                json!({"target": "/r", "state": "done", "outcome": "done", "rebase": {
+                    "amend": "c2", "stopped": "c2", "head": "c2", "split": ["c2"], "moved": [], "curating": true,
+                }}),
+            ),
+            false,
+        );
+        assert!(paused.ok && paused.paused);
     }
 
     #[test]

@@ -611,7 +611,7 @@ export type Route =
   | { page: "manage"; section?: ManageSection; repo?: string };
 
 /** Git 页的几种主区：本地修改、所有提交、比较、文件历史、逐行追溯、找回提交、子仓库、工作树 */
-export type GitView = "changes" | "log" | "compare" | "file" | "blame" | "merge" | "recover" | "subrepos" | "worktrees";
+export type GitView = "changes" | "log" | "compare" | "file" | "blame" | "merge" | "recover" | "curate" | "subrepos" | "worktrees";
 
 export type ManageSection = "repos" | "presets" | "programs" | "conn" | "daemon" | "phones" | "web";
 const MANAGE_SECTIONS: ManageSection[] = ["repos", "presets", "programs", "conn", "daemon", "phones", "web"];
@@ -637,7 +637,7 @@ function parse(address: string): Route {
     case "git":
       // `/git/<仓库>` 本地修改，`/git/<仓库>/log` 所有提交，`/git/<仓库>/commit/<提交>` 选中一个提交
       // `/git/<仓库>/file/<路径>?commit=<提交>` 文件历史，`/git/<仓库>/blame/<路径>?rev=<版本>` 逐行追溯；
-      // `/merge/<路径>` 合并编辑器；`/compare`、`/recover`、`/subrepos`、`/worktrees`
+      // `/merge/<路径>` 合并编辑器；`/compare`、`/recover`、`/curate`、`/subrepos`、`/worktrees`
       if (parts[2] === "commit") return { page: "git", repo: parts[1], view: "log", commit: parts[3] };
       if (parts[2] === "file" || parts[2] === "blame" || parts[2] === "merge") {
         const ask = new URLSearchParams(query);
@@ -653,7 +653,7 @@ function parse(address: string): Route {
       return {
         page: "git",
         repo: parts[1],
-        view: (["log", "compare", "recover", "subrepos", "worktrees"] as GitView[]).find((one) => one === parts[2]) ?? "changes",
+        view: (["log", "compare", "recover", "curate", "subrepos", "worktrees"] as GitView[]).find((one) => one === parts[2]) ?? "changes",
       };
     case "files":
       // `/files/<仓库>/<文件的路径>`

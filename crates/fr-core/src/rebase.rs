@@ -368,6 +368,71 @@ pub fn read_state(root: &std::path::Path, paths: &[u8], head: &str) -> Option<Pa
     })
 }
 
+/// 多选的提交压缩成一个：`picked` 是选中的提交和各自的父提交，按提交列表的顺序（新的在前）。要是一条线上
+/// 连着的一段（每个的第一个父提交就是下一个）、没有合并提交、最旧的那个有父提交；能的话回整理的起点
+/// （最旧的那个的父提交），交给整理提交（最旧的保留，其余并入）。
+pub fn squash_base(picked: &[(String, Vec<String>)]) -> Result<String, &'static str> {
+    use crate::i18n::tr;
+    let (Some(oldest), true) = (picked.last(), picked.len() >= 2) else {
+        return Err(tr("请至少选中两个提交"));
+    };
+    if picked.iter().any(|(_, parents)| parents.len() > 1) {
+        return Err(tr("无法压缩：所选提交含合并提交"));
+    }
+    for pair in picked.windows(2) {
+        let ((_, parents), (older, _)) = (&pair[0], &pair[1]);
+        if parents.first() != Some(older) {
+            return Err(tr("仅能压缩连续的提交"));
+        }
+    }
+    if oldest.1.is_empty() {
+        return Err(tr("无法压缩：所选提交含根提交"));
+    }
+    Ok(format!("{}^", oldest.0))
+}
+
+/// 「并入之前的提交」里的一个候选（`repo.impact` 读的当前分支最近的提交，新的在前）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FixupRow {
+    pub id: String,
+    pub subject: String,
+    pub author: String,
+    /// 作者时间，Unix 秒
+    pub time: i64,
+    /// 待推送（当前分支有、上游还没有）
+    pub unpushed: bool,
+    /// 不能选的原因
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<&'static str>,
+}
+
+/// 候选的提交（新的在前）。遇到合并提交起，它和它之前的都不能选：并入要把所选提交之后的提交重放一遍，
+/// 重放不了合并提交。推送过的数不清时都不标。
+pub fn fixup_rows(impact: crate::repo::Impact) -> Vec<FixupRow> {
+    let known = impact.pushed.is_some();
+    let mut blocked = None;
+    (impact.commits.into_iter())
+        .map(|listed| {
+            let commit = listed.commit;
+            let merge = commit.parents.len() > 1;
+            if merge && blocked.is_none() {
+                blocked = Some(crate::i18n::tr("无法并入：其后有合并提交"));
+            }
+            FixupRow {
+                unpushed: known && !listed.pushed,
+                blocked: match merge {
+                    true => Some(crate::i18n::tr("合并提交")),
+                    false => blocked,
+                },
+                id: commit.id,
+                subject: commit.subject,
+                author: commit.author,
+                time: commit.time,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -832,5 +897,64 @@ mod tests {
         assert_eq!(text(&["log", "-1", "--format=%s"]), "a");
         let _ = run(["rebase", "--abort"].map(String::from).to_vec(), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 并入的候选里合并提交和它之前的不能选() {
+        use crate::repo::{CommitRow, Impact, ImpactCommit};
+        let commit = |id: &str, parents: &[&str], subject: &str, pushed: bool| ImpactCommit {
+            commit: CommitRow {
+                id: id.into(),
+                parents: parents.iter().map(|p| p.to_string()).collect(),
+                author: "Alice".into(),
+                time: 1_700_000_000,
+                subject: subject.into(),
+                ..Default::default()
+            },
+            pushed,
+        };
+        let impact = |pushed: Option<usize>| Impact {
+            total: 3,
+            pushed,
+            commits: vec![
+                commit("c3", &["b2"], "最新的", false),
+                commit("b2", &["a1", "x9"], "合并 x", true),
+                commit("a1", &[], "最早的", true),
+            ],
+        };
+        let rows = fixup_rows(impact(Some(2)));
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].blocked.is_none() && rows[0].unpushed);
+        assert_eq!(rows[1].blocked, Some("合并提交"));
+        assert_eq!(rows[2].blocked, Some("无法并入：其后有合并提交"));
+        assert!(!rows[2].unpushed);
+        assert_eq!(rows[2].subject, "最早的");
+        // 推送过的数不清：都不标
+        assert!(fixup_rows(impact(None)).iter().all(|row| !row.unpushed));
+    }
+
+    #[test]
+    fn 能不能压缩() {
+        // c0 → c1 → c2 → c3 一条线（新的在前，每个的父提交是下一个）
+        let row = |id: &str, parents: &[&str]| {
+            (
+                id.to_string(),
+                parents.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            squash_base(&[row("c1", &["c2"]), row("c2", &["c3"])]),
+            Ok("c2^".into())
+        );
+        // 中间隔着一个
+        assert!(squash_base(&[row("c0", &["c1"]), row("c2", &["c3"])]).is_err());
+        // 有合并提交
+        assert!(squash_base(&[row("c0", &["c1", "x"]), row("c1", &["c2"])]).is_err());
+        // 最早的是第一个提交
+        assert_eq!(
+            squash_base(&[row("c0", &["c1"]), row("c1", &[])]),
+            Err("无法压缩：所选提交含根提交")
+        );
+        assert!(squash_base(&[row("c0", &["c1"])]).is_err());
     }
 }

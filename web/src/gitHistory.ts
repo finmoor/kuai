@@ -73,7 +73,7 @@ export async function restoreFile(repo: string, path: string, commit: string, be
   const what = writeCall(
     "repo.file.restore",
     { path, commit, before, exists: !!version.exists, ...(version.renamed_from ? { renamed_from: version.renamed_from } : {}) },
-    { content: { tracked, untracked, token } } as never,
+    { content: { tracked, untracked, token } },
   );
   if (!what) return;
   const end = await write(t("恢复文件"), what);

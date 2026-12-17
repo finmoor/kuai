@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { patch_apply_view, patch_commits } from "./core/fr_web";
 import { pickPatchFile, patchOpen, type Loaded } from "./gitPatch";
+import { notifyWritten, undoPoint } from "./gitCurate";
 import { changes, head, repoPath, undoable, write, writeCall } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -81,15 +82,16 @@ function Apply(props: { patch: Loaded }) {
     close();
     const expect = { head: { ...(at.branch ? { branch: `refs/heads/${at.branch}` } : {}), ...(at.head ? { id: at.head } : {}) }, idle: true };
     if (asCommits) {
-      const what = writeCall("repo.patch.apply", { commits: true }, expect as never);
+      const what = writeCall("repo.patch.apply", { commits: true }, expect);
       if (!what) return;
+      const point = undoPoint();
       const end = await write(t("应用补丁"), what, { payload: patch.bytes });
-      if (end.ok) say({ text: tf("补丁已应用 · {commits} 个新提交", { commits: commits.length }), info: true });
+      notifyWritten(tf("补丁已应用 · {commits} 个新提交", { commits: commits.length }), point, end);
       return;
     }
     // 会被动到的文件：改名的连原路径一起
     const touched = files.flatMap((file) => [file.path, ...(file.orig ? [file.orig] : [])]);
-    const what = writeCall("repo.patch.apply", { index, three_way: threeWay, files: touched }, expect as never);
+    const what = writeCall("repo.patch.apply", { index, three_way: threeWay, files: touched }, expect);
     if (!what) return;
     const end = await write(t("应用补丁"), what, { payload: patch.bytes });
     const done = tf("补丁已应用 · {count} 个文件", { count: files.length });

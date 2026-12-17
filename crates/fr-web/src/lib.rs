@@ -464,6 +464,41 @@ pub fn patch_export_plan(source: &str) -> Result<String, JsError> {
     ))
 }
 
+/// 多选的提交能不能压缩成一个（见 [`fr_core::rebase::squash_base`]）：`picked` 是 `[[提交, [父提交…]]…]`，
+/// 新的在前。回 `{base}`（整理的起点）或 `{error}`。
+#[wasm_bindgen]
+pub fn squash_base(picked: &str) -> Result<String, JsError> {
+    let picked: Vec<(String, Vec<String>)> = serde_json::from_str(picked).map_err(bad)?;
+    Ok(json(&match fr_core::rebase::squash_base(&picked) {
+        Ok(base) => serde_json::json!({ "base": base }),
+        Err(error) => serde_json::json!({ "error": error }),
+    }))
+}
+
+/// 「并入之前的提交」的候选：`impact` 是 `repo.impact` 的结果（见 [`fr_core::rebase::fixup_rows`]）。
+#[wasm_bindgen]
+pub fn fixup_rows(impact: &str) -> Result<String, JsError> {
+    let impact: fr_core::repo::Impact = serde_json::from_str(impact).map_err(bad)?;
+    Ok(json(&fr_core::rebase::fixup_rows(impact)))
+}
+
+/// 主机的 git（握手里报的 `git version …`）不低于这个版本；认不出算不够。
+#[wasm_bindgen]
+pub fn git_at_least(raw: &str, major: u32, minor: u32, patch: u32) -> bool {
+    fr_core::git::parse_version(raw).is_some_and(|version| version >= (major, minor, patch))
+}
+
+/// 整理提交：清单（旧的在前，`[{id, action}]`，同 [`fr_core::rebase::Item`]）能不能交给 git；能就回空
+/// 字符串，不能回原因（同电脑版）。
+#[wasm_bindgen]
+pub fn curate_check(items: &str) -> Result<String, JsError> {
+    let items: Vec<fr_core::rebase::Item> = serde_json::from_str(items).map_err(bad)?;
+    Ok(match fr_core::rebase::check(&items) {
+        Ok(()) => String::new(),
+        Err(problem) => problem.text().to_string(),
+    })
+}
+
 /// 应用补丁对话框：`check` 是 `repo.patch.check` 的结果；`options` 是勾的选项 `{index, as_commits,
 /// three_way}`；`staged`：暂存区里现在有东西。回各文件的样子、几个应用不上、为什么不能点「应用」。
 #[wasm_bindgen]
@@ -1632,6 +1667,12 @@ impl Repo {
 
     /// 别的写：`method` 是写的方法，`params` 是它自己的字段。`expect` 是写前核对：空的不核对，`head` 是
     /// 「HEAD 还是现在这样」，别的是核对的 JSON（`head: true` 换成现在的 HEAD）。
+    /// 写前核对现在就定下来（打开确认框时）：同 [`Self::write`] 的 `expect`，回定下来的 JSON，确认后原样
+    /// 交给 `write`。
+    pub fn expect_now(&self, expect: &str) -> Result<String, JsError> {
+        Ok(json(&self.state.expect_from(expect).map_err(bad)?))
+    }
+
     pub fn write(&self, method: &str, params: &str, expect: &str) -> Result<String, JsError> {
         let params = serde_json::from_str(params).map_err(bad)?;
         let expect = self.state.expect_from(expect).map_err(bad)?;
