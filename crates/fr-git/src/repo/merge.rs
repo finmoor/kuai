@@ -226,53 +226,7 @@ impl MergeView {
     }
 }
 
-/// 一段文字里有没有冲突标记（行首的 `<<<<<<<`、`=======`、`>>>>>>>`）。
-pub(super) fn has_marker(text: &str) -> bool {
-    text.lines()
-        .any(|line| line.starts_with("<<<<<<<") || line.starts_with(">>>>>>>") || line == "=======")
-}
-
-/// 结果里改了一段（`start..old_end` 换成了长 `new_end - start` 的新内容）：每一处的位置跟着挪。
-/// 在某一处前面改的整个往后挪，在后面改的不动；两头碰上的不算在里面（在一处的开头、结尾打字不会
-/// 并进去），和它有交集的连新内容一起算它的。返回有交集的那几处（被手动改过）。
-fn transform(
-    regions: &mut [Range<usize>],
-    start: usize,
-    old_end: usize,
-    new_end: usize,
-) -> Vec<usize> {
-    let delta = new_end as isize - old_end as isize;
-    let shift = |at: usize| (at as isize + delta).max(0) as usize;
-    let mut touched = Vec::new();
-    for (ix, region) in regions.iter_mut().enumerate() {
-        let (a, b) = (region.start, region.end);
-        if old_end <= a {
-            *region = shift(a)..shift(b);
-        } else if start >= b {
-            // 在后面，不动
-        } else {
-            let a2 = a.min(start);
-            let b2 = if old_end > b { new_end } else { shift(b) };
-            *region = a2..b2.max(a2);
-            touched.push(ix);
-        }
-    }
-    touched
-}
-
-/// 按钮把第 `ix` 处整个换成了长 `len` 的内容：它变成新的那一段，后面的几处跟着挪。
-fn replace_region(regions: &mut [Range<usize>], ix: usize, len: usize) {
-    let old = regions[ix].clone();
-    let delta = len as isize - old.len() as isize;
-    for (other, region) in regions.iter_mut().enumerate() {
-        if other == ix {
-            *region = old.start..old.start + len;
-        } else if region.start >= old.end && !(region.start == old.start && other < ix) {
-            let shift = |at: usize| (at as isize + delta).max(0) as usize;
-            *region = shift(region.start)..shift(region.end);
-        }
-    }
-}
+pub(super) use fr_core::conflict::{has_marker, replace_region, transform};
 
 /// 文件的编码。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1603,10 +1557,7 @@ impl RepoView {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Charset, Eol, count_conflicts, decode, encode, has_marker, line_starts, parse_blocks,
-        replace_region, transform,
-    };
+    use super::{Charset, Eol, count_conflicts, decode, encode, line_starts, parse_blocks};
     use gpui_kit::component::diff::{DiffConflict, DiffConflictResolution, DiffFile};
     use std::io::Write as _;
     use std::ops::Range;
@@ -1697,6 +1648,24 @@ tail
     }
 
     #[test]
+    fn 核心的解析和组件库的一致() {
+        let diff3 = "a\n<<<<<<< HEAD\nours\n||||||| base\norig\n=======\ntheirs\n>>>>>>> x\nz";
+        for text in [TEXT, diff3] {
+            let ui = parse_blocks("a.txt", text).unwrap();
+            let core = fr_core::conflict::parse(text).unwrap();
+            assert_eq!(ui.len(), core.len());
+            for (ui, core) in ui.iter().zip(&core) {
+                assert_eq!(ui.lines, core.lines);
+                assert_eq!(ui.ours, core.ours);
+                assert_eq!(ui.base, core.base);
+                assert_eq!(ui.theirs, core.theirs);
+                assert_eq!(ui.ours_label, core.ours_label);
+                assert_eq!(ui.theirs_label, core.theirs_label);
+            }
+        }
+    }
+
+    #[test]
     fn 拆成几处_位置对得上() {
         let blocks = parse_blocks("a.txt", TEXT).unwrap();
         assert_eq!(blocks.len(), 2);
@@ -1712,49 +1681,6 @@ tail
         let region = starts[block.lines.start]..starts[block.lines.end];
         assert!(TEXT[region].starts_with("<<<<<<< HEAD\n"));
         assert!(blocks[1].ours.is_empty());
-    }
-
-    #[test]
-    fn 编辑时各处的位置跟着挪() {
-        // 三处：0..10、20..30、40..40（空的）
-        let mut regions = vec![0..10, 20..30, 40..40];
-        // 在两处之间插 5 个字：后面两处往后挪，都没碰到
-        assert!(transform(&mut regions, 15, 15, 20).is_empty());
-        assert_eq!(regions, vec![0..10, 25..35, 45..45]);
-        // 在第二处的开头打字：不并进去
-        assert!(transform(&mut regions, 25, 25, 26).is_empty());
-        assert_eq!(regions, vec![0..10, 26..36, 46..46]);
-        // 在第二处的结尾打字：也不并进去
-        assert!(transform(&mut regions, 36, 36, 37).is_empty());
-        assert_eq!(regions, vec![0..10, 26..36, 47..47]);
-        // 在第一处里删掉 4 个字：算手动改过，后面跟着往前挪
-        assert_eq!(transform(&mut regions, 2, 6, 2), vec![0]);
-        assert_eq!(regions, vec![0..6, 22..32, 43..43]);
-        // 从第一处中间删到第二处中间：两处都碰到了
-        assert_eq!(transform(&mut regions, 3, 25, 4), vec![0, 1]);
-        assert_eq!(regions, vec![0..4, 3..11, 22..22]);
-    }
-
-    #[test]
-    fn 按钮替换一处() {
-        let mut regions = vec![0..10, 20..30, 40..40];
-        // 第二处换成 2 个字：后面的往前挪 8
-        replace_region(&mut regions, 1, 2);
-        assert_eq!(regions, vec![0..10, 20..22, 32..32]);
-        // 空的那处换成 5 个字
-        replace_region(&mut regions, 2, 5);
-        assert_eq!(regions, vec![0..10, 20..22, 32..37]);
-        // 第一处换成空的
-        replace_region(&mut regions, 0, 0);
-        assert_eq!(regions, vec![0..0, 10..12, 22..27]);
-    }
-
-    #[test]
-    fn 认得冲突标记() {
-        assert!(has_marker("a\n<<<<<<< HEAD\nb\n"));
-        assert!(has_marker("=======\n"));
-        assert!(!has_marker("a ======= b\n"));
-        assert!(!has_marker("plain\n"));
     }
 
     #[test]

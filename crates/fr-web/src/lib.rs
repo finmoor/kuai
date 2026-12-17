@@ -418,6 +418,150 @@ pub fn file_name_error(name: &str, nested: bool) -> Option<String> {
     fr_core::textfile::name_error(name, nested)
 }
 
+/// 补丁里的提交（提交补丁才有，[`fr_core::patchfile::MailCommit`] 的数组）。
+#[wasm_bindgen]
+pub fn patch_commits(bytes: &[u8]) -> String {
+    json(&fr_core::patchfile::mail_commits(bytes))
+}
+
+/// 一段文字像不像补丁。
+#[wasm_bindgen]
+pub fn patch_looks(text: &str) -> bool {
+    fr_core::patchfile::looks_like_patch(text)
+}
+
+/// 剪贴板里的补丁：被整体转换过换行的还原，补上末尾的换行（复制时可能少了，git 会说补丁损坏）。
+#[wasm_bindgen]
+pub fn patch_from_clipboard(text: &str) -> String {
+    let mut text = fr_core::patchfile::normalize_clipboard(text);
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text
+}
+
+/// 文件名像不像补丁（拖进来的）。
+#[wasm_bindgen]
+pub fn patch_is_name(name: &str) -> bool {
+    fr_core::patchfile::is_patch_name(name)
+}
+
+/// 导出补丁前：默认的文件名，和未跟踪的文件超过上限时给人看的话（没超是空的）。
+#[wasm_bindgen]
+pub fn patch_export_plan(source: &str) -> Result<String, JsError> {
+    use fr_core::patchfile::{UNTRACKED_MAX, file_name, untracked_over};
+    let source: fr_core::repo::PatchSource = serde_json::from_str(source).map_err(bad)?;
+    let over = untracked_over(&source);
+    let error = (over > 0).then(|| {
+        fr_core::tf!(
+            "未跟踪的文件超过 {max} 个，补丁会漏掉 {over} 个。请先暂存或忽略其中一部分。",
+            max = UNTRACKED_MAX,
+            over
+        )
+    });
+    Ok(json(
+        &serde_json::json!({ "name": file_name(&source), "error": error }),
+    ))
+}
+
+/// 应用补丁对话框：`check` 是 `repo.patch.check` 的结果；`options` 是勾的选项 `{index, as_commits,
+/// three_way}`；`staged`：暂存区里现在有东西。回各文件的样子、几个应用不上、为什么不能点「应用」。
+#[wasm_bindgen]
+pub fn patch_apply_view(check: &str, options: &str, staged: bool) -> Result<String, JsError> {
+    use fr_core::patchfile::{Options, Prechecks, fit_label};
+    #[derive(serde::Deserialize)]
+    struct Picked {
+        #[serde(default)]
+        index: bool,
+        #[serde(default)]
+        as_commits: bool,
+        #[serde(default)]
+        three_way: bool,
+    }
+    let check: fr_core::repo::PatchCheck = serde_json::from_str(check).map_err(bad)?;
+    let picked: Picked = serde_json::from_str(options).map_err(bad)?;
+    let options = Options {
+        index: picked.index,
+        as_commits: picked.as_commits,
+        three_way: picked.three_way,
+    };
+    let checks = Prechecks::from(&check);
+    let files = check.files.clone().unwrap_or_default();
+    let rows: Vec<serde_json::Value> = (files.iter())
+        .map(|file| {
+            let (label, tone) = fit_label(file, checks.fit(options, &file.path));
+            let letter = match (file.created, file.deleted, &file.orig) {
+                (true, _, _) => "A",
+                (_, true, _) => "D",
+                (_, _, Some(_)) => "R",
+                _ => "M",
+            };
+            serde_json::json!({
+                "path": file.path,
+                "orig": file.orig,
+                "lines": file.lines,
+                "letter": letter,
+                "label": label,
+                "tone": tone,
+            })
+        })
+        .collect();
+    let (stuck, hard) = checks.trouble(options, &files);
+    let error = match &check.files {
+        None => Some(fr_core::tf!(
+            "无法识别补丁：{said}",
+            said = check.error.clone().unwrap_or_default()
+        )),
+        Some(list) if list.is_empty() => Some(fr_core::i18n::tr("补丁无改动。").to_string()),
+        Some(_) => None,
+    };
+    let blocked = error
+        .clone()
+        .or_else(|| checks.blocked(options, &files, staged));
+    Ok(json(&serde_json::json!({
+        "files": rows,
+        "stuck": stuck,
+        "hard": hard,
+        "error": error,
+        "blocked": blocked,
+    })))
+}
+
+/// 合并编辑器：内容拆成几处冲突（[`fr_core::conflict::Block`] 的数组，行从 0 起）；标记不完整时 `null`。
+#[wasm_bindgen]
+pub fn conflict_blocks(text: &str) -> String {
+    json(&fr_core::conflict::parse(text))
+}
+
+/// 一段文字里有没有冲突标记。
+#[wasm_bindgen]
+pub fn conflict_has_marker(text: &str) -> bool {
+    fr_core::conflict::has_marker(text)
+}
+
+/// 结果里改了一段：各处的位置（`[{start, end}]`，UTF-16）跟着挪。回 `{regions, touched}`。
+#[wasm_bindgen]
+pub fn conflict_transform(
+    regions: &str,
+    start: usize,
+    old_end: usize,
+    new_end: usize,
+) -> Result<String, JsError> {
+    let mut regions: Vec<std::ops::Range<usize>> = serde_json::from_str(regions).map_err(bad)?;
+    let touched = fr_core::conflict::transform(&mut regions, start, old_end, new_end);
+    Ok(json(
+        &serde_json::json!({ "regions": regions, "touched": touched }),
+    ))
+}
+
+/// 按钮把第 `ix` 处整个换成了长 `len` 的内容：各处新的位置。
+#[wasm_bindgen]
+pub fn conflict_replace(regions: &str, ix: usize, len: usize) -> Result<String, JsError> {
+    let mut regions: Vec<std::ops::Range<usize>> = serde_json::from_str(regions).map_err(bad)?;
+    fr_core::conflict::replace_region(&mut regions, ix, len);
+    Ok(json(&regions))
+}
+
 /// 「找回提交」的列表：按读的顺序分几步交数据进来（见 [`recover::Recover`]）。
 #[wasm_bindgen]
 pub struct Recover {

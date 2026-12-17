@@ -3,6 +3,7 @@
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
 import { changes, gitUrl, head, refs, type Branch } from "./gitState";
+import { patchItems } from "./gitPatch";
 import { FileDiffCard, FileRow, sidesOf, type Changed, type DiffEnds, type End } from "./GitFileDiff";
 import { commitFileMenu, when } from "./GitLog";
 import { Icon } from "./icons";
@@ -255,6 +256,11 @@ function Compare(props: { repo: string }) {
           <span class="cmp-sum">
             ↑{counts.ahead} ↓{counts.behind} · {tf("{n} 个文件", { n: files?.length ?? 0 })}
           </span>
+        )}
+        {!bothWork && (
+          <button class="btn" onClick={(event) => menu(event.currentTarget, patchItems({ kind: "range", from: ends.from, to: ends.to, merge_base: ends.merge_base }))}>
+            {t("补丁")}
+          </button>
         )}
         <button
           class="btn"

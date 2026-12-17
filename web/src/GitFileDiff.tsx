@@ -201,7 +201,7 @@ function ImageDiff(props: { repo: string; path: string; oldPath: string; sides: 
         <b>{which === "old" ? t("旧") : t("新")}</b>
         {pic && <span>{pic.big ? tf("超过 {limit}", { limit: sizeText(image_limit()) }) : sized(pic)}</span>}
       </div>
-      <div class="imgbox chk">
+      <div class="imgbox checker">
         {!pic ? (
           <span class="dnote">{t("暂无图片")}</span>
         ) : pic.error ? (
@@ -246,10 +246,10 @@ function ImageDiff(props: { repo: string; path: string; oldPath: string; sides: 
         </div>
       ) : mode === "slide" ? (
         <div class="imgstack" title={t("分界线左侧旧图，右侧新图")}>
-          <div class="imglayer chk">
+          <div class="imglayer checker">
             <img src={fresh!.url} alt="" onLoad={measure("new")} />
           </div>
-          <div class="imglayer chk" style={{ clipPath: `inset(0 ${100 - cut}% 0 0)` }}>
+          <div class="imglayer checker" style={{ clipPath: `inset(0 ${100 - cut}% 0 0)` }}>
             <img src={old!.url} alt="" onLoad={measure("old")} />
           </div>
           <div class="imgcut" style={{ left: `${cut}%` }} />
@@ -257,7 +257,7 @@ function ImageDiff(props: { repo: string; path: string; oldPath: string; sides: 
         </div>
       ) : (
         <div class="imgstack" title={t("拖动滑块调整透明度")}>
-          <div class="imglayer chk">
+          <div class="imglayer checker">
             <img src={old!.url} alt="" onLoad={measure("old")} />
           </div>
           <div class="imglayer" style={{ opacity: fade / 100 }}>

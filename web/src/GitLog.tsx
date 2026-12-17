@@ -8,6 +8,7 @@ import { FileDiffCard, FileRow, sidesOf, type Changed, type End } from "./GitFil
 import { blameUrl, fileHistoryUrl, restoreFile } from "./gitHistory";
 import { FilePicker } from "./GitFilePicker";
 import { compareItems } from "./GitCompare";
+import { patchItems } from "./gitPatch";
 import { connection, generation, go, narrow } from "./state";
 import { Item, menu, menuAt, Popup, reason, type MenuEntry } from "./ui";
 import { commitWebItems } from "./gitWeb";
@@ -157,6 +158,7 @@ export function commitMenu(row: Pick<LogRow, "id" | "short" | "subject" | "paren
     { text: tf("将 {cur} 变基到此提交…", { cur }), run: () => void rebase(row.id, row.short) },
     { sep: true },
     ...compareItems(repoPath.value, { rev: row.id, kind: "commit" }),
+    ...patchItems({ kind: "commits", ids: [row.id] }),
     ...web,
     { sep: true },
     { text: t("复制哈希"), icon: "copy", run: () => void navigator.clipboard?.writeText(row.id) },

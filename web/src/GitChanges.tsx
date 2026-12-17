@@ -11,6 +11,7 @@ import {
   changesFilter,
   current,
   diff,
+  gitUrl,
   discard,
   head,
   lineCounts,
@@ -32,7 +33,9 @@ import { openInFiles } from "./filesState";
 import { COMMIT_HOOKS, commitFailedWithoutHook, conflictTake, hooksPresent, opAbort, opContinue, opSkip, push, sideLabels, stashPush } from "./gitActions";
 import { activityOpen } from "./gitActivity";
 import { Badge, DiffBody, DiffHead, SplitToggle, useSplit } from "./GitDiff";
-import { connection, generation, narrow, type Call } from "./state";
+import { connection, generation, go, narrow, type Call } from "./state";
+import { encodePath } from "./gitHistory";
+import { dropPatch, patchItems, type PatchSource } from "./gitPatch";
 import { confirm, form, Item, menu, Popup, say, type MenuEntry } from "./ui";
 
 // ---------- 文件列表 ----------
@@ -53,6 +56,11 @@ async function hasMarkers(path: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** 打开合并编辑器。 */
+function openMerge(path: string): void {
+  go(gitUrl(repoPath.value, `/merge/${encodePath(path)}`));
 }
 
 /** 有冲突的文件标记为已解决（就是暂存它）；文件里还有冲突标记的先问。 */
@@ -145,8 +153,18 @@ function stageOne(row: FileRow): void {
   else void stage([row.path]);
 }
 
+/** 选中的文件导出成补丁时从哪取：未暂存一栏取未暂存的差异，已暂存一栏取已暂存的。改名的连原路径一起给。 */
+function entrySource(area: Area, picked: string[]): PatchSource {
+  const list = changes.value;
+  const rows = (area === "staged" ? list?.staged : list?.unstaged)?.filter((one) => picked.includes(one.path)) ?? [];
+  const paths = rows.flatMap((one) => [one.path, ...(one.old_path ? [one.old_path] : [])]);
+  if (area === "staged") return { kind: "staged", paths };
+  return { kind: "unstaged", paths, untracked: rows.filter((one) => one.kind === "untracked").map((one) => one.path) };
+}
+
 function rowMenu(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
   const many = picked.length > 1;
+  const patch: MenuEntry[] = row.kind === "conflicted" ? [] : [{ sep: true }, ...patchItems(entrySource(area, picked))];
   const copy: MenuEntry = { text: t("复制路径"), icon: "copy", run: () => void navigator.clipboard?.writeText(row.path) };
   // 删掉的、子模块没有文件可开
   const files: MenuEntry[] =
@@ -161,6 +179,7 @@ function rowMenu(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
       { sep: true },
       ...(many ? [] : files),
       copy,
+      ...patch,
     ];
   }
   if (many) {
@@ -174,11 +193,14 @@ function rowMenu(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
         danger: true,
         run: () => void discard(picked),
       },
+      ...patch,
     ];
   }
   if (row.kind === "conflicted") {
     const [ours, theirs] = sideLabels();
     return [
+      { text: t("在合并编辑器中解决…"), run: () => openMerge(row.path) },
+      { sep: true },
       { text: tf("整个文件采用{ours}（ours）…", { ours }), run: () => void conflictTake(row.path, "ours") },
       { text: tf("整个文件采用{theirs}（theirs）…", { theirs }), run: () => void conflictTake(row.path, "theirs") },
       { text: t("标记为已解决"), icon: "check", run: () => void resolve(row.path) },
@@ -206,6 +228,7 @@ function rowMenu(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
     { sep: true },
     ...files,
     copy,
+    ...patch,
   );
   return items;
 }
@@ -665,7 +688,17 @@ export function ChangesPane() {
   const filtering = changesFilter.value.trim() !== "";
   return (
     <div class={`gmain ${pick ? "has-file" : ""}`}>
-      <div class="gcol">
+      <div
+        class="gcol"
+        onDragOver={(event) => {
+          if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+        }}
+        onDrop={(event) => {
+          if (!event.dataTransfer?.files.length) return;
+          event.preventDefault();
+          dropPatch(event.dataTransfer.files);
+        }}
+      >
         <div class="gsearch">
           <label class="f">
             <Icon name="search" />
@@ -743,11 +776,15 @@ function FileDiff(props: {
         {n > 0 && <span class="npick">{tf("已选中 {count} 行", { count: n })}</span>}
         {conflicted ? (
           <>
+            <button class="btn pri" onClick={() => openMerge(pick.path)}>
+              {t("解决冲突…")}
+            </button>
             <button class="btn" onClick={() => void resolve(pick.path)}>
               {t("标记为已解决")}
             </button>
             <button
-              class="btn ghost"
+              class="ib"
+              title={t("更多")}
               onClick={(event) =>
                 menu(event.currentTarget, [
                   { text: tf("整个文件采用{ours}（ours）…", { ours }), run: () => void conflictTake(pick.path, "ours") },
@@ -755,7 +792,7 @@ function FileDiff(props: {
                 ])
               }
             >
-              {t("解决冲突")}
+              <Icon name="more" />
             </button>
           </>
         ) : pick.area === "unstaged" ? (
