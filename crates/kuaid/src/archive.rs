@@ -314,6 +314,7 @@ impl Archive {
             drop_live();
             return Ok(None);
         }
+        let last = shown_last(view.last, view.reply, &live.program);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
@@ -340,7 +341,7 @@ impl Archive {
             },
             cols: view.cols,
             rows: view.rows,
-            last: view.last,
+            last,
             made: session.made(),
         };
         let stored = Stored { info: info.clone() };
@@ -862,7 +863,7 @@ impl Archive {
             if save && live.needs_write(changed) {
                 let view = session.archive_view();
                 live.title = view.title;
-                live.last = view.last;
+                live.last = shown_last(view.last, view.reply, &live.program);
                 live.cols = view.cols;
                 live.rows = view.rows;
                 live.entered |= view.entered;
@@ -1273,6 +1274,15 @@ fn sorted_dirs(dir: &Path) -> Vec<PathBuf> {
     dirs
 }
 
+/// 列表里写的最后一行：AI 程序的终端取它最后一条回复（同会话列表），没有的取屏幕上最后一行有字的
+/// （AI 程序的是状态行）。
+fn shown_last(last: String, reply: String, program: &str) -> String {
+    match program.is_empty() || reply.is_empty() {
+        true => last,
+        false => reply,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1522,6 +1532,50 @@ mod tests {
             (info.program.as_str(), info.resume.as_deref()),
             ("claude", Some(id))
         );
+    }
+
+    #[test]
+    fn 列表里的最后一行_ai_程序的取最后一条回复_别的取最后一行() {
+        use crate::term::tests::{fake_registry, mailbox};
+        let temp = TempDir::new();
+        let archive = Archive::new(temp.0.clone());
+        let (registry, fakes) = fake_registry();
+        let saved = |program: &str| {
+            let (out, mut inbox) = mailbox();
+            let params = fr_core::protocol::TermOpen {
+                key: "/repo".into(),
+                cwd: "/repo".into(),
+                cols: 40,
+                rows: 8,
+                ..Default::default()
+            };
+            let caller = crate::term::Caller {
+                conn: 1,
+                request: 1,
+            };
+            registry.open(&params, Vec::new(), caller, &out).unwrap();
+            inbox.opened();
+            let live = (fakes.locked().last().unwrap().session.locked().clone()).unwrap();
+            let rule = "─".repeat(30);
+            live.output(
+                format!("● 改完了\r\n{rule}\r\n❯ \r\n{rule}\r\n  ⏵⏵ auto mode on\x1b[3;3H")
+                    .as_bytes(),
+            );
+            if !program.is_empty() {
+                archive.state.locked().live.insert(
+                    live.id.clone(),
+                    Live {
+                        created: live.created_at(),
+                        program: program.into(),
+                        ..Default::default()
+                    },
+                );
+            }
+            let info = archive.save(&live, ArchiveReason::Manual, "", true);
+            info.unwrap().unwrap().last
+        };
+        assert_eq!(saved("claude"), "改完了");
+        assert_eq!(saved(""), "⏵⏵ auto mode on");
     }
 
     #[test]

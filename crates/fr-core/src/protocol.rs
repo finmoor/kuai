@@ -2133,7 +2133,7 @@ pub struct Archived {
     pub cols: u16,
     #[serde(default)]
     pub rows: u16,
-    /// 屏幕上最后一行有字的内容
+    /// 列表里写的最后一行：AI 程序的最后一条回复，别的是屏幕上最后一行有字的内容
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last: String,
     /// 为这个会话新建的工作树：「继续」时目录删了先按分支建回来

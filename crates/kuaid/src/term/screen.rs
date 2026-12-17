@@ -454,16 +454,29 @@ impl Screen {
     /// 按回车的那一刻，屏幕上的输入区里写着的消息，连同光标是不是在 PowerShell 多行语句的续行上
     /// （见 [`fr_core::term_text::record`]）。全屏程序（备用屏）里不认。
     pub fn entered(&self) -> Option<(String, bool)> {
+        if self.full_screen() {
+            return None;
+        }
         let (rows, cursor, shown) = self.input_rows()?;
         let text = fr_core::term_text::message(&rows, cursor, shown)?;
         Some((text, fr_core::term_text::continued(&rows, cursor, shown)))
     }
 
     /// Claude Code 输入框下面状态行上写的权限模式（见 [`fr_core::term_text::claude_mode`]）：只认状态行，
-    /// 回答、工具输出里的字不算。看不到输入框（备用屏、确认框开着）是 None。
+    /// 回答、工具输出里的字不算。看不到输入框（确认框开着）是 None。全屏的 Claude Code 也认。
     pub fn claude_mode(&self) -> Option<&'static str> {
         let (rows, _, _) = self.input_rows()?;
         fr_core::term_text::claude_mode(&rows)
+    }
+
+    /// 输入区里有没发出去的字；认不出输入区是 None。备用屏里只认两条横线之间的输入框（全屏的 Claude
+    /// Code），提示符、光标所在的行认不准（OpenCode、vim）。
+    pub fn draft(&self) -> Option<bool> {
+        if self.full_screen() {
+            let (rows, _, _) = self.input_rows()?;
+            return fr_core::term_text::claude_input_typed(&rows).map(|text| !text.is_empty());
+        }
+        self.entered().map(|(text, _)| !text.trim().is_empty())
     }
 
     /// 在备用屏上：全屏程序（OpenCode、vim 这样）开着。
@@ -471,11 +484,8 @@ impl Screen {
         self.term.mode().contains(TermMode::ALT_SCREEN)
     }
 
-    /// 屏幕上的一行行字、光标在第几行、光标显示着没有：认输入区用（备用屏里是 `None`）。
+    /// 屏幕上的一行行字、光标在第几行、光标显示着没有：认输入区用。
     fn input_rows(&self) -> Option<(Vec<Row>, usize, bool)> {
-        if self.term.mode().contains(TermMode::ALT_SCREEN) {
-            return None;
-        }
         let grid = self.term.grid();
         let at = grid.cursor.point;
         let shown = self.term.mode().contains(TermMode::SHOW_CURSOR);
@@ -1127,6 +1137,31 @@ mod tests {
         // 全屏程序里没有
         screen.advance(b"\x1b[?1049h");
         assert_eq!(screen.cursor_line(), None);
+    }
+
+    #[test]
+    fn 全屏的_claude_code_认得出权限模式和没发的字_别的全屏程序不认() {
+        let rule = "─".repeat(40);
+        let claude = |input: &str| {
+            let mut screen = Screen::new(Size::new(60, 12));
+            let text = format!(
+                "\x1b[?1049h\x1b[H● 好的\r\n\r\n{rule}\r\n❯ {input}\r\n{rule}\r\n  ⏵⏵ auto mode on (shift+tab to cycle)\x1b[4;3H"
+            );
+            screen.advance(text.as_bytes());
+            screen
+        };
+        let empty = claude("\x1b[2m发版\x1b[22m");
+        assert!(empty.full_screen());
+        assert_eq!(empty.claude_mode(), Some("auto"));
+        assert_eq!(empty.draft(), Some(false), "淡色的建议不算");
+        let typed = claude("hello");
+        assert_eq!(typed.draft(), Some(true));
+        assert_eq!(typed.entered(), None, "备用屏里不记刻度");
+
+        let mut vim = Screen::new(Size::new(60, 12));
+        vim.advance(b"\x1b[?1049h\x1b[Hfn main() {}\r\n> quoted");
+        assert_eq!(vim.draft(), None, "光标所在的行不当输入区");
+        assert_eq!(vim.claude_mode(), None);
     }
 
     #[test]

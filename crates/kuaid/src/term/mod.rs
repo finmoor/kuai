@@ -376,6 +376,11 @@ struct Held {
 }
 
 impl State {
+    /// 输入区里有没发出去的字（见 [`Screen::draft`]）。认不出输入区的全屏程序：回车以后又敲过字的算有。
+    fn draft(&self) -> bool {
+        (self.screen.draft()).unwrap_or(self.screen.full_screen() && self.drafting)
+    }
+
     /// 看着时改的大小，那一头不看了 [`HOLD_GRACE`]：改回原来的，返回要改成的大小。
     fn release(&mut self, now: Instant) -> Option<Size> {
         let held = self.held.as_ref()?;
@@ -573,6 +578,7 @@ impl Session {
         ArchiveView {
             title: state.screen.title().unwrap_or_default().to_string(),
             last: state.screen.last_text(),
+            reply: state.screen.reply_text(),
             cols: size.cols,
             rows: size.rows,
             // 归档、在跑记录还原出来是只读的：程序要的鼠标、焦点不再交给它
@@ -1059,17 +1065,9 @@ impl Session {
         state.screen.shows_near_end(SPINNER_ROWS, interrupt_hints())
     }
 
-    /// 输入区里有字（打了没发出去的，见 [`Screen::entered`]）。全屏程序（OpenCode 这样）屏幕上认不出
-    /// 输入区：回车以后又敲过字的算有。
+    /// 输入区里有字（打了没发出去的，见 [`State::draft`]）。
     pub(crate) fn has_draft(&self) -> bool {
-        let state = self.state.locked();
-        if state.screen.full_screen() {
-            return state.drafting;
-        }
-        state
-            .screen
-            .entered()
-            .is_some_and(|(text, _)| !text.trim().is_empty())
+        self.state.locked().draft()
     }
 
     /// Claude Code 状态行上写的权限模式（见 [`Screen::claude_mode`]）；读不出是 None。
@@ -1115,6 +1113,8 @@ impl Session {
 pub struct ArchiveView {
     pub title: String,
     pub last: String,
+    /// AI 程序最后一条回复的头一行（见 [`Screen::reply_text`]）
+    pub reply: String,
     pub cols: u16,
     pub rows: u16,
     /// 还原画面用的输出
