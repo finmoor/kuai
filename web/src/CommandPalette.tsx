@@ -1,0 +1,543 @@
+// 命令面板（Ctrl+P，同电脑版 fr-app/src/command_palette.rs）：一个框里搜仓库、命令、当前仓库的分支和标签、文件，
+// 按组列出。搜索、排序、每组列几个在核心（fr_core::palette，经 fr-web 的 Palette）；这里定每组列什么、选中做什么。
+//
+// 不输入时是仓库和常用的命令；输入几个字就在四组里一起找，「另有 N 项」展开。`>`、`@`、`/` 开头（或点上面的
+// 范围）只看命令、分支和标签、文件。上下键选，回车做默认的事：仓库是打开，命令是执行，本地分支是切换、远程分支
+// 是检出为本地分支、标签是在提交图里定位，文件是看它的历史。选中分支、标签、文件时按 Tab 列出能做的别的事。
+
+import { signal } from "@preact/signals";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { Palette } from "./core/fr_web";
+import { fileIconOf, Icon } from "./icons";
+import { t, tf } from "./i18n";
+import { activityOpen } from "./gitActivity";
+import { fetch, pull, pushSetUpstream } from "./gitActions";
+import { openCurate } from "./gitCurate";
+import { blameUrl, fileHistoryUrl } from "./gitHistory";
+import { applyFromClipboard, pickPatchFile } from "./gitPatch";
+import { webMenu } from "./gitWeb";
+import { current, gitUrl, head, repoPath, repos, type Node } from "./gitState";
+import { openInFiles, filesUrl } from "./filesState";
+import { FilePicker } from "./GitFilePicker";
+import { branchMenu, remoteBranchMenu, tagMenu } from "./GitPage";
+import { askAdd } from "./RepoAdd";
+import { connection, go, keyed, route, toggleSide } from "./state";
+import { Dialog, type MenuEntry } from "./ui";
+import "./palette.css";
+
+export const paletteOpen = signal(false);
+/** 「文件历史…」命令：选文件的框（面板关了以后开） */
+const picking = signal<string | null>(null);
+
+type Group = "repos" | "commands" | "refs" | "files";
+type Line =
+  | { line: "header"; group: Group; total: number }
+  | { line: "item"; group: Group; item: number }
+  | { line: "more"; group: Group; more: number };
+
+interface Cmd {
+  id: string;
+  name: string;
+  group: string;
+  keys?: string;
+  /** 现在用不了的原因 */
+  off?: string;
+  run: () => void;
+}
+
+type RefKind = "branch" | "remote" | "tag";
+interface RefRow {
+  kind: RefKind;
+  name: string;
+  current: boolean;
+  target: string;
+  menu: () => MenuEntry[];
+}
+
+const RECENT = "kuai.palette.recent";
+const RECENT_MAX = 8;
+/** 文件最多搜这么多个（同 fr_core::palette::FILES_MAX） */
+const FILES_MAX = 100_000;
+
+function recent(): string[] {
+  try {
+    return JSON.parse(localStorage.getItem(keyed(RECENT)) ?? "[]") as string[];
+  } catch {
+    return [];
+  }
+}
+
+function remember(id: string): void {
+  const next = [id, ...recent().filter((one) => one !== id)].slice(0, RECENT_MAX);
+  localStorage.setItem(keyed(RECENT), JSON.stringify(next));
+}
+
+const GROUP_TITLES: Record<Group, () => string> = {
+  repos: () => t("仓库"),
+  commands: () => t("命令"),
+  refs: () => t("分支和标签"),
+  files: () => t("文件"),
+};
+
+const SCOPES: [Group | "", () => string, string][] = [
+  ["", () => t("全部"), ""],
+  ["repos", () => t("仓库"), ""],
+  ["commands", () => t("命令"), ">"],
+  ["refs", () => t("分支和标签"), "@"],
+  ["files", () => t("文件"), "/"],
+];
+
+/** 现在在哪个仓库页（Git、文件两页）；不在是空的。 */
+function repoHere(): string {
+  const at = route.value;
+  return (at.page === "git" || at.page === "files") && at.repo ? repoPath.value : "";
+}
+
+/** 命令的清单。仓库页才有用的在别的页上灰着、写原因。 */
+function commands(): Cmd[] {
+  const repo = repoHere();
+  const now = head.value;
+  const offPage = repo ? undefined : t("不在仓库页");
+  const ready = repo && now?.ready ? undefined : (offPage ?? t("仓库尚未就绪"));
+  const onBranch = !!now?.branch;
+  const hasRemote = (current() ? (JSON.parse(current()!.refs("")) as { remotes: unknown[] }).remotes.length : 0) > 0;
+  const need = (ok: boolean, why: string) => (ok ? undefined : why);
+  const web = repo ? runnable(webMenu()) : [];
+  const page = t("页面");
+  const settings = t("设置");
+  const list: Cmd[] = [
+    { id: "page.sessions", name: t("会话"), group: page, run: () => go("/") },
+    { id: "page.git", name: "Git", group: page, run: () => go("/git") },
+    { id: "page.files", name: t("文件"), group: page, run: () => go("/files") },
+    { id: "page.ssh", name: "SSH", group: page, run: () => go("/ssh") },
+    { id: "page.new", name: t("新建会话"), group: page, run: () => go("/new") },
+    { id: "page.tasks", name: t("定时任务"), group: page, run: () => go("/tasks") },
+    { id: "app.hosts", name: t("管理此主机"), group: page, run: () => go("/manage") },
+    { id: "view.side", name: t("收起或展开侧栏"), group: page, keys: "Ctrl+Shift+B", run: toggleSide },
+    { id: "app.open", name: t("打开仓库…"), group: t("仓库"), off: connection() ? undefined : t("主机未连接"), run: () => addRepo("open") },
+    { id: "app.clone", name: t("克隆…"), group: t("仓库"), off: connection() ? undefined : t("主机未连接"), run: () => addRepo("clone") },
+    { id: "app.new_project", name: t("新建项目…"), group: t("仓库"), off: connection() ? undefined : t("主机未连接"), run: () => addRepo("new") },
+    { id: "settings.general", name: t("常规"), group: settings, keys: "Ctrl+,", run: () => go("/settings/general") },
+    { id: "settings.appearance", name: t("外观"), group: settings, run: () => go("/settings/appearance") },
+    { id: "settings.terminal", name: t("终端"), group: settings, run: () => go("/settings/terminal") },
+    { id: "settings.browser", name: t("此浏览器"), group: settings, run: () => go("/settings/browser") },
+    { id: "settings.about", name: t("关于"), group: settings, run: () => go("/settings/about") },
+    // Git（同电脑版 fr-git/src/repo/palette.rs，网页有的那些）
+    { id: "git.curate", name: t("整理待推送的提交…"), group: "Git", off: ready ?? need((now?.ahead ?? 0) > 0, t("没有待推送的提交")), run: () => openCurate() },
+    { id: "git.patch.apply", name: t("应用补丁…"), group: "Git", off: ready, run: pickPatchFile },
+    { id: "git.patch.clipboard", name: t("从剪贴板应用补丁"), group: "Git", off: ready, run: () => void applyFromClipboard() },
+    { id: "git.fetch.prune", name: t("获取并清理已删除的远程分支"), group: "Git", off: ready ?? need(hasRemote, t("未配置远程")), run: () => fetch({ prune: true }) },
+    { id: "git.pull.rebase", name: t("拉取（变基）"), group: "Git", off: ready ?? need(hasRemote && onBranch, t("当前分支无法拉取")), run: () => void pull("rebase") },
+    { id: "git.pull.ff", name: t("拉取（仅快进）"), group: "Git", off: ready ?? need(hasRemote && onBranch, t("当前分支无法拉取")), run: () => void pull("ff_only") },
+    { id: "git.push.upstream", name: t("推送并设置上游…"), group: "Git", off: ready ?? need(hasRemote && onBranch, t("当前分支无法推送")), run: pushSetUpstream },
+    { id: "git.compare", name: t("比较…"), group: "Git", off: offPage, run: () => go(gitUrl(repo, "/compare")) },
+    { id: "git.recover", name: t("找回提交"), group: "Git", off: offPage, run: () => go(gitUrl(repo, "/recover")) },
+    { id: "git.file_history", name: t("文件历史…"), group: "Git", off: offPage, run: () => (picking.value = repo) },
+    { id: "git.activity", name: t("活动：git 命令"), group: "Git", off: offPage, run: () => (activityOpen.value = { repo }) },
+    {
+      id: "git.web.repo",
+      name: t("在浏览器中打开仓库"),
+      group: "Git",
+      off: offPage ?? need(web.length > 0, t("远程地址不属于托管平台")),
+      run: () => web[0]?.run?.(),
+    },
+  ];
+  return list;
+}
+
+/** 添加仓库的几种：对话框在 Git、文件两页的标签行里，不在这两页先到 Git 页。 */
+function addRepo(what: "open" | "clone" | "new"): void {
+  const at = route.value;
+  if (at.page !== "git" && at.page !== "files") go("/git");
+  askAdd(what, "");
+}
+
+/** 当前仓库的分支和标签：当前分支在最前，再是别的本地分支、远程分支、标签。 */
+function refRows(): RefRow[] {
+  const mine = current();
+  if (!repoHere() || !mine) return [];
+  const view = JSON.parse(mine.refs("")) as {
+    branches: Node[];
+    remotes: { name: string; children: Node[] }[];
+    tags: { name: string; target: string }[];
+  };
+  const local: RefRow[] = [];
+  const walk = (nodes: Node[], out: (branch: NonNullable<Node["branch"]>) => void) => {
+    for (const node of nodes) {
+      if (node.branch) out(node.branch);
+      if (node.children) walk(node.children, out);
+    }
+  };
+  walk(view.branches, (branch) =>
+    local.push({ kind: "branch", name: branch.name, current: !!branch.current, target: branch.target, menu: () => branchMenu(branch) }),
+  );
+  local.sort((a, b) => Number(b.current) - Number(a.current));
+  const remote: RefRow[] = [];
+  for (const one of view.remotes) {
+    walk(one.children, (branch) => {
+      if (branch.name.endsWith("/HEAD")) return;
+      remote.push({ kind: "remote", name: branch.name, current: false, target: branch.target, menu: () => remoteBranchMenu(branch) });
+    });
+  }
+  const tags: RefRow[] = view.tags.map((tag) => ({ kind: "tag", name: tag.name, current: false, target: tag.target, menu: () => tagMenu(tag) }));
+  return [...local, ...remote, ...tags];
+}
+
+/** 对一个分支、标签能做的事：第一项是回车做的那件，后面同左栏的右键菜单。 */
+function refActions(row: RefRow, repo: string): MenuEntry[] {
+  const reveal: MenuEntry = { text: t("在提交图中定位"), icon: "commit", run: () => go(gitUrl(repo, `/commit/${encodeURIComponent(row.target)}`)) };
+  const rest = row.menu();
+  return row.kind === "tag" ? [reveal, ...rest] : [...rest.slice(0, 1), reveal, ...rest.slice(1)];
+}
+
+/** 对一个文件能做的事：第一项是回车做的（看历史）。 */
+function fileActions(path: string, repo: string): MenuEntry[] {
+  return [
+    { text: t("文件历史"), icon: "clock", run: () => go(fileHistoryUrl(repo, path)) },
+    { text: t("逐行追溯"), run: () => go(blameUrl(repo, path)) },
+    { text: t("在文件页中打开"), icon: "files", run: () => openInFiles(repo, path) },
+    { text: t("复制路径"), icon: "copy", run: () => void navigator.clipboard?.writeText(path) },
+  ];
+}
+
+/** 能选的一项（不含分隔、标题）。 */
+function runnable(items: MenuEntry[]): Extract<MenuEntry, { text: string }>[] {
+  return items.filter((one): one is Extract<MenuEntry, { text: string }> => "text" in one && !one.head && !!one.run && !one.disabled);
+}
+
+/** Ctrl+P 打开、再按关上（挂在外壳上）。 */
+export function usePaletteKey(): void {
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "p") {
+        event.preventDefault();
+        paletteOpen.value = !paletteOpen.value;
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
+}
+
+export function CommandPaletteRoot() {
+  return (
+    <>
+      {paletteOpen.value && <CommandPalette onClose={() => (paletteOpen.value = false)} />}
+      {picking.value && <FilePicker repo={picking.value} onClose={() => (picking.value = null)} />}
+    </>
+  );
+}
+
+function CommandPalette(props: { onClose: () => void }) {
+  const repo = repoHere();
+  // 打开时取一次清单（同电脑版）
+  const cmds = useMemo(commands, []);
+  const rows = useMemo(refRows, []);
+  const repoList = useMemo(() => repos.value, []);
+  const opened = useMemo(() => new Set([repo]), []);
+  const palette = useMemo(() => {
+    const done = recent();
+    return new Palette(
+      JSON.stringify(cmds.map((cmd) => ({ name: cmd.name, group: cmd.group, off: !!cmd.off, recent: done.indexOf(cmd.id) >= 0 ? done.indexOf(cmd.id) : undefined }))),
+      JSON.stringify(rows.map((row) => row.name)),
+      JSON.stringify(repoList.map((one) => `${one.name} ${one.path}`)),
+    );
+  }, []);
+  useEffect(() => () => palette.free(), []);
+  const [raw, setRaw] = useState("");
+  const [picked, setPicked] = useState<Group | "">("");
+  const [expanded, setExpanded] = useState<Group[]>([]);
+  const [files, setFiles] = useState<"idle" | "loading" | { count: number; cut: boolean }>("idle");
+  const [selected, setSelected] = useState(0);
+  const [sub, setSub] = useState<{ title: string; items: Extract<MenuEntry, { text: string }>[]; at: number } | null>(null);
+  const [hint, setHint] = useState<string | null>(null);
+  const list = useRef<HTMLDivElement>(null);
+  /** 文件名单：核心里一份拿来找，这里一份拿来显示 */
+  const fileNames = useRef<string[]>([]);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => input.current?.focus(), []);
+  const view = JSON.parse(palette.lines(raw, picked, JSON.stringify(expanded))) as { scope: Group | null; query: string; lines: Line[] };
+  // 文件清单输入了字、或者只看文件时才读（同电脑版）
+  const wantFiles = !!repo && (view.query !== "" || view.scope === "files");
+  useEffect(() => {
+    if (!wantFiles || files !== "idle") return;
+    const live = connection();
+    if (!live) return;
+    setFiles("loading");
+    live.call<{ items: string[] }>("repo.files", { repo, kind: "all" }).then(
+      (got) => {
+        // 再多筛起来慢，也翻不过来（同电脑版 FILES_MAX）
+        const cut = got.items.length > FILES_MAX;
+        fileNames.current = cut ? got.items.slice(0, FILES_MAX) : got.items;
+        palette.set_files(JSON.stringify(fileNames.current));
+        setFiles({ count: fileNames.current.length, cut });
+      },
+      () => setFiles({ count: 0, cut: false }),
+    );
+  }, [wantFiles]);
+  const items = view.lines.filter((line): line is Extract<Line, { line: "item" }> => line.line === "item");
+  const at = Math.min(selected, Math.max(items.length - 1, 0));
+  // 高亮的滚进看得见的地方
+  useEffect(() => {
+    list.current?.querySelector(".cpal-row.on")?.scrollIntoView({ block: "nearest" });
+  }, [at, sub?.at]);
+
+  const close = props.onClose;
+  const pick = (line: Extract<Line, { line: "item" }>) => {
+    switch (line.group) {
+      case "repos": {
+        const one = repoList[line.item];
+        close();
+        const page = route.value.page === "files" ? filesUrl(one.path) : gitUrl(one.path);
+        go(page);
+        return;
+      }
+      case "commands": {
+        const cmd = cmds[line.item];
+        if (cmd.off) {
+          setHint(tf("「{name}」不可用：{why}", { name: cmd.name, why: cmd.off }));
+          return;
+        }
+        remember(cmd.id);
+        close();
+        cmd.run();
+        return;
+      }
+      case "refs": {
+        const row = rows[line.item];
+        const first = runnable(refActions(row, repo))[0];
+        close();
+        first?.run?.();
+        return;
+      }
+      case "files": {
+        close();
+        go(fileHistoryUrl(repo, fileNames.current[line.item]));
+        return;
+      }
+    }
+  };
+  const toggleSub = () => {
+    if (sub) return setSub(null);
+    const line = items[at];
+    if (line?.group === "refs") {
+      const row = rows[line.item];
+      setSub({ title: row.name, items: runnable(refActions(row, repo)), at: 0 });
+    } else if (line?.group === "files") {
+      const path = fileNames.current[line.item];
+      if (path) setSub({ title: path, items: runnable(fileActions(path, repo)), at: 0 });
+    } else setHint(t("仅分支、标签和文件支持 Tab 查看更多操作。"));
+  };
+  const onKey = (event: KeyboardEvent) => {
+    if (event.isComposing) return;
+    if (sub) {
+      const count = Math.max(sub.items.length, 1);
+      if (event.key === "ArrowDown") setSub({ ...sub, at: (sub.at + 1) % count });
+      else if (event.key === "ArrowUp") setSub({ ...sub, at: (sub.at + count - 1) % count });
+      else if (event.key === "Escape" || event.key === "ArrowLeft" || event.key === "Tab") setSub(null);
+      else if (event.key === "Enter") {
+        const one = sub.items[sub.at];
+        close();
+        one?.run?.();
+      } else return;
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    const count = items.length;
+    if (event.key === "ArrowDown" && count) setSelected((at + 1) % count);
+    else if (event.key === "ArrowUp" && count) setSelected((at + count - 1) % count);
+    else if (event.key === "Enter" && items[at]) pick(items[at]);
+    else if (event.key === "Tab") toggleSub();
+    else return;
+    event.preventDefault();
+    setHint(null);
+  };
+
+  const empty = (() => {
+    if (view.lines.length > 0) return null;
+    if (view.scope === "files" && files === "loading") return t("正在读取文件列表…");
+    if (typeof files === "object" && files.cut && view.query) return tf("没有匹配的结果。文件太多，只搜索了前 {n} 个，请输入更具体的路径。", { n: FILES_MAX });
+    if ((view.scope === "refs" || view.scope === "files") && !repo) return t("请打开仓库页以搜索分支或文件。");
+    return view.query ? t("没有匹配的结果") : t("暂无项目");
+  })();
+  let index = -1;
+  return (
+    <Dialog title={t("快速打开")} onClose={close} wide>
+      <div class="cpal" onKeyDown={onKey}>
+        <label class="cpal-in">
+          <Icon name="search" />
+          <input
+            ref={input}
+            value={raw}
+            spellcheck={false}
+            placeholder={t("搜索仓库、命令、分支、文件")}
+            onInput={(event) => {
+              setRaw(event.currentTarget.value);
+              setSelected(0);
+              setSub(null);
+              setHint(null);
+            }}
+          />
+        </label>
+        <div class="cpal-scopes">
+          {SCOPES.map(([group, title, mark]) => (
+            <button
+              key={group}
+              class={(view.scope ?? "") === group ? "on" : ""}
+              onClick={() => {
+                // 点范围：输入框里的前缀去掉，照点的
+                setRaw(raw.replace(/^\s*[>＞@/]/, ""));
+                setPicked(group);
+                setSelected(0);
+                setSub(null);
+                input.current?.focus();
+              }}
+            >
+              {title()}
+              {mark && <em>{mark}</em>}
+            </button>
+          ))}
+        </div>
+        <div class="cpal-list" ref={list}>
+          {sub ? (
+            <>
+              <div class="cpal-gh">
+                <button class="lnk" onClick={() => setSub(null)}>
+                  <Icon name="arrowL" />
+                </button>
+                {sub.title}
+                <span class="sp" />
+                {t("Esc 返回")}
+              </div>
+              {sub.items.map((one, ix) => (
+                <button
+                  key={one.text}
+                  class={`cpal-row ${ix === sub.at ? "on" : ""} ${one.danger ? "bad" : ""}`}
+                  onMouseMove={() => sub.at !== ix && setSub({ ...sub, at: ix })}
+                  onClick={() => {
+                    close();
+                    one.run?.();
+                  }}
+                >
+                  {one.icon ? <Icon name={one.icon} /> : <span class="ico" />}
+                  <span class="nm">{one.text}</span>
+                </button>
+              ))}
+            </>
+          ) : (
+            view.lines.map((line) => {
+              if (line.line === "header") {
+                return (
+                  <div key={`h-${line.group}`} class="cpal-gh">
+                    {GROUP_TITLES[line.group]()}
+                    <span class="n">{line.total}</span>
+                  </div>
+                );
+              }
+              if (line.line === "more") {
+                return (
+                  <button
+                    key={`m-${line.group}`}
+                    class="cpal-more"
+                    onClick={() => {
+                      setExpanded([...expanded, line.group]);
+                      input.current?.focus();
+                    }}
+                  >
+                    {tf("另有 {more} 项…", { more: line.more })}
+                  </button>
+                );
+              }
+              index += 1;
+              const mine = index;
+              const on = mine === at;
+              return (
+                <ItemRow
+                  key={`${line.group}-${line.item}`}
+                  line={line}
+                  on={on}
+                  cmds={cmds}
+                  rows={rows}
+                  repos={repoList}
+                  files={fileNames.current}
+                  opened={opened}
+                  hover={() => !on && setSelected(mine)}
+                  pick={() => pick(line)}
+                />
+              );
+            })
+          )}
+          {!sub && empty && <div class="cpal-empty">{empty}</div>}
+        </div>
+        <div class="cpal-foot">{hint ?? t("↑↓ 选择 · Enter 确认 · Tab 更多操作 · 前缀：> 命令、@ 分支和标签、/ 文件")}</div>
+      </div>
+    </Dialog>
+  );
+}
+
+function ItemRow(props: {
+  line: Extract<Line, { line: "item" }>;
+  on: boolean;
+  cmds: Cmd[];
+  rows: RefRow[];
+  repos: { name: string; path: string }[];
+  files: string[];
+  opened: Set<string>;
+  hover: () => void;
+  pick: () => void;
+}) {
+  const { line } = props;
+  let icon = "file";
+  let name = "";
+  let note = "";
+  let trail = "";
+  let off = false;
+  switch (line.group) {
+    case "repos": {
+      const one = props.repos[line.item];
+      icon = "folderGit";
+      name = one.name;
+      note = one.path;
+      trail = props.opened.has(one.path) ? t("已打开") : "";
+      break;
+    }
+    case "commands": {
+      const cmd = props.cmds[line.item];
+      icon = "bolt";
+      name = cmd.name;
+      note = cmd.group;
+      trail = cmd.off ?? cmd.keys ?? "";
+      off = !!cmd.off;
+      break;
+    }
+    case "refs": {
+      const row = props.rows[line.item];
+      const kinds: Record<RefKind, [string, string]> = {
+        branch: [row.current ? "check" : "branch", row.current ? t("当前分支") : t("本地分支")],
+        remote: ["cloud", t("远程分支")],
+        tag: ["tag", t("标签")],
+      };
+      [icon, trail] = kinds[row.kind];
+      name = row.name;
+      break;
+    }
+    case "files": {
+      const path = props.files[line.item] ?? "";
+      const cut = path.lastIndexOf("/");
+      icon = fileIconOf(path);
+      name = path.slice(cut + 1);
+      note = cut > 0 ? path.slice(0, cut) : "";
+      break;
+    }
+  }
+  return (
+    <button class={`cpal-row ${props.on ? "on" : ""} ${off ? "off" : ""}`} onMouseMove={props.hover} onClick={props.pick}>
+      <Icon name={icon} />
+      <span class="nm">{name}</span>
+      {note && <span class="cpal-note">{note}</span>}
+      <span class="sp" />
+      {trail && <span class="cpal-trail">{trail}</span>}
+    </button>
+  );
+}

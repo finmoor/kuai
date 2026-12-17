@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { worktree_same_path as same_dir } from "./core/fr_web";
 import type { Me } from "./api";
 import { ArchivePage } from "./Archive";
+import { CommandPaletteRoot, usePaletteKey } from "./CommandPalette";
 import { ChatPane } from "./Chat";
 import { FilesPage, FilesSide } from "./FilesPage";
 import { GitPage, GitSide } from "./GitPage";
@@ -81,6 +82,8 @@ export function Shell(props: { me: Me }) {
       else go(`/s/${encodeURIComponent(row.session)}`);
     });
   }, [beat]);
+  // Ctrl+P 命令面板（同电脑版）
+  usePaletteKey();
   // Ctrl+Shift+B 收起、展开左栏（同电脑版）
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -126,6 +129,7 @@ export function Shell(props: { me: Me }) {
           <Main at={at} me={props.me} />
         </div>
       </div>
+      <CommandPaletteRoot />
       <Modal />
       <ContextMenu />
       <Notice />

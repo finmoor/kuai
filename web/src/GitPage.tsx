@@ -89,7 +89,7 @@ const copy = (text: string) => void navigator.clipboard?.writeText(text);
 
 // ---------- 各种菜单 ----------
 
-function branchMenu(branch: Branch): MenuEntry[] {
+export function branchMenu(branch: Branch): MenuEntry[] {
   const cur = currentName();
   const name = branch.name;
   const items: MenuEntry[] = [];
@@ -129,7 +129,7 @@ function branchMenu(branch: Branch): MenuEntry[] {
   return items;
 }
 
-function remoteBranchMenu(branch: Branch): MenuEntry[] {
+export function remoteBranchMenu(branch: Branch): MenuEntry[] {
   const cur = currentName();
   const name = branch.name;
   const attached = !!head.value?.branch;
@@ -159,7 +159,7 @@ function remoteMenu(remote: RemoteNode): MenuEntry[] {
   ];
 }
 
-function tagMenu(tag: { name: string; target: string }): MenuEntry[] {
+export function tagMenu(tag: { name: string; target: string }): MenuEntry[] {
   const remotes = refs.value?.remotes ?? [];
   const remote = remotes.find((one) => one.name === "origin")?.name ?? remotes[0]?.name;
   return [
