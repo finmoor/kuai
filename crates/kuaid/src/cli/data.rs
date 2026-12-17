@@ -401,17 +401,6 @@ fn find_workspace<'a>(store: &'a Store, query: &str) -> Result<&'a fr_core::stor
     })
 }
 
-/// 新工作区的 id：`w` 加毫秒数，重了往后加。
-fn new_workspace_id(store: &Store) -> String {
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis());
-    (millis..)
-        .map(|n| format!("w{n}"))
-        .find(|id| !store.workspaces.iter().any(|ws| ws.id == *id))
-        .unwrap_or_default()
-}
-
 /// 工作区里的一个成员：`workspace show` 写出来的样子（`主机:路径`）原样认；`server` 给了在那台主机的
 /// 成员里按路径、名称找，没给在这台主机的成员里找（相对路径照当前目录算）。
 fn find_member(
@@ -497,7 +486,7 @@ pub fn workspace(ctx: &Ctx, cmd: WorkspaceCmd) -> Result<()> {
             ])
         }
         WorkspaceCmd::Add { name } => {
-            let id = new_workspace_id(&store);
+            let id = fr_core::store::new_workspace_id(&store);
             client.apply(vec![Op::AddWorkspace {
                 id: id.clone(),
                 name,

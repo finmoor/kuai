@@ -190,6 +190,33 @@ pub struct Workspace {
     pub repos: Vec<RepoRef>,
 }
 
+/// 工作区的名字：去掉首尾空白；空的叫「工作区」；和已有的重了加上 2、3……
+pub fn unique_name<'a>(name: &str, existing: impl Iterator<Item = &'a str>) -> String {
+    let base = match name.trim() {
+        "" => tr("工作区"),
+        name => name,
+    };
+    let existing: Vec<&str> = existing.collect();
+    if !existing.contains(&base) {
+        return base.to_string();
+    }
+    (2..)
+        .map(|n| format!("{base} {n}"))
+        .find(|candidate| !existing.contains(&candidate.as_str()))
+        .unwrap_or_else(|| base.to_string())
+}
+
+/// 新工作区的 id：`w` 加毫秒数，同一毫秒里重了就往后加。
+pub fn new_workspace_id(store: &Store) -> String {
+    let millis = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    (millis..)
+        .map(|n| format!("w{n}"))
+        .find(|id| !store.workspaces.iter().any(|w| w.id == *id))
+        .unwrap_or_default()
+}
+
 /// 工作区里的一个仓库：这台电脑上的（`server` 为空），或者这台电脑配置的一台服务器上的。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RepoRef {
@@ -2997,5 +3024,30 @@ mod tests {
             .apply(&[add("c", "新"), remove("a"), remove("b")], false)
             .unwrap();
         assert_eq!(store.workspaces.len(), 1);
+    }
+
+    #[test]
+    fn 工作区的名字不重复() {
+        let existing = ["默认", "工作", "工作 2"];
+        assert_eq!(unique_name(" 新的 ", existing.iter().copied()), "新的");
+        assert_eq!(unique_name("工作", existing.iter().copied()), "工作 3");
+        assert_eq!(unique_name("  ", existing.iter().copied()), "工作区");
+    }
+
+    #[test]
+    fn 新工作区的_id_不和已有的重() {
+        let mut store = Store::default();
+        let first = new_workspace_id(&store);
+        assert!(first.starts_with('w'));
+        store
+            .apply(
+                &[Op::AddWorkspace {
+                    id: first.clone(),
+                    name: "a".into(),
+                }],
+                false,
+            )
+            .unwrap();
+        assert_ne!(new_workspace_id(&store), first);
     }
 }

@@ -136,6 +136,13 @@ export type Account = { phase: "loading" } | { phase: "guest"; guest: Guest } | 
 
 export const account = signal<Account>({ phase: "loading" });
 
+/** 正在看的这台主机的名字：登录的那台，或者经它连的那台。 */
+export function hostName(): string {
+  if (via) return viaName();
+  const me = account.value;
+  return me.phase === "in" ? me.me.host : "";
+}
+
 // ---------- 连接 ----------
 
 export type Link =
@@ -518,7 +525,9 @@ export type Route =
   /** 文件页：`repo` 同 Git 页，`path` 是仓库里的文件（相对仓库根） */
   | { page: "files"; repo?: string; path?: string }
   /** SSH 页：`host` 是主机的 id，`n` 是它的第几个终端 */
-  | { page: "ssh"; view: SshView; host?: string; n?: number; group?: string };
+  | { page: "ssh"; view: SshView; host?: string; n?: number; group?: string }
+  /** 管理此主机：`section` 是哪一节，没有是左栏（窄屏） */
+  | { page: "manage"; section?: "repos" };
 
 export type SshView = "hosts" | "new" | "edit" | "forwards" | "snippets" | "keys" | "term" | "files";
 
@@ -545,6 +554,9 @@ function parse(address: string): Route {
     case "files":
       // `/files/<仓库>/<文件的路径>`
       return { page: "files", repo: parts[1], path: parts.slice(2).join("/") || undefined };
+    case "manage":
+      // `/manage/<一节>`
+      return { page: "manage", section: parts[1] === "repos" ? parts[1] : undefined };
     case "ssh":
       // `/ssh/new?group=<分组>`、`/ssh/edit/<主机>`、`/ssh/t/<主机>/<n>`（`/files` 是它的文件）
       switch (parts[1]) {
