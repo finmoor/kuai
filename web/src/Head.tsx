@@ -108,19 +108,36 @@ function SessionMenu(props: { row: SessionRow; close: () => void }) {
     const done = await attempt(() => call("session.close", { id: row.id }));
     if (done) go("/", true);
   };
+  // 休眠那一组（同电脑版右键）：休眠或继续、不自动休眠
+  const sleepNow = () => {
+    close();
+    void attempt(() => call("session.sleep", { id: row.id }));
+  };
+  const wake = () => {
+    close();
+    void attempt(() => call("term.wake", { id: row.id }));
+  };
+  const sleeps = !!actions && (actions.sleep || actions.wake || actions.no_sleep != null);
   return (
     <>
       <Item icon="pen" text={t("重命名…")} onClick={() => void rename()} />
-      {actions?.ai && (
-        <Item
-          icon="moon"
-          text={t("不自动休眠")}
-          on={actions.no_sleep}
-          onClick={() => {
-            close();
-            void attempt(() => call("session.set", { id: row.id, no_sleep: !actions.no_sleep }));
-          }}
-        />
+      {sleeps && (
+        <>
+          <div class="psep" />
+          {actions.sleep && <Item icon="moon" text={t("休眠")} onClick={sleepNow} />}
+          {actions.wake && <Item icon="play" text={t("继续")} onClick={wake} />}
+          {actions.no_sleep != null && (
+            <Item
+              icon="moon"
+              text={t("不自动休眠")}
+              on={actions.no_sleep}
+              onClick={() => {
+                close();
+                void attempt(() => call("session.set", { id: row.id, no_sleep: !actions.no_sleep }));
+              }}
+            />
+          )}
+        </>
       )}
       <div class="psep" />
       <Item icon="archive" text={t("归档")} onClick={() => void archive()} />

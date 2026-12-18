@@ -233,14 +233,18 @@ export function sessionInfo(id: string): TermInfo | null {
 
 /** 会话的「⋯」里有什么。 */
 export interface SessionActions {
-  ai: boolean;
-  no_sleep: boolean;
+  /** 「不自动休眠」：列的话勾没勾着 */
+  no_sleep?: boolean | null;
+  /** 「休眠」 */
+  sleep: boolean;
+  /** 「继续」（休眠了的终端） */
+  wake: boolean;
   dir: string;
   name: string;
 }
 
 export function sessionActions(id: string): SessionActions | null {
-  const text = host?.session_actions(id, can("term_sleep"));
+  const text = host?.session_actions(id, hello?.capabilities ?? []);
   return text ? (JSON.parse(text) as SessionActions) : null;
 }
 

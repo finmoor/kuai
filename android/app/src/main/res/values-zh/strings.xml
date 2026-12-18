@@ -142,6 +142,7 @@
     <string name="pair_not_kuai">无法识别此二维码</string>
     <string name="pair_failed">未添加任何主机</string>
     <string name="more">更多</string>
+    <string name="sleep_now">休眠</string>
     <string name="no_sleep">不自动休眠</string>
     <string name="archive">归档</string>
     <string name="end_delete">结束并删除…</string>

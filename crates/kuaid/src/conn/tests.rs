@@ -220,6 +220,7 @@ fn 握手和未知方法() {
         protocol::CAP_HOOKS,
         protocol::CAP_TERM_SLEEP,
         protocol::CAP_TERM_WAKE,
+        protocol::CAP_SLEEP_NOW,
         protocol::CAP_TERM_ARGV,
         protocol::CAP_CHAT_UNQUEUE,
         protocol::CAP_CHAT_RECOVER,

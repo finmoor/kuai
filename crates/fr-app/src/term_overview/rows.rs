@@ -430,7 +430,7 @@ impl TermOverview {
             .child(line)
             .child(Self::row_actions().child(unpin))
             .children(self.aim_line(Spot::Pinned, &slot, cx))
-            .context_menu(term_menu(cx.entity().downgrade(), slot, true, repo))
+            .context_menu(term_menu(cx.entity().downgrade(), slot, true))
             .into_any_element()
     }
 
@@ -486,7 +486,6 @@ impl TermOverview {
             .test_support();
         // 固定着的会话在「已固定」那一行里改名，这里只显示
         let line = self.term_line(("hub-term-name", index), row, !pinned, tail, cx);
-        let repo = self.app.read(cx).repo_name(&row.entry);
         outer
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.click_term(for_click.clone(), false, window, cx);
@@ -505,7 +504,7 @@ impl TermOverview {
             .child(line)
             .child(Self::row_actions().child(pin).child(end))
             .children(self.aim_line(Spot::Row, &slot, cx))
-            .context_menu(term_menu(cx.entity().downgrade(), slot, pinned, repo))
+            .context_menu(term_menu(cx.entity().downgrade(), slot, pinned))
             .into_any_element()
     }
 

@@ -203,6 +203,52 @@ fn 干活_等回答_排着话_没说过话_接不上的会话不休眠() {
     assert_eq!(try_sleep(), 0, "在等代理");
 }
 
+#[test]
+fn 马上休眠_开着也休眠_在干活等确认没说过话的回原因() {
+    let agents = Agents::new(None);
+    let driver = Arc::new(Counted::default());
+    let session = idle_session(&agents, driver.clone());
+    let edit = |change: &dyn Fn(&mut Core)| change(&mut lock(&session.core));
+    let why = |text: &str| Ok(Err(text.to_string()));
+    edit(&|core| core.base = Status::Running);
+    assert_eq!(
+        agents.sleep_now("a1").map_err(|_| ()),
+        why("AI 正在工作，无法休眠。")
+    );
+    edit(&|core| core.base = Status::Idle);
+    edit(&|core| core.state.items.clear());
+    assert_eq!(
+        agents.sleep_now("a1").map_err(|_| ()),
+        why("对话尚未开始，无法休眠。")
+    );
+    assert_eq!(driver.0.load(Ordering::SeqCst), 0);
+    let user = Body::User {
+        text: "hi".into(),
+        images: Vec::new(),
+    };
+    let sink = session.sink();
+    sink.item(sink.new_item("u2", ItemStatus::Done, user));
+    // 开着、刚说过话：照样休眠
+    let (out, _inbox) = crate::term::tests::mailbox();
+    agents.watch(1, 7, "a1", &out).unwrap();
+    assert_eq!(agents.sleep_now("a1").map_err(|_| ()), Ok(Ok(())));
+    assert_eq!(driver.0.load(Ordering::SeqCst), 1, "程序结束了");
+    let core = lock(&session.core);
+    assert!(core.state.info.slept);
+    let last = core.state.items.last().unwrap();
+    assert!(
+        matches!(&last.body, Body::Notice { text, .. } if text == "已休眠"),
+        "{last:?}"
+    );
+    drop(core);
+    assert_eq!(
+        agents.sleep_now("a1").map_err(|_| ()),
+        Ok(Ok(())),
+        "已经休眠了"
+    );
+    assert!(agents.sleep_now("nope").is_err(), "没有这个会话");
+}
+
 /// 记下交给它的话的驱动。
 #[derive(Default)]
 struct Recorder(Mutex<Vec<String>>);

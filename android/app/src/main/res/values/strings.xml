@@ -143,6 +143,7 @@
     <string name="pair_not_kuai">Cannot read this QR code</string>
     <string name="pair_failed">No hosts were added</string>
     <string name="more">More</string>
+    <string name="sleep_now">Sleep</string>
     <string name="no_sleep">Don\'t sleep automatically</string>
     <string name="archive">Archive</string>
     <string name="end_delete">End and delete…</string>

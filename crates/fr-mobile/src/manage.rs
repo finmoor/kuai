@@ -24,9 +24,12 @@ fn failed(reason: &str) -> CoreError {
 /// 会话的「⋯」里有什么。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SessionActions {
-    /// 跑着 AI 程序（有「不自动休眠」）
-    pub ai: bool,
-    pub no_sleep: bool,
+    /// 「不自动休眠」：列的话勾没勾着（见 [`fr_core::session_state::SleepItems`]）
+    pub no_sleep: Option<bool>,
+    /// 「休眠」
+    pub sleep: bool,
+    /// 「继续」（休眠了的终端）
+    pub wake: bool,
     /// 会话所在的仓库或目录（「查看改动」看它）；临时会话是空的
     pub dir: String,
 }
@@ -54,32 +57,28 @@ pub struct HostDetail {
 #[uniffi::export]
 impl Core {
     pub fn session_actions(&self, host: String, session: String) -> SessionActions {
-        let sleeps = self
-            .inner
-            .conn_of(&host)
-            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_TERM_SLEEP));
+        let conn = self.inner.conn_of(&host);
+        let can = |cap: &str| conn.as_ref().is_some_and(|conn| conn.can(cap));
         self.inner
             .read_board(&host, |board| {
-                board.info(&session).map(|info| SessionActions {
-                    // 和电脑版一样：对话会话、跑着 AI 程序的终端、休眠了的
-                    ai: sleeps
-                        && (info.agent.is_some()
-                            || info.slept.is_some()
-                            || matches!(
-                                fr_core::session_state::kind_of_info(info),
-                                fr_core::session_state::Kind::Agent(_)
-                            )),
-                    no_sleep: info.no_sleep,
-                    dir: match fr_core::session_name::split_key(&info.key).0 {
-                        path if fr_core::protocol::is_session_dir(path) => String::new(),
-                        path => path.to_string(),
-                    },
+                board.info(&session).map(|info| {
+                    let sleep = fr_core::session_state::sleep_items(info, can);
+                    SessionActions {
+                        no_sleep: sleep.no_sleep,
+                        sleep: sleep.sleep,
+                        wake: sleep.wake,
+                        dir: match fr_core::session_name::split_key(&info.key).0 {
+                            path if fr_core::protocol::is_session_dir(path) => String::new(),
+                            path => path.to_string(),
+                        },
+                    }
                 })
             })
             .flatten()
             .unwrap_or(SessionActions {
-                ai: false,
-                no_sleep: false,
+                no_sleep: None,
+                sleep: false,
+                wake: false,
                 dir: String::new(),
             })
     }
@@ -88,6 +87,18 @@ impl Core {
     pub fn set_no_sleep(&self, host: String, session: String, on: bool) -> Result<(), CoreError> {
         let conn = self.live(&host)?;
         Ok(runtime().block_on(conn.session_no_sleep(&session, on))?)
+    }
+
+    /// 恢复休眠的终端（不带输入）。
+    pub fn wake_session(&self, host: String, session: String) -> Result<(), CoreError> {
+        let conn = self.live(&host)?;
+        Ok(runtime().block_on(conn.term_wake(&session))?)
+    }
+
+    /// 马上休眠：结束程序、留下会话，再输入即恢复。休眠不了时错误里是原因。
+    pub fn sleep_session(&self, host: String, session: String) -> Result<(), CoreError> {
+        let conn = self.live(&host)?;
+        Ok(runtime().block_on(conn.session_sleep(&session))?)
     }
 
     /// 归档：存下最后的画面再结束，之后在「已归档」里能看、能继续。

@@ -212,6 +212,13 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
             client.call(m::SESSION_SET, json!({ "id": info.term, "name": name }))?;
             Ok(())
         }
+        SessionCmd::Sleep(target) => {
+            let mut client = Client::connect(true)?;
+            client.require(fr_core::protocol::CAP_SLEEP_NOW)?;
+            let info = find(&mut client, &target)?;
+            client.call(m::SESSION_SLEEP, json!({ "id": info.term }))?;
+            Ok(())
+        }
         SessionCmd::Wake(target) => {
             let mut client = Client::connect(true)?;
             client.require(fr_core::protocol::CAP_TERM_WAKE)?;

@@ -190,6 +190,22 @@ pub(super) fn archive_session(shared: &Shared, id: &str, name: &str) -> Result<V
     Ok(serde_json::to_value(archive_term(shared, id, name)?)?)
 }
 
+/// 马上休眠会话 `id`（`session.sleep`）：终端见 [`crate::doze::sleep_now`]，对话会话见
+/// [`crate::agent::Agents::sleep_now`]。休眠不了回 `conflict` 和原因。
+pub(super) fn sleep_session(shared: &Shared, id: &str) -> Result<Value> {
+    let slept = match fr_core::agent::is_agent_id(id) {
+        true => shared.agents.sleep_now(id)?,
+        false => {
+            let session = (shared.terms.get(id)).ok_or_else(|| gone(tr("会话已结束")))?;
+            crate::doze::sleep_now(shared, &session)
+        }
+    };
+    match slept {
+        Ok(()) => Ok(json!({})),
+        Err(why) => Err(ApiError::new(ErrorCode::Conflict, why).into()),
+    }
+}
+
 /// 存下终端的画面再结束它。定时任务的终端不归档。
 pub(super) fn archive_term(
     shared: &Shared,

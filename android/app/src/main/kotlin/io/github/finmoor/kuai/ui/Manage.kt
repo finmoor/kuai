@@ -137,7 +137,7 @@ internal fun ErrorLine(text: String?) {
     Text(text, color = kuai.red, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
 }
 
-/** 会话的「⋯」：浏览文件（给了 `onBrowse` 时），查看改动（在仓库、目录里的），不自动休眠（AI 会话）、归档、
+/** 会话的「⋯」：浏览文件（给了 `onBrowse` 时），查看改动（在仓库、目录里的），休眠或继续、不自动休眠（AI 会话）、归档、
  * 结束并删除。做完关掉会话页（`onGone`）；「查看改动」把会话所在的目录交给 `onChanges`。 */
 @Composable
 fun SessionMenu(
@@ -168,9 +168,16 @@ fun SessionMenu(
         if (a != null && a.dir.isNotEmpty()) {
             MenuRow(R.drawable.ic_file_diff, stringResource(R.string.view_changes)) { onChanges(a.dir) }
         }
-        if (a?.ai == true) {
-            MenuRow(R.drawable.ic_moon, stringResource(R.string.no_sleep), checked = a.noSleep) {
-                run({ core.setNoSleep(host, id, !a.noSleep) }, gone = false)
+        // 休眠那一组（同电脑版右键）：休眠或继续、不自动休眠
+        if (a?.sleep == true) {
+            MenuRow(R.drawable.ic_moon, stringResource(R.string.sleep_now)) { run({ core.sleepSession(host, id) }, gone = false) }
+        }
+        if (a?.wake == true) {
+            MenuRow(R.drawable.ic_play, stringResource(R.string.continue_label)) { run({ core.wakeSession(host, id) }, gone = false) }
+        }
+        a?.noSleep?.let { on ->
+            MenuRow(R.drawable.ic_moon, stringResource(R.string.no_sleep), checked = on) {
+                run({ core.setNoSleep(host, id, !on) }, gone = false)
             }
         }
         MenuRow(R.drawable.ic_archive, stringResource(R.string.archive)) { run({ core.archiveSession(host, id) }, gone = true) }

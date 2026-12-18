@@ -2,81 +2,41 @@
 
 use super::*;
 
-/// 终端的右键菜单（标签上、侧栏里终端的那一行上）。
+/// 终端的右键菜单（标签上、侧栏里终端的那一行上）。四组：看（打开仓库、并排、固定）、这个会话（重命名、
+/// 发送文件、定时任务）、运行（休眠或继续、不自动休眠、重启）、结束（归档、结束并删除）。管仓库的（打开
+/// 工作区、新建终端）在仓库那一行的右键里。
 pub(super) fn term_menu(
     view: WeakEntity<TermOverview>,
     slot: TermSlot,
     pinned: bool,
-    repo: SharedString,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     move |menu, window, cx| {
         let at = |view: &WeakEntity<TermOverview>| (view.clone(), slot.clone());
-        let (go, pin, new, attach, restart, end) = (
-            at(&view),
-            at(&view),
-            at(&view),
-            at(&view),
-            at(&view),
-            at(&view),
-        );
-        let rename = at(&view);
-        let archive = at(&view);
-        // AI 会话（对话会话、跑着 AI 程序的终端、休眠的）、主机认得：「不自动休眠」，勾着的是标了
-        let no_sleep = view.upgrade().and_then(|view| {
-            let view = view.read(cx);
-            let row = view.find(&slot, cx)?;
-            let ai = row.agent.is_some() || row.slept.is_some() || row.program() == Program::Agent;
-            let conn = view.board.read(cx).conn(&row.id.machine)?;
-            (ai && row.online && conn.can(fr_core::protocol::CAP_TERM_SLEEP))
-                .then(|| (row.id.clone(), row.no_sleep))
-        });
-        let no_sleep_item = no_sleep.map(|(id, on)| {
-            let view = view.clone();
-            PopupMenuItem::new(tr("不自动休眠"))
-                .checked(on)
-                .on_click(move |_, window, cx| {
-                    view.update(cx, |this, cx| {
-                        let board = this.board.clone();
-                        board.update(cx, |board, cx| board.set_no_sleep(&id, !on, window, cx));
-                    })
-                    .ok();
-                })
-        });
-        // 主机的 kuaid 能归档：「归档」，原来的「结束」叫「结束并删除」
-        let archives = view.upgrade().is_some_and(|view| {
-            let view = view.read(cx);
-            view.find(&slot, cx)
-                .is_some_and(|row| view.can_archive(&row, cx))
-        });
-        let split = view
-            .upgrade()
-            .map(|view| view.read(cx).split_entry(&slot, cx))
-            .unwrap_or(SplitEntry::Nothing);
-        // 对话会话：没有终端可重启，也不能设成定时任务
-        let chat = view.upgrade().is_some_and(|view| {
-            view.read(cx)
-                .find(&slot, cx)
-                .is_some_and(|row| row.agent.is_some())
-        });
-        let rename_label = fr_ui::keymap::with_key(tr("重命名…（F2）"), "hub.rename", cx);
-        // 「设为定时任务…」：带入预设、仓库和第一条消息。定时任务开出来的终端不在这一页（在任务页）
-        let task_item = {
-            let term = view
-                .upgrade()
-                .and_then(|view| view.read(cx).find(&slot, cx))
-                .map(|row| row.id.term);
-            let (view, slot) = (view.clone(), slot.clone());
-            PopupMenuItem::new(tr("设为定时任务…")).on_click(move |_, window, cx| {
-                view.update(cx, |this, cx| {
-                    this.make_task(&slot, term.as_deref(), window, cx)
-                })
-                .ok();
-            })
+        let (go, pin, attach, restart, end) =
+            (at(&view), at(&view), at(&view), at(&view), at(&view));
+        let (rename, archive) = (at(&view), at(&view));
+        let Some(this) = view.upgrade() else {
+            return menu;
         };
+        let row = this.read(cx).find(&slot, cx);
+        // 对话会话：没有终端可重启，也不能设成定时任务
+        let chat = row.as_ref().is_some_and(|row| row.agent.is_some());
+        // 休眠那一组：AI 会话、主机认得（见 `fr_core::session_state::sleep_items`）
+        let sleep = match &row {
+            Some(row) if row.online => this.read(cx).board.read(cx).sleep_items(&row.id),
+            _ => Default::default(),
+        };
+        let id = row.as_ref().map(|row| row.id.clone());
+        // 主机的 kuaid 能归档：「归档」，原来的「结束」叫「结束并删除」
+        let archives = row
+            .as_ref()
+            .is_some_and(|row| this.read(cx).can_archive(row, cx));
+        let split = this.read(cx).split_entry(&slot, cx);
         // 不绑仓库的会话、不是仓库的目录没有 Git 可开
-        let is_repo = view
-            .upgrade()
-            .is_none_or(|view| view.read(cx).is_git_repo(&slot.entry, cx));
+        let is_repo = this.read(cx).is_git_repo(&slot.entry, cx);
+        let term = row.as_ref().map(|row| row.id.term.clone());
+
+        // 看
         let menu = match is_repo {
             true => menu.item(
                 PopupMenuItem::new(tr("打开仓库")).on_click(move |_, _, cx| {
@@ -86,41 +46,31 @@ pub(super) fn term_menu(
             ),
             false => menu,
         };
-        let menu = menu.item(
-            PopupMenuItem::new(rename_label).on_click(move |_, window, cx| {
-                rename
-                    .0
-                    .update(cx, |this, cx| this.start_rename(&rename.1, window, cx))
+        let menu = split_item(menu, split, &view, &slot, window, cx).item(
+            PopupMenuItem::new(if pinned {
+                tr("取消固定")
+            } else {
+                tr("固定")
+            })
+            .on_click(move |_, _, cx| {
+                pin.0
+                    .update(cx, |this, cx| this.toggle_pin_term(&pin.1, cx))
                     .ok();
             }),
         );
-        let menu = split_item(menu, split, &view, &slot, window, cx);
-        workspace_items(menu, &view, &slot.entry, false, window, cx)
+
+        // 这个会话
+        let key = fr_ui::keymap::label("hub.rename", cx).unwrap_or_default();
+        let menu = menu
+            .separator()
             .item(
-                PopupMenuItem::new(if pinned {
-                    tr("取消固定")
-                } else {
-                    tr("固定")
-                })
-                .on_click(move |_, _, cx| {
-                    pin.0
-                        .update(cx, |this, cx| this.toggle_pin_term(&pin.1, cx))
+                keyed_item("menu-rename", tr("重命名…"), key).on_click(move |_, window, cx| {
+                    rename
+                        .0
+                        .update(cx, |this, cx| this.start_rename(&rename.1, window, cx))
                         .ok();
                 }),
             )
-            .when_some(no_sleep_item, |menu, item| menu.item(item))
-            .separator()
-            .submenu(
-                tf!("在 {repo} 中新建终端", repo = repo.clone()),
-                window,
-                cx,
-                presets::menu_builder(
-                    fr_ui::machines::machine_of(&new.1.entry).to_string(),
-                    repo.clone(),
-                    on_start_in(&new.0, new.1.entry.clone()),
-                ),
-            )
-            .when(!chat, |menu| menu.item(task_item))
             .item(
                 PopupMenuItem::new(tr("发送图片或文件…")).on_click(move |_, window, cx| {
                     attach
@@ -128,18 +78,70 @@ pub(super) fn term_menu(
                         .update(cx, |this, cx| this.attach(&attach.1, window, cx))
                         .ok();
                 }),
-            )
-            .when(!chat, |menu| {
+            );
+        // 「设为定时任务…」：带入预设、仓库和第一条消息。定时任务开出来的终端不在这一页（在任务页）
+        let menu = match chat {
+            true => menu,
+            false => {
+                let (view, slot) = (view.clone(), slot.clone());
                 menu.item(
-                    PopupMenuItem::new(tr("重启")).on_click(move |_, window, cx| {
-                        restart
-                            .0
-                            .update(cx, |this, cx| this.restart(&restart.1, window, cx))
-                            .ok();
+                    PopupMenuItem::new(tr("设为定时任务…")).on_click(move |_, window, cx| {
+                        view.update(cx, |this, cx| {
+                            this.make_task(&slot, term.as_deref(), window, cx)
+                        })
+                        .ok();
                     }),
                 )
-            })
-            .separator()
+            }
+        };
+
+        // 运行
+        let board = this.read(cx).board.clone();
+        let mut running: Vec<PopupMenuItem> = Vec::new();
+        if let Some(id) = id.clone().filter(|_| sleep.sleep) {
+            let board = board.clone();
+            running.push(
+                PopupMenuItem::new(tr("休眠")).on_click(move |_, window, cx| {
+                    board.update(cx, |board, cx| board.sleep_now(&id, window, cx));
+                }),
+            );
+        }
+        if let Some(id) = id.clone().filter(|_| sleep.wake) {
+            let board = board.clone();
+            running.push(
+                PopupMenuItem::new(tr("继续")).on_click(move |_, window, cx| {
+                    board.update(cx, |board, cx| board.wake(&id, window, cx));
+                }),
+            );
+        }
+        if let (Some(id), Some(on)) = (id.clone(), sleep.no_sleep) {
+            let board = board.clone();
+            running.push(PopupMenuItem::new(tr("不自动休眠")).checked(on).on_click(
+                move |_, window, cx| {
+                    board.update(cx, |board, cx| board.set_no_sleep(&id, !on, window, cx));
+                },
+            ));
+        }
+        if !chat {
+            running.push(
+                PopupMenuItem::new(tr("重启")).on_click(move |_, window, cx| {
+                    restart
+                        .0
+                        .update(cx, |this, cx| this.restart(&restart.1, window, cx))
+                        .ok();
+                }),
+            );
+        }
+        let mut menu = menu;
+        if !running.is_empty() {
+            menu = menu.separator();
+            for item in running {
+                menu = menu.item(item);
+            }
+        }
+
+        // 结束
+        menu.separator()
             .when(archives, |menu| {
                 menu.item(
                     PopupMenuItem::new(tr("归档")).on_click(move |_, window, cx| {
@@ -164,6 +166,28 @@ pub(super) fn term_menu(
                 }),
             )
     }
+}
+
+/// 右边写着快捷键的菜单项（「重命名…　F2」）：键是空的只写名字。
+fn keyed_item(id: &'static str, text: &'static str, key: String) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, cx| {
+        let muted = cx.theme().muted_foreground;
+        h_flex()
+            .id(id)
+            .test_support()
+            .w_full()
+            .gap(px(16.))
+            .child(div().flex_1().min_w_0().child(text))
+            .when(!key.is_empty(), |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .text_size(ui::text_px(12.))
+                        .text_color(muted)
+                        .child(key.clone()),
+                )
+            })
+    })
 }
 
 /// 菜单里选了要运行的程序：在这个仓库里新建终端。

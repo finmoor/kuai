@@ -75,6 +75,62 @@ pub fn sleep_idle(shared: &Shared, after: Duration, minutes: u32) -> usize {
     slept
 }
 
+/// 马上休眠（右键「休眠」、`kuai session sleep`）：不看闲了多久、有没有人在看，别的同闲置休眠（见
+/// [`idle_plan`]）。休眠不了回原因（给人看的一句）。
+pub fn sleep_now(shared: &Shared, session: &Session) -> Result<(), String> {
+    use fr_core::i18n::tr;
+    if session.asleep().is_some() {
+        return Ok(());
+    }
+    if session.ssh.is_some() || shared.tasks.owns(session) {
+        return Err(tr("此会话不能休眠。").to_string());
+    }
+    let unknown = || tr("未识别出可继续的 AI 程序会话，无法休眠。").to_string();
+    let (program, resume) = resumable(shared, session).ok_or_else(unknown)?;
+    let (running, status) = shared.archive.agent_state(session);
+    if !session.glance().alive || !running {
+        return Err(unknown());
+    }
+    match session.hook_state() {
+        Some(HookState::Asking) => return Err(tr("AI 正在等待确认，无法休眠。").to_string()),
+        Some(HookState::Working) => return Err(tr("AI 正在工作，无法休眠。").to_string()),
+        _ => {}
+    }
+    if status.is_some_and(|status| status != "idle") || session.shows_busy() {
+        return Err(tr("AI 正在工作，无法休眠。").to_string());
+    }
+    if session.has_draft() {
+        return Err(tr("输入区有未发送的文字，无法休眠。").to_string());
+    }
+    let procs = Procs::take();
+    let shell = session.shell_pid().ok_or_else(unknown)?;
+    if !runs(session, &procs, &program) {
+        return Err(unknown());
+    }
+    // 休眠会连它们一起结束
+    if crate::term::commands_running(&procs, shell) || hosts_service(&procs, shell) {
+        return Err(tr("终端中有命令在运行，无法休眠。").to_string());
+    }
+    let freed = crate::term::tree_memory(&procs, shell);
+    let plan = plan_for(
+        shared,
+        (session.id.as_str(), session.created_at()),
+        (&program, &resume, shared.archive.agent_dir(session)),
+        session.claude_mode(),
+        SleepReason::Idle,
+        freed,
+    )
+    .ok_or_else(unknown)?;
+    match shared.terms.put_to_sleep(session, plan, Sleep::Now) {
+        Some(_) => {
+            let size = freed.map(fr_core::files::human_size).unwrap_or_default();
+            crate::daemon::log(&format!("终端 {} 已手动休眠 {size}", session.id));
+            Ok(())
+        }
+        None => Err(tr("无法保存终端画面，未休眠。").to_string()),
+    }
+}
+
 /// 会话 `session` 闲着够久、能休眠时，恢复要用的（见 [`sleep_idle`]）。
 fn idle_plan(
     shared: &Shared,
