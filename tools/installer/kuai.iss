@@ -9,6 +9,7 @@
 ; Kuai 升级时在后台跑新的安装程序（crates/fr-app/src/update.rs 的 run_setup）：
 ;   kuai-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /relaunch=1 /DIR=<文件夹> /LOG=<文件> /waitpid=<进程号>
 ; /waitpid：先等老的 Kuai 退出（最多 30 秒）；/relaunch=1：装好后打开新的 Kuai。
+; 装之前把旧版本挪进 .kuai-setup-old，没装成就挪回来（见 [Code] 的 MoveOldAside）。
 ;
 ; 卸载：先确认 Kuai 没在运行；开机自启指向这里的话删掉（kuai.exe --uninstall）；
 ; 凭据管理器里存着服务器密码的话问一句删不删；有本机 kuaid 的目录（~/.kuai）的话问一句要不要
@@ -111,6 +112,8 @@ Filename: "{app}\kuai.exe"; Description: "{cm:LaunchProgram,Kuai}"; Flags: nowai
 Filename: "{app}\kuai.exe"; Parameters: "{code:RelaunchParams}"; Flags: nowait; Check: RelaunchAfterUpdate
 
 [UninstallDelete]
+; 升级时挪开的旧版本（装好后没删掉的）
+Type: filesandordirs; Name: "{app}\.kuai-setup-old"
 ; 升级时下载、暂存的东西
 Type: filesandordirs; Name: "{localappdata}\kuai\update"
 Type: dirifempty; Name: "{localappdata}\kuai"
@@ -169,6 +172,125 @@ begin
   Open := ExpandConstant('{param:open|}');
   if Open <> '' then
     Result := Result + ' "' + Open + '"';
+end;
+
+{ ---------- 升级时保住旧版本 ----------
+  Inno 换文件是先删旧的、再把写好的临时文件改名过去。改名没成就放弃、回滚，可旧的已经删了，
+  Kuai 就没了：杀毒软件扣着刚写出的 exe 扫描时就会这样，安装程序看不见这种占用。
+  所以开始装之前把旧版本整个挪进 OldDir，没有旧文件要删；装成了删掉 OldDir；没装成挪回去，
+  是 Kuai 自己升级的再把旧版本打开（它会说这次没装上）。 }
+const
+  OldDir = '.kuai-setup-old';
+
+var
+  MovedOld: Boolean;
+  Installed: Boolean;
+
+{ Dir 下的文件和文件夹；Skip 时不列卸载程序和 OldDir }
+function ListDir(const Dir: String; const Skip: Boolean): TStringList;
+var
+  Rec: TFindRec;
+  Name: String;
+begin
+  Result := TStringList.Create;
+  if FindFirst(Dir + '\*', Rec) then
+    try
+      repeat
+        Name := Rec.Name;
+        if (Name <> '.') and (Name <> '..') and
+           not (Skip and ((CompareText(Name, OldDir) = 0) or (Pos('unins', Lowercase(Name)) = 1))) then
+          Result.Add(Name);
+      until not FindNext(Rec);
+    finally
+      FindClose(Rec);
+    end;
+end;
+
+{ 把 FromDir 下的都挪到 ToDir（同一个盘，只改名）；Replace 时 ToDir 里同名的先删。都挪过去了返回 True }
+function MoveAll(const FromDir, ToDir: String; const Skip, Replace: Boolean): Boolean;
+var
+  Names: TStringList;
+  I: Integer;
+  Dest: String;
+begin
+  Result := True;
+  Names := ListDir(FromDir, Skip);
+  try
+    for I := 0 to Names.Count - 1 do
+    begin
+      Dest := ToDir + '\' + Names[I];
+      if Replace then
+      begin
+        if DirExists(Dest) then
+          DelTree(Dest, True, True, True)
+        else if FileExists(Dest) then
+          DeleteFile(Dest);
+      end;
+      if not RenameFile(FromDir + '\' + Names[I], Dest) then
+      begin
+        Log('Cannot move ' + FromDir + '\' + Names[I] + ' to ' + Dest);
+        Result := False;
+      end;
+    end;
+  finally
+    Names.Free;
+  end;
+end;
+
+procedure MoveOldAside();
+var
+  App, Old: String;
+begin
+  App := ExpandConstant('{app}');
+  Old := App + '\' + OldDir;
+  if not FileExists(App + '\kuai.exe') then
+    Exit;
+  { 上次装好后没删掉的 }
+  if DirExists(Old) then
+    DelTree(Old, True, True, True);
+  if DirExists(Old) or not CreateDir(Old) then
+  begin
+    Log('Cannot create ' + Old + ', replacing the files in place');
+    Exit;
+  end;
+  MovedOld := True;
+  if MoveAll(App, Old, True, False) then
+    Log('Moved the old version to ' + Old)
+  else
+  begin
+    { 有挪不动的（被占着）：都挪回去，照 Inno 原来的办法换。那样换不了的是删不掉，旧的还在 }
+    MoveAll(Old, App, False, True);
+    RemoveDir(Old);
+    MovedOld := False;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    MoveOldAside()
+  else if CurStep = ssPostInstall then
+  begin
+    Installed := True;
+    if MovedOld then
+      DelTree(ExpandConstant('{app}\') + OldDir, True, True, True);
+  end;
+end;
+
+procedure DeinitializeSetup();
+var
+  App: String;
+  Code: Integer;
+begin
+  if not MovedOld or Installed then
+    Exit;
+  { 没装成：回滚删了这次装上的，剩下的也删掉，挪回旧版本 }
+  App := ExpandConstant('{app}');
+  if MoveAll(App + '\' + OldDir, App, False, True) then
+    RemoveDir(App + '\' + OldDir);
+  Log('Restored the old version');
+  if RelaunchAfterUpdate() and FileExists(App + '\kuai.exe') then
+    Exec(App + '\kuai.exe', RelaunchParams(''), '', SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 { 这个文件夹里的 kuai.exe 还在运行吗（问 WMI；问不成当作没在运行） }
