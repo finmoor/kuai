@@ -898,24 +898,29 @@ function Main(props: { at: Route; me: Me }) {
     case "manage":
       return <ManagePage at={at} />;
     default:
-      return <Home />;
+      return <Home repo={at.page === "home" ? at.repo : undefined} />;
   }
 }
 
-/** 会话页没选中会话：宽屏上接着显示一个（同电脑版）；一个会话都没有才是终端图标和「新建会话」。 */
-function Home() {
+/**
+ * 会话页没选中会话：宽屏上接着显示一个（同电脑版）；一个会话都没有才是终端图标和「新建会话」。`repo`：
+ * 停在一个没有会话的仓库上（它最后一个会话刚结束），写「此仓库暂无会话」，新建时先填它。
+ */
+function Home(props: { repo?: string }) {
   const live = link.value.phase === "live";
-  const pick = live && !narrow.value ? pickSession() : null;
+  const pick = live && !narrow.value && !props.repo ? pickSession() : null;
   useEffect(() => {
     if (pick) go(`/s/${encodeURIComponent(pick)}`, true);
   }, [pick]);
   if (pick) return null;
+  const repo = props.repo;
   return (
     <div class="empty home">
       {live && (
         <div class="hnew">
           <Icon name="term" />
-          <button class="btn pri" onClick={() => go("/new")}>
+          {repo && <span class="hnote">{t("此仓库暂无会话")}</span>}
+          <button class="btn pri" onClick={() => go(repo ? `/new?${new URLSearchParams({ dir: repo })}` : "/new")}>
             <Icon name="plus" />
             {t("新建会话")}
           </button>
