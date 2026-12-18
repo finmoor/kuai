@@ -315,8 +315,21 @@ fn 没登录只看得到登录页要的() {
 fn 别的名字解析过来的请求不理() {
     let host = host();
     let head = format!("GET /api/me HTTP/1.1\r\nHost: evil.example:{}", host.port);
-    assert_eq!(host.send(&head, "").status, 403);
+    let reply = host.send(&head, "");
+    assert_eq!((reply.status, reply.body.as_str()), (403, "Forbidden"));
     assert_eq!(host.send("GET /api/me HTTP/1.1", "").status, 403);
+    // 打开网页的：说怎么填外部地址（多是反向代理没填）
+    let head = format!("GET / HTTP/1.1\r\nHost: kuai.lan:{}", host.port);
+    let reply = host.send(&head, "");
+    assert_eq!(reply.status, 403);
+    let want = format!("--origin https://kuai.lan:{}", host.port);
+    assert!(reply.body.contains(&want), "{}", reply.body);
+    let reply = host.send("GET / HTTP/1.1\r\nHost: <b>", "");
+    assert!(
+        reply.body.contains("https://kuai.example.com"),
+        "{}",
+        reply.body
+    );
     for name in ["127.0.0.1", "[::1]", "LOCALHOST"] {
         let head = format!("GET /api/me HTTP/1.1\r\nHost: {name}:{}", host.port);
         assert_eq!(host.send(&head, "").status, 401, "{name}");

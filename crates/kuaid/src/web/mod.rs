@@ -299,10 +299,15 @@ impl Web {
 
     fn respond(&self, request: &Request) -> Outcome {
         let origin = self.auth.settings().origin;
-        if !self.host_allowed(request, &origin) {
-            return Outcome::Reply(text(403, "Forbidden"));
-        }
         let get = matches!(request.method.as_str(), "GET" | "HEAD");
+        if !self.host_allowed(request, &origin) {
+            // 打开网页的（多是反向代理没填外部地址）：说一句怎么填；接口照旧
+            let page = get && request.path != "/ws" && !request.path.starts_with("/api/");
+            return Outcome::Reply(match page {
+                true => text(403, &unlisted_host(request.header("host"))),
+                false => text(403, "Forbidden"),
+            });
+        }
         match (request.method.as_str(), request.path.as_str()) {
             ("GET", "/ws") => self.upgrade(request, &origin),
             ("GET", "/api/me") => Outcome::Reply(self.me(request)),
@@ -459,6 +464,21 @@ fn loopback(host: &str) -> bool {
         None => host.split(':').next(),
     };
     matches!(name, Some("localhost" | "127.0.0.1" | "::1"))
+}
+
+/// `Host` 不是本机也不是外部地址时给打开网页的人看的：经反向代理来的要在主机上填外部地址。
+fn unlisted_host(host: Option<&str>) -> String {
+    let host = host
+        .filter(|host| {
+            !host.is_empty()
+                && (host.chars()).all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c))
+        })
+        .unwrap_or("kuai.example.com");
+    fr_core::tf!(
+        "未登记的地址。经反向代理访问时，请在主机上运行：kuai web enable --origin https://{host}",
+        host
+    )
+    .to_string()
 }
 
 fn text(status: u16, body: &str) -> Response {
