@@ -413,6 +413,8 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
   const [multi, setMulti] = useState<string[]>([]);
   const box = useRef<HTMLDivElement>(null);
   const cursor = useRef<string | undefined>(undefined);
+  /** 读到的行数（`rows` 要等重画才变，接着读的时候看这个） */
+  const count = useRef(0);
   const round = useRef(0);
   const want = useRef<number | null>(null);
   const now = head.value;
@@ -457,6 +459,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
       if (turn !== round.current) return;
       const got = JSON.parse(mine.log_page(JSON.stringify(page))) as LogPage;
       cursor.current = got.next_cursor;
+      count.current = reset ? got.rows.length : count.current + got.rows.length;
       setRows((old) => (reset ? got.rows : [...old, ...got.rows]));
       setLanes(got.lanes);
       setTotal(got.total);
@@ -468,6 +471,15 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
       setError(tf("读取提交历史失败：{err}", { err: reason(err) }));
     } finally {
       if (turn === round.current) setLoading(false);
+    }
+  };
+
+  /** 读到第 `index` 行：一次最多读 5000 个，不够接着读。 */
+  const loadTo = async (index: number): Promise<void> => {
+    while (count.current <= index && cursor.current) {
+      const before = count.current;
+      await load(false, index - before + 50);
+      if (count.current === before) return;
     }
   };
 
@@ -513,7 +525,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
       .then(async (found) => {
         if (gone || found.row === null) return;
         want.current = found.row;
-        if (found.row >= rows.length) await load(false, found.row - rows.length + 50);
+        if (found.row >= rows.length) await loadTo(found.row);
       })
       .catch(() => undefined);
     return () => {
@@ -527,7 +539,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
 
   const pick = (row: LogRow) => go(file ? fileHistoryUrl(path, file, row.id) : gitUrl(path, `/commit/${row.id}`), !!props.commit);
   const jump = async (index: number) => {
-    if (index >= rows.length) await load(false, index - rows.length + 50);
+    if (index >= rows.length) await loadTo(index);
     want.current = index;
     setRows((old) => {
       const row = old[index];
