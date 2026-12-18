@@ -45,8 +45,14 @@ interface Group {
 interface Page {
   key: string;
   title: string;
+  /** 左栏这一页的图标（同电脑版 settings_page.rs） */
+  icon: string;
   groups: Group[];
 }
+
+/** 左栏点了哪一组（这一页里的；点页名时清掉）、收起了哪几页 */
+const pickedGroup = signal<string | null>(null);
+const shutPages = signal<ReadonlySet<string>>(new Set());
 
 function pages(me: Me): Page[] {
   const shook = handshake();
@@ -58,6 +64,7 @@ function pages(me: Me): Page[] {
   return [
     {
       key: "general",
+      icon: "sliders",
       title: t("常规"),
       groups: [
         {
@@ -98,6 +105,7 @@ function pages(me: Me): Page[] {
     },
     {
       key: "appearance",
+      icon: "palette",
       title: t("外观"),
       groups: [
         {
@@ -121,6 +129,7 @@ function pages(me: Me): Page[] {
     },
     {
       key: "terminal",
+      icon: "term",
       title: t("终端"),
       groups: [
         {
@@ -216,6 +225,7 @@ function pages(me: Me): Page[] {
     },
     {
       key: "browser",
+      icon: "globe",
       title: t("此浏览器"),
       groups: [
         {
@@ -251,6 +261,7 @@ function pages(me: Me): Page[] {
     },
     {
       key: "about",
+      icon: "info",
       title: t("关于"),
       groups: [
         {
@@ -320,42 +331,78 @@ function current(all: Page[]): Page {
   return all.find((page) => page.key === key) ?? all[0];
 }
 
-/** 左栏：搜索和分页树（各页下面是它的分组，点了滚到那一组）。 */
+/** 左栏（同电脑版 gpui 的 Settings 侧栏）：搜索框，分页树（页名带图标、能收起，下面是它的分组，点了滚到那一组）。 */
 export function SettingsSide(props: { me: Me }) {
   void lang.value;
   const all = pages(props.me);
   const now = current(all);
   const needle = query.value.trim().toLowerCase();
+  const scrollTo = (page: Page, group: Group) => {
+    query.value = "";
+    pickedGroup.value = group.title;
+    go(`/settings/${page.key}`);
+    requestAnimationFrame(() => document.getElementById(`set-${page.key}-${group.title}`)?.scrollIntoView({ block: "start" }));
+  };
   return (
     <div class="side setside">
-      <div class="sbody">
-        <label class="gfilter">
+      <div class="st-head">
+        <label class="st-search">
           <Icon name="search" />
-          <input type="text" placeholder={t("搜索…")} value={query.value} spellcheck={false} onInput={(event) => (query.value = event.currentTarget.value)} />
+          <input
+            type="text"
+            placeholder={t("搜索…")}
+            value={query.value}
+            spellcheck={false}
+            onInput={(event) => (query.value = event.currentTarget.value)}
+            onKeyDown={(event) => event.key === "Escape" && query.value && (event.stopPropagation(), (query.value = ""))}
+          />
         </label>
+      </div>
+      <div class="sbody st-tree">
         {all.map((page) => {
-          const groups = needle ? matched(page, needle) : page.groups;
-          if (needle && groups.length === 0) return null;
+          const groups = (needle ? matched(page, needle) : page.groups).filter((group) => group.title !== page.title);
+          if (needle && matched(page, needle).length === 0) return null;
+          const subs = groups.length > 1;
+          const open = subs && (needle !== "" || !shutPages.value.has(page.key));
+          const here = !needle && page.key === now.key;
           return (
             <div key={page.key}>
-              <button class={`nr ${!needle && page.key === now.key ? "on" : ""}`} onClick={() => ((query.value = ""), go(`/settings/${page.key}`))}>
-                {page.title}
-              </button>
-              {groups
-                .filter((group) => group.title !== page.title)
-                .map((group) => (
+              <div
+                class={`st-pg ${here && (!pickedGroup.value || !subs) ? "on" : ""}`}
+                role="button"
+                onClick={() => {
+                  query.value = "";
+                  pickedGroup.value = null;
+                  if (shutPages.value.has(page.key)) shutPages.value = new Set([...shutPages.value].filter((key) => key !== page.key));
+                  go(`/settings/${page.key}`);
+                }}
+              >
+                <Icon name={page.icon} />
+                <span class="st-t">{page.title}</span>
+                {subs && (
                   <button
-                    key={group.title}
-                    class="nr sub"
-                    onClick={() => {
-                      query.value = "";
-                      go(`/settings/${page.key}`);
-                      requestAnimationFrame(() => document.getElementById(`set-${page.key}-${group.title}`)?.scrollIntoView({ block: "start" }));
+                    class="st-car"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      const next = new Set(shutPages.value);
+                      if (open) next.add(page.key);
+                      else next.delete(page.key);
+                      shutPages.value = next;
                     }}
                   >
-                    {group.title}
+                    <Icon name={open ? "down" : "right"} />
                   </button>
-                ))}
+                )}
+              </div>
+              {open && (
+                <div class="st-subs">
+                  {groups.map((group) => (
+                    <button key={group.title} class={`st-sub ${here && pickedGroup.value === group.title ? "on" : ""}`} onClick={() => scrollTo(page, group)}>
+                      {group.title}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           );
         })}
@@ -386,22 +433,24 @@ export function SettingsPage(props: { me: Me }) {
             {narrow.value && <Back to="/settings" />}
             {page.title}
           </h2>
-          {groups.map((group) => (
-            <div key={group.title} id={`set-${page.key}-${group.title}`}>
-              {group.title !== page.title && <h5>{group.title}</h5>}
-              <div class="grp-c">
-                {group.items.map((item) => (
-                  <div key={item.label} class="it">
-                    <div class="tx">
-                      {item.label}
-                      {item.note && <span>{item.note}</span>}
+          <div class="st-groups">
+            {groups.map((group) => (
+              <div key={group.title} class="st-grp" id={`set-${page.key}-${group.title}`}>
+                {group.title !== page.title && <h5>{group.title}</h5>}
+                <div class="st-box">
+                  {group.items.map((item) => (
+                    <div key={item.label} class="st-it">
+                      <div class="tx">
+                        {item.label}
+                        {item.note && <span>{item.note}</span>}
+                      </div>
+                      {item.control()}
                     </div>
-                    {item.control()}
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
       ))}
     </div>

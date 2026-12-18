@@ -458,17 +458,42 @@ textarea.field::placeholder { color: var(--dim); }
 .tempty small { font-size: 12px; }
 
 /* 设置（同电脑版）：左栏分页树，右边一页 */
-.setside .gfilter { margin: 0 0 8px; }
-.setside .nr.sub { height: 30px; padding-left: 26px; font-size: 13px; color: var(--mute); }
-.setside .nr.sub:hover { color: var(--fg); }
-.setpg { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 32px 60px; }
-.setpage { max-width: 760px; }
-.setpage + .setpage { margin-top: 28px; }
-.setpage h2 { margin: 0 0 14px; font-size: 20px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
-.setpage h5 { margin: 22px 0 8px; font-size: 12.5px; font-weight: 500; color: var(--mute); }
-.setpage .it .tx { font-size: 14px; }
+/* 设置（同电脑版 gpui 的 Settings）：左栏 224 宽，搜索框 32 高；页名 28 高带图标、能收起，选中垫侧栏选中色；
+   分组挂在一条竖线右边（左 14、线后 10、间隔 4）；右边页头 16 内距、底下一条线，各组外 16、描边框 16 内距 */
+@media (min-width: 761px) { .side.setside { width: 224px; } }
+.st-head { padding: 12px 12px 0; flex: none; }
+.st-search { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border: 1px solid var(--input); border-radius: 6px; color: var(--mute); }
+.st-search svg { width: 16px; height: 16px; flex: none; }
+.st-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--fg); font: 14px var(--ui); }
+.st-search:focus-within { border-color: var(--acc); }
+.sbody.st-tree { padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.st-pg { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 4px 0 8px; border-radius: 6px; font-size: 14px; color: var(--fg); cursor: pointer; }
+.st-pg > svg { width: 16px; height: 16px; flex: none; }
+.st-pg .st-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-pg:hover { background: color-mix(in srgb, var(--sel-side) 80%, transparent); }
+.st-pg.on { background: var(--sel-side); font-weight: 500; }
+.st-car { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; color: var(--fg); flex: none; }
+.st-car:hover { background: var(--hover); }
+.st-car svg { width: 16px; height: 16px; }
+.st-subs { display: flex; flex-direction: column; gap: 4px; margin: 0 0 0 14px; padding: 2px 0 2px 10px; border-left: 1px solid var(--line); }
+.st-sub { display: flex; align-items: center; height: 28px; padding: 0 8px; border-radius: 6px; font-size: 14px; color: var(--fg); text-align: left; }
+.st-sub:hover { background: color-mix(in srgb, var(--sel-side) 80%, transparent); }
+.st-sub.on { background: var(--sel-side); font-weight: 500; }
+.setpg { flex: 1; min-height: 0; overflow-y: auto; container-type: inline-size; }
+.setpage + .setpage { border-top: 1px solid var(--line); }
+.setpage h2 { position: sticky; top: 0; z-index: 1; margin: 0; padding: 16px; display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 600; background: var(--main); border-bottom: 1px solid var(--line); }
+.st-groups { padding-bottom: 24px; }
+.st-grp { padding: 16px; }
+.st-grp h5 { margin: 0 0 12px; font-size: 16px; font-weight: 400; line-height: 1.25; color: var(--mute); }
+.st-box { display: flex; flex-direction: column; gap: 16px; padding: 16px; border: 1px solid var(--line); border-radius: 6px; }
+.st-it { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.st-it .tx { flex: 1; min-width: 0; font-size: 14px; color: var(--fg); }
+.st-it .tx span { display: block; margin-top: 4px; font-size: 14px; color: var(--mute); }
+.st-it .v { font: 13px var(--mono); color: var(--mute); }
 .setpage input.field { width: 250px; }
-@media (max-width: 760px) { .setpg { padding: 12px 14px 40px; } .setpage input.field { width: 150px; min-width: 0; } }
+.setpage select.field, .setpage .field { height: 32px; border-radius: 6px; border-color: var(--input); background: transparent; font-size: 14px; }
+/* 内容区窄到 480 以下：说明在上、控件在下（同电脑版 STACKED_LAYOUT_MAX_WIDTH） */
+@container (max-width: 480px) { .st-it { flex-direction: column; align-items: stretch; } .setpage input.field { width: 100%; min-width: 0; } }
 /* 确认框里「会怎样」的几行（同电脑版 rows_box） */
 .impact { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 2px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
 .impact .imp-row { display: flex; align-items: flex-start; gap: 8px; font-size: 13.5px; line-height: 1.5; }
