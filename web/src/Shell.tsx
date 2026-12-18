@@ -13,7 +13,7 @@ import { t, tf } from "./i18n";
 import { NewPage } from "./New";
 import { announce, badge, type WaitingRow } from "./notify";
 import { RepoTabs } from "./RepoTabs";
-import { pickSession, rememberSession, renaming } from "./sessionMenu";
+import { goneTo, pickSession, rememberSession, renaming } from "./sessionMenu";
 import { SessionDetails } from "./SessionDetails";
 import { SessionList } from "./SideList";
 import { gitUrl, nameOf, pathOf } from "./gitState";
@@ -784,14 +784,24 @@ export function ProgramIcon(props: { icon: string; color: string }) {
   );
 }
 
+/** 看着的会话没了：刚才看着的去旁边那一个，别的（打开的链接）写一句。 */
+function Gone(props: { id: string; live: boolean }) {
+  const next = props.live ? goneTo(props.id) : undefined;
+  useEffect(() => {
+    if (next) go(next, true);
+  }, [next]);
+  return <div class="empty">{props.live && !next ? t("会话已结束") : ""}</div>;
+}
+
 function Main(props: { at: Route; me: Me }) {
   const at = props.at;
   switch (at.page) {
     case "session": {
       const row = rowOf(at.id);
       if (!row) {
-        // 列表还没到，或者这个会话已经结束了
-        return <div class="empty">{link.value.phase === "live" && core() ? t("会话已结束") : ""}</div>;
+        // 列表还没到，或者这个会话已经结束了：刚才看着的去旁边那一个（同电脑版）
+        const live = link.value.phase === "live" && !!core();
+        return <Gone id={at.id} live={live} />;
       }
       rememberSession(row.id);
       if (row.chat) {
