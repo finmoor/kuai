@@ -281,6 +281,23 @@ impl Board {
         }
     }
 
+    /// 新建页「新工作树」下面那一行（同电脑版 `new_form`）：建在哪、准备什么、拷哪些文件。
+    pub fn place_note(&self, repo: &str, branch: &str) -> String {
+        let setup = self.store().worktree_of(repo, self.windows());
+        let path = match setup.dir.is_empty() {
+            true => fr_core::worktree::default_path(repo, branch),
+            false => fr_core::worktree::in_dir(&setup.dir, branch),
+        };
+        let mut notes = vec![tf!("位置 {path}", path)];
+        if !setup.prep.is_empty() {
+            notes.push(tf!("准备：{command}", command = setup.prep.as_str()));
+        }
+        if !setup.copy.is_empty() {
+            notes.push(tf!("复制：{files}", files = setup.copy.join(tr("、"))));
+        }
+        notes.join(" · ")
+    }
+
     /// 保存工作树设置。`after`：只改「会话结束后」（点了马上存，没保存的字不带上）。
     pub fn worktree_save(&self, path: &str, typed: WorktreeSetup, after_only: bool) -> Vec<Op> {
         let stored = self.store().worktree_of(path, self.windows());

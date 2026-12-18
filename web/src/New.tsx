@@ -12,7 +12,7 @@ import { statusOf } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { PresetIcon, type IconView } from "./ManagePresets";
-import { call, core, go, hostName, keyed, listed, listedKeys, open, see, termSize, tick, type Call, type Tool } from "./state";
+import { call, can, core, go, hostName, keyed, listed, listedKeys, open, see, termSize, tick, type Call, type Tool } from "./state";
 import { TokenMenuView, useTokenMenu } from "./tokenMenu";
 import { autofocus, Dialog, fail, Popup, reason } from "./ui";
 
@@ -167,6 +167,12 @@ export function NewPage(props: { dir?: string }) {
   const [picked, setPreset] = useState<string | null>(remembered ? saved.preset : null);
   const preset = picked ?? "";
   const [dir, setDir] = useState(props.dir ?? saved.dir);
+  // 在哪里工作（同电脑版 session_place.rs）：当前目录、新工作树（分支、基于）、已有的工作树；换了仓库回到当前目录
+  const [spot, setSpot] = useState<Spot>({ kind: "here" });
+  const [branchTyped, setBranchTyped] = useState("");
+  const [base, setBase] = useState<"head" | "remote">("head");
+  const branchDefault = useMemo(defaultBranch, []);
+  useEffect(() => setSpot({ kind: "here" }), [dir]);
   const [chatPicks, setChatPicks] = useState(saved.chatPicks);
   const [termPicks, setTermPicks] = useState(saved.termPicks);
   const [reload, setReload] = useState(0);
@@ -241,16 +247,17 @@ export function NewPage(props: { dir?: string }) {
     if (busy || !host) return;
     setBusy(true);
     try {
-      let where = dir;
+      let where = spot.kind === "tree" ? spot.path : dir;
       if (!where) {
         const ask = JSON.parse(host.dir_ask(preset)) as Call;
         where = (await call<{ path: string }>(ask.method, ask.params)).path;
       }
       const said = takesText ? text.trim() : "";
       const ready = takesText && drafts.length > 0 ? await prepare(drafts, said, asChat) : { text: said, images: [] };
+      const worktree = spot.kind === "new" ? { branch: branchTyped.trim() || branchDefault, base } : undefined;
       const request = asChat
-        ? { chat: true, preset, ...now.send, text: ready.text, images: ready.images }
-        : { chat: false, preset, model: takesModel ? pick.model : "", effort: takesModel ? pick.effort : "", mode: "", tier: "", text: ready.text, images: [] };
+        ? { chat: true, preset, ...now.send, text: ready.text, images: ready.images, worktree }
+        : { chat: false, preset, model: takesModel ? pick.model : "", effort: takesModel ? pick.effort : "", mode: "", tier: "", text: ready.text, images: [], worktree };
       const { cols, rows } = termSize();
       const what = JSON.parse(host.start(JSON.stringify(request), where, await listedKeys(), cols, rows)) as Call;
       const id = await open(stampCall(what));
@@ -453,14 +460,28 @@ export function NewPage(props: { dir?: string }) {
             {repo ? repo.name : dir ? baseName(dir) : t("临时会话")}
             <Icon name="down" class="cv" />
           </button>
-          {repo
-            ? branch && (
-                <span class="ns-tail">
-                  <Icon name="branch" />
-                  {branch}
-                </span>
-              )
-            : <span class="ns-tail">{dir || t("主机临时目录")}</span>}
+          {repo && can("worktree") ? (
+            <PlacePick
+              repo={repo.path}
+              branch={branch ?? ""}
+              spot={spot}
+              onSpot={setSpot}
+              typed={branchTyped}
+              onTyped={setBranchTyped}
+              branchDefault={branchDefault}
+              base={base}
+              onBase={setBase}
+            />
+          ) : repo ? (
+            branch && (
+              <span class="ns-tail">
+                <Icon name="branch" />
+                {branch}
+              </span>
+            )
+          ) : (
+            <span class="ns-tail">{dir || t("主机临时目录")}</span>
+          )}
         </div>
       </div>
       {dialog === "repo" && (
@@ -813,3 +834,171 @@ function RepoPick(props: { dir: string; onPick: (dir: string) => void; onOther: 
     </Dialog>
   );
 }
+
+/** 会话开在哪：仓库的目录、新工作树、已有的工作树的目录。 */
+type Spot = { kind: "here" } | { kind: "new" } | { kind: "tree"; path: string; branch: string };
+
+/** 新工作树默认的分支名：`kuai/月日-时分`（同电脑版 `default_branch`）。 */
+function defaultBranch(): string {
+  const now = new Date();
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `kuai/${two(now.getMonth() + 1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}`;
+}
+
+/** 目录的最后一段（工作树没有分支时写它）。 */
+const shortDir = (path: string) => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? path;
+
+/** 一个已有的工作树（核心 `manage::WorktreeRow`）。 */
+interface TreeRow {
+  path: string;
+  open: string;
+  branch: string;
+  state: string;
+}
+
+/** 仓库后面的「在哪里工作」（同电脑版 `render_place`）：平时写分支，选了新工作树写「新工作树 分支名」；
+ *  点开 380 宽的弹层选当前目录、新工作树（分支、基于、建在哪）、已有的工作树。 */
+function PlacePick(props: {
+  repo: string;
+  branch: string;
+  spot: Spot;
+  onSpot: (spot: Spot) => void;
+  typed: string;
+  onTyped: (text: string) => void;
+  branchDefault: string;
+  base: "head" | "remote";
+  onBase: (base: "head" | "remote") => void;
+}) {
+  const { spot } = props;
+  const name = props.typed.trim() || props.branchDefault;
+  const content =
+    spot.kind === "new" ? (
+      <>
+        <Icon name="plus" />
+        {t("新工作树")}
+        <span class="ns-mono">{name}</span>
+      </>
+    ) : spot.kind === "tree" ? (
+      <>
+        <Icon name="gitBranch" />
+        {spot.branch || shortDir(spot.path)}
+      </>
+    ) : (
+      <>
+        <Icon name="gitBranch" />
+        {props.branch || t("当前目录")}
+      </>
+    );
+  // 下面放不下（窗口矮）时往上弹
+  const [up, setUp] = useState(false);
+  return (
+    <Popup
+      align="left"
+      up={up}
+      class="pick ns-place"
+      button={(open, toggle) => (
+        <button
+          class={`ns-tail ns-placec ${open ? "open" : ""} ${spot.kind === "new" ? "marked" : ""}`}
+          onClick={(event) => {
+            setUp(window.innerHeight - event.currentTarget.getBoundingClientRect().bottom < 440);
+            toggle();
+          }}
+        >
+          {content}
+          <Icon name="down" class="cv" />
+        </button>
+      )}
+    >
+      {(close) => <PlaceMenu {...props} close={close} />}
+    </Popup>
+  );
+}
+
+function PlaceMenu(props: Parameters<typeof PlacePick>[0] & { close: () => void }) {
+  const { spot } = props;
+  const host = core();
+  const [trees, setTrees] = useState<TreeRow[]>([]);
+  // 打开时读仓库的工作树
+  useEffect(() => {
+    let gone = false;
+    call<{ items: unknown[] }>("worktree.list", { repo: props.repo }).then(
+      (got) => {
+        if (gone || !host) return;
+        const rows = JSON.parse(host.worktree_rows(props.repo, JSON.stringify(got.items ?? []))) as TreeRow[];
+        setTrees(rows.filter((row) => row.open));
+      },
+      () => undefined,
+    );
+    return () => {
+      gone = true;
+    };
+  }, [props.repo]);
+  const name = props.typed.trim() || props.branchDefault;
+  const pick = (next: Spot) => {
+    props.onSpot(next);
+    if (next.kind !== "new") props.close();
+  };
+  const here = spot.kind === "here";
+  const fresh = spot.kind === "new";
+  return (
+    <div class="ns-placem">
+      <div class="colh">{t("位置")}</div>
+      <div class="plist">
+        <button class={`prow ${here ? "on" : ""}`} onClick={() => pick({ kind: "here" })}>
+          <Icon name="gitBranch" class="ns-ti" />
+          {t("当前目录")}
+          {props.branch && <span class="ns-tag">{props.branch}</span>}
+          {here && <Icon name="check" class="pck" />}
+        </button>
+        <button class={`prow ${fresh ? "on" : ""}`} onClick={() => pick({ kind: "new" })}>
+          <Icon name="plus" class="ns-ti" />
+          {t("新工作树")}
+          {fresh && <Icon name="check" class="pck" />}
+        </button>
+        {fresh && (
+          <div class="ns-newtree">
+            <div class="ns-lb">{t("分支")}</div>
+            <input
+              class="field"
+              ref={autofocus}
+              value={props.typed}
+              placeholder={tf("留空使用 {value}", { value: props.branchDefault })}
+              spellcheck={false}
+              onInput={(event) => props.onTyped(event.currentTarget.value)}
+              onKeyDown={(event) => event.key === "Enter" && props.close()}
+            />
+            <div class="ns-lb top">{t("基于")}</div>
+            {(["head", "remote"] as const).map((one) => (
+              <button key={one} class="ns-radio" role="radio" aria-checked={props.base === one} onClick={() => props.onBase(one)}>
+                <i class={props.base === one ? "on" : ""} />
+                {one === "head" ? t("仓库检出的提交") : t("远程默认分支的最新提交（先获取）")}
+              </button>
+            ))}
+            <div class="ns-pnote">{host?.place_note(props.repo, name)}</div>
+          </div>
+        )}
+      </div>
+      {trees.length > 0 && (
+        <>
+          <div class="colh ns-colt">{t("现有工作树")}</div>
+          <div class="plist ns-trees">
+            {trees.map((tree) => {
+              const on = spot.kind === "tree" && sameDir(spot.path, tree.path);
+              const label = tree.branch && !tree.branch.startsWith("（") ? tree.branch : shortDir(tree.path);
+              return (
+                <button key={tree.path} class={`prow ${on ? "on" : ""}`} title={tree.path} onClick={() => pick({ kind: "tree", path: tree.open, branch: label })}>
+                  <Icon name="gitBranch" class="ns-ti" />
+                  <span class="ns-cut">{label}</span>
+                  {tree.state && <span class="ns-tag">{tree.state}</span>}
+                  {on && <Icon name="check" class="pck" />}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+const sameDir = (a: string, b: string) => a.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() === b.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();

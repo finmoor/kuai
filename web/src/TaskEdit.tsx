@@ -694,7 +694,7 @@ function More(props: { draft: Draft; look: Look; open: boolean; onToggle: () => 
           t("较早的会话将结束，仅保留最终画面。"),
         )}
       {row(
-        t("通知"),
+        t("通知|选项"),
         <Check on={draft.notify_done} onChange={(on) => set({ notify_done: on })}>
           {t("完成时通知")}
         </Check>,

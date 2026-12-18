@@ -59,6 +59,7 @@ import {
 import { TasksPage } from "./Tasks";
 import { focusTerm, TermView } from "./Term";
 import { ContextMenu, menu, Modal, Notice, Sash, useSize } from "./ui";
+import { WorktreeAsk } from "./worktreeAsk";
 
 export function Shell(props: { me: Me }) {
   const at = route.value;
@@ -170,6 +171,7 @@ export function Shell(props: { me: Me }) {
       </div>
       <CommandPaletteRoot />
       <Modal />
+      <WorktreeAsk />
       <ContextMenu />
       <Notice />
     </>
