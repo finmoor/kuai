@@ -1,7 +1,7 @@
 // 「新建终端」菜单（同电脑版 fr-ui/src/presets.rs 的 menu）：只开 shell、各个预设、在新终端继续上次对话、
 // 运行命令、管理预设。
 import { t, tf } from "./i18n";
-import { toolIcon } from "./Shell";
+import { PresetIcon, type IconView } from "./ManagePresets";
 import { call, core, go, listed, listedKeys, open, see, termSize, type Call, type Tool } from "./state";
 import { attempt, fail, form, reason, type MenuEntry } from "./ui";
 
@@ -9,6 +9,7 @@ interface PresetView {
   id: string;
   name: string;
   tool: Tool;
+  icon: IconView;
 }
 interface TermChoices {
   presets: PresetView[];
@@ -61,19 +62,22 @@ async function runCommand(dir: string, place: string): Promise<void> {
 export function termMenu(dir: string, place: string): MenuEntry[] {
   const host = core();
   const choices: TermChoices = host ? (JSON.parse(host.term_choices()) as TermChoices) : { presets: [], resumable: [], default: "" };
+  // 预设照它自己的图标、颜色画（同电脑版 `menu_row`）
+  const row = (preset: PresetView, what: string): MenuEntry => ({
+    text: preset.name,
+    lead: <PresetIcon icon={preset.icon} />,
+    run: () => void startTerm(dir, `${what}:${preset.id}`),
+  });
   const items: MenuEntry[] = [
     { text: t("终端"), icon: "term", run: () => void startTerm(dir, "") },
-    ...choices.presets.map((preset) => ({
-      text: preset.name,
-      icon: toolIcon(preset.tool).name,
-      run: () => void startTerm(dir, `preset:${preset.id}`),
-    })),
+    ...choices.presets.map((preset) => row(preset, "preset")),
   ];
+  // 继续上次的对话是一个子菜单（同电脑版）
   if (choices.resumable.length > 0) {
-    items.push({ sep: true }, { text: t("在新终端继续上次对话"), head: true });
-    for (const preset of choices.resumable) {
-      items.push({ text: preset.name, icon: toolIcon(preset.tool).name, sub: true, run: () => void startTerm(dir, `resume:${preset.id}`) });
-    }
+    items.push(
+      { sep: true },
+      { text: t("在新终端继续上次对话"), icon: "undo", children: choices.resumable.map((preset) => row(preset, "resume")) },
+    );
   }
   items.push(
     { sep: true },

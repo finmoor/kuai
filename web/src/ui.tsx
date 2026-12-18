@@ -1,7 +1,7 @@
 // 到处用的小件：对话框（确认、输入）、出错时的一条提示、点外面就收起的菜单。
 import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ApiError, Disconnected } from "./conn";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -649,7 +649,7 @@ function flatten(items: MenuEntry[]): MenuEntry[] {
   return items.flatMap((item) =>
     "sep" in item || !item.children
       ? [item]
-      : [{ text: item.text, head: true } as MenuEntry, ...item.children.map((child) => ("sep" in child ? child : { ...child, sub: true }))],
+      : [{ text: item.text, head: true } as MenuEntry, ...flatten(item.children).map((child) => ("sep" in child || child.head ? child : { ...child, sub: true }))],
   );
 }
 
@@ -708,19 +708,63 @@ function fit(el: HTMLElement, x: number, y: number, flip?: number): { left: numb
   };
 }
 
-export function ContextMenu() {
-  const now = context.value;
-  const wrap = useRef<HTMLDivElement>(null);
+/** 菜单的大小限制（最窄、最高）。 */
+function sized(size?: MenuSize) {
+  return {
+    ...(size?.min ? { minWidth: `${size.min}px` } : {}),
+    ...(size?.max ? { maxHeight: `min(${size.max}px, calc(100vh - 16px))`, overflowY: "auto" as const } : {}),
+  };
+}
+
+/** 一层菜单和它弹出的下一层（同电脑版：子菜单里还能再有子菜单）。`at` 是这层贴在哪：
+ *  顶层贴着点的位置，子菜单贴着打开它的那一行。 */
+function MenuLevel(props: { items: MenuEntry[]; close: () => void; size?: MenuSize; at: { x: number; y: number; end?: boolean } | DOMRect }) {
   const box = useRef<HTMLDivElement>(null);
-  const subBox = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
   // 弹出的子菜单：第几项的，贴着那一行
   const [sub, setSub] = useState<{ index: number; row: DOMRect } | null>(null);
-  const [subPlace, setSubPlace] = useState<{ left: number; top: number } | null>(null);
-  const close = () => (context.value = null);
+  const at = props.at;
+  const start = at instanceof DOMRect ? { x: at.right - 2, y: at.top - 7 } : at;
+  // 画出来以后量一下，放不下的往回挪
   useEffect(() => {
     setPlace(null);
     setSub(null);
+    const el = box.current;
+    if (!el) return;
+    if (at instanceof DOMRect) setPlace(fit(el, at.right - 2, at.top - 7, at.left + 2));
+    else setPlace(fit(el, at.end ? at.x - el.getBoundingClientRect().width : at.x, at.y));
+  }, [at, props.items]);
+  const icons = props.items.some((item) => !("sep" in item) && (item.icon || item.lead));
+  const opened = sub ? props.items[sub.index] : undefined;
+  const children = opened && !("sep" in opened) ? opened.children : undefined;
+  return (
+    <>
+      <div
+        class={`pop rmenu ${icons ? "" : "flat"}`}
+        ref={box}
+        style={{ left: `${place?.left ?? start.x}px`, top: `${place?.top ?? start.y}px`, visibility: place ? "visible" : "hidden", ...sized(props.size) }}
+      >
+        <MenuRows
+          items={props.items}
+          close={props.close}
+          open={children ? sub?.index : undefined}
+          hover={(index, row) => {
+            const item = props.items[index];
+            if (sub?.index === index) return;
+            setSub(!("sep" in item) && item.children ? { index, row: row.getBoundingClientRect() } : null);
+          }}
+        />
+      </div>
+      {children && sub && <MenuLevel items={children} close={props.close} size={opened && !("sep" in opened) ? opened.size : undefined} at={sub.row} />}
+    </>
+  );
+}
+
+export function ContextMenu() {
+  const now = context.value;
+  const wrap = useRef<HTMLDivElement>(null);
+  const close = () => (context.value = null);
+  useEffect(() => {
     if (!now) return;
     const down = (event: Event) => {
       if (!wrap.current?.contains(event.target as Node)) close();
@@ -737,55 +781,15 @@ export function ContextMenu() {
       window.removeEventListener("blur", close);
     };
   }, [now]);
-  // 画出来以后量一下，放不下的往回挪
-  useEffect(() => {
-    if (now && box.current) setPlace(fit(box.current, now.size?.end ? now.x - box.current.getBoundingClientRect().width : now.x, now.y));
-  }, [now]);
-  useEffect(() => {
-    setSubPlace(null);
-    if (sub && subBox.current) setSubPlace(fit(subBox.current, sub.row.right - 2, sub.row.top - 7, sub.row.left + 2));
-  }, [sub]);
-  if (!now) return null;
-  const items = inlineSubmenus() ? flatten(now.items) : now.items;
-  const icons = items.some((item) => !("sep" in item) && (item.icon || item.lead));
-  const opened = sub ? items[sub.index] : undefined;
-  const children = opened && !("sep" in opened) ? opened.children : undefined;
-  const sized = (size?: MenuSize) => ({
-    ...(size?.min ? { minWidth: `${size.min}px` } : {}),
-    ...(size?.max ? { maxHeight: `min(${size.max}px, calc(100vh - 16px))`, overflowY: "auto" as const } : {}),
-  });
+  // 同一次弹出只算一回（每画一次都新算，子菜单会一直被收起）
+  const level = useMemo(
+    () => now && { items: inlineSubmenus() ? flatten(now.items) : now.items, at: { x: now.x, y: now.y, end: now.size?.end } },
+    [now],
+  );
+  if (!now || !level) return null;
   return (
     <div ref={wrap} onContextMenu={(event) => event.preventDefault()}>
-      <div
-        class={`pop rmenu ${icons ? "" : "flat"}`}
-        ref={box}
-        style={{ left: `${place?.left ?? now.x}px`, top: `${place?.top ?? now.y}px`, visibility: place ? "visible" : "hidden", ...sized(now.size) }}
-      >
-        <MenuRows
-          items={items}
-          close={close}
-          open={children ? sub?.index : undefined}
-          hover={(index, row) => {
-            const item = items[index];
-            if (sub?.index === index) return;
-            setSub(!("sep" in item) && item.children ? { index, row: row.getBoundingClientRect() } : null);
-          }}
-        />
-      </div>
-      {children && sub && (
-        <div
-          class={`pop rmenu ${children.some((item) => !("sep" in item) && (item.icon || item.lead)) ? "" : "flat"}`}
-          ref={subBox}
-          style={{
-            left: `${subPlace?.left ?? sub.row.right}px`,
-            top: `${subPlace?.top ?? sub.row.top}px`,
-            visibility: subPlace ? "visible" : "hidden",
-            ...sized(opened && !("sep" in opened) ? opened.size : undefined),
-          }}
-        >
-          <MenuRows items={children} close={close} hover={() => undefined} />
-        </div>
-      )}
+      <MenuLevel items={level.items} close={close} size={now.size} at={level.at} />
     </div>
   );
 }
