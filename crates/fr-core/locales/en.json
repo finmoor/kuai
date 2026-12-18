@@ -103,6 +103,7 @@
   "中止克隆": "Abort clone",
   "主机": "Host",
   "主机名、IP 或 ~/.ssh/config 中的别名": "Hostname, IP, or an alias from ~/.ssh/config",
+  "跳板机能访问到的地址，例如内网 IP": "An address the jump host can reach, such as a private IP",
   "主目录": "Home directory",
   "主题": "Theme",
   "从 {remote} 删除…": "Delete from {remote}…",
