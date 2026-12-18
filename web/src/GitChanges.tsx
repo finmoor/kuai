@@ -48,7 +48,7 @@ import { WsNote } from "./GitFileDiff";
 import { connection, generation, go, keyed, narrow, type Call } from "./state";
 import { encodePath } from "./gitHistory";
 import { applyFromClipboard, dropPatch, patchItems, pickPatchFile, type PatchSource } from "./gitPatch";
-import { confirm, form, Item, menu, Popup, say, type MenuEntry } from "./ui";
+import { confirm, form, Item, menu, Popup, Sash, say, useSize, type MenuEntry } from "./ui";
 
 // ---------- 文件列表 ----------
 
@@ -828,6 +828,8 @@ export function ChangesPane() {
   const beat = rtick.value;
   const small = narrow.value;
   const single = singleOn(repoPath.value);
+  /** 文件列表多宽（分隔条拖的，同电脑版 changes_list） */
+  const [listW, setListW, resetListW] = useSize("kuai.git.listW", 346);
   // 窄屏一次一栏：进来先看文件列表
   useEffect(() => {
     if (narrow.value) selected.value = null;
@@ -925,6 +927,7 @@ export function ChangesPane() {
     <div class={`gmain ${pick ? "has-file" : ""}`}>
       <div
         class="gcol"
+        style={small ? undefined : { width: `${listW}px` }}
         onDragOver={(event) => {
           if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
         }}
@@ -1035,6 +1038,7 @@ export function ChangesPane() {
         )}
         <CommitCard />
       </div>
+      {!small && <Sash axis="x" value={listW} min={240} max={720} onChange={setListW} onReset={resetListW} />}
       <FileDiff split={split} toggleSplit={toggleSplit} picked={pickedLines} setPicked={setPickedLines} single={single} />
     </div>
   );

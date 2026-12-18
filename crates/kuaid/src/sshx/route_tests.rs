@@ -126,14 +126,16 @@ fn 配置里自带跳板的不找路() {
 
 #[test]
 fn 连不上的说得清楚() {
-    let refused = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        port
-    };
-    // Windows 上连没在听的端口要重试两秒多才说被拒绝
-    let err = connect("127.0.0.1", refused, 8000).unwrap_err();
+    // 放掉的端口可能马上被并行的别的测试占去：连上了就换一个再试
+    let err = (0..5)
+        .find_map(|_| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            drop(listener);
+            // Windows 上连没在听的端口要重试两秒多才说被拒绝
+            connect("127.0.0.1", port, 8000).err()
+        })
+        .expect("五个放掉的端口都有人在听");
     assert!(format!("{err:#}").contains(tr("连接被拒绝")), "{err:#}");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();

@@ -18,7 +18,7 @@ import { stamp, when } from "./gitTime";
 import { exportPatch, patchItems } from "./gitPatch";
 import { curateOne, curateUnpushed, openCurate, pendingCommits } from "./gitCurate";
 import { connection, generation, go, keyed, narrow } from "./state";
-import { confirm, fail, Item, menu, menuAt, Popup, reason, type MenuEntry } from "./ui";
+import { confirm, fail, Item, menu, menuAt, Popup, reason, Sash, useSize, type MenuEntry } from "./ui";
 import { commitWebItems } from "./gitWeb";
 
 const ROW = 32;
@@ -404,6 +404,11 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
   const [top, setTop] = useState(0);
   const [height, setHeight] = useState(400);
   const [open, setOpen] = useState(localStorage.getItem("kuai.git.detail") !== "0");
+  /** 详情多高（分隔条拖的；没拖过跟着窗口分） */
+  const [savedH, setSavedH, resetSavedH] = useSize("kuai.git.detailH", 0);
+  const detailH = savedH || null;
+  const setDetailH = setSavedH;
+  const resetDetailH = resetSavedH;
   /** 多选着的提交（两个以上才算） */
   const [multi, setMulti] = useState<string[]>([]);
   const box = useRef<HTMLDivElement>(null);
@@ -929,11 +934,17 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
           </button>
         )}
       </div>
-      {picked.length >= 2 ? (
-        <MultiPanel path={path} picked={picked} clear={() => setMulti([])} />
-      ) : (
-        row && (open || narrow.value) && <Detail key={row.id} path={path} row={row} focus={file} older={!!file && (selected + 1 < rows.length || !!cursor.current)} />
+      {/* 提交列表和详情之间的分隔条：拖着调详情多高，双击恢复默认（同电脑版） */}
+      {!narrow.value && (picked.length >= 2 || (row && open)) && (
+        <Sash axis="y" invert value={detailH ?? Math.round(window.innerHeight * 0.45)} min={160} max={Math.max(200, window.innerHeight - 260)} onChange={setDetailH} onReset={resetDetailH} />
       )}
+      <div class="hdetw" style={detailH && !narrow.value ? { flex: `0 0 ${detailH}px` } : undefined}>
+        {picked.length >= 2 ? (
+          <MultiPanel path={path} picked={picked} clear={() => setMulti([])} />
+        ) : (
+          row && (open || narrow.value) && <Detail key={row.id} path={path} row={row} focus={file} older={!!file && (selected + 1 < rows.length || !!cursor.current)} />
+        )}
+      </div>
       {picking && <FilePicker repo={path} onClose={() => setPicking(false)} />}
     </div>
   );

@@ -70,7 +70,7 @@ input { font: inherit; color: inherit; }
 .col2 { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
 
 /* 左栏 */
-.side { width: 272px; flex: none; display: flex; flex-direction: column; background: var(--side); border-right: 1px solid var(--line); min-height: 0; }
+.side { width: var(--side-w, 272px); flex: none; display: flex; flex-direction: column; background: var(--side); border-right: 1px solid var(--line); min-height: 0; }
 .sbody { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 8px 10px; }
 .nr { display: flex; align-items: center; gap: 10px; width: 100%; height: 34px; padding: 0 10px; border-radius: 9px; font-size: 14px; white-space: nowrap; }
 .nr > svg { color: var(--mute); }
@@ -309,3 +309,15 @@ input { font: inherit; color: inherit; }
 .ptab.admin .ax svg { width: 12px; height: 12px; }
 @media (min-width: 761px) { .body.noside > .side { display: none; } }
 @media (max-width: 760px) { .tb .sidet, .tb .nav { display: none; } }
+
+/* 分隔条：拖着调宽高，双击恢复默认 */
+.sash { flex: none; position: relative; z-index: 6; }
+.sash.x { width: 7px; margin: 0 -4px 0 -3px; cursor: col-resize; }
+.sash.y { height: 7px; margin: -3px 0 -4px; cursor: row-resize; }
+.sash::after { content: ""; position: absolute; inset: 0; margin: auto; background: transparent; transition: background .12s; }
+.sash.x::after { width: 2px; }
+.sash.y::after { height: 2px; }
+.sash:hover::after { background: var(--acc); }
+body.sashing-x, body.sashing-x * { cursor: col-resize !important; user-select: none !important; }
+body.sashing-y, body.sashing-y * { cursor: row-resize !important; user-select: none !important; }
+body.sashing-x iframe, body.sashing-y iframe { pointer-events: none; }

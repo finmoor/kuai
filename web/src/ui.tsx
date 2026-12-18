@@ -212,6 +212,66 @@ export function form(ask: Omit<Form, "kind" | "done">): Promise<Values | null> {
   return new Promise((done) => open({ kind: "form", ...ask, done }));
 }
 
+// ---------- 分隔条（同电脑版 layout.rs）：拖着调宽高，双击恢复默认 ----------
+
+/** 记在这个浏览器里的一个尺寸（像素）；没调过是 `def`。 */
+export function useSize(key: string, def: number): [number, (px: number) => void, () => void] {
+  const [size, setSize] = useState(() => Number(localStorage.getItem(key)) || def);
+  const set = (px: number) => {
+    setSize(px);
+    localStorage.setItem(key, String(Math.round(px)));
+  };
+  const reset = () => {
+    setSize(def);
+    localStorage.removeItem(key);
+  };
+  return [size, set, reset];
+}
+
+/**
+ * 一条分隔条：`axis` 是横着拖（x）还是竖着拖（y），`invert` 时往左、往上拖是变大（它管的那块在后面）。
+ * 拖到比 `min` 还小一截时叫 `onBelowMin`（侧栏拖到头就收起）。
+ */
+export function Sash(props: {
+  axis: "x" | "y";
+  value: number;
+  min: number;
+  max: number;
+  invert?: boolean;
+  onChange: (px: number) => void;
+  onReset: () => void;
+  onBelowMin?: () => void;
+}) {
+  const start = (event: PointerEvent) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const at = (e: PointerEvent) => (props.axis === "x" ? e.clientX : e.clientY);
+    const from = at(event);
+    const base = props.value;
+    const move = (e: PointerEvent) => {
+      const delta = at(e) - from;
+      const next = base + (props.invert ? -delta : delta);
+      if (props.onBelowMin && next < props.min - 80) {
+        stop();
+        // 收起：再展开时还是拖之前的宽度（同电脑版）
+        props.onChange(base);
+        props.onBelowMin();
+        return;
+      }
+      props.onChange(Math.max(props.min, Math.min(props.max, next)));
+    };
+    const stop = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", stop);
+      document.body.classList.remove(`sashing-${props.axis}`);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", stop);
+    document.body.classList.add(`sashing-${props.axis}`);
+  };
+  return <div class={`sash ${props.axis}`} onPointerDown={start} onDblClick={props.onReset} />;
+}
+
 /** 「会怎样」那几行（同电脑版 rows_box）。 */
 export function ImpactBox(props: { rows: ImpactRow[] }) {
   return (
