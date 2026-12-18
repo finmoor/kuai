@@ -20,10 +20,10 @@ use web_time::Instant;
 use crate::board::now_ms;
 use crate::links::{LinkAsk, Linker, Links};
 
-/// 命令、工具的输出最多给最后这么多行
-const OUTPUT_LINES: usize = 60;
-/// 一个文件的对比最多给这么多行
-const DIFF_LINES: usize = 150;
+/// 命令、工具的输出最多给最后这么多行（同电脑版 `MAX_LINES`）
+const OUTPUT_LINES: usize = 80;
+/// 一个文件的对比最多给这么多行，段头不算（同电脑版 `MAX_LINES`）
+const DIFF_LINES: usize = 80;
 /// 刚发的话多久还没出现在会话里就不再淡显
 const PENDING: Duration = Duration::from_secs(30);
 /// 「显示更早的对话」一次读这么多条（同电脑版）
@@ -134,11 +134,13 @@ pub enum StepView {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StepDetail {
-    /// 命令（多行的才给）、输出的最后几行、说明
+    /// 命令（多行的才给）、输出的最后几行、说明；`cut`：输出前面没给的行数（`output` 开头那行「…」
+    /// 代替它们）
     Output {
         command: String,
         output: String,
         note: String,
+        cut: u32,
     },
     /// 思考的内容
     Text {
@@ -248,6 +250,8 @@ pub enum ChatRow {
         text: String,
         /// 附的图：`chat.image` 用 `id` 取
         images: Vec<ImageRef>,
+        /// 没交给程序（程序退出、启动失败、被拒收）：下面标「未送达」
+        undelivered: bool,
     },
     /// 结束了的一轮的过程折成的一行：「用时 1 分 12 秒」，点开是 `steps`
     Fold {
@@ -394,6 +398,8 @@ pub struct ChatInfo {
     pub context_max: u64,
     /// `/` 菜单列的命令和技能
     pub commands: Vec<CommandView>,
+    /// 会话报的各项用量（输入框上方 75% 起的提示）
+    pub limits: Vec<LimitView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -402,6 +408,33 @@ pub struct CommandView {
     pub name: String,
     pub detail: String,
     pub hint: String,
+    /// 是技能（`$` 列），不是命令（`/` 列）
+    pub skill: bool,
+}
+
+/// 一项用量（同电脑版输入框上方的额度提示）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct LimitView {
+    pub name: String,
+    /// 「5 小时」「本周」「本周（Opus）」
+    pub label: String,
+    pub used: u8,
+    /// 什么时候重置（1970 年以来的秒数）
+    pub resets: Option<u64>,
+}
+
+/// 额度时段怎么说（同电脑版 `limit_label`）：「5h」→「5 小时」，「7d」→「本周」。
+pub fn limit_label(name: &str) -> String {
+    match name {
+        "5h" => tr("5 小时").to_string(),
+        "7d" => tr("本周").to_string(),
+        "1d" => tr("今天").to_string(),
+        other => match other.strip_prefix("7d_") {
+            Some(model) => tf!("本周（{model}）", model),
+            None => other.to_string(),
+        },
+    }
 }
 
 /// 一种权限模式。
@@ -743,6 +776,7 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
                         name: image.name.clone(),
                     })
                     .collect(),
+                undelivered: items[head].status == agent::ItemStatus::Failed,
             });
         }
         if turn.end == End::Running {
@@ -783,12 +817,8 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
             || (has_body && matches!(turn.end, End::Done(_)))
             || matches!(turn.end, End::Stopped(_) | End::Failed(_));
         if fold {
+            // 同电脑版：只写用时，不写几步
             let label = view::fold_label(turn.end, turn.tools(items));
-            let tools = turn.tools(items);
-            let label = match (matches!(turn.end, End::Done(_)), tools) {
-                (true, n) if n > 0 => tf!("{label} · {n} 步", label, n = n.to_string()),
-                _ => label,
-            };
             rows.push(ChatRow::Fold {
                 key: format!("{key}~fold"),
                 label,
@@ -1062,7 +1092,7 @@ fn tool_detail(item: &Item) -> Option<StepDetail> {
         Body::Tool { input, output, .. } => (pretty_json(input), output.as_str(), String::new()),
         _ => return None,
     };
-    let output = tail(output, OUTPUT_LINES);
+    let (output, cut) = tail(output, OUTPUT_LINES);
     if command.is_empty() && output.trim().is_empty() && note.is_empty() {
         return None;
     }
@@ -1070,6 +1100,7 @@ fn tool_detail(item: &Item) -> Option<StepDetail> {
         command,
         output,
         note,
+        cut: cut as u32,
     })
 }
 
@@ -1082,20 +1113,24 @@ fn pretty_json(input: &str) -> String {
     }
 }
 
-/// 最后 `max` 行（前面省掉的写一行「…」）。
-fn tail(text: &str, max: usize) -> String {
+/// 最后 `max` 行（前面省掉的写一行「…」）和省掉了几行。
+fn tail(text: &str, max: usize) -> (String, usize) {
     let text = text.trim_end();
     let lines: Vec<&str> = text.lines().collect();
     match lines.len() > max {
-        true => format!("…\n{}", lines[lines.len() - max..].join("\n")),
-        false => text.to_string(),
+        true => (
+            format!("…\n{}", lines[lines.len() - max..].join("\n")),
+            lines.len() - max,
+        ),
+        false => (text.to_string(), 0),
     }
 }
 
 fn file_view(path: &str, op: EditOp, hunks: &[Hunk], added: u32, removed: u32) -> FileView {
     let (icon, _) = view::edit_verb(op);
     let mut lines = Vec::new();
-    let mut total = 0usize;
+    // 内容行（段头、间隔不算）：一共几行、给了几行
+    let (mut total, mut shown) = (0usize, 0usize);
     for (index, hunk) in hunks.iter().enumerate() {
         let parsed: Vec<(DiffKind, &str)> = hunk
             .lines
@@ -1142,8 +1177,10 @@ fn file_view(path: &str, op: EditOp, hunks: &[Hunk], added: u32, removed: u32) -
                 }
             }))
         {
-            total += 1;
-            if lines.len() < DIFF_LINES {
+            let content = !matches!(line.kind, DiffKind::Hunk | DiffKind::Gap);
+            total += usize::from(content);
+            if shown < DIFF_LINES {
+                shown += usize::from(content);
                 lines.push(line);
             }
         }
@@ -1153,7 +1190,7 @@ fn file_view(path: &str, op: EditOp, hunks: &[Hunk], added: u32, removed: u32) -
         icon: icon.into(),
         added,
         removed,
-        more: total.saturating_sub(lines.len()) as u32,
+        more: total.saturating_sub(shown) as u32,
         lines,
     }
 }
@@ -1229,6 +1266,15 @@ fn info_of(state: &ChatState) -> ChatInfo {
                 name: command.name.clone(),
                 detail: command.detail.clone(),
                 hint: command.hint.clone(),
+                skill: command.skill,
+            })
+            .collect(),
+        limits: (info.limits.iter())
+            .map(|limit| LimitView {
+                name: limit.name.clone(),
+                label: limit_label(&limit.name),
+                used: limit.used,
+                resets: limit.resets,
             })
             .collect(),
     }
@@ -1448,7 +1494,17 @@ pub fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
             })
             .map(view)
             .collect();
-        (allow.map(view), deny.map(view), others)
+        // 主按钮写「批准」；没有单独的批准、拿程序照自己的名字列的第一项顶上时写它的名字（同电脑版）
+        let allow = allow.map(|choice| ChoiceView {
+            label: match choice.kind {
+                ChoiceKind::Other if !choice.label.trim().is_empty() => {
+                    view::choice_label(choice.kind, &choice.label, plan)
+                }
+                _ => tr("批准").to_string(),
+            },
+            ..view(choice)
+        });
+        (allow, deny.map(view), others)
     };
     let kind = match &ask.kind {
         AskKind::Approve {
@@ -1705,7 +1761,7 @@ mod tests {
         let ChatRow::Fold { label, steps, .. } = &rows[1] else {
             panic!()
         };
-        assert_eq!(label, "用时 2.5 秒 · 1 步");
+        assert_eq!(label, "用时 2.5 秒");
         let super::StepView::Line { line, detail, .. } = &steps[0] else {
             panic!()
         };

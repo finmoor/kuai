@@ -6,9 +6,10 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { import_locked, import_sources, ssh_address } from "./core/fr_web";
 import { Icon } from "./icons";
 import { lang, t, tf } from "./i18n";
+import { sink } from "./save";
 import * as S from "./sshState";
 import { call, core, hostName, tick } from "./state";
-import { Dialog, fail, reason } from "./ui";
+import { Dialog, fail, Popup, reason } from "./ui";
 
 type Source = string;
 
@@ -113,6 +114,46 @@ function Check(props: { on: boolean | null }) {
     <span class={`ick ${props.on === false ? "" : "on"}`}>
       {props.on !== false && <Icon name={props.on ? "check" : "min"} />}
     </span>
+  );
+}
+
+/** 小标（同电脑版 import.rs 的 `chip`）。 */
+function Chip(props: { text: string; kind?: "line" | "upd" | "new" | "warn" }) {
+  return <em class={`ichip ${props.kind ?? ""}`}>{props.text}</em>;
+}
+
+/** 下拉按钮（同电脑版 `Button::outline().dropdown_caret`）：几项打勾选一个。 */
+function Picker<T extends string>(props: { class?: string; icon?: string; label: string; items: [T, string][]; now: T; pick: (value: T) => void; up?: boolean }) {
+  return (
+    <Popup
+      align="left"
+      up={props.up}
+      class="sshp-menu"
+      button={(open, toggle) => (
+        <button class={`sshp-pick ${props.class ?? ""} ${open ? "on" : ""}`} onClick={toggle}>
+          {props.icon && <Icon name={props.icon} />}
+          <span>{props.label}</span>
+          <Icon name="down" class="cv" />
+        </button>
+      )}
+    >
+      {(close) =>
+        props.items.map(([value, label]) => (
+          <button
+            key={value}
+            class="mi"
+            onClick={() => {
+              close();
+              props.pick(value);
+            }}
+          >
+            {props.icon && <Icon name={props.icon} />}
+            <span class="mt">{label}</span>
+            {value === props.now && <Icon name="check" class="tick" />}
+          </button>
+        ))
+      }
+    </Popup>
   );
 }
 
@@ -280,9 +321,10 @@ export function ImportDialog(props: { onClose: () => void }) {
   ];
   const sourceRow = (item: SourceRow) => {
     const missing = !item.file && scanned && counts![item.source] === undefined;
+    const color = missing ? "var(--dim)" : item.color;
     return (
       <button key={item.source} class={`isrc ${source === item.source ? "on" : ""} ${missing ? "miss" : ""}`} onClick={() => pickSource(item.source)}>
-        <i class="ibadge" style={{ background: missing ? "var(--dim)" : item.color }}>
+        <i class="ibadge" style={{ color, background: `color-mix(in srgb, ${color} 17%, transparent)` }}>
           {item.badge}
         </i>
         <span class="ilabel">{item.file ? `${item.label}…` : item.label}</span>
@@ -290,14 +332,20 @@ export function ImportDialog(props: { onClose: () => void }) {
       </button>
     );
   };
+  const groupings: [Grouping, string][] = [
+    ["source", t("按来源")],
+    ["under", tf("归入「{s}」", { s: row(source).label })],
+    ["flat", t("不分组")],
+  ];
+  // 读哪台（同电脑版）：网页读的是它连着的这台（经别的主机读，读到的密码、私钥要 kuaid 转交，还不支持）
+  const home = hostName();
 
   return (
-    <Dialog title={t("导入")} onClose={props.onClose} wide>
+    <ImportShell onClose={props.onClose}>
       <div class="imp">
         <div class="isrcs">
-          <div class="ihost" title={hostName()}>
-            <Icon name="server" />
-            <span>{hostName()}</span>
+          <div class="ihost">
+            <Picker class="wide" icon="server" label={home} items={[[home, home]]} now={home} pick={() => undefined} />
           </div>
           {ordered.map(sourceRow)}
           <h5>{t("从文件")}</h5>
@@ -339,30 +387,25 @@ export function ImportDialog(props: { onClose: () => void }) {
       <div class="ifoot">
         {ready && (
           <>
-            <span class="ilbl">{t("分组")}</span>
-            <select class="field" value={grouping} onChange={(event) => setGrouping(event.currentTarget.value as Grouping)}>
-              <option value="source">{t("按来源")}</option>
-              <option value="under">{tf("归入「{s}」", { s: row(source).label })}</option>
-              <option value="flat">{t("不分组")}</option>
-            </select>
+            <span class="ilbl">{t("分组|复数")}</span>
+            <Picker class="sm" label={groupings.find(([key]) => key === grouping)![1]} items={groupings} now={grouping} pick={setGrouping} up />
             {withPassword > 0 && (
               <button class="itog" onClick={() => setPasswords(!passwords)}>
                 <Check on={passwords} />
-                {t("密码")}
+                {t("密码|复数")}
                 <span class="icnt">{withPassword}</span>
               </button>
             )}
             {withKey > 0 && (
               <button class="itog" onClick={() => setKeys(!keys)}>
                 <Check on={keys} />
-                {t("密钥")}
+                {t("密钥|复数")}
                 <span class="icnt">{withKey}</span>
               </button>
             )}
           </>
         )}
         <span class="sp" />
-        {error && ready && <span class="ierr">{error}</span>}
         <button class="btn" onClick={props.onClose}>
           {t("取消")}
         </button>
@@ -371,7 +414,29 @@ export function ImportDialog(props: { onClose: () => void }) {
           {picked.length === 0 ? t("导入") : tf("导入 {n} 台", { n: picked.length })}
         </button>
       </div>
-    </Dialog>
+    </ImportShell>
+  );
+}
+
+/** 导入的对话框（同电脑版：940 宽、没有通用内边距，自己画 52 高的页头、62 高的页脚，高随窗口）。 */
+function ImportShell(props: { onClose: () => void; children: ComponentChildren }) {
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => event.key === "Escape" && props.onClose();
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
+  return (
+    <div class="dim" onMouseDown={(event) => event.target === event.currentTarget && props.onClose()}>
+      <div class="dlg sshp-imp" role="dialog" aria-label={t("导入")}>
+        <div class="sshp-ihead">
+          <b>{t("导入")}</b>
+          <button class="ib" title={t("关闭")} onClick={props.onClose}>
+            <Icon name="x" />
+          </button>
+        </div>
+        {props.children}
+      </div>
+    </div>
   );
 }
 
@@ -415,7 +480,7 @@ function Preview(props: {
         <span class="ifile">
           <Icon name="file" />
           <b>{props.file?.name}</b>
-          <em class="ichip">{t("已加密")}</em>
+          <Chip text={t("已加密")} />
         </span>
         <form
           class="ipass"
@@ -435,18 +500,18 @@ function Preview(props: {
               onInput={(event) => props.setPassphrase(event.currentTarget.value)}
             />
           </label>
-          <button class="btn" disabled={!props.passphrase}>
+          <button class="btn pri" disabled={!props.passphrase}>
             {t("打开")}
           </button>
         </form>
-        {props.error && <p class="ierr">{props.error}</p>}
+        {props.error && <p class="iwhy bad">{props.error}</p>}
       </div>
     );
   }
   if (props.error) {
     return (
       <div class="iempty">
-        <p class="iwhy">{props.error}</p>
+        <p class="iwhy bad">{props.error}</p>
         {choose}
       </div>
     );
@@ -460,7 +525,7 @@ function Preview(props: {
           : t("electerm 导出的书签（.json）");
     return (
       <div class="iempty">
-        <p class="iwhy">{format}</p>
+        <code class="iformat">{format}</code>
         {choose}
       </div>
     );
@@ -519,21 +584,21 @@ function Tree(props: {
           return (
             <div key={key}>
               <div class="ifold" onClick={() => props.flip(members)}>
-                <button
-                  class="ib sm"
+                <span
+                  class="ichev"
                   onClick={(event) => {
                     event.stopPropagation();
                     props.fold(key);
                   }}
                 >
                   <Icon name={shut ? "right" : "down"} />
-                </button>
+                </span>
                 <Check on={tri(count(members), members.length)} />
                 <Icon name="folder" />
                 <span class="iname" title={folder.join(" › ")}>
                   {folder.length === 0 ? t("未分组") : folder.join(" › ")}
                 </span>
-                {fresh[index] && <em class="ichip new">{t("新分组")}</em>}
+                {fresh[index] && <Chip text={t("新分组")} kind="new" />}
                 <span class="sp" />
                 <span class="icnt">{members.length}</span>
               </div>
@@ -551,12 +616,12 @@ function Tree(props: {
                       <span class="iaddr" title={address}>
                         {address}
                       </span>
-                      <span class="iauth">{auth && <em class="ichip">{auth}</em>}</span>
+                      <span class="iauth">{auth && <Chip text={auth} />}</span>
                       <span class="istate">
                         {item.existing ? (
-                          <em class={`ichip ${on[at] ? "upd" : "line"}`}>{on[at] ? t("将更新") : t("已存在")}</em>
+                          <Chip text={on[at] ? t("将更新") : t("已存在")} kind={on[at] ? "upd" : "line"} />
                         ) : item.jump_lost ? (
-                          <em class="ichip warn">{t("跳板机未导入")}</em>
+                          <Chip text={t("跳板机未导入")} kind="warn" />
                         ) : null}
                       </span>
                     </div>
@@ -616,13 +681,11 @@ export function ExportDialog(props: { group: string; picked: string[]; onClose: 
         passwords: false,
         passphrase: "",
       });
-      const bytes = Uint8Array.from(atob(done.data), (char) => char.charCodeAt(0));
-      const url = URL.createObjectURL(new Blob([bytes as BlobPart]));
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = done.name;
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      // 在这台电脑上选存到哪（浏览器不让选的直接下载）；取消了留在对话框里（同电脑版）
+      const out = await sink(done.name, true);
+      if (!out) return;
+      await out.write(Uint8Array.from(atob(done.data), (char) => char.charCodeAt(0)));
+      await out.close();
       props.onClose();
     } catch (err) {
       setError(reason(err));
@@ -631,37 +694,35 @@ export function ExportDialog(props: { group: string; picked: string[]; onClose: 
     }
   };
   const blocked = view.parts.some((row) => row.web_blocked && row.count > 0);
+  const formats: [Format, string][] = [
+    ["kuai", t("Kuai 文件")],
+    ["openssh", t("OpenSSH 配置")],
+    ["csv", "CSV"],
+  ];
   return (
     <Dialog title={t("导出")} onClose={props.onClose}>
       <div class="exp">
         <div class="exr">
           <span class="exl">{t("范围")}</span>
-          <span class="seg">
+          <span class="ssht-segs">
             {view.scopes.map((row) => (
               <button key={row.key} class={row.key === current.key ? "on" : ""} onClick={() => setScope(row.key)}>
-                {row.label}
-                <span class="icnt">{row.hosts.length}</span>
+                {`${row.label}  ${row.hosts.length}`}
               </button>
             ))}
           </span>
         </div>
         <div class="exr">
           <span class="exl">{t("格式")}</span>
-          <span class="seg">
-            {(
-              [
-                ["kuai", t("Kuai 文件")],
-                ["openssh", t("OpenSSH 配置")],
-                ["csv", "CSV"],
-              ] as [Format, string][]
-            ).map(([key, label]) => (
+          <span class="ssht-segs">
+            {formats.map(([key, label]) => (
               <button key={key} class={format === key ? "on" : ""} onClick={() => setFormat(key)}>
                 {label}
               </button>
             ))}
           </span>
         </div>
-        <div class="exr top">
+        <div class="exr">
           <span class="exl">{t("包含")}</span>
           <span class="exparts">
             {view.parts.map((row) => (
@@ -681,15 +742,15 @@ export function ExportDialog(props: { group: string; picked: string[]; onClose: 
         </div>
         {blocked && <p class="exnote">{t("网页端不导出密码和私钥")}</p>}
         {error && <p class="ierr">{error}</p>}
-      </div>
-      <div class="dbtns">
-        <button class="btn" onClick={props.onClose}>
-          {t("取消")}
-        </button>
-        <button class="btn pri" disabled={current.hosts.length === 0 || busy} onClick={() => void go()}>
-          {busy && <i class="spin sm" />}
-          {t("导出…")}
-        </button>
+        <div class="exbtns">
+          <button class="btn" onClick={props.onClose}>
+            {t("取消")}
+          </button>
+          <button class="btn pri" disabled={current.hosts.length === 0 || busy} onClick={() => void go()}>
+            {busy && <i class="spin sm" />}
+            {t("导出…")}
+          </button>
+        </div>
       </div>
     </Dialog>
   );

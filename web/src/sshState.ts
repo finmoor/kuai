@@ -3,7 +3,7 @@
 import { computed, signal } from "@preact/signals";
 import { ssh_key } from "./core/fr_web";
 import { lang, t, tf } from "./i18n";
-import { askTargets, call, connection, core, go, hostName as currentHost, keyed, termSize, tick } from "./state";
+import { askTargets, call, connection, core, go, hostName as currentHost, termSize, tick } from "./state";
 import { attempt, confirm, fail, input, reason, say } from "./ui";
 
 // ---------- 核心给的 ----------
@@ -16,6 +16,8 @@ export interface HostCard {
   live: number;
   route: string;
   pinned: boolean;
+  /** 路径标记的提示 */
+  tip: string;
 }
 
 export interface Section {
@@ -77,6 +79,8 @@ export interface Detail {
   route: string | null;
   routes: RouteChoice[];
   stops: string[];
+  /** `stops` 的第二站是经的那台电脑 */
+  via: boolean;
   forwards: [string, string, string][];
   last: string;
 }
@@ -84,6 +88,44 @@ export interface Detail {
 export interface Choice {
   id: string;
   name: string;
+}
+
+/** 分组下拉里的一项：菜单里按 `depth` 缩进写 `name`，按钮上写 `path`。 */
+export interface GroupChoice {
+  id: string;
+  name: string;
+  path: string;
+  depth: number;
+}
+
+export interface KeyChoice {
+  id: string;
+  name: string;
+  encrypted: boolean;
+}
+
+export interface JumpChoice {
+  id: string;
+  name: string;
+  address: string;
+  via: string[];
+}
+
+/** 主机表单里留空时的说法（照选的分组）。 */
+export interface Hints {
+  user: string;
+  key: string;
+  jump: string;
+  key_id: string;
+  jump_id: string;
+  routes: RouteChoice[];
+}
+
+/** 表单右边连接路径的一站。 */
+export interface FormStop {
+  name: string;
+  note: string;
+  kind: "origin" | "via" | "jump" | "target";
 }
 
 export interface HostForm {
@@ -105,15 +147,11 @@ export interface HostForm {
 
 export interface FormView {
   form: HostForm;
-  groups: Choice[];
-  keys: Choice[];
-  jumps: Choice[];
+  groups: GroupChoice[];
+  keys: KeyChoice[];
+  jumps: JumpChoice[];
   snippets: Choice[];
-  routes: Choice[];
-  user_hint: string;
-  key_hint: string;
-  jump_hint: string;
-  route_hint: string;
+  hints: Hints;
 }
 
 export interface GroupForm {
@@ -127,12 +165,25 @@ export interface GroupForm {
   route: string;
 }
 
-export interface GroupView {
-  form: GroupForm;
-  parents: Choice[];
-  colors: string[];
+export interface GroupHints {
+  user: string;
+  key: string;
+  jump: string;
+  /** 上级的颜色；顶层是空的 */
   color: string;
-  user_hint: string;
+}
+
+export interface GroupView {
+  /** `color` 是显示的颜色 */
+  form: GroupForm;
+  /** 设了自己的颜色 */
+  own: boolean;
+  parents: GroupChoice[];
+  colors: string[];
+  count: number;
+  keys: Choice[];
+  jumps: Choice[];
+  hints: GroupHints;
 }
 
 export type Leg = "idle" | "run" | "ok" | "bad";
@@ -211,36 +262,54 @@ export function origin(): string {
   return currentHost();
 }
 
-const SCOPE = keyed("kuai.ssh.scope");
-const FOLD = keyed("kuai.ssh.fold");
-
-/** 左边选中的：`all`、`recent`、`loose` 或分组的 id。 */
-export const scope = signal(localStorage.getItem(SCOPE) || "all");
+/** 左边选中的：`all`、`recent`、`loose` 或分组的 id。不记（同电脑版，重开从「全部主机」起）。 */
+export const scope = signal("all");
 export const search = signal("");
 /** 右边看着详情的主机 */
 export const picked = signal<string | null>(null);
 /** 分组面板：改哪个分组（新建是空的 id），在谁下面新建 */
 export const grouping = signal<{ id: string; parent: string } | null>(null);
-/** 收起来的分组 */
-export const folded = signal<string[]>(JSON.parse(localStorage.getItem(FOLD) ?? "[]") as string[]);
+/** 收起来的分组（不记，同电脑版） */
+export const folded = signal<string[]>([]);
 
 export function setScope(next: string): void {
   scope.value = next;
   search.value = "";
-  localStorage.setItem(SCOPE, next);
+}
+
+/**
+ * 点了左边树里的一项（同电脑版 `select_node`）：搜索框清空，选中的分组露出来（各级上级展开）；右边的详情
+ * 不动。表单开着时回主机页（没连上的添加由表单离开时收尾）。
+ */
+export function selectNode(id: string): void {
+  if (id !== "all" && id !== "recent" && id !== "loose") reveal(id);
+  setScope(id);
+}
+
+/** 展开分组 `id` 的各级上级。 */
+export function reveal(id: string): void {
+  const tree = hostsView.value?.tree ?? [];
+  const at = tree.findIndex((row) => row.id === id);
+  if (at < 0) return;
+  const up: string[] = [];
+  for (let index = at - 1, depth = tree[at].depth - 1; index >= 0 && depth >= 0; index--) {
+    if (tree[index].depth === depth) {
+      up.push(tree[index].id);
+      depth--;
+    }
+  }
+  if (up.some((one) => folded.value.includes(one))) folded.value = folded.value.filter((one) => !up.includes(one));
 }
 
 export function toggleFold(id: string): void {
-  const next = folded.value.includes(id) ? folded.value.filter((one) => one !== id) : [...folded.value, id];
-  folded.value = next;
-  localStorage.setItem(FOLD, JSON.stringify(next));
+  folded.value = folded.value.includes(id) ? folded.value.filter((one) => one !== id) : [...folded.value, id];
 }
 
 export const hostsView = computed<HostsView | null>(() => {
   void tick.value;
   void lang.value;
   const host = core();
-  return host ? (JSON.parse(host.ssh_hosts(scope.value, search.value)) as HostsView) : null;
+  return host ? (JSON.parse(host.ssh_hosts(scope.value, search.value, origin())) as HostsView) : null;
 });
 
 export const ended = signal<Ended[]>([]);
@@ -416,20 +485,16 @@ function freeNumber(id: string): number {
   return n;
 }
 
-/** 「连接」「打开终端」：连着、正在连的打开它；都断了的重新连第一个；没有就新开一个。 */
+/** 「连接」「打开终端」（同电脑版 `connect_host`）：开着终端的显示序号最小的那个，它没连上、断开了就再连一次；
+ * 没有就新开一个。 */
 export function connectHost(id: string): void {
-  const terms = termHosts.value.find((one) => one.id === id)?.terms ?? [];
-  const live = terms.find((row) => row.state === "connected") ?? terms.find((row) => row.state === "connecting");
-  if (live) {
-    go(termPath(id, live.number));
+  const first = termHosts.value.find((one) => one.id === id)?.terms[0];
+  if (!first) {
+    startSsh(id, freeNumber(id));
     return;
   }
-  const dead = terms.find((row) => row.state === "failed" || row.state === "lost");
-  if (dead) {
-    void reconnect(dead);
-    return;
-  }
-  startSsh(id, freeNumber(id));
+  if (first.state === "failed" || first.state === "lost") void reconnect(first);
+  else go(termPath(id, first.number));
 }
 
 // ---------- 并排、多选（同电脑版 fr-ssh/src/ssh/split.rs） ----------
@@ -659,11 +724,13 @@ export async function searchEnter(): Promise<void> {
 
 export function formView(id: string, group: string): FormView | null {
   const host = core();
-  return host ? (JSON.parse(host.ssh_form(id, group)) as FormView) : null;
+  return host ? (JSON.parse(host.ssh_form(id, group, currentHost())) as FormView) : null;
 }
 
-export function hints(group: string): [string, string, string, string] {
-  return JSON.parse(core()?.ssh_hints(group) ?? '["","","",""]') as [string, string, string, string];
+/** 选了分组 `group`、连接路径 `route` 时，用户名、密钥、跳板机、连接路径留空用什么；`id` 是改的那台。 */
+export function hints(group: string, id: string, route: string): Hints {
+  const text = core()?.ssh_hints(group, id, route, currentHost());
+  return text ? (JSON.parse(text) as Hints) : { user: "", key: "", jump: "", key_id: "", jump_id: "", routes: [] };
 }
 
 export function formStops(form: HostForm): [string, string][] {
@@ -675,13 +742,18 @@ export function formStops(form: HostForm): [string, string][] {
  * 返回主机的 id，或者填得不对的原因（写在表单上）；存不上的另外提示，原因是空的。
  */
 /** 存下主机表单；`forget`：点了「清除」，存着的密码、口令删掉。 */
-export async function saveHost(form: HostForm, secret: string, forget = false): Promise<{ id: string } | { error: string }> {
+export async function saveHost(
+  form: HostForm,
+  secret: string,
+  forget = false,
+  base: HostForm | null = null,
+): Promise<{ id: string } | { error: string }> {
   const host = core();
   if (!host) return { error: t("主机未连接") };
   const [millis, salt] = stamp();
   let saved: Saved;
   try {
-    saved = JSON.parse(host.ssh_save(JSON.stringify(form), millis, salt)) as Saved;
+    saved = JSON.parse(host.ssh_save(JSON.stringify(form), base ? JSON.stringify(base) : "", millis, salt)) as Saved;
   } catch (err) {
     return { error: reason(err) };
   }

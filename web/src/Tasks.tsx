@@ -10,8 +10,10 @@ import { TaskEdit } from "./TaskEdit";
 import { StillTerm, TermView } from "./Term";
 import { attempt, confirm, fail, Item, Popup, reason, Switch } from "./ui";
 
-export function TasksPage(props: { task?: string; run?: string; edit?: boolean; host: string }) {
-  if (props.edit && !props.run) return <TaskEdit key={props.task ?? ""} id={props.task} host={props.host} />;
+export function TasksPage(props: { task?: string; run?: string; edit?: boolean; from?: string; repo?: string; host: string }) {
+  if (props.edit && !props.run) {
+    return <TaskEdit key={props.task ?? props.from ?? ""} id={props.task} from={props.from} repo={props.repo} host={props.host} />;
+  }
   const task = props.task ? tasks.value.find((one) => one.id === props.task) : undefined;
   if (props.task && !task) return <div class="empty">{connection() ? t("暂无定时任务") : ""}</div>;
   if (task && props.run) {

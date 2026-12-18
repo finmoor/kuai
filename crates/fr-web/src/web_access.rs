@@ -44,8 +44,8 @@ fn date_text(secs: u64, offset: i32) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-fn browser_row(browser: &Browser, now: u64, offset: i32) -> BrowserRow {
-    let date = date_text(browser.expires, offset);
+fn browser_row(browser: &Browser, now: u64, offset: &impl Fn(u64) -> i32) -> BrowserRow {
+    let date = date_text(browser.expires, offset(browser.expires));
     BrowserRow {
         id: browser.id.clone(),
         name: match browser.name.trim().is_empty() {
@@ -64,8 +64,9 @@ fn browser_row(browser: &Browser, now: u64, offset: i32) -> BrowserRow {
     }
 }
 
-/// `web.get` 问来的算成页面。`now`：现在（Unix 秒）；`offset`：浏览器所在的时区（分钟，东为正）。
-pub fn web_view(status: &Status, now: u64, offset: i32) -> WebView {
+/// `web.get` 问来的算成页面。`now`：现在（Unix 秒）；`offset`：某一刻浏览器所在时区比 UTC 快几分钟（同电脑版
+/// 按到期那一刻的时区算日期，夏令时前后不同）。
+pub fn web_view(status: &Status, now: u64, offset: impl Fn(u64) -> i32) -> WebView {
     let (address_note, address_bad) = match (&status.error, status.enabled) {
         (Some(error), true) => (error.clone(), true),
         _ => (
@@ -101,17 +102,22 @@ pub fn web_view(status: &Status, now: u64, offset: i32) -> WebView {
         origin: status.origin.clone(),
         missing: !status.bundled,
         browsers: (status.browsers.iter())
-            .map(|browser| browser_row(browser, now, offset))
+            .map(|browser| browser_row(browser, now, &offset))
             .collect(),
     }
 }
 
 /// 端口框里填的：能用、和现在的不同才给；不然 None（框恢复成现在的）。
 pub fn port_typed(text: &str, current: u16) -> Option<u16> {
+    port_valid(text).filter(|port| *port != current)
+}
+
+/// 端口框里填的能不能用（`1024` 以上）。
+pub fn port_valid(text: &str) -> Option<u16> {
     text.trim()
         .parse::<u16>()
         .ok()
-        .filter(|port| *port >= PORT_MIN && *port != current)
+        .filter(|port| *port >= PORT_MIN)
 }
 
 /// 二维码：边长（格）和一条 SVG 路径（每个深色格一个 1×1 的方块），画的时候 `viewBox` 用边长。
@@ -154,6 +160,8 @@ mod tests {
         assert_eq!(port_typed("5824", 5824), None);
         assert_eq!(port_typed("80", 5824), None);
         assert_eq!(port_typed("x", 5824), None);
+        assert_eq!(port_valid(" 05824 "), Some(5824));
+        assert_eq!(port_valid("80"), None);
     }
 
     #[test]

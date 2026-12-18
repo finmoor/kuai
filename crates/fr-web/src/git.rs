@@ -33,6 +33,8 @@ pub struct HeadView {
     pub ready: bool,
     /// 顶栏写的：分支名；分离的 HEAD 是提交号的前 7 位；还没有提交的是空的
     pub label: String,
+    /// 顶栏分支按钮上的字（同电脑版 `head.rs`）：分支名、「分离的 HEAD（8 位）」、「暂无提交」，还没读到是「…」
+    pub button: String,
     pub detached: bool,
     #[serde(flatten)]
     pub head: Head,
@@ -102,6 +104,8 @@ pub struct ChangesView {
     /// 过滤之前各有几个
     pub unstaged_total: usize,
     pub staged_total: usize,
+    /// 过滤之前未跟踪的有几个（隐藏未跟踪的文件时说「已隐藏 n 个」）
+    pub untracked: usize,
     /// 有冲突的有几个
     pub conflicted: u32,
     /// 改动的文件太多，只列了前面的：提交框下面写的那句话
@@ -121,6 +125,9 @@ pub struct Node {
     /// 是分支时有
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<Branch>,
+    /// 是标签时有（标签树）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag: Option<fr_core::refs::Tag>,
     /// 里面有几个分支（目录）
     #[serde(skip_serializing_if = "is_zero")]
     pub count: usize,
@@ -138,6 +145,10 @@ pub struct RemoteNode {
     /// 默认分支
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
+    /// 配置里有（没有的只是远程分支名里带着，只能复制名字）
+    pub configured: bool,
+    /// 下面有几个（过滤后的）远程分支
+    pub count: usize,
     pub children: Vec<Node>,
 }
 
@@ -188,9 +199,16 @@ pub struct RefsView {
     pub stashes: Vec<StashRow>,
     pub submodules: Vec<String>,
     pub worktrees: Vec<WorktreeRow>,
+    /// 标签按 `/` 排成的树（左栏用）
+    pub tag_tree: Vec<Node>,
+    /// 所有本地分支的名字（不过滤，按 git 的顺序）：顶栏的分支菜单
+    pub branch_names: Vec<String>,
     /// 过滤之前各有几个
     pub branch_total: usize,
     pub tag_total: usize,
+    /// 过滤后各有几个（左栏分组标题上的数）
+    pub branch_count: usize,
+    pub remote_count: usize,
 }
 
 impl RepoState {
@@ -228,9 +246,19 @@ impl RepoState {
             (None, Some(commit)) => commit.chars().take(7).collect(),
             (None, None) => String::new(),
         };
+        let button = match (self.ready, &head.branch, &head.head) {
+            (false, _, _) => "…".to_string(),
+            (true, Some(branch), _) => branch.clone(),
+            (true, None, Some(commit)) => tf!(
+                "分离的 HEAD（{head}）",
+                head = commit.chars().take(8).collect::<String>()
+            ),
+            (true, None, None) => tr("暂无提交").to_string(),
+        };
         HeadView {
             ready: self.ready,
             label,
+            button,
             detached: head.branch.is_none() && head.head.is_some(),
             head,
             stash: fr_core::repo::digest([
@@ -384,6 +412,9 @@ impl RepoState {
             staged: rows(Area::Staged),
             unstaged_total: entries.iter().filter(|e| e.unstaged.is_some()).count(),
             staged_total: entries.iter().filter(|e| e.staged.is_some()).count(),
+            untracked: (entries.iter())
+                .filter(|e| e.unstaged == Some(Kind::Untracked))
+                .count(),
             conflicted: self.snap.head.counts.conflicted,
             truncated: self.snap.head.files_truncated.then(|| {
                 tf!(
@@ -428,6 +459,8 @@ impl RepoState {
                 name: name.clone(),
                 url: remote.url.clone(),
                 head: remote.head.clone(),
+                configured: true,
+                count: 0,
                 children: Vec::new(),
             })
             .collect();
@@ -439,23 +472,31 @@ impl RepoState {
                 None => by_remote.push((remote, vec![(rest, branch)])),
             }
         }
+        let mut remote_count = 0;
         for (remote, list) in by_remote {
+            remote_count += list.len();
+            let count = list.len();
             let children = tree(list.iter().map(|(rest, branch)| (rest.as_str(), *branch)));
             match remotes.iter_mut().find(|node| node.name == remote) {
-                Some(node) => node.children = children,
+                Some(node) => (node.children, node.count) = (children, count),
                 None => remotes.push(RemoteNode {
                     name: remote,
                     url: None,
                     head: None,
+                    configured: false,
+                    count,
                     children,
                 }),
             }
         }
+        // 同电脑版：按名字排；过滤时没有匹配分支的远程不列
+        remotes.sort_by(|a, b| a.name.cmp(&b.name));
         if !needle.is_empty() {
-            remotes.retain(|node| !node.children.is_empty() || keep(&node.name));
+            remotes.retain(|node| !node.children.is_empty());
         }
+        // 贮藏按列出来的说明过滤（同电脑版）
         let stashes = (refs.stashes.iter())
-            .filter(|stash| keep(&stash.message))
+            .filter(|stash| keep(&stash_title(&stash.message)))
             .map(|stash| StashRow {
                 selector: stash.selector.clone(),
                 target: stash.target.clone(),
@@ -472,20 +513,42 @@ impl RepoState {
                 path: tree.path.clone(),
             })
             .collect();
+        let tags: Vec<fr_core::refs::Tag> = (refs.tags.iter())
+            .filter(|t| keep(&t.name))
+            .cloned()
+            .collect();
+        let tag_tree = grow(
+            (tags.iter())
+                .map(|tag| {
+                    let leaf = Node {
+                        name: String::new(),
+                        full: tag.name.clone(),
+                        children: Vec::new(),
+                        branch: None,
+                        tag: Some(tag.clone()),
+                        count: 0,
+                    };
+                    (tag.name.as_str(), leaf)
+                })
+                .collect(),
+        );
         RefsView {
+            branch_count: branches.len(),
             branches: tree(branches.iter().map(|b| (b.name.as_str(), *b))),
             remotes,
-            tags: refs
-                .tags
-                .iter()
-                .filter(|t| keep(&t.name))
+            tag_tree,
+            tags,
+            stashes,
+            // 子模块按路径过滤（同电脑版）
+            submodules: (self.snap.submodules.iter())
+                .filter(|path| keep(path))
                 .cloned()
                 .collect(),
-            stashes,
-            submodules: self.snap.submodules.clone(),
             worktrees,
+            branch_names: refs.branches.iter().map(|b| b.name.clone()).collect(),
             branch_total: refs.branches.len(),
             tag_total: refs.tags.len(),
+            remote_count,
         }
     }
 
@@ -543,27 +606,55 @@ impl RepoState {
         }
     }
 
-    /// 暂存这几个文件；空的是全部。有冲突的不在里面（暂存它等于标记为已解决，要一个一个来）：
-    /// `skipped` 是跳过了几个。
+    /// 暂存这几个文件（空的什么都不做）。有冲突的不在里面（暂存它等于标记为已解决，要一个一个来）：
+    /// `skipped` 是跳过了几个。只点名一个冲突文件才是「标记为已解决」（同电脑版 `stage_files`）。
     pub fn stage(&self, paths: &[String]) -> Result<Staging> {
-        if paths.is_empty() {
-            let stage = Write::Stage(write::Stage::default());
-            return Ok(Staging {
-                call: Some(self.write(stage, Expect::default())?),
-                skipped: 0,
-            });
-        }
         let conflicted = |path: &String| {
             self.entry(path)
                 .is_some_and(|entry| entry.unstaged == Some(Kind::Conflicted))
         };
-        // 只点了一个：就是要标记为已解决
         let one = paths.len() == 1;
         let rest: Vec<String> = (paths.iter())
             .filter(|path| one || !conflicted(path))
             .cloned()
             .collect();
-        let skipped = paths.len() - rest.len();
+        self.stage_rest(rest, paths.len())
+    }
+
+    /// 「全部暂存」（同电脑版 `stage_all`）：冲突的不跟着暂存；`tracked_only`（藏着未跟踪的文件）时
+    /// 未跟踪的也不暂存。有冲突时按清单一个个列，只剩一个也不会被当成「标记为已解决」。
+    pub fn stage_all(&self, tracked_only: bool) -> Result<Staging> {
+        let entries = &self.snap.status.entries;
+        let conflicts = (entries.iter()).any(|e| e.unstaged == Some(Kind::Conflicted));
+        if !conflicts {
+            let stage = Write::Stage(write::Stage {
+                paths: None,
+                tracked_only,
+            });
+            return Ok(Staging {
+                call: Some(self.write(stage, Expect::default())?),
+                skipped: 0,
+            });
+        }
+        let unstaged: Vec<&Entry> = (entries.iter()).filter(|e| e.unstaged.is_some()).collect();
+        let rest: Vec<String> = (unstaged.iter())
+            .filter(|e| e.unstaged != Some(Kind::Conflicted))
+            .filter(|e| !(tracked_only && e.unstaged == Some(Kind::Untracked)))
+            .map(|e| e.path.clone())
+            .collect();
+        let conflicted = (unstaged.iter())
+            .filter(|e| e.unstaged == Some(Kind::Conflicted))
+            .count();
+        let call = self.stage_rest(rest, 0)?.call;
+        Ok(Staging {
+            call,
+            skipped: conflicted,
+        })
+    }
+
+    /// 暂存 `rest`；`asked` 是一共点了几个（差的是跳过的）。
+    fn stage_rest(&self, rest: Vec<String>, asked: usize) -> Result<Staging> {
+        let skipped = asked.saturating_sub(rest.len());
         let call = match rest.is_empty() {
             true => None,
             false => Some(self.write(
@@ -833,22 +924,43 @@ fn name_list(entries: &[&Entry]) -> String {
     text
 }
 
-/// 按 `/` 拆成树：先出现的排前面，目录排在它第一个分支的位置。
+/// 分支按 `/` 拆成树（见 [`grow`]）。
 fn tree<'a>(items: impl Iterator<Item = (&'a str, &'a Branch)>) -> Vec<Node> {
+    grow(
+        items
+            .map(|(path, branch)| {
+                let leaf = Node {
+                    name: String::new(),
+                    full: branch.name.clone(),
+                    children: Vec::new(),
+                    branch: Some(branch.clone()),
+                    tag: None,
+                    count: 0,
+                };
+                (path, leaf)
+            })
+            .collect(),
+    )
+}
+
+impl Node {
+    fn folder(&self) -> bool {
+        self.branch.is_none() && self.tag.is_none()
+    }
+}
+
+/// 按 `/` 拆成树，叶子是给的节点（名字换成最后一段）。排法同电脑版 `sidebar.rs` 的 `tree_rows`：
+/// 同一层里目录在前、按名字排，叶子在后、不分大小写按名字排。
+fn grow(items: Vec<(&str, Node)>) -> Vec<Node> {
     let mut roots: Vec<Node> = Vec::new();
-    for (path, branch) in items {
+    for (path, mut leaf) in items {
         let mut level = &mut roots;
         let mut prefix = String::new();
         let mut parts = path.split('/').peekable();
         while let Some(part) = parts.next() {
             if parts.peek().is_none() {
-                level.push(Node {
-                    name: part.to_string(),
-                    full: branch.name.clone(),
-                    children: Vec::new(),
-                    branch: Some(branch.clone()),
-                    count: 0,
-                });
+                leaf.name = part.to_string();
+                level.push(leaf);
                 break;
             }
             if !prefix.is_empty() {
@@ -857,7 +969,7 @@ fn tree<'a>(items: impl Iterator<Item = (&'a str, &'a Branch)>) -> Vec<Node> {
             prefix.push_str(part);
             let at = match level
                 .iter()
-                .position(|node| node.branch.is_none() && node.name == part)
+                .position(|node| node.folder() && node.name == part)
             {
                 Some(at) => at,
                 None => {
@@ -866,6 +978,7 @@ fn tree<'a>(items: impl Iterator<Item = (&'a str, &'a Branch)>) -> Vec<Node> {
                         full: prefix.clone(),
                         children: Vec::new(),
                         branch: None,
+                        tag: None,
                         count: 0,
                     });
                     level.len() - 1
@@ -875,7 +988,20 @@ fn tree<'a>(items: impl Iterator<Item = (&'a str, &'a Branch)>) -> Vec<Node> {
             level = &mut level[at].children;
         }
     }
+    sort_tree(&mut roots);
     roots
+}
+
+fn sort_tree(level: &mut [Node]) {
+    for node in level.iter_mut() {
+        sort_tree(&mut node.children);
+    }
+    level.sort_by(|a, b| match (a.folder(), b.folder()) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (true, true) => a.name.cmp(&b.name),
+        (false, false) => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+    });
 }
 
 /// 贮藏列表里写的，去掉 git 加的前缀（同电脑版）：`On main: 说明` → `说明`，
@@ -969,6 +1095,10 @@ mod tests {
         assert_eq!(detached.head().label, "9f3c2a1");
         assert!(detached.head().detached);
         assert!(!RepoState::new("/x").head().ready);
+        // 顶栏按钮的字同电脑版
+        assert_eq!(head.button, "feat/home");
+        assert_eq!(detached.head().button, "分离的 HEAD（9f3c2a1e）");
+        assert_eq!(RepoState::new("/x").head().button, "…");
     }
 
     #[test]
@@ -1076,18 +1206,41 @@ mod tests {
         assert_eq!(view.remotes[0].head.as_deref(), Some("main"));
         assert_eq!(view.stashes[0].title, "另一种排法");
         assert_eq!(view.stashes[1].title, "1234abc 说明");
-        // 过滤：没有匹配的远程不列
+        // 同一层目录在前、叶子在后
+        assert_eq!(view.remotes[0].children[0].name, "feat");
+        assert_eq!(view.remotes[0].children[1].name, "main");
+        assert_eq!((view.remote_count, view.remotes[0].count), (3, 2));
+        assert!(view.remotes[0].configured);
+        assert_eq!(view.tag_tree[0].tag.as_ref().unwrap().name, "v1.0");
+        assert_eq!(view.branch_names, ["feat/home", "feat/search", "main"]);
+        // 过滤：没有匹配的远程不列；数的是匹配的
         let only = sample().refs("search");
         assert_eq!(only.branches[0].children.len(), 1);
         assert!(only.remotes.is_empty() && only.tags.is_empty());
-        assert_eq!(only.branch_total, 3);
+        assert_eq!((only.branch_total, only.branch_count), (3, 1));
+        assert_eq!(only.branch_names.len(), 3);
+        // 贮藏按列出来的说明过滤（不认 git 加的前缀）
+        assert_eq!(sample().refs("另一种").stashes.len(), 1);
+        assert!(sample().refs("On main").stashes.is_empty());
     }
 
     #[test]
     fn 暂存跳过冲突的() {
         let repo = sample();
-        let all = repo.stage(&[]).unwrap();
-        assert_eq!(all.call.unwrap().params, json!({"repo": "/src/mochi"}));
+        // 空的什么都不做（过滤后没有匹配的不能变成全部）
+        assert!(repo.stage(&[]).unwrap().call.is_none());
+        // 全部暂存：有冲突时按清单列、冲突的跳过；藏着未跟踪的也不暂存
+        let all = repo.stage_all(false).unwrap();
+        assert_eq!(all.skipped, 1);
+        assert_eq!(
+            all.call.unwrap().params["paths"],
+            json!(["src/pages/Home.tsx", "docs/notes.md"])
+        );
+        let tracked = repo.stage_all(true).unwrap();
+        assert_eq!(
+            tracked.call.unwrap().params["paths"],
+            json!(["src/pages/Home.tsx"])
+        );
         let some = repo
             .stage(&["src/login.ts".into(), "docs/notes.md".into()])
             .unwrap();

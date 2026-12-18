@@ -1,22 +1,25 @@
-// SSH 页的「文件」：两栏，右边是这台 SSH 主机，左边默认是这台主机（网页连着的、发起连接的那台），可换成名单
-// 里的另一台电脑或别的 SSH 主机（同电脑版 fr-ssh/src/ssh/files.rs）。同一台 kuaid 管着的两处由它传
-// （`sftp.copy`）；另一台电脑的文件和 SSH 主机之间交给那台传，它的主机表里没有这台时由网页在中间一块块传。
-// 这台电脑和主机之间：拖进来上传，「下载」存到这台电脑。「编辑」用网页的编辑器改，存回去前先看主机上那份。
+// SSH 页的「文件」：两栏，下面是这台 SSH 主机的传输队列（同电脑版 fr-ssh/src/ssh/files.rs）。右栏是这台 SSH 主机；
+// 左栏默认是网页连着的主机（电脑版的「本机」），可换成名单里的另一台电脑或别的 SSH 主机，各处记着上次看的目录。
+// 同一台 kuaid 管着的两处由它传（`sftp.copy`）；另一台电脑的文件和 SSH 主机之间交给那台传，它的主机表里没有这台时
+// 由网页在中间一块块传。浏览器所在的这台电脑：右键「下载到这台电脑…」、空白处「从这台电脑上传…」、拖进来上传。
+// 「编辑」用网页的编辑器改，存回去前先看主机上那份。
 //
 // 键盘管最后点过的那一栏：上下移动（按住 Shift 选一段）、回车进目录或传到另一栏、退格上一级、Delete 删除、
 // F2 重命名、F5 刷新、Ctrl+A 全选、Esc 取消选择。
 import { signal } from "@preact/signals";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { Fragment } from "preact";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Conn } from "./conn";
-import { dropped, pickFiles, sizeText, type Picked } from "./filesState";
+import { dropped, pickFiles, type Picked } from "./filesState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { STREAM_FROM, ZIP_BYTES_MAX, ZIP_ITEMS_MAX, sink, writeZip, type ZipItem } from "./save";
 import { SshEdit } from "./SshEdit";
+import { Chip } from "./SshPage";
 import * as S from "./sshState";
 import { ask, closePeers, peerRuns, place, siteName, wire, type Via } from "./sshWire";
 import { core, narrow, otherHosts, tick } from "./state";
-import { confirm, confirmAlt, fail, input, menu, Popup, reason, type MenuEntry } from "./ui";
+import { autofocus, confirm, confirmAlt, fail, input, menu, Popup, reason, type MenuEntry } from "./ui";
 
 interface Entry {
   name: string;
@@ -39,13 +42,23 @@ interface Site {
   host: string | null;
 }
 
-/** 一栏：在哪一处、哪个目录。 */
+/** 一栏（同电脑版 `Pane`）。 */
 interface Pane extends Site {
+  /** 列着的目录（kuaid 规范化后的）；一次也没读到时是空的 */
   path: string;
-  listing: Listing | null;
+  /** 最近一次要列的目录（空的是主目录） */
+  asked: string;
+  parent: string | null;
+  entries: Entry[];
+  load: "loading" | "ready" | "failed";
   error: string;
-  loading: boolean;
   picked: string[];
+  /** 上一下点的那一行（按住 Shift 选一段从它算起） */
+  anchor: string | null;
+  /** 键盘上下移到的那一行 */
+  cursor: string | null;
+  /** 换了目录：滚到哪一行（居中），空的是回到顶上；`n` 每次加一 */
+  scroll: { to: string | null; n: number };
 }
 
 type Side = "left" | "right";
@@ -53,38 +66,112 @@ type Side = "left" | "right";
 /** 传输队列里的一项。 */
 interface Job {
   id: number;
-  /** 从哪到哪 */
-  route: string;
-  /** 「直传」「经 X」；直连的是空的 */
-  via: string;
+  /** 哪台 SSH 主机的队列（文件页、终端下面按它挑，同电脑版每台主机一份） */
+  owner: string;
+  /** 往右栏的主机、从这台电脑往外传：图标是上传 */
+  up: boolean;
   name: string;
+  /** 「本机 → web-01:/srv/www」 */
+  route: string;
+  /** 「直传」「经 X」；空的不画 */
+  via: string;
   done: number;
   size: number;
   files: number;
   state: "wait" | "run" | "done" | "fail" | "stop";
   error: string;
-  cancel: () => void;
-  /** 一头是哪台 SSH 主机（终端下面的进度按它挑） */
-  host: string | null;
-  /** 什么时候完的（传成的在终端下面留一会儿） */
-  ended?: number;
+  /** 最近几次进度（时刻、已传字节）：算速度 */
+  marks: [number, number][];
+  /** 正在传的停下（`sftp.copy` 的流） */
+  abort: (() => void) | null;
+  work: (job: Job, update: (patch: Partial<Job>) => void) => Promise<void>;
+  settled: () => void;
 }
 
+/** 一处同时传的最多这么多个，别的排着 */
+const RUNNING_MAX = 2;
+/** 队列里最多留这么多条传完的 */
+const KEPT_MAX = 30;
+/** 传成的在队列里留这么久 */
+const DONE_KEPT = 15000;
+/** 左栏选一处的弹层：多于这么多项才有搜索框（同电脑版 `SEARCH_FROM`） */
+const SEARCH_FROM = 12;
+/** 一页大概几行（PageUp、PageDown） */
+const PAGE = 15;
+
+/** 各项（改了就整个换掉，画的时候读快照） */
+const all: Job[] = [];
 const jobs = signal<Job[]>([]);
 let nextJob = 1;
-/** 传成的在终端下面留这么久 */
-const DONE_KEPT = 15000;
 
-/** 每台 SSH 主机的两栏走到哪了：换到终端再回来接着 */
-const kept = new Map<string, { left: Site & { path: string }; right: string; follow: boolean }>();
+function publish(): void {
+  jobs.value = all.map((job) => ({ ...job }));
+}
 
-/** 几台之间同一时刻只传一项：排着队 */
-let queue: Promise<void> = Promise.resolve();
+/** 每台 SSH 主机的文件走到哪了：换到终端再回来接着（同电脑版每台主机一个 `FilesView`）。 */
+interface Memo {
+  left: Site & { path: string };
+  right: string;
+  follow: boolean;
+  /** 左栏换来换去时各处上次看的目录 */
+  dirs: Map<string, string>;
+  /** 各处的主目录（列过一次才知道） */
+  homes: Map<string, string>;
+}
+
+const memos = new Map<string, Memo>();
+
+function memoOf(host: string): Memo {
+  let memo = memos.get(host);
+  if (!memo) {
+    memo = { left: { via: null, host: null, path: "" }, right: "", follow: false, dirs: new Map(), homes: new Map() };
+    memos.set(host, memo);
+  }
+  return memo;
+}
 
 /** 开着的文件栏有几个：都关了就关掉另开的连接 */
 let mounted = 0;
 
+function siteKey(site: Site): string {
+  return JSON.stringify([site.via, site.host]);
+}
+
+function sameSite(a: Site, b: Site): boolean {
+  return a.via === b.via && a.host === b.host;
+}
+
+function siteOf(pane: Pane): Site {
+  return { via: pane.via, host: pane.host };
+}
+
+function newPane(site: Site): Pane {
+  return {
+    ...site,
+    path: "",
+    asked: "",
+    parent: null,
+    entries: [],
+    load: "loading",
+    error: "",
+    picked: [],
+    anchor: null,
+    cursor: null,
+    scroll: { to: null, n: 0 },
+  };
+}
+
+/** 目录读到了：能往里传、能在里面新建。 */
+function ready(pane: Pane): boolean {
+  return pane.load === "ready" && pane.path !== "";
+}
+
+function entryIn(pane: Pane, name: string): Entry | undefined {
+  return pane.entries.find((entry) => entry.name === name);
+}
+
 function joinPath(dir: string, name: string): string {
+  if (!dir) return name;
   return dir.endsWith("/") ? `${dir}${name}` : `${dir}/${name}`;
 }
 
@@ -92,6 +179,29 @@ function joinPath(dir: string, name: string): string {
 function nameOk(name: string): boolean {
   // eslint-disable-next-line no-control-regex
   return name !== "" && name !== "." && name !== ".." && !/[/\\\u0000-\u001f\u007f]/.test(name);
+}
+
+/** 新建、改名用的名字能不能用（同电脑版 `valid_name`）。 */
+function validName(name: string): boolean {
+  return name !== "" && !/[/\\]/.test(name) && name !== "." && name !== "..";
+}
+
+/** 路径拆成前面一截和最后一段（顶栏里后一段加粗，同电脑版 `split_path`）。 */
+function splitPath(path: string): [string, string] {
+  const trimmed = path.replace(/\/+$/, "");
+  const at = trimmed.lastIndexOf("/");
+  return at >= 0 && at + 1 < trimmed.length ? [path.slice(0, at + 1), trimmed.slice(at + 1)] : ["", path];
+}
+
+/** `path` 是 `parent` 里面直接的一项时，它的名字（到上一级时停在刚才那个目录上）。 */
+function childName(parent: string, path: string): string | null {
+  if (!path.startsWith(parent)) return null;
+  let rest = path.slice(parent.length);
+  if (!parent.endsWith("/")) {
+    if (!rest.startsWith("/")) return null;
+    rest = rest.slice(1);
+  }
+  return validName(rest) ? rest : null;
 }
 
 /** 终端标题里的当前目录：`用户名@主机名: 目录`、`用户名@主机名:目录`（同桌面端）。 */
@@ -110,6 +220,20 @@ function termDir(term: string): string | null {
   return info?.title ? titleDir(info.title) : null;
 }
 
+/** 大小写成人看的（同 `fr_core::files::human_size`）。 */
+function humanSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1023.5 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const text = value < 100 ? value.toFixed(1).replace(/\.0$/, "") : value.toFixed(0);
+  return `${text} ${units[unit]}`;
+}
+
 /** 修改时间：「今天 10:12」「昨天 18:40」「11-30 22:10」，不是今年的写日期（同桌面端）。 */
 function whenText(mtime: number): string {
   if (!mtime) return "";
@@ -125,52 +249,52 @@ function whenText(mtime: number): string {
   return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
 }
 
-/** 权限写成 `drwxr-xr-x`；Windows 上的（0）不写。 */
-function modeText(entry: Entry): string {
-  if (!entry.mode) return "";
-  const bits = "rwxrwxrwx";
-  let text = entry.link ? "l" : entry.dir ? "d" : "-";
-  for (let at = 0; at < 9; at++) text += entry.mode & (1 << (8 - at)) ? bits[at] : "-";
-  return text;
-}
-
 /** 这一处叫什么。 */
 function nameOf(site: Site): string {
   return siteName(site.via, site.host);
 }
 
-/** 同名的先问：覆盖，还是跳过同名项。返回要传的名字和覆不覆盖；取消了是 null。 */
-async function clash(names: string[], there: Entry[], where: string): Promise<{ names: string[]; overwrite: boolean } | null> {
-  const taken = names.filter((name) => there.some((entry) => entry.name === name));
-  if (taken.length === 0) return { names, overwrite: false };
-  let list = taken.slice(0, 8).map((name) => `  ${name}`).join("\n");
-  if (taken.length > 8) list += `\n  ${tf("等 {count} 个文件", { count: taken.length })}`;
-  const answer = await confirmAlt({
-    title: t("覆盖同名文件？"),
-    body: tf("{place} 中以下 {count} 个同名项将被替换（同名目录合并）：\n\n{list}", { place: where, count: taken.length, list }),
-    action: t("跳过同名项"),
-    alt: t("覆盖"),
-  });
-  if (answer === false) return null;
-  if (answer === "alt") return { names, overwrite: true };
-  const rest = names.filter((name) => !taken.includes(name));
-  return rest.length > 0 ? { names: rest, overwrite: false } : null;
+/** 同名确认框的正文：在哪、哪几个（多了只列前几个）。同名的目录是合并（同电脑版 `clash_text`）。 */
+function clashText(where: string, clashes: string[]): string {
+  let list = clashes
+    .slice(0, 8)
+    .map((name) => `  ${name}`)
+    .join("\n");
+  if (clashes.length > 8) list += `\n  ${tf("等 {count} 个文件", { count: clashes.length })}`;
+  return tf("{place} 中以下 {count} 个同名项将被替换（同名目录合并）：\n\n{list}", { place: where, count: clashes.length, list });
 }
 
-/** 这台电脑上的文件传到 `to` 列着的目录 `listing`。`host`：队列里记哪台 SSH 主机。传完（不管成没成）才回。 */
-async function sendFiles(to: Site, listing: Listing, picked: Picked[], host: string | null): Promise<void> {
+/** 目标有同名的先问：覆盖（回问过的同名项）、只传新的（回空的），取消是 null。没有同名的直接回空的。 */
+async function askClash(names: string[], there: Entry[], where: string, skip: string): Promise<{ names: string[]; overwrite: string[] } | null> {
+  const clashes = names.filter((name) => there.some((entry) => entry.name === name));
+  if (clashes.length === 0) return { names, overwrite: [] };
+  const answer = await confirmAlt({ title: t("覆盖同名文件？"), body: clashText(where, clashes), action: skip, alt: t("覆盖") });
+  if (answer === false) return null;
+  if (answer === "alt") return { names, overwrite: clashes };
+  const rest = names.filter((name) => !clashes.includes(name));
+  return rest.length > 0 ? { names: rest, overwrite: [] } : null;
+}
+
+/**
+ * 这台电脑上的文件传到 `to` 的目录 `dir`（列着 `there`）：拖进来、选的每一项（文件或目录）排一条，只覆盖问过的同名项
+ * （同电脑版 `upload_into`）。`owner`：记在哪台 SSH 主机的队列里。传完（不管成没成）才回。
+ */
+async function sendFiles(owner: string, to: Site, dir: string, there: Entry[], picked: Picked[]): Promise<void> {
   if (picked.length === 0) return;
-  const dir = listing.path;
   const tops = [...new Set(picked.map((one) => one.rel.split("/")[0]))];
-  const plan = await clash(tops, listing.entries, `${nameOf(to)}:${dir}`);
+  const plan = await askClash(tops, there, `${nameOf(to)}:${dir}`, t("仅上传新文件"));
   if (!plan) return;
-  const chosen = picked.filter((one) => plan.names.includes(one.rel.split("/")[0]));
-  const size = chosen.reduce((sum, one) => sum + one.file.size, 0);
   const route = `${t("这台电脑")} → ${nameOf(to)}:${dir}`;
-  const name = chosen.length === 1 ? chosen[0].rel : tf("{n} 个文件", { n: chosen.length });
-  await enqueue({ route, via: to.host ? relayed(to.via) : "", name, size, host }, async (job, update) =>
-    uploadJob(job, update, await wire(to.via), to.host, dir, chosen),
-  );
+  const via = to.host ? relayed(to.via) : "";
+  const done = plan.names.map((top) => {
+    const group = picked.filter((one) => one.rel.split("/")[0] === top);
+    const size = group.reduce((sum, one) => sum + one.file.size, 0);
+    const overwrite = plan.overwrite.includes(top);
+    return enqueue({ owner, up: true, route, via, name: top, size }, async (job, update) =>
+      uploadJob(job, update, await wire(to.via), to.host, dir, top, group, overwrite),
+    );
+  });
+  await Promise.all(done);
 }
 
 /** 拖进终端 `term` 的文件：传到它所在的目录（认不出是主目录），同电脑版 upload.rs。 */
@@ -182,10 +306,10 @@ async function termUpload(host: string, term: string, data: DataTransfer): Promi
   try {
     listing = await ask<Listing>(null, "sftp.list", place(host, dir));
   } catch (err) {
-    fail(tf("无法打开目录：{err}", { err: reason(err) }));
+    fail(tf("无法上传：{err}", { err: reason(err) }));
     return;
   }
-  await sendFiles({ via: null, host }, listing, await picked, host);
+  await sendFiles(host, { via: null, host }, listing.path, listing.entries, await picked);
 }
 
 /**
@@ -219,7 +343,7 @@ export function useTermDrop(host: string, term: string, live: boolean) {
     over && live ? (
       <div class="tdrop">
         <span>
-          <Icon name="ul" />
+          <Icon name="upload" />
           {tf("上传到 {place}", { place: `${S.hostName(host)}:${termDir(term) ?? "~"}` })}
         </span>
       </div>
@@ -227,33 +351,42 @@ export function useTermDrop(host: string, term: string, live: boolean) {
   return { handlers, tip };
 }
 
+/** 一处的图标：网页连着的主机、别的电脑、SSH 主机（分组颜色），同电脑版 `glyph`。 */
+function Glyph(props: { site: Site }) {
+  const { site } = props;
+  if (site.host) return <Chip color={S.hostColor(site.host)} size={17} />;
+  return <Icon name={site.via === null ? "monitor" : "server"} class="sfg" />;
+}
+
 export function SshFiles(props: { host: string; term: string }) {
+  // 换了主机是另一份（同电脑版每台主机一个）
+  return <FilesView key={props.host} host={props.host} term={props.term} />;
+}
+
+function FilesView(props: { host: string; term: string }) {
   const host = props.host;
-  const memo = kept.get(host);
-  const fresh = (at: Site & { path: string }): Pane => ({
-    ...at,
-    listing: null,
-    error: "",
-    loading: false,
-    picked: [],
-  });
-  const [left, setLeft] = useState<Pane>(fresh(memo?.left ?? { via: null, host: null, path: "" }));
-  const [right, setRight] = useState<Pane>(fresh({ via: null, host, path: memo?.right ?? "" }));
-  const [follow, setFollow] = useState(memo?.follow ?? true);
+  const memo = memoOf(host);
+  const [left, setLeft] = useState<Pane>(() => newPane(memo.left));
+  const [right, setRight] = useState<Pane>(() => newPane({ via: null, host }));
+  const [follow, setFollow] = useState(memo.follow);
   const [active, setActive] = useState<Side>("right");
   /** 正在编辑的文件 */
   const [editing, setEditing] = useState<{ site: Site; path: string; side: Side } | null>(null);
-  const panes = { left, right };
   const setters = { left: setLeft, right: setRight };
-  const latest = useRef(panes);
-  latest.current = panes;
+  const latest = useRef({ left, right });
+  const pane = (side: Side) => latest.current[side];
+  /** 改一栏：马上记下（接着读的看得到），再重画 */
+  const update = (side: Side, patch: Partial<Pane>) => {
+    const next = { ...latest.current[side], ...patch };
+    latest.current = { ...latest.current, [side]: next };
+    setters[side](next);
+  };
+  const other = (side: Side): Side => (side === "left" ? "right" : "left");
 
   useEffect(() => {
-    kept.set(host, {
-      left: { via: left.via, host: left.host, path: left.listing?.path ?? left.path },
-      right: right.listing?.path ?? right.path,
-      follow,
-    });
+    memo.left = { via: left.via, host: left.host, path: left.path || left.asked };
+    memo.right = right.path || right.asked;
+    memo.follow = follow;
   });
   useEffect(() => {
     mounted += 1;
@@ -263,117 +396,191 @@ export function SshFiles(props: { host: string; term: string }) {
     };
   }, []);
 
-  // 每栏只认最后一次列的：先发的晚回来不能盖掉后发的（开页时的主目录、跟着终端换的目录）
-  const asks = useRef({ left: 0, right: 0 });
-  const load = async (side: Side, path: string, at?: Site) => {
-    const now = latest.current[side];
-    const site = at ?? { via: now.via, host: now.host };
-    const asked = ++asks.current[side];
-    setters[side]({ ...now, ...site, path, loading: true, error: "", ...(at ? { listing: null, picked: [] } : {}) });
+  // 每栏只认最后一次列的：先发的晚回来不能盖掉后发的
+  const turns = useRef({ left: 0, right: 0 });
+  /** 列出 `path`（空的是主目录）。进不去的目录留在原来的目录、说明原因；一次也没列出来的写原因、给「重试」。 */
+  const load = async (side: Side, path: string) => {
+    const turn = ++turns.current[side];
+    update(side, { load: "loading", asked: path });
+    const site = siteOf(pane(side));
     try {
       const listing = await ask<Listing>(site.via, "sftp.list", place(site.host, path));
-      if (asked !== asks.current[side]) return;
-      const still = latest.current[side].picked.filter((name) => listing.entries.some((entry) => entry.name === name));
-      setters[side]({ ...site, path: listing.path, listing, error: "", loading: false, picked: path === now.path && !at ? still : [] });
+      if (turn !== turns.current[side]) return;
+      loaded(side, listing);
     } catch (err) {
-      if (asked !== asks.current[side]) return;
-      setters[side]({ ...latest.current[side], ...site, path, loading: false, error: tf("无法打开目录：{err}", { err: reason(err) }) });
+      if (turn !== turns.current[side]) return;
+      const now = pane(side);
+      if (now.path && now.asked !== now.path) {
+        update(side, { load: "ready", asked: now.path });
+        fail(tf("无法打开目录：{err}", { err: reason(err) }));
+      } else update(side, { load: "failed", error: reason(err) });
     }
   };
-  const refresh = (side: Side) => void load(side, latest.current[side].listing?.path ?? latest.current[side].path);
+  const loaded = (side: Side, listing: Listing) => {
+    const now = pane(side);
+    const key = siteKey(now);
+    if (now.asked === "") memo.homes.set(key, listing.path);
+    memo.dirs.set(key, listing.path);
+    const has = (name: string) => listing.entries.some((entry) => entry.name === name);
+    let patch: Partial<Pane> = {
+      path: listing.path,
+      parent: listing.parent ?? null,
+      entries: listing.entries,
+      load: "ready",
+      error: "",
+      picked: now.picked.filter(has),
+    };
+    if (now.path !== listing.path) {
+      // 到上一级：停在刚才那个目录上，滚到中间；别的回到顶上
+      const came = childName(listing.path, now.path);
+      const found = came !== null && has(came);
+      patch = {
+        ...patch,
+        picked: found ? [came] : [],
+        anchor: found ? came : null,
+        cursor: found ? came : null,
+        scroll: { to: found ? came : null, n: now.scroll.n + 1 },
+      };
+    }
+    update(side, patch);
+  };
+  const refresh = (side: Side) => {
+    const now = pane(side);
+    void load(side, now.path || now.asked);
+  };
+  /** 列着 `dir` 的那几栏重新列一遍（传完以后）。 */
+  const refreshDir = (site: Site, dir: string) => {
+    const trim = (path: string) => path.replace(/\/+$/, "") || "/";
+    for (const side of ["left", "right"] as Side[]) {
+      const now = pane(side);
+      if (sameSite(now, site) && trim(now.path) === trim(dir)) refresh(side);
+    }
+  };
 
-  // 先列出来；右边开着「跟随终端目录」的跟着终端走
+  // 先列出来（各自上次看的目录）
   useEffect(() => {
-    void load("left", left.path);
-    void load("right", right.path);
-  }, [host]);
+    void load("left", memo.left.path);
+    void load("right", memo.right);
+  }, []);
+
+  // 右栏开着「跟随终端目录」的跟着终端走
   const beat = tick.value;
   const followed = useRef<string | null>(null);
   useEffect(() => {
     if (!follow || !props.term) return;
     const dir = termDir(props.term);
-    if (dir && dir !== followed.current) {
-      followed.current = dir;
-      void load("right", dir);
-    }
+    if (!dir || dir === followed.current) return;
+    followed.current = dir;
+    // `~` 开头的是主目录下的：知道主目录在哪的拼出来比一比，不知道的交给 kuaid
+    const home = memo.homes.get(siteKey({ via: null, host }));
+    const path = dir.startsWith("~") && home ? joinPath(home, dir.slice(1).replace(/^\/+/, "")) : dir;
+    if (path.replace(/(.)\/+$/, "$1") !== pane("right").path) void load("right", path);
   }, [beat, follow, props.term]);
+  const toggleFollow = () => {
+    followed.current = null;
+    setFollow(!follow);
+  };
 
-  const pane = (side: Side) => latest.current[side];
-  const other = (side: Side): Side => (side === "left" ? "right" : "left");
-  const full = (side: Side, name: string) => joinPath(pane(side).listing?.path ?? pane(side).path, name);
-  const entryOf = (side: Side, name: string) => pane(side).listing?.entries.find((entry) => entry.name === name);
+  /** 左栏换一处：回到那一处上次看的目录。 */
+  const setSource = (site: Site) => {
+    if (sameSite(pane("left"), site)) return;
+    turns.current.left += 1;
+    update("left", { ...newPane(site), scroll: pane("left").scroll });
+    void load("left", memo.dirs.get(siteKey(site)) ?? "");
+  };
+
+  const full = (side: Side, name: string) => joinPath(pane(side).path, name);
   /** 请这一栏那一处的 kuaid 做 */
   const on = (side: Side, method: string, params: { path: string; to?: string; mode?: number }) =>
     ask(pane(side).via, method, { ...place(pane(side).host, params.path), ...params });
+  /** 只选 `name`（新建、改名以后；列表刷新时它不在就不选了）。 */
+  const pickOnly = (side: Side, name: string) => update(side, { picked: [name], anchor: name, cursor: name });
 
   // ---------- 动作 ----------
 
   const mkdir = async (side: Side) => {
-    const name = await input({ title: t("新建文件夹"), label: t("文件夹名称"), value: "", action: t("新建") });
-    if (!name?.trim()) return;
-    if (!nameOk(name.trim())) {
+    const now = pane(side);
+    if (!ready(now)) return;
+    const dir = now.path;
+    const name = (await input({ title: t("新建文件夹"), placeholder: t("文件夹名称"), value: "", action: t("新建"), path: dir }))?.trim();
+    if (!name) return;
+    if (!validName(name)) {
       fail(t("名称不能包含斜杠，也不能是 . 或 .."));
       return;
     }
     try {
-      await on(side, "sftp.mkdir", { path: full(side, name.trim()) });
+      await on(side, "sftp.mkdir", { path: joinPath(dir, name) });
     } catch (err) {
       fail(tf("新建文件夹失败：{err}", { err: reason(err) }));
     }
+    pickOnly(side, name);
     refresh(side);
   };
 
   const rename = async (side: Side, name: string) => {
-    const next = await input({ title: t("重命名"), label: t("新名称"), value: name, action: t("重命名") });
-    if (!next?.trim() || next.trim() === name) return;
-    if (!nameOk(next.trim())) {
+    const dir = pane(side).path;
+    const next = (await input({ title: t("重命名"), placeholder: t("新名称"), value: name, action: t("重命名"), path: joinPath(dir, name) }))?.trim();
+    if (!next || next === name) return;
+    if (!validName(next)) {
       fail(t("名称不能包含斜杠，也不能是 . 或 .."));
       return;
     }
     try {
-      await on(side, "sftp.rename", { path: full(side, name), to: full(side, next.trim()) });
+      await on(side, "sftp.rename", { path: joinPath(dir, name), to: joinPath(dir, next) });
     } catch (err) {
       fail(tf("重命名失败：{err}", { err: reason(err) }));
     }
+    pickOnly(side, next);
     refresh(side);
   };
 
   const chmod = async (side: Side, name: string) => {
-    const entry = entryOf(side, name);
+    const entry = entryIn(pane(side), name);
+    if (!entry) return;
+    const path = full(side, name);
     const typed = await input({
       title: t("修改权限"),
-      label: t("例如 644"),
-      value: entry?.mode ? (entry.mode & 0o7777).toString(8) : "",
+      placeholder: t("例如 644"),
+      value: (entry.mode & 0o7777).toString(8),
       action: t("修改"),
+      path,
     });
-    if (typed == null) return;
-    if (!/^[0-7]{3,4}$/.test(typed.trim())) {
+    if (!typed) return;
+    if (!/^[0-7]{3,4}$/.test(typed)) {
       fail(t("权限须为 3～4 位八进制数"));
       return;
     }
     try {
-      await on(side, "sftp.chmod", { path: full(side, name), mode: parseInt(typed.trim(), 8) });
+      await on(side, "sftp.chmod", { path, mode: parseInt(typed, 8) });
     } catch (err) {
       fail(tf("修改权限失败：{err}", { err: reason(err) }));
     }
     refresh(side);
   };
 
+  const goTo = async (side: Side) => {
+    const now = pane(side);
+    const path = (await input({ title: t("前往目录"), placeholder: t("目录路径"), value: now.path || now.asked, action: t("前往") }))?.trim();
+    if (path) void load(side, path);
+  };
+
   const remove = async (side: Side, names: string[]) => {
-    const site = nameOf(pane(side));
-    const dirs = names.some((name) => entryOf(side, name)?.dir);
+    const now = pane(side);
+    const where = nameOf(now);
+    const dirs = names.some((name) => entryIn(now, name)?.dir);
     const ok = await confirm({
       title: names.length === 1 ? tf("删除 {name}？", { name: names[0] }) : tf("删除 {n} 项？", { n: names.length }),
       body: dirs
-        ? tf("将从 {host} 永久删除所选项及目录内容，无法撤销。", { host: site })
-        : tf("将从 {host} 永久删除，无法撤销。", { host: site }),
+        ? tf("将从 {host} 永久删除所选项及目录内容，无法撤销。", { host: where })
+        : tf("将从 {host} 永久删除，无法撤销。", { host: where }),
       action: t("删除"),
       danger: true,
     });
     if (!ok) return;
+    const dir = now.path;
     for (const name of names) {
       try {
-        await on(side, "sftp.remove", { path: full(side, name) });
+        await on(side, "sftp.remove", { path: joinPath(dir, name) });
       } catch (err) {
         fail(tf("删除失败：{err}", { err: reason(err) }));
         break;
@@ -383,13 +590,14 @@ export function SshFiles(props: { host: string; term: string }) {
   };
 
   /**
-   * 两栏之间：所选的传到另一栏的目录。同一台 kuaid 管着两头的交给它；另一台电脑的文件和 SSH 主机之间交给那台，
+   * 两栏之间：所选的传到另一栏列着的目录。来源、目标在问同名的时候就定下（之后终端换了目录、跟着进了别处都不影响），
+   * 只有问过的同名项覆盖（同电脑版 `transfer`）。同一台 kuaid 管着两头的交给它；另一台电脑的文件和 SSH 主机之间交给那台，
    * 它的主机表里没有这台时由网页在中间一块块传。
    */
   const transfer = async (side: Side, names: string[]) => {
-    const [from, to] = [pane(side), pane(other(side))];
-    if (!to.listing || names.length === 0) return;
-    if (from.via === to.via && from.host === to.host && from.listing?.path === to.listing.path) {
+    const [src, dst] = [pane(side), pane(other(side))];
+    if (names.length === 0 || !ready(dst)) return;
+    if (sameSite(src, dst) && src.path === dst.path) {
       fail(t("两栏为同一目录，未传输"));
       return;
     }
@@ -398,8 +606,18 @@ export function SshFiles(props: { host: string; term: string }) {
       fail(tf("无法传输 {name}：名称含有不支持的字符", { name: bad }));
       return;
     }
-    const dir = to.listing.path;
-    const plan = await clash(names, to.listing.entries, `${nameOf(to)}:${dir}`);
+    const [from, to, dir] = [siteOf(src), siteOf(dst), dst.path];
+    const items = names.flatMap((name) => {
+      const entry = entryIn(src, name);
+      return entry ? [{ name, entry, source: joinPath(src.path, name), target: joinPath(dir, name) }] : [];
+    });
+    const route = `${nameOf(from)} → ${nameOf(to)}:${dir}`;
+    const plan = await askClash(
+      items.map((item) => item.name),
+      dst.entries,
+      `${nameOf(to)}:${dir}`,
+      t("跳过同名项"),
+    );
     if (!plan) return;
     // 由谁传：两头归同一台 kuaid 的交给它（两头都是 SSH 主机时由它中转）
     let runner: Via | undefined = from.via === to.via ? from.via : undefined;
@@ -415,37 +633,37 @@ export function SshFiles(props: { host: string; term: string }) {
       }
     }
     if (runner === undefined) label = tf("经 {m}", { m: t("这台电脑") });
-    const route = `${nameOf(from)} → ${nameOf(to)}:${dir}`;
-    for (const name of plan.names) {
-      const source = place(from.host, full(side, name));
-      const target = place(to.host, joinPath(dir, name));
-      const entry = entryOf(side, name);
-      const head = { route, via: label, name, size: entry?.dir ? 0 : (entry?.size ?? 0), host };
+    for (const item of items.filter((one) => plan.names.includes(one.name))) {
+      const head = { owner: host, up: side === "left", route, via: label, name: item.name, size: item.entry.dir ? 0 : item.entry.size };
+      const overwrite = plan.overwrite.includes(item.name);
+      const source = place(from.host, item.source);
+      const target = place(to.host, item.target);
       const by = runner;
       const done =
         by !== undefined
-          ? enqueue(head, async (job, update) =>
-              copyJob(job, update, await wire(by), { from: source, to: target, overwrite: plan.overwrite, direct: true }),
-            )
+          ? enqueue(head, async (job, update) => copyJob(job, update, await wire(by), { from: source, to: target, overwrite, direct: true }))
           : enqueue(head, async (job, update) =>
-              pumpJob(job, update, [await wire(from.via), source], [await wire(to.via), target], !!entry?.dir),
+              pumpJob(job, update, [await wire(from.via), source], [await wire(to.via), target], overwrite),
             );
-      void done.then(() => refresh(other(side)));
+      void done.then(() => refreshDir(to, dir));
     }
   };
 
-  /** 所选的存到这台电脑：一个文件原样，目录、几项打包成 zip。 */
+  /** 所选的存到浏览器所在的这台电脑：一个文件原样，目录、几项打包成 zip。 */
   const download = async (side: Side, names: string[]) => {
-    const from = pane(side);
-    if (!from.listing || names.length === 0) return;
-    const route = `${nameOf(from)}:${from.listing.path} → ${t("这台电脑")}`;
-    const single = names.length === 1 ? entryOf(side, names[0]) : undefined;
+    const src = pane(side);
+    if (!ready(src) || names.length === 0) return;
+    const from = siteOf(src);
+    const dir = src.path;
+    const route = `${nameOf(from)}:${dir} → ${t("这台电脑")}`;
+    const single = names.length === 1 ? entryIn(src, names[0]) : undefined;
     const label = from.host ? relayed(from.via) : "";
+    const entries = new Map(names.flatMap((name) => (entryIn(src, name) ? [[name, entryIn(src, name)!] as const] : [])));
     if (single && !single.dir) {
-      const path = full(side, single.name);
+      const path = joinPath(dir, single.name);
       const out = await sink(single.name, single.size >= STREAM_FROM);
       if (!out) return;
-      void enqueue({ route, via: label, name: single.name, size: single.size, host: from.host }, async (job, update) => {
+      void enqueue({ owner: host, up: false, route, via: label, name: single.name, size: single.size }, async (job, update) => {
         try {
           await readFile(job, await wire(from.via), from.host, path, async (chunk) => {
             await out.write(chunk);
@@ -459,8 +677,8 @@ export function SshFiles(props: { host: string; term: string }) {
       });
       return;
     }
-    const zipName = `${names.length === 1 ? names[0] : from.listing.path.split("/").filter(Boolean).pop() || "files"}.zip`;
-    void enqueue({ route, via: label, name: zipName, size: 0, host: from.host }, async (job, update) => {
+    const zipName = `${names.length === 1 ? names[0] : dir.split("/").filter(Boolean).pop() || "files"}.zip`;
+    void enqueue({ owner: host, up: false, route, via: label, name: zipName, size: 0 }, async (job, update) => {
       const conn = await wire(from.via);
       // 先数清楚有多少：一层层列
       const items: { path: string; rel: string; entry: Entry }[] = [];
@@ -478,15 +696,13 @@ export function SshFiles(props: { host: string; term: string }) {
         }
       };
       // 只下一个目录：包里直接是它的内容（同文件页）
-      if (single?.dir) await walk(full(side, single.name), "");
+      if (single?.dir) await walk(joinPath(dir, single.name), "");
       else {
-        for (const name of names) {
-          const entry = entryOf(side, name);
-          if (!entry) continue;
+        for (const [name, entry] of entries) {
           if (entry.dir) {
             dirs.push(name);
-            await walk(full(side, name), name);
-          } else items.push({ path: full(side, name), rel: name, entry });
+            await walk(joinPath(dir, name), name);
+          } else items.push({ path: joinPath(dir, name), rel: name, entry });
         }
       }
       const total = items.reduce((sum, item) => sum + item.entry.size, 0);
@@ -504,7 +720,6 @@ export function SshFiles(props: { host: string; term: string }) {
           mtime: item.entry.mtime * 1000,
           // 一块块读：读到一块交出去一块
           read: async function* () {
-            update({ name: item.rel.split("/").pop() ?? item.rel });
             const handle = await openRead(conn, from.host, item.path);
             try {
               for (;;) {
@@ -531,53 +746,69 @@ export function SshFiles(props: { host: string; term: string }) {
     });
   };
 
+  /** 浏览器所在的这台电脑的文件传到这一栏列着的目录。 */
   const upload = async (side: Side, picked: Picked[]) => {
     const to = pane(side);
-    if (!to.listing) return;
-    await sendFiles(to, to.listing, picked, to.host);
-    refresh(side);
+    if (!ready(to)) return;
+    const [site, dir] = [siteOf(to), to.path];
+    await sendFiles(host, site, dir, to.entries, picked);
+    refreshDir(site, dir);
   };
 
-  /** 双击、回车：目录进去；文件传到另一栏（同电脑版。窄屏只有一栏：下载）。 */
+  /** 双击、回车：只选了一个目录是进去；别的传到另一栏（同电脑版。窄屏只有一栏：下载到这台电脑）。 */
   const enter = (side: Side, names: string[]) => {
-    const one = names.length === 1 ? entryOf(side, names[0]) : undefined;
+    const one = names.length === 1 ? entryIn(pane(side), names[0]) : undefined;
     if (one?.dir) void load(side, full(side, one.name));
     else if (narrow.value) void download(side, names);
     else void transfer(side, names);
   };
 
-  // ---------- 菜单、拖放 ----------
+  // ---------- 菜单 ----------
 
+  /** 一行的右键菜单（同电脑版 `row_menu`）：点在选中的里面是对选中的全部，不然只对它。 */
   const rowMenu = (side: Side, name: string): MenuEntry[] => {
     const now = pane(side);
+    const entry = entryIn(now, name);
+    if (!entry) return [];
     const names = now.picked.includes(name) ? now.picked : [name];
-    const entry = entryOf(side, name);
     const one = names.length === 1;
     const items: MenuEntry[] = [];
     if (!narrow.value) {
       items.push({
-        text: tf("传到 {place}", { place: nameOf(pane(other(side))) }),
-        icon: side === "left" ? "right" : "left",
+        text: side === "left" ? t("上传") : t("下载"),
+        disabled: !ready(pane(other(side))),
         run: () => void transfer(side, names),
       });
     }
-    items.push({ text: t("下载"), icon: "dl", run: () => void download(side, names) });
-    if (one && entry && !entry.dir) {
-      items.push({ text: t("编辑"), icon: "pen", run: () => setEditing({ site: { via: now.via, host: now.host }, path: full(side, name), side }) });
+    // 网页才有：存到浏览器所在的这台电脑
+    items.push({ text: t("下载到这台电脑…"), run: () => void download(side, names) });
+    if (!entry.dir) {
+      items.push({
+        text: t("编辑"),
+        disabled: !one,
+        run: () => setEditing({ site: siteOf(now), path: full(side, name), side }),
+      });
     }
-    if (one && entry?.dir && now.host && now.via === null) {
-      items.push({ text: t("在终端中打开"), icon: "term", run: () => S.newTerminal(now.host!, full(side, name)) });
+    items.push({ text: t("重命名…"), disabled: !one, run: () => void rename(side, name) });
+    // Windows 上的文件没有权限位
+    if (entry.mode) items.push({ text: t("权限…"), disabled: !one, run: () => void chmod(side, name) });
+    items.push({ text: t("复制路径"), run: () => void navigator.clipboard?.writeText(names.map((n) => full(side, n)).join("\n")) });
+    if (side === "right") {
+      // 目录就是它，文件是它所在的目录
+      const dir = entry.dir ? full(side, name) : now.path;
+      items.push({ text: t("在终端中打开"), disabled: !one, run: () => S.newTerminal(host, dir) });
     }
-    items.push({ text: t("复制路径"), icon: "copy", run: () => void navigator.clipboard?.writeText(names.map((n) => full(side, n)).join("\n")) });
-    items.push({ sep: true });
-    if (one) {
-      items.push({ text: t("重命名…"), icon: "pen", run: () => void rename(side, name) });
-      // Windows 上的文件没有权限位
-      if (entry?.mode) items.push({ text: t("权限…"), icon: "shield", run: () => void chmod(side, name) });
-    }
-    items.push({ text: t("删除…"), icon: "trash", danger: true, run: () => void remove(side, names) });
+    items.push({ sep: true }, { text: t("删除…"), run: () => void remove(side, names) });
     return items;
   };
+
+  /** 空白处的右键菜单（同电脑版 `blank_menu`；「从这台电脑上传…」是网页才有的）。 */
+  const blankMenu = (side: Side): MenuEntry[] => [
+    { text: t("新建文件夹…"), disabled: !ready(pane(side)), run: () => void mkdir(side) },
+    { text: t("刷新"), run: () => refresh(side) },
+    { sep: true },
+    { text: t("从这台电脑上传…"), disabled: !ready(pane(side)), run: async () => upload(side, await pickFiles()) },
+  ];
 
   if (editing) {
     return (
@@ -592,7 +823,7 @@ export function SshFiles(props: { host: string; term: string }) {
             refresh(editing.side);
           }}
         />
-        <Queue />
+        <JobList host={host} />
       </div>
     );
   }
@@ -600,32 +831,37 @@ export function SshFiles(props: { host: string; term: string }) {
   const sides: Side[] = narrow.value ? ["right"] : ["left", "right"];
   return (
     <div class="sfiles">
-      <div class="sf">
+      <div class="sfpanes">
         {sides.map((side) => (
           <PaneView
             key={side}
             side={side}
-            pane={panes[side]}
+            owner={host}
+            pane={side === "left" ? left : right}
             active={active === side}
-            fixed={side === "right"}
+            otherReady={!narrow.value && ready(side === "left" ? right : left)}
             follow={side === "right" ? follow : undefined}
-            onFollow={() => setFollow(!follow)}
+            onFollow={toggleFollow}
             onActivate={() => setActive(side)}
-            onOpen={(path, at) => void load(side, path, at)}
-            onPick={(picked) => setters[side]({ ...pane(side), picked })}
+            onSource={setSource}
+            onOpen={(path) => void load(side, path)}
+            onGo={() => void goTo(side)}
+            onSelect={(patch) => update(side, patch)}
             onEnter={(names) => enter(side, names)}
+            onSend={(names) => (narrow.value ? void download(side, names) : void transfer(side, names))}
             onRefresh={() => refresh(side)}
             onMkdir={() => void mkdir(side)}
             onUpload={async () => upload(side, await pickFiles())}
             onRename={(name) => void rename(side, name)}
             onRemove={(names) => void remove(side, names)}
             onMenu={(event, name) => menu(event, rowMenu(side, name))}
+            onBlankMenu={(event) => menu(event, blankMenu(side))}
             onDropFiles={async (data) => upload(side, await dropped(data))}
             onDropRows={(from, names) => from !== side && void transfer(from, names)}
           />
         ))}
       </div>
-      <Queue />
+      <JobList host={host} />
     </div>
   );
 }
@@ -666,21 +902,55 @@ async function writeFile(conn: Conn, host: string | null, path: string, from: En
   await conn.call("sftp.close", { handle: opened.handle, from });
 }
 
-async function uploadJob(job: Job, update: (patch: Partial<Job>) => void, conn: Conn, host: string | null, dir: string, picked: Picked[]): Promise<void> {
-  // 子目录先建出来（已有的不算错）
+/** `path` 现在是什么（没有是 null）。 */
+async function statOf(conn: Conn, host: string | null, path: string): Promise<Entry | null> {
+  return (await conn.call<{ entry: Entry | null }>("sftp.stat", place(host, path))).entry;
+}
+
+/**
+ * 目标 `there` 已有时能不能放（同电脑版 transfer.rs 的 `relay`）：没问过覆盖的不放，文件、目录不能互相顶替。
+ */
+function placeable(there: Entry | null, dir: boolean, overwrite: boolean): void {
+  if (!there) return;
+  if (!overwrite) throw new Error(t("目标已存在"));
+  if (dir && !there.dir) throw new Error(t("目标已存在同名文件"));
+  if (!dir && there.dir) throw new Error(t("目标已存在同名目录"));
+}
+
+/** 目录 `path`（相对目标的 `rel`）建出来；已有的目录合并，已有同名文件的报错。 */
+async function ensureDir(conn: Conn, host: string | null, path: string, rel: string): Promise<void> {
+  const there = await statOf(conn, host, path);
+  if (there && !there.dir) throw new Error(tf("目标已存在同名文件：{path}", { path: rel }));
+  if (!there) await conn.call("sftp.mkdir", place(host, path));
+}
+
+/** 这台电脑上的一项（文件，或目录连同里面的 `group`）传到 `dir` 下面的 `top`。`overwrite`：问过、可以覆盖。 */
+async function uploadJob(
+  job: Job,
+  update: (patch: Partial<Job>) => void,
+  conn: Conn,
+  host: string | null,
+  dir: string,
+  top: string,
+  group: Picked[],
+  overwrite: boolean,
+): Promise<void> {
+  const folder = group.some((one) => one.rel.includes("/"));
+  placeable(await statOf(conn, host, joinPath(dir, top)), folder, overwrite);
+  // 子目录先建出来
   const made = new Set<string>();
-  for (const one of picked) {
+  for (const one of group) {
     const parts = one.rel.split("/").slice(0, -1);
     for (let at = 1; at <= parts.length; at++) {
       const sub = parts.slice(0, at).join("/");
       if (made.has(sub)) continue;
       made.add(sub);
-      await conn.call("sftp.mkdir", place(host, joinPath(dir, sub))).catch(() => undefined);
+      await ensureDir(conn, host, joinPath(dir, sub), sub);
     }
   }
   let sent = 0;
-  for (const one of picked) {
-    update({ name: one.rel.split("/").pop() ?? one.rel });
+  for (const one of group) {
+    if (group.length > 1) update({ name: one.rel.split("/").pop() ?? one.rel });
     const from = { name: one.file.name, size: one.file.size, mtime: Math.floor(one.file.lastModified / 1000), mode: 0 };
     await writeFile(conn, host, joinPath(dir, one.rel), from, async (handle) => {
       for (let at = 0; at < one.file.size; at += WRITE) {
@@ -693,6 +963,7 @@ async function uploadJob(job: Job, update: (patch: Partial<Job>) => void, conn: 
     });
     update({ files: job.files + 1 });
   }
+  if (group.length > 1) update({ name: top });
 }
 
 /** 由一台的 kuaid 传一项：`sftp.copy` 一路报传到哪。 */
@@ -703,56 +974,71 @@ function copyJob(job: Job, update: (patch: Partial<Job>) => void, conn: Conn, pa
       done: step.done,
       size: step.total,
       files: step.files ?? 0,
-      ...(step.file ? { name: step.file } : {}),
       ...(step.direct ? { via: t("直传") } : {}),
     });
   });
-  job.cancel = () => stream.cancel();
+  job.abort = () => stream.cancel();
   return stream.done.then(({ head }) => {
     const result = head.result as { files?: number; bytes?: number } | undefined;
     update({ files: result?.files ?? job.files, done: result?.bytes ?? job.done, size: result?.bytes ?? job.size });
   });
 }
 
-/** 两头归不同的 kuaid、哪边也接不了：网页在中间一块块传（目录连同里面的）。 */
+/**
+ * 两头归不同的 kuaid、哪边也接不了：网页在中间一块块传（目录连同里面的，同电脑版 transfer.rs 的 `relay`）。
+ * 目标已有时 `overwrite` 是文件换掉、目录合并，不然报错。
+ */
 async function pumpJob(
   job: Job,
   update: (patch: Partial<Job>) => void,
   [src, from]: [Conn, { host?: string; path: string }],
   [dst, to]: [Conn, { host?: string; path: string }],
-  dir: boolean,
+  overwrite: boolean,
 ): Promise<void> {
   const [fromHost, toHost] = [from.host ?? null, to.host ?? null];
-  // 先数清楚：目录一层层列
-  const files: { from: string; to: string; entry: Entry }[] = [];
-  const dirs: string[] = [];
-  const walk = async (path: string, target: string): Promise<void> => {
-    dirs.push(target);
-    const listing = await src.call<Listing>("sftp.list", place(fromHost, path));
-    for (const entry of listing.entries) {
-      if (!nameOk(entry.name)) continue;
-      if (entry.dir && !entry.link) await walk(joinPath(path, entry.name), joinPath(target, entry.name));
-      else if (!entry.dir) files.push({ from: joinPath(path, entry.name), to: joinPath(target, entry.name), entry });
-    }
-  };
-  if (dir) await walk(from.path, to.path);
-  else {
-    const got = await src.call<{ entry: Entry | null }>("sftp.stat", place(fromHost, from.path));
-    if (!got.entry) throw new Error(t("文件或目录不存在"));
-    files.push({ from: from.path, to: to.path, entry: got.entry });
-  }
-  update({ size: files.reduce((sum, one) => sum + one.entry.size, 0) });
-  for (const path of dirs) await dst.call("sftp.mkdir", place(toHost, path)).catch(() => undefined);
-  let sent = 0;
-  for (const one of files) {
-    update({ name: one.entry.name });
-    await writeFile(dst, toHost, one.to, one.entry, (handle) =>
-      readFile(job, src, fromHost, one.from, async (chunk) => {
+  const root = await statOf(src, fromHost, from.path);
+  if (!root) throw new Error(t("文件或目录不存在"));
+  const target = await statOf(dst, toHost, to.path);
+  placeable(target, !!root.dir, overwrite);
+  const pump = async (source: string, dest: string, entry: Entry, each: (len: number) => void) =>
+    writeFile(dst, toHost, dest, entry, (handle) =>
+      readFile(job, src, fromHost, source, async (chunk) => {
         await dst.call("sftp.write", { handle }, chunk);
-        sent += chunk.length;
-        update({ done: sent });
+        each(chunk.length);
       }),
     );
+  let sent = 0;
+  if (!root.dir) {
+    update({ size: root.size });
+    await pump(from.path, to.path, root, (len) => update({ done: (sent += len) }));
+    update({ files: 1 });
+    return;
+  }
+  // 要传的：目录排在它里面的东西前面。指向目录的符号链接不跟（可能绕回来）
+  const items: [string, Entry][] = [];
+  const dirs = [""];
+  while (dirs.length > 0) {
+    const rel = dirs.pop()!;
+    const listing = await src.call<Listing>("sftp.list", place(fromHost, joinPath(from.path, rel)));
+    for (const entry of listing.entries) {
+      if (!nameOk(entry.name)) throw new Error(tf("无法传输 {name}：名称含有不支持的字符", { name: entry.name }));
+      const child = joinPath(rel, entry.name);
+      if (entry.dir && entry.link) continue;
+      if (entry.dir) dirs.push(child);
+      items.push([child, entry]);
+    }
+  }
+  items.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  if (!target) await dst.call("sftp.mkdir", place(toHost, to.path));
+  update({ size: items.reduce((sum, [, entry]) => sum + (entry.dir ? 0 : entry.size), 0) });
+  for (const [rel, entry] of items) {
+    if (job.state === "stop") throw new Error("");
+    const dest = joinPath(to.path, rel);
+    if (entry.dir) {
+      await ensureDir(dst, toHost, dest, rel);
+      continue;
+    }
+    await pump(joinPath(from.path, rel), dest, entry, (len) => update({ done: (sent += len) }));
     update({ files: job.files + 1 });
   }
 }
@@ -762,108 +1048,155 @@ function relayed(via: Via): string {
   return tf("经 {m}", { m: siteName(via, null) });
 }
 
-/** 排进队列：一项一项传，前面的完了才开始。返回这一项完了（不管成没成）。 */
-function enqueue(
-  head: { route: string; via: string; name: string; size: number; host: string | null },
-  work: (job: Job, update: (patch: Partial<Job>) => void) => Promise<void>,
-): Promise<void> {
-  const job: Job = {
-    id: nextJob++,
-    ...head,
-    done: 0,
-    files: 0,
-    state: "wait",
-    error: "",
-    cancel: () => update({ state: "stop" }),
-  };
-  const update = (patch: Partial<Job>) => {
-    Object.assign(job, patch);
-    jobs.value = jobs.value.map((one) => (one.id === job.id ? { ...job } : one));
-  };
-  jobs.value = [...jobs.value, job];
-  const run = queue.then(async () => {
-    if (job.state === "stop") return;
-    update({ state: "run" });
-    const stop = job.cancel;
-    job.cancel = () => {
-      update({ state: "stop" });
-      stop();
-    };
-    // 传的时候会被取消：每次现读
-    const state = () => job.state as Job["state"];
-    try {
-      await work(job, update);
-      if (state() === "run") update({ state: "done" });
-    } catch (err) {
-      if (state() !== "stop") update({ state: "fail", error: reason(err) });
-    }
-    update({ ended: Date.now() });
-    // 终端下面的那条：传成的过一会儿收起
-    window.setTimeout(() => (jobs.value = [...jobs.value]), DONE_KEPT + 100);
-  });
-  queue = run;
-  return run;
+// ---------- 队列（同电脑版 `push_job`、`kick`、`finished`） ----------
+
+function setJob(job: Job, patch: Partial<Job>): void {
+  if (patch.done !== undefined && patch.done !== job.done) {
+    // 留最近 3 秒的（至少两个）：算速度
+    const now = Date.now();
+    job.marks = [...job.marks, [now, patch.done]];
+    while (job.marks.length > 2 && now - job.marks[0][0] >= 3000) job.marks.shift();
+  }
+  Object.assign(job, patch);
+  publish();
 }
 
-/** 传输队列。`host`：终端下面那条，只列这台 SSH 主机的还在传的、没传成的（传成的留一会儿）。 */
-export function Queue(props: { host?: string }) {
-  const now = Date.now();
-  const list = props.host
-    ? jobs.value.filter(
-        (job) =>
-          job.host === props.host && job.state !== "stop" && (job.state !== "done" || (job.ended ?? now) > now - DONE_KEPT),
-      )
-    : jobs.value;
+/** 排进 `head.owner` 那台主机的队列。返回这一项完了（不管成没成）。 */
+function enqueue(
+  head: { owner: string; up: boolean; route: string; via: string; name: string; size: number },
+  work: Job["work"],
+): Promise<void> {
+  return new Promise((settled) => {
+    all.push({ id: nextJob++, ...head, done: 0, files: 0, state: "wait", error: "", marks: [], abort: null, work, settled });
+    // 传完的留得太多就去掉最早的
+    const kept = all.filter((job) => job.owner === head.owner && !live(job));
+    for (const old of kept.slice(0, Math.max(0, kept.length - KEPT_MAX))) all.splice(all.indexOf(old), 1);
+    publish();
+    kick(head.owner);
+  });
+}
+
+function live(job: Job): boolean {
+  return job.state === "wait" || job.state === "run";
+}
+
+/** 排着的开始传（同时最多 `RUNNING_MAX` 个）。 */
+function kick(owner: string): void {
+  for (;;) {
+    const mine = all.filter((job) => job.owner === owner);
+    const next = mine.find((job) => job.state === "wait");
+    if (!next || mine.filter((job) => job.state === "run").length >= RUNNING_MAX) return;
+    void start(next);
+  }
+}
+
+async function start(job: Job): Promise<void> {
+  setJob(job, { state: "run" });
+  try {
+    await job.work(job, (patch) => setJob(job, patch));
+    if (job.state === "run") setJob(job, { state: "done" });
+  } catch (err) {
+    if (job.state === "run") setJob(job, { state: "fail", error: reason(err) });
+  }
+  finish(job);
+}
+
+function finish(job: Job): void {
+  job.abort = null;
+  job.settled();
+  // 传成的过一会儿自己从队列里去掉；失败、取消的留着
+  if (job.state === "done") {
+    window.setTimeout(() => {
+      const at = all.indexOf(job);
+      if (at >= 0) all.splice(at, 1);
+      publish();
+    }, DONE_KEPT);
+  }
+  kick(job.owner);
+}
+
+/** 取消正在传的、排着的；传完的从队列里去掉。 */
+function closeJob(id: number): void {
+  const job = all.find((one) => one.id === id);
+  if (!job) return;
+  if (!live(job)) {
+    all.splice(all.indexOf(job), 1);
+    publish();
+    return;
+  }
+  const waiting = job.state === "wait";
+  setJob(job, { state: "stop" });
+  job.abort?.();
+  if (waiting) finish(job);
+}
+
+/** 最近几秒的速度（字节每秒）。 */
+function rate(job: Job): number | null {
+  const [first, last] = [job.marks[0], job.marks[job.marks.length - 1]];
+  if (!first || !last) return null;
+  const span = (last[0] - first[0]) / 1000;
+  return span >= 0.4 ? Math.floor((last[1] - first[1]) / span) : null;
+}
+
+/** 队列里一项右边写的：进度和速度、结果（同电脑版 `job_status`）。 */
+function jobStatus(job: Job): string {
+  switch (job.state) {
+    case "wait":
+      return t("等待中");
+    case "run": {
+      const moved = job.size > 0 ? `${Math.floor((job.done * 100) / job.size)}%` : humanSize(job.done);
+      const speed = rate(job);
+      return speed !== null ? `${moved} · ${humanSize(speed)}/s` : moved;
+    }
+    case "done":
+      return job.files > 1
+        ? tf("已完成 · {n} 个文件 · {size}", { n: job.files, size: humanSize(job.done) })
+        : tf("已完成 · {size}", { size: humanSize(job.done) });
+    case "fail":
+      return tf("传输失败：{err}", { err: job.error });
+    default:
+      return t("已取消");
+  }
+}
+
+/** 一台主机的传输队列：正在传的在最上面，接着是排着的，再是有了结果的。 */
+function JobList(props: { host?: string; strip?: boolean }) {
+  const list = jobs.value.filter((job) => props.host === undefined || job.owner === props.host);
   if (list.length === 0) return null;
-  const finished = list.some((job) => job.state !== "run" && job.state !== "wait");
+  const order = (job: Job) => (job.state === "run" ? 0 : job.state === "wait" ? 1 : 2);
+  const rows = [...list].sort((a, b) => order(a) - order(b));
   return (
-    <div class={`squeue ${props.host ? "strip" : ""}`}>
-      <div class="sqh">
-        {t("传输")}
-        <span class="sp" />
-        {finished && (
-          <button
-            class="btn sm"
-            onClick={() => (jobs.value = jobs.value.filter((job) => !list.includes(job) || job.state === "run" || job.state === "wait"))}
-          >
-            {t("移除")}
-          </button>
-        )}
-      </div>
-      {list.map((job) => {
-        const pct = job.size > 0 ? Math.min(100, Math.round((job.done / job.size) * 100)) : 0;
-        const state =
-          job.state === "wait"
-            ? t("等待中")
-            : job.state === "stop"
-              ? t("已取消")
-              : job.state === "fail"
-                ? tf("传输失败：{err}", { err: job.error })
-                : job.state === "done"
-                  ? job.files > 1
-                    ? tf("已完成 · {n} 个文件 · {size}", { n: job.files, size: sizeText(job.done) })
-                    : tf("已完成 · {size}", { size: sizeText(job.done) })
-                  : `${job.name} · ${sizeText(job.done)}${job.size ? ` / ${sizeText(job.size)}` : ""}`;
+    <div class={`sfq ${props.strip ? "strip" : ""}`}>
+      {rows.map((job) => {
+        const status = jobStatus(job);
+        const ratio = job.state === "run" && job.size > 0 ? Math.min(1, Math.max(0.01, job.done / job.size)) : null;
         return (
-          <div key={job.id} class="qi">
-            <span class="rt" title={job.route}>
-              {job.route}
-            </span>
-            {job.via && <span class="dz">{job.via}</span>}
-            {job.state === "run" ? (
-              <span class="bar">
-                <i style={{ width: `${pct}%` }} />
+          <div key={job.id}>
+            <div class="sfq-l">
+              <Icon name={job.up ? "upload" : "download"} />
+              <span class="sfq-n" title={job.name}>
+                {job.name}
               </span>
-            ) : (
-              <span class="sp" />
-            )}
-            <span class={`stt ${job.state === "done" ? "ok" : job.state === "fail" ? "bad" : ""}`} title={state}>
-              {state}
-            </span>
-            {(job.state === "run" || job.state === "wait") && (
-              <button class="ib" title={t("取消")} onClick={() => job.cancel()}>
+              <span class="sfq-r" title={job.route}>
+                {job.route}
+              </span>
+              {job.via && (
+                <span class="sfq-w">
+                  <Icon name={job.via === t("直传") ? "zap" : "route"} />
+                  {job.via}
+                </span>
+              )}
+              <span class={`sfq-s ${job.state === "fail" ? "bad" : ""}`} title={status}>
+                {status}
+              </span>
+              <button class="ib sfq-x" title={live(job) ? t("取消") : t("移除")} onClick={() => closeJob(job.id)}>
                 <Icon name="x" />
               </button>
+            </div>
+            {ratio !== null && (
+              <div class="sfq-b">
+                <i style={{ width: `${ratio * 100}%` }} />
+              </div>
             )}
           </div>
         );
@@ -872,103 +1205,316 @@ export function Queue(props: { host?: string }) {
   );
 }
 
-/** 一页大概几行（PageUp、PageDown） */
-const PAGE = 15;
+/** 终端下面的传输队列：这台 SSH 主机的（同电脑版 `render_uploads`）。 */
+export function Queue(props: { host?: string }) {
+  return <JobList host={props.host} strip />;
+}
+
+// ---------- 一栏 ----------
+
+/** 左栏可选的：网页连着的主机、名单里的各台电脑，SSH 页的各台主机（右栏那台除外），同电脑版 `sources`。 */
+function sources(owner: string): { site: Site; address: string }[] {
+  const store = JSON.parse(core()?.store() ?? "{}") as { hosts?: { id: string; destination?: string }[] };
+  const list = [{ site: { via: null, host: null } as Site, address: "" }];
+  for (const one of otherHosts()) list.push({ site: { via: one.chain, host: null }, address: "" });
+  for (const one of store.hosts ?? []) {
+    if (one.id !== owner) list.push({ site: { via: null, host: one.id }, address: one.destination ?? "" });
+  }
+  return list;
+}
+
+/** 左栏换一处的弹层：电脑在上，下面是 SSH 主机（多时可搜），同电脑版 `source_list`。 */
+function SourceList(props: { current: Site; owner: string; onPick: (site: Site) => void }) {
+  const [query, setQuery] = useState("");
+  const listed = sources(props.owner);
+  const search = listed.length > SEARCH_FROM;
+  const words = search ? query.trim().toLowerCase() : "";
+  const shown = listed.filter(
+    ({ site, address }) => !words || nameOf(site).toLowerCase().includes(words) || address.toLowerCase().includes(words),
+  );
+  const first = shown.findIndex(({ site }) => site.host !== null);
+  return (
+    <>
+      {search && (
+        <div class="sfsq">
+          <label class="gfilter">
+            <Icon name="search" />
+            <input value={query} placeholder={t("搜索主机")} ref={autofocus} onInput={(event) => setQuery(event.currentTarget.value)} />
+            {query && (
+              <button class="ib sfclr" title={t("清除")} onClick={() => setQuery("")}>
+                <Icon name="x" />
+              </button>
+            )}
+          </label>
+        </div>
+      )}
+      <div class="sfsl">
+        {shown.map(({ site }, at) => {
+          const on = sameSite(site, props.current);
+          return (
+            <Fragment key={siteKey(site)}>
+              {at === first && <div class={`sfsh ${at > 0 ? "mt" : ""}`}>{t("SSH 主机")}</div>}
+              <button class={`sfso ${on ? "on" : ""}`} onClick={() => props.onPick(site)}>
+                <Glyph site={site} />
+                <span class="sfsn">{nameOf(site)}</span>
+                <span class="sfck">{on && <Icon name="check" />}</span>
+              </button>
+            </Fragment>
+          );
+        })}
+        {shown.length === 0 && <div class="sfsno">{t("没有匹配的主机")}</div>}
+      </div>
+    </>
+  );
+}
 
 function PaneView(props: {
   side: Side;
+  owner: string;
   pane: Pane;
   active: boolean;
-  fixed: boolean;
+  otherReady: boolean;
   follow?: boolean;
   onFollow: () => void;
   onActivate: () => void;
-  onOpen: (path: string, at?: Site) => void;
-  onPick: (picked: string[]) => void;
+  onSource: (site: Site) => void;
+  onOpen: (path: string) => void;
+  onGo: () => void;
+  onSelect: (patch: Partial<Pane>) => void;
   onEnter: (names: string[]) => void;
+  onSend: (names: string[]) => void;
   onRefresh: () => void;
   onMkdir: () => void;
   onUpload: () => void;
   onRename: (name: string) => void;
   onRemove: (names: string[]) => void;
   onMenu: (event: MouseEvent, name: string) => void;
+  onBlankMenu: (event: MouseEvent) => void;
   onDropFiles: (data: DataTransfer) => void;
   onDropRows: (from: Side, names: string[]) => void;
 }) {
   const { pane, side } = props;
-  const [typed, setTyped] = useState<string | null>(null);
   const [over, setOver] = useState(false);
-  const anchor = useRef<string | null>(null);
-  /** 键盘的光标在哪一行 */
-  const [cursor, setCursor] = useState<string | null>(null);
+  const root = useRef<HTMLDivElement>(null);
   const rowsBox = useRef<HTMLDivElement>(null);
-  const entries = pane.listing?.entries ?? [];
-  const path = pane.listing?.path ?? pane.path;
+  // 按这一栏的宽度排：窄了先收起修改时间（路径另起一行），再窄收起大小（同电脑版 `fit`）
+  const [width, setWidth] = useState(Infinity);
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    const watch = new ResizeObserver(() => setWidth(el.getBoundingClientRect().width));
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  const fit = { time: width >= 400, size: width >= 250 };
+  // 换了目录：停在刚才的目录上（居中）或回到顶上
+  useEffect(() => {
+    const box = rowsBox.current;
+    if (!box || pane.scroll.n === 0) return;
+    const to = pane.scroll.to;
+    const row = to ? box.querySelector<HTMLElement>(`[data-name="${CSS.escape(to)}"]`) : null;
+    box.scrollTop = row ? row.offsetTop - (box.clientHeight - row.offsetHeight) / 2 : 0;
+  }, [pane.scroll.n]);
+
+  const entries = pane.entries;
+  const names = () => entries.map((entry) => entry.name);
   const pick = (event: MouseEvent, name: string) => {
-    setCursor(name);
-    if (event.shiftKey && anchor.current) {
-      const names = entries.map((entry) => entry.name);
-      const [a, b] = [names.indexOf(anchor.current), names.indexOf(name)].sort((x, y) => x - y);
-      props.onPick(names.slice(a, b + 1));
-      return;
-    }
-    anchor.current = name;
-    if (event.ctrlKey || event.metaKey) {
-      props.onPick(pane.picked.includes(name) ? pane.picked.filter((one) => one !== name) : [...pane.picked, name]);
-    } else props.onPick([name]);
+    const all = names();
+    if (event.shiftKey && pane.anchor && all.includes(pane.anchor)) {
+      const [a, b] = [all.indexOf(pane.anchor), all.indexOf(name)].sort((x, y) => x - y);
+      props.onSelect({ picked: all.slice(a, b + 1), cursor: name });
+    } else if (event.ctrlKey || event.metaKey) {
+      const picked = pane.picked.includes(name) ? pane.picked.filter((one) => one !== name) : [...pane.picked, name];
+      props.onSelect({ picked, anchor: name, cursor: name });
+    } else props.onSelect({ picked: [name], anchor: name, cursor: name });
   };
   /** 光标挪到第 `to` 行：按住 Shift 是从起点选到它，不然只选它。 */
   const move = (to: number, extend: boolean) => {
-    const names = entries.map((entry) => entry.name);
-    const name = names[Math.max(0, Math.min(names.length - 1, to))];
+    const all = names();
+    const name = all[Math.max(0, Math.min(all.length - 1, to))];
     if (!name) return;
-    setCursor(name);
-    if (extend && anchor.current && names.includes(anchor.current)) {
-      const [a, b] = [names.indexOf(anchor.current), names.indexOf(name)].sort((x, y) => x - y);
-      props.onPick(names.slice(a, b + 1));
-    } else {
-      anchor.current = name;
-      props.onPick([name]);
-    }
+    if (extend && pane.anchor && all.includes(pane.anchor)) {
+      const [a, b] = [all.indexOf(pane.anchor), all.indexOf(name)].sort((x, y) => x - y);
+      props.onSelect({ picked: all.slice(a, b + 1), cursor: name });
+    } else props.onSelect({ picked: [name], anchor: name, cursor: name });
     rowsBox.current?.querySelector<HTMLElement>(`[data-name="${CSS.escape(name)}"]`)?.scrollIntoView({ block: "nearest" });
   };
   const keys = (event: KeyboardEvent) => {
     const mod = event.ctrlKey || event.metaKey;
-    const names = entries.map((entry) => entry.name);
-    const at = cursor ? names.indexOf(cursor) : -1;
+    const all = names();
+    const at = pane.cursor ? all.indexOf(pane.cursor) : -1;
     const step: Record<string, number> = {
       ArrowDown: at < 0 ? 0 : at + 1,
       ArrowUp: at < 0 ? 0 : at - 1,
       PageDown: at < 0 ? 0 : at + PAGE,
       PageUp: at < 0 ? 0 : at - PAGE,
       Home: 0,
-      End: names.length - 1,
+      End: all.length - 1,
     };
     if (event.key in step && !mod && !event.altKey) {
       event.preventDefault();
+      event.stopPropagation();
       move(step[event.key], event.shiftKey);
       return;
     }
     const picked = pane.picked;
     if (event.key === "Enter" && picked.length > 0) props.onEnter(picked);
-    else if (event.key === "Backspace" && pane.listing?.parent) props.onOpen(pane.listing.parent);
+    else if (event.key === "Backspace" && pane.parent) props.onOpen(pane.parent);
     else if (event.key === "Delete" && picked.length > 0) props.onRemove(picked);
     else if (event.key === "F2" && picked.length === 1) props.onRename(picked[0]);
     else if (event.key === "F5") props.onRefresh();
-    else if (event.key.toLowerCase() === "a" && mod) props.onPick(names);
-    else if (event.key === "Escape" && picked.length > 0) {
-      props.onPick([]);
-      anchor.current = null;
-      setCursor(null);
-    } else return;
+    else if (event.key.toLowerCase() === "a" && mod) props.onSelect({ picked: all });
+    else if (event.key === "Escape" && picked.length > 0) props.onSelect({ picked: [], anchor: null, cursor: null });
+    else return;
     event.preventDefault();
     event.stopPropagation();
   };
-  const hosts = (JSON.parse(core()?.store() ?? "{}") as { hosts?: { id: string; name: string }[] }).hosts ?? [];
-  const machines = otherHosts();
+  const focus = () => rowsBox.current?.focus({ preventScroll: true });
+
+  // 路径：前面一截淡、最后一段加粗；点它填路径前往
+  const shown = pane.path || pane.asked;
+  const [front, last] = splitPath(shown);
+  const path = (
+    <button class="sfpath" title={shown} onClick={props.onGo}>
+      <span class="f">
+        <bdi>{front}</bdi>
+      </span>
+      <span class="l">{last}</span>
+    </button>
+  );
+  const sendable = pane.picked.length > 0 && (narrow.value || props.otherReady);
+  const tools = (
+    <>
+      {props.follow !== undefined && (
+        <button class={`ib ${props.follow ? "on" : ""}`} title={t("跟随终端目录")} onClick={props.onFollow}>
+          <Icon name="term" />
+        </button>
+      )}
+      <button class="ib" title={t("上一级")} disabled={!pane.parent} onClick={() => pane.parent && props.onOpen(pane.parent)}>
+        <Icon name="up" />
+      </button>
+      <button class="ib" title={t("刷新")} onClick={props.onRefresh}>
+        <Icon name="rotate" />
+      </button>
+      {narrow.value ? (
+        <>
+          <button class="ib" title={t("下载到这台电脑…")} disabled={!sendable} onClick={() => props.onSend(pane.picked)}>
+            <Icon name="download" />
+          </button>
+          <button class="ib" title={t("从这台电脑上传…")} disabled={!ready(pane)} onClick={props.onUpload}>
+            <Icon name="upload" />
+          </button>
+        </>
+      ) : (
+        <button
+          class="ib"
+          title={side === "left" ? t("上传") : t("下载")}
+          disabled={!sendable}
+          onClick={() => props.onSend(pane.picked)}
+        >
+          <Icon name={side === "left" ? "upload" : "download"} />
+        </button>
+      )}
+      {side === "right" && (
+        <button class="ib" title={t("新建文件夹")} disabled={!ready(pane)} onClick={props.onMkdir}>
+          <Icon name="folderPlus" />
+        </button>
+      )}
+    </>
+  );
+  const who =
+    side === "right" ? (
+      <span class="sfwho">
+        <Glyph site={pane} />
+        <span class="sfsn">{nameOf(pane)}</span>
+      </span>
+    ) : (
+      <Popup
+        align="left"
+        class="sfsrcs"
+        button={(open, toggle) => (
+          <button class={`sfsrc ${open ? "on" : ""}`} onClick={toggle}>
+            <span class="sfsrc-in">
+              <Glyph site={pane} />
+              <span class="sfsn">{nameOf(pane)}</span>
+            </span>
+            <Icon name="down" class="cv" />
+          </button>
+        )}
+      >
+        {(close) => (
+          <SourceList
+            current={pane}
+            owner={props.owner}
+            onPick={(site) => {
+              close();
+              props.onSource(site);
+            }}
+          />
+        )}
+      </Popup>
+    );
+
+  let body;
+  if (pane.load === "failed") {
+    body = (
+      <div class="sfnote">
+        <span>{pane.error}</span>
+        <button class="btn sm" onClick={props.onRefresh}>
+          {t("重试")}
+        </button>
+      </div>
+    );
+  } else if (entries.length === 0) {
+    body =
+      pane.load === "loading" ? (
+        <div class="sfnote">
+          <i class="spin" />
+        </div>
+      ) : (
+        <div class="sfnote">{t("此目录为空")}</div>
+      );
+  } else {
+    body = entries.map((entry) => (
+      <div
+        key={entry.name}
+        data-name={entry.name}
+        class={`sfr ${pane.picked.includes(entry.name) ? "on" : ""}`}
+        draggable
+        onDragStart={(event) => {
+          const dragged = pane.picked.includes(entry.name) ? pane.picked : [entry.name];
+          event.dataTransfer?.setData("text/x-kuai-sftp", JSON.stringify({ from: side, names: dragged }));
+        }}
+        onClick={(event) => {
+          event.stopPropagation();
+          focus();
+          pick(event, entry.name);
+        }}
+        onDblClick={(event) => !event.ctrlKey && !event.metaKey && !event.shiftKey && props.onEnter([entry.name])}
+        onContextMenu={(event) => {
+          event.stopPropagation();
+          // 右键点在没选中的行上：改成只选它，菜单是对它的
+          if (!pane.picked.includes(entry.name)) props.onSelect({ picked: [entry.name], anchor: entry.name, cursor: entry.name });
+          props.onMenu(event, entry.name);
+        }}
+      >
+        <Icon
+          name={entry.dir ? (entry.link ? "folderLink" : "folder") : entry.link ? "fileLink" : "file"}
+          class={entry.dir ? "fo" : ""}
+        />
+        <span class="sfn" title={entry.name}>
+          {entry.name}
+        </span>
+        {fit.size && <span class="sfz">{entry.dir ? "" : humanSize(entry.size)}</span>}
+        {fit.time && <span class="sft">{whenText(entry.mtime)}</span>}
+      </div>
+    ));
+  }
+
   return (
     <div
-      class={`pane ${props.active ? "act" : ""} ${over ? "dropon" : ""}`}
+      ref={root}
+      class={`sfp ${props.active ? "act" : ""} ${over ? "dropon" : ""}`}
       onMouseDown={props.onActivate}
       onDragOver={(event) => {
         const types = event.dataTransfer?.types ?? [];
@@ -991,127 +1537,27 @@ function PaneView(props: {
         } else if (data.types.includes("Files")) props.onDropFiles(data);
       }}
     >
-      <div class="pbar">
-        {props.fixed ? (
-          <span class="site">
-            <Icon name="server" />
-            {nameOf(pane)}
-          </span>
-        ) : (
-          <Popup
-            align="left"
-            class="sites"
-            button={(open, toggle) => (
-              <button class={`site ${open ? "on" : ""}`} onClick={toggle}>
-                <Icon name={pane.host ? "server" : "monitor"} />
-                {nameOf(pane)}
-                <Icon name="down" class="cv" />
-              </button>
-            )}
-          >
-            {(close) => {
-              const item = (key: string, icon: string, text: string, at: Site) => (
-                <button
-                  key={key}
-                  class="mi"
-                  onClick={() => {
-                    close();
-                    props.onOpen("", at);
-                  }}
-                >
-                  <Icon name={icon} />
-                  <span class="mt">{text}</span>
-                  {pane.via === at.via && pane.host === at.host && <Icon name="check" class="tick" />}
-                </button>
-              );
-              return (
-                <>
-                  {item("this", "monitor", S.origin(), { via: null, host: null })}
-                  {machines.length > 0 && <h4>{t("经此主机连接")}</h4>}
-                  {machines.map((one) => item(`m:${one.chain}`, "monitor", one.name, { via: one.chain, host: null }))}
-                  {hosts.length > 0 && <h4>{t("SSH 主机")}</h4>}
-                  {hosts.map((one) => item(`h:${one.id}`, "server", one.name, { via: null, host: one.id }))}
-                </>
-              );
-            }}
-          </Popup>
-        )}
-        <input
-          class="pth"
-          value={typed ?? path}
-          title={t("目录路径")}
-          onFocus={() => setTyped(path)}
-          onBlur={() => setTyped(null)}
-          onInput={(event) => setTyped(event.currentTarget.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && typed != null) {
-              props.onOpen(typed.trim());
-              (event.currentTarget as HTMLInputElement).blur();
-            }
-            if (event.key === "Escape") (event.currentTarget as HTMLInputElement).blur();
-          }}
-        />
-        {props.follow !== undefined && (
-          <button class={`ib ${props.follow ? "on" : ""}`} title={t("跟随终端目录")} onClick={props.onFollow}>
-            <Icon name="link" />
-          </button>
-        )}
-        <button class="ib" title={t("上一级")} disabled={!pane.listing?.parent} onClick={() => pane.listing?.parent && props.onOpen(pane.listing.parent)}>
-          <Icon name="up" />
-        </button>
-        <button class="ib" title={t("刷新")} onClick={props.onRefresh}>
-          <Icon name="refresh" />
-        </button>
-        <button class="ib" title={t("上传")} onClick={props.onUpload}>
-          <Icon name="ul" />
-        </button>
-        <button class="ib" title={t("新建文件夹")} onClick={props.onMkdir}>
-          <Icon name="folder" />
-        </button>
+      <div class="sfh">
+        <div class="sfbar">
+          {who}
+          {fit.time ? path : <span class="sp" />}
+          {tools}
+        </div>
+        {!fit.time && <div class="sfpath2">{path}</div>}
       </div>
-      <div class="frow h">
-        <span class="ic" />
-        <span class="nm">{t("名称")}</span>
-        {!narrow.value && <span class="pm">{t("权限")}</span>}
-        <span class="sz">{t("大小")}</span>
-        {!narrow.value && <span class="tm">{t("修改时间")}</span>}
-      </div>
-      <div class="frows" tabIndex={0} ref={rowsBox} onKeyDown={keys}>
-        {pane.loading && !pane.listing && (
-          <div class="empty in">
-            <i class="spin" />
-          </div>
-        )}
-        {pane.error && <div class="empty in bad">{pane.error}</div>}
-        {pane.listing && entries.length === 0 && !pane.error && <div class="empty in">{t("此目录为空")}</div>}
-        {!pane.error &&
-          entries.map((entry) => (
-            <div
-              key={entry.name}
-              data-name={entry.name}
-              class={`frow ${pane.picked.includes(entry.name) ? "on" : ""} ${cursor === entry.name ? "kc" : ""}`}
-              draggable
-              onDragStart={(event) => {
-                const names = pane.picked.includes(entry.name) ? pane.picked : [entry.name];
-                event.dataTransfer?.setData("text/x-kuai-sftp", JSON.stringify({ from: side, names }));
-              }}
-              onClick={(event) => pick(event, entry.name)}
-              onDblClick={(event) => !event.ctrlKey && !event.shiftKey && props.onEnter([entry.name])}
-              onContextMenu={(event) => {
-                setCursor(entry.name);
-                if (!pane.picked.includes(entry.name)) props.onPick([entry.name]);
-                props.onMenu(event, entry.name);
-              }}
-            >
-              <Icon name={entry.dir ? "folder" : "file"} class={entry.dir ? "fo" : ""} />
-              <span class="nm" title={entry.name}>
-                {entry.name}
-              </span>
-              {!narrow.value && <span class="pm">{modeText(entry)}</span>}
-              <span class="sz">{entry.dir ? "—" : sizeText(entry.size)}</span>
-              {!narrow.value && <span class="tm">{whenText(entry.mtime)}</span>}
-            </div>
-          ))}
+      <div
+        class={`sfl ${pane.load === "loading" && entries.length > 0 ? "dim" : ""}`}
+        tabIndex={0}
+        ref={rowsBox}
+        onKeyDown={keys}
+        onClick={() => {
+          // 点空白处：不选了
+          focus();
+          props.onSelect({ picked: [], anchor: null, cursor: null });
+        }}
+        onContextMenu={(event) => props.onBlankMenu(event)}
+      >
+        {body}
       </div>
     </div>
   );

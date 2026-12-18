@@ -172,13 +172,26 @@ impl Board {
             .collect()
     }
 
-    /// 标签行：`pick` 是选的那一组，`pinned`、`order` 是这一组记下的先后，`current` 是正看着的仓库。
+    /// 开着的仓库：这个浏览器打开过的（`opened`，同电脑版留着的仓库页），加上正看着的。
+    fn tab_open(opened: &[String], current: Option<&str>) -> Vec<String> {
+        let mut open: Vec<String> = opened.to_vec();
+        if let Some(current) = current
+            && !open.iter().any(|one| one == current)
+        {
+            open.push(current.to_string());
+        }
+        open
+    }
+
+    /// 标签行：`pick` 是选的那一组，`pinned`、`order` 是这一组记下的先后，`current` 是正看着的仓库，
+    /// `opened` 是别的开着的（不在清单里的也有标签，切走了点得回来）。
     pub fn tab_row(
         &self,
         pick: &str,
         pinned: &[String],
         order: &[String],
         current: Option<&str>,
+        opened: &[String],
     ) -> TabRow {
         let pick = self.tab_resolve(pick);
         let groups = self.tab_groups();
@@ -208,14 +221,15 @@ impl Board {
         }
         let repos = self.tab_repos(&pick);
         let known = self.tab_candidates();
-        let open: Vec<String> = current.map(str::to_string).into_iter().collect();
+        let open = Self::tab_open(opened, current);
         let (repos_w, known_w, open_w) = (self.wrap(&repos), self.wrap(&known), self.wrap(&open));
         let spots = repo_tabs::with_loose(
             repo_tabs::tab_list(&repos_w, &self.wrap(pinned), &self.wrap(order)),
             &open_w,
             &known_w,
         );
-        let active = repo_tabs::active_index(&spots, open_w.first());
+        let now: Vec<String> = current.map(str::to_string).into_iter().collect();
+        let active = repo_tabs::active_index(&spots, self.wrap(&now).first());
         let tabs = (spots.iter())
             .map(|TabSpot { entry, pinned }| {
                 let name = self.name_of(GroupKind::Repo, &entry.path);
@@ -253,13 +267,14 @@ impl Board {
         pinned: &[String],
         order: &[String],
         current: Option<&str>,
+        opened: &[String],
         dragged: &str,
         target: &str,
         after: bool,
     ) -> Option<Order> {
         let repos = self.tab_repos(pick);
         let known = self.tab_candidates();
-        let open: Vec<String> = current.map(str::to_string).into_iter().collect();
+        let open = Self::tab_open(opened, current);
         let repos_w = self.wrap(&repos);
         let spots = repo_tabs::with_loose(
             repo_tabs::tab_list(&repos_w, &self.wrap(pinned), &self.wrap(order)),
@@ -310,7 +325,7 @@ mod tests {
     #[test]
     fn 没选过是第一个工作区_成员按加进来的先后() {
         let board = board();
-        let row = board.tab_row(AUTO, &[], &[], Some("/r/a"));
+        let row = board.tab_row(AUTO, &[], &[], Some("/r/a"), &[]);
         assert_eq!(row.pick, "w1");
         assert_eq!(paths(&row), ["/r/b", "/r/a"]);
         assert_eq!(row.active, Some(1));
@@ -319,36 +334,45 @@ mod tests {
             .collect();
         assert_eq!(counts, [("*", 3), ("w1", 2), ("w2", 0), ("-", 1)]);
         // 删了的工作区也落到第一个上
-        assert_eq!(board.tab_row("gone", &[], &[], None).pick, "w1");
+        assert_eq!(board.tab_row("gone", &[], &[], None, &[]).pick, "w1");
     }
 
     #[test]
     fn 未加入工作区_和单独开着的() {
         let board = board();
-        let row = board.tab_row(UNBOUND, &[], &[], Some("/elsewhere/x"));
+        let row = board.tab_row(UNBOUND, &[], &[], Some("/elsewhere/x"), &[]);
         assert_eq!(paths(&row), ["/r/c", "/elsewhere/x"]);
         assert_eq!(row.active, Some(1));
         // 别的工作区的仓库在清单里：不加标签，也没有选中的
-        let row = board.tab_row(UNBOUND, &[], &[], Some("/r/a"));
+        let row = board.tab_row(UNBOUND, &[], &[], Some("/r/a"), &[]);
         assert_eq!(paths(&row), ["/r/c"]);
         assert_eq!(row.active, None);
+    }
+
+    #[test]
+    fn 开过的单独仓库切走后还有标签() {
+        let board = board();
+        let opened = ["/elsewhere/x".to_string()];
+        let row = board.tab_row(UNBOUND, &[], &[], Some("/r/c"), &opened);
+        assert_eq!(paths(&row), ["/r/c", "/elsewhere/x"]);
+        assert_eq!(row.active, Some(0));
     }
 
     #[test]
     fn 固定的子仓库带上所在的仓库_拖动排序() {
         let board = board();
         let pinned = ["/r/a/sub".to_string()];
-        let row = board.tab_row("w1", &pinned, &[], Some("/r/a/sub"));
+        let row = board.tab_row("w1", &pinned, &[], Some("/r/a/sub"), &[]);
         assert_eq!(paths(&row), ["/r/a/sub", "/r/b", "/r/a"]);
         assert_eq!(row.tabs[0].root.as_deref(), Some("a"));
         assert!(row.tabs[0].pinned);
         assert_eq!(row.active, Some(0));
         let moved = board
-            .tab_move("w1", &pinned, &[], None, "/r/a", "/r/b", false)
+            .tab_move("w1", &pinned, &[], None, &[], "/r/a", "/r/b", false)
             .unwrap();
         assert_eq!(moved.order, ["/r/a", "/r/b"]);
         let moved = board
-            .tab_move("w1", &pinned, &[], None, "/r/b", "/r/a/sub", true)
+            .tab_move("w1", &pinned, &[], None, &[], "/r/b", "/r/a/sub", true)
             .unwrap();
         assert_eq!(moved.pinned, ["/r/a/sub", "/r/b"]);
     }

@@ -2,12 +2,13 @@
 //! `fr-app/src/manager.rs` 的「仓库」一节）。写都走 `state.apply`：这里只拼动作，界面去调。
 
 use anyhow::{Result, bail};
+use fr_core::chip::{HUES, hue_slots};
 use fr_core::i18n::tr;
 use fr_core::store::{Op, RepoRef, WorktreeSetup, new_workspace_id, unique_name};
 use fr_core::tf;
 use serde::Serialize;
 
-use crate::board::{Board, GroupKind};
+use crate::board::{Board, GroupKind, RowState};
 
 /// 筛选里「未加入工作区」的键。
 pub const UNBOUND: &str = "-";
@@ -28,6 +29,8 @@ pub struct Filter {
     pub key: String,
     pub name: String,
     pub count: usize,
+    /// 工作区的颜色（第几种，共 [`HUES`] 种，同电脑版 `workspace_hues`）；全部、未加入没有
+    pub hue: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -42,14 +45,18 @@ pub struct RepoRow {
     pub named: bool,
     /// 所在的工作区（这台主机上的），按工作区的先后
     pub workspaces: Vec<WorkspaceRef>,
-    /// 开着的终端（不算对话、定时任务）
+    /// 还在的终端（不算对话、定时任务、已退出的；同电脑版 `terminal_summary`）
     pub terms: usize,
+    /// 终端徽标的圆点：最要紧的那个的状态（`need` 要人处理、`run` 运行中或有新回复、`quiet`、`idle`、
+    /// `unknown`）；没有终端是空的
+    pub term_dot: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkspaceRef {
     pub id: String,
     pub name: String,
+    pub hue: usize,
 }
 
 /// 新建工作区：起好的 id 和要发的动作。
@@ -74,19 +81,20 @@ impl Board {
             seen
         };
         let terms = self.terms_by_repo(online);
+        let hues = hue_slots(store.workspaces.iter().map(|ws| ws.name.as_str()));
         let rows: Vec<RepoRow> = (repos.iter())
             .map(|path| {
-                let workspaces = (store.workspaces.iter())
-                    .filter(|ws| ws.repos.iter().any(|r| self.is_local(r, path)))
-                    .map(|ws| WorkspaceRef {
+                let workspaces = (store.workspaces.iter().zip(&hues))
+                    .filter(|(ws, _)| ws.repos.iter().any(|r| self.is_local(r, path)))
+                    .map(|(ws, slot)| WorkspaceRef {
                         id: ws.id.clone(),
                         name: ws.name.clone(),
+                        hue: slot % HUES,
                     })
                     .collect();
-                let terms = (terms.iter())
-                    .filter(|(key, _)| self.same(key, path))
-                    .map(|(_, n)| *n)
-                    .sum();
+                let (terms, term_dot) = (terms.iter())
+                    .find(|(key, ..)| self.same(key, path))
+                    .map_or((0, ""), |(_, n, dot)| (*n, *dot));
                 RepoRow {
                     name: self.name_of(GroupKind::Repo, path),
                     dir: dir_name(path),
@@ -94,6 +102,7 @@ impl Board {
                     path: path.to_string(),
                     workspaces,
                     terms,
+                    term_dot,
                 }
             })
             .collect();
@@ -101,14 +110,16 @@ impl Board {
             key: String::new(),
             name: tr("全部").to_string(),
             count: rows.len(),
+            hue: None,
         }];
-        for ws in &store.workspaces {
+        for (ws, slot) in store.workspaces.iter().zip(&hues) {
             filters.push(Filter {
                 key: ws.id.clone(),
                 name: ws.name.clone(),
                 count: (rows.iter())
                     .filter(|row| row.workspaces.iter().any(|w| w.id == ws.id))
                     .count(),
+                hue: Some(slot % HUES),
             });
         }
         if !store.workspaces.is_empty() {
@@ -116,6 +127,7 @@ impl Board {
                 key: UNBOUND.to_string(),
                 name: tr("未加入").to_string(),
                 count: rows.iter().filter(|row| row.workspaces.is_empty()).count(),
+                hue: None,
             });
         }
         let known = filters.iter().any(|f| f.key == filter);
@@ -202,14 +214,39 @@ impl Board {
         repo.server.is_none() && self.same(&repo.path, path)
     }
 
-    /// 各组（按会话的目录）开着的终端数：不算对话会话。
-    fn terms_by_repo(&self, online: bool) -> Vec<(String, usize)> {
+    /// 各仓库（按会话的目录）还在的终端数和徽标圆点（同电脑版 `terminal_summary`）：对话会话、定时任务的、
+    /// 已退出的不算；圆点取最要紧的：要人处理 > 运行中、有新回复 > 静默 > 空闲 > 状态未知。
+    fn terms_by_repo(&self, online: bool) -> Vec<(String, usize, &'static str)> {
         (self.groups(online).into_iter())
             .filter(|group| group.kind == GroupKind::Repo)
-            .map(|group| {
-                let n = group.sessions.iter().filter(|row| !row.chat).count();
-                (group.key, n)
+            .filter_map(|group| {
+                let alive: Vec<RowState> = (group.sessions.iter())
+                    .filter(|row| !row.chat && row.state != RowState::Exited)
+                    .map(|row| row.state)
+                    .collect();
+                let rank = |state: &RowState| match state {
+                    RowState::Waiting | RowState::Failed => 0,
+                    RowState::Running | RowState::Unread | RowState::Waking => 1,
+                    RowState::Quiet => 2,
+                    RowState::Idle | RowState::Asleep => 3,
+                    _ => 4,
+                };
+                let dot = match alive.iter().min_by_key(|state| rank(state))? {
+                    RowState::Waiting | RowState::Failed => "need",
+                    RowState::Running | RowState::Unread | RowState::Waking => "run",
+                    RowState::Quiet => "quiet",
+                    RowState::Idle | RowState::Asleep => "idle",
+                    _ => "unknown",
+                };
+                Some((group.key, alive.len(), dot))
             })
+            .collect()
+    }
+
+    /// 几个仓库（子仓库）显示的名字：起过名字的用起的名字，没起过是目录名（同电脑版 `sub_names`）。
+    pub fn repo_labels(&self, paths: &[String]) -> Vec<String> {
+        (paths.iter())
+            .map(|path| self.name_of(GroupKind::Repo, path))
             .collect()
     }
 }

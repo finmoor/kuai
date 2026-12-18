@@ -1,19 +1,21 @@
 // 登录以后的外壳：标题栏、左栏、主区，照桌面端的布局。
 import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { worktree_same_path as same_dir } from "./core/fr_web";
 import type { Me } from "./api";
 import { ArchivePage } from "./Archive";
 import { CommandPaletteRoot, usePaletteKey } from "./CommandPalette";
 import { ChatPane } from "./Chat";
 import { FilesPage, FilesSide } from "./FilesPage";
 import { GitPage, GitSide } from "./GitPage";
-import { Avatar, groupName, SessionHead } from "./Head";
+import { SessionHead } from "./Head";
 import { Icon, Logo } from "./icons";
 import { t, tf } from "./i18n";
 import { NewPage } from "./New";
 import { announce, badge, type WaitingRow } from "./notify";
 import { RepoTabs } from "./RepoTabs";
+import { pickSession, rememberSession, renaming } from "./sessionMenu";
+import { SessionDetails } from "./SessionDetails";
+import { SessionList } from "./SideList";
 import { gitUrl, nameOf, pathOf } from "./gitState";
 import { activeOf, filesUrl } from "./filesState";
 import { SettingsPage, SettingsSide } from "./Settings";
@@ -36,7 +38,6 @@ import {
   narrow,
   parse,
   reconnect,
-  revealGroup,
   sideHidden,
   storeOf,
   toggleSide,
@@ -46,15 +47,12 @@ import {
   see,
   sessionInfo,
   switchHost,
-  tasks,
   tick,
   updated,
   via,
   viaName,
   type Route,
   type Server,
-  type SessionGroup,
-  type SessionRow,
   type Tool,
 } from "./state";
 import { TasksPage } from "./Tasks";
@@ -403,19 +401,30 @@ function Banner() {
 function Side(props: { at: Route }) {
   const at = props.at;
   const archived = archives.value.reduce((sum, group) => sum + group.rows.length, 0);
+  // F2：给正在看的会话改名（输入框里不算，终端里算）
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "F2" || route.value.page !== "session") return;
+      const el = document.activeElement as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || (el.tagName === "TEXTAREA" && !el.classList.contains("xterm-helper-textarea")))) return;
+      event.preventDefault();
+      renaming.value = (route.value as { id: string }).id;
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
   return (
     <div class="side">
-      <div class="sbody">
-        <button class={`nr ${at.page === "new" ? "on" : ""}`} onClick={() => go("/new")}>
-          <Icon name="pen" />
+      {/* 同电脑版：顶上三条不跟着列表滚；「已归档」有归档才有，归档页开着时删光了也留着 */}
+      <div class="sfix">
+        <button class={`nr ${at.page === "new" ? "on" : ""}`} title={t("新建会话…（Ctrl+Shift+N）")} onClick={() => go("/new")}>
+          <Icon name="squarePen" />
           {t("新建会话")}
         </button>
         <button class={`nr ${at.page === "tasks" ? "on" : ""}`} onClick={() => go("/tasks")}>
           <Icon name="clock" />
           {t("定时任务")}
-          {tasks.value.some((task) => task.attention > 0) && <i class="att" />}
         </button>
-        {/* 同电脑版：在「定时任务」下面，有归档才有这一行；归档页开着时删光了也留着 */}
         {(archived > 0 || at.page === "archive") && (
           <button class={`nr ${at.page === "archive" ? "on" : ""}`} onClick={() => go("/archive")}>
             <Icon name="archive" />
@@ -423,9 +432,9 @@ function Side(props: { at: Route }) {
             <span class="n">{archived}</span>
           </button>
         )}
-        {groups.value.map((group) => (
-          <Group key={`${group.kind}:${group.key}`} group={group} at={at} />
-        ))}
+      </div>
+      <div class="sbody slist">
+        <SessionList at={at} />
       </div>
       <Quota />
     </div>
@@ -747,39 +756,6 @@ function QuotaPop(props: { row: QuotaRow; failed: string; passed: number; block:
   );
 }
 
-function Group(props: { group: SessionGroup; at: Route }) {
-  const { group, at } = props;
-  const name = groupName(group);
-  const box = useRef<HTMLDivElement>(null);
-  const shown = revealGroup.value !== null && group.kind !== "scratch" && same_dir(revealGroup.value, group.key);
-  useEffect(() => {
-    if (!shown) return;
-    box.current?.scrollIntoView({ block: "nearest" });
-    const done = setTimeout(() => (revealGroup.value = null), 1600);
-    return () => clearTimeout(done);
-  }, [shown]);
-  return (
-    <>
-      <div class={`rr ${shown ? "flash" : ""}`} title={group.key} ref={box}>
-        <Avatar name={name} kind={group.kind} />
-        <span class="nm">{name}</span>
-        {group.kind !== "scratch" && (
-          <button
-            class="ib add"
-            title={tf("在 {repo} 中新建会话", { repo: name })}
-            onClick={() => go(`/new?dir=${encodeURIComponent(group.key)}`)}
-          >
-            <Icon name="plus" />
-          </button>
-        )}
-      </div>
-      {group.sessions.map((row) => (
-        <Row key={row.id} row={row} on={at.page === "session" && at.id === row.id} />
-      ))}
-    </>
-  );
-}
-
 export function toolIcon(tool: Tool): { name: string; class: string } {
   if (tool.kind === "program") {
     if (tool.id === "claude") return { name: "spark", class: "cl" };
@@ -788,35 +764,6 @@ export function toolIcon(tool: Tool): { name: string; class: string } {
   }
   if (tool.kind === "agent") return { name: "bolt", class: "" };
   return { name: "prompt", class: "" };
-}
-
-/** 会话的图标的颜色（同电脑版 `term_icon`）：等确认黄、出错红，有新回复、运行中主色，休眠淡一半，结束了的、主机没连着淡一档，别的灰。 */
-const ICON_TONE: Partial<Record<SessionRow["state"], string>> = {
-  waiting: "wait",
-  failed: "bad",
-  unread: "acc",
-  running: "acc",
-  waking: "acc",
-  asleep: "slept",
-  exited: "off",
-  unknown: "off",
-};
-
-/** 认不出的程序画什么（同电脑版）：AI 程序是星芒，别的命令是三角，只有 shell 是提示符。 */
-function fallbackIcon(tool: Tool): string {
-  if (tool.kind === "program" || tool.kind === "agent") return "sparkles";
-  return tool.kind === "command" ? "play" : "terminal";
-}
-
-/** 会话前面的图标（同电脑版 `term_icon`，占 14 像素宽）：形状看里面跑的程序，颜色看状态。 */
-export function SessionIcon(props: { row: Pick<SessionRow, "icon" | "tool" | "state"> }) {
-  const { row } = props;
-  const name = row.icon || fallbackIcon(row.tool);
-  return (
-    <span class={`sic g-${name} ${ICON_TONE[row.state] ?? ""}`}>
-      <Logo name={name} />
-    </span>
-  );
 }
 
 /** 程序的图标用它自己的颜色（同电脑版归档页）：标志用程序的颜色，没有的画终端。 */
@@ -830,36 +777,6 @@ export function ProgramIcon(props: { icon: string; color: string }) {
   );
 }
 
-const STATE_CLASS: Partial<Record<SessionRow["state"], string>> = {
-  waiting: "wait",
-  failed: "bad",
-  running: "run",
-  waking: "run",
-  unread: "new",
-};
-
-function Row(props: { row: SessionRow; on: boolean }) {
-  const { row } = props;
-  const mark = STATE_CLASS[row.state];
-  return (
-    <button
-      class={`sr ${props.on ? "on" : ""} ${row.state === "unread" ? "unread" : ""}`}
-      title={row.title}
-      onClick={() => {
-        see(row.id);
-        go(`/s/${encodeURIComponent(row.id)}`);
-      }}
-    >
-      <SessionIcon row={row} />
-      <span class="nm">{row.title}</span>
-      <span class={`st ${mark ?? ""}`}>
-        {mark && <i />}
-        {row.status}
-      </span>
-    </button>
-  );
-}
-
 function Main(props: { at: Route; me: Me }) {
   const at = props.at;
   switch (at.page) {
@@ -869,14 +786,18 @@ function Main(props: { at: Route; me: Me }) {
         // 列表还没到，或者这个会话已经结束了
         return <div class="empty">{link.value.phase === "live" && core() ? t("会话已结束") : ""}</div>;
       }
+      rememberSession(row.id);
       if (row.chat) {
         return (
           <>
             <SessionHead row={row} />
-            <ChatPane
-              key={row.id}
-              source={{ kind: "live", id: row.id, cwd: sessionInfo(row.id)?.cwd ?? "", root: core()?.session_root(row.id) }}
-            />
+            <div class="termrow">
+              <ChatPane
+                key={row.id}
+                source={{ kind: "live", id: row.id, cwd: sessionInfo(row.id)?.cwd ?? "", root: core()?.session_root(row.id) }}
+              />
+              <SessionDetails row={row} />
+            </div>
           </>
         );
       }
@@ -888,6 +809,7 @@ function Main(props: { at: Route; me: Me }) {
           id={row.id}
           asleep={row.state === "asleep"}
           head={(buttons) => <SessionHead row={row}>{buttons}</SessionHead>}
+          side={<SessionDetails row={row} />}
         >
           {agent && (
             <div class="tcover slept">
@@ -909,7 +831,7 @@ function Main(props: { at: Route; me: Me }) {
     case "new":
       return <NewPage key={at.dir ?? ""} dir={at.dir} />;
     case "tasks":
-      return <TasksPage task={at.task} run={at.run} edit={at.edit} host={props.me.host} />;
+      return <TasksPage task={at.task} run={at.run} edit={at.edit} from={at.from} repo={at.repo} host={props.me.host} />;
     case "archive":
       return <ArchivePage id={at.id} />;
     case "settings":
@@ -923,19 +845,29 @@ function Main(props: { at: Route; me: Me }) {
     case "manage":
       return <ManagePage at={at} />;
     default:
-      return (
-        // 没选中会话（同电脑版）：终端图标和「新建会话」
-        <div class="empty home">
-          {link.value.phase === "live" && (
-            <div class="hnew">
-              <Icon name="term" />
-              <button class="btn pri" onClick={() => go("/new")}>
-                <Icon name="plus" />
-                {t("新建会话")}
-              </button>
-            </div>
-          )}
-        </div>
-      );
+      return <Home />;
   }
+}
+
+/** 会话页没选中会话：宽屏上接着显示一个（同电脑版）；一个会话都没有才是终端图标和「新建会话」。 */
+function Home() {
+  const live = link.value.phase === "live";
+  const pick = live && !narrow.value ? pickSession() : null;
+  useEffect(() => {
+    if (pick) go(`/s/${encodeURIComponent(pick)}`, true);
+  }, [pick]);
+  if (pick) return null;
+  return (
+    <div class="empty home">
+      {live && (
+        <div class="hnew">
+          <Icon name="term" />
+          <button class="btn pri" onClick={() => go("/new")}>
+            <Icon name="plus" />
+            {t("新建会话")}
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }

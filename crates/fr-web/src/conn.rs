@@ -42,8 +42,37 @@ pub struct ConnView {
     pub form: ConnForm,
     pub jumps: Vec<JumpChoice>,
     pub disabled: bool,
+    /// 让它停用着的那台：它自己，或要经过的跳板机里停用的头一台（同电脑版 `disabled_by`）
+    pub blocker: Option<Blocker>,
     /// 名单里有没有它（别处移除了的没有）
     pub exists: bool,
+}
+
+/// 停用着、挡住连接的那台。`jump`：是跳板机（不是这台自己）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Blocker {
+    pub id: String,
+    pub name: String,
+    pub jump: bool,
+}
+
+/// 让 `id` 停用着的是哪台：它自己，或者要经过的跳板机里停用的头一台。「启用」要发给它。
+pub fn blocker(store: &Store, id: &str) -> Option<Blocker> {
+    let server = store.servers.iter().find(|server| server.id == id)?;
+    if server.disabled {
+        return Some(Blocker {
+            id: server.id.clone(),
+            name: server.name.clone(),
+            jump: false,
+        });
+    }
+    (route(store, id).into_iter())
+        .find(|jump| jump.disabled)
+        .map(|jump| Blocker {
+            id: jump.id.clone(),
+            name: jump.name.clone(),
+            jump: true,
+        })
 }
 
 /// 这台主机用的私钥文件（密钥登录才有）。
@@ -114,8 +143,210 @@ pub fn conn_view(store: &Store, id: &str) -> ConnView {
     ConnView {
         jumps: jump_choices(store, id, &form.jump),
         disabled: server.is_some_and(|server| server.disabled),
+        blocker: blocker(store, id),
         exists: server.is_some(),
         form,
+    }
+}
+
+/// 「高级选项」收着时那一行上写的改过的几项（同电脑版 host_form 的 summary）；都是默认值是 None。
+pub fn advanced_summary(store: &Store, form: &ConnForm) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(choice) = (jump_choices(store, &form.id, &form.jump).into_iter())
+        .find(|choice| !form.jump.is_empty() && choice.id == form.jump)
+    {
+        parts.push(tf!("经 {name}", name = choice.name.as_str()));
+    }
+    let dir = form.start_dir.trim();
+    if !dir.is_empty() {
+        parts.push(tf!("初始目录 {dir}", dir));
+    }
+    if form.forward_agent {
+        parts.push(tr("转发 ssh-agent").to_string());
+    }
+    if !form.auto_connect {
+        parts.push(tr("启动时不自动连接").to_string());
+    }
+    (!parts.is_empty()).then(|| parts.join(tr("，")))
+}
+
+/// 状态卡要的这一头的连接情况（网页的 `link`、握手）。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct LinkState {
+    /// `live`、`connecting`（头一次或点了连接）、`lost`（断了，在重连）
+    pub phase: String,
+    /// 不再自己重连了（连了几次都不行）
+    pub held: bool,
+    /// 上次连不上的原因
+    pub failure: Option<String>,
+    /// 断了以后重连到第几次
+    pub attempt: u32,
+    pub version: String,
+    /// 握手报的 `git --version`
+    pub git: String,
+    pub windows: bool,
+    pub connect_ms: u64,
+    /// 名单所在的那台（经它连）的名字；空的是登录的这台
+    pub parent: String,
+}
+
+/// 状态卡（同电脑版 manager.rs `render_conn_card`）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Card {
+    /// 标题前的记号：`ok` 绿点、`warn` 黄点、`bad` 红点、`off` 灰点、`spin` 转圈
+    pub mark: &'static str,
+    pub title: String,
+    pub detail: Option<String>,
+    pub notice: Option<CardNotice>,
+    /// 「连接」（主按钮）
+    pub connect: bool,
+    /// 「重新连接」
+    pub reconnect: bool,
+    /// 按钮行里的「诊断…」（提示框里有的不重复）
+    pub diagnose: bool,
+    /// 「停用」
+    pub disable: bool,
+    /// 「启用」：发给哪台、按钮上的字
+    pub enable: Option<(String, String)>,
+}
+
+/// 状态卡里的提示框：连不上的原因，或连上了但 git 用不了。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CardNotice {
+    pub text: String,
+    /// 黄的（git），不然红的
+    pub warning: bool,
+    /// 「复制命令」复制的
+    pub command: Option<String>,
+    /// 框里带「诊断…」
+    pub diagnose: bool,
+}
+
+/// 连接用时（同电脑版 `connect_time`）。
+fn connect_time(ms: u64) -> String {
+    match ms {
+        0..=999 => tf!("连接用时 {ms} 毫秒", ms),
+        _ => tf!("连接用时 {s} 秒", s = format!("{:.1}", ms as f64 / 1000.)),
+    }
+}
+
+/// 正在连时的那句话（同电脑版 `connecting_text`）：经跳板机的写头一台；网页不知道走到第几台。
+fn connecting_text(store: &Store, id: &str, link: &LinkState) -> String {
+    let jumps = route(store, id);
+    if !link.parent.is_empty() {
+        return match jumps.first() {
+            Some(jump) => tf!("正在连接跳板机 {name}…", name = jump.name.as_str()),
+            None => tf!("正在经由 {name} 连接…", name = link.parent.as_str()),
+        };
+    }
+    // 连不上、在后台重试
+    if link.phase == "lost" && link.attempt > 0 {
+        return tf!(
+            "正在重试（{retry}/{total}）…",
+            retry = link.attempt,
+            total = 5
+        );
+    }
+    match jumps.first() {
+        Some(jump) => tf!("正在连接跳板机 {name}…", name = jump.name.as_str()),
+        None => tr("正在连接…").to_string(),
+    }
+}
+
+/// 状态卡：连没连上、原因、能点哪几个按钮（同电脑版 `conn_state`、`render_conn_card`）。
+pub fn card(store: &Store, id: &str, link: &LinkState) -> Card {
+    if let Some(blocker) = blocker(store, id) {
+        let (detail, label) = match blocker.jump {
+            true => (
+                tf!("跳板机 {name} 已停用", name = blocker.name.as_str()),
+                tf!("启用 {name}", name = blocker.name.as_str()),
+            ),
+            false => (
+                tr("主机上的终端和定时任务不受影响。").to_string(),
+                tr("启用").to_string(),
+            ),
+        };
+        return Card {
+            mark: "off",
+            title: tr("已停用").to_string(),
+            detail: Some(detail),
+            enable: Some((blocker.id, label)),
+            ..Card::default()
+        };
+    }
+    let failure = (link.failure.as_deref()).filter(|text| !text.trim().is_empty());
+    let base = Card {
+        disable: true,
+        ..Card::default()
+    };
+    match link.phase.as_str() {
+        "live" => {
+            let text = tf!(
+                "已连接 · kuaid {version} · {git} · {time}{installed}",
+                version = link.version.as_str(),
+                git = fr_core::git::label(&link.git),
+                time = connect_time(link.connect_ms),
+                installed = ""
+            );
+            let (title, detail) = match text.split_once(" · ") {
+                Some((title, detail)) => (title.to_string(), Some(detail.to_string())),
+                None => (text.clone(), None),
+            };
+            // 连上了但 git 用不了：黄点，下面说明怎么装
+            let notice = git_warning(&link.git, link.windows).map(|(text, command)| CardNotice {
+                text,
+                warning: true,
+                command: Some(command),
+                diagnose: false,
+            });
+            Card {
+                mark: if notice.is_some() { "warn" } else { "ok" },
+                title,
+                detail,
+                notice,
+                reconnect: true,
+                diagnose: true,
+                ..base
+            }
+        }
+        // 断了（订阅断了，没说原因）：灰点「已断开」
+        "lost" if failure.is_none() => Card {
+            mark: "off",
+            title: tr("已断开").to_string(),
+            connect: true,
+            diagnose: true,
+            ..base
+        },
+        // 试了几次都不行，不再自己重连
+        "lost" if link.held => Card {
+            mark: "bad",
+            title: tr("连接失败").to_string(),
+            notice: failure.map(|text| CardNotice {
+                text: text.to_string(),
+                warning: false,
+                command: None,
+                diagnose: true,
+            }),
+            connect: true,
+            ..base
+        },
+        // 正在连（后台重试的也是）：上次失败的原因和「诊断…」留着
+        _ => {
+            let notice = failure.map(|text| CardNotice {
+                text: tf!("上次连接失败：{err}", err = text),
+                warning: false,
+                command: None,
+                diagnose: true,
+            });
+            Card {
+                mark: "spin",
+                title: connecting_text(store, id, link),
+                diagnose: notice.is_none(),
+                notice,
+                ..base
+            }
+        }
     }
 }
 
@@ -352,8 +583,9 @@ pub fn set_disabled(store: &Store, id: &str, disabled: bool) -> Option<Vec<Op>> 
     }])
 }
 
-/// 「移除主机…」的确认：标题、正文。
-pub fn removal(store: &Store, id: &str) -> Option<(String, String)> {
+/// 「移除主机…」的确认：标题、正文。`repos`：这台主机自己的仓库列表有几个（去重后的；不知道是 None，
+/// 不写个数），同电脑版 `remove_host`。
+pub fn removal(store: &Store, id: &str, repos: Option<usize>) -> Option<(String, String)> {
     let server = store.servers.iter().find(|server| server.id == id)?;
     let users: Vec<&str> = (store.servers.iter())
         .filter(|one| one.jump.as_deref() == Some(id))
@@ -366,15 +598,9 @@ pub fn removal(store: &Store, id: &str) -> Option<(String, String)> {
             names = users.join(tr("、"))
         ),
     };
-    let repos = store
-        .workspaces
-        .iter()
-        .flat_map(|workspace| workspace.repos.iter())
-        .filter(|repo| repo.server.as_deref() == Some(id))
-        .count();
     let repos = match repos {
-        0 => String::new(),
-        n => tf!("将从列表移除 {n} 个仓库。", n),
+        Some(n) if n > 0 => tf!("将从列表移除 {n} 个仓库。", n),
+        _ => String::new(),
     };
     Some((
         tf!("移除主机 {name}？", name = server.name.as_str()),
@@ -395,6 +621,8 @@ pub struct Check {
     pub text: String,
     pub note: String,
     pub raw: String,
+    /// 没检查的原因（复制出去时写在括号里）
+    pub why: String,
 }
 
 impl Check {
@@ -408,10 +636,12 @@ impl Check {
             false => tf!("未检查：{why}", why),
         };
         self.set("skip", text, "");
+        self.why = why.to_string();
     }
 }
 
-/// 测试的进展：还在测（`stage`：经跳板机时走到第几台）、登录上了（主机的情况）、失败了。
+/// 测试的进展：还在测（`stage`：经跳板机时走到第几台）、登录上了（主机的情况）、真的连上了（诊断已保存的
+/// 主机，握手的结果）、失败了（`after`：登录上以后才出的错，没有登录阶段的细节）。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tested {
@@ -420,10 +650,21 @@ pub enum Tested {
         stage: Option<usize>,
     },
     Done(fr_core::protocol::HostTested),
+    Connected {
+        version: String,
+        #[serde(default)]
+        git: String,
+        #[serde(default)]
+        windows: bool,
+        #[serde(default)]
+        daemon: bool,
+    },
     Failed {
         message: String,
         #[serde(default)]
         failure: Option<fr_core::protocol::DialFailure>,
+        #[serde(default)]
+        after: bool,
     },
 }
 
@@ -481,17 +722,9 @@ fn without_raw(message: &str, raw: &str) -> String {
 /// `kuaid`：名单所在那台的 kuaid 版本（连接时装的就是它）。
 pub fn checks(store: &Store, server: &Server, tested: &Tested, kuaid: &str) -> Vec<Check> {
     // 要经过的跳板机：表单里选的那台，和它自己要经过的
-    let jumps: Vec<String> = match server.jump.as_deref() {
-        Some(jump) => (route(store, jump).iter())
-            .map(|one| one.name.clone())
-            .chain(
-                (store.servers.iter())
-                    .find(|one| one.id == jump)
-                    .map(|one| one.name.clone()),
-            )
-            .collect(),
-        None => Vec::new(),
-    };
+    let jumps: Vec<String> = (jumps_of(store, server).iter())
+        .map(|one| one.name.clone())
+        .collect();
     let n = jumps.len();
     let (login, host_kuaid, git) = (n, n + 1, n + 2);
     let mut steps: Vec<Check> = (jumps.iter())
@@ -504,7 +737,7 @@ pub fn checks(store: &Store, server: &Server, tested: &Tested, kuaid: &str) -> V
         .map(|name| Check {
             name,
             state: "wait",
-            text: tr("检查中").to_string(),
+            text: tr("正在检查…").to_string(),
             ..Check::default()
         })
         .collect();
@@ -515,7 +748,32 @@ pub fn checks(store: &Store, server: &Server, tested: &Tested, kuaid: &str) -> V
     };
     match tested {
         Tested::Running { stage } => ok_jumps(&mut steps, stage.unwrap_or(0)),
-        Tested::Failed { message, failure } => {
+        // 登录上以后出的错（启动不了 kuaid、握手不成）：同电脑版 `Fault::After`
+        Tested::Failed {
+            message,
+            failure: None,
+            after: true,
+        } => {
+            ok_jumps(&mut steps, n);
+            steps[login].set("ok", tr("已登录"), auth_text(server));
+            steps[host_kuaid].set("bad", message.as_str(), "");
+            steps[git].skip(tr("kuaid 未启动"));
+        }
+        Tested::Connected {
+            version,
+            git: raw,
+            windows,
+            daemon,
+        } => {
+            ok_jumps(&mut steps, n);
+            steps[login].set("ok", tr("已登录"), auth_text(server));
+            let note = if *daemon { tr("常驻进程") } else { "" };
+            steps[host_kuaid].set("ok", version.as_str(), note);
+            git_check(&mut steps[git], raw, *windows);
+        }
+        Tested::Failed {
+            message, failure, ..
+        } => {
             let raw = failure.as_ref().map(|f| f.ssh.clone()).unwrap_or_default();
             let text = match failure.as_ref().map(|f| f.reason.trim()) {
                 Some(reason) if !reason.is_empty() => reason.to_string(),
@@ -641,6 +899,276 @@ pub fn git_warning(raw: &str, windows: bool) -> Option<(String, String)> {
     }
 }
 
+/// 连 `server` 依次要经过的跳板机（表单里选的那台和它自己要经过的）。
+fn jumps_of<'a>(store: &'a Store, server: &Server) -> Vec<&'a Server> {
+    match server.jump.as_deref() {
+        Some(jump) => (route(store, jump).into_iter())
+            .chain(store.servers.iter().find(|one| one.id == jump))
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+fn state_text(state: &str) -> &'static str {
+    match state {
+        "ok" => tr("通过"),
+        "bad" => tr("失败"),
+        "skip" => tr("未检查"),
+        "note" => tr("提示"),
+        _ => tr("检查中"),
+    }
+}
+
+/// 复制出去的诊断信息（同电脑版 diagnose.rs 的 `report`）：`head` 是开头（版本、诊断时间，网页拼好的），
+/// `errors` 是最近的错误（一行一条），`hide` 时隐去主机地址和用户名；`home` 是名单所在那台的主目录。
+#[allow(clippy::too_many_arguments)]
+pub fn report(
+    store: &Store,
+    server: &Server,
+    tested: &Tested,
+    kuaid: &str,
+    head: &str,
+    errors: &[String],
+    hide: bool,
+    home: &str,
+) -> String {
+    let jumps = jumps_of(store, server);
+    let mut place = server.destination.clone();
+    if !jumps.is_empty() {
+        let list: Vec<&str> = jumps.iter().map(|jump| jump.destination.as_str()).collect();
+        place = tf!("{place}，经 {jumps}", place, jumps = list.join(" → "));
+    }
+    let mut text = format!("{head}\n");
+    text.push_str(&tf!(
+        "主机 {name}（{place}）",
+        name = server.name.as_str(),
+        place
+    ));
+    text.push('\n');
+    for step in checks(store, server, tested, kuaid) {
+        let state = state_text(step.state);
+        text.push_str(&match (step.state, step.why.is_empty()) {
+            ("skip", true) => format!("  [{state}] {}\n", step.name),
+            ("skip", false) => format!("  [{state}] {}（{}）\n", step.name, step.why),
+            _ => format!("  [{state}] {}：{}\n", step.name, step.text),
+        });
+        if !step.note.is_empty() {
+            text.push_str(&format!("        {}\n", step.note));
+        }
+        for line in step.raw.lines().filter(|line| !line.trim().is_empty()) {
+            text.push_str(&format!("        ssh：{}\n", line.trim()));
+        }
+    }
+    text.push('\n');
+    text.push_str(&tf!("最近的错误（最多 {n} 条）", n = 20));
+    text.push('\n');
+    match errors.is_empty() {
+        true => text.push_str(&format!("  {}\n", tr("无"))),
+        false => {
+            for line in errors {
+                text.push_str(&format!("  {}\n", line.replace(['\r', '\n'], " ")));
+            }
+        }
+    }
+    if !hide {
+        return text;
+    }
+    let mut redact = Redact::default();
+    redact.home(home);
+    redact.host(
+        &server.destination,
+        &format!("<{}>", tf!("主机 {n}", n = 1)),
+    );
+    for (ix, jump) in jumps.iter().enumerate() {
+        let label = format!("<{}>", tf!("跳板机 {n}", n = ix + 1));
+        redact.host(&jump.destination, &label);
+    }
+    redact.apply(&text)
+}
+
+/// 复制前把主机地址、用户名换掉（照电脑版 diagnose.rs 的 `Redact`）：主机写成「主机 1」，主目录写成
+/// `…/<用户>`，IPv4、IPv6 地址写成 `<地址>`，`账号@` 写成 `<用户>@`。
+#[derive(Default)]
+struct Redact {
+    /// 要换的字和换成什么，长的在前
+    pairs: Vec<(String, String)>,
+}
+
+impl Redact {
+    fn add(&mut self, from: &str, to: &str) {
+        if from.trim().is_empty() || self.pairs.iter().any(|(f, _)| f == from) {
+            return;
+        }
+        self.pairs.push((from.to_string(), to.to_string()));
+        self.pairs
+            .sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
+    }
+
+    /// 主目录（`C:\Users\名字`、`/home/名字`）的最后一段换成 `<用户>`。
+    fn home(&mut self, home: &str) {
+        let sep = if home.contains('\\') { '\\' } else { '/' };
+        let home = home.trim_end_matches(sep);
+        if let Some((base, _)) = home.rsplit_once(sep) {
+            let hidden = format!("{base}{sep}<{}>", tr("用户"));
+            if sep == '\\' {
+                self.add(&home.replace('\\', "/"), &hidden.replace('\\', "/"));
+            }
+            self.add(home, &hidden);
+        }
+    }
+
+    /// 一台主机的地址：整个地址、`用户@`、主机名都换成 `label`（用户名换成 `<用户>`）。
+    fn host(&mut self, destination: &str, label: &str) {
+        let user_label = format!("<{}>", tr("用户"));
+        self.add(destination, label);
+        let bare = destination
+            .trim_start_matches("ssh://")
+            .trim_end_matches('/')
+            .to_string();
+        let (user, host) = match bare.rsplit_once('@') {
+            Some((user, host)) => (Some(user.to_string()), host.to_string()),
+            None => (None, bare.clone()),
+        };
+        // 去掉端口：`host:22`、`[::1]:22`
+        let host = match host.strip_prefix('[') {
+            Some(rest) => rest.split(']').next().unwrap_or(rest).to_string(),
+            None => host.rsplit_once(':').map_or(host.clone(), |(h, port)| {
+                match port.chars().all(|c| c.is_ascii_digit()) {
+                    true => h.to_string(),
+                    false => host.clone(),
+                }
+            }),
+        };
+        self.add(&bare, label);
+        if host.len() >= 2 {
+            self.add(&host, label);
+        }
+        if let Some(user) = user {
+            self.add(&format!("{user}@"), &format!("{user_label}@"));
+        }
+    }
+
+    fn apply(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        for (from, to) in &self.pairs {
+            out = out.replace(from, to);
+        }
+        hide_accounts(&hide_ipv6(&hide_ipv4(&out)))
+    }
+}
+
+/// 文字里的 IPv6 地址换成 `<地址>`（带 `::` 或有 7 个冒号的；时刻、`a::b` 这样的不算）。
+fn hide_ipv6(text: &str) -> String {
+    let label = format!("<{}>", tr("地址"));
+    let chars: Vec<char> = text.chars().collect();
+    let part = |c: char| c.is_ascii_hexdigit() || c == ':' || c == '.';
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let starts = part(chars[i]) && (i == 0 || !(word(chars[i - 1]) || chars[i - 1] == ':'));
+        if starts {
+            let end = (i..chars.len())
+                .find(|&at| !part(chars[at]))
+                .unwrap_or(chars.len());
+            let run: String = chars[i..end].iter().collect();
+            let run = run.trim_end_matches('.');
+            let end = i + run.chars().count();
+            let colons = run.matches(':').count();
+            let bounded = chars.get(end).is_none_or(|&c| !word(c));
+            let hex = run.chars().any(|c| c.is_ascii_hexdigit());
+            if bounded && hex && (run.contains("::") || colons == 7) {
+                out.push_str(&label);
+                i = end;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// 文字里 `账号@主机` 的账号换成 `<用户>`。
+fn hide_accounts(text: &str) -> String {
+    let label = format!("<{}>", tr("用户"));
+    let name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if name(chars[i]) && (i == 0 || !name(chars[i - 1])) {
+            let end = (i..chars.len())
+                .find(|&at| !name(chars[at]))
+                .unwrap_or(chars.len());
+            let host = chars
+                .get(end + 1)
+                .is_some_and(|&c| c.is_alphanumeric() || c == '<' || c == '[');
+            if chars.get(end) == Some(&'@') && host {
+                out.push_str(&label);
+                i = end;
+                continue;
+            }
+            out.extend(&chars[i..end]);
+            i = end;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// 文字里的 IPv4 地址换成 `<地址>`。
+fn hide_ipv4(text: &str) -> String {
+    let label = format!("<{}>", tr("地址"));
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let starts = chars[i].is_ascii_digit()
+            && (i == 0 || !(chars[i - 1].is_ascii_alphanumeric() || chars[i - 1] == '.'));
+        if starts && let Some(len) = ipv4_len(&chars[i..]) {
+            out.push_str(&label);
+            i += len;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// 从开头起是不是一个 IPv4 地址（四段 0～255 的数），是的话有多长。
+fn ipv4_len(chars: &[char]) -> Option<usize> {
+    let mut at = 0;
+    for part in 0..4 {
+        let start = at;
+        while at < chars.len() && chars[at].is_ascii_digit() && at - start < 3 {
+            at += 1;
+        }
+        if at == start {
+            return None;
+        }
+        let number: String = chars[start..at].iter().collect();
+        if number.parse::<u32>().ok()? > 255 {
+            return None;
+        }
+        if part < 3 {
+            if chars.get(at) != Some(&'.') {
+                return None;
+            }
+            at += 1;
+        }
+    }
+    let more = |c: Option<&char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+    match chars.get(at) {
+        Some('.') if more(chars.get(at + 1)) => None,
+        c if more(c) => None,
+        _ => Some(at),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -725,6 +1253,78 @@ mod tests {
     }
 
     #[test]
+    fn 状态卡_停用的跳板机_断开() {
+        let mut off = store();
+        off.servers[0].disabled = true;
+        let live = LinkState {
+            phase: "live".into(),
+            ..LinkState::default()
+        };
+        let card = super::card(&off, "b", &live);
+        assert_eq!(card.title, "已停用");
+        assert_eq!(card.detail.as_deref(), Some("跳板机 A 已停用"));
+        assert_eq!(card.enable, Some(("a".into(), "启用 A".into())));
+        let held = LinkState {
+            phase: "lost".into(),
+            held: true,
+            failure: Some("x".into()),
+            ..LinkState::default()
+        };
+        let card = super::card(&store(), "b", &held);
+        assert_eq!(
+            (card.mark, card.connect, card.diagnose),
+            ("bad", true, false)
+        );
+        assert!(card.notice.is_some_and(|notice| notice.diagnose));
+        let lost = LinkState {
+            phase: "lost".into(),
+            ..LinkState::default()
+        };
+        assert_eq!(super::card(&store(), "b", &lost).title, "已断开");
+        // 后台重试：不给「连接」，上次的原因留着
+        let retry = LinkState {
+            phase: "lost".into(),
+            attempt: 2,
+            failure: Some("x".into()),
+            ..LinkState::default()
+        };
+        let card = super::card(&store(), "a", &retry);
+        assert_eq!((card.mark, card.connect), ("spin", false));
+        assert_eq!(card.title, "正在重试（2/5）…");
+    }
+
+    #[test]
+    fn 复制诊断信息隐去地址() {
+        let store = store();
+        let server = store.servers[1].clone();
+        let tested = Tested::Failed {
+            message: "连不上 10.0.0.8".into(),
+            failure: None,
+            after: false,
+        };
+        let text = report(
+            &store,
+            &server,
+            &tested,
+            "2.21.0",
+            "Kuai\n",
+            &[],
+            true,
+            "/home/u",
+        );
+        assert!(
+            text.contains("<主机 1>") && text.contains("<跳板机 1>"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("b.lan") && !text.contains("10.0.0.8"),
+            "{text}"
+        );
+        let plain = report(&store, &server, &tested, "2.21.0", "Kuai\n", &[], false, "");
+        assert!(plain.contains("u@b.lan"));
+    }
+
+    #[test]
     fn 测试连接各步() {
         let store = store();
         let mut server = collect(&ConnForm {
@@ -746,6 +1346,7 @@ mod tests {
                 reason: "登录被拒绝".into(),
                 denied: true,
             }),
+            after: false,
         };
         let checks = checks(&store, &server, &failed, "2.20.0");
         assert_eq!(

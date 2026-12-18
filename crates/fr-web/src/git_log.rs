@@ -3,8 +3,60 @@
 
 use fr_core::repo::{GraphRow, LogPage, LogRow};
 use serde::Serialize;
+use wasm_bindgen::prelude::*;
 
 use crate::git::RepoState;
+
+/// 一个标签里的字最宽这么宽，再长用省略号（同电脑版 `history.rs`）
+const BADGE_TEXT_MAX: f32 = 170.;
+/// 标签之间的间隔
+const BADGE_GAP: f32 = 4.;
+/// 「+N」那个标签占的宽度
+const BADGE_MORE: f32 = 28.;
+
+/// 估一个标签的宽度：汉字一个算 12，大写字母 8，其余 6；加左右内边距和边框。
+fn badge_width(name: &str) -> f32 {
+    let text: f32 = (name.chars())
+        .map(|c| match c {
+            c if !c.is_ascii() => 12.,
+            c if c.is_ascii_uppercase() => 8.,
+            _ => 6.,
+        })
+        .sum();
+    text.min(BADGE_TEXT_MAX) + 10.
+}
+
+/// 提交图「说明」一栏宽 `subject_width` 时，一行的标签放得下前几个（同电脑版 `badge_budget`、
+/// `badges_that_fit`）：说明至少留 200，栏窄时至少留四成半；至少放一个，有放不下的先给「+N」留位置。
+#[wasm_bindgen]
+pub fn ref_badges_fit(names: Vec<String>, subject_width: f32) -> u32 {
+    let budget = (subject_width - 200.).max(subject_width * 0.55);
+    let widths: Vec<f32> = names.iter().map(|name| badge_width(name)).collect();
+    let total: f32 = widths.iter().map(|w| w + BADGE_GAP).sum();
+    if total <= budget {
+        return widths.len() as u32;
+    }
+    let mut used = BADGE_MORE + BADGE_GAP;
+    let mut count = 0;
+    for width in widths {
+        if count > 0 && used + width + BADGE_GAP > budget {
+            break;
+        }
+        used += width + BADGE_GAP;
+        count += 1;
+    }
+    count
+}
+
+/// 头像（同电脑版 `ui::avatar`）：颜色是六种里的第几种、圆里写的字。回 JSON `[slot, text]`。
+#[wasm_bindgen]
+pub fn avatar_of(name: &str) -> String {
+    serde_json::json!([
+        fr_core::chip::name_slot(name, 6),
+        fr_core::chip::initial(name)
+    ])
+    .to_string()
+}
 
 /// 引用的种类，也是放不下时留谁的先后：当前分支的名字比「HEAD」两个字有用，排最前。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -83,12 +135,8 @@ pub fn ref_labels(refs: &str, is_remote: &dyn Fn(&str) -> bool) -> Vec<RefLabel>
 }
 
 fn row_view(row: LogRow, is_remote: &dyn Fn(&str) -> bool) -> LogRowView {
-    let mut refs = ref_labels(&row.refs, is_remote);
-    // 当前分支的名字在，就不再单写「HEAD」；`origin/HEAD` 这种指向默认分支的不列
-    if refs.iter().any(|label| label.kind == RefKind::Current) {
-        refs.retain(|label| label.kind != RefKind::Head);
-    }
-    refs.retain(|label| !(label.kind == RefKind::Remote && label.name.ends_with("/HEAD")));
+    // 「HEAD」和当前分支都留着（同电脑版）：放不下时按先后收起，界面上两个都放得下时 HEAD 在前
+    let refs = ref_labels(&row.refs, is_remote);
     LogRowView {
         short: row.id.chars().take(7).collect(),
         id: row.id,
@@ -173,7 +221,7 @@ mod tests {
         let view = row_view(row, &|name| name.starts_with("origin/"));
         assert_eq!(view.short, "9f3c2a1");
         let names: Vec<&str> = view.refs.iter().map(|label| label.name.as_str()).collect();
-        assert_eq!(names, ["main", "origin/main"]);
+        assert_eq!(names, ["main", "HEAD", "origin/main", "origin/HEAD"]);
         // 分离的 HEAD 照写
         let detached = LogRow {
             refs: "HEAD, tag: v1".into(),
@@ -181,5 +229,19 @@ mod tests {
         };
         let view = row_view(detached, &|_| false);
         assert_eq!(view.refs[0].kind, RefKind::Head);
+    }
+
+    #[test]
+    fn 标签放得下几个() {
+        let names = |list: &[&str]| list.iter().map(|one| one.to_string()).collect::<Vec<_>>();
+        // 都放得下
+        assert_eq!(ref_badges_fit(names(&["main", "HEAD"]), 600.), 2);
+        // 再窄也放一个
+        assert_eq!(
+            ref_badges_fit(names(&["a-very-long-branch-name", "other"]), 20.),
+            1
+        );
+        assert_eq!(ref_badges_fit(Vec::new(), 600.), 0);
+        assert_eq!(avatar_of("alice"), avatar_of(" Alice"));
     }
 }

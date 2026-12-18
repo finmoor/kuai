@@ -7,9 +7,9 @@ import { useEffect, useRef } from "preact/hooks";
 import { worktree_same_path as same_dir } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { SessionIcon } from "./Shell";
+import { AgentIcon, RowBadge } from "./SideList";
 import { attempt, input, menu, type MenuEntry } from "./ui";
-import { call, core, go, groups, hostName, see, tick, type SessionRow } from "./state";
+import { call, core, go, groups, hostName, see, tick } from "./state";
 import "./details.css";
 
 /** 面板开着没有（各页共用，不记） */
@@ -17,14 +17,6 @@ export const detailsOpen = signal(false);
 
 /** 会话最多列这么多个，再多的到会话页看 */
 const SESSIONS_MAX = 8;
-
-const STATE_CLASS: Partial<Record<SessionRow["state"], string>> = {
-  waiting: "wait",
-  failed: "bad",
-  running: "run",
-  waking: "run",
-  unread: "new",
-};
 
 /** 顶栏的按钮：开、关详情面板。 */
 export function DetailsButton() {
@@ -90,7 +82,8 @@ function homeMenu(path: string, homes: Home[]): MenuEntry[] {
 }
 
 /** 浮在内容右上角的面板。`repo` 是仓库根；`sub` 是子仓库（跟着它所在的仓库，不单独加入工作区）。 */
-export function DetailsCard(props: { repo: string; sub?: boolean }) {
+/** `inside`：放在内容区里（Git 页：浮在内容区右上角、操作横幅下面），不然贴着标题行下面。 */
+export function DetailsCard(props: { repo: string; sub?: boolean; inside?: boolean }) {
   void tick.value;
   const box = useRef<HTMLDivElement>(null);
   // Esc 关
@@ -108,7 +101,7 @@ export function DetailsCard(props: { repo: string; sub?: boolean }) {
   const mine = homes.filter((one) => one.on);
   const rows = groups.value.find((group) => group.kind !== "scratch" && same_dir(group.key, repo))?.sessions ?? [];
   return (
-    <div class="rdet" ref={box}>
+    <div class={`rdet ${props.inside ? "inside" : ""}`} ref={box}>
       <div class="sec">
         <div class="cr">
           <Icon name="monitor" />
@@ -143,27 +136,21 @@ export function DetailsCard(props: { repo: string; sub?: boolean }) {
         <button class="cr act head" onClick={() => go("/")}>
           {tf("此仓库的会话 · {n}", { n: rows.length })}
         </button>
-        {rows.slice(0, SESSIONS_MAX).map((row) => {
-          const mark = STATE_CLASS[row.state];
-          return (
-            <button
-              key={row.id}
-              class="cr act"
-              title={row.title}
-              onClick={() => {
-                see(row.id);
-                go(`/s/${encodeURIComponent(row.id)}`);
-              }}
-            >
-              <SessionIcon row={row} />
-              <span class="grow nm">{row.title}</span>
-              <span class={`st ${mark ?? ""}`}>
-                {mark && <i />}
-                {row.status}
-              </span>
-            </button>
-          );
-        })}
+        {rows.slice(0, SESSIONS_MAX).map((row) => (
+          <button
+            key={row.id}
+            class="cr act"
+            title={row.side.tip}
+            onClick={() => {
+              see(row.id);
+              go(`/s/${encodeURIComponent(row.id)}`);
+            }}
+          >
+            <AgentIcon look={row.side} />
+            <span class={`grow nm ${row.side.tone} ${row.side.bold ? "b" : ""}`}>{row.title}</span>
+            <RowBadge look={row.side} />
+          </button>
+        ))}
         <button class="cr act rdet-new" onClick={() => go(`/new?dir=${encodeURIComponent(repo)}`)}>
           <Icon name="plus" />
           {t("新建会话")}

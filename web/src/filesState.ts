@@ -421,7 +421,12 @@ export function matches(): Match[] | null {
   if (!typed) return [];
   const here = space();
   if (!here.index || here.indexAt !== rtick.value) void loadIndex(here);
-  return here.index ? (JSON.parse(here.index.filter(typed)) as Match[]) : null;
+  if (!here.index) return null;
+  // 同电脑版：清单之外，树上列着的文件（含被忽略的）也搜
+  const shown = treeRows()
+    .filter((row) => !row.dir)
+    .map((row) => [row.path, row.ignored]);
+  return JSON.parse(here.index.filter(typed, JSON.stringify(shown))) as Match[];
 }
 
 // ---------- 打开着的文件 ----------
@@ -797,6 +802,11 @@ export function setPreview(doc: Doc, on: boolean): void {
 export function anyDirty(): boolean {
   for (const here of spaces.values()) if (here.docs.some((doc) => doc.dirty)) return true;
   return false;
+}
+
+/** 仓库 `repo`（文件页按它开的）有几个文件没保存。 */
+export function dirtyIn(repo: string): number {
+  return spaces.get(repo)?.docs.filter((doc) => doc.dirty).length ?? 0;
 }
 
 // ---------- 新建、重命名、删除 ----------

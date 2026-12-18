@@ -316,7 +316,7 @@ function HostsPage() {
       {porting === "export" && (
         <ExportDialog
           group={view.tree.some((row) => row.id === S.scope.value) ? S.scope.value : ""}
-          picked={shown ? [shown] : []}
+          picked={S.picks.value.length > 0 ? S.picks.value : shown ? [shown] : []}
           onClose={() => setPorting(null)}
         />
       )}
@@ -651,13 +651,13 @@ function Chain(props: { stops: [string, string][] }) {
 /** 新建、改分组：主机页右边的面板（同桌面端）。 */
 function GroupPanel(props: { at: { id: string; parent: string } }) {
   const view = useMemo(() => S.groupView(props.at.id, props.at.parent), [props.at.id, props.at.parent]);
-  const lists = useMemo(() => S.formView("", ""), []);
   const [form, setForm] = useState<S.GroupForm | null>(view?.form ?? null);
-  const [hint, setHint] = useState(view?.user_hint ?? "");
-  if (!view || !form || !lists) return null;
+  // 留空沿用上级的说法，跟着选的上级变
+  const [hints, setHints] = useState<S.GroupHints | null>(view?.hints ?? null);
+  if (!view || !form || !hints) return null;
   const set = (patch: Partial<S.GroupForm>) => setForm({ ...form, ...patch });
   const editing = form.id !== "";
-  const color = form.color || view.color || (form.parent ? "" : view.colors[0]);
+  const color = form.color || hints.color || (form.parent ? "" : view.colors[0]);
   const close = () => (S.grouping.value = null);
   const save = async () => {
     if (await S.saveGroup(form)) close();
@@ -692,7 +692,7 @@ function GroupPanel(props: { at: { id: string; parent: string } }) {
             onChange={(event) => {
               const parent = event.currentTarget.value;
               set({ parent });
-              setHint(S.groupView(form.id, parent)?.user_hint ?? "");
+              setHints(S.groupView(form.id, parent)?.hints ?? hints);
             }}
           >
             <option value="">{t("无（顶层）")}</option>
@@ -721,7 +721,7 @@ function GroupPanel(props: { at: { id: string; parent: string } }) {
           {t("用户名")}
           <input
             class="field"
-            placeholder={hint}
+            placeholder={hints.user}
             value={form.user}
             onInput={(event) => set({ user: event.currentTarget.value })}
           />
@@ -729,8 +729,8 @@ function GroupPanel(props: { at: { id: string; parent: string } }) {
         <label>
           {t("密钥")}
           <select class="field" value={form.key} onChange={(event) => set({ key: event.currentTarget.value })}>
-            <option value="">{t("默认值")}</option>
-            {lists.keys.map((one) => (
+            <option value="">{hints.key || t("默认值")}</option>
+            {view.keys.map((one) => (
               <option key={one.id} value={one.id}>
                 {one.name}
               </option>
@@ -740,8 +740,8 @@ function GroupPanel(props: { at: { id: string; parent: string } }) {
         <label>
           {t("跳板机")}
           <select class="field" value={form.jump} onChange={(event) => set({ jump: event.currentTarget.value })}>
-            <option value="">{t("无")}</option>
-            {lists.jumps.map((one) => (
+            <option value="">{hints.jump || t("无")}</option>
+            {view.jumps.map((one) => (
               <option key={one.id} value={one.id}>
                 {one.name}
               </option>
@@ -818,7 +818,8 @@ function HostFormPage(props: { id?: string; group?: string }) {
     setForm({ ...form, ...patch });
     setError("");
   };
-  const [userHint, keyHint, jumpHint, routeHint] = S.hints(form.group);
+  const hints = S.hints(form.group, form.id, form.route);
+  const [userHint, keyHint, jumpHint] = [hints.user, hints.key, hints.jump];
   const editing = Boolean(form.id) && !added;
   const id = added ?? form.id;
   const saved = S.secrets.value.includes(id) && !forget;
@@ -843,7 +844,7 @@ function HostFormPage(props: { id?: string; group?: string }) {
   const why = page?.state === "failed" || page?.state === "lost" ? (page.show_reason ? page.reason : "") : (pending ?? "");
   const store = async (): Promise<string | null> => {
     setBusy(true);
-    const done = await S.saveHost({ ...form, id: added ?? form.id }, secret, forget);
+    const done = await S.saveHost({ ...form, id: added ?? form.id }, secret, forget, form.id ? base : null);
     setBusy(false);
     if ("error" in done) {
       setError(done.error);
@@ -1110,7 +1111,16 @@ function HostFormPage(props: { id?: string; group?: string }) {
           <>
             <div class="row">
               {field(t("跳板机"), select("jump", jumpHint, view.jumps))}
-              {field(t("连接路径"), select("route", routeHint, view.routes))}
+              {field(
+                t("连接路径"),
+                <select class="field" value={form.route} onChange={(event) => set({ route: event.currentTarget.value })}>
+                  {hints.routes.map((choice) => (
+                    <option key={choice.value ?? ""} value={choice.value ?? ""}>
+                      {choice.sub ? `${choice.name} · ${choice.sub}` : choice.name}
+                    </option>
+                  ))}
+                </select>,
+              )}
             </div>
             <div class="row">
               {field(t("初始目录"), text("start_dir", t("留空则为主目录")))}

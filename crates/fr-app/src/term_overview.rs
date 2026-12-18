@@ -367,31 +367,16 @@ fn listed_in(hub: &[RepoGroup], entry: &RepoEntry) -> Option<WorkspaceKey> {
     })
 }
 
-/// 一个仓库的终端分成两段：固定的（按固定的先后）、没固定的（拖动排过的按 `order` 的先后，没排过的
-/// 跟在后面、按列表里的顺序）。左栏是这个顺序。
-/// 会话开的时候用的预设和加的模型、思考深度（「设为定时任务」带过去）：命令是预设原样的、或预设加上
-/// 模型和思考深度拼的（[`fr_core::task::model_in`]）都认，同名的预设先看；预设的命令后来改过的按名字
-/// 认，模型空着。都认不出是 None。
+/// 照开终端时的预设认回是哪个预设和模型、思考深度（见 [`fr_core::preset::started_with`]）。
 fn started_with(
     all: &[fr_core::preset::Preset],
     start: &presets::Start,
 ) -> Option<(String, String, String)> {
-    let named = |preset: &&fr_core::preset::Preset| preset.name == start.name;
-    let first = all.iter().filter(named);
-    let rest = all.iter().filter(|preset| !named(preset));
-    first
-        .chain(rest)
-        .find_map(|preset| {
-            let (model, effort) = fr_core::task::model_in(&preset.run(), &start.command)?;
-            Some((preset.id.clone(), model, effort))
-        })
-        .or_else(|| {
-            (all.iter().find(named))
-                .filter(|_| !start.name.is_empty())
-                .map(|preset| (preset.id.clone(), String::new(), String::new()))
-        })
+    fr_core::preset::started_with(all, &start.name, &start.command)
 }
 
+/// 一个仓库的终端分成两段：固定的（按固定的先后）、没固定的（拖动排过的按 `order` 的先后，没排过的
+/// 跟在后面、按列表里的顺序）。左栏是这个顺序。
 fn ordered(rows: &[Row], pins: &[TermSlot], order: &[TermSlot]) -> (Vec<Row>, Vec<Row>) {
     let slots: Vec<TermSlot> = rows.iter().map(Row::slot).collect();
     let at = |slot: &TermSlot| slots.iter().position(|other| other == slot);

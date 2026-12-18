@@ -120,6 +120,8 @@ interface Confirm {
   danger?: boolean;
   /** 第三个按钮（在「取消」和 `action` 之间）：点它结果是 "alt" */
   alt?: string;
+  /** `alt` 是破坏性的（红色） */
+  altDanger?: boolean;
   done: (ok: boolean | "alt") => void;
 }
 
@@ -141,6 +143,8 @@ interface Input {
   secret?: boolean;
   /** 空着时的提示 */
   placeholder?: string;
+  /** 输入框下面「路径」一行：放不下省略开头，带复制（同电脑版 `ask_name` 的 `path_row`） */
+  path?: string;
   done: (value: string | null) => void;
 }
 
@@ -297,22 +301,53 @@ export function ImpactBox(props: { rows: ImpactRow[] }) {
   );
 }
 
-export function Dialog(props: { title: string; onClose: () => void; children: ComponentChildren; wide?: boolean }) {
+/** 开着的对话框，后开的在后面：Esc 只关最上面那个。 */
+const dialogs: object[] = [];
+
+export function Dialog(props: {
+  title: string;
+  onClose: () => void;
+  children: ComponentChildren;
+  wide?: boolean;
+  /** 宽（像素），窗口窄时收；不给按 `wide` 或默认 */
+  width?: number;
+  /** false：不显示右上角的关闭、Esc 和点外面都不关（进行中的克隆这类） */
+  closable?: boolean;
+  class?: string;
+}) {
+  // Esc、点外面用最新的关闭条件（不是打开时的）
+  const latest = useRef(props);
+  latest.current = props;
   useEffect(() => {
+    const me = {};
+    dialogs.push(me);
     const key = (event: KeyboardEvent) => {
-      if (event.key === "Escape") props.onClose();
+      if (event.key !== "Escape" || dialogs[dialogs.length - 1] !== me || latest.current.closable === false) return;
+      event.stopPropagation();
+      latest.current.onClose();
     };
     window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("keydown", key);
+      dialogs.splice(dialogs.indexOf(me), 1);
+    };
   }, []);
+  const closable = props.closable !== false;
   return (
-    <div class="dim" onMouseDown={(event) => event.target === event.currentTarget && props.onClose()}>
-      <div class={`dlg ${props.wide ? "wide" : ""}`} role="dialog" aria-label={props.title}>
+    <div class="dim" onMouseDown={(event) => closable && event.target === event.currentTarget && props.onClose()}>
+      <div
+        class={`dlg ${props.wide ? "wide" : ""} ${props.class ?? ""}`}
+        style={props.width ? { width: `${props.width}px` } : undefined}
+        role="dialog"
+        aria-label={props.title}
+      >
         <h3>
           {props.title}
-          <button class="ib" title={t("关闭")} onClick={props.onClose}>
-            <Icon name="x" />
-          </button>
+          {closable && (
+            <button class="ib" title={t("关闭")} onClick={props.onClose}>
+              <Icon name="x" />
+            </button>
+          )}
         </h3>
         {props.children}
       </div>
@@ -375,6 +410,17 @@ export function Modal() {
           />
           {now.note && <small>{now.note}</small>}
         </label>
+      )}
+      {now.kind === "input" && now.path && (
+        <div class="dpath">
+          <span>{t("路径")}</span>
+          <span class="dpath-p" title={now.path}>
+            <bdi>{now.path}</bdi>
+          </span>
+          <button class="ib" title={t("复制路径")} onClick={() => void navigator.clipboard?.writeText(now.path ?? "")}>
+            <Icon name="copy" />
+          </button>
+        </div>
       )}
       {now.kind === "choose" && (
         <div class="dopts">
@@ -442,7 +488,7 @@ export function Modal() {
         </button>
         {now.kind === "confirm" && now.alt && (
           <button
-            class="btn"
+            class={`btn ${now.altDanger ? "dgr" : ""}`}
             onClick={() => {
               modal.value = null;
               now.done("alt");
@@ -556,17 +602,30 @@ export type MenuEntry =
       dot?: "ok" | "bad" | "busy" | "off";
       /** 子菜单：悬停或点这一项时在旁边弹出（窄屏上就地展开） */
       children?: MenuEntry[];
+      /** 图标的位置画这个（色块、状态点这些），代替 `icon` */
+      lead?: ComponentChildren;
+      /** 行尾（勾前面）再画的（状态点、图钉） */
+      tail?: ComponentChildren;
+      /** 子菜单的宽高（同 `MenuSize`） */
+      size?: MenuSize;
       run?: () => void;
     };
 
-const context = signal<{ x: number; y: number; items: MenuEntry[] } | null>(null);
+/** 菜单的最小宽、最大高（像素，同电脑版 `min_w`、`max_h`）；`end` 是贴着按钮右边弹出。 */
+export interface MenuSize {
+  min?: number;
+  max?: number;
+  end?: boolean;
+}
+
+const context = signal<{ x: number; y: number; items: MenuEntry[]; size?: MenuSize } | null>(null);
 
 /** 在鼠标的位置（或一个按钮下面）弹出菜单。 */
-export function menu(at: MouseEvent | HTMLElement, items: MenuEntry[]): void {
+export function menu(at: MouseEvent | HTMLElement, items: MenuEntry[], size?: MenuSize): void {
   if (items.length === 0) return;
   if (at instanceof HTMLElement) {
     const box = at.getBoundingClientRect();
-    context.value = { x: box.left, y: box.bottom + 4, items };
+    context.value = { x: size?.end ? box.right : box.left, y: box.bottom + 4, items, size };
     return;
   }
   at.preventDefault();
@@ -595,7 +654,7 @@ function flatten(items: MenuEntry[]): MenuEntry[] {
 /** 菜单里的几行。`hover` 是鼠标移到第几项上（带子菜单的弹出它）。 */
 function MenuRows(props: { items: MenuEntry[]; close: () => void; hover: (index: number, row: HTMLElement) => void; open?: number }) {
   // 没有一项带图标的：不留图标的位置
-  const icons = props.items.some((item) => !("sep" in item) && item.icon);
+  const icons = props.items.some((item) => !("sep" in item) && (item.icon || item.lead));
   return (
     <>
       {props.items.map((item, index) =>
@@ -615,8 +674,9 @@ function MenuRows(props: { items: MenuEntry[]; close: () => void; hover: (index:
               item.run?.();
             }}
           >
-            {item.icon ? <Icon name={item.icon} /> : icons && <span class="noic" />}
+            {item.lead ?? (item.icon ? <Icon name={item.icon} /> : icons && <span class="noic" />)}
             <span class="mt">{item.text}</span>
+            {item.tail}
             {item.trail && (
               <span class="trail">
                 {item.dot && <i class={`sdot ${item.dot}`} />}
@@ -673,7 +733,7 @@ export function ContextMenu() {
   }, [now]);
   // 画出来以后量一下，放不下的往回挪
   useEffect(() => {
-    if (now && box.current) setPlace(fit(box.current, now.x, now.y));
+    if (now && box.current) setPlace(fit(box.current, now.size?.end ? now.x - box.current.getBoundingClientRect().width : now.x, now.y));
   }, [now]);
   useEffect(() => {
     setSubPlace(null);
@@ -681,15 +741,19 @@ export function ContextMenu() {
   }, [sub]);
   if (!now) return null;
   const items = inlineSubmenus() ? flatten(now.items) : now.items;
-  const icons = items.some((item) => !("sep" in item) && item.icon);
+  const icons = items.some((item) => !("sep" in item) && (item.icon || item.lead));
   const opened = sub ? items[sub.index] : undefined;
   const children = opened && !("sep" in opened) ? opened.children : undefined;
+  const sized = (size?: MenuSize) => ({
+    ...(size?.min ? { minWidth: `${size.min}px` } : {}),
+    ...(size?.max ? { maxHeight: `min(${size.max}px, calc(100vh - 16px))`, overflowY: "auto" as const } : {}),
+  });
   return (
     <div ref={wrap} onContextMenu={(event) => event.preventDefault()}>
       <div
         class={`pop rmenu ${icons ? "" : "flat"}`}
         ref={box}
-        style={{ left: `${place?.left ?? now.x}px`, top: `${place?.top ?? now.y}px`, visibility: place ? "visible" : "hidden" }}
+        style={{ left: `${place?.left ?? now.x}px`, top: `${place?.top ?? now.y}px`, visibility: place ? "visible" : "hidden", ...sized(now.size) }}
       >
         <MenuRows
           items={items}
@@ -704,9 +768,14 @@ export function ContextMenu() {
       </div>
       {children && sub && (
         <div
-          class={`pop rmenu ${children.some((item) => !("sep" in item) && item.icon) ? "" : "flat"}`}
+          class={`pop rmenu ${children.some((item) => !("sep" in item) && (item.icon || item.lead)) ? "" : "flat"}`}
           ref={subBox}
-          style={{ left: `${subPlace?.left ?? sub.row.right}px`, top: `${subPlace?.top ?? sub.row.top}px`, visibility: subPlace ? "visible" : "hidden" }}
+          style={{
+            left: `${subPlace?.left ?? sub.row.right}px`,
+            top: `${subPlace?.top ?? sub.row.top}px`,
+            visibility: subPlace ? "visible" : "hidden",
+            ...sized(opened && !("sep" in opened) ? opened.size : undefined),
+          }}
         >
           <MenuRows items={children} close={close} hover={() => undefined} />
         </div>
@@ -716,10 +785,10 @@ export function ContextMenu() {
 }
 
 /** 开关。 */
-export function Switch(props: { on: boolean; onChange: (on: boolean) => void; label?: string; disabled?: boolean }) {
+export function Switch(props: { on: boolean; onChange: (on: boolean) => void; label?: string; disabled?: boolean; small?: boolean }) {
   return (
     <button
-      class={`sw ${props.on ? "on" : ""}`}
+      class={`sw ${props.on ? "on" : ""} ${props.small ? "small" : ""}`}
       role="switch"
       aria-checked={props.on}
       aria-label={props.label}

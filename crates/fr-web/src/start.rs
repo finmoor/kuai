@@ -632,9 +632,15 @@ pub fn continue_archive(
     let start = info.resume_start(&presets).ok_or_else(no)?;
     let command =
         fr_core::preset::resume_command(&info.program, &start.command, id).ok_or_else(no)?;
+    // 为它新建的工作树：开在那里，删了的由 kuaid 照分支建回来（同电脑版）
+    let cwd = match &info.made {
+        Some(made) => made.path.clone(),
+        None => info.cwd.clone(),
+    };
     let open = TermOpen {
         key,
-        cwd: info.cwd.clone(),
+        cwd,
+        made: info.made.clone(),
         cols,
         rows,
         launch: Some(TermLaunch {
