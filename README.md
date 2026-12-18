@@ -373,7 +373,7 @@ Kuai 不自建连接和认证，全部交给 SSH。思路与 VS Code 的 Remote 
 | `crates/fr-ssh` | SSH 页 |
 | `crates/fr-app` | 客户端程序：窗口和工作区、会话页、主机页、设置、升级，把上面几个包组装起来 |
 | `crates/kuaid` | 常驻程序 `kuaid` 和命令行 `kuai`（Linux、Windows）：执行 git、托管终端会话，命令行在 `src/cli/`；装在主机上，Windows 电脑自己也用它开终端 |
-| `crates/fr-web`、`web/` | 网页端：`fr-web` 是编成 WebAssembly 的核心（会话列表、对话排版、新建会话、定时任务、Git 页，逻辑和客户端共用 `fr-core`），`web/` 是界面（TypeScript、Preact、xterm.js）；打包后编进 kuaid，由它的网关（`crates/kuaid/src/web/`）提供 |
+| `crates/fr-web`、`web/` | 网页端：`fr-web` 是编成 WebAssembly 的核心（新建会话、Git 页等，逻辑和客户端共用 `fr-core`；会话列表、对话排版、定时任务在 `crates/fr-front`，和安卓客户端共用），`web/` 是界面（TypeScript、Preact、xterm.js）；打包后编进 kuaid，由它的网关（`crates/kuaid/src/web/`）提供 |
 | `crates/fr-mount` | 把主机上的目录映射成本机的盘符或文件夹，读写变成 kuaid 的 `fs.*` 请求：Windows 上是 WinFsp 的薄绑定（运行时加载它的 DLL），Linux 上是 FUSE（fuser，经系统的 fusermount3） |
 | `tools/gen-test-repo.py` | 生成性能测试用的大仓库 |
 | `tools/ui-test/` | 界面测试脚本：建测试仓库、截窗口、往测试窗口投递点击和输入（不动真实鼠标） |

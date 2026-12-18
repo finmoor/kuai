@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -92,37 +93,36 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
-import io.github.finmoor.kuai.core.Activity
-import io.github.finmoor.kuai.core.ActivityKind
-import io.github.finmoor.kuai.core.AskView
-import io.github.finmoor.kuai.core.AskViewKind
-import io.github.finmoor.kuai.core.ChatChange
 import io.github.finmoor.kuai.core.ChatHandle
-import io.github.finmoor.kuai.core.ChatInfo
 import io.github.finmoor.kuai.core.ChatListener
-import io.github.finmoor.kuai.core.ChatRow
-import io.github.finmoor.kuai.core.ChoiceView
 import io.github.finmoor.kuai.core.Core
-import io.github.finmoor.kuai.core.FileView
-import io.github.finmoor.kuai.core.ImageInput
-import io.github.finmoor.kuai.core.LineView
 import io.github.finmoor.kuai.core.MdBlock
-import io.github.finmoor.kuai.core.StepDetail
-import io.github.finmoor.kuai.core.StepIcon
-import io.github.finmoor.kuai.core.StepView
 import io.github.finmoor.kuai.core.TermPhase
-import io.github.finmoor.kuai.core.TodoMark
-import io.github.finmoor.kuai.core.Tool
 import io.github.finmoor.kuai.core.effortName
+import io.github.finmoor.kuai.front.Activity
+import io.github.finmoor.kuai.front.ActivityKind
+import io.github.finmoor.kuai.front.AskView
+import io.github.finmoor.kuai.front.AskViewKind
+import io.github.finmoor.kuai.front.ChatChange
+import io.github.finmoor.kuai.front.ChatInfo
+import io.github.finmoor.kuai.front.ChatRow
+import io.github.finmoor.kuai.front.ChoiceView
+import io.github.finmoor.kuai.front.FileView
+import io.github.finmoor.kuai.front.ImageInput
+import io.github.finmoor.kuai.front.LineView
+import io.github.finmoor.kuai.front.StepDetail
+import io.github.finmoor.kuai.front.StepIcon
+import io.github.finmoor.kuai.front.StepView
+import io.github.finmoor.kuai.front.TodoMark
+import io.github.finmoor.kuai.front.Tool
+import java.text.DateFormat
+import java.util.Date
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import android.text.format.DateUtils
-import java.text.DateFormat
-import java.util.Date
 
 /** 核心推来的行、状态、连接（在 Rust 的线程上写）。 */
 private class ChatFeed : ChatListener {
@@ -226,9 +226,10 @@ private class PlanHeadEntry(override val key: String) : Entry {
 
 private fun entries(rows: List<ChatRow>): List<Entry> {
     val out = ArrayList<Entry>(rows.size * 2)
-    fun blocks(key: String, md: List<MdBlock>, card: Boolean) {
-        val last = md.lastIndex
-        md.forEachIndexed { index, block -> out += BlockEntry("$key#$index", block, index == 0, index == last, card) }
+    fun blocks(key: String, md: String, card: Boolean) {
+        val blocks = mdBlocks(md)
+        val last = blocks.lastIndex
+        blocks.forEachIndexed { index, block -> out += BlockEntry("$key#$index", block, index == 0, index == last, card) }
     }
     for (row in rows) {
         when {
@@ -603,7 +604,7 @@ private fun OlderButton(loading: Boolean, onClick: () -> Unit) {
 private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, onWithdraw: (String) -> Unit, handle: ChatHandle) {
     val p = kuai
     when (row) {
-        is ChatRow.User -> Bubble(row.text, row.images.toInt(), Modifier.padding(top = 18.dp, bottom = 10.dp))
+        is ChatRow.User -> Bubble(row.text, row.images.size, Modifier.padding(top = 18.dp, bottom = 10.dp))
         is ChatRow.Pending -> Bubble(row.text, 0, Modifier.padding(top = 18.dp, bottom = 10.dp).alpha(0.55f))
         is ChatRow.Queued -> Bubble(
             row.text,

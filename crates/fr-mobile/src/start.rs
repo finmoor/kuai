@@ -27,7 +27,8 @@ use futures::StreamExt as _;
 use serde::{Deserialize, Serialize};
 
 use crate::app::{Core, CoreError};
-use crate::board::{Tool, tool_named};
+use crate::board::{RepoView, Tool, tool_named};
+use crate::chat::{ModelView, model_view};
 use crate::ssh::runtime;
 
 /// 记住上次选的（各主机）
@@ -75,14 +76,6 @@ pub struct Pick {
     pub mode: String,
 }
 
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct RepoView {
-    pub path: String,
-    pub name: String,
-    /// 在哪个工作区里（在几个里的写第一个）；空的是未加入
-    pub workspace: String,
-}
-
 /// 能选的模型。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ModelChoices {
@@ -92,18 +85,6 @@ pub struct ModelChoices {
     /// 能选的权限模式（开对话、程序能切的有两种以上时）；`mode`：没选时用的
     pub modes: Vec<crate::chat::ModeView>,
     pub mode: String,
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct ModelView {
-    /// 交给程序的名字
-    pub id: String,
-    pub name: String,
-    pub detail: String,
-    /// 能选的思考深度，第一项空的是默认；空着是不能选
-    pub efforts: Vec<String>,
-    /// 程序默认用它
-    pub default: bool,
 }
 
 /// 程序的订阅额度（电脑版左栏底部那一份）。
@@ -277,17 +258,6 @@ fn free_number(keys: &[String], dir: &str, same: impl Fn(&str, &str) -> bool) ->
         .map(|(_, number)| number)
         .collect();
     (1..).find(|n| !used.contains(n)).unwrap_or(1)
-}
-
-/// 程序报的一个模型。
-pub(crate) fn model_view(model: &agent::Model) -> ModelView {
-    ModelView {
-        id: model.id.clone(),
-        name: model.label().to_string(),
-        detail: model.detail.clone(),
-        efforts: agent::effort_levels(model),
-        default: model.default,
-    }
 }
 
 /// 思考深度写成字（空的是默认）。

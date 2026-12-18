@@ -2533,6 +2533,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-front"
+version = "2.20.0"
+dependencies = [
+ "fr-core",
+ "serde",
+ "serde_json",
+ "uniffi",
+ "web-time",
+]
+
+[[package]]
 name = "fr-git"
 version = "2.20.0"
 dependencies = [
@@ -2563,6 +2574,7 @@ dependencies = [
  "anyhow",
  "fr-channel",
  "fr-core",
+ "fr-front",
  "futures",
  "log",
  "markdown",
@@ -2677,6 +2689,7 @@ version = "2.20.0"
 dependencies = [
  "anyhow",
  "fr-core",
+ "fr-front",
  "qrcode",
  "serde",
  "serde_json",

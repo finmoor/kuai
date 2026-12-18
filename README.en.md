@@ -383,7 +383,7 @@ The Linux client is built on Linux after installing the GPUI development package
 | `crates/fr-ssh` | The SSH page |
 | `crates/fr-app` | The client program: windows and workspaces, the sessions page, host management, settings, updates; puts the crates above together |
 | `crates/kuaid` | The resident program `kuaid` and the command line `kuai` for Linux and Windows hosts: runs git, hosts terminal sessions; the command line is in `src/cli/` |
-| `crates/fr-web`, `web/` | The web page: `fr-web` is the core compiled to WebAssembly (shares `fr-core` with the client), `web/` is the UI (TypeScript, Preact, xterm.js); built into `kuaid` and served by its gateway (`crates/kuaid/src/web/`) |
+| `crates/fr-web`, `web/` | The web page: `fr-web` is the core compiled to WebAssembly (shares `fr-core` with the client; the session list, chat layout and scheduled tasks live in `crates/fr-front`, shared with the Android client), `web/` is the UI (TypeScript, Preact, xterm.js); built into `kuaid` and served by its gateway (`crates/kuaid/src/web/`) |
 | `crates/fr-mount` | Maps a directory on a host to a drive letter or folder (WinFsp on Windows, FUSE on Linux) |
 | `tools/` | Packaging, installer script, UI test scripts |
 

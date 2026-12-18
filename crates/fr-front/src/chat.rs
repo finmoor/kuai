@@ -30,6 +30,7 @@ const PENDING: Duration = Duration::from_secs(30);
 pub const HISTORY_PAGE: usize = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "snake_case")]
 pub enum StepIcon {
     FileText,
@@ -75,6 +76,7 @@ impl From<Glyph> for StepIcon {
 
 /// 过程里一步的一行（见 [`fr_core::agent_view::Line`]）。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct LineView {
     pub icon: StepIcon,
     pub busy: bool,
@@ -108,6 +110,7 @@ impl From<Line> for LineView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StepView {
     /// 一步：一行，点开看 `detail`（没有的不能点）
@@ -128,6 +131,7 @@ pub enum StepView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StepDetail {
     /// 命令（多行的才给）、输出的最后几行、说明
@@ -156,6 +160,7 @@ pub enum StepDetail {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FileView {
     pub path: String,
     pub icon: StepIcon,
@@ -167,6 +172,7 @@ pub struct FileView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DiffLine {
     pub kind: DiffKind,
     pub text: String,
@@ -175,6 +181,7 @@ pub struct DiffLine {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "snake_case")]
 pub enum DiffKind {
     Add,
@@ -187,12 +194,7 @@ pub enum DiffKind {
 }
 
 /// 一段的开头：知道从第几行起是 `@@` 段头，不知道的在两段之间放一行间隔，第一段前面不放。
-pub(crate) fn hunk_line(
-    old: (u32, u32),
-    new: (u32, u32),
-    section: &str,
-    first: bool,
-) -> Option<DiffLine> {
+pub fn hunk_line(old: (u32, u32), new: (u32, u32), section: &str, first: bool) -> Option<DiffLine> {
     if old.0 == 0 && new.0 == 0 {
         return (!first).then(|| DiffLine {
             kind: DiffKind::Gap,
@@ -213,12 +215,14 @@ pub(crate) fn hunk_line(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TodoView {
     pub text: String,
     pub state: TodoMark,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "snake_case")]
 pub enum TodoMark {
     Pending,
@@ -228,6 +232,7 @@ pub enum TodoMark {
 
 /// 对话里附的一张图。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ImageRef {
     pub id: String,
     pub name: String,
@@ -235,6 +240,7 @@ pub struct ImageRef {
 
 /// 对话里的一行。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ChatRow {
     User {
@@ -315,6 +321,7 @@ pub enum ChatRow {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "snake_case")]
 pub enum ChatStatus {
     Starting,
@@ -326,6 +333,7 @@ pub enum ChatStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "snake_case")]
 pub enum ActivityKind {
     /// 在干活、在启动：转圈
@@ -344,6 +352,7 @@ pub enum ActivityKind {
 
 /// 最下面进行中的那一行。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Activity {
     pub kind: ActivityKind,
     pub text: String,
@@ -354,6 +363,7 @@ pub struct Activity {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ChatInfo {
     pub status: ChatStatus,
     /// 程序的名字（Claude、Codex……）
@@ -387,6 +397,7 @@ pub struct ChatInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CommandView {
     pub name: String,
     pub detail: String,
@@ -395,6 +406,7 @@ pub struct CommandView {
 
 /// 一种权限模式。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ModeView {
     /// `supervised`、`edits`、`plan`、`auto`、`full`
     pub id: String,
@@ -404,6 +416,7 @@ pub struct ModeView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TierView {
     pub id: String,
     pub name: String,
@@ -411,6 +424,7 @@ pub struct TierView {
 
 /// 换模型、思考深度、速度、模式时列的（[`ChatHandle::settings`]）。
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ChatSettings {
     pub models: Vec<ModelView>,
     /// 现在的模型（`models` 里的编号）；不在列表里是空的
@@ -428,6 +442,7 @@ pub struct ChatSettings {
 
 /// 换一样（[`ChatHandle::set`]）。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ChatChange {
     Model { id: String },
@@ -438,18 +453,21 @@ pub enum ChatChange {
 
 /// 撤回的一句（放回输入框）。
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Unqueued {
     pub text: String,
     pub images: Vec<ImageInput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AskView {
     pub id: String,
     pub kind: AskViewKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AskViewKind {
     /// 批准一次工具调用：`what` 是命令、地址这些，改文件的给对比
@@ -487,6 +505,7 @@ pub enum AskViewKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ChoiceView {
     pub id: String,
     pub label: String,
@@ -496,6 +515,7 @@ pub struct ChoiceView {
 
 /// 「不再询问」的确认框。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct LastingView {
     pub title: String,
     pub body: String,
@@ -535,6 +555,7 @@ fn lasting(kind: ChoiceKind, label: &str, plan: bool) -> Option<LastingView> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct QuestionView {
     pub header: String,
     pub text: String,
@@ -545,6 +566,7 @@ pub struct QuestionView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct OptionView {
     pub label: String,
     pub detail: String,
@@ -552,6 +574,7 @@ pub struct OptionView {
 
 /// 附的一张图。
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ImageInput {
     pub mime: String,
     pub data: Vec<u8>,
@@ -560,6 +583,7 @@ pub struct ImageInput {
 
 /// 一个能选的模型。
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ModelView {
     /// 交给程序的名字
     pub id: String,
@@ -673,7 +697,7 @@ impl ChatState {
 }
 
 /// 会话现在的工作目录（路径写成相对它的）。
-fn cwd_of(state: &ChatState) -> &str {
+pub fn cwd_of(state: &ChatState) -> &str {
     match state.chat.info.cwd.is_empty() {
         true => &state.cwd,
         false => &state.chat.info.cwd,
@@ -1250,7 +1274,7 @@ fn modes(chat: &agent::State) -> Vec<ModeView> {
         .collect()
 }
 
-pub(crate) fn mode_view(agent: Program, id: &str) -> ModeView {
+pub fn mode_view(agent: Program, id: &str) -> ModeView {
     ModeView {
         id: id.to_string(),
         name: view::mode_text(id).map_or(id.to_string(), |mode| tr(mode.name).to_string()),
@@ -1403,7 +1427,7 @@ fn custom_split(
     (Some(shown(first)), deny.map(shown), others)
 }
 
-pub(crate) fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
+pub fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
     let split = |choices: &[agent::Choice], plan: bool| {
         let allow = choices
             .iter()
@@ -1527,5 +1551,257 @@ pub(crate) fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
     AskView {
         id: ask.id.clone(),
         kind,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ChatRow, ChatState, DiffKind, file_view, info_of, settings_of};
+    use fr_core::agent::{self, Body, EditOp, Hunk, Item, TIER_STANDARD, ToolClass, TurnEnd};
+
+    fn item(id: &str, body: Body) -> Item {
+        Item {
+            id: id.into(),
+            body,
+            ..Default::default()
+        }
+    }
+
+    fn state(items: Vec<Item>) -> ChatState {
+        let mut state = ChatState::new("/w");
+        state.chat.items = items;
+        state
+    }
+
+    fn rows_of(state: &mut ChatState) -> Vec<ChatRow> {
+        state.rows()
+    }
+
+    #[test]
+    fn 输入框上方的模型_思考深度_速度_模式() {
+        let mut chat = state(Vec::new());
+        chat.chat.info.agent = fr_core::program::Program::CODEX;
+        chat.chat.caps = agent::Caps {
+            models: vec![
+                agent::Model {
+                    id: "sol".into(),
+                    name: "Sol".into(),
+                    efforts: vec!["low".into(), "high".into()],
+                    tiers: vec![agent::Tier {
+                        id: "priority".into(),
+                        name: "Fast".into(),
+                        ..Default::default()
+                    }],
+                    default: true,
+                    ..Default::default()
+                },
+                agent::Model {
+                    id: "astra".into(),
+                    ..Default::default()
+                },
+            ],
+            modes: ["supervised", "edits", "auto", "full"]
+                .map(|id| agent::Mode {
+                    id: id.into(),
+                    default: id == "auto",
+                })
+                .to_vec(),
+            tier: "priority".into(),
+            ..Default::default()
+        };
+        chat.chat.info.effort = "high".into();
+        let info = info_of(&chat);
+        assert_eq!(info.model, "Sol", "没选过模型是程序默认的");
+        assert_eq!(info.effort, "high");
+        assert_eq!(info.tier, "快速", "会话没报速度：按程序设置里的");
+        assert_eq!(info.mode.map(|mode| mode.id), Some("auto".to_string()));
+        let settings = settings_of(&chat.chat);
+        assert_eq!(settings.model, "sol");
+        assert_eq!(settings.efforts, ["", "low", "high"]);
+        let tiers: Vec<_> = settings.tiers.iter().map(|tier| tier.id.as_str()).collect();
+        assert_eq!(tiers, [TIER_STANDARD, "priority"]);
+        assert_eq!((settings.modes.len(), settings.mode.as_str()), (4, "auto"));
+
+        // 换成不能选思考深度、没有速度的模型
+        chat.chat.info.model = "astra".into();
+        let info = info_of(&chat);
+        assert_eq!(info.model, "astra");
+        assert_eq!((info.effort.as_str(), info.tier.as_str()), ("", ""));
+        // 只有一种模式：不列
+        chat.chat.caps.modes.truncate(1);
+        assert!(info_of(&chat).mode.is_none());
+        assert!(settings_of(&chat.chat).modes.is_empty());
+    }
+
+    #[test]
+    fn 让人选一样的卡片_第一个是主按钮_按钮写选项的说法() {
+        use fr_core::agent::{Choice, ChoiceKind};
+        let choice = |id: &str, kind, label: &str| Choice {
+            id: id.into(),
+            kind,
+            label: label.into(),
+        };
+        let (allow, deny, others) = super::custom_split(&[
+            choice("term", ChoiceKind::Other, "在终端中登录：Terminal"),
+            choice("kuai-login-done", ChoiceKind::Allow, "已登录"),
+            choice("kuai-login-no", ChoiceKind::Deny, "取消"),
+        ]);
+        assert_eq!(
+            allow.map(|c| c.label).as_deref(),
+            Some("在终端中登录：Terminal")
+        );
+        assert_eq!(deny.map(|c| c.label).as_deref(), Some("取消"));
+        let others: Vec<String> = others.into_iter().map(|c| c.label).collect();
+        assert_eq!(others, ["已登录"]);
+    }
+
+    #[test]
+    fn 结束了的一轮_问话_折叠_回答_复制() {
+        let items = vec![
+            item(
+                "u1",
+                Body::User {
+                    text: "看看".into(),
+                    images: Vec::new(),
+                },
+            ),
+            item(
+                "r1",
+                Body::Tool {
+                    class: ToolClass::Read,
+                    name: "Read".into(),
+                    target: "/w/src/a.rs".into(),
+                    detail: String::new(),
+                    input: String::new(),
+                    output: "fn a() {}".into(),
+                },
+            ),
+            item(
+                "t1",
+                Body::Assistant {
+                    text: "**好了**".into(),
+                },
+            ),
+            item(
+                "k1",
+                Body::Turn {
+                    ms: 2500,
+                    outcome: TurnEnd::Done,
+                },
+            ),
+        ];
+        let rows = rows_of(&mut state(items));
+        let kinds: Vec<&str> = rows
+            .iter()
+            .map(|row| match row {
+                ChatRow::User { .. } => "user",
+                ChatRow::Fold { .. } => "fold",
+                ChatRow::Answer { .. } => "answer",
+                ChatRow::Copy { .. } => "copy",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["user", "fold", "answer", "copy"]);
+        let ChatRow::Fold { label, steps, .. } = &rows[1] else {
+            panic!()
+        };
+        assert_eq!(label, "用时 2.5 秒 · 1 步");
+        let super::StepView::Line { line, detail, .. } = &steps[0] else {
+            panic!()
+        };
+        assert_eq!(
+            (line.verb.as_str(), line.target.as_str()),
+            ("读取", "src/a.rs")
+        );
+        assert!(detail.is_some());
+    }
+
+    #[test]
+    fn 归档的对话_不在干活_没有排着的话和要回答的事() {
+        use fr_core::agent::{Ask, AskKind, Queued, Status};
+        let items = vec![
+            item(
+                "u1",
+                Body::User {
+                    text: "跑测试".into(),
+                    images: Vec::new(),
+                },
+            ),
+            item(
+                "r1",
+                Body::Tool {
+                    class: ToolClass::Read,
+                    name: "Read".into(),
+                    target: "/w/a.rs".into(),
+                    detail: String::new(),
+                    input: String::new(),
+                    output: String::new(),
+                },
+            ),
+        ];
+        let mut chat = state(items);
+        chat.chat.info.status = Status::Running;
+        chat.chat.info.resume = Some(1);
+        chat.chat.info.queued.push(Queued {
+            id: "q1".into(),
+            text: "再看看".into(),
+            images: 0,
+            sent: false,
+        });
+        chat.chat.asks.push(Ask {
+            id: "k1".into(),
+            item: String::new(),
+            kind: AskKind::Question {
+                questions: Vec::new(),
+            },
+        });
+        let queued =
+            |rows: &[ChatRow]| rows.iter().any(|row| matches!(row, ChatRow::Queued { .. }));
+        assert!(queued(&rows_of(&mut chat)));
+        assert!(!info_of(&chat).asks.is_empty());
+        chat.archived = true;
+        assert!(!queued(&rows_of(&mut chat)));
+        let info = info_of(&chat);
+        assert!(info.asks.is_empty());
+        assert!(!info.busy);
+        assert!(info.activity.is_none());
+        assert!(info.resume_at.is_none());
+    }
+
+    #[test]
+    fn 改动带行号和段头_不知道起始行的不编号() {
+        let lines = |hunk: &[&str]| hunk.iter().map(|line| line.to_string()).collect();
+        let hunks = [
+            Hunk {
+                old_start: 88,
+                new_start: 88,
+                lines: lines(&[" a", "-b", "+c", "+d", " e"]),
+            },
+            Hunk {
+                old_start: 0,
+                new_start: 0,
+                lines: lines(&["-x"]),
+            },
+        ];
+        let view = file_view("/w/a.py", EditOp::Update, &hunks, 2, 2);
+        let got: Vec<(DiffKind, &str, u32)> = view
+            .lines
+            .iter()
+            .map(|line| (line.kind, line.text.as_str(), line.no))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (DiffKind::Hunk, "@@ -88,3 +88,4 @@", 0),
+                (DiffKind::Context, "a", 88),
+                (DiffKind::Remove, "b", 89),
+                (DiffKind::Add, "c", 89),
+                (DiffKind::Add, "d", 90),
+                (DiffKind::Context, "e", 91),
+                (DiffKind::Gap, "", 0),
+                (DiffKind::Remove, "x", 0),
+            ]
+        );
+        assert_eq!(view.more, 0);
     }
 }

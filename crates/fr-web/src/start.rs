@@ -13,7 +13,7 @@ use fr_core::agent;
 use fr_core::i18n::tr;
 use fr_core::preset::{self, Preset};
 use fr_core::program::Program;
-use fr_core::protocol::{Archived, SessionStart, TermLaunch, TermOpen, method as m};
+use fr_core::protocol::{SessionStart, TermLaunch, TermOpen, method as m};
 use fr_core::session_name::split_key;
 use fr_core::task::{self, Confirm, EFFORTS};
 use fr_core::tasks::{ModelAsk, ModelList, SessionDirAsk};
@@ -593,14 +593,6 @@ pub fn custom_run(
         rows,
         false,
     )))
-}
-
-/// 这条归档能不能「继续」（对话会话、记着 AI 程序会话号的终端）。
-pub(crate) fn can_continue(info: &Archived) -> bool {
-    info.agent.is_some()
-        || info.resume.as_deref().is_some_and(|id| {
-            fr_core::preset::resume_command(&info.program, &info.program, id).is_some()
-        })
 }
 
 /// 继续：在原目录新开一个会话接着原来的对话。归档由 kuaid 在接上后删掉。

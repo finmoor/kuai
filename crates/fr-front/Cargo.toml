@@ -1,0 +1,20 @@
+[package]
+name = "fr-front"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# 网页端（fr-web）和手机（fr-mobile）共用的界面数据：会话列表的状态和分组、对话的排行、定时任务的视图，
+# 回复里的路径链接。只算，不碰网络。手机开 uniffi 特性直接把这些类型导出给 Kotlin。
+[features]
+uniffi = ["dep:uniffi"]
+
+[dependencies]
+fr-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# 时钟：浏览器里用它的，别的平台就是标准库的
+web-time = "1"
+uniffi = { workspace = true, optional = true }

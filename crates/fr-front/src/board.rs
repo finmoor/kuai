@@ -1,0 +1,1245 @@
+//! 一台主机的会话列表：kuaid 推来的会话、仓库、归档、定时任务，算好状态（和电脑版同一套，
+//! [`fr_core::session_state`]）、按仓库分组交给界面。
+//!
+//! 「看过」是这台手机自己的：在手机上打开过才算。第一次拿到一台的列表（没记过）时已经停着的都算看过，
+//! 只提醒之后停下来的。
+//!
+//! 待查看的会话另列一份（[`Board::waiting_rows`]），各台合起来是首页的「待查看」和通知。
+
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+use web_time::{Instant, SystemTime, UNIX_EPOCH};
+
+use fr_core::agent_view::Ctx;
+use fr_core::i18n::tr;
+use fr_core::program::Program;
+use fr_core::protocol::{Archived, HookState, SessionKind, TermInfo, is_session_dir};
+use fr_core::session_name::{shown, split_key};
+use fr_core::session_state::{
+    self, Kind, Look, Slept, TermState, chat_state, hook_state, kind_of_info, state_of,
+};
+use fr_core::store::Store;
+use fr_core::tasks::{Run, TaskFile};
+use fr_core::tf;
+
+use crate::chat::AskView;
+use crate::tasks::{RunTerm, TaskView};
+
+/// 一组会话：一个仓库、一个目录，或者临时会话。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SessionGroup {
+    /// 仓库、目录的路径；临时会话是空的
+    pub key: String,
+    pub kind: GroupKind,
+    pub name: String,
+    /// 仓库所在的工作区（在几个里的写第一个）；不在工作区里是空的
+    pub workspace: String,
+    pub sessions: Vec<SessionRow>,
+}
+
+/// 一个仓库、一个目录（或者临时会话）的归档：「已归档」页里的一行，点开是它的归档。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ArchiveGroup {
+    /// 仓库、目录的路径；临时会话是空的
+    pub key: String,
+    pub kind: GroupKind,
+    pub name: String,
+    /// 新的在前
+    pub rows: Vec<ArchivedRow>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum GroupKind {
+    Repo,
+    Dir,
+    Scratch,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SessionRow {
+    pub id: String,
+    /// 对话会话；否则是终端
+    pub chat: bool,
+    pub tool: Tool,
+    pub title: String,
+    pub state: RowState,
+    /// 状态写成的字：「等待确认」「出错」「运行中」，有新回复、闲着的写多久以前（「6 分钟前」）
+    pub status: String,
+}
+
+/// 图标画哪个程序。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Tool {
+    /// 程序表里的一家（[`fr_core::program::Spec::id`]），没有图标的画 AI 程序
+    Program { id: String },
+    /// 别的 AI 程序
+    Agent,
+    /// 别的命令
+    Command,
+    /// 只有 shell
+    Shell,
+}
+
+impl Tool {
+    /// 程序表里的一家；通用的 ACP 程序画 AI 程序。
+    pub fn of(program: Program) -> Tool {
+        match program == Program::ACP {
+            true => Tool::Agent,
+            false => Tool::Program {
+                id: program.id.to_string(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum RowState {
+    Running,
+    /// 等待确认、等待回答
+    Waiting,
+    /// 出错、未响应、停止未生效
+    Failed,
+    /// 做完一轮（终端静默久了）还没看：有新回复
+    Unread,
+    Quiet,
+    Idle,
+    /// 休眠了
+    Asleep,
+    /// 正在恢复
+    Waking,
+    Exited,
+    Unknown,
+}
+
+/// 为什么待查看。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum WaitWhy {
+    /// 等确认：对话会话的确认、计划，终端里程序的钩子报的
+    Ask,
+    /// 等回答提问
+    Question,
+    /// 一轮做完了，还没看
+    Done,
+    /// 出错停下了，还没看
+    Failed,
+    /// AI 终端静默久了（不知道在等什么）
+    Quiet,
+}
+
+impl WaitWhy {
+    /// 要人处理：等确认、等回答、出错（首页「待查看」）；别的是有新回复。
+    pub fn needs(self) -> bool {
+        matches!(self, WaitWhy::Ask | WaitWhy::Question | WaitWhy::Failed)
+    }
+}
+
+/// 待查看的一个会话（首页「待查看」、通知），或者定时任务的一次运行。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct WaitingRow {
+    pub host: String,
+    pub host_name: String,
+    /// 会话的编号；定时任务启动失败、跑完的是运行的编号
+    pub session: String,
+    /// 定时任务的哪个任务、哪一次；别的会话是空的
+    pub task: String,
+    pub run: String,
+    /// 只发通知，不进「待查看」、不计数（开着「完成时通知」的任务跑完了）
+    pub notice: bool,
+    pub chat: bool,
+    pub tool: Tool,
+    pub title: String,
+    /// 仓库、目录的名字；临时会话是「临时会话」
+    pub place: String,
+    pub why: WaitWhy,
+    /// 要人处理（[`WaitWhy::needs`]，定时任务的运行等确认、启动失败）：进首页「待查看」；别的是新回复
+    pub needs: bool,
+    /// 一句：「等待确认 · 运行 npm test」「有新回复」「静默超过 3 分钟」
+    pub text: String,
+    /// 通知正文：AI 最后一段文字回复的头一行（认不出的是空的）；定时任务跑完是运行记录的最后一行、
+    /// 启动失败是原因
+    pub preview: String,
+    /// 停下的时刻（1970 年以来的秒数）
+    pub since: u64,
+    /// 对话会话在等的确认、提问（通知上直接回答）；2.15 以前的 kuaid 不报
+    pub ask: Option<AskView>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ArchivedRow {
+    pub id: String,
+    pub chat: bool,
+    pub tool: Tool,
+    pub title: String,
+    /// 结束的时刻（1970 年以来的秒数）
+    pub ended: u64,
+    /// 为什么归档的
+    pub reason: String,
+    /// 原来的会话编号（对话会话的归档用它 `chat.watch`）、工作目录
+    pub term: String,
+    pub cwd: String,
+    /// 能「继续」（[`can_continue`]）
+    pub resume: bool,
+    /// 全屏的 AI 程序存下的只有最后一屏：盖上它自己存的对话（[`Archived::transcript`]）
+    pub transcript: bool,
+}
+
+/// 一个会话和按收到时倒推的时刻。
+struct Listed {
+    info: TermInfo,
+    /// 最近一次输出；不知道是 None
+    last_output: Option<Instant>,
+    /// 最近一次干活；还没干过是 None
+    last_work: Option<Instant>,
+    /// 同上两个，1970 年以来的毫秒
+    output_at: Option<u64>,
+    work_at: Option<u64>,
+}
+
+impl Listed {
+    /// AI 终端看干活，别的看输出（见 [`fr_core::session_state`]）。
+    fn active(&self, kind: Kind) -> Option<Instant> {
+        match kind {
+            Kind::Agent(_) => self.last_work,
+            Kind::Shell | Kind::Command => self.last_output,
+        }
+    }
+
+    fn active_at(&self, kind: Kind) -> Option<u64> {
+        match kind {
+            Kind::Agent(_) => self.work_at,
+            Kind::Shell | Kind::Command => self.output_at,
+        }
+    }
+}
+
+/// 新建会话能选的一个仓库（目录）。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct RepoView {
+    pub path: String,
+    pub name: String,
+    /// 在哪个工作区里（在几个里的写第一个）；空的是未加入
+    pub workspace: String,
+}
+
+#[derive(Default)]
+pub struct Board {
+    listed: Vec<Listed>,
+    /// 定时任务正在运行的会话：只在任务页看，列表里不列
+    tasks: HashSet<String>,
+    /// 整份定时任务和运行记录
+    task_file: TaskFile,
+    store: Store,
+    archives: Vec<Archived>,
+    /// 各会话在这台手机上看过的时刻（1970 年以来的毫秒）
+    seen: HashMap<String, u64>,
+    /// 还没拿到过列表、也没记过看过：拿到时已经停着的都算看过
+    fresh: bool,
+    /// 主机是 Windows：路径不分大小写
+    windows: bool,
+    /// 主机的机器标识（握手时报的）：SSH 页看它连各台走哪条
+    machine: String,
+    /// 看过的有变化，要存
+    dirty: bool,
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
+}
+
+/// 1970 年以来的毫秒换成 [`Instant`]（比现在早的）。
+fn instant_of(ms: u64, now: Instant, now_ms: u64) -> Option<Instant> {
+    now.checked_sub(Duration::from_millis(now_ms.saturating_sub(ms)))
+}
+
+impl Board {
+    /// `seen`：上次记下的看过；没记过这台是 None。
+    pub fn new(seen: Option<HashMap<String, u64>>, windows: bool) -> Board {
+        Board {
+            fresh: seen.is_none(),
+            seen: seen.unwrap_or_default(),
+            windows,
+            ..Board::default()
+        }
+    }
+
+    /// 主机是 Windows（路径不分大小写）。
+    pub fn windows(&self) -> bool {
+        self.windows
+    }
+
+    /// 目录 `dir` 里（含子目录）开着的会话有几个，SSH 的不算（同电脑版 `TermBoard::sessions_in`）。
+    pub fn sessions_in(&self, dir: &str) -> usize {
+        (self.listed.iter())
+            .filter(|listed| listed.info.ssh.is_none())
+            .filter(|listed| fr_core::worktree::inside(&listed.info.cwd, dir))
+            .count()
+    }
+
+    pub fn set_windows(&mut self, windows: bool) {
+        self.windows = windows;
+    }
+
+    pub fn set_machine(&mut self, machine: String) {
+        self.machine = machine;
+    }
+
+    pub fn seen(&self) -> &HashMap<String, u64> {
+        &self.seen
+    }
+
+    /// 这台主机的机器标识（握手时报的）。
+    pub fn machine(&self) -> &str {
+        &self.machine
+    }
+
+    /// 列表里的全部会话（SSH 的也在）。
+    pub fn infos(&self) -> impl Iterator<Item = &TermInfo> {
+        self.listed.iter().map(|item| &item.info)
+    }
+
+    /// 列表里的这个会话。
+    pub fn info(&self, id: &str) -> Option<&TermInfo> {
+        self.listed
+            .iter()
+            .map(|item| &item.info)
+            .find(|info| info.term == id)
+    }
+
+    /// 会话开在哪：登记的仓库（照登记的写法），别的是它开在的目录（工作目录就是那里的用工作目录的写法，
+    /// key 里的是改成小写的）。不在列表里是 None。
+    pub fn root_of(&self, id: &str) -> Option<String> {
+        let info = self.info(id)?;
+        let dir = split_key(&info.key).0;
+        if let Some(repo) = self.store.repos.iter().find(|repo| self.same(repo, dir)) {
+            return Some(repo.clone());
+        }
+        Some(match self.same(&info.cwd, dir) {
+            true => info.cwd.clone(),
+            false => dir.to_string(),
+        })
+    }
+
+    /// kuaid 推来的会话列表。
+    pub fn set_sessions(&mut self, list: Vec<TermInfo>) {
+        let (now, stamp) = (Instant::now(), now_ms());
+        let back = |ms: Option<u64>| ms.and_then(|ms| now.checked_sub(Duration::from_millis(ms)));
+        let at = |ms: Option<u64>| ms.map(|ms| stamp.saturating_sub(ms));
+        self.listed = list
+            .into_iter()
+            .map(|info| Listed {
+                last_output: back(info.idle_ms),
+                last_work: back(info.work_ms),
+                output_at: at(info.idle_ms),
+                work_at: at(info.work_ms),
+                info,
+            })
+            .collect();
+        // 已经没有的会话不用再记
+        let ids: HashSet<&str> = self
+            .listed
+            .iter()
+            .map(|item| item.info.term.as_str())
+            .collect();
+        let before = self.seen.len();
+        self.seen.retain(|id, _| ids.contains(id.as_str()));
+        self.dirty |= self.seen.len() != before;
+        if self.fresh {
+            self.fresh = false;
+            self.dirty = true;
+            let stamp = now_ms();
+            for item in &self.listed {
+                let kind = kind_of_info(&item.info);
+                let stopped = item
+                    .active(kind)
+                    .is_none_or(|at| now.saturating_duration_since(at) >= session_state::QUIET);
+                if stopped {
+                    self.seen.insert(item.info.term.clone(), stamp);
+                }
+            }
+        }
+    }
+
+    pub fn set_store(&mut self, store: Store) {
+        self.store = store;
+    }
+
+    /// 一条归档。
+    pub fn archive(&self, id: &str) -> Option<&Archived> {
+        self.archives.iter().find(|info| info.id == id)
+    }
+
+    pub fn set_archives(&mut self, archives: Vec<Archived>) {
+        self.archives = archives;
+    }
+
+    pub fn set_tasks(&mut self, file: &TaskFile) {
+        // 任务的会话：还开着的终端，和「继续对话」开的、还算那次运行的对话
+        let terms = (file.runs.iter())
+            .filter(|run| run.ended.is_none())
+            .filter_map(|run| run.term.clone());
+        let chats = (file.runs.iter()).filter_map(|run| run.own_chat().map(str::to_string));
+        self.tasks = terms.chain(chats).collect();
+        self.task_file = file.clone();
+    }
+
+    /// 定时任务（`online`：主机连着）。
+    pub fn tasks(&self, online: bool) -> Vec<TaskView> {
+        crate::tasks::views(self, &self.task_file, online)
+    }
+
+    /// 一次运行的记录。
+    pub fn task_run(&self, id: &str) -> Option<&Run> {
+        self.task_file.runs.iter().find(|run| run.id == id)
+    }
+
+    /// 定时任务一次运行开的终端现在怎么样；不在列表里是 None。
+    pub fn run_term(&self, term: &str, online: bool) -> Option<RunTerm> {
+        let item = self.listed.iter().find(|item| item.info.term == term)?;
+        let (now, now_ms) = (Instant::now(), now_ms());
+        let state = self.state(item, online, now, now_ms);
+        let seen_at = (self.seen.get(term)).and_then(|ms| instant_of(*ms, now, now_ms));
+        let seen = match (item.active(kind_of_info(&item.info)), seen_at) {
+            (Some(at), Some(seen)) => seen >= at,
+            (None, Some(_)) => true,
+            (_, None) => false,
+        };
+        Some(RunTerm {
+            state,
+            hook: item.info.hook,
+            seen,
+            last: item.info.last.clone(),
+        })
+    }
+
+    /// 一次运行名下接着聊的对话会话（[`Run::own_chat`]）报的状态；没有、不在列表里是 None。
+    pub fn run_chat(&self, run: &Run) -> Option<fr_core::agent::Status> {
+        let info = self.info(run.own_chat()?)?;
+        info.agent.as_ref().map(|brief| brief.status)
+    }
+
+    /// 主机推来的那份任务和运行记录。
+    pub fn task_file(&self) -> &TaskFile {
+        &self.task_file
+    }
+
+    /// 一个任务的定义。
+    pub fn task_def(&self, id: &str) -> Option<&fr_core::tasks::Task> {
+        self.task_file.task(id)
+    }
+
+    /// 看过的变了（要存），取走这个标记。
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
+    }
+
+    /// 在手机上看了这个会话。
+    pub fn see(&mut self, id: &str) {
+        self.seen.insert(id.to_string(), now_ms());
+    }
+
+    /// 列表里列的会话：定时任务的、SSH 页的不列。
+    fn shown(&self) -> impl Iterator<Item = &Listed> {
+        self.listed.iter().filter(|item| {
+            item.info.kind != SessionKind::Ssh && !self.tasks.contains(&item.info.term)
+        })
+    }
+
+    fn state(&self, item: &Listed, online: bool, now: Instant, now_ms: u64) -> TermState {
+        if !online {
+            return TermState::Unknown;
+        }
+        let kind = kind_of_info(&item.info);
+        let seen = self
+            .seen
+            .get(&item.info.term)
+            .and_then(|ms| instant_of(*ms, now, now_ms));
+        match (&item.info.agent, item.info.hook) {
+            (Some(brief), _) => chat_state(brief, item.last_work, seen),
+            (None, Some(hook)) => hook_state(hook, item.last_work, seen),
+            (None, None) => {
+                let wait = match kind {
+                    Kind::Agent(agent) => session_state::wait_after(agent.wait_minutes()),
+                    _ => Duration::MAX,
+                };
+                state_of(item.active(kind), seen, kind, wait, now)
+            }
+        }
+    }
+
+    /// 要人处理的（会话，加上定时任务要人处理的运行）、有新回复的各有几个：主机列表、切换主机的小圆点。
+    pub fn counts(&self, online: bool) -> (u32, u32) {
+        let (now, now_ms) = (Instant::now(), now_ms());
+        let (mut needs, mut unread) = (0, 0);
+        for item in self.shown() {
+            if !item.info.alive || self.state(item, online, now, now_ms) != TermState::Waiting {
+                continue;
+            }
+            match why_of(&item.info, kind_of_info(&item.info)).0.needs() {
+                true => needs += 1,
+                false => unread += 1,
+            }
+        }
+        needs += (self.task_rows("", "").iter())
+            .filter(|row| !row.notice)
+            .count() as u32;
+        (needs, unread)
+    }
+
+    /// 待查看的会话（`host`、`host_name`：这台在主机列表里的编号、名字），连同定时任务要人处理的、
+    /// 只发通知的运行（[`Self::task_rows`]）。照最后知道的算，不管现在连没连着：断一下线，通知不会没了
+    /// 又来。
+    pub fn waiting_rows(&self, host: &str, host_name: &str) -> Vec<WaitingRow> {
+        let mut rows = self.session_rows(host, host_name);
+        rows.extend(self.task_rows(host, host_name));
+        rows
+    }
+
+    /// 定时任务的运行：等待确认的、最近一次启动失败的（进「待查看」），开着「完成时通知」刚跑完的
+    /// （只发通知）。
+    fn task_rows(&self, host: &str, host_name: &str) -> Vec<WaitingRow> {
+        let file = &self.task_file;
+        let now = now_ms() / 1000;
+        let mut rows = Vec::new();
+        for run in &file.runs {
+            let Some(task) = file.task(&run.task) else {
+                continue;
+            };
+            let term = (run.term.as_deref()).and_then(|id| self.run_term(id, true));
+            let state = crate::tasks::run_state(run, term.as_ref(), self.run_chat(run), true);
+            let attention = fr_core::tasks::attention(file, run, state);
+            let notice = !attention && crate::tasks::notice(task.notify_done, run, state, now);
+            if !attention && !notice {
+                continue;
+            }
+            // 等确认的是哪个会话：终端还开着是它，结束了是接着聊的对话
+            let asking = match run.ended {
+                None => run.term.as_deref(),
+                Some(_) => run.own_chat(),
+            };
+            let listed = asking.and_then(|id| self.info(id));
+            let (session, why, text, preview, since) = match (state, listed) {
+                (fr_core::tasks::RunState::Asking, Some(info)) => {
+                    let (why, text, _) = why_of(info, kind_of_info(info));
+                    let since = (self.listed.iter())
+                        .find(|item| item.info.term == info.term)
+                        .and_then(|item| item.active_at(kind_of_info(info)))
+                        .map_or(now, |ms| ms / 1000);
+                    (info.term.clone(), why, text, info.reply.clone(), since)
+                }
+                (fr_core::tasks::RunState::Failed, _) => (
+                    run.id.clone(),
+                    WaitWhy::Failed,
+                    tr("启动失败").to_string(),
+                    fr_core::task_text::reason(&run.reason).to_string(),
+                    run.started,
+                ),
+                _ => (
+                    run.id.clone(),
+                    WaitWhy::Done,
+                    tr("已完成").to_string(),
+                    run.last.clone(),
+                    crate::tasks::done_at(run).unwrap_or(run.started),
+                ),
+            };
+            rows.push(WaitingRow {
+                host: host.to_string(),
+                host_name: host_name.to_string(),
+                session,
+                task: task.id.clone(),
+                run: run.id.clone(),
+                notice,
+                chat: false,
+                tool: crate::tasks::tool_of(task),
+                title: task.name.clone(),
+                place: crate::tasks::place_of(self, task),
+                why,
+                needs: attention,
+                text,
+                preview,
+                since,
+                ask: None,
+            });
+        }
+        rows
+    }
+
+    fn session_rows(&self, host: &str, host_name: &str) -> Vec<WaitingRow> {
+        let (now, now_ms) = (Instant::now(), now_ms());
+        self.shown()
+            .filter(|item| {
+                item.info.alive && self.state(item, true, now, now_ms) == TermState::Waiting
+            })
+            .map(|item| {
+                let info = &item.info;
+                let kind = kind_of_info(info);
+                let (why, text, ask) = why_of(info, kind);
+                let (place, key) = self.place(split_key(&info.key).0, &[]);
+                WaitingRow {
+                    host: host.to_string(),
+                    host_name: host_name.to_string(),
+                    session: info.term.clone(),
+                    task: String::new(),
+                    run: String::new(),
+                    notice: false,
+                    chat: info.kind == SessionKind::Chat,
+                    tool: tool_of(info, kind),
+                    title: shown(info),
+                    place: self.name_of(place, &key),
+                    why,
+                    needs: why.needs(),
+                    text,
+                    preview: info.reply.clone(),
+                    since: item.active_at(kind).unwrap_or(now_ms) / 1000,
+                    ask,
+                }
+            })
+            .collect()
+    }
+
+    fn row(&self, item: &Listed, online: bool, now: Instant, now_ms: u64) -> SessionRow {
+        let info = &item.info;
+        let state = self.state(item, online, now, now_ms);
+        let kind = kind_of_info(info);
+        let slept = match (&info.slept, &info.agent) {
+            (Some(slept), _) => Some(Slept {
+                waking: slept.waking,
+                failed: slept.failed.is_some(),
+            }),
+            (None, Some(brief)) if brief.slept => Some(Slept {
+                waking: false,
+                failed: false,
+            }),
+            _ => None,
+        };
+        let quiet_for = match state {
+            TermState::Quiet | TermState::Waiting if info.alive => item
+                .active(kind)
+                .map(|at| now.saturating_duration_since(at)),
+            _ => None,
+        };
+        let wants_look = state == TermState::Waiting;
+        let handed = info.agent.as_ref().is_some_and(|brief| brief.handed);
+        let look = Look {
+            online,
+            alive: info.alive,
+            slept,
+            wants_look,
+            state,
+            quiet_for,
+            handed,
+            trouble: session_state::trouble(info.agent.as_ref()),
+        };
+        // 在等什么：等确认、等回答、出错的写这个（「等待确认 · 运行 npm test」只写前半句）
+        let why = (wants_look && info.alive).then(|| why_of(info, kind));
+        let row_state = match (online, info.alive, slept.filter(|_| !wants_look), state) {
+            (false, ..) => RowState::Unknown,
+            (_, false, ..) => RowState::Exited,
+            (_, _, Some(slept), _) if slept.waking => RowState::Waking,
+            (_, _, Some(_), _) => RowState::Asleep,
+            (_, _, None, TermState::Running) => RowState::Running,
+            (_, _, None, TermState::Waiting) => match why.as_ref().map(|(why, ..)| *why) {
+                Some(WaitWhy::Ask | WaitWhy::Question) => RowState::Waiting,
+                Some(WaitWhy::Failed) => RowState::Failed,
+                _ => RowState::Unread,
+            },
+            (_, _, None, TermState::Quiet) => RowState::Quiet,
+            (_, _, None, TermState::Idle) => RowState::Idle,
+            (_, _, None, TermState::Unknown) => RowState::Unknown,
+        };
+        // 多久以前停下的（AI 看最近一次干活，别的看最近一次输出）
+        let ago =
+            (item.active_at(kind)).map(|ms| fr_core::task_text::ago(ms / 1000, now_ms / 1000));
+        let status = match (row_state, &why, ago) {
+            (RowState::Waiting | RowState::Failed, Some((_, text, _)), _) => {
+                text.split(" · ").next().unwrap_or_default().to_string()
+            }
+            (RowState::Unread, _, Some(ago)) => ago,
+            (RowState::Unread, ..) => tr("有新回复").to_string(),
+            (RowState::Quiet | RowState::Idle, _, Some(ago)) if !handed => ago,
+            _ => session_state::words(&look),
+        };
+        SessionRow {
+            id: info.term.clone(),
+            chat: info.kind == SessionKind::Chat,
+            tool: tool_of(info, kind),
+            title: shown(info),
+            state: row_state,
+            status,
+        }
+    }
+
+    /// 一个会话、一条归档算哪一组：主机上登记的仓库、别的目录，或者临时会话。同一个目录不同的写法
+    /// （Windows 上不分大小写、斜杠）算一组，键用先看到的那种写法（`dirs` 里已有的）。
+    fn place(&self, path: &str, dirs: &[String]) -> (GroupKind, String) {
+        if path.is_empty() || is_session_dir(path) {
+            return (GroupKind::Scratch, String::new());
+        }
+        if let Some(repo) = self.store.repos.iter().find(|repo| self.same(repo, path)) {
+            return (GroupKind::Repo, repo.clone());
+        }
+        let known = dirs.iter().find(|dir| self.same(dir, path));
+        (GroupKind::Dir, known.cloned().unwrap_or(path.to_string()))
+    }
+
+    /// 按仓库分好组的会话（`online`：主机连着）。仓库按主机上的仓库列表排，之后是别的目录，临时会话
+    /// 最后；只列有会话的组（只剩归档的不占位置，归档在 [`Self::archive_groups`]）。
+    pub fn groups(&self, online: bool) -> Vec<SessionGroup> {
+        let (now, now_ms) = (Instant::now(), now_ms());
+        let mut dirs: Vec<String> = Vec::new();
+        let mut rows: Vec<((GroupKind, String), SessionRow)> = Vec::new();
+        for item in self.shown() {
+            let spot = self.place(split_key(&item.info.key).0, &dirs);
+            if spot.0 == GroupKind::Dir && !dirs.contains(&spot.1) {
+                dirs.push(spot.1.clone());
+            }
+            rows.push((spot, self.row(item, online, now, now_ms)));
+        }
+        let repos = self.store.repos.iter().cloned();
+        let order = repos
+            .map(|repo| (GroupKind::Repo, repo))
+            .chain(dirs.into_iter().map(|dir| (GroupKind::Dir, dir)))
+            .chain([(GroupKind::Scratch, String::new())]);
+        let mut groups: Vec<SessionGroup> = Vec::new();
+        for (kind, key) in order {
+            let spot = (kind, key);
+            let sessions: Vec<SessionRow> = (rows.iter())
+                .filter(|(at, _)| *at == spot)
+                .map(|(_, row)| row.clone())
+                .collect();
+            let (kind, key) = spot;
+            // 主机上同一个仓库登记了两次的只列一次
+            if sessions.is_empty() || groups.iter().any(|g| g.kind == kind && g.key == key) {
+                continue;
+            }
+            groups.push(SessionGroup {
+                name: self.name_of(kind, &key),
+                workspace: match kind {
+                    GroupKind::Repo => self.workspace_of(&key),
+                    _ => String::new(),
+                },
+                key,
+                kind,
+                sessions,
+            });
+        }
+        groups
+    }
+
+    /// 归档按仓库（目录）分组：「已归档」页。最近归档的那一组在前，临时会话合成一组放最后；组里新的
+    /// 在前。和电脑版归档页同一个排法。
+    pub fn archive_groups(&self) -> Vec<ArchiveGroup> {
+        let mut archives: Vec<&Archived> = self.archives.iter().collect();
+        archives.sort_by_key(|info| std::cmp::Reverse(info.ended));
+        let mut dirs: Vec<String> = Vec::new();
+        let mut groups: Vec<ArchiveGroup> = Vec::new();
+        for info in archives {
+            let (kind, key) = self.place(split_key(&info.key).0, &dirs);
+            if kind == GroupKind::Dir && !dirs.contains(&key) {
+                dirs.push(key.clone());
+            }
+            let row = archived_row(info);
+            match (groups.iter_mut()).find(|group| group.kind == kind && group.key == key) {
+                Some(group) => group.rows.push(row),
+                None => groups.push(ArchiveGroup {
+                    name: self.name_of(kind, &key),
+                    key,
+                    kind,
+                    rows: vec![row],
+                }),
+            }
+        }
+        // 稳定排序：临时会话挪到最后，别的先后不动
+        groups.sort_by_key(|group| group.kind == GroupKind::Scratch);
+        groups
+    }
+
+    /// 列表里全部会话的名字（终端、对话，定时任务开的也算）。
+    pub fn keys(&self) -> Vec<String> {
+        self.listed
+            .iter()
+            .map(|item| item.info.key.clone())
+            .collect()
+    }
+
+    /// 主机推来的仓库、工作区、预设。
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    /// 新建会话能选的仓库：登记在主机上的，加上它的工作区里放着的（这台上的），再加上开过会话的别的
+    /// 目录（首页按目录分的那几组）。
+    pub fn repo_views(&self) -> Vec<RepoView> {
+        let mut paths: Vec<String> = self.store.repos.clone();
+        let add = |path: &str, paths: &mut Vec<String>| {
+            if !path.is_empty()
+                && !is_session_dir(path)
+                && !paths.iter().any(|known| self.same(known, path))
+            {
+                paths.push(path.to_string());
+            }
+        };
+        for ws in &self.store.workspaces {
+            for repo in ws.repos.iter().filter(|repo| repo.server.is_none()) {
+                add(&repo.path, &mut paths);
+            }
+        }
+        for item in self.shown() {
+            add(split_key(&item.info.key).0, &mut paths);
+        }
+        for info in &self.archives {
+            add(split_key(&info.key).0, &mut paths);
+        }
+        paths
+            .into_iter()
+            .map(|path| RepoView {
+                name: self.name_of(GroupKind::Repo, &path),
+                workspace: self.workspace_of(&path),
+                path,
+            })
+            .collect()
+    }
+
+    pub fn norm(&self, path: &str) -> String {
+        let path = path.replace('\\', "/");
+        let path = path.trim_end_matches('/');
+        match self.windows {
+            true => path.to_lowercase(),
+            false => path.to_string(),
+        }
+    }
+
+    pub fn same(&self, a: &str, b: &str) -> bool {
+        self.norm(a) == self.norm(b)
+    }
+
+    pub fn name_of(&self, kind: GroupKind, key: &str) -> String {
+        if kind == GroupKind::Scratch {
+            return fr_core::i18n::tr("临时会话").to_string();
+        }
+        if let Some((_, name)) = self
+            .store
+            .names
+            .iter()
+            .find(|(path, _)| self.same(path, key))
+        {
+            return name.clone();
+        }
+        let path = key.replace('\\', "/");
+        let path = path.trim_end_matches('/');
+        path.rsplit('/').next().unwrap_or(path).to_string()
+    }
+
+    fn workspace_of(&self, repo: &str) -> String {
+        self.store
+            .workspaces
+            .iter()
+            .find(|ws| {
+                ws.repos
+                    .iter()
+                    .any(|r| r.server.is_none() && self.same(&r.path, repo))
+            })
+            .map(|ws| ws.name.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// 待查看的原因、写的那一句、在等的确认（对话会话）。说法同电脑版「待查看」通知的第二行。
+fn why_of(info: &TermInfo, kind: Kind) -> (WaitWhy, String, Option<AskView>) {
+    use fr_core::agent::{AskKind, Status};
+    let say = |why: WaitWhy, text: &'static str| (why, tr(text).to_string(), None);
+    match (&info.agent, info.hook) {
+        (Some(brief), _) => match (brief.status, &brief.ask) {
+            (Status::Waiting, Some(asked)) => {
+                let items: Vec<_> = asked.item.iter().cloned().collect();
+                let ctx = Ctx {
+                    items: &items,
+                    cwd: &info.cwd,
+                    asked: &asked.ask.item,
+                };
+                let (why, text) = match &asked.ask.kind {
+                    AskKind::Question { .. } => (WaitWhy::Question, tr("等待回答").to_string()),
+                    AskKind::Plan { .. } => (WaitWhy::Ask, tr("等待确认计划").to_string()),
+                    AskKind::Compact { .. } => (WaitWhy::Question, tr("压缩对话？").to_string()),
+                    _ => (
+                        WaitWhy::Ask,
+                        match ctx.ask_doing(&asked.ask) {
+                            Some(what) => tf!("等待确认 · {what}", what),
+                            None => tr("等待确认").to_string(),
+                        },
+                    ),
+                };
+                let ask = crate::chat::ask_view(&ctx, brief.label(), &asked.ask);
+                (why, text, Some(ask))
+            }
+            _ if brief.stuck => say(WaitWhy::Failed, "停止未生效"),
+            _ if brief.silent => say(WaitWhy::Failed, "未响应"),
+            (Status::Waiting, None) => say(WaitWhy::Ask, "等待确认"),
+            (Status::Failed, _) => say(WaitWhy::Failed, "出错"),
+            _ => say(WaitWhy::Done, "有新回复"),
+        },
+        (None, Some(HookState::Asking)) => say(WaitWhy::Ask, "等待确认"),
+        (None, Some(_)) => say(WaitWhy::Done, "有新回复"),
+        (None, None) => {
+            let wait = match kind {
+                Kind::Agent(agent) => session_state::wait_after(agent.wait_minutes()),
+                Kind::Shell | Kind::Command => session_state::QUIET,
+            };
+            let text = tf!("静默超过 {span}", span = session_state::span(wait));
+            (WaitWhy::Quiet, text, None)
+        }
+    }
+}
+
+/// 认得出的程序画它的图标，别的按在跑什么画（AI 程序、命令、shell）。
+fn tool_of(info: &TermInfo, kind: Kind) -> Tool {
+    // 通用的 ACP 程序：按运行的程序认
+    let acp = info.agent.as_ref().map(|brief| brief.agent) == Some(Program::ACP);
+    if let Some(brief) = info.agent.as_ref().filter(|_| !acp) {
+        return Tool::of(brief.agent);
+    }
+    let named = info
+        .programs
+        .iter()
+        .flatten()
+        .map(String::as_str)
+        .chain(info.start.as_ref().map(|start| start.command.as_str()))
+        .find_map(|name| tool_named(&fr_core::preset::program_of(name)));
+    if acp {
+        return named.unwrap_or(Tool::Agent);
+    }
+    match (kind, named) {
+        (Kind::Shell, _) if !info.alive => Tool::Shell,
+        (Kind::Agent(_) | Kind::Command, Some(tool)) => tool,
+        (Kind::Agent(_), None) => Tool::Agent,
+        (Kind::Command, None) => Tool::Command,
+        (Kind::Shell, _) => Tool::Shell,
+    }
+}
+
+/// 程序名 `program`（`qwen`、`Kimi.exe`）是程序表里的哪家。
+pub fn tool_named(program: &str) -> Option<Tool> {
+    Program::by_bin(program.trim())
+        .filter(|program| *program != Program::ACP)
+        .map(Tool::of)
+}
+
+fn archived_row(info: &Archived) -> ArchivedRow {
+    let tool = match (info.agent, tool_named(&info.program)) {
+        (Some(agent), _) if agent != Program::ACP => Tool::of(agent),
+        (_, Some(tool)) => tool,
+        (Some(_), None) => Tool::Agent,
+        (None, None) if info.program.is_empty() => Tool::Shell,
+        (None, None) => Tool::Command,
+    };
+    let title = match (info.name.is_empty(), info.title.is_empty()) {
+        (false, _) => info.name.clone(),
+        (true, false) => info.title.clone(),
+        (true, true) => fr_core::session_name::fallback(&info.key),
+    };
+    ArchivedRow {
+        id: info.id.clone(),
+        chat: info.agent.is_some(),
+        tool,
+        title,
+        ended: info.ended,
+        reason: info.reason_text().unwrap_or_default(),
+        term: info.term.clone(),
+        cwd: info.cwd.clone(),
+        resume: can_continue(info),
+        transcript: info.transcript().is_some(),
+    }
+}
+
+/// 归档能「继续」：对话会话，或认得出接着原来对话的命令的程序。
+pub fn can_continue(info: &Archived) -> bool {
+    info.agent.is_some()
+        || info.resume.as_deref().is_some_and(|id| {
+            fr_core::preset::resume_command(&info.program, &info.program, id).is_some()
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(term: &str, key: &str) -> TermInfo {
+        TermInfo {
+            term: term.into(),
+            key: key.into(),
+            alive: true,
+            ..TermInfo::default()
+        }
+    }
+
+    fn archived(id: &str, key: &str, ended: u64) -> Archived {
+        Archived {
+            id: id.into(),
+            key: key.into(),
+            ended,
+            ..Archived::default()
+        }
+    }
+
+    fn repos(list: &[&str]) -> Store {
+        Store {
+            repos: list.iter().map(|repo| repo.to_string()).collect(),
+            ..Store::default()
+        }
+    }
+
+    #[test]
+    fn 首页只列有会话的组_只剩归档的不列() {
+        let mut board = Board::new(None, false);
+        board.set_store(repos(&["/work/a", "/work/b"]));
+        board.set_sessions(vec![session("t1", "/work/b"), session("t2", "/tmp/dir")]);
+        board.set_archives(vec![
+            archived("x1", "/work/a", 10),
+            archived("x2", "/work/b", 20),
+            archived("x3", "/home/me/.kuai/sessions/one", 30),
+        ]);
+        let groups = board.groups(true);
+        let shape: Vec<(GroupKind, &str, usize)> = groups
+            .iter()
+            .map(|group| (group.kind, group.key.as_str(), group.sessions.len()))
+            .collect();
+        // 登记的仓库在前，别的目录在后；/work/a 和临时会话只有归档，不列
+        assert_eq!(
+            shape,
+            [
+                (GroupKind::Repo, "/work/b", 1),
+                (GroupKind::Dir, "/tmp/dir", 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn 归档按仓库分组_最近归档的组在前_临时会话在最后() {
+        // Windows 主机：同一个目录有几种写法
+        let mut board = Board::new(None, true);
+        board.set_store(repos(&["C:/work/a"]));
+        board.set_archives(vec![
+            archived("a1", "c:/work/a", 10),
+            archived("t1", "C:/Users/me/.kuai/sessions/one", 50),
+            archived("d1", "C:/other/dir", 30),
+            archived("d2", "c:\\other\\DIR", 40),
+            archived("a2", "C:/work/a", 20),
+        ]);
+        let groups = board.archive_groups();
+        let shape: Vec<(GroupKind, &str, Vec<&str>)> = groups
+            .iter()
+            .map(|group| {
+                let ids = group.rows.iter().map(|row| row.id.as_str()).collect();
+                (group.kind, group.key.as_str(), ids)
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                // 没登记的目录：键是先看到的那种写法
+                (GroupKind::Dir, "c:\\other\\DIR", vec!["d2", "d1"]),
+                // 登记的仓库：键是登记的写法
+                (GroupKind::Repo, "C:/work/a", vec!["a2", "a1"]),
+                (GroupKind::Scratch, "", vec!["t1"]),
+            ]
+        );
+        assert_eq!(groups[0].name, "DIR");
+        assert!(board.groups(true).is_empty(), "没有会话：首页不列组");
+    }
+
+    #[test]
+    fn windows_主机上登记的仓库和会话名的写法不同_仍是同一组() {
+        let mut board = Board::new(None, true);
+        board.set_store(repos(&[
+            "C:\\Users\\me\\work\\alpha",
+            "C:\\Users\\me\\work\\beta",
+        ]));
+        board.set_sessions(vec![
+            session("t2", "c:/users/me/work/alpha"),
+            session("t3", "c:/users/me/work/alpha\u{1f}2"),
+            session("t4", "c:/users/me/work/notes"),
+        ]);
+        let groups = board.groups(true);
+        let shape: Vec<(GroupKind, &str, usize)> = groups
+            .iter()
+            .map(|group| (group.kind, group.key.as_str(), group.sessions.len()))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (GroupKind::Repo, "C:\\Users\\me\\work\\alpha", 2),
+                (GroupKind::Dir, "c:/users/me/work/notes", 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn 待查看说清在等什么_对话的确认带上选项() {
+        use crate::chat::AskViewKind;
+        use fr_core::agent::{
+            Ask, AskBrief, AskKind, Body, Brief, Choice, ChoiceKind, Item, Status,
+        };
+        let choice = |id: &str, kind| Choice {
+            id: id.into(),
+            kind,
+            label: String::new(),
+        };
+        let ask = Ask {
+            id: "q1".into(),
+            item: "c1".into(),
+            kind: AskKind::Approve {
+                title: String::new(),
+                detail: String::new(),
+                choices: vec![
+                    choice("yes", ChoiceKind::Allow),
+                    choice("no", ChoiceKind::Deny),
+                ],
+                custom: false,
+            },
+        };
+        let command = Item {
+            id: "c1".into(),
+            body: Body::Command {
+                command: "npm test".into(),
+                cwd: String::new(),
+                detail: String::new(),
+                output: String::new(),
+                exit: None,
+                background: false,
+            },
+            ..Default::default()
+        };
+        let chat = |term: &str, status: Status, ask: Option<AskBrief>, work: u64| TermInfo {
+            kind: SessionKind::Chat,
+            cwd: "/w/app".into(),
+            work_ms: Some(work),
+            agent: Some(Brief {
+                agent: Program::CODEX,
+                status,
+                ask,
+                ..Default::default()
+            }),
+            ..session(term, "/w/app")
+        };
+        let term = |term: &str, program: &str, idle: u64| TermInfo {
+            idle_ms: Some(idle),
+            work_ms: Some(idle),
+            programs: Some(vec![program.to_string()]),
+            ..session(term, "/w/app")
+        };
+        let mut board = Board::new(Some(HashMap::new()), false);
+        board.set_sessions(vec![
+            chat(
+                "a1",
+                Status::Waiting,
+                Some(AskBrief::of(&ask, &[command])),
+                10_000,
+            ),
+            chat("a2", Status::Idle, None, 120_000),
+            chat("a3", Status::Running, None, 0),
+            TermInfo {
+                hook: Some(HookState::Asking),
+                ..term("t1", "claude", 30_000)
+            },
+            term("t2", "opencode", 5 * 60_000),
+            term("t3", "opencode", 30_000),
+            TermInfo {
+                idle_ms: Some(10 * 60_000),
+                ..session("t4", "/w/app")
+            },
+        ]);
+        let rows = board.waiting_rows("hub", "台式机");
+        let shape: Vec<(&str, WaitWhy, &str)> = (rows.iter())
+            .map(|row| (row.session.as_str(), row.why, row.text.as_str()))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                ("a1", WaitWhy::Ask, "等待确认 · 运行 npm test"),
+                ("a2", WaitWhy::Done, "有新回复"),
+                ("t1", WaitWhy::Ask, "等待确认"),
+                ("t2", WaitWhy::Quiet, "静默超过 2 分钟"),
+            ],
+            "在干活的、没静默够的、shell 不算"
+        );
+        assert_eq!(
+            (rows[0].host.as_str(), rows[0].place.as_str()),
+            ("hub", "app")
+        );
+        let Some(AskView {
+            id,
+            kind: AskViewKind::Approve { allow, deny, .. },
+        }) = &rows[0].ask
+        else {
+            panic!("对话的确认带上选项");
+        };
+        assert_eq!(id, "q1");
+        assert_eq!(allow.as_ref().map(|c| c.id.as_str()), Some("yes"));
+        assert_eq!(deny.as_ref().map(|c| c.id.as_str()), Some("no"));
+        let needs: Vec<_> = rows.iter().map(|row| row.needs).collect();
+        assert_eq!(
+            needs,
+            [true, false, true, false],
+            "等确认的要处理，做完的是新回复"
+        );
+        assert_eq!(board.counts(true), (2, 2));
+
+        // 列表的一行：要处理的写在等什么，新回复、闲着的写多久以前
+        let groups = board.groups(true);
+        let shape: Vec<(&str, RowState, &str)> = (groups[0].sessions.iter())
+            .map(|row| (row.id.as_str(), row.state, row.status.as_str()))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                ("a1", RowState::Waiting, "等待确认"),
+                ("a2", RowState::Unread, "2 分钟前"),
+                ("a3", RowState::Running, "运行中"),
+                ("t1", RowState::Waiting, "等待确认"),
+                ("t2", RowState::Unread, "5 分钟前"),
+                ("t3", RowState::Quiet, "刚刚"),
+                ("t4", RowState::Quiet, "10 分钟前"),
+            ]
+        );
+
+        // 看过的不再待查看；等确认的看过了也还在等
+        board.see("a1");
+        board.see("a2");
+        let left: Vec<_> = (board.waiting_rows("hub", "台式机").into_iter())
+            .map(|row| row.session)
+            .collect();
+        assert_eq!(left, ["a1", "t1", "t2"]);
+    }
+
+    #[test]
+    fn 程序表里的程序按_id_画图标() {
+        let tool = |id: &str| Tool::Program { id: id.into() };
+        assert_eq!(tool_named("qwen"), Some(tool("qwen")));
+        assert_eq!(tool_named("Kimi.exe"), Some(tool("kimi")));
+        assert_eq!(tool_named("npm"), None);
+        // 通用的 ACP 对话会话的归档：表里的程序画它的，别的画 AI 程序
+        let archived = |program: &str| Archived {
+            agent: Some(Program::ACP),
+            program: program.into(),
+            ..Default::default()
+        };
+        assert_eq!(archived_row(&archived("qwen")).tool, tool("qwen"));
+        assert_eq!(archived_row(&archived("mine")).tool, Tool::Agent);
+    }
+}

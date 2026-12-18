@@ -30,8 +30,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.CoreException
-import io.github.finmoor.kuai.core.RowState
-import io.github.finmoor.kuai.core.Tool
+import io.github.finmoor.kuai.front.RowState
+import io.github.finmoor.kuai.front.Tool
 
 /** 线条图标（Lucide，见 tools/make-android-icons.py）。 */
 @Composable

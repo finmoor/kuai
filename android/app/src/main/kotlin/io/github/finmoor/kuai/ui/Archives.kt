@@ -43,12 +43,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
-import io.github.finmoor.kuai.core.ArchiveGroup
-import io.github.finmoor.kuai.core.ArchivedRow
 import io.github.finmoor.kuai.core.Core
-import io.github.finmoor.kuai.core.GroupKind
 import io.github.finmoor.kuai.core.HostView
-import io.github.finmoor.kuai.core.Tool
+import io.github.finmoor.kuai.front.ArchiveGroup
+import io.github.finmoor.kuai.front.ArchivedRow
+import io.github.finmoor.kuai.front.GroupKind
+import io.github.finmoor.kuai.front.Tool
 import kotlinx.coroutines.launch
 
 /** 一组在界面状态里的记法：种类加路径。 */

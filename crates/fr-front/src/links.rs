@@ -140,7 +140,7 @@ impl Links {
 
     /// 排行前：又结束了一轮（`turns` 是结束了几轮）时忘掉问过不在的；程序换了工作树，问过的全部重问。
     /// 按结束了几轮算，不看干没干活：一轮很快的，两次排行之间就结束了。
-    pub(crate) fn settle(&mut self, turns: usize, work: &str) {
+    pub fn settle(&mut self, turns: usize, work: &str) {
         if self.work != work {
             self.work = work.to_string();
             self.checked.clear();
@@ -153,7 +153,7 @@ impl Links {
     }
 
     /// 排行时记下的要问的路径。
-    pub(crate) fn want(&mut self, paths: Vec<String>) {
+    pub fn want(&mut self, paths: Vec<String>) {
         for path in paths {
             if !self.want.contains(&path) {
                 self.want.push(path);
@@ -248,7 +248,7 @@ impl Links {
 }
 
 /// 排行时改写回复里的链接，顺手记下没问过的路径。
-pub(crate) struct Linker<'a> {
+pub struct Linker<'a> {
     links: &'a Links,
     /// 正在写的那一条（不问）
     writing: Option<&'a str>,
