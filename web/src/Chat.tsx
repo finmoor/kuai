@@ -8,17 +8,20 @@ import type {
   ChatRow,
   ChatSettings,
   ChoiceView,
-  CommandView,
   QuestionView,
 } from "./chat-types";
 import { FileRow, Markdown, Row, type RowActions } from "./ChatRows";
-import { Chat, effort_name } from "./core/fr_web";
+import { Chat } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { askLinks, linkEvent } from "./chatLinks";
 import { chatFill, removeNotes } from "./gitNotes";
+import { ContextChip, ModeChip, ModelChip } from "./chatPick";
+import { TokenMenuView, useTokenMenu } from "./tokenMenu";
+import { canHandOff, handoffMenu } from "./Head";
+import { resetLabel } from "./Shell";
 import { call, can, connection, core, generation, handshake } from "./state";
-import { attempt, autofocus, clock, confirm, fail, Item, Popup, reason } from "./ui";
+import { attempt, clock, confirm, fail, Popup, reason } from "./ui";
 
 /** `root`：会话开在的仓库、目录，回复里的相对路径从这里、从工作目录算。 */
 export type ChatSource =
@@ -143,6 +146,8 @@ export function ChatPane(props: { source: ChatSource }) {
   const [draft, setDraft] = useState<{ text: string; images: Attached[] } | null>(null);
   // Git 页「批注」填进来的：放进输入框，发出去以后清掉那几条批注（同电脑版）
   const noted = useRef<{ repo: string; ids: number[] } | null>(null);
+  /** 发出去、还没确认收下的那几条批注 */
+  const sentNotes = useRef<{ repo: string; ids: number[] } | null>(null);
   const filling = chatFill.value;
   useEffect(() => {
     if (!filling || filling.id !== id) return;
@@ -295,6 +300,7 @@ export function ChatPane(props: { source: ChatSource }) {
           </div>
         )}
       </div>
+      {live && <UsageBanner info={info} session={id!} />}
       {live && (
         <Composer
           key={id!}
@@ -305,14 +311,21 @@ export function ChatPane(props: { source: ChatSource }) {
           ask={ask}
           draft={draft}
           onDraftTaken={() => setDraft(null)}
+          noted={noted.current?.ids.length ?? 0}
           onSent={(text) => {
-            if (noted.current) {
-              removeNotes(noted.current.repo, noted.current.ids);
-              noted.current = null;
-            }
+            sentNotes.current = noted.current;
+            noted.current = null;
             chat.set_pending(text || undefined);
             stick.current = true;
             bump();
+          }}
+          onDelivered={() => {
+            if (sentNotes.current) removeNotes(sentNotes.current.repo, sentNotes.current.ids);
+            sentNotes.current = null;
+          }}
+          onFailed={() => {
+            noted.current = noted.current ?? sentNotes.current;
+            sentNotes.current = null;
           }}
         />
       )}
@@ -322,6 +335,64 @@ export function ChatPane(props: { source: ChatSource }) {
         </div>
       )}
     </>
+  );
+}
+
+/** 额度用到这么多（%）时在输入框上方提示（同电脑版 `USAGE_WARN`） */
+const USAGE_WARN = 75;
+
+/** 额度用了 75% 以上：输入框上方一条（同电脑版 `usage_banner`），「详情」看各个时段，用完了的带「转交」。 */
+function UsageBanner(props: { info: ChatInfo; session: string }) {
+  const limits = props.info.limits ?? [];
+  const hot = limits.filter((one) => one.used >= USAGE_WARN).sort((a, b) => b.used - a.used)[0];
+  if (!hot) return null;
+  let text = tf("{window}额度已用 {n}%", { window: hot.label, n: hot.used });
+  if (hot.resets) text += ` · ${resetLabel(hot.resets)}`;
+  const bar = (used: number, warn: boolean) => (
+    <span class="ubbar">
+      <i class={warn ? "warn" : ""} style={{ width: `${Math.min(used, 100)}%` }} />
+    </span>
+  );
+  return (
+    <div class="ubn">
+      {bar(hot.used, true)}
+      <span class="ubt">{text}</span>
+      {hot.used >= 100 && canHandOff() && (
+        <button class="btn bgh bsm ubh" onClick={(event) => handoffMenu(event.currentTarget, props.session)}>
+          <Icon name="arrowLR" />
+          {t("转交")}
+          <Icon name="down" class="hcar" />
+        </button>
+      )}
+      <Popup
+        up
+        align="left"
+        class="ubpop"
+        button={(_, toggle) => (
+          <button class="ubd" onClick={toggle}>
+            {t("详情")}
+          </button>
+        )}
+      >
+        {() => (
+          <div class="ubl">
+            <div class="ubh2">{t("额度")}</div>
+            {limits.map((one) => (
+              <div key={one.name} class="ubr">
+                <div class="ubn2">
+                  <span>{one.label}</span>
+                  <span>{one.used}%</span>
+                </div>
+                <span class="ubbar wide">
+                  <i class={one.used >= USAGE_WARN ? "warn" : "acc"} style={{ width: `${Math.min(one.used, 100)}%` }} />
+                </span>
+                {one.resets && <div class="ubw">{resetLabel(one.resets)}</div>}
+              </div>
+            ))}
+          </div>
+        )}
+      </Popup>
+    </div>
   );
 }
 
@@ -535,12 +606,6 @@ export async function readImages(files: Iterable<File>): Promise<Attached[]> {
   return images;
 }
 
-/** 输入框里光标前面正在写的 `@路径`。 */
-function mention(text: string, caret: number): { start: number; query: string } | null {
-  const hit = /(^|\s)@([^\s@]*)$/.exec(text.slice(0, caret));
-  return hit ? { start: caret - hit[2].length - 1, query: hit[2] } : null;
-}
-
 export function Thumbs(props: { images: Attached[]; onRemove: (index: number) => void }) {
   if (props.images.length === 0) return null;
   return (
@@ -557,6 +622,15 @@ export function Thumbs(props: { images: Attached[]; onRemove: (index: number) =>
   );
 }
 
+/** 各会话没发的草稿（切走再回来还在；页面开着时有效）。 */
+const drafts = new Map<string, { text: string; images: Attached[] }>();
+
+function keepDraft(session: string, change: Partial<{ text: string; images: Attached[] }>): void {
+  const next = { text: "", images: [] as Attached[], ...drafts.get(session), ...change };
+  if (!next.text && next.images.length === 0) drafts.delete(session);
+  else drafts.set(session, next);
+}
+
 function Composer(props: {
   session: string;
   cwd: string;
@@ -566,12 +640,29 @@ function Composer(props: {
   draft: { text: string; images: Attached[] } | null;
   onDraftTaken: () => void;
   onSent: (text: string) => void;
+  /** 主机收下了（批注这时才删） */
+  onDelivered: () => void;
+  /** 没发出去（批注的关联放回） */
+  onFailed: () => void;
+  /** 填进来的批注有几条（「来自 N 条批注」） */
+  noted: number;
 }) {
   const { session, info, ask } = props;
-  const [text, setText] = useState("");
-  const [images, setImages] = useState<Attached[]>([]);
-  const [files, setFiles] = useState<string[] | null>(null);
-  const [at, setAt] = useState(0);
+  // 草稿按会话留着（同电脑版）：切走再回来还在
+  const [text, setTextNow] = useState(() => drafts.get(session)?.text ?? "");
+  const [images, setImagesNow] = useState<Attached[]>(() => drafts.get(session)?.images ?? []);
+  const setText = (next: string | ((now: string) => string)) =>
+    setTextNow((now) => {
+      const value = typeof next === "function" ? next(now) : next;
+      keepDraft(session, { text: value });
+      return value;
+    });
+  const setImages = (next: Attached[] | ((now: Attached[]) => Attached[])) =>
+    setImagesNow((now) => {
+      const value = typeof next === "function" ? next(now) : next;
+      keepDraft(session, { images: value });
+      return value;
+    });
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
 
@@ -584,13 +675,15 @@ function Composer(props: {
     area.current?.focus();
   }, [props.draft]);
 
-  // 跟着内容长高，最多十行
+  // 跟着内容长高：两行起，最多十行（同电脑版）
   useLayoutEffect(() => {
     const el = area.current;
     if (!el) return;
+    const line = parseFloat(getComputedStyle(el).lineHeight) || 22.5;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
-    el.style.overflowY = el.scrollHeight > 220 ? "auto" : "hidden";
+    const high = Math.min(Math.max(el.scrollHeight, line * 2), line * 10);
+    el.style.height = `${high}px`;
+    el.style.overflowY = el.scrollHeight > line * 10 ? "auto" : "hidden";
   }, [text]);
 
   useEffect(() => area.current?.focus(), [session]);
@@ -600,65 +693,37 @@ function Composer(props: {
     ask != null &&
     ((ask.kind.kind === "approve" && !ask.kind.custom && ask.kind.deny != null) ||
       (ask.kind.kind === "plan" && ask.kind.deny != null));
-  const hint = denies
-    ? t("输入原因并发送，即拒绝")
-    : info.slept
-      ? t("已休眠 · 发送消息即恢复")
-      : info.busy && !info.steer
-        ? t("输入消息，排队发送")
-        : t("输入消息，@ 引用文件，/ 使用命令");
-
-  // `/` 开头、还没写空格：列命令
-  const slash = /^\/(\S*)$/.exec(text);
-  const commands = useMemo<CommandView[]>(() => {
-    if (!slash) return [];
-    const query = slash[1].toLowerCase();
-    return info.commands.filter((command) => command.name.toLowerCase().includes(query)).slice(0, 30);
-  }, [text, info.commands]);
-
-  // `@`：找文件
-  const caret = area.current?.selectionStart ?? text.length;
-  const found = slash ? null : mention(text, caret);
-  useEffect(() => {
-    if (!found) {
-      setFiles(null);
-      return;
+  // 占位字跟着状态换（同电脑版 `sync_placeholder`）
+  const live = info.busy || info.status === "waiting" || info.asks.length > 0;
+  const hint = (() => {
+    if (denies) return t("输入原因并发送，即拒绝");
+    if (ask?.kind.kind === "question") {
+      const open = ask.kind.questions.filter((question) => question.options.length === 0).length;
+      return open > 1 ? t("每行写一个答案，按问题顺序") : t("补充说明或输入答案");
     }
-    let gone = false;
-    const timer = window.setTimeout(() => {
-      void call<{ paths: string[] }>("chat.files", { cwd: props.cwd, query: found.query, limit: 20 }).then(
-        (list) => !gone && setFiles(list.paths),
-        () => !gone && setFiles([]),
-      );
-    }, 120);
-    return () => {
-      gone = true;
-      window.clearTimeout(timer);
-    };
-  }, [found?.query, found?.start, props.cwd]);
+    if (ask?.kind.kind === "compact") return t("输入消息，排队发送");
+    if (live) return info.steer ? t("输入消息，加入这一轮") : t("输入消息，排队发送");
+    if (info.slept) return t("已休眠 · 发送消息即恢复");
+    return info.commands.some((command) => command.skill) ? t("输入消息 · @ 文件 · $ 技能 · / 命令") : t("输入消息 · @ 文件 · / 命令");
+  })();
 
-  const menu: { label: string; note: string; take: () => void }[] = slash
-    ? commands.map((command) => ({
-        label: `/${command.name}`,
-        note: command.detail,
-        take: () => setText(`/${command.name} `),
-      }))
-    : found && files
-      ? files.map((path) => ({
-          label: path,
-          note: "",
-          take: () => {
-            const next = `${text.slice(0, found.start)}@${path} ${text.slice(caret)}`;
-            setText(next);
-            setFiles(null);
-          },
-        }))
-      : [];
-  useEffect(() => setAt(0), [menu.length, slash?.[1], found?.query]);
+  const [caret, setCaret] = useState(0);
+  const menu = useTokenMenu(text, caret, info.commands, props.cwd);
+  const take = (index: number) => {
+    const next = menu.take(index);
+    if (!next) return;
+    setText(next.text);
+    requestAnimationFrame(() => {
+      area.current?.setSelectionRange(next.caret, next.caret);
+      setCaret(next.caret);
+      area.current?.focus();
+    });
+  };
 
+  const sending = useRef(false);
   const send = () => {
     const said = text.trim();
-    if (!said && images.length === 0) return;
+    if ((!said && images.length === 0) || sending.current) return;
     if (denies && ask) {
       const deny = (ask.kind as { deny: ChoiceView }).deny;
       void choose(session, ask.id, deny, said);
@@ -666,6 +731,7 @@ function Composer(props: {
       return;
     }
     const sent = images;
+    sending.current = true;
     props.onSent(said);
     setText("");
     setImages([]);
@@ -673,133 +739,133 @@ function Composer(props: {
       id: session,
       text: said,
       images: sent.map(({ mime, data, name }) => ({ mime, data, name })),
-    }).catch((err) => {
-      props.chat.set_pending(undefined);
-      setText(said);
-      setImages(sent);
-      fail(tf("发送失败：{err}", { err: reason(err) }));
-    });
+    })
+      .then(() => props.onDelivered())
+      .catch((err) => {
+        props.chat.set_pending(undefined);
+        props.onFailed();
+        // 放回去：等着的时候又写的字接在后面
+        setText((now) => (now.trim() ? `${said}\n${now}` : said));
+        setImages((now) => [...sent, ...now]);
+        setNotice(tf("发送失败：{err}", { err: reason(err) }));
+      })
+      .finally(() => (sending.current = false));
   };
+  const [notice, setNotice] = useState("");
 
   const add = async (list: Iterable<File>) => {
     const more = await readImages(list);
     if (more.length > 0) setImages((now) => [...now, ...more]);
   };
 
-  const stopping = info.busy && !text.trim() && images.length === 0;
-  const percent = info.context_max > 0 ? Math.round((info.context_used / info.context_max) * 100) : null;
+  const settings = JSON.parse(props.chat.settings()) as ChatSettings;
+  const has = text.trim() !== "" || images.length > 0;
+  const stopping = info.busy && !has;
+  const compact = info.commands.some((command) => command.name === "compact" && !command.skill);
   return (
-    <div
-      class="comp"
-      onDragOver={(event) => event.preventDefault()}
-      onDrop={(event) => {
-        event.preventDefault();
-        if (event.dataTransfer?.files.length) void add(event.dataTransfer.files);
-      }}
-    >
-      {menu.length > 0 && (
-        <div class="pop up cmenu">
-          {menu.map((item, index) => (
-            <button
-              key={item.label}
-              class={`mi ${index === at ? "hv" : ""}`}
-              onMouseEnter={() => setAt(index)}
-              onMouseDown={(event) => {
-                event.preventDefault();
-                item.take();
-              }}
-            >
-              <span class="mt mono">{item.label}</span>
-              {item.note && <span class="r">{item.note}</span>}
-            </button>
-          ))}
+    <div class="cdock">
+      {notice && (
+        <div class="cnote">
+          <Icon name="alert" />
+          <span>{notice}</span>
+          <button class="ib" title={t("关闭")} onClick={() => setNotice("")}>
+            <Icon name="x" />
+          </button>
         </div>
       )}
-      <Thumbs images={images} onRemove={(index) => setImages(images.filter((_, at) => at !== index))} />
-      <textarea
-        ref={area}
-        rows={1}
-        value={text}
-        placeholder={hint}
-        onInput={(event) => setText(event.currentTarget.value)}
-        onPaste={(event) => {
-          const pasted = Array.from(event.clipboardData?.files ?? []);
-          if (pasted.length > 0) {
-            event.preventDefault();
-            void add(pasted);
-          }
+      <div
+        class="comp"
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={(event) => {
+          event.preventDefault();
+          if (event.dataTransfer?.files.length) void add(event.dataTransfer.files);
         }}
-        onKeyDown={(event) => {
-          if (event.isComposing) return;
-          if (menu.length > 0) {
-            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      >
+        {menu.menu && <TokenMenuView menu={menu.menu} onHover={menu.hover} onPick={take} />}
+        <Thumbs images={images} onRemove={(index) => setImages(images.filter((_, at) => at !== index))} />
+        <textarea
+          ref={area}
+          rows={2}
+          value={text}
+          placeholder={hint}
+          onInput={(event) => {
+            setText(event.currentTarget.value);
+            setCaret(event.currentTarget.selectionStart ?? 0);
+          }}
+          onKeyUp={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
+          onClick={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
+          onPaste={(event) => {
+            const pasted = Array.from(event.clipboardData?.files ?? []);
+            if (pasted.length > 0) {
               event.preventDefault();
-              const step = event.key === "ArrowDown" ? 1 : -1;
-              setAt((at + step + menu.length) % menu.length);
-              return;
+              void add(pasted);
             }
-            if (event.key === "Enter" || event.key === "Tab") {
+          }}
+          onKeyDown={(event) => {
+            if (event.isComposing) return;
+            if (menu.menu) {
+              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                menu.step(event.key === "ArrowDown" ? 1 : -1);
+                return;
+              }
+              if ((event.key === "Enter" || event.key === "Tab") && menu.menu.items.length > 0) {
+                event.preventDefault();
+                take(menu.menu.selected);
+                return;
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                menu.close();
+                return;
+              }
+            }
+            if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
-              menu[at]?.take();
-              return;
+              send();
             }
-            if (event.key === "Escape") {
-              event.preventDefault();
-              setFiles(null);
-              if (slash) setText("");
-              return;
-            }
-          }
-          if (event.key === "Enter" && !event.shiftKey) {
-            event.preventDefault();
-            send();
-          }
-        }}
-      />
-      <div class="row">
-        <button class="ib" title={t("添加图片")} onClick={() => picker.current?.click()}>
-          <Icon name="clip" />
-        </button>
-        <input
-          ref={picker}
-          type="file"
-          accept={IMAGE_TYPES.join(",")}
-          multiple
-          hidden
-          onChange={(event) => {
-            if (event.currentTarget.files) void add(event.currentTarget.files);
-            event.currentTarget.value = "";
           }}
         />
-        <ModeButton session={session} chat={props.chat} info={info} />
-        <span class="sp" />
-        {percent != null && (
-          <span
-            class="ctx"
-            title={tf("上下文 {used} / {max}", {
-              used: info.context_used.toLocaleString(),
-              max: info.context_max.toLocaleString(),
-            })}
-          >
-            <i class="ring" style={{ "--p": `${Math.min(percent, 100)}%` }} />
-            {percent}%
-          </span>
-        )}
-        <ModelButton session={session} chat={props.chat} info={info} />
-        {stopping ? (
-          <button class="send stop" title={t("停止")} onClick={() => void attempt(() => call("chat.cancel", { id: session }))}>
-            <Icon name="stop" />
+        <div class="row">
+          <button class="cattach" title={t("添加图片或文件")} onClick={() => picker.current?.click()}>
+            <Icon name="clip" />
           </button>
-        ) : (
-          <button
-            class={`send ${text.trim() || images.length > 0 ? "on" : ""}`}
-            title={denies ? t("拒绝并发送") : t("发送（Enter）")}
-            disabled={!text.trim() && images.length === 0}
-            onClick={send}
-          >
-            <Icon name="up" />
-          </button>
-        )}
+          <input
+            ref={picker}
+            type="file"
+            accept={IMAGE_TYPES.join(",")}
+            multiple
+            hidden
+            onChange={(event) => {
+              if (event.currentTarget.files) void add(event.currentTarget.files);
+              event.currentTarget.value = "";
+            }}
+          />
+          {props.noted > 0 && (
+            <span class="noted" title={t("发送后删除这些批注")}>
+              <Icon name="msgSquare" />
+              {tf("来自 {n} 条批注", { n: props.noted })}
+            </span>
+          )}
+          <span class="sp" />
+          <ContextChip used={info.context_used} max={info.context_max} compact={compact} onCompact={() => void call("chat.send", { id: session, text: "/compact", images: [] }).catch((err) => setNotice(tf("发送失败：{err}", { err: reason(err) })))} />
+          <ModeChip modes={settings.modes} mode={settings.mode} onPick={(id) => set(session, { mode: id })} />
+          <ModelChip settings={settings} name={info.model} busy={live} onPick={(change) => set(session, change)} />
+          {stopping ? (
+            <button class="send stop" title={t("停止")} onClick={() => void attempt(() => call("chat.cancel", { id: session }))}>
+              <i />
+            </button>
+          ) : (
+            <button
+              class="send"
+              title={denies ? t("拒绝并发送") : info.busy ? t("发送（Enter），加入这一轮") : t("发送（Enter）")}
+              disabled={!has}
+              onClick={send}
+            >
+              <Icon name="up" />
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -812,134 +878,3 @@ function set(session: string, change: object): void {
 }
 
 /** 输入框下面的模式（权限）：能切的有两种以上才有。 */
-function ModeButton(props: { session: string; chat: Chat; info: ChatInfo }) {
-  const { info } = props;
-  if (!info.mode) return null;
-  return (
-    <Popup
-      align="left"
-      up
-      class="modes"
-      button={(open, toggle) => (
-        <button class={`chipb ${open ? "on" : ""}`} title={info.mode!.about} onClick={toggle}>
-          <Icon name="shield" />
-          {info.mode!.name}
-          <Icon name="down" class="cv" />
-        </button>
-      )}
-    >
-      {(close) => {
-        const settings = JSON.parse(props.chat.settings()) as ChatSettings;
-        return (
-          <>
-            <h4>{t("模式")}</h4>
-            {settings.modes.map((mode) => (
-              <button
-                key={mode.id}
-                class="mi two"
-                onClick={() => {
-                  set(props.session, { mode: mode.id });
-                  close();
-                }}
-              >
-                <span class="mt">
-                  <b>{mode.name}</b>
-                  <small>{mode.about}</small>
-                </span>
-                {mode.id === settings.mode && <Icon name="check" class="tick" />}
-              </button>
-            ))}
-          </>
-        );
-      }}
-    </Popup>
-  );
-}
-
-/** 模型、思考深度、速度。 */
-function ModelButton(props: { session: string; chat: Chat; info: ChatInfo }) {
-  const { info } = props;
-  const label = [info.effort ? effort_name(info.effort) : "", info.tier].filter(Boolean).join(" · ");
-  return (
-    <Popup
-      up
-      class="models"
-      button={(open, toggle) => (
-        <button class={`mdl ${open ? "on" : ""}`} title={`${info.agent} · ${t("模型")}`} onClick={toggle}>
-          {info.model}
-          {label && <span>{label}</span>}
-          <Icon name="down" class="cv" />
-        </button>
-      )}
-    >
-      {() => <ModelMenu session={props.session} chat={props.chat} />}
-    </Popup>
-  );
-}
-
-function ModelMenu(props: { session: string; chat: Chat }) {
-  const [query, setQuery] = useState("");
-  const settings = JSON.parse(props.chat.settings()) as ChatSettings;
-  const wanted = query.trim().toLowerCase();
-  const models = settings.models.filter(
-    (model) => !wanted || model.name.toLowerCase().includes(wanted) || model.id.toLowerCase().includes(wanted),
-  );
-  return (
-    <>
-      {settings.models.length > 8 && (
-        <input
-          class="field srch"
-          placeholder={t("搜索模型")}
-          value={query}
-          ref={autofocus}
-          onInput={(event) => setQuery(event.currentTarget.value)}
-        />
-      )}
-      {settings.models.length > 0 && <h4>{t("模型")}</h4>}
-      <div class="mlist">
-        {models.map((model) => (
-          <Item
-            key={model.id}
-            text={model.name}
-            note={model.detail}
-            on={model.id === settings.model}
-            onClick={() => set(props.session, { model: model.id })}
-          />
-        ))}
-        {settings.models.length > 0 && models.length === 0 && <div class="none">{t("没有匹配的模型")}</div>}
-      </div>
-      {settings.efforts.length > 0 && (
-        <>
-          <h4>{t("思考深度")}</h4>
-          <div class="chips">
-            {settings.efforts.map((level) => (
-              <button
-                key={level}
-                class={level === settings.effort ? "on" : ""}
-                onClick={() => set(props.session, { effort: level })}
-              >
-                {effort_name(level)}
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-      {settings.tiers.length > 0 && (
-        <>
-          <h4>{t("速度")}</h4>
-          <div class="chips">
-            {settings.tiers.map((tier) => (
-              <button
-                key={tier.id}
-                class={tier.id === settings.tier ? "on" : ""}
-                onClick={() => set(props.session, { tier: tier.id })}
-              >
-                {tier.name}
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-    </>
-  );
-}

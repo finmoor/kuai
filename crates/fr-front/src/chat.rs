@@ -455,6 +455,18 @@ pub struct TierView {
     pub name: String,
 }
 
+/// 速度一节的一行（同电脑版 `picker::tier_rows`）：这个程序所有模型的速度档合在一起，换模型时这一节
+/// 高度不变；这个模型没有的那档 `usable` 是假的、灰着。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct TierRow {
+    pub id: String,
+    pub name: String,
+    /// 悬停时的说明（这个模型没有的写「当前模型不支持此速度。」）
+    pub detail: String,
+    pub usable: bool,
+}
+
 /// 换模型、思考深度、速度、模式时列的（[`ChatHandle::settings`]）。
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -471,6 +483,12 @@ pub struct ChatSettings {
     /// 能切的模式（不到两种是空的）
     pub modes: Vec<ModeView>,
     pub mode: String,
+    /// 速度一节的各行（[`TierRow`]）；程序的模型都没有速度档时是空的
+    pub tier_rows: Vec<TierRow>,
+    /// 程序的图标（程序表的 `logo`，没有的是 `bot`）：模型按钮、模型列表前面画
+    pub logo: String,
+    /// 图标的颜色（[`crate::board::icon_color`]）
+    pub logo_color: String,
 }
 
 /// 换一样（[`ChatHandle::set`]）。
@@ -1352,7 +1370,52 @@ fn settings_of(chat: &agent::State) -> ChatSettings {
             true => modes,
             false => Vec::new(),
         },
+        tier_rows: tier_rows(&chat.caps.models, model),
+        logo: chat.info.agent.spec().logo.unwrap_or("bot").to_string(),
+        logo_color: crate::board::icon_color(chat.info.agent.spec().logo.unwrap_or("bot")),
     }
+}
+
+/// 速度档的说明：程序给了就用程序的，Claude 的快速模式没给，照它的说法写（同电脑版 `tier_detail`）。
+fn tier_detail(tier: &agent::Tier) -> String {
+    match (tier.detail.is_empty(), tier.id.as_str()) {
+        (false, _) => tier.detail.clone(),
+        (true, "fast") => tr("输出更快，按额外用量计费。").to_string(),
+        _ => String::new(),
+    }
+}
+
+/// 速度一节的各行（同电脑版 `picker::tier_rows`）：标准在前，各模型的速度档合在一起，这个模型没有的灰着。
+pub fn tier_rows(models: &[agent::Model], model: Option<&agent::Model>) -> Vec<TierRow> {
+    let mut all: Vec<&agent::Tier> = Vec::new();
+    for tier in models.iter().flat_map(|model| &model.tiers) {
+        if !all.iter().any(|seen| seen.id == tier.id) {
+            all.push(tier);
+        }
+    }
+    if all.is_empty() {
+        return Vec::new();
+    }
+    let own = |id: &str| model.and_then(|model| model.tiers.iter().find(|tier| tier.id == id));
+    let row = |tier: &agent::Tier, usable: bool| TierRow {
+        id: tier.id.clone(),
+        name: view::tier_label(&tier.id, &tier.name),
+        detail: match usable {
+            true => tier_detail(tier),
+            false => tr("当前模型不支持此速度。").to_string(),
+        },
+        usable,
+    };
+    let standard = agent::Tier {
+        id: agent::TIER_STANDARD.to_string(),
+        ..Default::default()
+    };
+    std::iter::once(row(&standard, true))
+        .chain(all.into_iter().map(|tier| match own(&tier.id) {
+            Some(mine) => row(mine, true),
+            None => row(tier, false),
+        }))
+        .collect()
 }
 
 /// 最下面进行中的那一行（电脑版对话页最下面同一句）。

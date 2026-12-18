@@ -1,7 +1,7 @@
 // 文件页的状态：目录树（一层层列）、打开着的文件、保存和冲突、上传下载。规矩（怎么打开、编码、名字、
 // 过滤、改动标记）在核心里（crates/fr-web 的 files.rs），这里管请求和通知界面重画。
 import { computed, signal } from "@preact/signals";
-import { FileIndex, file_decode, file_encode, file_name_error, file_opening } from "./core/fr_web";
+import { FileIndex, file_decode, file_encode, file_name_error, file_opening, human_size } from "./core/fr_web";
 import { current, nameOf as nameOfRepo, repoPath, rtick, slugOf } from "./gitState";
 import { t, tf } from "./i18n";
 import { connection, go } from "./state";
@@ -72,11 +72,9 @@ export function fullPath(repo: string, path: string): string {
   return repo.replace(/[\\/]+$/, "") + sep + path.split("/").join(sep);
 }
 
+/** 大小写成人看的（同电脑版 `human_size`）。 */
 export function sizeText(size: number): string {
-  if (size < 1024) return `${size} B`;
-  if (size < 1 << 20) return `${(size / 1024).toFixed(size < 10 << 10 ? 1 : 0)} KB`;
-  if (size < 1 << 30) return `${(size / (1 << 20)).toFixed(1)} MB`;
-  return `${(size / (1 << 30)).toFixed(2)} GB`;
+  return human_size(size);
 }
 
 function rpc<T = unknown>(method: string, params: object, payload?: Uint8Array): Promise<T> {

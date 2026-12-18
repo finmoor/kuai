@@ -18,7 +18,7 @@ import {
   togglePinTerm,
   toggleShut,
 } from "./sessionMenu";
-import { archives, go, groups, revealGroup, see, type Route, type SessionGroup, type SessionRow, type SideLook } from "./state";
+import { archives, go, groups, hostName, link, reconnect, revealGroup, see, type Route, type SessionGroup, type SessionRow, type SideLook } from "./state";
 import { termMenu } from "./termMenu";
 import { menu, type MenuEntry } from "./ui";
 
@@ -202,7 +202,7 @@ function GroupHead(props: { group: SessionGroup; shut: boolean; hidden: SessionR
       onDblClick={() => repo && openRepo(group.key)}
       onContextMenu={(event) => menu(event, items())}
     >
-      {group.kind === "scratch" ? <span class="tchip" /> : <Avatar name={name} kind={group.kind} />}
+      <Avatar name={name} kind={group.kind} />
       <span class="nm">{name}</span>
       {shut && dot && <i class={`rdot ${dot[0]}`} title={dot[1]} />}
       <span class="rslot">
@@ -250,9 +250,24 @@ function PinHead() {
   );
 }
 
+/** 主机没连着（同电脑版 `render_connect`）：「主机未连接」和「连接 X」。 */
+function Offline() {
+  const connecting = link.value.phase === "connecting";
+  return (
+    <div class="soff">
+      {t("主机未连接")}
+      <button class="btn bsm" disabled={connecting} onClick={() => reconnect(true)}>
+        {connecting ? <span class="spin" /> : <Icon name="plug" />}
+        {tf("连接 {name}", { name: hostName() })}
+      </button>
+    </div>
+  );
+}
+
 /** 左栏的会话列表：「已固定」（会话、仓库），分隔线，各仓库、目录，临时会话。 */
 export function SessionList(props: { at: Route }) {
   const { at } = props;
+  if (link.value.phase !== "live" && groups.value.length === 0) return <Offline />;
   const all = groups.value;
   const prefs = sidePrefs.value;
   const current = at.page === "session" ? at.id : "";

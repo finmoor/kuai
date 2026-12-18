@@ -10,7 +10,7 @@
  * 重一档的线 tones.line_strong，输入框的边 input，最弱的字 subtle，分段选中 tones.lift，链接 link
  */
 :root {
-  --main: #0d0d0e; --side: #131314; --card: #161617; --pop: #1c1c1e;
+  --main: #0d0d0e; --side: #131314; --card: #161617; --pop: #1c1c1e; --send: #2c2c2d; --bubble: #222223;
   --hover: rgba(236,236,237,.059); --sel: rgba(133,133,134,.2); --sel-side: #252526; --track: #1e1e20;
   --line: #252527; --line2: #313132; --input: #3b3b3e; --input-bg: rgba(59,59,62,.3);
   --fg: #ececed; --mute: #a1a1a6; --dim: #6d6d71;
@@ -27,7 +27,7 @@
   color-scheme: dark;
 }
 :root[data-theme="light"] {
-  --main: #fcfcfd; --side: #f4f4f5; --card: #ffffff; --pop: #ffffff;
+  --main: #fcfcfd; --side: #f4f4f5; --card: #ffffff; --pop: #ffffff; --send: #e4e4e7; --bubble: #ececed;
   --hover: #eaeaeb; --sel: rgba(137,137,138,.2); --sel-side: #e5e5e6; --track: #eaeaeb;
   --line: #e4e4e7; --line2: #d8d8d9; --input: #cfcfd3; --input-bg: #fcfcfd;
   --fg: #18181b; --mute: #71717a; --dim: #a2a2a8;
@@ -115,8 +115,7 @@ input { font: inherit; color: inherit; }
 .rr { display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 10px; margin-top: 8px; border-radius: 9px; font-size: 14px; cursor: pointer; user-select: none; }
 .rr:hover { background: var(--hover); }
 .rr .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--fg); }
-.rr .av { width: 16px; height: 16px; border-radius: 4.8px; font-size: 7.5px; }
-.rr .tchip { flex: none; width: 16px; height: 16px; border-radius: 4.8px; border: 1px dashed var(--dim); }
+.rr .av { width: 16px; height: 16px; border-radius: 4.8px; font-size: 8px; }
 .rr .rdot { flex: none; width: 6px; height: 6px; border-radius: 50%; }
 .rr .rdot.wait { background: var(--warn); } .rr .rdot.new { background: var(--acc); } .rr .rdot.run { background: var(--info); }
 .rr .rslot { position: relative; flex: none; width: 22px; height: 22px; }
@@ -131,6 +130,8 @@ input { font: inherit; color: inherit; }
 .sgh svg { width: 12px; height: 12px; flex: none; }
 .ssep { height: 1px; margin: 8px 10px; background: var(--line); }
 .sempty { padding: 24px 10px; text-align: center; font-size: 13px; color: var(--mute); }
+.soff { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 24px 14px; font-size: 12px; color: var(--mute); }
+.soff .btn { height: 28px; font-size: 13px; }
 .av { width: 18px; height: 18px; border-radius: 5px; display: inline-grid; place-items: center; font: 700 8.5px/1 var(--ui); letter-spacing: .02em; flex: none; }
 .av.mo { background: rgba(244,114,128,.18); color: #f87185; } .av.sa { background: rgba(96,165,250,.18); color: #60a5fa; }
 .av.kd { background: rgba(167,139,250,.18); color: #a78bfa; } .av.df { background: rgba(251,191,36,.16); color: #fbbf24; }
@@ -235,6 +236,11 @@ input { font: inherit; color: inherit; }
 
 /* 主区顶栏 */
 .hd { height: 48px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 20px; font-size: 14px; }
+.hd .crumb { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
+.hd .tools { flex: none; display: flex; align-items: center; gap: 6px; }
+.hd .av { width: 17px; height: 17px; border-radius: 5.1px; font-size: 8.5px; }
+.hd .rp { flex: none; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+.av.tchip { border: 1px dashed var(--dim); background: none; }
 .hd .rp { color: var(--mute); } .hd .sl { color: var(--dim); }
 .hd .tt { font-weight: 500; }
 .hd .sub { color: var(--mute); font: 12.5px var(--mono); margin-left: 6px; }
@@ -460,3 +466,10 @@ input { font: inherit; color: inherit; }
 body.sashing-x, body.sashing-x * { cursor: col-resize !important; user-select: none !important; }
 body.sashing-y, body.sashing-y * { cursor: row-resize !important; user-select: none !important; }
 body.sashing-x iframe, body.sashing-y iframe { pointer-events: none; }
+
+/* 菜单里的一段小字说明（转交菜单最下面） */
+.pnote { max-width: 300px; padding: 4px 10px 6px; font-size: 12px; line-height: 1.5; color: var(--mute); white-space: normal; }
+/* 对话顶栏的「转交」：小号幽灵按钮，图标、字、下拉箭头 */
+.hd .hof { height: 28px; gap: 6px; padding: 0 8px; border-radius: 6px; font-size: 14px; }
+.hd .hof svg { width: 14px; height: 14px; }
+.hd .hof .hcar { width: 12px; height: 12px; color: var(--mute); }

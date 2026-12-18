@@ -6,9 +6,10 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { bytes, type Stream } from "./conn";
 import { t, tf } from "./i18n";
-import { paste_paths, term_palette } from "./core/fr_web";
-import { call, connection, generation, handshake } from "./state";
-import { attempt } from "./ui";
+import { human_size, paste_paths, term_palette } from "./core/fr_web";
+import { Icon } from "./icons";
+import { call, connection, generation, handshake, sessionInfo, tick } from "./state";
+import { attempt, say } from "./ui";
 import { isLight, theme } from "./theme";
 
 /** 终端流的第一条。`restore`：后面紧跟着的还原屏幕用的输出分几段、每段多少字节。 */
@@ -120,6 +121,9 @@ export function TermView(props: {
   // 最新的回调（终端只建一次，回调跟着换）
   const typedRef = useRef(props.onTyped);
   typedRef.current = props.onTyped;
+  // 休眠着、没在恢复：敲的字不送出（同电脑版 `dormant`）
+  const dormant = useRef(false);
+  dormant.current = !!props.asleep && !(sessionInfo(id) as { slept?: { waking?: boolean } } | null)?.slept?.waking;
 
   // 终端本身只建一次；每连上一次重新接（画面由 kuaid 还原）
   useEffect(() => {
@@ -131,6 +135,10 @@ export function TermView(props: {
     term.current = terminal;
     open.set(id, terminal);
     const send = (data: string | Uint8Array) => {
+      if (dormant.current) {
+        say({ text: t("点击「继续」恢复会话"), info: true });
+        return;
+      }
       const payload = typeof data === "string" ? bytes(data) : data;
       connection()?.send("term.input", { term: id }, payload);
       typedRef.current?.(data);
@@ -235,22 +243,91 @@ export function TermView(props: {
     <>
       {props.head(null)}
       <div class="termrow">
-      <div class="termwrap">
-        <div class="term" ref={box} />
-        {ended && !props.asleep && <div class="ended">{ended}</div>}
-        {props.children}
-        {props.asleep && (
-          <div class="ended">
-            {t("已休眠")}
-            <button class="btn" onClick={() => void attempt(() => call("term.wake", { id }))}>
-              {t("继续")}
-            </button>
+        <div class="termcol">
+          {props.asleep && <SleepBanner id={id} />}
+          <div class="termwrap">
+            <div class="term" ref={box} />
+            {ended && !props.asleep && <div class="ended">{ended}</div>}
+            {props.children}
           </div>
-        )}
-      </div>
-      {props.side}
+        </div>
+        {props.side}
       </div>
     </>
+  );
+}
+
+/** 休眠的说明（同电脑版 `TermSlept`）。 */
+interface Slept {
+  reason: "idle" | "manual" | "restart" | string;
+  freed?: number;
+  at: number;
+  waking?: boolean;
+  failed?: string;
+  typed?: string;
+  enter?: boolean;
+}
+
+/** 休眠时刻「12-18 14:05」（同电脑版 `when_text`）。 */
+function whenText(at: number): string {
+  const when = new Date(at * 1000);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${two(when.getMonth() + 1)}-${two(when.getDate())} ${two(when.getHours())}:${two(when.getMinutes())}`;
+}
+
+/** 终端框上方的横幅（同电脑版 `sleep_banner`）：休眠着（「继续」）、恢复中、没接上（「查看输出」「重试」）。 */
+function SleepBanner(props: { id: string }) {
+  void generation.value;
+  void tick.value;
+  const [open, setOpen] = useState(false);
+  const slept = (sessionInfo(props.id) as { slept?: Slept } | null)?.slept ?? { reason: "idle", at: 0 };
+  const first = (text: string) => text.split("\n")[0] ?? "";
+  const wake = () => void attempt(() => call("term.wake", { id: props.id }));
+  if (slept.waking) {
+    const typed = first(slept.typed ?? "");
+    const detail = !typed ? "" : slept.enter ? tf("· 就绪后发送：{text}", { text: typed }) : tf("· 就绪后交给程序：{text}", { text: typed });
+    return (
+      <div class="sbn">
+        <Icon name="loaderCircle" />
+        <span class="sbt">{t("正在恢复…")}</span>
+        <span class="sbd">{detail}</span>
+      </div>
+    );
+  }
+  if (slept.failed) {
+    return (
+      <>
+        <div class="sbn">
+          <Icon name="triangleAlert" class="warn" />
+          <span class="sbt">{t("恢复失败")}</span>
+          <span class="sbd">{tf("· {why}", { why: first(slept.failed) })}</span>
+          <button class="btn bgh bsm" onClick={() => setOpen(!open)}>
+            {open ? t("收起") : t("查看输出")}
+          </button>
+          <button class="btn pri bsm" onClick={wake}>
+            {t("重试")}
+          </button>
+        </div>
+        {open && <div class="sbw">{slept.failed}</div>}
+      </>
+    );
+  }
+  const when = whenText(slept.at);
+  const detail =
+    slept.reason === "restart"
+      ? tf("· {when} 重启时结束", { when })
+      : slept.freed != null
+        ? tf("· {when} 休眠 · 释放 {size}", { when, size: human_size(slept.freed) })
+        : tf("· {when} 休眠", { when });
+  return (
+    <div class="sbn">
+      <Icon name="moon" />
+      <span class="sbt">{t("已休眠")}</span>
+      <span class="sbd">{slept.at ? detail : ""}</span>
+      <button class="btn pri bsm" title={t("恢复会话")} onClick={wake}>
+        {t("继续")}
+      </button>
+    </div>
   );
 }
 

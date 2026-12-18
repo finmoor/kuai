@@ -138,6 +138,8 @@ export interface CommandView {
   name: string;
   detail: string;
   hint: string;
+  /** 是技能（`$` 列），不是命令（`/` 列） */
+  skill: boolean;
 }
 
 export interface ChatInfo {
@@ -159,6 +161,17 @@ export interface ChatInfo {
   context_used: number;
   context_max: number;
   commands: CommandView[];
+  /** 会话报的各项用量（输入框上方 75% 起的提示） */
+  limits: LimitView[];
+}
+
+export interface LimitView {
+  name: string;
+  /** 「5 小时」「本周」「本周（Opus）」 */
+  label: string;
+  used: number;
+  /** 什么时候重置（1970 年以来的秒数） */
+  resets: number | null;
 }
 
 export interface ModelView {
@@ -178,6 +191,11 @@ export interface ChatSettings {
   tier: string;
   modes: ModeView[];
   mode: string;
+  /** 速度一节的各行（同电脑版 `tier_rows`）：这个模型没有的 `usable` 是假的 */
+  tier_rows: { id: string; name: string; detail: string; usable: boolean }[];
+  /** 程序的图标和颜色 */
+  logo: string;
+  logo_color: string;
 }
 
 /** 输入框里附的一张图。 */
