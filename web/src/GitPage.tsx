@@ -600,7 +600,7 @@ export function GitSide(props: { at: GitRoute }) {
         )}
         {path && (
           <>
-            <button class={`nr ${at.repo && at.view === "changes" ? "on" : ""}`} onClick={() => go(gitUrl(path))}>
+            <button class={`nr ${at.repo && at.view === "changes" ? "on" : ""}`} onClick={() => go(gitUrl(path, "/changes"))}>
               <Icon name="fileDiff" />
               {t("本地修改")}
               <span class="n">{now?.ready && path === repoPath.value ? now.changes || "" : ""}</span>
@@ -1120,11 +1120,25 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
 
 // ---------- 整页 ----------
 
+/** 各仓库正在看 Git 页的哪一页（网址里仓库后面那段）：回到这个仓库接着看（同电脑版） */
+const lastView = new Map<string, string>();
+
 export function GitPage(props: { at: GitRoute }) {
   const { at } = props;
   const path = repoOf(at);
   const round = generation.value;
   const live = link.value.phase === "live";
+  const now = head.value;
+  // 网址只到仓库：上次看的那页；头一次看按改动定（有改动、还没有提交的看本地修改，不然看所有提交）
+  const settled = !at.bare || !path ? null : lastView.get(path) ?? (now?.ready && path === repoPath.value ? (now.changes > 0 || !now.head ? "/changes" : "/log") : null);
+  useEffect(() => {
+    if (at.bare && path && settled) go(gitUrl(path, settled), true);
+  }, [at.bare, path, settled]);
+  useEffect(() => {
+    if (!path || at.bare) return;
+    const view = at.view === "file" || at.view === "blame" || at.view === "merge" ? "log" : at.view;
+    lastView.set(path, `/${view}`);
+  }, [path, at.view, at.bare]);
   // 宽屏上 `/git` 直接到上次看的仓库
   useEffect(() => {
     if (!at.repo && path && !narrow.value) go(gitUrl(path), true);
@@ -1155,6 +1169,8 @@ export function GitPage(props: { at: GitRoute }) {
       <div class="gbody">
       {error ? (
         <div class="empty">{error}</div>
+      ) : at.bare ? (
+        <div class="empty" />
       ) : at.view === "log" ? (
         <HistoryPane path={path} commit={at.commit} />
       ) : at.view === "file" && at.file ? (

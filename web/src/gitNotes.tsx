@@ -251,7 +251,7 @@ export function NotesChip(props: { path: string }) {
   const message = notes_message(JSON.stringify(list.map((note) => ({ ...note, removed: !!note.removed }))));
   const open = (note: Note) => {
     const area = areaOf(note.path);
-    go(gitUrl(props.path));
+    go(gitUrl(props.path, "/changes"));
     if (area) selected.value = { area, path: note.path };
     reveal.value = note.id;
   };
