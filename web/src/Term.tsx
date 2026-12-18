@@ -65,6 +65,16 @@ export function pastePaths(id: string, paths: string[]): boolean {
   return true;
 }
 
+/** 光标放进开着的终端 `id`（F6、换格子）；没开着是 false。 */
+export function focusTerm(id: string): boolean {
+  const target = open.get(id);
+  target?.focus();
+  return !!target;
+}
+
+/** 左栏上用 ↑↓ 换的会话：打开时不抢焦点，焦点留在左栏（Enter、→ 才进去，同电脑版） */
+export const keepSide = { on: false };
+
 /** 把在别的终端里敲的 `data` 送进终端 `id`：方向键、Home、End 照它的光标键模式写（应用模式是 ESC O，
  * 平时是 ESC [，同电脑版各按自己的模式编）。 */
 export function mirror(id: string, data: string | Uint8Array): void {
@@ -486,7 +496,8 @@ export function TermView(props: {
     box.current!.addEventListener("paste", pasted, true);
     const watch = new ResizeObserver(() => fit.fit());
     watch.observe(box.current!);
-    if (!props.quiet) terminal.focus();
+    if (!props.quiet && !keepSide.on) terminal.focus();
+    keepSide.on = false;
     return () => {
       box.current?.removeEventListener("paste", pasted, true);
       watch.disconnect();

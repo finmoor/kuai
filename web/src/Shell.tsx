@@ -14,8 +14,9 @@ import { NewPage } from "./New";
 import { announce, badge, type WaitingRow } from "./notify";
 import { RepoTabs } from "./RepoTabs";
 import { goneTo, pickSession, rememberSession, renaming } from "./sessionMenu";
+import { inSplit, SessionSplit, splitKey, syncSplit } from "./sessionSplit";
 import { SessionDetails } from "./SessionDetails";
-import { SessionList } from "./SideList";
+import { SessionList, sideOrder } from "./SideList";
 import { gitUrl, nameOf, pathOf } from "./gitState";
 import { activeOf, filesUrl } from "./filesState";
 import { SettingsPage, SettingsSide } from "./Settings";
@@ -56,7 +57,7 @@ import {
   type Tool,
 } from "./state";
 import { TasksPage } from "./Tasks";
-import { TermView } from "./Term";
+import { focusTerm, TermView } from "./Term";
 import { ContextMenu, menu, Modal, Notice, Sash, useSize } from "./ui";
 
 export function Shell(props: { me: Me }) {
@@ -87,6 +88,36 @@ export function Shell(props: { me: Me }) {
   }, [beat]);
   // Ctrl+P 命令面板（同电脑版）
   usePaletteKey();
+  // 看的不是并排里的会话了：不并排
+  useEffect(() => syncSplit(at.page, at.page === "session" ? at.id : null), [at.page, at.page === "session" ? at.id : ""]);
+  // 会话页的键（同电脑版 keys.rs），抢在终端前面：并排时 Ctrl+Alt+方向键换格子；输入时 Ctrl+Shift+↑↓ 沿左栏
+  // 换会话接着输入；F6 在左栏和终端之间切换
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      const now = route.value;
+      if (now.page !== "session") return;
+      if (splitKey(event)) return;
+      const inTerm = !!document.activeElement?.closest(".termwrap, .chat textarea");
+      if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && (event.key === "ArrowUp" || event.key === "ArrowDown") && inTerm) {
+        const ids = sideOrder();
+        const at = ids.indexOf(now.id);
+        const next = ids[event.key === "ArrowDown" ? at + 1 : at - 1];
+        event.preventDefault();
+        event.stopPropagation();
+        if (next) go(`/s/${encodeURIComponent(next)}`);
+        return;
+      }
+      if (event.key === "F6" && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (document.activeElement?.closest(".side")) {
+          if (!focusTerm(now.id)) document.querySelector<HTMLElement>(".chat textarea")?.focus();
+        } else document.querySelector<HTMLElement>(".side .sr.on")?.focus();
+      }
+    };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  }, []);
   // Ctrl+Shift+B 收起、展开左栏（同电脑版）
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -804,6 +835,7 @@ function Main(props: { at: Route; me: Me }) {
         return <Gone id={at.id} live={live} />;
       }
       rememberSession(row.id);
+      if (inSplit(row.id)) return <SessionSplit focus={row.id} />;
       if (row.chat) {
         return (
           <>

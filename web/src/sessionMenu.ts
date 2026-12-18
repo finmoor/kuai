@@ -5,6 +5,7 @@ import { end_texts } from "./core/fr_web";
 import { upload as uploadFiles } from "./attach";
 import { gitUrl } from "./gitState";
 import { t } from "./i18n";
+import { splitEntry } from "./sessionSplit";
 import { BROWSER_KEYS, pastePaths, termTools } from "./Term";
 import { call, core, go, groups, narrow, route, rowOf, sessionActions, sideHidden, termSize, via, type SessionGroup, type SessionRow } from "./state";
 import { attempt, confirm, fail, input, reason, type MenuEntry } from "./ui";
@@ -215,6 +216,9 @@ export function sessionMenu(row: SessionRow, hooks: MenuHooks): MenuEntry[] {
   const actions = sessionActions(row.id);
   const items: MenuEntry[] = [];
   if (group?.kind === "repo") items.push({ text: t("打开仓库"), run: () => go(gitUrl(group.key)) });
+  const at = route.value;
+  const beside = splitEntry(row, at.page === "session" ? at.id : null);
+  if (beside) items.push(beside);
   items.push({ text: pinned ? t("取消固定") : t("固定"), run: () => togglePinTerm(row.id) });
   items.push({ sep: true }, { text: t("重命名…"), trail: "F2", run: hooks.rename }, { text: t("发送图片或文件…"), run: () => sendFiles(row) });
   if (!row.chat) {
