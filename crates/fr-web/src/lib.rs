@@ -1361,6 +1361,11 @@ impl Host {
         json(&self.board.worktree_form(path))
     }
 
+    /// 新建页「新工作树」下面那一行：建在哪、准备什么、拷哪些文件（[`Board::place_note`]）。
+    pub fn place_note(&self, repo: &str, branch: &str) -> String {
+        self.board.place_note(repo, branch)
+    }
+
     /// 保存工作树设置要做的（`ops`，没变是空的）。`typed`：表单（`WorktreeSetup` 的 JSON）；`after_only`：
     /// 只改「会话结束后」。
     pub fn worktree_save(

@@ -812,3 +812,29 @@ textarea.field::placeholder { color: var(--dim); }
 .te-cmdin { flex: 1; }
 .te-cnote { padding: 0 2px; }
 .te-problem { font-size: 14px; color: var(--del); }
+/* 「在哪里工作」（同电脑版 session_place.rs）：仓库后面的小块，点开 380 宽的弹层 */
+.ns-placec { cursor: pointer; border-radius: 8px; color: var(--mute); }
+.ns-placec:hover, .ns-placec.open { background: var(--hover); color: var(--fg); }
+.ns-placec.marked, .ns-placec.marked:hover { color: var(--acc-t); }
+.ns-placec .cv { width: 13px; height: 13px; }
+.ns-mono, .ns-place .ns-mono { font-family: var(--mono); }
+.pop.ns-place { width: 380px; max-width: calc(100vw - 24px); min-width: 0; padding: 0; max-height: none; overflow: hidden; }
+.ns-place .plist { display: flex; flex-direction: column; gap: 2px; }
+.ns-place .prow .ns-ti { width: 13px; height: 13px; flex: none; color: var(--mute); }
+.ns-place .ns-tag { margin-left: auto; flex: none; font-size: 11.5px; color: var(--dim); }
+.ns-place .ns-tag + .pck { margin-left: 6px; }
+.ns-place .ns-cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ns-colt { border-top: 1px solid var(--line); }
+.ns-trees { max-height: 240px; overflow-y: auto; }
+.ns-newtree { display: flex; flex-direction: column; gap: 4px; padding: 4px 10px 8px 31px; }
+.ns-newtree .field { width: 100%; min-width: 0; height: 28px; font-family: var(--mono); }
+.ns-lb { font-size: 12px; color: var(--mute); }
+.ns-lb.top { margin-top: 6px; }
+.ns-radio { display: flex; align-items: center; gap: 8px; min-height: 24px; font-size: 13px; color: var(--fg); text-align: left; }
+.ns-radio i { width: 14px; height: 14px; flex: none; border-radius: 50%; border: 1px solid var(--line2); background: var(--main); }
+.ns-radio i.on { border: 4px solid var(--acc); }
+.ns-pnote { margin-top: 6px; font-size: 12px; color: var(--dim); white-space: normal; overflow-wrap: anywhere; }
+/* 「删除工作树？」（同电脑版 worktree.rs） */
+.wta { display: flex; flex-direction: column; gap: 12px; font-size: 14px; }
+.wta-card { padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.wta-card .mut { color: var(--mute); }

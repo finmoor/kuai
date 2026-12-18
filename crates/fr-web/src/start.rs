@@ -92,6 +92,9 @@ pub struct NewRequest {
     /// 第一句话附的图（对话）
     #[serde(default)]
     pub images: Vec<agent::NewImage>,
+    /// 新开一个工作树、开在里面（`dir` 是仓库，同电脑版新建页的「新工作树」）
+    #[serde(default)]
+    pub worktree: Option<fr_core::worktree::NewWorktree>,
 }
 
 /// 要界面去调的一个方法。
@@ -352,6 +355,7 @@ pub fn start(
             tier: request.tier.clone(),
             text,
             images: request.images.clone(),
+            worktree: request.worktree.clone(),
             ..agent::Open::default()
         };
         return Ok(Call {
@@ -393,6 +397,7 @@ pub fn start(
         rows,
         launch,
         start,
+        worktree: request.worktree.clone(),
         ..TermOpen::default()
     };
     Ok(Call {

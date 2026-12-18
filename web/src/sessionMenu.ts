@@ -6,6 +6,7 @@ import { upload as uploadFiles } from "./attach";
 import { gitUrl } from "./gitState";
 import { t } from "./i18n";
 import { splitEntry } from "./sessionSplit";
+import { afterSession, madeOf } from "./worktreeAsk";
 import { BROWSER_KEYS, pastePaths, termTools } from "./Term";
 import { call, core, go, groups, narrow, route, rowOf, sessionActions, sideHidden, termSize, via, type SessionGroup, type SessionRow } from "./state";
 import { attempt, confirm, fail, input, reason, type MenuEntry } from "./ui";
@@ -93,8 +94,12 @@ export function closesByArchive(row: SessionRow): boolean {
 export async function archive(row: SessionRow): Promise<void> {
   const name = sessionActions(row.id)?.name ?? "";
   const next = neighbor(row.id);
+  const made = madeOf(row.id);
   const done = await attempt(() => call("session.archive", { id: row.id, name }));
-  if (done) leaveTo(row.id, next);
+  if (done) {
+    leaveTo(row.id, next);
+    void afterSession(row.id, made);
+  }
 }
 
 /** 结束、归档的是正在看的：换到事先算好的相邻那一条（`next`），没有就回首页。 */
@@ -137,8 +142,12 @@ export async function askEnd(term: string, place: string, name: string, running:
 export async function end(row: SessionRow): Promise<void> {
   if (!(await askFirst(row, false))) return;
   const next = neighbor(row.id);
+  const made = madeOf(row.id);
   const done = await attempt(() => call("session.close", { id: row.id }));
-  if (done) leaveTo(row.id, next);
+  if (done) {
+    leaveTo(row.id, next);
+    void afterSession(row.id, made);
+  }
 }
 
 /** 重启终端：原来的结束以后在同一个位置开新的（同电脑版 `restart`）。 */
