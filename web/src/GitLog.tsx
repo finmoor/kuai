@@ -532,6 +532,14 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
       gone = true;
     };
   }, [props.commit, selected, rows.length === 0]);
+  // 宽屏上没指着哪个提交：选中 HEAD，列表里没有 HEAD 选第一条（同电脑版，一进来就有详情）
+  useEffect(() => {
+    if (props.commit || narrow.value || rows.length === 0 || loading) return;
+    const tip = now?.head;
+    const at = tip ? rows.find((row) => row.id === tip || tip.startsWith(row.id)) : undefined;
+    const first = (at ?? rows[0]).id;
+    go(file ? fileHistoryUrl(path, file, first) : gitUrl(path, `/commit/${first}`), true);
+  }, [props.commit, rows.length === 0, loading, narrow.value]);
   // 选中的提交滚进看得见的地方（点分支、搜索跳过去时）
   useEffect(() => {
     if (selected >= 0) reveal(selected);
@@ -604,8 +612,8 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
       setMulti([]);
       return;
     }
-    // Esc：不看哪个提交了，列表占满
-    if (event.key === "Escape" && props.commit) {
+    // Esc：窄屏上退回列表（宽屏一直选着一个，同电脑版）
+    if (event.key === "Escape" && props.commit && narrow.value) {
       event.preventDefault();
       go(file ? fileHistoryUrl(path, file) : gitUrl(path, "/log"), true);
       return;
