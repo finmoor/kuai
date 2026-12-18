@@ -465,6 +465,18 @@ pub fn effort_levels(model: &Model) -> Vec<String> {
     levels
 }
 
+/// 话后面接上附件在主机上的路径（一行一个）：图片以外的文件先传到主机，路径随消息发。
+pub fn with_paths(text: &str, paths: &[String]) -> String {
+    if paths.is_empty() {
+        return text.to_string();
+    }
+    let list = paths.join("\n");
+    match text.trim().is_empty() {
+        true => list,
+        false => format!("{}\n\n{list}", text.trim_end()),
+    }
+}
+
 /// 开会话时没选模式（[`Open::mode`] 空着）实际用的：程序表里这家先用的（[`crate::program::Chat::modes`]）
 /// 程序报了的那一种，没有再用程序报的默认。`modes` 是程序报的（[`Caps::modes`]）；空的是程序没有模式。
 pub fn open_mode(program: Program, modes: &[Mode]) -> &str {
@@ -1436,6 +1448,13 @@ fn is_zero32(n: &u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 文件路径接在话后面() {
+        assert_eq!(with_paths("看看", &[]), "看看");
+        assert_eq!(with_paths("看看 ", &["/a.log".into()]), "看看\n\n/a.log");
+        assert_eq!(with_paths("", &["/a".into(), "/b".into()]), "/a\n/b");
+    }
 
     fn item(id: &str, body: Body) -> Item {
         Item {

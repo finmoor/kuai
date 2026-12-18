@@ -2297,6 +2297,12 @@ pub fn term_palette(dark: bool) -> Vec<String> {
     base.iter().map(|color| format!("#{color:06x}")).collect()
 }
 
+/// 话后面接上附件在主机上的路径（[`fr_core::agent::with_paths`]）。
+#[wasm_bindgen]
+pub fn with_paths(text: &str, paths: Vec<String>) -> String {
+    fr_core::agent::with_paths(text, &paths)
+}
+
 /// 发进终端的文件在主机上的路径贴成什么（按程序开没开括号粘贴、主机是不是 Windows 加引号）。
 #[wasm_bindgen]
 pub fn paste_paths(paths: Vec<String>, bracketed: bool, windows: bool) -> Vec<u8> {

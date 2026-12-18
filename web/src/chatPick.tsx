@@ -11,6 +11,8 @@ import { autofocus, Popup } from "./ui";
 
 /** 模型超过这么多才有搜索框（同电脑版 `SEARCH_FROM`） */
 export const SEARCH_FROM = 12;
+/** 速度的「标准」（同 fr-core `TIER_STANDARD`） */
+const TIER_STANDARD = "default";
 /** 上下文、额度用到这么多（%）变警告色 */
 const WARN = 75;
 
@@ -111,14 +113,14 @@ export function ModesSection(props: { modes: ModeView[]; mode: string; onPick: (
   );
 }
 
-/** 模式按钮（同电脑版 `mode_chip`）：能切两种以上才有；图标 16、字 13.5，点开 300 宽的弹层。 */
-export function ModeChip(props: { modes: ModeView[]; mode: string; onPick: (id: string) => void }) {
+/** 模式按钮（同电脑版 `mode_chip`）：能切两种以上才有；图标 16、字 13.5，点开 300 宽的弹层（`below`：往下开）。 */
+export function ModeChip(props: { modes: ModeView[]; mode: string; below?: boolean; onPick: (id: string) => void }) {
   if (props.modes.length < 2) return null;
   const current = props.modes.find((one) => one.id === props.mode);
   return (
     <Popup
-      up
-      align="left"
+      up={!props.below}
+      align={props.below ? "right" : "left"}
       class="mdpop"
       button={(open, toggle) => (
         <Trigger open={open} muted onClick={toggle}>
@@ -140,7 +142,7 @@ export type PickChange = { model: string } | { effort: string } | { tier: string
 /** 模型按钮上的字（同电脑版 `model_trigger`）：图标、模型名、思考深度，不是标准速度时一个闪电。 */
 function ModelLabel(props: { settings: ChatSettings; name: string }) {
   const { settings } = props;
-  const tier = settings.tier && settings.tier !== "standard";
+  const tier = settings.tier && settings.tier !== TIER_STANDARD;
   return (
     <>
       <ProgramIcon icon={settings.logo} color={settings.logo_color} />
@@ -184,7 +186,7 @@ export function ModelPicker(props: { settings: ChatSettings; busy: boolean; onPi
   const search = settings.models.length > SEARCH_FROM;
   const shown = settings.models.filter((model) => !search || modelHit(query.trim(), model.id, model.name, model.detail));
   const current = settings.models.find((model) => model.id === settings.model);
-  const tier = settings.tier || "standard";
+  const tier = settings.tier || TIER_STANDARD;
   return (
     <div class="pick">
       <div class="pcols">

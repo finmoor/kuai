@@ -38,34 +38,10 @@
 .mside .mht { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .mside .mht b { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mside .mht small { font-size: 11px; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mside .sbody.mnav { padding: 8px 0 10px; display: flex; flex-direction: column; gap: 2px; }
-.mnav .mnr { flex: none; display: flex; align-items: center; gap: 9px; height: 32px; margin: 0 6px; padding: 0 10px; border-radius: 6px; font-size: 14px; white-space: nowrap; width: auto; }
-.mnav .mnr > svg { width: 14px; height: 14px; color: var(--mute); }
-.mnav .mnr:hover { background: var(--hover); }
-.mnav .mnr.on { background: var(--sel); }
-.mnav .mnr .mnt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.mnav .mnr .mnn { flex: none; font-size: 12px; color: var(--mute); }
-.mnav .mrel { padding: 12px 16px 4px; font-size: 11px; color: var(--mute); }
-.mside .mrm { flex: none; padding: 8px; border-top: 1px solid var(--line); }
-.mside .mrm button { width: 100%; height: 24px; padding: 0 8px; border-radius: 6px; font-size: 14px; color: var(--del); text-align: center; }
-.mside .mrm button:hover { background: color-mix(in srgb, var(--hover) 50%, transparent); }
-
-/* 仓库页（同电脑版 render_repos）：标题行 → 筛选 → 列表各隔 10；筛选与工作区条隔 8 */
-.mrepos { display: flex; flex-direction: column; gap: 10px; }
-.mrepos > h2 { margin: 0; }
-.mcnt { flex: none; height: 16px; min-width: 18px; padding: 0 6px; border-radius: 8px; background: var(--m-muted); color: var(--mute); font-size: 10.5px; line-height: 16px; font-weight: 500; text-align: center; }
-.mfilt { display: flex; flex-direction: column; gap: 8px; }
 .mchips { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .mchip { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 13px; border: 1px solid var(--line); font-size: 14px; }
 .mchip:hover { background: var(--m-second); }
 .mchip.on { border-color: var(--acc); background: color-mix(in srgb, var(--acc) 10%, transparent); color: var(--acc); }
-.mchip .mcn { font-size: 12px; color: var(--mute); }
-.mwbar { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 12px; border-radius: 7px; background: color-mix(in srgb, var(--m-second) 60%, transparent); font-size: 14px; }
-.mwbar b { flex: none; font-weight: 600; }
-.mwbar .sp { flex: 1; }
-.mwbar .btn.xs { border: 0; }
-.mwbar .btn.xs:hover { background: var(--hover); }
-.mwbar .btn.mdel { color: var(--del); }
 .whm { flex: none; width: 8px; height: 8px; border-radius: 2px; background: var(--mute); }
 .whm.s6 { width: 6px; height: 6px; }
 .whue0 { --hue: var(--whue0); } .whue1 { --hue: var(--whue1); } .whue2 { --hue: var(--whue2); }
@@ -77,22 +53,11 @@
 .mrow { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 0 8px 0 6px; border-radius: 6px; cursor: pointer; font-size: 14px; }
 .mrow:hover { background: var(--hover); }
 .mrow.msub { min-height: 38px; padding-left: 8px; }
-.msubs { margin: 0 0 4px 33px; padding-left: 8px; border-left: 1px solid var(--line); }
 .mexp { width: 18px; height: 18px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; color: var(--mute); }
 button.mexp:hover { background: var(--m-second); }
 .mexp svg { width: 12px; height: 12px; }
-.mrow > .mic { flex: none; width: 14px; height: 14px; color: var(--mute); }
-.mrow > .mic.open { color: var(--acc); }
 .mrow .mname { flex: 1 1 0; min-width: 120px; display: flex; flex-direction: column; }
-.mrow .mname .mnm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 500; line-height: 20px; }
-.mrow.msub .mname .mnm { font-weight: 400; }
-.mrow .mname .mpath { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px/16px var(--mono); color: var(--mute); }
-.mrow .mfold { flex: 0 2 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--mute); }
-.mrow .mchipsr { flex: 0 1 auto; min-width: 0; overflow: hidden; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 10px; padding: 2px 0; }
-.mrow .mopen { flex: none; width: 52px; display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--acc); }
-.mrow .mopen i { width: 6px; height: 6px; border-radius: 50%; background: var(--acc); }
 .mrow .mterm { flex: none; width: 60px; display: flex; }
-.mrow .mstate { flex: none; display: flex; align-items: center; gap: 10px; font-size: 12px; }
 .mrow .mbr { width: 130px; display: flex; align-items: center; gap: 4px; min-width: 0; }
 .mrow .mbr > svg { width: 12px; height: 12px; flex: none; color: var(--mute); }
 .mrow .mbr span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); color: color-mix(in srgb, var(--fg) 80%, transparent); }
@@ -106,50 +71,18 @@ button.mexp:hover { background: var(--m-second); }
 .mrow .mact .ib svg { width: 14px; height: 14px; }
 .mrow .mact .ib:disabled { opacity: .5; cursor: default; }
 .mrow .mact .ib:disabled:hover { background: none; }
-/* 工作区小标签（repo_chips）：20 高、左右 7、圆角 10、字 11、6 的色块，最宽 140；没有的是虚线框「+ 工作区」 */
-.mwtag { flex: none; display: inline-flex; align-items: center; gap: 4px; max-width: 140px; height: 20px; padding: 0 7px; border-radius: 10px; background: var(--m-second); font-size: 11px; color: var(--mute); }
-.mwtag .mwn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mwtag.add { gap: 3px; background: none; border: 1px dashed var(--line); }
-.mwtag.add svg { width: 12px; height: 12px; }
-.mwtag:disabled { opacity: .5; cursor: default; }
-/* 终端徽标（repo_rows 的 terms）：22 高、左右 8、隔 5、圆、描边；7 的状态点、12 的终端图标 */
-.mtb { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 11px; border: 1px solid var(--line); font-size: 12px; color: color-mix(in srgb, var(--fg) 80%, transparent); }
-.mtb:hover { background: var(--hover); }
-.mtb svg { width: 12px; height: 12px; }
 .tdot { flex: none; width: 7px; height: 7px; border-radius: 50%; box-sizing: border-box; }
 .tdot.run { background: var(--acc); }
 .tdot.quiet { background: color-mix(in srgb, var(--mute) 70%, transparent); }
 .tdot.idle { border: 1px solid var(--mute); }
 .tdot.unknown { border: 1px solid color-mix(in srgb, var(--mute) 50%, transparent); }
 .tdot.need { background: var(--warn); }
-/* 所属工作区的下拉（ws_menu）：最小宽 200，色块加名字，勾在右 */
-.pop.mwsm { min-width: 200px; padding: 4px; border-radius: 6px; z-index: 6; }
-.pop.mwsm h4 { margin: 4px 8px 4px; }
-.pop.mwsm .mi { height: 26px; gap: 8px; padding: 0 8px; border-radius: 6px; font-size: 14px; }
-.pop.mwsm .mi .mt { flex: 1; }
-.pop.mwsm .mi .tick { width: 14px; height: 14px; color: var(--acc-t); }
-.pop.mwsm .psep { margin: 4px 0; }
 @media (max-width: 1099px) {
   .mrow .mbr { width: 100px; }
 }
 @media (max-width: 760px) {
   .mrow .mact > * { visibility: visible; }
 }
-
-/* 工作区、仓库改名的小对话框（ui::ask_name、new_workspace_dialog）：420 宽，标签 14 号，说明 12 号 */
-.mwsd .mwl { font-size: 14px; color: var(--fg); margin-bottom: 8px; }
-.mwsd .mwhint { margin: 8px 0 0; font-size: 12px; color: var(--mute); }
-.mwsd .field { width: 100%; min-width: 0; }
-.mwsd .mpathrow { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 12px; color: var(--mute); }
-.mwsd .mpathrow span { flex: none; }
-.mwsd .mpathrow code { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left; font: 12px var(--mono); }
-.mwsd .mpathrow .ib { width: 20px; height: 20px; border-radius: 6px; }
-.mwsd .mpathrow .ib svg { width: 14px; height: 14px; }
-
-/* 首次没连上（render_offline）：卡片里居中，上下 44，Plug 24，「主机未连接」14 半粗，小号主按钮「连接」 */
-.moff { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 44px 0; color: var(--mute); }
-.moff > svg { width: 24px; height: 24px; }
-.moff b { font-size: 14px; font-weight: 600; color: var(--fg); }
 
 /* 主机上的目录浏览（同电脑版 browser.rs）：上下各块隔 12；列表高随窗口（140～340）、圆角 6、上下 4；
    行左右 12、上下 4、字 14；打开仓库时勾选框占 16 宽一格；下面一行说明 12 号、16～72 高可滚 */
@@ -191,9 +124,8 @@ button.mexp:hover { background: var(--m-second); }
    预览、说明 12 号，进度、错误 14 号；按钮在内容里，靠右隔 8 */
 .radd { display: flex; flex-direction: column; gap: 12px; }
 .rfield { display: flex; flex-direction: column; gap: 4px; }
-.rlab, .rhint, .rline { font-size: 12px; line-height: 1.618; color: var(--mute); }
+.rlab, .rline { font-size: 12px; line-height: 1.618; color: var(--mute); }
 .rlab > span { margin-left: 8px; }
-.rhint { display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
 .rline { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .rline.bad, .rstatus.bad { color: var(--del); }
 .rstatus { margin: 0; font-size: 14px; line-height: 1.618; color: var(--mute); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -205,16 +137,12 @@ button.mexp:hover { background: var(--m-second); }
 /* 空主机：下一步（同电脑版 render_next_steps）：「下一步」12 号半粗，和卡片隔 8；卡片至少 190 宽、内边距 16、圆角 12，
    主卡（打开仓库）描主色 55%、铺 7%；38 见方圆角 10 的底块里 20 的图标，下面空 12；下面主目录里找到的仓库 */
 .mnext { display: flex; flex-direction: column; gap: 14px; }
-.mnext .mnc { display: flex; flex-direction: column; gap: 8px; }
 .mnext h4 { margin: 0; font-size: 12px; color: var(--mute); font-weight: 600; }
 .mcards { display: flex; flex-wrap: wrap; gap: 12px; }
 .mcard { flex: 1 1 0; min-width: 190px; display: block; padding: 16px; border: 1px solid var(--line); border-radius: 12px; text-align: left; background: var(--side); }
 .mcard:hover { border-color: var(--acc); }
 .mcard.main { border-color: color-mix(in srgb, var(--acc) 55%, transparent); background: color-mix(in srgb, var(--acc) 7%, transparent); }
 .mcard.main:hover { border-color: var(--acc); }
-.mcard .mci { width: 38px; height: 38px; margin-bottom: 12px; border-radius: 10px; display: flex; align-items: center; justify-content: center; background: var(--m-second); color: var(--fg); }
-.mcard.main .mci { background: var(--acc); color: #fff; }
-.mcard .mci svg { width: 20px; height: 20px; }
 .mcard b { display: block; margin-bottom: 4px; font-size: 14px; font-weight: 600; }
 .mcard span { display: block; font-size: 12px; color: var(--mute); }
 .mfound { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
@@ -458,12 +386,6 @@ button.mexp:hover { background: var(--m-second); }
 .mdae-foot { padding: 9px 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--mute); white-space: normal; }
 /* 连接页的卡片还用这几个 */
 .mpg .dcard { border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
-.mpg .drow { display: flex; align-items: center; gap: 14px; padding: 12px 14px; border-top: 1px solid var(--line); }
-.mpg .drow:first-child { border-top: 0; }
-.mpg .drow.col { flex-direction: column; align-items: stretch; gap: 8px; }
-.mpg .dmain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.mpg .dmain b { font-weight: 500; font-size: 13.5px; } .mpg .dmain small { font-size: 12px; color: var(--mute); line-height: 1.5; }
-.mpg .dmain small.bad { color: var(--del); } .mpg .dmain small.warn { color: var(--warn); } .mpg .dmain small.ok { color: var(--ok); }
 
 /* 网页（同电脑版 web_page.rs）：标题、设置卡、「已登录的浏览器」、列表各隔 16；「此版本未包含网页」距卡片 6；
    端口框 110、外部地址 260；地址等宽、和复制隔 4；浏览器名截断，下一行一律次要色 */
@@ -500,34 +422,12 @@ button.mexp:hover { background: var(--m-second); }
 .cform .dfield + .dfield { margin-top: 0; }
 .cform .field { min-width: 0; width: 100%; }
 .cfrow { display: flex; gap: 10px; } .cfrow .cfgrow { flex: 1; min-width: 0; } .cform .cport { width: 100px; }
-.cfsecret { display: flex; align-items: flex-end; gap: 8px; } .cfsecret .dfield { flex: 1; min-width: 0; }
-.cfnote { margin: -4px 0 0; font-size: 12.5px; } .cfnote.bad { color: var(--del); }
-.cfnote .lnk { margin-left: 8px; }
 .lnk { border: 0; background: none; padding: 0; color: var(--acc); cursor: pointer; font: inherit; }
 .lnk:hover { text-decoration: underline; }
-.cfadv { border-top: 1px solid var(--line); padding-top: 10px; }
-.cfadv summary { cursor: pointer; font-size: 13px; color: var(--mute); }
-.cfadv > :not(summary), .cform .cfadv > .dfield { margin-top: 12px; }
-.cfadv .chk { display: flex; align-items: center; gap: 8px; }
-.cfroute { margin: 0; font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
 .cform .dbtns.left { justify-content: flex-start; margin-top: 4px; flex-wrap: wrap; }
-.cstate { display: flex; align-items: center; gap: 8px; }
 .cdot { width: 8px; height: 8px; border-radius: 50%; background: var(--mute); flex: none; }
 .cdot.ok { background: var(--ok); } .cdot.bad { background: var(--del); } .cdot.wait { background: var(--warn); } .cdot.off { background: var(--line2); }
-.cgit { display: flex; flex-direction: column; gap: 6px; } .cgit small.warn { color: var(--warn); font-size: 12px; line-height: 1.5; }
-.ctraw { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.ctraw code { flex: 1; min-width: 0; padding: 4px 8px; border-radius: 6px; background: var(--hover); font: 11.5px var(--mono); white-space: pre-wrap; word-break: break-all; }
-.cremove { align-self: flex-start; margin-left: 2px; font-size: 13px; color: var(--del); }
-.ctintro { margin: 0 0 12px; font-size: 12.5px; word-break: break-all; }
-.ctlist { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; max-height: 440px; overflow: auto; }
-.ctrow { display: grid; grid-template-columns: 150px auto minmax(0, 1fr); gap: 10px; padding: 10px 12px; border-top: 1px solid var(--line); font-size: 13px; align-items: start; }
-.ctrow:first-child { border-top: 0; }
-.ctname { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ctstate { font-size: 12px; color: var(--mute); white-space: nowrap; }
-.ctrow.ok .ctstate { color: var(--ok); } .ctrow.bad .ctstate { color: var(--del); } .ctrow.note .ctstate { color: var(--warn); }
-.cttext { display: flex; flex-direction: column; gap: 4px; min-width: 0; word-break: break-word; }
-.cttext small { color: var(--mute); font-size: 12px; }
-@media (max-width: 760px) { .cgrid { grid-template-columns: minmax(0, 1fr); } .ctrow { grid-template-columns: minmax(0, 1fr) auto; } .ctrow .cttext { grid-column: 1 / -1; } }
+@media (max-width: 760px) { .cgrid { grid-template-columns: minmax(0, 1fr); } }
 
 /* 手机（同电脑版「设置 → 手机」） */
 .mphones { max-width: 760px; }
@@ -595,9 +495,3 @@ button.mexp:hover { background: var(--m-second); }
 
 .pacts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .pacts .btn svg { width: 14px; height: 14px; }
-.drow.dlive { gap: 8px; padding: 10px 14px; font-size: 12.5px; }
-.drow.dlive .dst { flex: none; color: var(--mute); } .drow.dlive .dst.ok { color: var(--ok); }
-.drow.dlive .dfacts { flex: 1; min-width: 0; color: var(--mute); }
-.drow.dnote { font-size: 12.5px; color: var(--mute); }
-
-.drow.dlive .btn.sm svg { width: 13px; height: 13px; }

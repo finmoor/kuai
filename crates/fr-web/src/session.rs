@@ -4,8 +4,7 @@
 use anyhow::{Result, anyhow};
 use fr_core::agent;
 use fr_core::i18n::tr;
-use fr_core::preset::{self, Preset};
-use fr_core::program::Program;
+use fr_core::preset;
 use fr_core::protocol::{TermLaunch, TermOpen, method as m};
 use fr_core::session_name::split_key;
 use fr_core::task;
@@ -27,22 +26,12 @@ pub struct HandoffChoice {
     pub preset: String,
 }
 
-/// 预设开成对话时叫什么：内置、认得的程序写程序名，别的写预设名。
-fn program_name(preset: &Preset) -> String {
-    let builtin =
-        || (preset::builtins().iter()).any(|own| own.id == preset.id && own.name == preset.name);
-    match preset.chat_program() {
-        Some(program) if program != Program::ACP && builtin() => program.label("").to_string(),
-        _ => preset.name.clone(),
-    }
-}
-
 /// 能接手的预设：能开成对话的、没隐藏的，按排的先后。
 pub fn handoff_choices(board: &Board) -> Vec<HandoffChoice> {
     (preset::resolved(board.store()).into_iter())
         .filter(|preset| preset.shown && preset.chat_program().is_some())
         .map(|preset| HandoffChoice {
-            name: program_name(&preset),
+            name: preset.shown_name(true),
             icon: icon_view(&preset.icon, preset.hue),
             id: preset.id.clone(),
             preset: preset.name,

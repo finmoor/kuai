@@ -2,10 +2,11 @@
 // 固定、收起存在浏览器里（按主机分开），同电脑版存在本机设置里。
 import { signal } from "@preact/signals";
 import { end_texts } from "./core/fr_web";
+import { upload as uploadFiles } from "./attach";
 import { gitUrl } from "./gitState";
 import { t } from "./i18n";
 import { BROWSER_KEYS, pastePaths, termTools } from "./Term";
-import { call, connection, core, go, groups, narrow, route, sessionActions, sideHidden, termSize, via, type SessionGroup, type SessionRow } from "./state";
+import { call, core, go, groups, narrow, route, sessionActions, sideHidden, termSize, via, type SessionGroup, type SessionRow } from "./state";
 import { attempt, confirm, fail, input, reason, type MenuEntry } from "./ui";
 
 // ---------- 固定、收起 ----------
@@ -169,8 +170,6 @@ export function sendFiles(row: SessionRow): void {
 /** 对话会话的输入框登记的「附上文件」（会话 id → 附上）。 */
 export const chatAttach = new Map<string, (files: File[]) => void>();
 
-const CHUNK = 1 << 20;
-
 async function upload(row: SessionRow, files: File[]): Promise<void> {
   if (files.length === 0) return;
   if (row.chat) {
@@ -179,26 +178,12 @@ async function upload(row: SessionRow, files: File[]): Promise<void> {
   }
   if (row.side.badge === "exited") return fail(t("终端未运行，无法发送。"));
   if (row.state === "asleep") return fail(t("会话已休眠，请先点击「继续」。"));
-  const live = connection();
-  if (!live) return;
-  const paths: string[] = [];
-  for (const file of files) {
-    let id = "";
-    let at = 0;
-    try {
-      do {
-        const chunk = new Uint8Array(await file.slice(at, at + CHUNK).arrayBuffer());
-        at += chunk.length;
-        const done = at >= file.size;
-        const reply = await live.call<{ upload: string; path?: string }>("fs.upload", id ? { upload: id, done } : { name: file.name, done }, chunk);
-        id = done ? "" : reply.upload;
-        if (done && reply.path) paths.push(reply.path);
-      } while (at < file.size);
-    } catch (err) {
-      if (id) void call("fs.upload", { upload: id, abort: true }).catch(() => undefined);
-      fail(reason(err));
-      return;
-    }
+  let paths: string[];
+  try {
+    paths = await uploadFiles(files);
+  } catch (err) {
+    fail(reason(err));
+    return;
   }
   if (!pastePaths(row.id, paths)) fail(t("会话已休眠，未粘贴文件路径。"));
 }

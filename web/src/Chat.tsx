@@ -4,13 +4,13 @@ import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type {
   AskView,
-  Attached,
   ChatInfo,
   ChatRow,
   ChatSettings,
   ChoiceView,
 } from "./chat-types";
 import { Diff, Markdown, Row, type RowActions } from "./ChatRows";
+import { AttachStrip, dropDraft, fromImages, prepare, toDrafts, Zoom, type Draft } from "./attach";
 import { Chat } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -18,6 +18,7 @@ import { askLinks, linkEvent } from "./chatLinks";
 import { chatFill, removeNotes } from "./gitNotes";
 import { ContextChip, ModeChip, ModelChip } from "./chatPick";
 import { setChatIdle, stamped } from "./chatPrefs";
+import { chatAttach } from "./sessionMenu";
 import { TokenMenuView, useTokenMenu } from "./tokenMenu";
 import { canHandOff, handoffMenu } from "./Head";
 import { resetLabel } from "./Shell";
@@ -144,7 +145,7 @@ export function ChatPane(props: { source: ChatSource }) {
   const onLink = (event: MouseEvent) => linkEvent(chat, event, alive, bump);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [zoom, setZoom] = useState<string | null>(null);
-  const [draft, setDraft] = useState<{ text: string; images: Attached[] } | null>(null);
+  const [draft, setDraft] = useState<{ text: string; images: Draft[] } | null>(null);
   // Git 页「批注」填进来的：放进输入框，发出去以后清掉那几条批注（同电脑版）
   const noted = useRef<{ repo: string; ids: number[] } | null>(null);
   /** 发出去、还没确认收下的那几条批注 */
@@ -223,12 +224,14 @@ export function ChatPane(props: { source: ChatSource }) {
         (back) =>
           setDraft({
             text: back.text,
-            images: (back.images ?? []).map((image) => ({
-              mime: image.mime,
-              data: image.data,
-              name: image.name ?? "",
-              url: `data:${image.mime};base64,${image.data}`,
-            })),
+            images: fromImages(
+              (back.images ?? []).map((image) => ({
+                mime: image.mime,
+                data: image.data,
+                name: image.name ?? "",
+                url: `data:${image.mime};base64,${image.data}`,
+              })),
+            ),
           }),
         (err) => fail(tf("撤回失败：{err}", { err: reason(err) })),
       );
@@ -244,6 +247,18 @@ export function ChatPane(props: { source: ChatSource }) {
       <div
         class="chat"
         ref={scroller}
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={(event) => {
+          // 文件拖到整个对话页都算附上（同电脑版）
+          event.preventDefault();
+          if (id && event.dataTransfer?.files.length) chatAttach.get(id)?.(Array.from(event.dataTransfer.files));
+        }}
+        onMouseUp={(event) => {
+          // 点对话里的空白处：焦点交给输入框（选着字、点在链接按钮上的不算）
+          const target = event.target as HTMLElement;
+          if (event.button !== 0 || target.closest("a,button,input,textarea,select,[tabindex]") || String(getSelection() ?? "")) return;
+          if (id) composerFocus.get(id)?.();
+        }}
         onClick={onLink}
         onAuxClick={(event) => event.button === 1 && onLink(event)}
         onContextMenu={onLink}
@@ -340,6 +355,7 @@ export function ChatPane(props: { source: ChatSource }) {
           info={info}
           ask={ask}
           draft={draft}
+          onZoom={setZoom}
           onDraftTaken={() => setDraft(null)}
           noted={noted.current?.ids.length ?? 0}
           actions={actions}
@@ -360,24 +376,9 @@ export function ChatPane(props: { source: ChatSource }) {
           }}
         />
       )}
-      {zoom && <ZoomKeys onClose={() => setZoom(null)} />}
-      {zoom && (
-        <div class="zoom" onClick={() => setZoom(null)}>
-          <img src={zoom} alt="" />
-        </div>
-      )}
+      {zoom && <Zoom url={zoom} onClose={() => setZoom(null)} />}
     </>
   );
-}
-
-/** 看大图时按 Esc 关掉。 */
-function ZoomKeys(props: { onClose: () => void }) {
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => event.key === "Escape" && props.onClose();
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, []);
-  return null;
 }
 
 /** 额度用到这么多（%）时在输入框上方提示（同电脑版 `USAGE_WARN`） */
@@ -471,7 +472,7 @@ function AskPanel(props: {
           <div class="akt">{kind.title}</div>
           {(kind.what || kind.files.length > 0) && (
             <div class="akw">
-              {kind.what && <pre class={`cmd ${kind.shell ? "sh" : ""}`}>{kind.what}</pre>}
+              {kind.what && <pre class="cmd">{kind.what}</pre>}
               {kind.files.length > 0 && (
                 <div class="akd">
                   <Diff lines={kind.files.flatMap((file) => file.lines)} more={kind.files.reduce((sum, file) => sum + file.more, 0)} />
@@ -552,53 +553,14 @@ function typedAnswers(typed: string, n: number): string[] | null {
 
 // ---------- 输入框 ----------
 
-const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
-/** 一张图最大这么多（base64 以后还要大三分之一，一条消息不能太大） */
-const IMAGE_MAX = 8 * 1024 * 1024;
-
-export function readImage(file: File): Promise<Attached | null> {
-  if (!IMAGE_TYPES.includes(file.type) || file.size > IMAGE_MAX) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const url = String(reader.result);
-      resolve({ mime: file.type, name: file.name, data: url.slice(url.indexOf(",") + 1), url });
-    };
-    reader.onerror = () => resolve(null);
-    reader.readAsDataURL(file);
-  });
-}
-
-/** 把选的、贴的、拖来的文件里的图读出来；不是图、太大的提示一句。 */
-export async function readImages(files: Iterable<File>): Promise<Attached[]> {
-  const list = Array.from(files);
-  const read = await Promise.all(list.map(readImage));
-  const images = read.filter((image): image is Attached => image != null);
-  if (images.length < list.length) fail(t("仅支持 8 MB 以内的 PNG、JPEG、GIF、WebP 图片。"));
-  return images;
-}
-
-export function Thumbs(props: { images: Attached[]; onRemove: (index: number) => void }) {
-  if (props.images.length === 0) return null;
-  return (
-    <div class="thumbs">
-      {props.images.map((image, index) => (
-        <span key={index} class="pic" title={image.name}>
-          <img src={image.url} alt={image.name} />
-          <button title={t("移除")} onClick={() => props.onRemove(index)}>
-            <Icon name="x" />
-          </button>
-        </span>
-      ))}
-    </div>
-  );
-}
+/** 各会话输入框的「拿焦点」（点对话空白处、在对话里开始打字时用）。 */
+const composerFocus = new Map<string, () => void>();
 
 /** 各会话没发的草稿（切走再回来还在；页面开着时有效）。 */
-const drafts = new Map<string, { text: string; images: Attached[] }>();
+const drafts = new Map<string, { text: string; images: Draft[] }>();
 
-function keepDraft(session: string, change: Partial<{ text: string; images: Attached[] }>): void {
-  const next = { text: "", images: [] as Attached[], ...drafts.get(session), ...change };
+function keepDraft(session: string, change: Partial<{ text: string; images: Draft[] }>): void {
+  const next = { text: "", images: [] as Draft[], ...drafts.get(session), ...change };
   if (!next.text && next.images.length === 0) drafts.delete(session);
   else drafts.set(session, next);
 }
@@ -609,7 +571,8 @@ function Composer(props: {
   chat: Chat;
   info: ChatInfo;
   ask: AskView | null;
-  draft: { text: string; images: Attached[] } | null;
+  draft: { text: string; images: Draft[] } | null;
+  onZoom: (url: string) => void;
   onDraftTaken: () => void;
   onSent: (text: string) => void;
   /** 主机收下了（批注这时才删） */
@@ -623,14 +586,14 @@ function Composer(props: {
   const { session, info, ask } = props;
   // 草稿按会话留着（同电脑版）：切走再回来还在
   const [text, setTextNow] = useState(() => drafts.get(session)?.text ?? "");
-  const [images, setImagesNow] = useState<Attached[]>(() => drafts.get(session)?.images ?? []);
+  const [images, setImagesNow] = useState<Draft[]>(() => drafts.get(session)?.images ?? []);
   const setText = (next: string | ((now: string) => string)) =>
     setTextNow((now) => {
       const value = typeof next === "function" ? next(now) : next;
       keepDraft(session, { text: value });
       return value;
     });
-  const setImages = (next: Attached[] | ((now: Attached[]) => Attached[])) =>
+  const setImages = (next: Draft[] | ((now: Draft[]) => Draft[])) =>
     setImagesNow((now) => {
       const value = typeof next === "function" ? next(now) : next;
       keepDraft(session, { images: value });
@@ -660,6 +623,22 @@ function Composer(props: {
   }, [text]);
 
   useEffect(() => area.current?.focus(), [session]);
+  useEffect(() => {
+    composerFocus.set(session, () => area.current?.focus());
+    // 焦点不在输入框、也不在别的能输入的地方时开始打字：第一个字就进输入框（同电脑版）
+    const key = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.key.length !== 1 || event.isComposing) return;
+      const now = document.activeElement as HTMLElement | null;
+      if (now && now !== document.body && (now.closest("input,textarea,select,[contenteditable],.term,.dim,.pop") || !now.closest(".chat"))) return;
+      if (document.querySelector(".dim")) return;
+      area.current?.focus();
+    };
+    window.addEventListener("keydown", key, true);
+    return () => {
+      composerFocus.delete(session);
+      window.removeEventListener("keydown", key, true);
+    };
+  }, [session]);
 
   // 确认、计划在等回答时，写的字是拒绝的原因
   const denies =
@@ -756,11 +735,9 @@ function Composer(props: {
     props.onSent(said);
     setText("");
     setImages([]);
-    call("chat.send", stamped({
-      id: session,
-      text: said,
-      images: sent.map(({ mime, data, name }) => ({ mime, data, name })),
-    }))
+    // 图片以外的附件先传上去，话后面接上路径（同电脑版）
+    prepare(sent, said, true)
+      .then((ready) => call("chat.send", stamped({ id: session, text: ready.text, images: ready.images })))
       .then(() => props.onDelivered())
       .catch((err) => {
         props.chat.set_pending(undefined);
@@ -774,10 +751,15 @@ function Composer(props: {
   };
   const [notice, setNotice] = useState("");
 
-  const add = async (list: Iterable<File>) => {
-    const more = await readImages(list);
+  const add = (list: Iterable<File>) => {
+    const more = toDrafts(list);
     if (more.length > 0) setImages((now) => [...now, ...more]);
   };
+  // 会话菜单「发送文件」、拖到整个对话页的文件交给这里
+  useEffect(() => {
+    chatAttach.set(session, add);
+    return () => void chatAttach.delete(session);
+  }, [session]);
 
   const settings = JSON.parse(props.chat.settings()) as ChatSettings;
   const has = text.trim() !== "" || images.length > 0;
@@ -799,12 +781,20 @@ function Composer(props: {
         onDragOver={(event) => event.preventDefault()}
         onDrop={(event) => {
           event.preventDefault();
-          if (event.dataTransfer?.files.length) void add(event.dataTransfer.files);
+          event.stopPropagation();
+          if (event.dataTransfer?.files.length) add(event.dataTransfer.files);
         }}
       >
         {menu.menu && <TokenMenuView menu={menu.menu} onHover={menu.hover} onPick={take} />}
         {ask && <AskPanel key={ask.id} ask={ask} picks={picked} onPick={pick} actions={props.actions} />}
-        <Thumbs images={images} onRemove={(index) => setImages(images.filter((_, at) => at !== index))} />
+        <AttachStrip
+          drafts={images}
+          onOpen={props.onZoom}
+          onRemove={(index) => {
+            dropDraft(images[index]);
+            setImages(images.filter((_, at) => at !== index));
+          }}
+        />
         <textarea
           ref={area}
           rows={2}
@@ -820,7 +810,7 @@ function Composer(props: {
             const pasted = Array.from(event.clipboardData?.files ?? []);
             if (pasted.length > 0) {
               event.preventDefault();
-              void add(pasted);
+              add(pasted);
             }
           }}
           onKeyDown={(event) => {
@@ -855,11 +845,10 @@ function Composer(props: {
           <input
             ref={picker}
             type="file"
-            accept={IMAGE_TYPES.join(",")}
             multiple
             hidden
             onChange={(event) => {
-              if (event.currentTarget.files) void add(event.currentTarget.files);
+              if (event.currentTarget.files) add(event.currentTarget.files);
               event.currentTarget.value = "";
             }}
           />

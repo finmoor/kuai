@@ -23,7 +23,6 @@ input.field::placeholder { color: var(--dim); }
 /* 左栏：状态的几种颜色、仓库的色块 */
 .st.bad { color: var(--del); }
 .st.new { color: var(--acc-t); }
-.rr .cv2 { width: 16px; height: 16px; color: var(--mute); }
 .av.hue0 { background: rgba(244,114,128,.18); color: #f87185; }
 .av.hue1 { background: rgba(96,165,250,.18); color: #60a5fa; }
 .av.hue2 { background: rgba(167,139,250,.18); color: #a78bfa; }

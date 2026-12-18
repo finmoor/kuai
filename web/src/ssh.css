@@ -151,7 +151,7 @@
 .sfpath .l { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--fg); }
 .sfpath2 { display: flex; padding: 0 8px 8px; }
 .sfl { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; position: relative; outline: none; }
-.sfl.dim > .sfr { opacity: .6; }
+.sfl.sfl-wait > .sfr { opacity: .6; }
 .sfr { display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 8px; border-radius: 8px; font-size: 13.5px; white-space: nowrap; user-select: none; cursor: pointer; }
 .sfr:not(.on):hover { background: var(--hover); }
 .sfr.on { background: var(--sel); }
@@ -218,17 +218,7 @@
 .trw .c1 .tx { overflow: hidden; text-overflow: ellipsis; }
 .trw.h .c1 { font-weight: 400; }
 .trw .c2 { width: 90px; flex: none; color: var(--mute); }
-.trw .c3 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 12.5px var(--mono); color: var(--mute); }
-.trw .c3 b { color: var(--fg); font-weight: 400; }
-.trw .c4 { width: 150px; flex: none; font-size: 12.5px; color: var(--mute); display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
-.trw .c4 .tx { overflow: hidden; text-overflow: ellipsis; }
-.trw .c4.ok { color: var(--ok); } .trw .c4.bad { color: var(--del); }
-.trw .c5 { flex: none; }
-.trw .c6 { width: 120px; flex: none; }
-.trw .c7 { flex: none; display: inline-flex; align-items: center; gap: 4px; min-width: 190px; justify-content: flex-end; }
 .trw.empty2 { color: var(--dim); justify-content: center; }
-.trw.ed { display: block; padding: 14px; background: var(--side); }
-.trw.ed:last-child { border-radius: 0 0 12px 12px; }
 .frm { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; }
 .frm label, .frm .lab { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--mute); }
 .frm .field { min-width: 0; width: 170px; height: 32px; color: var(--fg); }
@@ -258,9 +248,6 @@
   .trw { flex-wrap: wrap; gap: 6px 12px; padding: 8px 12px; }
   .trw.h { display: none; }
   .trw .c1 { width: auto; flex: 1; }
-  .trw .c3 { flex-basis: 100%; order: 5; }
-  .trw .c4 { width: auto; }
-  .trw .c7 { min-width: 0; }
   .grow .gl { width: 100%; }
 }
 

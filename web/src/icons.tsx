@@ -163,7 +163,11 @@ const LOGOS: Record<string, [string, string]> = {
 /** 程序的标志；不是标志的名字画线条图标（预设的图标：`play`、`terminal`、`sparkles` 这些）。 */
 export function Logo(props: { name: string; class?: string }) {
   const logo = LOGOS[props.name];
-  if (!logo) return <Icon name={GLYPH[props.name] ?? props.name} class={props.class} />;
+  // 认不出的名字画成三角（同电脑版 `presets::icon`）
+  if (!logo) {
+    const glyph = GLYPH[props.name] ?? props.name;
+    return <Icon name={glyph in PATHS ? glyph : "play"} class={props.class} />;
+  }
   return <svg viewBox={logo[0]} class={`logo ${props.class ?? ""}`} aria-hidden="true" dangerouslySetInnerHTML={{ __html: logo[1] }} />;
 }
 
