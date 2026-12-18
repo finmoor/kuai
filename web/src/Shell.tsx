@@ -571,7 +571,7 @@ function ThinBar(props: { used: number | null }) {
 /** 收起时一行里的一个数：没有这一档、还在读写「—」。 */
 function QuotaNumber(props: { used: number | null; dim?: boolean }) {
   const { used } = props;
-  return <span class={`qnum ${used === null ? "" : quotaTone(used)} ${props.dim ? "dim" : ""}`}>{used === null ? "—" : `${used}%`}</span>;
+  return <span class={`qnum ${used === null ? "" : quotaTone(used)} ${props.dim ? "qdim" : ""}`}>{used === null ? "—" : `${used}%`}</span>;
 }
 
 /** 左栏底部：这台主机上各个订阅已用多少（同电脑版 `QuotaPanel`）。没有能查额度的程序、没登录的不显示。 */
@@ -838,7 +838,7 @@ function Main(props: { at: Route; me: Me }) {
       );
     }
     case "new":
-      return <NewPage key={at.dir ?? ""} dir={at.dir} />;
+      return <NewPage dir={at.dir} />;
     case "tasks":
       return <TasksPage task={at.task} run={at.run} edit={at.edit} from={at.from} repo={at.repo} host={props.me.host} />;
     case "archive":

@@ -141,7 +141,7 @@ function Card(props: { row: SessionRow; floating: boolean }) {
       };
     } else if (summary.changes > 0) change = { label: t("改动"), end: tf("{n} 个文件", { n: summary.changes }) };
     else if (summary.ahead > 0) change = { label: t("未推送"), end: tf("{n} 个提交", { n: summary.ahead }) };
-    else change = { label: t("改动"), end: <span class="dim">{t("无")}</span> };
+    else change = { label: t("改动"), end: <span class="nil">{t("无")}</span> };
   }
   // 此仓库的会话：照左栏的先后（固定的在前），连正在看的一起列；只有它自己时不列
   const rows = (() => {

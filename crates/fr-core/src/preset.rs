@@ -128,6 +128,22 @@ impl Preset {
         Some(acp.unwrap_or(Program::ACP))
     }
 
+    /// 弹层、按钮上写的程序名：开成对话时内置的那几家写程序的名字（Kuai 驱动的会话不叫「Claude Code」），
+    /// 自己起了名字的、表里没有的 ACP 程序照写预设名。
+    pub fn shown_name(&self, chat: bool) -> String {
+        let builtin = || {
+            builtins()
+                .iter()
+                .any(|own| own.id == self.id && own.name == self.name)
+        };
+        match self.chat_program() {
+            Some(program) if chat && program != Program::ACP && builtin() => {
+                program.label("").to_string()
+            }
+            _ => self.name.clone(),
+        }
+    }
+
     /// 开对话会话时交给 kuaid 的命令：走 ACP 的是 ACP 命令（空着的照表拼：程序那个词连同前面的环境变量，
     /// 加表里的参数），别的是整条预设命令（kuaid 只用其中的程序、前面设的环境变量，终端界面的参数不带）。
     pub fn chat_command(&self) -> String {

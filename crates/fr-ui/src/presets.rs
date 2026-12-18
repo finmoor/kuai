@@ -1472,21 +1472,9 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
     });
 }
 
-/// 弹层、按钮上写的程序名：开成对话时内置的那几家写程序的名字（Kuai 驱动的会话不叫「Claude Code」），
-/// 自己起了名字的照写。
+/// 弹层、按钮上写的程序名（[`Preset::shown_name`]）。
 pub fn program_name(preset: &Preset, chat: bool) -> String {
-    let builtin = || {
-        builtins()
-            .iter()
-            .any(|own| own.id == preset.id && own.name == preset.name)
-    };
-    match preset.chat_program() {
-        // 表里没有的 ACP 程序没有自己的名字：写预设的名字
-        Some(program) if chat && program != Program::ACP && builtin() => {
-            program.label("").to_string()
-        }
-        _ => preset.name.clone(),
-    }
+    preset.shown_name(chat)
 }
 
 /// 模型能选的思考深度：和手机版共用。

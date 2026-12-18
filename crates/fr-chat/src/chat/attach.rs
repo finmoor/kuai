@@ -203,17 +203,7 @@ pub async fn upload(
     Ok(paths)
 }
 
-/// 话后面接上文件的路径（一行一个）。
-pub fn with_paths(text: &str, paths: &[String]) -> String {
-    if paths.is_empty() {
-        return text.to_string();
-    }
-    let list = paths.join("\n");
-    match text.trim().is_empty() {
-        true => list,
-        false => format!("{}\n\n{list}", text.trim_end()),
-    }
-}
+pub use fr_core::agent::with_paths;
 
 /// 输入框上方附着的一排（第六版 `.atts`）：图片是缩略图（点了看大图），别的是文件名；右上角的 ×
 /// 去掉它。
@@ -339,14 +329,7 @@ pub fn zoom(
 #[cfg(test)]
 mod tests {
     // 不整个引进来：界面库里也有一个叫 test 的属性宏，会顶掉标准的 #[test]
-    use super::{image_payload, with_paths};
-
-    #[test]
-    fn 文件路径接在话后面() {
-        assert_eq!(with_paths("看看", &[]), "看看");
-        assert_eq!(with_paths("看看 ", &["/a.log".into()]), "看看\n\n/a.log");
-        assert_eq!(with_paths("", &["/a".into(), "/b".into()]), "/a\n/b");
-    }
+    use super::image_payload;
 
     #[test]
     fn 图片的类型() {

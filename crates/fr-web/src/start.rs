@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::board::{Board, RepoView, Tool, tool_named};
-use crate::chat::{ModeView, ModelView, mode_view, model_view};
+use crate::chat::{CommandView, ModeView, ModelView, TierRow, mode_view, model_view, tier_rows};
+use crate::presets::{IconView, icon_view};
 
 /// 新建页的选项。上次选的由界面记在浏览器里。
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -44,6 +45,11 @@ pub struct PresetView {
     pub chat: bool,
     /// 开成终端时能选模型、思考深度
     pub term_model: bool,
+    /// 预设的图标；`chat_icon`：开成对话时画的（程序表里有图标的画程序的）
+    pub icon: IconView,
+    pub chat_icon: IconView,
+    /// 开成对话时写的名字（[`Preset::shown_name`]）
+    pub chat_name: String,
 }
 
 /// 能选的模型。
@@ -55,6 +61,12 @@ pub struct ModelChoices {
     /// 能选的权限模式（开对话、程序能切的有两种以上时）；`mode`：没选时用的
     pub modes: Vec<ModeView>,
     pub mode: String,
+    /// 各模型的速度一节（模型编号 → 行）；程序的模型都没有速度档时是空的
+    pub tier_rows: std::collections::BTreeMap<String, Vec<TierRow>>,
+    /// 程序设置里的速度档：没选速度时用它
+    pub tier: String,
+    /// `/` 命令和 `$` 技能（开对话时）
+    pub commands: Vec<CommandView>,
 }
 
 /// 「开始」。
@@ -71,6 +83,9 @@ pub struct NewRequest {
     /// 权限模式（对话）；空着是 [`ModelChoices::mode`]
     #[serde(default)]
     pub mode: String,
+    /// 速度档（对话）；空着用程序设置里的
+    #[serde(default)]
+    pub tier: String,
     /// 第一句话（可以空）
     #[serde(default)]
     pub text: String,
@@ -153,13 +168,7 @@ pub fn new_form(board: &Board) -> NewForm {
     let store = board.store();
     let presets: Vec<PresetView> = listed(preset::resolved(store))
         .iter()
-        .map(|preset| PresetView {
-            id: preset.id.clone(),
-            name: preset.name.clone(),
-            tool: tool_named(&preset::program_of(&preset.run())).unwrap_or(Tool::Command),
-            chat: preset.chat_program().is_some(),
-            term_model: term_takes_model(Program::with_args(&preset.run())),
-        })
+        .map(preset_view)
         .collect();
     let default = match presets
         .iter()
@@ -239,6 +248,18 @@ pub fn models_from(board: &Board, preset: &str, chat: bool, result: Value) -> Re
             .ok_or_else(|| anyhow!(tr("此程序只能在终端中运行").to_string()))?;
         let caps: agent::Caps = serde_json::from_value(result)?;
         let models: Vec<ModelView> = caps.models.iter().map(model_view).collect();
+        let tier_rows = (caps.models.iter())
+            .map(|model| (model.id.clone(), tier_rows(&caps.models, Some(model))))
+            .filter(|(_, rows)| !rows.is_empty())
+            .collect();
+        let commands = (caps.commands.iter())
+            .map(|command| CommandView {
+                name: command.name.clone(),
+                detail: command.detail.clone(),
+                hint: command.hint.clone(),
+                skill: command.skill,
+            })
+            .collect();
         let efforts = (models.iter())
             .find(|model| model.default)
             .or(models.first())
@@ -257,6 +278,9 @@ pub fn models_from(board: &Board, preset: &str, chat: bool, result: Value) -> Re
             efforts,
             modes,
             mode,
+            tier_rows,
+            tier: caps.tier,
+            commands,
         });
     }
     let program =
@@ -325,6 +349,7 @@ pub fn start(
             model: request.model.clone(),
             effort: request.effort.clone(),
             mode: request.mode.clone(),
+            tier: request.tier.clone(),
             text,
             images: request.images.clone(),
             ..agent::Open::default()
@@ -387,12 +412,21 @@ pub struct TermChoices {
 }
 
 fn preset_view(preset: &Preset) -> PresetView {
+    let agent = preset.chat_program();
     PresetView {
         id: preset.id.clone(),
         name: preset.name.clone(),
         tool: tool_named(&preset::program_of(&preset.run())).unwrap_or(Tool::Command),
-        chat: preset.chat_program().is_some(),
+        chat: agent.is_some(),
         term_model: term_takes_model(Program::with_args(&preset.run())),
+        icon: icon_view(&preset.icon, preset.hue),
+        chat_icon: match agent {
+            Some(agent) if agent.logo.is_some() || preset.icon.is_empty() => {
+                icon_view(agent.logo.unwrap_or("bot"), None)
+            }
+            _ => icon_view(&preset.icon, preset.hue),
+        },
+        chat_name: preset.shown_name(true),
     }
 }
 

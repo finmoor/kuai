@@ -30,5 +30,5 @@
 .rdet .cr .mono { font: 13px var(--mono); }
 .rdet .cr .nm.half { color: color-mix(in srgb, var(--fg) 50%, transparent); } .rdet .cr .nm.mute { color: var(--mute); } .rdet .cr .nm.b { font-weight: 600; }
 .rdet .end .lines { display: inline-flex; gap: 6px; font-family: var(--mono); }
-.rdet .end .add { color: var(--ok); } .rdet .end .del { color: var(--del); } .rdet .end .dim { color: var(--dim); }
+.rdet .end .add { color: var(--ok); } .rdet .end .del { color: var(--del); } .rdet .end .nil { color: var(--dim); }
 @media (max-width: 760px) { .rdet { left: 12px; width: auto; } }

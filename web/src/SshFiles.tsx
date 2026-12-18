@@ -1534,7 +1534,7 @@ function PaneView(props: {
         {!fit.time && <div class="sfpath2">{path}</div>}
       </div>
       <div
-        class={`sfl ${pane.load === "loading" && entries.length > 0 ? "dim" : ""}`}
+        class={`sfl ${pane.load === "loading" && entries.length > 0 ? "sfl-wait" : ""}`}
         tabIndex={0}
         ref={rowsBox}
         onKeyDown={keys}

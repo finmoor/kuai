@@ -1,17 +1,20 @@
-// 新建会话：开成对话还是终端、程序（主机上的预设）、模型、仓库或目录、第一句话。
-// 选项由核心算（预设、仓库、命令怎么拼）；上次选的记在这个浏览器里。
+// 新建会话（同电脑版 session_new.rs）：卡片里写首条消息，底下选开成对话还是终端、程序、模型、思考深度，
+// 卡片下面选仓库或目录。选项由核心算（预设、仓库、命令怎么拼）；各程序上次选的记在这个浏览器里。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { Attached, ModelView, ModeView } from "./chat-types";
-import { readImages, Thumbs } from "./Chat";
+import { AttachStrip, dropDraft, prepare, toDrafts, Zoom, type Draft } from "./attach";
+import type { CommandView, ModelView, ModeView } from "./chat-types";
+import { ModeChip, modelHit, SEARCH_FROM, Trigger } from "./chatPick";
 import { stampCall } from "./chatPrefs";
 import { effort_name } from "./core/fr_web";
+import { DirBrowser } from "./DirBrowser";
 import { Avatar } from "./Head";
 import { statusOf } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { toolIcon } from "./Shell";
-import { call, core, go, keyed, listed, listedKeys, open, see, termSize, tick, type Call, type Tool } from "./state";
-import { autofocus, fail, input, Item, Popup, reason } from "./ui";
+import { PresetIcon, type IconView } from "./ManagePresets";
+import { call, core, go, hostName, keyed, listed, listedKeys, open, see, termSize, tick, type Call, type Tool } from "./state";
+import { TokenMenuView, useTokenMenu } from "./tokenMenu";
+import { autofocus, Dialog, fail, input, Item, Popup, reason } from "./ui";
 
 interface PresetView {
   id: string;
@@ -19,6 +22,10 @@ interface PresetView {
   tool: Tool;
   chat: boolean;
   term_model: boolean;
+  icon: IconView;
+  /** 开成对话时画的图标、写的名字 */
+  chat_icon: IconView;
+  chat_name: string;
 }
 
 export interface RepoView {
@@ -35,17 +42,30 @@ interface NewForm {
   default: string;
 }
 
+interface TierRow {
+  id: string;
+  name: string;
+  detail: string;
+  usable: boolean;
+}
+
 export interface ModelChoices {
   models: ModelView[];
   efforts: string[];
   modes: ModeView[];
   mode: string;
+  /** 各模型的速度一节（模型编号 → 行） */
+  tier_rows: Record<string, TierRow[]>;
+  /** 程序设置里的速度档 */
+  tier: string;
+  commands: CommandView[];
 }
 
 export interface Pick {
   model: string;
   effort: string;
   mode: string;
+  tier?: string;
 }
 
 /** 上次选的。 */
@@ -58,7 +78,11 @@ interface Saved {
 }
 
 const KEY = keyed("kuai.new");
-const NO_PICK: Pick = { model: "", effort: "", mode: "" };
+/** 选仓库的框上次按哪个工作区筛 */
+const WS_KEY = keyed("kuai.new.ws");
+const NO_PICK: Pick = { model: "", effort: "", mode: "", tier: "" };
+/** 速度的「标准」（同 fr-core `TIER_STANDARD`） */
+const STANDARD = "default";
 
 /** 没记过（头一次用）是 null。 */
 function load(): Saved | null {
@@ -77,8 +101,8 @@ export type Models =
   | { state: "failed"; why: string }
   | { state: "ready"; choices: ModelChoices };
 
-/** 预设能选的模型：读着、读到了、没读到。`wanted` 为假（这个预设不能选模型）时不读。 */
-export function useModels(preset: string, chat: boolean, wanted: boolean): Models {
+/** 预设能选的模型：读着、读到了、没读到。`wanted` 为假（这个预设不能选模型）时不读；`reload` 变了重新读（不用缓存）。 */
+export function useModels(preset: string, chat: boolean, wanted: boolean, reload = 0): Models {
   const host = core();
   const [models, setModels] = useState<Models>({ state: "none" });
   useEffect(() => {
@@ -89,7 +113,7 @@ export function useModels(preset: string, chat: boolean, wanted: boolean): Model
     let gone = false;
     setModels({ state: "loading" });
     (async () => {
-      const source = JSON.parse(host.models(preset, chat, false)) as
+      const source = JSON.parse(host.models(preset, chat, reload > 0)) as
         | { kind: "ready"; choices: ModelChoices }
         | { kind: "ask"; call: Call };
       if (source.kind === "ready") return source.choices;
@@ -102,8 +126,34 @@ export function useModels(preset: string, chat: boolean, wanted: boolean): Model
     return () => {
       gone = true;
     };
-  }, [host, preset, chat, wanted]);
+  }, [host, preset, chat, wanted, reload]);
   return models;
+}
+
+/** 对话现在选的（同电脑版 `chat_model_in`、`chat_effort_in`、`chat_tier_in`、`chat_mode_in`）和要发的。 */
+function chatState(choices: ModelChoices | null, pick: Pick) {
+  if (!choices) return { model: null, effort: "", tier: "", mode: "", send: { model: pick.model, effort: pick.effort, tier: "", mode: "" } };
+  const model =
+    choices.models.find((one) => one.id === pick.model) ?? choices.models.find((one) => one.default) ?? choices.models[0] ?? null;
+  const effort = model && model.efforts.includes(pick.effort) ? pick.effort : "";
+  const rows = model ? (choices.tier_rows[model.id] ?? []) : [];
+  // 这个模型自己的速度档（标准以外的）
+  const own = rows.filter((row) => row.usable && row.id !== STANDARD).map((row) => row.id);
+  const has = (id: string) => id !== "" && (id === STANDARD || own.includes(id));
+  const tier = own.length === 0 ? "" : ([pick.tier ?? "", choices.tier].find(has) ?? STANDARD);
+  const mode = choices.modes.some((one) => one.id === pick.mode) ? pick.mode : choices.mode;
+  return {
+    model,
+    effort,
+    tier,
+    mode,
+    send: {
+      model: choices.models.some((one) => one.id === pick.model) ? pick.model : "",
+      effort,
+      tier: own.length > 0 && has(pick.tier ?? "") ? (pick.tier ?? "") : "",
+      mode: choices.modes.some((one) => one.id === pick.mode) ? pick.mode : "",
+    },
+  };
 }
 
 export function NewPage(props: { dir?: string }) {
@@ -113,24 +163,26 @@ export function NewPage(props: { dir?: string }) {
   const remembered = useMemo(load, []);
   const saved: Saved = remembered ?? { chat: true, preset: "", dir: "", chatPicks: {}, termPicks: {} };
   const [chat, setChat] = useState(saved.chat);
-  // 头一次用：先选上第一个能开对话的预设（`null` 是还没定）
+  // 头一次用：先选主机的「默认运行」（`null` 是还没定）
   const [picked, setPreset] = useState<string | null>(remembered ? saved.preset : null);
   const preset = picked ?? "";
   const [dir, setDir] = useState(props.dir ?? saved.dir);
-  const [pick, setPick] = useState<Pick>(NO_PICK);
+  const [chatPicks, setChatPicks] = useState(saved.chatPicks);
+  const [termPicks, setTermPicks] = useState(saved.termPicks);
+  const [reload, setReload] = useState(0);
   const [text, setText] = useState("");
-  const [images, setImages] = useState<Attached[]>([]);
+  const [caret, setCaret] = useState(0);
+  const [drafts, setDrafts] = useState<Draft[]>([]);
+  const [zoom, setZoom] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [dialog, setDialog] = useState<"repo" | "dir" | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
+  const files = useRef<HTMLInputElement>(null);
 
-  useEffect(() => area.current?.focus(), []);
-  useLayoutEffect(() => {
-    const el = area.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 260)}px`;
-    el.style.overflowY = el.scrollHeight > 260 ? "auto" : "hidden";
-  }, [text]);
+  // 从别处点「新建会话」带来的目录：换位置，写着的字留着
+  useEffect(() => {
+    if (props.dir !== undefined) setDir(props.dir);
+  }, [props.dir]);
 
   // 头一次用先选主机的「默认运行」；记着的预设删了：对话换成第一个能开对话的，终端换成只开 shell
   const presets = form?.presets ?? [];
@@ -140,17 +192,50 @@ export function NewPage(props: { dir?: string }) {
     if (picked === null && form.default) return setPreset(form.default);
     setPreset(chat ? (presets.find((one) => one.chat)?.id ?? "") : "");
   }, [form, picked]);
-  // 这个预设开不了对话：改成终端
+  // 这个程序开不了对话：开成终端
   const asChat = chat && (chosen?.chat ?? false);
+  // 能写首条消息（只开 shell 不能）
+  const takesText = chosen != null;
+  const pick = (asChat ? chatPicks : termPicks)[preset] ?? NO_PICK;
+  const setPick = (change: Partial<Pick>) => {
+    if (!preset) return;
+    const next = { ...pick, ...change };
+    if (asChat) setChatPicks((now) => ({ ...now, [preset]: next }));
+    else setTermPicks((now) => ({ ...now, [preset]: next }));
+  };
+  const takesModel = chosen != null && (asChat || chosen.term_model);
+  const models = useModels(chosen?.id ?? "", asChat, takesModel, reload);
+  const choices = models.state === "ready" ? models.choices : null;
+  const now = chatState(asChat ? choices : null, pick);
 
-  // 换了预设、换了开法：换成这个预设上次选的模型，重新读能选的
-  useEffect(() => {
-    const picks = asChat ? saved.chatPicks : saved.termPicks;
-    setPick(picks[preset] ?? NO_PICK);
-  }, [host, preset, asChat, chosen?.id]);
-  const models = useModels(chosen?.id ?? "", asChat, chosen != null && (asChat || chosen.term_model));
+  useEffect(() => area.current?.focus(), [takesText]);
+  useLayoutEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    // 3～12 行（同电脑版）
+    el.style.height = "auto";
+    const most = 12 * 22.5;
+    el.style.height = `${Math.max(3 * 22.5, Math.min(el.scrollHeight, most))}px`;
+    el.style.overflowY = el.scrollHeight > most ? "auto" : "hidden";
+  }, [text, takesText]);
 
-  if (!form) return <div class="empty" />;
+  const repo = form?.repos.find((one) => one.path === dir) ?? null;
+  const menu = useTokenMenu(text, caret, asChat ? (choices?.commands ?? []) : [], dir, asChat);
+  const take = (index: number) => {
+    const next = menu.take(index);
+    if (!next) return;
+    setText(next.text);
+    requestAnimationFrame(() => {
+      area.current?.setSelectionRange(next.caret, next.caret);
+      setCaret(next.caret);
+      area.current?.focus();
+    });
+  };
+  const add = (list: Iterable<File>) => {
+    if (!takesText) return;
+    const more = toDrafts(list);
+    if (more.length > 0) setDrafts((have) => [...have, ...more]);
+  };
 
   const start = async () => {
     if (busy || !host) return;
@@ -161,184 +246,571 @@ export function NewPage(props: { dir?: string }) {
         const ask = JSON.parse(host.dir_ask(preset)) as Call;
         where = (await call<{ path: string }>(ask.method, ask.params)).path;
       }
-      const request = {
-        chat: asChat,
-        preset,
-        model: pick.model,
-        effort: pick.effort,
-        mode: asChat ? pick.mode : "",
-        text,
-        images: asChat ? images.map(({ mime, data, name }) => ({ mime, data, name })) : [],
-      };
+      const said = takesText ? text.trim() : "";
+      const ready = takesText && drafts.length > 0 ? await prepare(drafts, said, asChat) : { text: said, images: [] };
+      const request = asChat
+        ? { chat: true, preset, ...now.send, text: ready.text, images: ready.images }
+        : { chat: false, preset, model: takesModel ? pick.model : "", effort: takesModel ? pick.effort : "", mode: "", tier: "", text: ready.text, images: [] };
       const { cols, rows } = termSize();
       const what = JSON.parse(host.start(JSON.stringify(request), where, await listedKeys(), cols, rows)) as Call;
       const id = await open(stampCall(what));
-      const next: Saved = { ...saved, chat, preset, dir };
-      if (preset) {
-        const picks = { ...(asChat ? next.chatPicks : next.termPicks) };
-        if (pick.model || pick.effort || pick.mode) picks[preset] = pick;
-        else delete picks[preset];
-        if (asChat) next.chatPicks = picks;
-        else next.termPicks = picks;
-      }
+      const next: Saved = { chat, preset, dir, chatPicks, termPicks };
       localStorage.setItem(KEY, JSON.stringify(next));
+      drafts.forEach(dropDraft);
       await listed(id);
       see(id);
       go(`/s/${encodeURIComponent(id)}`, true);
     } catch (err) {
-      fail(reason(err));
+      fail(tf(asChat ? "会话启动失败：{err}" : "终端启动失败：{err}", { err: reason(err) }));
       setBusy(false);
     }
   };
 
-  const repo = form.repos.find((one) => one.path === dir) ?? null;
-  const icon = chosen ? toolIcon(chosen.tool) : { name: "prompt", class: "" };
+  // 页上的键（同电脑版）：Esc 回上一页；写不了首条消息时回车也开始
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || dialog || zoom || document.querySelector(".dim")) return;
+      if (event.key === "Escape" && !document.querySelector(".pop")) {
+        event.preventDefault();
+        history.back();
+      } else if (event.key === "Enter" && !takesText && !(event.target instanceof HTMLElement && event.target.closest("input, textarea, button, .pop"))) {
+        event.preventDefault();
+        void start();
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  });
+
+  if (!form) return <div class="empty" />;
+
+  const placeholder = asChat
+    ? choices?.commands.some((one) => one.skill)
+      ? t("首条消息 · @ 文件 · $ 技能 · / 命令")
+      : t("首条消息 · @ 文件 · / 命令")
+    : t("首条消息（可留空，启动后发送）");
+  const branch = repo ? statusOf(repo.path)?.branch : "";
   return (
-    <div class="newp">
-      <h2>{t("新建会话")}</h2>
-      <div
-        class="comp"
-        onDragOver={(event) => event.preventDefault()}
-        onDrop={(event) => {
-          event.preventDefault();
-          if (asChat && event.dataTransfer?.files.length) {
-            void readImages(event.dataTransfer.files).then((more) => setImages((now) => [...now, ...more]));
-          }
-        }}
-      >
-        {asChat && <Thumbs images={images} onRemove={(index) => setImages(images.filter((_, at) => at !== index))} />}
-        <textarea
-          ref={area}
-          rows={2}
-          value={text}
-          placeholder={chosen ? t("首条消息（可留空，启动后发送）") : dir ? t("在所选目录中打开终端。") : t("在临时目录中打开终端。")}
-          disabled={!chosen}
-          onInput={(event) => setText(event.currentTarget.value)}
-          onPaste={(event) => {
-            const pasted = Array.from(event.clipboardData?.files ?? []);
-            if (asChat && pasted.length > 0) {
-              event.preventDefault();
-              void readImages(pasted).then((more) => setImages((now) => [...now, ...more]));
-            }
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-              event.preventDefault();
-              void start();
-            }
-          }}
-        />
-        <div class="row">
-          {asChat && (
-            <label class="ib clip" title={t("添加图片或文件")}>
-              <Icon name="clip" />
-              <input
-                type="file"
-                accept="image/*"
-                multiple
-                hidden
-                onChange={(event) => {
-                  const files = event.currentTarget.files;
-                  if (files?.length) void readImages(files).then((more) => setImages((now) => [...now, ...more]));
-                  event.currentTarget.value = "";
-                }}
-              />
-            </label>
-          )}
-          <span class="seg">
-            <button class={asChat ? "on" : ""} disabled={!chosen?.chat} onClick={() => setChat(true)}>
-              <Icon name="chat" />
-              {t("对话")}
-            </button>
-            <button class={asChat ? "" : "on"} onClick={() => setChat(false)}>
-              <Icon name="term" />
-              {t("终端")}
-            </button>
-          </span>
-          <span class="sp" />
-          <Popup
-            align="right"
-            button={(isOpen, toggle) => (
-              <button class={`chipb ${isOpen ? "on" : ""}`} onClick={toggle}>
-                <Icon name={icon.name} class={icon.class} />
-                {chosen?.name ?? t("仅 shell")}
-                <Icon name="down" class="cv" />
-              </button>
-            )}
-          >
-            {(close) => (
-              <>
-                <h4>{t("程序")}</h4>
-                {presets.map((one) => {
-                  const mark = toolIcon(one.tool);
-                  return (
-                    <Item
-                      key={one.id}
-                      icon={mark.name}
-                      text={one.name}
-                      on={one.id === preset}
-                      onClick={() => {
-                        setPreset(one.id);
-                        close();
-                      }}
-                    />
-                  );
-                })}
-                <div class="psep" />
-                <Item
-                  icon="prompt"
-                  text={t("仅 shell")}
-                  on={!preset}
-                  onClick={() => {
-                    setPreset("");
-                    setChat(false);
-                    close();
-                  }}
-                />
-              </>
-            )}
-          </Popup>
-          <ModelPicker models={models} pick={pick} chat={asChat} onPick={setPick} />
-          <button class="send on" title={t("开始（Enter）")} disabled={busy} onClick={() => void start()}>
-            {busy ? <i class="spin sm" /> : <Icon name="up" />}
-          </button>
-        </div>
-      </div>
-      {/* 卡片下面：在哪个仓库或目录（同电脑版 `render_where`）：仓库写分支，目录写完整路径，都不选是临时会话 */}
-      <div class="loc">
-        <Popup
-          align="left"
-          class="repos"
-          button={(isOpen, toggle) => (
-            <button class={`where ${isOpen ? "on" : ""}`} title={t("仓库或目录")} onClick={toggle}>
-              {repo ? <Avatar name={repo.name} kind="repo" /> : dir ? <Icon name="folder" /> : <i class="tchip" />}
-              {repo ? repo.name : dir ? (dir.split(/[\\/]/).filter(Boolean).pop() ?? dir) : t("临时会话")}
-              <Icon name="down" class="cv" />
-            </button>
-          )}
-        >
-          {(close) => (
-            <RepoMenu
-              repos={form.repos}
-              dir={dir}
-              noneNote={t("主机临时目录")}
-              other
-              onPick={(path) => {
-                setDir(path);
-                close();
+    <div
+      class="ns-page"
+      onDragOver={(event) => event.preventDefault()}
+      onDrop={(event) => {
+        event.preventDefault();
+        if (event.dataTransfer?.files.length) add(event.dataTransfer.files);
+      }}
+    >
+      <div class="ns-col">
+        <h2 class="ns-title">{t("新建会话")}</h2>
+        <div class="ns-card">
+          {menu.menu && <TokenMenuView menu={menu.menu} below onHover={menu.hover} onPick={take} />}
+          {takesText && (
+            <AttachStrip
+              drafts={drafts}
+              onOpen={setZoom}
+              onRemove={(index) => {
+                dropDraft(drafts[index]);
+                setDrafts(drafts.filter((_, at) => at !== index));
               }}
             />
           )}
-        </Popup>
-        {!repo && <span class="tail">{dir || t("主机临时目录")}</span>}
-        {repo && statusOf(repo.path)?.branch && (
-          <span class="tail">
-            <Icon name="branch" />
-            {statusOf(repo.path)?.branch}
-          </span>
+          {/* 带 key：不然换成只开 shell 时 Preact 拿底下那一行的 div 来画这句，重建那一行，弹层被关掉 */}
+          {takesText ? (
+            <textarea
+              key="text"
+              ref={area}
+              value={text}
+              placeholder={placeholder}
+              onInput={(event) => {
+                setText(event.currentTarget.value);
+                setCaret(event.currentTarget.selectionStart ?? 0);
+              }}
+              onKeyUp={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
+              onClick={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
+              onPaste={(event) => {
+                const pasted = Array.from(event.clipboardData?.files ?? []);
+                if (pasted.length > 0) {
+                  event.preventDefault();
+                  add(pasted);
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.isComposing) return;
+                if (menu.menu) {
+                  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                    event.preventDefault();
+                    menu.step(event.key === "ArrowDown" ? 1 : -1);
+                    return;
+                  }
+                  if ((event.key === "Enter" || event.key === "Tab") && menu.menu.items.length > 0) {
+                    event.preventDefault();
+                    take(menu.menu.selected);
+                    return;
+                  }
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    menu.close();
+                    return;
+                  }
+                }
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  void start();
+                }
+              }}
+            />
+          ) : (
+            <div key="shell" class="ns-shell">{repo ? tf("在 {repo} 中打开终端。", { repo: repo.name }) : dir ? tf("在 {repo} 中打开终端。", { repo: baseName(dir) }) : t("在临时目录中打开终端。")}</div>
+          )}
+          <div key="row" class="ns-row">
+            {takesText && (
+              <button class="ns-clip" title={t("添加图片或文件")} onClick={() => files.current?.click()}>
+                <Icon name="clip" />
+              </button>
+            )}
+            <input
+              ref={files}
+              type="file"
+              multiple
+              hidden
+              onChange={(event) => {
+                if (event.currentTarget.files) add(event.currentTarget.files);
+                event.currentTarget.value = "";
+              }}
+            />
+            <span class="ns-seg">
+              <button
+                class={asChat ? "on" : ""}
+                disabled={!chosen?.chat}
+                title={chosen?.chat ? undefined : t("此程序只能在终端中运行")}
+                onClick={() => setChat(true)}
+              >
+                <Icon name="msgSquare" />
+                {t("对话")}
+              </button>
+              <button class={asChat ? "" : "on"} onClick={() => setChat(false)}>
+                <Icon name="term" />
+                {t("终端")}
+              </button>
+            </span>
+            <span class="ns-sp" />
+            {asChat && choices && <ModeChip below modes={choices.modes} mode={now.mode} onPick={(id) => setPick({ mode: id })} />}
+            <Popup
+              align="right"
+              class="ns-pick3"
+              button={(isOpen, toggle) => (
+                <Trigger open={isOpen} onClick={toggle}>
+                  {chosen && asChat ? (
+                    <>
+                      <PresetIcon icon={chosen.chat_icon} />
+                      <span>{now.model?.name ?? chosen.chat_name}</span>
+                      {now.effort && <span class="mut">{effort_name(now.effort)}</span>}
+                      {now.tier && now.tier !== STANDARD && <Icon name="zap" class="zap" />}
+                    </>
+                  ) : chosen ? (
+                    <>
+                      <PresetIcon icon={chosen.icon} />
+                      <span>{chosen.name}</span>
+                      {chosen.term_model && pick.model && <span class="mut">{pick.model}</span>}
+                    </>
+                  ) : (
+                    <>
+                      <Icon name="term" class="ns-ti" />
+                      <span>{t("终端")}</span>
+                    </>
+                  )}
+                </Trigger>
+              )}
+            >
+              {(close) => (
+                <Pick3
+                  presets={presets}
+                  preset={preset}
+                  chat={asChat}
+                  models={models}
+                  pick={pick}
+                  now={now}
+                  takesModel={takesModel}
+                  onPreset={(id) => {
+                    if (id === preset) return;
+                    setPreset(id);
+                    setReload(0);
+                  }}
+                  onPick={setPick}
+                  onReload={() => setReload((n) => n + 1)}
+                  onClose={close}
+                />
+              )}
+            </Popup>
+            <button class="ns-send" title={t("开始（Enter）")} disabled={busy} onClick={() => void start()}>
+              {busy ? <i class="spin sm" /> : <Icon name="up" />}
+            </button>
+          </div>
+        </div>
+        {/* 卡片下面：在哪个仓库或目录（同电脑版 `render_where`）：仓库写分支，目录写完整路径，都不选是临时会话 */}
+        <div class="ns-where">
+          <button class="ns-repo" title={t("仓库或目录")} onClick={() => setDialog("repo")}>
+            {dir ? <Avatar name={repo?.name ?? baseName(dir)} kind="repo" /> : <i class="ns-tchip" />}
+            {repo ? repo.name : dir ? baseName(dir) : t("临时会话")}
+            <Icon name="down" class="cv" />
+          </button>
+          {repo
+            ? branch && (
+                <span class="ns-tail">
+                  <Icon name="branch" />
+                  {branch}
+                </span>
+              )
+            : <span class="ns-tail">{dir || t("主机临时目录")}</span>}
+        </div>
+      </div>
+      {dialog === "repo" && (
+        <RepoPick
+          dir={dir}
+          onPick={(path) => {
+            setDir(path);
+            setDialog(null);
+            area.current?.focus();
+          }}
+          onOther={() => setDialog("dir")}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "dir" && (
+        <DirBrowser
+          title={tf("选择 {name} 上的目录", { name: hostName() })}
+          start={repo ? "" : dir}
+          onPick={(path) => {
+            setDir(path);
+            setDialog(null);
+            area.current?.focus();
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {zoom && <Zoom url={zoom} onClose={() => setZoom(null)} />}
+    </div>
+  );
+}
+
+function baseName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}
+
+/** 选程序、模型、思考深度的弹层（同电脑版 `pick3`）：三栏。选程序、模型不关，选了思考深度关。 */
+function Pick3(props: {
+  presets: PresetView[];
+  preset: string;
+  chat: boolean;
+  models: Models;
+  pick: Pick;
+  now: ReturnType<typeof chatState>;
+  takesModel: boolean;
+  onPreset: (id: string) => void;
+  onPick: (change: Partial<Pick>) => void;
+  onReload: () => void;
+  onClose: () => void;
+}) {
+  const { models, pick, now } = props;
+  const [query, setQuery] = useState("");
+  const choices = models.state === "ready" ? models.choices : null;
+  const all = choices?.models ?? [];
+  const search = all.length > SEARCH_FROM;
+  const wanted = search ? query.trim() : "";
+  const shown = all.filter((one) => modelHit(wanted, one.id, one.name, one.detail));
+  // 换了程序：搜索框清空
+  useEffect(() => setQuery(""), [props.preset, props.chat]);
+
+  const empty = (text: string) => <div class="pempty">{text}</div>;
+  const check = <Icon name="check" class="pck" />;
+  let modelCol;
+  let effortCol;
+  if (props.chat) {
+    if (models.state === "failed") {
+      modelCol = (
+        <>
+          {empty(tf("模型列表读取失败：{err}", { err: models.why }))}
+          <button class="ns-reload" onClick={props.onReload}>
+            {t("重新读取")}
+          </button>
+        </>
+      );
+      effortCol = empty("—");
+    } else if (!choices) {
+      modelCol = empty(t("正在读取模型列表…"));
+      effortCol = empty("—");
+    } else {
+      const chosen = props.presets.find((one) => one.id === props.preset);
+      modelCol = (
+        <>
+          {all.length === 0 && empty(t("无模型可选"))}
+          {all.length > 0 && shown.length === 0 && empty(t("没有匹配的模型"))}
+          {shown.map((one) => {
+            const on = now.model?.id === one.id;
+            return (
+              <button key={one.id} class={`prow ${on ? "on" : ""}`} onClick={() => props.onPick({ model: one.id })}>
+                {chosen && <PresetIcon icon={chosen.chat_icon} />}
+                <span class="pn">{one.name}</span>
+                {one.detail && <span class="psub">{one.detail}</span>}
+                {on && check}
+              </button>
+            );
+          })}
+        </>
+      );
+      const levels = now.model?.efforts ?? [];
+      const rows = now.model ? (choices.tier_rows[now.model.id] ?? []) : [];
+      effortCol = (
+        <>
+          {levels.length === 0 && empty("—")}
+          {levels.map((level) => {
+            const on = level === now.effort;
+            return (
+              <button
+                key={level}
+                class={`prow ${on ? "on" : ""}`}
+                onClick={() => {
+                  props.onPick({ effort: level });
+                  props.onClose();
+                }}
+              >
+                <span class="pn">{effort_name(level)}</span>
+                {on && check}
+              </button>
+            );
+          })}
+          {/* 速度：选了不关（常和思考深度一起选） */}
+          {rows.length > 0 && (
+            <div class="ptiers">
+              <div class="ptierh">{t("速度")}</div>
+              {rows.map((row) => {
+                const on = row.id === (now.tier || STANDARD);
+                return (
+                  <button
+                    key={row.id}
+                    class={`prow ${on ? "on" : ""}`}
+                    disabled={!row.usable}
+                    title={row.detail || undefined}
+                    onClick={() => props.onPick({ tier: row.id })}
+                  >
+                    <span class="pn">{row.name}</span>
+                    {on && check}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </>
+      );
+    }
+  } else if (!props.takesModel) {
+    modelCol = empty(t("无模型可选"));
+    effortCol = empty("—");
+  } else {
+    // 终端：模型是命令的参数。上次选的不在列表里（还没读到、主机上没有了）照样列在最前
+    const rows: { id: string; name: string }[] = shown.map((one) => ({ id: one.id, name: one.name }));
+    if (!wanted && pick.model && !rows.some((one) => one.id === pick.model)) rows.unshift({ id: pick.model, name: "" });
+    const model = all.find((one) => one.id === pick.model);
+    const levels = model ? model.efforts : (choices?.efforts ?? []);
+    modelCol = (
+      <>
+        {!wanted && (
+          <button class={`prow ${!pick.model ? "on" : ""}`} onClick={() => props.onPick({ model: "" })}>
+            <span class="pn">{t("默认")}</span>
+            {!pick.model && check}
+          </button>
         )}
+        {wanted && shown.length === 0 && all.length > 0 && empty(t("没有匹配的模型"))}
+        {rows.map((one) => {
+          const on = one.id === pick.model;
+          return (
+            <button key={one.id} class={`prow ${on ? "on" : ""}`} onClick={() => props.onPick({ model: one.id })}>
+              <span class="pn ns-mono">{one.id}</span>
+              {one.name && one.name !== one.id && <span class="psub">{one.name}</span>}
+              {on && check}
+            </button>
+          );
+        })}
+        {models.state === "loading" && empty(t("正在读取模型列表…"))}
+        {models.state === "failed" && empty(tf("模型列表读取失败：{err}", { err: models.why }))}
+      </>
+    );
+    effortCol =
+      choices && levels.length === 0 ? (
+        empty(t("模型名称已含思考深度。"))
+      ) : (
+        <>
+          {(levels.length > 0 ? levels : [""]).map((level) => {
+            const on = level === pick.effort;
+            return (
+              <button
+                key={level}
+                class={`prow ${on ? "on" : ""}`}
+                onClick={() => {
+                  props.onPick({ effort: level });
+                  props.onClose();
+                }}
+              >
+                <span class="pn">{effort_name(level)}</span>
+                {on && check}
+              </button>
+            );
+          })}
+        </>
+      );
+  }
+
+  return (
+    <div class="pick ns-p3">
+      <div class="pcols">
+        <div class="pcol ns-p3a">
+          <div class="colh">{t("程序")}</div>
+          <div class="plist">
+            {props.presets.map((one) => {
+              const on = one.id === props.preset;
+              return (
+                <button key={one.id} class={`prow ${on ? "on" : ""}`} onClick={() => props.onPreset(one.id)}>
+                  <PresetIcon icon={props.chat && one.chat ? one.chat_icon : one.icon} />
+                  <span class="pn ns-cut">{props.chat && one.chat ? one.chat_name : one.name}</span>
+                  {!one.chat && <span class="ns-tag">{t("终端")}</span>}
+                  {on && check}
+                </button>
+              );
+            })}
+            <button class={`prow ${!props.preset ? "on" : ""}`} onClick={() => props.onPreset("")}>
+              <Icon name="term" class="ns-ti" />
+              <span class="pn">{t("终端")}</span>
+              {!props.preset && check}
+            </button>
+          </div>
+        </div>
+        <div class="pcol">
+          <div class="colh">{t("模型")}</div>
+          {search && (
+            <div class="psrch">
+              <Icon name="search" />
+              <input
+                ref={autofocus}
+                value={query}
+                placeholder={t("搜索模型")}
+                onInput={(event) => setQuery(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && shown[0]) {
+                    event.preventDefault();
+                    props.onPick({ model: shown[0].id });
+                  }
+                }}
+              />
+            </div>
+          )}
+          <div class="plist" style={{ maxHeight: search ? "330px" : "360px" }}>
+            {modelCol}
+          </div>
+        </div>
+        <div class="pcol ns-p3c">
+          <div class="colh">{t("思考深度")}</div>
+          <div class="plist">{effortCol}</div>
+        </div>
       </div>
     </div>
+  );
+}
+
+interface ReposPage {
+  filters: { key: string; name: string; count: number; hue: number | null }[];
+  rows: { path: string; name: string; workspaces: { id: string; name: string }[] }[];
+}
+
+/** 选仓库的框（同电脑版 `QuickOpen`）：搜索、按工作区筛，第一行「不选仓库」，底下「其他目录…」。 */
+function RepoPick(props: { dir: string; onPick: (dir: string) => void; onOther: () => void; onClose: () => void }) {
+  void tick.value;
+  const host = core();
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState(() => localStorage.getItem(WS_KEY) ?? "");
+  const [selected, setSelected] = useState(0);
+  const list = useRef<HTMLDivElement>(null);
+  const page = host ? (JSON.parse(host.repos_page(filter)) as ReposPage) : { filters: [], rows: [] };
+  // 筛的工作区删了：当作全部
+  const on = page.filters.some((one) => one.key === filter) ? filter : "";
+  const needle = query.trim().toLowerCase();
+  const bare = t("不选仓库");
+  const rows = [
+    ...(!needle || bare.toLowerCase().includes(needle) ? [{ path: "", name: bare, mark: t("临时目录") }] : []),
+    ...page.rows
+      .filter((one) => !needle || one.name.toLowerCase().includes(needle) || one.path.toLowerCase().includes(needle))
+      .map((one) => ({ path: one.path, name: one.name, mark: one.workspaces[0]?.name ?? t("未加入工作区") })),
+  ];
+  const at = Math.min(selected, Math.max(rows.length - 1, 0));
+  useEffect(() => setSelected(0), [needle, on]);
+  useEffect(() => {
+    list.current?.querySelector(".ns-qrow.on")?.scrollIntoView({ block: "nearest" });
+  }, [at]);
+  const chips = page.filters.filter((one) => one.key !== "-" || one.count > 0);
+  return (
+    <Dialog title={t("选择仓库")} width={620} onClose={props.onClose}>
+      <div class="ns-quick">
+        <input
+          class="field"
+          ref={autofocus}
+          value={query}
+          placeholder={t("按仓库名称或路径查找")}
+          onInput={(event) => setQuery(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.isComposing || rows.length === 0) return;
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              setSelected((at + (event.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length);
+            } else if (event.key === "Enter") {
+              event.preventDefault();
+              props.onPick(rows[at].path);
+            }
+          }}
+        />
+        {page.filters.length > 1 && (
+          <div class="ns-wsf">
+            <span>{t("工作区")}</span>
+            {chips.map((one) => (
+              <button
+                key={one.key}
+                class={one.key === on ? "on" : ""}
+                onClick={() => {
+                  setFilter(one.key);
+                  localStorage.setItem(WS_KEY, one.key);
+                }}
+              >
+                {one.hue != null && <i class={`whm whue${one.hue}`} />}
+                {one.key === "-" && <i class="whm ns-unb" />}
+                {one.name}
+                <small>{one.count}</small>
+              </button>
+            ))}
+          </div>
+        )}
+        <div class="ns-qlist" ref={list}>
+          {rows.map((one, index) => (
+            <button
+              key={one.path}
+              class={`ns-qrow ${index === at ? "on" : ""}`}
+              title={one.path || undefined}
+              onClick={() => props.onPick(one.path)}
+            >
+              <Icon name={one.path ? "folderGit" : "msgSquare"} />
+              <span class="ns-qt">
+                <span>{one.name}</span>
+                {one.path && <small>{one.path}</small>}
+              </span>
+              <span class="ns-qm">{one.mark}</span>
+            </button>
+          ))}
+          {rows.length === 0 && <div class="pempty">{t("没有匹配的仓库")}</div>}
+        </div>
+        <div class="ns-qfoot">
+          <button class="btn ghost" title={t("在非仓库目录中新建会话")} onClick={props.onOther}>
+            <Icon name="folder" />
+            {t("其他目录…")}
+          </button>
+        </div>
+      </div>
+    </Dialog>
   );
 }
 
