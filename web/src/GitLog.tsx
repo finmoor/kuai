@@ -14,6 +14,7 @@ import { blameUrl, fileHistoryUrl, restoreFile } from "./gitHistory";
 import { FilePicker } from "./GitFilePicker";
 import { compareEnds, compareItems } from "./GitCompare";
 import { image_mime, squash_base } from "./core/fr_web";
+import { stamp, when } from "./gitTime";
 import { exportPatch, patchItems } from "./gitPatch";
 import { curateOne, curateUnpushed, openCurate, pendingCommits } from "./gitCurate";
 import { connection, generation, go, keyed, narrow } from "./state";
@@ -126,23 +127,7 @@ function refLabel(full: string): string {
   return full.replace(/^refs\/(heads|remotes|tags)\//, "");
 }
 
-/** 提交的时间：今天写几点，今年写月日，更早的写年月日。 */
-export function when(secs: number): string {
-  const at = new Date(secs * 1000);
-  const now = new Date();
-  const two = (n: number) => String(n).padStart(2, "0");
-  const time = `${two(at.getHours())}:${two(at.getMinutes())}`;
-  if (at.toDateString() === now.toDateString()) return time;
-  const date = `${two(at.getMonth() + 1)}-${two(at.getDate())}`;
-  return at.getFullYear() === now.getFullYear() ? `${date} ${time}` : `${at.getFullYear()}-${date}`;
-}
-
-/** 提交列表里的时间（同电脑版 `format_time`）：年月日、时分。 */
-export function stamp(secs: number): string {
-  const at = new Date(secs * 1000);
-  const two = (n: number) => String(n).padStart(2, "0");
-  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`;
-}
+export { stamp, when } from "./gitTime";
 
 /** 搜索框搜什么（同电脑版 `SearchBy`）：说明、作者、哈希在读到的提交里找；别的交给 git 找。 */
 type SearchBy = "text" | "path" | "content" | "occurrence";
@@ -237,8 +222,13 @@ export function commitMenu(row: Pick<LogRow, "id" | "short" | "subject" | "paren
     { text: t("还原此提交（revert）"), icon: "undo", run: () => void revert([row.id], merge) },
     { sep: true },
     { text: tf("将 {cur} 重置到此提交", { cur }), head: true },
-    { text: t("保留改动并暂存（soft）…"), sub: true, run: () => void reset(row.id, "soft") },
-    { text: t("保留改动，不暂存（mixed）…"), sub: true, run: () => void reset(row.id, "mixed") },
+    // 在 HEAD 上 soft 什么都不改，不列（同电脑版）
+    ...(head.value?.head === row.id
+      ? [{ text: t("取消全部暂存，改动保留在工作区（mixed）…"), sub: true, run: () => void reset(row.id, "mixed") } as MenuEntry]
+      : [
+          { text: t("保留改动并暂存（soft）…"), sub: true, run: () => void reset(row.id, "soft") } as MenuEntry,
+          { text: t("保留改动，不暂存（mixed）…"), sub: true, run: () => void reset(row.id, "mixed") } as MenuEntry,
+        ]),
     { text: t("丢弃所有改动（hard）…"), sub: true, danger: true, run: () => void reset(row.id, "hard") },
     { text: tf("将 {cur} 变基到此提交…", { cur }), run: () => void rebase(row.id, row.short) },
   );

@@ -106,11 +106,7 @@ pub(super) struct Listed {
 impl Listed {
     /// 「N 个提交，其中 M 个已推送」。
     pub(super) fn count_text(&self) -> String {
-        let (total, pushed) = (self.total, self.pushed);
-        match pushed {
-            0 => tf!("{total} 个提交", total),
-            _ => tf!("{total} 个提交 · {pushed} 个已推送", total, pushed),
-        }
+        fr_core::impact::count_text(self.total, self.pushed)
     }
 }
 

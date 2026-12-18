@@ -15,6 +15,8 @@ export interface Activity {
   state: "running" | "done" | "failed" | "cancelled";
   ms?: number;
   output: string;
+  /** 是推送（「查看上次推送的输出」） */
+  push?: boolean;
 }
 
 const MAX_ENTRIES = 200;
@@ -66,8 +68,8 @@ function outputOf(step: Step): string {
   return tail(parts.join("\n").trimEnd());
 }
 
-/** 记下操作 `op` 的每一步（同一步再来时换成新的）。`label` 是这次做的事。 */
-export function track(label: string, op: Operation | null): void {
+/** 记下操作 `op` 的每一步（同一步再来时换成新的）。`label` 是这次做的事，`push` 是推送。 */
+export function track(label: string, op: Operation | null, push = false): void {
   if (!op) return;
   const all = { ...activity.value };
   let changed = false;
@@ -100,6 +102,7 @@ export function track(label: string, op: Operation | null): void {
         state,
         ms: step.done || finished ? step.ms : undefined,
         output: outputOf(step),
+        ...(push ? { push } : {}),
       };
       if (old >= 0) list[old] = entry;
       else list.unshift(entry);
@@ -108,6 +111,14 @@ export function track(label: string, op: Operation | null): void {
     all[repo] = list.slice(0, MAX_ENTRIES);
   });
   if (changed) activity.value = all;
+}
+
+/** 底部的输出开着：哪个仓库，看哪个操作（没给是最近的那个，跟着新的走）。 */
+export const outputOpen = signal<{ repo: string; op?: string } | null>(null);
+
+/** 最近一次推送是哪个操作。 */
+export function lastPush(repo: string): string | null {
+  return (activity.value[repo] ?? []).find((one) => one.push)?.op ?? null;
 }
 
 /** 有几条命令正在执行。 */

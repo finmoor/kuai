@@ -27,6 +27,7 @@ pub mod hop;
 pub mod hosting;
 pub mod i18n;
 pub mod ignore;
+pub mod impact;
 pub mod keys;
 pub mod log;
 pub mod md_link;

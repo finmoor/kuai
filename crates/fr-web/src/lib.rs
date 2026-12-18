@@ -233,6 +233,18 @@ pub fn file_tree_rows(paths: Vec<String>, tree: bool, dirs: Vec<String>, open: b
     serde_json::to_string(&rows).unwrap_or_default()
 }
 
+/// 确认框里一段提交：「N 个提交 · M 个已推送」（见 [`fr_core::impact::count_text`]）。
+#[wasm_bindgen]
+pub fn impact_count_text(total: usize, pushed: usize) -> String {
+    fr_core::impact::count_text(total, pushed)
+}
+
+/// 合并前预判写成的一句话（见 [`fr_core::impact::predict_text`]）。
+#[wasm_bindgen]
+pub fn merge_predict_text(conflicts: Vec<String>) -> String {
+    fr_core::impact::predict_text(&conflicts)
+}
+
 /// 忽略空白时改动上面写的那句话（见 [`fr_core::diff_find::ws_note`]）。
 #[wasm_bindgen]
 pub fn ws_note(added: usize, removed: usize) -> String {
@@ -1832,6 +1844,11 @@ impl Repo {
     /// 分支树、远程、标签、贮藏、子模块、工作树。
     pub fn refs(&self, filter: &str) -> String {
         json(&self.state.refs(filter))
+    }
+
+    /// 合并时交给 git 的名字：短名会被认成同名的标签、本地分支时用完整引用名（见 [`fr_core::refs::merge_rev`]）。
+    pub fn merge_rev(&self, short: &str, full: &str) -> String {
+        fr_core::refs::merge_rev(short, full, self.state.refs_snapshot())
     }
 
     /// 有网页的远程（[`hosting::WebRemote`]）。

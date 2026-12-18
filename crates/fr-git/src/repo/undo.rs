@@ -262,35 +262,4 @@ impl RepoView {
     }
 }
 
-/// 预判的结果写成确认框里的一句话。
-pub(super) fn predict_text(conflicts: &[String]) -> String {
-    const SHOWN: usize = 3;
-    if conflicts.is_empty() {
-        return tr("预计无冲突。").to_string();
-    }
-    let mut names: Vec<&str> = conflicts.iter().take(SHOWN).map(String::as_str).collect();
-    let more = conflicts.len().saturating_sub(SHOWN);
-    let rest = tf!("等 {n} 个", n = conflicts.len());
-    if more > 0 {
-        names.push(&rest);
-    }
-    tf!(
-        "预计 {n} 个文件有冲突：{names}。合并将暂停。",
-        n = conflicts.len(),
-        names = names.join(tr("、"))
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::predict_text;
-
-    #[test]
-    fn 预判写成一句话() {
-        assert_eq!(predict_text(&[]), "预计无冲突。");
-        let two = ["a.rs".to_string(), "b.rs".to_string()];
-        assert!(predict_text(&two).contains("预计 2 个文件有冲突：a.rs、b.rs。"));
-        let five: Vec<String> = (1..=5).map(|n| format!("f{n}")).collect();
-        assert!(predict_text(&five).contains("f1、f2、f3、等 5 个。"));
-    }
-}
+pub(super) use fr_core::impact::predict_text;
