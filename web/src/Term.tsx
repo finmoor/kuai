@@ -112,6 +112,8 @@ export function TermView(props: {
   onTyped?: (data: string | Uint8Array) => void;
   /** 打开时不抢焦点（并排着的另几个） */
   quiet?: boolean;
+  /** 不画框，铺满（定时任务的运行页，同电脑版 `RunPeek`）；输入时顶上一条主色细线 */
+  bare?: boolean;
 }) {
   const id = props.id;
   const box = useRef<HTMLDivElement>(null);
@@ -245,7 +247,7 @@ export function TermView(props: {
       <div class="termrow">
         <div class="termcol">
           {props.asleep && <SleepBanner id={id} />}
-          <div class="termwrap">
+          <div class={`termwrap ${props.bare ? "bare" : ""}`}>
             <div class="term" ref={box} />
             {ended && !props.asleep && <div class="ended">{ended}</div>}
             {props.children}

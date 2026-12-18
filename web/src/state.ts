@@ -678,7 +678,7 @@ export type Route =
   | { page: "home" }
   | { page: "session"; id: string }
   | { page: "new"; dir?: string }
-  | { page: "tasks"; task?: string; run?: string; edit?: boolean; from?: string; repo?: string }
+  | { page: "tasks"; task?: string; run?: string; edit?: boolean; from?: string; repo?: string; copy?: string }
   | { page: "archive"; id?: string }
   | { page: "settings"; section?: string }
   /** Git 页：`repo` 是仓库在网址里的写法（见 git.ts 的 `slugOf`）；没有是 Git 的首页（窄屏上的左栏） */
@@ -708,7 +708,8 @@ export function parse(address: string): Route {
     case "new":
       return { page: "new", dir: new URLSearchParams(query).get("dir") ?? undefined };
     case "tasks": {
-      // `/tasks?new` 新建（`&from=<会话>&repo=<仓库>`：「设为定时任务…」照会话填好），`/tasks/<任务>?edit` 编辑
+      // `/tasks?new` 新建（`&from=<会话>&repo=<仓库>`：「设为定时任务…」照会话填好；`&copy=<任务>`：复制为新任务），
+      // `/tasks/<任务>?edit` 编辑
       const flag = query.split("&")[0];
       const params = new URLSearchParams(query);
       return {
@@ -718,6 +719,7 @@ export function parse(address: string): Route {
         edit: flag === "new" || flag === "edit",
         from: params.get("from") ?? undefined,
         repo: params.get("repo") ?? undefined,
+        copy: params.get("copy") ?? undefined,
       };
     }
     case "archive":

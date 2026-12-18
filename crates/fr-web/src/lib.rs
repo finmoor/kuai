@@ -1277,6 +1277,44 @@ impl Host {
         (task_form::draft(&self.board, id).map(|draft| json(&draft))).map_err(bad)
     }
 
+    /// 任务详情的「尚未信任」提示要问的（[`task_form::TrustLook`]）；不用问的是 `null`。
+    pub fn task_trust(&self, id: &str) -> String {
+        json(&task_form::trust_look(&self.board, id))
+    }
+
+    /// 「信任此目录」成功后任务要发的 `task.apply` 动作（JSON 数组，可能是空的）。
+    pub fn task_trust_ops(&self, id: &str) -> String {
+        json(&task_form::trust_ops(&self.board, id))
+    }
+
+    /// 编辑框的模型一块（[`task_form::ModelsView`]）：`list` 是读到哪了（`{state: loading|failed|ready, …}`），
+    /// `query` 是列表搜索框里写的，`now` 是现在（秒）。
+    pub fn task_models(
+        &self,
+        draft: &str,
+        host: &str,
+        list: &str,
+        query: &str,
+        now: f64,
+    ) -> Result<String, JsError> {
+        let draft: task_form::Draft = serde_json::from_str(draft).map_err(bad)?;
+        let list: task_form::ListIn = serde_json::from_str(list).map_err(bad)?;
+        Ok(json(&task_form::models_view(
+            &self.board,
+            &draft,
+            host,
+            list,
+            query,
+            now as u64,
+            self.online,
+        )))
+    }
+
+    /// 运行 `run` 转为普通会话以后终端叫什么（[`task_form::detach_label`]）；运行没了的是空的。
+    pub fn task_detach_label(&self, run: &str) -> String {
+        task_form::detach_label(&self.board, run).unwrap_or_default()
+    }
+
     /// 「设为定时任务…」先填好的：照会话 `session` 新建，带入仓库 `repo`。
     pub fn task_draft_from(&self, session: &str, repo: &str) -> Result<String, JsError> {
         (task_form::draft_from(&self.board, session, repo).map(|draft| json(&draft))).map_err(bad)
