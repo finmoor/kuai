@@ -869,3 +869,11 @@ textarea.field::placeholder { color: var(--dim); }
 .setnone { display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .setnone b { font-size: 14px; font-weight: 600; color: var(--fg); }
 .setnone span { font-size: 13px; color: var(--mute); }
+/* Git、文件页没有仓库（同电脑版 render_no_repo）：34 的图标、13.5 的字、间隔 14 */
+.norepo { display: flex; flex-direction: column; align-items: center; gap: 14px; color: var(--mute); font-size: 13.5px; }
+.norepo > svg { width: 34px; height: 34px; }
+.norepo .nr-bad { display: flex; flex-direction: column; align-items: center; gap: 2px; max-width: 420px; font-size: 12px; color: var(--del); text-align: center; }
+.norepo .nr-bad small { font-size: 11px; }
+.norepo .nr-acts { display: flex; gap: 8px; }
+.norepo .btn.sm { height: 28px; padding: 0 12px; gap: 6px; font-size: 13px; }
+.norepo .btn.sm svg { width: 14px; height: 14px; }

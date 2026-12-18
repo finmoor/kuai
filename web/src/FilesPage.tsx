@@ -55,7 +55,7 @@ import {
   type TreeRow,
 } from "./filesState";
 import { changes, gitUrl, nameOf, openRepo, pathOf, repoPath, repos, rtick, selected } from "./gitState";
-import { lastRepo, rememberRepo } from "./RepoTabs";
+import { lastRepo, NoRepo, rememberRepo } from "./RepoTabs";
 import { fileHistoryUrl } from "./gitHistory";
 import { fileIconOf, Icon } from "./icons";
 import { DetailsButton, DetailsCard } from "./RepoDetails";
@@ -926,11 +926,7 @@ export function FilesPage(props: { at: FilesRoute }) {
     if (path) document.title = activeDoc() ? `${split(activeDoc()!.path)[1]} · ${nameOf(path)}` : nameOf(path);
   });
   if (!path) {
-    return (
-      <div class="empty">
-        {live && repos.value.length === 0 ? t("此主机暂无仓库") : at.repo && live ? tf("仓库不存在：{path}", { path: at.repo }) : ""}
-      </div>
-    );
+    return <NoRepo asked={at.repo} />;
   }
   const doc = activeDoc();
   const target = doc ? split(doc.path)[0] : "";

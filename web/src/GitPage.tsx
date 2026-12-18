@@ -15,7 +15,7 @@ import { compareItems, ComparePane } from "./GitCompare";
 import { RecoverPane } from "./RecoverPane";
 import { CuratePane } from "./CuratePane";
 import { NewTreeDialog, SubreposPane, WorktreesPane } from "./TreesPane";
-import { lastRepo, rememberRepo, renameRepo } from "./RepoTabs";
+import { lastRepo, NoRepo, rememberRepo, renameRepo } from "./RepoTabs";
 import { customItems } from "./gitCustom";
 import { entered, findSubrepos, hasTreesItem, leaveChild, newTreeAsk, openSubmodule, subrepos, treeHolding, updateSubmodules, worktrees } from "./gitTrees";
 // 待推送的提交、拆分时把改动放回工作区：在 Git 页一直看着
@@ -1139,7 +1139,7 @@ export function GitPage(props: { at: GitRoute }) {
     if (path) document.title = nameOf(path);
   });
   if (!path) {
-    return <div class="empty">{live && repos.value.length === 0 ? t("此主机暂无仓库") : at.repo && live ? tf("仓库不存在：{path}", { path: at.repo }) : ""}</div>;
+    return <NoRepo asked={at.repo} />;
   }
   const error = repoError.value;
   return (
