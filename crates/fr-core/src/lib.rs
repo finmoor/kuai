@@ -16,6 +16,7 @@ pub mod dir;
 pub mod events;
 pub mod exe;
 pub mod exec;
+pub mod fetch_state;
 pub mod files;
 pub mod git;
 pub mod git_hint;

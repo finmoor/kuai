@@ -339,6 +339,20 @@ export function openRepo(path: string): () => void {
   };
 }
 
+/** 点了「刷新」（F5）就加一：提交历史、工作树、子仓库、找回提交跟着从头读。 */
+export const reloads = signal(0);
+
+/** 「刷新」：请主机重读仓库（监听不到的也读得到），看着的历史、清单跟着重读（同电脑版）。 */
+export function refreshRepo(): void {
+  const path = repoPath.value;
+  if (!path) return;
+  reloads.value += 1;
+  connection()?.call("repo.refresh", { repo: path }).then(
+    () => (rtick.value += 1),
+    () => undefined,
+  );
+}
+
 export const head = computed<HeadView | null>(() => {
   void rtick.value;
   return repo ? (JSON.parse(repo.head()) as HeadView) : null;
@@ -547,6 +561,9 @@ export const busy = signal<{ label: string; progress: string; op: string; net: b
 /** 有几个小的写（暂存、取消暂存）在路上。 */
 export const pending = signal(0);
 
+/** 每个写做完（不论成败）都叫一遍：获取的成败、联网的时刻记在这里（见 gitFetch.ts）。 */
+export const afterWrite: ((op: Operation) => void)[] = [];
+
 export interface WriteOptions {
   /** 占着顶栏的那一条（获取、拉取、推送、提交）：一次只做一个 */
   live?: boolean;
@@ -602,6 +619,7 @@ export async function write(label: string, what: Call, options: WriteOptions = {
     // 主机回话前已经把变了的推过来了；没变的（只改了文件内容）也要重读看着的改动
     rtick.value += 1;
   }
+  if (last) for (const done of afterWrite) done(last);
   if (failed !== null) {
     if (!options.quiet) say({ title: tf("{label}失败", { label }), text: failed });
     return ended({ title: tf("{label}失败", { label }), hint: failed });

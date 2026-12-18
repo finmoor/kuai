@@ -15,6 +15,7 @@ pub mod board;
 pub mod chat;
 pub mod conn;
 pub mod daemon;
+pub mod fetch;
 pub mod files;
 pub mod git;
 pub mod git_diff;

@@ -1,6 +1,6 @@
 // 工作树、子仓库两张总览表（同电脑版 worktrees.rs、subs.rs 的总览）：每行在哪个分支、有几个改动、和上游差几个
 // 提交、最近一次提交；点一行进到它的 Git 页。工作树上面可以新建、清理，子仓库上面可以过滤、全部获取、全部拉取。
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { worktree_default_path } from "./core/fr_web";
 import { openInFiles } from "./filesState";
 import { stamp } from "./GitLog";
@@ -22,7 +22,7 @@ import {
   type Summary,
   type TreeRow,
 } from "./gitTrees";
-import { busy, current, head, refs, type Branch, type Node, type RefsView } from "./gitState";
+import { busy, current, head, refs, reloads, type Branch, type Node, type RefsView } from "./gitState";
 import { refNameError } from "./gitActions";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -189,7 +189,7 @@ export function WorktreesPane(props: { repo: string }) {
     return () => {
       gone = true;
     };
-  }, [key, generation.value, head.value?.history]);
+  }, [key, generation.value, head.value?.history, reloads.value]);
   const lines: Line[] = list.map((tree) => {
     const gone = tree.prunable !== undefined;
     const enter = () => {
@@ -429,6 +429,13 @@ export function SubreposPane(props: { repo: string }) {
   useEffect(() => {
     if (!found) void findSubrepos(repo);
   }, [repo, found === undefined]);
+  // 刷新：重新找子仓库
+  const reloaded = useRef(reloads.value);
+  useEffect(() => {
+    if (reloaded.current === reloads.value) return;
+    reloaded.current = reloads.value;
+    void findSubrepos(repo);
+  }, [reloads.value]);
   const list = found?.repos ?? [];
   useEffect(() => {
     let gone = false;
@@ -439,7 +446,7 @@ export function SubreposPane(props: { repo: string }) {
     return () => {
       gone = true;
     };
-  }, [list.join("|"), generation.value, round]);
+  }, [list.join("|"), generation.value, round, reloads.value]);
   const changed = list.filter((relative) => (summaries[subPath(repo, relative)]?.changes ?? 0) > 0).length;
   const needle = filter.trim().toLowerCase();
   const shown = list.filter(

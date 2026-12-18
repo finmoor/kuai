@@ -1335,11 +1335,7 @@ impl SettingsPage {
 
 /// 自动获取的一档叫什么。
 fn auto_fetch_label(minutes: u32) -> SharedString {
-    match minutes {
-        0 => tr("不自动获取").into(),
-        60 => tr("每小时").into(),
-        minutes => fr_core::tf!("每 {minutes} 分钟", minutes).into(),
-    }
+    fr_core::fetch_state::auto_fetch_label(minutes).into()
 }
 
 fn language_key(language: Language) -> &'static str {

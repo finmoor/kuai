@@ -1,17 +1,17 @@
 // Git、文件页标题栏下面的一行仓库标签（同电脑版 fr-app/src/workspace/repo_tabs.rs）：最左工作区按钮
 // （换工作区、新建、管理），后面这一组的仓库一个一个标签，最右「+」添加仓库。先后、拖动排序、放不下
 // 收哪些、当前的是哪个由核心算（fr_core::repo_tabs，两端同一套）；先后记在这个浏览器里。
-import { signal } from "@preact/signals";
+import { effect, signal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { fit_tabs } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { busy, gitUrl, loadStatuses, pathOf, repoPath, repos, statusOf } from "./gitState";
+import { busy, gitUrl, loadStatuses, pathOf, repoPath, repos, slugOf, statusOf } from "./gitState";
 import { filesUrl } from "./filesState";
 import { findSubrepos, subPath, subrepos } from "./gitTrees";
 import { RepoChip } from "./Head";
 import { AddRepoDialogs, askAdd } from "./RepoAdd";
-import { call, core, generation, go, keyed, link, revealGroup, tick, type Route } from "./state";
+import { call, core, generation, go, keyed, link, revealGroup, route, tick, type Route } from "./state";
 import { attempt, choose, input, menu, say, type MenuEntry } from "./ui";
 import "./tabs.css";
 
@@ -139,11 +139,32 @@ async function newWorkspace(page: Page): Promise<void> {
   if (await apply(made.ops)) pickGroup(page, made.id);
 }
 
-async function renameRepo(path: string, name: string): Promise<void> {
+/** 改仓库的显示名（留空用目录名）。`name` 是现在的名字。 */
+export async function renameRepo(path: string, name: string): Promise<void> {
   const host = core();
   if (!host) return;
   const next = await input({ title: t("重命名仓库"), label: path, raw: true, placeholder: t("留空使用目录名"), value: name, action: t("重命名") });
-  if (next !== null) await apply(JSON.parse(host.repo_rename(path, next)));
+  if (next === null) return;
+  const before = slugOf(path);
+  if (!(await apply(JSON.parse(host.repo_rename(path, next))))) return;
+  // 网址里写的是仓库名：开着的就是它，换成新名字（主机推来新名单后），不然找不到仓库
+  const at = route.value;
+  if (at.page !== "git" && at.page !== "files") return;
+  const parts = location.pathname.slice(location.pathname.indexOf(`/${at.page}/`)).split("/");
+  if (decodeURIComponent(parts[2] ?? "") !== before) return;
+  const moved = await new Promise<boolean>((done) => {
+    const stop = window.setTimeout(() => (off(), done(false)), 5000);
+    const off = effect(() => {
+      void tick.value;
+      if (slugOf(path) === before) return;
+      window.clearTimeout(stop);
+      queueMicrotask(() => off());
+      done(true);
+    });
+  });
+  if (!moved) return;
+  parts[2] = encodeURIComponent(slugOf(path));
+  go(parts.join("/") + location.search, true);
 }
 
 /** 「此主机上的仓库…」：选这台主机上还不在工作区 `id` 里的仓库，放进来并打开。 */

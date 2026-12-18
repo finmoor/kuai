@@ -566,7 +566,10 @@ export async function deleteRemoteBranch(name: string): Promise<void> {
     danger: true,
   });
   if (!ok) return;
-  await runPush(t("删除远程分支"), { to: [{ remote, refs: [`:refs/heads/${branch}`] }] });
+  // 只删确认时看到的那个位置：远程上又有人推了新提交的不删（--force-with-lease）
+  const seen = remoteBranches().find((one) => one.name === name)?.target;
+  const lease = seen ? { lease: { name: `refs/heads/${branch}`, id: seen } } : {};
+  await runPush(t("删除远程分支"), { to: [{ remote, refs: [`:refs/heads/${branch}`], ...lease }] });
 }
 
 export async function setUpstream(remote: string): Promise<void> {
@@ -772,6 +775,18 @@ export async function deleteTag(name: string): Promise<void> {
     danger: true,
   });
   if (ok) await run(t("删除标签"), "repo.tag.delete", { names: [name] });
+}
+
+/** 从远程（默认的那个）删除标签，本地的留着。 */
+export async function deleteRemoteTag(name: string): Promise<void> {
+  const remote = defaultRemote();
+  const ok = await confirm({
+    title: t("从远程删除标签？"),
+    body: tf("将删除 {remote} 上的标签 {name}，本地标签保留。", { remote, name }),
+    action: t("删除"),
+    danger: true,
+  });
+  if (ok) await runPush(t("删除标签"), { to: [{ remote, refs: [`:refs/tags/${name}`] }] });
 }
 
 export async function pushTag(name: string): Promise<void> {

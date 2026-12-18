@@ -26,7 +26,7 @@ fn default_dark_theme() -> String {
 }
 
 fn default_auto_fetch() -> u32 {
-    10
+    fr_core::fetch_state::AUTO_FETCH_DEFAULT
 }
 
 fn default_code_size() -> u8 {
@@ -59,7 +59,7 @@ fn default_true() -> bool {
 }
 
 /// 可以选的自动获取间隔（分钟）；0 是不自动获取。
-pub const AUTO_FETCH_CHOICES: [u32; 6] = [0, 5, 10, 15, 30, 60];
+pub use fr_core::fetch_state::AUTO_FETCH_CHOICES;
 
 /// 「自动压缩阈值」能选的（token）；另有 0，跟随各程序自己的设置。
 pub const COMPACT_CHOICES: [u64; 5] = [200_000, 300_000, 400_000, 600_000, 800_000];

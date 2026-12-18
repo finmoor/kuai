@@ -4,7 +4,7 @@
 import { Fragment } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { newBranch } from "./gitActions";
-import { head, refs, type Node } from "./gitState";
+import { head, refs, reloads, type Node } from "./gitState";
 import { commitMenu, Detail, type DetailRow } from "./GitLog";
 import { findLoose, loadSteps, type Step } from "./gitRecover";
 import { commitWebItems } from "./gitWeb";
@@ -83,7 +83,7 @@ export function RecoverPane(props: { repo: string }) {
     // 还没有提交的仓库：没有记录
     if (now && !now.head) return setSteps([]);
     load();
-  }, [moved, repo]);
+  }, [moved, repo, reloads.value]);
   const find = () => {
     setLoose({ state: "loading" });
     findLoose(repo).then(
