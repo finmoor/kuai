@@ -6,8 +6,8 @@ use fr_core::i18n::tr;
 use fr_core::protocol::HookState;
 use fr_core::session_state::TermState;
 use fr_core::task_text;
-use fr_core::tf;
 use fr_core::tasks::{self, Outcome, Run, RunLook, Task, TaskFile};
+use fr_core::tf;
 
 use crate::board::{Board, GroupKind, Tool, tool_named};
 
@@ -429,7 +429,9 @@ fn run_view(
     let target = tasks::continue_target(run);
     let started = run.outcome == Outcome::Started && !run.detached;
     // 接着聊的对话还在、会话还开着的能打开；结束了、存了画面的能查看（同电脑版）
-    let chatting = run.own_chat().is_some_and(|chat| board.info(chat).is_some());
+    let chatting = run
+        .own_chat()
+        .is_some_and(|chat| board.info(chat).is_some());
     let opens = (state.open() && run.term.is_some() || chatting) && online;
     let views = state == tasks::RunState::Ended && run.screen && online;
     let session = (run.term.clone())
@@ -445,7 +447,11 @@ fn run_view(
         tasks::RunState::Proxy => (
             tf!(
                 "无法连接 {proxy}",
-                proxy = run.wait.as_ref().map(|wait| wait.proxy.as_str()).unwrap_or_default()
+                proxy = run
+                    .wait
+                    .as_ref()
+                    .map(|wait| wait.proxy.as_str())
+                    .unwrap_or_default()
             ),
             "mute",
         ),
@@ -516,8 +522,7 @@ fn run_view(
         },
         ended: run.ended.is_some(),
         ended_note,
-        kept_tree: (run.worktree.clone())
-            .filter(|_| run.ended.is_some() && run.changes != Some(0)),
+        kept_tree: (run.worktree.clone()).filter(|_| run.ended.is_some() && run.changes != Some(0)),
         id: run.id.clone(),
         at: match now {
             Some(now) => task_text::when(&run.at, now),
