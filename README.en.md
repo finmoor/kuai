@@ -162,7 +162,7 @@ ssh -N -L 5824:127.0.0.1:5824 user@host       # on your computer: forward the po
 
 Open `http://localhost:5824` and sign in with the password of your account on the host; for accounts that sign in with keys only, `kuai web login` creates a single-use sign-in code. You can also turn it on in Kuai under "Manage this host › Web" and click "Open in browser" to go straight in.
 
-For now it covers sessions, terminals, chats, the archive and scheduled tasks, and the Git page can stage, commit, push and pull, browse history, manage branches and resolve conflicts, on phones too; the Files page is not there yet.
+It does nearly everything the desktop app does: sessions, terminals, chats, the archive, scheduled tasks, the Git, Files and SSH pages and "Manage this host"; what a browser cannot do, such as directory mapping and external diff and merge tools, is left out. It works in phone browsers too.
 
 ## Leave the heavy lifting to the server
 
