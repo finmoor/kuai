@@ -917,13 +917,15 @@ input.field.mono { font-family: var(--mono); }
 .brb.gdrop { background: color-mix(in srgb, var(--acc) 22%, transparent); }
 .tr.multi { background: var(--sel); box-shadow: inset 2px 0 0 var(--acc); }
 /* 底部的输出 */
-.gout { flex: none; height: 220px; display: flex; flex-direction: column; margin: 8px 0 0; border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow: hidden; }
-.gout-hd { flex: none; display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--line); font-size: 13px; }
+/* 底部的「输出」（同电脑版 output.rs）：满宽的抽屉，高是窗口的 30%（140～300），标题 32 高带终端图标，正文左右 12 */
+.gout { flex: none; height: clamp(140px, 30vh, 300px); display: flex; flex-direction: column; border-top: 1px solid var(--line); background: var(--main); overflow: hidden; }
+.gout-hd { flex: none; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.gout-hd > svg { width: 14px; height: 14px; color: var(--mute); flex: none; }
 .gout-hd b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .gout-hd .st { color: var(--mute); font-size: 12px; white-space: nowrap; }
 .gout-hd .st.bad { color: var(--del); }
 .gout-hd .sp { flex: 1; }
-.gout pre { flex: 1; min-height: 0; margin: 0; padding: 8px 14px; overflow: auto; font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.gout pre { flex: 1; min-height: 0; margin: 0; padding: 8px 12px; overflow: auto; font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .gout-empty { flex: 1; display: grid; place-items: center; color: var(--mute); font-size: 13px; }
 .ghd .busy[role=button] { cursor: pointer; }
 /* 提交详情外面一层：分隔条调它多高 */
