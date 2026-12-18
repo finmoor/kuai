@@ -10,6 +10,7 @@ import { lang, langChoice, setLangChoice, t, tf } from "./i18n";
 import { autoFetchMinutes, setAutoFetch } from "./gitFetch";
 import { canNotify, notifying, setNotifying } from "./notify";
 import { go, handshake, narrow, route } from "./state";
+import { CURSORS, LINE_HEIGHTS, SCROLLBACKS, SIZE, TERM_DEFAULTS, setTermPrefs, termPrefs, type TermCursor } from "./termPrefs";
 import { setTheme, theme, type Theme } from "./theme";
 import { Back } from "./Head";
 import { clock, fail, Switch } from "./ui";
@@ -26,7 +27,8 @@ window.addEventListener("beforeinstallprompt", (event) => {
 });
 window.addEventListener("appinstalled", () => (installer.value = null));
 
-const SIZES = [12, 13, 14, 15, 16, 18, 20];
+/** 终端字号能选的：9～24（同电脑版） */
+const SIZES = Array.from({ length: SIZE.max - SIZE.min + 1 }, (_, at) => SIZE.min + at);
 
 /** 左栏的搜索 */
 const query = signal("");
@@ -123,7 +125,73 @@ function pages(me: Me): Page[] {
       groups: [
         {
           title: t("字体"),
-          items: [{ label: t("终端字号"), note: t("重新打开终端后生效。"), control: () => <TermSize /> }],
+          items: [
+            { label: t("字号"), note: t("终端内：Ctrl+加号或 Ctrl+减号调整，Ctrl+0 恢复默认。"), control: () => <TermSize /> },
+            {
+              label: t("行高"),
+              control: () => (
+                <select class="field sm" value={String(termPrefs.value.lineHeight)} onChange={(event) => setTermPrefs({ lineHeight: Number(event.currentTarget.value) })}>
+                  {LINE_HEIGHTS.map((one) => (
+                    <option key={one} value={String(one)}>
+                      {lineHeightLabel(one)}
+                    </option>
+                  ))}
+                </select>
+              ),
+            },
+          ],
+        },
+        {
+          title: t("光标"),
+          items: [
+            {
+              label: t("光标样式"),
+              note: t("终端程序可临时更改光标样式。"),
+              control: () => (
+                <span class="seg">
+                  {CURSORS.map((one) => (
+                    <button key={one} class={termPrefs.value.cursor === one ? "on" : ""} onClick={() => setTermPrefs({ cursor: one })}>
+                      {cursorLabel(one)}
+                    </button>
+                  ))}
+                </span>
+              ),
+            },
+            { label: t("光标闪烁"), control: () => <Switch on={termPrefs.value.blink} onChange={(on) => setTermPrefs({ blink: on })} /> },
+          ],
+        },
+        {
+          title: t("滚动和复制"),
+          items: [
+            {
+              label: t("回滚行数"),
+              note: t("每个终端保留的输出行数。远程主机重连后可查看最近 2,000 行。"),
+              control: () => (
+                <select class="field sm" value={String(termPrefs.value.scrollback)} onChange={(event) => setTermPrefs({ scrollback: Number(event.currentTarget.value) })}>
+                  {SCROLLBACKS.map((one) => (
+                    <option key={one} value={String(one)}>
+                      {tf(one === TERM_DEFAULTS.scrollback ? "{n} 行（默认）" : "{n} 行", { n: one.toLocaleString("en-US") })}
+                    </option>
+                  ))}
+                </select>
+              ),
+            },
+            { label: t("选中即复制"), control: () => <Switch on={termPrefs.value.copyOnSelect} onChange={(on) => setTermPrefs({ copyOnSelect: on })} /> },
+            {
+              label: t("右键"),
+              control: () => (
+                <select class="field sm" value={termPrefs.value.rightClick} onChange={(event) => setTermPrefs({ rightClick: event.currentTarget.value === "menu" ? "menu" : "paste" })}>
+                  <option value="paste">{t("有选中时复制，否则粘贴")}</option>
+                  <option value="menu">{t("显示菜单")}</option>
+                </select>
+              ),
+            },
+            {
+              label: t("Ctrl+V 交给程序"),
+              note: t("启用后，使用 Ctrl+Shift+V 或 Shift+Insert 粘贴。"),
+              control: () => <Switch on={termPrefs.value.ctrlV} onChange={(on) => setTermPrefs({ ctrlV: on })} />,
+            },
+          ],
         },
         {
           title: t("提醒"),
@@ -198,24 +266,27 @@ function pages(me: Me): Page[] {
 }
 
 function TermSize() {
-  const [size, setSize] = useState(Number(localStorage.getItem("kuai.term.size")) || 13);
   return (
-    <select
-      class="field sm"
-      value={size}
-      onChange={(event) => {
-        const next = Number(event.currentTarget.value);
-        setSize(next);
-        localStorage.setItem("kuai.term.size", String(next));
-      }}
-    >
+    <select class="field sm" value={String(termPrefs.value.size)} onChange={(event) => setTermPrefs({ size: Number(event.currentTarget.value) })}>
       {SIZES.map((one) => (
-        <option key={one} value={one}>
+        <option key={one} value={String(one)}>
           {one}
         </option>
       ))}
     </select>
   );
+}
+
+/** 行高的写法（同电脑版：1.0 紧凑、1.25 默认、1.6 宽松）。 */
+function lineHeightLabel(height: number): string {
+  if (height === 1) return t("1.0（紧凑）");
+  if (height === 1.25) return t("1.25（默认）");
+  if (height === 1.6) return t("1.6（宽松）");
+  return String(height);
+}
+
+function cursorLabel(cursor: TermCursor): string {
+  return cursor === "block" ? t("方块") : cursor === "bar" ? t("竖线") : t("下划线");
 }
 
 function BrowserName(props: { me: Me }) {
