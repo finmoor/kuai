@@ -110,7 +110,7 @@
 .ccard .amend.on { color: var(--acc-t); background: rgba(59,108,240,.14); }
 .ccard .row svg { width: 14px; height: 14px; flex: none; }
 .pop.recent { width: 320px; }
-.who { width: 22px; height: 22px; border-radius: 50%; background: rgba(96,165,250,.2); color: #8ab4ff; font: 600 10.5px var(--ui); display: inline-grid; place-items: center; flex: none; }
+.who { width: 18px; height: 18px; border-radius: 50%; background: rgba(96,165,250,.2); color: #8ab4ff; font: 600 9px var(--ui); display: inline-grid; place-items: center; flex: none; }
 .who.unset { background: rgba(251,191,36,.18); color: var(--warn); }
 .who.big { width: 32px; height: 32px; font-size: 13px; }
 .who.hue0 { background: rgba(244,114,128,.2); color: #f87185; } .who.hue1 { background: rgba(96,165,250,.2); color: #60a5fa; }
@@ -197,8 +197,9 @@
 .hbar .o, .hfoot .o { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 9px; border-radius: 8px; color: var(--mute); white-space: nowrap; }
 .hbar .o:hover, .hbar .o.on, .hfoot .o:hover { background: var(--hover); color: var(--fg); }
 .hbar .o svg, .hfoot .o svg { width: 14px; height: 14px; } .hbar .o svg.cv { width: 11px; height: 11px; }
-.hrows { flex: 1 1 0; min-height: 96px; overflow-y: auto; overflow-x: hidden; outline: 0; }
-.hr { position: absolute; left: 0; right: 0; display: flex; align-items: center; height: 32px; border-radius: 8px; font-size: 13.5px; white-space: nowrap; padding-right: 10px; cursor: default; user-select: none; }
+.hrows { flex: 1 1 0; min-height: 78px; overflow-y: auto; overflow-x: hidden; outline: 0; }
+/* 提交一行（同电脑版 history.rs）：26 高、不带圆角、右留 8；头像 18、和名字隔 6 */
+.hr { position: absolute; left: 0; right: 0; display: flex; align-items: center; height: 26px; font-size: 13.5px; white-space: nowrap; padding-right: 8px; cursor: default; user-select: none; }
 .hr:hover { background: var(--hover); } .hr.on { background: var(--sel); }
 .hr.hit .tx { background: rgba(251,191,36,.2); border-radius: 3px; }
 .hr svg.g { flex: none; stroke-width: 2; fill: none; }
@@ -214,18 +215,19 @@
 .hr .sj { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; overflow: hidden; }
 .hr .sj .tx { overflow: hidden; text-overflow: ellipsis; }
 .hr .sj .tx.mu { color: var(--mute); }
-.hr .au { width: 130px; flex: none; display: flex; align-items: center; gap: 8px; color: var(--mute); overflow: hidden; }
+.hr .au { width: 130px; flex: none; display: flex; align-items: center; gap: 6px; color: var(--mute); overflow: hidden; }
 .hr .au span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .hr .tm { width: 98px; flex: none; color: var(--mute); font-size: 12.5px; }
 .hr .id { width: 62px; flex: none; text-align: right; font: 12px var(--mono); color: var(--dim); }
-.rchip { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: 6px; font: 11.5px var(--mono); flex: none; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+/* 引用牌子（同电脑版）：18 高、最宽 180、圆角 4、11 号字，半透明的主题色描边 */
+.rchip { display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 6px; border-radius: 4px; border: 1px solid color-mix(in srgb, currentColor 35%, transparent); font: 11px var(--ui); flex: none; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 .rchip svg { width: 11px; height: 11px; flex: none; }
 .rchip.local { background: rgba(74,222,128,.14); color: var(--c-br); }
 .rchip.current, .rchip.head { background: rgba(59,108,240,.22); color: var(--c-cur); }
 .rchip.remote { background: rgba(167,139,250,.16); color: var(--c-rm); }
 .rchip.tag { background: rgba(251,191,36,.14); color: var(--c-tag); }
 .rchip.stash { background: rgba(125,211,252,.14); color: var(--c-st); }
-.hfoot { height: 30px; flex: none; display: flex; align-items: center; padding: 0 2px 0 12px; font-size: 12px; color: var(--mute); border-top: 1px solid var(--line); }
+.hfoot { height: 26px; flex: none; display: flex; align-items: center; padding: 0 2px 0 12px; font-size: 12px; color: var(--mute); border-top: 1px solid var(--line); }
 .hfoot .o { height: 24px; font-size: 12px; }
 .hdet { flex: 1 1 0; min-height: 0; display: flex; gap: 8px; padding-top: 6px; }
 .hinfo { width: 330px; flex: none; padding: 4px 6px 0 12px; font-size: 13.5px; overflow-y: auto; }
