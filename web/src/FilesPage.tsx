@@ -585,9 +585,9 @@ function DocHead(props: { doc?: Doc; repo: string }) {
         </span>
       )}
       <button
-        class={`btn sv ${doc?.dirty ? "pri" : ""}`}
-        disabled={!text || !doc?.dirty || doc.saving || !!doc.readonly}
-        title={doc?.dirty ? "Ctrl+S" : text ? t("无未保存的修改") : undefined}
+        class={`btn sv ${doc?.dirty || doc?.gone ? "pri" : ""}`}
+        disabled={!text || !(doc?.dirty || doc?.gone) || doc.saving || !!doc.readonly}
+        title={doc?.dirty || doc?.gone ? "Ctrl+S" : text ? t("无未保存的修改") : undefined}
         onClick={() => doc && void save(doc)}
       >
         {t("保存")}

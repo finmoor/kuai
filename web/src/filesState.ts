@@ -527,8 +527,10 @@ export async function readAll(repo: string, path: string, size: number, progress
   return whole;
 }
 
-async function load(doc: Doc): Promise<void> {
+/** 读文件。`keepDraft`：磁盘变了自动重读的，读回来时这边已经开始改了就留着改的、当冲突问（同电脑版）。 */
+async function load(doc: Doc, keepDraft = false): Promise<void> {
   const { repo, path } = doc;
+  const before = doc.stat;
   try {
     const stat = await rpc<FsStat>("fs.stat", { repo, path });
     if (!stat.exists) throw new Error(t("文件不存在"));
@@ -555,6 +557,10 @@ async function load(doc: Doc): Promise<void> {
         if (decoded.binary) {
           doc.kind = "card";
           doc.label = t("二进制文件");
+        } else if (keepDraft && doc.dirty) {
+          // 读的时候打了字：不盖掉，照旧的样子比，提示冲突
+          doc.stat = before;
+          doc.conflict = true;
         } else {
           doc.kind = "text";
           doc.text = decoded.text;
@@ -707,7 +713,7 @@ async function check(doc: Doc): Promise<void> {
     }
     return;
   }
-  await load(doc);
+  await load(doc, true);
 }
 
 /** 照磁盘上的重新读（丢掉没保存的修改）。 */
@@ -733,6 +739,8 @@ export async function keepMine(doc: Doc): Promise<void> {
 /** 保存；`force` 是不管磁盘上变没变都换掉。存成了是 true。 */
 export async function save(doc: Doc, force = false): Promise<boolean> {
   if (doc.kind !== "text" || doc.state !== "ready" || doc.saving) return false;
+  // 按钮、Ctrl+S 一样：改过的、或者被删了要重建的才写（同电脑版）
+  if (!force && !doc.dirty && !doc.gone) return false;
   if (doc.write) return doc.write(force);
   if (doc.readonly) {
     fail(doc.readonly);
@@ -774,6 +782,8 @@ export async function save(doc: Doc, force = false): Promise<boolean> {
 export function edited(doc: Doc, dirty: boolean): void {
   if (doc.dirty === dirty && doc.keep) return;
   doc.dirty = dirty;
+  // 撤销回了保存的样子：冲突不用问了，磁盘上的下次核对时读回来（同电脑版）
+  if (!dirty && doc.conflict && !doc.gone) doc.conflict = false;
   doc.keep = true;
   bump();
 }

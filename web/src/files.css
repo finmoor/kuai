@@ -3,7 +3,7 @@
 :root[data-theme="light"] { --ren: #2563eb; }
 
 /* ---------- 左栏 ---------- */
-.fside { width: 292px; }
+/* 宽度同别的页的左栏（拖分隔条调，同电脑版一个数） */
 .fside .sbody { padding-bottom: 14px; }
 .ffil { display: flex; align-items: center; gap: 4px; margin: 6px 0 2px; }
 .ffil .gfilter { flex: 1; margin: 0; }
