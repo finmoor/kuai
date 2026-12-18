@@ -7,63 +7,13 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use fr_core::i18n::tr;
 use fr_core::tf;
 use gpui_kit::{App, Global};
 use serde::{Deserialize, Serialize};
 
 use crate::settings::RepoEntry;
 
-/// 一条批注。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Note {
-    /// 在这个仓库里唯一（写下时的毫秒数）
-    pub id: u64,
-    /// 相对仓库根，`/` 分隔
-    pub path: String,
-    /// 第几行到第几行（只有一行时一样）
-    pub line: u32,
-    pub end: u32,
-    /// 写在删除的行上：行号是修改前的
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub removed: bool,
-    pub text: String,
-    /// 写的时候最后那一行的内容：前面插了、删了行以后靠它重新找到那一行，发给会话时也一起带上
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub anchor: Option<String>,
-}
-
-impl Note {
-    /// 消息里写的位置：`src/a.ts:16`、`src/a.ts:8–11`，删除的行注明。
-    pub fn place(&self) -> String {
-        let range = match self.end > self.line {
-            true => format!("{}–{}", self.line, self.end),
-            false => self.line.to_string(),
-        };
-        let at = format!("{}:{range}", self.path);
-        match self.removed {
-            true => tf!("{at}（删除的行，行号为修改前）", at),
-            false => at,
-        }
-    }
-
-    /// 列表、行尾写的行号：「第 16 行」「第 8–11 行」。
-    pub fn lines(&self) -> String {
-        match self.end > self.line {
-            true => tf!(
-                "第 {a}–{b} 行",
-                a = self.line.to_string(),
-                b = self.end.to_string()
-            ),
-            false => tf!("第 {n} 行", n = self.line.to_string()),
-        }
-    }
-
-    /// 这个文件的这一行（新文件的行号，删除的行是修改前的）在不在这条批注里。
-    pub fn covers(&self, line: u32, removed: bool) -> bool {
-        self.removed == removed && (self.line..=self.end).contains(&line)
-    }
-}
+pub use fr_core::notes::{Note, message};
 
 /// 盘上的样子：键见 [`key`]。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -225,47 +175,9 @@ pub fn remove(entry: &RepoEntry, ids: &[u64], cx: &mut App) {
     });
 }
 
-/// 整理成一条消息：说明一句，下面编号列出位置和批注。
-pub fn message(notes: &[Note]) -> String {
-    let mut out = tr("请按下面的批注修改（行号对应当前工作区）：").to_string();
-    out.push_str("\n\n");
-    for (n, note) in notes.iter().enumerate() {
-        out.push_str(&format!("{}. {}\n", n + 1, note.place()));
-        // 那一行写的时候的内容：行号对不上了也认得出是哪一行
-        if let Some(anchor) = note
-            .anchor
-            .as_deref()
-            .map(str::trim)
-            .filter(|a| !a.is_empty())
-        {
-            out.push_str("   > ");
-            out.push_str(anchor);
-            out.push('\n');
-        }
-        for line in note.text.trim().lines() {
-            out.push_str("   ");
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
-    out.trim_end().to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn note(path: &str, line: u32, end: u32, removed: bool, text: &str) -> Note {
-        Note {
-            id: 0,
-            path: path.into(),
-            line,
-            end,
-            removed,
-            text: text.into(),
-            anchor: None,
-        }
-    }
 
     #[test]
     fn 读不出来的不往回写_坏了的另存() {
@@ -296,33 +208,5 @@ mod tests {
             .count();
         assert_eq!(kept, 1);
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn 整理成一条消息() {
-        let notes = [
-            note("src/a.ts", 16, 16, false, "改成从配置读"),
-            note("src/b.ts", 8, 11, false, "过期要报错\n不能按 0 算"),
-            note("src/c.ts", 3, 3, true, "这行别删"),
-        ];
-        assert_eq!(
-            message(&notes),
-            "请按下面的批注修改（行号对应当前工作区）：\n\n\
-             1. src/a.ts:16\n   改成从配置读\n\
-             2. src/b.ts:8–11\n   过期要报错\n   不能按 0 算\n\
-             3. src/c.ts:3（删除的行，行号为修改前）\n   这行别删"
-        );
-        assert_eq!(notes[1].lines(), "第 8–11 行");
-        assert!(notes[1].covers(9, false));
-        assert!(!notes[1].covers(9, true));
-        assert!(!notes[1].covers(12, false));
-        // 带着那一行的内容
-        let mut with = note("src/a.ts", 16, 16, false, "改成从配置读");
-        with.anchor = Some("  let port = 8080;".into());
-        assert_eq!(
-            message(&[with]),
-            "请按下面的批注修改（行号对应当前工作区）：\n\n\
-             1. src/a.ts:16\n   > let port = 8080;\n   改成从配置读"
-        );
     }
 }

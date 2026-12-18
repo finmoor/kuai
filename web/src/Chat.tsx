@@ -16,6 +16,7 @@ import { Chat, effort_name } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { askLinks, linkEvent } from "./chatLinks";
+import { chatFill, removeNotes } from "./gitNotes";
 import { call, can, connection, core, generation, handshake } from "./state";
 import { attempt, autofocus, clock, confirm, fail, Item, Popup, reason } from "./ui";
 
@@ -140,6 +141,15 @@ export function ChatPane(props: { source: ChatSource }) {
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [zoom, setZoom] = useState<string | null>(null);
   const [draft, setDraft] = useState<{ text: string; images: Attached[] } | null>(null);
+  // Git 页「批注」填进来的：放进输入框，发出去以后清掉那几条批注（同电脑版）
+  const noted = useRef<{ repo: string; ids: number[] } | null>(null);
+  const filling = chatFill.value;
+  useEffect(() => {
+    if (!filling || filling.id !== id) return;
+    setDraft({ text: filling.text, images: [] });
+    noted.current = { repo: filling.repo, ids: filling.ids };
+    chatFill.value = null;
+  }, [filling, id]);
 
   // 干活时每秒重取一次（「正在处理 · 12 秒」）
   useEffect(() => {
@@ -296,6 +306,10 @@ export function ChatPane(props: { source: ChatSource }) {
           draft={draft}
           onDraftTaken={() => setDraft(null)}
           onSent={(text) => {
+            if (noted.current) {
+              removeNotes(noted.current.repo, noted.current.ids);
+              noted.current = null;
+            }
             chat.set_pending(text || undefined);
             stick.current = true;
             bump();

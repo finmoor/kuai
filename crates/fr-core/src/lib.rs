@@ -32,6 +32,7 @@ pub mod keys;
 pub mod log;
 pub mod md_link;
 pub mod mentions;
+pub mod notes;
 pub mod operation;
 pub mod pair;
 pub mod palette;

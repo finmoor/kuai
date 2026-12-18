@@ -245,6 +245,43 @@ pub fn merge_predict_text(conflicts: Vec<String>) -> String {
     fr_core::impact::predict_text(&conflicts)
 }
 
+/// 批注（JSON 的 [`fr_core::notes::Note`] 数组）整理成填进会话的一条消息。
+#[wasm_bindgen]
+pub fn notes_message(notes: &str) -> String {
+    let notes: Vec<fr_core::notes::Note> = serde_json::from_str(notes).unwrap_or_default();
+    fr_core::notes::message(&notes)
+}
+
+/// 一条批注在消息、清单里写的位置（`src/a.ts:8–11`）和「第 8–11 行」：`[place, lines]`。
+#[wasm_bindgen]
+pub fn note_texts(note: &str) -> Vec<String> {
+    match serde_json::from_str::<fr_core::notes::Note>(note) {
+        Ok(note) => vec![note.place(), note.lines()],
+        Err(_) => vec![String::new(), String::new()],
+    }
+}
+
+/// 按这份改动的各行（`[[行号或 null, 是删除的行, 内容或 null], …]`）把批注挪回它那一行（见
+/// [`fr_core::notes::relocate`]）；找不到那一行的 `end` 是 4294967295。返回挪好的批注。
+#[wasm_bindgen]
+pub fn notes_relocate(notes: &str, rows: &str) -> String {
+    let mut notes: Vec<fr_core::notes::Note> = serde_json::from_str(notes).unwrap_or_default();
+    let rows: Vec<(Option<u32>, bool, Option<String>)> =
+        serde_json::from_str(rows).unwrap_or_default();
+    let keys: Vec<Option<(u32, bool)>> = rows
+        .iter()
+        .map(|(line, removed, _)| line.map(|line| (line, *removed)))
+        .collect();
+    let texts: Vec<Option<String>> = rows
+        .into_iter()
+        .map(|(_, _, text)| text.map(|text| text.trim_end().to_string()))
+        .collect();
+    for note in &mut notes {
+        fr_core::notes::relocate(note, &keys, &texts);
+    }
+    serde_json::to_string(&notes).unwrap_or_default()
+}
+
 /// 忽略空白时改动上面写的那句话（见 [`fr_core::diff_find::ws_note`]）。
 #[wasm_bindgen]
 pub fn ws_note(added: usize, removed: usize) -> String {
