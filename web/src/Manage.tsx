@@ -285,11 +285,10 @@ function ReposSection() {
     if (ok) await apply(JSON.parse(host.repo_remove(row.path)));
   };
   const workspaces = page.filters.filter((one) => one.key !== "" && one.key !== UNBOUND);
-  /** 新加的仓库：登记进列表（看着的工作区也放进去），打开最后一个。 */
+  /** 新加的仓库：只登记进主机的列表（同电脑版：筛选只筛列表，加进哪个工作区从仓库标签行的「+」选），打开最后一个。 */
   const addRepos = async (roots: string[]) => {
     setAdding(null);
     const ops: unknown[] = roots.map((path) => ({ op: "add_repo", path }));
-    if (workspace) for (const path of roots) ops.push(...(JSON.parse(host.workspace_member(workspace.key, path, true)) as unknown[]));
     if ((await apply(ops)) && roots.length > 0) go(`/git/${encodeURIComponent(slugOf(roots[roots.length - 1]))}`);
   };
   const adds = (
