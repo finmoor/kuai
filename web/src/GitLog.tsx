@@ -4,7 +4,7 @@ import { customItems } from "./gitCustom";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { banner, busy, changes, current, gitUrl, head, repoPath } from "./gitState";
+import { banner, busy, changes, current, gitUrl, head, reloads, repoPath } from "./gitState";
 import { openFixup } from "./FixupDialog";
 import { checkoutBranch, checkoutCommit, cherryPick, currentName, newBranch, newTag, rebase, reset, revert } from "./gitActions";
 import { FileDiffCard, FileRow, sidesOf, type Changed, type End } from "./GitFileDiff";
@@ -481,7 +481,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
     if (history === null) return;
     setMatches(null);
     void load(true, rows.length);
-  }, [history, viewKey, conn, path]);
+  }, [history, viewKey, conn, path, reloads.value]);
 
   useEffect(() => {
     const el = box.current;

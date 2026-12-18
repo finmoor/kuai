@@ -4,9 +4,10 @@ import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { logout, rename, type Me } from "./api";
-import { core_version } from "./core/fr_web";
+import { auto_fetch_choices, auto_fetch_label, core_version } from "./core/fr_web";
 import { Icon } from "./icons";
 import { lang, langChoice, setLangChoice, t, tf } from "./i18n";
+import { autoFetchMinutes, setAutoFetch } from "./gitFetch";
 import { canNotify, notifying, setNotifying } from "./notify";
 import { go, handshake, narrow, route } from "./state";
 import { setTheme, theme, type Theme } from "./theme";
@@ -68,6 +69,24 @@ function pages(me: Me): Page[] {
                   <option value="system">{t("跟随系统")}</option>
                   <option value="zh-CN">中文</option>
                   <option value="en">English</option>
+                </select>
+              ),
+            },
+          ],
+        },
+        {
+          title: "Git",
+          items: [
+            {
+              label: t("自动获取"),
+              note: t("定时后台获取当前仓库（git fetch --all），需密码时跳过。"),
+              control: () => (
+                <select class="field sm" value={String(autoFetchMinutes())} onChange={(event) => setAutoFetch(Number(event.currentTarget.value))}>
+                  {Array.from(auto_fetch_choices()).map((minutes) => (
+                    <option key={minutes} value={String(minutes)}>
+                      {auto_fetch_label(minutes)}
+                    </option>
+                  ))}
                 </select>
               ),
             },

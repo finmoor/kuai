@@ -787,3 +787,8 @@ input.field.mono { font-family: var(--mono); }
 .gh2 .sweep:hover { background: var(--hover); }
 .gh2 .sweep + .n { margin-left: 6px; }
 .phead { padding: 6px 10px 2px; font-size: 11.5px; color: var(--mute); }
+.tb2 .tbi { position: relative; display: inline-flex; width: 15px; height: 15px; align-items: center; justify-content: center; }
+.tb2 .tbi .spin { width: 12px; height: 12px; }
+.tb2 .tdot { position: absolute; right: -3px; top: -2px; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--main); }
+.tb2 .tdot.stale { background: var(--warn); }
+.tb2 .tdot.failed { background: var(--del); }

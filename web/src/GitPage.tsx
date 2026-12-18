@@ -13,7 +13,7 @@ import { compareItems, ComparePane } from "./GitCompare";
 import { RecoverPane } from "./RecoverPane";
 import { CuratePane } from "./CuratePane";
 import { NewTreeDialog, SubreposPane, WorktreesPane } from "./TreesPane";
-import { lastRepo, rememberRepo } from "./RepoTabs";
+import { lastRepo, rememberRepo, renameRepo } from "./RepoTabs";
 import { customItems } from "./gitCustom";
 import { entered, findSubrepos, hasTreesItem, leaveChild, newTreeAsk, openSubmodule, subrepos, treeHolding, updateSubmodules, worktrees } from "./gitTrees";
 // 待推送的提交、拆分时把改动放回工作区：在 Git 页一直看着
@@ -24,6 +24,7 @@ import { PatchDialog } from "./PatchDialog";
 import { FixupDialog } from "./FixupDialog";
 import { Icon } from "./icons";
 import { DetailsButton, DetailsCard } from "./RepoDetails";
+import { autoFetching, fetchBrief, useFetchClock } from "./gitFetch";
 import { t, tf } from "./i18n";
 import {
   busy,
@@ -37,6 +38,7 @@ import {
   changes,
   refsFilter,
   repoError,
+  refreshRepo,
   repoPath,
   repos,
   selected,
@@ -62,6 +64,7 @@ import {
   currentName,
   deleteBranch,
   deleteRemoteBranch,
+  deleteRemoteTag,
   deleteTag,
   fastForward,
   fetch,
@@ -242,9 +245,12 @@ export function tagMenu(tag: { name: string; target: string }): MenuEntry[] {
   const remote = remotes.find((one) => one.name === "origin")?.name ?? remotes[0]?.name;
   return [
     { text: t("检出此标签（分离 HEAD）"), icon: "check", run: () => void checkoutCommit(tag.name) },
-    ...(remote ? [{ text: tf("推送到 {remote}", { remote }), icon: "ul", run: () => void pushTag(tag.name) } as MenuEntry] : []),
     { sep: true },
+    ...(remote ? [{ text: tf("推送到 {remote}", { remote }), icon: "ul", run: () => void pushTag(tag.name) } as MenuEntry] : []),
     { text: t("删除本地标签…"), icon: "trash", danger: true, run: () => void deleteTag(tag.name) },
+    ...(remote
+      ? [{ text: tf("从 {remote} 删除…", { remote }), icon: "trash", danger: true, run: () => void deleteRemoteTag(tag.name) } as MenuEntry]
+      : []),
     { sep: true },
     ...compareItems(repoPath.value, { rev: tag.name, kind: "tag" }),
     { sep: true },
@@ -669,13 +675,22 @@ function Split(props: {
   text: string;
   count?: string;
   disabled?: boolean;
+  /** 悬停提示（上次获取） */
+  tip?: string;
+  /** 图标上的点：过期、从未获取是黄的，失败是红的 */
+  dot?: "stale" | "failed";
+  /** 在后台做着（自动获取） */
+  spin?: boolean;
   onClick: () => void;
   children: (close: () => void) => ComponentChildren;
 }) {
   return (
     <span class="tb2">
-      <button disabled={props.disabled} onClick={props.onClick}>
-        <Icon name={props.icon} />
+      <button disabled={props.disabled} title={props.tip} onClick={props.onClick}>
+        <span class="tbi">
+          {props.spin ? <i class="spin" /> : <Icon name={props.icon} />}
+          {props.dot && <i class={`tdot ${props.dot}`} />}
+        </span>
         <span class="lb">{props.text}</span>
         {props.count && <span class="n">{props.count}</span>}
       </button>
@@ -764,6 +779,20 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
   const off = !now?.ready || !!doing;
   const ahead = now?.ahead ? `↑${now.ahead}` : "";
   const behind = now?.behind ? `↓${now.behind}` : "";
+  useFetchClock();
+  const brief = fetchBrief(props.path);
+  // 子仓库、工作树不在仓库列表里：不能改显示名
+  const sub = !repos.value.some((one) => one.path === props.path);
+  // F5：重读仓库（同电脑版「刷新」）
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "F5" || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      event.preventDefault();
+      refreshRepo();
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [props.path]);
   return (
     <div class="hd ghd">
       {/* 窄屏一次一栏，一次退一层：看着文件的改动时先回到文件列表 */}
@@ -790,7 +819,15 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
           )}
         </span>
       )}
-      <Split icon="dn" text={t("获取")} disabled={off} onClick={() => fetch()}>
+      <Split
+        icon="dn"
+        text={t("获取")}
+        disabled={off}
+        tip={brief ? [brief.title, brief.body].filter(Boolean).join("\n") : undefined}
+        dot={brief && brief.level !== "fresh" ? brief.level : undefined}
+        spin={autoFetching(props.path)}
+        onClick={() => fetch()}
+      >
         {(close) => (
           <>
             <Item text={t("获取全部远程")} onClick={() => (close(), fetch())} />
@@ -917,6 +954,20 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
             { text: t("导出已暂存的改动为补丁…"), disabled: !hasStaged, run: () => void exportPatch({ kind: "staged" }) },
             { text: t("复制已暂存的改动为补丁"), disabled: !hasStaged, run: () => void copyPatch({ kind: "staged" }) },
             { sep: true },
+            { text: t("刷新"), icon: "refresh", trail: "F5", run: () => refreshRepo() },
+            ...(sub
+              ? []
+              : [
+                  {
+                    text: t("重命名…"),
+                    icon: "pen",
+                    run: () => {
+                      // 没起过名字（名字就是目录名）的输入框留空
+                      const name = repos.value.find((one) => one.path === props.path)?.name ?? "";
+                      void renameRepo(props.path, name === (props.path.split(/[\\/]/).pop() ?? "") ? "" : name);
+                    },
+                  } as MenuEntry,
+                ]),
             { text: t("复制仓库路径"), icon: "copy", run: () => copy(props.path) },
           ]);
         }}
@@ -924,7 +975,7 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
         <Icon name="more" />
         {runningIn(props.path) > 0 && <span class="dotn" />}
       </button>
-      <DetailsCard repo={props.path} sub={!repos.value.some((one) => one.path === props.path)} />
+      <DetailsCard repo={props.path} sub={sub} />
     </div>
   );
 }
