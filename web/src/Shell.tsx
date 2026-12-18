@@ -170,7 +170,7 @@ export function Shell(props: { me: Me }) {
           <Side at={at} />
         )}
         {/* 侧栏和主区之间的分隔条：拖着调宽，双击恢复默认；Git、文件页往左拖到头收起，别的页停在最窄（同电脑版） */}
-        {!narrow.value && !sideHidden.value && (
+        {!narrow.value && !sideHidden.value && at.page !== "settings" && (
           <Sash
             axis="x"
             value={sideShown}
