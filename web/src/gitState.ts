@@ -491,6 +491,8 @@ export interface DiffState {
   loading: boolean;
   view: DiffView | null;
   error: string | null;
+  /** 忽略空白时：不忽略的那份增加、删除了几行（算少显示了多少） */
+  plain?: [number, number] | null;
 }
 
 export const diff = signal<DiffState | null>(null);
@@ -543,14 +545,34 @@ export async function loadDiff(): Promise<void> {
   }
   if (!same) diff.value = { ...pick, loading: true, view: null, error: null };
   try {
+    // 忽略空白时另读一份不忽略的（同电脑版 read_patch）
+    const plain = diffWs.value ? plainOf(live, ask) : Promise.resolve(null);
     const got = await live.fetch(ask.method, ask.params);
     if (round !== diffRound) return;
     diffCore = new Diff(JSON.stringify(ask.params), JSON.stringify(got.result), got.payload);
-    diff.value = { ...pick, loading: false, view: JSON.parse(diffCore.view()) as DiffView, error: null };
+    const view = JSON.parse(diffCore.view()) as DiffView;
+    diff.value = { ...pick, loading: false, view, error: null };
+    const counted = await plain;
+    if (round === diffRound && counted && diff.value?.view === view) diff.value = { ...diff.value, plain: counted };
   } catch (err) {
     if (round !== diffRound) return;
     diffCore = null;
     diff.value = { ...pick, loading: false, view: null, error: reason(err) };
+  }
+}
+
+/** 同一份改动不忽略空白时增加、删除了几行。 */
+async function plainOf(live: NonNullable<ReturnType<typeof connection>>, ask: Call): Promise<[number, number] | null> {
+  const params = { ...(ask.params as Record<string, unknown>) };
+  delete params.ignore_ws;
+  try {
+    const got = await live.fetch(ask.method, params);
+    const core = new Diff(JSON.stringify(params), JSON.stringify(got.result), got.payload);
+    const view = JSON.parse(core.view()) as DiffView;
+    core.free();
+    return view.files.reduce<[number, number]>(([added, removed], one) => [added + one.added, removed + one.removed], [0, 0]);
+  } catch {
+    return null;
   }
 }
 

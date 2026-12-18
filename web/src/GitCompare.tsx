@@ -5,6 +5,7 @@ import { useEffect, useState } from "preact/hooks";
 import { changes, gitUrl, head, refs, type Branch } from "./gitState";
 import { patchItems } from "./gitPatch";
 import { FileDiffCard, FileRow, sidesOf, type Changed, type DiffEnds, type End } from "./GitFileDiff";
+import { FileList, TreeToggle } from "./GitTree";
 import { commitFileMenu, when } from "./GitLog";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -291,28 +292,36 @@ function Compare(props: { repo: string }) {
             </div>
             {tab === "files" ? (
               <>
-                <label class="gfilter">
-                  <Icon name="search" />
-                  <input type="text" placeholder={t("过滤文件…")} value={filter} spellcheck={false} onInput={(event) => setFilter(event.currentTarget.value)} />
-                </label>
+                <div class="cmp-fbar">
+                  <label class="gfilter">
+                    <Icon name="search" />
+                    <input type="text" placeholder={t("过滤文件…")} value={filter} spellcheck={false} onInput={(event) => setFilter(event.currentTarget.value)} />
+                  </label>
+                  <TreeToggle />
+                </div>
                 <div class="cmp-list">
                   {error && <div class="gnone bad">{error}</div>}
                   {files === null && !error && <div class="gnone">{t("正在读取…")}</div>}
                   {files && files.length === 0 && !error && <div class="gnone">{t("两端没有差异。")}</div>}
                   {files && files.length > 0 && shown.length === 0 && <div class="gnone">{t("没有匹配的文件")}</div>}
-                  {shown.map((one) => (
-                    <FileRow
-                      key={one.path}
-                      file={one}
-                      on={one.path === file}
-                      onClick={() => setFile(one.path)}
-                      onMenu={
-                        "worktree" in pair.other
-                          ? undefined
-                          : (event) => menu(event, commitFileMenu(repo, (pair.other as { rev: string }).rev, undefined, one))
-                      }
-                    />
-                  ))}
+                  <FileList
+                    items={shown}
+                    filtering={filter.trim() !== ""}
+                    render={(one, depth) => (
+                      <FileRow
+                        key={one.path}
+                        file={one}
+                        depth={depth}
+                        on={one.path === file}
+                        onClick={() => setFile(one.path)}
+                        onMenu={
+                          "worktree" in pair.other
+                            ? undefined
+                            : (event) => menu(event, commitFileMenu(repo, (pair.other as { rev: string }).rev, undefined, one))
+                        }
+                      />
+                    )}
+                  />
                 </div>
               </>
             ) : (

@@ -8,10 +8,12 @@ import { banner, busy, changes, current, gitUrl, head, reloads, repoPath } from 
 import { openFixup } from "./FixupDialog";
 import { checkoutBranch, checkoutCommit, cherryPick, currentName, newBranch, newTag, rebase, reset, revert } from "./gitActions";
 import { FileDiffCard, FileRow, sidesOf, type Changed, type End } from "./GitFileDiff";
+import { CommitDiff, type Reveal } from "./GitCommitDiff";
+import { CommitTree, FileList, TreePreview, TreeToggle } from "./GitTree";
 import { blameUrl, fileHistoryUrl, restoreFile } from "./gitHistory";
 import { FilePicker } from "./GitFilePicker";
 import { compareEnds, compareItems } from "./GitCompare";
-import { squash_base } from "./core/fr_web";
+import { image_mime, squash_base } from "./core/fr_web";
 import { exportPatch, patchItems } from "./gitPatch";
 import { curateOne, curateUnpushed, openCurate, pendingCommits } from "./gitCurate";
 import { connection, generation, go, keyed, narrow } from "./state";
@@ -407,6 +409,8 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
   // 交给 git 找的：按回车时的字
   const [found, setFound] = useState("");
   const [finding, setFinding] = useState(false);
+  /** 第几次问主机匹配：输入变了，之前问的回来也不用 */
+  const findTurn = useRef(0);
   const [top, setTop] = useState(0);
   const [height, setHeight] = useState(400);
   const [open, setOpen] = useState(localStorage.getItem("kuai.git.detail") !== "0");
@@ -537,6 +541,39 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
     });
   };
 
+  /** 问主机整份历史里哪几行匹配（说明、作者、哈希）。 */
+  const findAll = async (text: string): Promise<number[] | null> => {
+    const live = connection();
+    if (!live) return null;
+    const turn = ++findTurn.current;
+    setFinding(true);
+    try {
+      const got = await live.call<{ rows?: number[] }>("repo.log.find", { repo: path, view, text, all: true });
+      if (turn !== findTurn.current) return null;
+      const list = got.rows ?? [];
+      setMatches(list);
+      return list;
+    } catch (err) {
+      if (turn === findTurn.current) setError(reason(err));
+      return null;
+    } finally {
+      if (turn === findTurn.current) setFinding(false);
+    }
+  };
+
+  // 同电脑版：说明、作者、哈希边输边查，停一下再问（整份历史，没读到的也算）
+  const textSearch = by === "text" || !!file;
+  useEffect(() => {
+    const text = needle.trim();
+    if (!textSearch || !text) {
+      findTurn.current += 1;
+      setFinding(false);
+      return;
+    }
+    const timer = window.setTimeout(() => void findAll(text), 250);
+    return () => window.clearTimeout(timer);
+  }, [needle, textSearch, viewKey, history]);
+
   const search = async (backward: boolean) => {
     const text = needle.trim();
     if (by !== "text" && !file) {
@@ -547,23 +584,8 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
       setMatches(null);
       return;
     }
-    let list = matches;
-    if (!list) {
-      const live = connection();
-      if (!live) return;
-      setFinding(true);
-      try {
-        const found = await live.call<{ rows?: number[] }>("repo.log.find", { repo: path, view, text, all: true });
-        list = found.rows ?? [];
-        setMatches(list);
-      } catch (err) {
-        setError(reason(err));
-        return;
-      } finally {
-        setFinding(false);
-      }
-    }
-    if (list.length === 0) return;
+    const list = matches ?? (await findAll(text));
+    if (!list || list.length === 0) return;
     const from = selected;
     const next = backward ? [...list].reverse().find((row) => row < from) ?? list[list.length - 1] : list.find((row) => row > from) ?? list[0];
     await jump(next);
@@ -603,13 +625,20 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
   const first = Math.max(0, Math.floor(top / ROW) - 15);
   const last = Math.min(rows.length, Math.ceil((top + height) / ROW) + 15);
   const marked = useMemo(() => new Set(matches ?? []), [matches]);
-  const foot = finding
-    ? tf("{n} 个提交 · 正在查找…", { n: rows.length })
-    : matches
-      ? matches.length === 0
-        ? t("没有匹配的提交")
-        : tf("{matches} 项匹配 · Enter 跳转", { matches: matches.length })
-      : total !== undefined && !cursor.current
+  // 搜索框旁边：找到几项、跳到了第几项（同电脑版）
+  const pos = matches && selected >= 0 ? matches.indexOf(selected) : -1;
+  const matchInfo = !textSearch || !needle.trim()
+    ? ""
+    : finding
+      ? t("正在查找…")
+      : !matches
+        ? ""
+        : matches.length === 0
+          ? t("没有匹配的提交")
+          : pos >= 0
+            ? `${pos + 1} / ${matches.length}`
+            : tf("{matches} 项匹配 · Enter 跳转", { matches: matches.length });
+  const foot = total !== undefined && !cursor.current
         ? tf("{n} 个提交", { n: total })
         : loading
           ? tf("前 {n} 个提交 · 正在加载…", { n: rows.length })
@@ -725,6 +754,17 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
             }}
           />
         </label>
+        {matchInfo && <span class="minfo">{matchInfo}</span>}
+        {!!matches?.length && textSearch && needle.trim() && (
+          <>
+            <button class="ib" title={t("上一个匹配的提交（Shift+Enter）")} onClick={() => void search(true)}>
+              <Icon name="up" />
+            </button>
+            <button class="ib" title={t("下一个匹配的提交（Enter）")} onClick={() => void search(false)}>
+              <Icon name="dn" />
+            </button>
+          </>
+        )}
         {marks && (
           <span class="hpend">
             {pend.ahead.size > 0 && (
@@ -902,7 +942,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
       {picked.length >= 2 ? (
         <MultiPanel path={path} picked={picked} clear={() => setMulti([])} />
       ) : (
-        row && (open || narrow.value) && <Detail key={row.id} path={path} row={row} focus={file} />
+        row && (open || narrow.value) && <Detail key={row.id} path={path} row={row} focus={file} older={!!file && (selected + 1 < rows.length || !!cursor.current)} />
       )}
       {picking && <FilePicker repo={path} onClose={() => setPicking(false)} />}
     </div>
@@ -942,11 +982,29 @@ export function commitFileMenu(path: string, id: string, parent: string | undefi
 }
 
 /** 下半：选中提交的作者、说明、哈希、改动的文件和选中文件的改动。`focus`：文件历史里先选中这个文件。 */
-export function Detail(props: { path: string; row: DetailRow; focus?: string }) {
+export function Detail(props: { path: string; row: DetailRow; focus?: string; older?: boolean }) {
   const { path, row } = props;
   const [commit, setCommit] = useState<Commit | null>(null);
   const [files, setFiles] = useState<Changed[] | null>(null);
+  /** 左边点中的文件（窄屏：右边那栏开着） */
   const [file, setFile] = useState<string | null>(null);
+  /** 右边滚到哪个文件 */
+  const [reveal, setReveal] = useState<Reveal | null>(null);
+  /** 看着图片对比的那个文件 */
+  const [image, setImage] = useState<string | null>(null);
+  /** 「改动的文件｜全部文件」 */
+  const [allFiles, setAllFiles] = useState(false);
+  /** 全部文件里点开预览的 */
+  const [preview, setPreview] = useState<string | null>(null);
+  const pick = (one: Changed) => {
+    setFile(one.path);
+    if (image_mime(one.path)) {
+      setImage(one.path);
+      return;
+    }
+    setImage(null);
+    setReveal((old) => ({ path: one.path, turn: (old?.turn ?? 0) + 1 }));
+  };
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     const live = connection();
@@ -962,6 +1020,7 @@ export function Detail(props: { path: string; row: DetailRow; focus?: string }) 
         setFiles(got.items);
         const focus = props.focus && got.items.find((one) => one.path === props.focus || one.old_path === props.focus);
         if (!narrow.value || focus) setFile(focus ? focus.path : (got.items[0]?.path ?? null));
+        if (focus && image_mime(focus.path)) setImage(focus.path);
       },
       () => !gone && setFiles([]),
     );
@@ -969,14 +1028,14 @@ export function Detail(props: { path: string; row: DetailRow; focus?: string }) 
       gone = true;
     };
   }, [row.id]);
-  const picked = files?.find((one) => one.path === file);
+  const picked = files?.find((one) => one.path === image);
   const author = commit?.author ?? row.author;
   const [subject, ...rest] = (commit?.message ?? row.subject).trimEnd().split("\n");
   const body = rest.join("\n").trim();
   const ends = { to: { commit: row.id } as End };
   const parent = row.parents[0];
   return (
-    <div class={`hdet ${file ? "has-file" : ""}`}>
+    <div class={`hdet ${file || (allFiles && preview) ? "has-file" : ""}`}>
       <div class="hinfo">
         <div class="ar">
           <Who name={author} big />
@@ -1026,18 +1085,45 @@ export function Detail(props: { path: string; row: DetailRow; focus?: string }) 
             </span>
           </div>
         )}
-        <div class="gs">{tf("改动的文件（{files}）", { files: files?.length ?? "…" })}</div>
-        {(files ?? []).map((one) => (
-          <FileRow
-            key={one.path}
-            file={one}
-            on={one.path === file}
-            onClick={() => setFile(one.path)}
-            onMenu={(event) => menu(event, commitFileMenu(path, row.id, parent, one))}
+        {/* 改动的文件｜这个提交时的全部文件（同电脑版） */}
+        <div class="fkrow">
+          <div class="seg fkind">
+            <button
+              class={allFiles ? "" : "on"}
+              onClick={() => {
+                setAllFiles(false);
+                setPreview(null);
+              }}
+            >
+              {tf("改动的文件（{files}）", { files: files?.length ?? "…" })}
+            </button>
+            <button class={allFiles ? "on" : ""} title={t("查看或另存此提交中的文件")} onClick={() => setAllFiles(true)}>
+              {t("全部文件")}
+            </button>
+          </div>
+          {!allFiles && <TreeToggle />}
+        </div>
+        {allFiles ? (
+          <CommitTree repo={path} commit={row.id} picked={preview} onPick={setPreview} />
+        ) : (
+          <FileList
+            items={files ?? []}
+            render={(one, depth) => (
+              <FileRow
+                key={one.path}
+                file={one}
+                depth={depth}
+                on={one.path === file}
+                onClick={() => pick(one)}
+                onMenu={(event) => menu(event, commitFileMenu(path, row.id, parent, one))}
+              />
+            )}
           />
-        ))}
+        )}
       </div>
-      {picked && (
+      {allFiles && preview ? (
+        <TreePreview repo={path} commit={row.id} short={row.short} path={preview} onClose={() => setPreview(null)} />
+      ) : picked ? (
         <FileDiffCard
           key={`${row.id}:${picked.path}`}
           repo={path}
@@ -1045,9 +1131,24 @@ export function Detail(props: { path: string; row: DetailRow; focus?: string }) 
           file={picked}
           sides={sidesOf(ends, picked, parent)}
           loading={tf("正在读取 {id} 的改动…", { id: row.short })}
-          onClose={() => setFile(null)}
           onMenu={(event) => menu(event, commitFileMenu(path, row.id, parent, picked))}
-        />
+        >
+          <button class="btn" onClick={() => setImage(null)}>
+            {t("返回全部改动")}
+          </button>
+        </FileDiffCard>
+      ) : (
+        (!narrow.value || file) && (
+          <CommitDiff
+            repo={path}
+            commit={row.id}
+            short={row.short}
+            file={props.focus}
+            older={!!props.older}
+            reveal={reveal}
+            onClose={narrow.value ? () => setFile(null) : undefined}
+          />
+        )
       )}
     </div>
   );

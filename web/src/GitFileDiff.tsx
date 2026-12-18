@@ -2,10 +2,12 @@
 // 看法（同电脑版 fr-git/src/repo/image_diff.rs）。
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { Diff, image_limit, image_mime } from "./core/fr_web";
+import { Diff, image_limit, image_mime, ws_note } from "./core/fr_web";
 import { readAll, sizeText } from "./filesState";
 import { Badge, ChangeNav, DiffBody, DiffHead, SplitToggle, statusLetter, useSplit } from "./GitDiff";
-import { diffWhole, diffWs, toggleDiffWhole, toggleDiffWs, WHOLE_FILE, type DiffView } from "./gitState";
+import { FindBar, FindToggle, useFind } from "./GitFind";
+import { treeIndent } from "./GitTree";
+import { diffWhole, diffWs, toggleDiffWhole, toggleDiffWs, WHOLE_FILE, type DiffView, type FileView } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { connection } from "./state";
@@ -92,8 +94,10 @@ export function FileDiffCard(props: {
     };
   }, [key, image]);
   const current = shown?.key === key ? shown : null;
+  const find = useFind(current?.view);
+  const plain = useWsNote(repo, ends, file, !image && diffWs.value);
   return (
-    <div class="dcard">
+    <div class="dcard" tabIndex={-1} onKeyDown={image ? undefined : find.keys}>
       <div onContextMenu={props.onMenu}>
         <DiffHead
           letter={statusLetter(file.status)}
@@ -107,6 +111,7 @@ export function FileDiffCard(props: {
           {!image && (
             <>
               <ChangeNav />
+              <FindToggle find={find} />
               <button class={`ib ${diffWs.value ? "on" : ""}`} aria-pressed={diffWs.value} title={t("忽略空白")} onClick={toggleDiffWs}>
                 <Icon name="pilcrow" />
               </button>
@@ -122,14 +127,66 @@ export function FileDiffCard(props: {
         <ImageDiff repo={repo} path={file.path} oldPath={file.old_path ?? file.path} sides={props.sides} mime={image} />
       ) : (
         <div class={`dview ${split ? "split" : ""}`}>
+          <FindBar find={find} />
+          {plain && current && !current.error && <WsNote plain={plain} shown={current.view} />}
           {!current && <div class="dnote">{props.loading ?? t("正在读取…")}</div>}
           {current?.error && <div class="dnote bad">{current.error}</div>}
           {current && !current.error && !current.view && <div class="dnote">{diffWs.value ? t("忽略空白后无差异") : t("两端没有差异。")}</div>}
-          {current?.view && <DiffBody file={current.view} split={split} />}
+          {current?.view && <DiffBody file={current.view} split={split} find={find.marks} />}
         </div>
       )}
     </div>
   );
+}
+
+// ---------- 忽略空白 ----------
+
+/** 一份改动（`repo.diff` 的参数）不忽略空白时增加、删除了几行。 */
+export async function plainCounts(params: Record<string, unknown>): Promise<[number, number] | null> {
+  const live = connection();
+  if (!live) return null;
+  const ask = { ...params };
+  delete ask.ignore_ws;
+  try {
+    const got = await live.fetch("repo.diff", ask);
+    const core = new Diff(JSON.stringify(ask), JSON.stringify(got.result), got.payload);
+    const view = JSON.parse(core.view()) as DiffView;
+    core.free();
+    return counts(view.files);
+  } catch {
+    return null;
+  }
+}
+
+function counts(files: FileView[]): [number, number] {
+  return files.reduce<[number, number]>(([added, removed], one) => [added + one.added, removed + one.removed], [0, 0]);
+}
+
+/** 忽略空白时另读一份不忽略的，算少显示了几行（同电脑版 `read_patch`）。 */
+function useWsNote(repo: string, ends: DiffEnds, file: Changed, on: boolean): [number, number] | null {
+  const [plain, setPlain] = useState<{ key: string; got: [number, number] | null } | null>(null);
+  const key = JSON.stringify([repo, ends, file.path, file.old_path, diffWhole.value]);
+  useEffect(() => {
+    if (!on) return;
+    let gone = false;
+    const params = {
+      repo,
+      ...ends,
+      paths: [file.path, ...(file.old_path ? [file.old_path] : [])],
+      ...(diffWhole.value ? { context: WHOLE_FILE } : {}),
+    };
+    void plainCounts(params).then((got) => !gone && setPlain({ key, got }));
+    return () => {
+      gone = true;
+    };
+  }, [key, on]);
+  return on && plain?.key === key ? plain.got : null;
+}
+
+/** 改动上面那句：忽略空白以后少显示了几行。 */
+export function WsNote(props: { plain: [number, number]; shown: FileView | FileView[] | null }) {
+  const [added, removed] = counts(props.shown ? ([] as FileView[]).concat(props.shown) : []);
+  return <div class="dnote ws">{ws_note(Math.max(0, props.plain[0] - added), Math.max(0, props.plain[1] - removed))}</div>;
 }
 
 // ---------- 图片对比 ----------
@@ -290,19 +347,20 @@ function ImageDiff(props: { repo: string; path: string; oldPath: string; sides: 
 }
 
 /** 文件列表的一行（提交详情、比较、文件历史共用）。 */
-export function FileRow(props: { file: Changed; on: boolean; onClick: () => void; onMenu?: (event: MouseEvent) => void }) {
+export function FileRow(props: { file: Changed; on: boolean; onClick: () => void; onMenu?: (event: MouseEvent) => void; depth?: number | null }) {
   const { file } = props;
   const at = file.path.lastIndexOf("/");
   return (
     <div
       class={`gfr ${props.on ? "on" : ""}`}
+      style={treeIndent(props.depth)}
       title={file.old_path ? `${file.old_path} → ${file.path}` : file.path}
       onClick={props.onClick}
       onContextMenu={props.onMenu}
     >
       <Badge letter={statusLetter(file.status)} />
       <span class="nm">{at < 0 ? file.path : file.path.slice(at + 1)}</span>
-      <span class="dir">{at < 0 ? "" : file.path.slice(0, at)}</span>
+      {props.depth == null && <span class="dir">{at < 0 ? "" : file.path.slice(0, at)}</span>}
       {file.added !== undefined && (
         <>
           <span class="pm plus">+{file.added}</span>

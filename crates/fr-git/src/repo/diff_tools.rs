@@ -88,10 +88,7 @@ pub(super) fn ws_blocked() -> &'static str {
 /// 改动上面写的那句话：忽略空白以后少显示了多少行。`plain` 是不忽略时的补丁。
 pub(super) fn ws_note(plain: &[u8], ignored: &[u8]) -> SharedString {
     let (added, removed) = hidden_lines(plain, ignored);
-    match added + removed {
-        0 => tr("没有仅空白不同的改动").into(),
-        _ => tf!("已忽略纯空白改动（+{added} −{removed}）", added, removed).into(),
-    }
+    fr_core::diff_find::ws_note(added, removed).into()
 }
 
 /// 忽略空白以后少显示的增加、删除行数。
