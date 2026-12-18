@@ -36,6 +36,9 @@ export interface DiffLine {
   kind: "add" | "remove" | "context" | "hunk" | "gap";
   text: string;
   no: number;
+  /** 旧、新文件里的行号（同电脑版对比的两列）；没有、不知道是 0 */
+  old: number;
+  new: number;
 }
 
 export interface FileView {
@@ -71,7 +74,7 @@ export interface ImageRef {
 }
 
 export type ChatRow =
-  | { kind: "user"; key: string; text: string; images: ImageRef[] }
+  | { kind: "user"; key: string; text: string; images: ImageRef[]; undelivered: boolean }
   | { kind: "fold"; key: string; label: string; failed: boolean; steps: StepView[] }
   | { kind: "step"; key: string; step: StepView }
   | { kind: "run"; key: string; line: LineView; steps: StepView[] }

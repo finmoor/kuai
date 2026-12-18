@@ -1,4 +1,5 @@
 // 对话里的一行行：话、过程、回答、改动、出错。排成什么样由核心定（ChatRow），这里只管画。
+import { Fragment } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { ChatRow, DiffLine, FileView, ImageRef, LineView, StepDetail, StepIcon, StepView } from "./chat-types";
 import { Icon } from "./icons";
@@ -56,44 +57,52 @@ function Line(props: { line: LineView; open?: boolean; onClick?: () => void }) {
   const { line } = props;
   const body = (
     <>
-      {line.busy ? <i class="spin sm" /> : <Icon name={STEP_ICON[line.icon]} class={line.waiting ? "wt" : ""} />}
-      <span class="vb">{line.verb}</span>
-      {line.target && (
-        <span class={`tg ${line.mono ? "mono" : ""}`} title={line.target}>
-          {line.target}
-        </span>
-      )}
+      {line.busy ? <i class="spin sm" /> : <Icon name={STEP_ICON[line.icon]} />}
+      {line.verb && <span class="vb">{line.verb}</span>}
+      <span class={`tg ${line.mono ? "mono" : ""} ${line.path ? "path" : ""}`} title={line.target}>
+        {line.path ? <bdi>{line.target}</bdi> : line.target}
+      </span>
       <Counts added={line.added} removed={line.removed} />
       {line.note && <span class="nt">{line.note}</span>}
       {line.chip && <span class="chip">{line.chip}</span>}
       {props.onClick && <Icon name={props.open ? "down" : "right"} class="cv" />}
     </>
   );
+  const waiting = line.waiting ? "wt" : "";
   return props.onClick ? (
-    <button class="ln" aria-expanded={props.open} onClick={props.onClick}>
+    <button class={`ln ${waiting}`} aria-expanded={props.open} onClick={props.onClick}>
       {body}
     </button>
   ) : (
-    <div class="ln">{body}</div>
+    <div class={`ln ${waiting}`}>{body}</div>
   );
 }
 
+/** 改文件的对比（同电脑版 `diff_view`）：每行前面旧、新文件里的行号和加减号，加的、删的铺底色。 */
 export function Diff(props: { lines: DiffLine[]; more: number }) {
   return (
     <div class="dbox">
       {props.lines.map((line, index) => {
-        if (line.kind === "gap") return <div key={index} class="dl gp" />;
-        const mark = line.kind === "add" ? "ad" : line.kind === "remove" ? "rm" : line.kind === "hunk" ? "hk" : "";
-        const sign = line.kind === "add" ? "+" : line.kind === "remove" ? "−" : " ";
+        if (line.kind === "gap") return null;
+        if (line.kind === "hunk") {
+          return (
+            <div key={index} class="dl hk">
+              {line.text}
+            </div>
+          );
+        }
+        const mark = line.kind === "add" ? "ad" : line.kind === "remove" ? "rm" : "";
+        const sign = line.kind === "add" ? "+" : line.kind === "remove" ? "-" : "";
         return (
           <div key={index} class={`dl ${mark}`}>
-            {line.kind !== "hunk" && <span class="ln2">{line.no > 0 ? line.no : ""}</span>}
-            {line.kind !== "hunk" && <span class="sg">{sign}</span>}
+            <span class="ln2">{line.old > 0 ? line.old : ""}</span>
+            <span class="ln2">{line.new > 0 ? line.new : ""}</span>
+            <span class="sg">{sign}</span>
             <span class="tx">{line.text}</span>
           </div>
         );
       })}
-      {props.more > 0 && <div class="dl mr">{tf("{n} 行未显示", { n: props.more })}</div>}
+      {props.more > 0 && <div class="dmr">{tf("{n} 行未显示", { n: props.more })}</div>}
     </div>
   );
 }
@@ -124,10 +133,15 @@ function Detail(props: { detail: StepDetail; id: string; actions: RowActions }) 
   switch (detail.kind) {
     case "output":
       return (
-        <div class="dt">
+        <div class="dt box">
           {detail.command && <pre class="cmd">{detail.command}</pre>}
-          {detail.output && <pre class="out">{detail.output}</pre>}
-          {detail.note && <div class="nt">{detail.note}</div>}
+          {detail.output && (
+            <pre class="out">
+              {detail.note && <span class="nt">{detail.note}</span>}
+              {detail.output}
+            </pre>
+          )}
+          {!detail.output && detail.note && <div class="nt">{detail.note}</div>}
         </div>
       );
     case "text":
@@ -140,7 +154,7 @@ function Detail(props: { detail: StepDetail; id: string; actions: RowActions }) 
       );
     case "diff":
       return (
-        <div class="dt files">
+        <div class="dt box files">
           {detail.files.map((file, index) => (
             <FileRow key={file.path} file={file} id={`${props.id}#${index}`} actions={props.actions} />
           ))}
@@ -190,6 +204,8 @@ function Step(props: { step: StepView; actions: RowActions }) {
 /** 话里附的一张图：取来以后显示缩略图，点开看大图。 */
 function Picture(props: { session: string; image: ImageRef; onZoom: (url: string) => void }) {
   const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [size, setSize] = useState("");
   useEffect(() => {
     let made: string | null = null;
     let gone = false;
@@ -200,16 +216,23 @@ function Picture(props: { session: string; image: ImageRef; onZoom: (url: string
         made = URL.createObjectURL(new Blob([payload as BlobPart], { type: result.mime }));
         setUrl(made);
       })
-      .catch(() => undefined);
+      .catch(() => !gone && setFailed(true));
     return () => {
       gone = true;
       if (made) URL.revokeObjectURL(made);
     };
   }, [props.session, props.image.id]);
-  if (!url) return <span class="pic ld" title={props.image.name} />;
+  if (!url || failed) {
+    return <span class="pic ld">{failed ? t("图片无法显示") : <i class="spin sm" />}</span>;
+  }
   return (
-    <button class="pic" title={props.image.name} onClick={() => props.onZoom(url)}>
-      <img src={url} alt={props.image.name} />
+    <button class="pic" title={size} onClick={() => props.onZoom(url)}>
+      <img
+        src={url}
+        alt={props.image.name}
+        onLoad={(event) => setSize(`${event.currentTarget.naturalWidth} × ${event.currentTarget.naturalHeight}`)}
+        onError={() => setFailed(true)}
+      />
     </button>
   );
 }
@@ -219,7 +242,7 @@ export function Row(props: { row: ChatRow; actions: RowActions; onZoom: (url: st
   switch (row.kind) {
     case "user":
       return (
-        <div class="u">
+        <div class="urow">
           {row.images.length > 0 && actions.session && (
             <div class="pics">
               {row.images.map((image) => (
@@ -227,10 +250,9 @@ export function Row(props: { row: ChatRow; actions: RowActions; onZoom: (url: st
               ))}
             </div>
           )}
-          {row.images.length > 0 && !actions.session && (
-            <div class="nt">{tf("{n} 张图片", { n: row.images.length })}</div>
-          )}
-          {row.text}
+          {row.images.length > 0 && !actions.session && <div class="unt">{tf("{n} 张图片", { n: row.images.length })}</div>}
+          {row.text && <div class="u">{row.text}</div>}
+          {row.undelivered && <div class="undel">{t("未送达")}</div>}
         </div>
       );
     case "fold": {
@@ -244,8 +266,8 @@ export function Row(props: { row: ChatRow; actions: RowActions; onZoom: (url: st
             aria-expanded={open}
             onClick={() => actions.toggle(row.key)}
           >
-            {can && <Icon name={open ? "down" : "right"} />}
             {row.label}
+            {can && <Icon name={open ? "down" : "right"} />}
           </button>
           {open && (
             <div class="steps">
@@ -280,70 +302,108 @@ export function Row(props: { row: ChatRow; actions: RowActions; onZoom: (url: st
     }
     case "answer":
       return <Markdown text={row.md} class="a" />;
-    case "plan":
+    case "plan": {
+      const shut = actions.open.has(`${row.key}:shut`);
       return (
         <div class="plan">
-          <div class="ph">
-            <Icon name="list" />
-            {t("计划")}
+          <div class="phd">
+            <Line
+              line={{ icon: "list_todo", busy: false, waiting: false, verb: t("计划"), target: "", mono: false, path: false, added: 0, removed: 0, note: "", chip: null }}
+              open={!shut}
+              onClick={() => actions.toggle(`${row.key}:shut`)}
+            />
           </div>
-          <Markdown text={row.md} />
+          {!shut && row.md.trim() && <Markdown text={row.md} class="pb" />}
         </div>
       );
+    }
     case "copy":
       return <CopyButton text={row.text} />;
     case "changes": {
       const added = row.files.reduce((sum, file) => sum + file.added, 0);
       const removed = row.files.reduce((sum, file) => sum + file.removed, 0);
+      const open = actions.open.has(row.key);
+      const single = row.files.length === 1;
       return (
         <div class="chg">
-          <div class="r">
-            <b>{tf("{n} 个文件", { n: row.files.length })}</b>
+          <button class="chh" aria-expanded={open} onClick={() => actions.toggle(row.key)}>
+            <span>{tf("{n} 个文件", { n: row.files.length })}</span>
             <Counts added={added} removed={removed} />
-          </div>
-          {row.files.map((file, index) => (
-            <FileRow key={file.path} file={file} id={`${row.key}#${index}`} actions={actions} />
-          ))}
+            <span class="sp" />
+            <span class="chv">
+              <Icon name="fileDiff" />
+              {open ? t("收起改动") : t("查看改动")}
+            </span>
+          </button>
+          {open &&
+            row.files.map((file, index) => {
+              const id = `${row.key}#${index}`;
+              const shown = single || actions.open.has(id);
+              return (
+                <Fragment key={file.path}>
+                  <button class={`chf ${single ? "one" : ""}`} disabled={single} onClick={() => actions.toggle(id)}>
+                    <Icon name={STEP_ICON[file.icon]} />
+                    <span class="p mono" title={file.path}>
+                      <bdi>{file.path}</bdi>
+                    </span>
+                    <Counts added={file.added} removed={file.removed} />
+                    {!single && <Icon name={shown ? "down" : "right"} class="cv" />}
+                  </button>
+                  {shown && file.lines.length > 0 && (
+                    <div class="chd">
+                      <Diff lines={file.lines} more={file.more} />
+                    </div>
+                  )}
+                </Fragment>
+              );
+            })}
         </div>
       );
     }
     case "notice":
-      return <div class={`note ${row.warn ? "warn" : ""}`}>{row.text}</div>;
+      return (
+        <div class={`nrow ${row.warn ? "warn" : ""}`}>
+          {row.warn && <Icon name="triangleAlert" />}
+          <span class="nt2">{row.text}</span>
+        </div>
+      );
     case "error":
       return (
-        <div class="errc">
-          <Icon name="warn" />
-          <div class="tx">
-            {row.title && <b>{row.title}</b>}
-            <span>{row.text}</span>
+        <div class="nrow err">
+          <Icon name="alert" />
+          <div class="nb">
+            {row.title ? <div>{row.title}</div> : <div>{row.text}</div>}
+            {row.title && <div class="nd">{row.text}</div>}
+            {(row.retry || row.compact) && (
+              <div class="nbtn">
+                {row.retry && (
+                  <button class="btn bsm" onClick={() => actions.retry(row.key)}>
+                    {t("重试")}
+                  </button>
+                )}
+                {row.compact && (
+                  <button class="btn bsm" onClick={actions.compact}>
+                    {t("压缩对话")}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
-          {row.retry && (
-            <button class="btn" onClick={() => actions.retry(row.key)}>
-              {t("重新发送")}
-            </button>
-          )}
-          {row.compact && (
-            <button class="btn" onClick={actions.compact}>
-              {t("压缩对话")}
-            </button>
-          )}
         </div>
       );
     case "limit":
       return (
-        <div class="errc lim">
+        <div class="nrow lim">
           <Icon name="clock" />
-          <div class="tx">
-            <b>
-              {row.resume != null
-                ? tf("{head} · {time} 自动继续", { head: row.head, time: clock(row.resume) })
-                : row.resets != null
-                  ? tf("{head} · {time} 重置", { head: row.head, time: clock(row.resets) })
-                  : tf("{head} · 重置时间未知，不自动继续", { head: row.head })}
-            </b>
-          </div>
+          <span class="nt2">
+            {row.resume != null
+              ? tf("{head} · {time} 自动继续", { head: row.head, time: clock(row.resume) })
+              : row.resets != null
+                ? tf("{head} · {time} 重置", { head: row.head, time: clock(row.resets) })
+                : tf("{head} · 重置时间未知，不自动继续", { head: row.head })}
+          </span>
           {row.resume != null && (
-            <button class="btn" onClick={actions.cancelResume}>
+            <button class="lk" onClick={actions.cancelResume}>
               {t("取消")}
             </button>
           )}
@@ -351,27 +411,34 @@ export function Row(props: { row: ChatRow; actions: RowActions; onZoom: (url: st
       );
     case "queued":
       return (
-        <div class="u dimd">
-          <span class="tag">{t("排队中")}</span>
-          {row.text}
-          {row.withdraw && (
-            <button class="lk" onClick={() => actions.unqueue(row.key)}>
-              {t("撤回")}
-            </button>
-          )}
+        <div class="urow">
+          <div class="u qd">{row.text}</div>
+          <div class="qtag">
+            {t("排队中")}
+            {row.withdraw && (
+              <button class="lk" onClick={() => actions.unqueue(row.key)}>
+                {t("撤回")}
+              </button>
+            )}
+          </div>
         </div>
       );
     case "pending":
-      return <div class="u dimd">{row.text}</div>;
+      return (
+        <div class="urow pend">
+          <div class="u">{row.text}</div>
+        </div>
+      );
   }
 }
 
 function CopyButton(props: { text: string }) {
   const [done, setDone] = useState(false);
   return (
+    <div class="cpr">
     <button
       class="cpb"
-      title={t("复制")}
+      title={done ? t("已复制") : t("复制")}
       onClick={() => {
         void navigator.clipboard?.writeText(props.text).then(() => {
           setDone(true);
@@ -381,5 +448,6 @@ function CopyButton(props: { text: string }) {
     >
       <Icon name={done ? "check" : "copy"} />
     </button>
+    </div>
   );
 }

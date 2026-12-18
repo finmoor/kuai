@@ -1,5 +1,6 @@
 // 对话会话：kuaid 推来的事件交给核心（WebAssembly）排成一行行，这里画出来；下面是输入框。
 // 三种来源：开着的会话（能说话）、归档的对话、定时任务一次运行的对话（后两种只看）。
+import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type {
   AskView,
@@ -8,20 +9,20 @@ import type {
   ChatRow,
   ChatSettings,
   ChoiceView,
-  QuestionView,
 } from "./chat-types";
-import { FileRow, Markdown, Row, type RowActions } from "./ChatRows";
+import { Diff, Markdown, Row, type RowActions } from "./ChatRows";
 import { Chat } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { askLinks, linkEvent } from "./chatLinks";
 import { chatFill, removeNotes } from "./gitNotes";
 import { ContextChip, ModeChip, ModelChip } from "./chatPick";
+import { setChatIdle, stamped } from "./chatPrefs";
 import { TokenMenuView, useTokenMenu } from "./tokenMenu";
 import { canHandOff, handoffMenu } from "./Head";
 import { resetLabel } from "./Shell";
-import { call, can, connection, core, generation, handshake } from "./state";
-import { attempt, clock, confirm, fail, Popup, reason } from "./ui";
+import { call, can, connection, core, generation, go, handshake } from "./state";
+import { attempt, clock, confirm, fail, menu, Popup, reason } from "./ui";
 
 /** `root`：会话开在的仓库、目录，回复里的相对路径从这里、从工作目录算。 */
 export type ChatSource =
@@ -269,6 +270,24 @@ export function ChatPane(props: { source: ChatSource }) {
                 <Icon name={ACTIVITY_ICON[info.activity.kind] ?? "info"} />
               )}
               <span>{info.activity.text}</span>
+              {info.activity.kind === "proxy" && (
+                <>
+                  <button class="lk" onClick={() => go("/manage/daemon")}>
+                    {t("代理设置…")}
+                  </button>
+                  <button
+                    class="lk"
+                    onClick={() =>
+                      void call<{ texts?: string[] }>("session.cancel_launch", { id }).then(
+                        (got) => got.texts?.length && setDraft({ text: got.texts.join("\n"), images: [] }),
+                        (err) => fail(tf("取消失败：{err}", { err: reason(err) })),
+                      )
+                    }
+                  >
+                    {t("取消")}
+                  </button>
+                </>
+              )}
               {info.activity.stop && (
                 <button class="lk" onClick={() => void attempt(() => call("chat.cancel", { id }))}>
                   {t("停止")}
@@ -290,15 +309,26 @@ export function ChatPane(props: { source: ChatSource }) {
               </button>
             </div>
           )}
-          {ask && <AskCard key={ask.id} ask={ask} session={id!} actions={actions} />}
-          {lost && <div class="note warn">{lost}</div>}
+          {/* 读着、没有消息、断了：列里一行提示（同电脑版 render_banner） */}
+          {!loaded && !lost && (
+            <div class="cbn">
+              <i class="spin sm" />
+              {t("正在读取会话…")}
+            </div>
+          )}
+          {empty && (
+            <div class="cbn">
+              <Icon name="messageSquare" />
+              {t("暂无消息")}
+            </div>
+          )}
+          {lost && (
+            <div class="cbn">
+              <Icon name="alert" />
+              {lost === t("会话已结束") ? t("会话已结束或主机连接已断开。") : lost}
+            </div>
+          )}
         </div>
-        {empty && <div class="empty in">{t("暂无消息")}</div>}
-        {!loaded && !lost && (
-          <div class="empty in">
-            <i class="spin" />
-          </div>
-        )}
       </div>
       {live && <UsageBanner info={info} session={id!} />}
       {live && (
@@ -312,6 +342,7 @@ export function ChatPane(props: { source: ChatSource }) {
           draft={draft}
           onDraftTaken={() => setDraft(null)}
           noted={noted.current?.ids.length ?? 0}
+          actions={actions}
           onSent={(text) => {
             sentNotes.current = noted.current;
             noted.current = null;
@@ -329,6 +360,7 @@ export function ChatPane(props: { source: ChatSource }) {
           }}
         />
       )}
+      {zoom && <ZoomKeys onClose={() => setZoom(null)} />}
       {zoom && (
         <div class="zoom" onClick={() => setZoom(null)}>
           <img src={zoom} alt="" />
@@ -336,6 +368,16 @@ export function ChatPane(props: { source: ChatSource }) {
       )}
     </>
   );
+}
+
+/** 看大图时按 Esc 关掉。 */
+function ZoomKeys(props: { onClose: () => void }) {
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => event.key === "Escape" && props.onClose();
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
+  return null;
 }
 
 /** 额度用到这么多（%）时在输入框上方提示（同电脑版 `USAGE_WARN`） */
@@ -396,186 +438,116 @@ function UsageBanner(props: { info: ChatInfo; session: string }) {
   );
 }
 
+/** 进行中那一行的图标（同电脑版 `render_working`）：等确认、等回答、等确认计划、要人处理。 */
 const ACTIVITY_ICON: Record<string, string> = {
-  waiting: "shield",
-  answer: "chat",
+  waiting: "shieldAlert",
+  answer: "messageSquare",
   plan: "list",
-  alert: "warn",
+  alert: "triangleAlert",
 };
 
 // ---------- 要回答的事 ----------
 
-/** 选一个选项；「不再询问」的先确认一次。 */
-async function choose(session: string, ask: string, choice: ChoiceView, message = ""): Promise<void> {
-  if (choice.lasting) {
-    const ok = await confirm({
-      title: choice.lasting.title,
-      body: choice.lasting.body,
-      action: choice.lasting.action,
-    });
-    if (!ok) return;
-  }
-  try {
-    await call("chat.answer", { id: session, ask, choice: choice.id, message });
-  } catch (err) {
-    fail(tf("回答失败：{err}", { err: reason(err) }));
-  }
-}
-
-function Choices(props: {
-  session: string;
-  ask: string;
-  allow: ChoiceView | null;
-  deny: ChoiceView | null;
-  others: ChoiceView[];
+/** 输入卡顶上的确认、计划、提问（同电脑版 `render_ask`）：标题前一个 14 的图标，12.5 号半粗；下面一条线。 */
+function AskPanel(props: {
+  ask: AskView;
+  picks: (string | null)[][];
+  onPick: (question: number, option: string | null, multi: boolean) => void;
+  actions: RowActions;
 }) {
-  const { session, ask } = props;
-  return (
-    <div class="bs">
-      {props.allow && (
-        <button class="btn pri" onClick={() => void choose(session, ask, props.allow!)}>
-          {props.allow.label}
-        </button>
-      )}
-      {props.others.map((choice) => (
-        <button key={choice.id} class="btn" onClick={() => void choose(session, ask, choice)}>
-          {choice.label}
-        </button>
-      ))}
-      {props.deny && (
-        <button class="btn" onClick={() => void choose(session, ask, props.deny!)}>
-          {props.deny.label}
-        </button>
-      )}
+  const { ask } = props;
+  const kind = ask.kind;
+  const head = (icon: string, text: string, tone: string) => (
+    <div class={`akh ${tone}`}>
+      <Icon name={icon} />
+      {text}
     </div>
   );
-}
-
-function AskCard(props: { ask: AskView; session: string; actions: RowActions }) {
-  const { ask, session } = props;
-  const kind = ask.kind;
   switch (kind.kind) {
     case "approve":
       return (
-        <div class="ask">
-          <div class="at">{kind.title}</div>
-          {kind.what && <pre class={`cmd ${kind.shell ? "sh" : ""}`}>{kind.what}</pre>}
-          {kind.files.length > 0 && (
-            <div class="files">
-              {kind.files.map((file, index) => (
-                <FileRow key={file.path} file={file} id={`ask:${ask.id}#${index}`} actions={props.actions} />
-              ))}
+        <div class="akp">
+          {head("shieldAlert", t("需要确认"), "warn")}
+          <div class="akt">{kind.title}</div>
+          {(kind.what || kind.files.length > 0) && (
+            <div class="akw">
+              {kind.what && <pre class={`cmd ${kind.shell ? "sh" : ""}`}>{kind.what}</pre>}
+              {kind.files.length > 0 && (
+                <div class="akd">
+                  <Diff lines={kind.files.flatMap((file) => file.lines)} more={kind.files.reduce((sum, file) => sum + file.more, 0)} />
+                </div>
+              )}
             </div>
           )}
-          {kind.detail && <div class="ad">{kind.detail}</div>}
-          <Choices session={session} ask={ask.id} allow={kind.allow} deny={kind.deny} others={kind.others} />
+          {kind.detail && <div class="akx">{kind.detail}</div>}
         </div>
       );
     case "plan":
       return (
-        <div class="ask">
-          <div class="at">{t("执行此计划？")}</div>
-          <Markdown text={kind.md} class="pl" />
-          <Choices session={session} ask={ask.id} allow={kind.allow} deny={kind.deny} others={kind.others} />
+        <div class="akp">
+          {head("list", t("执行此计划？"), "acc")}
+          <div class="akplan">
+            <Markdown text={kind.md} />
+          </div>
         </div>
       );
     case "compact":
       return (
-        <div class="ask">
-          <div class="at">{kind.title}</div>
-          {kind.detail && <div class="ad">{kind.detail}</div>}
-          <div class="bs">
-            <button class="btn pri" onClick={() => void choose(session, ask.id, kind.compact)}>
-              {kind.compact.label}
-            </button>
-            <button class="btn" onClick={() => void choose(session, ask.id, kind.keep)}>
-              {kind.keep.label}
-            </button>
-          </div>
+        <div class="akp">
+          {head("messageSquare", t("压缩对话？"), "acc")}
+          {kind.detail && <div class="akx big">{kind.detail}</div>}
         </div>
       );
     case "question":
-      return <Questions ask={ask.id} session={session} title={kind.title} questions={kind.questions} />;
-  }
-}
-
-function Questions(props: { ask: string; session: string; title: string; questions: QuestionView[] }) {
-  const { questions } = props;
-  const [picked, setPicked] = useState<string[][]>(() => questions.map(() => []));
-  const [other, setOther] = useState<string[]>(() => questions.map(() => ""));
-  const answers = () =>
-    questions.map((_, index) => {
-      const own = other[index].trim();
-      return own ? [...picked[index], own] : picked[index];
-    });
-  const send = (list: string[][]) => {
-    void call("chat.answer", { id: props.session, ask: props.ask, answers: list }).catch((err) =>
-      fail(tf("回答失败：{err}", { err: reason(err) })),
-    );
-  };
-  const submit = () => {
-    const list = answers();
-    if (list.some((answer) => answer.length === 0)) return fail(t("请先回答全部问题。"));
-    send(list);
-  };
-  const pick = (index: number, label: string, multi: boolean) => {
-    const next = picked.slice();
-    const has = next[index].includes(label);
-    next[index] = multi ? (has ? next[index].filter((one) => one !== label) : [...next[index], label]) : has ? [] : [label];
-    setPicked(next);
-  };
-  return (
-    <div class="ask">
-      {props.title && <div class="at">{props.title}</div>}
-      {questions.map((question, index) => (
-        <div key={index} class="qs">
-          {question.header && question.header !== question.text && <div class="qh">{question.header}</div>}
-          <div class="qt">{question.text}</div>
-          <div class="qo">
-            {question.options.map((option) => {
-              const on = picked[index].includes(option.label);
-              return (
+      return (
+        <div class="akp">
+          {head("messageSquare", kind.title, "acc")}
+          <div class="akqs">
+            {kind.questions.map((question, q) => {
+              const picked = props.picks[q] ?? [];
+              const option = (key: string, on: boolean, label: string, detail: string, value: string | null) => (
                 <button
-                  key={option.label}
-                  class={`opt ${on ? "on" : ""}`}
+                  key={key}
+                  class={`akopt ${on ? "on" : ""}`}
                   role={question.multi ? "checkbox" : "radio"}
                   aria-checked={on}
-                  onClick={() => pick(index, option.label, question.multi)}
+                  onClick={() => props.onPick(q, value, question.multi)}
                 >
-                  <i class={question.multi ? "box" : "dotc"}>{on && question.multi && <Icon name="check" />}</i>
+                  <i class={question.multi ? "box" : "dot"} />
                   <span>
-                    <b>{option.label}</b>
-                    {option.detail && <small>{option.detail}</small>}
+                    <b>{label}</b>
+                    {detail && <small>{detail}</small>}
                   </span>
                 </button>
               );
+              return (
+                <Fragment key={q}>
+                  {question.header && <div class={`akqh ${q > 0 ? "gap" : ""}`}>{question.header}</div>}
+                  <div class="akqt">{question.text}</div>
+                  {question.options.length > 0 && (
+                    <div class="akos">
+                      {question.options.map((one, o) => option(String(o), picked.includes(one.label), one.label, one.detail, one.label))}
+                      {question.other && option("other", picked.includes(null), t("其他"), t("用输入框中的文字回答"), null)}
+                    </div>
+                  )}
+                </Fragment>
+              );
             })}
           </div>
-          {question.other && (
-            <input
-              class="field"
-              placeholder={t("其他")}
-              value={other[index]}
-              onInput={(event) => {
-                const next = other.slice();
-                next[index] = event.currentTarget.value;
-                setOther(next);
-              }}
-              onKeyDown={(event) => event.key === "Enter" && !event.isComposing && submit()}
-            />
-          )}
         </div>
-      ))}
-      <div class="bs">
-        <button class="btn pri" onClick={submit}>
-          {t("提交|回答")}
-        </button>
-        <button class="btn" onClick={() => send(questions.map(() => []))}>
-          {t("跳过")}
-        </button>
-      </div>
-    </div>
-  );
+      );
+  }
+}
+
+/** 自己写的答案拆成几份（同电脑版 `typed_answers`）：一题照原样，几题每行一个，行数对不上是 null。 */
+function typedAnswers(typed: string, n: number): string[] | null {
+  if (n === 0) return [];
+  if (n === 1) return [typed.trim()];
+  const lines = typed
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return lines.length === n ? lines : null;
 }
 
 // ---------- 输入框 ----------
@@ -646,6 +618,7 @@ function Composer(props: {
   onFailed: () => void;
   /** 填进来的批注有几条（「来自 N 条批注」） */
   noted: number;
+  actions: RowActions;
 }) {
   const { session, info, ask } = props;
   // 草稿按会话留着（同电脑版）：切走再回来还在
@@ -720,14 +693,62 @@ function Composer(props: {
     });
   };
 
+  // 确认、提问：回答中不再点（同电脑版 `answering`）；用掉的字回答失败放回去
+  const [answering, setAnswering] = useState(false);
+  const [picks, setPicks] = useState<{ ask: string; list: (string | null)[][] }>({ ask: "", list: [] });
+  const picked = picks.ask === ask?.id ? picks.list : [];
+  const pick = (question: number, option: string | null, multi: boolean) => {
+    const list = picked.slice();
+    const now = list[question] ?? [];
+    list[question] = multi ? (now.includes(option) ? now.filter((one) => one !== option) : [...now, option]) : [option];
+    setPicks({ ask: ask!.id, list });
+    if (option === null) area.current?.focus();
+  };
+  const answer = async (choice: ChoiceView | null, message: string, answers: string[][], used: string) => {
+    if (!ask || answering) return;
+    if (choice?.lasting) {
+      const ok = await confirm({ title: choice.lasting.title, body: choice.lasting.body, action: choice.lasting.action });
+      if (!ok) return;
+    }
+    setAnswering(true);
+    setNotice("");
+    if (used) setText("");
+    try {
+      await call("chat.answer", { id: session, ask: ask.id, choice: choice?.id ?? "", message, answers });
+    } catch (err) {
+      setNotice(tf("回答失败：{err}", { err: reason(err) }));
+      if (used) setText((now) => (now.trim() ? now : used));
+    } finally {
+      setAnswering(false);
+    }
+  };
+  /** 提交提问的答案（同电脑版 `submit_answers`）：选了「其他」的、没有选项的用输入框里的字，几题时每行一个。 */
+  const submitAnswers = () => {
+    if (ask?.kind.kind !== "question") return;
+    const questions = ask.kind.questions;
+    const typed = text.trim();
+    const wants = questions.map((question, index) => (question.options.length === 0 || (picked[index] ?? []).includes(null) ? index : -1)).filter((index) => index >= 0);
+    const texts = typedAnswers(typed, wants.length);
+    if (!texts) return setNotice(tf("请每行填写一个答案，共 {n} 行", { n: wants.length }));
+    const answers: string[][] = [];
+    for (let index = 0; index < questions.length; index++) {
+      const mine = texts[wants.indexOf(index)];
+      const list = (picked[index] ?? []).filter((one): one is string => one !== null);
+      if (mine) list.push(mine);
+      if (list.length === 0) return setNotice(t("请先回答全部问题。"));
+      answers.push(list);
+    }
+    void answer(null, "", answers, wants.length > 0 ? typed : "");
+  };
+
   const sending = useRef(false);
   const send = () => {
     const said = text.trim();
+    if (ask?.kind.kind === "question") return submitAnswers();
     if ((!said && images.length === 0) || sending.current) return;
     if (denies && ask) {
       const deny = (ask.kind as { deny: ChoiceView }).deny;
-      void choose(session, ask.id, deny, said);
-      setText("");
+      void answer(deny, said, [], said);
       return;
     }
     const sent = images;
@@ -735,11 +756,11 @@ function Composer(props: {
     props.onSent(said);
     setText("");
     setImages([]);
-    call("chat.send", {
+    call("chat.send", stamped({
       id: session,
       text: said,
       images: sent.map(({ mime, data, name }) => ({ mime, data, name })),
-    })
+    }))
       .then(() => props.onDelivered())
       .catch((err) => {
         props.chat.set_pending(undefined);
@@ -782,6 +803,7 @@ function Composer(props: {
         }}
       >
         {menu.menu && <TokenMenuView menu={menu.menu} onHover={menu.hover} onPick={take} />}
+        {ask && <AskPanel key={ask.id} ask={ask} picks={picked} onPick={pick} actions={props.actions} />}
         <Thumbs images={images} onRemove={(index) => setImages(images.filter((_, at) => at !== index))} />
         <textarea
           ref={area}
@@ -848,7 +870,15 @@ function Composer(props: {
             </span>
           )}
           <span class="sp" />
-          <ContextChip used={info.context_used} max={info.context_max} compact={compact} onCompact={() => void call("chat.send", { id: session, text: "/compact", images: [] }).catch((err) => setNotice(tf("发送失败：{err}", { err: reason(err) })))} />
+          {ask ? (
+            <AskButtons ask={ask} answering={answering} text={text} onAnswer={answer} onSubmit={submitAnswers} onKeepForever={() => {
+              setChatIdle("keep");
+              const keep = (ask.kind as { keep: ChoiceView }).keep;
+              void answer(keep, "", [], "");
+            }} />
+          ) : (
+            <>
+          <ContextChip used={info.context_used} max={info.context_max} compact={compact} onCompact={() => void call("chat.send", stamped({ id: session, text: "/compact", images: [] })).catch((err) => setNotice(tf("发送失败：{err}", { err: reason(err) })))} />
           <ModeChip modes={settings.modes} mode={settings.mode} onPick={(id) => set(session, { mode: id })} />
           <ModelChip settings={settings} name={info.model} busy={live} onPick={(change) => set(session, change)} />
           {stopping ? (
@@ -865,10 +895,103 @@ function Composer(props: {
               <Icon name="up" />
             </button>
           )}
+            </>
+          )}
         </div>
       </div>
     </div>
   );
+}
+
+/** 确认、提问时输入框右下角的按钮（同电脑版 `ask_buttons`）。 */
+function AskButtons(props: {
+  ask: AskView;
+  answering: boolean;
+  text: string;
+  onAnswer: (choice: ChoiceView | null, message: string, answers: string[][], used: string) => void;
+  onSubmit: () => void;
+  onKeepForever: () => void;
+}) {
+  const { ask, answering } = props;
+  const kind = ask.kind;
+  const more = (items: ChoiceView[]) =>
+    items.length > 0 && (
+      <button
+        class="btn akb"
+        title={t("更多")}
+        disabled={answering}
+        onClick={(event) => menu(event.currentTarget, items.map((one) => ({ text: one.label, run: () => props.onAnswer(one, "", [], "") })), { end: true })}
+      >
+        <Icon name="more" />
+      </button>
+    );
+  const primary = (label: string, run: () => void) => (
+    <button class="btn pri akb" disabled={answering} onClick={run}>
+      {answering && <i class="spin sm" />}
+      {label}
+    </button>
+  );
+  switch (kind.kind) {
+    case "question":
+      return (
+        <>
+          <button class="btn akb" disabled={answering} onClick={() => props.onAnswer(null, props.text.trim(), [], props.text.trim())}>
+            {t("跳过")}
+          </button>
+          {primary(t("提交|回答"), props.onSubmit)}
+        </>
+      );
+    case "compact":
+      return (
+        <>
+          <button
+            class="btn akb"
+            title={t("更多")}
+            disabled={answering}
+            onClick={(event) => menu(event.currentTarget, [{ text: t("保留全部，以后不再询问"), run: props.onKeepForever }], { end: true })}
+          >
+            <Icon name="more" />
+          </button>
+          <button class="btn akb" disabled={answering} onClick={() => props.onAnswer(kind.keep, "", [], "")}>
+            {t("保留全部")}
+          </button>
+          {primary(t("压缩后继续"), () => props.onAnswer(kind.compact, "", [], ""))}
+        </>
+      );
+    case "approve":
+    case "plan": {
+      const custom = kind.kind === "approve" && kind.custom;
+      if (custom) {
+        // 第一个是主按钮（靠右）；其余的不超过三个都是按钮，再多的只留取消，别的收进「⋯」
+        const rest = [...kind.others, ...(kind.deny ? [kind.deny] : [])];
+        const shown = rest.length <= 3 ? rest : kind.deny ? [kind.deny] : [];
+        const hidden = rest.length <= 3 ? [] : kind.others;
+        return (
+          <>
+            {more(hidden)}
+            {shown.map((one) => (
+              <button key={one.id} class="btn akb" disabled={answering} onClick={() => props.onAnswer(one, "", [], "")}>
+                {one.label}
+              </button>
+            ))}
+            {kind.allow && primary(kind.allow.label, () => props.onAnswer(kind.allow, "", [], ""))}
+          </>
+        );
+      }
+      const typed = props.text.trim();
+      return (
+        <>
+          {more(kind.others)}
+          {kind.deny && (
+            <button class="btn akb" disabled={answering} onClick={() => props.onAnswer(kind.deny, typed, [], typed)}>
+              {kind.kind === "plan" ? t("继续规划") : t("拒绝")}
+            </button>
+          )}
+          {kind.allow && primary(kind.allow.label, () => props.onAnswer(kind.allow, "", [], ""))}
+        </>
+      );
+    }
+  }
 }
 
 function set(session: string, change: object): void {

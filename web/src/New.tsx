@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Attached, ModelView, ModeView } from "./chat-types";
 import { readImages, Thumbs } from "./Chat";
+import { stampCall } from "./chatPrefs";
 import { effort_name } from "./core/fr_web";
 import { Avatar } from "./Head";
 import { statusOf } from "./gitState";
@@ -171,7 +172,7 @@ export function NewPage(props: { dir?: string }) {
       };
       const { cols, rows } = termSize();
       const what = JSON.parse(host.start(JSON.stringify(request), where, await listedKeys(), cols, rows)) as Call;
-      const id = await open(what);
+      const id = await open(stampCall(what));
       const next: Saved = { ...saved, chat, preset, dir };
       if (preset) {
         const picks = { ...(asChat ? next.chatPicks : next.termPicks) };
