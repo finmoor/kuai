@@ -2281,6 +2281,12 @@ pub fn end_texts(repo: &str, name: &str, restart: bool, programs: Option<String>
     ))
 }
 
+/// 大小写成人看的（同电脑版 `fr_core::files::human_size`）：「12.5 KB」「3 MB」。
+#[wasm_bindgen]
+pub fn human_size(bytes: f64) -> String {
+    fr_core::files::human_size(bytes.max(0.) as u64)
+}
+
 /// 终端的 16 个基本色（同电脑版，跟着界面深浅各一套），`#rrggbb`。
 #[wasm_bindgen]
 pub fn term_palette(dark: bool) -> Vec<String> {

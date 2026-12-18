@@ -594,6 +594,8 @@ export type MenuEntry =
       on?: boolean;
       /** 只是一行说明，点不了 */
       head?: boolean;
+      /** 一段小字说明（转交菜单最下面那行），点不了 */
+      note?: boolean;
       /** 灰着，点不了 */
       disabled?: boolean;
       /** 行尾一段弱化的字（个数） */
@@ -662,6 +664,10 @@ function MenuRows(props: { items: MenuEntry[]; close: () => void; hover: (index:
           <div key={index} class="psep" />
         ) : item.head ? (
           <h4 key={index}>{item.text}</h4>
+        ) : item.note ? (
+          <div key={index} class="pnote">
+            {item.text}
+          </div>
         ) : (
           <button
             key={index}

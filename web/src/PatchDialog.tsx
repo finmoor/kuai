@@ -1,7 +1,7 @@
 // 「应用补丁」对话框（同电脑版 fr-git/src/repo/patch_io.rs 的 PatchDialog）：在主机上列出补丁里的文件、预检三种
 // 应用方式，逐个文件说能不能应用；补丁不会部分应用。带提交的补丁可以原样变回提交。
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { patch_apply_view, patch_commits } from "./core/fr_web";
+import { human_size, patch_apply_view, patch_commits } from "./core/fr_web";
 import { pickPatchFile, patchOpen, type Loaded } from "./gitPatch";
 import { notifyWritten, undoPoint } from "./gitCurate";
 import { changes, head, repoPath, undoable, write, writeCall } from "./gitState";
@@ -28,12 +28,6 @@ interface View {
 }
 
 const COMMITS_SHOWN = 4;
-
-function sizeText(size: number): string {
-  if (size < 1024) return `${size} B`;
-  if (size < 1048576) return `${(size / 1024).toFixed(1)} KB`;
-  return `${(size / 1048576).toFixed(1)} MB`;
-}
 
 export function PatchDialog() {
   const patch = patchOpen.value;
@@ -106,7 +100,7 @@ function Apply(props: { patch: Loaded }) {
         <Icon name="file" />
         <div class="pt-name">
           <b>{patch.name}</b>
-          <span>{sizeText(patch.bytes.length)}</span>
+          <span>{human_size(patch.bytes.length)}</span>
         </div>
         <button
           class="btn sm"

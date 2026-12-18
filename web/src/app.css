@@ -33,3 +33,12 @@ input.field::placeholder { color: var(--dim); }
 /* 终端和右边的面板（SSH 终端的详情） */
 .termrow { position: relative; flex: 1; min-height: 0; display: flex; }
 .termrow > .termwrap { min-width: 0; }
+.chatcol, .termcol { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+/* 终端框上方的休眠横幅（同电脑版 ui::banner：外距 12、下 8，高 40，左 14 右 6，圆角 12，13 号字） */
+.sbn { flex: none; display: flex; align-items: center; gap: 8px; height: 40px; margin: 0 12px 8px; padding: 0 6px 0 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); font-size: 13px; color: var(--mute); }
+.sbn > svg { width: 14px; height: 14px; flex: none; }
+.sbn > svg.warn { color: var(--warn); }
+.sbn .sbt { flex: none; color: var(--fg); }
+.sbn .sbd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sbn .btn { flex: none; height: 28px; font-size: 13px; }
+.sbw { flex: none; margin: 0 12px 8px; padding: 8px 14px; max-height: 160px; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; font: 12.5px var(--mono); color: var(--fg); white-space: pre-wrap; }

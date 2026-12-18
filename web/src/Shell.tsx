@@ -480,8 +480,14 @@ interface QuotaBook {
   asking: boolean;
 }
 
-const quotaBook = signal<QuotaBook>({ round: -1, rows: null, at: 0, failed: "", asking: false });
+export const quotaBook = signal<QuotaBook>({ round: -1, rows: null, at: 0, failed: "", asking: false });
 const quotaShut = signal(localStorage.getItem(QUOTA_SHUT) === "1");
+
+/** 预设（按名字）的订阅本周已用多少（同电脑版 `weekly_used`）；没问到是 null。 */
+export function weeklyUsed(preset: string): number | null {
+  const row = quotaBook.value.rows?.find((one) => one.name === preset || one.also.includes(preset));
+  return row?.long ?? null;
+}
 
 function loadQuota(refresh: boolean): void {
   const host = core();
@@ -513,7 +519,7 @@ function quotaFill(used: number, min: number): number {
 }
 
 /** 什么时候重置（同电脑版 `reset_label`）：今天的写钟点，别的天写几月几日。 */
-function resetLabel(at: number): string {
+export function resetLabel(at: number): string {
   const when = new Date(at * 1000);
   const time = `${String(when.getHours()).padStart(2, "0")}:${String(when.getMinutes()).padStart(2, "0")}`;
   if (when.toDateString() === new Date().toDateString()) return tf("{time} 重置", { time });
@@ -769,9 +775,10 @@ export function toolIcon(tool: Tool): { name: string; class: string } {
 /** 程序的图标用它自己的颜色（同电脑版归档页）：标志用程序的颜色，没有的画终端。 */
 export function ProgramIcon(props: { icon: string; color: string }) {
   const name = props.icon || "terminal";
-  const tone = !props.icon || props.color === "mute" ? "mute" : props.color ? "" : "fg";
+  const { color } = props;
+  const tone = !props.icon || color === "mute" ? "pmut" : color.startsWith("hue") ? `p${color}` : color === "fg" ? "pfg" : color ? "" : "pfg";
   return (
-    <span class={`sic g-${name} ${tone}`} style={props.color.startsWith("#") ? { color: props.color } : undefined}>
+    <span class={`agi ${tone}`} style={color.startsWith("#") ? { color } : undefined}>
       <Logo name={name} />
     </span>
   );
@@ -792,10 +799,12 @@ function Main(props: { at: Route; me: Me }) {
           <>
             <SessionHead row={row} />
             <div class="termrow">
-              <ChatPane
-                key={row.id}
-                source={{ kind: "live", id: row.id, cwd: sessionInfo(row.id)?.cwd ?? "", root: core()?.session_root(row.id) }}
-              />
+              <div class="chatcol">
+                <ChatPane
+                  key={row.id}
+                  source={{ kind: "live", id: row.id, cwd: sessionInfo(row.id)?.cwd ?? "", root: core()?.session_root(row.id) }}
+                />
+              </div>
               <SessionDetails row={row} />
             </div>
           </>

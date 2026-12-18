@@ -10,6 +10,7 @@ import { signal } from "@preact/signals";
 import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Conn } from "./conn";
+import { human_size } from "./core/fr_web";
 import { dropped, pickFiles, type Picked } from "./filesState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -220,19 +221,6 @@ function termDir(term: string): string | null {
   return info?.title ? titleDir(info.title) : null;
 }
 
-/** 大小写成人看的（同 `fr_core::files::human_size`）。 */
-function humanSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1023.5 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  const text = value < 100 ? value.toFixed(1).replace(/\.0$/, "") : value.toFixed(0);
-  return `${text} ${units[unit]}`;
-}
 
 /** 修改时间：「今天 10:12」「昨天 18:40」「11-30 22:10」，不是今年的写日期（同桌面端）。 */
 function whenText(mtime: number): string {
@@ -1144,14 +1132,14 @@ function jobStatus(job: Job): string {
     case "wait":
       return t("等待中");
     case "run": {
-      const moved = job.size > 0 ? `${Math.floor((job.done * 100) / job.size)}%` : humanSize(job.done);
+      const moved = job.size > 0 ? `${Math.floor((job.done * 100) / job.size)}%` : human_size(job.done);
       const speed = rate(job);
-      return speed !== null ? `${moved} · ${humanSize(speed)}/s` : moved;
+      return speed !== null ? `${moved} · ${human_size(speed)}/s` : moved;
     }
     case "done":
       return job.files > 1
-        ? tf("已完成 · {n} 个文件 · {size}", { n: job.files, size: humanSize(job.done) })
-        : tf("已完成 · {size}", { size: humanSize(job.done) });
+        ? tf("已完成 · {n} 个文件 · {size}", { n: job.files, size: human_size(job.done) })
+        : tf("已完成 · {size}", { size: human_size(job.done) });
     case "fail":
       return tf("传输失败：{err}", { err: job.error });
     default:
@@ -1505,7 +1493,7 @@ function PaneView(props: {
         <span class="sfn" title={entry.name}>
           {entry.name}
         </span>
-        {fit.size && <span class="sfz">{entry.dir ? "" : humanSize(entry.size)}</span>}
+        {fit.size && <span class="sfz">{entry.dir ? "" : human_size(entry.size)}</span>}
         {fit.time && <span class="sft">{whenText(entry.mtime)}</span>}
       </div>
     ));

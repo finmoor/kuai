@@ -204,17 +204,88 @@ button.ln:hover { color: var(--fg); }
 .qs .field { width: 100%; }
 
 /* 输入框 */
-.comp { width: calc(100% - 40px); max-width: 736px; position: relative; padding: 12px 12px 10px 16px; }
-.comp:focus-within { border-color: var(--acc); }
-.comp textarea { display: block; width: 100%; min-height: 24px; margin: 0 0 8px; padding: 2px 4px 2px 0; resize: none; border: 0; outline: 0; background: none; color: var(--fg); font: 14.5px/1.55 var(--ui); }
+/* 对话输入框（同电脑版 composer.rs）：列最宽 736、两侧 24、上 4 下 14；卡片内上 14、左右 16、下 10，圆角 18；
+   边框平时 --line、聚焦 --line2；字 15，两行起最多十行；底下一排间距 4 */
+.cdock { flex: none; width: 100%; max-width: 784px; margin: 0 auto; padding: 4px 24px 14px; }
+.cdock .comp { width: 100%; max-width: none; margin: 0; position: relative; padding: 14px 16px 10px; border: 1px solid var(--line); border-radius: 18px; background: var(--card); }
+.cdock .comp:focus-within { border-color: var(--line2); }
+.comp textarea { display: block; width: 100%; margin: 0; padding: 0; resize: none; border: 0; outline: 0; background: none; color: var(--fg); font: 15px/1.5 var(--ui); }
 .comp textarea::placeholder { color: var(--dim); }
-.comp .row { gap: 8px; min-width: 0; }
-.comp .row .ib { margin-left: -6px; }
-.comp .send { flex: none; }
-.comp .send.on { background: var(--acc); color: #fff; }
-.comp .send.stop { background: var(--fg); color: var(--main); }
-.comp .send.stop svg { fill: currentColor; width: 13px; height: 13px; }
-.comp .send .spin.sm { border-top-color: #fff; }
+.cdock .comp .row { display: flex; align-items: center; gap: 4px; margin-top: 4px; min-width: 0; }
+.comp .cattach { flex: none; width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; color: var(--mute); }
+.comp .cattach:hover { background: var(--hover); color: var(--fg); }
+.comp .cattach svg { width: 16px; height: 16px; }
+.comp .noted { flex: none; display: inline-flex; align-items: center; gap: 4px; margin-left: 4px; font-size: 12px; color: var(--mute); }
+.comp .noted svg { width: 13px; height: 13px; }
+/* 发送 32 圆，深色混 14% 前景、浅色用边框色；用不了淡到 .45；停止是前景色底上 10×10、圆角 2 的方块 */
+.cdock .comp .send { flex: none; width: 32px; height: 32px; margin-left: 4px; border-radius: 50%; display: grid; place-items: center; background: var(--send); color: var(--fg); }
+.cdock .comp .send svg { width: 16px; height: 16px; }
+.cdock .comp .send:disabled { opacity: .45; cursor: default; }
+.cdock .comp .send.stop { background: var(--fg); }
+.cdock .comp .send.stop i { width: 10px; height: 10px; border-radius: 2px; background: var(--main); }
+.cnote { display: flex; align-items: center; gap: 6px; padding-bottom: 6px; font-size: 12px; color: var(--warn); }
+.cnote > svg { width: 14px; height: 14px; flex: none; }
+.cnote span { flex: 1; min-width: 0; }
+.cnote .ib { width: 22px; height: 22px; }
+/* 输入框底下的按钮（同电脑版 Trigger：32 高、左右 10、间距 7、圆角 9、14 号字） */
+.ctlb { flex: none; display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 10px; border-radius: 9px; font-size: 14px; color: var(--fg); white-space: nowrap; cursor: pointer; }
+.ctlb.mut { color: var(--mute); }
+.ctlb:hover, .ctlb.on { background: var(--hover); color: var(--fg); }
+.ctlb.off { cursor: default; } .ctlb.off:hover { background: none; }
+.ctlb .mut { color: var(--mute); }
+.ctlb .agi > svg { width: 13px; height: 13px; }
+.ctlb .zap { width: 13px; height: 13px; color: var(--mute); }
+.ctlb .ctxn { font-size: 13px; }
+.ctlb .ring { width: 14px; height: 14px; border-radius: 50%; background: conic-gradient(var(--mute) var(--p, 0%), var(--line2) 0); -webkit-mask: radial-gradient(circle, transparent 4.5px, #000 5px); mask: radial-gradient(circle, transparent 4.5px, #000 5px); }
+.ctlb .ring.warn { background: conic-gradient(var(--warn) var(--p, 0%), var(--line2) 0); }
+.ctlb .mdl2 { display: inline-flex; align-items: center; gap: 7px; font-size: 13.5px; }
+.ctlb .mdl2 svg { width: 16px; height: 16px; }
+/* 上下文弹层 240 宽；模式 300；模型 500（右栏 190） */
+.pop.ctxpop { width: 240px; min-width: 0; padding: 4px; }
+.ctxb { display: flex; flex-direction: column; gap: 10px; padding: 4px; }
+.ctxr { display: flex; font-size: 13px; } .ctxr span { flex: 1; color: var(--mute); }
+.ctxb .btn { align-self: flex-start; height: 28px; }
+.pop.mdpop { width: 300px; min-width: 0; padding: 10px 12px 12px; }
+.mdsec .mdh { margin-bottom: 7px; font-size: 12.5px; color: var(--mute); }
+.mdsegs { display: flex; padding: 2px; border-radius: 9px; background: color-mix(in srgb, var(--fg) 6%, transparent); }
+.mdsegs button { flex: 1; height: 28px; border-radius: 7px; display: grid; place-items: center; color: var(--mute); }
+.mdsegs button:hover { color: var(--fg); }
+.mdsegs button.on { background: color-mix(in srgb, var(--fg) 10%, transparent); color: var(--fg); cursor: default; }
+.mdsegs svg { width: 16px; height: 16px; }
+.mdsec .mdn { margin-top: 9px; font-size: 14px; color: var(--fg); }
+.mdsec .mda { min-height: 38px; font-size: 12.5px; line-height: 1.5; color: var(--mute); }
+.pop.mpick { width: 500px; max-width: calc(100vw - 24px); min-width: 0; padding: 0; overflow: hidden; max-height: none; }
+.pick .pcols { display: flex; align-items: stretch; }
+.pick .pcol { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pick .pcol.side { flex: none; width: 190px; border-left: 1px solid var(--line); }
+.pick .colh { height: 38px; margin: 0 12px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--mute); }
+.pick .colsm { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--dim); }
+.pick .psrch { margin: 6px 6px 0; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border: 1px solid var(--input); border-radius: 6px; background: var(--input-bg); }
+.pick .psrch svg { width: 14px; height: 14px; color: var(--mute); flex: none; }
+.pick .psrch input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--fg); font: 13px var(--ui); }
+.pick .plist { padding: 6px; overflow-y: auto; }
+.prow { width: 100%; min-height: 34px; display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px; font-size: 14px; color: var(--fg); text-align: left; }
+.prow:hover { background: var(--hover); }
+.prow.on { background: color-mix(in srgb, var(--acc) 20%, transparent); }
+.prow.on:hover { background: color-mix(in srgb, var(--acc) 26%, transparent); }
+.prow:disabled { opacity: .45; cursor: default; } .prow:disabled:hover { background: none; }
+.prow .pn { flex: none; white-space: nowrap; }
+.prow .psub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--dim); }
+.prow .pck { margin-left: auto; flex: none; width: 14px; height: 14px; color: var(--acc-t); }
+.prow .agi > svg { width: 13px; height: 13px; }
+.pempty { padding: 7px 10px; font-size: 13px; color: var(--dim); }
+.ptiers { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.ptierh { padding: 4px 10px; font-size: 12px; color: var(--dim); }
+.pick .pfoot { padding: 6px 8px 6px 12px; border-top: 1px solid var(--line); background: var(--hover); font-size: 12px; color: var(--dim); }
+/* 输入框的 / $ @ 菜单（同电脑版 menu.rs：离卡片 6、最高 320、圆角 12，边线粗一档） */
+.tmenu { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); max-height: 320px; overflow-y: auto; padding: 6px; border: 1px solid var(--line2); border-radius: 12px; background: var(--pop); box-shadow: 0 10px 30px rgba(0, 0, 0, .25); z-index: 12; }
+.tmenu.below { bottom: auto; top: calc(100% + 6px); max-height: 260px; }
+.tmh { padding: 4px 10px; font-size: 12px; color: var(--dim); }
+.tmi { width: 100%; min-height: 32px; display: flex; align-items: center; gap: 10px; padding: 0 10px; border-radius: 8px; text-align: left; }
+.tmi.on, .tmi:hover { background: var(--hover); }
+.tml { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 13px var(--mono); color: var(--fg); }
+.tml.wide { max-width: 100%; }
+.tmd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--mute); }
 .thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .thumbs .pic { width: 56px; height: 56px; overflow: visible; }
 .thumbs .pic img { border-radius: 8px; }
@@ -267,7 +338,6 @@ button.mdl:hover, .mdl.on { background: var(--hover); }
 /* 盖在存下的画面上的对话（休眠的、归档的全屏 AI 程序）；读不到时是空的，露出画面。休眠的底下留出「已休眠」那一条 */
 .tcover { position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; background: var(--term); }
 .tcover:empty { display: none; }
-.tcover.slept .chat { padding-bottom: 44px; }
 .termwrap .ended { z-index: 7; }
 .ended { display: flex; align-items: center; gap: 12px; }
 .ended .btn { height: 26px; }
@@ -451,3 +521,19 @@ textarea.field::placeholder { color: var(--dim); }
   .arc-why { display: none; }
   .arcv-back, .arcv-back + .arcv-sl { display: none; }
 }
+
+/* 输入框上方的额度提示（同电脑版 usage_banner：64×4 的条，12.5 号字；详情 300 宽） */
+.ubn { width: calc(100% - 40px); max-width: 736px; margin: 0 auto; display: flex; align-items: center; gap: 10px; padding: 0 14px 8px; font-size: 12.5px; color: var(--mute); }
+.ubbar { flex: none; width: 64px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; display: block; }
+.ubbar.wide { width: 100%; }
+.ubbar i { display: block; height: 100%; border-radius: 2px; background: var(--acc); }
+.ubbar i.warn { background: var(--warn); }
+.ubt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ubd { flex: none; border: 0; background: none; padding: 0; color: var(--fg); font: inherit; cursor: pointer; }
+.ubh { height: 22px; font-size: 12.5px; }
+.ubpop { width: 300px; }
+.ubl { display: flex; flex-direction: column; gap: 8px; padding: 4px; }
+.ubh2 { font-size: 13px; color: var(--mute); }
+.ubr { display: flex; flex-direction: column; gap: 4px; }
+.ubn2 { display: flex; gap: 8px; font-size: 13px; color: var(--fg); } .ubn2 span:first-child { flex: 1; }
+.ubw { font-size: 12px; color: var(--mute); }
