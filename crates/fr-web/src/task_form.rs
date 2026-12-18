@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::board::{Board, RepoView, Tool, tool_named};
+use crate::presets::{IconView, icon_view};
 use crate::start::{Call, term_efforts, term_takes_model};
 
 /// 表单里填的。
@@ -51,6 +52,16 @@ pub struct Draft {
     pub overlap: Overlap,
     pub keep: u32,
     pub notify_done: bool,
+    /// 程序还没信任所选的仓库（界面照 [`Look::trust`] 问主机 `trust.get` 问到的）
+    #[serde(default)]
+    pub untrusted: bool,
+    /// 「保存时信任此目录」勾着（编辑时沿用任务原来的授权）
+    #[serde(default = "yes")]
+    pub trust_on_save: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// 什么时候运行的几种。
@@ -104,6 +115,50 @@ pub struct Look {
     pub overlap: Vec<Choice<Overlap>>,
     /// 保留几次会话（0 是全部）
     pub keeps: Vec<Choice<u32>>,
+    /// 位置前面写的主机（「名字（UTC+8）」）
+    pub host_label: String,
+    /// 程序会问信任、选了仓库：「尚未信任」那一块（问主机 `trust.get`）；不用问的是 None
+    pub trust: Option<TrustNote>,
+    /// 模型能填：认得出程序、不是自定义命令
+    pub model_usable: bool,
+    /// 模型名写错了的说明
+    pub model_problem: String,
+    /// 思考深度一排（头一个空的是默认）、能不能选、现在亮的那一档、下面的说明（同电脑版 `render_effort`）
+    pub effort_items: Vec<Choice<String>>,
+    pub effort_usable: bool,
+    pub effort_now: String,
+    pub effort_tip: String,
+    /// 需要确认时：全部列出，这个程序、这台主机用不了的灰着；现在的写法
+    pub confirm_items: Vec<ConfirmItem>,
+    pub confirm_name: String,
+    /// 表达式太密（每天超过 24 次）时的提醒
+    pub busy_note: String,
+    /// 交互的 AI 程序：没有「保留会话」，闲置结束
+    pub stays: bool,
+    /// 「更多选项」收着时写的改过的几样（「· 运行前检查、完成时通知」）；没改的是空的
+    pub more_changed: String,
+    /// 提示词作为参数（「将运行」后面带参数的牌子）
+    pub prompt_arg: bool,
+    /// 现在填的时间写成表达式（切到「高级」时带过去）；写不成的是空的
+    pub cron_text: String,
+}
+
+/// 「尚未信任」那一块。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TrustNote {
+    pub ask: tasks::TrustAsk,
+    /// 「{program} 尚未信任 {repo}，无人确认时任务将暂停。」
+    pub text: String,
+    /// 勾下面的说明
+    pub after: String,
+}
+
+/// 确认方式的一项。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ConfirmItem {
+    pub id: Confirm,
+    pub name: String,
+    pub usable: bool,
 }
 
 /// 能选的一项和它写成的字。
@@ -127,6 +182,7 @@ pub struct PresetChoice {
     pub tool: Tool,
     /// 预设已经删了（任务留着原来的命令）
     pub gone: bool,
+    pub icon: IconView,
 }
 
 /// 能给任务选的预设：显示着的、有命令的。
@@ -210,6 +266,8 @@ pub fn draft(board: &Board, id: &str) -> Result<Draft> {
             overlap: Overlap::Skip,
             keep: 3,
             notify_done: false,
+            untrusted: false,
+            trust_on_save: true,
         });
     }
     let task = board
@@ -254,6 +312,8 @@ pub fn draft(board: &Board, id: &str) -> Result<Draft> {
         overlap: task.overlap,
         keep: task.keep,
         notify_done: task.notify_done,
+        untrusted: false,
+        trust_on_save: task.trust,
     })
 }
 
@@ -365,6 +425,7 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
             name: preset.name.clone(),
             tool: tool_named(&preset::program_of(&preset.run())).unwrap_or(Tool::Command),
             gone: false,
+            icon: icon_view(&preset.icon, preset.hue),
         })
         .collect();
     // 任务存着的预设主机上已经没有了：照列，标出来。只给了命令的任务（命令行建的）没有预设，不列
@@ -376,6 +437,12 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
             name: old.name.clone(),
             tool: tool_named(&preset::program_of(&old.command)).unwrap_or(Tool::Command),
             gone: true,
+            icon: icon_view(
+                Program::with_args(&old.command)
+                    .and_then(|program| program.logo)
+                    .unwrap_or("prompt"),
+                None,
+            ),
         });
     }
     let program = program_of(draft, preset.as_ref());
@@ -386,15 +453,14 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
         }
         _ => Vec::new(),
     };
+    // 模型下面的说明（同电脑版 `render_model`）：自定义的说明写在思考深度下面
     let model_note = match program {
-        _ if draft.custom => tr("模型、思考深度及确认方式以自定义命令为准。").to_string(),
+        _ if draft.custom => String::new(),
         None => tr("无法识别预设程序。请在预设命令中指定模型和思考深度。").to_string(),
-        Some(program) if program.effort_in_model(draft.model.trim()).is_some() => {
-            tr("模型名称已含思考深度。").to_string()
-        }
-        Some(program) if program.effort_needs_model() && draft.model.trim().is_empty() => {
-            tf!("请先选择 {program} 模型。", program = program.name)
-        }
+        Some(program) if !program.term_model() && !draft.model.trim().is_empty() => tf!(
+            "指定模型时使用 {command}，完成即退出，输出保留在终端。",
+            command = format!("{} run", program.bin())
+        ),
         Some(_) => String::new(),
     };
     let confirms: Vec<Choice<Confirm>> = std::iter::once(Confirm::Default)
@@ -470,7 +536,110 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
             }
         }
     }
+    let usable_model = program.is_some() && !draft.custom;
+    let model = draft.model.trim();
+    let in_model = program.and_then(|program| program.effort_in_model(model));
+    let effort_usable = program.is_some_and(|program| {
+        (!program.effort_needs_model() || !model.is_empty()) && in_model.is_none()
+    });
+    let effort_tip = match program {
+        _ if draft.custom => tr("模型、思考深度及确认方式以自定义命令为准。").to_string(),
+        _ if in_model.is_some() => tr("模型名称已含思考深度。").to_string(),
+        Some(program) if program.effort_needs_model() && !effort_usable => {
+            tf!("请先选择 {program} 模型。", program = program.name)
+        }
+        _ => String::new(),
+    };
+    let stays = Program::with_args(&launch.command).or(program).is_some() && !launch.exits;
+    let trust = (program.filter(|program| program.asks_trust()))
+        .filter(|_| !draft.repo.is_empty() && !draft.custom)
+        .and_then(|program| {
+            let command = task::program_prefix(&preset.as_ref()?.command)?.to_string();
+            let mut after = tr("信任后将启用项目设置（钩子、MCP 服务器等）。").to_string();
+            if draft.worktree {
+                after.push_str(tr("新工作树也将自动信任。"));
+            }
+            Some(TrustNote {
+                ask: tasks::TrustAsk {
+                    command,
+                    repo: draft.repo.clone(),
+                    dir: String::new(),
+                    grant: false,
+                },
+                text: tf!(
+                    "{program} 尚未信任 {repo}，无人确认时任务将暂停。",
+                    program = program.name,
+                    repo = board.name_of(crate::board::GroupKind::Repo, &draft.repo)
+                ),
+                after,
+            })
+        });
+    // 收着时把改过的写在后面，免得看不见（同电脑版 `render_more`）
+    let mut changed: Vec<String> = Vec::new();
+    if !draft.check.trim().is_empty() {
+        changed.push(tr("运行前检查").to_string());
+    }
+    if draft.custom {
+        changed.push(tr("确认方式：命令指定").to_string());
+    } else if draft.confirm != Confirm::Default {
+        changed.push(task_text::confirm(draft.confirm).to_string());
+    }
+    if draft.keep != 3 && !stays {
+        changed.push(tf!("保留会话：{n}", n = task_text::keep(draft.keep)));
+    }
+    if draft.notify_done {
+        changed.push(tr("完成时通知").to_string());
+    }
+    let busy_note = match (&schedule, &now) {
+        (Ok(schedule), Some(now)) if draft.kind == Kind::Cron && schedule.per_day(now) > 24. => {
+            tf!(
+                "每天约 {n} 次，每次运行均消耗额度。",
+                n = format!("{:.0}", schedule.per_day(now))
+            )
+        }
+        _ => String::new(),
+    };
     Look {
+        host_label: match clock {
+            Some(clock) => tf!("{name}（{zone}）", name = host, zone = clock.offset_text()),
+            None => host.to_string(),
+        },
+        trust,
+        model_usable: usable_model,
+        model_problem: match usable_model {
+            true => task::model_problem(model).unwrap_or_default().to_string(),
+            false => String::new(),
+        },
+        effort_items: std::iter::once(String::new())
+            .chain(task::EFFORTS.iter().map(|effort| effort.to_string()))
+            .map(|effort| choice(effort.clone(), task_text::effort(&effort)))
+            .collect(),
+        effort_usable: effort_usable && !draft.custom,
+        effort_now: match (in_model, effort_usable) {
+            (Some(effort), _) => effort.to_string(),
+            (None, true) => draft.effort.clone(),
+            (None, false) => String::new(),
+        },
+        effort_tip,
+        confirm_items: std::iter::once(Confirm::Default)
+            .chain(Confirm::CHOICES)
+            .map(|confirm| ConfirmItem {
+                id: confirm,
+                name: task_text::confirm(confirm).to_string(),
+                usable: program.is_some_and(|program| program.confirm_usable(confirm, root)),
+            })
+            .collect(),
+        confirm_name: task_text::confirm(draft.confirm).to_string(),
+        busy_note,
+        stays,
+        more_changed: match changed.is_empty() {
+            true => String::new(),
+            false => format!("· {}", changed.join(tr("、"))),
+        },
+        prompt_arg: launch.prompt == PromptVia::Arg,
+        cron_text: (schedule.as_ref().ok())
+            .and_then(|schedule| schedule.cron_text())
+            .unwrap_or_default(),
         presets,
         repos: board.repo_views(),
         takes_model,
@@ -577,12 +746,12 @@ pub fn save(
     let asks = Program::with_args(&launch.command)
         .or(program)
         .is_some_and(Program::asks_trust);
-    let trust = match old {
-        Some(old) if old.repo == repo && old.program() == Program::with_args(&launch.command) => {
-            old.trust
-        }
-        _ => asks,
-    };
+    // 提示了「尚未信任」又把「保存时信任此目录」取消了的不信任；任务目录一律信任（同电脑版 `save`）
+    let trust = asks
+        && match old {
+            Some(old) if !repo.is_empty() && !draft.untrusted => old.trust,
+            _ => repo.is_empty() || !draft.untrusted || draft.trust_on_save,
+        };
     let task = Task {
         id: match old {
             Some(old) => old.id.clone(),
@@ -630,6 +799,273 @@ pub fn save(
         },
         id,
     })
+}
+
+/// 任务详情的「尚未信任」提示（同电脑版 `TrustKey::of`）：问主机的 `trust.get`、程序名、仓库名。程序不问
+/// 信任、没选仓库（任务目录每次运行前都信任）的是 None。
+#[derive(Debug, Serialize)]
+pub struct TrustLook {
+    pub ask: tasks::TrustAsk,
+    pub program: String,
+    pub repo: String,
+}
+
+pub fn trust_look(board: &Board, id: &str) -> Option<TrustLook> {
+    let task = board.task_def(id).filter(|task| !task.in_task_dir())?;
+    let program = task.program().filter(|program| program.asks_trust())?;
+    let command = task::program_prefix(task.program_command())?.to_string();
+    Some(TrustLook {
+        ask: tasks::TrustAsk {
+            command,
+            repo: task.repo.clone(),
+            dir: task.dir.clone(),
+            grant: false,
+        },
+        program: program.name.to_string(),
+        repo: board.name_of(crate::board::GroupKind::Repo, &task.repo),
+    })
+}
+
+/// 「信任此目录」成功后：任务还没记着替程序信任的记上（新建的工作树以后也先信任），要发的 `task.apply`
+/// 动作；已经记着的是空的。
+pub fn trust_ops(board: &Board, id: &str) -> Vec<TaskOp> {
+    match board.task_def(id).filter(|task| !task.trust) {
+        Some(task) => {
+            let mut task = task.clone();
+            task.trust = true;
+            vec![TaskOp::Set {
+                task: Box::new(task),
+                new: false,
+            }]
+        }
+        None => Vec::new(),
+    }
+}
+
+/// 运行转为普通会话以后终端的名字（同电脑版 `detach_run`）：「任务名 时间」，会话页里认得出是哪一次。
+pub fn detach_label(board: &Board, run: &str) -> Option<String> {
+    let file = board.task_file();
+    let run = file.runs.iter().find(|one| one.id == run)?;
+    let task = file.task(&run.task)?;
+    let now = host_now(board);
+    Some(format!(
+        "{} {}",
+        task.name,
+        task_text::short_when(&run.at, now.as_ref())
+    ))
+}
+
+/// 编辑框的模型列表读到哪了（界面去主机读，传进来）。
+#[derive(Debug, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ListIn {
+    Loading,
+    Failed { err: String },
+    Ready { list: tasks::ModelList },
+}
+
+/// 编辑框的模型一块（同电脑版 `render_model`、`model_list`）。
+#[derive(Debug, Serialize)]
+pub struct ModelsView {
+    /// 下面直接点的几个
+    pub chips: Vec<String>,
+    /// 列表一共几个（不筛）；0 是没有列表
+    pub total: usize,
+    /// 模型下面写一句（读着、读不到）；`loading` 时前面转圈
+    pub status: String,
+    pub loading: bool,
+    /// 按 `query` 筛过、分好组的
+    pub groups: Vec<ModelGroup>,
+    /// 列表里没有可列的时写的
+    pub empty: String,
+    /// 列表下面：从哪读的
+    pub source: String,
+    /// 能「重新读取」
+    pub reload: bool,
+    /// 要去主机上读：调它（`models.list`）；不用读的是 None
+    pub ask: Option<Call>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ModelGroup {
+    pub name: String,
+    pub models: Vec<tasks::ModelInfo>,
+}
+
+/// 模型多于这么多个时列表上面有搜索框（同电脑版 `SEARCH_FROM`）。
+pub const SEARCH_FROM: usize = 12;
+
+fn model_hit(query: &str, id: &str, name: &str) -> bool {
+    let text = format!("{id} {name}").to_lowercase();
+    (query.to_lowercase().split_whitespace()).all(|word| text.contains(word))
+}
+
+/// 模型一块怎么画：`list` 是界面读到哪了（还没去读的当在读），`now` 是现在（秒）、`online` 主机连着。
+pub fn models_view(
+    board: &Board,
+    draft: &Draft,
+    host: &str,
+    list: ListIn,
+    query: &str,
+    now: u64,
+    online: bool,
+) -> ModelsView {
+    let preset = chosen(board, draft);
+    let program = preset
+        .as_ref()
+        .and_then(|preset| Program::with_args(&preset.command));
+    let command = preset
+        .as_ref()
+        .map_or_else(String::new, |preset| preset.command.clone());
+    let at_host = |text: String| task_text::fit_host(text, host);
+    let mut view = ModelsView {
+        chips: Vec::new(),
+        total: 0,
+        status: String::new(),
+        loading: false,
+        groups: Vec::new(),
+        empty: String::new(),
+        source: String::new(),
+        reload: false,
+        ask: None,
+    };
+    let push = |chips: &mut Vec<String>, id: &str, most: usize| {
+        if !id.is_empty() && !chips.iter().any(|chip| chip == id) && chips.len() < most {
+            chips.push(id.to_string());
+        }
+    };
+    let common = program.map_or(&[][..], Program::common_models);
+    let mut groups: Vec<ModelGroup> = Vec::new();
+    let mut add = |group: String, model: tasks::ModelInfo| match groups.last_mut() {
+        Some(last) if last.name == group => last.models.push(model),
+        _ => groups.push(ModelGroup {
+            name: group,
+            models: vec![model],
+        }),
+    };
+    let word = task::program_word(&command)
+        .map(task::program_name)
+        .unwrap_or_default();
+    match program {
+        // 认不出程序、主机没连着：只有几个常用的
+        None => {
+            for id in common {
+                push(&mut view.chips, id, 4);
+            }
+        }
+        Some(program) if !program.lists_models() => {
+            for id in common {
+                push(&mut view.chips, id, 4);
+            }
+            let aliases = task_text::claude_aliases();
+            view.total = aliases.len();
+            for (id, name, group) in aliases {
+                let model = tasks::ModelInfo {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                };
+                if model_hit(query, &model.id, &model.name) {
+                    add(group.to_string(), model);
+                }
+            }
+            view.source = tr("Claude Code 内置别名，也可输入完整模型名称。").to_string();
+        }
+        Some(_) if !online => {
+            for id in common {
+                push(&mut view.chips, id, 4);
+            }
+        }
+        Some(program) => {
+            view.ask = Some(Call {
+                method: fr_core::protocol::method::MODELS_LIST,
+                params: json!(tasks::ModelAsk {
+                    command: command.clone(),
+                    refresh: false,
+                }),
+            });
+            let source = program.model_list();
+            match list {
+                ListIn::Loading => {
+                    view.loading = true;
+                    view.status = at_host(tf!("正在读取 {host} 上的模型…", host));
+                    view.empty = at_host(match source {
+                        Some(fr_core::program::Models::CodexCache) => {
+                            tf!("正在读取 {host} 的 Codex 模型记录…", host)
+                        }
+                        _ => tf!(
+                            "{host} · {command} · 运行中…",
+                            host,
+                            command = format!("{word} models")
+                        ),
+                    });
+                }
+                ListIn::Failed { err } => {
+                    view.status = tr("模型列表读取失败，请手动输入。").to_string();
+                    view.empty = at_host(tf!(
+                        "无法读取 {host} 的模型列表：{err}。请手动输入模型名称。",
+                        host,
+                        err
+                    ));
+                    view.reload = true;
+                }
+                ListIn::Ready { list } => {
+                    let by_provider = source.is_some_and(fr_core::program::Models::by_provider);
+                    let listed = |id: &str| list.models.iter().any(|model| model.id == id);
+                    // 这台主机上别的任务用这个程序时填过的，加上常用的（主机上有的）
+                    let used: Vec<String> = (board.task_file().tasks.iter())
+                        .filter(|task| task.program() == Some(program) && !task.custom)
+                        .map(|task| task.model.clone())
+                        .collect();
+                    for id in used
+                        .iter()
+                        .map(String::as_str)
+                        .chain(common.iter().copied())
+                    {
+                        if listed(id) {
+                            push(&mut view.chips, id, 3);
+                        }
+                    }
+                    if !by_provider {
+                        for model in &list.models {
+                            push(&mut view.chips, &model.id, 3);
+                        }
+                    }
+                    view.total = list.models.len();
+                    for model in (list.models.iter())
+                        .filter(|model| model_hit(query, &model.id, &model.name))
+                    {
+                        let group = match by_provider {
+                            true => model.id.split('/').next().unwrap_or_default().to_string(),
+                            false => String::new(),
+                        };
+                        add(group, model.clone());
+                    }
+                    let ago = task_text::ago(list.fetched, now);
+                    view.source = at_host(match source {
+                        Some(fr_core::program::Models::CodexCache) => {
+                            tf!("{host} · Codex 账号可用模型 · {ago}", host, ago)
+                        }
+                        _ => tf!(
+                            "{host} · {command} · {n} 个模型 · {ago}",
+                            host,
+                            command = format!("{word} models"),
+                            n = list.models.len(),
+                            ago
+                        ),
+                    });
+                    view.reload = true;
+                }
+            }
+        }
+    }
+    if view.total > 0 && groups.is_empty() {
+        view.empty = tf!(
+            "未找到匹配「{query}」的模型，可手动输入。",
+            query = query.trim()
+        );
+    }
+    view.groups = groups;
+    view
 }
 
 #[cfg(test)]
@@ -766,5 +1202,46 @@ mod tests {
         assert_eq!(as_user.confirm, Confirm::SkipAll);
         let as_root = saved(&save(&board, &draft, true, 1, true).unwrap());
         assert_eq!(as_root.confirm, Confirm::Default);
+    }
+
+    #[test]
+    fn 选了仓库_尚未信任_取消保存时信任就不替程序信任() {
+        let board = board();
+        let mut draft = filled(&board);
+        draft.repo = "/src/demo".into();
+        assert!(saved(&save(&board, &draft, false, 1, true).unwrap()).trust);
+        draft.untrusted = true;
+        draft.trust_on_save = false;
+        assert!(!saved(&save(&board, &draft, false, 1, true).unwrap()).trust);
+        draft.trust_on_save = true;
+        assert!(saved(&save(&board, &draft, false, 1, true).unwrap()).trust);
+        // 选了仓库、程序会问信任：位置下面要问主机
+        let look = look(&board, &draft, "dev", false);
+        assert!(
+            look.trust
+                .is_some_and(|trust| trust.ask.repo == "/src/demo")
+        );
+    }
+
+    #[test]
+    fn 切到高级带过去表达式_claude_的模型列内置别名() {
+        let board = board();
+        let draft = filled(&board);
+        let look = look(&board, &draft, "dev", false);
+        assert_eq!(look.cron_text, "0 9 * * *");
+        assert!(look.model_usable && look.effort_usable);
+        let view = models_view(&board, &draft, "dev", ListIn::Loading, "", 0, true);
+        assert!(view.ask.is_none() && view.total > 0);
+        assert!(
+            view.groups
+                .iter()
+                .any(|group| group.models.iter().any(|model| model.id == "opus"))
+        );
+        let view = models_view(&board, &draft, "dev", ListIn::Loading, "sonnet", 0, true);
+        let ids: Vec<&str> = (view.groups.iter())
+            .flat_map(|group| group.models.iter().map(|model| model.id.as_str()))
+            .collect();
+        // 编号、名字里有就算（opusplan 写着「Sonnet 执行」）
+        assert!(ids.contains(&"sonnet") && ids.contains(&"opusplan") && !ids.contains(&"opus"));
     }
 }

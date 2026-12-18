@@ -840,7 +840,7 @@ function Main(props: { at: Route; me: Me }) {
     case "new":
       return <NewPage dir={at.dir} />;
     case "tasks":
-      return <TasksPage task={at.task} run={at.run} edit={at.edit} from={at.from} repo={at.repo} host={props.me.host} />;
+      return <TasksPage task={at.task} run={at.run} edit={at.edit} from={at.from} repo={at.repo} copy={at.copy} host={props.me.host} />;
     case "archive":
       return <ArchivePage id={at.id} />;
     case "settings":

@@ -111,17 +111,22 @@ async function askFirst(row: SessionRow, restart: boolean): Promise<boolean> {
   if (row.side.badge === "exited") return true;
   const repo = groupWith(row.id);
   const place = repo && repo.kind !== "scratch" ? repo.name : "";
+  return askEnd(row.id, place, row.title, row.state === "running", restart);
+}
+
+/** 结束终端 `term` 前问一句（[`askFirst`] 的后半，定时任务的运行也用）：`place` 是仓库名，`running` 是还在输出。 */
+export async function askEnd(term: string, place: string, name: string, running: boolean, restart = false): Promise<boolean> {
   const ask = async (programs: string[] | null) => {
-    const texts = JSON.parse(end_texts(place, row.title, restart, programs ? JSON.stringify(programs) : undefined)) as {
+    const texts = JSON.parse(end_texts(place, name, restart, programs ? JSON.stringify(programs) : undefined)) as {
       title: string;
       text: string;
       ok: string;
     };
     return confirm({ title: texts.title, body: texts.text, action: texts.ok, danger: true });
   };
-  if (row.state === "running") return ask(null);
+  if (running) return ask(null);
   try {
-    const got = await call<{ items: string[] }>("term.programs", { term: row.id });
+    const got = await call<{ items: string[] }>("term.programs", { term });
     return got.items.length === 0 ? true : ask(got.items);
   } catch {
     return ask(null);
