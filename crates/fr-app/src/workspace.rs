@@ -876,8 +876,10 @@ impl Workspace {
         if before.as_ref().map(|a| a.lang) != Some(lang) {
             i18n::set_lang(lang);
             gpui_kit::component::set_locale(lang.code());
-            // 启动时不用：标签页都是按当前语言建的。中途换了语言，开着的标签页要跟着换
+            // 启动时不用：标签页都是按当前语言建的。中途换了语言，开着的标签页要跟着换，各台 kuaid
+            // 之后写的话（提示、出错原因）也换
             if before.is_some() {
+                fr_channel::relang(lang.code());
                 let views: Vec<_> = self.tabs.iter().map(|tab| tab.view.clone()).collect();
                 for view in views {
                     view.update(cx, |view, cx| view.language_changed(window, cx));

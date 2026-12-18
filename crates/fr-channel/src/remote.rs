@@ -3048,6 +3048,7 @@ fn start(pipes: Pipes, remote: Option<&str>) -> Result<(Arc<Inner>, Hello)> {
         link,
         stderr,
     });
+    LIVE.lock().unwrap().push(Arc::downgrade(&inner));
     let writer_inner = Arc::downgrade(&inner);
     std::thread::Builder::new()
         .name("fr-kuaid-writer".into())
@@ -3069,6 +3070,25 @@ fn start(pipes: Pipes, remote: Option<&str>) -> Result<(Arc<Inner>, Hello)> {
         .name("fr-kuaid-reader".into())
         .spawn(move || read_loop(weak, reader))?;
     Ok((inner, hello))
+}
+
+/// 开着的连接：中途换了界面语言时逐个告诉 kuaid（[`relang`]）。
+static LIVE: Mutex<Vec<Weak<Inner>>> = Mutex::new(Vec::new());
+
+/// 界面中途换了语言：开着的连接都发 `lang.set`（不等回答），kuaid 之后在这些连接上写的话照新的语言。
+/// 不认得它的旧 kuaid 回「未知方法」，没人等，丢掉。
+pub fn relang(lang: &str) {
+    let mut live = LIVE.lock().unwrap();
+    live.retain(|weak| weak.strong_count() > 0);
+    for inner in live.iter().filter_map(Weak::upgrade) {
+        let request = Request {
+            id: inner.next_id(),
+            method: m::LANG_SET.into(),
+            params: json!({ "lang": lang }),
+            bytes: 0,
+        };
+        let _ = inner.send(request, Vec::new());
+    }
 }
 
 fn read_loop(inner: Weak<Inner>, mut reader: BufReader<Box<dyn Read + Send>>) {

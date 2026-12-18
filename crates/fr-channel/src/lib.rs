@@ -46,6 +46,7 @@ pub use remote::local_run_dir;
 pub use remote::{
     Connection, ExternalLink, ExternalPipes, FailedAt, HostOptions, LocalTrouble, LoginFailure,
     StageHandler, TestSecret, TypedSecret, bundle, local_kuai_root, local_trouble, login_failure,
+    relang,
 };
 pub use repo::{OperationStream, RepoStream};
 pub use restore::Restore;
