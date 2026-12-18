@@ -11,7 +11,7 @@ import { filesUrl } from "./filesState";
 import { findSubrepos, subPath, subrepos } from "./gitTrees";
 import { RepoChip } from "./Head";
 import { AddRepoDialogs, askAdd } from "./RepoAdd";
-import { call, core, generation, go, keyed, link, revealGroup, route, tick, type Route } from "./state";
+import { account, call, core, failure, generation, go, keyed, link, reconnect, revealGroup, route, tick, via, viaName, type Route } from "./state";
 import { attempt, choose, input, menu, say, type MenuEntry } from "./ui";
 import "./tabs.css";
 
@@ -465,6 +465,58 @@ export function RepoTabs(props: { at: Route }) {
         <Icon name="plus" />
       </button>
       <AddRepoDialogs />
+    </div>
+  );
+}
+
+/**
+ * Git、文件页没有仓库可看（同电脑版 `render_no_repo`）：主机没连上的说没连上、给「连接」；连着的分清是这个
+ * 工作区没有仓库还是整台主机都没有，给「添加仓库…」「管理仓库…」；指着的仓库不在了写出路径。
+ */
+export function NoRepo(props: { asked?: string }) {
+  const state = link.value;
+  // 刚打开页面正在连：先空着，免得一闪「未连接」
+  if (state.phase === "connecting") return <div class="empty" />;
+  if (state.phase !== "live") {
+    const me = account.value;
+    const name = via ? viaName() : me.phase === "in" ? me.me.host : "";
+    return (
+      <div class="empty">
+        <div class="norepo">
+          <Icon name="plug" />
+          <span>{t("主机未连接")}</span>
+          {failure.value && (
+            <div class="nr-bad">
+              {t("连接失败")}
+              <small>{failure.value}</small>
+            </div>
+          )}
+          <button class="btn pri sm" onClick={() => reconnect()}>
+            <Icon name="plug" />
+            {tf("连接 {name}", { name })}
+          </button>
+        </div>
+      </div>
+    );
+  }
+  if (props.asked) return <div class="empty">{tf("仓库不存在：{path}", { path: props.asked })}</div>;
+  const any = repos.value.length > 0;
+  return (
+    <div class="empty">
+      <div class="norepo">
+        <Icon name="folderGit" />
+        <span>{any ? t("此工作区暂无仓库") : t("此主机暂无仓库")}</span>
+        <div class="nr-acts">
+          <button class="btn pri sm" onClick={() => askAdd("open", "")}>
+            {t("添加仓库…")}
+          </button>
+          {any && (
+            <button class="btn sm" onClick={() => go("/manage/repos")}>
+              {t("管理仓库…")}
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
