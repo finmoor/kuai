@@ -193,6 +193,57 @@ pub fn repo_chip(name: &str) -> String {
     }))
 }
 
+/// 在改动的这几行里找（同电脑版「在改动中搜索」，见 [`fr_core::diff_find`]）：回 `[行, 起, 止, …]`，起止是
+/// UTF-16 下标（网页的字符串），最多 [`fr_core::diff_find::MAX_HITS`] 处。
+#[wasm_bindgen]
+pub fn find_in_lines(lines: Vec<String>, needle: &str, case: bool) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut left = fr_core::diff_find::MAX_HITS;
+    for (row, line) in lines.iter().enumerate() {
+        if left == 0 {
+            break;
+        }
+        let found = fr_core::diff_find::occurrences(line, needle, case, left);
+        left -= found.len();
+        for range in found {
+            let utf16 = |at: usize| line[..at].encode_utf16().count() as u32;
+            out.extend([row as u32, utf16(range.start), utf16(range.end)]);
+        }
+    }
+    out
+}
+
+/// 搜索条上写的（见 [`fr_core::diff_find::count_text`]）；`pos` 小于 0 是还没停在哪一处。
+#[wasm_bindgen]
+pub fn find_count_text(hits: usize, pos: i32, typed: bool) -> String {
+    fr_core::diff_find::count_text(hits, usize::try_from(pos).ok(), typed)
+}
+
+/// 文件清单排成要显示的行（见 [`fr_core::file_tree::rows`]），回 JSON：`[{kind:"dir",path,label,depth,files,open}
+/// | {kind:"file",index,depth}]`。`dirs` 是收起（`open` 为假）或展开（`open` 为真）了的目录。
+#[wasm_bindgen]
+pub fn file_tree_rows(paths: Vec<String>, tree: bool, dirs: Vec<String>, open: bool) -> String {
+    let files: Vec<(&str, usize)> = paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| (path.as_str(), index))
+        .collect();
+    let dirs: std::collections::HashSet<&str> = dirs.iter().map(String::as_str).collect();
+    let rows = fr_core::file_tree::rows(&files, tree, &|path| dirs.contains(path) != open);
+    serde_json::to_string(&rows).unwrap_or_default()
+}
+
+/// 忽略空白时改动上面写的那句话（见 [`fr_core::diff_find::ws_note`]）。
+#[wasm_bindgen]
+pub fn ws_note(added: usize, removed: usize) -> String {
+    fr_core::diff_find::ws_note(added, removed)
+}
+
+#[wasm_bindgen]
+pub fn find_max_hits() -> usize {
+    fr_core::diff_find::MAX_HITS
+}
+
 /// 含有某分支的远程分支里说哪一个（见 [`fr_core::refs::first_remote_branch`]）：`names` 一行一个，`current`
 /// 是当前分支的上游；没有是空的。
 #[wasm_bindgen]

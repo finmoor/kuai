@@ -23,6 +23,7 @@ import {
   lineCounts,
   loadCounts,
   loadDiff,
+  type ChangesView,
   type Picked,
   repoPath,
   report,
@@ -41,7 +42,10 @@ import { activityOpen } from "./gitActivity";
 import { commitMessage, notifyWritten, undoPoint } from "./gitCurate";
 import { openFixup } from "./FixupDialog";
 import { Badge, DiffBody, DiffHead, SplitToggle, useSplit } from "./GitDiff";
-import { connection, generation, go, narrow, type Call } from "./state";
+import { FindBar, FindToggle, useFind } from "./GitFind";
+import { FileList, fileTree, setFileTree, treeIndent } from "./GitTree";
+import { WsNote } from "./GitFileDiff";
+import { connection, generation, go, keyed, narrow, type Call } from "./state";
 import { encodePath } from "./gitHistory";
 import { applyFromClipboard, dropPatch, patchItems, pickPatchFile, type PatchSource } from "./gitPatch";
 import { confirm, form, Item, menu, Popup, say, type MenuEntry } from "./ui";
@@ -247,6 +251,111 @@ function rowItems(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
   return items;
 }
 
+function SingleRow(props: { one: Merged; on: boolean; depth: number | null; press: (event: MouseEvent) => void; menu: (event: MouseEvent | HTMLElement) => void }) {
+  const { one } = props;
+  const state = stagedOf(one);
+  const row = (one.staged ?? one.unstaged)!;
+  const shown = one.unstaged ?? one.staged!;
+  let part: [string, string] | null = null;
+  if (state === "part") {
+    const a = lineCounts.value.staged[one.path];
+    const b = lineCounts.value.unstaged[one.path];
+    const done = a ? a[0] + a[1] : 0;
+    const total = done + (b ? b[0] + b[1] : 0);
+    part = a && b && total > 0 ? [`${done}/${total}`, tf("已暂存 {staged}/{total} 行", { staged: done, total })] : [t("部分"), t("点击复选框暂存其余改动")];
+  }
+  const tip =
+    state === "all" ? t("取消暂存此文件") : state === "part" ? t("暂存其余的改动") : shown.kind === "conflicted" ? t("标记为已解决") : t("暂存此文件");
+  return (
+    <div
+      class={`gfr single ${props.on ? "on" : ""}`}
+      style={treeIndent(props.depth)}
+      title={row.old_path ? `${row.old_path} → ${row.path}` : row.path}
+      onClick={props.press}
+      onContextMenu={props.menu}
+    >
+      <TriCheck state={state} title={tip} onClick={() => toggleMerged([one])} />
+      <Badge letter={row.letter} />
+      <span class="nm">{row.name}</span>
+      {props.depth == null && <span class="dir">{row.dir}</span>}
+      {part && (
+        <span class="part" title={part[1]}>
+          {part[0]}
+        </span>
+      )}
+      <button
+        class="ib dots"
+        title={t("更多")}
+        onClick={(event) => {
+          event.stopPropagation();
+          props.menu(event.currentTarget);
+        }}
+      >
+        <Icon name="more" />
+      </button>
+    </div>
+  );
+}
+
+/** 单列表：上面一行全选方框、「更改 n」「已暂存 n 个文件」，下面是文件。 */
+function SingleList(props: {
+  list: ChangesView;
+  rows: (area: Area) => FileRow[];
+  filtering: boolean;
+  pick: Picked | null;
+  hidden: number;
+  press: (one: Merged, event: MouseEvent) => void;
+  menu: (one: Merged, at: MouseEvent | HTMLElement) => void;
+}) {
+  const { list, filtering, pick } = props;
+  const merged = mergeRows(props.rows("unstaged"), props.rows("staged"));
+  const all: Staged =
+    merged.length === 0 ? "none" : merged.every((one) => stagedOf(one) === "all") ? "all" : merged.every((one) => stagedOf(one) === "none") ? "none" : "part";
+  const tip = all === "all" ? (filtering ? t("取消暂存匹配的文件") : t("全部取消暂存")) : filtering ? t("暂存匹配的文件") : t("全部暂存");
+  const stagedFiles = merged.filter((one) => one.staged).length;
+  const total = list.unstaged_total + list.staged_total;
+  return (
+    <div class="glist">
+      <div class="gs single">
+        <TriCheck state={all} title={tip} disabled={merged.length === 0} onClick={() => toggleMerged(merged)} />
+        {t("更改")} <span class="n">{merged.length}</span>
+        <span class="sp" />
+        {stagedFiles > 0 && <span class="sn">{tf("已暂存 {n} 个文件", { n: stagedFiles })}</span>}
+      </div>
+      <FileList
+        items={merged}
+        filtering={filtering}
+        render={(one, depth) => (
+          <SingleRow
+            key={one.path}
+            one={one}
+            depth={depth}
+            on={pick?.path === one.path}
+            press={(event) => props.press(one, event)}
+            menu={(at) => props.menu(one, at)}
+          />
+        )}
+      />
+      {props.hidden > 0 && (
+        <div class="ghid">
+          {tf("已隐藏 {n} 个未跟踪的文件", { n: props.hidden })}
+          <button
+            class="lnk"
+            onClick={() => {
+              hideUntracked.value = false;
+              localStorage.setItem("kuai.git.hideUntracked", "0");
+            }}
+          >
+            {t("显示")}
+          </button>
+        </div>
+      )}
+      {merged.length === 0 && total === 0 && <div class="gnone">{t("工作区和暂存区均无改动")}</div>}
+      {merged.length === 0 && total > 0 && total !== props.hidden && <div class="gnone">{t("没有匹配的文件")}</div>}
+    </div>
+  );
+}
+
 function Row(props: {
   row: FileRow;
   area: Area;
@@ -254,12 +363,14 @@ function Row(props: {
   multi: boolean;
   press: (event: MouseEvent) => void;
   menu: (event: MouseEvent | HTMLElement) => void;
+  depth?: number | null;
 }) {
   const { row, area } = props;
   const counts = lineCounts.value[area][row.path];
   return (
     <div
       class={`gfr ${props.on ? "on" : ""} ${props.multi ? "multi" : ""}`}
+      style={treeIndent(props.depth)}
       title={row.old_path ? `${row.old_path} → ${row.path}` : row.path}
       onClick={props.press}
       onDblClick={() => (area === "unstaged" ? stageOne(row) : void unstage([row.path]))}
@@ -267,7 +378,7 @@ function Row(props: {
     >
       <Badge letter={row.letter} />
       <span class="nm">{row.name}</span>
-      <span class="dir">{row.dir}</span>
+      {props.depth == null && <span class="dir">{row.dir}</span>}
       {counts && (
         <>
           <span class="pm plus">+{counts[0]}</span>
@@ -301,6 +412,75 @@ function Row(props: {
 
 /** 「显示」里的「隐藏未跟踪的文件」：记在这个浏览器里 */
 const hideUntracked = signal(localStorage.getItem("kuai.git.hideUntracked") === "1");
+
+/** 「已暂存单独列出」不勾：未暂存、已暂存合成一个列表（按仓库记，同电脑版 changes_single.rs） */
+const singleTick = signal(0);
+const singleKey = (repo: string) => keyed(`kuai.git.single:${repo}`);
+function singleOn(repo: string): boolean {
+  void singleTick.value;
+  return localStorage.getItem(singleKey(repo)) === "1";
+}
+function setSingle(repo: string, on: boolean): void {
+  if (on) localStorage.setItem(singleKey(repo), "1");
+  else localStorage.removeItem(singleKey(repo));
+  singleTick.value += 1;
+}
+
+/** 单列表的一行：同一路径的未暂存、已暂存两份合在一起。 */
+interface Merged {
+  path: string;
+  unstaged?: FileRow;
+  staged?: FileRow;
+}
+
+type Staged = "none" | "part" | "all";
+
+function stagedOf(one: Merged): Staged {
+  return one.staged ? (one.unstaged ? "part" : "all") : "none";
+}
+
+function mergeRows(unstaged: FileRow[], staged: FileRow[]): Merged[] {
+  const map = new Map<string, Merged>();
+  for (const row of unstaged) map.set(row.path, { path: row.path, unstaged: row });
+  for (const row of staged) {
+    const one = map.get(row.path);
+    if (one) one.staged = row;
+    else map.set(row.path, { path: row.path, staged: row });
+  }
+  return [...map.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+/** 方框：没暂存、部分暂存（—）、全部暂存（✓）。 */
+function TriCheck(props: { state: Staged; title: string; disabled?: boolean; onClick: () => void }) {
+  return (
+    <button
+      class={`tri ${props.state}`}
+      role="checkbox"
+      aria-checked={props.state === "all" ? "true" : props.state === "part" ? "mixed" : "false"}
+      title={props.title}
+      disabled={props.disabled}
+      onClick={(event) => {
+        event.stopPropagation();
+        props.onClick();
+      }}
+    >
+      {props.state === "all" ? <Icon name="check" /> : props.state === "part" ? <i /> : null}
+    </button>
+  );
+}
+
+/** 点方框：有没暂存完的就整个暂存（冲突的一个是「标记为已解决」），都已暂存了就取消暂存。 */
+function toggleMerged(list: Merged[]): void {
+  if (list.length === 0) return;
+  if (list.every((one) => stagedOf(one) === "all")) {
+    void unstage(list.map((one) => one.path));
+    return;
+  }
+  const rest = list.filter((one) => stagedOf(one) !== "all");
+  if (rest.length === 1 && rest[0].unstaged) stageOne(rest[0].unstaged);
+  // 几个一起：冲突的不跟着暂存，核心跳过并说明
+  else void stage(rest.map((one) => one.path));
+}
 
 // ---------- 提交框 ----------
 
@@ -647,6 +827,7 @@ export function ChangesPane() {
   const [pickedLines, setPickedLines] = useState<[number, number][]>([]);
   const beat = rtick.value;
   const small = narrow.value;
+  const single = singleOn(repoPath.value);
   // 窄屏一次一栏：进来先看文件列表
   useEffect(() => {
     if (narrow.value) selected.value = null;
@@ -657,7 +838,8 @@ export function ChangesPane() {
   useEffect(() => {
     if (!list) return;
     loadCounts();
-    const rows = (area: Area) => (area === "unstaged" ? list.unstaged : list.staged);
+    // 隐藏了未跟踪的：选中的被藏起来就换一个（同电脑版）
+    const rows = (area: Area) => (area === "unstaged" ? list.unstaged.filter((row) => !hideUntracked.value || row.kind !== "untracked") : list.staged);
     const index = pick ? rows(pick.area).findIndex((row) => row.path === pick.path) : -1;
     if (pick && index >= 0) {
       at.current = index;
@@ -682,8 +864,13 @@ export function ChangesPane() {
     const other: Area = pick.area === "unstaged" ? "staged" : "unstaged";
     const next = same[Math.min(at.current, same.length - 1)];
     const moved = rows(other).find((row) => row.path === pick.path);
+    // 单列表：暂存了（或取消暂存了）还是这一行，右边换成另一份
+    if (single && moved) {
+      selected.value = { area: other, path: moved.path };
+      return;
+    }
     selected.value = next ? { area: pick.area, path: next.path } : moved ? { area: other, path: moved.path } : first(other);
-  }, [beat, pick?.area, pick?.path, small]);
+  }, [beat, pick?.area, pick?.path, small, hideUntracked.value, single]);
   useEffect(() => setPickedLines([]), [pick?.area, pick?.path]);
 
   // 第一份还没到：不说「无改动」
@@ -714,19 +901,26 @@ export function ChangesPane() {
           .filter((one) => multi.paths.has(one.path))
           .map((one) => one.path)
       : [row.path];
-  const section = (area: Area) =>
-    rows(area).map((row) => (
-      <Row
-        key={row.path}
-        row={row}
-        area={area}
-        on={pick?.area === area && pick.path === row.path}
-        multi={multi?.area === area && multi.paths.has(row.path)}
-        press={(event) => press(area, row, event)}
-        menu={(at) => menu(at, rowMenu(row, area, pickedOf(area, row)))}
-      />
-    ));
   const filtering = changesFilter.value.trim() !== "";
+  const section = (area: Area) => (
+    <FileList
+      items={rows(area)}
+      filtering={filtering}
+      render={(row, depth) => (
+        <Row
+          key={row.path}
+          row={row}
+          area={area}
+          depth={depth}
+          on={pick?.area === area && pick.path === row.path}
+          multi={multi?.area === area && multi.paths.has(row.path)}
+          press={(event) => press(area, row, event)}
+          menu={(at) => menu(at, rowMenu(row, area, pickedOf(area, row)))}
+        />
+      )}
+    />
+  );
+  const hiddenUntracked = hideUntracked.value ? list.unstaged.filter((row) => row.kind === "untracked").length : 0;
   return (
     <div class={`gmain ${pick ? "has-file" : ""}`}>
       <div
@@ -757,6 +951,10 @@ export function ChangesPane() {
             title={t("显示")}
             onClick={(event) =>
               menu(event.currentTarget, [
+                { text: t("列表"), on: !fileTree.value, run: () => setFileTree(false) },
+                { text: t("目录树"), on: fileTree.value, run: () => setFileTree(true) },
+                { sep: true },
+                { text: t("已暂存单独列出"), on: !single, run: () => setSingle(repoPath.value, !single) },
                 {
                   text: t("隐藏未跟踪的文件"),
                   on: hideUntracked.value,
@@ -783,6 +981,25 @@ export function ChangesPane() {
             <Icon name="more" />
           </button>
         </div>
+        {single ? (
+          <SingleList
+            list={list}
+            rows={rows}
+            filtering={filtering}
+            pick={pick}
+            hidden={hiddenUntracked}
+            press={(one) => {
+              setMulti(null);
+              // 已经选着它、正看着另一份（部分暂存的切过）就不换
+              const keep = pick?.path === one.path && (pick.area === "unstaged" ? one.unstaged : one.staged);
+              selected.value = { area: keep ? pick!.area : one.unstaged ? "unstaged" : "staged", path: one.path };
+            }}
+            menu={(one, at) => {
+              const area: Area = one.unstaged ? "unstaged" : "staged";
+              menu(at, rowMenu((one.unstaged ?? one.staged)!, area, [one.path]));
+            }}
+          />
+        ) : (
         <div class="glist">
           <div class="gs">
             {t("未暂存")} <span class="n">{list.unstaged_total}</span>
@@ -791,6 +1008,20 @@ export function ChangesPane() {
             </button>
           </div>
           {section("unstaged")}
+          {hiddenUntracked > 0 && (
+            <div class="ghid">
+              {tf("已隐藏 {n} 个未跟踪的文件", { n: hiddenUntracked })}
+              <button
+                class="lnk"
+                onClick={() => {
+                  hideUntracked.value = false;
+                  localStorage.setItem("kuai.git.hideUntracked", "0");
+                }}
+              >
+                {t("显示")}
+              </button>
+            </div>
+          )}
           {list.unstaged_total === 0 && <div class="gnone">{t("工作区无改动")}</div>}
           <div class="gs second">
             {t("已暂存")} <span class="n">{list.staged_total}</span>
@@ -801,9 +1032,10 @@ export function ChangesPane() {
           {section("staged")}
           {list.staged_total === 0 && <div class="gnone">{t("暂无已暂存的改动")}</div>}
         </div>
+        )}
         <CommitCard />
       </div>
-      <FileDiff split={split} toggleSplit={toggleSplit} picked={pickedLines} setPicked={setPickedLines} />
+      <FileDiff split={split} toggleSplit={toggleSplit} picked={pickedLines} setPicked={setPickedLines} single={single} />
     </div>
   );
 }
@@ -813,10 +1045,12 @@ function FileDiff(props: {
   toggleSplit: () => void;
   picked: [number, number][];
   setPicked: (lines: [number, number][]) => void;
+  single: boolean;
 }) {
   const now = diff.value;
   const pick = selected.value;
   const list = changes.value;
+  const find = useFind(now?.view?.files[0]);
   if (!pick || !now || !list) {
     return (
       <div class="dcard empty">
@@ -832,7 +1066,7 @@ function FileDiff(props: {
   const n = props.picked.length;
   const back = () => (selected.value = null);
   return (
-    <div class="dcard">
+    <div class="dcard" tabIndex={-1} onKeyDown={conflicted ? undefined : find.keys}>
       <DiffHead
         letter={row?.letter ?? "M"}
         path={pick.path}
@@ -842,6 +1076,16 @@ function FileDiff(props: {
         onClose={back}
       >
         {n > 0 && <span class="npick">{tf("已选中 {count} 行", { count: n })}</span>}
+        {/* 单列表里部分暂存的文件：看未暂存还是已暂存的那一份 */}
+        {props.single && list.unstaged.some((one) => one.path === pick.path) && list.staged.some((one) => one.path === pick.path) && (
+          <span class="seg">
+            {(["unstaged", "staged"] as Area[]).map((area) => (
+              <button key={area} class={pick.area === area ? "on" : ""} onClick={() => (selected.value = { area, path: pick.path })}>
+                {area === "unstaged" ? t("未暂存") : t("已暂存")}
+              </button>
+            ))}
+          </span>
+        )}
         {conflicted ? (
           <>
             <button class="btn pri" onClick={() => openMerge(pick.path)}>
@@ -892,9 +1136,10 @@ function FileDiff(props: {
             {t("取消暂存文件")}
           </button>
         )}
-        {/* 同电脑版：忽略空白、显示整个文件、并排 */}
+        {/* 同电脑版：搜索、忽略空白、显示整个文件、并排 */}
         {!conflicted && (
           <>
+            <FindToggle find={find} />
             <button class={`ib ${diffWs.value ? "on" : ""}`} aria-pressed={diffWs.value} title={t("忽略空白")} onClick={toggleDiffWs}>
               <Icon name="pilcrow" />
             </button>
@@ -906,6 +1151,8 @@ function FileDiff(props: {
         )}
       </DiffHead>
       <div class={`dview ${props.split ? "split" : ""}`}>
+        {!conflicted && <FindBar find={find} />}
+        {diffWs.value && now.plain && now.view && !conflicted && <WsNote plain={now.plain} shown={now.view.files} />}
         {now.loading && <div class="dnote">{t("正在读取…")}</div>}
         {now.error && <div class="dnote bad">{now.error}</div>}
         {conflicted && <ConflictText path={pick.path} />}
@@ -925,6 +1172,7 @@ function FileDiff(props: {
                   }
             }
             onPicked={props.setPicked}
+            find={find.marks}
           />
         )}
       </div>

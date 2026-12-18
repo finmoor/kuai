@@ -7,6 +7,7 @@ import { t, tf } from "./i18n";
 import type { FileView, HunkView, LineView } from "./gitState";
 import { languageOf, paint, type Token } from "./paint";
 import { narrow } from "./state";
+import { canHighlight, useFindMarks, type FindMarks } from "./GitFind";
 
 /** 一份改动一次最多画这么多行，再多的点「显示全部」。 */
 const MAX_ROWS = 3000;
@@ -132,8 +133,12 @@ export function DiffBody(props: {
   split?: boolean;
   actions?: DiffActions;
   onPicked?: (lines: [number, number][]) => void;
+  /** 在改动中搜索：标出匹配，停的那处滚过去 */
+  find?: FindMarks;
+  /** 几个文件叠着显示时，这个文件的第一行在全部行里排第几（搜索的行号接着算） */
+  base?: number;
 }) {
-  const { file, area, actions } = props;
+  const { file, area, actions, find } = props;
   const editable = !!area && !!actions && file.editable;
   const [picked, setPicked] = useState<Set<LineKey>>(new Set());
   const [all, setAll] = useState(false);
@@ -194,11 +199,24 @@ export function DiffBody(props: {
     }
     dragging.current = true;
     event.preventDefault();
+    // 拦了按下（拖着选不选中文字），焦点不会自己过来：交给改动卡片（Ctrl+F 在改动里搜）
+    (event.currentTarget as HTMLElement | null)?.closest<HTMLElement>(".dcard")?.focus({ preventScroll: true });
   };
   const drag = (index: number) => {
     if (!dragging.current || anchor.current === null) return;
     setPicked(new Set(range(anchor.current, index)));
   };
+
+  // 停的那处在没画出来的行里：全画出来
+  const base = props.base ?? 0;
+  const hitRow = find && find.pos !== null ? find.hits[find.pos]?.row : undefined;
+  useEffect(() => {
+    if (hitRow !== undefined && hitRow - base >= MAX_ROWS && hitRow - base < flat.length) setAll(true);
+  }, [hitRow]);
+  const box = useRef<HTMLDivElement>(null);
+  useFindMarks(box, find, `${all}|${props.split}|${painted ? 1 : 0}`);
+  // 不支持自定义高亮的浏览器：标出有匹配的行
+  const hitRows = useMemo(() => (find && !canHighlight ? new Set(find.hits.map((hit) => hit.row)) : undefined), [find]);
 
   if (file.omitted) return <div class="dnote">{file.omitted}</div>;
   const notes: string[] = [];
@@ -230,11 +248,14 @@ export function DiffBody(props: {
         actions={actions}
         press={press}
         drag={drag}
+        hitRows={hitRows}
+        hitRow={hitRow}
+        base={base}
       />,
     );
   }
   return (
-    <>
+    <div ref={box} class="dbody">
       {file.meta.map((line) => (
         <div key={line} class="dmeta">
           {line}
@@ -254,7 +275,7 @@ export function DiffBody(props: {
           {tf("显示其余 {n} 行", { n: total - shown })}
         </button>
       )}
-    </>
+    </div>
   );
 }
 
@@ -271,15 +292,21 @@ function Hunk(props: {
   actions?: DiffActions;
   press: (index: number, event: MouseEvent) => void;
   drag: (index: number) => void;
+  hitRows?: Set<number>;
+  hitRow?: number;
+  base: number;
 }) {
   const { hunk, h, rows, first, picked, editable, area, actions } = props;
   const row = (line: LineView, l: number, side?: "old" | "new") => {
     const key = `${h}:${l}` as LineKey;
     const kind = line.k === "+" ? "ad" : line.k === "-" ? "rm" : "";
+    const i = props.base + first + l;
+    const hit = props.hitRow === i ? "fnow" : props.hitRows?.has(i) ? "fhit" : "";
     return (
       <div
         key={`${side ?? ""}${l}`}
-        class={`l ${kind} ${picked.has(key) ? "pick" : ""} ${editable ? "can" : ""}`}
+        data-i={i}
+        class={`l ${kind} ${picked.has(key) ? "pick" : ""} ${editable ? "can" : ""} ${hit}`}
         onMouseDown={(event) => props.press(first + l, event)}
         onMouseEnter={() => props.drag(first + l)}
       >

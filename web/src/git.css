@@ -792,3 +792,59 @@ input.field.mono { font-family: var(--mono); }
 .tb2 .tdot { position: absolute; right: -3px; top: -2px; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--main); }
 .tb2 .tdot.stale { background: var(--warn); }
 .tb2 .tdot.failed { background: var(--del); }
+.minfo { flex: none; font-size: 12px; color: var(--mute); white-space: nowrap; margin: 0 2px 0 6px; }
+/* 在改动中搜索 */
+.dbody { display: contents; }
+.dfind { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 2px; padding: 4px 8px; border-bottom: 1px solid var(--line); background: var(--card); font: 12px var(--ui); }
+.dfind .f { flex: 0 1 260px; min-width: 120px; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--main); }
+.dfind .f:focus-within { border-color: var(--acc); }
+.dfind .f svg { width: 13px; height: 13px; flex: none; color: var(--mute); }
+.dfind .f input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: inherit; font: inherit; }
+.dfind .cnt { flex: none; min-width: 52px; padding: 0 6px; color: var(--mute); white-space: nowrap; }
+.dfind .case { font: 600 11px var(--ui); width: 26px; }
+.dfind .scope { flex: 1; min-width: 0; padding: 0 6px; text-align: right; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dcard:focus { outline: 0; }
+.l.fhit { background: rgba(240,180,40,.16); }
+.l.fnow { box-shadow: inset 3px 0 0 #e0a020; }
+::highlight(kuai-find) { background-color: rgba(240,180,40,.38); }
+::highlight(kuai-find-now) { background-color: #f0a020; color: #1a1a1a; }
+.dnote.ws { color: var(--mute); }
+/* 提交详情：改动的文件｜全部文件；整个提交叠着显示 */
+.hinfo .fkrow { display: flex; align-items: center; gap: 6px; margin: 10px 0 6px; }
+.hinfo .fkind { flex: 1 1 auto; min-width: 0; display: flex; }
+.hinfo .fkind button { flex: 1 1 auto; min-width: 0; padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; }
+.ctree .gfilter { margin: 2px 0 6px; }
+.ftrow { display: flex; align-items: center; gap: 6px; height: 26px; padding-right: 8px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.ftrow:hover { background: var(--hover); }
+.ftrow.on { background: var(--sel); }
+.ftrow svg { width: 14px; height: 14px; flex: none; }
+.ftrow .cv { width: 12px; height: 12px; color: var(--mute); }
+.ftrow .fo { color: var(--k-num); }
+.ftrow .fi { color: var(--mute); }
+.ftrow .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ftrow .n { color: var(--mute); font-size: 11px; }
+.tprev .dhd .fi { width: 15px; height: 15px; color: var(--mute); flex: none; }
+.tp-body { position: relative; }
+.tp-row { position: absolute; left: 0; right: 0; height: 20px; display: flex; white-space: pre; }
+.tp-row .n { flex: none; padding: 0 10px 0 8px; text-align: right; color: var(--dim); user-select: none; }
+.tp-row .tx { flex: 1; min-width: 0; }
+.dfile + .dfile { border-top: 1px solid var(--line); }
+.dfh { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px 0 12px; border-bottom: 1px solid var(--line); background: var(--card); font: 13px var(--ui); }
+.dfind + .dfile .dfh, .dfind ~ .dfile .dfh { top: 35px; }
+.dfh .nm { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; min-width: 40px; }
+.dfh .dir { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 4; min-width: 0; }
+.dfh .pm { font: 12px var(--mono); flex: none; }
+.ttog { display: inline-flex; gap: 2px; flex: none; }
+.cmp-fbar { display: flex; align-items: center; gap: 4px; }
+.cmp-fbar .gfilter { flex: 1; min-width: 0; }
+.ghid { display: flex; align-items: center; gap: 8px; padding: 6px 10px; color: var(--mute); font-size: 12.5px; }
+/* 单列表：三态方框 */
+.tri { width: 16px; height: 16px; flex: none; display: grid; place-items: center; border: 1.5px solid var(--line2); border-radius: 4px; background: transparent; padding: 0; color: #fff; }
+.tri:hover:not(:disabled) { border-color: var(--acc); }
+.tri.all, .tri.part { background: var(--acc); border-color: var(--acc); }
+.tri svg { width: 12px; height: 12px; stroke-width: 3; }
+.tri i { width: 8px; height: 2px; border-radius: 1px; background: #fff; }
+.gs.single { display: flex; align-items: center; gap: 8px; padding-left: 10px; }
+.gs.single .sp { flex: 1; }
+.gs.single .sn { color: var(--mute); font-size: 12px; font-weight: 400; }
+.gfr.single .part { flex: none; color: var(--mute); font: 12px var(--mono); }
