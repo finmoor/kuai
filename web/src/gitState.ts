@@ -618,7 +618,7 @@ export async function write(label: string, what: Call, options: WriteOptions = {
   let failed: string | null = null;
   const seen = (op: Operation) => {
     last = op;
-    track(label, op);
+    track(label, op, !!options.push);
     if (!options.live) return;
     const item = op.items[0];
     busy.value = {

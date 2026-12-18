@@ -255,7 +255,7 @@ export function DiffBody(props: {
     );
   }
   return (
-    <div ref={box} class="dbody">
+    <div ref={box} class="dlines">
       {file.meta.map((line) => (
         <div key={line} class="dmeta">
           {line}

@@ -373,3 +373,17 @@ textarea.field::placeholder { color: var(--dim); }
 .setpage .it .tx { font-size: 14px; }
 .setpage input.field { width: 250px; }
 @media (max-width: 760px) { .setpg { padding: 12px 14px 40px; } .setpage input.field { width: 150px; min-width: 0; } }
+/* 确认框里「会怎样」的几行（同电脑版 rows_box） */
+.impact { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 2px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
+.impact .imp-row { display: flex; align-items: flex-start; gap: 8px; font-size: 13.5px; line-height: 1.5; }
+.impact .imp-row > svg { width: 15px; height: 15px; flex: none; margin-top: 3px; color: var(--mute); }
+.impact .imp-row.warn > svg { color: var(--warn); }
+.impact .imp-row.bad > svg { color: var(--del); }
+.impact .imp-row.good > svg { color: var(--add); }
+.impact .imp-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
+.impact .imp-c { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; }
+.impact .imp-c code { flex: none; font: 12px var(--mono); color: var(--mute); }
+.impact .imp-c span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.impact .imp-c i { flex: none; font-style: normal; padding: 0 5px; border-radius: 4px; border: 1px solid color-mix(in srgb, var(--warn) 50%, transparent); color: var(--warn); }
+.impact .imp-more { font-size: 12px; color: var(--mute); }
+.impact .imp-c em { flex: none; margin-left: auto; padding-left: 8px; font-style: normal; color: var(--mute); }

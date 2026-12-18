@@ -212,6 +212,21 @@ fn parse_track(track: &str) -> (u32, u32, bool) {
 /// 含有这个分支的远程分支里说哪一个，要让人一看就知道「合进去了」：先看当前分支的上游
 /// （`current`），再看主干（main、master、develop），再看发布分支（`release/` 开头），都没有
 /// 才说第一个。「远程名/HEAD」这样的指针不算。
+/// 合并时交给 git 的名字（`full` 是完整引用名）。一般用短名：合并说明里写的就是它（「Merge branch
+/// 'feat'」）。git 认短名时先看 `refs/<短名>`，再看标签、本地分支、远程分支；短名会被认成别的引用时
+/// 改用完整引用名，不然合并进来的可能是同名的标签。
+pub fn merge_rev(short: &str, full: &str, refs: &Refs) -> String {
+    let remote = full.starts_with("refs/remotes/");
+    let first = short.split('/').next().unwrap_or_default();
+    let shadowed = refs.tags.iter().any(|tag| tag.name == short)
+        || (remote && refs.branches.iter().any(|branch| branch.name == short))
+        // `refs/stash`、`refs/heads/…` 这些排在最前面：叫 stash、heads/x 的分支会被认成它们
+        || short == "stash"
+        || (short.contains('/') && ["heads", "tags", "remotes", "notes"].contains(&first))
+        || short.starts_with('-');
+    if shadowed { full } else { short }.to_string()
+}
+
 pub fn first_remote_branch<'a>(output: &'a str, current: Option<&str>) -> Option<&'a str> {
     let branches = || {
         output
@@ -321,5 +336,48 @@ mod tests {
                 ("up/stream".to_string(), "dev/x".to_string())
             ]
         );
+    }
+
+    mod merge_rev_tests {
+        use super::super::{Branch, Refs, Tag, merge_rev};
+
+        fn branch(name: &str) -> Branch {
+            Branch {
+                name: name.into(),
+                target: String::new(),
+                current: false,
+                upstream: None,
+                ahead: 0,
+                behind: 0,
+                gone: false,
+            }
+        }
+
+        #[test]
+        fn 合并时短名会认错就用完整引用名() {
+            let refs = Refs {
+                branches: ["feat", "v1", "origin/main", "stash", "heads/x"]
+                    .map(branch)
+                    .to_vec(),
+                remotes: ["origin/main", "origin/dev"].map(branch).to_vec(),
+                tags: vec![Tag {
+                    name: "v1".into(),
+                    target: String::new(),
+                }],
+                stashes: Vec::new(),
+            };
+            let rev = |short: &str, full: &str| merge_rev(short, full, &refs);
+            assert_eq!(rev("feat", "refs/heads/feat"), "feat");
+            // 有同名的标签：git 先认标签
+            assert_eq!(rev("v1", "refs/heads/v1"), "refs/heads/v1");
+            // 远程分支和本地分支同名：git 先认本地分支
+            let remote = "refs/remotes/origin/main";
+            assert_eq!(rev("origin/main", remote), remote);
+            assert_eq!(rev("origin/main", "refs/heads/origin/main"), "origin/main");
+            assert_eq!(rev("origin/dev", "refs/remotes/origin/dev"), "origin/dev");
+            // 排在最前面的 refs/<名字>
+            assert_eq!(rev("stash", "refs/heads/stash"), "refs/heads/stash");
+            assert_eq!(rev("heads/x", "refs/heads/heads/x"), "refs/heads/heads/x");
+        }
     }
 }

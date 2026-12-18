@@ -5,7 +5,8 @@ import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
 import { ChangesPane, OpBanner } from "./GitChanges";
 import { ActivityDialog } from "./ActivityDialog";
-import { activityOpen, runningIn } from "./gitActivity";
+import { OutputPanel } from "./GitOutput";
+import { activityOpen, lastPush, outputOpen, runningIn } from "./gitActivity";
 import { branchWebItems, remoteBranchWebItems, webMenu } from "./gitWeb";
 import { HistoryPane, scopeItems } from "./GitLog";
 import { BlamePane } from "./GitBlame";
@@ -52,6 +53,12 @@ import {
 import {
   addRemote,
   checkoutBranch,
+  defaultRemote,
+  deleteBranches,
+  deleteTags,
+  dropRef,
+  pushBranches,
+  pushTagsNamed,
   goneBranches,
   sweepGone,
   stagedStashOk,
@@ -155,6 +162,97 @@ function withoutPinned(nodes: Node[], pinned: Set<string>): Node[] {
   return out;
 }
 
+// ---------- 左栏多选（同电脑版 side_multi）：同类的本地分支、标签 Ctrl 加选、Shift 连选 ----------
+
+const sideMulti = signal<{ kind: "branch" | "tag"; names: string[] } | null>(null);
+/** Shift 连选从哪一个起 */
+let sideAnchor: { kind: "branch" | "tag"; name: string } | null = null;
+
+/** 左栏一行按下：带 Ctrl、Shift 时多选，回真表示这次是多选（不打开它）。`order` 是同类看得见的那些，按显示的顺序。 */
+function pickSide(event: MouseEvent, kind: "branch" | "tag", name: string, order: () => string[]): boolean {
+  const now = sideMulti.value?.kind === kind ? sideMulti.value.names : [];
+  if (event.ctrlKey || event.metaKey) {
+    const base = now.length ? now : sideAnchor?.kind === kind ? [sideAnchor.name] : [];
+    const names = base.includes(name) ? base.filter((one) => one !== name) : [...base, name];
+    sideMulti.value = names.length ? { kind, names } : null;
+    sideAnchor = { kind, name };
+    return true;
+  }
+  if (event.shiftKey && sideAnchor?.kind === kind) {
+    const list = order();
+    const [from, to] = [list.indexOf(sideAnchor.name), list.indexOf(name)];
+    if (from >= 0 && to >= 0) {
+      sideMulti.value = { kind, names: list.slice(Math.min(from, to), Math.max(from, to) + 1) };
+      return true;
+    }
+  }
+  sideMulti.value = null;
+  sideAnchor = { kind, name };
+  return false;
+}
+
+/** 选中的几个（两个以上、含右键的那一行）的菜单；不是多选时 null。 */
+function multiMenu(kind: "branch" | "tag", name: string): MenuEntry[] | null {
+  const now = sideMulti.value;
+  if (!now || now.kind !== kind || now.names.length < 2 || !now.names.includes(name)) return null;
+  const names = now.names;
+  const count = names.length;
+  const done = () => (sideMulti.value = null);
+  return [
+    ...(kind === "tag"
+      ? [
+          { text: tf("推送 {count} 个标签到 {remote}", { count, remote: defaultRemote() }), icon: "up", run: () => void pushTagsNamed(names) },
+          { text: tf("删除 {count} 个本地标签…", { count }), icon: "trash", danger: true, run: () => void deleteTags(names).then(done) },
+        ]
+      : [
+          { text: tf("推送 {count} 个分支…", { count }), icon: "up", run: () => void pushBranches(names) },
+          { text: tf("删除 {count} 个分支…", { count }), icon: "trash", danger: true, run: () => void deleteBranches(names).then(done) },
+        ]),
+    { sep: true },
+    { text: t("复制名称"), icon: "copy", run: () => void navigator.clipboard?.writeText(names.join("\n")) },
+  ];
+}
+
+/** 左栏里看得见的本地分支，按显示的顺序（Shift 连选用）。 */
+function visibleBranches(): string[] {
+  return [...document.querySelectorAll<HTMLElement>(".gside [data-branch]")].map((el) => el.dataset.branch!);
+}
+
+// ---------- 拖分支到当前分支（同电脑版 drop_ref） ----------
+
+/** 正在拖的分支（`dragover` 时读不到拖的数据，记在这里） */
+let dragging: { name: string; full: string } | null = null;
+/** 拖到了当前分支上：那一行和顶栏的分支名都标出来 */
+const dropOver = signal(false);
+
+function startDrag(event: DragEvent, name: string, full: string): void {
+  dragging = { name, full };
+  event.dataTransfer?.setData("text/plain", name);
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+}
+
+function endDrag(): void {
+  dragging = null;
+  dropOver.value = false;
+}
+
+const dropTarget = {
+  onDragOver: (event: DragEvent) => {
+    if (!dragging || !head.value?.branch) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    dropOver.value = true;
+  },
+  onDragLeave: () => (dropOver.value = false),
+  onDrop: (event: DragEvent) => {
+    const got = dragging;
+    endDrag();
+    if (!got) return;
+    event.preventDefault();
+    void dropRef(got.name, got.full);
+  },
+};
+
 export function branchMenu(branch: Branch): MenuEntry[] {
   const cur = currentName();
   const name = branch.name;
@@ -167,8 +265,8 @@ export function branchMenu(branch: Branch): MenuEntry[] {
     }
     items.push(
       { sep: true },
-      { text: tf("合并 {name} 到 {cur}…", { name, cur }), icon: "merge", run: () => void merge(name) },
-      { text: tf("将 {cur} 变基到 {name}…", { cur, name }), run: () => void rebase(name) },
+      { text: tf("合并 {name} 到 {cur}…", { name, cur }), icon: "merge", run: () => void merge(name, `refs/heads/${name}`) },
+      { text: tf("将 {cur} 变基到 {name}…", { cur, name }), run: () => void rebase(`refs/heads/${name}`, name, `refs/heads/${name}`) },
       { sep: true },
     );
     if (branch.upstream) {
@@ -211,8 +309,8 @@ export function remoteBranchMenu(branch: Branch): MenuEntry[] {
     { text: t("检出为本地分支"), icon: "check", run: () => void checkoutRemote(name) },
     ...(attached ? [{ text: tf("设为 {cur} 的上游", { cur }), run: () => void setUpstream(name) } as MenuEntry] : []),
     { sep: true },
-    { text: tf("合并 {name} 到 {cur}…", { name, cur }), icon: "merge", run: () => void merge(name) },
-    { text: tf("将 {cur} 变基到 {name}…", { cur, name }), run: () => void rebase(name) },
+    { text: tf("合并 {name} 到 {cur}…", { name, cur }), icon: "merge", run: () => void merge(name, `refs/remotes/${name}`) },
+    { text: tf("将 {cur} 变基到 {name}…", { cur, name }), run: () => void rebase(`refs/remotes/${name}`, name, `refs/remotes/${name}`) },
     { sep: true },
     { text: t("删除远程分支…"), icon: "trash", danger: true, run: () => void deleteRemoteBranch(name) },
     { sep: true },
@@ -387,15 +485,26 @@ function Tree(props: {
           );
         }
         const items = () => (remote ? remoteBranchMenu(branch) : branchMenu(branch));
+        const full = `${remote ? "refs/remotes/" : "refs/heads/"}${branch.name}`;
+        const picked = !remote && sideMulti.value?.kind === "branch" && sideMulti.value.names.includes(branch.name);
         return (
           <button
             key={branch.name}
-            class={`tr ${branch.current ? "now" : ""}`}
+            class={`tr ${branch.current ? "now" : ""} ${branch.current && dropOver.value ? "drop" : ""} ${picked ? "multi" : ""}`}
+            data-branch={remote ? undefined : branch.name}
+            draggable={!branch.current}
+            onDragStart={(event) => startDrag(event, branch.name, full)}
+            onDragEnd={endDrag}
+            {...(branch.current ? dropTarget : {})}
             style={{ paddingLeft: `${10 + depth * 16}px` }}
             title={branch.upstream ? `${branch.name} → ${branch.upstream}` : branch.name}
-            onClick={() => go(gitUrl(props.repo, `/commit/${branch.target}`))}
+            onClick={(event) => {
+              if (!remote && pickSide(event, "branch", branch.name, visibleBranches)) return;
+              if (remote) sideMulti.value = null;
+              go(gitUrl(props.repo, `/commit/${branch.target}`));
+            }}
             onDblClick={() => void (remote ? checkoutRemote(branch.name) : checkoutBranch(branch.name))}
-            onContextMenu={(event) => menu(event, items())}
+            onContextMenu={(event) => menu(event, (!remote && multiMenu("branch", branch.name)) || items())}
           >
             <Icon name={branch.current ? "check" : "branch"} class={branch.current ? "c-cur" : remote ? "c-rm" : "c-br"} />
             <span class="nm">{node.name}</span>
@@ -592,9 +701,12 @@ export function GitSide(props: { at: GitRoute }) {
                 {view.tags.map((tag) => (
                   <button
                     key={tag.name}
-                    class="tr"
-                    onClick={() => go(gitUrl(path, `/commit/${tag.target}`))}
-                    onContextMenu={(event) => menu(event, tagMenu(tag))}
+                    class={`tr ${sideMulti.value?.kind === "tag" && sideMulti.value.names.includes(tag.name) ? "multi" : ""}`}
+                    onClick={(event) => {
+                      if (pickSide(event, "tag", tag.name, () => view.tags.map((one) => one.name))) return;
+                      go(gitUrl(path, `/commit/${tag.target}`));
+                    }}
+                    onContextMenu={(event) => menu(event, multiMenu("tag", tag.name) || tagMenu(tag))}
                   >
                     <Icon name="tag" class="c-tag" />
                     <span class="nm">{tag.name}</span>
@@ -725,7 +837,12 @@ function BranchPicker() {
       align="left"
       class="branches"
       button={(open, toggle) => (
-        <button class={`brb ${open ? "on" : ""}`} title={now?.upstream ? `${now.label} → ${now.upstream}` : now?.label} onClick={toggle}>
+        <button
+          class={`brb ${open ? "on" : ""} ${dropOver.value ? "drop" : ""}`}
+          title={now?.upstream ? `${now.label} → ${now.upstream}` : now?.label}
+          onClick={toggle}
+          {...dropTarget}
+        >
           <Icon name="branch" />
           <span class="nm">{now?.ready ? now.label || t("暂无提交") : ""}</span>
           <Icon name="down" class="cv" />
@@ -809,11 +926,23 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
       <BranchPicker />
       <span class="sp" />
       {doing && (
-        <span class="busy" title={doing.progress}>
+        <span
+          class="busy"
+          role="button"
+          title={doing.progress ? `${doing.progress}\n${t("查看完整输出")}` : t("查看完整输出")}
+          onClick={() => (outputOpen.value = outputOpen.value ? null : { repo: props.path })}
+        >
           <i class="spin" />
           <span class="bt">{doing.progress || tf("正在{op}…", { op: doing.label })}</span>
           {doing.net && doing.op && (
-            <button class="ib" title={t("取消")} onClick={cancelBusy}>
+            <button
+              class="ib"
+              title={t("取消")}
+              onClick={(event) => {
+                event.stopPropagation();
+                cancelBusy();
+              }}
+            >
               <Icon name="x" />
             </button>
           )}
@@ -875,6 +1004,12 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
             <Item text={t("强制推送（--force-with-lease）…")} onClick={() => (close(), void forcePush())} />
             <div class="psep" />
             <Item text={t("推送所有标签（--tags）")} onClick={() => (close(), void pushTags())} />
+            <div class="psep" />
+            <Item
+              text={t("查看上次推送的输出")}
+              disabled={!lastPush(props.path)}
+              onClick={() => (close(), (outputOpen.value = { repo: props.path, op: lastPush(props.path)! }))}
+            />
           </>
         )}
       </Split>
@@ -1036,6 +1171,7 @@ export function GitPage(props: { at: GitRoute }) {
       ) : (
         <ChangesPane />
       )}
+      <OutputPanel repo={path} />
     </>
   );
 }

@@ -4,7 +4,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ApiError, Disconnected } from "./conn";
 import { Icon } from "./icons";
-import { t } from "./i18n";
+import { t, tf } from "./i18n";
 
 // ---------- 提示 ----------
 
@@ -100,10 +100,22 @@ export function Notice() {
 
 // ---------- 对话框 ----------
 
+/** 确认框里「会怎样」的一行（同电脑版 impact.rs 的 Row）：图标、一句话，下面可以列几个提交。 */
+export interface ImpactRow {
+  tone: "plain" | "warn" | "bad" | "good";
+  icon: string;
+  text: string;
+  commits?: { id: string; subject: string; pushed?: boolean; note?: string }[];
+  /** 没列出来的还有几个 */
+  more?: number;
+}
+
 interface Confirm {
   kind: "confirm";
   title: string;
   body?: string;
+  /** 「会怎样」的几行，带一圈边框 */
+  impact?: ImpactRow[];
   action: string;
   danger?: boolean;
   /** 第三个按钮（在「取消」和 `action` 之间）：点它结果是 "alt" */
@@ -137,6 +149,7 @@ interface Choose {
   kind: "choose";
   title: string;
   body?: string;
+  impact?: ImpactRow[];
   options: { label: string; detail?: string }[];
   selected: number;
   checks?: { label: string; on: boolean }[];
@@ -199,6 +212,31 @@ export function form(ask: Omit<Form, "kind" | "done">): Promise<Values | null> {
   return new Promise((done) => open({ kind: "form", ...ask, done }));
 }
 
+/** 「会怎样」那几行（同电脑版 rows_box）。 */
+export function ImpactBox(props: { rows: ImpactRow[] }) {
+  return (
+    <div class="impact">
+      {props.rows.map((row, at) => (
+        <div key={at} class={`imp-row ${row.tone}`}>
+          <Icon name={row.icon} />
+          <div class="imp-txt">
+            <div>{row.text}</div>
+            {(row.commits ?? []).map((one) => (
+              <div key={one.id} class="imp-c">
+                <code>{one.id.slice(0, 8)}</code>
+                <span>{one.subject}</span>
+                {one.pushed && <i>{t("已推送")}</i>}
+                {one.note && <em>{one.note}</em>}
+              </div>
+            ))}
+            {(row.more ?? 0) > 0 && <div class="imp-more">{tf("还有 {more} 个…", { more: row.more! })}</div>}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function Dialog(props: { title: string; onClose: () => void; children: ComponentChildren; wide?: boolean }) {
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -259,6 +297,7 @@ export function Modal() {
   return (
     <Dialog title={now.title} onClose={close}>
       {now.body && <p class="dbody">{now.body}</p>}
+      {(now.kind === "confirm" || now.kind === "choose") && now.impact && now.impact.length > 0 && <ImpactBox rows={now.impact} />}
       {now.kind === "input" && now.bad && <p class="dbad">{now.bad}</p>}
       {now.kind === "input" && (
         <label class="dfield">

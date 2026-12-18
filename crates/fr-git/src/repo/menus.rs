@@ -55,20 +55,7 @@ const MERGE_MODES: [MergeMode; 4] = [
     },
 ];
 
-/// 合并时交给 git 的名字（`full` 是完整引用名）。一般用短名：合并说明里写的就是它（「Merge branch
-/// 'feat'」）。git 认短名时先看 `refs/<短名>`，再看标签、本地分支、远程分支；短名会被认成别的引用时
-/// 改用完整引用名，不然合并进来的可能是同名的标签。
-fn merge_rev(short: &str, full: &str, refs: &fr_core::refs::Refs) -> String {
-    let remote = full.starts_with("refs/remotes/");
-    let first = short.split('/').next().unwrap_or_default();
-    let shadowed = refs.tags.iter().any(|tag| tag.name == short)
-        || (remote && refs.branches.iter().any(|branch| branch.name == short))
-        // `refs/stash`、`refs/heads/…` 这些排在最前面：叫 stash、heads/x 的分支会被认成它们
-        || short == "stash"
-        || (short.contains('/') && ["heads", "tags", "remotes", "notes"].contains(&first))
-        || short.starts_with('-');
-    if shadowed { full } else { short }.to_string()
-}
+use fr_core::refs::merge_rev;
 
 /// 构建菜单的函数，交给组件库的 `context_menu`。
 pub(super) type MenuFn = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
@@ -2564,50 +2551,5 @@ impl RepoView {
                 this.run_write(tf!("中止{name}", name), ask, window, cx, |_, _, _, _| {});
             },
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::merge_rev;
-    use fr_core::refs::{Branch, Refs, Tag};
-
-    fn branch(name: &str) -> Branch {
-        Branch {
-            name: name.into(),
-            target: String::new(),
-            current: false,
-            upstream: None,
-            ahead: 0,
-            behind: 0,
-            gone: false,
-        }
-    }
-
-    #[test]
-    fn 合并时短名会认错就用完整引用名() {
-        let refs = Refs {
-            branches: ["feat", "v1", "origin/main", "stash", "heads/x"]
-                .map(branch)
-                .to_vec(),
-            remotes: ["origin/main", "origin/dev"].map(branch).to_vec(),
-            tags: vec![Tag {
-                name: "v1".into(),
-                target: String::new(),
-            }],
-            stashes: Vec::new(),
-        };
-        let rev = |short: &str, full: &str| merge_rev(short, full, &refs);
-        assert_eq!(rev("feat", "refs/heads/feat"), "feat");
-        // 有同名的标签：git 先认标签
-        assert_eq!(rev("v1", "refs/heads/v1"), "refs/heads/v1");
-        // 远程分支和本地分支同名：git 先认本地分支
-        let remote = "refs/remotes/origin/main";
-        assert_eq!(rev("origin/main", remote), remote);
-        assert_eq!(rev("origin/main", "refs/heads/origin/main"), "origin/main");
-        assert_eq!(rev("origin/dev", "refs/remotes/origin/dev"), "origin/dev");
-        // 排在最前面的 refs/<名字>
-        assert_eq!(rev("stash", "refs/heads/stash"), "refs/heads/stash");
-        assert_eq!(rev("heads/x", "refs/heads/heads/x"), "refs/heads/heads/x");
     }
 }

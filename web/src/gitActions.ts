@@ -3,6 +3,7 @@
 import { t, tf } from "./i18n";
 import {
   banner,
+  busy,
   changes,
   current,
   head,
@@ -19,8 +20,9 @@ import {
 } from "./gitState";
 import { dropUndo, notifyWritten, rebaseUndoPoint, undoPoint } from "./gitCurate";
 import { offerTreeHolding } from "./gitTrees";
-import { choose, confirm, fail, form, say } from "./ui";
-import { first_remote_branch, push_summary } from "./core/fr_web";
+import { choose, confirm, fail, form, reason, say, type ImpactRow } from "./ui";
+import { first_remote_branch, merge_predict_text, push_summary } from "./core/fr_web";
+import { countText, findRow, listCommits, row, type Listed } from "./gitImpact";
 import { activityOpen } from "./gitActivity";
 import { rememberDeleted } from "./gitRecover";
 import { connection, handshake } from "./state";
@@ -90,6 +92,13 @@ function remoteBranches(): Branch[] {
 /** 当前分支的名字；分离的 HEAD 是提交号的前 7 位。 */
 export function currentName(): string {
   return head.value?.label ?? "";
+}
+
+/** 完整引用名现在指向哪个提交（本地分支、远程分支）；不知道是 undefined。 */
+function refTarget(full: string): string | undefined {
+  if (full.startsWith("refs/heads/")) return localBranches().find((one) => one.name === full.slice(11))?.target;
+  if (full.startsWith("refs/remotes/")) return remoteBranches().find((one) => one.name === full.slice(13))?.target;
+  return undefined;
 }
 
 /** 工作区里有没有已跟踪文件的改动（切换分支、拉取时会碍事的那种）。 */
@@ -340,29 +349,68 @@ export async function pushBranch(branch: Branch): Promise<void> {
   await runPush(t("推送"), pushTo(branch.name, parts[0], parts[1], false));
 }
 
-/** 强制推送（`--force-with-lease`）：远程在上次获取以后又有了新提交就拒绝。 */
+/**
+ * 强制推送（`--force-with-lease`，同电脑版 force_push）：先获取那个远程，再列出远程会丢的、本地推上去的提交；
+ * 推送时按获取后远程分支的位置比，本地分支确认后又动了也不推。
+ */
 export async function forcePush(branch?: Branch): Promise<void> {
   const mine = branch ?? localBranches().find((one) => one.current);
   if (!mine) return detached();
+  const live = connection();
+  if (!live) return;
   // 没有上游的推到默认远程的同名分支，并设为上游
   const parts = mine.upstream ? splitRemote(mine.upstream) : null;
   const [remote, remoteBranch] = parts ?? [defaultRemote(), mine.name];
   const to = `${remote}/${remoteBranch}`;
-  const remoteTip = remoteBranches().find((one) => one.name === to)?.target;
+  // 后台的获取：不问密码（要密码的算失败，按上次获取的说）
+  let fetchError: string | null = null;
+  const fetching = writeCall("repo.remote.fetch", { remote, prune: false, background: true });
+  if (fetching) {
+    const end = await write(t("强制推送前获取"), fetching, { live: true, quiet: true });
+    if (end.cancelled) return;
+    if (!end.ok) fetchError = (end.detail || end.hint || end.title || "").split("\n")[0];
+  }
+  const local = `refs/heads/${mine.name}`;
+  const found = await live
+    .call<{ items: (string | null)[] }>("repo.rev.parse", { repo: repoPath.value, revs: [`refs/remotes/${to}`, local] })
+    .then((got) => got.items, () => [null, null]);
+  const [remoteId, localId] = [found[0] ?? null, found[1] ?? null];
+  let lost: Listed = { commits: [], total: 0, pushed: 0 };
+  let ours: Listed = { commits: [], total: 0, pushed: 0 };
+  if (remoteId && localId) {
+    [lost, ours] = await Promise.all([listCommits([`${localId}..${remoteId}`], true, false), listCommits([`${remoteId}..${localId}`], false, false)]);
+  }
+  // 数不出远程会丢哪些：不能显示成「无」再让人确认
+  const err = lost.error ?? ours.error;
+  if (err) {
+    fail(tf("无法核实强制推送的影响，未推送：{err}", { err }));
+    return;
+  }
+  const rows: ImpactRow[] = [];
+  if (remoteId) {
+    rows.push(
+      lost.total === 0
+        ? row("plain", "cloud", t("无"))
+        : row("bad", "cloud", tf("将从 {to} 移除 {total} 个远程独有提交：", { total: lost.total, to }), lost),
+    );
+    if (ours.total > 0) rows.push(row("plain", "up", tf("{total} 个提交", { total: ours.total }), ours));
+  }
+  rows.push(row("plain", "info", t("远程有新提交时拒绝推送（--force-with-lease）。")));
+  if (lost.total > 0) rows.push(row("warn", "archiveRestore", tf("移除的提交可从本地 {to} 的记录找回，其他协作者须自行恢复。", { to })));
   const ok = await confirm({
     title: tf("强制推送 {name}？", { name: mine.name }),
-    body: [
-      remoteTip
+    body:
+      (remoteId
         ? tf("用本地的 {name} 覆盖 {to}。", { name: mine.name, to })
-        : tf("将本地 {name} 推送到 {to}，新建远程分支。", { name: mine.name, to }),
-      t("远程有新提交时拒绝推送（--force-with-lease）。"),
-    ].join("\n"),
+        : tf("将本地 {name} 推送到 {to}，新建远程分支。", { name: mine.name, to })) +
+      (fetchError === null ? t("已获取远程最新状态。") : tf("获取远程失败：{err}。以下基于上次获取的状态。", { err: fetchError })),
+    impact: rows,
     action: t("强制推送"),
     danger: true,
   });
   if (!ok) return;
-  await runPush(t("强制推送"), pushTo(mine.name, remote, remoteBranch, !parts, remoteTip ?? null), {
-    revs: [{ rev: `refs/heads/${mine.name}`, id: mine.target }],
+  await runPush(t("推送"), pushTo(mine.name, remote, remoteBranch, !parts, remoteId ?? null), {
+    revs: localId ? [{ rev: local, id: localId }] : [],
   });
 }
 
@@ -516,12 +564,31 @@ export async function sweepGone(): Promise<void> {
     say({ text: t("没有上游已删除的分支。") });
     return;
   }
+  await sweepDialog(gone, t("清理上游已删除的分支"), t("仅删除本地分支。未并入远程分支的提交难以恢复。"), t("清理分支"));
+}
+
+/** 删除左栏选中的几个本地分支（同电脑版 delete_branches）：和清理上游已删除的分支用同一个对话框。当前分支删不了，不列。 */
+export async function deleteBranches(names: string[]): Promise<void> {
+  const picked = localBranches().filter((one) => !one.current && names.includes(one.name));
+  if (picked.length === 0) {
+    fail(t("无法删除当前分支。"));
+    return;
+  }
+  const note =
+    picked.length === names.length
+      ? t("仅删除本地分支。未并入远程分支的提交难以恢复。")
+      : t("仅删除本地分支；当前分支已排除。未并入远程分支的提交难以恢复。");
+  await sweepDialog(picked, t("删除分支"), note, t("删除分支"));
+}
+
+/** 逐个看分支的提交在不在某个远程分支里，在的默认勾上，不在的标出有几个提交会丢；勾选后一起删（`-D`）。 */
+async function sweepDialog(branches: Branch[], title: string, body: string, action: string): Promise<void> {
   const live = connection();
   if (!live) return;
   const repo = repoPath.value;
   const upstream = head.value?.upstream;
   const rows = await Promise.all(
-    gone.map(async (branch) => {
+    branches.map(async (branch) => {
       const full = `refs/heads/${branch.name}`;
       const count = await live
         .call<{ total: number }>("repo.impact", { repo, range: [full], unpushed: true, limit: 1 })
@@ -540,10 +607,10 @@ export async function sweepGone(): Promise<void> {
     }),
   );
   const got = await form({
-    title: t("清理上游已删除的分支"),
-    body: t("仅删除本地分支。未并入远程分支的提交难以恢复。"),
+    title,
+    body,
     fields: rows.map((row, ix) => ({ name: `b${ix}`, check: true as const, label: `${row.branch.name} · ${row.detail}`, value: row.merged })),
-    action: t("清理分支"),
+    action,
     danger: true,
     validate: (values) => (rows.some((_, ix) => values[`b${ix}`] === true) ? null : ""),
   });
@@ -641,10 +708,20 @@ export async function removeRemote(remote: string): Promise<void> {
 // ---------- 合并、变基、挑拣、还原、重置 ----------
 
 /** 把 `rev`（分支、远程分支）合进当前分支。 */
-export async function merge(rev: string): Promise<void> {
+/** 合并 `name`（`full` 是完整引用名）：先在对象库里试合一遍，写上会不会冲突（git 2.38 起）；确认时它又动了就不合并。 */
+export async function merge(name: string, full = name): Promise<void> {
   const cur = currentName();
+  const core = current();
+  // 短名会被认成同名的标签、本地分支时交给 git 完整引用名
+  const rev = core ? core.merge_rev(name, full) : name;
+  const pinned = refTarget(full);
+  const live = connection();
+  const conflicts = live
+    ? await live.call<{ conflicts?: string[] }>("repo.merge.preview", { repo: repoPath.value, rev }).then((got) => got.conflicts ?? null, () => null)
+    : null;
   const picked = await choose({
-    title: tf("合并 {name} 到 {cur}", { name: rev, cur }),
+    title: tf("合并 {name} 到 {cur}", { name, cur }),
+    ...(conflicts ? { body: merge_predict_text(conflicts) } : {}),
     options: [
       { label: t("默认"), detail: t("优先快进，否则生成合并提交。") },
       { label: t("始终生成合并提交（--no-ff）"), detail: t("在提交历史中保留合并记录。") },
@@ -664,27 +741,53 @@ export async function merge(rev: string): Promise<void> {
   }
   const params = { rev, ...(mode ? { mode } : {}), ...(noCommit ? { no_commit: true } : {}) };
   const point = undoPoint();
-  const end = await run(t("合并"), "repo.merge", params, { head: true, idle: true });
+  const end = await run(t("合并"), "repo.merge", params, { head: true, idle: true, ...(pinned ? { revs: [{ rev: full, id: pinned }] } : {}) });
   if (!end?.ok) return;
   // 改动只是放进了暂存区，还要人写说明提交：说一声；停在提交前：横幅里写着，不另提示
-  if (end.data?.result === "squashed") say({ text: tf("已压缩合并 {name}，请填写说明后提交。", { name: rev }), info: true });
-  else if (end.data?.result !== "stopped") notifyWritten(tf("已合并 {name}", { name: rev }), point, end);
+  if (end.data?.result === "squashed") say({ text: tf("已压缩合并 {name}，请填写说明后提交。", { name }), info: true });
+  else if (end.data?.result !== "stopped") notifyWritten(tf("已合并 {name}", { name }), point, end);
 }
 
-/** 把当前分支变基到 `onto`；`shown` 是给人看的写法。 */
-export async function rebase(onto: string, shown = onto): Promise<void> {
+/** 一个分支拖到了当前分支上（左栏那一行、顶栏的分支名，同电脑版 drop_ref）：问合并还是变基，再照右键菜单里那两项做
+ * （各自还会再确认）。分离 HEAD、有操作停在一半时不做。 */
+export async function dropRef(name: string, full: string): Promise<void> {
+  const now = head.value;
+  if (!now?.branch || now.op || busy.value) return;
   const cur = currentName();
+  const picked = await choose({
+    title: tf("{name} → {cur}", { name, cur }),
+    body: t("选择并入方式："),
+    options: [
+      { label: tf("合并 {name} 到 {cur}", { name, cur }), detail: t("保留双方历史；无法快进时生成合并提交。") },
+      { label: tf("将 {cur} 变基到 {name}", { cur, name }), detail: t("在其之上重新生成当前分支的新提交，历史保持线性；已推送的须强制推送。") },
+    ],
+    selected: 0,
+    action: t("继续"),
+  });
+  if (!picked) return;
+  if (picked.index === 0) await merge(name, full);
+  else await rebase(full, name, full);
+}
+
+/** 把当前分支变基到 `onto`；`shown` 是给人看的写法，`full` 是分支的完整引用名（确认时它又动了就不变基）。 */
+export async function rebase(onto: string, shown = onto, full?: string): Promise<void> {
+  const cur = currentName();
+  const pinned = full ? refTarget(full) : undefined;
+  // 列出要重新生成的（同电脑版 confirm_rebase_onto）
+  const moved = await listCommits([`${pinned ?? onto}..HEAD`], false, true);
+  const rows: ImpactRow[] = [row("plain", "commit", countText(moved), moved)];
+  if (moved.pushed > 0) rows.push(row("warn", "up", tf("{pushed} 个提交 · 变基后须强制推送。", { pushed: moved.pushed })));
+  if (moved.total > 0) rows.push(row("good", "archiveRestore", t("侧栏「找回提交」保留变基前的位置。")));
+  if (hasTrackedChanges()) rows.push(row("plain", "archive", t("自动贮藏和恢复未提交的改动（--autostash）。")));
   const ok = await confirm({
     title: tf("将 {cur} 变基到 {shown}？", { cur, shown }),
-    body: [
-      tf("{cur} 独有的提交将在 {shown} 之后重新生成。", { cur, shown }),
-      t("自动贮藏和恢复未提交的改动（--autostash）。"),
-    ].join("\n"),
+    body: tf("{cur} 独有的提交将在 {shown} 之后重新生成。", { cur, shown }),
+    impact: rows,
     action: t("变基"),
   });
   if (!ok) return;
   const point = undoPoint();
-  const end = await run(t("变基"), "repo.rebase", { onto }, { head: true, idle: true });
+  const end = await run(t("变基"), "repo.rebase", { onto }, { head: true, idle: true, ...(pinned && full ? { revs: [{ rev: full, id: pinned }] } : {}) });
   if (end) notifyWritten(tf("已变基到 {shown}", { shown }), point, end);
 }
 
@@ -700,31 +803,55 @@ export async function revert(ids: string[], merge = false): Promise<void> {
   if (end) notifyWritten(tf("已还原 {id}", { id: ids[0].slice(0, 8) }), point, end);
 }
 
-/** 把当前分支重置到 `target`。 */
+/** 把当前分支重置到 `target`（同电脑版 reset_to）：列出离开这个分支的提交；--hard 先记下工作区、暂存区，确认框
+ * 开着时又有了新改动就不做。 */
 export async function reset(target: string, mode: "soft" | "mixed" | "hard"): Promise<void> {
   const cur = currentName();
+  const live = connection();
+  if (!live) return;
   const shown = target.length === 40 ? target.slice(0, 7) : target;
   const title = {
     soft: tf("将 {cur} 重置到 {target}（soft）？", { cur, target: shown }),
     mixed: tf("将 {cur} 重置到 {target}（mixed）？", { cur, target: shown }),
     hard: tf("将 {cur} 重置到 {target}？", { cur, target: shown }),
   }[mode];
-  const now = changes.value;
   const body = {
     soft: t("移出分支的提交改动将保留在暂存区，工作区不变（--soft）。"),
     mixed: t("改动保留在工作区，暂存区清空（--mixed）。"),
-    hard: [
-      t("将丢弃工作区和暂存区改动（--hard），保留未跟踪文件。"),
-      tf("工作区 {worktree} 个文件 · 暂存区 {staged} 个文件。未提交的改动无法找回。", {
-        worktree: now?.unstaged.filter((row) => row.kind !== "untracked").length ?? 0,
-        staged: now?.staged_total ?? 0,
-      }),
-    ].join("\n"),
+    hard: t("将丢弃工作区和暂存区改动（--hard），保留未跟踪文件。"),
   }[mode];
-  const ok = await confirm({ title, body, action: t("重置"), danger: mode === "hard" });
+  let expect: Expect = { head: true, idle: true };
+  if (mode === "hard") {
+    try {
+      const { token } = await live.call<{ token: string }>("repo.fingerprint", { repo: repoPath.value, tracked: ["."] });
+      expect = { ...expect, staged: true, content: { tracked: ["."], untracked: [], token } };
+    } catch (err) {
+      fail(tf("无法核对文件内容，未执行：{err}", { err: reason(err) }));
+      return;
+    }
+  }
+  const leaving = await listCommits([`${target}..HEAD`], false, true);
+  const from = head.value?.head?.slice(0, 7) ?? "?";
+  const rows: ImpactRow[] = [row("plain", "branch", tf("{cur}：{from} → {target}", { cur, from, target: shown }))];
+  if (leaving.total > 0) {
+    const text = countText(leaving) + (leaving.pushed > 0 ? t("（重置后须强制推送）") : "");
+    rows.push(row("warn", "commit", text, leaving));
+  }
+  if (mode === "hard") {
+    const now = changes.value;
+    const worktree = now?.unstaged.filter((one) => one.kind !== "untracked").length ?? 0;
+    const staged = now?.staged_total ?? 0;
+    rows.push(
+      worktree + staged === 0
+        ? row("plain", "min", t("无"))
+        : row("bad", "min", tf("工作区 {worktree} 个文件 · 暂存区 {staged} 个文件。未提交的改动无法找回。", { worktree, staged })),
+    );
+  }
+  if (leaving.total > 0) rows.push(findRow());
+  const ok = await confirm({ title, body, impact: rows, action: t("重置"), danger: mode === "hard" });
   if (!ok) return;
   const point = undoPoint();
-  const end = await run(t("重置"), "repo.reset", { target, mode }, { head: true, idle: true });
+  const end = await run(t("重置"), "repo.reset", { target, mode }, expect);
   if (end) notifyWritten(tf("{cur} 已重置到 {id}", { cur, id: target.slice(0, 8) }), point, end);
 }
 
@@ -775,6 +902,60 @@ export async function deleteTag(name: string): Promise<void> {
     danger: true,
   });
   if (ok) await run(t("删除标签"), "repo.tag.delete", { names: [name] });
+}
+
+/** 推送左栏选中的几个分支（同电脑版 push_branches）：有上游的推到上游，没有的推到默认远程的同名分支并设为上游。
+ * 先说清各推到哪里，确认了再推。 */
+export async function pushBranches(names: string[]): Promise<void> {
+  if (remoteNames().length === 0) {
+    fail(t("未配置远程。"));
+    return;
+  }
+  const plan = new Map<string, { known: string[]; fresh: string[] }>();
+  const lines: string[] = [];
+  for (const branch of localBranches().filter((one) => names.includes(one.name))) {
+    const parts = branch.upstream && !branch.gone ? splitRemote(branch.upstream) : null;
+    const [remote, onRemote] = parts ?? [defaultRemote(), branch.name];
+    const entry = plan.get(remote) ?? { known: [], fresh: [] };
+    plan.set(remote, entry);
+    const spec = `refs/heads/${branch.name}:refs/heads/${onRemote}`;
+    if (parts) {
+      lines.push(`${branch.name} → ${remote}/${onRemote}`);
+      entry.known.push(spec);
+    } else {
+      lines.push(tf("{name} → {remote}/{name}（新分支，设为上游）", { name: branch.name, remote }));
+      entry.fresh.push(spec);
+    }
+  }
+  if (lines.length === 0) return;
+  const to: object[] = [];
+  for (const [remote, { known, fresh }] of plan) {
+    if (known.length) to.push({ remote, refs: known });
+    if (fresh.length) to.push({ remote, refs: fresh, set_upstream: true });
+  }
+  const ok = await confirm({ title: tf("推送 {count} 个分支？", { count: lines.length }), body: lines.join("\n"), action: t("推送") });
+  if (ok) await runPush(t("推送"), { to });
+}
+
+/** 把左栏选中的几个标签推送到默认远程。 */
+export async function pushTagsNamed(names: string[]): Promise<void> {
+  if (remoteNames().length === 0) {
+    fail(t("未配置远程。"));
+    return;
+  }
+  await runPush(t("推送"), { to: [{ remote: defaultRemote(), refs: names.map((name) => `refs/tags/${name}`) }] });
+}
+
+/** 删除左栏选中的几个本地标签。 */
+export async function deleteTags(names: string[]): Promise<void> {
+  const count = names.length;
+  const ok = await confirm({
+    title: tf("删除 {count} 个标签？", { count }),
+    body: tf("本地标签（{count} 个）：{shown}。远程同名标签不受影响。", { count, shown: names.join(t("、")) }),
+    action: t("删除"),
+    danger: true,
+  });
+  if (ok) await run(t("删除标签"), "repo.tag.delete", { names, force: false });
 }
 
 /** 从远程（默认的那个）删除标签，本地的留着。 */

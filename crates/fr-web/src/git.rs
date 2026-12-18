@@ -398,6 +398,11 @@ impl RepoState {
         (self.snap.status.entries.iter()).find(|entry| entry.path == path)
     }
 
+    /// 读到的分支、远程分支、标签。
+    pub fn refs_snapshot(&self) -> &fr_core::refs::Refs {
+        &self.snap.refs
+    }
+
     /// 分支树、远程、标签、贮藏；`filter` 按名字过滤（不分大小写）。
     pub fn refs(&self, filter: &str) -> RefsView {
         let needle = filter.trim().to_lowercase();
