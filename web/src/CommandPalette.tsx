@@ -22,7 +22,7 @@ import { FilePicker } from "./GitFilePicker";
 import { branchMenu, remoteBranchMenu, tagMenu } from "./GitPage";
 import { askAdd } from "./RepoAdd";
 import { connection, go, keyed, route, toggleSide } from "./state";
-import { Dialog, type MenuEntry } from "./ui";
+import { Dialog, reason, type MenuEntry } from "./ui";
 import "./palette.css";
 
 export const paletteOpen = signal(false);
@@ -34,6 +34,7 @@ type Line =
   | { line: "header"; group: Group; total: number }
   | { line: "item"; group: Group; item: number }
   | { line: "more"; group: Group; more: number };
+type Pickable = Exclude<Line, { line: "header" }>;
 
 interface Cmd {
   id: string;
@@ -258,7 +259,7 @@ function CommandPalette(props: { onClose: () => void }) {
   const [raw, setRaw] = useState("");
   const [picked, setPicked] = useState<Group | "">("");
   const [expanded, setExpanded] = useState<Group[]>([]);
-  const [files, setFiles] = useState<"idle" | "loading" | { count: number; cut: boolean }>("idle");
+  const [files, setFiles] = useState<"idle" | "loading" | { count: number; cut: boolean } | { error: string }>("idle");
   const [selected, setSelected] = useState(0);
   const [sub, setSub] = useState<{ title: string; items: Extract<MenuEntry, { text: string }>[]; at: number } | null>(null);
   const [hint, setHint] = useState<string | null>(null);
@@ -283,10 +284,11 @@ function CommandPalette(props: { onClose: () => void }) {
         palette.set_files(JSON.stringify(fileNames.current));
         setFiles({ count: fileNames.current.length, cut });
       },
-      () => setFiles({ count: 0, cut: false }),
+      (err) => setFiles({ error: tf("无法读取文件列表：{err}", { err: reason(err) }) }),
     );
   }, [wantFiles]);
-  const items = view.lines.filter((line): line is Extract<Line, { line: "item" }> => line.line === "item");
+  // 能用方向键选的：各项和「另有 n 项…」（同电脑版）
+  const items = view.lines.filter((line): line is Pickable => line.line !== "header");
   const at = Math.min(selected, Math.max(items.length - 1, 0));
   // 高亮的滚进看得见的地方
   useEffect(() => {
@@ -294,7 +296,12 @@ function CommandPalette(props: { onClose: () => void }) {
   }, [at, sub?.at]);
 
   const close = props.onClose;
-  const pick = (line: Extract<Line, { line: "item" }>) => {
+  const pick = (line: Pickable) => {
+    if (line.line === "more") {
+      setExpanded([...expanded, line.group]);
+      input.current?.focus();
+      return;
+    }
     switch (line.group) {
       case "repos": {
         const one = repoList[line.item];
@@ -330,7 +337,7 @@ function CommandPalette(props: { onClose: () => void }) {
   };
   const toggleSub = () => {
     if (sub) return setSub(null);
-    const line = items[at];
+    const line = items[at]?.line === "item" ? (items[at] as Extract<Line, { line: "item" }>) : undefined;
     if (line?.group === "refs") {
       const row = rows[line.item];
       setSub({ title: row.name, items: runnable(refActions(row, repo)), at: 0 });
@@ -356,46 +363,34 @@ function CommandPalette(props: { onClose: () => void }) {
       return;
     }
     const count = items.length;
-    if (event.key === "ArrowDown" && count) setSelected((at + 1) % count);
-    else if (event.key === "ArrowUp" && count) setSelected((at + count - 1) % count);
+    // 换选中的才清掉提示：Enter、Tab 刚说的「不可用」要留着
+    if (event.key === "ArrowDown" && count) (setSelected((at + 1) % count), setHint(null));
+    else if (event.key === "ArrowUp" && count) (setSelected((at + count - 1) % count), setHint(null));
     else if (event.key === "Enter" && items[at]) pick(items[at]);
     else if (event.key === "Tab") toggleSub();
     else return;
     event.preventDefault();
-    setHint(null);
   };
 
   const empty = (() => {
     if (view.lines.length > 0) return null;
     if (view.scope === "files" && files === "loading") return t("正在读取文件列表…");
-    if (typeof files === "object" && files.cut && view.query) return tf("没有匹配的结果。文件太多，只搜索了前 {n} 个，请输入更具体的路径。", { n: FILES_MAX });
+    if (view.scope === "files" && typeof files === "object" && "error" in files) return files.error;
+    if (typeof files === "object" && "cut" in files && files.cut && view.query) return tf("没有匹配的结果。文件太多，只搜索了前 {n} 个，请输入更具体的路径。", { n: FILES_MAX });
     if ((view.scope === "refs" || view.scope === "files") && !repo) return t("请打开仓库页以搜索分支或文件。");
     return view.query ? t("没有匹配的结果") : t("暂无项目");
   })();
   let index = -1;
   return (
-    <Dialog title={t("快速打开")} onClose={close} wide>
+    <Dialog title={t("快速打开")} onClose={close} width={680}>
       <div class="cpal" onKeyDown={onKey}>
-        <label class="cpal-in">
-          <Icon name="search" />
-          <input
-            ref={input}
-            value={raw}
-            spellcheck={false}
-            placeholder={t("搜索仓库、命令、分支、文件")}
-            onInput={(event) => {
-              setRaw(event.currentTarget.value);
-              setSelected(0);
-              setSub(null);
-              setHint(null);
-            }}
-          />
-        </label>
         <div class="cpal-scopes">
           {SCOPES.map(([group, title, mark]) => (
             <button
               key={group}
               class={(view.scope ?? "") === group ? "on" : ""}
+              // 不在仓库页时没有分支、文件可找（同电脑版）
+              disabled={!repo && (group === "refs" || group === "files")}
               onClick={() => {
                 // 点范围：输入框里的前缀去掉，照点的
                 setRaw(raw.replace(/^\s*[>＞@/]/, ""));
@@ -410,6 +405,23 @@ function CommandPalette(props: { onClose: () => void }) {
             </button>
           ))}
         </div>
+        <label class="cpal-in">
+          <Icon name="search" />
+          <input
+            ref={input}
+            value={raw}
+            spellcheck={false}
+            placeholder={t("搜索仓库、命令、分支、文件")}
+            onInput={(event) => {
+              setRaw(event.currentTarget.value);
+              setSelected(0);
+              setSub(null);
+              setHint(null);
+              // 换了搜的字：展开过的组收回去（同电脑版）
+              setExpanded([]);
+            }}
+          />
+        </label>
         <div class="cpal-list" ref={list}>
           {sub ? (
             <>
@@ -446,21 +458,15 @@ function CommandPalette(props: { onClose: () => void }) {
                   </div>
                 );
               }
+              index += 1;
               if (line.line === "more") {
+                const mine = index;
                 return (
-                  <button
-                    key={`m-${line.group}`}
-                    class="cpal-more"
-                    onClick={() => {
-                      setExpanded([...expanded, line.group]);
-                      input.current?.focus();
-                    }}
-                  >
+                  <button key={`m-${line.group}`} class={`cpal-more ${mine === at ? "on" : ""}`} onMouseMove={() => mine !== at && setSelected(mine)} onClick={() => pick(line)}>
                     {tf("另有 {more} 项…", { more: line.more })}
                   </button>
                 );
               }
-              index += 1;
               const mine = index;
               const on = mine === at;
               return (
@@ -481,7 +487,8 @@ function CommandPalette(props: { onClose: () => void }) {
           )}
           {!sub && empty && <div class="cpal-empty">{empty}</div>}
         </div>
-        <div class="cpal-foot">{hint ?? t("↑↓ 选择 · Enter 确认 · Tab 更多操作 · 前缀：> 命令、@ 分支和标签、/ 文件")}</div>
+        {hint && <div class="cpal-hint">{hint}</div>}
+        <div class="cpal-foot">{t("↑↓ 选择 · Enter 确认 · Tab 更多操作 · 前缀：> 命令、@ 分支和标签、/ 文件")}</div>
       </div>
     </Dialog>
   );
