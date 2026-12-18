@@ -125,6 +125,8 @@ abstract class CargoNdk : DefaultTask() {
 abstract class UniffiBindgen : DefaultTask() {
     @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val library: RegularFileProperty
     @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val config: RegularFileProperty
+    /** 混淆规则：生成的每个包都得在里面整包保留 */
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val rules: RegularFileProperty
     @get:Internal abstract val workspace: DirectoryProperty
     @get:OutputDirectory abstract val output: DirectoryProperty
     @get:Inject abstract val exec: ExecOperations
@@ -140,6 +142,18 @@ abstract class UniffiBindgen : DefaultTask() {
                 "generate", "--library", library.get().asFile.absolutePath,
                 "--language", "kotlin", "--out-dir", out.absolutePath, "--no-format",
             )
+        }
+        // 发布版混淆后 JNA 按名字、注解找本地函数和结构体：没整包保留的包一启动就崩，调试版不混淆看不出来
+        val kept = rules.get().asFile.readText()
+        val missing = out.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .mapNotNull { file -> file.useLines { lines -> lines.firstOrNull { it.startsWith("package ") } } }
+            .map { it.removePrefix("package ").trim() }
+            .distinct()
+            .filter { !kept.contains("-keep class $it.** { *; }") }
+            .toList()
+        if (missing.isNotEmpty()) {
+            throw GradleException("proguard-rules.pro 缺少整包保留：${missing.joinToString { "-keep class $it.** { *; }" }}")
         }
     }
 }
@@ -160,6 +174,7 @@ androidComponents {
         val bindgen = tasks.register<UniffiBindgen>("uniffiBindgen$suffix") {
             library = cargo.flatMap { it.output.file("${rustAbis.first()}/libfr_mobile.so") }
             config = workspaceDir.file("crates/fr-mobile/uniffi.toml")
+            rules = layout.projectDirectory.file("proguard-rules.pro")
             workspace = workspaceDir
         }
         variant.sources.kotlin?.addGeneratedSourceDirectory(bindgen, UniffiBindgen::output)
