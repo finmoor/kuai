@@ -251,7 +251,6 @@ input { font: inherit; color: inherit; }
 /* 对话 */
 .chat { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 0; }
 .cw { width: 736px; margin: 0 auto; }
-.u { margin: 10px 0 18px auto; width: fit-content; max-width: 560px; padding: 10px 14px; border-radius: 14px; background: var(--sel); line-height: 1.55; }
 .fold { display: flex; align-items: center; gap: 8px; color: var(--mute); font-size: 13px; margin: 0 0 12px; }
 .fold svg { width: 13px; height: 13px; }
 .a { line-height: 1.7; margin: 0 0 12px; }

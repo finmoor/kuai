@@ -110,6 +110,8 @@ fn lines_of(patch: &[u8]) -> FileDiff {
                     .trim_end_matches('\r')
                     .to_string(),
                 no: no.unwrap_or(0),
+                old: line.old_no.unwrap_or(0),
+                new: line.new_no.unwrap_or(0),
             }
         });
         for line in head.into_iter().chain(body) {

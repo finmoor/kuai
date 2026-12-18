@@ -24,8 +24,8 @@ use crate::links::{LinkAsk, Linker, Links};
 const OUTPUT_LINES: usize = 80;
 /// 一个文件的对比最多给这么多行，段头不算（同电脑版 `MAX_LINES`）
 const DIFF_LINES: usize = 80;
-/// 刚发的话多久还没出现在会话里就不再淡显
-const PENDING: Duration = Duration::from_secs(30);
+/// 刚发的话多久还没出现在会话里就不再淡显（同电脑版 `PENDING_MAX`）
+const PENDING: Duration = Duration::from_secs(5);
 /// 「显示更早的对话」一次读这么多条（同电脑版）
 pub const HISTORY_PAGE: usize = 300;
 
@@ -180,6 +180,11 @@ pub struct DiffLine {
     pub text: String,
     /// 行号：删掉的行是旧文件的，别的是新文件的；不知道是 0
     pub no: u32,
+    /// 旧、新文件里的行号（同电脑版对比的两列）：加的没有旧的、删的没有新的，不知道是 0
+    #[serde(default)]
+    pub old: u32,
+    #[serde(default)]
+    pub new: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -202,6 +207,8 @@ pub fn hunk_line(old: (u32, u32), new: (u32, u32), section: &str, first: bool) -
             kind: DiffKind::Gap,
             text: String::new(),
             no: 0,
+            old: 0,
+            new: 0,
         });
     }
     let mut text = format!("@@ -{},{} +{},{} @@", old.0, old.1, new.0, new.1);
@@ -213,6 +220,8 @@ pub fn hunk_line(old: (u32, u32), new: (u32, u32), section: &str, first: bool) -
         kind: DiffKind::Hunk,
         text,
         no: 0,
+        old: 0,
+        new: 0,
     })
 }
 
@@ -1149,7 +1158,7 @@ fn file_view(path: &str, op: EditOp, hunks: &[Hunk], added: u32, removed: u32) -
     let mut lines = Vec::new();
     // 内容行（段头、间隔不算）：一共几行、给了几行
     let (mut total, mut shown) = (0usize, 0usize);
-    for (index, hunk) in hunks.iter().enumerate() {
+    for hunk in hunks {
         let parsed: Vec<(DiffKind, &str)> = hunk
             .lines
             .iter()
@@ -1160,38 +1169,42 @@ fn file_view(path: &str, op: EditOp, hunks: &[Hunk], added: u32, removed: u32) -
                 None => (DiffKind::Context, ""),
             })
             .collect();
-        let count = |skip: DiffKind| parsed.iter().filter(|(kind, _)| *kind != skip).count() as u32;
         // 不知道从第几行起的（0）不编行号
         let known = hunk.old_start > 0 || hunk.new_start > 0;
         let (mut old_no, mut new_no) = (hunk.old_start as u32, hunk.new_start as u32);
-        let head = hunk_line(
-            (hunk.old_start as u32, count(DiffKind::Add)),
-            (hunk.new_start as u32, count(DiffKind::Remove)),
-            "",
-            index == 0,
-        );
+        // 段头同电脑版：「@@ -旧 +新 @@」，整份新写的（旧文件从第 0 行起）不要
+        let head = (hunk.old_start > 0).then(|| DiffLine {
+            kind: DiffKind::Hunk,
+            text: format!("@@ -{} +{} @@", hunk.old_start, hunk.new_start),
+            no: 0,
+            old: 0,
+            new: 0,
+        });
         for line in head
             .into_iter()
             .chain(parsed.into_iter().map(|(kind, text)| {
-                let no = match kind {
+                let (old, new) = match kind {
                     DiffKind::Remove => {
                         old_no += 1;
-                        old_no - 1
+                        (old_no - 1, 0)
                     }
                     DiffKind::Add => {
                         new_no += 1;
-                        new_no - 1
+                        (0, new_no - 1)
                     }
                     _ => {
                         old_no += 1;
                         new_no += 1;
-                        new_no - 1
+                        (old_no - 1, new_no - 1)
                     }
                 };
+                let no = if kind == DiffKind::Remove { old } else { new };
                 DiffLine {
                     kind,
                     text: text.to_string(),
                     no: if known { no } else { 0 },
+                    old: if known { old } else { 0 },
+                    new: if known { new } else { 0 },
                 }
             }))
         {
@@ -1903,22 +1916,22 @@ mod tests {
             },
         ];
         let view = file_view("/w/a.py", EditOp::Update, &hunks, 2, 2);
-        let got: Vec<(DiffKind, &str, u32)> = view
+        let got: Vec<(DiffKind, &str, u32, u32)> = view
             .lines
             .iter()
-            .map(|line| (line.kind, line.text.as_str(), line.no))
+            .map(|line| (line.kind, line.text.as_str(), line.old, line.new))
             .collect();
+        // 同电脑版：段头只写起始行，不知道起始行的段不要段头、不编号
         assert_eq!(
             got,
             [
-                (DiffKind::Hunk, "@@ -88,3 +88,4 @@", 0),
-                (DiffKind::Context, "a", 88),
-                (DiffKind::Remove, "b", 89),
-                (DiffKind::Add, "c", 89),
-                (DiffKind::Add, "d", 90),
-                (DiffKind::Context, "e", 91),
-                (DiffKind::Gap, "", 0),
-                (DiffKind::Remove, "x", 0),
+                (DiffKind::Hunk, "@@ -88 +88 @@", 0, 0),
+                (DiffKind::Context, "a", 88, 88),
+                (DiffKind::Remove, "b", 89, 0),
+                (DiffKind::Add, "c", 0, 89),
+                (DiffKind::Add, "d", 0, 90),
+                (DiffKind::Context, "e", 90, 91),
+                (DiffKind::Remove, "x", 0, 0),
             ]
         );
         assert_eq!(view.more, 0);
