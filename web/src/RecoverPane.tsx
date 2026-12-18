@@ -145,7 +145,7 @@ export function RecoverPane(props: { repo: string }) {
   };
   const from = (one: Step) => (one.from === "kuai" ? "Kuai" : one.from === "terminal" ? t("终端") : "");
   return (
-    <div class={`rc ${step && narrow.value ? "has-step" : ""}`}>
+    <div class={`rcpane ${step && narrow.value ? "has-step" : ""}`}>
       <div class="rc-bar">
         <b>{t("找回提交")}</b>
         <span class="rc-intro">{t("HEAD 和分支的变动记录（reflog），含终端操作")}</span>

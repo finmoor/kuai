@@ -491,7 +491,7 @@ input.field.mono { font-family: var(--mono); }
 }
 
 /* 找回提交 */
-.rc { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 0 12px 12px 8px; }
+.rcpane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 0 12px 12px 8px; }
 .rc-bar { display: flex; align-items: center; gap: 10px; padding: 2px 0 8px 6px; font-size: 13px; flex: none; }
 .rc-bar b { font-weight: 600; flex: none; }
 .rc-intro { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mute); font-size: 12.5px; }
@@ -522,11 +522,11 @@ input.field.mono { font-family: var(--mono); }
 .rc-banner .rc-bi { width: 15px; height: 15px; flex: none; color: var(--mute); }
 .rc-banner.off .rc-bi { color: var(--warn); }
 .rc-explain { flex: 1; min-width: 0; line-height: 1.45; }
-.rc .hfoot { margin-top: 6px; gap: 10px; }
-.rc .hfoot .bad { color: var(--del); }
-.rc .hdet { flex: 1 1 0; }
+.rcpane .hfoot { margin-top: 6px; gap: 10px; }
+.rcpane .hfoot .bad { color: var(--del); }
+.rcpane .hdet { flex: 1 1 0; }
 @media (max-width: 760px) {
-  .rc { padding: 0; }
+  .rcpane { padding: 0; }
   .rc-bar { flex-wrap: wrap; padding: 6px 10px; }
   .rc-intro { display: none; }
   .rc-find { flex: 1 1 100%; }
@@ -534,7 +534,7 @@ input.field.mono { font-family: var(--mono); }
   .rc-tm { width: 74px; }
   .rc-op { width: 72px; }
   .rc-row { height: 40px; font-size: 14px; }
-  .rc.has-step .rc-bar, .rc.has-step .rc-head, .rc.has-step .rc-list, .rc.has-step .hfoot { display: none; }
+  .rcpane.has-step .rc-bar, .rcpane.has-step .rc-head, .rcpane.has-step .rc-list, .rcpane.has-step .hfoot { display: none; }
   .rc-banner { flex-wrap: wrap; margin: 6px 8px 0; }
   .rc-explain { flex-basis: calc(100% - 80px); }
 }

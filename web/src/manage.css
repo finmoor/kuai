@@ -74,8 +74,6 @@
 
 /* 仓库列表（repo_rows.rs）：卡片内边距 4、圆角 10；母仓库行至少 46 高、左 6 右 8、隔 10、圆角 6；子仓库行 38 高、左 8，
    挂在左缩 33、内缩 8、左边一条竖线的组里；分支 130（窄 100）、改动 72 靠右；已打开 52、终端 60；悬停的按钮每个 26 */
-.mlist { padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--side); }
-.mlist .mnone { padding: 14px 10px; font-size: 14px; color: var(--mute); }
 .mrow { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 0 8px 0 6px; border-radius: 6px; cursor: pointer; font-size: 14px; }
 .mrow:hover { background: var(--hover); }
 .mrow.msub { min-height: 38px; padding-left: 8px; }
@@ -512,8 +510,7 @@ button.mexp:hover { background: var(--m-second); }
 .cfadv > :not(summary), .cform .cfadv > .dfield { margin-top: 12px; }
 .cfadv .chk { display: flex; align-items: center; gap: 8px; }
 .cfroute { margin: 0; font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
-.cform .dbtns.left, .cside .dbtns.left { justify-content: flex-start; margin-top: 4px; flex-wrap: wrap; }
-.cside { display: flex; flex-direction: column; gap: 12px; position: sticky; top: 0; }
+.cform .dbtns.left { justify-content: flex-start; margin-top: 4px; flex-wrap: wrap; }
 .cstate { display: flex; align-items: center; gap: 8px; }
 .cdot { width: 8px; height: 8px; border-radius: 50%; background: var(--mute); flex: none; }
 .cdot.ok { background: var(--ok); } .cdot.bad { background: var(--del); } .cdot.wait { background: var(--warn); } .cdot.off { background: var(--line2); }
@@ -530,7 +527,7 @@ button.mexp:hover { background: var(--m-second); }
 .ctrow.ok .ctstate { color: var(--ok); } .ctrow.bad .ctstate { color: var(--del); } .ctrow.note .ctstate { color: var(--warn); }
 .cttext { display: flex; flex-direction: column; gap: 4px; min-width: 0; word-break: break-word; }
 .cttext small { color: var(--mute); font-size: 12px; }
-@media (max-width: 760px) { .cgrid { grid-template-columns: minmax(0, 1fr); } .cside { position: static; } .ctrow { grid-template-columns: minmax(0, 1fr) auto; } .ctrow .cttext { grid-column: 1 / -1; } }
+@media (max-width: 760px) { .cgrid { grid-template-columns: minmax(0, 1fr); } .ctrow { grid-template-columns: minmax(0, 1fr) auto; } .ctrow .cttext { grid-column: 1 / -1; } }
 
 /* 手机（同电脑版「设置 → 手机」） */
 .mphones { max-width: 760px; }
