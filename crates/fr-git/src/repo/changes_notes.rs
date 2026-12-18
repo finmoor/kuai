@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use fr_core::i18n::tr;
+use fr_core::notes::relocate;
 use fr_core::patch::LineKind;
 use fr_core::tf;
 use fr_term::term_board::{BoardHandle, Row as TermRow, TermId};
@@ -104,36 +105,6 @@ fn line_text(diff: &StageDiff, ix: usize) -> Option<String> {
             .trim_end()
             .to_string(),
     )
-}
-
-/// 批注写下时那一行的内容和现在对不上了（前面插了、删了行）：在这份改动里找内容一样的那一行，只有
-/// 一处就挪过去（整段一起挪），找不到或者不止一处就当找不到它那一行（不画，免得挂到别的代码上）。
-fn relocate(note: &mut Note, keys: &[Option<(u32, bool)>], texts: &[Option<String>]) {
-    let Some(anchor) = note.anchor.as_deref() else {
-        return;
-    };
-    let anchor = anchor.trim_end();
-    let here = (keys.iter().zip(texts))
-        .find(|(key, _)| **key == Some((note.end, note.removed)))
-        .and_then(|(_, text)| text.as_deref());
-    if here == Some(anchor) {
-        return;
-    }
-    let mut same = (keys.iter().zip(texts))
-        .filter(|(key, text)| {
-            key.is_some_and(|(_, removed)| removed == note.removed)
-                && text.as_deref() == Some(anchor)
-        })
-        .filter_map(|(key, _)| key.map(|(line, _)| line));
-    match (same.next(), same.next()) {
-        (Some(end), None) => {
-            let span = note.end - note.line;
-            note.end = end;
-            note.line = end.saturating_sub(span);
-        }
-        // 没有这样的行，或者不止一处：放到一个找不到的行上
-        _ => note.end = u32::MAX,
-    }
 }
 
 /// 这份改动能不能写、画批注：上下排着看（并排时插不进去）；已暂存的那一份只在文件没有未暂存的改动
@@ -1041,7 +1012,7 @@ fn notes_tray(
 mod tests {
     use fr_ui::notes::Note;
 
-    use super::{CARD_LINES, Slot, layout, relocate, shown_row, wrap};
+    use super::{CARD_LINES, Slot, layout, shown_row, wrap};
     use gpui_kit::SharedString;
 
     fn note(id: u64, line: u32, end: u32, removed: bool) -> (Note, Vec<SharedString>) {
@@ -1125,39 +1096,5 @@ mod tests {
         let lines = wrap(&long, 30., 10.);
         assert_eq!(lines.len(), CARD_LINES);
         assert!(lines.last().unwrap().ends_with('…'));
-    }
-
-    #[test]
-    fn 前面插了行以后批注按内容找回它那一行() {
-        let keys = [None, Some((1, false)), Some((2, false)), Some((3, false))];
-        let texts = [
-            None,
-            Some("let a = 1;".to_string()),
-            Some("let port = 8080;".to_string()),
-            Some("let b = 2;".to_string()),
-        ];
-        let (mut note, _) = note(1, 1, 1, false);
-        note.anchor = Some("let port = 8080;".into());
-        // 写的时候在第 1 行，前面插了一行以后到了第 2 行
-        relocate(&mut note, &keys, &texts);
-        assert_eq!((note.line, note.end), (2, 2));
-        // 对得上的不动
-        relocate(&mut note, &keys, &texts);
-        assert_eq!((note.line, note.end), (2, 2));
-        // 那一行没了：不画
-        let (mut gone, _) = note_with(1, 3, "删掉的那行");
-        relocate(&mut gone, &keys, &texts);
-        assert_eq!(gone.end, u32::MAX);
-        // 一样的内容不止一处：认不准，不画
-        let dup = [None, Some("x".to_string()), Some("x".to_string()), None];
-        let (mut twice, _) = note_with(1, 3, "x");
-        relocate(&mut twice, &keys, &dup);
-        assert_eq!(twice.end, u32::MAX);
-    }
-
-    fn note_with(id: u64, line: u32, anchor: &str) -> (Note, Vec<SharedString>) {
-        let (mut note, lines) = note(id, line, line, false);
-        note.anchor = Some(anchor.into());
-        (note, lines)
     }
 }

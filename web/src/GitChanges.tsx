@@ -1177,6 +1177,8 @@ function FileDiff(props: {
             }
             onPicked={props.setPicked}
             find={find.marks}
+            // 批注：已暂存的那份只在文件没有未暂存的改动时能写（不然行号和工作区对不上，同电脑版）
+            notes={pick.area === "unstaged" || !list.unstaged.some((one) => one.path === pick.path)}
           />
         )}
       </div>

@@ -8,6 +8,7 @@ import type { FileView, HunkView, LineView } from "./gitState";
 import { languageOf, paint, type Token } from "./paint";
 import { narrow } from "./state";
 import { canHighlight, useFindMarks, type FindMarks } from "./GitFind";
+import { lineKey, NotesAfter, startNote, useFileNotes, type Note } from "./gitNotes";
 
 /** 一份改动一次最多画这么多行，再多的点「显示全部」。 */
 const MAX_ROWS = 3000;
@@ -137,12 +138,16 @@ export function DiffBody(props: {
   find?: FindMarks;
   /** 几个文件叠着显示时，这个文件的第一行在全部行里排第几（搜索的行号接着算） */
   base?: number;
+  /** 能写批注（本地修改里上下排着看时） */
+  notes?: boolean;
 }) {
   const { file, area, actions, find } = props;
   const editable = !!area && !!actions && file.editable;
   const [picked, setPicked] = useState<Set<LineKey>>(new Set());
   const [all, setAll] = useState(false);
   const painted = usePaint(file);
+  const noteOn = !!props.notes && !props.split;
+  const fileNotes = useFileNotes(file, noteOn);
   const anchor = useRef<number | null>(null);
   const dragging = useRef(false);
   // 各行排成一列（选一段用）
@@ -202,6 +207,20 @@ export function DiffBody(props: {
     // 拦了按下（拖着选不选中文字），焦点不会自己过来：交给改动卡片（Ctrl+F 在改动里搜）
     (event.currentTarget as HTMLElement | null)?.closest<HTMLElement>(".dcard")?.focus({ preventScroll: true });
   };
+  // 行边的「添加批注」：点的那行在选中的里面就批注选中的那一段（同一边的），不然只批注这一行
+  const note = (index: number) => {
+    const at = flat[index];
+    const key = lineKey(at.line);
+    if (!key) return;
+    const inPicked = picked.has(`${at.h}:${at.l}` as LineKey);
+    const span = (inPicked ? flat.filter((row) => picked.has(`${row.h}:${row.l}` as LineKey)) : [at])
+      .map((row) => ({ key: lineKey(row.line), text: row.line.t }))
+      .filter((row): row is { key: [number, boolean]; text: string } => !!row.key && row.key[1] === key[1]);
+    const last = span.reduce((a, b) => (b.key[0] > a.key[0] ? b : a));
+    const first = span.reduce((a, b) => (b.key[0] < a.key[0] ? b : a));
+    startNote(file.path, first.key, last.key, last.text);
+    setPicked(new Set());
+  };
   const drag = (index: number) => {
     if (!dragging.current || anchor.current === null) return;
     setPicked(new Set(range(anchor.current, index)));
@@ -251,6 +270,7 @@ export function DiffBody(props: {
         hitRows={hitRows}
         hitRow={hitRow}
         base={base}
+        notes={noteOn ? { path: file.path, list: fileNotes, add: note } : undefined}
       />,
     );
   }
@@ -295,21 +315,37 @@ function Hunk(props: {
   hitRows?: Set<number>;
   hitRow?: number;
   base: number;
+  notes?: { path: string; list: Note[]; add: (index: number) => void };
 }) {
-  const { hunk, h, rows, first, picked, editable, area, actions } = props;
+  const { hunk, h, rows, first, picked, editable, area, actions, notes } = props;
   const row = (line: LineView, l: number, side?: "old" | "new") => {
     const key = `${h}:${l}` as LineKey;
     const kind = line.k === "+" ? "ad" : line.k === "-" ? "rm" : "";
     const i = props.base + first + l;
     const hit = props.hitRow === i ? "fnow" : props.hitRows?.has(i) ? "fhit" : "";
-    return (
+    const nk = notes ? lineKey(line) : null;
+    const noted = nk && notes!.list.some((note) => !!note.removed === nk[1] && note.line <= nk[0] && nk[0] <= note.end);
+    const body = (
       <div
         key={`${side ?? ""}${l}`}
         data-i={i}
-        class={`l ${kind} ${picked.has(key) ? "pick" : ""} ${editable ? "can" : ""} ${hit}`}
+        class={`l ${kind} ${picked.has(key) ? "pick" : ""} ${editable ? "can" : ""} ${hit} ${noted ? "noted" : ""}`}
         onMouseDown={(event) => props.press(first + l, event)}
         onMouseEnter={() => props.drag(first + l)}
       >
+        {nk && (
+          <button
+            class="nadd"
+            title={t("添加批注")}
+            onMouseDown={(event) => {
+              event.stopPropagation();
+              event.preventDefault();
+              notes!.add(first + l);
+            }}
+          >
+            <Icon name="plus" />
+          </button>
+        )}
         {side !== "new" && <span class="n">{line.o ?? ""}</span>}
         {side !== "old" && <span class="n">{line.n ?? ""}</span>}
         <span class="s">{line.k === "+" ? "+" : line.k === "-" ? "−" : ""}</span>
@@ -318,6 +354,15 @@ function Hunk(props: {
           {line.nonl && <i class="nonl" title={t("文件末尾没有换行")} />}
         </span>
       </div>
+    );
+    // 在这一行结束的批注、正在写的那一条，排在这一行下面
+    return nk ? (
+      <>
+        {body}
+        <NotesAfter path={notes!.path} key_={nk} notes={notes!.list} />
+      </>
+    ) : (
+      body
     );
   };
   return (

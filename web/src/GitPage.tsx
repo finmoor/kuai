@@ -6,6 +6,7 @@ import { useEffect, useState } from "preact/hooks";
 import { ChangesPane, OpBanner } from "./GitChanges";
 import { ActivityDialog } from "./ActivityDialog";
 import { OutputPanel } from "./GitOutput";
+import { NotesChip } from "./gitNotes";
 import { activityOpen, lastPush, outputOpen, runningIn } from "./gitActivity";
 import { branchWebItems, remoteBranchWebItems, webMenu } from "./gitWeb";
 import { HistoryPane, scopeItems } from "./GitLog";
@@ -948,6 +949,7 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
           )}
         </span>
       )}
+      <NotesChip path={props.path} />
       <Split
         icon="dn"
         text={t("获取")}

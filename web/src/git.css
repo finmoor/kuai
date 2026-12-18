@@ -864,3 +864,45 @@ input.field.mono { font-family: var(--mono); }
 /* 提交详情外面一层：分隔条调它多高 */
 .hdetw { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
 .hdetw:empty { display: none; }
+/* 批注（同电脑版 changes_notes）：行边的加号、被批注的行、卡片，顶栏的「批注 N」和清单 */
+.dlines .l { position: relative; }
+.dlines .l .nadd { position: absolute; left: 4px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; display: none; place-items: center; padding: 0; border: 0; border-radius: 4px; background: var(--acc); color: #fff; cursor: pointer; z-index: 2; }
+.dlines .l .nadd svg { width: 11px; height: 11px; }
+.dlines .l:hover .nadd { display: grid; }
+.dlines .l.noted > .n:first-of-type { box-shadow: inset 2px 0 0 var(--acc); }
+.notes-at { padding: 6px 12px 8px 64px; display: flex; flex-direction: column; gap: 6px; }
+.ncard { max-width: 640px; border: 1px solid var(--acc); border-radius: 8px; background: var(--card); padding: 8px 10px; font: 13px/1.5 var(--ui); }
+.ncard .nhd { display: flex; align-items: center; gap: 6px; color: var(--mute); font-size: 12px; }
+.ncard .nhd svg { width: 13px; height: 13px; color: var(--acc); }
+.ncard .nhd .sp { flex: 1; }
+.ncard .nhd .ib { width: 22px; height: 22px; opacity: 0; }
+.ncard:hover .nhd .ib { opacity: 1; }
+.ncard .ntx { margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); }
+.ncard.edit textarea { display: block; width: 100%; min-height: 60px; margin-top: 4px; resize: vertical; border: 0; outline: 0; background: none; color: var(--fg); font: 13px/1.5 var(--ui); padding: 0; }
+.ncard .nft { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+.nchip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; margin-right: 6px; border: 1px solid var(--acc); border-radius: 13px; background: color-mix(in srgb, var(--acc) 12%, transparent); color: var(--acc); font-size: 13px; white-space: nowrap; cursor: pointer; }
+.nchip:hover, .nchip.on { background: color-mix(in srgb, var(--acc) 20%, transparent); }
+.nchip svg { width: 14px; height: 14px; }
+.pop.ntray { width: 380px; padding: 10px 0; }
+.ntray .nt-hd { display: flex; align-items: center; gap: 8px; padding: 0 12px 10px; border-bottom: 1px solid var(--line); font-weight: 600; font-size: 13.5px; }
+.ntray .nt-hd svg { width: 15px; height: 15px; }
+.ntray .nt-list { max-height: 320px; overflow-y: auto; }
+.ntray .nt-item { display: flex; align-items: flex-start; gap: 8px; padding: 7px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.ntray .nt-item:hover { background: var(--hover); }
+.ntray .nt-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ntray .nt-place { font: 12px var(--mono); color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ntray .nt-text { font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.ntray .nt-item .ib { opacity: 0; width: 24px; height: 24px; flex: none; }
+.ntray .nt-item:hover .ib { opacity: 1; }
+.ntray .nt-to { padding: 8px 6px 0; display: flex; flex-direction: column; gap: 2px; }
+.ntray .nt-cap { padding: 0 6px; font-size: 12px; color: var(--mute); }
+.ntray .nt-target { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 6px; border: 0; border-radius: 6px; background: none; color: var(--fg); font-size: 13px; text-align: left; cursor: pointer; }
+.ntray .nt-target:hover { background: var(--hover); }
+.ntray .nt-target.on { background: var(--sel); }
+.ntray .nt-target svg { width: 14px; height: 14px; flex: none; }
+.ntray .nt-target .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ntray .nt-target .mu { flex: none; font-size: 12px; color: var(--mute); }
+.ntray .nt-none { padding: 4px 6px; font-size: 13px; color: var(--mute); }
+.ntray .nt-ft { display: flex; align-items: center; gap: 8px; padding: 10px 12px 0; }
+.ntray .nt-ft .sp { flex: 1; }
+.ntray .nt-ft .btn svg { width: 14px; height: 14px; }
