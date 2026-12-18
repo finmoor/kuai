@@ -47,6 +47,7 @@ pub const API: u32 = 1;
 ///   （[`TermInfo::no_sleep`]、`session.set` 的 `no_sleep`）、归档「继续」接上了才删归档
 ///   （[`TermOpen::archive`]）
 /// - `term_wake`：不带输入地恢复休眠的终端（`term.wake`）
+/// - `sleep_now`：马上休眠 AI 会话（`session.sleep`，终端和对话会话都行），休眠不了时回原因
 /// - `term_argv`：新开终端时给程序和参数（[`TermOpen::argv`]），kuaid 按终端开的 shell 加引号拼成一行
 /// - `chat_unqueue`：撤回对话里还排着、没交给程序的一句（`chat.unqueue`、[`crate::agent::Queued::sent`]）
 /// - `chat_recover`：对话出了问题怎么办：强制结束（`chat.kill`）、压缩（`chat.compact`）、重新发送出错的
@@ -73,6 +74,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_HOOKS,
     CAP_TERM_SLEEP,
     CAP_TERM_WAKE,
+    CAP_SLEEP_NOW,
     CAP_TERM_ARGV,
     CAP_CHAT_UNQUEUE,
     CAP_CHAT_RECOVER,
@@ -136,6 +138,9 @@ pub const CAP_TERM_SLEEP: &str = "term_sleep";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_TERM_WAKE: &str = "term_wake";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_SLEEP_NOW: &str = "sleep_now";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_TERM_ARGV: &str = "term_argv";
@@ -307,6 +312,9 @@ pub mod method {
     pub const SESSION_CLOSE: &str = "session.close";
     pub const SESSION_ARCHIVE: &str = "session.archive";
     pub const SESSION_SET: &str = "session.set";
+    /// 马上休眠 AI 会话（`{ "id" }`，能力 `sleep_now`）：AI 在工作、等确认，输入区有没发的字，下面有命令在
+    /// 跑时不休眠，回 `conflict` 和原因
+    pub const SESSION_SLEEP: &str = "session.sleep";
     pub const SESSION_DIR: &str = "session.dir";
     /// 会话里写过、提到的文件和网址（[`crate::mentions::MentionsAsk`]，回 [`crate::mentions::Mentions`]）
     pub const SESSION_MENTIONS: &str = "session.mentions";

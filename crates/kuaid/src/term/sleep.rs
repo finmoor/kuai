@@ -40,6 +40,9 @@ pub enum Sleep {
     Idle(Duration),
     /// 程序已经没了（电脑重启、托管进程被结束）：存不下也留在内存里，常驻进程停下、升级交接前再存
     Gone,
+    /// 用户叫它马上休眠（右键「休眠」、`kuai session sleep`）：同闲置的先存进盘、存不下不休眠，但不看
+    /// 闲了多久、有没有人接着
+    Now,
 }
 
 /// 恢复要用的（和画面一起存进盘）。
@@ -307,12 +310,14 @@ impl Registry {
     /// 让会话 `live` 休眠：照它现在的画面换成一个没有进程的会话（编号不变），接着的客户端搬过去，结束
     /// 它里面的程序。`how` 见 [`Sleep`]。没休眠（已经不在登记表里、闲置休眠存不下或又有人用了）是 None。
     pub fn put_to_sleep(&self, live: &Session, plan: Plan, how: Sleep) -> Option<Arc<Session>> {
-        // 闲置休眠先存进盘：存不下就不结束程序，不然常驻进程重启以后接不回来
+        // 闲置休眠、马上休眠先存进盘：存不下就不结束程序，不然常驻进程重启以后接不回来
         let mut stored = None;
-        if let Sleep::Idle(after) = how {
+        if matches!(how, Sleep::Idle(_) | Sleep::Now) {
             let first = {
                 let mut state = live.state.locked();
-                if !idle_for(&mut state, after) {
+                if let Sleep::Idle(after) = how
+                    && !idle_for(&mut state, after)
+                {
                     return None;
                 }
                 snapshot_of(live, &mut state)
@@ -982,6 +987,30 @@ mod tests {
         assert!(again.close(&live.id));
         assert!(!dir.join(format!("{}.json", live.id)).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 马上休眠_有人接着也休眠_存不下不休眠() {
+        let (registry, fakes, live, mut inbox) = opened();
+        let base = std::env::temp_dir().join(format!("kuaid-sleep-now-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        // 存不下：不休眠，程序接着跑
+        let blocked = base.join("asleep");
+        std::fs::write(&blocked, b"").unwrap();
+        registry.set_sleep_dir(blocked);
+        assert!(registry.put_to_sleep(&live, plan(), Sleep::Now).is_none());
+        assert!(!*fakes.locked()[0].killed.locked(), "程序还在");
+        // 客户端 1 接着、刚干过活：照样休眠，客户端搬到休眠的那个上
+        let dir = base.join("ok");
+        registry.set_sleep_dir(dir.clone());
+        let dormant = registry.put_to_sleep(&live, plan(), Sleep::Now).unwrap();
+        assert!(*fakes.locked()[0].killed.locked(), "程序结束了");
+        assert!(dir.join(format!("{}.json", live.id)).exists(), "存进了盘");
+        let (_, dump) = inbox.next();
+        assert_eq!(first_line(&dump), "hello");
+        assert!(Arc::ptr_eq(&registry.get(&live.id).unwrap(), &dormant));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

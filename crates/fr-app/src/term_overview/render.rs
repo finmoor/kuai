@@ -412,8 +412,7 @@ impl TermOverview {
         let more = match &shown {
             Some(row) => {
                 let pinned = self.pinned_term(&row.slot(), cx);
-                let repo = self.app.read(cx).repo_name(&row.entry);
-                fr_ui::ui::more_tools("hub-more", term_menu(view, row.slot(), pinned, repo))
+                fr_ui::ui::more_tools("hub-more", term_menu(view, row.slot(), pinned))
                     .into_any_element()
             }
             None => {

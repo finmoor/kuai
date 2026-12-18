@@ -638,6 +638,67 @@ async fn 新建会话开在新工作树_结束时问删不删_删了分支还在
 }
 
 #[gpui_kit::test]
+async fn 会话右键菜单_按组排_不列管仓库的项_普通终端没有休眠(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "menu");
+    let mut settings = Ui::settings();
+    // 命令提示符、sh 不把输入记进历史文件
+    settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    let mut view = HostView::default();
+    view.form.preset = Some(String::new());
+    view.form.terminal = true;
+    settings.host_views.insert(LOCAL.to_string(), view);
+    let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.terminal_in_active(window, cx))
+    });
+    new_terminal(&ui, handle, "overview-new-repo", cx).await;
+    let row = in_window(cx, handle, |window, _| side_row(window, "hub-term"));
+    let row = row.expect("左栏里没有会话");
+    in_window(cx, handle, |window, cx| {
+        window.right_click(("hub-term", row), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "menu-rename"))
+        .await;
+    // 菜单里的字，照画的先后
+    let (labels, all) = in_window(cx, handle, |window, _| {
+        let labels: Vec<String> = (window.elements().iter())
+            .filter(|element| element.visible())
+            .filter_map(|element| element.label().map(|label| label.to_string()))
+            .collect();
+        (labels, dump(window))
+    });
+    let at = |text: &str| labels.iter().position(|label| label == text);
+    let order = [
+        "打开仓库",
+        "固定",
+        "发送图片或文件…",
+        "设为定时任务…",
+        "重启",
+        "归档",
+        "结束并删除",
+    ];
+    let places: Vec<Option<usize>> = order.iter().map(|text| at(text)).collect();
+    assert!(places.iter().all(Option::is_some), "{places:?}\n{all}");
+    assert!(
+        places.windows(2).all(|pair| pair[0] < pair[1]),
+        "{places:?}"
+    );
+    // 管仓库的在仓库那一行；普通终端没有休眠这一组
+    for gone in ["打开工作区", "添加到工作区", "休眠", "不自动休眠"] {
+        assert!(at(gone).is_none(), "{gone}\n{all}");
+    }
+    assert!(
+        !labels.iter().any(|label| label.contains("新建终端")),
+        "{labels:?}"
+    );
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
 async fn 归档的会话不占左栏_在归档页里查看_后退_右键查看归档_删除(
     cx: &mut TestAppContext,
 ) {
@@ -981,6 +1042,25 @@ async fn 休眠的全屏_claude_code_会话页和并排的每一格都盖上它�
         wanted.read(cx).shown_covers(cx) == [true, true]
     })
     .await;
+
+    // 右键休眠的会话：休眠那一组是「继续」「不自动休眠」，没有「休眠」（不点「继续」：会起真的程序）
+    let row = in_window(cx, handle, |window, _| side_row(window, "hub-term"));
+    in_window(cx, handle, |window, cx| {
+        window.right_click(("hub-term", row.expect("左栏里没有会话")), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "menu-rename"))
+        .await;
+    let labels: Vec<String> = in_window(cx, handle, |window, _| {
+        (window.elements().iter())
+            .filter(|element| element.visible())
+            .filter_map(|element| element.label().map(|label| label.to_string()))
+            .collect()
+    });
+    let has = |text: &str| labels.iter().any(|label| label == text);
+    assert!(
+        has("继续") && has("不自动休眠") && !has("休眠"),
+        "{labels:?}"
+    );
     ui.finish(cx);
 }
 

@@ -1136,6 +1136,55 @@ impl TermBoard {
         .detach();
     }
 
+    /// 会话菜单里休眠那一组列哪几项（见 [`fr_core::session_state::sleep_items`]）。没连着那台主机时一项都没有。
+    pub fn sleep_items(&self, id: &TermId) -> fr_core::session_state::SleepItems {
+        let conn = self.conn(&id.machine);
+        let listed = (self.lists.get(&id.machine))
+            .and_then(|list| list.iter().find(|listed| listed.info.term == id.term));
+        match (conn, listed) {
+            (Some(conn), Some(listed)) => {
+                fr_core::session_state::sleep_items(&listed.info, |cap| conn.can(cap))
+            }
+            _ => Default::default(),
+        }
+    }
+
+    /// 马上休眠：交给 kuaid（AI 在工作、等确认这些休眠不了时，通知里写原因）。
+    pub fn sleep_now(&mut self, id: &TermId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(conn) = self.conn(&id.machine) else {
+            return;
+        };
+        let call = conn.session_sleep(&id.term);
+        cx.spawn_in(window, async move |this, cx| {
+            if let Err(err) = call.await {
+                let text = format!("{err:#}");
+                this.update_in(cx, |_, window, cx| {
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// 恢复休眠的终端（不带输入）。
+    pub fn wake(&mut self, id: &TermId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(conn) = self.conn(&id.machine) else {
+            return;
+        };
+        let call = conn.term_wake(&id.term);
+        cx.spawn_in(window, async move |this, cx| {
+            if let Err(err) = call.await {
+                let text = tf!("恢复失败：{why}", why = format!("{err:#}"));
+                this.update_in(cx, |_, window, cx| {
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     /// 会话不自动休眠（`on`）或者恢复默认：交给 kuaid 记，这边先改上。改不了说一声，先改的改回去。
     pub fn set_no_sleep(
         &mut self,

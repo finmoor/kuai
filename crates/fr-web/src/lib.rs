@@ -1019,9 +1019,10 @@ impl Host {
         self.board.root_of(id)
     }
 
-    /// 会话的「⋯」里有什么。`sleeps`：主机有能力 `term_sleep`。
-    pub fn session_actions(&self, id: &str, sleeps: bool) -> Option<String> {
-        start::session_actions(&self.board, id, sleeps).map(|actions| json(&actions))
+    /// 会话的「⋯」里有什么。`caps`：主机的能力（握手回的）。
+    pub fn session_actions(&self, id: &str, caps: Vec<String>) -> Option<String> {
+        start::session_actions(&self.board, id, |cap| caps.iter().any(|one| one == cap))
+            .map(|actions| json(&actions))
     }
 
     /// 新建页的选项：预设、仓库、工作区。

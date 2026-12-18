@@ -52,7 +52,7 @@ use fr_chat::chat::{ChatEvent, ChatView};
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_term::term_board::{
-    GroupKey, Program, RepoGroup, Row, Shown, TermBoard, TermId, TermState, free_number,
+    GroupKey, RepoGroup, Row, Shown, TermBoard, TermId, TermState, free_number,
 };
 use fr_term::term_split::{self, Handler};
 use fr_term::terminal::{self, LinkBase, TerminalEvent, TerminalView};

@@ -4814,5 +4814,19 @@
   "未找到文件": "File not found",
   "不是主机上的本机地址": "Not a local address on the host",
   "无法监听手机上的端口：{err}": "Cannot listen on a port on the phone: {err}",
-  "端口转发超时": "Port forwarding timed out"
+  "端口转发超时": "Port forwarding timed out",
+  "此会话不能休眠。": "This session can't sleep.",
+  "未识别出可继续的 AI 程序会话，无法休眠。": "Can't sleep: no resumable AI program session was recognized.",
+  "AI 正在等待确认，无法休眠。": "Can't sleep: the AI is waiting for approval.",
+  "AI 正在工作，无法休眠。": "Can't sleep: the AI is working.",
+  "输入区有未发送的文字，无法休眠。": "Can't sleep: there is unsent text in the input box.",
+  "终端中有命令在运行，无法休眠。": "Can't sleep: a command is running in the terminal.",
+  "无法保存终端画面，未休眠。": "Couldn't save the terminal screen; not put to sleep.",
+  "有后台命令在运行，无法休眠。": "Can't sleep: a background command is running.",
+  "已休眠 · 释放 {size}": "Asleep · freed {size}",
+  "会话状态已变化，未休眠。": "The session changed; not put to sleep.",
+  "对话尚未开始，无法休眠。": "Can't sleep: the conversation hasn't started.",
+  "马上休眠 AI 会话：结束程序、留下会话，再输入即恢复": "Put an AI session to sleep now: end the program, keep the session; typing resumes it",
+  "休眠": "Sleep",
+  "程序未在运行，无需休眠。": "The program isn't running; nothing to put to sleep."
 }

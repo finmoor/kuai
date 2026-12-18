@@ -452,6 +452,14 @@ pub(super) fn handle(
             })();
             conn.reply(id, set.map(|()| json!({})));
         }
+        // 马上休眠：要量内存、看进程，放到自己的线程里
+        m::SESSION_SLEEP => match required(&request.params, "id") {
+            Err(err) => conn.reply(id, Err(err)),
+            Ok(session) => {
+                let (conn, shared) = (conn.clone(), shared.clone());
+                spawn(move || conn.reply(id, sleep_session(&shared, &session)));
+            }
+        },
         m::SESSION_GET => {
             let found = required(&request.params, "id")
                 .and_then(|wanted| {

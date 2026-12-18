@@ -1195,6 +1195,12 @@ impl Connection {
         self.session_set(json!({ "id": id, "no_sleep": on }))
     }
 
+    /// 马上休眠 AI 会话（能力 `sleep_now`）：AI 在工作、等确认等休眠不了时，错误里是原因。
+    pub fn session_sleep(&self, id: &str) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::SESSION_SLEEP, json!({ "id": id }), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
     /// 会话不再算从预设开的（程序没起来，只是个 shell）：不叫预设的名字。
     pub fn session_drop_start(&self, id: &str) -> BoxFuture<'static, Result<()>> {
         self.session_set(json!({ "id": id, "start": null }))

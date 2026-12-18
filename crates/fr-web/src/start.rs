@@ -668,32 +668,36 @@ pub fn continue_archive(
 /// 会话的「⋯」里有什么。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SessionActions {
-    /// 跑着 AI 程序（有「不自动休眠」）
-    pub ai: bool,
-    pub no_sleep: bool,
+    /// 「不自动休眠」：列的话勾没勾着（见 [`fr_core::session_state::SleepItems`]）
+    pub no_sleep: Option<bool>,
+    /// 「休眠」
+    pub sleep: bool,
+    /// 「继续」（休眠了的终端）
+    pub wake: bool,
     /// 会话所在的仓库或目录；临时会话是空的
     pub dir: String,
     /// 起的名字（归档时带上）；没起是空的
     pub name: String,
 }
 
-/// `sleeps`：主机会让闲着的 AI 会话休眠（能力 `term_sleep`）。
-pub fn session_actions(board: &Board, session: &str, sleeps: bool) -> Option<SessionActions> {
-    board.info(session).map(|info| SessionActions {
-        // 和电脑版一样：对话会话、跑着 AI 程序的终端、休眠了的
-        ai: sleeps
-            && (info.agent.is_some()
-                || info.slept.is_some()
-                || matches!(
-                    fr_core::session_state::kind_of_info(info),
-                    fr_core::session_state::Kind::Agent(_)
-                )),
-        no_sleep: info.no_sleep,
-        dir: match split_key(&info.key).0 {
-            path if fr_core::protocol::is_session_dir(path) => String::new(),
-            path => path.to_string(),
-        },
-        name: info.name.clone(),
+/// `can`：主机有这个能力。
+pub fn session_actions(
+    board: &Board,
+    session: &str,
+    can: impl Fn(&str) -> bool,
+) -> Option<SessionActions> {
+    board.info(session).map(|info| {
+        let sleep = fr_core::session_state::sleep_items(info, can);
+        SessionActions {
+            no_sleep: sleep.no_sleep,
+            sleep: sleep.sleep,
+            wake: sleep.wake,
+            dir: match split_key(&info.key).0 {
+                path if fr_core::protocol::is_session_dir(path) => String::new(),
+                path => path.to_string(),
+            },
+            name: info.name.clone(),
+        }
     })
 }
 

@@ -2504,25 +2504,73 @@ impl Session {
         let freed = (driver.process().filter(|(_, own)| *own)).and_then(|(pid, _)| {
             crate::term::tree_memory(procs.get_or_insert_with(Procs::take), pid)
         });
+        let span = fr_core::store::sleep_text(minutes);
+        let text = match freed {
+            Some(bytes) => fr_core::tf!(
+                "已休眠 · 闲置 {span} · 释放 {size}",
+                span = span.as_str(),
+                size = fr_core::files::human_size(bytes)
+            ),
+            None => fr_core::tf!("已休眠 · 闲置 {span}", span = span.as_str()),
+        };
+        if !self.put_down(&driver, text, |core| dozy(core, after)) {
+            return false;
+        }
+        crate::daemon::log(&format!("对话会话 {} 闲置 {minutes} 分钟，已休眠", self.id));
+        true
+    }
+
+    /// 马上休眠（右键「休眠」、`kuai session sleep`）：不看闲了多久、有没有人在看，别的同 [`Self::doze`]。
+    /// 已经休眠了的不用做；休眠不了回原因（给人看的一句）。
+    fn sleep_now(self: &Arc<Self>) -> std::result::Result<(), String> {
+        if lock(&self.held).busy {
+            return Err(fr_core::i18n::tr("AI 正在工作，无法休眠。").to_string());
+        }
+        let Some(driver) = lock(&self.driver).clone() else {
+            // 已经休眠了不用做；程序退出了（停着）没什么可释放的
+            return match lock(&self.core).state.info.slept {
+                true => Ok(()),
+                false => Err(fr_core::i18n::tr("程序未在运行，无需休眠。").to_string()),
+            };
+        };
+        restful(&lock(&self.core)).map_err(|why| fr_core::i18n::tr(why).to_string())?;
+        let mut procs = None;
+        if driver.commands_running(&mut procs) {
+            return Err(fr_core::i18n::tr("有后台命令在运行，无法休眠。").to_string());
+        }
+        let freed = (driver.process().filter(|(_, own)| *own)).and_then(|(pid, _)| {
+            crate::term::tree_memory(procs.get_or_insert_with(Procs::take), pid)
+        });
+        let text = match freed {
+            Some(bytes) => fr_core::tf!(
+                "已休眠 · 释放 {size}",
+                size = fr_core::files::human_size(bytes)
+            ),
+            None => fr_core::i18n::tr("已休眠").to_string(),
+        };
+        if !self.put_down(&driver, text, |core| restful(core).is_ok()) {
+            return Err(fr_core::i18n::tr("会话状态已变化，未休眠。").to_string());
+        }
+        crate::daemon::log(&format!("对话会话 {} 已手动休眠", self.id));
+        Ok(())
+    }
+
+    /// 休眠的最后一步：程序还是 `driver`、`still` 还成立（量内存的工夫里说了话、程序退出了就作罢）时
+    /// 结束程序，会话里加一条提示 `text`。休眠了回真。
+    fn put_down(
+        self: &Arc<Self>,
+        driver: &Arc<dyn Driver>,
+        text: String,
+        still: impl Fn(&Core) -> bool,
+    ) -> bool {
         {
             let mut core = lock(&self.core);
             let mut slot = lock(&self.driver);
-            // 量的时候说了话、程序退出了：作罢
-            if !dozy(&core, after) || !(slot.as_ref()).is_some_and(|now| Arc::ptr_eq(now, &driver))
-            {
+            if !still(&core) || !(slot.as_ref()).is_some_and(|now| Arc::ptr_eq(now, driver)) {
                 return false;
             }
             *slot = None;
             drop(slot);
-            let span = fr_core::store::sleep_text(minutes);
-            let text = match freed {
-                Some(bytes) => fr_core::tf!(
-                    "已休眠 · 闲置 {span} · 释放 {size}",
-                    span = span.as_str(),
-                    size = fr_core::files::human_size(bytes)
-                ),
-                None => fr_core::tf!("已休眠 · 闲置 {span}", span = span.as_str()),
-            };
             let now = now_ms();
             core.next_local += 1;
             let item = Item {
@@ -2542,7 +2590,6 @@ impl Session {
             );
         }
         driver.kill();
-        crate::daemon::log(&format!("对话会话 {} 闲置 {minutes} 分钟，已休眠", self.id));
         true
     }
 
@@ -2725,15 +2772,25 @@ impl Session {
 /// 会话闲着够久、能休眠：程序闲着（没在干活、没有要回答的、没有排着的话），说过话、有程序那边的会话号
 /// （接得上），`after` 以内没干过活（从程序这次启动和最近一次干活里晚的那个算起）。
 fn dozy(core: &Core, after: Duration) -> bool {
-    let info = &core.state.info;
     let since = core.last_work.into_iter().chain(core.started).max();
-    core.base == Status::Idle
-        && core.state.asks.is_empty()
-        && info.queued.is_empty()
-        && info.turn.is_none()
-        && !info.session.is_empty()
-        && (core.state.items.iter().rev()).any(|item| matches!(item.body, Body::User { .. }))
-        && since.is_some_and(|at| at.elapsed() >= after)
+    restful(core).is_ok() && since.is_some_and(|at| at.elapsed() >= after)
+}
+
+/// 会话闲着、休眠了接得回来：没在干活、没在等人确认、没有排着的话，程序那边有会话、说过话。不能的回
+/// 原因（[`fr_core::i18n::tr`] 的原文）。
+fn restful(core: &Core) -> std::result::Result<(), &'static str> {
+    let info = &core.state.info;
+    if !core.state.asks.is_empty() {
+        return Err("AI 正在等待确认，无法休眠。");
+    }
+    if core.base != Status::Idle || !info.queued.is_empty() || info.turn.is_some() {
+        return Err("AI 正在工作，无法休眠。");
+    }
+    let talked = (core.state.items.iter().rev()).any(|item| matches!(item.body, Body::User { .. }));
+    if info.session.is_empty() || !talked {
+        return Err("对话尚未开始，无法休眠。");
+    }
+    Ok(())
 }
 
 /// 休眠：多久看一次、设置里的一分钟实际多长。测试设 `FR_KUAID_SLEEP_FAST`：0.3 秒看一次，一分钟算一秒。
@@ -3711,6 +3768,13 @@ impl Agents {
         (sessions.iter())
             .filter(|session| session.doze(after, minutes, &mut procs, keep))
             .count()
+    }
+
+    /// 马上休眠会话 `id`（见 [`Session::sleep_now`]）：`Ok(Err)` 是休眠不了的原因，`Err` 是没有这个会话。
+    pub fn sleep_now(&self, id: &str) -> Result<std::result::Result<(), String>> {
+        let session = lock(&self.0.sessions).get(id).cloned();
+        let session = session.ok_or_else(|| ApiError::not_found(tr("会话已结束")))?;
+        Ok(session.sleep_now())
     }
 
     /// 常驻进程换新版本前：同 [`Self::stop_all`]，干到一半的会话新程序读回来自动继续
