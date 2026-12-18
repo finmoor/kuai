@@ -380,6 +380,10 @@ input { font: inherit; color: inherit; }
 .tb .admin .ax { width: 16px; height: 16px; border-radius: 4px; display: inline-grid; place-items: center; color: var(--mute); flex: none; }
 .tb .admin .ax:hover { background: var(--hover); }
 .tb .admin .ax svg { width: 12px; height: 12px; }
+/* 更新的小牌（同电脑版 title_pill，small 的主色按钮）：齿轮左边 */
+.tb .upill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; margin-right: 6px; border-radius: 6px; font-size: 12px; background: var(--acc); color: var(--acc-fg); white-space: nowrap; flex: none; }
+.tb .upill:hover { background: var(--acc-h); }
+.tb .upill svg { width: 14px; height: 14px; }
 @media (min-width: 761px) { .body.noside > .side { display: none; } }
 /* 窄窗口（同电脑版 NARROW_WIDTH）：主机只留点和箭头，四个页面只留图标（32 宽） */
 @media (max-width: 759.98px) {

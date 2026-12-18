@@ -486,9 +486,10 @@ impl Board {
         std::mem::take(&mut self.dirty)
     }
 
-    /// 在手机上看了这个会话。
+    /// 在手机上、浏览器里看了这个会话（要存：不然刷新以后又成了没看过）。
     pub fn see(&mut self, id: &str) {
         self.seen.insert(id.to_string(), now_ms());
+        self.dirty = true;
     }
 
     /// 列表里列的会话：定时任务的、SSH 页的不列。

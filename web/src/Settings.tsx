@@ -371,7 +371,15 @@ export function SettingsPage(props: { me: Me }) {
   const shown = needle ? all.map((page) => ({ page, groups: matched(page, needle) })).filter((one) => one.groups.length > 0) : [{ page: current(all), groups: current(all).groups }];
   return (
     <div class="setpg">
-      {shown.length === 0 && <div class="empty">{t("没有匹配的内容")}</div>}
+      {/* 同电脑版设置页的空结果：一句标题、一句说明 */}
+      {shown.length === 0 && (
+        <div class="empty">
+          <div class="setnone">
+            <b>{t("没有匹配的设置")}</b>
+            <span>{t("请尝试其他关键词。")}</span>
+          </div>
+        </div>
+      )}
       {shown.map(({ page, groups }) => (
         <div key={page.key} class="setpage">
           <h2>

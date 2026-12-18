@@ -839,3 +839,8 @@ textarea.field::placeholder { color: var(--dim); }
 .wta { display: flex; flex-direction: column; gap: 12px; font-size: 14px; }
 .wta-card { padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; }
 .wta-card .mut { color: var(--mute); }
+/* 设置搜不到：在主区正中 */
+.setpg > .empty { height: 100%; }
+.setnone { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.setnone b { font-size: 14px; font-weight: 600; color: var(--fg); }
+.setnone span { font-size: 13px; color: var(--mute); }

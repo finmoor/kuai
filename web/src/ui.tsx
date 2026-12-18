@@ -245,6 +245,8 @@ export function Sash(props: {
   onChange: (px: number) => void;
   onReset: () => void;
   onBelowMin?: () => void;
+  /** 拖到多少以下算拖到头（`onBelowMin`），默认比最小值少 80 */
+  collapseAt?: number;
 }) {
   const start = (event: PointerEvent) => {
     if (event.button !== 0) return;
@@ -255,7 +257,7 @@ export function Sash(props: {
     const move = (e: PointerEvent) => {
       const delta = at(e) - from;
       const next = base + (props.invert ? -delta : delta);
-      if (props.onBelowMin && next < props.min - 80) {
+      if (props.onBelowMin && next < (props.collapseAt ?? props.min - 80)) {
         stop();
         // 收起：再展开时还是拖之前的宽度（同电脑版）
         props.onChange(base);
