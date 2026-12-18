@@ -54,7 +54,7 @@ import {
 } from "./state";
 import { TasksPage } from "./Tasks";
 import { TermView } from "./Term";
-import { clock, ContextMenu, menu, Modal, Notice } from "./ui";
+import { clock, ContextMenu, menu, Modal, Notice, Sash, useSize } from "./ui";
 
 export function Shell(props: { me: Me }) {
   const at = route.value;
@@ -105,12 +105,13 @@ export function Shell(props: { me: Me }) {
   useEffect(() => {
     if (at.page === "session" && !document.hidden) see(at.id);
   }, [beat, at.page === "session" ? at.id : ""]);
+  const [sideW, setSideW, resetSideW] = useSize("kuai.side.w", 272);
   return (
     <>
       <TitleBar me={props.me} login={login} />
       {(at.page === "git" || at.page === "files") && <RepoTabs at={at} />}
       {/* 窄屏上一次只显示一栏：在首页是列表，别的页是主区 */}
-      <div class={`body ${listing(at) ? "at-list" : "at-main"} ${sideHidden.value ? "noside" : ""}`}>
+      <div class={`body ${listing(at) ? "at-list" : "at-main"} ${sideHidden.value ? "noside" : ""}`} style={{ "--side-w": `${sideW}px` }}>
         {at.page === "git" ? (
           <GitSide at={at} />
         ) : at.page === "files" ? (
@@ -123,6 +124,10 @@ export function Shell(props: { me: Me }) {
           <SettingsSide me={props.me} />
         ) : (
           <Side at={at} />
+        )}
+        {/* 侧栏和主区之间的分隔条：拖着调宽，往左拖到头收起，双击恢复默认（同电脑版） */}
+        {!narrow.value && !sideHidden.value && (
+          <Sash axis="x" value={sideW} min={200} max={560} onChange={setSideW} onReset={resetSideW} onBelowMin={toggleSide} />
         )}
         <div class="col2">
           <Banner />
