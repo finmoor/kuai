@@ -1,4 +1,4 @@
-// 主题：跟随系统、深色、浅色。存在这个浏览器里。
+// 主题：跟随系统、深色、浅色，没选过是深色（同电脑版）。存在这个浏览器里。
 import { signal } from "@preact/signals";
 
 export type Theme = "system" | "dark" | "light";
@@ -6,7 +6,7 @@ export type Theme = "system" | "dark" | "light";
 const KEY = "kuai.theme";
 const saved = localStorage.getItem(KEY);
 
-export const theme = signal<Theme>(saved === "dark" || saved === "light" ? saved : "system");
+export const theme = signal<Theme>(saved === "system" || saved === "light" ? saved : "dark");
 
 const system = window.matchMedia("(prefers-color-scheme: light)");
 
@@ -20,8 +20,7 @@ export function applyTheme(): void {
 }
 
 export function setTheme(next: Theme): void {
-  if (next === "system") localStorage.removeItem(KEY);
-  else localStorage.setItem(KEY, next);
+  localStorage.setItem(KEY, next);
   theme.value = next;
   applyTheme();
 }

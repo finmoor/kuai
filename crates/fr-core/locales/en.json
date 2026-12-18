@@ -1,5 +1,7 @@
 {
   "没有匹配的内容": "No matches",
+  "没有匹配的设置": "No matching settings",
+  "请尝试其他关键词。": "Try a different keyword.",
   "搜索…": "Search…",
   " · 已安装 kuaid": " · kuaid installed",
   " · 正在刷新…": " · refreshing…",
@@ -726,6 +728,7 @@
   "无法连接 {host}": "Cannot connect to {host}",
   "重启 Kuai 以完成更新": "Restart Kuai to finish updating",
   "重启以完成更新": "Restart to update",
+  "刷新以完成更新": "Refresh to update",
   "初始化": "Initialize",
   "初始化仓库失败：{err}": "Failed to initialize the repository: {err}",
   "未找到目录 {dir}": "Directory not found: {dir}",

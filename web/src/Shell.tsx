@@ -141,12 +141,21 @@ export function Shell(props: { me: Me }) {
     if (at.page === "session" && !document.hidden) see(at.id);
   }, [beat, at.page === "session" ? at.id : ""]);
   const [sideW, setSideW, resetSideW] = useSize("kuai.side.w", 272);
+  // 左栏宽 160～480，右边至少留 560（同电脑版 `sidebar_open`）；窗口变了跟着收
+  const [viewW, setViewW] = useState(window.innerWidth);
+  useEffect(() => {
+    const resize = () => setViewW(window.innerWidth);
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+  const sideMax = Math.max(160, Math.min(480, viewW - 560));
+  const sideShown = Math.max(160, Math.min(sideMax, sideW));
   return (
     <>
       <TitleBar me={props.me} login={login} />
       {(at.page === "git" || at.page === "files") && <RepoTabs at={at} />}
       {/* 窄屏上一次只显示一栏：在首页是列表，别的页是主区 */}
-      <div class={`body ${listing(at) ? "at-list" : "at-main"} ${sideHidden.value ? "noside" : ""}`} style={{ "--side-w": `${sideW}px` }}>
+      <div class={`body ${listing(at) ? "at-list" : "at-main"} ${sideHidden.value ? "noside" : ""}`} style={{ "--side-w": `${sideShown}px` }}>
         {at.page === "git" ? (
           <GitSide at={at} />
         ) : at.page === "files" ? (
@@ -160,9 +169,18 @@ export function Shell(props: { me: Me }) {
         ) : (
           <Side at={at} />
         )}
-        {/* 侧栏和主区之间的分隔条：拖着调宽，往左拖到头收起，双击恢复默认（同电脑版） */}
+        {/* 侧栏和主区之间的分隔条：拖着调宽，双击恢复默认；Git、文件页往左拖到头收起，别的页停在最窄（同电脑版） */}
         {!narrow.value && !sideHidden.value && (
-          <Sash axis="x" value={sideW} min={200} max={560} onChange={setSideW} onReset={resetSideW} onBelowMin={toggleSide} />
+          <Sash
+            axis="x"
+            value={sideShown}
+            min={160}
+            max={sideMax}
+            collapseAt={100}
+            onChange={setSideW}
+            onReset={resetSideW}
+            onBelowMin={at.page === "git" || at.page === "files" ? toggleSide : undefined}
+          />
         )}
         <div class="col2">
           <Banner />
@@ -304,7 +322,7 @@ function TitleBar(props: { me: Me; login: string }) {
             { sep: true },
             { text: t("添加主机…"), icon: "plus", disabled: !live, run: () => setAdding(true) },
             { text: tf("管理 {name}…", { name: props.me.host }), icon: "gear", run: () => go("/manage") },
-          ]);
+          ], { min: 260 });
         }}
       >
         <i class={`dot ${live ? "" : "off"}`} />
@@ -345,6 +363,7 @@ function TitleBar(props: { me: Me; login: string }) {
         </span>
       )}
       <span class="sp" />
+      <UpdatePill />
       <button class="ib" title={t("设置（Ctrl+,）")} onClick={() => (at.page === "settings" ? closeAdmin() : go("/settings"))}>
         <Icon name="gear" />
       </button>
@@ -381,7 +400,7 @@ function routeLabel(at: Route): string {
   return pageName(at) || t("会话");
 }
 
-/** 断开、有新版本时主区顶上的一条。 */
+/** 正在连别的主机、断开时主区顶上的一条。 */
 function Banner() {
   const state = link.value;
   if (via && state.phase === "connecting") {
@@ -417,18 +436,18 @@ function Banner() {
       </div>
     );
   }
-  if (updated.value) {
-    return (
-      <div class="banner info">
-        <Icon name="info" />
-        {tf("Kuai 已更新至 {version}", { version: updated.value })}
-        <button class="btn" onClick={() => location.reload()}>
-          {t("刷新")}
-        </button>
-      </div>
-    );
-  }
   return null;
+}
+
+/** 标题栏齿轮左边的小牌（同电脑版 `title_pill` 的「重启以完成更新」）：主机上的 Kuai 升级了，刷新换成新的网页。 */
+function UpdatePill() {
+  if (!updated.value) return null;
+  return (
+    <button class="upill" title={tf("Kuai 已更新至 {version}", { version: updated.value })} onClick={() => location.reload()}>
+      <Icon name="rotate" />
+      {t("刷新以完成更新")}
+    </button>
+  );
 }
 
 function Side(props: { at: Route }) {
