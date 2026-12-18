@@ -388,13 +388,14 @@
 .sgrid { flex: 1; min-height: 0; display: grid; gap: 10px; margin: 0 12px 12px; grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); }
 .sgrid.n3 { --cols: 3; } .sgrid.n4 { --cols: 2; }
 .scell { min-width: 0; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--term); }
-.scell.lit { border-color: var(--acc); }
-.scell-hd { display: flex; align-items: center; gap: 8px; height: 32px; flex: none; padding: 0 6px 0 10px; border-bottom: 1px solid var(--line); background: var(--card); font-size: 12.5px; }
+/* 同电脑版 ssh/split.rs：亮框主色 50%；格头 30 高、左 10 右 4、13 号字、不另垫底色；画面四周留 4 */
+.scell.lit { border-color: color-mix(in srgb, var(--acc) 50%, transparent); }
+.scell-hd { display: flex; align-items: center; gap: 8px; height: 30px; flex: none; padding: 0 4px 0 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .scell-hd .tt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scell-hd .sq svg { width: 10px; height: 10px; }
 .scell .termrow { min-height: 0; }
-.scell .termwrap { margin: 0; border: 0; border-radius: 0; }
-.spick { display: flex; align-items: center; gap: 10px; height: 32px; } .spick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scell .termwrap { margin: 0; border: 0; border-radius: 0; padding: 4px; }
+.spick { display: flex; align-items: center; gap: 10px; height: 28px; font-size: 13.5px; } .spick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sdet .bs.col { flex-direction: column; align-items: stretch; } .sdet .bs.col .popbox, .sdet .bs.col .popbox > .btn { width: 100%; }
 @media (max-width: 760px) { .sgrid, .sgrid.n3, .sgrid.n4 { --cols: 1; } }
 
