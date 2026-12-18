@@ -516,23 +516,25 @@ fn csv_按表头认列() {
 }
 
 fn sample_store() -> Store {
-    let mut store = Store::default();
-    store.groups = vec![
-        Group {
-            id: "g1".into(),
-            name: "客户".into(),
-            color: Some("#ff0000".into()),
-            ..Group::default()
-        },
-        Group {
-            id: "g2".into(),
-            name: "甲".into(),
-            parent: Some("g1".into()),
-            user: Some("ops".into()),
-            key: Some("k1".into()),
-            ..Group::default()
-        },
-    ];
+    let mut store = Store {
+        groups: vec![
+            Group {
+                id: "g1".into(),
+                name: "客户".into(),
+                color: Some("#ff0000".into()),
+                ..Group::default()
+            },
+            Group {
+                id: "g2".into(),
+                name: "甲".into(),
+                parent: Some("g1".into()),
+                user: Some("ops".into()),
+                key: Some("k1".into()),
+                ..Group::default()
+            },
+        ],
+        ..Default::default()
+    };
     store.hosts = vec![
         Host {
             id: "h1".into(),

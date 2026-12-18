@@ -132,8 +132,8 @@ pub fn decrypt_v1(text: &str) -> Option<String> {
     let data = crypto::hex(text.trim().strip_prefix('u')?)?;
     let outer = crypto::blowfish_cbc(&KEY1, &[0; 8], &data)?;
     let inner = crypto::blowfish_cbc(&KEY2, &[0; 8], outer.get(4..outer.len().checked_sub(4)?)?)?;
-    let units: Vec<u16> = (inner.chunks_exact(2))
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+    let units: Vec<u16> = (inner.as_chunks::<2>().0.iter())
+        .map(|pair| u16::from_le_bytes(*pair))
         .take_while(|unit| *unit != 0)
         .collect();
     String::from_utf16(&units)

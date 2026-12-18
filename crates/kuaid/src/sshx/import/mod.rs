@@ -145,10 +145,10 @@ pub fn stem(path: &str) -> String {
 /// 文件的文字：带 BOM 的照 BOM；不带的先当 UTF-8，再看像不像 UTF-16LE，都不是按 GB18030。
 pub fn text(bytes: &[u8]) -> String {
     let utf16 = |bytes: &[u8], le: bool| {
-        let units: Vec<u16> = (bytes.chunks_exact(2))
+        let units: Vec<u16> = (bytes.as_chunks::<2>().0.iter())
             .map(|pair| match le {
-                true => u16::from_le_bytes([pair[0], pair[1]]),
-                false => u16::from_be_bytes([pair[0], pair[1]]),
+                true => u16::from_le_bytes(*pair),
+                false => u16::from_be_bytes(*pair),
             })
             .collect();
         String::from_utf16_lossy(&units)

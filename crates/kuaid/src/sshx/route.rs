@@ -168,7 +168,8 @@ struct Run {
 static RUNS: LazyLock<Mutex<HashMap<u64, Run>>> = LazyLock::new(Mutex::default);
 static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
 /// 开着的终端会话，按 askpass 标记
-static WATCHED: LazyLock<Mutex<Vec<(String, Weak<Link>)>>> = LazyLock::new(Mutex::default);
+type Watched = Vec<(String, Weak<Link>)>;
+static WATCHED: LazyLock<Mutex<Watched>> = LazyLock::new(Mutex::default);
 
 /// 终端会话起来了：它的第一台由 kuaid 找路时，进度报到它上面。
 pub fn watch(link: &Arc<Link>) {
