@@ -30,6 +30,7 @@ import {
   rtick,
   selected,
   stage,
+  stageAll,
   unstage,
   write,
   writeCall,
@@ -923,6 +924,8 @@ export function ChangesPane() {
     />
   );
   const hiddenUntracked = hideUntracked.value ? list.unstaged.filter((row) => row.kind === "untracked").length : 0;
+  // 列出来的未暂存文件（藏着的未跟踪文件不算）
+  const shownUnstaged = hideUntracked.value ? list.unstaged.filter((row) => row.kind !== "untracked") : list.unstaged;
   return (
     <div class={`gmain ${pick ? "has-file" : ""}`}>
       <div
@@ -1006,8 +1009,13 @@ export function ChangesPane() {
         <div class="glist">
           <div class="gs">
             {t("未暂存")} <span class="n">{list.unstaged_total}</span>
-            <button class="act" disabled={list.unstaged_total === 0} onClick={() => void stage(filtering ? list.unstaged.map((row) => row.path) : [])}>
-              {t("全部暂存")}
+            {/* 过滤框里有字：只作用于列出来的（藏着的未跟踪文件、冲突的不算），名字写明几个（同电脑版） */}
+            <button
+              class="act"
+              disabled={filtering ? shownUnstaged.length === 0 : list.unstaged_total === 0}
+              onClick={() => void (filtering ? stage(shownUnstaged.filter((row) => row.kind !== "conflicted").map((row) => row.path)) : stageAll(hideUntracked.value))}
+            >
+              {filtering ? tf("暂存匹配的 {count} 项", { count: shownUnstaged.length }) : t("全部暂存")}
             </button>
           </div>
           {section("unstaged")}
@@ -1028,8 +1036,12 @@ export function ChangesPane() {
           {list.unstaged_total === 0 && <div class="gnone">{t("工作区无改动")}</div>}
           <div class="gs second">
             {t("已暂存")} <span class="n">{list.staged_total}</span>
-            <button class="act" disabled={list.staged_total === 0} onClick={() => void unstage(filtering ? list.staged.map((row) => row.path) : [])}>
-              {t("全部取消暂存")}
+            <button
+              class="act"
+              disabled={filtering ? list.staged.length === 0 : list.staged_total === 0}
+              onClick={() => void unstage(filtering ? list.staged.map((row) => row.path) : [])}
+            >
+              {filtering ? tf("取消暂存匹配的 {count} 项", { count: list.staged.length }) : t("全部取消暂存")}
             </button>
           </div>
           {section("staged")}

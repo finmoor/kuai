@@ -491,7 +491,7 @@ function Tree(props: {
         return (
           <button
             key={branch.name}
-            class={`tr ${branch.current ? "now" : ""} ${branch.current && dropOver.value ? "drop" : ""} ${picked ? "multi" : ""}`}
+            class={`tr ${branch.current ? "now" : ""} ${branch.current && dropOver.value ? "gdrop" : ""} ${picked ? "multi" : ""}`}
             data-branch={remote ? undefined : branch.name}
             draggable={!branch.current}
             onDragStart={(event) => startDrag(event, branch.name, full)}
@@ -841,7 +841,7 @@ function BranchPicker() {
       class="branches"
       button={(open, toggle) => (
         <button
-          class={`brb ${open ? "on" : ""} ${dropOver.value ? "drop" : ""}`}
+          class={`brb ${open ? "on" : ""} ${dropOver.value ? "gdrop" : ""}`}
           title={now?.upstream ? `${now.label} → ${now.upstream}` : now?.label}
           onClick={toggle}
           {...dropTarget}
