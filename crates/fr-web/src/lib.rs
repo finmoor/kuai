@@ -1395,7 +1395,12 @@ impl Host {
     /// `quota.get` 问到的排成行。
     pub fn quota_rows(&self, result: &str) -> Result<String, JsError> {
         let got: fr_core::quota::Quota = serde_json::from_str(result).map_err(bad)?;
-        Ok(json(&quota::rows(&got)))
+        Ok(json(&quota::rows(&self.board, &got)))
+    }
+
+    /// 头一次读额度时照预设排的行（名字和图标）。
+    pub fn quota_pending(&self) -> String {
+        json(&quota::pending(&self.board))
     }
 
     /// 定时任务的一次运行的对话：工作目录和程序；没有这次运行是 `undefined`。

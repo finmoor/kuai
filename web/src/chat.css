@@ -69,8 +69,6 @@ select.field { appearance: auto; color: var(--fg); }
 .nr .att { margin-left: auto; }
 .empty.home { align-content: center; }
 
-.q b { width: 88px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.q .pc { flex: none; white-space: nowrap; }
 
 /* 对话 */
 .chat { position: relative; scrollbar-gutter: stable both-edges; }

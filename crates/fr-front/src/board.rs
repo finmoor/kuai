@@ -66,6 +66,9 @@ pub struct SessionRow {
     /// 对话会话；否则是终端
     pub chat: bool,
     pub tool: Tool,
+    /// 前面画的图标（同电脑版 `term_icon`）：预设的图标、程序的标志的名字（[`program_icon`]）；空的照
+    /// `tool` 画（AI 程序、命令、shell）
+    pub icon: String,
     pub title: String,
     pub state: RowState,
     /// 状态写成的字：「等待确认」「出错」「运行中」，有新回复、闲着的写多久以前（「6 分钟前」）
@@ -182,6 +185,10 @@ pub struct ArchivedRow {
     pub id: String,
     pub chat: bool,
     pub tool: Tool,
+    /// 程序的图标（同电脑版归档页：认得出的程序画它的预设图标、标志，用它自己的颜色）；空的画终端
+    pub icon: String,
+    /// 标志的颜色（`#rrggbb`）；空的是文字的颜色（黑白的标志），线条图标是 `mute`
+    pub icon_color: String,
     pub title: String,
     /// 结束的时刻（1970 年以来的秒数）
     pub ended: u64,
@@ -679,10 +686,27 @@ impl Board {
             id: info.term.clone(),
             chat: info.kind == SessionKind::Chat,
             tool: tool_of(info, kind),
+            icon: self.icon_of(info, kind),
             title: shown(info),
             state: row_state,
             status,
         }
+    }
+
+    /// 会话前面画的图标（同电脑版 `term_icon`）：在跑的程序（对话会话是它的程序）认得出的画
+    /// [`program_icon`]；再不然这个终端是从预设开的，画那个预设的。只有 shell 的是空串。
+    fn icon_of(&self, info: &TermInfo, kind: Kind) -> String {
+        if matches!(kind, Kind::Shell) {
+            return String::new();
+        }
+        let presets = fr_core::preset::resolved(&self.store);
+        let names: Vec<String> = match &info.agent {
+            Some(brief) if brief.agent != Program::ACP => vec![brief.agent.bin().to_string()],
+            _ => info.programs.iter().flatten().cloned().collect(),
+        };
+        program_icon(&presets, &names)
+            .or_else(|| info.start.as_ref().map(|start| start.icon.clone()))
+            .unwrap_or_default()
     }
 
     /// 一个会话、一条归档算哪一组：主机上登记的仓库、别的目录，或者临时会话。同一个目录不同的写法
@@ -754,7 +778,13 @@ impl Board {
             if kind == GroupKind::Dir && !dirs.contains(&key) {
                 dirs.push(key.clone());
             }
-            let row = archived_row(info);
+            let mut row = archived_row(info);
+            if !info.program.is_empty() {
+                let presets = fr_core::preset::resolved(&self.store);
+                row.icon =
+                    program_icon(&presets, std::slice::from_ref(&info.program)).unwrap_or_default();
+                row.icon_color = icon_color(&row.icon);
+            }
             match (groups.iter_mut()).find(|group| group.kind == kind && group.key == key) {
                 Some(group) => group.rows.push(row),
                 None => groups.push(ArchiveGroup {
@@ -933,6 +963,38 @@ fn tool_of(info: &TermInfo, kind: Kind) -> Tool {
     }
 }
 
+/// 在跑的程序（进程名、命令）画哪个图标（同电脑版 `presets::program_icon`）：先按预设的命令认（第一个词是
+/// 这个程序），用那个预设的图标；再按程序表认，用它的标志（内置的预设删了、手敲的 `claude` 也认得出）。
+/// 认不出是 None。
+pub fn program_icon(presets: &[fr_core::preset::Preset], programs: &[String]) -> Option<String> {
+    programs.iter().find_map(|name| {
+        let name = fr_core::preset::program_of(name);
+        if name.is_empty() {
+            return None;
+        }
+        (presets.iter())
+            .find(|preset| fr_core::preset::program_of(&preset.run()) == name)
+            .map(|preset| preset.icon.clone())
+            .or_else(|| {
+                (Program::by_bin(&name).and_then(|program| program.spec().logo)).map(str::to_string)
+            })
+            .filter(|icon| !icon.is_empty())
+    })
+}
+
+/// 图标 `icon` 用它自己的颜色画时的颜色（同电脑版 `presets::color` 没挑颜色时）：程序的标志用程序表的颜色
+/// （`#rrggbb`，黑白的标志是空的、用文字的颜色），线条图标是 `mute`（次要文字的灰）。
+pub fn icon_color(icon: &str) -> String {
+    match Program::all().find(|program| program.logo == Some(icon)) {
+        Some(program) => program
+            .hue
+            .map(|hue| format!("#{hue:06x}"))
+            .unwrap_or_default(),
+        None if icon.is_empty() => String::new(),
+        None => "mute".to_string(),
+    }
+}
+
 /// 程序名 `program`（`qwen`、`Kimi.exe`）是程序表里的哪家。
 pub fn tool_named(program: &str) -> Option<Tool> {
     Program::by_bin(program.trim())
@@ -957,6 +1019,8 @@ fn archived_row(info: &Archived) -> ArchivedRow {
         id: info.id.clone(),
         chat: info.agent.is_some(),
         tool,
+        icon: String::new(),
+        icon_color: String::new(),
         title,
         ended: info.ended,
         reason: info.reason_text().unwrap_or_default(),

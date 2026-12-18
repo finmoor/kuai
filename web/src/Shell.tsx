@@ -1,4 +1,5 @@
 // 登录以后的外壳：标题栏、左栏、主区，照桌面端的布局。
+import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { worktree_same_path as same_dir } from "./core/fr_web";
 import type { Me } from "./api";
@@ -8,14 +9,16 @@ import { ChatPane } from "./Chat";
 import { FilesPage, FilesSide } from "./FilesPage";
 import { GitPage, GitSide } from "./GitPage";
 import { Avatar, groupName, SessionHead } from "./Head";
-import { Icon } from "./icons";
+import { Icon, Logo } from "./icons";
 import { t, tf } from "./i18n";
 import { NewPage } from "./New";
 import { announce, badge, type WaitingRow } from "./notify";
 import { RepoTabs } from "./RepoTabs";
-import { nameOf, pathOf } from "./gitState";
+import { gitUrl, nameOf, pathOf } from "./gitState";
+import { activeOf, filesUrl } from "./filesState";
 import { SettingsPage, SettingsSide } from "./Settings";
 import { ManagePage, ManageSide, manageListing } from "./Manage";
+import { PresetIcon, type IconView } from "./ManagePresets";
 import { AddHostDialog } from "./ManageConn";
 import { SshPage, SshSide } from "./SshPage";
 import {
@@ -35,6 +38,7 @@ import {
   reconnect,
   revealGroup,
   sideHidden,
+  storeOf,
   toggleSide,
   closeAdmin,
   route,
@@ -48,13 +52,14 @@ import {
   via,
   viaName,
   type Route,
+  type Server,
   type SessionGroup,
   type SessionRow,
   type Tool,
 } from "./state";
 import { TasksPage } from "./Tasks";
 import { TermView } from "./Term";
-import { clock, ContextMenu, menu, Modal, Notice, Sash, useSize } from "./ui";
+import { ContextMenu, menu, Modal, Notice, Sash, useSize } from "./ui";
 
 export function Shell(props: { me: Me }) {
   const at = route.value;
@@ -175,6 +180,21 @@ function pageName(at: Route): string {
   }
 }
 
+/**
+ * 标题栏的「Git」「文件」（同电脑版 `show_side`）：已经在一个仓库上就只换页；从会话过来的打开看着的会话所在的
+ * 仓库（不绑仓库的、开在普通目录里的没有）；别的到上次看的仓库。文件页回到这个仓库上次开着的文件。
+ */
+function sideUrl(files: boolean, at: Route): string {
+  let repo: string | null = null;
+  if ((at.page === "git" || at.page === "files") && at.repo) repo = pathOf(at.repo);
+  if (at.page === "session") {
+    const group = groups.value.find((one) => one.kind === "repo" && one.sessions.some((row) => row.id === at.id));
+    repo = group?.key ?? null;
+  }
+  if (!repo) return files ? "/files" : "/git";
+  return files ? filesUrl(repo, activeOf(repo)) : gitUrl(repo);
+}
+
 /** 在浏览器的新窗口里打开一台主机（同电脑版「在新窗口打开」）。 */
 function openWindow(chain: string, name: string): void {
   if (chain) sessionStorage.setItem(`kuai.host:${chain}`, name);
@@ -182,10 +202,23 @@ function openWindow(chain: string, name: string): void {
   window.open(url, "_blank", `popup,width=${window.outerWidth},height=${window.outerHeight}`);
 }
 
+/** 登录的这台名单里的主机：看着别的主机时另问一次（主机菜单用，同电脑版只列本机和本机名单里的）。 */
+const homeServers = signal<Server[] | null>(null);
+
+function loadHomeServers(): void {
+  storeOf("").then(
+    (store) => (homeServers.value = (store as { servers?: Server[] }).servers ?? []),
+    () => undefined,
+  );
+}
+
 function TitleBar(props: { me: Me; login: string }) {
   const live = link.value.phase === "live";
-  // 停用的也列（灰着）：点进它的「连接」页启用
-  const others = live ? allServers.value : [];
+  // 同电脑版：本机（登录的这台）和它名单里的主机，停用的也列
+  const others = via ? (homeServers.value ?? []) : live ? allServers.value : [];
+  useEffect(() => {
+    if (via && live) loadHomeServers();
+  }, [live]);
   const [adding, setAdding] = useState(false);
   const at = route.value;
   return (
@@ -197,25 +230,33 @@ function TitleBar(props: { me: Me; login: string }) {
         class="host"
         title={tf("主机：{name}", { name: props.me.host })}
         onClick={(event) => {
-          // 同电脑版：各台主机（当前的打勾），在新窗口打开，添加主机，管理这一台
-          const hosts = [
+          // 同电脑版：本机和本机名单里的主机（当前的打勾，写连接状态），在新窗口打开，添加主机，管理这一台。
+          // 看着的是更深一层的（a>b）：也列上，免得找不到当前这台
+          if (via) loadHomeServers();
+          const hosts: { chain: string; name: string; icon: string; on: boolean; dim: boolean }[] = [
             { chain: "", name: props.login, icon: "monitor", on: !via, dim: false },
-            ...(via ? [{ chain: via, name: props.me.host, icon: "server", on: true, dim: false }] : []),
             ...others.map((server) => ({
-              chain: via ? `${via}>${server.id}` : server.id,
+              chain: server.id,
               name: server.name || server.destination,
               icon: "server",
-              on: false,
+              on: server.id === via,
               dim: !!server.disabled,
-              id: server.id,
             })),
           ];
+          if (via && !hosts.some((one) => one.on)) {
+            hosts.push({ chain: via, name: props.me.host, icon: "server", on: true, dim: false });
+          }
+          const state = (one: (typeof hosts)[number]): { trail?: string; dot?: "ok" | "off" } => {
+            if (one.dim) return { trail: t("已停用"), dot: "off" };
+            if (!one.on || !one.chain) return {};
+            return live ? { trail: t("已连接"), dot: "ok" } : { trail: t("已断开"), dot: "off" };
+          };
           menu(event.currentTarget, [
             ...hosts.map((one) => ({
               text: one.name,
               icon: one.icon,
               on: one.on,
-              trail: one.dim ? t("已停用") : undefined,
+              ...state(one),
               run: () => {
                 if (one.on) return;
                 if (!one.dim) return switchHost(one.chain, one.name);
@@ -227,9 +268,7 @@ function TitleBar(props: { me: Me; login: string }) {
             { sep: true },
             {
               text: t("在新窗口打开"),
-              children: hosts
-                .filter((one) => !one.dim)
-                .map((one) => ({ text: one.name, icon: one.icon, run: () => openWindow(one.chain, one.name) })),
+              children: hosts.map((one) => ({ text: one.name, icon: one.icon, run: () => openWindow(one.chain, one.name) })),
             },
             { sep: true },
             { text: t("添加主机…"), icon: "plus", disabled: !live, run: () => setAdding(true) },
@@ -250,11 +289,11 @@ function TitleBar(props: { me: Me; login: string }) {
           <Icon name="term" />
           <span class="pl">{t("会话")}</span>
         </button>
-        <button class={`ptab ${at.page === "git" ? "on" : ""}`} title="Git" onClick={() => go("/git")}>
+        <button class={`ptab ${at.page === "git" ? "on" : ""}`} title="Git" onClick={() => go(sideUrl(false, at))}>
           <Icon name="branch" />
           <span class="pl">Git</span>
         </button>
-        <button class={`ptab ${at.page === "files" ? "on" : ""}`} title={t("文件")} onClick={() => go("/files")}>
+        <button class={`ptab ${at.page === "files" ? "on" : ""}`} title={t("文件")} onClick={() => go(sideUrl(true, at))}>
           <Icon name="files" />
           <span class="pl">{t("文件")}</span>
         </button>
@@ -363,6 +402,7 @@ function Banner() {
 
 function Side(props: { at: Route }) {
   const at = props.at;
+  const archived = archives.value.reduce((sum, group) => sum + group.rows.length, 0);
   return (
     <div class="side">
       <div class="sbody">
@@ -375,15 +415,17 @@ function Side(props: { at: Route }) {
           {t("定时任务")}
           {tasks.value.some((task) => task.attention > 0) && <i class="att" />}
         </button>
+        {/* 同电脑版：在「定时任务」下面，有归档才有这一行；归档页开着时删光了也留着 */}
+        {(archived > 0 || at.page === "archive") && (
+          <button class={`nr ${at.page === "archive" ? "on" : ""}`} onClick={() => go("/archive")}>
+            <Icon name="archive" />
+            {t("已归档")}
+            <span class="n">{archived}</span>
+          </button>
+        )}
         {groups.value.map((group) => (
           <Group key={`${group.kind}:${group.key}`} group={group} at={at} />
         ))}
-        <div class="gap" />
-        <button class={`nr ${at.page === "archive" ? "on" : ""}`} onClick={() => go("/archive")}>
-          <Icon name="archive" />
-          {t("已归档")}
-          <span class="n">{archives.value.reduce((sum, group) => sum + group.rows.length, 0) || ""}</span>
-        </button>
       </div>
       <Quota />
     </div>
@@ -391,66 +433,316 @@ function Side(props: { at: Route }) {
 }
 
 interface QuotaRow {
+  program: string;
   name: string;
-  tool: Tool;
+  icon: IconView;
   plan: string;
-  label: string;
-  used: number;
-  high: boolean;
-  windows: { label: string; used: number; resets: number | null }[];
+  also: string[];
+  short: number | null;
+  long: number | null;
+  week: number;
+  windows: { label: string; used: number; resets: number | null; minutes: number }[];
+  extra_usage: boolean | null;
+  resets_left: number | null;
+  /** 收到时已经是多少秒以前读的 */
+  age: number;
   error: string;
 }
 
-/** 多久问一次额度（主机那边也存 5 分钟） */
-const QUOTA_POLL = 5 * 60 * 1000;
+interface QuotaPending {
+  program: string;
+  name: string;
+  icon: IconView;
+}
 
-/** 左栏底部：这台主机上各个订阅已用多少。没有能查额度的程序、没登录的不显示。 */
-function Quota() {
-  const [rows, setRows] = useState<QuotaRow[]>([]);
+/** 多久问一次额度（主机那边也存 5 分钟）；没读到的 1 分钟后再问 */
+const QUOTA_POLL = 5 * 60 * 1000;
+const QUOTA_RETRY = 60 * 1000;
+/** 75% 起变黄，100% 红 */
+const QUOTA_WARN = 75;
+const QUOTA_SHUT = "kuai.quotaShut";
+
+/** 读到的：哪一台、问到的行、收到的时刻、最近一次没读到的原因、正在问。 */
+interface QuotaBook {
+  round: number;
+  rows: QuotaRow[] | null;
+  at: number;
+  failed: string;
+  asking: boolean;
+}
+
+const quotaBook = signal<QuotaBook>({ round: -1, rows: null, at: 0, failed: "", asking: false });
+const quotaShut = signal(localStorage.getItem(QUOTA_SHUT) === "1");
+
+function loadQuota(refresh: boolean): void {
+  const host = core();
+  const ask = host?.quota_ask(refresh);
   const round = generation.value;
+  if (!host || !ask || quotaBook.value.asking) return;
+  quotaBook.value = { ...quotaBook.value, round, asking: true };
+  call("quota.get", JSON.parse(ask) as object).then(
+    (got) => {
+      if (generation.value !== round) return;
+      const rows = JSON.parse(host.quota_rows(JSON.stringify(got))) as QuotaRow[];
+      quotaBook.value = { round, rows, at: Date.now(), failed: "", asking: false };
+    },
+    (err: unknown) => {
+      if (generation.value !== round) return;
+      quotaBook.value = { ...quotaBook.value, failed: err instanceof Error ? err.message : String(err), asking: false };
+    },
+  );
+}
+
+/** 已用多少的颜色：75% 起黄，100% 红；不到是空的（用默认的）。 */
+function quotaTone(used: number): string {
+  return used >= 100 ? "bad" : used >= QUOTA_WARN ? "warn" : "";
+}
+
+/** 条填到多宽（%）：用了一点的至少画 `min`%，看得出来。 */
+function quotaFill(used: number, min: number): number {
+  return used <= 0 ? 0 : Math.max(Math.min(used, 100), min);
+}
+
+/** 什么时候重置（同电脑版 `reset_label`）：今天的写钟点，别的天写几月几日。 */
+function resetLabel(at: number): string {
+  const when = new Date(at * 1000);
+  const time = `${String(when.getHours()).padStart(2, "0")}:${String(when.getMinutes()).padStart(2, "0")}`;
+  if (when.toDateString() === new Date().toDateString()) return tf("{time} 重置", { time });
+  return tf("{month} 月 {day} 日 {time} 重置", { month: when.getMonth() + 1, day: when.getDate(), time });
+}
+
+/** 多少秒以前 → 那时的钟点：今天的写「14:05」，更早的写「12 月 5 日 14:05」。 */
+function quotaClock(age: number): string {
+  const at = new Date(Date.now() - age * 1000);
+  const time = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+  if (at.toDateString() === new Date().toDateString()) return time;
+  return tf("{month} 月 {day} 日 {time}", { month: at.getMonth() + 1, day: at.getDate(), time });
+}
+
+/** 「刚刚」「3 分钟前」（同 `task_text::ago`）。 */
+function agoText(seconds: number): string {
+  if (seconds < 60) return t("刚刚");
+  if (seconds < 3600) return tf("{n} 分钟前", { n: Math.floor(seconds / 60) });
+  if (seconds < 86400) return tf("{n} 小时前", { n: Math.floor(seconds / 3600) });
+  return tf("{n} 天前", { n: Math.floor(seconds / 86400) });
+}
+
+function QuotaRefresh(props: { big?: boolean }) {
+  const asking = quotaBook.value.asking;
+  return (
+    <button
+      class={`ib qref ${props.big ? "big" : ""} ${asking ? "asking" : ""}`}
+      title={asking ? t("正在更新…") : t("刷新")}
+      onClick={(event) => {
+        event.stopPropagation();
+        if (!asking) loadQuota(true);
+      }}
+    >
+      <Icon name="rotate" />
+    </button>
+  );
+}
+
+/** 行里的一根细条（3 高）：没有这一档的占着位置不画。 */
+function ThinBar(props: { used: number | null }) {
+  if (props.used === null) return <span class="qbar none" />;
+  return (
+    <span class="qbar">
+      <i class={quotaTone(props.used)} style={{ width: `${quotaFill(props.used, 3)}%` }} />
+    </span>
+  );
+}
+
+/** 收起时一行里的一个数：没有这一档、还在读写「—」。 */
+function QuotaNumber(props: { used: number | null; dim?: boolean }) {
+  const { used } = props;
+  return <span class={`qnum ${used === null ? "" : quotaTone(used)} ${props.dim ? "dim" : ""}`}>{used === null ? "—" : `${used}%`}</span>;
+}
+
+/** 左栏底部：这台主机上各个订阅已用多少（同电脑版 `QuotaPanel`）。没有能查额度的程序、没登录的不显示。 */
+function Quota() {
+  const book = quotaBook.value;
+  const round = generation.value;
+  const shut = quotaShut.value;
+  const [open, setOpen] = useState<string | null>(null);
+  const [, redraw] = useState(0);
+  const block = useRef<HTMLDivElement>(null);
+  void tick.value;
+  const host = core();
+  const ask = host?.quota_ask(false);
+  // 该问了就去问：还没问过、换了主机、上次问过 5 分钟（没读到的 1 分钟）了；「多久以前」每 30 秒重画
   useEffect(() => {
-    let gone = false;
-    const load = () => {
-      const host = core();
-      const ask = host?.quota_ask(false);
-      // 预设还没推来：过一会儿再看
-      if (!host || !ask) return false;
-      call("quota.get", JSON.parse(ask) as object).then(
-        (got) => !gone && setRows(JSON.parse(host.quota_rows(JSON.stringify(got))) as QuotaRow[]),
-        () => undefined,
-      );
-      return true;
+    const poll = () => {
+      const now = quotaBook.value;
+      const wait = now.failed || !now.rows ? QUOTA_RETRY : QUOTA_POLL;
+      if (now.round !== generation.value || Date.now() - now.at >= wait) loadQuota(false);
+      redraw((n) => n + 1);
     };
-    const early = window.setTimeout(() => load() || window.setTimeout(load, 5000), 1500);
-    const timer = window.setInterval(load, QUOTA_POLL);
+    const early = window.setTimeout(poll, 1500);
+    const timer = window.setInterval(poll, 30_000);
     return () => {
-      gone = true;
       window.clearTimeout(early);
       window.clearInterval(timer);
     };
-  }, [round]);
-  if (rows.length === 0) return null;
+  }, [round, !!ask]);
+  // 点外面、Esc 关上详情
+  useEffect(() => {
+    if (!open) return;
+    const down = (event: MouseEvent) => {
+      const el = event.target as HTMLElement;
+      if (!el.closest(".qpop") && !el.closest(`.qrow[data-key="${CSS.escape(open)}"]`)) setOpen(null);
+    };
+    const key = (event: KeyboardEvent) => event.key === "Escape" && setOpen(null);
+    document.addEventListener("mousedown", down, true);
+    document.addEventListener("keydown", key, true);
+    return () => {
+      document.removeEventListener("mousedown", down, true);
+      document.removeEventListener("keydown", key, true);
+    };
+  }, [open]);
+  if (!host || !ask || link.value.phase !== "live") return null;
+  const fresh = book.round === round;
+  const rows = fresh ? book.rows : null;
+  if (rows && rows.length === 0) return null;
+  const failed = fresh ? book.failed : "";
+  const pending = rows ? [] : (JSON.parse(host.quota_pending()) as QuotaPending[]);
+  // 头一次就没读到：只有标题和「更新失败」
+  const dead = !rows && !!failed && !book.asking;
+  const passed = Math.max(0, Math.floor((Date.now() - book.at) / 1000));
+  const reason = dead ? failed : rows?.map((row) => row.error || failed).find(Boolean) ?? "";
+  const keyOf = (row: { program: string; name: string }) => `${row.program}:${row.name}`;
+  const opened = rows?.find((row) => keyOf(row) === open);
   return (
-    <div class="quota">
-      {rows.map((row) => {
-        const detail = row.windows.map((one) =>
-          [one.label, `${one.used}%`, one.resets ? tf("{time} 重置", { time: clock(one.resets) }) : ""]
-            .filter(Boolean)
-            .join(" · "),
-        );
-        if (row.error) detail.push(row.error);
-        return (
-          <div key={row.name} class="q" title={[row.plan ? `${row.name} · ${row.plan}` : row.name, ...detail].join("\n")}>
-            <b>{row.name}</b>
-            <span class="bar">
-              <i class={row.high ? "hi" : ""} style={{ width: `${Math.min(row.used, 100)}%` }} />
-            </span>
-            <span class="pc">
-              {row.label} {row.used}%
-            </span>
+    <div class="qblk" ref={block}>
+      <div class="qh">
+        <button
+          class="qt"
+          onClick={() => {
+            setOpen(null);
+            quotaShut.value = !shut;
+            localStorage.setItem(QUOTA_SHUT, shut ? "0" : "1");
+          }}
+        >
+          {t("额度")}
+          <Icon name={shut ? "right" : "down"} />
+        </button>
+        {reason && (
+          <span class="qfail" title={reason}>
+            <Icon name="alert" />
+            {t("更新失败")}
+          </span>
+        )}
+        <span class="qsp" />
+        <QuotaRefresh />
+        {shut && !dead && (
+          <span class="qcols">
+            <span>{t("5 小时")}</span>
+            <span>{t("本周")}</span>
+          </span>
+        )}
+      </div>
+      {!dead &&
+        (rows ?? (pending as (QuotaRow | QuotaPending)[])).map((row) => {
+          const full = "week" in row ? (row as QuotaRow) : null;
+          const key = keyOf(row);
+          const stale = !!full && !!(full.error || failed);
+          return (
+            <div
+              key={key}
+              data-key={key}
+              class={`qrow ${shut ? "shut" : ""} ${full && open === key ? "on" : ""} ${stale ? "stale" : ""} ${full ? "" : "skel"}`}
+              onClick={() => full && setOpen(open === key ? null : key)}
+            >
+              <PresetIcon icon={row.icon} class="qic" />
+              <span class="qname" title={row.name}>
+                {row.name}
+              </span>
+              {shut ? (
+                <>
+                  <QuotaNumber used={full ? full.short : null} dim />
+                  <QuotaNumber used={full ? full.long : null} />
+                </>
+              ) : (
+                <>
+                  <span class="qbars">
+                    {full ? <ThinBar used={full.short} /> : <span class="qbar skel" />}
+                    {full ? <ThinBar used={full.long} /> : <span class="qbar skel" />}
+                  </span>
+                  <span class={`qpc ${full ? quotaTone(full.week) : ""}`}>{full ? `${full.week}%` : "—"}</span>
+                </>
+              )}
+            </div>
+          );
+        })}
+      {opened && block.current && <QuotaPop row={opened} failed={failed} passed={passed} block={block.current} />}
+    </div>
+  );
+}
+
+/** 点开一行弹出的详情：贴着左栏右边 8 像素，底边对齐那一行。 */
+function QuotaPop(props: { row: QuotaRow; failed: string; passed: number; block: HTMLElement }) {
+  const { row } = props;
+  const el = props.block.querySelector<HTMLElement>(`.qrow[data-key="${CSS.escape(`${row.program}:${row.name}`)}"]`);
+  const side = props.block.getBoundingClientRect();
+  const bottom = el ? el.getBoundingClientRect().bottom : side.bottom;
+  const now = Date.now() / 1000;
+  const age = row.age + props.passed;
+  const stale = row.error || props.failed;
+  return (
+    <div class="qpop" style={{ left: `${side.right + 8}px`, bottom: `${Math.max(8, window.innerHeight - bottom)}px` }}>
+      <div class="qps">
+        <div class="qph">
+          <PresetIcon icon={row.icon} class="qic" />
+          <span class="qn">{row.name}</span>
+          {row.plan && <span class="qplan">{row.plan}</span>}
+        </div>
+        {row.also.length > 0 && <div class="qalso">{tf("与 {names} 是同一订阅", { names: row.also.join("、") })}</div>}
+        {row.windows.map((one, index) => {
+          const tone = quotaTone(one.used);
+          const total = one.minutes * 60;
+          const pace = one.resets && total > 0 ? 1 - Math.min(Math.max(one.resets - now, 0), total) / total : null;
+          return (
+            <div key={index} class="qw">
+              <div class="qwh">
+                <span class="qn">{one.label}</span>
+                <span class={`qu ${tone}`}>{tf("已用 {n}%", { n: one.used })}</span>
+              </div>
+              <div class="qwb">
+                <i class={tone} style={{ width: `${quotaFill(one.used, 2)}%` }} />
+                {pace !== null && (
+                  <span class="qpace" style={{ left: `${pace * 100}%` }} title={tf("本周期已过 {n}%", { n: Math.round(pace * 100) })}>
+                    <b />
+                  </span>
+                )}
+              </div>
+              {one.resets && <div class="qwr">{resetLabel(one.resets)}</div>}
+            </div>
+          );
+        })}
+        {row.extra_usage !== null && (
+          <div class="qx">
+            {t("额外用量")}
+            <b>{row.extra_usage ? t("已开启") : t("未开启")}</b>
           </div>
-        );
-      })}
+        )}
+        {row.resets_left !== null && (
+          <div class="qx">
+            {t("剩余重置次数")}
+            <b>{tf("{n} 次", { n: row.resets_left })}</b>
+          </div>
+        )}
+      </div>
+      <div class="qpf">
+        {stale ? (
+          <div class="qft qst">
+            <span class="qwarn">{tf("更新失败：{reason}", { reason: stale })}</span>
+            <span>{tf("数据更新于 {time}", { time: quotaClock(age) })}</span>
+          </div>
+        ) : (
+          <div class="qft">{tf("{when}更新", { when: agoText(age) })}</div>
+        )}
+        <QuotaRefresh big />
+      </div>
     </div>
   );
 }
@@ -498,6 +790,46 @@ export function toolIcon(tool: Tool): { name: string; class: string } {
   return { name: "prompt", class: "" };
 }
 
+/** 会话的图标的颜色（同电脑版 `term_icon`）：等确认黄、出错红，有新回复、运行中主色，休眠淡一半，结束了的、主机没连着淡一档，别的灰。 */
+const ICON_TONE: Partial<Record<SessionRow["state"], string>> = {
+  waiting: "wait",
+  failed: "bad",
+  unread: "acc",
+  running: "acc",
+  waking: "acc",
+  asleep: "slept",
+  exited: "off",
+  unknown: "off",
+};
+
+/** 认不出的程序画什么（同电脑版）：AI 程序是星芒，别的命令是三角，只有 shell 是提示符。 */
+function fallbackIcon(tool: Tool): string {
+  if (tool.kind === "program" || tool.kind === "agent") return "sparkles";
+  return tool.kind === "command" ? "play" : "terminal";
+}
+
+/** 会话前面的图标（同电脑版 `term_icon`，占 14 像素宽）：形状看里面跑的程序，颜色看状态。 */
+export function SessionIcon(props: { row: Pick<SessionRow, "icon" | "tool" | "state"> }) {
+  const { row } = props;
+  const name = row.icon || fallbackIcon(row.tool);
+  return (
+    <span class={`sic g-${name} ${ICON_TONE[row.state] ?? ""}`}>
+      <Logo name={name} />
+    </span>
+  );
+}
+
+/** 程序的图标用它自己的颜色（同电脑版归档页）：标志用程序的颜色，没有的画终端。 */
+export function ProgramIcon(props: { icon: string; color: string }) {
+  const name = props.icon || "terminal";
+  const tone = !props.icon || props.color === "mute" ? "mute" : props.color ? "" : "fg";
+  return (
+    <span class={`sic g-${name} ${tone}`} style={props.color.startsWith("#") ? { color: props.color } : undefined}>
+      <Logo name={name} />
+    </span>
+  );
+}
+
 const STATE_CLASS: Partial<Record<SessionRow["state"], string>> = {
   waiting: "wait",
   failed: "bad",
@@ -508,7 +840,6 @@ const STATE_CLASS: Partial<Record<SessionRow["state"], string>> = {
 
 function Row(props: { row: SessionRow; on: boolean }) {
   const { row } = props;
-  const icon = toolIcon(row.tool);
   const mark = STATE_CLASS[row.state];
   return (
     <button
@@ -519,7 +850,7 @@ function Row(props: { row: SessionRow; on: boolean }) {
         go(`/s/${encodeURIComponent(row.id)}`);
       }}
     >
-      <Icon name={icon.name} class={icon.class} />
+      <SessionIcon row={row} />
       <span class="nm">{row.title}</span>
       <span class={`st ${mark ?? ""}`}>
         {mark && <i />}

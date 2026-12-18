@@ -117,6 +117,12 @@ internal fun MenuRow(icon: Int, text: String, danger: Boolean = false, checked: 
     }
 }
 
+/** 菜单里两组之间的分隔线（同电脑版右键菜单的分组）。 */
+@Composable
+internal fun MenuSep() {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp).height(1.dp).background(kuai.line))
+}
+
 /** 确认框：标题、正文、确认的按钮（[danger] 时是危险的红色）。 */
 @Composable
 internal fun Confirm(title: String, body: String, action: String, danger: Boolean = true, onDismiss: () -> Unit, onConfirm: () -> Unit) {
@@ -167,6 +173,7 @@ fun SessionMenu(
         }
         if (a != null && a.dir.isNotEmpty()) {
             MenuRow(R.drawable.ic_file_diff, stringResource(R.string.view_changes)) { onChanges(a.dir) }
+            MenuSep()
         }
         // 休眠那一组（同电脑版右键）：休眠或继续、不自动休眠
         if (a?.sleep == true) {
@@ -180,6 +187,7 @@ fun SessionMenu(
                 run({ core.setNoSleep(host, id, !on) }, gone = false)
             }
         }
+        if (a?.sleep == true || a?.wake == true || a?.noSleep != null) MenuSep()
         MenuRow(R.drawable.ic_archive, stringResource(R.string.archive)) { run({ core.archiveSession(host, id) }, gone = true) }
         MenuRow(R.drawable.ic_trash, stringResource(R.string.end_delete), danger = true) { ending = true }
         ErrorLine(error)

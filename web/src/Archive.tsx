@@ -4,7 +4,7 @@ import { ChatPane } from "./Chat";
 import { Avatar, groupName, Head } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { toolIcon } from "./Shell";
+import { ProgramIcon } from "./Shell";
 import {
   archiveOf,
   archives,
@@ -94,10 +94,9 @@ function ArchiveList() {
               {groupName(group)}
             </div>
             {group.rows.map((row) => {
-              const icon = toolIcon(row.tool);
               return (
                 <div key={row.id} class="trow click" onClick={() => go(`/archive/${encodeURIComponent(row.id)}`)}>
-                  <Icon name={icon.name} class={icon.class} />
+                  <ProgramIcon icon={row.icon} color={row.icon_color} />
                   <div class="tx">
                     <b>{row.title}</b>
                     <span>{[clock(row.ended), row.reason].filter(Boolean).join(" · ")}</span>

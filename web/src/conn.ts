@@ -62,6 +62,14 @@ export interface Stream {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+/** 握过手的连接：换界面语言时逐个告诉 kuaid（见 [relang]）。 */
+const greeted = new Set<Conn>();
+
+/** 换了界面语言：开着的连接都告诉 kuaid，它之后写的话（出错、提示）照新的语言。 */
+export function relang(lang: string): void {
+  for (const conn of greeted) conn.call("lang.set", { lang }).catch(() => {});
+}
+
 export class Conn {
   private next = 1;
   private pending = new Map<number, Pending>();
@@ -101,6 +109,7 @@ export class Conn {
   private shut(code: number): void {
     if (this.closed) return;
     this.closed = true;
+    greeted.delete(this);
     for (const waiting of this.pending.values()) waiting.reject(new Disconnected());
     this.pending.clear();
     this.onClose?.(code);
@@ -188,6 +197,7 @@ export class Conn {
   /** 一问一答：结果是回应里的 `result`。 */
   async call<T = unknown>(method: string, params: object = {}, payload?: Uint8Array): Promise<T> {
     const { head } = await this.request(method, params, payload).done;
+    if (method === "hello" && !this.closed) greeted.add(this);
     return head.result as T;
   }
 

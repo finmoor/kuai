@@ -826,6 +826,11 @@ pub(super) fn handle(
             }
             None => conn.reply(id, Err(not_resident())),
         },
+        m::LANG_SET => {
+            let lang = (request.params.get("lang").and_then(Value::as_str)).and_then(Lang::parse);
+            *conn.lang.locked() = lang;
+            conn.reply(id, Ok(json!({})));
+        }
         m::HELLO => {
             let ask: HelloAsk = serde_json::from_value(request.params).unwrap_or_default();
             if ask.protocol.is_some() {

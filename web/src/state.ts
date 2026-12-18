@@ -4,7 +4,7 @@ import { computed, signal } from "@preact/signals";
 import init, { Host, ask_view, set_lang } from "./core/fr_web";
 import wasmUrl from "./core/fr_web_bg.wasm?url";
 import { whoami, type Guest, type Me } from "./api";
-import { Conn, Disconnected, type Ask } from "./conn";
+import { Conn, Disconnected, relang, type Ask } from "./conn";
 import { lang, t, tf } from "./i18n";
 import { confirm, input } from "./ui";
 
@@ -116,6 +116,8 @@ export interface SessionRow {
   id: string;
   chat: boolean;
   tool: Tool;
+  /** 前面画的图标：预设的图标、程序的标志；空的照 `tool` 画 */
+  icon: string;
   title: string;
   state: RowState;
   status: string;
@@ -332,6 +334,9 @@ export interface ArchivedRow {
   id: string;
   chat: boolean;
   tool: Tool;
+  /** 程序的图标和它的颜色（`#rrggbb`；空的是文字的颜色，`mute` 是灰）；图标空的画终端 */
+  icon: string;
+  icon_color: string;
   title: string;
   ended: number;
   reason: string;
@@ -575,7 +580,10 @@ export async function openOn(chain: string, who?: AskWho): Promise<{ conn: Conn;
 export async function start(): Promise<void> {
   await init({ module_or_path: wasmUrl });
   set_lang(lang.value);
-  lang.subscribe((next) => set_lang(next));
+  lang.subscribe((next) => {
+    set_lang(next);
+    relang(next);
+  });
   // 状态里的「6 分钟前」会变：隔半分钟重算一次
   window.setInterval(() => (tick.value += 1), 30000);
   await enter();

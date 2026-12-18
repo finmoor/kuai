@@ -253,6 +253,11 @@ fn 握手和未知方法() {
         "{}",
         error.message
     );
+    // 中途换成中文：之后的错误照中文写
+    client.call("lang.set", json!({ "lang": "zh-CN" }));
+    client.send("没有这个方法", json!({}), &[]);
+    let error = client.next().0.error.unwrap();
+    assert!(error.message.starts_with("未知方法"), "{}", error.message);
     // 不是常驻进程：升级、退出都不行，但连接照常
     client.send("daemon.upgrade", json!({ "exe": "/x" }), &[]);
     assert!(client.next().0.error.is_some());
