@@ -113,12 +113,11 @@ button.ln:hover { background: var(--hover); }
 .ln .tg.path { direction: rtl; text-align: left; }
 .ln.wt, .ln.wt .tg { color: var(--warn); }
 .ln .nt { flex: none; font-size: 12px; white-space: nowrap; }
-.ln .plus, .ln .minus, .fr .plus, .fr .minus, .chg .r .plus, .chg .r .minus { font: 12px var(--mono); flex: none; }
+.ln .plus, .ln .minus, .fr .plus, .fr .minus { font: 12px var(--mono); flex: none; }
 .chip { flex: none; font-size: 11.5px; padding: 0 6px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--del) 50%, transparent); color: var(--del); white-space: nowrap; }
 /* 一步点开的细节（同电脑版 detail_box：左缩 22、上 2 下 6、圆角 8、描边、界面底色） */
 .dt { margin: 2px 0 6px 22px; font-size: 13px; min-width: 0; }
 .dt.box { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--main); }
-.ask pre.cmd { margin: 0 0 6px; font: 12.5px/1.55 var(--mono); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 11px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
 .dt.box pre { margin: 0; padding: 8px 12px; font: 12.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); }
 .dt.box pre.out { background: color-mix(in srgb, var(--track) 50%, transparent); }
 .dt .nt { display: block; color: var(--mute); font: 12px var(--ui); }
@@ -215,30 +214,6 @@ button.ln:hover { background: var(--hover); }
 .actv.waiting, .actv.answer, .actv.plan, .actv.alert { color: var(--warn); }
 .actv .lk { margin-left: 4px; }
 
-/* 要回答的事 */
-.ask .at { font-weight: 500; line-height: 1.5; }
-.ask .ad { font-size: 13px; color: var(--mute); margin: 6px 0 0; line-height: 1.55; white-space: pre-wrap; }
-.ask pre.cmd { margin: 10px 0 0; max-height: 220px; background: var(--main); }
-.ask .files { margin-top: 8px; }
-.ask .md.pl { margin: 10px 0 0; max-height: 360px; overflow-y: auto; }
-.ask .bs { margin-top: 14px; flex-wrap: wrap; }
-.qs { margin-top: 12px; }
-.qs:first-child { margin-top: 0; }
-.qh { font-size: 12px; color: var(--mute); margin-bottom: 2px; }
-.qt { line-height: 1.55; }
-.qo { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
-.opt { display: flex; align-items: flex-start; gap: 10px; padding: 7px 10px; border-radius: 9px; border: 1px solid var(--line); text-align: left; }
-.opt:hover { background: var(--hover); }
-.opt.on { border-color: var(--acc); background: rgba(59,108,240,.08); }
-.opt i { width: 15px; height: 15px; margin-top: 2px; border: 1.5px solid var(--line2); flex: none; display: grid; place-items: center; }
-.opt i.dotc { border-radius: 50%; } .opt i.box { border-radius: 4px; }
-.opt.on i { border-color: var(--acc); background: var(--acc); color: #fff; }
-.opt.on i.dotc { box-shadow: inset 0 0 0 3px var(--card); }
-.opt i svg { width: 10px; height: 10px; stroke-width: 3; }
-.opt span { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.opt b { font-weight: 500; font-size: 13.5px; }
-.opt small { font-size: 12.5px; color: var(--mute); line-height: 1.45; }
-.qs .field { width: 100%; }
 
 /* 输入框 */
 /* 对话输入框（同电脑版 composer.rs）：列最宽 736、两侧 24、上 4 下 14；卡片内上 14、左右 16、下 10，圆角 18；

@@ -665,7 +665,7 @@ function MenuRows(props: { items: MenuEntry[]; close: () => void; hover: (index:
         ) : item.head ? (
           <h4 key={index}>{item.text}</h4>
         ) : item.note ? (
-          <div key={index} class="pnote">
+          <div key={index} class="menunote">
             {item.text}
           </div>
         ) : (

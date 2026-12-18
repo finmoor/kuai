@@ -258,14 +258,7 @@ input { font: inherit; color: inherit; }
 .tbl { width: 100%; border-collapse: collapse; margin: 4px 0 16px; font-size: 13.5px; }
 .tbl td, .tbl th { text-align: left; padding: 9px 0; border-bottom: 1px solid var(--line); font-weight: 400; }
 .tbl th { font-weight: 600; }
-.chg { border: 1px solid var(--line); border-radius: 14px; background: var(--card); padding: 12px 16px; margin: 0 0 16px; font-size: 13.5px; }
-.chg .r { display: flex; align-items: center; gap: 10px; height: 28px; }
-.chg .r.f { font-family: var(--mono); font-size: 12.5px; color: var(--mute); }
 .plus { color: var(--add); } .minus { color: var(--del); }
-.chg .open { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; color: var(--mute); }
-.ask { border: 1px solid var(--line2); border-radius: 14px; background: var(--card); padding: 14px 16px; margin: 0 0 16px; }
-.ask .cmd { font: 13px var(--mono); background: var(--main); border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; margin: 10px 0 12px; }
-.ask .bs { display: flex; gap: 8px; }
 .btn { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 13px; border-radius: 8px; font-size: 13px; border: 1px solid var(--line2); white-space: nowrap; }
 .btn:hover { background: var(--hover); }
 .btn.pri { background: var(--acc); border-color: var(--acc); color: #fff; }
@@ -400,7 +393,6 @@ input { font: inherit; color: inherit; }
 .cp span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lbl { font-size: 12.5px; color: var(--mute); margin-top: 14px; }
 .lbl:first-child { margin-top: 0; }
-.exp { font-size: 12.5px; color: var(--mute); margin-top: 10px; }
 
 /* 登录页 */
 .login { flex: 1; display: grid; place-items: center; }
@@ -467,7 +459,7 @@ body.sashing-y, body.sashing-y * { cursor: row-resize !important; user-select: n
 body.sashing-x iframe, body.sashing-y iframe { pointer-events: none; }
 
 /* 菜单里的一段小字说明（转交菜单最下面） */
-.pnote { max-width: 300px; padding: 4px 10px 6px; font-size: 12px; line-height: 1.5; color: var(--mute); white-space: normal; }
+.menunote { max-width: 300px; padding: 4px 10px 6px; font-size: 12px; line-height: 1.5; color: var(--mute); white-space: normal; }
 /* 对话顶栏的「转交」：小号幽灵按钮，图标、字、下拉箭头 */
 .hd .hof { height: 28px; gap: 6px; padding: 0 8px; border-radius: 6px; font-size: 14px; }
 .hd .hof svg { width: 14px; height: 14px; }
