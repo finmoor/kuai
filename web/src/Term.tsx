@@ -1,4 +1,5 @@
 // 终端会话：kuaid 发来的是原始输出（接上时先发一段还原屏幕的），交给 xterm.js 画；键盘输入原样发回。
+import { effect } from "@preact/signals";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
@@ -12,7 +13,8 @@ import { human_size, paste_paths, term_input_area, term_links, term_locate, term
 import { Icon } from "./icons";
 import { restart } from "./sessionMenu";
 import { call, connection, core, generation, handshake, reconnect, rowOf, sessionInfo, tick } from "./state";
-import { attempt, fail, reason, say } from "./ui";
+import { attempt, fail, menu, reason, say } from "./ui";
+import { SIZE, setTermPrefs, termPrefs, type TermPrefs } from "./termPrefs";
 import { isLight, theme } from "./theme";
 
 /** 终端流的第一条。`restore`：后面紧跟着的还原屏幕用的输出分几段、每段多少字节。 */
@@ -96,31 +98,41 @@ export const termTools = new Map<string, { press: (key: string) => void; fullscr
 /** 各终端的调整大小（调字号以后重新排） */
 const fits = new WeakMap<Terminal, FitAddon>();
 
-/** 终端字号：默认 13，Ctrl+加减号在 9～24 之间调，Ctrl+0 回到默认（同电脑版）。 */
-const SIZE = { def: 13, min: 9, max: 24 };
-const fontSize = () => Number(localStorage.getItem("kuai.term.size")) || SIZE.def;
-
-/** 调终端字号（`step` 为 0 是回到默认）：开着的终端一起变，记下来。 */
+/** 调终端字号（`step` 为 0 是回到默认）：Ctrl+加减号在 9～24 之间调，Ctrl+0 回到默认（同电脑版）。 */
 function zoom(step: number): void {
-  const next = step === 0 ? SIZE.def : Math.min(SIZE.max, Math.max(SIZE.min, fontSize() + step));
-  localStorage.setItem("kuai.term.size", String(next));
-  for (const terminal of open.values()) {
-    terminal.options.fontSize = next;
-    fits.get(terminal)?.fit();
-  }
+  const now = termPrefs.value.size;
+  setTermPrefs({ size: step === 0 ? SIZE.def : Math.min(SIZE.max, Math.max(SIZE.min, now + step)) });
+}
+
+/** 终端设置里的几项（字号、行高、光标、回滚行数）。 */
+function prefOptions(prefs: TermPrefs) {
+  return {
+    fontSize: prefs.size,
+    lineHeight: prefs.lineHeight,
+    cursorStyle: prefs.cursor,
+    cursorBlink: prefs.blink,
+    scrollback: prefs.scrollback,
+  };
 }
 
 function options() {
   return {
-    // 同电脑版的默认：Windows 是 Consolas，别的系统是 DejaVu Sans Mono；13 号，行高 1.25
+    // 同电脑版的默认：Windows 是 Consolas，别的系统是 DejaVu Sans Mono
     fontFamily: 'Consolas, "DejaVu Sans Mono", "Microsoft YaHei UI", monospace',
-    fontSize: fontSize(),
-    lineHeight: 1.25,
-    scrollback: 10000,
+    ...prefOptions(termPrefs.value),
     allowProposedApi: true,
     theme: palette(),
   };
 }
+
+// 设置改了：开着的终端立即跟着变，重新排
+effect(() => {
+  const now = prefOptions(termPrefs.value);
+  for (const terminal of open.values()) {
+    Object.assign(terminal.options, now);
+    fits.get(terminal)?.fit();
+  }
+});
 
 /** 终端底下的一句话（同电脑版 `notice`）：正在连、连不上、断开、程序结束（按 Enter 重试、重新连接、重启），
  *  正在传文件、刚取消。 */
@@ -366,7 +378,7 @@ export function TermView(props: {
 
   // 终端本身只建一次；每连上一次重新接（画面由 kuaid 还原）
   useEffect(() => {
-    const terminal = new Terminal({ ...options(), cursorBlink: false });
+    const terminal = new Terminal(options());
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(box.current!);
@@ -421,6 +433,10 @@ export function TermView(props: {
       look();
     });
     const switched = terminal.buffer.onBufferChange(look);
+    // 选中即复制（设置里开了，同电脑版 `copy_on_select`）
+    const selecting = terminal.onSelectionChange(() => {
+      if (termPrefs.value.copyOnSelect && terminal.hasSelection()) void navigator.clipboard?.writeText(terminal.getSelection());
+    });
     // 键（同电脑版 input.rs）：Ctrl+加减号、Ctrl+0 调字号；传文件时 Esc 取消；选着字时 Ctrl+C、任何时候
     // Ctrl+Shift+C 复制；Ctrl+V、Ctrl+Shift+V、Shift+Insert 交给浏览器粘贴；Alt+V 发剪贴板里的图片；
     // 程序没在跑时 Enter 重试、重新连接、重启，别的键不送
@@ -444,6 +460,8 @@ export function TermView(props: {
         terminal.clearSelection();
         return false;
       }
+      // Ctrl+V 交给程序（设置里开了）：粘贴只用 Ctrl+Shift+V、Shift+Insert
+      if (ctrl && key === "v" && !event.shiftKey && termPrefs.value.ctrlV) return true;
       if ((ctrl && key === "v") || (event.shiftKey && key === "insert")) return false;
       if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === "KeyV") {
         event.preventDefault();
@@ -507,6 +525,7 @@ export function TermView(props: {
       scrolled.dispose();
       parsed.dispose();
       switched.dispose();
+      selecting.dispose();
       provider.dispose();
       terminal.dispose();
       if (open.get(id) === terminal) open.delete(id);
@@ -660,7 +679,7 @@ export function TermView(props: {
           <div
             class={`termwrap ${props.bare ? "bare" : ""}`}
             ref={wrap}
-            onContextMenu={(event) => terminal && rightClick(terminal, box.current, event, id)}
+            onContextMenu={(event) => terminal && rightClick(terminal, box.current, event, id, !note || note.kind === "info")}
             onDragOver={(event) => {
               if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
             }}
@@ -784,9 +803,9 @@ async function clipImages(): Promise<File[]> {
   }
 }
 
-/** 右键（同电脑版默认的「选着字复制、没选粘贴」）：点在链接上出链接的菜单；程序要了鼠标的交给程序
- *  （按着 Shift 照样复制、粘贴）。 */
-function rightClick(terminal: Terminal, box: HTMLElement | null, event: MouseEvent, id: string): void {
+/** 右键（同电脑版）：点在链接上出链接的菜单；程序要了鼠标的交给程序（按着 Shift 照旧）；别处照设置，
+ *  默认选着字复制、没选粘贴，或者弹出复制、粘贴的菜单。 */
+function rightClick(terminal: Terminal, box: HTMLElement | null, event: MouseEvent, id: string, alive: boolean): void {
   event.preventDefault();
   if (terminal.modes.mouseTrackingMode !== "none" && !event.shiftKey) return;
   const at = cellAt(terminal, box?.querySelector(".xterm-screen") ?? null, event);
@@ -799,23 +818,39 @@ function rightClick(terminal: Terminal, box: HTMLElement | null, event: MouseEve
     void termLink(hit.link, { x: event.clientX, y: event.clientY });
     return;
   }
+  // 设置里选了「显示菜单」：复制、粘贴
+  if (termPrefs.value.rightClick === "menu") {
+    menu(event, [
+      { text: t("复制"), disabled: !terminal.hasSelection(), run: () => void copyOut(terminal) },
+      { text: t("粘贴"), disabled: !alive, run: () => void pasteIn(terminal) },
+    ]);
+    return;
+  }
   if (terminal.hasSelection()) {
-    void navigator.clipboard?.writeText(terminal.getSelection());
-    terminal.clearSelection();
+    void copyOut(terminal);
+    return;
+  }
+  void pasteIn(terminal);
+}
+
+/** 复制选着的字（复制完取消选中，焦点回终端）。 */
+async function copyOut(terminal: Terminal): Promise<void> {
+  await navigator.clipboard?.writeText(terminal.getSelection());
+  terminal.clearSelection();
+  terminal.focus();
+}
+
+/** 把剪贴板里的字粘进终端；浏览器不让读的说怎么办。 */
+async function pasteIn(terminal: Terminal): Promise<void> {
+  const denied = () => say({ text: t("浏览器不允许读取剪贴板，请按 Ctrl+V 粘贴。"), info: true });
+  if (!navigator.clipboard?.readText) return denied();
+  try {
+    const text = await navigator.clipboard.readText();
+    if (text) terminal.paste(text);
     terminal.focus();
-    return;
+  } catch {
+    denied();
   }
-  if (!navigator.clipboard?.readText) {
-    say({ text: t("浏览器不允许读取剪贴板，请按 Ctrl+V 粘贴。"), info: true });
-    return;
-  }
-  navigator.clipboard.readText().then(
-    (text) => {
-      if (text) terminal.paste(text);
-      terminal.focus();
-    },
-    () => say({ text: t("浏览器不允许读取剪贴板，请按 Ctrl+V 粘贴。"), info: true }),
-  );
 }
 
 /** 盖在终端上的：左边一列消息刻度和停上去的卡片、回到底部的按钮、刚跳到的那一行（同电脑版 scroll.rs）。 */

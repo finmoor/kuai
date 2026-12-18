@@ -1,0 +1,69 @@
+// 终端设置（同电脑版 `TerminalSettings`）：字号、行高、光标、回滚行数、选中即复制、右键、Ctrl+V。存在这个
+// 浏览器里，改了开着的终端立即跟着变。
+import { signal } from "@preact/signals";
+
+export type TermCursor = "block" | "bar" | "underline";
+
+export interface TermPrefs {
+  size: number;
+  lineHeight: number;
+  cursor: TermCursor;
+  blink: boolean;
+  scrollback: number;
+  copyOnSelect: boolean;
+  /** 右键：选着字复制、没选粘贴；或者弹出菜单 */
+  rightClick: "paste" | "menu";
+  /** Ctrl+V 交给终端里的程序，粘贴改用 Ctrl+Shift+V、Shift+Insert */
+  ctrlV: boolean;
+}
+
+export const SIZE = { def: 13, min: 9, max: 24 };
+export const LINE_HEIGHTS = [1, 1.1, 1.25, 1.4, 1.6];
+export const SCROLLBACKS = [1_000, 5_000, 10_000, 50_000, 100_000];
+export const CURSORS: TermCursor[] = ["block", "bar", "underline"];
+
+export const TERM_DEFAULTS: TermPrefs = {
+  size: SIZE.def,
+  lineHeight: 1.25,
+  cursor: "block",
+  blink: false,
+  scrollback: 10_000,
+  copyOnSelect: false,
+  rightClick: "paste",
+  ctrlV: false,
+};
+
+const KEY = "kuai.term.prefs";
+
+/** 离 `value` 最近的一档。 */
+const nearest = (choices: number[], value: unknown, def: number) =>
+  typeof value === "number" && Number.isFinite(value) ? choices.reduce((best, one) => (Math.abs(one - value) < Math.abs(best - value) ? one : best)) : def;
+
+/** 读存着的（手改坏了的收回范围里、最近的一档，同电脑版 `normalize`）。 */
+function load(): TermPrefs {
+  let saved: Partial<TermPrefs> = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(KEY) ?? "{}") as Partial<TermPrefs>;
+  } catch {
+    // 坏了的当没存
+  }
+  const size = typeof saved.size === "number" && Number.isFinite(saved.size) ? Math.min(SIZE.max, Math.max(SIZE.min, Math.round(saved.size))) : SIZE.def;
+  return {
+    size,
+    lineHeight: nearest(LINE_HEIGHTS, saved.lineHeight, TERM_DEFAULTS.lineHeight),
+    cursor: CURSORS.includes(saved.cursor as TermCursor) ? (saved.cursor as TermCursor) : TERM_DEFAULTS.cursor,
+    blink: saved.blink === true,
+    scrollback: nearest(SCROLLBACKS, saved.scrollback, TERM_DEFAULTS.scrollback),
+    copyOnSelect: saved.copyOnSelect === true,
+    rightClick: saved.rightClick === "menu" ? "menu" : "paste",
+    ctrlV: saved.ctrlV === true,
+  };
+}
+
+export const termPrefs = signal<TermPrefs>(load());
+
+export function setTermPrefs(change: Partial<TermPrefs>): void {
+  const next = { ...termPrefs.value, ...change };
+  termPrefs.value = next;
+  localStorage.setItem(KEY, JSON.stringify(next));
+}
