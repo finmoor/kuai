@@ -7,7 +7,7 @@ import { useEffect, useRef } from "preact/hooks";
 import { worktree_same_path as same_dir } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { toolIcon } from "./Shell";
+import { SessionIcon } from "./Shell";
 import { attempt, input, menu, type MenuEntry } from "./ui";
 import { call, core, go, groups, hostName, see, tick, type SessionRow } from "./state";
 import "./details.css";
@@ -144,7 +144,6 @@ export function DetailsCard(props: { repo: string; sub?: boolean }) {
           {tf("此仓库的会话 · {n}", { n: rows.length })}
         </button>
         {rows.slice(0, SESSIONS_MAX).map((row) => {
-          const icon = toolIcon(row.tool);
           const mark = STATE_CLASS[row.state];
           return (
             <button
@@ -156,7 +155,7 @@ export function DetailsCard(props: { repo: string; sub?: boolean }) {
                 go(`/s/${encodeURIComponent(row.id)}`);
               }}
             >
-              <Icon name={icon.name} class={icon.class} />
+              <SessionIcon row={row} />
               <span class="grow nm">{row.title}</span>
               <span class={`st ${mark ?? ""}`}>
                 {mark && <i />}

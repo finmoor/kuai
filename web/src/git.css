@@ -326,7 +326,11 @@ input.field.mono { font-family: var(--mono); }
 }
 
 /* 活动记录（同电脑版的活动记录对话框） */
-.mi .trail { margin-left: 12px; color: var(--mute); font-size: 12px; }
+.mi .trail { margin-left: 12px; color: var(--mute); font-size: 12px; display: inline-flex; align-items: center; gap: 5px; }
+.mi .trail .sdot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--mute); }
+.mi .trail .sdot.ok { background: var(--ok); }
+.mi .trail .sdot.bad { background: var(--del); }
+.mi .trail .sdot.busy { background: var(--acc); }
 .act-none { padding: 18px 0; color: var(--mute); font-size: 13px; }
 .act-list { max-height: min(520px, calc(100vh - 260px)); overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; }
 .act-row { border-top: 1px solid var(--line); } .act-row:first-child { border-top: 0; }

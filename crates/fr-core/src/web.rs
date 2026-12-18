@@ -173,6 +173,7 @@ pub fn browser_name(user_agent: &str) -> String {
 pub fn method_allowed(method: &str) -> bool {
     const EXACT: &[&str] = &[
         "hello",
+        "lang.set",
         "ping",
         "cancel",
         "answer",
@@ -383,6 +384,7 @@ mod tests {
             "ssh.pair.start",
             "ssh.phone.list",
             "daemon.move",
+            "lang.set",
         ] {
             assert!(method_allowed(method), "{method}");
         }

@@ -96,6 +96,10 @@ pub fn sleep_now(shared: &Shared, session: &Session) -> Result<(), String> {
         Some(HookState::Working) => return Err(tr("AI 正在工作，无法休眠。").to_string()),
         _ => {}
     }
+    // Claude Code 登记的状态：等确认时是 waiting（没装上钩子时只有它报）
+    if status.as_deref() == Some("waiting") {
+        return Err(tr("AI 正在等待确认，无法休眠。").to_string());
+    }
     if status.is_some_and(|status| status != "idle") || session.shows_busy() {
         return Err(tr("AI 正在工作，无法休眠。").to_string());
     }

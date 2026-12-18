@@ -178,6 +178,8 @@ pub const CAP_SESSION_MENTIONS: &str = "session_mentions";
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {
     pub const HELLO: &str = "hello";
+    /// 握手以后换了界面语言（`{"lang": "en"}`）：kuaid 之后在这条连接上写的话照新的语言
+    pub const LANG_SET: &str = "lang.set";
     pub const PING: &str = "ping";
     pub const CANCEL: &str = "cancel";
     pub const ANSWER: &str = "answer";

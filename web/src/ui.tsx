@@ -552,6 +552,8 @@ export type MenuEntry =
       disabled?: boolean;
       /** 行尾一段弱化的字（个数） */
       trail?: string;
+      /** 行尾那段字前面的状态点：`ok` 绿、`bad` 红、`busy` 主色，其余灰（主机菜单的连接状态，同电脑版） */
+      dot?: "ok" | "bad" | "busy" | "off";
       /** 子菜单：悬停或点这一项时在旁边弹出（窄屏上就地展开） */
       children?: MenuEntry[];
       run?: () => void;
@@ -615,7 +617,12 @@ function MenuRows(props: { items: MenuEntry[]; close: () => void; hover: (index:
           >
             {item.icon ? <Icon name={item.icon} /> : icons && <span class="noic" />}
             <span class="mt">{item.text}</span>
-            {item.trail && <span class="trail">{item.trail}</span>}
+            {item.trail && (
+              <span class="trail">
+                {item.dot && <i class={`sdot ${item.dot}`} />}
+                {item.trail}
+              </span>
+            )}
             {item.on && <Icon name="check" class="tick" />}
             {item.children && <Icon name="right" class="more" />}
           </button>
