@@ -19,6 +19,7 @@ import {
   toggleShut,
 } from "./sessionMenu";
 import { archives, go, groups, hostName, link, reconnect, revealGroup, see, type Route, type SessionGroup, type SessionRow, type SideLook } from "./state";
+import { focusTerm, keepSide } from "./Term";
 import { termMenu } from "./termMenu";
 import { menu, type MenuEntry } from "./ui";
 
@@ -92,6 +93,29 @@ function RenameBox(props: { row: SessionRow }) {
 
 /** 一个会话（同电脑版 `render_term`、`render_pinned_term`）：`pinned` 是「已固定」里的那一行（顶格，名字后面
  * 是它的仓库）。鼠标移上去行尾换成固定（取消固定）和归档（结束）。 */
+/** 左栏里会话的顺序（照画出来的，固定的、收起的仓库里看着的那条都算；同一个只算一次）。 */
+export function sideOrder(): string[] {
+  const ids = [...document.querySelectorAll<HTMLElement>(".side .sr[data-id]")].map((el) => el.dataset.id ?? "");
+  return [...new Set(ids)].filter(Boolean);
+}
+
+/** 左栏上的键（同电脑版）：↑↓ 换会话（右边跟着换，焦点留在左栏），Enter、→ 进到终端里。 */
+function sideKey(event: KeyboardEvent, id: string): void {
+  if (renaming.value === id) return;
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const ids = sideOrder();
+    const next = ids[ids.indexOf(id) + (event.key === "ArrowDown" ? 1 : -1)];
+    if (!next) return;
+    keepSide.on = true;
+    go(`/s/${encodeURIComponent(next)}`);
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(`.side .sr[data-id="${CSS.escape(next)}"]`)?.focus());
+  } else if (event.key === "Enter" || event.key === "ArrowRight") {
+    event.preventDefault();
+    if (!focusTerm(id)) document.querySelector<HTMLElement>(".chat textarea")?.focus();
+  }
+}
+
 function Row(props: { row: SessionRow; on: boolean; pinned?: boolean; place?: string }) {
   const { row } = props;
   const look = row.side;
@@ -104,10 +128,12 @@ function Row(props: { row: SessionRow; on: boolean; pinned?: boolean; place?: st
   return (
     <div
       class={`sr ${props.on ? "on" : ""} ${props.pinned ? "top" : ""}`}
+      data-id={row.id}
       title={look.tip}
       role="button"
       tabIndex={-1}
       onClick={open}
+      onKeyDown={(event) => sideKey(event, row.id)}
       onContextMenu={(event) => menu(event, rowMenu(row))}
     >
       <AgentIcon look={look} />

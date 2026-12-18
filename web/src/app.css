@@ -60,3 +60,31 @@ input.field::placeholder { color: var(--dim); }
 .sbn .sbd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sbn .btn { flex: none; height: 28px; font-size: 13px; }
 .sbw { flex: none; margin: 0 12px 8px; padding: 8px 14px; max-height: 160px; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; font: 12.5px var(--mono); color: var(--fg); white-space: pre-wrap; }
+/* 会话页的并排查看（同电脑版 term_split.rs）：上面一条同会话顶栏 48 高，格间距 6、格头 26，焦点格主色框粗一档；
+   底下一条 26 高写怎么操作 */
+.sp-page { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--main); }
+.sp-bar { height: 48px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 20px; }
+.sp-bar > svg { width: 16px; height: 16px; color: var(--mute); flex: none; }
+.sp-title { flex: none; font-size: 14px; font-weight: 500; }
+.sp-count { flex: none; height: 18px; padding: 0 7px; border-radius: 9px; background: var(--hover); font-size: 11px; line-height: 18px; color: var(--mute); }
+.sp-hint { flex: 0 100 auto; min-width: 0; margin-right: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--mute); }
+.sp-hint.on { color: var(--acc-t); }
+.sp-bar .btn { flex: none; }
+.sp-body { flex: 1; min-height: 0; padding: 6px; display: flex; }
+.sp-row, .sp-col { flex: 1; min-width: 0; min-height: 0; display: flex; gap: 6px; }
+.sp-col { flex-direction: column; }
+.sp-cell { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--main); }
+.sp-cell.on { border: 2px solid var(--acc); }
+.sp-head { height: 26px; flex: none; display: flex; align-items: center; gap: 7px; padding: 0 8px; background: var(--hover); border-bottom: 1px solid var(--line); font-size: 12px; cursor: pointer; }
+.sp-head .agi { width: 14px; height: 14px; }
+.sp-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--fg); }
+.sp-place { flex: 0 10 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--mute); }
+.sp-head .rbd { font-size: 11px; }
+.sp-tool { flex: none; width: 20px; height: 20px; border-radius: 4px; display: grid; place-items: center; color: var(--mute); }
+.sp-tool:hover { background: var(--hover); color: var(--fg); }
+.sp-tool svg { width: 14px; height: 14px; }
+.sp-cell .termrow { flex: 1; min-height: 0; }
+.sp-cell .termwrap { margin: 0; border: 0; border-radius: 0; }
+.sp-foot { height: 26px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 12px; border-top: 1px solid var(--line); overflow: hidden; font-size: 11px; color: var(--mute); white-space: nowrap; }
+.sp-foot b { margin-right: 4px; font-weight: 500; color: var(--fg); }
+.sp-target { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 500; color: var(--fg); }
