@@ -405,6 +405,25 @@ pub fn without_resume(program: &str, command: &str) -> String {
 }
 
 /// 主机上现在的预设：存的加上内置的（[`arrange`]）。
+/// 照开终端时的预设（名字 `name`、命令 `command`）认回是哪个预设，和命令里带的模型、思考深度（「设为
+/// 定时任务…」带入；电脑版、网页共用）。同名的先认，认不出命令的退回同名的那个。
+pub fn started_with(all: &[Preset], name: &str, command: &str) -> Option<(String, String, String)> {
+    let named = |preset: &&Preset| preset.name == name;
+    let first = all.iter().filter(named);
+    let rest = all.iter().filter(|preset| !named(preset));
+    first
+        .chain(rest)
+        .find_map(|preset| {
+            let (model, effort) = crate::task::model_in(&preset.run(), command)?;
+            Some((preset.id.clone(), model, effort))
+        })
+        .or_else(|| {
+            (all.iter().find(named))
+                .filter(|_| !name.is_empty())
+                .map(|preset| (preset.id.clone(), String::new(), String::new()))
+        })
+}
+
 pub fn resolved(store: &crate::store::Store) -> Vec<Preset> {
     arrange(store.presets.as_deref())
 }

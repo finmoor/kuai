@@ -4808,6 +4808,8 @@
   "传到 {place}": "Copy to {place}",
   "传输": "Transfers",
   "这台电脑": "This computer",
+  "下载到这台电脑…": "Download to this computer…",
+  "从这台电脑上传…": "Upload from this computer…",
   "打开它的电脑": "The computer that opened it",
   "主机 kuaid 版本过旧。请更新 kuaid。": "Host kuaid is too old. Update kuaid.",
   "未找到会话所在的目录": "Session directory not found",

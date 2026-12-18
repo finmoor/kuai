@@ -2,7 +2,7 @@
 // 提交、最近一次提交；点一行进到它的 Git 页。工作树上面可以新建、清理，子仓库上面可以过滤、全部获取、全部拉取。
 import { useEffect, useRef, useState } from "preact/hooks";
 import { worktree_default_path } from "./core/fr_web";
-import { openInFiles } from "./filesState";
+import { dirtyIn, openInFiles } from "./filesState";
 import { stamp } from "./GitLog";
 import {
   addTree,
@@ -26,7 +26,7 @@ import { busy, current, head, refs, reloads, type Branch, type Node, type RefsVi
 import { refNameError } from "./gitActions";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { generation } from "./state";
+import { generation, groups } from "./state";
 import { termMenu } from "./termMenu";
 import { Dialog, fail, menu, type MenuEntry } from "./ui";
 
@@ -39,8 +39,9 @@ interface Line {
   /** 名字后面的小标签 */
   tags: { text: string; strong?: boolean }[];
   locked?: string;
-  /** 写短的位置、完整路径 */
+  /** 写短的位置（空的不写）、完整路径；`clipEnd`：放不下省略后面 */
   short: string;
+  clipEnd?: boolean;
   full: string;
   branch: string;
   /** 不在分支上：分支图标标黄 */
@@ -52,7 +53,7 @@ interface Line {
   items: () => MenuEntry[];
 }
 
-function Table(props: { first: string; lines: Line[]; empty?: string }) {
+function Table(props: { first: string; lines: Line[]; empty?: string; note?: string }) {
   return (
     <div class="tt">
       <div class="tt-hd">
@@ -68,6 +69,7 @@ function Table(props: { first: string; lines: Line[]; empty?: string }) {
         {props.lines.map((line) => (
           <Row key={line.key} line={line} />
         ))}
+        {props.lines.length > 0 && props.note && <p class="tp-note">{props.note}</p>}
       </div>
     </div>
   );
@@ -101,14 +103,28 @@ function Row(props: { line: Line }) {
             </span>
           )}
         </div>
-        {/* 省略前面：结尾才认得出是哪个目录。从右往左排会把开头的 `..` 挪到后面，前后加从左往右的标记 */}
-        <div class="pt" title={line.full}>
-          {`\u200e${line.short}\u200e`}
-        </div>
+        {/* 工作树省略前面：结尾才认得出是哪个目录（从右往左排会把开头的 `..` 挪到后面，前后加从左往右的标记）；
+            子仓库写它在哪个目录下，省略后面（同电脑版） */}
+        {line.short &&
+          (line.clipEnd ? (
+            <div class="pt tt-pt-end" title={line.full}>
+              {line.short}
+            </div>
+          ) : (
+            <div class="pt" title={line.full}>
+              {`\u200e${line.short}\u200e`}
+            </div>
+          ))}
       </div>
       <div class="c-br">
-        {!line.gone && <Icon name="branch" class={line.detached ? "warn" : ""} />}
-        <span class="tx">{line.branch}</span>
+        {line.branch === "" ? (
+          dash
+        ) : (
+          <>
+            {!line.gone && <Icon name="branch" class={line.detached ? "warn" : ""} />}
+            <span class="tx">{line.branch}</span>
+          </>
+        )}
       </div>
       <div class="c-ch">{line.gone ? dash : s && !s.error ? s.changes > 0 ? <span class="pill">{s.changes}</span> : dash : null}</div>
       <div class="c-sy">{line.gone ? dash : s && !s.error ? sync || (s.upstream ? dash : <span class="mu">{t("无上游")}</span>) : null}</div>
@@ -129,7 +145,7 @@ function Row(props: { line: Line }) {
               {s.subject}
             </span>
             {/* 年月日时分（同电脑版） */}
-            <span class="mu">{stamp(s.time)}</span>
+            <span class="mu tt-at">{stamp(s.time)}</span>
           </>
         )}
       </div>
@@ -161,6 +177,24 @@ function Row(props: { line: Line }) {
       </div>
     </div>
   );
+}
+
+/** 路径写成好比的样子：正斜杠、去掉结尾的斜杠，Windows 的不分大小写。 */
+function norm(path: string): string {
+  const out = path.replace(/\\/g, "/").replace(/\/+$/, "");
+  return /^[a-z]:/i.test(out) ? out.toLowerCase() : out;
+}
+
+/** 移除前先处理完的（同电脑版 `remove_worktree_dialog`）：锁定、里面的会话还在跑、文件页里有没保存的。 */
+function removeBlock(tree: TreeRow): string | null {
+  if (tree.locked !== undefined) return t("工作树已锁定，请先解锁。");
+  const dir = norm(tree.dir);
+  const running = groups.value
+    .filter((group) => group.kind !== "scratch" && (norm(group.key) === dir || norm(group.key).startsWith(`${dir}/`)))
+    .some((group) => group.sessions.some((row) => row.state !== "exited"));
+  if (running) return t("工作树中有终端运行，请先结束。");
+  if (dirtyIn(tree.dir) > 0) return t("工作树中有未保存的文件，请先保存或放弃修改。");
+  return null;
 }
 
 function branchText(branch: string | undefined, sha: string | undefined, gone: boolean): string {
@@ -217,7 +251,11 @@ export function WorktreesPane(props: { repo: string }) {
           text: t("移除…"),
           icon: "trash",
           danger: true,
-          run: () => (tree.locked !== undefined ? fail(t("工作树已锁定，请先解锁。")) : setRemoving(tree)),
+          run: () => {
+            const why = removeBlock(tree);
+            if (why) fail(why);
+            else setRemoving(tree);
+          },
         },
       );
       return out;
@@ -243,10 +281,11 @@ export function WorktreesPane(props: { repo: string }) {
     <div class="tp">
       <div class="tp-bar">
         <b>{t("工作树")}</b>
-        <span class="pill">{live.length}</span>
+        <span class="pill tp-n">{live.length}</span>
         <span class="tp-what">{t("为同一仓库同时检出多个分支。")}</span>
         {stale > 0 && (
-          <button class="btn sm ghost" title={t("移除目录缺失的工作树记录（git worktree prune）")} onClick={() => void pruneTrees()}>
+          <button class="btn sm" title={t("移除目录缺失的工作树记录（git worktree prune）")} disabled={!!busy.value} onClick={() => void pruneTrees()}>
+            <Icon name="brushCleaning" />
             {t("清理…")}
           </button>
         )}
@@ -312,69 +351,84 @@ export function NewTreeDialog(props: { repo: string; branch?: string; onClose: (
     const made = await addTree(dir.trim(), branch, existing ? null : base.trim());
     if (made && openAfter) enterChild(repo, repo.includes("\\") ? made.replace(/\//g, "\\") : made, "worktree");
   };
+  // 同电脑版 worktrees.rs 的新建对话框：宽 540，两种做法二选一，没选的那一组灰着
   return (
-    <Dialog title={t("新建工作树")} onClose={props.onClose} wide>
-      <p class="nt-lead">{t("为同一仓库同时检出多个分支。")}</p>
-      <div class={`nt-group ${existing ? "off" : ""}`}>
-        <label class="pt-radio">
-          <input type="radio" name="nt-mode" checked={!existing} onChange={() => (setExisting(false), setProblem(null))} />
-          {t("新建分支")}
-        </label>
-        <div class="nt-fields">
-          <input
-            class="field"
-            value={name}
-            disabled={existing}
-            placeholder={t("分支名称，例如 feature/login")}
-            spellcheck={false}
-            autoFocus={!preset}
-            onInput={(event) => (setName(event.currentTarget.value), setProblem(null))}
-          />
-          <div class="nt-base">
-            <span>{t("基于")}</span>
-            <input class="field" value={base} disabled={existing} placeholder={t("留空使用 HEAD")} spellcheck={false} onInput={(event) => setBase(event.currentTarget.value)} />
+    <Dialog title={t("新建工作树")} onClose={props.onClose} width={540}>
+      <form
+        class="nt-body"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit();
+        }}
+      >
+        <p class="nt-lead">{t("为同一仓库同时检出多个分支。")}</p>
+        <div class="nt-group">
+          <label class="pt-radio">
+            <input type="radio" name="nt-mode" checked={!existing} onChange={() => (setExisting(false), setProblem(null))} />
+            {t("新建分支")}
+          </label>
+          <div class="nt-row">
+            <input
+              class="field nt-name"
+              value={name}
+              disabled={existing}
+              placeholder={t("分支名称，例如 feature/login")}
+              spellcheck={false}
+              autoFocus={!preset}
+              onInput={(event) => (setName(event.currentTarget.value), setProblem(null))}
+            />
+            <span class="nt-on">{t("基于")}</span>
+            <input class="field nt-base" value={base} disabled={existing} placeholder={t("留空使用 HEAD")} spellcheck={false} onInput={(event) => setBase(event.currentTarget.value)} />
           </div>
         </div>
-      </div>
-      <div class={`nt-group ${existing ? "" : "off"}`}>
-        <label class="pt-radio">
-          <input type="radio" name="nt-mode" checked={existing} disabled={free.length === 0} onChange={() => (setExisting(true), setProblem(null))} />
-          {t("已有分支")}
-        </label>
-        <div class="nt-fields">
-          {free.length === 0 ? (
-            <span class="mu">{t("本地分支均已在工作树中检出。")}</span>
-          ) : (
-            <>
-              <select class="field" value={picked} disabled={!existing} onChange={(event) => setPicked(event.currentTarget.value)}>
-                {free.map((one) => (
-                  <option key={one} value={one}>
-                    {one}
-                  </option>
-                ))}
-              </select>
-              <span class="mu">{t("已在其他工作树中检出的分支不可选。")}</span>
-            </>
-          )}
+        <div class="nt-group">
+          <label class="pt-radio">
+            <input type="radio" name="nt-mode" checked={existing} disabled={free.length === 0} onChange={() => (setExisting(true), setProblem(null))} />
+            {t("已有分支")}
+          </label>
+          <div class="nt-col">
+            {free.length === 0 ? (
+              <span class="mu">{t("本地分支均已在工作树中检出。")}</span>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  class="field nt-pick"
+                  disabled={!existing}
+                  onClick={(event) =>
+                    menu(
+                      event.currentTarget,
+                      free.map((one) => ({ text: one, on: one === picked, run: () => (setPicked(one), setExisting(true)) })),
+                      { min: 360, max: 320 },
+                    )
+                  }
+                >
+                  <span class="tx">{picked}</span>
+                  <Icon name="down" />
+                </button>
+                <span class="mu">{t("已在其他工作树中检出的分支不可选。")}</span>
+              </>
+            )}
+          </div>
         </div>
-      </div>
-      <div class="nt-place">
-        <span>{t("位置")}</span>
-        <input class="field" value={dir} placeholder={t("工作树的目录")} spellcheck={false} onInput={(event) => (setPlace(event.currentTarget.value), setProblem(null))} />
-      </div>
-      <label class="chk nt-open">
-        <input type="checkbox" checked={openAfter} onChange={() => setOpenAfter(!openAfter)} />
-        {t("创建后打开")}
-      </label>
-      {problem && <p class="pt-why bad">{problem}</p>}
-      <div class="dbtns">
-        <button class="btn" onClick={props.onClose}>
-          {t("取消")}
-        </button>
-        <button class="btn pri" onClick={() => void submit()}>
-          {t("新建")}
-        </button>
-      </div>
+        <div class="nt-col nt-place">
+          <span>{t("位置")}</span>
+          <input class="field" value={dir} placeholder={t("工作树的目录")} spellcheck={false} onInput={(event) => (setPlace(event.currentTarget.value), setProblem(null))} />
+        </div>
+        <label class="chk">
+          <input type="checkbox" checked={openAfter} onChange={() => setOpenAfter(!openAfter)} />
+          {t("创建后打开")}
+        </label>
+        {problem && <p class="nt-bad">{problem}</p>}
+        <div class="dbtns">
+          <button type="button" class="btn" onClick={props.onClose}>
+            {t("取消")}
+          </button>
+          <button type="submit" class="btn pri">
+            {t("创建")}
+          </button>
+        </div>
+      </form>
     </Dialog>
   );
 }
@@ -471,7 +525,8 @@ export function SubreposPane(props: { repo: string }) {
       key: relative,
       name: leaf(relative),
       tags: [],
-      short: relative,
+      short: relative.includes("/") ? relative.slice(0, relative.lastIndexOf("/")) : "",
+      clipEnd: true,
       full,
       branch: s && !s.error ? branchText(s.branch, s.head, false) : "",
       detached: !!s && !s.error && !s.branch,
@@ -490,38 +545,40 @@ export function SubreposPane(props: { repo: string }) {
     };
   });
   const empty = !found ? t("正在查找子仓库…") : list.length === 0 ? t("未找到子仓库") : t("没有匹配的子仓库");
+  // 同电脑版：先写在做的（全部获取、拉取几个了），再写正在查找
+  const progress = bulk ? tf("{label}：{done}/{total}", bulk) : !found ? t("正在查找子仓库…") : "";
   return (
     <div class="tp">
       <div class="tp-bar">
-        <b>{t("子仓库")}</b>
         <label class="f tp-filter">
           <Icon name="search" />
           <input type="text" value={filter} placeholder={t("过滤子仓库…")} spellcheck={false} onInput={(event) => setFilter(event.currentTarget.value)} />
+          {filter && (
+            <button class="tp-clr" title={t("清除")} onClick={() => setFilter("")}>
+              <Icon name="x" />
+            </button>
+          )}
         </label>
-        <span class="seg">
-          <button class={onlyChanged ? "" : "on"} onClick={() => setOnlyChanged(false)}>
-            {tf("全部 {n}", { n: list.length })}
-          </button>
-          <button class={onlyChanged ? "on" : ""} onClick={() => setOnlyChanged(true)}>
-            {tf("有改动 {n}", { n: changed })}
-          </button>
-        </span>
+        <button class={`btn sm ghost ${onlyChanged ? "" : "on"}`} onClick={() => setOnlyChanged(false)}>
+          {tf("全部 {n}", { n: list.length })}
+        </button>
+        <button class={`btn sm ghost ${onlyChanged ? "on" : ""}`} onClick={() => setOnlyChanged(true)}>
+          {tf("有改动 {n}", { n: changed })}
+        </button>
         <span class="sp" />
-        {bulk ? (
-          <span class="mu">{tf("{label}：{done}/{total}", bulk)}</span>
-        ) : (
-          <>
-            <button class="btn sm" title={t("各子仓库：git fetch --all")} disabled={list.length === 0} onClick={() => void run(false)}>
-              {t("全部获取")}
-            </button>
-            <button class="btn sm" title={t("仅快进（git pull --ff-only）")} disabled={list.length === 0} onClick={() => void run(true)}>
-              {t("全部拉取")}
-            </button>
-          </>
-        )}
+        {progress && <span class="tp-prog">{progress}</span>}
+        <button class="btn sm" title={t("各子仓库：git fetch --all")} disabled={!!bulk} onClick={() => void run(false)}>
+          <Icon name="dn" />
+          {t("全部获取")}
+        </button>
+        <button class="btn sm" title={t("仅快进（git pull --ff-only）")} disabled={!!bulk} onClick={() => void run(true)}>
+          <Icon name="dl" />
+          {t("全部拉取")}
+        </button>
         <button
           class="ib"
           title={t("重新扫描子仓库")}
+          disabled={!found}
           onClick={() => {
             subrepos.value = { ...subrepos.value, [repo]: undefined };
             setRound((n) => n + 1);
@@ -530,8 +587,7 @@ export function SubreposPane(props: { repo: string }) {
           <Icon name="refresh" />
         </button>
       </div>
-      <Table first={t("仓库")} lines={lines} empty={empty} />
-      {found?.truncated && <p class="tp-note">{t("目录过多，子仓库未全部列出。")}</p>}
+      <Table first={t("仓库")} lines={lines} empty={empty} note={found?.truncated ? t("目录过多，子仓库未全部列出。") : undefined} />
     </div>
   );
 }

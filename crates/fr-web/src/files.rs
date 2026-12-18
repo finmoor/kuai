@@ -20,15 +20,22 @@ pub struct Opening {
     pub label: Option<&'static str>,
     /// 这么大以内才打开（文本、图片各自的上限）
     pub limit: u64,
-    /// 是 Markdown：可以看预览
+    /// 是 Markdown：可以看预览（同电脑版 `open_with::is_markdown`）
     pub markdown: bool,
+    /// 网页、SVG：可以在浏览器中打开（同电脑版 `open_with::is_web`）
+    pub web: bool,
+    /// 状态条上的语言名（同电脑版 `textfile::language`）
+    pub lang: &'static str,
+    /// 默认自动换行：文档、纯文本换，代码不换（同电脑版 `files::wraps`）
+    pub wrap: bool,
 }
 
 pub fn opening(path: &str) -> Opening {
-    let markdown = matches!(
-        textfile::extension(path).as_str(),
-        "md" | "markdown" | "mdx"
-    );
+    let ext = textfile::extension(path);
+    let markdown = matches!(ext.as_str(), "md" | "markdown");
+    let web = matches!(ext.as_str(), "html" | "htm" | "xhtml" | "svg");
+    let (id, lang) = textfile::language(path);
+    let wrap = matches!(id, "markdown" | "text");
     match textfile::classify(path) {
         Class::Text => Opening {
             kind: "text",
@@ -36,6 +43,9 @@ pub fn opening(path: &str) -> Opening {
             label: None,
             limit: textfile::TEXT_LIMIT,
             markdown,
+            web,
+            lang,
+            wrap,
         },
         Class::Image(image) => Opening {
             kind: "image",
@@ -43,6 +53,9 @@ pub fn opening(path: &str) -> Opening {
             label: None,
             limit: textfile::IMAGE_LIMIT,
             markdown: false,
+            web,
+            lang,
+            wrap,
         },
         Class::Opaque(label) => Opening {
             kind: "opaque",
@@ -50,6 +63,9 @@ pub fn opening(path: &str) -> Opening {
             label: Some(label),
             limit: 0,
             markdown: false,
+            web,
+            lang,
+            wrap,
         },
     }
 }
@@ -95,8 +111,8 @@ pub fn decode(bytes: &[u8]) -> Text {
             ..Text::default()
         };
     };
-    // UTF-16 总带 BOM（认它靠的就是 BOM），只给 UTF-8 写
-    let label = match decoded.bom && decoded.encoding == Encoding::Utf8 {
+    // 同电脑版状态条：有 BOM 就写（UTF-16 也写）
+    let label = match decoded.bom {
         true => format!("{} BOM", decoded.encoding.label()),
         false => decoded.encoding.label().to_string(),
     };
@@ -121,6 +137,9 @@ pub struct Match<'a> {
     pub path: &'a str,
     pub name: &'a str,
     pub dir: &'a str,
+    /// 被忽略的（树上列着的、清单里没有的）：变淡
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ignored: bool,
 }
 
 /// 仓库里的全部文件（`repo.files` 给的），在里面找。
@@ -148,12 +167,25 @@ impl Index {
         self.files.is_empty()
     }
 
-    pub fn filter(&self, typed: &str) -> Vec<Match<'_>> {
-        textfile::filter_paths(self.files.iter().map(String::as_str), typed)
+    /// 同电脑版 `files::filter_rows`：清单之外，树上列着的文件（`shown`：路径和是否被忽略）也搜，
+    /// 两边都有的只出一次。
+    pub fn filter<'a>(&'a self, typed: &str, shown: &'a [(String, bool)]) -> Vec<Match<'a>> {
+        let extra: Vec<&(String, bool)> = (shown.iter())
+            .filter(|(path, _)| self.files.binary_search(path).is_err())
+            .collect();
+        let candidates = (self.files.iter().map(String::as_str))
+            .chain(extra.iter().map(|(path, _)| path.as_str()));
+        textfile::filter_paths(candidates, typed)
             .into_iter()
             .map(|path| {
                 let (dir, name) = textfile::split(path);
-                Match { path, name, dir }
+                let ignored = extra.iter().any(|(one, ignored)| *ignored && one == path);
+                Match {
+                    path,
+                    name,
+                    dir,
+                    ignored,
+                }
             })
             .collect()
     }
@@ -210,7 +242,12 @@ mod tests {
     #[test]
     fn 怎么打开_文本_图片_不显示的() {
         assert_eq!(opening("src/a.rs").kind, "text");
-        assert!(opening("README.md").markdown);
+        assert!(opening("README.md").markdown && opening("README.md").wrap);
+        // 同电脑版：.mdx 不给预览；代码默认不换行
+        assert!(!opening("a.mdx").markdown);
+        assert!(!opening("src/a.rs").wrap);
+        assert_eq!(opening("src/a.rs").lang, "Rust");
+        assert!(opening("site/index.html").web && opening("a.svg").web);
         let image = opening("a/b.PNG");
         assert_eq!((image.kind, image.mime), ("image", Some("image/png")));
         let pdf = opening("说明.pdf");
@@ -238,7 +275,7 @@ mod tests {
         assert!(decode(b"MZ\0\0\x03").binary);
         let utf16 = decode(b"\xFF\xFEa\0b\0");
         assert!(utf16.readonly.is_some());
-        assert_eq!(utf16.label, "UTF-16 LE");
+        assert_eq!(utf16.label, "UTF-16 LE BOM");
     }
 
     #[test]
@@ -250,16 +287,32 @@ mod tests {
             "README.md".into(),
         ]);
         assert_eq!(index.len(), 3);
-        let found = index.filter("card");
+        let found = index.filter("card", &[]);
         assert_eq!(
             found[0],
             Match {
                 path: "src/components/Card.tsx",
                 name: "Card.tsx",
-                dir: "src/components"
+                dir: "src/components",
+                ignored: false,
             }
         );
         assert_eq!(found[1].path, "src/card/index.ts");
+    }
+
+    #[test]
+    fn 过滤_树上列着的被忽略的也搜_不重复() {
+        let index = Index::new(vec!["src/main.rs".into()]);
+        let shown = [
+            ("src/main.rs".to_string(), false),
+            ("target/debug/app.exe".to_string(), true),
+        ];
+        let found = index.filter("app.exe", &shown);
+        assert_eq!(
+            (found[0].path, found[0].ignored),
+            ("target/debug/app.exe", true)
+        );
+        assert_eq!(index.filter("main", &shown).len(), 1);
     }
 
     #[test]

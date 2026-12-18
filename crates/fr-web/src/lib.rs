@@ -28,6 +28,7 @@ pub mod pair;
 pub mod presets;
 pub mod quota;
 pub mod recover;
+pub mod session;
 pub mod ssh;
 pub mod ssh_port;
 pub mod start;
@@ -137,18 +138,22 @@ pub fn programs_view(status: &str, windows: bool) -> Result<String, JsError> {
     Ok(json(&ai::programs_view(&status, windows)))
 }
 
-/// 网页访问页：`web.get` 问来的（JSON）算成 [`web_access::WebView`]。`offset`：浏览器的时区（分钟，东为正）。
+/// 网页访问页：`web.get` 问来的（JSON）算成 [`web_access::WebView`]。`offsets`：各浏览器到期那一刻浏览器
+/// 所在时区比 UTC 快几分钟（JSON `[[到期的 Unix 秒, 分钟], …]`，夏令时前后不同）。
 #[wasm_bindgen]
-pub fn web_view(status: &str, offset: i32) -> Result<String, JsError> {
+pub fn web_view(status: &str, offsets: &str) -> Result<String, JsError> {
     let status: fr_core::web::Status = serde_json::from_str(status).map_err(bad)?;
+    let offsets: Vec<(u64, i32)> = serde_json::from_str(offsets).map_err(bad)?;
+    let offsets: std::collections::HashMap<u64, i32> = offsets.into_iter().collect();
     let now = board::now_ms() / 1000;
+    let offset = |secs: u64| offsets.get(&secs).copied().unwrap_or(0);
     Ok(json(&web_access::web_view(&status, now, offset)))
 }
 
-/// 端口框里填的：能用、和现在的不同才给；不然是 0。
+/// 端口框里填的能用的端口（`1024` 以上，和现在的一样也给）；不能用是 0。
 #[wasm_bindgen]
-pub fn web_port_typed(text: &str, current: u16) -> u16 {
-    web_access::port_typed(text, current).unwrap_or(0)
+pub fn web_port_typed(text: &str) -> u16 {
+    web_access::port_valid(text).unwrap_or(0)
 }
 
 /// 按图片显示改动的文件（图片对比）：浏览器认的类型名；不是图片、SVG（看文本改动）是空的。
@@ -191,6 +196,17 @@ pub fn repo_chip(name: &str) -> String {
         "initials": fr_core::chip::initials(name),
         "color": fr_core::chip::name_slot(name, fr_core::chip::REPO_HUES),
     }))
+}
+
+/// 定时任务的时刻写法（「明天 02:00」，同 `task_text::when`）：`at`、`now` 是同一时区的第几分钟
+/// （`Wall::minutes`）。任务详情换算本机时间用。
+#[wasm_bindgen]
+pub fn wall_when(at: f64, now: f64) -> String {
+    use fr_core::schedule::Wall;
+    fr_core::task_text::when(
+        &Wall::from_minutes(at as i64),
+        &Wall::from_minutes(now as i64),
+    )
 }
 
 /// 在改动的这几行里找（同电脑版「在改动中搜索」，见 [`fr_core::diff_find`]）：回 `[行, 起, 止, …]`，起止是
@@ -306,6 +322,12 @@ pub fn first_remote_branch(names: &str, current: Option<String>) -> String {
 #[wasm_bindgen]
 pub fn file_icon(path: &str) -> String {
     fr_core::textfile::file_icon(path).to_string()
+}
+
+/// 图标用它自己的颜色画时的颜色（见 [`fr_front::board::icon_color`]）：`#rrggbb`，空的用文字的颜色，`mute` 是灰。
+#[wasm_bindgen]
+pub fn icon_color(icon: &str) -> String {
+    fr_front::board::icon_color(icon)
 }
 
 /// 标签放得下哪些（见 [`fr_core::repo_tabs::fit_tabs`]）：`active` 小于 0 是没有当前的。
@@ -439,11 +461,49 @@ pub fn git_label(raw: &str) -> String {
     fr_core::git::label(raw)
 }
 
-/// 「移除主机…」的确认：`[标题, 正文]`；没有这台是 `null`。
+/// 「移除主机…」的确认：`[标题, 正文]`；没有这台是 `null`。`repos`：这台自己的仓库数，不知道不给。
 #[wasm_bindgen]
-pub fn conn_removal(store: &str, id: &str) -> Result<String, JsError> {
+pub fn conn_removal(store: &str, id: &str, repos: Option<u32>) -> Result<String, JsError> {
     let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
-    Ok(json(&conn::removal(&store, id)))
+    Ok(json(&conn::removal(&store, id, repos.map(|n| n as usize))))
+}
+
+/// 「连接」的状态卡（[`conn::Card`]）。`link`：[`conn::LinkState`] 的 JSON。
+#[wasm_bindgen]
+pub fn conn_card(store: &str, id: &str, link: &str) -> Result<String, JsError> {
+    let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
+    let link: conn::LinkState = serde_json::from_str(link).map_err(bad)?;
+    Ok(json(&conn::card(&store, id, &link)))
+}
+
+/// 「高级选项」收着时写的改过的几项；都是默认值是 `null`。
+#[wasm_bindgen]
+pub fn conn_summary(store: &str, form: &str) -> Result<String, JsError> {
+    let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
+    let form: conn::ConnForm = serde_json::from_str(form).map_err(bad)?;
+    Ok(json(&conn::advanced_summary(&store, &form)))
+}
+
+/// 复制的诊断信息（[`conn::report`]）：`errors` 是 JSON 的字符串数组。
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn conn_report(
+    store: &str,
+    server: &str,
+    tested: &str,
+    kuaid: &str,
+    head: &str,
+    errors: &str,
+    hide: bool,
+    home: &str,
+) -> Result<String, JsError> {
+    let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
+    let server: fr_core::store::Server = serde_json::from_str(server).map_err(bad)?;
+    let tested: conn::Tested = serde_json::from_str(tested).map_err(bad)?;
+    let errors: Vec<String> = serde_json::from_str(errors).map_err(bad)?;
+    Ok(conn::report(
+        &store, &server, &tested, kuaid, head, &errors, hide, home,
+    ))
 }
 
 /// 交给 ssh 的目标写成给人看的「用户名@地址:端口」（导入的候选）。
@@ -489,6 +549,25 @@ pub fn preset_home_choices(homes: &str, typed: &str) -> Result<String, JsError> 
     Ok(json(&presets::home_choices(&homes, typed)))
 }
 
+/// 配置目录的写法对不对（绝对路径、`~` 开头或空的）：不对的不问主机。
+#[wasm_bindgen]
+pub fn preset_home_ok(home: &str) -> bool {
+    fr_core::preset::home_ok(home.trim())
+}
+
+/// 包装脚本读出来的提示：`program` 是读出的程序的 id；认不出是 `undefined`。
+#[wasm_bindgen]
+pub fn preset_suggest(file: &str, program: &str, home: &str) -> Option<String> {
+    presets::preset_suggest(file, program, home)
+}
+
+/// 「kuai 技能」各行：`list` 是 `skill.list` 的回答（JSON），`home` 那台的主目录，`windows` 那台是 Windows。
+#[wasm_bindgen]
+pub fn skill_rows(list: &str, home: &str, windows: bool) -> Result<String, JsError> {
+    let list: fr_core::skill::SkillList = serde_json::from_str(list).map_err(bad)?;
+    Ok(json(&presets::skill_rows(&list, home, windows)))
+}
+
 /// 克隆：从地址里取的文件夹名；取不出是 `undefined`。
 #[wasm_bindgen]
 pub fn clone_name(url: &str) -> Option<String> {
@@ -528,6 +607,12 @@ pub fn project_problem(name: &str) -> Option<String> {
 #[wasm_bindgen]
 pub fn same_name(parent: &str, existing: &str, name: &str) -> bool {
     fr_core::clone::same_name(parent, existing, name)
+}
+
+/// 克隆、新建项目会建在哪（位置已是 [`host_dir`] 的写法）：同电脑版对主机的拼法，用正斜杠。
+#[wasm_bindgen]
+pub fn clone_target(parent: &str, name: &str) -> String {
+    fr_core::clone::join(parent, name, false)
 }
 
 /// 文件页：一个文件怎么打开（[`files::Opening`]）。
@@ -823,9 +908,35 @@ impl FileIndex {
         })
     }
 
-    /// 对得上的文件（[`files::Match`]），最多 300 个。
+    /// 对得上的文件（[`files::Match`]），最多 300 个。`shown`：树上列着的文件，`[[路径, 是否被忽略], …]`。
+    pub fn filter(&self, typed: &str, shown: &str) -> String {
+        let shown: Vec<(String, bool)> = serde_json::from_str(shown).unwrap_or_default();
+        json(&self.index.filter(typed, &shown))
+    }
+}
+
+/// Git 页「选择文件」（同电脑版 `file_picker.rs`）：跟踪着的文件加各级目录（以 `/` 结尾）。
+#[wasm_bindgen]
+pub struct PickIndex {
+    files: Vec<String>,
+}
+
+#[wasm_bindgen]
+impl PickIndex {
+    /// `items`：`repo.files` 回的 `items`（JSON 数组）。
+    #[wasm_bindgen(constructor)]
+    pub fn new(items: &str) -> Result<PickIndex, JsError> {
+        let files: Vec<String> = serde_json::from_str(items).map_err(bad)?;
+        Ok(PickIndex {
+            files: fr_core::file_pick::with_dirs(files),
+        })
+    }
+
+    /// `{ rows: [路径…], total: 匹配的总数 }`，最多 200 行。
     pub fn filter(&self, typed: &str) -> String {
-        json(&self.index.filter(typed))
+        let needle = typed.trim().to_lowercase();
+        let (rows, total) = fr_core::file_pick::filter(&self.files, &needle);
+        json(&serde_json::json!({ "rows": rows, "total": total }))
     }
 }
 
@@ -1005,21 +1116,28 @@ impl Host {
         json(&self.board.tasks(self.online))
     }
 
-    /// Git、文件页的仓库标签行（[`tab_row::TabRow`]）：`pinned`、`order` 是这一组记下的先后（JSON）。
+    /// Git、文件页的仓库标签行（[`tab_row::TabRow`]）：`pinned`、`order` 是这一组记下的先后（JSON）；
+    /// `opened` 是这个浏览器开过的仓库（JSON，不在清单里的也给标签）。
     pub fn tab_row(
         &self,
         pick: &str,
         pinned: &str,
         order: &str,
         current: Option<String>,
+        opened: Option<String>,
     ) -> Result<String, JsError> {
         let pinned: Vec<String> = serde_json::from_str(pinned).map_err(bad)?;
         let order: Vec<String> = serde_json::from_str(order).map_err(bad)?;
+        let opened: Vec<String> = match opened {
+            Some(text) => serde_json::from_str(&text).map_err(bad)?,
+            None => Vec::new(),
+        };
         Ok(json(&self.board.tab_row(
             pick,
             &pinned,
             &order,
             current.as_deref(),
+            &opened,
         )))
     }
 
@@ -1034,9 +1152,14 @@ impl Host {
         dragged: &str,
         target: &str,
         after: bool,
+        opened: Option<String>,
     ) -> Result<Option<String>, JsError> {
         let pinned: Vec<String> = serde_json::from_str(pinned).map_err(bad)?;
         let order: Vec<String> = serde_json::from_str(order).map_err(bad)?;
+        let opened: Vec<String> = match opened {
+            Some(text) => serde_json::from_str(&text).map_err(bad)?,
+            None => Vec::new(),
+        };
         Ok(self
             .board
             .tab_move(
@@ -1044,6 +1167,7 @@ impl Host {
                 &pinned,
                 &order,
                 current.as_deref(),
+                &opened,
                 dragged,
                 target,
                 after,
@@ -1109,6 +1233,12 @@ impl Host {
         json(&self.board.repo_remove(path))
     }
 
+    /// 几个仓库（子仓库）显示的名字（JSON 的路径表进，名字表出）。
+    pub fn repo_labels(&self, paths: &str) -> Result<String, JsError> {
+        let paths: Vec<String> = serde_json::from_str(paths).map_err(bad)?;
+        Ok(json(&self.board.repo_labels(&paths)))
+    }
+
     /// 列表里的这个会话（`TermInfo`）；没有是 `undefined`。
     pub fn session(&self, id: &str) -> Option<String> {
         self.board.info(id).map(json)
@@ -1145,6 +1275,11 @@ impl Host {
     /// 新建、编辑定时任务的表单里先填好的（[`task_form::Draft`]）；`id` 空着是新建。
     pub fn task_draft(&self, id: &str) -> Result<String, JsError> {
         (task_form::draft(&self.board, id).map(|draft| json(&draft))).map_err(bad)
+    }
+
+    /// 「设为定时任务…」先填好的：照会话 `session` 新建，带入仓库 `repo`。
+    pub fn task_draft_from(&self, session: &str, repo: &str) -> Result<String, JsError> {
+        (task_form::draft_from(&self.board, session, repo).map(|draft| json(&draft))).map_err(bad)
     }
 
     /// 表单跟着填的内容变的选项和说明（[`task_form::Look`]）。`host`：这台主机的名称。
@@ -1443,9 +1578,20 @@ impl Host {
         Ok(json(&self.board.ssh_terms(self.online, &ended)))
     }
 
-    /// 主机页（[`ssh::HostsView`]）：`scope` 是 `all`、`recent`、`loose` 或分组的 id。
-    pub fn ssh_hosts(&self, scope: &str, search: &str) -> String {
-        json(&self.board.ssh_hosts(scope, search, self.online))
+    /// 主机页（[`ssh::HostsView`]）：`scope` 是 `all`、`recent`、`loose` 或分组的 id；`me` 是这台主机的名称。
+    pub fn ssh_hosts(&self, scope: &str, search: &str, me: &str) -> String {
+        json(&self.board.ssh_hosts(scope, search, self.online, me))
+    }
+
+    /// 移除主机 `id` 以后改为直接连接的主机的名称（JSON 数组）。
+    pub fn ssh_rerouted(&self, id: &str) -> String {
+        json(&ssh::rerouted(self.board.store(), id))
+    }
+
+    /// 粘进主机地址的一整串拆成 `[主机, 用户名, 端口]`；拆不出来是 `undefined`。
+    pub fn ssh_split_pasted(&self, text: &str) -> Option<String> {
+        let target = ssh::split_pasted(text)?;
+        Some(json(&[target.host, target.user, target.port]))
     }
 
     /// 主机详情（[`ssh::HostDetail`]）。`me` 是这台主机的名称，`now` 是现在（Unix 秒）。
@@ -1497,20 +1643,34 @@ impl Host {
         )))
     }
 
-    /// 主机表单（[`ssh::FormView`]）：`id` 为空是新建，放进分组 `group`。
-    pub fn ssh_form(&self, id: &str, group: &str) -> String {
-        json(&self.board.ssh_form(id, group))
+    /// 主机表单（[`ssh::FormView`]）：`id` 为空是新建，放进分组 `group`；`home` 是这台主机的名称。
+    pub fn ssh_form(&self, id: &str, group: &str, home: &str) -> String {
+        json(&self.board.ssh_form(id, group, home))
     }
 
-    /// 选了分组 `group` 时用户名、密钥、跳板机、连接路径留空用什么。
-    pub fn ssh_hints(&self, group: &str) -> String {
-        json(&self.board.ssh_hints(group))
+    /// 选了分组 `group`、连接路径 `route` 时用户名、密钥、跳板机、连接路径留空用什么（[`ssh::Hints`]）；
+    /// `id` 是改的那台。
+    pub fn ssh_hints(&self, group: &str, id: &str, route: &str, home: &str) -> String {
+        json(&self.board.ssh_hints(group, id, route, home))
     }
 
-    /// 表单写成主机（[`ssh::Saved`]：`op` 交给 `state.apply`）；填得不对的报原因。
-    pub fn ssh_save(&self, form: &str, millis: f64, salt: u16) -> Result<String, JsError> {
+    /// 表单写成主机（[`ssh::Saved`]：`op` 交给 `state.apply`）；填得不对的报原因。`base` 是打开表单时的
+    /// 样子（改已有的才有，空串是没有）：只套改过的字段。
+    pub fn ssh_save(
+        &self,
+        form: &str,
+        base: &str,
+        millis: f64,
+        salt: u16,
+    ) -> Result<String, JsError> {
         let form: ssh::HostForm = serde_json::from_str(form).map_err(bad)?;
-        let saved = ssh::save_form(self.board.store(), &form, millis as u64, salt).map_err(bad)?;
+        let base: Option<ssh::HostForm> = match base {
+            "" => None,
+            base => Some(serde_json::from_str(base).map_err(bad)?),
+        };
+        let store = self.board.store();
+        let saved =
+            ssh::save_form(store, &form, base.as_ref(), millis as u64, salt).map_err(bad)?;
         Ok(json(&saved))
     }
 
@@ -1583,6 +1743,14 @@ impl Host {
         Ok(json(&op))
     }
 
+    /// 添加、编辑端口转发时填的（同 [`Host::ssh_forward_save`]）：填全、填对了是经过的几台
+    /// （`[[名称, 端口或目标]]`），不然 null。
+    pub fn ssh_forward_check(&self, form: &str, origin: &str) -> Option<String> {
+        let form: fr_core::store::Forward = serde_json::from_str(form).ok()?;
+        let hops = ssh::check_forward(self.board.store(), &form, origin)?;
+        Some(json(&hops))
+    }
+
     /// 存一条快捷命令（新建的 `id` 是空的）：要交给 `state.apply` 的改动。
     pub fn ssh_snippet_save(
         &self,
@@ -1595,12 +1763,12 @@ impl Host {
         let store = self.board.store();
         let id = match store.snippets.iter().any(|snippet| snippet.id == id) {
             true => id.to_string(),
-            false => ssh::new_id(store, 's', millis as u64, salt),
+            false => ssh::new_id(store, 'c', millis as u64, salt),
         };
         let snippet = fr_core::store::Snippet {
             id,
             name: name.trim().to_string(),
-            command: command.to_string(),
+            command: command.trim().to_string(),
         };
         json(&fr_core::store::Op::PutSnippet { snippet })
     }
@@ -1613,6 +1781,11 @@ impl Host {
     /// 分组表单（[`ssh::GroupView`]）：`id` 为空是新建，放在 `parent` 下。
     pub fn ssh_group_form(&self, id: &str, parent: &str) -> String {
         json(&self.board.ssh_group_form(id, parent))
+    }
+
+    /// 分组表单换了上级 `parent`：默认值留空时的说法、沿用的颜色（[`ssh::GroupHints`]）。
+    pub fn ssh_group_hints(&self, parent: &str) -> String {
+        json(&self.board.ssh_group_hints(parent))
     }
 
     /// 分组表单写成分组：`[id, op]`；填得不对的报原因。
@@ -1947,10 +2120,19 @@ impl Repo {
         json(&self.state.counts_ask())
     }
 
-    /// 暂存这几个文件（JSON 数组，空的是全部）：`{call?, skipped}`。
+    /// 暂存这几个文件（JSON 数组，空的什么都不做）：`{call?, skipped}`。
     pub fn stage(&self, paths: &str) -> Result<String, JsError> {
         let paths: Vec<String> = serde_json::from_str(paths).map_err(bad)?;
         (self.state.stage(&paths).map(|staging| json(&staging))).map_err(bad)
+    }
+
+    /// 全部暂存：冲突的跳过，`tracked_only`（藏着未跟踪的文件）时未跟踪的也不暂存。`{call?, skipped}`。
+    pub fn stage_all(&self, tracked_only: bool) -> Result<String, JsError> {
+        (self
+            .state
+            .stage_all(tracked_only)
+            .map(|staging| json(&staging)))
+        .map_err(bad)
     }
 
     /// 取消暂存这几个文件（空的是全部）。
@@ -2054,4 +2236,63 @@ impl Diff {
             .map(|plan| json(&plan))
             .map_err(bad)
     }
+}
+
+// ---------- 会话页主区（见 session.rs） ----------
+
+#[wasm_bindgen]
+impl Host {
+    /// 转交菜单列的预设（[`session::HandoffChoice`]）。
+    pub fn handoff_choices(&self) -> String {
+        json(&session::handoff_choices(&self.board))
+    }
+
+    /// 把会话 `from` 转交给预设 `preset` 要调的 `chat.open`。`picks`：新建会话页给这个预设记下的
+    /// （[`session::Picks`]，JSON）；`listed`：`session.list` 问来的各会话的键（JSON 数组）。
+    pub fn handoff(
+        &self,
+        from: &str,
+        preset: &str,
+        picks: &str,
+        listed: &str,
+    ) -> Result<String, JsError> {
+        let picks: session::Picks = serde_json::from_str(picks).map_err(bad)?;
+        let listed: Vec<String> = serde_json::from_str(listed).map_err(bad)?;
+        (session::handoff(&self.board, from, preset, picks, listed).map(|call| json(&call)))
+            .map_err(bad)
+    }
+
+    /// 重启终端 `session`：原来的结束以后要调的 `term.open`。
+    pub fn restart(&self, session: &str, cols: u16, rows: u16) -> Result<String, JsError> {
+        (session::restart(&self.board, session, cols, rows).map(|call| json(&call))).map_err(bad)
+    }
+}
+
+/// 结束、重启终端前确认框的字：`{title, text, ok}`。`programs`：`term.programs` 问到的（JSON 数组），
+/// 不知道给 `undefined`。
+#[wasm_bindgen]
+pub fn end_texts(repo: &str, name: &str, restart: bool, programs: Option<String>) -> String {
+    let programs: Option<Vec<String>> = programs.and_then(|text| serde_json::from_str(&text).ok());
+    json(&session::end_texts(
+        repo,
+        name,
+        restart,
+        programs.as_deref(),
+    ))
+}
+
+/// 终端的 16 个基本色（同电脑版，跟着界面深浅各一套），`#rrggbb`。
+#[wasm_bindgen]
+pub fn term_palette(dark: bool) -> Vec<String> {
+    let base = match dark {
+        true => &fr_core::term_colors::DARK,
+        false => &fr_core::term_colors::LIGHT,
+    };
+    base.iter().map(|color| format!("#{color:06x}")).collect()
+}
+
+/// 发进终端的文件在主机上的路径贴成什么（按程序开没开括号粘贴、主机是不是 Windows 加引号）。
+#[wasm_bindgen]
+pub fn paste_paths(paths: Vec<String>, bracketed: bool, windows: bool) -> Vec<u8> {
+    fr_core::keys::paste_paths(&paths, bracketed, windows)
 }

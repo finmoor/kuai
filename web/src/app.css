@@ -10,8 +10,10 @@ input.field::placeholder { color: var(--dim); }
 .empty { flex: 1; display: grid; place-items: center; color: var(--dim); font-size: 14px; }
 .hd .tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.termwrap { flex: 1; min-height: 0; margin: 0 12px 12px; position: relative; display: flex; background: var(--term); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
-.termwrap .term { flex: 1; min-width: 0; margin: 0; border: 0; border-radius: 0; padding: 10px 4px 6px 14px; white-space: normal; }
+/* 同电脑版 render.rs、terminal/paint.rs：框外留 12、圆角 12、框内 4；终端左 16、上 4、右 8；底色同界面；输入时边框主色 50% */
+.termwrap { flex: 1; min-height: 0; margin: 0 12px 12px; padding: 4px; position: relative; display: flex; background: var(--main); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.termwrap:focus-within { border-color: color-mix(in srgb, var(--acc) 50%, transparent); }
+.termwrap .term { flex: 1; min-width: 0; margin: 0; border: 0; border-radius: 0; padding: 4px 8px 0 16px; white-space: normal; background: transparent; }
 .termwrap:fullscreen { margin: 0; border: 0; border-radius: 0; }
 .termwrap .xterm { height: 100%; }
 .termwrap .xterm-viewport { background: transparent !important; }
@@ -21,8 +23,6 @@ input.field::placeholder { color: var(--dim); }
 /* 左栏：状态的几种颜色、仓库的色块 */
 .st.bad { color: var(--del); }
 .st.new { color: var(--acc-t); }
-.sr.unread .nm { font-weight: 600; }
-.rr { cursor: default; }
 .rr .cv2 { width: 16px; height: 16px; color: var(--mute); }
 .av.hue0 { background: rgba(244,114,128,.18); color: #f87185; }
 .av.hue1 { background: rgba(96,165,250,.18); color: #60a5fa; }
@@ -31,5 +31,5 @@ input.field::placeholder { color: var(--dim); }
 .av.hue4 { background: rgba(52,211,153,.16); color: #34d399; }
 .av.hue5 { background: rgba(34,211,238,.16); color: #22d3ee; }
 /* 终端和右边的面板（SSH 终端的详情） */
-.termrow { flex: 1; min-height: 0; display: flex; }
+.termrow { position: relative; flex: 1; min-height: 0; display: flex; }
 .termrow > .termwrap { min-width: 0; }

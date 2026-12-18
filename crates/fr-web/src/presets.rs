@@ -3,6 +3,7 @@
 //! 排序、复制、表单里的纯计算在 [`fr_core::preset_edit`]，电脑版也用它。
 
 use anyhow::{Result, bail};
+use fr_core::dir::tilde;
 use fr_core::i18n::tr;
 use fr_core::preset::{self, Place, Preset};
 use fr_core::preset_edit::{
@@ -12,6 +13,7 @@ use fr_core::preset_edit::{
 use fr_core::program::{Driver, Program};
 use fr_core::programs::{Home, Login};
 use fr_core::protocol::SessionStart;
+use fr_core::skill::{SkillList, SkillState};
 use fr_core::store::Op;
 use fr_core::task::PROGRAM_NONE;
 use fr_core::tf;
@@ -515,6 +517,75 @@ pub fn preset_lift(command: &str) -> Option<(String, &'static str, String)> {
     lift_home(command)
 }
 
+/// 包装脚本读出来的提示（同电脑版表单）：`program` 是读出的程序，它有配置目录变量、`home` 不空时写上设的
+/// 目录。认不出程序是 None。
+pub fn preset_suggest(file: &str, program: &str, home: &str) -> Option<String> {
+    let program = Program::by_id(program)?;
+    Some(match (program.config_env, home.is_empty()) {
+        (Some(var), false) => tf!(
+            "{file} 运行 {program}，设置 {var}={home}",
+            file = file,
+            program = program.name,
+            var = var,
+            home = home
+        ),
+        _ => tf!("{file} 运行 {program}", file = file, program = program.name),
+    })
+}
+
+/// 「kuai 技能」卡片的一行（同电脑版 `fr-app/src/skill.rs`）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SkillRow {
+    /// 技能目录（装、卸用）；推不出来是空的
+    pub dir: String,
+    /// 显示的：主目录下的写成 `~` 开头；推不出来是「无法确定目录」
+    pub shown: String,
+    /// 推不出目录的原因（悬停看）
+    pub error: String,
+    /// 读这个目录的预设，或「手动添加」
+    pub who: String,
+    /// `installed`、`outdated`、`foreign`、`absent`；推不出目录是空的
+    pub state: &'static str,
+    /// 已安装的版本，或「已改动」「旧版 x」
+    pub note: String,
+}
+
+/// `skill.list` 读来的写成各行。`home`：那台的主目录；`windows`：那台是 Windows。
+pub fn skill_rows(list: &SkillList, home: &str, windows: bool) -> Vec<SkillRow> {
+    (list.items.iter())
+        .map(|item| {
+            let (state, note) = match item.state {
+                _ if !item.error.is_empty() => ("", String::new()),
+                SkillState::Installed => ("installed", item.version.clone()),
+                // 同一版、内容不一样：文件被改过
+                SkillState::Outdated if item.version == list.version => {
+                    ("outdated", tr("已改动").to_string())
+                }
+                SkillState::Outdated => (
+                    "outdated",
+                    tf!("旧版 {version}", version = item.version.as_str()),
+                ),
+                SkillState::Foreign => ("foreign", tr("已有其他 kuai 技能").to_string()),
+                SkillState::Absent | SkillState::Other => ("absent", String::new()),
+            };
+            SkillRow {
+                dir: item.dir.clone(),
+                shown: match item.dir.is_empty() {
+                    true => tr("无法确定目录").to_string(),
+                    false => tilde(&item.dir, home, windows),
+                },
+                error: item.error.clone(),
+                who: match item.presets.is_empty() {
+                    true => tr("手动添加").to_string(),
+                    false => item.presets.join(tr("、")),
+                },
+                state,
+                note,
+            }
+        })
+        .collect()
+}
+
 /// 别的主机 `state.get` 读来的 `Store` 里的预设展开（内置的照程序表补齐）。
 pub fn presets_of(store: &fr_core::store::Store) -> Vec<Preset> {
     preset::resolved(store)
@@ -608,6 +679,59 @@ mod tests {
         assert_eq!(view.config_var, None);
         assert!(view.show_acp);
         assert_eq!(view.auto_icon, "play");
+    }
+
+    #[test]
+    fn 技能各行_主目录写成波浪号_状态和说明() {
+        use fr_core::skill::SkillDir;
+        let list = SkillList {
+            version: "2.21.0".into(),
+            items: vec![
+                SkillDir {
+                    dir: "/home/me/.claude/skills".into(),
+                    presets: vec!["Claude Code".into(), "Claude 工作".into()],
+                    state: SkillState::Installed,
+                    version: "2.21.0".into(),
+                    ..SkillDir::default()
+                },
+                SkillDir {
+                    dir: "/opt/skills".into(),
+                    state: SkillState::Outdated,
+                    version: "2.20.0".into(),
+                    ..SkillDir::default()
+                },
+                SkillDir {
+                    error: "展开不了".into(),
+                    presets: vec!["坏的".into()],
+                    ..SkillDir::default()
+                },
+            ],
+        };
+        let rows = skill_rows(&list, "/home/me", false);
+        assert_eq!(rows[0].shown, "~/.claude/skills");
+        assert_eq!(rows[0].who, "Claude Code、Claude 工作");
+        assert_eq!(
+            (rows[0].state, rows[0].note.as_str()),
+            ("installed", "2.21.0")
+        );
+        assert_eq!(rows[1].who, "手动添加");
+        assert_eq!(
+            (rows[1].state, rows[1].note.as_str()),
+            ("outdated", "旧版 2.20.0")
+        );
+        assert_eq!(
+            (rows[2].shown.as_str(), rows[2].state),
+            ("无法确定目录", "")
+        );
+    }
+
+    #[test]
+    fn 脚本提示写出读到的程序的变量() {
+        assert_eq!(
+            preset_suggest("cw.cmd", "claude", "~/.cw").as_deref(),
+            Some("cw.cmd 运行 Claude Code，设置 CLAUDE_CONFIG_DIR=~/.cw")
+        );
+        assert_eq!(preset_suggest("x", "没有这家", ""), None);
     }
 
     #[test]

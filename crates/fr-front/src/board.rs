@@ -73,6 +73,34 @@ pub struct SessionRow {
     pub state: RowState,
     /// 状态写成的字：「等待确认」「出错」「运行中」，有新回复、闲着的写多久以前（「6 分钟前」）
     pub status: String,
+    /// 左栏的样子（同电脑版会话页左栏，见 [`SideLook`]）
+    pub side: SideLook,
+}
+
+/// 会话在电脑版会话页左栏里的样子（`term_look::agent_icon`、`row_status`，`rows.rs` 的名字和提示）。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SideLook {
+    /// 名字、图标的深浅：`fg` 照常，`half` 淡一半（休眠的），`mute` 淡一档（主机没连着、程序结束了）
+    pub tone: String,
+    /// 名字加粗：要人处理、有新回复
+    pub bold: bool,
+    /// 图标：程序的标志、预设的图标，认不出的 `sparkles`（AI 程序）、`play`（别的命令）、`prompt`（只有
+    /// shell）；kuaid 没报程序的是空的，画状态圆点（[`Self::dot`]）
+    pub icon: String,
+    /// 图标的颜色：`#rrggbb`、`hue<n>`、`fg`；空的是次要文字的颜色
+    pub color: String,
+    /// 状态圆点（图标空的时候画）：`run` 实心主色，`quiet` 实心灰，`idle` 空心，`unknown` 淡空心
+    pub dot: String,
+    /// 行尾：`offline`、`exited`、`proxy`（等待代理）、`trouble`、`ask`、`question`、`unread`、`running`、
+    /// `waking`、`handed`，别的是 `ago`
+    pub badge: String,
+    /// 行尾的字
+    pub text: String,
+    /// 屏幕上最后一行（设置里开了「显示最后一行」时画在名字下面）；主机没连着是「—」
+    pub last: String,
+    /// 鼠标停上去的提示（同电脑版 `term_tip`；主机没连着的那句界面上加）
+    pub tip: String,
 }
 
 /// 图标画哪个程序。
@@ -201,6 +229,8 @@ pub struct ArchivedRow {
     pub resume: bool,
     /// 全屏的 AI 程序存下的只有最后一屏：盖上它自己存的对话（[`Archived::transcript`]）
     pub transcript: bool,
+    /// 最后一句话（归档页够宽时排一列，也参与搜索）
+    pub last: String,
 }
 
 /// 一个会话和按收到时倒推的时刻。
@@ -690,6 +720,172 @@ impl Board {
             title: shown(info),
             state: row_state,
             status,
+            side: self.side_look(item, &look, kind, now_ms),
+        }
+    }
+
+    /// 电脑版会话页左栏里这一行的样子：名字、图标（`term_look::agent_icon`）、行尾（`row_status`）、提示
+    /// （`rows.rs` 的 `term_tip`）。
+    fn side_look(&self, item: &Listed, look: &Look, kind: Kind, now_ms: u64) -> SideLook {
+        use fr_core::agent::{AskKind, Status};
+        let info = &item.info;
+        let (online, alive) = (look.online, info.alive);
+        let wants_look = online && look.state == TermState::Waiting;
+        let agent = info.agent.as_ref();
+        let failed = agent.is_some_and(|brief| brief.status == Status::Failed);
+        let trouble = session_state::trouble(agent)
+            .or_else(|| (failed && look.state == TermState::Waiting).then(|| tr("出错")));
+        let asking = agent.is_some_and(|brief| brief.status == Status::Waiting)
+            || info.hook == Some(fr_core::protocol::HookState::Asking);
+        let needs = online && alive && (asking || trouble.is_some());
+        let unread = wants_look && !needs;
+        let slept = (info.slept.clone()).or_else(|| {
+            (agent.filter(|brief| brief.slept)).map(|_| fr_core::protocol::TermSlept::default())
+        });
+        let dimmed = online && slept.as_ref().is_some_and(|slept| !slept.waking) && !wants_look;
+        let tone = match (alive && online, dimmed) {
+            (true, false) => "fg",
+            (true, true) => "half",
+            (false, _) => "mute",
+        };
+        // 认得出的程序画它的标志（没挑颜色的用它自己的颜色），认不出的按哪一类画
+        let program = match (alive, kind, &info.programs) {
+            (false, ..) => "shell",
+            (_, Kind::Agent(_), _) => "agent",
+            (_, _, None) => "unknown",
+            (_, _, Some(names)) if names.is_empty() => "shell",
+            (_, _, Some(names)) => match names.iter().any(|name| Program::by_bin(name).is_some()) {
+                true => "agent",
+                false => "command",
+            },
+        };
+        let known = match program {
+            "agent" | "command" => {
+                let presets = fr_core::preset::resolved(&self.store);
+                let names: Vec<String> = match agent {
+                    Some(brief) if brief.agent != Program::ACP => {
+                        vec![brief.agent.bin().to_string()]
+                    }
+                    _ => info.programs.iter().flatten().cloned().collect(),
+                };
+                program_icon(&presets, &names)
+                    .map(|icon| (icon, None))
+                    .or_else(|| (info.start.as_ref()).map(|start| (start.icon.clone(), start.hue)))
+                    .filter(|(icon, _)| !icon.is_empty())
+            }
+            _ => None,
+        };
+        let (icon, color) = match known {
+            Some((icon, hue)) => {
+                let color = match (hue, Program::all().find(|p| p.logo == Some(icon.as_str()))) {
+                    (Some(hue), _) => format!("hue{}", hue % 6),
+                    (None, Some(p)) => p.hue.map_or("fg".to_string(), |hex| format!("#{hex:06x}")),
+                    (None, None) => String::new(),
+                };
+                (icon, color)
+            }
+            None => match program {
+                "agent" => ("sparkles".to_string(), String::new()),
+                "command" => ("play".to_string(), String::new()),
+                "shell" => ("prompt".to_string(), String::new()),
+                _ => (String::new(), String::new()),
+            },
+        };
+        let dot = match look.state {
+            TermState::Running | TermState::Waiting => "run",
+            TermState::Quiet => "quiet",
+            TermState::Idle => "idle",
+            TermState::Unknown => "unknown",
+        };
+        // 多久以前：最近一次输出（AI 是最近一次干活），没有的从开出来算
+        let ago = {
+            let at = (item.active_at(kind))
+                .map_or((now_ms / 1000).saturating_sub(info.age), |ms| ms / 1000);
+            fr_core::task_text::ago(at, now_ms / 1000)
+        };
+        let answer = (agent.and_then(|brief| brief.ask.as_ref())).is_some_and(|asked| {
+            matches!(
+                asked.ask.kind,
+                AskKind::Question { .. } | AskKind::Compact { .. }
+            )
+        });
+        let handed = agent.is_some_and(|brief| brief.handed);
+        let (badge, text): (&str, String) = match () {
+            _ if !online => ("offline", tr("未连接").to_string()),
+            _ if !alive => ("exited", tr("已退出").to_string()),
+            _ if info.wait.is_some() => ("proxy", tr("等待代理").to_string()),
+            _ if needs && trouble.is_some() => ("trouble", trouble.unwrap_or_default().to_string()),
+            _ if needs && answer => ("question", tr("等待回答").to_string()),
+            _ if needs => ("ask", tr("等待确认").to_string()),
+            _ if unread => ("unread", ago.clone()),
+            _ if look.state == TermState::Running => ("running", tr("运行中").to_string()),
+            _ if slept.as_ref().is_some_and(|slept| slept.waking) => {
+                ("waking", tr("正在恢复").to_string())
+            }
+            _ if handed => ("handed", tr("已转交").to_string()),
+            _ => ("ago", ago.clone()),
+        };
+        let last = match (online, info.last.trim()) {
+            (false, _) => "—".to_string(),
+            (true, last) => last.to_string(),
+        };
+        // 提示：名字 · 组 · 状态，在跑的程序，状态的说明，休眠的原因，起过名字
+        let (place, key) = self.place(split_key(&info.key).0, &[]);
+        let state_words = match needs {
+            true => text.clone(),
+            false => session_state::words(look),
+        };
+        let mut tip = vec![tf!(
+            "{name} · {repo} · {state}",
+            name = shown(info),
+            repo = self.name_of(place, &key),
+            state = state_words
+        )];
+        let slept_line = slept.as_ref().filter(|_| online && agent.is_none());
+        let programs = (info.programs.as_ref()).filter(|names| {
+            slept_line.is_none() && agent.is_none() && alive && online && !names.is_empty()
+        });
+        if let Some(names) = programs {
+            let names: Vec<&str> = names
+                .iter()
+                .map(|name| name.trim())
+                .filter(|name| !name.is_empty())
+                .collect();
+            tip.push(match names.is_empty() {
+                true => tr("程序运行中").to_string(),
+                false => tf!("正在运行：{names}", names = names.join(tr("、"))),
+            });
+        }
+        let agentish = matches!(kind, Kind::Agent(_));
+        if online && slept_line.is_none() && alive && !agentish && look.state == TermState::Quiet {
+            tip.push(tr("普通命令静默时不提醒。").to_string());
+        }
+        if let Some(slept) = slept_line {
+            tip.push(match (&slept.failed, slept.reason, slept.freed) {
+                (Some(why), ..) => tf!(
+                    "恢复失败：{why}",
+                    why = why.lines().next().unwrap_or_default()
+                ),
+                (None, fr_core::protocol::SleepReason::Restart, _) => tr("重启时结束").to_string(),
+                (None, _, Some(bytes)) => {
+                    tf!("已释放 {size}", size = fr_core::files::human_size(bytes))
+                }
+                (None, ..) => tr("已休眠").to_string(),
+            });
+        }
+        if !info.name.is_empty() {
+            tip.push(tr("自定义名称").to_string());
+        }
+        SideLook {
+            tone: tone.to_string(),
+            bold: needs || unread,
+            icon,
+            color,
+            dot: dot.to_string(),
+            badge: badge.to_string(),
+            text,
+            last,
+            tip: tip.join("\n"),
         }
     }
 
@@ -1028,6 +1224,7 @@ fn archived_row(info: &Archived) -> ArchivedRow {
         cwd: info.cwd.clone(),
         resume: can_continue(info),
         transcript: info.transcript().is_some(),
+        last: info.last.clone(),
     }
 }
 

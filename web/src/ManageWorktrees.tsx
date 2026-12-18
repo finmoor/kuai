@@ -32,38 +32,46 @@ function full(setup: Partial<Setup>): Setup {
   return { dir: setup.dir ?? "", prep: setup.prep ?? "", copy: setup.copy ?? [], after: setup.after ?? "ask" };
 }
 
+/** 位置、准备命令、复制的文件（去掉两头空白、空行），比较用。 */
+function words(dir: string, prep: string, copy: string[]): string {
+  return JSON.stringify([dir.trim(), prep.trim(), copy.map((line) => line.trim()).filter(Boolean)]);
+}
+
 export function WorktreePage(props: { repo: string }) {
   void tick.value;
   const host = core();
   const live = link.value.phase === "live";
   const repo = props.repo;
   const stored = host ? (JSON.parse(host.worktree_form(repo)) as Form) : null;
+  // 主机上存着的（「会话结束后」的选中直接看它，不看这页记的）
   const saved = full(stored?.setup ?? {});
   const [dir, setDir] = useState(saved.dir);
   const [prep, setPrep] = useState(saved.prep);
   const [copy, setCopy] = useState(saved.copy.join("\n"));
-  const [base, setBase] = useState(saved);
+  /** 输入框是照这个填的：别处改了、这里没动过就跟着换 */
+  const [base, setBase] = useState(() => words(saved.dir, saved.prep, saved.copy));
   const [items, setItems] = useState<unknown[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [round, setRound] = useState(0);
-  const typed = (): Setup => ({ dir, prep, copy: copy.split("\n"), after: base.after });
-  const edited = dir.trim() !== base.dir || prep.trim() !== base.prep || copy.split("\n").map((l) => l.trim()).filter(Boolean).join("\n") !== base.copy.join("\n");
+  const typed = words(dir, prep, copy.split("\n"));
+  const now = words(saved.dir, saved.prep, saved.copy);
+  const changed = typed !== now;
 
   // 别处改了（命令行、另一台电脑）、这里没动过：跟着换
-  const key = JSON.stringify(saved);
   useEffect(() => {
-    if (key === JSON.stringify(base)) return;
-    if (!edited) {
+    if (now === base) return;
+    if (typed === base) {
       setDir(saved.dir);
       setPrep(saved.prep);
       setCopy(saved.copy.join("\n"));
     }
-    setBase(saved);
-  }, [key]);
+    setBase(now);
+  }, [now]);
 
-  const tooOld = handshake() && !handshake()?.capabilities.includes("worktree")
-    ? tf("此主机的 kuaid {version} 不支持此功能，请更新", { version: handshake()?.version ?? "" })
-    : null;
+  const tooOld =
+    handshake() && !handshake()?.capabilities.includes("worktree")
+      ? tf("此主机的 kuaid {version} 不支持此功能，请更新", { version: handshake()?.version ?? "" })
+      : null;
   useEffect(() => {
     if (!live) {
       setError(t("主机未连接"));
@@ -84,13 +92,14 @@ export function WorktreePage(props: { repo: string }) {
     };
   }, [repo, live, generation.value, round]);
 
-  const save = async (afterOnly: boolean, setup: Setup) => {
-    if (!host) return;
-    const ops = JSON.parse(host.worktree_save(repo, JSON.stringify(setup), afterOnly)) as unknown[];
+  /** 存：`after` 给了的只改「会话结束后」（位置等照存着的，没保存的字不带上），不然存填的这几项。 */
+  const save = async (after?: AfterEnd) => {
+    if (!host || tooOld || !live) return;
+    const setup: Setup = { dir, prep, copy: copy.split("\n"), after: after ?? saved.after };
+    const ops = JSON.parse(host.worktree_save(repo, JSON.stringify(setup), after !== undefined)) as unknown[];
     if (ops.length === 0) return;
-    if (await attempt(() => call("state.apply", { ops }))) {
-      setBase(afterOnly ? { ...base, after: setup.after } : { ...full(setup), after: base.after, copy: setup.copy.map((l) => l.trim()).filter(Boolean), dir: setup.dir.trim(), prep: setup.prep.trim() });
-    }
+    const ok = await attempt(() => call("state.apply", { ops }));
+    if (ok && after === undefined) setBase(words(dir, prep, copy.split("\n")));
   };
 
   const rows = host && items ? (JSON.parse(host.worktree_rows(repo, JSON.stringify(items))) as Row[]) : null;
@@ -99,6 +108,8 @@ export function WorktreePage(props: { repo: string }) {
     ["ask", t("询问")],
     ["clean", t("无改动时删除")],
   ];
+  const enter = (event: KeyboardEvent) => event.key === "Enter" && !event.isComposing && void save();
+  const off = !live || Boolean(tooOld);
   return (
     <div class="pg mpg mwt">
       <h2>
@@ -110,59 +121,66 @@ export function WorktreePage(props: { repo: string }) {
       </h2>
       <div class="mwt-form">
         <div class="mwt-row">
-          <span class="lb">{t("新工作树的位置")}</span>
+          <span class="lb">
+            <b>{t("新工作树的位置")}</b>
+          </span>
           <input
-            class="field mono"
+            class="field fsm"
             disabled={!live}
+            spellcheck={false}
+            autocomplete="off"
             placeholder={tf("留空使用 {value}", { value: stored?.example ?? "" })}
             value={dir}
             onInput={(event) => setDir(event.currentTarget.value)}
+            onKeyDown={enter}
           />
         </div>
         <div class="mwt-row">
           <span class="lb">
-            {t("准备命令")}
+            <b>{t("准备命令")}</b>
             <small>{t("创建工作树后运行")}</small>
           </span>
           <input
-            class="field mono"
+            class="field fsm"
             disabled={!live}
+            spellcheck={false}
+            autocomplete="off"
             placeholder={t("例如 npm ci")}
             value={prep}
             onInput={(event) => setPrep(event.currentTarget.value)}
+            onKeyDown={enter}
           />
         </div>
         <div class="mwt-row">
           <span class="lb">
-            {t("复制的文件")}
+            <b>{t("复制的文件")}</b>
             <small>{t("从原目录复制被忽略的文件，每行一个模式")}</small>
           </span>
+          {/* 3 到 8 行，跟着内容长高（同电脑版 auto_grow） */}
           <textarea
-            class="field mono"
+            class="field"
             rows={Math.min(8, Math.max(3, copy.split("\n").length))}
             disabled={!live}
+            spellcheck={false}
             placeholder={t("例如 .env*")}
             value={copy}
             onInput={(event) => setCopy(event.currentTarget.value)}
           />
         </div>
         <div class="mwt-row">
-          <span class="lb">{t("会话结束后")}</span>
-          <span class="seg">
+          <span class="lb">
+            <b>{t("会话结束后")}</b>
+          </span>
+          <span class="mwt-seg">
             {afters.map(([value, text]) => (
-              <button
-                key={value}
-                class={base.after === value ? "on" : ""}
-                disabled={!live || Boolean(tooOld)}
-                onClick={() => void save(true, { ...typed(), after: value })}
-              >
+              <button key={value} class={saved.after === value ? "on" : ""} disabled={off} onClick={() => void save(value)}>
                 {text}
               </button>
             ))}
           </span>
         </div>
         <div class="mwt-foot">
-          <button class="btn pri" disabled={!live || !edited || Boolean(tooOld)} onClick={() => void save(false, typed())}>
+          <button class={`btn sm ${changed ? "pri" : ""}`} disabled={off || !changed} onClick={() => void save()}>
             {t("保存")}
           </button>
         </div>
@@ -176,33 +194,35 @@ export function WorktreePage(props: { repo: string }) {
           </button>
         </div>
       ) : (
-        <div class="tbl2 mwt-tbl">
-          <div class="trw h">
-            <span>{t("分支")}</span>
-            <span>{t("目录")}</span>
-            <span>{t("状态")}</span>
-            <span />
-          </div>
-          {(rows ?? []).map((row) => (
-            <div key={row.path} class="trw">
-              <span class="br">
-                <Icon name="branch" />
-                <span class="tx">{row.branch}</span>
-              </span>
-              <span class="mono mut" title={row.path}>
-                {row.path}
-              </span>
-              <span class={row.tone}>{row.state}</span>
-              <span>
-                {row.open && (
-                  <button class="btn sm" onClick={() => go(gitUrl(row.open))}>
-                    {t("打开")}
-                  </button>
-                )}
-              </span>
+        rows && (
+          <div class="tbl2 mwt-tbl">
+            <div class="trw h">
+              <span class="wt-br">{t("分支")}</span>
+              <span class="wt-dir">{t("目录")}</span>
+              <span class="wt-st">{t("状态")}</span>
+              <span class="wt-act" />
             </div>
-          ))}
-        </div>
+            {rows.map((row) => (
+              <div key={row.path} class="trw">
+                <span class="wt-br">
+                  <Icon name="branch" />
+                  <span class="tx">{row.branch}</span>
+                </span>
+                <span class="wt-dir" title={row.path}>
+                  {row.path}
+                </span>
+                <span class={`wt-st ${row.tone}`}>{row.state}</span>
+                <span class="wt-act">
+                  {row.open && (
+                    <button class="btn xs" onClick={() => go(gitUrl(row.open))}>
+                      {t("打开")}
+                    </button>
+                  )}
+                </span>
+              </div>
+            ))}
+          </div>
+        )
       )}
     </div>
   );

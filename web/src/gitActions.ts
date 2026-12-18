@@ -7,7 +7,8 @@ import {
   changes,
   current,
   head,
-  refs,
+  // 操作认所有的远程、分支：左栏过滤着时也一样
+  allRefs as refs,
   report,
   repoPath,
   write,
@@ -89,9 +90,16 @@ function remoteBranches(): Branch[] {
   return out;
 }
 
-/** 当前分支的名字；分离的 HEAD 是提交号的前 7 位。 */
+/** 当前分支的名字；分离的 HEAD 时是「HEAD」（同电脑版 `current_label`）。 */
 export function currentName(): string {
-  return head.value?.label ?? "";
+  return head.value?.branch || "HEAD";
+}
+
+/** 不是当前分支时从哪拉取（同电脑版）：它的上游（上游还在时）；没设上游就看默认远程上有没有同名的分支。 */
+export function pullFrom(branch: Branch): string | null {
+  if (branch.upstream && !branch.gone) return branch.upstream;
+  const candidate = `${defaultRemote()}/${branch.name}`;
+  return remoteBranches().some((one) => one.name === candidate) ? candidate : null;
 }
 
 /** 完整引用名现在指向哪个提交（本地分支、远程分支）；不知道是 undefined。 */
@@ -416,7 +424,8 @@ export async function forcePush(branch?: Branch): Promise<void> {
 
 /** 快进不是当前的分支（不用切换）。 */
 export async function fastForward(branch: Branch): Promise<void> {
-  const parts = branch.upstream ? splitRemote(branch.upstream) : null;
+  const from = pullFrom(branch);
+  const parts = from ? splitRemote(from) : null;
   if (!parts) {
     fail(tf("{branch} 未设置上游，远程无同名分支。", { branch: branch.name }));
     return;

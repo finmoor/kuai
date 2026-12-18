@@ -582,7 +582,9 @@ export function GitSide(props: { at: GitRoute }) {
   const now = head.value;
   const filtering = refsFilter.value.trim() !== "";
   const subs = path && !from ? (subrepos.value[path]?.repos.length ?? 0) : 0;
-  const trees = path && view && hasTreesItem(path) ? worktrees().filter((tree) => tree.prunable === undefined).length : 0;
+  // 同电脑版：有工作树记录就有这一项，数字只数目录还在的（0 不写）
+  const treesItem = !!(path && view && hasTreesItem(path));
+  const trees = treesItem ? worktrees().filter((tree) => tree.prunable === undefined).length : 0;
   return (
     <div class="side gside">
       <div class="sbody">
@@ -618,11 +620,11 @@ export function GitSide(props: { at: GitRoute }) {
                 <span class="n">{subs}</span>
               </button>
             )}
-            {trees > 0 && (
+            {treesItem && (
               <button class={`nr ${at.repo && at.view === "worktrees" ? "on" : ""}`} onClick={() => go(gitUrl(path, "/worktrees"))}>
                 <Icon name="layers" />
                 {t("工作树")}
-                <span class="n">{trees}</span>
+                <span class="n">{trees || ""}</span>
               </button>
             )}
             <button class={`nr ${at.repo && at.view === "recover" ? "on" : ""}`} onClick={() => go(gitUrl(path, "/recover"))}>
@@ -1112,7 +1114,6 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
         <Icon name="more" />
         {runningIn(props.path) > 0 && <span class="dotn" />}
       </button>
-      <DetailsCard repo={props.path} sub={sub} />
     </div>
   );
 }
@@ -1150,6 +1151,8 @@ export function GitPage(props: { at: GitRoute }) {
       <PatchDialog />
       <FixupDialog />
       {newTreeAsk.value && <NewTreeDialog repo={path} branch={newTreeAsk.value.branch} onClose={() => (newTreeAsk.value = null)} />}
+      {/* 内容区：详情面板浮在它的右上角，在操作横幅下面（同电脑版） */}
+      <div class="gbody">
       {error ? (
         <div class="empty">{error}</div>
       ) : at.view === "log" ? (
@@ -1173,6 +1176,8 @@ export function GitPage(props: { at: GitRoute }) {
       ) : (
         <ChangesPane />
       )}
+      <DetailsCard repo={path} sub={!repos.value.some((one) => one.path === path)} inside />
+      </div>
       <OutputPanel repo={path} />
     </>
   );

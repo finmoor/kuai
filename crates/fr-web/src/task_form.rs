@@ -164,6 +164,20 @@ fn host_now(board: &Board) -> Option<Wall> {
 }
 
 /// 打开表单时填好的：编辑的照任务，新建的是默认（头一个 AI 程序的预设、每天 09:00）。
+/// 「设为定时任务…」：照会话 `session` 新建，带入仓库 `repo`（空的是不选仓库）、开它的预设和命令里的模型、
+/// 思考深度（同电脑版 `make_task`）。
+pub fn draft_from(board: &Board, session: &str, repo: &str) -> Result<Draft> {
+    let mut draft = draft(board, "")?;
+    draft.repo = repo.to_string();
+    let started = (board.info(session)).and_then(|info| info.start.clone());
+    if let Some((preset, model, effort)) = started.and_then(|start| {
+        fr_core::preset::started_with(&listed(board), &start.name, &start.command)
+    }) {
+        (draft.preset, draft.model, draft.effort) = (preset, model, effort);
+    }
+    Ok(draft)
+}
+
 pub fn draft(board: &Board, id: &str) -> Result<Draft> {
     let today = host_now(board).map_or_else(String::new, |now| {
         Date::new(now.year, now.month, now.day).to_string()

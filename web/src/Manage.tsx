@@ -46,6 +46,15 @@ function countOf(read: (host: NonNullable<ReturnType<typeof core>>) => number): 
   }
 }
 
+/** 「仓库」一节进来时选中的工作区（同电脑版 `open_workspace`：「打开工作区」到这里）。 */
+let pickOnOpen: string | null = null;
+
+/** 到「仓库」一节，选中工作区 `id`。 */
+export function openWorkspace(id: string): void {
+  pickOnOpen = id;
+  go("/manage/repos");
+}
+
 /** 窄屏上没选一节时显示左栏。 */
 export function manageListing(at: ManageRoute): boolean {
   return !at.section;
@@ -156,7 +165,11 @@ function ReposSection() {
   void lang.value;
   const host = core();
   const live = link.value.phase === "live";
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useState(() => {
+    const ask = pickOnOpen ?? "";
+    pickOnOpen = null;
+    return ask;
+  });
   const [status, setStatus] = useState<Record<string, Status>>({});
   const [adding, setAdding] = useState<"open" | "clone" | "new" | null>(null);
   const [expanded, setExpanded] = useState<string[]>([]);

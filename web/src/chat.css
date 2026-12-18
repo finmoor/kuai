@@ -63,9 +63,6 @@ select.field { appearance: auto; color: var(--fg); }
 .cv2 { width: 16px; height: 16px; color: var(--mute); }
 
 /* 左栏 */
-.rr .add { width: 24px; height: 24px; opacity: 0; }
-.rr:hover .add, .rr .add:focus-visible { opacity: 1; }
-.rr .add svg { width: 14px; height: 14px; }
 .nr .att { margin-left: auto; }
 .empty.home { align-content: center; }
 
@@ -285,7 +282,7 @@ button.mdl:hover, .mdl.on { background: var(--hover); }
   .hd .rp, .hd .sl, .hd .av, .hd .cv2 { display: none; }
   .hd .sub2 { display: none; }
   .sr, .nr, .rr { height: 44px; font-size: 15px; }
-  .rr .add { opacity: 1; }
+  .rr .rslot .add { visibility: visible; }
   .cw { padding: 0 14px 14px; }
   .comp { width: calc(100% - 20px); margin-bottom: 10px; border-radius: 16px; }
   .comp textarea { font-size: 16px; }
@@ -385,3 +382,72 @@ textarea.field::placeholder { color: var(--dim); }
 .impact .imp-c i { flex: none; font-style: normal; padding: 0 5px; border-radius: 4px; border: 1px solid color-mix(in srgb, var(--warn) 50%, transparent); color: var(--warn); }
 .impact .imp-more { font-size: 12px; color: var(--mute); }
 .impact .imp-c em { flex: none; margin-left: auto; padding-left: 8px; font-style: normal; color: var(--mute); }
+
+/* 小按钮（同电脑版 Button::small：24 高、横 8、圆角 6、字 14）；`bgh` 是 ghost：平时透明 */
+.btn.bsm { height: 24px; padding: 0 8px; border-radius: 6px; font-size: 14px; gap: 6px; }
+.btn.bsm svg { width: 14px; height: 14px; }
+.btn.bgh { border-color: transparent; background: none; }
+.btn.bgh:hover { background: var(--hover); }
+
+/* 已归档（同电脑版 term_overview/archive.rs）：头 28/22/10、搜索 260；一组一张卡（圆角 10、组间 12），组头和行都 40 高 */
+.arcp { flex: 1; min-height: 0; display: flex; flex-direction: column; container: arcp / inline-size; }
+.arcp-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 22px 28px 10px; }
+.arcp-head .back { display: none; }
+.arcp-tt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.arcp-tt b { font-size: 18px; font-weight: 600; color: var(--fg); }
+.arcp-tt span { font-size: 12px; color: var(--mute); }
+.arcp-srch { flex: none; width: 260px; height: 24px; display: flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid var(--line2); border-radius: 6px; background: var(--main); cursor: text; }
+.arcp-srch:focus-within { border-color: var(--acc); }
+.arcp-srch > svg { width: 14px; height: 14px; color: var(--mute); }
+.arcp-srch input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: none; font-size: 14px; }
+.arcp-srch input::placeholder { color: var(--dim); }
+.arcp-clr { flex: none; display: grid; place-items: center; width: 16px; height: 16px; color: var(--mute); }
+.arcp-clr:hover { color: var(--fg); }
+.arcp-clr svg { width: 12px; height: 12px; }
+.arcp-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 22px 24px; display: flex; flex-direction: column; gap: 12px; }
+.arcp-none { padding: 48px 0; text-align: center; font-size: 13px; color: var(--mute); }
+.arc-card { flex: none; border: 1px solid var(--line); border-radius: 10px; background: var(--card); overflow: hidden; }
+.arc-gh { height: 40px; display: flex; align-items: center; gap: 10px; padding: 0 14px; cursor: pointer; }
+.arc-gh:hover { background: var(--hover); }
+.arc-gn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 500; color: var(--fg); }
+.arc-gc { flex: none; font-size: 12px; color: var(--mute); }
+.arc-gh > svg { width: 12px; height: 12px; color: var(--mute); }
+.arc-tchip { flex: none; width: 16px; height: 16px; border-radius: 4.8px; border: 1px dashed var(--dim); }
+.arc-row { position: relative; height: 40px; display: flex; align-items: center; gap: 10px; padding: 0 14px 0 40px; border-top: 1px solid var(--line); cursor: pointer; font-size: 14px; scroll-margin: 8px; }
+.arc-row:hover { background: var(--hover); }
+.arc-row.on { background: var(--sel); }
+.arc-ic { flex: none; width: 15px; display: flex; justify-content: center; }
+.arc-mid { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
+.arc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+.arc-last { display: none; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--mute); }
+@container arcp (min-width: 740px) { .arc-name { flex: none; width: 42%; } .arc-last { display: block; } }
+.arc-tail { flex: none; display: flex; gap: 10px; font-size: 12px; color: var(--mute); }
+.arc-row:hover .arc-tail { visibility: hidden; }
+.arc-why { width: 132px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.arc-when { width: 100px; text-align: right; white-space: nowrap; }
+.arc-acts { position: absolute; top: 0; right: 10px; height: 40px; display: flex; align-items: center; gap: 6px; visibility: hidden; }
+.arc-row:hover .arc-acts { visibility: visible; }
+/* 一条归档的顶栏：「已归档 / 仓库 / 名字」，色块 17、仓库名最宽 240 */
+.hd.arcv-hd { gap: 8px; }
+.arcv-back { flex: none; margin-left: -6px; padding: 2px 6px; border-radius: 6px; color: var(--mute); font-size: 14px; }
+.arcv-back:hover { background: var(--hover); color: var(--fg); }
+.arcv-back + .arcv-sl { margin-left: -6px; }
+.arcv-sl { flex: none; color: var(--dim); }
+.arcv-hd .rc { width: 17px; height: 17px; border-radius: 5.1px; font-size: 8.5px; line-height: 17px; }
+.arcv-hd .arc-tchip { width: 17px; height: 17px; border-radius: 5.1px; }
+.arcv-place { flex: none; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mute); }
+.arcv-tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--fg); }
+/* 画面上方的横幅（同电脑版 ui::banner）：40 高、圆角 12、外侧 12、字 13 */
+.arcb { flex: none; display: flex; align-items: center; gap: 8px; height: 40px; margin: 0 12px 8px; padding: 0 6px 0 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); font-size: 13px; color: var(--mute); }
+.arcb > svg { flex: none; width: 14px; height: 14px; }
+.arcb-t { flex: none; color: var(--fg); }
+.arcb-d { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 760px) {
+  .arcp-head { padding: 12px 12px 10px; }
+  .arcp-head .back { display: inline-grid; }
+  .arcp-srch { width: 150px; }
+  .arcp-list { padding: 0 12px 24px; }
+  .arc-row { padding-left: 14px; }
+  .arc-why { display: none; }
+  .arcv-back, .arcv-back + .arcv-sl { display: none; }
+}

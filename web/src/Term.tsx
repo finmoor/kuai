@@ -5,9 +5,9 @@ import "@xterm/xterm/css/xterm.css";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { bytes, type Stream } from "./conn";
-import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { call, connection, generation } from "./state";
+import { paste_paths, term_palette } from "./core/fr_web";
+import { call, connection, generation, handshake } from "./state";
 import { attempt } from "./ui";
 import { isLight, theme } from "./theme";
 
@@ -23,39 +23,43 @@ export interface Exit {
   reason?: string | null;
 }
 
+/** 终端的颜色（同电脑版 `terminal/colors.rs`）：底色、字色、光标用界面主题的，选区是主色 40%，16 个基本色由核心给。 */
 function palette(): ITheme {
   const css = getComputedStyle(document.documentElement);
   const pick = (name: string) => css.getPropertyValue(name).trim();
   const light = isLight();
+  const base = term_palette(!light);
+  const names = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"] as const;
+  const colors: Record<string, string> = {};
+  names.forEach((name, index) => {
+    colors[name] = base[index];
+    colors[`bright${name[0].toUpperCase()}${name.slice(1)}`] = base[index + 8];
+  });
   return {
-    background: pick("--term"),
-    foreground: pick("--t-fg"),
-    cursor: pick("--t-fg"),
-    cursorAccent: pick("--term"),
-    selectionBackground: light ? "rgba(47,91,216,.22)" : "rgba(138,170,255,.28)",
-    // 16 色照桌面端的深浅两套
-    black: light ? "#27272a" : "#1c1c1e",
-    red: light ? "#dc2626" : "#f87171",
-    green: light ? "#16a34a" : "#4ade80",
-    yellow: light ? "#b45309" : "#fbbf24",
-    blue: light ? "#2563eb" : "#60a5fa",
-    magenta: light ? "#9333ea" : "#c084fc",
-    cyan: light ? "#0891b2" : "#22d3ee",
-    white: light ? "#52525b" : "#d4d4d4",
-    brightBlack: light ? "#71717a" : "#8b8b8b",
-    brightRed: light ? "#ef4444" : "#fca5a5",
-    brightGreen: light ? "#22c55e" : "#86efac",
-    brightYellow: light ? "#d97706" : "#fde68a",
-    brightBlue: light ? "#3b82f6" : "#93c5fd",
-    brightMagenta: light ? "#a855f7" : "#d8b4fe",
-    brightCyan: light ? "#06b6d4" : "#67e8f9",
-    brightWhite: light ? "#18181b" : "#fafafa",
+    background: pick("--main"),
+    foreground: pick("--fg"),
+    cursor: pick("--fg"),
+    cursorAccent: pick("--main"),
+    selectionBackground: light ? "rgba(47,91,216,.4)" : "rgba(59,108,240,.4)",
+    ...colors,
   };
 }
 
 /** 浏览器自己占着、终端里按不出来的键：从菜单发。键名同 `term.keys`。 */
 /** 开着的终端（会话 id → 画面）：并排「同时输入」时按各自的模式编 */
 const open = new Map<string, Terminal>();
+
+/**
+ * 把传到主机上的文件路径贴进终端 `id`（同电脑版 `paste_paths`）：每个路径一次粘贴，程序开着括号粘贴就照它，
+ * Windows 主机照它的引号写法。终端不在眼前（没开着画面）是 false。
+ */
+export function pastePaths(id: string, paths: string[]): boolean {
+  const target = open.get(id);
+  if (!target || paths.length === 0) return false;
+  const windows = handshake()?.os === "windows";
+  connection()?.send("term.input", { term: id }, paste_paths(paths, target.modes.bracketedPasteMode, windows));
+  return true;
+}
 
 /** 把在别的终端里敲的 `data` 送进终端 `id`：方向键、Home、End 照它的光标键模式写（应用模式是 ESC O，
  * 平时是 ESC [，同电脑版各按自己的模式编）。 */
@@ -70,13 +74,17 @@ export function mirror(id: string, data: string | Uint8Array): void {
   connection()?.send("term.input", { term: id }, typeof out === "string" ? bytes(out) : out);
 }
 
-const BROWSER_KEYS = ["Ctrl+W", "Ctrl+T", "Ctrl+N", "Ctrl+Tab", "Ctrl+Shift+T", "Ctrl+Shift+N", "F5", "F11", "F12"];
+export const BROWSER_KEYS = ["Ctrl+W", "Ctrl+T", "Ctrl+N", "Ctrl+Tab", "Ctrl+Shift+T", "Ctrl+Shift+N", "F5", "F11", "F12"];
+
+/** 开着的终端的「发送按键」「全屏」（会话 id → 动作），会话的「⋯」菜单用。 */
+export const termTools = new Map<string, { press: (key: string) => void; fullscreen: () => void }>();
 
 function options() {
   return {
-    fontFamily: '"Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace',
-    fontSize: Number(localStorage.getItem("kuai.term.size")) || 14,
-    lineHeight: 1.2,
+    // 同电脑版的默认：Windows 是 Consolas，别的系统是 DejaVu Sans Mono；13 号，行高 1.25
+    fontFamily: 'Consolas, "DejaVu Sans Mono", "Microsoft YaHei UI", monospace',
+    fontSize: Number(localStorage.getItem("kuai.term.size")) || 13,
+    lineHeight: 1.25,
     scrollback: 10000,
     allowProposedApi: true,
     theme: palette(),
@@ -108,7 +116,6 @@ export function TermView(props: {
   const box = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   const [ended, setEnded] = useState<string | null>(null);
-  const [keys, setKeys] = useState(false);
   const round = generation.value;
   // 最新的回调（终端只建一次，回调跟着换）
   const typedRef = useRef(props.onTyped);
@@ -116,7 +123,7 @@ export function TermView(props: {
 
   // 终端本身只建一次；每连上一次重新接（画面由 kuaid 还原）
   useEffect(() => {
-    const terminal = new Terminal({ ...options(), cursorBlink: true });
+    const terminal = new Terminal({ ...options(), cursorBlink: false });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(box.current!);
@@ -210,41 +217,26 @@ export function TermView(props: {
     return () => stream.cancel();
   }, [id, round]);
 
-  const press = (key: string) => {
-    setKeys(false);
-    void connection()
-      ?.call("term.keys", { term: id, keys: [key] })
-      .catch(() => undefined);
-    term.current?.focus();
-  };
+  // 浏览器占着的键、全屏收在「⋯」里（顶栏照电脑版，没有这两个按钮）
+  useEffect(() => {
+    termTools.set(id, {
+      press: (key: string) => {
+        void connection()
+          ?.call("term.keys", { term: id, keys: [key] })
+          .catch(() => undefined);
+        term.current?.focus();
+      },
+      fullscreen: () => void fullscreen(box.current!, term.current),
+    });
+    return () => void termTools.delete(id);
+  }, [id]);
 
   return (
     <>
-      {props.head(
-        <>
-          <button class={`ib ${keys ? "on" : ""}`} title={t("发送按键")} onClick={() => setKeys(!keys)}>
-            <Icon name="kbd" />
-          </button>
-          <button class="ib" title={t("全屏")} onClick={() => void fullscreen(box.current!, term.current)}>
-            <Icon name="full" />
-          </button>
-        </>,
-      )}
+      {props.head(null)}
       <div class="termrow">
       <div class="termwrap">
         <div class="term" ref={box} />
-        {keys && (
-          <div class="pop keypop">
-            <h4>{t("发送按键")}</h4>
-            <div class="keys">
-              {BROWSER_KEYS.map((key) => (
-                <button key={key} onClick={() => press(key)}>
-                  {key}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
         {ended && !props.asleep && <div class="ended">{ended}</div>}
         {props.children}
         {props.asleep && (

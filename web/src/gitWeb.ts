@@ -112,6 +112,12 @@ export function webMenu(): MenuEntry[] {
   return items;
 }
 
+/** 左栏一个远程的「在浏览器中打开」（同电脑版：认得出托管平台的才有）。 */
+export function remoteWebItems(remote: string): MenuEntry[] {
+  if (!webRemotes().some((one) => one.remote === remote)) return [];
+  return [{ text: t("在浏览器中打开"), run: () => void openWeb(remote, "repo") }, { sep: true }];
+}
+
 /** 本地分支右键菜单里的两项（没有能开网页的远程时没有）。 */
 export function branchWebItems(branch: string): MenuEntry[] {
   const remotes = webRemotes();

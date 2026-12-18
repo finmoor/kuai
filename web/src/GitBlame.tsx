@@ -1,13 +1,13 @@
 // 逐行追溯（同电脑版 fr-git/src/repo/blame.rs）：文件的每一行最后是哪个提交改的。一段连续同提交的行只在第一行写提交；
-// 「更早的版本」往前追（选了行的追这一行，没选的追文件上一次改之前），「较新的版本」退回去。
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+// 点一行到提交历史里看那个提交。「更早的版本」往前追（选了行的追这一行，没选的追文件上一次改之前），「较新的版本」
+// 退回去。键盘：上下键、PageUp、PageDown、Home、End 换行，回车跳到提交，Esc 关闭（回到打开它的地方）。
+import { effect } from "@preact/signals";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { gitUrl } from "./gitState";
 import { blameUrl, fileHistoryUrl } from "./gitHistory";
-import { when } from "./GitLog";
 import { useVisible } from "./GitFileDiff";
-import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { connection, go } from "./state";
+import { connection, go, route, via } from "./state";
 import { menu, reason, say, type MenuEntry } from "./ui";
 
 interface BlameCommit {
@@ -25,16 +25,47 @@ interface Line {
   text: string;
 }
 
-const ROW = 20;
+const ROW = 22;
+/** 一行最多显示这么多字符 */
+const MAX_CHARS = 2000;
+/** PageUp、PageDown 一次挪几行 */
+const PAGE = 20;
 const decoder = new TextDecoder("utf-8");
 
-/** 往前追过的几步（「较新的版本」退回去）：仓库、路径、版本。只记这一页里点的。 */
-const trail: { repo: string; path: string; rev?: string; line: number }[] = [];
-/** 打开后先选中哪一行（追某一行时落在差不多的位置）。 */
+/** 往前追过来的路（仓库、路径、版本），最后一个是上一步看的；新打开时清空。 */
+let trail: { repo: string; path: string; rev?: string }[] = [];
+/** 读完以后选中、滚到第几行（往前追、退回来时落在差不多的位置）。 */
 let land: number | null = null;
+/** 下一次进逐行追溯是往前追、退回来（不是新打开）。 */
+let stepping = false;
+/** 关掉以后回到哪（打开它之前的地址）。 */
+let back = "";
+let before = "";
+const prefix = via ? `/h/${encodeURIComponent(via)}` : "";
+effect(() => {
+  const at = route.value;
+  const here = location.pathname.slice(prefix.length) + location.search;
+  if (at.page === "git" && at.view === "blame") {
+    if (!stepping) {
+      trail = [];
+      land = null;
+      back = before;
+    }
+    stepping = false;
+  } else {
+    before = here;
+  }
+});
 
 function uncommitted(commit: BlameCommit): boolean {
   return /^0+$/.test(commit.id);
+}
+
+/** 年月日（同电脑版 `format_date`）。 */
+function day(secs: number): string {
+  const at = new Date(secs * 1000);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
 }
 
 export function BlamePane(props: { repo: string; path: string; rev?: string }) {
@@ -42,14 +73,18 @@ export function BlamePane(props: { repo: string; path: string; rev?: string }) {
   const [data, setData] = useState<{ commits: BlameCommit[]; lines: Line[] } | null>(null);
   const [error, setError] = useState("");
   const [selected, setSelected] = useState<number | null>(null);
+  const pane = useRef<HTMLDivElement | null>(null);
   const box = useRef<HTMLDivElement | null>(null);
   const [attach, first, last] = useVisible(data?.lines.length ?? 0, ROW);
+  // 刚打开就把键盘焦点拿过来，上下键马上能用
+  useEffect(() => pane.current?.focus(), [repo, path, rev]);
   useEffect(() => {
     const live = connection();
     if (!live) return;
     let gone = false;
     setData(null);
     setError("");
+    setSelected(null);
     live.fetch("repo.blame", { repo, path, ...(rev ? { rev } : {}) }).then(
       (got) => {
         if (gone) return;
@@ -66,21 +101,19 @@ export function BlamePane(props: { repo: string; path: string; rev?: string }) {
         }
         let previous = -1;
         const lines = result.lines.map(([commit, orig], index) => {
-          const line = { commit, first: commit !== previous, orig, text: decoder.decode(parts[index] ?? new Uint8Array()).replace(/\r$/, "") };
+          const text = decoder.decode(parts[index] ?? new Uint8Array()).replace(/\r$/, "").slice(0, MAX_CHARS).replace(/\t/g, " ");
+          const line = { commit, first: commit !== previous, orig, text };
           previous = commit;
           return line;
         });
         setData({ commits: result.commits, lines });
-        // 追某一行过来的：选中它在这一版里差不多的位置
-        if (land !== null) {
-          const target = land;
-          land = null;
-          const index = Math.max(0, Math.min(lines.length - 1, target - 1));
+        // 往前追过来的：落在原来那一行附近
+        if (land !== null && lines.length > 0) {
+          const index = Math.min(land, lines.length - 1);
           setSelected(index);
-          queueMicrotask(() => box.current && (box.current.scrollTop = Math.max(0, index * ROW - box.current.clientHeight / 3)));
-        } else {
-          setSelected(null);
+          queueMicrotask(() => box.current && (box.current.scrollTop = Math.max(0, index * ROW - box.current.clientHeight / 2 + ROW / 2)));
         }
+        land = null;
       },
       (err) => !gone && setError(tf("读取失败：{err}", { err: reason(err) })),
     );
@@ -89,26 +122,37 @@ export function BlamePane(props: { repo: string; path: string; rev?: string }) {
     };
   }, [repo, path, rev]);
 
-  const width = useMemo(() => String(data?.lines.length ?? 0).length, [data]);
-  const open = (next: { path: string; rev?: string; line: number }) => {
-    trail.push({ repo, path, rev, line: (selected ?? 0) + 1 });
-    land = next.line;
+  /** 换一个版本看：记下这一步（较新的版本退回来）。 */
+  const step = (next: { path: string; rev?: string }, at: number | null) => {
+    trail.push({ repo, path, rev });
+    land = at;
+    stepping = true;
     go(blameUrl(repo, next.path, next.rev));
   };
-  /** 追这一行更早的修改：改它的那个提交之前的版本。 */
-  const earlierLine = (index: number) => {
-    const line = data?.lines[index];
-    const commit = line && data?.commits[line.commit];
-    if (!line || !commit) return;
-    if (uncommitted(commit)) return open({ path, rev: "HEAD", line: index + 1 });
-    if (!commit.previous) {
-      say({ text: tf("没有更早的版本，此文件由 {id} 添加。", { id: commit.id.slice(0, 8) }), info: true });
+  /** 往更早的版本追：`line` 给了追那一行，没给按选中的行，再没有按文件上一次改之前（同电脑版 `blame_older`）。 */
+  const older = (line?: number) => {
+    if (!data) return;
+    const at = line ?? selected ?? undefined;
+    if (at === undefined && !data.commits.some(uncommitted)) return void beforeLastChange();
+    const picked =
+      at !== undefined
+        ? (() => {
+            const one = data.lines[at];
+            return one ? { commit: data.commits[one.commit], orig: one.orig } : undefined;
+          })()
+        : { commit: data.commits.find(uncommitted), orig: 0 };
+    if (!picked?.commit) return;
+    // 还没提交的行：更早的版本就是 HEAD 里的
+    const target = uncommitted(picked.commit) ? (["HEAD", path] as [string, string]) : picked.commit.previous;
+    if (!target) {
+      say({ text: tf("没有更早的版本，此文件由 {id} 添加。", { id: picked.commit.id.slice(0, 8) }), info: true });
       return;
     }
-    open({ path: commit.previous[1], rev: commit.previous[0], line: line.orig });
+    // 那一行在更早的版本里大约还在原来的位置
+    step({ path: target[1], rev: target[0] }, at === undefined ? null : picked.orig > 0 ? picked.orig - 1 : at);
   };
-  /** 没选行：看文件上一次改之前的版本（改名、只删了行的也认得）。 */
-  const earlierFile = async () => {
+  /** 没选行：问文件历史这个版本最近一次改文件的提交，看它之前的版本（改名、只删了行的也认得）。 */
+  const beforeLastChange = async () => {
     const live = connection();
     if (!live || !data) return;
     try {
@@ -125,77 +169,104 @@ export function BlamePane(props: { repo: string; path: string; rev?: string }) {
         say({ text: tf("没有更早的版本，此文件由 {id} 添加。", { id: lastChange.id.slice(0, 8) }), info: true });
         return;
       }
-      open({ path: target[1], rev: target[0], line: 1 });
+      step({ path: target[1], rev: target[0] }, null);
     } catch (err) {
       say({ text: tf("读取失败：{err}", { err: reason(err) }) });
     }
   };
   const newer = () => {
-    const back = trail.pop();
-    if (!back || back.repo !== repo) return;
-    land = back.line;
-    go(blameUrl(repo, back.path, back.rev), true);
+    const prev = trail.pop();
+    if (!prev || prev.repo !== repo) return;
+    land = selected;
+    stepping = true;
+    go(blameUrl(repo, prev.path, prev.rev), true);
   };
   const close = () => {
-    trail.length = 0;
-    go(fileHistoryUrl(repo, path));
+    trail = [];
+    // 从合并编辑器打开的回到本地修改（同电脑版）
+    const to = back && !/\/merge\//.test(back) ? back : back ? gitUrl(repo, "/changes") : fileHistoryUrl(repo, path);
+    go(to);
+  };
+  /** 到提交历史里看改这一行的提交。 */
+  const jump = (index: number) => {
+    const commit = data?.commits[data.lines[index]?.commit ?? -1];
+    if (!commit || uncommitted(commit)) return;
+    go(gitUrl(repo, `/commit/${commit.id}`));
   };
   const lineMenu = (index: number): MenuEntry[] => {
     const commit = data?.commits[data.lines[index]?.commit ?? -1];
     if (!commit) return [];
-    const real = !uncommitted(commit);
+    const items: MenuEntry[] = [{ text: t("追溯此行更早的修改"), run: () => older(index) }];
+    if (uncommitted(commit)) return items;
     return [
-      { text: t("追溯此行更早的修改"), run: () => earlierLine(index) },
-      ...(real ? [{ text: t("在提交历史中查看"), icon: "commit", run: () => go(gitUrl(repo, `/commit/${commit.id}`)) } as MenuEntry] : []),
-      ...(real ? [{ text: t("复制哈希"), icon: "copy", run: () => void navigator.clipboard?.writeText(commit.id) } as MenuEntry] : []),
+      ...items,
+      { text: t("在提交历史中查看"), run: () => jump(index) },
+      { sep: true },
+      { text: t("复制哈希"), run: () => void navigator.clipboard?.writeText(commit.id) },
     ];
   };
   const keys = (event: KeyboardEvent) => {
-    if (!data) return;
-    if (event.key === "Escape") return close();
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    if (event.key === "Escape") {
       event.preventDefault();
-      const next = Math.max(0, Math.min(data.lines.length - 1, (selected ?? -1) + (event.key === "ArrowDown" ? 1 : -1)));
-      setSelected(next);
-      const el = box.current;
-      if (el && next * ROW < el.scrollTop) el.scrollTop = next * ROW;
-      else if (el && (next + 1) * ROW > el.scrollTop + el.clientHeight) el.scrollTop = (next + 1) * ROW - el.clientHeight;
+      return close();
     }
-    if (event.key === "Enter" && selected !== null) {
-      const commit = data.commits[data.lines[selected].commit];
-      if (commit && !uncommitted(commit)) go(gitUrl(repo, `/commit/${commit.id}`));
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (selected !== null) jump(selected);
+      return;
     }
+    const count = data?.lines.length ?? 0;
+    if (count === 0) return;
+    const now = selected;
+    const next =
+      event.key === "ArrowDown"
+        ? now === null ? 0 : Math.min(now + 1, count - 1)
+        : event.key === "ArrowUp"
+          ? now === null ? 0 : Math.max(now - 1, 0)
+          : event.key === "PageDown"
+            ? now === null ? 0 : Math.min(now + PAGE, count - 1)
+            : event.key === "PageUp"
+              ? now === null ? 0 : Math.max(now - PAGE, 0)
+              : event.key === "Home"
+                ? 0
+                : event.key === "End"
+                  ? count - 1
+                  : null;
+    if (next === null) return;
+    event.preventDefault();
+    setSelected(next);
+    const el = box.current;
+    if (el && next * ROW < el.scrollTop) el.scrollTop = next * ROW;
+    else if (el && (next + 1) * ROW > el.scrollTop + el.clientHeight) el.scrollTop = (next + 1) * ROW - el.clientHeight;
   };
-  const label = rev ? (/^[0-9a-f]{40}$/.test(rev) ? rev.slice(0, 8) : rev) : t("工作区");
+  const steps = trail.filter((one) => one.repo === repo).length;
   return (
-    <div class="blame">
-      <div class="fhist">
-        <Icon name="eye" />
-        <b>{t("逐行追溯")}</b>
-        <span class="fp" title={path}>
+    <div class="blame" tabIndex={-1} ref={pane} onKeyDown={keys}>
+      <div class="bl-bar">
+        <span class="bl-title">{t("逐行追溯")}</span>
+        <span class="bl-path" title={path}>
           {path}
         </span>
-        <span class="bl-rev">{label}</span>
-        <span class="sp" />
-        <button class="btn" disabled={!data} onClick={() => (selected !== null ? earlierLine(selected) : void earlierFile())}>
+        {/* 追溯的是哪个版本：提交里的写短哈希，工作区写「当前版本」 */}
+        <span class="bl-rev">{rev ? tf("提交 {rev}", { rev: rev.slice(0, 8) }) : t("当前版本")}</span>
+        {steps > 0 && <span class="bl-rev">{tf("已追溯 {steps} 步", { steps })}</span>}
+        <button class="bl-btn" disabled={!data} title={t("追溯选中行的上一次修改；未选中时，查看文件上次修改前的版本")} onClick={() => older()}>
           {t("更早的版本")}
         </button>
-        <button class="btn" disabled={!trail.some((one) => one.repo === repo)} onClick={newer}>
+        <button class="bl-btn" disabled={steps === 0} title={t("返回上一步")} onClick={newer}>
           {t("较新的版本")}
         </button>
-        <button class="btn" onClick={close}>
+        <button class="bl-btn" onClick={close}>
           {t("关闭")}
         </button>
       </div>
       {error ? (
-        <div class="empty">{error}</div>
+        <div class="bl-note bad">{error}</div>
       ) : !data ? (
-        <div class="empty">{t("正在读取…")}</div>
+        <div class="bl-note">{t("正在读取…")}</div>
       ) : (
         <div
           class="bl-body"
-          tabIndex={0}
-          onKeyDown={keys}
           ref={(el) => {
             box.current = el;
             attach(el);
@@ -206,35 +277,22 @@ export function BlamePane(props: { repo: string; path: string; rev?: string }) {
               const index = first + offset;
               const commit = data.commits[line.commit];
               const fresh = commit && uncommitted(commit);
+              // 提交信息只在一段的第一行显示
+              const who = line.first && commit && !fresh ? `${commit.id.slice(0, 8)} ${day(commit.time)}` : "";
+              const what = line.first && commit ? (fresh ? t("未提交") : `${commit.author} · ${commit.summary}`) : "";
               return (
                 <div
                   key={index}
-                  class={`bl-row ${selected === index ? "on" : ""} ${line.first ? "first" : ""}`}
+                  class={`bl-row ${selected === index ? "on" : ""} ${line.first && index > 0 ? "first" : ""}`}
                   style={{ top: `${index * ROW}px` }}
-                  onClick={() => setSelected(index)}
-                  onDblClick={() => commit && !fresh && go(gitUrl(repo, `/commit/${commit.id}`))}
-                  onContextMenu={(event) => {
-                    setSelected(index);
-                    menu(event, lineMenu(index));
-                  }}
+                  onClick={() => jump(index)}
+                  onContextMenu={(event) => menu(event, lineMenu(index))}
                 >
-                  <span class={`bl-who c${line.commit % 8}`} title={commit ? `${commit.id}\n${commit.author}\n${commit.summary}` : ""}>
-                    {line.first && commit ? (
-                      fresh ? (
-                        <span class="bl-new">{t("未提交")}</span>
-                      ) : (
-                        <>
-                          <span class="bl-id">{commit.id.slice(0, 7)}</span>
-                          <span class="bl-tm">{when(commit.time)}</span>
-                          <span class="bl-au">{commit.author}</span>
-                          <span class="bl-sum">{commit.summary}</span>
-                        </>
-                      )
-                    ) : null}
+                  <span class="bl-who">{who}</span>
+                  <span class="bl-what" title={what || undefined}>
+                    {what}
                   </span>
-                  <span class="bl-no" style={{ width: `calc(${width}ch + 22px)` }}>
-                    {index + 1}
-                  </span>
+                  <span class="bl-no">{index + 1}</span>
                   <span class="bl-tx">{line.text}</span>
                 </div>
               );

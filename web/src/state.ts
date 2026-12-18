@@ -121,6 +121,24 @@ export interface SessionRow {
   title: string;
   state: RowState;
   status: string;
+  /** 左栏的样子（同电脑版会话页左栏，核心 `SideLook`） */
+  side: SideLook;
+}
+
+/** 会话在左栏里的样子（同电脑版 `term_look::agent_icon`、`row_status`）。 */
+export interface SideLook {
+  /** 名字、图标：`fg` 照常，`half` 淡一半（休眠），`mute` 淡一档（结束了、主机没连着） */
+  tone: "fg" | "half" | "mute";
+  bold: boolean;
+  /** 程序的标志、预设的图标，或 `sparkles`、`play`、`prompt`；空的画状态圆点 */
+  icon: string;
+  /** `#rrggbb`、`hue<n>`、`fg`；空的是次要文字色 */
+  color: string;
+  dot: "run" | "quiet" | "idle" | "unknown";
+  badge: "offline" | "exited" | "proxy" | "trouble" | "ask" | "question" | "unread" | "running" | "waking" | "handed" | "ago";
+  text: string;
+  last: string;
+  tip: string;
 }
 
 export interface SessionGroup {
@@ -343,6 +361,8 @@ export interface ArchivedRow {
   term: string;
   cwd: string;
   resume: boolean;
+  /** 最后一句话 */
+  last: string;
 }
 
 export interface ArchiveGroup {
@@ -395,6 +415,23 @@ export interface RunView {
   chat: string | null;
   /** 那个对话转成了普通会话：在会话列表里 */
   moved_chat: string | null;
+  // 以下见 fr-front `tasks::RunView`（运行记录表格、运行页）
+  started: string;
+  trigger: string;
+  took_cell: string;
+  tone: string;
+  hollow: boolean;
+  line: string;
+  line_tone: string;
+  tree: "" | "live" | "changed" | "kept" | "gone";
+  tree_path: string;
+  changes: number;
+  action: "" | "open" | "cancel" | "session" | "view";
+  session: string | null;
+  elapsed: string;
+  ended: boolean;
+  ended_note: string;
+  kept_tree: string | null;
 }
 
 export interface TaskView {
@@ -409,6 +446,35 @@ export interface TaskView {
   next: string;
   attention: number;
   runs: RunView[];
+  // 以下见 fr-front `tasks::TaskView`（卡片、详情）
+  icon: string;
+  icon_color: string;
+  manual: boolean;
+  zone: string;
+  next_until: string;
+  next_minutes: number | null;
+  offset: number;
+  badge: string;
+  badge_tone: string;
+  badge_dot: boolean;
+  running: boolean;
+  in_task_dir: boolean;
+  short_place: string;
+  location: string;
+  worktree: boolean;
+  preset: string;
+  model: string;
+  custom: boolean;
+  effort: string;
+  confirm: string;
+  check: string;
+  command: string;
+  command_line: string;
+  prompt_chip: string;
+  exits: boolean;
+  stays: boolean;
+  keep_note: string;
+  empty_note: string;
 }
 
 /** 定时任务。 */
@@ -612,7 +678,7 @@ export type Route =
   | { page: "home" }
   | { page: "session"; id: string }
   | { page: "new"; dir?: string }
-  | { page: "tasks"; task?: string; run?: string; edit?: boolean }
+  | { page: "tasks"; task?: string; run?: string; edit?: boolean; from?: string; repo?: string }
   | { page: "archive"; id?: string }
   | { page: "settings"; section?: string }
   /** Git 页：`repo` 是仓库在网址里的写法（见 git.ts 的 `slugOf`）；没有是 Git 的首页（窄屏上的左栏） */
@@ -641,9 +707,19 @@ export function parse(address: string): Route {
       return parts[1] ? { page: "session", id: parts[1] } : { page: "home" };
     case "new":
       return { page: "new", dir: new URLSearchParams(query).get("dir") ?? undefined };
-    case "tasks":
-      // `/tasks?new` 新建，`/tasks/<任务>?edit` 编辑
-      return { page: "tasks", task: parts[1], run: parts[2], edit: query === "new" || query === "edit" };
+    case "tasks": {
+      // `/tasks?new` 新建（`&from=<会话>&repo=<仓库>`：「设为定时任务…」照会话填好），`/tasks/<任务>?edit` 编辑
+      const flag = query.split("&")[0];
+      const params = new URLSearchParams(query);
+      return {
+        page: "tasks",
+        task: parts[1],
+        run: parts[2],
+        edit: flag === "new" || flag === "edit",
+        from: params.get("from") ?? undefined,
+        repo: params.get("repo") ?? undefined,
+      };
+    }
     case "archive":
       return { page: "archive", id: parts[1] };
     case "settings":

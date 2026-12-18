@@ -66,19 +66,20 @@ interface Look {
   keeps: Choice<number>[];
 }
 
-/** `id` 空着是新建。`host`：这台主机的名称。 */
-export function TaskEdit(props: { id?: string; host: string }) {
+/** `id` 空着是新建；`from` 是「设为定时任务…」的会话（带入仓库 `repo`、预设）。`host`：这台主机的名称。 */
+export function TaskEdit(props: { id?: string; from?: string; repo?: string; host: string }) {
   const host = core();
   // 编辑的任务要等主机把任务推来才读得到
   const loaded = !props.id || tasks.value.some((task) => task.id === props.id);
   const first = useMemo(() => {
     if (!host || !loaded) return null;
     try {
-      return JSON.parse(host.task_draft(props.id ?? "")) as Draft;
+      const text = props.from && !props.id ? host.task_draft_from(props.from, props.repo ?? "") : host.task_draft(props.id ?? "");
+      return JSON.parse(text) as Draft;
     } catch {
       return null;
     }
-  }, [host, loaded, props.id]);
+  }, [host, loaded, props.id, props.from]);
   if (!first) return <div class="empty">{props.id && tasks.value.length > 0 ? t("暂无定时任务") : ""}</div>;
   return <Form key={props.id ?? ""} first={first} host={props.host} />;
 }

@@ -198,7 +198,7 @@ function pages(me: Me): Page[] {
 }
 
 function TermSize() {
-  const [size, setSize] = useState(Number(localStorage.getItem("kuai.term.size")) || 14);
+  const [size, setSize] = useState(Number(localStorage.getItem("kuai.term.size")) || 13);
   return (
     <select
       class="field sm"

@@ -5,7 +5,7 @@ import { Diff, Repo, op_end } from "./core/fr_web";
 import { ApiError, Disconnected, type Stream } from "./conn";
 import { t, tf } from "./i18n";
 import { connection, core, generation, go, tick, type Call } from "./state";
-import { confirm, fail, reason, say } from "./ui";
+import { confirm, fail, notice, reason, say } from "./ui";
 import { track } from "./gitActivity";
 
 // ---------- 这台主机上的仓库 ----------
@@ -67,6 +67,8 @@ export type InProgress = "merge" | "rebase" | "cherry_pick" | "revert";
 export interface HeadView {
   ready: boolean;
   label: string;
+  /** 顶栏分支按钮上的字（同电脑版） */
+  button: string;
   detached: boolean;
   branch?: string;
   head?: string;
@@ -123,6 +125,8 @@ export interface ChangesView {
   staged: FileRow[];
   unstaged_total: number;
   staged_total: number;
+  /** 过滤之前未跟踪的有几个 */
+  untracked: number;
   conflicted: number;
   /** 改动的文件太多，只列了前面的：提交框下面写的那句话 */
   truncated?: string;
@@ -157,6 +161,8 @@ export interface Node {
   full: string;
   children?: Node[];
   branch?: Branch;
+  /** 标签树的叶子 */
+  tag?: { name: string; target: string };
   count?: number;
 }
 
@@ -164,6 +170,10 @@ export interface RemoteNode {
   name: string;
   url?: string;
   head?: string;
+  /** 配置里有（没有的只能复制名字） */
+  configured: boolean;
+  /** 下面（过滤后）有几个远程分支 */
+  count: number;
   children: Node[];
 }
 
@@ -182,8 +192,15 @@ export interface RefsView {
   stashes: StashRow[];
   submodules: string[];
   worktrees: { path: string; name: string; branch?: string; here: boolean }[];
+  /** 标签按 `/` 排成的树 */
+  tag_tree: Node[];
+  /** 所有本地分支的名字（不过滤） */
+  branch_names: string[];
   branch_total: number;
   tag_total: number;
+  /** 过滤后的个数 */
+  branch_count: number;
+  remote_count: number;
 }
 
 export interface LineView {
@@ -375,6 +392,12 @@ export const refsFilter = signal("");
 export const refs = computed<RefsView | null>(() => {
   void rtick.value;
   return repo ? (JSON.parse(repo.refs(refsFilter.value)) as RefsView) : null;
+});
+
+/** 不按左栏过滤框过滤的引用（操作、菜单里用：过滤着时也认得所有远程、分支）。 */
+export const allRefs = computed<RefsView | null>(() => {
+  void rtick.value;
+  return repo ? (JSON.parse(repo.refs("")) as RefsView) : null;
 });
 
 /** 核心里的这个仓库（拼请求用）。 */
@@ -688,12 +711,24 @@ export function ask<T>(build: () => string): T | null {
   }
 }
 
-/** 暂存这几个文件；空的是全部。 */
-export async function stage(paths: string[]): Promise<void> {
-  const plan = ask<{ call?: Call; skipped: number }>(() => repo!.stage(JSON.stringify(paths)));
+type Staging = { call?: Call; skipped: number };
+
+async function staging(plan: Staging | null, label: string): Promise<void> {
   if (!plan) return;
-  if (plan.call) await write(t("暂存"), plan.call);
+  // 同电脑版：先说跳过了冲突的，再暂存其余的
   if (plan.skipped > 0) fail(tf("{skipped} 个冲突文件未暂存，请先解决冲突。", { skipped: plan.skipped }));
+  if (plan.call) await write(label, plan.call);
+}
+
+/** 暂存这几个文件（空的什么都不做）。几个一起时冲突的跳过；只点名一个冲突文件是标记为已解决。 */
+export async function stage(paths: string[], label = t("暂存")): Promise<void> {
+  if (paths.length === 0) return;
+  await staging(ask<Staging>(() => repo!.stage(JSON.stringify(paths))), label);
+}
+
+/** 「全部暂存」：冲突的跳过；藏着未跟踪的文件（`trackedOnly`）时未跟踪的也不暂存（同电脑版 stage_all）。 */
+export async function stageAll(trackedOnly: boolean): Promise<void> {
+  await staging(ask<Staging>(() => repo!.stage_all(trackedOnly)), t("暂存"));
 }
 
 export async function unstage(paths: string[]): Promise<void> {
@@ -717,21 +752,29 @@ export function statusEntryOf(path: string): { untracked: boolean } | null {
   return row ? { untracked: row.kind === "untracked" } : null;
 }
 
+/** 最近一次能撤销的丢弃：本地修改里 Ctrl+Z 撤销它（同电脑版 undo_discard）。 */
+let lastUndo: (() => void) | null = null;
+
 /** 做完能撤销的写：出一条带「撤销」的提示。 */
 export function undoable(done: string, end: OpEnd): void {
   const record = end.data?.overwritten;
   if (!end.ok || !record) return;
-  say({
-    text: done,
-    info: true,
-    action: {
-      label: t("撤销"),
-      run: () => {
-        const what = ask<Call>(() => repo!.undo_overwrite(JSON.stringify(record)));
-        if (what) void write(t("撤销"), what);
-      },
-    },
-  });
+  const run = () => {
+    if (lastUndo === run) lastUndo = null;
+    const what = ask<Call>(() => repo!.undo_overwrite(JSON.stringify(record)));
+    if (what) void write(t("撤销"), what);
+  };
+  lastUndo = run;
+  say({ text: done, info: true, action: { label: t("撤销"), run } });
+}
+
+/** Ctrl+Z：撤销最近一次丢弃（提示还开着就收掉）。没有可撤销的返回 false。 */
+export function undoLast(): boolean {
+  const run = lastUndo;
+  if (!run) return false;
+  if (notice.value?.action?.run === run) notice.value = null;
+  run();
+  return true;
 }
 
 /** 丢弃这几个文件在工作区里的改动：先问，确认框开着时文件又被改了的不丢。 */
