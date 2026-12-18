@@ -21,7 +21,8 @@ import { connection, generation, go, keyed, narrow } from "./state";
 import { confirm, fail, Item, menu, menuAt, Popup, reason, Sash, useSize, type MenuEntry } from "./ui";
 import { commitWebItems } from "./gitWeb";
 
-const ROW = 32;
+/** 一行多高（同电脑版 history.rs 的 ROW_HEIGHT） */
+const ROW = 26;
 const LANE = 14;
 const PAGE = 500;
 /** 图最多画这么多条线宽，再多的截掉 */
@@ -213,48 +214,64 @@ export function commitMenu(row: Pick<LogRow, "id" | "short" | "subject" | "paren
     icon: "check",
     run: () => void checkoutBranch(label.name),
   }));
+  const isHead = head.value?.head === row.id;
+  // 同电脑版 commit_menu：HEAD 上不列挑拣、变基、整理此后的、与 HEAD 比较；重置、整理此提交是子菜单
   items.push(
     { text: t("检出此提交（分离 HEAD）"), icon: locals.length ? undefined : "check", run: () => void checkoutCommit(row.id) },
+    { sep: true },
     { text: t("在此新建分支…"), icon: "branch", run: () => void newBranch(row.id, row.subject) },
     { text: t("在此新建标签…"), icon: "tag", run: () => void newTag(row.id, row.subject) },
     { sep: true },
-    { text: tf("挑拣到 {cur}（cherry-pick）", { cur }), run: () => void cherryPick([row.id], merge) },
-    { text: t("还原此提交（revert）"), icon: "undo", run: () => void revert([row.id], merge) },
-    { sep: true },
-    { text: tf("将 {cur} 重置到此提交", { cur }), head: true },
-    // 在 HEAD 上 soft 什么都不改，不列（同电脑版）
-    ...(head.value?.head === row.id
-      ? [{ text: t("取消全部暂存，改动保留在工作区（mixed）…"), sub: true, run: () => void reset(row.id, "mixed") } as MenuEntry]
-      : [
-          { text: t("保留改动并暂存（soft）…"), sub: true, run: () => void reset(row.id, "soft") } as MenuEntry,
-          { text: t("保留改动，不暂存（mixed）…"), sub: true, run: () => void reset(row.id, "mixed") } as MenuEntry,
-        ]),
-    { text: t("丢弃所有改动（hard）…"), sub: true, danger: true, run: () => void reset(row.id, "hard") },
-    { text: tf("将 {cur} 变基到此提交…", { cur }), run: () => void rebase(row.id, row.short) },
   );
-  const isHead = head.value?.head === row.id;
-  if (!isHead) items.push({ text: t("整理此后的提交…"), run: () => openCurate(row.id) });
-  // 待推送的提交：只改这一个。都进整理视图（这一行先设好），在那里确认
-  const staged = (changes.value?.staged_total ?? 0) > 0;
-  if (pendingCommits.value.ahead.has(row.id) && !merge) {
+  if (!isHead) items.push({ text: tf("挑拣到 {cur}（cherry-pick）", { cur }), run: () => void cherryPick([row.id], merge) });
+  items.push(
+    { text: t("还原此提交（revert）"), icon: "undo", run: () => void revert([row.id], merge) },
+    {
+      text: tf("将 {cur} 重置到此提交", { cur }),
+      children: [
+        // 在 HEAD 上 soft 什么都不改，不列
+        ...(isHead
+          ? [{ text: t("取消全部暂存，改动保留在工作区（mixed）…"), run: () => void reset(row.id, "mixed") } as MenuEntry]
+          : [
+              { text: t("保留改动并暂存（soft）…"), run: () => void reset(row.id, "soft") } as MenuEntry,
+              { text: t("保留改动，不暂存（mixed）…"), run: () => void reset(row.id, "mixed") } as MenuEntry,
+            ]),
+        { sep: true },
+        { text: t("丢弃所有改动（hard）…"), danger: true, run: () => void reset(row.id, "hard") },
+      ],
+    },
+  );
+  if (!isHead) {
     items.push(
-      { text: t("整理此提交"), head: true },
-      { text: t("修改说明…"), sub: true, run: () => curateOne(row.id, "reword") },
-      { text: t("停下修改…"), sub: true, run: () => curateOne(row.id, "edit") },
-      { text: t("拆分…"), sub: true, run: () => curateOne(row.id, "split") },
-      { text: t("并入上一个提交…"), sub: true, run: () => curateOne(row.id, "fixup") },
-      { text: t("丢弃此提交…"), sub: true, danger: true, run: () => curateOne(row.id, "drop") },
+      { text: tf("将 {cur} 变基到此提交…", { cur }), run: () => void rebase(row.id, row.short) },
+      { text: t("整理此后的提交…"), run: () => openCurate(row.id) },
     );
   }
+  // 待推送的提交：只改这一个。都进整理视图（这一行先设好），在那里确认；合并、变基停在一半时不列
+  const staged = (changes.value?.staged_total ?? 0) > 0;
+  if (pendingCommits.value.ahead.has(row.id) && !merge && !head.value?.op) {
+    items.push({
+      text: t("整理此提交"),
+      children: [
+        { text: t("修改说明…"), run: () => curateOne(row.id, "reword") },
+        { text: t("停下修改…"), run: () => curateOne(row.id, "edit") },
+        { text: t("拆分…"), run: () => curateOne(row.id, "split") },
+        { sep: true },
+        { text: t("并入上一个提交…"), run: () => curateOne(row.id, "fixup") },
+        { text: t("丢弃此提交…"), danger: true, run: () => curateOne(row.id, "drop") },
+      ],
+    });
+  }
   if (staged && !merge) items.push({ text: t("将暂存改动并入此提交…"), run: () => void openFixup(row.id) });
+  const compare = compareItems(repoPath.value, { rev: row.id, kind: "commit" });
   items.push(
     { sep: true },
-    ...compareItems(repoPath.value, { rev: row.id, kind: "commit" }),
-    ...patchItems({ kind: "commits", ids: [row.id] }),
-    ...web,
+    ...(isHead ? compare.slice(1) : compare),
     { sep: true },
     { text: t("复制哈希"), icon: "copy", run: () => void navigator.clipboard?.writeText(row.id) },
     { text: t("复制说明"), run: () => void navigator.clipboard?.writeText(row.subject) },
+    ...patchItems({ kind: "commits", ids: [row.id] }),
+    ...(web.length > 0 ? [{ sep: true } as MenuEntry, ...web] : []),
     ...customItems("commit", { sha: row.id }),
   );
   return items;
