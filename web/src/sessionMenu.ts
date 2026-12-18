@@ -86,6 +86,12 @@ function neighbor(id: string): string | null {
   return other?.sessions[0]?.id ?? null;
 }
 
+/** 旁边没有会话了去哪：还停在这个仓库上（「此仓库暂无会话」，同电脑版），临时会话的回首页。 */
+function emptyOf(id: string): string {
+  const group = groupWith(id);
+  return group?.kind === "repo" ? `/?${new URLSearchParams({ repo: group.key })}` : "/";
+}
+
 /** 行上的 × 是归档：在跑 AI 程序的会话（同电脑版 `closes_by_archive`）；别的是结束。 */
 export function closesByArchive(row: SessionRow): boolean {
   return row.side.badge !== "exited" && row.side.badge !== "offline" && (row.chat || row.tool.kind === "program" || row.tool.kind === "agent");
@@ -94,19 +100,20 @@ export function closesByArchive(row: SessionRow): boolean {
 export async function archive(row: SessionRow): Promise<void> {
   const name = sessionActions(row.id)?.name ?? "";
   const next = neighbor(row.id);
+  const empty = emptyOf(row.id);
   const made = madeOf(row.id);
   const done = await attempt(() => call("session.archive", { id: row.id, name }));
   if (done) {
-    leaveTo(row.id, next);
+    leaveTo(row.id, next, empty);
     void afterSession(row.id, made);
   }
 }
 
 /** 结束、归档的是正在看的：换到事先算好的相邻那一条（`next`），没有就回首页。 */
-function leaveTo(id: string, next: string | null): void {
+function leaveTo(id: string, next: string | null, empty: string): void {
   const at = route.value;
   if (at.page !== "session" || at.id !== id) return;
-  go(next ? `/s/${encodeURIComponent(next)}` : "/", true);
+  go(next ? `/s/${encodeURIComponent(next)}` : empty, true);
 }
 
 /**
@@ -142,10 +149,11 @@ export async function askEnd(term: string, place: string, name: string, running:
 export async function end(row: SessionRow): Promise<void> {
   if (!(await askFirst(row, false))) return;
   const next = neighbor(row.id);
+  const empty = emptyOf(row.id);
   const made = madeOf(row.id);
   const done = await attempt(() => call("session.close", { id: row.id }));
   if (done) {
-    leaveTo(row.id, next);
+    leaveTo(row.id, next, empty);
     void afterSession(row.id, made);
   }
 }
@@ -288,17 +296,17 @@ const LAST = `kuai.session:${via}`;
 
 /** 记下正在看的会话（回到会话页时接着看它）。 */
 /** 看着的会话和它旁边的那一个：它没了（程序结束、在别处归档）时去旁边的（同电脑版） */
-let seen: { id: string; next: string | null } = { id: "", next: null };
+let seen: { id: string; next: string | null; empty: string } = { id: "", next: null, empty: "/" };
 
 export function rememberSession(id: string): void {
   localStorage.setItem(LAST, id);
-  seen = { id, next: neighbor(id) };
+  seen = { id, next: neighbor(id), empty: emptyOf(id) };
 }
 
 /** 看着的会话 `id` 没了：去哪（旁边的会话，没有了是首页）；不是刚才看着的是 undefined。 */
 export function goneTo(id: string): string | undefined {
   if (seen.id !== id) return undefined;
-  return seen.next && rowOf(seen.next) ? `/s/${encodeURIComponent(seen.next)}` : "/";
+  return seen.next && rowOf(seen.next) ? `/s/${encodeURIComponent(seen.next)}` : seen.empty;
 }
 
 /** 回到会话页时显示哪一个（同电脑版）：上次看的还在就是它；不然先挑要人处理的，再挑第一条。 */

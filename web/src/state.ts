@@ -675,7 +675,8 @@ export async function enter(): Promise<void> {
 // ---------- 现在看哪一页 ----------
 
 export type Route =
-  | { page: "home" }
+  /** `repo`：停在这个仓库上，它已经没有会话了（「此仓库暂无会话」） */
+  | { page: "home"; repo?: string }
   | { page: "session"; id: string }
   | { page: "new"; dir?: string }
   | { page: "tasks"; task?: string; run?: string; edit?: boolean; from?: string; repo?: string; copy?: string }
@@ -704,7 +705,7 @@ export function parse(address: string): Route {
   const parts = path.split("/").filter(Boolean).map(decodeURIComponent);
   switch (parts[0]) {
     case "s":
-      return parts[1] ? { page: "session", id: parts[1] } : { page: "home" };
+      return parts[1] ? { page: "session", id: parts[1] } : home(query);
     case "new":
       return { page: "new", dir: new URLSearchParams(query).get("dir") ?? undefined };
     case "tasks": {
@@ -774,8 +775,13 @@ export function parse(address: string): Route {
           return { page: "ssh", view: "hosts" };
       }
     default:
-      return { page: "home" };
+      return home(query);
   }
+}
+
+function home(query: string): Route {
+  const repo = new URLSearchParams(query).get("repo");
+  return repo ? { page: "home", repo } : { page: "home" };
 }
 
 export const route = signal<Route>(parse(location.pathname + location.search));

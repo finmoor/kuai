@@ -448,8 +448,9 @@ textarea.field::placeholder { color: var(--dim); }
   .ns-card { border-radius: 16px; }
   .ns-card textarea { font-size: 16px; }
 }
-.empty.home .hnew { display: flex; flex-direction: column; align-items: center; gap: 14px; color: var(--mute); }
+.empty.home .hnew { display: flex; flex-direction: column; align-items: center; gap: 12px; color: var(--mute); }
 .empty.home .hnew > svg { width: 28px; height: 28px; }
+.empty.home .hnote { font-size: 14px; }
 .tempty { flex: 1; min-height: 60vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 0 32px; color: var(--mute); text-align: center; }
 .tempty > svg { width: 32px; height: 32px; }
 .tempty b { font-size: 15px; font-weight: 600; color: var(--fg); }
