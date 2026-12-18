@@ -146,29 +146,31 @@ fn 经中间那台转达() {
 
 #[test]
 fn 名单里关了同步的不交换() {
-    let mut store = Store::default();
-    store.servers = vec![
-        Server {
-            id: "s1".into(),
-            machine: Some("m1".into()),
-            ..Default::default()
-        },
-        Server {
-            id: "s2".into(),
-            machine: Some("m2".into()),
-            ..Default::default()
-        },
-        Server {
-            id: "s3".into(),
-            disabled: true,
-            ..Default::default()
-        },
-        Server {
-            id: "me".into(),
-            machine: Some("m0".into()),
-            ..Default::default()
-        },
-    ];
+    let mut store = Store {
+        servers: vec![
+            Server {
+                id: "s1".into(),
+                machine: Some("m1".into()),
+                ..Default::default()
+            },
+            Server {
+                id: "s2".into(),
+                machine: Some("m2".into()),
+                ..Default::default()
+            },
+            Server {
+                id: "s3".into(),
+                disabled: true,
+                ..Default::default()
+            },
+            Server {
+                id: "me".into(),
+                machine: Some("m0".into()),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
     let member = |off| Member {
         off,
         ..Default::default()

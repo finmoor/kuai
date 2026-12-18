@@ -510,6 +510,11 @@ pub(super) fn agent_request(
                     "chat.open" => serde_json::from_value::<agent::Open>(params)
                         .map_err(bad)
                         .and_then(|open| {
+                            // 恢复归档时这条归档就去掉了：名字先拿下来
+                            let name = match open.archive.is_empty() {
+                                true => String::new(),
+                                false => archived_name(&shared, &open.archive),
+                            };
                             // 新开工作树、继续归档的（工作树删了要建回来）：照那个仓库的设置
                             let store = shared.workspaces.get();
                             let setup = match (&open.worktree, open.archive.is_empty()) {
@@ -519,14 +524,16 @@ pub(super) fn agent_request(
                                     .map(|made| store.worktree_of(&made.repo, cfg!(windows))),
                                 (None, true) => None,
                             };
-                            agents.open_with(
+                            let id = agents.open_with(
                                 open,
                                 setup,
                                 Some(&shared.archive),
                                 &conn.env(),
                                 Some(&shared.repos),
                                 None,
-                            )
+                            )?;
+                            name_back(&shared, &id, &name);
+                            Ok(id)
                         })
                         .and_then(|id| Ok(serde_json::to_value(agent::Opened { id })?)),
                     "chat.send" => serde_json::from_value::<agent::Send>(params)
@@ -767,6 +774,7 @@ pub(super) fn term_open_worktree(
     if let Some(session) = created {
         if let Some(archive) = &params.archive {
             shared.archive.continue_from(&session, archive);
+            name_back(shared, &session.id, &archived_name(shared, archive));
         }
         let name = params
             .start
@@ -787,6 +795,21 @@ pub(super) fn term_open_worktree(
 pub(super) fn log_failed(made: &fr_core::worktree::Made, failed: &[String]) {
     for line in failed {
         crate::daemon::log(&format!("工作树 {} 拷文件失败：{line}", made.path));
+    }
+}
+
+/// 归档起的名字（归档时从名字登记表记下的）；没起是空的。
+pub(super) fn archived_name(shared: &Shared, archive: &str) -> String {
+    (shared.archive.info(archive)).map_or_else(|_| String::new(), |info| info.name)
+}
+
+/// 归档「继续」开出来的会话 `id`：名字照归档时起的。
+pub(super) fn name_back(shared: &Shared, id: &str, name: &str) {
+    if name.is_empty() {
+        return;
+    }
+    if let Err(err) = shared.terms.set(id, Some(name), None, None) {
+        crate::daemon::log(&format!("会话 {id} 从归档继续，名字没写上：{err:#}"));
     }
 }
 

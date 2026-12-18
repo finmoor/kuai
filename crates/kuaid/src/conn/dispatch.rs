@@ -675,6 +675,7 @@ pub(super) fn handle(
                 // 归档的「继续」：接上了再删归档
                 if let (Some(session), Some(archive)) = (&created, &params.archive) {
                     shared.archive.continue_from(session, archive);
+                    name_back(shared, &session.id, &archived_name(shared, archive));
                 }
                 // 新开的、带着要输入的命令（新建会话页）：等提示符出来替用户输入
                 if let (Some(session), Some(first)) = (created, params.launch) {

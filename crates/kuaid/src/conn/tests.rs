@@ -1186,6 +1186,53 @@ fn 预设_存在这台电脑上_订阅的都收到() {
 }
 
 #[test]
+fn 从归档继续的终端_名字照归档时起的() {
+    let dir = files::tests::TempDir::new();
+    let (terms, _) = fake_registry();
+    let shared = Shared::with_dirs(
+        terms,
+        None,
+        String::new(),
+        dir.0.join("drop"),
+        Workspaces::new(dir.0.join("workspaces.json")),
+    );
+    let mut client = connect(&shared);
+    // 开终端的连接接着终端、收它的输出：每个终端一个，调方法用另一个
+    let mut openers = Vec::new();
+    let mut open = |more: Value| {
+        let mut params = json!({ "key": "/repo", "cwd": "/repo", "cols": 20, "rows": 4 });
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let mut opener = connect(&shared);
+        opener.send("term.open", params, &[]);
+        let opened: TermOpened = serde_json::from_value(opener.next().0.result.unwrap()).unwrap();
+        openers.push(opener);
+        opened.term
+    };
+    let name_of = |id: &str| {
+        (shared.terms.sessions().into_iter())
+            .find(|info| info.term == id)
+            .map(|info| info.name)
+    };
+    let term = open(json!({}));
+    client.call("session.set", json!({ "id": term, "name": "后端" }));
+    let saved = client.call("session.archive", json!({ "id": term }));
+    assert_eq!(saved["name"], "后端");
+    assert_eq!(name_of(&term), None, "归档了就结束");
+
+    let again = open(json!({ "archive": saved["id"] }));
+    assert_ne!(again, term);
+    assert_eq!(name_of(&again).as_deref(), Some("后端"));
+    // 没起名字的归档：继续的也不起
+    let plain = open(json!({ "key": "/repo\u{1f}2" }));
+    let saved = client.call("session.archive", json!({ "id": plain }));
+    let again = open(json!({ "key": "/repo\u{1f}2", "archive": saved["id"] }));
+    assert_eq!(name_of(&again).as_deref(), Some(""));
+}
+
+#[test]
 fn 开不了终端时回错误() {
     let shared = Shared::new(Registry::unsupported(), None, String::new());
     let mut client = connect(&shared);
