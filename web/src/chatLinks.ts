@@ -1,6 +1,7 @@
 // 对话回复里的链接：核心把问过确实在的路径改写成 `kuai:` 地址（`fr-web/src/links.rs`），这里去问主机、
 // 点了打开。单击：仓库里的文件到文件页打开（带行号的跳到那一行），目录在文件页里展开，网址在新标签页
-// 打开；右键出菜单。仓库外的按所在仓库（不在仓库里用所在目录）在文件页里打开。
+// 打开；右键出菜单。仓库外的按所在仓库（不在仓库里用所在目录）在文件页里打开。终端里 Ctrl+单击的
+// 网址、路径（`termLink`）同样打开。
 import type { Chat } from "./core/fr_web";
 import { download, type FsStat, openInFiles } from "./filesState";
 import { t, tf } from "./i18n";
@@ -178,5 +179,34 @@ async function follow(
     return;
   }
   if (open.kind === "url") window.open(open.url, "_blank", "noopener,noreferrer");
+  else await reveal(open);
+}
+
+/** 终端里认出来的链接（核心的 `links::TermLink`）。 */
+export type TermLink = { start: number; end: number; shown: string } & (
+  | { kind: "url"; url: string }
+  | { kind: "path"; path: string; line: number | null; col: number | null; tries: LinkAsk["tries"] }
+);
+
+/** 终端里 Ctrl+单击（`at` 空着）、右键（`at` 是鼠标的位置，出菜单）链接：网址在新标签页打开，路径先问
+ *  主机在不在，在的到文件页打开（同电脑版终端）。 */
+export async function termLink(link: TermLink, at?: { x: number; y: number }): Promise<void> {
+  let open: Exclude<LinkOpen, { kind: "ask" }>;
+  if (link.kind === "url") {
+    open = { kind: "url", shown: link.shown, url: link.url };
+  } else {
+    const found = await probe({ path: link.path, tries: link.tries });
+    const one = link.tries[found.at];
+    if (!one) {
+      fail(tf("无法打开：{path}", { path: link.shown }));
+      return;
+    }
+    const { line, col } = link;
+    open = one.confine
+      ? { kind: "repo", shown: link.shown, root: one.repo, path: one.path, line, col, dir: found.dir }
+      : { kind: "outside", shown: link.shown, path: `${one.repo.replace(/[\\/]+$/, "")}/${one.path}`, line, col, dir: found.dir };
+  }
+  if (at) menuAt(at.x, at.y, entries(open));
+  else if (open.kind === "url") window.open(open.url, "_blank", "noopener,noreferrer");
   else await reveal(open);
 }

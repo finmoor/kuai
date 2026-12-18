@@ -2341,6 +2341,57 @@ pub fn with_paths(text: &str, paths: Vec<String>) -> String {
     fr_core::agent::with_paths(text, &paths)
 }
 
+/// 终端一行字里的网址、路径（[`links::term_links`]），JSON。
+#[wasm_bindgen]
+pub fn term_links(text: &str, root: &str, cwd: &str, home: &str) -> String {
+    json(&links::term_links(text, root, cwd, home))
+}
+
+/// 终端里的一行字（xterm.js 读出来的）：`wraps` 是写满了接着写到下一行。
+#[derive(Deserialize)]
+struct RowIn {
+    text: String,
+    #[serde(default)]
+    wraps: bool,
+}
+
+fn rows_in(rows: &str) -> Result<Vec<fr_core::term_text::Row>, JsError> {
+    let rows: Vec<RowIn> = serde_json::from_str(rows).map_err(bad)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| fr_core::term_text::Row {
+            text: row.text,
+            wraps: row.wraps,
+            faint: 0,
+        })
+        .collect())
+}
+
+/// 发出去的消息 `marks` 在终端往回翻的记录 `rows`（JSON）里从第几行开始（[`fr_core::term_text::locate_all`]），
+/// 找不到的是 null；JSON 数组。
+#[wasm_bindgen]
+pub fn term_locate(rows: &str, marks: Vec<String>) -> Result<String, JsError> {
+    let rows = rows_in(rows)?;
+    let texts: Vec<&str> = marks.iter().map(String::as_str).collect();
+    Ok(json(&fr_core::term_text::locate_all(&rows, &texts)))
+}
+
+/// 消息（`rows` 的第一行起）后面的回复开头，最多 `count` 行（[`fr_core::term_text::reply_after`]）。
+#[wasm_bindgen]
+pub fn term_reply(rows: &str, count: usize) -> Result<Vec<String>, JsError> {
+    let rows = rows_in(rows)?;
+    Ok(fr_core::term_text::reply_after(&rows, 0, rows.len(), count))
+}
+
+/// 屏幕上的输入区（往回翻时固定住的那几行，[`fr_core::term_text::input_area`]）：`[从, 到)`，没有是空的。
+#[wasm_bindgen]
+pub fn term_input_area(rows: &str, cursor: usize, shown: bool) -> Result<Vec<usize>, JsError> {
+    let rows = rows_in(rows)?;
+    Ok(fr_core::term_text::input_area(&rows, cursor, shown)
+        .map(|area| vec![area.start, area.end])
+        .unwrap_or_default())
+}
+
 /// 发进终端的文件在主机上的路径贴成什么（按程序开没开括号粘贴、主机是不是 Windows 加引号）。
 #[wasm_bindgen]
 pub fn paste_paths(paths: Vec<String>, bracketed: bool, windows: bool) -> Vec<u8> {

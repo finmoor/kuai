@@ -6,7 +6,7 @@ import { upload as uploadFiles } from "./attach";
 import { gitUrl } from "./gitState";
 import { t } from "./i18n";
 import { BROWSER_KEYS, pastePaths, termTools } from "./Term";
-import { call, core, go, groups, narrow, route, sessionActions, sideHidden, termSize, via, type SessionGroup, type SessionRow } from "./state";
+import { call, core, go, groups, narrow, route, rowOf, sessionActions, sideHidden, termSize, via, type SessionGroup, type SessionRow } from "./state";
 import { attempt, confirm, fail, input, reason, type MenuEntry } from "./ui";
 
 // ---------- 固定、收起 ----------
@@ -183,6 +183,9 @@ async function upload(row: SessionRow, files: File[]): Promise<void> {
   }
   if (row.side.badge === "exited") return fail(t("终端未运行，无法发送。"));
   if (row.state === "asleep") return fail(t("会话已休眠，请先点击「继续」。"));
+  // 开着画面的：交给它（底下写进度，Esc 取消）
+  const shown = termTools.get(row.id);
+  if (shown) return shown.send(files);
   let paths: string[];
   try {
     paths = await uploadFiles(files);
@@ -271,8 +274,18 @@ export function rowMenu(row: SessionRow): MenuEntry[] {
 const LAST = `kuai.session:${via}`;
 
 /** 记下正在看的会话（回到会话页时接着看它）。 */
+/** 看着的会话和它旁边的那一个：它没了（程序结束、在别处归档）时去旁边的（同电脑版） */
+let seen: { id: string; next: string | null } = { id: "", next: null };
+
 export function rememberSession(id: string): void {
   localStorage.setItem(LAST, id);
+  seen = { id, next: neighbor(id) };
+}
+
+/** 看着的会话 `id` 没了：去哪（旁边的会话，没有了是首页）；不是刚才看着的是 undefined。 */
+export function goneTo(id: string): string | undefined {
+  if (seen.id !== id) return undefined;
+  return seen.next && rowOf(seen.next) ? `/s/${encodeURIComponent(seen.next)}` : "/";
 }
 
 /** 回到会话页时显示哪一个（同电脑版）：上次看的还在就是它；不然先挑要人处理的，再挑第一条。 */

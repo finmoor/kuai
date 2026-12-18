@@ -4,12 +4,15 @@ import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { upload } from "./attach";
+import { termLink, type TermLink } from "./chatLinks";
 import { bytes, type Stream } from "./conn";
 import { t, tf } from "./i18n";
-import { human_size, paste_paths, term_palette } from "./core/fr_web";
+import { human_size, paste_paths, term_input_area, term_links, term_locate, term_palette, term_reply } from "./core/fr_web";
 import { Icon } from "./icons";
-import { call, connection, generation, handshake, sessionInfo, tick } from "./state";
-import { attempt, say } from "./ui";
+import { restart } from "./sessionMenu";
+import { call, connection, core, generation, handshake, reconnect, rowOf, sessionInfo, tick } from "./state";
+import { attempt, fail, reason, say } from "./ui";
 import { isLight, theme } from "./theme";
 
 /** 终端流的第一条。`restore`：后面紧跟着的还原屏幕用的输出分几段、每段多少字节。 */
@@ -78,18 +81,175 @@ export function mirror(id: string, data: string | Uint8Array): void {
 export const BROWSER_KEYS = ["Ctrl+W", "Ctrl+T", "Ctrl+N", "Ctrl+Tab", "Ctrl+Shift+T", "Ctrl+Shift+N", "F5", "F11", "F12"];
 
 /** 开着的终端的「发送按键」「全屏」（会话 id → 动作），会话的「⋯」菜单用。 */
-export const termTools = new Map<string, { press: (key: string) => void; fullscreen: () => void }>();
+export const termTools = new Map<string, { press: (key: string) => void; fullscreen: () => void; send: (files: File[]) => void }>();
+
+/** 各终端的调整大小（调字号以后重新排） */
+const fits = new WeakMap<Terminal, FitAddon>();
+
+/** 终端字号：默认 13，Ctrl+加减号在 9～24 之间调，Ctrl+0 回到默认（同电脑版）。 */
+const SIZE = { def: 13, min: 9, max: 24 };
+const fontSize = () => Number(localStorage.getItem("kuai.term.size")) || SIZE.def;
+
+/** 调终端字号（`step` 为 0 是回到默认）：开着的终端一起变，记下来。 */
+function zoom(step: number): void {
+  const next = step === 0 ? SIZE.def : Math.min(SIZE.max, Math.max(SIZE.min, fontSize() + step));
+  localStorage.setItem("kuai.term.size", String(next));
+  for (const terminal of open.values()) {
+    terminal.options.fontSize = next;
+    fits.get(terminal)?.fit();
+  }
+}
 
 function options() {
   return {
     // 同电脑版的默认：Windows 是 Consolas，别的系统是 DejaVu Sans Mono；13 号，行高 1.25
     fontFamily: 'Consolas, "DejaVu Sans Mono", "Microsoft YaHei UI", monospace',
-    fontSize: Number(localStorage.getItem("kuai.term.size")) || 13,
+    fontSize: fontSize(),
     lineHeight: 1.25,
     scrollback: 10000,
     allowProposedApi: true,
     theme: palette(),
   };
+}
+
+/** 终端底下的一句话（同电脑版 `notice`）：正在连、连不上、断开、程序结束（按 Enter 重试、重新连接、重启），
+ *  正在传文件、刚取消。 */
+type Notice = { kind: "connecting" | "failed" | "lost" | "exited" | "info"; text: string };
+
+/** 一条发出去的消息（kuaid 在按回车时记下的，同电脑版 `TermMark`）：`at` 是毫秒。 */
+interface Mark {
+  text: string;
+  at: number;
+}
+
+/** 刻度之间最宽、最窄；左边留白多宽；回到底部的按钮多大、离底多远；跳到消息后那一行亮多久（同电脑版 scroll.rs） */
+const TICK_GAP = [9, 4] as const;
+const GUTTER = 16;
+const BUTTON = 30;
+const BUTTON_GAP = 10;
+const FLASH = 900;
+
+/** 刻度怎么排（同电脑版 `Ticks`）：整列竖着居中，挤不下只画最近的。 */
+function ticks(count: number, height: number) {
+  const room = Math.max(0, height - 16);
+  const step = count <= 1 ? 0 : Math.min(TICK_GAP[0], Math.max(TICK_GAP[1], room / (count - 1)));
+  const fits = step > 0 ? Math.min(count, Math.floor(room / step) + 1) : count;
+  const first = count - fits;
+  const start = (height - step * Math.max(0, fits - 1)) / 2;
+  const y = (index: number) => start + step * (index - first);
+  const hit = (at: number): number | null => {
+    if (count === 0) return null;
+    const index = Math.min(count - 1, step > 0 ? Math.max(0, Math.round((at - start) / step)) + first : first);
+    return Math.abs(y(index) - at) <= Math.max(step / 2, 5) ? index : null;
+  };
+  return { first, y, hit };
+}
+
+/** 发出的时刻：今天的写「14:05」，别的天「12-18 14:05」（同电脑版 `sent_at`）。 */
+function sentAt(at: number): string {
+  const when = new Date(at);
+  const two = (n: number) => String(n).padStart(2, "0");
+  const time = `${two(when.getHours())}:${two(when.getMinutes())}`;
+  return when.toDateString() === new Date().toDateString() ? time : `${two(when.getMonth() + 1)}-${two(when.getDate())} ${time}`;
+}
+
+/** 终端第 `from` 到 `to` 行（缓冲区里的行号，不含 `to`）的字，交给核心认消息、输入区。 */
+function readRows(terminal: Terminal, from: number, to: number): { text: string; wraps: boolean }[] {
+  const buffer = terminal.buffer.active;
+  const rows: { text: string; wraps: boolean }[] = [];
+  for (let at = from; at < to; at++) {
+    const line = buffer.getLine(at);
+    const wraps = !!buffer.getLine(at + 1)?.isWrapped;
+    rows.push({ text: line?.translateToString(!wraps) ?? "", wraps });
+  }
+  return rows;
+}
+
+/** 屏幕上的输入区（核心认的）：屏幕的第几行到第几行（不含 `end`），认不出是 null。 */
+function inputArea(rows: { text: string; wraps: boolean }[], cursor: number): { start: number; end: number } | null {
+  try {
+    const area = term_input_area(JSON.stringify(rows), cursor, true);
+    return area.length === 2 ? { start: area[0], end: area[1] } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 往回翻着时固定在画面最下面的输入区（同电脑版 `fixed_area`）：屏幕上从第 `top` 行起的 `len` 行；输入区
+ *  下面还空着几行的，刚往回翻的几行跟着往下挪，贴到底边才停住。 */
+function fixedArea(terminal: Terminal): { top: number; len: number } {
+  const buffer = terminal.buffer.active;
+  const offset = buffer.baseY - buffer.viewportY;
+  if (offset <= 0 || buffer.type === "alternate") return { top: 0, len: 0 };
+  const rows = terminal.rows;
+  const area = inputArea(readRows(terminal, buffer.baseY, buffer.baseY + rows), buffer.cursorY);
+  if (!area) return { top: 0, len: 0 };
+  const below = rows - area.end;
+  return { top: area.start, len: rows - area.start - Math.min(below, offset) };
+}
+
+/** 256 色里第 `index` 个（前 16 个用主题的）。 */
+function color256(index: number, base: string[]): string {
+  if (index < 16) return base[index];
+  if (index < 232) {
+    const levels = [0, 95, 135, 175, 215, 255];
+    const at = index - 16;
+    return `rgb(${levels[Math.floor(at / 36)]},${levels[Math.floor(at / 6) % 6]},${levels[at % 6]})`;
+  }
+  const gray = 8 + (index - 232) * 10;
+  return `rgb(${gray},${gray},${gray})`;
+}
+
+/** 终端第 `y` 行（缓冲区里的行号）所在的那一行字（写满折下去的连起来）：每个字在第几行第几格。 */
+function logicalLine(terminal: Terminal, y: number): { text: string; cells: { x: number; y: number; w: number }[] } {
+  const buffer = terminal.buffer.active;
+  let top = y;
+  while (top > 0 && buffer.getLine(top)?.isWrapped) top--;
+  let bottom = y;
+  while (buffer.getLine(bottom + 1)?.isWrapped) bottom++;
+  let text = "";
+  const cells: { x: number; y: number; w: number }[] = [];
+  for (let row = top; row <= bottom; row++) {
+    const line = buffer.getLine(row);
+    if (!line) break;
+    for (let x = 0; x < line.length; x++) {
+      const cell = line.getCell(x);
+      if (!cell || cell.getWidth() === 0) continue;
+      const chars = Array.from(cell.getChars() || " ");
+      for (const char of chars) {
+        text += char;
+        cells.push({ x, y: row, w: cell.getWidth() });
+      }
+    }
+  }
+  return { text, cells };
+}
+
+/** 一行字里的链接（核心认的网址、路径），按字的位置换成格子。 */
+function linksOn(terminal: Terminal, y: number, id: string): { link: TermLink; from: { x: number; y: number }; to: { x: number; y: number } }[] {
+  const { text, cells } = logicalLine(terminal, y);
+  if (!text.trim()) return [];
+  let found: TermLink[];
+  try {
+    found = JSON.parse(term_links(text, core()?.session_root(id) ?? "", sessionInfo(id)?.cwd ?? "", handshake()?.home ?? "")) as TermLink[];
+  } catch {
+    return [];
+  }
+  return found.flatMap((link) => {
+    const first = cells[link.start];
+    const last = cells[link.end - 1];
+    return first && last ? [{ link, from: { x: first.x, y: first.y }, to: { x: last.x + last.w - 1, y: last.y } }] : [];
+  });
+}
+
+/** 终端上鼠标所在的格子（缓冲区里的行号）；不在画面上是 null。 */
+function cellAt(terminal: Terminal, screen: Element | null, event: MouseEvent): { x: number; y: number } | null {
+  const box = screen?.getBoundingClientRect();
+  if (!box || box.width === 0) return null;
+  const x = Math.floor(((event.clientX - box.left) / box.width) * terminal.cols);
+  const row = Math.floor(((event.clientY - box.top) / box.height) * terminal.rows);
+  if (x < 0 || row < 0 || x >= terminal.cols || row >= terminal.rows) return null;
+  return { x, y: terminal.buffer.active.viewportY + row };
 }
 
 /**
@@ -117,15 +277,82 @@ export function TermView(props: {
 }) {
   const id = props.id;
   const box = useRef<HTMLDivElement>(null);
+  const wrap = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
-  const [ended, setEnded] = useState<string | null>(null);
+  const [note, setNote] = useState<Notice | null>(null);
+  const [retry, setRetry] = useState(0);
+  // 正在传文件（进度）、刚取消的那一句
+  const [sending, setSending] = useState<string | null>(null);
+  const [flash, setFlash] = useState<string | null>(null);
+  const stop = useRef<AbortController | null>(null);
+  // 发出去的消息、往回翻着、翻着时来了新输出、鼠标停在第几条的刻度上、刚跳到的那一行
+  const [marks, setMarks] = useState<Mark[]>([]);
+  const [view, setView] = useState({ top: 0, base: 0, alt: false });
+  const [unseen, setUnseen] = useState(false);
+  const [hovered, setHovered] = useState<number | null>(null);
+  const [jumped, setJumped] = useState<number | null>(null);
+  const [beat, setBeat] = useState(0);
   const round = generation.value;
-  // 最新的回调（终端只建一次，回调跟着换）
+  // 最新的回调、状态（终端只建一次，回调跟着换）
   const typedRef = useRef(props.onTyped);
   typedRef.current = props.onTyped;
+  const noteRef = useRef(note);
+  noteRef.current = note;
+  const watchRef = useRef(props.watch);
+  watchRef.current = props.watch;
+  const ownRef = useRef(!props.onExit);
+  ownRef.current = !props.onExit;
   // 休眠着、没在恢复：敲的字不送出（同电脑版 `dormant`）
   const dormant = useRef(false);
   dormant.current = !!props.asleep && !(sessionInfo(id) as { slept?: { waking?: boolean } } | null)?.slept?.waking;
+
+  /** 把文件传到主机，路径贴进终端（同电脑版 `send`）：底下写进度，Esc 取消。 */
+  const sendFiles = async (files: File[]) => {
+    if (files.length === 0 || stop.current) return;
+    const now = noteRef.current;
+    if (now && now.kind !== "info") return fail(t("终端未运行，无法发送。"));
+    if (dormant.current) return fail(t("会话已休眠，请先点击「继续」。"));
+    const ctl = new AbortController();
+    stop.current = ctl;
+    setFlash(null);
+    try {
+      const paths = await upload(
+        files,
+        (index, file, sent) => {
+          const progress = file.size > 0 ? tf("：{sent} / {total}", { sent: human_size(sent), total: human_size(file.size) }) : "";
+          setSending(
+            files.length > 1
+              ? tf("正在上传 {index}/{count} · {name}{progress}。按 Esc 取消。", { index: index + 1, count: files.length, name: file.name, progress })
+              : tf("正在上传 {name}{progress}。按 Esc 取消。", { name: file.name, progress }),
+          );
+        },
+        ctl.signal,
+      );
+      pastePaths(id, paths);
+    } catch (err) {
+      if (ctl.signal.aborted) setFlash(t("已取消上传。"));
+      else fail(reason(err));
+    } finally {
+      stop.current = null;
+      setSending(null);
+      term.current?.focus();
+    }
+  };
+  const sendRef = useRef(sendFiles);
+  sendRef.current = sendFiles;
+
+  /** 程序没在跑时按 Enter（同电脑版）：结束了是重启，连接断了是重新接上，连不上是再试。 */
+  const again = (kind: Notice["kind"]) => {
+    const terminal = term.current;
+    if (kind === "lost") reconnect();
+    else if (kind === "failed") setRetry((n) => n + 1);
+    else if (kind === "exited") {
+      const row = rowOf(id);
+      if (row && terminal) void restart(row, terminal.cols, terminal.rows);
+    }
+  };
+  const againRef = useRef(again);
+  againRef.current = again;
 
   // 终端本身只建一次；每连上一次重新接（画面由 kuaid 还原）
   useEffect(() => {
@@ -134,9 +361,11 @@ export function TermView(props: {
     terminal.loadAddon(fit);
     terminal.open(box.current!);
     fit.fit();
+    fits.set(terminal, fit);
     term.current = terminal;
     open.set(id, terminal);
     const send = (data: string | Uint8Array) => {
+      if (noteRef.current && noteRef.current.kind !== "info") return;
       if (dormant.current) {
         say({ text: t("点击「继续」恢复会话"), info: true });
         return;
@@ -144,6 +373,8 @@ export function TermView(props: {
       const payload = typeof data === "string" ? bytes(data) : data;
       connection()?.send("term.input", { term: id }, payload);
       typedRef.current?.(data);
+      // 往回翻着、输入区固定住时打字画面不动，按回车才回到底部（同电脑版 `type_in`）
+      if (typeof data === "string" && data.includes("\r")) terminal.scrollToBottom();
     };
     const typed = terminal.onData(send);
     const binary = terminal.onBinary((data) => send(Uint8Array.from(data, (char) => char.charCodeAt(0))));
@@ -152,14 +383,120 @@ export function TermView(props: {
       // 新开的终端照这个大小开
       localStorage.setItem("kuai.term.view", `${cols}x${rows}`);
     });
+    // 往回翻着（回到底部的按钮）、翻着时来了新输出（按钮上的蓝点）、全屏程序（没有往回翻的记录）
+    // 往回翻着时输入区上面的字变了才算新输出（同电脑版 `watch_outside`）：开始往回翻时记下那时的样子
+    let outside: string | null = null;
+    const outsideNow = () => {
+      const buffer = terminal.buffer.active;
+      const rows = readRows(terminal, buffer.baseY, buffer.baseY + terminal.rows);
+      const area = inputArea(rows, buffer.cursorY);
+      return rows.slice(0, area ? area.start : rows.length).map((row) => row.text).join("\n");
+    };
+    const look = () => {
+      const buffer = terminal.buffer.active;
+      const back = buffer.viewportY < buffer.baseY;
+      if (back && outside === null) outside = outsideNow();
+      if (!back) outside = null;
+      setView((was) =>
+        was.top === buffer.viewportY && was.base === buffer.baseY && was.alt === (buffer.type === "alternate")
+          ? was
+          : { top: buffer.viewportY, base: buffer.baseY, alt: buffer.type === "alternate" },
+      );
+      if (buffer.viewportY >= buffer.baseY) setUnseen(false);
+    };
+    const scrolled = terminal.onScroll(look);
+    const parsed = terminal.onWriteParsed(() => {
+      const buffer = terminal.buffer.active;
+      if (buffer.viewportY < buffer.baseY && outside !== null && outsideNow() !== outside) setUnseen(true);
+      look();
+    });
+    const switched = terminal.buffer.onBufferChange(look);
+    // 键（同电脑版 input.rs）：Ctrl+加减号、Ctrl+0 调字号；传文件时 Esc 取消；选着字时 Ctrl+C、任何时候
+    // Ctrl+Shift+C 复制；Ctrl+V、Ctrl+Shift+V、Shift+Insert 交给浏览器粘贴；Alt+V 发剪贴板里的图片；
+    // 程序没在跑时 Enter 重试、重新连接、重启，别的键不送
+    terminal.attachCustomKeyEventHandler((event) => {
+      if (event.type !== "keydown") return true;
+      const key = event.key.toLowerCase();
+      const ctrl = (event.ctrlKey || event.metaKey) && !event.altKey;
+      if (ctrl && !event.shiftKey && ["=", "+", "-", "0"].includes(key)) {
+        event.preventDefault();
+        zoom(key === "0" ? 0 : key === "-" ? -1 : 1);
+        fit.fit();
+        return false;
+      }
+      if (key === "escape" && stop.current) {
+        stop.current.abort();
+        return false;
+      }
+      if (ctrl && key === "c" && (event.shiftKey || terminal.hasSelection())) {
+        event.preventDefault();
+        void navigator.clipboard?.writeText(terminal.getSelection());
+        terminal.clearSelection();
+        return false;
+      }
+      if ((ctrl && key === "v") || (event.shiftKey && key === "insert")) return false;
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === "KeyV") {
+        event.preventDefault();
+        void clipImages().then((files) => {
+          if (files.length > 0) void sendRef.current(files);
+          else send("\x1bv");
+        });
+        return false;
+      }
+      const now = noteRef.current;
+      if (now && now.kind !== "info") {
+        if (event.shiftKey && (key === "pageup" || key === "pagedown")) return true;
+        if (key === "enter" && now.kind !== "connecting" && !watchRef.current && ownRef.current) againRef.current(now.kind);
+        return false;
+      }
+      return true;
+    });
+    // 链接：按住 Ctrl 单击打开（同电脑版），按着 Ctrl 时才画下划线
+    const provider = terminal.registerLinkProvider({
+      provideLinks(y, callback) {
+        const found = linksOn(terminal, y - 1, id).filter((one) => one.from.y <= y - 1 && one.to.y >= y - 1);
+        callback(
+          found.map(({ link, from, to }) => {
+            const made = {
+              range: { start: { x: from.x + 1, y: from.y + 1 }, end: { x: to.x + 1, y: to.y + 1 } },
+              text: link.shown,
+              decorations: { underline: false, pointerCursor: false },
+              activate: (event: MouseEvent) => {
+                if (event.ctrlKey || event.metaKey) void termLink(link);
+              },
+              hover: (event: MouseEvent) => {
+                const on = event.ctrlKey || event.metaKey;
+                made.decorations.underline = on;
+                made.decorations.pointerCursor = on;
+              },
+            };
+            return made;
+          }),
+        );
+      },
+    });
+    // 粘贴里只有文件（截图）：传到主机
+    const pasted = (event: ClipboardEvent) => {
+      const files = [...(event.clipboardData?.files ?? [])];
+      if (files.length === 0 || event.clipboardData?.getData("text/plain")) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      void sendRef.current(files);
+    };
+    box.current!.addEventListener("paste", pasted, true);
     const watch = new ResizeObserver(() => fit.fit());
     watch.observe(box.current!);
     if (!props.quiet) terminal.focus();
     return () => {
+      box.current?.removeEventListener("paste", pasted, true);
       watch.disconnect();
       typed.dispose();
       binary.dispose();
       resized.dispose();
+      scrolled.dispose();
+      parsed.dispose();
+      switched.dispose();
+      provider.dispose();
       terminal.dispose();
       if (open.get(id) === terminal) open.delete(id);
       term.current = null;
@@ -173,8 +510,13 @@ export function TermView(props: {
   useEffect(() => {
     const terminal = term.current;
     const conn = connection();
-    if (!terminal || !conn) return;
-    setEnded(null);
+    if (!terminal) return;
+    const own = !props.onExit;
+    if (!conn) {
+      if (own) setNote(props.watch ? { kind: "info", text: t("连接已断开") } : { kind: "lost", text: t("主机连接已断开，程序仍在运行。按 Enter 重新连接。") });
+      return;
+    }
+    setNote(own ? { kind: "connecting", text: t("正在连接主机…") } : null);
     // 还原屏幕用的几段：一段收齐了才一起画（慢线路上照着一块块画，看到的是从头滚下来）
     let restore: number[] = [];
     let held: Uint8Array[] = [];
@@ -196,38 +538,56 @@ export function TermView(props: {
       if (payload.length > 0) terminal.write(payload);
     };
     let first = true;
+    let gone = false;
     const stream: Stream = conn.stream(
       "term.attach",
       { term: id, cols: terminal.cols, rows: terminal.rows, ...(props.watch ? { watch: true } : {}) },
       (head, payload) => {
+        const result = head.result as { marks?: Mark[]; ssh?: Parameters<NonNullable<typeof props.onSsh>>[0] } | undefined;
+        // 发出去的消息（kuaid 记下的，有变就整份再发）
+        if (result?.marks) {
+          setMarks(result.marks);
+          return;
+        }
         if (first) {
           first = false;
           terminal.reset();
           restore = ((head.result as Opened | undefined)?.restore ?? []).filter((size) => size > 0);
+          setNote(null);
         }
-        const brief = (head.result as { ssh?: Parameters<NonNullable<typeof props.onSsh>>[0] } | undefined)?.ssh;
-        if (brief) props.onSsh?.(brief);
+        if (result?.ssh) props.onSsh?.(result.ssh);
         draw(payload);
       },
     );
     stream.done.then(
       ({ head }) => {
+        if (gone) return;
         const exit = (head.result ?? {}) as Exit;
         if (props.onExit) {
           props.onExit(exit);
           return;
         }
-        setEnded(
-          exit.reason ||
-            (exit.exit == null ? t("会话已结束") : tf("会话已结束 · 退出码 {code}", { code: exit.exit })),
-        );
+        const code = exit.exit;
+        if (props.watch) setNote({ kind: "info", text: code == null ? t("程序已结束") : tf("退出码 {code}", { code }) });
+        else
+          setNote({
+            kind: "exited",
+            text: exit.reason || (code == null || code === 0 ? t("程序已结束。按 Enter 重启。") : tf("退出码 {code}。按 Enter 重启。", { code })),
+          });
       },
-      () => undefined,
+      (err) => {
+        if (gone || !own) return;
+        if (!connection()) setNote(props.watch ? { kind: "info", text: t("连接已断开") } : { kind: "lost", text: t("主机连接已断开，程序仍在运行。按 Enter 重新连接。") });
+        else setNote(props.watch ? { kind: "info", text: reason(err) } : { kind: "failed", text: tf("{error} 按 Enter 重试。", { error: reason(err) }) });
+      },
     );
-    return () => stream.cancel();
-  }, [id, round]);
+    return () => {
+      gone = true;
+      stream.cancel();
+    };
+  }, [id, round, retry]);
 
-  // 浏览器占着的键、全屏收在「⋯」里（顶栏照电脑版，没有这两个按钮）
+  // 浏览器占着的键、全屏收在「⋯」里（顶栏照电脑版，没有这两个按钮）；「发送图片或文件…」传完贴进这里
   useEffect(() => {
     termTools.set(id, {
       press: (key: string) => {
@@ -237,24 +597,328 @@ export function TermView(props: {
         term.current?.focus();
       },
       fullscreen: () => void fullscreen(box.current!, term.current),
+      send: (files: File[]) => void sendRef.current(files),
     });
     return () => void termTools.delete(id);
   }, [id]);
 
+  // 刚取消的那一句过一会儿收起
+  useEffect(() => {
+    if (!flash) return;
+    const timer = window.setTimeout(() => setFlash(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [flash]);
+
+  // 消息在哪一行按字找（同电脑版 `mark_lines`）：往回翻着、停在刻度上时 0.3 秒找一次，平时 3 秒
+  const busy = view.top < view.base || hovered !== null;
+  useEffect(() => {
+    if (marks.length === 0 || view.alt) return;
+    const timer = window.setInterval(() => setBeat((n) => n + 1), busy ? 300 : 3000);
+    return () => window.clearInterval(timer);
+  }, [marks.length, view.alt, busy]);
+  const located = useRef<{ key: string; lines: (number | null)[] }>({ key: "", lines: [] });
+  const terminal = term.current;
+  let lines: (number | null)[] = [];
+  if (terminal && marks.length > 0 && !view.alt) {
+    const buffer = terminal.buffer.active;
+    const key = `${beat}:${marks.length}:${marks[marks.length - 1]?.at}:${buffer.length}:${terminal.cols}`;
+    if (located.current.key !== key) {
+      try {
+        const rows = readRows(terminal, 0, buffer.length);
+        located.current = { key, lines: JSON.parse(term_locate(JSON.stringify(rows), marks.map((mark) => mark.text))) as (number | null)[] };
+      } catch {
+        located.current = { key, lines: [] };
+      }
+    }
+    lines = located.current.lines;
+  }
+
+  // 往回翻着：固定住的输入区（打字画面不动，回车回到底部）
+  const fixed = terminal && view.top < view.base && !view.alt ? fixedArea(terminal) : { top: 0, len: 0 };
+  useEffect(() => {
+    if (term.current) term.current.options.scrollOnUserInput = fixed.len === 0;
+  }, [fixed.len]);
+
+  const notice = sending ?? flash ?? (props.asleep ? null : note?.text ?? null);
   return (
     <>
       {props.head(null)}
       <div class="termrow">
         <div class="termcol">
           {props.asleep && <SleepBanner id={id} />}
-          <div class={`termwrap ${props.bare ? "bare" : ""}`}>
+          <div
+            class={`termwrap ${props.bare ? "bare" : ""}`}
+            ref={wrap}
+            onContextMenu={(event) => terminal && rightClick(terminal, box.current, event, id)}
+            onDragOver={(event) => {
+              if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+            }}
+            onDrop={(event) => {
+              const files = [...(event.dataTransfer?.files ?? [])];
+              if (files.length === 0) return;
+              event.preventDefault();
+              void sendFiles(files);
+            }}
+          >
             <div class="term" ref={box} />
-            {ended && !props.asleep && <div class="ended">{ended}</div>}
+            {terminal && !view.alt && (
+              <Scrolling
+                terminal={terminal}
+                box={box.current}
+                wrap={wrap.current}
+                marks={marks}
+                lines={lines}
+                view={view}
+                fixed={fixed}
+                unseen={unseen}
+                hovered={hovered}
+                onHover={setHovered}
+                jumped={jumped}
+                onJump={(line) => {
+                  terminal.scrollToLine(line);
+                  setJumped(line);
+                  window.setTimeout(() => setJumped((now) => (now === line ? null : now)), FLASH);
+                }}
+              />
+            )}
+            {notice && <div class="ended">{notice}</div>}
             {props.children}
           </div>
         </div>
         {props.side}
       </div>
+    </>
+  );
+}
+
+/** 固定住的输入区：屏幕上的那几行照原样画在画面最下面（字色、底色、粗细同终端），上边一条线。 */
+function Pinned(props: { terminal: Terminal; fixed: { top: number; len: number }; left: number; top: number; width: number; cell: number }) {
+  const { terminal } = props;
+  const buffer = terminal.buffer.active;
+  const base = term_palette(!isLight());
+  const width = props.width / terminal.cols;
+  const css = getComputedStyle(document.documentElement);
+  const fg = css.getPropertyValue("--fg").trim();
+  const bg = css.getPropertyValue("--main").trim();
+  const rows = [];
+  for (let row = 0; row < props.fixed.len; row++) {
+    const line = buffer.getLine(buffer.baseY + props.fixed.top + row);
+    const cells = [];
+    for (let x = 0; line && x < terminal.cols; x++) {
+      const cell = line.getCell(x);
+      if (!cell || cell.getWidth() === 0) continue;
+      const pick = (palette: boolean, rgb: boolean, value: number, fallback: string) =>
+        rgb ? `#${value.toString(16).padStart(6, "0")}` : palette ? color256(value, base) : fallback;
+      let ink = pick(cell.isFgPalette(), cell.isFgRGB(), cell.getFgColor(), fg);
+      let paper = pick(cell.isBgPalette(), cell.isBgRGB(), cell.getBgColor(), "");
+      if (cell.isInverse()) [ink, paper] = [paper || bg, ink];
+      const chars = cell.getChars();
+      if (!chars.trim() && !paper) continue;
+      cells.push(
+        <span
+          key={x}
+          style={{
+            left: `${x * width}px`,
+            width: `${cell.getWidth() * width}px`,
+            color: ink,
+            background: paper || undefined,
+            fontWeight: cell.isBold() ? 700 : undefined,
+            fontStyle: cell.isItalic() ? "italic" : undefined,
+            opacity: cell.isDim() ? 0.6 : undefined,
+            textDecoration: cell.isUnderline() ? "underline" : undefined,
+          }}
+        >
+          {cell.isInvisible() ? "" : chars}
+        </span>,
+      );
+    }
+    rows.push(
+      <div key={row} class="tmk-row" style={{ top: `${row * props.cell}px`, height: `${props.cell}px`, lineHeight: `${props.cell}px` }}>
+        {cells}
+      </div>,
+    );
+  }
+  return (
+    <div
+      class="tmk-pin"
+      style={{
+        left: `${props.left}px`,
+        top: `${props.top}px`,
+        width: `${props.width}px`,
+        height: `${props.fixed.len * props.cell}px`,
+        fontFamily: terminal.options.fontFamily,
+        fontSize: `${terminal.options.fontSize}px`,
+      }}
+    >
+      {rows}
+    </div>
+  );
+}
+
+/** 剪贴板里的图片（Alt+V）：浏览器不让读、没有图片的是空的。 */
+async function clipImages(): Promise<File[]> {
+  try {
+    const items = await navigator.clipboard.read();
+    const files: File[] = [];
+    for (const item of items) {
+      const type = item.types.find((one) => one.startsWith("image/"));
+      if (!type) continue;
+      const blob = await item.getType(type);
+      const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+      files.push(new File([blob], `image-${stamp}.${type.slice(6).replace("jpeg", "jpg")}`, { type }));
+    }
+    return files;
+  } catch {
+    return [];
+  }
+}
+
+/** 右键（同电脑版默认的「选着字复制、没选粘贴」）：点在链接上出链接的菜单；程序要了鼠标的交给程序
+ *  （按着 Shift 照样复制、粘贴）。 */
+function rightClick(terminal: Terminal, box: HTMLElement | null, event: MouseEvent, id: string): void {
+  event.preventDefault();
+  if (terminal.modes.mouseTrackingMode !== "none" && !event.shiftKey) return;
+  const at = cellAt(terminal, box?.querySelector(".xterm-screen") ?? null, event);
+  const hit = at && linksOn(terminal, at.y, id).find(({ from, to }) => {
+    const after = at.y > from.y || (at.y === from.y && at.x >= from.x);
+    const before = at.y < to.y || (at.y === to.y && at.x <= to.x);
+    return after && before;
+  });
+  if (hit) {
+    void termLink(hit.link, { x: event.clientX, y: event.clientY });
+    return;
+  }
+  if (terminal.hasSelection()) {
+    void navigator.clipboard?.writeText(terminal.getSelection());
+    terminal.clearSelection();
+    terminal.focus();
+    return;
+  }
+  if (!navigator.clipboard?.readText) {
+    say({ text: t("浏览器不允许读取剪贴板，请按 Ctrl+V 粘贴。"), info: true });
+    return;
+  }
+  navigator.clipboard.readText().then(
+    (text) => {
+      if (text) terminal.paste(text);
+      terminal.focus();
+    },
+    () => say({ text: t("浏览器不允许读取剪贴板，请按 Ctrl+V 粘贴。"), info: true }),
+  );
+}
+
+/** 盖在终端上的：左边一列消息刻度和停上去的卡片、回到底部的按钮、刚跳到的那一行（同电脑版 scroll.rs）。 */
+function Scrolling(props: {
+  terminal: Terminal;
+  box: HTMLElement | null;
+  wrap: HTMLElement | null;
+  marks: Mark[];
+  lines: (number | null)[];
+  view: { top: number; base: number };
+  fixed: { top: number; len: number };
+  unseen: boolean;
+  hovered: number | null;
+  onHover: (index: number | null) => void;
+  jumped: number | null;
+  onJump: (line: number) => void;
+}) {
+  const { terminal, marks, lines, view } = props;
+  const screen = props.box?.querySelector(".xterm-screen")?.getBoundingClientRect();
+  const outer = props.wrap?.getBoundingClientRect();
+  if (!screen || !outer || screen.height === 0) return null;
+  const left = screen.left - outer.left;
+  const top = screen.top - outer.top;
+  const track = screen.height;
+  const cell = track / terminal.rows;
+  // 找不到的不画（同电脑版 `shown`）；没找过的当作找得到
+  const shown = marks.map((_, index) => index).filter((index) => index >= lines.length || lines[index] != null);
+  const layout = ticks(shown.length, track);
+  const back = view.top < view.base;
+  // 现在看的那一条：往回翻着是画面顶上那一行以上最近的，在底下是最后一条（同电脑版 `current`）
+  let current: number | null = null;
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const line = lines[index];
+    if (line != null && (!back || line <= view.top)) {
+      current = index;
+      break;
+    }
+  }
+  const hovered = props.hovered;
+  let card = null;
+  if (hovered !== null && marks[hovered]) {
+    const at = shown.indexOf(hovered);
+    if (at >= layout.first) {
+      const line = lines[hovered];
+      let reply = "";
+      if (line != null) {
+        const next = lines.slice(hovered + 1).find((one) => one != null) ?? terminal.buffer.active.length;
+        try {
+          reply = term_reply(JSON.stringify(readRows(terminal, line, Math.max(line + 1, Math.min(next, line + 40)))), 2).join(" ");
+        } catch {
+          reply = "";
+        }
+      }
+      card = (
+        <div class="tmk-card" style={{ left: `${left + 4}px`, top: `${top + Math.min(Math.max(0, layout.y(at) - 14), Math.max(0, track - 120))}px` }}>
+          <div class="tmk-h">{tf("第 {n} 条 · {time}", { n: hovered + 1, time: sentAt(marks[hovered].at) })}</div>
+          <div class="tmk-t">{marks[hovered].text}</div>
+          {reply && <div class="tmk-r">{reply}</div>}
+        </div>
+      );
+    }
+  }
+  const pick = (event: MouseEvent) => {
+    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const at = layout.hit(event.clientY - box.top);
+    props.onHover(at === null ? null : shown[at]);
+  };
+  const flashRow = props.jumped !== null ? props.jumped - view.top : -1;
+  return (
+    <>
+      {marks.length > 0 && (
+        <div
+          class={`tmk-col ${hovered !== null ? "hot" : ""}`}
+          style={{ left: `${left - GUTTER}px`, top: `${top}px`, height: `${track}px` }}
+          onMouseMove={pick}
+          onMouseLeave={() => props.onHover(null)}
+          onMouseDown={(event) => {
+            event.preventDefault();
+            terminal.focus();
+            const line = hovered !== null ? lines[hovered] : null;
+            if (line != null) props.onJump(line);
+          }}
+        >
+          {shown.slice(layout.first).map((index, at) => (
+            <i
+              key={index}
+              class={hovered === index ? "on" : current === index ? "now" : ""}
+              style={{ top: `${layout.y(at + layout.first) - 1}px` }}
+            />
+          ))}
+        </div>
+      )}
+      {card}
+      {flashRow >= 0 && flashRow < terminal.rows && (
+        <div class="tmk-flash" style={{ left: `${left}px`, width: `${screen.width}px`, top: `${top + flashRow * cell}px`, height: `${cell}px` }} />
+      )}
+      {props.fixed.len > 0 && (
+        <Pinned terminal={terminal} fixed={props.fixed} left={left} top={top + (terminal.rows - props.fixed.len) * cell} width={screen.width} cell={cell} />
+      )}
+      {back && (
+        <button
+          class="tmk-bottom"
+          title={t("回到底部")}
+          style={{ left: `${left + (screen.width - BUTTON) / 2}px`, top: `${top + Math.max(0, track - props.fixed.len * cell - BUTTON - BUTTON_GAP)}px` }}
+          onMouseDown={(event) => {
+            event.preventDefault();
+            terminal.scrollToBottom();
+            terminal.focus();
+          }}
+        >
+          <Icon name="dn" />
+          {props.unseen && <i />}
+        </button>
+      )}
     </>
   );
 }

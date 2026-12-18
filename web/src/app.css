@@ -18,7 +18,26 @@ input.field::placeholder { color: var(--dim); }
 .termwrap .xterm { height: 100%; }
 .termwrap .xterm-viewport { background: transparent !important; }
 .keypop { right: 10px; top: 6px; width: 330px; }
-.ended { position: absolute; left: 0; right: 0; bottom: 0; padding: 8px 16px; font-size: 13px; color: var(--mute); background: var(--side); border-top: 1px solid var(--line); }
+.ended { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; padding: 4px 8px; font-size: 12px; color: var(--mute); background: color-mix(in srgb, var(--fg) 6%, var(--main)); }
+/* 消息刻度、停上去的卡片、回到底部、刚跳到的那一行（同电脑版 scroll.rs）：刻度在左边 16 的留白里，一道 6×2，
+   停着的、现在看的 10 宽 */
+.tmk-col { position: absolute; z-index: 3; width: 16px; }
+.tmk-col.hot { cursor: pointer; }
+.tmk-col i { position: absolute; left: 5px; width: 6px; height: 2px; border-radius: 1px; background: color-mix(in srgb, var(--mute) 55%, transparent); }
+.tmk-col i.now { left: 3px; width: 10px; background: color-mix(in srgb, var(--fg) 85%, transparent); }
+.tmk-col i.on { left: 3px; width: 10px; background: var(--acc); }
+.tmk-card { position: absolute; z-index: 5; width: 320px; max-width: 80%; padding: 10px; display: flex; flex-direction: column; gap: 4px; border-radius: 8px; border: 1px solid var(--line2); background: var(--pop); box-shadow: var(--pop-shadow); color: var(--fg); pointer-events: none; }
+.tmk-h { font-size: 11px; color: var(--mute); }
+.tmk-t { font-size: 13px; white-space: pre-wrap; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
+.tmk-r { font-size: 12px; color: var(--mute); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.tmk-flash { position: absolute; z-index: 2; pointer-events: none; background: color-mix(in srgb, var(--acc) 18%, transparent); }
+/* 固定住的输入区：盖在画面最下面几行上，上边一条线、往上一点阴影 */
+.tmk-pin { position: absolute; z-index: 3; background: var(--main); box-shadow: 0 -1px 0 var(--line2), 0 -3px 3px rgba(0,0,0,.12); pointer-events: none; }
+.tmk-row { position: absolute; left: 0; right: 0; white-space: pre; }
+.tmk-row span { position: absolute; top: 0; height: 100%; overflow: visible; }
+.tmk-bottom { position: absolute; z-index: 4; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; border: 1px solid var(--line2); background: var(--pop); box-shadow: var(--pop-shadow); color: var(--fg); }
+.tmk-bottom svg { width: 14px; height: 14px; }
+.tmk-bottom i { position: absolute; top: -1px; right: -1px; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--pop); background: var(--acc); }
 
 /* 左栏：状态的几种颜色、仓库的色块 */
 .st.bad { color: var(--del); }

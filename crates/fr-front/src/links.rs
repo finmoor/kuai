@@ -168,21 +168,7 @@ impl Links {
             return None;
         }
         let root = self.base(cwd).to_string();
-        let tries = places
-            .iter()
-            .filter_map(|place| match place {
-                Place::Repo(rel) => Some(Try {
-                    repo: root.clone(),
-                    path: rel.clone(),
-                    confine: true,
-                }),
-                Place::Outside(full) => split_absolute(full).map(|(repo, path)| Try {
-                    repo,
-                    path,
-                    confine: false,
-                }),
-            })
-            .collect();
+        let tries = tries_of(&places, &root);
         self.asking.insert(path.clone(), (places, root));
         Some(LinkAsk { path, tries })
     }
@@ -245,6 +231,99 @@ impl Links {
             _ => LinkOpen::Ask { shown, path },
         })
     }
+}
+
+/// 依次要调的 `fs.stat`：仓库里的限在仓库根 `root` 里。
+fn tries_of(places: &[Place], root: &str) -> Vec<Try> {
+    places
+        .iter()
+        .filter_map(|place| match place {
+            Place::Repo(rel) => Some(Try {
+                repo: root.to_string(),
+                path: rel.clone(),
+                confine: true,
+            }),
+            Place::Outside(full) => split_absolute(full).map(|(repo, path)| Try {
+                repo,
+                path,
+                confine: false,
+            }),
+        })
+        .collect()
+}
+
+/// 终端一行字里的一个链接（同电脑版终端的 Ctrl+单击）。`start`、`end`：第几个字到第几个字（按字符数，
+/// 不含 `end`）。
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct TermLink {
+    pub start: usize,
+    pub end: usize,
+    pub shown: String,
+    #[serde(flatten)]
+    pub target: TermTarget,
+}
+
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TermTarget {
+    Url {
+        url: String,
+    },
+    /// 路径：依次问 `tries`，第一个在的就是（仓库里的 `confine`）；都不在不算链接
+    Path {
+        path: String,
+        line: Option<u32>,
+        col: Option<u32>,
+        tries: Vec<Try>,
+    },
+}
+
+/// 终端 `text`（一行字，写满折下去的几行连起来）里的网址、路径。`root`：会话的仓库根（不知道是空的），
+/// `cwd`：终端的工作目录，`home`：主机上的主目录。认得出、但算不出在哪的路径不算。
+pub fn term_links(text: &str, root: &str, cwd: &str, home: &str) -> Vec<TermLink> {
+    let links = Links {
+        root: root.to_string(),
+        home: home.to_string(),
+        ..Links::default()
+    };
+    let chars: Vec<char> = text.chars().collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let link = (!chars[at].is_whitespace())
+            .then(|| term_link::link_at(text, at))
+            .flatten()
+            .filter(|link| link.span.start <= at && link.span.end > at);
+        let Some(link) = link else {
+            at += 1;
+            continue;
+        };
+        at = link.span.end;
+        let shown: String = chars[link.span.clone()].iter().collect();
+        let target = match link.target {
+            Target::Url(url) => TermTarget::Url { url },
+            Target::Path { path, line, col } => {
+                let places = links.places(cwd, "", &path);
+                let tries = tries_of(&places, links.base(cwd));
+                if tries.is_empty() {
+                    continue;
+                }
+                TermTarget::Path {
+                    path,
+                    line,
+                    col,
+                    tries,
+                }
+            }
+        };
+        found.push(TermLink {
+            start: link.span.start,
+            end: link.span.end,
+            shown,
+            target,
+        });
+    }
+    found
 }
 
 /// 排行时改写回复里的链接，顺手记下没问过的路径。
@@ -418,5 +497,42 @@ mod tests {
             }]
         );
         assert_eq!(none.checked.get("docs/a.md"), Some(&None));
+    }
+
+    /// 终端里的一行：网址、带行号的相对路径（从工作目录、仓库根依次试）；空白、普通字不算。
+    #[test]
+    fn 终端一行里的网址和路径() {
+        let found = term_links(
+            "see https://example.com/a and src/main.rs:12 ok",
+            "/w/kuai",
+            "/w/kuai/crates",
+            "/home/u",
+        );
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].shown, "https://example.com/a");
+        assert_eq!(
+            found[0].target,
+            TermTarget::Url {
+                url: "https://example.com/a".into()
+            }
+        );
+        assert_eq!(found[1].shown, "src/main.rs:12");
+        let TermTarget::Path {
+            path, line, tries, ..
+        } = &found[1].target
+        else {
+            panic!("{:?}", found[1]);
+        };
+        assert_eq!((path.as_str(), *line), ("src/main.rs", Some(12)));
+        assert_eq!(tries[0].repo, "/w/kuai");
+        assert_eq!(tries[0].path, "crates/src/main.rs");
+        assert!(
+            tries
+                .iter()
+                .any(|one| one.path == "src/main.rs" && one.confine)
+        );
+        // 按字符数：中文在前也对得上
+        let found = term_links("看 http://localhost:3000/", "", "", "");
+        assert_eq!((found[0].start, found[0].end), (2, 24));
     }
 }

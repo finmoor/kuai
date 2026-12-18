@@ -656,6 +656,7 @@
   "此仓库暂无终端": "No terminals open for this repository",
   "打开终端": "Open a terminal",
   "无法读取剪贴板图片：{err}": "Could not read clipboard image: {err}",
+  "浏览器不允许读取剪贴板，请按 Ctrl+V 粘贴。": "The browser does not allow reading the clipboard. Press Ctrl+V to paste.",
   "同名文件过多": "Too many files with the same name",
   "无法保存图片：{err}": "Could not save the image: {err}",
   "{name} 上传失败：{err}": "Failed to upload {name}: {err}",

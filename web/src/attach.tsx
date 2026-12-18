@@ -47,16 +47,22 @@ function readImage(file: File): Promise<Attached> {
   });
 }
 
-/** 把文件传到主机（`fs.upload`，放进它的收件目录），返回主机上的路径。 */
-export async function upload(files: File[]): Promise<string[]> {
+/** 传到第几个（从 0 起）、哪个、传了多少（终端底下的进度）。 */
+export type Progress = (index: number, file: File, sent: number) => void;
+
+/** 把文件传到主机（`fs.upload`，放进它的收件目录），返回主机上的路径。`stop` 取消了的在下一块前停下、
+ *  删掉传了一半的，抛错。 */
+export async function upload(files: File[], progress?: Progress, stop?: AbortSignal): Promise<string[]> {
   const live = connection();
   if (!live) throw new Error(t("主机未连接"));
   const paths: string[] = [];
-  for (const file of files) {
+  for (const [index, file] of files.entries()) {
     let id = "";
     let at = 0;
     try {
       do {
+        progress?.(index, file, at);
+        if (stop?.aborted) throw new Error(t("已取消上传。"));
         const chunk = new Uint8Array(await file.slice(at, at + CHUNK).arrayBuffer());
         at += chunk.length;
         const done = at >= file.size;
