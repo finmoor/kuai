@@ -938,13 +938,15 @@ export function FilesPage(props: { at: FilesRoute }) {
         if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) dropAt.value = null;
       }}
     >
-      <Tabs />
+      {/* 同电脑版：打开的文件只在左栏列；窄屏左栏收着，才在上面列一排 */}
+      {narrow.value && <Tabs />}
       <DocHead doc={doc ?? undefined} repo={path} />
       {doc ? (
-        <>
+        // 横幅、内容、状态条在一个描边的圆角框里（同电脑版 files_view.rs）
+        <div class="fframe">
           <Banners doc={doc} />
           <DocBody key={doc.path} doc={doc} />
-        </>
+        </div>
       ) : (
         <FilesEmpty />
       )}
