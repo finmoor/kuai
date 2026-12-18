@@ -672,7 +672,7 @@ export async function write(label: string, what: Call, options: WriteOptions = {
   const end = { ...(JSON.parse(op_end(label, JSON.stringify(last), options.push ?? false)) as OpEnd), op: (last as Operation | null)?.id };
   // 遇到冲突停下了：不算失败，回到「本地修改」，怎么解决、继续，横幅里写着
   if (end.stopped && !end.ok && !end.changed && !end.cancelled) {
-    go(gitUrl(repoPath.value));
+    go(gitUrl(repoPath.value, "/changes"));
     const name = banner.value?.name;
     if (name) say({ text: tf("{name}遇到冲突，已暂停。", { name }) });
     return { ...end, title: "", hint: "" };

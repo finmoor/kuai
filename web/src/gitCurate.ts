@@ -274,7 +274,7 @@ async function beginSplit(stopped: string, amend: string): Promise<void> {
   const end = what ? await write(t("拆分"), what, { quiet: true }) : null;
   if (end?.ok) {
     splitTries = 0;
-    go(gitUrl(repoPath.value));
+    go(gitUrl(repoPath.value, "/changes"));
     return;
   }
   splitTries += 1;

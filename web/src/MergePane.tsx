@@ -243,7 +243,7 @@ export function MergePane(props: { repo: string; path: string }) {
     compare.current?.querySelector(`[data-block="${ix}"]`)?.scrollIntoView({ block: "start" });
   };
 
-  const back = () => go(gitUrl(repo));
+  const back = () => go(gitUrl(repo, "/changes"));
   const save = async () => {
     if (!draft || !api.current) return;
     const text = api.current.value();

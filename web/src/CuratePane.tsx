@@ -208,7 +208,7 @@ export function CuratePane(props: { repo: string }) {
     // 停在一半（按清单停下修改、拆分，或改说明被钩子拒绝）：回到「本地修改」，横幅里写着接下来做什么
     if (end.paused) {
       curateAsk.value = null;
-      return go(gitUrl(repo));
+      return go(gitUrl(repo, "/changes"));
     }
     // 做成了才收起整理视图：核对没过、没开始时排好的清单和新写的说明还在
     if (!end.ok) return;
