@@ -64,6 +64,13 @@ impl MdBlock {
     }
 }
 
+/// 对话里的 Markdown 原文（回答、计划、步骤里的说明）排成块：对话行给的是原文（和网页端共用），界面
+/// 显示时调，按原文记着结果。
+#[uniffi::export]
+pub fn parse_markdown(text: String) -> Vec<MdBlock> {
+    parse(&text)
+}
+
 /// 解析一段 Markdown。解析不了的（几乎不会）整段当普通文字。
 pub fn parse(text: &str) -> Vec<MdBlock> {
     let options = markdown::ParseOptions::gfm();

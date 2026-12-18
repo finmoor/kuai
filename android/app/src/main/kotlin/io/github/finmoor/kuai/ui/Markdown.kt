@@ -44,6 +44,21 @@ import io.github.finmoor.kuai.core.MdAlign
 import io.github.finmoor.kuai.core.MdBlock
 import io.github.finmoor.kuai.core.MdKind
 import io.github.finmoor.kuai.core.MdSpan
+import io.github.finmoor.kuai.core.parseMarkdown
+
+/** 对话里的 Markdown 原文排成块（核心的 `parseMarkdown`），按原文记着：逐字输出时只有最后一条在变。 */
+private val parsed = object : LinkedHashMap<String, List<MdBlock>>(64, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MdBlock>>?) = size > 400
+}
+
+fun mdBlocks(md: String): List<MdBlock> = synchronized(parsed) { parsed.getOrPut(md) { parseMarkdown(md) } }
+
+/** 对话里给的 Markdown 原文（回答、计划、步骤里的说明）。 */
+@Composable
+fun Markdown(md: String, color: Color = kuai.fg, size: TextUnit = 15.sp, modifier: Modifier = Modifier) {
+    val blocks = remember(md) { mdBlocks(md) }
+    Markdown(blocks, color, size, modifier)
+}
 
 /** 核心拆好的 Markdown（fr-mobile 的 md.rs）：段落、标题、列表、引用、代码块、分隔线、表格。整段可选中文字。 */
 @Composable

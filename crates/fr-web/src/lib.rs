@@ -12,7 +12,7 @@
 
 pub mod ai;
 pub mod board;
-pub mod chat;
+pub use fr_front::chat;
 pub mod conn;
 pub mod daemon;
 pub mod fetch;
@@ -22,7 +22,7 @@ pub mod git_diff;
 pub mod git_log;
 pub mod git_ops;
 pub mod hosting;
-pub mod links;
+pub use fr_front::links;
 pub mod manage;
 pub mod pair;
 pub mod presets;
@@ -34,7 +34,7 @@ pub mod start;
 pub mod sync;
 pub mod tab_row;
 pub mod task_form;
-pub mod tasks;
+pub use fr_front::tasks;
 pub mod web_access;
 
 use std::collections::HashMap;

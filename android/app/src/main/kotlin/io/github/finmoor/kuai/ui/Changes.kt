@@ -51,9 +51,9 @@ import io.github.finmoor.kuai.core.ChangeKind
 import io.github.finmoor.kuai.core.ChangedView
 import io.github.finmoor.kuai.core.ChangesView
 import io.github.finmoor.kuai.core.Core
-import io.github.finmoor.kuai.core.DiffKind
-import io.github.finmoor.kuai.core.DiffLine
 import io.github.finmoor.kuai.core.FileDiff
+import io.github.finmoor.kuai.front.DiffKind
+import io.github.finmoor.kuai.front.DiffLine
 
 /** 加载中、出错、有结果。 */
 private sealed class Load<out T> {

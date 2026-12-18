@@ -47,10 +47,10 @@ import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostView
-import io.github.finmoor.kuai.core.RowState
-import io.github.finmoor.kuai.core.RunState
-import io.github.finmoor.kuai.core.RunView
-import io.github.finmoor.kuai.core.TaskView
+import io.github.finmoor.kuai.front.RowState
+import io.github.finmoor.kuai.front.RunState
+import io.github.finmoor.kuai.front.RunView
+import io.github.finmoor.kuai.front.TaskView
 import kotlinx.coroutines.launch
 
 /** 待查看的小标签。 */
@@ -433,7 +433,7 @@ private fun RunTile(task: TaskView?, run: RunView) {
         RunState.ASKING -> RowState.WAITING
         else -> null
     }
-    ToolTile(task?.tool ?: io.github.finmoor.kuai.core.Tool.Shell, state, terminal = false, size = 34.dp, radius = 10.dp)
+    ToolTile(task?.tool ?: io.github.finmoor.kuai.front.Tool.Shell, state, terminal = false, size = 34.dp, radius = 10.dp)
 }
 
 /**

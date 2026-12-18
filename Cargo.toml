@@ -11,6 +11,7 @@ repository = "https://github.com/finmoor/kuai"
 
 [workspace.dependencies]
 fr-core = { path = "crates/fr-core" }
+fr-front = { path = "crates/fr-front" }
 fr-channel = { path = "crates/fr-channel" }
 fr-mount = { path = "crates/fr-mount" }
 fr-ui = { path = "crates/fr-ui" }

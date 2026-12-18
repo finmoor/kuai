@@ -15,6 +15,8 @@ crate-type = ["cdylib", "lib"]
 [dependencies]
 uniffi.workspace = true
 fr-core.workspace = true
+# 和网页端共用的会话列表、对话排行、定时任务视图；类型直接导出给 Kotlin
+fr-front = { workspace = true, features = ["uniffi"] }
 fr-channel.workspace = true
 anyhow.workspace = true
 alacritty_terminal.workspace = true

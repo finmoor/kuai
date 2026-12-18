@@ -1,0 +1,9 @@
+//! 网页端和手机共用的界面数据（见 Cargo.toml）。
+
+pub mod board;
+pub mod chat;
+pub mod links;
+pub mod tasks;
+
+#[cfg(feature = "uniffi")]
+uniffi::setup_scaffolding!();

@@ -21,12 +21,13 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
-import io.github.finmoor.kuai.core.AskViewKind
 import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
-import io.github.finmoor.kuai.core.WaitWhy
-import io.github.finmoor.kuai.core.WaitingRow
+import io.github.finmoor.kuai.front.AskViewKind
+import io.github.finmoor.kuai.front.WaitWhy
+import io.github.finmoor.kuai.front.WaitingRow
 import io.github.finmoor.kuai.ui.reason
+import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -37,7 +38,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
-import kotlin.concurrent.thread
 
 /** 待查看时通知到什么程度（设置 → 通知）。 */
 enum class NotifyLevel(val key: String) {

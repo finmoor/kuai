@@ -15,6 +15,7 @@ const NOTICE_SECS: u64 = 24 * 3600;
 
 /// 一个定时任务（任务页的卡片、详情页）。
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TaskView {
     pub id: String,
     pub name: String,
@@ -38,6 +39,7 @@ pub struct TaskView {
 
 /// 一次运行（详情页的运行记录、运行页）。
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RunView {
     pub id: String,
     /// 本该运行的时间（「今天 02:00」），按主机的时区
@@ -69,6 +71,7 @@ pub struct RunView {
 
 /// 一次运行现在怎么样（`fr_core::tasks::RunState`，电脑版同一套）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "snake_case")]
 pub enum RunState {
     Running,
@@ -106,7 +109,7 @@ impl From<tasks::RunState> for RunState {
 
 /// 一次运行开的终端在会话列表里的样子（[`Board::run_term`]）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RunTerm {
+pub struct RunTerm {
     pub state: TermState,
     pub hook: Option<HookState>,
     /// 在手机上看过它最近一次输出以后的样子
@@ -117,7 +120,7 @@ pub(crate) struct RunTerm {
 
 /// 这次运行现在怎么样。`term`：它的终端在会话列表里的样子（不在是 None）；`chat`：它名下接着聊的
 /// 对话会话报的状态（[`Board::run_chat`]）；`online`：主机连着。
-pub(crate) fn run_state(
+pub fn run_state(
     run: &Run,
     term: Option<&RunTerm>,
     chat: Option<fr_core::agent::Status>,
@@ -132,7 +135,7 @@ pub(crate) fn run_state(
 }
 
 /// 任务运行的程序画哪个图标。
-pub(crate) fn tool_of(task: &Task) -> Tool {
+pub fn tool_of(task: &Task) -> Tool {
     let command = task.program_command();
     match tool_named(&fr_core::preset::program_of(command)) {
         Some(tool) => tool,
@@ -142,7 +145,7 @@ pub(crate) fn tool_of(task: &Task) -> Tool {
 }
 
 /// 任务在哪运行：仓库的名字，没选仓库的写「不选仓库」。
-pub(crate) fn place_of(board: &Board, task: &Task) -> String {
+pub fn place_of(board: &Board, task: &Task) -> String {
     match task.in_task_dir() {
         true => tr("不选仓库").to_string(),
         false => board.name_of(GroupKind::Repo, &task.repo),
@@ -150,19 +153,19 @@ pub(crate) fn place_of(board: &Board, task: &Task) -> String {
 }
 
 /// 跑完的时刻（1970 年以来的秒数）：开始加用时；还没记用时的是 None。
-pub(crate) fn done_at(run: &Run) -> Option<u64> {
+pub fn done_at(run: &Run) -> Option<u64> {
     run.seconds.map(|took| run.started + took)
 }
 
 /// 开着「完成时通知」（`notify_done`）的任务刚跑完的这一次（只发通知，不算要人处理）。`now`：现在（秒）。
-pub(crate) fn notice(notify_done: bool, run: &Run, state: tasks::RunState, now: u64) -> bool {
+pub fn notice(notify_done: bool, run: &Run, state: tasks::RunState, now: u64) -> bool {
     notify_done
         && state.finished()
         && done_at(run).is_some_and(|at| now.saturating_sub(at) < NOTICE_SECS)
 }
 
 /// 任务页要的全部任务（`online`：主机连着）：有要人处理的排前面。
-pub(crate) fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
+pub fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
     let now = file.clock.as_ref().map(|clock| clock.host_now());
     let mut views: Vec<TaskView> = file
         .tasks
@@ -257,5 +260,63 @@ fn run_view(
         },
         chat: chat.clone().filter(|_| !run.chat_free),
         moved_chat: chat.filter(|_| run.chat_free),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn started() -> Run {
+        Run {
+            id: "r1".into(),
+            task: "t1".into(),
+            outcome: Outcome::Started,
+            term: Some("t7".into()),
+            started: 1000,
+            ..Run::default()
+        }
+    }
+
+    #[test]
+    fn 完成时通知_只算刚跑完的() {
+        let mut run = started();
+        run.seconds = Some(60);
+        let finished = tasks::RunState::Done;
+        assert!(!notice(false, &run, finished, 1100), "没开「完成时通知」");
+        assert!(notice(true, &run, finished, 1100));
+        assert!(!notice(true, &run, tasks::RunState::Running, 1100));
+        assert!(
+            !notice(true, &run, finished, 1060 + NOTICE_SECS),
+            "过了一天"
+        );
+        run.seconds = None;
+        assert!(!notice(true, &run, finished, 1100), "还没记用时");
+    }
+
+    #[test]
+    fn 终端的钩子_算等待确认() {
+        let run = started();
+        let term = RunTerm {
+            state: TermState::Waiting,
+            hook: Some(HookState::Asking),
+            seen: false,
+            last: String::new(),
+        };
+        assert_eq!(
+            run_state(&run, Some(&term), None, true),
+            tasks::RunState::Asking
+        );
+        // 终端结束了、接着聊的对话在等确认：也算等待确认；转成了普通会话的不算
+        let mut run = Run {
+            ended: Some(2000),
+            chat: Some("a1".into()),
+            ..run
+        };
+        let asking = Some(fr_core::agent::Status::Waiting);
+        assert_eq!(run_state(&run, None, asking, true), tasks::RunState::Asking);
+        run.chat_free = true;
+        assert_eq!(run_state(&run, None, asking, true), tasks::RunState::Ended);
+        assert_eq!(RunState::from(tasks::RunState::Asking), RunState::Asking);
     }
 }

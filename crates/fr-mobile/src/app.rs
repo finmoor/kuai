@@ -1061,7 +1061,7 @@ impl Inner {
                 .filter(|groups| run.shown_archives.as_ref() != Some(groups));
             let tasks = Some(run.board.tasks(online))
                 .filter(|tasks| run.shown_tasks.as_ref() != Some(tasks));
-            let ssh = Some(run.board.ssh_page(online))
+            let ssh = Some(crate::sshpage::page(&run.board, online))
                 .filter(|page| run.shown_ssh.as_ref() != Some(page));
             if let Some(groups) = &groups {
                 run.shown = Some(groups.clone());

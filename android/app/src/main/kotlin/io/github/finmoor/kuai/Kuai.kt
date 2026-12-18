@@ -6,20 +6,20 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.SystemClock
 import android.util.Log
-import io.github.finmoor.kuai.core.ArchiveGroup
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.Listener
 import io.github.finmoor.kuai.core.PromptView
-import io.github.finmoor.kuai.core.SessionGroup
 import io.github.finmoor.kuai.core.SshPage
-import io.github.finmoor.kuai.core.TaskView
-import io.github.finmoor.kuai.core.WaitingRow
+import io.github.finmoor.kuai.front.ArchiveGroup
+import io.github.finmoor.kuai.front.SessionGroup
+import io.github.finmoor.kuai.front.TaskView
+import io.github.finmoor.kuai.front.WaitingRow
+import java.util.Locale
+import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
-import java.util.Locale
-import kotlin.concurrent.thread
 
 /** Rust 核心推来的主机和会话列表（在 Rust 的线程上写，界面收集）。 */
 class Board : Listener {
