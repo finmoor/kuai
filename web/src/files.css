@@ -42,6 +42,9 @@
 
 /* ---------- 主区 ---------- */
 .fmain { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+/* 内容框（同电脑版）：左右、底留 12，圆角 12、描边 1 */
+.fframe { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0 12px 12px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+@media (max-width: 760px) { .fframe { margin: 0; border: 0; border-radius: 0; } }
 .ftabs { overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; padding-right: 0; }
 .ftabs .etab { cursor: default; white-space: nowrap; flex: none; max-width: 240px; padding: 0 8px 0 14px; }
 .ftabs .etab .nm { overflow: hidden; text-overflow: ellipsis; }
