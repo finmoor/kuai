@@ -3,6 +3,7 @@
 import { computed, signal } from "@preact/signals";
 import { FileIndex, file_decode, file_encode, file_name_error, file_opening, human_size } from "./core/fr_web";
 import { current, nameOf as nameOfRepo, repoPath, rtick, slugOf } from "./gitState";
+import { subrepos } from "./gitTrees";
 import { t, tf } from "./i18n";
 import { connection, go } from "./state";
 import { MEMORY_MAX, STREAM_FROM, ZIP_BYTES_MAX, ZIP_ITEMS_MAX, sink, writeZip, type ZipItem } from "./save";
@@ -31,6 +32,12 @@ export interface Opening {
   label?: string;
   limit: number;
   markdown: boolean;
+  /** 网页、SVG：可以在浏览器中打开 */
+  web: boolean;
+  /** 状态条上的语言名 */
+  lang: string;
+  /** 默认自动换行（文档、纯文本） */
+  wrap: boolean;
 }
 
 export interface Decoded {
@@ -99,7 +106,6 @@ const OPEN = "kuai.files.open";
 const DOCS = "kuai.files.docs";
 const PINS = "kuai.files.pins";
 const IGNORED = "kuai.files.ignored";
-const WRAP = "kuai.files.wrap";
 
 function saved<T>(key: string, fallback: T): T {
   try {
@@ -152,7 +158,6 @@ function space(repo = repoPath.value): Space {
     const restored = (was?.docs ?? []).map((one) => {
       const doc = blank(repo, one.path, one.keep);
       doc.state = "idle";
-      doc.preview = (JSON.parse(file_opening(one.path)) as Opening).markdown;
       return doc;
     });
     found = {
@@ -173,16 +178,16 @@ function space(repo = repoPath.value): Space {
 }
 
 export const showIgnored = signal(localStorage.getItem(IGNORED) === "1");
-export const wrap = signal(localStorage.getItem(WRAP) === "1");
 
 export function toggleIgnored(): void {
   showIgnored.value = !showIgnored.value;
   localStorage.setItem(IGNORED, showIgnored.value ? "1" : "0");
 }
 
-export function toggleWrap(): void {
-  wrap.value = !wrap.value;
-  localStorage.setItem(WRAP, wrap.value ? "1" : "0");
+/** 自动换行：各文件自己的，打开时按类型定（同电脑版 `files::wraps`）。 */
+export function toggleWrap(doc: Doc): void {
+  doc.wrap = !doc.wrap;
+  bump();
 }
 
 function sorted(items: FsEntry[]): FsEntry[] {
@@ -290,6 +295,41 @@ export function reveal(path: string): void {
   }
 }
 
+/** 展开一个目录（已经展开的不动）。 */
+export function expandDir(dir: string): void {
+  const here = space();
+  if (here.open.has(dir)) return;
+  here.open.add(dir);
+  void list(dir);
+  keepOpen(here);
+  bump();
+}
+
+/** 是列出来的目录（新建、上传落在哪：选中的是目录就在它里面）。 */
+export function isDir(path: string): boolean {
+  const [parent, name] = split(path);
+  return (space().dirs.get(parent) ?? []).some((entry) => entry.dir && entry.name === name);
+}
+
+/** 上级列过、里面却没有它：目录没了（固定的目录画淡）。上级还没列的当它在。 */
+export function dirKnown(dir: string): boolean {
+  const [parent, name] = split(dir);
+  const entries = space().dirs.get(parent);
+  return !entries || entries.some((entry) => entry.dir && entry.name === name);
+}
+
+/** 它或它的哪个上级被忽略（树里不显示忽略项时找不到它）。 */
+export function ignoredUp(path: string): boolean {
+  const here = space();
+  for (let at = path; at; at = split(at)[0]) if (here.ignored.has(at)) return true;
+  return false;
+}
+
+/** 仓库里一个路径的样子（Markdown 预览里点的链接）。 */
+export function statOf(path: string): Promise<FsStat> {
+  return rpc<FsStat>("fs.stat", { repo: repoPath.value, path });
+}
+
 export function collapseAll(): void {
   const here = space();
   here.open.clear();
@@ -305,6 +345,8 @@ export interface TreeRow {
   link: boolean;
   open: boolean;
   ignored: boolean;
+  /** 子仓库的目录（不跟着仓库根的忽略规则变淡） */
+  repo: boolean;
   size: number;
 }
 
@@ -312,14 +354,16 @@ export interface TreeRow {
 export function treeRows(): TreeRow[] {
   void ftick.value;
   const here = space();
+  const nested = new Set(subrepos.value[here.repo]?.repos ?? []);
   const rows: TreeRow[] = [];
   const walk = (dir: string, depth: number, inherited: boolean) => {
     for (const entry of here.dirs.get(dir) ?? []) {
       const path = join(dir, entry.name);
-      const ignored = inherited || here.ignored.has(path);
+      const repo = !!entry.dir && nested.has(path);
+      const ignored = !repo && (inherited || here.ignored.has(path));
       if (ignored && !showIgnored.value) continue;
       const open = !!entry.dir && here.open.has(path);
-      rows.push({ path, name: entry.name, depth, dir: !!entry.dir, link: !!entry.link, open, ignored, size: entry.size ?? 0 });
+      rows.push({ path, name: entry.name, depth, dir: !!entry.dir, link: !!entry.link, open, ignored, repo, size: entry.size ?? 0 });
       if (open) walk(path, depth + 1, ignored);
     }
   };
@@ -375,6 +419,8 @@ export interface Match {
   path: string;
   name: string;
   dir: string;
+  /** 树上列着的被忽略的文件（画淡） */
+  ignored?: boolean;
 }
 
 async function loadIndex(here: Space): Promise<void> {
@@ -440,6 +486,10 @@ export interface Doc {
   /** `text` 进编辑器；`image` 直接显示；`card` 不在这里显示（`label` 是原因） */
   kind: "text" | "image" | "card";
   label?: string;
+  /** 卡片上多写的一句（大文件的上限） */
+  note?: string;
+  /** 自动换行 */
+  wrap: boolean;
   markdown: boolean;
   /** 读进来时文件的样子（保存时拿去比） */
   stat?: FsStat;
@@ -545,12 +595,14 @@ async function load(doc: Doc, keepDraft = false): Promise<void> {
     doc.gone = false;
     doc.conflict = false;
     doc.markdown = how.markdown;
+    doc.note = undefined;
     if (how.kind === "opaque") {
       doc.kind = "card";
       doc.label = how.label;
     } else if (stat.size > how.limit) {
       doc.kind = "card";
-      doc.label = how.kind === "image" ? t("图片过大") : t("文件过大");
+      doc.label = t("大文件");
+      doc.note = tf("编辑器文件大小上限：{limit}。", { limit: sizeText(how.limit) });
     } else {
       const bytes = await readAll(repo, path, stat.size);
       if (how.kind === "image") {
@@ -592,26 +644,27 @@ export function blank(repo: string, path: string, keep: boolean): Doc {
   return {
     repo, path, keep, state: "loading", kind: "text", markdown: false, text: "", encoding: "utf8", encodingLabel: "UTF-8",
     bom: false, crlf: false, version: 0, dirty: false, conflict: false, gone: false, saving: false, preview: false, line: 1, col: 1,
-    lang: "",
+    lang: "", wrap: (JSON.parse(file_opening(path)) as Opening).wrap,
   };
 }
 
 /** 打开一个文件（只动状态，不换地址）。`keep` 假是预览：占着预览的那个标签。 */
-export function show(path: string, keep: boolean): void {
+export function show(path: string, keep: boolean, asPreview = false): void {
   const here = space();
   let doc = here.docs.find((one) => one.path === path);
   if (!doc) {
     doc = blank(here.repo, path, keep);
-    // Markdown 先看预览
-    doc.preview = (JSON.parse(file_opening(path)) as Opening).markdown;
+    doc.preview = !!asPreview && (JSON.parse(file_opening(path)) as Opening).markdown;
+    // 没改过的预览标签：新开的（要保留的也算）占它的位置（同电脑版）
     const preview = here.docs.findIndex((one) => !one.keep && !one.dirty);
-    if (!keep && preview >= 0) {
+    if (preview >= 0) {
       release(here.docs[preview]);
       here.docs[preview] = doc;
     } else here.docs.push(doc);
     void load(doc);
   } else {
     if (keep) doc.keep = true;
+    if (asPreview && doc.markdown && doc.kind === "text") doc.preview = true;
     if (doc.state === "idle") {
       doc.state = "loading";
       void load(doc);
@@ -651,9 +704,9 @@ export function takeWanted(repo: string): void {
   bump();
 }
 
-/** 打开一个文件并换到它的地址。 */
-export function openFile(path: string, keep = false): void {
-  show(path, keep);
+/** 打开一个文件并换到它的地址。`asPreview`：Markdown 看预览（「打开预览」）。 */
+export function openFile(path: string, keep = false, asPreview = false): void {
+  show(path, keep, asPreview);
   go(filesUrl(repoPath.value, path));
 }
 
@@ -829,18 +882,21 @@ function taken(dir: string, name: string): boolean {
   return (space().dirs.get(dir) ?? []).some((entry) => entry.name.toLowerCase() === first) && !name.includes("/");
 }
 
-async function askName(title: string, dir: string, value: string, action: string, nested: boolean): Promise<string | null> {
+async function askName(title: string, dir: string, value: string, action: string, nested: boolean, placeholder: string): Promise<string | null> {
   const got = await form({
     title,
-    body: dir ? tf("位置：{dir}", { dir }) : t("位置：仓库根目录"),
-    fields: [{ name: "name", value, mono: true }],
+    width: 520,
+    note: nested ? (dir ? tf("位置：{dir}。名称中可用 / 创建上级目录。", { dir }) : t("位置：仓库根目录。名称中可用 / 创建上级目录。")) : undefined,
+    fields: [{ name: "name", value, placeholder }],
     action,
     validate: (values) => {
       const name = String(values.name);
       if (name === value && value) return null;
       // 没填时按钮灰着，不先报错
       if (!name) return "";
-      return file_name_error(name, nested) ?? (taken(dir, name) ? tf("{name} 已存在", { name }) : null);
+      // 重命名只改大小写不算重名
+      const same = !!value && name.toLowerCase() === value.toLowerCase();
+      return file_name_error(name, nested) ?? (!same && taken(dir, name) ? tf("{name} 已存在", { name: name.split("/")[0] }) : null);
     },
   });
   return got ? String(got.name) : null;
@@ -848,7 +904,7 @@ async function askName(title: string, dir: string, value: string, action: string
 
 export async function newFile(dir: string): Promise<void> {
   const repo = repoPath.value;
-  const name = await askName(t("新建文件"), dir, "", t("创建"), true);
+  const name = await askName(t("新建文件"), dir, "", t("新建"), true, t("文件名，例如 notes.md"));
   if (!name) return;
   const path = join(dir, name);
   try {
@@ -862,7 +918,7 @@ export async function newFile(dir: string): Promise<void> {
 
 export async function newDir(dir: string): Promise<void> {
   const repo = repoPath.value;
-  const name = await askName(t("新建文件夹"), dir, "", t("创建"), true);
+  const name = await askName(t("新建文件夹"), dir, "", t("新建"), true, t("文件夹名"));
   if (!name) return;
   const path = join(dir, name);
   try {
@@ -873,7 +929,7 @@ export async function newDir(dir: string): Promise<void> {
     reveal(join(path, "x"));
     void list(path, repo);
   } catch (err) {
-    fail(tf("无法创建文件夹：{err}", { err: reason(err) }));
+    fail(tf("新建失败：{err}", { err: reason(err) }));
   }
 }
 
@@ -888,7 +944,7 @@ async function relist(dir: string): Promise<void> {
 export async function rename(path: string): Promise<void> {
   const repo = repoPath.value;
   const [dir, old] = split(path);
-  const name = await askName(tf("重命名 {name}", { name: old }), dir, old, t("重命名"), false);
+  const name = await askName(tf("重命名 {name}", { name: old }), dir, old, t("重命名"), false, t("新名称"));
   if (!name || name === old) return;
   const to = join(dir, name);
   try {
@@ -986,7 +1042,8 @@ function track(transfer: Transfer): (patch?: Partial<Transfer>) => void {
 export interface Picked {
   /** 相对目标目录的路径 */
   rel: string;
-  file: File;
+  /** 没有的是空目录（拖进来的） */
+  file?: File;
 }
 
 interface Entry {
@@ -1021,11 +1078,15 @@ export async function dropped(data: DataTransfer): Promise<Picked[]> {
       return;
     }
     const reader = entry.createReader();
+    let any = false;
     for (;;) {
       const batch = await new Promise<Entry[]>((done, bad) => reader.readEntries(done, bad));
       if (batch.length === 0) break;
+      any = true;
       for (const child of batch) await walk(child, rel);
     }
+    // 空目录也建出来（同电脑版）
+    if (!any) found.push({ rel });
   };
   for (const root of roots) await walk(root, "");
   return found;
@@ -1082,15 +1143,23 @@ export async function upload(dir: string, picked: Picked[]): Promise<void> {
     fail(tf("{name} 上传失败：{err}", { name: bad.rel, err: file_name_error(bad.rel, true) ?? "" }));
     return;
   }
+  let stop = false;
+  let uploadId = "";
+  // 先列出主机上已有的（同电脑版「正在准备上传…」）
+  const update = track({ id: nextTransfer++, up: true, name: "", at: 0, total: picked.length, done: 0, size: 0, cancel: () => (stop = true) });
   const have = await existing(repo, dir, picked);
-  const blocked = [...have].find(([, entry]) => entry.dir);
+  const isDir = new Set(picked.filter((one) => !one.file).map((one) => one.rel));
+  const blocked = [...have].find(([rel, entry]) => entry.dir !== isDir.has(rel));
   if (blocked) {
+    update();
     fail(tf("{path} 是目录", { path: join(dir, blocked[0]) }));
     return;
   }
+  // 已有的空目录不用再建
+  picked = picked.filter((one) => one.file || !have.has(one.rel));
   let overwrite = false;
-  if (have.size > 0) {
-    const names = [...have.keys()];
+  if (have.size > 0 && picked.some((one) => one.file && have.has(one.rel))) {
+    const names = [...have.keys()].filter((rel) => !isDir.has(rel));
     let list = names.slice(0, 8).map((name) => `  ${name}`).join("\n");
     if (names.length > 8) list += `\n  ${tf("等 {count} 个文件", { count: names.length })}`;
     const answer = await confirmAlt({
@@ -1099,23 +1168,21 @@ export async function upload(dir: string, picked: Picked[]): Promise<void> {
       action: t("仅上传新文件"),
       alt: t("覆盖"),
     });
-    if (answer === false) return;
+    if (answer === false || stop) return update();
     overwrite = answer === "alt";
-    if (!overwrite) picked = picked.filter((one) => !have.has(one.rel));
-    if (picked.length === 0) return;
+    if (!overwrite) picked = picked.filter((one) => !one.file || !have.has(one.rel));
   }
-  let stop = false;
-  let uploadId = "";
-  const total = picked.reduce((sum, one) => sum + one.file.size, 0);
-  const update = track({
-    id: nextTransfer++, up: true, name: picked[0].rel, at: 1, total: picked.length, done: 0, size: total,
-    cancel: () => (stop = true),
-  });
-  let sent = 0;
+  if (picked.length === 0 || stop) return update();
   let count = 0;
   try {
     for (const [index, one] of picked.entries()) {
-      update({ name: split(one.rel)[1], at: index + 1 });
+      if (stop) throw new Error("");
+      update({ name: split(one.rel)[1], at: index + 1, total: picked.length, done: 0, size: one.file?.size ?? 0 });
+      if (!one.file) {
+        await rpc("fs.mkdir", { repo, path: join(dir, one.rel) });
+        count += 1;
+        continue;
+      }
       const old = have.get(one.rel);
       const first: Record<string, unknown> = { repo, path: join(dir, one.rel), overwrite: overwrite && !!old };
       if (old && overwrite) first.expect = { mtime: old.mtime ?? 0, size: old.size ?? 0 };
@@ -1123,13 +1190,13 @@ export async function upload(dir: string, picked: Picked[]): Promise<void> {
       let at = 0;
       do {
         if (stop) throw new Error("");
-        const chunk = new Uint8Array(await one.file.slice(at, at + CHUNK).arrayBuffer());
+        const file = one.file;
+        const chunk = new Uint8Array(await file.slice(at, at + CHUNK).arrayBuffer());
         at += chunk.length;
-        const done = at >= one.file.size;
+        const done = at >= file.size;
         const reply = await rpc<{ upload: string }>("fs.upload", uploadId ? { upload: uploadId, done } : { ...first, done }, chunk);
         uploadId = done ? "" : reply.upload;
-        sent += chunk.length;
-        update({ done: sent });
+        update({ done: at });
       } while (at < one.file.size);
       count += 1;
     }
@@ -1138,10 +1205,15 @@ export async function upload(dir: string, picked: Picked[]): Promise<void> {
     if (!stop) fail(tf("{name} 上传失败：{err}", { name: picked[count]?.rel ?? "", err: reason(err) }));
   } finally {
     update();
+    // 传完在树上露出目标目录（同电脑版）
     const here = space(repo);
-    if (dir) here.open.add(dir);
+    if (dir) {
+      reveal(join(dir, "·"));
+      here.open.add(dir);
+    }
     refresh(true);
     for (const doc of here.docs) void check(doc);
+    if (dir) requestAnimationFrame(() => document.querySelector(`.ftree [data-path="${CSS.escape(dir)}"]`)?.scrollIntoView({ block: "nearest" }));
   }
 }
 
@@ -1161,8 +1233,9 @@ export async function download(path: string, repo = repoPath.value): Promise<voi
     fail(tf("下载 {name} 失败：{err}", { name, err: t("文件过大") }));
     return;
   }
-  const out = await sink(name, streaming);
+  const out = await sink(name, true);
   if (!out) return;
+  void streaming;
   let stop = false;
   const update = track({ id: nextTransfer++, up: false, name, at: 1, total: 1, done: 0, size: stat.size, cancel: () => (stop = true) });
   try {

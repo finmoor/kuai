@@ -8,7 +8,7 @@ import { Compartment, EditorState, Text, type Extension } from "@codemirror/stat
 import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { useEffect, useRef } from "preact/hooks";
-import { edited, ftick, moved, named, save, split, wrap, type Doc } from "./filesState";
+import { edited, ftick, moved, named, save, split, type Doc } from "./filesState";
 import { lang, t } from "./i18n";
 
 const colors = HighlightStyle.define([
@@ -93,24 +93,21 @@ function lines(text: string): Text {
   return Text.of(text.split("\n"));
 }
 
-/** 缩进用制表符还是空格、几个：看文件开头那些行。 */
-function indentOf(text: string): string {
-  let tabs = 0;
-  const widths = new Map<number, number>();
+/** 缩进用制表符还是空格、几个：看文件开头 400 行（同电脑版 `files::indent_of`）。 */
+function indentOf(text: string): { unit: string; size: number } {
+  let [tabs, twos, fours] = [0, 0, 0];
   for (const line of text.split("\n", 400)) {
+    const spaces = /^ */.exec(line)![0].length;
     if (line.startsWith("\t")) tabs += 1;
-    else {
-      const width = /^ +(?=\S)/.exec(line)?.[0].length ?? 0;
-      if (width === 2 || width === 4 || width === 8) widths.set(width, (widths.get(width) ?? 0) + 1);
-    }
+    else if (spaces === 2) twos += 1;
+    else if (spaces === 4) fours += 1;
   }
-  const spaces = [...widths.values()].reduce((sum, n) => sum + n, 0);
-  if (tabs > spaces) return "\t";
-  if (widths.get(2)) return "  ";
-  return widths.get(4) ? "    " : "  ";
+  const size = twos > 0 && twos * 2 >= fours ? 2 : 4;
+  return { unit: tabs > twos + fours ? "\t" : " ".repeat(size), size };
 }
 
 function build(doc: Doc, selection?: number): EditorState {
+  const indent = indentOf(doc.text);
   const base: Extension[] = [
     lineNumbers(),
     highlightActiveLineGutter(),
@@ -125,8 +122,8 @@ function build(doc: Doc, selection?: number): EditorState {
     search({ top: true }),
     syntaxHighlighting(colors),
     look,
-    EditorState.tabSize.of(4),
-    indentUnit.of(indentOf(doc.text)),
+    EditorState.tabSize.of(indent.size),
+    indentUnit.of(indent.unit),
     EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "off", autocorrect: "off" }),
     keymap.of([
       {
@@ -142,7 +139,7 @@ function build(doc: Doc, selection?: number): EditorState {
       ...historyKeymap,
       indentWithTab,
     ]),
-    wrapping.of(wrap.value ? EditorView.lineWrapping : []),
+    wrapping.of(doc.wrap ? EditorView.lineWrapping : []),
     locked.of(EditorState.readOnly.of(!!doc.readonly)),
     language.of([]),
     wording.of(EditorState.phrases.of(phrases())),
@@ -215,7 +212,7 @@ export default function Editor(props: { doc: Doc }) {
     };
   }, []);
   // 换文件、磁盘上的重新读进来：换上它的状态，设置照现在的
-  const isWrap = wrap.value;
+  const isWrap = doc.wrap;
   const words = lang.value;
   useEffect(() => {
     const made = view.current;

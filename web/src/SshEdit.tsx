@@ -3,7 +3,7 @@
 import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { file_decode, file_encode, file_opening } from "./core/fr_web";
-import { blank, ftick, sizeText, split, toggleWrap, wrap, type Decoded, type Doc, type Opening } from "./filesState";
+import { blank, ftick, sizeText, split, toggleWrap, type Decoded, type Doc, type Opening } from "./filesState";
 import "./files.css";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -249,9 +249,9 @@ export function SshEdit(props: { via: Via; host: string | null; path: string; si
       </div>
       {doc.kind === "text" && doc.state === "ready" && (
         <div class="fstat">
-          <span>{tf("行 {line}，列 {column}", { line: doc.line, column: doc.col })}</span>
-          <button onClick={toggleWrap}>{wrap.value ? t("自动换行：开") : t("自动换行：关")}</button>
           <span class="sp" />
+          <span>{tf("行 {line}，列 {column}", { line: doc.line, column: doc.col })}</span>
+          <button onClick={() => toggleWrap(doc)}>{doc.wrap ? t("自动换行：开") : t("自动换行：关")}</button>
           <span>{doc.encodingLabel}</span>
           <span>{doc.crlf ? "CRLF" : "LF"}</span>
           {doc.lang && <span>{doc.lang}</span>}
