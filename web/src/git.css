@@ -973,3 +973,15 @@ input.field.mono { font-family: var(--mono); }
 .ntray .nt-ft { display: flex; align-items: center; gap: 8px; padding: 10px 12px 0; }
 .ntray .nt-ft .sp { flex: 1; }
 .ntray .nt-ft .btn svg { width: 14px; height: 14px; }
+
+/* 左栏选中的一行（同电脑版 sidebar.selected）；底部操作条：选中非当前的本地分支、贮藏时 */
+.gside .tr[aria-selected] { background: var(--sel); }
+.gside .sbody .tr:focus-visible, .gside .sbody .nr:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--line2); }
+.gside .sbody .tr[aria-selected]:focus-visible { box-shadow: none; }
+.gacts { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px; border-top: 1px solid var(--line); }
+.gact-h { display: flex; align-items: flex-start; gap: 6px; font-size: calc(12px * var(--k)); line-height: 1.4; }
+.gact-h .k { flex: none; color: var(--mute); }
+.gact-h .v { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.gact-b { display: flex; gap: 6px; flex-wrap: wrap; }
+.gact-b .btn { height: 24px; padding: 0 8px; border-radius: 6px; font-size: calc(12px * var(--k)); }
+.gact-b .btn:disabled { opacity: .5; pointer-events: none; }
