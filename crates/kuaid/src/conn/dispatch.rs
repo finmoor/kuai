@@ -318,6 +318,24 @@ pub(super) fn handle(
             let term = request.params["term"].as_str();
             conn.reply(id, Ok(shared.native.inspect(term)));
         }
+        // 原生会话：这个目录下有过的对话；只读地看一个没在跑的对话。要起插件、读文件，各在各的线程里
+        "conversations.list" | "chat.read" => {
+            let (conn, shared) = (conn.clone(), shared.clone());
+            let (method, params) = (request.method.clone(), request.params);
+            spawn(move || {
+                let result = match method.as_str() {
+                    "chat.read" => serde_json::from_value(params)
+                        .map_err(bad)
+                        .and_then(|ask| shared.native.read(&ask))
+                        .and_then(|records| Ok(serde_json::to_value(records)?)),
+                    _ => serde_json::from_value(params)
+                        .map_err(bad)
+                        .and_then(|ask| shared.native.conversations(&ask))
+                        .and_then(|list| Ok(serde_json::to_value(list)?)),
+                };
+                conn.reply(id, result);
+            });
+        }
         "talk.sample" => {
             let sample =
                 required(&request.params, "term").and_then(|term| shared.native.sample(&term));

@@ -20,6 +20,8 @@ use fr_core::agent::{History, HistoryAsk};
 use fr_core::i18n::tr;
 use fr_core::program::Program;
 use fr_core::protocol::ApiError;
+use fr_plugin::manifest::Group;
+use fr_plugin::proto::{Ctx, ReadMode, Records, RecordsAsk, Ref, Sessions, SessionsAsk};
 
 pub use plugins::serve;
 use plugins::{BEAT, Plugins};
@@ -97,6 +99,44 @@ impl Native {
             .map_err(|err| anyhow::anyhow!(err.message))
     }
 
+    /// 做 `program` 这家会话组的插件（照装着的算：认不出版本当最新）。
+    fn session_plugin(&self, program: &str) -> Result<Arc<plugins::Running>> {
+        let name = (self.0.plugins.pick(program, Group::Session, None))
+            .map(|manifest| manifest.name.clone())
+            .ok_or_else(|| anyhow::anyhow!(tr("无法读取该程序的对话")))?;
+        (self.0.plugins.get(&name)).map_err(|err| anyhow::anyhow!(err.message))
+    }
+
+    /// `conversations.list`：这个目录下有过的对话（Kuai 之外开的也有），新的在前。
+    pub fn conversations(&self, ask: &ConversationsAsk) -> Result<Sessions> {
+        let plugin = self.session_plugin(&ask.program)?;
+        let ask = SessionsAsk {
+            ctx: ctx_of(&ask.program, &ask.cwd),
+            limit: ask.limit,
+            after: ask.after.clone(),
+        };
+        (plugin.call("sessions.list", &ask)).map_err(|err| anyhow::anyhow!(err.message))
+    }
+
+    /// `chat.read`：只读地看一个没在跑的对话（归档、休眠的、列表里的旧对话）。不带 `head` 是最近的
+    /// 一段，带着是往前翻。
+    pub fn read(&self, ask: &ReadAsk) -> Result<Records> {
+        let plugin = self.session_plugin(&ask.reference.program)?;
+        let ask = RecordsAsk {
+            at: None,
+            reference: Some(ask.reference.clone()),
+            mode: match ask.head {
+                Some(_) => ReadMode::Before,
+                None => ReadMode::Open,
+            },
+            r#gen: ask.r#gen.clone(),
+            tail: None,
+            head: ask.head.clone(),
+            limit: ask.limit,
+        };
+        (plugin.call("records.read", &ask)).map_err(|err| anyhow::anyhow!(err.message))
+    }
+
     /// 排查用：各终端现在认成了什么。
     pub fn inspect(&self, term: Option<&str>) -> serde_json::Value {
         let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
@@ -128,6 +168,45 @@ impl Native {
             entry.talk.end();
         }
         self.0.plugins.stop_all();
+    }
+}
+
+/// `conversations.list` 的参数。
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct ConversationsAsk {
+    /// 程序表里的编号
+    pub program: String,
+    pub cwd: String,
+    #[serde(default)]
+    pub limit: usize,
+    #[serde(default)]
+    pub after: Option<String>,
+}
+
+/// `chat.read` 的参数。
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct ReadAsk {
+    /// 对话引用（列表、归档里给的，原样带回）
+    #[serde(rename = "ref")]
+    pub reference: Ref,
+    #[serde(default)]
+    pub limit: usize,
+    /// 往前翻：上一页回的 `gen`、`head`
+    #[serde(default)]
+    pub r#gen: Option<String>,
+    #[serde(default)]
+    pub head: Option<String>,
+}
+
+/// 程序级的请求带的上下文：在这台主机上、这个目录里、用默认的配置。
+fn ctx_of(program: &str, cwd: &str) -> Ctx {
+    Ctx {
+        os: fr_plugin::manifest::Os::here().id().into(),
+        home: fr_core::dir::home(),
+        cwd: cwd.to_string(),
+        program: program.to_string(),
+        version_by: "installed".into(),
+        ..Ctx::default()
     }
 }
 
