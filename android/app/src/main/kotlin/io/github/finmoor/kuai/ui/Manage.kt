@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import io.github.finmoor.kuai.Appearance
+import io.github.finmoor.kuai.SessionShow
 import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.Notifier
 import io.github.finmoor.kuai.NotifyLevel
@@ -521,7 +522,9 @@ private fun DisplaySection(app: Kuai) {
     val context = LocalContext.current
     val appearance by app.appearance.collectAsState()
     val keepOn by app.keepOn.collectAsState()
+    val show by app.sessionShow.collectAsState()
     var picking by remember { mutableStateOf(false) }
+    var pickingShow by remember { mutableStateOf(false) }
     var font by remember { mutableStateOf(app.termFont) }
     SectionLabel(stringResource(R.string.display_section))
     Group {
@@ -554,6 +557,8 @@ private fun DisplaySection(app: Kuai) {
             StepButton("+", stringResource(R.string.larger), enabled = font < Kuai.TERM_FONT_MAX) { step(1f) }
         }
         RowLine()
+        ValueRow(stringResource(R.string.session_show), showName(show), sub = stringResource(R.string.session_show_sub)) { pickingShow = true }
+        RowLine()
         SwitchRow(stringResource(R.string.keep_screen_on), keepOn, sub = stringResource(R.string.keep_screen_on_sub)) { app.setKeepOn(it) }
     }
     if (picking) {
@@ -562,6 +567,16 @@ private fun DisplaySection(app: Kuai) {
                 PickLine(appearanceName(choice), on = appearance == choice) {
                     picking = false
                     app.setAppearance(choice)
+                }
+            }
+        }
+    }
+    if (pickingShow) {
+        PickSheet(stringResource(R.string.session_show), onDismiss = { pickingShow = false }) {
+            SessionShow.entries.forEach { choice ->
+                PickLine(showName(choice), on = show == choice) {
+                    pickingShow = false
+                    app.setSessionShow(choice)
                 }
             }
         }
@@ -583,6 +598,14 @@ private fun StepButton(text: String, label: String, enabled: Boolean, onClick: (
         Text(text, color = if (enabled) p.fg else p.mute.copy(alpha = 0.5f), fontSize = 20.sp)
     }
 }
+
+@Composable
+private fun showName(value: SessionShow): String = stringResource(
+    when (value) {
+        SessionShow.TERMINAL -> R.string.kind_term
+        SessionShow.CHAT -> R.string.kind_chat
+    },
+)
 
 @Composable
 private fun appearanceName(value: Appearance): String = stringResource(

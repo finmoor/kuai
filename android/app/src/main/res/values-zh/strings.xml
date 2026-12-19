@@ -323,6 +323,10 @@
     <string name="follow_system">跟随系统</string>
     <string name="appearance_light">浅色</string>
     <string name="appearance_dark">深色</string>
+    <string name="session_show">AI 会话默认显示</string>
+    <string name="session_show_sub">终端中的 AI 程序关联了对话时生效，可在会话顶栏切换</string>
+    <string name="switch_to_terminal">切换到终端</string>
+    <string name="switch_to_chat">切换到对话</string>
     <string name="language">语言</string>
     <string name="term_font_size">终端字号</string>
     <string name="smaller">减小</string>

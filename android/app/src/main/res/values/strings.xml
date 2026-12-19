@@ -324,6 +324,10 @@
     <string name="follow_system">System default</string>
     <string name="appearance_light">Light</string>
     <string name="appearance_dark">Dark</string>
+    <string name="session_show">Show AI sessions as</string>
+    <string name="session_show_sub">Applies when an AI program in a terminal has a linked chat. Switch in the session\'s top bar.</string>
+    <string name="switch_to_terminal">Switch to terminal</string>
+    <string name="switch_to_chat">Switch to chat</string>
     <string name="language">Language</string>
     <string name="term_font_size">Terminal font size</string>
     <string name="smaller">Smaller</string>
