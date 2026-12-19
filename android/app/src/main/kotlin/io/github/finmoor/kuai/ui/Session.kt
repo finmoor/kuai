@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,7 +36,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.SessionShow
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.front.SessionGroup
@@ -66,6 +69,9 @@ fun SessionScreen(
     // 会话中打开文件、网址：对话里的链接、终端里长按都经它，打开的页叠在会话上（会话照常连着）
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val show by (context.applicationContext as Kuai).sessionShow.collectAsState()
+    // 这次打开期间切到了哪种（null 是没切过）
+    var picked by remember(host.id, id) { mutableStateOf<Boolean?>(null) }
     val nav = remember(host.id, id) { FileNav(core, host.id, host.name, id, scope, context) }
     val links = remember(nav) { object : UriHandler { override fun openUri(uri: String) = nav.openLink(uri) } }
     // 主机的 kuaid 列得出会话中的文件时才有顶栏「文件」；列表刷新时再看一次（连上以后）
@@ -73,9 +79,12 @@ fun SessionScreen(
     CompositionLocalProvider(LocalFileNav provides nav, LocalUriHandler provides links) {
         Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().background(kuai.bg).statusBarsPadding()) {
-                Header(found, host.name, onBack, if (canFiles) ({ files = true }) else null) { menu = true }
+                // 终端中的 AI 程序关联了对话：终端、对话能切换，没切过照设置
+                val talk = found?.row?.talk == true
+                val asTalk = talk && (picked ?: (show == SessionShow.CHAT))
+                Header(found, host.name, onBack, if (canFiles) ({ files = true }) else null, if (talk) asTalk else null, { picked = !asTalk }) { menu = true }
                 // 对话会话的编号以 a 开头（终端是 t），列表还没到时也分得出
-                if (found?.row?.chat ?: id.startsWith("a")) ChatBody(core, host.id, id, found?.row?.tool) else TerminalBody(core, host.id, id)
+                if (asTalk || (found?.row?.chat ?: id.startsWith("a"))) ChatBody(core, host.id, id, found?.row?.tool) else TerminalBody(core, host.id, id)
             }
             nav.pages.lastOrNull()?.let { FilePageHost(nav, it) }
         }
@@ -105,7 +114,16 @@ fun SessionScreen(
 
 /** 顶栏。横屏时矮一些、名字和「仓库 · 主机」排在一行，输入法弹出着时收起。 */
 @Composable
-private fun Header(found: Found?, hostName: String, onBack: () -> Unit, onFiles: (() -> Unit)?, onMenu: () -> Unit) {
+private fun Header(
+    found: Found?,
+    hostName: String,
+    onBack: () -> Unit,
+    onFiles: (() -> Unit)?,
+    // 能在终端、对话之间切换时：现在显示的是不是对话
+    talk: Boolean?,
+    onTalk: () -> Unit,
+    onMenu: () -> Unit,
+) {
     if (headerHidden()) return
     val p = kuai
     val back = stringResource(R.string.back)
@@ -162,6 +180,11 @@ private fun Header(found: Found?, hostName: String, onBack: () -> Unit, onFiles:
         } else {
             // 列表还没到：先只写主机，「⋯」照常能用
             Text(hostName, color = p.mute, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        }
+        when (talk) {
+            true -> BarButton(R.drawable.ic_terminal, stringResource(R.string.switch_to_terminal), onClick = onTalk)
+            false -> BarButton(R.drawable.ic_message_square, stringResource(R.string.switch_to_chat), onClick = onTalk)
+            null -> {}
         }
         if (onFiles != null) BarButton(R.drawable.ic_files, stringResource(R.string.files_and_links), onClick = onFiles)
         val more = stringResource(R.string.more)

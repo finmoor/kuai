@@ -111,6 +111,9 @@ class Kuai : Application() {
     /** 外观：跟随系统、浅色、深色（设置 → 显示），记在设置里。 */
     val appearance = MutableStateFlow(Appearance.DARK)
 
+    /** 设置 → 显示：终端中的 AI 程序关联了对话时，打开会话先显示哪种 */
+    val sessionShow = MutableStateFlow(SessionShow.CHAT)
+
     /** 设置 → 显示：保持亮屏（查看运行中的会话时） */
     val keepOn = MutableStateFlow(true)
 
@@ -172,6 +175,7 @@ class Kuai : Application() {
         current.value = ui.getString("host", null)
         termFont = ui.getFloat("term_font", TERM_FONT)
         appearance.value = Appearance.entries.firstOrNull { it.key == ui.getString("appearance", null) } ?: Appearance.DARK
+        sessionShow.value = SessionShow.entries.firstOrNull { it.key == ui.getString("session_show", null) } ?: SessionShow.CHAT
         keepOn.value = ui.getBoolean("keep_on", true)
         lockOn.value = ui.getBoolean("lock", false)
         lockAfter.value = ui.getInt("lock_after", LOCK_AFTER).takeIf { it in LOCK_AFTER_CHOICES } ?: LOCK_AFTER
@@ -240,6 +244,11 @@ class Kuai : Application() {
         getSharedPreferences("ui", MODE_PRIVATE).edit().putString("appearance", value.key).apply()
     }
 
+    fun setSessionShow(value: SessionShow) {
+        sessionShow.value = value
+        getSharedPreferences("ui", MODE_PRIVATE).edit().putString("session_show", value.key).apply()
+    }
+
     fun setKeepOn(on: Boolean) {
         keepOn.value = on
         getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("keep_on", on).apply()
@@ -296,3 +305,6 @@ class Kuai : Application() {
 
 /** 外观（设置 → 显示）。`key` 是记在设置里的。 */
 enum class Appearance(val key: String) { AUTO("auto"), LIGHT("light"), DARK("dark") }
+
+/** AI 会话默认显示（设置 → 显示）。`key` 是记在设置里的。 */
+enum class SessionShow(val key: String) { TERMINAL("terminal"), CHAT("chat") }
