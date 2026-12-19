@@ -79,6 +79,8 @@ function savedLook(): Look {
 
 /** 「提交列表仅显示此项」：哪个仓库、完整的引用名、显示的名字；不在仓库页、换了仓库不作数 */
 export const onlyRef = signal<{ repo: string; full: string; name: string } | null>(null);
+/** 提交历史里选着的提交（顶栏「新建分支…」从它建，同电脑版 new_branch_dialog）；不在历史页是 null。 */
+export const historyPick = signal<{ repo: string; id: string; subject: string } | null>(null);
 const hiddenTick = signal(0);
 
 function hiddenKey(repo: string): string {
@@ -212,7 +214,6 @@ export function commitMenu(row: Pick<LogRow, "id" | "short" | "subject" | "paren
   const locals = (row.refs ?? []).filter((label) => label.kind === "local");
   const items: MenuEntry[] = locals.map((label) => ({
     text: tf("切换到 {branch}", { branch: label.name }),
-    icon: "check",
     run: () => void checkoutBranch(label.name),
   }));
   const isHead = head.value?.head === row.id;
@@ -220,13 +221,13 @@ export function commitMenu(row: Pick<LogRow, "id" | "short" | "subject" | "paren
   items.push(
     { text: t("检出此提交（分离 HEAD）"), icon: locals.length ? undefined : "check", run: () => void checkoutCommit(row.id) },
     { sep: true },
-    { text: t("在此新建分支…"), icon: "branch", run: () => void newBranch(row.id, row.subject) },
-    { text: t("在此新建标签…"), icon: "tag", run: () => void newTag(row.id, row.subject) },
+    { text: t("在此新建分支…"), run: () => void newBranch(row.id, row.subject) },
+    { text: t("在此新建标签…"), run: () => void newTag(row.id, row.subject) },
     { sep: true },
   );
   if (!isHead) items.push({ text: tf("挑拣到 {cur}（cherry-pick）", { cur }), run: () => void cherryPick([row.id], merge) });
   items.push(
-    { text: t("还原此提交（revert）"), icon: "undo", run: () => void revert([row.id], merge) },
+    { text: t("还原此提交（revert）"), run: () => void revert([row.id], merge) },
     {
       text: tf("将 {cur} 重置到此提交", { cur }),
       children: [
@@ -238,7 +239,7 @@ export function commitMenu(row: Pick<LogRow, "id" | "short" | "subject" | "paren
               { text: t("保留改动，不暂存（mixed）…"), run: () => void reset(row.id, "mixed") } as MenuEntry,
             ]),
         { sep: true },
-        { text: t("丢弃所有改动（hard）…"), danger: true, run: () => void reset(row.id, "hard") },
+        { text: t("丢弃所有改动（hard）…"), run: () => void reset(row.id, "hard") },
       ],
     },
   );
@@ -259,7 +260,7 @@ export function commitMenu(row: Pick<LogRow, "id" | "short" | "subject" | "paren
         { text: t("拆分…"), run: () => curateOne(row.id, "split") },
         { sep: true },
         { text: t("并入上一个提交…"), run: () => curateOne(row.id, "fixup") },
-        { text: t("丢弃此提交…"), danger: true, run: () => curateOne(row.id, "drop") },
+        { text: t("丢弃此提交…"), run: () => curateOne(row.id, "drop") },
       ],
     });
   }
@@ -269,7 +270,7 @@ export function commitMenu(row: Pick<LogRow, "id" | "short" | "subject" | "paren
     { sep: true },
     ...(isHead ? compare.slice(1) : compare),
     { sep: true },
-    { text: t("复制哈希"), icon: "copy", run: () => void navigator.clipboard?.writeText(row.id) },
+    { text: t("复制哈希"), run: () => void navigator.clipboard?.writeText(row.id) },
     { text: t("复制说明"), run: () => void navigator.clipboard?.writeText(row.subject) },
     ...patchItems({ kind: "commits", ids: [row.id] }),
     ...(web.length > 0 ? [{ sep: true } as MenuEntry, ...web] : []),
@@ -333,7 +334,7 @@ function multiItems(path: string, picked: LogRow[], clear: () => void): MenuEntr
     { text: tf("还原 {count} 个提交…", { count }), run: () => void revertMany(picked, clear) },
     { text: tf("压缩 {count} 个提交为一个…", { count }), disabled: !squashOf(picked).base, run: () => squashMany(picked) },
     { sep: true },
-    { text: t("复制哈希"), icon: "copy", run: () => void navigator.clipboard?.writeText(ids.join("\n")) },
+    { text: t("复制哈希"), run: () => void navigator.clipboard?.writeText(ids.join("\n")) },
     ...patchItems({ kind: "commits", ids }),
   );
   return items;
@@ -398,7 +399,7 @@ function MultiPanel(props: { path: string; picked: LogRow[]; clear: () => void }
 }
 
 function stashRowMenu(row: LogRow): MenuEntry[] {
-  return [{ text: t("复制哈希"), icon: "copy", run: () => void navigator.clipboard?.writeText(row.id) }];
+  return [{ text: t("复制哈希"), run: () => void navigator.clipboard?.writeText(row.id) }];
 }
 
 /** 所有提交；`file` 给了是文件历史（只列改了它的提交）。 */
@@ -684,6 +685,10 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
           ? tf("前 {n} 个提交 · 正在加载…", { n: rows.length })
           : tf("前 {n} 个提交", { n: rows.length });
   const row = rows[selected];
+  useEffect(() => {
+    historyPick.value = row && !row.stash && !file ? { repo: path, id: row.id, subject: row.subject } : null;
+    return () => void (historyPick.value = null);
+  }, [row?.id, path, file]);
   /** 详情里看的：列表里选中的提交；列表没列贮藏时，从左栏点的贮藏（同电脑版 show_object） */
   const shown: DetailRow | undefined = row ?? stashShown(props.commit);
   const multiSet = new Set(multi.length >= 2 ? multi : []);
@@ -1021,7 +1026,7 @@ interface Commit {
 export function commitFileMenu(path: string, id: string, parent: string | undefined, file: Changed): MenuEntry[] {
   const deleted = file.status === "deleted";
   return [
-    { text: t("文件历史"), icon: "clock", run: () => go(fileHistoryUrl(path, file.path)) },
+    { text: t("文件历史"), run: () => go(fileHistoryUrl(path, file.path)) },
     {
       text: deleted ? t("逐行追溯删除前的版本") : t("逐行追溯此版本"),
       disabled: deleted && !parent,
@@ -1031,7 +1036,7 @@ export function commitFileMenu(path: string, id: string, parent: string | undefi
     ...(deleted ? [] : [{ text: t("恢复到此提交中的版本…"), run: () => void restoreFile(path, file.path, id, false) } as MenuEntry]),
     { text: t("恢复到此提交之前的版本…"), run: () => void restoreFile(path, file.path, id, true) },
     { sep: true },
-    { text: t("复制路径"), icon: "copy", run: () => void navigator.clipboard?.writeText(file.path) },
+    { text: t("复制路径"), run: () => void navigator.clipboard?.writeText(file.path) },
     // 提交详情里的文件：`$sha` 是正在看的那个提交
     ...customItems("file", { sha: id, file: file.path }),
   ];

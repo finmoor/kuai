@@ -488,7 +488,7 @@ export async function newBranch(start?: string, subject?: string, options: { nam
   const got = await form({
     title: t("新建分支"),
     body: start
-      ? tf("起点：{id} {subject}", { id: start.length === 40 ? start.slice(0, 7) : start, subject: subject ?? "" })
+      ? tf("起点：{id} {subject}", { id: start.slice(0, 8), subject: subject ?? "" })
       : t("起点：当前 HEAD"),
     fields: [
       { name: "name", placeholder: t("分支名称，例如 feature/login"), value: options.name ?? "", mono: true },
@@ -501,10 +501,13 @@ export async function newBranch(start?: string, subject?: string, options: { nam
   const name = String(got.name);
   const params: Record<string, unknown> = { name, ...(start ? { start } : {}) };
   if (got.checkout === true) {
-    const stash = await withLocalChanges(tf("切换到 {branch}", { branch: name }), t("保留改动并切换"));
-    if (stash === null) return;
+    // 从别的提交新建并切换：工作区要换内容，有改动时先问；从当前 HEAD 新建不用问，改动原样留着（同电脑版）
+    if (start) {
+      const stash = await withLocalChanges(tf("切换到 {branch}", { branch: name }), t("保留改动并切换"));
+      if (stash === null) return;
+      if (stash) params.stash = true;
+    }
     params.checkout = true;
-    if (stash) params.stash = true;
   }
   await switchTo(t("新建分支"), "repo.branch.create", params);
 }

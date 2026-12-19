@@ -49,7 +49,7 @@ import { FileList, fileTree, setFileTree, treeIndent } from "./GitTree";
 import { WsNote } from "./GitFileDiff";
 import { connection, generation, go, keyed, narrow, type Call } from "./state";
 import { encodePath } from "./gitHistory";
-import { applyFromClipboard, dropPatch, patchItems, pickPatchFile, type PatchSource } from "./gitPatch";
+import { applyFromClipboard, copyPatch, dropPatch, exportPatch, patchItems, pickPatchFile, type PatchSource } from "./gitPatch";
 import { confirm, form, Item, menu, Popup, Sash, say, useSize, type MenuEntry } from "./ui";
 
 // ---------- 文件列表 ----------
@@ -177,6 +177,24 @@ function entrySource(area: Area, picked: string[]): PatchSource {
 }
 
 /** 改动文件的右键菜单，最下面是这个文件的自定义命令（选了几个的没有）。 */
+/** 改动列表上方「⋯」（同电脑版 patch_io.rs `patch_menu`）：应用补丁，再导出、复制未暂存和已暂存的改动。 */
+function patchMenu(list: { unstaged: FileRow[]; unstaged_total: number; staged_total: number } | null): MenuEntry[] {
+  const unstaged: PatchSource | null =
+    (list?.unstaged_total ?? 0) > 0
+      ? { kind: "unstaged", untracked: (list?.unstaged ?? []).filter((one) => one.kind === "untracked").map((one) => one.path) }
+      : null;
+  const staged = (list?.staged_total ?? 0) > 0;
+  return [
+    { text: t("应用补丁…"), run: pickPatchFile },
+    { text: t("从剪贴板应用补丁"), run: () => void applyFromClipboard() },
+    { sep: true },
+    { text: t("导出未暂存的改动为补丁…"), disabled: !unstaged, run: () => void exportPatch(unstaged!) },
+    { text: t("复制未暂存的改动为补丁"), disabled: !unstaged, run: () => void copyPatch(unstaged!) },
+    { text: t("导出已暂存的改动为补丁…"), disabled: !staged, run: () => void exportPatch({ kind: "staged" }) },
+    { text: t("复制已暂存的改动为补丁"), disabled: !staged, run: () => void copyPatch({ kind: "staged" }) },
+  ];
+}
+
 function rowMenu(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
   const custom = picked.length > 1 || row.kind === "deleted" ? [] : customItems("file", { file: row.path });
   return [...rowItems(row, area, picked), ...custom];
@@ -185,17 +203,17 @@ function rowMenu(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
 function rowItems(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
   const many = picked.length > 1;
   const patch: MenuEntry[] = row.kind === "conflicted" ? [] : [{ sep: true }, ...patchItems(entrySource(area, picked))];
-  const copy: MenuEntry = { text: t("复制路径"), icon: "copy", run: () => void navigator.clipboard?.writeText(row.path) };
+  const copy: MenuEntry = { text: t("复制路径"), run: () => void navigator.clipboard?.writeText(row.path) };
   // 删掉的、子模块没有文件可开
   const files: MenuEntry[] =
     row.kind === "deleted" || row.submodule
       ? []
-      : [{ text: t("在文件页中打开"), icon: "files", run: () => openInFiles(repoPath.value, row.path) }];
+      : [{ text: t("在文件页中打开"), run: () => openInFiles(repoPath.value, row.path) }];
   if (area === "staged") {
     return [
       many
-        ? { text: tf("取消暂存 {count} 个文件", { count: picked.length }), icon: "min", run: () => void unstage(picked) }
-        : { text: t("取消暂存"), icon: "min", run: () => void unstage([row.path]) },
+        ? { text: tf("取消暂存 {count} 个文件", { count: picked.length }), run: () => void unstage(picked) }
+        : { text: t("取消暂存"), run: () => void unstage([row.path]) },
       { sep: true },
       ...(many ? [] : files),
       copy,
@@ -204,13 +222,11 @@ function rowItems(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
   }
   if (many) {
     return [
-      { text: tf("暂存 {count} 个文件", { count: picked.length }), icon: "plus", run: () => void stage(picked) },
-      { text: tf("贮藏 {count} 个文件…", { count: picked.length }), icon: "archive", run: () => void stashPush(picked) },
+      { text: tf("暂存 {count} 个文件", { count: picked.length }), run: () => void stage(picked) },
+      { text: tf("贮藏 {count} 个文件…", { count: picked.length }), run: () => void stashPush(picked) },
       { sep: true },
       {
         text: tf("丢弃 {count} 个文件的改动…", { count: picked.length }),
-        icon: "trash",
-        danger: true,
         run: () => void discard(picked),
       },
       ...patch,
@@ -223,15 +239,15 @@ function rowItems(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
       { sep: true },
       { text: tf("整个文件采用{ours}（ours）…", { ours }), run: () => void conflictTake(row.path, "ours") },
       { text: tf("整个文件采用{theirs}（theirs）…", { theirs }), run: () => void conflictTake(row.path, "theirs") },
-      { text: t("标记为已解决"), icon: "check", run: () => void resolve(row.path) },
+      { text: t("标记为已解决"), run: () => void resolve(row.path) },
       { sep: true },
       ...files,
       copy,
     ];
   }
   const items: MenuEntry[] = [
-    { text: t("暂存"), icon: "plus", run: () => void stage([row.path]) },
-    { text: tf("贮藏 {count} 个文件…", { count: 1 }), icon: "archive", run: () => void stashPush([row.path]) },
+    { text: t("暂存"), run: () => void stage([row.path]) },
+    { text: tf("贮藏 {count} 个文件…", { count: 1 }), run: () => void stashPush([row.path]) },
   ];
   if (row.kind === "untracked") {
     items.push({
@@ -244,7 +260,7 @@ function rowItems(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
   }
   items.push(
     { sep: true },
-    { text: t("丢弃改动…"), icon: "trash", danger: true, run: () => void discard([row.path]) },
+    { text: t("丢弃改动…"), run: () => void discard([row.path]) },
     { sep: true },
     ...files,
     copy,
@@ -1032,19 +1048,19 @@ export function ChangesPane() {
   // 列出来的未暂存文件（藏着的未跟踪文件不算）
   const shownUnstaged = hideUntracked.value ? list.unstaged.filter((row) => row.kind !== "untracked") : list.unstaged;
   return (
-    <div class={`gmain ${pick ? "has-file" : ""}`}>
-      <div
-        class="gcol"
-        style={small ? undefined : { width: `${listW}px` }}
-        onDragOver={(event) => {
-          if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
-        }}
-        onDrop={(event) => {
-          if (!event.dataTransfer?.files.length) return;
-          event.preventDefault();
-          dropPatch(event.dataTransfer.files);
-        }}
-      >
+    <div
+      class={`gmain ${pick ? "has-file" : ""}`}
+      // 补丁拖到整个「本地修改」上都算（同电脑版 drop_patch）
+      onDragOver={(event) => {
+        if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+      }}
+      onDrop={(event) => {
+        if (!event.dataTransfer?.files.length) return;
+        event.preventDefault();
+        dropPatch(event.dataTransfer.files);
+      }}
+    >
+      <div class="gcol" style={small ? undefined : { width: `${listW}px` }}>
         <div class="gsearch">
           <label class="f">
             <Icon name="search" />
@@ -1083,10 +1099,7 @@ export function ChangesPane() {
             class="ib"
             title={t("更多")}
             onClick={(event) =>
-              menu(event.currentTarget, [
-                { text: t("应用补丁…"), run: pickPatchFile },
-                { text: t("从剪贴板应用补丁"), run: () => void applyFromClipboard() },
-              ])
+              menu(event.currentTarget, patchMenu(list))
             }
           >
             <Icon name="more" />

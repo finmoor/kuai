@@ -141,15 +141,15 @@ function upHere(dir: string): void {
 
 function rootMenu(repo: string): MenuEntry[] {
   return [
-    { text: t("新建文件…"), icon: "filePlus", run: () => void newFile("") },
-    { text: t("新建文件夹…"), icon: "folder", run: () => void newDir("") },
-    { text: t("上传文件…"), icon: "ul", run: () => upHere("") },
+    { text: t("新建文件…"), run: () => void newFile("") },
+    { text: t("新建文件夹…"), run: () => void newDir("") },
+    { text: t("上传文件…"), run: () => upHere("") },
     { sep: true },
     { text: t("显示已忽略的文件"), on: showIgnored.value, run: toggleIgnored },
     { text: t("全部折叠"), run: collapseAll },
-    { text: t("刷新"), icon: "refresh", run: () => refresh(true) },
+    { text: t("刷新"), run: () => refresh(true) },
     { sep: true },
-    { text: t("新建会话"), icon: "term", run: () => newSession(repo, "") },
+    { text: t("新建会话"), run: () => newSession(repo, "") },
   ];
 }
 
@@ -157,32 +157,32 @@ function rowMenu(repo: string, row: { path: string; dir: boolean }): MenuEntry[]
   const { path } = row;
   const tail: MenuEntry[] = [
     { sep: true },
-    { text: t("复制路径"), icon: "copy", run: () => copy(fullPath(repo, path)) },
+    { text: t("复制路径"), run: () => copy(fullPath(repo, path)) },
     { text: t("复制相对路径"), run: () => copy(path) },
     { sep: true },
-    { text: t("重命名…"), icon: "pen", run: () => void rename(path) },
-    { text: t("删除…"), icon: "trash", danger: true, run: () => void remove(path, row.dir) },
+    { text: t("重命名…"), run: () => void rename(path) },
+    { text: t("删除…"), run: () => void remove(path, row.dir) },
   ];
   if (row.dir) {
     const isPinned = pinned().includes(path);
     return [
-      { text: t("新建文件…"), icon: "filePlus", run: () => void newFile(path) },
-      { text: t("新建文件夹…"), icon: "folder", run: () => void newDir(path) },
-      { text: t("新建会话"), icon: "term", run: () => newSession(repo, path) },
+      { text: t("新建文件…"), run: () => void newFile(path) },
+      { text: t("新建文件夹…"), run: () => void newDir(path) },
+      { text: t("新建会话"), run: () => newSession(repo, path) },
       { sep: true },
-      { text: t("上传文件…"), icon: "ul", run: () => upHere(path) },
-      { text: t("下载（打包为 zip）"), icon: "dl", run: () => void downloadDir(path) },
+      { text: t("上传文件…"), run: () => upHere(path) },
+      { text: t("下载（打包为 zip）"), run: () => void downloadDir(path) },
       { sep: true },
-      { text: isPinned ? t("取消固定") : t("固定"), icon: "pin", run: () => togglePin(path) },
+      { text: isPinned ? t("取消固定") : t("固定"), run: () => togglePin(path) },
       ...tail,
     ];
   }
   const items: MenuEntry[] = [
-    { text: t("打开"), icon: "file", run: () => openFile(path, true) },
-    { text: t("下载"), icon: "dl", run: () => void download(path) },
+    { text: t("打开"), run: () => openFile(path, true) },
+    { text: t("下载"), run: () => void download(path) },
   ];
   if (marks.value.files[path]) {
-    items.push({ text: t("在「本地修改」中查看改动"), icon: "branch", run: () => showChanges(repo, path) });
+    items.push({ text: t("在「本地修改」中查看改动"), run: () => showChanges(repo, path) });
   }
   return [...items, ...tail];
 }
@@ -539,12 +539,12 @@ function DocHead(props: { doc?: Doc; repo: string }) {
   const more = (): MenuEntry[] =>
     doc
       ? [
-          ...(text ? ([{ text: t("查找"), icon: "search", run: () => findInFile(doc) }, { text: t("在目录树中显示"), run: () => reveal(doc.path) }, { sep: true }] as MenuEntry[]) : []),
-          { text: t("复制路径"), icon: "copy", run: () => copy(fullPath(repo, doc.path)) },
+          ...(text ? ([{ text: t("查找"), run: () => findInFile(doc) }, { text: t("在目录树中显示"), run: () => reveal(doc.path) }, { sep: true }] as MenuEntry[]) : []),
+          { text: t("复制路径"), run: () => copy(fullPath(repo, doc.path)) },
           { text: t("复制相对路径"), run: () => copy(doc.path) },
           { sep: true },
-          { text: t("重命名…"), icon: "pen", run: () => void rename(doc.path) },
-          { text: t("删除…"), icon: "trash", danger: true, run: () => void remove(doc.path, false) },
+          { text: t("重命名…"), run: () => void rename(doc.path) },
+          { text: t("删除…"), run: () => void remove(doc.path, false) },
         ]
       : [];
   return (

@@ -232,14 +232,14 @@ export function WorktreesPane(props: { repo: string }) {
       enterChild(repo, tree.dir, "worktree");
     };
     const items = (): MenuEntry[] => {
-      const copy: MenuEntry = { text: t("复制路径"), icon: "copy", run: () => void navigator.clipboard?.writeText(tree.dir) };
+      const copy: MenuEntry = { text: t("复制路径"), run: () => void navigator.clipboard?.writeText(tree.dir) };
       if (gone) return [{ text: t("移除记录…"), run: () => void pruneTrees() }, { sep: true }, copy];
       const out: MenuEntry[] = [];
       if (!tree.here) out.push({ text: t("进入此工作树"), run: enter });
       out.push(
         { text: t("在此新建终端"), head: true },
         ...termMenu(tree.dir, tree.name).map((item) => ("sep" in item || item.head ? item : { ...item, sub: true })),
-        { text: t("在文件页中打开"), icon: "files", run: () => openInFiles(tree.dir, "", { dir: true }) },
+        { text: t("在文件页中打开"), run: () => openInFiles(tree.dir, "", { dir: true }) },
         { sep: true },
         copy,
       );
@@ -249,8 +249,6 @@ export function WorktreesPane(props: { repo: string }) {
         { text: tree.locked !== undefined ? t("解除锁定") : t("锁定"), run: () => void lockTree(tree, tree.locked === undefined) },
         {
           text: t("移除…"),
-          icon: "trash",
-          danger: true,
           run: () => {
             const why = removeBlock(tree);
             if (why) fail(why);
@@ -538,9 +536,9 @@ export function SubreposPane(props: { repo: string }) {
         { text: t("进入此仓库"), run: enter },
         { text: t("在此新建终端"), head: true },
         ...termMenu(full, leaf(relative)).map((item) => ("sep" in item || item.head ? item : { ...item, sub: true })),
-        { text: t("在文件页中打开"), icon: "files", run: () => openInFiles(full, "", { dir: true }) },
+        { text: t("在文件页中打开"), run: () => openInFiles(full, "", { dir: true }) },
         { sep: true },
-        { text: t("复制路径"), icon: "copy", run: () => void navigator.clipboard?.writeText(full) },
+        { text: t("复制路径"), run: () => void navigator.clipboard?.writeText(full) },
       ],
     };
   });

@@ -420,9 +420,10 @@ export interface RepoStatus {
 export const statuses = signal<Record<string, RepoStatus>>({});
 
 /** 读各仓库的头部。打开着的那个用订阅的，不靠这个。 */
-export async function loadStatuses(): Promise<void> {
+export async function loadStatuses(extra: string[] = []): Promise<void> {
   const live = connection();
-  const list = repos.value.map((item) => item.path);
+  // `extra`：找到的子仓库（标签上的改动点也算它们的，同电脑版 Brief::sub_changes）
+  const list = [...repos.value.map((item) => item.path), ...extra.filter((path) => !repos.value.some((item) => item.path === path))];
   if (!live || list.length === 0) return;
   try {
     const got = await live.call<{ items: { repo: string; head?: HeadView; error?: string }[] }>("repo.status", {

@@ -171,11 +171,10 @@ function TreeFile(props: { path: string; depth: number; on: boolean; onPick: (pa
       onClick={() => props.onPick(props.path)}
       onContextMenu={(event) =>
         menu(event, [
-          { text: t("另存此版本…"), icon: "dl", run: props.onSave },
+          { text: t("另存此版本…"), run: props.onSave },
           { sep: true },
           {
             text: t("复制路径"),
-            icon: "copy",
             run: () => void navigator.clipboard?.writeText(props.path),
           },
         ])
