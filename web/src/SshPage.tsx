@@ -416,6 +416,7 @@ function HostsPage() {
         {!narrow.value && addButton}
       </div>
       <div class="sspage">
+        <HostGhost />
         <div class="shosts">
           {!narrow.value && <ListHead view={view} count={all.length} searching={searching} />}
           <div class="slist">
@@ -585,9 +586,14 @@ function Card(props: { host: S.HostCard; on: boolean }) {
       draggable
       onDragStart={(event) => {
         event.dataTransfer?.setData("text/x-kuai-host", host.id);
-        dragHost.value = host.name;
+        // 拖影自己画（浏览器的拖影改不了字）：停在分组上写「移到 …」（同电脑版 `DraggedHost`）
+        event.dataTransfer?.setDragImage(BLANK, 0, 0);
+        dragHost.value = { name: host.name, color: host.color, x: event.clientX, y: event.clientY };
       }}
-      onDragEnd={() => (dragHost.value = null)}
+      onDragEnd={() => {
+        dragHost.value = null;
+        dropName.value = null;
+      }}
       onClick={click}
       onDblClick={twice}
       onContextMenu={(event) => menu(event, hostMenu(host.id, listed))}
@@ -629,8 +635,35 @@ function RouteTag(props: { text: string; pinned: boolean; tip: string }) {
   );
 }
 
-/** 拖着的主机名：分组树上写「移到 {group}」 */
-const dragHost = signal<string | null>(null);
+/** 拖着的主机：名字、颜色、鼠标在哪 */
+const dragHost = signal<{ name: string; color: string; x: number; y: number } | null>(null);
+/** 拖到了哪个分组上（拖影上写「移到 …」） */
+const dropName = signal<string | null>(null);
+const BLANK = new Image();
+BLANK.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+// 拖着主机时拖影跟着鼠标
+window.addEventListener(
+  "dragover",
+  (event) => {
+    const now = dragHost.value;
+    if (now && (now.x !== event.clientX || now.y !== event.clientY)) dragHost.value = { ...now, x: event.clientX, y: event.clientY };
+  },
+  true,
+);
+
+/** 拖着的主机卡片（同电脑版 `DraggedHost`）：主机块、名字，停在分组上多一句「移到 …」。 */
+function HostGhost() {
+  const now = dragHost.value;
+  if (!now || (now.x === 0 && now.y === 0)) return null;
+  return (
+    <div class="hghost" style={{ left: `${now.x + 8}px`, top: `${now.y + 12}px` }}>
+      <Chip color={now.color} size={20} />
+      <b>{now.name}</b>
+      {dropName.value !== null && <span>{tf("移到 {group}", { group: dropName.value })}</span>}
+    </div>
+  );
+}
 
 /** 左边的分组树（同电脑版 `render_tree`）：全部、最近、各分组、未分组。主机拖到分组上是移过去。 */
 function GroupTree(props: { view: S.HostsView }) {
@@ -638,17 +671,22 @@ function GroupTree(props: { view: S.HostsView }) {
   // 搜索时不标选中的（同电脑版）
   const scope = S.search.value.trim() !== "" ? null : S.scope.value;
   const [over, setOver] = useState<string | null>(null);
-  const drop = (group: string) => ({
+  const drop = (group: string, name: string) => ({
     onDragOver: (event: DragEvent) => {
       if (!event.dataTransfer?.types.includes("text/x-kuai-host")) return;
       event.preventDefault();
       setOver(group);
+      dropName.value = name;
     },
-    onDragLeave: () => setOver(null),
+    onDragLeave: () => {
+      setOver(null);
+      dropName.value = null;
+    },
     onDrop: (event: DragEvent) => {
       event.preventDefault();
       setOver(null);
       dragHost.value = null;
+      dropName.value = null;
       const id = event.dataTransfer?.getData("text/x-kuai-host");
       if (id) void S.moveHost(id, group);
     },
@@ -673,7 +711,6 @@ function GroupTree(props: { view: S.HostsView }) {
       {count !== undefined && <span class="n">{count}</span>}
     </button>
   );
-  const target = (name: string) => (over !== null && dragHost.value ? <span class="sdrop">{tf("移到 {group}", { group: name })}</span> : null);
   return (
     <div class="sgrp">
       {top("all", "server", t("全部主机"), view.total)}
@@ -699,7 +736,7 @@ function GroupTree(props: { view: S.HostsView }) {
           style={{ paddingLeft: `${6 + row.depth * 16}px` }}
           onClick={() => pick(row.id)}
           onContextMenu={(event) => menu(event, groupMenu(row.id))}
-          {...drop(row.id)}
+          {...drop(row.id, row.name)}
         >
           <span
             class="tfold"
@@ -741,16 +778,14 @@ function GroupTree(props: { view: S.HostsView }) {
               <Icon name="more" />
             </button>
           </span>
-          {over === row.id && target(row.name)}
         </div>
       ))}
       {/* 「未分组」一直在：主机拖到上面是移出分组 */}
-      <div role="button" class={`tr ${scope === "loose" ? "on" : ""} ${over === "" ? "dropon" : ""}`} onClick={() => pick("loose")} {...drop("")}>
+      <div role="button" class={`tr ${scope === "loose" ? "on" : ""} ${over === "" ? "dropon" : ""}`} onClick={() => pick("loose")} {...drop("", t("未分组"))}>
         <span class="tfold" />
         <Icon name="folder" class="sgf" />
         <span class="nm">{t("未分组")}</span>
         <span class="n">{view.loose}</span>
-        {over === "" && target(t("未分组"))}
       </div>
     </div>
   );
