@@ -8,6 +8,7 @@ import { stampCall } from "./chatPrefs";
 import { SessionDetailsButton } from "./SessionDetails";
 import { rowMenu } from "./sessionMenu";
 import { ProgramIcon, weeklyUsed } from "./Shell";
+import { showsTalk, toggleTalk } from "./termPrefs";
 import { fail, menu, reason, type MenuEntry } from "./ui";
 
 /** 仓库名前面的小方块：缩写，颜色照名字定（同电脑版 `repo_chip`，两端一样）。 */
@@ -140,6 +141,11 @@ export function SessionHead(props: { row: SessionRow; children?: ComponentChildr
     <Head group={groupOf(row.id)} title={row.title}>
       <HandoffButton row={row} />
       {props.children}
+      {row.talk && (
+        <button class="ib" title={showsTalk(row.id) ? t("切换到终端") : t("切换到对话")} onClick={() => toggleTalk(row.id)}>
+          <Icon name={showsTalk(row.id) ? "term" : "chat"} />
+        </button>
+      )}
       <SessionDetailsButton />
       <button class="ib" title={t("更多")} onClick={(event) => menu(event.currentTarget, rowMenu(row))}>
         <Icon name="more" />

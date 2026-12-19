@@ -276,6 +276,21 @@ function pages(me: Me): Page[] {
             },
           ],
         },
+        {
+          title: t("AI 会话"),
+          items: [
+            {
+              label: t("AI 会话默认显示"),
+              note: t("终端中的 AI 程序关联了对话时生效，可在会话顶栏切换。"),
+              control: () => (
+                <select class="field sm" value={termPrefs.value.sessionShow} onChange={(event) => setTermPrefs({ sessionShow: event.currentTarget.value === "chat" ? "chat" : "terminal" })}>
+                  <option value="terminal">{t("终端")}</option>
+                  <option value="chat">{t("对话")}</option>
+                </select>
+              ),
+            },
+          ],
+        },
       ],
     },
     { key: "keys", icon: "keyboard", title: t("快捷键"), groups: [], custom: () => <KeysPage /> },
