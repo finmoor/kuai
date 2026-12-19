@@ -188,31 +188,60 @@
 
 /* 终端 */
 .spane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.thead { min-width: 0; }
-.thead .rp, .thead .tt { white-space: nowrap; }
-.thead .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.thead .via { font-size: calc(11.5px * var(--k)); padding: 1px 7px; border-radius: 9px; background: var(--hover); color: var(--mute); white-space: nowrap; }
-.thead .seg { flex: none; }
-.scover { position: absolute; inset: 0; z-index: 3; background: var(--term); display: grid; place-items: start center; overflow: auto; }
-.scover .in { margin-top: 56px; padding: 0 20px 20px; display: flex; flex-direction: column; align-items: center; gap: 16px; color: var(--mute); font-size: calc(13.5px * var(--k)); max-width: 100%; }
-.scover h3 { margin: 0; font-size: calc(16px * var(--k)); color: var(--fg); font-weight: 600; display: flex; align-items: center; gap: 10px; }
-.scover .why { margin: 0; max-width: 560px; font: calc(12.5px * var(--k)) var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; text-align: center; }
+/* 终端顶栏（同电脑版 `render_term_head`）：主机块、主机 / 终端各最宽 240，地址等宽弱色，路径主色小牌 */
+.thead { min-width: 0; gap: 6px; }
+.thead .tcrumb { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: calc(14px * var(--k)); }
+.thead .tcrumb .sq { flex: none; }
+.thead .rp, .thead .tt { flex: none; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thead .tt { font-weight: 500; color: var(--fg); }
+.thead .sub { min-width: 0; margin-left: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: calc(12px * var(--k)) var(--mono); color: var(--dim); }
+.thead .via { flex: none; display: inline-flex; align-items: center; gap: 5px; max-width: 260px; height: 22px; margin-left: 4px; padding: 0 8px; border-radius: 6px; background: color-mix(in srgb, var(--acc) 12%, transparent); color: var(--acc-t); font-size: calc(12px * var(--k)); white-space: nowrap; }
+.thead .via svg { width: 11px; height: 11px; flex: none; }
+.thead .via span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* 「终端｜文件」：容器圆角 9、内留 2，段高 26、圆角 7 */
+.tseg { flex: none; display: inline-flex; gap: 2px; padding: 2px; margin-right: 6px; border-radius: 9px; background: var(--hover); }
+.tseg button { height: 26px; padding: 0 12px; border-radius: 7px; font-size: calc(13px * var(--k)); color: var(--mute); }
+.tseg button:not(.on):hover { color: var(--fg); }
+.tseg button.on { background: var(--seg-on); color: var(--fg); cursor: default; }
+/* 正在连、连不上：盖住画面，内容 680 宽、左对齐，上下居中（同电脑版 `render_overlay`） */
+.scover { position: absolute; inset: 0; z-index: 3; background: var(--term); display: flex; align-items: center; justify-content: center; padding: 0 24px; overflow: auto; }
+.scover .in { width: 680px; max-width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 18px; color: var(--fg); font-size: calc(14px * var(--k)); }
+.scover h3 { margin: 0; font-size: calc(14px * var(--k)); color: var(--fg); font-weight: 600; display: flex; align-items: center; gap: 10px; }
+.scover h3 .spin { border-top-color: var(--acc); }
+.scover h3 .sd.bad { width: 8px; height: 8px; }
+.scover .why { margin: 0; max-width: 560px; font: calc(12.5px * var(--k)) var(--mono); color: var(--mute); white-space: pre-wrap; overflow-wrap: anywhere; }
 .scover .bs { display: flex; gap: 8px; }
+/* 断开、主机没连着：底下一条，画面淡到 55% */
 .slost { position: absolute; left: 0; right: 0; bottom: 0; z-index: 3; display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--side); border-top: 1px solid var(--line); font-size: calc(13px * var(--k)); }
+.slost .sd { width: 8px; height: 8px; background: var(--dim); }
 .slost b { font-weight: 500; flex: none; }
 .slost .why { flex: 1; min-width: 0; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .slost .why.raw { font: calc(12px * var(--k)) var(--mono); }
-.slost .btn { height: 28px; }
-.sgraph { display: flex; flex-direction: column; gap: 10px; font-size: calc(12.5px * var(--k)); }
-.grow { display: flex; align-items: center; gap: 0; flex-wrap: wrap; row-gap: 6px; }
-.grow.dim2 { opacity: .55; }
-.grow .gl { width: 74px; color: var(--mute); flex: none; }
-.grow .nd { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line2); color: var(--fg); background: var(--card); max-width: 150px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.grow .nd svg { width: 13px; height: 13px; color: var(--mute); flex: none; }
-.grow .nd.ok { border-color: var(--ok); } .grow .nd.run { border-color: var(--info); border-style: dashed; } .grow .nd.bad { border-color: var(--del); }
-.grow .wire { width: 30px; height: 1.5px; background: var(--line2); flex: none; }
-.grow .wire.ok { background: var(--ok); } .grow .wire.run { background: var(--info); } .grow .wire.bad { background: var(--del); }
-.grow .gr { margin-left: 12px; color: var(--mute); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slost .btn { height: 24px; padding: 0 8px; font-size: calc(12.5px * var(--k)); }
+.termwrap:has(> .slost) .term { opacity: .55; }
+/* 连接图（同电脑版 route.rs `graph`）：一条路径一行，标签 76、结果 150 */
+.sgraph { width: 100%; display: flex; flex-direction: column; gap: 4px; }
+.grow { width: 100%; min-height: 40px; display: flex; align-items: center; gap: 14px; }
+.grow .gl { width: 76px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(13px * var(--k)); color: var(--fg); }
+.grow .gl.dim { color: var(--dim); }
+.grow .gline { flex: 1; min-width: 0; display: flex; align-items: center; overflow: hidden; }
+.grow .nd { flex: none; display: inline-flex; align-items: center; gap: 5px; max-width: 170px; height: 26px; padding: 0 9px; border-radius: 8px; font-size: calc(12.5px * var(--k)); white-space: nowrap; }
+.grow .nd > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.grow .nd svg { width: 13px; height: 13px; flex: none; }
+.grow .nd.org { background: color-mix(in srgb, var(--acc) 16%, transparent); color: var(--acc-t); }
+.grow .nd.got { background: var(--track); color: var(--fg); }
+.grow .nd.got svg { color: var(--mute); }
+.grow .nd.ahead { border: 1px solid var(--line); color: var(--dim); }
+/* 连线：没试灰虚线，正在连走动的主色虚线，连通绿实线，断了淡红虚线加叉 */
+.grow .wire { position: relative; flex: 1; min-width: 24px; height: 18px; margin: 0 5px; }
+.grow .wire::before { content: ""; position: absolute; left: 0; right: 0; top: 8px; height: 2px; background: repeating-linear-gradient(90deg, var(--line2) 0 4px, transparent 4px 8px); }
+.grow .wire.run::before { background: repeating-linear-gradient(90deg, var(--acc) 0 4px, transparent 4px 8px); animation: wire-run .45s linear infinite; }
+.grow .wire.ok::before { background: var(--ok); }
+.grow .wire.bad::before { background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--del) 60%, transparent) 0 4px, transparent 4px 8px); }
+.grow .wire b { position: absolute; left: 50%; top: 0; width: 18px; height: 18px; margin-left: -9px; border-radius: 50%; background: var(--term); display: grid; place-items: center; color: var(--del); }
+.grow .wire b svg { width: 11px; height: 11px; }
+@keyframes wire-run { from { background-position: 0 0; } to { background-position: 8px 0; } }
+.grow .gr { width: 150px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .grow .gr.bad { color: var(--del); }
 
 /* 两栏文件（同电脑版 files.rs）：两栏、队列之间隔 12；一栏外框圆角 12，顶上 44 高的卡片底，下面列表是页底色 */
@@ -339,7 +368,10 @@
   .trw { flex-wrap: wrap; gap: 6px 12px; padding: 8px 12px; }
   .trw.h { display: none; }
   .trw .c1 { width: auto; flex: 1; }
+  /* 窄屏：标签、结果各占一行，链在中间 */
+  .grow { flex-wrap: wrap; gap: 6px 14px; padding: 4px 0; }
   .grow .gl { width: 100%; }
+  .grow .gr { width: 100%; }
 }
 
 /* 终端右边的详情（同电脑版） */

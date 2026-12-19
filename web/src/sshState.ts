@@ -3,7 +3,7 @@
 import { computed, signal } from "@preact/signals";
 import { ssh_key } from "./core/fr_web";
 import { lang, t, tf } from "./i18n";
-import { askTargets, call, connection, core, go, hostName as currentHost, termSize, tick } from "./state";
+import { askTargets, call, connection, core, go, hostName as currentHost, route, termSize, tick } from "./state";
 import { attempt, confirm, fail, input, reason, say } from "./ui";
 
 // ---------- 核心给的 ----------
@@ -404,6 +404,15 @@ export async function loadSecrets(): Promise<void> {
 
 /** 正在开、列表里还没有的终端：会话名 → 出的错（还在开是 null）。 */
 export const opening = signal<Record<string, string | null>>({});
+/** 正在开的终端的取消（会话名 → 放下这条流、结束已经有的会话） */
+const cancels = new Map<string, () => void>();
+
+/** 「取消」还没进列表的终端：不连了，回主机页。 */
+export function cancelOpening(key: string): void {
+  cancels.get(key)?.();
+  setOpening(key, undefined);
+  go("/ssh", true);
+}
 
 function setOpening(key: string, error: string | null | undefined): void {
   const next = { ...opening.value };
@@ -462,14 +471,20 @@ export function startSsh(host: string, n: number, dir?: string, name?: string, s
   };
   askTargets.set(stream.id, host);
   timer = window.setTimeout(drop, ASK_WAIT);
+  cancels.set(key, () => {
+    drop();
+    if (term) void call("session.close", { id: term }).catch(() => undefined);
+  });
   stream.done.then(
     ({ head }) => {
+      cancels.delete(key);
       const was = dropped;
       drop();
       if (!was) streamEnded(key, term, "", last, (head.result ?? {}) as Exit);
       setOpening(key, undefined);
     },
     (err: unknown) => {
+      cancels.delete(key);
       const was = dropped;
       drop();
       if (!was) setOpening(key, reason(err));
@@ -663,15 +678,20 @@ export async function endTerm(row: TermRow, hostName: string): Promise<void> {
 
 /** 这个终端没了：到同一台的另一个，没有就到别的，都没有回主机页。 */
 export function leave(row: Pick<TermRow, "term" | "host"> & Partial<Pick<TermRow, "number">>): void {
+  // 看着的是别的终端：不跳（同电脑版，只有结束看着的那个才重选）
+  const now = route.value;
+  const here =
+    now.page === "ssh" && (now.view === "term" || now.view === "files") && now.host === row.host && (row.number === undefined || (now.n ?? 1) === row.number);
   // 并排着的：拿出来，转到旁边那个
   if (row.number !== undefined) {
     const beside = unsplit(keyOf(row.host, row.number));
     const at = beside ? rowOf(beside) : null;
     if (at) {
-      go(termPath(at.host, at.number), true);
+      if (here) go(termPath(at.host, at.number), true);
       return;
     }
   }
+  if (!here) return;
   const all = termHosts.value.flatMap((one) => one.terms).filter((other) => other.term !== row.term);
   const next = all.find((other) => other.host === row.host) ?? all[0];
   go(next ? termPath(next.host, next.number) : "/ssh", true);
@@ -693,7 +713,7 @@ export async function toggleRecord(row: TermRow): Promise<void> {
   const was = row.record;
   try {
     await call("term.record", { term: row.term, on: !was });
-    if (was) say({ text: tf("输出已保存到 {path}", { path: was }), info: true });
+    if (was) say({ text: tf("输出已保存到 {path}", { path: was }), info: true, action: { label: t("复制路径"), run: () => void navigator.clipboard?.writeText(was) } });
   } catch (err) {
     fail(tf("无法记录输出：{err}", { err: reason(err) }));
   }
@@ -862,20 +882,22 @@ export async function duplicateHost(id: string): Promise<void> {
 
 /** 「移除主机…」：写明经它连的、开着的终端会怎样。存着的密码、开着的终端由主机一并清掉。 */
 export async function removeHost(id: string): Promise<void> {
-  const store = JSON.parse(core()?.store() ?? "{}") as {
-    hosts?: { id: string; name: string; destination: string; jump?: string }[];
+  const host = core();
+  const store = JSON.parse(host?.store() ?? "{}") as {
+    hosts?: { id: string; name: string; destination: string }[];
   };
-  const host = store.hosts?.find((one) => one.id === id);
-  if (!host) return;
-  const lines = [host.destination];
-  const users = (store.hosts ?? []).filter((one) => one.jump === id).map((one) => one.name);
+  const one = store.hosts?.find((item) => item.id === id);
+  if (!host || !one) return;
+  const lines = [one.destination];
+  // 直接选它当跳板机的、经分组默认值或别的跳板机间接经过它的（同电脑版 `rerouted_without`）
+  const users = JSON.parse(host.ssh_rerouted(id)) as string[];
   if (users.length > 0) {
     lines.push(tf("{names} 经此主机连接，移除后改为直接连接，需重新选择跳板机。\n", { names: users.join(t("、")) }).trim());
   }
   const count = termHosts.value.find((one) => one.id === id)?.terms.length ?? 0;
   if (count > 0) lines.push(tf("将结束 {n} 个终端。", { n: count }));
   const ok = await confirm({
-    title: tf("移除主机 {name}？", { name: host.name }),
+    title: tf("移除主机 {name}？", { name: one.name }),
     body: lines.join("\n"),
     action: t("移除主机"),
     danger: true,
