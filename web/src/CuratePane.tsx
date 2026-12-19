@@ -257,8 +257,8 @@ export function CuratePane(props: { repo: string }) {
     if (narrow.value) {
       items.push(
         { sep: true },
-        { text: t("上移"), icon: "up", disabled: ix === 0, run: () => move(ix, ix - 1) },
-        { text: t("下移"), icon: "down", disabled: ix === count - 1, run: () => move(ix, ix + 2) },
+        { text: t("上移"), disabled: ix === 0, run: () => move(ix, ix - 1) },
+        { text: t("下移"), disabled: ix === count - 1, run: () => move(ix, ix + 2) },
       );
     }
     menu(event.currentTarget as HTMLElement, items);

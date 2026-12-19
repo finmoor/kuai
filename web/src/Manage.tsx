@@ -488,11 +488,11 @@ function ReposSection() {
       const mine = sub.workspaces.map((ws) => ws.id);
       if (mine.length === 0) items.push({ text: t("添加到工作区"), children: addItems(path, mine) });
       else {
-        if (mine.length === 1) items.push({ text: t("打开工作区"), run: () => openGroup(mine[0], path) });
+        if (mine.length === 1) items.push({ text: t("打开工作区"), run: () => openWorkspace(mine[0]) });
         else
           items.push({
             text: t("打开工作区"),
-            children: sub.workspaces.map((ws) => ({ text: ws.name, lead: mark(ws.hue), trail: hostName(), run: () => openGroup(ws.id, path) })),
+            children: sub.workspaces.map((ws) => ({ text: ws.name, lead: mark(ws.hue), trail: hostName(), run: () => openWorkspace(ws.id) })),
           });
         items.push({ text: t("添加到其他工作区"), children: addItems(path, mine) });
       }
@@ -716,11 +716,6 @@ function ReposSection() {
   );
 }
 
-/** 在仓库标签行打开工作区 `id`，看这个仓库（同电脑版「打开工作区」）。 */
-function openGroup(id: string, path: string): void {
-  localStorage.setItem(keyed("kuai.tabs.pick"), id);
-  go(`/git/${encodeURIComponent(slugOf(path))}`);
-}
 
 /** 登录的这台的名单（看「经此主机连接」的、跳板机用）；经别的主机看时另问一次。 */
 const homeList = signal<Server[] | null>(null);

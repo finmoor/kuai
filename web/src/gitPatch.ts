@@ -83,8 +83,8 @@ export async function copyPatch(source: PatchSource): Promise<void> {
 /** 导出、复制为补丁的两项（提交、贮藏、比较、选中的文件的右键菜单里）。 */
 export function patchItems(source: PatchSource): MenuEntry[] {
   return [
-    { text: t("导出为补丁…"), icon: "dl", run: () => void exportPatch(source) },
-    { text: t("复制为补丁"), icon: "copy", run: () => void copyPatch(source) },
+    { text: t("导出为补丁…"), run: () => void exportPatch(source) },
+    { text: t("复制为补丁"), run: () => void copyPatch(source) },
   ];
 }
 

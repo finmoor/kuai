@@ -234,7 +234,6 @@ function EndButton(props: { repo: string; side: Side; onPick: (side: Side) => vo
       { sep: true },
       {
         text: hidden > 0 ? tf("指定提交（{n} 项未列出）…", { n: hidden }) : t("指定提交…"),
-        icon: "search",
         run: () => void askRev(props.repo, props.onPick),
       },
     );
