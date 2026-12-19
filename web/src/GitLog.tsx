@@ -2,6 +2,7 @@
 import { signal } from "@preact/signals";
 import { customItems } from "./gitCustom";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useKey } from "./keys";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { banner, busy, changes, current, gitUrl, head, reloads, repoPath } from "./gitState";
@@ -411,6 +412,13 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [needle, setNeedle] = useState("");
+  // Ctrl+F 到搜索框（焦点在改动里时归改动里的查找）
+  const searchBox = useRef<HTMLInputElement>(null);
+  useKey("git.find", () => {
+    if (document.activeElement?.closest(".dcard") || !searchBox.current) return false;
+    searchBox.current.focus();
+    searchBox.current.select();
+  });
   const [matches, setMatches] = useState<number[] | null>(null);
   const [by, setBy] = useState<SearchBy>("text");
   // 交给 git 找的：按回车时的字
@@ -767,6 +775,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
         <label class="f">
           <Icon name="search" />
           <input
+            ref={searchBox}
             type="text"
             placeholder={byPlaceholder(file ? "text" : by)}
             value={needle}

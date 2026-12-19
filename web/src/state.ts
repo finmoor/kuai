@@ -835,7 +835,63 @@ export function closeAdmin(): void {
 export const revealGroup = signal<string | null>(null);
 narrowQuery.addEventListener("change", (event) => (narrow.value = event.matches));
 
-window.addEventListener("popstate", () => (route.value = parse(location.pathname + location.search)));
+/** 应用内的前后记录（同电脑版的后退、前进）：走过的网址和现在在第几个，存在这个标签页里；浏览器的后退、前进
+ * 也认它（`history.state.i` 是第几个）。标题栏的箭头、Alt+←→ 看它知道去哪、能不能去。 */
+export interface Trail {
+  list: string[];
+  at: number;
+}
+const TRAIL = "kuai.trail";
+const here = () => location.pathname + location.search;
+
+function startTrail(): Trail {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(TRAIL) ?? "null") as Trail | null;
+    const at = (history.state as { i?: unknown } | null)?.i;
+    if (saved && typeof at === "number" && saved.list[at] === here()) return { list: saved.list, at };
+  } catch {
+    // 坏了的从这一页重新记
+  }
+  history.replaceState({ i: 0 }, "", here());
+  return { list: [here()], at: 0 };
+}
+
+export const trail = signal<Trail>(startTrail());
+
+function setTrail(next: Trail): void {
+  trail.value = next;
+  sessionStorage.setItem(TRAIL, JSON.stringify(next));
+}
+
+window.addEventListener("popstate", (event) => {
+  const at = (event.state as { i?: unknown } | null)?.i;
+  const now = trail.value;
+  if (typeof at === "number" && at < now.list.length) {
+    const list = [...now.list];
+    list[at] = here();
+    setTrail({ list, at });
+  } else {
+    // 不是这里记的（手改了网址）：接在后面
+    const list = [...now.list.slice(0, now.at + 1), here()];
+    history.replaceState({ i: list.length - 1 }, "", here());
+    setTrail({ list, at: list.length - 1 });
+  }
+  route.value = parse(here());
+});
+
+/** 现在这一页的网址（不带 `/h/<主机>` 前缀，给 `go` 用）。 */
+export function herePath(): string {
+  return here().slice(base.length) || "/";
+}
+
+/** 后退一步、前进一步：没有就不动。 */
+export function travel(back: boolean): boolean {
+  const { list, at } = trail.value;
+  if (!list[back ? at - 1 : at + 1]) return false;
+  if (back) history.back();
+  else history.forward();
+  return true;
+}
 
 /** 换一页。每一页有自己的网址，后退前进用浏览器的。 */
 export function go(path: string, replace = false): void {
@@ -843,9 +899,18 @@ export function go(path: string, replace = false): void {
   // 进管理此主机、设置时记下从哪来（关掉标签回到那里）
   const now = route.value.page;
   if (now !== "manage" && now !== "settings") sessionStorage.setItem("kuai.admin.from", (location.pathname + location.search).slice(base.length) || "/");
-  if (address !== location.pathname + location.search) {
-    if (replace) history.replaceState(null, "", address);
-    else history.pushState(null, "", address);
+  if (address !== here()) {
+    const now = trail.value;
+    if (replace) {
+      const list = [...now.list];
+      list[now.at] = address;
+      history.replaceState({ i: now.at }, "", address);
+      setTrail({ list, at: now.at });
+    } else {
+      const list = [...now.list.slice(0, now.at + 1), address];
+      history.pushState({ i: list.length - 1 }, "", address);
+      setTrail({ list, at: list.length - 1 });
+    }
   }
   route.value = parse(address);
 }

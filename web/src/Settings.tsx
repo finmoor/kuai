@@ -9,6 +9,7 @@ import { Icon } from "./icons";
 import { lang, langChoice, setLangChoice, t, tf, tk } from "./i18n";
 import { autoFetchMinutes, setAutoFetch } from "./gitFetch";
 import { canNotify, notifying, setNotifying } from "./notify";
+import { KeysPage } from "./KeysPage";
 import { PhonesSection } from "./ManagePhones";
 import { can, go, handshake, narrow, route } from "./state";
 import { CURSORS, LINE_HEIGHTS, SCROLLBACKS, SIZE, TERM_DEFAULTS, setTermPrefs, termPrefs, type TermCursor } from "./termPrefs";
@@ -277,6 +278,7 @@ function pages(me: Me): Page[] {
         },
       ],
     },
+    { key: "keys", icon: "keyboard", title: t("快捷键"), groups: [], custom: () => <KeysPage /> },
     ...(can("pair") ? [{ key: "phones", icon: "phone", title: t("手机"), groups: [], custom: () => <PhonesSection /> }] : []),
     {
       key: "browser",

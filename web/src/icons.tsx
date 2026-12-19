@@ -60,6 +60,7 @@ const PATHS: Record<string, string> = {
   warn: '<path d="M12 3 2 20h20Z"/><path d="M12 10v4M12 17h.01"/>',
   monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
   play: '<path d="M6 4l14 8-14 8Z"/>',
+  keyboard: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M10 13h4M7 16h10"/>',
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
   spark: '<path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/>',
   codex: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/>',

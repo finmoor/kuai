@@ -13,7 +13,7 @@ import { t, tf } from "./i18n";
 import { NewPage } from "./New";
 import { announce, badge, type WaitingRow } from "./notify";
 import { RepoTabs } from "./RepoTabs";
-import { goneTo, pickSession, rememberSession, renaming } from "./sessionMenu";
+import { goneTo, openRepo, pickSession, rememberSession, renaming } from "./sessionMenu";
 import { inSplit, SessionSplit, splitKey, syncSplit } from "./sessionSplit";
 import { SessionDetails } from "./SessionDetails";
 import { AwayBar, SessionList, sideOrder } from "./SideList";
@@ -49,6 +49,9 @@ import {
   sessionInfo,
   switchHost,
   tick,
+  herePath,
+  trail,
+  travel,
   updated,
   via,
   viaName,
@@ -58,6 +61,9 @@ import {
 } from "./state";
 import { TasksPage } from "./Tasks";
 import { focusTerm, TermView } from "./Term";
+import { startDefault } from "./termMenu";
+import { useKey, withKey } from "./keys";
+import { worktree_same_path as same_dir } from "./core/fr_web";
 import { ContextMenu, menu, Modal, Notice, Sash, useSize } from "./ui";
 import { WorktreeAsk } from "./worktreeAsk";
 
@@ -108,34 +114,11 @@ export function Shell(props: { me: Me }) {
         if (next) go(`/s/${encodeURIComponent(next)}`);
         return;
       }
-      if (event.key === "F6" && !event.ctrlKey && !event.altKey && !event.shiftKey) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (document.activeElement?.closest(".side")) {
-          if (!focusTerm(now.id)) document.querySelector<HTMLElement>(".chat textarea")?.focus();
-        } else document.querySelector<HTMLElement>(".side .sr.on")?.focus();
-      }
     };
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
   }, []);
-  // Ctrl+Shift+B 收起、展开左栏（同电脑版）
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => {
-      if (event.ctrlKey && event.shiftKey && !event.altKey && event.key.toLowerCase() === "b") {
-        event.preventDefault();
-        toggleSide();
-      }
-      // Ctrl+, 打开、关上设置（同电脑版）
-      if (event.ctrlKey && !event.shiftKey && !event.altKey && event.key === ",") {
-        event.preventDefault();
-        if (route.value.page === "settings") closeAdmin();
-        else go("/settings");
-      }
-    };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, []);
+  useShellKeys();
   // 正在看的会话有了新动静：算看过
   useEffect(() => {
     if (at.page === "session" && !document.hidden) see(at.id);
@@ -194,6 +177,60 @@ export function Shell(props: { me: Me }) {
       <Notice />
     </>
   );
+}
+
+/** 「当前仓库的会话」从哪一页来的：再按一次回去 */
+let termFrom: string | null = null;
+
+/** 看着的是哪个仓库（目录）：Git、文件页的仓库，会话所在的仓库或目录；别的是 null。 */
+function repoHere(at: Route): string | null {
+  if ((at.page === "git" || at.page === "files") && at.repo) return pathOf(at.repo);
+  if (at.page === "session") return groups.value.find((one) => one.kind !== "scratch" && one.sessions.some((row) => row.id === at.id))?.key ?? null;
+  return null;
+}
+
+/** 外壳上的快捷键（同电脑版 workspace 的动作；键见快捷键设置）。 */
+function useShellKeys(): void {
+  const page = () => route.value.page;
+  useKey("sidebar", () => toggleSide());
+  useKey("settings", () => (page() === "settings" ? closeAdmin() : go("/settings")));
+  useKey("back", () => void travel(true));
+  useKey("forward", () => void travel(false));
+  useKey("tab.close", () => (page() === "settings" || page() === "manage" ? closeAdmin() : false));
+  useKey("page.hub", () => go("/"));
+  useKey("page.ssh", () => go("/ssh"));
+  useKey("page.files", () => go(sideUrl(true, route.value)));
+  useKey("new.pick", () => go("/new"));
+  useKey("new.default", () => {
+    const repo = repoHere(route.value);
+    if (repo) startDefault(repo);
+    else go("/new");
+  });
+  // 在会话页和之前的页面之间切换：从 Git、文件页到这个仓库的会话（没有会话停在「此仓库暂无会话」），再按回去
+  useKey("page.terminal", () => {
+    const at = route.value;
+    if (at.page === "session" || at.page === "home") {
+      go(termFrom ?? sideUrl(false, at));
+      termFrom = null;
+      return;
+    }
+    const repo = repoHere(at);
+    if (!repo) return go("/");
+    termFrom = herePath();
+    const group = groups.value.find((one) => one.kind !== "scratch" && same_dir(one.key, repo));
+    const first = group?.sessions[0];
+    go(first ? `/s/${encodeURIComponent(first.id)}` : `/?repo=${encodeURIComponent(repo)}`);
+  });
+  // F6、Shift+F6：会话页里在左栏和终端之间切换
+  const focusSwap = () => {
+    const at = route.value;
+    if (at.page !== "session") return false;
+    if (document.activeElement?.closest(".side")) {
+      if (!focusTerm(at.id)) document.querySelector<HTMLElement>(".chat textarea")?.focus();
+    } else document.querySelector<HTMLElement>(".side .sr.on")?.focus();
+  };
+  useKey("hub.focus", focusSwap);
+  useKey("hub.focus_back", focusSwap);
 }
 
 /** 窄屏上显示左栏（列表）而不是主区。 */
@@ -373,21 +410,16 @@ function TitleBar(props: { me: Me; login: string }) {
 
 /** 后退、前进（同电脑版标题栏）：浏览器的前后一页，停上去看是哪一页。 */
 function Travel(props: { back?: boolean }) {
-  void route.value;
-  const nav = (window as unknown as { navigation?: { entries(): { url: string | null }[]; currentEntry?: { index: number } } }).navigation;
-  const entries = nav?.entries() ?? [];
-  const index = nav?.currentEntry?.index ?? -1;
-  const to = entries[props.back ? index - 1 : index + 1]?.url;
-  const label = to ? routeLabel(parse(new URL(to).pathname + new URL(to).search)) : "";
+  const { list, at } = trail.value;
+  const to = list[props.back ? at - 1 : at + 1];
+  const label = to ? routeLabel(parse(to)) : "";
   const tip = to
-    ? props.back
-      ? tf("返回：{to}（Alt+←）", { to: label })
-      : tf("前进：{to}（Alt+→）", { to: label })
+    ? withKey(props.back ? tf("返回：{to}", { to: label }) : tf("前进：{to}", { to: label }), props.back ? "back" : "forward")
     : props.back
       ? t("没有可返回的页面")
       : t("没有可前进的页面");
   return (
-    <button class="ib nav" title={tip} disabled={!to && !!nav} onClick={() => (props.back ? history.back() : history.forward())}>
+    <button class="ib nav" title={tip} disabled={!to} onClick={() => travel(!!props.back)}>
       <Icon name={props.back ? "arrowL" : "arrowR"} />
     </button>
   );
@@ -453,18 +485,20 @@ function UpdatePill() {
 function Side(props: { at: Route }) {
   const at = props.at;
   const archived = archives.value.reduce((sum, group) => sum + group.rows.length, 0);
-  // F2：给正在看的会话改名（输入框里不算，终端里算）
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => {
-      if (event.key !== "F2" || route.value.page !== "session") return;
-      const el = document.activeElement as HTMLElement | null;
-      if (el && (el.tagName === "INPUT" || (el.tagName === "TEXTAREA" && !el.classList.contains("xterm-helper-textarea")))) return;
-      event.preventDefault();
-      renaming.value = (route.value as { id: string }).id;
-    };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, []);
+  // F2：给正在看的会话改名（输入框里不算；终端里归终端里的程序）
+  useKey("hub.rename", () => {
+    const now = route.value;
+    const el = document.activeElement as HTMLElement | null;
+    if (now.page !== "session" || (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA"))) return false;
+    renaming.value = now.id;
+  });
+  // Ctrl+Enter：焦点在左栏的会话上时打开它所在的仓库
+  useKey("hub.open_repo", () => {
+    const id = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(".side .sr[data-id]")?.dataset.id;
+    const group = id ? groups.value.find((one) => one.kind === "repo" && one.sessions.some((row) => row.id === id)) : undefined;
+    if (!group) return false;
+    openRepo(group.key);
+  });
   return (
     <div class="side">
       {/* 同电脑版：顶上三条不跟着列表滚；「已归档」有归档才有，归档页开着时删光了也留着 */}

@@ -12,6 +12,7 @@ import { findSubrepos, subPath, subrepos } from "./gitTrees";
 import { RepoChip } from "./Head";
 import { AddRepoDialogs, askAdd } from "./RepoAdd";
 import { account, call, core, failure, generation, go, keyed, link, reconnect, revealGroup, route, tick, via, viaName, type Route } from "./state";
+import { useKey } from "./keys";
 import { attempt, choose, input, menu, say, type MenuEntry } from "./ui";
 import "./tabs.css";
 
@@ -269,6 +270,14 @@ export function RepoTabs(props: { at: Route }) {
   const current = "repo" in at && at.repo ? pathOf(at.repo) : lastRepo();
   const row = rowOf(current);
   const live = link.value.phase === "live";
+  // Ctrl+Tab、Ctrl+Shift+Tab：下一个、上一个仓库（同电脑版 NextTab、PrevTab）
+  const step = (by: number) => {
+    if (row.tabs.length < 2) return false;
+    const from = row.active ?? -1;
+    open(page, row.tabs[(from + by + row.tabs.length) % row.tabs.length].path);
+  };
+  useKey("tab.next", () => step(1));
+  useKey("tab.prev", () => step(-1));
   // 各个标签上的改动点：进来时、连上时读一遍，之后隔一会儿读一遍
   const round = generation.value;
   const beat = tick.value;
