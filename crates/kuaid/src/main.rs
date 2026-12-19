@@ -176,6 +176,12 @@ fn main() {
         ["--spawn-daemon", "--resume", state] => daemon::spawn(&["--daemon", "--resume", state]),
         // 编进来的 agent 实现：常驻进程把自己另起成插件进程，在标准输入输出上说话（见 `native`）
         ["agent-impl", name] => native::serve(name),
+        // 测试用的假 Claude Code（只在调试版里，见 `native::fake`）
+        #[cfg(debug_assertions)]
+        ["fake-claude", ..] => {
+            native::fake::run();
+            Ok(())
+        }
         // AI 程序的钩子（见 `hooks`）：不经命令行的解析，越快越好
         ["hook", rest @ ..] => std::process::exit(cli::hook(rest)),
         // 存着 Windows 密码的任务的动作（见 `logon`）

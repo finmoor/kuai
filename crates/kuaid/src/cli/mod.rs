@@ -45,7 +45,7 @@ mod session;
 mod skill;
 mod ssh;
 mod task;
-mod tty;
+pub(crate) mod tty;
 mod worktree;
 
 use std::ffi::OsString;

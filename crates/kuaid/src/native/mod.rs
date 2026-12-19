@@ -7,6 +7,8 @@
 //! 认程序、认会话、读屏、读记录；往终端里写的有发话、打断、回答（`talk/act.rs`），改选项、斜杠命令
 //! 还没有。设计见 `docs/design/native-chat/`。
 
+#[cfg(debug_assertions)]
+pub mod fake;
 mod plugins;
 mod talk;
 
