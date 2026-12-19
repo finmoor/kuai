@@ -86,6 +86,8 @@ struct Fake {
     last: Option<String>,
     lines: u64,
     work: Duration,
+    /// 上次画的：窗口多大、写了什么
+    drawn: Option<(u16, u16, String)>,
 }
 
 fn uuid(seed: u64) -> String {
@@ -147,6 +149,7 @@ impl Fake {
             last: None,
             lines: 0,
             work: Duration::from_millis(work),
+            drawn: None,
         }
     }
 
@@ -446,7 +449,7 @@ impl Fake {
         true
     }
 
-    fn draw(&self) {
+    fn draw(&mut self) {
         let (cols, rows) = crate::cli::tty::size().unwrap_or((100, 30));
         let rule: String = RULE
             .chars()
@@ -606,13 +609,50 @@ impl Fake {
                 (cols as usize).saturating_sub(left.chars().count() + right.chars().count() + 2);
             lines.push(format!("{left}{}{right}", " ".repeat(gap.max(2))));
         }
-        // 只画得下的最后几行
+        // 只画得下的最后几行。和真的一样在原地改：不先清屏（清了再画的那一下，读屏的会看到半张画面），
+        // 画面没变就不写
         let keep = lines.len().saturating_sub(rows.max(4) as usize - 1);
-        let mut out = String::from("\x1b[?25l\x1b[H\x1b[2J");
-        out.push_str(&lines[keep..].join("\r\n"));
+        let mut out = String::from("\x1b[?25l\x1b[H");
+        out.push_str(&lines[keep..].join("\x1b[K\r\n"));
+        out.push_str("\x1b[K\x1b[J");
+        if self.drawn.as_ref() == Some(&(cols, rows, out.clone())) {
+            return;
+        }
+        // 窗口大小变了：终端把原来的字重排过，整屏重画
+        if (self.drawn.as_ref())
+            .is_some_and(|(was_cols, was_rows, _)| (*was_cols, *was_rows) != (cols, rows))
+        {
+            out.insert_str(0, "\x1b[2J");
+        }
+        self.drawn = Some((cols, rows, out.clone()));
         let mut stdout = std::io::stdout().lock();
         let _ = stdout.write_all(out.as_bytes());
         let _ = stdout.flush();
+    }
+}
+
+/// 假程序能选的模型、思考深度、权限模式（真程序的要启动它问，测试里不问）。
+pub fn caps() -> fr_core::agent::Caps {
+    use fr_core::agent::{Caps, Mode, Model};
+    Caps {
+        models: (MODELS.iter().enumerate())
+            .map(|(index, (name, about))| Model {
+                id: (name.split(' ').next().unwrap_or_default()).to_lowercase(),
+                name: name.to_string(),
+                detail: about.to_string(),
+                efforts: EFFORTS.iter().map(|(name, _)| name.to_string()).collect(),
+                default: index == 0,
+                ..Model::default()
+            })
+            .collect(),
+        modes: ["supervised", "edits", "auto", "plan"]
+            .iter()
+            .map(|id| Mode {
+                id: id.to_string(),
+                default: *id == "supervised",
+            })
+            .collect(),
+        ..Caps::default()
     }
 }
 

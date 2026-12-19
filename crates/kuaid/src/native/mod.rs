@@ -62,8 +62,13 @@ struct Inner {
     runs: Mutex<HashMap<String, u64>>,
     /// 休眠、归档的终端各翻到了哪（[`Native::page`]）
     covers: Mutex<HashMap<String, Cover>>,
+    /// 问一家程序能选哪些模型、思考深度、权限模式
+    caps: Mutex<Option<Arc<CapsOf>>>,
     stop: AtomicBool,
 }
+
+/// 问一家程序能选哪些模型、思考深度、权限模式（现成的 `chat.caps`：启动程序问一次，存一阵子）。
+pub type CapsOf = dyn Fn(Program) -> Result<fr_core::agent::Caps> + Send + Sync;
 
 /// 各个终端连着的对话。
 #[derive(Clone, Default)]
@@ -88,6 +93,10 @@ impl Native {
         }
     }
 
+    pub fn set_caps(&self, caps: Box<CapsOf>) {
+        *self.0.caps.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::from(caps));
+    }
+
     fn talk(&self, term: &str) -> Result<Arc<Talk>> {
         let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
         match talks.get(term) {
@@ -98,7 +107,31 @@ impl Native {
 
     /// `chat.watch`（编号是终端的）：先推整份，之后推改动；这次运行结束时流结束。
     pub fn watch(&self, conn: u64, request: u64, term: &str, out: &Outbox) -> Result<()> {
-        self.talk(term)?.watch(conn, request, out);
+        let talk = self.talk(term)?;
+        talk.watch(conn, request, out);
+        // 头一次有人看这个对话：问这家程序能选什么（要启动程序问，另起线程）
+        if talk.wants_caps() {
+            let caps = (self.0.caps.lock().unwrap_or_else(|e| e.into_inner())).clone();
+            let asked = std::thread::Builder::new()
+                .name("talk-caps".into())
+                .spawn(move || {
+                    #[cfg(debug_assertions)]
+                    if talk.fake() {
+                        return talk.set_caps(fake::caps());
+                    }
+                    match caps.map(|caps| caps(talk.program)) {
+                        Some(Ok(caps)) => talk.set_caps(caps),
+                        Some(Err(err)) => crate::daemon::log(&format!(
+                            "读不到 {} 能选的模型：{err:#}",
+                            talk.program.id
+                        )),
+                        None => {}
+                    }
+                });
+            if let Err(err) = asked {
+                crate::daemon::log(&format!("起不了问模型的线程：{err}"));
+            }
+        }
         Ok(())
     }
 
@@ -131,7 +164,8 @@ impl Native {
         }
         let talk = self.talk(&set.id)?;
         for (id, value) in [("model", &set.model), ("effort", &set.effort)] {
-            if let Some(value) = value {
+            // 空的是「默认」：照程序自己的设置，不动
+            if let Some(value) = value.as_ref().filter(|value| !value.is_empty()) {
                 talk.set_option(id, value)?;
             }
         }
