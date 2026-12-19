@@ -1687,6 +1687,7 @@ function TermPane(props: { host: string; n: number; files: boolean }) {
         id={page.term}
         watch={watch}
         quiet={S.side.keep}
+        ssh
         head={head}
         onSsh={(next) => {
           brief.current = next;

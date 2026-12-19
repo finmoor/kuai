@@ -164,6 +164,7 @@ function SplitCell(props: {
           id={page.term}
           watch={watch}
           head={() => null}
+          ssh
           quiet={key !== props.shown || S.side.keep}
           onSsh={(next) => (brief.current = next)}
           onExit={exit}

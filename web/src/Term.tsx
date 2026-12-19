@@ -90,6 +90,15 @@ export function mirror(id: string, data: string | Uint8Array): void {
   connection()?.send("term.input", { term: id }, typeof out === "string" ? bytes(out) : out);
 }
 
+/** 网址指到本机（localhost、127.0.0.1、0.0.0.0、::1，同核心 `term_link::loopback`）。 */
+function loopback(url: string): boolean {
+  const found = /^https?:\/\/([^/?#@]*)(?:[/?#]|$)/i.exec(url.trim());
+  if (!found) return false;
+  const authority = found[1];
+  const host = authority.startsWith("[") ? authority.slice(1, authority.indexOf("]")) : authority.replace(/:\d*$/, "");
+  return ["localhost", "127.0.0.1", "0.0.0.0", "::1"].includes(host.toLowerCase());
+}
+
 export const BROWSER_KEYS = ["Ctrl+W", "Ctrl+T", "Ctrl+N", "Ctrl+Tab", "Ctrl+Shift+T", "Ctrl+Shift+N", "F5", "F11", "F12"];
 
 /** 开着的终端的「发送按键」「全屏」（会话 id → 动作），会话的「⋯」菜单用。 */
@@ -286,6 +295,8 @@ export function TermView(props: {
   head: (buttons: ComponentChildren) => ComponentChildren;
   watch?: boolean;
   onSsh?: (brief: { host: string; connected?: boolean; reason?: string }) => void;
+  /** SSH 页的终端：远程主机上的本地地址（localhost:3000 这类）在这里打不开，复制下来提示去端口转发（同电脑版） */
+  ssh?: boolean;
   onExit?: (exit: Exit) => void;
   children?: ComponentChildren;
   /** 终端右边的面板（SSH 终端的详情） */
@@ -319,6 +330,8 @@ export function TermView(props: {
   const typedRef = useRef(props.onTyped);
   typedRef.current = props.onTyped;
   const noteRef = useRef(note);
+  const sshRef = useRef(!!props.ssh);
+  sshRef.current = !!props.ssh;
   noteRef.current = note;
   const watchRef = useRef(props.watch);
   watchRef.current = props.watch;
@@ -490,7 +503,13 @@ export function TermView(props: {
               text: link.shown,
               decorations: { underline: false, pointerCursor: false },
               activate: (event: MouseEvent) => {
-                if (event.ctrlKey || event.metaKey) void termLink(link);
+                if (!event.ctrlKey && !event.metaKey) return;
+                if (sshRef.current && link.kind === "url" && loopback(link.url)) {
+                  void navigator.clipboard?.writeText(link.url);
+                  fail(t("已复制 SSH 主机上的地址。请在「端口转发」中添加转发后打开。"));
+                  return;
+                }
+                void termLink(link);
               },
               hover: (event: MouseEvent) => {
                 const on = event.ctrlKey || event.metaKey;
