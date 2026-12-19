@@ -1,0 +1,147 @@
+{
+  "about": "/permissions：分页、带搜索框，不认成提问",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": " ▐▛███▛█   Claude Code v2.1.353"
+      },
+      {
+        "text": "▝▜██████▀  Fable 5.2 with high effort · Claude Pro"
+      },
+      {
+        "text": " ▝▝   ▝▝   ~\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\native-test…"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /model"
+      },
+      {
+        "text": "  ⎿  Kept model as Fable 5.2"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /effort"
+      },
+      {
+        "text": "  ⎿  Cancelled"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /theme"
+      },
+      {
+        "text": "  ⎿  Theme picker dismissed"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /permissions"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  Permissions  Recently blocked   Allow   Ask   Deny   Auto mode   Workspace"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Claude Code won't ask to use these tools. Rules off in auto mode are hidden."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ⌕ type to search"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ❯ Add a new rule…"
+      },
+      {
+        "text": "    mcp__example__*"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ↓ to navigate · ←/→ to switch · / to search · esc to close"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "f084e3049dc3e2e1",
+      "note": "no",
+      "state": "present",
+      "title": "Permissions"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        15
+      ]
+    ],
+    "screen": "terminal",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

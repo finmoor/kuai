@@ -31,4 +31,8 @@ features = [
   { id = "act.answer", by = "default" },
   # 权限模式：Shift+Tab 轮着换，只管这一个会话
   { id = "option:mode", by = "default", cycle = "shift+tab" },
+  # 模型、思考深度：打开面板、挪到要的那个，按面板上写的「只管这一个会话」的键（多数是 s，回车是
+  # 存成新会话的默认；思考深度的 max 不能存成默认，回车就是只管这一个会话）
+  { id = "option:model", by = "default", open = "/model" },
+  { id = "option:effort", by = "default", open = "/effort" },
 ]

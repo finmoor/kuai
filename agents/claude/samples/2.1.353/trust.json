@@ -114,17 +114,50 @@
   },
   "view": {
     "ask": {
-      "complete": false,
-      "state": "unknown"
+      "choices": [
+        {
+          "id": "o1",
+          "kind": "other",
+          "label": "No, exit",
+          "selected": true
+        },
+        {
+          "id": "o2",
+          "kind": "other",
+          "label": "Yes, I trust this folder"
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "detail": "C:\\Users\\user\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\native-test\n\\proj\nFiles here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions",
+      "kind": "menu",
+      "mark": "8432099b49146b72",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "note": "no",
+      "state": "present",
+      "title": "Trust this folder?"
     },
-    "busy": "unknown",
+    "busy": "no",
     "can_send": false,
     "draft": {
       "state": "unknown"
     },
-    "hint": "终端里开着菜单或对话框",
-    "noise": [],
-    "screen": "terminal",
+    "noise": [
+      [
+        0,
+        3
+      ]
+    ],
+    "screen": "ask",
     "status": {
       "state": "unknown"
     }

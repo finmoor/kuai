@@ -18,9 +18,9 @@ use fr_core::program::Program;
 use fr_core::protocol::Response;
 use fr_plugin::manifest::Group;
 use fr_plugin::proto::{
-    At, BindSet, Ctx, Cursor, Line, LocateAsk, LocateState, Located, Modes, Presence, ReadMode,
-    RecInfo, Records, RecordsAsk, RecordsState, Screen, ScreenKind, SessionClose, SessionOpen,
-    Size, Tri, User, View, ViewAsk,
+    AskView, At, BindSet, Ctx, Cursor, Line, LocateAsk, LocateState, Located, Modes, Presence,
+    ReadMode, RecInfo, Records, RecordsAsk, RecordsState, Screen, ScreenKind, SessionClose,
+    SessionOpen, Size, Tri, User, View, ViewAsk,
 };
 use fr_plugin::rpc::RpcError;
 use fr_plugin::version::Version;
@@ -169,6 +169,14 @@ struct Core {
     ask_id: String,
     asks: u64,
     title: String,
+    /// 在对话里换成的模型，和换的时候记录里写的模型：记录里的变了就照记录
+    picked_model: Option<(String, Option<String>)>,
+    /// 在对话里换成的思考深度
+    picked_effort: Option<String>,
+    /// kuaid 正在替人换选项（开着程序的面板）
+    driving: bool,
+    /// 替人换选项时程序再问了一句，还没答：换的哪个选项、换成什么
+    pending: Option<(String, String)>,
 
     locate_at: Option<Instant>,
     locate_now: bool,
@@ -297,6 +305,10 @@ impl Talk {
                 ask_id: String::new(),
                 asks: 0,
                 title: String::new(),
+                picked_model: None,
+                picked_effort: None,
+                driving: false,
+                pending: None,
                 locate_at: None,
                 locate_now: true,
                 active_at: None,
@@ -756,10 +768,27 @@ impl Talk {
 
     /// 屏幕上的提问 → 上层的一件要回答的事。
     fn asking(&self, core: &mut Core, view: &View) {
-        let ask = &view.ask;
+        // kuaid 自己在换选项：它开的面板、挪的指针不是给人看的
+        if core.driving {
+            return;
+        }
+        // 要到终端操作的菜单、对话框：对话里说有这么个东西，请人到终端
+        let dialog = AskView {
+            title: match view.ask.title.is_empty() {
+                true => fr_core::i18n::tr("终端中有菜单或对话框").to_string(),
+                false => view.ask.title.clone(),
+            },
+            detail: fr_core::i18n::tr("请切换到终端操作").to_string(),
+            ..view.ask.clone()
+        };
+        let ask = match view.ask.kind == "dialog" {
+            true => &dialog,
+            false => &view.ask,
+        };
         match ask.state {
             Presence::Present if !ask.mark.is_empty() => {
                 if core.ask_mark != ask.mark {
+                    core.pending = None;
                     let mut events = Vec::new();
                     if !core.ask_id.is_empty() {
                         events.push(Event::Answered {
@@ -769,6 +798,8 @@ impl Talk {
                     core.asks += 1;
                     core.ask_id = format!("q{}", core.asks);
                     core.ask_mark = ask.mark.clone();
+                    // 程序的菜单：让人选一样，按钮写选项自己的说法
+                    let menu = matches!(ask.kind.as_str(), "menu" | "dialog");
                     let choices = (ask.choices.iter())
                         .map(|choice| Choice {
                             id: choice.id.clone(),
@@ -776,17 +807,29 @@ impl Talk {
                                 "allow" => ChoiceKind::Allow,
                                 "session" => ChoiceKind::Session,
                                 "always" => ChoiceKind::Always,
-                                "deny" => ChoiceKind::Deny,
+                                "deny" | "cancel" => ChoiceKind::Deny,
                                 "abort" => ChoiceKind::Abort,
                                 _ => ChoiceKind::Other,
                             },
-                            label: choice.label.clone(),
+                            label: match choice.kind.as_str() {
+                                "cancel" if choice.label.is_empty() => {
+                                    fr_core::i18n::tr("取消").to_string()
+                                }
+                                _ => choice.label.clone(),
+                            },
                         })
                         .collect();
-                    let detail = match ask.body.is_empty() {
+                    let mut detail = match ask.body.is_empty() {
                         true => ask.detail.clone(),
                         false => ask.body.join("\n"),
                     };
+                    // 选项后面的说明接在下面，一项一行
+                    for choice in ask.choices.iter().filter(|choice| !choice.hint.is_empty()) {
+                        if !detail.is_empty() {
+                            detail.push('\n');
+                        }
+                        detail.push_str(&format!("{}：{}", choice.label, choice.hint));
+                    }
                     events.push(Event::Ask(Box::new(Ask {
                         id: core.ask_id.clone(),
                         item: String::new(),
@@ -798,7 +841,7 @@ impl Talk {
                                 true => choices,
                                 false => Vec::new(),
                             },
-                            custom: false,
+                            custom: menu,
                         },
                     })));
                     core.emit(events);
@@ -807,6 +850,7 @@ impl Talk {
             // 看不清：留着
             Presence::Unknown | Presence::Present => {}
             Presence::None | Presence::Unsupported => {
+                core.pending = None;
                 if !core.ask_id.is_empty() {
                     let id = std::mem::take(&mut core.ask_id);
                     core.ask_mark.clear();
@@ -857,14 +901,20 @@ impl Talk {
             .and_then(|view| view.progress.as_ref())
             .is_some_and(|progress| progress.why == "compact");
         let shown = view.as_ref().map(|view| &view.status);
+        // 在对话里换过模型：记录里写的模型变了（新的一轮答过了）以后照记录
+        if (core.picked_model.as_ref()).is_some_and(|(_, was)| *was != core.info.model) {
+            core.picked_model = None;
+        }
+        let picked_model = core.picked_model.as_ref().map(|(model, _)| model.clone());
         let info = Info {
             agent: self.program,
             status,
             error: core.trouble.clone(),
             title: core.info.title.clone().unwrap_or_default(),
             cwd: (core.info.cwd.clone()).unwrap_or_else(|| core.state.info.cwd.clone()),
-            model: core.info.model.clone().unwrap_or_default(),
+            model: (picked_model.or_else(|| core.info.model.clone())).unwrap_or_default(),
             effort: (shown.and_then(|status| status.effort.clone()))
+                .or_else(|| core.picked_effort.clone())
                 .or_else(|| core.info.effort.clone())
                 .unwrap_or_default(),
             // 状态行上写的是现在的；看不到状态行时用记录里的

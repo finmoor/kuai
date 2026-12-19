@@ -1,0 +1,180 @@
+{
+  "about": "/effort 的面板：滑条指着 high",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "proj> claude --settings C:/Users/user/AppData/Roaming/kuai-dev/kuai-source/kuaid-home/.kuai/hooks/claude-1727d2f85d3c05e",
+        "wraps": true
+      },
+      {
+        "text": "d.json"
+      },
+      {
+        "text": " ▐▛███▛█   Claude Code v2.1.353"
+      },
+      {
+        "text": "▝▜██████▀  Fable 5.2 with high effort · Claude Pro"
+      },
+      {
+        "text": " ▝▝   ▝▝   ~\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\native-test…"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /model                                                                                                                ",
+        "wraps": true
+      },
+      {
+        "text": "  ⎿  Kept model as Fable 5.2"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /effort                                                                                                               ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": "  Effort"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "                             Faster                             Smarter"
+      },
+      {
+        "text": "                             ────────────────────▲─────────────────────      Ultracode  off"
+      },
+      {
+        "text": "                             low     medium     high     xhigh      max      tab to toggle"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ←/→ to adjust · s to use this session only · enter to save · esc to cancel"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "710dcf60cc98a118",
+      "note": "no",
+      "state": "present",
+      "title": "Effort"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        11
+      ]
+    ],
+    "panel": {
+      "apply": "s",
+      "id": "effort",
+      "next": "right",
+      "options": [
+        {
+          "id": "low",
+          "label": "low"
+        },
+        {
+          "id": "medium",
+          "label": "medium"
+        },
+        {
+          "id": "high",
+          "label": "high",
+          "pointed": true
+        },
+        {
+          "id": "xhigh",
+          "label": "xhigh"
+        },
+        {
+          "id": "max",
+          "label": "max"
+        }
+      ],
+      "prev": "left"
+    },
+    "screen": "terminal",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

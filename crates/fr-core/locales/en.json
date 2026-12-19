@@ -4867,7 +4867,12 @@
   "切换到终端": "Switch to terminal",
   "切换到对话": "Switch to chat",
   "无法切换到该权限模式，请切换到终端": "Couldn't switch to this permission mode. Switch to the terminal.",
-  "暂不支持在对话中更换模型和思考深度，请切换到终端": "Changing the model or reasoning effort from the chat isn't supported yet. Switch to the terminal.",
+  "暂不支持在对话中更换速度，请切换到终端": "Changing the speed from the chat isn't supported yet. Switch to the terminal.",
+  "未能选中该选项，请切换到终端": "Couldn't select this option. Switch to the terminal.",
+  "未能更换，请切换到终端": "Couldn't change it. Switch to the terminal.",
+  "程序正在工作，请在本轮结束后更换": "The program is working. Change it after this turn ends.",
+  "终端中有菜单或对话框": "A menu or dialog is open in the terminal",
+  "请切换到终端操作": "Switch to the terminal to continue.",
   "尚未读取到该终端的画面": "This terminal's screen hasn't been read yet",
   "该终端没有关联的对话": "No conversation is linked to this terminal",
   "未登记的地址。经反向代理访问时，请在主机上运行：kuai web enable --origin https://{host}": "Unregistered address. When accessing through a reverse proxy, run on the host: kuai web enable --origin https://{host}"

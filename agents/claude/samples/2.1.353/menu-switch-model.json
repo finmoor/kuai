@@ -1,0 +1,163 @@
+{
+  "about": "换模型时的再确认（对话有缓存时才问）。照录到的那几行拼的，线以上是另写的",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 0,
+      "row": 16,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "● 好的。"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Crunched for 6s"
+      },
+      {
+        "text": "Fable 5.2 high · 100 tok/s · ctx 10% 60.0k/600k · 5h 10% resets 1h · 7d 10% · API $0.00                             [-]"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /model sonnet"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  Switch model?"
+      },
+      {
+        "text": "  Your next response will be slower and use more tokens"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  This conversation is cached for the current model. Switching to Sonnet 5.5 means the full history gets re-read."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ❯ 1. Yes, switch to Sonnet 5.5"
+      },
+      {
+        "text": "    2. No, go back"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  enter to confirm · esc to cancel"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0,
+    "title": "claude"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "o1",
+          "kind": "other",
+          "label": "Yes, switch to Sonnet 5.5",
+          "selected": true
+        },
+        {
+          "id": "o2",
+          "kind": "other",
+          "label": "No, go back"
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "detail": "Your next response will be slower and use more tokens\nThis conversation is cached for the current model. Switching to Sonnet 5.5 means the full history gets re-read.",
+      "kind": "menu",
+      "mark": "78855ae25b95e60f",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "note": "no",
+      "state": "present",
+      "title": "Switch model?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        6
+      ]
+    ],
+    "screen": "ask",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

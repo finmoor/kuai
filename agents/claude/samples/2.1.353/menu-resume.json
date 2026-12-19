@@ -1,0 +1,147 @@
+{
+  "about": "/resume：要打字搜的列表，不认成提问",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 8,
+      "row": 23,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": " ▐▛███▛█   Claude Code v2.1.353"
+      },
+      {
+        "text": "▝▜██████▀  Fable 5.2 with high effort · Claude Pro"
+      },
+      {
+        "text": " ▝▝   ▝▝   ~\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\native-test…"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /model"
+      },
+      {
+        "text": "  ⎿  Kept model as Fable 5.2"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /effort"
+      },
+      {
+        "text": "  ⎿  Cancelled"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /theme"
+      },
+      {
+        "text": "  ⎿  Theme picker dismissed"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /permissions"
+      },
+      {
+        "text": "  ⎿  Permissions dialog dismissed"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /resume"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  Resume session"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ⌕ type to search"
+      },
+      {
+        "text": "    proj"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  No sessions in this project yet"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ctrl+a to show all projects · ctrl+b to only show current branch · esc to close"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "026a7eca6eebcf64",
+      "note": "no",
+      "state": "present",
+      "title": "Resume session"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        18
+      ]
+    ],
+    "screen": "terminal",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

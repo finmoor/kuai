@@ -4,7 +4,8 @@
 //!
 //! 学的是 2.1.353 的样子：输入框上下两条线、底下一行权限模式；交一句话就干 `FAKE_CLAUDE_WORK` 毫秒
 //! （默认 1500）再回一句；话里有 `ask` 的先弹确认框，有 `slow` 的干 8 秒。Ctrl+U 清一行，Esc 打断，
-//! Shift+Tab 换模式，干活时交的排着。配置目录照命令行的 `--settings`、`CLAUDE_CONFIG_DIR`（都没有是
+//! Shift+Tab 换模式，干活时交的排着。`/export` 开一个菜单，`/model`、`/effort` 开选项面板（按 s 只管
+//! 这一个会话；答过话以后换模型先再问一句）。配置目录照命令行的 `--settings`、`CLAUDE_CONFIG_DIR`（都没有是
 //! 主目录下的 `.claude`；测试里总要指到别处）。
 
 use std::io::Write as _;
@@ -23,6 +24,45 @@ const MODES: [(&str, &str); 4] = [
     ("⏸ plan mode on (shift+tab to cycle)", "plan"),
 ];
 const VERSION: &str = "2.1.353";
+/// `/model` 面板里的：名字、说明
+const MODELS: [(&str, &str); 5] = [
+    (
+        "Default (recommended)",
+        "Opus 5.5 · For complex work and everyday tasks",
+    ),
+    ("Opus", "Opus 5.5 · For complex work and everyday tasks"),
+    ("Fable", "Fable 5.2 · For your toughest challenges"),
+    ("Sonnet", "Sonnet 5.5 · Most efficient for simpler tasks"),
+    ("Haiku", "Haiku 5.5 · Fastest for quick answers"),
+];
+/// `/effort` 的各档，和滑条上 `▲` 画在第几格
+const EFFORTS: [(&str, usize); 5] = [
+    ("low", 0),
+    ("medium", 10),
+    ("high", 20),
+    ("xhigh", 31),
+    ("max", 41),
+];
+const EXPORTS: [(&str, &str); 2] = [
+    (
+        "Copy to clipboard",
+        "Copy the conversation to your system clipboard",
+    ),
+    (
+        "Save to file",
+        "Save the conversation to a file in the current directory",
+    ),
+];
+
+/// 盖在输入框那里的菜单、面板：指着第几项。
+#[derive(Clone, Copy)]
+enum Overlay {
+    Export(usize),
+    Model(usize),
+    Effort(usize),
+    /// 换模型的再确认：要换成哪个、指着第几项
+    Switch(usize, usize),
+}
 
 struct Fake {
     dir: PathBuf,
@@ -36,6 +76,11 @@ struct Fake {
     working: Option<(String, Instant, Instant)>,
     /// 弹着确认框：等回答的那一句
     asking: Option<String>,
+    overlay: Option<Overlay>,
+    model: usize,
+    effort: usize,
+    /// 答过话：对话有了缓存，换模型要再问
+    replied: bool,
     mode: usize,
     /// 记录里上一行的编号
     last: Option<String>,
@@ -94,6 +139,10 @@ impl Fake {
             queued: Vec::new(),
             working: None,
             asking: None,
+            overlay: None,
+            model: 2,
+            effort: 2,
+            replied: false,
             mode: 0,
             last: None,
             lines: 0,
@@ -181,8 +230,10 @@ impl Fake {
                 .push("∷ Interrupted · What should Claude do instead?".into());
         } else {
             let reply = format!("收到：{text}");
+            let model = format!("claude-fake-{}", self.model_id());
             self.record(json!({"type": "assistant", "message": {"role": "assistant",
-                "model": "claude-fake", "content": [{"type": "text", "text": reply}]}}));
+                "model": model, "content": [{"type": "text", "text": reply}]}}));
+            self.replied = true;
             self.record(json!({"type": "system", "subtype": "turn_duration",
                 "durationMs": since.elapsed().as_millis() as u64}));
             self.log.push(format!("● {}", reply.replace('\n', "\n  ")));
@@ -194,6 +245,89 @@ impl Fake {
         if !self.queued.is_empty() {
             let next = self.queued.remove(0);
             self.start(next);
+        }
+    }
+
+    fn model_id(&self) -> String {
+        (MODELS[self.model].0.split(' ').next().unwrap_or_default()).to_lowercase()
+    }
+
+    /// 菜单、面板开着时的一个键（`up`、`down`、`left`、`right`、`enter`、`esc` 或一个字）。
+    fn overlay_key(&mut self, overlay: Overlay, key: &str) {
+        let step = |at: usize, len: usize, back: &str, on: &str| match key {
+            key if key == back => at.saturating_sub(1),
+            key if key == on => (at + 1).min(len - 1),
+            _ => at,
+        };
+        let said = |text: String| format!("  ⎿  {text}");
+        self.overlay = match (overlay, key) {
+            (Overlay::Export(_), "esc") => {
+                self.log.push(said("Export cancelled".into()));
+                None
+            }
+            (Overlay::Export(at), "enter") => {
+                self.log.push(said(format!("Exported: {}", EXPORTS[at].0)));
+                None
+            }
+            (Overlay::Export(at), _) => Some(Overlay::Export(step(at, 2, "up", "down"))),
+            (Overlay::Model(_), "esc") => {
+                let name = MODELS[self.model].0;
+                self.log.push(said(format!("Kept model as {name}")));
+                None
+            }
+            // 答过话以后换成别的模型：先再问一句
+            (Overlay::Model(at), "s" | "enter") if self.replied && at != self.model => {
+                Some(Overlay::Switch(at, 0))
+            }
+            (Overlay::Model(at), "s" | "enter") => {
+                self.model = at;
+                let name = MODELS[at].0;
+                self.log.push(said(match key {
+                    "s" => format!("Set model to {name} for this session only"),
+                    _ => format!("Set model to {name}"),
+                }));
+                None
+            }
+            (Overlay::Model(at), _) => Some(Overlay::Model(step(at, MODELS.len(), "up", "down"))),
+            (Overlay::Switch(model, 0), "enter") => {
+                self.model = model;
+                let name = MODELS[model].0;
+                self.log
+                    .push(said(format!("Set model to {name} for this session only")));
+                None
+            }
+            // 「No, go back」：回到选模型的面板
+            (Overlay::Switch(model, _), "enter") => Some(Overlay::Model(model)),
+            (Overlay::Switch(..), "esc") => {
+                let name = MODELS[self.model].0;
+                self.log.push(said(format!("Kept model as {name}")));
+                None
+            }
+            (Overlay::Switch(model, at), _) => {
+                Some(Overlay::Switch(model, step(at, 2, "up", "down")))
+            }
+            (Overlay::Effort(_), "esc") => {
+                self.log.push(said("Cancelled".into()));
+                None
+            }
+            // 最高那一档不能存成默认：只有回车，也是只管这一个会话
+            (Overlay::Effort(at), "s") if at == EFFORTS.len() - 1 => Some(Overlay::Effort(at)),
+            (Overlay::Effort(at), "s" | "enter") => {
+                self.effort = at;
+                let name = EFFORTS[at].0;
+                self.log
+                    .push(said(match key == "s" || at == EFFORTS.len() - 1 {
+                        true => format!("Set effort level to {name} (this session only)"),
+                        false => format!("Set effort level to {name}"),
+                    }));
+                None
+            }
+            (Overlay::Effort(at), _) => {
+                Some(Overlay::Effort(step(at, EFFORTS.len(), "left", "right")))
+            }
+        };
+        if self.overlay.is_none() {
+            self.log.push(String::new());
         }
     }
 
@@ -228,6 +362,16 @@ impl Fake {
                 let end = after
                     .find(|c: char| c.is_ascii_alphabetic() || c == '~')
                     .map_or(after.len(), |at| at + 1);
+                let arrow = match after[..end].chars().last() {
+                    Some('A') => "up",
+                    Some('B') => "down",
+                    Some('C') => "right",
+                    Some('D') => "left",
+                    _ => "",
+                };
+                if let (Some(overlay), false) = (self.overlay, arrow.is_empty()) {
+                    self.overlay_key(overlay, arrow);
+                }
                 rest = &after[end..];
                 continue;
             }
@@ -235,6 +379,15 @@ impl Fake {
                 break;
             };
             rest = &rest[key.len_utf8()..];
+            if let (Some(overlay), false) = (self.overlay, matches!(key, '\x03' | '\x04')) {
+                let name = match key {
+                    '\r' => "enter".to_string(),
+                    '\x1b' => "esc".to_string(),
+                    other => other.to_string(),
+                };
+                self.overlay_key(overlay, &name);
+                continue;
+            }
             match (key, self.asking.is_some()) {
                 // Ctrl+C、Ctrl+D：退出
                 ('\x03' | '\x04', _) => return false,
@@ -265,6 +418,17 @@ impl Fake {
                 ('\r', _) => {
                     let said = self.draft.join("\n");
                     self.draft.clear();
+                    let open = match said.trim() {
+                        "/export" => Some(Overlay::Export(0)),
+                        "/model" => Some(Overlay::Model(self.model)),
+                        "/effort" => Some(Overlay::Effort(self.effort)),
+                        _ => None,
+                    };
+                    if open.is_some() && self.working.is_none() {
+                        self.log.push(format!("❯ {}", said.trim()));
+                        self.overlay = open;
+                        continue;
+                    }
                     match (said.trim().is_empty(), self.working.is_some()) {
                         (true, _) => {}
                         (false, true) => self.queued.push(said),
@@ -300,7 +464,106 @@ impl Fake {
                 .iter()
                 .flat_map(|line| line.split('\n').map(str::to_string)),
         );
-        if self.asking.is_some() {
+        if let Some(overlay) = self.overlay {
+            let listed = |rows: &[(&str, &str)], at: usize, numbered: bool, tick: Option<usize>| {
+                let width = (rows.iter().map(|(name, _)| name.chars().count() + 2))
+                    .max()
+                    .unwrap_or(0);
+                (rows.iter().enumerate())
+                    .map(|(index, (name, about))| {
+                        let name = match tick == Some(index) {
+                            true => format!("{name} ✔"),
+                            false => name.to_string(),
+                        };
+                        let number = match numbered {
+                            true => format!("{}. ", index + 1),
+                            false => String::new(),
+                        };
+                        let pointer = match index == at {
+                            true => "❯ ",
+                            false => "  ",
+                        };
+                        format!("  {pointer}{number}{name:<width$}  {about}")
+                            .trim_end()
+                            .to_string()
+                    })
+                    .collect::<Vec<String>>()
+            };
+            lines.push(rule.clone());
+            match overlay {
+                Overlay::Export(at) => {
+                    lines.extend(["  Export conversation".to_string(), String::new()]);
+                    lines.extend(listed(&EXPORTS, at, false, None));
+                    lines.push(String::new());
+                    lines.push("  ↑/↓ to navigate · enter to select · esc to cancel".into());
+                }
+                Overlay::Model(at) => {
+                    lines.extend([
+                        "  Select model".to_string(),
+                        "  Your pick is the default for new sessions. For other models, use --model."
+                            .to_string(),
+                        String::new(),
+                    ]);
+                    lines.extend(listed(&MODELS, at, true, Some(self.model)));
+                    lines.extend([
+                        String::new(),
+                        "  ● High effort ←/→ to adjust".to_string(),
+                        String::new(),
+                        "  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel"
+                            .to_string(),
+                    ]);
+                }
+                Overlay::Effort(at) => {
+                    let pad = " ".repeat(29);
+                    let line: String = (0..42)
+                        .map(|col| match col == EFFORTS[at].1 {
+                            true => '▲',
+                            false => '─',
+                        })
+                        .collect();
+                    let top = at == EFFORTS.len() - 1;
+                    lines.extend([
+                        "  Effort".to_string(),
+                        String::new(),
+                        format!("{pad}Faster                             Smarter"),
+                        format!("{pad}{line}      Ultracode  off"),
+                        format!("{pad}low     medium     high     xhigh      max      tab to toggle"),
+                        String::new(),
+                        match top {
+                            true => "     May use excessive tokens. Use sparingly for the hardest tasks.".to_string(),
+                            false => String::new(),
+                        },
+                    ]);
+                    if top {
+                        lines.push(String::new());
+                    }
+                    lines.push(match top {
+                        true => "  ←/→ to adjust · enter to use this session only · esc to cancel".to_string(),
+                        false => "  ←/→ to adjust · s to use this session only · enter to save · esc to cancel"
+                            .to_string(),
+                    });
+                }
+                Overlay::Switch(model, at) => {
+                    let name = MODELS[model].0;
+                    let yes = format!("Yes, switch to {name}");
+                    lines.extend([
+                        "  Switch model?".to_string(),
+                        "  Your next response will be slower and use more tokens".to_string(),
+                        String::new(),
+                        format!("  This conversation is cached for the current model. Switching to {name} means the full history gets re-read."),
+                        String::new(),
+                    ]);
+                    lines.extend(listed(
+                        &[(yes.as_str(), ""), ("No, go back", "")],
+                        at,
+                        true,
+                        None,
+                    ));
+                    lines.push(String::new());
+                    lines.push("  enter to confirm · esc to cancel".into());
+                }
+            }
+        } else if self.asking.is_some() {
             lines.extend(
                 [
                     rule.as_str(),
@@ -337,7 +600,11 @@ impl Fake {
                 true => " · esc to interrupt",
                 false => "",
             };
-            lines.push(format!("  {}{tail}", MODES[self.mode].0));
+            let left = format!("  {}{tail}", MODES[self.mode].0);
+            let right = format!("● {} · /effort", EFFORTS[self.effort].0);
+            let gap =
+                (cols as usize).saturating_sub(left.chars().count() + right.chars().count() + 2);
+            lines.push(format!("{left}{}{right}", " ".repeat(gap.max(2))));
         }
         // 只画得下的最后几行
         let keep = lines.len().saturating_sub(rows.max(4) as usize - 1);

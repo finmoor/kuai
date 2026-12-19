@@ -157,6 +157,9 @@ pub struct Feature {
     /// 选项用：按这个键换到下一个值，按到状态行上是要的那个为止
     #[serde(default)]
     pub cycle: Option<String>,
+    /// 选项用：输入这句、回车打开选项面板，挪到要的那个再按面板写的生效的键
+    #[serde(default)]
+    pub open: Option<String>,
 }
 
 /// 声明式的认版本：运行 `<程序> <args>`，照 `pattern` 取第一个括号里的。
@@ -227,7 +230,9 @@ impl Manifest {
                     ids.push(&feature.id);
                     version::check(&feature.ranges)?;
                     // 选项写了轮换的键就有默认做法：按到状态行上是要的那个值为止
-                    let cycled = feature.id.starts_with("option:") && feature.cycle.is_some();
+                    // 写了怎么打开面板的也有：挪到要的那个值再按生效的键
+                    let cycled = feature.id.starts_with("option:")
+                        && (feature.cycle.is_some() || feature.open.is_some());
                     if feature.by == By::Default
                         && !cycled
                         && !DEFAULTS.contains(&feature.id.as_str())
