@@ -11,16 +11,20 @@ import { hint, useKey } from "./keys";
 import { Palette } from "./core/fr_web";
 import { fileIconOf, Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { activityOpen } from "./gitActivity";
-import { addRemote, fetch, goneBranches, pull, pushSetUpstream, stagedStashOk, stashMode, sweepGone } from "./gitActions";
+import { activityOpen, outputOpen } from "./gitActivity";
+import { addRemote, checkoutBranch, checkoutRemote, currentName, deleteBranch, fetch, goneBranches, merge, newTag, pull, pushSetUpstream, rebase, stagedStashOk, stashMode, sweepGone } from "./gitActions";
+import { openFixup } from "./FixupDialog";
+import { commitWithoutHooks, editAuthor } from "./GitChanges";
+import { graphOption, toggleGraphOption } from "./GitLog";
+import { compareEnds } from "./GitCompare";
 import { openCurate } from "./gitCurate";
 import { blameUrl, fileHistoryUrl } from "./gitHistory";
 import { applyFromClipboard, pickPatchFile } from "./gitPatch";
-import { webMenu } from "./gitWeb";
-import { changes, current, gitUrl, head, repoPath, repos, type Node } from "./gitState";
+import { openWeb, requestName, webMenu } from "./gitWeb";
+import { changes, current, gitUrl, head, repoPath, repos, type Branch, type Node } from "./gitState";
 import { openInFiles, filesUrl } from "./filesState";
 import { FilePicker } from "./GitFilePicker";
-import { branchMenu, remoteBranchMenu, tagMenu } from "./GitPage";
+import { pinnedBranches, togglePin } from "./GitPage";
 import { askAdd } from "./RepoAdd";
 import { can, connection, go, keyed, route, toggleSide } from "./state";
 import { Dialog, reason, type MenuEntry } from "./ui";
@@ -53,7 +57,8 @@ interface RefRow {
   name: string;
   current: boolean;
   target: string;
-  menu: () => MenuEntry[];
+  /** 本地分支（删除要用） */
+  branch?: Branch;
 }
 
 const RECENT = "kuai.palette.recent";
@@ -106,6 +111,8 @@ function commands(): Cmd[] {
   const hasRemote = (current() ? (JSON.parse(current()!.refs("")) as { remotes: unknown[] }).remotes.length : 0) > 0;
   const need = (ok: boolean, why: string) => (ok ? undefined : why);
   const web = repo ? runnable(webMenu()) : [];
+  /** 当前分支的合并请求从哪个远程的哪个分支开（没推送是 null） */
+  const request = repo && now?.branch ? (JSON.parse(current()?.request_source(now.branch) ?? "null") as [string, string] | null) : null;
   const page = t("页面");
   const settings = t("设置");
   const list: Cmd[] = [
@@ -129,8 +136,11 @@ function commands(): Cmd[] {
     { id: "settings.about", name: t("关于"), group: settings, run: () => go("/settings/about") },
     // Git（同电脑版 fr-git/src/repo/palette.rs，网页有的那些）
     { id: "git.curate", name: t("整理待推送的提交…"), group: "Git", off: ready ?? need((now?.ahead ?? 0) > 0, t("没有待推送的提交")), run: () => openCurate() },
+    { id: "git.fixup", name: t("并入之前的提交…"), group: "Git", off: ready ?? need(staged, t("没有已暂存的改动")), run: () => void openFixup() },
+    { id: "git.commit.no_verify", name: t("提交，跳过钩子（--no-verify）"), group: "Git", off: ready ?? need(staged, t("没有已暂存的改动")), run: commitWithoutHooks },
     { id: "git.patch.apply", name: t("应用补丁…"), group: "Git", off: ready, run: pickPatchFile },
     { id: "git.patch.clipboard", name: t("从剪贴板应用补丁"), group: "Git", off: ready, run: () => void applyFromClipboard() },
+    { id: "git.tag.new", name: t("新建标签…"), group: "Git", off: ready ?? need(!!now?.head, t("暂无提交")), run: () => void newTag(now!.head!, "") },
     {
       id: "git.stash.staged",
       name: t("仅贮藏已暂存的改动…"),
@@ -145,10 +155,24 @@ function commands(): Cmd[] {
     { id: "git.push.upstream", name: t("推送并设置上游…"), group: "Git", off: ready ?? need(hasRemote && onBranch, t("当前分支无法推送")), run: pushSetUpstream },
     { id: "git.sweep", name: t("清理上游已删除的分支…"), group: "Git", off: ready ?? need(goneBranches().length > 0, t("没有上游已删除的分支")), run: () => void sweepGone() },
     { id: "git.remote.add", name: t("添加远程…"), group: "Git", off: ready, run: () => void addRemote() },
+    { id: "git.author", name: t("设置提交作者…"), group: "Git", off: ready, run: () => void editAuthor() },
     { id: "git.compare", name: t("比较…"), group: "Git", off: offPage, run: () => go(gitUrl(repo, "/compare")) },
     { id: "git.recover", name: t("找回提交"), group: "Git", off: offPage, run: () => go(gitUrl(repo, "/recover")) },
     { id: "git.file_history", name: t("文件历史…"), group: "Git", off: offPage, run: () => (picking.value = repo) },
-    { id: "git.activity", name: t("活动：git 命令"), group: "Git", off: offPage, run: () => (activityOpen.value = { repo }) },
+    {
+      id: "git.graph.stashes",
+      name: graphOption("stashes") ? t("提交图：隐藏贮藏") : t("提交图：显示贮藏"),
+      group: "Git",
+      off: offPage,
+      run: () => toggleGraphOption("stashes"),
+    },
+    {
+      id: "git.graph.first_parent",
+      name: graphOption("first_parent") ? t("提交图：显示全部提交") : t("提交图：仅第一父提交"),
+      group: "Git",
+      off: offPage,
+      run: () => toggleGraphOption("first_parent"),
+    },
     {
       id: "git.web.repo",
       name: t("在浏览器中打开仓库"),
@@ -156,6 +180,15 @@ function commands(): Cmd[] {
       off: offPage ?? need(web.length > 0, t("远程地址不属于托管平台")),
       run: () => web[0]?.run?.(),
     },
+    {
+      id: "git.web.request",
+      name: tf("创建{request}…", { request: requestName() }),
+      group: "Git",
+      off: offPage ?? need(web.length > 0 && onBranch, t("远程地址不属于托管平台")) ?? need(!!request, t("当前分支尚未推送")),
+      run: () => request && void openWeb(request[0], "new_request", request[1]),
+    },
+    { id: "git.output", name: t("查看输出"), group: "Git", off: offPage, run: () => (go(gitUrl(repo, "")), (outputOpen.value = { repo })) },
+    { id: "git.activity", name: t("活动：git 命令"), group: "Git", off: offPage, run: () => (activityOpen.value = { repo }) },
   ];
   return list;
 }
@@ -183,26 +216,48 @@ function refRows(): RefRow[] {
       if (node.children) walk(node.children, out);
     }
   };
-  walk(view.branches, (branch) =>
-    local.push({ kind: "branch", name: branch.name, current: !!branch.current, target: branch.target, menu: () => branchMenu(branch) }),
-  );
+  walk(view.branches, (branch) => local.push({ kind: "branch", name: branch.name, current: !!branch.current, target: branch.target, branch }));
   local.sort((a, b) => Number(b.current) - Number(a.current));
   const remote: RefRow[] = [];
   for (const one of view.remotes) {
     walk(one.children, (branch) => {
       if (branch.name.endsWith("/HEAD")) return;
-      remote.push({ kind: "remote", name: branch.name, current: false, target: branch.target, menu: () => remoteBranchMenu(branch) });
+      remote.push({ kind: "remote", name: branch.name, current: false, target: branch.target });
     });
   }
-  const tags: RefRow[] = view.tags.map((tag) => ({ kind: "tag", name: tag.name, current: false, target: tag.target, menu: () => tagMenu(tag) }));
+  const tags: RefRow[] = view.tags.map((tag) => ({ kind: "tag", name: tag.name, current: false, target: tag.target }));
   return [...local, ...remote, ...tags];
 }
 
-/** 对一个分支、标签能做的事：第一项是回车做的那件，后面同左栏的右键菜单。 */
+/** 对一个分支、标签能做的事，第一项是回车做的那件（同电脑版 palette_ref_actions）。 */
 function refActions(row: RefRow, repo: string): MenuEntry[] {
-  const reveal: MenuEntry = { text: t("在提交图中定位"), icon: "commit", run: () => go(gitUrl(repo, `/commit/${encodeURIComponent(row.target)}`)) };
-  const rest = row.menu();
-  return row.kind === "tag" ? [reveal, ...rest] : [...rest.slice(0, 1), reveal, ...rest.slice(1)];
+  const cur = currentName();
+  const name = row.name;
+  const full = row.kind === "branch" ? `refs/heads/${name}` : row.kind === "remote" ? `refs/remotes/${name}` : `refs/tags/${name}`;
+  const list: MenuEntry[] = [];
+  if (row.kind === "branch" && !row.current) list.push({ text: tf("切换到 {name}", { name }), run: () => void checkoutBranch(name) });
+  if (row.kind === "remote") list.push({ text: t("检出为本地分支"), run: () => void checkoutRemote(name) });
+  list.push({ text: t("在提交图中定位"), run: () => go(gitUrl(repo, `/commit/${encodeURIComponent(row.target)}`)) });
+  if (!row.current) {
+    list.push(
+      { text: tf("合并 {name} 到 {cur}…", { name, cur }), run: () => void merge(name, full) },
+      { text: tf("将 {cur} 变基到 {name}…", { cur, name }), run: () => void rebase(full, name, full) },
+      {
+        text: tf("与 {cur} 比较", { cur }),
+        run: () => compareEnds(repo, { rev: name, kind: row.kind === "branch" ? "branch" : row.kind === "remote" ? "remote" : "tag" }, { rev: "HEAD", kind: "head" }),
+      },
+    );
+  }
+  if (row.kind === "branch") {
+    const pinned = pinnedBranches(repo).includes(name);
+    list.push({ text: pinned ? t("取消置顶") : t("置顶"), run: () => togglePin(repo, name) });
+    if (!row.current && row.branch) {
+      const branch = row.branch;
+      list.push({ text: t("删除…"), run: () => void deleteBranch(branch) });
+    }
+  }
+  list.push({ text: t("复制名称"), run: () => void navigator.clipboard?.writeText(name) });
+  return list;
 }
 
 /** 对一个文件能做的事：第一项是回车做的（看历史）。 */

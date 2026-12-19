@@ -95,7 +95,7 @@ function Apply(props: { patch: Loaded }) {
   // 三方合并要经过暂存区，改动都会进暂存区
   const stagedOn = index || threeWay;
   return (
-    <Dialog title={t("应用补丁")} onClose={close} wide>
+    <Dialog title={t("应用补丁")} onClose={close} width={680}>
       <div class="pt-src">
         <Icon name="file" />
         <div class="pt-name">
@@ -131,7 +131,7 @@ function Apply(props: { patch: Loaded }) {
             <div class="pt-file" key={file.path}>
               <span class={`pt-l ${file.letter}`}>{file.letter}</span>
               <span class="pt-path" title={file.orig ? `${file.orig} → ${file.path}` : file.path}>
-                {file.path}
+                <bdi>{file.path}</bdi>
               </span>
               <span class="pt-n">{file.lines ? `+${file.lines[0]} −${file.lines[1]}` : t("二进制")}</span>
               <span class={`pt-fit ${file.tone}`}>{file.label}</span>

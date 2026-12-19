@@ -9,7 +9,8 @@ import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { AgentIcon, RowBadge } from "./SideList";
 import { attempt, input, menu, type MenuEntry } from "./ui";
-import { call, core, go, groups, hostName, see, tick } from "./state";
+import { call, core, go, groups, hostName, revealGroup, see, tick } from "./state";
+import { openWorkspace } from "./Manage";
 import "./details.css";
 
 /** 面板开着没有（各页共用，不记） */
@@ -57,20 +58,22 @@ function apply(ops: unknown): Promise<boolean> {
   return attempt(() => call("state.apply", { ops }));
 }
 
-/** 「工作区」那一行的菜单：勾上、去掉所在的工作区，新建一个并加入。 */
-function homeMenu(path: string, homes: Home[]): MenuEntry[] {
+/** 工作区一项前面的色块。 */
+function hueLead(one: Home) {
+  return one.hue !== undefined ? <i class={`hm whue${one.hue}`} /> : <i class="hm" />;
+}
+
+/** 加入工作区的几项（同电脑版 ws_links::add_items）：没加入的工作区，最后「新建工作区并添加…」。 */
+function addItems(path: string, rest: Home[]): MenuEntry[] {
   const host = core();
   if (!host) return [];
   return [
-    ...homes.map((one) => ({
-      text: one.name,
-      on: one.on,
-      run: () => void apply(JSON.parse(host.workspace_member(one.id, path, !one.on))),
-    })),
-    ...(homes.length > 0 ? [{ sep: true } as MenuEntry] : []),
+    ...(rest.length === 0
+      ? [{ text: t("暂无可加入的工作区"), head: true } as MenuEntry]
+      : rest.map((one) => ({ text: one.name, lead: hueLead(one), run: () => void apply(JSON.parse(host.workspace_member(one.id, path, true))) }))),
+    { sep: true },
     {
       text: t("新建工作区并添加…"),
-      icon: "plus",
       run: async () => {
         const name = await input({ title: t("新建工作区"), label: t("名称"), value: "", action: t("新建") });
         if (name === null) return;
@@ -78,6 +81,19 @@ function homeMenu(path: string, homes: Home[]): MenuEntry[] {
         await apply(made.ops);
       },
     },
+  ];
+}
+
+/** 「工作区」那一行的菜单（同电脑版 ws_links::dropdown）：在几个里列「打开工作区」，再「添加到其他工作区 ▸」；
+ *  一个都不在时是「添加到工作区」。只在一个里时不弹菜单，直接去（见 `DetailsCard`）。 */
+function homeMenu(path: string, homes: Home[]): MenuEntry[] {
+  const mine = homes.filter((one) => one.on);
+  const rest = homes.filter((one) => !one.on);
+  if (mine.length === 0) return [{ text: t("添加到工作区"), head: true }, ...addItems(path, rest)];
+  return [
+    { text: t("打开工作区"), head: true },
+    ...mine.map((one) => ({ text: one.name, lead: hueLead(one), run: () => openWorkspace(one.id) })),
+    ...(rest.length > 0 ? [{ sep: true } as MenuEntry, { text: t("添加到其他工作区"), children: addItems(path, rest) }] : []),
   ];
 }
 
@@ -114,7 +130,7 @@ export function DetailsCard(props: { repo: string; sub?: boolean; inside?: boole
           </button>
         </div>
         {!props.sub && (
-          <button class="cr act" onClick={(event) => menu(event.currentTarget, homeMenu(repo, homes))}>
+          <button class="cr act" onClick={(event) => (mine.length === 1 ? openWorkspace(mine[0].id) : menu(event.currentTarget, homeMenu(repo, homes)))}>
             <Icon name="layers" />
             <span class="grow">{t("工作区")}</span>
             <span class="end">
@@ -133,7 +149,7 @@ export function DetailsCard(props: { repo: string; sub?: boolean; inside?: boole
         )}
       </div>
       <div class="sec">
-        <button class="cr act head" onClick={() => go("/")}>
+        <button class="cr act head" onClick={() => ((revealGroup.value = repo), go("/"))}>
           {tf("此仓库的会话 · {n}", { n: rows.length })}
         </button>
         {rows.slice(0, SESSIONS_MAX).map((row) => (

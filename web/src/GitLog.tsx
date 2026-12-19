@@ -23,6 +23,7 @@ import { connection, generation, go, keyed, narrow } from "./state";
 import { confirm, fail, Item, menu, menuAt, Popup, reason, Sash, useSize, useWidth, type MenuEntry } from "./ui";
 import { lang } from "./i18n";
 import { commitWebItems } from "./gitWeb";
+import { detailsWidth, saveDetailsWidth } from "./gitLayout";
 
 /** 一行多高（同电脑版 history.rs 的 ROW_HEIGHT） */
 const ROW = 26;
@@ -76,6 +77,22 @@ function savedLook(): Look {
   } catch {
     return { scope: "all", first_parent: false, stashes: true };
   }
+}
+
+/** 提交图怎么看（存在这个浏览器里，各仓库一样；命令面板也能切） */
+const lookState = signal<Look>(savedLook());
+
+function saveLook(next: Look): void {
+  localStorage.setItem(LOOK, JSON.stringify(next));
+  lookState.value = next;
+}
+
+/** 命令面板的「提交图：显示贮藏／仅第一父提交」。 */
+export function graphOption(key: "stashes" | "first_parent"): boolean {
+  return lookState.value[key];
+}
+export function toggleGraphOption(key: "stashes" | "first_parent"): void {
+  saveLook({ ...lookState.value, [key]: !lookState.value[key] });
 }
 
 // ---------- 仅显示某个引用、隐藏引用（同电脑版 history.rs 的 Scope::Only、hidden_refs） ----------
@@ -517,10 +534,20 @@ function stashRowMenu(row: LogRow): MenuEntry[] {
 }
 
 /** 所有提交；`file` 给了是文件历史（只列改了它的提交）。 */
+/** 详情区多高（同电脑版 layout::sizes，提交历史、找回提交共用）：没拖过是窗口高的四成（150～460）；最矮 100，
+ *  上面的列表至少留 78。返回 [多高, 最高, 拖的时候存, 双击回到默认]。 */
+export function useDetailHeight(): [number, number, (px: number) => void, () => void] {
+  const [saved, setSaved, reset] = useSize("kuai.git.detailH", 0);
+  const vh = window.innerHeight;
+  const max = Math.max(100, vh - (40 + 48 + 40 + 24 + 26) - 78);
+  const shown = Math.round(Math.min(Math.max(saved || Math.min(Math.max(vh * 0.4, 150), 460), 100), max));
+  return [shown, max, setSaved, reset];
+}
+
 export function HistoryPane(props: { path: string; commit?: string; file?: string }) {
   const { path, file } = props;
   const [picking, setPicking] = useState(false);
-  const [look, setLook] = useState<Look>(savedLook);
+  const look = lookState.value;
   const [rows, setRows] = useState<LogRow[]>([]);
   const [lanes, setLanes] = useState(1);
   const [total, setTotal] = useState<number | undefined>(undefined);
@@ -545,11 +572,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
   const [height, setHeight] = useState(400);
   const [sjWidth, sjRef] = useWidth();
   const [open, setOpen] = useState(localStorage.getItem("kuai.git.detail") !== "0");
-  /** 详情多高（分隔条拖的；没拖过跟着窗口分） */
-  const [savedH, setSavedH, resetSavedH] = useSize("kuai.git.detailH", 0);
-  const detailH = savedH || null;
-  const setDetailH = setSavedH;
-  const resetDetailH = resetSavedH;
+  const [detailShown, detailMax, setDetailH, resetDetailH] = useDetailHeight();
   /** 多选着的提交（两个以上才算） */
   const [multi, setMulti] = useState<string[]>([]);
   const box = useRef<HTMLDivElement>(null);
@@ -781,10 +804,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
     if (next !== at && rows[next]) pick(rows[next]);
   };
 
-  const change = (next: Look) => {
-    localStorage.setItem(LOOK, JSON.stringify(next));
-    setLook(next);
-  };
+  const change = saveLook;
   const scopeName = { all: t("所有分支"), current: t("当前分支及其上游") };
   const onlyHere = onlyRef.value?.repo === path ? onlyRef.value : null;
   const hiddenHere = hiddenRefs(path);
@@ -866,10 +886,6 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
     setMulti([]);
     pick(one);
   };
-  // 详情区多高（同电脑版 layout::sizes）：没拖过是窗口高的四成（150～460）；最矮 100，提交列表至少留 78
-  const vh = window.innerHeight;
-  const detailMax = Math.max(100, vh - (40 + 48 + 40 + 24 + 26) - 78);
-  const detailShown = Math.round(Math.min(Math.max(detailH ?? Math.min(Math.max(vh * 0.4, 150), 460), 100), detailMax));
   const pend = pendingCommits.value;
   // 待推送的标 ↑；待拉取的标 ↓，整行淡一些（还不在当前分支上）
   const marks = pend.ahead.size + pend.behind.size > 0;
@@ -1218,8 +1234,7 @@ export function Detail(props: { path: string; row: DetailRow; focus?: string; ol
   };
   /** 改了的文件多（8 个以上）时的过滤框 */
   const [needle, setNeedle] = useState("");
-  /** 左边一栏多宽（分隔条拖的）：没拖过是窗口宽的三成、250～380（同电脑版 details_width） */
-  const [infoW, setInfoW, resetInfoW] = useSize("kuai.git.infoW", 0);
+  /** 左边一栏多宽：和比较页左栏共用（同电脑版 details_width） */
   const [detW, detRef] = useWidth();
   useEffect(() => {
     const live = connection();
@@ -1250,9 +1265,8 @@ export function Detail(props: { path: string; row: DetailRow; focus?: string; ol
   const parent = row.parents[0];
   // 字段名一栏：英文的「Committer」比两三个汉字宽
   const labelW = lang.value === "en" ? 68 : 48;
-  const vw = window.innerWidth;
-  const infoMax = Math.max(200, (detW || vw) - 260);
-  const infoShown = Math.round(Math.min(Math.max(infoW || Math.min(Math.max(vw * 0.3, 250), 380), 200), infoMax));
+  const infoMax = Math.max(200, (detW || window.innerWidth) - 260);
+  const infoShown = detailsWidth(detW || window.innerWidth);
   // 改了的文件多（8 个以上）时有过滤框（同电脑版 FILTER_FROM）
   const filterable = (files?.length ?? 0) > 8;
   const find = filterable ? needle.trim().toLowerCase() : "";
@@ -1341,7 +1355,7 @@ export function Detail(props: { path: string; row: DetailRow; focus?: string; ol
           />
         )}
       </div>
-      {!narrow.value && <Sash axis="x" value={infoShown} min={200} max={infoMax} onChange={setInfoW} onReset={resetInfoW} />}
+      {!narrow.value && <Sash axis="x" value={infoShown} min={200} max={infoMax} onChange={saveDetailsWidth} onReset={() => saveDetailsWidth(null)} />}
       {allFiles && preview ? (
         <TreePreview repo={path} commit={row.id} short={row.short} path={preview} onClose={() => setPreview(null)} />
       ) : picked ? (

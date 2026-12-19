@@ -131,9 +131,9 @@ export function pinnedBranches(repo: string): string[] {
   }
 }
 
-/** 置顶、取消置顶；顺便清掉已经不存在的分支名。 */
-function togglePin(repo: string, name: string, existing: string[]): void {
-  const now = pinnedBranches(repo).filter((one) => existing.includes(one));
+/** 置顶、取消置顶；给了 `existing`（所有本地分支）时顺便清掉已经不存在的分支名。 */
+export function togglePin(repo: string, name: string, existing?: string[]): void {
+  const now = pinnedBranches(repo).filter((one) => !existing || existing.includes(one));
   const next = now.includes(name) ? now.filter((one) => one !== name) : [...now, name];
   localStorage.setItem(pinsKey(repo), JSON.stringify(next));
   pinTick.value += 1;
