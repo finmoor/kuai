@@ -215,6 +215,132 @@ function multiMenu(kind: "branch" | "tag", name: string): MenuEntry[] | null {
   ];
 }
 
+// ---------- 左栏选中的一行（同电脑版 sidebar.selected）：底部操作条、上下键跟着它 ----------
+
+/** `b:` 本地分支、`rb:` 远程分支、`t:` 标签、`s:` 贮藏、`m:` 子模块、`f:` 目录、`r:` 远程；按仓库记 */
+const sideSel = signal<{ repo: string; key: string } | null>(null);
+
+function selectSide(repo: string, key: string): void {
+  sideSel.value = { repo, key };
+}
+
+/** 行上标的属性：`data-side` 认行，`data-fold` 是能收展的目录，`data-enter` 回车等于双击。 */
+function sideAttrs(key: string, chosen: string | null, extra?: { fold?: boolean; dbl?: boolean }) {
+  return {
+    "data-side": key,
+    "data-fold": extra?.fold === undefined ? undefined : extra.fold ? "shut" : "open",
+    "data-enter": extra?.dbl ? "dbl" : undefined,
+    "aria-selected": key === chosen && !sideMulti.value ? true : undefined,
+  };
+}
+
+/** 左栏的按键（同电脑版 sidebar_key）：↑↓ 换选中的行（跳过分组标题，目录只选中，别的等于单击），回车等于双击，←→ 收起、展开目录。 */
+function sideKey(event: KeyboardEvent, repo: string): void {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const box = event.currentTarget as HTMLElement;
+  const target = event.target as HTMLElement;
+  if (target.closest("input, textarea")) return;
+  const rows = [...box.querySelectorAll<HTMLElement>(".nr, .tr[data-side]")];
+  const here = target.closest<HTMLElement>(".nr, .tr[data-side], .gh2");
+  const at = here ? rows.indexOf(here) : rows.findIndex((row) => row.getAttribute("aria-selected"));
+  const row = rows[at];
+  switch (event.key) {
+    case "ArrowDown":
+    case "ArrowUp": {
+      event.preventDefault();
+      // 焦点在分组标题上：从它后面（前面）的第一行算起
+      let next: HTMLElement | undefined;
+      if (here?.classList.contains("gh2")) {
+        const after = rows.filter((one) => here.compareDocumentPosition(one) & Node.DOCUMENT_POSITION_FOLLOWING);
+        next = event.key === "ArrowDown" ? after[0] : rows[rows.length - after.length - 1];
+      } else next = rows[at < 0 ? 0 : at + (event.key === "ArrowDown" ? 1 : -1)];
+      if (!next) return;
+      next.focus();
+      next.scrollIntoView({ block: "nearest" });
+      if (next.dataset.fold) selectSide(repo, next.dataset.side!);
+      else next.click();
+      return;
+    }
+    case "Enter":
+      if (!row) return;
+      event.preventDefault();
+      if (row.dataset.enter === "dbl") row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      else row.click();
+      return;
+    case "ArrowLeft":
+    case "ArrowRight":
+      if (row?.dataset.fold === (event.key === "ArrowLeft" ? "open" : "shut")) {
+        event.preventDefault();
+        row.click();
+      }
+      return;
+  }
+}
+
+/** 本地分支按名字找（目录树里）。 */
+function findBranch(nodes: Node[], name: string): Branch | undefined {
+  for (const node of nodes) {
+    if (node.branch?.name === name) return node.branch;
+    const got = node.children && findBranch(node.children, name);
+    if (got) return got;
+  }
+  return undefined;
+}
+
+/** 左栏底部：选中非当前的本地分支、贮藏时，写全名和常用的几个操作（同电脑版 render_side_actions）。 */
+function SideActions(props: { chosen: string | null }) {
+  const view = refs.value;
+  const key = props.chosen;
+  if (!view || !key || sideMulti.value) return null;
+  const idle = !busy.value;
+  let kind: string;
+  let name: string;
+  let buttons: ComponentChildren;
+  if (key.startsWith("b:")) {
+    const branch = findBranch(view.branches, key.slice(2));
+    if (!branch || branch.current) return null;
+    kind = t("分支");
+    name = branch.name;
+    buttons = (
+      <>
+        <button class="btn" disabled={!idle} title={t("git checkout（也可双击此行）")} onClick={() => void checkoutBranch(branch.name)}>
+          {t("切换")}
+        </button>
+        <button class="btn" disabled={!idle} title={t("git branch -d")} onClick={() => void deleteBranch(branch)}>
+          {t("删除…")}
+        </button>
+      </>
+    );
+  } else if (key.startsWith("s:")) {
+    const stash = view.stashes.find((one) => one.selector === key.slice(2));
+    if (!stash) return null;
+    kind = t("贮藏");
+    name = stash.title;
+    buttons = (
+      <>
+        <button class="btn" disabled={!idle} title={t("git stash apply：恢复改动并保留贮藏")} onClick={() => void stashApply(stash)}>
+          {t("应用")}
+        </button>
+        <button class="btn" disabled={!idle} title={t("git stash pop：恢复改动并删除此贮藏")} onClick={() => void stashPop(stash)}>
+          {t("弹出")}
+        </button>
+        <button class="btn" disabled={!idle} title={t("git stash drop：不恢复改动")} onClick={() => void stashDrop(stash)}>
+          {t("删除…")}
+        </button>
+      </>
+    );
+  } else return null;
+  return (
+    <div class="gacts">
+      <div class="gact-h">
+        <span class="k">{kind}</span>
+        <span class="v">{name}</span>
+      </div>
+      <div class="gact-b">{buttons}</div>
+    </div>
+  );
+}
+
 /** 左栏里看得见的本地分支，按显示的顺序（Shift 连选用）。 */
 function visibleBranches(): string[] {
   return [...document.querySelectorAll<HTMLElement>(".gside [data-branch]")].map((el) => el.dataset.branch!);
@@ -431,11 +557,22 @@ function PinnedBranches(props: {
   shut: (key: string) => boolean;
   toggle: (key: string) => void;
   filtering: boolean;
+  chosen: string | null;
 }) {
   const { view, repo } = props;
   const names = localNames(view.branches);
   const pinned = pinnedBranches(repo).filter((one) => names.includes(one));
-  const tree = { nodes: view.branches, depth: 0, scope: "b", remote: false, repo, shut: props.shut, toggle: props.toggle, filtering: props.filtering };
+  const tree = {
+    nodes: view.branches,
+    depth: 0,
+    scope: "b",
+    remote: false,
+    repo,
+    shut: props.shut,
+    toggle: props.toggle,
+    filtering: props.filtering,
+    chosen: props.chosen,
+  };
   if (pinned.length === 0) return <Tree {...tree} />;
   const branches = new Map<string, Branch>();
   const walk = (list: Node[]) => {
@@ -465,8 +602,9 @@ function Tree(props: {
   shut: (key: string) => boolean;
   toggle: (key: string) => void;
   filtering: boolean;
+  chosen: string | null;
 }) {
-  const { nodes, depth, scope, remote, shut, toggle } = props;
+  const { nodes, depth, scope, remote, shut, toggle, chosen } = props;
   return (
     <>
       {nodes.map((node) => {
@@ -477,7 +615,15 @@ function Tree(props: {
           const closed = !props.filtering && (remote ? !shut(`open:${key}`) : shut(key));
           return (
             <div key={key}>
-              <button class="tr" style={{ paddingLeft: `${10 + depth * 16}px` }} onClick={() => toggle(remote ? `open:${key}` : key)}>
+              <button
+                class="tr"
+                {...sideAttrs(`f:${key}`, chosen, { fold: closed })}
+                style={{ paddingLeft: `${10 + depth * 16}px` }}
+                onClick={() => {
+                  selectSide(props.repo, `f:${key}`);
+                  toggle(remote ? `open:${key}` : key);
+                }}
+              >
                 <Icon name={closed ? "right" : "down"} class="cv" />
                 <span class="nm">{node.name}</span>
                 {closed && <span class="n">{node.count}</span>}
@@ -489,11 +635,13 @@ function Tree(props: {
         const items = () => (remote ? remoteBranchMenu(branch) : branchMenu(branch));
         const full = `${remote ? "refs/remotes/" : "refs/heads/"}${branch.name}`;
         const picked = !remote && sideMulti.value?.kind === "branch" && sideMulti.value.names.includes(branch.name);
+        const side = `${remote ? "rb" : "b"}:${branch.name}`;
         return (
           <button
             key={branch.name}
             class={`tr ${branch.current ? "now" : ""} ${branch.current && dropOver.value ? "gdrop" : ""} ${picked ? "multi" : ""}`}
             data-branch={remote ? undefined : branch.name}
+            {...sideAttrs(side, chosen, { dbl: true })}
             draggable={!branch.current}
             onDragStart={(event) => startDrag(event, branch.name, full)}
             onDragEnd={endDrag}
@@ -503,10 +651,15 @@ function Tree(props: {
             onClick={(event) => {
               if (!remote && pickSide(event, "branch", branch.name, visibleBranches)) return;
               if (remote) sideMulti.value = null;
+              selectSide(props.repo, side);
               go(gitUrl(props.repo, `/commit/${branch.target}`));
             }}
             onDblClick={() => void (remote ? checkoutRemote(branch.name) : checkoutBranch(branch.name))}
-            onContextMenu={(event) => menu(event, (!remote && multiMenu("branch", branch.name)) || items())}
+            onContextMenu={(event) => {
+              const multi = !remote && multiMenu("branch", branch.name);
+              if (!multi) selectSide(props.repo, side);
+              menu(event, multi || items());
+            }}
           >
             <Icon name={branch.current ? "check" : "branch"} class={branch.current ? "c-cur" : remote ? "c-rm" : "c-br"} />
             <span class="nm">{node.name}</span>
@@ -579,16 +732,25 @@ export function GitSide(props: { at: GitRoute }) {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [path, !!from]);
+  // 离开提交历史（本地修改、比较等）就不再选中左栏的行
+  useEffect(() => {
+    if (at.view !== "log") sideSel.value = null;
+  }, [at.view]);
   const view = refs.value;
   const now = head.value;
   const filtering = refsFilter.value.trim() !== "";
+  const chosen = path && at.view === "log" && sideSel.value?.repo === path ? sideSel.value.key : null;
+  // 底部操作条出来后列表变矮：选中的行别被它挡住
+  useEffect(() => {
+    if (chosen) document.querySelector(".gside [aria-selected]")?.scrollIntoView({ block: "nearest" });
+  }, [chosen]);
   const subs = path && !from ? (subrepos.value[path]?.repos.length ?? 0) : 0;
   // 同电脑版：有工作树记录就有这一项，数字只数目录还在的（0 不写）
   const treesItem = !!(path && view && hasTreesItem(path));
   const trees = treesItem ? worktrees().filter((tree) => tree.prunable === undefined).length : 0;
   return (
     <div class="side gside">
-      <div class="sbody">
+      <div class="sbody" onKeyDown={path ? (event) => sideKey(event, path) : undefined}>
         {from && path && (
           <button
             class="gback"
@@ -606,7 +768,13 @@ export function GitSide(props: { at: GitRoute }) {
               {t("本地修改")}
               <span class="n">{now?.ready && path === repoPath.value ? now.changes || "" : ""}</span>
             </button>
-            <button class={`nr ${at.repo && (at.view === "log" || at.view === "file" || at.view === "blame" || at.view === "curate") ? "on" : ""}`} onClick={() => go(gitUrl(path, "/log"))}>
+            <button
+              class={`nr ${at.repo && !chosen && (at.view === "log" || at.view === "file" || at.view === "blame" || at.view === "curate") ? "on" : ""}`}
+              onClick={() => {
+                sideSel.value = null;
+                go(gitUrl(path, "/log"));
+              }}
+            >
               <Icon name="commit" />
               {t("所有提交")}
             </button>
@@ -670,7 +838,7 @@ export function GitSide(props: { at: GitRoute }) {
                 )
               }
             >
-              <PinnedBranches view={view} repo={path} shut={shut} toggle={toggle} filtering={filtering} />
+              <PinnedBranches view={view} repo={path} shut={shut} toggle={toggle} filtering={filtering} chosen={chosen} />
             </Section>
             {/* 没有远程也列这一组：右键可以添加（同电脑版） */}
             {(view.remotes.length > 0 || !filtering) && (
@@ -687,13 +855,25 @@ export function GitSide(props: { at: GitRoute }) {
                   const closed = !filtering && shut(key);
                   return (
                     <div key={remote.name}>
-                      <button class="tr" title={remote.url} onClick={() => toggle(key)} onContextMenu={(event) => menu(event, remoteMenu(remote))}>
+                      <button
+                        class="tr"
+                        title={remote.url}
+                        {...sideAttrs(key, chosen, { fold: closed })}
+                        onClick={() => {
+                          selectSide(path, key);
+                          toggle(key);
+                        }}
+                        onContextMenu={(event) => {
+                          selectSide(path, key);
+                          menu(event, remoteMenu(remote));
+                        }}
+                      >
                         <Icon name={closed ? "right" : "down"} class="cv" />
                         <Icon name="cloud" class="c-rm" />
                         <span class="nm">{remote.name}</span>
                       </button>
                       {!closed && (
-                        <Tree nodes={remote.children} depth={1} scope={key} remote repo={path} shut={shut} toggle={toggle} filtering={filtering} />
+                        <Tree nodes={remote.children} depth={1} scope={key} remote repo={path} shut={shut} toggle={toggle} filtering={filtering} chosen={chosen} />
                       )}
                     </div>
                   );
@@ -706,11 +886,17 @@ export function GitSide(props: { at: GitRoute }) {
                   <button
                     key={tag.name}
                     class={`tr ${sideMulti.value?.kind === "tag" && sideMulti.value.names.includes(tag.name) ? "multi" : ""}`}
+                    {...sideAttrs(`t:${tag.name}`, chosen)}
                     onClick={(event) => {
                       if (pickSide(event, "tag", tag.name, () => view.tags.map((one) => one.name))) return;
+                      selectSide(path, `t:${tag.name}`);
                       go(gitUrl(path, `/commit/${tag.target}`));
                     }}
-                    onContextMenu={(event) => menu(event, multiMenu("tag", tag.name) || tagMenu(tag))}
+                    onContextMenu={(event) => {
+                      const multi = multiMenu("tag", tag.name);
+                      if (!multi) selectSide(path, `t:${tag.name}`);
+                      menu(event, multi || tagMenu(tag));
+                    }}
                   >
                     <Icon name="tag" class="c-tag" />
                     <span class="nm">{tag.name}</span>
@@ -725,11 +911,31 @@ export function GitSide(props: { at: GitRoute }) {
                     key={stash.selector}
                     class="tr"
                     title={stash.message}
-                    onClick={(event) => menu(event.currentTarget, stashMenu(stash))}
-                    onContextMenu={(event) => menu(event, stashMenu(stash))}
+                    {...sideAttrs(`s:${stash.selector}`, chosen)}
+                    onClick={() => {
+                      // 同电脑版：在提交详情的位置看贮藏里的改动
+                      sideMulti.value = null;
+                      selectSide(path, `s:${stash.selector}`);
+                      go(gitUrl(path, `/commit/${stash.target}`));
+                    }}
+                    onContextMenu={(event) => {
+                      selectSide(path, `s:${stash.selector}`);
+                      menu(event, stashMenu(stash));
+                    }}
                   >
                     <Icon name="box" class="c-st" />
                     <span class="nm">{stash.title}</span>
+                    <span
+                      class="dots"
+                      role="button"
+                      title={t("更多")}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        menu(event.currentTarget as HTMLElement, stashMenu(stash));
+                      }}
+                    >
+                      <Icon name="more" />
+                    </span>
                   </button>
                 ))}
               </Section>
@@ -755,8 +961,16 @@ export function GitSide(props: { at: GitRoute }) {
                       key={sub}
                       class="tr"
                       title={sub}
+                      {...sideAttrs(`m:${sub}`, chosen, { dbl: true })}
+                      onClick={() => {
+                        sideMulti.value = null;
+                        selectSide(path, `m:${sub}`);
+                      }}
                       onDblClick={() => void openSubmodule(path, sub)}
-                      onContextMenu={(event) => menu(event, items())}
+                      onContextMenu={(event) => {
+                        selectSide(path, `m:${sub}`);
+                        menu(event, items());
+                      }}
                     >
                       <Icon name="cube" />
                       <span class="nm">{sub}</span>
@@ -779,6 +993,7 @@ export function GitSide(props: { at: GitRoute }) {
           </>
         )}
       </div>
+      {path && path === repoPath.value && <SideActions chosen={chosen} />}
     </div>
   );
 }

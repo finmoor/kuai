@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useKey } from "./keys";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { banner, busy, changes, current, gitUrl, head, reloads, repoPath } from "./gitState";
+import { banner, busy, changes, current, gitUrl, head, refs, reloads, repoPath } from "./gitState";
 import { openFixup } from "./FixupDialog";
 import { checkoutBranch, checkoutCommit, cherryPick, currentName, newBranch, newTag, rebase, reset, revert } from "./gitActions";
 import { FileDiffCard, FileRow, sidesOf, type Changed, type End } from "./GitFileDiff";
@@ -684,6 +684,8 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
           ? tf("前 {n} 个提交 · 正在加载…", { n: rows.length })
           : tf("前 {n} 个提交", { n: rows.length });
   const row = rows[selected];
+  /** 详情里看的：列表里选中的提交；列表没列贮藏时，从左栏点的贮藏（同电脑版 show_object） */
+  const shown: DetailRow | undefined = row ?? stashShown(props.commit);
   const multiSet = new Set(multi.length >= 2 ? multi : []);
   /** 多选着的，按列表的顺序（新的在前） */
   const picked = multiSet.size >= 2 ? rows.filter((one) => multiSet.has(one.id)) : [];
@@ -723,7 +725,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
   const marks = pend.ahead.size + pend.behind.size > 0;
   const curatable = pend.ahead.size >= 2 && !!now?.branch && !!now.upstream && !banner.value && !file;
   return (
-    <div class={`hcol ${row || picked.length ? "has-commit" : ""} ${marks ? "marks" : ""}`}>
+    <div class={`hcol ${shown || picked.length ? "has-commit" : ""} ${marks ? "marks" : ""}`}>
       {file && (
         <div class="fhist">
           <Icon name="clock" />
@@ -967,7 +969,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
       <div class="hfoot">
         {foot}
         <span class="sp" />
-        {row && (
+        {shown && (
           <button
             class="o"
             onClick={() => {
@@ -981,19 +983,26 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
         )}
       </div>
       {/* 提交列表和详情之间的分隔条：拖着调详情多高，双击恢复默认（同电脑版） */}
-      {!narrow.value && (picked.length >= 2 || (row && open)) && (
+      {!narrow.value && (picked.length >= 2 || (shown && open)) && (
         <Sash axis="y" invert value={detailH ?? Math.round(window.innerHeight * 0.45)} min={160} max={Math.max(200, window.innerHeight - 260)} onChange={setDetailH} onReset={resetDetailH} />
       )}
       <div class="hdetw" style={detailH && !narrow.value ? { flex: `0 0 ${detailH}px` } : undefined}>
         {picked.length >= 2 ? (
           <MultiPanel path={path} picked={picked} clear={() => setMulti([])} />
         ) : (
-          row && (open || narrow.value) && <Detail key={row.id} path={path} row={row} focus={file} older={!!file && (selected + 1 < rows.length || !!cursor.current)} />
+          shown && (open || narrow.value) && <Detail key={shown.id} path={path} row={shown} focus={file} older={!!file && (selected + 1 < rows.length || !!cursor.current)} />
         )}
       </div>
       {picking && <FilePicker repo={path} onClose={() => setPicking(false)} />}
     </div>
   );
+}
+
+/** 网址里的提交是哪个贮藏：拼成详情要的一行。 */
+function stashShown(commit: string | undefined): DetailRow | undefined {
+  const stash = commit ? refs.value?.stashes.find((one) => one.target === commit || one.target.startsWith(commit)) : undefined;
+  if (!stash) return undefined;
+  return { id: stash.target, short: stash.target.slice(0, 8), parents: [], author: "", time: stash.time, subject: stash.message };
 }
 
 interface Commit {
