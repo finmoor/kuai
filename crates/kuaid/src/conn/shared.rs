@@ -104,6 +104,7 @@ impl Shared {
             tasks,
             archive,
             agents,
+            native: Default::default(),
             forwards: Default::default(),
             hosts,
             secrets,
@@ -115,6 +116,10 @@ impl Shared {
             last_busy: Mutex::new(Instant::now()),
             started: Instant::now(),
         });
+        // 盯着终端里的 AI 程序（单元测试里要用的自己开）
+        if !cfg!(test) {
+            shared.native.start(&shared.terms);
+        }
         // 程序结束时归档
         let weak = Arc::downgrade(&shared);
         shared.terms.on_end(Box::new(move |session, code| {

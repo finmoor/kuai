@@ -298,8 +298,19 @@ fn 打断_报错_压缩_本地命令_排队的话() {
     );
     assert!(!second.open_turn);
 
+    // 2.1.353 的写法：输出是一行 system，空的也算做完
+    log.user("k1", Some("u3"), "<command-name>/clear</command-name>");
+    log.add(
+        json!({"type": "system", "subtype": "local_command", "uuid": "k2",
+        "parentUuid": "k1", "content": "<local-command-stdout></local-command-stdout>"}),
+    );
+    let cleared = log.tail(&second);
+    assert_eq!(kinds(&cleared), ["user:/clear", "turn:0:Done"]);
+    assert!(!cleared.open_turn);
+    let second = cleared;
+
     // 额度用完
-    log.user("u4", Some("u3"), "继续");
+    log.user("u4", Some("k2"), "继续");
     log.add(
         json!({"type": "assistant", "uuid": "e1", "parentUuid": "u4",
         "isApiErrorMessage": true, "error": "rate_limit", "apiErrorStatus": 429,
@@ -351,7 +362,7 @@ fn 打断_报错_压缩_本地命令_排队的话() {
         kinds(&fresh).first().map(String::as_str),
         Some("user:写个长的")
     );
-    assert_eq!(fresh.through, 4);
+    assert_eq!(fresh.through, 5);
 }
 
 #[test]

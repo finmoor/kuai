@@ -118,6 +118,22 @@ impl EventListener for Events {
     }
 }
 
+/// 认画面用的一屏（[`Screen::shot`]）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shot {
+    pub rows: Vec<Row>,
+    /// 光标在第几行、第几格（从 0 起）
+    pub cursor: (u16, u16),
+    pub shown: bool,
+    /// 在备用屏里
+    pub alt: bool,
+    pub paste: bool,
+    pub mouse: bool,
+    pub app_cursor: bool,
+    pub size: Size,
+    pub title: String,
+}
+
 pub struct Screen {
     term: Term<Events>,
     parser: Processor,
@@ -523,6 +539,24 @@ impl Screen {
             })
             .collect();
         Some((rows, at.line.0.max(0) as usize, shown))
+    }
+
+    /// 认画面用的一屏（见 `crate::native`）：一行行字，光标，在不在备用屏，终端的模式。
+    pub fn shot(&self) -> Option<Shot> {
+        let (rows, _, shown) = self.input_rows()?;
+        let mode = self.term.mode();
+        let at = self.term.grid().cursor.point;
+        Some(Shot {
+            rows,
+            cursor: (at.line.0.max(0) as u16, at.column.0 as u16),
+            shown,
+            alt: mode.contains(TermMode::ALT_SCREEN),
+            paste: mode.contains(TermMode::BRACKETED_PASTE),
+            mouse: mode.intersects(TermMode::MOUSE_MODE),
+            app_cursor: mode.contains(TermMode::APP_CURSOR),
+            size: self.size,
+            title: self.title.clone().unwrap_or_default(),
+        })
     }
 
     /// 屏幕上最后一行有字的那一行往上 `rows` 行里，有没有一行写着 `texts` 里的哪一句（英文字母不分

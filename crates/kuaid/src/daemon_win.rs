@@ -286,6 +286,7 @@ impl Control for Daemon {
         let cleanups = shared.tasks.stopping(shared);
         // 还在跑的会话归档（之后结束时不再归档）
         shared.agents.stop_all();
+        shared.native.stop_all();
         shared.forwards.stop_all();
         shared.hosts.stop_all();
         shared.archive.stop_all(shared);
@@ -425,6 +426,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
                 for_idle.terms.sweep();
                 if for_idle.idle_for() >= IDLE {
                     for_idle.agents.stop_all();
+                    for_idle.native.stop_all();
                     for_idle.forwards.stop_all();
                     for_idle.hosts.stop_all();
                     fr_core::exec::wait_kills(KILL_WAIT);

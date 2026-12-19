@@ -30,6 +30,7 @@ pub(super) fn handle(
                 shared.repos.tidy();
                 shared.terms.detach(conn.id, Some(target));
                 shared.agents.unwatch(conn.id, Some(target));
+                shared.native.unwatch(conn.id, Some(target));
                 conn.relays.kill(target);
                 conn.sftp.cancel(target);
             }
@@ -310,6 +311,17 @@ pub(super) fn handle(
                     conn.reply(id, result);
                 }
             });
+        }
+        // 排查、录样本用（`kuai api talk.inspect`）：各终端里的 AI 程序现在认成了什么；一个终端现在的
+        // 一屏和对它的判断（见 `crate::native`）
+        "talk.inspect" => {
+            let term = request.params["term"].as_str();
+            conn.reply(id, Ok(shared.native.inspect(term)));
+        }
+        "talk.sample" => {
+            let sample =
+                required(&request.params, "term").and_then(|term| shared.native.sample(&term));
+            conn.reply(id, sample);
         }
         // 给不绑仓库的会话建目录、替程序信任它：和 `task_trust` 一样放到自己的线程里
         "session.dir" => {

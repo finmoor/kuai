@@ -1,0 +1,161 @@
+{
+  "about": "确认框：运行一条命令，三个选项",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "  ⎿  Allowed by auto mode"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● 命令已执行，输出 native-test-ok。"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Churned for 5s · done 10:59 PM"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "∷ Session was started with bypass permissions, so plan mode won't ask before most edits or commands. Start a new"
+      },
+      {
+        "text": "  session without bypass permissions for prompts in plan mode."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ Run the command: echo second-run > b.txt"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● PowerShell(echo second-run > b.txt)"
+      },
+      {
+        "text": "  ⎿  Waiting…"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": " PowerShell command"
+      },
+      {
+        "text": " Write \"second-run\" to b.txt"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+        "wraps": true
+      },
+      {
+        "text": " echo second-run > b.txt"
+      },
+      {
+        "text": "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " Do you want to proceed?"
+      },
+      {
+        "text": " ❯ 1. Yes"
+      },
+      {
+        "text": "   2. Yes, and always allow access to C:\\Users\\user\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-"
+      },
+      {
+        "text": "      000000000000\\scratchpad\\native-test\\proj from this project"
+      },
+      {
+        "text": "   3. No"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " tab to amend · esc to cancel"
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0,
+    "title": "✳ Native test echo"
+  },
+  "view": {
+    "ask": {
+      "body": [
+        "echo second-run > b.txt"
+      ],
+      "choices": [
+        {
+          "id": "allow",
+          "key": "1",
+          "kind": "allow",
+          "label": "Yes",
+          "selected": true
+        },
+        {
+          "id": "always",
+          "key": "2",
+          "kind": "always",
+          "label": "Yes, and always allow access to C:\\Users\\user\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000- 000000000000\\scratchpad\\native-test\\proj from this project",
+          "scope": "Yes, and always allow access to C:\\Users\\user\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000- 000000000000\\scratchpad\\native-test\\proj from this project"
+        },
+        {
+          "id": "deny",
+          "key": "3",
+          "kind": "deny",
+          "label": "No"
+        }
+      ],
+      "complete": true,
+      "detail": "Write \"second-run\" to b.txt",
+      "kind": "approve",
+      "mark": "b3c159564bbfe916",
+      "note": "after",
+      "state": "present",
+      "title": "PowerShell command"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [],
+    "screen": "ask",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}
