@@ -302,6 +302,8 @@ pub struct TermOverview {
     chat: Option<AgentChat>,
     /// 刚开、刚选中的对话会话：对话页建好以后光标进它的输入框
     chat_focus: bool,
+    /// 连着对话的终端各自选的展示（这次打开窗口期间记着）：true 是看对话。没选过的照设置
+    talk_show: std::collections::HashMap<TermId, bool>,
     /// 显示着的终端（右边的、并排的）休眠了、读得出里面那个 AI 程序的对话：盖在画面上的对话（见
     /// [`cover::Cover`]）
     covers: Vec<cover::Cover>,
@@ -492,6 +494,7 @@ impl TermOverview {
             chat: None,
             covers: Vec::new(),
             chat_focus: false,
+            talk_show: Default::default(),
             dragging: None,
             aim: None,
             archive: None,
@@ -914,7 +917,14 @@ impl TermOverview {
             self.ensure_chat(&row, conn, window, cx);
             return;
         }
-        self.chat = None;
+        // 终端里的 AI 程序连着对话、选的是看对话：对话页接着这个终端，终端的画面留着不画
+        match self.shows_talk(row, cx) {
+            true => {
+                let row = row.clone();
+                self.ensure_chat(&row, conn.clone(), window, cx);
+            }
+            false => self.chat = None,
+        }
         let size = Some((row.cols.max(2), row.rows.max(1)));
         let same = self.peek.as_ref().is_some_and(|peek| peek.slot == slot);
         let current = self.peek.as_ref().is_some_and(|peek| {

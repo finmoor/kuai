@@ -1064,6 +1064,120 @@ async fn 休眠的全屏_claude_code_会话页和并排的每一格都盖上它�
     ui.finish(cx);
 }
 
+/// 假的 Claude Code：kuaid 的调试版拷成 `claude`，运行 `claude fake-claude`（见 kuaid 的
+/// `native::fake`）。配置目录指到测试目录里。返回启动它的命令行和它的配置目录。
+fn fake_claude(ui: &Ui) -> (String, PathBuf) {
+    let dir = ui.dir.join("fake-claude");
+    let config = dir.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let exe = dir.join(if cfg!(windows) {
+        "claude.exe"
+    } else {
+        "claude"
+    });
+    let kuaid = (std::fs::read_dir(ui.dir.join("bin")).unwrap().flatten())
+        .map(|triple| {
+            triple
+                .path()
+                .join(if cfg!(windows) { "kuaid.exe" } else { "kuaid" })
+        })
+        .find(|path| path.is_file())
+        .expect("测试的 kuaid");
+    std::fs::copy(kuaid, &exe).unwrap();
+    let settings = dir.join("settings.json");
+    let text = serde_json::json!({"env": {"CLAUDE_CONFIG_DIR": config}});
+    std::fs::write(&settings, text.to_string()).unwrap();
+    let command = format!(
+        "{} fake-claude --settings {}",
+        exe.display(),
+        settings.display()
+    );
+    (command, config)
+}
+
+/// 假 Claude Code 存的记录里有没有这段字。
+fn fake_recorded(config: &Path, text: &str) -> bool {
+    let Ok(projects) = std::fs::read_dir(config.join("projects")) else {
+        return false;
+    };
+    (projects.flatten())
+        .filter_map(|project| std::fs::read_dir(project.path()).ok())
+        .flat_map(|files| files.flatten())
+        .any(|file| read(&file.path()).contains(text))
+}
+
+#[gpui_kit::test]
+async fn 终端里的_claude_code_切换成对话_在对话里发话_再切回终端(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "talk");
+    let (command, config) = fake_claude(&ui);
+    let mut settings = Ui::settings();
+    settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
+
+    // 主机上开一个终端，里面跑着（假的）Claude Code
+    let cwd = repo.to_string_lossy().into_owned();
+    let mut args = vec!["session", "new", "--cwd", &cwd, "-q", "--"];
+    args.extend(command.split(' '));
+    ui.kuai(&args);
+    let (id, _) = first_terminal(&ui, handle, cx).await;
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.open_sessions(window, cx))
+    });
+    cx.wait_for(handle, WAIT, |_, cx| {
+        ws.read(cx).shown_term_id(cx).as_deref() == Some(id.as_str())
+    })
+    .await;
+
+    // kuaid 认出它连着对话（认不出时把它看到的打出来）
+    let mut seen = String::new();
+    for _ in 0..150 {
+        seen = ui.kuai(&["api", "talk.inspect", "{}"]);
+        if seen.contains("\"bound\": \"bound\"") {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(100)).await;
+    }
+    assert!(
+        seen.contains("\"bound\": \"bound\""),
+        "kuaid 没认出终端里的程序：{seen}\n{}",
+        ui.kuai(&["session", "capture", &id, "-n", "30"])
+    );
+    // 顶栏出现切换。默认显示终端
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "hub-talk"))
+        .await;
+    assert!(!in_window(cx, handle, |_, cx| ws.read(cx).chat_shown(cx)));
+
+    // 切到对话，光标在输入框里：发一句，程序收到、回了
+    in_window(cx, handle, |window, cx| window.click("hub-talk", cx));
+    cx.wait_for(handle, WAIT, |_, cx| ws.read(cx).chat_shown(cx))
+        .await;
+    in_window(cx, handle, |window, cx| {
+        window.input("kuai-talk-test", cx);
+        window.press("enter", cx);
+    });
+    wait(cx, "假 Claude Code 收到对话里发的话", |_| {
+        fake_recorded(&config, "收到：kuai-talk-test")
+    })
+    .await;
+
+    // 切回终端：同一个终端，画面上是程序自己的界面
+    in_window(cx, handle, |window, cx| window.click("hub-talk", cx));
+    cx.wait_for(handle, WAIT, |_, cx| !ws.read(cx).chat_shown(cx))
+        .await;
+    assert_eq!(
+        in_window(cx, handle, |_, cx| ws.read(cx).shown_term_id(cx)).as_deref(),
+        Some(id.as_str())
+    );
+    let screen = ui.kuai(&["session", "capture", &id, "-n", "50"]);
+    assert!(screen.contains("kuai-talk-test"), "{screen}");
+    ui.kuai(&["session", "close", &id, "-y"]);
+    ui.finish(cx);
+}
+
 #[gpui_kit::test]
 async fn 结束仓库里最后一个会话_右边换到别处的会话_都结束了回到空页(
     cx: &mut TestAppContext,

@@ -80,6 +80,12 @@ impl TermOverview {
         self.start_split(window, cx);
     }
 
+    /// 右边显示的是不是对话页（界面测试核对用）。
+    #[cfg(test)]
+    pub(crate) fn chat_shown(&self) -> bool {
+        (self.chat.as_ref()).is_some_and(|chat| self.shown.as_ref() == Some(&chat.slot))
+    }
+
     /// 显示着的终端（右边的、并排的每一格）盖没盖着对话（界面测试核对用）。
     #[cfg(test)]
     pub(crate) fn shown_covers(&self, cx: &App) -> Vec<bool> {

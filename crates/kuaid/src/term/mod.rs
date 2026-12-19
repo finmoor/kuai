@@ -1421,6 +1421,8 @@ struct Brief {
     hook: Option<fr_core::protocol::HookState>,
     slept: Option<fr_core::protocol::TermSlept>,
     no_sleep: bool,
+    /// 终端里的 AI 程序连着的对话：认出来了、状态变了都要推
+    talk: Option<fr_core::agent::Brief>,
 }
 
 fn brief(info: &TermInfo, beat: u64) -> Brief {
@@ -1446,6 +1448,7 @@ fn brief(info: &TermInfo, beat: u64) -> Brief {
         wait: info.wait.clone(),
         slept: info.slept.clone(),
         no_sleep: info.no_sleep,
+        talk: info.talk.clone(),
     }
 }
 
