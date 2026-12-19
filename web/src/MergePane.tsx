@@ -337,20 +337,29 @@ export function MergePane(props: { repo: string; path: string }) {
   return (
     <div class="mg">
       <div class="mg-bar">
+        <Icon name="merge" class="mg-ic" />
         <b>{t("解决冲突")}</b>
         <span class="mg-path" title={path}>
-          {path}
+          <bdi>{path}</bdi>
         </span>
-        <span class="sp" />
         <button class="btn pri" disabled={saving} onClick={() => void save()}>
           {t("保存并标记为已解决")}
         </button>
-        <button class="btn" title={t("返回「本地修改」，保留未保存的选择和编辑。")} onClick={back}>
+        <button class="btn ghost" title={t("返回「本地修改」，保留未保存的选择和编辑。")} onClick={back}>
           {t("关闭")}
         </button>
       </div>
+      {/* 状态一行（同电脑版）：第几处、还剩几处没解决；下面是上一处、下一处、全部采纳、共同祖先 */}
+      <div class="mg-tools">
+        <span class={`mg-status ${left > 0 && blocks && blocks.length > 0 ? "warn" : ""}`}>
+          {!blocks
+            ? t("冲突标记不完整，无法对照。请删除结果中的冲突标记后保存。")
+            : blocks.length === 0
+              ? t("无冲突标记。请核对内容后保存。")
+              : tf("冲突 {at}/{total} · {left} 处未解决", { at: focus + 1, total: blocks.length, left })}
+        </span>
       {blocks && blocks.length > 0 && (
-        <div class="mg-tools">
+        <>
           <button class="ib" title={t("上一处冲突")} onClick={() => goTo((focus - 1 + blocks.length) % blocks.length)}>
             <Icon name="up" />
           </button>
@@ -385,15 +394,12 @@ export function MergePane(props: { repo: string; path: string }) {
               )}
             </div>
           )}
-        </div>
+        </>
       )}
+      </div>
+      {blocks && blocks.length > 0 && (
       <div class={`mg-compare cols${cols}`} ref={compare}>
-        {!blocks ? (
-          <div class="dnote">{t("冲突标记不完整，无法对照。请删除结果中的冲突标记后保存。")}</div>
-        ) : blocks.length === 0 ? (
-          <div class="dnote">{t("无冲突标记。请核对内容后保存。")}</div>
-        ) : (
-          rows.map((row) => {
+        {rows.map((row) => {
             if (row.kind === "same") {
               return (
                 <div class="mg-row same" key={`s${row.line}`}>
@@ -482,11 +488,12 @@ export function MergePane(props: { repo: string; path: string }) {
                 )}
               </div>
             );
-          })
-        )}
+          })}
       </div>
+      )}
       <div class="mg-rhead">
-        <b>{resultLabel}</b>
+        <i class={`mg-dot ${left > 0 && blocks && blocks.length > 0 ? "warn" : "ok"}`} />
+        <span>{resultLabel}</span>
       </div>
       <div class="mg-rbox">
         {mod ? (

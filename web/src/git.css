@@ -1121,3 +1121,75 @@ input.field.mono { font-family: var(--mono); }
 .tprev .dhd .btn:hover { background: var(--hover); }
 .tprev .dhd .btn svg { width: 14px; height: 14px; }
 .tprev .dhd .ib { width: 20px; height: 20px; }
+
+/* 活动记录（同电脑版 activity.rs）：760 宽；一行 30 高、左右 8、间隔 8、圆角 6，时间 58 宽 12 号，标签 14 中等最宽 150，
+   命令 12 号等宽次要色；展开的左缩 22、灰底圆角、命令和输出（最高 200）；底部一条线、说明和「关闭」 */
+.act-list { max-height: max(160px, min(520px, calc(100vh - 260px))); border: 0; border-radius: 0; }
+.act-row { border-top: 0; }
+.act-head { height: 30px; padding: 0 8px; gap: 8px; border-radius: 6px; font-size: calc(12px * var(--k)); }
+.act-head svg { width: 14px; height: 14px; }
+.act-head svg.cv { width: 12px; height: 12px; }
+.act-row.cancelled .st { color: var(--warn); }
+.act-at { width: 58px; font-family: inherit; font-size: calc(12px * var(--k)); }
+.act-label { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(14px * var(--k)); font-weight: 500; }
+.act-cmd { font-size: calc(12px * var(--k)); }
+.act-out { margin: 0 0 4px 22px; padding: 8px; gap: 8px; border-radius: 6px; background: var(--track); font: calc(12px * var(--k)) var(--mono); align-items: stretch; }
+.act-out .act-full { overflow-wrap: anywhere; }
+.act-out pre { max-height: 200px; padding: 0; border-radius: 0; background: none; color: var(--mute); font: inherit; }
+.act-out .btn { height: 20px; padding: 0 6px; font: calc(12px * var(--k)) var(--ui); border-radius: 6px; }
+.act-foot { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line); }
+.act-foot span { flex: 1; min-width: 0; }
+.act-foot .btn { height: 28px; padding: 0 10px; }
+
+/* 补丁里的文件（同电脑版 patch_io.rs）：一行 24 高、左右 8、间隔 8、12 号，行间半透明的线；字母 10 宽加粗，
+   路径放不下省略开头，适用性 128 宽右对齐 */
+.pt-file { height: 24px; padding: 0 8px; font-size: calc(12px * var(--k)); border-top-color: color-mix(in srgb, var(--line) 50%, transparent); }
+.pt-l { width: 10px; font: 700 calc(12px * var(--k)) var(--ui); text-align: left; }
+.pt-path { font-family: inherit; direction: rtl; text-align: left; }
+.pt-n { font: inherit; }
+.pt-fit { width: 128px; text-align: right; }
+
+/* 合并编辑器（同电脑版 merge.rs）：不留外边距、不画圆角框，各块之间一条线。顶栏 38 高、左右 12、间隔 8，主色合并图标、
+   14 号半粗标题、路径省略开头；状态一行至少 32 高、12 号（还有没解决的是黄色）；对照占 52%、最矮 120，行高跟代码字号
+   （13 号 22 高）；结果标题 28 高、7 的状态点 */
+.mg { padding: 0; gap: 0; }
+.mg-bar { height: 38px; padding: 0 12px; gap: 8px; border-bottom: 1px solid var(--line); }
+.mg-bar .mg-ic { width: 16px; height: 16px; flex: none; color: var(--acc); }
+.mg-bar b { font-size: calc(14px * var(--k)); }
+.mg-path { flex: 1; font: calc(14px * var(--k)) var(--ui); direction: rtl; text-align: left; }
+.mg-bar .btn { height: 28px; padding: 0 10px; font-size: calc(13px * var(--k)); }
+.mg-bar .btn.ghost { border-color: transparent; background: none; }
+.mg-bar .btn.ghost:hover { background: var(--hover); }
+.mg-tools { min-height: 32px; padding: 4px 12px; gap: 8px; border-bottom: 1px solid var(--line); }
+.mg-status { flex: 1; min-width: 160px; font-size: calc(12px * var(--k)); color: var(--mute); }
+.mg-status.warn { color: var(--warn); }
+.mg-tools .ib { width: 22px; height: 22px; }
+.mg-tools .btn.sm { height: 22px; padding: 0 8px; font-size: calc(12px * var(--k)); }
+.mg-compare { flex: 0 0 52%; min-height: 120px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; font: calc(13px * var(--k))/22px var(--mono); }
+.mg-rhead { height: 28px; padding: 0 12px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); font-size: calc(12px * var(--k)); color: var(--mute); }
+.mg-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--ok); }
+.mg-dot.warn { background: var(--warn); }
+.mg-rbox { min-height: 0; border: 0; border-radius: 0; }
+
+/* 找回提交（同电脑版 recover.rs）：工具条 40 高、左右 12、下边线，标题 14 半粗、说明 12 次要色；表头 24 高 11 号；
+   一行 28 高 14 号；时间 92、操作 80、来自 52、提交 70；横幅平的、上边一条线（不在分支上的是黄色 12% 底）；状态行 26 */
+.rcpane { padding: 0; }
+.rc-bar { height: 40px; padding: 0 12px; gap: 8px; border-bottom: 1px solid var(--line); }
+.rc-bar > b { font-size: calc(14px * var(--k)); }
+.rc-intro { flex: 1; font-size: calc(12px * var(--k)); }
+.rc-bar + * { margin-top: 0; }
+.rc-find { flex: 0 1 240px; height: 28px; }
+.rc-head, .rc-row { gap: 8px; padding: 0 12px; }
+.rc-head { height: 24px; font-size: calc(11px * var(--k)); font-weight: 400; }
+.rc-row { height: 28px; font-size: calc(14px * var(--k)); border-radius: 0; }
+.rc-op { width: 80px; }
+.rc-banner { margin-top: 0; padding: 8px 12px; gap: 12px; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: var(--track); font-size: calc(14px * var(--k)); }
+.rc-banner.off { border-top-color: color-mix(in srgb, var(--warn) 50%, transparent); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.rc-banner .rc-bi { width: 16px; height: 16px; }
+.rc-banner .btn { height: 28px; padding: 0 10px; font-size: calc(13px * var(--k)); }
+.rcpane .hfoot { margin-top: 0; height: 26px; padding: 0 12px; }
+
+/* 整理提交的一行（同电脑版 curate.rs）：30 高；拖放位置的那条线叠在行上，不把行撑高 */
+.cu-row { border-top: 0; position: relative; }
+.cu-row.over::before { content: ""; position: absolute; top: -1px; left: 0; right: 0; height: 2px; background: var(--acc); pointer-events: none; }
+.cu-line { height: 30px; }

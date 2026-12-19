@@ -3,15 +3,16 @@
 // 那个提交的详情和改动。零散的提交点了才找。
 import { Fragment } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { newBranch } from "./gitActions";
+import { checkoutCommit, currentName, newBranch, newTag, reset } from "./gitActions";
+import { compareEnds } from "./GitCompare";
 import { head, refs, reloads, type Node } from "./gitState";
-import { commitMenu, Detail, type DetailRow } from "./GitLog";
+import { Detail, useDetailHeight, type DetailRow } from "./GitLog";
 import { findLoose, loadSteps, type Step } from "./gitRecover";
-import { commitWebItems } from "./gitWeb";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { connection, narrow } from "./state";
-import { menuAt, reason, type MenuEntry } from "./ui";
+import { menuAt, reason, Sash, type MenuEntry } from "./ui";
+import { repoPath } from "./gitState";
 
 /** 时间一栏：今天、昨天写几点，今年写月日，更早的写年月日。 */
 function stepTime(secs: number): string {
@@ -129,16 +130,15 @@ export function RecoverPane(props: { repo: string }) {
     };
   }, [target, repo]);
   const recover = (one: Step) => void newBranch(one.target, one.target_subject, { name: freeName(one.default_name), checkout: false });
-  const more = async (one: Step): Promise<MenuEntry[]> => {
-    const web = await commitWebItems(one.target);
-    return commitMenu({ id: one.target, short: one.target.slice(0, 7), subject: one.target_subject, parents: detail?.id === one.target ? detail.parents : [] }, web);
-  };
+  const [detailShown, detailMax, setDetailH, resetDetailH] = useDetailHeight();
   const pick = (one: Step) => setPicked(one.key);
   const keys = (event: KeyboardEvent) => {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    event.preventDefault();
     const at = step ? shown.indexOf(step) : -1;
-    const next = shown[Math.max(0, Math.min(shown.length - 1, at + (event.key === "ArrowDown" ? 1 : -1)))];
+    const index =
+      event.key === "ArrowDown" ? at + 1 : event.key === "ArrowUp" ? at - 1 : event.key === "Home" ? 0 : event.key === "End" ? shown.length - 1 : null;
+    if (index === null) return;
+    event.preventDefault();
+    const next = shown[Math.max(0, Math.min(shown.length - 1, index))];
     if (!next) return;
     pick(next);
     queueMicrotask(() => list.current?.querySelector(".rc-row.on")?.scrollIntoView({ block: "nearest" }));
@@ -193,8 +193,7 @@ export function RecoverPane(props: { repo: string }) {
                   pick(one);
                   if (one.gone) return;
                   event.preventDefault();
-                  const { clientX, clientY } = event;
-                  void more(one).then((items) => menuAt(clientX, clientY, items));
+                  menuAt(event.clientX, event.clientY, objectMenu(one.target, one.target_subject));
                 }}
               >
                 <span class="rc-tm">{stepTime(one.at)}</span>
@@ -225,7 +224,7 @@ export function RecoverPane(props: { repo: string }) {
           {!step.gone && (
             <>
               <button class={`btn ${step.off ? "pri" : ""}`} onClick={() => recover(step)}>
-                <Icon name="branch" />
+                <Icon name="branchPlus" />
                 {step.action}
               </button>
               <button
@@ -233,7 +232,7 @@ export function RecoverPane(props: { repo: string }) {
                 title={t("更多")}
                 onClick={(event) => {
                   const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
-                  void more(step).then((items) => menuAt(box.left, box.bottom + 4, items));
+                  menuAt(box.left, box.bottom + 4, objectMenu(step.target, step.target_subject));
                 }}
               >
                 <Icon name="more" />
@@ -267,8 +266,41 @@ export function RecoverPane(props: { repo: string }) {
           </button>
         )}
       </div>
-      {detail && (open || narrow.value) && <Detail key={detail.id} path={repo} row={detail} />}
+      {/* 下面是提交历史的详情（同电脑版 render_history），分隔条和提交历史共用一个高度 */}
+      {detail && (open || narrow.value) && (
+        <>
+          {!narrow.value && <Sash axis="y" invert value={detailShown} min={100} max={detailMax} onChange={setDetailH} onReset={resetDetailH} />}
+          <div class="hdetw" style={narrow.value ? undefined : { flex: `0 0 ${detailShown}px` }}>
+            <Detail key={detail.id} path={repo} row={detail} />
+          </div>
+        </>
+      )}
     </div>
   );
 }
 
+
+/** 找回的对象的菜单（同电脑版 menus.rs 的 object_menu）：不看详情读没读到，比较、检出、打标签、重置、复制。 */
+function objectMenu(id: string, subject: string): MenuEntry[] {
+  const repo = repoPath.value;
+  const cur = currentName();
+  return [
+    { text: t("与 HEAD 比较"), run: () => compareEnds(repo, { rev: id, kind: "commit" }, { rev: "HEAD", kind: "head" }) },
+    { text: t("与本地修改比较"), run: () => compareEnds(repo, { rev: id, kind: "commit" }, { worktree: true }) },
+    { sep: true },
+    { text: t("检出此提交（分离 HEAD）"), run: () => void checkoutCommit(id) },
+    { text: t("在此新建标签…"), run: () => void newTag(id, subject) },
+    {
+      text: tf("将 {cur} 重置到此提交", { cur }),
+      children: [
+        { text: t("保留改动并暂存（soft）…"), run: () => void reset(id, "soft") },
+        { text: t("保留改动，不暂存（mixed）…"), run: () => void reset(id, "mixed") },
+        { sep: true },
+        { text: t("丢弃所有改动（hard）…"), run: () => void reset(id, "hard") },
+      ],
+    },
+    { sep: true },
+    { text: t("复制哈希"), run: () => void navigator.clipboard?.writeText(id) },
+    { text: t("复制说明"), run: () => void navigator.clipboard?.writeText(subject) },
+  ];
+}

@@ -32,7 +32,7 @@ export function ActivityDialog() {
       return next;
     });
   return (
-    <Dialog title={t("活动记录")} onClose={close} wide>
+    <Dialog title={t("活动记录")} onClose={close} width={760}>
       {entries.length === 0 ? (
         <div class="act-none">{t("暂无记录")}</div>
       ) : (
@@ -58,7 +58,7 @@ export function ActivityDialog() {
                   {entry.state === "running" ? (
                     <i class="spin" />
                   ) : (
-                    <Icon name={entry.state === "done" ? "check" : entry.state === "failed" ? "x" : "slash"} class="st" />
+                    <Icon name={entry.state === "done" ? "circleCheck" : entry.state === "failed" ? "circleX" : "slash"} class="st" />
                   )}
                   <span class="act-at">{clockOf(entry.at)}</span>
                   <span class="act-label">{entry.label}</span>
@@ -69,11 +69,13 @@ export function ActivityDialog() {
                 </button>
                 {shown && (
                   <div class="act-out">
+                    <div class="act-full">{entry.command}</div>
                     <pre>{entry.output || t("（无输出）")}</pre>
-                    <button class="btn" onClick={() => void navigator.clipboard?.writeText(`${entry.command}\n${entry.output}`)}>
-                      <Icon name="copy" />
-                      {t("复制命令和输出")}
-                    </button>
+                    <div>
+                      <button class="btn" onClick={() => void navigator.clipboard?.writeText(`${entry.command}\n${entry.output}`)}>
+                        {t("复制命令和输出")}
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -81,7 +83,12 @@ export function ActivityDialog() {
           })}
         </div>
       )}
-      <p class="act-foot">{t("仅记录此浏览器中修改仓库或联网的命令，刷新页面后清空。")}</p>
+      <div class="act-foot">
+        <span>{t("仅记录此浏览器中修改仓库或联网的命令，刷新页面后清空。")}</span>
+        <button class="btn ghost" onClick={close}>
+          {t("关闭")}
+        </button>
+      </div>
     </Dialog>
   );
 }

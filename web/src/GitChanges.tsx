@@ -110,6 +110,26 @@ function stageShown(rows: FileRow[]): void {
 
 /** 文件列表、改动区里按 Ctrl+Enter 也是提交：提交框画的时候记下怎么提交 */
 let commitKey: (() => void) | null = null;
+/** 命令面板的「提交，跳过钩子（--no-verify）」：提交框画的时候记下 */
+let commitSkipHooks: (() => void) | null = null;
+
+/** 命令面板的「提交，跳过钩子」：到本地修改，用提交框里的说明提交。 */
+export function commitWithoutHooks(): void {
+  go(gitUrl(repoPath.value, "/changes"));
+  window.setTimeout(() => commitSkipHooks?.(), 0);
+}
+
+/** 作者改了：提交框上写的作者跟着重读 */
+const identTick = signal(0);
+
+/** 命令面板的「设置提交作者…」。 */
+export async function editAuthor(): Promise<void> {
+  const live = connection();
+  const path = repoPath.value;
+  if (!live || !path) return;
+  const got = await live.call<{ author?: Ident }>("repo.ident", { repo: path }).catch(() => ({}) as { author?: Ident });
+  if (await setAuthor(got.author ?? null)) identTick.value += 1;
+}
 
 type Side = "" | "mark" | "ours" | "base" | "theirs";
 
@@ -641,6 +661,9 @@ function CommitCard() {
     setIdent(undefined);
     loadIdent();
   }, [path, round]);
+  useEffect(() => {
+    if (identTick.value > 0) loadIdent();
+  }, [identTick.value]);
   const merging = banner.value?.op === "merge";
   // 拆分：要拆的提交的改动放回工作区以后，说明框空着就先填上它原来的说明，免得重写（每个提交填一次）
   const paused = now?.rebase;
@@ -819,6 +842,9 @@ function CommitCard() {
   );
   commitKey = () => {
     if (can) void commit();
+  };
+  commitSkipHooks = () => {
+    if (can) void commit({ noVerify: true });
   };
   return (
     <div class={`cbox ${compact ? "compact" : ""}`}>
