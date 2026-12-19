@@ -426,13 +426,21 @@ function ReposSection() {
               <Popup
                 button={(open, toggle) =>
                   row.workspaces.length > 0 ? (
-                    <button class={`wtag ${open ? "on" : ""}`} title={t("所属工作区")} onClick={toggle}>
-                      {row.workspaces.map((ws) => ws.name).join("、")}
+                    <button class={`wchips ${open ? "on" : ""}`} title={t("所属工作区")} onClick={toggle}>
+                      {/* 同电脑版 repo_chips：一个工作区一个，带它的色块 */}
+                      {row.workspaces.map((ws) => (
+                        <span key={ws.id} class="wtag" title={ws.name}>
+                          <i class={`whm s6 ${hues.get(ws.id) !== undefined ? `whue${hues.get(ws.id)}` : ""}`} />
+                          <span>{ws.name}</span>
+                        </span>
+                      ))}
                     </button>
                   ) : (
-                    <button class={`wtag add ${open ? "on" : ""}`} title={t("添加到工作区")} disabled={!live} onClick={toggle}>
-                      <Icon name="plus" />
-                      {t("工作区")}
+                    <button class={`wchips ${open ? "on" : ""}`} title={t("添加到工作区")} disabled={!live} onClick={toggle}>
+                      <span class="wtag add">
+                        <Icon name="plus" />
+                        {t("工作区")}
+                      </span>
                     </button>
                   )
                 }
@@ -464,7 +472,7 @@ function ReposSection() {
             <span class="mterm">
               {row.terms > 0 && (
                 <button
-                  class="wtag"
+                  class="mtchip"
                   title={t("在会话页中查看")}
                   onClick={(event) => {
                     event.stopPropagation();

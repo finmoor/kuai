@@ -1,6 +1,6 @@
 // 整个网页的状态：登录着没有、连着没有、这台主机的会话列表、现在看哪一页。
 // 列表的分组和状态由核心算（WebAssembly，见 crates/fr-web），这里只管把推来的事件交给它、通知界面重画。
-import { computed, signal } from "@preact/signals";
+import { computed, effect, signal } from "@preact/signals";
 import init, { Host, ask_view, set_lang } from "./core/fr_web";
 import wasmUrl from "./core/fr_web_bg.wasm?url";
 import { whoami, type Guest, type Me } from "./api";
@@ -21,7 +21,10 @@ const base = via ? `/h/${encodeURIComponent(via)}` : "";
 /** 换到另一台（空的是登录的这台）；`name` 记下来给标题栏写。 */
 export function switchHost(chain: string, name: string): void {
   if (chain) sessionStorage.setItem(`kuai.host:${chain}`, name);
-  location.assign(chain ? `/h/${encodeURIComponent(chain)}/` : "/");
+  // 同电脑版：回到那台上次看的页面；在管理此主机里换的留在同一个分栏
+  const now = route.value;
+  const page = now.page === "manage" ? `/manage/${now.section ?? "repos"}` : (localStorage.getItem(chain ? `kuai.lastpage:${chain}` : "kuai.lastpage") ?? "/");
+  location.assign(`${chain ? `/h/${encodeURIComponent(chain)}` : ""}${page.startsWith("/") ? page : "/"}`);
 }
 
 /** 经它连的那台叫什么（换过去时记下的；直接开地址的只知道 id）。 */
@@ -196,6 +199,51 @@ export const generation = signal(0);
 export const failure = signal<string | null>(null);
 /** 不再自己重连了（另一台主机连了几次都不行）。 */
 export const held = signal(false);
+/**
+ * 这个浏览器里各台主机连没连上（主机菜单逐台写状态，同电脑版 `machine_status`）：每个标签页把自己连的那台写进
+ * localStorage（`kuai.link:<标签页>`，15 秒刷新一次，关掉删掉）；读的时候合起来，过了 40 秒没刷新的不算。
+ */
+export type HostState = "live" | "connecting" | "failed" | "lost";
+const TAB = Math.random().toString(36).slice(2, 10);
+const LINK_KEY = `kuai.link:${TAB}`;
+/** 别的标签页写了：菜单跟着重画 */
+export const linkBeat = signal(0);
+
+function hostState(): HostState {
+  const now = link.value;
+  if (now.phase === "live") return "live";
+  if (now.phase === "connecting") return "connecting";
+  return held.value || failure.value ? "failed" : "lost";
+}
+
+function writeLink(): void {
+  localStorage.setItem(LINK_KEY, JSON.stringify({ chain: via, state: hostState(), at: Date.now() }));
+}
+effect(writeLink);
+window.setInterval(writeLink, 15_000);
+window.addEventListener("pagehide", () => localStorage.removeItem(LINK_KEY));
+window.addEventListener("storage", (event) => event.key?.startsWith("kuai.link:") && (linkBeat.value += 1));
+
+/** 这台（`chain` 是经登录的这台连它的写法，空的是登录的这台）在这个浏览器里连成什么样；没有标签页连它是 null。 */
+export function hostLink(chain: string): HostState | null {
+  void linkBeat.value;
+  void link.value;
+  const rank: HostState[] = ["live", "connecting", "failed", "lost"];
+  let best: HostState | null = null;
+  for (let at = 0; at < localStorage.length; at++) {
+    const key = localStorage.key(at);
+    if (!key?.startsWith("kuai.link:")) continue;
+    try {
+      const one = JSON.parse(localStorage.getItem(key) ?? "") as { chain: string; state: HostState; at: number };
+      if (one.chain !== chain || Date.now() - one.at > 40_000) continue;
+      if (best === null || rank.indexOf(one.state) < rank.indexOf(best)) best = one.state;
+    } catch {
+      // 坏了的不算
+    }
+  }
+  return best;
+}
+
 /** 页面打开以后 kuaid 换了版本：该刷新了。 */
 export const updated = signal<string | null>(null);
 
@@ -883,6 +931,12 @@ window.addEventListener("popstate", (event) => {
 export function herePath(): string {
   return here().slice(base.length) || "/";
 }
+
+// 各台上次看的页面（换主机时回到那里；管理此主机、设置不算）
+effect(() => {
+  const now = route.value.page;
+  if (now !== "manage" && now !== "settings") localStorage.setItem(keyed("kuai.lastpage"), herePath());
+});
 
 /** 后退一步、前进一步：没有就不动。 */
 export function travel(back: boolean): boolean {
