@@ -186,10 +186,22 @@ async function loadLanguage(view: EditorView, doc: Doc): Promise<void> {
   }
 }
 
+/** 编辑器挂上后要做的（还没挂上时要的查找、焦点） */
+let pending: ((view: EditorView) => void) | null = null;
+
+function withView(run: (view: EditorView) => void): void {
+  if (current && shown) run(current);
+  else pending = run;
+}
+
 /** 打开查找栏。 */
 export function find(): void {
-  const view = current;
-  if (view) openSearchPanel(view);
+  withView((view) => openSearchPanel(view));
+}
+
+/** 焦点给编辑器。 */
+export function focus(): void {
+  withView((view) => view.focus());
 }
 
 let current: EditorView | null = null;
@@ -211,16 +223,20 @@ export default function Editor(props: { doc: Doc }) {
       shown = null;
     };
   }, []);
-  // 换文件、磁盘上的重新读进来：换上它的状态，设置照现在的
+  // 换文件、磁盘上的重新读进来：换上它的状态，设置照现在的。重读的留住滚动的位置
   const isWrap = doc.wrap;
   const words = lang.value;
+  const last = useRef<Doc | null>(null);
   useEffect(() => {
     const made = view.current;
     if (!made) return;
+    const top = last.current === doc ? made.scrollDOM.scrollTop : null;
+    last.current = doc;
     shown = null;
     const state = stateOf(doc);
     made.setState(state);
     shown = doc;
+    if (top !== null) made.scrollDOM.scrollTop = top;
     made.dispatch({
       effects: [
         wrapping.reconfigure(isWrap ? EditorView.lineWrapping : []),
@@ -232,7 +248,16 @@ export default function Editor(props: { doc: Doc }) {
     const head = made.state.selection.main.head;
     const line = made.state.doc.lineAt(head);
     moved(doc, line.number, head - line.from + 1);
-  }, [doc, doc.version, doc.readonly, isWrap, words]);
+    if (pending) {
+      const run = pending;
+      pending = null;
+      run(made);
+    }
+  }, [doc, doc.version, doc.readonly, words]);
+  // 自动换行：只改这一项，不重设状态
+  useEffect(() => {
+    view.current?.dispatch({ effects: wrapping.reconfigure(isWrap ? EditorView.lineWrapping : []) });
+  }, [isWrap]);
   // 别的页要跳到的行列（对话里带行号的路径）。排在上面那个之后（换好了状态再跳）；不重设状态（重设会
   // 回到顶上）。刚建的编辑器还没量过尺寸：下一帧再跳
   const goto = doc.goto;

@@ -152,8 +152,6 @@
 .mdv .md h1 { font-size: calc(24px * var(--k)); padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .mdv .md h2 { font-size: calc(19px * var(--k)); padding-bottom: 6px; border-bottom: 1px solid var(--line); }
 
-.fdrop { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; border: 2px dashed var(--acc); border-radius: 12px; background: rgba(59,108,240,.08); pointer-events: none; }
-.fdrop span { background: var(--pop); border: 1px solid var(--acc); border-radius: 10px; padding: 10px 18px; box-shadow: var(--shadow); font-size: calc(14px * var(--k)); }
 
 /* 没打开文件：改动的文件（同电脑版 `render_files_empty`） */
 .fempty { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; overflow: auto; }

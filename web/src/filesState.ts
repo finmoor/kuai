@@ -105,7 +105,8 @@ const OPEN = "kuai.files.open";
 /** 各仓库打开着的文件、正在看的（刷新页面后还在） */
 const DOCS = "kuai.files.docs";
 const PINS = "kuai.files.pins";
-const IGNORED = "kuai.files.ignored";
+/** 不显示忽略项的仓库 */
+const IGNORED = "kuai.files.hideIgnored";
 
 function saved<T>(key: string, fallback: T): T {
   try {
@@ -177,11 +178,16 @@ function space(repo = repoPath.value): Space {
   return found;
 }
 
-export const showIgnored = signal(localStorage.getItem(IGNORED) === "1");
+const hideIgnored = signal<string[]>(saved(IGNORED, []));
+/** 目录树里显示被忽略的（同电脑版：各仓库各自的，默认显示） */
+export const showIgnored = computed(() => !hideIgnored.value.includes(repoPath.value));
 
 export function toggleIgnored(): void {
-  showIgnored.value = !showIgnored.value;
-  localStorage.setItem(IGNORED, showIgnored.value ? "1" : "0");
+  const repo = repoPath.value;
+  const next = hideIgnored.value.filter((one) => one !== repo);
+  if (showIgnored.value) next.push(repo);
+  hideIgnored.value = next;
+  localStorage.setItem(IGNORED, JSON.stringify(next));
 }
 
 /** 自动换行：各文件自己的，打开时按类型定（同电脑版 `files::wraps`）。 */
@@ -588,7 +594,7 @@ async function load(doc: Doc, keepDraft = false): Promise<void> {
   const before = doc.stat;
   try {
     const stat = await rpc<FsStat>("fs.stat", { repo, path });
-    if (!stat.exists) throw new Error(t("文件不存在"));
+    if (!stat.exists) throw new Error(t("文件不存在。"));
     if (stat.dir) throw new Error(tf("{path} 是目录", { path }));
     const how = JSON.parse(file_opening(path)) as Opening;
     doc.stat = stat;
@@ -685,23 +691,26 @@ export function openInFiles(repo: string, path: string, at: { line?: number; col
 }
 
 /** 文件页换好了仓库 `repo`：照别的页要的做。 */
-export function takeWanted(repo: string): void {
+export function takeWanted(repo: string): { path: string; dir: boolean } | null {
   const want = wanted;
-  if (!want || want.repo !== repo) return;
+  if (!want || want.repo !== repo) return null;
   wanted = null;
   if (want.dir) {
-    if (want.path) reveal(join(want.path, "·"));
-    requestAnimationFrame(() =>
-      document.querySelector(`.ftree [data-path="${CSS.escape(want.path)}"]`)?.scrollIntoView({ block: "center" }),
-    );
-    return;
+    if (want.path) expandDir(want.path);
+    return { path: want.path, dir: true };
   }
   const doc = docOf(want.path);
-  if (!doc || !want.line) return;
-  doc.goto = { line: want.line, col: want.col ?? 1 };
-  // Markdown 先看的是预览：要跳到行的看源文件
-  if (doc.preview) doc.preview = false;
-  bump();
+  if (doc) {
+    // 同电脑版：从别的页打开的保留
+    doc.keep = true;
+    if (want.line) {
+      doc.goto = { line: want.line, col: want.col ?? 1 };
+      // Markdown 先看的是预览：要跳到行的看源文件
+      if (doc.preview) doc.preview = false;
+    }
+    bump();
+  }
+  return { path: want.path, dir: false };
 }
 
 /** 打开一个文件并换到它的地址。`asPreview`：Markdown 看预览（「打开预览」）。 */
@@ -1223,7 +1232,7 @@ export async function download(path: string, repo = repoPath.value): Promise<voi
   let stat: FsStat;
   try {
     stat = await rpc<FsStat>("fs.stat", { repo, path });
-    if (!stat.exists) throw new Error(t("文件不存在"));
+    if (!stat.exists) throw new Error(t("文件不存在。"));
   } catch (err) {
     fail(tf("下载 {name} 失败：{err}", { name, err: reason(err) }));
     return;

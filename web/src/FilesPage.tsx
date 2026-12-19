@@ -102,11 +102,28 @@ function loadEditor(): void {
   );
 }
 
+/** 编辑器加载好了再做（查找、给焦点）；编辑器还没挂上时由它挂上后做。 */
+function withEditor(run: (loaded: EditorModule) => void): void {
+  loadEditor();
+  let tries = 0;
+  const attempt = () => {
+    if (editorModule.value) run(editorModule.value);
+    else if (++tries < 100) window.setTimeout(attempt, 50);
+  };
+  window.setTimeout(attempt, 0);
+}
+
 /** 打开查找条：Markdown 正预览着的先回到源文件。 */
 function findInFile(doc: Doc): void {
   if (doc.kind !== "text") return;
   if (doc.preview) setPreview(doc, false);
-  window.setTimeout(() => editorModule.value?.find(), 0);
+  withEditor((loaded) => loaded.find());
+}
+
+/** 切换 Markdown 预览；切回源文件时焦点回编辑器（同电脑版）。 */
+function showPreview(doc: Doc, on: boolean): void {
+  setPreview(doc, on);
+  if (!on) withEditor((loaded) => loaded.focus());
 }
 
 // ---------- 左栏的状态 ----------
@@ -390,11 +407,10 @@ function PinnedDirs(props: { repo: string; dirs: string[] }) {
             return (
               <button
                 key={dir}
-                class={`tr ftr pr5 ${gone ? "gone" : ""} ${dropAt.value === dir ? "drop" : ""}`}
+                class={`tr ftr pr5 ${gone ? "gone" : ""}`}
                 title={dir}
                 onClick={() => goToPinned(dir)}
                 onContextMenu={(event) => rowMenu(event, props.repo, { path: dir, dir: true }, false)}
-                {...dropProps(dir)}
               >
                 <Icon name="folder" />
                 <span class="nm sh">{name}</span>
@@ -848,10 +864,10 @@ function DocHead(props: { doc?: Doc; repo: string }) {
       <span class="sp" />
       {text && doc.markdown && (
         <span class="fseg">
-          <button class={doc.preview ? "" : "on"} title={doc.preview ? hint("file.preview") || undefined : undefined} onClick={() => setPreview(doc, false)}>
+          <button class={doc.preview ? "" : "on"} title={doc.preview ? hint("file.preview") || undefined : undefined} onClick={() => doc.preview && showPreview(doc, false)}>
             {t("源文件")}
           </button>
-          <button class={doc.preview ? "on" : ""} title={doc.preview ? undefined : hint("file.preview") || undefined} onClick={() => setPreview(doc, true)}>
+          <button class={doc.preview ? "on" : ""} title={doc.preview ? undefined : hint("file.preview") || undefined} onClick={() => !doc.preview && showPreview(doc, true)}>
             {t("预览")}
           </button>
         </span>
@@ -1030,10 +1046,10 @@ function Preview(props: { doc: Doc }) {
       const target = resolve(dir, image.dataset.src ?? "");
       if (!target) continue;
       const how = opening(target);
-      if (how.kind !== "image") continue;
+      if (how.kind === "opaque") continue;
       void readInside(target, how.limit).then((bytes) => {
         if (!alive || !bytes) return;
-        const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: how.mime }));
+        const url = URL.createObjectURL(new Blob([bytes as BlobPart], how.mime ? { type: how.mime } : {}));
         urls.push(url);
         image.src = url;
       });
@@ -1194,8 +1210,9 @@ export function FilesPage(props: { at: FilesRoute }) {
       const now = activeDoc();
       if (now?.path !== at.path || now.state === "idle") show(at.path, false);
     }
-    // 别的页要跳到的行、要展开的目录
-    takeWanted(path);
+    // 别的页要跳到的行、要展开的目录：在树上选中、定位
+    const want = takeWanted(path);
+    if (want?.path) selectInTree(want.path);
   }, [opened, path, at.path]);
   // 开着的文件被别的程序改了（内容变而改动类型没变的，仓库那边不推）：隔一会儿看一眼
   useEffect(() => {
@@ -1243,7 +1260,7 @@ export function FilesPage(props: { at: FilesRoute }) {
   useKey("file.preview", () => {
     const doc = activeDoc();
     if (!doc || doc.kind !== "text" || !doc.markdown) return false;
-    setPreview(doc, !doc.preview);
+    showPreview(doc, !doc.preview);
   });
   useEffect(() => {
     if (path) document.title = activeDoc() ? `${split(activeDoc()!.path)[1]} · ${nameOf(path)}` : nameOf(path);
@@ -1252,15 +1269,8 @@ export function FilesPage(props: { at: FilesRoute }) {
     return <NoRepo asked={at.repo} />;
   }
   const doc = activeDoc();
-  const target = doc ? split(doc.path)[0] : "";
   return (
-    <div
-      class="fmain"
-      {...dropProps(target)}
-      onDragLeave={(event) => {
-        if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) dropAt.value = null;
-      }}
-    >
+    <div class="fmain">
       {/* 同电脑版：打开的文件只在左栏列；窄屏左栏收着，才在上面列一排 */}
       {narrow.value && <Tabs />}
       <DocHead doc={doc ?? undefined} repo={path} />
@@ -1272,11 +1282,6 @@ export function FilesPage(props: { at: FilesRoute }) {
         </div>
       ) : (
         <FilesEmpty />
-      )}
-      {dropAt.value !== null && dropAt.value === target && (
-        <div class="fdrop">
-          <span>{tf("松开以上传到 {place}", { place: target || nameOf(path) })}</span>
-        </div>
       )}
     </div>
   );
