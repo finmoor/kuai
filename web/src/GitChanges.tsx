@@ -1,4 +1,5 @@
 // 本地修改：左边未暂存、已暂存两栏和提交框，右边是选中文件的改动。
+import type { ComponentChildren } from "preact";
 import { customItems } from "./gitCustom";
 import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -38,7 +39,7 @@ import {
   type FileRow,
 } from "./gitState";
 import { openInFiles } from "./filesState";
-import { COMMIT_HOOKS, commitFailedWithoutHook, conflictTake, hooksPresent, opAbort, opContinue, opSkip, push, sideLabels, stashPush } from "./gitActions";
+import { COMMIT_HOOKS, commitFailedWithoutHook, conflictTake, hooksPresent, newBranch, opAbort, opContinue, opSkip, push, sideLabels, stashPush } from "./gitActions";
 import { activityOpen } from "./gitActivity";
 import { commitMessage, notifyWritten, undoPoint } from "./gitCurate";
 import { openFixup } from "./FixupDialog";
@@ -531,9 +532,40 @@ async function setAuthor(now: Ident | null, note?: string): Promise<boolean> {
   return (await write(t("设置提交作者"), what)).ok;
 }
 
+/** 提交框收成一行（同电脑版 compact_commit：窗口窄于 900，或标题栏以下矮于 640）。 */
+function useCompactCommit(): boolean {
+  const get = () => innerWidth < 900 || innerHeight - 40 < 640;
+  const [small, setSmall] = useState(get);
+  useEffect(() => {
+    const resize = () => setSmall(get());
+    addEventListener("resize", resize);
+    return () => removeEventListener("resize", resize);
+  }, []);
+  return small;
+}
+
+/** 提交框上下的提醒（同电脑版 impact::note）：黄框、三角，一句话，下面可以有按钮。 */
+function CommitNote(props: { text: string; children?: ComponentChildren }) {
+  return (
+    <div class="cwarn">
+      <Icon name="warn" />
+      <div>
+        <p>{props.text}</p>
+        {props.children}
+      </div>
+    </div>
+  );
+}
+
 function CommitCard() {
   const [text, setText] = useState("");
   const [amend, setAmend] = useState(false);
+  /** 窄、矮的窗口里点了展开 */
+  const [open, setOpen] = useState(false);
+  const small = useCompactCommit();
+  const compact = small && !open;
+  /** 勾了「修改上次提交」、上次提交已经在这些远程上（同电脑版 amend_pushed） */
+  const [pushedTo, setPushedTo] = useState<string[]>([]);
   const [ident, setIdent] = useState<Ident | null | undefined>(undefined);
   /** 「修改上次提交」填进来的那句：取消勾选时如果没改过就清掉 */
   const filled = useRef<string | null>(null);
@@ -552,6 +584,7 @@ function CommitCard() {
   useEffect(() => {
     setText("");
     setAmend(false);
+    setPushedTo([]);
     setIdent(undefined);
     loadIdent();
   }, [path, round]);
@@ -581,14 +614,20 @@ function CommitCard() {
   const toggleAmend = async () => {
     const next = !amend;
     setAmend(next);
+    setPushedTo([]);
     if (!next) {
       if (filled.current !== null && filled.current === text) setText("");
       filled.current = null;
       return;
     }
-    if (text.trim() !== "") return;
     const live = connection();
     if (!live) return;
+    // 上次提交已经推送过的：提交框下面先说一声，提交时还会再问
+    void live
+      .call<{ items: string[] }>("repo.branch.contains", { repo: path, commit: "HEAD", remote: true })
+      .then((got) => setPushedTo(got.items))
+      .catch(() => undefined);
+    if (text.trim() !== "") return;
     try {
       const got = await live.call<{ items: { message: string }[] }>("repo.commit.get", { repo: path, ids: ["HEAD"] });
       const message = got.items[0]?.message.trimEnd() ?? "";
@@ -681,12 +720,14 @@ function CommitCard() {
     // 提交期间又接着打字的：留着，只把「修改上次提交」取消掉
     setText((old) => (old === sent ? "" : old));
     setAmend(false);
+    setPushedTo([]);
     filled.current = null;
     if (point && !options.push) notifyWritten(t("已修改上次提交"), point, end);
     if (options.push) void push();
   };
 
-  const title = text.split("\n")[0].trimEnd().length;
+  // 首行按字算（同电脑版 chars().count()），不按 UTF-16 码元
+  const title = [...text.split("\n")[0].trimEnd()].length;
   const can = merging ? !conflicted : text.trim() !== "" && (amend || staged > 0);
   const hint = list?.truncated
     ? list.truncated
@@ -694,126 +735,190 @@ function CommitCard() {
       unstaged - (list?.conflicted ?? 0) > 0 && (amend || staged > 0)
       ? tf("{n} 个文件的改动未暂存，不会提交", { n: unstaged - (list?.conflicted ?? 0) })
       : "";
-  const label = merging ? t("提交合并") : amend ? t("修改提交") : t("提交");
+  // 不在任何分支上：变基、挑拣这些进行中的操作也会这样，那时不提醒（同电脑版）
+  const detached = !!(now?.ready && now.detached && now.head && !now.op);
+  const working = busy.value?.label;
+  const committing = working === t("提交") || working === t("修改提交");
+  const label = merging
+    ? t("提交合并")
+    : amend
+      ? t("修改上次提交")
+      : detached
+        ? t("提交到分离的 HEAD")
+        : staged > 0
+          ? tf("提交（{staged} 个文件）", { staged })
+          : t("提交");
+  const short = merging ? t("提交合并") : amend ? t("修改提交") : staged > 0 ? tf("提交（{n}）", { n: staged }) : t("提交");
+  const input = (
+    <textarea
+      placeholder={t("提交说明（首行为标题）")}
+      aria-label={t("提交说明")}
+      value={text}
+      spellcheck={false}
+      onInput={(event) => setText(event.currentTarget.value)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+          event.preventDefault();
+          if (can) void commit();
+        }
+      }}
+    />
+  );
   return (
-    <div class="ccard">
-      <textarea
-        placeholder={t("提交说明（首行为标题）")}
-        aria-label={t("提交说明")}
-        value={text}
-        spellcheck={false}
-        onInput={(event) => setText(event.currentTarget.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
-            event.preventDefault();
-            if (can) void commit();
-          }
-        }}
-      />
-      {(hint || title > 0) && (
-        <div class="chint">
-          <span title={hint}>{hint}</span>
-          {title > 0 && <b class={title > 72 ? "bad" : title > 50 ? "warn" : ""}>{title}</b>}
-        </div>
-      )}
-      <div class="row">
-        {!merging && (
-          <button
-            class={`amend ${amend ? "on" : ""}`}
-            aria-pressed={amend}
-            // 还没有提交的仓库：没有可修改的
-            disabled={now?.ready === true && !now.head}
-            title={now?.ready === true && !now.head ? t("暂无提交") : undefined}
-            onClick={() => void toggleAmend()}
-          >
-            <Icon name="pen" />
-            <span>{t("修改上次提交")}</span>
-          </button>
-        )}
-        <Popup
-          align="left"
-          up
-          class="recent"
-          button={(open, toggle) => (
-            <button class={`ib ${open ? "on" : ""}`} title={t("最近使用")} onClick={toggle}>
-              <Icon name="clock" />
+    <div class={`cbox ${compact ? "compact" : ""}`}>
+      {detached && (
+        <CommitNote text={tf("分离的 HEAD（{head}）。在此提交后切换分支，新提交将不属于任何分支。", { head: (now?.head ?? "").slice(0, 8) })}>
+          <div class="cwarn-b">
+            <button class="btn" onClick={() => void newBranch()}>
+              {t("新建分支…")}
             </button>
-          )}
-        >
-          {(close) => {
-            const list = recent();
-            if (list.length === 0) return <div class="gnone">{t("暂无最近的说明")}</div>;
-            return (
-              <>
-                {list.map((message) => (
-                  <Item
-                    key={message}
-                    text={message.split("\n")[0]}
-                    onClick={() => {
-                      setText(message);
-                      close();
-                    }}
-                  />
-                ))}
-              </>
-            );
-          }}
-        </Popup>
-        <span class="sp" />
-        {ident !== undefined && (
-          <button
-            class={`who ${ident ? "" : "unset"}`}
-            title={ident ? tf("作者：{name} <{email}>", { name: ident.name, email: ident.email }) : t("未设置提交作者")}
-            onClick={() => void setAuthor(ident).then((saved) => saved && loadIdent())}
-          >
-            {ident ? ident.name.slice(0, 1).toUpperCase() : "?"}
+            <span>{t("提交到新分支")}</span>
+          </div>
+        </CommitNote>
+      )}
+      {compact ? (
+        // 窗口窄、矮：一行（说明、提交、展开），点 ⌃ 展开完整的提交框（同电脑版）
+        <div class="cline">
+          {input}
+          <span class={`cbtn ${can ? "" : "off"}`}>
+            <button disabled={!can || committing} onClick={() => void commit()}>
+              {committing && <span class="spin" />}
+              {short}
+            </button>
+          </span>
+          <button class="ib" title={t("展开提交框")} onClick={() => setOpen(true)}>
+            <Icon name="chevUp" />
           </button>
-        )}
-        <span class={`cbtn ${can ? "" : "off"}`}>
-          <button disabled={!can} onClick={() => void commit()}>
-            {label}
-          </button>
-          {!merging && (
+        </div>
+      ) : (
+        <div class="ccard">
+          <div class="ctop">
+            {input}
+            {small && (
+              <button class="ib" title={t("收起提交框")} onClick={() => setOpen(false)}>
+                <Icon name="down" />
+              </button>
+            )}
+          </div>
+          <div class="row">
+            {!merging && (
+              <button
+                class={`amend ${amend ? "on" : ""}`}
+                aria-pressed={amend}
+                // 还没有提交的仓库：没有可修改的
+                disabled={now?.ready === true && !now.head}
+                title={now?.ready === true && !now.head ? t("暂无提交") : undefined}
+                onClick={() => void toggleAmend()}
+              >
+                <Icon name="pen" />
+                <span>{t("修改上次提交")}</span>
+              </button>
+            )}
             <Popup
+              align="left"
               up
-              button={(_, toggle) => (
-                <button disabled={!can} title={t("更多")} onClick={toggle}>
-                  <Icon name="down" />
+              class="recent"
+              button={(open, toggle) => (
+                <button class={`ib ${open ? "on" : ""}`} title={t("最近使用")} onClick={toggle}>
+                  <Icon name="clock" />
                 </button>
               )}
             >
-              {(close) => (
-                <>
-                  <Item
-                    text={amend ? t("修改上次提交并推送") : t("提交并推送")}
-                    onClick={() => {
-                      close();
-                      void commit({ push: true });
-                    }}
-                  />
-                  {/* 把已暂存的改动补进更早的提交，不新增提交 */}
-                  {!amend && (
-                    <Item
-                      text={t("并入之前的提交…")}
-                      onClick={() => {
-                        close();
-                        void openFixup();
-                      }}
-                    />
-                  )}
-                  <Item
-                    text={amend ? t("修改上次提交，跳过钩子（--no-verify）") : t("提交，跳过钩子（--no-verify）")}
-                    onClick={() => {
-                      close();
-                      void commit({ noVerify: true });
-                    }}
-                  />
-                </>
-              )}
+              {(close) => {
+                const list = recent();
+                if (list.length === 0) return <div class="gnone">{t("暂无最近的说明")}</div>;
+                return (
+                  <>
+                    {list.map((message) => (
+                      <Item
+                        key={message}
+                        text={message.split("\n")[0]}
+                        onClick={() => {
+                          setText(message);
+                          close();
+                        }}
+                      />
+                    ))}
+                  </>
+                );
+              }}
             </Popup>
+            <span class="sp" />
+            {ident !== undefined && (
+              <button
+                class={`who ${ident ? "" : "unset"}`}
+                title={ident ? tf("作者：{name} <{email}>", { name: ident.name, email: ident.email }) : t("未设置提交作者")}
+                onClick={() => void setAuthor(ident).then((saved) => saved && loadIdent())}
+              >
+                {ident ? ident.name.slice(0, 1).toUpperCase() : "?"}
+              </button>
+            )}
+            <span class={`cbtn ${can ? "" : "off"}`}>
+              <button disabled={!can || committing} onClick={() => void commit()}>
+                {committing && <span class="spin" />}
+                {label}
+              </button>
+              {!merging && (
+                <Popup
+                  up
+                  button={(_, toggle) => (
+                    <button disabled={!can || committing} title={t("更多")} onClick={toggle}>
+                      <Icon name="down" />
+                    </button>
+                  )}
+                >
+                  {(close) => (
+                    <>
+                      <Item
+                        text={amend ? t("修改上次提交并推送") : t("提交并推送")}
+                        onClick={() => {
+                          close();
+                          void commit({ push: true });
+                        }}
+                      />
+                      {/* 把已暂存的改动补进更早的提交，不新增提交 */}
+                      {!amend && (
+                        <Item
+                          text={t("并入之前的提交…")}
+                          onClick={() => {
+                            close();
+                            void openFixup();
+                          }}
+                        />
+                      )}
+                      <Item
+                        text={amend ? t("修改上次提交，跳过钩子（--no-verify）") : t("提交，跳过钩子（--no-verify）")}
+                        onClick={() => {
+                          close();
+                          void commit({ noVerify: true });
+                        }}
+                      />
+                    </>
+                  )}
+                </Popup>
+              )}
+            </span>
+          </div>
+        </div>
+      )}
+      {(hint || title > 0) && (
+        <div class="chint">
+          <span title={hint}>{hint}</span>
+          {title > 0 && (
+            <b class={title > 72 ? "bad" : title > 50 ? "warn" : ""} title={t("首行建议不超过 50 字符，最多 72 字符")}>
+              {tf("首行 {n}/50", { n: title })}
+            </b>
           )}
-        </span>
-      </div>
+        </div>
+      )}
+      {amend && pushedTo.length > 0 && (
+        <CommitNote
+          text={tf("上次提交 {head} 已推送到 {remotes}。修改后需要强制推送；其他人如已基于它继续提交，将与修改后的提交分叉。", {
+            head: (now?.head ?? "").slice(0, 8),
+            remotes: pushedTo.join(t("、")),
+          })}
+        />
+      )}
     </div>
   );
 }
