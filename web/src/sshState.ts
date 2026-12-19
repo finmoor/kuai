@@ -876,8 +876,12 @@ export async function removeGroup(id: string): Promise<void> {
   const [title, body] = JSON.parse(text) as [string, string];
   const ok = await confirm({ title, body, action: t("删除分组"), danger: true });
   if (!ok) return;
+  // 删的是选着的子分组：回到它的上级（同电脑版）
+  const tree = hostsView.value?.tree ?? [];
+  const at = tree.findIndex((row) => row.id === id);
+  const parent = at > 0 ? tree.slice(0, at).reverse().find((row) => row.depth === tree[at].depth - 1)?.id : undefined;
   if (await apply([{ op: "remove_group", id }])) {
-    if (scope.value === id) setScope("all");
+    if (scope.value === id) setScope(parent ?? "all");
     if (grouping.value?.id === id) grouping.value = null;
   }
 }
