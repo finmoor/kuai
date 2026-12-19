@@ -198,6 +198,8 @@ pub struct Talk {
     stop: AtomicBool,
     /// 一次只做一个往终端里写的动作
     acting: Mutex<()>,
+    /// 问过这家程序能选什么了
+    caps_asked: AtomicBool,
     core: Mutex<Core>,
 }
 
@@ -277,6 +279,7 @@ impl Talk {
             run,
             plugins,
             stop: AtomicBool::new(false),
+            caps_asked: AtomicBool::new(false),
             acting: Mutex::new(()),
             core: Mutex::new(Core {
                 serve: BTreeMap::from([(Group::Session, 1), (Group::Screen, 1)]),
@@ -954,6 +957,26 @@ impl Talk {
             request,
             out: out.clone(),
         });
+    }
+
+    /// 还没问过这家程序能选什么：返回 true 的那一次去问。
+    pub fn wants_caps(&self) -> bool {
+        !self.caps_asked.swap(true, Ordering::SeqCst)
+    }
+
+    /// 终端里跑的是测试用的假程序。
+    #[cfg(debug_assertions)]
+    pub fn fake(&self) -> bool {
+        self.argv.iter().any(|arg| arg == "fake-claude")
+    }
+
+    /// 能选的模型、思考深度、权限模式。速度档在对话里换不了，不列。
+    pub fn set_caps(&self, mut caps: fr_core::agent::Caps) {
+        caps.tier.clear();
+        for model in &mut caps.models {
+            model.tiers.clear();
+        }
+        self.core().emit(vec![Event::Caps(Box::new(caps))]);
     }
 
     pub fn unwatch(&self, conn: u64, request: Option<u64>) {

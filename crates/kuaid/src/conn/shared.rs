@@ -120,6 +120,14 @@ impl Shared {
         if !cfg!(test) {
             shared.native.start(&shared.terms);
         }
+        let agents = shared.agents.clone();
+        shared.native.set_caps(Box::new(move |program| {
+            agents.caps(&fr_core::agent::CapsAsk {
+                agent: program,
+                command: String::new(),
+                refresh: false,
+            })
+        }));
         // 程序结束时归档
         let weak = Arc::downgrade(&shared);
         shared.terms.on_end(Box::new(move |session, code| {
