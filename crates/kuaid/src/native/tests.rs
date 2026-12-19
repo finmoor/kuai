@@ -358,6 +358,36 @@ fn 休眠归档的对话_一页一页往回翻_到头为零_认不得的游标�
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn 记录里写的模型对到清单里的编号() {
+    use fr_core::agent::{Caps, Model};
+    let caps = Caps {
+        models: ["default", "opus", "claude-fable-5-2[1m]", "sonnet"]
+            .iter()
+            .map(|id| Model {
+                id: id.to_string(),
+                ..Model::default()
+            })
+            .collect(),
+        ..Caps::default()
+    };
+    for (recorded, listed) in [
+        ("claude-fable-5-2", "claude-fable-5-2[1m]"),
+        ("claude-sonnet-5-5", "sonnet"),
+        ("claude-opus-5-5", "opus"),
+        ("sonnet", "sonnet"),
+        // 清单里没有的、还没有清单时：照原样
+        ("claude-haiku-5-5", "claude-haiku-5-5"),
+        ("", ""),
+    ] {
+        assert_eq!(talk::listed_model(&caps, recorded), listed);
+    }
+    assert_eq!(
+        talk::listed_model(&Caps::default(), "claude-fable-5-2"),
+        "claude-fable-5-2"
+    );
+}
+
 /// 假的 Claude Code：照写进终端的字节改自己的输入框、状态，重画屏幕。
 #[derive(Default)]
 struct Mock {
