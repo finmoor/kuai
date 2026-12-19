@@ -29,4 +29,6 @@ features = [
   { id = "act.send", by = "default", clear = "ctrl+u" },
   { id = "act.interrupt", by = "default", keys = ["esc"] },
   { id = "act.answer", by = "default" },
+  # 权限模式：Shift+Tab 轮着换，只管这一个会话
+  { id = "option:mode", by = "default", cycle = "shift+tab" },
 ]

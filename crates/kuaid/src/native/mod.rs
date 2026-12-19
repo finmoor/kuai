@@ -122,6 +122,17 @@ impl Native {
         self.talk(term)?.answer(ask, choice)
     }
 
+    /// `chat.set`（编号是终端的）：现在只能换权限模式。
+    pub fn set(&self, set: &fr_core::agent::Set) -> Result<()> {
+        if set.model.is_some() || set.effort.is_some() || set.tier.is_some() {
+            anyhow::bail!(tr("暂不支持在对话中更换模型和思考深度，请切换到终端"));
+        }
+        match &set.mode {
+            Some(mode) => self.talk(&set.id)?.set_mode(mode),
+            None => Ok(()),
+        }
+    }
+
     /// `chat.history`（编号是终端的）。
     pub fn history(&self, ask: &HistoryAsk) -> Result<History> {
         (self.talk(&ask.id)?.history(ask.before, ask.limit))

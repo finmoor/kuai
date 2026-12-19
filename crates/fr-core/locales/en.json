@@ -4861,6 +4861,8 @@
   "该选项需在终端中操作": "This option must be chosen in the terminal.",
   "暂不支持在对话中发送图片，请切换到终端": "Images can't be sent from the chat yet. Switch to the terminal.",
   "暂不支持附加说明，请切换到终端": "Adding a note isn't supported here yet. Switch to the terminal.",
+  "无法切换到该权限模式，请切换到终端": "Couldn't switch to this permission mode. Switch to the terminal.",
+  "暂不支持在对话中更换模型和思考深度，请切换到终端": "Changing the model or reasoning effort from the chat isn't supported yet. Switch to the terminal.",
   "尚未读取到该终端的画面": "This terminal's screen hasn't been read yet",
   "该终端没有关联的对话": "No conversation is linked to this terminal",
   "未登记的地址。经反向代理访问时，请在主机上运行：kuai web enable --origin https://{host}": "Unregistered address. When accessing through a reverse proxy, run on the host: kuai web enable --origin https://{host}"
