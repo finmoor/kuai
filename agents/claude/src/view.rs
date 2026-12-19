@@ -27,7 +27,8 @@ pub fn view(screen: &Screen) -> View {
         .collect();
     let mut view = View::default();
 
-    // 转圈的那一行（计时、token 数一直在变）和它下面的提示行：判断不依据它们
+    // 转圈的那一行（计时、token 数一直在变）和它下面的提示行：判断不依据它们。认出了输入框、确认框
+    // 的，框以上的行都不依据（见下）
     let end = (rows.iter().rposition(|row| !row.text.trim().is_empty())).map_or(0, |last| last + 1);
     let spinner_row = (end.saturating_sub(24)..end)
         .rev()
@@ -44,6 +45,15 @@ pub fn view(screen: &Screen) -> View {
         view.screen = ScreenKind::Ask;
         view.busy = Tri::No;
         view.ask = ask(&prompt);
+        // 框顶的实线以上：对话、别人画的行
+        let question = rows
+            .iter()
+            .rposition(|row| row.text.trim() == prompt.question);
+        if let Some(top) =
+            question.and_then(|at| rows[..at].iter().rposition(|row| rule(&row.text)))
+        {
+            above(&mut view, top);
+        }
         return view;
     }
     view.ask.state = Presence::None;
@@ -52,6 +62,14 @@ pub fn view(screen: &Screen) -> View {
         Some(text) => {
             view.screen = ScreenKind::Input;
             view.can_send = true;
+            // 输入框顶上的线以上：对话、转圈的那一行、用户装的 mod 画的行（各人不同，一直在变）。
+            // 判断只依据输入框和它底下的状态行
+            let top = (0..end.saturating_sub(1))
+                .rev()
+                .find(|&at| rule(&rows[at].text) && rows[at + 1].text.starts_with('❯'));
+            if let Some(top) = top {
+                above(&mut view, top);
+            }
             view.draft = draft(text);
             view.busy = match spinner.is_some() || interruptible {
                 true => Tri::Yes,
@@ -103,6 +121,20 @@ pub fn view(screen: &Screen) -> View {
         }
     }
     view
+}
+
+/// 一整行的横线：输入框上下、确认框顶上的边。
+fn rule(text: &str) -> bool {
+    let text = text.trim();
+    text.chars().count() >= 20 && text.chars().all(|c| c == '─')
+}
+
+/// 第 `top` 行以上都不依据。
+fn above(view: &mut View, top: usize) {
+    view.noise.clear();
+    if top > 0 {
+        view.noise.push([0, (top - 1) as u16]);
+    }
 }
 
 /// 转圈的那一行：顶格，开头一个符号（不是回复、工具调用、提示符的），接着英文的动词和「…」，后面
@@ -285,7 +317,7 @@ mod tests {
     }
 
     #[test]
-    fn 输入框_空的_有字_干活时转圈的那一行不算() {
+    fn 输入框_空的_有字_框以上的行不算() {
         let idle = view(&screen(&[
             "● 都过了",
             "",
@@ -301,7 +333,8 @@ mod tests {
         assert_eq!(idle.draft.state, DraftState::Empty);
         assert_eq!(idle.ask.state, Presence::None);
         assert_eq!(idle.status.mode.as_deref(), Some("edits"));
-        assert!(idle.noise.is_empty());
+        // 输入框顶上的线以上都不依据
+        assert_eq!(idle.noise, vec![[0, 1]]);
 
         let busy = view(&screen(&[
             "● 先看看有哪些测试",
@@ -315,7 +348,7 @@ mod tests {
             "  esc to interrupt",
         ]));
         assert_eq!(busy.busy, Tri::Yes);
-        assert_eq!(busy.noise, vec![[2, 3]]);
+        assert_eq!(busy.noise, vec![[0, 4]]);
         let progress = busy.progress.unwrap();
         assert_eq!((progress.secs, progress.tokens), (Some(65), Some(2300)));
         assert_eq!(progress.why, "work");
@@ -327,6 +360,20 @@ mod tests {
         let pasted = view(&screen(&[RULE, "❯ [Pasted text #1 +12 lines]", RULE]));
         assert_eq!(pasted.draft.state, DraftState::Folded);
         assert_eq!(pasted.draft.lines, Some(13));
+        assert!(pasted.noise.is_empty());
+
+        // 用户装的 mod 在输入框上面画的行：一直在变，不依据
+        let modded = view(&screen(&[
+            "● 都过了",
+            "",
+            "Opus 5.5 high · 100 tok/s · ctx 10% · 5h 10% resets 1h",
+            "",
+            RULE,
+            "❯ ",
+            RULE,
+            "  ⏵⏵ auto mode on (shift+tab to cycle)",
+        ]));
+        assert_eq!(modded.noise, vec![[0, 3]]);
     }
 
     #[test]

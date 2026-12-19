@@ -510,7 +510,7 @@ pub(super) fn agent_request(
     };
     let agents = shared.agents.clone();
     let reply = |result: Result<()>| conn.reply(id, result.map(|()| json!({})));
-    // 编号是终端的：终端里的 AI 程序连着的对话（原生会话，见 `crate::native`）。现在只能看
+    // 编号是终端的：终端里的 AI 程序连着的对话（原生会话，见 `crate::native`）
     let target = text("id");
     if !target.is_empty() && !agent::is_agent_id(&target) && method != "chat.caps" {
         match method {
@@ -528,6 +528,34 @@ pub(super) fn agent_request(
                         .and_then(|ask| shared.native.history(&ask))
                         .and_then(|history| Ok(serde_json::to_value(history)?));
                     conn.reply(id, history);
+                });
+            }
+            // 往终端里写的：每一步都要等屏幕上出现结果，另起线程
+            "chat.send" | "chat.cancel" | "chat.answer" => {
+                let (conn, shared) = (conn.clone(), shared.clone());
+                let (params, method) = (request.params, method.to_string());
+                spawn(move || {
+                    let native = &shared.native;
+                    let result = match method.as_str() {
+                        "chat.send" => serde_json::from_value::<agent::Send>(params)
+                            .map_err(bad)
+                            .and_then(|send| match send.images.is_empty() {
+                                true => native.send(&send.id, &send.text),
+                                false => Err(anyhow::anyhow!(tr(
+                                    "暂不支持在对话中发送图片，请切换到终端"
+                                ))),
+                            })
+                            .and_then(|()| Ok(serde_json::to_value(agent::Sent::default())?)),
+                        "chat.cancel" => native.interrupt(&target).map(|()| json!({})),
+                        _ => serde_json::from_value::<agent::Answer>(params)
+                            .map_err(bad)
+                            .and_then(|answer| match answer.message.is_empty() {
+                                true => native.answer(&answer.id, &answer.ask, &answer.choice),
+                                false => Err(anyhow::anyhow!(tr("暂不支持附加说明，请切换到终端"))),
+                            })
+                            .map(|()| json!({})),
+                    };
+                    conn.reply(id, result);
                 });
             }
             _ => conn.reply(

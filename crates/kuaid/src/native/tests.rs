@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::*;
 use crate::term::Caller;
-use crate::term::tests::{Inbox, fake_registry, mailbox};
+use crate::term::tests::{Fake, Inbox, fake_registry, mailbox};
 
 const RULE: &str = "────────────────────────────────────────────────────────────";
 const FIRST: &str = "c323b398-7bc2-40fc-9210-a4de57fa9f5e";
@@ -21,6 +21,8 @@ struct Stage {
     session: Arc<Session>,
     talk: Arc<Talk>,
     inbox: Inbox,
+    /// 假终端：写给程序的字节记在它身上
+    fake: Arc<Fake>,
     time: u64,
 }
 
@@ -29,7 +31,7 @@ impl Stage {
         let dir = std::env::temp_dir().join(format!("kuaid-native-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sessions")).unwrap();
-        let (registry, _fakes) = fake_registry();
+        let (registry, fakes) = fake_registry();
         let (term_out, mut term_inbox) = mailbox();
         let params = TermOpen {
             key: "/repo".into(),
@@ -55,8 +57,10 @@ impl Stage {
         let (out, inbox) = mailbox();
         talk.watch(2, 7, &out);
         // 假终端、它的收件箱留着不放，不然会话就结束了
-        std::mem::forget((registry, term_out, term_inbox, _fakes));
+        let fake = fakes.lock().unwrap()[0].clone();
+        std::mem::forget((registry, term_out, term_inbox, fakes));
         Stage {
+            fake,
             dir,
             session,
             talk,
@@ -352,4 +356,249 @@ fn 休眠归档的对话_一页一页往回翻_到头为零_认不得的游标�
 
     native.stop_all();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 假的 Claude Code：照写进终端的字节改自己的输入框、状态，重画屏幕。
+#[derive(Default)]
+struct Mock {
+    /// 输入框里的字（一行一项）
+    draft: Vec<String>,
+    busy: bool,
+    asking: bool,
+    /// 交上来的话、按的选项
+    sent: Vec<String>,
+    answered: Vec<char>,
+    interrupted: u32,
+    /// 每画一次变一下，装作用户的 mod 画的那一行
+    ticks: u32,
+    /// 吞掉回车（装作程序没收下）
+    deaf: bool,
+    /// 贴进来的字丢掉最后一个（装作没贴全）
+    lossy: bool,
+}
+
+impl Mock {
+    fn typed(&mut self, bytes: &[u8]) {
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        let mut rest = text.as_str();
+        while !rest.is_empty() {
+            if let Some(after) = rest.strip_prefix("\x1b[200~") {
+                let (pasted, tail) = after.split_once("\x1b[201~").unwrap();
+                let cut = pasted.char_indices().last().map_or(0, |(at, _)| at);
+                let pasted = match self.lossy {
+                    true => &pasted[..cut],
+                    false => pasted,
+                };
+                let mut lines = pasted.split('\n').map(str::to_string);
+                match self.draft.last_mut() {
+                    Some(last) => last.push_str(&lines.next().unwrap()),
+                    None => self.draft.push(lines.next().unwrap()),
+                }
+                self.draft.extend(lines);
+                rest = tail;
+                continue;
+            }
+            let key = rest.chars().next().unwrap();
+            rest = &rest[key.len_utf8()..];
+            match key {
+                // Ctrl+U：这一行有字清这一行，没字删掉这一行
+                '\x15' => match self.draft.last_mut() {
+                    Some(last) if !last.is_empty() => last.clear(),
+                    Some(_) => drop(self.draft.pop()),
+                    None => {}
+                },
+                '\r' if self.deaf => {}
+                '\r' if !self.asking => {
+                    let said = self.draft.join("\n");
+                    if !said.is_empty() {
+                        self.sent.push(said);
+                        self.busy = true;
+                    }
+                    self.draft.clear();
+                }
+                '\x1b' if self.busy => {
+                    self.interrupted += 1;
+                    self.busy = false;
+                }
+                '1'..='9' if self.asking => {
+                    self.answered.push(key);
+                    self.asking = false;
+                }
+                other if !other.is_control() && !self.asking => match self.draft.last_mut() {
+                    Some(last) => last.push(other),
+                    None => self.draft.push(other.to_string()),
+                },
+                _ => {}
+            }
+        }
+    }
+
+    fn lines(&mut self) -> Vec<String> {
+        self.ticks += 1;
+        let mut lines = vec!["● 好".to_string(), String::new()];
+        if self.asking {
+            lines.extend(
+                [
+                    RULE,
+                    " Bash command",
+                    "",
+                    "   cargo test",
+                    "",
+                    " Do you want to proceed?",
+                    " ❯ 1. Yes",
+                    "   2. No",
+                    "",
+                    " Esc to cancel · Tab to amend",
+                ]
+                .map(str::to_string),
+            );
+            return lines;
+        }
+        if self.busy {
+            lines.push(format!("✻ Working… ({}s · ↓ 10 tokens)", self.ticks));
+        }
+        lines.push(format!("Model X · {} tok/s · 5h 10%", self.ticks));
+        lines.push(String::new());
+        lines.push(RULE.to_string());
+        match self.draft.split_first() {
+            None => lines.push("❯ ".to_string()),
+            Some((first, more)) => {
+                lines.push(format!("❯ {first}"));
+                lines.extend(more.iter().map(|line| format!("  {line}")));
+            }
+        }
+        lines.push(RULE.to_string());
+        lines.push(match self.busy {
+            true => "  ⏵⏵ auto mode on · esc to interrupt".to_string(),
+            false => "  ⏵⏵ auto mode on (shift+tab to cycle)".to_string(),
+        });
+        lines
+    }
+}
+
+impl Stage {
+    /// 屏幕照假程序现在的样子画（开着括号粘贴）。
+    fn show(&self, program: &mut Mock) {
+        let text = format!("\x1b[?2004h\x1b[2J\x1b[H{}", program.lines().join("\r\n"));
+        self.session.output(text.as_bytes());
+    }
+
+    /// 做一个动作；它写进终端的字节交给假程序，假程序照着重画，直到动作做完。
+    fn act<T: Send + 'static>(
+        &self,
+        program: &mut Mock,
+        action: impl FnOnce(&Talk) -> T + Send + 'static,
+    ) -> T {
+        let talk = self.talk.clone();
+        let doing = std::thread::spawn(move || action(&talk));
+        loop {
+            let done = doing.is_finished();
+            let bytes = std::mem::take(&mut *self.fake.written.lock().unwrap());
+            if !bytes.is_empty() {
+                program.typed(&bytes);
+            }
+            // 没人写时也重画：mod 画的那一行、转圈的计时一直在变
+            self.show(program);
+            if done {
+                return doing.join().unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+}
+
+#[test]
+fn 发话_打断_回答_照屏幕上的判断往终端里写() {
+    let stage = Stage::new("act");
+    let mut program = Mock::default();
+    stage.register(FIRST);
+    stage.show(&mut program);
+    assert_eq!(stage.step().info.status, Status::Idle);
+    stage.fake.written.lock().unwrap().clear();
+
+    // 输入框空着：贴进去、核对、回车
+    stage
+        .act(&mut program, |talk| talk.send("跑一下测试"))
+        .unwrap();
+    assert_eq!(program.sent, ["跑一下测试"]);
+    assert!(program.draft.is_empty());
+
+    // 干活时：闲着才能做的不受影响，发的话照样交给程序（它自己排着）；能打断
+    assert!(program.busy);
+    stage
+        .act(&mut program, |talk| talk.send("第二句\n分两行"))
+        .unwrap();
+    assert_eq!(program.sent[1], "第二句\n分两行");
+    stage.act(&mut program, |talk| talk.interrupt()).unwrap();
+    assert_eq!((program.interrupted, program.busy), (1, false));
+    // 没在干活：不按
+    let idle = stage.act(&mut program, |talk| talk.interrupt());
+    assert!(idle.is_err());
+    assert_eq!(program.interrupted, 1);
+
+    // 终端输入框里有没发的字（三行）：清掉再发，不拼在后面
+    program.draft = vec!["敲了一半".into(), "第二行".into(), "第三行".into()];
+    stage.show(&mut program);
+    stage
+        .act(&mut program, |talk| talk.send("对话框里的这一句"))
+        .unwrap();
+    assert_eq!(program.sent[2], "对话框里的这一句");
+    program.busy = false;
+
+    // 程序没收下回车：字留在框里，报「未能确认已发送」，不再按
+    program.deaf = true;
+    let unsure = stage.act(&mut program, |talk| talk.send("没收下的"));
+    assert!(unsure.is_err());
+    assert_eq!(
+        (program.sent.len(), program.draft.join("")),
+        (3, "没收下的".into())
+    );
+    program.deaf = false;
+    program.draft.clear();
+
+    // 贴进去的和交的不一样：不按回车
+    program.lossy = true;
+    let garbled = stage.act(&mut program, |talk| talk.send("没贴全的"));
+    assert!(garbled.is_err());
+    assert_eq!(
+        (program.sent.len(), program.draft.join("")),
+        (3, "没贴全".into())
+    );
+    program.lossy = false;
+    program.draft.clear();
+
+    // 确认框：发话、打断都不写；回答照选项的键写，过期的编号、没有的选项不写
+    program.asking = true;
+    stage.show(&mut program);
+    let state = stage.step();
+    assert_eq!(state.info.status, Status::Waiting);
+    let ask = state.asks[0].id.clone();
+    let before = program.sent.len();
+    assert!(
+        stage
+            .act(&mut program, |talk| talk.send("这时发话"))
+            .is_err()
+    );
+    assert!(stage.act(&mut program, |talk| talk.interrupt()).is_err());
+    assert!(
+        stage
+            .act(&mut program, |talk| talk.answer("q99", "allow"))
+            .is_err()
+    );
+    let asked = ask.clone();
+    assert!(
+        stage
+            .act(&mut program, move |talk| talk.answer(&asked, "nope"))
+            .is_err()
+    );
+    assert_eq!((program.sent.len(), program.asking), (before, true));
+    assert!(program.answered.is_empty());
+    stage
+        .act(&mut program, move |talk| talk.answer(&ask, "deny"))
+        .unwrap();
+    assert_eq!(
+        (program.answered.as_slice(), program.asking),
+        (&['2'][..], false)
+    );
+    assert!(stage.step().asks.is_empty());
 }

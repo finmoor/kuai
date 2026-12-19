@@ -1,7 +1,9 @@
 //! 一个终端里跑着的 AI 程序连着的对话：认会话、读屏、读记录，合成状态，推给订阅的客户端。
 //!
 //! 一次运行一个 [`Talk`]，各有一个线程：隔 [`TICK`] 看一眼屏幕（变了才问插件认画面），隔几秒认一次
-//! 会话，连着对话时追读记录。问插件都不拿着锁。只读：不往终端里写。
+//! 会话，连着对话时追读记录。问插件都不拿着锁。往终端里写的动作在 [`act`]。
+
+mod act;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -156,6 +158,8 @@ struct Core {
     // 画面
     tracker: Tracker,
     view: Option<View>,
+    /// `view` 是对着第几版的屏幕判断的
+    view_rev: u64,
     /// 认出过这家程序的界面（没认出过的算启动中）
     recognized: bool,
     busy_at: Option<Instant>,
@@ -184,6 +188,8 @@ pub struct Talk {
     run: u64,
     plugins: Arc<Plugins>,
     stop: AtomicBool,
+    /// 一次只做一个往终端里写的动作
+    acting: Mutex<()>,
     core: Mutex<Core>,
 }
 
@@ -263,6 +269,7 @@ impl Talk {
             run,
             plugins,
             stop: AtomicBool::new(false),
+            acting: Mutex::new(()),
             core: Mutex::new(Core {
                 serve: BTreeMap::from([(Group::Session, 1), (Group::Screen, 1)]),
                 opened: BTreeMap::new(),
@@ -282,6 +289,7 @@ impl Talk {
                 records_at: None,
                 tracker: Tracker::default(),
                 view: None,
+                view_rev: 0,
                 recognized: false,
                 busy_at: None,
                 working_since: None,
@@ -635,6 +643,11 @@ impl Talk {
         let (ask, known) = {
             let core = self.core();
             let first = core.state.first;
+            // 0 是最后一页
+            let before = match before {
+                0 => first + core.state.items.len(),
+                before => before,
+            };
             // 手上有的那一段里的
             if before > first {
                 let end = (before - first).min(core.state.items.len());
@@ -738,9 +751,10 @@ impl Talk {
         }
         self.asking(&mut core, &view);
         core.view = Some(view);
+        core.view_rev = ask.screen.rev;
     }
 
-    /// 屏幕上的提问 → 上层的一件要回答的事。只读：能看到在问什么，回答还要到终端。
+    /// 屏幕上的提问 → 上层的一件要回答的事。
     fn asking(&self, core: &mut Core, view: &View) {
         let ask = &view.ask;
         match ask.state {

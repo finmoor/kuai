@@ -122,7 +122,12 @@
     "draft": {
       "state": "empty"
     },
-    "noise": [],
+    "noise": [
+      [
+        0,
+        4
+      ]
+    ],
     "screen": "input",
     "status": {
       "effort": "high",

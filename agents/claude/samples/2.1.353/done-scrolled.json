@@ -120,7 +120,12 @@
     "draft": {
       "state": "empty"
     },
-    "noise": [],
+    "noise": [
+      [
+        0,
+        24
+      ]
+    ],
     "screen": "input",
     "status": {
       "mode": "supervised",
