@@ -45,6 +45,8 @@ export interface Server {
   disabled?: boolean;
   /** 它是哪台电脑（[`Hello.machine`]）；连上过才知道 */
   machine?: string;
+  /** 跳板机：名单里另一台的 id */
+  jump?: string;
 }
 
 /** 提问是替哪台问的：`target` 是要连的那台的 id，`names` 是名单里各台的名字（另开的连接用，见 [`openOn`]）。 */
@@ -209,7 +211,7 @@ const LINK_KEY = `kuai.link:${TAB}`;
 /** 别的标签页写了：菜单跟着重画 */
 export const linkBeat = signal(0);
 
-function hostState(): HostState {
+export function hostState(): HostState {
   const now = link.value;
   if (now.phase === "live") return "live";
   if (now.phase === "connecting") return "connecting";

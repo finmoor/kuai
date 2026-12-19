@@ -477,6 +477,11 @@ export interface Doc {
   write?: (force: boolean) => Promise<boolean>;
 }
 
+/** 这个仓库里有没保存的文件（移除仓库前查）。 */
+export function unsavedIn(repo: string): boolean {
+  return spaces.get(repo)?.docs.some((doc) => doc.dirty) ?? false;
+}
+
 export function docs(): Doc[] {
   void ftick.value;
   return space().docs;

@@ -1,5 +1,6 @@
 // 管理此主机：仓库、预设、AI 程序、连接、常驻进程、手机、网页（同电脑版的「管理此主机」）。
-import { Fragment, type ComponentChildren } from "preact";
+import { type ComponentChildren } from "preact";
+import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
 import { host_join } from "./core/fr_web";
 import { DirBrowser } from "./DirBrowser";
@@ -8,15 +9,38 @@ import { WorktreePage } from "./ManageWorktrees";
 import { PresetsSection } from "./ManagePresets";
 import { ProgramsSection } from "./ManagePrograms";
 import { DaemonSection } from "./ManageDaemon";
-import { ConnSection } from "./ManageConn";
+import { ConnSection, removeHost } from "./ManageConn";
 import { WebSection } from "./ManageWeb";
 import { termMenu } from "./termMenu";
 import { Back } from "./Head";
 import { Icon } from "./icons";
 import { lang, t, tf } from "./i18n";
-import { call, can, core, generation, go, handshake, hostName, link, via, narrow, tick, type ManageSection, type Route } from "./state";
-import { pathOf, slugOf } from "./gitState";
-import { attempt, confirm, input, menu, Popup, type MenuEntry } from "./ui";
+import {
+  call,
+  can,
+  core,
+  failure,
+  generation,
+  go,
+  handshake,
+  hostName,
+  keyed,
+  link,
+  narrow,
+  reconnect,
+  revealGroup,
+  storeOf,
+  switchHost,
+  tick,
+  via,
+  type ManageSection,
+  type Route,
+  type Server,
+} from "./state";
+import { busy as gitBusy, pathOf, repoPath, slugOf } from "./gitState";
+import { unsavedIn } from "./filesState";
+import { markOpened, openedRepos } from "./RepoTabs";
+import { attempt, confirm, input, menu, say, type MenuEntry } from "./ui";
 import "./manage.css";
 
 export type ManageRoute = Extract<Route, { page: "manage" }>;
@@ -58,11 +82,22 @@ export function manageListing(at: ManageRoute): boolean {
   return !at.section;
 }
 
+/** 这台主机的连接状态（同电脑版 `machine_status`）。 */
+function linkText(): string {
+  const now = link.value;
+  if (now.phase === "live") return t("已连接");
+  if (now.phase === "connecting") return t("正在连接…");
+  return failure.value ? t("连接失败") : t("已断开");
+}
+
 export function ManageSide(props: { at: ManageRoute }) {
   // 能力在握手时才知道：跟着连接重画
   void link.value;
   void lang.value;
+  void tick.value;
   const now = props.at.section ?? (narrow.value ? null : "repos");
+  // 经此主机连接的（它名单里的主机，同电脑版 relays）：点了换到那台的管理页
+  const relays = core() ? (JSON.parse(core()!.store()) as { servers?: Server[] }).servers ?? [] : [];
   return (
     <div class="side mside">
       {/* 顶上是这台主机（同电脑版）：名字，下面是连接状态 */}
@@ -71,22 +106,48 @@ export function ManageSide(props: { at: ManageRoute }) {
           <Icon name={via ? "server" : "monitor"} />
         </span>
         <span class="mht">
-          <b>{hostName()}</b>
-          <small>{link.value.phase === "live" ? t("已连接") : link.value.phase === "connecting" ? t("正在连接…") : t("未连接")}</small>
+          <b title={hostName()}>{hostName()}</b>
+          <small>{linkText()}</small>
         </span>
       </div>
-      <div class="sbody">
+      <div class="sbody mnav">
         {SECTIONS.filter((section) => section.when?.() ?? true).map((section) => {
           const count = section.count?.();
           return (
             <button key={section.key} class={`nr ${now === section.key ? "on" : ""}`} onClick={() => go(`/manage/${section.key}`)}>
               <Icon name={section.icon} />
-              {section.text()}
+              <span class="nt">{section.text()}</span>
               {count !== undefined && <span class="n">{count}</span>}
             </button>
           );
         })}
+        {relays.length > 0 && <div class="mnav-h">{t("经此主机连接")}</div>}
+        {relays.map((server) => {
+          const name = server.name || server.destination;
+          return (
+            <button
+              key={server.id}
+              class="nr"
+              title={tf("{place} · 经由 {via}", { place: name, via: hostName() })}
+              onClick={() => {
+                sessionStorage.setItem(`kuai.host:${via ? `${via}>${server.id}` : server.id}`, name);
+                switchHost(via ? `${via}>${server.id}` : server.id, name);
+              }}
+            >
+              <Icon name="corner" />
+              <span class="nt">{name}</span>
+            </button>
+          );
+        })}
       </div>
+      {/* 经别的主机看的这台：最下面「移除主机…」（同电脑版，从上一台的名单里移除） */}
+      {via && (
+        <div class="mside-foot">
+          <button class="btn sm ghost dgr" onClick={removeHost}>
+            {t("移除主机…")}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -112,12 +173,13 @@ export function ManagePage(props: { at: ManageRoute }) {
   }
 }
 
-function Head(props: { title: string; note?: string; children?: ComponentChildren }) {
+function Head(props: { title: string; count?: number; children?: ComponentChildren }) {
   return (
     <h2>
       {narrow.value && <Back to="/manage" />}
       {props.title}
-      {props.note && <small class={/^\d+$/.test(props.note) ? "cnt" : ""}>{props.note}</small>}
+      {/* 没连上时不知道有几个：不写（写 0 像是真的没有） */}
+      {props.count !== undefined && <span class="mcnt">{props.count}</span>}
       <span class="sp" />
       {props.children}
     </h2>
@@ -133,7 +195,7 @@ function apply(ops: unknown): Promise<boolean> {
 
 interface ReposPage {
   total: number;
-  filters: { key: string; name: string; count: number }[];
+  filters: { key: string; name: string; count: number; hue?: number | null }[];
   rows: RepoRow[];
 }
 
@@ -142,8 +204,10 @@ interface RepoRow {
   name: string;
   dir: string;
   named: boolean;
-  workspaces: { id: string; name: string }[];
+  workspaces: { id: string; name: string; hue: number }[];
   terms: number;
+  /** 终端徽标的圆点（见核心 `term_dot`） */
+  term_dot: string;
 }
 
 interface RepoHead {
@@ -155,37 +219,95 @@ interface RepoHead {
 type Status = { head?: RepoHead; error?: string };
 
 const UNBOUND = "-";
+/** 窗口窄于这个宽度时各行用窄的排法（同电脑版 `COMPACT_BELOW`）：不写「已打开」、不画工作区标签、分支列窄 */
+const COMPACT_BELOW = 1100;
+
+/** 各台主机上选着的筛选（同电脑版：留在管理页里，去别的分栏再回来还在）。 */
+const filters = new Map<string, string>();
+/** 读分支、改动数的结果，按仓库路径；读着的在 `reading` 里。 */
+const states = new Map<string, Status>();
+const reading = new Set<string>();
+const UNFOLD = "kuai.manage.unfold";
+
+function unfolded(): string[] {
+  try {
+    return JSON.parse(localStorage.getItem(keyed(UNFOLD)) ?? "[]") as string[];
+  } catch {
+    return [];
+  }
+}
+
+function useWide(): boolean {
+  const [wide, setWide] = useState(() => window.innerWidth >= COMPACT_BELOW);
+  useEffect(() => {
+    const on = () => setWide(window.innerWidth >= COMPACT_BELOW);
+    window.addEventListener("resize", on);
+    return () => window.removeEventListener("resize", on);
+  }, []);
+  return wide;
+}
+
+/** 新建工作区（同电脑版 `new_workspace_dialog`：420 宽，空着不能新建，说明谁能看到）。 */
+async function askWorkspace(): Promise<string | null> {
+  return input({
+    title: t("新建工作区"),
+    label: t("名称"),
+    placeholder: t("例如「公司」或「个人」"),
+    note: tf("连接 {name} 的设备均可查看和修改。", { name: hostName() }),
+    value: "",
+    action: t("新建"),
+    required: true,
+    width: 420,
+  });
+}
+
+/** 开着的标签页里有没保存的文件、正在做的操作（移除仓库前查）。 */
+function busyWith(path: string): boolean {
+  return unsavedIn(path) || (gitBusy.value !== null && repoPath.value === path);
+}
 
 function ReposSection() {
   void tick.value;
   void lang.value;
   const host = core();
   const live = link.value.phase === "live";
-  const [filter, setFilter] = useState(() => {
-    const ask = pickOnOpen ?? "";
+  const connecting = link.value.phase === "connecting";
+  const wide = useWide();
+  const hostKey = hostName();
+  const [filter, setFilterState] = useState(() => {
+    const ask = pickOnOpen ?? filters.get(hostKey) ?? "";
     pickOnOpen = null;
     return ask;
   });
-  const [status, setStatus] = useState<Record<string, Status>>({});
+  const setFilter = (key: string) => {
+    filters.set(hostKey, key);
+    setFilterState(key);
+  };
   const [adding, setAdding] = useState<"open" | "clone" | "new" | null>(null);
-  const [expanded, setExpanded] = useState<string[]>([]);
+  const [expanded, setExpandedState] = useState<string[]>(unfolded);
+  const setExpanded = (next: string[]) => {
+    localStorage.setItem(keyed(UNFOLD), JSON.stringify(next));
+    setExpandedState(next);
+  };
   const [, redraw] = useState(0);
   const page = host ? (JSON.parse(host.repos_page(filter)) as ReposPage) : null;
   const paths = page ? page.rows.map((row) => row.path).join("\n") : "";
   const round = generation.value;
-  // 分支、改动数：列表变了、重连了读一次
+  // 分支、改动数：列表变了、重连了、回到这页读一次；读到之前留着上次的
   useEffect(() => {
     if (!live || !paths) return;
     let alive = true;
-    void call<{ items: { repo: string; head?: RepoHead; error?: string }[] }>("repo.status", { repos: paths.split("\n") }).then(
-      (got) => {
-        if (!alive) return;
-        const next: Record<string, Status> = {};
-        for (const item of got.items) next[item.repo] = { head: item.head, error: item.error };
-        setStatus(next);
-      },
-      () => undefined,
-    );
+    const repos = paths.split("\n");
+    repos.forEach((path) => reading.add(path));
+    redraw((n) => n + 1);
+    const done = () => {
+      repos.forEach((path) => reading.delete(path));
+      if (alive) redraw((n) => n + 1);
+    };
+    void call<{ items: { repo: string; head?: RepoHead; error?: string }[] }>("repo.status", { repos }).then((got) => {
+      for (const item of got.items) states.set(item.repo, { head: item.head, error: item.error });
+      done();
+    }, done);
     return () => {
       alive = false;
     };
@@ -209,147 +331,224 @@ function ReposSection() {
       redraw((n) => n + 1);
       const children = paths.split("\n").flatMap((path) => subs.get(path)?.repos.map((sub) => sub.path) ?? []);
       if (children.length === 0) return;
-      const got = await call<{ items: { repo: string; head?: RepoHead; error?: string }[] }>("repo.status", { repos: children });
-      if (!alive) return;
-      setStatus((now) => {
-        const next = { ...now };
-        for (const item of got.items) next[item.repo] = { head: item.head, error: item.error };
-        return next;
-      });
+      children.forEach((path) => reading.add(path));
+      const done = () => {
+        children.forEach((path) => reading.delete(path));
+        if (alive) redraw((n) => n + 1);
+      };
+      try {
+        const got = await call<{ items: { repo: string; head?: RepoHead; error?: string }[] }>("repo.status", { repos: children });
+        for (const item of got.items) states.set(item.repo, { head: item.head, error: item.error });
+      } finally {
+        done();
+      }
     })().catch(() => undefined);
     return () => {
       alive = false;
     };
   }, [paths, round, live]);
-  if (!host || !page) return <div class="empty">{t("主机未连接")}</div>;
-  // 选着的工作区删了（别处删的）：当「全部」
-  const current = page.filters.some((one) => one.key === filter) ? filter : "";
-  // 工作区的颜色（同电脑版、仓库标签行）
-  const hues = new Map((JSON.parse(host.tab_row("*", "[]", "[]", undefined)) as { choices: { pick: string; hue?: number }[] }).choices.map((one) => [one.pick, one.hue]));
-  const workspace = current !== "" && current !== UNBOUND ? page.filters.find((one) => one.key === current) : undefined;
-  const newWorkspace = async (repo?: string) => {
-    const name = await input({
-      title: t("新建工作区"),
-      label: t("名称"),
-      placeholder: t("例如「公司」或「个人」"),
-      value: "",
-      action: t("新建"),
-    });
-    if (name === null) return;
-    const made = JSON.parse(host.workspace_new(name, repo)) as { id: string; ops: unknown[] };
-    if ((await apply(made.ops)) && !repo) setFilter(made.id);
-  };
-  const renameWorkspace = async (id: string, name: string) => {
-    const next = await input({ title: t("重命名工作区"), label: t("新名称"), value: name, action: t("重命名") });
-    if (next !== null && next.trim() && next.trim() !== name) await apply(JSON.parse(host.workspace_rename(id, next)));
-  };
-  const removeWorkspace = async (id: string, name: string) => {
-    let ops: unknown;
-    try {
-      ops = JSON.parse(host.workspace_remove(id));
-    } catch (err) {
-      void attempt(() => Promise.reject(err));
-      return;
-    }
-    const ok = await confirm({
-      title: tf("删除工作区「{name}」？", { name }),
-      body: t("仓库仍在列表中。"),
-      action: t("删除工作区"),
-      danger: true,
-    });
-    if (ok && (await apply(ops))) setFilter("");
-  };
-  const member = (row: RepoRow, id: string, on: boolean) => void apply(JSON.parse(host.workspace_member(id, row.path, on)));
-  const rename = async (row: RepoRow) => {
-    const name = await input({
-      title: t("重命名仓库"),
-      label: row.path,
-      raw: true,
-      placeholder: t("留空使用目录名"),
-      value: row.named ? row.name : "",
-      action: t("重命名"),
-    });
-    if (name !== null) await apply(JSON.parse(host.repo_rename(row.path, name)));
-  };
-  const remove = async (row: RepoRow) => {
-    const ok = await confirm({
-      title: tf("从列表中移除 {name}？", { name: row.name }),
-      body: tf("{path}\n仓库不受影响。", { path: row.path }),
-      action: t("移除"),
-      danger: true,
-    });
-    if (ok) await apply(JSON.parse(host.repo_remove(row.path)));
-  };
-  const workspaces = page.filters.filter((one) => one.key !== "" && one.key !== UNBOUND);
-  /** 新加的仓库：只登记进主机的列表（同电脑版：筛选只筛列表，加进哪个工作区从仓库标签行的「+」选），打开最后一个。 */
-  const addRepos = async (roots: string[]) => {
-    setAdding(null);
-    const ops: unknown[] = roots.map((path) => ({ op: "add_repo", path }));
-    if ((await apply(ops)) && roots.length > 0) go(`/git/${encodeURIComponent(slugOf(roots[roots.length - 1]))}`);
-  };
-  const adds = (
+  const adds = (enabled: boolean) => (
     <>
-      <button class="btn" disabled={!live} onClick={() => setAdding("new")}>
+      <button class="btn sm" disabled={!enabled} title={t("新建文件夹并初始化为 Git 仓库")} onClick={() => setAdding("new")}>
         <Icon name="folderPlus" />
         {t("新建项目…")}
       </button>
-      <button class="btn" disabled={!live} onClick={() => setAdding("clone")}>
+      <button class="btn sm" disabled={!enabled} onClick={() => setAdding("clone")}>
         <Icon name="dl" />
         {t("克隆…")}
       </button>
-      <button class="btn" disabled={!live} onClick={() => setAdding("open")}>
+      <button class="btn sm pri" disabled={!enabled} onClick={() => setAdding("open")}>
         <Icon name="folderSearch" />
         {t("打开仓库…")}
       </button>
     </>
   );
-  const memberMenu = (row: RepoRow): MenuEntry[] => [
+  // 头一次没连上：不知道上面有什么，给一个「连接」（同电脑版 render_offline）
+  if (!host || !page) {
+    return (
+      <div class="pg mpg">
+        <Head title={t("仓库|列表")}>{adds(false)}</Head>
+        <div class="mrcard">
+          <div class="moff">
+            <Icon name="plug" />
+            <b>{t("主机未连接")}</b>
+            <button class="btn sm pri" disabled={connecting} onClick={() => reconnect(true)}>
+              {connecting ? <i class="rspin" /> : <Icon name="plug" />}
+              {t("连接")}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  // 选着的工作区删了（别处删的）：当「全部」
+  const current = page.filters.some((one) => one.key === filter) ? filter : "";
+  const workspace = current !== "" && current !== UNBOUND ? page.filters.find((one) => one.key === current) : undefined;
+  const opened = openedRepos();
+  const isOpen = (path: string) => opened.includes(path);
+  // 只用作跳板机（登录的这台名单里有经它连的）：一个仓库都没有时照旧一句话
+  const jumpOnly = Boolean(via) && !via.includes(">") && (homeList.value ?? []).some((one) => one.jump === via);
+  if (via && homeList.value === null) loadHome();
+  const newWorkspace = async (repo?: string) => {
+    const name = await askWorkspace();
+    if (name === null) return;
+    const made = JSON.parse(host.workspace_new(name, repo)) as { id: string; ops: unknown[] };
+    if ((await apply(made.ops)) && !repo) setFilter(made.id);
+  };
+  const renameWorkspace = async (id: string, name: string) => {
+    const next = await input({ title: t("重命名工作区"), placeholder: t("新名称"), value: name, action: t("重命名"), required: true, width: 420 });
+    if (next !== null && next.trim() !== name) await apply(JSON.parse(host.workspace_rename(id, next)));
+  };
+  const removeWorkspace = async (id: string, name: string) => {
+    let ops: unknown;
+    try {
+      ops = JSON.parse(host.workspace_remove(id));
+    } catch {
+      say({ text: tf("无法删除 {machine} 上的最后一个工作区。", { machine: hostName() }) });
+      return;
+    }
+    const ok = await confirm({
+      title: tf("删除工作区「{name}」？", { name }),
+      body: tf("工作区保存在 {machine}，所有电脑将同步删除。", { machine: hostName() }) + t("仓库仍在列表中。"),
+      action: t("删除工作区"),
+      danger: true,
+    });
+    if (ok && (await apply(ops))) setFilter("");
+  };
+  const rename = async (path: string, name: string) => {
+    const next = await input({
+      title: t("重命名仓库"),
+      placeholder: t("留空使用目录名"),
+      value: name,
+      path,
+      action: t("重命名"),
+      width: 420,
+    });
+    if (next !== null) await apply(JSON.parse(host.repo_rename(path, next)));
+  };
+  const remove = async (row: RepoRow) => {
+    if (busyWith(row.path)) {
+      say({ text: tf("无法移除 {name}：文件未保存或操作进行中。", { name: row.name }) });
+      return;
+    }
+    const ok = await confirm({
+      title: tf("从列表中移除 {name}？", { name: row.name }),
+      body: `${tf("{path}\n仓库不受影响。", { path: row.path })}\n${tf("列表保存在 {machine}，所有电脑将同步移除。", { machine: hostName() })}`,
+      action: t("移除"),
+    });
+    if (ok) await apply(JSON.parse(host.repo_remove(row.path)));
+  };
+  const workspaces = page.filters.filter((one) => one.key !== "" && one.key !== UNBOUND);
+  /** 新加的仓库：只登记进主机的列表（同电脑版：筛选只筛列表，加进哪个工作区从仓库标签行的「+」选）；
+   *  几个一起的都记成打开了，看最后一个。 */
+  const addRepos = async (roots: string[]) => {
+    setAdding(null);
+    const ops: unknown[] = roots.map((path) => ({ op: "add_repo", path }));
+    if ((await apply(ops)) && roots.length > 0) {
+      markOpened(roots);
+      go(`/git/${encodeURIComponent(slugOf(roots[roots.length - 1]))}`);
+    }
+  };
+  const mark = (hue?: number | null) => <i class={`whm ${hue != null ? `whue${hue}` : ""}`} />;
+  /** 「添加到工作区」那几项（同电脑版 ws_links::add_items）：能放进去的工作区，下面「新建工作区并添加…」。 */
+  const addItems = (path: string, mine: string[]): MenuEntry[] => {
+    const others = workspaces.filter((ws) => !mine.includes(ws.key));
+    return [
+      ...(others.length === 0
+        ? [{ text: t("暂无可加入的工作区"), head: true } as MenuEntry]
+        : others.map((ws) => ({
+            text: ws.name,
+            lead: mark(ws.hue),
+            trail: hostName(),
+            disabled: !live,
+            run: () => void apply(JSON.parse(host.workspace_member(ws.key, path, true))),
+          }))),
+      { sep: true },
+      { text: t("新建工作区并添加…"), disabled: !live, run: () => void newWorkspace(path) },
+    ];
+  };
+  /** 点工作区标签弹出的（同电脑版 ws_menu）：这台主机上的工作区，勾着的是放在里面的，点一下放进去、拿出来。 */
+  const wsMenu = (row: RepoRow): MenuEntry[] => [
+    { text: t("所属工作区"), head: true },
     ...workspaces.map((ws) => {
       const on = row.workspaces.some((mine) => mine.id === ws.key);
-      return { text: ws.name, icon: "layers", on, run: () => member(row, ws.key, !on) };
+      return { text: ws.name, lead: mark(ws.hue), on, disabled: !live, run: () => void apply(JSON.parse(host.workspace_member(ws.key, row.path, !on))) };
     }),
-    ...(workspaces.length > 0 ? [{ sep: true } as MenuEntry] : []),
-    { text: t("新建工作区…"), icon: "plus", run: () => void newWorkspace(row.path) },
+    { sep: true },
+    { text: t("新建工作区…"), disabled: !live, run: () => void newWorkspace(row.path) },
   ];
-  const rowMenu = (row: RepoRow): MenuEntry[] => [
-    { text: t("打开"), icon: "branch", run: () => go(`/git/${encodeURIComponent(slugOf(row.path))}`) },
-    { text: t("新建终端"), head: true },
-    ...termMenu(row.path, row.name).map((item) => ("sep" in item || item.head ? item : { ...item, sub: true })),
-    { sep: true },
-    { text: t("所属工作区"), head: true },
-    ...memberMenu(row).map((item) => ("sep" in item ? item : { ...item, sub: true })),
-    { sep: true },
-    { text: t("工作树设置"), icon: "layers", run: () => go(`/manage/repos/${encodeURIComponent(slugOf(row.path))}`) },
-    { text: t("重命名…"), icon: "pen", run: () => void rename(row) },
-    { text: t("复制仓库路径"), icon: "copy", run: () => void navigator.clipboard?.writeText(row.path) },
-    { sep: true },
-    { text: t("从列表中移除…"), icon: "trash", danger: true, run: () => void remove(row) },
-  ];
-  /** 子仓库的右键菜单：打开、新建终端、工作树设置、复制路径（不在列表里，不能改名、移除）。 */
-  const subMenu = (path: string, name: string): MenuEntry[] => [
-    { text: t("打开"), icon: "branch", run: () => go(`/git/${encodeURIComponent(slugOf(path))}`) },
-    { text: t("新建终端"), head: true },
-    ...termMenu(path, name).map((item) => ("sep" in item || item.head ? item : { ...item, sub: true })),
-    { sep: true },
-    { text: t("工作树设置"), icon: "layers", run: () => go(`/manage/repos/${encodeURIComponent(slugOf(path))}`) },
-    { text: t("复制仓库路径"), icon: "copy", run: () => void navigator.clipboard?.writeText(path) },
-  ];
-  const branch = (row: { path: string }) => {
-    const now = status[row.path];
-    if (!now) return live ? "…" : t("未连接");
-    if (now.error || !now.head) return t("无法读取");
-    if (now.head.branch) return now.head.branch;
-    return now.head.head ? now.head.head.slice(0, 8) : t("暂无提交");
+  /** 右键菜单（同电脑版 manager.rs）：打开、新建终端 ▸、工作区（打开工作区／添加到…）、工作树设置、
+   *  重命名、复制路径，仓库再加移除。子仓库不放进工作区。 */
+  const rowMenu = (path: string, name: string, sub: RepoRow | null): MenuEntry[] => {
+    const items: MenuEntry[] = [
+      { text: t("打开"), run: () => go(`/git/${encodeURIComponent(slugOf(path))}`) },
+      { text: t("新建终端"), children: termMenu(path, name) },
+    ];
+    if (sub) {
+      const mine = sub.workspaces.map((ws) => ws.id);
+      if (mine.length === 0) items.push({ text: t("添加到工作区"), children: addItems(path, mine) });
+      else {
+        if (mine.length === 1) items.push({ text: t("打开工作区"), run: () => openGroup(mine[0], path) });
+        else
+          items.push({
+            text: t("打开工作区"),
+            children: sub.workspaces.map((ws) => ({ text: ws.name, lead: mark(ws.hue), trail: hostName(), run: () => openGroup(ws.id, path) })),
+          });
+        items.push({ text: t("添加到其他工作区"), children: addItems(path, mine) });
+      }
+    }
+    items.push(
+      { sep: true },
+      { text: t("工作树设置"), disabled: !live || !can("worktree"), run: () => go(`/manage/repos/${encodeURIComponent(slugOf(path))}`) },
+      { text: t("重命名…"), disabled: !live, run: () => void rename(path, name) },
+      { text: t("复制仓库路径"), run: () => void navigator.clipboard?.writeText(path) },
+    );
+    if (sub) items.push({ sep: true }, { text: t("从列表中移除…"), disabled: !live, run: () => void remove(sub) });
+    return items;
   };
-  const changes = (row: { path: string }) => {
-    const head = status[row.path]?.head;
-    if (!head) return "";
-    return head.changes === 0 ? t("无改动") : tf("{n} 个改动", { n: head.changes });
+  const branchCell = (path: string) => {
+    const now = states.get(path);
+    let text: string | null;
+    if (now?.error || (now && !now.head)) text = t("无法读取");
+    else if (now?.head) text = now.head.branch ?? (now.head.head ? now.head.head.slice(0, 8) : t("暂无提交"));
+    else if (!live) text = t("未连接");
+    else if (reading.has(path)) text = "…";
+    else text = null;
+    const known = Boolean(now?.head) && !now?.error;
+    return (
+      <span class={`mbr ${known ? "" : "none"}`} title={text ?? undefined}>
+        {text !== null && known && <Icon name="branch" />}
+        {text !== null && <span>{text}</span>}
+      </span>
+    );
   };
+  const changesCell = (path: string) => {
+    const head = states.get(path);
+    const changes = head && !head.error ? head.head?.changes : undefined;
+    return (
+      <span class={`mch ${changes ? "dirty" : ""}`}>{changes === undefined ? "" : changes === 0 ? t("无改动") : tf("{n} 个改动", { n: changes })}</span>
+    );
+  };
+  const openCell = (path: string) =>
+    wide && (
+      <span class="mopen">
+        {isOpen(path) && (
+          <>
+            <i />
+            {t("已打开")}
+          </>
+        )}
+      </span>
+    );
+  const hasTerms = page.rows.some((row) => row.terms > 0);
+  // 子仓库起的名字（标签页右键「重命名…」起的）
+  const names = (JSON.parse(host.store()) as { names?: Record<string, string> }).names ?? {};
+  const filtersShown = live && page.total > 0;
+  const empty = page.total === 0 && !jumpOnly;
   return (
     <div class="pg mpg">
-      <Head title={t("仓库|列表")} note={live ? String(page.total) : undefined}>
-        {page.total > 0 && adds}
+      <Head title={t("仓库|列表")} count={live ? page.total : undefined}>
+        {!(empty && live) && adds(live)}
       </Head>
       {adding === "open" && (
         <DirBrowser
@@ -360,181 +559,178 @@ function ReposSection() {
       )}
       {adding === "clone" && <CloneDialog onClose={() => setAdding(null)} onDone={(root) => void addRepos([root])} />}
       {adding === "new" && <NewProjectDialog onClose={() => setAdding(null)} onDone={(root) => void addRepos([root])} />}
-      {page.total === 0 && live && <NextSteps adds={(what) => setAdding(what)} onRepos={(roots) => void addRepos(roots)} />}
-      {page.total > 0 && <div class="mchips">
-        {page.filters.map((one) => (
-          <button key={one.key} class={`mchip ${current === one.key ? "on" : ""}`} onClick={() => setFilter(one.key)}>
-            {hues.get(one.key) !== undefined && <i class={`whm whue${hues.get(one.key)}`} />}
-            {one.name}
-            <span class="n">{one.count}</span>
-          </button>
-        ))}
-        <button class="ib" title={t("新建工作区")} disabled={!live} onClick={() => void newWorkspace()}>
-          <Icon name="plus" />
-        </button>
-        {workspace && (
-          <>
-            <span class="sp" />
-            <button class="btn sm" disabled={!live} onClick={() => void renameWorkspace(workspace.key, workspace.name)}>
-              {t("重命名…")}
+      {empty && live && <NextSteps adds={(what) => setAdding(what)} onRepos={(roots) => void addRepos(roots)} />}
+      {filtersShown && (
+        <div class="mfilt">
+          <div class="mchips">
+            {page.filters.map((one) => (
+              <button key={one.key} class={`mchip ${current === one.key ? "on" : ""}`} onClick={() => setFilter(one.key)}>
+                {one.hue != null && mark(one.hue)}
+                {one.name}
+                <span class="n">{one.count}</span>
+              </button>
+            ))}
+            <button class="ib sm" title={t("新建工作区")} onClick={() => void newWorkspace()}>
+              <Icon name="plus" />
             </button>
-            <button class="btn sm" disabled={!live} onClick={() => void removeWorkspace(workspace.key, workspace.name)}>
-              {t("删除工作区…")}
-            </button>
-          </>
-        )}
-      </div>}
-      {page.total > 0 && <div class="tbl2">
-        {page.rows.length === 0 && <div class="trw empty2">{t("没有匹配的仓库")}</div>}
-        {page.rows.map((row) => {
-          const found = subs.get(row.path);
-          const open = expanded.includes(row.path);
-          const toggle = (event: Event) => {
-            event.stopPropagation();
-            setExpanded((now) => (open ? now.filter((one) => one !== row.path) : [...now, row.path]));
-          };
-          return (
-          <Fragment key={row.path}>
-          <div
-            class="trw mrow"
-            onClick={() => go(`/git/${encodeURIComponent(slugOf(row.path))}`)}
-            onContextMenu={(event) => menu(event, rowMenu(row))}
-          >
-            <span class="mname" title={row.path}>
-              {found && found.repos.length > 0 ? (
-                <button class="mexp" title={open ? t("收起子仓库") : t("展开子仓库")} onClick={toggle}>
-                  <Icon name={open ? "down" : "right"} />
-                </button>
-              ) : (
-                <span class="mexp" />
-              )}
-              <Icon name="folderGit" />
-              <span class="tx">
-                <b>{row.name}</b>
-                <small>{row.path}</small>
-              </span>
-            </span>
-            {/* 子仓库数单独一列（同电脑版） */}
-            <span class="msubn">
-              {found && found.repos.length > 0 && !open
-                ? found.truncated
-                  ? tf("至少 {n} 个子仓库", { n: found.repos.length })
-                  : tf("{n} 个子仓库", { n: found.repos.length })
-                : ""}
-            </span>
-            <span class="mws" onClick={(event) => event.stopPropagation()}>
-              <Popup
-                button={(open, toggle) =>
-                  row.workspaces.length > 0 ? (
-                    <button class={`wchips ${open ? "on" : ""}`} title={t("所属工作区")} onClick={toggle}>
-                      {/* 同电脑版 repo_chips：一个工作区一个，带它的色块 */}
-                      {row.workspaces.map((ws) => (
-                        <span key={ws.id} class="wtag" title={ws.name}>
-                          <i class={`whm s6 ${hues.get(ws.id) !== undefined ? `whue${hues.get(ws.id)}` : ""}`} />
-                          <span>{ws.name}</span>
-                        </span>
-                      ))}
+          </div>
+          {workspace && (
+            <div class="mwsbar">
+              {mark(workspace.hue)}
+              <b>{workspace.name}</b>
+              <span class="sp" />
+              <button class="btn xs ghost" onClick={() => void renameWorkspace(workspace.key, workspace.name)}>
+                {t("重命名…")}
+              </button>
+              <button class="btn xs ghost dgr" onClick={() => void removeWorkspace(workspace.key, workspace.name)}>
+                {t("删除工作区…")}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {!(empty && live) && (
+        <div class="mrcard">
+          {page.rows.length === 0 && <div class="mrnone">{page.total === 0 ? t("仅用作跳板机，暂无仓库。") : t("没有匹配的仓库")}</div>}
+          {page.rows.map((row) => {
+            const found = subs.get(row.path);
+            const hasSubs = Boolean(found && found.repos.length > 0);
+            const open = hasSubs && expanded.includes(row.path);
+            const toggle = (event: Event) => {
+              event.stopPropagation();
+              if (!hasSubs) return;
+              setExpanded(open ? expanded.filter((one) => one !== row.path) : [...expanded, row.path]);
+            };
+            return (
+              <div key={row.path} class="mblock">
+                <div
+                  class="mrow"
+                  onClick={() => go(`/git/${encodeURIComponent(slugOf(row.path))}`)}
+                  onContextMenu={(event) => menu(event, rowMenu(row.path, row.name, row))}
+                >
+                  {hasSubs ? (
+                    <button class="mexp" title={open ? t("收起子仓库") : t("展开子仓库")} onClick={toggle}>
+                      <Icon name={open ? "down" : "right"} />
                     </button>
                   ) : (
-                    <button class={`wchips ${open ? "on" : ""}`} title={t("添加到工作区")} disabled={!live} onClick={toggle}>
-                      <span class="wtag add">
-                        <Icon name="plus" />
-                        {t("工作区")}
-                      </span>
-                    </button>
-                  )
-                }
-              >
-                {(close) => (
-                  <>
-                    <h4>{t("所属工作区")}</h4>
-                    {memberMenu(row).map((item, index) =>
-                      "sep" in item ? (
-                        <div key={index} class="psep" />
-                      ) : (
+                    <span class="mexp" />
+                  )}
+                  <Icon name="server" class={`mgly ${isOpen(row.path) ? "on" : ""}`} />
+                  <span class="mname">
+                    <b title={row.name}>{row.name}</b>
+                    <small title={row.path}>{row.path}</small>
+                  </span>
+                  {hasSubs && !open && (
+                    <span class="msubn">
+                      {found!.truncated ? tf("至少 {n} 个子仓库", { n: found!.repos.length }) : tf("{n} 个子仓库", { n: found!.repos.length })}
+                    </span>
+                  )}
+                  {wide && (
+                    <span class="mws" onClick={(event) => event.stopPropagation()}>
+                      {row.workspaces.map((ws) => (
                         <button
-                          key={index}
-                          class="mi"
-                          onClick={() => {
-                            close();
-                            item.run?.();
+                          key={ws.id}
+                          class="wtag"
+                          title={tf("工作区「{name}」 · 存于 {machine}", { name: ws.name, machine: hostName() })}
+                          onClick={(event) => menu(event.currentTarget, wsMenu(row), { min: 200 })}
+                        >
+                          {mark(ws.hue)}
+                          <span>{ws.name}</span>
+                        </button>
+                      ))}
+                      {row.workspaces.length === 0 && (
+                        <button class="wtag add" title={t("添加到工作区")} onClick={(event) => menu(event.currentTarget, wsMenu(row), { min: 200 })}>
+                          <Icon name="plus" />
+                          {t("工作区")}
+                        </button>
+                      )}
+                    </span>
+                  )}
+                  {openCell(row.path)}
+                  {hasTerms && (
+                    <span class="mterm">
+                      {row.terms > 0 && (
+                        <button
+                          class="mtchip"
+                          title={t("在会话页中查看")}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            revealGroup.value = row.path;
+                            go("/");
                           }}
                         >
-                          <Icon name={item.on ? "check" : (item.icon ?? "layers")} />
-                          <span class="mt">{item.text}</span>
+                          <i class={`tdot ${row.term_dot}`} />
+                          <Icon name="term" />
+                          {row.terms}
                         </button>
-                      ),
-                    )}
-                  </>
-                )}
-              </Popup>
-            </span>
-            <span class="mterm">
-              {row.terms > 0 && (
-                <button
-                  class="mtchip"
-                  title={t("在会话页中查看")}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    go("/");
-                  }}
-                >
-                  <Icon name="term" />
-                  {row.terms}
-                </button>
-              )}
-            </span>
-            <span class="mbr" title={branch(row)}>
-              <Icon name="branch" />
-              {branch(row)}
-            </span>
-            <span class={`mch ${status[row.path]?.head?.changes ? "dirty" : ""}`}>{changes(row)}</span>
-            <span class="mact" onClick={(event) => event.stopPropagation()}>
-              <button class="ib" title={t("工作树设置")} onClick={() => go(`/manage/repos/${encodeURIComponent(slugOf(row.path))}`)}>
-                <Icon name="layers" />
-              </button>
-              <button class="ib" title={t("改显示名称")} disabled={!live} onClick={() => void rename(row)}>
-                <Icon name="pen" />
-              </button>
-              <button class="ib" title={t("从列表中移除")} disabled={!live} onClick={() => void remove(row)}>
-                <Icon name="trash" />
-              </button>
-              <button class="ib" title={t("更多")} onClick={(event) => menu(event.currentTarget, rowMenu(row))}>
-                <Icon name="more" />
-              </button>
-            </span>
-          </div>
-          {open &&
-            found?.repos.map((sub) => (
-              <div
-                key={sub.path}
-                class="trw mrow msub"
-                onClick={() => go(`/git/${encodeURIComponent(slugOf(sub.path))}`)}
-                onContextMenu={(event) => menu(event, subMenu(sub.path, sub.rel.split("/").pop() ?? sub.rel))}
-              >
-                <span class="mname" title={sub.path}>
-                  <span class="mexp" />
-                  <Icon name="folder" />
-                  <span class="tx">
-                    <b>{sub.rel.split("/").pop()}</b>
-                    <small>{sub.rel}</small>
+                      )}
+                    </span>
+                  )}
+                  {branchCell(row.path)}
+                  {changesCell(row.path)}
+                  <span class="mact" onClick={(event) => event.stopPropagation()}>
+                    <button class="ib xs" title={t("工作树设置")} disabled={!live || !can("worktree")} onClick={() => go(`/manage/repos/${encodeURIComponent(slugOf(row.path))}`)}>
+                      <Icon name="gitBranch" />
+                    </button>
+                    <button class="ib xs" title={t("改显示名称")} disabled={!live} onClick={() => void rename(row.path, row.name)}>
+                      <Icon name="pen" />
+                    </button>
+                    <button class="ib xs" title={t("从列表中移除")} disabled={!live} onClick={() => void remove(row)}>
+                      <Icon name="x" />
+                    </button>
                   </span>
-                </span>
-                <span class="mws" />
-                <span class="mterm" />
-                <span class="mbr" title={branch(sub)}>
-                  <Icon name="branch" />
-                  {branch(sub)}
-                </span>
-                <span class="mch">{changes(sub)}</span>
-                <span class="mact" />
+                </div>
+                {open && (
+                  <div class="msubs">
+                    {found!.repos.map((sub) => {
+                      const dir = sub.rel.split("/").pop() ?? sub.rel;
+                      const name = names[sub.path] ?? dir;
+                      return (
+                        <div
+                          key={sub.path}
+                          class="mrow msub"
+                          onClick={() => go(`/git/${encodeURIComponent(slugOf(sub.path))}`)}
+                          onContextMenu={(event) => menu(event, rowMenu(sub.path, name, null))}
+                        >
+                          <Icon name="folderTree" class={`mgly ${isOpen(sub.path) ? "on" : ""}`} />
+                          <span class="mname">
+                            <b title={name}>{name}</b>
+                            <small title={sub.path}>{sub.rel}</small>
+                          </span>
+                          {openCell(sub.path)}
+                          {hasTerms && <span class="mterm" />}
+                          {branchCell(sub.path)}
+                          {changesCell(sub.path)}
+                          <span class="mact" />
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            ))}
-          </Fragment>
-          );
-        })}
-      </div>}
+            );
+          })}
+        </div>
+      )}
     </div>
+  );
+}
+
+/** 在仓库标签行打开工作区 `id`，看这个仓库（同电脑版「打开工作区」）。 */
+function openGroup(id: string, path: string): void {
+  localStorage.setItem(keyed("kuai.tabs.pick"), id);
+  go(`/git/${encodeURIComponent(slugOf(path))}`);
+}
+
+/** 登录的这台的名单（看「经此主机连接」的、跳板机用）；经别的主机看时另问一次。 */
+const homeList = signal<Server[] | null>(null);
+
+function loadHome(): void {
+  if (homeList.value !== null) return;
+  homeList.value = [];
+  storeOf("").then(
+    (store) => (homeList.value = (store as { servers?: Server[] }).servers ?? []),
+    () => (homeList.value = null),
   );
 }
 
@@ -544,7 +740,7 @@ const subs = new Map<string, { repos: { rel: string; path: string }[]; truncated
 /** 主目录下找到的仓库（列表还空着时找一次）：找法同子仓库，`.` 开头的和 node_modules 不进去。 */
 const found = new Map<string, { repos: string[] | null; truncated: boolean; failed: boolean }>();
 
-/** 一个仓库都没有时：「下一步」三张卡片，下面列出主目录中找到的仓库。 */
+/** 一个仓库都没有时：「下一步」三张卡片（打开仓库是主卡），下面列出主目录中找到的仓库。 */
 function NextSteps(props: { adds: (what: "open" | "clone" | "new") => void; onRepos: (roots: string[]) => void }) {
   const home = handshake()?.home ?? "";
   const key = `${hostName()}\n${home}`;
@@ -565,9 +761,11 @@ function NextSteps(props: { adds: (what: "open" | "clone" | "new") => void; onRe
     );
   }, [key]);
   const here = found.get(key);
-  const card = (icon: string, title: string, text: string, run: () => void) => (
-    <button class="mcard" onClick={run}>
-      <Icon name={icon} />
+  const card = (icon: string, title: string, text: string, run: () => void, main = false) => (
+    <button class={`mcard ${main ? "main" : ""}`} onClick={run}>
+      <span class="mcic">
+        <Icon name={icon} />
+      </span>
       <b>{title}</b>
       <span>{text}</span>
     </button>
@@ -576,11 +774,13 @@ function NextSteps(props: { adds: (what: "open" | "clone" | "new") => void; onRe
   const more = (here?.repos?.length ?? 0) - shown.length;
   return (
     <div class="mnext">
-      <h4>{t("下一步")}</h4>
-      <div class="mcards">
-        {card("folder", t("打开仓库…"), t("选择主机上的仓库。"), () => props.adds("open"))}
-        {card("dl", t("克隆到此主机…"), t("从网址克隆仓库。"), () => props.adds("clone"))}
-        {card("plus", t("新建项目…"), t("新建文件夹并初始化为 Git 仓库。"), () => props.adds("new"))}
+      <div class="mnext-c">
+        <h4>{t("下一步")}</h4>
+        <div class="mcards">
+          {card("folderGit", t("打开仓库…"), t("选择主机上的仓库。"), () => props.adds("open"), true)}
+          {card("dl", t("克隆到此主机…"), t("从网址克隆仓库。"), () => props.adds("clone"))}
+          {card("folderPlus", t("新建项目…"), t("新建文件夹并初始化为 Git 仓库。"), () => props.adds("new"))}
+        </div>
       </div>
       {here && here.repos === null && (
         <div class="mfound">
@@ -608,7 +808,7 @@ function NextSteps(props: { adds: (what: "open" | "clone" | "new") => void; onRe
           </div>
           {shown.map((path) => (
             <div key={path} class="mfr">
-              <Icon name="folder" />
+              <Icon name="folderGit" />
               <span class="tx">
                 <span>{path.replace(/[/\\]+$/, "").split(/[/\\]/).pop()}</span>
                 <small title={path}>{path}</small>

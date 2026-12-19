@@ -92,8 +92,27 @@ export function lastRepo(): string | null {
   return row.tabs[0]?.path ?? null;
 }
 
+const OPENED = "kuai.opened";
+
+/** 这个标签页里打开过的仓库（管理页「已打开」那一列，同电脑版开着的标签页）。 */
+export function openedRepos(): string[] {
+  try {
+    return JSON.parse(sessionStorage.getItem(keyed(OPENED)) ?? "[]") as string[];
+  } catch {
+    return [];
+  }
+}
+
+/** 记成打开过（一次打开几个时，最后一个才去看）。 */
+export function markOpened(paths: string[]): void {
+  const now = openedRepos();
+  const next = [...now, ...paths.filter((path) => !now.includes(path))];
+  sessionStorage.setItem(keyed(OPENED), JSON.stringify(next));
+}
+
 /** 记下正在看的仓库：仓库那一行换到它所在的组，这一组上次看的是它。 */
 export function rememberRepo(path: string): void {
+  markOpened([path]);
   const row = rowOf(path);
   if (row.pick !== picked()) {
     localStorage.setItem(keyed(PICK), row.pick);
