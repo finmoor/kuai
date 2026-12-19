@@ -1,0 +1,421 @@
+use super::*;
+use fr_core::agent::TurnEnd;
+use serde_json::json;
+
+/// 一个临时的记录文件，一行行往里加。
+struct Log {
+    path: PathBuf,
+    books: Books,
+    time: u64,
+}
+
+impl Log {
+    fn new(name: &str) -> Log {
+        let path = std::env::temp_dir().join(format!(
+            "agent-claude-records-{name}-{}.jsonl",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        Log {
+            path,
+            books: Books::default(),
+            time: 0,
+        }
+    }
+
+    fn add(&mut self, mut value: Value) {
+        use std::io::Write as _;
+        self.time += 1;
+        if value.get("uuid").is_some() {
+            value["timestamp"] = format!("2026-12-19T10:00:{:02}.000Z", self.time).into();
+        }
+        let mut file = (std::fs::OpenOptions::new().create(true).append(true))
+            .open(&self.path)
+            .unwrap();
+        writeln!(file, "{value}").unwrap();
+    }
+
+    fn user(&mut self, uuid: &str, parent: Option<&str>, text: &str) {
+        self.add(json!({"type": "user", "uuid": uuid, "parentUuid": parent,
+            "origin": {"kind": "human"}, "message": {"role": "user", "content": text}}));
+    }
+
+    fn say(&mut self, uuid: &str, parent: &str, text: &str) {
+        self.add(
+            json!({"type": "assistant", "uuid": uuid, "parentUuid": parent,
+            "version": "2.1.353", "effort": "high",
+            "message": {"role": "assistant", "model": "claude-opus-5-5",
+                "usage": {"input_tokens": 10, "cache_read_input_tokens": 990},
+                "content": [{"type": "text", "text": text}]}}),
+        );
+    }
+
+    fn call(&mut self, uuid: &str, parent: &str, id: &str, command: &str) {
+        self.add(
+            json!({"type": "assistant", "uuid": uuid, "parentUuid": parent,
+            "message": {"role": "assistant", "model": "claude-opus-5-5",
+                "content": [{"type": "tool_use", "id": id, "name": "Bash",
+                             "input": {"command": command}}]}}),
+        );
+    }
+
+    fn result(&mut self, uuid: &str, parent: &str, id: &str, out: &str) {
+        self.add(json!({"type": "user", "uuid": uuid, "parentUuid": parent,
+            "toolUseResult": {"stdout": out, "stderr": ""},
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": id, "content": out}]}}));
+    }
+
+    fn done(&mut self, uuid: &str, parent: &str, ms: u64) {
+        self.add(
+            json!({"type": "system", "subtype": "turn_duration", "uuid": uuid,
+            "parentUuid": parent, "durationMs": ms}),
+        );
+    }
+
+    fn open(&self) -> Records {
+        self.books.read(Some(&self.path), &RecordsAsk::default())
+    }
+
+    fn tail(&self, from: &Records) -> Records {
+        let ask = RecordsAsk {
+            mode: ReadMode::Tail,
+            r#gen: Some(from.r#gen.clone()),
+            tail: Some(from.tail.clone()),
+            ..RecordsAsk::default()
+        };
+        self.books.read(Some(&self.path), &ask)
+    }
+}
+
+impl Drop for Log {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn kinds(records: &Records) -> Vec<String> {
+    (records.items.iter())
+        .map(|rec| match &rec.item.body {
+            Body::User { text, .. } => format!("user:{text}"),
+            Body::Assistant { text } => format!("say:{text}"),
+            Body::Command {
+                command, output, ..
+            } => format!("run:{command}={output}"),
+            Body::Notice { text, .. } => format!("note:{text}"),
+            Body::Error { .. } => "error".to_string(),
+            Body::Turn { ms, outcome } => format!("turn:{ms}:{outcome:?}"),
+            _ => "other".to_string(),
+        })
+        .collect()
+}
+
+#[test]
+fn 跟着记录一步步出条目_一轮结束认专门的那一行() {
+    let mut log = Log::new("steps");
+    // 记录还没建
+    let none = log.books.read(None, &RecordsAsk::default());
+    assert!(none.items.is_empty() && !none.open_turn);
+
+    log.add(json!({"type": "permission-mode", "permissionMode": "acceptEdits"}));
+    log.user("u1", None, "跑一下测试");
+    let first = log.open();
+    assert_eq!(kinds(&first), ["user:跑一下测试"]);
+    assert!(first.open_turn && first.through == 0);
+    assert_eq!(first.info.as_ref().unwrap().mode.as_deref(), Some("edits"));
+
+    // 一轮没做完：中间的说明、工具调用陆续出来
+    log.say("a1", "u1", "先看看有哪些测试");
+    log.call("a2", "a1", "toolu_1", "cargo test");
+    let second = log.tail(&first);
+    assert_eq!(kinds(&second), ["say:先看看有哪些测试", "run:cargo test="]);
+    assert_eq!(second.items[1].item.status, ItemStatus::Running);
+    assert_eq!(second.items[1].call.as_deref(), Some("toolu_1"));
+    assert!(second.open_turn);
+    let info = second.info.as_ref().unwrap();
+    assert_eq!(info.model.as_deref(), Some("claude-opus-5-5"));
+    assert_eq!(info.context, Some(ContextUse { used: 1000, max: 0 }));
+    assert_eq!(info.version.as_deref(), Some("2.1.353"));
+
+    // 结果回来：改的是原来那一条，修订号加一
+    log.result("r1", "a2", "toolu_1", "ok. 12 passed");
+    let third = log.tail(&second);
+    assert_eq!(kinds(&third), ["run:cargo test=ok. 12 passed"]);
+    assert_eq!(third.items[0].item.id, "toolu_1");
+    assert_eq!(
+        (third.items[0].rev, third.items[0].item.status),
+        (2, ItemStatus::Done)
+    );
+    assert!(third.info.is_none());
+
+    log.say("a3", "r1", "都过了");
+    log.done("d1", "a3", 4200);
+    let fourth = log.tail(&third);
+    assert_eq!(kinds(&fourth), ["say:都过了", "turn:4200:Done"]);
+    assert_eq!(fourth.items[1].stop.as_ref().unwrap().stop, Stop::Done);
+    assert!(!fourth.open_turn && fourth.through == 1);
+    // 没有新的：什么都不给
+    let fifth = log.tail(&fourth);
+    assert!(fifth.items.is_empty() && fifth.r#gen == first.r#gen);
+
+    // 重新打开：整份一样
+    let again = log.open();
+    assert_eq!(
+        kinds(&again),
+        [
+            "user:跑一下测试",
+            "say:先看看有哪些测试",
+            "run:cargo test=ok. 12 passed",
+            "say:都过了",
+            "turn:4200:Done"
+        ]
+    );
+    assert!(again.items.iter().all(|rec| rec.item.turn == 1));
+}
+
+#[test]
+fn 同时发出的几个调用_结果不在这一支上也对得回去() {
+    let mut log = Log::new("parallel");
+    log.user("u1", None, "看两个文件");
+    log.call("a1", "u1", "toolu_1", "cat a");
+    log.call("a2", "a1", "toolu_2", "cat b");
+    let first = log.open();
+    assert_eq!(
+        kinds(&first),
+        ["user:看两个文件", "run:cat a=", "run:cat b="]
+    );
+    // 第一个结果的父编号指着第一个调用，不是末尾
+    log.result("r1", "a1", "toolu_1", "AAA");
+    let second = log.tail(&first);
+    assert_eq!(kinds(&second), ["run:cat a=AAA"]);
+    assert_eq!(second.r#gen, first.r#gen);
+    log.result("r2", "a2", "toolu_2", "BBB");
+    // 接着写的那一行父编号指着后一个结果
+    log.say("a3", "r2", "看完了");
+    log.done("d1", "a3", 900);
+    let third = log.tail(&second);
+    assert_eq!(
+        kinds(&third),
+        ["run:cat b=BBB", "say:看完了", "turn:900:Done"]
+    );
+    assert_eq!(third.r#gen, first.r#gen);
+
+    // 从头读一遍（结果 r1 不在从末尾往回找的那一支上）：一样
+    let fresh = Books::default().read(Some(&log.path), &RecordsAsk::default());
+    assert_eq!(
+        kinds(&fresh),
+        [
+            "user:看两个文件",
+            "run:cat a=AAA",
+            "run:cat b=BBB",
+            "say:看完了",
+            "turn:900:Done"
+        ]
+    );
+}
+
+#[test]
+fn 回退以后换代_只给当前这一支() {
+    let mut log = Log::new("rewind");
+    log.user("u1", None, "第一句");
+    log.say("a1", "u1", "回答一");
+    log.done("d1", "a1", 100);
+    log.user("u2", Some("d1"), "第二句");
+    log.say("a2", "u2", "回答二");
+    log.done("d2", "a2", 100);
+    let first = log.open();
+    assert_eq!(first.through, 2);
+    // 回退到第一轮之后，改说别的：新的一行接在 d1 后面
+    log.user("u3", Some("d1"), "换个说法");
+    let tail = log.tail(&first);
+    assert_ne!(tail.r#gen, first.r#gen);
+    assert!(tail.items.is_empty());
+    let second = log.open();
+    assert_eq!(
+        kinds(&second),
+        [
+            "user:第一句",
+            "say:回答一",
+            "turn:100:Done",
+            "user:换个说法"
+        ]
+    );
+    assert!(second.open_turn && second.through == 1);
+    // 旧一代的游标翻不了页
+    let ask = RecordsAsk {
+        mode: ReadMode::Before,
+        r#gen: Some(first.r#gen.clone()),
+        head: Some("3".into()),
+        ..RecordsAsk::default()
+    };
+    let before = log.books.read(Some(&log.path), &ask);
+    assert!(before.items.is_empty() && before.r#gen == second.r#gen);
+}
+
+#[test]
+fn 打断_报错_压缩_本地命令_排队的话() {
+    let mut log = Log::new("stops");
+    log.user("u1", None, "写个长的");
+    log.call("a1", "u1", "toolu_1", "sleep 100");
+    log.user(
+        "x1",
+        Some("a1"),
+        "[Request interrupted by user for tool use]",
+    );
+    let first = log.open();
+    assert_eq!(
+        kinds(&first),
+        ["user:写个长的", "run:sleep 100=", "turn:2000:Stopped"]
+    );
+    assert_eq!(first.items[1].item.status, ItemStatus::Stopped);
+    assert_eq!(
+        first.items[2].stop.as_ref().unwrap().stop,
+        Stop::Interrupted
+    );
+    assert!(matches!(
+        first.items[2].item.body,
+        Body::Turn {
+            outcome: TurnEnd::Stopped,
+            ..
+        }
+    ));
+
+    // 本地命令：出了结果就算这一轮完了
+    log.user(
+        "u2",
+        Some("x1"),
+        "<command-name>/model</command-name><command-args>opus</command-args>",
+    );
+    log.user(
+        "u3",
+        Some("u2"),
+        "<local-command-stdout>Set model to opus</local-command-stdout>",
+    );
+    let second = log.tail(&first);
+    assert_eq!(
+        kinds(&second),
+        ["user:/model opus", "note:Set model to opus", "turn:0:Done"]
+    );
+    assert!(!second.open_turn);
+
+    // 额度用完
+    log.user("u4", Some("u3"), "继续");
+    log.add(
+        json!({"type": "assistant", "uuid": "e1", "parentUuid": "u4",
+        "isApiErrorMessage": true, "error": "rate_limit", "apiErrorStatus": 429,
+        "message": {"role": "assistant", "model": "<synthetic>", "content": [
+            {"type": "text", "text": "You've hit your usage limit · resets 3pm"}]}}),
+    );
+    let third = log.tail(&second);
+    assert_eq!(
+        kinds(&third)[1..],
+        ["error".to_string(), "turn:1000:Failed".to_string()]
+    );
+    assert_eq!(third.items[2].stop.as_ref().unwrap().stop, Stop::Limit);
+
+    // 压缩：父编号是空的，另有一个接回压缩前的；压缩时垫的总结不算人说的话
+    log.add(
+        json!({"type": "system", "subtype": "compact_boundary", "uuid": "c1",
+        "parentUuid": null, "logicalParentUuid": "e1",
+        "compactMetadata": {"preTokens": 150000, "postTokens": 9000}}),
+    );
+    log.add(
+        json!({"type": "user", "uuid": "s1", "parentUuid": "c1", "isCompactSummary": true,
+        "message": {"role": "user", "content": "This session is being continued…"}}),
+    );
+    log.user("u5", Some("s1"), "接着干");
+    log.say("a5", "u5", "好");
+    // 干活时排着队发的话，中途交给模型
+    log.add(
+        json!({"type": "attachment", "uuid": "q1", "parentUuid": "a5",
+        "attachment": {"type": "queued_command", "prompt": "顺便把文档也改了",
+                       "origin": {"kind": "human"}}}),
+    );
+    log.done("d5", "q1", 500);
+    let fourth = log.tail(&third);
+    assert_eq!(fourth.r#gen, first.r#gen);
+    let got = kinds(&fourth);
+    assert!(got[0].starts_with("note:"));
+    assert_eq!(
+        got[1..],
+        [
+            "user:接着干",
+            "say:好",
+            "user:顺便把文档也改了",
+            "turn:500:Done"
+        ]
+    );
+    // 从头读：压缩前的也在
+    let fresh = Books::default().read(Some(&log.path), &RecordsAsk::default());
+    assert_eq!(
+        kinds(&fresh).first().map(String::as_str),
+        Some("user:写个长的")
+    );
+    assert_eq!(fresh.through, 4);
+}
+
+#[test]
+fn 翻页_文件换了一份_没了() {
+    let mut log = Log::new("pages");
+    let mut parent = None;
+    for turn in 0..30 {
+        let (u, a, d) = (format!("u{turn}"), format!("a{turn}"), format!("d{turn}"));
+        log.user(&u, parent.as_deref(), &format!("问 {turn}"));
+        log.say(&a, &u, &format!("答 {turn}"));
+        log.done(&d, &a, 10);
+        parent = Some(d);
+    }
+    let ask = RecordsAsk {
+        limit: 6,
+        ..RecordsAsk::default()
+    };
+    let last = log.books.read(Some(&log.path), &ask);
+    assert_eq!(kinds(&last).first().map(String::as_str), Some("user:问 28"));
+    assert!(last.more_before);
+    let before = log.books.read(
+        Some(&log.path),
+        &RecordsAsk {
+            mode: ReadMode::Before,
+            r#gen: Some(last.r#gen.clone()),
+            head: Some(last.head.clone()),
+            limit: 6,
+            ..RecordsAsk::default()
+        },
+    );
+    assert_eq!(
+        kinds(&before).first().map(String::as_str),
+        Some("user:问 26")
+    );
+    assert_eq!(
+        kinds(&before).last().map(String::as_str),
+        Some("turn:10:Done")
+    );
+    // 往后追只给打开的那一段之后变了的
+    log.user("z1", parent.as_deref(), "新的一句");
+    assert_eq!(kinds(&log.tail(&last)), ["user:新的一句"]);
+
+    // 读到半行：等它写完
+    {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log.path)
+            .unwrap();
+        write!(
+            file,
+            "{{\"type\":\"assistant\",\"uuid\":\"zz\",\"parentUuid\":\"z1\""
+        )
+        .unwrap();
+    }
+    assert!(log.tail(&last).items.len() == 1);
+
+    // 换了一份（开头不一样了）：换代
+    std::fs::write(&log.path, "").unwrap();
+    log.user("n1", None, "另一个对话");
+    let swapped = log.tail(&last);
+    assert_ne!(swapped.r#gen, last.r#gen);
+    assert_eq!(kinds(&log.open()), ["user:另一个对话"]);
+    // 文件没了
+    std::fs::remove_file(&log.path).unwrap();
+    assert_eq!(log.open().state, RecordsState::Gone);
+}

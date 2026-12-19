@@ -1,0 +1,16 @@
+[package]
+name = "fr-plugin"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# 插件协议：kuaid 和 agent 实现之间的消息、版本区间、清单文件、一行一条 JSON 的收发，
+# 和用 Rust 写插件时的架子。kuaid 和编进它的各家 agent 实现共用；只依赖纯 Rust 的库。
+[dependencies]
+fr-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# 读清单文件 plugin.toml
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }

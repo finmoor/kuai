@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "agents/*"]
 
 [workspace.package]
 version = "2.23.0"
@@ -20,6 +20,8 @@ fr-git = { path = "crates/fr-git" }
 fr-chat = { path = "crates/fr-chat" }
 fr-tasks = { path = "crates/fr-tasks" }
 fr-ssh = { path = "crates/fr-ssh" }
+fr-plugin = { path = "crates/fr-plugin" }
+agent-claude = { path = "agents/claude" }
 anyhow = "1"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
