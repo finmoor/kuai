@@ -19,6 +19,8 @@ export interface TermPrefs {
   away: boolean;
   /** 会话行下面多一行屏幕上的最后一行字 */
   lastLine: boolean;
+  /** 终端里的 AI 程序连着对话时，打开会话先显示终端还是对话 */
+  sessionShow: "terminal" | "chat";
 }
 
 export const SIZE = { def: 13, min: 9, max: 24 };
@@ -37,6 +39,7 @@ export const TERM_DEFAULTS: TermPrefs = {
   ctrlV: false,
   away: true,
   lastLine: false,
+  sessionShow: "terminal",
 };
 
 const KEY = "kuai.term.prefs";
@@ -65,10 +68,24 @@ function load(): TermPrefs {
     ctrlV: saved.ctrlV === true,
     away: saved.away !== false,
     lastLine: saved.lastLine === true,
+    sessionShow: saved.sessionShow === "chat" ? "chat" : "terminal",
   };
 }
 
 export const termPrefs = signal<TermPrefs>(load());
+
+/** 连着对话的终端各自选的展示（这次打开页面期间记着）：true 是看对话。没选过的照设置。 */
+const talkPicked = signal<Record<string, boolean>>({});
+
+/** 这个终端现在显示成对话。 */
+export function showsTalk(id: string): boolean {
+  return talkPicked.value[id] ?? termPrefs.value.sessionShow === "chat";
+}
+
+/** 顶栏的切换：在终端和对话之间换。 */
+export function toggleTalk(id: string): void {
+  talkPicked.value = { ...talkPicked.value, [id]: !showsTalk(id) };
+}
 
 export function setTermPrefs(change: Partial<TermPrefs>): void {
   const next = { ...termPrefs.value, ...change };

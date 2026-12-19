@@ -68,6 +68,8 @@ pub struct SessionRow {
     pub id: String,
     /// 对话会话；否则是终端
     pub chat: bool,
+    /// 终端里的 AI 程序连着对话：能切换成对话来看、在对话里发话（休眠的、主机没连着的不算）
+    pub talk: bool,
     pub tool: Tool,
     /// 前面画的图标（同电脑版 `term_icon`）：预设的图标、程序的标志的名字（[`program_icon`]）；空的照
     /// `tool` 画（AI 程序、命令、shell）
@@ -780,6 +782,10 @@ impl Board {
         SessionRow {
             id: info.term.clone(),
             chat: info.kind == SessionKind::Chat,
+            talk: info.kind != SessionKind::Chat
+                && info.talk.is_some()
+                && info.slept.is_none()
+                && online,
             tool: tool_of(info, kind),
             icon: self.icon_of(info, kind),
             title: shown(info),

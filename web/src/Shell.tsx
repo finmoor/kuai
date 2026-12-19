@@ -65,6 +65,7 @@ import { focusTerm, TermView } from "./Term";
 import { startDefault } from "./termMenu";
 import { useKey, withKey } from "./keys";
 import { worktree_same_path as same_dir } from "./core/fr_web";
+import { showsTalk } from "./termPrefs";
 import { ContextMenu, menu, Modal, Notice, Sash, useSize } from "./ui";
 import { WorktreeAsk } from "./worktreeAsk";
 
@@ -919,7 +920,8 @@ function Main(props: { at: Route; me: Me }) {
       }
       rememberSession(row.id);
       if (inSplit(row.id)) return <SessionSplit focus={row.id} />;
-      if (row.chat) {
+      // 对话会话；终端里的 AI 程序连着对话、选的是看对话：对话页接着这个终端
+      if (row.chat || (row.talk && showsTalk(row.id))) {
         return (
           <>
             <SessionHead row={row} />

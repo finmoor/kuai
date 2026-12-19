@@ -121,6 +121,8 @@ export type RowState =
 export interface SessionRow {
   id: string;
   chat: boolean;
+  /** 终端里的 AI 程序连着对话：能切换成对话来看 */
+  talk: boolean;
   tool: Tool;
   /** 前面画的图标：预设的图标、程序的标志；空的照 `tool` 画 */
   icon: string;
