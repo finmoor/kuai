@@ -23,7 +23,7 @@ import { SettingsPage, SettingsSide } from "./Settings";
 import { ManagePage, ManageSide, manageListing } from "./Manage";
 import { PresetIcon, type IconView } from "./ManagePresets";
 import { AddHostDialog } from "./ManageConn";
-import { SshPage, SshSide } from "./SshPage";
+import { SshPage, SshSide, sshLayered } from "./SshPage";
 import {
   allServers,
   archives,
@@ -125,6 +125,9 @@ export function Shell(props: { me: Me }) {
     if (at.page === "session" && !document.hidden) see(at.id);
   }, [beat, at.page === "session" ? at.id : ""]);
   const [sideW, setSideW, resetSideW] = useSize("kuai.side.w", 272);
+  // SSH 页的左栏单独记宽：默认 200、最窄 150（同电脑版 `SIDE_DEFAULT`、`SIDE_MIN`）
+  const [sshW, setSshW, resetSshW] = useSize("kuai.ssh.side.w", 200);
+  const ssh = at.page === "ssh";
   // 左栏宽 160～480，右边至少留 560（同电脑版 `sidebar_open`）；窗口变了跟着收
   const [viewW, setViewW] = useState(window.innerWidth);
   useEffect(() => {
@@ -132,8 +135,9 @@ export function Shell(props: { me: Me }) {
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
   }, []);
-  const sideMax = Math.max(160, Math.min(480, viewW - 560));
-  const sideShown = Math.max(160, Math.min(sideMax, sideW));
+  const sideMin = ssh ? 150 : 160;
+  const sideMax = Math.max(sideMin, Math.min(480, viewW - 560));
+  const sideShown = Math.max(sideMin, Math.min(sideMax, ssh ? sshW : sideW));
   return (
     <>
       <TitleBar me={props.me} login={login} />
@@ -154,15 +158,16 @@ export function Shell(props: { me: Me }) {
           <Side at={at} />
         )}
         {/* 侧栏和主区之间的分隔条：拖着调宽，双击恢复默认；Git、文件页往左拖到头收起，别的页停在最窄（同电脑版） */}
-        {!narrow.value && !sideHidden.value && at.page !== "settings" && (
+        {/* SSH 页叠着分组栏时不拖（同电脑版） */}
+        {!narrow.value && !sideHidden.value && at.page !== "settings" && !(at.page === "ssh" && sshLayered(at)) && (
           <Sash
             axis="x"
             value={sideShown}
-            min={160}
+            min={sideMin}
             max={sideMax}
             collapseAt={100}
-            onChange={setSideW}
-            onReset={resetSideW}
+            onChange={ssh ? setSshW : setSideW}
+            onReset={ssh ? resetSshW : resetSideW}
             onBelowMin={at.page === "git" || at.page === "files" ? toggleSide : undefined}
           />
         )}
