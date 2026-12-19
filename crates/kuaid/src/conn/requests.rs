@@ -244,8 +244,49 @@ pub(super) fn term_transcript(
     shared: &Shared,
     ask: &fr_core::agent::HistoryAsk,
 ) -> Result<fr_core::agent::History> {
-    let (items, first) = page_of(term_items(shared, &ask.id)?, ask.before, ask.limit);
+    let source = term_source(shared, &ask.id)?;
+    // 有 agent 实现读得了的走它：一页一页读，和运行中看到的对话是同一份
+    if let Some(reference) = source.reference(shared) {
+        return shared
+            .native
+            .page(&ask.id, &reference, ask.before, ask.limit);
+    }
+    let items = (shared.agents).program_items(
+        source.agent,
+        &source.command,
+        &source.cwd,
+        &source.session,
+    )?;
+    let (items, first) = page_of(items, ask.before, ask.limit);
     Ok(fr_core::agent::History { items, first })
+}
+
+/// 休眠、归档的终端里那个对话：哪家程序、起它的命令（认配置目录）、目录、程序那边的会话号。
+struct TermSource {
+    agent: fr_core::program::Program,
+    command: String,
+    cwd: String,
+    session: String,
+}
+
+impl TermSource {
+    /// 给 agent 实现的引用。现在只有 Claude Code 一家：记录文件照起它的命令去找。
+    fn reference(&self, shared: &Shared) -> Option<fr_plugin::proto::Ref> {
+        if self.agent != fr_core::program::Program::CLAUDE || !shared.native.reads(self.agent.id) {
+            return None;
+        }
+        let path = crate::claude_code::transcript_of(&self.command, &self.cwd, &self.session)?;
+        Some(fr_plugin::proto::Ref {
+            program: self.agent.id.to_string(),
+            conversation: self.session.clone(),
+            origin: fr_plugin::proto::Origin {
+                cwd: self.cwd.clone(),
+                ..Default::default()
+            },
+            records: json!({ "path": path }),
+            ..Default::default()
+        })
+    }
 }
 
 /// 一页：第 `before` 条之前的最多 `limit` 条（`before` 为 0 是最后的 `limit` 条），和它的第一条是第几条。
@@ -259,7 +300,7 @@ fn page_of<T>(mut items: Vec<T>, before: usize, limit: usize) -> (Vec<T>, usize)
     (items.split_off(first), first)
 }
 
-fn term_items(shared: &Shared, term: &str) -> Result<Vec<fr_core::agent::Item>> {
+fn term_source(shared: &Shared, term: &str) -> Result<TermSource> {
     let unreadable = || anyhow::anyhow!(tr("无法读取该程序的对话"));
     if let Some(id) = term.strip_prefix(fr_core::protocol::ARCHIVE_TERM) {
         let info = shared.archive.info(id)?;
@@ -269,7 +310,12 @@ fn term_items(shared: &Shared, term: &str) -> Result<Vec<fr_core::agent::Item>> 
             .map(|start| start.command.as_str())
             .filter(|command| fr_core::preset::program_of(command) == info.program)
             .unwrap_or_default();
-        return (shared.agents).program_items(agent, command, &info.cwd, resume);
+        return Ok(TermSource {
+            agent,
+            command: command.to_string(),
+            cwd: info.cwd.clone(),
+            session: resume.to_string(),
+        });
     }
     let session = (shared.terms.get(term))
         .ok_or_else(|| ApiError::not_found(tr("未找到终端会话（可能已结束）")))?;
@@ -277,7 +323,12 @@ fn term_items(shared: &Shared, term: &str) -> Result<Vec<fr_core::agent::Item>> 
     let plan = &asleep.plan;
     let agent = fr_core::program::Program::by_bin(&plan.program).ok_or_else(unreadable)?;
     let cwd = plan.cwd.as_deref().unwrap_or(&session.cwd);
-    (shared.agents).program_items(agent, &plan.command, cwd, &plan.resume)
+    Ok(TermSource {
+        agent,
+        command: plan.command.clone(),
+        cwd: cwd.to_string(),
+        session: plan.resume.clone(),
+    })
 }
 
 pub(super) fn term_request(shared: &Shared, request: Request) -> Result<Value> {

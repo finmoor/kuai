@@ -151,7 +151,16 @@ impl Agent for Claude {
                     (None, None) => None,
                 }
             }
-            (None, Some(reference)) => sessions::records_of(reference),
+            // 没在跑的对话：记录找不到就是没了（运行中的找不到是还没建）
+            (None, Some(reference)) => match sessions::records_of(reference) {
+                Some(path) => Some(path),
+                None => {
+                    return Ok(Records {
+                        state: fr_plugin::proto::RecordsState::Gone,
+                        ..Records::default()
+                    });
+                }
+            },
             (None, None) => return Err(RpcError::bad_params("没说读哪个对话")),
         };
         Ok(self.books.read(path.as_deref(), &ask))

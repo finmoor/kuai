@@ -281,3 +281,75 @@ fn 终端里的_claude_code_看成对话_认会话_读屏_读记录_换对话() 
     }
     assert_eq!(client, expected);
 }
+
+#[test]
+fn 休眠归档的对话_一页一页往回翻_到头为零_认不得的游标报错() {
+    let dir = std::env::temp_dir().join(format!("kuaid-native-page-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{FIRST}.jsonl"));
+    // 五轮，每轮三条：一句话、一句回答、一轮结束
+    let mut text = String::new();
+    let mut parent = serde_json::Value::Null;
+    for turn in 0..5 {
+        let lines = [
+            json!({"type": "user", "uuid": format!("u{turn}"), "parentUuid": parent,
+                "message": {"role": "user", "content": format!("第 {turn} 句")}}),
+            json!({"type": "assistant", "uuid": format!("a{turn}"), "parentUuid": format!("u{turn}"),
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "好"}]}}),
+            json!({"type": "system", "subtype": "turn_duration", "uuid": format!("d{turn}"),
+                "parentUuid": format!("a{turn}"), "durationMs": 1000}),
+        ];
+        for line in lines {
+            text.push_str(&format!("{line}\n"));
+        }
+        parent = format!("d{turn}").into();
+    }
+    std::fs::write(&path, text).unwrap();
+    let reference = Ref {
+        program: "claude".into(),
+        conversation: FIRST.into(),
+        records: json!({ "path": path }),
+        ..Ref::default()
+    };
+    let native = Native::default();
+    assert!(native.reads("claude"));
+    assert!(!native.reads("codex"));
+
+    let said = |page: &History| -> Vec<String> {
+        (page.items.iter())
+            .filter_map(|item| match &item.body {
+                Body::User { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let last = native.page("t1", &reference, 0, 6).unwrap();
+    assert_eq!(
+        (last.items.len(), said(&last)),
+        (6, vec!["第 3 句".to_string(), "第 4 句".into()])
+    );
+    assert!(last.first > 0);
+    let middle = native.page("t1", &reference, last.first, 6).unwrap();
+    assert_eq!(said(&middle), vec!["第 1 句".to_string(), "第 2 句".into()]);
+    assert!(middle.first > 0 && middle.first < last.first);
+    let head = native.page("t1", &reference, middle.first, 6).unwrap();
+    assert_eq!(
+        (head.items.len(), said(&head), head.first),
+        (3, vec!["第 0 句".to_string()], 0)
+    );
+
+    // 一页装得下的：到头了
+    assert_eq!(native.page("t2", &reference, 0, 50).unwrap().first, 0);
+    // 别的终端的游标、没翻过的终端：不认
+    assert!(native.page("t2", &reference, last.first, 6).is_err());
+    // 重新打开以后，原来的游标作废
+    native.page("t1", &reference, 0, 50).unwrap();
+    assert!(native.page("t1", &reference, middle.first, 6).is_err());
+    // 记录没了
+    std::fs::remove_file(&path).unwrap();
+    assert!(native.page("t1", &reference, 0, 6).is_err());
+
+    native.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -21,7 +21,9 @@ use fr_core::i18n::tr;
 use fr_core::program::Program;
 use fr_core::protocol::ApiError;
 use fr_plugin::manifest::Group;
-use fr_plugin::proto::{Ctx, ReadMode, Records, RecordsAsk, Ref, Sessions, SessionsAsk};
+use fr_plugin::proto::{
+    Ctx, ReadMode, Records, RecordsAsk, RecordsState, Ref, Sessions, SessionsAsk,
+};
 
 pub use plugins::serve;
 use plugins::{BEAT, Plugins};
@@ -34,6 +36,16 @@ use crate::term::{Procs, Registry, Session};
 const SCAN: Duration = Duration::from_secs(1);
 /// 程序连着这么多次没找到才算退出了（进程表偶尔读不全）
 const MISSES: u32 = 2;
+/// 往回翻时「第几条」从这里往下数：记录一共多少条要读到头才知道
+const FAR: usize = 1_000_000_000;
+/// 记着多少个没在跑的对话翻到了哪
+const COVERS: usize = 64;
+
+/// 一个没在跑的对话翻到了哪：记录的代次，各页的「第几条」对着插件给的游标。
+struct Cover {
+    r#gen: String,
+    pages: Vec<(usize, String)>,
+}
 
 struct Entry {
     talk: Arc<Talk>,
@@ -46,6 +58,8 @@ struct Inner {
     talks: Mutex<HashMap<String, Entry>>,
     /// 各终端里的程序运行过几次
     runs: Mutex<HashMap<String, u64>>,
+    /// 休眠、归档的终端各翻到了哪（[`Native::page`]）
+    covers: Mutex<HashMap<String, Cover>>,
     stop: AtomicBool,
 }
 
@@ -135,6 +149,72 @@ impl Native {
             limit: ask.limit,
         };
         (plugin.call("records.read", &ask)).map_err(|err| anyhow::anyhow!(err.message))
+    }
+
+    /// 有没有 agent 实现读得了 `program` 这家的记录。
+    pub fn reads(&self, program: &str) -> bool {
+        (self.0.plugins.pick(program, Group::Session, None)).is_some_and(|manifest| {
+            let os = fr_plugin::manifest::Os::here();
+            manifest.does(Group::Session, "records", None, os) == fr_plugin::manifest::By::Plugin
+        })
+    }
+
+    /// `term.transcript`：休眠、归档的终端（`key`）里那个对话的一页，沿用「第几条」翻页：`before` 为 0
+    /// 是最后一页，回的 `first` 是下一次的 `before`，为 0 是到头了。条数要读到头才知道，没到头时
+    /// 「第几条」从 [`FAR`] 往下数。
+    pub fn page(&self, key: &str, reference: &Ref, before: usize, limit: usize) -> Result<History> {
+        let covers = || self.0.covers.lock().unwrap_or_else(|e| e.into_inner());
+        let limit = limit.clamp(1, 500);
+        let known = match before {
+            0 => None,
+            before => {
+                let covers = covers();
+                let found = covers.get(key).and_then(|cover| {
+                    let (_, head) = cover.pages.iter().find(|(number, _)| *number == before)?;
+                    Some((cover.r#gen.clone(), head.clone()))
+                });
+                Some(found.ok_or_else(|| anyhow::anyhow!(tr("对话已更新，请重新打开")))?)
+            }
+        };
+        let records = self.read(&ReadAsk {
+            reference: reference.clone(),
+            limit,
+            r#gen: known.as_ref().map(|(generation, _)| generation.clone()),
+            head: known.as_ref().map(|(_, head)| head.clone()),
+        })?;
+        match records.state {
+            RecordsState::Ok => {}
+            RecordsState::Gone => return Err(ApiError::not_found(tr("未找到会话记录")).into()),
+            _ => anyhow::bail!(tr("对话已更新，请重新打开")),
+        }
+        if known
+            .as_ref()
+            .is_some_and(|(generation, _)| *generation != records.r#gen)
+        {
+            anyhow::bail!(tr("对话已更新，请重新打开"));
+        }
+        let items: Vec<_> = records.items.into_iter().map(|rec| rec.item).collect();
+        let first = match (records.more_before, before) {
+            (false, _) => 0,
+            (true, 0) => FAR,
+            (true, before) => before.saturating_sub(items.len().max(1)),
+        };
+        let mut covers = covers();
+        if before == 0 {
+            if covers.len() >= COVERS {
+                covers.clear();
+            }
+            let cover = Cover {
+                r#gen: records.r#gen,
+                pages: Vec::new(),
+            };
+            covers.insert(key.to_string(), cover);
+        }
+        if let Some(cover) = covers.get_mut(key).filter(|_| records.more_before) {
+            cover.pages.retain(|(number, _)| *number != first);
+            cover.pages.push((first, records.head));
+        }
+        Ok(History { items, first })
     }
 
     /// 排查用：各终端现在认成了什么。
