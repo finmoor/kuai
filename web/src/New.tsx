@@ -10,7 +10,7 @@ import { DirBrowser } from "./DirBrowser";
 import { Avatar } from "./Head";
 import { statusOf } from "./gitState";
 import { Icon } from "./icons";
-import { t, tf } from "./i18n";
+import { t, tf, tk } from "./i18n";
 import { PresetIcon, type IconView } from "./ManagePresets";
 import { call, can, core, go, hostName, keyed, listed, listedKeys, open, see, termSize, tick, type Call, type Tool } from "./state";
 import { TokenMenuView, useTokenMenu } from "./tokenMenu";
@@ -268,7 +268,7 @@ export function NewPage(props: { dir?: string }) {
       see(id);
       go(`/s/${encodeURIComponent(id)}`, true);
     } catch (err) {
-      fail(tf(asChat ? "会话启动失败：{err}" : "终端启动失败：{err}", { err: reason(err) }));
+      fail(tf(asChat ? tk("会话启动失败：{err}") : tk("终端启动失败：{err}"), { err: reason(err) }));
       setBusy(false);
     }
   };

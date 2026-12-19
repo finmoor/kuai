@@ -1085,6 +1085,22 @@ impl Host {
         self.board.see(id);
     }
 
+    /// 重开页面、重连以后：`until` 是离开前最后一次还在收列表的时刻（毫秒），`mark` 是设置里要不要
+    /// 标出离开期间有新输出的。
+    pub fn came_back(&mut self, until: f64, mark: bool) {
+        self.board.came_back(until as u64, mark);
+    }
+
+    /// 离开期间有更新、还没看过的有几个。
+    pub fn away_count(&self) -> u32 {
+        self.board.away_count(self.online)
+    }
+
+    /// 「全部标为已看」。
+    pub fn clear_away(&mut self) {
+        self.board.clear_away();
+    }
+
     /// 「看过」变了的话给出整份（JSON），界面存起来；没变是 `undefined`。
     pub fn seen(&mut self) -> Option<String> {
         self.board.take_dirty().then(|| json(self.board.seen()))

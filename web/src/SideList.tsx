@@ -18,8 +18,9 @@ import {
   togglePinTerm,
   toggleShut,
 } from "./sessionMenu";
-import { archives, go, groups, hostName, link, reconnect, revealGroup, see, type Route, type SessionGroup, type SessionRow, type SideLook } from "./state";
+import { archives, awayCount, clearAway, go, groups, hostName, link, reconnect, revealGroup, see, type Route, type SessionGroup, type SessionRow, type SideLook } from "./state";
 import { focusTerm, keepSide } from "./Term";
+import { termPrefs } from "./termPrefs";
 import { termMenu } from "./termMenu";
 import { menu, type MenuEntry } from "./ui";
 
@@ -125,17 +126,10 @@ function Row(props: { row: SessionRow; on: boolean; pinned?: boolean; place?: st
     go(`/s/${encodeURIComponent(row.id)}`);
   };
   const editing = renaming.value === row.id;
-  return (
-    <div
-      class={`sr ${props.on ? "on" : ""} ${props.pinned ? "top" : ""}`}
-      data-id={row.id}
-      title={look.tip}
-      role="button"
-      tabIndex={-1}
-      onClick={open}
-      onKeyDown={(event) => sideKey(event, row.id)}
-      onContextMenu={(event) => menu(event, rowMenu(row))}
-    >
+  // 设置里开了「显示最后一行输出」：名字下面一行等宽小字（同电脑版 `last_line`）
+  const tall = termPrefs.value.lastLine;
+  const line = (
+    <>
       <AgentIcon look={look} />
       {editing ? (
         <RenameBox row={row} />
@@ -156,6 +150,27 @@ function Row(props: { row: SessionRow; on: boolean; pinned?: boolean; place?: st
           {!props.pinned && pinnedHere && <Icon name="pin" class="spin" />}
           <RowBadge look={look} />
         </span>
+      )}
+    </>
+  );
+  return (
+    <div
+      class={`sr ${props.on ? "on" : ""} ${props.pinned ? "top" : ""} ${tall ? "tall" : ""}`}
+      data-id={row.id}
+      title={look.tip}
+      role="button"
+      tabIndex={-1}
+      onClick={open}
+      onKeyDown={(event) => sideKey(event, row.id)}
+      onContextMenu={(event) => menu(event, rowMenu(row))}
+    >
+      {tall ? (
+        <>
+          <div class="sline">{line}</div>
+          <div class="slast">{look.last}</div>
+        </>
+      ) : (
+        line
       )}
       {!editing && (
         <span class="sact">
@@ -286,6 +301,19 @@ function Offline() {
         {connecting ? <span class="spin" /> : <Icon name="plug" />}
         {tf("连接 {name}", { name: hostName() })}
       </button>
+    </div>
+  );
+}
+
+/** 重开页面、重连以后离开期间有新输出的：顶上一条，可以全部标为已看（同电脑版 render.rs 的 `away`）。 */
+export function AwayBar() {
+  const n = awayCount.value;
+  if (n === 0) return null;
+  return (
+    <div class="saway">
+      <Icon name="bell" />
+      <span class="tx">{tf("离开期间 {n} 个终端有新输出", { n })}</span>
+      <button onClick={clearAway}>{t("全部标为已看")}</button>
     </div>
   );
 }

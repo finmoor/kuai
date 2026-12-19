@@ -6,7 +6,7 @@ import { preset_home_choices, preset_home_ok, preset_lift, preset_suggest, skill
 import { DirBrowser } from "./DirBrowser";
 import { Back } from "./Head";
 import { Icon, Logo } from "./icons";
-import { lang, t, tf } from "./i18n";
+import { lang, t, tf, tk } from "./i18n";
 import { call, can, core, generation, handshake, hostName, link, narrow, otherHosts, reconnect, storeOf, tick } from "./state";
 import { attempt, autofocus, Dialog, Popup, reason, say, Switch } from "./ui";
 
@@ -827,8 +827,8 @@ function SkillCard(props: { presets: Row[] }) {
         load();
       });
   };
-  const install = (dir: string) => run(dir, "skill.install", { dir, lang: lang.value === "en" ? "en" : "zh" }, "安装技能失败：{err}");
-  const uninstall = (dir: string) => run(dir, "skill.uninstall", { dir }, "卸载技能失败：{err}");
+  const install = (dir: string) => run(dir, "skill.install", { dir, lang: lang.value === "en" ? "en" : "zh" }, tk("安装技能失败：{err}"));
+  const uninstall = (dir: string) => run(dir, "skill.uninstall", { dir }, tk("卸载技能失败：{err}"));
   const rows = here.list ? (JSON.parse(skill_rows(JSON.stringify(here.list), hello?.home ?? "", hello?.os === "windows")) as SkillRow[]) : null;
   return (
     <div class={`pskill ${live ? "" : "off"}`}>

@@ -8,7 +8,7 @@ import "./ssh.css";
 import { Login } from "./Login";
 import { Shell } from "./Shell";
 import { account, start } from "./state";
-import { applyTheme } from "./theme";
+import { applyLook, applyTheme } from "./theme";
 
 function App() {
   const state = account.value;
@@ -18,5 +18,6 @@ function App() {
 }
 
 applyTheme();
+applyLook();
 render(<App />, document.getElementById("app")!);
 void start();

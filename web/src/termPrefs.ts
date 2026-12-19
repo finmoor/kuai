@@ -1,5 +1,5 @@
-// 终端设置（同电脑版 `TerminalSettings`）：字号、行高、光标、回滚行数、选中即复制、右键、Ctrl+V。存在这个
-// 浏览器里，改了开着的终端立即跟着变。
+// 终端设置（同电脑版 `TerminalSettings`、`TermAlerts`）：字号、行高、光标、回滚行数、选中即复制、右键、Ctrl+V，
+// 标出离开期间有更新的、会话行多一行最后一行字。存在这个浏览器里，改了开着的终端立即跟着变。
 import { signal } from "@preact/signals";
 
 export type TermCursor = "block" | "bar" | "underline";
@@ -15,6 +15,10 @@ export interface TermPrefs {
   rightClick: "paste" | "menu";
   /** Ctrl+V 交给终端里的程序，粘贴改用 Ctrl+Shift+V、Shift+Insert */
   ctrlV: boolean;
+  /** 重开页面、重连以后标出离开期间有新输出的 AI 会话 */
+  away: boolean;
+  /** 会话行下面多一行屏幕上的最后一行字 */
+  lastLine: boolean;
 }
 
 export const SIZE = { def: 13, min: 9, max: 24 };
@@ -31,6 +35,8 @@ export const TERM_DEFAULTS: TermPrefs = {
   copyOnSelect: false,
   rightClick: "paste",
   ctrlV: false,
+  away: true,
+  lastLine: false,
 };
 
 const KEY = "kuai.term.prefs";
@@ -57,6 +63,8 @@ function load(): TermPrefs {
     copyOnSelect: saved.copyOnSelect === true,
     rightClick: saved.rightClick === "menu" ? "menu" : "paste",
     ctrlV: saved.ctrlV === true,
+    away: saved.away !== false,
+    lastLine: saved.lastLine === true,
   };
 }
 

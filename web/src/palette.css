@@ -4,30 +4,30 @@
 .cpal-in { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: 1px solid var(--input); border-radius: 6px; color: var(--mute); }
 .cpal-in:focus-within { border-color: var(--acc); }
 .cpal-in svg { width: 16px; height: 16px; flex: none; }
-.cpal-in input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--fg); font-size: 14px; }
+.cpal-in input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--fg); font-size: calc(14px * var(--k)); }
 .cpal-scopes { display: flex; flex-wrap: wrap; gap: 4px; }
-.cpal-scopes button { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--line); font-size: 12px; color: var(--fg); }
+.cpal-scopes button { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--line); font-size: calc(12px * var(--k)); color: var(--fg); }
 .cpal-scopes button:hover:not(:disabled) { background: var(--hover); }
 .cpal-scopes button.on { border-color: var(--acc); background: var(--sel); }
 .cpal-scopes button:disabled { opacity: .45; }
 .cpal-scopes em { font-style: normal; font-family: var(--mono); color: var(--mute); }
 .cpal-list { max-height: clamp(140px, calc(100vh - 300px), 420px); overflow-y: auto; }
-.cpal-gh { display: flex; align-items: center; gap: 8px; height: 22px; margin-top: 2px; padding: 0 8px; font-size: 11px; font-weight: 600; color: var(--mute); }
+.cpal-gh { display: flex; align-items: center; gap: 8px; height: 22px; margin-top: 2px; padding: 0 8px; font-size: calc(11px * var(--k)); font-weight: 600; color: var(--mute); }
 .cpal-gh .n { font-weight: 400; }
 .cpal-gh .lnk { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--mute); }
 .cpal-gh .lnk svg { width: 14px; height: 14px; }
-.cpal-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 3px 8px; border-radius: 6px; text-align: left; font-size: 14px; color: var(--fg); min-width: 0; }
+.cpal-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 3px 8px; border-radius: 6px; text-align: left; font-size: calc(14px * var(--k)); color: var(--fg); min-width: 0; }
 .cpal-row:hover { background: var(--hover); }
 .cpal-row.on { background: var(--sel); }
 .cpal-row > svg, .cpal-row > .ico { width: 16px; height: 16px; flex: none; color: var(--mute); }
 .cpal-row .nm { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cpal-row .cpal-note { min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--mute); direction: rtl; text-align: left; }
+.cpal-row .cpal-note { min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12px * var(--k)); color: var(--mute); direction: rtl; text-align: left; }
 .cpal-row .sp { flex: 1; }
-.cpal-row .cpal-trail { flex: none; font-size: 12px; color: var(--mute); }
+.cpal-row .cpal-trail { flex: none; font-size: calc(12px * var(--k)); color: var(--mute); }
 .cpal-row.off .nm { color: var(--mute); }
 .cpal-row.bad .nm { color: var(--del); }
-.cpal-more { display: flex; align-items: center; width: 100%; min-height: 30px; padding: 3px 8px 3px 32px; border-radius: 6px; text-align: left; font-size: 12px; color: var(--acc-t); }
+.cpal-more { display: flex; align-items: center; width: 100%; min-height: 30px; padding: 3px 8px 3px 32px; border-radius: 6px; text-align: left; font-size: calc(12px * var(--k)); color: var(--acc-t); }
 .cpal-more:hover, .cpal-more.on { background: var(--hover); }
-.cpal-empty { padding: 8px; font-size: 14px; color: var(--mute); }
-.cpal-hint { padding: 0 8px; font-size: 12px; color: var(--warn); }
-.cpal-foot { padding: 0 8px; font-size: 12px; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cpal-empty { padding: 8px; font-size: calc(14px * var(--k)); color: var(--mute); }
+.cpal-hint { padding: 0 8px; font-size: calc(12px * var(--k)); color: var(--warn); }
+.cpal-foot { padding: 0 8px; font-size: calc(12px * var(--k)); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
