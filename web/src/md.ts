@@ -17,6 +17,9 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
       // 仓库里的图片（文件页的预览）：地址先收着，由界面读出来再填
       node.setAttribute("data-src", source);
       node.removeAttribute("src");
+    } else if (local && /^https?:\/\//i.test(source.trim())) {
+      // 仓库里的文件（同电脑版）：网址上的图片照常显示，不带来源页
+      node.setAttribute("referrerpolicy", "no-referrer");
     } else if (!source.startsWith("data:") && !source.startsWith("blob:")) {
       const link = document.createElement("a");
       link.href = source;

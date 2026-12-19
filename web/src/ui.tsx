@@ -177,6 +177,10 @@ interface Form {
   kind: "form";
   title: string;
   body?: string;
+  /** 输入框下面一行小字（同电脑版 Ask 的 hint） */
+  note?: string;
+  /** 对话框宽（像素） */
+  width?: number;
   fields: Field[];
   action: string;
   danger?: boolean;
@@ -424,7 +428,7 @@ export function Modal() {
   // 破坏性的操作按回车不执行，要明确点那个按钮
   const enter = (event: KeyboardEvent) => event.key === "Enter" && !event.isComposing && !danger && ok();
   return (
-    <Dialog title={now.title} onClose={close} width={now.kind === "input" ? now.width : undefined}>
+    <Dialog title={now.title} onClose={close} width={now.kind === "input" || now.kind === "form" ? now.width : undefined}>
       {now.body && <p class="dbody">{now.body}</p>}
       {(now.kind === "confirm" || now.kind === "choose") && now.impact && now.impact.length > 0 && <ImpactBox rows={now.impact} />}
       {now.kind === "input" && now.bad && <p class="dbad">{now.bad}</p>}
@@ -514,6 +518,7 @@ export function Modal() {
             ),
           )}
           {problem && <p class="dbad">{problem}</p>}
+          {now.note && <p class="dnote2">{now.note}</p>}
         </div>
       )}
       <div class="dbtns">

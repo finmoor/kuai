@@ -276,7 +276,7 @@ async function sendFiles(owner: string, to: Site, dir: string, there: Entry[], p
   const via = to.host ? relayed(to.via) : "";
   const done = plan.names.map((top) => {
     const group = picked.filter((one) => one.rel.split("/")[0] === top);
-    const size = group.reduce((sum, one) => sum + one.file.size, 0);
+    const size = group.reduce((sum, one) => sum + (one.file?.size ?? 0), 0);
     const overwrite = plan.overwrite.includes(top);
     return enqueue({ owner, up: true, route, via, name: top, size }, async (job, update) =>
       uploadJob(job, update, await wire(to.via), to.host, dir, top, group, overwrite),
@@ -928,7 +928,8 @@ async function uploadJob(
   // 子目录先建出来
   const made = new Set<string>();
   for (const one of group) {
-    const parts = one.rel.split("/").slice(0, -1);
+    // 空目录（拖进来的）自己也要建
+    const parts = one.file ? one.rel.split("/").slice(0, -1) : one.rel.split("/");
     for (let at = 1; at <= parts.length; at++) {
       const sub = parts.slice(0, at).join("/");
       if (made.has(sub)) continue;
@@ -938,12 +939,14 @@ async function uploadJob(
   }
   let sent = 0;
   for (const one of group) {
+    const file = one.file;
+    if (!file) continue;
     if (group.length > 1) update({ name: one.rel.split("/").pop() ?? one.rel });
-    const from = { name: one.file.name, size: one.file.size, mtime: Math.floor(one.file.lastModified / 1000), mode: 0 };
+    const from = { name: file.name, size: file.size, mtime: Math.floor(file.lastModified / 1000), mode: 0 };
     await writeFile(conn, host, joinPath(dir, one.rel), from, async (handle) => {
-      for (let at = 0; at < one.file.size; at += WRITE) {
+      for (let at = 0; at < file.size; at += WRITE) {
         if (job.state === "stop") throw new Error("");
-        const chunk = new Uint8Array(await one.file.slice(at, at + WRITE).arrayBuffer());
+        const chunk = new Uint8Array(await file.slice(at, at + WRITE).arrayBuffer());
         await conn.call("sftp.write", { handle }, chunk);
         sent += chunk.length;
         update({ done: sent });
