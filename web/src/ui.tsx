@@ -145,6 +145,10 @@ interface Input {
   placeholder?: string;
   /** 输入框下面「路径」一行：放不下省略开头，带复制（同电脑版 `ask_name` 的 `path_row`） */
   path?: string;
+  /** 空着不能确定（同电脑版 `ask_name` 的 `allow_empty` 为假） */
+  required?: boolean;
+  /** 对话框宽（像素） */
+  width?: number;
   done: (value: string | null) => void;
 }
 
@@ -382,6 +386,7 @@ export function Modal() {
   const problem = now.kind === "form" ? (now.validate?.(trimmed()) ?? null) : null;
   const ok = () => {
     if (problem) return;
+    if (now.kind === "input" && now.required && !text.trim()) return;
     modal.value = null;
     if (now.kind === "confirm") now.done(true);
     else if (now.kind === "input") now.done(now.secret ? text : text.trim());
@@ -392,7 +397,7 @@ export function Modal() {
   // 破坏性的操作按回车不执行，要明确点那个按钮
   const enter = (event: KeyboardEvent) => event.key === "Enter" && !event.isComposing && !danger && ok();
   return (
-    <Dialog title={now.title} onClose={close}>
+    <Dialog title={now.title} onClose={close} width={now.kind === "input" ? now.width : undefined}>
       {now.body && <p class="dbody">{now.body}</p>}
       {(now.kind === "confirm" || now.kind === "choose") && now.impact && now.impact.length > 0 && <ImpactBox rows={now.impact} />}
       {now.kind === "input" && now.bad && <p class="dbad">{now.bad}</p>}
@@ -675,9 +680,13 @@ function MenuRows(props: { items: MenuEntry[]; close: () => void; hover: (index:
         ) : (
           <button
             key={index}
-            class={`mi ${item.danger ? "dgr" : ""} ${item.sub ? "sub" : ""} ${item.desc ? "two" : ""} ${props.open === index ? "open" : ""}`}
+            class={`mi ${item.danger ? "dgr" : ""} ${item.sub ? "sub" : ""} ${item.desc ? "two" : ""} ${item.children ? "hasub" : ""} ${props.open === index ? "open" : ""}`}
             disabled={item.disabled}
-            onMouseEnter={(event) => props.hover(index, event.currentTarget)}
+            onMouseEnter={(event) => {
+              // 悬停也算选中：接着按方向键从这一项走（同电脑版）
+              event.currentTarget.focus({ preventScroll: true });
+              props.hover(index, event.currentTarget);
+            }}
             onClick={(event) => {
               if (item.children) return props.hover(index, event.currentTarget);
               props.close();
@@ -729,8 +738,18 @@ function sized(size?: MenuSize) {
 
 /** 一层菜单和它弹出的下一层（同电脑版：子菜单里还能再有子菜单）。`at` 是这层贴在哪：
  *  顶层贴着点的位置，子菜单贴着打开它的那一行。 */
-function MenuLevel(props: { items: MenuEntry[]; close: () => void; size?: MenuSize; at: { x: number; y: number; end?: boolean } | DOMRect }) {
+function MenuLevel(props: {
+  items: MenuEntry[];
+  close: () => void;
+  size?: MenuSize;
+  at: { x: number; y: number; end?: boolean } | DOMRect;
+  /** 键盘打开的子菜单：选中第一项 */
+  focusFirst?: boolean;
+}) {
   const box = useRef<HTMLDivElement>(null);
+  // 键盘打开子菜单时，子菜单画好后选中它的第一项
+  const [keyed, setKeyed] = useState(false);
+  const byKey = useRef(false);
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
   // 弹出的子菜单：第几项的，贴着那一行
   const [sub, setSub] = useState<{ index: number; row: DOMRect } | null>(null);
@@ -745,11 +764,53 @@ function MenuLevel(props: { items: MenuEntry[]; close: () => void; size?: MenuSi
     if (at instanceof DOMRect) setPlace(fit(el, at.right - 2, at.top - 7, at.left + 2));
     else setPlace(fit(el, at.end ? at.x - el.getBoundingClientRect().width : at.x, at.y));
   }, [at, props.items]);
+  // 摆好、看得见了才能选中（藏着的拿不到焦点）
+  useEffect(() => {
+    if (place && props.focusFirst && box.current) rowsOf(box.current)[0]?.focus({ preventScroll: true });
+  }, [place !== null]);
+  // 方向键（同电脑版 popup_menu）：上下换项，右进子菜单，左回上一层；回车、空格点选中的那项
+  const onKey = (event: KeyboardEvent) => {
+    const el = box.current;
+    if (!el) return;
+    const mine = el.contains(event.target as Node);
+    if (!mine) {
+      // 从子菜单冒上来的「←」：收起子菜单，回到打开它的那一项
+      if (event.key === "ArrowLeft" && sub) {
+        event.preventDefault();
+        event.stopPropagation();
+        const index = sub.index;
+        setSub(null);
+        (el.querySelectorAll<HTMLElement>(":scope > .mi")[props.items.slice(0, index).filter((item) => !("sep" in item) && !item.head && !item.note).length])?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    const rows = rowsOf(el);
+    const now = rows.indexOf(document.activeElement as HTMLButtonElement);
+    const step = (delta: number) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (rows.length === 0) return;
+      const next = now < 0 ? (delta > 0 ? 0 : rows.length - 1) : (now + delta + rows.length) % rows.length;
+      rows[next].focus({ preventScroll: true });
+      rows[next].scrollIntoView({ block: "nearest" });
+    };
+    if (event.key === "ArrowDown") step(1);
+    else if (event.key === "ArrowUp") step(-1);
+    else if (event.key === "ArrowRight") {
+      const row = rows[now];
+      if (!row?.classList.contains("hasub")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      byKey.current = true;
+      row.click();
+      byKey.current = false;
+    }
+  };
   const icons = props.items.some((item) => !("sep" in item) && (item.icon || item.lead));
   const opened = sub ? props.items[sub.index] : undefined;
   const children = opened && !("sep" in opened) ? opened.children : undefined;
   return (
-    <>
+    <div class="mlv" onKeyDown={onKey}>
       <div
         class={`pop rmenu ${icons ? "" : "flat"}`}
         ref={box}
@@ -762,13 +823,21 @@ function MenuLevel(props: { items: MenuEntry[]; close: () => void; size?: MenuSi
           hover={(index, row) => {
             const item = props.items[index];
             if (sub?.index === index) return;
+            setKeyed(byKey.current);
             setSub(!("sep" in item) && item.children ? { index, row: row.getBoundingClientRect() } : null);
           }}
         />
       </div>
-      {children && sub && <MenuLevel items={children} close={props.close} size={opened && !("sep" in opened) ? opened.size : undefined} at={sub.row} />}
-    </>
+      {children && sub && (
+        <MenuLevel items={children} close={props.close} size={opened && !("sep" in opened) ? opened.size : undefined} at={sub.row} focusFirst={keyed} />
+      )}
+    </div>
   );
+}
+
+/** 一层菜单里能选的几项。 */
+function rowsOf(el: HTMLElement): HTMLButtonElement[] {
+  return [...el.querySelectorAll<HTMLButtonElement>(":scope > .mi")].filter((row) => !row.disabled);
 }
 
 export function ContextMenu() {
@@ -780,14 +849,29 @@ export function ContextMenu() {
     const down = (event: Event) => {
       if (!wrap.current?.contains(event.target as Node)) close();
     };
-    const key = (event: KeyboardEvent) => event.key === "Escape" && close();
+    const key = (event: KeyboardEvent) => {
+      // Esc 只收菜单，不再往下传（开着的对话框不跟着关）
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        return close();
+      }
+      // 焦点还在页面上时按上下：选中菜单的第一项、最后一项（别让页面也跟着动）
+      if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !wrap.current?.contains(document.activeElement)) {
+        const top = wrap.current?.querySelector<HTMLElement>(".pop.rmenu");
+        const rows = top ? rowsOf(top) : [];
+        if (rows.length === 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        rows[event.key === "ArrowDown" ? 0 : rows.length - 1].focus({ preventScroll: true });
+      }
+    };
     window.addEventListener("mousedown", down, true);
-    window.addEventListener("keydown", key);
+    window.addEventListener("keydown", key, true);
     window.addEventListener("resize", close);
     window.addEventListener("blur", close);
     return () => {
       window.removeEventListener("mousedown", down, true);
-      window.removeEventListener("keydown", key);
+      window.removeEventListener("keydown", key, true);
       window.removeEventListener("resize", close);
       window.removeEventListener("blur", close);
     };

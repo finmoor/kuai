@@ -285,22 +285,24 @@
 textarea.field.area { height: 80px; padding: 8px 10px; resize: vertical; outline: none; width: 100%; font: inherit; color: inherit; }
 textarea.field.area:focus { border-color: var(--acc); }
 input.field.mono { font-family: var(--mono); }
-.toast.rich { cursor: default; align-items: flex-start; max-width: min(640px, calc(100vw - 32px)); }
-.toast.rich > svg { margin-top: 3px; }
-.toast .tx { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.toast.rich { cursor: default; align-items: flex-start; }
+.toast .tx { flex: 1 1 0; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .toast .tx b { font-weight: 600; }
 .toast .tx span { white-space: pre-wrap; }
 .toast pre { margin: 6px 0 0; padding: 8px 10px; max-height: 180px; max-width: 100%; overflow: auto; border-radius: 8px; background: var(--main); border: 1px solid var(--line); font: calc(12px * var(--k))/1.5 var(--mono); color: var(--mute); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .toast.info > svg { color: var(--acc-t); }
-.toast .btn { height: 28px; flex: none; }
-.toast .ib { margin: -2px -6px 0 0; }
-.pop.rmenu { position: fixed; top: 0; z-index: 40; min-width: 220px; max-width: min(420px, calc(100vw - 16px)); max-height: calc(100vh - 16px); }
-.pop.rmenu .mi { height: 30px; }
-.pop.rmenu .mi.sub { padding-left: 34px; }
-.pop.rmenu .noic { width: 15px; flex: none; }
-.pop.rmenu h4 { margin: 6px 10px 4px 35px; font-size: calc(13.5px * var(--k)); color: var(--fg); }
-.pop.rmenu.flat h4 { margin-left: 10px; }
-.pop.rmenu.flat .mi.sub { padding-left: 24px; }
+.toast .btn { height: 24px; padding: 0 8px; flex: none; }
+.toast .ib { position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; visibility: hidden; }
+.toast .ib svg { width: 12px; height: 12px; }
+.toast:hover .ib { visibility: visible; }
+/* 右键菜单（同电脑版 popup_menu）：最窄 128、最宽 500 */
+.mlv { display: contents; }
+.pop.rmenu { position: fixed; top: 0; z-index: 40; min-width: 128px; max-width: min(500px, calc(100vw - 16px)); max-height: calc(100vh - 16px); }
+.pop.rmenu .mi.sub { padding-left: 30px; }
+.pop.rmenu .noic { width: 14px; flex: none; }
+.pop.rmenu h4 { margin: 4px 8px 2px 30px; font-size: calc(12px * var(--k)); color: var(--mute); }
+.pop.rmenu.flat h4 { margin-left: 8px; }
+.pop.rmenu.flat .mi.sub { padding-left: 20px; }
 
 /* ---------- 窄屏：一次一栏（左栏 → 改动的文件 → 改动；提交列表 → 提交 → 改动） ---------- */
 @media (max-width: 760px) {
