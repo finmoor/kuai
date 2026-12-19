@@ -24,6 +24,8 @@ const POLL: Duration = Duration::from_millis(40);
 /// 清输入框：最多几轮、一轮最多按几次
 const CLEAR_ROUNDS: usize = 4;
 const CLEAR_PRESSES: usize = 120;
+/// 轮着换的选项最多按几次
+const CYCLE: usize = 8;
 
 impl Core {
     /// 手上的判断还成立的话给它：从它依据的那一屏到现在，它依据的行没变过。
@@ -211,6 +213,34 @@ impl Talk {
         }
         self.nudge();
         Ok(())
+    }
+
+    /// `chat.set` 的权限模式：按轮换的键，按到状态行上是 `mode` 为止；转了一圈没有的不再按。
+    pub fn set_mode(&self, mode: &str) -> Result<()> {
+        let feature = self.default_act("option:mode")?;
+        let unable = || anyhow!(tr("无法切换到该权限模式，请切换到终端"));
+        let key = feature.cycle.clone().ok_or_else(unable)?;
+        let (session, plugin) = self.hands()?;
+        let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
+        let mut view = (self.judge(&session, &plugin, JUDGE, |_| true))
+            .ok_or_else(|| anyhow!(tr("尚未识别程序的界面，请切换到终端")))?;
+        let mut seen: Vec<Option<String>> = Vec::new();
+        loop {
+            on_input(&view)?;
+            let now = view.status.mode.clone();
+            if now.as_deref() == Some(mode) {
+                return Ok(());
+            }
+            if seen.contains(&now) || seen.len() >= CYCLE {
+                return Err(unable());
+            }
+            seen.push(now.clone());
+            session.keys(std::slice::from_ref(&key))?;
+            view = (self.judge(&session, &plugin, SHOWN, |view| {
+                view.screen != ScreenKind::Input || view.status.mode != now
+            }))
+            .ok_or_else(unable)?;
+        }
     }
 
     /// 写过了：马上追读记录，接下来一阵子照干活时的间隔读。

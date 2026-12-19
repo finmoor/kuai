@@ -154,6 +154,9 @@ pub struct Feature {
     /// 发话用：输入框里有没发的字时按这个键清掉，按一次清一行（不写就不清、不发）
     #[serde(default)]
     pub clear: Option<String>,
+    /// 选项用：按这个键换到下一个值，按到状态行上是要的那个为止
+    #[serde(default)]
+    pub cycle: Option<String>,
 }
 
 /// 声明式的认版本：运行 `<程序> <args>`，照 `pattern` 取第一个括号里的。
@@ -223,7 +226,12 @@ impl Manifest {
                     }
                     ids.push(&feature.id);
                     version::check(&feature.ranges)?;
-                    if feature.by == By::Default && !DEFAULTS.contains(&feature.id.as_str()) {
+                    // 选项写了轮换的键就有默认做法：按到状态行上是要的那个值为止
+                    let cycled = feature.id.starts_with("option:") && feature.cycle.is_some();
+                    if feature.by == By::Default
+                        && !cycled
+                        && !DEFAULTS.contains(&feature.id.as_str())
+                    {
                         return Err(format!("功能点 {} 没有默认做法", feature.id));
                     }
                 }

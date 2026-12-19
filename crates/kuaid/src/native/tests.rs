@@ -375,13 +375,23 @@ struct Mock {
     deaf: bool,
     /// 贴进来的字丢掉最后一个（装作没贴全）
     lossy: bool,
+    /// 权限模式转到第几个（Shift+Tab 换下一个）
+    mode: usize,
 }
+
+/// 假程序的权限模式，照 Shift+Tab 轮换的次序。
+const MODES: [&str; 3] = ["auto mode on", "accept edits on", "plan mode on"];
 
 impl Mock {
     fn typed(&mut self, bytes: &[u8]) {
         let text = String::from_utf8_lossy(bytes).into_owned();
         let mut rest = text.as_str();
         while !rest.is_empty() {
+            if let Some(after) = rest.strip_prefix("\x1b[Z") {
+                self.mode = (self.mode + 1) % MODES.len();
+                rest = after;
+                continue;
+            }
             if let Some(after) = rest.strip_prefix("\x1b[200~") {
                 let (pasted, tail) = after.split_once("\x1b[201~").unwrap();
                 let cut = pasted.char_indices().last().map_or(0, |(at, _)| at);
@@ -469,8 +479,8 @@ impl Mock {
         }
         lines.push(RULE.to_string());
         lines.push(match self.busy {
-            true => "  ⏵⏵ auto mode on · esc to interrupt".to_string(),
-            false => "  ⏵⏵ auto mode on (shift+tab to cycle)".to_string(),
+            true => format!("  ⏵⏵ {} · esc to interrupt", MODES[self.mode]),
+            false => format!("  ⏵⏵ {} (shift+tab to cycle)", MODES[self.mode]),
         });
         lines
     }
@@ -566,6 +576,23 @@ fn 发话_打断_回答_照屏幕上的判断往终端里写() {
     );
     program.lossy = false;
     program.draft.clear();
+
+    // 权限模式：按轮换的键，按到是要的那个为止；转一圈没有的不再按
+    stage
+        .act(&mut program, |talk| talk.set_mode("plan"))
+        .unwrap();
+    assert_eq!(MODES[program.mode], "plan mode on");
+    assert_eq!(stage.step().info.mode, "plan");
+    assert!(
+        stage
+            .act(&mut program, |talk| talk.set_mode("full"))
+            .is_err()
+    );
+    assert_eq!(MODES[program.mode], "plan mode on");
+    stage
+        .act(&mut program, |talk| talk.set_mode("auto"))
+        .unwrap();
+    assert_eq!(MODES[program.mode], "auto mode on");
 
     // 确认框：发话、打断都不写；回答照选项的键写，过期的编号、没有的选项不写
     program.asking = true;
