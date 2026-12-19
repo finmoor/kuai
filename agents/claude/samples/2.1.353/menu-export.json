@@ -1,0 +1,164 @@
+{
+  "about": "/export 的菜单：一列选项选一个",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": " ▐▛███▛█   Claude Code v2.1.353"
+      },
+      {
+        "text": "▝▜██████▀  Fable 5.2 with high effort · Claude Pro"
+      },
+      {
+        "text": " ▝▝   ▝▝   ~\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\native-test…"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /model"
+      },
+      {
+        "text": "  ⎿  Kept model as Fable 5.2"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /effort"
+      },
+      {
+        "text": "  ⎿  Cancelled"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /theme"
+      },
+      {
+        "text": "  ⎿  Theme picker dismissed"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /permissions"
+      },
+      {
+        "text": "  ⎿  Permissions dialog dismissed"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /resume"
+      },
+      {
+        "text": "  ⎿  Resume cancelled"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /export"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  Export conversation"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ❯ Copy to clipboard  Copy the conversation to your system clipboard"
+      },
+      {
+        "text": "    Save to file       Save the conversation to a file in the current directory"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ↑/↓ to navigate · enter to select · esc to cancel"
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "hint": "Copy the conversation to your system clipboard",
+          "id": "o1",
+          "kind": "other",
+          "label": "Copy to clipboard",
+          "selected": true
+        },
+        {
+          "hint": "Save the conversation to a file in the current directory",
+          "id": "o2",
+          "kind": "other",
+          "label": "Save to file"
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "menu",
+      "mark": "164ecf40c4f4030e",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "note": "no",
+      "state": "present",
+      "title": "Export conversation"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        21
+      ]
+    ],
+    "screen": "ask",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

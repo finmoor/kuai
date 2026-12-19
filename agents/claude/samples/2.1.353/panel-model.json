@@ -1,0 +1,179 @@
+{
+  "about": "/model 的面板：选模型，底下带思考深度那一行",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 27,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "PS C:\\Users\\user\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\native-test\\",
+        "wraps": true
+      },
+      {
+        "text": "proj> claude --settings C:/Users/user/AppData/Roaming/kuai-dev/kuai-source/kuaid-home/.kuai/hooks/claude-1727d2f85d3c05e",
+        "wraps": true
+      },
+      {
+        "text": "d.json"
+      },
+      {
+        "text": " ▐▛███▛█   Claude Code v2.1.353"
+      },
+      {
+        "text": "▝▜██████▀  Fable 5.2 with high effort · Claude Pro"
+      },
+      {
+        "text": " ▝▝   ▝▝   ~\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\native-test…"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /model"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": "  Select model"
+      },
+      {
+        "text": "  Your pick is the default for new sessions. For other models, use --model."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "    1. Default (recommended)  Opus 5.5 · For complex work and everyday tasks"
+      },
+      {
+        "text": "    2. Opus                   Opus 5.5 · For complex work and everyday tasks"
+      },
+      {
+        "text": "  ❯ 3. Fable ✔                Fable 5.2 · For your toughest challenges"
+      },
+      {
+        "text": "    4. Sonnet                 Sonnet 5.5 · Most efficient for simpler tasks"
+      },
+      {
+        "text": "    5. Haiku                  Haiku 5.5 · Fastest for quick answers"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ● High effort ←/→ to adjust"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "c3524342e74ad447",
+      "note": "no",
+      "state": "present",
+      "title": "Select model"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        9
+      ]
+    ],
+    "panel": {
+      "apply": "s",
+      "id": "model",
+      "next": "down",
+      "options": [
+        {
+          "id": "default",
+          "label": "Default (recommended)"
+        },
+        {
+          "id": "opus",
+          "label": "Opus"
+        },
+        {
+          "id": "fable",
+          "label": "Fable",
+          "pointed": true
+        },
+        {
+          "id": "sonnet",
+          "label": "Sonnet"
+        },
+        {
+          "id": "haiku",
+          "label": "Haiku"
+        }
+      ],
+      "prev": "up"
+    },
+    "screen": "terminal",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

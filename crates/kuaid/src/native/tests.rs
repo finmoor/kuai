@@ -1,7 +1,7 @@
 use std::io::Write as _;
 use std::path::PathBuf;
 
-use fr_core::agent::{Body, Event, State, Status};
+use fr_core::agent::{AskKind, Body, ChoiceKind, Event, State, Status};
 use fr_core::protocol::TermOpen;
 use serde_json::json;
 
@@ -377,7 +377,24 @@ struct Mock {
     lossy: bool,
     /// 权限模式转到第几个（Shift+Tab 换下一个）
     mode: usize,
+    /// 开着的菜单、面板（`export`、`model`、`effort`）和指着第几项
+    overlay: Option<(&'static str, usize)>,
+    model: usize,
+    effort: usize,
+    /// 菜单里选的、面板里生效的（`model:Sonnet:s`）
+    chosen: Vec<String>,
+    cancelled: u32,
+    /// 方向键没反应
+    stuck: bool,
+    /// 换成别的模型前再问一句（`switch`），要换成第几个
+    confirm: bool,
+    target: usize,
 }
+
+const EXPORTS: [&str; 2] = ["Copy to clipboard", "Save to file"];
+const MODELS: [&str; 3] = ["Default (recommended)", "Fable", "Sonnet"];
+/// 思考深度的各档，和滑条上 `▲` 画在第几格
+const EFFORTS: [(&str, usize); 3] = [("low", 1), ("medium", 10), ("high", 19)];
 
 /// 假程序的权限模式，照 Shift+Tab 轮换的次序。
 const MODES: [&str; 3] = ["auto mode on", "accept edits on", "plan mode on"];
@@ -408,8 +425,71 @@ impl Mock {
                 rest = tail;
                 continue;
             }
+            // 方向键：只有菜单、面板开着时管用
+            let arrow = [("A", -1), ("B", 1), ("D", -1), ("C", 1)]
+                .iter()
+                .find_map(|(last, by)| {
+                    let after =
+                        (rest.strip_prefix("\x1b[")).or_else(|| rest.strip_prefix("\x1bO"))?;
+                    Some((*last, *by, after.strip_prefix(last)?))
+                });
+            if let Some((last, by, after)) = arrow {
+                rest = after;
+                if let (Some((kind, at)), false) = (self.overlay, self.stuck) {
+                    let (len, sideways) = match kind {
+                        "export" => (EXPORTS.len(), false),
+                        "switch" => (2, false),
+                        "model" => (MODELS.len(), false),
+                        _ => (EFFORTS.len(), true),
+                    };
+                    if sideways == matches!(last, "C" | "D") {
+                        let to = (at as i32 + by).clamp(0, len as i32 - 1) as usize;
+                        self.overlay = Some((kind, to));
+                    }
+                }
+                continue;
+            }
             let key = rest.chars().next().unwrap();
             rest = &rest[key.len_utf8()..];
+            if let Some((kind, at)) = self.overlay {
+                match (kind, key) {
+                    ("model", 's' | '\r') if self.confirm && at != self.model => {
+                        self.target = at;
+                        self.overlay = Some(("switch", 0));
+                        continue;
+                    }
+                    ("switch", '\r') if at == 0 => {
+                        self.model = self.target;
+                        self.chosen
+                            .push(format!("switched:{}", MODELS[self.target]));
+                    }
+                    // 不换、Esc：回到选模型的面板
+                    ("switch", '\r' | '\x1b') => {
+                        self.overlay = Some(("model", self.model));
+                        continue;
+                    }
+                    (_, '\x1b') => self.cancelled += 1,
+                    ("export", '\r') => self.chosen.push(EXPORTS[at].to_string()),
+                    ("model", 's' | '\r') => {
+                        self.model = at;
+                        self.chosen
+                            .push(format!("model:{}:{}", MODELS[at], key.escape_default()));
+                    }
+                    // 最高那一档只有回车
+                    ("effort", 's') if at == EFFORTS.len() - 1 => continue,
+                    ("effort", 's' | '\r') => {
+                        self.effort = at;
+                        self.chosen.push(format!(
+                            "effort:{}:{}",
+                            EFFORTS[at].0,
+                            key.escape_default()
+                        ));
+                    }
+                    _ => continue,
+                }
+                self.overlay = None;
+                continue;
+            }
             match key {
                 // Ctrl+U：这一行有字清这一行，没字删掉这一行
                 '\x15' => match self.draft.last_mut() {
@@ -418,6 +498,19 @@ impl Mock {
                     None => {}
                 },
                 '\r' if self.deaf => {}
+                '\r' if !self.asking
+                    && !self.busy
+                    && self.draft.len() == 1
+                    && self.draft[0].starts_with('/') =>
+                {
+                    self.overlay = match self.draft[0].as_str() {
+                        "/export" => Some(("export", 0)),
+                        "/model" => Some(("model", self.model)),
+                        "/effort" => Some(("effort", self.effort)),
+                        _ => None,
+                    };
+                    self.draft.clear();
+                }
                 '\r' if !self.asking => {
                     let said = self.draft.join("\n");
                     if !said.is_empty() {
@@ -446,6 +539,81 @@ impl Mock {
     fn lines(&mut self) -> Vec<String> {
         self.ticks += 1;
         let mut lines = vec!["● 好".to_string(), String::new()];
+        if let Some((kind, at)) = self.overlay {
+            let pointer = |index: usize| match index == at {
+                true => "❯ ",
+                false => "  ",
+            };
+            lines.push(RULE.to_string());
+            match kind {
+                "export" => {
+                    lines.extend(["  Export conversation".to_string(), String::new()]);
+                    lines.extend((EXPORTS.iter().enumerate()).map(|(index, name)| {
+                        format!("  {}{name:<17}  About {index}", pointer(index))
+                    }));
+                    lines.push(String::new());
+                    lines.push("  ↑/↓ to navigate · enter to select · esc to cancel".into());
+                }
+                "switch" => {
+                    lines.extend([
+                        "  Switch model?".to_string(),
+                        "  The full history gets re-read.".to_string(),
+                        String::new(),
+                        format!("  {}1. Yes, switch to {}", pointer(0), MODELS[self.target]),
+                        format!("  {}2. No, go back", pointer(1)),
+                        String::new(),
+                        "  enter to confirm · esc to cancel".to_string(),
+                    ]);
+                }
+                "model" => {
+                    lines.extend([
+                        "  Select model".to_string(),
+                        "  Your pick is the default for new sessions.".to_string(),
+                        String::new(),
+                    ]);
+                    lines.extend((MODELS.iter().enumerate()).map(|(index, name)| {
+                        let tick = match index == self.model {
+                            true => " ✔",
+                            false => "",
+                        };
+                        let name = format!("{name}{tick}");
+                        format!(
+                            "  {}{}. {name:<24}  Model {index}",
+                            pointer(index),
+                            index + 1
+                        )
+                    }));
+                    lines.extend([
+                        String::new(),
+                        "  ● High effort ←/→ to adjust".to_string(),
+                        String::new(),
+                        "  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel"
+                            .to_string(),
+                    ]);
+                }
+                _ => {
+                    let line: String = (0..22)
+                        .map(|col| match col == EFFORTS[at].1 {
+                            true => '▲',
+                            false => '─',
+                        })
+                        .collect();
+                    lines.extend([
+                        "  Effort".to_string(),
+                        String::new(),
+                        format!("      {line}      Ultracode  off"),
+                        "      low     medium     high      tab to toggle".to_string(),
+                        String::new(),
+                        match at == EFFORTS.len() - 1 {
+                            true => "  ←/→ to adjust · enter to use this session only · esc to cancel",
+                            false => "  ←/→ to adjust · s to use this session only · enter to save · esc to cancel",
+                        }
+                        .to_string(),
+                    ]);
+                }
+            }
+            return lines;
+        }
         if self.asking {
             lines.extend(
                 [
@@ -628,4 +796,225 @@ fn 发话_打断_回答_照屏幕上的判断往终端里写() {
         (&['2'][..], false)
     );
     assert!(stage.step().asks.is_empty());
+}
+
+#[test]
+fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深度只管这个会话() {
+    let stage = Stage::new("menu");
+    let mut program = Mock::default();
+    stage.register(FIRST);
+    stage.show(&mut program);
+    assert_eq!(stage.step().info.status, Status::Idle);
+    stage.fake.written.lock().unwrap().clear();
+
+    // 菜单：出成让人选一样的提问，选项后面的说明接在下面，Esc 是「取消」
+    program.overlay = Some(("export", 0));
+    stage.show(&mut program);
+    let state = stage.step();
+    assert_eq!(state.info.status, Status::Waiting);
+    let ask = state.asks[0].clone();
+    let AskKind::Approve {
+        title,
+        detail,
+        choices,
+        custom,
+    } = &ask.kind
+    else {
+        panic!("{ask:?}");
+    };
+    assert_eq!((title.as_str(), *custom), ("Export conversation", true));
+    assert_eq!(detail, "Copy to clipboard：About 0\nSave to file：About 1");
+    let shown: Vec<(&str, ChoiceKind, &str)> = (choices.iter())
+        .map(|choice| (choice.id.as_str(), choice.kind, choice.label.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("o1", ChoiceKind::Other, "Copy to clipboard"),
+            ("o2", ChoiceKind::Other, "Save to file"),
+            ("cancel", ChoiceKind::Deny, "取消"),
+        ]
+    );
+    // 选第二项：按下、看到指过去了、回车
+    let id = ask.id.clone();
+    stage
+        .act(&mut program, move |talk| talk.answer(&id, "o2"))
+        .unwrap();
+    assert_eq!(program.chosen, ["Save to file"]);
+    assert!(stage.step().asks.is_empty());
+
+    // 指着第二项时选第一项：往上挪；取消按 Esc
+    program.overlay = Some(("export", 1));
+    stage.show(&mut program);
+    let id = stage.step().asks[0].id.clone();
+    let again = id.clone();
+    stage
+        .act(&mut program, move |talk| talk.answer(&again, "o1"))
+        .unwrap();
+    assert_eq!(program.chosen.last().unwrap(), "Copy to clipboard");
+    // 同样的菜单再开一次：是另一个提问，旧编号不认
+    program.overlay = Some(("export", 0));
+    stage.show(&mut program);
+    let next = stage.step().asks[0].id.clone();
+    assert_ne!(next, id);
+    assert!(
+        stage
+            .act(&mut program, move |talk| talk.answer(&id, "o2"))
+            .is_err()
+    );
+    // 方向键没反应：不回车
+    program.stuck = true;
+    let id = next.clone();
+    assert!(
+        stage
+            .act(&mut program, move |talk| talk.answer(&id, "o2"))
+            .is_err()
+    );
+    assert_eq!(
+        (program.chosen.len(), program.overlay),
+        (2, Some(("export", 0)))
+    );
+    program.stuck = false;
+    stage
+        .act(&mut program, move |talk| talk.answer(&next, "cancel"))
+        .unwrap();
+    assert_eq!((program.cancelled, program.overlay), (1, None));
+
+    // 认不出的对话框（要打字的）：出一件没有选项的事，请人到终端操作；关掉以后收回
+    stage.draw(&[
+        "● 好",
+        "",
+        RULE,
+        "  Export conversation",
+        "",
+        "  File name",
+        "  > conversation.txt",
+        "",
+        "  enter to save · esc to go back",
+    ]);
+    let state = stage.step();
+    assert_eq!(state.info.status, Status::Waiting);
+    let AskKind::Approve {
+        title,
+        detail,
+        choices,
+        ..
+    } = &state.asks[0].kind
+    else {
+        panic!("{:?}", state.asks);
+    };
+    // 标题照程序写的，只有一个「取消」（按 Esc）
+    assert_eq!(title, "Export conversation");
+    assert_eq!(choices.len(), 1);
+    assert_eq!(
+        (choices[0].id.as_str(), choices[0].label.as_str()),
+        ("cancel", "取消")
+    );
+    assert_eq!(detail, "请切换到终端操作");
+    stage.show(&mut program);
+    assert!(stage.step().asks.is_empty());
+    // 人自己在终端里开的选项面板也一样
+    program.overlay = Some(("model", 0));
+    stage.show(&mut program);
+    let state = stage.step();
+    let AskKind::Approve { title, .. } = &state.asks[0].kind else {
+        panic!("{:?}", state.asks);
+    };
+    assert_eq!(title, "Select model");
+    let id = state.asks[0].id.clone();
+    stage
+        .act(&mut program, move |talk| talk.answer(&id, "cancel"))
+        .unwrap();
+    assert_eq!((program.cancelled, program.overlay), (2, None));
+    assert!(stage.step().asks.is_empty());
+
+    // 换模型：打开面板、挪到要的那个、按 s（只管这一个会话，不按回车）
+    stage
+        .act(&mut program, |talk| talk.set_option("model", "sonnet"))
+        .unwrap();
+    assert_eq!(program.chosen.last().unwrap(), "model:Sonnet:s");
+    // kuaid 自己开的面板不出卡片
+    assert!(stage.step().asks.is_empty());
+    assert_eq!(stage.step().info.model, "sonnet");
+    // 带版本的编号对得上名字
+    stage
+        .act(&mut program, |talk| {
+            talk.set_option("model", "claude-fable-5-2[1m]")
+        })
+        .unwrap();
+    assert_eq!(program.chosen.last().unwrap(), "model:Fable:s");
+    // 面板里没有的：关掉面板、报错，什么都不换
+    let before = program.chosen.len();
+    assert!(
+        stage
+            .act(&mut program, |talk| talk.set_option("model", "gpt"))
+            .is_err()
+    );
+    assert_eq!((program.chosen.len(), program.overlay), (before, None));
+
+    // 程序再问一句的（换模型要重读对话）：出成提问，答了才算；会话信息先不改
+    program.confirm = true;
+    let model = stage.step().info.model.clone();
+    for (choice, switched) in [("o2", false), ("cancel", false), ("o1", true)] {
+        stage
+            .act(&mut program, |talk| talk.set_option("model", "default"))
+            .unwrap();
+        let state = stage.step();
+        let AskKind::Approve { title, .. } = &state.asks[0].kind else {
+            panic!("{:?}", state.asks);
+        };
+        assert_eq!(
+            (title.as_str(), &state.info.model),
+            ("Switch model?", &model)
+        );
+        let id = state.asks[0].id.clone();
+        stage
+            .act(&mut program, move |talk| talk.answer(&id, choice))
+            .unwrap();
+        // 不换、取消：程序回到选模型的面板，kuaid 把它也关掉；换了的会话信息跟着改
+        let state = stage.step();
+        assert!(
+            state.asks.is_empty() && program.overlay.is_none(),
+            "{choice}"
+        );
+        assert_eq!(MODELS[program.model] == "Default (recommended)", switched);
+        assert_eq!(state.info.model == "default", switched, "{choice}");
+    }
+    program.confirm = false;
+
+    // 思考深度：滑条上左右挪；输入框里有没发的字先清掉
+    assert_eq!(program.effort, 0);
+    program.draft = vec!["敲了一半".into()];
+    stage.show(&mut program);
+    stage
+        .act(&mut program, |talk| talk.set_option("effort", "high"))
+        .unwrap();
+    // 最高那一档面板上写的是回车
+    assert_eq!(program.chosen.last().unwrap(), "effort:high:\\r");
+    assert!(program.draft.is_empty() && program.sent.is_empty());
+    stage
+        .act(&mut program, |talk| talk.set_option("effort", "medium"))
+        .unwrap();
+    assert_eq!(program.effort, 1);
+    assert_eq!(stage.step().info.effort, "medium");
+    // 方向键没反应：关掉面板，不按生效的键
+    program.stuck = true;
+    let before = program.chosen.len();
+    assert!(
+        stage
+            .act(&mut program, |talk| talk.set_option("effort", "low"))
+            .is_err()
+    );
+    assert_eq!((program.chosen.len(), program.overlay), (before, None));
+    program.stuck = false;
+
+    // 干活时不换
+    program.busy = true;
+    stage.show(&mut program);
+    assert!(
+        stage
+            .act(&mut program, |talk| talk.set_option("model", "sonnet"))
+            .is_err()
+    );
+    assert_eq!((program.chosen.len(), program.overlay), (before, None));
 }

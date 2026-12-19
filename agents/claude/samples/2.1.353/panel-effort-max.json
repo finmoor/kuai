@@ -1,0 +1,184 @@
+{
+  "about": "/effort 的面板：滑条挪到 max，多一行提醒，生效的键变成回车",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 71,
+      "row": 17,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /effort                                                                                                               ",
+        "wraps": true
+      },
+      {
+        "text": "  ⎿  Set effort level to xhigh (this session only): Deeper reasoning than high, just below maximum (on supported models)",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /model                                                                                                                ",
+        "wraps": true
+      },
+      {
+        "text": "  ⎿  Set model to Fable 5.2 for this session only                                                                       ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /effort                                                                                                               ",
+        "wraps": true
+      },
+      {
+        "text": "  ⎿  Set effort level to high (this session only): Comprehensive implementation with extensive testing and documentation",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ /effort                                                                                                               ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": "  Effort"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "                             Faster                             Smarter"
+      },
+      {
+        "text": "                             ────────────────────────────────────────▲─      Ultracode  off"
+      },
+      {
+        "text": "                             low     medium     high     xhigh      max      tab to toggle"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "     May use excessive tokens resulting in long response times or overthinking. Use sparingly for the hardest tasks."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ←/→ to adjust · enter to use this session only · esc to cancel"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "710dcf60cc98a118",
+      "note": "no",
+      "state": "present",
+      "title": "Effort"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        11
+      ]
+    ],
+    "panel": {
+      "apply": "enter",
+      "id": "effort",
+      "next": "right",
+      "options": [
+        {
+          "id": "low",
+          "label": "low"
+        },
+        {
+          "id": "medium",
+          "label": "medium"
+        },
+        {
+          "id": "high",
+          "label": "high"
+        },
+        {
+          "id": "xhigh",
+          "label": "xhigh"
+        },
+        {
+          "id": "max",
+          "label": "max",
+          "pointed": true
+        }
+      ],
+      "prev": "left"
+    },
+    "screen": "terminal",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

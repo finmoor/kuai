@@ -1,4 +1,4 @@
-//! 往终端里写的动作：发话、打断、回答。用协议里的「默认做法」：kuaid 照手上成立的判断写键，每写
+//! 往终端里写的动作：发话、打断、回答、换选项。用协议里的「默认做法」：kuaid 照手上成立的判断写键，每写
 //! 一步重新看屏幕核对，对不上就停下、请人到终端看。一个终端一次只做一个动作。
 //!
 //! 对话框和终端的输入框不同步。发话时终端输入框里有没发的字：清掉再发。
@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow, bail};
 use fr_core::i18n::tr;
 use fr_plugin::manifest::{By, Feature, Group, Os};
-use fr_plugin::proto::{Draft, DraftState, Presence, ScreenKind, Tri, View};
+use fr_plugin::proto::{
+    Draft, DraftState, Nav, Panel, PanelOption, Presence, ScreenKind, Tri, View,
+};
 use fr_plugin::version::Version;
 
 use super::{Core, Talk};
@@ -50,6 +52,18 @@ fn same(draft: &Draft, text: &str) -> bool {
             .is_none_or(|lines| lines == text.lines().count() as u64),
         _ => false,
     }
+}
+
+/// 面板上的这一项是不是要的那个值：编号、名字对得上，或值里带着它的编号（`claude-fable-5-2[1m]`
+/// 对 `fable`）。
+fn fits(option: &PanelOption, value: &str) -> bool {
+    let value = value.to_lowercase();
+    option.id == value
+        || option.label.to_lowercase() == value
+        || (option.id.len() >= 3
+            && value
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|part| part == option.id))
 }
 
 /// 屏幕上是输入框、没在问。
@@ -118,22 +132,35 @@ impl Talk {
         let unseen = || anyhow!(tr("尚未识别程序的界面，请切换到终端"));
         let view = (self.judge(&session, &plugin, JUDGE, |_| true)).ok_or_else(unseen)?;
         on_input(&view)?;
+        self.clear(&session, &plugin, view.draft, feature.clear)?;
 
-        // 输入框里有没发的字：清掉。按一次清一行，照行数按，看结果，不够再来
-        let mut draft = view.draft;
+        // 贴进去，等框里就是这一句，再回车
+        self.enter(&session, &plugin, text, true)?;
+        self.nudge();
+        Ok(())
+    }
+
+    /// 输入框里有没发的字：清掉。按一次 `key` 清一行，照行数按，看结果，不够再来。
+    fn clear(
+        &self,
+        session: &Arc<Session>,
+        plugin: &Arc<Running>,
+        mut draft: Draft,
+        key: Option<String>,
+    ) -> Result<()> {
         for _ in 0..CLEAR_ROUNDS {
             match draft.state {
                 DraftState::Empty => break,
                 DraftState::Unknown => bail!(tr("无法识别终端输入框的内容，请切换到终端")),
                 _ => {}
             }
-            let key = (feature.clear.clone())
+            let key = (key.clone())
                 .ok_or_else(|| anyhow!(tr("终端输入框中有未发送的内容，请切换到终端")))?;
             let lines = (draft.text.lines().count()).max(draft.lines.unwrap_or(1) as usize);
             let presses = (lines.max(1) * 2).min(CLEAR_PRESSES);
             session.keys(&vec![key; presses])?;
             let before = draft;
-            let next = self.judge(&session, &plugin, SHOWN, |view| {
+            let next = self.judge(session, plugin, SHOWN, |view| {
                 view.screen != ScreenKind::Input || view.draft != before
             });
             let next =
@@ -144,23 +171,31 @@ impl Talk {
         if draft.state != DraftState::Empty {
             bail!(tr("未能清除终端输入框中的内容，请切换到终端"));
         }
+        Ok(())
+    }
 
-        // 贴进去，等框里就是这一句，再回车
-        session.send(text, true, false);
-        let typed = self.judge(&session, &plugin, SHOWN, |view| {
+    /// 把 `text` 写进空的输入框，等框里就是这一句，再回车、等框空。
+    fn enter(
+        &self,
+        session: &Arc<Session>,
+        plugin: &Arc<Running>,
+        text: &str,
+        paste: bool,
+    ) -> Result<()> {
+        session.send(text, paste, false);
+        let typed = self.judge(session, plugin, SHOWN, |view| {
             view.screen != ScreenKind::Input || same(&view.draft, text)
         });
         if !typed.is_some_and(|view| on_input(&view).is_ok()) {
             bail!(tr("未能确认内容已输入，请到终端查看"));
         }
         session.keys(&["enter".to_string()])?;
-        let gone = self.judge(&session, &plugin, SHOWN, |view| {
+        let gone = self.judge(session, plugin, SHOWN, |view| {
             view.screen != ScreenKind::Input || view.draft.state == DraftState::Empty
         });
         if gone.is_none() {
             bail!(tr("未能确认已发送，请到终端查看"));
         }
-        self.nudge();
         Ok(())
     }
 
@@ -197,22 +232,196 @@ impl Talk {
         if !current || asked.state != Presence::Present || !asked.complete {
             bail!(tr("该提问已结束"));
         }
+        if !asked.choices.iter().any(|one| one.id == choice) {
+            bail!(tr("未找到该选项"));
+        }
+        // 这一句是替人换选项时程序再问的：答完由 kuaid 收尾，中间的画面不给人看
+        let mine = {
+            let mut core = self.core();
+            let mine = core.pending.take();
+            core.driving = mine.is_some();
+            mine
+        };
+        let done = (self.choose(&session, &plugin, &view, choice))
+            .and_then(|after| self.settle(&session, &plugin, mine, &after));
+        self.shown();
+        done?;
+        self.nudge();
+        Ok(())
+    }
+
+    /// 按屏幕上那个提问的一项，等它消失，给之后的那一屏。
+    fn choose(
+        &self,
+        session: &Arc<Session>,
+        plugin: &Arc<Running>,
+        view: &View,
+        choice: &str,
+    ) -> Result<View> {
+        let asked = &view.ask;
         let found = (asked.choices.iter())
             .find(|one| one.id == choice)
             .ok_or_else(|| anyhow!(tr("未找到该选项")))?;
-        if found.key.is_empty() {
-            bail!(tr("该选项需在终端中操作"));
+        match (found.key.is_empty(), &asked.nav) {
+            (false, _) => session.keys(std::slice::from_ref(&found.key))?,
+            // 没有自己的键：挪到它再确认
+            (true, Some(nav)) => {
+                self.point(session, plugin, view, choice, nav)?;
+                session.keys(std::slice::from_ref(&nav.confirm))?;
+            }
+            (true, None) => bail!(tr("该选项需在终端中操作")),
         }
-        session.keys(std::slice::from_ref(&found.key))?;
         let mark = asked.mark.clone();
-        let gone = self.judge(&session, &plugin, SHOWN, |view| {
+        (self.judge(session, plugin, SHOWN, |view| {
             view.ask.state != Presence::Present || view.ask.mark != mark
-        });
-        if gone.is_none() {
-            bail!(tr("未能确认已回答，请到终端查看"));
+        }))
+        .ok_or_else(|| anyhow!(tr("未能确认已回答，请到终端查看")))
+    }
+
+    /// 答完替人换选项时程序再问的那一句（`mine` 是当时换的哪个选项、换成什么）：回到了那个面板是
+    /// 没换成，把面板也关掉；回到输入框是换成了。
+    fn settle(
+        &self,
+        session: &Arc<Session>,
+        plugin: &Arc<Running>,
+        mine: Option<(String, String)>,
+        after: &View,
+    ) -> Result<()> {
+        let Some((id, value)) = mine else {
+            return Ok(());
+        };
+        if after.panel.as_ref().is_some_and(|panel| panel.id == id) {
+            session.keys(&["esc".to_string()])?;
+            self.judge(session, plugin, SHOWN, |view| view.panel.is_none());
+        } else if after.screen == ScreenKind::Input {
+            self.picked(&id, &value);
         }
-        self.nudge();
         Ok(())
+    }
+
+    /// kuaid 自己写完了：屏幕上现在的样子给人看。返回程序是不是在问。
+    fn shown(&self) -> bool {
+        let mut core = self.core();
+        core.driving = false;
+        if let Some(view) = core.view.clone() {
+            self.asking(&mut core, &view);
+        }
+        !core.ask_id.is_empty()
+    }
+
+    /// 把提问里指着的那一项挪到 `choice`：按一下看一眼，挪到了才回来。
+    fn point(
+        &self,
+        session: &Arc<Session>,
+        plugin: &Arc<Running>,
+        view: &View,
+        choice: &str,
+        nav: &Nav,
+    ) -> Result<()> {
+        let unable = || anyhow!(tr("未能选中该选项，请切换到终端"));
+        let mark = view.ask.mark.clone();
+        let place = |view: &View, pick: &dyn Fn(&fr_plugin::proto::AskChoice) -> bool| {
+            (view.ask.choices.iter())
+                .filter(|one| one.key.is_empty())
+                .position(pick)
+        };
+        let mut view = view.clone();
+        for _ in 0..=view.ask.choices.len() {
+            let want = place(&view, &|one| one.id == choice).ok_or_else(unable)?;
+            let at = place(&view, &|one| one.selected).ok_or_else(unable)?;
+            if at == want {
+                return Ok(());
+            }
+            let key = match want > at {
+                true => &nav.next,
+                false => &nav.prev,
+            };
+            session.keys(std::slice::from_ref(key))?;
+            view = (self.judge(session, plugin, SHOWN, |view| {
+                view.ask.state != Presence::Present
+                    || view.ask.mark != mark
+                    || place(view, &|one| one.selected) != Some(at)
+            }))
+            .ok_or_else(unable)?;
+            if view.ask.state != Presence::Present || view.ask.mark != mark {
+                bail!(tr("该提问已结束"));
+            }
+        }
+        Err(unable())
+    }
+
+    /// `chat.set` 的模型、思考深度：打开程序的选项面板，挪到 `value`，按面板写的生效的键。程序再问一句
+    /// 的（换模型要重读对话）照提问出到对话里，由人回答。
+    pub fn set_option(&self, id: &str, value: &str) -> Result<()> {
+        let feature = self.default_act(&format!("option:{id}"))?;
+        let (session, plugin) = self.hands()?;
+        let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
+        self.core().driving = true;
+        let done = self.drive(&session, &plugin, &feature, id, value);
+        // 换完程序再问一句的（换模型要重读对话）：这时才给人看，答了才知道换没换成
+        let asked = self.shown();
+        if done.is_ok() {
+            match asked {
+                true => self.core().pending = Some((id.to_string(), value.to_string())),
+                false => self.picked(id, value),
+            }
+        }
+        done
+    }
+
+    fn drive(
+        &self,
+        session: &Arc<Session>,
+        plugin: &Arc<Running>,
+        feature: &Feature,
+        id: &str,
+        value: &str,
+    ) -> Result<()> {
+        let unable = || anyhow!(tr("未能更换，请切换到终端"));
+        let open = feature.open.clone().ok_or_else(unable)?;
+        let clear = (self.default_act("act.send").ok()).and_then(|feature| feature.clear);
+        let view = (self.judge(session, plugin, JUDGE, |_| true))
+            .ok_or_else(|| anyhow!(tr("尚未识别程序的界面，请切换到终端")))?;
+        on_input(&view)?;
+        if view.busy == Tri::Yes {
+            bail!(tr("程序正在工作，请在本轮结束后更换"));
+        }
+        self.clear(session, plugin, view.draft, clear)?;
+        self.enter(session, plugin, &open, false)?;
+        let shown =
+            |view: &View| -> Option<Panel> { view.panel.clone().filter(|panel| panel.id == id) };
+        let pointed = |panel: &Panel| panel.options.iter().position(|one| one.pointed);
+        let mut panel = (self.judge(session, plugin, SHOWN, |view| shown(view).is_some()))
+            .and_then(|view| shown(&view))
+            .ok_or_else(unable)?;
+        // 面板开着就出错的：关掉再报
+        let close = |err: anyhow::Error| {
+            let _ = session.keys(&["esc".to_string()]);
+            err
+        };
+        for _ in 0..=panel.options.len() {
+            let want = (panel.options.iter().position(|one| fits(one, value)))
+                .ok_or_else(|| close(anyhow!(tr("未找到该选项"))))?;
+            let at = pointed(&panel).ok_or_else(|| close(unable()))?;
+            if at == want {
+                session.keys(std::slice::from_ref(&panel.apply))?;
+                (self.judge(session, plugin, SHOWN, |view| view.panel.is_none()))
+                    .ok_or_else(unable)?;
+                self.nudge();
+                return Ok(());
+            }
+            let key = match want > at {
+                true => &panel.next,
+                false => &panel.prev,
+            };
+            session.keys(std::slice::from_ref(key))?;
+            panel = (self.judge(session, plugin, SHOWN, |view| {
+                shown(view).is_none_or(|panel| pointed(&panel) != Some(at))
+            }))
+            .and_then(|view| shown(&view))
+            .ok_or_else(|| close(unable()))?;
+        }
+        Err(close(unable()))
     }
 
     /// `chat.set` 的权限模式：按轮换的键，按到状态行上是 `mode` 为止；转了一圈没有的不再按。
@@ -241,6 +450,19 @@ impl Talk {
             }))
             .ok_or_else(unable)?;
         }
+    }
+
+    /// 换成了：会话信息里先照换的写（记录里要等下一轮才有）。
+    fn picked(&self, id: &str, value: &str) {
+        {
+            let mut core = self.core();
+            match id {
+                "model" => core.picked_model = Some((value.to_string(), core.info.model.clone())),
+                "effort" => core.picked_effort = Some(value.to_string()),
+                _ => {}
+            }
+        }
+        self.sync();
     }
 
     /// 写过了：马上追读记录，接下来一阵子照干活时的间隔读。

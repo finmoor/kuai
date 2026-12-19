@@ -124,13 +124,19 @@ impl Native {
         self.talk(term)?.answer(ask, choice)
     }
 
-    /// `chat.set`（编号是终端的）：现在只能换权限模式。
+    /// `chat.set`（编号是终端的）：换模型、思考深度（都只管这一个会话）、权限模式。
     pub fn set(&self, set: &fr_core::agent::Set) -> Result<()> {
-        if set.model.is_some() || set.effort.is_some() || set.tier.is_some() {
-            anyhow::bail!(tr("暂不支持在对话中更换模型和思考深度，请切换到终端"));
+        if set.tier.is_some() {
+            anyhow::bail!(tr("暂不支持在对话中更换速度，请切换到终端"));
+        }
+        let talk = self.talk(&set.id)?;
+        for (id, value) in [("model", &set.model), ("effort", &set.effort)] {
+            if let Some(value) = value {
+                talk.set_option(id, value)?;
+            }
         }
         match &set.mode {
-            Some(mode) => self.talk(&set.id)?.set_mode(mode),
+            Some(mode) => talk.set_mode(mode),
             None => Ok(()),
         }
     }

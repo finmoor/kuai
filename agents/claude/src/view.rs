@@ -5,8 +5,8 @@
 
 use fr_core::term_text::{self, Prompt, Row};
 use fr_plugin::proto::{
-    AskChoice, AskView, Draft, DraftState, Presence, Progress, Screen, ScreenKind, Status, Tri,
-    View,
+    AskChoice, AskView, Draft, DraftState, Nav, Panel, PanelOption, Presence, Progress, Screen,
+    ScreenKind, Status, Tri, View,
 };
 use sha2::{Digest, Sha256};
 
@@ -98,15 +98,31 @@ pub fn view(screen: &Screen) -> View {
             };
         }
         None => {
+            // 程序的菜单（一列选项选一个）：和确认框一样出成提问
+            if let Some(menu) = menu(&rows, end) {
+                view.screen = ScreenKind::Ask;
+                view.busy = Tri::No;
+                above(&mut view, menu.top);
+                view.ask = menu_ask(&menu);
+                return view;
+            }
             view.ask.state = Presence::Unknown;
-            let lower: Vec<String> = (rows[end.saturating_sub(12)..end].iter())
+            // 换模型、思考深度的面板：kuaid 替人换的时候照它挪
+            if let Some((top, panel)) = panel(&rows, end) {
+                above(&mut view, top);
+                view.panel = Some(panel);
+            }
+            let tail = end.saturating_sub(12);
+            let lower: Vec<String> = (rows[tail..end].iter())
                 .map(|row| row.text.to_lowercase())
                 .collect();
             let menu = [
                 "esc to cancel",
                 "enter to confirm",
                 "esc to exit",
+                "esc to close",
                 "enter to select",
+                "enter to save",
             ];
             if lower
                 .iter()
@@ -114,6 +130,39 @@ pub fn view(screen: &Screen) -> View {
             {
                 view.screen = ScreenKind::Terminal;
                 view.hint = "终端里开着菜单或对话框".into();
+                // 别的样子的菜单、对话框（带预览、要打字、分页）：对话里只说有这么个东西、能不能按
+                // Esc 关掉，要操作请人到终端
+                let top = (end.saturating_sub(BOX_ROWS)..end)
+                    .rev()
+                    .find(|&at| rule(&rows[at].text));
+                let title = top
+                    .and_then(|top| rows.get(top + 1))
+                    // 分页的把各页的名字接在标题后面
+                    .and_then(|row| row.text.trim().split("  ").next())
+                    .unwrap_or_default()
+                    .to_string();
+                if let Some(top) = top {
+                    above(&mut view, top);
+                }
+                let esc = lower.iter().any(|text| text.contains("esc to "));
+                view.ask = AskView {
+                    state: Presence::Present,
+                    mark: digest(["dialog", title.as_str()].into_iter()),
+                    kind: "dialog".into(),
+                    title,
+                    complete: true,
+                    choices: match esc {
+                        true => vec![AskChoice {
+                            id: "cancel".into(),
+                            kind: "cancel".into(),
+                            key: "esc".into(),
+                            ..AskChoice::default()
+                        }],
+                        false => Vec::new(),
+                    },
+                    note: "no".into(),
+                    ..AskView::default()
+                };
             } else if banner_model(&rows).is_some() {
                 // 开头那几行在、输入框还没画出来
                 view.screen = ScreenKind::Starting;
@@ -121,6 +170,245 @@ pub fn view(screen: &Screen) -> View {
         }
     }
     view
+}
+
+/// 菜单、面板里的一行选项：`  ❯ 1. Yes, switch` `    Save to file   Save the conversation…`。
+struct Entry {
+    label: String,
+    /// 两格以上的空白后面写的说明
+    hint: String,
+    pointed: bool,
+    numbered: bool,
+    /// `❯` 在第几列
+    column: usize,
+}
+
+fn entry(text: &str) -> Option<Entry> {
+    let column = text.len() - text.trim_start_matches(' ').len();
+    let rest = &text[column..];
+    let (pointed, column, rest) = match rest.strip_prefix("❯ ") {
+        Some(rest) => (true, column, rest),
+        None => (false, column.checked_sub(2)?, rest),
+    };
+    if !(1..=4).contains(&column) || rest.starts_with(' ') || rest.trim().is_empty() {
+        return None;
+    }
+    let (numbered, rest) = match rest.split_once(". ") {
+        Some((number, after))
+            if !number.is_empty()
+                && number.len() <= 2
+                && number.chars().all(|c| c.is_ascii_digit()) =>
+        {
+            (true, after.trim_start())
+        }
+        _ => (false, rest),
+    };
+    let rest = rest.trim_end();
+    let (label, hint) = match rest.find("  ") {
+        Some(at) => (&rest[..at], rest[at..].trim()),
+        None => (rest, ""),
+    };
+    Some(Entry {
+        label: label.to_string(),
+        hint: hint.to_string(),
+        pointed,
+        numbered,
+        column,
+    })
+}
+
+/// 菜单最多这么多项（再多的是要翻、要搜的列表）
+const MENU_OPTIONS: usize = 9;
+/// 菜单、面板顶上的线离底下的提示行最多这么远
+const BOX_ROWS: usize = 30;
+
+struct Menu {
+    /// 顶上的线在第几行
+    top: usize,
+    title: String,
+    detail: Vec<String>,
+    options: Vec<Entry>,
+    /// Esc 能关掉
+    cancel: bool,
+}
+
+/// 程序的菜单：一条线，标题、说明，空一行，连着的一列选项（指着一个），空一行，底下一行提示写着回车
+/// 选。别的样子（带预览、带搜索框、分页、选项里还有别的控件）都不认，宁可请人到终端看。
+fn menu(rows: &[Row], end: usize) -> Option<Menu> {
+    let foot = end.checked_sub(1)?;
+    let hint = rows[foot].text.to_lowercase();
+    if !(hint.contains("enter to select") || hint.contains("enter to confirm")) {
+        return None;
+    }
+    if foot < 5 || !rows[foot - 1].text.trim().is_empty() {
+        return None;
+    }
+    let last = foot - 2;
+    let first = (0..=last)
+        .rev()
+        .find(|&at| rows[at].text.trim().is_empty())?
+        + 1;
+    let options: Vec<Entry> = (rows[first..=last].iter())
+        .map(|row| entry(row.text.trim_end()))
+        .collect::<Option<_>>()?;
+    let aligned = (options.iter()).all(|option| option.column == options[0].column);
+    let pointed = options.iter().filter(|option| option.pointed).count();
+    if !(2..=MENU_OPTIONS).contains(&options.len()) || !aligned || pointed != 1 {
+        return None;
+    }
+    // 选项上面空一行，再往上到线为止是标题和说明
+    let below = first.checked_sub(1)?;
+    let top = (below.saturating_sub(BOX_ROWS)..below)
+        .rev()
+        .find(|&at| rule(&rows[at].text))?;
+    let mut head = (rows[top + 1..below].iter())
+        // 信任目录的那个把路径画在竖线后面
+        .map(|row| row.text.trim().trim_start_matches('│').trim_start())
+        .filter(|text| !text.is_empty());
+    let title = head.next()?.to_string();
+    let detail: Vec<String> = head.map(str::to_string).collect();
+    if rows[top + 1].text.trim().is_empty()
+        || (detail.iter().chain([&title])).any(|text| text.starts_with(['❯', '⌕']))
+    {
+        return None;
+    }
+    Some(Menu {
+        top,
+        title,
+        detail,
+        options,
+        cancel: ["esc to cancel", "esc to close", "esc to exit"]
+            .iter()
+            .any(|key| hint.contains(key)),
+    })
+}
+
+fn menu_ask(menu: &Menu) -> AskView {
+    let mut choices: Vec<AskChoice> = (menu.options.iter().enumerate())
+        .map(|(at, option)| AskChoice {
+            id: format!("o{}", at + 1),
+            kind: "other".into(),
+            label: option.label.clone(),
+            selected: option.pointed,
+            hint: option.hint.clone(),
+            ..AskChoice::default()
+        })
+        .collect();
+    if menu.cancel {
+        choices.push(AskChoice {
+            id: "cancel".into(),
+            kind: "cancel".into(),
+            key: "esc".into(),
+            ..AskChoice::default()
+        });
+    }
+    let parts = ([menu.title.as_str()].into_iter())
+        .chain(menu.detail.iter().map(String::as_str))
+        .chain(["\u{1}"])
+        .chain(menu.options.iter().map(|option| option.label.as_str()));
+    AskView {
+        state: Presence::Present,
+        mark: digest(parts),
+        kind: "menu".into(),
+        title: menu.title.clone(),
+        detail: menu.detail.join("\n"),
+        complete: true,
+        choices,
+        note: "no".into(),
+        nav: Some(Nav {
+            prev: "up".into(),
+            next: "down".into(),
+            confirm: "enter".into(),
+        }),
+        ..AskView::default()
+    }
+}
+
+/// 换模型、思考深度的面板（`/model`、`/effort`）：底下的提示行写着按哪个键只管这一个会话
+/// （`s to use this session only`；思考深度指着 max 时是 `enter to use this session only`）。
+fn panel(rows: &[Row], end: usize) -> Option<(usize, Panel)> {
+    let foot = end.checked_sub(1)?;
+    let hint = rows[foot].text.to_lowercase();
+    let apply = (hint.split('·'))
+        .find_map(|part| part.trim().strip_suffix(" to use this session only"))
+        .filter(|key| matches!(*key, "s" | "enter"))?
+        .to_string();
+    let top = (foot.saturating_sub(BOX_ROWS)..foot)
+        .rev()
+        .find(|&at| rule(&rows[at].text))?;
+    let inside = &rows[top + 1..foot];
+    let panel = match inside.first()?.text.trim() {
+        "Select model" => {
+            let options: Vec<PanelOption> = (inside.iter())
+                .filter_map(|row| entry(row.text.trim_end()))
+                .filter(|option| option.numbered)
+                .map(|option| {
+                    // 现在用着的后面打着勾
+                    let label = option.label.trim_end_matches('✔').trim_end().to_string();
+                    PanelOption {
+                        id: (label.split_whitespace().next().unwrap_or_default()).to_lowercase(),
+                        label,
+                        pointed: option.pointed,
+                    }
+                })
+                .collect();
+            Panel {
+                id: "model".into(),
+                options,
+                prev: "up".into(),
+                next: "down".into(),
+                apply,
+            }
+        }
+        "Effort" => Panel {
+            id: "effort".into(),
+            options: slider(inside)?,
+            prev: "left".into(),
+            next: "right".into(),
+            apply,
+        },
+        _ => return None,
+    };
+    let pointed = panel.options.iter().filter(|option| option.pointed).count();
+    (panel.options.len() >= 2 && pointed == 1).then_some((top, panel))
+}
+
+/// 思考深度的滑条：一条线上的 `▲` 指着下一行的哪一档（`low  medium  high  xhigh  max`）。
+fn slider(rows: &[Row]) -> Option<Vec<PanelOption>> {
+    let at = rows.iter().position(|row| row.text.contains('▲'))?;
+    let line: Vec<char> = rows[at].text.chars().collect();
+    let pointer = line.iter().position(|&c| c == '▲')?;
+    // 线到哪一列为止：它右边还写着别的（Ultracode）
+    let until = (pointer..line.len())
+        .take_while(|&col| matches!(line[col], '─' | '▲'))
+        .last()?;
+    let labels: Vec<char> = rows.get(at + 1)?.text.chars().collect();
+    let mut stops: Vec<(String, usize, usize)> = Vec::new();
+    let mut col = 0;
+    while col < labels.len() && col <= until {
+        if labels[col] == ' ' {
+            col += 1;
+            continue;
+        }
+        let from = col;
+        while col < labels.len() && labels[col] != ' ' {
+            col += 1;
+        }
+        stops.push((labels[from..col].iter().collect(), from, col - 1));
+    }
+    // 指着离它最近的那一档
+    let near = (stops.iter().enumerate())
+        .min_by_key(|(_, (_, from, to))| (from + to).abs_diff(pointer * 2))
+        .map(|(index, _)| index)?;
+    Some(
+        (stops.into_iter().enumerate())
+            .map(|(index, (label, ..))| PanelOption {
+                id: label.to_lowercase(),
+                label,
+                pointed: index == near,
+            })
+            .collect(),
+    )
 }
 
 /// 一整行的横线：输入框上下、确认框顶上的边。
@@ -244,6 +532,7 @@ fn ask(prompt: &Prompt) -> AskView {
                 true => option.label.clone(),
                 false => String::new(),
             },
+            hint: String::new(),
         });
     }
     // 框顶上的实线在屏幕上才读得到要做的事；它滚出去了就是没读全，不出记号
@@ -294,6 +583,20 @@ fn mark(prompt: &Prompt) -> String {
         .collect()
 }
 
+/// 几段字的记号。
+fn digest<'a>(parts: impl Iterator<Item = &'a str>) -> String {
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    let digest = hash.finalize();
+    digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +616,72 @@ mod tests {
                 })
                 .collect(),
             ..Screen::default()
+        }
+    }
+
+    #[test]
+    fn 程序的菜单_一列选项指着一个才认_别的样子请人到终端() {
+        let menu = |options: &[&str], foot: &str| {
+            let mut lines = vec!["● 好", "", RULE, "  Pick one", "  Says what it is", ""];
+            lines.extend(options);
+            lines.extend(["", foot]);
+            view(&screen(&lines))
+        };
+        let hint = "  ↑/↓ to navigate · enter to select · esc to cancel";
+        let seen = menu(&["  ❯ First  Does one", "    2nd thing"], hint);
+        assert_eq!(
+            (seen.screen, seen.ask.kind.as_str()),
+            (ScreenKind::Ask, "menu")
+        );
+        assert_eq!(seen.noise, [[0, 1]]);
+        assert_eq!(
+            (seen.ask.title.as_str(), seen.ask.detail.as_str()),
+            ("Pick one", "Says what it is")
+        );
+        let shown: Vec<(&str, &str, &str, bool)> = (seen.ask.choices.iter())
+            .map(|one| {
+                (
+                    one.id.as_str(),
+                    one.label.as_str(),
+                    one.hint.as_str(),
+                    one.selected,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("o1", "First", "Does one", true),
+                ("o2", "2nd thing", "", false),
+                ("cancel", "", "", false),
+            ]
+        );
+        assert!(seen.ask.nav.is_some() && seen.ask.choices[2].key == "esc");
+        // 指针挪了还是同一个提问；选项的字变了是另一个
+        let moved = menu(&["    First  Does one", "  ❯ 2nd thing"], hint);
+        assert_eq!(moved.ask.mark, seen.ask.mark);
+        assert!(moved.ask.choices[1].selected);
+        let other = menu(&["  ❯ First  Does one", "    3rd thing"], hint);
+        assert_ne!(other.ask.mark, seen.ask.mark);
+        // 不能按 Esc 关的没有「取消」
+        let stuck = menu(&["  ❯ First", "    Second"], "  enter to confirm");
+        assert_eq!(stuck.ask.choices.len(), 2);
+
+        // 两个指针、没对齐、只有一项、选项和提示之间还有别的：都不当菜单，请人到终端（能关的给关）
+        for options in [
+            &["  ❯ First", "  ❯ Second"][..],
+            &["  ❯ First", "      Second"],
+            &["  ❯ First"],
+            &["  ❯ First", "    Second", "", "  ● Extra control"],
+        ] {
+            let seen = menu(options, hint);
+            assert_eq!(
+                (seen.screen, seen.ask.kind.as_str(), seen.ask.title.as_str()),
+                (ScreenKind::Terminal, "dialog", "Pick one"),
+                "{options:?}"
+            );
+            assert_eq!(seen.ask.choices.len(), 1);
+            assert_eq!(seen.ask.choices[0].key, "esc");
         }
     }
 

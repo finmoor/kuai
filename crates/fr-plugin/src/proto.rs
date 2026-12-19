@@ -792,11 +792,44 @@ pub struct View {
     /// 画面像是换了对话
     #[serde(default, skip_serializing_if = "is_false")]
     pub rebind: bool,
+    /// 屏幕上开着的选项面板（换模型、思考深度）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel: Option<Panel>,
     /// `terminal` 时写原因
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hint: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extras: Vec<Extra>,
+}
+
+/// 选项面板：一排值、指着其中一个，按 `prev`、`next` 挪。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Panel {
+    /// 换的是哪个选项：`model`、`effort`
+    pub id: String,
+    pub options: Vec<PanelOption>,
+    pub prev: String,
+    pub next: String,
+    /// 让指着的这一项生效（只管这一个会话）按的键。指着不同的项可以不一样
+    pub apply: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PanelOption {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// 指着这一项
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pointed: bool,
+}
+
+/// 选项没有自己的键时怎么选：挪到那一项再按确认。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Nav {
+    pub prev: String,
+    pub next: String,
+    pub confirm: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -859,7 +892,8 @@ pub struct AskView {
     /// 按内容算的记号。没读全的提问不出
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mark: String,
-    /// `approve`、`question`、`plan`、`form`、`trust`
+    /// `approve`、`question`、`plan`、`form`、`trust`、`menu`（程序的菜单：一列选项选一个）、
+    /// `dialog`（别的样子的菜单、对话框：要操作得到终端，选项里至多一个关掉它的）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kind: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -879,6 +913,9 @@ pub struct AskView {
     /// 拒绝时附的话：`after`（拒绝后另发一句）、`no`（不能附）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// 没有 `key` 的选项怎么选
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nav: Option<Nav>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub questions: Value,
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -889,7 +926,7 @@ pub struct AskView {
 pub struct AskChoice {
     /// 这一项是什么意思，和排第几无关
     pub id: String,
-    /// `allow`、`session`、`always`、`deny`、`abort`、`other`
+    /// `allow`、`session`、`always`、`deny`、`abort`、`cancel`（关掉菜单）、`other`
     pub kind: String,
     #[serde(default)]
     pub label: String,
@@ -901,6 +938,9 @@ pub struct AskChoice {
     /// 这一项放开到什么范围
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub scope: String,
+    /// 程序写在这一项后面的说明
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hint: String,
 }
 
 #[cfg(test)]
