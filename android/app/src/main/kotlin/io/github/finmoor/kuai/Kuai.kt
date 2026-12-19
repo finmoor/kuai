@@ -109,7 +109,7 @@ class Kuai : Application() {
         private set
 
     /** 外观：跟随系统、浅色、深色（设置 → 显示），记在设置里。 */
-    val appearance = MutableStateFlow(Appearance.AUTO)
+    val appearance = MutableStateFlow(Appearance.DARK)
 
     /** 设置 → 显示：保持亮屏（查看运行中的会话时） */
     val keepOn = MutableStateFlow(true)
@@ -171,7 +171,7 @@ class Kuai : Application() {
         val ui = getSharedPreferences("ui", MODE_PRIVATE)
         current.value = ui.getString("host", null)
         termFont = ui.getFloat("term_font", TERM_FONT)
-        appearance.value = Appearance.entries.firstOrNull { it.key == ui.getString("appearance", null) } ?: Appearance.AUTO
+        appearance.value = Appearance.entries.firstOrNull { it.key == ui.getString("appearance", null) } ?: Appearance.DARK
         keepOn.value = ui.getBoolean("keep_on", true)
         lockOn.value = ui.getBoolean("lock", false)
         lockAfter.value = ui.getInt("lock_after", LOCK_AFTER).takeIf { it in LOCK_AFTER_CHOICES } ?: LOCK_AFTER
