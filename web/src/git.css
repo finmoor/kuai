@@ -94,11 +94,11 @@
 .sb.kD { background: rgba(248,113,113,.18); color: var(--del); }
 .sb.kU { background: rgba(251,146,60,.2); color: var(--conf); }
 .sb.kR, .sb.kT { background: rgba(96,165,250,.18); color: var(--info); }
-.ccard { flex: none; border: 1px solid var(--line2); border-radius: 16px; background: var(--card); padding: 12px 10px 8px 14px; }
+.ccard { flex: none; border: 1px solid var(--line2); border-radius: 16px; background: var(--card); padding: 12px 12px 8px 14px; }
 .ccard:focus-within { border-color: var(--acc); }
-.ccard textarea { display: block; width: 100%; height: 66px; resize: none; background: none; border: 0; outline: 0; color: var(--fg); font: calc(13.5px * var(--k))/1.5 var(--ui); padding: 0 4px 0 0; }
+.ccard textarea { display: block; flex: 1; min-width: 0; width: 100%; height: 68px; resize: none; background: none; border: 0; outline: 0; color: var(--fg); font: calc(14px * var(--k))/1.5 var(--ui); padding: 0 4px 0 0; }
 .ccard textarea::placeholder { color: var(--dim); }
-.chint { display: flex; gap: 8px; height: 18px; font-size: calc(12px * var(--k)); color: var(--mute); padding-right: 4px; }
+.chint { display: flex; align-items: center; gap: 8px; height: 16px; font-size: calc(12px * var(--k)); color: var(--mute); padding: 0 4px; }
 .chint span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chint b { font: calc(12px * var(--k)) var(--mono); font-weight: 400; color: var(--dim); }
 .chint b.warn { color: var(--warn); } .chint b.bad { color: var(--del); }
@@ -125,6 +125,26 @@
 .cbtn.off { opacity: .45; }
 .cbtn button:disabled { cursor: default; }
 .cbtn .pop { color: var(--fg); }
+/* 提交框（同电脑版 render_commit_box）：卡片外是状态行和提醒；窗口窄、矮时收成一行 */
+.cbox { flex: none; display: flex; flex-direction: column; gap: 6px; }
+.ctop { display: flex; align-items: flex-start; }
+.ctop .ib { width: 22px; height: 22px; }
+.ctop .ib svg { width: 13px; height: 13px; }
+.cline { display: flex; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.cline textarea { flex: 1; min-width: 0; height: 32px; resize: none; padding: 6px 10px; border: 1px solid var(--line2); border-radius: 8px; background: var(--card); color: var(--fg); font: calc(13px * var(--k))/1.4 var(--ui); outline: 0; }
+.cline textarea:focus { border-color: var(--acc); }
+.cline textarea::placeholder { color: var(--dim); }
+.cline .cbtn { margin-left: 0; }
+.cline .cbtn > button { height: 28px; padding: 0 12px; }
+.cline .ib svg { width: 14px; height: 14px; }
+.cbtn > button { display: inline-flex; align-items: center; gap: 6px; }
+.cbtn .spin { display: inline-block; width: 12px; height: 12px; border-color: rgba(255,255,255,.35); border-top-color: #fff; }
+.cwarn { display: flex; align-items: flex-start; gap: 6px; padding: 8px; border-radius: 6px; border: 1px solid rgba(251,191,36,.45); background: rgba(251,191,36,.08); font-size: calc(12px * var(--k)); }
+.cwarn > svg { width: 14px; height: 14px; color: var(--warn); flex: none; margin-top: 1px; }
+.cwarn > div { flex: 1; min-width: 0; }
+.cwarn p { margin: 0; color: var(--fg); line-height: 1.45; }
+.cwarn-b { display: flex; align-items: center; gap: 8px; margin-top: 6px; color: var(--mute); }
+.cwarn-b .btn { height: 22px; padding: 0 8px; border-radius: 6px; font-size: calc(12px * var(--k)); }
 
 /* ---------- 改动 ---------- */
 .dcard { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; }
@@ -308,7 +328,7 @@ input.field.mono { font-family: var(--mono); }
   .gfr .ib.dots { display: none; }
   .gfr:hover .pm { display: inline; }
   .gs { height: 36px; font-size: calc(13px * var(--k)); }
-  .ccard textarea { font-size: calc(16px * var(--k)); }
+  .ccard textarea, .cline textarea { font-size: calc(16px * var(--k)); }
   .dview { font-size: calc(11.5px * var(--k)); line-height: 19px; }
   .l .n { width: 32px; } .l .s { width: 18px; }
   .hk { padding-left: 8px; }
