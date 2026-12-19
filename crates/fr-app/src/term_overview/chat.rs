@@ -49,6 +49,8 @@ impl TermOverview {
     pub(super) fn toggle_talk(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
         let chat = !self.shows_talk(row, cx);
         self.talk_show.insert(row.id.clone(), chat);
+        // 马上照新选的建、撤对话页（不等下一次列表变化）
+        self.sync(window, cx);
         match chat {
             true => self.chat_focus = true,
             false => {

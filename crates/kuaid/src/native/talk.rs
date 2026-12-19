@@ -203,6 +203,24 @@ pub struct Talk {
     core: Mutex<Core>,
 }
 
+/// 记录里写的模型（`claude-fable-5-2`）是清单里的哪一个（`claude-fable-5-2[1m]`、`sonnet`）：对话页照
+/// 清单里的编号认现在的模型、列它的思考深度。对不上的照原样。
+pub(super) fn listed_model(caps: &fr_core::agent::Caps, model: &str) -> String {
+    if model.is_empty() || caps.model(model).is_some() {
+        return model.to_string();
+    }
+    let lower = model.to_lowercase();
+    let parts: Vec<&str> = lower.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    // 清单里的编号多一个方括号里的后缀，或者是记录里那个名字中的一段
+    let longer = (caps.models.iter()).find(|one| {
+        (one.id.to_lowercase().strip_prefix(&lower)).is_some_and(|rest| rest.starts_with('['))
+    });
+    let alias = || (caps.models.iter()).find(|one| parts.contains(&one.id.to_lowercase().as_str()));
+    longer
+        .or_else(alias)
+        .map_or(model.to_string(), |one| one.id.clone())
+}
+
 fn events_chunk(request: u64, events: &[Event]) -> Response {
     Response {
         id: request,
@@ -915,7 +933,10 @@ impl Talk {
             error: core.trouble.clone(),
             title: core.info.title.clone().unwrap_or_default(),
             cwd: (core.info.cwd.clone()).unwrap_or_else(|| core.state.info.cwd.clone()),
-            model: (picked_model.or_else(|| core.info.model.clone())).unwrap_or_default(),
+            model: listed_model(
+                &core.state.caps,
+                &(picked_model.or_else(|| core.info.model.clone())).unwrap_or_default(),
+            ),
             effort: (shown.and_then(|status| status.effort.clone()))
                 .or_else(|| core.picked_effort.clone())
                 .or_else(|| core.info.effort.clone())
@@ -977,6 +998,8 @@ impl Talk {
             model.tiers.clear();
         }
         self.core().emit(vec![Event::Caps(Box::new(caps))]);
+        // 记录里写的模型照新来的清单再对一遍
+        self.sync();
     }
 
     pub fn unwatch(&self, conn: u64, request: Option<u64>) {
