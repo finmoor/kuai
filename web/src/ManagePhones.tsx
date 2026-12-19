@@ -45,6 +45,7 @@ interface PhoneRow {
   hosts: { name: string; jump: boolean }[];
 }
 
+/** 设置里的「手机」页（同电脑版设置页的 `phones`）。 */
 export function PhonesSection() {
   void tick.value;
   const live = link.value.phase === "live";
@@ -132,7 +133,7 @@ export function PhonesSection() {
   return (
     <div class="pg mpg mphones">
       <h2>
-        {narrow.value && <Back to="/manage" />}
+        {narrow.value && <Back to="/settings" />}
         {t("手机")}
       </h2>
       <div class="ph-head">

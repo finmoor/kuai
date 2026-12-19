@@ -10,7 +10,6 @@ import { ProgramsSection } from "./ManagePrograms";
 import { DaemonSection } from "./ManageDaemon";
 import { ConnSection } from "./ManageConn";
 import { WebSection } from "./ManageWeb";
-import { PhonesSection } from "./ManagePhones";
 import { termMenu } from "./termMenu";
 import { Back } from "./Head";
 import { Icon } from "./icons";
@@ -22,7 +21,7 @@ import "./manage.css";
 
 export type ManageRoute = Extract<Route, { page: "manage" }>;
 
-/** 左栏各节（图标、先后同电脑版 manager.rs `render_side`；「手机」是网页的：电脑版在设置里）。 */
+/** 左栏各节（图标、先后同电脑版 manager.rs `render_side`）。「手机」同电脑版在设置里。 */
 const SECTIONS: { key: ManageSection; icon: string; text: () => string; when?: () => boolean; count?: () => number | undefined }[] = [
   { key: "repos", icon: "folderGit", text: () => t("仓库|列表"), count: () => countOf((host) => (JSON.parse(host.repos_page("")) as { total: number }).total) },
   { key: "presets", icon: "play", text: () => t("预设|列表"), count: () => countOf((host) => (JSON.parse(host.presets_page()) as { rows: unknown[] }).rows.length) },
@@ -30,7 +29,6 @@ const SECTIONS: { key: ManageSection; icon: string; text: () => string; when?: (
   // 经由转接看的这台：它在上一台名单里的连接设置（登录的这台没有）
   { key: "conn", icon: "plug", text: () => t("连接"), when: () => Boolean(via) },
   { key: "daemon", icon: "cpu", text: () => t("常驻进程") },
-  { key: "phones", icon: "phone", text: () => t("手机"), when: () => can("pair") },
   { key: "web", icon: "globe", text: () => t("网页"), when: () => can("web") },
 ];
 
@@ -105,8 +103,6 @@ export function ManagePage(props: { at: ManageRoute }) {
       return <ConnSection />;
     case "daemon":
       return <DaemonSection />;
-    case "phones":
-      return <PhonesSection />;
     case "web":
       return <WebSection />;
     default: {

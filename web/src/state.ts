@@ -5,7 +5,8 @@ import init, { Host, ask_view, set_lang } from "./core/fr_web";
 import wasmUrl from "./core/fr_web_bg.wasm?url";
 import { whoami, type Guest, type Me } from "./api";
 import { Conn, Disconnected, relang, type Ask } from "./conn";
-import { lang, t, tf } from "./i18n";
+import { lang, t, tf, tk } from "./i18n";
+import { termPrefs } from "./termPrefs";
 import { confirm, input } from "./ui";
 
 // ---------- 看的是哪台主机 ----------
@@ -76,9 +77,9 @@ async function asked(conn: Conn, ask: Ask, who?: AskWho): Promise<void> {
   const host = !ask.server
     ? ""
     : who
-      ? tf(ask.server === who.target ? "主机：{name}" : "跳板机：{name}", { name: who.names.get(ask.server) ?? ask.server })
+      ? tf(ask.server === who.target ? tk("主机：{name}") : tk("跳板机：{name}"), { name: who.names.get(ask.server) ?? ask.server })
       : sshHost
-      ? tf(!sshTarget || sshTarget === sshHost.id ? "主机：{name}" : "跳板机：{name}", { name: sshHost.name })
+      ? tf(!sshTarget || sshTarget === sshHost.id ? tk("主机：{name}") : tk("跳板机：{name}"), { name: sshHost.name })
       : ask.server === target
         ? tf("主机：{name}", { name: viaName() })
         : tf("跳板机：{name}", { name: servers.value.find((server) => server.id === ask.server)?.name ?? ask.server });
@@ -317,11 +318,31 @@ export function termSize(): { cols: number; rows: number } {
 }
 
 const SEEN = keyed("kuai.seen");
+/** 最后一次还在收这台列表的时刻：重开、重连以后标出离开期间有更新的（同电脑版 `term_memory` 的 until） */
+const UNTIL = keyed("kuai.until");
 
 function bump(): void {
   tick.value += 1;
   const seen = host?.seen();
   if (seen) localStorage.setItem(SEEN, seen);
+}
+
+/** 还连着：记下此刻（主机没推东西时也每 15 秒记一次）。 */
+function stillHere(): void {
+  if (host && link.value.phase === "live") localStorage.setItem(UNTIL, String(Date.now()));
+}
+window.setInterval(stillHere, 15_000);
+
+/** 离开期间有新输出、还没看过的有几个。 */
+export const awayCount = computed<number>(() => {
+  void tick.value;
+  return host?.away_count() ?? 0;
+});
+
+/** 「全部标为已看」。 */
+export function clearAway(): void {
+  host?.clear_away();
+  bump();
 }
 
 /** 按仓库分好组的会话。 */
@@ -525,12 +546,15 @@ async function connect(attempt: number, redial = false): Promise<void> {
     }
     hello = shook;
     host = new Host(localStorage.getItem(SEEN) ?? undefined, shook.os, shook.machine, shook.root);
+    const until = Number(localStorage.getItem(UNTIL));
+    if (until > 0) host.came_back(until, termPrefs.value.away);
     conn = next;
     const topics = ["state", "sessions", "archives", "tasks"];
     const feed = next.stream("events.subscribe", { topics }, (head) => {
       try {
         host?.event(JSON.stringify(head.result));
         bump();
+        stillHere();
       } catch (err) {
         console.error("events", err);
       }
@@ -695,8 +719,8 @@ export type Route =
 /** Git 页的几种主区：本地修改、所有提交、比较、文件历史、逐行追溯、找回提交、子仓库、工作树 */
 export type GitView = "changes" | "log" | "compare" | "file" | "blame" | "merge" | "recover" | "curate" | "subrepos" | "worktrees";
 
-export type ManageSection = "repos" | "presets" | "programs" | "conn" | "daemon" | "phones" | "web";
-const MANAGE_SECTIONS: ManageSection[] = ["repos", "presets", "programs", "conn", "daemon", "phones", "web"];
+export type ManageSection = "repos" | "presets" | "programs" | "conn" | "daemon" | "web";
+const MANAGE_SECTIONS: ManageSection[] = ["repos", "presets", "programs", "conn", "daemon", "web"];
 
 export type SshView = "hosts" | "new" | "edit" | "forwards" | "snippets" | "keys" | "term" | "files";
 
@@ -754,7 +778,8 @@ export function parse(address: string): Route {
       // `/files/<仓库>/<文件的路径>`
       return { page: "files", repo: parts[1], path: parts.slice(2).join("/") || undefined };
     case "manage":
-      // `/manage/<一节>`，`/manage/repos/<仓库>` 是它的工作树设置
+      // `/manage/<一节>`，`/manage/repos/<仓库>` 是它的工作树设置；手机改在设置里了
+      if (parts[1] === "phones") return { page: "settings", section: "phones" };
       return {
         page: "manage",
         section: MANAGE_SECTIONS.find((one) => one === parts[1]),

@@ -40,6 +40,11 @@ export function t(text: string): string {
   return text.split("|")[0];
 }
 
+/** 先写在表里、显示时才 `t` 的句子：原样返回，只是让英文表插件收进来（vite.config.ts）。 */
+export function tk(text: string): string {
+  return text;
+}
+
 /** 带 `{名字}` 的一句。英文里 `{n|file|files}` 照 `n` 是不是 1 选一个。 */
 export function tf(text: string, args: Record<string, string | number>): string {
   return t(text).replace(/\{(\w+)(?:\|([^|}]*)\|([^}]*))?\}/g, (whole, name: string, one?: string, many?: string) => {

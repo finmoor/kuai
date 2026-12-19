@@ -6,12 +6,13 @@ import { useState } from "preact/hooks";
 import { logout, rename, type Me } from "./api";
 import { auto_fetch_choices, auto_fetch_label, core_version } from "./core/fr_web";
 import { Icon } from "./icons";
-import { lang, langChoice, setLangChoice, t, tf } from "./i18n";
+import { lang, langChoice, setLangChoice, t, tf, tk } from "./i18n";
 import { autoFetchMinutes, setAutoFetch } from "./gitFetch";
 import { canNotify, notifying, setNotifying } from "./notify";
-import { go, handshake, narrow, route } from "./state";
+import { PhonesSection } from "./ManagePhones";
+import { can, go, handshake, narrow, route } from "./state";
 import { CURSORS, LINE_HEIGHTS, SCROLLBACKS, SIZE, TERM_DEFAULTS, setTermPrefs, termPrefs, type TermCursor } from "./termPrefs";
-import { setTheme, theme, type Theme } from "./theme";
+import { CHAT_SIZES, fontChoices, look, setLook, setTheme, theme, UI_SIZE, UI_SIZES, type Theme } from "./theme";
 import { Back } from "./Head";
 import { clock, fail, Switch } from "./ui";
 
@@ -37,6 +38,8 @@ interface Item {
   label: string;
   note?: string;
   control: () => ComponentChildren;
+  /** 占满一行、没有名字（外观页的预览） */
+  full?: boolean;
 }
 interface Group {
   title: string;
@@ -48,6 +51,8 @@ interface Page {
   /** 左栏这一页的图标（同电脑版 settings_page.rs） */
   icon: string;
   groups: Group[];
+  /** 整页自己画（快捷键、手机）：搜索时不列 */
+  custom?: () => ComponentChildren;
 }
 
 /** 左栏点了哪一组（这一页里的；点页名时清掉）、收起了哪几页 */
@@ -112,17 +117,51 @@ function pages(me: Me): Page[] {
           title: t("主题"),
           items: [
             {
-              label: t("主题"),
+              label: t("颜色模式"),
               control: () => (
-                <span class="seg">
+                <select class="field sm" value={theme.value} onChange={(event) => setTheme(event.currentTarget.value as Theme)}>
                   {themes.map(([id, label]) => (
-                    <button key={id} class={theme.value === id ? "on" : ""} onClick={() => setTheme(id)}>
+                    <option key={id} value={id}>
                       {label}
-                    </button>
+                    </option>
                   ))}
-                </span>
+                </select>
               ),
             },
+          ],
+        },
+        {
+          title: t("界面"),
+          items: [
+            { label: t("字体"), control: () => <FontPick value={look.value.uiFont} first={t("默认")} onPick={(uiFont) => setLook({ uiFont })} /> },
+            {
+              label: t("字号"),
+              control: () => (
+                <select class="field sm" value={String(look.value.uiSize)} onChange={(event) => setLook({ uiSize: Number(event.currentTarget.value) || UI_SIZE })}>
+                  {UI_SIZES.map((size) => (
+                    <option key={size} value={String(size)}>{`${size} px`}</option>
+                  ))}
+                </select>
+              ),
+            },
+          ],
+        },
+        {
+          title: t("对话视图"),
+          items: [
+            { label: t("字体"), control: () => <FontPick value={look.value.chatFont} first={t("跟随界面")} onPick={(chatFont) => setLook({ chatFont })} /> },
+            {
+              label: t("字号"),
+              control: () => (
+                <select class="field sm" value={String(look.value.chatSize)} onChange={(event) => setLook({ chatSize: Number(event.currentTarget.value) })}>
+                  <option value="0">{t("跟随界面")}</option>
+                  {CHAT_SIZES.map((size) => (
+                    <option key={size} value={String(size)}>{`${size} px`}</option>
+                  ))}
+                </select>
+              ),
+            },
+            { label: "", full: true, control: () => <FontPreview /> },
           ],
         },
       ],
@@ -179,7 +218,7 @@ function pages(me: Me): Page[] {
                 <select class="field sm" value={String(termPrefs.value.scrollback)} onChange={(event) => setTermPrefs({ scrollback: Number(event.currentTarget.value) })}>
                   {SCROLLBACKS.map((one) => (
                     <option key={one} value={String(one)}>
-                      {tf(one === TERM_DEFAULTS.scrollback ? "{n} 行（默认）" : "{n} 行", { n: one.toLocaleString("en-US") })}
+                      {tf(one === TERM_DEFAULTS.scrollback ? tk("{n} 行（默认）") : tk("{n} 行"), { n: one.toLocaleString("en-US") })}
                     </option>
                   ))}
                 </select>
@@ -219,10 +258,26 @@ function pages(me: Me): Page[] {
                 />
               ),
             },
+            {
+              label: t("标出离开期间有新输出的终端"),
+              note: t("重新打开页面或重连主机后，在会话页标记有新输出的 AI 终端。"),
+              control: () => <Switch on={termPrefs.value.away} onChange={(on) => setTermPrefs({ away: on })} />,
+            },
+          ],
+        },
+        {
+          title: t("终端列表"),
+          items: [
+            {
+              label: t("显示最后一行输出"),
+              note: t("在会话页的终端名称下显示。同屏显示的终端将减少。"),
+              control: () => <Switch on={termPrefs.value.lastLine} onChange={(on) => setTermPrefs({ lastLine: on })} />,
+            },
           ],
         },
       ],
     },
+    ...(can("pair") ? [{ key: "phones", icon: "phone", title: t("手机"), groups: [], custom: () => <PhonesSection /> }] : []),
     {
       key: "browser",
       icon: "globe",
@@ -269,11 +324,63 @@ function pages(me: Me): Page[] {
           items: [
             { label: "Kuai", control: () => <span class="v">{core_version()}</span> },
             { label: "kuaid", control: () => <span class="v">{shook ? `${shook.version} · ${shook.os}` : me.version}</span> },
+            { label: t("更新记录"), control: () => <OpenLink url={`${REPO}/blob/main/CHANGELOG.md`} /> },
+            {
+              label: t("报告问题"),
+              note: t("在 GitHub 新建 Issue。安全问题请通过仓库 Security 页的「Report a vulnerability」私下报告，勿公开提 Issue。"),
+              control: () => <OpenLink url={`${REPO}/issues/new`} />,
+            },
+            { label: t("源代码"), note: REPO.replace("https://", ""), control: () => <OpenLink url={REPO} /> },
+            {
+              label: t("许可证"),
+              note: t("按 GNU GPL 3.0 或更高版本发布，可自由使用、修改和再分发，不提供任何担保。"),
+              control: () => <OpenLink url={`${REPO}/blob/main/LICENSE`} />,
+            },
           ],
         },
       ],
     },
   ];
+}
+
+/** 选字体：每一项用它自己的字体显示；存着的这台电脑上没有的照样列出来（同电脑版 `text_font`）。 */
+function FontPick(props: { value: string; first: string; onPick: (name: string) => void }) {
+  const names = fontChoices();
+  const all = props.value && !names.includes(props.value) ? [props.value, ...names] : names;
+  return (
+    <select class="field sm" value={props.value} style={props.value ? { fontFamily: `"${props.value}"` } : undefined} onChange={(event) => props.onPick(event.currentTarget.value)}>
+      <option value="">{props.first}</option>
+      {all.map((name) => (
+        <option key={name} value={name} style={{ fontFamily: `"${name}"` }}>
+          {name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+/** 外观页底下的预览：界面一行、对话视图一行，按现在的字体和字号画（同电脑版 `font_preview`）。 */
+function FontPreview() {
+  return (
+    <div class="st-prev">
+      <span class="st-prev-n">{t("终端的字体、字号在「终端」页设置。")}</span>
+      <div class="st-prev-b">
+        <span class="st-prev-ui">{t("会话 · Git · 文件")}</span>
+        <span class="st-prev-chat">{t("已修复 3 处问题，测试全部通过。")}</span>
+      </div>
+    </div>
+  );
+}
+
+/** 公开仓库（同电脑版 update::repo_url） */
+const REPO = "https://github.com/finmoor/kuai";
+
+function OpenLink(props: { url: string }) {
+  return (
+    <a class="btn" href={props.url} target="_blank" rel="noreferrer">
+      {t("打开")}
+    </a>
+  );
 }
 
 function TermSize() {
@@ -416,6 +523,8 @@ export function SettingsPage(props: { me: Me }) {
   const all = pages(props.me);
   const needle = query.value.trim().toLowerCase();
   const shown = needle ? all.map((page) => ({ page, groups: matched(page, needle) })).filter((one) => one.groups.length > 0) : [{ page: current(all), groups: current(all).groups }];
+  const whole = !needle ? current(all).custom : undefined;
+  if (whole) return <>{whole()}</>;
   return (
     <div class="setpg">
       {/* 同电脑版设置页的空结果：一句标题、一句说明 */}
@@ -438,15 +547,21 @@ export function SettingsPage(props: { me: Me }) {
               <div key={group.title} class="st-grp" id={`set-${page.key}-${group.title}`}>
                 {group.title !== page.title && <h5>{group.title}</h5>}
                 <div class="st-box">
-                  {group.items.map((item) => (
-                    <div key={item.label} class="st-it">
-                      <div class="tx">
-                        {item.label}
-                        {item.note && <span>{item.note}</span>}
+                  {group.items.map((item) =>
+                    item.full ? (
+                      <div key="full" class="st-it">
+                        {item.control()}
                       </div>
-                      {item.control()}
-                    </div>
-                  ))}
+                    ) : (
+                      <div key={item.label} class="st-it">
+                        <div class="tx">
+                          {item.label}
+                          {item.note && <span>{item.note}</span>}
+                        </div>
+                        {item.control()}
+                      </div>
+                    ),
+                  )}
                 </div>
               </div>
             ))}

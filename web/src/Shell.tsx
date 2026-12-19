@@ -16,7 +16,7 @@ import { RepoTabs } from "./RepoTabs";
 import { goneTo, pickSession, rememberSession, renaming } from "./sessionMenu";
 import { inSplit, SessionSplit, splitKey, syncSplit } from "./sessionSplit";
 import { SessionDetails } from "./SessionDetails";
-import { SessionList, sideOrder } from "./SideList";
+import { AwayBar, SessionList, sideOrder } from "./SideList";
 import { gitUrl, nameOf, pathOf } from "./gitState";
 import { activeOf, filesUrl } from "./filesState";
 import { SettingsPage, SettingsSide } from "./Settings";
@@ -485,6 +485,7 @@ function Side(props: { at: Route }) {
           </button>
         )}
       </div>
+      <AwayBar />
       <div class="sbody slist">
         <SessionList at={at} />
       </div>

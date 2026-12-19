@@ -1,6 +1,6 @@
 /* 仓库标签行（同电脑版 fr-app/src/workspace/repo_tabs.rs：高 38，标签高 28、最宽 220、间隔 3） */
 .rtb { height: 38px; flex: none; display: flex; align-items: center; padding: 0 6px 0 8px; background: var(--side); border-bottom: 1px solid var(--line); min-width: 0; }
-.rtb-ws { flex: none; max-width: 220px; height: 28px; padding: 0 7px; border-radius: 8px; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; }
+.rtb-ws { flex: none; max-width: 220px; height: 28px; padding: 0 7px; border-radius: 8px; display: inline-flex; align-items: center; gap: 8px; font-size: calc(13px * var(--k)); font-weight: 500; }
 .rtb-ws:hover { background: var(--hover); }
 .rtb-ws .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rtb-ws .cv { width: 12px; height: 12px; color: var(--mute); flex: none; }
@@ -11,7 +11,7 @@
 .rtb-wsi.whue4 { color: #e8833a; background: rgba(232,131,58,.14); } .rtb-wsi.whue5 { color: #e05d8a; background: rgba(224,93,138,.14); }
 .rtb-sep { flex: none; width: 1px; height: 18px; margin: 0 6px 0 5px; background: var(--line); }
 .rtb-strip { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 3px; overflow: hidden; }
-.rtb-tab { position: relative; flex: none; max-width: 220px; height: 28px; padding: 0 9px 0 8px; display: flex; align-items: center; gap: 7px; border-radius: 8px; font-size: 13px; color: var(--mute); cursor: pointer; user-select: none; }
+.rtb-tab { position: relative; flex: none; max-width: 220px; height: 28px; padding: 0 9px 0 8px; display: flex; align-items: center; gap: 7px; border-radius: 8px; font-size: calc(13px * var(--k)); color: var(--mute); cursor: pointer; user-select: none; }
 .rtb-tab.has-subs { padding-right: 3px; }
 .rtb-tab:hover { background: var(--hover); color: var(--fg); }
 .rtb-tab.on { background: var(--seg-on); color: var(--fg); box-shadow: 0 1px 2px rgba(0,0,0,.28), 0 0 0 1px var(--line2); }
@@ -31,7 +31,7 @@
 /* 拖着排：放下的位置 */
 .rtb-tab.before::before, .rtb-tab.after::after { content: ""; position: absolute; top: 4px; bottom: 4px; width: 2px; border-radius: 1px; background: var(--acc); }
 .rtb-tab.before::before { left: -2.5px; } .rtb-tab.after::after { right: -2.5px; }
-.rtb-more { flex: none; width: 48px; margin-left: 6px; height: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; gap: 3px; font-size: 12.5px; color: var(--mute); }
+.rtb-more { flex: none; width: 48px; margin-left: 6px; height: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; gap: 3px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .rtb-more:hover { background: var(--hover); color: var(--fg); }
 .rtb-more svg { width: 12px; height: 12px; }
 .rtb-add { flex: none; margin-left: 4px; width: 28px; height: 28px; border-radius: 7px; display: inline-grid; place-items: center; color: var(--mute); }

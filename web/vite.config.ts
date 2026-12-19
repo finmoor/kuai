@@ -5,7 +5,7 @@ import path from "node:path";
 
 const root = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
 
-/** 源码里 `t("…")`、`tf("…")` 用到的句子。 */
+/** 源码里 `t("…")`、`tf("…")`、`tk("…")` 用到的句子。 */
 function used(dir: string, found = new Set<string>()): Set<string> {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -15,7 +15,7 @@ function used(dir: string, found = new Set<string>()): Set<string> {
     }
     if (!/\.tsx?$/.test(entry.name)) continue;
     const text = fs.readFileSync(full, "utf8");
-    for (const hit of text.matchAll(/\btf?\(\s*"((?:[^"\\]|\\.)*)"/g)) {
+    for (const hit of text.matchAll(/\b(?:tf?|tk)\(\s*"((?:[^"\\]|\\.)*)"/g)) {
       found.add(JSON.parse(`"${hit[1]}"`));
     }
   }

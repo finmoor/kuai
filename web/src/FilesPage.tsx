@@ -59,7 +59,7 @@ import { lastRepo, NoRepo, rememberRepo } from "./RepoTabs";
 import { fileHistoryUrl } from "./gitHistory";
 import { fileIconOf, Icon } from "./icons";
 import { DetailsButton, DetailsCard } from "./RepoDetails";
-import { t, tf } from "./i18n";
+import { t, tf, tk } from "./i18n";
 import { markdownFile } from "./md";
 import { generation, go, link, narrow, type Route } from "./state";
 import { menu, type MenuEntry } from "./ui";
@@ -297,7 +297,7 @@ function Transfers() {
           <div key={one.id} class="xfer">
             <div class="r">
               <Icon name={one.up ? "ul" : "dl"} />
-              <b>{tf(one.up ? "正在上传 {name}" : "正在下载 {name}", { name: one.name })}</b>
+              <b>{tf(one.up ? tk("正在上传 {name}") : tk("正在下载 {name}"), { name: one.name })}</b>
               <span class="sp" />
               <span class="pc">{one.total > 1 ? `${one.at} / ${one.total} · ` : ""}{pct}%</span>
               <button class="ib" title={t("取消")} onClick={one.cancel}>

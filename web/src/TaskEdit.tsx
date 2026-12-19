@@ -4,7 +4,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon } from "./icons";
-import { t, tf } from "./i18n";
+import { t, tf, tk } from "./i18n";
 import { PresetIcon, type IconView } from "./ManagePresets";
 import { call, can, connection, core, generation, go, tasks, tick, type Call, type Tool } from "./state";
 import { attempt, autofocus, Dialog, fail, menu, reason, type MenuEntry, type MenuSize } from "./ui";
@@ -99,9 +99,9 @@ type ListIn = { state: "loading" } | { state: "failed"; err: string } | { state:
 const SEARCH_FROM = 12;
 /** 表达式那里给的几个例子（同电脑版 `examples`） */
 const EXAMPLES: [string, string][] = [
-  ["每 30 分钟", "*/30 * * * *"],
-  ["工作日 09:00、18:00", "0 9,18 * * 1-5"],
-  ["每月 1 日 03:00", "0 3 1 * *"],
+  [tk("每 30 分钟"), "*/30 * * * *"],
+  [tk("工作日 09:00、18:00"), "0 9,18 * * 1-5"],
+  [tk("每月 1 日 03:00"), "0 3 1 * *"],
 ];
 
 /** `id` 空着是新建；`from` 是「设为定时任务…」的会话（带入仓库 `repo`、预设）；`copy` 是「复制为新任务…」的任务。

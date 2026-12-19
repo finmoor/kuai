@@ -4,6 +4,9 @@
 //! 「看过」是这台手机自己的：在手机上打开过才算。第一次拿到一台的列表（没记过）时已经停着的都算看过，
 //! 只提醒之后停下来的。
 //!
+//! 离开期间（同电脑版 `TermBoard::came_back`）：界面记下最后一次还在收这台列表的时刻，重开、重连后交给
+//! [`Board::came_back`]；头一次拿到列表时，那以后干过活的 AI 会话标成「离开期间有更新」，看过就去掉。
+//!
 //! 待查看的会话另列一份（[`Board::waiting_rows`]），各台合起来是首页的「待查看」和通知。
 
 use std::collections::{HashMap, HashSet};
@@ -291,6 +294,10 @@ pub struct Board {
     machine: String,
     /// 看过的有变化，要存
     dirty: bool,
+    /// 离开前最后一次还在收列表的时刻、要不要标出来：头一次拿到列表时用掉
+    back: Option<(u64, bool)>,
+    /// 离开期间有更新、还没看过的会话
+    away: HashSet<String>,
 }
 
 pub fn now_ms() -> u64 {
@@ -397,6 +404,7 @@ impl Board {
         let before = self.seen.len();
         self.seen.retain(|id, _| ids.contains(id.as_str()));
         self.dirty |= self.seen.len() != before;
+        self.away.retain(|id| ids.contains(id.as_str()));
         if self.fresh {
             self.fresh = false;
             self.dirty = true;
@@ -411,6 +419,61 @@ impl Board {
                 }
             }
         }
+        if let Some((until, mark)) = self.back.take() {
+            self.mark_away(until, mark, now, stamp);
+        }
+    }
+
+    /// 重开页面、重连以后：`until` 是离开前最后一次还在收列表的时刻（1970 年以来的毫秒），`mark` 是设置里
+    /// 要不要标出来。头一次拿到列表时用（[`Self::set_sessions`]）。
+    pub fn came_back(&mut self, until: u64, mark: bool) {
+        self.back = Some((until, mark));
+    }
+
+    /// 离开期间干过活的 AI 会话标出来（设置里关了的、别的会话停下了的算看过）；离开期间没动过的照旧。
+    fn mark_away(&mut self, until: u64, mark: bool, now: Instant, stamp: u64) {
+        for item in &self.listed {
+            let id = &item.info.term;
+            let kind = kind_of_info(&item.info);
+            let Some(at) = item.active_at(kind) else {
+                continue;
+            };
+            // 离开期间没动过，或者别处（另一个标签页）已经看过
+            if at <= until || self.seen.get(id).is_some_and(|seen| *seen >= at) {
+                continue;
+            }
+            let stopped = item
+                .active(kind)
+                .is_some_and(|at| now.saturating_duration_since(at) >= session_state::QUIET);
+            if mark && matches!(kind, Kind::Agent(_)) {
+                self.away.insert(id.clone());
+            } else if stopped {
+                self.seen.insert(id.clone(), stamp);
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// 列表里离开期间有更新、还没看过的有几个（主机没连着时不算）。
+    pub fn away_count(&self, online: bool) -> u32 {
+        match online {
+            true => self.away_ids().len() as u32,
+            false => 0,
+        }
+    }
+
+    /// 「全部标为已看」：列表里离开期间有更新的都算看过（定时任务的不动）。
+    pub fn clear_away(&mut self) {
+        for id in self.away_ids() {
+            self.see(&id);
+        }
+    }
+
+    fn away_ids(&self) -> Vec<String> {
+        (self.shown())
+            .filter(|item| self.away.contains(&item.info.term))
+            .map(|item| item.info.term.clone())
+            .collect()
     }
 
     pub fn set_store(&mut self, store: Store) {
@@ -489,6 +552,7 @@ impl Board {
     /// 在手机上、浏览器里看了这个会话（要存：不然刷新以后又成了没看过）。
     pub fn see(&mut self, id: &str) {
         self.seen.insert(id.to_string(), now_ms());
+        self.away.remove(id);
         self.dirty = true;
     }
 
@@ -731,7 +795,8 @@ impl Board {
         use fr_core::agent::{AskKind, Status};
         let info = &item.info;
         let (online, alive) = (look.online, info.alive);
-        let wants_look = online && look.state == TermState::Waiting;
+        let away = online && self.away.contains(&info.term);
+        let wants_look = online && (look.state == TermState::Waiting || away);
         let agent = info.agent.as_ref();
         let failed = agent.is_some_and(|brief| brief.status == Status::Failed);
         let trouble = session_state::trouble(agent)
@@ -832,9 +897,10 @@ impl Board {
         };
         // 提示：名字 · 组 · 状态，在跑的程序，状态的说明，休眠的原因，起过名字
         let (place, key) = self.place(split_key(&info.key).0, &[]);
-        let state_words = match needs {
-            true => text.clone(),
-            false => session_state::words(look),
+        let state_words = match (needs, away) {
+            (true, _) => text.clone(),
+            (false, true) => tr("离开期间有更新").to_string(),
+            (false, false) => session_state::words(look),
         };
         let mut tip = vec![tf!(
             "{name} · {repo} · {state}",
@@ -842,7 +908,12 @@ impl Board {
             repo = self.name_of(place, &key),
             state = state_words
         )];
-        let slept_line = slept.as_ref().filter(|_| online && agent.is_none());
+        if away {
+            tip.push(tr("选中终端即清除标记。").to_string());
+        }
+        let slept_line = slept
+            .as_ref()
+            .filter(|_| online && agent.is_none() && !away);
         let programs = (info.programs.as_ref()).filter(|names| {
             slept_line.is_none() && agent.is_none() && alive && online && !names.is_empty()
         });
@@ -1264,6 +1335,59 @@ mod tests {
             repos: list.iter().map(|repo| repo.to_string()).collect(),
             ..Store::default()
         }
+    }
+
+    #[test]
+    fn 离开期间干过活的_ai_会话标出来_看过就去掉() {
+        let ai = |term: &str, work_ms: u64| TermInfo {
+            programs: Some(vec!["claude".into()]),
+            work_ms: Some(work_ms),
+            idle_ms: Some(work_ms),
+            ..session(term, "/work/a")
+        };
+        let shell = TermInfo {
+            idle_ms: Some(1_000),
+            ..session("sh", "/work/a")
+        };
+        let mut board = Board::new(Some(HashMap::new()), false);
+        // 一分钟前离开：t1 10 秒前还在干活，t2 两分钟前就停了
+        board.came_back(now_ms() - 60_000, true);
+        board.set_sessions(vec![ai("t1", 10_000), ai("t2", 120_000), shell]);
+        assert_eq!(board.away_count(true), 1);
+        assert_eq!(board.away_count(false), 0);
+        let look = |board: &Board, id: &str| {
+            let groups = board.groups(true);
+            let row = groups
+                .iter()
+                .flat_map(|group| &group.sessions)
+                .find(|row| row.id == id);
+            row.unwrap().side.clone()
+        };
+        let t1 = look(&board, "t1");
+        assert_eq!(t1.badge, "unread");
+        assert!(t1.bold);
+        assert!(t1.tip.contains(tr("离开期间有更新")));
+        // 只标一次：之后再推来的列表不再标
+        board.see("t1");
+        board.set_sessions(vec![ai("t1", 10_000), ai("t2", 120_000)]);
+        assert_eq!(board.away_count(true), 0);
+        assert!(!look(&board, "t1").tip.contains(tr("离开期间有更新")));
+    }
+
+    #[test]
+    fn 设置里关了_离开期间停下的算看过() {
+        let ai = TermInfo {
+            programs: Some(vec!["claude".into()]),
+            work_ms: Some(400_000),
+            idle_ms: Some(400_000),
+            ..session("t1", "/work/a")
+        };
+        let mut board = Board::new(Some(HashMap::new()), false);
+        board.came_back(now_ms() - 600_000, false);
+        board.set_sessions(vec![ai]);
+        assert_eq!(board.away_count(true), 0);
+        assert!(board.seen().contains_key("t1"));
+        assert!(board.take_dirty());
     }
 
     #[test]
