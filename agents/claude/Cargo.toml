@@ -1,0 +1,17 @@
+[package]
+name = "agent-claude"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Claude Code 的 agent 实现：启动计划、认会话、读记录、列出对话、认画面。编进 kuaid，由它另起进程
+# （`kuaid agent-impl claude-official`）经插件协议说话。清单是同目录的 plugin.toml，样本在 samples/。
+[dependencies]
+fr-core.workspace = true
+fr-plugin.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# 提问的记号（按内容算的摘要）
+sha2.workspace = true

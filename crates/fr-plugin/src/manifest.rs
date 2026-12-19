@@ -1,0 +1,333 @@
+//! 清单文件 `plugin.toml`：能不能用、给谁用都在这里声明，kuaid 不起进程就能比较。
+//!
+//! 一个功能点由谁做（[`By`]）：插件自己、kuaid 的默认做法、不做。没列的就是不做；列了但版本、系统
+//! 不在范围里也是不做。三种情况都不落到默认。
+
+use serde::{Deserialize, Serialize};
+
+use crate::version::{self, Range, Version};
+
+/// 四个组：按组换的单位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Group {
+    /// 启动、恢复、认会话、读记录、列出对话、能力、钩子、信任目录、登录、接续的开场白
+    Session,
+    /// 认画面、各种动作、运行中改模型和选项、执行命令
+    Screen,
+    /// 查额度
+    Quota,
+    /// 认终端里的路径
+    Links,
+}
+
+impl Group {
+    pub const ALL: [Group; 4] = [Group::Session, Group::Screen, Group::Quota, Group::Links];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Group::Session => "session",
+            Group::Screen => "screen",
+            Group::Quota => "quota",
+            Group::Links => "links",
+        }
+    }
+}
+
+/// 一个功能点由谁做。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum By {
+    /// 插件自己做
+    #[default]
+    Plugin,
+    /// 用 kuaid 的默认做法（只有 [`DEFAULTS`] 里的有）
+    Default,
+    /// 不做
+    None,
+}
+
+/// 有默认做法的功能点。
+pub const DEFAULTS: [&str; 4] = ["act.send", "act.interrupt", "act.answer", "handoff.opening"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Os {
+    Windows,
+    Linux,
+    Macos,
+}
+
+impl Os {
+    /// 这台主机的系统。
+    pub fn here() -> Os {
+        if cfg!(windows) {
+            Os::Windows
+        } else if cfg!(target_os = "macos") {
+            Os::Macos
+        } else {
+            Os::Linux
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Os::Windows => "windows",
+            Os::Linux => "linux",
+            Os::Macos => "macos",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Client {
+    Desktop,
+    Mobile,
+    Web,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Manifest {
+    pub protocol: u32,
+    /// 插件的名字
+    pub name: String,
+    /// 插件自己的版本
+    pub version: String,
+    /// 怎么起它，相对清单所在的目录。官方的几家没有（由 kuaid 自己起）
+    #[serde(default)]
+    pub run: Vec<String>,
+    /// 起不来时提示用
+    #[serde(default)]
+    pub needs: String,
+    #[serde(default)]
+    pub agent: Option<Agent>,
+    /// 程序表里没有的程序，插件另带的定义
+    #[serde(default)]
+    pub program: Option<ProgramDef>,
+    #[serde(default)]
+    pub preview: Vec<Preview>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Agent {
+    /// 做哪家程序：程序表里的编号
+    #[serde(rename = "for")]
+    pub program: String,
+    #[serde(default, rename = "group")]
+    pub groups: Vec<GroupDef>,
+    /// 这家程序的版本怎么认（不写用程序表的认法）
+    #[serde(default)]
+    pub version: Option<VersionRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct GroupDef {
+    pub id: Group,
+    #[serde(default)]
+    pub ranges: Vec<Range>,
+    #[serde(default)]
+    pub os: Vec<Os>,
+    #[serde(default)]
+    pub clients: Vec<Client>,
+    #[serde(default)]
+    pub features: Vec<Feature>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Feature {
+    pub id: String,
+    #[serde(default)]
+    pub by: By,
+    #[serde(default)]
+    pub ranges: Vec<Range>,
+    #[serde(default)]
+    pub os: Vec<Os>,
+    #[serde(default)]
+    pub clients: Vec<Client>,
+    /// 这个功能点要用到什么（查额度要登录信息的写 `env`、`config_dir`），装的时候给用户看
+    #[serde(default)]
+    pub needs: Vec<String>,
+    /// 这个动作除了打字、回车还许按的键（多行用的换行键、打断用的键）
+    #[serde(default)]
+    pub keys: Vec<String>,
+}
+
+/// 声明式的认版本：运行 `<程序> <args>`，照 `pattern` 取第一个括号里的。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct VersionRule {
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub pattern: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct ProgramDef {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub bins: Vec<String>,
+    #[serde(default)]
+    pub icon: String,
+    /// 静默几分钟算待查看
+    #[serde(default)]
+    pub wait: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Preview {
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    #[serde(default)]
+    pub name: String,
+}
+
+impl Manifest {
+    /// 读清单并查一遍：协议对得上、名字像样、区间不重叠不倒着写、组不重复、`default` 只用在有默认
+    /// 做法的功能点上。
+    pub fn parse(text: &str) -> Result<Manifest, String> {
+        let manifest: Manifest = toml::from_str(text).map_err(|err| err.to_string())?;
+        if manifest.protocol != crate::PROTOCOL {
+            return Err(format!(
+                "协议版本对不上：清单是 {}，这里是 {}",
+                manifest.protocol,
+                crate::PROTOCOL
+            ));
+        }
+        let name_ok = !manifest.name.is_empty()
+            && manifest.name.len() <= 64
+            && (manifest.name.bytes())
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+        if !name_ok {
+            return Err("插件的名字只能是小写字母、数字、- 和 _".to_string());
+        }
+        if let Some(agent) = &manifest.agent {
+            if agent.program.is_empty() {
+                return Err("没写做哪家程序（for）".to_string());
+            }
+            let mut seen = Vec::new();
+            for group in &agent.groups {
+                if seen.contains(&group.id) {
+                    return Err(format!("组 {} 写了两次", group.id.id()));
+                }
+                seen.push(group.id);
+                version::check(&group.ranges)?;
+                let mut ids: Vec<&str> = Vec::new();
+                for feature in &group.features {
+                    if ids.contains(&feature.id.as_str()) {
+                        return Err(format!("功能点 {} 写了两次", feature.id));
+                    }
+                    ids.push(&feature.id);
+                    version::check(&feature.ranges)?;
+                    if feature.by == By::Default && !DEFAULTS.contains(&feature.id.as_str()) {
+                        return Err(format!("功能点 {} 没有默认做法", feature.id));
+                    }
+                }
+            }
+        }
+        Ok(manifest)
+    }
+
+    /// 插件的身份里给人看的那一半：`名字@版本`。
+    pub fn label(&self) -> String {
+        format!("{}@{}", self.name, self.version)
+    }
+
+    /// 这个组在这个版本、这种系统上做不做。
+    pub fn group(&self, group: Group, version: Option<&Version>, os: Os) -> Option<&GroupDef> {
+        let found = (self.agent.as_ref()?.groups.iter()).find(|def| def.id == group)?;
+        (version::covers(&found.ranges, version) && (found.os.is_empty() || found.os.contains(&os)))
+            .then_some(found)
+    }
+
+    /// 一个功能点由谁做。没列的、不在范围里的都是 [`By::None`]。
+    pub fn does(&self, group: Group, feature: &str, version: Option<&Version>, os: Os) -> By {
+        let Some(def) = self.group(group, version, os) else {
+            return By::None;
+        };
+        match def.features.iter().find(|one| one.id == feature) {
+            Some(one)
+                if version::covers(&one.ranges, version)
+                    && (one.os.is_empty() || one.os.contains(&os)) =>
+            {
+                one.by
+            }
+            _ => By::None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEXT: &str = r#"
+protocol = 4
+name = "pi-screen-fix"
+version = "0.2.0"
+run = ["node", "main.js"]
+needs = "Node.js 20 以上"
+
+[agent]
+for = "pi"
+
+[[agent.group]]
+id = "screen"
+ranges = [{ since = "1.2.0" }]
+os = ["linux", "macos"]
+features = [
+  { id = "view" },
+  { id = "act.send", by = "default" },
+  { id = "act.answer", ranges = [{ since = "1.3.0" }] },
+  { id = "option:model" },
+]
+
+[agent.version]
+args = ["--version"]
+pattern = "(\\d+\\.\\d+\\.\\d+)"
+"#;
+
+    #[test]
+    fn 读清单_功能点由谁做() {
+        let manifest = Manifest::parse(TEXT).unwrap();
+        assert_eq!(manifest.label(), "pi-screen-fix@0.2.0");
+        let v = |text: &str| Version::parse(text);
+        let does = |feature: &str, version: &str, os: Os| {
+            manifest.does(Group::Screen, feature, v(version).as_ref(), os)
+        };
+        assert_eq!(does("view", "1.2.0", Os::Linux), By::Plugin);
+        assert_eq!(does("act.send", "1.2.0", Os::Linux), By::Default);
+        // 没列的、版本不够的、系统不对的都是不做，不落到默认
+        assert_eq!(does("act.interrupt", "1.2.0", Os::Linux), By::None);
+        assert_eq!(does("act.answer", "1.2.5", Os::Linux), By::None);
+        assert_eq!(does("act.answer", "1.3.0", Os::Linux), By::Plugin);
+        assert_eq!(does("view", "1.1.9", Os::Linux), By::None);
+        assert_eq!(does("view", "1.2.0", Os::Windows), By::None);
+        // 认不出版本当最新
+        assert_eq!(
+            manifest.does(Group::Screen, "act.answer", None, Os::Linux),
+            By::Plugin
+        );
+        assert_eq!(
+            manifest.does(Group::Session, "locate", None, Os::Linux),
+            By::None
+        );
+    }
+
+    #[test]
+    fn 写错的清单装不进来() {
+        let bad = |from: &str, to: &str| Manifest::parse(&TEXT.replace(from, to)).is_err();
+        assert!(bad("protocol = 4", "protocol = 1"));
+        assert!(bad("pi-screen-fix", "Pi Fix"));
+        assert!(bad(
+            "{ id = \"view\" }",
+            "{ id = \"view\", by = \"default\" }"
+        ));
+        assert!(bad(
+            "ranges = [{ since = \"1.2.0\" }]",
+            "ranges = [{ since = \"2.0\", until = \"1.0\" }]"
+        ));
+        assert!(bad("{ id = \"option:model\" }", "{ id = \"view\" }"));
+    }
+}

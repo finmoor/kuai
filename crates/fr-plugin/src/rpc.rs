@@ -1,0 +1,312 @@
+//! 收发：一行一条 JSON（UTF-8），JSON-RPC 2.0，双向（两边都能发请求和通知）。kuaid 和插件用同一份。
+
+use std::collections::HashMap;
+use std::io::{BufRead, Write};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// 出错：`message` 是给人看的一句话。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub data: Value,
+}
+
+impl RpcError {
+    pub const METHOD_NOT_FOUND: i64 = -32601;
+    pub const INVALID_PARAMS: i64 = -32602;
+    pub const OTHER: i64 = -32000;
+    /// 这个版本不支持。这一次当不做，不改用默认
+    pub const UNSUPPORTED: i64 = -32001;
+    /// 画面不是预期的样子
+    pub const UNEXPECTED: i64 = -32002;
+    /// 没等到
+    pub const TIMEOUT: i64 = -32003;
+    /// 没登录
+    pub const LOGIN: i64 = -32004;
+    /// `at`、凭证、`expect` 过期了
+    pub const STALE: i64 = -32005;
+    /// 这个会话正有别的动作，或者人正在操作
+    pub const BUSY: i64 = -32006;
+    pub const CANCELLED: i64 = -32007;
+    /// 凭证的用途不许这样写
+    pub const BLOCKED: i64 = -32008;
+    /// 对方没了（进程退出、管子断了）。不是协议里的码，只在本地用
+    pub const CLOSED: i64 = -32099;
+
+    pub fn new(code: i64, message: impl Into<String>) -> RpcError {
+        RpcError {
+            code,
+            message: message.into(),
+            data: Value::Null,
+        }
+    }
+
+    pub fn other(message: impl Into<String>) -> RpcError {
+        RpcError::new(Self::OTHER, message)
+    }
+
+    pub fn unsupported() -> RpcError {
+        RpcError::new(Self::UNSUPPORTED, "不支持")
+    }
+
+    pub fn stale(message: impl Into<String>) -> RpcError {
+        RpcError::new(Self::STALE, message)
+    }
+
+    pub fn bad_params(err: impl std::fmt::Display) -> RpcError {
+        RpcError::new(Self::INVALID_PARAMS, format!("参数不对：{err}"))
+    }
+
+    pub fn is(&self, code: i64) -> bool {
+        self.code == code
+    }
+}
+
+impl std::fmt::Display for RpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}（{}）", self.message, self.code)
+    }
+}
+
+impl std::error::Error for RpcError {}
+
+/// 对方发来的。
+pub enum Incoming {
+    Request {
+        id: Value,
+        method: String,
+        params: Value,
+    },
+    Notify {
+        method: String,
+        params: Value,
+    },
+}
+
+type Waiting = mpsc::Sender<Result<Value, RpcError>>;
+
+/// 一条连接的这一头。
+pub struct Peer {
+    out: Mutex<Box<dyn Write + Send>>,
+    waiting: Mutex<HashMap<u64, Waiting>>,
+    next: AtomicU64,
+    closed: AtomicBool,
+}
+
+impl Peer {
+    pub fn new(out: impl Write + Send + 'static) -> Arc<Peer> {
+        Arc::new(Peer {
+            out: Mutex::new(Box::new(out)),
+            waiting: Mutex::new(HashMap::new()),
+            next: AtomicU64::new(1),
+            closed: AtomicBool::new(false),
+        })
+    }
+
+    fn write(&self, message: &Value) -> bool {
+        let mut line = message.to_string();
+        line.push('\n');
+        let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = out.write_all(line.as_bytes()).and_then(|()| out.flush());
+        if sent.is_err() {
+            self.closed.store(true, Ordering::SeqCst);
+        }
+        sent.is_ok()
+    }
+
+    /// 发请求，等回答，最多等 `limit`。
+    pub fn call(&self, method: &str, params: Value, limit: Duration) -> Result<Value, RpcError> {
+        if self.is_closed() {
+            return Err(RpcError::new(RpcError::CLOSED, "连接已断开"));
+        }
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let (send, receive) = mpsc::channel();
+        (self.waiting.lock().unwrap_or_else(|e| e.into_inner())).insert(id, send);
+        let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        if !self.write(&message) {
+            self.forget(id);
+            return Err(RpcError::new(RpcError::CLOSED, "连接已断开"));
+        }
+        match receive.recv_timeout(limit) {
+            Ok(result) => result,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.forget(id);
+                Err(RpcError::new(RpcError::TIMEOUT, "没有等到回答"))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err(RpcError::new(RpcError::CLOSED, "连接已断开"))
+            }
+        }
+    }
+
+    fn forget(&self, id: u64) {
+        (self.waiting.lock().unwrap_or_else(|e| e.into_inner())).remove(&id);
+    }
+
+    pub fn notify(&self, method: &str, params: Value) {
+        self.write(&json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+    }
+
+    /// 回答对方的一个请求。
+    pub fn respond(&self, id: Value, result: Result<Value, RpcError>) {
+        let message = match result {
+            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+            Err(error) => json!({ "jsonrpc": "2.0", "id": id, "error": error }),
+        };
+        self.write(&message);
+    }
+
+    /// 一行行读，读到头为止。回答交给等着的 [`Peer::call`]；对方的请求和通知交给 `on`（它不能
+    /// 久占：做得久的自己另开线程）。读到头以后等着的都按断开回。
+    pub fn read(&self, input: impl BufRead, mut on: impl FnMut(Incoming)) {
+        for line in input.lines() {
+            let Ok(line) = line else { break };
+            let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let Value::Object(mut map) = message else {
+                continue;
+            };
+            let id = map.remove("id").filter(|id| !id.is_null());
+            let method = (map.remove("method")).and_then(|m| m.as_str().map(str::to_string));
+            match (method, id) {
+                (Some(method), Some(id)) => on(Incoming::Request {
+                    id,
+                    method,
+                    params: map.remove("params").unwrap_or(Value::Null),
+                }),
+                (Some(method), None) => on(Incoming::Notify {
+                    method,
+                    params: map.remove("params").unwrap_or(Value::Null),
+                }),
+                (None, Some(id)) => {
+                    let Some(id) = id.as_u64() else { continue };
+                    let waiting =
+                        (self.waiting.lock().unwrap_or_else(|e| e.into_inner())).remove(&id);
+                    let Some(waiting) = waiting else { continue };
+                    let result = match map.remove("error") {
+                        Some(error) => Err(serde_json::from_value(error)
+                            .unwrap_or_else(|_| RpcError::other("对方报了看不懂的错"))),
+                        None => Ok(map.remove("result").unwrap_or(Value::Null)),
+                    };
+                    let _ = waiting.send(result);
+                }
+                (None, None) => {}
+            }
+        }
+        self.close();
+    }
+
+    /// 断开：等着回答的都按断开回，之后的请求马上失败；写的那一头关掉（对方读到头）。
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        *self.out.lock().unwrap_or_else(|e| e.into_inner()) = Box::new(std::io::sink());
+        (self.waiting.lock().unwrap_or_else(|e| e.into_inner())).clear();
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+}
+
+/// 把参数读成 `T`；读不成报参数不对。
+pub fn params<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, RpcError> {
+    serde_json::from_value(value).map_err(RpcError::bad_params)
+}
+
+/// 把回答写成 JSON。
+pub fn result<T: Serialize>(value: T) -> Result<Value, RpcError> {
+    serde_json::to_value(value).map_err(|err| RpcError::other(err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufReader, Read};
+
+    /// 进程里的一根管子：一头写、一头读。
+    fn pipe() -> (impl Write + Send + 'static, impl Read + Send + 'static) {
+        struct W(mpsc::Sender<Vec<u8>>);
+        impl Write for W {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                (self.0.send(buf.to_vec()))
+                    .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        struct R(mpsc::Receiver<Vec<u8>>, Vec<u8>);
+        impl Read for R {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.1.is_empty() {
+                    match self.0.recv() {
+                        Ok(bytes) => self.1 = bytes,
+                        Err(_) => return Ok(0),
+                    }
+                }
+                let len = buf.len().min(self.1.len());
+                buf[..len].copy_from_slice(&self.1[..len]);
+                self.1.drain(..len);
+                Ok(len)
+            }
+        }
+        let (send, receive) = mpsc::channel();
+        (W(send), R(receive, Vec::new()))
+    }
+
+    #[test]
+    fn 两头互相发请求_超时和断开() {
+        let (a_out, b_in) = pipe();
+        let (b_out, a_in) = pipe();
+        let a = Peer::new(a_out);
+        let b = Peer::new(b_out);
+        let b_reader = b.clone();
+        let b_thread = std::thread::spawn(move || {
+            let peer = b_reader.clone();
+            b_reader.read(BufReader::new(b_in), |incoming| {
+                if let Incoming::Request { id, method, params } = incoming {
+                    match method.as_str() {
+                        "echo" => peer.respond(id, Ok(params)),
+                        "slow" => {}
+                        _ => peer.respond(
+                            id,
+                            Err(RpcError::new(RpcError::METHOD_NOT_FOUND, "没有这个方法")),
+                        ),
+                    }
+                }
+            });
+        });
+        let a_reader = a.clone();
+        let a_thread = std::thread::spawn(move || a_reader.read(BufReader::new(a_in), |_| {}));
+        let second = Duration::from_secs(5);
+        assert_eq!(
+            a.call("echo", json!({"x": "中文"}), second).unwrap()["x"],
+            "中文"
+        );
+        let err = a.call("nope", Value::Null, second).unwrap_err();
+        assert!(err.is(RpcError::METHOD_NOT_FOUND));
+        let err = a
+            .call("slow", Value::Null, Duration::from_millis(50))
+            .unwrap_err();
+        assert!(err.is(RpcError::TIMEOUT));
+        // 一头断了：另一头读到头，之后的请求马上失败
+        a.close();
+        b_thread.join().unwrap();
+        assert!(b.is_closed());
+        assert!(
+            b.call("echo", Value::Null, second)
+                .unwrap_err()
+                .is(RpcError::CLOSED)
+        );
+        a_thread.join().unwrap();
+    }
+}

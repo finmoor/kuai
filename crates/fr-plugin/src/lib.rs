@@ -1,0 +1,18 @@
+//! 插件协议：kuaid 和 agent 实现（外部进程）之间。标准输入输出上一行一条 JSON-RPC 2.0，双向。
+//!
+//! - [`version`]：程序版本和版本区间
+//! - [`manifest`]：清单文件 `plugin.toml`（做哪家、做哪几组、各功能点的限定）
+//! - [`proto`]：消息里的数据
+//! - [`rpc`]：收发
+//! - [`serve`]：用 Rust 写插件时的架子
+//!
+//! 官方的几家编进 kuaid，由它用同一个文件另起进程（`kuaid agent-impl <名字>`），走的是同一套消息。
+
+pub mod manifest;
+pub mod proto;
+pub mod rpc;
+pub mod serve;
+pub mod version;
+
+/// 这一版协议的编号（握手时两边对）。
+pub const PROTOCOL: u32 = 4;

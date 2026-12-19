@@ -1,0 +1,172 @@
+//! Claude Code 的 agent 实现。
+//!
+//! - [`config`]：这次运行用的是哪个配置目录
+//! - [`locate`]：认会话（`sessions/<进程号>.json`）
+//! - [`records`]：读它存的记录（`projects/<目录>/<会话号>.jsonl`），出对话的条目
+//! - [`sessions`]：列出一个目录下有过的对话
+//! - [`launch`]：启动、恢复的参数表
+//! - [`view`]：认画面
+//! - [`tools`]：工具调用和结果 → 条目
+//!
+//! 只读的那一半。往终端里写的动作还没有。
+
+pub mod config;
+pub mod launch;
+pub mod locate;
+pub mod records;
+pub mod sessions;
+pub mod tools;
+pub mod view;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use fr_plugin::manifest::Group;
+use fr_plugin::proto::*;
+use fr_plugin::rpc::RpcError;
+use fr_plugin::serve::{Agent, Reply};
+
+/// 清单（`plugin.toml`）。
+pub const MANIFEST: &str = include_str!("../plugin.toml");
+
+/// 程序表里的编号。
+pub const PROGRAM: &str = "claude";
+
+/// 一个开着的会话：kuaid `session.open` 时给的，加上认出来的。
+#[derive(Clone)]
+struct Open {
+    open: SessionOpen,
+    /// 配置目录
+    dir: PathBuf,
+    /// 上一次认出来的会话号、记录文件
+    conversation: Option<String>,
+    records: Option<PathBuf>,
+}
+
+#[derive(Default)]
+pub struct Claude {
+    sessions: Mutex<HashMap<String, Open>>,
+    books: records::Books,
+}
+
+impl Claude {
+    pub fn new() -> Arc<Claude> {
+        Arc::new(Claude::default())
+    }
+
+    fn session(&self, at: &At) -> Reply<Open> {
+        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        match sessions.get(&at.session) {
+            Some(open) if open.open.at.run == at.run => Ok(open.clone()),
+            _ => Err(RpcError::stale("没有这个会话")),
+        }
+    }
+}
+
+impl Agent for Claude {
+    fn session_open(&self, open: SessionOpen) -> Reply<()> {
+        // 画面组不用记：认画面是纯函数
+        if open.group != Group::Session {
+            return Ok(());
+        }
+        let dir = config::dir(&open.ctx, &open.argv);
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.insert(
+            open.at.session.clone(),
+            Open {
+                open,
+                dir,
+                conversation: None,
+                records: None,
+            },
+        );
+        Ok(())
+    }
+
+    fn session_close(&self, close: SessionClose) {
+        if close.group != Group::Session {
+            return;
+        }
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if (sessions.get(&close.at.session)).is_some_and(|open| open.open.at.run == close.at.run) {
+            sessions.remove(&close.at.session);
+        }
+    }
+
+    fn config_resolve(&self, ctx: Ctx) -> Reply<ConfigResolved> {
+        Ok(config::resolve(&ctx))
+    }
+
+    fn launch(&self, ask: LaunchAsk) -> Reply<Plan> {
+        launch::plan(&ask, None)
+    }
+
+    fn resume(&self, ask: LaunchAsk) -> Reply<Plan> {
+        let Some(reference) = ask.reference.clone() else {
+            return Err(RpcError::bad_params("没给要恢复的对话"));
+        };
+        launch::plan(&ask, Some(&reference))
+    }
+
+    fn locate(&self, ask: LocateAsk) -> Reply<Located> {
+        let open = self.session(&ask.at)?;
+        let found = locate::locate(&open.dir, &open.open, ask.prefer.as_deref());
+        if ask.quick {
+            let same = found.state == LocateState::Bound && found.conversation == open.conversation;
+            return Ok(Located {
+                quick: Some(match same {
+                    true => Quick::Same,
+                    false => Quick::Changed,
+                }),
+                ..Located::default()
+            });
+        }
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(kept) = sessions.get_mut(&ask.at.session) {
+            kept.conversation = found.conversation.clone();
+            kept.records = locate::records_path(&found.records);
+        }
+        Ok(found)
+    }
+
+    fn records_read(&self, ask: RecordsAsk) -> Reply<Records> {
+        let path = match (&ask.at, &ask.reference) {
+            (Some(at), _) => {
+                let open = self.session(at)?;
+                match (&open.records, &open.conversation) {
+                    (Some(path), _) => Some(path.clone()),
+                    // 认出了会话号、记录还没建：再找一次
+                    (None, Some(conversation)) => {
+                        let found = locate::transcript(&open.dir, &open.open.ctx.cwd, conversation);
+                        if found.is_some() {
+                            let mut sessions =
+                                self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(kept) = sessions.get_mut(&at.session) {
+                                kept.records = found.clone();
+                            }
+                        }
+                        found
+                    }
+                    (None, None) => None,
+                }
+            }
+            (None, Some(reference)) => sessions::records_of(reference),
+            (None, None) => return Err(RpcError::bad_params("没说读哪个对话")),
+        };
+        Ok(self.books.read(path.as_deref(), &ask))
+    }
+
+    fn sessions_list(&self, ask: SessionsAsk) -> Reply<Sessions> {
+        Ok(sessions::list(&ask))
+    }
+
+    fn view(&self, ask: ViewAsk) -> Reply<View> {
+        Ok(view::view(&ask.screen))
+    }
+}
+
+/// 在标准输入输出上服务（`kuaid agent-impl claude-official`）。
+pub fn serve() {
+    fr_plugin::serve::serve(Claude::new());
+}

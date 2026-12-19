@@ -10,6 +10,9 @@ repository.workspace = true
 # 只能依赖纯 Rust 的库，才能从 Windows 直接交叉编译出 Linux 静态程序。
 [dependencies]
 fr-core.workspace = true
+# 插件协议和编进来的各家 agent 实现（见 `native`）
+fr-plugin.workspace = true
+agent-claude.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 # 改 Claude Code、Antigravity CLI 的配置（替定时任务信任目录）时不打乱原来的键的先后

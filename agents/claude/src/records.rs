@@ -1,0 +1,1010 @@
+//! 读 Claude Code 存的记录（`projects/<目录>/<会话号>.jsonl`，一行一条 JSON），出对话的条目。
+//!
+//! 记录的写法（2.1.347～2.1.353 上核对过）：
+//!
+//! - 对话里的行（`user`、`assistant`、`system`、`attachment`）带 `uuid` 和 `parentUuid`，连成一棵树。
+//!   回退、改写以后旧的那一支还留在文件里：**只给当前这一支**，从最后一行顺着父编号往回找。压缩
+//!   对话处（`compact_boundary`）父编号是空的，另有 `logicalParentUuid` 接回压缩前的。
+//! - 同时发出的几个工具调用，结果行的父编号各指各的调用，有的不在这一支上：结果按调用编号
+//!   （`tool_use_id`）对回去，不靠它在不在这一支上。
+//! - 一轮结束有专门的一行（`system` 的 `turn_duration`）；被打断的是一行 `[Request interrupted by user`；
+//!   接口报错是一行带 `isApiErrorMessage` 的回答。都没有、文件到头了：这一轮还没写完整。
+//! - 别的行（请求的存档、文件快照、标题、权限模式）没有 `uuid`，不在树上。
+//!
+//! 文件能有几百 MB：记住读到哪，只读新增的行；树上只记每行在文件里的位置，用到时再读那一行。
+
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use fr_core::agent::{Body, Fail, Item, ItemStatus};
+use fr_plugin::proto::{
+    ContextUse, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop, TurnStop,
+};
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::launch::unified_mode;
+use crate::tools;
+
+/// 一次最多给这么多条
+const PAGE: usize = 200;
+/// 拿文件开头这么多字节认「还是不是原来那一份」
+const HEAD: usize = 256;
+
+/// 各个记录文件读到哪了。
+pub struct Books {
+    /// 这个进程起来的时刻：代次里带着它，插件重启以后旧的游标对不上
+    boot: String,
+    books: Mutex<HashMap<PathBuf, Arc<Mutex<Book>>>>,
+}
+
+impl Default for Books {
+    fn default() -> Books {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis());
+        Books {
+            boot: format!("{now:x}"),
+            books: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl Books {
+    /// `records.read`。`path` 是 None：认出了会话、记录还没建（刚开、还没说话）。
+    pub fn read(&self, path: Option<&Path>, ask: &RecordsAsk) -> Records {
+        let Some(path) = path else {
+            return Records {
+                r#gen: format!("{}-none", self.boot),
+                tail: "0:0".into(),
+                head: "0".into(),
+                info: Some(RecInfo::default()),
+                ..Records::default()
+            };
+        };
+        let book = {
+            let mut books = self.books.lock().unwrap_or_else(|e| e.into_inner());
+            (books.entry(path.to_path_buf()))
+                .or_insert_with(|| Arc::new(Mutex::new(Book::new(path))))
+                .clone()
+        };
+        let mut book = book.lock().unwrap_or_else(|e| e.into_inner());
+        book.refresh();
+        book.answer(&self.boot, ask)
+    }
+}
+
+/// 树上的一行。
+struct Node {
+    parent: Option<String>,
+    logical: Option<String>,
+    /// 在文件里从哪到哪
+    offset: u64,
+    len: usize,
+    /// 只带工具结果的一行
+    result: bool,
+}
+
+/// 一行里先读的这几样（别的字段跳过，不展开）。
+#[derive(Deserialize)]
+struct Head {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    uuid: Option<String>,
+    #[serde(rename = "parentUuid")]
+    parent: Option<String>,
+    #[serde(rename = "logicalParentUuid")]
+    logical: Option<String>,
+    #[serde(rename = "isSidechain", default)]
+    side: bool,
+    #[serde(rename = "aiTitle")]
+    ai_title: Option<String>,
+    #[serde(rename = "customTitle")]
+    custom_title: Option<String>,
+    #[serde(rename = "permissionMode")]
+    permission: Option<String>,
+}
+
+/// 一个记录文件。
+struct Book {
+    path: PathBuf,
+    /// 读到哪（只到最后一个完整的行）
+    offset: u64,
+    /// 文件开头的一小段
+    head: Vec<u8>,
+    existed: bool,
+    gone: bool,
+    nodes: Vec<Node>,
+    by_uuid: HashMap<String, usize>,
+    /// 调用编号 → 带着它的结果的那一行
+    results: HashMap<String, usize>,
+    /// 当前这一支，从头到尾
+    chain: Vec<usize>,
+    /// 这一支的末尾之后来的结果行：下一行的父编号指着它们也算接在末尾
+    tips: HashSet<usize>,
+    reader: Reader,
+    /// 第几代：换了一支、文件换了一份时加一
+    generation: u64,
+    /// 每次读到变化加一；条目记着自己最后一次变是在哪一次
+    epoch: u64,
+    title: Option<String>,
+    custom_title: Option<String>,
+    title_changed: u64,
+}
+
+impl Book {
+    fn new(path: &Path) -> Book {
+        Book {
+            path: path.to_path_buf(),
+            offset: 0,
+            head: Vec::new(),
+            existed: false,
+            gone: false,
+            nodes: Vec::new(),
+            by_uuid: HashMap::new(),
+            results: HashMap::new(),
+            chain: Vec::new(),
+            tips: HashSet::new(),
+            reader: Reader::default(),
+            generation: 1,
+            epoch: 0,
+            title: None,
+            custom_title: None,
+            title_changed: 0,
+        }
+    }
+
+    /// 从头再来（文件换了一份）。
+    fn reset(&mut self) {
+        let generation = self.generation + 1;
+        let epoch = self.epoch;
+        *self = Book::new(&self.path.clone());
+        self.generation = generation;
+        self.epoch = epoch;
+        self.existed = true;
+    }
+
+    /// 读新增的行。
+    fn refresh(&mut self) {
+        let Ok(mut file) = File::open(&self.path) else {
+            self.gone = self.existed;
+            return;
+        };
+        self.existed = true;
+        self.gone = false;
+        let len = file.metadata().map_or(0, |meta| meta.len());
+        let mut head = vec![0; HEAD.min(len as usize)];
+        if file.read_exact(&mut head).is_err() {
+            return;
+        }
+        // 变短了、开头不一样了：不是原来那一份
+        if len < self.offset || !head.starts_with(&self.head) {
+            self.reset();
+        }
+        self.head = head;
+        if len == self.offset || file.seek(SeekFrom::Start(self.offset)).is_err() {
+            return;
+        }
+        self.epoch += 1;
+        self.reader.epoch = self.epoch;
+        let first = self.chain.is_empty();
+        let mut reader = BufReader::with_capacity(256 * 1024, &mut file);
+        let mut line = Vec::new();
+        let mut stray = false;
+        loop {
+            line.clear();
+            match reader.read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            // 没写完的一行：下次再读
+            if line.last() != Some(&b'\n') {
+                break;
+            }
+            let start = self.offset;
+            self.offset += line.len() as u64;
+            let Some(index) = self.scan(start, &line) else {
+                continue;
+            };
+            // 第一次读：先把整棵树记下来，读完再找当前这一支
+            if !first && !stray {
+                stray = !self.place(index, &line);
+            }
+        }
+        drop(reader);
+        if first || stray {
+            self.rebuild(&mut file);
+        }
+        self.reader.after_feed();
+    }
+
+    /// 一行：记进树里，返回它是第几个；不在树上的（没有 `uuid`、子任务的）是 None。
+    fn scan(&mut self, start: u64, line: &[u8]) -> Option<usize> {
+        let head: Head = serde_json::from_slice(line).ok()?;
+        let Some(uuid) = head.uuid else {
+            match head.kind.as_deref() {
+                Some("ai-title") if head.ai_title != self.title => {
+                    self.title = head.ai_title;
+                    self.title_changed = self.epoch;
+                }
+                Some("custom-title") if head.custom_title != self.custom_title => {
+                    self.custom_title = head.custom_title;
+                    self.title_changed = self.epoch;
+                }
+                Some("permission-mode") => {
+                    if let Some(mode) = head.permission {
+                        self.reader.set_mode(&mode);
+                    }
+                }
+                _ => {}
+            }
+            return None;
+        };
+        if head.side {
+            return None;
+        }
+        let index = self.nodes.len();
+        let mut result = false;
+        if head.kind.as_deref() == Some("user") {
+            for id in tool_result_ids(line) {
+                result = true;
+                self.results.insert(id, index);
+            }
+            // 既有结果又有人说的话的一行（少见）当普通的行
+            result = result && !has_text_block(line);
+        }
+        self.by_uuid.insert(uuid, index);
+        self.nodes.push(Node {
+            parent: head.parent,
+            logical: head.logical,
+            offset: start,
+            len: line.len(),
+            result,
+        });
+        Some(index)
+    }
+
+    /// 新来的一行接到这一支上。接不上（父编号不指着末尾：回退、改写了）返回 false，要重新找一遍。
+    fn place(&mut self, index: usize, line: &[u8]) -> bool {
+        // 结果行：按调用编号对回去，不管它的父编号；之后的行可能接在它后面
+        if self.nodes[index].result {
+            if let Ok(value) = serde_json::from_slice::<Value>(line) {
+                self.reader.line(&value);
+            }
+            self.tips.insert(index);
+            return true;
+        }
+        let joins = {
+            let node = &self.nodes[index];
+            let lookup = |uuid: &Option<String>| uuid.as_ref().and_then(|u| self.by_uuid.get(u));
+            let at_tip = |uuid: &Option<String>| match lookup(uuid) {
+                Some(parent) => self.chain.last() == Some(parent) || self.tips.contains(parent),
+                None => false,
+            };
+            match (&node.parent, &node.logical) {
+                (Some(_), _) => at_tip(&node.parent),
+                // 压缩对话处：接回压缩前的；压缩前的那一行不在文件里也算接上
+                (None, Some(_)) => at_tip(&node.logical) || lookup(&node.logical).is_none(),
+                (None, None) => false,
+            }
+        };
+        if !joins {
+            return false;
+        }
+        self.chain.push(index);
+        self.tips.clear();
+        if let Ok(value) = serde_json::from_slice::<Value>(line) {
+            self.reader.line(&value);
+        }
+        true
+    }
+
+    /// 重新找当前这一支：从最后一行（不算只带结果的）顺着父编号往回，再从头读一遍出条目。条目和
+    /// 原来的对得上（原来的都在、先后没变，只是后面多了）就还是这一代，不然换代。
+    fn rebuild(&mut self, file: &mut File) {
+        let Some(leaf) = (0..self.nodes.len())
+            .rev()
+            .find(|&at| !self.nodes[at].result)
+        else {
+            return;
+        };
+        let mut chain = Vec::new();
+        let mut seen = HashSet::new();
+        let mut at = Some(leaf);
+        while let Some(index) = at {
+            if !seen.insert(index) {
+                break;
+            }
+            chain.push(index);
+            let node = &self.nodes[index];
+            let lookup =
+                |uuid: &Option<String>| uuid.as_ref().and_then(|u| self.by_uuid.get(u)).copied();
+            at = match (&node.parent, &node.logical) {
+                (Some(_), _) => lookup(&node.parent),
+                // 压缩前的那一行不在文件里：接到文件里它前面最近的一行（压缩是在当时的末尾做的）
+                (None, Some(_)) => lookup(&node.logical)
+                    .or_else(|| (0..index).rev().find(|&before| !self.nodes[before].result)),
+                (None, None) => None,
+            };
+        }
+        chain.reverse();
+        let old = std::mem::take(&mut self.reader);
+        let mut reader = Reader {
+            epoch: self.epoch,
+            ..Reader::default()
+        };
+        // 权限模式记在树外面的行里，读的时候已经收过了
+        if let Some(mode) = &old.mode {
+            reader.set_mode(mode);
+        }
+        let on_chain: HashSet<usize> = chain.iter().copied().collect();
+        let mut tried: HashSet<String> = HashSet::new();
+        for &index in &chain {
+            if let Some(value) = read_row(file, &self.nodes[index]) {
+                reader.line(&value);
+            }
+            // 这一行发出的调用里，结果不在这一支上的：按编号去找，现在就对回去（等到一轮结束就晚了）
+            let waiting: Vec<String> = (reader.tools.keys())
+                .filter(|id| !tried.contains(*id))
+                .cloned()
+                .collect();
+            for id in waiting {
+                if let Some(&from) = self.results.get(&id)
+                    && !on_chain.contains(&from)
+                    && let Some(value) = read_row(file, &self.nodes[from])
+                {
+                    reader.results_only(&value);
+                }
+                tried.insert(id);
+            }
+        }
+        self.tips = (leaf + 1..self.nodes.len())
+            .filter(|&at| self.nodes[at].result)
+            .collect();
+        self.chain = chain;
+        // 和原来的比
+        let same = old.items.len() <= reader.items.len()
+            && (old.items.iter().zip(&reader.items)).all(|(a, b)| a.rec.item.id == b.rec.item.id);
+        if !same {
+            self.generation += 1;
+        } else {
+            for (new, old) in reader.items.iter_mut().zip(&old.items) {
+                if content_eq(&new.rec, &old.rec) {
+                    new.rec.rev = old.rec.rev;
+                    new.changed = old.changed;
+                } else {
+                    new.rec.rev = old.rec.rev + 1;
+                }
+            }
+            if reader.info == old.info {
+                reader.info_changed = old.info_changed;
+            }
+        }
+        self.reader = reader;
+    }
+
+    fn answer(&self, boot: &str, ask: &RecordsAsk) -> Records {
+        let generation = format!("{boot}-{}", self.generation);
+        let mut out = Records {
+            r#gen: generation.clone(),
+            through: self.reader.through,
+            open_turn: self.reader.open,
+            ..Records::default()
+        };
+        if self.gone {
+            out.state = RecordsState::Gone;
+            return out;
+        }
+        let entries = &self.reader.items;
+        let limit = match ask.limit {
+            0 => PAGE,
+            limit => limit.min(2000),
+        };
+        let pick = |from: usize, to: usize| -> Vec<RecItem> {
+            entries[from..to]
+                .iter()
+                .map(|entry| entry.rec.clone())
+                .collect()
+        };
+        match ask.mode {
+            ReadMode::Open => {
+                let start = entries.len().saturating_sub(limit);
+                out.items = pick(start, entries.len());
+                out.head = start.to_string();
+                out.tail = format!("{}:{start}", self.epoch);
+                out.more_before = start > 0;
+                out.info = Some(self.info());
+            }
+            // 这一代没了：只回现在的代次，kuaid 看到对不上就重新 open
+            _ if ask.r#gen.as_deref() != Some(generation.as_str()) => {}
+            ReadMode::Tail => {
+                let cursor = ask.tail.as_deref().and_then(|tail| {
+                    let (epoch, floor) = tail.split_once(':')?;
+                    Some((epoch.parse::<u64>().ok()?, floor.parse::<usize>().ok()?))
+                });
+                let Some((epoch, floor)) = cursor.filter(|(_, floor)| *floor <= entries.len())
+                else {
+                    out.state = RecordsState::Cursor;
+                    return out;
+                };
+                out.items = (entries[floor..].iter())
+                    .filter(|entry| entry.changed > epoch)
+                    .map(|entry| entry.rec.clone())
+                    .collect();
+                out.tail = format!("{}:{floor}", self.epoch);
+                if self.reader.info_changed > epoch || self.title_changed > epoch {
+                    out.info = Some(self.info());
+                }
+            }
+            ReadMode::Before => {
+                let start = (ask.head.as_deref())
+                    .and_then(|head| head.parse::<usize>().ok())
+                    .filter(|start| *start <= entries.len());
+                let Some(start) = start else {
+                    out.state = RecordsState::Cursor;
+                    return out;
+                };
+                let from = start.saturating_sub(limit);
+                out.items = pick(from, start);
+                out.head = from.to_string();
+                out.more_before = from > 0;
+            }
+        }
+        out
+    }
+
+    fn info(&self) -> RecInfo {
+        RecInfo {
+            title: self.custom_title.clone().or_else(|| self.title.clone()),
+            ..self.reader.info.clone()
+        }
+    }
+}
+
+/// 读文件里的那一行。
+fn read_row(file: &mut File, node: &Node) -> Option<Value> {
+    file.seek(SeekFrom::Start(node.offset)).ok()?;
+    let mut bytes = vec![0; node.len];
+    file.read_exact(&mut bytes).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// 这一行里各个工具结果对的调用编号。直接在原文里找 `"tool_use_id":"…"`：JSON 的字符串里引号都是
+/// 转义过的，这串字不会出现在别的字段的内容里；结果的内容可能很大，不为了几个编号把它整个展开。
+fn tool_result_ids(line: &[u8]) -> Vec<String> {
+    const KEY: &[u8] = b"\"tool_use_id\":\"";
+    let mut ids = Vec::new();
+    let mut at = 0;
+    while let Some(found) = find(&line[at..], KEY) {
+        let from = at + found + KEY.len();
+        let Some(len) = line[from..].iter().position(|byte| *byte == b'"') else {
+            break;
+        };
+        if let Ok(id) = std::str::from_utf8(&line[from..from + len]) {
+            ids.push(id.to_string());
+        }
+        at = from + len;
+    }
+    ids
+}
+
+/// 这一行的内容里有没有文字块（`{"type":"text"`）。
+fn has_text_block(line: &[u8]) -> bool {
+    find(line, b"{\"type\":\"text\"").is_some()
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// 两条除了修订号以外一样。
+fn content_eq(a: &RecItem, b: &RecItem) -> bool {
+    a.item == b.item && a.call == b.call && a.stop == b.stop
+}
+
+struct Entry {
+    rec: RecItem,
+    /// 最后一次变是在第几次读的时候
+    changed: u64,
+}
+
+/// 顺着当前这一支一行行读，出条目。
+#[derive(Default)]
+struct Reader {
+    items: Vec<Entry>,
+    /// 等结果的调用：编号 → 在 `items` 里的位置
+    tools: HashMap<String, usize>,
+    turn: u32,
+    /// 这一轮从什么时候开始、最近一行的时刻
+    started: u64,
+    last: u64,
+    /// 这一轮开着（还没读到它结束）
+    open: bool,
+    /// 这一轮里有过回答
+    replied: bool,
+    /// 读到了第几轮（写完整的）
+    through: u32,
+    count: u64,
+    epoch: u64,
+    info: RecInfo,
+    info_changed: u64,
+    /// 记录里记的权限模式（Claude Code 的写法）
+    mode: Option<String>,
+}
+
+impl Reader {
+    fn line(&mut self, value: &Value) {
+        let at = (value["timestamp"].as_str())
+            .and_then(fr_core::quota::parse_time_ms)
+            .unwrap_or(self.last);
+        if let Some(cwd) = value["cwd"].as_str().filter(|cwd| !cwd.is_empty()) {
+            self.note(|info| &mut info.cwd, cwd);
+        }
+        if let Some(version) = value["version"].as_str().filter(|v| !v.is_empty()) {
+            self.note(|info| &mut info.version, version);
+        }
+        match value["type"].as_str() {
+            Some("user") => self.user(value, at),
+            Some("assistant") => self.assistant(value, at),
+            Some("system") => self.system(value, at),
+            Some("attachment") => self.attachment(value, at),
+            _ => return,
+        }
+        self.last = self.last.max(at);
+    }
+
+    /// 只收这一行里的工具结果（结果不在当前这一支上的）。
+    fn results_only(&mut self, value: &Value) {
+        let at = (value["timestamp"].as_str())
+            .and_then(fr_core::quota::parse_time_ms)
+            .unwrap_or(self.last);
+        for block in value["message"]["content"].as_array().into_iter().flatten() {
+            if block["type"] == "tool_result" {
+                self.result(block, &value["toolUseResult"], at);
+            }
+        }
+    }
+
+    /// 一批读完：会话信息是哪一轮之后的。
+    fn after_feed(&mut self) {
+        if self.info.turn != self.turn && self.info_changed == self.epoch {
+            self.info.turn = self.turn;
+        }
+    }
+
+    fn note(&mut self, slot: impl Fn(&mut RecInfo) -> &mut Option<String>, value: &str) {
+        let slot = slot(&mut self.info);
+        if slot.as_deref() != Some(value) {
+            *slot = Some(value.to_string());
+            self.info_changed = self.epoch;
+            self.info.turn = self.turn;
+        }
+    }
+
+    fn set_mode(&mut self, native: &str) {
+        if self.mode.as_deref() == Some(native) {
+            return;
+        }
+        self.mode = Some(native.to_string());
+        // 对不上统一的五个的（`dontAsk` 这类）不硬套
+        let unified = unified_mode(native).map(str::to_string);
+        if self.info.mode != unified {
+            self.info.mode = unified;
+            self.info_changed = self.epoch;
+        }
+    }
+
+    fn user(&mut self, value: &Value, at: u64) {
+        let mut texts = Vec::new();
+        let mut images = 0;
+        match &value["message"]["content"] {
+            Value::String(text) => texts.push(text.as_str()),
+            Value::Array(blocks) => {
+                for block in blocks {
+                    match block["type"].as_str() {
+                        Some("tool_result") => self.result(block, &value["toolUseResult"], at),
+                        Some("text") => texts.extend(block["text"].as_str()),
+                        Some("image") => images += 1,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        // 程序自己垫的话、压缩时垫的总结
+        if value["isMeta"] == true || value["isCompactSummary"] == true {
+            return;
+        }
+        if let Some(mode) = value["permissionMode"].as_str() {
+            self.set_mode(mode);
+        }
+        let text = unwrap_pasted(&texts.join("\n"));
+        let text = text.trim();
+        if text.is_empty() && images == 0 {
+            return;
+        }
+        if text.starts_with("[Request interrupted by user") {
+            self.close_turn(Stop::Interrupted, None, String::new(), at);
+            return;
+        }
+        if let Some(out) = tools::local_output(text) {
+            if self.turn > 0 {
+                let body = Body::Notice {
+                    text: tools::keep_lines(&out),
+                    warn: false,
+                };
+                self.push(None, None, at, ItemStatus::Done, body);
+            }
+            // `/model` 这类本地命令：出了结果就是做完了，没有模型的回答
+            if self.open && !self.replied {
+                self.close_turn(Stop::Done, Some(0), String::new(), at);
+            }
+            return;
+        }
+        let id = value["uuid"].as_str().map(str::to_string);
+        // 后台任务有了结果：不是人说的，程序接着干
+        if value["origin"]["kind"] == "task-notification" || text.starts_with("<task-notification>")
+        {
+            self.begin_turn(at);
+            let text = tag(text, "summary")
+                .unwrap_or("后台任务有了结果")
+                .to_string();
+            self.push(
+                id,
+                None,
+                at,
+                ItemStatus::Done,
+                Body::Notice { text, warn: false },
+            );
+            return;
+        }
+        // `/model opus` 这类命令：记的是 `<command-name>…`，写成人敲的样子
+        let text = match command_line(text) {
+            Some(line) => line,
+            None if text.starts_with('<') && text.contains("</") => return,
+            None if text.is_empty() => "[图片]".to_string(),
+            None => text.to_string(),
+        };
+        self.begin_turn(at);
+        let body = Body::User {
+            text,
+            images: Vec::new(),
+        };
+        self.push(id, None, at, ItemStatus::Done, body);
+    }
+
+    fn assistant(&mut self, value: &Value, at: u64) {
+        let message = &value["message"];
+        let line = value["uuid"].as_str().unwrap_or_default();
+        let text_of = || {
+            (message["content"].as_array().into_iter().flatten())
+                .filter_map(|block| block["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        if value["isApiErrorMessage"] == true {
+            let text = text_of();
+            let lower = text.to_lowercase();
+            let status = value["apiErrorStatus"].as_u64();
+            let (fail, stop) = if lower.contains("limit")
+                && (lower.contains("reset") || lower.contains("usage"))
+            {
+                (Fail::Limit, Stop::Limit)
+            } else if status == Some(401) || value["error"] == "authentication_failed" {
+                (Fail::Auth, Stop::Auth)
+            } else {
+                (status.map_or(Fail::Other, Fail::of_status), Stop::Error)
+            };
+            let body = Body::failure(text.clone(), fail);
+            self.push(Some(line.to_string()), None, at, ItemStatus::Done, body);
+            self.last = self.last.max(at);
+            self.close_turn(stop, None, text, at);
+            return;
+        }
+        // 本地命令、出错时程序自己写的（不是模型写的 Markdown，按行排好的）
+        let local = message["model"] == "<synthetic>";
+        if !local {
+            if let Some(model) = message["model"].as_str().filter(|m| !m.is_empty()) {
+                self.note(|info| &mut info.model, model);
+            }
+            if let Some(effort) = value["effort"].as_str().filter(|e| !e.is_empty()) {
+                self.note(|info| &mut info.effort, effort);
+            }
+            let usage = &message["usage"];
+            let used = [
+                "input_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+            ]
+            .iter()
+            .filter_map(|key| usage[*key].as_u64())
+            .sum::<u64>();
+            if used > 0 && self.info.context.map(|context| context.used) != Some(used) {
+                self.info.context = Some(ContextUse { used, max: 0 });
+                self.info_changed = self.epoch;
+            }
+        }
+        // 一轮结束以后模型又接着写（后台任务叫醒的没有提示行）：新的一轮。程序自己写的不算
+        if !self.open && !local {
+            self.begin_turn(at);
+        }
+        self.replied = true;
+        for (index, block) in (message["content"].as_array().into_iter().flatten()).enumerate() {
+            let id = format!("{line}:{index}");
+            match block["type"].as_str() {
+                Some("text") => {
+                    let text = block["text"].as_str().unwrap_or_default();
+                    if text.trim().is_empty() {
+                        continue;
+                    }
+                    let text = match local {
+                        true => tools::keep_lines(text),
+                        false => text.to_string(),
+                    };
+                    self.push(
+                        Some(id),
+                        None,
+                        at,
+                        ItemStatus::Done,
+                        Body::Assistant { text },
+                    );
+                }
+                Some("thinking") => {
+                    let text = block["thinking"].as_str().unwrap_or_default();
+                    if text.trim().is_empty() {
+                        continue;
+                    }
+                    let body = Body::Reasoning {
+                        text: text.to_string(),
+                    };
+                    self.push(Some(id), None, at, ItemStatus::Done, body);
+                }
+                Some("tool_use") => {
+                    let call = block["id"].as_str().map_or(id, str::to_string);
+                    let name = block["name"].as_str().unwrap_or_default();
+                    let body = tools::tool_body(name, &block["input"]);
+                    let index = self.push(
+                        Some(call.clone()),
+                        Some(call.clone()),
+                        at,
+                        ItemStatus::Running,
+                        body,
+                    );
+                    self.tools.insert(call, index);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn system(&mut self, value: &Value, at: u64) {
+        let id = value["uuid"].as_str().map(str::to_string);
+        match value["subtype"].as_str() {
+            Some("turn_duration") => {
+                self.close_turn(Stop::Done, value["durationMs"].as_u64(), String::new(), at);
+            }
+            Some("compact_boundary") => {
+                let meta = match value["compactMetadata"].is_object() {
+                    true => &value["compactMetadata"],
+                    false => &value["compact_metadata"],
+                };
+                let before = meta["preTokens"].as_u64().or(meta["pre_tokens"].as_u64());
+                let after = meta["postTokens"].as_u64().or(meta["post_tokens"].as_u64());
+                let text = fr_core::agent_view::compacted_note(before, after);
+                self.push(
+                    id,
+                    None,
+                    at,
+                    ItemStatus::Done,
+                    Body::Notice { text, warn: false },
+                );
+            }
+            Some("informational") => {
+                let Some(text) = value["content"].as_str().filter(|t| !t.trim().is_empty()) else {
+                    return;
+                };
+                let body = Body::Notice {
+                    text: text.to_string(),
+                    warn: value["level"] == "warning",
+                };
+                self.push(id, None, at, ItemStatus::Done, body);
+            }
+            _ => {}
+        }
+    }
+
+    /// 干活时排着队发的话，中途交给模型的那一刻记成一行附件（不是普通的 `user` 行）。
+    fn attachment(&mut self, value: &Value, at: u64) {
+        let attachment = &value["attachment"];
+        if attachment["type"] != "queued_command" || attachment["isMeta"] == true {
+            return;
+        }
+        let text = match &attachment["prompt"] {
+            Value::String(text) => text.clone(),
+            Value::Array(blocks) => (blocks.iter())
+                .filter_map(|block| block["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => return,
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let id = value["uuid"].as_str().map(str::to_string);
+        if !self.open {
+            self.begin_turn(at);
+        }
+        let body = if attachment["origin"]["kind"] == "task-notification"
+            || text.starts_with("<task-notification>")
+        {
+            Body::Notice {
+                text: tag(text, "summary")
+                    .unwrap_or("后台任务有了结果")
+                    .to_string(),
+                warn: false,
+            }
+        } else if text.starts_with('<') && text.contains("</") {
+            return;
+        } else {
+            Body::User {
+                text: text.to_string(),
+                images: Vec::new(),
+            }
+        };
+        self.push(id, None, at, ItemStatus::Done, body);
+    }
+
+    /// 工具的结果放回那一条。
+    fn result(&mut self, block: &Value, detail: &Value, at: u64) {
+        let id = block["tool_use_id"].as_str().unwrap_or_default();
+        let Some(index) = self.tools.remove(id) else {
+            return;
+        };
+        let epoch = self.epoch;
+        let Some(entry) = self.items.get_mut(index) else {
+            return;
+        };
+        let error = block["is_error"] == true;
+        let text = tools::result_text(&block["content"]);
+        tools::apply_result(&mut entry.rec.item.body, &text, detail, error);
+        entry.rec.item.status = match error {
+            true => ItemStatus::Failed,
+            false => ItemStatus::Done,
+        };
+        entry.rec.item.end = Some(at);
+        entry.rec.rev += 1;
+        entry.changed = epoch;
+    }
+
+    fn push(
+        &mut self,
+        id: Option<String>,
+        call: Option<String>,
+        at: u64,
+        status: ItemStatus,
+        body: Body,
+    ) -> usize {
+        self.count += 1;
+        let done = status != ItemStatus::Running;
+        let rec = RecItem {
+            rev: 1,
+            call,
+            item: Item {
+                id: (id.filter(|id| !id.is_empty())).unwrap_or_else(|| format!("c{}", self.count)),
+                turn: self.turn,
+                at,
+                end: done.then_some(at),
+                status,
+                body,
+            },
+            stop: None,
+        };
+        self.items.push(Entry {
+            rec,
+            changed: self.epoch,
+        });
+        self.items.len() - 1
+    }
+
+    /// 新的一轮。上一轮还开着（没读到它的结束：旧版本不写那一行）就先收掉。
+    fn begin_turn(&mut self, at: u64) {
+        if self.open {
+            let last = self.last;
+            self.close_turn(Stop::Done, None, String::new(), last);
+        }
+        self.turn += 1;
+        self.started = at;
+        self.open = true;
+        self.replied = false;
+    }
+
+    /// 这一轮结束：还没有结果的调用收尾，末尾记怎么停的、用时。
+    fn close_turn(&mut self, stop: Stop, ms: Option<u64>, text: String, at: u64) {
+        if !self.open {
+            return;
+        }
+        let end = self.last.max(at);
+        let epoch = self.epoch;
+        for (_, index) in self.tools.drain() {
+            if let Some(entry) = self.items.get_mut(index) {
+                entry.rec.item.status = match stop {
+                    Stop::Done => ItemStatus::Done,
+                    _ => ItemStatus::Stopped,
+                };
+                entry.rec.item.end = Some(end);
+                entry.rec.rev += 1;
+                entry.changed = epoch;
+            }
+        }
+        let ms = ms.unwrap_or_else(|| end.saturating_sub(self.started));
+        let rec = RecItem::turn(
+            self.turn,
+            end,
+            ms,
+            TurnStop {
+                stop,
+                resets: None,
+                text,
+                turn_id: None,
+            },
+        );
+        self.items.push(Entry {
+            rec,
+            changed: epoch,
+        });
+        self.open = false;
+        self.through = self.turn;
+    }
+}
+
+/// `<名字>…</名字>` 里面的字。
+fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let from = text.find(&open)? + open.len();
+    let to = from + text[from..].find(&close)?;
+    Some(text[from..to].trim()).filter(|inner| !inner.is_empty())
+}
+
+/// 命令行传进去的长提示词，Claude Code 记成 `<pasted_content id="e10c">…</pasted_content id="e10c">`：
+/// 换回原文。
+fn unwrap_pasted(text: &str) -> String {
+    const OPEN: &str = "<pasted_content";
+    const CLOSE: &str = "</pasted_content";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(from) = rest.find(OPEN) {
+        let Some(body) = rest[from..].find('>').map(|end| from + end + 1) else {
+            break;
+        };
+        let Some(close) = rest[body..].find(CLOSE).map(|at| body + at) else {
+            break;
+        };
+        let Some(after) = rest[close..].find('>').map(|end| close + end + 1) else {
+            break;
+        };
+        out.push_str(&rest[..from]);
+        out.push_str(rest[body..close].trim_matches(['\r', '\n']));
+        rest = &rest[after..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `<command-name>/model</command-name><command-args>opus</command-args>` → `/model opus`。
+fn command_line(text: &str) -> Option<String> {
+    let name = tag(text, "command-name")?;
+    Some(match tag(text, "command-args") {
+        Some(args) => format!("{name} {args}"),
+        None => name.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests;

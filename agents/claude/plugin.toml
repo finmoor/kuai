@@ -1,0 +1,27 @@
+# Claude Code 的 agent 实现（官方的，编进 kuaid，没有 run）。
+protocol = 4
+name = "claude-official"
+version = "0.1.0"
+
+[agent]
+for = "claude"
+
+# 记录、登记文件的写法在 2.1.347～2.1.353 上核对过；sessions/<进程号>.json 从 2.1.332 起见过
+[[agent.group]]
+id = "session"
+ranges = [{ since = "2.1.332" }]
+features = [
+  { id = "launch" },
+  { id = "resume" },
+  { id = "locate" },
+  { id = "locate.quick" },
+  { id = "records" },
+  { id = "sessions.list" },
+]
+
+[[agent.group]]
+id = "screen"
+ranges = [{ since = "2.1.332" }]
+features = [
+  { id = "view" },
+]
