@@ -602,6 +602,8 @@ export type MenuEntry =
       disabled?: boolean;
       /** 行尾一段弱化的字（个数） */
       trail?: string;
+      /** 名称下面一行小字（连接路径的上次结果） */
+      desc?: string;
       /** 行尾那段字前面的状态点：`ok` 绿、`bad` 红、`busy` 主色，其余灰（主机菜单的连接状态，同电脑版） */
       dot?: "ok" | "bad" | "busy" | "off";
       /** 子菜单：悬停或点这一项时在旁边弹出（窄屏上就地展开） */
@@ -673,7 +675,7 @@ function MenuRows(props: { items: MenuEntry[]; close: () => void; hover: (index:
         ) : (
           <button
             key={index}
-            class={`mi ${item.danger ? "dgr" : ""} ${item.sub ? "sub" : ""} ${props.open === index ? "open" : ""}`}
+            class={`mi ${item.danger ? "dgr" : ""} ${item.sub ? "sub" : ""} ${item.desc ? "two" : ""} ${props.open === index ? "open" : ""}`}
             disabled={item.disabled}
             onMouseEnter={(event) => props.hover(index, event.currentTarget)}
             onClick={(event) => {
@@ -683,7 +685,14 @@ function MenuRows(props: { items: MenuEntry[]; close: () => void; hover: (index:
             }}
           >
             {item.lead ?? (item.icon ? <Icon name={item.icon} /> : icons && <span class="noic" />)}
-            <span class="mt">{item.text}</span>
+            {item.desc ? (
+              <span class="mt">
+                <span>{item.text}</span>
+                <small>{item.desc}</small>
+              </span>
+            ) : (
+              <span class="mt">{item.text}</span>
+            )}
             {item.tail}
             {item.trail && (
               <span class="trail">

@@ -23,8 +23,9 @@ const RETRY = 15000;
 
 const copy = (text: string) => void navigator.clipboard?.writeText(text);
 
+/** 占了百分之几，向下取整（同电脑版）。 */
 function percent(used: number, total: number): number | null {
-  return total > 0 ? Math.min(100, Math.round((used * 100) / total)) : null;
+  return total > 0 ? Math.floor((Math.min(used, total) * 100) / total) : null;
 }
 
 /** 「负载」：主机 `host` 的 CPU、内存、磁盘，约每 3 秒一份。读不出来（不是 Linux）的不显示。 */
@@ -73,10 +74,11 @@ export function HostLoad(props: { host: string }) {
       window.clearTimeout(timer);
     };
   }, [props.host, round]);
-  if (none || !load) return null;
-  const share = (part: number | null | undefined) => (part == null ? "—" : `${part}%`);
-  const memory = percent(load.mem_used, load.mem_total);
-  const disk = percent(load.disk_used, load.disk_total);
+  // 第一份没到时先画破折号（同电脑版）
+  if (none) return null;
+  const share = (part: number | null | undefined) => (part == null ? "—" : `${Math.floor(part)}%`);
+  const memory = load ? percent(load.mem_used, load.mem_total) : null;
+  const disk = load ? percent(load.disk_used, load.disk_total) : null;
   const row = (label: string, part: number | null | undefined, value: string) => (
     <div class="ldr">
       <span class="ldl">{label}</span>
@@ -89,11 +91,16 @@ export function HostLoad(props: { host: string }) {
   return (
     <div class="ldbox">
       <h5>{t("负载")}</h5>
-      {row("CPU", load.cpu, share(load.cpu))}
-      {row(t("内存"), memory, load.mem_total > 0 ? `${sizeText(load.mem_used)} / ${sizeText(load.mem_total)}` : "—")}
+      {row("CPU", load?.cpu, share(load?.cpu))}
+      {row(t("内存"), memory, load && load.mem_total > 0 ? `${sizeText(load.mem_used)} / ${sizeText(load.mem_total)}` : "—")}
       {row(t("磁盘"), disk, share(disk))}
     </div>
   );
+}
+
+/** 转发的规则：端口 → 目标，动态的写 SOCKS5（同电脑版 `rule`）。 */
+function rule(row: { kind: string; port: number; target: string }): string {
+  return row.kind === "dynamic" ? `${row.port} SOCKS5` : `${row.port} → ${row.target}`;
 }
 
 /** 「端口转发」：经主机 `host` 的各条，可直接开关；「添加端口转发」到转发页、预选这台。 */
@@ -109,8 +116,9 @@ export function HostForwards(props: { host: string }) {
         return (
           <div key={row.id} class="fwr">
             <span class="fwk">{row.kind_name}</span>
-            <span class="fwt" title={`${row.label}\n${hopsText(row.hops)}`}>
-              {row.label}
+            {/* 正文写规则（等宽），起的名字和经过的几台在提示里（同电脑版） */}
+            <span class="fwt" title={`${row.name.trim() || rule(row)}\n${hopsText(row.hops)}`}>
+              {rule(row)}
             </span>
             <span class={`fws ${now.tone}`} title={now.text}>
               {now.tone === "ok" && <i class="sd" />}
@@ -126,7 +134,7 @@ export function HostForwards(props: { host: string }) {
         );
       })}
       <button
-        class="lnk fwadd"
+        class="fwadd"
         onClick={() => {
           forwardFor.value = props.host;
           go("/ssh/forwards");
