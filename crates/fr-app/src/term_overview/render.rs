@@ -400,6 +400,7 @@ impl TermOverview {
                     )
             }));
         let handoff = shown.as_ref().and_then(|row| self.handoff_button(row, cx));
+        let talk = shown.as_ref().and_then(|row| self.talk_button(row, cx));
         let details = ui::head_button(
             "hub-details",
             IconName::PanelRight,
@@ -430,6 +431,7 @@ impl TermOverview {
                 .gap(px(6.))
                 .child(crumb)
                 .children(handoff)
+                .children(talk)
                 .child(details)
                 .child(more)
                 .into_any_element(),
@@ -470,8 +472,8 @@ impl TermOverview {
             .filter(|chat| self.shown.as_ref() == Some(&chat.slot))
             .map(|chat| chat.view.clone());
         let body = match (&self.peek, &self.shown, &self.repo) {
-            // 对话会话：对话页占满（不框起来）
-            (None, Some(_), _) if chat.is_some() => div()
+            // 对话会话、显示成对话的终端：对话页占满（不框起来）
+            (_, Some(_), _) if chat.is_some() => div()
                 .relative()
                 .flex_1()
                 .min_w_0()

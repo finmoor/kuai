@@ -34,6 +34,54 @@ impl TermOverview {
         );
     }
 
+    /// 这个终端现在显示成对话：里面的 AI 程序连着对话、没休眠（休眠的另盖只读的对话，见 `cover`），
+    /// 选的是对话（没选过照设置）。
+    pub(super) fn shows_talk(&self, row: &Row, cx: &App) -> bool {
+        let wanted = || {
+            let default = self.app.read(cx).settings.session_show;
+            (self.talk_show.get(&row.id).copied())
+                .unwrap_or(default == fr_ui::settings::SessionShow::Chat)
+        };
+        row.agent.is_none() && row.talk && row.slept.is_none() && row.online && wanted()
+    }
+
+    /// 顶栏的切换：这个终端在终端和对话之间换。换到对话光标进输入框，换回终端光标进终端。
+    pub(super) fn toggle_talk(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
+        let chat = !self.shows_talk(row, cx);
+        self.talk_show.insert(row.id.clone(), chat);
+        match chat {
+            true => self.chat_focus = true,
+            false => {
+                if let Some(peek) = &self.peek {
+                    peek.view.focus_handle(cx).focus(window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// 顶栏上切换终端和对话的按钮：图标是换过去的那一种。连着对话的终端才有。
+    pub(super) fn talk_button(&self, row: &Row, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if row.agent.is_some() || !row.talk || row.slept.is_some() || !row.online {
+            return None;
+        }
+        let chat = self.shows_talk(row, cx);
+        let (icon, tip) = match chat {
+            true => (IconName::SquareTerminal, tr("切换到终端")),
+            false => (IconName::MessageSquare, tr("切换到对话")),
+        };
+        let row = row.clone();
+        Some(
+            ui::head_button("hub-talk", icon, false, cx)
+                .test_support()
+                .tooltip(move |window, cx| ui::tip(tip, window, cx))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.toggle_talk(&row, window, cx)),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// 建对话页（`focus`：建好以后光标进它的输入框）。点了回复里仓库中的文件：到文件页打开。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn make_chat(

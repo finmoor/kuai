@@ -148,6 +148,8 @@ pub struct Row {
     pub task: Option<TaskMark>,
     /// 对话会话（见 [`crate::chat`]）：kuaid 报的程序和状态。终端是 None
     pub agent: Option<fr_core::agent::Brief>,
+    /// 终端里的 AI 程序连着对话（kuaid 认出来的）：能切换成对话来看
+    pub talk: bool,
     /// 在等人确认、回答：对话会话在等，终端里的程序的钩子报着等确认
     pub asking: bool,
     /// AI 最后一段文字回复的头一行（kuaid 报的，提醒的正文用）；认不出是空的
@@ -1304,6 +1306,7 @@ impl TermBoard {
             },
             task,
             agent: listed.info.agent.clone(),
+            talk: listed.info.talk.is_some(),
             // 对话会话在等，终端里的程序的钩子报着等确认
             asking: (listed.info.agent.as_ref())
                 .is_some_and(|brief| brief.status == fr_core::agent::Status::Waiting)
@@ -1695,6 +1698,7 @@ pub mod testing {
             task: None,
             ssh: None,
             agent: None,
+            talk: false,
             asking: false,
             reply: String::new(),
             hook: None,

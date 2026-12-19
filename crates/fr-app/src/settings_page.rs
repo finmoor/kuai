@@ -973,6 +973,31 @@ impl SettingsPage {
                 "重开 Kuai 或重连主机后，在会话页标记有新输出的 AI 终端，并发送一条汇总提醒。",
             ))
         };
+        let session_show = {
+            use fr_ui::settings::SessionShow;
+            let (get, set) = (app.clone(), app.clone());
+            SettingItem::new(
+                tr("AI 会话默认显示"),
+                SettingField::dropdown(
+                    SessionShow::ALL
+                        .iter()
+                        .map(|show| (show.key().into(), show.label().into()))
+                        .collect(),
+                    move |cx| get.read(cx).settings.session_show.key().into(),
+                    move |value: SharedString, cx| {
+                        let show = SessionShow::ALL
+                            .into_iter()
+                            .find(|show| show.key() == value.as_ref())
+                            .unwrap_or_default();
+                        set.update(cx, |app, cx| {
+                            app.update_settings(cx, |s| s.session_show = show)
+                        });
+                    },
+                )
+                .default_value(SessionShow::default().key()),
+            )
+            .description(tr("终端中的 AI 程序关联了对话时生效，可在会话顶栏切换。"))
+        };
         let last_line = {
             let (get, set) = (app.clone(), app.clone());
             SettingItem::new(
@@ -1052,6 +1077,7 @@ impl SettingsPage {
                     .item(away),
             )
             .group(SettingGroup::new().title(tr("终端列表")).item(last_line))
+            .group(SettingGroup::new().title(tr("AI 会话")).item(session_show))
     }
 
     fn appearance(&self, cx: &App) -> SettingPage {

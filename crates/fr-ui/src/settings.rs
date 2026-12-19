@@ -466,6 +466,9 @@ pub struct Settings {
     /// 深色还是浅色：跟随系统，或者固定一种
     #[serde(default)]
     pub theme: ThemeChoice,
+    /// 终端里的 AI 程序连着对话时，打开会话先显示终端还是对话
+    #[serde(default)]
+    pub session_show: SessionShow,
     /// 浅色时用哪套配色（`appearance::PALETTES` 里的 id）
     #[serde(default = "default_light_theme")]
     pub light_theme: String,
@@ -1024,6 +1027,33 @@ impl Default for TerminalSettings {
     }
 }
 
+/// AI 会话的两种展示：终端里程序自己的界面，或者照它存的记录画的对话。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionShow {
+    #[default]
+    Terminal,
+    Chat,
+}
+
+impl SessionShow {
+    pub const ALL: [SessionShow; 2] = [SessionShow::Terminal, SessionShow::Chat];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            SessionShow::Terminal => "terminal",
+            SessionShow::Chat => "chat",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SessionShow::Terminal => tr("终端"),
+            SessionShow::Chat => tr("对话"),
+        }
+    }
+}
+
 /// 用哪套主题。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1072,6 +1102,7 @@ impl Default for Settings {
             // 新装的默认深色。设置文件里没有这一项（1.1 以前的）
             // 时取 ThemeChoice 的默认值，照旧跟随系统，见 parse 的测试
             theme: ThemeChoice::Dark,
+            session_show: SessionShow::default(),
             light_theme: default_light_theme(),
             dark_theme: default_dark_theme(),
             browse_hidden: false,

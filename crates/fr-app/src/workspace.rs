@@ -2138,6 +2138,12 @@ impl Workspace {
             .update(cx, |overview, cx| overview.split_listed(window, cx));
     }
 
+    /// 会话页右边显示的是不是对话页（界面测试核对用）。
+    #[cfg(test)]
+    pub(crate) fn chat_shown(&self, cx: &App) -> bool {
+        self.overview.read(cx).chat_shown()
+    }
+
     /// 会话页显示着的终端盖没盖着对话（界面测试核对用）。
     #[cfg(test)]
     pub(crate) fn shown_covers(&self, cx: &App) -> Vec<bool> {
