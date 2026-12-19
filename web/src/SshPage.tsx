@@ -1,6 +1,6 @@
 // SSH 页：只用 ssh 连、不装常驻进程的机器。左栏是去处和开着的终端，右边是主机、表单、终端、文件，照桌面端。
 // 主机、分组、密码存在这台主机上，由它发起连接（见 sshState.ts）。
-import type { ComponentChildren } from "preact";
+import { Fragment, type ComponentChildren } from "preact";
 import { signal } from "@preact/signals";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Back } from "./Head";
@@ -82,7 +82,8 @@ export function SshSide(props: { at: SshRoute }) {
       // 没选着的从第一个起，到头了停在头上
       const next = index < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
       S.side.keep = true;
-      go(S.termPath(rows[next].host, rows[next].number, at.view === "files"));
+      const same = S.keyOf(rows[next].host, rows[next].number) === shown;
+      go(S.termPath(rows[next].host, rows[next].number, same && at.view === "files"));
     } else if ((event.key === "Enter" || event.key === "ArrowRight") && now) {
       focusMain();
     } else if (event.key === "F2" && now) {
@@ -141,7 +142,7 @@ export function SshSide(props: { at: SshRoute }) {
                     class={`sr ${S.keyOf(row.host, row.number) === shown ? "on" : ""}`}
                     style={{ paddingLeft: `${layered ? 22 : 36}px` }}
                     title={`${row.label} · ${host.name} · ${t(MARK_TIP[row.state])}`}
-                    onClick={() => go(S.termPath(row.host, row.number, at.view === "files"))}
+                    onClick={() => go(S.termPath(row.host, row.number, S.keyOf(row.host, row.number) === shown && at.view === "files"))}
                     onContextMenu={(event) => menu(event, termMenu(row, host.name))}
                   >
                     <Icon name="term" />
@@ -190,6 +191,8 @@ function focusMain(): void {
   const target =
     document.querySelector<HTMLElement>(".spane .scell.on .xterm-helper-textarea") ??
     document.querySelector<HTMLElement>(".spane .xterm-helper-textarea") ??
+    document.querySelector<HTMLElement>(".spane .sfp.on .sfl") ??
+    document.querySelector<HTMLElement>(".spane .sfl") ??
     document.querySelector<HTMLElement>(".shbar .gfilter input");
   target?.focus();
 }
@@ -213,17 +216,15 @@ function useFocusSwitch(): void {
 
 /** 终端的菜单（左栏右键、顶栏的「更多」）。 */
 function termMenu(row: S.TermRow, hostName: string): MenuEntry[] {
-  const alive = row.state === "connected" || row.state === "connecting";
-  const items: MenuEntry[] = [];
-  if (alive) items.push({ text: t("重命名…"), icon: "pen", run: () => void S.renameTerm(row) });
-  items.push({ text: t("新建终端"), icon: "plus", run: () => S.newTerminal(row.host) });
-  if (row.state === "connected") {
-    items.push({ text: t("记录输出"), icon: "file", on: Boolean(row.record), run: () => void S.toggleRecord(row) });
-  }
-  items.push({ sep: true });
-  if (!alive) items.push({ text: t("重新连接"), icon: "refresh", run: () => void S.reconnect(row) });
-  items.push({ text: t("结束终端"), icon: "x", danger: true, run: () => void S.endTerm(row, hostName) });
-  return items;
+  const stopped = row.state === "failed" || row.state === "lost";
+  return [
+    { text: t("重命名…"), disabled: !row.term, run: () => void S.renameTerm(row) },
+    { text: t("新建终端"), run: () => S.newTerminal(row.host) },
+    { text: t("记录输出"), on: Boolean(row.record), disabled: !row.term || (row.state !== "connected" && !row.record), run: () => void S.toggleRecord(row) },
+    { sep: true },
+    { text: t("重新连接"), disabled: !stopped, run: () => void S.reconnect(row) },
+    { text: t("结束终端"), run: () => void S.endTerm(row, hostName) },
+  ];
 }
 
 // ---------- 右边 ----------
@@ -1630,6 +1631,9 @@ function TermPane(props: { host: string; n: number; files: boolean }) {
                   <i class="spin" />
                   {tf("正在连接 {name}…", { name })}
                 </h3>
+                <button class="btn" onClick={() => S.cancelOpening(key)}>
+                  {t("取消")}
+                </button>
               </div>
             ) : (
               <div class="in">
@@ -1707,14 +1711,24 @@ function TermPane(props: { host: string; n: number; files: boolean }) {
 /** 终端顶栏：主机 / 终端、地址、经过哪几台；终端｜文件；快捷命令和终端自己的按钮；更多。 */
 function TermHead(props: { page: S.TermPage; row: S.TermRow; files: boolean; buttons?: ComponentChildren }) {
   const { page, row, files } = props;
+  // 连着的时候经别的主机、跳板机的写出经过的几台（同电脑版 `render_path_chip`）
+  const chain = page.path ? [S.origin(), ...page.path.split(" › "), page.name].join(" → ") : "";
   return (
     <div class="hd thead">
       {narrow.value && <Back to="/ssh" />}
-      <span class="rp">{page.name}</span>
-      <span class="sl">/</span>
-      <span class="tt">{page.label}</span>
-      {page.address && !narrow.value && <span class="sub">{page.address}</span>}
-      {page.path && !narrow.value && <span class="via">{tf("经由 {path}", { path: page.path })}</span>}
+      <span class="tcrumb">
+        <Chip color={S.hostColor(row.host)} size={17} />
+        <span class="rp" title={page.name}>{page.name}</span>
+        <span class="sl">/</span>
+        <span class="tt" title={page.label}>{page.label}</span>
+        {page.address && !narrow.value && <span class="sub">{page.address}</span>}
+        {page.path && page.state === "connected" && !narrow.value && (
+          <span class="via" title={tf("经由 {path}", { path: chain })}>
+            <Icon name="route" />
+            <span>{page.path}</span>
+          </span>
+        )}
+      </span>
       {page.record && (
         // 点一下停（同电脑版）
         <button class="srec" title={tf("停止记录：{path}", { path: page.record })} onClick={() => void S.toggleRecord(row)}>
@@ -1722,18 +1736,20 @@ function TermHead(props: { page: S.TermPage; row: S.TermRow; files: boolean; but
           {t("正在记录…")}
         </button>
       )}
-      <span class="sp" />
-      <span class="seg">
-        <button class={files ? "" : "on"} onClick={() => go(S.termPath(row.host, row.number), true)}>
-          {t("终端")}
-        </button>
-        <button class={files ? "on" : ""} onClick={() => go(S.termPath(row.host, row.number, true), true)}>
-          {t("文件")}
-        </button>
-      </span>
+      {/* 没连上的时候不给换到文件（已经在看文件的留着） */}
+      {(files || page.state === "connected") && (
+        <span class="tseg">
+          <button class={files ? "" : "on"} onClick={() => files && go(S.termPath(row.host, row.number), true)}>
+            {t("终端")}
+          </button>
+          <button class={files ? "on" : ""} onClick={() => !files && go(S.termPath(row.host, row.number, true), true)}>
+            {t("文件")}
+          </button>
+        </span>
+      )}
       {!files && <SplitButton shown={S.keyOf(row.host, row.number)} />}
       {!files && page.state === "connected" && <SnippetMenu terms={[page.term]} />}
-      {!files && page.state === "connected" && (
+      {!files && (
         <button
           class={`ib ${(narrow.value ? S.detailDrawer.value : S.showDetail.value) ? "on" : ""}`}
           title={t("详情")}
@@ -1742,7 +1758,7 @@ function TermHead(props: { page: S.TermPage; row: S.TermRow; files: boolean; but
             open.value = !open.value;
           }}
         >
-          <Icon name="info" />
+          <Icon name="panelR" />
         </button>
       )}
       {props.buttons}
@@ -1795,6 +1811,18 @@ export function Cover(props: { page: S.TermPage; row: S.TermRow }) {
           </div>
         </div>
       );
+    case "unknown":
+      // 浏览器连着的主机断了：终端还在它上面跑，重连它（同电脑版 `Offline`，不给结束）
+      return (
+        <div class="slost">
+          <i class="sd off" />
+          <b>{tf("{host} 未连接", { host: S.origin() })}</b>
+          <span class="why">{t("终端仍在主机上运行。")}</span>
+          <button class="btn pri" onClick={() => reconnect()}>
+            {t("重新连接")}
+          </button>
+        </div>
+      );
     case "lost":
       return (
         <div class="slost">
@@ -1821,21 +1849,36 @@ function Graph(props: { rows: S.GraphRow[] }) {
   return (
     <div class="sgraph">
       {props.rows.map((row, index) => (
-        <div key={index} class={`grow ${row.dim ? "dim2" : ""}`}>
-          {row.label && <span class="gl">{row.label}</span>}
-          {row.stops.map((stop, at) => {
-            const leg = at > 0 ? row.links[at - 1] : "ok";
-            return (
-              <>
-                {at > 0 && <i class={`wire ${leg}`} />}
-                <span class={`nd ${leg}`} title={stop.name}>
-                  <Icon name={stop.machine ? "monitor" : "server"} />
-                  {stop.name}
-                </span>
-              </>
-            );
-          })}
-          {row.result && <span class={`gr ${row.bad ? "bad" : ""}`}>{row.result}</span>}
+        <div key={index} class="grow">
+          {row.label && <span class={`gl ${row.dim ? "dim" : ""}`}>{row.label}</span>}
+          <span class="gline">
+            {row.stops.map((stop, at) => {
+              const reached = row.links.slice(0, at).every((leg) => leg === "ok");
+              const kind = at === 0 ? "org" : reached ? "got" : "ahead";
+              const icon = at === 0 ? "monitor" : stop.machine ? "server" : null;
+              const leg = row.links[at - 1] ?? "idle";
+              return (
+                <Fragment key={at}>
+                  {at > 0 && (
+                    <i class={`wire ${leg}`}>
+                      {leg === "bad" && (
+                        <b>
+                          <Icon name="x" />
+                        </b>
+                      )}
+                    </i>
+                  )}
+                  <span class={`nd ${kind}`} title={stop.name}>
+                    {icon && <Icon name={icon} />}
+                    <span>{stop.name}</span>
+                  </span>
+                </Fragment>
+              );
+            })}
+          </span>
+          <span class={`gr ${row.bad ? "bad" : ""}`} title={row.result}>
+            {row.result}
+          </span>
         </div>
       ))}
     </div>
