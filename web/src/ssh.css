@@ -87,54 +87,104 @@
 .sfoot .btn.pri { flex: none; }
 
 /* 详情、分组面板 */
-.sdet { width: 320px; flex: none; border-left: 1px solid var(--line); display: flex; flex-direction: column; font-size: calc(13.5px * var(--k)); min-height: 0; }
-.sdet .sdh { display: flex; align-items: center; gap: 10px; padding: 16px 14px 10px 18px; }
+/* 详情、分组面板（同电脑版 `panel`）：宽 320、侧栏底色；头 52 高、左右 16；中间左右 16、行距 9；底下的按钮上下排、各占满宽 */
+.sdet { width: 320px; flex: none; border-left: 1px solid var(--line); background: var(--side); display: flex; flex-direction: column; font-size: calc(13px * var(--k)); min-height: 0; }
+.sdet .sdh { flex: none; display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 16px; }
 .sdet .sdh .t { flex: 1; min-width: 0; }
-.sdet .sdh .t b { display: block; font-size: calc(15px * var(--k)); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sdet .stt { color: var(--mute); font-size: calc(12.5px * var(--k)); display: flex; align-items: center; gap: 7px; margin-top: 2px; }
-.sdet .dbody { flex: 1; min-height: 0; overflow-y: auto; padding: 0 18px; }
+.sdet .sdh .t b { display: block; font-size: calc(14px * var(--k)); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sdet .stt { color: var(--mute); font-size: calc(12px * var(--k)); display: flex; align-items: center; gap: 6px; }
+.sdet .dbody { flex: 1; min-height: 0; overflow-y: auto; padding: 0 16px 12px; display: flex; flex-direction: column; gap: 9px; }
 .sdet h5, .sinfo h5 { margin: 16px 0 6px; font-size: calc(12.5px * var(--k)); font-weight: 400; color: var(--mute); }
-.sdet .bs { display: flex; gap: 8px; padding: 14px 18px 16px; flex-wrap: wrap; }
-.sdet .bs .btn { flex: 1; justify-content: center; }
-.skv { display: flex; gap: 10px; min-height: 32px; align-items: center; border-bottom: 1px solid var(--line); }
-.skv span { width: 76px; flex: none; color: var(--mute); }
-:lang(en) .skv span { width: 104px; }
-.skv b { font-weight: 400; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.skv em { font-style: normal; color: var(--dim); font-size: calc(12px * var(--k)); white-space: nowrap; }
-.sroute { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
-.sroute span { color: var(--mute); flex: none; }
-.sroute .field { flex: 1; min-width: 0; height: 30px; }
-.schain { display: flex; flex-direction: column; margin: 12px 0 4px; font-size: calc(13px * var(--k)); }
+.sdet .bs { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 16px; }
+.sdet .bs .btn { justify-content: center; }
+/* 详情的一行（同电脑版 `detail_row`）：名字 72 宽、间隔 12，值能折行，后面「来自 …」小牌 */
+.skv { display: flex; align-items: flex-start; gap: 12px; }
+.skv > span { width: 72px; flex: none; color: var(--mute); }
+:lang(en) .skv > span { width: 104px; }
+.skv .v { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.skv .v span { min-width: 0; overflow-wrap: anywhere; }
+.skv em { flex: none; font-style: normal; padding: 0 6px; border-radius: 4px; background: var(--hover); color: var(--mute); font-size: calc(11.5px * var(--k)); }
+/* 连接路径（同电脑版 `render_route_section`、`route::chain`）：上面一条线；路径一台一个小牌（24 高、圆角 7、最宽 200），起点主色底 */
+.sroute { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.sroute .srh { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--mute); }
+.srpick { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 200px; height: 26px; padding: 0 8px; border: 1px solid var(--line2); border-radius: 6px; color: var(--fg); font-size: calc(13px * var(--k)); }
+.srpick:hover { background: var(--hover); }
+.srpick span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srpick svg { width: 12px; height: 12px; flex: none; color: var(--mute); }
+.srchain { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.srchain .sep { font-style: normal; color: var(--dim); }
+.srchain .nd { display: inline-flex; align-items: center; gap: 5px; max-width: 200px; height: 24px; padding: 0 8px; border-radius: 7px; background: var(--hover); }
+.srchain .nd span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srchain .nd svg { width: 13px; height: 13px; flex: none; color: var(--mute); }
+.srchain .nd.from { background: color-mix(in srgb, var(--acc) 16%, transparent); color: var(--acc-t); }
+.srchain .nd.from svg { color: var(--acc-t); }
+.srchain .nd.to { font-weight: 500; }
+/* 表单右边的连接路径（同电脑版 `chain`）：一台一行 26 高，标记 14 宽的格子里居中，两台之间一小段竖线 */
+.schain { display: flex; flex-direction: column; font-size: calc(13px * var(--k)); }
 .schain .nd { height: 26px; display: flex; align-items: center; gap: 10px; min-width: 0; }
 .schain .nd .mk { flex: none; width: 8px; height: 8px; margin: 0 3px; border-radius: 50%; border: 1px solid var(--mute); }
+.schain .nd .mk.done { background: var(--ok); border-color: var(--ok); }
+.schain .nd .mk.bad { background: var(--del); border-color: var(--del); }
+.schain .nd .spin.sm { flex: none; width: 12px; height: 12px; margin: 0 1px; }
 .schain .nd b { flex: none; max-width: 180px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .schain .nd.to b { color: var(--acc-t); }
 .schain .nd small { flex: 1; min-width: 0; font-size: calc(12px * var(--k)); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .schain .wire { width: 1px; height: 8px; margin-left: 6.5px; background: var(--line2); flex: none; }
-.sgform label, .sgform .lab { display: flex; flex-direction: column; gap: 6px; font-size: calc(12.5px * var(--k)); color: var(--mute); margin-top: 12px; }
-.sgform label .field { min-width: 0; height: 32px; color: var(--fg); }
-.sgform .snote { display: block; margin-top: 12px; color: var(--dim); font-size: calc(12px * var(--k)); line-height: 1.5; }
-.swatch { display: flex; gap: 8px; }
-.swatch button { width: 22px; height: 22px; border-radius: 6px; }
-.swatch button.on { box-shadow: 0 0 0 2px var(--main), 0 0 0 3.5px var(--fg); }
+/* 分组面板（同电脑版 `render_group_form`）：字段名 12.5、间隔 5；色点外圈 22、内圆 14，选中的描一圈正文色 */
+.sgform .lab { display: flex; flex-direction: column; gap: 5px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.sgform .lab .field { width: 100%; min-width: 0; height: 30px; color: var(--fg); }
+.sgform .snote { display: block; color: var(--mute); font-size: calc(12px * var(--k)); line-height: 1.5; }
+.sgdef { display: flex; align-items: baseline; gap: 8px; padding-top: 8px; font-size: calc(13px * var(--k)); font-weight: 500; }
+.sgdef span { font-size: calc(12px * var(--k)); font-weight: 400; color: var(--mute); }
+.sfpick { justify-content: space-between; gap: 6px; text-align: left; cursor: pointer; }
+.sfpick span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sfpick svg { width: 12px; height: 12px; flex: none; color: var(--mute); }
+.sfpick:hover { background: var(--hover); }
+.swatch { display: flex; flex-wrap: wrap; gap: 8px; }
+.swatch button { width: 22px; height: 22px; border-radius: 50%; border: 2px solid transparent; display: grid; place-items: center; }
+.swatch button.on { border-color: var(--fg); }
+.swatch button i { width: 14px; height: 14px; border-radius: 50%; }
+.sdet .bs .bsrow { display: flex; gap: 8px; }
+.sdet .bs .bsrow .btn { flex: 1; justify-content: center; }
 
-/* 添加、编辑主机 */
-.sform { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 28px; display: flex; gap: 28px; align-items: flex-start; }
-.sform .sfm { width: 540px; max-width: 100%; flex: none; }
-.sform h2 { margin: 0 0 4px; font-size: calc(18px * var(--k)); font-weight: 600; display: flex; align-items: center; gap: 8px; }
-.sform .row { display: flex; gap: 12px; }
-.sform label, .sform .lab { display: flex; flex-direction: column; gap: 6px; font-size: calc(12.5px * var(--k)); color: var(--mute); margin-top: 12px; flex: 1; min-width: 0; }
-.sform label .field { min-width: 0; width: 100%; height: 34px; color: var(--fg); }
-.sform .lab .seg { height: 34px; align-items: center; align-self: flex-start; }
-.sform .lab .seg button { height: 28px; }
-.sform .snote { display: block; margin-top: 6px; color: var(--dim); font-size: calc(12px * var(--k)); }
-.sform .adv { margin-top: 18px; font-size: calc(13px * var(--k)); color: var(--mute); display: flex; align-items: center; gap: 6px; }
-.sform .adv:hover { color: var(--fg); }
-.sform .adv svg { width: 12px; height: 12px; }
-.sform label.chk { flex-direction: row; align-items: center; gap: 8px; color: var(--fg); font-size: calc(13px * var(--k)); }
-.sferr { margin-top: 14px; color: var(--del); font-size: calc(13px * var(--k)); }
-.sform .bs { display: flex; gap: 8px; margin-top: 22px; }
-.sinfo { width: 320px; flex: none; border: 1px solid var(--line); border-radius: 12px; background: var(--card); padding: 12px 18px 16px; font-size: calc(13px * var(--k)); margin-top: 34px; }
+/* 添加、编辑主机（同电脑版 ssh/form.rs、host_form.rs）：居中、最宽 1040、左右 40 上下 28；表单 470 宽、格子间 14，
+   右边的卡片和第一格的输入框顶上对齐（让出 25） */
+.sform { flex: 1; min-height: 0; overflow-y: auto; }
+.sfwrap { max-width: 1040px; margin: 0 auto; padding: 28px 40px; display: flex; flex-direction: column; gap: 14px; }
+.sfwrap h2 { margin: 0 0 0 -8px; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: calc(20px * var(--k)); font-weight: 600; }
+.sfwrap h2 span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sfwrap h2 .back2 svg { width: 16px; height: 16px; }
+.sfrow { display: flex; align-items: flex-start; gap: 34px; }
+.sform .sfm { width: 470px; flex: none; display: flex; flex-direction: column; gap: 14px; }
+.sform .row { display: flex; align-items: flex-start; gap: 12px; }
+.sform .lab { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 0; }
+.sform .flab { height: 20px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: calc(13px * var(--k)); color: var(--mute); }
+.sform .lab > .field { width: 100%; min-width: 0; height: 32px; color: var(--fg); }
+.sform .seg { align-self: flex-start; padding: 2px; border-radius: 7px; }
+.sform .seg button { height: 26px; padding: 0 14px; border-radius: 5px; }
+.sform .seg button.on { box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+.sstored { margin: -6px 0 0; font-size: calc(12px * var(--k)); color: var(--mute); }
+.sadv { display: flex; align-items: center; gap: 8px; min-width: 0; margin-left: -8px; }
+.sform .adv { flex: none; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 6px; font-size: calc(13px * var(--k)); }
+.sform .adv:hover { background: var(--hover); }
+.sform .adv svg { width: 14px; height: 14px; }
+.sasum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12px * var(--k)); color: var(--acc-t); }
+/* 高级选项（同电脑版 `render_advanced`）：14 内边距、圆角 9、有边框；连接路径和跳板机并排，选了跳板机下面画要经过的几台 */
+.sadvbox { display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 9px; }
+.sadvj { display: flex; flex-direction: column; gap: 8px; }
+.sjline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: calc(12px * var(--k)); color: var(--mute); }
+.sjline .jc { font-style: normal; height: 22px; line-height: 22px; max-width: 200px; padding: 0 8px; border-radius: 11px; background: var(--hover); color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sjline .jc.to { background: color-mix(in srgb, var(--acc) 16%, transparent); color: var(--acc-t); }
+.sjline svg { width: 12px; height: 12px; flex: none; }
+.mjaddr { font: calc(12px * var(--k)) var(--mono); color: var(--mute); margin-left: 12px; }
+.sform label.chk { display: flex; align-items: center; gap: 8px; font-size: calc(13px * var(--k)); }
+.sferr { color: var(--del); font-size: calc(13px * var(--k)); white-space: normal; }
+.sform .bs { display: flex; gap: 8px; padding-top: 4px; }
+/* 右边的卡片（同电脑版 `render_card`）：18 内边距、圆角 10、侧栏底色，行距 10 */
+.sinfo { flex: 1; min-width: 280px; margin-top: 25px; display: flex; flex-direction: column; gap: 10px; padding: 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--side); font-size: calc(13px * var(--k)); }
+.sinfo .sit { font-weight: 600; } .sinfo .sit.top { padding-top: 6px; }
+.sinfo .snote { margin: 0; font-size: calc(12px * var(--k)); color: var(--mute); white-space: normal; }
+.sikv { display: flex; gap: 12px; } .sikv span:first-child { width: 64px; flex: none; color: var(--mute); }
 
 /* 终端 */
 .spane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -272,9 +322,12 @@
   .cards { grid-template-columns: 1fr; gap: 8px; }
   .hc { height: 64px; }
   .hc .go { display: none; }
-  .sform { padding: 14px 14px 24px; }
-  .sform .row { flex-direction: column; gap: 0; }
-  .sform label[style], .sform .lab[style] { width: auto !important; }
+  .sfwrap { padding: 14px 14px 24px; }
+  .sfrow { flex-direction: column; }
+  .sform .sfm { width: 100%; }
+  .sform .row { flex-direction: column; gap: 14px; }
+  .sform .lab[style] { width: auto !important; }
+  .sinfo { margin-top: 6px; min-width: 0; }
   .thead .rp, .thead .sl { display: none; }
   .sfiles { margin: 0; gap: 8px; }
   .sfp { border-radius: 0; border-left: 0; border-right: 0; }
@@ -299,17 +352,23 @@
 .dtv { max-width: 150px; font-weight: 400; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dta { display: flex; align-items: center; gap: 8px; width: calc(100% + 16px); margin: 0 -8px; padding: 6px 8px; border: 0; border-radius: 6px; background: none; font: inherit; cursor: pointer; color: var(--fg); }
 .dta:hover { background: var(--hover); } .dta.dgr { color: var(--del); } .dta svg { width: 14px; height: 14px; }
-.ldbox h5, .fwbox h5 { margin: 0 0 6px; font-size: calc(12px * var(--k)); font-weight: 500; color: var(--mute); }
-.ldr { display: flex; align-items: center; gap: 8px; height: 22px; font-size: calc(12px * var(--k)); }
-.ldl { width: 34px; flex: none; color: var(--mute); }
-.ldbar { flex: 1; height: 6px; border-radius: 3px; background: var(--hover); overflow: hidden; } .ldbar i { display: block; height: 100%; background: var(--acc); border-radius: 3px; }
-.ldv { flex: none; min-width: 40px; text-align: right; font-variant-numeric: tabular-nums; color: var(--mute); }
-.fwr { display: flex; align-items: center; gap: 8px; min-height: 28px; }
-.fwk { flex: none; font-size: calc(11.5px * var(--k)); color: var(--mute); }
-.fwt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 负载（同电脑版 `render_load`）：行 26 高、12.5 号字、间隔 10，名字 52 宽、值至少 74，条高 5 */
+.ldbox h5 { margin: 0; padding-bottom: 2px; font-size: calc(12px * var(--k)); font-weight: 400; color: var(--mute); }
+.ldr { display: flex; align-items: center; gap: 10px; height: 26px; font-size: calc(12.5px * var(--k)); }
+.ldl { width: 52px; flex: none; color: var(--mute); white-space: nowrap; }
+.ldbar { flex: 1; height: 5px; border-radius: 3px; background: var(--hover); overflow: hidden; } .ldbar i { display: block; height: 100%; background: var(--acc); border-radius: 3px; }
+.ldv { flex: none; min-width: 74px; text-align: right; font-variant-numeric: tabular-nums; color: var(--fg); }
+/* 端口转发（同电脑版 `render_host_forwards`）：行 28 高，规则等宽 12.5；「添加端口转发」28 高、图标 14，悬停有底 */
+.fwbox { display: flex; flex-direction: column; gap: 2px; padding-top: 6px; }
+.fwbox h5 { margin: 0; padding-bottom: 4px; font-size: calc(12px * var(--k)); font-weight: 400; color: var(--mute); }
+.fwr { display: flex; align-items: center; gap: 8px; height: 28px; }
+.fwk { flex: none; font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.fwt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: calc(12.5px * var(--k)) var(--mono); }
 .fws { flex: none; display: inline-flex; width: 14px; justify-content: center; }
-.fwadd { display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; font-size: calc(12.5px * var(--k)); } .fwadd svg { width: 13px; height: 13px; }
-.sdet .ldbox, .sdet .fwbox { margin-top: 14px; }
+.fwadd { display: flex; align-items: center; gap: 8px; height: 28px; margin: 0 -6px; padding: 0 6px; border-radius: 7px; font-size: calc(13px * var(--k)); color: var(--mute); }
+.fwadd:hover { background: var(--hover); }
+.fwadd svg { width: 14px; height: 14px; }
+.sdet .ldbox { margin-top: 6px; }
 @media (max-width: 760px) {
   .termrow { position: relative; }
   .tdet { position: absolute; top: 0; right: 0; bottom: 0; z-index: 5; width: min(300px, 86vw); margin: 0 12px 12px 0; box-shadow: 0 8px 30px rgba(0,0,0,.25); }
@@ -414,13 +473,10 @@
 }
 
 /* 主机表单：格子右上角的小按钮（选别名、清除），添加时连到哪了 */
-.flab { display: flex; align-items: center; gap: 8px; }
 .fclr { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; font-size: calc(12px * var(--k)); } .fclr svg { width: 12px; height: 12px; }
-.sprobe { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: calc(14px * var(--k)); font-weight: 600; }
-.sinfo .why { margin: 0 0 10px; font-size: calc(13px * var(--k)); white-space: pre-wrap; word-break: break-word; }
-.sinfo .bs { margin-top: 12px; }
-.sfm > .sinfo { margin-top: 20px; }
-.sform .lab > .field { min-width: 0; width: 100%; height: 34px; color: var(--fg); }
+.sprobe { display: flex; align-items: center; gap: 8px; margin: 0; font-size: calc(14px * var(--k)); font-weight: 600; }
+.sinfo .why { margin: 0; font-size: calc(13px * var(--k)); white-space: pre-wrap; word-break: break-word; }
+.sinfo .bs { margin: 0; padding-top: 6px; }
 
 /* 并排（同电脑版）：两、三个一行，四个两行 */
 .sgrid { flex: 1; min-height: 0; display: grid; gap: 10px; margin: 0 12px 12px; grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); }
@@ -500,10 +556,6 @@
 .tbl2.none { display: none; }
 .pg > .empty { height: calc(100% - 50px); }
 
-.sfm h2 .back2 { margin-left: -6px; }
-.sfm h2 .back2 svg { width: 16px; height: 16px; }
-.sform .sinfo { flex: 1 1 300px; min-width: 0; }
-.sform .sfm { flex: 0 1 540px; min-width: 0; }
 .sfm .fhint { font-size: calc(12px * var(--k)); color: var(--mute); }
 
 /* 端口转发、快捷命令、密钥三页（同电脑版 table.rs）：顶栏、添加的那块、表头、能滚的表格行 */

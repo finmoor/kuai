@@ -733,8 +733,82 @@ export function hints(group: string, id: string, route: string): Hints {
   return text ? (JSON.parse(text) as Hints) : { user: "", key: "", jump: "", key_id: "", jump_id: "", routes: [] };
 }
 
+/** 地址拆成用户名、主机、端口（同 fr-core `Target::parse`）：用户名以最后一个 @ 为界，方括号里的是 IPv6，只有一个冒号、后面全是数字才是端口。 */
+function parseTarget(text: string): { user: string; host: string; port: string } {
+  let rest = text.trim();
+  if (rest.startsWith("ssh://")) rest = rest.slice(6).replace(/\/+$/, "");
+  const at = rest.lastIndexOf("@");
+  const user = at >= 0 ? rest.slice(0, at) : "";
+  rest = at >= 0 ? rest.slice(at + 1) : rest;
+  const bracket = rest.startsWith("[") ? rest.indexOf("]") : -1;
+  if (bracket > 0) {
+    const tail = rest.slice(bracket + 1);
+    return { user, host: rest.slice(1, bracket), port: tail.startsWith(":") ? tail.slice(1) : "" };
+  }
+  const colon = rest.lastIndexOf(":");
+  if (colon >= 0) {
+    const [host, port] = [rest.slice(0, colon), rest.slice(colon + 1)];
+    if (!host.includes(":") && /^\d+$/.test(port)) return { user, host, port };
+  }
+  return { user, host: rest, port: "" };
+}
+
+/** 地址里没有解释不了的部分（同 fr-core `Target::well_formed`）。 */
+function wellFormed(text: string): boolean {
+  let rest = text.trim();
+  if (rest.startsWith("ssh://")) rest = rest.slice(6).replace(/\/+$/, "");
+  rest = rest.slice(rest.lastIndexOf("@") + 1);
+  if (/\s/.test(rest)) return false;
+  const port = (value: string) => /^\d+$/.test(value);
+  let shape: boolean;
+  if (rest.startsWith("[")) {
+    const end = rest.indexOf("]");
+    const tail = end > 0 ? rest.slice(end + 1) : "x";
+    shape = end > 1 && (tail === "" || (tail.startsWith(":") && port(tail.slice(1))));
+  } else if (rest.includes("]")) shape = false;
+  else {
+    const colon = rest.indexOf(":");
+    shape = colon < 0 || rest.slice(colon + 1).includes(":") || port(rest.slice(colon + 1));
+  }
+  // 主机名只认字母、数字和 . - _ :，开头不能是 -（同 `plain_host`）
+  const host = parseTarget(text).host;
+  return shape && host !== "" && !host.startsWith("-") && /^[\p{L}\p{N}._:-]+$/u.test(host);
+}
+
+/**
+ * 粘贴进地址格的整串（同电脑版 `split_pasted`）：`用户名@地址:端口`、`ssh -p 端口 用户名@地址` 拆开；
+ * 只是一个主机名的、拆不开的是 null。
+ */
+export function splitPasted(text: string): { user: string; host: string; port: string } | null {
+  const trimmed = text.trim();
+  let port: string | null = null;
+  let destination = trimmed;
+  if (trimmed.startsWith("ssh ")) {
+    let found: string | null = null;
+    const words = trimmed.slice(4).split(/\s+/).filter(Boolean);
+    for (let at = 0; at < words.length; at++) {
+      const word = words[at];
+      if (word === "-p") {
+        port = words[++at] ?? null;
+        if (port === null) return null;
+      } else if (word.startsWith("-p") && /^\d+$/.test(word.slice(2))) port = word.slice(2);
+      else if (word.startsWith("-") || found !== null) return null;
+      else found = word;
+    }
+    if (found === null) return null;
+    destination = found;
+  }
+  if (destination === "" || !wellFormed(destination)) return null;
+  const target = parseTarget(destination);
+  if (port !== null) target.port = port;
+  const split = target.user !== "" || target.port !== "" || destination !== trimmed;
+  const portOk = target.port === "" || (/^\d+$/.test(target.port) && Number(target.port) > 0 && Number(target.port) < 65536);
+  return split && target.host !== "" && portOk ? target : null;
+}
+
 export function formStops(form: HostForm): [string, string][] {
-  return JSON.parse(core()?.ssh_form_stops(JSON.stringify(form), origin()) ?? "[]") as [string, string][];
+  const stops = JSON.parse(core()?.ssh_form_stops(JSON.stringify(form), origin()) ?? "[]") as FormStop[];
+  return stops.map((stop) => [stop.name, stop.note]);
 }
 
 /**
