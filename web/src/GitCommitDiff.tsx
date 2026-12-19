@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Diff } from "./core/fr_web";
-import { Badge, ChangeNav, DiffBody, SplitToggle, statusLetter, useSplit } from "./GitDiff";
+import { Badge, ChangeNav, DiffBody, SplitToggle, statusLetter, useFitSplit, useSplit } from "./GitDiff";
 import { plainCounts, WsNote, type DiffEnds } from "./GitFileDiff";
 import { FindBar, FindToggle, useFind } from "./GitFind";
 import { diffWhole, diffWs, toggleDiffWhole, toggleDiffWs, WHOLE_FILE, type DiffView, type FileView } from "./gitState";
@@ -40,7 +40,8 @@ export function CommitDiff(props: {
   onClose?: () => void;
 }) {
   const { repo, commit } = props;
-  const [split, toggleSplit] = useSplit();
+  const [wanted, toggleSplit] = useSplit();
+  const [split, fit, strip] = useFitSplit(wanted);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const key = JSON.stringify([repo, commit, props.file, diffWs.value, diffWhole.value]);
   useEffect(() => {
@@ -114,7 +115,7 @@ export function CommitDiff(props: {
   }, [props.reveal, now]);
   const hitFile = find.marks && find.marks.pos !== null ? fileOfRow(bases, find.marks.hits[find.marks.pos].row) : -1;
   return (
-    <div class="dcard" tabIndex={-1} onKeyDown={find.keys}>
+    <div class="dcard" ref={fit} tabIndex={-1} onKeyDown={find.keys}>
       <div class="dhd">
         {props.onClose && (
           <button class="ib close" title={t("关闭")} onClick={props.onClose}>
@@ -132,9 +133,10 @@ export function CommitDiff(props: {
           <button class={`ib ${diffWhole.value ? "on" : ""}`} aria-pressed={diffWhole.value} title={t("显示整个文件")} onClick={toggleDiffWhole}>
             <Icon name="unfold" />
           </button>
-          <SplitToggle split={split} toggle={toggleSplit} />
+          <SplitToggle split={wanted} toggle={toggleSplit} />
         </span>
       </div>
+      {strip}
       <div ref={view} class={`dview ${split ? "split" : ""}`}>
         <FindBar find={find} />
         {now?.whole && <div class="dnote ws">{now.whole.replace(/ · $/, "")}</div>}

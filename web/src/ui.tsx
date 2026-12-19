@@ -1,7 +1,7 @@
 // 到处用的小件：对话框（确认、输入）、出错时的一条提示、点外面就收起的菜单。
 import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ApiError, Disconnected } from "./conn";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -221,6 +221,33 @@ export function form(ask: Omit<Form, "kind" | "done">): Promise<Values | null> {
 }
 
 // ---------- 分隔条（同电脑版 layout.rs）：拖着调宽高，双击恢复默认 ----------
+
+/** 放不下时省略中间的名字（同电脑版 text_ellipsis_middle）：开头省略，结尾和扩展名留着。 */
+export function MidName(props: { text: string; class?: string }) {
+  const { text } = props;
+  const cut = text.length > 16 ? text.length - Math.min(10, Math.floor(text.length / 3)) : text.length;
+  return (
+    <span class={`mid ${props.class ?? ""}`}>
+      <span class="ma">{text.slice(0, cut)}</span>
+      {cut < text.length && <span class="mb">{text.slice(cut)}</span>}
+    </span>
+  );
+}
+
+/** 量一个元素多宽：返回的 ref 挂到元素上，还没量到是 0。 */
+export function useWidth(): [number, (el: HTMLElement | null) => void] {
+  const [width, setWidth] = useState(0);
+  const watch = useRef<ResizeObserver | null>(null);
+  const ref = useCallback((el: HTMLElement | null) => {
+    watch.current?.disconnect();
+    watch.current = null;
+    if (!el) return;
+    watch.current = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+    watch.current.observe(el);
+  }, []);
+  useEffect(() => () => watch.current?.disconnect(), []);
+  return [width, ref];
+}
 
 /** 记在这个浏览器里的一个尺寸（像素）；没调过是 `def`。 */
 export function useSize(key: string, def: number): [number, (px: number) => void, () => void] {

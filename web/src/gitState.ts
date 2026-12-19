@@ -323,6 +323,14 @@ function subscribe(path: string): void {
   );
 }
 
+/** 读失败后的「重试」：不等退避，马上重订。 */
+export function retryRepo(): void {
+  if (!repoPath.value) return;
+  repoError.value = null;
+  failures = 0;
+  subscribe(repoPath.value);
+}
+
 /** 打开一个仓库（订阅它）；返回的函数是关掉。连接重新接上时再调一次。 */
 export function openRepo(path: string): () => void {
   if (repoPath.value !== path || !repo) {

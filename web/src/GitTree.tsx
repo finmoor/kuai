@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { file_tree_rows } from "./core/fr_web";
 import { sizeText } from "./filesState";
 import { useVisible } from "./GitFileDiff";
-import { fileIconOf, Icon } from "./icons";
+import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { languageOf, paint, type Token } from "./paint";
 import { sink } from "./save";
@@ -62,7 +62,13 @@ export function TreeToggle() {
  * 文件清单：平铺时照原来的顺序，按目录时排成树（目录可收起，过滤时全展开）。`render` 画文件那一行，
  * `depth` 平铺时是 null（行里写目录），按目录时是第几层（行里只写名字）。
  */
-export function FileList<T extends { path: string }>(props: { items: T[]; filtering?: boolean; render: (item: T, depth: number | null) => ComponentChildren }) {
+export function FileList<T extends { path: string }>(props: {
+  items: T[];
+  filtering?: boolean;
+  /** 目录行从多远缩进起（本地修改 8，提交详情 4） */
+  indent?: number;
+  render: (item: T, depth: number | null) => ComponentChildren;
+}) {
   const [folded, setFolded] = useState<string[]>([]);
   const tree = fileTree.value;
   const paths = props.items.map((one) => one.path);
@@ -75,7 +81,7 @@ export function FileList<T extends { path: string }>(props: { items: T[]; filter
     <>
       {rows.map((row) =>
         row.kind === "dir" ? (
-          <div key={`d:${row.path}`} class="ftrow dir" style={{ paddingLeft: `${10 + row.depth * 14}px` }} title={row.path} onClick={() => toggle(row.path)}>
+          <div key={`d:${row.path}`} class="ftrow dir" style={{ paddingLeft: `${(props.indent ?? 8) + row.depth * 14}px` }} title={row.path} onClick={() => toggle(row.path)}>
             <Icon name={row.open ? "down" : "right"} class="cv" />
             <Icon name="folder" class="fo" />
             <span class="nm">{row.label}</span>
@@ -91,7 +97,8 @@ export function FileList<T extends { path: string }>(props: { items: T[]; filter
 
 /** 按目录时文件那一行往右缩进多少（和目录行的箭头对齐）。 */
 export function treeIndent(depth: number | null | undefined): Record<string, string> | undefined {
-  return depth === null || depth === undefined ? undefined : { paddingLeft: `${10 + depth * 14 + 18}px` };
+  // 同电脑版：8 + 每层 14，再空出箭头那么宽（12）和间隔（5）
+  return depth === null || depth === undefined ? undefined : { paddingLeft: `${8 + depth * 14 + 17}px` };
 }
 
 /** 一个提交时的全部文件。 */
@@ -137,7 +144,7 @@ export function CommitTree(props: { repo: string; commit: string; picked: string
         <>
           {rows.slice(0, MAX_ROWS).map((row) =>
             row.kind === "dir" ? (
-              <div key={`d:${row.path}`} class="ftrow dir" style={{ paddingLeft: `${8 + row.depth * 14}px` }} title={row.path} onClick={() => toggle(row.path)}>
+              <div key={`d:${row.path}`} class="ftrow dir" style={{ paddingLeft: `${4 + row.depth * 14}px` }} title={row.path} onClick={() => toggle(row.path)}>
                 <Icon name={row.open ? "down" : "right"} class="cv" />
                 <Icon name="folder" class="fo" />
                 <span class="nm">{row.label}</span>
@@ -166,7 +173,7 @@ function TreeFile(props: { path: string; depth: number; on: boolean; onPick: (pa
   return (
     <div
       class={`ftrow file ${props.on ? "on" : ""}`}
-      style={{ paddingLeft: `${8 + props.depth * 14 + 12}px` }}
+      style={{ paddingLeft: `${4 + props.depth * 14 + 12 + 7}px` }}
       title={props.path}
       onClick={() => props.onPick(props.path)}
       onContextMenu={(event) =>
@@ -180,7 +187,7 @@ function TreeFile(props: { path: string; depth: number; on: boolean; onPick: (pa
         ])
       }
     >
-      <Icon name={fileIconOf(name)} class="fi" />
+      <Icon name="file" class="fi" />
       <span class="nm">{name}</span>
     </div>
   );
@@ -270,13 +277,14 @@ export function TreePreview(props: { repo: string; commit: string; short: string
   return (
     <div class="dcard tprev">
       <div class="dhd">
-        <Icon name={fileIconOf(path)} class="fi" />
+        <Icon name="fileText" class="fi" />
         <span class="nm" title={path}>
           {`${path} @ ${props.short}`}
         </span>
         <span class="sp" />
         <span class="acts">
           <button class="btn" onClick={() => void saveTreeFile(repo, commit, path)}>
+            <Icon name="dl" />
             {t("另存为…")}
           </button>
           <button class="ib" title={t("关闭预览")} onClick={props.onClose}>

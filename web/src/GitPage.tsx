@@ -41,6 +41,7 @@ import {
   changes,
   refsFilter,
   repoError,
+  retryRepo,
   refreshRepo,
   repoPath,
   repos,
@@ -99,7 +100,7 @@ import {
   stashRename,
   togglePullAutostash,
 } from "./gitActions";
-import { generation, go, keyed, link, narrow, sideHidden, toggleSide, type Route } from "./state";
+import { generation, go, hostName, keyed, link, narrow, sideHidden, toggleSide, type Route } from "./state";
 import { menu, type MenuEntry } from "./ui";
 
 type GitRoute = Extract<Route, { page: "git" }>;
@@ -531,7 +532,7 @@ function useFold(): [(key: string) => boolean, (key: string) => void] {
 function Tracking(props: { ahead?: number; behind?: number; current?: boolean }) {
   const parts = [props.ahead ? `↑${props.ahead}` : "", props.behind ? `↓${props.behind}` : ""].filter(Boolean);
   if (parts.length === 0) return null;
-  return <span class={`ab ${props.current ? "cur" : ""}`}>{parts.join(" ")}</span>;
+  return <span class={`ab ${props.current ? "now" : ""}`}>{parts.join(" ")}</span>;
 }
 
 /** 在提交列表里藏起来的、单独看的引用：行尾标一下（同电脑版 mark）。 */
@@ -1478,6 +1479,20 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
 
 // ---------- 整页 ----------
 
+/** 主区的占位（同电脑版 render_placeholder）：居中一句，读失败是红字加「重试」。 */
+function Holder(props: { text: string; error: boolean }) {
+  return (
+    <div class="gwait">
+      <div class={props.error ? "gw-t err" : "gw-t"}>{props.text}</div>
+      {props.error && (
+        <button class="btn" onClick={retryRepo}>
+          {t("重试")}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** 各仓库正在看 Git 页的哪一页（网址里仓库后面那段）：回到这个仓库接着看（同电脑版） */
 const lastView = new Map<string, string>();
 
@@ -1514,6 +1529,15 @@ export function GitPage(props: { at: GitRoute }) {
     return <NoRepo asked={at.repo} />;
   }
   const error = repoError.value;
+  // 连上、读到状态之前（同电脑版 render_git_page）：正在连接、正在重试、正在读取；读失败带「重试」
+  const state = link.value;
+  const wait = !live
+    ? state.phase === "lost" && state.attempt <= 5
+      ? tf("正在重试连接 {cx}（{retry}/{total}）…", { cx: hostName(), retry: state.attempt, total: 5 })
+      : tf("正在连接 {cx}…", { cx: hostName() })
+    : !error && (repoPath.value !== path || !now?.ready)
+      ? t("正在读取仓库状态…")
+      : null;
   return (
     <>
       {/* 窄屏一次一栏：看着提交时退回提交列表，别的退回左栏 */}
@@ -1525,8 +1549,8 @@ export function GitPage(props: { at: GitRoute }) {
       {newTreeAsk.value && <NewTreeDialog repo={path} branch={newTreeAsk.value.branch} onClose={() => (newTreeAsk.value = null)} />}
       {/* 内容区：详情面板浮在它的右上角，在操作横幅下面（同电脑版） */}
       <div class="gbody">
-      {error ? (
-        <div class="empty">{error}</div>
+      {error || wait ? (
+        <Holder text={error ?? wait ?? ""} error={!!error} />
       ) : at.bare ? (
         <div class="empty" />
       ) : at.view === "log" ? (

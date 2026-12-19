@@ -32,6 +32,7 @@ import {
   selected,
   stage,
   stageAll,
+  undoLast,
   unstage,
   write,
   writeCall,
@@ -43,14 +44,14 @@ import { COMMIT_HOOKS, commitFailedWithoutHook, conflictTake, hooksPresent, newB
 import { activityOpen } from "./gitActivity";
 import { commitMessage, notifyWritten, undoPoint } from "./gitCurate";
 import { openFixup } from "./FixupDialog";
-import { Badge, DiffBody, DiffHead, SplitToggle, useSplit } from "./GitDiff";
+import { Badge, DiffBody, DiffHead, SplitToggle, useFitSplit, useSplit } from "./GitDiff";
 import { FindBar, FindToggle, useFind } from "./GitFind";
 import { FileList, fileTree, setFileTree, treeIndent } from "./GitTree";
 import { WsNote } from "./GitFileDiff";
 import { connection, generation, go, keyed, narrow, type Call } from "./state";
 import { encodePath } from "./gitHistory";
 import { applyFromClipboard, copyPatch, dropPatch, exportPatch, patchItems, pickPatchFile, type PatchSource } from "./gitPatch";
-import { confirm, form, Item, menu, Popup, Sash, say, useSize, type MenuEntry } from "./ui";
+import { confirm, confirmAlt, fail, form, Item, menu, MidName, Popup, Sash, say, useSize, useWidth, type MenuEntry } from "./ui";
 
 // ---------- 文件列表 ----------
 
@@ -80,16 +81,35 @@ function openMerge(path: string): void {
 /** 有冲突的文件标记为已解决（就是暂存它）；文件里还有冲突标记的先问。 */
 async function resolve(path: string): Promise<void> {
   if (await hasMarkers(path)) {
-    const ok = await confirm({
+    const pick = await confirmAlt({
       title: t("文件中仍有冲突标记"),
       body: tf("{path} 标记为已解决后，冲突标记（<<<<<<<、=======、>>>>>>>）将随提交进入仓库。", { path }),
-      action: t("仍然标记为已解决"),
-      danger: true,
+      action: t("解决冲突…"),
+      alt: t("仍然标记为已解决"),
+      altDanger: true,
     });
-    if (!ok) return;
+    if (pick === true) openMerge(path);
+    if (pick !== "alt") return;
   }
-  await stage([path]);
+  await stage([path], t("标记为已解决"));
 }
+
+/** 暂存几个未暂存的文件（同电脑版 stage_files）：一个是 stageOne（冲突的先查标记），几个时冲突的跳过。 */
+function stageRows(rows: FileRow[]): void {
+  if (rows.length === 1) stageOne(rows[0]);
+  else if (rows.length > 1) void stage(rows.map((row) => row.path));
+}
+
+/** 过滤后「暂存匹配的 N 项」（同电脑版 apply_shown）：冲突的挑出去并说一句，只剩一个也不会被当成标记为已解决。 */
+function stageShown(rows: FileRow[]): void {
+  const rest = rows.filter((row) => row.kind !== "conflicted");
+  const skipped = rows.length - rest.length;
+  if (skipped > 0) fail(tf("{skipped} 个冲突文件未暂存，请先解决冲突。", { skipped }));
+  if (rest.length > 0) void stage(rest.map((row) => row.path));
+}
+
+/** 文件列表、改动区里按 Ctrl+Enter 也是提交：提交框画的时候记下怎么提交 */
+let commitKey: (() => void) | null = null;
 
 type Side = "" | "mark" | "ours" | "base" | "theirs";
 
@@ -269,7 +289,7 @@ function rowItems(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
   return items;
 }
 
-function SingleRow(props: { one: Merged; on: boolean; depth: number | null; press: (event: MouseEvent) => void; menu: (event: MouseEvent | HTMLElement) => void }) {
+function SingleRow(props: { one: Merged; on: boolean; multi: boolean; depth: number | null; press: (event: MouseEvent) => void; menu: (event: MouseEvent | HTMLElement) => void }) {
   const { one } = props;
   const state = stagedOf(one);
   const row = (one.staged ?? one.unstaged)!;
@@ -286,7 +306,9 @@ function SingleRow(props: { one: Merged; on: boolean; depth: number | null; pres
     state === "all" ? t("取消暂存此文件") : state === "part" ? t("暂存其余的改动") : shown.kind === "conflicted" ? t("标记为已解决") : t("暂存此文件");
   return (
     <div
-      class={`gfr single ${props.on ? "on" : ""}`}
+      class={`gfr single ${props.on ? "on" : ""} ${props.multi ? "multi" : ""} ${props.depth == null ? "" : "tree"}`}
+      data-area="single"
+      data-path={one.path}
       style={treeIndent(props.depth)}
       title={row.old_path ? `${row.old_path} → ${row.path}` : row.path}
       onClick={props.press}
@@ -294,7 +316,7 @@ function SingleRow(props: { one: Merged; on: boolean; depth: number | null; pres
     >
       <TriCheck state={state} title={tip} onClick={() => toggleMerged([one])} />
       <Badge letter={row.letter} />
-      <span class="nm">{row.name}</span>
+      <MidName class="nm" text={row.name} />
       {props.depth == null && <span class="dir">{row.dir}</span>}
       {part && (
         <span class="part" title={part[1]}>
@@ -322,10 +344,16 @@ function SingleList(props: {
   filtering: boolean;
   pick: Picked | null;
   hidden: number;
+  /** 多选着的（两个以上才算） */
+  multi: Set<string>;
+  box: (el: HTMLDivElement | null) => void;
+  keys: (event: KeyboardEvent) => void;
+  discard: () => void;
   press: (one: Merged, event: MouseEvent) => void;
   menu: (one: Merged, at: MouseEvent | HTMLElement) => void;
 }) {
   const { list, filtering, pick } = props;
+  const picked = props.multi.size;
   const merged = mergeRows(props.rows("unstaged"), props.rows("staged"));
   const all: Staged =
     merged.length === 0 ? "none" : merged.every((one) => stagedOf(one) === "all") ? "all" : merged.every((one) => stagedOf(one) === "none") ? "none" : "part";
@@ -333,12 +361,18 @@ function SingleList(props: {
   const stagedFiles = merged.filter((one) => one.staged).length;
   const total = list.unstaged_total + list.staged_total;
   return (
-    <div class="glist">
+    <div class="glist" ref={props.box} tabIndex={0} onKeyDown={props.keys}>
       <div class="gs single">
         <TriCheck state={all} title={tip} disabled={merged.length === 0} onClick={() => toggleMerged(merged)} />
         {t("更改")} <span class="n">{merged.length}</span>
         <span class="sp" />
-        {stagedFiles > 0 && <span class="sn">{tf("已暂存 {n} 个文件", { n: stagedFiles })}</span>}
+        {picked > 1 ? (
+          <button class="act" onClick={props.discard}>
+            {t("丢弃…")}
+          </button>
+        ) : (
+          stagedFiles > 0 && <span class="sn">{tf("已暂存 {n} 个文件", { n: stagedFiles })}</span>
+        )}
       </div>
       <FileList
         items={merged}
@@ -349,6 +383,7 @@ function SingleList(props: {
             one={one}
             depth={depth}
             on={pick?.path === one.path}
+            multi={picked > 1 && props.multi.has(one.path)}
             press={(event) => props.press(one, event)}
             menu={(at) => props.menu(one, at)}
           />
@@ -387,7 +422,9 @@ function Row(props: {
   const counts = lineCounts.value[area][row.path];
   return (
     <div
-      class={`gfr ${props.on ? "on" : ""} ${props.multi ? "multi" : ""}`}
+      class={`gfr ${props.on ? "on" : ""} ${props.multi ? "multi" : ""} ${props.depth == null ? "" : "tree"}`}
+      data-area={area}
+      data-path={row.path}
       style={treeIndent(props.depth)}
       title={row.old_path ? `${row.old_path} → ${row.path}` : row.path}
       onClick={props.press}
@@ -395,7 +432,7 @@ function Row(props: {
       onContextMenu={props.menu}
     >
       <Badge letter={row.letter} />
-      <span class="nm">{row.name}</span>
+      <MidName class="nm" text={row.name} />
       {props.depth == null && <span class="dir">{row.dir}</span>}
       {counts && (
         <>
@@ -780,6 +817,9 @@ function CommitCard() {
       }}
     />
   );
+  commitKey = () => {
+    if (can) void commit();
+  };
   return (
     <div class={`cbox ${compact ? "compact" : ""}`}>
       {detached && (
@@ -945,13 +985,19 @@ export function ChangesPane() {
   const list = changes.value;
   const pick = selected.value;
   const [multi, setMulti] = useState<Multi | null>(null);
+  /** 单列表里多选着的 */
+  const [singleMulti, setSingleMulti] = useState<Set<string>>(new Set());
   const [split, toggleSplit] = useSplit();
   const [pickedLines, setPickedLines] = useState<[number, number][]>([]);
   const beat = rtick.value;
   const small = narrow.value;
   const single = singleOn(repoPath.value);
   /** 文件列表多宽（分隔条拖的，同电脑版 changes_list） */
-  const [listW, setListW, resetListW] = useSize("kuai.git.listW", 346);
+  const [listW, setListW, resetListW] = useSize("kuai.git.listW", 340);
+  const [mainW, mainRef] = useWidth();
+  const listBox = useRef<HTMLDivElement | null>(null);
+  /** Shift 连选从哪个文件开始（同电脑版 anchor） */
+  const anchor = useRef<string | null>(null);
   // 窄屏一次一栏：进来先看文件列表
   useEffect(() => {
     if (narrow.value) selected.value = null;
@@ -998,26 +1044,150 @@ export function ChangesPane() {
   useEffect(() => setPickedLines([]), [pick?.area, pick?.path]);
 
   // 第一份还没到：不说「无改动」
-  if (!list || !head.value?.ready) return <div class="gmain" />;
+  if (!list || !head.value?.ready) return <div class="gmain" ref={mainRef} />;
   // 「显示」里隐藏了未跟踪的文件：不列（同电脑版）
   const rows = (area: Area) => (area === "unstaged" ? list.unstaged.filter((row) => !hideUntracked.value || row.kind !== "untracked") : list.staged);
+  /** 这一栏列出来的文件，按页面上的顺序（过滤掉的、藏起来的、收起的目录里的不算，同电脑版 file_order） */
+  const orderOf = (area: Area | "single"): string[] =>
+    Array.from(listBox.current?.querySelectorAll<HTMLElement>(`.gfr[data-area="${area}"]`) ?? [], (el) => el.dataset.path ?? "");
+  const between = (area: Area | "single", from: string, to: string): Set<string> => {
+    const order = orderOf(area);
+    const a = order.indexOf(from);
+    const b = order.indexOf(to);
+    if (a < 0 || b < 0) return new Set([to]);
+    return new Set(order.slice(Math.min(a, b), Math.max(a, b) + 1));
+  };
+  const reveal = (area: Area | "single", path: string) =>
+    listBox.current?.querySelector(`.gfr[data-area="${area}"][data-path="${CSS.escape(path)}"]`)?.scrollIntoView({ block: "nearest" });
   const press = (area: Area, row: FileRow, event: MouseEvent) => {
-    const all = rows(area);
     if ((event.ctrlKey || event.metaKey) && (!multi || multi.area === area)) {
       const paths = new Set(multi?.paths ?? (pick?.area === area ? [pick.path] : []));
       if (paths.has(row.path)) paths.delete(row.path);
       else paths.add(row.path);
       setMulti({ area, paths });
+      anchor.current = row.path;
     } else if (event.shiftKey && pick?.area === area) {
-      const from = all.findIndex((one) => one.path === pick.path);
-      const to = all.findIndex((one) => one.path === row.path);
-      const [low, high] = from <= to ? [from, to] : [to, from];
-      setMulti({ area, paths: new Set(all.slice(Math.max(low, 0), high + 1).map((one) => one.path)) });
+      setMulti({ area, paths: between(area, anchor.current ?? pick.path, row.path) });
       return;
     } else {
       setMulti(null);
+      anchor.current = row.path;
     }
     selected.value = { area, path: row.path };
+  };
+  /** 选着的文件：多选着的（同一栏两个以上），不然是选中的那一个 */
+  const chosen = (): { area: Area; paths: string[] } | null => {
+    if (!pick) return null;
+    if (multi && multi.area === pick.area && multi.paths.size > 1) return { area: pick.area, paths: orderOf(pick.area).filter((path) => multi.paths.has(path)) };
+    return { area: pick.area, paths: [pick.path] };
+  };
+  /** 空格、回车：暂存或取消暂存选着的文件（同电脑版 toggle_selected_files） */
+  const toggleChosen = () => {
+    const got = chosen();
+    if (!got) return;
+    if (got.area === "staged") void unstage(got.paths);
+    else stageRows(rows("unstaged").filter((row) => got.paths.includes(row.path)));
+  };
+  /** 上下键换文件，Shift 连选；到头了往下从未暂存跨到已暂存，往上反过来（同电脑版 move_file_selection） */
+  const step = (down: boolean, extend: boolean) => {
+    if (!pick) {
+      const area: Area = orderOf("unstaged").length ? "unstaged" : "staged";
+      const first = orderOf(area)[0];
+      if (first) selected.value = { area, path: first };
+      return;
+    }
+    let area = pick.area;
+    const order = orderOf(area);
+    const index = order.indexOf(pick.path);
+    let next: string | undefined = index < 0 ? order[0] : order[down ? index + 1 : index - 1];
+    if (next === undefined && index >= 0 && !extend && down === (area === "unstaged")) {
+      area = down ? "staged" : "unstaged";
+      const other = orderOf(area);
+      next = down ? other[0] : other[other.length - 1];
+    }
+    if (next === undefined) return;
+    if (extend) {
+      const paths = between(area, anchor.current ?? pick.path, next);
+      setMulti(paths.size > 1 ? { area, paths } : null);
+    } else {
+      setMulti(null);
+      anchor.current = next;
+    }
+    selected.value = { area, path: next };
+    reveal(area, next);
+  };
+  // 单列表（同电脑版 changes_single.rs）：一行是一个文件的两份
+  const mergedNow = () => mergeRows(rows("unstaged"), rows("staged"));
+  const singleChosen = (): Merged[] => {
+    const all = mergedNow();
+    if (singleMulti.size > 1) return all.filter((one) => singleMulti.has(one.path));
+    return all.filter((one) => one.path === pick?.path);
+  };
+  const singleSelect = (one: Merged) => {
+    // 已经选着它、正看着另一份（部分暂存的切过）就不换
+    const keep = pick?.path === one.path && (pick.area === "unstaged" ? one.unstaged : one.staged);
+    selected.value = { area: keep ? pick!.area : one.unstaged ? "unstaged" : "staged", path: one.path };
+  };
+  const singleStep = (down: boolean, extend: boolean) => {
+    const order = orderOf("single");
+    const index = pick ? order.indexOf(pick.path) : -1;
+    const next = index < 0 ? order[0] : order[down ? index + 1 : index - 1];
+    if (next === undefined) return;
+    if (extend) {
+      const paths = between("single", anchor.current ?? pick?.path ?? next, next);
+      setSingleMulti(paths.size > 1 ? paths : new Set());
+    } else {
+      setSingleMulti(new Set());
+      anchor.current = next;
+    }
+    const one = mergedNow().find((row) => row.path === next);
+    if (one) singleSelect(one);
+    reveal("single", next);
+  };
+  const singleDiscard = () => {
+    const paths = singleChosen()
+      .filter((one) => one.unstaged)
+      .map((one) => one.path);
+    if (paths.length) void discard(paths);
+  };
+  /** 文件列表上的按键（同电脑版 changes_key）；输入框里的不管 */
+  const keys = (event: KeyboardEvent) => {
+    if ((event.target as HTMLElement).closest("input, textarea, select, [contenteditable='true']")) return;
+    const mod = event.ctrlKey || event.metaKey;
+    const key = event.key;
+    if (key === "z" && mod && !event.shiftKey) {
+      if (!undoLast()) return;
+    } else if (key === "Enter" && mod) {
+      commitKey?.();
+    } else if (key === "ArrowUp" || key === "ArrowDown") {
+      if (single) singleStep(key === "ArrowDown", event.shiftKey);
+      else step(key === "ArrowDown", event.shiftKey);
+    } else if ((key === " " || key === "Enter") && !mod) {
+      if (single) toggleMerged(singleChosen());
+      else toggleChosen();
+    } else if (key === "Delete") {
+      if (single) singleDiscard();
+      else {
+        const got = chosen();
+        if (got?.area === "unstaged") void discard(got.paths);
+      }
+    } else if (key === "ArrowRight" && !single) {
+      // 到右边的改动里按行操作
+      listBox.current?.closest(".gmain")?.querySelector<HTMLElement>(".dcard")?.focus();
+    } else if (key === "a" && mod) {
+      if (single) {
+        const all = new Set(orderOf("single"));
+        setSingleMulti(all.size > 1 ? all : new Set());
+      } else if (pick) {
+        // 全选这一栏里看得见的
+        const all = new Set(orderOf(pick.area));
+        setMulti(all.size > 1 ? { area: pick.area, paths: all } : null);
+      }
+    } else {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
   };
   const pickedOf = (area: Area, row: FileRow): string[] =>
     multi && multi.area === area && multi.paths.has(row.path) && multi.paths.size > 1
@@ -1039,7 +1209,15 @@ export function ChangesPane() {
           on={pick?.area === area && pick.path === row.path}
           multi={multi?.area === area && multi.paths.has(row.path)}
           press={(event) => press(area, row, event)}
-          menu={(at) => menu(at, rowMenu(row, area, pickedOf(area, row)))}
+          menu={(at) => {
+            const inMulti = multi?.area === area && multi.paths.has(row.path) && multi.paths.size > 1;
+            if (!inMulti) {
+              setMulti(null);
+              anchor.current = row.path;
+              selected.value = { area, path: row.path };
+            }
+            menu(at, rowMenu(row, area, pickedOf(area, row)));
+          }}
         />
       )}
     />
@@ -1047,8 +1225,15 @@ export function ChangesPane() {
   const hiddenUntracked = hideUntracked.value ? list.unstaged.filter((row) => row.kind === "untracked").length : 0;
   // 列出来的未暂存文件（藏着的未跟踪文件不算）
   const shownUnstaged = hideUntracked.value ? list.unstaged.filter((row) => row.kind !== "untracked") : list.unstaged;
+  // 文件列表多宽（同电脑版 changes_list）：右边至少留 300 看改动，窗口窄于 1100、900 时最多 300、240（存的宽度不动）
+  const vw = window.innerWidth;
+  const widest = Math.max(220, (mainW || vw) - 300);
+  const listShown = Math.min(Math.max(Math.min(listW, vw < 900 ? 240 : vw < 1100 ? 300 : Infinity), 220), widest);
+  // 多选着几个（同一栏两个以上）：标题上的按钮改成对选中的
+  const pickedIn = (area: Area) => (multi && multi.area === area && multi.paths.size > 1 ? multi.paths.size : 0);
   return (
     <div
+      ref={mainRef}
       class={`gmain ${pick ? "has-file" : ""}`}
       // 补丁拖到整个「本地修改」上都算（同电脑版 drop_patch）
       onDragOver={(event) => {
@@ -1060,7 +1245,7 @@ export function ChangesPane() {
         dropPatch(event.dataTransfer.files);
       }}
     >
-      <div class="gcol" style={small ? undefined : { width: `${listW}px` }}>
+      <div class="gcol" style={small ? undefined : { width: `${listShown}px` }}>
         <div class="gsearch">
           <label class="f">
             <Icon name="search" />
@@ -1112,29 +1297,64 @@ export function ChangesPane() {
             filtering={filtering}
             pick={pick}
             hidden={hiddenUntracked}
-            press={(one) => {
+            multi={singleMulti}
+            box={(el) => {
+              listBox.current = el;
+            }}
+            keys={keys}
+            discard={singleDiscard}
+            press={(one, event) => {
               setMulti(null);
-              // 已经选着它、正看着另一份（部分暂存的切过）就不换
-              const keep = pick?.path === one.path && (pick.area === "unstaged" ? one.unstaged : one.staged);
-              selected.value = { area: keep ? pick!.area : one.unstaged ? "unstaged" : "staged", path: one.path };
+              if (event.ctrlKey || event.metaKey) {
+                const paths = new Set(singleMulti.size > 1 ? singleMulti : pick ? [pick.path] : []);
+                if (paths.has(one.path)) paths.delete(one.path);
+                else paths.add(one.path);
+                setSingleMulti(paths);
+                anchor.current = one.path;
+              } else if (event.shiftKey && pick) {
+                setSingleMulti(between("single", anchor.current ?? pick.path, one.path));
+                return;
+              } else {
+                setSingleMulti(new Set());
+                anchor.current = one.path;
+              }
+              singleSelect(one);
             }}
             menu={(one, at) => {
-              const area: Area = one.unstaged ? "unstaged" : "staged";
-              menu(at, rowMenu((one.unstaged ?? one.staged)!, area, [one.path]));
+              // 右键先选中；在多选里的对选中的几个（未暂存的那几份）
+              const inMulti = singleMulti.size > 1 && singleMulti.has(one.path);
+              if (!inMulti) {
+                setSingleMulti(new Set());
+                anchor.current = one.path;
+                singleSelect(one);
+              }
+              const many = inMulti ? singleChosen().filter((row) => row.unstaged) : [];
+              if (many.length > 1) menu(at, rowMenu(many[0].unstaged!, "unstaged", many.map((row) => row.path)));
+              else {
+                const area: Area = one.unstaged ? "unstaged" : "staged";
+                menu(at, rowMenu((one.unstaged ?? one.staged)!, area, [one.path]));
+              }
             }}
           />
         ) : (
-        <div class="glist">
+        <div class="glist" ref={listBox} tabIndex={0} onKeyDown={keys}>
           <div class="gs">
-            {t("未暂存")} <span class="n">{list.unstaged_total}</span>
-            {/* 过滤框里有字：只作用于列出来的（藏着的未跟踪文件、冲突的不算），名字写明几个（同电脑版） */}
-            <button
-              class="act"
-              disabled={filtering ? shownUnstaged.length === 0 : list.unstaged_total === 0}
-              onClick={() => void (filtering ? stage(shownUnstaged.filter((row) => row.kind !== "conflicted").map((row) => row.path)) : stageAll(hideUntracked.value))}
-            >
-              {filtering ? tf("暂存匹配的 {count} 项", { count: shownUnstaged.length }) : t("全部暂存")}
-            </button>
+            {t("未暂存")} <span class="n">{shownUnstaged.length}</span>
+            {/* 多选着的：对选中的几个；过滤框里有字：只作用于列出来的（藏着的未跟踪文件、冲突的不算），名字写明几个（同电脑版） */}
+            {pickedIn("unstaged") ? (
+              <>
+                <button class="act pri" onClick={toggleChosen}>
+                  {tf("暂存选中的 {picked} 项", { picked: pickedIn("unstaged") })}
+                </button>
+                <button class="act" onClick={() => void discard(chosen()?.paths ?? [])}>
+                  {t("丢弃…")}
+                </button>
+              </>
+            ) : (
+              <button class="act" disabled={shownUnstaged.length === 0} onClick={() => (filtering ? stageShown(shownUnstaged) : void stageAll(hideUntracked.value))}>
+                {filtering ? tf("暂存匹配的 {count} 项", { count: shownUnstaged.length }) : t("全部暂存")}
+              </button>
+            )}
           </div>
           {section("unstaged")}
           {hiddenUntracked > 0 && (
@@ -1151,24 +1371,34 @@ export function ChangesPane() {
               </button>
             </div>
           )}
-          {list.unstaged_total === 0 && <div class="gnone">{t("工作区无改动")}</div>}
+          {list.unstaged_total === 0 ? (
+            <div class="gnone">{t("工作区无改动")}</div>
+          ) : (
+            shownUnstaged.length === 0 && list.unstaged_total !== hiddenUntracked && <div class="gnone">{t("没有匹配的文件")}</div>
+          )}
           <div class="gs second">
-            {t("已暂存")} <span class="n">{list.staged_total}</span>
-            <button
-              class="act"
-              disabled={filtering ? list.staged.length === 0 : list.staged_total === 0}
-              onClick={() => void unstage(filtering ? list.staged.map((row) => row.path) : [])}
-            >
-              {filtering ? tf("取消暂存匹配的 {count} 项", { count: list.staged.length }) : t("全部取消暂存")}
-            </button>
+            {t("已暂存")} <span class="n">{list.staged.length}</span>
+            {pickedIn("staged") ? (
+              <button class="act pri" onClick={toggleChosen}>
+                {tf("取消暂存选中的 {picked} 项", { picked: pickedIn("staged") })}
+              </button>
+            ) : (
+              <button class="act" disabled={list.staged.length === 0} onClick={() => void unstage(filtering ? list.staged.map((row) => row.path) : [])}>
+                {filtering ? tf("取消暂存匹配的 {count} 项", { count: list.staged.length }) : t("全部取消暂存")}
+              </button>
+            )}
           </div>
           {section("staged")}
-          {list.staged_total === 0 && <div class="gnone">{t("暂无已暂存的改动")}</div>}
+          {list.staged_total === 0 ? (
+            <div class="gnone">{t("暂无已暂存的改动")}</div>
+          ) : (
+            list.staged.length === 0 && <div class="gnone">{t("没有匹配的文件")}</div>
+          )}
         </div>
         )}
         <CommitCard />
       </div>
-      {!small && <Sash axis="x" value={listW} min={240} max={720} onChange={setListW} onReset={resetListW} />}
+      {!small && <Sash axis="x" value={listShown} min={220} max={widest} onChange={setListW} onReset={resetListW} />}
       <FileDiff split={split} toggleSplit={toggleSplit} picked={pickedLines} setPicked={setPickedLines} single={single} />
     </div>
   );
@@ -1185,12 +1415,19 @@ function FileDiff(props: {
   const pick = selected.value;
   const list = changes.value;
   const find = useFind(now?.view?.files[0]);
+  const [split, fit, strip] = useFitSplit(props.split);
   if (!pick || !now || !list) {
-    return (
-      <div class="dcard empty">
-        {list && list.unstaged_total + list.staged_total === 0 ? t("工作区和暂存区均无改动") : ""}
-      </div>
-    );
+    // 同电脑版 render_stage_diff：没改动（还没有提交的说「暂无提交」）、在读、没选文件
+    const text = !list
+      ? ""
+      : list.unstaged_total + list.staged_total === 0
+        ? head.value?.head
+          ? t("工作区和暂存区均无改动")
+          : t("暂无提交")
+        : pick
+          ? t("正在读取改动…")
+          : t("选择文件以查看改动");
+    return <div class="dcard empty">{text}</div>;
   }
   const row = (pick.area === "unstaged" ? list.unstaged : list.staged).find((one) => one.path === pick.path);
   const file = now.view?.files[0];
@@ -1200,7 +1437,7 @@ function FileDiff(props: {
   const n = props.picked.length;
   const back = () => (selected.value = null);
   return (
-    <div class="dcard" tabIndex={-1} onKeyDown={conflicted ? undefined : find.keys}>
+    <div class="dcard" ref={fit} tabIndex={-1} onKeyDown={conflicted ? undefined : find.keys}>
       <DiffHead
         letter={row?.letter ?? "M"}
         path={pick.path}
@@ -1284,7 +1521,8 @@ function FileDiff(props: {
           </>
         )}
       </DiffHead>
-      <div class={`dview ${props.split ? "split" : ""}`}>
+      {!conflicted && strip}
+      <div class={`dview ${split ? "split" : ""}`}>
         {!conflicted && <FindBar find={find} />}
         {diffWs.value && now.plain && now.view && !conflicted && <WsNote plain={now.plain} shown={now.view.files} />}
         {now.loading && <div class="dnote">{t("正在读取…")}</div>}
@@ -1295,7 +1533,7 @@ function FileDiff(props: {
           <DiffBody
             file={file}
             area={pick.area}
-            split={props.split}
+            split={split}
             // 忽略空白时显示的补丁和文件对不上：不能按块、按行操作（同电脑版）
             actions={
               diffWs.value
