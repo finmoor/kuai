@@ -151,6 +151,9 @@ pub struct Feature {
     /// 这个动作除了打字、回车还许按的键（多行用的换行键、打断用的键）
     #[serde(default)]
     pub keys: Vec<String>,
+    /// 发话用：输入框里有没发的字时按这个键清掉，按一次清一行（不写就不清、不发）
+    #[serde(default)]
+    pub clear: Option<String>,
 }
 
 /// 声明式的认版本：运行 `<程序> <args>`，照 `pattern` 取第一个括号里的。
@@ -243,18 +246,23 @@ impl Manifest {
 
     /// 一个功能点由谁做。没列的、不在范围里的都是 [`By::None`]。
     pub fn does(&self, group: Group, feature: &str, version: Option<&Version>, os: Os) -> By {
-        let Some(def) = self.group(group, version, os) else {
-            return By::None;
-        };
-        match def.features.iter().find(|one| one.id == feature) {
-            Some(one)
-                if version::covers(&one.ranges, version)
-                    && (one.os.is_empty() || one.os.contains(&os)) =>
-            {
-                one.by
-            }
-            _ => By::None,
-        }
+        (self.feature(group, feature, version, os)).map_or(By::None, |one| one.by)
+    }
+
+    /// 一个功能点的声明。没列的、不在范围里的是 `None`。
+    pub fn feature(
+        &self,
+        group: Group,
+        feature: &str,
+        version: Option<&Version>,
+        os: Os,
+    ) -> Option<&Feature> {
+        let def = self.group(group, version, os)?;
+        (def.features.iter())
+            .find(|one| one.id == feature)
+            .filter(|one| {
+                version::covers(&one.ranges, version) && (one.os.is_empty() || one.os.contains(&os))
+            })
     }
 }
 

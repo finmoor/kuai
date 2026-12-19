@@ -4,8 +4,8 @@
 //! - [`plugins`]：有哪些 agent 实现、起进程、握手、心跳、时限
 //! - [`talk`]：一个终端里的一次运行连着的对话
 //!
-//! 现在是只读的那一半：认程序、认会话、读屏、读记录。往终端里写（发话、回答、改选项）还没有，
-//! 设计见 `docs/design/native-chat/`。
+//! 认程序、认会话、读屏、读记录；往终端里写的有发话、打断、回答（`talk/act.rs`），改选项、斜杠命令
+//! 还没有。设计见 `docs/design/native-chat/`。
 
 mod plugins;
 mod talk;
@@ -105,6 +105,21 @@ impl Native {
         for entry in talks.values() {
             entry.talk.unwatch(conn, request);
         }
+    }
+
+    /// `chat.send`（编号是终端的）：把这句话交给终端里的程序。
+    pub fn send(&self, term: &str, text: &str) -> Result<()> {
+        self.talk(term)?.send(text)
+    }
+
+    /// `chat.cancel`（编号是终端的）：打断正在干的这一轮。
+    pub fn interrupt(&self, term: &str) -> Result<()> {
+        self.talk(term)?.interrupt()
+    }
+
+    /// `chat.answer`（编号是终端的）：选屏幕上那个提问的一项。
+    pub fn answer(&self, term: &str, ask: &str, choice: &str) -> Result<()> {
+        self.talk(term)?.answer(ask, choice)
     }
 
     /// `chat.history`（编号是终端的）。

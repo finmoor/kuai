@@ -152,7 +152,12 @@
     "draft": {
       "state": "unknown"
     },
-    "noise": [],
+    "noise": [
+      [
+        0,
+        13
+      ]
+    ],
     "screen": "ask",
     "status": {
       "state": "unknown"
