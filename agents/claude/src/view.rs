@@ -31,7 +31,7 @@ pub fn view(screen: &Screen) -> View {
     let end = (rows.iter().rposition(|row| !row.text.trim().is_empty())).map_or(0, |last| last + 1);
     let spinner_row = (end.saturating_sub(24)..end)
         .rev()
-        .find(|&at| term_text::claude_spinner(&rows[at..=at]).is_some());
+        .find(|&at| spinner_like(&rows[at].text));
     if let Some(at) = spinner_row {
         let tip = (rows.get(at + 1)).is_some_and(|row| row.text.trim_start().starts_with('⎿'));
         view.noise.push([at as u16, (at + usize::from(tip)) as u16]);
@@ -71,7 +71,7 @@ pub fn view(screen: &Screen) -> View {
             }
             view.status = Status {
                 state: Presence::Present,
-                model: term_text::claude_model(&rows),
+                model: banner_model(&rows),
                 effort: term_text::claude_effort(&rows).map(str::to_string),
                 // 对不上统一的五个的不给
                 mode: (term_text::claude_mode(&rows))
@@ -96,13 +96,51 @@ pub fn view(screen: &Screen) -> View {
             {
                 view.screen = ScreenKind::Terminal;
                 view.hint = "终端里开着菜单或对话框".into();
-            } else if term_text::claude_model(&rows).is_some() {
+            } else if banner_model(&rows).is_some() {
                 // 开头那几行在、输入框还没画出来
                 view.screen = ScreenKind::Starting;
             }
         }
     }
     view
+}
+
+/// 转圈的那一行：顶格，开头一个符号（不是回复、工具调用、提示符的），接着英文的动词和「…」，后面
+/// 可以带括号里的计时（`✢ Considering… (4s · ↓ 77 tokens)`；刚开始的第一秒只有 `· Considering…`）。
+/// 回复里的字都缩进着或以 `●` 开头，不会顶格这样写。
+fn spinner_like(text: &str) -> bool {
+    let Some(first) = text.chars().next() else {
+        return false;
+    };
+    if first.is_alphanumeric()
+        || first.is_whitespace()
+        || matches!(
+            first,
+            '●' | '⎿' | '❯' | '›' | '>' | '│' | '─' | '-' | '#' | '+'
+        )
+    {
+        return false;
+    }
+    let rest = text[first.len_utf8()..].trim_start();
+    let Some(end) = rest.find('…') else {
+        return false;
+    };
+    let (verb, tail) = (&rest[..end], rest[end + '…'.len_utf8()..].trim_end());
+    !verb.is_empty()
+        && verb.len() <= 40
+        && verb
+            .chars()
+            .all(|c| c.is_ascii_alphabetic() || c == '-' || c == ' ')
+        && (tail.is_empty() || tail.starts_with(" ("))
+}
+
+/// 开头那几行写的模型：`Claude Code v…` 的下一行。只认这一处，别处长得像的不算（用户自己配的状态
+/// 行也常以模型名开头）。滚出屏幕了是 None。
+fn banner_model(rows: &[Row]) -> Option<String> {
+    let at = rows
+        .iter()
+        .position(|row| row.text.contains("Claude Code v"))?;
+    term_text::claude_model(rows.get(at + 1..at + 2)?)
 }
 
 /// 输入框里的字。程序把贴进去的长文字折成一行摘要（`[Pasted text #1 +12 lines]`）的，读不到原文。

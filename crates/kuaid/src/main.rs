@@ -52,6 +52,7 @@ mod logon;
 mod mentions;
 mod models;
 mod names;
+mod native;
 mod operation;
 mod out;
 mod pair;
@@ -173,6 +174,8 @@ fn main() {
         ["--spawn-daemon"] => daemon::spawn(&["--daemon"]),
         #[cfg(windows)]
         ["--spawn-daemon", "--resume", state] => daemon::spawn(&["--daemon", "--resume", state]),
+        // 编进来的 agent 实现：常驻进程把自己另起成插件进程，在标准输入输出上说话（见 `native`）
+        ["agent-impl", name] => native::serve(name),
         // AI 程序的钩子（见 `hooks`）：不经命令行的解析，越快越好
         ["hook", rest @ ..] => std::process::exit(cli::hook(rest)),
         // 存着 Windows 密码的任务的动作（见 `logon`）
@@ -231,6 +234,7 @@ fn stdio() {
 fn finish(shared: &conn::Shared) {
     shared.hosts.stop_all();
     shared.agents.stop_all();
+    shared.native.stop_all();
     shared.forwards.stop_all();
     shared.archive.stop_all(shared);
     shared.terms.close_all(std::time::Duration::from_secs(3));

@@ -1992,6 +1992,14 @@ pub struct TermInfo {
         deserialize_with = "lenient"
     )]
     pub agent: Option<crate::agent::Brief>,
+    /// 终端里跑着的 AI 程序连着的对话（原生会话）：这个终端能看成对话，`chat.watch` 用终端的编号
+    /// 订阅。没认出对话、这家程序没有 agent 实现的没有
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub talk: Option<crate::agent::Brief>,
     /// 是一条 SSH 连接
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<SshBrief>,

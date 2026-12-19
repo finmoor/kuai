@@ -394,6 +394,30 @@ fn parse_start(stat: &str) -> Option<u64> {
     rest.split_whitespace().nth(19)?.parse().ok()
 }
 
+/// 进程 `pid` 算作哪个程序（名字小写、去掉 `.exe`）：node 这类运行的是 npm 装的命令时是那个命令
+/// （和终端列表报的名字同一套认法）。查不到是 None。
+pub fn process_name(pid: u32) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let image = win::image(pid)?;
+        let name = (std::path::Path::new(&image).file_name()?.to_str()?).to_lowercase();
+        let short = name.strip_suffix(".exe").unwrap_or(&name).to_string();
+        match SCRIPT_HOSTS.contains(&short.as_str()) {
+            true => Some(win::command(pid).unwrap_or(short)),
+            false => Some(short),
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        comm(pid as i32).map(|comm| npm_name(pid as i32, comm))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// 进程的命令行拆成的参数（第一个是程序）。读不出是空的。
 pub fn process_args(pid: u32) -> Vec<String> {
     #[cfg(windows)]

@@ -1,0 +1,130 @@
+{
+  "about": "开头几行滚出屏幕以后：自定义状态行以模型名开头",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 94,
+      "row": 23,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ Run the command: echo native-test-ok. Then reply with one short sentence."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● PowerShell(echo native-test-ok)"
+      },
+      {
+        "text": "  ⎿  native-test-ok"
+      },
+      {
+        "text": "  ⎿  Allowed by auto mode"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● 命令已执行，输出 native-test-ok。"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Churned for 5s · done 10:59 PM"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "∷ Session was started with bypass permissions, so plan mode won't ask before most edits or commands. Start a new"
+      },
+      {
+        "text": "  session without bypass permissions for prompts in plan mode."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ Run the command: echo second-run > b.txt"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● PowerShell(echo second-run > b.txt)"
+      },
+      {
+        "text": "  ⎿  (No output)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● 已执行，second-run 写入了工作目录下的 b.txt。"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Worked for 3s · done 11:01 PM"
+      },
+      {
+        "text": "Fable 5.2 high · 100 tok/s · ctx 10% 60.0k/600k · 5h 10% resets 1h · 7d 10% · API $0.00                             [-]"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "❯"
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  ⏸ manual mode on · ? for shortcuts                                                                               /rc"
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0,
+    "title": "✳ Native test echo"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "empty"
+    },
+    "noise": [],
+    "screen": "input",
+    "status": {
+      "mode": "supervised",
+      "state": "present"
+    }
+  }
+}

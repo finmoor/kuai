@@ -459,6 +459,33 @@ pub(super) fn agent_request(
     };
     let agents = shared.agents.clone();
     let reply = |result: Result<()>| conn.reply(id, result.map(|()| json!({})));
+    // 编号是终端的：终端里的 AI 程序连着的对话（原生会话，见 `crate::native`）。现在只能看
+    let target = text("id");
+    if !target.is_empty() && !agent::is_agent_id(&target) && method != "chat.caps" {
+        match method {
+            "chat.watch" => {
+                if let Err(err) = shared.native.watch(conn.id, id, &target, &conn.out) {
+                    conn.reply(id, Err(err));
+                }
+            }
+            "chat.history" => {
+                let (conn, shared) = (conn.clone(), shared.clone());
+                let params = request.params;
+                spawn(move || {
+                    let history = serde_json::from_value::<agent::HistoryAsk>(params)
+                        .map_err(bad)
+                        .and_then(|ask| shared.native.history(&ask))
+                        .and_then(|history| Ok(serde_json::to_value(history)?));
+                    conn.reply(id, history);
+                });
+            }
+            _ => conn.reply(
+                id,
+                Err(anyhow::anyhow!(tr("暂不支持在此操作，请切换到终端"))),
+            ),
+        }
+        return;
+    }
     match method {
         "chat.watch" => match agents.watch(conn.id, id, &text("id"), &conn.out) {
             Ok(true) => {}

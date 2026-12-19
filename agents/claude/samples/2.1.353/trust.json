@@ -1,0 +1,132 @@
+{
+  "about": "新目录第一次打开：问信不信任这个目录（选项不带编号）",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 33,
+      "row": 15,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "PS C:\\Users\\user\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\native-test\\",
+        "wraps": true
+      },
+      {
+        "text": "proj> claude --settings C:/Users/user/AppData/Roaming/kuai-dev/kuai-source/kuaid-home/.kuai/hooks/claude-1727d2f85d3c05e",
+        "wraps": true
+      },
+      {
+        "text": "d.json"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": " Trust this folder?"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " │ C:\\Users\\user\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\native-test"
+      },
+      {
+        "text": " │ \\proj"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " ❯ No, exit"
+      },
+      {
+        "text": "   Yes, I trust this folder"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": " enter to confirm · esc to cancel"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0,
+    "title": "claude"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "unknown"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着菜单或对话框",
+    "noise": [],
+    "screen": "terminal",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

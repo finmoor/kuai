@@ -1,0 +1,134 @@
+{
+  "about": "权限模式：计划",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 118,
+      "row": 25,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": "PS C:\\Users\\user\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\native-test\\",
+        "wraps": true
+      },
+      {
+        "text": "proj> claude --settings C:/Users/user/AppData/Roaming/kuai-dev/kuai-source/kuaid-home/.kuai/hooks/claude-1727d2f85d3c05e",
+        "wraps": true
+      },
+      {
+        "text": "d.json"
+      },
+      {
+        "text": " ▐▛███▛█   Claude Code v2.1.353"
+      },
+      {
+        "text": "▝▜██████▀  Fable 5.2 with high effort · Claude Pro"
+      },
+      {
+        "text": " ▝▝   ▝▝   ~\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\native-test…"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "❯ Run the command: echo native-test-ok. Then reply with one short sentence."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● PowerShell(echo native-test-ok)"
+      },
+      {
+        "text": "  ⎿  native-test-ok"
+      },
+      {
+        "text": "  ⎿  Allowed by auto mode"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "● 命令已执行，输出 native-test-ok。"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "✻ Churned for 5s · done 10:59 PM"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "∷ Session was started with bypass permissions, so plan mode won't ask before most edits or commands. Start a new"
+      },
+      {
+        "text": "  session without bypass permissions for prompts in plan mode."
+      },
+      {
+        "text": "Fable 5.2 high · 100 tok/s · ctx 10% 60.0k/600k · 5h 10% resets 1h · 7d 10% · API $0.00                             [-]"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "❯"
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  ⏸ plan mode on (shift+tab to cycle)                                                                              /rc"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0,
+    "title": "✳ Native test echo"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "empty"
+    },
+    "noise": [],
+    "screen": "input",
+    "status": {
+      "effort": "high",
+      "mode": "plan",
+      "model": "Fable 5.2",
+      "state": "present"
+    }
+  }
+}

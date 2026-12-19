@@ -42,7 +42,7 @@ use crate::out::Outbox;
 pub use programs::process_image;
 pub use programs::{
     Procs, commands_running, descendants, descends, process_args, process_cwd, process_env,
-    tree_memory,
+    process_name, tree_memory,
 };
 use screen::Screen;
 pub use screen::Size;
@@ -1093,6 +1093,19 @@ impl Session {
         )
     }
 
+    /// 认画面用的一屏（见 `crate::native`）。程序结束了、休眠的没有。
+    pub(crate) fn shot(&self) -> Option<screen::Shot> {
+        if self.asleep.is_some() {
+            return None;
+        }
+        let mut state = self.state.locked();
+        if state.exit.is_some() {
+            return None;
+        }
+        state.screen.flush_sync();
+        state.screen.shot()
+    }
+
     /// shell 里有程序在跑（见 [`Self::running`]）。
     pub(crate) fn busy(&self) -> bool {
         !self.running(&programs::Procs::take()).is_empty()
@@ -1300,6 +1313,8 @@ struct Inner {
     on_end: Mutex<Option<EndHook>>,
     /// 列表里另外加上的（对话会话）
     extra: Mutex<Option<ExtraList>>,
+    /// 各终端连着的对话（见 `crate::native`）
+    talks: Mutex<Option<TalksFn>>,
     /// 会话起的名字、开它的预设（见 `crate::names`）
     names: crate::names::Names,
     /// 起名字用到的会话以外的（预设、定时任务、主机时间）；没有是空的
@@ -1317,6 +1332,8 @@ pub type ContextFn = Box<dyn Fn() -> crate::names::Context + Send + Sync>;
 
 /// 列表里另外加上的会话（对话会话）。
 pub type ExtraList = Box<dyn Fn() -> Vec<TermInfo> + Send + Sync>;
+/// 一个终端连着的对话的一点（[`Registry::set_talks`]）；没连着是 None。
+pub type TalksFn = Box<dyn Fn(&str) -> Option<fr_core::agent::Brief> + Send + Sync>;
 
 /// 程序结束时调用：会话和退出码，返回归档了没有。
 pub type EndHook = Box<dyn Fn(&Session, Option<i32>) -> bool + Send + Sync>;
@@ -1523,6 +1540,7 @@ impl Registry {
             watch: Mutex::default(),
             on_end: Mutex::default(),
             extra: Mutex::default(),
+            talks: Mutex::default(),
             names: crate::names::Names::default(),
             context: Mutex::default(),
             sleep_dir: Mutex::default(),
@@ -1576,7 +1594,17 @@ impl Registry {
             None => crate::names::Context::default(),
         };
         self.0.names.apply(&mut list, &context, now_secs());
+        if let Some(talks) = self.0.talks.locked().as_ref() {
+            for info in &mut list {
+                info.talk = talks(&info.term);
+            }
+        }
         list
+    }
+
+    /// 终端里的 AI 程序连着的对话（见 `crate::native`）：列表里带上它的一点。
+    pub fn set_talks(&self, talks: TalksFn) {
+        *self.0.talks.locked() = Some(talks);
     }
 
     /// `session.set`：改会话起的名字（空的是改回默认的）、开它的预设（None 是去掉）、不自动休眠，

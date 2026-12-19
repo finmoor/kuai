@@ -804,6 +804,24 @@ impl Reader {
                     Body::Notice { text, warn: false },
                 );
             }
+            // 本地命令（`/clear`、`/model`）的输出：2.1.353 记成这样一行（更早的是一行 `user`）
+            Some("local_command") => {
+                let content = value["content"].as_str().unwrap_or_default().trim();
+                if !content.starts_with("<local-command-std") {
+                    return;
+                }
+                if let Some(out) = tools::local_output(content) {
+                    let body = Body::Notice {
+                        text: tools::keep_lines(&out),
+                        warn: false,
+                    };
+                    self.push(id, None, at, ItemStatus::Done, body);
+                }
+                // 出了结果就是做完了，没有模型的回答
+                if self.open && !self.replied {
+                    self.close_turn(Stop::Done, Some(0), String::new(), at);
+                }
+            }
             Some("informational") => {
                 let Some(text) = value["content"].as_str().filter(|t| !t.trim().is_empty()) else {
                     return;

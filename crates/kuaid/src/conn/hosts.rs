@@ -68,6 +68,7 @@ pub(super) fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask:
     shared.repos.tidy();
     shared.terms.detach(conn.id, None);
     shared.agents.unwatch(conn.id, None);
+    shared.native.unwatch(conn.id, None);
     conn.reply(id, Ok(hello));
 }
 

@@ -1,0 +1,1017 @@
+//! 一个终端里跑着的 AI 程序连着的对话：认会话、读屏、读记录，合成状态，推给订阅的客户端。
+//!
+//! 一次运行一个 [`Talk`]，各有一个线程：隔 [`TICK`] 看一眼屏幕（变了才问插件认画面），隔几秒认一次
+//! 会话，连着对话时追读记录。问插件都不拿着锁。只读：不往终端里写。
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use fr_core::agent::{
+    Ask, AskKind, Brief, Choice, ChoiceKind, Context, Event, History, Info, Item, SNAPSHOT_ITEMS,
+    State, Status,
+};
+use fr_core::program::Program;
+use fr_core::protocol::Response;
+use fr_plugin::manifest::Group;
+use fr_plugin::proto::{
+    At, BindSet, Ctx, Cursor, Line, LocateAsk, LocateState, Located, Modes, Presence, ReadMode,
+    RecInfo, Records, RecordsAsk, RecordsState, Screen, ScreenKind, SessionClose, SessionOpen,
+    Size, Tri, User, View, ViewAsk,
+};
+use fr_plugin::rpc::RpcError;
+use fr_plugin::version::Version;
+use serde_json::json;
+
+use super::plugins::{Plugins, Running};
+use crate::out::Outbox;
+use crate::term::Session;
+use crate::term::screen::Shot;
+
+/// 多久看一次屏幕（认画面最多一秒 4 次）
+pub const TICK: Duration = Duration::from_millis(250);
+/// 多久认一次会话
+const LOCATE_EVERY: Duration = Duration::from_secs(3);
+/// 追读记录：干活时、刚停下的一阵子隔这么久；闲着时隔 [`RECORDS_IDLE`]
+const RECORDS_BUSY: Duration = Duration::from_secs(1);
+const RECORDS_IDLE: Duration = Duration::from_secs(3);
+/// 停下以后还照干活时的间隔追读多久（等最后一轮写完整）
+const SETTLE: Duration = Duration::from_secs(30);
+/// 画面上不在干活了持续这么久才算停下（两次工具调用之间有空档）
+const QUIET: Duration = Duration::from_secs(2);
+/// 记录里更早的还没给时，整份里「第一条是第几条」从这个数起（往前翻一页减一页，见 [`Core::pages`]）
+const FAR: usize = 1_000_000_000;
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
+struct Watcher {
+    conn: u64,
+    request: u64,
+    out: Outbox,
+}
+
+/// 屏幕的每一行最后一次变是在第几版。
+#[derive(Default)]
+struct Tracker {
+    rev: u64,
+    lines: Vec<Line>,
+    shot: Option<Shot>,
+}
+
+impl Tracker {
+    /// 记下新的一屏；有变化（字、光标、主备用屏、模式、大小）返回 true。
+    fn update(&mut self, shot: Shot) -> bool {
+        let rev = self.rev + 1;
+        let mut changed = false;
+        if self.lines.len() != shot.rows.len() {
+            self.lines = vec![Line::default(); shot.rows.len()];
+            changed = true;
+        }
+        for (line, row) in self.lines.iter_mut().zip(&shot.rows) {
+            let same = line.text == row.text && line.wraps == row.wraps && line.faint == row.faint;
+            if !same || line.at == 0 {
+                *line = Line {
+                    text: row.text.clone(),
+                    wraps: row.wraps,
+                    faint: row.faint,
+                    at: rev,
+                };
+                changed = true;
+            }
+        }
+        let state = |shot: &Shot| {
+            (
+                shot.cursor,
+                shot.shown,
+                shot.alt,
+                shot.paste,
+                shot.mouse,
+                shot.app_cursor,
+                shot.size,
+            )
+        };
+        changed |= self.shot.as_ref().map(state) != Some(state(&shot));
+        self.shot = Some(shot);
+        if changed {
+            self.rev = rev;
+        }
+        changed
+    }
+
+    fn screen(&self) -> Option<Screen> {
+        let shot = self.shot.as_ref()?;
+        Some(Screen {
+            rev: self.rev,
+            seq: 0,
+            cols: shot.size.cols,
+            rows: shot.size.rows,
+            alt: shot.alt,
+            title: shot.title.clone(),
+            cursor: Cursor {
+                row: shot.cursor.0,
+                col: shot.cursor.1,
+                shown: shot.shown,
+            },
+            modes: Modes {
+                paste: shot.paste,
+                mouse: shot.mouse,
+                app_cursor: shot.app_cursor,
+            },
+            lines: self.lines.clone(),
+        })
+    }
+}
+
+struct Core {
+    /// 两个组各是第几次接手
+    serve: BTreeMap<Group, u64>,
+    opened: BTreeMap<Group, bool>,
+    bind: u64,
+    /// 认领的会话号
+    conversation: Option<String>,
+    bound: LocateState,
+    sure: bool,
+    version: Option<String>,
+    /// 程序自己登记的状态（`idle`、`busy`、`waiting`）
+    registered: String,
+    /// 这个版本没人做、分不清是哪个对话：对话页写的原因
+    trouble: String,
+
+    // 记录
+    r#gen: Option<String>,
+    tail: String,
+    /// 各条手上的修订号
+    revs: HashMap<String, u64>,
+    /// 「第一条是第几条」↔ 往前翻的游标：游标是插件自己定的，客户端翻历史带的是数
+    pages: Vec<(usize, String)>,
+    open_turn: bool,
+    info: RecInfo,
+    records_at: Option<Instant>,
+
+    // 画面
+    tracker: Tracker,
+    view: Option<View>,
+    /// 认出过这家程序的界面（没认出过的算启动中）
+    recognized: bool,
+    busy_at: Option<Instant>,
+    working_since: Option<u64>,
+    /// 提问的记号 → 发给它的编号
+    ask_mark: String,
+    ask_id: String,
+    asks: u64,
+    title: String,
+
+    locate_at: Option<Instant>,
+    locate_now: bool,
+    /// 最近一次在干活的时候（之后一阵子照干活时的间隔追读记录）
+    active_at: Option<Instant>,
+
+    state: State,
+    watchers: Vec<Watcher>,
+}
+
+pub struct Talk {
+    pub term: String,
+    session: Weak<Session>,
+    pub program: Program,
+    pub pid: u32,
+    argv: Vec<String>,
+    run: u64,
+    plugins: Arc<Plugins>,
+    stop: AtomicBool,
+    core: Mutex<Core>,
+}
+
+fn events_chunk(request: u64, events: &[Event]) -> Response {
+    Response {
+        id: request,
+        chunk: true,
+        result: Some(json!({ "events": events })),
+        ..Default::default()
+    }
+}
+
+impl Core {
+    /// 照着改、推给订阅的。
+    fn emit(&mut self, events: Vec<Event>) {
+        if events.is_empty() {
+            return;
+        }
+        self.watchers.retain(|watcher| !watcher.out.is_closed());
+        for watcher in &self.watchers {
+            watcher
+                .out
+                .push(&events_chunk(watcher.request, &events), &[]);
+        }
+        for event in events {
+            self.state.apply(event);
+        }
+    }
+
+    /// 整份重发（换了对话、记录换了代）。
+    fn resend(&mut self) {
+        let snapshot = self.state.snapshot();
+        self.watchers.retain(|watcher| !watcher.out.is_closed());
+        for watcher in &self.watchers {
+            let events = [Event::Snapshot(Box::new(snapshot.clone()))];
+            watcher
+                .out
+                .push(&events_chunk(watcher.request, &events), &[]);
+        }
+    }
+
+    /// 丢掉手上的记录（换了对话、换了代、插件重启）：下一次重新 `open`。
+    fn drop_records(&mut self) {
+        self.r#gen = None;
+        self.tail.clear();
+        self.revs.clear();
+        self.pages.clear();
+        self.open_turn = false;
+        self.info = RecInfo::default();
+        self.records_at = None;
+        self.state.items.clear();
+        self.state.first = 0;
+    }
+}
+
+impl Talk {
+    pub fn new(
+        session: &Arc<Session>,
+        program: Program,
+        pid: u32,
+        argv: Vec<String>,
+        run: u64,
+        plugins: Arc<Plugins>,
+    ) -> Arc<Talk> {
+        let info = Info {
+            agent: program,
+            status: Status::Starting,
+            cwd: session.cwd.clone(),
+            ..Info::default()
+        };
+        Arc::new(Talk {
+            term: session.id.clone(),
+            session: Arc::downgrade(session),
+            program,
+            pid,
+            argv,
+            run,
+            plugins,
+            stop: AtomicBool::new(false),
+            core: Mutex::new(Core {
+                serve: BTreeMap::from([(Group::Session, 1), (Group::Screen, 1)]),
+                opened: BTreeMap::new(),
+                bind: 1,
+                conversation: None,
+                bound: LocateState::Pending,
+                sure: false,
+                version: None,
+                registered: String::new(),
+                trouble: String::new(),
+                r#gen: None,
+                tail: String::new(),
+                revs: HashMap::new(),
+                pages: Vec::new(),
+                open_turn: false,
+                info: RecInfo::default(),
+                records_at: None,
+                tracker: Tracker::default(),
+                view: None,
+                recognized: false,
+                busy_at: None,
+                working_since: None,
+                ask_mark: String::new(),
+                ask_id: String::new(),
+                asks: 0,
+                title: String::new(),
+                locate_at: None,
+                locate_now: true,
+                active_at: None,
+                state: State {
+                    info,
+                    ..State::default()
+                },
+                watchers: Vec::new(),
+            }),
+        })
+    }
+
+    fn core(&self) -> std::sync::MutexGuard<'_, Core> {
+        self.core.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn at(&self, core: &Core, group: Group) -> At {
+        At {
+            session: self.term.clone(),
+            run: self.run,
+            bind: core.bind,
+            serve: core.serve.get(&group).copied().unwrap_or(1),
+        }
+    }
+
+    /// 做这一组的那个插件（没起的起来）。这个版本没人做是 None。
+    fn plugin(&self, group: Group) -> Option<Arc<Running>> {
+        let version = (self.core().version.as_deref()).and_then(Version::parse);
+        let name = (self.plugins.pick(self.program.id, group, version.as_ref()))?
+            .name
+            .clone();
+        match self.plugins.get(&name) {
+            Ok(plugin) => Some(plugin),
+            Err(err) => {
+                crate::daemon::log(&format!("终端 {}：{}", self.term, err.message));
+                None
+            }
+        }
+    }
+
+    /// 这次运行用着的插件（心跳时算谁有人用）。
+    pub fn plugins_used(&self) -> Vec<String> {
+        let version = (self.core().version.as_deref()).and_then(Version::parse);
+        [Group::Session, Group::Screen]
+            .iter()
+            .filter_map(|group| self.plugins.pick(self.program.id, *group, version.as_ref()))
+            .map(|manifest| manifest.name.clone())
+            .collect()
+    }
+
+    /// 线程：一直做到这次运行结束。
+    pub fn run(self: Arc<Talk>) {
+        while !self.stop.load(Ordering::SeqCst) {
+            let Some(session) = self.session.upgrade() else {
+                break;
+            };
+            self.step(&session);
+            drop(session);
+            std::thread::sleep(TICK);
+        }
+        self.finish();
+    }
+
+    pub fn end(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn step(&self, session: &Session) {
+        let by_session = self.plugin(Group::Session);
+        let by_screen = self.plugin(Group::Screen);
+        for (group, plugin) in [(Group::Session, &by_session), (Group::Screen, &by_screen)] {
+            if let Some(plugin) = plugin {
+                self.open(session, group, plugin);
+            }
+        }
+        if let Some(plugin) = &by_screen {
+            self.look(session, plugin);
+        }
+        match &by_session {
+            Some(plugin) => {
+                self.locate(plugin);
+                self.read(plugin);
+            }
+            None => {
+                let mut core = self.core();
+                if core.trouble.is_empty() {
+                    core.trouble = "这个版本的程序还没有 agent 实现".into();
+                }
+            }
+        }
+        self.sync();
+    }
+
+    /// `session.open`：这一组还没开过（刚开始、插件重启过）就开。
+    fn open(&self, session: &Session, group: Group, plugin: &Arc<Running>) {
+        let ask = {
+            let core = self.core();
+            if core.opened.get(&group).copied().unwrap_or(false) {
+                return;
+            }
+            let shot = core.tracker.shot.as_ref();
+            SessionOpen {
+                at: self.at(&core, group),
+                group,
+                ctx: self.ctx(session, &core, group),
+                pid: self.pid,
+                started: 0,
+                argv: self.argv.clone(),
+                size: shot.map_or(Size::default(), |shot| Size {
+                    cols: shot.size.cols,
+                    rows: shot.size.rows,
+                }),
+                title: core.title.clone(),
+                conversation: None,
+            }
+        };
+        let opened = plugin
+            .call::<serde_json::Value>("session.open", &ask)
+            .is_ok();
+        self.core().opened.insert(group, opened);
+    }
+
+    fn ctx(&self, session: &Session, core: &Core, group: Group) -> Ctx {
+        // 只有会话组拿得到环境变量（开这个终端时设的配置目录）
+        let env = match group {
+            Group::Session => session.lifted().into_iter().collect(),
+            _ => BTreeMap::new(),
+        };
+        Ctx {
+            os: fr_plugin::manifest::Os::here().id().into(),
+            home: fr_core::dir::home(),
+            cwd: session.cwd.clone(),
+            program: self.program.id.into(),
+            bin: String::new(),
+            argv: self.argv.clone(),
+            env,
+            version: core.version.clone(),
+            version_by: "running".into(),
+            config: None,
+            locale: String::new(),
+            user: User { root: is_root() },
+        }
+    }
+
+    /// 插件没了（重启过）：这一组换一次接手，重新开、重新认、重新读。
+    fn lost(&self, group: Group) {
+        let mut core = self.core();
+        *core.serve.entry(group).or_insert(1) += 1;
+        core.opened.insert(group, false);
+        if group == Group::Session {
+            core.r#gen = None;
+            core.locate_now = true;
+        }
+        core.view = None;
+    }
+
+    fn failed(&self, group: Group, plugin: &Running, err: &RpcError) {
+        if !plugin.alive() || err.is(RpcError::CLOSED) || err.is(RpcError::STALE) {
+            self.lost(group);
+        }
+    }
+
+    // ---------- 认会话 ----------
+
+    fn locate(&self, plugin: &Arc<Running>) {
+        let ask = {
+            let mut core = self.core();
+            let due =
+                core.locate_now || core.locate_at.is_none_or(|at| at.elapsed() >= LOCATE_EVERY);
+            if !due || !core.opened.get(&Group::Session).copied().unwrap_or(false) {
+                return;
+            }
+            core.locate_now = false;
+            core.locate_at = Some(Instant::now());
+            LocateAsk {
+                at: self.at(&core, Group::Session),
+                quick: false,
+                title: core.title.clone(),
+                prefer: None,
+            }
+        };
+        let found: Located = match plugin.call("locate", &ask) {
+            Ok(found) => found,
+            Err(err) => return self.failed(Group::Session, plugin, &err),
+        };
+        let mut core = self.core();
+        // 问的时候的代次已经旧了：丢掉
+        if ask.at != self.at(&core, Group::Session) {
+            return;
+        }
+        if found.version.is_some() && found.version != core.version {
+            core.version = found.version.clone();
+        }
+        core.registered = found.status.clone();
+        core.sure = found.sure;
+        match (found.state, found.conversation) {
+            (LocateState::Bound, Some(conversation)) => {
+                core.trouble.clear();
+                let claimed = core.conversation.clone();
+                if claimed.as_deref() != Some(conversation.as_str()) {
+                    // 第一次认出来是认领，代次不变；认领过以后认出别的就是换了对话
+                    if claimed.is_some() {
+                        core.bind += 1;
+                    }
+                    core.conversation = Some(conversation.clone());
+                    core.drop_records();
+                    if claimed.is_some() {
+                        core.state.asks.clear();
+                        core.resend();
+                    }
+                    let bind = BindSet {
+                        at: self.at(&core, Group::Session),
+                        claimed: true,
+                        conversation: Some(conversation),
+                        by: found.by,
+                    };
+                    plugin.notify("bind.set", &bind);
+                }
+                core.bound = LocateState::Bound;
+            }
+            (LocateState::Ambiguous, _) => {
+                core.bound = LocateState::Ambiguous;
+                core.trouble = "分不清这个终端连着哪个对话，请在终端里查看".into();
+            }
+            (LocateState::Gone, _) => core.bound = LocateState::Gone,
+            // 认领过的不会回到「还认不出」
+            _ if core.conversation.is_none() => core.bound = LocateState::Pending,
+            _ => {}
+        }
+    }
+
+    // ---------- 记录 ----------
+
+    fn read(&self, plugin: &Arc<Running>) {
+        let dirty = plugin.take_dirty(&self.term);
+        // 这一代没了（记录刚建出来、换了一支）：马上重新打开，不等下一轮
+        if self.read_once(plugin, dirty) {
+            self.read_once(plugin, true);
+        }
+    }
+
+    /// 读一次记录。返回 true：手上那一代没了，要重新打开。
+    fn read_once(&self, plugin: &Arc<Running>, dirty: bool) -> bool {
+        let ask = {
+            let mut core = self.core();
+            if core.bound != LocateState::Bound || core.conversation.is_none() {
+                return false;
+            }
+            let active = core.active_at.is_some_and(|at| at.elapsed() < SETTLE);
+            let every = match active || core.open_turn {
+                true => RECORDS_BUSY,
+                false => RECORDS_IDLE,
+            };
+            if !dirty && core.records_at.is_some_and(|at| at.elapsed() < every) {
+                return false;
+            }
+            core.records_at = Some(Instant::now());
+            RecordsAsk {
+                at: Some(self.at(&core, Group::Session)),
+                reference: None,
+                mode: match core.r#gen {
+                    Some(_) => ReadMode::Tail,
+                    None => ReadMode::Open,
+                },
+                r#gen: core.r#gen.clone(),
+                tail: core.r#gen.as_ref().map(|_| core.tail.clone()),
+                head: None,
+                limit: SNAPSHOT_ITEMS,
+            }
+        };
+        let records: Records = match plugin.call("records.read", &ask) {
+            Ok(records) => records,
+            Err(err) => {
+                self.failed(Group::Session, plugin, &err);
+                return false;
+            }
+        };
+        let mut core = self.core();
+        if ask.at.as_ref() != Some(&self.at(&core, Group::Session)) || ask.r#gen != core.r#gen {
+            return false;
+        }
+        match records.state {
+            RecordsState::Ok | RecordsState::Unknown => {}
+            // 暂时读不了：留着手上的，过一会儿再读
+            RecordsState::Busy => return false,
+            RecordsState::Cursor => {
+                core.r#gen = None;
+                return true;
+            }
+            RecordsState::Gone => {
+                core.bound = LocateState::Gone;
+                return false;
+            }
+        }
+        let opening = ask.mode == ReadMode::Open;
+        // 这一代没了：丢掉手上的，重新 open
+        if !opening && core.r#gen.as_deref() != Some(records.r#gen.as_str()) {
+            core.drop_records();
+            return true;
+        }
+        if opening {
+            let asks = std::mem::take(&mut core.state.asks);
+            core.drop_records();
+            core.records_at = Some(Instant::now());
+            core.state.asks = asks;
+            core.r#gen = Some(records.r#gen.clone());
+            if records.more_before {
+                core.state.first = FAR;
+                core.pages.push((FAR, records.head.clone()));
+            }
+        }
+        core.tail = records.tail;
+        core.open_turn = records.open_turn;
+        if let Some(info) = records.info {
+            // 旧的不盖新的
+            if info.turn >= core.info.turn {
+                core.info = info;
+            }
+        }
+        let mut events = Vec::new();
+        for rec in records.items {
+            let id = rec.item.id.clone();
+            if core.revs.get(&id).is_some_and(|rev| *rev >= rec.rev) {
+                continue;
+            }
+            core.revs.insert(id, rec.rev);
+            events.push(Event::Item(Box::new(rec.item)));
+        }
+        if opening {
+            // 第一次读到的不一条条推：照着改完整份重发
+            for event in events {
+                core.state.apply(event);
+            }
+            core.resend();
+        } else {
+            core.emit(events);
+        }
+        false
+    }
+
+    /// `chat.history`：更早的一页。
+    pub fn history(&self, before: usize, limit: usize) -> Result<History, RpcError> {
+        let limit = limit.clamp(1, 500);
+        let (ask, known) = {
+            let core = self.core();
+            let first = core.state.first;
+            // 手上有的那一段里的
+            if before > first {
+                let end = (before - first).min(core.state.items.len());
+                let start = end.saturating_sub(limit);
+                return Ok(History {
+                    items: core.state.items[start..end].to_vec(),
+                    first: first + start,
+                });
+            }
+            let Some((_, head)) = core.pages.iter().find(|(number, _)| *number == before) else {
+                return Ok(History {
+                    items: Vec::new(),
+                    first: before,
+                });
+            };
+            let ask = RecordsAsk {
+                at: Some(self.at(&core, Group::Session)),
+                reference: None,
+                mode: ReadMode::Before,
+                r#gen: core.r#gen.clone(),
+                tail: None,
+                head: Some(head.clone()),
+                limit,
+            };
+            (ask, core.r#gen.clone())
+        };
+        let plugin = (self.plugin(Group::Session))
+            .ok_or_else(|| RpcError::other("没有 agent 实现在读这个对话"))?;
+        let records: Records = plugin.call("records.read", &ask)?;
+        let mut core = self.core();
+        if core.r#gen != known || Some(records.r#gen.as_str()) != known.as_deref() {
+            return Err(RpcError::stale("对话已经变了，请重新打开"));
+        }
+        if records.state != RecordsState::Ok {
+            return Err(RpcError::other("读不到更早的对话"));
+        }
+        let items: Vec<Item> = records.items.into_iter().map(|rec| rec.item).collect();
+        let first = match records.more_before {
+            true => before.saturating_sub(items.len().max(1)),
+            false => 0,
+        };
+        if records.more_before && !core.pages.iter().any(|(number, _)| *number == first) {
+            core.pages.push((first, records.head));
+        }
+        Ok(History { items, first })
+    }
+
+    // ---------- 画面 ----------
+
+    fn look(&self, session: &Session, plugin: &Arc<Running>) {
+        let Some(shot) = session.shot() else {
+            return;
+        };
+        let ask = {
+            let mut core = self.core();
+            if core.title != shot.title {
+                // 标题变了：马上认一次会话（有的程序换对话时改标题）
+                core.title = shot.title.clone();
+                core.locate_now = true;
+            }
+            let changed = core.tracker.update(shot);
+            if !changed && core.view.is_some() {
+                return;
+            }
+            if !core.opened.get(&Group::Screen).copied().unwrap_or(false) {
+                return;
+            }
+            let Some(screen) = core.tracker.screen() else {
+                return;
+            };
+            ViewAsk {
+                at: self.at(&core, Group::Screen),
+                screen,
+            }
+        };
+        let view: View = match plugin.call("view", &ask) {
+            Ok(view) => view,
+            Err(err) => return self.failed(Group::Screen, plugin, &err),
+        };
+        let mut core = self.core();
+        if ask.at != self.at(&core, Group::Screen) {
+            return;
+        }
+        // 回来时屏幕又变了（在可以随便变的那几行之外）：这个判断已经作废，等下一轮拿新的一屏问
+        let stale = core.tracker.lines.iter().enumerate().any(|(row, line)| {
+            line.at > ask.screen.rev
+                && !(view.noise.iter())
+                    .any(|[from, to]| (*from as usize..=*to as usize).contains(&row))
+        });
+        if stale {
+            return;
+        }
+        if view.rebind {
+            core.locate_now = true;
+        }
+        if view.screen != ScreenKind::Unknown {
+            core.recognized = true;
+        }
+        if view.busy == Tri::Yes {
+            core.busy_at = Some(Instant::now());
+        }
+        self.asking(&mut core, &view);
+        core.view = Some(view);
+    }
+
+    /// 屏幕上的提问 → 上层的一件要回答的事。只读：能看到在问什么，回答还要到终端。
+    fn asking(&self, core: &mut Core, view: &View) {
+        let ask = &view.ask;
+        match ask.state {
+            Presence::Present if !ask.mark.is_empty() => {
+                if core.ask_mark != ask.mark {
+                    let mut events = Vec::new();
+                    if !core.ask_id.is_empty() {
+                        events.push(Event::Answered {
+                            id: core.ask_id.clone(),
+                        });
+                    }
+                    core.asks += 1;
+                    core.ask_id = format!("q{}", core.asks);
+                    core.ask_mark = ask.mark.clone();
+                    let choices = (ask.choices.iter())
+                        .map(|choice| Choice {
+                            id: choice.id.clone(),
+                            kind: match choice.kind.as_str() {
+                                "allow" => ChoiceKind::Allow,
+                                "session" => ChoiceKind::Session,
+                                "always" => ChoiceKind::Always,
+                                "deny" => ChoiceKind::Deny,
+                                "abort" => ChoiceKind::Abort,
+                                _ => ChoiceKind::Other,
+                            },
+                            label: choice.label.clone(),
+                        })
+                        .collect();
+                    let detail = match ask.body.is_empty() {
+                        true => ask.detail.clone(),
+                        false => ask.body.join("\n"),
+                    };
+                    events.push(Event::Ask(Box::new(Ask {
+                        id: core.ask_id.clone(),
+                        item: String::new(),
+                        kind: AskKind::Approve {
+                            title: ask.title.clone(),
+                            detail,
+                            // 读全了的才给选项
+                            choices: match ask.complete {
+                                true => choices,
+                                false => Vec::new(),
+                            },
+                            custom: false,
+                        },
+                    })));
+                    core.emit(events);
+                }
+            }
+            // 看不清：留着
+            Presence::Unknown | Presence::Present => {}
+            Presence::None | Presence::Unsupported => {
+                if !core.ask_id.is_empty() {
+                    let id = std::mem::take(&mut core.ask_id);
+                    core.ask_mark.clear();
+                    core.emit(vec![Event::Answered { id }]);
+                }
+            }
+        }
+    }
+
+    // ---------- 合成 ----------
+
+    /// 三个来源合成会话现在的样子，变了就推。
+    fn sync(&self) {
+        let mut core = self.core();
+        let view = core.view.clone();
+        let asking = !core.ask_id.is_empty() || core.registered == "waiting";
+        let busy_now = view.as_ref().is_some_and(|view| view.busy == Tri::Yes)
+            || (view.is_none() && core.registered == "busy");
+        // 画面上刚不转圈的那一下不算停（两次工具调用之间有空档）；记录里这一轮已经写完整了的不用等
+        let recently = core.busy_at.is_some_and(|at| at.elapsed() < QUIET);
+        let unfinished = core.open_turn || core.r#gen.is_none();
+        let working = busy_now || (recently && !asking && unfinished);
+        if working || asking {
+            core.active_at = Some(Instant::now());
+        }
+        let status = if asking {
+            Status::Waiting
+        } else if working {
+            Status::Running
+        } else if core.recognized || core.conversation.is_some() {
+            Status::Idle
+        } else {
+            Status::Starting
+        };
+        if status == Status::Running {
+            if core.working_since.is_none() {
+                // 转圈的那一行写着干了多久的，从那时算起
+                let secs = (view.as_ref())
+                    .and_then(|view| view.progress.as_ref())
+                    .and_then(|progress| progress.secs)
+                    .unwrap_or(0);
+                core.working_since = Some(now_ms().saturating_sub(secs * 1000));
+            }
+        } else if status != Status::Waiting {
+            core.working_since = None;
+        }
+        let compacting = (view.as_ref())
+            .and_then(|view| view.progress.as_ref())
+            .is_some_and(|progress| progress.why == "compact");
+        let shown = view.as_ref().map(|view| &view.status);
+        let info = Info {
+            agent: self.program,
+            status,
+            error: core.trouble.clone(),
+            title: core.info.title.clone().unwrap_or_default(),
+            cwd: (core.info.cwd.clone()).unwrap_or_else(|| core.state.info.cwd.clone()),
+            model: core.info.model.clone().unwrap_or_default(),
+            effort: (shown.and_then(|status| status.effort.clone()))
+                .or_else(|| core.info.effort.clone())
+                .unwrap_or_default(),
+            // 状态行上写的是现在的；看不到状态行时用记录里的
+            mode: (shown.and_then(|status| status.mode.clone()))
+                .or_else(|| core.info.mode.clone())
+                .unwrap_or_default(),
+            session: core.conversation.clone().unwrap_or_default(),
+            version: core.version.clone().unwrap_or_default(),
+            context: core.info.context.map(|context| Context {
+                used: context.used,
+                max: context.max,
+            }),
+            turn: core.working_since,
+            compacting: match compacting {
+                true => core.state.info.compacting.or(Some(now_ms())),
+                false => None,
+            },
+            ..Info::default()
+        };
+        if info != core.state.info {
+            core.emit(vec![Event::Info(Box::new(info))]);
+        }
+    }
+
+    // ---------- 上层 ----------
+
+    /// `chat.watch`：先推整份，之后推改动。
+    pub fn watch(&self, conn: u64, request: u64, out: &Outbox) {
+        let mut core = self.core();
+        let snapshot = core.state.snapshot();
+        out.push(
+            &events_chunk(request, &[Event::Snapshot(Box::new(snapshot))]),
+            &[],
+        );
+        core.watchers.push(Watcher {
+            conn,
+            request,
+            out: out.clone(),
+        });
+    }
+
+    pub fn unwatch(&self, conn: u64, request: Option<u64>) {
+        (self.core().watchers).retain(|watcher| {
+            !(watcher.conn == conn && request.is_none_or(|id| id == watcher.request))
+        });
+    }
+
+    /// 会话列表里带的一点。分不清是哪个对话、还没认出来的没有（只能看终端）。
+    pub fn brief(&self) -> Option<Brief> {
+        let core = self.core();
+        if core.bound != LocateState::Bound || core.conversation.is_none() {
+            return None;
+        }
+        let mut brief = core.state.info.brief();
+        brief.ask = (core.state.asks.first())
+            .map(|ask| fr_core::agent::AskBrief::of(ask, &core.state.items));
+        Some(brief)
+    }
+
+    /// 排查用：现在认成了什么（`kuai session talk`）。
+    pub fn inspect(&self) -> serde_json::Value {
+        let core = self.core();
+        let view = core.view.as_ref();
+        json!({
+            "term": self.term,
+            "program": self.program.id,
+            "pid": self.pid,
+            "run": self.run,
+            "bind": core.bind,
+            "bound": core.bound,
+            "conversation": core.conversation,
+            "sure": core.sure,
+            "version": core.version,
+            "registered": core.registered,
+            "trouble": core.trouble,
+            "gen": core.r#gen,
+            "items": core.state.items.len(),
+            "more_before": core.state.first > 0,
+            "open_turn": core.open_turn,
+            "status": core.state.info.status,
+            "asks": core.state.asks.len(),
+            "watchers": core.watchers.len(),
+            "screen": {
+                "rev": core.tracker.rev,
+                "kind": view.map(|view| view.screen),
+                "busy": view.map(|view| view.busy),
+                "draft": view.map(|view| view.draft.state),
+                "ask": view.map(|view| view.ask.state),
+                "noise": view.map(|view| view.noise.clone()),
+                "hint": view.map(|view| view.hint.clone()),
+            },
+        })
+    }
+
+    /// 录样本用：现在的一屏和对它的判断。
+    pub fn sample(&self) -> Option<(Screen, Option<View>)> {
+        let core = self.core();
+        Some((core.tracker.screen()?, core.view.clone()))
+    }
+
+    /// 测试用：不等各种间隔，下一步就认会话、读记录；画面上刚才的「在干活」不算数。
+    #[cfg(test)]
+    pub(super) fn rush(&self) {
+        let mut core = self.core();
+        core.locate_at = None;
+        core.records_at = None;
+        core.busy_at = None;
+    }
+
+    #[cfg(test)]
+    pub(super) fn state(&self) -> State {
+        self.core().state.clone()
+    }
+
+    /// 这次运行结束了：告诉插件，订阅的收到最后的状态、流结束。
+    pub(super) fn finish(&self) {
+        let mut core = self.core();
+        for group in [Group::Session, Group::Screen] {
+            if !core.opened.get(&group).copied().unwrap_or(false) {
+                continue;
+            }
+            let version = core.version.as_deref().and_then(Version::parse);
+            let name = (self.plugins.pick(self.program.id, group, version.as_ref()))
+                .map(|manifest| manifest.name.clone());
+            if let Some(plugin) = name.and_then(|name| self.plugins.get(&name).ok()) {
+                let close = SessionClose {
+                    at: self.at(&core, group),
+                    group,
+                };
+                plugin.notify("session.close", &close);
+            }
+        }
+        let mut info = core.state.info.clone();
+        info.status = Status::Stopped;
+        info.turn = None;
+        let mut events = vec![Event::Info(Box::new(info))];
+        if !core.ask_id.is_empty() {
+            events.push(Event::Answered {
+                id: std::mem::take(&mut core.ask_id),
+            });
+        }
+        core.emit(events);
+        for watcher in core.watchers.drain(..) {
+            let done = Response {
+                id: watcher.request,
+                result: Some(json!({})),
+                ..Default::default()
+            };
+            watcher.out.push(&done, &[]);
+        }
+    }
+}
+
+fn is_root() -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: 只读当前进程的用户号
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
