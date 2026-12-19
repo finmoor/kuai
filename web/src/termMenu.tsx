@@ -25,6 +25,13 @@ export async function startTerm(dir: string, what: string): Promise<void> {
   await openTerm(async () => JSON.parse(host.open_term(dir, what, await listedKeys(), cols, rows)) as Call);
 }
 
+/** 在 `dir` 运行默认预设（没有默认的开 shell；同电脑版 NewTerminal）。 */
+export function startDefault(dir: string): void {
+  const host = core();
+  const choices: TermChoices | null = host ? (JSON.parse(host.term_choices()) as TermChoices) : null;
+  void startTerm(dir, choices?.default ? `preset:${choices.default}` : "");
+}
+
 /** 照 `ask` 给的 `term.open` 开一个终端，开好了去看它。 */
 export async function openTerm(ask: () => Promise<Call>): Promise<void> {
   try {

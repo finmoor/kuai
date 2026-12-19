@@ -61,6 +61,7 @@ import { fileIconOf, Icon } from "./icons";
 import { DetailsButton, DetailsCard } from "./RepoDetails";
 import { t, tf, tk } from "./i18n";
 import { markdownFile } from "./md";
+import { useKey } from "./keys";
 import { generation, go, link, narrow, type Route } from "./state";
 import { menu, type MenuEntry } from "./ui";
 
@@ -904,24 +905,29 @@ export function FilesPage(props: { at: FilesRoute }) {
     window.addEventListener("beforeunload", ask);
     return () => window.removeEventListener("beforeunload", ask);
   }, []);
-  // Ctrl+S 保存，Ctrl+F 在文件里查找（编辑器里自己也认）
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
-      const doc = activeDoc();
-      if (!doc) return;
-      const inEditor = (event.target as HTMLElement | null)?.closest?.(".cm-editor");
-      if (event.key === "s") {
-        event.preventDefault();
-        if (!inEditor) void save(doc);
-      } else if (event.key === "f" && doc.kind === "text" && !inEditor) {
-        event.preventDefault();
-        findInFile(doc);
-      }
-    };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, []);
+  // 保存、在文件里查找（编辑器里它自己认，交给它）；关闭当前文件；切换 Markdown 预览
+  const inEditor = () => !!document.activeElement?.closest(".cm-editor");
+  useKey("file.save", () => {
+    const doc = activeDoc();
+    if (!doc) return false;
+    if (inEditor()) return false;
+    void save(doc);
+  });
+  useKey("git.find", () => {
+    const doc = activeDoc();
+    if (!doc || doc.kind !== "text" || inEditor()) return false;
+    findInFile(doc);
+  });
+  useKey("tab.close", () => {
+    const doc = activeDoc();
+    if (!doc) return false;
+    void closeDoc(doc.path);
+  });
+  useKey("file.preview", () => {
+    const doc = activeDoc();
+    if (!doc || doc.kind !== "text" || !doc.markdown) return false;
+    setPreview(doc, !doc.preview);
+  });
   useEffect(() => {
     if (path) document.title = activeDoc() ? `${split(activeDoc()!.path)[1]} · ${nameOf(path)}` : nameOf(path);
   });

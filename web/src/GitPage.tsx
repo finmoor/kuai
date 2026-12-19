@@ -3,6 +3,7 @@
 import type { ComponentChildren } from "preact";
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
+import { useKey } from "./keys";
 import { ChangesPane, OpBanner } from "./GitChanges";
 import { ActivityDialog } from "./ActivityDialog";
 import { OutputPanel } from "./GitOutput";
@@ -897,6 +898,15 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
   const doing = busy.value;
   const stashes = refs.value?.stashes ?? [];
   const off = !now?.ready || !!doing;
+  // 工具栏的键（同电脑版，默认同 Fork）：Ctrl+1、Ctrl+2、Ctrl+0 换页，获取、拉取、推送、贮藏、新建分支
+  useKey("page.changes", () => go(gitUrl(props.path, "/changes")));
+  useKey("page.history", () => go(gitUrl(props.path, "/log")));
+  useKey("page.head", () => (now?.head ? go(gitUrl(props.path, `/commit/${now.head}`)) : false));
+  useKey("git.fetch", () => (off ? false : fetch()));
+  useKey("git.pull", () => (off ? false : void pull()));
+  useKey("git.push", () => (off ? false : void push()));
+  useKey("git.stash", () => (off ? false : void stashPush()));
+  useKey("git.branch", () => (off ? false : void newBranch()));
   const ahead = now?.ahead ? `↑${now.ahead}` : "";
   const behind = now?.behind ? `↓${now.behind}` : "";
   useFetchClock();
@@ -904,15 +914,7 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
   // 子仓库、工作树不在仓库列表里：不能改显示名
   const sub = !repos.value.some((one) => one.path === props.path);
   // F5：重读仓库（同电脑版「刷新」）
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => {
-      if (event.key !== "F5" || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-      event.preventDefault();
-      refreshRepo();
-    };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, [props.path]);
+  useKey("refresh", () => refreshRepo());
   return (
     <div class="hd ghd">
       {/* 窄屏一次一栏，一次退一层：看着文件的改动时先回到文件列表 */}

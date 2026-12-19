@@ -7,6 +7,7 @@
 
 import { signal } from "@preact/signals";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { hint, useKey } from "./keys";
 import { Palette } from "./core/fr_web";
 import { fileIconOf, Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -21,7 +22,7 @@ import { openInFiles, filesUrl } from "./filesState";
 import { FilePicker } from "./GitFilePicker";
 import { branchMenu, remoteBranchMenu, tagMenu } from "./GitPage";
 import { askAdd } from "./RepoAdd";
-import { connection, go, keyed, route, toggleSide } from "./state";
+import { can, connection, go, keyed, route, toggleSide } from "./state";
 import { Dialog, reason, type MenuEntry } from "./ui";
 import "./palette.css";
 
@@ -115,13 +116,15 @@ function commands(): Cmd[] {
     { id: "page.new", name: t("新建会话"), group: page, run: () => go("/new") },
     { id: "page.tasks", name: t("定时任务"), group: page, run: () => go("/tasks") },
     { id: "app.hosts", name: t("管理此主机"), group: page, run: () => go("/manage") },
-    { id: "view.side", name: t("收起或展开侧栏"), group: page, keys: "Ctrl+Shift+B", run: toggleSide },
+    { id: "view.side", name: t("收起或展开侧栏"), group: page, keys: hint("sidebar"), run: toggleSide },
     { id: "app.open", name: t("打开仓库…"), group: t("仓库"), off: connection() ? undefined : t("主机未连接"), run: () => addRepo("open") },
     { id: "app.clone", name: t("克隆…"), group: t("仓库"), off: connection() ? undefined : t("主机未连接"), run: () => addRepo("clone") },
     { id: "app.new_project", name: t("新建项目…"), group: t("仓库"), off: connection() ? undefined : t("主机未连接"), run: () => addRepo("new") },
-    { id: "settings.general", name: t("常规"), group: settings, keys: "Ctrl+,", run: () => go("/settings/general") },
+    { id: "settings.general", name: t("常规"), group: settings, keys: hint("settings"), run: () => go("/settings/general") },
     { id: "settings.appearance", name: t("外观"), group: settings, run: () => go("/settings/appearance") },
     { id: "settings.terminal", name: t("终端"), group: settings, run: () => go("/settings/terminal") },
+    { id: "settings.keys", name: t("快捷键"), group: settings, run: () => go("/settings/keys") },
+    ...(can("pair") ? [{ id: "settings.phones", name: t("手机"), group: settings, run: () => go("/settings/phones") }] : []),
     { id: "settings.browser", name: t("此浏览器"), group: settings, run: () => go("/settings/browser") },
     { id: "settings.about", name: t("关于"), group: settings, run: () => go("/settings/about") },
     // Git（同电脑版 fr-git/src/repo/palette.rs，网页有的那些）
@@ -217,18 +220,11 @@ function runnable(items: MenuEntry[]): Extract<MenuEntry, { text: string }>[] {
   return items.filter((one): one is Extract<MenuEntry, { text: string }> => "text" in one && !one.head && !!one.run && !one.disabled);
 }
 
-/** Ctrl+P 打开、再按关上（挂在外壳上）。 */
+/** Ctrl+P 打开、再按关上（挂在外壳上；键见快捷键设置）。 */
 export function usePaletteKey(): void {
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "p") {
-        event.preventDefault();
-        paletteOpen.value = !paletteOpen.value;
-      }
-    };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, []);
+  useKey("quick", () => {
+    paletteOpen.value = !paletteOpen.value;
+  });
 }
 
 export function CommandPaletteRoot() {
