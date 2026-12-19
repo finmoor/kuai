@@ -4,9 +4,8 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Diff, image_limit, image_mime, ws_note } from "./core/fr_web";
 import { readAll, sizeText } from "./filesState";
-import { Badge, ChangeNav, DiffBody, DiffHead, SplitToggle, statusLetter, useSplit } from "./GitDiff";
+import { ChangeNav, DiffBody, DiffHead, SplitToggle, statusLetter, useFitSplit, useSplit } from "./GitDiff";
 import { FindBar, FindToggle, useFind } from "./GitFind";
-import { treeIndent } from "./GitTree";
 import { diffWhole, diffWs, toggleDiffWhole, toggleDiffWs, WHOLE_FILE, type DiffView, type FileView } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -62,7 +61,8 @@ export function FileDiffCard(props: {
   children?: ComponentChildren;
 }) {
   const { repo, ends, file } = props;
-  const [split, toggleSplit] = useSplit();
+  const [wanted, toggleSplit] = useSplit();
+  const [split, fit, strip] = useFitSplit(wanted);
   const image = props.sides ? image_mime(file.path) : "";
   const [shown, setShown] = useState<{ key: string; view: DiffView["files"][number] | null; error: string | null } | null>(null);
   const key = JSON.stringify([repo, ends, file.path, file.old_path, diffWs.value, diffWhole.value]);
@@ -97,7 +97,7 @@ export function FileDiffCard(props: {
   const find = useFind(current?.view);
   const plain = useWsNote(repo, ends, file, !image && diffWs.value);
   return (
-    <div class="dcard" tabIndex={-1} onKeyDown={image ? undefined : find.keys}>
+    <div class="dcard" ref={fit} tabIndex={-1} onKeyDown={image ? undefined : find.keys}>
       <div onContextMenu={props.onMenu}>
         <DiffHead
           letter={statusLetter(file.status)}
@@ -118,11 +118,12 @@ export function FileDiffCard(props: {
               <button class={`ib ${diffWhole.value ? "on" : ""}`} aria-pressed={diffWhole.value} title={t("显示整个文件")} onClick={toggleDiffWhole}>
                 <Icon name="unfold" />
               </button>
-              <SplitToggle split={split} toggle={toggleSplit} />
+              <SplitToggle split={wanted} toggle={toggleSplit} />
             </>
           )}
         </DiffHead>
       </div>
+      {!image && strip}
       {image && props.sides ? (
         <ImageDiff repo={repo} path={file.path} oldPath={file.old_path ?? file.path} sides={props.sides} mime={image} />
       ) : (
@@ -349,24 +350,22 @@ function ImageDiff(props: { repo: string; path: string; oldPath: string; sides: 
 /** 文件列表的一行（提交详情、比较、文件历史共用）。 */
 export function FileRow(props: { file: Changed; on: boolean; onClick: () => void; onMenu?: (event: MouseEvent) => void; depth?: number | null }) {
   const { file } = props;
-  const at = file.path.lastIndexOf("/");
+  const tree = props.depth !== null && props.depth !== undefined;
+  const letter = statusLetter(file.status);
+  // 22 高、12 号；前面一个加粗的字母（新增绿、删除红、别的黄），平铺写全路径、放不下省略开头，后面「+增 −删」
   return (
     <div
-      class={`gfr ${props.on ? "on" : ""}`}
-      style={treeIndent(props.depth)}
+      class={`cfr ${props.on ? "on" : ""} ${tree ? "tree" : ""}`}
+      style={tree ? { paddingLeft: `${4 + props.depth! * 14 + 12 + 7}px` } : undefined}
       title={file.old_path ? `${file.old_path} → ${file.path}` : file.path}
       onClick={props.onClick}
       onContextMenu={props.onMenu}
     >
-      <Badge letter={statusLetter(file.status)} />
-      <span class="nm">{at < 0 ? file.path : file.path.slice(at + 1)}</span>
-      {props.depth == null && <span class="dir">{at < 0 ? "" : file.path.slice(0, at)}</span>}
-      {file.added !== undefined && (
-        <>
-          <span class="pm plus">+{file.added}</span>
-          <span class="pm minus">−{file.removed ?? 0}</span>
-        </>
-      )}
+      <span class={`lt ${letter === "A" ? "ka" : letter === "D" ? "kd" : ""}`}>{letter}</span>
+      <span class="nm">
+        <bdi>{tree ? file.path.slice(file.path.lastIndexOf("/") + 1) : file.path}</bdi>
+      </span>
+      {file.added !== undefined && <span class="pm">{`+${file.added} −${file.removed ?? 0}`}</span>}
     </div>
   );
 }

@@ -19,7 +19,8 @@
 .rr .c { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 6px; background: rgba(251,191,36,.16); color: var(--warn); font-size: calc(11.5px * var(--k)); font-weight: 600; display: inline-grid; place-items: center; flex: none; }
 .rr .c.bad { background: rgba(251,146,60,.2); color: var(--conf); }
 .ab { font-size: calc(12px * var(--k)); color: var(--mute); flex: none; white-space: nowrap; }
-.ab.cur { color: var(--info); }
+/* 不叫 .cur：那是终端光标的全局样式 */
+.ab.now { color: var(--info); }
 .gsep { height: 1px; background: var(--line); margin: 8px 2px; }
 .gside .nr { text-align: left; }
 .gfilter { display: flex; align-items: center; gap: 8px; height: 30px; margin: 0; padding: 0 10px; border-radius: 8px; background: var(--hover); color: var(--dim); font-size: calc(13px * var(--k)); cursor: text; }
@@ -91,17 +92,28 @@
 .gsearch { display: flex; align-items: center; gap: 6px; padding: 4px 4px 8px; flex: none; }
 .gsearch .f, .hbar .f { flex: 1; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; border-radius: 8px; background: var(--hover); color: var(--dim); font-size: calc(13px * var(--k)); cursor: text; }
 .glist { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 8px; }
-.gs { display: flex; align-items: center; height: 30px; padding: 0 6px 0 10px; font-size: calc(12.5px * var(--k)); color: var(--mute); gap: 6px; }
+.glist:focus { outline: none; }
+/* 未暂存、已暂存的标题（同电脑版 .sh2）：30 高、左 18 右 10、间隔 8，12.5 号次要色 */
+.gs { display: flex; align-items: center; height: 30px; padding: 0 10px 0 18px; font-size: calc(12.5px * var(--k)); color: var(--mute); gap: 8px; }
 .gs.second { margin-top: 10px; }
 .gs .n { color: var(--dim); }
 .gs .act { margin-left: auto; color: var(--mute); height: 24px; display: inline-flex; align-items: center; padding: 0 6px; border-radius: 6px; font-size: calc(12.5px * var(--k)); }
 .gs .act:hover { background: var(--hover); color: var(--fg); }
-.gfr { display: flex; align-items: center; gap: 9px; height: 32px; padding: 0 4px 0 10px; border-radius: 8px; font-size: calc(13.5px * var(--k)); white-space: nowrap; cursor: default; user-select: none; }
+.gs .act + .act { margin-left: 0; }
+.gs .act.pri { background: var(--track); color: var(--fg); }
+/* 改动的文件一行（同电脑版）：30 高、左右各空 8，里面左 8 右 6、圆角 8、间隔 9（树形 5）、13.5 号；
+   名字先占地方、放不下省略中间，目录用剩下的（至少 36）；多选的底色是选中的 55% */
+.gfr { display: flex; align-items: center; gap: 9px; height: 30px; margin: 0 8px; padding: 0 6px 0 8px; border-radius: 8px; font-size: calc(13.5px * var(--k)); white-space: nowrap; cursor: default; user-select: none; }
+.gfr.tree { gap: 5px; }
 .gfr:hover { background: var(--hover); }
-.gfr.multi { background: var(--hover); box-shadow: inset 2px 0 0 var(--acc); }
+.gfr.multi { background: color-mix(in srgb, var(--sel) 55%, transparent); }
 .gfr.on { background: var(--sel); }
-.gfr .nm { font-weight: 500; flex: none; max-width: 70%; overflow: hidden; text-overflow: ellipsis; }
-.gfr .dir { color: var(--dim); font-size: calc(12px * var(--k)); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.gfr .nm { font-weight: 500; flex: 0 1 auto; min-width: 0; }
+.gfr .dir { color: var(--dim); font-size: calc(12px * var(--k)); flex: 1; min-width: 36px; overflow: hidden; text-overflow: ellipsis; }
+.gfr .dir:empty { min-width: 0; }
+.mid { display: inline-flex; min-width: 0; overflow: hidden; white-space: pre; }
+.mid .ma { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mid .mb { flex: none; }
 .gfr .pm, .dhd .pm { font: calc(12px * var(--k)) var(--mono); flex: none; }
 .gfr .ib { display: none; width: 24px; height: 24px; }
 .gfr .ib svg { width: 14px; height: 14px; }
@@ -130,10 +142,11 @@
 .pop.recent { width: 320px; }
 .who { width: 18px; height: 18px; border-radius: 50%; background: rgba(96,165,250,.2); color: #8ab4ff; font: 600 calc(9px * var(--k)) var(--ui); display: inline-grid; place-items: center; flex: none; }
 .who.unset { background: rgba(251,191,36,.18); color: var(--warn); }
-.who.big { width: 32px; height: 32px; font-size: calc(13px * var(--k)); }
-.who.hue0 { background: rgba(244,114,128,.2); color: #f87185; } .who.hue1 { background: rgba(96,165,250,.2); color: #60a5fa; }
-.who.hue2 { background: rgba(167,139,250,.2); color: #a78bfa; } .who.hue3 { background: rgba(251,191,36,.18); color: #fbbf24; }
-.who.hue4 { background: rgba(52,211,153,.18); color: #34d399; } .who.hue5 { background: rgba(244,114,182,.2); color: #f472b6; }
+.who.big { width: 30px; height: 30px; font-size: calc(15px * var(--k)); }
+/* 头像的颜色（同电脑版 ui::avatar）：蓝、绿、紫、青、黄、红，底是它的 22% */
+.who.c0 { color: var(--c-cur); } .who.c1 { color: var(--c-br); } .who.c2 { color: var(--c-rm); }
+.who.c3 { color: var(--c-st); } .who.c4 { color: var(--c-tag); } .who.c5 { color: var(--del); }
+.who[class*=" c"] { background: color-mix(in srgb, currentColor 22%, transparent); }
 .cbtn { display: inline-flex; margin-left: 6px; border-radius: 9px; background: var(--acc); color: #fff; font-size: calc(13px * var(--k)); flex: none; }
 .cbtn > button, .cbtn .popbox > button { height: 30px; padding: 0 14px; white-space: nowrap; border-radius: 9px; }
 .cbtn .popbox > button { padding: 0 7px; border-left: 1px solid rgba(255,255,255,.22); border-radius: 0 9px 9px 0; }
@@ -239,7 +252,8 @@
 /* 提交一行（同电脑版 history.rs）：26 高、不带圆角、右留 8；头像 18、和名字隔 6 */
 .hr { position: absolute; left: 0; right: 0; display: flex; align-items: center; height: 26px; font-size: calc(13.5px * var(--k)); white-space: nowrap; padding-right: 8px; cursor: default; user-select: none; }
 .hr:hover { background: var(--hover); } .hr.on { background: var(--sel); }
-.hr.hit .tx { background: rgba(251,191,36,.2); border-radius: 3px; }
+/* 搜索时没匹配的行淡到 35%（同电脑版） */
+.hr.miss > * { opacity: .35; }
 .hr svg.g { flex: none; stroke-width: 2; fill: none; }
 .hr svg.g .n { stroke: none; }
 .hr svg.g .n.hollow { fill: var(--main); stroke-width: 2; }
@@ -258,17 +272,21 @@
 .hr .tm { width: 98px; flex: none; color: var(--mute); font-size: calc(12.5px * var(--k)); }
 .hr .id { width: 62px; flex: none; text-align: right; font: calc(12px * var(--k)) var(--mono); color: var(--dim); }
 /* 引用牌子（同电脑版）：18 高、最宽 180、圆角 4、11 号字，半透明的主题色描边 */
-.rchip { display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 6px; border-radius: 4px; border: 1px solid color-mix(in srgb, currentColor 35%, transparent); font: calc(11px * var(--k)) var(--ui); flex: none; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
-.rchip svg { width: 11px; height: 11px; flex: none; }
-.rchip.local { background: rgba(74,222,128,.14); color: var(--c-br); }
-.rchip.current, .rchip.head { background: rgba(59,108,240,.22); color: var(--c-cur); }
-.rchip.remote { background: rgba(167,139,250,.16); color: var(--c-rm); }
-.rchip.tag { background: rgba(251,191,36,.14); color: var(--c-tag); }
-.rchip.stash { background: rgba(125,211,252,.14); color: var(--c-st); }
+/* 提交上的引用牌子（同电脑版 badge）：18 高、左右 5、圆角 4、11 号；边是它颜色的 45%、底 12%；
+   HEAD 蓝、本地和当前分支绿（当前加粗）、标签黄、远程紫；「+N」是次要色 14% 的底 */
+.rchip { display: inline-block; height: 18px; padding: 0 5px; border-radius: 4px; border: 1px solid color-mix(in srgb, currentColor 45%, transparent); background: color-mix(in srgb, currentColor 12%, transparent); font: calc(11px * var(--k))/16px var(--ui); flex: none; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rchip svg { width: 11px; height: 11px; flex: none; vertical-align: -2px; margin-right: 3px; }
+.rchip.local, .rchip.current { color: var(--c-br); }
+.rchip.current { font-weight: 600; }
+.rchip.head { color: var(--c-cur); }
+.rchip.remote { color: var(--c-rm); }
+.rchip.tag { color: var(--c-tag); }
+.rchip.stash { color: var(--c-st); }
+.rchip.more { border: 0; line-height: 18px; color: var(--mute); background: color-mix(in srgb, var(--mute) 14%, transparent); }
 .hfoot { height: 26px; flex: none; display: flex; align-items: center; padding: 0 2px 0 12px; font-size: calc(12px * var(--k)); color: var(--mute); border-top: 1px solid var(--line); }
 .hfoot .o { height: 24px; font-size: calc(12px * var(--k)); }
 .hdet { flex: 1 1 0; min-height: 0; display: flex; gap: 8px; padding-top: 6px; }
-.hinfo { width: 330px; flex: none; padding: 4px 6px 0 12px; font-size: calc(13.5px * var(--k)); overflow-y: auto; }
+.hinfo { width: 330px; flex: none; padding: 12px; font-size: calc(14px * var(--k)); overflow-y: auto; }
 .hinfo .ar { display: flex; align-items: center; gap: 12px; }
 .hinfo .ar div { min-width: 0; }
 .hinfo .ar b { display: block; font-weight: 600; }
@@ -1044,3 +1062,62 @@ input.field.mono { font-family: var(--mono); }
 .tr svg.rmk, .tr .rmk svg { width: 14px; height: 14px; }
 .tr svg.rmk.only { color: var(--acc); }
 .tr .held svg { width: 14px; height: 14px; }
+
+/* 主区占位（同电脑版 render_placeholder）：居中、间隔 12，字 14 次要色、最宽 640；读失败红字，下面小号「重试」 */
+.gwait { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-width: 0; }
+.gwait .gw-t { max-width: 640px; font-size: calc(14px * var(--k)); color: var(--mute); text-align: center; white-space: pre-wrap; }
+.gwait .gw-t.err { color: var(--del); }
+.gwait .btn { height: 26px; padding: 0 10px; font-size: calc(12.5px * var(--k)); }
+
+/* 并排放不下（同电脑版 narrow_split_strip）：28 高、左右 12、黄色 10% 底、下边线，12 号字，info 图标黄色，右边超小号按钮 */
+.dnarrow { flex: none; height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 12px; background: color-mix(in srgb, var(--warn) 10%, transparent); border-bottom: 1px solid var(--line); font-size: calc(12px * var(--k)); }
+.dnarrow svg { width: 14px; height: 14px; color: var(--warn); flex: none; }
+.dnarrow .tx { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dnarrow .btn { height: 20px; padding: 0 6px; font-size: calc(12px * var(--k)); border-radius: 6px; }
+
+/* 提交列表上的按钮：筛过、开着显示项时图标用主色（同电脑版） */
+.hbar .o svg.acc { color: var(--acc-t); }
+
+/* 提交详情左栏（同电脑版 render_commit_details）：四周 12、上下隔 12；头像 30、隔 10，名字 14 中等、下面邮箱和时间 12 次要色；
+   说明 14；上下各一条线夹着字段（12 号，字段名 48 宽、英文 68），字段之间隔 4 */
+.hinfo { display: flex; flex-direction: column; gap: 12px; }
+.hinfo .ar { gap: 10px; }
+.hinfo .ar b { font-weight: 500; font-size: calc(14px * var(--k)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hinfo .ar div span { font-size: calc(12px * var(--k)); }
+.hinfo .msg { margin: 0; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.hinfo .hln { flex: none; height: 1px; background: var(--line); }
+.hinfo .kvs { display: flex; flex-direction: column; gap: 4px; }
+.hinfo .kv { display: flex; gap: 8px; min-height: 0; align-items: flex-start; font-size: calc(12px * var(--k)); }
+.hinfo .kv .k1 { width: var(--kw); flex: none; color: var(--mute); }
+.hinfo .kv .v { flex: 1; min-width: 0; display: block; font-family: inherit; overflow-wrap: anywhere; user-select: text; }
+.hinfo .fkrow { margin: 0; gap: 8px; }
+.hinfo .fkrow .sp { flex: 1; }
+.hinfo .fkind { flex: none; display: inline-flex; padding: 0; background: none; border-radius: 6px; }
+.hinfo .fkind button { flex: none; height: 22px; padding: 0 8px; font-size: calc(12px * var(--k)); color: var(--fg); border: 1px solid var(--line2); border-radius: 0; box-shadow: none; }
+.hinfo .fkind button:first-child { border-radius: 6px 0 0 6px; }
+.hinfo .fkind button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+.hinfo .fkind button.on { background: var(--sel); box-shadow: none; }
+.hinfo .gfilter { height: 28px; flex: none; }
+.hinfo .hnone { font-size: calc(12px * var(--k)); color: var(--mute); }
+.hinfo .ftrow { height: 22px; gap: 5px; padding-right: 4px; border-radius: 4px; font-size: calc(12px * var(--k)); }
+.hinfo .ftrow.file { gap: 7px; }
+/* 改了的文件一行：22 高、左右 4、圆角 4、12 号、间隔 8（树形 7）；字母加粗 10 宽，新增绿、删除红、别的黄 */
+.cfr { display: flex; align-items: center; gap: 8px; height: 22px; padding: 0 4px; border-radius: 4px; font-size: calc(12px * var(--k)); white-space: nowrap; cursor: pointer; user-select: none; }
+.cfr.tree { gap: 7px; }
+.cfr:hover { background: var(--hover); }
+.cfr.on { background: var(--sel); }
+.cfr .lt { width: 10px; flex: none; font-weight: 700; color: var(--warn); }
+/* 不叫 .a：那是对话正文的全局样式 */
+.cfr .lt.ka { color: var(--ok); } .cfr .lt.kd { color: var(--del); }
+.cfr .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
+.cfr .pm { flex: none; color: var(--mute); }
+
+/* 全部文件里的预览（同电脑版 commit_tree.rs）：标题 28 高、左 12 右 8、间隔 8、下边线、12 号，按钮超小号、无底 */
+.tprev .dhd { min-height: 0; height: 28px; flex: none; padding: 0 8px 0 12px; gap: 8px; font-size: calc(12px * var(--k)); border-bottom: 1px solid var(--line); }
+.tprev .dhd .nm { font-size: calc(12px * var(--k)); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tprev .dhd .fi { width: 14px; height: 14px; }
+.tprev .dhd .acts { gap: 2px; }
+.tprev .dhd .btn { height: 20px; padding: 0 6px; gap: 4px; font-size: calc(12px * var(--k)); border: 0; background: none; border-radius: 6px; }
+.tprev .dhd .btn:hover { background: var(--hover); }
+.tprev .dhd .btn svg { width: 14px; height: 14px; }
+.tprev .dhd .ib { width: 20px; height: 20px; }

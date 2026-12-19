@@ -5,9 +5,10 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useKey } from "./keys";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { banner, busy, changes, current, gitUrl, head, refs, reloads, repoPath } from "./gitState";
+import { banner, busy, changes, current, gitUrl, head, refs, reloads, repoPath, type Branch, type Node, type RefsView } from "./gitState";
 import { openFixup } from "./FixupDialog";
-import { checkoutBranch, checkoutCommit, cherryPick, currentName, newBranch, newTag, rebase, reset, revert } from "./gitActions";
+import { checkoutBranch, checkoutCommit, checkoutRemote, cherryPick, currentName, newBranch, newTag, rebase, reset, revert } from "./gitActions";
+import { branchMenu, remoteBranchMenu, tagMenu } from "./GitPage";
 import { FileDiffCard, FileRow, sidesOf, type Changed, type End } from "./GitFileDiff";
 import { CommitDiff, type Reveal } from "./GitCommitDiff";
 import { CommitTree, FileList, TreePreview, TreeToggle } from "./GitTree";
@@ -15,11 +16,12 @@ import { blameUrl, fileHistoryUrl, restoreFile } from "./gitHistory";
 import { FilePicker } from "./GitFilePicker";
 import { compareEnds, compareItems } from "./GitCompare";
 import { image_mime, squash_base } from "./core/fr_web";
-import { stamp, when } from "./gitTime";
+import { stamp } from "./gitTime";
 import { exportPatch, patchItems } from "./gitPatch";
 import { curateOne, curateUnpushed, openCurate, pendingCommits } from "./gitCurate";
 import { connection, generation, go, keyed, narrow } from "./state";
-import { confirm, fail, Item, menu, menuAt, Popup, reason, Sash, useSize, type MenuEntry } from "./ui";
+import { confirm, fail, Item, menu, menuAt, Popup, reason, Sash, useSize, useWidth, type MenuEntry } from "./ui";
+import { lang } from "./i18n";
 import { commitWebItems } from "./gitWeb";
 
 /** 一行多高（同电脑版 history.rs 的 ROW_HEIGHT） */
@@ -57,7 +59,7 @@ interface LogPage {
   total?: number;
 }
 
-type Scope = "all" | "current" | "head";
+type Scope = "all" | "current";
 
 interface Look {
   scope: Scope;
@@ -69,7 +71,8 @@ const LOOK = "kuai.git.log";
 
 function savedLook(): Look {
   try {
-    return { scope: "all", first_parent: false, stashes: true, ...(JSON.parse(localStorage.getItem(LOOK) ?? "{}") as Partial<Look>) };
+    const look: Look = { scope: "all", first_parent: false, stashes: true, ...(JSON.parse(localStorage.getItem(LOOK) ?? "{}") as Partial<Look>) };
+    return look.scope === "current" ? look : { ...look, scope: "all" };
   } catch {
     return { scope: "all", first_parent: false, stashes: true };
   }
@@ -150,11 +153,20 @@ function byPlaceholder(by: SearchBy): string {
   }[by];
 }
 
-/** 名字的第一个字母（头像）。 */
+/** 名字落在第几个颜色上（同电脑版 chip::name_slot，FNV-1a）。 */
+function nameSlot(name: string, slots: number): number {
+  let hash = 0x811c9dc5;
+  for (const byte of new TextEncoder().encode(name.trim().toLowerCase())) {
+    hash ^= byte;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash % slots;
+}
+
+/** 头像（同电脑版 ui::avatar）：蓝、绿、紫、青、黄、红里按名字挑一个，里面是名字的首字。 */
 function Who(props: { name: string; big?: boolean }) {
-  let hash = 0;
-  for (const char of props.name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return <span class={`who hue${hash % 6} ${props.big ? "big" : ""}`}>{props.name.trim().slice(0, 1).toUpperCase() || "?"}</span>;
+  const first = Array.from(props.name.trim()).find((char) => /[\p{L}\p{N}]/u.test(char));
+  return <span class={`who c${nameSlot(props.name, 6)} ${props.big ? "big" : ""}`}>{first ? first.toUpperCase() : "?"}</span>;
 }
 
 function Graph(props: { row: LogRow; width: number }) {
@@ -196,19 +208,112 @@ function Graph(props: { row: LogRow; width: number }) {
   );
 }
 
+/** 一个牌子的字最宽这么宽，再长用省略号 */
+const BADGE_TEXT_MAX = 170;
+const BADGE_GAP = 4;
+/** 「+N」占的宽度 */
+const BADGE_MORE = 28;
+
+/** 估一个牌子多宽（同电脑版 badge_width）：大写 8、汉字 12、别的 6，加左右内边距和边框。 */
+function badgeWidth(name: string): number {
+  let text = 0;
+  for (const char of name) text += char.charCodeAt(0) > 127 ? 12 : /[A-Z]/.test(char) ? 8 : 6;
+  return Math.min(text, BADGE_TEXT_MAX) + 10;
+}
+
+/** 这么宽里放得下前几个牌子：至少一个；有放不下的，先给「+N」留出位置（同电脑版 badges_that_fit）。 */
+function badgesThatFit(widths: number[], budget: number): number {
+  if (widths.reduce((sum, width) => sum + width + BADGE_GAP, 0) <= budget) return widths.length;
+  let used = BADGE_MORE + BADGE_GAP;
+  let count = 0;
+  for (const width of widths) {
+    if (count > 0 && used + width + BADGE_GAP > budget) break;
+    used += width + BADGE_GAP;
+    count += 1;
+  }
+  return count;
+}
+
+/** 牌子的完整引用名（隐藏的引用按它比）。 */
+function labelFull(label: RefLabel): string {
+  return label.kind === "head" ? "HEAD" : label.kind === "remote" ? `refs/remotes/${label.name}` : label.kind === "tag" ? `refs/tags/${label.name}` : `refs/heads/${label.name}`;
+}
+
+/** 牌子的右键菜单：左栏里同一项的（找不到的、HEAD 没有）。 */
+function chipMenu(label: RefLabel): MenuEntry[] | null {
+  const mine = current();
+  if (!mine || label.kind === "head") return null;
+  // 不按左栏的过滤：过滤着的分支也要找得到
+  const all = JSON.parse(mine.refs("")) as RefsView;
+  const find = (nodes: Node[]): Branch | undefined => {
+    for (const node of nodes) {
+      if (node.branch?.name === label.name) return node.branch;
+      const deeper = node.children && find(node.children);
+      if (deeper) return deeper;
+    }
+    return undefined;
+  };
+  if (label.kind === "tag") {
+    const tag = all.tags.find((one) => one.name === label.name);
+    return tag ? tagMenu(tag) : null;
+  }
+  if (label.kind === "remote") {
+    const branch = find(all.remotes.flatMap((remote) => remote.children));
+    return branch ? remoteBranchMenu(branch) : null;
+  }
+  const branch = find(all.branches);
+  return branch ? branchMenu(branch) : null;
+}
+
 function Chip(props: { label: RefLabel }) {
-  const { kind, name } = props.label;
-  const icon = kind === "tag" ? "tag" : kind === "remote" ? "cloud" : kind === "head" ? "commit" : "branch";
+  const { label } = props;
   return (
-    <span class={`rchip ${kind}`} title={name}>
-      <Icon name={icon} />
-      {name}
+    <span
+      class={`rchip ${label.kind}`}
+      title={label.name}
+      onContextMenu={(event) => {
+        const items = chipMenu(label);
+        if (!items) return;
+        event.stopPropagation();
+        menu(event, items);
+      }}
+      onDblClick={(event) => {
+        // 双击本地分支切换过去，双击远程分支检出（同 Fork）
+        if (label.kind === "local") void checkoutBranch(label.name);
+        else if (label.kind === "remote") void checkoutRemote(label.name);
+        else return;
+        event.stopPropagation();
+      }}
+    >
+      {label.name}
     </span>
   );
 }
 
+/** 一行的牌子：「说明」一栏里最多拿 `budget` 宽，放不下的收成「+N」，停上去看名字。 */
+function Chips(props: { labels: RefLabel[]; budget: number; hidden: string[] }) {
+  const labels = props.hidden.length > 0 ? props.labels.filter((label) => !props.hidden.includes(labelFull(label))) : props.labels;
+  if (labels.length === 0) return null;
+  const shown = badgesThatFit(labels.map((label) => badgeWidth(label.name)), props.budget);
+  const visible = labels.slice(0, shown);
+  // 两个都放得下时「HEAD」在前、分支名在后
+  if (visible.length >= 2 && visible[1].kind === "head") [visible[0], visible[1]] = [visible[1], visible[0]];
+  return (
+    <>
+      {visible.map((label) => (
+        <Chip key={`${label.kind}:${label.name}`} label={label} />
+      ))}
+      {shown < labels.length && (
+        <span class="rchip more" title={labels.slice(shown).map((label) => label.name).join(t("、"))}>
+          +{labels.length - shown}
+        </span>
+      )}
+    </>
+  );
+}
+
 /** `web`：在网页查看提交、复制提交链接（[`commitWebItems`]）。 */
-export function commitMenu(row: Pick<LogRow, "id" | "short" | "subject" | "parents" | "refs">, web: MenuEntry[] = []): MenuEntry[] {
+export function commitMenu(row: Pick<LogRow, "id" | "short" | "subject" | "parents" | "refs">, web: MenuEntry[] = [], marked?: string): MenuEntry[] {
   const cur = currentName();
   const merge = row.parents.length > 1;
   const locals = (row.refs ?? []).filter((label) => label.kind === "local");
@@ -219,7 +324,7 @@ export function commitMenu(row: Pick<LogRow, "id" | "short" | "subject" | "paren
   const isHead = head.value?.head === row.id;
   // 同电脑版 commit_menu：HEAD 上不列挑拣、变基、整理此后的、与 HEAD 比较；重置、整理此提交是子菜单
   items.push(
-    { text: t("检出此提交（分离 HEAD）"), icon: locals.length ? undefined : "check", run: () => void checkoutCommit(row.id) },
+    { text: t("检出此提交（分离 HEAD）"), run: () => void checkoutCommit(row.id) },
     { sep: true },
     { text: t("在此新建分支…"), run: () => void newBranch(row.id, row.subject) },
     { text: t("在此新建标签…"), run: () => void newTag(row.id, row.subject) },
@@ -266,9 +371,18 @@ export function commitMenu(row: Pick<LogRow, "id" | "short" | "subject" | "paren
   }
   if (staged && !merge) items.push({ text: t("将暂存改动并入此提交…"), run: () => void openFixup(row.id) });
   const compare = compareItems(repoPath.value, { rev: row.id, kind: "commit" });
+  const repo = repoPath.value;
   items.push(
     { sep: true },
     ...(isHead ? compare.slice(1) : compare),
+    ...(marked && marked !== row.id
+      ? [
+          {
+            text: tf("与提交 {id} 比较", { id: marked.slice(0, 8) }),
+            run: () => compareEnds(repo, { rev: marked, kind: "commit" }, { rev: row.id, kind: "commit" }),
+          } as MenuEntry,
+        ]
+      : []),
     { sep: true },
     { text: t("复制哈希"), run: () => void navigator.clipboard?.writeText(row.id) },
     { text: t("复制说明"), run: () => void navigator.clipboard?.writeText(row.subject) },
@@ -429,6 +543,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
   const findTurn = useRef(0);
   const [top, setTop] = useState(0);
   const [height, setHeight] = useState(400);
+  const [sjWidth, sjRef] = useWidth();
   const [open, setOpen] = useState(localStorage.getItem("kuai.git.detail") !== "0");
   /** 详情多高（分隔条拖的；没拖过跟着窗口分） */
   const [savedH, setSavedH, resetSavedH] = useSize("kuai.git.detailH", 0);
@@ -450,11 +565,9 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
     const only = onlyRef.value?.repo === path ? onlyRef.value : null;
     const refs = only
       ? [only.full]
-      : look.scope === "head"
-        ? ["HEAD"]
-        : look.scope === "current"
-          ? ["HEAD", ...(now?.upstream ? [`refs/remotes/${now.upstream}`] : [])]
-          : undefined;
+      : look.scope === "current"
+        ? ["HEAD", ...(now?.upstream ? [`refs/remotes/${now.upstream}`] : [])]
+        : undefined;
     // 隐藏只在列全部分支时起作用
     const hidden = !refs ? hiddenRefs(path) : [];
     return {
@@ -628,7 +741,12 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
     const list = matches ?? (await findAll(text));
     if (!list || list.length === 0) return;
     const from = selected;
-    const next = backward ? [...list].reverse().find((row) => row < from) ?? list[list.length - 1] : list.find((row) => row > from) ?? list[0];
+    // 选着的不是匹配项：回车跳到第一项（同电脑版）
+    const next = !list.includes(from) && !backward
+      ? list[0]
+      : backward
+        ? [...list].reverse().find((row) => row < from) ?? list[list.length - 1]
+        : list.find((row) => row > from) ?? list[0];
     await jump(next);
   };
 
@@ -644,25 +762,48 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
       go(file ? fileHistoryUrl(path, file) : gitUrl(path, "/log"), true);
       return;
     }
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const mod = event.ctrlKey || event.metaKey;
+    if (event.key === "c" && mod && !event.shiftKey && !event.altKey) {
+      // Ctrl+C：复制选中提交的哈希（多选着的一行一个）
+      const ids = picked.length >= 2 ? picked.map((one) => one.id) : row && !row.stash ? [row.id] : [];
+      if (ids.length === 0 || getSelection()?.toString()) return;
+      event.preventDefault();
+      void navigator.clipboard?.writeText(ids.join("\n"));
+      return;
+    }
+    if (rows.length === 0) return;
+    const at = selected < 0 ? null : selected;
+    const step: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: 15, PageUp: -15 };
+    const next =
+      event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 : event.key in step ? (at === null ? 0 : Math.max(0, Math.min(rows.length - 1, at + step[event.key]))) : null;
+    if (next === null) return;
     event.preventDefault();
-    const next = Math.max(0, Math.min(rows.length - 1, selected + (event.key === "ArrowDown" ? 1 : -1)));
-    if (rows[next]) pick(rows[next]);
+    if (next !== at && rows[next]) pick(rows[next]);
   };
 
   const change = (next: Look) => {
     localStorage.setItem(LOOK, JSON.stringify(next));
     setLook(next);
   };
-  const scopeName = { all: t("所有分支"), current: t("当前分支及其上游"), head: t("仅当前 HEAD") };
+  const scopeName = { all: t("所有分支"), current: t("当前分支及其上游") };
   const onlyHere = onlyRef.value?.repo === path ? onlyRef.value : null;
   const hiddenHere = hiddenRefs(path);
   const scopeLabel = onlyHere
     ? tf("仅显示 {name}", { name: onlyHere.name })
-    : look.scope === "all" && hiddenHere.length > 0
-      ? tf("{label}（已隐藏 {n} 个）", { label: scopeName.all, n: hiddenHere.length })
-      : scopeName[look.scope];
+    : look.scope === "all"
+      ? hiddenHere.length > 0
+        ? tf("{label}（已隐藏 {n} 个）", { label: scopeName.all, n: hiddenHere.length })
+        : scopeName.all
+      : now?.branch
+        ? tf("仅显示 {branch}", { branch: now.branch })
+        : t("仅当前 HEAD");
+  // 筛过的（不是全部、隐藏了几个）：图标用主色（同电脑版）
+  const filtered = !!onlyHere || look.scope !== "all" || hiddenHere.length > 0;
   const width = 14 + Math.min(Math.max(lanes, 1), MAX_LANES) * LANE + 8;
+  // 「说明」一栏里最多拿多宽放牌子：说明至少留 200，栏窄的时候至少留四成半（同电脑版 badge_budget）
+  const badgeBudget = Math.max(sjWidth - 200, sjWidth * 0.55);
+  /** 隐藏了的引用：只在列全部分支时不画它们的牌子 */
+  const hiddenNow = !onlyHere && look.scope === "all" ? hiddenHere : [];
   const first = Math.max(0, Math.floor(top / ROW) - 15);
   const last = Math.min(rows.length, Math.ceil((top + height) / ROW) + 15);
   const marked = useMemo(() => new Set(matches ?? []), [matches]);
@@ -678,7 +819,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
           ? t("没有匹配的提交")
           : pos >= 0
             ? `${pos + 1} / ${matches.length}`
-            : tf("{matches} 项匹配 · Enter 跳转", { matches: matches.length });
+            : tf("{matches} 项匹配 · Enter 跳至首项", { matches: matches.length });
   const foot = total !== undefined && !cursor.current
         ? tf("{n} 个提交", { n: total })
         : loading
@@ -725,6 +866,10 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
     setMulti([]);
     pick(one);
   };
+  // 详情区多高（同电脑版 layout::sizes）：没拖过是窗口高的四成（150～460）；最矮 100，提交列表至少留 78
+  const vh = window.innerHeight;
+  const detailMax = Math.max(100, vh - (40 + 48 + 40 + 24 + 26) - 78);
+  const detailShown = Math.round(Math.min(Math.max(detailH ?? Math.min(Math.max(vh * 0.4, 150), 460), 100), detailMax));
   const pend = pendingCommits.value;
   // 待推送的标 ↑；待拉取的标 ↓，整行淡一些（还不在当前分支上）
   const marks = pend.ahead.size + pend.behind.size > 0;
@@ -841,7 +986,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
         <Popup
           button={(on, toggle) => (
             <button class={`o ${on ? "on" : ""}`} onClick={toggle}>
-              <Icon name="listFilter" />
+              <Icon name="listFilter" class={filtered ? "acc" : ""} />
               <span class="lb">{scopeLabel}</span>
               <Icon name="down" class="cv" />
             </button>
@@ -849,7 +994,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
         >
           {(close) => (
             <>
-              {(["all", "current", "head"] as Scope[]).map((scope) => (
+              {(["all", "current"] as Scope[]).map((scope) => (
                 <Item
                   key={scope}
                   text={scopeName[scope]}
@@ -878,7 +1023,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
         <Popup
           button={(on, toggle) => (
             <button class={`o ${on ? "on" : ""}`} onClick={toggle}>
-              <Icon name="eye" />
+              <Icon name="eye" class={look.stashes || look.first_parent ? "acc" : ""} />
               <span class="lb">{t("显示")}</span>
               <Icon name="down" class="cv" />
             </button>
@@ -886,12 +1031,12 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
         >
           {(close) => (
             <>
+              <Item text={t("贮藏")} on={look.stashes} onClick={() => (close(), change({ ...look, stashes: !look.stashes }))} />
               <Item
                 text={t("仅沿第一父提交（主线）")}
                 on={look.first_parent}
                 onClick={() => (close(), change({ ...look, first_parent: !look.first_parent }))}
               />
-              <Item text={t("贮藏")} on={look.stashes} onClick={() => (close(), change({ ...look, stashes: !look.stashes }))} />
             </>
           )}
         </Popup>
@@ -906,7 +1051,9 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
       <div class="hhead">
         {marks && <span class="pm" />}
         <span class="g" style={{ width: `${width}px` }} />
-        <span class="sj">{t("说明")}</span>
+        <span class="sj" ref={sjRef}>
+          {t("说明")}
+        </span>
         <span class="au">{t("作者")}</span>
         <span class="tm">{t("时间")}</span>
         <span class="id">{t("哈希")}</span>
@@ -927,16 +1074,21 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
             return (
               <div
                 key={one.id + (one.stash ? "s" : "")}
-                class={`hr ${index === selected || multiSet.has(one.id) ? "on" : ""} ${marked.has(index) ? "hit" : ""} ${down ? "unpulled" : ""}`}
+                class={`hr ${index === selected || multiSet.has(one.id) ? "on" : ""} ${marked.size > 0 && !marked.has(index) ? "miss" : ""} ${down ? "unpulled" : ""}`}
                 style={{ top: `${index * ROW}px` }}
                 onClick={(event) => press(event, one, index)}
                 onContextMenu={(event) => {
-                  if (one.stash) return menu(event, stashRowMenu(one));
                   if (multiSet.has(one.id)) return menu(event, multiItems(path, picked, () => setMulti([])));
+                  const before = row && !row.stash ? row.id : undefined;
+                  if (index !== selected || multi.length > 0) {
+                    setMulti([]);
+                    pick(one);
+                  }
+                  if (one.stash) return menu(event, stashRowMenu(one));
                   // 提交推送了没有要问主机（「在网页查看提交」没推送的灰着）
                   event.preventDefault();
                   const [x, y] = [event.clientX, event.clientY];
-                  void commitWebItems(one.id).then((web) => menuAt(x, y, commitMenu(one, web)));
+                  void commitWebItems(one.id).then((web) => menuAt(x, y, commitMenu(one, web, before)));
                 }}
               >
                 {marks && (
@@ -955,9 +1107,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
                       {t("贮藏")}
                     </span>
                   )}
-                  {(one.refs ?? []).map((label) => (
-                    <Chip key={`${label.kind}:${label.name}`} label={label} />
-                  ))}
+                  {one.refs && <Chips labels={one.refs} budget={badgeBudget} hidden={hiddenNow} />}
                   <span class={`tx ${one.stash ? "mu" : ""}`}>{one.subject}</span>
                 </span>
                 <span class="au">
@@ -989,9 +1139,9 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
       </div>
       {/* 提交列表和详情之间的分隔条：拖着调详情多高，双击恢复默认（同电脑版） */}
       {!narrow.value && (picked.length >= 2 || (shown && open)) && (
-        <Sash axis="y" invert value={detailH ?? Math.round(window.innerHeight * 0.45)} min={160} max={Math.max(200, window.innerHeight - 260)} onChange={setDetailH} onReset={resetDetailH} />
+        <Sash axis="y" invert value={detailShown} min={100} max={detailMax} onChange={setDetailH} onReset={resetDetailH} />
       )}
-      <div class="hdetw" style={detailH && !narrow.value ? { flex: `0 0 ${detailH}px` } : undefined}>
+      <div class="hdetw" style={!narrow.value ? { flex: `0 0 ${detailShown}px` } : undefined}>
         {picked.length >= 2 ? (
           <MultiPanel path={path} picked={picked} clear={() => setMulti([])} />
         ) : (
@@ -1066,7 +1216,11 @@ export function Detail(props: { path: string; row: DetailRow; focus?: string; ol
     setImage(null);
     setReveal((old) => ({ path: one.path, turn: (old?.turn ?? 0) + 1 }));
   };
-  const [copied, setCopied] = useState(false);
+  /** 改了的文件多（8 个以上）时的过滤框 */
+  const [needle, setNeedle] = useState("");
+  /** 左边一栏多宽（分隔条拖的）：没拖过是窗口宽的三成、250～380（同电脑版 details_width） */
+  const [infoW, setInfoW, resetInfoW] = useSize("kuai.git.infoW", 0);
+  const [detW, detRef] = useWidth();
   useEffect(() => {
     const live = connection();
     if (!live) return;
@@ -1091,61 +1245,51 @@ export function Detail(props: { path: string; row: DetailRow; focus?: string; ol
   }, [row.id]);
   const picked = files?.find((one) => one.path === image);
   const author = commit?.author ?? row.author;
-  const [subject, ...rest] = (commit?.message ?? row.subject).trimEnd().split("\n");
-  const body = rest.join("\n").trim();
+  const message = (commit?.message ?? row.subject).trimEnd();
   const ends = { to: { commit: row.id } as End };
   const parent = row.parents[0];
+  // 字段名一栏：英文的「Committer」比两三个汉字宽
+  const labelW = lang.value === "en" ? 68 : 48;
+  const vw = window.innerWidth;
+  const infoMax = Math.max(200, (detW || vw) - 260);
+  const infoShown = Math.round(Math.min(Math.max(infoW || Math.min(Math.max(vw * 0.3, 250), 380), 200), infoMax));
+  // 改了的文件多（8 个以上）时有过滤框（同电脑版 FILTER_FROM）
+  const filterable = (files?.length ?? 0) > 8;
+  const find = filterable ? needle.trim().toLowerCase() : "";
+  const listed = find ? (files ?? []).filter((one) => one.path.toLowerCase().includes(find)) : (files ?? []);
   return (
-    <div class={`hdet ${file || (allFiles && preview) ? "has-file" : ""}`}>
-      <div class="hinfo">
+    <div class={`hdet ${file || (allFiles && preview) ? "has-file" : ""}`} ref={detRef}>
+      <div class="hinfo" style={narrow.value ? undefined : { width: `${infoShown}px` }}>
         <div class="ar">
           <Who name={author} big />
           <div>
             <b>{author}</b>
             <span>
               {commit ? `${commit.author_email} · ` : ""}
-              {when(commit?.author_time ?? row.time)}
+              {stamp(commit?.author_time ?? row.time)}
             </span>
           </div>
         </div>
-        <div class="msg">
-          <b>{subject}</b>
-          {body && <pre>{body}</pre>}
-        </div>
-        {/* 提交者和作者不同（改写过历史、别人代提交）时写出来（同电脑版） */}
-        {commit && (commit.committer !== commit.author || commit.committer_time !== commit.author_time) && (
+        <div class="msg">{message}</div>
+        <div class="hln" />
+        <div class="kvs" style={`--kw: ${labelW}px`}>
+          {/* 提交者和作者不同（改写过历史、别人代提交）时写出来（同电脑版） */}
+          {commit && (commit.committer !== commit.author || commit.committer_time !== commit.author_time) && (
+            <div class="kv">
+              <span class="k1">{t("提交者")}</span>
+              <span class="v">{`${commit.committer} <${commit.committer_email}> · ${stamp(commit.committer_time)}`}</span>
+            </div>
+          )}
           <div class="kv">
-            <span class="k1">{t("提交者")}</span>
-            <span class="v txt">{`${commit.committer} <${commit.committer_email}> · ${stamp(commit.committer_time)}`}</span>
+            <span class="k1">{t("哈希")}</span>
+            <span class="v">{row.id}</span>
           </div>
-        )}
-        <div class="kv">
-          <span class="k1">{t("哈希")}</span>
-          <button
-            class="v"
-            title={row.id}
-            onClick={() => {
-              void navigator.clipboard?.writeText(row.id);
-              setCopied(true);
-              window.setTimeout(() => setCopied(false), 1500);
-            }}
-          >
-            {row.id.slice(0, 21)}
-            <Icon name={copied ? "check" : "copy"} />
-          </button>
-        </div>
-        {row.parents.length > 0 && (
           <div class="kv">
             <span class="k1">{t("父提交")}</span>
-            <span class="v">
-              {row.parents.map((one) => (
-                <button key={one} class="lnk" onClick={() => go(gitUrl(path, `/commit/${one}`), true)}>
-                  {one.slice(0, 7)}
-                </button>
-              ))}
-            </span>
+            <span class="v">{row.parents.length ? row.parents.map((one) => one.slice(0, 10)).join("  ") : t("无")}</span>
           </div>
-        )}
+        </div>
+        <div class="hln" />
         {/* 改动的文件｜这个提交时的全部文件（同电脑版） */}
         <div class="fkrow">
           <div class="seg fkind">
@@ -1162,13 +1306,28 @@ export function Detail(props: { path: string; row: DetailRow; focus?: string; ol
               {t("全部文件")}
             </button>
           </div>
+          <span class="sp" />
           {!allFiles && <TreeToggle />}
         </div>
+        {!allFiles && filterable && (
+          <label class="gfilter">
+            <Icon name="search" />
+            <input type="text" placeholder={t("过滤文件…")} value={needle} spellcheck={false} onInput={(event) => setNeedle(event.currentTarget.value)} />
+            {needle && (
+              <button class="gclear" title={t("清除")} onClick={() => setNeedle("")}>
+                <Icon name="x" />
+              </button>
+            )}
+          </label>
+        )}
+        {!allFiles && find && listed.length === 0 && (files?.length ?? 0) > 0 && <div class="hnone">{t("没有匹配的文件")}</div>}
         {allFiles ? (
           <CommitTree repo={path} commit={row.id} picked={preview} onPick={setPreview} />
         ) : (
           <FileList
-            items={files ?? []}
+            items={listed}
+            filtering={!!find}
+            indent={4}
             render={(one, depth) => (
               <FileRow
                 key={one.path}
@@ -1182,6 +1341,7 @@ export function Detail(props: { path: string; row: DetailRow; focus?: string; ol
           />
         )}
       </div>
+      {!narrow.value && <Sash axis="x" value={infoShown} min={200} max={infoMax} onChange={setInfoW} onReset={resetInfoW} />}
       {allFiles && preview ? (
         <TreePreview repo={path} commit={row.id} short={row.short} path={preview} onClose={() => setPreview(null)} />
       ) : picked ? (
