@@ -53,6 +53,7 @@ import {
   trail,
   travel,
   updated,
+  hostLink,
   via,
   viaName,
   type Route,
@@ -298,10 +299,33 @@ function loadHomeServers(): void {
   );
 }
 
+/** 登录的这台名单里的主机：断开时照最近一次知道的列（同电脑版：配置里的主机一直在菜单里） */
+let knownServers: Server[] = [];
+
+/** 一台主机在菜单里写的状态和圆点（同电脑版 `machine_status`）。 */
+function hostStatus(chain: string, disabled: boolean): { trail: string; dot: "ok" | "bad" | "busy" | "off" } {
+  if (disabled) return { trail: t("已停用"), dot: "off" };
+  switch (hostLink(chain)) {
+    case "live":
+      return { trail: t("已连接"), dot: "ok" };
+    case "connecting":
+      return { trail: t("正在连接…"), dot: "busy" };
+    case "failed":
+      return { trail: t("连接失败"), dot: "bad" };
+    case "lost":
+      return { trail: t("已断开"), dot: "off" };
+    default:
+      return { trail: t("未连接"), dot: "off" };
+  }
+}
+
 function TitleBar(props: { me: Me; login: string }) {
   const live = link.value.phase === "live";
   // 同电脑版：本机（登录的这台）和它名单里的主机，停用的也列
-  const others = via ? (homeServers.value ?? []) : live ? allServers.value : [];
+  if (!via && live) knownServers = allServers.value;
+  const others = via ? (homeServers.value ?? []) : knownServers;
+  // 标题上的点和提示：连着是绿的；经登录的这台连的另一台照它的状态
+  const own = via ? hostStatus(via, false) : live ? null : hostStatus("", false);
   useEffect(() => {
     if (via && live) loadHomeServers();
   }, [live]);
@@ -314,7 +338,7 @@ function TitleBar(props: { me: Me; login: string }) {
       </button>
       <button
         class="host"
-        title={tf("主机：{name}", { name: props.me.host })}
+        title={own && own.dot !== "ok" ? tf("{name}（{state}）", { name: tf("主机：{name}", { name: props.me.host }), state: own.trail }) : tf("主机：{name}", { name: props.me.host })}
         onClick={(event) => {
           // 同电脑版：本机和本机名单里的主机（当前的打勾，写连接状态），在新窗口打开，添加主机，管理这一台。
           // 看着的是更深一层的（a>b）：也列上，免得找不到当前这台
@@ -332,11 +356,8 @@ function TitleBar(props: { me: Me; login: string }) {
           if (via && !hosts.some((one) => one.on)) {
             hosts.push({ chain: via, name: props.me.host, icon: "server", on: true, dim: false });
           }
-          const state = (one: (typeof hosts)[number]): { trail?: string; dot?: "ok" | "off" } => {
-            if (one.dim) return { trail: t("已停用"), dot: "off" };
-            if (!one.on || !one.chain) return {};
-            return live ? { trail: t("已连接"), dot: "ok" } : { trail: t("已断开"), dot: "off" };
-          };
+          // 本机（登录的这台）不写状态，别的逐台写（同电脑版）
+          const state = (one: (typeof hosts)[number]) => (one.chain ? hostStatus(one.chain, one.dim) : {});
           menu(event.currentTarget, [
             ...hosts.map((one) => ({
               text: one.name,
@@ -344,7 +365,8 @@ function TitleBar(props: { me: Me; login: string }) {
               on: one.on,
               ...state(one),
               run: () => {
-                if (one.on) return;
+                // 点当前这台：回会话页（同电脑版）
+                if (one.on) return go("/");
                 if (!one.dim) return switchHost(one.chain, one.name);
                 // 停用的：到它的「连接」页启用
                 sessionStorage.setItem(`kuai.host:${one.chain}`, one.name);
@@ -362,7 +384,7 @@ function TitleBar(props: { me: Me; login: string }) {
           ], { min: 260 });
         }}
       >
-        <i class={`dot ${live ? "" : "off"}`} />
+        <i class={`dot ${own && own.dot !== "ok" ? own.dot : ""}`} />
         <span class="hn">{props.me.host}</span>
         <Icon name="down" />
       </button>
