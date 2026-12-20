@@ -910,7 +910,8 @@ function startTrail(): Trail {
   } catch {
     // 坏了的从这一页重新记
   }
-  history.replaceState({ i: 0 }, "", here());
+  // 地址里的 `#…` 留着：登录链接的登录码在里面，登录页还没读（见 Login.tsx）
+  history.replaceState({ i: 0 }, "", here() + location.hash);
   return { list: [here()], at: 0 };
 }
 
