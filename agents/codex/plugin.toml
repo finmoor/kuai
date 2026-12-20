@@ -19,7 +19,15 @@ features = [
   { id = "records" },
   { id = "sessions.list" },
   { id = "handoff.path" },
+  # 能选的模型、思考深度、权限模式、技能：起一次 app-server 问
+  { id = "caps" },
 ]
+
+# 订阅额度：起一次 app-server 问 account/rateLimits/read（不花额度）
+[[agent.group]]
+id = "quota"
+ranges = [{ since = "0.172.0" }]
+features = [{ id = "quota" }]
 
 # 画面在 0.179 上核对过
 [[agent.group]]

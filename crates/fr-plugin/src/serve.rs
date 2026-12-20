@@ -84,6 +84,11 @@ pub trait Agent: Send + Sync + 'static {
         Err(RpcError::unsupported())
     }
 
+    // 额度组
+    fn quota(&self, ask: QuotaQuery) -> Reply<QuotaRead> {
+        Err(RpcError::unsupported())
+    }
+
     // 画面和操作组
     fn view(&self, ask: ViewAsk) -> Reply<View> {
         Err(RpcError::unsupported())
@@ -117,6 +122,7 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "handoff.path" => rpc::result(agent.handoff_path(rpc::params(params)?)?),
         "records.image" => rpc::result(agent.records_image(rpc::params(params)?)?),
         "caps" => rpc::result(agent.caps(rpc::params(params)?)?),
+        "quota" => rpc::result(agent.quota(rpc::params(params)?)?),
         "view" => rpc::result(agent.view(rpc::params(params)?)?),
         other => agent.other(other, params),
     }

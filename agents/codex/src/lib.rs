@@ -12,6 +12,7 @@
 pub mod config;
 pub mod launch;
 pub mod locate;
+pub mod probe;
 pub mod records;
 pub mod sessions;
 pub mod view;
@@ -214,6 +215,14 @@ impl Agent for Codex {
             path: path.to_string_lossy().into(),
             conversation: None,
         })
+    }
+
+    fn caps(&self, ask: CapsQuery) -> Reply<fr_core::agent::Caps> {
+        probe::caps(&ask.ctx)
+    }
+
+    fn quota(&self, ask: QuotaQuery) -> Reply<QuotaRead> {
+        probe::quota(&ask.ctx)
     }
 
     fn view(&self, ask: ViewAsk) -> Reply<View> {

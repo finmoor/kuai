@@ -1434,7 +1434,7 @@ impl Handler {
             }
             Pending::Limits => {
                 on_limits(sink, &result["rateLimits"]);
-                super::quota::codex_update(&self.command, &result["rateLimits"]);
+                crate::quota::codex_update(&self.command, &result["rateLimits"]);
             }
             Pending::Skills => {
                 let (skills, commands) = skills_of(result);
@@ -1520,7 +1520,7 @@ impl Handler {
             }
             "account/rateLimits/updated" => {
                 on_limits(sink, &params["rateLimits"]);
-                super::quota::codex_update(&self.command, &params["rateLimits"]);
+                crate::quota::codex_update(&self.command, &params["rateLimits"]);
             }
             "thread/name/updated" => {
                 if let Some(name) = params["threadName"].as_str() {
@@ -2125,10 +2125,10 @@ fn permissions_detail(reason: &str, permissions: &Value) -> String {
     lines.join("\n")
 }
 
-/// 用量：`primary`、`secondary` 两个窗口。和左栏的额度同一套换算（[`super::quota::codex_windows`]：
+/// 用量：`primary`、`secondary` 两个窗口。和左栏的额度同一套换算（[`crate::quota::codex_windows`]：
 /// 往上取整，没写长度的按 5 小时、每周）。
 fn on_limits(sink: &Sink, limits: &Value) {
-    let list: Vec<Limit> = (super::quota::codex_windows(limits).into_iter())
+    let list: Vec<Limit> = (crate::quota::codex_windows(limits).into_iter())
         .map(|window| Limit {
             name: window.span,
             label: String::new(),

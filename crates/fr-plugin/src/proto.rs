@@ -89,6 +89,9 @@ pub struct Ctx {
     /// 预设里写的程序和附加参数，原样
     #[serde(default)]
     pub argv: Vec<String>,
+    /// 预设的命令整条，原样（前面设的变量也在）；空的是程序自己的名字
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
     /// 只给会话组
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
@@ -292,6 +295,31 @@ pub struct HandoffPath {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CapsQuery {
     pub ctx: Ctx,
+}
+
+/// `quota`：查一次 `ctx` 这个登录的订阅额度。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct QuotaQuery {
+    pub ctx: Ctx,
+}
+
+/// 查到的额度。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuotaRead {
+    /// 认同一个订阅用的（组织、账号）：几个登录是同一个订阅的合成一项。不发给客户端
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub identity: String,
+    /// 订阅的名字（Max、Pro）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub plan: String,
+    #[serde(default)]
+    pub windows: Vec<fr_core::quota::Window>,
+    /// 开没开额外用量（知道的话）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_usage: Option<bool>,
+    /// 还能重置几次（知道的话）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_left: Option<u32>,
 }
 
 /// `records.image`：取记录里的一张图。`id` 是读记录时插件给那张图编的。

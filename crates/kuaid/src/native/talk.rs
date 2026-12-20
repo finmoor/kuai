@@ -492,6 +492,7 @@ impl Talk {
             program: self.program.id.into(),
             bin: String::new(),
             argv: self.argv.clone(),
+            command: String::new(),
             env,
             version: core.version.clone(),
             version_by: "running".into(),

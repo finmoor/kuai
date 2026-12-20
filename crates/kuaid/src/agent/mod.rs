@@ -16,7 +16,6 @@ mod files;
 mod handoff;
 mod http;
 mod opencode;
-pub(crate) mod quota;
 mod shell;
 
 use fr_core::protocol::ApiError;
@@ -82,7 +81,7 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(0, |since| since.as_millis() as u64)
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

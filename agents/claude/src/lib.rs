@@ -7,12 +7,12 @@
 //! - [`launch`]：启动、恢复的参数表
 //! - [`view`]：认画面
 //! - [`tools`]：工具调用和结果 → 条目
-//!
-//! 只读的那一半。往终端里写的动作还没有。
+//! - [`probe`]：起一次程序问能选什么、额度
 
 pub mod config;
 pub mod launch;
 pub mod locate;
+pub mod probe;
 pub mod records;
 pub mod sessions;
 pub mod tools;
@@ -187,6 +187,14 @@ impl Agent for Claude {
             path: path.to_string_lossy().into(),
             conversation: None,
         })
+    }
+
+    fn caps(&self, ask: CapsQuery) -> Reply<fr_core::agent::Caps> {
+        probe::caps(&ask.ctx)
+    }
+
+    fn quota(&self, ask: QuotaQuery) -> Reply<QuotaRead> {
+        probe::quota(&ask.ctx)
     }
 
     fn view(&self, ask: ViewAsk) -> Reply<View> {

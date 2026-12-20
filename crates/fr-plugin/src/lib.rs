@@ -5,12 +5,14 @@
 //! - [`proto`]：消息里的数据
 //! - [`rpc`]：收发
 //! - [`serve`]：用 Rust 写插件时的架子
+//! - [`run`]：起自己那家程序问几句（能选什么、额度）
 //!
 //! 官方的几家编进 kuaid，由它用同一个文件另起进程（`kuaid agent-impl <名字>`），走的是同一套消息。
 
 pub mod manifest;
 pub mod proto;
 pub mod rpc;
+pub mod run;
 pub mod serve;
 pub mod version;
 
