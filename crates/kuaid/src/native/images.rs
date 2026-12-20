@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result, bail};
 use fr_core::agent::{Body, Image, Item, NewImage};
 use fr_core::i18n::tr;
 use fr_core::protocol::ApiError;
@@ -31,14 +31,31 @@ fn mime_of(name: &str) -> Option<&'static str> {
     })
 }
 
+/// 发来的一张图：解出来的内容和存盘用的扩展名。数据坏了、太大、格式不认的报错。
+fn decode(image: &NewImage) -> Result<(Vec<u8>, &'static str)> {
+    let bytes = fr_core::b64::decode(&image.data).context(tr("图片数据无效"))?;
+    if bytes.len() > fr_core::agent::IMAGE_MAX {
+        bail!(tr("图片过大"));
+    }
+    let ext = match image.mime.as_str() {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => bail!(tr("不支持的图片格式")),
+    };
+    Ok((bytes, ext))
+}
+
 /// 存这几张图，给它们在这台主机上的路径（贴进终端的写法）。
 pub fn save(images: &[NewImage]) -> Result<Vec<String>> {
     let dir = dir();
     let mut paths = Vec::new();
     for (nth, image) in images.iter().enumerate() {
-        let (bytes, ext) = crate::agent::decode_image(image)?;
+        let (bytes, ext) = decode(image)?;
         std::fs::create_dir_all(&dir)?;
-        let stamp = crate::agent::now_ms();
+        let stamp = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+            .map_or(0, |since| since.as_millis());
         let path = dir.join(format!("{PREFIX}{stamp}-{nth}.{ext}"));
         std::fs::write(&path, bytes)?;
         paths.push(path.to_string_lossy().into_owned());

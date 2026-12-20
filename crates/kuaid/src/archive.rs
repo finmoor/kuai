@@ -399,37 +399,25 @@ impl Archive {
         self.notify(&state);
     }
 
-    /// 存下一个对话会话（[`crate::agent::Agents::close`] 给的）：对话记录留在会话自己的目录里，这里
-    /// 只记一条，画面是空的。`name` 是客户端起的名字。
-    pub fn save_agent(&self, mut info: Archived, name: &str) -> Result<Archived> {
-        let dir = self.dir.as_ref().context(tr("当前主机未开启归档"))?;
-        info.name = name.trim().to_string();
-        let stored = Stored { info: info.clone() };
-        write_pair(dir, &info.id, &stored, &[])?;
-        self.add(dir, stored);
-        Ok(info)
-    }
-
-    /// 一条对话会话的归档（恢复用）。
-    pub fn agent_entry(&self, id: &str) -> Result<Archived> {
-        let state = self.state.locked();
-        state
-            .list
-            .iter()
-            .find(|stored| stored.info.id == id && stored.info.agent.is_some())
-            .map(|stored| stored.info.clone())
-            .ok_or_else(|| ApiError::not_found(tr("未找到归档")))
-    }
-
-    /// 对话会话恢复了：去掉这条归档，对话记录不删（会话接着用）。
-    pub fn forget_agent(&self, id: &str) {
+    /// 原来的会话编号是 `term` 的那条归档补上开它的预设（旧的对话会话的归档没记，见 `crate::old_chats`）。
+    pub fn adopt_start(&self, term: &str, start: fr_core::protocol::SessionStart) {
         let Some(dir) = &self.dir else {
             return;
         };
         let mut state = self.state.locked();
-        state.list.retain(|stored| stored.info.id != id);
-        remove_pair(dir, id);
-        self.notify(&state);
+        let found = (state.list.iter_mut())
+            .find(|stored| stored.info.term == term && stored.info.start.is_none());
+        let Some(stored) = found else {
+            return;
+        };
+        stored.info.start = Some(start);
+        let path = dir.join(format!("{}.json", stored.info.id));
+        let written = serde_json::to_string_pretty(stored)
+            .map_err(anyhow::Error::from)
+            .and_then(|text| write_atomic(&path, text.as_bytes()));
+        if let Err(err) = written {
+            crate::daemon::log(&format!("无法改写归档 {}：{err:#}", path.display()));
+        }
     }
 
     /// 归档 `archive` 的「继续」开的终端 `session`（`term.open` 带 `archive`）：接上了再删归档（看在跑的

@@ -386,9 +386,51 @@ mod tests {
         let read = read_of(&init, &old).unwrap();
         assert_eq!(read.plan, "Pro");
         assert_eq!(read.windows[1].scope, "Opus");
-        // 什么都没给
+        // 什么都没给；API 密钥登录没有额度
         let none = read_of(&init, &json!({})).unwrap_err();
         assert!(none.is(RpcError::UNEXPECTED));
+        let key = json!({ "rate_limits_available": false, "rate_limits": null });
+        assert!(read_of(&init, &key).is_err());
+    }
+
+    /// 2.1.337 的 `get_usage`（只留用到的字段）。
+    #[test]
+    fn 额度_真程序回的样子() {
+        let init = json!({"stored_login_organization_uuid": "org-1",
+            "account": {"subscriptionType": "Claude Max"}});
+        let usage = json!({
+            "subscription_type": "max",
+            "rate_limits_available": true,
+            "rate_limits": {
+                "five_hour": { "utilization": 27, "resets_at": "2026-12-05T20:09:59.774321+00:00" },
+                "seven_day": { "utilization": 64, "resets_at": "2026-12-07T10:59:59.774343+00:00" },
+                "extra_usage": { "is_enabled": false },
+                "limits": [
+                    { "kind": "session", "group": "session", "percent": 27, "percent_precise": 26.1,
+                      "resets_at": "2026-12-05T20:09:59.774321+00:00", "scope": null },
+                    { "kind": "weekly_all", "group": "weekly", "percent": 64, "percent_precise": 63.6,
+                      "resets_at": "2026-12-07T10:59:59.774343+00:00", "scope": null },
+                    { "kind": "weekly_scoped", "group": "weekly", "percent": 100, "percent_precise": 99.3,
+                      "resets_at": "2026-12-07T10:59:59.774506+00:00",
+                      "scope": { "model": { "id": null, "display_name": "Fable" }, "surface": null } },
+                ],
+            },
+        });
+        let read = read_of(&init, &usage).unwrap();
+        assert_eq!((read.plan.as_str(), read.extra_usage), ("Max", Some(false)));
+        let spans: Vec<(&str, &str, u8, u32)> = (read.windows.iter())
+            .map(|w| (w.span.as_str(), w.scope.as_str(), w.used, w.minutes))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                ("5h", "", 27, 300),
+                ("7d", "", 64, 10_080),
+                ("7d", "Fable", 100, 10_080)
+            ]
+        );
+        // 2026-12-05T20:09:59Z
+        assert_eq!(read.windows[0].resets, Some(1_796_501_399));
     }
 
     #[test]

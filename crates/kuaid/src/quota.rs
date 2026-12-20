@@ -2,8 +2,8 @@
 //!
 //! 客户端给的预设按运行时的环境分成登录（[`Login`]：程序加配置目录），每个登录问一次：这家程序的
 //! agent 实现查（[`crate::native::Native::quota`]；Claude Code、Codex 各起一次程序问），没有实现的
-//! Antigravity CLI 运行 `agy usage --json`。读到的存 [`KEPT`] 秒（读失败的 [`RETRY`] 秒后再试）；同一个订阅的几个登录
-//! （Claude Code 按组织、Codex 按账号认）合成一项。开着的对话会话每轮结束时读到的交给 [`update`]。
+//! Antigravity CLI 运行 `agy usage --json`。读到的存 [`KEPT`] 秒（读失败的 [`RETRY`] 秒后再试）；
+//! 同一个订阅的几个登录（Claude Code 按组织、Codex 按账号认）合成一项。
 //! 读失败时留着上次读到的，带上原因；从没读到过的（没装、没登录）不列。
 
 use std::collections::HashMap;
@@ -13,11 +13,10 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use fr_core::i18n::tr;
 use fr_core::program::{Program, Quota as Kind};
-use fr_core::quota::{Account, Quota, QuotaAsk, Window, parse_time, span_of};
+use fr_core::quota::{Account, Quota, QuotaAsk, Window, parse_time};
 use fr_core::tf;
 use serde_json::Value;
 
-use crate::agent::{lock, now_ms};
 use crate::native::Native;
 
 /// 读到的存多久（秒）
@@ -28,7 +27,7 @@ const RETRY: u64 = 60;
 const AGY_WAIT: Duration = Duration::from_secs(30);
 
 /// [`Login::home`] 以它开头的：Claude Code 预设的 `--settings` 是相对路径或读不出来，配置目录随运行
-/// 的目录变，算不出是哪个登录（后面接着命令，各条分开）。不去读，有对话会话读到的照用。
+/// 的目录变，算不出是哪个登录（后面接着命令，各条分开）。不去读。
 const UNSURE: &str = "?";
 
 /// 一个登录：程序加上它用的配置目录（`CLAUDE_CONFIG_DIR`、`CODEX_HOME`；没设是空的）。
@@ -99,6 +98,15 @@ fn probe_lock(login: &Login) -> Arc<Mutex<()>> {
         .entry(login.clone())
         .or_default()
         .clone()
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn now_ms() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |since| since.as_millis() as u64)
 }
 
 fn now() -> u64 {
@@ -286,187 +294,9 @@ fn merged(logins: &[(Login, String, Vec<String>)], cache: &HashMap<Login, Entry>
     }
 }
 
-/// 开着的对话会话读到的额度（每轮结束时）：记进去，下次 `quota.get` 直接用。没带的（Codex 的推送
-/// 里没有重置次数、订阅）照旧。算登录要读终端的环境（Linux 上头一次要起登录 shell），另开线程做，
-/// 不耽误会话。
-pub(crate) fn update(program: Program, command: String, read: Read) {
-    if read.windows.is_empty() || command.trim().is_empty() {
-        return;
-    }
-    std::thread::spawn(move || {
-        let login = Login::of(program, &command);
-        let now = now();
-        let mut cache = lock(cache());
-        let entry = cache.entry(login).or_default();
-        let old = entry.read.take().map(|(_, read)| read).unwrap_or_default();
-        let pick = |new: &str, old: String| match new.is_empty() {
-            true => old,
-            false => new.to_string(),
-        };
-        entry.read = Some((
-            now,
-            Read {
-                identity: pick(&read.identity, old.identity),
-                plan: pick(&read.plan, old.plan),
-                windows: read.windows,
-                extra_usage: read.extra_usage.or(old.extra_usage),
-                resets_left: read.resets_left.or(old.resets_left),
-            },
-        ));
-        entry.error.clear();
-        entry.tried = now;
-    });
-}
-
 /// 百分数 → 0～100 的整数（往上取：99.3 算 100，和 Claude Code 自己显示的一样）。
 fn percent(used: f64) -> u8 {
     used.ceil().clamp(0., 100.) as u8
-}
-
-/// 订阅的写法：`max` → Max，`Claude Max` → Max。
-fn plan_name(raw: &str) -> String {
-    let raw = raw.trim();
-    let raw = raw.strip_prefix("Claude ").unwrap_or(raw);
-    let mut chars = raw.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
-}
-
-/// Claude Code 的 `initialize`、`get_usage` 回答 → 额度。新的 `rate_limits.limits` 里有各档（只算某个
-/// 模型的那档带模型名）；没有它时看 `five_hour`、`seven_day`。
-pub(crate) fn claude_read(init: &Value, usage: &Value) -> Result<Read> {
-    let limits = &usage["rate_limits"];
-    let mut windows: Vec<Window> = limits["limits"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|item| {
-            let used = item["percent"]
-                .as_f64()
-                .or_else(|| item["percent_precise"].as_f64())?;
-            let (span, minutes) = match item["group"].as_str() {
-                Some("session") => ("5h", 300),
-                Some("weekly") => ("7d", 10_080),
-                Some("daily") => ("1d", 1440),
-                _ => return None,
-            };
-            Some(Window {
-                span: span.to_string(),
-                scope: item["scope"]["model"]["display_name"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string(),
-                used: percent(used),
-                resets: item["resets_at"].as_str().and_then(parse_time),
-                minutes,
-            })
-        })
-        .collect();
-    if windows.is_empty() {
-        let old = [
-            ("five_hour", "5h", 300, ""),
-            ("seven_day", "7d", 10_080, ""),
-            ("seven_day_opus", "7d", 10_080, "Opus"),
-            ("seven_day_sonnet", "7d", 10_080, "Sonnet"),
-        ];
-        windows = old
-            .into_iter()
-            .filter_map(|(key, span, minutes, scope)| {
-                let window = &limits[key];
-                let used = window["utilization"].as_f64()?;
-                Some(Window {
-                    span: span.to_string(),
-                    scope: scope.to_string(),
-                    used: percent(used),
-                    resets: window["resets_at"].as_str().and_then(parse_time),
-                    minutes,
-                })
-            })
-            .collect();
-    }
-    if windows.is_empty() {
-        bail!("{}", tr("未返回额度数据"));
-    }
-    let plan = usage["subscription_type"]
-        .as_str()
-        .or_else(|| init["account"]["subscriptionType"].as_str())
-        .unwrap_or_default();
-    Ok(Read {
-        identity: init["stored_login_organization_uuid"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string(),
-        plan: plan_name(plan),
-        windows,
-        extra_usage: limits["extra_usage"]["is_enabled"].as_bool(),
-        resets_left: None,
-    })
-}
-
-/// Codex 的 `rateLimits`（`account/rateLimits/read` 回的、`account/rateLimits/updated` 推的）→ 各档。
-/// 没写长度的：前一个是 5 小时，后一个是每周。
-pub(crate) fn codex_windows(rate: &Value) -> Vec<Window> {
-    [("primary", 300), ("secondary", 10_080)]
-        .into_iter()
-        .filter_map(|(key, fallback)| {
-            let window = &rate[key];
-            let used = window["usedPercent"].as_f64()?;
-            let minutes = window["windowDurationMins"].as_u64().unwrap_or(fallback);
-            Some(Window {
-                span: span_of(minutes),
-                scope: String::new(),
-                used: percent(used),
-                resets: window["resetsAt"].as_u64(),
-                minutes: u32::try_from(minutes).unwrap_or(0),
-            })
-        })
-        .collect()
-}
-
-/// Codex 的 `account/read`、`account/rateLimits/read` 回答 → 额度。
-pub(crate) fn codex_read(account: &Value, limits: &Value) -> Result<Read> {
-    let who = &account["account"];
-    if who.is_null() {
-        bail!("{}", tr("未登录"));
-    }
-    let rate = &limits["rateLimits"];
-    let windows = codex_windows(rate);
-    if windows.is_empty() {
-        bail!("{}", tr("未返回额度数据"));
-    }
-    let plan = rate["planType"]
-        .as_str()
-        .or_else(|| who["planType"].as_str())
-        .unwrap_or_default();
-    let identity = who["email"]
-        .as_str()
-        .or_else(|| limits["accountId"].as_str())
-        .unwrap_or_default();
-    Ok(Read {
-        identity: identity.to_string(),
-        plan: plan_name(plan),
-        windows,
-        extra_usage: None,
-        resets_left: limits["rateLimitResetCredits"]["availableCount"]
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok()),
-    })
-}
-
-/// 开着的 Codex 会话读到、收到的 `rateLimits` → [`update`]。
-pub(crate) fn codex_update(command: &str, rate: &Value) {
-    let plan = rate["planType"].as_str().unwrap_or_default();
-    update(
-        Program::CODEX,
-        command.to_string(),
-        Read {
-            plan: plan_name(plan),
-            windows: codex_windows(rate),
-            ..Read::default()
-        },
-    );
 }
 
 /// `agy usage --json` 的输出 → 额度。一组模型共用 5 小时、每周两档；只有一组时组名当订阅写，

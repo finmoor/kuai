@@ -134,10 +134,10 @@ impl Awake {
     }
 }
 
-/// 在干活的会话有几个：对话会话（启动中、干活中、等你），最近一分钟干过活、钩子报着等人确认的 AI 终端。
+/// 在干活的会话有几个：最近一分钟干过活、钩子报着等人确认的 AI 终端。
 fn working(shared: &Shared) -> usize {
     let procs = Procs::take();
-    let terms = (shared.terms.all().iter())
+    (shared.terms.all().iter())
         .filter(|session| session.is_alive())
         .filter(|session| {
             session.hook_state() == Some(fr_core::protocol::HookState::Asking)
@@ -146,8 +146,7 @@ fn working(shared: &Shared) -> usize {
         .filter(|session| {
             (session.running(&procs).iter()).any(|name| crate::archive::agent_of(name).is_some())
         })
-        .count();
-    terms + shared.agents.working()
+        .count()
 }
 
 /// 挡着睡眠；丢掉就放开。

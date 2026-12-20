@@ -29,7 +29,6 @@ pub(super) fn handle(
                 shared.events.leave(conn.id, Some(target));
                 shared.repos.tidy();
                 shared.terms.detach(conn.id, Some(target));
-                shared.agents.unwatch(conn.id, Some(target));
                 shared.native.unwatch(conn.id, Some(target));
                 conn.relays.kill(target);
                 conn.sftp.cancel(target);
@@ -114,12 +113,7 @@ pub(super) fn handle(
         "archive.delete" => {
             let deleted = required(&request.params, "id")
                 .and_then(|archive| shared.archive.delete(&archive))
-                .map(|info| {
-                    if info.agent.is_some() {
-                        shared.agents.delete_archived(&info.term);
-                    }
-                    json!({})
-                });
+                .map(|_| json!({}));
             conn.reply(id, deleted);
         }
         "archive.rename" => {
@@ -358,16 +352,10 @@ pub(super) fn handle(
                 let (conn, shared) = (conn.clone(), shared.clone());
                 spawn(move || {
                     let made = made_of(&shared, &term);
-                    if fr_core::agent::is_agent_id(&term) {
-                        let closed = shared.agents.get(&term).is_some();
-                        shared.agents.close(&term, false);
-                        conn.reply(id, Ok(json!({ "closed": closed })));
-                    } else {
-                        let closed =
-                            shared.tasks.close_term(&shared, &term) || shared.terms.close(&term);
-                        shared.archive.forget_live(&term);
-                        conn.reply(id, Ok(json!({ "closed": closed })));
-                    }
+                    let closed =
+                        shared.tasks.close_term(&shared, &term) || shared.terms.close(&term);
+                    shared.archive.forget_live(&term);
+                    conn.reply(id, Ok(json!({ "closed": closed })));
                     worktree_after(&shared, made);
                 });
             }
@@ -409,16 +397,9 @@ pub(super) fn handle(
             let (method, params) = (request.method.clone(), request.params);
             spawn(move || conn.reply(id, worktree_request(&shared, &method, params)));
         }
-        // 不再等代理：终端里的命令不输入；对话会话不启动程序，排着的话还给客户端（放回输入框）
+        // 不再等代理：终端里的命令不输入
         m::SESSION_CANCEL_LAUNCH => {
             let cancelled = required(&request.params, "id").and_then(|session| {
-                if fr_core::agent::is_agent_id(&session) {
-                    // `images`：附的图（旧客户端不认，只放回文字）
-                    let held = shared.agents.cancel_wait(&session)?;
-                    let images: Vec<_> = held.iter().flat_map(|(_, images)| images).collect();
-                    let texts: Vec<_> = held.iter().map(|(text, _)| text).collect();
-                    return Ok(json!({ "texts": texts, "images": images }));
-                }
                 let term = shared
                     .terms
                     .get(&session)

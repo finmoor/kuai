@@ -48,6 +48,37 @@ pub fn start(shared: &Arc<Shared>) {
     }
 }
 
+/// 休眠：多久看一次、设置里的一分钟实际多长。测试设 `FR_KUAID_SLEEP_FAST`：0.3 秒看一次，一分钟算一秒。
+fn timing() -> (Duration, Duration) {
+    static TIMING: std::sync::OnceLock<(Duration, Duration)> = std::sync::OnceLock::new();
+    *TIMING.get_or_init(|| match std::env::var_os("FR_KUAID_SLEEP_FAST") {
+        Some(_) => (Duration::from_millis(300), Duration::from_secs(1)),
+        None => (Duration::from_secs(60), Duration::from_secs(60)),
+    })
+}
+
+/// 起休眠闲置终端的线程（常驻进程启动时）：照「常驻进程」里的设置（[`fr_core::store::Store::sleep_off`]、
+/// [`fr_core::store::Store::sleep_minutes`]），每分钟看一次。
+pub fn start_idle(shared: &Arc<Shared>) {
+    let weak = Arc::downgrade(shared);
+    let _ = std::thread::Builder::new()
+        .name("kuaid-sleep".into())
+        .spawn(move || {
+            let (tick, minute) = timing();
+            loop {
+                std::thread::sleep(tick);
+                let Some(shared) = weak.upgrade() else {
+                    return;
+                };
+                let store = shared.workspaces.get();
+                if !store.sleep_off {
+                    let minutes = store.sleep_minutes();
+                    sleep_idle(&shared, minute * minutes, minutes);
+                }
+            }
+        });
+}
+
 /// 休眠闲置的 AI 终端（见模块说明）：`after` 以内没干过活、没人按过回车、没人看过的。`minutes` 是设置
 /// 里的闲置时长，写进日志。返回休眠了几个。
 pub fn sleep_idle(shared: &Shared, after: Duration, minutes: u32) -> usize {
@@ -326,6 +357,17 @@ pub fn on_stop(shared: &Shared, session: &Session) -> bool {
 /// 常驻进程意外退出前在跑、里面跑着 AI 程序的终端（[`crate::archive::Archive::recover`]）：按休眠放回
 /// 登记表。返回放回去了没有（没放的照旧归档）。
 pub fn recovered(shared: &Shared, recovered: Recovered) -> bool {
+    put_back(shared, recovered, None)
+}
+
+/// 旧的对话会话接到终端上（见 `crate::old_chats`）：按休眠放进登记表。`mode`：它当时的权限模式（Claude
+/// Code 的叫法），恢复的命令带上。
+pub fn adopt(shared: &Shared, recovered: Recovered, mode: Option<&str>) -> bool {
+    put_back(shared, recovered, mode)
+}
+
+/// `mode`：恢复时带的权限模式；没给的照存下的画面上状态行写的。
+fn put_back(shared: &Shared, recovered: Recovered, mode: Option<&str>) -> bool {
     let Recovered {
         term,
         key,
@@ -350,7 +392,7 @@ pub fn recovered(shared: &Shared, recovered: Recovered) -> bool {
         shared,
         (&term, created),
         (&program, &resume, dir),
-        crate::term::dump_claude_mode(&dump, size),
+        mode.or_else(|| crate::term::dump_claude_mode(&dump, size)),
         SleepReason::Restart,
         None,
     ) else {

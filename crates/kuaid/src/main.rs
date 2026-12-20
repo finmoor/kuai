@@ -22,11 +22,11 @@
 //! 还保存这台电脑的仓库列表、工作区和主机名单（见 `workspaces`），替前端连名单里的主机（见 `dial`），
 //! 替别的电脑连这台的名单里的主机（见 `relay`）；经跳板机时 ssh 把 kuaid 自己当 `ProxyCommand` 启动（`--ssh-hop`）。
 
-mod agent;
 mod archive;
 mod autostart;
 mod awake;
 mod bridge;
+mod chat_files;
 mod claude_code;
 mod cli;
 mod clock;
@@ -53,6 +53,7 @@ mod mentions;
 mod models;
 mod names;
 mod native;
+mod old_chats;
 mod operation;
 mod out;
 mod pair;
@@ -240,7 +241,6 @@ fn stdio() {
 /// 不常驻的收尾：客户端走了，终端里的程序也结束（等它们退出再走，不理挂断的等到被强杀）。
 fn finish(shared: &conn::Shared) {
     shared.hosts.stop_all();
-    shared.agents.stop_all();
     shared.native.stop_all();
     shared.forwards.stop_all();
     shared.archive.stop_all(shared);

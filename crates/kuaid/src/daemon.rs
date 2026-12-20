@@ -241,8 +241,6 @@ impl Control for Daemon {
                 for fd in &kept {
                     pty::set_cloexec(*fd, false);
                 }
-                // 对话会话的程序结束，新程序接着各会话（干到一半的自动继续）
-                shared.agents.stop_for_upgrade();
                 // 转发用的 ssh 也结束（不然占着端口），新程序照存着的再起
                 shared.forwards.stop_all();
                 shared.hosts.stop_all();
@@ -255,8 +253,6 @@ impl Control for Daemon {
                 for fd in &kept {
                     pty::set_cloexec(*fd, true);
                 }
-                // 换不成：打断的会话在这里接着
-                shared.agents.upgrade_failed();
                 anyhow!(err).context(tf!("无法启动 {program}", program = exe.display()))
             }
             Err(err) => err,
@@ -275,8 +271,6 @@ impl Control for Daemon {
         log("收到退出请求");
         // 定时任务还开着的几次运行先存下最后的画面
         let cleanups = shared.tasks.stopping(shared);
-        // 还在跑的会话归档（之后结束时不再归档）
-        shared.agents.stop_all();
         shared.native.stop_all();
         shared.forwards.stop_all();
         shared.hosts.stop_all();
@@ -371,8 +365,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
     crate::tasks::Tasks::start(&shared);
     shared.start_archive();
     crate::awake::Awake::start(&shared);
-    crate::agent::start_sleep(&shared);
-    crate::agent::start_watch(&shared.agents);
+    crate::doze::start_idle(&shared);
     // 开着开机时启动的话，改成启动这一版
     crate::autostart::refresh();
     shared.start_askpass(&paths.run);
@@ -396,7 +389,6 @@ pub fn run(resume: Option<&str>) -> Result<()> {
                 std::thread::sleep(IDLE_CHECK);
                 for_idle.terms.sweep();
                 if for_idle.idle_for() >= IDLE {
-                    for_idle.agents.stop_all();
                     for_idle.native.stop_all();
                     for_idle.forwards.stop_all();
                     for_idle.hosts.stop_all();

@@ -89,8 +89,6 @@ pub struct Shared {
     pub tasks: Tasks,
     /// 归档的会话
     pub archive: Archive,
-    /// 对话会话
-    pub agents: crate::agent::Agents,
     /// 终端里的 AI 程序连着的对话（原生会话）
     pub native: crate::native::Native,
     /// SSH 页开着的端口转发
@@ -660,7 +658,6 @@ impl Conn {
         shared.events.leave(self.id, None);
         shared.repos.tidy();
         shared.terms.detach(self.id, None);
-        shared.agents.unwatch(self.id, None);
         shared.native.unwatch(self.id, None);
         self.asks.locked().clear();
         let left = {
