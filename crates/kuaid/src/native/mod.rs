@@ -42,6 +42,8 @@ use crate::term::{Procs, Registry, Session};
 const SCAN: Duration = Duration::from_secs(1);
 /// 「新建对话」刚开的，发话时最多等程序起来这么久
 const START_WAIT: Duration = Duration::from_secs(120);
+/// 整段读一个对话时最多读这么多条
+const WHOLE_ITEMS: usize = 5000;
 /// 拒绝以后附的话：最多等程序回到输入框这么久
 const AFTER_ANSWER: Duration = Duration::from_secs(8);
 /// 程序连着这么多次没找到才算退出了（进程表偶尔读不全）
@@ -444,6 +446,73 @@ impl Native {
             let os = fr_plugin::manifest::Os::here();
             manifest.does(Group::Session, "records", None, os) == fr_plugin::manifest::By::Plugin
         })
+    }
+
+    /// 没在跑的对话的引用：哪家程序、起它的命令（认配置目录）、目录、程序那边的会话号。Claude Code 的
+    /// 记录文件照起它的命令去找（命令里的 `--settings` 也能换配置目录）；别的几家让 agent 实现自己照
+    /// 命令前面设的配置目录和会话号找。没有 agent 实现读得了、找不到的是 None。
+    pub fn reference_of(
+        &self,
+        program: Program,
+        command: &str,
+        cwd: &str,
+        conversation: &str,
+    ) -> Option<Ref> {
+        if !self.reads(program.id) {
+            return None;
+        }
+        if program != Program::CLAUDE {
+            return self.reference(program.id, command, cwd, conversation);
+        }
+        let path = crate::claude_code::transcript_of(command, cwd, conversation)?;
+        Some(Ref {
+            program: program.id.to_string(),
+            conversation: conversation.to_string(),
+            origin: fr_plugin::proto::Origin {
+                cwd: cwd.to_string(),
+                ..Default::default()
+            },
+            records: serde_json::json!({ "path": path }),
+            ..Default::default()
+        })
+    }
+
+    /// 程序那边会话 `conversation` 的整段对话（定时任务在终端里跑的一次、会话里提到的文件）：agent
+    /// 实现读程序自己存的记录。太长的只给最后 [`WHOLE_ITEMS`] 条上下。
+    pub fn items(
+        &self,
+        program: Program,
+        command: &str,
+        cwd: &str,
+        conversation: &str,
+    ) -> Result<Vec<fr_core::agent::Item>> {
+        if !self.reads(program.id) {
+            anyhow::bail!(tr("无法读取该程序的对话"));
+        }
+        let gone = || ApiError::not_found(tr("未找到会话记录"));
+        let reference =
+            (self.reference_of(program, command, cwd, conversation)).ok_or_else(gone)?;
+        let mut ask = ReadAsk {
+            reference,
+            limit: 500,
+            ..ReadAsk::default()
+        };
+        let mut all: Vec<fr_core::agent::Item> = Vec::new();
+        loop {
+            let records = self.read(&ask)?;
+            match records.state {
+                RecordsState::Ok => {}
+                RecordsState::Gone => return Err(gone().into()),
+                _ => anyhow::bail!(tr("对话已更新，请重新打开")),
+            }
+            let mut page: Vec<_> = records.items.into_iter().map(|rec| rec.item).collect();
+            page.append(&mut all);
+            all = page;
+            if !records.more_before || all.len() >= WHOLE_ITEMS {
+                return Ok(all);
+            }
+            (ask.r#gen, ask.head) = (Some(records.r#gen), Some(records.head));
+        }
     }
 
     /// 终端 `term` 里在跑的那个对话的引用。没连着对话的是 None。

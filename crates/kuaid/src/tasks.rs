@@ -356,8 +356,8 @@ impl Tasks {
             .map_err(|_| anyhow::anyhow!(tr("未保存终端画面")))
     }
 
-    /// `task.turn`：这次运行的对话，程序自己存的（Claude Code 的记录、Codex 的线程，见
-    /// `Agents::program_items`）。认不出程序、会话号的报错。
+    /// `task.turn`：这次运行的对话，程序自己存的，由 agent 实现读（`Native::items`）。认不出程序、
+    /// 会话号的报错。
     pub fn turn(&self, shared: &Shared, id: &str) -> Result<Vec<fr_core::agent::Item>> {
         let (task, run) = self.task_run(id)?;
         if !tasks::turn_readable(&run) {
@@ -365,7 +365,7 @@ impl Tasks {
         }
         let (agent, session) = tasks::continue_target(&run).map_err(|err| anyhow::anyhow!(err))?;
         let cwd = run_cwd(&task, &run).unwrap_or_default();
-        (shared.agents).program_items(agent, run_launch(&task, &run), &cwd, session)
+        (shared.native).items(agent, run_launch(&task, &run), &cwd, session)
     }
 
     /// `task.continue`：开对话会话接着这次运行的程序会话聊，先放上它的对话（读得到的）；返回会话编号。
@@ -415,12 +415,10 @@ impl Tasks {
         let cwd = run_cwd(&task, &run)?;
         let command = run_launch(&task, &run).to_string();
         let items = match tasks::turn_readable(&run) {
-            true => (shared.agents.program_items(agent, &command, &cwd, &session)).unwrap_or_else(
-                |err| {
-                    crate::daemon::log(&format!("读不出运行 {id} 的对话：{err:#}"));
-                    Vec::new()
-                },
-            ),
+            true => (shared.native.items(agent, &command, &cwd, &session)).unwrap_or_else(|err| {
+                crate::daemon::log(&format!("读不出运行 {id} 的对话：{err:#}"));
+                Vec::new()
+            }),
             false => Vec::new(),
         };
         let at = format!(

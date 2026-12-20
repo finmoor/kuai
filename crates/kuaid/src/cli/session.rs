@@ -60,20 +60,20 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
                     _ => return Err(err),
                 },
             };
-            if before.is_some() && info.kind != SessionKind::Chat {
-                return Err(out::usage(tr("--before 仅用于对话会话")));
-            }
             let options = [
                 ("--area", area.is_some()),
                 ("--ansi", ansi),
                 ("--join-wrapped", join_wrapped),
             ];
             for_terminal(&info, &options)?;
-            match info.kind {
-                SessionKind::Chat => {
-                    chat_history(ctx, &mut client, &info.term, tail.unwrap_or(50), before)
-                }
-                _ => {
+            // 连着对话的终端：读对话；给了只管画面的选项才读画面
+            let chat = as_chat(&info, options.iter().any(|(_, used)| *used));
+            if before.is_some() && !chat {
+                return Err(out::usage(tr("--before 仅用于对话会话")));
+            }
+            match chat {
+                true => chat_history(ctx, &mut client, &info.term, tail.unwrap_or(50), before),
+                false => {
                     let area = area.unwrap_or(AreaArg::Screen);
                     capture(ctx, &mut client, &info.term, area, tail, ansi, join_wrapped)
                 }
@@ -100,7 +100,8 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
             let mut client = Client::connect(true)?;
             let info = find(&mut client, &target)?;
             for_terminal(&info, &[("--no-paste", no_paste), ("--enter", enter)])?;
-            if info.kind == SessionKind::Chat {
+            // 连着对话的终端：说一句话（kuaid 核对着交给程序）；给了 --no-paste、--enter 才照终端逐字输入
+            if as_chat(&info, no_paste || enter) {
                 let send = agent::Send {
                     id: info.term.clone(),
                     text,
@@ -158,7 +159,7 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
         SessionCmd::Cancel(target) => {
             let mut client = Client::connect(true)?;
             let info = find(&mut client, &target)?;
-            if info.kind != SessionKind::Chat {
+            if !as_chat(&info, false) {
                 return Err(out::usage(tf!(
                     "仅用于对话会话。终端可发送 Ctrl+C：kuai session keys {id} Ctrl+C",
                     id = info.term
@@ -670,6 +671,11 @@ fn events(ctx: &Ctx, target: Option<String>, since: Option<u64>) -> Result<()> {
 // ---------- term ----------
 
 /// 只对终端（SSH 会话也算）有用的选项：用在对话会话上时报错。
+/// 当对话用：对话会话，或连着对话的终端（`raw`：用了只管终端的选项，照终端来）。
+fn as_chat(info: &TermInfo, raw: bool) -> bool {
+    info.kind == SessionKind::Chat || (info.talk.is_some() && !raw)
+}
+
 fn for_terminal(info: &TermInfo, options: &[(&str, bool)]) -> Result<()> {
     match options.iter().find(|(_, used)| *used) {
         Some((option, _)) if info.kind == SessionKind::Chat => {

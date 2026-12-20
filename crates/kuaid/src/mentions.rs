@@ -91,8 +91,8 @@ fn term_items(
         return (None, plan.cwd);
     };
     let cwd = plan.cwd.clone().unwrap_or_else(|| session.cwd.clone());
-    let items = (shared.agents)
-        .program_items(agent, &plan.command, &cwd, &plan.resume)
+    let items = (shared.native)
+        .items(agent, &plan.command, &cwd, &plan.resume)
         .ok();
     (items, Some(cwd))
 }
