@@ -51,6 +51,7 @@ use hosts::{
     connect_host, forward_host, host_secret, net_open, open_ssh, sftp_request, ssh_forward_request,
     ssh_import_request, ssh_key_request, ssh_load_request, ssh_pair_request, test_host,
 };
+pub(crate) use requests::chat_open_native;
 pub(crate) use requests::refind_git;
 use requests::{
     agent_request, archive_session, archived_name, daemon_log, fs_request, git_version, made_of,

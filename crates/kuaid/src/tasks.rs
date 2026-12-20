@@ -368,17 +368,21 @@ impl Tasks {
         (shared.native).items(agent, run_launch(&task, &run), &cwd, session)
     }
 
-    /// `task.continue`：开对话会话接着这次运行的程序会话聊，先放上它的对话（读得到的）；返回会话编号。
+    /// `task.continue`：接着这次运行的程序会话聊；返回会话编号。这家程序有 agent 实现能起会话的，开
+    /// 终端照会话号恢复原生的程序（对话由它读程序自己的记录）；别的开对话会话，先放上读得到的对话。
     /// 会话还开着的先像闲置结束那样结束（存下画面，记成结束）。新建的工作树交给对话会话管，删了的
     /// 建回原处（Claude Code 按目录找会话）。开出来的对话算这次运行的（[`Run::own_chat`]）：已经开着
     /// 的不再开一个，回它的编号。
-    pub fn continue_run(&self, shared: &Shared, id: &str) -> Result<String> {
+    pub fn continue_run(
+        &self,
+        shared: &Arc<Shared>,
+        conn: &Arc<crate::conn::Conn>,
+        id: &str,
+    ) -> Result<String> {
         let (task, mut run) = self.task_run(id)?;
-        if let Some(chat) = run
-            .chat
-            .as_ref()
-            .filter(|chat| shared.agents.get(chat).is_some())
-        {
+        let open_now =
+            |chat: &String| shared.agents.get(chat).is_some() || shared.terms.get(chat).is_some();
+        if let Some(chat) = run.chat.as_ref().filter(|chat| open_now(chat)) {
             return Ok(chat.clone());
         }
         let (agent, session) = tasks::continue_target(&run)
@@ -414,6 +418,22 @@ impl Tasks {
         }
         let cwd = run_cwd(&task, &run)?;
         let command = run_launch(&task, &run).to_string();
+        if shared.native.launches(agent.id) {
+            let mut keys = shared.terms.keys();
+            keys.extend(shared.agents.keys());
+            let open = fr_core::agent::Open {
+                agent,
+                command,
+                key: free_key(&keys, &cwd, 1),
+                cwd,
+                model: task.model.clone(),
+                effort: task.effort.clone(),
+                resume: session,
+                ..Default::default()
+            };
+            let chat = crate::conn::chat_open_native(shared, conn, open, made)?;
+            return self.own_chat(shared, id, &task.name, chat);
+        }
         let items = match tasks::turn_readable(&run) {
             true => (shared.native.items(agent, &command, &cwd, &session)).unwrap_or_else(|err| {
                 crate::daemon::log(&format!("读不出运行 {id} 的对话：{err:#}"));
@@ -445,8 +465,12 @@ impl Tasks {
         let seed = crate::agent::Seed { items, note, made };
         let chat =
             (shared.agents).open_with(open, None, None, &[], Some(&shared.repos), Some(seed))?;
-        // 列表里叫任务的名字
-        if let Err(err) = shared.terms.set(&chat, Some(&task.name), None, None) {
+        self.own_chat(shared, id, &task.name, chat)
+    }
+
+    /// 接着聊开出来的会话算运行 `id` 的：列表里叫任务的名字，记到运行上。
+    fn own_chat(&self, shared: &Shared, id: &str, name: &str, chat: String) -> Result<String> {
+        if let Err(err) = shared.terms.set(&chat, Some(name), None, None) {
             crate::daemon::log(&format!("续接的对话 {chat} 起名失败：{err:#}"));
         }
         let mut file = self.file.locked();
@@ -1304,6 +1328,13 @@ impl Tasks {
         })
     }
 
+    /// 是某次运行名下接着聊的对话（[`Run::own_chat`]）：只在任务页里看，结束了不归档（那次运行可以再
+    /// 「继续对话」）。
+    pub fn owns_chat(&self, term: &str) -> bool {
+        let file = self.file.locked();
+        file.runs.iter().any(|run| run.own_chat() == Some(term))
+    }
+
     /// `session.close`：是哪次运行的终端，就先存下画面再结束它、收拾工作树，返回 true；不是的不动。
     /// 编号对得上、开出来的时刻对不上的，是 kuaid 重启前遗留的旧记录：只把它记成结束，终端交给
     /// 调用的人照常结束。
@@ -1352,7 +1383,10 @@ impl Tasks {
         let mut changed = self.take_cleanups(&mut file);
         // 接着聊的对话已经不在了（结束了、归档了）：不再记着，这次运行可以再「继续对话」
         for run in &mut file.runs {
-            if (run.chat.as_ref()).is_some_and(|chat| shared.agents.get(chat).is_none()) {
+            let gone = |chat: &String| {
+                shared.agents.get(chat).is_none() && shared.terms.get(chat).is_none()
+            };
+            if run.chat.as_ref().is_some_and(gone) {
                 run.chat = None;
                 run.chat_free = false;
                 changed = true;

@@ -551,6 +551,12 @@ impl Native {
         talks.get(term)?.talk.reference()
     }
 
+    /// 终端 `term` 里能接着聊的对话：哪个程序（命令名）的哪个会话（[`Talk::resumable`]）。
+    pub fn term_resume(&self, term: &str) -> Option<(&'static str, String)> {
+        let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
+        talks.get(term)?.talk.resumable()
+    }
+
     /// 接续：这个对话的记录在哪（交给新那家的开场白里写的路径）。这家给不出的不能接续。
     pub fn handoff_path(&self, reference: &Ref) -> Result<fr_plugin::proto::HandoffPath> {
         let unable = || anyhow::anyhow!(tr("无法转交：未找到原会话的记录"));

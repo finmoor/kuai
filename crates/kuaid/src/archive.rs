@@ -732,8 +732,15 @@ impl Archive {
     }
 
     /// 看一次在跑的会话：认 AI 程序和它的会话号，`save` 时把画面变了的存下来。`task`：定时任务的
-    /// 终端，只认不存（不归档）。
-    fn tick(&self, mut sessions: Vec<Arc<Session>>, task: impl Fn(&Session) -> bool, save: bool) {
+    /// 终端，只认不存（不归档）。`talk`：终端连着的对话认的（[`crate::native::Native::term_resume`]），
+    /// 有的照它的。
+    fn tick(
+        &self,
+        mut sessions: Vec<Arc<Session>>,
+        task: impl Fn(&Session) -> bool,
+        talk: impl Fn(&str) -> Option<(&'static str, String)>,
+        save: bool,
+    ) {
         let Some(dir) = &self.dir else {
             return;
         };
@@ -813,6 +820,8 @@ impl Archive {
                 live.dir = Some(dir);
             }
             let cwd = live.dir.clone().unwrap_or_else(|| session.cwd.clone());
+            // 连着对话的：agent 实现认的更准（它问得到程序自己），不用再按目录、标题猜
+            let told = talk(&session.id).filter(|(program, _)| *program == live.program);
             // 认会话号（程序表的 [`Finder`]）
             match (finder, shell) {
                 (Some(Finder::Claude), Some(shell)) => {
@@ -834,7 +843,7 @@ impl Archive {
                         live.dir = Some(registered.cwd).filter(|cwd| !cwd.is_empty());
                     }
                 }
-                (Some(Finder::Codex), shell) => {
+                (Some(Finder::Codex), shell) if told.is_none() => {
                     let taken = self.taken(&live.program, &session.id);
                     // 读过的记录只有这个线程用：拿出来用完放回去，读文件时不拿着锁
                     let (retired, mut scan) = {
@@ -865,7 +874,7 @@ impl Archive {
                         None => {}
                     }
                 }
-                (Some(Finder::OpenCode), Some(shell)) => {
+                (Some(Finder::OpenCode), Some(shell)) if told.is_none() => {
                     let title = session.title();
                     let title = crate::resume::opencode_title(&title);
                     // 换了会话（标题里的会话名变了）：旧的会话号不是现在这个对话的，问到以前不认
@@ -884,6 +893,9 @@ impl Archive {
                     }
                 }
                 _ => {}
+            }
+            if let Some((_, id)) = told {
+                live.resume = Some(id);
             }
             let changed = session.changed_at();
             let identity = live.identity();
@@ -971,6 +983,10 @@ impl Archive {
                 session.discard();
                 continue;
             }
+            // 定时任务名下接着聊的对话不归档（那次运行可以再「继续对话」）
+            if shared.tasks.owns_chat(&session.id) {
+                continue;
+            }
             if let Err(err) = self.save(&session, ArchiveReason::Stopped, "", false) {
                 crate::daemon::log(&format!("无法归档终端 {}：{err:#}", session.id));
             }
@@ -997,13 +1013,15 @@ impl Archive {
                     shared.archive.tick(
                         shared.terms.all(),
                         |session| shared.tasks.owns(session),
+                        |term| shared.native.term_resume(term),
                         round.is_multiple_of(SAVE_EVERY),
                     );
                 }
             });
     }
 
-    /// 程序结束时（[`crate::term::Registry::on_end`]，`code` 是退出码）：不是定时任务的就归档。返回
+    /// 程序结束时（[`crate::term::Registry::on_end`]，`code` 是退出码）：不是定时任务的（它的终端、接着聊的
+    /// 对话）就归档。返回
     /// 归档了没有（改成休眠的也算）。
     pub fn ended(shared: &Shared, session: &Session, code: Option<i32>) -> bool {
         if shared.tasks.owns(session) {
@@ -1012,6 +1030,9 @@ impl Archive {
         // AI 程序还在跑时连同终端一起没了（电脑重启、托管进程被结束）：按休眠留着，不进归档
         if crate::doze::on_end(shared, session, code) {
             return true;
+        }
+        if shared.tasks.owns_chat(&session.id) {
+            return false;
         }
         match shared
             .archive

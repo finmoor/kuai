@@ -5,7 +5,8 @@
 //! 学的是 2.1.353 的样子：输入框上下两条线、底下一行权限模式；交一句话就干 `FAKE_CLAUDE_WORK` 毫秒
 //! （默认 1500）再回一句；话里有 `ask` 的先弹确认框，有 `slow` 的干 8 秒。Ctrl+U 清一行，Esc 打断，
 //! Shift+Tab 换模式，干活时交的排着。`/export` 开一个菜单，`/model`、`/effort` 开选项面板（按 s 只管
-//! 这一个会话；答过话以后换模型先再问一句）。配置目录照命令行的 `--settings`、`CLAUDE_CONFIG_DIR`（都没有是
+//! 这一个会话；答过话以后换模型先再问一句）。`--resume <会话号>` 接着这个目录里的那份记录写（没有的报错
+//! 退出）。配置目录照命令行的 `--settings`、`CLAUDE_CONFIG_DIR`（都没有是
 //! 主目录下的 `.claude`；测试里总要指到别处）。
 
 use std::io::Write as _;
@@ -112,6 +113,14 @@ fn stamp() -> String {
     )
 }
 
+/// 目录 `cwd` 的记录放在配置目录 `dir` 的哪里。
+fn records_dir(dir: &std::path::Path, cwd: &str) -> PathBuf {
+    let name: String = (cwd.chars())
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    dir.join("projects").join(name)
+}
+
 impl Fake {
     fn new() -> Fake {
         let home = fr_core::dir::home();
@@ -153,10 +162,23 @@ impl Fake {
             .and_then(|at| args.get(at + 1))
             .filter(|text| !text.trim().is_empty())
             .cloned();
+        // 恢复：接着那份记录写；这个目录里没有的和真的一样报错退出
+        let resume =
+            (args.iter().position(|arg| arg == "--resume")).and_then(|at| args.get(at + 1));
+        let last = resume.map(|id| {
+            let file = records_dir(&dir, &cwd).join(format!("{id}.jsonl"));
+            let text = std::fs::read_to_string(file).unwrap_or_else(|_| {
+                eprintln!("No conversation found with session ID: {id}");
+                std::process::exit(1);
+            });
+            (text.lines().rev())
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find_map(|line| line["uuid"].as_str().map(str::to_string))
+        });
         Fake {
             dir,
             cwd,
-            session: uuid(0),
+            session: resume.cloned().unwrap_or_else(|| uuid(0)),
             log: Vec::new(),
             draft: Vec::new(),
             queued: Vec::new(),
@@ -165,9 +187,9 @@ impl Fake {
             overlay: None,
             model: model.unwrap_or(2),
             effort: effort.unwrap_or(2),
-            replied: false,
+            replied: last.is_some(),
             mode: mode.unwrap_or(0),
-            last: None,
+            last: last.flatten(),
             lines: 0,
             work: Duration::from_millis(work),
             drawn: None,
@@ -203,10 +225,7 @@ impl Fake {
         value["version"] = VERSION.into();
         value["timestamp"] = stamp().into();
         self.last = Some(id);
-        let name: String = (self.cwd.chars())
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect();
-        let dir = self.dir.join("projects").join(name);
+        let dir = records_dir(&self.dir, &self.cwd);
         let _ = std::fs::create_dir_all(&dir);
         let file = std::fs::OpenOptions::new()
             .create(true)
