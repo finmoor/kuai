@@ -1,0 +1,178 @@
+{
+  "about": "起来几秒以后：底下有了模型和思考深度的状态行",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 2,
+      "row": 17,
+      "shown": true
+    },
+    "lines": [
+      {
+        "at": 1,
+        "text": "Microsoft Windows [Version 10.0.26300.10251]"
+      },
+      {
+        "at": 1,
+        "text": "(c) Microsoft Corporation. All rights reserved."
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": "C:\\work\\proj>codex -"
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": "\\resources\\cua_node\\bin\\node_modules\\@oai\\sky\\bin\\windows\\codex-computer-use.exe','turn-ended']\" --no-alt-screen -c chec",
+        "wraps": true
+      },
+      {
+        "at": 1,
+        "text": "k_for_update_on_startup=false -s read-only -a on-request -c approvals_reviewer=user -m gpt-6.2-sol -c model_reasoning_ef",
+        "wraps": true
+      },
+      {
+        "at": 1,
+        "text": "fort=low"
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "faint": 11,
+        "text": "  >_ OpenAI Codex (v0.179.0)"
+      },
+      {
+        "at": 1,
+        "faint": 16,
+        "text": "     ~\\work\\proj"
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 2,
+        "text": "  Tip: Use the desktop app. Install it from https://chatgpt.com/codex?app-landing-page=true and run codex app."
+      },
+      {
+        "at": 2,
+        "text": ""
+      },
+      {
+        "at": 3,
+        "faint": 103,
+        "text": "  Local  ctrl+x b cycle                                                                                                 ",
+        "wraps": true
+      },
+      {
+        "at": 3,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "at": 3,
+        "faint": 119,
+        "text": "› Ask Codex to do anything                                                                                              ",
+        "wraps": true
+      },
+      {
+        "at": 3,
+        "faint": 120,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "at": 3,
+        "text": "  GPT-6.2-Sol low · ~\\work\\proj"
+      },
+      {
+        "at": 3,
+        "text": "  ← for agents · ? for shortcuts                                                              ⚠ 4 warnings · f2 to view ",
+        "wraps": true
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 3,
+    "rows": 30,
+    "seq": 0,
+    "title": "codex"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "empty"
+    },
+    "noise": [
+      [
+        0,
+        15
+      ]
+    ],
+    "screen": "input",
+    "status": {
+      "effort": "low",
+      "model": "gpt-6.2-sol",
+      "state": "present"
+    }
+  }
+}

@@ -1,0 +1,34 @@
+# Codex 的 agent 实现（官方的，编进 kuaid，没有 run）。
+protocol = 4
+name = "codex-official"
+version = "0.1.0"
+
+[agent]
+for = "codex"
+
+# 记录的写法 0.172～0.179 一样（0.179 上逐行核对过）；启动参数在 0.179 上核对过
+[[agent.group]]
+id = "session"
+ranges = [{ since = "0.172.0" }]
+features = [
+  { id = "launch" },
+  { id = "resume" },
+  { id = "locate" },
+  # 没有便宜的线索（它不按进程登记）
+  { id = "locate.quick", by = "none" },
+  { id = "records" },
+  { id = "sessions.list" },
+]
+
+# 画面在 0.179 上核对过
+[[agent.group]]
+id = "screen"
+ranges = [{ since = "0.172.0" }]
+features = [
+  { id = "view" },
+  # 下面三样用默认做法：kuaid 照 view 的判断写键。在 0.179 上核对过
+  # Ctrl+U 一次清一行
+  { id = "act.send", by = "default", clear = "ctrl+u" },
+  { id = "act.interrupt", by = "default", keys = ["esc"] },
+  { id = "act.answer", by = "default" },
+]

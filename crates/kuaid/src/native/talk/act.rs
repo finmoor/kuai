@@ -66,15 +66,31 @@ fn fits(option: &PanelOption, value: &str) -> bool {
                 .any(|part| part == option.id))
 }
 
+/// 现在做不了、还什么都没往终端里写：屏幕上不是输入框（界面没认出来、在问别的）。过一会儿可以原样再试。
+#[derive(Debug)]
+pub struct NotReady(String);
+
+impl std::fmt::Display for NotReady {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotReady {}
+
+fn not_ready(text: &str) -> anyhow::Error {
+    NotReady(text.to_string()).into()
+}
+
 /// 屏幕上是输入框、没在问。
 fn on_input(view: &View) -> Result<()> {
     match (view.screen, view.ask.state) {
         (ScreenKind::Input, Presence::None) if view.can_send => Ok(()),
-        (ScreenKind::Ask, _) => bail!(tr("程序正在等待回答")),
+        (ScreenKind::Ask, _) => Err(not_ready(tr("程序正在等待回答"))),
         (ScreenKind::Unknown | ScreenKind::Starting, _) => {
-            bail!(tr("尚未识别程序的界面，请切换到终端"))
+            Err(not_ready(tr("尚未识别程序的界面，请切换到终端")))
         }
-        _ => bail!(tr("终端中有菜单或对话框，请切换到终端操作")),
+        _ => Err(not_ready(tr("终端中有菜单或对话框，请切换到终端操作"))),
     }
 }
 
@@ -129,7 +145,7 @@ impl Talk {
         let feature = self.default_act("act.send")?;
         let (session, plugin) = self.hands()?;
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
-        let unseen = || anyhow!(tr("尚未识别程序的界面，请切换到终端"));
+        let unseen = || not_ready(tr("尚未识别程序的界面，请切换到终端"));
         let view = (self.judge(&session, &plugin, JUDGE, |_| true)).ok_or_else(unseen)?;
         on_input(&view)?;
         self.clear(&session, &plugin, view.draft, feature.clear)?;

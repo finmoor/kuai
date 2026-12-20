@@ -1,0 +1,173 @@
+{
+  "about": "输入框里打了 /model：线上面弹出斜杠命令的提示",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 8,
+      "row": 26,
+      "shown": true
+    },
+    "lines": [
+      {
+        "at": 42,
+        "text": "› Create a file named b.txt containing the word hi. Do not explain."
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "text": "• Explored"
+      },
+      {
+        "at": 42,
+        "text": "  └ Read AGENTS.md, NOTES.md"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "text": "✔ You approved codex to run Set-Content -LiteralPath .\\b.txt -Value 'hi' -NoNewline this time"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "text": "• Ran Set-Content -LiteralPath .\\b.txt -Value 'hi' -NoNewline"
+      },
+      {
+        "at": 42,
+        "faint": 15,
+        "text": "  └ (no output)"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "text": "• Explored"
+      },
+      {
+        "at": 42,
+        "text": "  └ Read b.txt"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "faint": 24,
+        "text": "  Worked for 42s • 17:01"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 22,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "text": "› Then say done."
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 32,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "text": "• done"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "faint": 23,
+        "text": "  Worked for 1s • 17:02"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "text": "› /model  GPT-6.2-Sol · choose model and reasoning effort                                                               ",
+        "wraps": true
+      },
+      {
+        "at": 39,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "at": 42,
+        "text": "› /model"
+      },
+      {
+        "at": 39,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "at": 42,
+        "text": "  GPT-6.2-Sol low · ~\\work\\proj"
+      },
+      {
+        "at": 42,
+        "text": "  · Create b.txt"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 42,
+    "rows": 30,
+    "seq": 0,
+    "title": "codex"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "text",
+      "text": "/model"
+    },
+    "noise": [
+      [
+        0,
+        24
+      ]
+    ],
+    "screen": "input",
+    "status": {
+      "effort": "low",
+      "model": "gpt-6.2-sol",
+      "state": "present"
+    }
+  }
+}

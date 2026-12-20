@@ -1,0 +1,207 @@
+{
+  "about": "批准命令：标题、原因、命令，三个选项带快捷键，第二项折了行",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "at": 20,
+        "faint": 11,
+        "text": "  >_ OpenAI Codex (v0.179.0)"
+      },
+      {
+        "at": 20,
+        "faint": 16,
+        "text": "     ~\\work\\proj"
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 20,
+        "text": "  Tip: Use the desktop app. Install it from https://chatgpt.com/codex?app-landing-page=true and run codex app."
+      },
+      {
+        "at": 20,
+        "text": ""
+      },
+      {
+        "at": 20,
+        "text": ""
+      },
+      {
+        "at": 20,
+        "text": "› Create a file named b.txt containing the word hi. Do not explain."
+      },
+      {
+        "at": 20,
+        "text": ""
+      },
+      {
+        "at": 20,
+        "text": ""
+      },
+      {
+        "at": 20,
+        "text": "• Explored"
+      },
+      {
+        "at": 20,
+        "text": "  └ Read AGENTS.md, NOTES.md"
+      },
+      {
+        "at": 20,
+        "text": ""
+      },
+      {
+        "at": 20,
+        "text": "• Running Set-Content -LiteralPath .\\b.txt -Value 'hi' -NoNewline"
+      },
+      {
+        "at": 20,
+        "text": ""
+      },
+      {
+        "at": 2,
+        "text": ""
+      },
+      {
+        "at": 20,
+        "text": "  Would you like to run the following command?"
+      },
+      {
+        "at": 20,
+        "text": ""
+      },
+      {
+        "at": 20,
+        "text": "  Environment: local"
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 20,
+        "text": "  Reason: May I create b.txt containing hi in the workspace?                                                            ",
+        "wraps": true
+      },
+      {
+        "at": 20,
+        "text": ""
+      },
+      {
+        "at": 20,
+        "text": "  $ Set-Content -LiteralPath .\\b.txt -Value 'hi' -NoNewline                                                             ",
+        "wraps": true
+      },
+      {
+        "at": 20,
+        "text": ""
+      },
+      {
+        "at": 14,
+        "text": ""
+      },
+      {
+        "at": 20,
+        "text": "› 1. Yes, proceed (y)                                                                                                   ",
+        "wraps": true
+      },
+      {
+        "at": 20,
+        "text": "  2. Yes, and don't ask again for commands that start with `Set-Content -LiteralPath \".\\\\b.txt\" -Value hi -NoNewline`   ",
+        "wraps": true
+      },
+      {
+        "at": 20,
+        "text": "     (p)                                                                                                                ",
+        "wraps": true
+      },
+      {
+        "at": 20,
+        "text": "  3. No, and tell Codex what to do differently (esc)                                                                    ",
+        "wraps": true
+      },
+      {
+        "at": 20,
+        "text": ""
+      },
+      {
+        "at": 20,
+        "faint": 10,
+        "text": "  Press enter to confirm or esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 20,
+    "rows": 30,
+    "seq": 0,
+    "title": "codex"
+  },
+  "view": {
+    "ask": {
+      "body": [
+        "Set-Content -LiteralPath .\\b.txt -Value 'hi' -NoNewline"
+      ],
+      "choices": [
+        {
+          "id": "allow",
+          "key": "y",
+          "kind": "allow",
+          "label": "Yes, proceed",
+          "selected": true
+        },
+        {
+          "id": "always",
+          "key": "p",
+          "kind": "always",
+          "label": "Yes, and don't ask again for commands that start with `Set-Content -LiteralPath \".\\\\b.txt\" -Value hi -NoNewline`"
+        },
+        {
+          "id": "deny",
+          "key": "esc",
+          "kind": "deny",
+          "label": "No, and tell Codex what to do differently"
+        }
+      ],
+      "complete": true,
+      "detail": "Environment: local\nReason: May I create b.txt containing hi in the workspace?",
+      "kind": "approve",
+      "mark": "a0fee7aaacfd5e96",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "note": "no",
+      "state": "present",
+      "title": "Would you like to run the following command?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        14
+      ]
+    ],
+    "screen": "ask",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

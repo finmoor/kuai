@@ -1,0 +1,177 @@
+{
+  "about": "刚答完信任目录：输入框出来了，最底下写着 Waiting for startup，还没准备好",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 32,
+      "row": 5,
+      "shown": true
+    },
+    "lines": [
+      {
+        "at": 5,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "faint": 11,
+        "text": "  >_ OpenAI Codex (v0.179.0)"
+      },
+      {
+        "at": 6,
+        "faint": 105,
+        "text": "     ~\\AppData\\Local\\Temp\\sample\\aaaaaaaaaaaaaaaa\\bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\\workfolder\\cx\\proj"
+      },
+      {
+        "at": 5,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "at": 6,
+        "text": "› Reply with the single word OK."
+      },
+      {
+        "at": 6,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "at": 6,
+        "text": "  Waiting for startup  · esc cancel"
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 5,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 5,
+        "text": ""
+      },
+      {
+        "at": 5,
+        "text": ""
+      },
+      {
+        "at": 5,
+        "text": ""
+      },
+      {
+        "at": 5,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 6,
+    "rows": 32,
+    "seq": 0,
+    "title": "codex"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "text",
+      "text": "Reply with the single word OK."
+    },
+    "noise": [
+      [
+        0,
+        3
+      ]
+    ],
+    "screen": "starting",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

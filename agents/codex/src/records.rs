@@ -1,0 +1,724 @@
+//! 读 Codex 存的记录（`sessions/年/月/日/rollout-*.jsonl`，一行一条 JSON），出对话的条目。
+//!
+//! 记录的写法（0.172～0.179 一样，0.179 上逐行核对过）：
+//!
+//! - 只往后加，没有分支：照行的先后就是对话的先后。
+//! - `event_msg` 的 `task_started`、`task_complete`（或 `turn_aborted`）圈出一轮，带用时。
+//! - `event_msg` 的 `item_completed` 是整理好的一条（`UserMessage`、`AgentMessage`、`Reasoning`、
+//!   `CommandExecution`、`FileChange`、`McpToolCall`、`ImageView`、`Extension`），**做完才写**：跑着的
+//!   命令在记录里看不到，只有画面上的「在干活」。
+//! - `turn_context`、`thread_settings_applied` 是现在的模型、思考深度、批准方式；`token_count` 是上下文
+//!   用了多少。
+//! - `response_item`（发给模型的原文）、`world_state`、`token_usage_record` 不用，不展开。
+//!
+//! 文件能很大（一张生成的图就几 MB）：记住读到哪，只读新增的行。
+
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use fr_core::agent::{Body, EditOp, Fail, FileEdit, Item, ItemStatus, ToolClass};
+use fr_plugin::proto::{
+    ContextUse, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop, TurnStop,
+};
+use serde_json::Value;
+
+use crate::launch::unified_mode;
+
+/// 一次最多给这么多条
+const PAGE: usize = 200;
+/// 拿文件开头这么多字节认「还是不是原来那一份」
+const HEAD: usize = 256;
+/// 命令的输出最多留这么多（末尾的）
+const OUTPUT_MAX: usize = 64 * 1024;
+/// 标题最多这么多字
+const TITLE_MAX: usize = 80;
+
+/// 各个记录文件读到哪了。
+pub struct Books {
+    /// 这个进程起来的时刻：代次里带着它，插件重启以后旧的游标对不上
+    boot: String,
+    books: Mutex<HashMap<PathBuf, Arc<Mutex<Book>>>>,
+}
+
+impl Default for Books {
+    fn default() -> Books {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis());
+        Books {
+            boot: format!("{now:x}"),
+            books: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl Books {
+    /// `records.read`。`path` 是 None：认出了会话、记录找不到。
+    pub fn read(&self, path: Option<&Path>, ask: &RecordsAsk) -> Records {
+        let Some(path) = path else {
+            return Records {
+                r#gen: format!("{}-none", self.boot),
+                tail: "0:0".into(),
+                head: "0".into(),
+                info: Some(RecInfo::default()),
+                ..Records::default()
+            };
+        };
+        let book = {
+            let mut books = self.books.lock().unwrap_or_else(|e| e.into_inner());
+            (books.entry(path.to_path_buf()))
+                .or_insert_with(|| Arc::new(Mutex::new(Book::new(path))))
+                .clone()
+        };
+        let mut book = book.lock().unwrap_or_else(|e| e.into_inner());
+        book.refresh();
+        book.answer(&self.boot, ask)
+    }
+}
+
+/// 一个记录文件。
+struct Book {
+    path: PathBuf,
+    /// 读到哪（只到最后一个完整的行）
+    offset: u64,
+    /// 文件开头的一小段
+    head: Vec<u8>,
+    existed: bool,
+    gone: bool,
+    reader: Reader,
+    /// 第几代：文件换了一份时加一
+    generation: u64,
+    /// 每次读到变化加一；条目记着自己是哪一次读到的
+    epoch: u64,
+}
+
+impl Book {
+    fn new(path: &Path) -> Book {
+        Book {
+            path: path.to_path_buf(),
+            offset: 0,
+            head: Vec::new(),
+            existed: false,
+            gone: false,
+            reader: Reader::default(),
+            generation: 1,
+            epoch: 0,
+        }
+    }
+
+    /// 读新增的行。
+    fn refresh(&mut self) {
+        let Ok(mut file) = File::open(&self.path) else {
+            self.gone = self.existed;
+            return;
+        };
+        self.existed = true;
+        self.gone = false;
+        let len = file.metadata().map_or(0, |meta| meta.len());
+        let mut head = vec![0; HEAD.min(len as usize)];
+        if file.read_exact(&mut head).is_err() {
+            return;
+        }
+        // 变短了、开头不一样了：不是原来那一份，从头再来
+        if len < self.offset || !head.starts_with(&self.head) {
+            let (generation, epoch) = (self.generation + 1, self.epoch);
+            *self = Book::new(&self.path.clone());
+            (self.generation, self.epoch, self.existed) = (generation, epoch, true);
+        }
+        self.head = head;
+        if len == self.offset || file.seek(SeekFrom::Start(self.offset)).is_err() {
+            return;
+        }
+        self.epoch += 1;
+        self.reader.epoch = self.epoch;
+        let mut reader = BufReader::with_capacity(256 * 1024, &mut file);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match reader.read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            // 没写完的一行：下次再读
+            if line.last() != Some(&b'\n') {
+                break;
+            }
+            self.offset += line.len() as u64;
+            self.reader.line(&line);
+        }
+        self.reader.after_feed();
+    }
+
+    fn answer(&self, boot: &str, ask: &RecordsAsk) -> Records {
+        let generation = format!("{boot}-{}", self.generation);
+        let mut out = Records {
+            r#gen: generation.clone(),
+            through: self.reader.through,
+            open_turn: self.reader.open,
+            ..Records::default()
+        };
+        if self.gone {
+            out.state = RecordsState::Gone;
+            return out;
+        }
+        let entries = &self.reader.items;
+        let limit = match ask.limit {
+            0 => PAGE,
+            limit => limit.min(2000),
+        };
+        let pick = |from: usize, to: usize| -> Vec<RecItem> {
+            entries[from..to]
+                .iter()
+                .map(|entry| entry.rec.clone())
+                .collect()
+        };
+        match ask.mode {
+            ReadMode::Open => {
+                let start = entries.len().saturating_sub(limit);
+                out.items = pick(start, entries.len());
+                out.head = start.to_string();
+                out.tail = format!("{}:{start}", self.epoch);
+                out.more_before = start > 0;
+                out.info = Some(self.reader.info.clone());
+            }
+            // 这一代没了：只回现在的代次，kuaid 看到对不上就重新 open
+            _ if ask.r#gen.as_deref() != Some(generation.as_str()) => {}
+            ReadMode::Tail => {
+                let cursor = ask.tail.as_deref().and_then(|tail| {
+                    let (epoch, floor) = tail.split_once(':')?;
+                    Some((epoch.parse::<u64>().ok()?, floor.parse::<usize>().ok()?))
+                });
+                let Some((epoch, floor)) = cursor.filter(|(_, floor)| *floor <= entries.len())
+                else {
+                    out.state = RecordsState::Cursor;
+                    return out;
+                };
+                out.items = (entries[floor..].iter())
+                    .filter(|entry| entry.changed > epoch)
+                    .map(|entry| entry.rec.clone())
+                    .collect();
+                out.tail = format!("{}:{floor}", self.epoch);
+                if self.reader.info_changed > epoch {
+                    out.info = Some(self.reader.info.clone());
+                }
+            }
+            ReadMode::Before => {
+                let start = (ask.head.as_deref())
+                    .and_then(|head| head.parse::<usize>().ok())
+                    .filter(|start| *start <= entries.len());
+                let Some(start) = start else {
+                    out.state = RecordsState::Cursor;
+                    return out;
+                };
+                let from = start.saturating_sub(limit);
+                out.items = pick(from, start);
+                out.head = from.to_string();
+                out.more_before = from > 0;
+            }
+        }
+        out
+    }
+}
+
+struct Entry {
+    rec: RecItem,
+    /// 是第几次读的时候读到的
+    changed: u64,
+}
+
+/// 一行行读，出条目。
+#[derive(Default)]
+struct Reader {
+    items: Vec<Entry>,
+    ids: HashSet<String>,
+    turn: u32,
+    /// 这一轮从什么时候开始、最近一行的时刻
+    started: u64,
+    last: u64,
+    /// 这一轮开着（还没读到它结束）
+    open: bool,
+    turn_id: Option<String>,
+    /// 读到了第几轮（写完整的）
+    through: u32,
+    count: u64,
+    epoch: u64,
+    info: RecInfo,
+    info_changed: u64,
+    /// 上下文一共多大（一轮开始时写的）
+    window: u64,
+}
+
+/// 这一行是哪一类：开头的几个字段里找 `"type":"…"`，不为了跳过一行把它整个展开。
+fn kind(line: &[u8]) -> Option<&str> {
+    const KEY: &[u8] = b"\"type\":\"";
+    let head = &line[..line.len().min(160)];
+    let from = head.windows(KEY.len()).position(|part| part == KEY)? + KEY.len();
+    let len = head[from..].iter().position(|byte| *byte == b'"')?;
+    std::str::from_utf8(&head[from..from + len]).ok()
+}
+
+impl Reader {
+    fn line(&mut self, line: &[u8]) {
+        // 发给模型的原文、环境的快照、用量的流水：不用，也不展开（都很大）
+        if matches!(
+            kind(line),
+            Some("response_item" | "world_state" | "token_usage_record")
+        ) {
+            return;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        let at = (value["timestamp"].as_str())
+            .and_then(fr_core::quota::parse_time_ms)
+            .unwrap_or(self.last);
+        let payload = &value["payload"];
+        match value["type"].as_str() {
+            Some("session_meta") => {
+                self.note(|info| &mut info.cwd, payload["cwd"].as_str());
+                self.note(|info| &mut info.version, payload["cli_version"].as_str());
+            }
+            Some("turn_context") => {
+                self.note(|info| &mut info.cwd, payload["cwd"].as_str());
+                self.note(|info| &mut info.model, payload["model"].as_str());
+                self.note(|info| &mut info.effort, payload["effort"].as_str());
+                // 对不上统一的五个的不硬套
+                let mode = unified_mode(payload).map(str::to_string);
+                if self.info.mode != mode {
+                    self.info.mode = mode;
+                    self.info_changed = self.epoch;
+                }
+            }
+            Some("compacted") => {
+                let text = fr_core::agent_view::compacted_note(None, None);
+                self.push(
+                    None,
+                    at,
+                    at,
+                    ItemStatus::Done,
+                    Body::Notice { text, warn: false },
+                );
+            }
+            Some("event_msg") => self.event(payload, at),
+            _ => return,
+        }
+        self.last = self.last.max(at);
+    }
+
+    fn event(&mut self, payload: &Value, at: u64) {
+        match payload["type"].as_str() {
+            Some("task_started") => {
+                self.begin_turn(at);
+                self.turn_id = payload["turn_id"].as_str().map(str::to_string);
+                self.window = (payload["model_context_window"].as_u64()).unwrap_or(self.window);
+            }
+            Some("task_complete") => {
+                self.close_turn(
+                    Stop::Done,
+                    payload["duration_ms"].as_u64(),
+                    String::new(),
+                    at,
+                );
+            }
+            Some("turn_aborted") => {
+                let stop = match payload["reason"].as_str() {
+                    Some("interrupted") => Stop::Interrupted,
+                    _ => Stop::Done,
+                };
+                self.close_turn(stop, payload["duration_ms"].as_u64(), String::new(), at);
+            }
+            Some("item_completed") => self.item(payload, at),
+            Some("thread_settings_applied") => {
+                let settings = &payload["thread_settings"];
+                self.note(|info| &mut info.model, settings["model"].as_str());
+                self.note(
+                    |info| &mut info.effort,
+                    settings["reasoning_effort"].as_str(),
+                );
+            }
+            Some("token_count") => {
+                let info = &payload["info"];
+                let used = info["last_token_usage"]["total_tokens"].as_u64();
+                if let Some(used) = used.filter(|used| *used > 0) {
+                    let max = (info["model_context_window"].as_u64()).unwrap_or(self.window);
+                    let context = ContextUse { used, max };
+                    if self.info.context != Some(context) {
+                        self.info.context = Some(context);
+                        self.info_changed = self.epoch;
+                    }
+                }
+            }
+            Some("error") => {
+                let text = payload["message"].as_str().unwrap_or_default().to_string();
+                if text.trim().is_empty() {
+                    return;
+                }
+                let lower = text.to_lowercase();
+                let fail = match lower.contains("usage limit") || lower.contains("rate limit") {
+                    true => Fail::Limit,
+                    false => Fail::Other,
+                };
+                self.push(None, at, at, ItemStatus::Done, Body::failure(text, fail));
+            }
+            _ => {}
+        }
+    }
+
+    fn item(&mut self, payload: &Value, at: u64) {
+        let item = &payload["item"];
+        let started = payload["started_at_ms"].as_u64().unwrap_or(at);
+        let ended = payload["completed_at_ms"].as_u64().unwrap_or(at);
+        let Some((body, status)) = item_body(item) else {
+            return;
+        };
+        // 一轮之外写的（旧记录、接着上次的）：算新的一轮
+        if !self.open {
+            self.begin_turn(started);
+        }
+        if let Body::User { text, .. } = &body
+            && self.info.title.is_none()
+        {
+            let line = text.lines().next().unwrap_or_default();
+            let title: String = line.chars().take(TITLE_MAX).collect();
+            self.note(|info| &mut info.title, Some(&title));
+        }
+        let id = item["id"].as_str().map(str::to_string);
+        self.push(id, started, ended, status, body);
+    }
+
+    /// 一批读完：会话信息是哪一轮之后的。
+    fn after_feed(&mut self) {
+        if self.info.turn != self.turn && self.info_changed == self.epoch {
+            self.info.turn = self.turn;
+        }
+    }
+
+    fn note(&mut self, slot: impl Fn(&mut RecInfo) -> &mut Option<String>, value: Option<&str>) {
+        let Some(value) = value.filter(|value| !value.is_empty()) else {
+            return;
+        };
+        let slot = slot(&mut self.info);
+        if slot.as_deref() != Some(value) {
+            *slot = Some(value.to_string());
+            self.info_changed = self.epoch;
+            self.info.turn = self.turn;
+        }
+    }
+
+    fn push(&mut self, id: Option<String>, at: u64, end: u64, status: ItemStatus, body: Body) {
+        self.count += 1;
+        let mut id = (id.filter(|id| !id.is_empty())).unwrap_or_else(|| format!("c{}", self.count));
+        // 编号重了的（接着上次的对话时见过）另起一个
+        if !self.ids.insert(id.clone()) {
+            id = format!("{id}:{}", self.count);
+            self.ids.insert(id.clone());
+        }
+        let rec = RecItem {
+            rev: 1,
+            call: None,
+            item: Item {
+                id,
+                turn: self.turn,
+                at,
+                end: Some(end.max(at)),
+                status,
+                body,
+            },
+            stop: None,
+        };
+        self.items.push(Entry {
+            rec,
+            changed: self.epoch,
+        });
+    }
+
+    /// 新的一轮。上一轮还开着（没读到它的结束：程序中途被结束了）就先收掉。
+    fn begin_turn(&mut self, at: u64) {
+        if self.open {
+            let last = self.last;
+            self.close_turn(Stop::Interrupted, None, String::new(), last);
+        }
+        self.turn += 1;
+        self.started = at;
+        self.open = true;
+        self.turn_id = None;
+    }
+
+    /// 这一轮结束：末尾记怎么停的、用时。
+    fn close_turn(&mut self, stop: Stop, ms: Option<u64>, text: String, at: u64) {
+        if !self.open {
+            return;
+        }
+        let end = self.last.max(at);
+        let ms = ms.unwrap_or_else(|| end.saturating_sub(self.started));
+        let rec = RecItem::turn(
+            self.turn,
+            end,
+            ms,
+            TurnStop {
+                stop,
+                resets: None,
+                text,
+                turn_id: self.turn_id.take(),
+            },
+        );
+        self.items.push(Entry {
+            rec,
+            changed: self.epoch,
+        });
+        self.open = false;
+        self.through = self.turn;
+    }
+}
+
+/// Codex 的一条 → 我们的一条。不画的（空的回答、空的思考、不认得的）是 None。
+fn item_body(item: &Value) -> Option<(Body, ItemStatus)> {
+    let text = |key: &str| item[key].as_str().unwrap_or_default().to_string();
+    let status = match item["status"].as_str() {
+        Some("failed") => ItemStatus::Failed,
+        Some("declined") => ItemStatus::Declined,
+        _ => ItemStatus::Done,
+    };
+    let texts = |value: &Value, sep: &str| -> String {
+        (value.as_array().into_iter().flatten())
+            .filter_map(|part| part.as_str().or_else(|| part["text"].as_str()))
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(sep)
+    };
+    Some(match item["type"].as_str()? {
+        "UserMessage" => {
+            let content = item["content"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let images = (content.iter())
+                .filter(|part| matches!(part["type"].as_str(), Some("local_image" | "image")))
+                .count();
+            let text = texts(&item["content"], "\n");
+            let text = match (text.trim().is_empty(), images) {
+                (true, 0) => return None,
+                (true, _) => "[图片]".to_string(),
+                (false, _) => text.trim().to_string(),
+            };
+            let body = Body::User {
+                text,
+                images: Vec::new(),
+            };
+            (body, ItemStatus::Done)
+        }
+        "AgentMessage" => {
+            let text = texts(&item["content"], "\n");
+            if text.trim().is_empty() {
+                return None;
+            }
+            (Body::Assistant { text }, ItemStatus::Done)
+        }
+        "Reasoning" => {
+            let summary = texts(&item["summary_text"], "\n\n");
+            let text = match summary.is_empty() {
+                true => texts(&item["raw_content"], "\n\n"),
+                false => summary,
+            };
+            if text.trim().is_empty() {
+                return None;
+            }
+            (Body::Reasoning { text }, ItemStatus::Done)
+        }
+        "CommandExecution" => {
+            let exit = item["exit_code"].as_i64().map(|code| code as i32);
+            let status = match (status, exit) {
+                (ItemStatus::Done, Some(code)) if code != 0 => ItemStatus::Failed,
+                _ => status,
+            };
+            let command = shown_command(&item["command"]);
+            let output = tail(&text("aggregated_output"), OUTPUT_MAX);
+            let parsed = item["parsed_cmd"].as_array().map(Vec::as_slice);
+            let body = match parsed.and_then(quiet) {
+                Some((class, target, detail)) => Body::Tool {
+                    class,
+                    name: "command".into(),
+                    target,
+                    detail,
+                    input: command,
+                    output: match (class, status) {
+                        (ToolClass::Read, ItemStatus::Done) => String::new(),
+                        _ => output,
+                    },
+                },
+                None => Body::Command {
+                    command,
+                    cwd: plain_path(&text("cwd")),
+                    detail: String::new(),
+                    output,
+                    exit,
+                    background: false,
+                },
+            };
+            (body, status)
+        }
+        "FileChange" => {
+            let files = (item["changes"].as_object().into_iter().flatten())
+                .map(|(path, change)| {
+                    let field = |key: &str| change[key].as_str().unwrap_or_default();
+                    let moved = change["move_path"].as_str().filter(|to| !to.is_empty());
+                    let (op, hunks) = match change["type"].as_str() {
+                        Some("add") => (EditOp::Add, fr_core::agent::whole_file(field("content"))),
+                        Some("delete") => (EditOp::Delete, Vec::new()),
+                        _ => {
+                            let op = match moved {
+                                Some(_) => EditOp::Move,
+                                None => EditOp::Update,
+                            };
+                            (op, fr_core::agent::parse_hunks(field("unified_diff")))
+                        }
+                    };
+                    let mut file = FileEdit::new(path.as_str(), op, hunks);
+                    file.to = moved.unwrap_or_default().to_string();
+                    file
+                })
+                .collect();
+            let output = match status {
+                ItemStatus::Failed => tail(&text("stderr"), OUTPUT_MAX),
+                _ => String::new(),
+            };
+            (Body::Edit { files, output }, status)
+        }
+        "McpToolCall" => {
+            let result = &item["result"];
+            let failed = result["isError"] == true || item["error"].is_object();
+            let output = match item["error"]["message"].as_str() {
+                Some(error) => error.to_string(),
+                None => texts(&result["content"], "\n"),
+            };
+            let body = Body::Tool {
+                class: ToolClass::Mcp,
+                name: text("tool"),
+                target: format!("{} · {}", text("server"), text("tool")),
+                detail: String::new(),
+                input: pretty(&item["arguments"]),
+                output: tail(&output, OUTPUT_MAX),
+            };
+            let status = match failed {
+                true => ItemStatus::Failed,
+                false => status,
+            };
+            (body, status)
+        }
+        "ImageView" => (
+            Body::Tool {
+                class: ToolClass::Read,
+                name: "imageView".into(),
+                target: text("path"),
+                detail: String::new(),
+                input: String::new(),
+                output: String::new(),
+            },
+            ItemStatus::Done,
+        ),
+        // 扩展的工具：搜网页、生成图片……
+        "Extension" => {
+            let kind = text("kind");
+            let (class, target) = match kind.as_str() {
+                "web.search" => {
+                    let query = text("query");
+                    let target = match query.is_empty() {
+                        true => (item["action"]["url"].as_str())
+                            .unwrap_or_default()
+                            .to_string(),
+                        false => query,
+                    };
+                    (ToolClass::Web, target)
+                }
+                "image_gen.generation" => (ToolClass::Other, text("savedPath")),
+                _ => (ToolClass::Other, String::new()),
+            };
+            let body = Body::Tool {
+                class,
+                name: kind,
+                target,
+                detail: String::new(),
+                input: String::new(),
+                output: String::new(),
+            };
+            (body, status)
+        }
+        "Plan" => (Body::Plan { text: text("text") }, ItemStatus::Done),
+        _ => return None,
+    })
+}
+
+/// 命令：记的是参数表，多数是 `[shell, "-Command" | "-lc", 脚本]`，显示脚本那一段。
+fn shown_command(command: &Value) -> String {
+    let parts: Vec<&str> = (command.as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .collect();
+    match parts.as_slice() {
+        [_, flag, script] if matches!(*flag, "-Command" | "-c" | "-lc" | "/c") => {
+            script.to_string()
+        }
+        _ if command.is_string() => command.as_str().unwrap_or_default().to_string(),
+        _ => parts.join(" "),
+    }
+}
+
+/// Codex 自己归了类、全是读取、列出、搜索的命令：第一项当目标，其余列在后面。
+fn quiet(parsed: &[Value]) -> Option<(ToolClass, String, String)> {
+    let first = parsed.first()?;
+    let known =
+        |one: &Value| matches!(one["type"].as_str(), Some("read" | "list_files" | "search"));
+    if !parsed.iter().all(known) {
+        return None;
+    }
+    let class = match first["type"].as_str() {
+        Some("read") => ToolClass::Read,
+        Some("search") => ToolClass::Search,
+        _ => ToolClass::List,
+    };
+    let target = match class {
+        ToolClass::Search => first["query"].as_str().or(first["path"].as_str()),
+        _ => first["path"].as_str().or(first["name"].as_str()),
+    };
+    let names: Vec<&str> = (parsed.iter().skip(1))
+        .filter_map(|one| one["path"].as_str().or_else(|| one["name"].as_str()))
+        .collect();
+    Some((
+        class,
+        target.unwrap_or_default().to_string(),
+        names.join(", "),
+    ))
+}
+
+/// `file:///C:/x`、`file:///home/x` → 普通的路径。
+fn plain_path(path: &str) -> String {
+    match path.strip_prefix("file://") {
+        Some(rest) => match rest.strip_prefix('/') {
+            Some(drive) if drive.as_bytes().get(1) == Some(&b':') => drive.to_string(),
+            _ => rest.to_string(),
+        },
+        None => path.to_string(),
+    }
+}
+
+fn pretty(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::Object(map) if map.is_empty() => String::new(),
+        _ => serde_json::to_string_pretty(value).unwrap_or_default(),
+    }
+}
+
+/// 末尾的 `max` 个字节（不切在字中间），前面的换成省略号。
+fn tail(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut from = text.len() - max;
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    format!("…{}", &text[from..])
+}
+
+#[cfg(test)]
+mod tests;

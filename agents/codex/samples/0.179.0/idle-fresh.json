@@ -1,0 +1,169 @@
+{
+  "about": "刚起来：输入框空着（占位字是淡色的），底下还没有状态行。还没准备好：可能马上换成信任目录的询问",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 2,
+      "row": 5,
+      "shown": true
+    },
+    "lines": [
+      {
+        "at": 2,
+        "text": ""
+      },
+      {
+        "at": 3,
+        "faint": 11,
+        "text": "  >_ OpenAI Codex (v0.179.0)"
+      },
+      {
+        "at": 3,
+        "faint": 16,
+        "text": "     ~\\work\\proj"
+      },
+      {
+        "at": 2,
+        "text": ""
+      },
+      {
+        "at": 3,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "at": 3,
+        "faint": 25,
+        "text": "› Ask Codex to do anything"
+      },
+      {
+        "at": 3,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "at": 3,
+        "text": "  ? for shortcuts"
+      },
+      {
+        "at": 3,
+        "text": ""
+      },
+      {
+        "at": 3,
+        "text": ""
+      },
+      {
+        "at": 2,
+        "text": ""
+      },
+      {
+        "at": 3,
+        "text": ""
+      },
+      {
+        "at": 2,
+        "text": ""
+      },
+      {
+        "at": 2,
+        "text": ""
+      },
+      {
+        "at": 2,
+        "text": ""
+      },
+      {
+        "at": 2,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 3,
+    "rows": 30,
+    "seq": 0,
+    "title": "codex"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "empty"
+    },
+    "noise": [
+      [
+        0,
+        3
+      ]
+    ],
+    "screen": "starting",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

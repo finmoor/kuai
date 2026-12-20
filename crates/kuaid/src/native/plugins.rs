@@ -27,11 +27,18 @@ struct Builtin {
     agent: fn() -> Arc<dyn Agent>,
 }
 
-const BUILTIN: &[Builtin] = &[Builtin {
-    manifest: agent_claude::MANIFEST,
-    serve: agent_claude::serve,
-    agent: || agent_claude::Claude::new(),
-}];
+const BUILTIN: &[Builtin] = &[
+    Builtin {
+        manifest: agent_claude::MANIFEST,
+        serve: agent_claude::serve,
+        agent: || agent_claude::Claude::new(),
+    },
+    Builtin {
+        manifest: agent_codex::MANIFEST,
+        serve: agent_codex::serve,
+        agent: || agent_codex::Codex::new(),
+    },
+];
 
 /// 握手最多等多久
 const HANDSHAKE: Duration = Duration::from_secs(10);
@@ -477,8 +484,10 @@ mod tests {
                 .is_none()
         );
         assert!(plugins.pick("claude", Group::Session, None).is_some());
-        assert!(plugins.pick("codex", Group::Session, None).is_none());
-        assert!(plugins.knows("claude") && !plugins.knows("codex"));
+        let codex = plugins.pick("codex", Group::Session, None).unwrap();
+        assert_eq!(codex.name, "codex-official");
+        assert!(plugins.pick("opencode", Group::Session, None).is_none());
+        assert!(plugins.knows("claude") && plugins.knows("codex") && !plugins.knows("opencode"));
 
         let running = plugins.get("claude-official").unwrap();
         let ask = ViewAsk {
