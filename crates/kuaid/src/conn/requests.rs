@@ -624,7 +624,12 @@ pub(super) fn agent_request(
                 let result: Result<Value> = match method.as_str() {
                     "chat.open" => serde_json::from_value::<agent::Open>(params)
                         .map_err(bad)
-                        .and_then(|open| {
+                        .and_then(|mut open| {
+                            // 转交：原来的对话在终端里、或者新的这家走终端里原生的程序，都只交一句带路径的开场白
+                            if let Some(text) = handoff_text(&shared, &agents, &open)? {
+                                open.text = text;
+                                open.from.clear();
+                            }
                             if chat_opens_native(&shared, &open) {
                                 return chat_open_native(&shared, &conn, open);
                             }
@@ -922,6 +927,63 @@ const CHAT_START_WAIT: Duration = Duration::from_secs(10);
 const CHAT_FIRST_WAIT: Duration = Duration::from_secs(600);
 /// 连着这么多次（半秒看一次）都停在输入框上才交第一句话
 const CHAT_FIRST_STEADY: u32 = 3;
+
+/// 转交（`chat.open` 带 `from`）时交给新程序的第一句话：一句开场白带着原来那份记录的路径，后面接用户写
+/// 的。不导出原对话（12-19 Feng：换一家多半是因为原来那家额度用完了，程序自己读得懂）；原会话不动。
+///
+/// None：照旧的那一套（原来的、新开的都是直接驱动的对话会话）。原来那家没有 agent 实现读它的记录、新的
+/// 这家又走原生的：垫上旧的那一套整理的原对话。
+fn handoff_text(
+    shared: &Shared,
+    agents: &crate::agent::Agents,
+    open: &fr_core::agent::Open,
+) -> Result<Option<String>> {
+    if open.from.is_empty() {
+        return Ok(None);
+    }
+    let unable = || anyhow::anyhow!(tr("无法转交：未找到原会话的记录"));
+    let reference = match fr_core::agent::is_agent_id(&open.from) {
+        true => {
+            if !shared.native.launches(open.agent.id) {
+                return Ok(None);
+            }
+            let (program, command, cwd, session) = agents.origin_of(&open.from)?;
+            let found = (!session.is_empty())
+                .then(|| (shared.native).reference(program.id, &command, &cwd, &session))
+                .flatten();
+            match found {
+                Some(reference) => reference,
+                None => {
+                    let preface = agents.preface_of(&open.from)?;
+                    return Ok(Some(format!("{preface}{}", open.text)));
+                }
+            }
+        }
+        false => (shared.native.term_reference(&open.from))
+            .or_else(|| term_source(shared, &open.from).ok()?.reference(shared))
+            .ok_or_else(unable)?,
+    };
+    let found = shared.native.handoff_path(&reference)?;
+    let program = fr_core::program::Program::by_id(&reference.program)
+        .map_or(reference.program.as_str(), |program| program.label(""));
+    let line = match &found.conversation {
+        Some(id) => tf!(
+            "请接续 {path} 中的会话 {id}（{program} 的对话记录）",
+            path = found.path,
+            id = id,
+            program = program
+        ),
+        None => tf!(
+            "请接续会话 {path}（{program} 的对话记录）",
+            path = found.path,
+            program = program
+        ),
+    };
+    Ok(Some(match open.text.trim() {
+        "" => line,
+        text => format!("{line}\n\n{text}"),
+    }))
+}
 
 /// `chat.open` 走不走终端里原生的程序：这家有 agent 实现能起会话，而且不是从归档恢复、转交（这两样还
 /// 是直接驱动的那一套）。

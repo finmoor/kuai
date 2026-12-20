@@ -207,6 +207,15 @@ impl Agent for Codex {
         Ok(sessions::list(&mut self.scan(), &ask))
     }
 
+    fn handoff_path(&self, ask: HandoffAsk) -> Reply<HandoffPath> {
+        let path = sessions::records_of(&mut self.scan(), &ask.reference)
+            .ok_or_else(|| RpcError::other("找不到这个对话的记录"))?;
+        Ok(HandoffPath {
+            path: path.to_string_lossy().into(),
+            conversation: None,
+        })
+    }
+
     fn view(&self, ask: ViewAsk) -> Reply<View> {
         Ok(view::view(&ask.screen))
     }

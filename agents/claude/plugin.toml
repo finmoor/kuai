@@ -17,6 +17,7 @@ features = [
   { id = "locate.quick" },
   { id = "records" },
   { id = "sessions.list" },
+  { id = "handoff.path" },
 ]
 
 [[agent.group]]

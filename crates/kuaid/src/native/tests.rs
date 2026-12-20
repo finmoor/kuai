@@ -287,6 +287,41 @@ fn 终端里的_claude_code_看成对话_认会话_读屏_读记录_换对话() 
 }
 
 #[test]
+fn 接续_在跑的对话给得出记录的路径_找不到记录的给不出() {
+    let mut stage = Stage::new("handoff");
+    stage.register(FIRST);
+    stage.record(
+        FIRST,
+        json!({"type": "user", "uuid": "u1", "parentUuid": null,
+            "message": {"role": "user", "content": "你好"}}),
+    );
+    stage.draw(&[
+        "",
+        RULE,
+        "❯ ",
+        RULE,
+        "  ⏵⏵ auto mode on (shift+tab to cycle)",
+    ]);
+    stage.step();
+    let reference = stage.talk.reference().unwrap();
+    assert_eq!(
+        (reference.program.as_str(), reference.conversation.as_str()),
+        ("claude", FIRST)
+    );
+    let native = Native::default();
+    let found = native.handoff_path(&reference).unwrap();
+    assert!(found.path.ends_with(&format!("{FIRST}.jsonl")));
+    assert!(std::path::Path::new(&found.path).is_file());
+    let mut gone = reference.clone();
+    gone.records = json!({ "path": "/nowhere/x.jsonl" });
+    assert!(native.handoff_path(&gone).is_err());
+    // 没有 agent 实现的程序
+    gone.program = "opencode".into();
+    assert!(native.handoff_path(&gone).is_err());
+    native.stop_all();
+}
+
+#[test]
 fn 休眠归档的_codex_对话_照起它的命令找到记录() {
     let home = std::env::temp_dir().join(format!("kuaid-native-codex-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);

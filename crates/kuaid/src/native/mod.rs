@@ -380,6 +380,24 @@ impl Native {
         })
     }
 
+    /// 终端 `term` 里在跑的那个对话的引用。没连着对话的是 None。
+    pub fn term_reference(&self, term: &str) -> Option<Ref> {
+        let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
+        talks.get(term)?.talk.reference()
+    }
+
+    /// 接续：这个对话的记录在哪（交给新那家的开场白里写的路径）。这家给不出的不能接续。
+    pub fn handoff_path(&self, reference: &Ref) -> Result<fr_plugin::proto::HandoffPath> {
+        let unable = || anyhow::anyhow!(tr("无法转交：未找到原会话的记录"));
+        let plugin = self
+            .session_plugin(&reference.program)
+            .map_err(|_| unable())?;
+        let ask = fr_plugin::proto::HandoffAsk {
+            reference: reference.clone(),
+        };
+        plugin.call("handoff.path", &ask).map_err(|_| unable())
+    }
+
     /// 没在跑的对话的引用：让这家的 agent 实现照起它的命令（前面设的配置目录）认是哪一份配置，记录由它
     /// 照配置和会话号去找。
     pub fn reference(

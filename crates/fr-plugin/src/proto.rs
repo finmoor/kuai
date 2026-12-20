@@ -272,6 +272,22 @@ pub struct Origin {
     pub preset: String,
 }
 
+/// `handoff.path`：把这家的一个对话换成别家读得懂的路径（接续时交给新那家）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HandoffAsk {
+    #[serde(rename = "ref")]
+    pub reference: Ref,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffPath {
+    /// 记录文件的完整路径
+    pub path: String,
+    /// 一份文件里有好几个对话的：是其中哪一个
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConfigResolved {
     #[serde(default)]

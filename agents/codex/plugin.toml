@@ -18,6 +18,7 @@ features = [
   { id = "locate.quick", by = "none" },
   { id = "records" },
   { id = "sessions.list" },
+  { id = "handoff.path" },
 ]
 
 # 画面在 0.179 上核对过
