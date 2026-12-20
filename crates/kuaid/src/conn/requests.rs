@@ -259,7 +259,7 @@ fn term_source(shared: &Shared, term: &str) -> Result<TermSource> {
     let unreadable = || anyhow::anyhow!(tr("无法读取该程序的对话"));
     if let Some(id) = term.strip_prefix(fr_core::protocol::ARCHIVE_TERM) {
         let info = shared.archive.info(id)?;
-        let agent = info.transcript().ok_or_else(unreadable)?;
+        let agent = info.talk().ok_or_else(unreadable)?;
         let resume = info.resume.as_deref().ok_or_else(unreadable)?;
         let command = (info.start.as_ref())
             .map(|start| start.command.as_str())
@@ -938,9 +938,15 @@ pub(crate) fn chat_open_native(
         },
         repo_vars: false,
     };
+    // 会话照开它的预设起名、画图标（同从预设开的终端）：命令对得上的那个预设；对不上的照程序的名字
+    let presets = fr_core::preset::resolved(&shared.workspaces.get());
     let start = fr_core::protocol::SessionStart {
+        command: command.clone(),
         chat: true,
-        ..fr_core::protocol::SessionStart::command(&command)
+        ..match presets.iter().find(|preset| preset.run() == base) {
+            Some(preset) => fr_core::protocol::SessionStart::of(preset),
+            None => fr_core::protocol::SessionStart::command(&command),
+        }
     };
     // 新开工作树：照仓库的设置建，终端开在里面，先运行准备命令
     let (mut cwd, mut made, mut prep) = (open.cwd.clone(), kept, None);

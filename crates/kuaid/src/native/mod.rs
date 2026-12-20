@@ -689,6 +689,13 @@ impl Native {
         }))
     }
 
+    /// 常驻进程原地换成新程序前（升级、重启）：结束各家 agent 实现的进程并等它们退出。不等的话它们
+    /// 在换了以后才退，新程序不认得这些子进程，留成僵尸。连着的对话不动，新程序用到时再起。
+    #[cfg(unix)]
+    pub fn stop_plugins(&self) {
+        self.0.plugins.stop_all();
+    }
+
     pub fn stop_all(&self) {
         self.0.stop.store(true, Ordering::SeqCst);
         let mut talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());

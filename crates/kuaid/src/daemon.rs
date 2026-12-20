@@ -244,6 +244,7 @@ impl Control for Daemon {
                 // 转发用的 ssh 也结束（不然占着端口），新程序照存着的再起
                 shared.forwards.stop_all();
                 shared.hosts.stop_all();
+                shared.native.stop_plugins();
                 // 成功的话到这里为止，后面是新程序了
                 let err = Command::new(exe)
                     .arg("--daemon")

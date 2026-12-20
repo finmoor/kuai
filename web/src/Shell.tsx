@@ -937,8 +937,8 @@ function Main(props: { at: Route; me: Me }) {
           </>
         );
       }
-      // 全屏的 AI 程序休眠后只剩最后一屏：盖上它自己存的对话
-      const agent = row.state === "asleep" ? core()?.transcript_agent(row.id) : undefined;
+      // 休眠不改变展示：选的是看对话就盖上程序自己存的对话；全屏的 AI 程序只剩最后一屏，也盖
+      const agent = row.state === "asleep" ? core()?.transcript_agent(row.id, showsTalk(row)) : undefined;
       return (
         <TermView
           key={row.id}

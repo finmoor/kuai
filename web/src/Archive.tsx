@@ -26,6 +26,7 @@ import {
   type Call,
 } from "./state";
 import { StillTerm } from "./Term";
+import { showsTalk, toggleTalk } from "./termPrefs";
 import { autofocus, confirm, fail, menu, reason } from "./ui";
 
 // 归档页的浏览状态：看完一条回来还是原样（同电脑版 `Browse`）
@@ -325,6 +326,14 @@ function ArchiveView(props: { id: string }) {
         <span class="arcv-tt" title={row.title}>
           {row.title}
         </span>
+        {row.talk_saved && (
+          <>
+            <span class="sp" />
+            <button class="ib" title={showsTalk(picks(row)) ? t("切换到终端") : t("切换到对话")} onClick={() => toggleTalk(picks(row))}>
+              <Icon name={showsTalk(picks(row)) ? "term" : "chat"} />
+            </button>
+          </>
+        )}
       </div>
       <div class="arcb">
         <Icon name="archive" />
@@ -346,13 +355,18 @@ function ArchiveView(props: { id: string }) {
   );
 }
 
+/** 一条归档选的展示记在哪（`archive:` 同 ARCHIVE_TERM）：和会话的记在一起，没切过的照它是不是从「新建对话」开的。 */
+function picks(row: ArchivedRow): { id: string; chat_first: boolean } {
+  return { id: `archive:${row.id}`, chat_first: row.chat_first };
+}
+
 function ArchiveScreen(props: { row: ArchivedRow; root: string }) {
   const { row } = props;
   const { bytes, why } = useScreen("archive.view", { id: row.id }, [row.id]);
   const [cols, rows] = Array.from(core()?.archive_size(row.id) ?? [120, 36]);
-  // 全屏的 AI 程序存下的只有最后一屏：盖上它自己存的对话（`archive:` 同 ARCHIVE_TERM）
-  const term = `archive:${row.id}`;
-  const agent = core()?.transcript_agent(term);
+  // 归档不改变展示：选的是看对话就盖上程序自己存的对话；全屏的 AI 程序只剩最后一屏，也盖
+  const term = picks(row).id;
+  const agent = core()?.transcript_agent(term, showsTalk(picks(row)));
   if (why) return <div class="empty">{why}</div>;
   return (
     <StillTerm bytes={bytes} cols={cols} rows={rows}>

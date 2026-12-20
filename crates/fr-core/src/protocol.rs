@@ -348,7 +348,7 @@ pub mod method {
     /// 休眠的、归档的终端里那个 AI 程序的对话（程序自己存的，见 kuaid 的 `agent::transcript`）：参数是
     /// [`crate::agent::HistoryAsk`]（`id` 是终端的编号，归档的是 [`ARCHIVE_TERM`] 加归档的编号；`before`
     /// 为 0 取最后的 `limit` 条，否则取第 `before` 条之前的），回 [`crate::agent::History`]。读得出的看
-    /// [`TermSlept::transcript`]、[`Archived::transcript`]
+    /// [`TermSlept::talk`]、[`Archived::talk`]
     pub const TERM_TRANSCRIPT: &str = "term.transcript";
 
     pub const ARCHIVE_LIST: &str = "archive.list";
@@ -2028,20 +2028,36 @@ pub struct TermSlept {
 }
 
 impl TermSlept {
-    /// 客户端改成显示它的对话（`term.transcript`），见 [`transcript_program`]。
-    pub fn transcript(&self) -> Option<crate::program::Program> {
-        transcript_program(&self.program, self.full_screen)
+    /// 里面那个 AI 程序存的对话读得出（`term.transcript`）：哪家，见 [`talk_program`]。
+    pub fn talk(&self) -> Option<crate::program::Program> {
+        talk_program(&self.program)
+    }
+
+    /// 客户端显示它的对话、不显示存下的画面，见 [`shows_talk`]。`chat`：这个会话选的是看对话。
+    pub fn transcript(&self, chat: bool) -> Option<crate::program::Program> {
+        self.talk().filter(|_| shows_talk(chat, self.full_screen))
+    }
+
+    /// 存下的画面和对话能切换着看，见 [`switches`]。
+    pub fn switches(&self) -> bool {
+        switches(self.talk().is_some(), self.full_screen)
     }
 }
 
-/// 存下的画面换成显示程序 `program` 自己存的对话（休眠的、归档的终端）：画面在备用屏上（`full_screen`，
-/// 全屏程序的历史在它自己手里，只存下最后一屏），且对话读得出（能开成对话的那几家）。主屏上的（Codex
-/// 默认 `--no-alt-screen`）往回翻的记录都存着，照旧显示画面。
-fn transcript_program(program: &str, full_screen: bool) -> Option<crate::program::Program> {
-    if !full_screen {
-        return None;
-    }
+/// 休眠的、归档的终端里程序 `program` 自己存的对话读得出：能开成对话的那几家。
+fn talk_program(program: &str) -> Option<crate::program::Program> {
     crate::program::Program::by_bin(program).filter(|program| program.chat.is_some())
+}
+
+/// 休眠的、归档的终端显示对话还是存下的画面：休眠、归档不改变会话的展示，选的是看对话（`chat`）就显示
+/// 对话；画面在备用屏上的（`full_screen`，全屏程序的历史在它自己手里，只存下最后一屏）没得选，也显示对话。
+fn shows_talk(chat: bool, full_screen: bool) -> bool {
+    chat || full_screen
+}
+
+/// 存下的画面和对话能切换着看：对话读得出（`talk`），画面往回翻得了（不是只剩最后一屏的全屏程序）。
+fn switches(talk: bool, full_screen: bool) -> bool {
+    talk && !full_screen
 }
 
 /// 终端为什么休眠（[`TermSlept::reason`]）。
@@ -2150,9 +2166,24 @@ pub struct Archived {
 }
 
 impl Archived {
-    /// 显示程序自己存的对话代替画面（`term.transcript`），见 [`transcript_program`]。
-    pub fn transcript(&self) -> Option<crate::program::Program> {
-        (self.resume.as_ref()).and_then(|_| transcript_program(&self.program, self.full_screen))
+    /// 程序自己存的对话读得出（`term.transcript`）：记着会话号的，见 [`talk_program`]。
+    pub fn talk(&self) -> Option<crate::program::Program> {
+        (self.resume.as_ref()).and_then(|_| talk_program(&self.program))
+    }
+
+    /// 显示程序自己存的对话、不显示存下的画面，见 [`shows_talk`]。`chat`：选的是看对话。
+    pub fn transcript(&self, chat: bool) -> Option<crate::program::Program> {
+        self.talk().filter(|_| shows_talk(chat, self.full_screen))
+    }
+
+    /// 存下的画面和对话能切换着看，见 [`switches`]。
+    pub fn switches(&self) -> bool {
+        switches(self.talk().is_some(), self.full_screen)
+    }
+
+    /// 从「新建对话」开的：没切过时先显示对话（同 [`TermInfo::start`] 的 `chat`）。
+    pub fn chat_first(&self) -> bool {
+        self.start.as_ref().is_some_and(|start| start.chat)
     }
 
     /// 「继续」照的预设：开它的那个（程序对得上的），没记下的照这个程序的预设（`presets` 里的优先）。
@@ -2618,38 +2649,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn 休眠的终端_备用屏上的_能开成对话的才显示对话() {
+    fn 休眠的终端_选的是看对话或画面在备用屏上_读得出的显示对话() {
         let slept = |program: &str, full_screen| TermSlept {
             program: program.into(),
             full_screen,
             ..TermSlept::default()
         };
-        assert!(slept("claude", true).transcript().is_some());
-        assert!(slept("codex", true).transcript().is_some());
-        assert!(slept("codex", false).transcript().is_none(), "主屏");
-        assert!(slept("opencode", true).transcript().is_some());
-        assert!(slept("agy", true).transcript().is_none(), "读不出");
+        assert!(slept("claude", true).transcript(false).is_some());
+        assert!(slept("codex", true).transcript(false).is_some());
+        assert!(slept("opencode", true).transcript(false).is_some());
+        assert!(slept("agy", true).transcript(true).is_none(), "读不出");
+        // 主屏上的往回翻得了：照会话选的，两种能切换
+        let main = slept("codex", false);
+        assert!(main.transcript(false).is_none(), "选的是看终端");
+        assert!(main.transcript(true).is_some(), "选的是看对话");
+        assert!(main.switches());
+        assert!(!slept("codex", true).switches(), "只剩最后一屏，没得切");
+        assert!(!slept("agy", false).switches(), "读不出");
     }
 
     #[test]
-    fn 归档的终端_备用屏上_记着会话号的才显示对话() {
+    fn 归档的终端_记着会话号的才读得出对话() {
         let archived = Archived {
             program: "claude".into(),
             resume: Some("s1".into()),
             full_screen: true,
             ..Archived::default()
         };
-        assert!(archived.transcript().is_some());
+        assert!(archived.transcript(false).is_some());
+        assert!(!archived.switches());
         let main = Archived {
             full_screen: false,
             ..archived.clone()
         };
-        assert!(main.transcript().is_none(), "主屏");
+        assert!(main.transcript(false).is_none(), "主屏，选的是看终端");
+        assert!(main.transcript(true).is_some(), "主屏，选的是看对话");
+        assert!(main.switches());
         let lost = Archived {
             resume: None,
             ..archived.clone()
         };
-        assert!(lost.transcript().is_none(), "没认出会话号");
+        assert!(lost.transcript(true).is_none(), "没认出会话号");
+        assert!(!lost.switches());
+        let chat = Archived {
+            start: Some(SessionStart {
+                chat: true,
+                ..SessionStart::default()
+            }),
+            ..main.clone()
+        };
+        assert!(chat.chat_first() && !main.chat_first());
     }
 
     #[test]

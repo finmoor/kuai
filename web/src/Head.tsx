@@ -140,7 +140,7 @@ export function SessionHead(props: { row: SessionRow; children?: ComponentChildr
     <Head group={groupOf(row.id)} title={row.title}>
       <HandoffButton row={row} />
       {props.children}
-      {row.talk && (
+      {(row.talk || row.talk_saved) && (
         <button class="ib" title={showsTalk(row) ? t("切换到终端") : t("切换到对话")} onClick={() => toggleTalk(row)}>
           <Icon name={showsTalk(row) ? "term" : "chat"} />
         </button>

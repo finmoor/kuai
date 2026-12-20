@@ -1340,6 +1340,14 @@ impl TermBoard {
             .as_ref()
     }
 
+    /// 终端 `id` 是从「新建对话」开的（[`Row::chat_first`]）。
+    pub fn chat_first_of(&self, id: &TermId) -> bool {
+        (self.lists.get(&id.machine))
+            .and_then(|list| list.iter().find(|listed| listed.info.term == id.term))
+            .and_then(|listed| listed.info.start.as_ref())
+            .is_some_and(|start| start.chat)
+    }
+
     pub(crate) fn wait_of(&self, id: &TermId) -> Option<&fr_core::proxy::Wait> {
         self.lists
             .get(&id.machine)?

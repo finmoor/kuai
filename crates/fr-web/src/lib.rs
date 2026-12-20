@@ -1611,11 +1611,12 @@ impl Host {
     }
 
     /// 休眠的、归档的（`archive:` 加归档的编号）终端存下的画面换成显示程序自己存的对话（`term.transcript`，
-    /// 见 [`fr_core::protocol::TermSlept::transcript`]）时：那个程序（JSON）；不换是 `undefined`。
-    pub fn transcript_agent(&self, term: &str) -> Option<String> {
+    /// 见 [`fr_core::protocol::TermSlept::transcript`]）时：那个程序（JSON）；不换是 `undefined`。`chat`：
+    /// 这个会话选的是看对话。
+    pub fn transcript_agent(&self, term: &str, chat: bool) -> Option<String> {
         let agent = match term.strip_prefix(fr_core::protocol::ARCHIVE_TERM) {
-            Some(id) => self.board.archive(id)?.transcript()?,
-            None => self.board.info(term)?.slept.as_ref()?.transcript()?,
+            Some(id) => self.board.archive(id)?.transcript(chat)?,
+            None => self.board.info(term)?.slept.as_ref()?.transcript(chat)?,
         };
         Some(json(&agent))
     }

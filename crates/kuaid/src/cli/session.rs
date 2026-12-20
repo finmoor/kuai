@@ -1915,11 +1915,9 @@ pub fn archive(ctx: &Ctx, cmd: ArchiveCmd) -> Result<()> {
     }
 }
 
+/// 归档叫什么，同各端的归档页（没从预设开的照内置的预设认程序）。
 fn archive_name(item: &Archived) -> String {
-    match item.name.is_empty() {
-        true => fr_core::session_name::short_title(&item.title),
-        false => item.name.clone(),
-    }
+    fr_core::session_name::archived(item, &[])
 }
 
 fn reason_label(reason: ArchiveReason) -> &'static str {

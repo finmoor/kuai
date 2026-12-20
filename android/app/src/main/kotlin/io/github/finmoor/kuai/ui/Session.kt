@@ -79,11 +79,14 @@ fun SessionScreen(
     CompositionLocalProvider(LocalFileNav provides nav, LocalUriHandler provides links) {
         Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().background(kuai.bg).statusBarsPadding()) {
-                // 终端中的 AI 程序关联了对话：终端、对话能切换；没切过的，从「新建对话」开的是对话，别的照设置
-                val talk = found?.row?.talk == true
-                val asTalk = talk && (picked ?: (found?.row?.chatFirst == true || show == SessionShow.CHAT))
-                Header(found, host.name, onBack, if (canFiles) ({ files = true }) else null, if (talk) asTalk else null, { picked = !asTalk }) { menu = true }
-                if (asTalk) ChatBody(core, host.id, id, found?.row?.tool) else TerminalBody(core, host.id, id)
+                // 终端中的 AI 程序关联了对话：终端、对话能切换；没切过的，从「新建对话」开的是对话，别的照设置。
+                // 休眠不改变展示：存下的画面和程序存的对话照样能切换
+                val row = found?.row
+                val talk = row?.talk == true
+                val wants = picked ?: (row?.chatFirst == true || show == SessionShow.CHAT)
+                val switches = talk || row?.talkSaved == true
+                Header(found, host.name, onBack, if (canFiles) ({ files = true }) else null, if (switches) wants else null, { picked = !wants }) { menu = true }
+                if (talk && wants) ChatBody(core, host.id, id, row?.tool) else TerminalBody(core, host.id, id, chat = wants)
             }
             nav.pages.lastOrNull()?.let { FilePageHost(nav, it) }
         }
