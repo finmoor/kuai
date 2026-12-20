@@ -35,12 +35,12 @@ impl TermOverview {
     }
 
     /// 这个终端现在显示成对话：里面的 AI 程序连着对话、没休眠（休眠的另盖只读的对话，见 `cover`），
-    /// 选的是对话（没选过照设置）。
+    /// 选的是对话（没选过的：从「新建对话」开的是对话，别的照设置）。
     pub(super) fn shows_talk(&self, row: &Row, cx: &App) -> bool {
         let wanted = || {
             let default = self.app.read(cx).settings.session_show;
             (self.talk_show.get(&row.id).copied())
-                .unwrap_or(default == fr_ui::settings::SessionShow::Chat)
+                .unwrap_or(row.chat_first || default == fr_ui::settings::SessionShow::Chat)
         };
         row.agent.is_none() && row.talk && row.slept.is_none() && row.online && wanted()
     }
@@ -272,6 +272,8 @@ impl TermOverview {
             let err = tr("未找到主机设置").to_string();
             return self.agent_failed(repo, begin.text, drafts, err, window, cx);
         };
+        // 开在本机的：终端用设置里选的 shell（和手动开的终端一样）
+        let shell = fr_ui::shell::local_shell_command(&self.app, cx);
         cx.spawn_in(window, async move |this, cx| {
             let opened: Result<(TermSlot, TermId, Arc<Connection>), String> = async {
                 let conn = connecting.await.map_err(|err| err.to_string())?;
@@ -313,6 +315,10 @@ impl TermOverview {
                 let mut open = fr_core::agent::Open {
                     agent: begin.agent,
                     command: begin.command.clone(),
+                    shell: match local {
+                        true => shell,
+                        false => Vec::new(),
+                    },
                     key: terminal::session_key(&entry.path, number),
                     cwd,
                     worktree,

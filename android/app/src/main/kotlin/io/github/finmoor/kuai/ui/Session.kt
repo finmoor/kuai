@@ -79,9 +79,9 @@ fun SessionScreen(
     CompositionLocalProvider(LocalFileNav provides nav, LocalUriHandler provides links) {
         Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().background(kuai.bg).statusBarsPadding()) {
-                // 终端中的 AI 程序关联了对话：终端、对话能切换，没切过照设置
+                // 终端中的 AI 程序关联了对话：终端、对话能切换；没切过的，从「新建对话」开的是对话，别的照设置
                 val talk = found?.row?.talk == true
-                val asTalk = talk && (picked ?: (show == SessionShow.CHAT))
+                val asTalk = talk && (picked ?: (found?.row?.chatFirst == true || show == SessionShow.CHAT))
                 Header(found, host.name, onBack, if (canFiles) ({ files = true }) else null, if (talk) asTalk else null, { picked = !asTalk }) { menu = true }
                 // 对话会话的编号以 a 开头（终端是 t），列表还没到时也分得出
                 if (asTalk || (found?.row?.chat ?: id.startsWith("a"))) ChatBody(core, host.id, id, found?.row?.tool) else TerminalBody(core, host.id, id)

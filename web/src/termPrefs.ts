@@ -77,14 +77,14 @@ export const termPrefs = signal<TermPrefs>(load());
 /** 连着对话的终端各自选的展示（这次打开页面期间记着）：true 是看对话。没选过的照设置。 */
 const talkPicked = signal<Record<string, boolean>>({});
 
-/** 这个终端现在显示成对话。 */
-export function showsTalk(id: string): boolean {
-  return talkPicked.value[id] ?? termPrefs.value.sessionShow === "chat";
+/** 这个终端现在显示成对话：没切过的，从「新建对话」开的是对话，别的照设置。 */
+export function showsTalk(row: { id: string; chat_first: boolean }): boolean {
+  return talkPicked.value[row.id] ?? (row.chat_first || termPrefs.value.sessionShow === "chat");
 }
 
 /** 顶栏的切换：在终端和对话之间换。 */
-export function toggleTalk(id: string): void {
-  talkPicked.value = { ...talkPicked.value, [id]: !showsTalk(id) };
+export function toggleTalk(row: { id: string; chat_first: boolean }): void {
+  talkPicked.value = { ...talkPicked.value, [row.id]: !showsTalk(row) };
 }
 
 export function setTermPrefs(change: Partial<TermPrefs>): void {

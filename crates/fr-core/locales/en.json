@@ -3601,6 +3601,7 @@
   "有变化时重新列出": "Refresh the list when sessions change",
   "标准输入未提供目标": "No targets on standard input",
   "正在启动…": "Starting…",
+  "程序正在启动。请稍后重试。": "The program is starting. Try again shortly.",
   "此操作需要确认。请使用 --yes。": "This operation requires confirmation. Add --yes.",
   "此命令原样输出内容，不支持 --json、-q": "This command prints the content as is and does not support --json or -q",
   "每次运行发送给程序的首条消息；- 表示从标准输入读取": "Prompt sent as the first message of each run; use - to read from standard input",

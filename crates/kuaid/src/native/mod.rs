@@ -4,8 +4,9 @@
 //! - [`plugins`]：有哪些 agent 实现、起进程、握手、心跳、时限
 //! - [`talk`]：一个终端里的一次运行连着的对话
 //!
-//! 认程序、认会话、读屏、读记录；往终端里写的有发话、打断、回答（`talk/act.rs`），改选项、斜杠命令
-//! 还没有。设计见 `docs/design/native-chat/`。
+//! 认程序、认会话、读屏、读记录；往终端里写的有发话、打断、回答、改选项（`talk/act.rs`）。「新建对话」
+//! 开的终端照插件给的启动计划起程序（[`Native::plan`]），认出来以前先报「正在启动」（[`Native::expect`]）。
+//! 设计见 `docs/design/native-chat/`。
 
 #[cfg(debug_assertions)]
 pub mod fake;
@@ -18,13 +19,14 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use fr_core::agent::{History, HistoryAsk};
+use fr_core::agent::{Event, History, HistoryAsk, Info, State, Status};
 use fr_core::i18n::tr;
 use fr_core::program::Program;
 use fr_core::protocol::ApiError;
 use fr_plugin::manifest::Group;
 use fr_plugin::proto::{
-    Ctx, ReadMode, Records, RecordsAsk, RecordsState, Ref, Sessions, SessionsAsk,
+    Ctx, LaunchAsk, Plan, ReadMode, Records, RecordsAsk, RecordsState, Ref, Sessions, SessionsAsk,
+    User,
 };
 
 pub use plugins::serve;
@@ -36,6 +38,8 @@ use crate::term::{Procs, Registry, Session};
 
 /// 多久看一遍各个终端里在跑什么
 const SCAN: Duration = Duration::from_secs(1);
+/// 「新建对话」刚开的，发话时最多等程序起来这么久
+const START_WAIT: Duration = Duration::from_secs(120);
 /// 程序连着这么多次没找到才算退出了（进程表偶尔读不全）
 const MISSES: u32 = 2;
 /// 往回翻时「第几条」从这里往下数：记录一共多少条要读到头才知道
@@ -54,10 +58,32 @@ struct Entry {
     missed: u32,
 }
 
+/// 从「新建对话」开的终端、程序还没连上对话的那一阵：会话列表里先报「正在启动」，先来的订阅记着，
+/// 认出来了交给它的 [`Talk`]。
+struct Pending {
+    program: Program,
+    /// kuaid 替人拿着的第一句话（见 [`Talk::hold`]）
+    first: Option<String>,
+    watchers: Vec<(u64, u64, Outbox)>,
+}
+
+impl Pending {
+    fn info(&self) -> Info {
+        Info {
+            agent: self.program,
+            status: Status::Starting,
+            queued: talk::held_queue(self.first.as_deref()),
+            ..Info::default()
+        }
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     plugins: Arc<Plugins>,
     talks: Mutex<HashMap<String, Entry>>,
+    /// 等着程序起来的（[`Native::expect`]）。和 `talks` 一起拿时先拿 `talks`
+    pending: Mutex<HashMap<String, Pending>>,
     /// 各终端里的程序运行过几次
     runs: Mutex<HashMap<String, u64>>,
     /// 休眠、归档的终端各翻到了哪（[`Native::page`]）
@@ -81,8 +107,14 @@ impl Native {
         let weak = Arc::downgrade(&self.0);
         terms.set_talks(Box::new(move |term| {
             let inner = weak.upgrade()?;
-            let talks = inner.talks.lock().unwrap_or_else(|e| e.into_inner());
-            talks.get(term)?.talk.brief()
+            let bound = {
+                let talks = inner.talks.lock().unwrap_or_else(|e| e.into_inner());
+                talks.get(term).and_then(|entry| entry.talk.brief())
+            };
+            bound.or_else(|| {
+                let pending = inner.pending.lock().unwrap_or_else(|e| e.into_inner());
+                pending.get(term).map(|entry| entry.info().brief())
+            })
         }));
         let (weak, terms) = (Arc::downgrade(&self.0), terms.clone());
         let spawned = std::thread::Builder::new()
@@ -101,37 +133,37 @@ impl Native {
         let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
         match talks.get(term) {
             Some(entry) => Ok(entry.talk.clone()),
+            None if self.expected(term) => anyhow::bail!(tr("程序正在启动。请稍后重试。")),
             None => Err(ApiError::not_found(tr("该终端没有关联的对话")).into()),
         }
     }
 
     /// `chat.watch`（编号是终端的）：先推整份，之后推改动；这次运行结束时流结束。
     pub fn watch(&self, conn: u64, request: u64, term: &str, out: &Outbox) -> Result<()> {
-        let talk = self.talk(term)?;
-        talk.watch(conn, request, out);
-        // 头一次有人看这个对话：问这家程序能选什么（要启动程序问，另起线程）
-        if talk.wants_caps() {
-            let caps = (self.0.caps.lock().unwrap_or_else(|e| e.into_inner())).clone();
-            let asked = std::thread::Builder::new()
-                .name("talk-caps".into())
-                .spawn(move || {
-                    #[cfg(debug_assertions)]
-                    if talk.fake() {
-                        return talk.set_caps(fake::caps());
-                    }
-                    match caps.map(|caps| caps(talk.program)) {
-                        Some(Ok(caps)) => talk.set_caps(caps),
-                        Some(Err(err)) => crate::daemon::log(&format!(
-                            "读不到 {} 能选的模型：{err:#}",
-                            talk.program.id
-                        )),
-                        None => {}
-                    }
-                });
-            if let Err(err) = asked {
-                crate::daemon::log(&format!("起不了问模型的线程：{err}"));
+        let found = {
+            let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
+            talks.get(term).map(|entry| entry.talk.clone())
+        };
+        let talk = match found {
+            Some(talk) => talk,
+            // 程序还在起：先推一份「正在启动」，认出来了接着推它的
+            None => {
+                let mut pending = self.0.pending.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(entry) = pending.get_mut(term) else {
+                    return Err(ApiError::not_found(tr("该终端没有关联的对话")).into());
+                };
+                let state = State {
+                    info: entry.info(),
+                    ..State::default()
+                };
+                let snapshot = Event::Snapshot(Box::new(state.snapshot()));
+                out.push(&talk::events_chunk(request, &[snapshot]), &[]);
+                entry.watchers.push((conn, request, out.clone()));
+                return Ok(());
             }
-        }
+        };
+        talk.watch(conn, request, out);
+        ask_caps(&self.0, talk);
         Ok(())
     }
 
@@ -140,11 +172,132 @@ impl Native {
         for entry in talks.values() {
             entry.talk.unwatch(conn, request);
         }
+        drop(talks);
+        let mut pending = self.0.pending.lock().unwrap_or_else(|e| e.into_inner());
+        for entry in pending.values_mut() {
+            (entry.watchers).retain(|(by, id, _)| {
+                !(*by == conn && request.is_none_or(|request| request == *id))
+            });
+        }
+    }
+
+    /// 有没有 agent 实现能起 `program` 的会话：「新建对话」开终端跑原生的程序。
+    pub fn launches(&self, program: &str) -> bool {
+        (self.0.plugins.pick(program, Group::Session, None)).is_some_and(|manifest| {
+            let os = fr_plugin::manifest::Os::here();
+            manifest.does(Group::Session, "launch", None, os) == fr_plugin::manifest::By::Plugin
+        })
+    }
+
+    /// 启动计划：在 `cwd` 里带着 `options`（模型、思考深度、模式）起 `program`，`resume` 是接着哪个对话。
+    pub fn plan(
+        &self,
+        program: &str,
+        cwd: &str,
+        options: std::collections::BTreeMap<String, serde_json::Value>,
+        resume: Option<Ref>,
+    ) -> Result<Plan> {
+        let plugin = self.session_plugin(program)?;
+        let method = match resume {
+            Some(_) => "resume",
+            None => "launch",
+        };
+        let ask = LaunchAsk {
+            ctx: Ctx {
+                user: User {
+                    root: talk::is_root(),
+                },
+                ..ctx_of(program, cwd)
+            },
+            purpose: "chat".into(),
+            options,
+            reference: resume,
+            ..LaunchAsk::default()
+        };
+        (plugin.call(method, &ask)).map_err(|err| anyhow::anyhow!(err.message))
+    }
+
+    /// 终端 `term` 是「新建对话」开的、正要起 `program`：认出来以前会话列表里先报「正在启动」。`first`：
+    /// kuaid 替人拿着的第一句话（等程序停在输入框上再交，交完调 [`Self::held_done`]）。
+    pub fn expect(&self, term: &str, program: Program, first: Option<String>) {
+        let entry = Pending {
+            program,
+            first,
+            watchers: Vec::new(),
+        };
+        let mut pending = self.0.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.insert(term.to_string(), entry);
+    }
+
+    fn expected(&self, term: &str) -> bool {
+        (self.0.pending.lock().unwrap_or_else(|e| e.into_inner())).contains_key(term)
+    }
+
+    /// 不等了（程序没起来、退出了、一直没连上对话）：还记着的订阅结束，列表里不再报。
+    pub fn unexpect(&self, term: &str) {
+        let gone = (self.0.pending.lock().unwrap_or_else(|e| e.into_inner())).remove(term);
+        let Some(entry) = gone else {
+            return;
+        };
+        let info = Info {
+            status: Status::Stopped,
+            ..entry.info()
+        };
+        for (_, request, out) in entry.watchers {
+            out.push(
+                &talk::events_chunk(request, &[Event::Info(Box::new(info.clone()))]),
+                &[],
+            );
+            let done = fr_core::protocol::Response {
+                id: request,
+                result: Some(serde_json::json!({})),
+                ..Default::default()
+            };
+            out.push(&done, &[]);
+        }
+    }
+
+    /// 拿着的第一句话交给程序了（`sent`）或者不交了。
+    pub fn held_done(&self, term: &str, sent: bool) {
+        if let Ok(talk) = self.talk(term) {
+            talk.held_done(sent);
+        }
+    }
+
+    /// 终端 `term` 连着的对话现在的状态；没连着是 None。
+    pub fn status(&self, term: &str) -> Option<Status> {
+        let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
+        (talks.get(term)?.talk.brief()).map(|brief| brief.status)
+    }
+
+    /// 终端 `term` 里的程序连上对话了。
+    pub fn bound(&self, term: &str) -> bool {
+        let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
+        (talks.get(term)).is_some_and(|entry| entry.talk.brief().is_some())
     }
 
     /// `chat.send`（编号是终端的）：把这句话交给终端里的程序。
     pub fn send(&self, term: &str, text: &str) -> Result<()> {
-        self.talk(term)?.send(text)
+        self.started(term)?.send(text)
+    }
+
+    /// 要往里发话的对话。「新建对话」刚开的、程序还在起（没认出来，界面还没出来）：等它，最多 [`START_WAIT`]。
+    fn started(&self, term: &str) -> Result<Arc<Talk>> {
+        let since = Instant::now();
+        loop {
+            let found = {
+                let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
+                talks.get(term).map(|entry| entry.talk.clone())
+            };
+            let starting = (found.as_ref())
+                .and_then(|talk| talk.brief())
+                .is_some_and(|brief| brief.status == Status::Starting);
+            if !(self.expected(term) || starting) || since.elapsed() >= START_WAIT {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        self.talk(term)
     }
 
     /// `chat.cancel`（编号是终端的）：打断正在干的这一轮。
@@ -429,6 +582,14 @@ fn scan(inner: &Arc<Inner>, terms: &Registry) {
             *run
         };
         let talk = Talk::new(&session, program, pid, argv, run, inner.plugins.clone());
+        // 「新建对话」开的：替人拿着的第一句话接着报
+        let first = {
+            let pending = inner.pending.lock().unwrap_or_else(|e| e.into_inner());
+            pending.get(&term).and_then(|entry| entry.first.clone())
+        };
+        if let Some(first) = first {
+            talk.hold(first);
+        }
         let worker = talk.clone();
         let spawned = std::thread::Builder::new()
             .name(format!("talk-{term}"))
@@ -439,6 +600,44 @@ fn scan(inner: &Arc<Inner>, terms: &Registry) {
             }
             Err(err) => crate::daemon::log(&format!("起不了终端 {term} 的线程：{err}")),
         }
+    }
+    // 「新建对话」开的：认出来了，先来的订阅交给它；连上对话了不用再垫着
+    let mut pending = inner.pending.lock().unwrap_or_else(|e| e.into_inner());
+    pending.retain(|term, entry| {
+        let Some(found) = talks.get(term) else {
+            return true;
+        };
+        for (conn, request, out) in entry.watchers.drain(..) {
+            found.talk.watch(conn, request, &out);
+            ask_caps(inner, found.talk.clone());
+        }
+        found.talk.brief().is_none()
+    });
+}
+
+/// 头一次有人看这个对话：问这家程序能选什么（要启动程序问，另起线程）。
+fn ask_caps(inner: &Inner, talk: Arc<Talk>) {
+    if !talk.wants_caps() {
+        return;
+    }
+    let caps = (inner.caps.lock().unwrap_or_else(|e| e.into_inner())).clone();
+    let asked = std::thread::Builder::new()
+        .name("talk-caps".into())
+        .spawn(move || {
+            #[cfg(debug_assertions)]
+            if talk.fake() {
+                return talk.set_caps(fake::caps());
+            }
+            match caps.map(|caps| caps(talk.program)) {
+                Some(Ok(caps)) => talk.set_caps(caps),
+                Some(Err(err)) => {
+                    crate::daemon::log(&format!("读不到 {} 能选的模型：{err:#}", talk.program.id))
+                }
+                None => {}
+            }
+        });
+    if let Err(err) = asked {
+        crate::daemon::log(&format!("起不了问模型的线程：{err}"));
     }
 }
 

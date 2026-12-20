@@ -150,6 +150,8 @@ pub struct Row {
     pub agent: Option<fr_core::agent::Brief>,
     /// 终端里的 AI 程序连着对话（kuaid 认出来的）：能切换成对话来看
     pub talk: bool,
+    /// 从「新建对话」开的：先显示对话（没切过时），别的照设置
+    pub chat_first: bool,
     /// 在等人确认、回答：对话会话在等，终端里的程序的钩子报着等确认
     pub asking: bool,
     /// AI 最后一段文字回复的头一行（kuaid 报的，提醒的正文用）；认不出是空的
@@ -1307,6 +1309,7 @@ impl TermBoard {
             task,
             agent: listed.info.agent.clone(),
             talk: listed.info.talk.is_some(),
+            chat_first: (listed.info.start.as_ref()).is_some_and(|start| start.chat),
             // 对话会话在等，终端里的程序的钩子报着等确认
             asking: (listed.info.agent.as_ref())
                 .is_some_and(|brief| brief.status == fr_core::agent::Status::Waiting)
@@ -1699,6 +1702,7 @@ pub mod testing {
             ssh: None,
             agent: None,
             talk: false,
+            chat_first: false,
             asking: false,
             reply: String::new(),
             hook: None,

@@ -70,6 +70,8 @@ pub struct SessionRow {
     pub chat: bool,
     /// 终端里的 AI 程序连着对话：能切换成对话来看、在对话里发话（休眠的、主机没连着的不算）
     pub talk: bool,
+    /// 从「新建对话」开的：先显示对话（没切过时），别的照设置
+    pub chat_first: bool,
     pub tool: Tool,
     /// 前面画的图标（同电脑版 `term_icon`）：预设的图标、程序的标志的名字（[`program_icon`]）；空的照
     /// `tool` 画（AI 程序、命令、shell）
@@ -786,6 +788,7 @@ impl Board {
                 && info.talk.is_some()
                 && info.slept.is_none()
                 && online,
+            chat_first: info.start.as_ref().is_some_and(|start| start.chat),
             tool: tool_of(info, kind),
             icon: self.icon_of(info, kind),
             title: shown(info),

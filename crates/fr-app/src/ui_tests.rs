@@ -1179,6 +1179,92 @@ async fn 终端里的_claude_code_切换成对话_在对话里发话_再切回�
 }
 
 #[gpui_kit::test]
+async fn 新建对话开的是终端里的_claude_code_先显示对话_能切到终端(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "born");
+    let (command, config) = fake_claude(&ui);
+    let mut settings = Ui::settings();
+    settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
+
+    // 主机上新建对话（`chat.open`）：选了模型、模式，带着第一句话。回的是终端的编号
+    let cwd = repo.to_string_lossy().into_owned();
+    let open = serde_json::json!({
+        "agent": "claude",
+        "command": command,
+        "key": fr_core::task::term_key(&cwd, 1),
+        "cwd": cwd,
+        "model": "sonnet",
+        "mode": "plan",
+        "text": "kuai-born-test",
+    });
+    let opened = ui.kuai(&["api", "chat.open", &open.to_string()]);
+    let opened: serde_json::Value = serde_json::from_str(&opened).unwrap();
+    let id = opened["id"].as_str().unwrap().to_string();
+    assert!(id.starts_with('t'), "{opened}");
+    let (listed, item) = first_terminal(&ui, handle, cx).await;
+    assert_eq!(listed, id);
+    assert_eq!(item["start"]["chat"], true, "{item}");
+    let started = item["start"]["command"].as_str().unwrap_or_default();
+    assert!(
+        started.ends_with("--permission-mode plan --model sonnet"),
+        "{started}"
+    );
+
+    // 会话页显示它：设置是先显示终端，这一个是「新建对话」开的，显示对话
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.open_sessions(window, cx))
+    });
+    cx.wait_for(handle, WAIT, |_, cx| {
+        ws.read(cx).shown_term_id(cx).as_deref() == Some(id.as_str())
+    })
+    .await;
+    cx.wait_for(handle, WAIT, |_, cx| ws.read(cx).chat_shown(cx))
+        .await;
+    // 第一句话交给了程序，照选的模型答了
+    wait(cx, "假 Claude Code 收到第一句话", |_| {
+        fake_recorded(&config, "收到：kuai-born-test")
+    })
+    .await;
+    assert!(fake_recorded(&config, "claude-fake-sonnet"));
+
+    // 在对话里再发一句
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "hub-talk"))
+        .await;
+    in_window(cx, handle, |window, cx| {
+        window.click("hub-talk", cx);
+    });
+    cx.wait_for(handle, WAIT, |_, cx| !ws.read(cx).chat_shown(cx))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("hub-talk", cx));
+    cx.wait_for(handle, WAIT, |_, cx| ws.read(cx).chat_shown(cx))
+        .await;
+    in_window(cx, handle, |window, cx| {
+        window.input("kuai-born-more", cx);
+        window.press("enter", cx);
+    });
+    wait(cx, "假 Claude Code 收到对话里发的话", |_| {
+        fake_recorded(&config, "收到：kuai-born-more")
+    })
+    .await;
+
+    // 切到终端：同一个会话，画面上是程序自己的界面
+    in_window(cx, handle, |window, cx| window.click("hub-talk", cx));
+    cx.wait_for(handle, WAIT, |_, cx| !ws.read(cx).chat_shown(cx))
+        .await;
+    let screen = ui.kuai(&["session", "capture", &id, "-n", "50"]);
+    assert!(
+        screen.contains("kuai-born-test") && screen.contains("plan mode on"),
+        "{screen}"
+    );
+    ui.kuai(&["session", "close", &id, "-y"]);
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
 async fn 结束仓库里最后一个会话_右边换到别处的会话_都结束了回到空页(
     cx: &mut TestAppContext,
 ) {

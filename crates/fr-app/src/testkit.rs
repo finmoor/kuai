@@ -95,9 +95,14 @@ impl Ui {
 
     /// 测试里在终端打字之前调（在 [`Self::workspace`] 之前，常驻进程带着它启动）：Linux 上 bash 等
     /// 把输入历史记在 `~` 下，`HOME` 换到测试目录。Windows 上 PowerShell 的历史隔不开（PSReadLine
-    /// 经系统接口取路径，不看环境变量），打字的测试用命令提示符（设置的 `terminal_shell`）。
+    /// 经系统接口取路径，不看环境变量），打字的测试用命令提示符：界面开的终端照设置的
+    /// `terminal_shell`，常驻进程自己开的（`kuai session new`、新建对话）照 `FR_TEST_SHELL`。
     pub fn isolate_shell(&mut self) {
         if cfg!(windows) {
+            let cmd = std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into());
+            (self.restore).push(("FR_TEST_SHELL", std::env::var_os("FR_TEST_SHELL")));
+            // SAFETY: 同 `Ui::new`
+            unsafe { std::env::set_var("FR_TEST_SHELL", cmd) };
             return;
         }
         let home = self.dir.join("shell-home");
