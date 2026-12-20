@@ -303,14 +303,11 @@ pub enum ChatRow {
         text: String,
         warn: bool,
     },
-    /// 出错：`title` 是原因（空的是没归类，照原话 `text` 显示），原话写在下面一行；能处理的给按钮：
-    /// `retry` 重新发送这一轮的话，`compact` 压缩对话
+    /// 出错：`title` 是原因（空的是没归类，照原话 `text` 显示），原话写在下面一行
     Error {
         key: String,
         text: String,
         title: String,
-        retry: bool,
-        compact: bool,
     },
     /// 用量到上限：`head` 是哪一项（「已达到 5 小时用量上限」）；`resume` 是什么时候自动继续（后面
     /// 「取消」），没有的写 `resets` 什么时候重置，都没有的写重置时间未知（1970 年以来的秒数）
@@ -320,11 +317,10 @@ pub enum ChatRow {
         resets: Option<u64>,
         resume: Option<u64>,
     },
-    /// 排着队的话；`withdraw`：还没交给程序，能撤回
+    /// 排着队的话
     Queued {
         key: String,
         text: String,
-        withdraw: bool,
     },
     /// 刚发出去、还没到的话
     Pending {
@@ -371,8 +367,6 @@ pub struct Activity {
     pub text: String,
     /// 后面带「停止」
     pub stop: bool,
-    /// 后面带「强制结束」
-    pub kill: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -509,14 +503,6 @@ pub enum ChatChange {
     Effort { level: String },
     Tier { id: String },
     Mode { id: String },
-}
-
-/// 撤回的一句（放回输入框）。
-#[derive(Debug, Clone, serde::Serialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct Unqueued {
-    pub text: String,
-    pub images: Vec<ImageInput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -678,10 +664,6 @@ pub struct ChatState {
     pub older: bool,
     /// 看的是归档
     pub archived: bool,
-    /// 主机能撤回排着的话（能力 `chat_unqueue`）
-    pub can_unqueue: bool,
-    /// 主机能强制结束、压缩、重新发送（能力 `chat_recover`）
-    pub can_recover: bool,
     /// 回复里的路径
     pub links: Links,
 }
@@ -695,8 +677,6 @@ impl ChatState {
             pending: None,
             older: false,
             archived: false,
-            can_unqueue: true,
-            can_recover: true,
             links: Links::default(),
         }
     }
@@ -906,7 +886,6 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
     if state.archived {
         return rows;
     }
-    let unqueue = state.can_unqueue;
     for queued in &chat.info.queued {
         let text = match queued.images {
             0 => queued.text.clone(),
@@ -919,7 +898,6 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
         rows.push(ChatRow::Queued {
             key: queued.id.clone(),
             text,
-            withdraw: unqueue && !queued.sent,
         });
     }
     if let Some((text, _)) = &state.pending {
@@ -972,10 +950,6 @@ fn plain_row(state: &ChatState, at: usize, linker: &Linker) -> Option<ChatRow> {
                 .filter(|_| !state.archived && resume_item(items) == Some(at)),
         }),
         Body::Error { text, .. } => {
-            let said_since =
-                (items[at + 1..].iter()).any(|item| matches!(item.body, Body::User { .. }));
-            let can = !state.archived && !said_since && !live(state) && state.can_recover;
-            let remedy = can.then(|| view::remedy(&item.body, info.agent)).flatten();
             let title = view::error_title(&item.body, info.agent, info.label()).unwrap_or_default();
             // 写了原因的，原话只留状态码和说明
             let text = match title.is_empty() {
@@ -986,8 +960,6 @@ fn plain_row(state: &ChatState, at: usize, linker: &Linker) -> Option<ChatRow> {
                 key: item.id.clone(),
                 text,
                 title,
-                retry: remedy == Some(view::Remedy::Retry),
-                compact: remedy == Some(view::Remedy::Compact),
             })
         }
         Body::Assistant { text } => Some(ChatRow::Answer {
@@ -1448,29 +1420,17 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
                 time = fr_core::task_text::duration(waited)
             ),
             stop: false,
-            kill: false,
         });
     }
     if !live(state) {
         return None;
     }
     let info = &chat.info;
-    let can_kill = state.can_recover;
-    // 点了停止十秒还没停下、好一会儿没有任何输出：可以强制结束
-    if info.stuck {
-        return Some(Activity {
-            kind: ActivityKind::Alert,
-            text: tr("停止未生效").to_string(),
-            stop: false,
-            kill: can_kill,
-        });
-    }
     if info.stopping.is_some() {
         return Some(Activity {
             kind: ActivityKind::Busy,
             text: tr("正在停止…").to_string(),
             stop: false,
-            kill: false,
         });
     }
     if let Some(ask) = chat.asks.first() {
@@ -1491,15 +1451,6 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
             kind,
             text,
             stop: false,
-            kill: false,
-        });
-    }
-    if let Some(since) = info.silent {
-        return Some(Activity {
-            kind: ActivityKind::Alert,
-            text: view::silent_line(since, host_now),
-            stop: true,
-            kill: can_kill,
         });
     }
     let starting = info.status == Status::Starting;
@@ -1521,7 +1472,6 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
         kind: ActivityKind::Busy,
         text,
         stop: !starting,
-        kill: false,
     })
 }
 

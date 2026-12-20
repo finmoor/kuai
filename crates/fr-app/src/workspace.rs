@@ -2318,7 +2318,8 @@ impl Workspace {
             return;
         };
         log::info!("批注填入会话：{}（{} 条）", id.term, notes.len());
-        if row.agent.is_some() {
+        // 显示成对话的：填进对话的输入框；别的贴进终端
+        if self.overview.read(cx).shows_talk(&row, cx) {
             fr_chat::chat::fill(id, text, entry.clone(), notes.to_vec(), window, cx);
             self.go_to_terminal(&row, window, cx);
             return;
@@ -2514,10 +2515,10 @@ impl Workspace {
             what = what.clone(),
             repo = repo.clone()
         );
-        // 第二行：要确认的写要做什么（对话会话知道），有新回复的写 AI 最后一段回复，认不出回复的终端写
+        // 第二行：要确认的写要做什么（连着对话的知道），有新回复的写 AI 最后一段回复，认不出回复的终端写
         // 静默了多久
-        let doing = (row.agent.as_ref())
-            .and_then(|agent| agent.ask.as_ref())
+        let doing = (row.talk.as_ref())
+            .and_then(|talk| talk.ask.as_ref())
             .and_then(|asked| {
                 let items: Vec<_> = asked.item.iter().cloned().collect();
                 let ctx = fr_core::agent_view::Ctx {
@@ -2530,7 +2531,7 @@ impl Workspace {
         let detail = match (row.needs(), doing, row.reply.trim()) {
             (true, doing, _) => doing.unwrap_or_default(),
             (false, _, reply) if !reply.is_empty() => reply.to_string(),
-            (false, ..) if row.agent.is_none() && row.hook.is_none() => {
+            (false, ..) if row.talk.is_none() && row.hook.is_none() => {
                 tf!("静默超过 {span}", span = fr_term::term_board::span(wait))
             }
             _ => String::new(),

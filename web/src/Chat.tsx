@@ -10,7 +10,7 @@ import type {
   ChoiceView,
 } from "./chat-types";
 import { Diff, Markdown, Row, type RowActions } from "./ChatRows";
-import { AttachStrip, dropDraft, fromImages, prepare, toDrafts, Zoom, type Draft } from "./attach";
+import { AttachStrip, dropDraft, prepare, toDrafts, Zoom, type Draft } from "./attach";
 import { Chat } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -22,14 +22,12 @@ import { chatAttach } from "./sessionMenu";
 import { TokenMenuView, useTokenMenu } from "./tokenMenu";
 import { canHandOff, handoffMenu } from "./Head";
 import { resetLabel } from "./Shell";
-import { call, can, connection, core, generation, go, handshake } from "./state";
+import { call, connection, core, generation, go, handshake } from "./state";
 import { attempt, clock, confirm, fail, menu, Popup, reason } from "./ui";
 
 /** `root`：会话开在的仓库、目录，回复里的相对路径从这里、从工作目录算。 */
 export type ChatSource =
   | { kind: "live"; id: string; cwd: string; root?: string }
-  /** 归档：`id` 是原来的会话编号 */
-  | { kind: "archive"; id: string; cwd: string; root?: string }
   /** 休眠的、归档的（`archive:` 加编号）终端里程序自己存的对话（`term.transcript`）：盖在存下的画面上，
    * 读到了才画。`agent` 是 `transcript_agent` 给的程序 */
   | { kind: "transcript"; id: string; agent: string; cwd: string; root?: string }
@@ -42,7 +40,6 @@ function useChat(source: ChatSource) {
   const chat = useMemo(() => {
     const cwd = source.kind === "run" ? "" : source.cwd;
     const made = new Chat(cwd);
-    made.set_caps(can("chat_unqueue"), can("chat_recover"));
     made.set_links(source.kind === "run" ? "" : (source.root ?? ""), handshake()?.home ?? "");
     made.set_archived(source.kind !== "live");
     return made;
@@ -213,29 +210,7 @@ export function ChatPane(props: { source: ChatSource }) {
       if (!next.delete(key)) next.add(key);
       setOpen(next);
     },
-    retry: (item) => void attempt(() => call("chat.retry", { id, item })),
-    compact: () => void attempt(() => call("chat.compact", { id })),
     cancelResume: () => void attempt(() => call("chat.set", { id, cancel_resume: true })),
-    unqueue: (queued) => {
-      void call<{ text: string; images?: { mime: string; data: string; name?: string }[] }>("chat.unqueue", {
-        id,
-        queued,
-      }).then(
-        (back) =>
-          setDraft({
-            text: back.text,
-            images: fromImages(
-              (back.images ?? []).map((image) => ({
-                mime: image.mime,
-                data: image.data,
-                name: image.name ?? "",
-                url: `data:${image.mime};base64,${image.data}`,
-              })),
-            ),
-          }),
-        (err) => fail(tf("撤回失败：{err}", { err: reason(err) })),
-      );
-    },
   };
 
   const ask = live ? (info.asks[0] ?? null) : null;
@@ -306,11 +281,6 @@ export function ChatPane(props: { source: ChatSource }) {
               {info.activity.stop && (
                 <button class="lk" onClick={() => void attempt(() => call("chat.cancel", { id }))}>
                   {t("停止")}
-                </button>
-              )}
-              {info.activity.kill && (
-                <button class="lk dgr" onClick={() => void attempt(() => call("chat.kill", { id }))}>
-                  {t("强制结束")}
                 </button>
               )}
             </div>

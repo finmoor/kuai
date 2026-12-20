@@ -38,7 +38,6 @@ interface Preset {
   name: string;
   command: string;
   resume?: string;
-  acp?: string;
   icon: string;
   hue?: number | null;
   shown?: boolean;
@@ -57,8 +56,6 @@ interface FormView {
   home_kind: string;
   home_text: string;
   resume_placeholder: string;
-  show_acp: boolean;
-  acp_placeholder: string;
   auto_icon: string;
   icons: IconView[];
   programs: { id: string; name: string; icon?: IconView }[];
@@ -587,13 +584,6 @@ function PresetForm(props: { draft: Preset; onClose: () => void }) {
             <span class="pfl">{t("继续上次的对话（可选）")}</span>
             <input class="field" placeholder={view.resume_placeholder} value={draft.resume ?? ""} onInput={(event) => set({ resume: event.currentTarget.value })} />
           </label>
-          {view.show_acp && (
-            <label class="pf">
-              <span class="pfl">{t("ACP 命令（可选）")}</span>
-              <input class="field" placeholder={view.acp_placeholder} value={draft.acp ?? ""} onInput={(event) => set({ acp: event.currentTarget.value })} />
-              <small>{t("以对话会话打开时运行。")}</small>
-            </label>
-          )}
           <div class="pf pf2">
             <span class="pfl">{t("图标和颜色")}</span>
             <div class="picons">

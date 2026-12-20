@@ -13,7 +13,6 @@ pub fn examples() -> Vec<Preset> {
         name: name.to_string(),
         command: command.to_string(),
         resume: String::new(),
-        acp: String::new(),
         icon: Program::CLAUDE.spec().logo.unwrap_or_default().to_string(),
         hue: None,
         shown: false,

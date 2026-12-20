@@ -336,20 +336,12 @@ function ArchiveView(props: { id: string }) {
           {t("删除")}
         </button>
         {row.resume && (
-          <button
-            class="btn bsm pri"
-            title={row.chat ? t("恢复会话") : t("在原目录新建会话并继续对话")}
-            onClick={() => void resume(row)}
-          >
+          <button class="btn bsm pri" title={t("在原目录新建会话并继续对话")} onClick={() => void resume(row)}>
             {t("继续对话")}
           </button>
         )}
       </div>
-      {row.chat ? (
-        <ChatPane key={row.id} source={{ kind: "archive", id: row.term, cwd: row.cwd, root }} />
-      ) : (
-        <ArchiveScreen key={row.id} row={row} root={root} />
-      )}
+      <ArchiveScreen key={row.id} row={row} root={root} />
     </>
   );
 }

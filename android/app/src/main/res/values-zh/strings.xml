@@ -80,8 +80,6 @@
     <string name="stop">停止</string>
     <string name="resume_at">%1$s 自动继续</string>
     <string name="cancel">取消</string>
-    <string name="force_quit">强制结束</string>
-    <string name="compact_chat">压缩对话</string>
     <string name="limit_resume">%1$s · %2$s 自动继续</string>
     <string name="limit_resets">%1$s · %2$s 重置</string>
     <string name="limit_unknown">%1$s · 重置时间未知，不自动继续</string>
@@ -316,7 +314,6 @@
     <string name="busy_hint">下一次请求起生效</string>
     <string name="mode">模式</string>
     <string name="speed">速度</string>
-    <string name="withdraw">撤回</string>
     <string name="show_older">显示更早的对话</string>
     <string name="display_section">显示</string>
     <string name="appearance">外观</string>

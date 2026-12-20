@@ -77,10 +77,11 @@ impl TermOverview {
             state = fr_term::term_look::state_text(row)
         )];
         // 休眠的终端（恢复中、没接上的也算）程序没在跑：不写在跑的程序、静默的说明，写休眠的那句
-        let slept = (row.slept.as_ref()).filter(|_| row.online && row.agent.is_none());
-        let programs = row.programs.as_ref().filter(|names| {
-            slept.is_none() && row.agent.is_none() && row.alive && row.online && !names.is_empty()
-        });
+        let slept = (row.slept.as_ref()).filter(|_| row.online);
+        let programs = row
+            .programs
+            .as_ref()
+            .filter(|names| slept.is_none() && row.alive && row.online && !names.is_empty());
         if let Some(names) = programs {
             // 不知道名字的是空串（PowerShell 自己执行的命令、看不到别的用户的进程）
             let names: Vec<&str> = names
@@ -491,16 +492,13 @@ impl TermOverview {
                 this.click_term(for_click.clone(), false, window, cx);
             }))
             .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
-            // 对话会话不能并排：没有勾选框
-            .when(row.agent.is_none(), |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .left(px(11.))
-                        .top(px((ROW_HEIGHT - 14.) / 2.))
-                        .child(self.pick_box(index, &slot, cx)),
-                )
-            })
+            .child(
+                div()
+                    .absolute()
+                    .left(px(11.))
+                    .top(px((ROW_HEIGHT - 14.) / 2.))
+                    .child(self.pick_box(index, &slot, cx)),
+            )
             .child(line)
             .child(Self::row_actions().child(pin).child(end))
             .children(self.aim_line(Spot::Row, &slot, cx))

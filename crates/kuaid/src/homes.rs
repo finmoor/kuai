@@ -440,7 +440,7 @@ fn script_program(text: &str) -> Option<Program> {
             let word = (word.strip_prefix("%~dp0"))
                 .or_else(|| word.strip_prefix("$PSScriptRoot"))
                 .unwrap_or(word);
-            Program::by_bin(word).filter(|program| *program != Program::ACP)
+            Program::by_bin(word).filter(|program| *program != Program::OTHER)
         })
 }
 

@@ -533,33 +533,6 @@ pub fn error_title(body: &Body, agent: Program, program: &str) -> Option<String>
     })
 }
 
-/// 出错那一条能做的（按钮）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Remedy {
-    /// 重新发送这一轮的话（`chat.retry`）
-    Retry,
-    /// 压缩对话（`chat.compact`）
-    Compact,
-}
-
-/// 出错那一条给什么按钮：请求失败、执行失败的重试，上下文满了的压缩（程序能压缩的才给）。
-pub fn remedy(body: &Body, agent: Program) -> Option<Remedy> {
-    let Body::Error { fail, .. } = body else {
-        return None;
-    };
-    match fail {
-        fail if fail.transient() => Some(Remedy::Retry),
-        Fail::Execution => Some(Remedy::Retry),
-        Fail::ContextFull if can_compact(agent) => Some(Remedy::Compact),
-        _ => None,
-    }
-}
-
-/// 程序能不能由 Kuai 叫它压缩对话（ACP 没有通用的压缩命令）。
-pub fn can_compact(agent: Program) -> bool {
-    agent.driver().is_some_and(crate::program::Driver::compacts)
-}
-
 /// 到了哪一项用量上限：「已达到 5 小时用量上限」。`limit` 是 [`crate::agent::Limit::name`] 的编号。
 pub fn limit_reached(limit: &str) -> &'static str {
     match limit {
@@ -1625,7 +1598,7 @@ mod tests {
         assert_eq!(fold_label(End::Failed(12_000), 0), "失败 · 12 秒");
         assert_eq!(fold_label(End::Failed(40), 0), "失败");
         assert_eq!(
-            error_title(&failure(Fail::Auth, 0), Program::ACP, "Qwen Code").as_deref(),
+            error_title(&failure(Fail::Auth, 0), Program::OTHER, "Qwen Code").as_deref(),
             Some("Qwen Code 登录已失效，请重新登录。")
         );
         let compaction = Body::failure(
@@ -1638,16 +1611,6 @@ mod tests {
         );
         // 认不出的照原话，不另写一行
         assert_eq!(title(&Body::error("boom")), None);
-        assert_eq!(
-            remedy(&failure(Fail::Network, 3), Program::CODEX),
-            Some(Remedy::Retry)
-        );
-        assert_eq!(
-            remedy(&failure(Fail::ContextFull, 0), Program::OPENCODE),
-            Some(Remedy::Compact)
-        );
-        assert_eq!(remedy(&failure(Fail::ContextFull, 0), Program::AGY), None);
-        assert_eq!(remedy(&failure(Fail::Auth, 0), Program::CLAUDE), None);
     }
 
     #[test]

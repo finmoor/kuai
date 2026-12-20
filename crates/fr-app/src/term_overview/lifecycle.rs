@@ -141,10 +141,6 @@ impl TermOverview {
 
     /// 结束一个终端里的程序，重新开一个，并显示它。里面还在输出的先问。
     pub(super) fn restart(&mut self, slot: &TermSlot, window: &mut Window, cx: &mut Context<Self>) {
-        // 对话会话没有终端可重启
-        if self.find(slot, cx).is_some_and(|row| row.agent.is_some()) {
-            return;
-        }
         self.ask_first(slot, true, window, cx);
     }
 
@@ -157,18 +153,13 @@ impl TermOverview {
     ) -> Option<terminal::Closing> {
         let conn = self.board.read(cx).conn(&row.id.machine)?;
         let name = if row.named { row.label.as_ref() } else { "" };
-        let closing = match (archive, row.agent.is_some()) {
-            // 对话会话：kuaid 留下它的记录，恢复时接着用
-            (true, true) => {
-                let call = conn.agent_close(&row.id.term, name);
-                futures::FutureExt::boxed(async move { call.await.map(|_| ()) })
-            }
+        let closing = match archive {
             // 起过的名字一起存下；没起过的由 kuaid 记程序的标题
-            (true, false) => {
+            true => {
                 let call = conn.term_archive(&row.id.term, name);
                 futures::FutureExt::boxed(async move { call.await.map(|_| ()) })
             }
-            (false, _) => conn.term_close(&row.id.term),
+            false => conn.term_close(&row.id.term),
         };
         self.ending.push(row.id.clone());
         Some(closing)

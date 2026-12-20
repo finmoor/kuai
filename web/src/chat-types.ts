@@ -83,16 +83,15 @@ export type ChatRow =
   | { kind: "copy"; key: string; text: string }
   | { kind: "changes"; key: string; files: FileView[] }
   | { kind: "notice"; key: string; text: string; warn: boolean }
-  | { kind: "error"; key: string; text: string; title: string; retry: boolean; compact: boolean }
+  | { kind: "error"; key: string; text: string; title: string }
   | { kind: "limit"; key: string; head: string; resets: number | null; resume: number | null }
-  | { kind: "queued"; key: string; text: string; withdraw: boolean }
+  | { kind: "queued"; key: string; text: string }
   | { kind: "pending"; key: string; text: string };
 
 export interface Activity {
   kind: "busy" | "waiting" | "answer" | "plan" | "proxy" | "alert";
   text: string;
   stop: boolean;
-  kill: boolean;
 }
 
 export interface ModeView {

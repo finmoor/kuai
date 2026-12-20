@@ -9,6 +9,7 @@ import { changes, gitUrl, repoPath, selected, type FileView, type LineView } fro
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { call, go, groups, type SessionRow } from "./state";
+import { showsTalk } from "./termPrefs";
 import { fail, Popup, reason } from "./ui";
 
 export interface Note {
@@ -247,7 +248,7 @@ export function NotesChip(props: { path: string }) {
   if (list.length === 0) return null;
   const sessions = sessionsOf(props.path);
   const chosen =
-    (target && sessions.some((row) => row.id === target) ? target : null) ?? (sessions.find((row) => row.chat) ?? sessions[0])?.id ?? null;
+    (target && sessions.some((row) => row.id === target) ? target : null) ?? (sessions.find((row) => row.talk) ?? sessions[0])?.id ?? null;
   const message = notes_message(JSON.stringify(list.map((note) => ({ ...note, removed: !!note.removed }))));
   const open = (note: Note) => {
     const area = areaOf(note.path);
@@ -263,7 +264,8 @@ export function NotesChip(props: { path: string }) {
       return;
     }
     const ids = list.map((note) => note.id);
-    if (row.chat) {
+    // 显示成对话的：填进对话的输入框；别的贴进终端
+    if (row.talk && showsTalk(row)) {
       chatFill.value = { id: row.id, text: message, repo: props.path, ids };
       go(`/s/${encodeURIComponent(row.id)}`);
       return;
@@ -324,9 +326,9 @@ export function NotesChip(props: { path: string }) {
             <div class="nt-cap">{t("发给")}</div>
             {sessions.map((row) => (
               <button key={row.id} class={`nt-target ${row.id === chosen ? "on" : ""}`} onClick={() => setTarget(row.id)}>
-                <Icon name={row.chat ? "chat" : "term"} />
+                <Icon name={row.talk ? "chat" : "term"} />
                 <span class="nm">{row.title}</span>
-                <span class="mu">{row.chat ? t("对话") : t("终端")}</span>
+                <span class="mu">{row.talk ? t("对话") : t("终端")}</span>
               </button>
             ))}
             {sessions.length === 0 && <div class="nt-none">{t("没有可填入的会话")}</div>}

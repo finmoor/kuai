@@ -13,14 +13,11 @@ use std::time::{Duration, Instant};
 
 use fr_channel::{Channel, Connection};
 use fr_core::agent::{self, Answer, Event, HistoryAsk, Item, NewImage, Set, Status};
-use fr_core::i18n::tr;
 use fr_core::program::Program;
-use fr_core::protocol::{CAP_CHAT_RECOVER, CAP_CHAT_UNQUEUE};
 use fr_core::tf;
 pub use fr_front::chat::*;
 use futures::StreamExt as _;
 
-use crate::app::CoreError;
 use crate::board::now_ms;
 use crate::ssh::runtime;
 use crate::term::TermPhase;
@@ -142,12 +139,7 @@ impl Shared {
             id: id.to_string(),
             listener,
             state: Mutex::new(Open {
-                // 没连上时不能撤回、不能重试（连上时按主机的能力定，见 [`Shared::attach`]）
-                core: ChatState {
-                    can_unqueue: false,
-                    can_recover: false,
-                    ..ChatState::new(cwd)
-                },
+                core: ChatState::new(cwd),
                 conn: None,
                 pump: None,
                 ticker: None,
@@ -242,8 +234,6 @@ impl Shared {
             if let Some(pump) = state.pump.take() {
                 pump.abort();
             }
-            state.core.can_unqueue = conn.can(CAP_CHAT_UNQUEUE);
-            state.core.can_recover = conn.can(CAP_CHAT_RECOVER);
             state.core.links.home = conn.hello.home.clone();
             state.conn = Some(conn.clone());
             state.attached += 1;
@@ -554,27 +544,6 @@ impl ChatHandle {
         }
     }
 
-    /// 强制结束程序（未响应、停止未生效时）：这一轮按停下收尾，下一条消息接着这个对话。
-    pub fn kill(&self) {
-        if let Some(conn) = self.shared.conn() {
-            self.shared.call(conn.agent_kill(&self.shared.id));
-        }
-    }
-
-    /// 压缩对话（上下文满了时的按钮）。
-    pub fn compact(&self) {
-        if let Some(conn) = self.shared.conn() {
-            self.shared.call(conn.agent_compact(&self.shared.id));
-        }
-    }
-
-    /// 把出错的那一轮说的话再发一遍（`item` 是出错的那一条的 `key`）。
-    pub fn retry(&self, item: String) {
-        if let Some(conn) = self.shared.conn() {
-            self.shared.call(conn.agent_retry(&self.shared.id, &item));
-        }
-    }
-
     /// 取消到点自动继续。
     pub fn cancel_resume(&self) {
         if let Some(conn) = self.shared.conn() {
@@ -619,25 +588,6 @@ impl ChatHandle {
             call.await
                 .map_err(|err| anyhow::anyhow!(tf!("更换失败：{err}", err = format!("{err:#}"))))
         });
-    }
-
-    /// 撤回还排着的一句，返回它（放回输入框）。要等主机回话，在 IO 线程上调。
-    pub fn unqueue(&self, queued: String) -> Result<Unqueued, CoreError> {
-        let conn = self.shared.conn().ok_or_else(|| CoreError::Failed {
-            reason: tr("主机未连接").to_string(),
-        })?;
-        let (text, images) = runtime().block_on(conn.chat_unqueue(&self.shared.id, &queued))?;
-        let images = images
-            .into_iter()
-            .filter_map(|image| {
-                Some(ImageInput {
-                    data: fr_core::b64::decode(&image.data)?,
-                    mime: image.mime,
-                    name: image.name,
-                })
-            })
-            .collect();
-        Ok(Unqueued { text, images })
     }
 
     /// 读更早的一段对话，接在前面（[`ChatInfo::older`] 时才有）。没读到告诉界面。

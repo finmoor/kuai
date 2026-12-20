@@ -37,12 +37,6 @@ pub const COMPACT: &str = "compact";
 /// 同 [`COMPACT`]：保留全部，直接继续。
 pub const KEEP: &str = "keep";
 
-/// 这个编号是不是对话会话的。
-pub fn is_agent_id(id: &str) -> bool {
-    id.strip_prefix(ID_PREFIX)
-        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric()))
-}
-
 /// 会话现在在干什么。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1743,14 +1737,6 @@ mod tests {
         let hunk = replace_hunk("x", "x\ny");
         assert_eq!(hunk.lines, [" x", "+y"]);
         assert_eq!(whole_file("p\nq")[0].lines, ["+p", "+q"]);
-    }
-
-    #[test]
-    fn 编号() {
-        assert!(is_agent_id("a1f"));
-        assert!(!is_agent_id("a"));
-        assert!(!is_agent_id("t3"));
-        assert!(!is_agent_id("a1/../x"));
     }
 
     #[test]

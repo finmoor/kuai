@@ -3,12 +3,12 @@
 //! 放最后；可搜索；一行是程序图标、名称、最后一句话、归档原因、结束时间，悬停出「继续对话」「删除」。
 //! 左栏只列有会话的仓库，归档不再挂在各自仓库下面。
 //!
-//! 点一条右边显示存下的画面，对话会话显示它的对话（只读），顶栏「已归档 / 仓库 / 名称」，点「已归档」、
-//! 标题栏的后退、Esc 回到归档页；「继续」接着对话（终端在原目录新开会话，对话会话照原样恢复），会话
-//! 回到左栏它的仓库下；「删除」不留。仓库行右键「查看归档」到归档页、露出它那一组。
+//! 点一条右边显示存下的画面，读得出程序的对话的盖上对话（只读），顶栏「已归档 / 仓库 / 名称」，点
+//! 「已归档」、标题栏的后退、Esc 回到归档页；「继续」在原目录新开会话接着对话，会话回到左栏它的仓库下；
+//! 「删除」不留。仓库行右键「查看归档」到归档页、露出它那一组。
 //!
-//! 右键「归档」、点 AI 会话那一行上的 × 时请 kuaid 存下再结束（终端 `session.archive`，对话会话
-//! `agent_close`）；程序自己退出、kuaid 停下时 kuaid 自己存（见 kuaid 的 `archive.rs`）。
+//! 右键「归档」、点 AI 会话那一行上的 × 时请 kuaid 存下再结束（`session.archive`）；程序自己退出、
+//! kuaid 停下时 kuaid 自己存（见 kuaid 的 `archive.rs`）。
 
 use chrono::TimeZone as _;
 use fr_core::protocol::Archived;
@@ -108,20 +108,10 @@ pub(super) struct ArchivePeek {
     machine: String,
     id: String,
     entry: RepoEntry,
-    body: ArchiveBody,
-    /// 全屏的 AI 程序存下的只有最后一屏：盖上它自己存的对话（见 [`super::cover`]）
-    _cover: Option<super::cover::Cover>,
-}
-
-/// 归档右边显示的内容。
-enum ArchiveBody {
     /// 存下的终端画面
-    Screen(Entity<TerminalView>),
-    /// 对话会话存下的对话（只读）；点了回复里仓库中的文件去文件页
-    Chat {
-        view: Entity<ChatView>,
-        _events: Subscription,
-    },
+    view: Entity<TerminalView>,
+    /// 全屏的 AI 程序存下的只有最后一屏：盖上它自己存的对话（见 [`super::cover`]）
+    cover: Option<super::cover::Cover>,
 }
 
 /// 结束的时刻：今天的写时分，昨天的写「昨天 时分」，别的写月日。
@@ -145,17 +135,14 @@ fn full_when(secs: u64) -> String {
         .unwrap_or_default()
 }
 
-/// 能「继续」：对话会话都能；终端要认得出程序、有会话号（见 [`resume_start`]）。
+/// 能「继续」：认得出程序、有会话号（见 [`resume_start`]）。
 fn can_continue(machine: &str, info: &Archived, cx: &App) -> bool {
-    info.agent.is_some() || resume_start(machine, info, cx).is_some()
+    resume_start(machine, info, cx).is_some()
 }
 
 /// 「继续」在 shell 里输入的命令：照开它的预设（见 [`Archived::resume_start`]），带上会话号。认不出
-/// 程序、没有会话号的、对话会话（照原样恢复）是 None。
+/// 程序、没有会话号的是 None。
 fn resume_start(machine: &str, info: &Archived, cx: &App) -> Option<presets::Start> {
-    if info.agent.is_some() {
-        return None;
-    }
     let id = info
         .resume
         .as_deref()
@@ -233,13 +220,6 @@ impl TermOverview {
     pub(super) fn archive_label(machine: &str, info: &Archived, cx: &App) -> SharedString {
         if !info.name.is_empty() {
             return info.name.clone().into();
-        }
-        // 对话会话：标题（第一句话），没有就叫程序的名字
-        if let Some(agent) = info.agent {
-            return match info.title.is_empty() {
-                true => agent.label(&info.program).to_string().into(),
-                false => info.title.clone().into(),
-            };
         }
         // 同在线的会话行：从预设开的叫预设名，不然叫里面那个 AI 程序的预设名
         let start = info.start.clone().or_else(|| {
@@ -576,15 +556,9 @@ impl TermOverview {
     /// 右边是归档时的 Esc：对话里放大着的图先收起来，不然后退一步（[`Self::back_from_archive`]）。
     /// 没在看归档是 false。
     pub(super) fn archive_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(ArchivePeek {
-            body: ArchiveBody::Chat { view, .. },
-            ..
-        }) = &self.archive
-        {
-            let view = view.clone();
-            if view.update(cx, |view, cx| view.close_zoom(cx)) {
-                return true;
-            }
+        let cover = (self.archive.as_ref()).and_then(|peek| peek.cover.as_ref());
+        if cover.is_some_and(|cover| cover.close_zoom(cx)) {
+            return true;
         }
         self.back_from_archive(window, cx)
     }
@@ -995,69 +969,33 @@ impl TermOverview {
             return;
         };
         let (id, cols, rows) = (item.info.id.clone(), item.info.cols, item.info.rows);
-        let body = match item.info.agent {
-            // 对话会话：kuaid 从存下的记录推一份整的（编号是原来会话的）
-            Some(_) => {
-                let term = TermId {
-                    machine: item.machine.clone(),
-                    term: item.info.term.clone(),
-                };
-                let entry = item.entry.clone();
-                let view =
-                    cx.new(|cx| ChatView::new(conn.clone(), term, entry.clone(), true, window, cx));
-                let events = cx.subscribe(&view, move |_, _, event: &ChatEvent, cx| match event {
-                    ChatEvent::OpenFile { path, at, dir } => cx.emit(Go::File {
-                        entry: entry.clone(),
-                        path: path.clone(),
-                        at: *at,
-                        dir: *dir,
-                    }),
-                    // 归档只读：没有输入框，不会转交
-                    ChatEvent::HandOff { .. } => {}
-                });
-                ArchiveBody::Chat {
-                    view,
-                    _events: events,
-                }
-            }
-            None => ArchiveBody::Screen(
-                cx.new(|cx| TerminalView::archived(&conn, &id, cols, rows, window, cx)),
-            ),
-        };
-        let cover = match (&body, item.info.transcript()) {
-            (ArchiveBody::Screen(view), Some(agent)) => {
-                let term = TermId {
-                    machine: item.machine.clone(),
-                    term: format!("{}{id}", fr_core::protocol::ARCHIVE_TERM),
-                };
-                let (entry, owner) = (item.entry.clone(), view.clone());
-                let cover =
-                    super::cover::Cover::new(conn, (term, 0), agent, entry, owner, window, cx);
-                Some(cover)
-            }
-            _ => None,
-        };
+        let view = cx.new(|cx| TerminalView::archived(&conn, &id, cols, rows, window, cx));
+        let cover = item.info.transcript().map(|agent| {
+            let term = TermId {
+                machine: item.machine.clone(),
+                term: format!("{}{id}", fr_core::protocol::ARCHIVE_TERM),
+            };
+            let (entry, owner) = (item.entry.clone(), view.clone());
+            super::cover::Cover::new(conn, (term, 0), agent, entry, owner, window, cx)
+        });
         log::info!("会话页：查看归档 {id}");
         self.archive = Some(ArchivePeek {
             machine: item.machine.clone(),
             id,
             entry: item.entry.clone(),
-            body,
-            _cover: cover,
+            view,
+            cover,
         });
         // 搜索框不画了：焦点放到这一页上，Esc 回归档页、F6 这些键才有人接
         self.focus.focus(window, cx);
         cx.notify();
     }
 
-    /// 显示着的归档是哪一条、存下的画面上盖没盖着对话（界面测试核对用）；显示的不是存下的画面是 None。
+    /// 显示着的归档是哪一条、存下的画面上盖没盖着对话（界面测试核对用）。
     #[cfg(test)]
     pub(crate) fn shown_archive_cover(&self, cx: &App) -> Option<(String, bool)> {
         let peek = self.archive.as_ref()?;
-        match &peek.body {
-            ArchiveBody::Screen(view) => Some((peek.id.clone(), view.read(cx).covered())),
-            ArchiveBody::Chat { .. } => None,
-        }
+        Some((peek.id.clone(), peek.view.read(cx).covered()))
     }
 
     /// 不再显示归档（左边选了别的、新建会话、会话接上了）：显示着的那一条和归档页一起关掉。
@@ -1084,15 +1022,11 @@ impl TermOverview {
         }
     }
 
-    /// 「继续」：在原目录新开一个会话，接着这次对话；这条归档不再留着（新开的结束时会再归档）。对话会话
-    /// 照原样恢复（见 [`Self::continue_agent`]）。
+    /// 「继续」：在原目录新开一个会话，接着这次对话；这条归档不再留着（新开的结束时会再归档）。
     pub(super) fn continue_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(info) = self.shown_archive(cx) else {
             return;
         };
-        if info.agent.is_some() {
-            return self.continue_agent(info, window, cx);
-        }
         let machine = self
             .archive
             .as_ref()
@@ -1126,58 +1060,6 @@ impl TermOverview {
                 })
                 .detach();
         }
-        cx.notify();
-    }
-
-    /// 对话会话的「继续」：请 kuaid 照存下的样子恢复（同一份记录、同一个程序会话号），序号用这个仓库里
-    /// 现在空着的；恢复了的归档 kuaid 自己去掉。
-    fn continue_agent(&mut self, info: Archived, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(agent) = info.agent else {
-            return;
-        };
-        let Some(peek) = self.archive.take() else {
-            return;
-        };
-        let Some(conn) = self.board.read(cx).archive_conn(&peek.machine) else {
-            let host = self.app.read(cx).machine_name(&peek.machine);
-            let text = tf!("{host} 未连接。", host);
-            window.push_notification(Notification::warning(text), cx);
-            return;
-        };
-        log::info!("会话页：继续归档 {}（对话会话 {}）", peek.id, info.term);
-        let entry = peek.entry.clone();
-        let machine = peek.machine.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let opened: Result<(u32, String), String> = async {
-                let number = free_slot(&this, &conn, &entry, cx).await?;
-                let open = fr_core::agent::Open {
-                    agent,
-                    key: terminal::session_key(&entry.path, number),
-                    cwd: info.cwd.clone(),
-                    archive: info.id.clone(),
-                    ..Default::default()
-                };
-                let opened = conn
-                    .agent_open(&open)
-                    .await
-                    .map_err(|err| format!("{err:#}"))?;
-                Ok((number, opened.id))
-            }
-            .await;
-            this.update_in(cx, |this, window, cx| match opened {
-                Ok((number, term)) => {
-                    let slot = TermSlot { entry, number };
-                    let id = TermId { machine, term };
-                    this.show_agent(slot, id, conn, window, cx);
-                }
-                Err(err) => {
-                    let text = tf!("无法继续：{err}", err);
-                    window.push_notification(fr_ui::failure::from_text(&text), cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
         cx.notify();
     }
 
@@ -1386,38 +1268,26 @@ impl TermOverview {
                         .small()
                         .primary()
                         .label(tr("继续对话"))
-                        .tooltip(match info.agent {
-                            Some(_) => tr("恢复会话"),
-                            None => tr("在原目录新建会话并继续对话"),
-                        })
+                        .tooltip(tr("在原目录新建会话并继续对话"))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.continue_archive(window, cx)),
                         ),
                 )
             });
-        let body = match &peek.body {
-            ArchiveBody::Chat { view, .. } => div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .child(view.clone())
-                .into_any_element(),
-            // 存下的画面和会话的终端一样放在圆角框里
-            ArchiveBody::Screen(view) => div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .mx(px(12.))
-                .mb(px(12.))
-                .p(px(4.))
-                .rounded(px(12.))
-                .border_1()
-                .border_color(border)
-                .bg(bg)
-                .overflow_hidden()
-                .child(view.clone())
-                .into_any_element(),
-        };
+        // 存下的画面和会话的终端一样放在圆角框里
+        let body = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .mx(px(12.))
+            .mb(px(12.))
+            .p(px(4.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(border)
+            .bg(bg)
+            .overflow_hidden()
+            .child(peek.view.clone());
         Some(
             v_flex()
                 .flex_1()
@@ -1432,7 +1302,7 @@ impl TermOverview {
     }
 }
 
-/// 这个仓库里没用的最小序号，终端和对话会话一起排：kuaid 现有的（它可能刚被拉起来，列表还没推过来）、
+/// 这个仓库里没用的最小序号：kuaid 现有的（它可能刚被拉起来，列表还没推过来）、
 /// 列表里的、正在开的都算。
 pub(super) async fn free_slot(
     this: &WeakEntity<TermOverview>,

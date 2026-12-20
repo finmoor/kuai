@@ -13,8 +13,8 @@ description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出�
 - 选项以帮助为准：`kuai help <命令>`，例如 `kuai help session send`。
 - 要解析输出就加 `--json`：字段为英文 snake_case，持续输出每行一个 JSON。时间为 RFC 3339，例外：`session list`/`show` 的 `slept.at`（秒）、`session events` 原样转发的事件、对话记录条目的 `at`/`end`（毫秒）。表格给人看，格式不保证。`-q` 只输出编号，没有编号的不输出。原样输出内容的 `fs read`、`task screen`、`archive show --screen` 不接受 `--json`、`-q`。批量命令的目标写 `-` 表示从标准输入逐行读取。
 - 退出码：0 成功；1 失败（含等待超时、程序等人确认）；2 用法错误、目标有歧义或缺少确认；3 已取消。错误写在标准错误。
-- 指定对象用编号最可靠（会话：终端 `t…`，对话 `a…`）。名称须唯一，重名时报错并列出候选。
-- 在 Kuai 打开的终端，以及 Claude Code、Codex、Antigravity 的对话会话中，`KUAI_TERM` 是当前会话的编号，`--current` 指它；OpenCode 的对话会话没有。
+- 指定对象用编号最可靠（会话 `t…`）。名称须唯一，重名时报错并列出候选。
+- 在 Kuai 打开的会话中，`KUAI_TERM` 是当前会话的编号，`--current` 指它。
 - 文字随系统语言，`KUAI_LANG=en` 改为英文；`--json` 不受影响。
 - 示例按 bash 写；PowerShell 中 `id=$(…)` 写成 `$id = …`。
 
@@ -29,13 +29,13 @@ description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出�
 
 ## 会话
 
-会话分三种：终端（`terminal`）、SSH 连接（`ssh`）、对话（`chat`：Kuai 直接驱动的 Claude Code、Codex、OpenCode、Antigravity CLI，没有终端画面）。
+会话都是终端，分普通终端（`terminal`）、SSH 连接（`ssh`）。终端里的 Claude Code、Codex、OpenCode，Kuai 认出它的对话后算对话（`--kind chat`，JSON 里带 `talk`）：`send`、`capture` 按对话收发，加 `--enter`、`--area` 等终端选项时按终端画面。
 
 ```sh
 kuai session list --json        # --kind terminal|ssh|chat，--repo <仓库>
 ```
 
-常用字段：`term` 编号、`kind`、`label` 列表中的名称、`cwd`、`alive`、`programs` 除 shell 外正在运行的程序、`last` 最后一行、`idle_ms` 距上次输出的毫秒数、`agent.status` 对话的状态（`starting`、`idle`、`running`、`waiting` 等待确认、`stopped`、`failed`）、`slept` 终端已休眠（AI 程序已结束，画面留着，`programs` 是休眠前的程序；`waking` 正在恢复，`failed` 上次没接上的原因）。
+常用字段：`term` 编号、`kind`、`label` 列表中的名称、`cwd`、`alive`、`programs` 除 shell 外正在运行的程序、`last` 最后一行、`idle_ms` 距上次输出的毫秒数、`talk.status` 对话的状态（`starting`、`idle`、`running`、`waiting` 等待确认、`stopped`、`failed`）、`slept` 终端已休眠（AI 程序已结束，画面留着，`programs` 是休眠前的程序；`waking` 正在恢复，`failed` 上次没接上的原因）。
 
 休眠的终端照常 `capture`（存下的画面）；`send`、`keys` 往里输入即恢复：接回原来的会话，程序就绪后交出输入的字。只恢复、不输入用 `kuai session wake <会话>`。
 
@@ -72,20 +72,20 @@ kuai session keys <终端> Up Enter            # 键名：Enter、Esc、Tab、Sh
 派活给其他 AI 并等待回复：
 
 ```sh
-kuai session new --chat codex --cwd <目录> --name <名称> '<任务说明>' --wait   # 编号写在标准错误：已新建 a…
+kuai session new --chat codex --cwd <目录> --name <名称> '<任务说明>' --wait   # 编号写在标准错误：已新建 t…
 kuai session send <对话> '<追问>' --wait
 ```
 
-- `--chat` 接能开对话的程序（`claude`、`codex`、`opencode`、`agy`、`qwen`、`kimi`、`copilot`）或预设名称。
+- `--chat` 接能开对话的程序（`claude`、`codex`、`opencode`）或运行它们的预设名称；其他程序开成终端（`kuai session new --preset <预设>`）。
 - `--wait` 只输出这句话所在那一轮里它之后的内容（`--json` 时每行一条，同样只含这一轮）；排在前面的话、别人插的话的回复不算。`--timeout` 从发出消息算起。
-- `--model`、`--effort` 指定模型、思考深度，`--tier` 指定速度档，`--mode` 指定权限模式：`supervised` 每次询问、`edits` 自动接受修改、`plan` 规划（只读）、`auto` 自动、`full` 完全访问；默认 Claude 为 `full`（root 上为 `auto`），Codex、Antigravity 为 `auto`，OpenCode 为 `edits`。此主机可用的：`kuai models <程序或预设>`。`--chat` 和 `models` 先按预设找，再按程序名。
+- `--model`、`--effort` 指定模型、思考深度，`--tier` 指定速度档，`--mode` 指定权限模式：`supervised` 每次询问、`edits` 自动接受修改、`plan` 规划（只读）、`auto` 自动、`full` 完全访问；默认 Claude 为 `full`（root 上为 `auto`），Codex 为 `auto`，OpenCode 为 `edits`。此主机可用的：`kuai models <程序或预设>`。`--chat` 和 `models` 先按预设找，再按程序名。
 - 任务说明中写明能否修改文件、修改范围；只要结论的用 `--mode plan`（Codex 没有，在任务说明中写明不得修改）。
-- 耗时长的不加 `--wait`（或加 `--timeout`），之后看 `kuai session show <对话> --json` 的 `agent.status`，`idle` 后 `kuai session capture <对话> -n 20` 取回复。
+- 耗时长的不加 `--wait`（或加 `--timeout`），之后看 `kuai session show <对话> --json` 的 `talk.status`，`idle` 后 `kuai session capture <对话> -n 20` 取回复。
 - 停止这一轮：`kuai session cancel <对话>`。
-- 程序等人确认时（`agent.status` 为 `waiting`）`--wait` 停下，退出码 1：告知用户到 Kuai 中处理，不代为确认。
+- 程序等人确认时（`talk.status` 为 `waiting`）`--wait` 停下，退出码 1：告知用户到 Kuai 中处理，不代为确认。
 - 这一轮出错、被停止时，`--wait` 退出码 1。
 - 新会话显示在 Kuai 的侧栏，用户可以查看、插话。
-- 转交（用户要求换一家接着做时）：`kuai session new --chat <程序> --from <对话> '<接着做什么>'`，新会话带上原会话的对话、在原会话的目录，原会话的程序结束。收到转交的对话时，开头写着原会话的编号，用 `kuai session capture <编号> -n 1000` 读最近 1000 条（单次上限），更早的用 `--before <N>` 往前翻页（`--json` 的 `first` 是下一页的 N）。
+- 转交（用户要求换一家接着做时）：`kuai session new --chat <程序> --from <对话> '<接着做什么>'`，新会话开在原会话的目录，第一句话带着原会话对话记录的路径，原会话不动。收到转交时，读开头写的那份记录接着做。
 
 其他：
 
@@ -213,7 +213,7 @@ kuai paths | version
 kuai log [-f] [-n 100] [--since 10m]
 kuai autostart status | enable | disable
 kuai awake status | enable | disable                         # AI 工作时阻止此主机睡眠；用户要求才改
-kuai sleep status | enable [--after <分钟>] | disable        # 休眠闲置的 AI 会话（对话会话、跑着 AI 程序的终端；输入时接着原来的会话）；用户要求才改
+kuai sleep status | enable [--after <分钟>] | disable        # 休眠闲置的 AI 会话（跑着 AI 程序的终端；输入时接着原来的会话）；用户要求才改
 kuai daemon start | stop | restart | upgrade
 kuai daemon password status | set [--stdin] | clear          # Windows 主机：无人登录时常驻进程用的 Windows 密码；用户要求才改
 kuai skill list | install <目录>… | install --preset <预设> | uninstall <目录>… | show   # 本技能装在哪

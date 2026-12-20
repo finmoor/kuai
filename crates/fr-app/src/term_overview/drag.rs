@@ -152,7 +152,7 @@ impl TermOverview {
                 let rows: Vec<Row> = self
                     .board
                     .read(cx)
-                    .listed_of(&target.entry)?
+                    .terms_of(&target.entry)?
                     .into_iter()
                     .filter(|row| !self.ending.contains(&row.id))
                     .collect();

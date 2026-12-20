@@ -920,8 +920,8 @@ function Main(props: { at: Route; me: Me }) {
       }
       rememberSession(row.id);
       if (inSplit(row.id)) return <SessionSplit focus={row.id} />;
-      // 对话会话；终端里的 AI 程序连着对话、选的是看对话：对话页接着这个终端
-      if (row.chat || (row.talk && showsTalk(row))) {
+      // 终端里的 AI 程序连着对话、选的是看对话：对话页接着这个终端
+      if (row.talk && showsTalk(row)) {
         return (
           <>
             <SessionHead row={row} />

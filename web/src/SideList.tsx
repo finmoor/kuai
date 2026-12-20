@@ -187,7 +187,7 @@ function Row(props: { row: SessionRow; on: boolean; pinned?: boolean; place?: st
           {!props.pinned && (
             <button
               class="ib"
-              title={closesByArchive(row) ? t("归档") : row.chat ? t("结束对话") : t("结束终端")}
+              title={closesByArchive(row) ? t("归档") : t("结束终端")}
               onClick={(event) => {
                 event.stopPropagation();
                 void (closesByArchive(row) ? archive(row) : end(row));

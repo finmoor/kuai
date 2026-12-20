@@ -11,7 +11,7 @@ use anyhow::{Context as _, Result};
 use fr_core::agent::{self, Body, Event as ChatEvent, Status};
 use fr_core::events::{Event, Items, Subscribe, Topic};
 use fr_core::i18n::{tr, trc};
-use fr_core::program::{Driver, Program};
+use fr_core::program::Program;
 use fr_core::protocol::{
     ArchiveReason, Archived, HookState, SessionKind, SessionStart, TermExit, TermInfo, TermLaunch,
     TermOpened, method as m,
@@ -50,24 +50,9 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
             before,
         } => {
             let mut client = Client::connect(true)?;
-            let info = match find(&mut client, &target) {
-                Ok(info) => info,
-                // 已归档的对话会话按编号也读得到（转交时给新程序的是原会话的编号）
-                Err(err) => match target.session.as_deref() {
-                    Some(id) if !target.current && agent::is_agent_id(id) => {
-                        return chat_history(ctx, &mut client, id, tail.unwrap_or(50), before);
-                    }
-                    _ => return Err(err),
-                },
-            };
-            let options = [
-                ("--area", area.is_some()),
-                ("--ansi", ansi),
-                ("--join-wrapped", join_wrapped),
-            ];
-            for_terminal(&info, &options)?;
+            let info = find(&mut client, &target)?;
             // 连着对话的终端：读对话；给了只管画面的选项才读画面
-            let chat = as_chat(&info, options.iter().any(|(_, used)| *used));
+            let chat = as_chat(&info, area.is_some() || ansi || join_wrapped);
             if before.is_some() && !chat {
                 return Err(out::usage(tr("--before 仅用于对话会话")));
             }
@@ -99,7 +84,6 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
             let limit = timeout.as_deref().map(out::parse_span).transpose()?;
             let mut client = Client::connect(true)?;
             let info = find(&mut client, &target)?;
-            for_terminal(&info, &[("--no-paste", no_paste), ("--enter", enter)])?;
             // 连着对话的终端：说一句话（kuaid 核对着交给程序）；给了 --no-paste、--enter 才照终端逐字输入
             if as_chat(&info, no_paste || enter) {
                 let send = agent::Send {
@@ -132,9 +116,6 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
             }
             let mut client = Client::connect(true)?;
             let info = find(&mut client, &target)?;
-            if info.kind == SessionKind::Chat {
-                return Err(out::usage(tr("对话会话不支持按键")));
-            }
             client.call(m::TERM_KEYS, json!({ "term": info.term, "keys": keys }))?;
             Ok(())
         }
@@ -145,10 +126,6 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
         } => {
             let mut client = Client::connect(true)?;
             let info = find(&mut client, &target)?;
-            for_terminal(&info, &[("--detach-key", detach_key.is_some())])?;
-            if info.kind == SessionKind::Chat {
-                return chat_follow(ctx, &mut client, &info.term, None, None);
-            }
             let detach = detach_bytes(detach_key.as_deref().unwrap_or("Ctrl+]"))?;
             let params = match read_only {
                 true => json!({ "term": info.term, "watch": true }),
@@ -224,12 +201,6 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
             let mut client = Client::connect(true)?;
             client.require(fr_core::protocol::CAP_TERM_WAKE)?;
             let info = find(&mut client, &target)?;
-            if info.kind == SessionKind::Chat {
-                return Err(out::usage(tf!(
-                    "仅用于终端。对话会话发送消息即恢复：kuai session send {id} <文字>",
-                    id = info.term
-                )));
-            }
             client.call(m::TERM_WAKE, json!({ "id": info.term }))?;
             Ok(())
         }
@@ -284,28 +255,27 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
     }
 }
 
-/// 会话的种类。
-fn kind_label(kind: SessionKind) -> &'static str {
-    match kind {
-        SessionKind::Terminal => tr("终端"),
-        SessionKind::Ssh => tr("SSH"),
-        SessionKind::Chat => tr("对话"),
+/// 会话的种类：连着对话的终端算对话会话。
+pub(super) fn kind_of(info: &TermInfo) -> KindArg {
+    match info.kind {
+        SessionKind::Ssh => KindArg::Ssh,
+        SessionKind::Terminal if info.talk.is_some() => KindArg::Chat,
+        SessionKind::Terminal => KindArg::Terminal,
     }
 }
 
-/// 现在怎么样：等待代理、运行中、已退出；对话会话按程序的状态；SSH 按连到哪一步。
+fn kind_label(info: &TermInfo) -> &'static str {
+    match kind_of(info) {
+        KindArg::Terminal => tr("终端"),
+        KindArg::Ssh => tr("SSH"),
+        KindArg::Chat => tr("对话"),
+    }
+}
+
+/// 现在怎么样：等待代理、运行中、已退出；连着对话的按对话的状态；SSH 按连到哪一步。
 fn state_label(info: &TermInfo) -> String {
     if let Some(wait) = &info.wait {
         return tf!("等待代理 · {proxy}", proxy = wait.proxy.as_str());
-    }
-    if let Some(brief) = &info.agent {
-        if brief.handed {
-            return tr("已转交").into();
-        }
-        if brief.slept {
-            return tr("已休眠").into();
-        }
-        return chat_status(brief.status).into();
     }
     if let Some(slept) = &info.slept {
         return match (slept.waking, &slept.failed) {
@@ -317,6 +287,9 @@ fn state_label(info: &TermInfo) -> String {
     // 和会话页同一个词
     if !info.alive {
         return tr("已退出").into();
+    }
+    if let Some(brief) = &info.talk {
+        return chat_status(brief.status).into();
     }
     // AI 程序的钩子报着状态：照它（和桌面端一样），不看进程还在不在
     if let Some(hook) = info.hook {
@@ -451,12 +424,7 @@ fn list(ctx: &Ctx, args: SessionList) -> Result<()> {
         None => None,
     };
     let wanted = |info: &TermInfo| {
-        let kind = match info.kind {
-            SessionKind::Terminal => KindArg::Terminal,
-            SessionKind::Ssh => KindArg::Ssh,
-            SessionKind::Chat => KindArg::Chat,
-        };
-        args.kind.is_none_or(|want| want == kind)
+        args.kind.is_none_or(|want| want == kind_of(info))
             && repo
                 .as_deref()
                 .is_none_or(|repo| in_repo(info, repo, windows))
@@ -488,7 +456,7 @@ fn list(ctx: &Ctx, args: SessionList) -> Result<()> {
         for info in &list {
             table.row(vec![
                 info.term.clone(),
-                kind_label(info.kind).into(),
+                kind_label(info).into(),
                 state_label(info),
                 name_of(info),
                 shown(&info.cwd, &home),
@@ -570,7 +538,7 @@ fn show(ctx: &Ctx, client: &Client, info: &TermInfo) -> Result<()> {
     let home = &client.hello.home;
     let mut pairs = vec![
         (tr("编号"), info.term.clone()),
-        (tr("种类"), kind_label(info.kind).into()),
+        (tr("种类"), kind_label(info).into()),
         (tr("名称"), name_of(info)),
         (tr("状态"), state_label(info)),
         (tr("目录"), shown(&info.cwd, home)),
@@ -586,7 +554,7 @@ fn show(ctx: &Ctx, client: &Client, info: &TermInfo) -> Result<()> {
     if let Some(programs) = &info.programs {
         pairs.push((tr("程序"), programs.join(tr("、"))));
     }
-    if let Some(brief) = &info.agent {
+    if let Some(brief) = &info.talk {
         pairs.push((tr("模型"), brief.model.clone()));
         pairs.push((tr("程序的会话 ID"), brief.session.clone()));
     }
@@ -670,19 +638,9 @@ fn events(ctx: &Ctx, target: Option<String>, since: Option<u64>) -> Result<()> {
 
 // ---------- term ----------
 
-/// 只对终端（SSH 会话也算）有用的选项：用在对话会话上时报错。
-/// 当对话用：对话会话，或连着对话的终端（`raw`：用了只管终端的选项，照终端来）。
+/// 当对话用：连着对话的终端（`raw`：用了只管终端的选项，照终端来）。
 fn as_chat(info: &TermInfo, raw: bool) -> bool {
-    info.kind == SessionKind::Chat || (info.talk.is_some() && !raw)
-}
-
-fn for_terminal(info: &TermInfo, options: &[(&str, bool)]) -> Result<()> {
-    match options.iter().find(|(_, used)| *used) {
-        Some((option, _)) if info.kind == SessionKind::Chat => {
-            Err(out::usage(tf!("{option} 仅用于终端", option = *option)))
-        }
-        _ => Ok(()),
-    }
+    info.talk.is_some() && !raw
 }
 
 /// 终端画面上的文字。
@@ -1102,8 +1060,8 @@ fn start_input(
 
 // ---------- chat ----------
 
-/// 程序（程序表里能开对话的编号：claude、qwen 这些）或能开成对话的预设：哪家和交给 kuaid 的命令。
-/// 写程序编号时照表（走 ACP 的拼上表里的参数，别的空着用程序名）。
+/// 程序（程序表里能开对话的编号：claude、codex、opencode）或能开成对话的预设：哪家和交给 kuaid 的
+/// 命令（写程序编号时空着，用程序名）。
 ///
 /// 预设优先：内置预设的编号就是程序编号（`claude`），用户改过它的命令（换了配置目录、可执行文件）时，
 /// 和桌面端一样照改过的运行；没有这个预设才按程序编号（[`Preset::chat_program`]）。
@@ -1115,21 +1073,14 @@ fn resolve_program(client: &mut Client, query: &str) -> Result<(Program, String)
         .any(|preset| preset.id == query || preset.name.to_lowercase() == query.to_lowercase());
     if !known {
         let program = Program::by_id(&query.to_lowercase())
-            .filter(|program| program.chat.is_some() && *program != Program::ACP)
+            .filter(|program| program.chat.is_some())
             .ok_or_else(|| out::usage(tf!("未找到程序或预设：{name}", name = query)))?;
-        let command = match program.spec().chat.as_ref() {
-            Some(chat) if program.driver() == Some(Driver::Acp) => std::iter::once(program.bin())
-                .chain(chat.acp.iter().copied())
-                .collect::<Vec<_>>()
-                .join(" "),
-            _ => String::new(),
-        };
-        return Ok((program, command));
+        return Ok((program, String::new()));
     }
     let preset = find_preset(&store, query)?;
     let program = preset.chat_program().ok_or_else(|| {
         out::usage(tf!(
-            "预设「{name}」运行的程序不能开成对话，请填写 ACP 命令",
+            "预设「{name}」运行的程序不能开成对话",
             name = preset.name.as_str()
         ))
     })?;
@@ -1182,7 +1133,7 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
             client.require(fr_core::protocol::CAP_HANDOFF)?;
             let all = list_sessions(&mut client)?;
             let info = pick(&all, query)?.clone();
-            if info.kind != SessionKind::Chat {
+            if info.talk.is_none() {
                 return Err(out::usage(tr("只能转交对话会话")));
             }
             Some(info)
@@ -2309,19 +2260,17 @@ mod tests {
     }
 
     #[test]
-    fn 只对一种会话有用的选项() {
-        let of = |kind| TermInfo {
-            kind,
+    fn 连着对话的终端算对话会话() {
+        let term = TermInfo::default();
+        let chat = TermInfo {
+            talk: Some(agent::Brief::default()),
             ..TermInfo::default()
         };
-        let (term, ssh, chat) = (
-            of(SessionKind::Terminal),
-            of(SessionKind::Ssh),
-            of(SessionKind::Chat),
-        );
-        assert!(for_terminal(&chat, &[("--ansi", true)]).is_err());
-        assert!(for_terminal(&chat, &[("--ansi", false)]).is_ok());
-        assert!(for_terminal(&term, &[("--ansi", true)]).is_ok());
-        assert!(for_terminal(&ssh, &[("--enter", true)]).is_ok());
+        assert!(kind_of(&term) == KindArg::Terminal);
+        assert!(kind_of(&chat) == KindArg::Chat);
+        assert!(as_chat(&chat, false));
+        // 用了只管终端的选项：照终端来
+        assert!(!as_chat(&chat, true));
+        assert!(!as_chat(&term, false));
     }
 }

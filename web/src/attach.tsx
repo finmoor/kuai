@@ -26,11 +26,6 @@ export function toDrafts(files: Iterable<File>): Draft[] {
   return Array.from(files).map((file) => ({ name: file.name, file, url: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined }));
 }
 
-/** 读好的图（撤回的排队消息里带的）放回输入框。 */
-export function fromImages(images: Attached[]): Draft[] {
-  return images.map((image) => ({ name: image.name, image, url: image.url }));
-}
-
 export function dropDraft(draft: Draft): void {
   if (draft.file && draft.url) URL.revokeObjectURL(draft.url);
 }

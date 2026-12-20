@@ -95,12 +95,12 @@ pub fn kind_of(programs: Option<&[String]>, alive: bool, start: Option<&SessionS
 /// 会话菜单里休眠那一组列哪几项（电脑版右键、网页和手机的「⋯」共用）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SleepItems {
-    /// 「不自动休眠」：AI 会话（对话会话、跑着 AI 程序的终端、休眠了的），主机会休眠（`term_sleep`）；
+    /// 「不自动休眠」：AI 会话（跑着 AI 程序的终端、休眠了的），主机会休眠（`term_sleep`）；
     /// 里面是勾没勾着
     pub no_sleep: Option<bool>,
     /// 「休眠」：醒着的 AI 会话，主机能马上休眠（`sleep_now`）
     pub sleep: bool,
-    /// 「继续」：休眠了的终端，主机能不带输入地恢复（`term_wake`）。休眠的对话会话发一句话就接着，不列
+    /// 「继续」：休眠了的终端，主机能不带输入地恢复（`term_wake`）
     pub wake: bool,
 }
 
@@ -108,23 +108,17 @@ pub struct SleepItems {
 pub fn sleep_items(info: &crate::protocol::TermInfo, can: impl Fn(&str) -> bool) -> SleepItems {
     use crate::protocol::{CAP_SLEEP_NOW, CAP_TERM_SLEEP, CAP_TERM_WAKE};
     let asleep_term = info.slept.is_some();
-    // 对话会话休眠了、程序退出了（停着）：没有程序可休眠
-    let asleep_chat = (info.agent.as_ref())
-        .is_some_and(|brief| brief.slept || brief.status == crate::agent::Status::Stopped);
-    let ai = info.agent.is_some() || asleep_term || matches!(kind_of_info(info), Kind::Agent(_));
+    let ai = asleep_term || matches!(kind_of_info(info), Kind::Agent(_));
     SleepItems {
         no_sleep: (ai && can(CAP_TERM_SLEEP)).then_some(info.no_sleep),
-        sleep: ai && info.alive && !asleep_term && !asleep_chat && can(CAP_SLEEP_NOW),
+        sleep: ai && info.alive && !asleep_term && can(CAP_SLEEP_NOW),
         wake: asleep_term && can(CAP_TERM_WAKE),
     }
 }
 
-/// 列表里的一个会话算哪一类：对话会话按它的程序，终端按里面跑的（[`kind_of`]）。
+/// 列表里的一个会话算哪一类：按里面跑的（[`kind_of`]）。
 pub fn kind_of_info(info: &crate::protocol::TermInfo) -> Kind {
-    match &info.agent {
-        Some(brief) => Kind::Agent(brief.agent),
-        None => kind_of(info.programs.as_deref(), info.alive, info.start.as_ref()),
-    }
+    kind_of(info.programs.as_deref(), info.alive, info.start.as_ref())
 }
 
 /// 按最近一次输出、最近一次看它的时刻和里面跑的程序算状态。`wait`：AI 终端静默多久算待查看。
@@ -345,24 +339,6 @@ mod tests {
             wake: true,
         };
         assert_eq!(sleep_items(&asleep, all), woken);
-        // 对话会话：休眠了的发一句话就接着，没有「继续」
-        let chat = TermInfo {
-            alive: true,
-            agent: Some(crate::agent::Brief {
-                agent: Program::CLAUDE,
-                slept: true,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        assert_eq!(
-            sleep_items(&chat, all),
-            SleepItems {
-                no_sleep: Some(false),
-                sleep: false,
-                wake: false
-            }
-        );
         // 旧主机：没有马上休眠、不带输入恢复
         let old = |cap: &str| cap == CAP_TERM_SLEEP;
         assert_eq!(

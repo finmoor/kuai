@@ -651,19 +651,6 @@ pub fn continue_archive(
     let mut keys = listed;
     keys.extend(board.keys());
     let key = task::term_key(&dir, next_number(&keys, &dir));
-    if let Some(agent) = info.agent {
-        let open = agent::Open {
-            agent,
-            key,
-            cwd: info.cwd.clone(),
-            archive: info.id.clone(),
-            ..Default::default()
-        };
-        return Ok(Call {
-            method: m::CHAT_OPEN,
-            params: json!(open),
-        });
-    }
     let id = (info.resume.as_deref())
         .filter(|id| fr_core::claude_code::valid_session(id))
         .ok_or_else(no)?;
@@ -791,7 +778,6 @@ mod tests {
             shown: true,
             places,
             background,
-            acp: String::new(),
             program: String::new(),
             home: String::new(),
         };

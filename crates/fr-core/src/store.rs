@@ -1959,7 +1959,6 @@ mod tests {
             shown: true,
             places: Vec::new(),
             background: false,
-            acp: String::new(),
             program: String::new(),
             home: String::new(),
         };

@@ -10,7 +10,7 @@ use fr_core::preset_edit::{
     self, Compared, HomeState, compare, copy_into, drop_index, duplicate, home_state, icon_for,
     lift_home, same_login,
 };
-use fr_core::program::{Driver, Program};
+use fr_core::program::Program;
 use fr_core::programs::{Home, Login};
 use fr_core::protocol::SessionStart;
 use fr_core::skill::{SkillList, SkillState};
@@ -98,8 +98,6 @@ pub struct FormView {
     pub home_kind: String,
     pub home_text: String,
     pub resume_placeholder: String,
-    pub show_acp: bool,
-    pub acp_placeholder: String,
     /// 没挑过图标时用的
     pub auto_icon: String,
     /// 各图标、颜色的候选
@@ -202,7 +200,6 @@ fn cleaned(mut preset: Preset) -> Preset {
         &mut preset.name,
         &mut preset.command,
         &mut preset.resume,
-        &mut preset.acp,
         &mut preset.home,
     ] {
         *text = text.trim().to_string();
@@ -311,7 +308,6 @@ impl Board {
                 name: String::new(),
                 command: String::new(),
                 resume: String::new(),
-                acp: String::new(),
                 icon: "play".to_string(),
                 hue: None,
                 shown: true,
@@ -333,13 +329,6 @@ impl Board {
             ..draft.clone()
         }
         .resume_command();
-        let acp_default = (program.and_then(Program::driver) == Some(Driver::Acp)).then(|| {
-            Preset {
-                acp: String::new(),
-                ..draft.clone()
-            }
-            .chat_command()
-        });
         let config_var = program.and_then(|program| program.config_env);
         let (home_kind, home_text) = match (program, config_var) {
             (Some(program), Some(_)) => {
@@ -396,12 +385,6 @@ impl Board {
             resume_placeholder: match derived {
                 Some(command) => tf!("留空使用 {command}", command = command),
                 None => tr("例如 claude -c").to_string(),
-            },
-            // 有自己的对话驱动的几家（Claude Code、Codex、OpenCode、Antigravity CLI）用不上 ACP 命令
-            show_acp: matches!(program.and_then(Program::driver), None | Some(Driver::Acp)),
-            acp_placeholder: match acp_default {
-                Some(command) => tf!("留空使用 {command}", command = command.as_str()),
-                None => tr("例如 qwen --acp").to_string(),
             },
             auto_icon: icon_for(program),
             icons: icons
@@ -495,7 +478,6 @@ impl Board {
             name: start.name.clone(),
             command: command.trim().to_string(),
             resume: String::new(),
-            acp: String::new(),
             icon: start.icon.clone(),
             hue: None,
             shown: true,
@@ -665,19 +647,17 @@ mod tests {
     }
 
     #[test]
-    fn 表单_认出的程序决定配置目录和_acp() {
+    fn 表单_认出的程序决定配置目录() {
         let board = board();
         let mut draft = board.preset_draft("", false);
         draft.command = "claude --verbose".into();
         let view = board.preset_form(draft.clone(), None, true);
         assert_eq!(view.config_var.as_deref(), Some("CLAUDE_CONFIG_DIR"));
-        assert!(!view.show_acp, "Claude Code 自己驱动对话");
         assert_eq!(view.home_kind, "checking");
         assert_eq!(view.auto_icon, "claude-code");
         draft.command = "npm run dev".into();
         let view = board.preset_form(draft, None, false);
         assert_eq!(view.config_var, None);
-        assert!(view.show_acp);
         assert_eq!(view.auto_icon, "play");
     }
 

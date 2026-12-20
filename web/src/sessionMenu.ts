@@ -6,6 +6,7 @@ import { upload as uploadFiles } from "./attach";
 import { gitUrl } from "./gitState";
 import { t } from "./i18n";
 import { splitEntry } from "./sessionSplit";
+import { showsTalk } from "./termPrefs";
 import { afterSession, madeOf } from "./worktreeAsk";
 import { BROWSER_KEYS, pastePaths, termTools } from "./Term";
 import { call, core, go, groups, narrow, route, rowOf, sessionActions, sideHidden, termSize, via, type SessionGroup, type SessionRow } from "./state";
@@ -94,7 +95,7 @@ function emptyOf(id: string): string {
 
 /** 行上的 × 是归档：在跑 AI 程序的会话（同电脑版 `closes_by_archive`）；别的是结束。 */
 export function closesByArchive(row: SessionRow): boolean {
-  return row.side.badge !== "exited" && row.side.badge !== "offline" && (row.chat || row.tool.kind === "program" || row.tool.kind === "agent");
+  return row.side.badge !== "exited" && row.side.badge !== "offline" && (row.tool.kind === "program" || row.tool.kind === "agent");
 }
 
 export async function archive(row: SessionRow): Promise<void> {
@@ -160,7 +161,7 @@ export async function end(row: SessionRow): Promise<void> {
 
 /** 重启终端：原来的结束以后在同一个位置开新的（同电脑版 `restart`）。 */
 export async function restart(row: SessionRow, cols: number, rows: number): Promise<void> {
-  if (row.chat || !(await askFirst(row, true))) return;
+  if (!(await askFirst(row, true))) return;
   const host = core();
   if (!host) return;
   let open: { method: string; params: object };
@@ -190,15 +191,14 @@ export function sendFiles(row: SessionRow): void {
   picker.click();
 }
 
-/** 对话会话的输入框登记的「附上文件」（会话 id → 附上）。 */
+/** 对话的输入框登记的「附上文件」（会话 id → 附上）。 */
 export const chatAttach = new Map<string, (files: File[]) => void>();
 
 async function upload(row: SessionRow, files: File[]): Promise<void> {
   if (files.length === 0) return;
-  if (row.chat) {
-    chatAttach.get(row.id)?.(files);
-    return;
-  }
+  // 显示成对话的：附到对话的输入框
+  const attach = row.talk && showsTalk(row) ? chatAttach.get(row.id) : undefined;
+  if (attach) return attach(files);
   if (row.side.badge === "exited") return fail(t("终端未运行，无法发送。"));
   if (row.state === "asleep") return fail(t("会话已休眠，请先点击「继续」。"));
   // 开着画面的：交给它（底下写进度，Esc 取消）
@@ -238,10 +238,8 @@ export function sessionMenu(row: SessionRow, hooks: MenuHooks): MenuEntry[] {
   if (beside) items.push(beside);
   items.push({ text: pinned ? t("取消固定") : t("固定"), run: () => togglePinTerm(row.id) });
   items.push({ sep: true }, { text: t("重命名…"), trail: "F2", run: hooks.rename }, { text: t("发送图片或文件…"), run: () => sendFiles(row) });
-  if (!row.chat) {
-    const query = new URLSearchParams({ from: row.id, repo: group?.kind === "repo" ? group.key : "" });
-    items.push({ text: t("设为定时任务…"), run: () => go(`/tasks?new&${query}`) });
-  }
+  const query = new URLSearchParams({ from: row.id, repo: group?.kind === "repo" ? group.key : "" });
+  items.push({ text: t("设为定时任务…"), run: () => go(`/tasks?new&${query}`) });
   // 网页才有：浏览器占着的键从这里发，全屏后这些键直接进终端
   const tools = termTools.get(row.id);
   if (tools) {
@@ -255,7 +253,7 @@ export function sessionMenu(row: SessionRow, hooks: MenuHooks): MenuEntry[] {
     const on = actions.no_sleep;
     running.push({ text: t("不自动休眠"), on, run: () => void attempt(() => call("session.set", { id: row.id, no_sleep: !on })) });
   }
-  if (!row.chat) running.push({ text: t("重启"), run: () => void restart(row, ...hooks.size()) });
+  running.push({ text: t("重启"), run: () => void restart(row, ...hooks.size()) });
   if (running.length > 0) items.push({ sep: true }, ...running);
   items.push(
     { sep: true },

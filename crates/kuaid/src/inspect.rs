@@ -65,7 +65,6 @@ fn describe(dirs: Dirs) -> Vec<DaemonPath> {
         ("tasks", state.with_file_name("tasks.json")),
         ("skills", state.with_file_name("skills.json")),
         ("task_screens", state.with_file_name("task-screens")),
-        ("agents", state.with_file_name("agents")),
         ("ssh_secrets", dirs.ssh_secrets),
         ("ssh_logs", dirs.ssh_logs),
         ("drop", dirs.drop),

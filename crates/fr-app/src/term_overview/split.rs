@@ -20,9 +20,6 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.find(slot, cx).is_some_and(|row| row.agent.is_some()) {
-            return;
-        }
         if let Some(split) = &mut self.split {
             match split.cells.iter().position(|cell| cell.slot == *slot) {
                 Some(at) => {
@@ -68,9 +65,6 @@ impl TermOverview {
 
     /// 右键菜单里并排查看的那一项怎么写（见 [`split_item`]）。
     pub(super) fn split_entry(&self, slot: &TermSlot, cx: &App) -> SplitEntry {
-        if self.find(slot, cx).is_some_and(|row| row.agent.is_some()) {
-            return SplitEntry::Nothing;
-        }
         if self.split.is_some() {
             return match self.picked(slot) {
                 true => SplitEntry::Remove,
@@ -82,8 +76,7 @@ impl TermOverview {
             .shown
             .as_ref()
             .filter(|shown| *shown != slot)
-            .and_then(|shown| row_in(&hub, shown))
-            .filter(|row| row.agent.is_none());
+            .and_then(|shown| row_in(&hub, shown));
         match base {
             Some(row) => SplitEntry::With {
                 base: row.slot(),
@@ -118,7 +111,7 @@ impl TermOverview {
                 .chain(own)
                 .filter(|row| {
                     let slot = row.slot();
-                    row.agent.is_none() && !taken.contains(&&slot) && !seen.contains(&slot)
+                    !taken.contains(&&slot) && !seen.contains(&slot)
                 })
                 .collect();
             seen.extend(rows.iter().map(Row::slot));
@@ -136,12 +129,10 @@ impl TermOverview {
     /// 并排时的「添加」点不点得了看它。
     pub(super) fn has_split_choice(&self, hub: &[RepoGroup]) -> bool {
         let is = |row: &Row, slot: &TermSlot| row.number == slot.number && row.entry == slot.entry;
-        rows_in(hub)
-            .filter(|row| row.agent.is_none())
-            .any(|row| match &self.split {
-                Some(split) => !split.cells.iter().any(|cell| is(row, &cell.slot)),
-                None => !self.shown.as_ref().is_some_and(|shown| is(row, shown)),
-            })
+        rows_in(hub).any(|row| match &self.split {
+            Some(split) => !split.cells.iter().any(|cell| is(row, &cell.slot)),
+            None => !self.shown.as_ref().is_some_and(|shown| is(row, shown)),
+        })
     }
 
     /// 把 `slot` 和 `base` 并排查看（`base` 没有时是显示着的那个）：右键「与「…」并排」、工具栏的

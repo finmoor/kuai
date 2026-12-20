@@ -146,10 +146,8 @@ pub struct Row {
     pub programs: Option<Vec<String>>,
     /// 定时任务开出来的：哪个任务的哪一次
     pub task: Option<TaskMark>,
-    /// 对话会话（见 [`crate::chat`]）：kuaid 报的程序和状态。终端是 None
-    pub agent: Option<fr_core::agent::Brief>,
-    /// 终端里的 AI 程序连着对话（kuaid 认出来的）：能切换成对话来看
-    pub talk: bool,
+    /// 终端里的 AI 程序连着的对话（kuaid 认出来的，休眠了的不算）：能切换成对话来看，状态、在等什么照它
+    pub talk: Option<fr_core::agent::Brief>,
     /// 从「新建对话」开的：先显示对话（没切过时），别的照设置
     pub chat_first: bool,
     /// 在等人确认、回答：对话会话在等，终端里的程序的钩子报着等确认
@@ -248,11 +246,11 @@ impl Row {
         self.wants_look() && !self.needs()
     }
 
-    /// 对话会话出了要人处理的事：停止未生效、未响应，出错停下了还没看（「出错」）。
+    /// 对话出了要人处理的事：停止未生效、未响应，出错停下了还没看（「出错」）。
     pub fn trouble(&self) -> Option<&'static str> {
-        let failed = (self.agent.as_ref())
+        let failed = (self.talk.as_ref())
             .is_some_and(|brief| brief.status == fr_core::agent::Status::Failed);
-        fr_core::session_state::trouble(self.agent.as_ref()).or_else(|| {
+        fr_core::session_state::trouble(self.talk.as_ref()).or_else(|| {
             (failed && self.state == TermState::Waiting).then(|| fr_core::i18n::tr("出错"))
         })
     }
@@ -292,8 +290,8 @@ pub(crate) fn state_words(row: &Row) -> String {
         wants_look: row.wants_look(),
         state: row.state,
         quiet_for: row.quiet_for(),
-        handed: row.agent.as_ref().is_some_and(|agent| agent.handed),
-        trouble: fr_core::session_state::trouble(row.agent.as_ref()),
+        handed: row.talk.as_ref().is_some_and(|talk| talk.handed),
+        trouble: fr_core::session_state::trouble(row.talk.as_ref()),
     })
 }
 
@@ -304,8 +302,8 @@ pub fn need_words(row: &Row) -> &'static str {
     if let Some(trouble) = row.trouble() {
         return trouble;
     }
-    let answer = (row.agent.as_ref())
-        .and_then(|agent| agent.ask.as_ref())
+    let answer = (row.talk.as_ref())
+        .and_then(|talk| talk.ask.as_ref())
         .is_some_and(|asked| {
             matches!(
                 asked.ask.kind,
@@ -318,15 +316,18 @@ pub fn need_words(row: &Row) -> &'static str {
     }
 }
 
-/// 一台主机的会话里属于仓库 `entry` 的（SSH 终端不算；`agents`：对话会话也算），带上在这个仓库里的
-/// 序号。按会话的名字认，见 [`TermBoard::terms_of`]。
+/// 这个终端连着的对话（休眠了的不算：程序不在了）。连着的，状态、在等什么照它报的。
+fn talk_of(info: &TermInfo) -> Option<&fr_core::agent::Brief> {
+    info.talk.as_ref().filter(|_| info.slept.is_none())
+}
+
+/// 一台主机的会话里属于仓库 `entry` 的（SSH 终端不算），带上在这个仓库里的序号。按会话的名字认，
+/// 见 [`TermBoard::terms_of`]。
 fn in_repo<'a>(
     list: &'a [Listed],
     entry: &'a RepoEntry,
-    agents: bool,
 ) -> impl Iterator<Item = (&'a Listed, u32)> + 'a {
     list.iter()
-        .filter(move |listed| agents || listed.info.agent.is_none())
         .filter(|listed| listed.info.ssh.is_none())
         .filter_map(|listed| {
             let number = terminal::session_number(&entry.path, &listed.info.key)?;
@@ -829,10 +830,7 @@ impl TermBoard {
                     );
                 }
                 let info = &listed.info;
-                let kind = match &info.agent {
-                    Some(brief) => Kind::Agent(brief.agent),
-                    None => kind_of(info.programs.as_deref(), info.alive, info.start.as_ref()),
-                };
+                let kind = kind_of(info.programs.as_deref(), info.alive, info.start.as_ref());
                 self.kinds.insert(id.clone(), kind);
                 let label = fr_core::session_name::shown(info).into();
                 self.labels.insert(id, (label, !info.name.is_empty()));
@@ -872,7 +870,7 @@ impl TermBoard {
                     _ => Duration::MAX,
                 };
                 let seen = self.seen.get(&id).copied();
-                let state = match (online, &item.info.agent, item.info.hook) {
+                let state = match (online, talk_of(&item.info), item.info.hook) {
                     (false, ..) => TermState::Unknown,
                     (true, Some(brief), _) => chat_state(brief, item.last_work, seen),
                     (true, None, Some(hook)) => hook_state(hook, item.last_work, seen),
@@ -1298,20 +1296,12 @@ impl TermBoard {
             online,
             last_output: active,
             born: listed.born,
-            // 对话会话没有进程列表：报它的程序，图标、类别照终端的认
-            // （通用的 ACP 程序 kuaid 报命令里的程序）
-            programs: match &listed.info.agent {
-                Some(brief) if brief.agent != fr_core::program::Program::ACP => {
-                    Some(vec![brief.agent.bin().to_string()])
-                }
-                _ => listed.info.programs.clone(),
-            },
+            programs: listed.info.programs.clone(),
             task,
-            agent: listed.info.agent.clone(),
-            talk: listed.info.talk.is_some(),
+            talk: talk_of(&listed.info).cloned(),
             chat_first: (listed.info.start.as_ref()).is_some_and(|start| start.chat),
-            // 对话会话在等，终端里的程序的钩子报着等确认
-            asking: (listed.info.agent.as_ref())
+            // 连着的对话在等，终端里的程序的钩子报着等确认
+            asking: talk_of(&listed.info)
                 .is_some_and(|brief| brief.status == fr_core::agent::Status::Waiting)
                 || listed.info.hook == Some(fr_core::protocol::HookState::Asking),
             reply: listed.info.reply.clone(),
@@ -1321,11 +1311,7 @@ impl TermBoard {
             wait: listed.info.wait.clone(),
             made: listed.info.made.clone(),
             cwd: listed.info.cwd.clone(),
-            slept: listed.info.slept.clone().or_else(|| {
-                (listed.info.agent.as_ref())
-                    .filter(|brief| brief.slept)
-                    .map(|_| fr_core::protocol::TermSlept::default())
-            }),
+            slept: listed.info.slept.clone(),
             no_sleep: listed.info.no_sleep,
         }
     }
@@ -1410,25 +1396,14 @@ impl TermBoard {
         rows
     }
 
-    /// 这个仓库的普通终端（定时任务开出来的、对话会话不算），按开出来的先后。那台电脑的终端列表还没
-    /// 读到是 None。
+    /// 这个仓库的终端（定时任务开出来的不算），按开出来的先后。那台电脑的终端列表还没读到是 None。
     ///
     /// 按会话的名字认（Windows 上不分大小写、斜杠，见 [`terminal::session_number`]），不按 [`owner`]
     /// 认出的仓库：没登记过的子仓库 owner 认不出，给的是 kuaid 那种小写、正斜杠的写法，和打开的这个
     /// 标签页的写法对不上，仓库的终端页就看不到自己的终端。
     pub fn terms_of(&self, entry: &RepoEntry) -> Option<Vec<Row>> {
-        self.rows_of(entry, false)
-    }
-
-    /// 同 [`Self::terms_of`]，对话会话也算：会话页左栏列的就是这些（正在看哪条、固定、拖动排序都按
-    /// 它）。并排、终端才有的操作用 [`Self::terms_of`]。
-    pub fn listed_of(&self, entry: &RepoEntry) -> Option<Vec<Row>> {
-        self.rows_of(entry, true)
-    }
-
-    fn rows_of(&self, entry: &RepoEntry, agents: bool) -> Option<Vec<Row>> {
         let machine = machine_of(entry);
-        let mut rows: Vec<Row> = in_repo(self.lists.get(machine)?, entry, agents)
+        let mut rows: Vec<Row> = in_repo(self.lists.get(machine)?, entry)
             .filter_map(|(listed, number)| {
                 let mut row = self.make_row(machine, listed);
                 row.entry = entry.clone();
@@ -1454,10 +1429,7 @@ impl TermBoard {
                 Some(row)
             })
             .filter(|row| row.task.is_none() && row.ssh.is_none() && row.online)
-            .filter(|row| match &row.agent {
-                Some(agent) => !agent.handed,
-                None => row.alive && matches!(row.kind, Kind::Agent(_)),
-            })
+            .filter(|row| row.alive && matches!(row.kind, Kind::Agent(_)))
             .collect();
         rows.sort_by_key(|row| std::cmp::Reverse((row.last_output, row.born)));
         rows
@@ -1700,8 +1672,7 @@ pub mod testing {
             programs: None,
             task: None,
             ssh: None,
-            agent: None,
-            talk: false,
+            talk: None,
             chat_first: false,
             asking: false,
             reply: String::new(),
@@ -1888,15 +1859,15 @@ mod tests {
     }
 
     #[test]
-    fn 会话页按仓库取会话时对话会话也算_终端操作只取终端() {
+    fn 按仓库取会话_ssh_终端不算() {
         let entry = RepoEntry {
             server: None,
             path: "C:/repo".into(),
         };
-        let listed = |number: u32, agent: bool, ssh: bool| Listed {
+        let listed = |number: u32, talk: bool, ssh: bool| Listed {
             info: TermInfo {
                 key: crate::terminal::session_key(&entry.path, number),
-                agent: agent.then(fr_core::agent::Brief::default),
+                talk: talk.then(fr_core::agent::Brief::default),
                 ssh: ssh.then(Default::default),
                 ..Default::default()
             },
@@ -1910,17 +1881,10 @@ mod tests {
             listed(2, true, false),
             listed(3, false, true),
         ];
-        let numbers = |agents: bool| -> Vec<u32> {
-            super::in_repo(&list, &entry, agents)
-                .map(|(_, number)| number)
-                .collect()
-        };
-        assert_eq!(
-            numbers(true),
-            [1, 2],
-            "会话页：终端和对话会话，SSH 终端不算"
-        );
-        assert_eq!(numbers(false), [1], "并排、终端操作：只有终端");
+        let numbers: Vec<u32> = (super::in_repo(&list, &entry))
+            .map(|(_, number)| number)
+            .collect();
+        assert_eq!(numbers, [1, 2], "连着对话的也是终端，SSH 终端不算");
     }
 
     #[test]
