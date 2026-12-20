@@ -237,28 +237,22 @@ pub(super) fn archive_term(
 }
 
 /// `term.capture`、`term.send`、`term.keys`。
-/// `term.transcript`：休眠的、归档的终端里那个 AI 程序的对话，程序自己存的（见
-/// `Agents::program_items`）。一次给一页（`before` 为 0 是最后一页）。没休眠的不读：程序开着时历史在它
+/// `term.transcript`：休眠的、归档的终端里那个 AI 程序的对话，程序自己存的，由 agent 实现读（和运行
+/// 中看到的对话是同一份）。一次给一页（`before` 为 0 是最后一页）。没休眠的不读：程序开着时历史在它
 /// 自己的画面里翻。
 pub(super) fn term_transcript(
     shared: &Shared,
     ask: &fr_core::agent::HistoryAsk,
 ) -> Result<fr_core::agent::History> {
     let source = term_source(shared, &ask.id)?;
-    // 有 agent 实现读得了的走它：一页一页读，和运行中看到的对话是同一份
-    if let Some(reference) = source.reference(shared) {
-        return shared
-            .native
-            .page(&ask.id, &reference, ask.before, ask.limit);
-    }
-    let items = (shared.agents).program_items(
-        source.agent,
-        &source.command,
-        &source.cwd,
-        &source.session,
-    )?;
-    let (items, first) = page_of(items, ask.before, ask.limit);
-    Ok(fr_core::agent::History { items, first })
+    let reference =
+        source
+            .reference(shared)
+            .ok_or_else(|| match shared.native.reads(source.agent.id) {
+                true => ApiError::not_found(tr("未找到会话记录")).into(),
+                false => anyhow::anyhow!(tr("无法读取该程序的对话")),
+            })?;
+    (shared.native).page(&ask.id, &reference, ask.before, ask.limit)
 }
 
 /// 休眠、归档的终端里那个对话：哪家程序、起它的命令（认配置目录）、目录、程序那边的会话号。
@@ -270,39 +264,10 @@ struct TermSource {
 }
 
 impl TermSource {
-    /// 给 agent 实现的引用。Claude Code 的记录文件照起它的命令去找（命令里的 `--settings` 也能换配置
-    /// 目录）；别的几家让 agent 实现自己照命令前面设的配置目录和会话号找。
+    /// 给 agent 实现的引用（[`crate::native::Native::reference_of`]）。
     fn reference(&self, shared: &Shared) -> Option<fr_plugin::proto::Ref> {
-        if !shared.native.reads(self.agent.id) {
-            return None;
-        }
-        if self.agent != fr_core::program::Program::CLAUDE {
-            let native = &shared.native;
-            return native.reference(self.agent.id, &self.command, &self.cwd, &self.session);
-        }
-        let path = crate::claude_code::transcript_of(&self.command, &self.cwd, &self.session)?;
-        Some(fr_plugin::proto::Ref {
-            program: self.agent.id.to_string(),
-            conversation: self.session.clone(),
-            origin: fr_plugin::proto::Origin {
-                cwd: self.cwd.clone(),
-                ..Default::default()
-            },
-            records: json!({ "path": path }),
-            ..Default::default()
-        })
+        (shared.native).reference_of(self.agent, &self.command, &self.cwd, &self.session)
     }
-}
-
-/// 一页：第 `before` 条之前的最多 `limit` 条（`before` 为 0 是最后的 `limit` 条），和它的第一条是第几条。
-fn page_of<T>(mut items: Vec<T>, before: usize, limit: usize) -> (Vec<T>, usize) {
-    let end = match before {
-        0 => items.len(),
-        before => before.min(items.len()),
-    };
-    let first = end.saturating_sub(limit);
-    items.truncate(end);
-    (items.split_off(first), first)
 }
 
 fn term_source(shared: &Shared, term: &str) -> Result<TermSource> {
@@ -1372,23 +1337,4 @@ pub(crate) fn refind_git() -> Option<String> {
         return Some(found);
     }
     None
-}
-
-#[cfg(test)]
-mod page_tests {
-    use super::page_of;
-
-    #[test]
-    fn 对话一页页往前取() {
-        let all: Vec<u32> = (0..10).collect();
-        // 最后一页
-        assert_eq!(page_of(all.clone(), 0, 4), (vec![6, 7, 8, 9], 6));
-        // 接着往前
-        assert_eq!(page_of(all.clone(), 6, 4), (vec![2, 3, 4, 5], 2));
-        assert_eq!(page_of(all.clone(), 2, 4), (vec![0, 1], 0));
-        // 不够一页、越界、空的
-        assert_eq!(page_of(all.clone(), 0, 300), (all.clone(), 0));
-        assert_eq!(page_of(all.clone(), 99, 3), (vec![7, 8, 9], 7));
-        assert_eq!(page_of(Vec::<u32>::new(), 0, 4), (vec![], 0));
-    }
 }

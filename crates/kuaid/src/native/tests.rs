@@ -377,6 +377,51 @@ fn 休眠归档的_codex_对话_照起它的命令找到记录() {
         .reference("codex", &command, "/work/repo", other)
         .unwrap();
     assert!(native.page("t2", &missing, 0, 50).is_err());
+
+    // 整段读（定时任务的一次运行、会话里提到的文件）：长的分几页读完，顺序不乱
+    let long = "01900000-cccc-7000-8000-000000000003";
+    let mut lines = vec![line(
+        "session_meta",
+        json!({"id": long, "cwd": "/work/repo", "source": "cli"}),
+    )];
+    for turn in 0..400 {
+        lines.push(line(
+            "event_msg",
+            json!({"type": "task_started", "turn_id": format!("t{turn}")}),
+        ));
+        lines.push(line(
+            "event_msg",
+            json!({"type": "item_completed", "item": {"type": "UserMessage", "id": format!("u{turn}"),
+                "content": [{"type": "text", "text": format!("第 {turn} 句")}]}}),
+        ));
+        lines.push(line(
+            "event_msg",
+            json!({"type": "task_complete", "turn_id": format!("t{turn}"), "duration_ms": 1}),
+        ));
+    }
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(
+        day.join(format!("rollout-2026-12-20T18-00-00-{long}.jsonl")),
+        text,
+    )
+    .unwrap();
+    let all = native
+        .items(Program::CODEX, &command, "/work/repo", long)
+        .unwrap();
+    assert_eq!(all.len(), 800);
+    let said: Vec<String> = (all.iter())
+        .filter_map(|item| match &item.body {
+            Body::User { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    let want: Vec<String> = (0..400).map(|turn| format!("第 {turn} 句")).collect();
+    assert_eq!(said, want);
+    assert!(
+        native
+            .items(Program::CODEX, &command, "/work/repo", other)
+            .is_err()
+    );
     // 没有 agent 实现的程序
     assert!(
         native

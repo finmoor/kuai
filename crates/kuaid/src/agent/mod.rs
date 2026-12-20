@@ -18,7 +18,6 @@ mod http;
 mod opencode;
 pub(crate) mod quota;
 mod shell;
-mod transcript;
 
 use fr_core::protocol::ApiError;
 use std::collections::HashMap;
@@ -3271,33 +3270,6 @@ impl Agents {
         }
         crate::daemon::log(&format!("对话会话 {} 转交给 {}", old.id, session.id));
         Ok(())
-    }
-
-    /// 程序那边会话 `session` 的对话（定时任务在终端里跑的一次，见 [`transcript`]）：Claude Code 读它
-    /// 存的记录，Codex 问它的服务；别的读不了。`command` 是运行的命令（认配置目录），`cwd` 是程序运行
-    /// 的目录（Claude Code 按目录存记录）。
-    pub fn program_items(
-        &self,
-        agent: Program,
-        command: &str,
-        cwd: &str,
-        session: &str,
-    ) -> Result<Vec<Item>> {
-        match agent.driver() {
-            Some(ChatDriver::Claude) => {
-                let path = crate::claude_code::transcript_of(command, cwd, session)
-                    .ok_or_else(|| ApiError::not_found(tr("未找到会话记录")))?;
-                transcript::claude_file(&path)
-            }
-            Some(ChatDriver::Codex) => {
-                let command = match command.trim() {
-                    "" => agent.bin(),
-                    command => command,
-                };
-                transcript::codex_thread(command, self.0.dir.as_deref(), session)
-            }
-            _ => bail!(tr("无法读取该程序的对话")),
-        }
     }
 
     /// 各对话会话在会话列表里的名字（起新名字时避开）。
