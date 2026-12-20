@@ -3,7 +3,8 @@
 //! 上屏测试用它。
 //!
 //! 学的是 2.1.353 的样子：输入框上下两条线、底下一行权限模式；交一句话就干 `FAKE_CLAUDE_WORK` 毫秒
-//! （默认 1500）再回一句；话里有 `ask` 的先弹确认框，有 `slow` 的干 8 秒。Ctrl+U 清一行，Esc 打断，
+//! （默认 1500）再回一句；话里有 `ask` 的先弹确认框，有 `slow` 的干 8 秒，有 `touch <路径>` 的记一次改那个
+//! 文件。Ctrl+U 清一行，Esc 打断，
 //! Shift+Tab 换模式，干活时交的排着。`/export` 开一个菜单，`/model`、`/effort` 开选项面板（按 s 只管
 //! 这一个会话；答过话以后换模型先再问一句）。`--resume <会话号>` 接着这个目录里的那份记录写（没有的报错
 //! 退出）。配置目录照命令行的 `--settings`、`CLAUDE_CONFIG_DIR`（都没有是
@@ -252,6 +253,20 @@ impl Fake {
             self.log.push(String::new());
             self.asking = Some(text);
             return;
+        }
+        let touched = (text.split("touch ").nth(1))
+            .and_then(|rest| rest.split_whitespace().next())
+            .map(str::to_string);
+        if let Some(path) = touched {
+            let id = format!("toolu_{}", self.lines);
+            self.record(json!({"type": "assistant", "message": {"role": "assistant",
+                "model": "claude-fake", "content": [
+                    {"type": "tool_use", "id": id, "name": "Edit",
+                     "input": {"file_path": path, "old_string": "a", "new_string": "b"}}]}}));
+            self.record(
+                json!({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": id, "content": "ok"}]}}),
+            );
         }
         let long = match text.contains("slow") {
             true => Duration::from_secs(8),

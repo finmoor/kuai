@@ -11,7 +11,7 @@ use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::palette::PALETTES;
 use fr_ui::settings::{
-    AUTO_FETCH_CHOICES, COMPACT_CHOICES, RightClick, TerminalCursor, TerminalSettings, ThemeChoice,
+    AUTO_FETCH_CHOICES, RightClick, TerminalCursor, TerminalSettings, ThemeChoice,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
@@ -227,78 +227,6 @@ impl SettingsPage {
                 ),
             )
             .description(tr("有未保存的修改或本机终端正在运行时始终确认。"))
-        };
-        let auto_resume = {
-            let (get, set) = (app.clone(), app.clone());
-            SettingItem::new(
-                tr("用量重置后自动继续"),
-                SettingField::switch(
-                    move |cx| get.read(cx).settings.auto_resume,
-                    move |on, cx| {
-                        set.update(cx, |app, cx| {
-                            app.update_settings(cx, |s| s.auto_resume = on)
-                        })
-                    },
-                ),
-            )
-            .description(tr(
-                "Claude Code、Codex 的用量到上限时，重置后由主机自动发送「继续」。改动随下一条消息生效，已排定的请在对话中取消。",
-            ))
-        };
-        let compact_at = {
-            let (get, set) = (app.clone(), app.clone());
-            let mut choices: Vec<(SharedString, SharedString)> =
-                vec![("0".into(), tr("跟随各程序的设置").into())];
-            choices.extend(COMPACT_CHOICES.iter().map(|at| {
-                (
-                    at.to_string().into(),
-                    fr_core::agent_view::tokens_label(*at).into(),
-                )
-            }));
-            SettingItem::new(
-                tr("自动压缩阈值"),
-                SettingField::dropdown(
-                    choices,
-                    move |cx| get.read(cx).settings.compact_at.to_string().into(),
-                    move |value: SharedString, cx| {
-                        let at = value.parse().unwrap_or(0);
-                        set.update(cx, |app, cx| app.update_settings(cx, |s| s.compact_at = at));
-                    },
-                ),
-            )
-            .description(tr(
-                "用于 Claude Code、Codex、OpenCode 对话，终端中的不受影响。",
-            ))
-        };
-        let chat_idle = {
-            use fr_core::agent::Idle;
-            let (get, set) = (app.clone(), app.clone());
-            SettingItem::new(
-                tr("恢复闲置的长对话时"),
-                SettingField::dropdown(
-                    vec![
-                        ("ask".into(), tr("每次询问").into()),
-                        ("compact".into(), tr("压缩后继续").into()),
-                        ("keep".into(), tr("保留全部").into()),
-                    ],
-                    move |cx| match get.read(cx).settings.chat_idle {
-                        Idle::Compact => "compact".into(),
-                        Idle::Keep => "keep".into(),
-                        Idle::Ask | Idle::Other => "ask".into(),
-                    },
-                    move |value: SharedString, cx| {
-                        let idle = match value.as_ref() {
-                            "compact" => Idle::Compact,
-                            "keep" => Idle::Keep,
-                            _ => Idle::Ask,
-                        };
-                        set.update(cx, |app, cx| {
-                            app.update_settings(cx, |s| s.chat_idle = idle)
-                        });
-                    },
-                ),
-            )
-            .description(tr("用于 Claude Code、Codex、OpenCode 对话。"))
         };
         let auto_fetch = {
             let (get, set) = (app.clone(), app.clone());
@@ -522,13 +450,6 @@ impl SettingsPage {
                     .title(tr("启动和关闭"))
                     .item(autostart)
                     .item(confirm_quit),
-            )
-            .group(
-                SettingGroup::new()
-                    .title(tr("对话"))
-                    .item(auto_resume)
-                    .item(compact_at)
-                    .item(chat_idle),
             )
             .group(
                 SettingGroup::new()

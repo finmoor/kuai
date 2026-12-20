@@ -17,13 +17,12 @@ import { t, tf } from "./i18n";
 import { askLinks, linkEvent } from "./chatLinks";
 import { chatFill, removeNotes } from "./gitNotes";
 import { ContextChip, ModeChip, ModelChip } from "./chatPick";
-import { setChatIdle, stamped } from "./chatPrefs";
 import { chatAttach } from "./sessionMenu";
 import { TokenMenuView, useTokenMenu } from "./tokenMenu";
 import { canHandOff, handoffMenu } from "./Head";
 import { resetLabel } from "./Shell";
 import { call, connection, core, generation, go, handshake } from "./state";
-import { attempt, clock, confirm, fail, menu, Popup, reason } from "./ui";
+import { attempt, confirm, fail, menu, Popup, reason } from "./ui";
 
 /** `root`：会话开在的仓库、目录，回复里的相对路径从这里、从工作目录算。 */
 export type ChatSource =
@@ -157,10 +156,10 @@ export function ChatPane(props: { source: ChatSource }) {
 
   // 干活时每秒重取一次（「正在处理 · 12 秒」）
   useEffect(() => {
-    if (!info.activity && info.resume_at == null) return;
+    if (!info.activity) return;
     const timer = window.setInterval(bump, 1000);
     return () => window.clearInterval(timer);
-  }, [info.activity != null, info.resume_at]);
+  }, [info.activity != null]);
 
   // 停在最下面的跟着往下走；往上翻着的不动
   const scroller = useRef<HTMLDivElement>(null);
@@ -210,7 +209,6 @@ export function ChatPane(props: { source: ChatSource }) {
       if (!next.delete(key)) next.add(key);
       setOpen(next);
     },
-    cancelResume: () => void attempt(() => call("chat.set", { id, cancel_resume: true })),
   };
 
   const ask = live ? (info.asks[0] ?? null) : null;
@@ -283,15 +281,6 @@ export function ChatPane(props: { source: ChatSource }) {
                   {t("停止")}
                 </button>
               )}
-            </div>
-          )}
-          {live && info.resume_at != null && (
-            <div class="actv">
-              <Icon name="clock" />
-              <span>{tf("{time} 自动继续", { time: clock(info.resume_at) })}</span>
-              <button class="lk" onClick={actions.cancelResume}>
-                {t("取消")}
-              </button>
             </div>
           )}
           {/* 读着、没有消息、断了：列里一行提示（同电脑版 render_banner） */}
@@ -462,13 +451,6 @@ function AskPanel(props: {
           </div>
         </div>
       );
-    case "compact":
-      return (
-        <div class="akp">
-          {head("messageSquare", t("压缩对话？"), "acc")}
-          {kind.detail && <div class="akx big">{kind.detail}</div>}
-        </div>
-      );
     case "question":
       return (
         <div class="akp">
@@ -623,9 +605,7 @@ function Composer(props: {
       const open = ask.kind.questions.filter((question) => question.options.length === 0).length;
       return open > 1 ? t("每行写一个答案，按问题顺序") : t("补充说明或输入答案");
     }
-    if (ask?.kind.kind === "compact") return t("输入消息，排队发送");
     if (live) return info.steer ? t("输入消息，加入这一轮") : t("输入消息，排队发送");
-    if (info.slept) return t("已休眠 · 发送消息即恢复");
     return info.commands.some((command) => command.skill) ? t("输入消息 · @ 文件 · $ 技能 · / 命令") : t("输入消息 · @ 文件 · / 命令");
   })();
 
@@ -707,7 +687,7 @@ function Composer(props: {
     setImages([]);
     // 图片以外的附件先传上去，话后面接上路径（同电脑版）
     prepare(sent, said, true)
-      .then((ready) => call("chat.send", stamped({ id: session, text: ready.text, images: ready.images })))
+      .then((ready) => call("chat.send", { id: session, text: ready.text, images: ready.images }))
       .then(() => props.onDelivered())
       .catch((err) => {
         props.chat.set_pending(undefined);
@@ -830,14 +810,10 @@ function Composer(props: {
           )}
           <span class="sp" />
           {ask ? (
-            <AskButtons ask={ask} answering={answering} text={text} onAnswer={answer} onSubmit={submitAnswers} onKeepForever={() => {
-              setChatIdle("keep");
-              const keep = (ask.kind as { keep: ChoiceView }).keep;
-              void answer(keep, "", [], "");
-            }} />
+            <AskButtons ask={ask} answering={answering} text={text} onAnswer={answer} onSubmit={submitAnswers} />
           ) : (
             <>
-          <ContextChip used={info.context_used} max={info.context_max} compact={compact} onCompact={() => void call("chat.send", stamped({ id: session, text: "/compact", images: [] })).catch((err) => setNotice(tf("发送失败：{err}", { err: reason(err) })))} />
+          <ContextChip used={info.context_used} max={info.context_max} compact={compact} onCompact={() => void call("chat.send", { id: session, text: "/compact", images: [] }).catch((err) => setNotice(tf("发送失败：{err}", { err: reason(err) })))} />
           <ModeChip modes={settings.modes} mode={settings.mode} onPick={(id) => set(session, { mode: id })} />
           <ModelChip settings={settings} name={info.model} busy={live} onPick={(change) => set(session, change)} />
           {stopping ? (
@@ -869,7 +845,6 @@ function AskButtons(props: {
   text: string;
   onAnswer: (choice: ChoiceView | null, message: string, answers: string[][], used: string) => void;
   onSubmit: () => void;
-  onKeepForever: () => void;
 }) {
   const { ask, answering } = props;
   const kind = ask.kind;
@@ -898,23 +873,6 @@ function AskButtons(props: {
             {t("跳过")}
           </button>
           {primary(t("提交|回答"), props.onSubmit)}
-        </>
-      );
-    case "compact":
-      return (
-        <>
-          <button
-            class="btn akb"
-            title={t("更多")}
-            disabled={answering}
-            onClick={(event) => menu(event.currentTarget, [{ text: t("保留全部，以后不再询问"), run: props.onKeepForever }], { end: true })}
-          >
-            <Icon name="more" />
-          </button>
-          <button class="btn akb" disabled={answering} onClick={() => props.onAnswer(kind.keep, "", [], "")}>
-            {t("保留全部")}
-          </button>
-          {primary(t("压缩后继续"), () => props.onAnswer(kind.compact, "", [], ""))}
         </>
       );
     case "approve":

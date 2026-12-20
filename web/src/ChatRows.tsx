@@ -29,7 +29,6 @@ const STEP_ICON: Record<StepIcon, string> = {
 
 /** 对一行能做的事。 */
 export interface RowActions {
-  cancelResume(): void;
   /** 会话的编号（取附图用）；只看的对话没有 */
   session: string | null;
   /** 记着哪些行点开了（重画时不丢） */
@@ -378,18 +377,7 @@ export function Row(props: { row: ChatRow; actions: RowActions; onZoom: (url: st
       return (
         <div class="nrow lim">
           <Icon name="clock" />
-          <span class="nt2">
-            {row.resume != null
-              ? tf("{head} · {time} 自动继续", { head: row.head, time: clock(row.resume) })
-              : row.resets != null
-                ? tf("{head} · {time} 重置", { head: row.head, time: clock(row.resets) })
-                : tf("{head} · 重置时间未知，不自动继续", { head: row.head })}
-          </span>
-          {row.resume != null && (
-            <button class="lk" onClick={actions.cancelResume}>
-              {t("取消")}
-            </button>
-          )}
+          <span class="nt2">{row.resets != null ? tf("{head} · {time} 重置", { head: row.head, time: clock(row.resets) }) : row.head}</span>
         </div>
       );
     case "queued":

@@ -7,6 +7,7 @@ mod act;
 pub use act::NotReady;
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -178,6 +179,10 @@ struct Core {
     recognized: bool,
     busy_at: Option<Instant>,
     working_since: Option<u64>,
+    /// 程序最近在哪个目录里干活（改的文件、命令的工作目录）
+    last_dir: PathBuf,
+    /// 实际在改的工作树（[`Info::work`]）
+    work: String,
     /// 提问的记号 → 发给它的编号
     ask_mark: String,
     ask_id: String,
@@ -212,6 +217,10 @@ struct Core {
 pub struct Talk {
     pub term: String,
     session: Weak<Session>,
+    /// 终端开在哪
+    cwd: String,
+    /// 程序用的哪个登录（额度按它查）
+    login: crate::quota::Login,
     pub program: Program,
     pub pid: u32,
     argv: Vec<String>,
@@ -310,9 +319,13 @@ impl Talk {
             cwd: session.cwd.clone(),
             ..Info::default()
         };
+        let command =
+            (session.start()).map_or_else(|| program.bin().to_string(), |start| start.command);
         Arc::new(Talk {
             term: session.id.clone(),
             session: Arc::downgrade(session),
+            cwd: session.cwd.clone(),
+            login: crate::quota::Login::of(program, &command),
             program,
             pid,
             argv,
@@ -346,6 +359,8 @@ impl Talk {
                 recognized: false,
                 busy_at: None,
                 working_since: None,
+                last_dir: PathBuf::new(),
+                work: String::new(),
                 ask_mark: String::new(),
                 ask_id: String::new(),
                 asks: 0,
@@ -697,6 +712,13 @@ impl Talk {
                 picked.1 = mode;
             }
         }
+        // 程序换了地方干活（改的文件、命令的工作目录）：放开锁以后认它在哪个工作树
+        let moved = (records.items.iter().rev())
+            .find_map(|rec| item_dir(&rec.item, &self.cwd))
+            .filter(|dir| *dir != core.last_dir);
+        if let Some(dir) = &moved {
+            core.last_dir = dir.clone();
+        }
         let mut events = Vec::new();
         for mut rec in records.items {
             super::images::lift(&mut rec.item);
@@ -716,7 +738,34 @@ impl Talk {
         } else {
             core.emit(events);
         }
+        drop(core);
+        if let Some(dir) = moved {
+            self.follow(&dir);
+        }
         false
+    }
+
+    /// 程序在 `dir` 里干活：是这个仓库的另一个工作树就记进 [`Info::work`]，回到终端开在的那个就清掉。
+    /// 别的仓库、不是仓库的不管。
+    fn follow(&self, dir: &Path) {
+        let Some((top, common)) = worktree_of(dir) else {
+            return;
+        };
+        let Some((home, home_common)) = worktree_of(Path::new(&self.cwd)) else {
+            return;
+        };
+        if !same_path(&common, &home_common) {
+            return;
+        }
+        let work = match same_path(&top, &home) {
+            true => String::new(),
+            false => crate::dirs::shown(&top),
+        };
+        let mut core = self.core();
+        // 查的时候又换了地方：以后来的为准
+        if core.last_dir == dir {
+            core.work = work;
+        }
     }
 
     /// `chat.image`：记录里用户发的一张图（编号是 agent 实现编的）。
@@ -1050,6 +1099,8 @@ impl Talk {
                 max: context.max,
             }),
             turn: core.working_since,
+            work: core.work.clone(),
+            limits: crate::quota::limits(&self.login),
             queued: held_queue(core.held.as_ref().map(|(text, _)| text.as_str())),
             compacting: match compacting {
                 true => core.state.info.compacting.or(Some(now_ms())),
@@ -1286,9 +1337,52 @@ pub(super) fn held_queue(text: Option<&str>) -> Vec<fr_core::agent::Queued> {
             id: "first".into(),
             text: text.to_string(),
             images: 0,
-            sent: true,
         })
         .collect()
+}
+
+/// 这一条是在哪个目录里干的：改的文件所在的目录、命令的工作目录。
+fn item_dir(item: &Item, cwd: &str) -> Option<PathBuf> {
+    use fr_core::agent::Body;
+    match &item.body {
+        Body::Edit { files, .. } => {
+            let path = PathBuf::from(&files.last()?.path);
+            let path = match path.is_absolute() {
+                true => path,
+                false => Path::new(cwd).join(path),
+            };
+            path.parent().map(Path::to_path_buf)
+        }
+        Body::Command { cwd: dir, .. } if !dir.is_empty() => Some(PathBuf::from(dir)),
+        _ => None,
+    }
+}
+
+/// 目录在哪个工作树里：工作树的根、仓库各工作树共用的 `.git` 目录。不在仓库里、目录不在是 None。
+fn worktree_of(dir: &Path) -> Option<(String, String)> {
+    let args = [
+        "rev-parse",
+        "--path-format=absolute",
+        "--show-toplevel",
+        "--git-common-dir",
+    ];
+    let out = fr_core::git::run(dir, &args).ok()?;
+    let text = String::from_utf8_lossy(&out);
+    let mut lines = text.lines().map(str::trim);
+    Some((lines.next()?.to_string(), lines.next()?.to_string()))
+}
+
+/// 两个路径是不是同一个（Windows 上不分大小写、斜杠）。
+fn same_path(a: &str, b: &str) -> bool {
+    let norm = |path: &str| {
+        let path = path.replace('\\', "/");
+        let path = path.trim_end_matches('/').to_string();
+        match cfg!(windows) {
+            true => path.to_lowercase(),
+            false => path,
+        }
+    };
+    norm(a) == norm(b)
 }
 
 pub(super) fn is_root() -> bool {

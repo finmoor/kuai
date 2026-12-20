@@ -61,9 +61,6 @@ fn default_true() -> bool {
 /// 可以选的自动获取间隔（分钟）；0 是不自动获取。
 pub use fr_core::fetch_state::AUTO_FETCH_CHOICES;
 
-/// 「自动压缩阈值」能选的（token）；另有 0，跟随各程序自己的设置。
-pub const COMPACT_CHOICES: [u64; 5] = [200_000, 300_000, 400_000, 600_000, 800_000];
-
 /// 各块的大小（逻辑像素），拖分隔条改的。没拖过的是空，按默认值或窗口大小算。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Layout {
@@ -484,15 +481,6 @@ pub struct Settings {
     /// 退出前问一下（关主窗口就是退出）。会丢东西时不看它，总是问
     #[serde(default = "default_true")]
     pub confirm_quit: bool,
-    /// 对话会话的用量到上限时，重置后自动发「继续」（主机上的 kuaid 发，见 `fr_core::agent::Info::resume`）
-    #[serde(default = "default_true")]
-    pub auto_resume: bool,
-    /// 对话会话恢复闲置的长对话时怎么办（每次询问、压缩后继续、保留全部），每句话带给主机
-    #[serde(default)]
-    pub chat_idle: fr_core::agent::Idle,
-    /// 对话会话的自动压缩阈值（token）；0 是跟随各程序自己的设置
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
-    pub compact_at: u64,
     /// 每隔几分钟自动获取一次（只对正在看的那个仓库）；0 是不自动获取
     #[serde(default = "default_auto_fetch")]
     pub auto_fetch_minutes: u32,
@@ -1108,9 +1096,6 @@ impl Default for Settings {
             browse_hidden: false,
             welcome_skipped: false,
             confirm_quit: true,
-            auto_resume: true,
-            chat_idle: fr_core::agent::Idle::Ask,
-            compact_at: 0,
             auto_fetch_minutes: default_auto_fetch(),
             diff_split: false,
             file_tree: false,

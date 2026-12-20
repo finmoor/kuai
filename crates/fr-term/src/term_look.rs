@@ -153,11 +153,6 @@ pub fn row_status(row: &Row, cx: &App) -> Div {
             .child(icon(IconName::LoaderCircle))
             .child(tr("正在恢复"));
     }
-    if row.talk.as_ref().is_some_and(|talk| talk.handed) {
-        return base
-            .child(icon(IconName::ArrowLeftRight))
-            .child(tr("已转交"));
-    }
     base.child(ago(row))
 }
 

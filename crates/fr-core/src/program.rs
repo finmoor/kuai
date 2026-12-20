@@ -382,12 +382,9 @@ impl Program {
         self.bins.first().copied().unwrap_or("")
     }
 
-    /// 对话里的名字：表里没有的程序用报来的名字 `reported`，没报时用表里的。
-    pub fn label(self, reported: &str) -> &str {
-        match (self == Program::OTHER, reported.trim()) {
-            (true, name) if !name.is_empty() => name,
-            _ => self.short,
-        }
+    /// 对话里的名字。
+    pub fn label(self) -> &'static str {
+        self.short
     }
 
     /// 静默多久算待查看（默认）。
@@ -1023,8 +1020,7 @@ mod tests {
 
     #[test]
     fn 名字() {
-        assert_eq!(Program::CLAUDE.label("x"), "Claude");
-        assert_eq!(Program::OTHER.label("Qwen Code"), "Qwen Code");
-        assert_eq!(Program::OTHER.label(" "), "AI");
+        assert_eq!(Program::CLAUDE.label(), "Claude");
+        assert_eq!(Program::OTHER.label(), "AI");
     }
 }

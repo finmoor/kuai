@@ -184,3 +184,45 @@ fn 相对路径的_settings_算不出登录_各自一组不去读() {
     assert!(entry.read.is_none());
     assert!(entry.error.contains("--settings"), "{}", entry.error);
 }
+
+#[test]
+fn 对话里的各项用量照存着的额度_过了重置时刻的不算() {
+    let who = login(Program::CODEX, "/tmp/limits-test");
+    assert!(limits(&who).is_empty(), "没读过的是空的");
+    let window = |span: &str, scope: &str, used: u8, resets: Option<u64>| Window {
+        span: span.into(),
+        scope: scope.into(),
+        used,
+        resets,
+        ..Default::default()
+    };
+    let later = now() + 3600;
+    lock(cache()).insert(
+        who.clone(),
+        Entry {
+            read: Some((
+                now(),
+                Read {
+                    windows: vec![
+                        window("5h", "", 80, Some(later)),
+                        window("7d", "Fable", 91, None),
+                        window("7d", "", 99, Some(1)),
+                    ],
+                    ..Read::default()
+                },
+            )),
+            error: String::new(),
+            tried: now(),
+        },
+    );
+    let got: Vec<(String, u8, Option<u64>)> = (limits(&who).into_iter())
+        .map(|limit| (limit.name, limit.used, limit.resets))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("5h".to_string(), 80, Some(later)),
+            ("7d_Fable".to_string(), 91, None)
+        ]
+    );
+}

@@ -819,7 +819,7 @@ fn handoff_text(shared: &Shared, open: &fr_core::agent::Open) -> Result<Option<S
         .ok_or_else(unable)?;
     let found = shared.native.handoff_path(&reference)?;
     let program = fr_core::program::Program::by_id(&reference.program)
-        .map_or(reference.program.as_str(), |program| program.label(""));
+        .map_or(reference.program.as_str(), |program| program.label());
     let line = match &found.conversation {
         Some(id) => tf!(
             "请接续 {path} 中的会话 {id}（{program} 的对话记录）",

@@ -79,11 +79,8 @@
     <string name="hide_changes">Hide</string>
     <string name="copy">Copy</string>
     <string name="stop">Stop</string>
-    <string name="resume_at">Continues at %1$s</string>
     <string name="cancel">Cancel</string>
-    <string name="limit_resume">%1$s · continues at %2$s</string>
     <string name="limit_resets">%1$s · resets at %2$s</string>
-    <string name="limit_unknown">%1$s · reset time unknown, won\'t continue automatically</string>
     <string name="agent_waiting">%1$s is waiting</string>
     <string name="plan_title">Run this plan?</string>
     <string name="other_answer">Other</string>
@@ -92,7 +89,6 @@
     <string name="submit">Submit</string>
     <string name="chat_hint">Message</string>
     <string name="chat_hint_deny">Add a note; sending denies</string>
-    <string name="chat_hint_slept">Asleep · Send to resume</string>
     <string name="attach_image">Attach images</string>
     <string name="deny_and_send">Deny and send</string>
     <string name="close">Close</string>

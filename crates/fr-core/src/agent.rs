@@ -1,41 +1,21 @@
-//! 对话会话：kuaid 直接驱动 Claude Code（stream-json）、Codex
-//! （app-server）、OpenCode（serve），把三家各自的输出换成同一套条目（[`Item`]）和要人回答的事
-//! （[`Ask`]），客户端照着画对话页。
+//! 对话：终端里的 AI 程序（Claude Code、Codex、OpenCode）连着的那个对话。kuaid 认会话、读程序自己存的
+//! 记录、认画面，换成同一套条目（[`Item`]）和要人回答的事（[`Ask`]），客户端照着画对话页；用户在
+//! 对话页说的话、点的回答由 kuaid 敲进终端。各家怎么认、怎么读在各自的 agent 实现里（`agents/`）。
 //!
-//! 会话开在 kuaid 里，客户端断开、退出后照常运行；kuaid 重启后会话还在，下一句话时接着原来的会话
-//! （各家的 resume）。会话和终端列在同一份会话列表里（[`crate::protocol::TermInfo::agent`]），编号以
-//! [`ID_PREFIX`] 开头。
+//! 对话跟着终端：编号就是终端的编号，列在会话列表里（[`crate::protocol::TermInfo::talk`]）。
 //!
-//! 状态的改法（[`State::apply`]）kuaid 和客户端共用：kuaid 按它记着每个会话，订阅的客户端收到同样的
+//! 状态的改法（[`State::apply`]）kuaid 和客户端共用：kuaid 按它记着每个对话，订阅的客户端收到同样的
 //! [`Event`]，照样改自己那份。
 
 use serde::{Deserialize, Serialize};
 
 use crate::program::Program;
 
-/// 对话会话的编号的开头（终端是 `t`）。
-pub const ID_PREFIX: &str = "a";
-
-/// 转交时从原会话搬过来的条目（[`Item::carried`]）：编号前面加这个，界面淡着画。
-pub const CARRIED: &str = "h-";
-
 /// 订阅时先发的整份里最多带最后这么多条，更早的用 `chat.history` 取。
 pub const SNAPSHOT_ITEMS: usize = 300;
 
 /// 一次发的图片最多这么大（解开以后的字节数）。
 pub const IMAGE_MAX: usize = 10 << 20;
-
-/// 程序这么久（毫秒）没有任何输出算未响应（[`Info::silent`]）。
-pub const SILENT_AFTER: u64 = 180_000;
-
-/// 点了停止这么久（毫秒）还没停下算停止未生效（[`Info::stuck`]）。
-pub const STOP_GRACE: u64 = 10_000;
-
-/// 恢复闲置的长对话时的回答（[`AskKind::Compact`] 的 [`Answer::choice`]）：先压缩再继续。
-pub const COMPACT: &str = "compact";
-
-/// 同 [`COMPACT`]：保留全部，直接继续。
-pub const KEEP: &str = "keep";
 
 /// 会话现在在干什么。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -50,7 +30,7 @@ pub enum Status {
     Running,
     /// 等用户确认、回答（[`State::asks`]）
     Waiting,
-    /// 程序没在运行（kuaid 重启过、程序退出了）：下一句话时接着原来的会话
+    /// 程序没在运行
     Stopped,
     /// 启动失败、出错退出：原因在 [`Info::error`]
     Failed,
@@ -66,13 +46,10 @@ impl Status {
     }
 }
 
-/// 会话列表里带的一点（[`crate::protocol::TermInfo::agent`]）。
+/// 会话列表里带的一点（[`crate::protocol::TermInfo::talk`]）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Brief {
     pub agent: Program,
-    /// [`Info::name`]
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub name: String,
     pub status: Status,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
@@ -83,21 +60,9 @@ pub struct Brief {
     /// 那个工作树里时空着
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub work: String,
-    /// [`Info::slept`]
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub slept: bool,
-    /// [`Info::handed`]
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub handed: bool,
-    /// 等着回答的第一件事；没有，或者 2.15 以前的 kuaid，是 None
+    /// 等着回答的第一件事
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<AskBrief>,
-    /// 未响应（[`Info::silent`]）
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub silent: bool,
-    /// 停止未生效（[`Info::stuck`]）
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub stuck: bool,
 }
 
 /// 会话列表里带的等着回答的事（[`Brief::ask`]）：列表、通知里写在问什么，通知上直接允许、拒绝。提问照原样
@@ -154,21 +119,10 @@ fn cut(text: &mut String, max: usize) {
     }
 }
 
-impl Brief {
-    /// 界面上写的程序名（[`Program::label`]）。
-    pub fn label(&self) -> &str {
-        self.agent.label(&self.name)
-    }
-}
-
 /// 会话常变的那些（变了整份重发，所以不放大的东西）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Info {
     pub agent: Program,
-    /// 程序自己报的名字（ACP 的 `agentInfo`，`Qwen Code` 这样）：通用的 ACP 程序界面上写它
-    /// （[`Program::label`]）。别的几家空着
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub name: String,
     pub status: Status,
     /// 出错的原因、程序退出时的最后几行
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -194,7 +148,7 @@ pub struct Info {
     /// 程序的版本
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub version: String,
-    /// 账号的用量（5 小时、每周这些）
+    /// 账号的用量（5 小时、每周这些）：kuaid 照它读到的订阅额度填
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub limits: Vec<Limit>,
     /// 上下文用了多少
@@ -206,10 +160,6 @@ pub struct Info {
     /// 正在进行的这一轮从什么时候开始（1970 年以来的毫秒数）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<u64>,
-    /// 用量到上限停下的：到这个时刻（1970 年以来的秒数）kuaid 自动发一句「继续」。用户先发了话、
-    /// 取消了（[`Set::cancel_resume`]）就没有了
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resume: Option<u64>,
     /// 实际在改的工作树的目录：同一个仓库的另一个工作树（程序自己开的、用户叫它去的）。就在 `cwd`
     /// 那个工作树里时空着
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -217,68 +167,23 @@ pub struct Info {
     /// 在等代理就绪，就绪后才启动程序；发的话排在 `queued` 里（见 [`crate::proxy`]）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<crate::proxy::Wait>,
-    /// 闲置久了、kuaid 结束了程序（休眠，状态是 [`Status::Stopped`]）：下一句话时接着程序那边的会话
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub slept: bool,
-    /// 转交给了别的会话（[`Open::from`]）：程序已结束；再说话就在这里接着
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub handed: bool,
-    /// 程序在重试请求（接口过载、限流、断网）；有了新的输出、这一轮结束就没了
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retry: Option<Retry>,
     /// 正在压缩对话：开始的时刻（1970 年以来的毫秒数）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacting: Option<u64>,
-    /// 点了停止、这一轮还没停下：点的时刻（毫秒）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stopping: Option<u64>,
-    /// 点了停止 [`STOP_GRACE`] 还没停下：界面提示停止未生效，可以强制结束（`chat.kill`）
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub stuck: bool,
-    /// 程序 [`SILENT_AFTER`] 没有任何输出（等确认、工具在运行、正在压缩、等重试时不算）：最后一次输出
-    /// 的时刻（毫秒）。界面提示未响应，可以强制结束；有了输出就没了
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub silent: Option<u64>,
 }
 
 impl Info {
-    /// 界面上写的程序名（[`Program::label`]）。
-    pub fn label(&self) -> &str {
-        self.agent.label(&self.name)
-    }
-
     /// 会话列表里带的一点；等着回答的（[`Brief::ask`]）在 [`State::asks`] 里，由调用的填。
     pub fn brief(&self) -> Brief {
         Brief {
             agent: self.agent,
-            name: self.name.clone(),
             status: self.status,
             model: self.model.clone(),
             session: self.session.clone(),
             work: self.work.clone(),
-            slept: self.slept,
-            handed: self.handed,
             ask: None,
-            silent: self.silent.is_some(),
-            stuck: self.stuck,
         }
     }
-}
-
-/// 程序在重试请求（[`Info::retry`]）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Retry {
-    /// 第几次重试（从 1 起）
-    pub attempt: u32,
-    /// 最多重试几次；不知道是 0
-    #[serde(default, skip_serializing_if = "is_zero32")]
-    pub max: u32,
-    /// 下一次重试的时刻（1970 年以来的毫秒数）；不知道是 None
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at: Option<u64>,
-    /// 为什么重试
-    #[serde(default)]
-    pub fail: Fail,
 }
 
 /// 出错的原因，归了类的：界面先写原因，程序的原话放在下面一行。
@@ -316,14 +221,6 @@ impl Fail {
         *self == Fail::Other
     }
 
-    /// 接口请求失败的一类（过载、限流、服务器出错、断网）：重试过的写几次，能点「重试」。
-    pub fn transient(self) -> bool {
-        matches!(
-            self,
-            Fail::Overloaded | Fail::RateLimited | Fail::Server | Fail::Network
-        )
-    }
-
     /// 按 HTTP 状态码归类。
     pub fn of_status(status: u64) -> Fail {
         match status {
@@ -334,22 +231,6 @@ impl Fail {
             _ => Fail::Other,
         }
     }
-}
-
-/// 恢复闲置的长对话时怎么办（设置「恢复闲置的长对话时」）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Idle {
-    /// 每次询问（[`AskKind::Compact`]）
-    #[default]
-    Ask,
-    /// 压缩后继续
-    Compact,
-    /// 保留全部
-    Keep,
-    /// 更新的客户端加的：当保留全部
-    #[serde(other)]
-    Other,
 }
 
 /// 一项用量。
@@ -381,9 +262,6 @@ pub struct Queued {
     pub text: String,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub images: usize,
-    /// 已经交给程序、在它那边排着（Claude 收下就排在它那里），撤回不了（`chat.unqueue`）
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub sent: bool,
 }
 
 /// 程序能用的模型、模式、命令：不常变，单独发。
@@ -543,11 +421,6 @@ pub struct Item {
 }
 
 impl Item {
-    /// 转交时从原会话搬过来的（编号以 [`CARRIED`] 开头）。
-    pub fn carried(&self) -> bool {
-        self.id.starts_with(CARRIED)
-    }
-
     /// 用了多久（毫秒）。
     pub fn took(&self) -> Option<u64> {
         Some(self.end?.saturating_sub(self.at))
@@ -655,7 +528,7 @@ pub enum Body {
         /// 程序重试了几次才放弃
         #[serde(default, skip_serializing_if = "is_zero32")]
         retries: u32,
-        /// 到了哪一项用量上限（[`Fail::Limit`]）：[`Limit::name`] 的编号，不知道是空的
+        /// 到了哪一项用量上限（[`Fail::Limit`]）：`5h`、`7d` 这样的编号，不知道是空的
         #[serde(default, skip_serializing_if = "String::is_empty")]
         limit: String,
         /// 那一项什么时候重置（1970 年以来的秒数）；不知道是 None
@@ -841,8 +714,8 @@ pub enum AskKind {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         detail: String,
         choices: Vec<Choice>,
-        /// 不是批准工具调用，是让人选一样（ACP 程序的登录方式、打开链接）：`title` 是整句，照原样写；
-        /// 按钮写选项自己的说法，第一个是主按钮
+        /// 不是批准工具调用，是让人选一样：`title` 是整句，照原样写；按钮写选项自己的说法，第一个是
+        /// 主按钮
         #[serde(default, skip_serializing_if = "is_false")]
         custom: bool,
     },
@@ -850,16 +723,6 @@ pub enum AskKind {
     Question { questions: Vec<Question> },
     /// 批准计划（Claude 的 ExitPlanMode）
     Plan { text: String, choices: Vec<Choice> },
-    /// 恢复闲置的长对话前问要不要先压缩（Claude Code 自己问；Codex、OpenCode 由 kuaid 问）。回答的
-    /// [`Answer::choice`] 是 [`COMPACT`] 或 [`KEEP`]
-    Compact {
-        /// 闲置了多久（分钟）
-        #[serde(default)]
-        idle: u64,
-        /// 上下文多大（token）；不知道是 0
-        #[serde(default)]
-        tokens: u64,
-    },
     /// 更新的 kuaid 加的
     #[serde(other)]
     Unknown,
@@ -1107,10 +970,7 @@ pub struct Open {
     /// 接着程序那边的这个会话
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub resume: String,
-    /// 从这条归档恢复：对话记录接着用
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub archive: String,
-    /// 转交：从这个对话会话接着做，带上它的对话；它的程序结束（见 kuaid 的 `agent::handoff`）
+    /// 转交：从这个会话接着做，第一句话带上它的对话记录在哪
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub from: String,
     /// 第一句话（可以空：先开着）
@@ -1118,18 +978,9 @@ pub struct Open {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<NewImage>,
-    /// 用量到上限后不自动继续（用户在设置里关了，见 [`Info::resume`]）
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub no_resume: bool,
     /// 新开一个工作树、开在里面（`cwd` 是仓库，见 [`crate::protocol::TermOpen::worktree`]）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<crate::worktree::NewWorktree>,
-    /// 设置「恢复闲置的长对话时」（[`Send::idle`]）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub idle: Option<Idle>,
-    /// 设置「自动压缩阈值」（[`Send::compact_at`]）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub compact_at: Option<u64>,
 }
 
 /// `chat.open` 的回答。
@@ -1156,16 +1007,6 @@ pub struct Send {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<NewImage>,
-    /// 用量到上限后不自动继续（每句话都带着设置里现在的值，会话按最近一句的记）
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub no_resume: bool,
-    /// 设置「恢复闲置的长对话时」：每句话带着现在的值，主机按会话记下（也记成这台主机新会话的默认）。
-    /// 没带的（手机）照记着的
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub idle: Option<Idle>,
-    /// 设置「自动压缩阈值」（token；0 是跟随程序自己的设置），同 `idle` 带法
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub compact_at: Option<u64>,
 }
 
 /// `chat.send` 的回答。
@@ -1205,9 +1046,6 @@ pub struct Set {
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
-    /// 取消到点自动继续（[`Info::resume`]）
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub cancel_resume: bool,
 }
 
 /// `chat.history` 的参数：第 `before` 条之前的最多 `limit` 条。
@@ -1595,33 +1433,6 @@ mod tests {
         assert!(plain.get("fail").is_none() && plain.get("retries").is_none());
         let newer: Fail = serde_json::from_str(r#""solar_flare""#).unwrap();
         assert_eq!(newer, Fail::Other);
-        let idle: Idle = serde_json::from_str(r#""sometimes""#).unwrap();
-        assert_eq!(idle, Idle::Other);
-        // 旧客户端读到新的提问：认不得，不报错
-        let ask = Ask {
-            id: "d1".into(),
-            item: String::new(),
-            kind: AskKind::Compact {
-                idle: 192,
-                tokens: 412_000,
-            },
-        };
-        let json = serde_json::to_string(&ask).unwrap();
-        assert_eq!(serde_json::from_str::<Ask>(&json).unwrap(), ask);
-        assert!(json.contains(r#""ask":"compact""#), "{json}");
-        // 手机不带设置：照会话记着的
-        let send: Send = serde_json::from_str(r#"{"id":"a1","text":"hi"}"#).unwrap();
-        assert_eq!((send.idle, send.compact_at), (None, None));
-        let send = Send {
-            idle: Some(Idle::Keep),
-            compact_at: Some(0),
-            ..Default::default()
-        };
-        let json = serde_json::to_value(&send).unwrap();
-        assert_eq!(
-            (json["idle"].as_str(), json["compact_at"].as_u64()),
-            (Some("keep"), Some(0))
-        );
     }
 
     #[test]

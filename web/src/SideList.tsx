@@ -54,7 +54,6 @@ export function RowBadge(props: { look: SideLook }) {
     question: "messageSquare",
     running: "loaderCircle",
     waking: "loaderCircle",
-    handed: "arrowLR",
   };
   return (
     <span class={`rbd ${look.badge}`}>

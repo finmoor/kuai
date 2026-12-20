@@ -299,7 +299,7 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?, run: String? = n
     }
     val activity = info?.activity
     val entries = remember(rows) { entries(rows) }
-    LaunchedEffect(entries, activity, info?.resumeAt) { toBottom() }
+    LaunchedEffect(entries, activity) { toBottom() }
     // 读到更早的一页：停在原来最上面那一句（新读到的在它上面），不跳到新一页的开头
     var anchor by remember(host, id) { mutableStateOf<Pair<String, Int>?>(null) }
     LaunchedEffect(entries) {
@@ -379,10 +379,6 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?, run: String? = n
                 if (activity != null) {
                     item(key = "~activity") { ActivityLine(activity, onStop = { handle.stop() }) }
                 }
-                val resume = info?.resumeAt
-                if (resume != null) {
-                    item(key = "~resume") { ResumeLine(resume) { handle.cancelResume() } }
-                }
             }
             if (live && rows.isEmpty() && activity == null) {
                 Text(
@@ -402,7 +398,7 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?, run: String? = n
             }
             // 等确认时收起：输入框这时用来写拒绝的说明
             val now = info
-            if (live && ask == null && now != null && !now.slept) {
+            if (live && ask == null && now != null) {
                 SetRow(now, tool, onModel = { sheet = ChatSheet.MODEL }, onMode = { sheet = ChatSheet.MODE })
             }
             Composer(
@@ -646,7 +642,7 @@ private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, handle:
         is ChatRow.Changes -> ChangesCard(row, open)
         is ChatRow.Notice -> NoteLine(row.text, if (row.warn) p.waitText else p.mute, if (row.warn) R.drawable.ic_triangle_alert else R.drawable.ic_info)
         is ChatRow.Error -> ErrorLine(row)
-        is ChatRow.Limit -> LimitLine(row) { handle.cancelResume() }
+        is ChatRow.Limit -> LimitLine(row)
     }
 }
 
@@ -1058,17 +1054,12 @@ private fun ErrorLine(row: ChatRow.Error) {
     }
 }
 
-/** 用量到上限：哪一项，什么时候自动继续（后面「取消」）或重置。 */
+/** 用量到上限：哪一项，什么时候重置。 */
 @Composable
-private fun LimitLine(row: ChatRow.Limit, onCancel: () -> Unit) {
+private fun LimitLine(row: ChatRow.Limit) {
     val p = kuai
-    val resume = row.resume
     val resets = row.resets
-    val text = when {
-        resume != null -> stringResource(R.string.limit_resume, row.head, clock(resume))
-        resets != null -> stringResource(R.string.limit_resets, row.head, clock(resets))
-        else -> stringResource(R.string.limit_unknown, row.head)
-    }
+    val text = if (resets != null) stringResource(R.string.limit_resets, row.head, clock(resets)) else row.head
     Row(
         Modifier.fillMaxWidth().padding(vertical = 6.dp),
         verticalAlignment = Alignment.Top,
@@ -1076,14 +1067,6 @@ private fun LimitLine(row: ChatRow.Limit, onCancel: () -> Unit) {
     ) {
         Ico(R.drawable.ic_clock, p.waitText, size = 15.dp, modifier = Modifier.offset(y = 2.dp))
         Text(text, color = p.waitText, fontSize = 13.5.sp, lineHeight = 20.sp, modifier = Modifier.weight(1f, fill = false))
-        if (resume != null) {
-            Text(
-                stringResource(R.string.cancel),
-                color = p.fg,
-                fontSize = 13.5.sp,
-                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onCancel).padding(horizontal = 6.dp),
-            )
-        }
     }
 }
 
@@ -1139,27 +1122,6 @@ private fun ActivityLine(activity: Activity, onStop: () -> Unit) {
     }
 }
 
-/** 用量到上限停下的：「13:10 自动继续」后面「取消」。 */
-@Composable
-private fun ResumeLine(at: ULong, onCancel: () -> Unit) {
-    val p = kuai
-    val time = remember(at) { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(at.toLong() * 1000)) }
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 34.dp).padding(top = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Ico(R.drawable.ic_clock, p.mute, size = 15.dp)
-        Text(stringResource(R.string.resume_at, time), color = p.mute, fontSize = 13.5.sp)
-        Text(
-            stringResource(R.string.cancel),
-            color = p.fg,
-            fontSize = 13.5.sp,
-            modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onCancel).padding(horizontal = 6.dp, vertical = 4.dp),
-        )
-    }
-}
-
 // ---------- 要回答的 ----------
 
 /** 输入框上方的确认卡：批准一次工具调用、批准计划、回答提问。 */
@@ -1201,11 +1163,6 @@ private fun AskDock(ask: AskView, agent: String, enabled: Boolean, draft: String
                 AskHead(R.drawable.ic_list_todo, p.accText, p.tonal, stringResource(R.string.plan_title))
                 Markdown(kind.md, size = 14.sp)
                 Choices(kind.allow, kind.deny, kind.others, enabled, answer)
-            }
-            is AskViewKind.Compact -> {
-                AskHead(R.drawable.ic_message_square, p.accText, p.tonal, kind.title, stringResource(R.string.agent_waiting, agent))
-                Text(kind.detail, color = p.mute, fontSize = 13.sp)
-                Choices(kind.compact, kind.keep, emptyList(), enabled, answer)
             }
             is AskViewKind.Question -> {
                 AskHead(R.drawable.ic_message_square, p.accText, p.tonal, kind.title)
@@ -1395,7 +1352,6 @@ private fun Composer(
     val approve = (ask?.kind as? AskViewKind.Approve)?.takeUnless { it.custom }
     val hint = when {
         approve?.deny != null -> stringResource(R.string.chat_hint_deny)
-        info?.slept == true -> stringResource(R.string.chat_hint_slept)
         else -> stringResource(R.string.chat_hint)
     }
     val busy = info?.busy == true

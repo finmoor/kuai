@@ -180,16 +180,13 @@ pub fn agent_state(
     }
 }
 
-/// 对话会话的状态（[`agent_state`]）；程序未响应、停止没生效的也算待查看：要人处理（强制结束）。
+/// 连着对话的终端的状态（[`agent_state`]）。
 pub fn chat_state(
     brief: &crate::agent::Brief,
     work: Option<Instant>,
     seen: Option<Instant>,
 ) -> TermState {
-    match brief.silent || brief.stuck {
-        true => TermState::Waiting,
-        false => agent_state(brief.status, work, seen),
-    }
+    agent_state(brief.status, work, seen)
 }
 
 /// 一段时长粗略地说：40 秒、3 分钟、2 小时、1 天。
@@ -203,7 +200,7 @@ pub fn span(duration: Duration) -> String {
     }
 }
 
-/// 休眠了的会话（终端的 `slept`、对话会话的）。
+/// 休眠了的会话。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Slept {
     /// 正在恢复
@@ -225,19 +222,6 @@ pub struct Look {
     pub state: TermState,
     /// 静默、待查看了多久
     pub quiet_for: Option<Duration>,
-    /// 对话会话已转交给终端
-    pub handed: bool,
-    /// 对话会话出了要人处理的事：停止未生效、未响应（[`trouble`]）
-    pub trouble: Option<&'static str>,
-}
-
-/// 对话会话要人处理（强制结束）的事：「停止未生效」「未响应」；没有是 None。
-pub fn trouble(brief: Option<&crate::agent::Brief>) -> Option<&'static str> {
-    match brief {
-        Some(brief) if brief.stuck => Some(tr("停止未生效")),
-        Some(brief) if brief.silent => Some(tr("未响应")),
-        _ => None,
-    }
 }
 
 /// 状态写成一个词（行尾、标签、提示里）：静默的、有新回复的带上多久。等人看的休眠会话照样写有新回复。
@@ -248,9 +232,6 @@ pub fn words(look: &Look) -> String {
     }
     if !look.alive {
         return tr("已退出").to_string();
-    }
-    if let Some(trouble) = look.trouble {
-        return trouble.to_string();
     }
     if let Some(slept) = look.slept.filter(|_| !look.wants_look) {
         return match (slept.waking, slept.failed) {
@@ -265,7 +246,6 @@ pub fn words(look: &Look) -> String {
         (TermState::Waiting, None) => tr("有新回复").to_string(),
         (TermState::Quiet, Some(quiet)) => tf!("静默 {span}", span = span(quiet)),
         (TermState::Quiet, None) => tr("静默").to_string(),
-        (TermState::Idle, _) if look.handed => tr("已转交").to_string(),
         (TermState::Idle, _) => tr("空闲").to_string(),
         (TermState::Unknown, _) => tr("状态未知").to_string(),
     }

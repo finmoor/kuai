@@ -25,7 +25,6 @@ mod worktree_page;
 
 use std::path::{Path, PathBuf};
 
-use fr_chat::chat;
 use fr_git::repo;
 use fr_term::{term_board, terminal};
 use fr_ui::app_state::AppState;
@@ -208,11 +207,6 @@ pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
         app: app.clone(),
         settings_changed: |settings, cx| {
             terminal::set_prefs(&settings.terminal, cx);
-            chat::set_prefs(
-                settings.auto_resume,
-                settings.chat_idle,
-                settings.compact_at,
-            );
         },
         front_window: |cx, f| windows::with_front_window(cx, f),
         host_page: |page, cx| {
@@ -543,11 +537,6 @@ fn main() {
                 KeyBinding::new("shift-down", DiffExtendDown, Some("Diff")),
             ]);
             // 能在设置里改的快捷键（关标签页、切页面、新建终端……）按设置绑，见 keymap.rs。给预设设的
-            chat::set_prefs(
-                settings.auto_resume,
-                settings.chat_idle,
-                settings.compact_at,
-            );
             // 快捷键跟着预设走：预设存在各台主机上，读到了、变了再绑一遍（`AppState::sync_presets`）
             keymap::sync(&settings, cx);
             // 后退、前进默认是 Alt+←、Alt+→，焦点在输入框里时归输入框（往回、往后一个词）：没有上下文的

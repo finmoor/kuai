@@ -144,7 +144,7 @@ export interface SideLook {
   /** `#rrggbb`、`hue<n>`、`fg`；空的是次要文字色 */
   color: string;
   dot: "run" | "quiet" | "idle" | "unknown";
-  badge: "offline" | "exited" | "proxy" | "trouble" | "ask" | "question" | "unread" | "running" | "waking" | "handed" | "ago";
+  badge: "offline" | "exited" | "proxy" | "trouble" | "ask" | "question" | "unread" | "running" | "waking" | "ago";
   text: string;
   last: string;
   tip: string;

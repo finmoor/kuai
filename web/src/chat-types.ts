@@ -84,7 +84,7 @@ export type ChatRow =
   | { kind: "changes"; key: string; files: FileView[] }
   | { kind: "notice"; key: string; text: string; warn: boolean }
   | { kind: "error"; key: string; text: string; title: string }
-  | { kind: "limit"; key: string; head: string; resets: number | null; resume: number | null }
+  | { kind: "limit"; key: string; head: string; resets: number | null }
   | { kind: "queued"; key: string; text: string }
   | { kind: "pending"; key: string; text: string };
 
@@ -128,8 +128,7 @@ export type AskKind =
       shell: boolean;
     }
   | { kind: "plan"; md: string; allow: ChoiceView | null; deny: ChoiceView | null; others: ChoiceView[] }
-  | { kind: "question"; title: string; questions: QuestionView[] }
-  | { kind: "compact"; title: string; detail: string; compact: ChoiceView; keep: ChoiceView };
+  | { kind: "question"; title: string; questions: QuestionView[] };
 
 export interface AskView {
   id: string;
@@ -152,11 +151,9 @@ export interface ChatInfo {
   tier: string;
   mode: ModeView | null;
   error: string;
-  slept: boolean;
   busy: boolean;
   steer: boolean;
   activity: Activity | null;
-  resume_at: number | null;
   asks: AskView[];
   older: boolean;
   loading_older: boolean;
