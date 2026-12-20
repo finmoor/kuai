@@ -1024,7 +1024,7 @@ fn same_path(a: &str, b: &str) -> bool {
 }
 
 /// 发来的一张图：解出来的内容和存盘用的扩展名。数据坏了、太大、格式不认的报错。
-fn decode_image(image: &NewImage) -> Result<(Vec<u8>, &'static str)> {
+pub(crate) fn decode_image(image: &NewImage) -> Result<(Vec<u8>, &'static str)> {
     let bytes = fr_core::b64::decode(&image.data).context(tr("图片数据无效"))?;
     if bytes.len() > fr_core::agent::IMAGE_MAX {
         bail!(tr("图片过大"));

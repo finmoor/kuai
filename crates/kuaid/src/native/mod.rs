@@ -10,6 +10,7 @@
 
 #[cfg(debug_assertions)]
 pub mod fake;
+mod images;
 mod plugins;
 mod talk;
 
@@ -41,6 +42,8 @@ use crate::term::{Procs, Registry, Session};
 const SCAN: Duration = Duration::from_secs(1);
 /// 「新建对话」刚开的，发话时最多等程序起来这么久
 const START_WAIT: Duration = Duration::from_secs(120);
+/// 拒绝以后附的话：最多等程序回到输入框这么久
+const AFTER_ANSWER: Duration = Duration::from_secs(8);
 /// 程序连着这么多次没找到才算退出了（进程表偶尔读不全）
 const MISSES: u32 = 2;
 /// 往回翻时「第几条」从这里往下数：记录一共多少条要读到头才知道
@@ -281,8 +284,47 @@ impl Native {
     }
 
     /// `chat.send`（编号是终端的）：把这句话交给终端里的程序。
-    pub fn send(&self, term: &str, text: &str) -> Result<()> {
-        self.started(term)?.send(text)
+    pub fn send(&self, term: &str, text: &str, images: &[fr_core::agent::NewImage]) -> Result<()> {
+        let talk = self.started(term)?;
+        talk.send(&self.attach(text, images)?)
+    }
+
+    /// 图片存到主机上，路径接在这句话后面（程序自己去读）。
+    pub fn attach(&self, text: &str, images: &[fr_core::agent::NewImage]) -> Result<String> {
+        Ok(images::with_paths(text, &images::save(images)?))
+    }
+
+    /// `chat.image`（编号是终端的）：对话里用户发的一张图。`reference`：终端休眠、归档了时那个对话的
+    /// 引用（运行中的不用）。
+    pub fn image(
+        &self,
+        term: &str,
+        image: &str,
+        reference: impl FnOnce() -> Option<Ref>,
+    ) -> Result<(String, Vec<u8>)> {
+        if let Some(found) = images::dropped(image) {
+            return found;
+        }
+        let gone = || ApiError::not_found(tr("未找到图片"));
+        let talk = {
+            let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
+            talks.get(term).map(|entry| entry.talk.clone())
+        };
+        let found: fr_plugin::proto::ImageData = match talk {
+            Some(talk) => talk.image(image).map_err(|_| gone())?,
+            None => {
+                let reference = reference().ok_or_else(gone)?;
+                let plugin = self.session_plugin(&reference.program)?;
+                let ask = fr_plugin::proto::ImageAsk {
+                    at: None,
+                    reference: Some(reference),
+                    id: image.to_string(),
+                };
+                plugin.call("records.image", &ask).map_err(|_| gone())?
+            }
+        };
+        let bytes = fr_core::b64::decode(&found.data).ok_or_else(gone)?;
+        Ok((found.mime, bytes))
     }
 
     /// 要往里发话的对话。「新建对话」刚开的、程序还在起（没认出来，界面还没出来）：等它，最多 [`START_WAIT`]。
@@ -310,8 +352,23 @@ impl Native {
     }
 
     /// `chat.answer`（编号是终端的）：选屏幕上那个提问的一项。
-    pub fn answer(&self, term: &str, ask: &str, choice: &str) -> Result<()> {
-        self.talk(term)?.answer(ask, choice)
+    /// `message`：拒绝时附的话。各家的做法都是拒绝以后回到输入框等人说怎么办，所以答完接着把它当
+    /// 下一句话发（程序回到输入框要一会儿，等它）。
+    pub fn answer(&self, term: &str, ask: &str, choice: &str, message: &str) -> Result<()> {
+        let talk = self.talk(term)?;
+        talk.answer(ask, choice)?;
+        if message.trim().is_empty() {
+            return Ok(());
+        }
+        let since = Instant::now();
+        loop {
+            match talk.send(message) {
+                Err(err) if not_ready(&err) && since.elapsed() < AFTER_ANSWER => {
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+                sent => return sent,
+            }
+        }
     }
 
     /// `chat.set`（编号是终端的）：换模型、思考深度（都只管这一个会话）、权限模式。
@@ -373,7 +430,12 @@ impl Native {
             head: ask.head.clone(),
             limit: ask.limit,
         };
-        (plugin.call("records.read", &ask)).map_err(|err| anyhow::anyhow!(err.message))
+        let mut records: Records =
+            (plugin.call("records.read", &ask)).map_err(|err| anyhow::anyhow!(err.message))?;
+        for rec in &mut records.items {
+            images::lift(&mut rec.item);
+        }
+        Ok(records)
     }
 
     /// 有没有 agent 实现读得了 `program` 这家的记录。

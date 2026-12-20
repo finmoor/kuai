@@ -465,7 +465,8 @@ fn banner_model(rows: &[Row]) -> Option<String> {
     term_text::claude_model(rows.get(at + 1..at + 2)?)
 }
 
-/// 输入框里的字。程序把贴进去的长文字折成一行摘要（`[Pasted text #1 +12 lines]`）的，读不到原文。
+/// 输入框里的字。程序把贴进去的长文字折成一行摘要（`[Pasted text #1 +12 lines]`）的，读不到原文；
+/// 贴进去的图片路径换成的记号（`[Image #1]`）不算字，只数个数。
 fn draft(text: String) -> Draft {
     if text.is_empty() {
         return Draft {
@@ -473,6 +474,7 @@ fn draft(text: String) -> Draft {
             ..Draft::default()
         };
     }
+    let (text, images) = crate::records::strip_images(&text);
     if let Some(at) = text.find("[Pasted text #") {
         let lines = text[at..]
             .split_once('+')
@@ -485,6 +487,7 @@ fn draft(text: String) -> Draft {
             text,
             chars: None,
             lines,
+            images,
         };
     }
     Draft {
@@ -492,6 +495,7 @@ fn draft(text: String) -> Draft {
         text,
         chars: None,
         lines: None,
+        images,
     }
 }
 

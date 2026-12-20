@@ -694,7 +694,8 @@ impl Talk {
             }
         }
         let mut events = Vec::new();
-        for rec in records.items {
+        for mut rec in records.items {
+            super::images::lift(&mut rec.item);
             let id = rec.item.id.clone();
             if core.revs.get(&id).is_some_and(|rev| *rev >= rec.rev) {
                 continue;
@@ -712,6 +713,18 @@ impl Talk {
             core.emit(events);
         }
         false
+    }
+
+    /// `chat.image`：记录里用户发的一张图（编号是 agent 实现编的）。
+    pub fn image(&self, id: &str) -> Result<fr_plugin::proto::ImageData, RpcError> {
+        let ask = fr_plugin::proto::ImageAsk {
+            at: Some(self.at(&self.core(), Group::Session)),
+            reference: None,
+            id: id.to_string(),
+        };
+        let plugin = (self.plugin(Group::Session))
+            .ok_or_else(|| RpcError::other("没有 agent 实现在读这个对话"))?;
+        plugin.call("records.image", &ask)
     }
 
     /// `chat.history`：更早的一页。
@@ -761,7 +774,8 @@ impl Talk {
         if records.state != RecordsState::Ok {
             return Err(RpcError::other("读不到更早的对话"));
         }
-        let items: Vec<Item> = records.items.into_iter().map(|rec| rec.item).collect();
+        let mut items: Vec<Item> = records.items.into_iter().map(|rec| rec.item).collect();
+        items.iter_mut().for_each(super::images::lift);
         let first = match records.more_before {
             true => before.saturating_sub(items.len().max(1)),
             false => 0,

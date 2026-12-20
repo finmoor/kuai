@@ -535,6 +535,28 @@ pub(super) fn agent_request(
                     conn.reply(id, history);
                 });
             }
+            "chat.image" => {
+                let (conn, shared, image) = (conn.clone(), shared.clone(), text("image"));
+                spawn(move || {
+                    // 休眠、归档的终端：照它存的那个对话去取
+                    let reference = || {
+                        (term_source(&shared, &target).ok())
+                            .and_then(|source| source.reference(&shared))
+                    };
+                    match shared.native.image(&target, &image, reference) {
+                        Ok((mime, bytes)) => {
+                            let response = Response {
+                                id,
+                                result: Some(json!({ "mime": mime })),
+                                bytes: bytes.len() as u64,
+                                ..Default::default()
+                            };
+                            conn.send(&response, &bytes);
+                        }
+                        Err(err) => conn.reply(id, Err(err)),
+                    }
+                });
+            }
             // 往终端里写的：每一步都要等屏幕上出现结果，另起线程
             "chat.send" | "chat.cancel" | "chat.answer" | "chat.set" => {
                 let (conn, shared) = (conn.clone(), shared.clone());
@@ -544,12 +566,7 @@ pub(super) fn agent_request(
                     let result = match method.as_str() {
                         "chat.send" => serde_json::from_value::<agent::Send>(params)
                             .map_err(bad)
-                            .and_then(|send| match send.images.is_empty() {
-                                true => native.send(&send.id, &send.text),
-                                false => Err(anyhow::anyhow!(tr(
-                                    "暂不支持在对话中发送图片，请切换到终端"
-                                ))),
-                            })
+                            .and_then(|send| native.send(&send.id, &send.text, &send.images))
                             .and_then(|()| Ok(serde_json::to_value(agent::Sent::default())?)),
                         "chat.cancel" => native.interrupt(&target).map(|()| json!({})),
                         "chat.set" => serde_json::from_value::<agent::Set>(params)
@@ -558,9 +575,9 @@ pub(super) fn agent_request(
                             .map(|()| json!({})),
                         _ => serde_json::from_value::<agent::Answer>(params)
                             .map_err(bad)
-                            .and_then(|answer| match answer.message.is_empty() {
-                                true => native.answer(&answer.id, &answer.ask, &answer.choice),
-                                false => Err(anyhow::anyhow!(tr("暂不支持附加说明，请切换到终端"))),
+                            .and_then(|answer| {
+                                let (id, ask) = (&answer.id, &answer.ask);
+                                native.answer(id, ask, &answer.choice, &answer.message)
                             })
                             .map(|()| json!({})),
                     };
@@ -1001,8 +1018,12 @@ pub(super) fn chat_open_native(
     open: fr_core::agent::Open,
 ) -> Result<String> {
     use fr_core::task::{Launch, PromptVia};
+    // 第一句话附的图片：存到主机上，路径接在话后面
+    let mut open = open;
     if !open.images.is_empty() {
-        bail!(tr("暂不支持在对话中发送图片，请切换到终端"));
+        open.text = shared
+            .native
+            .attach(&open.text, &std::mem::take(&mut open.images))?;
     }
     let program = open.agent;
     let mut options = std::collections::BTreeMap::new();
@@ -1189,7 +1210,7 @@ fn first_when_idle(shared: &Shared, session: &crate::term::Session, text: &str) 
         match status {
             Some(fr_core::agent::Status::Idle) if steady < CHAT_FIRST_STEADY => {}
             Some(fr_core::agent::Status::Idle) => {
-                match shared.native.send(&session.id, text) {
+                match shared.native.send(&session.id, text, &[]) {
                     // 刚看到的输入框又被盖住了（启动时一闪而过，接着问信任目录）：什么都还没写，接着等
                     Err(err) if crate::native::not_ready(&err) && waiting() => {}
                     sent => break sent,

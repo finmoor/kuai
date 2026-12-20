@@ -166,6 +166,16 @@ impl Agent for Claude {
         Ok(self.books.read(path.as_deref(), &ask))
     }
 
+    fn records_image(&self, ask: ImageAsk) -> Reply<ImageData> {
+        let path = match (&ask.at, &ask.reference) {
+            (Some(at), _) => self.session(at)?.records,
+            (None, Some(reference)) => sessions::records_of(reference),
+            (None, None) => return Err(RpcError::bad_params("没说读哪个对话")),
+        };
+        path.and_then(|path| records::image(&path, &ask.id))
+            .ok_or_else(|| RpcError::bad_params("没有这张图"))
+    }
+
     fn sessions_list(&self, ask: SessionsAsk) -> Reply<Sessions> {
         Ok(sessions::list(&ask))
     }
