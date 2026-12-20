@@ -79,7 +79,7 @@ interface HandoffChoice {
 /** 对话的「转交」（同电脑版 `handoff_button`）：主机认得转交、连着时才有。菜单列能接手的预设和它们订阅本周用了多少。 */
 function HandoffButton(props: { row: SessionRow }) {
   const { row } = props;
-  if (!row.chat || !canHandOff()) return null;
+  if (!(row.chat || (row.talk && showsTalk(row))) || !canHandOff()) return null;
   return (
     <button class="btn bgh hof" onClick={(event) => handoffMenu(event.currentTarget, row.id)}>
       <Icon name="arrowLR" />
@@ -109,7 +109,7 @@ export function handoffMenu(anchor: HTMLElement, session: string): void {
       run: () => void handOff(session, choice.id),
     });
   }
-  items.push({ sep: true }, { text: t("带上最近 20 条消息的原文和更早内容的要点。"), note: true });
+  items.push({ sep: true }, { text: t("新会话读取原会话的记录后继续，原会话保留。"), note: true });
   menu(anchor, items, { min: 280 });
 }
 
