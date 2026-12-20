@@ -79,7 +79,7 @@ interface HandoffChoice {
 /** 对话的「转交」（同电脑版 `handoff_button`）：主机认得转交、连着时才有。菜单列能接手的预设和它们订阅本周用了多少。 */
 function HandoffButton(props: { row: SessionRow }) {
   const { row } = props;
-  if (!(row.chat || (row.talk && showsTalk(row))) || !canHandOff()) return null;
+  if (!(row.talk && showsTalk(row)) || !canHandOff()) return null;
   return (
     <button class="btn bgh hof" onClick={(event) => handoffMenu(event.currentTarget, row.id)}>
       <Icon name="arrowLR" />

@@ -414,7 +414,7 @@ pub struct SessionTarget {
 /// `session new`：默认新建终端；`--chat` 新建对话会话。
 #[derive(Args)]
 pub struct SessionNew {
-    #[arg(long, value_name = trc("参数名", "程序"), help = tr("新建对话会话：程序（claude、codex、qwen 等）或预设的名称"))]
+    #[arg(long, value_name = trc("参数名", "程序"), help = tr("新建对话会话：程序（claude、codex、opencode）或预设的名称"))]
     pub chat: Option<String>,
     #[arg(value_name = trc("参数名", "文字"), help = tr("对话的首条消息"))]
     pub text: Option<String>,
@@ -683,8 +683,6 @@ pub struct PresetFields {
     pub command: Option<String>,
     #[arg(long, value_name = trc("参数名", "命令"), help = tr("继续上次对话的命令"))]
     pub resume: Option<String>,
-    #[arg(long, value_name = trc("参数名", "命令"), help = tr("以对话会话打开时运行的 ACP 命令（例如 qwen --acp）；空字符串表示不使用"))]
-    pub acp: Option<String>,
     #[arg(long, value_name = trc("参数名", "程序"), help = tr("命令运行的 AI 程序：claude、codex 等编号，auto 按命令识别，none 仅运行命令"))]
     pub program: Option<String>,
     #[arg(long, value_name = trc("参数名", "目录"), help = tr("程序的配置目录（CLAUDE_CONFIG_DIR、CODEX_HOME）；空字符串表示使用默认目录"))]
@@ -701,7 +699,6 @@ impl PresetFields {
         self.name.is_some()
             || self.command.is_some()
             || self.resume.is_some()
-            || self.acp.is_some()
             || self.program.is_some()
             || self.home.is_some()
             || self.from.is_some()

@@ -716,7 +716,7 @@ private fun InboxLine(row: WaitingRow, other: HostView?, onClick: () -> Unit) {
             }
         } else {
             val state = if (failed) RowState.FAILED else RowState.WAITING
-            ToolTile(row.tool, state, terminal = !row.chat && row.tool != Tool.Shell, size = 32.dp, radius = 10.dp)
+            ToolTile(row.tool, state, terminal = row.tool != Tool.Shell, size = 32.dp, radius = 10.dp)
         }
         Box(Modifier.weight(1f)) {
             TitleLine(row.title, FontWeight.SemiBold) {
@@ -1037,7 +1037,7 @@ private fun SessionLine(row: SessionRow, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
-        ToolTile(row.tool, row.state, terminal = !row.chat && row.tool != Tool.Shell, size = 32.dp, radius = 10.dp)
+        ToolTile(row.tool, row.state, terminal = row.tool != Tool.Shell, size = 32.dp, radius = 10.dp)
         Box(Modifier.weight(1f)) {
             val strong = row.state == RowState.UNREAD || row.state == RowState.WAITING || row.state == RowState.FAILED
             TitleLine(row.title, if (strong) FontWeight.SemiBold else FontWeight.Medium) {

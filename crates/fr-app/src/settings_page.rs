@@ -945,7 +945,9 @@ impl SettingsPage {
             .collect();
         // 别的：程序表里没分开设的前三家
         let others: Vec<&str> = (fr_core::program::Program::all())
-            .filter(|program| program.wait.is_none() && *program != fr_core::program::Program::ACP)
+            .filter(|program| {
+                program.wait.is_none() && *program != fr_core::program::Program::OTHER
+            })
             .take(3)
             .map(|program| program.spec().name)
             .collect();

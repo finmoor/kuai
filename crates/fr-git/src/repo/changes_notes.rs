@@ -732,13 +732,13 @@ impl RepoView {
         )
     }
 
-    /// 清单里选着的会话：选过、还在的那个；不然是最近干过活的对话会话，没有对话会话时是最近的终端。
+    /// 清单里选着的会话：选过、还在的那个；不然是最近干过活的连着对话的，没有时是最近的终端。
     fn note_target(&self, sessions: &[TermRow]) -> Option<TermId> {
         let kept = (self.changes.note_target.as_ref())
             .filter(|id| sessions.iter().any(|row| row.id == **id));
         kept.cloned().or_else(|| {
             (sessions.iter())
-                .find(|row| row.agent.is_some())
+                .find(|row| row.talk.is_some())
                 .or(sessions.first())
                 .map(|row| row.id.clone())
         })
@@ -887,7 +887,7 @@ fn notes_tray(
     let targets: Vec<AnyElement> = (sessions.iter().enumerate())
         .map(|(i, row)| {
             let on = target.as_ref() == Some(&row.id);
-            let kind = match row.agent {
+            let kind = match row.talk {
                 Some(_) => tr("对话"),
                 None => tr("终端"),
             };

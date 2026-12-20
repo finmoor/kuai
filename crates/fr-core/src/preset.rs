@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
-use crate::program::{Driver, Place as ResumePlace, Program};
+use crate::program::{Place as ResumePlace, Program};
 use crate::task::{PROGRAM_ENV, PROGRAM_NONE, Shell};
 use crate::tf;
 
@@ -39,11 +39,6 @@ pub struct Preset {
     /// 从右键菜单运行时不开终端，在后台运行、输出显示在底部的「输出」里
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background: bool,
-    /// 开对话会话时运行的 ACP 命令（`qwen --acp`）：程序表里走 ACP 的空着用表里的参数
-    /// （[`crate::program::Chat::acp`]）；表里没有的程序填了它就能开成对话会话（[`Program::ACP`]）。
-    /// 终端照旧运行 [`Self::command`]
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub acp: String,
     /// 运行的是程序表里的哪家：空着按命令认（[`Program::of_command`]）；填了编号（`claude`）是指定的，
     /// 包装脚本、别名的程序名认不出来时用；[`PROGRAM_NONE`] 是只当命令运行
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -60,7 +55,7 @@ impl Preset {
         match self.program.trim() {
             PROGRAM_NONE => None,
             id => Program::by_id(id)
-                .filter(|program| *program != Program::ACP)
+                .filter(|program| *program != Program::OTHER)
                 .or_else(|| Program::of_command(&self.command)),
         }
     }
@@ -115,21 +110,13 @@ impl Preset {
         builtin_of(&self.id).is_some()
     }
 
-    /// 开成对话会话的话是哪家：程序表里能开对话的照表；别的填了 ACP 命令的走 ACP（ACP 命令里的程序表里
-    /// 有的照表，没有的是 [`Program::ACP`]）。都不是的只能开终端。
+    /// 开成对话的话是哪家（程序表里能开对话的）；别的只能开终端。
     pub fn chat_program(&self) -> Option<Program> {
-        if let Some(program) = self.program().filter(|p| p.chat.is_some()) {
-            return Some(program);
-        }
-        if program_of(&self.acp).is_empty() {
-            return None;
-        }
-        let acp = Program::of_command(&self.acp).filter(|p| p.driver().is_some_and(Driver::acp));
-        Some(acp.unwrap_or(Program::ACP))
+        self.program().filter(|program| program.chat.is_some())
     }
 
     /// 弹层、按钮上写的程序名：开成对话时内置的那几家写程序的名字（Kuai 驱动的会话不叫「Claude Code」），
-    /// 自己起了名字的、表里没有的 ACP 程序照写预设名。
+    /// 自己起了名字的照写预设名。
     pub fn shown_name(&self, chat: bool) -> String {
         let builtin = || {
             builtins()
@@ -137,32 +124,14 @@ impl Preset {
                 .any(|own| own.id == self.id && own.name == self.name)
         };
         match self.chat_program() {
-            Some(program) if chat && program != Program::ACP && builtin() => {
-                program.label("").to_string()
-            }
+            Some(program) if chat && builtin() => program.label("").to_string(),
             _ => self.name.clone(),
         }
     }
 
-    /// 开对话会话时交给 kuaid 的命令：走 ACP 的是 ACP 命令（空着的照表拼：程序那个词连同前面的环境变量，
-    /// 加表里的参数），别的是整条预设命令（kuaid 只用其中的程序、前面设的环境变量，终端界面的参数不带）。
+    /// 开对话时交给 kuaid 的命令：整条预设命令（它照 agent 实现的启动计划接上参数）。
     pub fn chat_command(&self) -> String {
-        let program = self.chat_program();
-        if program.and_then(Program::driver) != Some(Driver::Acp) {
-            return self.run();
-        }
-        if !self.acp.trim().is_empty() {
-            return self.acp.trim().to_string();
-        }
-        let args = program
-            .and_then(|p| p.spec().chat.as_ref())
-            .map_or(&[][..], |chat| chat.acp);
-        let run = self.run();
-        let prefix = crate::task::program_prefix(&run).unwrap_or_default();
-        std::iter::once(prefix)
-            .chain(args.iter().copied())
-            .collect::<Vec<_>>()
-            .join(" ")
+        self.run()
     }
 }
 
@@ -215,7 +184,6 @@ fn builtin_preset(program: Program) -> Option<Preset> {
         shown: true,
         places: Vec::new(),
         background: false,
-        acp: String::new(),
         program: String::new(),
         home: String::new(),
     })
@@ -763,7 +731,6 @@ mod tests {
             shown: true,
             places: Vec::new(),
             background: false,
-            acp: String::new(),
             program: String::new(),
             home: String::new(),
         }
@@ -907,7 +874,7 @@ mod tests {
             Program::of_command("KUAI_PROGRAM=future-tool codex"),
             Some(Program::CODEX)
         );
-        // 内置的 ACP 程序留空也有「继续」
+        // 只在终端里用的内置程序留空也有「继续」
         let qwen = builtin_of("qwen").unwrap();
         assert_eq!(
             default_resume(qwen.program().unwrap(), "qwen-x -y").unwrap(),
@@ -1127,53 +1094,18 @@ mod tests {
     }
 
     #[test]
-    fn 内置的_acp_程序开成对话走通用驱动() {
+    fn 有_agent_实现的才开成对话() {
         let all = builtins();
-        for (id, command) in [
-            ("qwen", "qwen --acp"),
-            ("kimi", "kimi acp"),
-            ("copilot", "copilot --acp"),
-        ] {
+        for id in ["claude", "codex", "opencode"] {
             let preset = all.iter().find(|p| p.id == id).unwrap();
-            let program = preset.chat_program().unwrap();
-            assert_eq!(program.id, id);
-            assert_eq!(program.driver(), Some(Driver::Acp));
-            assert!(program.setup.install.is_some(), "{id}");
-            assert_eq!(preset.chat_command(), command);
+            assert_eq!(preset.chat_program().map(|program| program.id), Some(id));
+            assert_eq!(preset.chat_command(), preset.run());
         }
-        // 自己的驱动
-        let agy = all.iter().find(|p| p.id == "agy").unwrap();
-        assert_eq!(agy.chat_program(), Some(Program::AGY));
-        assert_eq!(agy.chat_command(), "agy");
-    }
-
-    #[test]
-    fn 不认得的程序填了_acp_命令才开成对话() {
-        let mut preset = builtins().into_iter().find(|p| p.id == "qwen").unwrap();
-        preset.command = "X=1 qwen --yolo".into();
-        assert_eq!(preset.chat_command(), "X=1 qwen --acp", "照表拼");
-        preset.acp = " OPENAI_MODEL=x qwen --acp ".into();
-        assert_eq!(preset.chat_command(), "OPENAI_MODEL=x qwen --acp", "照填的");
-
-        preset.command = "devbot".into();
-        preset.acp = " ".into();
-        assert_eq!(preset.chat_program(), None);
-        preset.acp = "devbot --acp".into();
-        assert_eq!(preset.chat_program(), Some(Program::ACP));
-        assert_eq!(preset.chat_command(), "devbot --acp");
-        assert_eq!(
-            crate::task::program_args(&preset.acp),
-            ["--acp".to_string()]
-        );
-        assert_eq!(
-            crate::task::program_args(r#""C:\a b\kimi.exe" acp --work-dir "x y""#),
-            [
-                "acp".to_string(),
-                "--work-dir".to_string(),
-                "x y".to_string()
-            ]
-        );
-        assert!(crate::task::program_args("").is_empty());
+        for id in ["agy", "qwen", "kimi", "copilot"] {
+            let preset = all.iter().find(|p| p.id == id).unwrap();
+            assert_eq!(preset.chat_program(), None, "{id}");
+            assert!(preset.program().is_some(), "{id}");
+        }
     }
 
     #[test]

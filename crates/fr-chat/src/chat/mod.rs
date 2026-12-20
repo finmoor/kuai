@@ -1154,54 +1154,6 @@ impl ChatView {
         .detach();
     }
 
-    /// 强制结束程序（停止未生效、未响应时）：这一轮按停下收尾，下一条消息接着这个对话。
-    fn kill(&mut self, cx: &mut Context<Self>) {
-        log::info!("对话页：强制结束");
-        let call = self.conn.agent_kill(&self.id.term);
-        cx.spawn(async move |this, cx| {
-            if let Err(err) = call.await {
-                this.update(cx, |this, cx| {
-                    this.notice = Some(tf!("强制结束失败：{err}", err = format!("{err:#}")).into());
-                    cx.notify();
-                })
-                .ok();
-            }
-        })
-        .detach();
-    }
-
-    /// 压缩对话（上下文满了时的按钮）。
-    fn compact(&mut self, cx: &mut Context<Self>) {
-        log::info!("对话页：压缩对话");
-        let call = self.conn.agent_compact(&self.id.term);
-        cx.spawn(async move |this, cx| {
-            if let Err(err) = call.await {
-                this.update(cx, |this, cx| {
-                    this.notice = Some(tf!("压缩失败：{err}", err = format!("{err:#}")).into());
-                    cx.notify();
-                })
-                .ok();
-            }
-        })
-        .detach();
-    }
-
-    /// 把出错的那一轮说的话再发一遍（`item` 是出错的那一条）。
-    fn retry(&mut self, item: String, cx: &mut Context<Self>) {
-        log::info!("对话页：重试");
-        let call = self.conn.agent_retry(&self.id.term, &item);
-        cx.spawn(async move |this, cx| {
-            if let Err(err) = call.await {
-                this.update(cx, |this, cx| {
-                    this.notice = Some(tf!("重试失败：{err}", err = format!("{err:#}")).into());
-                    cx.notify();
-                })
-                .ok();
-            }
-        })
-        .detach();
-    }
-
     /// 「保留全部，以后不再询问」：设置改成保留全部（只记在这台电脑上，不改程序的配置），这次保留全部。
     fn keep_forever(&mut self, ask: &str, window: &mut Window, cx: &mut Context<Self>) {
         log::info!("对话页：保留全部，以后不再询问");
@@ -1232,20 +1184,6 @@ impl ChatView {
         (!said_since).then_some(at)
     }
 
-    /// 出错的那一条后面给不给按钮（重试、压缩对话）：最后一轮的、闲着时才给。
-    fn remedy_for(&self, at: usize) -> Option<model::Remedy> {
-        let items = &self.state.items;
-        if self.archived || self.live() || !self.conn.can(fr_core::protocol::CAP_CHAT_RECOVER) {
-            return None;
-        }
-        let said_since =
-            (items[at + 1..].iter()).any(|item| matches!(item.body, Body::User { .. }));
-        if said_since {
-            return None;
-        }
-        model::remedy(&items[at].body, self.state.info.agent)
-    }
-
     /// 换模型、思考深度、模式、速度档（空着的不换）。
     fn set(&mut self, set: Set, cx: &mut Context<Self>) {
         log::info!(
@@ -1267,26 +1205,6 @@ impl ChatView {
                 })
                 .ok();
             }
-        })
-        .detach();
-    }
-
-    /// 撤回还排着的一句：放回输入框（已有的字接在后面），附的图放回附件。
-    fn unqueue(&mut self, queued: &str, window: &mut Window, cx: &mut Context<Self>) {
-        log::info!("对话页：撤回排着的 {queued}");
-        let call = self.conn.chat_unqueue(&self.id.term, queued);
-        cx.spawn_in(window, async move |this, cx| {
-            let result = call.await;
-            this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok((text, images)) => this.put_back(vec![text], images, window, cx),
-                    Err(err) => {
-                        this.notice = Some(tf!("撤回失败：{err}", err = format!("{err:#}")).into());
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
         })
         .detach();
     }

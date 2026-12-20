@@ -214,14 +214,14 @@ impl Board {
         repo.server.is_none() && self.same(&repo.path, path)
     }
 
-    /// 各仓库（按会话的目录）还在的终端数和徽标圆点（同电脑版 `terminal_summary`）：对话会话、定时任务的、
+    /// 各仓库（按会话的目录）还在的终端数和徽标圆点（同电脑版 `terminal_summary`）：定时任务的、
     /// 已退出的不算；圆点取最要紧的：要人处理 > 运行中、有新回复 > 静默 > 空闲 > 状态未知。
     fn terms_by_repo(&self, online: bool) -> Vec<(String, usize, &'static str)> {
         (self.groups(online).into_iter())
             .filter(|group| group.kind == GroupKind::Repo)
             .filter_map(|group| {
                 let alive: Vec<RowState> = (group.sessions.iter())
-                    .filter(|row| !row.chat && row.state != RowState::Exited)
+                    .filter(|row| row.state != RowState::Exited)
                     .map(|row| row.state)
                     .collect();
                 let rank = |state: &RowState| match state {

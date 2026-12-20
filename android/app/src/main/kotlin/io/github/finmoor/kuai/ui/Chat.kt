@@ -250,23 +250,22 @@ private class Picked(val input: ImageInput, val thumb: ImageBitmap)
 /** 输入框上方选择器点开的弹层。 */
 private enum class ChatSheet { MODEL, MODE }
 
-/** 一个对话会话：对话、要回答的事、输入框。离开时算看过。`tool`：程序的图标（列表还没到时不知道）。
- * `archive`：看的是这条归档存下的对话；`run`：看的是定时任务这次运行的对话（程序自己存的）；`asleep`：
- * `id` 是休眠的终端，看的是里面那个 AI 程序存的对话，盖在终端存下的画面上（读到了才画，读不出就不画，
- * 底下的画面照旧）。这三种只看，没有输入框。 */
+/** 一个对话：对话、要回答的事、输入框。离开时算看过。`tool`：程序的图标（列表还没到时不知道）。
+ * `run`：看的是定时任务这次运行的对话（程序自己存的）；`asleep`：`id` 是休眠的、归档的终端，看的是里面
+ * 那个 AI 程序存的对话，盖在终端存下的画面上（读到了才画，读不出就不画，底下的画面照旧）。这两种只看，
+ * 没有输入框。 */
 @Composable
-fun ChatBody(core: Core, host: String, id: String, tool: Tool?, archive: String? = null, run: String? = null, asleep: Boolean = false) {
+fun ChatBody(core: Core, host: String, id: String, tool: Tool?, run: String? = null, asleep: Boolean = false) {
     val p = kuai
     val feed = remember(host, id) { ChatFeed() }
     val handle = remember(host, id) {
         when {
-            archive != null -> core.openArchiveChat(host, archive, feed)
             run != null -> core.openRunChat(host, run, feed)
             asleep -> core.openTermChat(host, id, feed)
             else -> core.openChat(host, id, feed)
         }
     }
-    val still = archive != null || run != null || asleep
+    val still = run != null || asleep
     KeepAwake(!still)
     DisposableEffect(handle) {
         onDispose {
@@ -331,18 +330,6 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?, archive: String?
     val live = phase is TermPhase.Live
     val ask = info?.asks?.firstOrNull()
     var sheet by remember(host, id) { mutableStateOf<ChatSheet?>(null) }
-    // 撤回排着的一句：放回输入框（已输入的接在后面），图也放回去
-    val withdraw: (String) -> Unit = { key ->
-        scope.launch {
-            call { handle.unqueue(key) }.fold(
-                { back ->
-                    draft = if (draft.isBlank()) back.text else back.text + "\n" + draft
-                    images.addAll(back.images.mapNotNull { thumbOf(it) })
-                },
-                { feed.error.value = it.reason() },
-            )
-        }
-    }
 
     // 盖在终端画面上的：读到了才画
     if (asleep && (rows.isEmpty() || phase is TermPhase.Lost)) return
@@ -377,7 +364,7 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?, archive: String?
                 }
                 items(entries, key = { it.key }, contentType = { it.type }) { entry ->
                     when (entry) {
-                        is RowEntry -> ChatRowView(entry.row, open, withdraw, handle)
+                        is RowEntry -> ChatRowView(entry.row, open, handle)
                         is PlanHeadEntry -> PlanHead()
                         is BlockEntry -> if (entry.card) {
                             PlanBlock(entry)
@@ -390,7 +377,7 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?, archive: String?
                     }
                 }
                 if (activity != null) {
-                    item(key = "~activity") { ActivityLine(activity, onStop = { handle.stop() }, onKill = { handle.kill() }) }
+                    item(key = "~activity") { ActivityLine(activity, onStop = { handle.stop() }) }
                 }
                 val resume = info?.resumeAt
                 if (resume != null) {
@@ -601,7 +588,7 @@ private fun OlderButton(loading: Boolean, onClick: () -> Unit) {
 // ---------- 一行行 ----------
 
 @Composable
-private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, onWithdraw: (String) -> Unit, handle: ChatHandle) {
+private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, handle: ChatHandle) {
     val p = kuai
     when (row) {
         is ChatRow.User -> Bubble(row.text, row.images.size, Modifier.padding(top = 18.dp, bottom = 10.dp))
@@ -612,7 +599,6 @@ private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, onWithd
             Modifier.padding(top = 10.dp),
             dashed = true,
             note = stringResource(R.string.queued),
-            onWithdraw = if (row.withdraw) ({ onWithdraw(row.key) }) else null,
         )
         is ChatRow.Fold -> {
             val expanded = open[row.key] == true
@@ -659,12 +645,12 @@ private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, onWithd
         is ChatRow.Copy -> CopyButton(row.text)
         is ChatRow.Changes -> ChangesCard(row, open)
         is ChatRow.Notice -> NoteLine(row.text, if (row.warn) p.waitText else p.mute, if (row.warn) R.drawable.ic_triangle_alert else R.drawable.ic_info)
-        is ChatRow.Error -> ErrorLine(row, onRetry = { handle.retry(row.key) }, onCompact = { handle.compact() })
+        is ChatRow.Error -> ErrorLine(row)
         is ChatRow.Limit -> LimitLine(row) { handle.cancelResume() }
     }
 }
 
-/** 用户的话：靠右的气泡。排着队的是虚线框，下面写「排队中」，还能撤回的后面「撤回」。 */
+/** 用户的话：靠右的气泡。排着队的是虚线框，下面写「排队中」。 */
 @Composable
 private fun Bubble(
     text: String,
@@ -672,7 +658,6 @@ private fun Bubble(
     modifier: Modifier,
     dashed: Boolean = false,
     note: String? = null,
-    onWithdraw: (() -> Unit)? = null,
 ) {
     val p = kuai
     // 最宽占八成四：按比例限宽用测量时的约束算，不用 BoxWithConstraints（每次测量都要另起一次组合）
@@ -709,22 +694,7 @@ private fun Bubble(
                 }
             }
             if (note != null) {
-                Row(Modifier.padding(end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(note, color = p.mute, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp))
-                    if (onWithdraw != null) {
-                        Text(" · ", color = p.mute, fontSize = 12.sp)
-                        Box(
-                            Modifier
-                                .heightIn(min = 32.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(onClick = onWithdraw)
-                                .padding(horizontal = 6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(stringResource(R.string.withdraw), color = p.fg, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        }
-                    }
-                }
+                Text(note, color = p.mute, fontSize = 12.sp, modifier = Modifier.padding(end = 2.dp, top = 4.dp, bottom = 4.dp))
             }
         }
     }
@@ -1067,11 +1037,11 @@ private fun NoteLine(text: String, color: Color, @DrawableRes icon: Int) {
     }
 }
 
-/** 出错：先写原因，原话在下面一行；能处理的给按钮（重试、压缩对话）。没归类的照原话。 */
+/** 出错：先写原因，原话在下面一行。没归类的照原话。 */
 @Composable
-private fun ErrorLine(row: ChatRow.Error, onRetry: () -> Unit, onCompact: () -> Unit) {
+private fun ErrorLine(row: ChatRow.Error) {
     val p = kuai
-    if (row.title.isEmpty() && !row.retry && !row.compact) {
+    if (row.title.isEmpty()) {
         NoteLine(row.text, p.red, R.drawable.ic_circle_x)
         return
     }
@@ -1084,20 +1054,6 @@ private fun ErrorLine(row: ChatRow.Error, onRetry: () -> Unit, onCompact: () -> 
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(row.title.ifEmpty { row.text }, color = p.red, fontSize = 13.5.sp, lineHeight = 20.sp)
             if (row.title.isNotEmpty()) Text(row.text, color = p.mute, fontSize = 12.sp, lineHeight = 18.sp)
-            if (row.retry || row.compact) {
-                val label = stringResource(if (row.retry) R.string.retry else R.string.compact_chat)
-                Text(
-                    label,
-                    color = p.fg,
-                    fontSize = 13.sp,
-                    modifier = Modifier
-                        .padding(top = 4.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .border(1.dp, p.line, RoundedCornerShape(8.dp))
-                        .clickable(onClick = if (row.retry) onRetry else onCompact)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            }
         }
     }
 }
@@ -1149,7 +1105,7 @@ private fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit)
 
 /** 最下面进行中的那一行：「正在处理 · 12 秒」后面「停止」；在等人、出了问题时用提醒的颜色。 */
 @Composable
-private fun ActivityLine(activity: Activity, onStop: () -> Unit, onKill: () -> Unit) {
+private fun ActivityLine(activity: Activity, onStop: () -> Unit) {
     val p = kuai
     val waiting = activity.kind in setOf(ActivityKind.WAITING, ActivityKind.ANSWER, ActivityKind.PLAN, ActivityKind.ALERT)
     Row(
@@ -1178,14 +1134,6 @@ private fun ActivityLine(activity: Activity, onStop: () -> Unit, onKill: () -> U
                 color = p.fg,
                 fontSize = 13.5.sp,
                 modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onStop).padding(horizontal = 6.dp, vertical = 4.dp),
-            )
-        }
-        if (activity.kill) {
-            Text(
-                stringResource(R.string.force_quit),
-                color = p.fg,
-                fontSize = 13.5.sp,
-                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onKill).padding(horizontal = 6.dp, vertical = 4.dp),
             )
         }
     }
@@ -1551,17 +1499,6 @@ private fun RoundButton(@DrawableRes icon: Int, label: String, filled: Boolean, 
         Ico(icon, if (filled && enabled) p.onAcc else p.mute, size = 20.dp)
     }
 }
-
-/** 撤回来的图：做个预览放回输入框上方。 */
-private fun thumbOf(input: ImageInput): Picked? = runCatching {
-    val bytes = input.data
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 256) sample *= 2
-    val thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
-    Picked(input, thumb.asImageBitmap())
-}.getOrNull()
 
 /** 读一张选好的图（太大的、程序不认的格式已转成 JPEG，见 [readImage]），做个预览；读不了的不要。 */
 private fun load(context: Context, uri: Uri): Picked? = runCatching {

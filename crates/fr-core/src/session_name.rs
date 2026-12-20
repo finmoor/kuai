@@ -101,13 +101,6 @@ fn base(item: &Item, path: &str, presets: &[Preset]) -> Option<String> {
         return Some(task.name.to_string());
     }
     let title = info.title.as_deref().filter(|title| !title.is_empty());
-    // 对话会话：程序起的标题（kuaid 先拿第一句话当标题），没有就叫程序的名字
-    if let Some(brief) = &info.agent {
-        return Some(match title {
-            Some(title) => title.to_string(),
-            None => brief.label().to_string(),
-        });
-    }
     // Codex 写在标题末尾的「 | 目录名」和仓库同名时去掉
     let folder = path
         .trim_end_matches(['/', '\\'])

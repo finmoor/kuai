@@ -29,10 +29,7 @@ const STEP_ICON: Record<StepIcon, string> = {
 
 /** 对一行能做的事。 */
 export interface RowActions {
-  retry(item: string): void;
-  compact(): void;
   cancelResume(): void;
-  unqueue(id: string): void;
   /** 会话的编号（取附图用）；只看的对话没有 */
   session: string | null;
   /** 记着哪些行点开了（重画时不丢） */
@@ -374,20 +371,6 @@ export function Row(props: { row: ChatRow; actions: RowActions; onZoom: (url: st
           <div class="nb">
             {row.title ? <div>{row.title}</div> : <div>{row.text}</div>}
             {row.title && <div class="nd">{row.text}</div>}
-            {(row.retry || row.compact) && (
-              <div class="nbtn">
-                {row.retry && (
-                  <button class="btn bsm" onClick={() => actions.retry(row.key)}>
-                    {t("重试")}
-                  </button>
-                )}
-                {row.compact && (
-                  <button class="btn bsm" onClick={actions.compact}>
-                    {t("压缩对话")}
-                  </button>
-                )}
-              </div>
-            )}
           </div>
         </div>
       );
@@ -413,14 +396,7 @@ export function Row(props: { row: ChatRow; actions: RowActions; onZoom: (url: st
       return (
         <div class="urow">
           <div class="u qd">{row.text}</div>
-          <div class="qtag">
-            {t("排队中")}
-            {row.withdraw && (
-              <button class="lk" onClick={() => actions.unqueue(row.key)}>
-                {t("撤回")}
-              </button>
-            )}
-          </div>
+          <div class="qtag">{t("排队中")}</div>
         </div>
       );
     case "pending":

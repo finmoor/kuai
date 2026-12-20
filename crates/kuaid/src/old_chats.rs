@@ -5,6 +5,7 @@
 //!   恢复。
 //! - 归档了的：那条归档本来就记着程序和会话号，照终端的归档看、恢复；这里补上当初的预设（用另一个配置
 //!   目录的照它恢复）。
+//! - 两样都没有画面，显示程序自己存的对话。
 //! - 没说过话（没有会话号）、这家程序没有 agent 实现的接不上，不管。
 //!
 //! 做完把目录改名成 `agents.old` 留着（里面是 kuaid 当时自己记的对话），不再读。
@@ -74,9 +75,7 @@ pub fn adopt(shared: &Shared, dir: &Path) {
             })
         });
         if meta.archived {
-            if let Some(start) = start {
-                shared.archive.adopt_start(&meta.id, start);
-            }
+            shared.archive.adopt_chat(&meta.id, start);
             archived += 1;
             continue;
         }
@@ -103,7 +102,8 @@ pub fn adopt(shared: &Shared, dir: &Path) {
             program: meta.agent.bin().to_string(),
             resume: meta.session,
             dir: None,
-            dump: Vec::new(),
+            // 没有画面：显示程序自己存的对话
+            dump: crate::archive::EMPTY_FULL_SCREEN.to_vec(),
             changed: None,
         };
         match crate::doze::adopt(shared, recovered, mode) {

@@ -19,8 +19,6 @@ pub(super) fn term_menu(
             return menu;
         };
         let row = this.read(cx).find(&slot, cx);
-        // 对话会话：没有终端可重启，也不能设成定时任务
-        let chat = row.as_ref().is_some_and(|row| row.agent.is_some());
         // 休眠那一组：AI 会话、主机认得（见 `fr_core::session_state::sleep_items`）
         let sleep = match &row {
             Some(row) if row.online => this.read(cx).board.read(cx).sleep_items(&row.id),
@@ -80,19 +78,16 @@ pub(super) fn term_menu(
                 }),
             );
         // 「设为定时任务…」：带入预设、仓库和第一条消息。定时任务开出来的终端不在这一页（在任务页）
-        let menu = match chat {
-            true => menu,
-            false => {
-                let (view, slot) = (view.clone(), slot.clone());
-                menu.item(
-                    PopupMenuItem::new(tr("设为定时任务…")).on_click(move |_, window, cx| {
-                        view.update(cx, |this, cx| {
-                            this.make_task(&slot, term.as_deref(), window, cx)
-                        })
-                        .ok();
-                    }),
-                )
-            }
+        let menu = {
+            let (view, slot) = (view.clone(), slot.clone());
+            menu.item(
+                PopupMenuItem::new(tr("设为定时任务…")).on_click(move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.make_task(&slot, term.as_deref(), window, cx)
+                    })
+                    .ok();
+                }),
+            )
         };
 
         // 运行
@@ -122,16 +117,14 @@ pub(super) fn term_menu(
                 },
             ));
         }
-        if !chat {
-            running.push(
-                PopupMenuItem::new(tr("重启")).on_click(move |_, window, cx| {
-                    restart
-                        .0
-                        .update(cx, |this, cx| this.restart(&restart.1, window, cx))
-                        .ok();
-                }),
-            );
-        }
+        running.push(
+            PopupMenuItem::new(tr("重启")).on_click(move |_, window, cx| {
+                restart
+                    .0
+                    .update(cx, |this, cx| this.restart(&restart.1, window, cx))
+                    .ok();
+            }),
+        );
         let mut menu = menu;
         if !running.is_empty() {
             menu = menu.separator();
@@ -153,11 +146,10 @@ pub(super) fn term_menu(
                 )
             })
             .item(
-                PopupMenuItem::new(match (archives, chat) {
-                    (true, _) => tr("结束并删除"),
+                PopupMenuItem::new(match archives {
+                    true => tr("结束并删除"),
                     // 和行尾 × 的提示同一个叫法
-                    (false, true) => tr("结束对话"),
-                    (false, false) => tr("结束终端"),
+                    false => tr("结束终端"),
                 })
                 .on_click(move |_, window, cx| {
                     end.0

@@ -47,12 +47,8 @@ pub const API: u32 = 1;
 ///   （[`TermInfo::no_sleep`]、`session.set` 的 `no_sleep`）、归档「继续」接上了才删归档
 ///   （[`TermOpen::archive`]）
 /// - `term_wake`：不带输入地恢复休眠的终端（`term.wake`）
-/// - `sleep_now`：马上休眠 AI 会话（`session.sleep`，终端和对话会话都行），休眠不了时回原因
+/// - `sleep_now`：马上休眠 AI 会话（`session.sleep`），休眠不了时回原因
 /// - `term_argv`：新开终端时给程序和参数（[`TermOpen::argv`]），kuaid 按终端开的 shell 加引号拼成一行
-/// - `chat_unqueue`：撤回对话里还排着、没交给程序的一句（`chat.unqueue`、[`crate::agent::Queued::sent`]）
-/// - `chat_recover`：对话出了问题怎么办：强制结束（`chat.kill`）、压缩（`chat.compact`）、重新发送出错的
-///   那一轮（`chat.retry`），会话的两项设置（[`crate::agent::Send::idle`]、
-///   [`crate::agent::Send::compact_at`]），在重试、压缩、未响应、停止未生效的显示（[`crate::agent::Info`]）
 /// - `fs_mode`：新建目录、文件时按给的权限位建（`fs.mkdir`、`fs.resize` 的 `mode`，Linux 映射用）
 /// - `repo_vars`：新开终端时由 kuaid 照仓库展开命令里的仓库变量（[`TermLaunch::repo_vars`]）
 /// - `pair`：添加手机（`pair.*`、`phone.*`，见 [`crate::pair`]）
@@ -76,8 +72,6 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_TERM_WAKE,
     CAP_SLEEP_NOW,
     CAP_TERM_ARGV,
-    CAP_CHAT_UNQUEUE,
-    CAP_CHAT_RECOVER,
     CAP_FS_MODE,
     CAP_REPO_VARS,
     CAP_PAIR,
@@ -144,12 +138,6 @@ pub const CAP_SLEEP_NOW: &str = "sleep_now";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_TERM_ARGV: &str = "term_argv";
-
-/// 见 [`CAPABILITIES`]。
-pub const CAP_CHAT_UNQUEUE: &str = "chat_unqueue";
-
-/// 见 [`CAPABILITIES`]。
-pub const CAP_CHAT_RECOVER: &str = "chat_recover";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_FS_MODE: &str = "fs_mode";
@@ -374,14 +362,6 @@ pub mod method {
     pub const CHAT_ANSWER: &str = "chat.answer";
     pub const CHAT_SET: &str = "chat.set";
     pub const CHAT_CANCEL: &str = "chat.cancel";
-    /// 撤回还排着的一句（`{ "id", "queued" }` → `{ "text", "images" }`），见 [`super::CAP_CHAT_UNQUEUE`]
-    pub const CHAT_UNQUEUE: &str = "chat.unqueue";
-    /// 强制结束程序（`{ "id" }`），见 [`super::CAP_CHAT_RECOVER`]
-    pub const CHAT_KILL: &str = "chat.kill";
-    /// 压缩对话（`{ "id" }`），见 [`super::CAP_CHAT_RECOVER`]
-    pub const CHAT_COMPACT: &str = "chat.compact";
-    /// 重新发送出错的那一轮（`{ "id", "item" }` → [`crate::agent::Sent`]），见 [`super::CAP_CHAT_RECOVER`]
-    pub const CHAT_RETRY: &str = "chat.retry";
     pub const CHAT_IMAGE: &str = "chat.image";
     pub const CHAT_HISTORY: &str = "chat.history";
     pub const CHAT_CAPS: &str = "chat.caps";
@@ -1928,14 +1908,12 @@ pub enum SessionKind {
     Terminal,
     /// 由这台主机发起、连第三台机器的 SSH 会话
     Ssh,
-    /// 对话会话：kuaid 直接驱动的 AI 程序
-    Chat,
 }
 
 /// `session.list` 里的一项。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TermInfo {
-    /// 会话的编号：终端 `t…`，对话会话 `a…`
+    /// 会话的编号（`t…`）
     pub term: String,
     #[serde(default)]
     pub kind: SessionKind,
@@ -1989,14 +1967,6 @@ pub struct TermInfo {
     /// 休眠前的程序（图标照它），`term.programs` 是空的
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub programs: Option<Vec<String>>,
-    /// 是对话会话（见 [`crate::agent`]）：没有画面，`cols`、`rows` 是 0，`last` 是最近一段
-    /// 回复的头一行
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
-    pub agent: Option<crate::agent::Brief>,
     /// 终端里跑着的 AI 程序连着的对话（原生会话）：这个终端能看成对话，`chat.watch` 用终端的编号
     /// 订阅。没认出对话、这家程序没有 agent 实现的没有
     #[serde(
@@ -2065,14 +2035,13 @@ impl TermSlept {
 }
 
 /// 存下的画面换成显示程序 `program` 自己存的对话（休眠的、归档的终端）：画面在备用屏上（`full_screen`，
-/// 全屏程序的历史在它自己手里，只存下最后一屏），且对话读得出（Claude Code、Codex）。主屏上的（Codex
+/// 全屏程序的历史在它自己手里，只存下最后一屏），且对话读得出（能开成对话的那几家）。主屏上的（Codex
 /// 默认 `--no-alt-screen`）往回翻的记录都存着，照旧显示画面。
 fn transcript_program(program: &str, full_screen: bool) -> Option<crate::program::Program> {
     if !full_screen {
         return None;
     }
-    crate::program::Program::by_bin(program)
-        .filter(|program| (program.driver()).is_some_and(crate::program::Driver::transcript))
+    crate::program::Program::by_bin(program).filter(|program| program.chat.is_some())
 }
 
 /// 终端为什么休眠（[`TermSlept::reason`]）。
@@ -2151,9 +2120,6 @@ pub struct Archived {
     /// 能接着对话的会话号（程序表里认得出会话号的，[`crate::program::Term::finder`]）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
-    /// 对话会话的：恢复时接着用存下的对话，`resume` 是程序那边的会话号
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<crate::program::Program>,
     /// 开出来、结束的时刻（1970 年以来的秒数）
     #[serde(default)]
     pub created: u64,
@@ -2186,10 +2152,7 @@ pub struct Archived {
 impl Archived {
     /// 显示程序自己存的对话代替画面（`term.transcript`），见 [`transcript_program`]。
     pub fn transcript(&self) -> Option<crate::program::Program> {
-        match self.agent.is_none() && self.resume.is_some() {
-            true => transcript_program(&self.program, self.full_screen),
-            false => None,
-        }
+        (self.resume.as_ref()).and_then(|_| transcript_program(&self.program, self.full_screen))
     }
 
     /// 「继续」照的预设：开它的那个（程序对得上的），没记下的照这个程序的预设（`presets` 里的优先）。
@@ -2655,7 +2618,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn 休眠的终端_备用屏上的_claude_code_codex_才显示对话() {
+    fn 休眠的终端_备用屏上的_能开成对话的才显示对话() {
         let slept = |program: &str, full_screen| TermSlept {
             program: program.into(),
             full_screen,
@@ -2664,7 +2627,8 @@ mod tests {
         assert!(slept("claude", true).transcript().is_some());
         assert!(slept("codex", true).transcript().is_some());
         assert!(slept("codex", false).transcript().is_none(), "主屏");
-        assert!(slept("opencode", true).transcript().is_none(), "读不出");
+        assert!(slept("opencode", true).transcript().is_some());
+        assert!(slept("agy", true).transcript().is_none(), "读不出");
     }
 
     #[test]
@@ -2903,21 +2867,6 @@ mod tests {
         })
         .unwrap();
         assert_eq!(line, r#"{"id":1}"#);
-    }
-    #[test]
-    fn 认不出的程序当作表里没有的_acp_程序_整份列表照读() {
-        let mut info = serde_json::to_value(TermInfo::default()).unwrap();
-        info["agent"] = serde_json::json!({ "agent": "future", "status": "idle" });
-        let read: TermInfo = serde_json::from_value(info).unwrap();
-        assert_eq!(read.agent.unwrap().agent, crate::program::Program::ACP);
-        let mut gone = serde_json::to_value(Archived::default()).unwrap();
-        gone["agent"] = serde_json::json!("future");
-        let read: Archived = serde_json::from_value(gone).unwrap();
-        assert_eq!(read.agent, Some(crate::program::Program::ACP));
-        let mut known = serde_json::to_value(Archived::default()).unwrap();
-        known["agent"] = serde_json::json!("agy");
-        let read: Archived = serde_json::from_value(known).unwrap();
-        assert_eq!(read.agent, Some(crate::program::Program::AGY));
     }
 }
 

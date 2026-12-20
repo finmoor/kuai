@@ -29,8 +29,7 @@ use fr_core::protocol::{
     self, ApiError, Archived, Ask, Bundle, DaemonStatus, DialFailure, DirListing, FilePut,
     FilePutReply, FsEntry, FsStat, FsWrite, FsWritten, GitResult, Hello, HelloAsk, HostEvent,
     HostForward, HostSecret, HostSecretSet, HostTest, HostTested, Request, Response, SecretKind,
-    SecretStatus, SessionKind, SubRepos, TermExit, TermInfo, TermMarks, TermOpen, TermOpened,
-    method as m,
+    SecretStatus, SubRepos, TermExit, TermInfo, TermMarks, TermOpen, TermOpened, method as m,
 };
 use fr_core::repo::Snapshot;
 use fr_core::ssh::no_window;
@@ -759,26 +758,6 @@ impl Connection {
         .boxed()
     }
 
-    /// 撤回对话里还排着的一句（[`m::CHAT_UNQUEUE`]）：原文和附的图。
-    pub fn chat_unqueue(
-        &self,
-        id: &str,
-        queued: &str,
-    ) -> BoxFuture<'static, Result<(String, Vec<fr_core::agent::NewImage>)>> {
-        let call = self.call(
-            m::CHAT_UNQUEUE,
-            json!({ "id": id, "queued": queued }),
-            Vec::new(),
-        );
-        async move {
-            let (result, _) = call.await?;
-            let text = result["text"].as_str().unwrap_or_default().to_string();
-            let images = (result.get("images").cloned().map(parsed)).transpose()?;
-            Ok((text, images.unwrap_or_default()))
-        }
-        .boxed()
-    }
-
     /// 这台的 kuaid 有这项新功能（握手时报的 [`Hello::capabilities`]）。
     pub fn can(&self, capability: &str) -> bool {
         self.hello
@@ -1393,45 +1372,6 @@ impl Connection {
         async move { call.await.map(|_| ()) }.boxed()
     }
 
-    /// 强制结束程序（停不下、未响应时，见 [`fr_core::protocol::CAP_CHAT_RECOVER`]）。
-    pub fn agent_kill(&self, id: &str) -> BoxFuture<'static, Result<()>> {
-        let call = self.call(m::CHAT_KILL, json!({ "id": id }), Vec::new());
-        async move { call.await.map(|_| ()) }.boxed()
-    }
-
-    /// 压缩对话。
-    pub fn agent_compact(&self, id: &str) -> BoxFuture<'static, Result<()>> {
-        let call = self.call(m::CHAT_COMPACT, json!({ "id": id }), Vec::new());
-        async move { call.await.map(|_| ()) }.boxed()
-    }
-
-    /// 重新发送出错的那一轮（`item` 是出错的那一条）。
-    pub fn agent_retry(&self, id: &str, item: &str) -> BoxFuture<'static, Result<()>> {
-        let call = self.call(m::CHAT_RETRY, json!({ "id": id, "item": item }), Vec::new());
-        async move { call.await.map(|_| ()) }.boxed()
-    }
-
-    /// 结束对话会话、存成归档（`name` 是这边起的名字）。没说过话的不存，返回 None。
-    pub fn agent_close(
-        &self,
-        id: &str,
-        name: &str,
-    ) -> BoxFuture<'static, Result<Option<Archived>>> {
-        let call = self.call(
-            m::SESSION_ARCHIVE,
-            json!({ "id": id, "name": name }),
-            Vec::new(),
-        );
-        async move {
-            let (result, _) = call.await?;
-            match result.get("id").is_some() {
-                true => Ok(Some(parsed(result)?)),
-                false => Ok(None),
-            }
-        }
-        .boxed()
-    }
-
     /// 会话里的一张图：类型和内容。
     pub fn agent_image(
         &self,
@@ -2024,16 +1964,12 @@ impl Connection {
         .boxed()
     }
 
-    /// kuaid 里现在有哪些终端会话（含 SSH 会话，不含对话会话）。
+    /// kuaid 里现在有哪些终端会话（含 SSH 会话）。
     pub fn term_list(&self) -> BoxFuture<'static, Result<Vec<TermInfo>>> {
         let call = self.call(m::SESSION_LIST, json!({}), Vec::new());
         async move {
             let (mut result, _) = call.await?;
-            let sessions: Vec<TermInfo> = parsed(result["items"].take())?;
-            Ok(sessions
-                .into_iter()
-                .filter(|info| info.kind != SessionKind::Chat)
-                .collect())
+            parsed(result["items"].take())
         }
         .boxed()
     }

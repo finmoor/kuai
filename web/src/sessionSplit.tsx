@@ -41,7 +41,7 @@ function choices(base: string | null): { name: string; rows: SessionRow[] }[] {
   const seen = new Set<string>();
   const out = groups.value
     .map((group) => {
-      const rows = group.sessions.filter((row) => !row.chat && !taken.includes(row.id) && !seen.has(row.id));
+      const rows = group.sessions.filter((row) => !taken.includes(row.id) && !seen.has(row.id));
       rows.forEach((row) => seen.add(row.id));
       return { key: group.key, name: group.name, rows };
     })
@@ -65,7 +65,6 @@ function choiceMenu(base: string | null): MenuEntry[] {
 
 /** 右键菜单里并排的那一项（同电脑版 `split_entry`）。`shown`：右边显示着的会话。 */
 export function splitEntry(row: SessionRow, shown: string | null): MenuEntry | null {
-  if (row.chat) return null;
   const now = split.value;
   if (now) {
     return now.cells.includes(row.id)
@@ -73,7 +72,7 @@ export function splitEntry(row: SessionRow, shown: string | null): MenuEntry | n
       : { text: t("加入并排"), run: () => pair(null, row.id) };
   }
   const base = shown && shown !== row.id ? rowOf(shown) : undefined;
-  if (base && !base.chat) return { text: tf("与「{name}」并排", { name: menuName(base.title) }), run: () => pair(base.id, row.id) };
+  if (base) return { text: tf("与「{name}」并排", { name: menuName(base.title) }), run: () => pair(base.id, row.id) };
   if (choices(row.id).length === 0) return null;
   return { text: t("并排查看"), children: choiceMenu(row.id), size: { min: 240 } };
 }

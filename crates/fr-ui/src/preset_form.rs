@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use fr_core::i18n::tr;
 use fr_core::preset::{Place, Preset};
-use fr_core::program::{Driver, Program};
+use fr_core::program::Program;
 use fr_core::programs::{Home, HomesAsk, Inspected, Login};
 use fr_core::protocol::CAP_PRESET_PROGRAM;
 use fr_core::task::PROGRAM_NONE;
@@ -53,7 +53,6 @@ pub(crate) struct PresetForm {
     command: Entity<InputState>,
     home: Entity<InputState>,
     resume: Entity<InputState>,
-    acp: Entity<InputState>,
     /// [`Preset::program`]：空着按命令认
     program: String,
     icon: String,
@@ -76,8 +75,8 @@ pub(crate) struct PresetForm {
     seen: Option<Option<Program>>,
     /// 「配置目录」里填的是哪个变量的：换成变量不一样的程序，原来填的不再适用
     home_var: Option<&'static str>,
-    /// 现在三个输入框的占位文字（继续、ACP、配置目录）：变了才换，换一次输入框重画一次
-    hints: [SharedString; 3],
+    /// 现在两个输入框的占位文字（继续、配置目录）：变了才换，换一次输入框重画一次
+    hints: [SharedString; 2],
     on_save: OnSave,
     _subscriptions: Vec<Subscription>,
 }
@@ -103,7 +102,6 @@ impl PresetForm {
         let command = field(&base.command, tr("例如 npm run dev"), window, cx);
         let home = field(&base.home, "", window, cx);
         let resume = field(&base.resume, "", window, cx);
-        let acp = field(&base.acp, "", window, cx);
         let subscriptions = vec![
             cx.subscribe_in(
                 &command,
@@ -152,7 +150,6 @@ impl PresetForm {
             command,
             home,
             resume,
-            acp,
             problem: None,
             moved: None,
             homes: HashMap::new(),
@@ -190,7 +187,6 @@ impl PresetForm {
             name: Self::text(&self.name, cx),
             command: Self::text(&self.command, cx),
             resume: Self::text(&self.resume, cx),
-            acp: Self::text(&self.acp, cx),
             icon: self.icon.clone(),
             hue: self.hue,
             shown: self.shown,
@@ -552,26 +548,12 @@ impl Render for PresetForm {
             Some(command) => tf!("留空使用 {command}", command = command).into(),
             None => tr("例如 claude -c").into(),
         };
-        // 程序表里走 ACP 的：留空照表拼
-        let acp_default = (program.and_then(Program::driver) == Some(Driver::Acp)).then(|| {
-            Preset {
-                acp: String::new(),
-                ..draft.clone()
-            }
-            .chat_command()
-        });
-        let acp_hint: SharedString = match &acp_default {
-            Some(command) => tf!("留空使用 {command}", command = command.as_str()).into(),
-            None => tr("例如 qwen --acp").into(),
-        };
-        // 有自己的对话驱动的几家（Claude Code、Codex、OpenCode、Antigravity CLI）用不上 ACP 命令
-        let takes_acp = matches!(program.and_then(Program::driver), None | Some(Driver::Acp));
         let home_hint: SharedString = match program.and_then(|program| program.config_dir) {
             Some(dir) => tf!("留空使用 {dir}", dir = format!("~/{dir}")).into(),
             None => SharedString::default(),
         };
-        let hints = [resume_hint, acp_hint, home_hint];
-        let inputs = [&self.resume, &self.acp, &self.home];
+        let hints = [resume_hint, home_hint];
+        let inputs = [&self.resume, &self.home];
         for ((input, hint), had) in inputs.into_iter().zip(&hints).zip(&self.hints) {
             if hint != had {
                 let hint = hint.clone();
@@ -739,15 +721,6 @@ impl Render for PresetForm {
                     .child(label(tr("继续上次的对话（可选）")))
                     .child(Input::new(&self.resume)),
             )
-            .when(takes_acp, |body| {
-                body.child(
-                    v_flex()
-                        .gap_1()
-                        .child(label(tr("ACP 命令（可选）")))
-                        .child(Input::new(&self.acp))
-                        .child(hint(tr("以对话会话打开时运行。").into())),
-                )
-            })
             .child(
                 v_flex()
                     .gap_2()

@@ -73,6 +73,9 @@ pub struct Named {
     pub start: Option<fr_core::protocol::SessionStart>,
 }
 
+/// 一份空的、在备用屏上的画面（没有画面可存、对话在程序自己手里的会话）。
+pub const EMPTY_FULL_SCREEN: &[u8] = b"\x1b[?1049h";
+
 /// 存下的画面 `dump` 在备用屏上（全屏程序）：画面里写的只有格子里的字，换到备用屏的这一句只在拍的时候
 /// 在备用屏上才有（见 `Screen::picture`）。
 fn full_screen(dump: &[u8]) -> bool {
@@ -227,7 +230,7 @@ impl Archive {
                 let mut stored: Stored = serde_json::from_str(&text).ok()?;
                 // 读得出对话的才用得上；以前存的没记，照画面补
                 let info = &mut stored.info;
-                if info.resume.is_some() && info.agent.is_none() && !info.program.is_empty() {
+                if info.resume.is_some() && !info.program.is_empty() {
                     let dump = std::fs::read(entry.path().with_extension("bin"));
                     info.full_screen = dump.is_ok_and(|dump| full_screen(&dump));
                 }
@@ -353,7 +356,6 @@ impl Archive {
             title: view.title,
             program: live.program,
             resume: live.resume,
-            agent: None,
             created: session.created_at(),
             ended: now.as_secs(),
             reason,
@@ -399,22 +401,25 @@ impl Archive {
         self.notify(&state);
     }
 
-    /// 原来的会话编号是 `term` 的那条归档补上开它的预设（旧的对话会话的归档没记，见 `crate::old_chats`）。
-    pub fn adopt_start(&self, term: &str, start: fr_core::protocol::SessionStart) {
+    /// 旧的对话会话（原来的编号是 `term`）的那条归档照终端的归档来（见 `crate::old_chats`）：没有画面，
+    /// 显示程序自己存的对话（存一份空的备用屏，[`full_screen`]）；补上开它的预设 `start`（没记的话）。
+    pub fn adopt_chat(&self, term: &str, start: Option<fr_core::protocol::SessionStart>) {
         let Some(dir) = &self.dir else {
             return;
         };
         let mut state = self.state.locked();
-        let found = (state.list.iter_mut())
-            .find(|stored| stored.info.term == term && stored.info.start.is_none());
-        let Some(stored) = found else {
+        let Some(stored) = (state.list.iter_mut()).find(|stored| stored.info.term == term) else {
             return;
         };
-        stored.info.start = Some(start);
+        stored.info.full_screen = true;
+        if stored.info.start.is_none() {
+            stored.info.start = start;
+        }
         let path = dir.join(format!("{}.json", stored.info.id));
         let written = serde_json::to_string_pretty(stored)
             .map_err(anyhow::Error::from)
-            .and_then(|text| write_atomic(&path, text.as_bytes()));
+            .and_then(|text| write_atomic(&path, text.as_bytes()))
+            .and_then(|()| write_atomic(&path.with_extension("bin"), EMPTY_FULL_SCREEN));
         if let Err(err) = written {
             crate::daemon::log(&format!("无法改写归档 {}：{err:#}", path.display()));
         }
@@ -563,7 +568,7 @@ impl Archive {
         let mut state = self.state.locked();
         let mut changed = false;
         for stored in state.list.iter_mut() {
-            if stored.info.program != Program::CODEX.bin() || stored.info.agent.is_some() {
+            if stored.info.program != Program::CODEX.bin() {
                 continue;
             }
             let Some(parent) =
@@ -696,7 +701,6 @@ impl Archive {
                 title: live.title,
                 program: live.program,
                 resume: live.resume,
-                agent: None,
                 created: live.created,
                 ended: changed.as_secs(),
                 reason: ArchiveReason::Lost,

@@ -41,7 +41,7 @@ pub struct Spec {
     /// 内置预设；None 的不内置
     pub preset: Option<Builtin>,
     pub term: Term,
-    /// 能开成对话会话；None 的只能开终端
+    /// 能开成对话；None 的只能开终端
     pub chat: Option<Chat>,
     /// 订阅额度怎么查
     pub quota: Option<Quota>,
@@ -284,61 +284,16 @@ pub struct Server {
     pub service: &'static str,
 }
 
-/// 开成对话会话。
+/// 能开成对话：这家有 agent 实现（`agents/`），终端里的原生程序连着对话。
 #[derive(Debug)]
 pub struct Chat {
-    pub driver: Driver,
-    /// ACP 程序的参数，接在程序那个词后面（`acp`、`--acp`）；预设填了 ACP 命令的照预设
-    pub acp: &'static [&'static str],
     /// 开会话没选模式时先用的几种（程序报的里面有的话），没有再用程序报的默认
     pub modes: &'static [&'static str],
     /// 模式的说明，照这家自己的客户端（译文的键）；没列的用通用的
     pub mode_notes: &'static [(&'static str, &'static str)],
 }
 
-/// 对话驱动（kuaid 的 `agent/`）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Driver {
-    /// stream-json
-    Claude,
-    /// app-server
-    Codex,
-    /// serve
-    OpenCode,
-    /// ACP，Antigravity CLI 的几处写法（深度拼在模型名里、四种模式）
-    Agy,
-    /// ACP
-    Acp,
-}
-
-impl Driver {
-    /// Kuai 能叫它压缩对话。ACP 没有通用的压缩方法。
-    pub fn compacts(self) -> bool {
-        matches!(self, Driver::Claude | Driver::Codex | Driver::OpenCode)
-    }
-
-    /// 恢复闲置的长对话前由 Kuai 问要不要压缩。Claude Code 自己问；ACP 压不了，不问。
-    pub fn asks_compact(self) -> bool {
-        matches!(self, Driver::Codex | Driver::OpenCode)
-    }
-
-    /// 几个会话共用一个程序服务（结束一个会话不结束服务）。
-    pub fn shared(self) -> bool {
-        matches!(self, Driver::Codex | Driver::OpenCode)
-    }
-
-    /// 读得到程序自己存的会话记录（定时任务的回答原文）。
-    pub fn transcript(self) -> bool {
-        matches!(self, Driver::Claude | Driver::Codex)
-    }
-
-    /// 走 ACP。
-    pub fn acp(self) -> bool {
-        matches!(self, Driver::Agy | Driver::Acp)
-    }
-}
-
-/// 订阅额度怎么查（kuaid 的 `agent/quota.rs`）。
+/// 订阅额度怎么查（kuaid 的 `quota.rs`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Quota {
     /// 控制请求 `get_usage`，按组织合并
@@ -382,8 +337,8 @@ impl Program {
     pub const OPENCODE: Program = Program(&SPECS[2]);
     /// Antigravity CLI
     pub const AGY: Program = Program(&SPECS[3]);
-    /// 表里没有、预设填了 ACP 命令的程序
-    pub const ACP: Program = Program(&SPECS[SPECS.len() - 1]);
+    /// 表里没有的程序（更新的 kuaid 报来的、不认得的编号读成它）
+    pub const OTHER: Program = Program(&SPECS[SPECS.len() - 1]);
 
     /// 表里的全部，按这个先后。
     pub fn all() -> impl Iterator<Item = Program> {
@@ -427,17 +382,12 @@ impl Program {
         self.bins.first().copied().unwrap_or("")
     }
 
-    /// 对话里的名字：表里没有的 ACP 程序用它自己报的名字 `reported`（`Qwen Code`），没报时用表里的。
+    /// 对话里的名字：表里没有的程序用报来的名字 `reported`，没报时用表里的。
     pub fn label(self, reported: &str) -> &str {
-        match (self == Program::ACP, reported.trim()) {
+        match (self == Program::OTHER, reported.trim()) {
             (true, name) if !name.is_empty() => name,
             _ => self.short,
         }
-    }
-
-    /// 对话驱动；开不成对话的是 None。
-    pub fn driver(self) -> Option<Driver> {
-        self.chat.as_ref().map(|chat| chat.driver)
     }
 
     /// 静默多久算待查看（默认）。
@@ -523,11 +473,11 @@ impl Serialize for Program {
     }
 }
 
-/// 不认得的编号（更新的 kuaid 表里加的）当成表里没有的 ACP 程序：界面写它自己报的名字。
+/// 不认得的编号（更新的 kuaid 表里加的）读成 [`Program::OTHER`]。
 impl<'de> Deserialize<'de> for Program {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let id = String::deserialize(deserializer)?;
-        Ok(Program::by_id(&id).unwrap_or(Program::ACP))
+        Ok(Program::by_id(&id).unwrap_or(Program::OTHER))
     }
 }
 
@@ -583,14 +533,13 @@ const NO_SETUP: Setup = Setup {
     user_bin: None,
 };
 
-/// 说 ACP 的程序：内置预设、ACP 参数、安装命令。
-const fn acp(
+/// 只在终端里用的程序：内置预设、安装命令。
+const fn cli(
     id: &'static str,
     name: &'static str,
     logo: &'static str,
     hue: Option<u32>,
     resume: &'static str,
-    args: &'static [&'static str],
     install: Install,
 ) -> Spec {
     Spec {
@@ -604,17 +553,11 @@ const fn acp(
             command: id,
             resume,
         }),
-        chat: Some(Chat {
-            driver: Driver::Acp,
-            acp: args,
-            modes: &[],
-            mode_notes: &[],
-        }),
         ..only(id, name, &[])
     }
 }
 
-/// 程序表。前四条是 [`Program`] 的常量，最后一条是 [`Program::ACP`]；内置预设按这个先后。
+/// 程序表。前四条是 [`Program`] 的常量，最后一条是 [`Program::OTHER`]；内置预设按这个先后。
 static SPECS: [Spec; 17] = [
     Spec {
         id: "claude",
@@ -683,8 +626,6 @@ static SPECS: [Spec; 17] = [
             server: None,
         },
         chat: Some(Chat {
-            driver: Driver::Claude,
-            acp: &[],
             // root 上没有「完全访问」，用「自动」
             modes: &["full", "auto"],
             mode_notes: &[
@@ -777,8 +718,6 @@ static SPECS: [Spec; 17] = [
             server: None,
         },
         chat: Some(Chat {
-            driver: Driver::Codex,
-            acp: &[],
             modes: &["auto"],
             mode_notes: &[
                 (
@@ -877,8 +816,6 @@ static SPECS: [Spec; 17] = [
             }),
         },
         chat: Some(Chat {
-            driver: Driver::OpenCode,
-            acp: &[],
             modes: &[],
             mode_notes: &[
                 ("edits", tr_key("默认代理，按配置的权限执行工具。")),
@@ -954,23 +891,7 @@ static SPECS: [Spec; 17] = [
             }),
             server: None,
         },
-        chat: Some(Chat {
-            driver: Driver::Agy,
-            acp: &["acp"],
-            modes: &[],
-            mode_notes: &[
-                (
-                    "supervised",
-                    tr_key("按权限设置，编辑文件和运行命令前先询问。"),
-                ),
-                ("edits", tr_key("工作区内的文件修改直接接受。")),
-                (
-                    "auto",
-                    tr_key("修改和安全的命令直接执行，不可撤销的操作前先询问。"),
-                ),
-                ("plan", tr_key("先制定计划，再执行。")),
-            ],
-        }),
+        chat: None,
         quota: Some(Quota::Agy),
         trust: Some(Trust::Agy),
         skills: Some(Skills::Home(".gemini/config/skills")),
@@ -981,13 +902,12 @@ static SPECS: [Spec; 17] = [
     },
     Spec {
         bins: &["qwen"],
-        ..acp(
+        ..cli(
             "qwen",
             "Qwen Code",
             "qwen",
             Some(0x6950EF),
             "qwen --continue",
-            &["--acp"],
             Install {
                 unix: "npm install -g @qwen-code/qwen-code",
                 windows: "npm install -g @qwen-code/qwen-code",
@@ -997,13 +917,12 @@ static SPECS: [Spec; 17] = [
     },
     Spec {
         bins: &["kimi"],
-        ..acp(
+        ..cli(
             "kimi",
             "Kimi Code CLI",
             "kimi",
             None,
             "kimi --continue",
-            &["acp"],
             Install {
                 unix: "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
                 windows: r#"powershell -NoProfile -Command "irm https://code.kimi.com/kimi-code/install.ps1 | iex""#,
@@ -1013,13 +932,12 @@ static SPECS: [Spec; 17] = [
     },
     Spec {
         bins: &["copilot"],
-        ..acp(
+        ..cli(
             "copilot",
             "GitHub Copilot CLI",
             "githubcopilot",
             None,
             "copilot --continue",
-            &["--acp"],
             Install {
                 unix: "curl -fsSL https://gh.io/copilot-install | bash",
                 windows: "winget install GitHub.Copilot",
@@ -1039,15 +957,7 @@ static SPECS: [Spec; 17] = [
     only("crush", "Crush", &["crush"]),
     only("droid", "Droid", &["droid"]),
     only("auggie", "Auggie", &["auggie"]),
-    Spec {
-        chat: Some(Chat {
-            driver: Driver::Acp,
-            acp: &[],
-            modes: &[],
-            mode_notes: &[],
-        }),
-        ..only("acp", "ACP", &[])
-    },
+    only("other", "AI", &[]),
 ];
 
 #[cfg(test)]
@@ -1074,7 +984,7 @@ mod tests {
         assert_eq!(Program::CODEX.id, "codex");
         assert_eq!(Program::OPENCODE.id, "opencode");
         assert_eq!(Program::AGY.id, "agy");
-        assert_eq!(Program::ACP.id, "acp");
+        assert_eq!(Program::OTHER.id, "other");
     }
 
     #[test]
@@ -1091,12 +1001,12 @@ mod tests {
     }
 
     #[test]
-    fn 存盘按编号_不认得的当_acp() {
+    fn 存盘按编号_不认得的读成表里没有的() {
         assert_eq!(serde_json::to_string(&Program::AGY).unwrap(), r#""agy""#);
         let read: Program = serde_json::from_str(r#""codex""#).unwrap();
         assert_eq!(read, Program::CODEX);
         let read: Program = serde_json::from_str(r#""newer""#).unwrap();
-        assert_eq!(read, Program::ACP);
+        assert_eq!(read, Program::OTHER);
     }
 
     #[test]
@@ -1114,17 +1024,7 @@ mod tests {
     #[test]
     fn 名字() {
         assert_eq!(Program::CLAUDE.label("x"), "Claude");
-        assert_eq!(Program::ACP.label("Qwen Code"), "Qwen Code");
-        assert_eq!(Program::ACP.label(" "), "ACP");
-    }
-
-    #[test]
-    fn 能开对话的都有驱动_acp_的有参数() {
-        for program in Program::all() {
-            let Some(chat) = &program.chat else { continue };
-            if chat.driver.acp() && program != Program::ACP {
-                assert!(!chat.acp.is_empty(), "{}", program.id);
-            }
-        }
+        assert_eq!(Program::OTHER.label("Qwen Code"), "Qwen Code");
+        assert_eq!(Program::OTHER.label(" "), "AI");
     }
 }

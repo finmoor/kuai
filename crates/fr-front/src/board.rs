@@ -66,8 +66,6 @@ pub enum GroupKind {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SessionRow {
     pub id: String,
-    /// 对话会话；否则是终端
-    pub chat: bool,
     /// 终端里的 AI 程序连着对话：能切换成对话来看、在对话里发话（休眠的、主机没连着的不算）
     pub talk: bool,
     /// 从「新建对话」开的：先显示对话（没切过时），别的照设置
@@ -126,9 +124,9 @@ pub enum Tool {
 }
 
 impl Tool {
-    /// 程序表里的一家；通用的 ACP 程序画 AI 程序。
+    /// 程序表里的一家；表里没有的画 AI 程序。
     pub fn of(program: Program) -> Tool {
-        match program == Program::ACP {
+        match program == Program::OTHER {
             true => Tool::Agent,
             false => Tool::Program {
                 id: program.id.to_string(),
@@ -195,6 +193,7 @@ pub struct WaitingRow {
     pub run: String,
     /// 只发通知，不进「待查看」、不计数（开着「完成时通知」的任务跑完了）
     pub notice: bool,
+    /// 连着对话（点开先看对话）
     pub chat: bool,
     pub tool: Tool,
     pub title: String,
@@ -210,7 +209,7 @@ pub struct WaitingRow {
     pub preview: String,
     /// 停下的时刻（1970 年以来的秒数）
     pub since: u64,
-    /// 对话会话在等的确认、提问（通知上直接回答）；2.15 以前的 kuaid 不报
+    /// 对话在等的确认、提问（通知上直接回答）
     pub ask: Option<AskView>,
 }
 
@@ -218,7 +217,6 @@ pub struct WaitingRow {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ArchivedRow {
     pub id: String,
-    pub chat: bool,
     pub tool: Tool,
     /// 程序的图标（同电脑版归档页：认得出的程序画它的预设图标、标志，用它自己的颜色）；空的画终端
     pub icon: String,
@@ -229,7 +227,7 @@ pub struct ArchivedRow {
     pub ended: u64,
     /// 为什么归档的
     pub reason: String,
-    /// 原来的会话编号（对话会话的归档用它 `chat.watch`）、工作目录
+    /// 原来的会话编号、工作目录
     pub term: String,
     pub cwd: String,
     /// 能「继续」（[`can_continue`]）
@@ -534,8 +532,7 @@ impl Board {
 
     /// 一次运行名下接着聊的对话会话（[`Run::own_chat`]）报的状态；没有、不在列表里是 None。
     pub fn run_chat(&self, run: &Run) -> Option<fr_core::agent::Status> {
-        let info = self.info(run.own_chat()?)?;
-        info.agent.as_ref().map(|brief| brief.status)
+        talk_of(self.info(run.own_chat()?)?).map(|brief| brief.status)
     }
 
     /// 主机推来的那份任务和运行记录。
@@ -576,7 +573,7 @@ impl Board {
             .seen
             .get(&item.info.term)
             .and_then(|ms| instant_of(*ms, now, now_ms));
-        match (&item.info.agent, item.info.hook) {
+        match (talk_of(&item.info), item.info.hook) {
             (Some(brief), _) => chat_state(brief, item.last_work, seen),
             (None, Some(hook)) => hook_state(hook, item.last_work, seen),
             (None, None) => {
@@ -704,7 +701,7 @@ impl Board {
                     task: String::new(),
                     run: String::new(),
                     notice: false,
-                    chat: info.kind == SessionKind::Chat,
+                    chat: talk_of(info).is_some(),
                     tool: tool_of(info, kind),
                     title: shown(info),
                     place: self.name_of(place, &key),
@@ -723,17 +720,10 @@ impl Board {
         let info = &item.info;
         let state = self.state(item, online, now, now_ms);
         let kind = kind_of_info(info);
-        let slept = match (&info.slept, &info.agent) {
-            (Some(slept), _) => Some(Slept {
-                waking: slept.waking,
-                failed: slept.failed.is_some(),
-            }),
-            (None, Some(brief)) if brief.slept => Some(Slept {
-                waking: false,
-                failed: false,
-            }),
-            _ => None,
-        };
+        let slept = info.slept.as_ref().map(|slept| Slept {
+            waking: slept.waking,
+            failed: slept.failed.is_some(),
+        });
         let quiet_for = match state {
             TermState::Quiet | TermState::Waiting if info.alive => item
                 .active(kind)
@@ -741,7 +731,7 @@ impl Board {
             _ => None,
         };
         let wants_look = state == TermState::Waiting;
-        let handed = info.agent.as_ref().is_some_and(|brief| brief.handed);
+        let handed = talk_of(info).is_some_and(|brief| brief.handed);
         let look = Look {
             online,
             alive: info.alive,
@@ -750,7 +740,7 @@ impl Board {
             state,
             quiet_for,
             handed,
-            trouble: session_state::trouble(info.agent.as_ref()),
+            trouble: session_state::trouble(talk_of(info)),
         };
         // 在等什么：等确认、等回答、出错的写这个（「等待确认 · 运行 npm test」只写前半句）
         let why = (wants_look && info.alive).then(|| why_of(info, kind));
@@ -783,11 +773,7 @@ impl Board {
         };
         SessionRow {
             id: info.term.clone(),
-            chat: info.kind == SessionKind::Chat,
-            talk: info.kind != SessionKind::Chat
-                && info.talk.is_some()
-                && info.slept.is_none()
-                && online,
+            talk: talk_of(info).is_some() && online,
             chat_first: info.start.as_ref().is_some_and(|start| start.chat),
             tool: tool_of(info, kind),
             icon: self.icon_of(info, kind),
@@ -806,7 +792,7 @@ impl Board {
         let (online, alive) = (look.online, info.alive);
         let away = online && self.away.contains(&info.term);
         let wants_look = online && (look.state == TermState::Waiting || away);
-        let agent = info.agent.as_ref();
+        let agent = talk_of(info);
         let failed = agent.is_some_and(|brief| brief.status == Status::Failed);
         let trouble = session_state::trouble(agent)
             .or_else(|| (failed && look.state == TermState::Waiting).then(|| tr("出错")));
@@ -814,9 +800,7 @@ impl Board {
             || info.hook == Some(fr_core::protocol::HookState::Asking);
         let needs = online && alive && (asking || trouble.is_some());
         let unread = wants_look && !needs;
-        let slept = (info.slept.clone()).or_else(|| {
-            (agent.filter(|brief| brief.slept)).map(|_| fr_core::protocol::TermSlept::default())
-        });
+        let slept = info.slept.clone();
         let dimmed = online && slept.as_ref().is_some_and(|slept| !slept.waking) && !wants_look;
         let tone = match (alive && online, dimmed) {
             (true, false) => "fg",
@@ -837,12 +821,7 @@ impl Board {
         let known = match program {
             "agent" | "command" => {
                 let presets = fr_core::preset::resolved(&self.store);
-                let names: Vec<String> = match agent {
-                    Some(brief) if brief.agent != Program::ACP => {
-                        vec![brief.agent.bin().to_string()]
-                    }
-                    _ => info.programs.iter().flatten().cloned().collect(),
-                };
+                let names: Vec<String> = info.programs.iter().flatten().cloned().collect();
                 program_icon(&presets, &names)
                     .map(|icon| (icon, None))
                     .or_else(|| (info.start.as_ref()).map(|start| (start.icon.clone(), start.hue)))
@@ -970,17 +949,14 @@ impl Board {
         }
     }
 
-    /// 会话前面画的图标（同电脑版 `term_icon`）：在跑的程序（对话会话是它的程序）认得出的画
+    /// 会话前面画的图标（同电脑版 `term_icon`）：在跑的程序认得出的画
     /// [`program_icon`]；再不然这个终端是从预设开的，画那个预设的。只有 shell 的是空串。
     fn icon_of(&self, info: &TermInfo, kind: Kind) -> String {
         if matches!(kind, Kind::Shell) {
             return String::new();
         }
         let presets = fr_core::preset::resolved(&self.store);
-        let names: Vec<String> = match &info.agent {
-            Some(brief) if brief.agent != Program::ACP => vec![brief.agent.bin().to_string()],
-            _ => info.programs.iter().flatten().cloned().collect(),
-        };
+        let names: Vec<String> = info.programs.iter().flatten().cloned().collect();
         program_icon(&presets, &names)
             .or_else(|| info.start.as_ref().map(|start| start.icon.clone()))
             .unwrap_or_default()
@@ -1167,11 +1143,16 @@ impl Board {
     }
 }
 
-/// 待查看的原因、写的那一句、在等的确认（对话会话）。说法同电脑版「待查看」通知的第二行。
+/// 这个终端连着的对话（休眠了的不算：程序不在了）。连着的，列表里的状态、在等什么照它报的。
+fn talk_of(info: &TermInfo) -> Option<&fr_core::agent::Brief> {
+    info.talk.as_ref().filter(|_| info.slept.is_none())
+}
+
+/// 待查看的原因、写的那一句、在等的确认（连着对话的）。说法同电脑版「待查看」通知的第二行。
 fn why_of(info: &TermInfo, kind: Kind) -> (WaitWhy, String, Option<AskView>) {
     use fr_core::agent::{AskKind, Status};
     let say = |why: WaitWhy, text: &'static str| (why, tr(text).to_string(), None);
-    match (&info.agent, info.hook) {
+    match (talk_of(info), info.hook) {
         (Some(brief), _) => match (brief.status, &brief.ask) {
             (Status::Waiting, Some(asked)) => {
                 let items: Vec<_> = asked.item.iter().cloned().collect();
@@ -1216,11 +1197,6 @@ fn why_of(info: &TermInfo, kind: Kind) -> (WaitWhy, String, Option<AskView>) {
 
 /// 认得出的程序画它的图标，别的按在跑什么画（AI 程序、命令、shell）。
 fn tool_of(info: &TermInfo, kind: Kind) -> Tool {
-    // 通用的 ACP 程序：按运行的程序认
-    let acp = info.agent.as_ref().map(|brief| brief.agent) == Some(Program::ACP);
-    if let Some(brief) = info.agent.as_ref().filter(|_| !acp) {
-        return Tool::of(brief.agent);
-    }
     let named = info
         .programs
         .iter()
@@ -1228,9 +1204,6 @@ fn tool_of(info: &TermInfo, kind: Kind) -> Tool {
         .map(String::as_str)
         .chain(info.start.as_ref().map(|start| start.command.as_str()))
         .find_map(|name| tool_named(&fr_core::preset::program_of(name)));
-    if acp {
-        return named.unwrap_or(Tool::Agent);
-    }
     match (kind, named) {
         (Kind::Shell, _) if !info.alive => Tool::Shell,
         (Kind::Agent(_) | Kind::Command, Some(tool)) => tool,
@@ -1275,17 +1248,15 @@ pub fn icon_color(icon: &str) -> String {
 /// 程序名 `program`（`qwen`、`Kimi.exe`）是程序表里的哪家。
 pub fn tool_named(program: &str) -> Option<Tool> {
     Program::by_bin(program.trim())
-        .filter(|program| *program != Program::ACP)
+        .filter(|program| *program != Program::OTHER)
         .map(Tool::of)
 }
 
 fn archived_row(info: &Archived) -> ArchivedRow {
-    let tool = match (info.agent, tool_named(&info.program)) {
-        (Some(agent), _) if agent != Program::ACP => Tool::of(agent),
-        (_, Some(tool)) => tool,
-        (Some(_), None) => Tool::Agent,
-        (None, None) if info.program.is_empty() => Tool::Shell,
-        (None, None) => Tool::Command,
+    let tool = match tool_named(&info.program) {
+        Some(tool) => tool,
+        None if info.program.is_empty() => Tool::Shell,
+        None => Tool::Command,
     };
     let title = match (info.name.is_empty(), info.title.is_empty()) {
         (false, _) => info.name.clone(),
@@ -1294,7 +1265,6 @@ fn archived_row(info: &Archived) -> ArchivedRow {
     };
     ArchivedRow {
         id: info.id.clone(),
-        chat: info.agent.is_some(),
         tool,
         icon: String::new(),
         icon_color: String::new(),
@@ -1309,12 +1279,11 @@ fn archived_row(info: &Archived) -> ArchivedRow {
     }
 }
 
-/// 归档能「继续」：对话会话，或认得出接着原来对话的命令的程序。
+/// 归档能「继续」：认得出接着原来对话的命令的程序。
 pub fn can_continue(info: &Archived) -> bool {
-    info.agent.is_some()
-        || info.resume.as_deref().is_some_and(|id| {
-            fr_core::preset::resume_command(&info.program, &info.program, id).is_some()
-        })
+    (info.resume.as_deref()).is_some_and(|id| {
+        fr_core::preset::resume_command(&info.program, &info.program, id).is_some()
+    })
 }
 
 #[cfg(test)]
@@ -1521,10 +1490,10 @@ mod tests {
             ..Default::default()
         };
         let chat = |term: &str, status: Status, ask: Option<AskBrief>, work: u64| TermInfo {
-            kind: SessionKind::Chat,
             cwd: "/w/app".into(),
             work_ms: Some(work),
-            agent: Some(Brief {
+            programs: Some(vec!["codex".to_string()]),
+            talk: Some(Brief {
                 agent: Program::CODEX,
                 status,
                 ask,
@@ -1628,13 +1597,12 @@ mod tests {
         assert_eq!(tool_named("qwen"), Some(tool("qwen")));
         assert_eq!(tool_named("Kimi.exe"), Some(tool("kimi")));
         assert_eq!(tool_named("npm"), None);
-        // 通用的 ACP 对话会话的归档：表里的程序画它的，别的画 AI 程序
+        // 归档：表里的程序画它的，别的画命令
         let archived = |program: &str| Archived {
-            agent: Some(Program::ACP),
             program: program.into(),
             ..Default::default()
         };
         assert_eq!(archived_row(&archived("qwen")).tool, tool("qwen"));
-        assert_eq!(archived_row(&archived("mine")).tool, Tool::Agent);
+        assert_eq!(archived_row(&archived("mine")).tool, Tool::Command);
     }
 }

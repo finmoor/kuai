@@ -167,7 +167,7 @@ pub(crate) fn run_state(run: &Run, machine: &str, live: bool, board: &TermBoard)
     });
     let chat = own_chat(run, machine)
         .and_then(|id| board.row(&id))
-        .and_then(|row| row.agent.map(|brief| brief.status));
+        .and_then(|row| row.talk.map(|brief| brief.status));
     fr_core::tasks::run_state(run, look, chat, live)
 }
 

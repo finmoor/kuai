@@ -7,14 +7,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::tr;
 use fr_core::protocol::{
-    DaemonPath, DaemonStatus, LogAsk, LogLines, Logon, LogonReply, LogonState, SessionKind,
-    method as m,
+    DaemonPath, DaemonStatus, LogAsk, LogLines, Logon, LogonReply, LogonState, method as m,
 };
 use fr_core::quota::{Quota, QuotaAsk};
 use fr_core::tf;
 use serde_json::{Value, json};
 
-use super::args::{ApiArgs, AutostartCmd, DaemonCmd, LogArgs, PasswordCmd, QuotaArgs};
+use super::args::{ApiArgs, AutostartCmd, DaemonCmd, KindArg, LogArgs, PasswordCmd, QuotaArgs};
 use super::client::{self, Client};
 use super::out::{self, Ctx, Table};
 
@@ -36,11 +35,15 @@ pub fn status(ctx: &Ctx) -> Result<()> {
     };
     let status: DaemonStatus = client.call_as(m::DAEMON_STATUS, json!({}))?;
     let sessions = super::session::list_sessions(&mut client)?;
-    let count = |kind: SessionKind| sessions.iter().filter(|info| info.kind == kind).count();
+    let count = |kind: KindArg| {
+        (sessions.iter())
+            .filter(|info| super::session::kind_of(info) == kind)
+            .count()
+    };
     let (terms, ssh, chat) = (
-        count(SessionKind::Terminal),
-        count(SessionKind::Ssh),
-        count(SessionKind::Chat),
+        count(KindArg::Terminal),
+        count(KindArg::Ssh),
+        count(KindArg::Chat),
     );
     if ctx.json {
         let mut value = serde_json::to_value(&status)?;
@@ -441,7 +444,6 @@ fn path_label(name: &str) -> &str {
         "tasks" => tr("定时任务"),
         "skills" => tr("kuai 技能的安装记录"),
         "task_screens" => tr("任务运行结束时的终端画面"),
-        "agents" => tr("对话会话"),
         "host_secrets" => tr("主机密码"),
         "ssh_secrets" => tr("SSH 密码"),
         "ssh_logs" => tr("SSH 日志"),

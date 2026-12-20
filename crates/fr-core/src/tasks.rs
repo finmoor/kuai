@@ -467,12 +467,9 @@ pub fn continue_target(run: &Run) -> std::result::Result<(Program, &str), &'stat
     }
 }
 
-/// 读得出这次运行的对话（`task.turn`）：程序自己存的会话记录读得到（[`crate::program::Driver::transcript`]）、
-/// 认出了会话号的。
+/// 读得出这次运行的对话（`task.turn`）：这家程序有 agent 实现读它的记录、认出了会话号的。
 pub fn turn_readable(run: &Run) -> bool {
-    Program::by_bin(&run.program)
-        .and_then(Program::driver)
-        .is_some_and(crate::program::Driver::transcript)
+    Program::by_bin(&run.program).is_some_and(|program| program.chat.is_some())
         && run.outcome == Outcome::Started
         && !run.detached
         && continue_target(run).is_ok()
@@ -1385,7 +1382,11 @@ mod tests {
         );
         assert!(turn_readable(&run));
         run.program = "opencode".into();
-        assert!(continue_target(&run).is_ok() && !turn_readable(&run));
+        assert!(continue_target(&run).is_ok() && turn_readable(&run));
+        // 没有 agent 实现的接不上、读不出
+        run.program = "agy".into();
+        assert!(continue_target(&run).is_err() && !turn_readable(&run));
+        run.program = "claude".into();
         run.resume = Some("bad id; rm".into());
         assert!(continue_target(&run).is_err());
         run.program = "vim".into();

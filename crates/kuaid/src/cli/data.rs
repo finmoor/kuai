@@ -627,11 +627,11 @@ fn edit_preset(preset: &mut Preset, fields: &PresetFields) -> Result<()> {
         preset.program = match program.trim() {
             "" | "auto" => String::new(),
             fr_core::task::PROGRAM_NONE => fr_core::task::PROGRAM_NONE.to_string(),
-            id => match Program::by_id(id).filter(|program| *program != Program::ACP) {
+            id => match Program::by_id(id).filter(|program| *program != Program::OTHER) {
                 Some(program) => program.id.to_string(),
                 None => {
                     let known: Vec<&str> = Program::all()
-                        .filter(|program| *program != Program::ACP)
+                        .filter(|program| *program != Program::OTHER)
                         .map(|program| program.id)
                         .collect();
                     return Err(out::usage(tf!(
@@ -654,9 +654,6 @@ fn edit_preset(preset: &mut Preset, fields: &PresetFields) -> Result<()> {
     }
     if let Some(resume) = &fields.resume {
         preset.resume = resume.clone();
-    }
-    if let Some(acp) = &fields.acp {
-        preset.acp = acp.trim().to_string();
     }
     preset.shown = toggle(fields.shown, preset.shown);
     Ok(())
@@ -728,7 +725,6 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                     tr("继续上次对话"),
                     preset.resume_command().unwrap_or_default(),
                 ),
-                (tr("ACP 命令"), preset.acp.clone()),
                 (tr("内置"), out::yes_no(preset.builtin())),
                 (tr("在菜单中显示"), out::yes_no(preset.shown)),
                 (tr("默认运行"), out::yes_no(preset.id == default)),
@@ -747,7 +743,6 @@ pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                     shown: true,
                     places: Vec::new(),
                     background: false,
-                    acp: String::new(),
                     program: String::new(),
                     home: String::new(),
                 },

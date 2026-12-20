@@ -623,40 +623,6 @@ impl Core {
         Arc::new(ChatHandle { shared })
     }
 
-    /// 打开一条对话会话的归档（只看）：kuaid 推一份存下的整的。找不到、没连上时推「连接中断」。
-    pub fn open_archive_chat(
-        &self,
-        host: String,
-        archive: String,
-        listener: Arc<dyn ChatListener>,
-    ) -> Arc<ChatHandle> {
-        let mut state = self.inner.state.lock().unwrap();
-        let found = (state.runs.get_mut(&host)).and_then(|run| {
-            let info = run.board.archive(&archive)?;
-            Some((info.term.clone(), info.cwd.clone(), root_of(&info.key), run))
-        });
-        let shared = match found {
-            Some((term, cwd, root, run)) => {
-                let shared = chat::Shared::archived(&term, &cwd, listener);
-                shared.set_root(&root);
-                run.open_chats();
-                run.chats.push(Arc::downgrade(&shared));
-                if let Some(conn) = run.conn.clone() {
-                    shared.attach(conn);
-                }
-                shared
-            }
-            None => {
-                let shared = chat::Shared::archived(&archive, "", listener.clone());
-                listener.phase_changed(TermPhase::Lost {
-                    reason: fr_core::i18n::tr("归档已不存在").to_string(),
-                });
-                shared
-            }
-        };
-        Arc::new(ChatHandle { shared })
-    }
-
     /// 每秒调一次（界面显示着时）：状态里有时长（静默 3 分钟），到时候会变。
     pub fn tick(&self) {
         self.inner.publish_all();

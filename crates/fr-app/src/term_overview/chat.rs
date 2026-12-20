@@ -1,11 +1,9 @@
-//! 对话会话（见 `chat/`）：右边显示对话页、转交、新建对话会话。
+//! 对话（见 `chat/`）：终端显示成对话页、转交、新建对话。
 
 use super::*;
 
 impl TermOverview {
-    // ---------- 对话会话（见 `chat/`） ----------
-
-    /// 右边要显示对话会话 `row`：对话页已经接着它就留着，不然建一个。
+    /// 右边要把终端 `row` 显示成对话：对话页已经接着它就留着，不然建一个。
     pub(super) fn ensure_chat(
         &mut self,
         row: &Row,
@@ -36,13 +34,13 @@ impl TermOverview {
 
     /// 这个终端现在显示成对话：里面的 AI 程序连着对话、没休眠（休眠的另盖只读的对话，见 `cover`），
     /// 选的是对话（没选过的：从「新建对话」开的是对话，别的照设置）。
-    pub(super) fn shows_talk(&self, row: &Row, cx: &App) -> bool {
+    pub(crate) fn shows_talk(&self, row: &Row, cx: &App) -> bool {
         let wanted = || {
             let default = self.app.read(cx).settings.session_show;
             (self.talk_show.get(&row.id).copied())
                 .unwrap_or(row.chat_first || default == fr_ui::settings::SessionShow::Chat)
         };
-        row.agent.is_none() && row.talk && row.slept.is_none() && row.online && wanted()
+        row.talk.is_some() && row.online && wanted()
     }
 
     /// 顶栏的切换：这个终端在终端和对话之间换。换到对话光标进输入框，换回终端光标进终端。
@@ -60,7 +58,7 @@ impl TermOverview {
 
     /// 顶栏上切换终端和对话的按钮：图标是换过去的那一种。连着对话的终端才有。
     pub(super) fn talk_button(&self, row: &Row, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if row.agent.is_some() || !row.talk || row.slept.is_some() || !row.online {
+        if row.talk.is_none() || !row.online {
             return None;
         }
         let chat = self.shows_talk(row, cx);
@@ -195,9 +193,9 @@ impl TermOverview {
         .detach();
     }
 
-    /// 顶栏的「转交」：显示着的是对话（对话会话，或显示成对话的终端）、主机认得转交时才有。
+    /// 顶栏的「转交」：显示着的是对话、主机认得转交时才有。
     pub(super) fn handoff_button(&self, row: &Row, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if row.agent.is_none() && !self.shows_talk(row, cx) {
+        if !self.shows_talk(row, cx) {
             return None;
         }
         let conn = self.board.read(cx).conn(&row.id.machine)?;

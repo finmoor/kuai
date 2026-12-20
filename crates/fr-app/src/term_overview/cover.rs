@@ -10,7 +10,7 @@ pub(super) struct Cover {
     key: (TermId, u64),
     /// 盖在哪个终端的画面上
     owner: Entity<TerminalView>,
-    _view: Entity<ChatView>,
+    view: Entity<ChatView>,
     _events: [Subscription; 2],
 }
 
@@ -50,7 +50,7 @@ impl Cover {
         Cover {
             key,
             owner,
-            _view: view,
+            view,
             _events: [opens, loaded],
         }
     }
@@ -58,6 +58,11 @@ impl Cover {
     /// 盖的是不是终端 `key`、盖在 `owner` 上。
     pub(super) fn covers(&self, key: &(TermId, u64), owner: &Entity<TerminalView>) -> bool {
         self.key == *key && self.owner.entity_id() == owner.entity_id()
+    }
+
+    /// 对话里放大着的图收起来；没有放大着的是 false。
+    pub(super) fn close_zoom(&self, cx: &mut App) -> bool {
+        self.view.update(cx, |view, cx| view.close_zoom(cx))
     }
 
     /// 揭掉：画面露出来。

@@ -113,9 +113,9 @@ function Card(props: { row: SessionRow; floating: boolean }) {
   const { row } = props;
   void tick.value;
   const group = groupOf(row.id);
-  const info = sessionInfo(row.id) as (ReturnType<typeof sessionInfo> & { agent?: { work?: string } }) | null;
+  const info = sessionInfo(row.id) as (ReturnType<typeof sessionInfo> & { talk?: { work?: string } }) | null;
   const home = group && group.kind !== "scratch" ? group.key : (info?.cwd ?? "");
-  const work = info?.agent?.work || "";
+  const work = info?.talk?.work || "";
   const dir = work || home;
   const git = group?.kind === "repo";
   useEffect(() => {

@@ -120,7 +120,6 @@ export type RowState =
 
 export interface SessionRow {
   id: string;
-  chat: boolean;
   /** 终端里的 AI 程序连着对话：能切换成对话来看 */
   talk: boolean;
   /** 从「新建对话」开的：先显示对话（没切过时），别的照设置 */
@@ -425,7 +424,6 @@ export function groupOf(id: string): SessionGroup | undefined {
 
 export interface ArchivedRow {
   id: string;
-  chat: boolean;
   tool: Tool;
   /** 程序的图标和它的颜色（`#rrggbb`；空的是文字的颜色，`mute` 是灰）；图标空的画终端 */
   icon: string;

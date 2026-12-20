@@ -618,7 +618,7 @@ impl TermOverview {
     /// 分一遍组。
     pub fn shown_id(&self, cx: &App) -> Option<TermId> {
         let slot = self.shown.as_ref()?;
-        let rows = self.board.read(cx).listed_of(&slot.entry)?;
+        let rows = self.board.read(cx).terms_of(&slot.entry)?;
         let row = rows.into_iter().find(|row| row.number == slot.number)?;
         (!self.ending.contains(&row.id)).then_some(row.id)
     }
@@ -910,13 +910,6 @@ impl TermOverview {
             }
             return;
         };
-        // 对话会话：没有终端画面，右边是对话页
-        if row.agent.is_some() {
-            let row = row.clone();
-            self.set_peek(None, cx);
-            self.ensure_chat(&row, conn, window, cx);
-            return;
-        }
         // 终端里的 AI 程序连着对话、选的是看对话：对话页接着这个终端，终端的画面留着不画
         match self.shows_talk(row, cx) {
             true => {
@@ -1134,10 +1127,6 @@ impl TermOverview {
                 ""
             }
         );
-        // 对话会话不能并排：选了它就退出并排
-        if self.split.is_some() && self.find(&slot, cx).is_some_and(|row| row.agent.is_some()) {
-            self.leave_split(cx);
-        }
         if let Some(split) = &mut self.split {
             match split.cells.iter().position(|cell| cell.slot == slot) {
                 Some(at) => split.focus_on(at),
@@ -1329,7 +1318,7 @@ impl TermOverview {
             .filter(|slot| self.opening.as_ref() != Some(*slot))
             .filter(|slot| {
                 board
-                    .listed_of(&slot.entry)
+                    .terms_of(&slot.entry)
                     .is_some_and(|rows| rows.iter().all(|row| row.number != slot.number))
             })
             .cloned()

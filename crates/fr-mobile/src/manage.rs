@@ -126,7 +126,7 @@ impl Core {
         Ok(runtime().block_on(conn.archive_delete(&archive))?)
     }
 
-    /// 打开一条终端归档存下的画面（只看，能往回翻）。对话会话的归档用 [`Core::open_archive_chat`]。
+    /// 打开一条归档存下的画面（只看，能往回翻）。
     pub fn open_archive_screen(
         &self,
         host: String,
@@ -161,16 +161,14 @@ impl Core {
         Ok(Arc::new(TermHandle { shared }))
     }
 
-    /// 这条归档能不能「继续」（对话会话、记着 AI 程序会话号的终端）。
+    /// 这条归档能不能「继续」（记着 AI 程序会话号的）。
     pub fn can_continue(&self, host: String, archive: String) -> bool {
         self.inner
             .read_board(&host, |board| {
                 board.archive(&archive).is_some_and(|info| {
-                    info.agent.is_some()
-                        || info.resume.as_deref().is_some_and(|id| {
-                            fr_core::preset::resume_command(&info.program, &info.program, id)
-                                .is_some()
-                        })
+                    info.resume.as_deref().is_some_and(|id| {
+                        fr_core::preset::resume_command(&info.program, &info.program, id).is_some()
+                    })
                 })
             })
             .unwrap_or(false)
@@ -198,17 +196,6 @@ impl Core {
         taken.extend(keys);
         let number = crate::start::next_number(&taken, &dir);
         let key = task::term_key(&dir, number);
-        if let Some(agent) = info.agent {
-            let open = fr_core::agent::Open {
-                agent,
-                key,
-                cwd: info.cwd.clone(),
-                archive: info.id.clone(),
-                ..Default::default()
-            };
-            let opened = runtime().block_on(conn.agent_open(&open))?;
-            return Ok(opened.id);
-        }
         let id = info
             .resume
             .as_deref()

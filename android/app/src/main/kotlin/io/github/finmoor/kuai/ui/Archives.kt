@@ -154,7 +154,7 @@ fun ArchiveScreen(core: Core, host: HostView, group: ArchiveGroup, row: Archived
         Header(row, listOf(stringResource(R.string.archived), group.name, host.name).joinToString(" · "), onBack)
         // 底栏让开了导航条：里面的对话、终端不再让
         Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(WindowInsets.navigationBars)) {
-            if (row.chat) ChatBody(core, host.id, row.id, row.tool, archive = row.id) else ArchiveScreenBody(core, host.id, row.id, row.transcript)
+            ArchiveScreenBody(core, host.id, row.id, row.transcript)
         }
         error?.let { Strip(R.drawable.ic_triangle_alert, it) }
         Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
@@ -215,7 +215,7 @@ private fun Header(row: ArchivedRow, sub: String, onBack: () -> Unit) {
         ) {
             Ico(R.drawable.ic_arrow_left, p.fg)
         }
-        ToolTile(row.tool, null, terminal = !row.chat && row.tool != Tool.Shell, size = 32.dp, radius = 10.dp)
+        ToolTile(row.tool, null, terminal = row.tool != Tool.Shell, size = 32.dp, radius = 10.dp)
         Column(Modifier.weight(1f)) {
             Text(row.title, color = p.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(sub, color = p.mute, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -310,7 +310,7 @@ private fun ArchivedLine(row: ArchivedRow, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ToolTile(row.tool, null, terminal = !row.chat && row.tool != Tool.Shell)
+        ToolTile(row.tool, null, terminal = row.tool != Tool.Shell)
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(

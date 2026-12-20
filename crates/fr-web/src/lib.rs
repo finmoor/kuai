@@ -1928,12 +1928,6 @@ impl Chat {
         }
     }
 
-    /// 主机的能力（握手时报的）：能不能撤回排着的话、能不能强制结束和压缩。
-    pub fn set_caps(&mut self, unqueue: bool, recover: bool) {
-        self.state.can_unqueue = unqueue;
-        self.state.can_recover = recover;
-    }
-
     /// 看的是归档：不在干活，没有要回答的事。
     pub fn set_archived(&mut self, archived: bool) {
         self.state.archived = archived;

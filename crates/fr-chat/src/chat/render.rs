@@ -422,7 +422,6 @@ impl ChatView {
                 // 先写原因，原话在下面一行；能处理的给按钮
                 let body = self.state.items[at].body.clone();
                 let title = model::error_title(&body, self.state.info.agent, self.agent_name());
-                let remedy = self.remedy_for(at);
                 let shown = match title.is_some() {
                     true => model::error_detail(&text),
                     false => text,
@@ -439,21 +438,6 @@ impl ChatView {
                     ),
                     None => (raw.text_color(danger).into_any_element(), None),
                 };
-                let button = remedy.map(|remedy| {
-                    let item = key.clone();
-                    let (id, label) = match remedy {
-                        model::Remedy::Retry => ("chat-error-retry", tr("重试")),
-                        model::Remedy::Compact => ("chat-error-compact", tr("压缩对话")),
-                    };
-                    Button::new(id)
-                        .outline()
-                        .small()
-                        .label(label)
-                        .on_click(cx.listener(move |this, _, _, cx| match remedy {
-                            model::Remedy::Retry => this.retry(item.clone(), cx),
-                            model::Remedy::Compact => this.compact(cx),
-                        }))
-                });
                 h_flex()
                     .gap(px(6.))
                     .items_start()
@@ -466,8 +450,7 @@ impl ChatView {
                             .min_w_0()
                             .gap(px(3.))
                             .child(head)
-                            .children(detail)
-                            .children(button.map(|button| h_flex().pt(px(4.)).child(button))),
+                            .children(detail),
                     )
                     .into_any_element()
             }
@@ -1139,20 +1122,13 @@ impl ChatView {
 
     // ---------- 现算的 ----------
 
-    /// 排着队的话：虚线框的气泡，下面写「排队中」；还没交给程序的跟着「撤回」（放回输入框）。
+    /// 排着队的话：虚线框的气泡，下面写「排队中」。
     fn render_queued(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(queued) = self.state.info.queued.get(at) else {
             return div().into_any_element();
         };
         let theme = cx.theme();
-        let (muted, line, fg) = (
-            theme.muted_foreground,
-            ui::tones(cx).line_strong,
-            theme.foreground,
-        );
-        let can_withdraw =
-            !queued.sent && !self.archived && self.conn.can(fr_core::protocol::CAP_CHAT_UNQUEUE);
-        let id = queued.id.clone();
+        let (muted, line) = (theme.muted_foreground, ui::tones(cx).line_strong);
         let text = match queued.images {
             0 => queued.text.clone(),
             n => tf!(
@@ -1182,20 +1158,7 @@ impl ChatView {
                             .gap(px(10.))
                             .text_size(fonts::chat_px(12.))
                             .text_color(ui::tones(cx).dim)
-                            .child(tr("排队中"))
-                            .when(can_withdraw, |row| {
-                                row.child(
-                                    div()
-                                        .id(("chat-unqueue", at))
-                                        .text_color(fg)
-                                        .cursor_pointer()
-                                        .hover(|s| s.underline())
-                                        .child(tr("撤回"))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.unqueue(&id, window, cx)
-                                        })),
-                                )
-                            }),
+                            .child(tr("排队中")),
                     ),
             )
             .into_any_element()
@@ -1273,39 +1236,11 @@ impl ChatView {
         }
         let info = self.state.info.clone();
         let now = self.host_now();
-        let can_kill = self.conn.can(fr_core::protocol::CAP_CHAT_RECOVER);
-        let link = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .flex_none()
-                .ml(px(4.))
-                .text_color(fg)
-                .cursor_pointer()
-                .hover(|s| s.underline())
-                .child(label)
-        };
-        let row = || {
-            h_flex()
+        if info.stopping.is_some() {
+            return h_flex()
                 .gap(px(9.))
                 .min_h(px(26.))
                 .text_size(fonts::chat_px(14.))
-        };
-        // 点了停止十秒还没停下：可以强制结束
-        if info.stuck {
-            return row()
-                .text_color(warning)
-                .child(Icon::new(IconName::TriangleAlert).size(px(15.)))
-                .child(tr("停止未生效"))
-                .when(can_kill, |el| {
-                    el.child(
-                        link("chat-live-kill", tr("强制结束"))
-                            .on_click(cx.listener(|this, _, _, cx| this.kill(cx))),
-                    )
-                })
-                .into_any_element();
-        }
-        if info.stopping.is_some() {
-            return row()
                 .text_color(muted)
                 .child(Busy::new().xsmall().color(muted))
                 .child(tr("正在停止…"))
@@ -1335,24 +1270,6 @@ impl ChatView {
                 .text_color(warning)
                 .child(Icon::new(icon).size(px(15.)))
                 .child(ui::clipped("chat-live-wait", text).flex_1())
-                .into_any_element();
-        }
-        // 好一会儿没有任何输出：可能卡住了，可以强制结束
-        if let Some(since) = info.silent {
-            return row()
-                .text_color(warning)
-                .child(Icon::new(IconName::TriangleAlert).size(px(15.)))
-                .child(model::silent_line(since, now))
-                .child(
-                    link("chat-live-stop", tr("停止"))
-                        .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
-                )
-                .when(can_kill, |el| {
-                    el.child(
-                        link("chat-live-kill", tr("强制结束"))
-                            .on_click(cx.listener(|this, _, _, cx| this.kill(cx))),
-                    )
-                })
                 .into_any_element();
         }
         let starting = self.state.info.status == fr_core::agent::Status::Starting;

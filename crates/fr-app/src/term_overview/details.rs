@@ -78,11 +78,11 @@ impl TermOverview {
         shown.or_else(|| self.repo.clone())
     }
 
-    /// 显示着的对话会话实际在改的工作树（[`fr_core::agent::Info::work`]）：面板上的目录、分支、改动
-    /// 看它。就在会话的目录里、不是对话会话时是 None。
+    /// 显示着的会话连着的对话实际在改的工作树（[`fr_core::agent::Info::work`]）：面板上的目录、分支、
+    /// 改动看它。就在会话的目录里、没连着对话时是 None。
     pub(super) fn details_work(&self, hub: &[RepoGroup]) -> Option<RepoEntry> {
         let row = (self.shown.as_ref()).and_then(|slot| row_in(hub, slot))?;
-        let work = &row.agent.as_ref()?.work;
+        let work = &row.talk.as_ref()?.work;
         (!work.is_empty()).then(|| RepoEntry {
             server: row.entry.server.clone(),
             path: work.clone(),

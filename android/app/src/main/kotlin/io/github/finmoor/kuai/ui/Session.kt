@@ -83,8 +83,7 @@ fun SessionScreen(
                 val talk = found?.row?.talk == true
                 val asTalk = talk && (picked ?: (found?.row?.chatFirst == true || show == SessionShow.CHAT))
                 Header(found, host.name, onBack, if (canFiles) ({ files = true }) else null, if (talk) asTalk else null, { picked = !asTalk }) { menu = true }
-                // 对话会话的编号以 a 开头（终端是 t），列表还没到时也分得出
-                if (asTalk || (found?.row?.chat ?: id.startsWith("a"))) ChatBody(core, host.id, id, found?.row?.tool) else TerminalBody(core, host.id, id)
+                if (asTalk) ChatBody(core, host.id, id, found?.row?.tool) else TerminalBody(core, host.id, id)
             }
             nav.pages.lastOrNull()?.let { FilePageHost(nav, it) }
         }
