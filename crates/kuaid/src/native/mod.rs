@@ -380,6 +380,32 @@ impl Native {
         })
     }
 
+    /// 没在跑的对话的引用：让这家的 agent 实现照起它的命令（前面设的配置目录）认是哪一份配置，记录由它
+    /// 照配置和会话号去找。
+    pub fn reference(
+        &self,
+        program: &str,
+        command: &str,
+        cwd: &str,
+        conversation: &str,
+    ) -> Option<Ref> {
+        let plugin = self.session_plugin(program).ok()?;
+        let ctx = Ctx {
+            env: crate::launch_env::lift(command).into_iter().collect(),
+            ..ctx_of(program, cwd)
+        };
+        let ask = serde_json::json!({ "ctx": ctx });
+        let resolved: fr_plugin::proto::ConfigResolved =
+            plugin.call("config.resolve", &ask).ok()?;
+        Some(Ref {
+            program: program.to_string(),
+            conversation: conversation.to_string(),
+            origin: resolved.origin,
+            config: Some(resolved.config).filter(|config| !config.is_empty()),
+            ..Ref::default()
+        })
+    }
+
     /// `term.transcript`：休眠、归档的终端（`key`）里那个对话的一页，沿用「第几条」翻页：`before` 为 0
     /// 是最后一页，回的 `first` 是下一次的 `before`，为 0 是到头了。条数要读到头才知道，没到头时
     /// 「第几条」从 [`FAR`] 往下数。
