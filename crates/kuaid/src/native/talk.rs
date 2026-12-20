@@ -172,6 +172,8 @@ struct Core {
     view: Option<View>,
     /// `view` 是对着第几版的屏幕判断的
     view_rev: u64,
+    /// 这个判断是什么时候问来的
+    view_at: Option<Instant>,
     /// 认出过这家程序的界面（没认出过的算启动中）
     recognized: bool,
     busy_at: Option<Instant>,
@@ -340,6 +342,7 @@ impl Talk {
                 tracker: Tracker::default(),
                 view: None,
                 view_rev: 0,
+                view_at: None,
                 recognized: false,
                 busy_at: None,
                 working_since: None,
@@ -800,7 +803,13 @@ impl Talk {
                 core.locate_now = true;
             }
             let changed = core.tracker.update(shot);
-            if !changed && core.view.is_some() {
+            // 判断不是从屏幕上来的（问程序的服务）：屏幕没变也隔一阵再问
+            let expired = (core.view.as_ref()).is_some_and(|view| view.ttl_ms > 0)
+                && core.view_at.is_none_or(|at| {
+                    let ttl = core.view.as_ref().map_or(0, |view| view.ttl_ms);
+                    at.elapsed() >= Duration::from_millis(ttl)
+                });
+            if !changed && core.view.is_some() && !expired {
                 return;
             }
             if !core.opened.get(&Group::Screen).copied().unwrap_or(false) {
@@ -842,6 +851,7 @@ impl Talk {
         }
         self.asking(&mut core, &view);
         core.view = Some(view);
+        core.view_at = Some(Instant::now());
         core.view_rev = ask.screen.rev;
     }
 

@@ -169,6 +169,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-opencode"
+version = "2.23.0"
+dependencies = [
+ "fr-core",
+ "fr-plugin",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4905,6 +4915,7 @@ dependencies = [
  "aes-gcm",
  "agent-claude",
  "agent-codex",
+ "agent-opencode",
  "alacritty_terminal",
  "anyhow",
  "argon2",

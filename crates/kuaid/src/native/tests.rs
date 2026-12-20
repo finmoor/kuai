@@ -316,7 +316,7 @@ fn 接续_在跑的对话给得出记录的路径_找不到记录的给不出() 
     gone.records = json!({ "path": "/nowhere/x.jsonl" });
     assert!(native.handoff_path(&gone).is_err());
     // 没有 agent 实现的程序
-    gone.program = "opencode".into();
+    gone.program = "gemini".into();
     assert!(native.handoff_path(&gone).is_err());
     native.stop_all();
 }
@@ -425,7 +425,7 @@ fn 休眠归档的_codex_对话_照起它的命令找到记录() {
     // 没有 agent 实现的程序
     assert!(
         native
-            .reference("opencode", "opencode", "/work/repo", "x")
+            .reference("gemini", "gemini", "/work/repo", "x")
             .is_none()
     );
 
@@ -465,7 +465,7 @@ fn 休眠归档的对话_一页一页往回翻_到头为零_认不得的游标�
     };
     let native = Native::default();
     assert!(native.reads("claude"));
-    assert!(native.reads("codex") && !native.reads("opencode"));
+    assert!(native.reads("codex") && native.reads("opencode") && !native.reads("gemini"));
 
     let said = |page: &History| -> Vec<String> {
         (page.items.iter())

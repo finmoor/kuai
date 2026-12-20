@@ -38,6 +38,11 @@ const BUILTIN: &[Builtin] = &[
         serve: agent_codex::serve,
         agent: || agent_codex::Codex::new(),
     },
+    Builtin {
+        manifest: agent_opencode::MANIFEST,
+        serve: agent_opencode::serve,
+        agent: || agent_opencode::OpenCode::new(),
+    },
 ];
 
 /// 握手最多等多久
@@ -486,8 +491,9 @@ mod tests {
         assert!(plugins.pick("claude", Group::Session, None).is_some());
         let codex = plugins.pick("codex", Group::Session, None).unwrap();
         assert_eq!(codex.name, "codex-official");
-        assert!(plugins.pick("opencode", Group::Session, None).is_none());
-        assert!(plugins.knows("claude") && plugins.knows("codex") && !plugins.knows("opencode"));
+        assert!(plugins.pick("opencode", Group::Session, None).is_some());
+        assert!(plugins.pick("gemini", Group::Session, None).is_none());
+        assert!(plugins.knows("claude") && plugins.knows("codex") && !plugins.knows("gemini"));
 
         let running = plugins.get("claude-official").unwrap();
         let ask = ViewAsk {
