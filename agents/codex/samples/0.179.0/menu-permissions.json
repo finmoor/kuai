@@ -1,0 +1,250 @@
+{
+  "about": "C:/Program Files/Git/permissions 开出来的一层：四种权限，当前的带 (current)，回车只管这一个会话",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 25,
+      "shown": false
+    },
+    "lines": [
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "faint": 11,
+        "text": "  >_ OpenAI Codex (v0.179.0)"
+      },
+      {
+        "at": 1,
+        "faint": 105,
+        "text": "     ~\\AppData\\Local\\Temp\\sample\\aaaaaaaaaaaaaaaa\\bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\\workfolder\\cx\\proj"
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 2,
+        "text": "  Tip: Use the desktop app. Install it from https://chatgpt.com/codex?app-landing-page=true and run codex app."
+      },
+      {
+        "at": 2,
+        "text": ""
+      },
+      {
+        "at": 4,
+        "text": ""
+      },
+      {
+        "at": 4,
+        "text": "  Update Model Permissions"
+      },
+      {
+        "at": 4,
+        "text": ""
+      },
+      {
+        "at": 4,
+        "text": ""
+      },
+      {
+        "at": 4,
+        "faint": 99,
+        "text": "  1. Ask for approval          Read and edit workspace files and run commands, with approval required for internet      ",
+        "wraps": true
+      },
+      {
+        "at": 4,
+        "faint": 120,
+        "text": "                               access or edits outside the workspace                                                    ",
+        "wraps": true
+      },
+      {
+        "at": 4,
+        "text": "› 2. Approve for me (current)  Only ask for actions detected as potentially unsafe                                      ",
+        "wraps": true
+      },
+      {
+        "at": 4,
+        "faint": 100,
+        "text": "  3. Full Access               Use with caution: Codex can edit files outside this workspace and access the internet"
+      },
+      {
+        "at": 4,
+        "faint": 47,
+        "text": "                               without approval"
+      },
+      {
+        "at": 4,
+        "faint": 90,
+        "text": "  4. Read Only                 Read workspace files, with approval required for edits or internet access"
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 4,
+        "faint": 5,
+        "text": "  enter select · esc back"
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 4,
+    "rows": 32,
+    "seq": 0,
+    "title": "codex"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "hint": "Read and edit workspace files and run commands, with approval required for internet access or edits outside the workspace",
+          "id": "o1",
+          "kind": "other",
+          "label": "Ask for approval"
+        },
+        {
+          "hint": "Only ask for actions detected as potentially unsafe",
+          "id": "o2",
+          "kind": "other",
+          "label": "Approve for me (current)",
+          "selected": true
+        },
+        {
+          "hint": "Use with caution: Codex can edit files outside this workspace and access the internet without approval",
+          "id": "o3",
+          "kind": "other",
+          "label": "Full Access"
+        },
+        {
+          "hint": "Read workspace files, with approval required for edits or internet access",
+          "id": "o4",
+          "kind": "other",
+          "label": "Read Only"
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "menu",
+      "mark": "ecef033623536a3e",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "note": "no",
+      "state": "present",
+      "title": "Update Model Permissions"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        14
+      ]
+    ],
+    "panel": {
+      "apply": "enter",
+      "id": "mode",
+      "next": "down",
+      "options": [
+        {
+          "id": "edits",
+          "label": "Ask for approval"
+        },
+        {
+          "id": "auto",
+          "label": "Approve for me",
+          "pointed": true
+        },
+        {
+          "id": "full",
+          "label": "Full Access"
+        },
+        {
+          "id": "supervised",
+          "label": "Read Only"
+        }
+      ],
+      "prev": "up"
+    },
+    "screen": "ask",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

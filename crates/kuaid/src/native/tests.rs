@@ -1157,7 +1157,12 @@ fn 新建对话开的终端_认出来以前报正在启动_没起来就结束() 
     let (out, mut inbox) = mailbox();
     // 没记着的终端：没有对话
     assert!(native.watch(1, 5, "t9", &out).is_err());
-    native.expect("t9", Program::CLAUDE, Some("第一句".into()));
+    native.expect(
+        "t9",
+        Program::CLAUDE,
+        Some("第一句".into()),
+        Picks::default(),
+    );
     native.watch(1, 5, "t9", &out).unwrap();
     let (first, _) = inbox.next();
     assert!(first.chunk);

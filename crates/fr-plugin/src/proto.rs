@@ -838,6 +838,9 @@ pub struct PanelOption {
     /// 指着这一项
     #[serde(default, skip_serializing_if = "is_false")]
     pub pointed: bool,
+    /// 不是一个值：确认它是进下一层，里面是同一个选项更多的值
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub more: bool,
 }
 
 /// 选项没有自己的键时怎么选：挪到那一项再按确认。

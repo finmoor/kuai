@@ -240,7 +240,8 @@
         },
         {
           "id": "more-reasoning…",
-          "label": "More reasoning…"
+          "label": "More reasoning…",
+          "more": true
         }
       ],
       "prev": "up"

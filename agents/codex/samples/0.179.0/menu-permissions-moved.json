@@ -1,0 +1,251 @@
+{
+  "about": "C:/Program Files/Git/permissions：换过一次以后再开，指着完全访问",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 25,
+      "shown": false
+    },
+    "lines": [
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "faint": 11,
+        "text": "  >_ OpenAI Codex (v0.179.0)"
+      },
+      {
+        "at": 1,
+        "faint": 105,
+        "text": "     ~\\AppData\\Local\\Temp\\sample\\aaaaaaaaaaaaaaaa\\bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\\workfolder\\cx\\proj"
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 2,
+        "text": "  Tip: Use the desktop app. Install it from https://chatgpt.com/codex?app-landing-page=true and run codex app."
+      },
+      {
+        "at": 2,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": "• Permission selection requested: Read Only"
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 9,
+        "text": ""
+      },
+      {
+        "at": 9,
+        "text": "  Update Model Permissions"
+      },
+      {
+        "at": 9,
+        "text": ""
+      },
+      {
+        "at": 9,
+        "text": ""
+      },
+      {
+        "at": 9,
+        "faint": 99,
+        "text": "  1. Ask for approval     Read and edit workspace files and run commands, with approval required for internet access or ",
+        "wraps": true
+      },
+      {
+        "at": 9,
+        "faint": 120,
+        "text": "                          edits outside the workspace                                                                   ",
+        "wraps": true
+      },
+      {
+        "at": 9,
+        "faint": 101,
+        "text": "  2. Approve for me       Only ask for actions detected as potentially unsafe                                           ",
+        "wraps": true
+      },
+      {
+        "at": 10,
+        "text": "› 3. Full Access          Use with caution: Codex can edit files outside this workspace and access the internet without ",
+        "wraps": true
+      },
+      {
+        "at": 10,
+        "text": "                          approval                                                                                      ",
+        "wraps": true
+      },
+      {
+        "at": 10,
+        "faint": 75,
+        "text": "  4. Read Only (current)  Read workspace files, with approval required for edits or internet access"
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 9,
+        "faint": 5,
+        "text": "  enter select · esc back"
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 10,
+    "rows": 32,
+    "seq": 0,
+    "title": "codex"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "hint": "Read and edit workspace files and run commands, with approval required for internet access or edits outside the workspace",
+          "id": "o1",
+          "kind": "other",
+          "label": "Ask for approval"
+        },
+        {
+          "hint": "Only ask for actions detected as potentially unsafe",
+          "id": "o2",
+          "kind": "other",
+          "label": "Approve for me"
+        },
+        {
+          "hint": "Use with caution: Codex can edit files outside this workspace and access the internet without approval",
+          "id": "o3",
+          "kind": "other",
+          "label": "Full Access",
+          "selected": true
+        },
+        {
+          "hint": "Read workspace files, with approval required for edits or internet access",
+          "id": "o4",
+          "kind": "other",
+          "label": "Read Only (current)"
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "menu",
+      "mark": "8ba14a159681c9ca",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "note": "no",
+      "state": "present",
+      "title": "Update Model Permissions"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        16
+      ]
+    ],
+    "panel": {
+      "apply": "enter",
+      "id": "mode",
+      "next": "down",
+      "options": [
+        {
+          "id": "edits",
+          "label": "Ask for approval"
+        },
+        {
+          "id": "auto",
+          "label": "Approve for me"
+        },
+        {
+          "id": "full",
+          "label": "Full Access",
+          "pointed": true
+        },
+        {
+          "id": "supervised",
+          "label": "Read Only"
+        }
+      ],
+      "prev": "up"
+    },
+    "screen": "ask",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}
