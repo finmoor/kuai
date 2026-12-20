@@ -890,7 +890,7 @@ fn seed_claude_archive(ui: &Ui, dir: &Path, number: u32, ended: u64, dump: &[u8]
 }
 
 #[gpui_kit::test]
-async fn 归档的全屏_claude_code_盖上它存的对话_主屏的照旧显示画面(
+async fn 归档的全屏_claude_code_盖上它存的对话_主屏的照选的展示_能切换(
     cx: &mut TestAppContext,
 ) {
     let mut ui = Ui::new(cx);
@@ -949,10 +949,27 @@ async fn 归档的全屏_claude_code_盖上它存的对话_主屏的照旧显示
                     .is_some_and(|(_, covered)| covered)
             })
             .await;
+            // 只剩最后一屏：没得切
+            assert!(!in_window(cx, handle, |window, _| shown(
+                window,
+                "archive-talk"
+            )));
         } else {
             cx.executor().timer(Duration::from_millis(500)).await;
             let shown = in_window(cx, handle, |_, cx| ws.read(cx).shown_archive_cover(cx));
-            assert_eq!(shown, Some((id, false)), "主屏的照旧显示画面");
+            assert_eq!(shown, Some((id, false)), "设置是看终端：主屏的显示画面");
+            // 顶栏切到对话：读到了盖上；再切回来揭掉
+            for covered in [true, false] {
+                in_window(cx, handle, |window, cx| window.click("archive-talk", cx));
+                let wanted = ws.clone();
+                cx.wait_for(handle, WAIT, move |_, cx| {
+                    wanted
+                        .read(cx)
+                        .shown_archive_cover(cx)
+                        .is_some_and(|(_, now)| now == covered)
+                })
+                .await;
+            }
         }
         in_window(cx, handle, |window, cx| {
             ws.update(cx, |ws, cx| ws.go_back(window, cx))
@@ -1061,6 +1078,72 @@ async fn 休眠的全屏_claude_code_会话页和并排的每一格都盖上它�
         has("继续") && has("不自动休眠") && !has("休眠"),
         "{labels:?}"
     );
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 休眠的主屏_claude_code_照选的展示_顶栏能切换(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "slept-main");
+    let config = ui.dir.join("claude-b");
+    let cwd = repo.to_string_lossy().into_owned();
+    let key = match cfg!(windows) {
+        true => fr_core::dir::windows_key(&cwd),
+        false => cwd.clone(),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    // 主机上一个休眠的终端：主屏上的 Claude Code，往回翻的记录都在
+    let dir = ui.dir.join("kuaid-home/.kuai/asleep");
+    std::fs::create_dir_all(&dir).unwrap();
+    let session = "49fe8e84-b38b-4794-9ba4-5e4da514d631";
+    seed_claude_transcript(&config, session);
+    let command = format!(
+        "CLAUDE_CONFIG_DIR={} claude --resume {session}",
+        config.to_string_lossy().replace('\\', "/")
+    );
+    let stored = serde_json::json!({
+        "id": "t1",
+        "key": fr_term::terminal::session_key(&key, 1),
+        "cwd": cwd,
+        "created": now - 600,
+        "cols": 80,
+        "rows": 24,
+        "plan": {
+            "program": "claude",
+            "resume": session,
+            "command": command,
+            "reason": "idle",
+            "at": now - 60,
+        },
+    });
+    std::fs::write(dir.join("t1.json"), stored.to_string()).unwrap();
+    std::fs::write(dir.join("t1.bin"), b"one\r\ntwo\r\n").unwrap();
+    let mut settings = Ui::settings();
+    settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
+
+    // 设置是看终端：显示存下的画面，顶栏有切换
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.open_sessions(window, cx))
+    });
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "hub-talk"))
+        .await;
+    cx.executor().timer(Duration::from_millis(500)).await;
+    let covers = in_window(cx, handle, |_, cx| ws.read(cx).shown_covers(cx));
+    assert_eq!(covers, [false], "选的是看终端：不盖对话");
+    // 切到对话：读到了盖上；再切回来揭掉
+    for covered in [true, false] {
+        in_window(cx, handle, |window, cx| window.click("hub-talk", cx));
+        let wanted = ws.clone();
+        cx.wait_for(handle, WAIT, move |_, cx| {
+            wanted.read(cx).shown_covers(cx) == [covered]
+        })
+        .await;
+    }
     ui.finish(cx);
 }
 

@@ -563,8 +563,8 @@ impl Core {
         Arc::new(ChatHandle { shared })
     }
 
-    /// 打开休眠的、归档的终端里那个 AI 程序存的对话（只看，[`crate::term::TermSlept::transcript`]、
-    /// [`crate::board::ArchivedRow::transcript`] 时才有；归档的 `term` 是 `archive:` 加归档的编号）：
+    /// 打开休眠的、归档的终端里那个 AI 程序存的对话（只看，读得出的才有：[`crate::term::TermSlept`]、
+    /// [`crate::board::ArchivedRow`] 的 `transcript`、`talk_saved`；归档的 `term` 是 `archive:` 加归档的编号）：
     /// kuaid 读出来（`term.transcript`），读到了推给 `listener`；读不到时推「连接中断」写原因，界面照旧
     /// 显示存下的画面。
     pub fn open_term_chat(
@@ -577,10 +577,10 @@ impl Core {
             .read_board(&host, |board| {
                 if let Some(id) = term.strip_prefix(fr_core::protocol::ARCHIVE_TERM) {
                     let info = board.archive(id)?;
-                    return Some((info.cwd.clone(), root_of(&info.key), info.transcript()?));
+                    return Some((info.cwd.clone(), root_of(&info.key), info.talk()?));
                 }
                 let info = board.info(&term)?;
-                let agent = info.slept.as_ref()?.transcript()?;
+                let agent = info.slept.as_ref()?.talk()?;
                 Some((info.cwd.clone(), root_of(&info.key), agent))
             })
             .flatten();

@@ -902,11 +902,14 @@ mod tests {
         };
         let main = slept(b"\r\n1\r\n2\r\n3\r\n4\r\n5");
         assert!(
-            !main.full_screen && main.transcript().is_none(),
+            !main.full_screen && main.transcript(false).is_none(),
             "主屏：往回翻的记录都在"
         );
         let full = slept(b"\x1b[?1049h\x1b[?1000hfull");
-        assert!(full.full_screen && full.transcript().is_some(), "全屏程序");
+        assert!(
+            full.full_screen && full.transcript(false).is_some(),
+            "全屏程序"
+        );
     }
 
     #[test]

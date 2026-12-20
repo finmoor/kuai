@@ -81,6 +81,8 @@ pub struct Names {
     map: Mutex<BTreeMap<String, Entry>>,
     /// 启动时文件读不了（不是没有、不是坏了）：先不往里写，免得盖掉；写之前再读一次
     unread: Mutex<bool>,
+    /// 常驻进程在停（[`Self::freeze`]）：列表里没了的不再去掉
+    frozen: std::sync::atomic::AtomicBool,
 }
 
 impl Names {
@@ -99,6 +101,12 @@ impl Names {
             }
         }
         *self.path.locked() = Some(path);
+    }
+
+    /// 常驻进程要停了：之后会话一个个关掉、从列表里消失，记下的不跟着去掉。存成休眠的那些下次
+    /// 启动还在原处，名字、预设、工作树照这里记的接回去。
+    pub fn freeze(&self) {
+        (self.frozen).store(true, std::sync::atomic::Ordering::Release);
     }
 
     /// 新开的会话：记下开它时给的名字、预设、为它新建的工作树和点名要的 shell（都没有就不记）。
@@ -221,9 +229,11 @@ impl Names {
         {
             let mut map = self.map.locked();
             let before = map.len();
-            map.retain(|id, entry| {
-                list.iter().any(|info| info.term == *id) || now < entry.created + KEEP_NEW
-            });
+            if !self.frozen.load(std::sync::atomic::Ordering::Acquire) {
+                map.retain(|id, entry| {
+                    list.iter().any(|info| info.term == *id) || now < entry.created + KEEP_NEW
+                });
+            }
             for info in list.iter_mut() {
                 let created = now.saturating_sub(info.age);
                 if let Some(entry) = map.get(&info.term).filter(|entry| entry.matches(created)) {
@@ -384,6 +394,22 @@ mod tests {
         // 列表里没有、开了一会儿的去掉
         names.apply(&mut [], &Context::default(), 9100);
         assert!(names.map.locked().is_empty());
+    }
+
+    #[test]
+    fn 常驻进程在停_列表里没了的不去掉() {
+        let names = Names::default();
+        let start = SessionStart::command("codex");
+        names.opened("t1", 1000, "后端", Some(start), None, &[]);
+        names.opened("t2", 1000, "前端", None, None, &[]);
+        // 平时：列表里没了的（开出来超过一分钟）去掉
+        names.apply(&mut [info("t1", "c:/a", 500)], &Context::default(), 1500);
+        assert_eq!(names.name("t2", 1000), "");
+        // 在停：会话都关了、列表空了，记下的留给下次启动
+        names.freeze();
+        names.apply(&mut [], &Context::default(), 1600);
+        assert_eq!(names.name("t1", 1000), "后端");
+        assert!(names.start("t1", 1000).is_some());
     }
 
     #[test]

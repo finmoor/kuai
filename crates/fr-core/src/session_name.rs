@@ -8,7 +8,7 @@
 
 use crate::i18n::tr;
 use crate::preset::{Preset, builtins, program_of};
-use crate::protocol::{SessionStart, TermInfo, is_session_dir};
+use crate::protocol::{Archived, SessionStart, TermInfo, is_session_dir};
 use crate::schedule::Wall;
 use crate::task::TERM_KEY_SEPARATOR;
 use crate::tf;
@@ -273,6 +273,27 @@ pub fn without_folder<'a>(title: &'a str, folder: &str) -> &'a str {
     }
 }
 
+/// 归档的会话叫什么，同在线的会话行：起过的名字；程序设的标题、开它的预设的名字（[`display_name`]，
+/// 不是从预设开的照里面那个 AI 程序的预设）；都没有是「终端 N」（[`fallback`]）。
+pub fn archived(info: &Archived, presets: &[Preset]) -> String {
+    if !info.name.is_empty() {
+        return info.name.clone();
+    }
+    let start = info.start.clone().or_else(|| {
+        (!info.program.is_empty())
+            .then(|| program_start(std::slice::from_ref(&info.program), presets))
+            .flatten()
+    });
+    let path = split_key(&info.key).0;
+    let folder = path
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path);
+    let title = (!info.title.is_empty()).then(|| without_folder(&info.title, folder));
+    display_name(title, start.as_ref()).unwrap_or_else(|| fallback(&info.key))
+}
+
 /// 在跑的程序按哪个预设起名：先按 `presets` 里预设的命令认（第一个词是这个程序），再按内置的认。
 /// 认不出是 None。只拿它给 AI 程序起名：别的命令按第一个词对上预设不一定是那个预设（`npm test` 和
 /// 叫「开发服务器」的 `npm run dev`）。
@@ -533,6 +554,45 @@ mod tests {
             display_name(Some("fix bug @ login: done"), None).as_deref(),
             Some("fix bug @ login: done")
         );
+    }
+
+    #[test]
+    fn 归档的会话_名字的算法同在线的会话行() {
+        let claude = Archived {
+            key: "/work/app".into(),
+            title: "me@host: /work/app".into(),
+            program: "claude".into(),
+            ..Archived::default()
+        };
+        // shell 自己的标题：叫里面那个程序的预设名
+        assert_eq!(archived(&claude, &[]), "Claude Code");
+        // 从预设开的叫预设的名字
+        let preset = Archived {
+            start: Some(SessionStart {
+                name: "副号".into(),
+                ..SessionStart::command("claude")
+            }),
+            ..claude.clone()
+        };
+        assert_eq!(archived(&preset, &[]), "副号");
+        // 程序设了标题的用标题，Codex 末尾的仓库目录名去掉
+        let titled = Archived {
+            title: "修登录 | app".into(),
+            ..preset.clone()
+        };
+        assert_eq!(archived(&titled, &[]), "修登录");
+        // 起过名字的用起的
+        let named = Archived {
+            name: "后端".into(),
+            ..titled
+        };
+        assert_eq!(archived(&named, &[]), "后端");
+        // 什么都没有：「终端 N」
+        let bare = Archived {
+            key: crate::task::term_key("/work/app", 3),
+            ..Archived::default()
+        };
+        assert_eq!(archived(&bare, &[]), fallback(&bare.key));
     }
 
     #[test]

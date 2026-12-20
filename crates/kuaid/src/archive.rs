@@ -958,6 +958,8 @@ impl Archive {
 
     /// 常驻进程要停了：还在跑的都归档（之后结束时不再归档）。
     pub fn stop_all(&self, shared: &Shared) {
+        // 存成休眠的下次启动接回来：会话关掉以后记下的名字、预设不跟着去掉
+        shared.terms.names().freeze();
         for session in shared.terms.all() {
             // 休眠的存在盘上，下次启动读回来；当初没存下的现在存
             if session.asleep().is_some() {
@@ -1656,7 +1658,7 @@ mod tests {
             "\x1b[?1049h\x1b[Hfull",
         );
         assert_eq!(full.start, Some(start));
-        assert!(full.full_screen && full.transcript().is_some());
+        assert!(full.full_screen && full.transcript(false).is_some());
         let main = saved_screen(&archive, (&registry, &fakes), None, "codex", "1\r\n2");
         assert!(!main.full_screen);
 

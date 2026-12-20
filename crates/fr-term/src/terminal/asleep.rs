@@ -31,15 +31,19 @@ impl TerminalView {
         self.slept(cx).is_some_and(|slept| !slept.waking)
     }
 
-    /// 休眠着（没在恢复）、读得出里面那个 AI 程序存的对话（`term.transcript`）：哪个终端、哪家程序、
-    /// 什么时候休眠的。全屏的 AI 程序休眠后只剩最后一屏、往回翻不了，会话页改成显示对话（对话页在
-    /// `fr-chat` 里，这里够不着，由外面那一层盖在画面上）。
+    /// 休眠着（没在恢复）、要显示里面那个 AI 程序存的对话（`term.transcript`）：哪个终端、哪家程序、
+    /// 什么时候休眠的。休眠不改变展示：`chat` 说这个终端选的是不是看对话；全屏的 AI 程序休眠后只剩
+    /// 最后一屏、往回翻不了，也显示对话（[`TermSlept::transcript`]）。对话页在 `fr-chat` 里，这里够不着，
+    /// 由外面那一层盖在画面上。
     pub fn asleep_transcript(
         &self,
+        chat: impl FnOnce(&crate::term_board::TermId) -> bool,
         cx: &App,
     ) -> Option<(crate::term_board::TermId, fr_core::program::Program, u64)> {
         let slept = self.slept(cx).filter(|slept| !slept.waking)?;
-        Some((self.board_id()?, slept.transcript()?, slept.at))
+        let id = self.board_id()?;
+        let agent = slept.transcript(chat(&id))?;
+        Some((id, agent, slept.at))
     }
 
     /// 休眠着（没在恢复）、归档的画面上盖的东西：会话页读到了对话就把对话页交进来。终端照旧画在底下

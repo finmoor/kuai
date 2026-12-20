@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -42,7 +44,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.SessionShow
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.front.ArchiveGroup
@@ -150,11 +154,17 @@ fun ArchiveScreen(core: Core, host: HostView, group: ArchiveGroup, row: Archived
     LaunchedEffect(row.id) {
         canContinue = call { core.canContinue(host.id, row.id) }.getOrDefault(false)
     }
+    // 归档不改变展示：没切过的，从「新建对话」开的是对话，别的照设置；全屏的 AI 程序只存下最后一屏，只显示对话
+    val show by (LocalContext.current.applicationContext as Kuai).sessionShow.collectAsState()
+    var picked by remember(row.id) { mutableStateOf<Boolean?>(null) }
+    val wants = picked ?: (row.chatFirst || show == SessionShow.CHAT)
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-        Header(row, listOf(stringResource(R.string.archived), group.name, host.name).joinToString(" · "), onBack)
+        Header(row, listOf(stringResource(R.string.archived), group.name, host.name).joinToString(" · "), onBack, if (row.talkSaved) wants else null) {
+            picked = !wants
+        }
         // 底栏让开了导航条：里面的对话、终端不再让
         Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(WindowInsets.navigationBars)) {
-            ArchiveScreenBody(core, host.id, row.id, row.transcript)
+            ArchiveScreenBody(core, host.id, row.id, row.transcript || row.talkSaved && wants)
         }
         error?.let { Strip(R.drawable.ic_triangle_alert, it) }
         Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
@@ -201,11 +211,18 @@ fun ArchiveScreen(core: Core, host: HostView, group: ArchiveGroup, row: Archived
 
 /** 顶栏：返回、程序图标、名称，下面一行「已归档 · 仓库 · 主机」。 */
 @Composable
-private fun Header(row: ArchivedRow, sub: String, onBack: () -> Unit) {
+private fun Header(
+    row: ArchivedRow,
+    sub: String,
+    onBack: () -> Unit,
+    // 存下的画面和对话能切换时：现在显示的是不是对话
+    talk: Boolean?,
+    onTalk: () -> Unit,
+) {
     val p = kuai
     val back = stringResource(R.string.back)
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = 16.dp),
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = if (talk == null) 16.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -219,6 +236,11 @@ private fun Header(row: ArchivedRow, sub: String, onBack: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(row.title, color = p.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(sub, color = p.mute, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        when (talk) {
+            true -> BarButton(R.drawable.ic_terminal, stringResource(R.string.switch_to_terminal), onClick = onTalk)
+            false -> BarButton(R.drawable.ic_message_square, stringResource(R.string.switch_to_chat), onClick = onTalk)
+            null -> {}
         }
     }
 }

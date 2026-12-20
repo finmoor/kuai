@@ -68,6 +68,9 @@ pub struct SessionRow {
     pub id: String,
     /// 终端里的 AI 程序连着对话：能切换成对话来看、在对话里发话（休眠的、主机没连着的不算）
     pub talk: bool,
+    /// 休眠着，里面那个程序存的对话读得出、存下的画面往回翻得了：画面和对话能切换着看
+    /// （[`fr_core::protocol::TermSlept::switches`]；全屏程序的只显示对话，不用切）
+    pub talk_saved: bool,
     /// 从「新建对话」开的：先显示对话（没切过时），别的照设置
     pub chat_first: bool,
     pub tool: Tool,
@@ -234,6 +237,10 @@ pub struct ArchivedRow {
     pub resume: bool,
     /// 全屏的 AI 程序存下的只有最后一屏：盖上它自己存的对话（[`Archived::transcript`]）
     pub transcript: bool,
+    /// 存下的画面和程序存的对话能切换着看（[`Archived::switches`]）：照会话选的展示盖不盖对话
+    pub talk_saved: bool,
+    /// 从「新建对话」开的：没切过时显示对话，别的照设置
+    pub chat_first: bool,
     /// 最后一句话（归档页够宽时排一列，也参与搜索）
     pub last: String,
 }
@@ -771,6 +778,7 @@ impl Board {
         SessionRow {
             id: info.term.clone(),
             talk: talk_of(info).is_some() && online,
+            talk_saved: online && info.slept.as_ref().is_some_and(|slept| slept.switches()),
             chat_first: info.start.as_ref().is_some_and(|start| start.chat),
             tool: tool_of(info, kind),
             icon: self.icon_of(info, kind),
@@ -1014,6 +1022,7 @@ impl Board {
     pub fn archive_groups(&self) -> Vec<ArchiveGroup> {
         let mut archives: Vec<&Archived> = self.archives.iter().collect();
         archives.sort_by_key(|info| std::cmp::Reverse(info.ended));
+        let presets = fr_core::preset::resolved(&self.store);
         let mut dirs: Vec<String> = Vec::new();
         let mut groups: Vec<ArchiveGroup> = Vec::new();
         for info in archives {
@@ -1021,9 +1030,8 @@ impl Board {
             if kind == GroupKind::Dir && !dirs.contains(&key) {
                 dirs.push(key.clone());
             }
-            let mut row = archived_row(info);
+            let mut row = archived_row(info, &presets);
             if !info.program.is_empty() {
-                let presets = fr_core::preset::resolved(&self.store);
                 row.icon =
                     program_icon(&presets, std::slice::from_ref(&info.program)).unwrap_or_default();
                 row.icon_color = icon_color(&row.icon);
@@ -1239,29 +1247,26 @@ pub fn tool_named(program: &str) -> Option<Tool> {
         .map(Tool::of)
 }
 
-fn archived_row(info: &Archived) -> ArchivedRow {
+fn archived_row(info: &Archived, presets: &[fr_core::preset::Preset]) -> ArchivedRow {
     let tool = match tool_named(&info.program) {
         Some(tool) => tool,
         None if info.program.is_empty() => Tool::Shell,
         None => Tool::Command,
-    };
-    let title = match (info.name.is_empty(), info.title.is_empty()) {
-        (false, _) => info.name.clone(),
-        (true, false) => info.title.clone(),
-        (true, true) => fr_core::session_name::fallback(&info.key),
     };
     ArchivedRow {
         id: info.id.clone(),
         tool,
         icon: String::new(),
         icon_color: String::new(),
-        title,
+        title: fr_core::session_name::archived(info, presets),
         ended: info.ended,
         reason: info.reason_text().unwrap_or_default(),
         term: info.term.clone(),
         cwd: info.cwd.clone(),
         resume: can_continue(info),
-        transcript: info.transcript().is_some(),
+        transcript: info.transcript(false).is_some(),
+        talk_saved: info.switches(),
+        chat_first: info.chat_first(),
         last: info.last.clone(),
     }
 }
@@ -1376,6 +1381,75 @@ mod tests {
             [
                 (GroupKind::Repo, "/work/b", 1),
                 (GroupKind::Dir, "/tmp/dir", 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn 休眠归档不改变展示_画面往回翻得了的能切换_全屏的只显示对话() {
+        use fr_core::protocol::{SessionStart, TermSlept};
+        let slept = |term: &str, program: &str, full_screen| TermInfo {
+            slept: Some(TermSlept {
+                program: program.into(),
+                full_screen,
+                ..TermSlept::default()
+            }),
+            ..session(term, "/work/a")
+        };
+        let mut board = Board::new(None, false);
+        board.set_sessions(vec![
+            slept("t1", "claude", false),
+            slept("t2", "claude", true),
+            slept("t3", "bash", false),
+        ]);
+        let saved = |board: &Board, online| -> Vec<(String, bool, bool)> {
+            let groups = board.groups(online);
+            let mut rows: Vec<_> = (groups.iter().flat_map(|group| &group.sessions))
+                .map(|row| (row.id.clone(), row.talk, row.talk_saved))
+                .collect();
+            rows.sort();
+            rows
+        };
+        let row = |id: &str, talk_saved| (id.to_string(), false, talk_saved);
+        assert_eq!(
+            saved(&board, true),
+            [row("t1", true), row("t2", false), row("t3", false)]
+        );
+        // 主机没连着读不到对话：不给切
+        assert!(saved(&board, false).iter().all(|row| !row.2));
+
+        let codex = |id: &str, ended, full_screen, chat| Archived {
+            program: "codex".into(),
+            resume: Some("s1".into()),
+            full_screen,
+            start: Some(SessionStart {
+                chat,
+                ..SessionStart::default()
+            }),
+            ..archived(id, "/work/a", ended)
+        };
+        board.set_archives(vec![
+            codex("x1", 10, false, true),
+            codex("x2", 20, true, false),
+            archived("x3", "/work/a", 30),
+        ]);
+        let groups = board.archive_groups();
+        let rows: Vec<_> = (groups[0].rows.iter())
+            .map(|row| {
+                (
+                    row.id.as_str(),
+                    row.transcript,
+                    row.talk_saved,
+                    row.chat_first,
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("x3", false, false, false),
+                ("x2", true, false, false),
+                ("x1", false, true, true),
             ]
         );
     }
@@ -1589,7 +1663,7 @@ mod tests {
             program: program.into(),
             ..Default::default()
         };
-        assert_eq!(archived_row(&archived("qwen")).tool, tool("qwen"));
-        assert_eq!(archived_row(&archived("mine")).tool, Tool::Command);
+        assert_eq!(archived_row(&archived("qwen"), &[]).tool, tool("qwen"));
+        assert_eq!(archived_row(&archived("mine"), &[]).tool, Tool::Command);
     }
 }

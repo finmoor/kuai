@@ -110,8 +110,16 @@ pub(super) struct ArchivePeek {
     entry: RepoEntry,
     /// 存下的终端画面
     view: Entity<TerminalView>,
-    /// 全屏的 AI 程序存下的只有最后一屏：盖上它自己存的对话（见 [`super::cover`]）
+    /// 选的是看对话、全屏的 AI 程序（存下的只有最后一屏）：盖上它自己存的对话（见 [`super::cover`]）
     cover: Option<super::cover::Cover>,
+}
+
+/// 归档 `id` 当终端编号（读它的对话、记它选的展示用）。
+fn archive_term(machine: &str, id: &str) -> TermId {
+    TermId {
+        machine: machine.to_string(),
+        term: format!("{}{id}", fr_core::protocol::ARCHIVE_TERM),
+    }
 }
 
 /// 结束的时刻：今天的写时分，昨天的写「昨天 时分」，别的写月日。
@@ -970,14 +978,8 @@ impl TermOverview {
         };
         let (id, cols, rows) = (item.info.id.clone(), item.info.cols, item.info.rows);
         let view = cx.new(|cx| TerminalView::archived(&conn, &id, cols, rows, window, cx));
-        let cover = item.info.transcript().map(|agent| {
-            let term = TermId {
-                machine: item.machine.clone(),
-                term: format!("{}{id}", fr_core::protocol::ARCHIVE_TERM),
-            };
-            let (entry, owner) = (item.entry.clone(), view.clone());
-            super::cover::Cover::new(conn, (term, 0), agent, entry, owner, window, cx)
-        });
+        let (entry, owner) = (item.entry.clone(), view.clone());
+        let cover = self.archive_cover(&item.machine, &item.info, entry, owner, window, cx);
         log::info!("会话页：查看归档 {id}");
         self.archive = Some(ArchivePeek {
             machine: item.machine.clone(),
@@ -988,6 +990,50 @@ impl TermOverview {
         });
         // 搜索框不画了：焦点放到这一页上，Esc 回归档页、F6 这些键才有人接
         self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// 归档 `info` 存下的画面（`owner`）上盖的对话：归档不改变展示，选的是看对话就盖；全屏的 AI 程序
+    /// 只剩最后一屏，也盖（[`Archived::transcript`]）。
+    fn archive_cover(
+        &self,
+        machine: &str,
+        info: &Archived,
+        entry: RepoEntry,
+        owner: Entity<TerminalView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<super::cover::Cover> {
+        let term = archive_term(machine, &info.id);
+        let agent = info.transcript(self.wants_talk(&term, info.chat_first(), cx))?;
+        let conn = self.board.read(cx).archive_conn(machine)?;
+        Some(super::cover::Cover::new(
+            conn,
+            (term, 0),
+            agent,
+            entry,
+            owner,
+            window,
+            cx,
+        ))
+    }
+
+    /// 顶栏的切换：显示着的归档在存下的画面和程序存的对话之间换。
+    fn toggle_archive_talk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(info), Some(peek)) = (self.shown_archive(cx), self.archive.as_mut()) else {
+            return;
+        };
+        let (machine, entry, owner) = (peek.machine.clone(), peek.entry.clone(), peek.view.clone());
+        if let Some(cover) = peek.cover.take() {
+            cover.lift(cx);
+        }
+        let term = archive_term(&machine, &info.id);
+        let chat = !self.wants_talk(&term, info.chat_first(), cx);
+        self.talk_show.insert(term, chat);
+        let cover = self.archive_cover(&machine, &info, entry, owner, window, cx);
+        if let Some(peek) = self.archive.as_mut() {
+            peek.cover = cover;
+        }
         cx.notify();
     }
 
@@ -1213,6 +1259,18 @@ impl TermOverview {
             false => ui::repo_chip(&place, 17., cx),
         };
         let label = Self::archive_label(&peek.machine, &info, cx);
+        // 存下的画面和程序存的对话能切换着看：图标是换过去的那一种（同会话顶栏的）
+        let talk = info.switches().then(|| {
+            let term = archive_term(&peek.machine, &info.id);
+            let (icon, tip) = match self.wants_talk(&term, info.chat_first(), cx) {
+                true => (IconName::SquareTerminal, tr("切换到终端")),
+                false => (IconName::MessageSquare, tr("切换到对话")),
+            };
+            ui::head_button("archive-talk", icon, false, cx)
+                .test_support()
+                .tooltip(move |window, cx| ui::tip(tip, window, cx))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_archive_talk(window, cx)))
+        });
         let header = h_flex()
             .h(px(HEAD_HEIGHT))
             .flex_none()
@@ -1239,7 +1297,8 @@ impl TermOverview {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(fg),
                     ),
-            );
+            )
+            .children(talk);
         let detail = match info.reason_text() {
             Some(reason) => tf!(
                 "· {when} 结束 · {reason}",

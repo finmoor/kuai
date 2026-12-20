@@ -256,6 +256,15 @@ pub fn exe() -> std::io::Result<std::path::PathBuf> {
     if let Some(real) = entry::resolve(&exe) {
         return Ok(real);
     }
+    // 运行中文件被原地换掉（新的改名盖上来）后，Linux 把它写成「原路径 (deleted)」：原处那个新的就是它
+    #[cfg(target_os = "linux")]
+    if let Some(replaced) = (exe.to_str())
+        .and_then(|path| path.strip_suffix(" (deleted)"))
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_file())
+    {
+        return Ok(replaced);
+    }
     Ok(exe)
 }
 

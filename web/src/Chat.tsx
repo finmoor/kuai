@@ -107,7 +107,10 @@ function useChat(source: ChatSource) {
         gone = true;
       };
     }
+    let gone = false;
     const stream = conn.stream("chat.watch", { id: source.id }, (head) => {
+      // 页面撤了（会话归档、结束）以后才到的一份：对话已经释放
+      if (gone) return;
       try {
         chat.feed(JSON.stringify(head.result));
         setLoaded(true);
@@ -121,7 +124,10 @@ function useChat(source: ChatSource) {
       () => source.kind === "live" && setLost(t("会话已结束")),
       (err) => err.code && setLost(reason(err)),
     );
-    return () => stream.cancel();
+    return () => {
+      gone = true;
+      stream.cancel();
+    };
   }, [chat, round]);
   return { chat, version, bump, loaded, lost, alive: () => !freed.current };
 }

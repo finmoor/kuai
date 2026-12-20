@@ -147,7 +147,7 @@ private class Sending(val name: String, val index: Int, val count: Int, val sent
 
 /** 一个终端会话：画面、按键栏、输入框。离开时算看过。`onReconnect`：SSH 终端没连上、断了时提示条上的
  * 「重新连接」。`files`：能不能往里发图片、文件（传到会话所在的主机，贴路径）；SSH 终端里的程序在另一台
- * 机器上，读不到那个路径，不给发。 */
+ * 机器上，读不到那个路径，不给发。`chat`：这个会话选的是看对话（休眠着时照它盖不盖程序存的对话）。 */
 @Composable
 fun TerminalBody(
     core: Core,
@@ -156,6 +156,7 @@ fun TerminalBody(
     control: TermControl? = null,
     files: Boolean = true,
     onReconnect: (() -> Unit)? = null,
+    chat: Boolean = false,
 ) {
     val feed = remember(host, id) { TermFeed() }
     val handle = remember(host, id) { core.openTerm(host, id, feed) }
@@ -167,7 +168,7 @@ fun TerminalBody(
             core.see(host, id)
         }
     }
-    TermView(handle, feed, draftKey = "$host/$id", files, onReconnect) {
+    TermView(handle, feed, draftKey = "$host/$id", files, onReconnect, chat) {
         ChatBody(core, host, id, tool = null, asleep = true)
     }
 }
@@ -178,8 +179,8 @@ fun RunScreenBody(core: Core, host: String, run: String) {
     StillBody(host, run) { feed -> core.openRunScreen(host, run, feed) }
 }
 
-/** 终端归档存下的画面：只看，能往回翻。`transcript`：全屏的 AI 程序存下的只有最后一屏，盖上它自己存的
- * 对话（读到了才画，`archive:` 加编号同 `fr_core::protocol::ARCHIVE_TERM`）。 */
+/** 终端归档存下的画面：只看，能往回翻。`transcript`：盖上程序自己存的对话（选的是看对话；全屏的 AI 程序
+ * 存下的只有最后一屏，也盖。读到了才画，`archive:` 加编号同 `fr_core::protocol::ARCHIVE_TERM`）。 */
 @Composable
 fun ArchiveScreenBody(core: Core, host: String, archive: String, transcript: Boolean) {
     val cover: (@Composable () -> Unit)? = if (transcript) {
@@ -219,7 +220,9 @@ private fun TermView(
     draftKey: String?,
     files: Boolean = false,
     onReconnect: (() -> Unit)? = null,
-    // 休眠着、归档的，读得出里面那个 AI 程序存的对话时盖在画面上的对话（全屏的 AI 程序只存下最后一屏，往回翻不了）
+    // 这个会话选的是看对话：休眠着时盖上对话。全屏的 AI 程序只存下最后一屏、往回翻不了，没选也盖
+    chat: Boolean = false,
+    // 休眠着、归档的，要显示里面那个 AI 程序存的对话时盖在画面上的对话
     transcript: (@Composable () -> Unit)? = null,
 ) {
     val p = kuai
@@ -326,7 +329,8 @@ private fun TermView(
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         val shown = screen
         // 盖着对话时画面看不见，宽度的提示不用出
-        val covered = transcript != null && (readOnly || slept != null && !slept.waking && slept.transcript)
+        val covered = transcript != null &&
+            (readOnly || slept != null && !slept.waking && (slept.transcript || chat && slept.talkSaved))
         // 只看的画面不会因此改行数：提示占一行，不盖住第一行
         if (readOnly && !covered && shown != null && fit > 0 && shown.cols.toInt() > fit) {
             Strip(R.drawable.ic_monitor, stringResource(R.string.term_wide_still, shown.cols.toInt()))

@@ -122,6 +122,8 @@ export interface SessionRow {
   id: string;
   /** 终端里的 AI 程序连着对话：能切换成对话来看 */
   talk: boolean;
+  /** 休眠着，程序存的对话读得出、存下的画面往回翻得了：画面和对话能切换着看 */
+  talk_saved: boolean;
   /** 从「新建对话」开的：先显示对话（没切过时），别的照设置 */
   chat_first: boolean;
   tool: Tool;
@@ -434,6 +436,10 @@ export interface ArchivedRow {
   term: string;
   cwd: string;
   resume: boolean;
+  /** 存下的画面和程序存的对话能切换着看：照会话选的展示盖不盖对话 */
+  talk_saved: boolean;
+  /** 从「新建对话」开的：没切过时显示对话，别的照设置 */
+  chat_first: boolean;
   /** 最后一句话 */
   last: string;
 }

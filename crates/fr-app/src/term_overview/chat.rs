@@ -32,20 +32,23 @@ impl TermOverview {
         );
     }
 
-    /// 这个终端现在显示成对话：里面的 AI 程序连着对话、没休眠（休眠的另盖只读的对话，见 `cover`），
-    /// 选的是对话（没选过的：从「新建对话」开的是对话，别的照设置）。
+    /// 终端 `id` 选的是看对话：切过的照切的，没切过的从「新建对话」开的（`chat_first`）是对话，别的照
+    /// 设置。休眠、归档不改变它（归档的 `id` 是 `archive:` 加编号）。
+    pub(crate) fn wants_talk(&self, id: &TermId, chat_first: bool, cx: &App) -> bool {
+        let default = self.app.read(cx).settings.session_show;
+        (self.talk_show.get(id).copied())
+            .unwrap_or(chat_first || default == fr_ui::settings::SessionShow::Chat)
+    }
+
+    /// 这个终端现在显示成对话页：里面的 AI 程序连着对话、没休眠（休眠的另盖只读的对话，见 `cover`），
+    /// 选的是对话。
     pub(crate) fn shows_talk(&self, row: &Row, cx: &App) -> bool {
-        let wanted = || {
-            let default = self.app.read(cx).settings.session_show;
-            (self.talk_show.get(&row.id).copied())
-                .unwrap_or(row.chat_first || default == fr_ui::settings::SessionShow::Chat)
-        };
-        row.talk.is_some() && row.online && wanted()
+        row.talk.is_some() && row.online && self.wants_talk(&row.id, row.chat_first, cx)
     }
 
     /// 顶栏的切换：这个终端在终端和对话之间换。换到对话光标进输入框，换回终端光标进终端。
     pub(super) fn toggle_talk(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
-        let chat = !self.shows_talk(row, cx);
+        let chat = !self.wants_talk(&row.id, row.chat_first, cx);
         self.talk_show.insert(row.id.clone(), chat);
         // 马上照新选的建、撤对话页（不等下一次列表变化）；切到对话时光标进它的输入框
         self.chat_focus = chat;
@@ -56,12 +59,14 @@ impl TermOverview {
         cx.notify();
     }
 
-    /// 顶栏上切换终端和对话的按钮：图标是换过去的那一种。连着对话的终端才有。
+    /// 顶栏上切换终端和对话的按钮：图标是换过去的那一种。连着对话的终端才有；休眠着、存下的画面和
+    /// 对话能切换着看的也有。
     pub(super) fn talk_button(&self, row: &Row, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if row.talk.is_none() || !row.online {
+        let saved = row.slept.as_ref().is_some_and(|slept| slept.switches());
+        if (row.talk.is_none() && !saved) || !row.online {
             return None;
         }
-        let chat = self.shows_talk(row, cx);
+        let chat = self.wants_talk(&row.id, row.chat_first, cx);
         let (icon, tip) = match chat {
             true => (IconName::SquareTerminal, tr("切换到终端")),
             false => (IconName::MessageSquare, tr("切换到对话")),
