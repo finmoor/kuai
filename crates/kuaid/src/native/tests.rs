@@ -287,6 +287,73 @@ fn 终端里的_claude_code_看成对话_认会话_读屏_读记录_换对话() 
 }
 
 #[test]
+fn 休眠归档的_codex_对话_照起它的命令找到记录() {
+    let home = std::env::temp_dir().join(format!("kuaid-native-codex-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let day = home.join("sessions").join("2026").join("12").join("20");
+    std::fs::create_dir_all(&day).unwrap();
+    let id = "01900000-aaaa-7000-8000-000000000001";
+    let line = |kind: &str, payload: serde_json::Value| json!({"timestamp": "2026-12-20T09:00:00.000Z", "type": kind, "payload": payload});
+    let lines = [
+        line(
+            "session_meta",
+            json!({"id": id, "cwd": "/work/repo", "source": "cli"}),
+        ),
+        line(
+            "event_msg",
+            json!({"type": "task_started", "turn_id": "t1"}),
+        ),
+        line(
+            "event_msg",
+            json!({"type": "item_completed", "item": {"type": "UserMessage", "id": "u1",
+                "content": [{"type": "text", "text": "你好"}]}}),
+        ),
+        line(
+            "event_msg",
+            json!({"type": "item_completed", "item": {"type": "AgentMessage", "id": "m1",
+                "content": [{"type": "Text", "text": "你好。"}]}}),
+        ),
+        line(
+            "event_msg",
+            json!({"type": "task_complete", "turn_id": "t1", "duration_ms": 900}),
+        ),
+    ];
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(
+        day.join(format!("rollout-2026-12-20T17-00-00-{id}.jsonl")),
+        text,
+    )
+    .unwrap();
+
+    let native = Native::default();
+    let command = format!("CODEX_HOME=\"{}\" codex --no-alt-screen", home.display());
+    let reference = native
+        .reference("codex", &command, "/work/repo", id)
+        .unwrap();
+    assert_eq!(reference.origin.config_dir, home.to_string_lossy());
+    let page = native.page("t1", &reference, 0, 50).unwrap();
+    assert_eq!(page.first, 0);
+    assert!(matches!(&page.items[0].body, Body::User { text, .. } if text == "你好"));
+    assert!(matches!(&page.items[1].body, Body::Assistant { text } if text == "你好。"));
+    assert_eq!(page.items.len(), 3);
+    // 没有这个会话号的记录
+    let other = "01900000-bbbb-7000-8000-000000000002";
+    let missing = native
+        .reference("codex", &command, "/work/repo", other)
+        .unwrap();
+    assert!(native.page("t2", &missing, 0, 50).is_err());
+    // 没有 agent 实现的程序
+    assert!(
+        native
+            .reference("opencode", "opencode", "/work/repo", "x")
+            .is_none()
+    );
+
+    native.stop_all();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn 休眠归档的对话_一页一页往回翻_到头为零_认不得的游标报错() {
     let dir = std::env::temp_dir().join(format!("kuaid-native-page-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

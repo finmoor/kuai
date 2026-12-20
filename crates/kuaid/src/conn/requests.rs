@@ -270,10 +270,15 @@ struct TermSource {
 }
 
 impl TermSource {
-    /// 给 agent 实现的引用。现在只有 Claude Code 一家：记录文件照起它的命令去找。
+    /// 给 agent 实现的引用。Claude Code 的记录文件照起它的命令去找（命令里的 `--settings` 也能换配置
+    /// 目录）；别的几家让 agent 实现自己照命令前面设的配置目录和会话号找。
     fn reference(&self, shared: &Shared) -> Option<fr_plugin::proto::Ref> {
-        if self.agent != fr_core::program::Program::CLAUDE || !shared.native.reads(self.agent.id) {
+        if !shared.native.reads(self.agent.id) {
             return None;
+        }
+        if self.agent != fr_core::program::Program::CLAUDE {
+            let native = &shared.native;
+            return native.reference(self.agent.id, &self.command, &self.cwd, &self.session);
         }
         let path = crate::claude_code::transcript_of(&self.command, &self.cwd, &self.session)?;
         Some(fr_plugin::proto::Ref {
