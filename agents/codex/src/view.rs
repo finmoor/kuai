@@ -145,6 +145,7 @@ fn draft(inside: &[Line]) -> Draft {
         text,
         chars: None,
         lines: None,
+        images: 0,
     }
 }
 

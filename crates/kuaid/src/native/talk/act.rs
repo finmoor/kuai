@@ -139,13 +139,15 @@ impl Talk {
         }
     }
 
-    /// `chat.send`：把这句话交给程序。干活时交的由程序排着。
+    /// `chat.send`：把这句话交给程序。干活时交的由程序排着。末尾带着附的图片的路径的（见
+    /// [`super::super::images`]）：程序把它们换成附件（框里只剩前面的话和几个图片的记号）也算交对了。
     pub fn send(&self, text: &str) -> Result<()> {
         let text = text.replace("\r\n", "\n");
         let text = text.trim_matches('\n');
         if text.trim().is_empty() {
             bail!(tr("消息不能为空"));
         }
+        let (plain, images) = super::super::images::split(text);
         let feature = self.default_act("act.send")?;
         let (session, plugin) = self.hands()?;
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
@@ -155,7 +157,8 @@ impl Talk {
         self.clear(&session, &plugin, view.draft, feature.clear)?;
 
         // 贴进去，等框里就是这一句，再回车
-        self.enter(&session, &plugin, text, true)?;
+        let attached = (!images.is_empty()).then_some((plain.as_str(), images.len()));
+        self.enter(&session, &plugin, text, true, attached)?;
         self.nudge();
         Ok(())
     }
@@ -194,17 +197,31 @@ impl Talk {
         Ok(())
     }
 
-    /// 把 `text` 写进空的输入框，等框里就是这一句，再回车、等框空。
+    /// 把 `text` 写进空的输入框，等框里就是这一句，再回车、等框空。`attached`：`text` 末尾带着几张图
+    /// 的路径时，不带路径的那句话和图片数（程序把路径换成附件的，框里是这句话加这么多个记号）。
     fn enter(
         &self,
         session: &Arc<Session>,
         plugin: &Arc<Running>,
         text: &str,
         paste: bool,
+        attached: Option<(&str, usize)>,
     ) -> Result<()> {
         session.send(text, paste, false);
+        let fits = |draft: &Draft| {
+            let taken = attached.is_some_and(|(plain, count)| {
+                draft.images == count && draft.state == DraftState::Text && {
+                    let bare = Draft {
+                        images: 0,
+                        ..draft.clone()
+                    };
+                    same(&bare, plain)
+                }
+            });
+            taken || (draft.images == 0 && same(draft, text))
+        };
         let typed = self.judge(session, plugin, SHOWN, |view| {
-            view.screen != ScreenKind::Input || same(&view.draft, text)
+            view.screen != ScreenKind::Input || fits(&view.draft)
         });
         if !typed.is_some_and(|view| on_input(&view).is_ok()) {
             bail!(tr("未能确认内容已输入，请到终端查看"));
@@ -410,7 +427,7 @@ impl Talk {
             bail!(tr("程序正在工作，请在本轮结束后更换"));
         }
         self.clear(session, plugin, view.draft, clear)?;
-        self.enter(session, plugin, &open, false)?;
+        self.enter(session, plugin, &open, false, None)?;
         let shown =
             |view: &View| -> Option<Panel> { view.panel.clone().filter(|panel| panel.id == id) };
         let pointed = |panel: &Panel| panel.options.iter().find(|one| one.pointed).cloned();

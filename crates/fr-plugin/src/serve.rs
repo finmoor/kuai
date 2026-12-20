@@ -77,6 +77,9 @@ pub trait Agent: Send + Sync + 'static {
     fn handoff_path(&self, ask: HandoffAsk) -> Reply<HandoffPath> {
         Err(RpcError::unsupported())
     }
+    fn records_image(&self, ask: ImageAsk) -> Reply<ImageData> {
+        Err(RpcError::unsupported())
+    }
 
     // 画面和操作组
     fn view(&self, ask: ViewAsk) -> Reply<View> {
@@ -109,6 +112,7 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "records.read" => rpc::result(agent.records_read(rpc::params(params)?)?),
         "sessions.list" => rpc::result(agent.sessions_list(rpc::params(params)?)?),
         "handoff.path" => rpc::result(agent.handoff_path(rpc::params(params)?)?),
+        "records.image" => rpc::result(agent.records_image(rpc::params(params)?)?),
         "view" => rpc::result(agent.view(rpc::params(params)?)?),
         other => agent.other(other, params),
     }

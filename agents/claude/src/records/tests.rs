@@ -430,3 +430,51 @@ fn 翻页_文件换了一份_没了() {
     std::fs::remove_file(&log.path).unwrap();
     assert_eq!(log.open().state, RecordsState::Gone);
 }
+
+#[test]
+fn 用户发的图_出在那句话上_照编号取得回来() {
+    let mut log = Log::new("images");
+    log.add(json!({"type": "user", "uuid": "u1", "parentUuid": null,
+    "origin": {"kind": "human"}, "imagePasteIds": [1, 2],
+    "message": {"role": "user", "content": [
+        {"type": "text", "text": "[Image #1] [Image #2] 这两张是什么颜色"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "REVG"}},
+    ]}}));
+    // 程序自己垫的那一行（写着图片的来源）不出条目
+    log.add(json!({"type": "user", "uuid": "u2", "parentUuid": "u1", "isMeta": true,
+        "message": {"role": "user", "content": [{"type": "text", "text": "[Image: source: /x/a.png]"}]}}));
+    log.say("a1", "u2", "红的和蓝的");
+    let records = log.open();
+    let Body::User { text, images } = &records.items[0].item.body else {
+        panic!("{:?}", records.items[0].item.body)
+    };
+    assert_eq!(text, "这两张是什么颜色");
+    let ids: Vec<&str> = images.iter().map(|image| image.id.as_str()).collect();
+    assert_eq!(ids, ["u1:0", "u1:1"]);
+    assert_eq!(images[1].mime, "image/jpeg");
+
+    let second = image(&log.path, "u1:1").unwrap();
+    assert_eq!(
+        (second.mime.as_str(), second.data.as_str()),
+        ("image/jpeg", "REVG")
+    );
+    assert!(image(&log.path, "u1:2").is_none(), "没有第三张");
+    assert!(image(&log.path, "a1:0").is_none(), "回答里没有图");
+    assert!(image(&log.path, "u\"1:0").is_none());
+}
+
+#[test]
+fn 图片的记号_去掉并数个数() {
+    assert_eq!(strip_images("[Image #1] 看这张"), ("看这张".to_string(), 1));
+    assert_eq!(strip_images("[Image #1] [Image #12]"), (String::new(), 2));
+    assert_eq!(
+        strip_images("前面 [Image #3] 后面"),
+        ("前面 后面".to_string(), 1)
+    );
+    // 长得像、不是记号的照留
+    assert_eq!(
+        strip_images("[Image #] [Image #x]"),
+        ("[Image #] [Image #x]".to_string(), 0)
+    );
+}

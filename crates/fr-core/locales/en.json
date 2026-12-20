@@ -4863,8 +4863,6 @@
   "该提问已结束": "This question is no longer open.",
   "未找到该选项": "Option not found.",
   "该选项需在终端中操作": "This option must be chosen in the terminal.",
-  "暂不支持在对话中发送图片，请切换到终端": "Images can't be sent from the chat yet. Switch to the terminal.",
-  "暂不支持附加说明，请切换到终端": "Adding a note isn't supported here yet. Switch to the terminal.",
   "AI 会话": "AI sessions",
   "AI 会话默认显示": "Show AI sessions as",
   "终端中的 AI 程序关联了对话时生效，可在会话顶栏切换。": "Applies when the AI program in a terminal has a linked conversation. Switch anytime from the session header.",

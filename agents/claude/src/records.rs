@@ -601,7 +601,7 @@ impl Reader {
 
     fn user(&mut self, value: &Value, at: u64) {
         let mut texts = Vec::new();
-        let mut images = 0;
+        let mut images: Vec<&str> = Vec::new();
         match &value["message"]["content"] {
             Value::String(text) => texts.push(text.as_str()),
             Value::Array(blocks) => {
@@ -609,7 +609,9 @@ impl Reader {
                     match block["type"].as_str() {
                         Some("tool_result") => self.result(block, &value["toolUseResult"], at),
                         Some("text") => texts.extend(block["text"].as_str()),
-                        Some("image") => images += 1,
+                        Some("image") => {
+                            images.push(block["source"]["media_type"].as_str().unwrap_or_default())
+                        }
                         _ => {}
                     }
                 }
@@ -624,8 +626,13 @@ impl Reader {
             self.set_mode(mode);
         }
         let text = unwrap_pasted(&texts.join("\n"));
+        // 图片在正文里留的记号（`[Image #1]`）不显示
+        let (text, _) = match images.is_empty() {
+            true => (text, 0),
+            false => strip_images(&text),
+        };
         let text = text.trim();
-        if text.is_empty() && images == 0 {
+        if text.is_empty() && images.is_empty() {
             return;
         }
         if text.starts_with("[Request interrupted by user") {
@@ -667,14 +674,22 @@ impl Reader {
         let text = match command_line(text) {
             Some(line) => line,
             None if text.starts_with('<') && text.contains("</") => return,
-            None if text.is_empty() => "[图片]".to_string(),
+            // 没有行号的取不回图：只说有图
+            None if text.is_empty() && id.is_none() => "[图片]".to_string(),
             None => text.to_string(),
         };
         self.begin_turn(at);
-        let body = Body::User {
-            text,
-            images: Vec::new(),
-        };
+        // 图的编号：这一行的行号加它是第几张（[`image`] 照它取）
+        let images = (images.iter().enumerate())
+            .filter_map(|(nth, mime)| {
+                Some(fr_core::agent::Image {
+                    id: format!("{}:{nth}", id.as_ref()?),
+                    mime: mime.to_string(),
+                    name: String::new(),
+                })
+            })
+            .collect();
+        let body = Body::User { text, images };
         self.push(id, None, at, ItemStatus::Done, body);
     }
 
@@ -992,6 +1007,61 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
 
 /// 命令行传进去的长提示词，Claude Code 记成 `<pasted_content id="e10c">…</pasted_content id="e10c">`：
 /// 换回原文。
+/// 去掉图片的记号（`[Image #1]`，连同后面的一个空格），数一数有几个。
+pub fn strip_images(text: &str) -> (String, usize) {
+    const OPEN: &str = "[Image #";
+    let (mut out, mut count, mut rest) = (String::with_capacity(text.len()), 0, text);
+    while let Some(from) = rest.find(OPEN) {
+        let tail = &rest[from + OPEN.len()..];
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        out.push_str(&rest[..from]);
+        if digits == 0 || !tail[digits..].starts_with(']') {
+            out.push_str(OPEN);
+            rest = tail;
+            continue;
+        }
+        count += 1;
+        let after = &tail[digits + 1..];
+        rest = after.strip_prefix(' ').unwrap_or(after);
+    }
+    out.push_str(rest);
+    (out, count)
+}
+
+/// 取记录里的一张图：`id` 是「行号:第几张」。记录里存的是 base64，照原样给。
+pub fn image(path: &std::path::Path, id: &str) -> Option<fr_plugin::proto::ImageData> {
+    use std::io::BufRead as _;
+    let (line, nth) = id.rsplit_once(':')?;
+    let nth: usize = nth.parse().ok()?;
+    let safe = !line.is_empty() && line.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if !safe {
+        return None;
+    }
+    let needle = format!("\"uuid\":\"{line}\"");
+    let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    for row in file.lines() {
+        let row = row.ok()?;
+        if !row.contains(&needle) {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&row) else {
+            continue;
+        };
+        if value["uuid"] != line {
+            continue;
+        }
+        let blocks = value["message"]["content"].as_array()?;
+        let source = &(blocks.iter())
+            .filter(|block| block["type"] == "image")
+            .nth(nth)?["source"];
+        return Some(fr_plugin::proto::ImageData {
+            mime: source["media_type"].as_str()?.to_string(),
+            data: source["data"].as_str()?.to_string(),
+        });
+    }
+    None
+}
+
 fn unwrap_pasted(text: &str) -> String {
     const OPEN: &str = "<pasted_content";
     const CLOSE: &str = "</pasted_content";

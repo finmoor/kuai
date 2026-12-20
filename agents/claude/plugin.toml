@@ -18,6 +18,8 @@ features = [
   { id = "records" },
   { id = "sessions.list" },
   { id = "handoff.path" },
+  # 记录里用户发的图（存的是 base64）
+  { id = "records.image" },
 ]
 
 [[agent.group]]

@@ -288,6 +288,26 @@ pub struct HandoffPath {
     pub conversation: Option<String>,
 }
 
+/// `records.image`：取记录里的一张图。`id` 是读记录时插件给那张图编的。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImageAsk {
+    /// 运行中的会话
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<At>,
+    /// 或者一个没在跑的对话
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub reference: Option<Ref>,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageData {
+    /// `image/png` 这样
+    pub mime: String,
+    /// base64
+    pub data: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConfigResolved {
     #[serde(default)]
@@ -877,6 +897,9 @@ pub struct Draft {
     pub chars: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines: Option<u64>,
+    /// 框里附着几张图（程序把贴进去的图片路径换成的记号；记号不算进 `text`）
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub images: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
