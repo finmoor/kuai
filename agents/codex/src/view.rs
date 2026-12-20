@@ -12,8 +12,8 @@
 //! 屏幕会被抓到画了一半的样子（线没画满）：线不满宽就当没有，等下一帧。
 
 use fr_plugin::proto::{
-    AskChoice, AskView, Draft, DraftState, Line, Nav, Presence, Progress, Screen, ScreenKind,
-    Status, Tri, View,
+    AskChoice, AskView, Draft, DraftState, Line, Nav, Panel, PanelOption, Presence, Progress,
+    Screen, ScreenKind, Status, Tri, View,
 };
 use sha2::{Digest, Sha256};
 
@@ -81,6 +81,7 @@ pub fn view(screen: &Screen) -> View {
         view.busy = Tri::No;
         above(&mut view, found.top);
         view.ask = ask(&found);
+        view.panel = panel(&found);
         return view;
     }
     view
@@ -399,10 +400,56 @@ fn ask(block: &Block) -> AskView {
         nav: Some(Nav {
             prev: "up".into(),
             next: "down".into(),
-            confirm: "enter".into(),
+            // 有「只管这一个会话」的键就用它：回车这时是存成以后的默认
+            confirm: session_key(&block.hint).unwrap_or_else(|| "enter".into()),
         }),
         ..AskView::default()
     }
+}
+
+/// `/model` 开出来的两层：先选模型，再选思考深度。kuaid 替人换选项时照它挪，按「只管这一个会话」的键。
+fn panel(block: &Block) -> Option<Panel> {
+    let id = match block.title.as_str() {
+        "Select Model and Effort" => "model",
+        title if title.starts_with("Select Reasoning Level") => "effort",
+        _ => return None,
+    };
+    let options = (block.choices.iter())
+        .map(|choice| {
+            // 名字后面括号里的记号（当前的、默认的）不算名字
+            let name = (choice.label.split(" (").next().unwrap_or_default()).trim();
+            let lower = name.to_lowercase();
+            PanelOption {
+                id: match (id, lower.as_str()) {
+                    ("effort", "extra high") => "xhigh".into(),
+                    _ => lower.replace(' ', "-"),
+                },
+                label: name.to_string(),
+                pointed: choice.pointed,
+            }
+        })
+        .collect();
+    Some(Panel {
+        id: id.into(),
+        options,
+        prev: "up".into(),
+        next: "down".into(),
+        apply: match id {
+            // 选模型这一层回车只是进下一层
+            "model" => "enter".into(),
+            // 提示行上没有「只管这一个会话」的键：不替人按（回车可能是存成以后的默认）
+            _ => session_key(&block.hint)?,
+        },
+    })
+}
+
+/// 提示行上「只管这一个会话」按的键：`enter default · s session · esc back` 是 `s`，`enter session ·
+/// esc back` 是回车。哪种看程序当时给的，没有就是 None。
+fn session_key(hint: &str) -> Option<String> {
+    hint.split('·').find_map(|part| {
+        let (key, what) = part.trim().split_once(' ')?;
+        (what.trim() == "session").then(|| key.to_string())
+    })
 }
 
 /// 按内容算的记号：同一个提问每次看到都一样，换了一个就不一样。
@@ -535,6 +582,37 @@ mod tests {
         assert_eq!(ids, vec![("allow", "y"), ("always", "p"), ("deny", "esc")]);
         assert!(ask.choices[0].selected);
         assert_eq!(found.noise, vec![[0, 3]]);
+    }
+
+    #[test]
+    fn 选思考深度_确认键照提示行读_回车是存成默认时用只管这个会话的键() {
+        let menu = |hint: &str| {
+            view(&screen(&[
+                ("", 0),
+                ("  Select Reasoning Level for GPT-6.2-Sol", 0),
+                ("", 0),
+                ("  1. Low (default)     Fast responses", 0),
+                ("› 2. Extra high (current)  Deep", 0),
+                ("", 0),
+                (hint, 0),
+            ]))
+        };
+        let found = menu("  enter default · s session · esc back");
+        let panel = found.panel.unwrap();
+        assert_eq!((panel.id.as_str(), panel.apply.as_str()), ("effort", "s"));
+        let ids: Vec<(&str, bool)> = (panel.options.iter())
+            .map(|one| (one.id.as_str(), one.pointed))
+            .collect();
+        assert_eq!(ids, vec![("low", false), ("xhigh", true)]);
+        assert_eq!(found.ask.nav.unwrap().confirm, "s");
+        // 说过话以后回车就是只管这一个会话
+        let found = menu("  enter session · esc back");
+        assert_eq!(found.panel.unwrap().apply, "enter");
+        assert_eq!(found.ask.nav.unwrap().confirm, "enter");
+        // 没有只管这个会话的键：不替人按，只出成菜单
+        let found = menu("  enter default · esc back");
+        assert!(found.panel.is_none());
+        assert_eq!(found.ask.kind, "menu");
     }
 
     #[test]

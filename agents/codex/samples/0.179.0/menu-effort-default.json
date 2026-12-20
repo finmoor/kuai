@@ -1,0 +1,260 @@
+{
+  "about": "选思考深度，还没说过话时：提示行是 enter default · s session，回车会存成以后的默认，只管这一个会话要按 s",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 31,
+      "shown": false
+    },
+    "lines": [
+      {
+        "at": 2,
+        "text": ""
+      },
+      {
+        "at": 3,
+        "faint": 11,
+        "text": "  >_ OpenAI Codex (v0.179.0)"
+      },
+      {
+        "at": 3,
+        "faint": 105,
+        "text": "     ~\\AppData\\Local\\Temp\\sample\\aaaaaaaaaaaaaaaa\\bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\\workfolder\\cx\\proj"
+      },
+      {
+        "at": 2,
+        "text": ""
+      },
+      {
+        "at": 4,
+        "text": "  Tip: Use the desktop app. Install it from https://chatgpt.com/codex?app-landing-page=true and run codex app."
+      },
+      {
+        "at": 4,
+        "text": ""
+      },
+      {
+        "at": 10,
+        "text": "• Model changed to gpt-6.2-sol medium"
+      },
+      {
+        "at": 10,
+        "text": ""
+      },
+      {
+        "at": 12,
+        "text": ""
+      },
+      {
+        "at": 13,
+        "text": "  Select Reasoning Level for GPT-6.2-Sol"
+      },
+      {
+        "at": 12,
+        "text": ""
+      },
+      {
+        "at": 12,
+        "text": ""
+      },
+      {
+        "at": 13,
+        "faint": 102,
+        "text": "  1. Low (default)     Fast responses with lighter reasoning                                                            ",
+        "wraps": true
+      },
+      {
+        "at": 13,
+        "text": "› 2. Medium (current)  Balances speed and reasoning depth for everyday tasks                                            ",
+        "wraps": true
+      },
+      {
+        "at": 13,
+        "faint": 111,
+        "text": "  3. High              Greater reasoning depth for complex problems                                                     ",
+        "wraps": true
+      },
+      {
+        "at": 13,
+        "faint": 105,
+        "text": "  4. Extra high        Extra high reasoning depth for complex problems                                                  ",
+        "wraps": true
+      },
+      {
+        "at": 13,
+        "faint": 44,
+        "text": "  5. More reasoning…   Max and Ultra consume usage limits faster"
+      },
+      {
+        "at": 13,
+        "text": ""
+      },
+      {
+        "at": 13,
+        "faint": 5,
+        "text": "  enter default · s session · esc back"
+      },
+      {
+        "at": 13,
+        "text": ""
+      },
+      {
+        "at": 13,
+        "text": ""
+      },
+      {
+        "at": 13,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 13,
+    "rows": 32,
+    "seq": 0,
+    "title": "codex"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "hint": "Fast responses with lighter reasoning",
+          "id": "o1",
+          "kind": "other",
+          "label": "Low (default)"
+        },
+        {
+          "hint": "Balances speed and reasoning depth for everyday tasks",
+          "id": "o2",
+          "kind": "other",
+          "label": "Medium (current)",
+          "selected": true
+        },
+        {
+          "hint": "Greater reasoning depth for complex problems",
+          "id": "o3",
+          "kind": "other",
+          "label": "High"
+        },
+        {
+          "hint": "Extra high reasoning depth for complex problems",
+          "id": "o4",
+          "kind": "other",
+          "label": "Extra high"
+        },
+        {
+          "hint": "Max and Ultra consume usage limits faster",
+          "id": "o5",
+          "kind": "other",
+          "label": "More reasoning…"
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "menu",
+      "mark": "ea8e3530bd3e4769",
+      "nav": {
+        "confirm": "s",
+        "next": "down",
+        "prev": "up"
+      },
+      "note": "no",
+      "state": "present",
+      "title": "Select Reasoning Level for GPT-6.2-Sol"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        8
+      ]
+    ],
+    "panel": {
+      "apply": "s",
+      "id": "effort",
+      "next": "down",
+      "options": [
+        {
+          "id": "low",
+          "label": "Low"
+        },
+        {
+          "id": "medium",
+          "label": "Medium",
+          "pointed": true
+        },
+        {
+          "id": "high",
+          "label": "High"
+        },
+        {
+          "id": "xhigh",
+          "label": "Extra high"
+        },
+        {
+          "id": "more-reasoning…",
+          "label": "More reasoning…"
+        }
+      ],
+      "prev": "up"
+    },
+    "screen": "ask",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

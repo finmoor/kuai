@@ -160,6 +160,10 @@ pub struct Feature {
     /// 选项用：输入这句、回车打开选项面板，挪到要的那个再按面板写的生效的键
     #[serde(default)]
     pub open: Option<String>,
+    /// 选项用：`open` 开出来的先是别的选项的面板（先选模型、再选思考深度）时，这几个面板照指着的那一项
+    /// 确认、走过去
+    #[serde(default)]
+    pub via: Vec<String>,
 }
 
 /// 声明式的认版本：运行 `<程序> <args>`，照 `pattern` 取第一个括号里的。
