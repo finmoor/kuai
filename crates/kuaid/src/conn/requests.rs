@@ -662,7 +662,11 @@ pub(super) fn agent_request(
                             if ask.command.contains("fake-claude") {
                                 return Ok(crate::native::fake::caps());
                             }
-                            agents.caps(&ask)
+                            // agent 实现给得出的问它；别的照旧启动程序问
+                            match shared.native.caps(ask.agent, &ask.command, ask.refresh) {
+                                Some(caps) => caps,
+                                None => agents.caps(&ask),
+                            }
                         })
                         .and_then(|caps| Ok(serde_json::to_value(caps)?)),
                     "chat.files" => serde_json::from_value::<agent::FilesAsk>(params)

@@ -35,6 +35,8 @@ pub const PROGRAM: &str = "opencode";
 
 /// 状态、提问问到的留这么久（界面一直在重画，kuaid 每变一次问一次）
 const VIEW_KEEP: Duration = Duration::from_millis(400);
+/// 服务刚起来、模型列表还是空的：最多等这么久
+const MODELS_WAIT: Duration = Duration::from_secs(15);
 /// 屏幕不变时 kuaid 隔这么久再来问一次（状态在服务那边，不看屏幕）
 const VIEW_TTL_MS: u64 = 1000;
 
@@ -60,6 +62,8 @@ pub struct OpenCode {
     views: Mutex<HashMap<String, (Instant, View)>>,
     /// 生成会话号用：同一毫秒里的第几个
     made: Mutex<u64>,
+    /// 各模型的上下文上限（问到过的）
+    windows: Mutex<Option<HashMap<String, u64>>>,
 }
 
 impl Default for OpenCode {
@@ -70,6 +74,7 @@ impl Default for OpenCode {
             books: records::Books::new(now_ms()),
             views: Mutex::default(),
             made: Mutex::default(),
+            windows: Mutex::default(),
         }
     }
 }
@@ -161,6 +166,28 @@ impl OpenCode {
             }
             other => other.map_err(failed),
         }
+    }
+
+    /// 这个模型（`提供方/模型`）的上下文上限；不知道是 0。头一次问服务要一遍模型列表，记着。
+    fn window(&self, http: &Http, model: &str) -> u64 {
+        let mut kept = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.as_ref().is_none_or(|known| !known.contains_key(model)) {
+            let Ok(found) = http.call("GET", "/api/model", None, CALL_WAIT) else {
+                return 0;
+            };
+            let mut known: HashMap<String, u64> = (found["data"].as_array().into_iter().flatten())
+                .filter_map(|one| {
+                    let id = format!("{}/{}", one["providerID"].as_str()?, one["id"].as_str()?);
+                    Some((id, one["limit"]["context"].as_u64()?))
+                })
+                .collect();
+            // 列表里没有的记成不知道，不每次都问
+            known.entry(model.to_string()).or_insert(0);
+            *kept = Some(known);
+        }
+        (kept.as_ref())
+            .and_then(|known| known.get(model).copied())
+            .unwrap_or(0)
     }
 
     /// 新的会话号，照 OpenCode 自己的写法（`ses_` + 12 位十六进制 + 14 位字母数字；前 12 位是毫秒数左移
@@ -538,7 +565,8 @@ impl Agent for OpenCode {
             true => self.http_kept(&ctx)?,
             false => self.http(&ctx, true)?,
         };
-        Ok(records::read(&http, &self.books, &id, &ask))
+        let window = |model: &str| self.window(&http, model);
+        Ok(records::read(&http, &self.books, &id, &ask, window))
     }
 
     fn sessions_list(&self, ask: SessionsAsk) -> Reply<Sessions> {
@@ -575,6 +603,86 @@ impl Agent for OpenCode {
             sessions,
             next: (found["cursor"]["next"].as_str().map(str::to_string)).filter(|_| full),
             indexing: false,
+        })
+    }
+
+    fn caps(&self, ask: CapsQuery) -> Reply<fr_core::agent::Caps> {
+        use fr_core::agent::{Caps, Command, Mode, Model};
+        let http = self.http(&ask.ctx, true)?;
+        let list = |path: &str| -> Reply<Vec<Value>> {
+            let found = http.call("GET", path, None, CALL_WAIT).map_err(failed)?;
+            Ok(found["data"].as_array().cloned().unwrap_or_default())
+        };
+        // 服务刚起来时模型还没加载完（2.4 起听上端口以后才去加载）：空的等一等再问
+        let since = Instant::now();
+        let found = loop {
+            let found = list("/api/model")?;
+            if !found.is_empty() || since.elapsed() >= MODELS_WAIT {
+                break found;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        };
+        let default =
+            (http.call("GET", "/api/model/default", None, CALL_WAIT).ok()).and_then(|value| {
+                let model = &value["data"];
+                Some(format!(
+                    "{}/{}",
+                    model["providerID"].as_str()?,
+                    model["id"].as_str()?
+                ))
+            });
+        let models = (found.iter())
+            .filter(|model| model["enabled"].as_bool() != Some(false))
+            .filter(|model| model["status"] != "deprecated")
+            .filter_map(|model| {
+                let provider = model["providerID"].as_str()?;
+                let id = format!("{provider}/{}", model["id"].as_str()?);
+                Some(Model {
+                    default: Some(&id) == default.as_ref(),
+                    id,
+                    name: model["name"].as_str().unwrap_or_default().to_string(),
+                    detail: provider.to_string(),
+                    efforts: (model["variants"].as_array().into_iter().flatten())
+                        .filter_map(|variant| variant["id"].as_str().map(str::to_string))
+                        .collect(),
+                    ..Model::default()
+                })
+            })
+            .collect();
+        let mut commands = Vec::new();
+        for (path, skill) in [("/api/command", false), ("/api/skill", true)] {
+            for entry in list(path).unwrap_or_default() {
+                let Some(name) = entry["name"].as_str() else {
+                    continue;
+                };
+                commands.push(Command {
+                    name: name.to_string(),
+                    detail: entry["description"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    hint: match skill {
+                        true => entry["id"].as_str().unwrap_or_default().to_string(),
+                        false => String::new(),
+                    },
+                    skill,
+                });
+            }
+        }
+        Ok(Caps {
+            models,
+            // 权限模式：它的两个主代理
+            modes: ["edits", "plan"]
+                .into_iter()
+                .map(|id| Mode {
+                    id: id.to_string(),
+                    default: id == "edits",
+                })
+                .collect(),
+            commands,
+            // 干活时说的话插进这一轮
+            steer: true,
+            tier: String::new(),
         })
     }
 

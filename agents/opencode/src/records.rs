@@ -79,7 +79,13 @@ impl Books {
 type Failed = (u16, String);
 
 /// `records.read`。
-pub fn read(http: &Http, books: &Books, session: &str, ask: &RecordsAsk) -> Records {
+pub fn read(
+    http: &Http,
+    books: &Books,
+    session: &str,
+    ask: &RecordsAsk,
+    window: impl Fn(&str) -> u64,
+) -> Records {
     let generation = books.generation(session);
     let gone = |state| Records {
         state,
@@ -137,7 +143,14 @@ pub fn read(http: &Http, books: &Books, session: &str, ask: &RecordsAsk) -> Reco
         more_before: full,
         open_turn,
         through: maker.through,
-        info: (!older).then(|| info_of(&info, maker.turn)),
+        info: (!older).then(|| {
+            let mut info = info_of(&info, maker.turn);
+            // 上下文的上限照模型查
+            if let (Some(context), Some(model)) = (info.context.as_mut(), info.model.as_deref()) {
+                context.max = window(model);
+            }
+            info
+        }),
         items,
         ..Records::default()
     }
