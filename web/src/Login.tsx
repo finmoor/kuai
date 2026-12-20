@@ -8,7 +8,7 @@ import { enter } from "./state";
 function codeInAddress(): string | null {
   const found = /^#k=([\w-]+)$/.exec(location.hash);
   if (!found) return null;
-  history.replaceState(null, "", location.pathname + location.search);
+  history.replaceState(history.state, "", location.pathname + location.search);
   return found[1];
 }
 

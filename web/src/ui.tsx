@@ -577,7 +577,10 @@ export function Popup(props: {
       if (!box.current?.contains(event.target as Node)) setOpen(false);
     };
     const key = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape") return;
+      // 这一下只关弹层：页面自己的 Esc（新建会话页是回上一页）排在后面时，弹层已经撤了，它认不出来
+      event.preventDefault();
+      setOpen(false);
     };
     window.addEventListener("mousedown", down, true);
     window.addEventListener("keydown", key);
