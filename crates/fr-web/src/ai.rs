@@ -183,6 +183,7 @@ impl Board {
             command: command.to_string(),
             icon: icon.to_string(),
             hue: None,
+            chat: false,
         };
         Ok(term_call(self, dir, Some(start), listed, cols, rows))
     }

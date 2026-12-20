@@ -1798,6 +1798,7 @@ impl Registry {
             name,
             start,
             made,
+            before,
         } = new;
         let cwd = cwd.as_str();
         // 预设的配置目录设进终端的环境（见 `crate::launch_env::lift`）
@@ -1852,6 +1853,9 @@ impl Registry {
                 .names
                 .opened(&id, session.created, &name, start, made, &shell);
         }
+        if let Some(before) = before {
+            before(&id);
+        }
         self.0.sessions.locked().insert(id, session.clone());
         Ok(session)
     }
@@ -1865,6 +1869,23 @@ impl Registry {
         env: Vec<(String, String)>,
         shell: Vec<String>,
         start: Option<SessionStart>,
+    ) -> Result<Arc<Session>> {
+        self.open_detached_made(key, cwd, size, env, shell, start, None, None)
+    }
+
+    /// 同 [`Self::open_detached`]；`made`：为它新建的工作树（见 [`Self::open_made`]）；`before`：会话的编号
+    /// 定了、还没进列表时调用。
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_detached_made(
+        &self,
+        key: &str,
+        cwd: &str,
+        size: Size,
+        env: Vec<(String, String)>,
+        shell: Vec<String>,
+        start: Option<SessionStart>,
+        made: Option<fr_core::worktree::Made>,
+        before: Option<Before>,
     ) -> Result<Arc<Session>> {
         let key = session_key(key);
         {
@@ -1891,6 +1912,8 @@ impl Registry {
             env,
             shell,
             start,
+            made,
+            before,
             ..New::base(key, cwd.to_string(), size)
         })?;
         session.backend.start(session.clone());
@@ -2197,6 +2220,9 @@ impl Registry {
     }
 }
 
+/// 新会话的编号定了、还没进列表时要做的事（见 [`Registry::open_detached_made`]）。
+pub type Before = Box<dyn FnOnce(&str) + Send>;
+
 /// 开一个新会话要的（见 [`Registry::create`]）。
 struct New {
     key: String,
@@ -2210,6 +2236,7 @@ struct New {
     name: String,
     start: Option<SessionStart>,
     made: Option<fr_core::worktree::Made>,
+    before: Option<Before>,
 }
 
 impl New {
@@ -2225,6 +2252,7 @@ impl New {
             name: String::new(),
             start: None,
             made: None,
+            before: None,
         }
     }
 }

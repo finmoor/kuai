@@ -1093,6 +1093,10 @@ pub struct Open {
     /// `--settings` 里的 `env`；别的参数不用。空着用 [`Program::bin`]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub command: String,
+    /// 开哪个 shell（同 [`crate::protocol::TermOpen::shell`]）：开终端跑原生程序的那一种才用，空着由
+    /// kuaid 定
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shell: Vec<String>,
     /// 会话列表里的名字（和终端的键一样算）
     pub key: String,
     pub cwd: String,

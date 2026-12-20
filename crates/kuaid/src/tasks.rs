@@ -955,6 +955,7 @@ impl Tasks {
                 command: task.program_command().to_string(),
                 icon: task.preset.icon.clone(),
                 hue: task.preset.hue,
+                chat: false,
             };
             shared
                 .terms
@@ -2036,23 +2037,29 @@ pub(crate) fn type_prep(
 ) {
     let (name, shell) = (name.to_string(), shell.to_vec());
     std::thread::spawn(move || {
-        type_when_ready(session.clone(), prep, None);
-        let typed = Instant::now();
-        loop {
-            std::thread::sleep(Duration::from_millis(500));
-            if !session.glance().alive {
-                return;
-            }
-            // 刚输入时程序可能还没起来：过一会儿再看
-            let done = typed.elapsed() >= Duration::from_secs(2) && !session.busy();
-            if done || typed.elapsed() >= PREP_WAIT {
-                break;
-            }
-        }
-        if let Some(first) = first {
+        if type_prep_now(&session, prep)
+            && let Some(first) = first
+        {
             type_first(session, first, &name, &shell);
         }
     });
+}
+
+/// [`type_prep`] 的前一半，在调用的线程里做：输入准备命令 `prep`，等它运行完才返回。会话结束了是 false。
+pub(crate) fn type_prep_now(session: &Arc<Session>, prep: String) -> bool {
+    type_when_ready(session.clone(), prep, None);
+    let typed = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        if !session.glance().alive {
+            return false;
+        }
+        // 刚输入时程序可能还没起来：过一会儿再看
+        let done = typed.elapsed() >= Duration::from_secs(2) && !session.busy();
+        if done || typed.elapsed() >= PREP_WAIT {
+            return true;
+        }
+    }
 }
 
 /// 等提示符出来（屏幕安静了、光标不在行首），输入命令、回车；等不到也照样输入。提示词要粘贴的，

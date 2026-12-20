@@ -1048,3 +1048,43 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
     );
     assert_eq!((program.chosen.len(), program.overlay), (before, None));
 }
+
+#[test]
+fn 新建对话开的终端_认出来以前报正在启动_没起来就结束() {
+    let native = Native::default();
+    let (out, mut inbox) = mailbox();
+    // 没记着的终端：没有对话
+    assert!(native.watch(1, 5, "t9", &out).is_err());
+    native.expect("t9", Program::CLAUDE, Some("第一句".into()));
+    native.watch(1, 5, "t9", &out).unwrap();
+    let (first, _) = inbox.next();
+    assert!(first.chunk);
+    let events: Vec<Event> =
+        serde_json::from_value(first.result.unwrap()["events"].clone()).unwrap();
+    let [Event::Snapshot(snapshot)] = events.as_slice() else {
+        panic!("先推整份：{events:?}");
+    };
+    assert_eq!(snapshot.info.status, Status::Starting);
+    assert_eq!(snapshot.info.agent, Program::CLAUDE);
+    // 替人拿着的第一句话：照排着的话报
+    assert_eq!(snapshot.info.queued.len(), 1);
+    assert_eq!(snapshot.info.queued[0].text, "第一句");
+    // 这时打断：说正在启动，不说没有对话（发话是等它起来再交）
+    let err = native.interrupt("t9").unwrap_err().to_string();
+    assert!(err.contains("正在启动"), "{err}");
+    assert!(!native.bound("t9"));
+    assert_eq!(native.status("t9"), None);
+    // 没起来：推一条「已停止」，流结束；之后又是没有对话
+    native.unexpect("t9");
+    let (stopped, _) = inbox.next();
+    let events: Vec<Event> =
+        serde_json::from_value(stopped.result.unwrap()["events"].clone()).unwrap();
+    let [Event::Info(info)] = events.as_slice() else {
+        panic!("推状态：{events:?}");
+    };
+    assert_eq!(info.status, Status::Stopped);
+    let (done, _) = inbox.next();
+    assert!(!done.chunk && done.id == 5);
+    assert!(native.watch(1, 8, "t9", &out).is_err());
+    native.unexpect("t9");
+}

@@ -86,6 +86,7 @@ impl ProgramsPage {
             command,
             icon: icon.to_string(),
             hue: None,
+            chat: false,
         }));
     }
 

@@ -142,8 +142,8 @@ export function SessionHead(props: { row: SessionRow; children?: ComponentChildr
       <HandoffButton row={row} />
       {props.children}
       {row.talk && (
-        <button class="ib" title={showsTalk(row.id) ? t("切换到终端") : t("切换到对话")} onClick={() => toggleTalk(row.id)}>
-          <Icon name={showsTalk(row.id) ? "term" : "chat"} />
+        <button class="ib" title={showsTalk(row) ? t("切换到终端") : t("切换到对话")} onClick={() => toggleTalk(row)}>
+          <Icon name={showsTalk(row) ? "term" : "chat"} />
         </button>
       )}
       <SessionDetailsButton />

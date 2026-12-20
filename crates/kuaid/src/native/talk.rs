@@ -177,6 +177,9 @@ struct Core {
     driving: bool,
     /// 替人换选项时程序再问了一句，还没答：换的哪个选项、换成什么
     pending: Option<(String, String)>,
+    /// 「新建对话」写的第一句话，kuaid 替人拿着（等程序停在输入框上再交）、交出去了没有。对话页当成
+    /// 排着的话显示；交了、记录里有了才去掉
+    held: Option<(String, bool)>,
 
     locate_at: Option<Instant>,
     locate_now: bool,
@@ -221,7 +224,7 @@ pub(super) fn listed_model(caps: &fr_core::agent::Caps, model: &str) -> String {
         .map_or(model.to_string(), |one| one.id.clone())
 }
 
-fn events_chunk(request: u64, events: &[Event]) -> Response {
+pub(super) fn events_chunk(request: u64, events: &[Event]) -> Response {
     Response {
         id: request,
         chunk: true,
@@ -330,6 +333,7 @@ impl Talk {
                 picked_effort: None,
                 driving: false,
                 pending: None,
+                held: None,
                 locate_at: None,
                 locate_now: true,
                 active_at: None,
@@ -927,6 +931,14 @@ impl Talk {
             core.picked_model = None;
         }
         let picked_model = core.picked_model.as_ref().map(|(model, _)| model.clone());
+        // 拿着的第一句话交出去了、记录里有了用户的话：不用再垫着
+        let said = || {
+            (core.state.items.iter())
+                .any(|item| matches!(item.body, fr_core::agent::Body::User { .. }))
+        };
+        if core.held.as_ref().is_some_and(|(_, sent)| *sent) && said() {
+            core.held = None;
+        }
         let info = Info {
             agent: self.program,
             status,
@@ -952,6 +964,7 @@ impl Talk {
                 max: context.max,
             }),
             turn: core.working_since,
+            queued: held_queue(core.held.as_ref().map(|(text, _)| text.as_str())),
             compacting: match compacting {
                 true => core.state.info.compacting.or(Some(now_ms())),
                 false => None,
@@ -978,6 +991,24 @@ impl Talk {
             request,
             out: out.clone(),
         });
+    }
+
+    /// kuaid 替人拿着「新建对话」写的第一句话：对话页当成排着的话显示。
+    pub fn hold(&self, text: String) {
+        self.core().held = Some((text, false));
+        self.sync();
+    }
+
+    /// 拿着的那句话交给程序了（`sent`，等记录里出现再去掉）或者不交了。
+    pub fn held_done(&self, sent: bool) {
+        {
+            let mut core = self.core();
+            match (sent, core.held.as_mut()) {
+                (true, Some(held)) => held.1 = true,
+                _ => core.held = None,
+            }
+        }
+        self.sync();
     }
 
     /// 还没问过这家程序能选什么：返回 true 的那一次去问。
@@ -1114,7 +1145,19 @@ impl Talk {
     }
 }
 
-fn is_root() -> bool {
+/// kuaid 替人拿着的第一句话，照「排着的话」报（已经算交出去了的：撤不回）。
+pub(super) fn held_queue(text: Option<&str>) -> Vec<fr_core::agent::Queued> {
+    (text.into_iter())
+        .map(|text| fr_core::agent::Queued {
+            id: "first".into(),
+            text: text.to_string(),
+            images: 0,
+            sent: true,
+        })
+        .collect()
+}
+
+pub(super) fn is_root() -> bool {
     #[cfg(unix)]
     {
         // SAFETY: 只读当前进程的用户号

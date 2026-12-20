@@ -1294,6 +1294,9 @@ pub struct SessionStart {
     pub icon: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hue: Option<usize>,
+    /// 从「新建对话」开的：各端先显示对话（用户切过照他切的）。别的照设置
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub chat: bool,
 }
 
 impl SessionStart {
@@ -1303,6 +1306,7 @@ impl SessionStart {
             command: preset.run(),
             icon: preset.icon.clone(),
             hue: preset.hue,
+            chat: false,
         }
     }
 
@@ -1321,6 +1325,7 @@ impl SessionStart {
             command: command.to_string(),
             icon: "play".to_string(),
             hue: None,
+            chat: false,
         }
     }
 }

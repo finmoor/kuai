@@ -88,6 +88,8 @@ struct Fake {
     work: Duration,
     /// 上次画的：窗口多大、写了什么
     drawn: Option<(u16, u16, String)>,
+    /// 命令行上 `--` 后面带的第一句话：画出界面以后开始干
+    first: Option<String>,
 }
 
 fn uuid(seed: u64) -> String {
@@ -132,6 +134,25 @@ impl Fake {
             .ok()
             .and_then(|ms| ms.parse().ok())
             .unwrap_or(1500);
+        // 启动参数和真的一样：模型、思考深度、权限模式，`--` 后面是第一句话
+        let value = |flag: &str| {
+            (args.iter().position(|arg| arg == flag))
+                .and_then(|at| args.get(at + 1))
+                .map(|value| value.to_lowercase())
+        };
+        let model = value("--model").and_then(|want| {
+            (MODELS.iter()).position(|(name, _)| {
+                name.split(' ').next().unwrap_or_default().to_lowercase() == want
+            })
+        });
+        let effort =
+            value("--effort").and_then(|want| EFFORTS.iter().position(|(name, _)| *name == want));
+        let mode = value("--permission-mode")
+            .and_then(|want| MODES.iter().position(|(_, id)| id.to_lowercase() == want));
+        let first = (args.iter().position(|arg| arg == "--"))
+            .and_then(|at| args.get(at + 1))
+            .filter(|text| !text.trim().is_empty())
+            .cloned();
         Fake {
             dir,
             cwd,
@@ -142,14 +163,15 @@ impl Fake {
             working: None,
             asking: None,
             overlay: None,
-            model: 2,
-            effort: 2,
+            model: model.unwrap_or(2),
+            effort: effort.unwrap_or(2),
             replied: false,
-            mode: 0,
+            mode: mode.unwrap_or(0),
             last: None,
             lines: 0,
             work: Duration::from_millis(work),
             drawn: None,
+            first,
         }
     }
 
@@ -680,6 +702,9 @@ pub fn run() {
     print!("\x1b[?2004h");
     fake.register();
     fake.draw();
+    if let Some(text) = fake.first.take() {
+        fake.start(text);
+    }
     loop {
         match typed.recv_timeout(Duration::from_millis(200)) {
             Ok(bytes) => {

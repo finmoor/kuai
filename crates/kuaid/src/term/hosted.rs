@@ -250,6 +250,14 @@ fn read_loop(mut reader: TcpStream, session: &Session, paused: &Sender<()>) -> O
 /// PowerShell 7、Windows PowerShell、命令提示符。PowerShell 7 同时装了商店版和别的时用别的，sshd 配的
 /// 是商店版也换（见 [`fr_core::pwsh`]）。
 pub fn default_shell() -> Vec<String> {
+    // 测试里不开 PowerShell：PSReadLine 的历史隔不开，测试打的字会记进用户的历史
+    #[cfg(debug_assertions)]
+    if let Some(shell) = std::env::var("FR_TEST_SHELL")
+        .ok()
+        .filter(|shell| !shell.is_empty())
+    {
+        return vec![shell];
+    }
     let pwsh = || fr_core::pwsh::find().map(|path| path.to_string_lossy().into_owned());
     let program = sshd_default_shell()
         .filter(|path| std::path::Path::new(path).is_file())
