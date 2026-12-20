@@ -122,6 +122,13 @@ pub fn sleep_now(shared: &Shared, session: &Session) -> Result<(), String> {
     if !session.glance().alive || !running {
         return Err(unknown());
     }
+    // 连着对话的照对话现在的状态：登记的状态是上一轮看的，刚回答完的那几秒还是「等确认」
+    let status = match shared.native.status(&session.id) {
+        Some(fr_core::agent::Status::Waiting) => Some("waiting".to_string()),
+        Some(fr_core::agent::Status::Running) => Some("busy".to_string()),
+        Some(fr_core::agent::Status::Idle) => Some("idle".to_string()),
+        _ => status,
+    };
     match session.hook_state() {
         Some(HookState::Asking) => return Err(tr("AI 正在等待确认，无法休眠。").to_string()),
         Some(HookState::Working) => return Err(tr("AI 正在工作，无法休眠。").to_string()),
