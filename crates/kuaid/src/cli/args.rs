@@ -440,7 +440,7 @@ pub struct SessionNew {
     pub wait: bool,
     #[arg(long, requires = "wait", value_name = trc("参数名", "时长"), help = tr("最多等待多久，如 30s、10m；超时输出已有内容，退出码 1"))]
     pub timeout: Option<String>,
-    #[arg(long, value_name = trc("参数名", "会话"), requires = "chat", help = tr("转交：在新会话中继续此对话，原会话的程序结束；默认在原会话的目录"))]
+    #[arg(long, value_name = trc("参数名", "会话"), requires = "chat", help = tr("转交：在新会话中继续此对话；默认在原会话的目录"))]
     pub from: Option<String>,
     #[arg(long, value_name = trc("参数名", "分支"), conflicts_with = "from", help = tr("新建此分支和工作树，会话在其中运行；按仓库的工作树设置复制文件、运行准备命令"))]
     pub worktree: Option<String>,

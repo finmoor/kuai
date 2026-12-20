@@ -195,9 +195,11 @@ impl TermOverview {
         .detach();
     }
 
-    /// 顶栏的「转交」：显示着的是对话会话、主机认得转交时才有。
+    /// 顶栏的「转交」：显示着的是对话（对话会话，或显示成对话的终端）、主机认得转交时才有。
     pub(super) fn handoff_button(&self, row: &Row, cx: &mut Context<Self>) -> Option<AnyElement> {
-        row.agent.as_ref()?;
+        if row.agent.is_none() && !self.shows_talk(row, cx) {
+            return None;
+        }
         let conn = self.board.read(cx).conn(&row.id.machine)?;
         if !conn.can(fr_core::protocol::CAP_HANDOFF) || !row.online {
             return None;

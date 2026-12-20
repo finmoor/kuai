@@ -73,7 +73,7 @@ pub fn menu(menu: PopupMenu, choices: &[Choice], pick: Pick, cx: &App) -> PopupM
                 .text_xs()
                 .text_color(muted)
                 .whitespace_normal()
-                .child(tr("带上最近 20 条消息的原文和更早内容的要点。"))
+                .child(tr("新会话读取原会话的记录后继续，原会话保留。"))
         })
         .disabled(true),
     )
