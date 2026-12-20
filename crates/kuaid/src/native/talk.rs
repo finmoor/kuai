@@ -138,6 +138,8 @@ struct Core {
     bind: u64,
     /// 认领的会话号
     conversation: Option<String>,
+    /// 认会话时插件给的：记录在哪（原样带回给它）
+    records: serde_json::Value,
     bound: LocateState,
     sure: bool,
     version: Option<String>,
@@ -309,6 +311,7 @@ impl Talk {
                 opened: BTreeMap::new(),
                 bind: 1,
                 conversation: None,
+                records: serde_json::Value::Null,
                 bound: LocateState::Pending,
                 sure: false,
                 version: None,
@@ -537,6 +540,7 @@ impl Talk {
         match (found.state, found.conversation) {
             (LocateState::Bound, Some(conversation)) => {
                 core.trouble.clear();
+                core.records = found.records;
                 let claimed = core.conversation.clone();
                 if claimed.as_deref() != Some(conversation.as_str()) {
                     // 第一次认出来是认领，代次不变；认领过以后认出别的就是换了对话
@@ -1066,6 +1070,26 @@ impl Talk {
         brief.ask = (core.state.asks.first())
             .map(|ask| fr_core::agent::AskBrief::of(ask, &core.state.items));
         Some(brief)
+    }
+
+    /// 这个对话的引用（接续时指回它）。还没认出是哪个对话的没有。
+    pub fn reference(&self) -> Option<fr_plugin::proto::Ref> {
+        use fr_plugin::proto::Ref;
+        let session = self.session.upgrade()?;
+        let core = self.core();
+        if core.bound != LocateState::Bound {
+            return None;
+        }
+        Some(Ref {
+            program: self.program.id.to_string(),
+            conversation: core.conversation.clone()?,
+            origin: fr_plugin::proto::Origin {
+                cwd: session.cwd.clone(),
+                ..Default::default()
+            },
+            records: core.records.clone(),
+            ..Ref::default()
+        })
     }
 
     /// 排查用：现在认成了什么（`kuai session talk`）。

@@ -3039,6 +3039,32 @@ impl Agents {
         Ok(Session::load(meta, dir))
     }
 
+    /// 对话会话 `id`（在跑的或归档了的）是哪家程序、起它的命令、目录、程序那边的会话号（没说过话的是
+    /// 空的）。转交给终端里原生的程序时照它指回原来的对话。
+    pub fn origin_of(&self, id: &str) -> Result<(Program, String, String, String)> {
+        let session = self.session_or_archived(id)?;
+        let resume = lock(&session.core).state.info.session.clone();
+        Ok((
+            session.agent,
+            session.command.clone(),
+            session.cwd.clone(),
+            resume,
+        ))
+    }
+
+    /// 转交时垫在第一句话前面的原对话（见 [`handoff::carry`]）：原来那家的记录读不了时用。
+    pub fn preface_of(&self, id: &str) -> Result<String> {
+        let session = self.session_or_archived(id)?;
+        let (items, label) = {
+            let core = lock(&session.core);
+            (
+                core.state.items.clone(),
+                core.state.info.label().to_string(),
+            )
+        };
+        Ok(handoff::carry(&items, &label, &session.id).preface)
+    }
+
     /// `chat.open`（测试用；接口经 [`Self::open_with`]）。
     #[cfg(test)]
     pub fn open(&self, open: Open, archive: Option<&crate::archive::Archive>) -> Result<String> {
