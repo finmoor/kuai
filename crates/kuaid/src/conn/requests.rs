@@ -1109,6 +1109,11 @@ pub(super) fn chat_open_native(
     let size = crate::term::Size::new(120, 32);
     // 进列表以前先记下：列表里头一次出现就带着「正在启动」
     let (native, first_held) = (shared.native.clone(), held.clone());
+    let picks = crate::native::Picks {
+        model: open.model.clone(),
+        effort: open.effort.clone(),
+        mode: open.mode.clone(),
+    };
     let opened = (shared.terms).open_detached_made(
         &open.key,
         &cwd,
@@ -1118,7 +1123,7 @@ pub(super) fn chat_open_native(
         Some(start),
         made.clone(),
         Some(Box::new(move |term| {
-            native.expect(term, program, first_held)
+            native.expect(term, program, first_held, picks)
         })),
     );
     // 开不成：刚建的工作树和分支一起删掉（还没人动过）

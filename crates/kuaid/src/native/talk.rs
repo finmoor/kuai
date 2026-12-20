@@ -131,6 +131,14 @@ impl Tracker {
     }
 }
 
+/// 「新建对话」启动时选的（空的是没选）。
+#[derive(Debug, Clone, Default)]
+pub struct Picks {
+    pub model: String,
+    pub effort: String,
+    pub mode: String,
+}
+
 struct Core {
     /// 两个组各是第几次接手
     serve: BTreeMap<Group, u64>,
@@ -175,8 +183,13 @@ struct Core {
     title: String,
     /// 在对话里换成的模型，和换的时候记录里写的模型：记录里的变了就照记录
     picked_model: Option<(String, Option<String>)>,
-    /// 在对话里换成的思考深度
-    picked_effort: Option<String>,
+    /// 在对话里换成的思考深度，和换的时候记录里写的
+    picked_effort: Option<(String, Option<String>)>,
+    /// 在对话里换成的权限模式（状态行上不写模式的程序），和换的时候记录里写的：记录里的变了就照记录
+    picked_mode: Option<(String, Option<String>)>,
+    /// 上面三样里有启动时选的、还没和记录对过：头一次读到记录时，把「换的时候记录里写的」记成那时的
+    /// （恢复的对话，记录里是上一轮的）
+    picked_at_launch: bool,
     /// kuaid 正在替人换选项（开着程序的面板）
     driving: bool,
     /// 替人换选项时程序再问了一句，还没答：换的哪个选项、换成什么
@@ -336,6 +349,8 @@ impl Talk {
                 title: String::new(),
                 picked_model: None,
                 picked_effort: None,
+                picked_mode: None,
+                picked_at_launch: false,
                 driving: false,
                 pending: None,
                 held: None,
@@ -662,6 +677,22 @@ impl Talk {
                 core.info = info;
             }
         }
+        if opening && std::mem::take(&mut core.picked_at_launch) {
+            let (model, effort, mode) = (
+                core.info.model.clone(),
+                core.info.effort.clone(),
+                core.info.mode.clone(),
+            );
+            if let Some(picked) = core.picked_model.as_mut() {
+                picked.1 = model;
+            }
+            if let Some(picked) = core.picked_effort.as_mut() {
+                picked.1 = effort;
+            }
+            if let Some(picked) = core.picked_mode.as_mut() {
+                picked.1 = mode;
+            }
+        }
         let mut events = Vec::new();
         for rec in records.items {
             let id = rec.item.id.clone();
@@ -946,6 +977,17 @@ impl Talk {
             core.picked_model = None;
         }
         let picked_model = core.picked_model.as_ref().map(|(model, _)| model.clone());
+        if (core.picked_mode.as_ref()).is_some_and(|(_, was)| *was != core.info.mode) {
+            core.picked_mode = None;
+        }
+        let picked_mode = core.picked_mode.as_ref().map(|(mode, _)| mode.clone());
+        if (core.picked_effort.as_ref()).is_some_and(|(_, was)| *was != core.info.effort) {
+            core.picked_effort = None;
+        }
+        let picked_effort = core
+            .picked_effort
+            .as_ref()
+            .map(|(effort, _)| effort.clone());
         // 拿着的第一句话交出去了、记录里有了用户的话：不用再垫着
         let said = || {
             (core.state.items.iter())
@@ -962,14 +1004,18 @@ impl Talk {
             cwd: (core.info.cwd.clone()).unwrap_or_else(|| core.state.info.cwd.clone()),
             model: listed_model(
                 &core.state.caps,
-                &(picked_model.or_else(|| core.info.model.clone())).unwrap_or_default(),
+                // 记录里还没有的（没答过话）照状态行上写的
+                &(picked_model.or_else(|| core.info.model.clone()))
+                    .or_else(|| shown.and_then(|status| status.model.clone()))
+                    .unwrap_or_default(),
             ),
             effort: (shown.and_then(|status| status.effort.clone()))
-                .or_else(|| core.picked_effort.clone())
+                .or(picked_effort)
                 .or_else(|| core.info.effort.clone())
                 .unwrap_or_default(),
             // 状态行上写的是现在的；看不到状态行时用记录里的
             mode: (shown.and_then(|status| status.mode.clone()))
+                .or(picked_mode)
                 .or_else(|| core.info.mode.clone())
                 .unwrap_or_default(),
             session: core.conversation.clone().unwrap_or_default(),
@@ -1006,6 +1052,19 @@ impl Talk {
             request,
             out: out.clone(),
         });
+    }
+
+    /// 「新建对话」启动时选的：记录里还没有（有的程序说了第一句话才建记录）时照它显示。
+    pub fn launched(&self, picks: Picks) {
+        let filled = |text: String| Some(text).filter(|text| !text.is_empty());
+        {
+            let mut core = self.core();
+            core.picked_model = filled(picks.model).map(|model| (model, None));
+            core.picked_effort = filled(picks.effort).map(|effort| (effort, None));
+            core.picked_mode = filled(picks.mode).map(|mode| (mode, None));
+            core.picked_at_launch = true;
+        }
+        self.sync();
     }
 
     /// kuaid 替人拿着「新建对话」写的第一句话：对话页当成排着的话显示。

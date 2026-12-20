@@ -1,0 +1,225 @@
+{
+  "about": "More reasoning… 里面：Max、Ultra，回车只管这一个会话",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 31,
+      "shown": false
+    },
+    "lines": [
+      {
+        "at": 65,
+        "text": ""
+      },
+      {
+        "at": 60,
+        "text": ""
+      },
+      {
+        "at": 65,
+        "text": ""
+      },
+      {
+        "at": 65,
+        "text": ""
+      },
+      {
+        "at": 65,
+        "text": ""
+      },
+      {
+        "at": 60,
+        "text": ""
+      },
+      {
+        "at": 65,
+        "text": ""
+      },
+      {
+        "at": 60,
+        "text": ""
+      },
+      {
+        "at": 65,
+        "text": ""
+      },
+      {
+        "at": 65,
+        "text": ""
+      },
+      {
+        "at": 65,
+        "text": ""
+      },
+      {
+        "at": 46,
+        "text": ""
+      },
+      {
+        "at": 65,
+        "text": ""
+      },
+      {
+        "at": 65,
+        "text": ""
+      },
+      {
+        "at": 65,
+        "text": ""
+      },
+      {
+        "at": 60,
+        "text": ""
+      },
+      {
+        "at": 65,
+        "text": ""
+      },
+      {
+        "at": 60,
+        "text": ""
+      },
+      {
+        "at": 65,
+        "text": ""
+      },
+      {
+        "at": 71,
+        "text": "  Advanced Reasoning"
+      },
+      {
+        "at": 71,
+        "text": "  ⚠ Consumes usage limits faster"
+      },
+      {
+        "at": 63,
+        "text": ""
+      },
+      {
+        "at": 71,
+        "text": ""
+      },
+      {
+        "at": 71,
+        "text": "› 1. Max    For difficult problems when quality matters more than speed · higher usage                                  ",
+        "wraps": true
+      },
+      {
+        "at": 71,
+        "faint": 110,
+        "text": "  2. Ultra  For demanding work using multiple agents · highest usage                                                    ",
+        "wraps": true
+      },
+      {
+        "at": 71,
+        "text": ""
+      },
+      {
+        "at": 71,
+        "faint": 99,
+        "text": "  enter session · esc back                                                                                              ",
+        "wraps": true
+      },
+      {
+        "at": 66,
+        "text": ""
+      },
+      {
+        "at": 71,
+        "text": ""
+      },
+      {
+        "at": 66,
+        "text": ""
+      },
+      {
+        "at": 66,
+        "text": ""
+      },
+      {
+        "at": 66,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 71,
+    "rows": 32,
+    "seq": 0,
+    "title": "codex"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "hint": "For difficult problems when quality matters more than speed · higher usage",
+          "id": "o1",
+          "kind": "other",
+          "label": "Max",
+          "selected": true
+        },
+        {
+          "hint": "For demanding work using multiple agents · highest usage",
+          "id": "o2",
+          "kind": "other",
+          "label": "Ultra"
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "detail": "⚠ Consumes usage limits faster",
+      "kind": "menu",
+      "mark": "d94b33bd5afa3014",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "note": "no",
+      "state": "present",
+      "title": "Advanced Reasoning"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        18
+      ]
+    ],
+    "panel": {
+      "apply": "enter",
+      "id": "effort",
+      "next": "down",
+      "options": [
+        {
+          "id": "max",
+          "label": "Max",
+          "pointed": true
+        },
+        {
+          "id": "ultra",
+          "label": "Ultra"
+        }
+      ],
+      "prev": "up"
+    },
+    "screen": "ask",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

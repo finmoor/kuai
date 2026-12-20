@@ -36,4 +36,6 @@ features = [
   # 由人选；换思考深度时模型那一层照指着的（现在用的）走过去
   { id = "option:model", by = "default", open = "/model" },
   { id = "option:effort", by = "default", open = "/model", via = ["model"] },
+  # 权限模式：`/permissions` 开出来一层，回车只管这一个会话；选完全访问时程序再问一句，由人回答
+  { id = "option:mode", by = "default", open = "/permissions" },
 ]

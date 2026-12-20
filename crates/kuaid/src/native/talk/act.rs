@@ -30,6 +30,8 @@ const CLEAR_PRESSES: usize = 120;
 const CYCLE: usize = 8;
 /// 面板里最多挪几次（列表长了要滚）
 const WALK: usize = 64;
+/// 面板最多几层（出错时一层按一次 Esc）
+const LAYERS: usize = 6;
 
 impl Core {
     /// 手上的判断还成立的话给它：从它依据的那一屏到现在，它依据的行没变过。
@@ -250,9 +252,11 @@ impl Talk {
         if !current || asked.state != Presence::Present || !asked.complete {
             bail!(tr("该提问已结束"));
         }
-        if !asked.choices.iter().any(|one| one.id == choice) {
+        let Some(chosen) = asked.choices.iter().find(|one| one.id == choice) else {
             bail!(tr("未找到该选项"));
-        }
+        };
+        // 选的是不换（取消、拒绝）
+        let declined = matches!(chosen.kind.as_str(), "cancel" | "deny");
         // 这一句是替人换选项时程序再问的：答完由 kuaid 收尾，中间的画面不给人看
         let mine = {
             let mut core = self.core();
@@ -261,7 +265,7 @@ impl Talk {
             mine
         };
         let done = (self.choose(&session, &plugin, &view, choice))
-            .and_then(|after| self.settle(&session, &plugin, mine, &after));
+            .and_then(|after| self.settle(&session, &plugin, mine, declined, &after));
         self.shown();
         done?;
         self.nudge();
@@ -297,12 +301,13 @@ impl Talk {
     }
 
     /// 答完替人换选项时程序再问的那一句（`mine` 是当时换的哪个选项、换成什么）：回到了那个面板是
-    /// 没换成，把面板也关掉；回到输入框是换成了。
+    /// 没换成，把面板也关掉；回到输入框、选的又不是取消（`declined`），是换成了。
     fn settle(
         &self,
         session: &Arc<Session>,
         plugin: &Arc<Running>,
         mine: Option<(String, String)>,
+        declined: bool,
         after: &View,
     ) -> Result<()> {
         let Some((id, value)) = mine else {
@@ -311,7 +316,7 @@ impl Talk {
         if after.panel.as_ref().is_some_and(|panel| panel.id == id) {
             session.keys(&["esc".to_string()])?;
             self.judge(session, plugin, SHOWN, |view| view.panel.is_none());
-        } else if after.screen == ScreenKind::Input {
+        } else if after.screen == ScreenKind::Input && !declined {
             self.picked(&id, &value);
         }
         Ok(())
@@ -409,15 +414,20 @@ impl Talk {
         let shown =
             |view: &View| -> Option<Panel> { view.panel.clone().filter(|panel| panel.id == id) };
         let pointed = |panel: &Panel| panel.options.iter().find(|one| one.pointed).cloned();
-        // 面板开着就出错的：关掉再报（面板可能有几层，一层按一次）
+        // 面板开着就出错的：关掉再报（面板可能有几层，一层按一次，按到没有面板为止）
         let close = |err: anyhow::Error| {
-            for _ in 0..=feature.via.len() {
+            let mut last =
+                (self.judge(session, plugin, JUDGE, |_| true)).and_then(|view| view.panel);
+            for _ in 0..LAYERS {
                 if session.keys(&["esc".to_string()]).is_err() {
                     break;
                 }
-                let closed = self.judge(session, plugin, SHOWN, |view| view.panel.is_none());
-                if closed.is_some() {
-                    break;
+                let after = self.judge(session, plugin, SHOWN, |view| view.panel != last);
+                match after.map(|view| view.panel) {
+                    // 回到了上一层
+                    Some(Some(panel)) => last = Some(panel),
+                    // 没有面板了；按了没变的不再按
+                    Some(None) | None => break,
                 }
             }
             err
@@ -453,6 +463,19 @@ impl Talk {
                 self.nudge();
                 return Ok(());
             }
+            // 这一层没有、指着的是进下一层的那一项（更多的值在里面）：进去接着找
+            let here = panel.options.iter().any(|one| fits(one, value));
+            if at.more && !here {
+                session.keys(std::slice::from_ref(&panel.apply))?;
+                let inner = self.judge(session, plugin, SHOWN, |view| {
+                    shown(view).is_some_and(|next| next.options != panel.options)
+                });
+                panel = inner
+                    .and_then(|view| shown(&view))
+                    .ok_or_else(|| close(unable()))?;
+                seen.clear();
+                continue;
+            }
             if seen.contains(&at.id) {
                 break;
             }
@@ -480,11 +503,14 @@ impl Talk {
         Err(close(anyhow!(tr("未找到该选项"))))
     }
 
-    /// `chat.set` 的权限模式：按轮换的键，按到状态行上是 `mode` 为止；转了一圈没有的不再按。
+    /// `chat.set` 的权限模式。程序给了轮换的键的：按到状态行上是 `mode` 为止，转了一圈没有的不再按；
+    /// 开面板选的照 [`Self::set_option`]。
     pub fn set_mode(&self, mode: &str) -> Result<()> {
         let feature = self.default_act("option:mode")?;
         let unable = || anyhow!(tr("无法切换到该权限模式，请切换到终端"));
-        let key = feature.cycle.clone().ok_or_else(unable)?;
+        let Some(key) = feature.cycle.clone() else {
+            return self.set_option("mode", mode);
+        };
         let (session, plugin) = self.hands()?;
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
         let mut view = (self.judge(&session, &plugin, JUDGE, |_| true))
@@ -514,7 +540,10 @@ impl Talk {
             let mut core = self.core();
             match id {
                 "model" => core.picked_model = Some((value.to_string(), core.info.model.clone())),
-                "effort" => core.picked_effort = Some(value.to_string()),
+                "effort" => {
+                    core.picked_effort = Some((value.to_string(), core.info.effort.clone()))
+                }
+                "mode" => core.picked_mode = Some((value.to_string(), core.info.mode.clone())),
                 _ => {}
             }
         }

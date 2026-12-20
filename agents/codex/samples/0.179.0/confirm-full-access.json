@@ -1,0 +1,208 @@
+{
+  "about": "选完全访问时的确认：盖在屏幕中间，左右两边露着底下的输入框",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 31,
+      "shown": false
+    },
+    "lines": [
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "faint": 11,
+        "text": "  >_ OpenAI Codex (v0.179.0)"
+      },
+      {
+        "at": 1,
+        "faint": 105,
+        "text": "     ~\\AppData\\Local\\Temp\\sample\\aaaaaaaaaaaaaaaa\\bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\\workfolder\\cx\\proj"
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 2,
+        "text": "  Tip: Use the desktop app. Install it from https://chatgpt.com/codex?app-landing-page=true and run codex app."
+      },
+      {
+        "at": 2,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": "• Permission selection requested: Read Only"
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": "────────────────────────  Enable full access?                                                   ────────────────────────",
+        "wraps": true
+      },
+      {
+        "at": 11,
+        "text": "› Ask Codex to do anythi  When Codex runs with full access, it can edit any file on your                                ",
+        "wraps": true
+      },
+      {
+        "at": 11,
+        "text": "────────────────────────  computer and run commands with network, without your approval.        ────────────────────────",
+        "wraps": true
+      },
+      {
+        "at": 11,
+        "text": "  GPT-6.2-Sol low · ~\\Ap  Exercise caution when enabling full access. This significantly        bbbbb\\workfolder\\cx\\proj",
+        "wraps": true
+      },
+      {
+        "at": 11,
+        "text": "                          increases the risk of data loss, leaks, or unexpected behavior.                               ",
+        "wraps": true
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": "                        › 1. Yes, continue anyway  Apply full access for this session                                   ",
+        "wraps": true
+      },
+      {
+        "at": 11,
+        "faint": 85,
+        "text": "                          2. Cancel                Go back without enabling full access                                 ",
+        "wraps": true
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "faint": 5,
+        "text": "                          enter select · esc back"
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 11,
+    "rows": 32,
+    "seq": 0,
+    "title": "codex"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "hint": "Apply full access for this session",
+          "id": "o1",
+          "kind": "other",
+          "label": "Yes, continue anyway",
+          "selected": true
+        },
+        {
+          "hint": "Go back without enabling full access",
+          "id": "cancel",
+          "kind": "cancel",
+          "label": "Cancel"
+        }
+      ],
+      "complete": true,
+      "detail": "When Codex runs with full access, it can edit any file on your\ncomputer and run commands with network, without your approval.\nExercise caution when enabling full access. This significantly\nincreases the risk of data loss, leaks, or unexpected behavior.",
+      "kind": "menu",
+      "mark": "5513ef05e343d166",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "note": "no",
+      "state": "present",
+      "title": "Enable full access?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        14
+      ]
+    ],
+    "screen": "ask",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

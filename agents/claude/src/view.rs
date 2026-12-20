@@ -349,6 +349,7 @@ fn panel(rows: &[Row], end: usize) -> Option<(usize, Panel)> {
                         id: (label.split_whitespace().next().unwrap_or_default()).to_lowercase(),
                         label,
                         pointed: option.pointed,
+                        more: false,
                     }
                 })
                 .collect();
@@ -406,6 +407,7 @@ fn slider(rows: &[Row]) -> Option<Vec<PanelOption>> {
                 id: label.to_lowercase(),
                 label,
                 pointed: index == near,
+                more: false,
             })
             .collect(),
     )

@@ -31,6 +31,7 @@ use fr_plugin::proto::{
 
 pub use plugins::serve;
 use plugins::{BEAT, Plugins};
+pub use talk::Picks;
 use talk::Talk;
 
 use crate::out::Outbox;
@@ -64,6 +65,8 @@ struct Pending {
     program: Program,
     /// kuaid 替人拿着的第一句话（见 [`Talk::hold`]）
     first: Option<String>,
+    /// 启动时选的模型、思考深度、权限模式（见 [`Talk::launched`]）
+    picks: talk::Picks,
     watchers: Vec<(u64, u64, Outbox)>,
 }
 
@@ -219,10 +222,11 @@ impl Native {
 
     /// 终端 `term` 是「新建对话」开的、正要起 `program`：认出来以前会话列表里先报「正在启动」。`first`：
     /// kuaid 替人拿着的第一句话（等程序停在输入框上再交，交完调 [`Self::held_done`]）。
-    pub fn expect(&self, term: &str, program: Program, first: Option<String>) {
+    pub fn expect(&self, term: &str, program: Program, first: Option<String>, picks: talk::Picks) {
         let entry = Pending {
             program,
             first,
+            picks,
             watchers: Vec::new(),
         };
         let mut pending = self.0.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -631,11 +635,17 @@ fn scan(inner: &Arc<Inner>, terms: &Registry) {
             *run
         };
         let talk = Talk::new(&session, program, pid, argv, run, inner.plugins.clone());
-        // 「新建对话」开的：替人拿着的第一句话接着报
-        let first = {
+        // 「新建对话」开的：启动时选的先照着显示，替人拿着的第一句话接着报
+        let (first, picks) = {
             let pending = inner.pending.lock().unwrap_or_else(|e| e.into_inner());
-            pending.get(&term).and_then(|entry| entry.first.clone())
+            match pending.get(&term) {
+                Some(entry) => (entry.first.clone(), Some(entry.picks.clone())),
+                None => (None, None),
+            }
         };
+        if let Some(picks) = picks {
+            talk.launched(picks);
+        }
         if let Some(first) = first {
             talk.hold(first);
         }

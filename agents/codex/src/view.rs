@@ -6,8 +6,9 @@
 //!   下面一行是 `  <模型> <思考深度> · <目录>`（刚起来的头几秒没有），再一行是快捷键提示。
 //! - **在干活**：输入框顶上的线上面有一行 `• Working (12s • esc to interrupt)`；正往外写回答时没有
 //!   这一行，最底下的提示行写着 `esc to interrupt`。
-//! - **要人选的**（批准命令、信任目录、选模型）：输入框整个换成一块：标题、说明，一列编号的选项
-//!   （`›` 指着一个，有的后面括号里写着快捷键，长的会折到下一行），最后一行是按键的提示。
+//! - **要人选的**（批准命令、信任目录、选模型、选权限）：输入框整个换成一块：标题、说明，一列编号的
+//!   选项（`›` 指着一个，有的后面括号里写着快捷键，长的会折到下一行），最后一行是按键的提示。
+//! - **盖在中间的一块**（开完全访问前的确认）：样子同上，但画在屏幕中间，左右两边露着底下的输入框。
 //!
 //! 屏幕会被抓到画了一半的样子（线没画满）：线不满宽就当没有，等下一帧。
 
@@ -76,7 +77,8 @@ pub fn view(screen: &Screen) -> View {
         view.status = status(foot);
         return view;
     }
-    if let Some(found) = choice_block(rows, end, screen.cols) {
+    let found = choice_block(rows, end, screen.cols).or_else(|| overlay(rows, end, screen.cols));
+    if let Some(found) = found {
         view.screen = ScreenKind::Ask;
         view.busy = Tri::No;
         above(&mut view, found.top);
@@ -335,6 +337,36 @@ fn choice_block(rows: &[Line], end: usize, cols: u16) -> Option<Block> {
     })
 }
 
+/// 盖在屏幕中间的一块：提示行缩进着，左右两边是底下露出来的字。照它的左边（提示行往左两格）和对称
+/// 的右边切出来，再当平常的一块认。
+fn overlay(rows: &[Line], end: usize, cols: u16) -> Option<Block> {
+    let hint = &rows[end - 1].text;
+    let indent = hint.chars().take_while(|c| *c == ' ').count();
+    let left = indent.checked_sub(2).filter(|left| *left >= 2)?;
+    let width = (cols as usize)
+        .checked_sub(left * 2)
+        .filter(|width| *width >= 20)?;
+    let from = end.saturating_sub(BLOCK_ROWS);
+    let cut: Vec<Line> = (rows[from..end].iter())
+        .map(|row| {
+            let text: String = row.text.chars().skip(left).take(width).collect();
+            let text = text.trim_end();
+            // 这一块里的字都缩进两格（选项的 `›` 顶着左边）；顶着左边写别的是底下露出来的，到此为止
+            let inside = text.is_empty() || text.starts_with("  ") || text.starts_with("› ");
+            Line {
+                text: match inside {
+                    true => text.to_string(),
+                    false => "•".into(),
+                },
+                ..Line::default()
+            }
+        })
+        .collect();
+    let mut block = choice_block(&cut, cut.len(), width as u16)?;
+    block.top += from;
+    Some(block)
+}
+
 /// 选项末尾括号里的快捷键：`Yes, proceed (y)` → (`Yes, proceed`, `y`)。
 fn hotkey(label: &str) -> Option<(String, String)> {
     let (head, tail) = label.trim_end().rsplit_once(" (")?;
@@ -352,11 +384,13 @@ fn ask(block: &Block) -> AskView {
             true if lower.starts_with("yes") && lower.contains("don't ask again") => "always",
             true if lower.starts_with("yes") => "allow",
             true if lower.starts_with("no") => "deny",
+            false if lower == "cancel" => "cancel",
             _ => "other",
         };
         let same = choices.iter().filter(|one| one.kind == kind).count();
         choices.push(AskChoice {
             id: match (approve, same) {
+                (false, _) if kind == "cancel" => "cancel".to_string(),
                 (false, _) => format!("o{}", at + 1),
                 (true, 0) => kind.to_string(),
                 (true, more) => format!("{kind}{}", more + 1),
@@ -370,7 +404,8 @@ fn ask(block: &Block) -> AskView {
         });
     }
     // 提示行写着 Esc 能退、选项里又没有按 Esc 的那一项：多一个「取消」
-    let escapes = block.hint.contains("esc") && !choices.iter().any(|one| one.key == "esc");
+    let escapes = block.hint.contains("esc")
+        && !(choices.iter()).any(|one| one.key == "esc" || one.kind == "cancel");
     if escapes {
         choices.push(AskChoice {
             id: "cancel".into(),
@@ -401,20 +436,24 @@ fn ask(block: &Block) -> AskView {
             prev: "up".into(),
             next: "down".into(),
             // 有「只管这一个会话」的键就用它：回车这时是存成以后的默认
-            confirm: session_key(&block.hint).unwrap_or_else(|| "enter".into()),
+            confirm: hint_key(&block.hint, "session").unwrap_or_else(|| "enter".into()),
         }),
         ..AskView::default()
     }
 }
 
-/// `/model` 开出来的两层：先选模型，再选思考深度。kuaid 替人换选项时照它挪，按「只管这一个会话」的键。
+/// `/model` 开出来的两层（先选模型，再选思考深度）、`/permissions` 开出来的一层。kuaid 替人换选项时
+/// 照它挪，按「只管这一个会话」的键。
 fn panel(block: &Block) -> Option<Panel> {
     let id = match block.title.as_str() {
         "Select Model and Effort" => "model",
+        "Update Model Permissions" => "mode",
         title if title.starts_with("Select Reasoning Level") => "effort",
+        // 思考深度那一层的 `More reasoning…` 里面：max、ultra
+        "Advanced Reasoning" => "effort",
         _ => return None,
     };
-    let options = (block.choices.iter())
+    let options: Vec<PanelOption> = (block.choices.iter())
         .map(|choice| {
             // 名字后面括号里的记号（当前的、默认的）不算名字
             let name = (choice.label.split(" (").next().unwrap_or_default()).trim();
@@ -422,13 +461,20 @@ fn panel(block: &Block) -> Option<Panel> {
             PanelOption {
                 id: match (id, lower.as_str()) {
                     ("effort", "extra high") => "xhigh".into(),
+                    // 统一的几种权限模式
+                    ("mode", "read only") => "supervised".into(),
+                    ("mode", "ask for approval") => "edits".into(),
+                    ("mode", "approve for me") => "auto".into(),
+                    ("mode", "full access") => "full".into(),
                     _ => lower.replace(' ', "-"),
                 },
                 label: name.to_string(),
                 pointed: choice.pointed,
+                more: id == "effort" && name.ends_with('…'),
             }
         })
         .collect();
+    let deeper = options.iter().any(|one| one.pointed && one.more);
     Some(Panel {
         id: id.into(),
         options,
@@ -437,18 +483,22 @@ fn panel(block: &Block) -> Option<Panel> {
         apply: match id {
             // 选模型这一层回车只是进下一层
             "model" => "enter".into(),
+            // 选了只在这个会话里生效（0.179 上核对过不写配置）
+            "mode" => hint_key(&block.hint, "select")?,
+            // 指着的是进下一层的那一项
+            _ if deeper => hint_key(&block.hint, "select")?,
             // 提示行上没有「只管这一个会话」的键：不替人按（回车可能是存成以后的默认）
-            _ => session_key(&block.hint)?,
+            _ => hint_key(&block.hint, "session")?,
         },
     })
 }
 
-/// 提示行上「只管这一个会话」按的键：`enter default · s session · esc back` 是 `s`，`enter session ·
-/// esc back` 是回车。哪种看程序当时给的，没有就是 None。
-fn session_key(hint: &str) -> Option<String> {
+/// 提示行上写着做 `what` 的键。「只管这一个会话」（`session`）：`enter default · s session · esc back`
+/// 是 `s`，`enter session · esc back` 是回车。哪种看程序当时给的，没有就是 None。
+fn hint_key(hint: &str, what: &str) -> Option<String> {
     hint.split('·').find_map(|part| {
-        let (key, what) = part.trim().split_once(' ')?;
-        (what.trim() == "session").then(|| key.to_string())
+        let (key, does) = part.trim().split_once(' ')?;
+        (does.trim() == what).then(|| key.to_string())
     })
 }
 
