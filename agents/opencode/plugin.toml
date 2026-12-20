@@ -17,6 +17,8 @@ features = [
   # 会话号写在启动的命令里，不用另找线索
   { id = "locate.quick", by = "none" },
   { id = "records" },
+  # 能选的模型、思考深度、命令问服务
+  { id = "caps" },
   { id = "sessions.list" },
   # 对话存在它的库里，没有现成的文件：导出一份给接手的那家读
   { id = "handoff.path" },

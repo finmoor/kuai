@@ -288,6 +288,12 @@ pub struct HandoffPath {
     pub conversation: Option<String>,
 }
 
+/// `caps`：这家程序能选什么（模型、思考深度、权限模式、命令）。回的是上层的 [`fr_core::agent::Caps`]。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CapsQuery {
+    pub ctx: Ctx,
+}
+
 /// `records.image`：取记录里的一张图。`id` 是读记录时插件给那张图编的。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ImageAsk {
