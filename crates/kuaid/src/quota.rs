@@ -76,6 +76,28 @@ impl Login {
 /// 读到的一次。
 pub(crate) type Read = fr_plugin::proto::QuotaRead;
 
+/// 这个登录存着的额度，换成对话里的各项用量（输入框上方的提示看它）。没读过的是空的；已经过了重置
+/// 时刻的不算（存着的是重置前的）。只看存着的，不去读。
+pub(crate) fn limits(login: &Login) -> Vec<fr_core::agent::Limit> {
+    let now = now();
+    let cache = lock(cache());
+    let Some((_, read)) = cache.get(login).and_then(|entry| entry.read.as_ref()) else {
+        return Vec::new();
+    };
+    (read.windows.iter())
+        .filter(|window| window.resets.is_none_or(|at| at > now))
+        .map(|window| fr_core::agent::Limit {
+            name: match window.scope.is_empty() {
+                true => window.span.clone(),
+                false => format!("{}_{}", window.span, window.scope),
+            },
+            label: String::new(),
+            used: window.used,
+            resets: window.resets,
+        })
+        .collect()
+}
+
 #[derive(Debug, Default)]
 struct Entry {
     /// 读到的和什么时候读到的（秒）

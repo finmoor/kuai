@@ -74,9 +74,9 @@ impl ChatView {
         }
     }
 
-    /// 程序的名字（Claude、Codex、OpenCode；别的 ACP 程序照它自己报的）。
+    /// 程序的名字（Claude、Codex、OpenCode）。
     pub(super) fn agent_name(&self) -> &str {
-        self.state.info.label()
+        self.state.info.agent.label()
     }
 
     /// 列表里的第 `ix` 行。
@@ -103,7 +103,6 @@ impl ChatView {
             ListRow::Queued(at) => self.render_queued(at, cx),
             ListRow::Pending => self.render_pending(cx),
             ListRow::Working => self.render_working(cx),
-            ListRow::Resume => self.render_resume(cx),
             ListRow::Banner(banner) => self.render_banner(banner, cx),
         };
         let body = match row {
@@ -117,35 +116,13 @@ impl ChatView {
                 .child(body),
             _ => div().pt(px(top)).child(body),
         };
-        // 转交时从原会话搬过来的：淡着画
-        let carried = self.row_carried(row);
         div()
             .w_full()
             .flex()
             .justify_center()
             .px(px(24.))
-            .when(carried, |row| row.opacity(0.6))
             .child(div().w_full().max_w(px(COLUMN)).child(body))
             .into_any_element()
-    }
-
-    /// 这一行是转交时从原会话搬过来的（[`fr_core::agent::Item::carried`]）。
-    fn row_carried(&self, row: ListRow) -> bool {
-        let items = &self.state.items;
-        let item = |at: &usize| items.get(*at).is_some_and(|item| item.carried());
-        let turn = |t: usize| {
-            (self.layout.turns.get(t))
-                .and_then(|turn| turn.first())
-                .is_some_and(|at| item(&at))
-        };
-        match row {
-            ListRow::Plain(at) | ListRow::User(at) | ListRow::Answer(at) => item(&at),
-            ListRow::Step(at, _) => (self.layout.steps.get(at))
-                .and_then(|step| step.items().first())
-                .is_some_and(item),
-            ListRow::Fold(t) | ListRow::Copy(t) | ListRow::Changes(t) => turn(t),
-            _ => false,
-        }
     }
 
     /// 第 `ix` 行上面空多少：一轮和一轮之间宽，一轮里面的过程紧。
@@ -180,7 +157,7 @@ impl ChatView {
             ListRow::Run(_) | ListRow::Copy(_) => 2.,
             ListRow::Changes(_) => 6.,
             ListRow::Queued(_) | ListRow::Pending => 16.,
-            ListRow::Working | ListRow::Resume => 10.,
+            ListRow::Working => 10.,
         };
         // 紧挨着用户的话的，和气泡隔开一点
         match before {
@@ -417,7 +394,7 @@ impl ChatView {
                 limit,
                 resets,
                 ..
-            } => self.render_limit(at, &limit, resets, cx),
+            } => self.render_limit(&limit, resets, cx),
             Body::Error { text, .. } => {
                 // 先写原因，原话在下面一行；能处理的给按钮
                 let body = self.state.items[at].body.clone();
@@ -1236,20 +1213,9 @@ impl ChatView {
         }
         let info = self.state.info.clone();
         let now = self.host_now();
-        if info.stopping.is_some() {
-            return h_flex()
-                .gap(px(9.))
-                .min_h(px(26.))
-                .text_size(fonts::chat_px(14.))
-                .text_color(muted)
-                .child(Busy::new().xsmall().color(muted))
-                .child(tr("正在停止…"))
-                .into_any_element();
-        }
         if let Some(ask) = self.current_ask() {
             let (icon, text) = match &ask.kind {
-                fr_core::agent::AskKind::Question { .. }
-                | fr_core::agent::AskKind::Compact { .. } => {
+                fr_core::agent::AskKind::Question { .. } => {
                     (IconName::MessageSquare, tr("等待回答").to_string())
                 }
                 fr_core::agent::AskKind::Plan { .. } => {
@@ -1273,12 +1239,11 @@ impl ChatView {
                 .into_any_element();
         }
         let starting = self.state.info.status == fr_core::agent::Status::Starting;
-        let text = match (&info.compacting, &info.retry) {
-            (Some(at), _) => tf!(
+        let text = match &info.compacting {
+            Some(at) => tf!(
                 "正在压缩对话 · {n} 秒",
                 n = (now.saturating_sub(*at) / 1000).to_string()
             ),
-            (None, Some(retry)) => model::retry_line(retry, now),
             _ if starting => tf!("正在启动 {name}…", name = self.agent_name()),
             _ => tf!("正在处理 · {n} 秒", n = self.turn_secs().to_string()),
         };
@@ -1304,21 +1269,15 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// 用量到上限的那一条：哪一项、什么时候自动继续（后面「取消」）或重置。
+    /// 用量到上限的那一条：哪一项、什么时候重置。
     fn render_limit(
         &mut self,
-        at: usize,
         limit: &str,
         resets: Option<u64>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (warning, fg) = (theme.warning, theme.foreground);
-        let resume = match self.resume_item() == Some(at) && !self.archived {
-            true => self.state.info.resume,
-            false => None,
-        };
-        let line = model::limit_line(limit, resets, resume, super::auto_resume(), |secs| {
+        let warning = cx.theme().warning;
+        let line = model::limit_line(limit, resets, |secs| {
             resume_time(secs, chrono::Local::now())
         });
         h_flex()
@@ -1332,46 +1291,6 @@ impl ChatView {
                     .child(Icon::new(IconName::Clock).size(px(14.))),
             )
             .child(div().min_w_0().child(line))
-            .when(resume.is_some(), |el| {
-                el.child(
-                    div()
-                        .id("chat-limit-cancel")
-                        .flex_none()
-                        .text_color(fg)
-                        .cursor_pointer()
-                        .hover(|s| s.underline())
-                        .child(tr("取消"))
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_resume(cx))),
-                )
-            })
-            .into_any_element()
-    }
-
-    /// 用量到上限停下的：什么时候自动继续，后面「取消」。
-    fn render_resume(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, fg) = (theme.muted_foreground, theme.foreground);
-        let Some(at) = self.state.info.resume else {
-            return div().into_any_element();
-        };
-        let time = resume_time(at, chrono::Local::now());
-        h_flex()
-            .gap(px(9.))
-            .min_h(px(26.))
-            .text_size(fonts::chat_px(14.))
-            .text_color(muted)
-            .child(Icon::new(IconName::Clock).size(px(15.)))
-            .child(tf!("{time} 自动继续", time))
-            .child(
-                div()
-                    .id("chat-resume-cancel")
-                    .ml(px(4.))
-                    .text_color(fg)
-                    .cursor_pointer()
-                    .hover(|s| s.underline())
-                    .child(tr("取消"))
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_resume(cx))),
-            )
             .into_any_element()
     }
 

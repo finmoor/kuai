@@ -246,13 +246,11 @@ impl Row {
         self.wants_look() && !self.needs()
     }
 
-    /// 对话出了要人处理的事：停止未生效、未响应，出错停下了还没看（「出错」）。
+    /// 对话出了要人处理的事：出错停下了还没看（「出错」）。
     pub fn trouble(&self) -> Option<&'static str> {
         let failed = (self.talk.as_ref())
             .is_some_and(|brief| brief.status == fr_core::agent::Status::Failed);
-        fr_core::session_state::trouble(self.talk.as_ref()).or_else(|| {
-            (failed && self.state == TermState::Waiting).then(|| fr_core::i18n::tr("出错"))
-        })
+        (failed && self.state == TermState::Waiting).then(|| fr_core::i18n::tr("出错"))
     }
 
     /// 整行淡一档：休眠了、没在恢复。待查看的照常显示，看过再淡
@@ -290,13 +288,10 @@ pub(crate) fn state_words(row: &Row) -> String {
         wants_look: row.wants_look(),
         state: row.state,
         quiet_for: row.quiet_for(),
-        handed: row.talk.as_ref().is_some_and(|talk| talk.handed),
-        trouble: fr_core::session_state::trouble(row.talk.as_ref()),
     })
 }
 
-/// 要人处理的在等什么（[`Row::needs`]）：未响应、停止未生效、出错，等待回答（提问、问要不要压缩对话），
-/// 等待确认。
+/// 要人处理的在等什么（[`Row::needs`]）：出错，等待回答（提问），等待确认。
 pub fn need_words(row: &Row) -> &'static str {
     use fr_core::agent::AskKind;
     if let Some(trouble) = row.trouble() {
@@ -304,12 +299,7 @@ pub fn need_words(row: &Row) -> &'static str {
     }
     let answer = (row.talk.as_ref())
         .and_then(|talk| talk.ask.as_ref())
-        .is_some_and(|asked| {
-            matches!(
-                asked.ask.kind,
-                AskKind::Question { .. } | AskKind::Compact { .. }
-            )
-        });
+        .is_some_and(|asked| matches!(asked.ask.kind, AskKind::Question { .. }));
     match answer {
         true => fr_core::i18n::tr("等待回答"),
         false => fr_core::i18n::tr("等待确认"),

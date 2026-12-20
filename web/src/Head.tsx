@@ -4,7 +4,6 @@ import { repo_chip } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { call, can, core, go, groupOf, keyed, link, type SessionGroup, type SessionRow } from "./state";
-import { stampCall } from "./chatPrefs";
 import { SessionDetailsButton } from "./SessionDetails";
 import { rowMenu } from "./sessionMenu";
 import { ProgramIcon, weeklyUsed } from "./Shell";
@@ -125,7 +124,7 @@ async function handOff(session: string, preset: string): Promise<void> {
   }
   const picks = saved.chatPicks?.[preset] ?? {};
   try {
-    const plan = stampCall(JSON.parse(host.handoff(session, preset, JSON.stringify({ ...picks }), "[]")) as { method: string; params: object });
+    const plan = JSON.parse(host.handoff(session, preset, JSON.stringify({ ...picks }), "[]")) as { method: string; params: object };
     const got = await call<{ id?: string; term?: string }>(plan.method, plan.params);
     const opened = got.id ?? got.term ?? "";
     if (opened) go(`/s/${encodeURIComponent(opened)}`);

@@ -98,7 +98,7 @@ pub struct SideLook {
     /// 状态圆点（图标空的时候画）：`run` 实心主色，`quiet` 实心灰，`idle` 空心，`unknown` 淡空心
     pub dot: String,
     /// 行尾：`offline`、`exited`、`proxy`（等待代理）、`trouble`、`ask`、`question`、`unread`、`running`、
-    /// `waking`、`handed`，别的是 `ago`
+    /// `waking`，别的是 `ago`
     pub badge: String,
     /// 行尾的字
     pub text: String,
@@ -731,7 +731,6 @@ impl Board {
             _ => None,
         };
         let wants_look = state == TermState::Waiting;
-        let handed = talk_of(info).is_some_and(|brief| brief.handed);
         let look = Look {
             online,
             alive: info.alive,
@@ -739,8 +738,6 @@ impl Board {
             wants_look,
             state,
             quiet_for,
-            handed,
-            trouble: session_state::trouble(talk_of(info)),
         };
         // 在等什么：等确认、等回答、出错的写这个（「等待确认 · 运行 npm test」只写前半句）
         let why = (wants_look && info.alive).then(|| why_of(info, kind));
@@ -768,7 +765,7 @@ impl Board {
             }
             (RowState::Unread, _, Some(ago)) => ago,
             (RowState::Unread, ..) => tr("有新回复").to_string(),
-            (RowState::Quiet | RowState::Idle, _, Some(ago)) if !handed => ago,
+            (RowState::Quiet | RowState::Idle, _, Some(ago)) => ago,
             _ => session_state::words(&look),
         };
         SessionRow {
@@ -794,8 +791,7 @@ impl Board {
         let wants_look = online && (look.state == TermState::Waiting || away);
         let agent = talk_of(info);
         let failed = agent.is_some_and(|brief| brief.status == Status::Failed);
-        let trouble = session_state::trouble(agent)
-            .or_else(|| (failed && look.state == TermState::Waiting).then(|| tr("出错")));
+        let trouble = (failed && look.state == TermState::Waiting).then(|| tr("出错"));
         let asking = agent.is_some_and(|brief| brief.status == Status::Waiting)
             || info.hook == Some(fr_core::protocol::HookState::Asking);
         let needs = online && alive && (asking || trouble.is_some());
@@ -857,13 +853,8 @@ impl Board {
                 .map_or((now_ms / 1000).saturating_sub(info.age), |ms| ms / 1000);
             fr_core::task_text::ago(at, now_ms / 1000)
         };
-        let answer = (agent.and_then(|brief| brief.ask.as_ref())).is_some_and(|asked| {
-            matches!(
-                asked.ask.kind,
-                AskKind::Question { .. } | AskKind::Compact { .. }
-            )
-        });
-        let handed = agent.is_some_and(|brief| brief.handed);
+        let answer = (agent.and_then(|brief| brief.ask.as_ref()))
+            .is_some_and(|asked| matches!(asked.ask.kind, AskKind::Question { .. }));
         let (badge, text): (&str, String) = match () {
             _ if !online => ("offline", tr("未连接").to_string()),
             _ if !alive => ("exited", tr("已退出").to_string()),
@@ -876,7 +867,6 @@ impl Board {
             _ if slept.as_ref().is_some_and(|slept| slept.waking) => {
                 ("waking", tr("正在恢复").to_string())
             }
-            _ if handed => ("handed", tr("已转交").to_string()),
             _ => ("ago", ago.clone()),
         };
         let last = match (online, info.last.trim()) {
@@ -1164,7 +1154,6 @@ fn why_of(info: &TermInfo, kind: Kind) -> (WaitWhy, String, Option<AskView>) {
                 let (why, text) = match &asked.ask.kind {
                     AskKind::Question { .. } => (WaitWhy::Question, tr("等待回答").to_string()),
                     AskKind::Plan { .. } => (WaitWhy::Ask, tr("等待确认计划").to_string()),
-                    AskKind::Compact { .. } => (WaitWhy::Question, tr("压缩对话？").to_string()),
                     _ => (
                         WaitWhy::Ask,
                         match ctx.ask_doing(&asked.ask) {
@@ -1173,11 +1162,9 @@ fn why_of(info: &TermInfo, kind: Kind) -> (WaitWhy, String, Option<AskView>) {
                         },
                     ),
                 };
-                let ask = crate::chat::ask_view(&ctx, brief.label(), &asked.ask);
+                let ask = crate::chat::ask_view(&ctx, brief.agent.label(), &asked.ask);
                 (why, text, Some(ask))
             }
-            _ if brief.stuck => say(WaitWhy::Failed, "停止未生效"),
-            _ if brief.silent => say(WaitWhy::Failed, "未响应"),
             (Status::Waiting, None) => say(WaitWhy::Ask, "等待确认"),
             (Status::Failed, _) => say(WaitWhy::Failed, "出错"),
             _ => say(WaitWhy::Done, "有新回复"),

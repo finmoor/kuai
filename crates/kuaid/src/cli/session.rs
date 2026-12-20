@@ -1119,7 +1119,7 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
             if !ids.is_empty() && !ids.contains(&mode.id()) {
                 return Err(out::usage(tf!(
                     "{program} 不支持权限模式 {mode}，可用：{modes}",
-                    program = agent.label(""),
+                    program = agent.label(),
                     mode = mode.id(),
                     modes = ids.join(", ")
                 )));
@@ -1975,7 +1975,6 @@ mod tests {
                     id: id.to_string(),
                     text: text.to_string(),
                     images: 0,
-                    sent: false,
                 })
                 .collect(),
             ..Default::default()

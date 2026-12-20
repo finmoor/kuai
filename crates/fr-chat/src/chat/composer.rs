@@ -56,12 +56,10 @@ impl ChatView {
                 tr("每行写一个答案，按问题顺序").into()
             }
             Some(AskKind::Question { .. }) => tr("补充说明或输入答案").into(),
-            Some(AskKind::Compact { .. }) => tr("输入消息，排队发送").into(),
             _ if self.live() => match self.state.caps.steer {
                 true => tr("输入消息，加入这一轮").into(),
                 false => tr("输入消息，排队发送").into(),
             },
-            _ if self.state.info.slept => tr("已休眠 · 发送消息即恢复").into(),
             _ => {
                 let skills = self.state.caps.commands.iter().any(|command| command.skill);
                 match skills {
@@ -858,20 +856,6 @@ impl ChatView {
                     )
                     .into_any_element()
             }
-            // 恢复闲置的长对话前问要不要压缩：闲置了多久、上下文多大
-            AskKind::Compact { idle, tokens } => shell
-                .child(head(
-                    IconName::MessageSquare,
-                    tr("压缩对话？").into(),
-                    primary,
-                ))
-                .child(
-                    div()
-                        .text_size(fonts::chat_px(13.))
-                        .text_color(muted)
-                        .child(model::compact_ask_detail(*idle, *tokens)),
-                )
-                .into_any_element(),
             AskKind::Unknown => div().into_any_element(),
         }
     }
@@ -979,43 +963,6 @@ impl ChatView {
                     );
                 }
                 buttons
-            }
-            AskKind::Compact { .. } => {
-                let pick = |id: &'static str, choice: &'static str, cx: &mut Context<Self>| {
-                    let ask_id = ask.id.clone();
-                    Button::new(id).on_click(cx.listener(move |this, _, window, cx| {
-                        this.answer(&ask_id, choice, String::new(), Vec::new(), window, cx)
-                    }))
-                };
-                let view = cx.entity().downgrade();
-                let ask_id = ask.id.clone();
-                let more = Button::new("chat-ask-more")
-                    .outline()
-                    .icon(ui::icon(IconName::Ellipsis))
-                    .tooltip(tr("更多"))
-                    .disabled(answering)
-                    .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
-                        let (view, ask_id) = (view.clone(), ask_id.clone());
-                        menu.item(PopupMenuItem::new(tr("保留全部，以后不再询问")).on_click(
-                            move |_, window, cx| {
-                                view.update(cx, |this, cx| this.keep_forever(&ask_id, window, cx))
-                                    .ok();
-                            },
-                        ))
-                    });
-                vec![
-                    more.into_any_element(),
-                    pick("chat-ask-keep", fr_core::agent::KEEP, cx)
-                        .outline()
-                        .label(tr("保留全部"))
-                        .disabled(answering)
-                        .into_any_element(),
-                    pick("chat-ask-approve", fr_core::agent::COMPACT, cx)
-                        .primary()
-                        .label(tr("压缩后继续"))
-                        .loading(answering)
-                        .into_any_element(),
-                ]
             }
             AskKind::Unknown => Vec::new(),
         }

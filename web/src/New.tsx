@@ -4,7 +4,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { AttachStrip, dropDraft, prepare, toDrafts, Zoom, type Draft } from "./attach";
 import type { CommandView, ModelView, ModeView } from "./chat-types";
 import { ModeChip, modelHit, SEARCH_FROM, Trigger } from "./chatPick";
-import { stampCall } from "./chatPrefs";
 import { effort_name } from "./core/fr_web";
 import { DirBrowser } from "./DirBrowser";
 import { Avatar } from "./Head";
@@ -260,7 +259,7 @@ export function NewPage(props: { dir?: string }) {
         : { chat: false, preset, model: takesModel ? pick.model : "", effort: takesModel ? pick.effort : "", mode: "", tier: "", text: ready.text, images: [], worktree };
       const { cols, rows } = termSize();
       const what = JSON.parse(host.start(JSON.stringify(request), where, await listedKeys(), cols, rows)) as Call;
-      const id = await open(stampCall(what));
+      const id = await open(what);
       const next: Saved = { chat, preset, dir, chatPicks, termPicks };
       localStorage.setItem(KEY, JSON.stringify(next));
       drafts.forEach(dropDraft);

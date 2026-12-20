@@ -124,7 +124,7 @@ impl Preset {
                 .any(|own| own.id == self.id && own.name == self.name)
         };
         match self.chat_program() {
-            Some(program) if chat && builtin() => program.label("").to_string(),
+            Some(program) if chat && builtin() => program.label().to_string(),
             _ => self.name.clone(),
         }
     }

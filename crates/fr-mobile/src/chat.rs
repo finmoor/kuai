@@ -544,18 +544,6 @@ impl ChatHandle {
         }
     }
 
-    /// 取消到点自动继续。
-    pub fn cancel_resume(&self) {
-        if let Some(conn) = self.shared.conn() {
-            let set = Set {
-                id: self.shared.id.clone(),
-                cancel_resume: true,
-                ..Set::default()
-            };
-            self.shared.call(conn.agent_set(&set));
-        }
-    }
-
     /// 换模型、思考深度、速度、模式时列的。
     pub fn settings(&self) -> ChatSettings {
         self.shared.state.lock().unwrap().core.settings()

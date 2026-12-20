@@ -149,43 +149,6 @@ pub fn fill(
     (cx.default_global::<Noted>().0).insert(id.clone(), (entry, notes));
 }
 
-/// 设置里对话的几项（每句话、新开的会话带给主机）：用量重置后自动继续、恢复闲置的长对话时、自动
-/// 压缩阈值（token，0 是跟随程序自己的设置）。
-static PREFS: std::sync::Mutex<(bool, agent::Idle, u64)> =
-    std::sync::Mutex::new((true, agent::Idle::Ask, 0));
-
-fn prefs() -> (bool, agent::Idle, u64) {
-    *PREFS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-pub fn set_prefs(auto_resume: bool, idle: agent::Idle, compact_at: u64) {
-    *PREFS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = (auto_resume, idle, compact_at);
-}
-
-pub fn auto_resume() -> bool {
-    prefs().0
-}
-
-/// 给要发的话带上设置。
-pub fn stamp_send(send: &mut agent::Send) {
-    let (auto, idle, compact_at) = prefs();
-    send.no_resume = !auto;
-    send.idle = Some(idle);
-    send.compact_at = Some(compact_at);
-}
-
-/// 给新开的会话带上设置。
-pub fn stamp_open(open: &mut agent::Open) {
-    let (auto, idle, compact_at) = prefs();
-    open.no_resume = !auto;
-    open.idle = Some(idle);
-    open.compact_at = Some(compact_at);
-}
-
 /// 发出去了、会话里还没出现的话（淡显）。
 struct Pending {
     text: String,
@@ -243,8 +206,6 @@ enum ListRow {
     Pending,
     /// 正在处理、等确认
     Working,
-    /// 用量到上限停下了，到点自动继续
-    Resume,
     Banner(Banner),
 }
 
@@ -803,9 +764,6 @@ impl ChatView {
             out.rows.push(ListRow::Banner(Banner::Ended));
         } else if live {
             out.rows.push(ListRow::Working);
-        } else if !self.archived && self.state.info.resume.is_some() && self.resume_item().is_none()
-        {
-            out.rows.push(ListRow::Resume);
         } else if self.archived && items.is_empty() {
             out.rows.push(ListRow::Banner(Banner::Empty));
         }
@@ -927,7 +885,6 @@ impl ChatView {
                 ("~pending".into(), sig)
             }
             ListRow::Working => ("~working".into(), 0),
-            ListRow::Resume => ("~resume".into(), self.state.info.resume.unwrap_or(0)),
             ListRow::Banner(banner) => ("~banner".into(), hash(&|h| banner.hash(h))),
         }
     }
@@ -1154,36 +1111,6 @@ impl ChatView {
         .detach();
     }
 
-    /// 「保留全部，以后不再询问」：设置改成保留全部（只记在这台电脑上，不改程序的配置），这次保留全部。
-    fn keep_forever(&mut self, ask: &str, window: &mut Window, cx: &mut Context<Self>) {
-        log::info!("对话页：保留全部，以后不再询问");
-        fr_ui::hooks::with_app(cx, |app, _, cx| {
-            app.update(cx, |app, cx| {
-                app.update_settings(cx, |s| s.chat_idle = agent::Idle::Keep)
-            });
-        });
-        let (auto, _, compact_at) = prefs();
-        set_prefs(auto, agent::Idle::Keep, compact_at);
-        self.answer(ask, agent::KEEP, String::new(), Vec::new(), window, cx);
-    }
-
-    /// 最近一次用量到上限的那一条（之后没再说过话）：它写着什么时候自动继续，单独的那一行不再列。
-    fn resume_item(&self) -> Option<usize> {
-        let items = &self.state.items;
-        let at = (items.iter()).rposition(|item| {
-            matches!(
-                item.body,
-                Body::Error {
-                    fail: agent::Fail::Limit,
-                    ..
-                }
-            )
-        })?;
-        let said_since =
-            (items[at + 1..].iter()).any(|item| matches!(item.body, Body::User { .. }));
-        (!said_since).then_some(at)
-    }
-
     /// 换模型、思考深度、模式、速度档（空着的不换）。
     fn set(&mut self, set: Set, cx: &mut Context<Self>) {
         log::info!(
@@ -1257,25 +1184,6 @@ impl ChatView {
         .detach();
     }
 
-    /// 不要到点自动继续了。
-    fn cancel_resume(&mut self, cx: &mut Context<Self>) {
-        let call = self.conn.agent_set(&Set {
-            id: self.id.term.clone(),
-            cancel_resume: true,
-            ..Default::default()
-        });
-        cx.spawn(async move |this, cx| {
-            if let Err(err) = call.await {
-                this.update(cx, |this, cx| {
-                    this.notice = Some(tf!("取消失败：{err}", err = format!("{err:#}")).into());
-                    cx.notify();
-                })
-                .ok();
-            }
-        })
-        .detach();
-    }
-
     // ---------- 发消息 ----------
 
     /// 输入框里有字或者附了东西。
@@ -1307,8 +1215,7 @@ impl ChatView {
                     }
                     return;
                 }
-                // 问要不要压缩：输入框照常发消息（排在后面）
-                AskKind::Compact { .. } | AskKind::Unknown => {}
+                AskKind::Unknown => {}
             }
         }
         if !self.has_draft(cx) || self.sending(cx) {
@@ -1376,13 +1283,12 @@ impl ChatView {
                     }
                 })
                 .ok();
-                let mut send = agent::Send {
+                let send = agent::Send {
                     id,
                     text,
                     images: prepared.images,
                     ..Default::default()
                 };
-                stamp_send(&mut send);
                 conn.agent_send(&send)
                     .await
                     .map_err(|err| format!("{err:#}"))
