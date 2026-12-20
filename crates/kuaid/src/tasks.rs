@@ -368,9 +368,9 @@ impl Tasks {
         (shared.native).items(agent, run_launch(&task, &run), &cwd, session)
     }
 
-    /// `task.continue`：接着这次运行的程序会话聊；返回会话编号。这家程序有 agent 实现能起会话的，开
-    /// 终端照会话号恢复原生的程序（对话由它读程序自己的记录）；别的开对话会话，先放上读得到的对话。
-    /// 会话还开着的先像闲置结束那样结束（存下画面，记成结束）。新建的工作树交给对话会话管，删了的
+    /// `task.continue`：接着这次运行的程序会话聊；返回会话编号。开终端照会话号恢复原生的程序（对话由
+    /// 它读程序自己的记录）；这家程序没有 agent 实现能起会话的接不了。
+    /// 会话还开着的先像闲置结束那样结束（存下画面，记成结束）。新建的工作树交给新的会话管，删了的
     /// 建回原处（Claude Code 按目录找会话）。开出来的对话算这次运行的（[`Run::own_chat`]）：已经开着
     /// 的不再开一个，回它的编号。
     pub fn continue_run(
@@ -380,15 +380,13 @@ impl Tasks {
         id: &str,
     ) -> Result<String> {
         let (task, mut run) = self.task_run(id)?;
-        let open_now =
-            |chat: &String| shared.agents.get(chat).is_some() || shared.terms.get(chat).is_some();
-        if let Some(chat) = run.chat.as_ref().filter(|chat| open_now(chat)) {
+        if let Some(chat) = (run.chat.as_ref()).filter(|chat| shared.terms.get(chat).is_some()) {
             return Ok(chat.clone());
         }
         let (agent, session) = tasks::continue_target(&run)
             .map(|(agent, session)| (agent, session.to_string()))
             .map_err(|err| anyhow::anyhow!(err))?;
-        if run.detached || run.outcome != Outcome::Started {
+        if run.detached || run.outcome != Outcome::Started || !shared.native.launches(agent.id) {
             bail!(tr("未识别到原会话，无法继续对话"));
         }
         if run.ended.is_none() {
@@ -418,53 +416,17 @@ impl Tasks {
         }
         let cwd = run_cwd(&task, &run)?;
         let command = run_launch(&task, &run).to_string();
-        if shared.native.launches(agent.id) {
-            let mut keys = shared.terms.keys();
-            keys.extend(shared.agents.keys());
-            let open = fr_core::agent::Open {
-                agent,
-                command,
-                key: free_key(&keys, &cwd, 1),
-                cwd,
-                model: task.model.clone(),
-                effort: task.effort.clone(),
-                resume: session,
-                ..Default::default()
-            };
-            let chat = crate::conn::chat_open_native(shared, conn, open, made)?;
-            return self.own_chat(shared, id, &task.name, chat);
-        }
-        let items = match tasks::turn_readable(&run) {
-            true => (shared.native.items(agent, &command, &cwd, &session)).unwrap_or_else(|err| {
-                crate::daemon::log(&format!("读不出运行 {id} 的对话：{err:#}"));
-                Vec::new()
-            }),
-            false => Vec::new(),
-        };
-        let at = format!(
-            "{:02}-{:02} {:02}:{:02}",
-            run.at.month, run.at.day, run.at.hour, run.at.minute
-        );
-        let note = tf!(
-            "接着定时任务「{name}」{at} 的运行",
-            name = task.name.as_str(),
-            at
-        );
-        let mut keys = shared.terms.keys();
-        keys.extend(shared.agents.keys());
         let open = fr_core::agent::Open {
             agent,
             command,
-            key: free_key(&keys, &cwd, 1),
+            key: free_key(&shared.terms.keys(), &cwd, 1),
             cwd,
             model: task.model.clone(),
             effort: task.effort.clone(),
             resume: session,
             ..Default::default()
         };
-        let seed = crate::agent::Seed { items, note, made };
-        let chat =
-            (shared.agents).open_with(open, None, None, &[], Some(&shared.repos), Some(seed))?;
+        let chat = crate::conn::chat_open_native(shared, conn, open, made)?;
         self.own_chat(shared, id, &task.name, chat)
     }
 
@@ -1383,10 +1345,7 @@ impl Tasks {
         let mut changed = self.take_cleanups(&mut file);
         // 接着聊的对话已经不在了（结束了、归档了）：不再记着，这次运行可以再「继续对话」
         for run in &mut file.runs {
-            let gone = |chat: &String| {
-                shared.agents.get(chat).is_none() && shared.terms.get(chat).is_none()
-            };
-            if run.chat.as_ref().is_some_and(gone) {
+            if (run.chat.as_ref()).is_some_and(|chat| shared.terms.get(chat).is_none()) {
                 run.chat = None;
                 run.chat_free = false;
                 changed = true;

@@ -169,7 +169,7 @@ pub(super) fn subscribe_repo(
     });
 }
 
-/// `session.archive`：存下再结束。对话会话没说过话、没什么可存的回 `{}`。没给名字用会话起的名字。
+/// `session.archive`：存下再结束。没给名字用会话起的名字。
 pub(super) fn archive_session(shared: &Shared, id: &str, name: &str) -> Result<Value> {
     let given = match name.trim().is_empty() {
         true => (shared.terms.sessions().into_iter())
@@ -179,28 +179,13 @@ pub(super) fn archive_session(shared: &Shared, id: &str, name: &str) -> Result<V
         false => name.to_string(),
     };
     let name = given.as_str();
-    if fr_core::agent::is_agent_id(id) {
-        // 归档条目存成了才结束会话；存不成时会话照旧在线
-        let saved = (shared.agents).archive(id, |info| shared.archive.save_agent(info, name))?;
-        return match saved {
-            Some(info) => Ok(serde_json::to_value(info)?),
-            None => Ok(json!({})),
-        };
-    }
     Ok(serde_json::to_value(archive_term(shared, id, name)?)?)
 }
 
-/// 马上休眠会话 `id`（`session.sleep`）：终端见 [`crate::doze::sleep_now`]，对话会话见
-/// [`crate::agent::Agents::sleep_now`]。休眠不了回 `conflict` 和原因。
+/// 马上休眠会话 `id`（`session.sleep`，见 [`crate::doze::sleep_now`]）。休眠不了回 `conflict` 和原因。
 pub(super) fn sleep_session(shared: &Shared, id: &str) -> Result<Value> {
-    let slept = match fr_core::agent::is_agent_id(id) {
-        true => shared.agents.sleep_now(id)?,
-        false => {
-            let session = (shared.terms.get(id)).ok_or_else(|| gone(tr("会话已结束")))?;
-            crate::doze::sleep_now(shared, &session)
-        }
-    };
-    match slept {
+    let session = (shared.terms.get(id)).ok_or_else(|| gone(tr("会话已结束")))?;
+    match crate::doze::sleep_now(shared, &session) {
         Ok(()) => Ok(json!({})),
         Err(why) => Err(ApiError::new(ErrorCode::Conflict, why).into()),
     }
@@ -461,7 +446,8 @@ pub(super) fn simple(shared: &Shared, request: &Request) -> Result<Value> {
     }
 }
 
-/// 对话会话的请求。要启动程序、读文件的放到自己的线程里。
+/// 对话的请求（`chat.*`，编号是终端的：里面的 AI 程序连着的对话，见 `crate::native`）和额度。要启动
+/// 程序、读文件、往终端里写的放到自己的线程里。
 pub(super) fn agent_request(
     shared: &Arc<Shared>,
     conn: &Arc<Conn>,
@@ -478,182 +464,95 @@ pub(super) fn agent_request(
             .unwrap_or_default()
             .to_string()
     };
-    let agents = shared.agents.clone();
-    let reply = |result: Result<()>| conn.reply(id, result.map(|()| json!({})));
-    // 编号是终端的：终端里的 AI 程序连着的对话（原生会话，见 `crate::native`）
     let target = text("id");
-    if !target.is_empty() && !agent::is_agent_id(&target) && method != "chat.caps" {
-        match method {
-            "chat.watch" => {
-                if let Err(err) = shared.native.watch(conn.id, id, &target, &conn.out) {
-                    conn.reply(id, Err(err));
-                }
-            }
-            "chat.history" => {
-                let (conn, shared) = (conn.clone(), shared.clone());
-                let params = request.params;
-                spawn(move || {
-                    let history = serde_json::from_value::<agent::HistoryAsk>(params)
-                        .map_err(bad)
-                        .and_then(|ask| shared.native.history(&ask))
-                        .and_then(|history| Ok(serde_json::to_value(history)?));
-                    conn.reply(id, history);
-                });
-            }
-            "chat.image" => {
-                let (conn, shared, image) = (conn.clone(), shared.clone(), text("image"));
-                spawn(move || {
-                    // 休眠、归档的终端：照它存的那个对话去取
-                    let reference = || {
-                        (term_source(&shared, &target).ok())
-                            .and_then(|source| source.reference(&shared))
-                    };
-                    match shared.native.image(&target, &image, reference) {
-                        Ok((mime, bytes)) => {
-                            let response = Response {
-                                id,
-                                result: Some(json!({ "mime": mime })),
-                                bytes: bytes.len() as u64,
-                                ..Default::default()
-                            };
-                            conn.send(&response, &bytes);
-                        }
-                        Err(err) => conn.reply(id, Err(err)),
-                    }
-                });
-            }
-            // 往终端里写的：每一步都要等屏幕上出现结果，另起线程
-            "chat.send" | "chat.cancel" | "chat.answer" | "chat.set" => {
-                let (conn, shared) = (conn.clone(), shared.clone());
-                let (params, method) = (request.params, method.to_string());
-                spawn(move || {
-                    let native = &shared.native;
-                    let result = match method.as_str() {
-                        "chat.send" => serde_json::from_value::<agent::Send>(params)
-                            .map_err(bad)
-                            .and_then(|send| native.send(&send.id, &send.text, &send.images))
-                            .and_then(|()| Ok(serde_json::to_value(agent::Sent::default())?)),
-                        "chat.cancel" => native.interrupt(&target).map(|()| json!({})),
-                        "chat.set" => serde_json::from_value::<agent::Set>(params)
-                            .map_err(bad)
-                            .and_then(|set| native.set(&set))
-                            .map(|()| json!({})),
-                        _ => serde_json::from_value::<agent::Answer>(params)
-                            .map_err(bad)
-                            .and_then(|answer| {
-                                let (id, ask) = (&answer.id, &answer.ask);
-                                native.answer(id, ask, &answer.choice, &answer.message)
-                            })
-                            .map(|()| json!({})),
-                    };
-                    conn.reply(id, result);
-                });
-            }
-            _ => conn.reply(
-                id,
-                Err(anyhow::anyhow!(tr("暂不支持在此操作，请切换到终端"))),
-            ),
-        }
-        return;
-    }
     match method {
-        "chat.watch" => match agents.watch(conn.id, id, &text("id"), &conn.out) {
-            Ok(true) => {}
-            // 归档了的：整份推完就结束
-            Ok(false) => conn.reply(id, Ok(json!({}))),
-            Err(err) => conn.reply(id, Err(err)),
-        },
-        "chat.cancel" => reply(agents.stop(&text("id"))),
-        "chat.unqueue" => conn.reply(
-            id,
-            agents
-                .unqueue(&text("id"), &text("queued"))
-                .map(|(text, images)| json!({ "text": text, "images": images })),
-        ),
-        "chat.set" => reply(
-            serde_json::from_value::<agent::Set>(request.params.clone())
-                .map_err(bad)
-                .and_then(|set| agents.set(set)),
-        ),
-        "chat.history" => conn.reply(
-            id,
-            serde_json::from_value::<agent::HistoryAsk>(request.params.clone())
-                .map_err(bad)
-                .and_then(|ask| agents.history(&ask))
-                .and_then(|history| Ok(serde_json::to_value(history)?)),
-        ),
-        "chat.image" => {
-            let (session, image) = (text("id"), text("image"));
-            let conn = conn.clone();
-            spawn(move || match agents.image(&session, &image) {
-                Ok((mime, bytes)) => {
-                    let response = Response {
-                        id,
-                        result: Some(json!({ "mime": mime })),
-                        bytes: bytes.len() as u64,
-                        ..Default::default()
-                    };
-                    conn.send(&response, &bytes);
-                }
-                Err(err) => conn.reply(id, Err(err)),
+        "chat.watch" => {
+            if let Err(err) = shared.native.watch(conn.id, id, &target, &conn.out) {
+                conn.reply(id, Err(err));
+            }
+        }
+        "chat.history" => {
+            let (conn, shared) = (conn.clone(), shared.clone());
+            let params = request.params;
+            spawn(move || {
+                let history = serde_json::from_value::<agent::HistoryAsk>(params)
+                    .map_err(bad)
+                    .and_then(|ask| shared.native.history(&ask))
+                    .and_then(|history| Ok(serde_json::to_value(history)?));
+                conn.reply(id, history);
             });
         }
-        _ => {
+        "chat.image" => {
+            let (conn, shared, image) = (conn.clone(), shared.clone(), text("image"));
+            spawn(move || {
+                // 休眠、归档的终端：照它存的那个对话去取
+                let reference = || {
+                    (term_source(&shared, &target).ok())
+                        .and_then(|source| source.reference(&shared))
+                };
+                match shared.native.image(&target, &image, reference) {
+                    Ok((mime, bytes)) => {
+                        let response = Response {
+                            id,
+                            result: Some(json!({ "mime": mime })),
+                            bytes: bytes.len() as u64,
+                            ..Default::default()
+                        };
+                        conn.send(&response, &bytes);
+                    }
+                    Err(err) => conn.reply(id, Err(err)),
+                }
+            });
+        }
+        // 往终端里写的：每一步都要等屏幕上出现结果，另起线程
+        "chat.send" | "chat.cancel" | "chat.answer" | "chat.set" => {
+            let (conn, shared) = (conn.clone(), shared.clone());
+            let (params, method) = (request.params, method.to_string());
+            spawn(move || {
+                let native = &shared.native;
+                let result = match method.as_str() {
+                    "chat.send" => serde_json::from_value::<agent::Send>(params)
+                        .map_err(bad)
+                        .and_then(|send| native.send(&send.id, &send.text, &send.images))
+                        .and_then(|()| Ok(serde_json::to_value(agent::Sent::default())?)),
+                    "chat.cancel" => native.interrupt(&target).map(|()| json!({})),
+                    "chat.set" => serde_json::from_value::<agent::Set>(params)
+                        .map_err(bad)
+                        .and_then(|set| native.set(&set))
+                        .map(|()| json!({})),
+                    _ => serde_json::from_value::<agent::Answer>(params)
+                        .map_err(bad)
+                        .and_then(|answer| {
+                            let (id, ask) = (&answer.id, &answer.ask);
+                            native.answer(id, ask, &answer.choice, &answer.message)
+                        })
+                        .map(|()| json!({})),
+                };
+                conn.reply(id, result);
+            });
+        }
+        // 要起程序、读文件的
+        "chat.open" | "chat.caps" | "chat.files" | "quota.get" => {
             let (conn, shared) = (conn.clone(), shared.clone());
             let method = method.to_string();
             let params = request.params;
             spawn(move || {
+                let unable = || anyhow::anyhow!(tr("此程序不能开成对话会话"));
                 let result: Result<Value> = match method.as_str() {
                     "chat.open" => serde_json::from_value::<agent::Open>(params)
                         .map_err(bad)
                         .and_then(|mut open| {
-                            // 转交：原来的对话在终端里、或者新的这家走终端里原生的程序，都只交一句带路径的开场白
-                            if let Some(text) = handoff_text(&shared, &agents, &open)? {
+                            if !shared.native.launches(open.agent.id) {
+                                return Err(unable());
+                            }
+                            // 转交：只交一句带路径的开场白
+                            if let Some(text) = handoff_text(&shared, &open)? {
                                 open.text = text;
                                 open.from.clear();
                             }
-                            if chat_opens_native(&shared, &open) {
-                                return chat_open_native(&shared, &conn, open, None);
-                            }
-                            // 恢复归档时这条归档就去掉了：名字先拿下来
-                            let name = match open.archive.is_empty() {
-                                true => String::new(),
-                                false => archived_name(&shared, &open.archive),
-                            };
-                            // 新开工作树、继续归档的（工作树删了要建回来）：照那个仓库的设置
-                            let store = shared.workspaces.get();
-                            let setup = match (&open.worktree, open.archive.is_empty()) {
-                                (Some(_), _) => Some(store.worktree_of(&open.cwd, cfg!(windows))),
-                                (None, false) => (shared.archive.agent_entry(&open.archive).ok())
-                                    .and_then(|info| info.made)
-                                    .map(|made| store.worktree_of(&made.repo, cfg!(windows))),
-                                (None, true) => None,
-                            };
-                            let id = agents.open_with(
-                                open,
-                                setup,
-                                Some(&shared.archive),
-                                &conn.env(),
-                                Some(&shared.repos),
-                                None,
-                            )?;
-                            name_back(&shared, &id, &name);
-                            Ok(id)
+                            chat_open_native(&shared, &conn, open, None)
                         })
                         .and_then(|id| Ok(serde_json::to_value(agent::Opened { id })?)),
-                    "chat.send" => serde_json::from_value::<agent::Send>(params)
-                        .map_err(bad)
-                        .and_then(|send| agents.send(send))
-                        .and_then(|id| Ok(serde_json::to_value(agent::Sent { id })?)),
-                    "chat.kill" => agents.kill(&text_of(&params, "id")).map(|()| json!({})),
-                    "chat.compact" => agents.compact(&text_of(&params, "id")).map(|()| json!({})),
-                    "chat.retry" => agents
-                        .retry(&text_of(&params, "id"), &text_of(&params, "item"))
-                        .and_then(|id| Ok(serde_json::to_value(agent::Sent { id })?)),
-                    "chat.answer" => serde_json::from_value::<agent::Answer>(params)
-                        .map_err(bad)
-                        .and_then(|answer| agents.answer(answer))
-                        .map(|()| json!({})),
                     "chat.caps" => serde_json::from_value::<agent::CapsAsk>(params)
                         .map_err(bad)
                         .and_then(|ask| {
@@ -662,31 +561,24 @@ pub(super) fn agent_request(
                             if ask.command.contains("fake-claude") {
                                 return Ok(crate::native::fake::caps());
                             }
-                            // agent 实现给得出的问它；别的照旧启动程序问
-                            match shared.native.caps(ask.agent, &ask.command, ask.refresh) {
-                                Some(caps) => caps,
-                                None => agents.caps(&ask),
-                            }
+                            (shared.native.caps(ask.agent, &ask.command, ask.refresh))
+                                .unwrap_or_else(|| Err(unable()))
                         })
                         .and_then(|caps| Ok(serde_json::to_value(caps)?)),
                     "chat.files" => serde_json::from_value::<agent::FilesAsk>(params)
                         .map_err(bad)
-                        .and_then(|ask| crate::agent::files(&ask))
+                        .and_then(|ask| crate::chat_files::files(&ask))
                         .and_then(|files| Ok(serde_json::to_value(files)?)),
-                    "quota.get" => serde_json::from_value::<fr_core::quota::QuotaAsk>(params)
+                    _ => serde_json::from_value::<fr_core::quota::QuotaAsk>(params)
                         .map_err(bad)
                         .map(|ask| crate::quota::get(&shared.native, &ask))
                         .and_then(|quota| Ok(serde_json::to_value(quota)?)),
-                    other => Err(unknown(other)),
                 };
                 conn.reply(id, result);
             });
         }
+        other => conn.reply(id, Err(unknown(other))),
     }
-}
-
-fn text_of(params: &Value, name: &str) -> String {
-    params[name].as_str().unwrap_or_default().to_string()
 }
 
 /// 仓库里的文件（文件页用）：返回结果和跟在后面的原始字节。
@@ -915,40 +807,16 @@ const CHAT_FIRST_WAIT: Duration = Duration::from_secs(600);
 const CHAT_FIRST_STEADY: u32 = 3;
 
 /// 转交（`chat.open` 带 `from`）时交给新程序的第一句话：一句开场白带着原来那份记录的路径，后面接用户写
-/// 的。不导出原对话（12-19 Feng：换一家多半是因为原来那家额度用完了，程序自己读得懂）；原会话不动。
-///
-/// None：照旧的那一套（原来的、新开的都是直接驱动的对话会话）。原来那家没有 agent 实现读它的记录、新的
-/// 这家又走原生的：垫上旧的那一套整理的原对话。
-fn handoff_text(
-    shared: &Shared,
-    agents: &crate::agent::Agents,
-    open: &fr_core::agent::Open,
-) -> Result<Option<String>> {
+/// 的。不导出原对话（换一家多半是因为原来那家额度用完了，程序自己读得懂）；原会话不动。没带 `from` 是
+/// None。
+fn handoff_text(shared: &Shared, open: &fr_core::agent::Open) -> Result<Option<String>> {
     if open.from.is_empty() {
         return Ok(None);
     }
     let unable = || anyhow::anyhow!(tr("无法转交：未找到原会话的记录"));
-    let reference = match fr_core::agent::is_agent_id(&open.from) {
-        true => {
-            if !shared.native.launches(open.agent.id) {
-                return Ok(None);
-            }
-            let (program, command, cwd, session) = agents.origin_of(&open.from)?;
-            let found = (!session.is_empty())
-                .then(|| (shared.native).reference(program.id, &command, &cwd, &session))
-                .flatten();
-            match found {
-                Some(reference) => reference,
-                None => {
-                    let preface = agents.preface_of(&open.from)?;
-                    return Ok(Some(format!("{preface}{}", open.text)));
-                }
-            }
-        }
-        false => (shared.native.term_reference(&open.from))
-            .or_else(|| term_source(shared, &open.from).ok()?.reference(shared))
-            .ok_or_else(unable)?,
-    };
+    let reference = (shared.native.term_reference(&open.from))
+        .or_else(|| term_source(shared, &open.from).ok()?.reference(shared))
+        .ok_or_else(unable)?;
     let found = shared.native.handoff_path(&reference)?;
     let program = fr_core::program::Program::by_id(&reference.program)
         .map_or(reference.program.as_str(), |program| program.label(""));
@@ -971,13 +839,7 @@ fn handoff_text(
     }))
 }
 
-/// `chat.open` 走不走终端里原生的程序：这家有 agent 实现能起会话，而且不是从归档恢复、转交（这两样还
-/// 是直接驱动的那一套）。
-pub(super) fn chat_opens_native(shared: &Shared, open: &fr_core::agent::Open) -> bool {
-    open.archive.is_empty() && open.from.is_empty() && shared.native.launches(open.agent.id)
-}
-
-/// `chat.open`，走终端里原生的程序（见 [`chat_opens_native`]）：开一个没有客户端接着的终端，照 agent 实现
+/// `chat.open`：开一个没有客户端接着的终端，照 agent 实现
 /// 给的启动计划替用户输入命令和第一句话，回终端的编号。各端先把它显示成对话
 /// （[`fr_core::protocol::SessionStart::chat`]）；程序连上对话以前会话列表里报「正在启动」
 /// （[`crate::native::Native::expect`]），没起来就不再报，各端显示终端，看得到出了什么错。

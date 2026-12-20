@@ -98,15 +98,10 @@ struct Inner {
     runs: Mutex<HashMap<String, u64>>,
     /// 休眠、归档的终端各翻到了哪（[`Native::page`]）
     covers: Mutex<HashMap<String, Cover>>,
-    /// 问一家程序能选哪些模型、思考深度、权限模式
-    caps: Mutex<Option<Arc<CapsOf>>>,
     /// agent 实现答过的（程序、起它的命令 → 什么时候问的、答的）
     caps_kept: Mutex<HashMap<(String, String), (Instant, fr_core::agent::Caps)>>,
     stop: AtomicBool,
 }
-
-/// 问一家程序能选哪些模型、思考深度、权限模式（现成的 `chat.caps`：启动程序问一次，存一阵子）。
-pub type CapsOf = dyn Fn(Program) -> Result<fr_core::agent::Caps> + Send + Sync;
 
 /// 各个终端连着的对话。
 #[derive(Clone, Default)]
@@ -135,10 +130,6 @@ impl Native {
         if let Err(err) = spawned {
             crate::daemon::log(&format!("起不了盯终端的线程：{err}"));
         }
-    }
-
-    pub fn set_caps(&self, caps: Box<CapsOf>) {
-        *self.0.caps.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::from(caps));
     }
 
     fn talk(&self, term: &str) -> Result<Arc<Talk>> {
@@ -401,8 +392,8 @@ impl Native {
             .map_err(|err| anyhow::anyhow!(err.message))
     }
 
-    /// `chat.caps`：这家程序能选什么。agent 实现给的问它（存 [`CAPS_KEPT`]，`refresh` 时重问）；它不给的
-    /// 是 None（照旧启动程序问）。`command`：起它的预设命令（前面设的配置目录）。
+    /// `chat.caps`：这家程序能选什么。问它的 agent 实现（存 [`CAPS_KEPT`]，`refresh` 时重问）；不给的是
+    /// None。`command`：起它的预设命令（前面设的配置目录）。
     pub fn caps(
         &self,
         program: Program,
@@ -913,7 +904,6 @@ fn ask_caps(inner: &Inner, talk: Arc<Talk>) {
     if !talk.wants_caps() {
         return;
     }
-    let caps = (inner.caps.lock().unwrap_or_else(|e| e.into_inner())).clone();
     let plugins = inner.plugins.clone();
     let asked = std::thread::Builder::new()
         .name("talk-caps".into())
@@ -922,17 +912,15 @@ fn ask_caps(inner: &Inner, talk: Arc<Talk>) {
             if talk.fake() {
                 return talk.set_caps(fake::caps());
             }
-            // agent 实现给得出的问它；别的照旧启动程序问
-            let asked = match gives_caps(&plugins, talk.program) {
-                true => Some(plugin_caps(&plugins, talk.program, "")),
-                false => caps.map(|caps| caps(talk.program)),
-            };
-            match asked {
-                Some(Ok(caps)) => talk.set_caps(caps),
-                Some(Err(err)) => {
+            // 这家的 agent 实现不给的就没有
+            if !gives_caps(&plugins, talk.program) {
+                return;
+            }
+            match plugin_caps(&plugins, talk.program, "") {
+                Ok(caps) => talk.set_caps(caps),
+                Err(err) => {
                     crate::daemon::log(&format!("读不到 {} 能选的模型：{err:#}", talk.program.id))
                 }
-                None => {}
             }
         });
     if let Err(err) = asked {

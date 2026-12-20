@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use anyhow::Result;
-use fr_core::agent::{HistoryAsk, Item};
+use fr_core::agent::Item;
 use fr_core::i18n::tr;
 use fr_core::mentions::{self, FILES_MAX, MentionFile, MentionUrl, Mentions, Raw, URLS_MAX};
 use fr_core::program::Program;
@@ -23,8 +23,6 @@ use fr_core::term_link::{self, Place, Target};
 
 use crate::conn::Shared;
 
-/// 对话会话最多看最后这么多条
-const ITEMS: usize = 1000;
 /// 终端画面最多看最后这么多行
 const LINES: usize = 3000;
 /// 比这长的不当路径
@@ -38,21 +36,6 @@ pub fn session_mentions(shared: &Shared, id: &str) -> Result<Mentions> {
 
 /// 会话的条目（或画面上的字）里认出来的，和它的仓库根（或会话的目录）、程序的工作目录。
 fn gather(shared: &Shared, id: &str) -> Result<(Vec<Raw>, String, String)> {
-    if let Some(session) = shared.agents.get(id) {
-        let ask = HistoryAsk {
-            id: id.to_string(),
-            before: usize::MAX,
-            limit: ITEMS,
-        };
-        let items = shared.agents.history(&ask)?.items;
-        let info = session.info_now();
-        let root = root_of(session.key());
-        let cwd = match info.work.is_empty() {
-            true => info.cwd,
-            false => info.work,
-        };
-        return Ok((mentions::from_items(&items), root, cwd));
-    }
     let session = (shared.terms.get(id))
         .ok_or_else(|| ApiError::not_found(tr("未找到终端会话（可能已结束）")))?;
     let root = root_of(&session.key);

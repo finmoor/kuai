@@ -1311,8 +1311,6 @@ struct Inner {
     watch: Mutex<Watch>,
     /// 程序结束时调用（归档），返回归档了没有
     on_end: Mutex<Option<EndHook>>,
-    /// 列表里另外加上的（对话会话）
-    extra: Mutex<Option<ExtraList>>,
     /// 各终端连着的对话（见 `crate::native`）
     talks: Mutex<Option<TalksFn>>,
     /// 会话起的名字、开它的预设（见 `crate::names`）
@@ -1330,8 +1328,6 @@ struct Inner {
 /// 起名字用到的会话以外的（见 [`crate::names::Context`]）。
 pub type ContextFn = Box<dyn Fn() -> crate::names::Context + Send + Sync>;
 
-/// 列表里另外加上的会话（对话会话）。
-pub type ExtraList = Box<dyn Fn() -> Vec<TermInfo> + Send + Sync>;
 /// 一个终端连着的对话的一点（[`Registry::set_talks`]）；没连着是 None。
 pub type TalksFn = Box<dyn Fn(&str) -> Option<fr_core::agent::Brief> + Send + Sync>;
 
@@ -1542,7 +1538,6 @@ impl Registry {
             spawner,
             watch: Mutex::default(),
             on_end: Mutex::default(),
-            extra: Mutex::default(),
             talks: Mutex::default(),
             names: crate::names::Names::default(),
             context: Mutex::default(),
@@ -1589,9 +1584,9 @@ impl Registry {
         *self.0.context.locked() = Some(context);
     }
 
-    /// 会话列表（终端加对话会话）：填上起的名字、开它的预设，算好列表里写的名字（`label`）。
+    /// 会话列表：填上起的名字、开它的预设，算好列表里写的名字（`label`）。
     pub fn sessions(&self) -> Vec<TermInfo> {
-        let mut list = self.with_extra(self.list());
+        let mut list = self.list();
         let context = match self.0.context.locked().as_ref() {
             Some(context) => context(),
             None => crate::names::Context::default(),
@@ -1619,29 +1614,9 @@ impl Registry {
         start: Option<Option<SessionStart>>,
         no_sleep: Option<bool>,
     ) -> Result<()> {
-        let now = now_secs();
-        let created = match self.get(id) {
-            Some(session) => session.created,
-            None => (self.with_extra(Vec::new()).iter())
-                .find(|info| info.term == id)
-                .map(|info| now.saturating_sub(info.age))
-                .ok_or_else(|| ApiError::not_found(tr("会话已结束")))?,
-        };
-        self.0.names.set(id, created, name, start, no_sleep)?;
+        let session = (self.get(id)).ok_or_else(|| ApiError::not_found(tr("会话已结束")))?;
+        (self.0.names).set(id, session.created, name, start, no_sleep)?;
         Ok(())
-    }
-
-    /// 列表里另外加上 `extra` 给的（对话会话）。
-    pub fn set_extra(&self, extra: ExtraList) {
-        *self.0.extra.locked() = Some(extra);
-    }
-
-    /// 终端列表加上另外的。
-    pub fn with_extra(&self, mut list: Vec<TermInfo>) -> Vec<TermInfo> {
-        if let Some(extra) = self.0.extra.locked().as_ref() {
-            list.extend(extra());
-        }
-        list
     }
 
     /// 程序结束时调用 `hook`（归档）。
@@ -1806,8 +1781,7 @@ impl Registry {
         if let Some(start) = &start {
             env.extend(crate::launch_env::lift(&start.command));
         }
-        let id = format!("t{}", self.0.next.fetch_add(1, Ordering::Relaxed));
-        self.save_next();
+        let id = self.take_id();
         let created = now_secs();
         let backend = (self.0.spawner)(&Spawn {
             term: id.clone(),
@@ -2212,6 +2186,13 @@ impl Registry {
         if alive {
             session.backend.start(session.clone());
         }
+    }
+
+    /// 取一个新的会话编号。
+    pub fn take_id(&self) -> String {
+        let id = format!("t{}", self.0.next.fetch_add(1, Ordering::Relaxed));
+        self.save_next();
+        id
     }
 
     /// 升级换程序后接着编号。

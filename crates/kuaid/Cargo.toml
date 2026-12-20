@@ -29,8 +29,7 @@ clap_complete = "4.5"
 clap_mangen = "0.2"
 # 表格按显示宽度对齐（中文占两格）
 unicode-width = "0.2"
-# 导入别的程序存的会话：解它们存的密码（Xshell、SecureCRT、FinalShell），读 GBK、UTF-16 的文件；
-# 测试里也按 GBK 解中文 Windows 上 cmd 的报错
+# 导入别的程序存的会话：解它们存的密码（Xshell、SecureCRT、FinalShell），读 GBK、UTF-16 的文件
 sha2.workspace = true
 md-5 = "0.10"
 des = "0.9"
