@@ -1,0 +1,37 @@
+# OpenCode 的 agent 实现（官方的，编进 kuaid，没有 run）。
+protocol = 4
+name = "opencode-official"
+version = "0.1.0"
+
+[agent]
+for = "opencode"
+
+# 都问 OpenCode 的后台服务（`opencode serve --service`，v2 接口）。2.5.1 上核对过
+[[agent.group]]
+id = "session"
+ranges = [{ since = "2.4.0" }]
+features = [
+  { id = "launch" },
+  { id = "resume" },
+  { id = "locate" },
+  # 会话号写在启动的命令里，不用另找线索
+  { id = "locate.quick", by = "none" },
+  { id = "records" },
+  { id = "sessions.list" },
+  # 对话存在它的库里，没有现成的文件：导出一份给接手的那家读
+  { id = "handoff.path" },
+]
+
+# 状态、提问问服务，不看画面；动作也交给服务（界面是同一个会话的客户端，跟着显示）
+[[agent.group]]
+id = "screen"
+ranges = [{ since = "2.4.0" }]
+features = [
+  { id = "view" },
+  { id = "act.send" },
+  { id = "act.interrupt" },
+  { id = "act.answer" },
+  { id = "option:model" },
+  { id = "option:effort" },
+  { id = "option:mode" },
+]

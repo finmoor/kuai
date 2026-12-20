@@ -1,0 +1,16 @@
+[package]
+name = "agent-opencode"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# OpenCode 的 agent 实现：启动计划、认会话、读对话、列出对话、状态和提问、发话这些动作。都问它的后台
+# 服务（终端里的界面只是那个服务的一个客户端）。编进 kuaid，由它另起进程（`kuaid agent-impl
+# opencode-official`）经插件协议说话。清单是同目录的 plugin.toml。
+[dependencies]
+fr-core.workspace = true
+fr-plugin.workspace = true
+serde.workspace = true
+serde_json.workspace = true

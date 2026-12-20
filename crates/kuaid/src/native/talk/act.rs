@@ -111,6 +111,28 @@ impl Talk {
         .ok_or_else(|| anyhow!(tr("该程序暂不支持在对话中操作，请切换到终端")))
     }
 
+    /// 这个动作清单里写的是插件自己做（它自己往终端里写，或交给程序的服务）。
+    fn by_plugin(&self, id: &str) -> bool {
+        let version = (self.core().version.as_deref()).and_then(Version::parse);
+        (self
+            .plugins
+            .pick(self.program.id, Group::Screen, version.as_ref()))
+        .and_then(|manifest| manifest.feature(Group::Screen, id, version.as_ref(), Os::here()))
+        .is_some_and(|feature| feature.by == By::Plugin)
+    }
+
+    /// 交给插件做一个动作。做完马上重新问状态、追读记录。
+    fn plugin_act(&self, method: &str, mut params: serde_json::Value) -> Result<()> {
+        let (_, plugin) = self.hands()?;
+        let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
+        params["at"] = serde_json::json!(self.at(&self.core(), Group::Screen));
+        let _: serde_json::Value =
+            (plugin.call(method, &params)).map_err(|err| anyhow!(err.message))?;
+        self.core().view_at = None;
+        self.nudge();
+        Ok(())
+    }
+
     fn hands(&self) -> Result<(Arc<Session>, Arc<Running>)> {
         let session = (self.session.upgrade()).ok_or_else(|| anyhow!(tr("终端已结束")))?;
         let plugin = (self.plugin(Group::Screen))
@@ -146,6 +168,9 @@ impl Talk {
         let text = text.trim_matches('\n');
         if text.trim().is_empty() {
             bail!(tr("消息不能为空"));
+        }
+        if self.by_plugin("act.send") {
+            return self.plugin_act("act.send", serde_json::json!({ "text": text }));
         }
         let (plain, images) = super::super::images::split(text);
         let feature = self.default_act("act.send")?;
@@ -238,6 +263,9 @@ impl Talk {
 
     /// `chat.cancel`：打断正在干的这一轮。
     pub fn interrupt(&self) -> Result<()> {
+        if self.by_plugin("act.interrupt") {
+            return self.plugin_act("act.interrupt", serde_json::json!({}));
+        }
         let feature = self.default_act("act.interrupt")?;
         let key = (feature.keys.first().cloned()).unwrap_or_else(|| "esc".to_string());
         let (session, plugin) = self.hands()?;
@@ -256,6 +284,18 @@ impl Talk {
 
     /// `chat.answer`：选屏幕上那个提问的一项。
     pub fn answer(&self, ask: &str, choice: &str) -> Result<()> {
+        if self.by_plugin("act.answer") {
+            // 提问的记号是插件给的，照它回给插件
+            let mark = {
+                let core = self.core();
+                match core.ask_id == ask && !core.ask_mark.is_empty() {
+                    true => core.ask_mark.clone(),
+                    false => bail!(tr("该提问已结束")),
+                }
+            };
+            let params = serde_json::json!({ "mark": mark, "choice": choice });
+            return self.plugin_act("act.answer", params);
+        }
         self.default_act("act.answer")?;
         let (session, plugin) = self.hands()?;
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
@@ -393,6 +433,12 @@ impl Talk {
     /// `chat.set` 的模型、思考深度：打开程序的选项面板，挪到 `value`，按面板写的生效的键。程序再问一句
     /// 的（换模型要重读对话）照提问出到对话里，由人回答。
     pub fn set_option(&self, id: &str, value: &str) -> Result<()> {
+        if self.by_plugin(&format!("option:{id}")) {
+            let params = serde_json::json!({ "id": id, "value": value });
+            self.plugin_act("option.set", params)?;
+            self.picked(id, value);
+            return Ok(());
+        }
         let feature = self.default_act(&format!("option:{id}"))?;
         let (session, plugin) = self.hands()?;
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
@@ -523,6 +569,9 @@ impl Talk {
     /// `chat.set` 的权限模式。程序给了轮换的键的：按到状态行上是 `mode` 为止，转了一圈没有的不再按；
     /// 开面板选的照 [`Self::set_option`]。
     pub fn set_mode(&self, mode: &str) -> Result<()> {
+        if self.by_plugin("option:mode") {
+            return self.set_option("mode", mode);
+        }
         let feature = self.default_act("option:mode")?;
         let unable = || anyhow!(tr("无法切换到该权限模式，请切换到终端"));
         let Some(key) = feature.cycle.clone() else {

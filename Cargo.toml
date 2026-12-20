@@ -23,6 +23,7 @@ fr-ssh = { path = "crates/fr-ssh" }
 fr-plugin = { path = "crates/fr-plugin" }
 agent-claude = { path = "agents/claude" }
 agent-codex = { path = "agents/codex" }
+agent-opencode = { path = "agents/opencode" }
 anyhow = "1"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }

@@ -760,6 +760,10 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
 // ---------- 认画面 ----------
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -834,6 +838,9 @@ pub struct View {
     /// `terminal` 时写原因
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hint: String,
+    /// 屏幕没变也过这么久（毫秒）再来问一次：判断不是从屏幕上来的（问程序的服务）。0 是屏幕变了才问
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub ttl_ms: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extras: Vec<Extra>,
 }

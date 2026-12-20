@@ -1255,7 +1255,8 @@ async fn 新建对话开的是终端里的_claude_code_先显示对话_能切到
     in_window(cx, handle, |window, cx| window.click("hub-talk", cx));
     cx.wait_for(handle, WAIT, |_, cx| !ws.read(cx).chat_shown(cx))
         .await;
-    let screen = ui.kuai(&["session", "capture", &id, "-n", "50"]);
+    // 连着对话的终端，命令行默认读对话；给了 --area 才读画面
+    let screen = ui.kuai(&["session", "capture", &id, "--area", "screen"]);
     assert!(
         screen.contains("kuai-born-test") && screen.contains("plan mode on"),
         "{screen}"
