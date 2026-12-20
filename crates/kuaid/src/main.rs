@@ -61,6 +61,7 @@ mod pipe;
 mod private;
 mod programs;
 mod proxy;
+mod quota;
 mod relay;
 mod replica;
 mod repo;

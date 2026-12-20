@@ -55,6 +55,17 @@ const IDLE: Duration = Duration::from_secs(600);
 
 /// `kuaid agent-impl <名字>`：当这一家的插件进程，在标准输入输出上服务到读到头。
 pub fn serve(name: &str) -> anyhow::Result<()> {
+    // 起自己那家程序问（能选什么、额度）的照 kuaid 开终端那样起；设了代理的带上
+    crate::proxy::init(
+        crate::workspaces::Workspaces::default_file()
+            .path()
+            .to_path_buf(),
+    );
+    fr_plugin::run::set_runner(fr_plugin::run::Runner {
+        spawn: spawn_program,
+        text: crate::launch_env::text_of,
+        noise: crate::launch_env::noise,
+    });
     for builtin in BUILTIN {
         if Manifest::parse(builtin.manifest).is_ok_and(|manifest| manifest.name == name) {
             (builtin.serve)();
@@ -64,6 +75,28 @@ pub fn serve(name: &str) -> anyhow::Result<()> {
     anyhow::bail!("没有这个 agent 实现：{name}")
 }
 
+/// 插件进程里起它那家程序（[`fr_plugin::run`]）：照预设的命令（空的是程序自己的名字），在主目录里。
+fn spawn_program(
+    launch: &fr_plugin::run::Launch,
+) -> Result<(Arc<fr_core::exec::Tree>, fr_core::exec::Pipes), String> {
+    let ctx = launch.ctx;
+    let bin = fr_core::program::Program::by_id(&ctx.program).map_or("", |program| program.bin());
+    let command = match ctx.command.trim() {
+        "" => bin,
+        command => command,
+    };
+    let cwd = match ctx.cwd.is_empty() {
+        true => fr_core::dir::home(),
+        false => ctx.cwd.clone(),
+    };
+    let env: Vec<(&str, String)> = (launch.env.iter())
+        .map(|(name, value)| (name.as_str(), value.clone()))
+        .collect();
+    let cwd = std::path::Path::new(&cwd);
+    crate::launch_env::spawn(command, launch.args, cwd, launch.drop_env, &env)
+        .map_err(|err| format!("{err:#}"))
+}
+
 /// 一个请求最多等多久（从交给插件算起）。
 pub fn limit(method: &str, params: &Value) -> Duration {
     Duration::from_secs(match method {
@@ -71,6 +104,8 @@ pub fn limit(method: &str, params: &Value) -> Duration {
         "locate" if params["quick"] == true => 1,
         "records.read" if params["mode"] == "open" => 60,
         "locate" | "records.read" | "session.open" => 10,
+        // 要起一次程序问
+        "caps" | "quota" => 100,
         _ => 60,
     })
 }

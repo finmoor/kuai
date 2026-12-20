@@ -20,7 +20,15 @@ features = [
   { id = "handoff.path" },
   # 记录里用户发的图（存的是 base64）
   { id = "records.image" },
+  # 能选的模型、思考深度、权限模式、命令：起一次程序问（stream-json 的 initialize）
+  { id = "caps" },
 ]
+
+# 订阅额度：起一次程序问 get_usage（不花额度）。2.1.341 上核对过
+[[agent.group]]
+id = "quota"
+ranges = [{ since = "2.1.332" }]
+features = [{ id = "quota" }]
 
 [[agent.group]]
 id = "screen"

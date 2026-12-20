@@ -1537,8 +1537,8 @@ impl Handler {
                 }
             }
             Pending::Usage if ok => {
-                if let Ok(read) = super::quota::claude_read(&self.init, body) {
-                    super::quota::update(
+                if let Ok(read) = crate::quota::claude_read(&self.init, body) {
+                    crate::quota::update(
                         fr_core::program::Program::CLAUDE,
                         self.command.clone(),
                         read,

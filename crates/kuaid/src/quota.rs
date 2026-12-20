@@ -1,8 +1,8 @@
 //! 订阅额度（`quota.get`，见 [`fr_core::quota`]）。
 //!
-//! 客户端给的预设按运行时的环境分成登录（[`Login`]：程序加配置目录），每个登录启动一次程序问：
-//! Claude Code 用控制请求 `get_usage`，Codex 用 `account/rateLimits/read`，Antigravity CLI 用
-//! `agy usage --json`。读到的存 [`KEPT`] 秒（读失败的 [`RETRY`] 秒后再试）；同一个订阅的几个登录
+//! 客户端给的预设按运行时的环境分成登录（[`Login`]：程序加配置目录），每个登录问一次：这家程序的
+//! agent 实现查（[`crate::native::Native::quota`]；Claude Code、Codex 各起一次程序问），没有实现的
+//! Antigravity CLI 运行 `agy usage --json`。读到的存 [`KEPT`] 秒（读失败的 [`RETRY`] 秒后再试）；同一个订阅的几个登录
 //! （Claude Code 按组织、Codex 按账号认）合成一项。开着的对话会话每轮结束时读到的交给 [`update`]。
 //! 读失败时留着上次读到的，带上原因；从没读到过的（没装、没登录）不列。
 
@@ -17,7 +17,8 @@ use fr_core::quota::{Account, Quota, QuotaAsk, Window, parse_time, span_of};
 use fr_core::tf;
 use serde_json::Value;
 
-use super::{lock, now_ms};
+use crate::agent::{lock, now_ms};
+use crate::native::Native;
 
 /// 读到的存多久（秒）
 const KEPT: u64 = 300;
@@ -74,15 +75,7 @@ impl Login {
 }
 
 /// 读到的一次。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Read {
-    /// 认同一个订阅用的（Claude Code 是组织、Codex 是账号）；不发给客户端
-    pub identity: String,
-    pub plan: String,
-    pub windows: Vec<Window>,
-    pub extra_usage: Option<bool>,
-    pub resets_left: Option<u32>,
-}
+pub(crate) type Read = fr_plugin::proto::QuotaRead;
 
 #[derive(Debug, Default)]
 struct Entry {
@@ -126,7 +119,7 @@ fn due(login: &Login, now: u64) -> bool {
 }
 
 /// `quota.get`。
-pub(crate) fn get(ask: &QuotaAsk) -> Quota {
+pub(crate) fn get(native: &Native, ask: &QuotaAsk) -> Quota {
     // 按登录分组，照预设的先后
     let mut logins: Vec<(Login, String, Vec<String>)> = Vec::new();
     for source in &ask.sources {
@@ -146,8 +139,8 @@ pub(crate) fn get(ask: &QuotaAsk) -> Quota {
         .iter()
         .filter(|(login, _, _)| force || due(login, now))
         .map(|(login, command, _)| {
-            let (login, command) = (login.clone(), command.clone());
-            std::thread::spawn(move || refresh(&login, &command, force))
+            let (login, command, native) = (login.clone(), command.clone(), native.clone());
+            std::thread::spawn(move || refresh(&native, &login, &command, force))
         })
         .collect();
     for job in jobs {
@@ -162,7 +155,7 @@ pub(crate) fn get(ask: &QuotaAsk) -> Quota {
 }
 
 /// 去读一个登录的额度，记下来。别的请求刚读过的（等锁时）不再读，`force` 时照读。
-fn refresh(login: &Login, command: &str, force: bool) {
+fn refresh(native: &Native, login: &Login, command: &str, force: bool) {
     let guard = probe_lock(login);
     let _held = lock(&guard);
     if !force && !due(login, now()) {
@@ -172,7 +165,7 @@ fn refresh(login: &Login, command: &str, force: bool) {
         true => Err(anyhow!(tr(
             "无法读取预设的 --settings（相对路径请改为绝对路径），无法确定 Claude Code 的配置目录"
         ))),
-        false => probe(login.program, command),
+        false => probe(native, login.program, command),
     };
     let now = now();
     let mut cache = lock(cache());
@@ -198,21 +191,16 @@ fn refresh(login: &Login, command: &str, force: bool) {
     }
 }
 
-/// 启动程序问一次。设了代理、还没就绪的不问（问也是失败），留着上次的、写明原因。
-fn probe(program: Program, command: &str) -> Result<Read> {
+/// 问一次。设了代理、还没就绪的不问（问也是失败），留着上次的、写明原因。
+fn probe(native: &Native, program: Program, command: &str) -> Result<Read> {
     if let Some(proxy) = crate::proxy::blocked() {
         bail!("{}", tf!("代理 {proxy} 尚未就绪", proxy = proxy.as_str()));
     }
+    if let Some(asked) = native.quota(program, command) {
+        return asked;
+    }
     match program.quota {
-        Some(Kind::Claude) => {
-            let (init, usage) = super::claude::usage(command)?;
-            claude_read(&init, &usage)
-        }
-        Some(Kind::Codex) => {
-            let (account, limits) = super::codex::usage(command)?;
-            codex_read(&account, &limits)
-        }
-        None => bail!("{}", tr("无法读取额度")),
+        Some(Kind::Claude | Kind::Codex) | None => bail!("{}", tr("无法读取额度")),
         Some(Kind::Agy) => {
             // 不写日志（`crate::programs::quiet_args`）：几分钟问一次会越积越多。这样它会在 `crashes/`
             // 留一个空文件，最多两个，下次正常启动时自己删掉

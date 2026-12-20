@@ -675,7 +675,7 @@ pub(super) fn agent_request(
                         .and_then(|files| Ok(serde_json::to_value(files)?)),
                     "quota.get" => serde_json::from_value::<fr_core::quota::QuotaAsk>(params)
                         .map_err(bad)
-                        .map(|ask| crate::agent::quota::get(&ask))
+                        .map(|ask| crate::quota::get(&shared.native, &ask))
                         .and_then(|quota| Ok(serde_json::to_value(quota)?)),
                     other => Err(unknown(other)),
                 };

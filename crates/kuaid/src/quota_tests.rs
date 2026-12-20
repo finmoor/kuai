@@ -294,7 +294,7 @@ fn 相对路径的_settings_算不出登录_各自一组不去读() {
     // 写在命令里的 JSON 照读
     let inline = r#"claude --settings '{"env":{"CLAUDE_CONFIG_DIR":"/opt/c"}}'"#;
     assert_eq!(Login::of(Program::CLAUDE, inline).home, "/opt/c");
-    refresh(&a, relative, true);
+    refresh(&Native::default(), &a, relative, true);
     let cache = lock(cache());
     let entry = &cache[&a];
     assert!(entry.read.is_none());

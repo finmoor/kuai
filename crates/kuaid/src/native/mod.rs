@@ -427,6 +427,27 @@ impl Native {
         Some(asked)
     }
 
+    /// 查一次这个登录的订阅额度（`command`：起它的预设命令）。这家的 agent 实现不查的是 None。
+    pub fn quota(
+        &self,
+        program: Program,
+        command: &str,
+    ) -> Option<Result<fr_plugin::proto::QuotaRead>> {
+        let plugins = &self.0.plugins;
+        let manifest = plugins.pick(program.id, Group::Quota, None)?;
+        let os = fr_plugin::manifest::Os::here();
+        if manifest.does(Group::Quota, "quota", None, os) != fr_plugin::manifest::By::Plugin {
+            return None;
+        }
+        let asked = (plugins.get(&manifest.name))
+            .and_then(|plugin| {
+                let ask = serde_json::json!({ "ctx": probe_ctx(program, command) });
+                plugin.call("quota", &ask)
+            })
+            .map_err(|err| probe_error(&err));
+        Some(asked)
+    }
+
     /// 做 `program` 这家会话组的插件（照装着的算：认不出版本当最新）。
     fn session_plugin(&self, program: &str) -> Result<Arc<plugins::Running>> {
         let name = (self.0.plugins.pick(program, Group::Session, None))
@@ -727,8 +748,34 @@ fn ctx_of(program: &str, cwd: &str) -> Ctx {
         cwd: cwd.to_string(),
         program: program.to_string(),
         version_by: "installed".into(),
+        user: fr_plugin::proto::User {
+            root: talk::is_root(),
+        },
         ..Ctx::default()
     }
+}
+
+/// 要起程序问的（能选什么、额度）：带上起它的预设命令 `command`（空的是程序自己的名字）、命令前面
+/// 设的变量。
+fn probe_ctx(program: Program, command: &str) -> Ctx {
+    Ctx {
+        env: crate::launch_env::lift(command).into_iter().collect(),
+        command: command.to_string(),
+        ..ctx_of(program.id, &fr_core::dir::home())
+    }
+}
+
+/// 起程序问的没问成：给人看的一句。程序自己说了什么的照它说的。
+fn probe_error(err: &fr_plugin::rpc::RpcError) -> anyhow::Error {
+    use fr_plugin::rpc::RpcError;
+    let text = match err.message.trim() {
+        "" if err.is(RpcError::TIMEOUT) => tr("程序未响应"),
+        "" if err.is(RpcError::LOGIN) => tr("未登录"),
+        "" if err.is(RpcError::UNEXPECTED) => tr("未返回额度数据"),
+        "" => tr("无法启动程序"),
+        text => text,
+    };
+    anyhow::anyhow!("{text}")
 }
 
 fn scan_loop(inner: Weak<Inner>, terms: Registry) {
@@ -857,12 +904,8 @@ fn plugin_caps(plugins: &Plugins, program: Program, command: &str) -> Result<fr_
     let plugin = plugins
         .get(&name)
         .map_err(|err| anyhow::anyhow!(err.message))?;
-    let ctx = Ctx {
-        env: crate::launch_env::lift(command).into_iter().collect(),
-        ..ctx_of(program.id, &fr_core::dir::home())
-    };
-    let ask = serde_json::json!({ "ctx": ctx });
-    (plugin.call("caps", &ask)).map_err(|err| anyhow::anyhow!(err.message))
+    let ask = serde_json::json!({ "ctx": probe_ctx(program, command) });
+    (plugin.call("caps", &ask)).map_err(|err| probe_error(&err))
 }
 
 /// 头一次有人看这个对话：问这家程序能选什么（要启动程序问，另起线程）。
