@@ -1,0 +1,175 @@
+{
+  "about": "一轮做完：回复、用时那一行，输入框空着",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 2,
+      "row": 15,
+      "shown": true
+    },
+    "lines": [
+      {
+        "at": 2,
+        "text": ""
+      },
+      {
+        "at": 5,
+        "faint": 11,
+        "text": "  >_ OpenAI Codex (v0.179.0)"
+      },
+      {
+        "at": 5,
+        "faint": 16,
+        "text": "     ~\\work\\proj"
+      },
+      {
+        "at": 5,
+        "text": ""
+      },
+      {
+        "at": 5,
+        "text": "  Tip: Use the desktop app. Install it from https://chatgpt.com/codex?app-landing-page=true and run codex app."
+      },
+      {
+        "at": 4,
+        "text": ""
+      },
+      {
+        "at": 8,
+        "text": ""
+      },
+      {
+        "at": 8,
+        "text": "› Reply with the single word OK."
+      },
+      {
+        "at": 8,
+        "text": ""
+      },
+      {
+        "at": 8,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": "• OK"
+      },
+      {
+        "at": 8,
+        "text": ""
+      },
+      {
+        "at": 12,
+        "faint": 23,
+        "text": "  Worked for 2s • 16:58"
+      },
+      {
+        "at": 12,
+        "text": ""
+      },
+      {
+        "at": 12,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "at": 12,
+        "faint": 119,
+        "text": "› Ask Codex to do anything                                                                                              ",
+        "wraps": true
+      },
+      {
+        "at": 12,
+        "faint": 120,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "at": 12,
+        "text": "  GPT-6.3-Astra max · ~\\work\\proj"
+      },
+      {
+        "at": 12,
+        "text": "  ← for agents · ? for shortcuts                                                              ⚠ 3 warnings · f2 to view ",
+        "wraps": true
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 12,
+    "rows": 30,
+    "seq": 0,
+    "title": "codex"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "empty"
+    },
+    "noise": [
+      [
+        0,
+        13
+      ]
+    ],
+    "screen": "input",
+    "status": {
+      "effort": "max",
+      "model": "gpt-6.3-astra",
+      "state": "present"
+    }
+  }
+}

@@ -4,6 +4,7 @@
 //! 会话，连着对话时追读记录。问插件都不拿着锁。往终端里写的动作在 [`act`]。
 
 mod act;
+pub use act::NotReady;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,8 +34,9 @@ use crate::term::screen::Shot;
 
 /// 多久看一次屏幕（认画面最多一秒 4 次）
 pub const TICK: Duration = Duration::from_millis(250);
-/// 多久认一次会话
+/// 多久认一次会话；还没认出来的（刚起来、还没说第一句话）隔 [`LOCATE_UNBOUND`]
 const LOCATE_EVERY: Duration = Duration::from_secs(3);
+const LOCATE_UNBOUND: Duration = Duration::from_secs(1);
 /// 追读记录：干活时、刚停下的一阵子隔这么久；闲着时隔 [`RECORDS_IDLE`]
 const RECORDS_BUSY: Duration = Duration::from_secs(1);
 const RECORDS_IDLE: Duration = Duration::from_secs(3);
@@ -440,7 +442,7 @@ impl Talk {
                 group,
                 ctx: self.ctx(session, &core, group),
                 pid: self.pid,
-                started: 0,
+                started: crate::term::process_started(self.pid).unwrap_or(0),
                 argv: self.argv.clone(),
                 size: shot.map_or(Size::default(), |shot| Size {
                     cols: shot.size.cols,
@@ -501,8 +503,11 @@ impl Talk {
     fn locate(&self, plugin: &Arc<Running>) {
         let ask = {
             let mut core = self.core();
-            let due =
-                core.locate_now || core.locate_at.is_none_or(|at| at.elapsed() >= LOCATE_EVERY);
+            let every = match core.bound {
+                LocateState::Pending => LOCATE_UNBOUND,
+                _ => LOCATE_EVERY,
+            };
+            let due = core.locate_now || core.locate_at.is_none_or(|at| at.elapsed() >= every);
             if !due || !core.opened.get(&Group::Session).copied().unwrap_or(false) {
                 return;
             }
@@ -905,6 +910,12 @@ impl Talk {
             Status::Waiting
         } else if working {
             Status::Running
+        } else if view
+            .as_ref()
+            .is_some_and(|view| view.screen == ScreenKind::Starting)
+        {
+            // 界面出来了、程序还没准备好（写着正在启动）
+            Status::Starting
         } else if core.recognized || core.conversation.is_some() {
             Status::Idle
         } else {
@@ -1039,10 +1050,16 @@ impl Talk {
         });
     }
 
-    /// 会话列表里带的一点。分不清是哪个对话、还没认出来的没有（只能看终端）。
+    /// 会话列表里带的一点。分不清是哪个对话的没有（只能看终端）。还认不出是哪个对话、界面已经认得的
+    /// 有：对话还没有内容，能发第一句（有的程序说了第一句话才建记录）。
     pub fn brief(&self) -> Option<Brief> {
         let core = self.core();
-        if core.bound != LocateState::Bound || core.conversation.is_none() {
+        let shown = match core.bound {
+            LocateState::Bound => core.conversation.is_some(),
+            LocateState::Pending => core.recognized,
+            _ => false,
+        };
+        if !shown {
             return None;
         }
         let mut brief = core.state.info.brief();

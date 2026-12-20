@@ -1,0 +1,213 @@
+{
+  "about": "批准命令：命令里的长路径写到右边折了行（从字中间断开），第二项折了三行",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 31,
+      "shown": false
+    },
+    "lines": [
+      {
+        "at": 25,
+        "text": ""
+      },
+      {
+        "at": 19,
+        "text": ""
+      },
+      {
+        "at": 25,
+        "text": ""
+      },
+      {
+        "at": 25,
+        "text": ""
+      },
+      {
+        "at": 25,
+        "text": ""
+      },
+      {
+        "at": 25,
+        "text": ""
+      },
+      {
+        "at": 25,
+        "text": ""
+      },
+      {
+        "at": 25,
+        "text": ""
+      },
+      {
+        "at": 19,
+        "text": ""
+      },
+      {
+        "at": 25,
+        "text": "• Running Set-Content -LiteralPath 'C:"
+      },
+      {
+        "at": 25,
+        "text": "  │ \\Users\\user\\AppData\\Local\\Temp\\sample\\aaaaaaaaaaaaaaaa\\bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\\workfolder\\cx\\proj"
+      },
+      {
+        "at": 25,
+        "text": "  │ \\c.txt' -Value 'hi' -NoNewline"
+      },
+      {
+        "at": 25,
+        "text": ""
+      },
+      {
+        "at": 19,
+        "text": ""
+      },
+      {
+        "at": 25,
+        "text": "  Would you like to run the following command?"
+      },
+      {
+        "at": 25,
+        "text": ""
+      },
+      {
+        "at": 25,
+        "text": "  Environment: local"
+      },
+      {
+        "at": 4,
+        "text": ""
+      },
+      {
+        "at": 25,
+        "text": "  Reason: May I create c.txt in the workspace as requested?"
+      },
+      {
+        "at": 25,
+        "text": ""
+      },
+      {
+        "at": 25,
+        "text": "  $ Set-Content -LiteralPath"
+      },
+      {
+        "at": 25,
+        "text": "  'C:\\Users\\user\\AppData\\Local\\Temp\\sample\\aaaaaaaaaaaaaaaa\\bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\\workfolder\\cx\\proj\\c."
+      },
+      {
+        "at": 25,
+        "text": "  txt' -Value 'hi' -NoNewline"
+      },
+      {
+        "at": 25,
+        "text": ""
+      },
+      {
+        "at": 19,
+        "text": ""
+      },
+      {
+        "at": 25,
+        "text": "› 1. Yes, proceed (y)                                                                                                   ",
+        "wraps": true
+      },
+      {
+        "at": 25,
+        "text": "  2. Yes, and don't ask again for commands that start with `Set-Content -LiteralPath \"C:\\\\Users\\\\user\\\\AppData\\\\Local\\  ",
+        "wraps": true
+      },
+      {
+        "at": 25,
+        "text": "     \\Temp\\\\sample\\\\aaaaaaaaaaaaaaaa\\\\bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\\\\workfolder\\\\cx\\\\proj\\\\c.txt\" -Value hi      ",
+        "wraps": true
+      },
+      {
+        "at": 25,
+        "text": "     -NoNewline` (p)                                                                                                    ",
+        "wraps": true
+      },
+      {
+        "at": 25,
+        "text": "  3. No, and tell Codex what to do differently (esc)                                                                    ",
+        "wraps": true
+      },
+      {
+        "at": 25,
+        "text": ""
+      },
+      {
+        "at": 25,
+        "faint": 10,
+        "text": "  Press enter to confirm or esc to cancel"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 25,
+    "rows": 32,
+    "seq": 0,
+    "title": "codex"
+  },
+  "view": {
+    "ask": {
+      "body": [
+        "Set-Content -LiteralPath",
+        "'C:\\Users\\user\\AppData\\Local\\Temp\\sample\\aaaaaaaaaaaaaaaa\\bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\\workfolder\\cx\\proj\\c.txt' -Value 'hi' -NoNewline"
+      ],
+      "choices": [
+        {
+          "id": "allow",
+          "key": "y",
+          "kind": "allow",
+          "label": "Yes, proceed",
+          "selected": true
+        },
+        {
+          "id": "always",
+          "key": "p",
+          "kind": "always",
+          "label": "Yes, and don't ask again for commands that start with `Set-Content -LiteralPath \"C:\\\\Users\\\\user\\\\AppData\\\\Local\\\\Temp\\\\sample\\\\aaaaaaaaaaaaaaaa\\\\bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\\\\workfolder\\\\cx\\\\proj\\\\c.txt\" -Value hi -NoNewline`"
+        },
+        {
+          "id": "deny",
+          "key": "esc",
+          "kind": "deny",
+          "label": "No, and tell Codex what to do differently"
+        }
+      ],
+      "complete": true,
+      "detail": "Environment: local\nReason: May I create c.txt in the workspace as requested?",
+      "kind": "approve",
+      "mark": "4fce9510615fc3e0",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "note": "no",
+      "state": "present",
+      "title": "Would you like to run the following command?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        13
+      ]
+    ],
+    "screen": "ask",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

@@ -499,6 +499,11 @@ pub struct ReadAsk {
     pub head: Option<String>,
 }
 
+/// 这个错是「现在做不了、还什么都没往终端里写」（屏幕上不是输入框）：过一会儿可以原样再试。
+pub fn not_ready(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<talk::NotReady>().is_some()
+}
+
 /// 程序级的请求带的上下文：在这台主机上、这个目录里、用默认的配置。
 fn ctx_of(program: &str, cwd: &str) -> Ctx {
     Ctx {

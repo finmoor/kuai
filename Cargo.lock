@@ -158,6 +158,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-codex"
+version = "2.23.0"
+dependencies = [
+ "fr-core",
+ "fr-plugin",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4893,6 +4904,7 @@ dependencies = [
  "aes 0.9.4",
  "aes-gcm",
  "agent-claude",
+ "agent-codex",
  "alacritty_terminal",
  "anyhow",
  "argon2",

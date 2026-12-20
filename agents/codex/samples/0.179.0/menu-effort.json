@@ -1,0 +1,224 @@
+{
+  "about": "/model 的第二层：选思考深度，指着当前的",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "at": 43,
+        "text": "• Ran Set-Content -LiteralPath .\\b.txt -Value 'hi' -NoNewline"
+      },
+      {
+        "at": 43,
+        "faint": 15,
+        "text": "  └ (no output)"
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "text": "• Explored"
+      },
+      {
+        "at": 43,
+        "text": "  └ Read b.txt"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 43,
+        "faint": 24,
+        "text": "  Worked for 42s • 17:01"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 43,
+        "text": ""
+      },
+      {
+        "at": 43,
+        "text": "› Then say done."
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 43,
+        "text": ""
+      },
+      {
+        "at": 43,
+        "text": "• done"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 43,
+        "faint": 23,
+        "text": "  Worked for 1s • 17:02"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 22,
+        "text": ""
+      },
+      {
+        "at": 44,
+        "text": "  Select Reasoning Level for GPT-6.2-Sol"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 32,
+        "text": ""
+      },
+      {
+        "at": 44,
+        "text": "› 1. Low (default) (current)  Fast responses with lighter reasoning                                                     ",
+        "wraps": true
+      },
+      {
+        "at": 44,
+        "faint": 72,
+        "text": "  2. Medium                   Balances speed and reasoning depth for everyday tasks"
+      },
+      {
+        "at": 44,
+        "faint": 111,
+        "text": "  3. High                     Greater reasoning depth for complex problems                                              ",
+        "wraps": true
+      },
+      {
+        "at": 44,
+        "faint": 62,
+        "text": "  4. Extra high               Extra high reasoning depth for complex problems"
+      },
+      {
+        "at": 44,
+        "faint": 100,
+        "text": "  5. More reasoning…          Max and Ultra consume usage limits faster                                                 ",
+        "wraps": true
+      },
+      {
+        "at": 44,
+        "text": ""
+      },
+      {
+        "at": 44,
+        "faint": 99,
+        "text": "  enter session · esc back                                                                                              ",
+        "wraps": true
+      },
+      {
+        "at": 44,
+        "text": ""
+      },
+      {
+        "at": 44,
+        "text": ""
+      },
+      {
+        "at": 44,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 44,
+    "rows": 30,
+    "seq": 0,
+    "title": "codex"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "hint": "Fast responses with lighter reasoning",
+          "id": "o1",
+          "kind": "other",
+          "label": "Low (default) (current)",
+          "selected": true
+        },
+        {
+          "hint": "Balances speed and reasoning depth for everyday tasks",
+          "id": "o2",
+          "kind": "other",
+          "label": "Medium"
+        },
+        {
+          "hint": "Greater reasoning depth for complex problems",
+          "id": "o3",
+          "kind": "other",
+          "label": "High"
+        },
+        {
+          "hint": "Extra high reasoning depth for complex problems",
+          "id": "o4",
+          "kind": "other",
+          "label": "Extra high"
+        },
+        {
+          "hint": "Max and Ultra consume usage limits faster",
+          "id": "o5",
+          "kind": "other",
+          "label": "More reasoning…"
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "menu",
+      "mark": "e529c035a24fc65e",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "note": "no",
+      "state": "present",
+      "title": "Select Reasoning Level for GPT-6.2-Sol"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        16
+      ]
+    ],
+    "screen": "ask",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

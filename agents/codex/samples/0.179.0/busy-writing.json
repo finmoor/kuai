@@ -1,0 +1,181 @@
+{
+  "about": "正往外写回答：线上面没有 Working 那一行，最底下的提示行写着 esc to interrupt",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 2,
+      "row": 28,
+      "shown": true
+    },
+    "lines": [
+      {
+        "at": 33,
+        "text": "  85"
+      },
+      {
+        "at": 33,
+        "text": "  86"
+      },
+      {
+        "at": 33,
+        "text": "  87"
+      },
+      {
+        "at": 33,
+        "text": "  88"
+      },
+      {
+        "at": 33,
+        "text": "  89"
+      },
+      {
+        "at": 33,
+        "text": "  90"
+      },
+      {
+        "at": 33,
+        "text": "  91"
+      },
+      {
+        "at": 33,
+        "text": "  92"
+      },
+      {
+        "at": 33,
+        "text": "  93"
+      },
+      {
+        "at": 33,
+        "text": "  94"
+      },
+      {
+        "at": 33,
+        "text": "  95"
+      },
+      {
+        "at": 33,
+        "text": "  96"
+      },
+      {
+        "at": 33,
+        "text": "  97"
+      },
+      {
+        "at": 33,
+        "text": "  98"
+      },
+      {
+        "at": 33,
+        "text": "  99"
+      },
+      {
+        "at": 33,
+        "text": "  100"
+      },
+      {
+        "at": 33,
+        "text": "  101"
+      },
+      {
+        "at": 33,
+        "text": "  102"
+      },
+      {
+        "at": 33,
+        "text": "  103"
+      },
+      {
+        "at": 33,
+        "text": "  104"
+      },
+      {
+        "at": 33,
+        "text": "  105"
+      },
+      {
+        "at": 33,
+        "text": "  106"
+      },
+      {
+        "at": 33,
+        "text": "  107"
+      },
+      {
+        "at": 33,
+        "text": "  108"
+      },
+      {
+        "at": 33,
+        "text": "  109"
+      },
+      {
+        "at": 33,
+        "text": "  110"
+      },
+      {
+        "at": 22,
+        "text": ""
+      },
+      {
+        "at": 22,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "at": 22,
+        "faint": 25,
+        "text": "› Ask Codex to do anything"
+      },
+      {
+        "at": 22,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "at": 22,
+        "text": "  GPT-6.2-Sol low · ~\\AppData\\Local\\Temp\\sample\\aaaaaaaaaaaaaaaa\\bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\\workfolder\\cx\\pro…",
+        "wraps": true
+      },
+      {
+        "at": 22,
+        "text": "  ← for agents · esc to interrupt                                                             ⚠ 4 warnings · f2 to view"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 33,
+    "rows": 32,
+    "seq": 0,
+    "title": "codex"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "yes",
+    "can_send": true,
+    "draft": {
+      "state": "empty"
+    },
+    "noise": [
+      [
+        0,
+        26
+      ]
+    ],
+    "progress": {
+      "why": "work"
+    },
+    "screen": "input",
+    "status": {
+      "effort": "low",
+      "model": "gpt-6.2-sol",
+      "state": "present"
+    }
+  }
+}

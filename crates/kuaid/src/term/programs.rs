@@ -437,6 +437,39 @@ pub fn process_args(pid: u32) -> Vec<String> {
     }
 }
 
+/// 进程什么时候启动的（1970 年以来的毫秒数）。查不到是 None。
+pub fn process_started(pid: u32) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        // FILETIME：1601 年以来的 100 纳秒数
+        const TO_1970_MS: u64 = 11_644_473_600_000;
+        (win::created(pid)? / 10_000).checked_sub(TO_1970_MS)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let ticks = parse_start(&stat)?;
+        // SAFETY: 只读一个系统常量
+        let tick = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })
+            .ok()
+            .filter(|tick| *tick > 0)
+            .unwrap_or(100);
+        // 开机的时刻：`/proc/stat` 的 `btime`（秒）
+        let boot = std::fs::read_to_string("/proc/stat").ok()?;
+        let boot: u64 = (boot.lines())
+            .find_map(|line| line.strip_prefix("btime "))?
+            .trim()
+            .parse()
+            .ok()?;
+        Some(boot * 1000 + ticks * 1000 / tick)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// 进程的程序文件的完整路径。打不开是 None。
 #[cfg(windows)]
 pub fn process_image(pid: u32) -> Option<String> {

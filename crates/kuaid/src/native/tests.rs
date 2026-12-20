@@ -318,7 +318,7 @@ fn 休眠归档的对话_一页一页往回翻_到头为零_认不得的游标�
     };
     let native = Native::default();
     assert!(native.reads("claude"));
-    assert!(!native.reads("codex"));
+    assert!(native.reads("codex") && !native.reads("opencode"));
 
     let said = |page: &History| -> Vec<String> {
         (page.items.iter())

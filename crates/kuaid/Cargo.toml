@@ -13,6 +13,7 @@ fr-core.workspace = true
 # 插件协议和编进来的各家 agent 实现（见 `native`）
 fr-plugin.workspace = true
 agent-claude.workspace = true
+agent-codex.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 # 改 Claude Code、Antigravity CLI 的配置（替定时任务信任目录）时不打乱原来的键的先后

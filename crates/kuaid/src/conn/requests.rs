@@ -915,6 +915,8 @@ pub(super) fn term_open_worktree(
 const CHAT_START_WAIT: Duration = Duration::from_secs(10);
 /// 第一句话最多拿着这么久：程序一直在问（信任目录、登录）没人答，不交了
 const CHAT_FIRST_WAIT: Duration = Duration::from_secs(600);
+/// 连着这么多次（半秒看一次）都停在输入框上才交第一句话
+const CHAT_FIRST_STEADY: u32 = 3;
 
 /// `chat.open` 走不走终端里原生的程序：这家有 agent 实现能起会话，而且不是从归档恢复、转交（这两样还
 /// 是直接驱动的那一套）。
@@ -935,15 +937,13 @@ pub(super) fn chat_open_native(
     if !open.images.is_empty() {
         bail!(tr("暂不支持在对话中发送图片，请切换到终端"));
     }
-    if !open.tier.is_empty() && open.tier != fr_core::agent::TIER_STANDARD {
-        bail!(tr("暂不支持在对话中更换速度，请切换到终端"));
-    }
     let program = open.agent;
     let mut options = std::collections::BTreeMap::new();
     for (name, value) in [
         ("model", &open.model),
         ("effort", &open.effort),
         ("mode", &open.mode),
+        ("tier", &open.tier),
     ] {
         if !value.is_empty() {
             options.insert(name.to_string(), json!(value));
@@ -955,8 +955,15 @@ pub(super) fn chat_open_native(
         ..Default::default()
     });
     let plan = shared.native.plan(program.id, &open.cwd, options, resume)?;
-    if let Some(refused) = plan.refused.first() {
-        bail!("{}", refused.why);
+    // 这家启动时指定不了速度：选了标准的不用管，别的报出来
+    let refused = (plan.refused.iter())
+        .find(|one| !(one.option == "tier" && open.tier == fr_core::agent::TIER_STANDARD));
+    match refused {
+        Some(one) if one.option == "tier" => {
+            bail!(tr("暂不支持在对话中更换速度，请切换到终端"))
+        }
+        Some(one) => bail!("{}", one.why),
+        None => {}
     }
     // 预设的命令（前面带着配置目录）后面接上计划给的参数；没用预设的整条照计划
     let shell = crate::tasks::shell_kind(&open.shell);
@@ -969,7 +976,13 @@ pub(super) fn chat_open_native(
             ),
         )
     };
-    let command = match open.command.trim() {
+    // 没用预设的照程序表里的命令（进不进备用屏这些写在那里）
+    let builtin = program.spec().preset.as_ref().map_or("", |own| own.command);
+    let base = match open.command.trim() {
+        "" => builtin,
+        base => base,
+    };
+    let command = match base {
         "" => shell.argv_line(&plan.argv).map_err(unsafe_word)?,
         base => {
             let args = plan.argv.get(1..).unwrap_or_default();
@@ -1092,19 +1105,29 @@ fn shared_log(text: &str) {
 /// 退出了、[`CHAT_FIRST_WAIT`] 还没等到的不交。
 fn first_when_idle(shared: &Shared, session: &crate::term::Session, text: &str) {
     let since = Instant::now();
-    loop {
-        match shared.native.status(&session.id) {
-            Some(fr_core::agent::Status::Idle) => break,
-            Some(_) if session.glance().alive && since.elapsed() < CHAT_FIRST_WAIT => {}
-            _ => {
-                shared_log(&format!("会话 {} 的第一句话没交给程序", session.id));
-                shared.native.held_done(&session.id, false);
-                return;
+    let waiting = || session.glance().alive && since.elapsed() < CHAT_FIRST_WAIT;
+    // 连着几次都停在输入框上才交：刚起来时输入框会闪一下，接着换成别的（问信任目录）
+    let mut steady = 0;
+    let sent = loop {
+        let status = shared.native.status(&session.id);
+        steady = match status {
+            Some(fr_core::agent::Status::Idle) => steady + 1,
+            _ => 0,
+        };
+        match status {
+            Some(fr_core::agent::Status::Idle) if steady < CHAT_FIRST_STEADY => {}
+            Some(fr_core::agent::Status::Idle) => {
+                match shared.native.send(&session.id, text) {
+                    // 刚看到的输入框又被盖住了（启动时一闪而过，接着问信任目录）：什么都还没写，接着等
+                    Err(err) if crate::native::not_ready(&err) && waiting() => {}
+                    sent => break sent,
+                }
             }
+            Some(_) if waiting() => {}
+            _ => break Err(anyhow::anyhow!("没等到程序停在输入框上")),
         }
         std::thread::sleep(Duration::from_millis(500));
-    }
-    let sent = shared.native.send(&session.id, text);
+    };
     if let Err(err) = &sent {
         shared_log(&format!(
             "会话 {} 的第一句话没交给程序：{err:#}",
