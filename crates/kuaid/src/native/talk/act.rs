@@ -28,6 +28,8 @@ const CLEAR_ROUNDS: usize = 4;
 const CLEAR_PRESSES: usize = 120;
 /// 轮着换的选项最多按几次
 const CYCLE: usize = 8;
+/// 面板里最多挪几次（列表长了要滚）
+const WALK: usize = 64;
 
 impl Core {
     /// 手上的判断还成立的话给它：从它依据的那一屏到现在，它依据的行没变过。
@@ -406,38 +408,76 @@ impl Talk {
         self.enter(session, plugin, &open, false)?;
         let shown =
             |view: &View| -> Option<Panel> { view.panel.clone().filter(|panel| panel.id == id) };
-        let pointed = |panel: &Panel| panel.options.iter().position(|one| one.pointed);
-        let mut panel = (self.judge(session, plugin, SHOWN, |view| shown(view).is_some()))
-            .and_then(|view| shown(&view))
-            .ok_or_else(unable)?;
-        // 面板开着就出错的：关掉再报
+        let pointed = |panel: &Panel| panel.options.iter().find(|one| one.pointed).cloned();
+        // 面板开着就出错的：关掉再报（面板可能有几层，一层按一次）
         let close = |err: anyhow::Error| {
-            let _ = session.keys(&["esc".to_string()]);
+            for _ in 0..=feature.via.len() {
+                if session.keys(&["esc".to_string()]).is_err() {
+                    break;
+                }
+                let closed = self.judge(session, plugin, SHOWN, |view| view.panel.is_none());
+                if closed.is_some() {
+                    break;
+                }
+            }
             err
         };
-        for _ in 0..=panel.options.len() {
-            let want = (panel.options.iter().position(|one| fits(one, value)))
-                .ok_or_else(|| close(anyhow!(tr("未找到该选项"))))?;
+        // 开出来的先是别的选项的面板（先选模型、再选思考深度）：照指着的那一项确认，走过去
+        let mut passed = 0;
+        let mut panel = loop {
+            let any = (self.judge(session, plugin, SHOWN, |view| view.panel.is_some()))
+                .and_then(|view| view.panel)
+                .ok_or_else(unable)?;
+            if any.id == id {
+                break any;
+            }
+            if !feature.via.contains(&any.id) || passed > feature.via.len() {
+                return Err(close(unable()));
+            }
+            passed += 1;
+            session.keys(std::slice::from_ref(&any.apply))?;
+            let gone = |view: &View| view.panel.as_ref().is_none_or(|panel| panel.id != any.id);
+            if self.judge(session, plugin, SHOWN, gone).is_none() {
+                return Err(close(unable()));
+            }
+        };
+        // 挪到要的那一项。看得见的照位置挪；看不见的（列表长、还没滚到）一直往下，转回来了就是没有
+        let mut seen: Vec<String> = Vec::new();
+        for _ in 0..WALK {
             let at = pointed(&panel).ok_or_else(|| close(unable()))?;
-            if at == want {
+            if fits(&at, value) {
                 session.keys(std::slice::from_ref(&panel.apply))?;
-                (self.judge(session, plugin, SHOWN, |view| view.panel.is_none()))
+                // 这个面板没了就算按成了：接着问的别的（换了模型再选思考深度）由人回答
+                (self.judge(session, plugin, SHOWN, |view| shown(view).is_none()))
                     .ok_or_else(unable)?;
                 self.nudge();
                 return Ok(());
             }
-            let key = match want > at {
-                true => &panel.next,
-                false => &panel.prev,
+            if seen.contains(&at.id) {
+                break;
+            }
+            seen.push(at.id.clone());
+            let place = |pick: &dyn Fn(&PanelOption) -> bool| panel.options.iter().position(pick);
+            let back = match (place(&|one| fits(one, value)), place(&|one| one.pointed)) {
+                (Some(want), Some(now)) => want < now,
+                _ => false,
+            };
+            let key = match back {
+                true => &panel.prev,
+                false => &panel.next,
             };
             session.keys(std::slice::from_ref(key))?;
-            panel = (self.judge(session, plugin, SHOWN, |view| {
-                shown(view).is_none_or(|panel| pointed(&panel) != Some(at))
-            }))
-            .and_then(|view| shown(&view))
-            .ok_or_else(|| close(unable()))?;
+            let moved = self.judge(session, plugin, SHOWN, |view| {
+                shown(view)
+                    .is_none_or(|panel| pointed(&panel).map(|one| one.id) != Some(at.id.clone()))
+            });
+            // 按了不动：到头了
+            let Some(next) = moved else {
+                break;
+            };
+            panel = shown(&next).ok_or_else(|| close(unable()))?;
         }
-        Err(close(unable()))
+        Err(close(anyhow!(tr("未找到该选项"))))
     }
 
     /// `chat.set` 的权限模式：按轮换的键，按到状态行上是 `mode` 为止；转了一圈没有的不再按。

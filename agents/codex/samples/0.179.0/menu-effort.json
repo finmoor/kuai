@@ -216,6 +216,35 @@
         16
       ]
     ],
+    "panel": {
+      "apply": "enter",
+      "id": "effort",
+      "next": "down",
+      "options": [
+        {
+          "id": "low",
+          "label": "Low",
+          "pointed": true
+        },
+        {
+          "id": "medium",
+          "label": "Medium"
+        },
+        {
+          "id": "high",
+          "label": "High"
+        },
+        {
+          "id": "xhigh",
+          "label": "Extra high"
+        },
+        {
+          "id": "more-reasoning…",
+          "label": "More reasoning…"
+        }
+      ],
+      "prev": "up"
+    },
     "screen": "ask",
     "status": {
       "state": "unknown"

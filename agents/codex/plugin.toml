@@ -31,4 +31,8 @@ features = [
   { id = "act.send", by = "default", clear = "ctrl+u" },
   { id = "act.interrupt", by = "default", keys = ["esc"] },
   { id = "act.answer", by = "default" },
+  # 模型、思考深度：`/model` 开出来先选模型、再选思考深度，回车只管这一个会话。换模型时思考深度那一层
+  # 由人选；换思考深度时模型那一层照指着的（现在用的）走过去
+  { id = "option:model", by = "default", open = "/model" },
+  { id = "option:effort", by = "default", open = "/model", via = ["model"] },
 ]
