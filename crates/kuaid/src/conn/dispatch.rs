@@ -240,9 +240,8 @@ pub(super) fn handle(
                     let result = match turn {
                         true => (shared.tasks.turn(&shared, &run))
                             .map(|items| json!({ "items": items })),
-                        false => {
-                            (shared.tasks.continue_run(&shared, &run)).map(|id| json!({ "id": id }))
-                        }
+                        false => (shared.tasks.continue_run(&shared, &conn, &run))
+                            .map(|id| json!({ "id": id })),
                     };
                     conn.reply(id, result);
                 });

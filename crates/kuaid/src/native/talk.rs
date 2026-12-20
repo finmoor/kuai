@@ -1175,6 +1175,15 @@ impl Talk {
         })
     }
 
+    /// 能接着聊的：哪个程序（命令名）的哪个会话。认准了（只有这个终端在用这份记录）、记录里已经有
+    /// 内容的才有（刚打开、还没说过话的接不上）。
+    pub fn resumable(&self) -> Option<(&'static str, String)> {
+        let core = self.core();
+        let ready = core.bound == LocateState::Bound && core.sure && !core.revs.is_empty();
+        let conversation = core.conversation.clone().filter(|_| ready)?;
+        Some((self.program.bin(), conversation))
+    }
+
     /// 排查用：现在认成了什么（`kuai session talk`）。
     pub fn inspect(&self) -> serde_json::Value {
         let core = self.core();

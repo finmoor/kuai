@@ -613,7 +613,7 @@ pub(super) fn agent_request(
                                 open.from.clear();
                             }
                             if chat_opens_native(&shared, &open) {
-                                return chat_open_native(&shared, &conn, open);
+                                return chat_open_native(&shared, &conn, open, None);
                             }
                             // 恢复归档时这条归档就去掉了：名字先拿下来
                             let name = match open.archive.is_empty() {
@@ -981,10 +981,12 @@ pub(super) fn chat_opens_native(shared: &Shared, open: &fr_core::agent::Open) ->
 /// 给的启动计划替用户输入命令和第一句话，回终端的编号。各端先把它显示成对话
 /// （[`fr_core::protocol::SessionStart::chat`]）；程序连上对话以前会话列表里报「正在启动」
 /// （[`crate::native::Native::expect`]），没起来就不再报，各端显示终端，看得到出了什么错。
-pub(super) fn chat_open_native(
+/// `kept`：这个会话接着用的现成的工作树（定时任务那次运行建的，已经建回原处），结束时照常处理它。
+pub(crate) fn chat_open_native(
     shared: &Arc<Shared>,
     conn: &Arc<Conn>,
     open: fr_core::agent::Open,
+    kept: Option<fr_core::worktree::Made>,
 ) -> Result<String> {
     use fr_core::task::{Launch, PromptVia};
     // 第一句话附的图片：存到主机上，路径接在话后面
@@ -1079,7 +1081,7 @@ pub(super) fn chat_open_native(
         ..fr_core::protocol::SessionStart::command(&command)
     };
     // 新开工作树：照仓库的设置建，终端开在里面，先运行准备命令
-    let (mut cwd, mut made, mut prep) = (open.cwd.clone(), None, None);
+    let (mut cwd, mut made, mut prep) = (open.cwd.clone(), kept, None);
     if let Some(new) = &open.worktree {
         let setup = shared
             .workspaces
