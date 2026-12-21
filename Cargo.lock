@@ -4931,6 +4931,7 @@ dependencies = [
  "getrandom 0.3.4",
  "libc",
  "md-5",
+ "plugin-notify",
  "plugin-office",
  "serde",
  "serde_json",
@@ -6585,6 +6586,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51bae2ac328883f7acdfea3d66a7c35751187f870bc81f94563733a154d7a670"
 dependencies = [
  "plotters-backend",
+]
+
+[[package]]
+name = "plugin-notify"
+version = "2.23.0"
+dependencies = [
+ "fr-core",
+ "fr-plugin",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]

@@ -23,6 +23,8 @@ pub mod method {
     pub const EXPORT: &str = "plugin.export";
     /// 装一份打好的（参数是 [`Pack`]，文件内容跟在请求后面）。装上是未确认的
     pub const IMPORT: &str = "plugin.import";
+    /// 填插件的设置（[`Configure`]）。回 [`Plugins`]
+    pub const CONFIGURE: &str = "plugin.configure";
 }
 
 /// 一份打好的插件：各个文件的内容照 `files` 的先后连着，跟在消息后面。
@@ -92,6 +94,19 @@ pub struct Plugin {
     /// 能预览哪些文件（扩展名，小写）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub previews: Vec<String>,
+    /// 带来的通知渠道（名字）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<String>,
+    /// 它的设置：要填的几样、现在填的（不带密码类的）、密码类里已经填了的
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<crate::form::Field>,
+    #[serde(default, skip_serializing_if = "crate::form::Values::is_empty")]
+    pub values: crate::form::Values,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set: Vec<String>,
+    /// 启用后一直跑着
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub resident: bool,
     /// 怎么运行（清单里写的）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub run: Vec<String>,
@@ -114,6 +129,9 @@ impl Plugin {
     pub fn shown(&self) -> (String, String) {
         if self.program.is_empty() && !self.previews.is_empty() {
             return (tr("文件预览").to_string(), self.previews.join(tr("、")));
+        }
+        if self.program.is_empty() && !self.channels.is_empty() {
+            return (tr("通知渠道").to_string(), self.channels.join(tr("、")));
         }
         let program = match self.program_name.is_empty() {
             true => program_name(&self.program),
@@ -214,6 +232,14 @@ pub struct Source {
     pub dev: bool,
 }
 
+/// `plugin.configure`：填一个插件的设置。密码类的空着是不改。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Configure {
+    pub name: String,
+    #[serde(default)]
+    pub values: crate::form::Values,
+}
+
 /// `plugin.enable`、`plugin.disable`、`plugin.remove`
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Named {
@@ -240,11 +266,11 @@ pub struct Pick {
 
 /// 启用以后这个插件能做什么（确认时列给人看的几条）。
 fn confirm_points(program: &str) -> Vec<String> {
-    // 只做文件预览的：不碰 AI 程序
+    // 不做哪家程序的（文件预览、通知渠道）：不碰 AI 程序
     if program.is_empty() {
         return vec![
             tr("可读取您的文件，可访问网络。").to_string(),
-            tr("打开它支持的文件时自动运行。").to_string(),
+            tr("用到时自动运行。").to_string(),
             tr("文件更改后需重新确认；它依赖的解释器和外部程序不在检查范围内。").to_string(),
         ];
     }
@@ -269,11 +295,11 @@ pub fn confirm_lines(plugin: &Plugin, program: &str) -> Vec<String> {
         "启用后，插件「{name}」的代码以您的身份在此主机上运行：",
         name = plugin.name.as_str()
     )];
-    lines.extend(
-        confirm_points(program)
-            .into_iter()
-            .map(|point| format!("· {point}")),
-    );
+    let mut points = confirm_points(program);
+    if plugin.resident {
+        points.insert(1, tr("启用后一直在后台运行。").to_string());
+    }
+    lines.extend(points.into_iter().map(|point| format!("· {point}")));
     if !plugin.run.is_empty() {
         lines.push(crate::tf!(
             "运行：{run}",
@@ -557,7 +583,13 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
                     .to_string(),
                 false => tr("启用后，它的代码以您的身份在此主机上运行：").to_string(),
             },
-            points: confirm_points(&subject),
+            points: {
+                let mut points = confirm_points(&subject);
+                if plugin.resident {
+                    points.insert(1, tr("启用后一直在后台运行。").to_string());
+                }
+                points
+            },
             run: plugin.run.join(" "),
             source: plugin.source.clone(),
             digest: plugin.digest.clone(),

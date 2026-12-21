@@ -1071,6 +1071,15 @@ impl Tasks {
     /// 的输完再算，见 [`Self::delivered`]）；超出「保留会话」的旧会话结束掉（交互的 AI 程序不算：
     /// 闲置久了自己结束，见 [`idle_out`]）。任务在这之前被删了的不记（开出来的会话照删任务的规矩不动）。
     fn record(&self, shared: &Shared, task: &Task, run: Run) -> Run {
+        // 没跑成的记一件事（发通知渠道）
+        if matches!(run.outcome, Outcome::Failed | Outcome::Skipped) {
+            let failed = fr_core::notice::TaskRef {
+                id: task.id.clone(),
+                name: task.name.clone(),
+                run: run.id.clone(),
+            };
+            shared.native.task_failed(failed, &run.reason);
+        }
         let mut file = self.file.locked();
         let shown = self.unshow(&run.id);
         let Some(keep) = file.task(&task.id).map(|task| task.keep) else {
@@ -1287,6 +1296,21 @@ impl Tasks {
     pub fn owns(&self, session: &Session) -> bool {
         self.file.locked().runs.iter().any(|run| {
             run.term.as_deref() == Some(session.id.as_str()) && !run.detached && mine(run, session)
+        })
+    }
+
+    /// 这个终端是哪个任务的哪次运行开的（转成普通会话的不算）。
+    pub fn task_of(&self, term: &str) -> Option<fr_core::notice::TaskRef> {
+        let file = self.file.locked();
+        let run =
+            (file.runs.iter()).find(|run| run.term.as_deref() == Some(term) && !run.detached)?;
+        Some(fr_core::notice::TaskRef {
+            id: run.task.clone(),
+            name: file
+                .task(&run.task)
+                .map(|task| task.name.clone())
+                .unwrap_or_default(),
+            run: run.id.clone(),
         })
     }
 

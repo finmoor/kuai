@@ -332,6 +332,16 @@ pub(super) fn handle(
                 conn.reply(id, result);
             });
         }
+        // 通知渠道：配、测试。测试要等插件发完
+        method if method.starts_with("notify.") => {
+            let (conn, shared) = (conn.clone(), shared.clone());
+            let (method, params) = (method.to_string(), request.params);
+            let lang = fr_core::i18n::lang();
+            spawn(move || {
+                let _lang = fr_core::i18n::scoped(Some(lang));
+                conn.reply(id, shared.native.notify_request(&method, params));
+            });
+        }
         // 文件预览：交给插件转，可能慢
         fr_core::preview::METHOD => {
             let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);

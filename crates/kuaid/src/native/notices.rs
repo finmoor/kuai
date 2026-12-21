@@ -1,0 +1,764 @@
+//! 发生的事（[`fr_core::notice`]）：会话等人回答、一轮做完、定时任务跑完或没跑成。记下来，经配好的
+//! 通知渠道发到外面，也交给订阅了的插件。没人连着时照发。
+//!
+//! - 从哪知道：盯终端的线程每看一遍，把各个对话现在的样子交过来（[`Notices::observe`]），这里和上一次
+//!   比；定时任务没跑成的由它自己报（[`Notices::task_failed`]）。
+//! - 发：一个线程排着队发。渠道没发出去的隔一阵再试两次；订阅的插件没收下的攒着（每家最多
+//!   [`PENDING`] 件），下次有事、kuaid 重启后再交。
+//! - 存：`~/.kuai/notify.json`（只有自己能读：里面有令牌）。编号接着往下编，重启不重复。
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use fr_core::agent::{AskBrief, AskKind, Brief, Status};
+use fr_core::agent_view::Ctx;
+use fr_core::form;
+use fr_core::i18n::{Lang, scoped, tr};
+use fr_core::notice::{Board, Destination, Kind, Notice, SessionRef, TaskRef};
+use fr_core::tf;
+use fr_plugin::proto::{EventsPush, NotifySend};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::plugins::Plugins;
+
+const FILE: &str = "notify.json";
+/// 一轮至少做了这么久，做完才算一件事（一问一答的不报）
+const DONE_MIN: Duration = Duration::from_secs(20);
+/// 起来后这么久以内头一次看到的提问不报：是重启前就挂着的
+const SETTLE: Duration = Duration::from_secs(30);
+/// 渠道没发出去：隔这么久再试，试完为止
+const RETRY: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(60)];
+/// 给订阅的插件攒着的，每家最多这么多件（多了丢最早的）
+const PENDING: usize = 200;
+
+/// 存盘的。
+#[derive(Default, Serialize, Deserialize)]
+struct Kept {
+    #[serde(default)]
+    seq: u64,
+    /// 值是全的（带密码类的）
+    #[serde(default)]
+    destinations: Vec<Destination>,
+    /// 订阅的插件还没收下的
+    #[serde(default)]
+    pending: BTreeMap<String, Vec<Notice>>,
+}
+
+/// 一个对话上一次看到的样子。
+#[derive(Default)]
+struct Seen {
+    /// 这一轮从什么时候干起的
+    running: Option<Instant>,
+    /// 报过的那一问
+    ask: String,
+}
+
+/// 要发的一件：中文的一份，和英文的两行。
+#[derive(Clone)]
+struct Job {
+    notice: Notice,
+    en: (String, String),
+}
+
+struct Retry {
+    at: Instant,
+    job: Job,
+    destination: String,
+    tries: usize,
+}
+
+#[derive(Default)]
+struct Queue {
+    jobs: VecDeque<Job>,
+    retries: Vec<Retry>,
+}
+
+/// 按终端找它是哪个定时任务的哪次运行。
+pub type TaskOf = Box<dyn Fn(&str) -> Option<TaskRef> + Send + Sync>;
+
+/// 一个会话给人看的几样（要发的时候才问）。
+#[derive(Default)]
+pub struct Described {
+    /// 列表里写的名字；空着是还没有名字（照 `key` 写「终端 N」）
+    pub name: String,
+    pub key: String,
+    pub cwd: String,
+    /// 最后一段回复的头一行
+    pub reply: String,
+}
+
+struct Inner {
+    file: Mutex<Option<PathBuf>>,
+    kept: Mutex<Kept>,
+    /// 各个去处最近一次没发出去的原因
+    errors: Mutex<HashMap<String, String>>,
+    seen: Mutex<HashMap<String, Seen>>,
+    queue: Mutex<Queue>,
+    wake: Condvar,
+    tasks: Mutex<Option<TaskOf>>,
+    started: Instant,
+    stop: AtomicBool,
+}
+
+#[derive(Clone)]
+pub struct Notices(Arc<Inner>);
+
+impl Default for Notices {
+    fn default() -> Notices {
+        Notices(Arc::new(Inner {
+            file: Mutex::default(),
+            kept: Mutex::default(),
+            errors: Mutex::default(),
+            seen: Mutex::default(),
+            queue: Mutex::default(),
+            wake: Condvar::new(),
+            tasks: Mutex::default(),
+            started: Instant::now(),
+            stop: AtomicBool::new(false),
+        }))
+    }
+}
+
+fn lang_id(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Zh => "zh",
+        Lang::En => "en",
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
+impl Notices {
+    fn kept(&self) -> std::sync::MutexGuard<'_, Kept> {
+        self.0.kept.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 读存着的（`root` 是 `~/.kuai`），起发的线程。
+    pub fn start(&self, root: PathBuf, plugins: Arc<Plugins>) {
+        let file = root.join(FILE);
+        *self.kept() = crate::private::load(&file);
+        *self.0.file.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+        let notices = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("notices".into())
+            .spawn(move || notices.work(&plugins));
+        if let Err(err) = spawned {
+            crate::daemon::log(&format!("起不了发通知的线程：{err}"));
+        }
+    }
+
+    pub fn stop(&self) {
+        self.0.stop.store(true, Ordering::SeqCst);
+        self.0.wake.notify_all();
+    }
+
+    pub fn set_tasks(&self, tasks: TaskOf) {
+        *self.0.tasks.lock().unwrap_or_else(|e| e.into_inner()) = Some(tasks);
+    }
+
+    fn save(&self, kept: &Kept) {
+        let file = self.0.file.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(file) = file.as_ref()
+            && let Err(err) = crate::private::save(file, Some(kept))
+        {
+            crate::daemon::log(&format!("通知渠道存不下来：{err:#}"));
+        }
+    }
+
+    // ---------- 配（`notify.*`） ----------
+
+    /// 有哪些渠道、配了哪些。值里不带密码类的。
+    pub fn board(&self, plugins: &Plugins) -> Board {
+        let channels = plugins.channels();
+        let errors = self.0.errors.lock().unwrap_or_else(|e| e.into_inner());
+        let destinations = (self.kept().destinations.iter())
+            .map(|kept| {
+                let channel = (channels.iter())
+                    .find(|one| one.plugin == kept.plugin && one.id == kept.channel);
+                let (values, set) = match channel {
+                    Some(channel) => form::public(&channel.fields, &kept.values),
+                    None => Default::default(),
+                };
+                Destination {
+                    values,
+                    set,
+                    error: match channel {
+                        Some(_) => errors.get(&kept.id).cloned().unwrap_or_default(),
+                        None => tr("提供此渠道的插件未安装或未启用").to_string(),
+                    },
+                    ..kept.clone()
+                }
+            })
+            .collect();
+        Board {
+            channels,
+            destinations,
+        }
+    }
+
+    /// 加一个（`id` 空着）、改一个。`lang`：新加的发什么语言。
+    pub fn set(
+        &self,
+        plugins: &Plugins,
+        mut wanted: Destination,
+        lang: Lang,
+    ) -> Result<(), String> {
+        let channels = plugins.channels();
+        let channel = (channels.iter())
+            .find(|one| one.plugin == wanted.plugin && one.id == wanted.channel)
+            .ok_or_else(|| tr("没有这种通知渠道").to_string())?;
+        let mut kept = self.kept();
+        let at = kept.destinations.iter().position(|one| one.id == wanted.id);
+        if !wanted.id.is_empty() && at.is_none() {
+            return Err(tr("通知渠道不存在").to_string());
+        }
+        let before = at.map(|at| kept.destinations[at].clone());
+        let old = before
+            .as_ref()
+            .map(|one| one.values.clone())
+            .unwrap_or_default();
+        // 换了渠道的：原来填的不带过去
+        let same = (before.as_ref())
+            .is_none_or(|one| one.plugin == wanted.plugin && one.channel == wanted.channel);
+        let old = if same { old } else { Default::default() };
+        wanted.values = form::merge(&channel.fields, &old, &wanted.values);
+        form::check(&channel.fields, &wanted.values)?;
+        wanted.kinds.retain(|kind| Kind::by_id(kind).is_some());
+        wanted.kinds.sort_by_key(|kind| Kind::by_id(kind));
+        wanted.kinds.dedup();
+        wanted.set.clear();
+        wanted.error.clear();
+        wanted.name = wanted.name.trim().to_string();
+        wanted.lang = match (wanted.lang.as_str(), &before) {
+            ("zh" | "en", _) => wanted.lang,
+            (_, Some(before)) => before.lang.clone(),
+            (_, None) => lang_id(lang).to_string(),
+        };
+        match at {
+            Some(at) => kept.destinations[at] = wanted,
+            None => {
+                let next = (kept.destinations.iter())
+                    .filter_map(|one| one.id.strip_prefix('n')?.parse::<u64>().ok())
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                wanted.id = format!("n{next}");
+                kept.destinations.push(wanted);
+            }
+        }
+        self.save(&kept);
+        Ok(())
+    }
+
+    pub fn remove(&self, id: &str) -> Result<(), String> {
+        let mut kept = self.kept();
+        let before = kept.destinations.len();
+        kept.destinations.retain(|one| one.id != id);
+        if kept.destinations.len() == before {
+            return Err(tr("通知渠道不存在").to_string());
+        }
+        self.save(&kept);
+        (self.0.errors.lock().unwrap_or_else(|e| e.into_inner())).remove(id);
+        Ok(())
+    }
+
+    /// 往一个去处发一条测试的，等它发完。
+    pub fn test(&self, plugins: &Plugins, id: &str) -> Result<(), String> {
+        let destination = (self.kept().destinations.iter())
+            .find(|one| one.id == id)
+            .cloned()
+            .ok_or_else(|| tr("通知渠道不存在").to_string())?;
+        let words = || {
+            (
+                tr("Kuai 测试通知").to_string(),
+                tr("通知渠道可用。").to_string(),
+            )
+        };
+        let job = self.job(Kind::Ask, None, None, &words, 0);
+        let sent = send(plugins, &destination, &job);
+        self.note(id, sent.as_ref().err());
+        sent
+    }
+
+    fn note(&self, id: &str, error: Option<&String>) {
+        let mut errors = self.0.errors.lock().unwrap_or_else(|e| e.into_inner());
+        match error {
+            Some(error) => errors.insert(id.to_string(), error.clone()),
+            None => errors.remove(id),
+        };
+    }
+
+    // ---------- 记 ----------
+
+    /// 这一类有没有人要（配了的去处、订阅的插件）。
+    fn wants(&self, plugins: &Plugins, kind: Kind) -> bool {
+        self.kept().destinations.iter().any(|one| one.wants(kind))
+            || !plugins.subscribers(kind).is_empty()
+    }
+
+    fn job(
+        &self,
+        kind: Kind,
+        session: Option<SessionRef>,
+        task: Option<TaskRef>,
+        words: &dyn Fn() -> (String, String),
+        seq: u64,
+    ) -> Job {
+        let zh = {
+            let _lang = scoped(Some(Lang::Zh));
+            words()
+        };
+        let en = {
+            let _lang = scoped(Some(Lang::En));
+            words()
+        };
+        let notice = Notice {
+            seq,
+            kind: kind.id().to_string(),
+            at: now_ms(),
+            host: fr_core::pair::computer_name(),
+            session,
+            task,
+            title: zh.0,
+            text: zh.1,
+        };
+        Job { notice, en }
+    }
+
+    /// 记一件，排进队里。`words` 照现在的语言写两行（各种语言各调一次）。
+    fn emit(
+        &self,
+        kind: Kind,
+        session: Option<SessionRef>,
+        task: Option<TaskRef>,
+        words: &dyn Fn() -> (String, String),
+    ) {
+        let seq = {
+            let mut kept = self.kept();
+            kept.seq += 1;
+            self.save(&kept);
+            kept.seq
+        };
+        let job = self.job(kind, session, task, words, seq);
+        let mut queue = self.0.queue.lock().unwrap_or_else(|e| e.into_inner());
+        queue.jobs.push_back(job);
+        self.0.wake.notify_all();
+    }
+
+    /// 各个对话现在的样子（终端的编号、程序的编号、连着的对话）。`describe`：要发的时候问这个会话
+    /// 给人看的几样。
+    pub fn observe(
+        &self,
+        plugins: &Plugins,
+        talks: &[(String, String, Option<Brief>)],
+        describe: &dyn Fn(&str) -> Described,
+    ) {
+        let settled = self.0.started.elapsed() >= SETTLE;
+        let mut fired: Vec<(Kind, usize, Option<AskBrief>, bool)> = Vec::new();
+        {
+            let mut seen = self.0.seen.lock().unwrap_or_else(|e| e.into_inner());
+            seen.retain(|term, _| talks.iter().any(|(one, _, _)| one == term));
+            for (at, (term, _, brief)) in talks.iter().enumerate() {
+                let fresh = !seen.contains_key(term);
+                let state = seen.entry(term.clone()).or_default();
+                let Some(brief) = brief else {
+                    continue;
+                };
+                match &brief.ask {
+                    Some(asked) if asked.ask.id != state.ask => {
+                        state.ask = asked.ask.id.clone();
+                        // 头一次看到就挂着的：是重启前的，不再报一次
+                        if settled || !fresh {
+                            fired.push((Kind::Ask, at, Some(asked.clone()), false));
+                        }
+                    }
+                    Some(_) => {}
+                    None => state.ask.clear(),
+                }
+                match brief.status {
+                    Status::Starting | Status::Running => {
+                        state.running.get_or_insert_with(Instant::now);
+                    }
+                    // 等人回答时这一轮还没完
+                    Status::Waiting => {}
+                    Status::Idle | Status::Stopped | Status::Failed | Status::Other => {
+                        let took = state.running.take().map(|since| since.elapsed());
+                        if took.is_some_and(|took| took >= DONE_MIN) {
+                            let failed = brief.status == Status::Failed;
+                            fired.push((Kind::Done, at, None, failed));
+                        }
+                    }
+                }
+            }
+        }
+        for (kind, at, asked, failed) in fired {
+            let (term, program, _) = &talks[at];
+            let tasks = self.0.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            let task = tasks.as_ref().and_then(|tasks| tasks(term));
+            drop(tasks);
+            let kind = match (kind, &task) {
+                (Kind::Done, Some(_)) => Kind::TaskDone,
+                (kind, _) => kind,
+            };
+            if !self.wants(plugins, kind) {
+                continue;
+            }
+            let described = describe(term);
+            let session = SessionRef {
+                id: term.clone(),
+                name: described.name.clone(),
+                program: program.clone(),
+                cwd: described.cwd.clone(),
+            };
+            let words = || -> (String, String) {
+                let name = match (&task, described.name.as_str()) {
+                    (Some(task), _) if !task.name.is_empty() => {
+                        tf!("定时任务「{name}」", name = task.name.as_str())
+                    }
+                    (_, "") => fr_core::session_name::fallback(&described.key),
+                    (_, name) => name.to_string(),
+                };
+                match &asked {
+                    Some(asked) => {
+                        let items: Vec<_> = asked.item.iter().cloned().collect();
+                        let ctx = Ctx {
+                            items: &items,
+                            cwd: &described.cwd,
+                            asked: &asked.ask.item,
+                        };
+                        let why = match &asked.ask.kind {
+                            AskKind::Question { .. } => tr("等待回答"),
+                            AskKind::Plan { .. } => tr("等待确认计划"),
+                            _ => tr("等待确认"),
+                        };
+                        let what = match ctx.ask_doing(&asked.ask) {
+                            Some(doing) => doing,
+                            None => ctx.ask_title(&asked.ask),
+                        };
+                        (format!("{name}{}{why}", tr("：")), what)
+                    }
+                    None => {
+                        let why = match (failed, &task) {
+                            (true, _) => tr("出错"),
+                            (false, Some(_)) => tr("已完成"),
+                            (false, None) => tr("有新回复"),
+                        };
+                        (format!("{name}{}{why}", tr("：")), described.reply.clone())
+                    }
+                }
+            };
+            self.emit(kind, Some(session), task.clone(), &words);
+        }
+    }
+
+    /// 定时任务的一次运行没跑成（跳过、启动失败）。
+    pub fn task_failed(&self, plugins: &Plugins, task: TaskRef, reason: &str) {
+        if !self.wants(plugins, Kind::TaskFailed) {
+            return;
+        }
+        let name = task.name.clone();
+        let words = || {
+            let title = tf!("定时任务「{name}」未能运行", name = name.as_str());
+            (title, reason.to_string())
+        };
+        self.emit(Kind::TaskFailed, None, Some(task), &words);
+    }
+
+    // ---------- 发 ----------
+
+    fn work(&self, plugins: &Plugins) {
+        // 重启前攒着的先交一次
+        self.flush(plugins);
+        loop {
+            let (job, due) = {
+                let mut queue = self.0.queue.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if self.0.stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let now = Instant::now();
+                    let due: Vec<Retry> = {
+                        let (due, later) = (queue.retries.drain(..)).partition(|one| one.at <= now);
+                        queue.retries = later;
+                        due
+                    };
+                    let job = queue.jobs.pop_front();
+                    if job.is_some() || !due.is_empty() {
+                        break (job, due);
+                    }
+                    let wait = (queue.retries.iter())
+                        .map(|one| one.at.saturating_duration_since(now))
+                        .min()
+                        .unwrap_or(Duration::from_secs(3600));
+                    queue = (self.0.wake.wait_timeout(queue, wait))
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                }
+            };
+            for retry in due {
+                self.deliver(plugins, &retry.job, &retry.destination, retry.tries);
+            }
+            let Some(job) = job else {
+                continue;
+            };
+            let Some(kind) = Kind::by_id(&job.notice.kind) else {
+                continue;
+            };
+            let destinations: Vec<String> = (self.kept().destinations.iter())
+                .filter(|one| one.wants(kind))
+                .map(|one| one.id.clone())
+                .collect();
+            for id in destinations {
+                self.deliver(plugins, &job, &id, 0);
+            }
+            let subscribers = plugins.subscribers(kind);
+            if !subscribers.is_empty() {
+                let mut kept = self.kept();
+                for name in subscribers {
+                    let pending = kept.pending.entry(name).or_default();
+                    pending.push(job.notice.clone());
+                    let over = pending.len().saturating_sub(PENDING);
+                    pending.drain(..over);
+                }
+                self.save(&kept);
+                drop(kept);
+                self.flush(plugins);
+            }
+        }
+    }
+
+    /// 往一个去处发一次；没发出去的排进重试。
+    fn deliver(&self, plugins: &Plugins, job: &Job, id: &str, tries: usize) {
+        let found = (self.kept().destinations.iter())
+            .find(|one| one.id == id && one.enabled)
+            .cloned();
+        let Some(destination) = found else {
+            return;
+        };
+        let sent = send(plugins, &destination, job);
+        self.note(id, sent.as_ref().err());
+        let Err(err) = sent else {
+            return;
+        };
+        crate::daemon::log(&format!("通知渠道 {id} 没发出去：{err}"));
+        if let Some(wait) = RETRY.get(tries) {
+            let mut queue = self.0.queue.lock().unwrap_or_else(|e| e.into_inner());
+            queue.retries.push(Retry {
+                at: Instant::now() + *wait,
+                job: job.clone(),
+                destination: id.to_string(),
+                tries: tries + 1,
+            });
+        }
+    }
+
+    /// 把攒着的交给订阅的插件：收下了的清掉，没收下的留着。不订阅了、卸了的那几家的丢掉。
+    fn flush(&self, plugins: &Plugins) {
+        let pending: Vec<(String, Vec<Notice>)> = (self.kept().pending.iter())
+            .filter(|(_, events)| !events.is_empty())
+            .map(|(name, events)| (name.clone(), events.clone()))
+            .collect();
+        for (name, events) in pending {
+            let last = events.last().map_or(0, |one| one.seq);
+            let gone = !plugins.subscribes(&name);
+            let taken = gone || {
+                let push = EventsPush { events };
+                (plugins.get(&name))
+                    .and_then(|running| running.call::<Value>("events.push", &push))
+                    .is_ok()
+            };
+            if taken {
+                let mut kept = self.kept();
+                if let Some(left) = kept.pending.get_mut(&name) {
+                    left.retain(|one| one.seq > last);
+                }
+                kept.pending.retain(|_, left| !left.is_empty());
+                self.save(&kept);
+            }
+        }
+    }
+}
+
+/// 经一个去处发出去：照它的语言写两行。
+fn send(plugins: &Plugins, destination: &Destination, job: &Job) -> Result<(), String> {
+    let mut notice = job.notice.clone();
+    if destination.lang == "en" {
+        (notice.title, notice.text) = job.en.clone();
+    }
+    let send = NotifySend {
+        channel: destination.channel.clone(),
+        values: destination.values.clone(),
+        notice,
+    };
+    (plugins.get(&destination.plugin))
+        .and_then(|running| running.call::<Value>("notify.send", &send))
+        .map(|_| ())
+        .map_err(|err| err.message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fr_core::agent::{Ask, Choice, ChoiceKind};
+    use fr_core::program::Program;
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    /// 本机起一个 HTTP 服务：每个请求回 200，把请求体交回来。
+    fn hook() -> (String, std::sync::mpsc::Receiver<Value>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/hook", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream);
+                let mut length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; length];
+                let _ = reader.read_exact(&mut body);
+                let mut stream = reader.into_inner();
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+                if tx
+                    .send(serde_json::from_slice(&body).unwrap_or_default())
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        (url, rx)
+    }
+
+    fn brief(status: Status, ask: Option<&str>) -> Option<Brief> {
+        let ask = ask.map(|id| AskBrief {
+            ask: Ask {
+                id: id.to_string(),
+                item: String::new(),
+                kind: AskKind::Approve {
+                    title: "选一个".into(),
+                    detail: String::new(),
+                    choices: vec![Choice {
+                        id: "ok".into(),
+                        label: "好".into(),
+                        kind: ChoiceKind::Allow,
+                    }],
+                    custom: true,
+                    terminal: false,
+                },
+            },
+            item: None,
+        });
+        Some(Brief {
+            agent: Program::by_id("claude").unwrap(),
+            status,
+            model: String::new(),
+            session: String::new(),
+            work: String::new(),
+            ask,
+        })
+    }
+
+    fn talks(brief: Option<Brief>) -> Vec<(String, String, Option<Brief>)> {
+        vec![("t1".to_string(), "claude".to_string(), brief)]
+    }
+
+    #[test]
+    fn 配渠道_密码不读出来_提问发到渠道_同一问只发一次() {
+        let plugins = Arc::new(Plugins::default());
+        let notices = Notices::default();
+        let dir = std::env::temp_dir().join(format!("kuai-notices-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        notices.start(dir.clone(), plugins.clone());
+        let (url, got) = hook();
+        let wanted = Destination {
+            plugin: "notify-official".into(),
+            channel: "webhook".into(),
+            kinds: vec!["ask".into(), "nope".into()],
+            enabled: true,
+            values: [
+                ("url".to_string(), json!(url)),
+                ("auth".to_string(), json!("Bearer abcdef")),
+            ]
+            .into(),
+            ..Destination::default()
+        };
+        // 必填的没填
+        let empty = Destination {
+            values: Default::default(),
+            ..wanted.clone()
+        };
+        assert!(notices.set(&plugins, empty, Lang::En).is_err());
+        notices.set(&plugins, wanted, Lang::En).unwrap();
+        let board = notices.board(&plugins);
+        let [one] = board.destinations.as_slice() else {
+            panic!("{board:?}");
+        };
+        assert_eq!((one.id.as_str(), one.lang.as_str()), ("n1", "en"));
+        assert_eq!(one.kinds, ["ask"]);
+        assert!(!one.values.contains_key("auth") && one.set == ["auth"]);
+        assert!(board.channel("notify-official", "telegram").is_some());
+        // 存下来了：另一个读得到，密码是全的
+        let kept: Kept = crate::private::load(&dir.join(FILE));
+        assert_eq!(kept.destinations[0].values["auth"], json!("Bearer abcdef"));
+
+        notices.test(&plugins, "n1").unwrap();
+        assert_eq!(
+            got.recv_timeout(Duration::from_secs(10)).unwrap()["title"],
+            "Kuai test notification"
+        );
+
+        let describe = |_: &str| Described {
+            name: "修登录".into(),
+            ..Described::default()
+        };
+        // 起来后头一次看到就挂着的不报；之后新的一问报，同一问不重报
+        notices.observe(
+            &plugins,
+            &talks(brief(Status::Waiting, Some("a1"))),
+            &describe,
+        );
+        notices.observe(
+            &plugins,
+            &talks(brief(Status::Waiting, Some("a2"))),
+            &describe,
+        );
+        notices.observe(
+            &plugins,
+            &talks(brief(Status::Waiting, Some("a2"))),
+            &describe,
+        );
+        let sent = got.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(sent["kind"], "ask");
+        assert_eq!(sent["title"], "修登录: Waiting for approval");
+        assert_eq!(sent["text"], "选一个");
+        assert_eq!(sent["session"]["id"], "t1");
+        assert!(got.recv_timeout(Duration::from_millis(600)).is_err());
+        // 没要「做完了」的不发
+        notices.observe(&plugins, &talks(brief(Status::Idle, None)), &describe);
+        assert!(got.recv_timeout(Duration::from_millis(300)).is_err());
+
+        notices.remove("n1").unwrap();
+        assert!(notices.remove("n1").is_err());
+        assert!(notices.board(&plugins).destinations.is_empty());
+        notices.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -61,6 +61,11 @@ const BUILTIN: &[Builtin] = &[
         serve: plugin_office::serve,
         agent: || plugin_office::Office::new(),
     },
+    Builtin {
+        manifest: plugin_notify::MANIFEST,
+        serve: plugin_notify::serve,
+        agent: || plugin_notify::Notify::new(),
+    },
 ];
 
 /// 握手最多等多久
@@ -74,6 +79,10 @@ const IDLE: Duration = Duration::from_secs(600);
 const DOWN: Duration = Duration::from_secs(3600);
 /// 另装的、正起着的插件，隔这么多次心跳看一眼它的目录变没变
 const RECHECK: u64 = 6;
+/// 各个插件的设置存在哪（`~/.kuai` 下）
+const SETTINGS: &str = "plugin-settings.json";
+/// 要一直跑着的插件没起来：过这么久再试
+const RESIDENT_RETRY: Duration = Duration::from_secs(300);
 
 /// `kuaid agent-impl <名字>`：当这一家的插件进程，在标准输入输出上服务到读到头。
 pub fn serve(name: &str) -> anyhow::Result<()> {
@@ -126,6 +135,7 @@ pub fn limit(method: &str, params: &Value) -> Duration {
         "locate" if params["quick"] == true => 1,
         "records.read" if params["mode"] == "open" => 60,
         "locate" | "records.read" | "session.open" => 10,
+        "notify.send" | "events.push" => 30,
         // 要起一次程序问
         "caps" | "quota" => 100,
         _ => 60,
@@ -169,6 +179,13 @@ pub fn hosted_programs() -> Vec<fr_core::program::Program> {
 /// 插件自己带的程序的编号：`<插件名>/<程序名>`，整个是一个词。
 fn program_id(plugin: &str, program: &str) -> String {
     format!("{plugin}/{program}")
+}
+
+/// 清单里的通知渠道的名字。
+fn channel_names(manifest: &Manifest) -> Vec<String> {
+    (manifest.notify.iter())
+        .map(|channel| channel.shown().to_string())
+        .collect()
 }
 
 /// 清单里写的能预览的文件：扩展名，小写、不带点。
@@ -232,6 +249,11 @@ pub struct Plugins {
     /// 各家程序指定了谁（程序的编号 → 整家的、各组的）
     picks: RwLock<BTreeMap<String, Picked>>,
     running: Mutex<HashMap<String, Arc<Running>>>,
+    /// 各个插件的设置现在填的（带密码类的），存在 `settings_file`（只有自己能读）
+    settings: Mutex<BTreeMap<String, fr_core::form::Values>>,
+    settings_file: Mutex<Option<PathBuf>>,
+    /// 要一直跑着的那几家上次什么时候没起来（过 [`RESIDENT_RETRY`] 再试）
+    resident_failed: Mutex<HashMap<String, Instant>>,
     /// 自动选的那家起不来、换了下一家的：（程序，组）→ 起不来的那个、什么时候换的。过了 [`DOWN`] 再试它；
     /// 这期间新选的那家也起不来就不再换（免得来回跳）
     down: Mutex<HashMap<(String, Group), (String, Instant)>>,
@@ -262,6 +284,9 @@ impl Default for Plugins {
             store: Installed::default(),
             picks: RwLock::default(),
             running: Mutex::new(HashMap::new()),
+            settings: Mutex::default(),
+            settings_file: Mutex::default(),
+            resident_failed: Mutex::default(),
             down: Mutex::new(HashMap::new()),
             beats: AtomicU64::new(0),
         }
@@ -271,8 +296,47 @@ impl Default for Plugins {
 impl Plugins {
     /// 读另装的插件和记下的选择（`root` 是 `~/.kuai`）。
     pub fn load(&self, root: PathBuf) {
+        let file = root.join(SETTINGS);
+        *self.settings.lock().unwrap_or_else(|e| e.into_inner()) = crate::private::load(&file);
+        *self.settings_file.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
         self.store.load(root);
         self.refresh();
+    }
+
+    /// 一个插件的设置现在填的：只给清单里声明了的那几样。
+    fn settings_of(&self, manifest: &Manifest) -> fr_core::form::Values {
+        let settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = settings.get(&manifest.name).cloned().unwrap_or_default();
+        fr_core::form::declared(&manifest.settings, &kept)
+    }
+
+    /// `plugin.configure`：填一个插件的设置。存下后停掉它，下次用到照新的起。
+    pub fn configure(&self, name: &str, values: &fr_core::form::Values) -> Result<(), String> {
+        let known = (self.known().into_iter())
+            .find(|known| known.manifest.name == name)
+            .ok_or_else(|| tf!("插件「{name}」未安装", name = name))?;
+        let fields = &known.manifest.settings;
+        if fields.is_empty() {
+            return Err(tf!("插件「{name}」没有设置", name = name));
+        }
+        {
+            let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+            let kept = settings.get(name).cloned().unwrap_or_default();
+            let merged = fr_core::form::merge(fields, &kept, values);
+            fr_core::form::check(fields, &merged)?;
+            settings.insert(name.to_string(), merged);
+            let file = self.settings_file.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(file) = file.as_ref() {
+                crate::private::save(file, Some(&*settings)).map_err(|err| format!("{err:#}"))?;
+            }
+        }
+        self.halt(name);
+        (self
+            .resident_failed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()))
+        .remove(name);
+        Ok(())
     }
 
     /// 照盘上现在的重列一遍；不能用了的（停用、卸了、文件变了）结束它的进程。
@@ -356,6 +420,46 @@ impl Plugins {
             chats,
             previews,
         }
+    }
+
+    /// 能用的插件带来的通知渠道。
+    pub fn channels(&self) -> Vec<fr_core::notice::Channel> {
+        (self.known().iter())
+            .filter(|one| one.usable)
+            .flat_map(|one| {
+                one.manifest
+                    .notify
+                    .iter()
+                    .map(|channel| fr_core::notice::Channel {
+                        plugin: one.manifest.name.clone(),
+                        id: channel.id.clone(),
+                        name: channel.shown().to_string(),
+                        fields: channel.fields.clone(),
+                    })
+            })
+            .collect()
+    }
+
+    /// 订阅了这一类事的插件（能用的）。
+    pub fn subscribers(&self, kind: fr_core::notice::Kind) -> Vec<String> {
+        (self.known().iter())
+            .filter(|one| one.usable)
+            .filter(|one| {
+                one.manifest
+                    .events
+                    .subscribe
+                    .iter()
+                    .any(|id| id == kind.id())
+            })
+            .map(|one| one.manifest.name.clone())
+            .collect()
+    }
+
+    /// 这个插件现在订阅着事（能用、清单里写了）。
+    pub fn subscribes(&self, name: &str) -> bool {
+        (self.known().iter()).any(|one| {
+            one.usable && one.manifest.name == name && !one.manifest.events.subscribe.is_empty()
+        })
     }
 
     /// 扩展名是 `extension` 的文件由谁预览：编进来的在前，另装的照装的先后。没有人做是 None。
@@ -475,6 +579,7 @@ impl Plugins {
             .ok_or_else(|| RpcError::other(format!("没有这个 agent 实现：{name}")))?;
         let mut start = Start {
             data: self.store.data_dir(name),
+            settings: self.settings_of(&known.manifest),
             ..Start::default()
         };
         if let Origin::Installed { dev, .. } = known.origin {
@@ -521,12 +626,17 @@ impl Plugins {
                 program: program(&one.manifest),
                 groups: groups(&one.manifest),
                 previews: extensions(&one.manifest),
-                ..api::Plugin::default()
+                channels: channel_names(&one.manifest),
+                resident: one.manifest.resident,
+                ..self.settings_shown(&one.manifest)
             })
             .collect();
         for found in self.store.all() {
             let manifest = found.manifest.clone().ok().map(own_program);
             let manifest = manifest.as_ref();
+            let shown = manifest
+                .map(|one| self.settings_shown(one))
+                .unwrap_or_default();
             let taken = self
                 .builtin
                 .iter()
@@ -558,6 +668,11 @@ impl Plugins {
                     .unwrap_or_default(),
                 groups: manifest.map_or(Vec::new(), groups),
                 previews: manifest.map_or(Vec::new(), extensions),
+                channels: manifest.map_or(Vec::new(), channel_names),
+                resident: manifest.is_some_and(|one| one.resident),
+                settings: shown.settings,
+                values: shown.values,
+                set: shown.set,
                 run: manifest.map_or(Vec::new(), |one| one.run.clone()),
                 needs: manifest.map_or(String::new(), |one| one.needs.clone()),
             });
@@ -604,6 +719,60 @@ impl Plugins {
             })
             .collect();
         api::Plugins { plugins, programs }
+    }
+
+    /// 一个插件的设置给各端看的那几样（别的字段空着）。
+    fn settings_shown(&self, manifest: &Manifest) -> api::Plugin {
+        let (values, set) = fr_core::form::public(&manifest.settings, &self.settings_of(manifest));
+        api::Plugin {
+            settings: manifest.settings.clone(),
+            values,
+            set,
+            ..api::Plugin::default()
+        }
+    }
+
+    /// 要一直跑着的（清单 `resident`）、能用而没起着的：起它。没起来的过 [`RESIDENT_RETRY`] 再试。
+    /// 握手可能等十来秒，另起线程，不挡着调用的人。
+    fn keep_residents(self: &Arc<Self>) {
+        let wanted: Vec<String> = {
+            let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            let failed = self
+                .resident_failed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            (self.known().iter())
+                .filter(|one| one.usable && one.manifest.resident)
+                .map(|one| one.manifest.name.clone())
+                .filter(|name| !running.get(name).is_some_and(|found| found.alive()))
+                .filter(|name| {
+                    !failed
+                        .get(name)
+                        .is_some_and(|at| at.elapsed() < RESIDENT_RETRY)
+                })
+                .collect()
+        };
+        for name in wanted {
+            // 先记上：起的这一阵里下一次心跳不再起一个
+            (self
+                .resident_failed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()))
+            .insert(name.clone(), Instant::now());
+            let plugins = self.clone();
+            let _ = std::thread::Builder::new()
+                .name("plugin-resident".into())
+                .spawn(move || match plugins.get(&name) {
+                    Ok(_) => {
+                        (plugins
+                            .resident_failed
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()))
+                        .remove(&name);
+                    }
+                    Err(err) => crate::daemon::log(&format!("常驻的插件没起来：{}", err.message)),
+                });
+        }
     }
 
     /// `plugin.add`：装一个（目录或 git 地址）。装上是未确认的。`dev`：开发模式，不拷进来，直接运行那个
@@ -710,7 +879,12 @@ impl Plugins {
     }
 
     /// 心跳，顺带结束没人用的。隔 [`BEAT`] 调用一次；`used` 是有会话在用的插件。
-    pub fn beat(&self, used: &HashSet<String>) {
+    pub fn beat(self: &Arc<Self>, used: &HashSet<String>) {
+        self.keep_residents();
+        let residents: HashSet<String> = (self.known().iter())
+            .filter(|one| one.usable && one.manifest.resident)
+            .map(|one| one.manifest.name.clone())
+            .collect();
         // 另装的、正起着的：隔一阵看一眼目录变没变，变了的停下来等重新确认
         if self.beats.fetch_add(1, Ordering::Relaxed) % RECHECK == RECHECK - 1 {
             let names: Vec<String> = {
@@ -729,7 +903,7 @@ impl Plugins {
             if !plugin.alive() {
                 return false;
             }
-            if used.contains(name) {
+            if used.contains(name) || residents.contains(name) {
                 plugin.touch();
             } else if plugin.idle() >= IDLE {
                 plugin.stop();
@@ -817,6 +991,8 @@ struct Start {
     stamp: String,
     /// 收发的消息记下来
     trace: bool,
+    /// 插件的设置现在填的
+    settings: fr_core::form::Values,
 }
 
 /// 一个起着的插件。
@@ -864,6 +1040,7 @@ impl Running {
             protocol: fr_plugin::PROTOCOL,
             kuaid: crate::VERSION.to_string(),
             os: Os::here().id().to_string(),
+            settings: start.settings.clone(),
         };
         let stop = |child: Option<std::process::Child>| {
             peer.close();
@@ -1100,6 +1277,10 @@ fn spawn_builtin(
     let exe = crate::exe().map_err(|err| RpcError::other(format!("找不到 kuaid 自己：{err}")))?;
     let mut command = std::process::Command::new(exe);
     command.args(["agent-impl", name]);
+    // 要联网的（通知渠道）照主机设的代理走
+    let mut env = Vec::new();
+    crate::proxy::add_env(&mut env);
+    command.envs(env);
     spawn_process(command, name, pongs, dirty, None)
 }
 
@@ -1225,7 +1406,7 @@ mod tests {
 
     #[test]
     fn 编进来的那一家_起得来_问得通_心跳有回() {
-        let plugins = Plugins::default();
+        let plugins = Arc::new(Plugins::default());
         let version = Version::parse("2.1.353");
         let manifest = plugins
             .pick("claude", Group::Screen, version.as_ref())
@@ -1331,6 +1512,103 @@ features = [{ id = "links" }]
         // 指定的不换
         plugins.set_pick("codex", "", "codex-official").unwrap();
         assert!(!plugins.failed("codex", Group::Session, "codex-official", None));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn 插件的设置_存下读得回_密码不给各端_订阅和渠道照清单认() {
+        const EVENTS: &str = r#"
+protocol = 4
+name = "events-test"
+version = "0.1.0"
+run = ["node", "main.js"]
+resident = true
+
+[events]
+subscribe = ["ask"]
+
+[[setting]]
+id = "token"
+label = "令牌"
+kind = "secret"
+required = true
+
+[[setting]]
+id = "prefix"
+label = "前缀"
+
+[[notify]]
+id = "file"
+name = "写入文件"
+name_en = "Append to file"
+"#;
+        let root = std::env::temp_dir().join(format!("kuaid-plugins-set-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let source = root.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("plugin.toml"), EVENTS).unwrap();
+        std::fs::write(source.join("main.js"), "// 1").unwrap();
+        let plugins = Plugins::default();
+        plugins.load(root.join("home"));
+        plugins.add(&source.to_string_lossy(), false).unwrap();
+        let find = |plugins: &Plugins| {
+            let list = plugins.list();
+            (list.plugins.into_iter())
+                .find(|one| one.name == "events-test")
+                .unwrap()
+        };
+        // 没确认的：不订阅、不带渠道
+        use fr_core::notice::Kind;
+        assert!(plugins.subscribers(Kind::Ask).is_empty() && !plugins.subscribes("events-test"));
+        assert!(
+            plugins
+                .channels()
+                .iter()
+                .all(|one| one.plugin != "events-test")
+        );
+        let one = find(&plugins);
+        assert!(one.resident && one.settings.len() == 2);
+        assert_eq!(one.channels, ["写入文件"]);
+        plugins.enable("events-test", &one.digest).unwrap();
+        assert_eq!(plugins.subscribers(Kind::Ask), ["events-test"]);
+        assert!(plugins.subscribers(Kind::Done).is_empty());
+        assert!(
+            plugins
+                .channels()
+                .iter()
+                .any(|one| one.plugin == "events-test")
+        );
+
+        // 必填的没填不存；填了的读得回，密码类的只说填了
+        let values = |pairs: &[(&str, &str)]| -> fr_core::form::Values {
+            (pairs.iter())
+                .map(|(id, value)| (id.to_string(), json!(value)))
+                .collect()
+        };
+        assert!(
+            plugins
+                .configure("events-test", &values(&[("prefix", "a")]))
+                .is_err()
+        );
+        let filled = values(&[("prefix", "a"), ("token", "s3cret")]);
+        plugins.configure("events-test", &filled).unwrap();
+        let one = find(&plugins);
+        assert_eq!(one.values, values(&[("prefix", "a")]));
+        assert_eq!(one.set, ["token"]);
+        // 密码空着是不改；别的空着是清掉。另一个进程读得到存下的
+        plugins
+            .configure("events-test", &values(&[("token", "")]))
+            .unwrap();
+        let again = Plugins::default();
+        again.load(root.join("home"));
+        let known = again.known();
+        let manifest = &known
+            .iter()
+            .find(|one| one.manifest.name == "events-test")
+            .unwrap()
+            .manifest;
+        assert_eq!(again.settings_of(manifest), values(&[("token", "s3cret")]));
+        assert!(plugins.configure("claude-official", &filled).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 

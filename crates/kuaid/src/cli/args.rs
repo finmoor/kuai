@@ -109,6 +109,52 @@ pub enum Cmd {
     Skill(SkillCmd),
     #[command(subcommand, about = tr("插件：安装、启用，选择各 AI 程序由谁提供"))]
     Plugin(PluginCmd),
+    #[command(subcommand, about = tr("通知渠道：会话等待确认、定时任务未能运行时发送到 Webhook、Telegram 等"))]
+    Notify(NotifyCmd),
+}
+
+#[derive(Subcommand)]
+pub enum NotifyCmd {
+    #[command(about = tr("列出通知渠道"))]
+    List,
+    #[command(about = tr("列出可添加的种类及各自要填的项"))]
+    Types,
+    #[command(about = tr("添加通知渠道"))]
+    Add {
+        #[arg(value_name = trc("参数名", "种类"), help = tr("如 webhook、telegram"))]
+        channel: String,
+        #[arg(value_name = trc("参数名", "名称=值"), help = tr("要填的项，如 url=https://example.com/hook"))]
+        values: Vec<String>,
+        #[arg(long, value_name = trc("参数名", "名称"))]
+        name: Option<String>,
+        #[arg(long, value_name = trc("参数名", "类别"), help = tr("发送哪几类，逗号分隔：ask、done、task_done、task_failed、all；默认 ask,task_failed"))]
+        on: Option<String>,
+    },
+    #[command(about = tr("修改通知渠道"))]
+    Set {
+        #[arg(value_name = trc("参数名", "编号"))]
+        id: String,
+        #[arg(value_name = trc("参数名", "名称=值"))]
+        values: Vec<String>,
+        #[arg(long, value_name = trc("参数名", "名称"))]
+        name: Option<String>,
+        #[arg(long, value_name = trc("参数名", "类别"))]
+        on: Option<String>,
+        #[arg(long, conflicts_with = "disable", help = tr("启用"))]
+        enable: bool,
+        #[arg(long, help = tr("停用"))]
+        disable: bool,
+    },
+    #[command(about = tr("删除通知渠道"))]
+    Remove {
+        #[arg(value_name = trc("参数名", "编号"))]
+        id: String,
+    },
+    #[command(about = tr("发送一条测试通知"))]
+    Test {
+        #[arg(value_name = trc("参数名", "编号"))]
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -146,6 +192,13 @@ pub enum PluginCmd {
     },
     #[command(about = tr("检查各插件的来源是否有新版本"))]
     Outdated,
+    #[command(about = tr("查看或填写插件的设置"))]
+    Config {
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+        #[arg(value_name = trc("参数名", "名称=值"), help = tr("不写则列出各项"))]
+        values: Vec<String>,
+    },
     #[command(about = tr("将插件复制到其他主机；复制后需在该主机上启用"))]
     Copy {
         #[arg(value_name = trc("参数名", "名称"))]

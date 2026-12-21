@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*", "agents/*"]
 # 示例插件不是 Rust 写的
-exclude = ["agents/codebuddy", "agents/example-node", "agents/pi"]
+exclude = ["agents/codebuddy", "agents/example-events", "agents/example-node", "agents/pi"]
 
 [workspace.package]
 version = "2.23.0"
@@ -27,6 +27,7 @@ agent-claude = { path = "agents/claude" }
 agent-codex = { path = "agents/codex" }
 agent-opencode = { path = "agents/opencode" }
 plugin-office = { path = "agents/office" }
+plugin-notify = { path = "agents/notify" }
 anyhow = "1"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }

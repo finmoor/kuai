@@ -1,0 +1,51 @@
+# 通知渠道：Webhook、Telegram（官方的，编进 kuaid，没有 run）。
+protocol = 4
+name = "notify-official"
+version = "0.1.0"
+
+[[notify]]
+id = "webhook"
+name = "Webhook"
+
+[[notify.field]]
+id = "url"
+label = "地址"
+label_en = "URL"
+required = true
+hint = "https://example.com/hook"
+
+[[notify.field]]
+id = "format"
+label = "格式"
+label_en = "Format"
+kind = "choice"
+options = ["json", "slack", "feishu", "wecom", "dingtalk"]
+
+[[notify.field]]
+id = "auth"
+label = "Authorization 请求头"
+label_en = "Authorization header"
+kind = "secret"
+
+[[notify]]
+id = "telegram"
+name = "Telegram"
+
+[[notify.field]]
+id = "token"
+label = "机器人令牌"
+label_en = "Bot token"
+kind = "secret"
+required = true
+
+[[notify.field]]
+id = "chat"
+label = "聊天 ID"
+label_en = "Chat ID"
+required = true
+
+[[notify.field]]
+id = "api"
+label = "API 地址"
+label_en = "API base URL"
+hint = "https://api.telegram.org"

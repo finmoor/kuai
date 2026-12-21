@@ -1,0 +1,31 @@
+# 示例插件（Node.js）：不做哪家 AI 程序，只接「发生的事」。
+# - 订阅：会话等待确认、定时任务没跑成时收到 events.push，记进数据目录的 events.jsonl
+# - 通知渠道：把一件事追加到用户填的文件里
+# - 设置：每行前面加的一段字
+# 写法见 ../README.md。
+protocol = 4
+name = "example-events"
+version = "0.1.0"
+run = ["node", "main.js"]
+needs = "Node.js 18 以上"
+# 一直跑着：kuaid 起来就起它，没人用也不结束
+resident = true
+
+[events]
+subscribe = ["ask", "task_failed"]
+
+[[setting]]
+id = "prefix"
+label = "每行的前缀"
+label_en = "Line prefix"
+
+[[notify]]
+id = "file"
+name = "写入文件"
+name_en = "Append to file"
+
+[[notify.field]]
+id = "path"
+label = "文件路径"
+label_en = "File path"
+required = true

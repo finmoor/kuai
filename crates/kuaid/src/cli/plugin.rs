@@ -42,6 +42,51 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             about,
             force,
         } => record(ctx, &mut client, &session, &dir, &sample, about, force),
+        PluginCmd::Config { name, values } => {
+            let list: Plugins = client.call_as(m::LIST, json!({}))?;
+            let one = (list.plugins.iter())
+                .find(|one| one.name == name)
+                .ok_or_else(|| out::not_found(tr("插件"), &name))?;
+            if one.settings.is_empty() {
+                return Err(out::failed(tf!(
+                    "插件「{name}」没有设置",
+                    name = name.as_str()
+                )));
+            }
+            if values.is_empty() {
+                if ctx.json {
+                    return out::json(&json!({
+                        "settings": one.settings, "values": one.values, "set": one.set,
+                    }));
+                }
+                let mut table = Table::new(&[tr("名称"), tr("说明"), tr("值")]);
+                for field in &one.settings {
+                    let value = match one.set.contains(&field.id) {
+                        true => tr("已填").to_string(),
+                        false => fr_core::form::value_text(field, one.values.get(&field.id)),
+                    };
+                    table.row(vec![field.id.clone(), field.shown().to_string(), value]);
+                }
+                return table.print();
+            }
+            let ask = api::Configure {
+                name: name.clone(),
+                values: super::notify::parse(&one.settings, &values)?,
+            };
+            // 没提到的照原来的
+            let mut merged = one.values.clone();
+            merged.extend(ask.values);
+            let ask = api::Configure {
+                name: name.clone(),
+                values: merged,
+            };
+            let list: Plugins = client.call_as(m::CONFIGURE, json!(ask))?;
+            done(
+                ctx,
+                &list,
+                tf!("已保存「{name}」的设置", name = name.as_str()),
+            )
+        }
         PluginCmd::List => {
             let list: Plugins = client.call_as(m::LIST, json!({}))?;
             print_plugins(ctx, &list)
@@ -686,6 +731,7 @@ impl Probe {
         let init = Initialize {
             protocol: fr_plugin::PROTOCOL,
             kuaid: crate::VERSION.to_string(),
+            settings: Default::default(),
             os: fr_plugin::manifest::Os::here().id().to_string(),
         };
         let answer: Initialized = (self.peer)

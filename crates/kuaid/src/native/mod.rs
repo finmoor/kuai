@@ -12,6 +12,7 @@
 pub mod fake;
 mod images;
 mod installed;
+pub mod notices;
 mod plugins;
 mod talk;
 mod trace;
@@ -99,6 +100,7 @@ impl Pending {
 #[derive(Default)]
 struct Inner {
     plugins: Arc<Plugins>,
+    notices: notices::Notices,
     talks: Mutex<HashMap<String, Entry>>,
     /// 等着程序起来的（[`Native::expect`]）。和 `talks` 一起拿时先拿 `talks`
     pending: Mutex<HashMap<String, Pending>>,
@@ -147,7 +149,42 @@ impl Native {
 
     /// 读另装的插件和各家程序的选择（`root` 是 `~/.kuai`）。
     pub fn load_plugins(&self, root: std::path::PathBuf) {
-        self.0.plugins.load(root);
+        self.0.plugins.load(root.clone());
+        self.0.notices.start(root, self.0.plugins.clone());
+    }
+
+    /// 发生的事和通知渠道。
+    pub fn notices(&self) -> &notices::Notices {
+        &self.0.notices
+    }
+
+    /// 定时任务的一次运行没跑成。
+    pub fn task_failed(&self, task: fr_core::notice::TaskRef, reason: &str) {
+        self.0.notices.task_failed(&self.0.plugins, task, reason);
+    }
+
+    /// `notify.*`：有哪些通知渠道、配了哪些；加、改、删、发一条测试的。改完回新的一份。
+    pub fn notify_request(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        use fr_core::notice::method as m;
+        let (plugins, notices) = (&self.0.plugins, &self.0.notices);
+        let id = || params["id"].as_str().unwrap_or_default().to_string();
+        let done = match method {
+            m::LIST => Ok(()),
+            m::SET => {
+                let wanted = serde_json::from_value(params.clone())
+                    .map_err(|err| ApiError::new(ErrorCode::BadRequest, err.to_string()))?;
+                notices.set(plugins, wanted, fr_core::i18n::lang())
+            }
+            m::REMOVE => notices.remove(&id()),
+            m::TEST => notices.test(plugins, &id()),
+            other => Err(format!("没有这个方法：{other}")),
+        };
+        done.map_err(|err| anyhow::Error::from(ApiError::new(ErrorCode::Failed, err)))?;
+        Ok(serde_json::to_value(notices.board(plugins))?)
     }
 
     /// `plugin.*`：装着哪些插件、各家程序的各组由谁做；装、更新、卸、启用、停用、指定。改完回新的一份。
@@ -186,6 +223,11 @@ impl Native {
             "plugin.disable" => {
                 let ask: Named = serde_json::from_value(params).map_err(bad)?;
                 plugins.disable(&ask.name)
+            }
+            "plugin.configure" => {
+                let ask: fr_core::plugins::Configure =
+                    serde_json::from_value(params).map_err(bad)?;
+                plugins.configure(&ask.name, &ask.values)
             }
             "plugin.pick" => {
                 let ask: Pick = serde_json::from_value(params).map_err(bad)?;
@@ -837,6 +879,7 @@ impl Native {
 
     pub fn stop_all(&self) {
         self.0.stop.store(true, Ordering::SeqCst);
+        self.0.notices.stop();
         let mut talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
         for (_, entry) in talks.drain() {
             entry.talk.end();
@@ -938,6 +981,7 @@ fn scan_loop(inner: Weak<Inner>, terms: Registry) {
                 });
         }
         scan(&inner, &terms);
+        observe(&inner, &terms);
         if beat.elapsed() >= BEAT {
             beat = Instant::now();
             let used: HashSet<String> = {
@@ -949,6 +993,29 @@ fn scan_loop(inner: Weak<Inner>, terms: Registry) {
             inner.plugins.beat(&used);
         }
     }
+}
+
+/// 各个对话现在的样子交给 [`notices::Notices`]：等人回答了、一轮做完了的记一件事。
+fn observe(inner: &Arc<Inner>, terms: &Registry) {
+    let talks: Vec<(String, String, Option<fr_core::agent::Brief>)> = {
+        let talks = inner.talks.lock().unwrap_or_else(|e| e.into_inner());
+        (talks.iter())
+            .map(|(term, entry)| {
+                let program = entry.talk.program.id.to_string();
+                (term.clone(), program, entry.talk.brief())
+            })
+            .collect()
+    };
+    let describe = |term: &str| {
+        let found = terms.sessions().into_iter().find(|info| info.term == term);
+        found.map_or_else(notices::Described::default, |info| notices::Described {
+            name: info.label,
+            key: info.key,
+            cwd: info.cwd,
+            reply: info.reply,
+        })
+    };
+    inner.notices.observe(&inner.plugins, &talks, &describe);
 }
 
 /// 看一遍各个终端：里面起了认得的 AI 程序的开一个 [`Talk`]，程序退出、换了一个进程的结束原来的。
