@@ -1,0 +1,168 @@
+{
+  "about": "贴进去 30 行，折成了一行摘要",
+  "screen": {
+    "rev": 1,
+    "seq": 0,
+    "cols": 120,
+    "rows": 30,
+    "alt": false,
+    "title": "",
+    "cursor": {
+      "row": 19,
+      "col": 28,
+      "shown": true
+    },
+    "modes": {
+      "paste": true,
+      "mouse": false,
+      "app_cursor": false
+    },
+    "lines": [
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "at": 1
+      },
+      {
+        "text": "> first line",
+        "at": 1
+      },
+      {
+        "text": "  [Pasted text #1: 30 lines]",
+        "at": 1
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "at": 1
+      },
+      {
+        "text": "deepseek-v4.1-flash high · ← for agents",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      }
+    ]
+  },
+  "view": {
+    "noise": [
+      [
+        0,
+        16
+      ]
+    ],
+    "screen": "input",
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "folded",
+      "lines": 30
+    },
+    "ask": {
+      "state": "none",
+      "complete": false
+    },
+    "status": {
+      "state": "present",
+      "model": "deepseek-v4.1-flash",
+      "effort": "high",
+      "mode": "supervised"
+    }
+  }
+}

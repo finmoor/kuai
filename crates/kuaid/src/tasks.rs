@@ -1371,7 +1371,7 @@ impl Tasks {
             if stays
                 && idle_out(&glance, age, self.idle)
                 && !session.commands_running()
-                && !session.has_draft()
+                && !crate::doze::has_draft(shared, &session)
             {
                 let run = file.run_mut(&id).expect("上面刚找到");
                 run.idle_closed = true;

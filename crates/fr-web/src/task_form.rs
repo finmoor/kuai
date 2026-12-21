@@ -16,7 +16,8 @@ use serde_json::json;
 
 use crate::board::{Board, RepoView, Tool, tool_named};
 use crate::presets::{IconView, icon_view};
-use crate::start::{Call, term_efforts, term_takes_model};
+use crate::start::{Call, term_takes_model};
+use fr_core::task::term_efforts;
 
 /// 表单里填的。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -540,11 +541,16 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
     let model = draft.model.trim();
     let in_model = program.and_then(|program| program.effort_in_model(model));
     let effort_usable = program.is_some_and(|program| {
-        (!program.effort_needs_model() || !model.is_empty()) && in_model.is_none()
+        (!program.effort_needs_model() || !model.is_empty())
+            && in_model.is_none()
+            && program.term_effort()
     });
     let effort_tip = match program {
         _ if draft.custom => tr("模型、思考深度及确认方式以自定义命令为准。").to_string(),
         _ if in_model.is_some() => tr("模型名称已含思考深度。").to_string(),
+        Some(program) if program.term_model() && !program.term_effort() => {
+            tf!("{program} 不支持指定思考深度。", program = program.name)
+        }
         Some(program) if program.effort_needs_model() && !effort_usable => {
             tf!("请先选择 {program} 模型。", program = program.name)
         }

@@ -220,10 +220,11 @@ pub fn claude_aliases() -> [(&'static str, &'static str, &'static str); 9] {
     ]
 }
 
-/// 模型列表是怎么读来的（写在列表底下）：运行的命令 `<程序> models`；插件带来的程序是问它的插件。
+/// 模型列表是怎么读来的（写在列表底下）：运行的命令 `<程序> models`、问它的插件、读的哪个文件。
 pub fn models_command(source: Option<crate::program::Models>, program: &str) -> String {
     match source {
         Some(crate::program::Models::Plugin) => tr("由插件提供").to_string(),
+        Some(crate::program::Models::QwenSettings) => "~/.qwen/settings.json".to_string(),
         _ => format!("{program} models"),
     }
 }

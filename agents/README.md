@@ -4,6 +4,7 @@ Kuai 的对话底下是终端里各家原生的 AI 程序。认会话、读记�
 
 - `claude`、`codex`、`opencode`：随 Kuai 提供的三家，编进 kuaid，由它另起进程（`kuaid agent-impl <名字>`）。
 - `pi`：[pi](https://pi.dev) 的实现，Node.js 写的另装的插件（不编进 kuaid）。完整的参考：自己带程序的定义，启动、恢复、认会话、读记录、列对话、认画面都做了。
+- `codebuddy`：[CodeBuddy Code](https://www.codebuddy.ai/cli) 的实现，也是 Node.js 写的另装的插件。程序在 Kuai 的程序表里，清单不带定义；确认框、换模型和思考深度的面板、权限模式都做了。
 - `example-node`：最小的示例，只握手、回心跳，照它起头。
 
 另装的插件和这三家走同一条路，任何语言都能写。
@@ -173,9 +174,9 @@ args = { model = "--model", effort = "--thinking" }
 - `ask`：程序在问（确认框、菜单）。`state` 是 `present` 时带 `mark`（按内容算的记号，换了一个提问就变）、`kind`、`title`、`detail`、`choices`（`id`、`kind`、`label`，按哪个 `key` 选它，指着的那项 `selected`）。选项没有自己的键时给 `nav`（`prev`、`next`、`confirm`），用默认做法回答（`act.answer`）时 kuaid 挪到那一项再确认。`kind` 是 `dialog` 的只出一个「关掉」，请人到终端操作。
 - 运行中换模型、思考深度、权限模式用默认做法（`option:*` 的 `by = "default"`）有两种写法：
   - `cycle = "<键>"`：kuaid 按这个键，按到 `status` 里的 `model`、`effort`、`mode` 是要的那个为止，转了一圈没有就报没有这一项。
-  - `open = "<命令>"`：kuaid 输入这句、回车打开面板，照 `panel` 挪到要的那一项再按 `apply`。面板开着时 `view` 里带 `panel`：`{"id": "model", "options": [{"id": "acme/big", "pointed": true}, …], "prev": "up", "next": "down", "apply": "enter"}`，`id` 和 `caps` 里报的一样。
+  - `open = "<命令>"`：kuaid 输入这句、回车打开面板，照 `panel` 挪到要的那一项再按 `apply`。面板开着时 `view` 里带 `panel`：`{"id": "model", "options": [{"id": "acme/big", "pointed": true}, …], "prev": "up", "next": "down", "apply": "enter"}`，`id` 和 `caps` 里报的一样。先开出来的是别的面板（先选范围、先选模型）时在清单里写 `via = ["<那个面板的 id>"]`，kuaid 按它的 `apply` 走过去；同一屏上还能调别的选项（选模型的面板里左右键调思考深度）的放在 `panels` 里。
 - `rebind`：屏幕上看得出换了对话（程序里新开、恢复了别的）。kuaid 马上再问一次 `locate`。
-- 用默认做法发话（`act.send` 的 `by = "default"`）要认得出：`screen` 是 `input`、`can_send`、`ask.state` 是 `none`，`draft` 认得出是空的还是那句话。kuaid 先清掉框里没发的字（清单里的 `clear` 键），贴进去，等 `draft` 就是这句话再回车。
+- 用默认做法发话（`act.send` 的 `by = "default"`）要认得出：`screen` 是 `input`、`can_send`、`ask.state` 是 `none`，`draft` 认得出是空的还是那句话。kuaid 先清掉框里没发的字（清单里的 `clear` 键，按一次清一行；清一行要按几个键的用空格隔开，如 `ctrl+u backspace`），贴进去，等 `draft` 就是这句话再回车。
 
 `launch`、`resume` → 启动的参数表（不是一行命令，怎么加引号是 kuaid 的事）：
 

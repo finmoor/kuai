@@ -1,0 +1,289 @@
+{
+  "about": "选模型的面板：本会话那一页，指着的模型能左右调思考深度",
+  "screen": {
+    "rev": 1,
+    "seq": 0,
+    "cols": 120,
+    "rows": 32,
+    "alt": false,
+    "title": "",
+    "cursor": {
+      "row": 5,
+      "col": 119,
+      "shown": false
+    },
+    "modes": {
+      "paste": false,
+      "mouse": false,
+      "app_cursor": false
+    },
+    "lines": [
+      {
+        "text": "",
+        "at": 108
+      },
+      {
+        "text": "",
+        "at": 108
+      },
+      {
+        "text": "",
+        "at": 108
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "at": 108
+      },
+      {
+        "text": " Select Model  Global   Session   (Tab to switch)",
+        "at": 109
+      },
+      {
+        "text": " Switch model for this session only (won't persist).",
+        "at": 109
+      },
+      {
+        "text": "",
+        "at": 108
+      },
+      {
+        "text": "   Model                     Cost       Reasoning      Context",
+        "at": 108
+      },
+      {
+        "text": "   hy4std                    0.29x      High           960K",
+        "at": 108
+      },
+      {
+        "text": "   hy4flash-free             0.00x      High           960K",
+        "at": 108
+      },
+      {
+        "text": "   hy4flash                  0.03x      High           960K",
+        "at": 108
+      },
+      {
+        "text": "   minimax-m4                0.35x      High           1M",
+        "at": 108
+      },
+      {
+        "text": "   qwen4-max                 0.53x      High           300K",
+        "at": 108
+      },
+      {
+        "text": "   minimax-m4-highspeed      0.70x      High           1M",
+        "at": 108
+      },
+      {
+        "text": "   deepseek-v4.1-flash       0.11x      High           1M",
+        "at": 108
+      },
+      {
+        "text": "   glm-5.4                   0.69x      High           1M",
+        "at": 108
+      },
+      {
+        "text": "   glm-5.3                   0.69x      Max            1M",
+        "at": 108
+      },
+      {
+        "text": " ❯ glm-5.3-flash        ✔    0.08x    ← Low →          1M",
+        "at": 108
+      },
+      {
+        "text": "   glm-5.2                   0.79x      Medium         1M",
+        "at": 108
+      },
+      {
+        "text": "   space-bunny               0.08x      Max            1M",
+        "at": 108
+      },
+      {
+        "text": "   minimax-m3.1-flash        0.08x      Max            1M",
+        "at": 108
+      },
+      {
+        "text": " ↓ kimi-k3.1-pro             0.97x      High           1M",
+        "at": 108
+      },
+      {
+        "text": "",
+        "at": 108
+      },
+      {
+        "text": " ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮",
+        "at": 108
+      },
+      {
+        "text": " │ GLM-5.3-Flash                                                                                                      │",
+        "at": 108
+      },
+      {
+        "text": " │ Z.ai · Native multimodal model for visual understanding and professional tasks                                     │",
+        "at": 108
+      },
+      {
+        "text": " ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
+        "at": 108
+      },
+      {
+        "text": "",
+        "at": 108
+      },
+      {
+        "text": "",
+        "at": 108
+      },
+      {
+        "text": " Enter to apply model · ←/→ reasoning effort · Space context window · Tab to switch scope · Esc to exit",
+        "at": 108
+      },
+      {
+        "text": "",
+        "at": 103
+      },
+      {
+        "text": "",
+        "at": 1
+      }
+    ]
+  },
+  "view": {
+    "noise": [
+      [
+        0,
+        3
+      ]
+    ],
+    "screen": "terminal",
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "ask": {
+      "state": "present",
+      "mark": "c0c250dc1335a208",
+      "kind": "dialog",
+      "title": "Select Model",
+      "complete": true,
+      "choices": [
+        {
+          "id": "cancel",
+          "kind": "cancel",
+          "label": "",
+          "key": "esc"
+        }
+      ],
+      "note": "no"
+    },
+    "status": {
+      "state": "unknown"
+    },
+    "panel": {
+      "id": "model",
+      "options": [
+        {
+          "id": "hy4std",
+          "label": "hy4std"
+        },
+        {
+          "id": "hy4flash-free",
+          "label": "hy4flash-free"
+        },
+        {
+          "id": "hy4flash",
+          "label": "hy4flash"
+        },
+        {
+          "id": "minimax-m4",
+          "label": "minimax-m4"
+        },
+        {
+          "id": "qwen4-max",
+          "label": "qwen4-max"
+        },
+        {
+          "id": "minimax-m4-highspeed",
+          "label": "minimax-m4-highspeed"
+        },
+        {
+          "id": "deepseek-v4.1-flash",
+          "label": "deepseek-v4.1-flash"
+        },
+        {
+          "id": "glm-5.4",
+          "label": "glm-5.4"
+        },
+        {
+          "id": "glm-5.3",
+          "label": "glm-5.3"
+        },
+        {
+          "id": "glm-5.3-flash",
+          "label": "glm-5.3-flash",
+          "pointed": true
+        },
+        {
+          "id": "glm-5.2",
+          "label": "glm-5.2"
+        },
+        {
+          "id": "space-bunny",
+          "label": "space-bunny"
+        },
+        {
+          "id": "minimax-m3.1-flash",
+          "label": "minimax-m3.1-flash"
+        },
+        {
+          "id": "kimi-k3.1-pro",
+          "label": "kimi-k3.1-pro"
+        }
+      ],
+      "prev": "up",
+      "next": "down",
+      "apply": "enter"
+    },
+    "panels": [
+      {
+        "id": "effort",
+        "options": [
+          {
+            "id": "minimal",
+            "label": "minimal"
+          },
+          {
+            "id": "low",
+            "label": "low",
+            "pointed": true
+          },
+          {
+            "id": "medium",
+            "label": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "id": "max",
+            "label": "max"
+          },
+          {
+            "id": "ultracode",
+            "label": "ultracode"
+          }
+        ],
+        "prev": "left",
+        "next": "right",
+        "apply": "enter"
+      }
+    ],
+    "hint": "Enter to apply model · ←/→ reasoning effort · Space context window · Tab to switch scope · Esc to exit"
+  }
+}

@@ -15,7 +15,7 @@ use fr_core::preset::{self, Preset};
 use fr_core::program::Program;
 use fr_core::protocol::{SessionStart, TermLaunch, TermOpen, method as m};
 use fr_core::session_name::split_key;
-use fr_core::task::{self, Confirm, EFFORTS};
+use fr_core::task::{self, Confirm, term_efforts};
 use fr_core::tasks::{ModelAsk, ModelList, SessionDirAsk};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -58,6 +58,8 @@ pub struct ModelChoices {
     pub models: Vec<ModelView>,
     /// 模型选「默认」时能选的思考深度
     pub efforts: Vec<String>,
+    /// 程序不能指定思考深度时写的说明
+    pub effort_note: String,
     /// 能选的权限模式（开对话、程序能切的有两种以上时）；`mode`：没选时用的
     pub modes: Vec<ModeView>,
     pub mode: String,
@@ -123,17 +125,6 @@ fn listed(presets: Vec<Preset>) -> Vec<Preset> {
 /// 开成终端时能不能指定模型、思考深度（[`Program::term_model`]，同电脑版）。
 pub(crate) fn term_takes_model(program: Option<Program>) -> bool {
     program.is_some_and(Program::term_model)
-}
-
-/// 终端能选的思考深度：模型名里已经带着档位的（Antigravity CLI）不另选。
-pub(crate) fn term_efforts(program: Program, model: &str) -> Vec<String> {
-    match program.effort_in_model(model) {
-        Some(_) => Vec::new(),
-        None => std::iter::once("")
-            .chain(EFFORTS)
-            .map(str::to_string)
-            .collect(),
-    }
 }
 
 /// `dir` 里下一个空着的序号（Windows 路径不分大小写、两种斜杠一样）。
@@ -227,6 +218,7 @@ pub fn models(board: &Board, preset: &str, chat: bool, refresh: bool) -> Result<
             choices: ModelChoices {
                 models,
                 efforts: term_efforts(program, ""),
+                effort_note: no_effort_note(program),
                 ..ModelChoices::default()
             },
         });
@@ -284,6 +276,7 @@ pub fn models_from(board: &Board, preset: &str, chat: bool, result: Value) -> Re
             tier_rows,
             tier: caps.tier,
             commands,
+            effort_note: String::new(),
         });
     }
     let program =
@@ -304,8 +297,17 @@ pub fn models_from(board: &Board, preset: &str, chat: bool, result: Value) -> Re
     Ok(ModelChoices {
         models,
         efforts: term_efforts(program, ""),
+        effort_note: no_effort_note(program),
         ..ModelChoices::default()
     })
+}
+
+/// 程序没有思考深度的参数时写的说明。
+fn no_effort_note(program: Program) -> String {
+    match program.term_effort() {
+        true => String::new(),
+        false => fr_core::tf!("{program} 不支持指定思考深度。", program = program.name),
+    }
 }
 
 /// 不选仓库：请主机建一个临时目录。

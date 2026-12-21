@@ -141,7 +141,7 @@ pub fn sleep_now(shared: &Shared, session: &Session) -> Result<(), String> {
     if status.is_some_and(|status| status != "idle") || session.shows_busy() {
         return Err(tr("AI 正在工作，无法休眠。").to_string());
     }
-    if session.has_draft() {
+    if has_draft(shared, session) {
         return Err(tr("输入区有未发送的文字，无法休眠。").to_string());
     }
     let procs = Procs::take();
@@ -211,7 +211,7 @@ fn idle_plan(
         session.hook_state(),
         Some(HookState::Working | HookState::Asking)
     ) || session.shows_busy()
-        || session.has_draft()
+        || has_draft(shared, session)
     {
         return None;
     }
@@ -255,6 +255,12 @@ pub(crate) fn live_plan(shared: &Shared, session: &Session) -> Option<Plan> {
         SleepReason::Idle,
         None,
     )
+}
+
+/// 输入区里有没发出去的字：连着对话的照它的 agent 实现认的画面说（程序给的灰字建议不算），别的照屏幕
+/// 和按键猜（[`Session::has_draft`]）。
+pub(crate) fn has_draft(shared: &Shared, session: &Session) -> bool {
+    (shared.native.draft(&session.id)).unwrap_or_else(|| session.has_draft())
 }
 
 /// 程序 `program` 接得上：程序表写了怎么按会话号继续（[`fr_core::program::Resume`]）。

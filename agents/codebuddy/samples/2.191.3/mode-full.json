@@ -1,0 +1,168 @@
+{
+  "about": "权限模式：完全放开",
+  "screen": {
+    "rev": 1,
+    "seq": 0,
+    "cols": 120,
+    "rows": 30,
+    "alt": false,
+    "title": "✳ Session",
+    "cursor": {
+      "row": 26,
+      "col": 2,
+      "shown": true
+    },
+    "modes": {
+      "paste": true,
+      "mouse": false,
+      "app_cursor": false
+    },
+    "lines": [
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "  36 — The square of six and a triangular number.",
+        "at": 1
+      },
+      {
+        "text": "  37 — A prime often called lucky and half of seventy-four.",
+        "at": 1
+      },
+      {
+        "text": "  38 — Twice nineteen and roughly the number of plays Shakespeare wrote.",
+        "at": 1
+      },
+      {
+        "text": "  39 — The product of three and thirteen and three less than forty-two.",
+        "at": 1
+      },
+      {
+        "text": "  40 — The product of four and ten and a common count in folk tales.",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "at": 1
+      },
+      {
+        "text": "> Continue from 41 to 80 similarly                                                                               ↵ send",
+        "faint": 85,
+        "at": 1
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "at": 1
+      },
+      {
+        "text": "deepseek-v4.1-flash high · ← for agents                                       ⏵⏵ bypass permissions on (meta+m to cycle)",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      }
+    ]
+  },
+  "view": {
+    "noise": [
+      [
+        0,
+        24
+      ]
+    ],
+    "screen": "input",
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "empty"
+    },
+    "ask": {
+      "state": "none",
+      "complete": false
+    },
+    "status": {
+      "state": "present",
+      "model": "deepseek-v4.1-flash",
+      "effort": "high",
+      "mode": "full"
+    }
+  }
+}

@@ -263,8 +263,10 @@ pub enum Models {
     OpenCode,
     /// `agy models`：一行一个 `名字<Tab>显示名`
     Agy,
-    /// 插件带来的程序：问它的插件（`caps`）
+    /// 问做这家的插件（`caps`）
     Plugin,
+    /// `~/.qwen/settings.json` 里配的（`modelProviders`）
+    QwenSettings,
 }
 
 impl Models {
@@ -903,22 +905,30 @@ const NO_SETUP: Setup = Setup {
     user_bin: None,
 };
 
-/// 只在终端里用的程序：内置预设、安装命令。
+const NO_TERM: Term = Term {
+    resume: None,
+    finder: None,
+    hooks: None,
+    busy: &[],
+    reply: None,
+    title_marks: &[],
+    title_range: None,
+    title_tag: None,
+    args: None,
+    server: None,
+};
+
+/// 有内置预设的程序（对话由另装的插件做，或只在终端里用）。
 const fn cli(
     id: &'static str,
     name: &'static str,
-    logo: &'static str,
+    logo: Option<&'static str>,
     hue: Option<u32>,
     resume: &'static str,
-    install: Install,
 ) -> Spec {
     Spec {
-        logo: Some(logo),
+        logo,
         hue,
-        setup: Setup {
-            install: Some(install),
-            ..NO_SETUP
-        },
         preset: Some(Builtin {
             command: id,
             resume,
@@ -1272,47 +1282,142 @@ static SPECS: [Spec; 17] = [
     },
     Spec {
         bins: &["qwen"],
-        ..cli(
-            "qwen",
-            "Qwen Code",
-            "qwen",
-            Some(0x6950EF),
-            "qwen --continue",
-            Install {
+        setup: Setup {
+            install: Some(Install {
                 unix: "npm install -g @qwen-code/qwen-code",
                 windows: "npm install -g @qwen-code/qwen-code",
                 node: true,
-            },
+            }),
+            npm: Some("@qwen-code/qwen-code"),
+            update: Some("qwen update"),
+            ..NO_SETUP
+        },
+        term: Term {
+            resume: Some(Resume {
+                place: Place::Flag("--resume"),
+                flags: &["-c", "--continue", "--fork-session"],
+                valued: &["--session-id"],
+                optional: &["-r", "--resume"],
+                subcommands: &[],
+            }),
+            // 干活时转圈那一行写着 `(esc to cancel, 3s)`
+            busy: &["esc to cancel"],
+            reply: Some('✦'),
+            args: Some(Args {
+                confirm: [
+                    Some("--approval-mode plan"),
+                    Some("--approval-mode auto-edit"),
+                    Some("--approval-mode auto"),
+                    Some("--approval-mode yolo"),
+                ],
+                confirm_notes: [None; 4],
+                no_root_skip: false,
+                // 没有指定思考深度的参数
+                model: ModelArg::Flags {
+                    model: "--model",
+                    effort: EffortArg::Flag(""),
+                },
+                effort_in_name: false,
+                // 交互运行第一条消息、之后留在会话里
+                prompt: PromptArg::Flag("-i"),
+                typed: "",
+                models: Models::QwenSettings,
+                common: &[],
+            }),
+            ..NO_TERM
+        },
+        config_dir: Some(".qwen"),
+        ..cli(
+            "qwen",
+            "Qwen Code",
+            Some("qwen"),
+            Some(0x6950EF),
+            "qwen --continue",
         )
     },
     Spec {
+        bins: &["codebuddy", "cbc"],
+        setup: Setup {
+            install: Some(Install {
+                unix: "npm install -g @tencent-ai/codebuddy-code",
+                windows: "npm install -g @tencent-ai/codebuddy-code",
+                node: true,
+            }),
+            npm: Some("@tencent-ai/codebuddy-code"),
+            update: Some("codebuddy update"),
+            ..NO_SETUP
+        },
+        term: Term {
+            resume: Some(Resume {
+                place: Place::Flag("--resume"),
+                flags: &["-c", "--continue"],
+                valued: &["--session-id"],
+                optional: &["-r", "--resume"],
+                subcommands: &[],
+            }),
+            reply: Some('●'),
+            // 2.191.3：干活时盲文点阵转圈，闲着是 ✳
+            title_marks: &['\u{2733}'],
+            title_range: Some(('\u{2800}', '\u{28FF}')),
+            args: Some(Args {
+                confirm: [
+                    Some("--permission-mode plan"),
+                    Some("--permission-mode acceptEdits"),
+                    Some("--permission-mode auto"),
+                    Some("--dangerously-skip-permissions"),
+                ],
+                confirm_notes: [None; 4],
+                no_root_skip: false,
+                model: ModelArg::Flags {
+                    model: "--model",
+                    effort: EffortArg::Flag("--effort"),
+                },
+                effort_in_name: false,
+                prompt: PromptArg::Dashes,
+                typed: "",
+                models: Models::Plugin,
+                common: &[],
+            }),
+            ..NO_TERM
+        },
+        config_env: Some("CODEBUDDY_CONFIG_DIR"),
+        config_dir: Some(".codebuddy"),
+        ..cli("codebuddy", "CodeBuddy", None, None, "codebuddy --continue")
+    },
+    Spec {
         bins: &["kimi"],
-        ..cli(
-            "kimi",
-            "Kimi Code CLI",
-            "kimi",
-            None,
-            "kimi --continue",
-            Install {
+        setup: Setup {
+            install: Some(Install {
                 unix: "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
                 windows: r#"powershell -NoProfile -Command "irm https://code.kimi.com/kimi-code/install.ps1 | iex""#,
                 node: false,
-            },
+            }),
+            ..NO_SETUP
+        },
+        ..cli(
+            "kimi",
+            "Kimi Code CLI",
+            Some("kimi"),
+            None,
+            "kimi --continue",
         )
     },
     Spec {
         bins: &["copilot"],
-        ..cli(
-            "copilot",
-            "GitHub Copilot CLI",
-            "githubcopilot",
-            None,
-            "copilot --continue",
-            Install {
+        setup: Setup {
+            install: Some(Install {
                 unix: "curl -fsSL https://gh.io/copilot-install | bash",
                 windows: "winget install GitHub.Copilot",
                 node: false,
-            },
+            }),
+            ..NO_SETUP
+        },
+        ..cli(
+            "copilot",
+            "GitHub Copilot CLI",
+            Some("githubcopilot"),
+            None,
+            "copilot --continue",
         )
     },
     Spec {
@@ -1320,7 +1425,6 @@ static SPECS: [Spec; 17] = [
         ..only("gemini", "Gemini CLI", &["gemini"])
     },
     only("aider", "Aider", &["aider"]),
-    only("codebuddy", "CodeBuddy", &["codebuddy"]),
     only("cursor-agent", "Cursor Agent", &["cursor-agent"]),
     only("amp", "Amp", &["amp"]),
     only("goose", "Goose", &["goose"]),

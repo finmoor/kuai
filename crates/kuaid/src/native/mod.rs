@@ -336,6 +336,12 @@ impl Native {
         (talks.get(term)?.talk.brief()).map(|brief| brief.status)
     }
 
+    /// 终端 `term` 的输入框里有没有没发出去的字（[`talk::Talk::draft`]）；没连着对话、认不出是 None。
+    pub fn draft(&self, term: &str) -> Option<bool> {
+        let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
+        talks.get(term)?.talk.draft()
+    }
+
     /// 终端 `term` 里的程序连上对话了。
     pub fn bound(&self, term: &str) -> bool {
         let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());

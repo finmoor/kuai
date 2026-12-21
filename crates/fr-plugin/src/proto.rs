@@ -869,6 +869,9 @@ pub struct View {
     /// 屏幕上开着的选项面板（换模型、思考深度）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panel: Option<Panel>,
+    /// 这个面板上还能调的别的选项（选模型的面板里左右键调思考深度）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panels: Vec<Panel>,
     /// `terminal` 时写原因
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hint: String,

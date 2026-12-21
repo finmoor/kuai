@@ -21,7 +21,7 @@ use fr_core::program::Program;
 use fr_core::protocol::{SessionStart, TermLaunch, TermOpen};
 use fr_core::quota;
 use fr_core::session_name::split_key;
-use fr_core::task::{self, Confirm, EFFORTS};
+use fr_core::task::{self, Confirm, term_efforts};
 use fr_core::tasks::{ModelAsk, SessionDirAsk};
 use futures::StreamExt as _;
 use serde::{Deserialize, Serialize};
@@ -205,17 +205,6 @@ fn listed(presets: Vec<Preset>) -> Vec<Preset> {
 /// 开成终端时能不能指定模型、思考深度（[`Program::term_model`]，同电脑版）。
 fn term_takes_model(program: Option<Program>) -> bool {
     program.is_some_and(Program::term_model)
-}
-
-/// 终端能选的思考深度：模型名里已经带着档位的（Antigravity CLI）不另选。
-fn term_efforts(program: Program, model: &str) -> Vec<String> {
-    match program.effort_in_model(model) {
-        Some(_) => Vec::new(),
-        None => std::iter::once("")
-            .chain(EFFORTS)
-            .map(str::to_string)
-            .collect(),
-    }
 }
 
 /// 这个目录里没用过的最小序号（`keys`：主机上现有的会话的名字）。
