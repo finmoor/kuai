@@ -507,6 +507,9 @@ pub enum Body {
         input: String,
         #[serde(default)]
         output: String,
+        /// 结果里的图（读了一张图片、截的屏）
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Image>,
     },
     /// 待办清单（Claude 的 TodoWrite、Codex 的计划步骤）
     Todo { todos: Vec<Todo> },
@@ -1384,6 +1387,7 @@ mod tests {
                 detail: "1-2".into(),
                 input: String::new(),
                 output: String::new(),
+                images: Vec::new(),
             },
             Body::Todo {
                 todos: vec![Todo {

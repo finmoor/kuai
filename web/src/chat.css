@@ -122,6 +122,7 @@ button.ln:hover { background: var(--hover); }
 .dt.box pre.out { background: color-mix(in srgb, var(--track) 50%, transparent); }
 .dt .nt { display: block; color: var(--mute); font: calc(12px * var(--k)) var(--ui); }
 .dt.box > .nt { padding: 8px 12px; }
+.dt.box > .pics { justify-content: flex-start; padding: 8px; }
 .dt.think { white-space: pre-wrap; color: var(--mute); line-height: 1.6; border-left: 2px solid var(--line2); padding-left: 12px; }
 .dt.todos { display: flex; flex-direction: column; gap: 5px; }
 .todo { display: flex; align-items: flex-start; gap: 9px; line-height: 1.5; }

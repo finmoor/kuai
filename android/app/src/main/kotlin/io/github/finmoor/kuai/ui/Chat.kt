@@ -859,6 +859,7 @@ private fun Detail(detail: StepDetail, key: String, open: MutableMap<String, Boo
                 if (detail.command.isNotEmpty()) CodeBox(detail.command)
                 if (detail.output.isNotBlank()) OutputBox(detail.output)
                 if (detail.note.isNotEmpty()) Text(detail.note, color = p.mute, fontSize = 12.5.sp)
+                if (detail.images.isNotEmpty()) Text(stringResource(R.string.images_count, detail.images.size), color = p.mute, fontSize = 12.5.sp)
             }
             is StepDetail.Text -> Text(detail.text, color = p.mute, fontSize = 13.5.sp, lineHeight = 21.sp)
             is StepDetail.Markdown -> Markdown(detail.md, size = 14.sp)

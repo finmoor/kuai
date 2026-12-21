@@ -56,7 +56,7 @@ export interface TodoView {
 }
 
 export type StepDetail =
-  | { kind: "output"; command: string; output: string; note: string }
+  | { kind: "output"; command: string; output: string; note: string; images: ImageRef[] }
   | { kind: "text"; text: string }
   | { kind: "markdown"; md: string }
   | { kind: "diff"; files: FileView[] }

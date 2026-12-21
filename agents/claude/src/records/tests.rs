@@ -465,6 +465,47 @@ fn 用户发的图_出在那句话上_照编号取得回来() {
 }
 
 #[test]
+fn 工具结果里的图_记在那次调用上_照编号取得回来() {
+    let mut log = Log::new("tool-images");
+    log.user("u1", None, "看一下这两张图");
+    log.add(
+        json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1", "version": "2.1.353",
+        "message": {"role": "assistant", "model": "claude-fable-5-2", "content": [
+            {"type": "tool_use", "id": "c1", "name": "Read", "input": {"file_path": "/x/a.png"}},
+            {"type": "tool_use", "id": "c2", "name": "mcp__shots__take", "input": {}},
+        ]}}),
+    );
+    // 两个结果在同一行：图连着数
+    log.add(json!({"type": "user", "uuid": "r1", "parentUuid": "a1",
+        "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "c1", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}}]},
+            {"type": "tool_result", "tool_use_id": "c2", "content": [
+                {"type": "text", "text": "截好了"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "REVG"}}]},
+        ]}}));
+    let records = log.open();
+    let shots = |at: usize| match &records.items[at].item.body {
+        Body::Tool { images, output, .. } => (
+            images
+                .iter()
+                .map(|image| image.id.clone())
+                .collect::<Vec<_>>(),
+            output.clone(),
+        ),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(shots(1), (vec!["r1:0".to_string()], String::new()));
+    assert_eq!(shots(2), (vec!["r1:1".to_string()], "截好了".to_string()));
+    let second = image(&log.path, "r1:1").unwrap();
+    assert_eq!(
+        (second.mime.as_str(), second.data.as_str()),
+        ("image/jpeg", "REVG")
+    );
+    assert!(image(&log.path, "r1:2").is_none());
+}
+
+#[test]
 fn 图片的记号_去掉并数个数() {
     assert_eq!(strip_images("[Image #1] 看这张"), ("看这张".to_string(), 1));
     assert_eq!(strip_images("[Image #1] [Image #12]"), (String::new(), 2));

@@ -545,6 +545,7 @@ fn item_body(item: &Value) -> Option<(Body, ItemStatus)> {
                         (ToolClass::Read, ItemStatus::Done) => String::new(),
                         _ => output,
                     },
+                    images: Vec::new(),
                 },
                 None => Body::Command {
                     command,
@@ -598,6 +599,7 @@ fn item_body(item: &Value) -> Option<(Body, ItemStatus)> {
                 detail: String::new(),
                 input: pretty(&item["arguments"]),
                 output: tail(&output, OUTPUT_MAX),
+                images: Vec::new(),
             };
             let status = match failed {
                 true => ItemStatus::Failed,
@@ -613,6 +615,7 @@ fn item_body(item: &Value) -> Option<(Body, ItemStatus)> {
                 detail: String::new(),
                 input: String::new(),
                 output: String::new(),
+                images: Vec::new(),
             },
             ItemStatus::Done,
         ),
@@ -640,6 +643,7 @@ fn item_body(item: &Value) -> Option<(Body, ItemStatus)> {
                 detail: String::new(),
                 input: String::new(),
                 output: String::new(),
+                images: Vec::new(),
             };
             (body, status)
         }
