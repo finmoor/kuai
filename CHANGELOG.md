@@ -2,6 +2,23 @@
 
 各版本发布在 [GitHub Releases](https://github.com/finmoor/kuai/releases)，发布说明取自本文件中对应版本的一节（`tools/release-notes.ps1`）。Kuai 的更新提示会列出该节中以 `- ` 开头的条目。每条一句话，只写用户感受得到的变化，越短越好。
 
+## 2.24.0
+
+- AI 会话合为一种：对话是终端里原生程序的另一种显示，会话顶栏的按钮在对话和终端之间切换；电脑、网页默认终端，手机默认对话，可在设置中更改
+- 对话读取程序自己保存的记录：过程逐步出现，可查看子任务的各步、读取的图片和截图
+- 程序的确认框、选项菜单在对话中显示为卡片；在对话中更换模型、思考深度、权限模式只作用于当前会话
+- 可显示为对话的程序：Claude Code、Codex、OpenCode；Antigravity CLI、Qwen Code、Kimi Code CLI、GitHub Copilot CLI 改为只在终端中使用，预设的「ACP 命令」去掉
+- 原有的对话会话升级后变为休眠的终端或归档，可照常继续
+- 去掉：用量重置后自动继续、自动压缩阈值、恢复长对话前询问压缩、出错后的「重试」「压缩对话」、排队消息的撤回、强制结束（改在终端中处理）
+- 「转交」改为新会话读取原对话的记录接着做，原会话保留
+- 新增插件：「管理此主机 › 插件」可从目录或 git 地址安装，确认后启用；「AI 程序」页可选择各程序由哪个插件提供；写法见 `agents/README.md`
+- 仓库的 `agents/pi`、`agents/codebuddy` 是 pi、CodeBuddy Code 的插件，安装后可显示为对话
+- 内置预设新增 CodeBuddy Code；Qwen Code、CodeBuddy Code 的终端可选模型、权限模式
+- 命令行：新增 `kuai plugin`、`kuai notify`（会话等待确认、定时任务未能运行时发到 Webhook、Telegram）、`kuai fs preview`（Word、Excel、PowerPoint 转为文本）、`kuai session export`（导出对话）
+- 定时任务可由文件改动、远程有新提交触发：`kuai task add --on file|git`
+- 安卓：外观默认深色
+- 修复网页端的登录链接打开后未登录
+
 ## 2.23.0
 
 - 网页端：管理、Git、文件、SSH 各页按电脑版逐项对齐，菜单、对话框、通知的尺寸也一样
