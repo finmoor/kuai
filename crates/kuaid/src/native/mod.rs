@@ -134,6 +134,11 @@ impl Native {
         }
     }
 
+    /// 这台主机上另有的 AI 程序（插件带来的）、哪些程序能开成对话：握手时报给各端。
+    pub fn hosted(&self) -> fr_core::program::Hosted {
+        self.0.plugins.hosted()
+    }
+
     /// 读另装的插件和各家程序的选择（`root` 是 `~/.kuai`）。
     pub fn load_plugins(&self, root: std::path::PathBuf) {
         self.0.plugins.load(root);

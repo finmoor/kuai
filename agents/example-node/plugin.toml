@@ -1,0 +1,28 @@
+# 示例插件（Node.js）：一个最小的 agent 实现，只握手、回心跳、把每一屏都判成「认不出」。
+# 照它改成自己的：写法见 ../README.md。
+protocol = 4
+name = "example-node"
+version = "0.1.0"
+run = ["node", "main.js"]
+needs = "Node.js 18 以上"
+
+# 程序表里没有的程序：自己带定义，编号是 <插件名>/<id>，这里是 example-node/example
+[program]
+id = "example"
+name = "Example Agent"
+bins = ["example-agent"]
+
+[agent]
+for = "example"
+
+[[agent.group]]
+id = "session"
+features = [
+  { id = "locate" },
+]
+
+[[agent.group]]
+id = "screen"
+features = [
+  { id = "view" },
+]

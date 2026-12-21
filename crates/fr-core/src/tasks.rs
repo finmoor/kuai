@@ -459,7 +459,7 @@ pub fn attention(file: &TaskFile, run: &Run, state: RunState) -> bool {
 pub fn continue_target(run: &Run) -> std::result::Result<(Program, &str), &'static str> {
     // 接得上的：程序表里认得出会话号、能开对话的
     let agent = Program::by_bin(&run.program)
-        .filter(|program| program.term.finder.is_some() && program.chat.is_some())
+        .filter(|program| program.term.finder.is_some() && program.talks())
         .ok_or_else(|| tr("未识别到原会话，无法继续对话"))?;
     match run.resume.as_deref() {
         Some(id) if crate::claude_code::valid_session(id) => Ok((agent, id)),
@@ -469,7 +469,7 @@ pub fn continue_target(run: &Run) -> std::result::Result<(Program, &str), &'stat
 
 /// 读得出这次运行的对话（`task.turn`）：这家程序有 agent 实现读它的记录、认出了会话号的。
 pub fn turn_readable(run: &Run) -> bool {
-    Program::by_bin(&run.program).is_some_and(|program| program.chat.is_some())
+    Program::by_bin(&run.program).is_some_and(|program| program.talks())
         && run.outcome == Outcome::Started
         && !run.detached
         && continue_target(run).is_ok()
