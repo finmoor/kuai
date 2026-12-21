@@ -491,7 +491,7 @@ impl PluginsPage {
     }
 }
 
-/// 表格的一行：名称、程序、提供、状态、按钮。
+/// 表格的一行：名称、程序、提供、状态、按钮。窗口窄时中间三列收窄（字截断、悬停看全），按钮那列不动。
 fn cells(
     border: Hsla,
     name: AnyElement,
@@ -507,10 +507,10 @@ fn cells(
         .min_h(px(44.))
         .border_t_1()
         .border_color(border)
-        .child(div().flex_1().min_w(px(160.)).child(name))
-        .child(div().w(px(120.)).flex_none().min_w_0().child(program))
-        .child(div().w(px(170.)).flex_none().min_w_0().child(groups))
-        .child(div().w(px(170.)).flex_none().min_w_0().child(state))
+        .child(div().flex_1().min_w(px(140.)).child(name))
+        .child(div().w(px(120.)).min_w_0().child(program))
+        .child(div().w(px(170.)).min_w_0().child(groups))
+        .child(div().w(px(170.)).min_w(px(76.)).child(state))
         .child(div().w(px(200.)).flex_none().child(act))
 }
 

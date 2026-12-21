@@ -475,7 +475,8 @@ const VERSION_NARROW: f32 = 140.;
 const PROVIDER: f32 = 150.;
 const ACTIONS: f32 = 130.;
 
-/// 表格的一行：程序、版本、登录、提供方（主机有插件这项功能才有）、按钮。
+/// 表格的一行：程序、版本、登录、提供方（主机有插件这项功能才有）、按钮。窗口窄时程序、版本、提供方三列
+/// 收窄，按钮那列不动。
 fn cells(
     border: Hsla,
     program: AnyElement,
@@ -494,12 +495,10 @@ fn cells(
         .min_h(px(44.))
         .border_t_1()
         .border_color(border)
-        .child(div().w(px(200.)).flex_none().min_w_0().child(program))
-        .child(div().w(px(version_width)).flex_none().child(version))
-        .child(div().flex_1().min_w_0().child(login))
-        .children(
-            provider.map(|provider| div().w(px(PROVIDER)).flex_none().min_w_0().child(provider)),
-        )
+        .child(div().w(px(200.)).min_w(px(120.)).child(program))
+        .child(div().w(px(version_width)).min_w(px(90.)).child(version))
+        .child(div().flex_1().min_w(px(80.)).child(login))
+        .children(provider.map(|provider| div().w(px(PROVIDER)).min_w(px(90.)).child(provider)))
         .child(h_flex().w(px(ACTIONS)).flex_none().justify_end().child(act))
 }
 
