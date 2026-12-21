@@ -190,6 +190,12 @@ fn program_id(plugin: &str, program: &str) -> String {
 fn channel_names(manifest: &Manifest) -> Vec<String> {
     (manifest.notify.iter().chain(&manifest.trigger))
         .map(|channel| channel.shown().to_string())
+        .chain(
+            manifest
+                .export
+                .iter()
+                .map(|format| format.shown().to_string()),
+        )
         .collect()
 }
 
@@ -441,6 +447,17 @@ impl Plugins {
                         name: channel.shown().to_string(),
                         fields: channel.fields.clone(),
                     })
+            })
+            .collect()
+    }
+
+    /// 能用的插件带来的导出格式：插件、清单里的那一条。
+    pub fn exports(&self) -> Vec<(String, fr_plugin::manifest::Export)> {
+        (self.known().iter())
+            .filter(|one| one.usable)
+            .flat_map(|one| {
+                (one.manifest.export.iter())
+                    .map(|format| (one.manifest.name.clone(), format.clone()))
             })
             .collect()
     }

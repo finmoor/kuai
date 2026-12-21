@@ -316,9 +316,20 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                                     other => format!("{id}={other}"),
                                 })
                                 .collect();
-                            format!("{} {}", on.trigger, params.join(" "))
-                                .trim()
-                                .to_string()
+                            let shown = format!("{} {}", on.trigger, params.join(" "));
+                            // 插件盯不了的：写原因
+                            let listed = client.call(fr_core::tasks::TRIGGERS, json!({}))?;
+                            match listed["errors"][task.id.as_str()].as_str() {
+                                Some(error) => {
+                                    format!(
+                                        "{}（{}{}{error}）",
+                                        shown.trim(),
+                                        tr("未生效"),
+                                        tr("：")
+                                    )
+                                }
+                                None => shown.trim().to_string(),
+                            }
                         }
                         None => String::new(),
                     },

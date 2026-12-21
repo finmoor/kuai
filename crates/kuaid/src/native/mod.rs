@@ -602,6 +602,90 @@ impl Native {
             .map_err(|err| anyhow::anyhow!(err.message))
     }
 
+    /// `chat.formats`：对话能导出成哪些格式。Markdown 是自己写的，别的是插件带来的。
+    pub fn formats(&self) -> Vec<fr_core::export::Format> {
+        use fr_core::export::{Format, MARKDOWN};
+        let builtin = Format {
+            id: MARKDOWN.to_string(),
+            name: "Markdown".to_string(),
+            extension: "md".to_string(),
+        };
+        let plugged = self
+            .0
+            .plugins
+            .exports()
+            .into_iter()
+            .map(|(plugin, format)| Format {
+                id: format!("{plugin}/{}", format.id),
+                name: format.shown().to_string(),
+                extension: format.extension,
+            });
+        std::iter::once(builtin).chain(plugged).collect()
+    }
+
+    /// `chat.export`：把终端 `term` 连着的对话整段写成 `format` 这种格式。`meta` 里的标题、目录由
+    /// 调用的人填好（会话列表里的），程序、模型这里补。
+    pub fn export(
+        &self,
+        term: &str,
+        format: &str,
+        mut meta: fr_core::export::Meta,
+    ) -> Result<fr_core::export::Exported> {
+        use fr_core::export::{self, Exported, MARKDOWN};
+        let talk = self.talk(term)?;
+        // 一页页往回读到头
+        let mut items: Vec<fr_core::agent::Item> = Vec::new();
+        let mut before = 0;
+        loop {
+            let page = (talk.history(before, 500)).map_err(|err| anyhow::anyhow!(err.message))?;
+            let done = page.items.is_empty() || page.first == 0;
+            before = page.first;
+            let mut older = page.items;
+            older.append(&mut items);
+            items = older;
+            if done {
+                break;
+            }
+        }
+        if items.is_empty() {
+            anyhow::bail!(tr("对话还没有内容"));
+        }
+        if let Some(brief) = talk.brief() {
+            meta.program = brief.agent.name.to_string();
+            meta.model = brief.model;
+        }
+        let format = match format {
+            "" => MARKDOWN,
+            format => format,
+        };
+        let formats = self.formats();
+        let found = (formats.iter())
+            .find(|one| one.id == format)
+            .ok_or_else(|| ApiError::new(ErrorCode::BadRequest, tr("没有这种导出格式")))?;
+        let name = export::file_name(&meta.title, &found.extension);
+        if format == MARKDOWN {
+            let text = export::markdown(&items, &meta);
+            return Ok(Exported { name, text });
+        }
+        let (plugin, id) = format.split_once('/').unwrap_or_default();
+        let render = fr_plugin::proto::ExportRender {
+            format: id.to_string(),
+            meta,
+            items,
+        };
+        let failed = |err: fr_plugin::rpc::RpcError| {
+            crate::daemon::log(&format!("插件 {plugin} 没导出成：{}", err.message));
+            ApiError::new(ErrorCode::Failed, tr("导出失败"))
+                .with_details(serde_json::json!({ "plugin": plugin, "reason": err.message }))
+        };
+        let running = self.0.plugins.get(plugin).map_err(failed)?;
+        let mut done: Exported = running.call("export.render", &render).map_err(failed)?;
+        if done.name.trim().is_empty() {
+            done.name = name;
+        }
+        Ok(done)
+    }
+
     /// `chat.caps`：这家程序能选什么。问它的 agent 实现（存 [`CAPS_KEPT`]，`refresh` 时重问）；不给的是
     /// None。`command`：起它的预设命令（前面设的配置目录）。
     pub fn caps(

@@ -64,6 +64,64 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
                 }
             }
         }
+        SessionCmd::Formats => {
+            let mut client = Client::connect(true)?;
+            let listed = client.call(fr_core::export::FORMATS, json!({}))?;
+            let formats: Vec<fr_core::export::Format> =
+                serde_json::from_value(listed["formats"].clone())?;
+            if ctx.json {
+                return out::json(&json!({ "formats": formats }));
+            }
+            if ctx.quiet {
+                return out::ids(formats.iter().map(|format| format.id.as_str()));
+            }
+            let mut table = Table::new(&[tr("格式"), tr("名称"), tr("扩展名")]);
+            for format in &formats {
+                table.row(vec![
+                    format.id.clone(),
+                    format.name.clone(),
+                    format.extension.clone(),
+                ]);
+            }
+            table.print()
+        }
+        SessionCmd::Export {
+            target,
+            format,
+            output,
+        } => {
+            let mut client = Client::connect(true)?;
+            let info = find(&mut client, &target)?;
+            let ask = json!({ "id": info.term, "format": format.unwrap_or_default() });
+            let done: fr_core::export::Exported = client.call_as(fr_core::export::METHOD, ask)?;
+            match output {
+                Some(path) => {
+                    let file = match path.is_dir() {
+                        true => path.join(&done.name),
+                        false => path,
+                    };
+                    std::fs::write(&file, done.text.as_bytes())
+                        .with_context(|| tf!("无法写入 {path}", path = file.display()))?;
+                    if ctx.json {
+                        return out::json(&json!({ "file": file.to_string_lossy() }));
+                    }
+                    if !ctx.quiet {
+                        outln!("{}", tf!("已导出到 {path}", path = file.display()));
+                    }
+                    Ok(())
+                }
+                None => {
+                    if ctx.json {
+                        return out::json(&done);
+                    }
+                    use std::io::Write as _;
+                    let mut stdout = std::io::stdout().lock();
+                    stdout.write_all(done.text.as_bytes())?;
+                    stdout.flush()?;
+                    Ok(())
+                }
+            }
+        }
         SessionCmd::Send {
             mut target,
             text,

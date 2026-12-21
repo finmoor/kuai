@@ -17,6 +17,7 @@ pub mod dir;
 pub mod events;
 pub mod exe;
 pub mod exec;
+pub mod export;
 pub mod fetch_state;
 pub mod file_pick;
 pub mod file_tree;

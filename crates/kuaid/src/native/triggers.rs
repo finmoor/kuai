@@ -55,11 +55,12 @@ impl Triggers {
         armed.values().map(|one| one.on.plugin.clone()).collect()
     }
 
-    /// 这个任务的触发器没交成的原因；交成了、没挂的是 None。
-    pub fn error(&self, key: &str) -> Option<String> {
-        (self.errors.lock().unwrap_or_else(|e| e.into_inner()))
-            .get(key)
-            .cloned()
+    /// 各个任务的触发器没交成的原因（任务的编号 → 一句话）；交成了、没挂的不在里面。
+    pub fn errors(&self) -> HashMap<String, String> {
+        self.errors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// 把要盯的和已经交给插件的对一遍。
@@ -202,7 +203,8 @@ mod tests {
             ("k2".to_string(), on(&dir.join("none"))),
         ];
         triggers.sync(&plugins);
-        assert!(triggers.error("k1").is_none() && triggers.error("k2").is_some());
+        let errors = triggers.errors();
+        assert!(!errors.contains_key("k1") && errors.contains_key("k2"));
         assert_eq!(triggers.used(), ["triggers-official".to_string()].into());
 
         std::thread::sleep(Duration::from_millis(300));

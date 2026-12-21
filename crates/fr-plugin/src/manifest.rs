@@ -119,6 +119,9 @@ pub struct Manifest {
     /// 触发器：叫定时任务运行
     #[serde(default)]
     pub trigger: Vec<Notify>,
+    /// 对话能导出成的格式
+    #[serde(default)]
+    pub export: Vec<Export>,
     /// 一直跑着：kuaid 起来就起它，没人用也不结束。启用时会告诉用户
     #[serde(default)]
     pub resident: bool,
@@ -227,6 +230,31 @@ pub struct Notify {
     pub fields: Vec<fr_core::form::Field>,
 }
 
+/// 一种导出的格式：把一段对话写成一个文件（`export.render`）。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Export {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub name_en: String,
+    /// 文件的扩展名（不带点）
+    #[serde(default)]
+    pub extension: String,
+}
+
+impl Export {
+    /// 照现在的语言写的名字。
+    pub fn shown(&self) -> &str {
+        let english = fr_core::i18n::lang() == fr_core::i18n::Lang::En;
+        match (english, self.name_en.is_empty(), self.name.is_empty()) {
+            (true, false, _) => &self.name_en,
+            (_, _, false) => &self.name,
+            _ => &self.id,
+        }
+    }
+}
+
 impl Notify {
     /// 照现在的语言写的名字。
     pub fn shown(&self) -> &str {
@@ -299,6 +327,15 @@ impl Manifest {
             }
             triggers.push(&trigger.id);
             fr_core::form::check_fields(&trigger.fields)?;
+        }
+        let mut formats: Vec<&str> = Vec::new();
+        for format in &manifest.export {
+            let named = !format.extension.is_empty()
+                && format.extension.bytes().all(|b| b.is_ascii_alphanumeric());
+            if format.id.is_empty() || formats.contains(&format.id.as_str()) || !named {
+                return Err(format!("导出格式的编号、扩展名不对：{}", format.id));
+            }
+            formats.push(&format.id);
         }
         for kind in &manifest.events.subscribe {
             if fr_core::notice::Kind::by_id(kind).is_none() {

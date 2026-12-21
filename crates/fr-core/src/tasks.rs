@@ -120,7 +120,7 @@ pub struct TriggerKind {
     pub fields: Vec<crate::form::Field>,
 }
 
-/// 有哪些触发器（回 `{ "triggers": [TriggerKind] }`）。
+/// 有哪些触发器（回 `{ "triggers": [TriggerKind], "errors": { 任务的编号: 盯不了的原因 } }`）。
 pub const TRIGGERS: &str = "task.triggers";
 
 impl Task {

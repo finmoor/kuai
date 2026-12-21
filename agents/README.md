@@ -330,6 +330,27 @@ required = true
 
 `summary` 是一句原因，记进那次运行。kuaid 照「上次运行尚未结束时」的规矩起一次；同一个任务 5 秒以内再叫的不理。连着叫的（一直在改的文件）由插件自己攒一攒再报。任务自己会改被盯的目录时，「上次运行尚未结束时」要选跳过，不然会自己叫自己。
 
+## 导出对话
+
+对话能导出成一个文件。Markdown 是 Kuai 自己写的；别的格式由插件做：
+
+```toml
+[[export]]
+id = "json"
+name = "JSON"
+extension = "json"
+```
+
+`kuai session export <会话> --format <插件名>/json` 时 kuaid 读出整段对话，发 `export.render`：
+
+```json
+{"format": "json",
+ "meta": {"title": "修登录", "program": "Claude Code", "model": "…", "cwd": "/home/me/app", "host": "dev-server", "when": "2026-12-22 10:30"},
+ "items": [{"id": "…", "turn": 1, "kind": "user", "text": "修一下登录"}, …]}
+```
+
+回 `{"text": "…"}`；可以带 `name`（建议的文件名），不带由 kuaid 照标题和扩展名起。`items` 是上层协议的条目（`fr_core::agent::Item`）。时限 60 秒。
+
 ## 用 Rust 写
 
 依赖本仓库的 `fr-plugin`（git 依赖），实现 `fr_plugin::serve::Agent`（没实现的方法默认回「不支持」），`main` 里调 `fr_plugin::serve::serve`。三家官方实现都是这样写的。
