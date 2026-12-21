@@ -362,7 +362,7 @@ fn current_term() -> Result<String> {
 }
 
 /// 照编号、会话名（键）、标题找会话。
-fn pick<'a>(all: &'a [TermInfo], query: &str) -> Result<&'a TermInfo> {
+pub fn pick<'a>(all: &'a [TermInfo], query: &str) -> Result<&'a TermInfo> {
     if let Some(found) = all
         .iter()
         .find(|info| info.term == query || info.key == query)

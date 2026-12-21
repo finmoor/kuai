@@ -19,6 +19,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,6 +47,7 @@ import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.PluginLine
 import io.github.finmoor.kuai.core.PluginList
 import io.github.finmoor.kuai.core.ProgramLine
+import io.github.finmoor.kuai.core.RemoveAsk
 import io.github.finmoor.kuai.front.Tool
 import kotlinx.coroutines.launch
 
@@ -239,14 +242,10 @@ fun PluginsScreen(core: Core, host: String, onBack: () -> Unit) {
         }
     }
     removing?.let { line ->
-        Confirm(
-            stringResource(R.string.plugin_remove_title, line.name),
-            stringResource(R.string.plugin_remove_body),
-            stringResource(R.string.uninstall),
-            onDismiss = { removing = null },
-        ) {
+        val ask = line.remove ?: return@let
+        RemoveDialog(ask, onDismiss = { removing = null }) { data ->
             removing = null
-            run { core.pluginRemove(host, line.name) }
+            run { core.pluginRemove(host, line.name, data) }
         }
     }
     if (adding) {
@@ -310,9 +309,45 @@ private fun PluginCard(line: PluginLine, busy: Boolean, onEnable: () -> Unit, on
         if (line.disable) {
             TextButton(onClick = { onDo("disable") }, enabled = !busy) { Text(stringResource(R.string.disable), color = p.fg) }
         }
-        TextButton(onClick = { onDo("update") }, enabled = !busy) { Text(stringResource(R.string.update_now), color = p.fg) }
-        TextButton(onClick = onRemove, enabled = !busy) { Text(stringResource(R.string.uninstall), color = p.red) }
+        if (line.update) {
+            TextButton(onClick = { onDo("update") }, enabled = !busy) { Text(stringResource(R.string.update_now), color = p.fg) }
+        }
+        if (line.remove != null) {
+            TextButton(onClick = onRemove, enabled = !busy) { Text(stringResource(R.string.uninstall), color = p.red) }
+        }
     }
+}
+
+/** 卸载前的确认：删什么；它存过数据的多一个勾选项（默认不删）。 */
+@Composable
+private fun RemoveDialog(ask: RemoveAsk, onDismiss: () -> Unit, onRemove: (Boolean) -> Unit) {
+    val p = kuai
+    var data by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.raised,
+        title = { Text(ask.title, color = p.fg, fontSize = 18.sp) },
+        text = {
+            Column {
+                Text(ask.body, color = p.mute, fontSize = 15.sp)
+                if (ask.data.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(8.dp)).clickable { data = !data },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = data,
+                            onCheckedChange = { data = it },
+                            colors = CheckboxDefaults.colors(checkedColor = p.accText, uncheckedColor = p.mute, checkmarkColor = p.raised),
+                        )
+                        Text(ask.data, color = p.fg, fontSize = 15.sp)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onRemove(data) }) { Text(stringResource(R.string.uninstall), color = p.red) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), color = p.fg) } },
+    )
 }
 
 /** 「安装插件…」：填主机上的目录或 git 地址。 */

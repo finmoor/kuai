@@ -27,6 +27,9 @@ export interface PluginRow {
   builtin: boolean;
   enable?: { label: string; primary: boolean; confirm: Confirm };
   disable: boolean;
+  update: boolean;
+  /** 卸载前的确认；`data` 是「同时删除它保存的数据」那一项的字，空的不出 */
+  remove?: { title: string; body: string; data: string };
 }
 export interface Choice {
   picked: string;

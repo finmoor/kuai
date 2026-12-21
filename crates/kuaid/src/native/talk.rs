@@ -132,6 +132,13 @@ impl Tracker {
     }
 }
 
+/// 没连着对话的终端（还没有插件做这家程序）现在的一屏：录样本用。
+pub fn plain_screen(shot: Shot) -> Option<Screen> {
+    let mut tracker = Tracker::default();
+    tracker.update(shot);
+    tracker.screen()
+}
+
 /// 「新建对话」启动时选的（空的是没选）。
 #[derive(Debug, Clone, Default)]
 pub struct Picks {
@@ -446,7 +453,11 @@ impl Talk {
         let by_session = self.plugin(Group::Session);
         let by_screen = self.plugin(Group::Screen);
         for (group, plugin) in [(Group::Session, &by_session), (Group::Screen, &by_screen)] {
-            self.handed(group, plugin.as_ref().map_or("", |plugin| &plugin.label));
+            // 同一个插件重起过（心跳断了、开发模式改了文件）也算换了：新的进程不认得这个会话
+            let by = (plugin.as_ref()).map_or(String::new(), |plugin| {
+                format!("{}#{}", plugin.label, plugin.instance)
+            });
+            self.handed(group, &by);
             if let Some(plugin) = plugin {
                 self.open(session, group, plugin);
             }
@@ -469,8 +480,8 @@ impl Talk {
         self.sync();
     }
 
-    /// 这一组换了一家做（改了选择、原来那家停用了）：照插件没了那样换一次接手。画面和操作组是对着
-    /// 会话组认出的对话做的，会话组换了它跟着换。
+    /// 这一组换了一家做（改了选择、原来那家停用了），或那一家的进程换了一个：照插件没了那样换一次
+    /// 接手。画面和操作组是对着会话组认出的对话做的，会话组换了它跟着换。
     fn handed(&self, group: Group, label: &str) {
         let was = self.core().by.insert(group, label.to_string());
         if was.is_none_or(|was| was == label) {

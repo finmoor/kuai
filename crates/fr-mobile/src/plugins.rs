@@ -41,6 +41,19 @@ pub struct PluginLine {
     pub enable: Option<EnableAsk>,
     /// 能「停用」
     pub disable: bool,
+    /// 能「更新」
+    pub update: bool,
+    /// 「卸载」前的确认；内置的没有
+    pub remove: Option<RemoveAsk>,
+}
+
+/// 卸载前的确认框。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct RemoveAsk {
+    pub title: String,
+    pub body: String,
+    /// 「同时删除它保存的数据」那个勾选项上的字；空的不出这一项
+    pub data: String,
 }
 
 /// 启用前的确认框。
@@ -136,6 +149,12 @@ fn plugin_list(view: View) -> PluginList {
                 note: row.note,
                 builtin: row.builtin,
                 disable: row.disable,
+                update: row.update,
+                remove: row.remove.map(|remove| RemoveAsk {
+                    title: remove.title,
+                    body: remove.body,
+                    data: remove.data,
+                }),
             })
             .collect(),
     }
@@ -170,7 +189,11 @@ impl Core {
 }
 
 fn named(name: String, digest: String) -> Value {
-    json!(Named { name, digest })
+    json!(Named {
+        name,
+        digest,
+        ..Named::default()
+    })
 }
 
 #[uniffi::export]
@@ -196,7 +219,7 @@ impl Core {
     pub fn plugin_add(&self, host: String, source: String) -> Result<PluginList, CoreError> {
         let ask = Source {
             source,
-            name: String::new(),
+            ..Source::default()
         };
         self.plugin_change(&host, method::ADD, json!(ask))
     }
@@ -218,14 +241,25 @@ impl Core {
     /// 从原来的地方再取一次。
     pub fn plugin_update(&self, host: String, name: String) -> Result<PluginList, CoreError> {
         let ask = Source {
-            source: String::new(),
             name,
+            ..Source::default()
         };
         self.plugin_change(&host, method::UPDATE, json!(ask))
     }
 
-    pub fn plugin_remove(&self, host: String, name: String) -> Result<PluginList, CoreError> {
-        self.plugin_change(&host, method::REMOVE, named(name, String::new()))
+    /// `data`：它保存的数据一起删。
+    pub fn plugin_remove(
+        &self,
+        host: String,
+        name: String,
+        data: bool,
+    ) -> Result<PluginList, CoreError> {
+        let ask = Named {
+            name,
+            data,
+            ..Named::default()
+        };
+        self.plugin_change(&host, method::REMOVE, json!(ask))
     }
 
     /// 各家程序的版本、登录状态和提供方；`refresh` 时不用主机存着的。

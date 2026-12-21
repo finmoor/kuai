@@ -3,12 +3,12 @@
 //! （[`PluginsPage::pick`]）。
 
 use fr_core::i18n::{tr, tr_key, trc};
-use fr_core::plugins::{Confirm, Named, Pick, PluginRow, Source, View, method};
-use fr_core::tf;
+use fr_core::plugins::{Confirm, Named, Pick, PluginRow, Remove, Source, View, method};
 use fr_ui::app_state::AppState;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{
@@ -145,6 +145,7 @@ impl PluginsPage {
         json!(Named {
             name: name.to_string(),
             digest: digest.to_string(),
+            ..Named::default()
         })
     }
 
@@ -254,7 +255,7 @@ impl PluginsPage {
                     window.close_dialog(cx);
                     let ask = json!(Source {
                         source,
-                        name: String::new(),
+                        ..Source::default()
                     });
                     page.update(cx, |page, cx| page.run(method::ADD, ask, window, cx))
                         .ok();
@@ -293,21 +294,65 @@ impl PluginsPage {
         });
     }
 
-    fn remove_dialog(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// 卸载前的确认：删什么；它存过数据的多一个勾选项（默认不删）。回车不算。
+    fn remove_dialog(
+        &mut self,
+        name: String,
+        confirm: Remove,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let page = cx.entity().downgrade();
-        ui::confirm_in(
-            tf!("卸载插件「{name}」？", name = name.as_str()),
-            tr("它修改过的程序配置和它保存的数据不会删除。").to_string(),
-            tr("卸载"),
-            true,
-            window,
-            cx,
-            move |window, cx| {
-                let ask = Self::named(&name, "");
-                page.update(cx, |page, cx| page.run(method::REMOVE, ask, window, cx))
-                    .ok();
-            },
-        );
+        let data = std::rc::Rc::new(std::cell::Cell::new(false));
+        window.open_dialog(cx, move |dialog, _, _| {
+            let data_box = (!confirm.data.is_empty()).then(|| {
+                let data = data.clone();
+                Checkbox::new("plugin-remove-data")
+                    .label(confirm.data.clone())
+                    .checked(data.get())
+                    .on_click(move |checked: &bool, window, _| {
+                        data.set(*checked);
+                        window.refresh();
+                    })
+            });
+            let (page, name, data) = (page.clone(), name.clone(), data.clone());
+            dialog
+                .title(confirm.title.clone())
+                .w(px(460.))
+                .on_ok(|_, _, _| false)
+                .child(
+                    v_flex()
+                        .gap_3()
+                        .text_sm()
+                        .child(div().whitespace_normal().child(confirm.body.clone()))
+                        .children(data_box),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("cancel")
+                                .label(tr("取消"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("ok")
+                                .with_variant(ButtonVariant::Danger)
+                                .label(tr("卸载"))
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let ask = json!(Named {
+                                        name: name.clone(),
+                                        data: data.get(),
+                                        ..Named::default()
+                                    });
+                                    page.update(cx, |page, cx| {
+                                        page.run(method::REMOVE, ask, window, cx)
+                                    })
+                                    .ok();
+                                }),
+                        ),
+                )
+        });
     }
 
     fn render_row(&self, index: usize, row: &PluginRow, cx: &mut Context<Self>) -> Div {
@@ -405,33 +450,35 @@ impl PluginsPage {
                     })),
             );
         }
-        if !row.builtin {
-            let (update, remove) = (row.name.clone(), row.name.clone());
-            actions = actions
-                .child(
-                    Button::new(("plugin-update", index))
-                        .small()
-                        .ghost()
-                        .label(tr("更新"))
-                        .disabled(busy)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let ask = json!(Source {
-                                source: String::new(),
-                                name: update.clone(),
-                            });
-                            this.run(method::UPDATE, ask, window, cx)
-                        })),
-                )
-                .child(
-                    Button::new(("plugin-remove", index))
-                        .small()
-                        .ghost()
-                        .label(tr("卸载"))
-                        .disabled(busy)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.remove_dialog(remove.clone(), window, cx)
-                        })),
-                );
+        if row.update {
+            let update = row.name.clone();
+            actions = actions.child(
+                Button::new(("plugin-update", index))
+                    .small()
+                    .ghost()
+                    .label(tr("更新"))
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let ask = json!(Source {
+                            name: update.clone(),
+                            ..Source::default()
+                        });
+                        this.run(method::UPDATE, ask, window, cx)
+                    })),
+            );
+        }
+        if let Some(confirm) = &row.remove {
+            let (remove, confirm) = (row.name.clone(), confirm.clone());
+            actions = actions.child(
+                Button::new(("plugin-remove", index))
+                    .small()
+                    .ghost()
+                    .label(tr("卸载"))
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.remove_dialog(remove.clone(), confirm.clone(), window, cx)
+                    })),
+            );
         }
         cells(
             border,

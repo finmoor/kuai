@@ -4,7 +4,8 @@
 //!
 //! - 编进来的官方几家（[`BUILTIN`]）：kuaid 用自己这个文件另起进程（`kuaid agent-impl <名字>`），不用确认。
 //! - 另装的（`~/.kuai/plugins/<名字>/`，见 [`super::installed`]）：照清单里的 `run` 起，确认过、启用着的
-//!   才起。
+//!   才起。开发模式的直接运行登记的那个目录，文件变了下次用到时重起，收发的消息记下来
+//!   （[`super::trace`]）。
 //!
 //! 同一家程序的一个组有几个能做时怎么选见 [`Plugins::pick`]。
 
@@ -28,6 +29,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::installed::{Installed, Picked};
+use super::trace::{Seen, Sent, Trace};
 
 /// 编进来的一家：清单，和它怎么服务。
 struct Builtin {
@@ -179,8 +181,8 @@ enum Origin {
         #[cfg_attr(not(test), allow(dead_code))]
         agent: fn() -> Arc<dyn Agent>,
     },
-    /// 另装的：装在哪个目录
-    Installed { dir: PathBuf },
+    /// 另装的：装在哪个目录；`dev` 是开发模式（直接运行那个目录）
+    Installed { dir: PathBuf, dev: bool },
 }
 
 struct Known {
@@ -264,7 +266,10 @@ impl Plugins {
             }
             known.push(Arc::new(Known {
                 manifest: Arc::new(own_program(manifest)),
-                origin: Origin::Installed { dir: found.dir },
+                origin: Origin::Installed {
+                    dir: found.dir,
+                    dev: found.dev,
+                },
                 usable: found.state == api::State::Enabled,
             }));
         }
@@ -364,24 +369,46 @@ impl Plugins {
 
     /// 起着的那个插件；没起、没了就起一个。
     pub fn get(&self, name: &str) -> Result<Arc<Running>, RpcError> {
-        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(found) = running.get(name).filter(|found| found.alive()) {
-            found.touch();
-            return Ok(found.clone());
+        let lock = || self.running.lock().unwrap_or_else(|e| e.into_inner());
+        let found = lock().get(name).filter(|found| found.alive()).cloned();
+        match found {
+            // 开发模式的：目录变了，照新的代码重起
+            Some(found) if found.outdated(&self.store, name) => {
+                crate::daemon::log(&format!("插件 {name} 的文件变了，重新起它"));
+                lock().remove(name);
+                found.stop();
+                self.refresh();
+            }
+            Some(found) => {
+                found.touch();
+                return Ok(found);
+            }
+            None => {}
         }
         let known = (self.known().into_iter())
             .find(|known| known.usable && known.manifest.name == name)
             .ok_or_else(|| RpcError::other(format!("没有这个 agent 实现：{name}")))?;
-        // 另装的：还是确认过的那一份才起
-        if let Origin::Installed { .. } = known.origin
-            && let Err(err) = self.store.usable(name)
-        {
-            drop(running);
-            self.refresh();
-            return Err(RpcError::other(err));
+        let mut start = Start {
+            data: self.store.data_dir(name),
+            ..Start::default()
+        };
+        if let Origin::Installed { dev, .. } = known.origin {
+            // 还是确认过的那一份才起
+            if let Err(err) = self.store.usable(name) {
+                self.refresh();
+                return Err(RpcError::other(err));
+            }
+            // 头一次要问登录 shell，可能等十几秒：不在持着锁的时候问
+            start.path = search_path();
+            start.stamp = (dev.then(|| self.store.dev_stamp(name)).flatten()).unwrap_or_default();
+            start.trace = dev;
         }
-        let data = self.store.data_dir(name);
-        let started = Running::start(&known, data)?;
+        let mut running = lock();
+        // 等的时候别人已经把它起来了
+        if let Some(found) = running.get(name).filter(|found| found.alive()) {
+            return Ok(found.clone());
+        }
+        let started = Running::start(&known, start)?;
         running.insert(name.to_string(), started.clone());
         Ok(started)
     }
@@ -430,6 +457,8 @@ impl Plugins {
                     true => tr("与随 Kuai 提供的插件同名").to_string(),
                     false => found.note.clone(),
                 },
+                dev: found.dev,
+                data: self.store.data_size(&found.name),
                 source: found.source.clone(),
                 dir: crate::dirs::shown(&found.dir.to_string_lossy()),
                 digest: found.digest.clone(),
@@ -485,11 +514,15 @@ impl Plugins {
         api::Plugins { plugins, programs }
     }
 
-    /// `plugin.add`：装一个（目录或 git 地址）。装上是未确认的。
-    pub fn add(&self, source: &str) -> Result<String, String> {
-        let name = self.store.add(source)?;
+    /// `plugin.add`：装一个（目录或 git 地址）。装上是未确认的。`dev`：开发模式，不拷进来，直接运行那个
+    /// 目录里的代码，不用确认。
+    pub fn add(&self, source: &str, dev: bool) -> Result<String, String> {
+        let name = match dev {
+            true => self.store.add_dev(source),
+            false => self.store.add(source),
+        }?;
         if self.builtin.iter().any(|one| one.manifest.name == name) {
-            let _ = self.store.remove(&name);
+            let _ = self.store.remove(&name, false);
             return Err(tf!(
                 "插件「{name}」与随 Kuai 提供的插件同名，无法安装",
                 name = name.as_str()
@@ -505,8 +538,14 @@ impl Plugins {
         done
     }
 
-    pub fn remove(&self, name: &str) -> Result<(), String> {
-        let done = self.store.remove(name);
+    /// `data`：它保存的数据一起删。
+    pub fn remove(&self, name: &str, data: bool) -> Result<(), String> {
+        // 先停下它：Windows 上运行着的删不掉，数据目录里它开着的文件也是
+        let stopped = (self.running.lock().unwrap_or_else(|e| e.into_inner())).remove(name);
+        if let Some(stopped) = stopped {
+            stopped.stop();
+        }
+        let done = self.store.remove(name, data);
         self.refresh();
         done
     }
@@ -614,10 +653,59 @@ impl Lane {
     }
 }
 
+/// 另装的插件照登录 shell 的 PATH 找解释器（`node`、`python`）：开机时起的常驻进程自己的 PATH 里多半
+/// 没有 nvm 这类装的。
+fn search_path() -> Option<String> {
+    // 单元测试里不问登录 shell
+    if cfg!(test) {
+        return None;
+    }
+    let env = crate::launch_env::Env::for_command("");
+    env.get("PATH").map(str::to_string)
+}
+
+/// 命令 `name` 在 `path` 的哪个目录里。Windows 上没写扩展名的试几个。
+fn find_in(path: &str, name: &str) -> Option<PathBuf> {
+    if name.contains(['/', '\\']) {
+        return None;
+    }
+    let tails: &[&str] = match cfg!(windows) && std::path::Path::new(name).extension().is_none() {
+        true => &[".exe", ".cmd", ".bat", ".com"],
+        false => &[""],
+    };
+    std::env::split_paths(path)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .flat_map(|dir| {
+            tails
+                .iter()
+                .map(move |tail| dir.join(format!("{name}{tail}")))
+        })
+        .find(|file| file.is_file())
+}
+
+/// 怎么起一个插件。
+#[derive(Default)]
+struct Start {
+    /// 给它放数据的目录
+    data: Option<PathBuf>,
+    /// 照哪个 PATH 找解释器、给它什么 PATH；None 是常驻进程自己的
+    path: Option<String>,
+    /// 开发模式的：起它时目录的样子
+    stamp: String,
+    /// 收发的消息记下来
+    trace: bool,
+}
+
 /// 一个起着的插件。
 pub struct Running {
     /// `名字@版本`
     pub label: String,
+    /// 这个进程里第几个起来的插件进程：同一个插件重起以后是另一个数
+    pub instance: u64,
+    /// 开发模式的：起它时目录的样子（[`Installed::dev_stamp`]）；别的是空的
+    stamp: String,
+    /// 上次看目录变没变是什么时候
+    checked: Mutex<Instant>,
     peer: Arc<Peer>,
     child: Mutex<Option<std::process::Child>>,
     watch: Lane,
@@ -630,15 +718,23 @@ pub struct Running {
 }
 
 impl Running {
-    fn start(known: &Known, data: Option<PathBuf>) -> Result<Arc<Running>, RpcError> {
+    fn start(known: &Known, start: Start) -> Result<Arc<Running>, RpcError> {
         let name = known.manifest.name.clone();
         let pongs = Arc::new(AtomicU64::new(0));
         let dirty: Arc<Mutex<HashSet<String>>> = Arc::default();
+        let stamp = start.stamp.clone();
         let (peer, child) = match &known.origin {
             Origin::Builtin { agent } => spawn_builtin(*agent, &name, pongs.clone(), dirty.clone()),
-            Origin::Installed { dir } => {
-                let command = external(&known.manifest, dir, data)?;
-                spawn_process(command, &name, pongs.clone(), dirty.clone())
+            Origin::Installed { dir, dev } => {
+                if *dev {
+                    crate::daemon::log(&format!(
+                        "插件 {name} 是开发模式：直接运行 {} 里未经确认的代码",
+                        dir.display()
+                    ));
+                }
+                let trace = (start.data.as_deref().filter(|_| start.trace)).map(Trace::open);
+                let command = external(&known.manifest, dir, &start)?;
+                spawn_process(command, &name, pongs.clone(), dirty.clone(), trace)
             }
         }?;
         let init = Initialize {
@@ -679,8 +775,12 @@ impl Running {
         };
         let Lanes { watch, .. } = lanes;
         crate::daemon::log(&format!("agent 实现 {} 起来了", known.manifest.label()));
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         Ok(Arc::new(Running {
             label: known.manifest.label(),
+            instance: NEXT.fetch_add(1, Ordering::Relaxed),
+            stamp,
+            checked: Mutex::new(Instant::now()),
             peer,
             child: Mutex::new(child),
             watch: Lane::new(watch),
@@ -717,6 +817,19 @@ impl Running {
 
     pub fn alive(&self) -> bool {
         !self.dead.load(Ordering::SeqCst) && !self.peer.is_closed()
+    }
+
+    /// 开发模式的：起它以后目录变了没有。最多一秒看一次。
+    fn outdated(&self, store: &Installed, name: &str) -> bool {
+        if self.stamp.is_empty() {
+            return false;
+        }
+        let mut checked = self.checked.lock().unwrap_or_else(|e| e.into_inner());
+        if checked.elapsed() < Duration::from_secs(1) {
+            return false;
+        }
+        *checked = Instant::now();
+        store.dev_stamp(name).as_deref() != Some(self.stamp.as_str())
     }
 
     /// 插件说过这个会话的记录变了没有（问过就清掉）。
@@ -822,23 +935,29 @@ fn read_from(
 }
 
 /// 另装的插件怎么起：照清单的 `run`，在它自己的目录里。第一个词是目录里的文件就用它，不是的照
-/// PATH 找（`node`、`python`）。告诉它自己装在哪、数据放哪（`KUAI_PLUGIN_DIR`、`KUAI_PLUGIN_DATA`）。
+/// PATH 找（`node`、`python`；`start.path` 是登录 shell 里的）。告诉它自己装在哪、数据放哪
+/// （`KUAI_PLUGIN_DIR`、`KUAI_PLUGIN_DATA`）。
 fn external(
     manifest: &Manifest,
     dir: &std::path::Path,
-    data: Option<PathBuf>,
+    start: &Start,
 ) -> Result<std::process::Command, RpcError> {
     let (first, rest) = (manifest.run.split_first())
         .ok_or_else(|| RpcError::other(format!("{} 的清单没写怎么运行", manifest.name)))?;
     let inside = dir.join(first);
-    let mut command = match inside.is_file() {
-        true => std::process::Command::new(inside),
-        false => std::process::Command::new(first),
+    let found = (start.path.as_deref()).and_then(|path| find_in(path, first));
+    let mut command = match (inside.is_file(), found) {
+        (true, _) => std::process::Command::new(inside),
+        (false, Some(found)) => std::process::Command::new(found),
+        (false, None) => std::process::Command::new(first),
     };
     command.args(rest).current_dir(dir);
     command.env("KUAI_PLUGIN_DIR", dir);
-    if let Some(data) = data {
-        let _ = std::fs::create_dir_all(&data);
+    if let Some(path) = &start.path {
+        command.env("PATH", path);
+    }
+    if let Some(data) = &start.data {
+        let _ = std::fs::create_dir_all(data);
         command.env("KUAI_PLUGIN_DATA", data);
     }
     let mut env = Vec::new();
@@ -858,15 +977,16 @@ fn spawn_builtin(
     let exe = crate::exe().map_err(|err| RpcError::other(format!("找不到 kuaid 自己：{err}")))?;
     let mut command = std::process::Command::new(exe);
     command.args(["agent-impl", name]);
-    spawn_process(command, name, pongs, dirty)
+    spawn_process(command, name, pongs, dirty, None)
 }
 
-/// 起插件进程：标准输入输出接成管子，标准错误输出进日志。
+/// 起插件进程：标准输入输出接成管子，标准错误输出进日志。`trace`：收发的每一行另记一份。
 fn spawn_process(
     mut command: std::process::Command,
     name: &str,
     pongs: Arc<AtomicU64>,
     dirty: Arc<Mutex<HashSet<String>>>,
+    trace: Option<Trace>,
 ) -> Result<(Arc<Peer>, Option<std::process::Child>), RpcError> {
     use std::process::Stdio;
     command
@@ -888,19 +1008,27 @@ fn spawn_process(
         let _ = child.kill();
         return Err(RpcError::other(format!("起不了 {name}")));
     };
-    let peer = Peer::new(stdin);
-    read_from(
-        peer.clone(),
-        name.to_string(),
-        BufReader::new(stdout),
-        pongs,
-        dirty,
-    );
-    let label = name.to_string();
+    let (label, stdout) = (name.to_string(), BufReader::new(stdout));
+    let peer = match &trace {
+        Some(trace) => {
+            let peer = Peer::new(Sent::new(stdin, trace.clone()));
+            let seen = Seen::new(stdout, trace.clone());
+            read_from(peer.clone(), label.clone(), seen, pongs, dirty);
+            peer
+        }
+        None => {
+            let peer = Peer::new(stdin);
+            read_from(peer.clone(), label.clone(), stdout, pongs, dirty);
+            peer
+        }
+    };
     let _ = std::thread::Builder::new()
         .name(format!("plugin-{name}-err"))
         .spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if let Some(trace) = &trace {
+                    trace.line('!', line.as_bytes());
+                }
                 crate::daemon::log(&format!("[{label}] {line}"));
             }
         });
@@ -1029,7 +1157,7 @@ features = [{ id = "links" }]
 
         // 装上是未确认的：不参加选择，也指定不了
         assert_eq!(
-            plugins.add(&source.to_string_lossy()).unwrap(),
+            plugins.add(&source.to_string_lossy(), false).unwrap(),
             "claude-alt"
         );
         let listed = plugins.list();
@@ -1114,10 +1242,10 @@ features = [{ id = "links" }]
             ALT.replace("claude-alt", "claude-official"),
         )
         .unwrap();
-        assert!(plugins.add(&same.to_string_lossy()).is_err());
+        assert!(plugins.add(&same.to_string_lossy(), false).is_err());
         assert!(!root.join("home/plugins/claude-official").exists());
 
-        plugins.remove("claude-alt").unwrap();
+        plugins.remove("claude-alt", false).unwrap();
         assert!(plugins.list().plugins.iter().all(|one| one.builtin));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1150,7 +1278,7 @@ features = [{ id = "launch" }, { id = "records" }]
         std::fs::write(source.join("plugin.toml"), text).unwrap();
         let plugins = Plugins::default();
         plugins.load(root.join("home"));
-        plugins.add(&source.to_string_lossy()).unwrap();
+        plugins.add(&source.to_string_lossy(), false).unwrap();
         // 没启用：不报
         let before = plugins.hosted();
         assert!(before.extra.is_empty());

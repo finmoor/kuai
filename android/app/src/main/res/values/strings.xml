@@ -409,6 +409,4 @@
     <string name="plugin_install_title">Install plugin</string>
     <string name="plugin_source_hint">A directory on this host, or a git URL</string>
     <string name="plugin_install_note">It is installed as “Not confirmed” and does not run until you enable it.</string>
-    <string name="plugin_remove_title">Uninstall plugin “%1$s”?</string>
-    <string name="plugin_remove_body">Program configuration it changed and data it saved are not removed.</string>
 </resources>
