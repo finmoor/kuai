@@ -1246,3 +1246,46 @@ fn 新建对话开的终端_认出来以前报正在启动_没起来就结束() 
     assert!(native.watch(1, 8, "t9", &out).is_err());
     native.unexpect("t9");
 }
+
+#[test]
+fn 钩子报的开始和做完_并进合成的状态() {
+    use fr_core::protocol::HookEvent;
+    let mut stage = Stage::new("hook");
+    stage.register(FIRST);
+    let idle = [
+        "",
+        RULE,
+        "❯ ",
+        RULE,
+        "  ⏵⏵ auto mode on (shift+tab to cycle)",
+    ];
+    stage.draw(&idle);
+    assert_eq!(stage.step().info.status, Status::Idle);
+
+    // 钩子报了开始，画面上还没转起来：已经算在干活
+    stage.session.hook("claude", HookEvent::Work);
+    assert_eq!(stage.step().info.status, Status::Running);
+
+    // 画面转起来了，记录里这一轮没写完
+    stage.record(
+        FIRST,
+        json!({"type": "user", "uuid": "u1", "parentUuid": null,
+        "message": {"role": "user", "content": "跑一下测试"}}),
+    );
+    stage.draw(&[
+        "❯ 跑一下测试",
+        "",
+        "✻ Running… (3s · ↓ 120 tokens)",
+        "",
+        RULE,
+        "❯ ",
+        RULE,
+        "  ⏵⏵ auto mode on · esc to interrupt",
+    ]);
+    assert_eq!(stage.step().info.status, Status::Running);
+
+    // 钩子报了做完、画面刚不转：不等那一下的空档（没有钩子时要等，怕是两次工具调用之间）
+    stage.session.hook("claude", HookEvent::Stop);
+    stage.draw(&idle);
+    assert_eq!(stage.step().info.status, Status::Idle);
+}

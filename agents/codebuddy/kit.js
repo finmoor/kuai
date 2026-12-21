@@ -4,6 +4,7 @@
 "use strict";
 
 const fs = require("node:fs");
+const path = require("node:path");
 const readline = require("node:readline");
 
 const UNSUPPORTED = -32001;
@@ -19,12 +20,49 @@ function send(message) {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 }
 
+/** 各个会话盯着的记录文件：`at.session` → {file, at, watcher} */
+const watching = new Map();
+
+/**
+ * 盯这个会话的记录文件：变了告诉 kuaid（`records.dirty`），它马上来读，不用勤着问。读记录时每次调；
+ * 盯上了返回 true，放进回答的 `watched`。
+ */
+function watch(at, file) {
+  const old = watching.get(at.session);
+  if (old?.file === file) {
+    old.at = at;
+    return true;
+  }
+  unwatch(at.session);
+  try {
+    const entry = { file, at };
+    const name = path.basename(file);
+    // 装在目录上：文件被换掉也收得到；旁边别的会话的文件变了不算
+    entry.watcher = fs.watch(path.dirname(file), (_event, changed) => {
+      if (changed === null || String(changed).startsWith(name)) send({ method: "records.dirty", params: { at: entry.at } });
+    });
+    entry.watcher.on("error", () => unwatch(at.session));
+    watching.set(at.session, entry);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function unwatch(session) {
+  watching.get(session)?.watcher?.close();
+  watching.delete(session);
+}
+
 /**
  * 在标准输入输出上应答。`requests`：方法名 → 回答（抛出带 code 的错误就回错误）；`notifications`：kuaid 发的
  * 通知。`ping` 自己回。
  */
 function serve(requests, notifications = {}) {
-  readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const input = readline.createInterface({ input: process.stdin });
+  // kuaid 关了输入就退出（盯着文件时进程不会自己结束）
+  input.on("close", () => process.exit(0));
+  input.on("line", (line) => {
     let message;
     try {
       message = JSON.parse(line);
@@ -200,4 +238,4 @@ function samePath(a, b) {
   return process.platform === "win32" ? clean(a).toLowerCase() === clean(b).toLowerCase() : clean(a) === clean(b);
 }
 
-module.exports = { BAD_PARAMS, Book, METHOD_NOT_FOUND, UNSUPPORTED, emptyAnswer, fail, flag, jsonLines, samePath, send, serve, slice };
+module.exports = { BAD_PARAMS, Book, METHOD_NOT_FOUND, UNSUPPORTED, emptyAnswer, fail, flag, jsonLines, samePath, send, serve, slice, unwatch, watch };

@@ -12,5 +12,7 @@ repository.workspace = true
 fr-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# 盯记录文件的变化（watch.rs）：同 fr-core 用的那个
+notify = "8"
 # 读清单文件 plugin.toml
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }

@@ -535,6 +535,9 @@ pub struct Records {
     /// 最后那一轮还没写完整
     #[serde(default)]
     pub open_turn: bool,
+    /// 插件盯着这份记录，变了会发 `records.dirty`：kuaid 不用勤着来问
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watched: bool,
     /// `unknown` 时：从哪一条起不认得
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub from: String,

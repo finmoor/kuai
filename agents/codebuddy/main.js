@@ -8,7 +8,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { BAD_PARAMS, Book, UNSUPPORTED, emptyAnswer, fail, serve } = require("./kit.js");
+const { BAD_PARAMS, Book, UNSUPPORTED, emptyAnswer, fail, serve, unwatch, watch } = require("./kit.js");
 const { digest, title } = require("./records.js");
 const sessions = require("./sessions.js");
 const { view } = require("./view.js");
@@ -161,7 +161,9 @@ const requests = {
       if (run) run.file = file;
     }
     if (!file) return emptyAnswer(BOOT);
-    return book(file).answer(BOOT, ask);
+    const answer = book(file).answer(BOOT, ask);
+    // 运行中的：盯着记录文件，变了告诉 kuaid
+    return ask.at && watch(ask.at, file) ? { ...answer, watched: true } : answer;
   },
 
   // 一个目录下的对话，最近的在前。没说过话的（空文件、只运行过命令）不列
@@ -217,6 +219,7 @@ const requests = {
 const notifications = {
   "session.close"(params) {
     runs.delete(params.at.session);
+    unwatch(params.at.session);
   },
 };
 

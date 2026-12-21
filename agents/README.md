@@ -161,6 +161,7 @@ args = { model = "--model", effort = "--thinking" }
 - `user`（附的图）、`tool`（结果里的图：读了一张图片、截的屏）可带 `images`：`[{"id", "mime", "name"}]`，各端要看时用 `records.image` 照 `id` 取。
 - 起子任务的调用（`class` 是 `agent`）可带 `sub`：`{"total": 一共几步, "steps": [最近的若干步]}`，每步是一条只带画一行要的条目（不带参数、对比和输出）；子任务最后答的放 `output`。
 - 一条改了（调用有了结果）就把 `rev` 加一再给一次；`status` 是 `running`、`done`、`failed`、`declined`、`stopped`。
+- 回答里带 `"watched": true`：插件自己盯着这份记录，变了会发通知 `records.dirty`（`{"at": …}`，照 `records.read` 问来的那个 `at`），kuaid 马上来读，平时就问得慢（干活时 3 秒、闲着 30 秒一次）。没带的照旧 1 秒、3 秒问一次。
 - `gen` 是这份记录的代次：记录被重写、回到前面另起一支时换一个，kuaid 看到对不上会重新 `open`。
 
 `view`：一屏字 → 现在是哪种界面。`screen.lines[].text` 是各行的字，`faint` 是行尾几个字是淡色的。回：
