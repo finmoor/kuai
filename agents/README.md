@@ -247,7 +247,7 @@ hint = "在后台的「接口」页生成"
 
 ## 发生的事
 
-会话等人回答、一轮做完、定时任务跑完或没跑成时，kuaid 记一件事。种类：`ask`、`done`、`task_done`、`task_failed`。
+会话等人回答、一轮做完、定时任务跑完或运行不了时，kuaid 记一件事。种类：`ask`、`done`、`task_done`、`task_failed`，和插件自己报的 `plugin`（见「插件问 kuaid」）。
 
 ```json
 {"seq": 12, "kind": "ask", "at": 1797870190856, "host": "dev-server",
@@ -329,6 +329,17 @@ required = true
 ```
 
 `summary` 是一句原因，记进那次运行。kuaid 照「上次运行尚未结束时」的规矩起一次；同一个任务 5 秒以内再叫的不理。连着叫的（一直在改的文件）由插件自己攒一攒再报。任务自己会改被盯的目录时，「上次运行尚未结束时」要选跳过，不然会自己叫自己。
+
+## 插件问 kuaid
+
+插件也能发请求给 kuaid（带 `id`，方法以 `host.` 开头），一秒内有回答：
+
+| 方法 | 参数 | 回答 |
+|---|---|---|
+| `host.sessions` | 无 | `{"sessions": [{"id": "t12", "name": "修登录", "cwd": "…", "program": "claude", "status": "running"}]}`；不是 AI 程序的 `program` 是空的、`status` 是 `null` |
+| `host.notice` | `title`、`text` | `{}`。记一件「插件的消息」（种类 `plugin`），经用户配的通知渠道发出去；同一个插件两秒内再报的回 `-32006` |
+
+另有两个通知（不带 `id`）：`host.log {"level", "text"}` 写进 kuaid 的日志，`trigger.fired` 见「触发器」。
 
 ## 命令
 

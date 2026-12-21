@@ -30,6 +30,18 @@ impl Host {
         self.0.notify("records.dirty", json!({ "at": at }));
     }
 
+    /// 这台主机上现在的会话：`[{id, name, program, cwd, status}]`（`host.sessions`）。
+    pub fn sessions(&self) -> Reply<Value> {
+        self.0
+            .call("host.sessions", json!({}), Duration::from_secs(10))
+    }
+
+    /// 报一件事（`host.notice`）：经用户配的通知渠道发出去（要那个去处勾了「插件的消息」）。
+    pub fn notice(&self, title: &str, text: &str) -> Reply<Value> {
+        let params = json!({ "title": title, "text": text });
+        self.0.call("host.notice", params, Duration::from_secs(10))
+    }
+
     /// 告诉 kuaid 这个触发器该运行了（[`TriggerFired`]）。
     pub fn trigger_fired(&self, key: &str, summary: &str) {
         self.0

@@ -31,10 +31,18 @@ pub enum Kind {
     TaskDone,
     /// 定时任务运行不了（工作树建不了、终端开不了）；照设定跳过的不算
     TaskFailed,
+    /// 插件自己报的（`host.notice`）
+    Plugin,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Ask, Kind::Done, Kind::TaskDone, Kind::TaskFailed];
+    pub const ALL: [Kind; 5] = [
+        Kind::Ask,
+        Kind::Done,
+        Kind::TaskDone,
+        Kind::TaskFailed,
+        Kind::Plugin,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -42,6 +50,7 @@ impl Kind {
             Kind::Done => "done",
             Kind::TaskDone => "task_done",
             Kind::TaskFailed => "task_failed",
+            Kind::Plugin => "plugin",
         }
     }
 
@@ -55,6 +64,7 @@ impl Kind {
             Kind::Done => tr("会话有新回复"),
             Kind::TaskDone => tr("定时任务完成"),
             Kind::TaskFailed => tr("定时任务未能运行"),
+            Kind::Plugin => tr("插件的消息"),
         }
     }
 }
