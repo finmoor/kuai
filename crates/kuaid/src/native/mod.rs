@@ -32,8 +32,8 @@ use fr_plugin::proto::{
 };
 
 pub use installed::{digest, read_manifest};
-pub use plugins::serve;
 use plugins::{BEAT, Plugins};
+pub use plugins::{hosted_item, serve, set_machine};
 pub use talk::Picks;
 use talk::Talk;
 

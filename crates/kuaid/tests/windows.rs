@@ -3737,6 +3737,31 @@ fn 插件带来的程序_握手时报给客户端_按它的编号找得到插件
     wait_until("插件起来了", || {
         home.log().contains("pix-agent@0.1.0 起来了")
     });
+
+    // 连着的时候插件变了：随会话列表推来，不用重连
+    let feed = client.send("events.subscribe", json!({ "topics": ["sessions"] }), &[]);
+    let hosted = |result: &Value| -> Option<Value> {
+        ["snapshot", "changes"].iter().find_map(|part| {
+            (result[part].as_array()?.iter())
+                .find(|item| item["kind"] == "programs")
+                .map(|item| item["data"].clone())
+        })
+    };
+    let (first, _) = client.take("会话列表的快照", |r| r.id == feed && r.chunk);
+    let now = hosted(&first.result.unwrap()).expect("快照里带着");
+    assert_eq!(now["machine"], hello.machine.as_str());
+    assert_eq!(now["extra"][0]["id"], "pix-agent/pix");
+    ok(&home, &exe, &["plugin", "disable", "pix-agent"]);
+    let (pushed, _) = client.take("停用以后推来的", |r| {
+        r.id == feed
+            && r.chunk
+            && r.result
+                .as_ref()
+                .is_some_and(|result| hosted(result).is_some())
+    });
+    let now = hosted(&pushed.result.unwrap()).unwrap();
+    assert!(now.get("extra").is_none(), "{now}");
+    assert!(!now["chats"].to_string().contains("pix"), "{now}");
 }
 
 #[test]

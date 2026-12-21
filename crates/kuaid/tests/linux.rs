@@ -1592,6 +1592,31 @@ fn 插件带来的程序_握手时报给客户端_按它的编号找得到插件
     wait_until("插件起来了", || {
         home.log().contains("pix-agent@0.1.0 起来了")
     });
+
+    // 连着的时候插件变了：随会话列表推来，不用重连
+    let feed = client.send("events.subscribe", json!({ "topics": ["sessions"] }), &[]);
+    let hosted = |result: &Value| -> Option<Value> {
+        ["snapshot", "changes"].iter().find_map(|part| {
+            (result[part].as_array()?.iter())
+                .find(|item| item["kind"] == "programs")
+                .map(|item| item["data"].clone())
+        })
+    };
+    let (first, _) = client.take("会话列表的快照", |r| r.id == feed && r.chunk);
+    let now = hosted(&first.result.unwrap()).expect("快照里带着");
+    assert_eq!(now["machine"], hello.machine.as_str());
+    assert_eq!(now["extra"][0]["id"], "pix-agent/pix");
+    ok(&home, &exe, &["plugin", "disable", "pix-agent"]);
+    let (pushed, _) = client.take("停用以后推来的", |r| {
+        r.id == feed
+            && r.chunk
+            && r.result
+                .as_ref()
+                .is_some_and(|result| hosted(result).is_some())
+    });
+    let now = hosted(&pushed.result.unwrap()).unwrap();
+    assert!(now.get("extra").is_none(), "{now}");
+    assert!(!now["chats"].to_string().contains("pix"), "{now}");
 }
 
 #[test]
@@ -1667,12 +1692,12 @@ fn 另装的插件_确认后由它做_文件变了不再运行() {
     // 目录里的文件变了：不再运行，要重新确认；指定着它的组没人做
     let installed = home.dir.join(".kuai/plugins/claude-alt");
     std::fs::write(installed.join("notes.txt"), "changed").unwrap();
-    let id = client.send("conversations.list", ask.clone(), &[]);
-    let (response, _) = client.reply(id, "文件变了以后的回答");
-    assert!(response.error.is_some(), "{response:?}");
     let list = listed();
     assert_eq!(state(&list), "changed");
     assert_eq!(by(&list, "session"), "");
+    let id = client.send("conversations.list", ask.clone(), &[]);
+    let (response, _) = client.reply(id, "文件变了以后的回答");
+    assert!(response.error.is_some(), "{response:?}");
     run(&["plugin", "enable", "claude-alt", "--yes"]);
     assert_eq!(by(&listed(), "session"), "claude-alt");
     client.call("conversations.list", ask.clone());

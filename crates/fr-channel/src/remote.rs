@@ -2649,7 +2649,10 @@ impl Inner {
                 Some(Pending::TermList(tx, items)) => {
                     let list = event(&mut response)
                         .and_then(|e| items.apply(e))
-                        .and_then(|()| sessions(items));
+                        .and_then(|()| {
+                            items.note_programs();
+                            sessions(items)
+                        });
                     broken = list.is_err();
                     let _ = tx.unbounded_send(list);
                 }

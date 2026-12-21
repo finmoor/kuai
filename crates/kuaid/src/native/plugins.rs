@@ -123,6 +123,31 @@ pub fn limit(method: &str, params: &Value) -> Duration {
     })
 }
 
+/// 这台主机上另有的（[`Plugins::hosted`]），照装着的插件最近一次算的：随会话列表推给各端。
+static HOSTED: Mutex<Option<fr_core::program::Hosted>> = Mutex::new(None);
+/// 这台主机的标识：各端按它记是哪台主机报的
+static MACHINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub fn set_machine(machine: &str) {
+    let _ = MACHINE.set(machine.to_string());
+}
+
+/// 会话列表里顺带推的一项：主机上另有的 AI 程序、哪些程序能开成对话。插件变了它跟着变，连着的各端
+/// 不用重连就知道。没读过插件的（单元测试）没有。
+pub fn hosted_item() -> Option<crate::events::Item> {
+    let hosted = HOSTED.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    let hosted = fr_core::program::Hosted {
+        machine: MACHINE.get().cloned().unwrap_or_default(),
+        ..hosted
+    };
+    Some(crate::events::Item {
+        kind: "programs",
+        id: "host".into(),
+        mark: None,
+        data: serde_json::to_value(hosted).unwrap_or_default(),
+    })
+}
+
 /// 插件自己带的程序的编号：`<插件名>/<程序名>`，整个是一个词。
 fn program_id(plugin: &str, program: &str) -> String {
     format!("{plugin}/{program}")
@@ -243,7 +268,9 @@ impl Plugins {
         // 插件带来的程序、哪些程序能开成对话：这个进程自己先认得，握手时报给各端。单元测试里不记：
         // 记下的是整个进程的，别的测试会多看到一家程序
         if !cfg!(test) {
-            fr_core::program::hosted("", &self.hosted());
+            let hosted = self.hosted();
+            fr_core::program::hosted("", &hosted);
+            *HOSTED.lock().unwrap_or_else(|e| e.into_inner()) = Some(hosted);
         }
         let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
         running.retain(|name, plugin| {
@@ -280,7 +307,11 @@ impl Plugins {
             .collect();
         chats.sort();
         chats.dedup();
-        fr_core::program::Hosted { extra, chats }
+        fr_core::program::Hosted {
+            machine: String::new(),
+            extra,
+            chats,
+        }
     }
 
     /// 程序 `program` 的 `group` 这一组，在这个版本上由谁做。没有人做是 None。
