@@ -122,6 +122,9 @@ pub struct Manifest {
     /// 对话能导出成的格式
     #[serde(default)]
     pub export: Vec<Export>,
+    /// 菜单里的命令
+    #[serde(default)]
+    pub command: Vec<CommandDef>,
     /// 一直跑着：kuaid 起来就起它，没人用也不结束。启用时会告诉用户
     #[serde(default)]
     pub resident: bool,
@@ -230,6 +233,31 @@ pub struct Notify {
     pub fields: Vec<fr_core::form::Field>,
 }
 
+/// 菜单里的一条命令（`command.run`）。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct CommandDef {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub name_en: String,
+    /// 对哪种对象：`session`、`file`、`repo`
+    #[serde(default, rename = "where")]
+    pub wheres: Vec<String>,
+}
+
+impl CommandDef {
+    /// 照现在的语言写的名字。
+    pub fn shown(&self) -> &str {
+        let english = fr_core::i18n::lang() == fr_core::i18n::Lang::En;
+        match (english, self.name_en.is_empty(), self.name.is_empty()) {
+            (true, false, _) => &self.name_en,
+            (_, _, false) => &self.name,
+            _ => &self.id,
+        }
+    }
+}
+
 /// 一种导出的格式：把一段对话写成一个文件（`export.render`）。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Export {
@@ -327,6 +355,19 @@ impl Manifest {
             }
             triggers.push(&trigger.id);
             fr_core::form::check_fields(&trigger.fields)?;
+        }
+        let mut commands: Vec<&str> = Vec::new();
+        for command in &manifest.command {
+            let placed = !command.wheres.is_empty()
+                && (command.wheres.iter())
+                    .all(|one| matches!(one.as_str(), "session" | "file" | "repo"));
+            if command.id.is_empty() || commands.contains(&command.id.as_str()) || !placed {
+                return Err(format!(
+                    "命令的编号空着、写了两次，或 where 不是 session、file、repo：{}",
+                    command.id
+                ));
+            }
+            commands.push(&command.id);
         }
         let mut formats: Vec<&str> = Vec::new();
         for format in &manifest.export {

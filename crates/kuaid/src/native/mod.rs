@@ -602,6 +602,40 @@ impl Native {
             .map_err(|err| anyhow::anyhow!(err.message))
     }
 
+    /// `plugin.commands`：插件带来的命令。
+    pub fn commands(&self) -> Vec<fr_core::plugins::Command> {
+        self.0.plugins.commands()
+    }
+
+    /// `plugin.run`：运行一条。`target` 里会话的名字、目录、程序由调用的人填好。
+    pub fn run_command(&self, ask: fr_core::plugins::RunAsk) -> Result<fr_core::plugins::Outcome> {
+        let known = (self.0.plugins.commands().into_iter())
+            .find(|one| one.plugin == ask.plugin && one.id == ask.command)
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, tr("没有这条命令")))?;
+        if !known.wheres.contains(&ask.target.kind) {
+            return Err(ApiError::new(ErrorCode::BadRequest, tr("此命令不适用于所选对象")).into());
+        }
+        let failed = |err: fr_plugin::rpc::RpcError| {
+            crate::daemon::log(&format!(
+                "插件 {} 的命令没做成：{}",
+                ask.plugin, err.message
+            ));
+            ApiError::new(ErrorCode::Failed, err.message)
+        };
+        let run = fr_plugin::proto::CommandRun {
+            command: ask.command.clone(),
+            target: ask.target.clone(),
+        };
+        let running = self.0.plugins.get(&ask.plugin).map_err(failed)?;
+        let mut done: fr_core::plugins::Outcome =
+            running.call("command.run", &run).map_err(failed)?;
+        // 只让各端打开网页地址
+        if !(done.url.starts_with("https://") || done.url.starts_with("http://")) {
+            done.url.clear();
+        }
+        Ok(done)
+    }
+
     /// `chat.formats`：对话能导出成哪些格式。Markdown 是自己写的，别的是插件带来的。
     pub fn formats(&self) -> Vec<fr_core::export::Format> {
         use fr_core::export::{Format, MARKDOWN};

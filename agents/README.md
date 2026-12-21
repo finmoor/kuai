@@ -330,6 +330,32 @@ required = true
 
 `summary` 是一句原因，记进那次运行。kuaid 照「上次运行尚未结束时」的规矩起一次；同一个任务 5 秒以内再叫的不理。连着叫的（一直在改的文件）由插件自己攒一攒再报。任务自己会改被盯的目录时，「上次运行尚未结束时」要选跳过，不然会自己叫自己。
 
+## 命令
+
+插件可以往会话、文件、仓库的菜单里加命令：
+
+```toml
+[[command]]
+id = "copy-dir"
+name = "复制会话目录"
+name_en = "Copy session directory"
+where = ["session"]        # session、file、repo
+```
+
+点了以后 kuaid 发 `command.run`：
+
+```json
+{"command": "copy-dir", "target": {"kind": "session", "session": "t12", "name": "修登录", "program": "claude", "path": "/home/me/app"}}
+```
+
+`file`、`repo` 的 `target` 只有 `kind` 和 `path`。回的三样都可以没有：
+
+```json
+{"message": "修登录：/home/me/app", "url": "https://…", "copy": "/home/me/app"}
+```
+
+`message` 是给人看的一句；`url`（只认 http、https）由发起的那一端打开；`copy` 由那一端复制。命令行：`kuai plugin commands`、`kuai plugin run <插件名>/<命令> --session t12`（命令行里只把这三样写出来，不替人打开、复制）。时限 60 秒。
+
 ## 导出对话
 
 对话能导出成一个文件。Markdown 是 Kuai 自己写的；别的格式由插件做：

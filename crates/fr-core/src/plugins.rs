@@ -25,6 +25,60 @@ pub mod method {
     pub const IMPORT: &str = "plugin.import";
     /// 填插件的设置（[`Configure`]）。回 [`Plugins`]
     pub const CONFIGURE: &str = "plugin.configure";
+    /// 插件带来的命令（回 `{ "commands": [Command] }`）
+    pub const COMMANDS: &str = "plugin.commands";
+    /// 运行一条（[`RunAsk`]），回 [`Outcome`]
+    pub const RUN: &str = "plugin.run";
+}
+
+/// 插件带来的一条命令：出现在会话、文件、仓库的菜单里，点了由插件去做。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Command {
+    pub plugin: String,
+    pub id: String,
+    pub name: String,
+    /// 对哪种对象：`session`、`file`、`repo`
+    #[serde(default, rename = "where")]
+    pub wheres: Vec<String>,
+}
+
+/// 命令对着的那个对象。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    /// `session`、`file`、`repo`
+    pub kind: String,
+    /// 会话的编号
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    /// 会话的名字、里面的程序（kuaid 填）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub program: String,
+    /// 文件的完整路径；会话的目录；仓库的目录
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+}
+
+/// `plugin.run`
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunAsk {
+    pub plugin: String,
+    pub command: String,
+    pub target: Target,
+}
+
+/// 命令做完了回的：一句话，和要发起的那一端做的事（打开网址、复制）。都可以没有。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outcome {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message: String,
+    /// 打开这个网址（只认 http、https）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    /// 复制这段字
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub copy: String,
 }
 
 /// 一份打好的插件：各个文件的内容照 `files` 的先后连着，跟在消息后面。

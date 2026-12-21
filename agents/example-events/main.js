@@ -38,6 +38,19 @@ const requests = {
     return {};
   },
 
+  // 用户点了菜单里的命令：target 是点的那个对象（会话带名字、程序、目录；文件、仓库带路径）。
+  // 回的都可以没有：message 一句话，url 让那一端打开，copy 让那一端复制
+  "command.run"(params) {
+    const target = params.target;
+    if (params.command === "copy-dir") {
+      return { message: `${target.name || target.session}：${target.path}`, copy: target.path };
+    }
+    if (params.command === "size") {
+      return { message: `${fs.statSync(target.path).size} B` };
+    }
+    throw { code: METHOD_NOT_FOUND, message: "没有这条命令" };
+  },
+
   // 把一段对话写成清单里声明的格式：meta 是标题、程序这些，items 是条目。name 不回就由 kuaid 起
   "export.render"(params) {
     if (params.format !== "json") throw { code: METHOD_NOT_FOUND, message: "没有这种格式" };

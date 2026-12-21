@@ -352,6 +352,37 @@ pub(super) fn handle(
                 conn.reply(id, result);
             });
         }
+        // 插件带来的命令：列出、运行一条
+        fr_core::plugins::method::COMMANDS => {
+            let commands = shared.native.commands();
+            conn.reply(id, Ok(serde_json::json!({ "commands": commands })));
+        }
+        fr_core::plugins::method::RUN => {
+            let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
+            let lang = fr_core::i18n::lang();
+            spawn(move || {
+                let _lang = fr_core::i18n::scoped(Some(lang));
+                let done = serde_json::from_value::<fr_core::plugins::RunAsk>(params)
+                    .map_err(bad)
+                    .and_then(|mut ask| {
+                        // 会话：名字、目录、里面的程序照会话列表的填
+                        if ask.target.kind == "session" {
+                            let info = (shared.terms.sessions().into_iter())
+                                .find(|info| info.term == ask.target.session)
+                                .ok_or_else(|| {
+                                    ApiError::not_found(tr("未找到终端会话（可能已结束）"))
+                                })?;
+                            ask.target.program = (info.talk.as_ref())
+                                .map(|talk| talk.agent.id.to_string())
+                                .unwrap_or_default();
+                            ask.target.name = info.label;
+                            ask.target.path = info.cwd;
+                        }
+                        shared.native.run_command(ask)
+                    });
+                conn.reply(id, done.and_then(|done| Ok(serde_json::to_value(done)?)));
+            });
+        }
         // 导出对话：要读整段记录，可能要起插件
         fr_core::export::FORMATS => {
             let formats = shared.native.formats();
