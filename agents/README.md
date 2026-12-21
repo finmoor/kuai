@@ -82,12 +82,15 @@ bins = ["pi"]                  # 进程名、命令名
 wait = 3                       # 静默几分钟算待查看
 # 怎么按会话号继续（休眠后恢复、归档的「继续」）；没写的不能休眠、归档后不能继续
 resume = { flag = "--session-id", drop = ["-c", "--continue"], drop_valued = ["--session"], last = "-c" }
+# 「管理此主机 → AI 程序」页的安装、更新、登录
+setup = { npm = "@earendil-works/pi-coding-agent", update = "pi update self" }
 ```
 
 - `for`：程序表里的编号（`claude`、`codex`、`opencode`、`agy`、`qwen`、`kimi`、`copilot`、`gemini`、`aider`、`codebuddy`、`cursor-agent`、`amp`、`goose`、`crush`、`droid`、`auggie`），或自己 `[program]` 里的 `id`。
 - 功能点的 `by`：`plugin`（默认，插件自己做）、`default`（用 kuaid 的默认做法）、`none`。没列的、版本和系统不在范围里的都是不做，不落到默认。
 - 程序升级改了画面或参数：旧的那一段区间收到新版本为止，另加一段从新版本起的。认不出程序版本时当成最新。
 - `resume`：`flag`（命令后面加 `<flag> <会话号>`）和 `subcommand`（程序名后面加 `<subcommand> <会话号>`）写一个；`drop`、`drop_valued` 是平时的命令里要先去掉的「继续」参数（不带值的、带一个值的）；`last` 是继续上一次对话的参数。
+- `setup`：`npm` 是 npm 上的包名（据此查最新的版本；没另写命令时照它安装、更新），`install`、`update`、`login` 是在终端里运行的命令。
 
 ## 四个组
 
@@ -163,6 +166,7 @@ resume = { flag = "--session-id", drop = ["-c", "--continue"], drop_valued = ["-
 - `screen`：`starting`、`input`（输入框）、`ask`（提问）、`terminal`（要到终端操作）、`unknown`。
 - `noise`：可以随便变的行（`[从, 到]`）；别的行变了 kuaid 就再问一次。
 - `draft`：输入框里的字，`state` 是 `empty`、`text`（带 `text`）、`folded`（程序把贴进去的折成了一行摘要）、`partial`、`unknown`。
+- `ask`：程序在问（确认框、菜单）。`state` 是 `present` 时带 `mark`（按内容算的记号，换了一个提问就变）、`kind`、`title`、`detail`、`choices`（`id`、`kind`、`label`，按哪个 `key` 选它，指着的那项 `selected`）。选项没有自己的键时给 `nav`（`prev`、`next`、`confirm`），用默认做法回答（`act.answer`）时 kuaid 挪到那一项再确认。`kind` 是 `dialog` 的只出一个「关掉」，请人到终端操作。
 - 用默认做法发话（`act.send` 的 `by = "default"`）要认得出：`screen` 是 `input`、`can_send`、`ask.state` 是 `none`，`draft` 认得出是空的还是那句话。kuaid 先清掉框里没发的字（清单里的 `clear` 键），贴进去，等 `draft` 就是这句话再回车。
 
 `launch`、`resume` → 启动的参数表（不是一行命令，怎么加引号是 kuaid 的事）：

@@ -137,10 +137,10 @@ impl Installed {
         Some(self.root().ok()?.join("plugin-data").join(name))
     }
 
-    /// 它的数据目录占多少字节；还没有数据目录是 None。
+    /// 它存的数据占多少字节；数据目录还没有、是空的（起它的时候就建好了）是 None。
     pub fn data_size(&self, name: &str) -> Option<u64> {
         let dir = self.data_dir(name).filter(|dir| dir.is_dir())?;
-        let files = walk(&dir).ok()?;
+        let files = walk(&dir).ok().filter(|files| !files.is_empty())?;
         Some(
             (files.iter())
                 .filter_map(|(_, path, _)| std::fs::symlink_metadata(path).ok())
@@ -354,7 +354,8 @@ impl Installed {
     }
 
     /// 照装的时候的来源再取一次。内容变了的要重新确认。
-    pub fn update(&self, name: &str) -> Result<(), String> {
+    /// `halt`：换目录之前叫一声，让运行着的先停下（Windows 上它占着的目录改不了名）。
+    pub fn update(&self, name: &str, halt: &dyn Fn()) -> Result<(), String> {
         let found = self.one(name).ok_or_else(|| gone(name))?;
         if found.dev {
             return Err(tr("开发模式的插件直接运行目录中的代码，无需更新").to_string());
@@ -374,6 +375,7 @@ impl Installed {
             }
             let old = plugins.join(format!(".{name}.old"));
             let _ = std::fs::remove_dir_all(&old);
+            halt();
             std::fs::rename(&found.dir, &old).map_err(|err| err.to_string())?;
             if let Err(err) = std::fs::rename(&staged, &found.dir) {
                 let _ = std::fs::rename(&old, &found.dir);
@@ -401,8 +403,12 @@ impl Installed {
         if !found.dev {
             std::fs::remove_dir_all(&found.dir).map_err(|err| err.to_string())?;
         }
-        if data && let Some(dir) = self.data_dir(name) {
-            remove_tree(&dir);
+        if let Some(dir) = self.data_dir(name) {
+            match data {
+                true => remove_tree(&dir),
+                // 空的不留
+                false => drop(std::fs::remove_dir(&dir)),
+            }
         }
         let mut file = self.file.locked();
         file.plugins.remove(name);
@@ -912,7 +918,7 @@ features = [{ id = "view" }]
         // 同名的不能再装、再关联
         assert!(store.add(&from.to_string_lossy()).is_err());
         assert!(store.add_dev(&from.to_string_lossy()).is_err());
-        assert!(store.update("pi-fix").is_err());
+        assert!(store.update("pi-fix", &|| ()).is_err());
         // 改了文件：还是能用，目录的样子变了（据此重起）；依赖、样本、版本库里的不算
         let before = store.dev_stamp("pi-fix").unwrap();
         std::fs::create_dir_all(from.join("node_modules/x")).unwrap();
@@ -953,10 +959,10 @@ features = [{ id = "view" }]
         let found = store.one("pi-fix").unwrap();
         store.enable("pi-fix", &found.digest).unwrap();
         // 来源没变：更新完还是启用着
-        store.update("pi-fix").unwrap();
+        store.update("pi-fix", &|| ()).unwrap();
         assert_eq!(store.one("pi-fix").unwrap().state, State::Enabled);
         std::fs::write(from.join("main.js"), "// 2 changed").unwrap();
-        store.update("pi-fix").unwrap();
+        store.update("pi-fix", &|| ()).unwrap();
         let updated = store.one("pi-fix").unwrap();
         assert_eq!(updated.state, State::Changed);
         assert_eq!(

@@ -224,7 +224,7 @@ pub fn claude_aliases() -> [(&'static str, &'static str, &'static str); 9] {
 pub fn effort_label(level: &str) -> String {
     match level {
         "" | "auto" | "default" => trc("思考深度", "默认").to_string(),
-        "none" => tr("不思考").to_string(),
+        "none" | "off" => tr("不思考").to_string(),
         "minimal" => tr("最低").to_string(),
         "ultra" => trc("思考深度", "极致").to_string(),
         other => effort(other),
