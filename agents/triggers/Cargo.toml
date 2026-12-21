@@ -1,0 +1,15 @@
+[package]
+name = "plugin-triggers"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# 触发器：文件有改动、远程仓库有新提交时叫定时任务运行。编进 kuaid，由它另起进程
+# （`kuaid agent-impl triggers-official`）经插件协议说话。清单是同目录的 plugin.toml。
+[dependencies]
+fr-core.workspace = true
+fr-plugin.workspace = true
+serde_json.workspace = true
+notify = "8"

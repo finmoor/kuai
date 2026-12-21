@@ -4933,6 +4933,7 @@ dependencies = [
  "md-5",
  "plugin-notify",
  "plugin-office",
+ "plugin-triggers",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6606,6 +6607,16 @@ dependencies = [
  "fr-plugin",
  "roxmltree 0.21.2",
  "zip",
+]
+
+[[package]]
+name = "plugin-triggers"
+version = "2.23.0"
+dependencies = [
+ "fr-core",
+ "fr-plugin",
+ "notify",
+ "serde_json",
 ]
 
 [[package]]

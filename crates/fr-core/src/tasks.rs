@@ -88,6 +88,9 @@ pub struct Task {
     /// 跑完时也通知（[`RunState::Done`]、[`RunState::Ended`]）。等待确认、启动失败总是通知
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub notify_done: bool,
+    /// 除了按时间，还由插件的触发器叫起来运行（文件变了、有新提交）。照「上次运行尚未结束时」的规矩
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<On>,
     /// 修订号：每改一次加一，由 kuaid 维护（[`TaskFile::apply`]）。保存时带着打开时的号，
     /// 号对不上说明别处改过或删了，保存被拒；0 是没有号（新建的、旧客户端发来的），不检查
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -97,6 +100,28 @@ pub struct Task {
 fn is_zero(n: &u64) -> bool {
     *n == 0
 }
+
+/// 任务挂着的触发器：哪个插件的哪一种、填的参数。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct On {
+    pub plugin: String,
+    pub trigger: String,
+    #[serde(default, skip_serializing_if = "crate::form::Values::is_empty")]
+    pub params: crate::form::Values,
+}
+
+/// 一种触发器（插件清单里的 `[[trigger]]`）：`task.triggers` 列出来的。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerKind {
+    pub plugin: String,
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub fields: Vec<crate::form::Field>,
+}
+
+/// 有哪些触发器（回 `{ "triggers": [TriggerKind] }`）。
+pub const TRIGGERS: &str = "task.triggers";
 
 impl Task {
     /// 运行的是哪个程序（程序表里写了参数写法的，[`Program::with_args`]）：命令是自定义的看命令本身，
@@ -197,6 +222,8 @@ pub enum Trigger {
     CatchUp,
     /// 点了「立即运行」
     Manual,
+    /// 触发器叫起来的（[`Task::on`]）
+    Event,
 }
 
 /// 一次运行的结果。会话还在不在、程序在不在输出，看终端列表。
@@ -290,6 +317,9 @@ pub struct Run {
     /// 任务的。`ended` 记的是转的时候，所以「保留会话」、跟着会话记最后一行这些都不再管它
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub detached: bool,
+    /// 触发器叫起来的：它说的原因（「src/main.rs 有改动」）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cause: String,
     /// [`Outcome::Waiting`] 时：等的是哪个代理、从什么时候开始等
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<crate::proxy::Wait>,
@@ -347,6 +377,13 @@ pub enum RunState {
     Failed,
     /// 在等主机的代理就绪，还没开终端
     Proxy,
+}
+
+impl Task {
+    /// 会自己运行（按时间，或挂着触发器），不只是点了才运行。
+    pub fn timed(&self) -> bool {
+        !matches!(self.schedule, Schedule::Manual) || self.on.is_some()
+    }
 }
 
 impl RunState {
@@ -736,9 +773,7 @@ impl TaskFile {
 
     /// 有没有启用的、会按时运行的任务：有就不该因为空闲退出。
     pub fn has_scheduled(&self) -> bool {
-        self.tasks
-            .iter()
-            .any(|task| task.enabled && !matches!(task.schedule, Schedule::Manual))
+        self.tasks.iter().any(|task| task.enabled && task.timed())
     }
 }
 
@@ -1148,6 +1183,7 @@ mod tests {
             keep: 3,
             notify_done: false,
             rev: 0,
+            on: None,
         }
     }
 

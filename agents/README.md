@@ -8,6 +8,7 @@ Kuai 的对话底下是终端里各家原生的 AI 程序。认会话、读记�
 - `example-node`：最小的示例，只握手、回心跳，照它起头。
 - `office`：Word、Excel、PowerPoint 文件的预览，随 Kuai 提供。不做哪家程序，只做「文件预览」（见下）。
 - `notify`：通知渠道 Webhook、Telegram，随 Kuai 提供（见「发生的事」）。
+- `triggers`：触发器「文件有改动」「远程仓库有新提交」，随 Kuai 提供（见「触发器」）。
 - `example-events`：不做 AI 程序的示例：订阅发生的事、做一个通知渠道、带一项设置。
 
 另装的插件和这三家走同一条路，任何语言都能写。
@@ -294,6 +295,40 @@ kuaid 发 `notify.send`，`values` 是那个去处填的，`title`、`text` 已�
 发出去了回 `{}`；报错的 kuaid 隔 10 秒、60 秒再试两次，界面上显示最近一次的原因。时限 30 秒。
 
 **一直跑着**：清单写 `resident = true` 的，kuaid 起来就起它，没人用也不结束，退出了 5 分钟后再起。要自己盯着什么（文件、端口）的插件用；启用时会告诉用户。只订阅、只做渠道的不用写：有事时 kuaid 会起它。
+
+## 触发器
+
+定时任务除了按时间，还能由插件叫起来运行。清单里声明一种触发器和每个任务要填的：
+
+```toml
+[[trigger]]
+id = "file"
+name = "文件有改动"
+name_en = "File changes"
+
+[[trigger.field]]
+id = "path"
+label = "文件或目录"
+required = true
+```
+
+任务挂上以后（`kuai task add … --on file --with path=/srv/app`），kuaid 发 `trigger.watch`，`key` 是它起的、这个插件里唯一：
+
+```json
+{"key": "task1797871210983", "trigger": "file", "params": {"path": "/srv/app"}}
+```
+
+- 盯不了（路径不存在、参数不对）就报错，kuaid 记下原因，每 10 秒再交一次。
+- 同一个 `key` 再来一次是换参数；`trigger.unwatch {"key": …}` 是不盯了。
+- 插件重起以后 kuaid 把在用的重发一遍，插件自己不用存。有任务挂着时 kuaid 不因为闲着结束它。
+
+该运行时发通知（不带 `id`）：
+
+```json
+{"jsonrpc": "2.0", "method": "trigger.fired", "params": {"key": "task1797871210983", "summary": "src/main.rs (+2)"}}
+```
+
+`summary` 是一句原因，记进那次运行。kuaid 照「上次运行尚未结束时」的规矩起一次；同一个任务 5 秒以内再叫的不理。连着叫的（一直在改的文件）由插件自己攒一攒再报。任务自己会改被盯的目录时，「上次运行尚未结束时」要选跳过，不然会自己叫自己。
 
 ## 用 Rust 写
 

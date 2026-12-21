@@ -52,6 +52,8 @@ const GAP: i64 = 3;
 const BACKWARD: i64 = 10;
 /// 同时最多几个线程在启动任务（建工作树、开终端）
 const MAX_STARTS: usize = 3;
+/// 触发器叫同一个任务：这么久以内再叫的不理
+const FIRE_GAP: Duration = Duration::from_secs(5);
 /// 新工作树的准备命令最多等多久运行完，到了照样输入要运行的命令
 const PREP_WAIT: Duration = Duration::from_secs(30 * 60);
 /// 新开的终端多大（有客户端接上时会改成它的大小）
@@ -156,6 +158,8 @@ pub struct Tasks {
     left_pending: Mutex<HashSet<String>>,
     queue: Mutex<Queue>,
     hold: Mutex<Hold>,
+    /// 触发器最近一次叫各个任务的时刻和原因
+    fired: Mutex<HashMap<String, (Instant, String)>>,
     /// 「上一次仍在运行」就跳过的任务，正在检查、启动中的：检查和登记之间没有空隙
     starting: Mutex<HashSet<String>>,
     /// 在等代理的运行（[`Outcome::Waiting`]，编号是占好的运行记录编号）：不存盘，推给订阅的、
@@ -224,6 +228,7 @@ impl Tasks {
             left_pending: Mutex::new(left_pending),
             queue: Mutex::default(),
             hold: Mutex::default(),
+            fired: Mutex::default(),
             starting: Mutex::default(),
             waiting: Mutex::default(),
             cancelled: Mutex::default(),
@@ -274,7 +279,7 @@ impl Tasks {
         let scheduled = file
             .tasks
             .iter()
-            .filter(|task| task.enabled && !matches!(task.schedule, Schedule::Manual))
+            .filter(|task| task.enabled && task.timed())
             .count();
         let terms = file
             .runs
@@ -680,6 +685,13 @@ impl Tasks {
             at,
             started: now_secs(),
             trigger,
+            // 触发器叫起来的：它说的原因
+            cause: match trigger {
+                Trigger::Event => (self.fired.locked().get(&task.id))
+                    .map(|(_, summary)| summary.clone())
+                    .unwrap_or_default(),
+                _ => String::new(),
+            },
             ..Default::default()
         };
         // 检查「上一次仍在运行」和登记这一次之间占着位，同时来的两次不会都通过。仅一次的到点运行
@@ -1071,8 +1083,8 @@ impl Tasks {
     /// 的输完再算，见 [`Self::delivered`]）；超出「保留会话」的旧会话结束掉（交互的 AI 程序不算：
     /// 闲置久了自己结束，见 [`idle_out`]）。任务在这之前被删了的不记（开出来的会话照删任务的规矩不动）。
     fn record(&self, shared: &Shared, task: &Task, run: Run) -> Run {
-        // 没跑成的记一件事（发通知渠道）
-        if matches!(run.outcome, Outcome::Failed | Outcome::Skipped) {
+        // 运行不了的记一件事（发通知渠道）。跳过的不记：上一次还在运行、运行前检查没过，都是照设定来的
+        if run.outcome == Outcome::Failed {
             let failed = fr_core::notice::TaskRef {
                 id: task.id.clone(),
                 name: task.name.clone(),
@@ -1297,6 +1309,52 @@ impl Tasks {
         self.file.locked().runs.iter().any(|run| {
             run.term.as_deref() == Some(session.id.as_str()) && !run.detached && mine(run, session)
         })
+    }
+
+    /// 启用着、挂了触发器的任务：交给插件盯的。
+    pub fn wanted_triggers(&self) -> Vec<crate::native::triggers::Want> {
+        let file = self.file.locked();
+        (file.tasks.iter())
+            .filter(|task| task.enabled)
+            .filter_map(|task| {
+                Some(crate::native::triggers::Want {
+                    key: task.id.clone(),
+                    on: task.on.clone()?,
+                })
+            })
+            .collect()
+    }
+
+    /// 触发器说这个任务该运行了：照到点运行那样起一次（「上次运行尚未结束时」的规矩照旧）。同一个
+    /// 任务 [`FIRE_GAP`] 以内再叫的不理。`summary` 是它说的原因，记进这次运行。
+    pub fn fire(&self, shared: &Arc<Shared>, id: &str, summary: &str) {
+        let task = {
+            let file = self.file.locked();
+            file.task(id)
+                .filter(|task| task.enabled && task.on.is_some())
+                .cloned()
+        };
+        let Some(task) = task else {
+            return;
+        };
+        {
+            let mut fired = self.fired.locked();
+            let recent = (fired.get(id)).is_some_and(|(at, _)| at.elapsed() < FIRE_GAP);
+            if recent {
+                return;
+            }
+            fired.insert(id.to_string(), (Instant::now(), summary.to_string()));
+        }
+        let shared = shared.clone();
+        let spawned = std::thread::Builder::new()
+            .name("kuaid-task-fire".into())
+            .spawn(move || {
+                let at = clock::now().wall;
+                (shared.tasks).start_run(&shared, &task, at, Trigger::Event, false, String::new());
+            });
+        if let Err(err) = spawned {
+            crate::daemon::log(&format!("无法启动触发的定时任务：{err}"));
+        }
     }
 
     /// 这个终端是哪个任务的哪次运行开的（转成普通会话的不算）。
@@ -2409,6 +2467,7 @@ mod tests {
             keep: 3,
             notify_done: false,
             rev: 0,
+            on: None,
         }
     }
 

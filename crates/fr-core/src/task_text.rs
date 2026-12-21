@@ -67,6 +67,17 @@ pub fn schedule(schedule: &Schedule) -> String {
     }
 }
 
+/// 任务什么时候运行：按时间的写时间；挂着触发器的写「事件触发」，两样都有的都写。
+pub fn when_runs(task: &crate::tasks::Task) -> String {
+    match (&task.schedule, &task.on) {
+        (schedule, None) => self::schedule(schedule),
+        (Schedule::Manual, Some(_)) => tr("事件触发").to_string(),
+        (schedule, Some(_)) => {
+            format!("{}{}{}", self::schedule(schedule), tr("，"), tr("事件触发"))
+        }
+    }
+}
+
 fn day_number(at: &Wall) -> i64 {
     at.minutes().div_euclid(1440)
 }

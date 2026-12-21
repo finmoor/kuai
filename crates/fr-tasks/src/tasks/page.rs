@@ -2000,6 +2000,7 @@ impl TaskPage {
             let tag = match run.trigger {
                 Trigger::CatchUp => Some(tr("补运行")),
                 Trigger::Manual => Some(tr("手动")),
+                Trigger::Event => Some(tr("事件触发")),
                 Trigger::Scheduled => None,
             };
             let took = match (&run.wait, run.seconds) {

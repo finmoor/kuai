@@ -1356,6 +1356,8 @@ pub enum ExportFormatArg {
 pub enum TaskCmd {
     #[command(about = tr("列出定时任务"))]
     List,
+    #[command(about = tr("列出可用的触发器及各自要填的项"))]
+    Triggers,
     #[command(about = tr("查看定时任务"))]
     Show {
         #[arg(value_name = trc("参数名", "任务"))]
@@ -1430,6 +1432,10 @@ pub struct TaskFields {
     pub schedule: Option<String>,
     #[arg(long, value_name = trc("参数名", "命令"), help = tr("运行前检查：退出码不为 0 时跳过这次；- 表示不检查"))]
     pub check: Option<String>,
+    #[arg(long, value_name = trc("参数名", "触发器"), help = tr("由触发器运行，如 file、git（见 kuai task triggers）；- 表示不用"))]
+    pub on: Option<String>,
+    #[arg(long = "with", value_name = trc("参数名", "名称=值"), help = tr("触发器要填的项，可重复，如 --with path=/srv/app"))]
+    pub with: Vec<String>,
     #[arg(long, value_enum, value_name = trc("参数名", "方式"), help = tr("每次运行新建工作树"))]
     pub worktree: Option<WorktreeArg>,
     #[arg(long, value_name = "yes|no", help = tr("替程序信任运行的目录"))]

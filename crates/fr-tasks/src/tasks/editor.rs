@@ -583,6 +583,7 @@ impl TaskEditor {
             keep: 3,
             notify_done: false,
             rev: 0,
+            on: None,
         };
         let base = existing.clone().unwrap_or(defaults);
         let mut this = Self {
@@ -1189,6 +1190,8 @@ impl TaskEditor {
             keep: self.keep,
             notify_done: self.notify_done,
             rev: self.editing.as_ref().map_or(0, |old| old.rev),
+            // 触发器在界面上还改不了：原样留着
+            on: self.editing.as_ref().and_then(|old| old.on.clone()),
         };
         model::check(&task).map_err(|err| format!("{err:#}"))?;
         Ok((machine, task))

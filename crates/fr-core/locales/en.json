@@ -4932,5 +4932,13 @@
   "通知渠道不存在": "Notification channel not found",
   "通知渠道可用。": "The notification channel works.",
   "插件「{name}」未安装": "Plugin \"{name}\" is not installed",
-  "启用后一直在后台运行。": "Runs in the background at all times once enabled."
+  "启用后一直在后台运行。": "Runs in the background at all times once enabled.",
+  "事件触发": "Triggered",
+  "列出可用的触发器及各自要填的项": "List the available triggers and their fields",
+  "由触发器运行，如 file、git（见 kuai task triggers）；- 表示不用": "Run on a trigger, for example file or git (see kuai task triggers); - means none",
+  "触发器|参数名": "trigger",
+  "触发器要填的项，可重复，如 --with path=/srv/app": "Fields for the trigger, repeatable, for example --with path=/srv/app",
+  "--with 要和 --on 一起用": "--with requires --on",
+  "触发器": "Trigger",
+  "没有这种触发器": "No such trigger"
 }

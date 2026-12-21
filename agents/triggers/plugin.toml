@@ -1,0 +1,46 @@
+# 触发器：文件有改动、远程仓库有新提交（官方的，编进 kuaid，没有 run）。
+protocol = 4
+name = "triggers-official"
+version = "0.1.0"
+
+[[trigger]]
+id = "file"
+name = "文件有改动"
+name_en = "File changes"
+
+[[trigger.field]]
+id = "path"
+label = "文件或目录"
+label_en = "File or directory"
+required = true
+hint = "目录连同子目录一起；.git 里的不算"
+
+[[trigger]]
+id = "git"
+name = "远程仓库有新提交"
+name_en = "New commits on a remote"
+
+[[trigger.field]]
+id = "repo"
+label = "仓库目录"
+label_en = "Repository directory"
+required = true
+
+[[trigger.field]]
+id = "remote"
+label = "远程"
+label_en = "Remote"
+hint = "origin"
+
+[[trigger.field]]
+id = "branch"
+label = "分支"
+label_en = "Branch"
+hint = "HEAD"
+
+[[trigger.field]]
+id = "minutes"
+label = "每隔几分钟检查"
+label_en = "Check every (minutes)"
+kind = "number"
+hint = "5"

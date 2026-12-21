@@ -220,9 +220,26 @@ pub(super) fn handle(
             let client = conn.client.locked().clone();
             let applied = serde_json::from_value::<TaskApply>(request.params)
                 .map_err(bad)
-                .and_then(|params| shared.tasks.apply_from(params.ops, &client))
+                .and_then(|params| {
+                    // 挂的触发器：有这一种、要填的填了才收
+                    for op in &params.ops {
+                        if let fr_core::tasks::TaskOp::Set { task, .. } = op
+                            && let Some(on) = &task.on
+                        {
+                            shared.native.check_on(on).map_err(|err| {
+                                ApiError::new(fr_core::protocol::ErrorCode::BadRequest, err)
+                            })?;
+                        }
+                    }
+                    shared.tasks.apply_from(params.ops, &client)
+                })
                 .and_then(|file| Ok(serde_json::to_value(file)?));
+            shared.native.sync_triggers();
             conn.reply(id, applied);
+        }
+        fr_core::tasks::TRIGGERS => {
+            let triggers = shared.native.trigger_kinds();
+            conn.reply(id, Ok(serde_json::json!({ "triggers": triggers })));
         }
         // 读对话（Codex 要先起它的服务）、开对话会话要等一会儿：放到自己的线程里
         m::TASK_TURN | m::TASK_CONTINUE => match required(&request.params, "run") {

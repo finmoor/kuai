@@ -30,6 +30,12 @@ impl Host {
         self.0.notify("records.dirty", json!({ "at": at }));
     }
 
+    /// 告诉 kuaid 这个触发器该运行了（[`TriggerFired`]）。
+    pub fn trigger_fired(&self, key: &str, summary: &str) {
+        self.0
+            .notify("trigger.fired", json!({ "key": key, "summary": summary }));
+    }
+
     /// 别的 `host.*` 请求。
     pub fn call(&self, method: &str, params: Value, limit: Duration) -> Reply<Value> {
         self.0.call(method, params, limit)
@@ -102,6 +108,14 @@ pub trait Agent: Send + Sync + 'static {
         Ok(())
     }
 
+    // 触发器
+    fn trigger_watch(&self, watch: TriggerWatch) -> Reply<()> {
+        Err(RpcError::unsupported())
+    }
+    fn trigger_unwatch(&self, unwatch: TriggerUnwatch) -> Reply<()> {
+        Ok(())
+    }
+
     // 文件预览
     fn preview_open(&self, ask: PreviewAsk) -> Reply<fr_core::preview::Preview> {
         Err(RpcError::unsupported())
@@ -139,6 +153,8 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "view" => rpc::result(agent.view(rpc::params(params)?)?),
         "preview.open" => rpc::result(agent.preview_open(rpc::params(params)?)?),
         "notify.send" => rpc::result(agent.notify_send(rpc::params(params)?)?),
+        "trigger.watch" => rpc::result(agent.trigger_watch(rpc::params(params)?)?),
+        "trigger.unwatch" => rpc::result(agent.trigger_unwatch(rpc::params(params)?)?),
         "events.push" => rpc::result(agent.events_push(rpc::params(params)?)?),
         other => agent.other(other, params),
     }

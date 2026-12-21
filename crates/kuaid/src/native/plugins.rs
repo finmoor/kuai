@@ -66,6 +66,11 @@ const BUILTIN: &[Builtin] = &[
         serve: plugin_notify::serve,
         agent: || plugin_notify::Notify::new(),
     },
+    Builtin {
+        manifest: plugin_triggers::MANIFEST,
+        serve: plugin_triggers::serve,
+        agent: || plugin_triggers::Triggers::new(),
+    },
 ];
 
 /// 握手最多等多久
@@ -135,7 +140,7 @@ pub fn limit(method: &str, params: &Value) -> Duration {
         "locate" if params["quick"] == true => 1,
         "records.read" if params["mode"] == "open" => 60,
         "locate" | "records.read" | "session.open" => 10,
-        "notify.send" | "events.push" => 30,
+        "notify.send" | "events.push" | "trigger.watch" | "trigger.unwatch" => 30,
         // 要起一次程序问
         "caps" | "quota" => 100,
         _ => 60,
@@ -183,7 +188,7 @@ fn program_id(plugin: &str, program: &str) -> String {
 
 /// 清单里的通知渠道的名字。
 fn channel_names(manifest: &Manifest) -> Vec<String> {
-    (manifest.notify.iter())
+    (manifest.notify.iter().chain(&manifest.trigger))
         .map(|channel| channel.shown().to_string())
         .collect()
 }
@@ -436,6 +441,40 @@ impl Plugins {
                         name: channel.shown().to_string(),
                         fields: channel.fields.clone(),
                     })
+            })
+            .collect()
+    }
+
+    /// 能用的插件带来的触发器。
+    pub fn triggers(&self) -> Vec<fr_core::tasks::TriggerKind> {
+        (self.known().iter())
+            .filter(|one| one.usable)
+            .flat_map(|one| {
+                one.manifest
+                    .trigger
+                    .iter()
+                    .map(|trigger| fr_core::tasks::TriggerKind {
+                        plugin: one.manifest.name.clone(),
+                        id: trigger.id.clone(),
+                        name: trigger.shown().to_string(),
+                        fields: trigger.fields.clone(),
+                    })
+            })
+            .collect()
+    }
+
+    /// 这个插件现在起着的是哪一个进程；没起着是 None。
+    pub fn instance(&self, name: &str) -> Option<u64> {
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        (running.get(name).filter(|found| found.alive())).map(|found| found.instance)
+    }
+
+    /// 各个插件报的该运行了的触发器：插件、`key`、原因。
+    pub fn take_fired(&self) -> Vec<(String, String, String)> {
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        (running.iter())
+            .flat_map(|(name, found)| {
+                (found.take_fired().into_iter()).map(|(key, summary)| (name.clone(), key, summary))
             })
             .collect()
     }
@@ -995,6 +1034,15 @@ struct Start {
     settings: fr_core::form::Values,
 }
 
+/// 插件发来、等着取的。
+#[derive(Default)]
+struct Inbox {
+    /// 记录变了的会话（`records.dirty`）
+    dirty: Mutex<HashSet<String>>,
+    /// 该运行了的触发器（`trigger.fired`）：`key`、原因
+    fired: Mutex<Vec<(String, String)>>,
+}
+
 /// 一个起着的插件。
 pub struct Running {
     /// `名字@版本`
@@ -1012,18 +1060,18 @@ pub struct Running {
     pings: AtomicU64,
     pongs: Arc<AtomicU64>,
     used: Mutex<Instant>,
-    /// 插件说记录变了的会话（`records.dirty`）
-    dirty: Arc<Mutex<HashSet<String>>>,
+    /// 插件发来、等着取的
+    inbox: Arc<Inbox>,
 }
 
 impl Running {
     fn start(known: &Known, start: Start) -> Result<Arc<Running>, RpcError> {
         let name = known.manifest.name.clone();
         let pongs = Arc::new(AtomicU64::new(0));
-        let dirty: Arc<Mutex<HashSet<String>>> = Arc::default();
+        let inbox: Arc<Inbox> = Arc::default();
         let stamp = start.stamp.clone();
         let (peer, child) = match &known.origin {
-            Origin::Builtin { agent } => spawn_builtin(*agent, &name, pongs.clone(), dirty.clone()),
+            Origin::Builtin { agent } => spawn_builtin(*agent, &name, pongs.clone(), inbox.clone()),
             Origin::Installed { dir, dev } => {
                 if *dev {
                     crate::daemon::log(&format!(
@@ -1033,7 +1081,7 @@ impl Running {
                 }
                 let trace = (start.data.as_deref().filter(|_| start.trace)).map(Trace::open);
                 let command = external(&known.manifest, dir, &start)?;
-                spawn_process(command, &name, pongs.clone(), dirty.clone(), trace)
+                spawn_process(command, &name, pongs.clone(), inbox.clone(), trace)
             }
         }?;
         let init = Initialize {
@@ -1088,7 +1136,7 @@ impl Running {
             pings: AtomicU64::new(0),
             pongs,
             used: Mutex::new(Instant::now()),
-            dirty,
+            inbox,
         }))
     }
 
@@ -1133,8 +1181,12 @@ impl Running {
     }
 
     /// 插件说过这个会话的记录变了没有（问过就清掉）。
+    fn take_fired(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut *self.inbox.fired.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     pub fn take_dirty(&self, session: &str) -> bool {
-        (self.dirty.lock().unwrap_or_else(|e| e.into_inner())).remove(session)
+        (self.inbox.dirty.lock().unwrap_or_else(|e| e.into_inner())).remove(session)
     }
 
     fn touch(&self) {
@@ -1178,13 +1230,7 @@ impl Drop for Running {
 }
 
 /// 插件发来的：心跳的回话、日志、记录变了；它问 kuaid 的（`host.*`）这一半还没有。
-fn incoming(
-    peer: &Peer,
-    name: &str,
-    pongs: &AtomicU64,
-    dirty: &Mutex<HashSet<String>>,
-    incoming: Incoming,
-) {
+fn incoming(peer: &Peer, name: &str, pongs: &AtomicU64, inbox: &Inbox, incoming: Incoming) {
     match incoming {
         Incoming::Notify { method, params } => match method.as_str() {
             "pong" => {
@@ -1198,7 +1244,15 @@ fn incoming(
             }
             "records.dirty" => {
                 if let Some(session) = params["at"]["session"].as_str() {
-                    (dirty.lock().unwrap_or_else(|e| e.into_inner())).insert(session.to_string());
+                    (inbox.dirty.lock().unwrap_or_else(|e| e.into_inner()))
+                        .insert(session.to_string());
+                }
+            }
+            "trigger.fired" => {
+                if let Ok(fired) = serde_json::from_value::<fr_plugin::proto::TriggerFired>(params)
+                {
+                    (inbox.fired.lock().unwrap_or_else(|e| e.into_inner()))
+                        .push((fired.key, fired.summary));
                 }
             }
             _ => {}
@@ -1219,14 +1273,14 @@ fn read_from(
     name: String,
     input: impl BufRead + Send + 'static,
     pongs: Arc<AtomicU64>,
-    dirty: Arc<Mutex<HashSet<String>>>,
+    inbox: Arc<Inbox>,
 ) {
     let spawned = std::thread::Builder::new()
         .name(format!("plugin-{name}"))
         .spawn(move || {
             let reader = peer.clone();
             reader.read(input, |message| {
-                incoming(&peer, &name, &pongs, &dirty, message)
+                incoming(&peer, &name, &pongs, &inbox, message)
             });
         });
     if let Err(err) = spawned {
@@ -1272,7 +1326,7 @@ fn spawn_builtin(
     _agent: fn() -> Arc<dyn Agent>,
     name: &str,
     pongs: Arc<AtomicU64>,
-    dirty: Arc<Mutex<HashSet<String>>>,
+    inbox: Arc<Inbox>,
 ) -> Result<(Arc<Peer>, Option<std::process::Child>), RpcError> {
     let exe = crate::exe().map_err(|err| RpcError::other(format!("找不到 kuaid 自己：{err}")))?;
     let mut command = std::process::Command::new(exe);
@@ -1281,7 +1335,7 @@ fn spawn_builtin(
     let mut env = Vec::new();
     crate::proxy::add_env(&mut env);
     command.envs(env);
-    spawn_process(command, name, pongs, dirty, None)
+    spawn_process(command, name, pongs, inbox, None)
 }
 
 /// 起插件进程：标准输入输出接成管子，标准错误输出进日志。`trace`：收发的每一行另记一份。
@@ -1289,7 +1343,7 @@ fn spawn_process(
     mut command: std::process::Command,
     name: &str,
     pongs: Arc<AtomicU64>,
-    dirty: Arc<Mutex<HashSet<String>>>,
+    inbox: Arc<Inbox>,
     trace: Option<Trace>,
 ) -> Result<(Arc<Peer>, Option<std::process::Child>), RpcError> {
     use std::process::Stdio;
@@ -1317,12 +1371,12 @@ fn spawn_process(
         Some(trace) => {
             let peer = Peer::new(Sent::new(stdin, trace.clone()));
             let seen = Seen::new(stdout, trace.clone());
-            read_from(peer.clone(), label.clone(), seen, pongs, dirty);
+            read_from(peer.clone(), label.clone(), seen, pongs, inbox);
             peer
         }
         None => {
             let peer = Peer::new(stdin);
-            read_from(peer.clone(), label.clone(), stdout, pongs, dirty);
+            read_from(peer.clone(), label.clone(), stdout, pongs, inbox);
             peer
         }
     };
@@ -1345,7 +1399,7 @@ fn spawn_builtin(
     agent: fn() -> Arc<dyn Agent>,
     name: &str,
     pongs: Arc<AtomicU64>,
-    dirty: Arc<Mutex<HashSet<String>>>,
+    inbox: Arc<Inbox>,
 ) -> Result<(Arc<Peer>, Option<std::process::Child>), RpcError> {
     let pipe = || std::io::pipe().map_err(|err| RpcError::other(err.to_string()));
     let (to_plugin_read, to_plugin_write) = pipe()?;
@@ -1360,7 +1414,7 @@ fn spawn_builtin(
         name.to_string(),
         BufReader::new(from_plugin_read),
         pongs,
-        dirty,
+        inbox,
     );
     Ok((peer, None))
 }

@@ -116,6 +116,9 @@ pub struct Manifest {
     /// 要哪几类发生的事（`events.push`）
     #[serde(default)]
     pub events: Events,
+    /// 触发器：叫定时任务运行
+    #[serde(default)]
+    pub trigger: Vec<Notify>,
     /// 一直跑着：kuaid 起来就起它，没人用也不结束。启用时会告诉用户
     #[serde(default)]
     pub resident: bool,
@@ -210,7 +213,7 @@ pub struct ProgramDef {
     pub args: Option<fr_core::program::ArgsDef>,
 }
 
-/// 一个通知渠道：把一件发生的事发到外面。
+/// 一个通知渠道（把一件发生的事发到外面），或一种触发器（叫定时任务运行）：编号、名字、要填的几样。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Notify {
     pub id: String,
@@ -219,7 +222,7 @@ pub struct Notify {
     pub name: String,
     #[serde(default)]
     pub name_en: String,
-    /// 每个去处要填的（地址、令牌）
+    /// 每个去处（每个任务）要填的：地址、令牌；盯哪个目录
     #[serde(default, rename = "field")]
     pub fields: Vec<fr_core::form::Field>,
 }
@@ -288,6 +291,14 @@ impl Manifest {
             }
             channels.push(&channel.id);
             fr_core::form::check_fields(&channel.fields)?;
+        }
+        let mut triggers: Vec<&str> = Vec::new();
+        for trigger in &manifest.trigger {
+            if trigger.id.is_empty() || triggers.contains(&trigger.id.as_str()) {
+                return Err(format!("触发器的编号空着或写了两次：{}", trigger.id));
+            }
+            triggers.push(&trigger.id);
+            fr_core::form::check_fields(&trigger.fields)?;
         }
         for kind in &manifest.events.subscribe {
             if fr_core::notice::Kind::by_id(kind).is_none() {

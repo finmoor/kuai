@@ -2,14 +2,14 @@
 
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::{tr, trc};
 use fr_core::program::Program;
 use fr_core::schedule::{Cron, Date, Schedule, Time};
 use fr_core::task::{self, Confirm};
 use fr_core::task_text;
 use fr_core::tasks::{
-    Missed, Outcome, Overlap, PresetRef, Run, Task, TaskFile, TaskOp, WorktreeBase,
+    Missed, On, Outcome, Overlap, PresetRef, Run, Task, TaskFile, TaskOp, TriggerKind, WorktreeBase,
 };
 use fr_core::tf;
 use serde_json::{Value, json};
@@ -244,9 +244,34 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                     task.id.clone(),
                     task.name.clone(),
                     state_of(task).into(),
-                    task_text::schedule(&task.schedule),
+                    task_text::when_runs(task),
                     next_run(&file, task),
                     last,
+                ]);
+            }
+            table.print()
+        }
+        TaskCmd::Triggers => {
+            let kinds = trigger_kinds(&mut client)?;
+            if ctx.json {
+                return out::json(&json!({ "triggers": kinds }));
+            }
+            if ctx.quiet {
+                return out::ids(kinds.iter().map(|kind| kind.id.as_str()));
+            }
+            let mut table = Table::new(&[tr("触发器"), tr("名称"), tr("插件"), tr("要填的")]);
+            for kind in &kinds {
+                let fields: Vec<String> = (kind.fields.iter())
+                    .map(|field| match field.required {
+                        true => field.id.clone(),
+                        false => format!("[{}]", field.id),
+                    })
+                    .collect();
+                table.row(vec![
+                    kind.id.clone(),
+                    kind.name.clone(),
+                    kind.plugin.clone(),
+                    fields.join(" "),
                 ]);
             }
             table.print()
@@ -281,6 +306,23 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                     fr_core::task::shown_command(&task.launch.command),
                 ),
                 (tr("运行前检查"), task.check.clone()),
+                (
+                    tr("触发器"),
+                    match &task.on {
+                        Some(on) => {
+                            let params: Vec<String> = (on.params.iter())
+                                .map(|(id, value)| match value {
+                                    Value::String(text) => format!("{id}={text}"),
+                                    other => format!("{id}={other}"),
+                                })
+                                .collect();
+                            format!("{} {}", on.trigger, params.join(" "))
+                                .trim()
+                                .to_string()
+                        }
+                        None => String::new(),
+                    },
+                ),
                 (tr("新建工作树"), worktree.into()),
                 (tr("替程序信任目录"), out::yes_no(task.trust)),
                 // 交互的 AI 程序闲置久了自己结束，不按保留会话的数目结束
@@ -523,6 +565,12 @@ fn new_id(file: &TaskFile) -> String {
         .unwrap_or_default()
 }
 
+/// 主机上有哪些触发器。
+fn trigger_kinds(client: &mut Client) -> Result<Vec<TriggerKind>> {
+    let listed = client.call(fr_core::tasks::TRIGGERS, json!({}))?;
+    serde_json::from_value(listed["triggers"].clone()).context(tr("常驻进程返回的结果格式错误"))
+}
+
 fn blank() -> Task {
     Task {
         id: String::new(),
@@ -547,6 +595,7 @@ fn blank() -> Task {
         keep: 3,
         notify_done: false,
         rev: 0,
+        on: None,
     }
 }
 
@@ -706,6 +755,47 @@ fn edit(
         };
     }
     task.notify_done = toggle(fields.notify_done, task.notify_done);
+    // 触发器：`-` 是不用；只写 `--with` 是改现在这个的参数
+    match fields.on.as_deref() {
+        Some("-") => task.on = None,
+        Some(wanted) => {
+            let kinds = trigger_kinds(client)?;
+            let found: Vec<&TriggerKind> = match wanted.split_once('/') {
+                Some((plugin, id)) => (kinds.iter())
+                    .filter(|kind| kind.plugin == plugin && kind.id == id)
+                    .collect(),
+                None => kinds.iter().filter(|kind| kind.id == wanted).collect(),
+            };
+            let kind = match found.as_slice() {
+                [kind] => *kind,
+                [] => return Err(out::not_found(tr("触发器"), wanted)),
+                _ => {
+                    return Err(out::usage(tf!(
+                        "多个插件提供 {id}，请写成「插件名/{id}」",
+                        id = wanted
+                    )));
+                }
+            };
+            task.on = Some(On {
+                plugin: kind.plugin.clone(),
+                trigger: kind.id.clone(),
+                params: super::notify::parse(&kind.fields, &fields.with)?,
+            });
+        }
+        None if !fields.with.is_empty() => {
+            let Some(on) = task.on.as_mut() else {
+                return Err(out::usage(tr("--with 要和 --on 一起用")));
+            };
+            let kinds = trigger_kinds(client)?;
+            let fields_of = (kinds.iter())
+                .find(|kind| kind.plugin == on.plugin && kind.id == on.trigger)
+                .map(|kind| kind.fields.clone())
+                .unwrap_or_default();
+            on.params
+                .extend(super::notify::parse(&fields_of, &fields.with)?);
+        }
+        None => {}
+    }
     task.enabled = toggle(fields.enabled, task.enabled);
     if task.repo.is_empty() {
         task.worktree = None;

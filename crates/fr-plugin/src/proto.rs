@@ -485,6 +485,33 @@ pub struct NotifySend {
     pub notice: fr_core::notice::Notice,
 }
 
+/// `trigger.watch`：开始盯一样东西；该运行时发通知 `trigger.fired`（[`TriggerFired`]）。同一个 `key`
+/// 再来一次是换参数。插件重起以后 kuaid 会把在用的重发一遍。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TriggerWatch {
+    /// kuaid 起的，这个插件里唯一
+    pub key: String,
+    /// 清单里触发器的编号
+    pub trigger: String,
+    #[serde(default)]
+    pub params: fr_core::form::Values,
+}
+
+/// `trigger.unwatch`：不盯了。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TriggerUnwatch {
+    pub key: String,
+}
+
+/// 通知 `trigger.fired`（插件发给 kuaid）：这一个该运行了。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TriggerFired {
+    pub key: String,
+    /// 一句原因，写进运行记录（「src/main.rs 有改动」）
+    #[serde(default)]
+    pub summary: String,
+}
+
 /// `events.push`：订阅的几类里发生了的事，照先后。回了才算收到，没回的下次再发。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EventsPush {
