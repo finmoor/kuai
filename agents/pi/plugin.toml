@@ -18,6 +18,8 @@ bins = ["pi"]
 resume = { flag = "--session-id", drop = ["-c", "--continue", "-r", "--resume", "--no-session"], drop_valued = ["--session", "--session-id", "--fork"], last = "-c" }
 # 「AI 程序」页的安装、更新：照 npm 的包装，更新用它自己的命令
 setup = { npm = "@earendil-works/pi-coding-agent", update = "pi update self" }
+# 开成终端时选模型、定时任务拼命令：第一条消息跟在 -- 后面
+args = { model = "--model", effort = "--thinking" }
 
 [agent]
 for = "pi"

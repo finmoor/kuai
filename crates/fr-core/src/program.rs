@@ -263,6 +263,8 @@ pub enum Models {
     OpenCode,
     /// `agy models`：一行一个 `名字<Tab>显示名`
     Agy,
+    /// 插件带来的程序：问它的插件（`caps`）
+    Plugin,
 }
 
 impl Models {
@@ -499,6 +501,54 @@ pub struct Defined {
     /// 怎么安装、更新、登录（「管理此主机 → AI 程序」的按钮）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<SetupDef>,
+    /// 命令参数的写法；没写的开成终端时不能选模型，也不能用在定时任务里
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<ArgsDef>,
+}
+
+/// 插件带来的程序的命令参数（清单 `[program]` 的 `args`，同程序表的 [`Args`]）：开成终端时选模型、定时
+/// 任务拼命令用。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArgsDef {
+    /// 指定模型的参数（`--model`）
+    pub model: String,
+    /// 指定思考深度的参数（`--thinking`）；程序没有的不写，选了也不加
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+    /// 第一条消息前面的参数。不写：跟在 `--` 后面；以等号结尾的（`--prompt=`）用等号连着；别的（`-i`）
+    /// 后面跟
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prompt: String,
+    /// 「需要确认时」四种各加什么参数；程序没有的不写（界面上灰着）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub read_only: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub accept_edits: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub auto: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub skip_all: String,
+}
+
+impl ArgsDef {
+    /// 写得对不对：`model` 要有。
+    pub fn check(&self) -> Result<(), String> {
+        match self.model.trim().starts_with('-') {
+            true => Ok(()),
+            false => Err("args 里的 model 要写指定模型的参数（如 --model）".to_string()),
+        }
+    }
+
+    /// 四种「需要确认时」的参数，照 [`crate::task::Confirm::CHOICES`] 的次序。
+    fn confirm(&self) -> [&str; 4] {
+        [
+            &self.read_only,
+            &self.accept_edits,
+            &self.auto,
+            &self.skip_all,
+        ]
+        .map(|text| text.trim())
+    }
 }
 
 /// 插件带来的程序怎么安装、更新、登录（清单 `[program]` 的 `setup`，同程序表的 [`Setup`]）。
@@ -636,6 +686,7 @@ pub fn hosted(host: &str, hosted: &Hosted) {
             .collect();
         let at = registry.extra.iter().position(|spec| spec.id == def.id);
         let resume = def.resume.as_ref().filter(|resume| resume.check().is_ok());
+        let args = def.args.as_ref().filter(|args| args.check().is_ok());
         let [install, update, npm, login] = def.setup.clone().unwrap_or_default().commands();
         let same = at.is_some_and(|at| {
             let old = registry.extra[at];
@@ -644,6 +695,7 @@ pub fn hosted(host: &str, hosted: &Hosted) {
                 && old.wait == def.wait
                 && old.bins == bins
                 && resume_def(old) == resume.cloned()
+                && args_def(old) == args.map(ArgsDef::trimmed)
                 && had(old.setup.install.as_ref().map(|install| install.unix)) == install
                 && had(old.setup.update) == update
                 && had(old.setup.npm) == npm
@@ -684,6 +736,28 @@ pub fn hosted(host: &str, hosted: &Hosted) {
                 sub => keep_all(&[sub.to_string()]),
             },
         });
+        spec.term.args = args.map(|args| Args {
+            confirm: args
+                .confirm()
+                .map(|text| (!text.is_empty()).then(|| keep(text))),
+            confirm_notes: [None; 4],
+            no_root_skip: false,
+            model: ModelArg::Flags {
+                model: keep(args.model.trim()),
+                effort: EffortArg::Flag(keep(args.effort.trim())),
+            },
+            effort_in_name: false,
+            prompt: match args.prompt.trim() {
+                "" => PromptArg::Dashes,
+                flag => match flag.strip_suffix('=') {
+                    Some(flag) => PromptArg::Equals(keep(flag)),
+                    None => PromptArg::Flag(keep(flag)),
+                },
+            },
+            typed: "",
+            models: Models::Plugin,
+            common: &[],
+        });
         spec.setup = Setup {
             install: install.as_deref().map(|command| Install {
                 unix: keep(command),
@@ -723,6 +797,49 @@ fn resume_def(spec: &Spec) -> Option<ResumeDef> {
             .as_ref()
             .map_or("", |preset| preset.resume)
             .to_string(),
+    })
+}
+
+impl ArgsDef {
+    /// 各项去掉两头的空白（比有没有变用）。
+    fn trimmed(&self) -> ArgsDef {
+        let [read_only, accept_edits, auto, skip_all] = self.confirm().map(str::to_string);
+        ArgsDef {
+            model: self.model.trim().to_string(),
+            effort: self.effort.trim().to_string(),
+            prompt: self.prompt.trim().to_string(),
+            read_only,
+            accept_edits,
+            auto,
+            skip_all,
+        }
+    }
+}
+
+/// 运行时记下的一条是照哪份 [`ArgsDef`] 建的（比有没有变用）。
+fn args_def(spec: &Spec) -> Option<ArgsDef> {
+    let args = spec.term.args.as_ref()?;
+    let ModelArg::Flags {
+        model,
+        effort: EffortArg::Flag(effort),
+    } = args.model
+    else {
+        return None;
+    };
+    let [read_only, accept_edits, auto, skip_all] =
+        args.confirm.map(|text| text.unwrap_or("").to_string());
+    Some(ArgsDef {
+        model: model.to_string(),
+        effort: effort.to_string(),
+        prompt: match args.prompt {
+            PromptArg::Dashes => String::new(),
+            PromptArg::Equals(flag) => format!("{flag}="),
+            PromptArg::Flag(flag) => flag.to_string(),
+        },
+        read_only,
+        accept_edits,
+        auto,
+        skip_all,
     })
 }
 
@@ -1241,6 +1358,7 @@ mod tests {
             wait: Some(4),
             resume: None,
             setup: None,
+            args: None,
         };
         assert!(Program::by_id("pi-official/pi").is_none());
         assert!(!Program::by_id("gemini").unwrap().talks());
@@ -1319,6 +1437,54 @@ mod tests {
             (found.setup.npm, found.setup.login),
             (Some("@acme/pi"), None)
         );
+        // 命令参数：没写的开成终端不能选模型；写了的照它拼，模型去问插件
+        assert!(!found.term_model() && found.model_list().is_none());
+        let args = ArgsDef {
+            model: "--model".into(),
+            effort: "--thinking".into(),
+            auto: "--yolo".into(),
+            ..ArgsDef::default()
+        };
+        assert!(ArgsDef::default().check().is_err());
+        let with = Hosted {
+            extra: vec![Defined {
+                args: Some(args.clone()),
+                ..pi.clone()
+            }],
+            chats: vec!["pi-official/pi".into(), "gemini".into()],
+            ..Hosted::default()
+        };
+        hosted("host-a", &with);
+        let found = Program::by_id("pi-official/pi").unwrap();
+        assert!(found.term_model() && found.lists_models());
+        assert_eq!(found.model_list(), Some(Models::Plugin));
+        assert_eq!(args_def(found.spec()), Some(args));
+        use crate::task::{Confirm, Shell, compose};
+        let launch = compose("pi-test", Some(found), "acme/big", "low", Confirm::Auto);
+        assert_eq!(
+            launch.command,
+            "pi-test --model acme/big --thinking low --yolo"
+        );
+        assert!(launch.line(Shell::Posix).contains(" -- "));
+        // 程序没有的那几种「需要确认时」选不了
+        assert!(found.confirm_args(Confirm::SkipAll).is_none());
+        // 没写思考深度的参数：选了也不加
+        let plain = Hosted {
+            extra: vec![Defined {
+                args: Some(ArgsDef {
+                    model: "-m".into(),
+                    prompt: "--prompt=".into(),
+                    ..ArgsDef::default()
+                }),
+                ..pi.clone()
+            }],
+            ..with.clone()
+        };
+        hosted("host-a", &plain);
+        let found = Program::by_id("pi-official/pi").unwrap();
+        let launch = compose("pi-test", Some(found), "big", "low", Confirm::Default);
+        assert_eq!(launch.command, "pi-test -m big");
+        assert_eq!(launch.prompt_flag, "--prompt");
         // 排在「其他」前面；编号还是不重复
         let ids: Vec<&str> = Program::all().map(|program| program.id).collect();
         assert_eq!(ids[ids.len() - 2..], ["pi-official/pi", "other"]);

@@ -314,6 +314,7 @@ impl Plugins {
                     wait: def.wait,
                     resume: def.resume.clone(),
                     setup: def.setup.clone(),
+                    args: def.args.clone(),
                 })
             })
             .collect();

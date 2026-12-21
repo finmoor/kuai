@@ -1948,7 +1948,7 @@ impl TaskEditor {
                     _ => tf!(
                         "{host} · {command} · 运行中…",
                         host = host.as_str(),
-                        command = format!("{program} models")
+                        command = text::models_command(this.model_source(), &program)
                     ),
                 })))
             }
@@ -1977,7 +1977,7 @@ impl TaskEditor {
                             _ => tf!(
                                 "{host} · {command} · {n} 个模型 · {ago}",
                                 host = host.as_str(),
-                                command = format!("{program} models"),
+                                command = text::models_command(this.model_source(), &program),
                                 n = list.models.len(),
                                 ago
                             ),
