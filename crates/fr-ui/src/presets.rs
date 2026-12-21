@@ -1536,7 +1536,7 @@ mod tests {
             command("opencode"),
             ("opencode".into(), "opencode -c".into())
         );
-        // 内置的 id 不重复；都用各家的图标，终端里认出程序时也画同一个
+        // 内置的 id 不重复；都用各家的图标（没有图标的是空的），终端里认出程序时也画同一个
         let mut ids: Vec<&str> = all.iter().map(|p| p.id.as_str()).collect();
         ids.sort();
         ids.dedup();
@@ -1544,8 +1544,10 @@ mod tests {
         for preset in &all {
             let program = fr_core::program::Program::by_bin(&program_of(&preset.command));
             assert_eq!(
-                program.and_then(|program| program.spec().logo),
-                Some(preset.icon.as_str()),
+                program
+                    .and_then(|program| program.spec().logo)
+                    .unwrap_or_default(),
+                preset.icon.as_str(),
                 "{}",
                 preset.id
             );
