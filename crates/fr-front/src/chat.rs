@@ -1450,7 +1450,8 @@ fn custom_split(
     let Some((first, rest)) = choices.split_first() else {
         return (None, None, Vec::new());
     };
-    let deny = rest.iter().find(|choice| choice.kind == ChoiceKind::Deny);
+    let deny =
+        (rest.iter()).find(|choice| matches!(choice.kind, ChoiceKind::Deny | ChoiceKind::Cancel));
     let others = (rest.iter())
         .filter(|choice| Some(&choice.id) != deny.map(|deny| &deny.id))
         .map(shown)
@@ -1496,6 +1497,7 @@ pub fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
             detail,
             choices,
             custom,
+            terminal,
             ..
         } => {
             let (allow, deny, others) = match custom {
@@ -1506,6 +1508,7 @@ pub fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
                 true => String::new(),
                 false => detail.clone(),
             };
+            let detail = view::terminal_note(detail, *terminal);
             let (what, files, shell) = match ctx.item(&ask.item).map(|item| &item.body) {
                 Some(body) if let Some(command) = view::command_of(body) => {
                     (command.to_string(), Vec::new(), true)

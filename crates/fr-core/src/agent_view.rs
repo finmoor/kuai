@@ -1030,8 +1030,17 @@ pub fn choice_label(kind: ChoiceKind, label: &str, plan: bool) -> String {
         (ChoiceKind::Always, _) => tf!("批准，以后不再询问：{scope}", scope),
         (ChoiceKind::Deny, _) => tr("拒绝").to_string(),
         (ChoiceKind::Abort, _) => tr("拒绝并停止").to_string(),
+        (ChoiceKind::Cancel, _) => tr("取消").to_string(),
         (ChoiceKind::Other, _) if scope.is_empty() => tr("其他").to_string(),
         (ChoiceKind::Other, _) => scope,
+    }
+}
+
+/// 确认框的说明：要到终端操作的（[`AskKind::Approve`] 的 `terminal`）程序没给说明时写一句。
+pub fn terminal_note(detail: String, terminal: bool) -> String {
+    match terminal && detail.trim().is_empty() {
+        true => tr("请切换到终端操作").to_string(),
+        false => detail,
     }
 }
 
@@ -1074,8 +1083,14 @@ impl Ctx<'_> {
             AskKind::Approve {
                 title,
                 custom: true,
+                terminal,
                 ..
-            } => return title.clone(),
+            } => {
+                return match *terminal && title.is_empty() {
+                    true => tr("终端中有菜单或对话框").to_string(),
+                    false => title.clone(),
+                };
+            }
             _ => {}
         }
         match self.item(&ask.item).map(|item| &item.body) {
@@ -1465,6 +1480,7 @@ mod tests {
                 detail: "cat README.md".into(),
                 choices: Vec::new(),
                 custom: false,
+                terminal: false,
             },
         };
         assert_eq!(ctx.ask_title(&ask), "允许运行命令？");
@@ -1481,6 +1497,7 @@ mod tests {
                 detail: String::new(),
                 choices: Vec::new(),
                 custom: true,
+                terminal: false,
             },
         };
         assert_eq!(ctx.ask_title(&login), "Qwen Code 需要登录");
@@ -1559,6 +1576,11 @@ mod tests {
     #[test]
     fn 选项的说法() {
         assert_eq!(choice_label(ChoiceKind::Allow, "", false), "批准");
+        assert_eq!(choice_label(ChoiceKind::Cancel, "", false), "取消");
+        // 要到终端操作的：程序没给说明时写一句
+        assert_eq!(terminal_note(String::new(), true), "请切换到终端操作");
+        assert_eq!(terminal_note("说明".into(), true), "说明");
+        assert_eq!(terminal_note(String::new(), false), "");
         assert!(choice_label(ChoiceKind::Always, "npm test", false).contains("npm test"));
         let long = "a".repeat(100);
         assert!(

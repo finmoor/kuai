@@ -671,13 +671,16 @@ impl ChatView {
             .border_b_1()
             .border_color(border);
         match &ask.kind {
-            AskKind::Approve { detail, .. } => {
+            AskKind::Approve {
+                detail, terminal, ..
+            } => {
                 let title = self.ctx().ask_title(ask);
                 // 程序给的说明只是重复了路径、命令的不再写一遍
                 let detail = match self.ctx().repeats(ask, detail) {
                     true => String::new(),
                     false => detail.clone(),
                 };
+                let detail = fr_core::agent_view::terminal_note(detail, *terminal);
                 let body = self.state.item(&ask.item).map(|item| item.body.clone());
                 let what: Option<AnyElement> = match body {
                     Some(ref body) if let Some(command) = model::command_of(body) => {
@@ -986,7 +989,8 @@ impl ChatView {
         };
         let (shown, more): (Vec<&Choice>, Vec<&Choice>) = match rest.len() {
             0..=3 => (rest.iter().collect(), Vec::new()),
-            _ => (rest.iter()).partition(|choice| choice.kind == ChoiceKind::Deny),
+            _ => (rest.iter())
+                .partition(|choice| matches!(choice.kind, ChoiceKind::Deny | ChoiceKind::Cancel)),
         };
         let mut buttons = Vec::new();
         if !more.is_empty() {

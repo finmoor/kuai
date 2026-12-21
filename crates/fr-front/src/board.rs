@@ -1536,6 +1536,7 @@ mod tests {
                     choice("no", ChoiceKind::Deny),
                 ],
                 custom: false,
+                terminal: false,
             },
         };
         let command = Item {

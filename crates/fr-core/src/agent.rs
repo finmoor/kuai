@@ -718,6 +718,10 @@ pub enum AskKind {
         /// 主按钮
         #[serde(default, skip_serializing_if = "is_false")]
         custom: bool,
+        /// 程序开着的菜单、对话框，对话里答不了：各端写「请切换到终端操作」，`title` 空着的写「终端中有
+        /// 菜单或对话框」（这些话由各端照自己的语言写，kuaid 不写）
+        #[serde(default, skip_serializing_if = "is_false")]
+        terminal: bool,
     },
     /// 提问
     Question { questions: Vec<Question> },
@@ -751,6 +755,8 @@ pub enum ChoiceKind {
     Deny,
     /// 拒绝并停下这一轮
     Abort,
+    /// 不选、关掉（程序的菜单、对话框）
+    Cancel,
     #[serde(other)]
     Other,
 }
@@ -1340,6 +1346,7 @@ mod tests {
                     label: String::new(),
                 }],
                 custom: false,
+                terminal: false,
             },
         }));
         let json = serde_json::to_string(&ask).unwrap();
@@ -1560,6 +1567,7 @@ mod tests {
                 detail: String::new(),
                 choices: Vec::new(),
                 custom: false,
+                terminal: false,
             },
         };
         let command = Body::Command {

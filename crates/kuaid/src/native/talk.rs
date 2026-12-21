@@ -939,16 +939,14 @@ impl Talk {
         if core.driving {
             return;
         }
-        // 要到终端操作的菜单、对话框：对话里说有这么个东西，请人到终端
+        // 要到终端操作的菜单、对话框：对话里说有这么个东西，请人到终端。这里不写话（这一条发给各端，
+        // 各端的语言不一样），标上 `terminal` 由各端写
+        let terminal = view.ask.kind == "dialog";
         let dialog = AskView {
-            title: match view.ask.title.is_empty() {
-                true => fr_core::i18n::tr("终端中有菜单或对话框").to_string(),
-                false => view.ask.title.clone(),
-            },
-            detail: fr_core::i18n::tr("请切换到终端操作").to_string(),
+            detail: String::new(),
             ..view.ask.clone()
         };
-        let ask = match view.ask.kind == "dialog" {
+        let ask = match terminal {
             true => &dialog,
             false => &view.ask,
         };
@@ -974,16 +972,12 @@ impl Talk {
                                 "allow" => ChoiceKind::Allow,
                                 "session" => ChoiceKind::Session,
                                 "always" => ChoiceKind::Always,
-                                "deny" | "cancel" => ChoiceKind::Deny,
+                                "deny" => ChoiceKind::Deny,
+                                "cancel" => ChoiceKind::Cancel,
                                 "abort" => ChoiceKind::Abort,
                                 _ => ChoiceKind::Other,
                             },
-                            label: match choice.kind.as_str() {
-                                "cancel" if choice.label.is_empty() => {
-                                    fr_core::i18n::tr("取消").to_string()
-                                }
-                                _ => choice.label.clone(),
-                            },
+                            label: choice.label.clone(),
                         })
                         .collect();
                     let mut detail = match ask.body.is_empty() {
@@ -1009,6 +1003,7 @@ impl Talk {
                                 false => Vec::new(),
                             },
                             custom: menu,
+                            terminal,
                         },
                     })));
                     core.emit(events);
