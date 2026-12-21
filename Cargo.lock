@@ -2642,6 +2642,7 @@ name = "fr-plugin"
 version = "2.23.0"
 dependencies = [
  "fr-core",
+ "notify",
  "serde",
  "serde_json",
  "toml 1.2.1+spec-1.1.0",

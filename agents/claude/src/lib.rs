@@ -48,6 +48,7 @@ struct Open {
 pub struct Claude {
     sessions: Mutex<HashMap<String, Open>>,
     books: records::Books,
+    watches: fr_plugin::watch::Watches,
 }
 
 impl Claude {
@@ -65,6 +66,15 @@ impl Claude {
 }
 
 impl Agent for Claude {
+    fn initialize(&self, _init: Initialize, host: fr_plugin::serve::Host) -> Initialized {
+        self.watches.start(host);
+        Initialized {
+            protocol: fr_plugin::PROTOCOL,
+            lanes: Lanes::default(),
+            screen: ScreenWants::default(),
+        }
+    }
+
     fn session_open(&self, open: SessionOpen) -> Reply<()> {
         // 画面组不用记：认画面是纯函数
         if open.group != Group::Session {
@@ -91,6 +101,7 @@ impl Agent for Claude {
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         if (sessions.get(&close.at.session)).is_some_and(|open| open.open.at.run == close.at.run) {
             sessions.remove(&close.at.session);
+            self.watches.drop(&close.at.session);
         }
     }
 
@@ -163,7 +174,18 @@ impl Agent for Claude {
             },
             (None, None) => return Err(RpcError::bad_params("没说读哪个对话")),
         };
-        Ok(self.books.read(path.as_deref(), &ask))
+        // 运行中的：盯着记录文件和子任务的目录，变了告诉 kuaid
+        let watched = match (&ask.at, &path) {
+            (Some(at), Some(path)) => {
+                let subs = path.with_extension("").join("subagents");
+                self.watches.watch(at, path, &[subs])
+            }
+            _ => false,
+        };
+        Ok(Records {
+            watched,
+            ..self.books.read(path.as_deref(), &ask)
+        })
     }
 
     fn records_image(&self, ask: ImageAsk) -> Reply<ImageData> {

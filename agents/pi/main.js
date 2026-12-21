@@ -37,6 +37,40 @@ function send(message) {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 }
 
+/** 各个会话盯着的记录文件：`at.session` → {file, at, watcher} */
+const watching = new Map();
+
+/**
+ * 盯这个会话的记录文件：变了告诉 kuaid（`records.dirty`），它马上来读，不用勤着问。读记录时每次调；
+ * 盯上了返回 true，放进回答的 `watched`。
+ */
+function watch(at, file) {
+  const old = watching.get(at.session);
+  if (old?.file === file) {
+    old.at = at;
+    return true;
+  }
+  unwatch(at.session);
+  try {
+    const entry = { file, at };
+    const name = path.basename(file);
+    // 装在目录上：文件被换掉也收得到；旁边别的会话的文件变了不算
+    entry.watcher = fs.watch(path.dirname(file), (_event, changed) => {
+      if (changed === null || String(changed).startsWith(name)) send({ method: "records.dirty", params: { at: entry.at } });
+    });
+    entry.watcher.on("error", () => unwatch(at.session));
+    watching.set(at.session, entry);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function unwatch(session) {
+  watching.get(session)?.watcher?.close();
+  watching.delete(session);
+}
+
 function book(file) {
   if (!books.has(file)) books.set(file, new Book(file));
   const found = books.get(file);
@@ -179,7 +213,9 @@ const requests = {
       if (run) run.file = file;
     }
     if (!file) return { state: "ok", gen: `${BOOT}-0`, items: [], tail: "0:0", head: "0", info: { turn: 0 } };
-    return book(file).answer(BOOT, ask);
+    const answer = book(file).answer(BOOT, ask);
+    // 运行中的：盯着记录文件，变了告诉 kuaid
+    return ask.at && watch(ask.at, file) ? { ...answer, watched: true } : answer;
   },
 
   // 一个目录下的对话，最近的在前
@@ -247,11 +283,15 @@ const notifications = {
   },
   "session.close"(params) {
     runs.delete(params.at.session);
+    unwatch(params.at.session);
   },
 };
 
 if (require.main === module) {
-  readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const input = readline.createInterface({ input: process.stdin });
+  // kuaid 关了输入就退出（盯着文件时进程不会自己结束）
+  input.on("close", () => process.exit(0));
+  input.on("line", (line) => {
     let message;
     try {
       message = JSON.parse(line);

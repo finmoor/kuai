@@ -17,7 +17,7 @@ use fr_core::agent::{
     State, Status,
 };
 use fr_core::program::Program;
-use fr_core::protocol::Response;
+use fr_core::protocol::{HookState, Response};
 use fr_plugin::manifest::Group;
 use fr_plugin::proto::{
     AskView, At, BindSet, Ctx, Cursor, Line, LocateAsk, LocateState, Located, Modes, Presence,
@@ -41,6 +41,9 @@ const LOCATE_UNBOUND: Duration = Duration::from_secs(1);
 /// 追读记录：干活时、刚停下的一阵子隔这么久；闲着时隔 [`RECORDS_IDLE`]
 const RECORDS_BUSY: Duration = Duration::from_secs(1);
 const RECORDS_IDLE: Duration = Duration::from_secs(3);
+/// 插件盯着记录文件（变了会说）时隔这么久问一次：只为了万一没收到通知
+const WATCHED_BUSY: Duration = Duration::from_secs(3);
+const WATCHED_IDLE: Duration = Duration::from_secs(30);
 /// 停下以后还照干活时的间隔追读多久（等最后一轮写完整）
 const SETTLE: Duration = Duration::from_secs(30);
 /// 画面上不在干活了持续这么久才算停下（两次工具调用之间有空档）
@@ -176,6 +179,10 @@ struct Core {
     open_turn: bool,
     info: RecInfo,
     records_at: Option<Instant>,
+    /// 插件盯着这份记录（[`Records::watched`]）
+    watched: bool,
+    /// 钩子报的状态（经预设、定时任务开的才有）、是什么时候变成这样的
+    hook: Option<(HookState, Instant)>,
 
     // 画面
     tracker: Tracker,
@@ -308,6 +315,7 @@ impl Core {
         self.open_turn = false;
         self.info = RecInfo::default();
         self.records_at = None;
+        self.watched = false;
         self.state.items.clear();
         self.state.first = 0;
     }
@@ -362,6 +370,8 @@ impl Talk {
                 open_turn: false,
                 info: RecInfo::default(),
                 records_at: None,
+                watched: false,
+                hook: None,
                 tracker: Tracker::default(),
                 view: None,
                 view_rev: 0,
@@ -475,6 +485,14 @@ impl Talk {
                 if core.trouble.is_empty() {
                     core.trouble = "这个版本的程序还没有 agent 实现".into();
                 }
+            }
+        }
+        // 钩子报的状态：变了记下是什么时候变的
+        let hook = session.hook_state();
+        {
+            let mut core = self.core();
+            if core.hook.map(|(state, _)| state) != hook {
+                core.hook = hook.map(|state| (state, Instant::now()));
             }
         }
         self.sync();
@@ -654,9 +672,11 @@ impl Talk {
                 return false;
             }
             let active = core.active_at.is_some_and(|at| at.elapsed() < SETTLE);
-            let every = match active || core.open_turn {
-                true => RECORDS_BUSY,
-                false => RECORDS_IDLE,
+            let every = match (active || core.open_turn, core.watched) {
+                (true, false) => RECORDS_BUSY,
+                (false, false) => RECORDS_IDLE,
+                (true, true) => WATCHED_BUSY,
+                (false, true) => WATCHED_IDLE,
             };
             if !dirty && core.records_at.is_some_and(|at| at.elapsed() < every) {
                 return false;
@@ -718,6 +738,7 @@ impl Talk {
         }
         core.tail = records.tail;
         core.open_turn = records.open_turn;
+        core.watched = records.watched;
         if let Some(info) = records.info {
             // 旧的不盖新的
             if info.turn >= core.info.turn {
@@ -1028,11 +1049,25 @@ impl Talk {
     fn sync(&self) {
         let mut core = self.core();
         let view = core.view.clone();
-        let asking = !core.ask_id.is_empty() || core.registered == "waiting";
+        let hook = core.hook;
+        let hooked = |want: HookState| hook.is_some_and(|(state, _)| state == want);
+        // 没人认画面的：等确认照钩子报的
+        let asking = !core.ask_id.is_empty()
+            || core.registered == "waiting"
+            || (view.is_none() && hooked(HookState::Asking));
+        // 钩子报了开始：画面上还没转起来的那一下、画面看不清时就算在干活；画面明说没在干的照画面
+        // （打断、答了「不」，钩子要过一阵才改回来）
+        let started = hook.is_some_and(|(state, at)| {
+            state == HookState::Working
+                && (view.as_ref().is_none_or(|view| view.busy != Tri::No) || at.elapsed() < QUIET)
+        });
         let busy_now = view.as_ref().is_some_and(|view| view.busy == Tri::Yes)
-            || (view.is_none() && core.registered == "busy");
-        // 画面上刚不转圈的那一下不算停（两次工具调用之间有空档）；记录里这一轮已经写完整了的不用等
-        let recently = core.busy_at.is_some_and(|at| at.elapsed() < QUIET);
+            || (view.is_none() && core.registered == "busy")
+            || started;
+        // 画面上刚不转圈的那一下不算停（两次工具调用之间有空档）；记录里这一轮已经写完整了的不用等，
+        // 钩子报了做完、等确认的也不用等
+        let stopped = hooked(HookState::Done) || hooked(HookState::Asking);
+        let recently = !stopped && core.busy_at.is_some_and(|at| at.elapsed() < QUIET);
         let unfinished = core.open_turn || core.r#gen.is_none();
         let working = busy_now || (recently && !asking && unfinished);
         if working || asking {
@@ -1279,6 +1314,8 @@ impl Talk {
             "items": core.state.items.len(),
             "more_before": core.state.first > 0,
             "open_turn": core.open_turn,
+            "watched": core.watched,
+            "hook": core.hook.map(|(state, _)| state),
             "status": core.state.info.status,
             "asks": core.state.asks.len(),
             "watchers": core.watchers.len(),
