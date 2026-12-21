@@ -1,0 +1,16 @@
+# Word、Excel、PowerPoint 文件的预览（官方的，编进 kuaid，没有 run）。
+protocol = 4
+name = "office-official"
+version = "0.1.0"
+
+[[preview]]
+name = "Word"
+extensions = ["docx"]
+
+[[preview]]
+name = "Excel"
+extensions = ["xlsx", "xlsm"]
+
+[[preview]]
+name = "PowerPoint"
+extensions = ["pptx"]

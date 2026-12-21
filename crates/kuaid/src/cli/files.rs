@@ -158,6 +158,30 @@ pub fn fs(ctx: &Ctx, cmd: FsCmd) -> Result<()> {
             stdout.flush()?;
             Ok(())
         }
+        FsCmd::Preview { path, agent } => {
+            let purpose = match agent {
+                true => fr_core::preview::Purpose::Agent,
+                false => fr_core::preview::Purpose::View,
+            };
+            let params = with(place(&path), json!({ "purpose": purpose }));
+            let preview: fr_core::preview::Preview =
+                client.call_as(fr_core::preview::METHOD, params)?;
+            if ctx.json {
+                return out::json(&preview);
+            }
+            out::raw_only(ctx)?;
+            let mut stdout = std::io::stdout().lock();
+            let text = preview.plain();
+            stdout.write_all(text.as_bytes())?;
+            if !text.ends_with('\n') {
+                stdout.write_all(b"\n")?;
+            }
+            stdout.flush()?;
+            if preview.cut {
+                errln!("{}", tr("内容过长，已截断"));
+            }
+            Ok(())
+        }
         FsCmd::Write { path, create } => {
             let target = absolute_exact(&path)?;
             let stat: FsStat = client.call_as(m::FS_STAT, place_exact(&path)?)?;

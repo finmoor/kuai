@@ -4874,5 +4874,16 @@
   "收到的插件内容不完整": "The plugin content received is incomplete",
   "文件路径无效：{path}": "Invalid file path: {path}",
   "目录中有链接，无法复制：{path}": "The directory contains a link and cannot be copied: {path}",
-  "自动，内置的插件无法启动": "Automatic; the built-in plugin failed to start"
+  "自动，内置的插件无法启动": "Automatic; the built-in plugin failed to start",
+  "可读取您的文件，可访问网络。": "Can read your files and access the network.",
+  "打开它支持的文件时自动运行。": "Runs automatically when you open a file it supports.",
+  "文件预览": "File preview",
+  "将 Word、Excel 等文件转为文字输出": "Print a Word, Excel, or similar file as text",
+  "按供 AI 程序读取的长度截断": "Truncate to the length used for AI programs",
+  "内容过长，已截断": "Content too long; truncated",
+  "文件已损坏或格式不符": "The file is damaged or not in the expected format",
+  "文件过大，无法预览": "The file is too large to preview",
+  "文件过大，转换超时": "The file is too large; conversion timed out",
+  "无法预览此文件": "Cannot preview this file",
+  "没有可预览此类文件的插件": "No plugin can preview this file type"
 }

@@ -15,6 +15,7 @@ fr-plugin.workspace = true
 agent-claude.workspace = true
 agent-codex.workspace = true
 agent-opencode.workspace = true
+plugin-office.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 # 改 Claude Code、Antigravity CLI 的配置（替定时任务信任目录）时不打乱原来的键的先后

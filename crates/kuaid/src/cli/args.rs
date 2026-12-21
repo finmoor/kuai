@@ -1456,6 +1456,13 @@ pub enum FsCmd {
         #[arg(value_name = trc("参数名", "路径"))]
         path: String,
     },
+    #[command(about = tr("将 Word、Excel 等文件转为文字输出"))]
+    Preview {
+        #[arg(value_name = trc("参数名", "路径"))]
+        path: String,
+        #[arg(long, help = tr("按供 AI 程序读取的长度截断"))]
+        agent: bool,
+    },
     #[command(about = tr("将标准输入写入文件"))]
     Write {
         #[arg(value_name = trc("参数名", "路径"))]

@@ -471,6 +471,19 @@ pub enum ReadMode {
     Before,
 }
 
+/// `preview.open`：把一个文件转成能画的（[`fr_core::preview::Preview`]）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PreviewAsk {
+    /// 主机上的完整路径
+    pub path: String,
+    /// 内容最多给这么多字节，超了的截掉并标 `cut`
+    #[serde(default)]
+    pub limit: usize,
+    /// 给人看还是给 AI 程序读
+    #[serde(default)]
+    pub purpose: fr_core::preview::Purpose,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RecordsAsk {
     /// 运行中的会话

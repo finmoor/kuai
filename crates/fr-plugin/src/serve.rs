@@ -94,6 +94,11 @@ pub trait Agent: Send + Sync + 'static {
         Err(RpcError::unsupported())
     }
 
+    // 文件预览
+    fn preview_open(&self, ask: PreviewAsk) -> Reply<fr_core::preview::Preview> {
+        Err(RpcError::unsupported())
+    }
+
     /// 上面没有的方法。
     fn other(&self, method: &str, params: Value) -> Reply<Value> {
         Err(RpcError::new(
@@ -124,6 +129,7 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "caps" => rpc::result(agent.caps(rpc::params(params)?)?),
         "quota" => rpc::result(agent.quota(rpc::params(params)?)?),
         "view" => rpc::result(agent.view(rpc::params(params)?)?),
+        "preview.open" => rpc::result(agent.preview_open(rpc::params(params)?)?),
         other => agent.other(other, params),
     }
 }

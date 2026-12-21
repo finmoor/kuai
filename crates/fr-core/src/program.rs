@@ -631,6 +631,9 @@ pub struct Hosted {
     /// 能开成对话的程序的编号（有插件做它的会话组）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chats: Vec<String>,
+    /// 有插件能预览的文件（扩展名，小写）：`fs.preview`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previews: Vec<String>,
 }
 
 struct Registry {
@@ -638,12 +641,15 @@ struct Registry {
     extra: Vec<&'static Spec>,
     /// 各台主机上能开成对话的（主机的标识 → 程序的编号）
     chats: BTreeMap<String, BTreeSet<String>>,
+    /// 各台主机上能预览的文件（主机的标识 → 扩展名）
+    previews: BTreeMap<String, BTreeSet<String>>,
 }
 
 const fn empty_registry() -> RwLock<Registry> {
     RwLock::new(Registry {
         extra: Vec::new(),
         chats: BTreeMap::new(),
+        previews: BTreeMap::new(),
     })
 }
 
@@ -779,6 +785,17 @@ pub fn hosted(host: &str, hosted: &Hosted) {
     }
     let chats = hosted.chats.iter().cloned().collect();
     registry.chats.insert(host.to_string(), chats);
+    let previews = hosted.previews.iter().cloned().collect();
+    registry.previews.insert(host.to_string(), previews);
+}
+
+/// 主机 `host` 上有插件能预览这个文件（照扩展名）：打开它时问 `fs.preview`，不当二进制文件。
+pub fn previewable(host: &str, name: &str) -> bool {
+    let Some((_, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    let extension = extension.to_lowercase();
+    (registry().previews.get(host)).is_some_and(|known| known.contains(&extension))
 }
 
 /// 运行时记下的一条是照哪份 [`ResumeDef`] 建的（比有没有变用）。

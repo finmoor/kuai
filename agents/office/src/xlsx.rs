@@ -1,0 +1,399 @@
+//! `.xlsx`、`.xlsm` → 表格：每张表一行行的格子，格子里是显示的字。公式给算好的值；日期照格式认出来写成
+//! 日期（别的数字格式不套，给原来的数）。合并的格子、隐藏的行列、图表不管。
+
+use fr_core::preview::{Format, Preview, Sheet};
+use roxmltree::Node;
+
+use crate::pack::{Fallible, Pack, all, attr, kid, kids, parse, rels};
+
+/// 一张表最多给这么多行、这么多列
+const ROWS: usize = 2000;
+const COLS: usize = 200;
+
+pub fn convert(pack: &mut Pack, limit: usize) -> Fallible<Preview> {
+    let workbook = pack.must("xl/workbook.xml")?;
+    let links = (pack.read("xl/_rels/workbook.xml.rels")?)
+        .map(|text| rels(&text, "xl"))
+        .unwrap_or_default();
+    let strings = match pack.read("xl/sharedStrings.xml")? {
+        Some(text) => shared(&text)?,
+        None => Vec::new(),
+    };
+    let dates = match pack.read("xl/styles.xml")? {
+        Some(text) => date_styles(&text),
+        None => Vec::new(),
+    };
+    let doc = parse(&workbook)?;
+    // 1904 年起算的（旧版 Mac 的 Excel）
+    let late = all(doc.root(), "workbookPr")
+        .next()
+        .and_then(|props| attr(&props, "date1904"))
+        .is_some_and(|value| value == "1" || value == "true");
+    let (mut sheets, mut used, mut cut) = (Vec::new(), 0usize, false);
+    for sheet in all(doc.root(), "sheet") {
+        let name = attr(&sheet, "name").unwrap_or_default().to_string();
+        let path = attr(&sheet, "id")
+            .and_then(|id| links.iter().find(|(link, _)| link == id))
+            .map(|(_, path)| path.clone());
+        let Some(text) = path.map(|path| pack.read(&path)).transpose()?.flatten() else {
+            continue;
+        };
+        let book = Book {
+            strings: &strings,
+            dates: &dates,
+            late,
+        };
+        let (rows, more, over) = rows_of(&text, &book, limit.saturating_sub(used))?;
+        used += rows
+            .iter()
+            .flatten()
+            .map(|cell| cell.len() + 1)
+            .sum::<usize>();
+        cut |= over || more > 0;
+        sheets.push(Sheet { name, rows, more });
+        if over {
+            break;
+        }
+    }
+    Ok(Preview {
+        format: Format::Sheets,
+        sheets,
+        cut,
+        ..Preview::default()
+    })
+}
+
+struct Book<'a> {
+    strings: &'a [String],
+    /// 各个格子样式是不是日期（格子的 `s` 是第几个）
+    dates: &'a [bool],
+    late: bool,
+}
+
+/// 共用的字符串表：一项里几段不同字体的连起来，注音不算。
+fn shared(text: &str) -> Fallible<Vec<String>> {
+    let doc = parse(text)?;
+    Ok(all(doc.root(), "si").map(rich).collect())
+}
+
+/// 一项字符串里的字（`t` 直接在下面，或在各个 `r` 里）。
+fn rich(node: Node) -> String {
+    let mut out = String::new();
+    for child in node.children() {
+        match child.tag_name().name() {
+            "t" => out.push_str(child.text().unwrap_or_default()),
+            "r" => {
+                for part in kids(child, "t") {
+                    out.push_str(part.text().unwrap_or_default());
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 样式表里各个格子样式是不是日期：内置的日期格式编号，或者自定义格式里写着年月日时分。
+fn date_styles(text: &str) -> Vec<bool> {
+    let Ok(doc) = parse(text) else {
+        return Vec::new();
+    };
+    let custom: Vec<(u32, bool)> = all(doc.root(), "numFmt")
+        .filter_map(|format| {
+            let id = attr(&format, "numFmtId")?.parse().ok()?;
+            Some((id, is_date_code(attr(&format, "formatCode")?)))
+        })
+        .collect();
+    let Some(formats) = all(doc.root(), "cellXfs").next() else {
+        return Vec::new();
+    };
+    kids(formats, "xf")
+        .map(|format| {
+            let id: u32 = attr(&format, "numFmtId")
+                .and_then(|id| id.parse().ok())
+                .unwrap_or(0);
+            match custom.iter().find(|(known, _)| *known == id) {
+                Some((_, date)) => *date,
+                None => matches!(id, 14..=22 | 27..=36 | 45..=47 | 50..=58),
+            }
+        })
+        .collect()
+}
+
+/// 格式码写的是不是日期、时间：去掉引号里的字、方括号里的（颜色、区域）以后还有 y、m、d、h、s。
+fn is_date_code(code: &str) -> bool {
+    let (mut quoted, mut bracket) = (false, false);
+    for ch in code.chars() {
+        match ch {
+            '"' => quoted = !quoted,
+            '[' if !quoted => bracket = true,
+            ']' if !quoted => bracket = false,
+            'y' | 'Y' | 'm' | 'M' | 'd' | 'D' | 'h' | 'H' | 's' | 'S' if !quoted && !bracket => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// 一张表的各行。返回行、后面没给的行数、是不是因为超了字节数停的。
+fn rows_of(text: &str, book: &Book, limit: usize) -> Fallible<(Vec<Vec<String>>, u32, bool)> {
+    let doc = parse(text)?;
+    let Some(data) = all(doc.root(), "sheetData").next() else {
+        return Ok((Vec::new(), 0, false));
+    };
+    let (mut rows, mut used, mut more, mut over) = (Vec::<Vec<String>>::new(), 0usize, 0u32, false);
+    for (index, row) in kids(data, "row").enumerate() {
+        // 行号写着的照它（中间空着的行补上），没写的接着排
+        let at = attr(&row, "r")
+            .and_then(|number| number.parse::<usize>().ok())
+            .map_or(index, |number| number.saturating_sub(1));
+        if over || at >= ROWS {
+            more += 1;
+            continue;
+        }
+        let mut cells: Vec<String> = Vec::new();
+        for (order, cell) in kids(row, "c").enumerate() {
+            let col = attr(&cell, "r").and_then(column).unwrap_or(order);
+            if col >= COLS {
+                continue;
+            }
+            let value = value_of(cell, book);
+            if value.is_empty() {
+                continue;
+            }
+            if cells.len() <= col {
+                cells.resize(col + 1, String::new());
+            }
+            cells[col] = value;
+        }
+        used += cells.iter().map(|cell| cell.len() + 1).sum::<usize>();
+        if used > limit {
+            over = true;
+            more += 1;
+            continue;
+        }
+        if rows.len() < at {
+            rows.resize(at, Vec::new());
+        }
+        rows.push(cells);
+    }
+    // 末尾的空行不要
+    while rows.last().is_some_and(Vec::is_empty) {
+        rows.pop();
+    }
+    Ok((rows, more, over))
+}
+
+/// 格子的位置（`B3`）里是第几列（从 0 起）。
+fn column(reference: &str) -> Option<usize> {
+    let letters: Vec<u8> = (reference.bytes())
+        .take_while(u8::is_ascii_alphabetic)
+        .collect();
+    if letters.is_empty() || letters.len() > 3 {
+        return None;
+    }
+    let number = letters.iter().fold(0usize, |sum, letter| {
+        sum * 26 + (letter.to_ascii_uppercase() - b'A') as usize + 1
+    });
+    Some(number - 1)
+}
+
+/// 一个格子显示的字。
+fn value_of(cell: Node, book: &Book) -> String {
+    let raw = kid(cell, "v")
+        .and_then(|value| value.text())
+        .unwrap_or_default();
+    // 没存算出来的值的公式（不是 Excel 写的文件）：写公式本身
+    if raw.is_empty()
+        && let Some(formula) = kid(cell, "f").and_then(|formula| formula.text())
+    {
+        return format!("={formula}");
+    }
+    match attr(&cell, "t") {
+        Some("s") => (raw.trim().parse::<usize>().ok())
+            .and_then(|index| book.strings.get(index))
+            .cloned()
+            .unwrap_or_default(),
+        Some("inlineStr") => kid(cell, "is").map(rich).unwrap_or_default(),
+        Some("b") => match raw.trim() {
+            "1" => "TRUE".to_string(),
+            _ => "FALSE".to_string(),
+        },
+        Some("str" | "e" | "d") => raw.to_string(),
+        _ => {
+            let Ok(number) = raw.trim().parse::<f64>() else {
+                return raw.to_string();
+            };
+            let date = attr(&cell, "s")
+                .and_then(|style| style.parse::<usize>().ok())
+                .and_then(|style| book.dates.get(style))
+                .copied()
+                .unwrap_or(false);
+            match date {
+                true => date_text(number, book.late),
+                false => number_text(number),
+            }
+        }
+    }
+}
+
+/// 数：整数照写；小数去掉二进制带来的尾巴（`0.30000000000000004`）。
+fn number_text(number: f64) -> String {
+    if number.fract() == 0.0 && number.abs() < 1e15 {
+        return format!("{number:.0}");
+    }
+    let rounded = format!("{number:.10}");
+    rounded
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_string()
+}
+
+/// 日期的序号（1900 年起的天数，小数是一天里的时刻）→ `2026-03-01`、`2026-03-01 09:30:00`、`09:30:00`。
+fn date_text(serial: f64, late: bool) -> String {
+    if !(0.0..2_958_466.0).contains(&serial) {
+        return number_text(serial);
+    }
+    let seconds = (serial.fract() * 86_400.0).round() as u64;
+    let (mut days, seconds) = match seconds >= 86_400 {
+        true => (serial.trunc() as i64 + 1, 0),
+        false => (serial.trunc() as i64, seconds),
+    };
+    let clock = format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    );
+    // 只有时刻
+    if days == 0 {
+        return clock;
+    }
+    if late {
+        days += 1462;
+    }
+    // Excel 把 1900 年当闰年：序号 60 是不存在的 2 月 29 日，之后的都多算了一天
+    if days > 60 {
+        days -= 1;
+    }
+    // 序号 1 是 1900-01-01：换成 1970-01-01 起的天数
+    let (year, month, day) = civil(days - 25_568);
+    match seconds {
+        0 => format!("{year:04}-{month:02}-{day:02}"),
+        _ => format!("{year:04}-{month:02}-{day:02} {clock}"),
+    }
+}
+
+/// 1970-01-01 起的天数 → 年月日。
+fn civil(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pack::tests::pack;
+
+    const WORKBOOK: &str = r#"<workbook xmlns:r="r"><sheets>
+        <sheet name="订单" sheetId="1" r:id="rId1"/><sheet name="空表" sheetId="2" r:id="rId2"/></sheets></workbook>"#;
+    const RELS: &str = r#"<Relationships>
+        <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+        <Relationship Id="rId2" Target="/xl/worksheets/sheet2.xml"/></Relationships>"#;
+    const STRINGS: &str = r#"<sst><si><t>名称</t></si><si><r><t>数</t></r><r><t>量</t></r><rPh><t>注音</t></rPh></si>
+        <si><t>日期</t></si><si><t>螺丝</t></si></sst>"#;
+    const STYLES: &str = r#"<styleSheet><numFmts><numFmt numFmtId="176" formatCode="yyyy&quot;年&quot;m&quot;月&quot;"/>
+        <numFmt numFmtId="177" formatCode="[Red]0.00&quot;d&quot;"/></numFmts>
+        <cellXfs><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="176"/><xf numFmtId="177"/></cellXfs></styleSheet>"#;
+    const SHEET: &str = r#"<worksheet><sheetData>
+        <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="D1" t="s"><v>2</v></c></row>
+        <row r="3"><c r="A3" t="s"><v>3</v></c><c r="B3"><v>0.30000000000000004</v></c><c r="C3" t="b"><v>1</v></c>
+            <c r="D3" s="1"><v>46082</v></c><c r="E3" s="2"><v>46082.5</v></c><c r="F3" s="3"><v>2.5</v></c></row>
+        <row r="4"><c r="A4" t="inlineStr"><is><t>垫片</t></is></c><c r="B4"><f>SUM(B3)</f><v>12</v></c>
+            <c r="C4" t="str"><f>A4</f><v>垫片</v></c></row>
+        </sheetData></worksheet>"#;
+
+    fn book() -> std::path::PathBuf {
+        pack(
+            "a.xlsx",
+            &[
+                ("xl/workbook.xml", WORKBOOK),
+                ("xl/_rels/workbook.xml.rels", RELS),
+                ("xl/sharedStrings.xml", STRINGS),
+                ("xl/styles.xml", STYLES),
+                ("xl/worksheets/sheet1.xml", SHEET),
+                (
+                    "xl/worksheets/sheet2.xml",
+                    "<worksheet><sheetData/></worksheet>",
+                ),
+            ],
+        )
+    }
+
+    #[test]
+    fn 各张表的格子_字符串_数_日期_公式的值() {
+        let path = book();
+        let preview = crate::convert(&path, 1 << 20).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(preview.format, Format::Sheets);
+        let names: Vec<&str> = preview
+            .sheets
+            .iter()
+            .map(|sheet| sheet.name.as_str())
+            .collect();
+        assert_eq!(names, ["订单", "空表"]);
+        let rows = &preview.sheets[0].rows;
+        assert_eq!(rows[0], ["名称", "数量", "", "日期"]);
+        // 中间空着的行留着
+        assert!(rows[1].is_empty());
+        // 日期格式的写成日期；格式码里引号、方括号里的字母不算
+        assert_eq!(
+            rows[2],
+            [
+                "螺丝",
+                "0.3",
+                "TRUE",
+                "2026-03-01",
+                "2026-03-01 12:00:00",
+                "2.5"
+            ]
+        );
+        assert_eq!(rows[3], ["垫片", "12", "垫片"]);
+        assert!(preview.sheets[1].rows.is_empty());
+        assert!(!preview.cut);
+    }
+
+    #[test]
+    fn 太多的只给前面的_写明后面还有几行() {
+        let path = book();
+        let preview = crate::convert(&path, 30).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(preview.sheets.len(), 1);
+        assert_eq!(preview.sheets[0].rows.len(), 1);
+        assert_eq!(preview.sheets[0].more, 2);
+        assert!(preview.cut);
+    }
+
+    #[test]
+    fn 日期的序号() {
+        assert_eq!(date_text(1.0, false), "1900-01-01");
+        assert_eq!(date_text(59.0, false), "1900-02-28");
+        assert_eq!(date_text(61.0, false), "1900-03-01");
+        assert_eq!(date_text(25_569.0, false), "1970-01-01");
+        assert_eq!(date_text(0.75, false), "18:00:00");
+        assert_eq!(date_text(0.0, true), "00:00:00");
+        assert_eq!(date_text(1.0, true), "1904-01-02");
+        assert_eq!(column("A1"), Some(0));
+        assert_eq!(column("AB12"), Some(27));
+    }
+}

@@ -149,8 +149,10 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             if one.state == State::Broken {
                 return Err(out::failed(one.note.clone()));
             }
-            let program = (Program::by_id(&one.program))
-                .map_or(one.program.clone(), |program| program.name.to_string());
+            let program = match one.program.is_empty() {
+                true => String::new(),
+                false => one.shown().0,
+            };
             out::confirm(ctx, &api::confirm_lines(one, &program), tr("确认启用？"))?;
             let ask = Named {
                 name: name.clone(),
@@ -307,8 +309,8 @@ fn print_plugins(ctx: &Ctx, list: &Plugins) -> Result<()> {
         table.row(vec![
             one.name.clone(),
             one.version.clone(),
-            program_name(&one.program),
-            groups(&one.groups),
+            one.shown().0,
+            one.shown().1,
             state,
             one.source.clone(),
         ]);
