@@ -27,6 +27,10 @@ use crate::sync::LockExt as _;
 pub const MANIFEST: &str = "plugin.toml";
 /// git 取下来的最多等多久
 const CLONE_SECS: u64 = 300;
+/// 问远端现在是哪个提交最多等多久
+const REMOTE_SECS: u64 = 20;
+/// 打成一份（装到其他主机）最多这么大
+const PACK_MAX: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Entry {
@@ -94,6 +98,8 @@ pub struct Found {
     pub added: u64,
     /// 开发模式
     pub dev: bool,
+    /// 来源里有新版（[`Installed::check_updates`] 看到的）：git 的是新提交的短号
+    pub newer: Option<String>,
 }
 
 #[derive(Default)]
@@ -103,6 +109,8 @@ pub struct Installed {
     file: Mutex<File>,
     /// 算过的摘要：名字 → 当时目录的样子、摘要
     digests: Mutex<BTreeMap<String, (String, String)>>,
+    /// 来源里有新版的：名字 → 新提交的短号（目录装的是空的）
+    updates: Mutex<BTreeMap<String, String>>,
 }
 
 impl Installed {
@@ -240,6 +248,7 @@ impl Installed {
             digest: digest.unwrap_or_default(),
             added: entry.added,
             dev: false,
+            newer: self.updates.locked().get(name).cloned(),
         }
     }
 
@@ -279,6 +288,17 @@ impl Installed {
         let plugins = self.plugins_dir()?;
         std::fs::create_dir_all(&plugins).map_err(|err| err.to_string())?;
         let (staged, commit) = fetch(source, &plugins)?;
+        self.place(&plugins, staged, shown_source(source), commit)
+    }
+
+    /// 取下来放在 `staged` 的一份装上：照清单里的名字挪到位、记下来源。装不上的把 `staged` 删掉。
+    fn place(
+        &self,
+        plugins: &Path,
+        staged: PathBuf,
+        source: String,
+        commit: String,
+    ) -> Result<String, String> {
         let placed = (|| {
             let manifest = read_manifest(&staged)?;
             if manifest.run.is_empty() {
@@ -312,7 +332,7 @@ impl Installed {
         };
         let mut file = self.file.locked();
         let entry = Entry {
-            source: shown_source(source),
+            source,
             commit,
             added: fr_core::store::now_ms(),
             ..Entry::default()
@@ -320,6 +340,121 @@ impl Installed {
         file.plugins.insert(name.clone(), entry);
         self.save(&file);
         Ok(name)
+    }
+
+    /// 把一个插件打成一份：清单和各个文件的内容（`.git` 不带）。目录里有链接的不打。
+    pub fn export(&self, name: &str) -> Result<(fr_core::plugins::Pack, Vec<u8>), String> {
+        use fr_core::plugins::{Pack, PackFile};
+        let found = self.one(name).ok_or_else(|| gone(name))?;
+        let entry = (self.file.locked().plugins.get(name).cloned()).unwrap_or_default();
+        let (mut files, mut bytes) = (Vec::new(), Vec::new());
+        for (relative, path, link) in walk(&found.dir)? {
+            if relative == ".git" || relative.starts_with(".git/") {
+                continue;
+            }
+            if link {
+                return Err(tf!(
+                    "目录中有链接，无法复制：{path}",
+                    path = relative.as_str()
+                ));
+            }
+            let content = std::fs::read(&path).map_err(|err| err.to_string())?;
+            if (bytes.len() + content.len()) as u64 > PACK_MAX {
+                return Err(tr("插件超过 64 MB，无法复制").to_string());
+            }
+            files.push(PackFile {
+                path: relative,
+                len: content.len() as u64,
+                exec: executable(&path),
+            });
+            bytes.extend_from_slice(&content);
+        }
+        // 目录装的：来源是那台主机上的路径，带过去没有用
+        let git = is_git(&entry.source);
+        let pack = Pack {
+            name: name.to_string(),
+            source: git.then(|| entry.source.clone()).unwrap_or_default(),
+            commit: git.then(|| entry.commit.clone()).unwrap_or_default(),
+            files,
+        };
+        Ok((pack, bytes))
+    }
+
+    /// 装一份打好的（[`Self::export`]）。装上是未确认的。回它的名字。
+    pub fn import(&self, pack: &fr_core::plugins::Pack, bytes: &[u8]) -> Result<String, String> {
+        let total: u64 = pack.files.iter().map(|file| file.len).sum();
+        if total != bytes.len() as u64 || total > PACK_MAX {
+            return Err(tr("收到的插件内容不完整").to_string());
+        }
+        let plugins = self.plugins_dir()?;
+        std::fs::create_dir_all(&plugins).map_err(|err| err.to_string())?;
+        let staged = plugins.join(format!(".staged-{}", fr_core::store::now_ms()));
+        let _ = std::fs::remove_dir_all(&staged);
+        let written = (|| {
+            let mut at = 0usize;
+            for file in &pack.files {
+                // 只往这个目录里面写
+                let inside = !file.path.is_empty()
+                    && !file.path.contains(['\\', ':'])
+                    && (file.path.split('/')).all(|part| {
+                        !part.is_empty() && part != "." && part != ".." && part != ".git"
+                    });
+                if !inside {
+                    return Err(tf!("文件路径无效：{path}", path = file.path.as_str()));
+                }
+                let target = staged.join(&file.path);
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+                }
+                let end = at + file.len as usize;
+                std::fs::write(&target, &bytes[at..end]).map_err(|err| err.to_string())?;
+                if file.exec {
+                    set_executable(&target);
+                }
+                at = end;
+            }
+            Ok(())
+        })();
+        if let Err(err) = written {
+            let _ = std::fs::remove_dir_all(&staged);
+            return Err(err);
+        }
+        self.place(&plugins, staged, pack.source.clone(), pack.commit.clone())
+    }
+
+    /// 看各个另装的插件的来源里有没有新版，记下来（[`Found::newer`]）：git 装的问远端现在的提交，目录
+    /// 装的比目录现在的内容。连不上的、来源没了的当没有。结果和上次不一样返回 true。
+    pub fn check_updates(&self) -> bool {
+        let Ok(plugins) = self.plugins_dir() else {
+            return false;
+        };
+        let entries: Vec<(String, Entry)> = (self.file.locked().plugins.iter())
+            .filter(|(_, entry)| entry.dev.is_empty() && !entry.source.is_empty())
+            .map(|(name, entry)| (name.clone(), entry.clone()))
+            .collect();
+        let mut found = BTreeMap::new();
+        for (name, entry) in entries {
+            let newer = match is_git(&entry.source) {
+                true => remote_head(&entry.source)
+                    .filter(|head| !entry.commit.is_empty() && *head != entry.commit)
+                    .map(|head| head.chars().take(7).collect::<String>()),
+                false => (|| {
+                    // 照装的时候那样拷一份出来比（`.git` 不算）
+                    let (staged, _) = fetch(&entry.source, &plugins).ok()?;
+                    let theirs = digest(&staged);
+                    remove_tree(&staged);
+                    let ours = digest(&plugins.join(&name)).ok()?;
+                    (theirs.ok()? != ours).then(String::new)
+                })(),
+            };
+            if let Some(newer) = newer {
+                found.insert(name, newer);
+            }
+        }
+        let mut updates = self.updates.locked();
+        let changed = *updates != found;
+        *updates = found;
+        changed
     }
 
     /// 开发模式：记下 `source` 这个目录，直接运行里面的代码，不用确认。回它的名字。
@@ -393,6 +528,7 @@ impl Installed {
             entry.commit = commit;
         }
         self.save(&file);
+        self.updates.locked().remove(name);
         Ok(())
     }
 
@@ -415,6 +551,7 @@ impl Installed {
         unpick(&mut file, name);
         self.save(&file);
         self.digests.locked().remove(name);
+        self.updates.locked().remove(name);
         Ok(())
     }
 
@@ -500,6 +637,7 @@ fn look_dev(name: &str, entry: Entry) -> Found {
         digest: String::new(),
         added: entry.added,
         dev: true,
+        newer: None,
     }
 }
 
@@ -630,6 +768,44 @@ fn clone(url: &str, into: &Path) -> Result<String, String> {
     remove_tree(&into.join(".git"));
     Ok(commit)
 }
+
+/// 远端现在的提交（`git ls-remote <地址> HEAD`）；连不上是 None。
+fn remote_head(url: &str) -> Option<String> {
+    let mut command = std::process::Command::new("git");
+    command
+        .args(["ls-remote", "--", url, "HEAD"])
+        .stdin(std::process::Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0");
+    let mut env = Vec::new();
+    crate::proxy::add_env(&mut env);
+    command.envs(env);
+    fr_core::ssh::no_window(&mut command);
+    let out = output_within(command, std::time::Duration::from_secs(REMOTE_SECS)).ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let head = text.split_whitespace().next()?;
+    (out.status.success() && head.len() >= 7 && head.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| head.to_string())
+}
+
+#[cfg(unix)]
+fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn executable(_path: &Path) -> bool {
+    false
+}
+
+#[cfg(unix)]
+fn set_executable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+}
+
+#[cfg(not(unix))]
+fn set_executable(_path: &Path) {}
 
 /// 跑完一条命令拿它的输出，最多等 `limit`，到时结束它。
 fn output_within(
@@ -969,6 +1145,62 @@ features = [{ id = "view" }]
             std::fs::read_to_string(updated.dir.join("main.js")).unwrap(),
             "// 2 changed"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 来源变了看得出有新版_更新后不再提示() {
+        let dir = scratch("newer");
+        let store = Installed::default();
+        store.load(dir.join("home"));
+        let from = source(&dir);
+        store.add(&from.to_string_lossy()).unwrap();
+        // 来源没变：没有新版（来源里的 `.git` 不算）
+        assert!(!store.check_updates());
+        assert_eq!(store.one("pi-fix").unwrap().newer, None);
+        std::fs::write(from.join("main.js"), "// 2 changed").unwrap();
+        assert!(store.check_updates());
+        assert_eq!(store.one("pi-fix").unwrap().newer, Some(String::new()));
+        // 再看一次结果一样
+        assert!(!store.check_updates());
+        store.update("pi-fix", &|| ()).unwrap();
+        assert_eq!(store.one("pi-fix").unwrap().newer, None);
+        assert!(!store.check_updates());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 打成一份装到另一处_内容一样_未确认_路径往外的不装() {
+        let dir = scratch("pack");
+        let store = Installed::default();
+        store.load(dir.join("home"));
+        let from = source(&dir);
+        store.add(&from.to_string_lossy()).unwrap();
+        let (pack, bytes) = store.export("pi-fix").unwrap();
+        let paths: Vec<&str> = pack.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["lib/a.js", "main.js", MANIFEST]);
+        // 目录装的：来源不带过去
+        assert_eq!((pack.source.as_str(), pack.commit.as_str()), ("", ""));
+
+        let other = Installed::default();
+        other.load(dir.join("other"));
+        assert_eq!(other.import(&pack, &bytes).unwrap(), "pi-fix");
+        let there = other.one("pi-fix").unwrap();
+        assert_eq!(there.state, State::Unconfirmed);
+        assert_eq!(there.digest, store.one("pi-fix").unwrap().digest);
+        assert!(there.source.is_empty());
+        // 已经有了的不盖
+        assert!(other.import(&pack, &bytes).is_err());
+
+        // 内容不全、路径往外的不装，也不留下东西
+        let third = Installed::default();
+        third.load(dir.join("third"));
+        assert!(third.import(&pack, &bytes[1..]).is_err());
+        let mut bad = pack.clone();
+        bad.files[0].path = "../out.js".into();
+        assert!(third.import(&bad, &bytes).is_err());
+        assert!(!dir.join("third/plugins/out.js").exists());
+        assert!(third.all().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

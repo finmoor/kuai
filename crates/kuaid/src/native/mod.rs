@@ -45,6 +45,9 @@ use crate::term::{Procs, Registry, Session};
 
 /// 多久看一遍各个终端里在跑什么
 const SCAN: Duration = Duration::from_secs(1);
+/// 看插件的来源里有没有新版：常驻进程起来后过这么久看第一次，之后隔这么久
+const UPDATES_FIRST: Duration = Duration::from_secs(120);
+const UPDATES_EVERY: Duration = Duration::from_secs(6 * 3600);
 /// 「新建对话」刚开的，发话时最多等程序起来这么久
 const START_WAIT: Duration = Duration::from_secs(120);
 /// 问到的「能选什么」留这么久
@@ -160,6 +163,10 @@ impl Native {
         };
         let done: std::result::Result<(), String> = match method {
             "plugin.list" => Ok(()),
+            "plugin.outdated" => {
+                plugins.check_updates();
+                Ok(())
+            }
             "plugin.add" => {
                 let ask: Source = serde_json::from_value(params).map_err(bad)?;
                 plugins.add(&ask.source, ask.dev).map(drop)
@@ -192,6 +199,28 @@ impl Native {
             (self.0.caps_kept.lock().unwrap_or_else(|e| e.into_inner())).clear();
         }
         Ok(serde_json::to_value(plugins.list())?)
+    }
+
+    /// `plugin.export`：一份打好的插件和它各个文件的内容。
+    pub fn plugin_export(&self, params: serde_json::Value) -> Result<(serde_json::Value, Vec<u8>)> {
+        let failed = |err: String| anyhow::Error::from(ApiError::new(ErrorCode::Failed, err));
+        let name = params["name"].as_str().unwrap_or_default();
+        let (pack, bytes) = self.0.plugins.export(name).map_err(failed)?;
+        Ok((serde_json::to_value(pack)?, bytes))
+    }
+
+    /// `plugin.import`：装一份打好的，回新的清单。
+    pub fn plugin_import(
+        &self,
+        params: serde_json::Value,
+        bytes: &[u8],
+    ) -> Result<serde_json::Value> {
+        let pack: fr_core::plugins::Pack = serde_json::from_value(params)
+            .map_err(|err| ApiError::new(ErrorCode::BadRequest, err.to_string()))?;
+        (self.0.plugins.import(&pack, bytes))
+            .map_err(|err| anyhow::Error::from(ApiError::new(ErrorCode::Failed, err)))?;
+        (self.0.caps_kept.lock().unwrap_or_else(|e| e.into_inner())).clear();
+        Ok(serde_json::to_value(self.0.plugins.list())?)
     }
 
     fn talk(&self, term: &str) -> Result<Arc<Talk>> {
@@ -846,6 +875,8 @@ fn probe_error(err: &fr_plugin::rpc::RpcError) -> anyhow::Error {
 
 fn scan_loop(inner: Weak<Inner>, terms: Registry) {
     let mut beat = Instant::now();
+    // 看插件的来源里有没有新版：起来后过一阵看第一次，之后隔 [`UPDATES_EVERY`]
+    let mut updates = Instant::now() + UPDATES_FIRST;
     loop {
         std::thread::sleep(SCAN);
         let Some(inner) = inner.upgrade() else {
@@ -853,6 +884,16 @@ fn scan_loop(inner: Weak<Inner>, terms: Registry) {
         };
         if inner.stop.load(Ordering::SeqCst) {
             return;
+        }
+        if Instant::now() >= updates {
+            updates = Instant::now() + UPDATES_EVERY;
+            // 要联网，另起线程：不挡着认终端
+            let checking = inner.clone();
+            let _ = std::thread::Builder::new()
+                .name("plugin-updates".into())
+                .spawn(move || {
+                    checking.plugins.check_updates();
+                });
         }
         scan(&inner, &terms);
         if beat.elapsed() >= BEAT {

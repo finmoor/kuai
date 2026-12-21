@@ -4861,5 +4861,17 @@
   "由插件提供": "Provided by plugin",
   "预设「{name}」开成终端时无法指定模型": "Preset \"{name}\" can't take a model when opened as a terminal",
   "{program} 不支持指定思考深度。": "{program} has no option for reasoning effort.",
-  "前面 {n} 步未显示": "{n} earlier {n|step|steps} not shown"
+  "前面 {n} 步未显示": "{n} earlier {n|step|steps} not shown",
+  "有新版本": "Update available",
+  "自动，「{name}」无法启动": "Automatic; \"{name}\" failed to start",
+  "将插件复制到其他主机；复制后需在该主机上启用": "Copy a plugin to another host; enable it there afterwards",
+  "检查各插件的来源是否有新版本": "Check each plugin's source for a newer version",
+  "目标主机的编号或名称": "ID or name of the destination host",
+  "启用请运行 kuai --host {host} plugin enable {name}": "To enable it, run kuai --host {host} plugin enable {name}",
+  "已复制「{name}」到 {host}，尚未启用": "Copied \"{name}\" to {host}; not enabled yet",
+  "所有插件均为最新": "All plugins are up to date",
+  "插件超过 64 MB，无法复制": "The plugin is larger than 64 MB and cannot be copied",
+  "收到的插件内容不完整": "The plugin content received is incomplete",
+  "文件路径无效：{path}": "Invalid file path: {path}",
+  "目录中有链接，无法复制：{path}": "The directory contains a link and cannot be copied: {path}"
 }

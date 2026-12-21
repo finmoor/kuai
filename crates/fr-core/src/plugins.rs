@@ -17,6 +17,35 @@ pub mod method {
     pub const ENABLE: &str = "plugin.enable";
     pub const DISABLE: &str = "plugin.disable";
     pub const PICK: &str = "plugin.pick";
+    /// 现在就看一遍各个插件的来源里有没有新版，回 [`Plugins`]（平时主机隔几小时自己看一次）
+    pub const OUTDATED: &str = "plugin.outdated";
+    /// 把一个插件打成一份（[`Pack`]，文件内容跟在回答后面）：装到其他主机用
+    pub const EXPORT: &str = "plugin.export";
+    /// 装一份打好的（参数是 [`Pack`]，文件内容跟在请求后面）。装上是未确认的
+    pub const IMPORT: &str = "plugin.import";
+}
+
+/// 一份打好的插件：各个文件的内容照 `files` 的先后连着，跟在消息后面。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pack {
+    pub name: String,
+    /// git 装的：地址和取下来的提交（装过去以后照它更新）。目录装的是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub commit: String,
+    #[serde(default)]
+    pub files: Vec<PackFile>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackFile {
+    /// 相对路径，`/` 分隔
+    pub path: String,
+    pub len: u64,
+    /// 可执行（Windows 上不分）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub exec: bool,
 }
 
 /// `plugin.list` 的回答，各个改动的请求（`plugin.add` 等）回的也是它。
@@ -72,6 +101,9 @@ pub struct Plugin {
     /// 它保存了数据：数据目录占多少字节；没有数据目录是 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<u64>,
+    /// 来源里有新版：git 装的是新提交的短号，目录装的是空的。没有、没看过是 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newer: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -131,6 +163,9 @@ pub struct GroupImpl {
     /// 能做这一组的插件（能用的），内置的在前
     #[serde(default)]
     pub candidates: Vec<String>,
+    /// 自动选的那家起不来、换了下一家时：起不来的那个插件
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub down: String,
 }
 
 /// 组的名字。
@@ -261,6 +296,10 @@ pub struct PluginRow {
     pub disable: bool,
     /// 能「更新」（照来源再取一次）
     pub update: bool,
+    /// 来源里有新版时写的那一句；没有是空的
+    pub newer: String,
+    /// 能装到其他主机（另装的、读得了的）
+    pub copy: bool,
     /// 「卸载」前的确认；内置的没有
     pub remove: Option<Remove>,
 }
@@ -426,9 +465,13 @@ impl Plugins {
             false => group.pick.as_str(),
         };
         let why = match (group.pick.is_empty(), whole.is_empty()) {
-            (false, _) => tr("单独指定"),
-            (true, false) => tr("跟随整家"),
-            (true, true) => tr("自动"),
+            (false, _) => tr("单独指定").to_string(),
+            (true, false) => tr("跟随整家").to_string(),
+            // 自动选的那家起不来、换了下一家
+            (true, true) if !group.down.is_empty() => {
+                crate::tf!("自动，「{name}」无法启动", name = group.down.as_str())
+            }
+            (true, true) => tr("自动").to_string(),
         };
         let missing = match group.by.is_empty() {
             false => String::new(),
@@ -448,7 +491,7 @@ impl Plugins {
                 true => String::new(),
                 false => self.shown(&group.by),
             },
-            why: why.to_string(),
+            why,
             missing,
             choice: (group.candidates.len() > 1 || !group.pick.is_empty())
                 .then(|| self.choice(tr("跟随整家"), &group.candidates, &group.pick)),
@@ -517,6 +560,11 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
         },
         disable: !plugin.builtin && plugin.state == State::Enabled,
         update: !plugin.builtin && !plugin.dev && !plugin.source.is_empty(),
+        newer: match &plugin.newer {
+            Some(_) => tr("有新版本").to_string(),
+            None => String::new(),
+        },
+        copy: !plugin.builtin && plugin.state != State::Broken,
         remove: (!plugin.builtin).then(|| Remove {
             title: crate::tf!("卸载插件「{name}」？", name = plugin.name.as_str()),
             body: match plugin.dev {
@@ -560,6 +608,7 @@ mod tests {
             by: by.into(),
             pick: pick.into(),
             candidates: candidates.iter().map(|name| name.to_string()).collect(),
+            down: String::new(),
         }
     }
 

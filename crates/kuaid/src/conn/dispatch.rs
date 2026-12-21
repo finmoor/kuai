@@ -334,6 +334,26 @@ pub(super) fn handle(
         }
         // 插件：装着哪些、各家程序的各组由谁做；装、更新、卸、启用、停用、指定。要取代码、算摘要，
         // 放到自己的线程里
+        // 装到其他主机：这台打成一份交给客户端，客户端再交给那台装上
+        "plugin.export" => {
+            let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
+            spawn(move || match shared.native.plugin_export(params) {
+                Ok((pack, bytes)) => {
+                    let response = Response {
+                        id,
+                        result: Some(pack),
+                        bytes: bytes.len() as u64,
+                        ..Default::default()
+                    };
+                    conn.send(&response, &bytes);
+                }
+                Err(err) => conn.reply(id, Err(err)),
+            });
+        }
+        "plugin.import" => {
+            let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
+            spawn(move || conn.reply(id, shared.native.plugin_import(params, &payload)));
+        }
         method if method.starts_with("plugin.") => {
             let (conn, shared) = (conn.clone(), shared.clone());
             let (method, params) = (method.to_string(), request.params);

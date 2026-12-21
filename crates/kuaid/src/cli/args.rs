@@ -144,6 +144,15 @@ pub enum PluginCmd {
         #[arg(value_name = trc("参数名", "名称"))]
         name: String,
     },
+    #[command(about = tr("检查各插件的来源是否有新版本"))]
+    Outdated,
+    #[command(about = tr("将插件复制到其他主机；复制后需在该主机上启用"))]
+    Copy {
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+        #[arg(long, value_name = trc("参数名", "主机"), help = tr("目标主机的编号或名称"))]
+        to: String,
+    },
     #[command(about = tr("指定 AI 程序由哪个插件提供"))]
     Use {
         #[arg(value_name = trc("参数名", "程序"), help = tr("如 claude、codex"))]

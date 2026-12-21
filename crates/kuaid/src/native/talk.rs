@@ -427,6 +427,8 @@ impl Talk {
             Ok(plugin) => Some(plugin),
             Err(err) => {
                 crate::daemon::log(&format!("终端 {}：{}", self.term, err.message));
+                // 自动选的起不来：还有别的候选就换下一家，下一步用它
+                (self.plugins).failed(self.program.id, group, &name, version.as_ref());
                 None
             }
         }
@@ -1164,6 +1166,19 @@ impl Talk {
                 true => core.state.info.compacting.or(Some(now_ms())),
                 false => None,
             },
+            by: (core.by.iter())
+                .filter(|(_, label)| !label.is_empty())
+                .map(|(group, label)| {
+                    // `名字@版本#第几个进程`
+                    let label = label.split('#').next().unwrap_or_default();
+                    let (plugin, version) = label.split_once('@').unwrap_or((label, ""));
+                    fr_core::agent::By {
+                        group: group.id().to_string(),
+                        plugin: plugin.to_string(),
+                        version: version.to_string(),
+                    }
+                })
+                .collect(),
             ..Info::default()
         };
         if info != core.state.info {
@@ -1316,6 +1331,7 @@ impl Talk {
             "open_turn": core.open_turn,
             "watched": core.watched,
             "hook": core.hook.map(|(state, _)| state),
+            "by": core.state.info.by,
             "status": core.state.info.status,
             "asks": core.state.asks.len(),
             "watchers": core.watchers.len(),
