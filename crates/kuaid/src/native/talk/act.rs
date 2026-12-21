@@ -433,7 +433,8 @@ impl Talk {
         Err(unable())
     }
 
-    /// `chat.set` 的模型、思考深度：打开程序的选项面板，挪到 `value`，按面板写的生效的键。程序再问一句
+    /// `chat.set` 的模型、思考深度：程序给了轮换的键的照 [`Self::cycle`]；不然打开程序的选项面板，挪到
+    /// `value`，按面板写的生效的键。程序再问一句
     /// 的（换模型要重读对话）照提问出到对话里，由人回答。
     pub fn set_option(&self, id: &str, value: &str) -> Result<()> {
         if self.by_plugin(&format!("option:{id}")) {
@@ -443,6 +444,13 @@ impl Talk {
             return Ok(());
         }
         let feature = self.default_act(&format!("option:{id}"))?;
+        // 程序给了轮换的键的（没有面板）：按到状态行上是要的那个为止
+        if let Some(key) = feature.cycle.clone() {
+            let unable = || anyhow!(tr("未能更换，请切换到终端"));
+            self.cycle(id, value, &key, &unable, &|| anyhow!(tr("未找到该选项")))?;
+            self.picked(id, value);
+            return Ok(());
+        }
         let (session, plugin) = self.hands()?;
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
         self.core().driving = true;
@@ -576,9 +584,27 @@ impl Talk {
             return self.set_option("mode", mode);
         }
         let feature = self.default_act("option:mode")?;
-        let unable = || anyhow!(tr("无法切换到该权限模式，请切换到终端"));
         let Some(key) = feature.cycle.clone() else {
             return self.set_option("mode", mode);
+        };
+        let unable = || anyhow!(tr("无法切换到该权限模式，请切换到终端"));
+        self.cycle("mode", mode, &key, &unable, &unable)
+    }
+
+    /// 按轮换的键，按到状态行上的 `id`（`mode`、`effort`、`model`）是 `value` 为止；转了一圈没有的不再按
+    /// （报 `missing`：这个模型没有这一档）。按了没反应的报 `unable`。
+    fn cycle(
+        &self,
+        id: &str,
+        value: &str,
+        key: &str,
+        unable: &dyn Fn() -> anyhow::Error,
+        missing: &dyn Fn() -> anyhow::Error,
+    ) -> Result<()> {
+        let read = |view: &View| match id {
+            "mode" => view.status.mode.clone(),
+            "effort" => view.status.effort.clone(),
+            _ => view.status.model.clone(),
         };
         let (session, plugin) = self.hands()?;
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
@@ -587,17 +613,17 @@ impl Talk {
         let mut seen: Vec<Option<String>> = Vec::new();
         loop {
             on_input(&view)?;
-            let now = view.status.mode.clone();
-            if now.as_deref() == Some(mode) {
+            let now = read(&view);
+            if now.as_deref() == Some(value) {
                 return Ok(());
             }
             if seen.contains(&now) || seen.len() >= CYCLE {
-                return Err(unable());
+                return Err(missing());
             }
             seen.push(now.clone());
-            session.keys(std::slice::from_ref(&key))?;
+            session.keys(&[key.to_string()])?;
             view = (self.judge(&session, &plugin, SHOWN, |view| {
-                view.screen != ScreenKind::Input || view.status.mode != now
+                view.screen != ScreenKind::Input || read(view) != now
             }))
             .ok_or_else(unable)?;
         }

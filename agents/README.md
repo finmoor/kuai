@@ -73,6 +73,7 @@ features = [                   # 组里的功能点；没列的就是不做
   { id = "act.send", by = "default", clear = "ctrl+u" },
   { id = "act.interrupt", by = "default", keys = ["esc"] },
   { id = "option:model", by = "default", open = "/model" },
+  { id = "option:effort", by = "default", cycle = "shift+tab" },
 ]
 
 [program]                      # 程序表里没有的程序才写
@@ -167,6 +168,10 @@ setup = { npm = "@earendil-works/pi-coding-agent", update = "pi update self" }
 - `noise`：可以随便变的行（`[从, 到]`）；别的行变了 kuaid 就再问一次。
 - `draft`：输入框里的字，`state` 是 `empty`、`text`（带 `text`）、`folded`（程序把贴进去的折成了一行摘要）、`partial`、`unknown`。
 - `ask`：程序在问（确认框、菜单）。`state` 是 `present` 时带 `mark`（按内容算的记号，换了一个提问就变）、`kind`、`title`、`detail`、`choices`（`id`、`kind`、`label`，按哪个 `key` 选它，指着的那项 `selected`）。选项没有自己的键时给 `nav`（`prev`、`next`、`confirm`），用默认做法回答（`act.answer`）时 kuaid 挪到那一项再确认。`kind` 是 `dialog` 的只出一个「关掉」，请人到终端操作。
+- 运行中换模型、思考深度、权限模式用默认做法（`option:*` 的 `by = "default"`）有两种写法：
+  - `cycle = "<键>"`：kuaid 按这个键，按到 `status` 里的 `model`、`effort`、`mode` 是要的那个为止，转了一圈没有就报没有这一项。
+  - `open = "<命令>"`：kuaid 输入这句、回车打开面板，照 `panel` 挪到要的那一项再按 `apply`。面板开着时 `view` 里带 `panel`：`{"id": "model", "options": [{"id": "acme/big", "pointed": true}, …], "prev": "up", "next": "down", "apply": "enter"}`，`id` 和 `caps` 里报的一样。
+- `rebind`：屏幕上看得出换了对话（程序里新开、恢复了别的）。kuaid 马上再问一次 `locate`。
 - 用默认做法发话（`act.send` 的 `by = "default"`）要认得出：`screen` 是 `input`、`can_send`、`ask.state` 是 `none`，`draft` 认得出是空的还是那句话。kuaid 先清掉框里没发的字（清单里的 `clear` 键），贴进去，等 `draft` 就是这句话再回车。
 
 `launch`、`resume` → 启动的参数表（不是一行命令，怎么加引号是 kuaid 的事）：

@@ -49,4 +49,7 @@ features = [
   { id = "act.send", by = "default", clear = "ctrl+u" },
   { id = "act.interrupt", by = "default", keys = ["esc"] },
   { id = "act.answer", by = "default" },
+  # 换模型：/model 的面板里挪到那一项、回车；思考深度：Shift+Tab 轮着换，看状态行
+  { id = "option:model", by = "default", open = "/model" },
+  { id = "option:effort", by = "default", cycle = "shift+tab" },
 ]

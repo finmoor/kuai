@@ -15,6 +15,10 @@ const STATUS = /(\S+) • (off|minimal|low|medium|high|xhigh|max)$/;
 const FOLDED = /\[paste #\d+ (?:\+(\d+) lines|(\d+) chars)\]/;
 // 在程序里新开了对话（/new）：清屏以后只有这一行
 const FRESH = /^ ✓ New session started$/;
+// 在程序里换到了别的对话（/resume）：重画那个对话，最后是这一行
+const RESUMED = /^ Resumed session$/;
+// 面板里的按键提示
+const KEYS = /cancel|close|esc|ctrl\+|enter to/i;
 // 输入框最多看这么多行
 const DRAFT_ROWS = 20;
 
@@ -80,6 +84,34 @@ function menu(screen, rows, bottom) {
   };
 }
 
+// 选模型的面板（/model）：一行一个 `名字 [提供方]`，`→` 指着一项。kuaid 替人换模型时照它挪、按回车
+// （只管这一个会话；Ctrl+S 才是存成默认）。
+function modelPanel(rows, start, end, hint) {
+  if (!/enter to select/i.test(hint)) return null;
+  const options = [];
+  for (const text of rows.slice(start, end)) {
+    const found = /^(→|\s)\s+(?:✓\s+)?(\S+) \[([^\]]+)\]/.exec(text);
+    if (found) options.push({ id: `${found[3]}/${found[2]}`, label: found[2], ...(found[1] === "→" ? { pointed: true } : {}) });
+  }
+  if (options.length < 2 || options.filter((option) => option.pointed).length !== 1) return null;
+  return { id: "model", options, prev: "up", next: "down", apply: "enter" };
+}
+
+/**
+ * 输入框上面最后一个「换了对话」的记号：{kind: "fresh" | "resumed", above: 它上面各行的字}，没有是 null。
+ * 认会话时用（main.js）：`/new` 之后等新文件，`/resume` 之后照屏幕上重画的对话找是哪个。
+ */
+function marker(screen) {
+  const seen = view(screen);
+  if (!seen.rebind) return null;
+  const rows = screen.lines.map((line) => line.text);
+  for (let row = seen.noise[0][1]; row >= 0; row--) {
+    if (FRESH.test(rows[row])) return { kind: "fresh", above: rows.slice(0, row) };
+    if (RESUMED.test(rows[row])) return { kind: "resumed", above: rows.slice(0, row) };
+  }
+  return null;
+}
+
 function view(screen) {
   const rows = screen.lines.map((line) => line.text);
   const unknown = { screen: "unknown", busy: "unknown", can_send: false };
@@ -94,7 +126,10 @@ function view(screen) {
   const asked = bottom < 0 ? null : menu(screen, rows, bottom);
   if (asked) return asked;
   const footer = bottom < 0 ? [] : rows.slice(bottom + 1).filter((text) => text.trim() !== "");
-  if (bottom < 0 || footer.length === 0 || footer.length > 3) {
+  // 敲 `/`、`@` 时输入框下面弹出候选（一行一项，`→` 指着一项），排在目录行上面：还是输入框
+  const suggesting =
+    footer.length > 3 && STATUS.test(footer[footer.length - 1]) && footer.slice(0, -2).every((text) => /^(→ | {2})\S/.test(text));
+  if (bottom < 0 || footer.length === 0 || (footer.length > 3 && !suggesting)) {
     // 刚起来：横线和状态行还没画出来
     const blank = rows.every((text) => text.trim() === "");
     return blank || rows.some((text) => /^ [▀█ ]+ v\d/.test(text)) ? { ...unknown, screen: "starting" } : unknown;
@@ -110,17 +145,28 @@ function view(screen) {
       break;
     }
   }
-  // 面板（选模型、恢复会话、设置）把输入框换掉：横线上面那一行是淡色的按键提示（人敲的字不是淡色的）
-  let hintRow = bottom - 1;
-  while (hintRow > top && rows[hintRow].trim() === "") hintRow--;
-  const hint = hintRow > top ? screen.lines[hintRow] : null;
-  const panel = hint !== null && (hint.faint ?? 0) >= hint.text.trim().length && /cancel|close|esc/i.test(hint.text);
+  // 面板（选模型、恢复会话、设置）把输入框换掉：里面有整行淡色的按键提示（人敲的字不是淡色的）。提示
+  // 在最底下（选模型）或在标题下面（恢复会话）；上面那条横线滚出去了的只看最底下一行
+  let last = bottom - 1;
+  while (last > top && rows[last].trim() === "") last--;
+  let hintRow = -1;
+  for (let row = last; row > top && row >= (top < 0 ? last : 0); row--) {
+    const text = rows[row].trim();
+    if (text !== "" && (screen.lines[row].faint ?? 0) >= text.length && KEYS.test(text)) {
+      hintRow = row;
+      break;
+    }
+  }
+  const hint = hintRow < 0 ? null : screen.lines[hintRow];
+  const panel = hint !== null;
   if (top < 0 && !panel) return { ...unknown, status };
   if (panel) {
     // 到终端里操作，给一个「关掉」
     let start = hintRow;
     while (start > 0 && !RULE.test(rows[start - 1]) && !BUSY_RULE.test(rows[start - 1])) start--;
-    const title = (rows.slice(start, hintRow).find((text) => text.trim() !== "") ?? "").trim().slice(0, 80);
+    // 标题那一行右边可能还有别的（恢复会话的筛选条件）
+    const title = (rows.slice(start, bottom).find((text) => text.trim() !== "") ?? "").trim().split(/\s{2,}/)[0].slice(0, 80);
+    const picker = modelPanel(rows, start, hintRow, hint.text);
     return {
       noise: start > 0 ? [[0, start - 1]] : [],
       screen: "terminal",
@@ -137,6 +183,7 @@ function view(screen) {
         note: "no",
       },
       status,
+      ...(picker ? { panel: picker } : {}),
       hint: rows[hintRow].trim(),
     };
   }
@@ -163,8 +210,8 @@ function view(screen) {
     ...(working ? { progress: { why: /compact/i.test(working[2]) ? "compact" : /retry/i.test(working[2]) ? "retry" : "work" } } : {}),
     ask: { state: "none", complete: false },
     status,
-    ...(rows.slice(0, top).some((text) => FRESH.test(text)) ? { rebind: true } : {}),
+    ...(rows.slice(0, top).some((text) => FRESH.test(text) || RESUMED.test(text)) ? { rebind: true } : {}),
   };
 }
 
-module.exports = { view };
+module.exports = { marker, view };
