@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -331,8 +332,9 @@ private fun RemoveDialog(ask: RemoveAsk, onDismiss: () -> Unit, onRemove: (Boole
             Column {
                 Text(ask.body, color = p.mute, fontSize = 15.sp)
                 if (ask.data.isNotEmpty()) {
+                    // 勾选框自带 48dp 的点按区：往左挪，方框和上面的字对齐
                     Row(
-                        Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(8.dp)).clickable { data = !data },
+                        Modifier.fillMaxWidth().padding(top = 8.dp).offset(x = (-14).dp).clip(RoundedCornerShape(8.dp)).clickable { data = !data },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Checkbox(
