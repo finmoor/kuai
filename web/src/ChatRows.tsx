@@ -168,6 +168,16 @@ function Detail(props: { detail: StepDetail; id: string; actions: RowActions }) 
           ))}
         </div>
       );
+    case "agent":
+      return (
+        <div class="dt sub">
+          {detail.note && <div class="nt">{detail.note}</div>}
+          {detail.lines.map((line, index) => (
+            <Line key={index} line={line} />
+          ))}
+          {detail.md && <Markdown text={detail.md} class="sm" />}
+        </div>
+      );
     case "lines":
       return (
         <div class="dt">

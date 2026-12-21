@@ -863,6 +863,11 @@ private fun Detail(detail: StepDetail, key: String, open: MutableMap<String, Boo
             }
             is StepDetail.Text -> Text(detail.text, color = p.mute, fontSize = 13.5.sp, lineHeight = 21.sp)
             is StepDetail.Markdown -> Markdown(detail.md, size = 14.sp)
+            is StepDetail.Agent -> {
+                if (detail.note.isNotEmpty()) Text(detail.note, color = p.mute, fontSize = 12.5.sp)
+                detail.lines.forEach { LineRow(it, expandable = false, expanded = false) {} }
+                if (detail.md.isNotBlank()) Markdown(detail.md, size = 14.sp)
+            }
             is StepDetail.Diff -> detail.files.forEachIndexed { index, file ->
                 FileDiff(file, header = detail.files.size > 1, key = "$key/$index", open = open)
             }

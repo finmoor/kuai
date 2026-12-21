@@ -447,6 +447,17 @@ pub enum ItemStatus {
     Other,
 }
 
+/// 子任务里做的事。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sub {
+    /// 一共调了几次工具
+    #[serde(default)]
+    pub total: u32,
+    /// 最近的若干步：只带画一行要的（做什么、对谁、状态），不带参数、对比和输出
+    #[serde(default)]
+    pub steps: Vec<Item>,
+}
+
 /// 一条是什么。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -510,6 +521,9 @@ pub enum Body {
         /// 结果里的图（读了一张图片、截的屏）
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<Image>,
+        /// 子任务里做的事（`class` 是 [`ToolClass::Agent`] 的）
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sub: Option<Sub>,
     },
     /// 待办清单（Claude 的 TodoWrite、Codex 的计划步骤）
     Todo { todos: Vec<Todo> },
@@ -1388,6 +1402,7 @@ mod tests {
                 input: String::new(),
                 output: String::new(),
                 images: Vec::new(),
+                sub: None,
             },
             Body::Todo {
                 todos: vec![Todo {
