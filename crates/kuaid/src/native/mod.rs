@@ -1130,6 +1130,7 @@ fn scan_loop(inner: Weak<Inner>, terms: Registry) {
         scan(&inner, &terms);
         observe(&inner, &terms);
         inner.triggers.poll(&inner.plugins);
+        answer(&inner, &terms);
         if beat.elapsed() >= BEAT {
             beat = Instant::now();
             // 插件重起过、任务改了没对上的：补上
@@ -1143,6 +1144,44 @@ fn scan_loop(inner: Weak<Inner>, terms: Registry) {
             };
             inner.plugins.beat(&used);
         }
+    }
+}
+
+/// 插件问 kuaid 的（`host.*`）：答了。
+/// - `host.sessions`：这台主机上现在的会话。
+/// - `host.notice`：报一件事，经通知渠道发出去。
+fn answer(inner: &Arc<Inner>, terms: &Registry) {
+    use fr_plugin::rpc::RpcError;
+    for asked in inner.plugins.take_asks() {
+        let result = match asked.method.as_str() {
+            "host.sessions" => {
+                let sessions: Vec<serde_json::Value> = (terms.sessions().into_iter())
+                    .map(|info| {
+                        let talk = info.talk.as_ref();
+                        serde_json::json!({
+                            "id": info.term,
+                            "name": info.label,
+                            "cwd": info.cwd,
+                            "program": talk.map(|talk| talk.agent.id).unwrap_or_default(),
+                            "status": talk.map(|talk| serde_json::json!(talk.status)),
+                        })
+                    })
+                    .collect();
+                Ok(serde_json::json!({ "sessions": sessions }))
+            }
+            "host.notice" => {
+                let text = |name: &str| asked.params[name].as_str().unwrap_or_default();
+                (inner.notices)
+                    .plugin_notice(&inner.plugins, &asked.plugin, text("title"), text("text"))
+                    .map(|()| serde_json::json!({}))
+                    .map_err(|err| RpcError::new(RpcError::BUSY, err))
+            }
+            other => Err(RpcError::new(
+                RpcError::METHOD_NOT_FOUND,
+                format!("没有这个方法：{other}"),
+            )),
+        };
+        asked.answer(result);
     }
 }
 

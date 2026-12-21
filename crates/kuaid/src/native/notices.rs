@@ -34,6 +34,8 @@ const SETTLE: Duration = Duration::from_secs(30);
 const RETRY: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(60)];
 /// 给订阅的插件攒着的，每家最多这么多件（多了丢最早的）
 const PENDING: usize = 200;
+/// 同一个插件两次报事（`host.notice`）至少隔这么久
+const PLUGIN_GAP: Duration = Duration::from_secs(2);
 
 /// 存盘的。
 #[derive(Default, Serialize, Deserialize)]
@@ -100,6 +102,8 @@ struct Inner {
     queue: Mutex<Queue>,
     wake: Condvar,
     tasks: Mutex<Option<TaskOf>>,
+    /// 各个插件上一次报事的时刻
+    plugin_last: Mutex<HashMap<String, Instant>>,
     started: Instant,
     stop: AtomicBool,
 }
@@ -117,6 +121,7 @@ impl Default for Notices {
             queue: Mutex::default(),
             wake: Condvar::new(),
             tasks: Mutex::default(),
+            plugin_last: Mutex::default(),
             started: Instant::now(),
             stop: AtomicBool::new(false),
         }))
@@ -457,6 +462,31 @@ impl Notices {
             };
             self.emit(kind, Some(session), task.clone(), &words);
         }
+    }
+
+    /// 插件自己报的一件（`host.notice`）：两行照它给的。同一个插件 [`PLUGIN_GAP`] 以内再报的不收。
+    pub fn plugin_notice(
+        &self,
+        plugins: &Plugins,
+        plugin: &str,
+        title: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        {
+            let mut last = self.0.plugin_last.lock().unwrap_or_else(|e| e.into_inner());
+            if last.get(plugin).is_some_and(|at| at.elapsed() < PLUGIN_GAP) {
+                return Err("报得太勤".to_string());
+            }
+            last.insert(plugin.to_string(), Instant::now());
+        }
+        if title.trim().is_empty() {
+            return Err("没写 title".to_string());
+        }
+        if self.wants(plugins, Kind::Plugin) {
+            let words = || (title.trim().to_string(), text.trim().to_string());
+            self.emit(Kind::Plugin, None, None, &words);
+        }
+        Ok(())
     }
 
     /// 定时任务的一次运行运行不了（启动失败）。

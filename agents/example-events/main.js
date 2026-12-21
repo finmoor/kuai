@@ -16,6 +16,17 @@ function send(message) {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 }
 
+// 问 kuaid（host.*）：发一个带编号的请求，回答来了再接着做
+let nextId = 1;
+const waiting = new Map();
+function ask(method, params) {
+  return new Promise((resolve, reject) => {
+    const id = `p${nextId++}`;
+    waiting.set(id, { resolve, reject });
+    send({ id, method, params });
+  });
+}
+
 function line(notice) {
   const prefix = settings.prefix ? `${settings.prefix} ` : "";
   return `${prefix}${new Date(notice.at).toISOString()} ${notice.kind} ${notice.title} ${notice.text ?? ""}\n`;
@@ -44,6 +55,17 @@ const requests = {
     const target = params.target;
     if (params.command === "copy-dir") {
       return { message: `${target.name || target.session}：${target.path}`, copy: target.path };
+    }
+    // host.sessions：这台主机上现在的会话。处理函数可以回一个 Promise
+    if (params.command === "sessions") {
+      return ask("host.sessions", {}).then((got) => {
+        const here = got.sessions.filter((one) => one.cwd === target.path);
+        return { message: `${here.length}` };
+      });
+    }
+    // host.notice：报一件事，经用户配的通知渠道发出去（那个去处要勾了「插件的消息」）
+    if (params.command === "announce") {
+      return ask("host.notice", { title: "example-events", text: target.name || target.session }).then(() => ({}));
     }
     if (params.command === "size") {
       return { message: `${fs.statSync(target.path).size} B` };
@@ -83,6 +105,14 @@ input.on("line", (text) => {
     return;
   }
   const { id, method, params = {} } = message;
+  // 自己问 kuaid 的那些的回答
+  if (method === undefined) {
+    const asked = waiting.get(id);
+    waiting.delete(id);
+    if (message.error) asked?.reject(message.error);
+    else asked?.resolve(message.result);
+    return;
+  }
   if (id === undefined) {
     notifications[method]?.(params);
     return;
@@ -92,11 +122,14 @@ input.on("line", (text) => {
     send({ id, error: { code: METHOD_NOT_FOUND, message: `没有这个方法：${method}` } });
     return;
   }
-  try {
-    send({ id, result: handler(params) });
-  } catch (err) {
+  const failed = (err) => {
     const error = err && err.code ? err : { code: -32000, message: String(err && err.message ? err.message : err) };
     send({ id, error });
+  };
+  try {
+    Promise.resolve(handler(params)).then((result) => send({ id, result }), failed);
+  } catch (err) {
+    failed(err);
   }
 });
 // kuaid 退出、停用这个插件时关掉标准输入：跟着退出

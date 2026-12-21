@@ -507,6 +507,25 @@ impl Plugins {
         (running.get(name).filter(|found| found.alive())).map(|found| found.instance)
     }
 
+    /// 各个插件问 kuaid 的（`host.*`），等着答。
+    pub fn take_asks(&self) -> Vec<Asked> {
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        (running.iter())
+            .flat_map(|(name, found)| {
+                let asks = std::mem::take(
+                    &mut *found.inbox.asks.lock().unwrap_or_else(|e| e.into_inner()),
+                );
+                asks.into_iter().map(|(id, method, params)| Asked {
+                    plugin: name.clone(),
+                    method,
+                    params,
+                    id,
+                    running: found.clone(),
+                })
+            })
+            .collect()
+    }
+
     /// 各个插件报的该运行了的触发器：插件、`key`、原因。
     pub fn take_fired(&self) -> Vec<(String, String, String)> {
         let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
@@ -1079,6 +1098,23 @@ struct Inbox {
     dirty: Mutex<HashSet<String>>,
     /// 该运行了的触发器（`trigger.fired`）：`key`、原因
     fired: Mutex<Vec<(String, String)>>,
+    /// 它问 kuaid 的（`host.*`）：请求的编号、方法、参数
+    asks: Mutex<Vec<(Value, String, Value)>>,
+}
+
+/// 插件问 kuaid 的一件（`host.*`）。
+pub struct Asked {
+    pub plugin: String,
+    pub method: String,
+    pub params: Value,
+    id: Value,
+    running: Arc<Running>,
+}
+
+impl Asked {
+    pub fn answer(self, result: Result<Value, RpcError>) {
+        self.running.peer.respond(self.id, result);
+    }
 }
 
 /// 一个起着的插件。
@@ -1295,6 +1331,10 @@ fn incoming(peer: &Peer, name: &str, pongs: &AtomicU64, inbox: &Inbox, incoming:
             }
             _ => {}
         },
+        // 问 kuaid 的：记下，盯终端的线程下一圈来答
+        Incoming::Request { id, method, params } if method.starts_with("host.") => {
+            (inbox.asks.lock().unwrap_or_else(|e| e.into_inner())).push((id, method, params));
+        }
         Incoming::Request { id, method, .. } => peer.respond(
             id,
             Err(RpcError::new(

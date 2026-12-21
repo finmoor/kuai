@@ -4965,5 +4965,6 @@
   "请用 --session、--file 或 --repo 指定对象": "Specify the target with --session, --file, or --repo",
   "适用于": "Applies to",
   "此命令不适用于所选对象": "This command does not apply to the selected item",
-  "没有这条命令": "No such command"
+  "没有这条命令": "No such command",
+  "插件的消息": "Messages from plugins"
 }

@@ -44,7 +44,19 @@ name_en = "Copy session directory"
 where = ["session"]
 
 [[command]]
+id = "sessions"
+name = "此仓库的会话数"
+name_en = "Sessions in this repository"
+where = ["repo"]
+
+[[command]]
 id = "size"
 name = "文件大小"
 name_en = "File size"
 where = ["file"]
+
+[[command]]
+id = "announce"
+name = "发一条通知"
+name_en = "Send a notification"
+where = ["session"]
