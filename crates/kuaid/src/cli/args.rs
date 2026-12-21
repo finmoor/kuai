@@ -192,6 +192,19 @@ pub enum PluginCmd {
     },
     #[command(about = tr("检查各插件的来源是否有新版本"))]
     Outdated,
+    #[command(about = tr("列出插件提供的命令"))]
+    Commands,
+    #[command(about = tr("运行插件提供的命令"))]
+    Run {
+        #[arg(value_name = trc("参数名", "命令"), help = tr("写成「插件名/命令」（见 kuai plugin commands）"))]
+        command: String,
+        #[arg(long, value_name = trc("参数名", "会话"), help = tr("对这个会话：编号"))]
+        session: Option<String>,
+        #[arg(long, value_name = trc("参数名", "路径"), conflicts_with = "session", help = tr("对这个文件"))]
+        file: Option<String>,
+        #[arg(long, value_name = trc("参数名", "路径"), conflicts_with_all = ["session", "file"], help = tr("对这个仓库"))]
+        repo: Option<String>,
+    },
     #[command(about = tr("查看或填写插件的设置"))]
     Config {
         #[arg(value_name = trc("参数名", "名称"))]

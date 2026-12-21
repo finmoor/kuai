@@ -42,6 +42,69 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             about,
             force,
         } => record(ctx, &mut client, &session, &dir, &sample, about, force),
+        PluginCmd::Commands => {
+            let listed = client.call(m::COMMANDS, json!({}))?;
+            let commands: Vec<api::Command> = serde_json::from_value(listed["commands"].clone())?;
+            if ctx.json {
+                return out::json(&json!({ "commands": commands }));
+            }
+            if ctx.quiet {
+                return out::ids(commands.iter().map(|one| one.id.as_str()));
+            }
+            let mut table = Table::new(&[tr("命令"), tr("名称"), tr("适用于")]);
+            for one in &commands {
+                table.row(vec![
+                    format!("{}/{}", one.plugin, one.id),
+                    one.name.clone(),
+                    one.wheres.join(tr("、")),
+                ]);
+            }
+            table.print()
+        }
+        PluginCmd::Run {
+            command,
+            session,
+            file,
+            repo,
+        } => {
+            let (plugin, id) = command
+                .split_once('/')
+                .ok_or_else(|| out::usage(tr("命令应写成「插件名/命令」")))?;
+            let target = match (session, file, repo) {
+                (Some(session), _, _) => api::Target {
+                    kind: "session".into(),
+                    session,
+                    ..api::Target::default()
+                },
+                (_, Some(file), _) => api::Target {
+                    kind: "file".into(),
+                    path: absolute(&file),
+                    ..api::Target::default()
+                },
+                (_, _, Some(repo)) => api::Target {
+                    kind: "repo".into(),
+                    path: absolute(&repo),
+                    ..api::Target::default()
+                },
+                _ => return Err(out::usage(tr("请用 --session、--file 或 --repo 指定对象"))),
+            };
+            let ask = api::RunAsk {
+                plugin: plugin.to_string(),
+                command: id.to_string(),
+                target,
+            };
+            let done: api::Outcome = client.call_as(m::RUN, json!(ask))?;
+            if ctx.json {
+                return out::json(&done);
+            }
+            // 命令行里不替人打开网址、不动剪贴板：照样写出来
+            for line in [&done.message, &done.url, &done.copy] {
+                if !line.is_empty() {
+                    outln!("{line}");
+                }
+            }
+            Ok(())
+        }
         PluginCmd::Config { name, values } => {
             let list: Plugins = client.call_as(m::LIST, json!({}))?;
             let one = (list.plugins.iter())

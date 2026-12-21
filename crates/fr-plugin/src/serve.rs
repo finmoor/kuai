@@ -108,6 +108,11 @@ pub trait Agent: Send + Sync + 'static {
         Ok(())
     }
 
+    // 菜单里的命令
+    fn command_run(&self, run: CommandRun) -> Reply<fr_core::plugins::Outcome> {
+        Err(RpcError::unsupported())
+    }
+
     // 导出对话
     fn export_render(&self, render: ExportRender) -> Reply<fr_core::export::Exported> {
         Err(RpcError::unsupported())
@@ -159,6 +164,7 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "preview.open" => rpc::result(agent.preview_open(rpc::params(params)?)?),
         "notify.send" => rpc::result(agent.notify_send(rpc::params(params)?)?),
         "export.render" => rpc::result(agent.export_render(rpc::params(params)?)?),
+        "command.run" => rpc::result(agent.command_run(rpc::params(params)?)?),
         "trigger.watch" => rpc::result(agent.trigger_watch(rpc::params(params)?)?),
         "trigger.unwatch" => rpc::result(agent.trigger_unwatch(rpc::params(params)?)?),
         "events.push" => rpc::result(agent.events_push(rpc::params(params)?)?),

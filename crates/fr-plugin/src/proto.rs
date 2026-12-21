@@ -512,6 +512,14 @@ pub struct TriggerFired {
     pub summary: String,
 }
 
+/// `command.run`：用户点了菜单里的这条命令。回 [`fr_core::plugins::Outcome`]。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CommandRun {
+    /// 清单里命令的编号
+    pub command: String,
+    pub target: fr_core::plugins::Target,
+}
+
 /// `export.render`：把一段对话写成这种格式的一个文件。回 [`fr_core::export::Exported`]（`name` 空着
 /// 由 kuaid 起）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

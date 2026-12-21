@@ -196,6 +196,12 @@ fn channel_names(manifest: &Manifest) -> Vec<String> {
                 .iter()
                 .map(|format| format.shown().to_string()),
         )
+        .chain(
+            manifest
+                .command
+                .iter()
+                .map(|command| command.shown().to_string()),
+        )
         .collect()
 }
 
@@ -447,6 +453,21 @@ impl Plugins {
                         name: channel.shown().to_string(),
                         fields: channel.fields.clone(),
                     })
+            })
+            .collect()
+    }
+
+    /// 能用的插件带来的命令。
+    pub fn commands(&self) -> Vec<api::Command> {
+        (self.known().iter())
+            .filter(|one| one.usable)
+            .flat_map(|one| {
+                one.manifest.command.iter().map(|command| api::Command {
+                    plugin: one.manifest.name.clone(),
+                    id: command.id.clone(),
+                    name: command.shown().to_string(),
+                    wheres: command.wheres.clone(),
+                })
             })
             .collect()
     }

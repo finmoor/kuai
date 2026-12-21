@@ -4954,5 +4954,16 @@
   "未生效": "Not active",
   "对话还没有内容": "The chat has no content yet",
   "导出失败": "Export failed",
-  "没有这种导出格式": "No such export format"
+  "没有这种导出格式": "No such export format",
+  "写成「插件名/命令」（见 kuai plugin commands）": "Written as \"plugin/command\" (see kuai plugin commands)",
+  "列出插件提供的命令": "List the commands plugins provide",
+  "对这个仓库": "On this repository",
+  "对这个会话：编号": "On this session: its ID",
+  "对这个文件": "On this file",
+  "运行插件提供的命令": "Run a command a plugin provides",
+  "命令应写成「插件名/命令」": "Write the command as \"plugin/command\"",
+  "请用 --session、--file 或 --repo 指定对象": "Specify the target with --session, --file, or --repo",
+  "适用于": "Applies to",
+  "此命令不适用于所选对象": "This command does not apply to the selected item",
+  "没有这条命令": "No such command"
 }
