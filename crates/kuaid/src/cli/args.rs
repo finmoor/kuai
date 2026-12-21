@@ -444,6 +444,17 @@ pub enum SessionCmd {
         #[arg(long, value_name = "N", help = tr("读第 N 条之前的，往前翻页（仅对话；--json 的 first 是下一页的 N）"))]
         before: Option<usize>,
     },
+    #[command(about = tr("列出对话可导出的格式"))]
+    Formats,
+    #[command(about = tr("将对话导出为文件"))]
+    Export {
+        #[command(flatten)]
+        target: SessionTarget,
+        #[arg(long, value_name = trc("参数名", "格式"), help = tr("格式的编号（见 kuai session formats），默认 markdown"))]
+        format: Option<String>,
+        #[arg(short, long, value_name = trc("参数名", "文件"), help = tr("写入此文件；是目录时使用建议的文件名；不写则输出到标准输出"))]
+        output: Option<PathBuf>,
+    },
     #[command(about = tr("输入文字或发送对话消息"))]
     Send {
         #[command(flatten)]

@@ -4940,5 +4940,19 @@
   "触发器要填的项，可重复，如 --with path=/srv/app": "Fields for the trigger, repeatable, for example --with path=/srv/app",
   "--with 要和 --on 一起用": "--with requires --on",
   "触发器": "Trigger",
-  "没有这种触发器": "No such trigger"
+  "没有这种触发器": "No such trigger",
+  "你": "You",
+  "回复": "Reply",
+  "导出时间": "Exported",
+  "省略 {n} 行": "{n} lines omitted",
+  "（图片 {n} 张）": "({n} images)",
+  "写入此文件；是目录时使用建议的文件名；不写则输出到标准输出": "Write to this file; for a directory, use the suggested file name; omit to print to standard output",
+  "列出对话可导出的格式": "List the formats a chat can be exported to",
+  "将对话导出为文件": "Export a chat to a file",
+  "格式的编号（见 kuai session formats），默认 markdown": "Format ID (see kuai session formats); default markdown",
+  "扩展名": "Extension",
+  "未生效": "Not active",
+  "对话还没有内容": "The chat has no content yet",
+  "导出失败": "Export failed",
+  "没有这种导出格式": "No such export format"
 }

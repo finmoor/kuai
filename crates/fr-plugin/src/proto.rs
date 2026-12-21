@@ -512,6 +512,16 @@ pub struct TriggerFired {
     pub summary: String,
 }
 
+/// `export.render`：把一段对话写成这种格式的一个文件。回 [`fr_core::export::Exported`]（`name` 空着
+/// 由 kuaid 起）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExportRender {
+    /// 清单里格式的编号
+    pub format: String,
+    pub meta: fr_core::export::Meta,
+    pub items: Vec<fr_core::agent::Item>,
+}
+
 /// `events.push`：订阅的几类里发生了的事，照先后。回了才算收到，没回的下次再发。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EventsPush {

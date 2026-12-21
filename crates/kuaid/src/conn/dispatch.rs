@@ -238,8 +238,11 @@ pub(super) fn handle(
             conn.reply(id, applied);
         }
         fr_core::tasks::TRIGGERS => {
+            // `errors`：挂了触发器而插件盯不了的任务（编号 → 原因）
             let triggers = shared.native.trigger_kinds();
-            conn.reply(id, Ok(serde_json::json!({ "triggers": triggers })));
+            let errors = shared.native.triggers().errors();
+            let listed = serde_json::json!({ "triggers": triggers, "errors": errors });
+            conn.reply(id, Ok(listed));
         }
         // 读对话（Codex 要先起它的服务）、开对话会话要等一会儿：放到自己的线程里
         m::TASK_TURN | m::TASK_CONTINUE => match required(&request.params, "run") {
@@ -347,6 +350,38 @@ pub(super) fn handle(
                         .and_then(|list| Ok(serde_json::to_value(list)?)),
                 };
                 conn.reply(id, result);
+            });
+        }
+        // 导出对话：要读整段记录，可能要起插件
+        fr_core::export::FORMATS => {
+            let formats = shared.native.formats();
+            conn.reply(id, Ok(serde_json::json!({ "formats": formats })));
+        }
+        fr_core::export::METHOD => {
+            let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
+            let lang = fr_core::i18n::lang();
+            spawn(move || {
+                let _lang = fr_core::i18n::scoped(Some(lang));
+                let term = params["id"].as_str().unwrap_or_default();
+                let format = params["format"].as_str().unwrap_or_default();
+                let info = (shared.terms.sessions().into_iter()).find(|info| info.term == term);
+                let now = crate::clock::now().wall;
+                let meta = fr_core::export::Meta {
+                    title: match &info {
+                        Some(info) if !info.label.is_empty() => info.label.clone(),
+                        Some(info) => fr_core::session_name::fallback(&info.key),
+                        None => term.to_string(),
+                    },
+                    cwd: info.map(|info| info.cwd).unwrap_or_default(),
+                    host: fr_core::pair::computer_name(),
+                    when: format!(
+                        "{:04}-{:02}-{:02} {:02}:{:02}",
+                        now.year, now.month, now.day, now.hour, now.minute
+                    ),
+                    ..Default::default()
+                };
+                let done = shared.native.export(term, format, meta);
+                conn.reply(id, done.and_then(|done| Ok(serde_json::to_value(done)?)));
             });
         }
         // 通知渠道：配、测试。测试要等插件发完

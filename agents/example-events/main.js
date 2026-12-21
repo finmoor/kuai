@@ -38,6 +38,12 @@ const requests = {
     return {};
   },
 
+  // 把一段对话写成清单里声明的格式：meta 是标题、程序这些，items 是条目。name 不回就由 kuaid 起
+  "export.render"(params) {
+    if (params.format !== "json") throw { code: METHOD_NOT_FOUND, message: "没有这种格式" };
+    return { text: JSON.stringify({ meta: params.meta, items: params.items }, null, 2) + "\n" };
+  },
+
   // 经这个渠道发一件事：channel 是清单里渠道的编号，values 是这个去处填的。发不出去就报错，
   // kuaid 过一会儿再试两次
   "notify.send"(params) {
