@@ -186,6 +186,51 @@
       "state": "present",
       "effort": "low"
     },
+    "panel": {
+      "id": "model",
+      "options": [
+        {
+          "id": "openai-codex/gpt-6.1-sol",
+          "label": "gpt-6.1-sol",
+          "pointed": true
+        },
+        {
+          "id": "openai-codex/gpt-5.3-codex-spark",
+          "label": "gpt-5.3-codex-spark"
+        },
+        {
+          "id": "openai-codex/gpt-5.5",
+          "label": "gpt-5.5"
+        },
+        {
+          "id": "openai-codex/gpt-5.6-luna",
+          "label": "gpt-5.6-luna"
+        },
+        {
+          "id": "openai-codex/gpt-5.6-sol",
+          "label": "gpt-5.6-sol"
+        },
+        {
+          "id": "openai-codex/gpt-5.6-terra",
+          "label": "gpt-5.6-terra"
+        },
+        {
+          "id": "openai-codex/gpt-6-astra",
+          "label": "gpt-6-astra"
+        },
+        {
+          "id": "openai-codex/gpt-6-luna",
+          "label": "gpt-6-luna"
+        },
+        {
+          "id": "openai-codex/gpt-6-sol",
+          "label": "gpt-6-sol"
+        }
+      ],
+      "prev": "up",
+      "next": "down",
+      "apply": "enter"
+    },
     "hint": "Enter to select · Ctrl+S to set as default · Escape/Ctrl+C to cancel"
   }
 }

@@ -1,0 +1,181 @@
+{
+  "about": "在程序里换到了别的对话（/resume）：重画那个对话，最后一行是记号",
+  "screen": {
+    "rev": 1,
+    "seq": 0,
+    "cols": 120,
+    "rows": 32,
+    "alt": true,
+    "title": "pi",
+    "cursor": {
+      "row": 31,
+      "col": 119,
+      "shown": false
+    },
+    "modes": {
+      "paste": true,
+      "mouse": false,
+      "app_cursor": false
+    },
+    "lines": [
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 35
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": " reply with the single word: beta",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": " beta",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 29
+      },
+      {
+        "text": " Resumed session",
+        "faint": 16,
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 58
+      },
+      {
+        "text": "",
+        "at": 61
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "at": 61
+      },
+      {
+        "text": "",
+        "at": 60
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "at": 25
+      },
+      {
+        "text": "~/work/demo",
+        "faint": 11,
+        "at": 2
+      },
+      {
+        "text": "↑8.6k ↓5 $0.017 (sub) 1.7%/500k (auto)                                                                 gpt-6.1-sol • low",
+        "faint": 120,
+        "at": 61
+      }
+    ]
+  },
+  "view": {
+    "noise": [
+      [
+        0,
+        27
+      ],
+      [
+        30,
+        31
+      ]
+    ],
+    "screen": "input",
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "empty"
+    },
+    "ask": {
+      "state": "none",
+      "complete": false
+    },
+    "status": {
+      "state": "present",
+      "effort": "low"
+    },
+    "rebind": true
+  }
+}

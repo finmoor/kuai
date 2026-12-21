@@ -8,9 +8,9 @@ const path = require("node:path");
 const test = require("node:test");
 
 const { plan } = require("./main.js");
-const { Book } = require("./records.js");
+const { Book, said } = require("./records.js");
 const sessions = require("./sessions.js");
-const { view } = require("./view.js");
+const { marker, view } = require("./view.js");
 
 function scratch() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "pi-agent-"));
@@ -145,4 +145,35 @@ test("启动、恢复的参数表", () => {
   const back = plan({ ctx: { argv: ["pi", "--no-mcp"] }, ref: { conversation: "s9", records: { file } } }, true);
   assert.deepEqual(back.argv, ["pi", "--no-mcp", "--session", file]);
   assert.equal(back.conversation, "s9");
+});
+
+test("在程序里换到别的对话（/resume）：照屏幕上重画的那几句认是哪个", () => {
+  const sample = JSON.parse(fs.readFileSync(path.join(__dirname, "samples/1.2.0/idle-resumed.json"), "utf8"));
+  const mark = marker(sample.screen);
+  assert.equal(mark.kind, "resumed");
+  assert.ok(mark.above.includes(" reply with the single word: beta"));
+  // 新开对话的记号
+  const fresh = JSON.parse(fs.readFileSync(path.join(__dirname, "samples/1.2.0/idle-new-session.json"), "utf8"));
+  assert.equal(marker(fresh.screen).kind, "fresh");
+
+  const dir = scratch();
+  const one = write(dir, "one", "/work/demo", Date.UTC(2026, 0, 1), [user("u1", null, "reply with the single word: alpha", 1)]);
+  const two = write(dir, "two", "/work/demo", Date.UTC(2026, 0, 2), [user("u1", null, "先说一句", 1), user("u2", "u1", "reply with the single word: beta", 2)]);
+  assert.deepEqual(said(two, 3), ["先说一句", "reply with the single word: beta"]);
+  const all = sessions.list(dir, "/work/demo");
+  assert.equal(sessions.shown(all, mark.above, (file) => said(file, 3)).file, two);
+  // 屏幕上没有哪个对话的话、两个对话最后一句一样：认不出
+  assert.equal(sessions.shown(all, [" 别的"], (file) => said(file, 3)), null);
+  assert.equal(sessions.shown(all, [" same"], () => ["same"]), null);
+
+  // 认出来的照它；认不出的等它被写
+  const run = { cwd: "/work/demo", argv: ["pi", "--session-dir", dir], env: {}, started: Date.UTC(2026, 0, 3), fresh: 0, switched: Date.now() + 60000, guess: two };
+  assert.deepEqual(sessions.locate(run), { file: two, id: "two", by: "match", sure: false });
+  const blind = { ...run, guess: "" };
+  assert.equal(sessions.locate(blind), null);
+  fs.utimesSync(one, new Date(blind.switched + 1000), new Date(blind.switched + 1000));
+  assert.deepEqual(sessions.locate(blind), { file: one, id: "one", by: "match", sure: true });
+  // 认过一次就定下来，别的对话后来被写了也不换
+  fs.utimesSync(two, new Date(blind.switched + 2000), new Date(blind.switched + 2000));
+  assert.equal(sessions.locate(blind).file, one);
 });

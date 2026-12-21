@@ -265,4 +265,30 @@ function title(file) {
   return "";
 }
 
-module.exports = { Book, title };
+/** 一份记录里人最后说的几句话（各取第一行），早的在前。只读文件末尾一段。 */
+function said(file, count) {
+  let handle;
+  const found = [];
+  try {
+    handle = fs.openSync(file, "r");
+    const size = fs.fstatSync(handle).size;
+    const buffer = Buffer.alloc(Math.min(size, 512 * 1024));
+    const read = fs.readSync(handle, buffer, 0, buffer.length, size - buffer.length);
+    for (const line of buffer.subarray(0, read).toString("utf8").split("\n")) {
+      if (!line.includes('"role":"user"')) continue;
+      try {
+        const text = textOf(JSON.parse(line).message.content).trim().split("\n")[0];
+        if (text) found.push(text);
+      } catch {
+        // 从半行开始读的
+      }
+    }
+  } catch {
+    // 读不了的当没有
+  } finally {
+    if (handle !== undefined) fs.closeSync(handle);
+  }
+  return found.slice(-count);
+}
+
+module.exports = { Book, said, title };

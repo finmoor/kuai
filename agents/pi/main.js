@@ -9,9 +9,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const readline = require("node:readline");
 
-const { Book, title } = require("./records.js");
+const { Book, said, title } = require("./records.js");
 const sessions = require("./sessions.js");
-const { view } = require("./view.js");
+const { marker, view } = require("./view.js");
 
 const PROTOCOL = 4;
 const NAME = "pi-agent";
@@ -21,6 +21,8 @@ const BAD_PARAMS = -32602;
 const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 // 这个进程的记号：进程重起以后，记录的游标都不认
 const BOOT = Date.now().toString(36);
+// 在程序里换了对话时，照屏幕认是哪个：只在最近改过的这么多个里找
+const CANDIDATES = 40;
 
 /** 各个终端里的这一次运行：`at.session` → {cwd, argv, env, started, conversation, …} */
 const runs = new Map();
@@ -210,15 +212,28 @@ const requests = {
   // 一屏字 → 现在是哪种界面
   view(ask) {
     const seen = view(ask.screen);
-    // 屏幕上头一回出现「新开了对话」：从这时起原来那个不算数了
     const run = runs.get(ask.at.session);
     if (run) {
-      if (seen.rebind && !run.marked) {
-        // 头一屏就带着的（这个插件重起过）：不知道是什么时候新开的，从进程起来算
-        run.fresh = run.viewed ? Date.now() : run.started || Date.now();
-        run.file = "";
+      if (seen.ask?.kind === "dialog" && /^Resume Session/i.test(seen.ask.title ?? "")) run.picking = true;
+      // 只看输入框那一屏：开着面板时记号还在屏幕上，关了不算新出现的
+      if (seen.screen === "input") {
+        const mark = seen.rebind ? marker(ask.screen) : null;
+        // 屏幕上新出现「新开了对话」「换到了别的对话」、换了一种、或刚从恢复会话的面板出来：从这时起原来
+        // 那个不算数了
+        if (mark && (!run.marked || mark.kind !== run.kind || (mark.kind === "resumed" && run.picking))) {
+          // 头一屏就带着的（这个插件重起过）：不知道是什么时候换的，从进程起来算
+          const since = run.viewed ? Date.now() : run.started || Date.now();
+          if (mark.kind === "fresh") {
+            [run.fresh, run.switched, run.guess, run.file] = [since, 0, "", ""];
+          } else {
+            const dir = sessions.sessionDir(run.cwd, run.argv, run.env);
+            const found = sessions.shown(sessions.list(dir, run.cwd).slice(0, CANDIDATES), mark.above, (file) => said(file, 3));
+            [run.fresh, run.switched, run.guess] = [0, since, found?.file ?? ""];
+            if (found) run.file = found.file;
+          }
+        }
+        [run.marked, run.kind, run.picking] = [Boolean(mark), mark?.kind, false];
       }
-      run.marked = Boolean(seen.rebind);
       run.viewed = true;
     }
     return seen;

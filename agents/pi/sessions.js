@@ -90,6 +90,15 @@ function byId(dir, id) {
 function locate(run) {
   const dir = sessionDir(run.cwd, run.argv, run.env);
   const all = list(dir, run.cwd);
+  if (run.switched) {
+    // 在程序里换到了别的对话（/resume）：照屏幕上重画的那几句话认出来的；认不出的等它被写（说了下一句话）
+    const guessed = run.guess && all.find((one) => samePath(one.file, run.guess));
+    if (guessed) return { file: guessed.file, id: guessed.id, by: "match", sure: false };
+    const after = all.filter((one) => one.updated >= run.switched);
+    if (after.length === 0) return null;
+    run.guess = after[0].file;
+    return { file: after[0].file, id: after[0].id, by: "match", sure: after.length === 1 };
+  }
   if (run.fresh) {
     // 在程序里新开了对话：说了第一句话才有文件
     const after = all.filter((one) => one.created >= run.fresh - 2000).sort((a, b) => b.created - a.created);
@@ -113,4 +122,27 @@ function locate(run) {
   return null;
 }
 
-module.exports = { agentDir, byId, flag, header, list, locate, sessionDir };
+/**
+ * 屏幕上重画的是哪个对话：`rows` 是「Resumed session」上面的各行，`said(file)` 给一个对话里人最后说的几句。
+ * 取最后一句离记号最近的那个；有两个一样近的认不出，回 null。
+ */
+function shown(all, rows, said) {
+  const lines = rows.map((text) => text.trim()).filter((text) => text !== "");
+  let best = null;
+  let at = -1;
+  let tie = false;
+  for (const one of all) {
+    let row = -1;
+    for (const text of said(one.file)) {
+      // 长的话折了行：屏幕上那一行是它的开头
+      const fits = (line) => line === text || (line.length >= 20 && text.startsWith(line));
+      row = Math.max(row, lines.findLastIndex(fits));
+    }
+    if (row < 0) continue;
+    if (row > at) [best, at, tie] = [one, row, false];
+    else if (row === at) tie = true;
+  }
+  return tie ? null : best;
+}
+
+module.exports = { agentDir, byId, flag, header, list, locate, sessionDir, shown };
