@@ -493,6 +493,40 @@ pub struct Defined {
     /// 静默几分钟算待查看
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<u32>,
+    /// 怎么按会话号继续；没写的接不上（不能休眠，归档的不能「继续」）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<ResumeDef>,
+}
+
+/// 插件带来的程序怎么按会话号继续（清单 `[program]` 的 `resume`，同程序表的 [`Resume`]）。`flag`、
+/// `subcommand` 写一个。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumeDef {
+    /// 命令后面加 `<flag> <会话号>`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub flag: String,
+    /// 程序那个词后面加 `<subcommand> <会话号>`，原来的参数跟在后面
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subcommand: String,
+    /// 平时的命令里要先去掉的「继续」参数：不带值的（`-c`、`--continue`）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drop: Vec<String>,
+    /// 带一个值的（`--session <会话号>`）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drop_valued: Vec<String>,
+    /// 继续上一次对话的参数（内置预设的「继续上次」）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last: String,
+}
+
+impl ResumeDef {
+    /// 写得对不对：`flag`、`subcommand` 有且只有一个。
+    pub fn check(&self) -> Result<(), String> {
+        match self.flag.trim().is_empty() == self.subcommand.trim().is_empty() {
+            true => Err("resume 里 flag、subcommand 要写一个，且只写一个".to_string()),
+            false => Ok(()),
+        }
+    }
 }
 
 /// 一台主机上另有的：插件带来的程序，和哪些程序能开成对话。kuaid 照装着的插件算，握手时报
@@ -563,29 +597,50 @@ pub fn hosted(host: &str, hosted: &Hosted) {
             .filter(|bin| !bin.is_empty() && !taken(bin))
             .collect();
         let at = registry.extra.iter().position(|spec| spec.id == def.id);
+        let resume = def.resume.as_ref().filter(|resume| resume.check().is_ok());
         let same = at.is_some_and(|at| {
             let old = registry.extra[at];
-            old.name == def.name && old.wait == def.wait && old.bins == bins
+            old.name == def.name
+                && old.wait == def.wait
+                && old.bins == bins
+                && resume_def(old) == resume.cloned()
         });
         if same {
             continue;
         }
         let keep = |text: &str| -> &'static str { Box::leak(text.to_string().into_boxed_str()) };
+        let keep_all = |list: &[String]| -> &'static [&'static str] {
+            Box::leak(list.iter().map(|one| keep(one)).collect())
+        };
         let bins: Vec<&'static str> = bins.iter().map(|bin| keep(bin)).collect();
         let command = bins.first().copied();
-        let spec: &'static Spec = Box::leak(Box::new(Spec {
+        let mut spec = Spec {
             wait: def.wait,
             // 内置预设：命令就是它的命令名
             preset: command.map(|command| Builtin {
                 command,
-                resume: "",
+                resume: resume.map_or("", |resume| keep(resume.last.trim())),
             }),
             ..only(
                 keep(&def.id),
                 keep(&def.name),
                 Box::leak(bins.into_boxed_slice()),
             )
-        }));
+        };
+        spec.term.resume = resume.map(|resume| Resume {
+            place: match resume.flag.trim() {
+                "" => Place::Subcommand(keep(resume.subcommand.trim())),
+                flag => Place::Flag(keep(flag)),
+            },
+            flags: keep_all(&resume.drop),
+            valued: keep_all(&resume.drop_valued),
+            optional: &[],
+            subcommands: match resume.subcommand.trim() {
+                "" => &[],
+                sub => keep_all(&[sub.to_string()]),
+            },
+        });
+        let spec: &'static Spec = Box::leak(Box::new(spec));
         match at {
             Some(at) => registry.extra[at] = spec,
             None => registry.extra.push(spec),
@@ -593,6 +648,27 @@ pub fn hosted(host: &str, hosted: &Hosted) {
     }
     let chats = hosted.chats.iter().cloned().collect();
     registry.chats.insert(host.to_string(), chats);
+}
+
+/// 运行时记下的一条是照哪份 [`ResumeDef`] 建的（比有没有变用）。
+fn resume_def(spec: &Spec) -> Option<ResumeDef> {
+    let resume = spec.term.resume.as_ref()?;
+    let list = |list: &[&str]| list.iter().map(|one| one.to_string()).collect();
+    let (flag, subcommand) = match resume.place {
+        Place::Flag(flag) => (flag.to_string(), String::new()),
+        Place::Subcommand(sub) => (String::new(), sub.to_string()),
+    };
+    Some(ResumeDef {
+        flag,
+        subcommand,
+        drop: list(resume.flags),
+        drop_valued: list(resume.valued),
+        last: spec
+            .preset
+            .as_ref()
+            .map_or("", |preset| preset.resume)
+            .to_string(),
+    })
 }
 
 /// 不认得的编号（更新的 kuaid 表里加的）读成 [`Program::OTHER`]。
@@ -1108,6 +1184,7 @@ mod tests {
             // 表里别家占着的进程名不让它顶
             bins: vec!["Pi-Test".into(), "claude".into()],
             wait: Some(4),
+            resume: None,
         };
         assert!(Program::by_id("pi-official/pi").is_none());
         assert!(!Program::by_id("gemini").unwrap().talks());
@@ -1126,6 +1203,39 @@ mod tests {
         assert_eq!(Program::by_bin("claude"), Some(Program::CLAUDE));
         assert!(found.talks() && Program::by_id("gemini").unwrap().talks());
         assert_eq!(found.preset.as_ref().unwrap().command, "pi-test");
+        // 没写怎么继续的接不上
+        let command = |id| crate::preset::resume_command("pi-test", "pi-test -c --model x", id);
+        assert_eq!(command("abc"), None);
+        // 写了的：平时的「继续」参数去掉，加上会话号；内置预设的「继续上次」也有了
+        let resume = ResumeDef {
+            flag: "--session-id".into(),
+            drop: vec!["-c".into(), "--continue".into()],
+            drop_valued: vec!["--session".into()],
+            last: "-c".into(),
+            ..ResumeDef::default()
+        };
+        let with = Hosted {
+            extra: vec![Defined {
+                resume: Some(resume.clone()),
+                ..pi.clone()
+            }],
+            chats: vec!["pi-official/pi".into(), "gemini".into()],
+            ..Hosted::default()
+        };
+        hosted("host-a", &with);
+        let found = Program::by_id("pi-official/pi").unwrap();
+        assert_eq!(
+            command("abc").as_deref(),
+            Some("pi-test --model x --session-id abc")
+        );
+        assert_eq!(
+            crate::preset::resume_command("pi-test", "pi-test --session old -c", "abc").as_deref(),
+            Some("pi-test --session-id abc")
+        );
+        assert_eq!(found.preset.as_ref().unwrap().resume, "-c");
+        assert_eq!(resume_def(found.spec()), Some(resume));
+        // flag、subcommand 都写、都没写的不算
+        assert!(ResumeDef::default().check().is_err());
         // 排在「其他」前面；编号还是不重复
         let ids: Vec<&str> = Program::all().map(|program| program.id).collect();
         assert_eq!(ids[ids.len() - 2..], ["pi-official/pi", "other"]);

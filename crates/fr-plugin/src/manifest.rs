@@ -186,6 +186,9 @@ pub struct ProgramDef {
     /// 静默几分钟算待查看
     #[serde(default)]
     pub wait: Option<u32>,
+    /// 怎么按会话号继续（休眠后恢复、归档的「继续」）；没写的接不上
+    #[serde(default)]
+    pub resume: Option<fr_core::program::ResumeDef>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -214,6 +217,13 @@ impl Manifest {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
         if !name_ok {
             return Err("插件的名字只能是小写字母、数字、- 和 _".to_string());
+        }
+        if let Some(resume) = manifest
+            .program
+            .as_ref()
+            .and_then(|def| def.resume.as_ref())
+        {
+            resume.check()?;
         }
         if let Some(agent) = &manifest.agent {
             if agent.program.is_empty() {
