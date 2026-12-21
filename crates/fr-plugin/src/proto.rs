@@ -25,6 +25,9 @@ pub struct Initialize {
     pub kuaid: String,
     #[serde(default)]
     pub os: String,
+    /// 插件的设置（清单的 `[[setting]]`）现在填的值。改了以后 kuaid 重起它
+    #[serde(default, skip_serializing_if = "fr_core::form::Values::is_empty")]
+    pub settings: fr_core::form::Values,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -469,6 +472,23 @@ pub enum ReadMode {
     Tail,
     /// 往前翻：更早的一段
     Before,
+}
+
+/// `notify.send`：把一件事经这个渠道发出去。发不出去报错（kuaid 过一会儿再试）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NotifySend {
+    /// 清单里渠道的编号
+    pub channel: String,
+    /// 这个去处填的值
+    #[serde(default)]
+    pub values: fr_core::form::Values,
+    pub notice: fr_core::notice::Notice,
+}
+
+/// `events.push`：订阅的几类里发生了的事，照先后。回了才算收到，没回的下次再发。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EventsPush {
+    pub events: Vec<fr_core::notice::Notice>,
 }
 
 /// `preview.open`：把一个文件转成能画的（[`fr_core::preview::Preview`]）。

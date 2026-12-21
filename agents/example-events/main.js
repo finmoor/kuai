@@ -1,0 +1,84 @@
+// 示例插件：订阅发生的事、做一个通知渠道。标准输入输出上一行一条 JSON-RPC 2.0，日志写标准错误输出。
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const readline = require("node:readline");
+
+const PROTOCOL = 4;
+const METHOD_NOT_FOUND = -32601;
+const INVALID_PARAMS = -32602;
+
+// 握手时 kuaid 带来的设置（清单的 [[setting]]）；改了设置 kuaid 会重起这个进程
+let settings = {};
+
+function send(message) {
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+}
+
+function line(notice) {
+  const prefix = settings.prefix ? `${settings.prefix} ` : "";
+  return `${prefix}${new Date(notice.at).toISOString()} ${notice.kind} ${notice.title} ${notice.text ?? ""}\n`;
+}
+
+const requests = {
+  initialize(params) {
+    settings = params.settings ?? {};
+    return { protocol: PROTOCOL, lanes: { watch: 4, act: 2 } };
+  },
+
+  // 订阅的几类里发生了的事，照先后。回了才算收到：没回的 kuaid 下次连同新的一起再发
+  "events.push"(params) {
+    const dir = process.env.KUAI_PLUGIN_DATA;
+    if (dir) {
+      fs.mkdirSync(dir, { recursive: true });
+      const text = params.events.map((notice) => JSON.stringify(notice) + "\n").join("");
+      fs.appendFileSync(path.join(dir, "events.jsonl"), text);
+    }
+    return {};
+  },
+
+  // 经这个渠道发一件事：channel 是清单里渠道的编号，values 是这个去处填的。发不出去就报错，
+  // kuaid 过一会儿再试两次
+  "notify.send"(params) {
+    if (params.channel !== "file") throw { code: METHOD_NOT_FOUND, message: "没有这个渠道" };
+    const file = params.values.path;
+    if (!file) throw { code: INVALID_PARAMS, message: "没填 path" };
+    fs.appendFileSync(file, line(params.notice));
+    return {};
+  },
+};
+
+const notifications = {
+  ping(params) {
+    send({ method: "pong", params: { n: params.n } });
+  },
+};
+
+const input = readline.createInterface({ input: process.stdin });
+input.on("line", (text) => {
+  let message;
+  try {
+    message = JSON.parse(text);
+  } catch {
+    return;
+  }
+  const { id, method, params = {} } = message;
+  if (id === undefined) {
+    notifications[method]?.(params);
+    return;
+  }
+  const handler = requests[method];
+  if (!handler) {
+    send({ id, error: { code: METHOD_NOT_FOUND, message: `没有这个方法：${method}` } });
+    return;
+  }
+  try {
+    send({ id, result: handler(params) });
+  } catch (err) {
+    const error = err && err.code ? err : { code: -32000, message: String(err && err.message ? err.message : err) };
+    send({ id, error });
+  }
+});
+// kuaid 退出、停用这个插件时关掉标准输入：跟着退出
+input.on("close", () => process.exit(0));

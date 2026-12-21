@@ -1,0 +1,15 @@
+[package]
+name = "plugin-notify"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# 通知渠道：把发生的事发到 Webhook、Telegram。编进 kuaid，由它另起进程
+# （`kuaid agent-impl notify-official`）经插件协议说话。清单是同目录的 plugin.toml。
+[dependencies]
+fr-core.workspace = true
+fr-plugin.workspace = true
+serde_json.workspace = true
+ureq.workspace = true

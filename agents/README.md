@@ -7,6 +7,8 @@ Kuai 的对话底下是终端里各家原生的 AI 程序。认会话、读记�
 - `codebuddy`：[CodeBuddy Code](https://www.codebuddy.ai/cli) 的实现，也是 Node.js 写的另装的插件。程序在 Kuai 的程序表里，清单不带定义；确认框、换模型和思考深度的面板、权限模式都做了。
 - `example-node`：最小的示例，只握手、回心跳，照它起头。
 - `office`：Word、Excel、PowerPoint 文件的预览，随 Kuai 提供。不做哪家程序，只做「文件预览」（见下）。
+- `notify`：通知渠道 Webhook、Telegram，随 Kuai 提供（见「发生的事」）。
+- `example-events`：不做 AI 程序的示例：订阅发生的事、做一个通知渠道、带一项设置。
 
 另装的插件和这三家走同一条路，任何语言都能写。
 
@@ -20,6 +22,7 @@ kuai plugin list              # 装着哪些
 kuai plugin programs          # 各家程序的各组现在由谁做
 kuai plugin use <程序> <插件|auto> [--group <组>]   # 指定由谁做
 kuai plugin update|disable|remove <名字>     # remove --data：它保存的数据一起删
+kuai plugin config <名字> [名称=值…]        # 看、填插件的设置
 ```
 
 - 启用以后，插件的代码以你的身份在主机上运行。确认的是整个目录当时的内容：之后任何文件变了都要重新 `enable`，目录里有指到外面的链接的不给确认。
@@ -221,6 +224,76 @@ kuaid 收到 `fs.preview` 时照扩展名找插件（随 Kuai 提供的在前，
 - 报错：文件坏了或不是这种格式回 `-32009`，太大不转回 `-32010`，别的照常。时限 60 秒。
 
 命令行：`kuai fs preview <路径>`（`--agent` 照给 AI 程序读的长度，`--json` 原样输出）。
+
+## 设置
+
+要人填的几样写在清单里，各端照着画表单，kuaid 存值（密码类的只有自己能读，存下后不再给各端）：
+
+```toml
+[[setting]]
+id = "token"          # 字母、数字、-、_
+label = "令牌"
+label_en = "Token"    # 可不写
+kind = "secret"       # text（默认）、secret、bool、choice、number
+required = true
+hint = "在后台的「接口」页生成"
+# choice 的另写 options = ["a", "b"]
+```
+
+握手时带在 `initialize` 的 `settings` 里（`{"token": "…"}`）。用户改了设置，kuaid 结束这个进程，下次用到照新的起。
+
+通知渠道每个去处要填的（`[[notify.field]]`）是同一种写法。
+
+## 发生的事
+
+会话等人回答、一轮做完、定时任务跑完或没跑成时，kuaid 记一件事。种类：`ask`、`done`、`task_done`、`task_failed`。
+
+```json
+{"seq": 12, "kind": "ask", "at": 1797870190856, "host": "dev-server",
+ "session": {"id": "t12", "name": "修登录", "program": "claude", "cwd": "/home/me/app"},
+ "task": {"id": "k3", "name": "每日巡检", "run": "r41"},
+ "title": "修登录：等待确认", "text": "运行 npm test"}
+```
+
+- `seq` 在这台主机上从 1 起、不重复。`session`、`task` 有哪个带哪个。`title`、`text` 是给人看的两行。
+- 一轮做了不到 20 秒的不记「做完」；kuaid 起来时就挂着的提问不再记一次。
+
+**订阅**：清单里写要哪几类，发生了 kuaid 发 `events.push`：
+
+```toml
+[events]
+subscribe = ["ask", "task_failed"]
+```
+
+```json
+{"events": [{"seq": 12, "kind": "ask", …}]}
+```
+
+回了（`{}`）才算收到；没回的、插件没起着时的，kuaid 攒着（每个插件最多 200 件），下次连同新的照先后再发。
+
+**通知渠道**：把一件事发到外面。清单里声明，用户在主机上加「通知渠道」、填地址和令牌、选要哪几类（`kuai notify add`）：
+
+```toml
+[[notify]]
+id = "file"
+name = "写入文件"
+name_en = "Append to file"
+
+[[notify.field]]
+id = "path"
+label = "文件路径"
+required = true
+```
+
+kuaid 发 `notify.send`，`values` 是那个去处填的，`title`、`text` 已照它的语言写好：
+
+```json
+{"channel": "file", "values": {"path": "/home/me/notes.log"}, "notice": {…}}
+```
+
+发出去了回 `{}`；报错的 kuaid 隔 10 秒、60 秒再试两次，界面上显示最近一次的原因。时限 30 秒。
+
+**一直跑着**：清单写 `resident = true` 的，kuaid 起来就起它，没人用也不结束，退出了 5 分钟后再起。要自己盯着什么（文件、端口）的插件用；启用时会告诉用户。只订阅、只做渠道的不用写：有事时 kuaid 会起它。
 
 ## 用 Rust 写
 

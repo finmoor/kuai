@@ -94,6 +94,14 @@ pub trait Agent: Send + Sync + 'static {
         Err(RpcError::unsupported())
     }
 
+    // 通知渠道、订阅的事
+    fn notify_send(&self, send: NotifySend) -> Reply<()> {
+        Err(RpcError::unsupported())
+    }
+    fn events_push(&self, push: EventsPush) -> Reply<()> {
+        Ok(())
+    }
+
     // 文件预览
     fn preview_open(&self, ask: PreviewAsk) -> Reply<fr_core::preview::Preview> {
         Err(RpcError::unsupported())
@@ -130,6 +138,8 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "quota" => rpc::result(agent.quota(rpc::params(params)?)?),
         "view" => rpc::result(agent.view(rpc::params(params)?)?),
         "preview.open" => rpc::result(agent.preview_open(rpc::params(params)?)?),
+        "notify.send" => rpc::result(agent.notify_send(rpc::params(params)?)?),
+        "events.push" => rpc::result(agent.events_push(rpc::params(params)?)?),
         other => agent.other(other, params),
     }
 }

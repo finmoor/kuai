@@ -107,6 +107,18 @@ pub struct Manifest {
     pub program: Option<ProgramDef>,
     #[serde(default)]
     pub preview: Vec<Preview>,
+    /// 插件自己的设置：要人填的几样，握手时带给它
+    #[serde(default, rename = "setting")]
+    pub settings: Vec<fr_core::form::Field>,
+    /// 通知渠道
+    #[serde(default)]
+    pub notify: Vec<Notify>,
+    /// 要哪几类发生的事（`events.push`）
+    #[serde(default)]
+    pub events: Events,
+    /// 一直跑着：kuaid 起来就起它，没人用也不结束。启用时会告诉用户
+    #[serde(default)]
+    pub resident: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -198,6 +210,39 @@ pub struct ProgramDef {
     pub args: Option<fr_core::program::ArgsDef>,
 }
 
+/// 一个通知渠道：把一件发生的事发到外面。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Notify {
+    pub id: String,
+    /// 给人看的名字；`name_en` 是英文的（没写用 `name`）
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub name_en: String,
+    /// 每个去处要填的（地址、令牌）
+    #[serde(default, rename = "field")]
+    pub fields: Vec<fr_core::form::Field>,
+}
+
+impl Notify {
+    /// 照现在的语言写的名字。
+    pub fn shown(&self) -> &str {
+        let english = fr_core::i18n::lang() == fr_core::i18n::Lang::En;
+        match (english, self.name_en.is_empty(), self.name.is_empty()) {
+            (true, false, _) => &self.name_en,
+            (_, _, false) => &self.name,
+            _ => &self.id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Events {
+    /// 要哪几类（`ask`、`done`、`task_done`、`task_failed`）
+    #[serde(default)]
+    pub subscribe: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Preview {
     #[serde(default)]
@@ -234,6 +279,20 @@ impl Manifest {
         }
         if let Some(args) = (manifest.program.as_ref()).and_then(|def| def.args.as_ref()) {
             args.check()?;
+        }
+        fr_core::form::check_fields(&manifest.settings)?;
+        let mut channels: Vec<&str> = Vec::new();
+        for channel in &manifest.notify {
+            if channel.id.is_empty() || channels.contains(&channel.id.as_str()) {
+                return Err(format!("通知渠道的编号空着或写了两次：{}", channel.id));
+            }
+            channels.push(&channel.id);
+            fr_core::form::check_fields(&channel.fields)?;
+        }
+        for kind in &manifest.events.subscribe {
+            if fr_core::notice::Kind::by_id(kind).is_none() {
+                return Err(format!("没有这一类事：{kind}"));
+            }
         }
         if let Some(agent) = &manifest.agent {
             if agent.program.is_empty() {

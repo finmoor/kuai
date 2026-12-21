@@ -106,6 +106,10 @@ impl Shared {
             crate::native::set_machine(shared.workspaces.machine());
             shared.native.load_plugins(crate::dirs::kuai_root());
             shared.native.start(&shared.terms);
+            let weak = Arc::downgrade(&shared);
+            (shared.native.notices()).set_tasks(Box::new(move |term| {
+                weak.upgrade().and_then(|shared| shared.tasks.task_of(term))
+            }));
         }
         // 程序结束时归档
         let weak = Arc::downgrade(&shared);
