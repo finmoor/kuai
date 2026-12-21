@@ -746,20 +746,23 @@ fn term_new(ctx: &Ctx, args: SessionNew) -> Result<()> {
                 true => store.preset_default.as_str(),
             };
             let preset = find_preset(&store, query)?;
-            (Some(preset.run()), Some(SessionStart::of(&preset)))
+            let launch = preset_launch(&preset, &args)?;
+            let start = SessionStart {
+                command: launch.command.clone(),
+                ..SessionStart::of(&preset)
+            };
+            (Some(launch), Some(start))
         }
         (None, false) if argv => (None, None),
-        (None, false) => (Some(command_line(&args.command, client.windows())), None),
+        (None, false) => (
+            Some(typed(command_line(&args.command, client.windows()))),
+            None,
+        ),
         (None, true) => (None, None),
     };
     // 只输入命令，不带第一句话。预设里的仓库变量由常驻进程照目录的仓库换
-    let launch = command.map(|command| TermLaunch {
-        launch: Launch {
-            command,
-            prompt: PromptVia::Paste,
-            prompt_flag: String::new(),
-            exits: false,
-        },
+    let launch = command.map(|launch| TermLaunch {
+        launch,
         prompt: String::new(),
         repo_vars: start.is_some(),
     });
@@ -798,6 +801,44 @@ fn term_new(ctx: &Ctx, args: SessionNew) -> Result<()> {
         );
     }
     report_opened(ctx, &opened.term)
+}
+
+/// 只输入这条命令。
+fn typed(command: String) -> Launch {
+    Launch {
+        command,
+        prompt: PromptVia::Paste,
+        prompt_flag: String::new(),
+        exits: false,
+    }
+}
+
+/// 预设开成终端的命令：`--model`、`--effort` 照程序的参数表加（和各端新建会话选「终端」一样）。
+fn preset_launch(preset: &fr_core::preset::Preset, args: &SessionNew) -> Result<Launch> {
+    let command = preset.run();
+    let model = args.model.as_deref().unwrap_or_default();
+    let effort = args.effort.as_deref().unwrap_or_default();
+    if model.is_empty() && effort.is_empty() {
+        return Ok(typed(command));
+    }
+    let program = Program::with_args(&command).filter(|program| program.term_model());
+    let Some(program) = program else {
+        return Err(out::usage(tf!(
+            "预设「{name}」开成终端时无法指定模型",
+            name = preset.name.as_str()
+        )));
+    };
+    let effort = match program.effort_in_model(model) {
+        Some(_) => "",
+        None => effort,
+    };
+    Ok(fr_core::task::compose(
+        &command,
+        Some(program),
+        model,
+        effort,
+        fr_core::task::Confirm::default(),
+    ))
 }
 
 /// `--worktree`：新开工作树（常驻进程要认得）。

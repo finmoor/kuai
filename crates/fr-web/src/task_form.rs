@@ -995,7 +995,7 @@ pub fn models_view(
                         _ => tf!(
                             "{host} · {command} · 运行中…",
                             host,
-                            command = format!("{word} models")
+                            command = task_text::models_command(source, &word)
                         ),
                     });
                 }
@@ -1048,7 +1048,7 @@ pub fn models_view(
                         _ => tf!(
                             "{host} · {command} · {n} 个模型 · {ago}",
                             host,
-                            command = format!("{word} models"),
+                            command = task_text::models_command(source, &word),
                             n = list.models.len(),
                             ago
                         ),

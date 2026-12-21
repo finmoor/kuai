@@ -4857,5 +4857,7 @@
   "该终端尚无识别结果，请在样本中写入期望的 view。": "This terminal has no result yet; write the expected view into the sample.",
   "开发模式的插件直接运行目录中的代码，无需更新": "A development-mode plugin runs the code in its directory directly; there is nothing to update",
   "插件「{name}」已安装，请先卸载": "Plugin \"{name}\" is already installed; uninstall it first",
-  "清单中的名称已改为「{manifest}」，请卸载后重新关联": "The name in the manifest is now \"{manifest}\"; uninstall it and link it again"
+  "清单中的名称已改为「{manifest}」，请卸载后重新关联": "The name in the manifest is now \"{manifest}\"; uninstall it and link it again",
+  "由插件提供": "Provided by plugin",
+  "预设「{name}」开成终端时无法指定模型": "Preset \"{name}\" can't take a model when opened as a terminal"
 }

@@ -192,6 +192,9 @@ pub struct ProgramDef {
     /// 怎么安装、更新、登录（「管理此主机 → AI 程序」的按钮）
     #[serde(default)]
     pub setup: Option<fr_core::program::SetupDef>,
+    /// 命令参数的写法（开成终端时选模型、定时任务）
+    #[serde(default)]
+    pub args: Option<fr_core::program::ArgsDef>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -227,6 +230,9 @@ impl Manifest {
             .and_then(|def| def.resume.as_ref())
         {
             resume.check()?;
+        }
+        if let Some(args) = (manifest.program.as_ref()).and_then(|def| def.args.as_ref()) {
+            args.check()?;
         }
         if let Some(agent) = &manifest.agent {
             if agent.program.is_empty() {

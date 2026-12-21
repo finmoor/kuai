@@ -7,6 +7,7 @@
 //! - Antigravity CLI：运行 `agy models`，先打一行 `Fetching available models...`，之后一行一个
 //!   `名字<Tab>显示名`（约 7 秒）。
 //! - Claude Code 没有列模型的命令，客户端列它内置的别名，不来问。
+//! - 插件带来的程序：问它的插件（`caps`）。
 //!
 //! 命令照定时任务的终端里那样运行（见 [`crate::launch_env`]）。读到的存 10 分钟，`refresh` 时重新读。
 
@@ -33,8 +34,12 @@ type Key = (Program, String);
 
 static CACHE: Mutex<Option<HashMap<Key, (Instant, ModelList)>>> = Mutex::new(None);
 
-/// 所选程序在这台主机上能用的模型（程序表的 [`Models`]）。
-pub fn list(ask: &ModelAsk) -> Result<ModelList> {
+/// 所选程序在这台主机上能用的模型（程序表的 [`Models`]）。`plugin`：问这家的插件能选什么
+/// （[`crate::native::Native::caps`]），没有插件做的是 None。
+pub fn list(
+    ask: &ModelAsk,
+    plugin: impl Fn(Program, &str, bool) -> Option<Result<fr_core::agent::Caps>>,
+) -> Result<ModelList> {
     let prefix = task::program_prefix(&ask.command)
         .context(tr("预设命令为空"))?
         .to_string();
@@ -62,6 +67,22 @@ pub fn list(ask: &ModelAsk) -> Result<ModelList> {
         Some(Models::Agy) => {
             let args = crate::programs::quiet_args(program, "models");
             run_models(&ask.command, &args, parse_agy)?
+        }
+        Some(Models::Plugin) => {
+            let caps = plugin(program, &ask.command, ask.refresh)
+                .with_context(|| tf!("{program} 不支持列出模型", program = program.name))??;
+            ModelList {
+                models: (caps.models.iter())
+                    .map(|model| ModelInfo {
+                        id: model.id.clone(),
+                        name: match model.name == model.id {
+                            true => String::new(),
+                            false => model.name.clone(),
+                        },
+                    })
+                    .collect(),
+                fetched: now_secs(),
+            }
         }
         Some(Models::ClaudeAliases) | None => {
             bail!(

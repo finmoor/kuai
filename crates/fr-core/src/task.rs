@@ -695,7 +695,9 @@ pub fn compose(
             if !model.is_empty() {
                 add(&mut command, &format!("{model_flag} {}", shell_word(model)));
             }
-            if !effort.is_empty() && program.effort_in_model(model).is_none() {
+            // 程序没有思考深度的参数（插件带来的程序没写）：选了也不加
+            let has_flag = effort_arg != EffortArg::Flag("");
+            if !effort.is_empty() && has_flag && program.effort_in_model(model).is_none() {
                 let arg = match effort_arg {
                     EffortArg::Flag(flag) => format!("{flag} {}", shell_word(effort)),
                     EffortArg::Config(key) => {

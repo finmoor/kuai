@@ -257,8 +257,11 @@ pub(super) fn handle(
             let asked =
                 serde_json::from_value::<fr_core::tasks::ModelAsk>(request.params).map_err(bad);
             let conn = conn.clone();
+            let shared = shared.clone();
             spawn(move || {
-                let list = asked.and_then(|ask| crate::models::list(&ask));
+                let caps =
+                    |program, command: &str, refresh| shared.native.caps(program, command, refresh);
+                let list = asked.and_then(|ask| crate::models::list(&ask, caps));
                 conn.reply(id, list.and_then(|list| Ok(serde_json::to_value(list)?)));
             });
         }

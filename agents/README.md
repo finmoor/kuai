@@ -85,12 +85,15 @@ wait = 3                       # 静默几分钟算待查看
 resume = { flag = "--session-id", drop = ["-c", "--continue"], drop_valued = ["--session"], last = "-c" }
 # 「管理此主机 → AI 程序」页的安装、更新、登录
 setup = { npm = "@earendil-works/pi-coding-agent", update = "pi update self" }
+# 命令参数的写法：开成终端时选模型、用在定时任务里
+args = { model = "--model", effort = "--thinking" }
 ```
 
 - `for`：程序表里的编号（`claude`、`codex`、`opencode`、`agy`、`qwen`、`kimi`、`copilot`、`gemini`、`aider`、`codebuddy`、`cursor-agent`、`amp`、`goose`、`crush`、`droid`、`auggie`），或自己 `[program]` 里的 `id`。
 - 功能点的 `by`：`plugin`（默认，插件自己做）、`default`（用 kuaid 的默认做法）、`none`。没列的、版本和系统不在范围里的都是不做，不落到默认。
 - 程序升级改了画面或参数：旧的那一段区间收到新版本为止，另加一段从新版本起的。认不出程序版本时当成最新。
 - `resume`：`flag`（命令后面加 `<flag> <会话号>`）和 `subcommand`（程序名后面加 `<subcommand> <会话号>`）写一个；`drop`、`drop_valued` 是平时的命令里要先去掉的「继续」参数（不带值的、带一个值的）；`last` 是继续上一次对话的参数。
+- `args`：`model`、`effort` 是指定模型、思考深度的参数（`effort` 可以不写）；`prompt` 是第一条消息前面的参数，不写是跟在 `--` 后面，以等号结尾的（`--prompt=`）用等号连着；`read_only`、`accept_edits`、`auto`、`skip_all` 是定时任务「需要确认时」四种各加的参数，程序没有的不写。模型列表问插件的 `caps`。没写 `args` 的开成终端时不能选模型，也不能用在定时任务里。
 - `setup`：`npm` 是 npm 上的包名（据此查最新的版本；没另写命令时照它安装、更新），`install`、`update`、`login` 是在终端里运行的命令。
 
 ## 四个组
