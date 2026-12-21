@@ -313,6 +313,7 @@ impl Plugins {
                     bins: def.bins.clone(),
                     wait: def.wait,
                     resume: def.resume.clone(),
+                    setup: def.setup.clone(),
                 })
             })
             .collect();
@@ -534,21 +535,25 @@ impl Plugins {
     }
 
     pub fn update(&self, name: &str) -> Result<(), String> {
-        let done = self.store.update(name);
+        let done = self.store.update(name, &|| self.halt(name));
         self.refresh();
         done
     }
 
     /// `data`：它保存的数据一起删。
     pub fn remove(&self, name: &str, data: bool) -> Result<(), String> {
-        // 先停下它：Windows 上运行着的删不掉，数据目录里它开着的文件也是
+        self.halt(name);
+        let done = self.store.remove(name, data);
+        self.refresh();
+        done
+    }
+
+    /// 停下它的进程：Windows 上运行着的，目录删不掉、改不了名，数据目录里它开着的文件也是。
+    fn halt(&self, name: &str) {
         let stopped = (self.running.lock().unwrap_or_else(|e| e.into_inner())).remove(name);
         if let Some(stopped) = stopped {
             stopped.stop();
         }
-        let done = self.store.remove(name, data);
-        self.refresh();
-        done
     }
 
     pub fn enable(&self, name: &str, digest: &str) -> Result<(), String> {

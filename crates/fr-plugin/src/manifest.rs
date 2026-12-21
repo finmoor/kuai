@@ -189,6 +189,9 @@ pub struct ProgramDef {
     /// 怎么按会话号继续（休眠后恢复、归档的「继续」）；没写的接不上
     #[serde(default)]
     pub resume: Option<fr_core::program::ResumeDef>,
+    /// 怎么安装、更新、登录（「管理此主机 → AI 程序」的按钮）
+    #[serde(default)]
+    pub setup: Option<fr_core::program::SetupDef>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

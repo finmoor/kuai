@@ -496,6 +496,44 @@ pub struct Defined {
     /// 怎么按会话号继续；没写的接不上（不能休眠，归档的不能「继续」）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<ResumeDef>,
+    /// 怎么安装、更新、登录（「管理此主机 → AI 程序」的按钮）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<SetupDef>,
+}
+
+/// 插件带来的程序怎么安装、更新、登录（清单 `[program]` 的 `setup`，同程序表的 [`Setup`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupDef {
+    /// npm 上的包：查最新的版本；没写 `install`、`update` 的照它装、更新
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub npm: String,
+    /// 安装的命令（各系统一样）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub install: String,
+    /// 更新的命令
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub update: String,
+    /// 在终端里登录的命令
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub login: String,
+}
+
+impl SetupDef {
+    /// 安装、更新的命令（没写的照 npm 的包名）、npm 的包名、登录的命令；没有的是 None。
+    fn commands(&self) -> [Option<String>; 4] {
+        let given = |text: &str| Some(text.trim().to_string()).filter(|text| !text.is_empty());
+        let npm = given(&self.npm);
+        let by_npm = |tail: &str| {
+            npm.as_ref()
+                .map(|npm| format!("npm install -g {npm}{tail}"))
+        };
+        [
+            given(&self.install).or_else(|| by_npm("")),
+            given(&self.update).or_else(|| by_npm("@latest")),
+            npm,
+            given(&self.login),
+        ]
+    }
 }
 
 /// 插件带来的程序怎么按会话号继续（清单 `[program]` 的 `resume`，同程序表的 [`Resume`]）。`flag`、
@@ -598,12 +636,18 @@ pub fn hosted(host: &str, hosted: &Hosted) {
             .collect();
         let at = registry.extra.iter().position(|spec| spec.id == def.id);
         let resume = def.resume.as_ref().filter(|resume| resume.check().is_ok());
+        let [install, update, npm, login] = def.setup.clone().unwrap_or_default().commands();
         let same = at.is_some_and(|at| {
             let old = registry.extra[at];
+            let had = |text: Option<&str>| text.map(str::to_string);
             old.name == def.name
                 && old.wait == def.wait
                 && old.bins == bins
                 && resume_def(old) == resume.cloned()
+                && had(old.setup.install.as_ref().map(|install| install.unix)) == install
+                && had(old.setup.update) == update
+                && had(old.setup.npm) == npm
+                && had(old.setup.login) == login
         });
         if same {
             continue;
@@ -640,6 +684,17 @@ pub fn hosted(host: &str, hosted: &Hosted) {
                 sub => keep_all(&[sub.to_string()]),
             },
         });
+        spec.setup = Setup {
+            install: install.as_deref().map(|command| Install {
+                unix: keep(command),
+                windows: keep(command),
+                node: command.starts_with("npm "),
+            }),
+            npm: npm.as_deref().map(keep),
+            update: update.as_deref().map(keep),
+            login: login.as_deref().map(keep),
+            ..NO_SETUP
+        };
         let spec: &'static Spec = Box::leak(Box::new(spec));
         match at {
             Some(at) => registry.extra[at] = spec,
@@ -1185,6 +1240,7 @@ mod tests {
             bins: vec!["Pi-Test".into(), "claude".into()],
             wait: Some(4),
             resume: None,
+            setup: None,
         };
         assert!(Program::by_id("pi-official/pi").is_none());
         assert!(!Program::by_id("gemini").unwrap().talks());
@@ -1236,6 +1292,33 @@ mod tests {
         assert_eq!(resume_def(found.spec()), Some(resume));
         // flag、subcommand 都写、都没写的不算
         assert!(ResumeDef::default().check().is_err());
+        // 安装、更新：写了 npm 的包名的照它；另写了命令的用写的
+        assert!(found.setup.install.is_none() && found.setup.npm.is_none());
+        let setup = SetupDef {
+            npm: "@acme/pi".into(),
+            update: "pi-test update self".into(),
+            ..SetupDef::default()
+        };
+        let with = Hosted {
+            extra: vec![Defined {
+                setup: Some(setup),
+                ..pi.clone()
+            }],
+            chats: vec!["pi-official/pi".into(), "gemini".into()],
+            ..Hosted::default()
+        };
+        hosted("host-a", &with);
+        let found = Program::by_id("pi-official/pi").unwrap();
+        let install = found.setup.install.as_ref().unwrap();
+        assert_eq!(
+            (install.unix, install.windows, install.node),
+            ("npm install -g @acme/pi", "npm install -g @acme/pi", true)
+        );
+        assert_eq!(found.setup.update, Some("pi-test update self"));
+        assert_eq!(
+            (found.setup.npm, found.setup.login),
+            (Some("@acme/pi"), None)
+        );
         // 排在「其他」前面；编号还是不重复
         let ids: Vec<&str> = Program::all().map(|program| program.id).collect();
         assert_eq!(ids[ids.len() - 2..], ["pi-official/pi", "other"]);
