@@ -1073,7 +1073,7 @@ fn resolve_program(client: &mut Client, query: &str) -> Result<(Program, String)
         .any(|preset| preset.id == query || preset.name.to_lowercase() == query.to_lowercase());
     if !known {
         let program = Program::by_id(&query.to_lowercase())
-            .filter(|program| program.chat.is_some())
+            .filter(|program| program.talks())
             .ok_or_else(|| out::usage(tf!("未找到程序或预设：{name}", name = query)))?;
         return Ok((program, String::new()));
     }

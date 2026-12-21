@@ -551,6 +551,7 @@ impl Connection {
         async move {
             let hello = joined.await?;
             self.hello = serde_json::from_value(hello).context(tr("常驻进程握手响应格式错误"))?;
+            fr_core::program::hosted(&self.hello.machine, &self.hello.programs);
             self.destination = host;
             self.local = false;
             self.installed = installing.load(Ordering::Relaxed);
@@ -2974,6 +2975,8 @@ fn start(pipes: Pipes, remote: Option<&str>) -> Result<(Arc<Inner>, Hello)> {
     }
     let hello: Hello = serde_json::from_value(response.result.unwrap_or_default())
         .context(tr("常驻进程握手响应格式错误"))?;
+    // 这台主机上插件带来的程序、哪些程序能开成对话：各端都从这里连，在这里记下
+    fr_core::program::hosted(&hello.machine, &hello.programs);
 
     let (tx, rx) = std::sync::mpsc::channel::<(Request, Vec<u8>)>();
     let inner = Arc::new(Inner {

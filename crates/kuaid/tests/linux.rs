@@ -1546,6 +1546,55 @@ fn alt_plugin(home: &Home, exe: &Path) -> PathBuf {
 }
 
 #[test]
+fn 插件带来的程序_握手时报给客户端_按它的编号找得到插件() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-program");
+    // 程序表里没有的一家：清单里带着它的定义，实现借 Claude Code 的那一份
+    let source = home.dir.join("pix-src");
+    std::fs::create_dir_all(&source).unwrap();
+    let head = format!(
+        "name = \"pix-agent\"\nrun = ['{}', \"agent-impl\", \"claude-official\"]",
+        exe.display()
+    );
+    let manifest = include_str!("../../../agents/claude/plugin.toml")
+        .replace("name = \"claude-official\"", &head)
+        .replace("for = \"claude\"", "for = \"pix\"")
+        + "\n[program]\nid = \"pix\"\nname = \"Pix\"\nbins = [\"pix\"]\n";
+    std::fs::write(source.join("plugin.toml"), manifest).unwrap();
+    let source = source.to_string_lossy().into_owned();
+    ok(&home, &exe, &["plugin", "add", &source]);
+    {
+        let mut client = home.connect(&exe);
+        let hello = client.hello();
+        assert!(hello.programs.extra.is_empty(), "没启用的不报");
+        assert!(hello.programs.chats.contains(&"claude".to_string()));
+        client.leave();
+    }
+    ok(&home, &exe, &["plugin", "enable", "pix-agent", "--yes"]);
+    let mut client = home.connect(&exe);
+    let hello = client.hello();
+    let extra = &hello.programs.extra;
+    assert_eq!(extra.len(), 1, "{extra:?}");
+    assert_eq!(
+        (extra[0].id.as_str(), extra[0].name.as_str()),
+        ("pix-agent/pix", "Pix")
+    );
+    assert!(hello.programs.chats.contains(&"pix-agent/pix".to_string()));
+    let shown = ok(&home, &exe, &["plugin", "programs"]);
+    assert!(
+        shown.contains("Pix") && shown.contains("pix-agent"),
+        "{shown}"
+    );
+    // 按它的编号问：答的是这个插件
+    let ask = json!({ "program": "pix-agent/pix", "cwd": home.dir });
+    let sessions = client.call("conversations.list", ask);
+    assert!(sessions["sessions"].is_array(), "{sessions}");
+    wait_until("插件起来了", || {
+        home.log().contains("pix-agent@0.1.0 起来了")
+    });
+}
+
+#[test]
 fn 另装的插件_确认后由它做_文件变了不再运行() {
     let mut home = Home::new();
     let claude_dir = home.dir.join("claude");

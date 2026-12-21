@@ -123,6 +123,21 @@ pub fn limit(method: &str, params: &Value) -> Duration {
     })
 }
 
+/// 插件自己带的程序的编号：`<插件名>/<程序名>`，整个是一个词。
+fn program_id(plugin: &str, program: &str) -> String {
+    format!("{plugin}/{program}")
+}
+
+/// 清单里带着程序定义（`[program]`）、`for` 写的就是这家的：换成完整的编号。
+fn own_program(mut manifest: Manifest) -> Manifest {
+    if let (Some(def), Some(agent)) = (&manifest.program, &mut manifest.agent)
+        && agent.program == def.id
+    {
+        agent.program = program_id(&manifest.name, &def.id);
+    }
+    manifest
+}
+
 /// 从哪来的。
 enum Origin {
     /// 编进来的
@@ -214,7 +229,7 @@ impl Plugins {
                 continue;
             }
             known.push(Arc::new(Known {
-                manifest: Arc::new(manifest),
+                manifest: Arc::new(own_program(manifest)),
                 origin: Origin::Installed { dir: found.dir },
                 usable: found.state == api::State::Enabled,
             }));
@@ -225,6 +240,11 @@ impl Plugins {
             .collect();
         *self.known.write().unwrap_or_else(|e| e.into_inner()) = known;
         *self.picks.write().unwrap_or_else(|e| e.into_inner()) = self.store.picks();
+        // 插件带来的程序、哪些程序能开成对话：这个进程自己先认得，握手时报给各端。单元测试里不记：
+        // 记下的是整个进程的，别的测试会多看到一家程序
+        if !cfg!(test) {
+            fr_core::program::hosted("", &self.hosted());
+        }
         let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
         running.retain(|name, plugin| {
             let keep = usable.contains(name);
@@ -237,6 +257,30 @@ impl Plugins {
 
     fn known(&self) -> Vec<Arc<Known>> {
         self.known.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// 这台主机上另有的（握手时报给各端）：能用的插件带来的程序，和有插件做会话组的各家程序。
+    pub fn hosted(&self) -> fr_core::program::Hosted {
+        let known = self.known();
+        let usable = || known.iter().filter(|one| one.usable);
+        let extra = usable()
+            .filter_map(|one| {
+                let def = one.manifest.program.as_ref()?;
+                Some(fr_core::program::Defined {
+                    id: program_id(&one.manifest.name, &def.id),
+                    name: def.name.clone(),
+                    bins: def.bins.clone(),
+                    wait: def.wait,
+                })
+            })
+            .collect();
+        let mut chats: Vec<String> = usable()
+            .filter(|one| one.declares(Group::Session))
+            .filter_map(|one| Some(one.manifest.agent.as_ref()?.program.clone()))
+            .collect();
+        chats.sort();
+        chats.dedup();
+        fr_core::program::Hosted { extra, chats }
     }
 
     /// 程序 `program` 的 `group` 这一组，在这个版本上由谁做。没有人做是 None。
@@ -328,7 +372,8 @@ impl Plugins {
             })
             .collect();
         for found in self.store.all() {
-            let manifest = found.manifest.as_ref().ok();
+            let manifest = found.manifest.clone().ok().map(own_program);
+            let manifest = manifest.as_ref();
             let taken = self
                 .builtin
                 .iter()
@@ -1028,6 +1073,66 @@ features = [{ id = "links" }]
 
         plugins.remove("claude-alt").unwrap();
         assert!(plugins.list().plugins.iter().all(|one| one.builtin));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn 插件自己带的程序_编号是插件名加程序名_启用了才报给各端() {
+        let root = std::env::temp_dir().join(format!("kuaid-plugins-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let source = root.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        let text = r#"
+protocol = 4
+name = "pi-agent"
+version = "1.0.0"
+run = ["node", "main.js"]
+
+[program]
+id = "pi"
+name = "pi"
+bins = ["pi"]
+wait = 4
+
+[agent]
+for = "pi"
+
+[[agent.group]]
+id = "session"
+features = [{ id = "launch" }, { id = "records" }]
+"#;
+        std::fs::write(source.join("plugin.toml"), text).unwrap();
+        let plugins = Plugins::default();
+        plugins.load(root.join("home"));
+        plugins.add(&source.to_string_lossy()).unwrap();
+        // 没启用：不报
+        let before = plugins.hosted();
+        assert!(before.extra.is_empty());
+        assert_eq!(before.chats, ["claude", "codex", "opencode"]);
+        let listed = plugins.list();
+        let one = listed.plugins.iter().find(|one| one.name == "pi-agent");
+        let one = one.unwrap();
+        assert_eq!(one.program, "pi-agent/pi");
+        plugins.enable("pi-agent", &one.digest).unwrap();
+        let hosted = plugins.hosted();
+        assert_eq!(hosted.extra.len(), 1);
+        let pi = &hosted.extra[0];
+        assert_eq!((pi.id.as_str(), pi.name.as_str()), ("pi-agent/pi", "pi"));
+        assert_eq!(
+            (pi.bins.as_slice(), pi.wait),
+            (&["pi".to_string()][..], Some(4))
+        );
+        assert!(hosted.chats.contains(&"pi-agent/pi".to_string()));
+        let by = plugins.pick("pi-agent/pi", Group::Session, None).unwrap();
+        assert_eq!(by.name, "pi-agent");
+        assert!(plugins.knows("pi-agent/pi") && !plugins.knows("pi"));
+        let listed = plugins.list();
+        assert!(
+            listed
+                .programs
+                .iter()
+                .any(|one| one.program == "pi-agent/pi")
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

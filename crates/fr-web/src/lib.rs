@@ -106,6 +106,13 @@ pub fn ask_view(prompt: &str, retry: bool) -> String {
     }))
 }
 
+/// 握手时主机报的（`hello` 的 `machine`、`programs`，JSON）：插件带来的 AI 程序、哪些程序能开成对话。
+#[wasm_bindgen]
+pub fn host_programs(machine: &str, programs: &str) {
+    let hosted = serde_json::from_str(programs).unwrap_or_default();
+    fr_core::program::hosted(machine, &hosted);
+}
+
 /// 主机上的位置换成 git、kuaid 认得的写法：`~` 换成主目录，Windows 主机只写盘符的补成盘的根目录。
 #[wasm_bindgen]
 pub fn host_dir(parent: &str, home: &str, os: &str) -> String {

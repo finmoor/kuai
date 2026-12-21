@@ -110,9 +110,9 @@ impl Preset {
         builtin_of(&self.id).is_some()
     }
 
-    /// 开成对话的话是哪家（程序表里能开对话的）；别的只能开终端。
+    /// 开成对话的话是哪家（有 agent 实现的，见 [`Program::talks`]）；别的只能开终端。
     pub fn chat_program(&self) -> Option<Program> {
-        self.program().filter(|program| program.chat.is_some())
+        self.program().filter(|program| program.talks())
     }
 
     /// 弹层、按钮上写的程序名：开成对话时内置的那几家写程序的名字（Kuai 驱动的会话不叫「Claude Code」），

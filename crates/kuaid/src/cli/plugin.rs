@@ -272,9 +272,12 @@ fn check(ctx: &Ctx, dir: &str) -> Result<()> {
         let ids: Vec<String> = (agent.groups.iter())
             .map(|def| def.id.id().to_string())
             .collect();
+        // 自己带定义的程序写它的名字
+        let own = (manifest.program.as_ref()).filter(|def| def.id == agent.program);
+        let program = own.map_or_else(|| program_name(&agent.program), |def| def.name.clone());
         lines.push(tf!(
             "程序：{program}；提供：{groups}",
-            program = program_name(&agent.program).as_str(),
+            program = program.as_str(),
             groups = groups(&ids).as_str()
         ));
     }

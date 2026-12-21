@@ -1022,6 +1022,9 @@ pub struct Hello {
     /// 别的系统、旧版 kuaid 为空
     #[serde(default)]
     pub shell: String,
+    /// 这台主机上另有的 AI 程序（插件带来的）、哪些程序能开成对话
+    #[serde(default)]
+    pub programs: crate::program::Hosted,
 }
 
 /// `daemon.info` 的结果：常驻进程现在的情况。
@@ -2046,7 +2049,7 @@ impl TermSlept {
 
 /// 休眠的、归档的终端里程序 `program` 自己存的对话读得出：能开成对话的那几家。
 fn talk_program(program: &str) -> Option<crate::program::Program> {
-    crate::program::Program::by_bin(program).filter(|program| program.chat.is_some())
+    crate::program::Program::by_bin(program).filter(|program| program.talks())
 }
 
 /// 休眠的、归档的终端显示对话还是存下的画面：休眠、归档不改变会话的展示，选的是看对话（`chat`）就显示

@@ -11,10 +11,11 @@
 //! 只认得进程名的（Aider、Goose 这些）也各占一条，只填名字和进程名。命令核对过的版本和出处见
 //! `docs/design/terminal-presets/product-facts.md`。
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, RwLock};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -340,9 +341,17 @@ impl Program {
     /// 表里没有的程序（更新的 kuaid 报来的、不认得的编号读成它）
     pub const OTHER: Program = Program(&SPECS[SPECS.len() - 1]);
 
-    /// 表里的全部，按这个先后。
+    /// 表里的全部，按这个先后；插件带来的（[`hosted`]）排在 [`Program::OTHER`] 前面。
     pub fn all() -> impl Iterator<Item = Program> {
-        SPECS.iter().map(Program)
+        let (table, other) = SPECS.split_at(SPECS.len() - 1);
+        let extra = registry().extra.clone();
+        (table.iter()).chain(extra).chain(other).map(Program)
+    }
+
+    /// 能开成对话：编进来的那几家（表里写着 [`Spec::chat`]），或者连着的主机报的（有插件做它的会话组，
+    /// 见 [`hosted`]）。
+    pub fn talks(self) -> bool {
+        self.chat.is_some() || (registry().chats.values()).any(|ids| ids.contains(self.id))
     }
 
     /// 编号是 `id` 的。
@@ -468,6 +477,119 @@ impl Serialize for Program {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(self.0.id)
     }
+}
+
+// ---------- 主机上另有的 ----------
+
+/// 插件带来的一家程序（程序表里没有的）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Defined {
+    /// `<插件名>/<程序名>`
+    pub id: String,
+    pub name: String,
+    /// 进程名、命令名
+    #[serde(default)]
+    pub bins: Vec<String>,
+    /// 静默几分钟算待查看
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<u32>,
+}
+
+/// 一台主机上另有的：插件带来的程序，和哪些程序能开成对话。kuaid 照装着的插件算，握手时报
+/// （[`crate::protocol::Hello::programs`]），各端收到后记下（[`hosted`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hosted {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra: Vec<Defined>,
+    /// 能开成对话的程序的编号（有插件做它的会话组）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chats: Vec<String>,
+}
+
+struct Registry {
+    /// 插件带来的各家
+    extra: Vec<&'static Spec>,
+    /// 各台主机上能开成对话的（主机的标识 → 程序的编号）
+    chats: BTreeMap<String, BTreeSet<String>>,
+}
+
+const fn empty_registry() -> RwLock<Registry> {
+    RwLock::new(Registry {
+        extra: Vec::new(),
+        chats: BTreeMap::new(),
+    })
+}
+
+#[cfg(not(test))]
+fn registry_lock() -> &'static RwLock<Registry> {
+    static REGISTRY: RwLock<Registry> = empty_registry();
+    &REGISTRY
+}
+
+/// 这个包自己的测试里各个线程各记各的：一条测试报的程序不会让别的测试多看到一家。
+#[cfg(test)]
+fn registry_lock() -> &'static RwLock<Registry> {
+    thread_local! {
+        static REGISTRY: &'static RwLock<Registry> = Box::leak(Box::new(empty_registry()));
+    }
+    REGISTRY.with(|registry| *registry)
+}
+
+fn registry() -> std::sync::RwLockReadGuard<'static, Registry> {
+    registry_lock().read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 记下主机 `host`（它的标识；kuaid 自己用空的）报的。
+///
+/// 一个进程里连着几台主机时各台的合在一起用：程序的定义按编号认（后报的换掉先报的），能不能开成
+/// 对话是「有一台能就算能」，在不能的那台上开，由那台的 kuaid 报错。定义存下就不释放（[`Program`] 是
+/// 表里一条的引用），换一次多留一份，量很小。
+pub fn hosted(host: &str, hosted: &Hosted) {
+    let mut registry = registry_lock().write().unwrap_or_else(|e| e.into_inner());
+    for def in &hosted.extra {
+        // 表里已有的编号、别家占着的进程名不让它顶
+        if def.id.is_empty() || SPECS.iter().any(|spec| spec.id == def.id) {
+            continue;
+        }
+        let taken = |bin: &str| {
+            SPECS.iter().any(|spec| spec.bins.contains(&bin))
+                || (registry.extra.iter()).any(|spec| spec.id != def.id && spec.bins.contains(&bin))
+        };
+        let bins: Vec<String> = (def.bins.iter())
+            .map(|bin| bin.trim().to_ascii_lowercase())
+            .filter(|bin| !bin.is_empty() && !taken(bin))
+            .collect();
+        let at = registry.extra.iter().position(|spec| spec.id == def.id);
+        let same = at.is_some_and(|at| {
+            let old = registry.extra[at];
+            old.name == def.name && old.wait == def.wait && old.bins == bins
+        });
+        if same {
+            continue;
+        }
+        let keep = |text: &str| -> &'static str { Box::leak(text.to_string().into_boxed_str()) };
+        let bins: Vec<&'static str> = bins.iter().map(|bin| keep(bin)).collect();
+        let command = bins.first().copied();
+        let spec: &'static Spec = Box::leak(Box::new(Spec {
+            wait: def.wait,
+            // 内置预设：命令就是它的命令名
+            preset: command.map(|command| Builtin {
+                command,
+                resume: "",
+            }),
+            ..only(
+                keep(&def.id),
+                keep(&def.name),
+                Box::leak(bins.into_boxed_slice()),
+            )
+        }));
+        match at {
+            Some(at) => registry.extra[at] = spec,
+            None => registry.extra.push(spec),
+        }
+    }
+    let chats = hosted.chats.iter().cloned().collect();
+    registry.chats.insert(host.to_string(), chats);
 }
 
 /// 不认得的编号（更新的 kuaid 表里加的）读成 [`Program::OTHER`]。
@@ -973,6 +1095,46 @@ mod tests {
         unique.sort();
         unique.dedup();
         assert_eq!(unique.len(), bins.len());
+    }
+
+    #[test]
+    fn 主机报的_插件带来的程序认得_能开成对话() {
+        let pi = Defined {
+            id: "pi-official/pi".into(),
+            name: "pi".into(),
+            // 表里别家占着的进程名不让它顶
+            bins: vec!["Pi-Test".into(), "claude".into()],
+            wait: Some(4),
+        };
+        assert!(Program::by_id("pi-official/pi").is_none());
+        assert!(!Program::by_id("gemini").unwrap().talks());
+        hosted(
+            "host-a",
+            &Hosted {
+                extra: vec![pi.clone()],
+                chats: vec!["pi-official/pi".into(), "gemini".into()],
+            },
+        );
+        let found = Program::by_id("pi-official/pi").unwrap();
+        assert_eq!((found.name, found.bins), ("pi", &["pi-test"][..]));
+        assert_eq!(found.wait_minutes(), 4);
+        assert_eq!(Program::by_bin("pi-test.exe"), Some(found));
+        assert_eq!(Program::by_bin("claude"), Some(Program::CLAUDE));
+        assert!(found.talks() && Program::by_id("gemini").unwrap().talks());
+        assert_eq!(found.preset.as_ref().unwrap().command, "pi-test");
+        // 排在「其他」前面；编号还是不重复
+        let ids: Vec<&str> = Program::all().map(|program| program.id).collect();
+        assert_eq!(ids[ids.len() - 2..], ["pi-official/pi", "other"]);
+        // 另一台主机没有这个插件：有一台能就算能
+        hosted("host-b", &Hosted::default());
+        assert!(found.talks());
+        // 这台主机上停用了：不能了，定义还认得
+        hosted("host-a", &Hosted::default());
+        assert!(!found.talks() && !Program::by_id("gemini").unwrap().talks());
+        assert!(Program::by_id("pi-official/pi").is_some());
+        // 存盘的编号读得回来
+        let read: Program = serde_json::from_str("\"pi-official/pi\"").unwrap();
+        assert_eq!(read, found);
     }
 
     #[test]

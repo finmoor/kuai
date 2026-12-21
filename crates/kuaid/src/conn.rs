@@ -390,6 +390,7 @@ fn hello(shared: &Shared, ask: &HelloAsk) -> Result<Value> {
         machine: shared.workspaces.machine().to_string(),
         root: running_as_root(),
         shell: default_shell_program(),
+        programs: shared.native.hosted(),
     })?)
 }
 

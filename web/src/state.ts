@@ -1,7 +1,7 @@
 // 整个网页的状态：登录着没有、连着没有、这台主机的会话列表、现在看哪一页。
 // 列表的分组和状态由核心算（WebAssembly，见 crates/fr-web），这里只管把推来的事件交给它、通知界面重画。
 import { computed, effect, signal } from "@preact/signals";
-import init, { Host, ask_view, set_lang } from "./core/fr_web";
+import init, { Host, ask_view, host_programs, set_lang } from "./core/fr_web";
 import wasmUrl from "./core/fr_web_bg.wasm?url";
 import { whoami, type Guest, type Me } from "./api";
 import { Conn, Disconnected, relang, type Ask } from "./conn";
@@ -173,6 +173,8 @@ export interface Hello {
   machine: string;
   root: boolean;
   capabilities: string[];
+  /** 这台主机上插件带来的 AI 程序、哪些程序能开成对话：原样交给核心（`host_programs`） */
+  programs?: unknown;
 }
 
 // ---------- 登录 ----------
@@ -603,6 +605,7 @@ async function connect(attempt: number, redial = false): Promise<void> {
       updated.value = shook.version;
     }
     hello = shook;
+    host_programs(shook.machine, JSON.stringify(shook.programs ?? {}));
     host = new Host(localStorage.getItem(SEEN) ?? undefined, shook.os, shook.machine, shook.root);
     const until = Number(localStorage.getItem(UNTIL));
     if (until > 0) host.came_back(until, termPrefs.value.away);
@@ -717,6 +720,7 @@ export async function openOn(chain: string, who?: AskWho): Promise<{ conn: Conn;
       lang: lang.value,
       ...(chain ? { host: chain } : {}),
     });
+    host_programs(shook.machine, JSON.stringify(shook.programs ?? {}));
     return { conn: other, hello: shook };
   } catch (err) {
     other.close();
