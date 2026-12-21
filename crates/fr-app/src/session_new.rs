@@ -733,8 +733,10 @@ impl NewSession {
         let in_model = self
             .program(cx)
             .and_then(|program| program.effort_in_model(&self.model));
+        let flag = self.program(cx).is_none_or(Program::term_effort);
         match in_model {
             Some(_) => "",
+            None if !flag => "",
             None => &self.effort,
         }
     }
@@ -1769,6 +1771,11 @@ fn terminal_columns(
         .and_then(|program| program.effort_in_model(&this.model));
     if in_model.is_some() {
         efforts = efforts.child(picker::empty(tr("模型名称已含思考深度。"), cx));
+        return (models.into_any_element(), efforts.into_any_element(), first);
+    }
+    if let Some(program) = this.program(cx).filter(|program| !program.term_effort()) {
+        let note = tf!("{program} 不支持指定思考深度。", program = program.name);
+        efforts = efforts.child(picker::empty(note, cx));
         return (models.into_any_element(), efforts.into_any_element(), first);
     }
     for effort in std::iter::once("").chain(EFFORTS) {

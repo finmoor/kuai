@@ -724,9 +724,19 @@ fn edit(
                 "请使用 --preset 选择预设，或使用 --command 指定命令",
             )));
         }
+        let program = Program::with_args(&task.preset.command);
+        // 程序没有思考深度的参数：不存（界面上也不让选）
+        if let Some(program) = program.filter(|program| !program.term_effort())
+            && !task.effort.is_empty()
+        {
+            return Err(out::usage(tf!(
+                "{program} 不支持指定思考深度。",
+                program = program.name
+            )));
+        }
         task.launch = task::compose(
             &task.preset.command,
-            Program::with_args(&task.preset.command),
+            program,
             &task.model,
             &task.effort,
             task.confirm,

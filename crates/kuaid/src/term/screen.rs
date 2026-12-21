@@ -832,16 +832,13 @@ fn push_color(
 /// 这一格是不是什么都没有（没写过字、没有底色）。行尾这样的格子不用写。
 /// 认消息时这一格字算什么（见 [`Shade::of`]）。
 fn shade(cell: &Cell, after: bool) -> Shade {
-    let gray = matches!(
-        cell.fg,
-        Color::Named(NamedColor::BrightBlack)
-            | Color::Indexed(8)
-            | Color::Spec(Rgb {
-                r: 128,
-                g: 128,
-                b: 128
-            })
-    );
+    let gray = match cell.fg {
+        Color::Named(NamedColor::BrightBlack) | Color::Indexed(8) => true,
+        // 256 色灰阶中间的几档（CodeBuddy Code 的建议是 243）
+        Color::Indexed(index) => (240..=247).contains(&index),
+        Color::Spec(Rgb { r, g, b }) => r == g && g == b && (96..=160).contains(&r),
+        _ => false,
+    };
     Shade::of(
         cell.flags.contains(Flags::INVERSE),
         cell.flags.contains(Flags::DIM),
@@ -1696,6 +1693,11 @@ mod tests {
         // OpenCode mini：占位提示用 RGB 灰色，光标在它前面。
         assert_eq!(
             message("┃ \x1b[38;2;128;128;128mAsk anything\x1b[0m\x1b[12D".as_bytes()),
+            None
+        );
+        // CodeBuddy Code：空输入框里给的建议用 256 色的灰，右边的提示是淡色。当成打的字会被补按回车发出去
+        assert_eq!(
+            message("> \x1b[38;5;243mSay three\x1b[0m     \x1b[2m↵ send\x1b[0m\x1b[20D".as_bytes()),
             None
         );
         // 光标前面的灰色字是打的（PowerShell 把参数画成灰色）

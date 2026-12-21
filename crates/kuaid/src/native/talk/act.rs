@@ -46,6 +46,21 @@ impl Core {
     }
 }
 
+impl Talk {
+    /// 输入框里有没有没发出去的字，照程序的 agent 实现认的画面说。手上没有成立的判断、认不出的是 None。
+    pub fn draft(&self) -> Option<bool> {
+        let core = self.core();
+        let view = core
+            .standing()
+            .filter(|view| view.screen == ScreenKind::Input)?;
+        match view.draft.state {
+            DraftState::Empty => Some(false),
+            DraftState::Unknown => None,
+            _ => Some(true),
+        }
+    }
+}
+
 /// 框里就是交的这一句：读全了的比字（空白不算：折行、缩进各家画法不同）；折成摘要的比行数。
 fn same(draft: &Draft, text: &str) -> bool {
     let squeeze = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
@@ -191,7 +206,8 @@ impl Talk {
         Ok(())
     }
 
-    /// 输入框里有没发的字：清掉。按一次 `key` 清一行，照行数按，看结果，不够再来。
+    /// 输入框里有没发的字：清掉。按一次 `key`（几个键的用空格隔开，依次按）清一行，照行数按，看结果，
+    /// 不够再来。
     fn clear(
         &self,
         session: &Arc<Session>,
@@ -208,8 +224,13 @@ impl Talk {
             let key = (key.clone())
                 .ok_or_else(|| anyhow!(tr("终端输入框中有未发送的内容，请切换到终端")))?;
             let lines = (draft.text.lines().count()).max(draft.lines.unwrap_or(1) as usize);
-            let presses = (lines.max(1) * 2).min(CLEAR_PRESSES);
-            session.keys(&vec![key; presses])?;
+            let keys: Vec<String> = key.split_whitespace().map(str::to_string).collect();
+            let presses = (lines.max(1) * 2).min(CLEAR_PRESSES / keys.len().max(1));
+            let all: Vec<String> = (keys.iter().cycle())
+                .take(keys.len() * presses)
+                .cloned()
+                .collect();
+            session.keys(&all)?;
             let before = draft;
             let next = self.judge(session, plugin, SHOWN, |view| {
                 view.screen != ScreenKind::Input || view.draft != before
@@ -485,8 +506,12 @@ impl Talk {
         }
         self.clear(session, plugin, view.draft, clear)?;
         self.enter(session, plugin, &open, false, None)?;
-        let shown =
-            |view: &View| -> Option<Panel> { view.panel.clone().filter(|panel| panel.id == id) };
+        // 要换的这个选项的面板：屏幕上开着的那个，或者它上面还能调的
+        let shown = |view: &View| -> Option<Panel> {
+            (view.panel.iter().chain(&view.panels))
+                .find(|panel| panel.id == id)
+                .cloned()
+        };
         let pointed = |panel: &Panel| panel.options.iter().find(|one| one.pointed).cloned();
         // 面板开着就出错的：关掉再报（面板可能有几层，一层按一次，按到没有面板为止）
         let close = |err: anyhow::Error| {
@@ -509,12 +534,12 @@ impl Talk {
         // 开出来的先是别的选项的面板（先选模型、再选思考深度）：照指着的那一项确认，走过去
         let mut passed = 0;
         let mut panel = loop {
-            let any = (self.judge(session, plugin, SHOWN, |view| view.panel.is_some()))
-                .and_then(|view| view.panel)
+            let view = (self.judge(session, plugin, SHOWN, |view| view.panel.is_some()))
                 .ok_or_else(unable)?;
-            if any.id == id {
-                break any;
+            if let Some(found) = shown(&view) {
+                break found;
             }
+            let any = view.panel.ok_or_else(unable)?;
             if !feature.via.contains(&any.id) || passed > feature.via.len() {
                 return Err(close(unable()));
             }

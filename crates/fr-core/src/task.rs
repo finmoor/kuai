@@ -69,6 +69,18 @@ impl Confirm {
 /// `model_reasoning_effort`、OpenCode 模型名后面的档位各家模型认的不全一样，原样传过去。
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
+/// 开成终端、定时任务里能选的思考深度（第一个是空的：不指定）。模型名里已经带着档位的（Antigravity
+/// CLI）、程序没有这个参数的不能选，是空的。
+pub fn term_efforts(program: Program, model: &str) -> Vec<String> {
+    if !program.term_effort() || program.effort_in_model(model).is_some() {
+        return Vec::new();
+    }
+    std::iter::once("")
+        .chain(EFFORTS)
+        .map(str::to_string)
+        .collect()
+}
+
 /// 加了双引号也会被 bash、PowerShell、cmd 改写的符号。PowerShell 把弯双引号当成直双引号。
 const UNQUOTABLE: [char; 9] = [
     '"', '`', '$', '%', '!', '\\', '\u{201c}', '\u{201d}', '\u{201e}',
@@ -135,6 +147,19 @@ impl Program {
     pub fn term_model(self) -> bool {
         self.args()
             .is_some_and(|args| matches!(args.model, ModelArg::Flags { .. }))
+    }
+
+    /// 命令里能不能指定思考深度：程序有这个参数（Qwen Code 没有）。
+    pub fn term_effort(self) -> bool {
+        self.args().is_some_and(|args| {
+            !matches!(
+                args.model,
+                ModelArg::Flags {
+                    effort: EffortArg::Flag(""),
+                    ..
+                }
+            )
+        })
     }
 
     /// 思考深度能不能单独指定：写在模型名后面的（`run -m 模型#深度`），没选模型就指定不了。

@@ -1,0 +1,194 @@
+{
+  "about": "要人确认（画在方框里的）：REPL 里调 Bash",
+  "screen": {
+    "rev": 1,
+    "seq": 0,
+    "cols": 120,
+    "rows": 30,
+    "alt": false,
+    "title": "⠋ Working",
+    "cursor": {
+      "row": 29,
+      "col": 119,
+      "shown": false
+    },
+    "modes": {
+      "paste": false,
+      "mouse": false,
+      "app_cursor": false
+    },
+    "lines": [
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      },
+      {
+        "text": "● REPL · Run echo second-test",
+        "at": 1
+      },
+      {
+        "text": "╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮",
+        "at": 1
+      },
+      {
+        "text": "│ Confirm                                                                                                              │",
+        "at": 1
+      },
+      {
+        "text": "│                                                                                                                      │",
+        "at": 1
+      },
+      {
+        "text": "│   REPL                                                                                                               │",
+        "at": 1
+      },
+      {
+        "text": "│   code: \"return await Bash({ command: \"echo second-test\" });\", description: \"Run echo second-test\"                   │",
+        "at": 1
+      },
+      {
+        "text": "│                                                                                                                      │",
+        "at": 1
+      },
+      {
+        "text": "│ Are you sure you want to do this?                                                                                    │",
+        "at": 1
+      },
+      {
+        "text": "│                                                                                                                      │",
+        "at": 1
+      },
+      {
+        "text": "│ > 1. Yes                                                                                                             │",
+        "at": 1
+      },
+      {
+        "text": "│   2. Yes, and don't ask again this session (shift + tab)                                                             │",
+        "at": 1
+      },
+      {
+        "text": "│   3. No, and tell CodeBuddy what to do differently (escape)                                                          │",
+        "at": 1
+      },
+      {
+        "text": "│                                                                                                                      │",
+        "at": 1
+      },
+      {
+        "text": "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
+        "at": 1
+      },
+      {
+        "text": "",
+        "at": 1
+      }
+    ]
+  },
+  "view": {
+    "noise": [
+      [
+        0,
+        15
+      ]
+    ],
+    "screen": "ask",
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "ask": {
+      "state": "present",
+      "mark": "1fb386a13950a843",
+      "kind": "approve",
+      "title": "REPL",
+      "detail": "code: \"return await Bash({ command: \"echo second-test\" });\", description: \"Run echo second-test\"",
+      "body": [
+        "code: \"return await Bash({ command: \"echo second-test\" });\", description: \"Run echo second-test\""
+      ],
+      "complete": true,
+      "choices": [
+        {
+          "id": "allow",
+          "kind": "allow",
+          "label": "Yes",
+          "key": "1",
+          "selected": true
+        },
+        {
+          "id": "session",
+          "kind": "session",
+          "label": "Yes, and don't ask again this session",
+          "key": "2",
+          "scope": "Yes, and don't ask again this session"
+        },
+        {
+          "id": "deny",
+          "kind": "deny",
+          "label": "No, and tell CodeBuddy what to do differently",
+          "key": "3"
+        }
+      ],
+      "note": "after"
+    },
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

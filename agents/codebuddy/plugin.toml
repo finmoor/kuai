@@ -1,0 +1,47 @@
+# CodeBuddy Code（https://www.codebuddy.ai/cli）的 agent 实现：Node.js 写的，另装的插件。程序在程序表里。
+#
+#   kuai plugin add <这个目录>      装上，再 kuai plugin enable codebuddy-agent
+#   kuai plugin dev <这个目录>      开发模式：直接运行这里的代码
+#   kuai plugin check <这个目录>    握手，拿 samples/ 里的画面核对认得对不对
+protocol = 4
+name = "codebuddy-agent"
+version = "0.1.0"
+run = ["node", "main.js"]
+needs = "Node.js 20 以上"
+
+[agent]
+for = "codebuddy"
+
+# 记录的写法、启动参数在 2.191.3 上核对过；`sessions/<进程号>.json` 里登记会话号从 2.191 起见过
+[[agent.group]]
+id = "session"
+ranges = [{ since = "2.180.0" }]
+features = [
+  { id = "launch" },
+  { id = "resume" },
+  { id = "locate" },
+  { id = "locate.quick", by = "none" },
+  { id = "records" },
+  { id = "sessions.list" },
+  { id = "handoff.path" },
+  # 能选的模型：`codebuddy --help` 里列着
+  { id = "caps" },
+]
+
+# 画面在 2.191.3 上核对过（2.180 的选模型面板、命令候选的位置不一样）
+[[agent.group]]
+id = "screen"
+ranges = [{ since = "2.191.0" }]
+features = [
+  { id = "view" },
+  # 这几样用默认做法：kuaid 照 view 的判断写键。Ctrl+U 清一行，退格接回上一行
+  { id = "act.send", by = "default", clear = "ctrl+u backspace" },
+  { id = "act.interrupt", by = "default", keys = ["esc"] },
+  { id = "act.answer", by = "default" },
+  # 权限模式：Shift+Tab 轮着换，看状态行
+  { id = "option:mode", by = "default", cycle = "shift+tab" },
+  # 换模型：/model 的面板先按 Tab 切到「本会话」那一页，挪到那一项、回车
+  { id = "option:model", by = "default", open = "/model", via = ["model-scope"] },
+  # 思考深度：同一个面板的「本会话」页里左右键调指着的模型的，回车（/effort 会改全局设置，不用）
+  { id = "option:effort", by = "default", open = "/model", via = ["model-scope"] },
+]

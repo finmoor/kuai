@@ -51,6 +51,8 @@ interface TierRow {
 export interface ModelChoices {
   models: ModelView[];
   efforts: string[];
+  /** 程序不能指定思考深度时写的说明 */
+  effort_note: string;
   modes: ModeView[];
   mode: string;
   /** 各模型的速度一节（模型编号 → 行） */
@@ -656,7 +658,7 @@ function Pick3(props: {
     );
     effortCol =
       choices && levels.length === 0 ? (
-        empty(t("模型名称已含思考深度。"))
+        empty(choices.effort_note || t("模型名称已含思考深度。"))
       ) : (
         <>
           {(levels.length > 0 ? levels : [""]).map((level) => {

@@ -7,7 +7,8 @@
 //! - Antigravity CLI：运行 `agy models`，先打一行 `Fetching available models...`，之后一行一个
 //!   `名字<Tab>显示名`（约 7 秒）。
 //! - Claude Code 没有列模型的命令，客户端列它内置的别名，不来问。
-//! - 插件带来的程序：问它的插件（`caps`）。
+//! - Qwen Code：读它的设置 `~/.qwen/settings.json` 里配的各家模型（`modelProviders`）。
+//! - 对话由插件做的程序（CodeBuddy Code、插件带来的）：问它的插件（`caps`）。
 //!
 //! 命令照定时任务的终端里那样运行（见 [`crate::launch_env`]）。读到的存 10 分钟，`refresh` 时重新读。
 
@@ -68,6 +69,7 @@ pub fn list(
             let args = crate::programs::quiet_args(program, "models");
             run_models(&ask.command, &args, parse_agy)?
         }
+        Some(Models::QwenSettings) => qwen(&ask.command)?,
         Some(Models::Plugin) => {
             let caps = plugin(program, &ask.command, ask.refresh)
                 .with_context(|| tf!("{program} 不支持列出模型", program = program.name))??;
@@ -108,6 +110,53 @@ fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
+}
+
+/// Qwen Code 设置里配的模型。没配的（只用它默认的）是空的。
+fn qwen(command: &str) -> Result<ModelList> {
+    let env = Env::for_command(command);
+    env.check()?;
+    let path = env.home().join(".qwen").join("settings.json");
+    let models = match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            parse_qwen(&text).with_context(|| tf!("{path} 格式错误", path = path.display()))?
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => return Err(err).with_context(|| tf!("无法读取 {path}", path = path.display())),
+    };
+    Ok(ModelList {
+        models,
+        fetched: now_secs(),
+    })
+}
+
+/// 设置里 `modelProviders` 各家的模型：`{"openai": [{"id": …, "name": …}], …}`。
+fn parse_qwen(text: &str) -> Result<Vec<ModelInfo>> {
+    let value: Value = serde_json::from_str(text)?;
+    let mut models: Vec<ModelInfo> = Vec::new();
+    let providers = value.get("modelProviders").and_then(Value::as_object);
+    for model in (providers
+        .into_iter()
+        .flat_map(|providers| providers.values()))
+    .filter_map(Value::as_array)
+    .flatten()
+    {
+        let Some(id) = model.get("id").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if id.is_empty() || models.iter().any(|one| one.id == id) {
+            continue;
+        }
+        let name = model
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        models.push(ModelInfo {
+            id: id.to_string(),
+            name: name.trim().to_string(),
+        });
+    }
+    Ok(models)
 }
 
 /// Codex 记下的模型。
@@ -282,6 +331,24 @@ mod tests {
 
     fn ids(models: &[ModelInfo]) -> Vec<&str> {
         models.iter().map(|model| model.id.as_str()).collect()
+    }
+
+    #[test]
+    fn qwen_列设置里配的各家模型() {
+        let text = r#"{"modelProviders":{
+            "openai":[{"id":"acme-coder","name":"[Plan] acme-coder","envKey":"K"},{"id":"acme-max"}],
+            "anthropic":[{"id":"acme-coder"},{"name":"没有编号的"}]},
+            "model":{"name":"acme-coder"}}"#;
+        let models = parse_qwen(text).unwrap();
+        assert_eq!(ids(&models), ["acme-coder", "acme-max"]);
+        assert_eq!(models[0].name, "[Plan] acme-coder");
+        // 没配各家模型的：空的
+        assert!(
+            parse_qwen(r#"{"model":{"name":"coder-model"}}"#)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(parse_qwen("not json").is_err());
     }
 
     #[test]

@@ -685,6 +685,7 @@ impl TaskEditor {
             Some(program) => {
                 (!program.effort_needs_model() || !model.is_empty())
                     && program.effort_in_model(&model).is_none()
+                    && program.term_effort()
             }
         }
     }
@@ -2162,6 +2163,9 @@ impl TaskEditor {
         let tip: Option<SharedString> = match self.program() {
             _ if self.custom => Some(tr("模型、思考深度及确认方式以自定义命令为准。").into()),
             _ if in_model.is_some() => Some(tr("模型名称已含思考深度。").into()),
+            Some(program) if program.term_model() && !program.term_effort() => {
+                Some(tf!("{program} 不支持指定思考深度。", program = program.name).into())
+            }
             Some(program) if program.effort_needs_model() && !usable => {
                 Some(tf!("请先选择 {program} 模型。", program = program.name).into())
             }
