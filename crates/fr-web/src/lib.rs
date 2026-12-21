@@ -1879,6 +1879,7 @@ impl Host {
             }
             Topic::Sessions => {
                 self.sessions.apply(event)?;
+                self.sessions.note_programs();
                 // 没再推的那几个，相对的时间加上收到以后过了多久（同 `fr-channel`）
                 let list = self.sessions.list_aged::<TermInfo>("session")?;
                 let list = (list.into_iter())

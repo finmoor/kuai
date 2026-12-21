@@ -1484,6 +1484,7 @@ fn glance_items(list: &[TermInfo]) -> Vec<Item> {
             data: serde_json::to_value(info).unwrap_or_default(),
             mark: serde_json::to_string(&state_mark(info)).ok(),
         })
+        .chain(crate::native::hosted_item())
         .collect()
 }
 
@@ -1496,6 +1497,8 @@ fn session_items(list: &[TermInfo], beat: u64) -> Vec<Item> {
             data: serde_json::to_value(info).unwrap_or_default(),
             mark: serde_json::to_string(&brief(info, beat)).ok(),
         })
+        // 顺带推：主机上另有的 AI 程序、哪些程序能开成对话（插件变了它跟着变）
+        .chain(crate::native::hosted_item())
         .collect()
 }
 

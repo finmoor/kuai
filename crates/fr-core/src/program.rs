@@ -499,6 +499,9 @@ pub struct Defined {
 /// （[`crate::protocol::Hello::programs`]），各端收到后记下（[`hosted`]）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hosted {
+    /// 哪台主机（它的标识）：随会话列表推来的带着（握手时报的在 `Hello` 里，这里空着）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub machine: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra: Vec<Defined>,
     /// 能开成对话的程序的编号（有插件做它的会话组）
@@ -1113,6 +1116,7 @@ mod tests {
             &Hosted {
                 extra: vec![pi.clone()],
                 chats: vec!["pi-official/pi".into(), "gemini".into()],
+                ..Hosted::default()
             },
         );
         let found = Program::by_id("pi-official/pi").unwrap();

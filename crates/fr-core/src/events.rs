@@ -146,6 +146,15 @@ impl Items {
     }
 
     /// 一种对象，按顺序，读成 `T`。
+    /// 会话主题里顺带推的「主机上另有的 AI 程序、哪些程序能开成对话」（种类 `programs`，主机上的插件
+    /// 变了就推）：记进程序表（[`crate::program::hosted`]）。
+    pub fn note_programs(&self) {
+        let listed = self.list::<crate::program::Hosted>("programs");
+        for hosted in listed.iter().flatten() {
+            crate::program::hosted(&hosted.machine, hosted);
+        }
+    }
+
     pub fn list<T: DeserializeOwned>(&self, kind: &str) -> Result<Vec<T>> {
         let Some(ids) = self.order.get(kind) else {
             return Ok(Vec::new());
