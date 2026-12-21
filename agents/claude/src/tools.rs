@@ -47,6 +47,7 @@ pub fn tool_body(name: &str, input: &Value) -> Body {
         input: String::new(),
         output: String::new(),
         images: Vec::new(),
+        sub: None,
     };
     match name {
         "Bash" | "PowerShell" => Body::Command {
@@ -157,9 +158,39 @@ pub fn tool_body(name: &str, input: &Value) -> Body {
                 },
                 output: String::new(),
                 images: Vec::new(),
+                sub: None,
             }
         }
     }
+}
+
+/// 子任务里的一步：只留画一行要的（做什么、对谁、加减了几行），不带参数、对比和输出。
+pub fn step_body(name: &str, input: &Value) -> Body {
+    let mut body = match name {
+        // 不去读现在的文件对比
+        "Write" => Body::Edit {
+            files: vec![FileEdit::new(
+                input["file_path"].as_str().unwrap_or_default().to_string(),
+                EditOp::Add,
+                fr_core::agent::whole_file(input["content"].as_str().unwrap_or_default()),
+            )],
+            output: String::new(),
+        },
+        _ => tool_body(name, input),
+    };
+    match &mut body {
+        Body::Edit { files, .. } => files.iter_mut().for_each(|file| file.hunks.clear()),
+        Body::Tool { input, .. } => input.clear(),
+        Body::Command {
+            command, detail, ..
+        } => {
+            *command = head(command.lines().next().unwrap_or_default(), 300);
+            detail.clear();
+        }
+        Body::Plan { text } => text.clear(),
+        _ => {}
+    }
+    body
 }
 
 /// 工具结果的文字（字符串，或者一组 `{type: text}`）。
@@ -221,6 +252,8 @@ pub fn apply_result(body: &mut Body, text: &str, detail: &Value, error: bool) {
             *output = match (class, error) {
                 // 读的文件内容不留，只留出错的话
                 (ToolClass::Read, false) => String::new(),
+                // 起在后台的子任务：结果只是一句「已启动」，它最后答的从它的记录里取
+                (ToolClass::Agent, false) if detail["status"] == "async_launched" => String::new(),
                 (ToolClass::Read | ToolClass::List | ToolClass::Search, _) => {
                     head(text, LISTING_MAX)
                 }

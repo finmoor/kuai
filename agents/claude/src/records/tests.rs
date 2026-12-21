@@ -519,3 +519,118 @@ fn 图片的记号_去掉并数个数() {
         ("[Image #] [Image #x]".to_string(), 0)
     );
 }
+
+#[test]
+fn 子任务做的事_挂在起它的那次调用上() {
+    use std::io::Write as _;
+    let mut log = Log::new("subs");
+    let dir = log.path.with_extension("").join("subagents");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let meta = |finished: bool| {
+        std::fs::write(
+            dir.join("agent-a1b2.meta.json"),
+            json!({"agentType": "Explore", "toolUseId": "toolu_agent", "finished": finished})
+                .to_string(),
+        )
+        .unwrap();
+    };
+    let sub = |value: Value| {
+        let mut file = (std::fs::OpenOptions::new().create(true).append(true))
+            .open(dir.join("agent-a1b2.jsonl"))
+            .unwrap();
+        writeln!(file, "{value}").unwrap();
+    };
+    let sub_of = |records: &Records, at: usize| match &records.items[at].item.body {
+        Body::Tool { sub, output, .. } => (sub.clone(), output.clone()),
+        other => panic!("{other:?}"),
+    };
+
+    log.user("u1", None, "找找入口");
+    log.add(
+        json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1", "version": "2.1.353",
+        "message": {"role": "assistant", "model": "claude-fable-5-2", "content": [
+            {"type": "tool_use", "id": "toolu_agent", "name": "Agent", "input": {
+                "description": "找入口", "subagent_type": "Explore", "prompt": "找 main"}},
+        ]}}),
+    );
+    let first = log.open();
+    assert_eq!(sub_of(&first, 1), (None, String::new()));
+
+    // 子任务起来了、调了两个工具，主记录没动：那次调用照样更新
+    meta(false);
+    sub(
+        json!({"type": "user", "uuid": "s0", "isSidechain": true, "agentId": "a1b2",
+        "timestamp": "2026-12-19T10:01:00.000Z", "message": {"role": "user", "content": "找 main"}}),
+    );
+    sub(json!({"type": "api-request", "agentId": "a1b2", "params": {"model": "x"}}));
+    sub(
+        json!({"type": "assistant", "uuid": "s1", "isSidechain": true,
+        "timestamp": "2026-12-19T10:01:01.000Z", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t1", "name": "Grep", "input": {"pattern": "fn main", "path": "/w"}},
+            {"type": "tool_use", "id": "t2", "name": "Write", "input": {"file_path": "/w/a.txt", "content": "a\nb\n"}},
+        ]}}),
+    );
+    sub(json!({"type": "user", "uuid": "s2", "isSidechain": true,
+        "timestamp": "2026-12-19T10:01:02.000Z", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "src/main.rs:1"}]}}));
+    let second = log.tail(&first);
+    assert_eq!(second.items.len(), 1);
+    assert_eq!(second.items[0].rev, 2);
+    let (steps, output) = sub_of(&second, 0);
+    let steps = steps.unwrap();
+    assert_eq!((steps.total, steps.steps.len()), (2, 2));
+    assert_eq!(
+        (steps.steps[0].status, steps.steps[1].status),
+        (ItemStatus::Done, ItemStatus::Running)
+    );
+    // 只带画一行要的：不带对比
+    assert!(matches!(
+        &steps.steps[1].body,
+        Body::Edit { files, .. } if files[0].hunks.is_empty() && files[0].added == 2
+    ));
+    assert!(output.is_empty());
+    // 没有新的：不再给
+    assert!(log.tail(&second).items.is_empty());
+
+    // 起在后台的：调用的结果只是一句「已启动」；做完以后最后说的话当结果
+    log.add(json!({"type": "user", "uuid": "r1", "parentUuid": "a1",
+        "toolUseResult": {"isAsync": true, "status": "async_launched", "agentId": "a1b2"},
+        "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_agent", "content": [
+                {"type": "text", "text": "Async agent launched successfully."}]}]}}));
+    let third = log.tail(&second);
+    assert_eq!(sub_of(&third, 0).1, "");
+    assert_eq!(third.items[0].item.status, ItemStatus::Done);
+    sub(
+        json!({"type": "assistant", "uuid": "s3", "isSidechain": true,
+        "timestamp": "2026-12-19T10:01:03.000Z", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "找到了"}]}}),
+    );
+    assert!(log.tail(&third).items.is_empty());
+    // 报告经专门的调用交回：不算一步，交了就是做完了（`meta.json` 里没写做完也认）
+    sub(
+        json!({"type": "assistant", "uuid": "s4", "isSidechain": true,
+        "timestamp": "2026-12-19T10:01:04.000Z",
+        "message": {"role": "assistant", "stop_reason": "tool_use", "content": [
+            {"type": "tool_use", "id": "t3", "name": "SubagentHandback",
+             "input": {"message": "入口在 src/main.rs"}}]}}),
+    );
+    sub(json!({"type": "user", "uuid": "s5", "isSidechain": true,
+        "timestamp": "2026-12-19T10:01:05.000Z", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t3", "content": "ok"}]}}));
+    let fourth = log.tail(&third);
+    let (steps, output) = sub_of(&fourth, 0);
+    assert_eq!(output, "入口在 src/main.rs");
+    let steps = steps.unwrap();
+    assert_eq!((steps.total, steps.steps.len()), (2, 2));
+    // 做完了还没结果的那一步算停了
+    assert_eq!(steps.steps[1].status, ItemStatus::Stopped);
+    meta(true);
+    assert!(log.tail(&fourth).items.is_empty());
+
+    // 从头再读（另一个读的人）：一样
+    let again = Books::default().read(Some(&log.path), &RecordsAsk::default());
+    assert_eq!(sub_of(&again, 1), sub_of(&fourth, 0));
+    let _ = std::fs::remove_dir_all(log.path.with_extension(""));
+}

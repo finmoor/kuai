@@ -475,6 +475,7 @@ fn tool_body(name: &str, input: &Value) -> Body {
         input: String::new(),
         output: String::new(),
         images: Vec::new(),
+        sub: None,
     };
     match name {
         "bash" | "shell" => Body::Command {
@@ -558,6 +559,7 @@ fn tool_body(name: &str, input: &Value) -> Body {
             },
             output: String::new(),
             images: Vec::new(),
+            sub: None,
         },
     }
 }

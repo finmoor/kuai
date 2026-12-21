@@ -19,7 +19,7 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use fr_core::agent::{Body, Fail, Item, ItemStatus};
+use fr_core::agent::{Body, Fail, Item, ItemStatus, ToolClass};
 use fr_plugin::proto::{
     ContextUse, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop, TurnStop,
 };
@@ -28,6 +28,8 @@ use serde_json::Value;
 
 use crate::launch::unified_mode;
 use crate::tools;
+
+mod subs;
 
 /// 一次最多给这么多条
 const PAGE: usize = 200;
@@ -133,6 +135,7 @@ struct Book {
     title: Option<String>,
     custom_title: Option<String>,
     title_changed: u64,
+    subs: subs::Subs,
 }
 
 impl Book {
@@ -154,6 +157,7 @@ impl Book {
             title: None,
             custom_title: None,
             title_changed: 0,
+            subs: subs::Subs::new(path),
         }
     }
 
@@ -167,18 +171,54 @@ impl Book {
         self.existed = true;
     }
 
-    /// 读新增的行。
+    /// 读新增的行，再把子任务做的事挂到起它的那次调用上。
     fn refresh(&mut self) {
+        let fed = self.feed();
+        let moved = self.subs.refresh();
+        if !fed && !moved {
+            return;
+        }
+        let mut bumped = fed;
+        for task in self.subs.tasks() {
+            let entry =
+                (self.reader.agents.get(&task.call)).and_then(|&at| self.reader.items.get_mut(at));
+            let Some(entry) = entry else {
+                continue;
+            };
+            let Body::Tool { sub, output, .. } = &mut entry.rec.item.body else {
+                continue;
+            };
+            let now = Some(task.sub()).filter(|sub| sub.total > 0);
+            let report = task.report().filter(|_| output.is_empty());
+            if *sub == now && report.is_none() {
+                continue;
+            }
+            *sub = now;
+            if let Some(report) = report {
+                *output = tools::tail(report, tools::OUTPUT_MAX);
+            }
+            if !bumped {
+                self.epoch += 1;
+                self.reader.epoch = self.epoch;
+                bumped = true;
+            }
+            entry.rec.rev += 1;
+            entry.changed = self.epoch;
+        }
+    }
+
+    /// 读记录文件里新增的行。读到了返回 true。
+    fn feed(&mut self) -> bool {
         let Ok(mut file) = File::open(&self.path) else {
             self.gone = self.existed;
-            return;
+            return false;
         };
         self.existed = true;
         self.gone = false;
         let len = file.metadata().map_or(0, |meta| meta.len());
         let mut head = vec![0; HEAD.min(len as usize)];
         if file.read_exact(&mut head).is_err() {
-            return;
+            return false;
         }
         // 变短了、开头不一样了：不是原来那一份
         if len < self.offset || !head.starts_with(&self.head) {
@@ -186,7 +226,7 @@ impl Book {
         }
         self.head = head;
         if len == self.offset || file.seek(SeekFrom::Start(self.offset)).is_err() {
-            return;
+            return false;
         }
         self.epoch += 1;
         self.reader.epoch = self.epoch;
@@ -219,6 +259,7 @@ impl Book {
             self.rebuild(&mut file);
         }
         self.reader.after_feed();
+        true
     }
 
     /// 一行：记进树里，返回它是第几个；不在树上的（没有 `uuid`、子任务的）是 None。
@@ -519,6 +560,8 @@ struct Reader {
     items: Vec<Entry>,
     /// 等结果的调用：编号 → 在 `items` 里的位置
     tools: HashMap<String, usize>,
+    /// 起子任务的调用：编号 → 在 `items` 里的位置
+    agents: HashMap<String, usize>,
     turn: u32,
     /// 这一轮从什么时候开始、最近一行的时刻
     started: u64,
@@ -800,6 +843,13 @@ impl Reader {
                     let call = block["id"].as_str().map_or(id, str::to_string);
                     let name = block["name"].as_str().unwrap_or_default();
                     let body = tools::tool_body(name, &block["input"]);
+                    let agent = matches!(
+                        body,
+                        Body::Tool {
+                            class: ToolClass::Agent,
+                            ..
+                        }
+                    );
                     let index = self.push(
                         Some(call.clone()),
                         Some(call.clone()),
@@ -807,6 +857,9 @@ impl Reader {
                         ItemStatus::Running,
                         body,
                     );
+                    if agent {
+                        self.agents.insert(call.clone(), index);
+                    }
                     self.tools.insert(call, index);
                 }
                 _ => {}

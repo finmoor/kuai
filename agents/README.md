@@ -159,6 +159,7 @@ args = { model = "--model", effort = "--thinking" }
 
 - 条目的 `kind`：`user`、`assistant`、`reasoning`、`command`、`edit`、`tool`（`class`：`read`、`list`、`search`、`web`、`fetch`、`agent`、`mcp`、`other`）、`todo`、`plan`、`notice`、`error`、`turn`（一轮结束，`stop`：`done`、`interrupted`、`limit`、`auth`、`error`）。
 - `user`（附的图）、`tool`（结果里的图：读了一张图片、截的屏）可带 `images`：`[{"id", "mime", "name"}]`，各端要看时用 `records.image` 照 `id` 取。
+- 起子任务的调用（`class` 是 `agent`）可带 `sub`：`{"total": 一共几步, "steps": [最近的若干步]}`，每步是一条只带画一行要的条目（不带参数、对比和输出）；子任务最后答的放 `output`。
 - 一条改了（调用有了结果）就把 `rev` 加一再给一次；`status` 是 `running`、`done`、`failed`、`declined`、`stopped`。
 - `gen` 是这份记录的代次：记录被重写、回到前面另起一支时换一个，kuaid 看到对不上会重新 `open`。
 

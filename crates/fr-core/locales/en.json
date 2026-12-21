@@ -4860,5 +4860,6 @@
   "清单中的名称已改为「{manifest}」，请卸载后重新关联": "The name in the manifest is now \"{manifest}\"; uninstall it and link it again",
   "由插件提供": "Provided by plugin",
   "预设「{name}」开成终端时无法指定模型": "Preset \"{name}\" can't take a model when opened as a terminal",
-  "{program} 不支持指定思考深度。": "{program} has no option for reasoning effort."
+  "{program} 不支持指定思考深度。": "{program} has no option for reasoning effort.",
+  "前面 {n} 步未显示": "{n} earlier {n|step|steps} not shown"
 }

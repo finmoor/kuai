@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use fr_core::agent::{
     self, Ask, AskKind, Body, ChoiceKind, EditOp, Hunk, Item, Status, TIER_STANDARD, TodoState,
+    ToolClass,
 };
 use fr_core::agent_view::{self as view, Block, Ctx, End, Glyph, Line, Live, Step};
 use fr_core::i18n::tr;
@@ -148,6 +149,12 @@ pub enum StepDetail {
         text: String,
     },
     Markdown {
+        md: String,
+    },
+    /// 子任务：做的各步（每步一行）、前面没给的步数怎么说（都给了是空的）、最后答的
+    Agent {
+        lines: Vec<LineView>,
+        note: String,
         md: String,
     },
     Diff {
@@ -1038,6 +1045,33 @@ fn step_view(ctx: &Ctx, linker: &Linker, step: &Step) -> StepView {
                             .collect(),
                     }
                 })),
+                Body::Tool {
+                    class: ToolClass::Agent,
+                    output,
+                    sub,
+                    ..
+                } => {
+                    let (lines, note) = match sub {
+                        Some(sub) => (
+                            (view::sub_lines(sub, ctx.cwd).into_iter())
+                                .map(LineView::from)
+                                .collect(),
+                            view::sub_note(sub),
+                        ),
+                        None => (Vec::new(), String::new()),
+                    };
+                    let md = match output.trim().is_empty() {
+                        true => String::new(),
+                        false => linker.md(&format!("{}~report", item.id), output),
+                    };
+                    line(
+                        (!lines.is_empty() || !md.is_empty()).then_some(StepDetail::Agent {
+                            lines,
+                            note,
+                            md,
+                        }),
+                    )
+                }
                 _ => line(tool_detail(item, true)),
             }
         }
@@ -1719,6 +1753,7 @@ mod tests {
                     input: String::new(),
                     output: "fn a() {}".into(),
                     images: Vec::new(),
+                    sub: None,
                 },
             ),
             item(
@@ -1782,6 +1817,7 @@ mod tests {
                     input: String::new(),
                     output: String::new(),
                     images: Vec::new(),
+                    sub: None,
                 },
             ),
         ];

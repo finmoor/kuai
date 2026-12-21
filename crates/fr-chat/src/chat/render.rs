@@ -804,6 +804,64 @@ impl ChatView {
                     .into_any_element()
             }
             Body::Tool {
+                class: ToolClass::Agent,
+                output,
+                sub,
+                ..
+            } if sub.is_some() || !output.trim().is_empty() => {
+                let open = self.is_open(key, false);
+                let line = self.item_line(at);
+                let head = self.draw_line(
+                    SharedString::from(format!("chat-agent-{key}")),
+                    line,
+                    Some((key.to_string(), open)),
+                    cx,
+                );
+                let body = open.then(|| {
+                    let (lines, note) = match sub {
+                        Some(sub) => (
+                            fr_core::agent_view::sub_lines(sub, self.cwd()),
+                            fr_core::agent_view::sub_note(sub),
+                        ),
+                        None => (Vec::new(), String::new()),
+                    };
+                    let rows: Vec<AnyElement> = (lines.into_iter().enumerate())
+                        .map(|(index, line)| {
+                            let id = SharedString::from(format!("chat-agent-{key}-{index}"));
+                            self.draw_line(id, line, None, cx).into_any_element()
+                        })
+                        .collect();
+                    let report = (!output.trim().is_empty()).then(|| {
+                        self.linked_text(&format!("{key}~report"), output, cx)
+                            .text_size(fonts::chat_px(13.5))
+                            .line_height(relative(1.6))
+                    });
+                    let theme = cx.theme();
+                    v_flex()
+                        .ml(px(7.))
+                        .pl(px(15.))
+                        .mb(px(6.))
+                        .border_l_1()
+                        .border_color(theme.border)
+                        .when(!note.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .min_h(px(26.))
+                                    .text_size(fonts::chat_px(12.))
+                                    .text_color(theme.muted_foreground)
+                                    .child(note),
+                            )
+                        })
+                        .children(rows)
+                        .children(report.map(|report| div().pt(px(4.)).child(report)))
+                });
+                v_flex()
+                    .w_full()
+                    .child(head)
+                    .children(body)
+                    .into_any_element()
+            }
+            Body::Tool {
                 input,
                 output,
                 images,

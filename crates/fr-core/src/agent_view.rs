@@ -10,8 +10,8 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::agent::{
-    Ask, AskKind, Body, ChoiceKind, EditOp, Fail, Hunk, Item, ItemStatus, Model, TIER_STANDARD,
-    Tier, TodoState, ToolClass, TurnEnd,
+    Ask, AskKind, Body, ChoiceKind, EditOp, Fail, Hunk, Item, ItemStatus, Model, Sub,
+    TIER_STANDARD, Tier, TodoState, ToolClass, TurnEnd,
 };
 use crate::i18n::{tr, tr_key, trc};
 use crate::program::Program;
@@ -783,6 +783,27 @@ pub fn run_summary(items: &[&Item]) -> String {
     parts.join(tr("，"))
 }
 
+/// 子任务里的各步各一行（连着的读取、改文件合成一行）。
+pub fn sub_lines(sub: &Sub, cwd: &str) -> Vec<Line> {
+    let ctx = Ctx {
+        items: &sub.steps,
+        cwd,
+        asked: "",
+    };
+    let all: Vec<usize> = (0..sub.steps.len()).collect();
+    (group(&sub.steps, &all).iter())
+        .map(|step| ctx.step_line(step))
+        .collect()
+}
+
+/// 子任务前面没给的步数怎么说；都给了是空的。
+pub fn sub_note(sub: &Sub) -> String {
+    match (sub.total as usize).saturating_sub(sub.steps.len()) {
+        0 => String::new(),
+        more => tf!("前面 {n} 步未显示", n = more.to_string()),
+    }
+}
+
 /// 要运行的命令。Codex 把读、搜文件的命令记成工具 `command`（过程里写成读取、搜索），确认时照样当命令说。
 pub fn command_of(body: &Body) -> Option<&str> {
     match body {
@@ -972,6 +993,7 @@ impl Ctx<'_> {
                 class,
                 name,
                 target,
+                sub,
                 ..
             } => {
                 let (icon, verb) = match class {
@@ -979,11 +1001,16 @@ impl Ctx<'_> {
                     ToolClass::Mcp => (Glyph::Plug, tool_name(name)),
                     _ => (Glyph::Wrench, tool_name(name)),
                 };
+                // 子任务：右边写做了几步（起在后台的，调用本身一下就回来了，用时没意义）
+                let note = match sub {
+                    Some(sub) => tf!("{n} 步", n = sub.total.to_string()),
+                    None => took_note(item),
+                };
                 Line {
                     mono: false,
                     busy,
                     chip,
-                    note: took_note(item),
+                    note,
                     ..Line::new(icon, verb, target.lines().next().unwrap_or_default())
                 }
             }
@@ -1284,6 +1311,7 @@ mod tests {
                 input: String::new(),
                 output: String::new(),
                 images: Vec::new(),
+                sub: None,
             },
         )
     }
@@ -1450,6 +1478,7 @@ mod tests {
                 input: String::new(),
                 output: String::new(),
                 images: Vec::new(),
+                sub: None,
             },
         )
     }
@@ -1502,6 +1531,7 @@ mod tests {
                 input: "cat README.md".into(),
                 output: String::new(),
                 images: Vec::new(),
+                sub: None,
             },
         )];
         let ctx = Ctx {
