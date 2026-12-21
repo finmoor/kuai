@@ -329,6 +329,13 @@ pub(super) fn handle(
                 conn.reply(id, result);
             });
         }
+        // 插件：装着哪些、各家程序的各组由谁做；装、更新、卸、启用、停用、指定。要取代码、算摘要，
+        // 放到自己的线程里
+        method if method.starts_with("plugin.") => {
+            let (conn, shared) = (conn.clone(), shared.clone());
+            let (method, params) = (method.to_string(), request.params);
+            spawn(move || conn.reply(id, shared.native.plugin_request(&method, params)));
+        }
         "talk.sample" => {
             let sample =
                 required(&request.params, "term").and_then(|term| shared.native.sample(&term));

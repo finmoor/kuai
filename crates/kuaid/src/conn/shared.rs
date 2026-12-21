@@ -103,6 +103,7 @@ impl Shared {
         });
         // 盯着终端里的 AI 程序（单元测试里要用的自己开）
         if !cfg!(test) {
+            shared.native.load_plugins(crate::dirs::kuai_root());
             shared.native.start(&shared.terms);
         }
         // 程序结束时归档

@@ -41,6 +41,7 @@ mod data;
 mod files;
 mod out;
 mod path;
+mod plugin;
 mod session;
 mod skill;
 mod ssh;
@@ -197,6 +198,7 @@ fn dispatch(which: Cmd, ctx: &Ctx) -> anyhow::Result<()> {
         Cmd::Fs(cmd) => files::fs(ctx, cmd),
         Cmd::Drop(cmd) => files::drop_files(ctx, cmd),
         Cmd::Skill(cmd) => skill::skill(ctx, cmd),
+        Cmd::Plugin(cmd) => plugin::plugin(ctx, cmd),
     }
 }
 

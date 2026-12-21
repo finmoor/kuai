@@ -105,9 +105,10 @@ impl Talk {
         (self
             .plugins
             .pick(self.program.id, Group::Screen, version.as_ref()))
-        .and_then(|manifest| manifest.feature(Group::Screen, id, version.as_ref(), Os::here()))
+        .and_then(|manifest| {
+            (manifest.feature(Group::Screen, id, version.as_ref(), Os::here())).cloned()
+        })
         .filter(|feature| feature.by == By::Default)
-        .cloned()
         .ok_or_else(|| anyhow!(tr("该程序暂不支持在对话中操作，请切换到终端")))
     }
 
@@ -117,8 +118,10 @@ impl Talk {
         (self
             .plugins
             .pick(self.program.id, Group::Screen, version.as_ref()))
-        .and_then(|manifest| manifest.feature(Group::Screen, id, version.as_ref(), Os::here()))
-        .is_some_and(|feature| feature.by == By::Plugin)
+        .is_some_and(|manifest| {
+            (manifest.feature(Group::Screen, id, version.as_ref(), Os::here()))
+                .is_some_and(|feature| feature.by == By::Plugin)
+        })
     }
 
     /// 交给插件做一个动作。做完马上重新问状态、追读记录。
