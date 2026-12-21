@@ -5,7 +5,7 @@ members = ["crates/*", "agents/*"]
 exclude = ["agents/codebuddy", "agents/example-events", "agents/example-node", "agents/pi"]
 
 [workspace.package]
-version = "2.23.0"
+version = "2.24.0"
 edition = "2024"
 publish = false
 license = "GPL-3.0-or-later"
