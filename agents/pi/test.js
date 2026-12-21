@@ -1,0 +1,148 @@
+// node --test agents/pi/test.js
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const test = require("node:test");
+
+const { plan } = require("./main.js");
+const { Book } = require("./records.js");
+const sessions = require("./sessions.js");
+const { view } = require("./view.js");
+
+function scratch() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "pi-agent-"));
+}
+
+/** 写一份会话文件：`entries` 接在头后面。 */
+function write(dir, id, cwd, created, entries) {
+  const stamp = new Date(created).toISOString();
+  const file = path.join(dir, `${stamp.replace(/[:.]/g, "-")}_${id}.jsonl`);
+  const head = { type: "session", version: 3, id, timestamp: stamp, cwd };
+  fs.writeFileSync(file, [head, ...entries].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+  return file;
+}
+
+const at = (seconds) => new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)).toISOString();
+const user = (id, parentId, text, seconds) => ({ type: "message", id, parentId, timestamp: at(seconds), message: { role: "user", content: [{ type: "text", text }] } });
+const assistant = (id, parentId, content, stopReason, seconds) => ({ type: "message", id, parentId, timestamp: at(seconds), message: { role: "assistant", content, stopReason, usage: { totalTokens: 1200 } } });
+
+test("录下来的每一屏都认成原来的结果", () => {
+  const root = path.join(__dirname, "samples");
+  let count = 0;
+  for (const version of fs.readdirSync(root)) {
+    for (const name of fs.readdirSync(path.join(root, version))) {
+      const sample = JSON.parse(fs.readFileSync(path.join(root, version, name), "utf8"));
+      assert.deepEqual(view(sample.screen), sample.view, `${version}/${name}`);
+      count += 1;
+    }
+  }
+  assert.ok(count > 0);
+});
+
+test("人敲的字里有 cancel 不当成面板", () => {
+  const sample = JSON.parse(fs.readFileSync(path.join(__dirname, "samples/1.2.0/draft.json"), "utf8"));
+  const row = sample.screen.lines.findIndex((line) => line.text === sample.view.draft.text);
+  sample.screen.lines[row] = { ...sample.screen.lines[row], text: "press esc to cancel" };
+  const seen = view(sample.screen);
+  assert.equal(seen.screen, "input");
+  assert.equal(seen.draft.text, "press esc to cancel");
+});
+
+test("记录：一轮里的思考、调用、结果、回答；往后追只给变了的", () => {
+  const dir = scratch();
+  const entries = [
+    { type: "model_change", id: "m1", parentId: null, timestamp: at(0), provider: "acme", modelId: "big" },
+    { type: "thinking_level_change", id: "m2", parentId: "m1", timestamp: at(0), thinkingLevel: "low" },
+    user("u1", "m2", "跑一下", 1),
+    assistant("a1", "u1", [{ type: "thinking", thinking: "想一想" }, { type: "toolCall", id: "c1", name: "bash", arguments: { command: "echo hi" } }], "toolUse", 2),
+  ];
+  const file = write(dir, "s1", "/work/demo", Date.UTC(2026, 0, 1), entries);
+  const book = new Book(file);
+  book.refresh();
+  const first = book.answer("b", { mode: "open" });
+  assert.deepEqual(first.items.map((item) => [item.kind, item.status]), [["user", "done"], ["reasoning", "done"], ["command", "running"]]);
+  assert.deepEqual([first.open_turn, first.through, first.info.model, first.info.effort], [true, 1, "acme/big", "low"]);
+
+  // 结果和回答写进来：调用那一条改了（修订号加一），多出回答和一轮结束
+  fs.appendFileSync(file, [
+    { type: "message", id: "r1", parentId: "a1", timestamp: at(3), message: { role: "toolResult", toolCallId: "c1", content: [{ type: "text", text: "hi\n" }], isError: false } },
+    assistant("a2", "r1", [{ type: "text", text: "好了" }], "stop", 4),
+  ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+  book.refresh();
+  const more = book.answer("b", { mode: "tail", gen: first.gen, tail: first.tail });
+  assert.deepEqual(more.items.map((item) => [item.kind, item.rev]), [["command", 2], ["assistant", 1], ["turn", 1]]);
+  assert.deepEqual([more.items[0].output, more.items[0].status, more.items[2].stop, more.items[2].ms], ["hi\n", "done", "done", 3000]);
+  assert.equal(more.open_turn, false);
+  // 没变：什么都不给
+  assert.equal(book.answer("b", { mode: "tail", gen: more.gen, tail: more.tail }).items.length, 0);
+  // 往前翻
+  const page = book.answer("b", { mode: "open", limit: 2 });
+  assert.deepEqual([page.items.length, page.more_before], [2, true]);
+  const before = book.answer("b", { mode: "before", gen: page.gen, head: page.head, limit: 10 });
+  assert.deepEqual([before.items.length, before.more_before], [3, false]);
+});
+
+test("记录：回到前面另起一支，换一代", () => {
+  const dir = scratch();
+  const file = write(dir, "s1", "/work/demo", Date.UTC(2026, 0, 1), [user("u1", null, "第一句", 1), assistant("a1", "u1", [{ type: "text", text: "甲" }], "stop", 2), user("u2", "a1", "第二句", 3)]);
+  const book = new Book(file);
+  book.refresh();
+  const first = book.answer("b", { mode: "open" });
+  assert.equal(first.items.length, 4);
+  // 新的一条接在第一轮的回答下面：现在这一支不带「第二句」
+  fs.appendFileSync(file, JSON.stringify(user("u3", "a1", "换个问法", 4)) + "\n");
+  book.refresh();
+  const stale = book.answer("b", { mode: "tail", gen: first.gen, tail: first.tail });
+  assert.notEqual(stale.gen, first.gen);
+  assert.equal(stale.items.length, 0);
+  const again = book.answer("b", { mode: "open" });
+  assert.deepEqual(again.items.filter((item) => item.kind === "user").map((item) => item.text), ["第一句", "换个问法"]);
+});
+
+test("会话存在哪、这次运行连着哪个", () => {
+  const home = scratch();
+  const env = { PI_CODING_AGENT_DIR: home };
+  const cwd = process.platform === "win32" ? "C:\\work\\demo" : "/work/demo";
+  const name = process.platform === "win32" ? "--C--work-demo--" : "--work-demo--";
+  assert.equal(sessions.sessionDir(cwd, [], env), path.join(home, "sessions", name));
+  assert.equal(sessions.sessionDir(cwd, ["pi", "--session-dir", path.join(home, "flat")], env), path.join(home, "flat"));
+
+  const dir = sessions.sessionDir(cwd, [], env);
+  fs.mkdirSync(dir, { recursive: true });
+  const started = Date.UTC(2026, 0, 2);
+  const run = { cwd, argv: ["pi"], env, started, fresh: 0 };
+  // 以前的对话不是这次运行的
+  write(dir, "old", cwd, started - 60000, []);
+  fs.utimesSync(path.join(dir, fs.readdirSync(dir)[0]), new Date(started - 50000), new Date(started - 50000));
+  assert.equal(sessions.locate(run), null);
+  // 启动时指定了会话号、还没说话：认得，文件还没有
+  const named = { ...run, argv: ["pi", "--session-id", "mine"] };
+  assert.deepEqual(sessions.locate(named), { file: "", id: "mine", by: "launch", sure: true });
+  const mine = write(dir, "mine", cwd, started + 1000, []);
+  assert.deepEqual(sessions.locate(named), { file: mine, id: "mine", by: "launch", sure: true });
+  // 没指定的：进程起来以后建的那个
+  assert.deepEqual(sessions.locate(run), { file: mine, id: "mine", by: "match", sure: true });
+  // 在程序里新开了对话：说第一句话之前没有文件，之后是新的那个
+  const fresh = { ...named, fresh: started + 30000 };
+  assert.equal(sessions.locate(fresh), null);
+  const next = write(dir, "next", cwd, started + 31000, []);
+  assert.deepEqual(sessions.locate(fresh), { file: next, id: "next", by: "match", sure: true });
+});
+
+test("启动、恢复的参数表", () => {
+  const made = plan({ ctx: { argv: [] }, options: { model: "acme/big", effort: "low", mode: "plan" } }, false);
+  assert.deepEqual(made.argv.slice(0, 2), ["pi", "--session-id"]);
+  assert.equal(made.conversation, made.argv[2]);
+  assert.deepEqual(made.argv.slice(3), ["--model", "acme/big", "--thinking", "low"]);
+  assert.deepEqual(made.with_prompt.argv.slice(-2), ["--", "{prompt}"]);
+  assert.deepEqual(made.refused.map((one) => one.option), ["mode"]);
+
+  const dir = scratch();
+  const file = write(dir, "s9", "/work/demo", Date.UTC(2026, 0, 1), []);
+  const back = plan({ ctx: { argv: ["pi", "--no-mcp"] }, ref: { conversation: "s9", records: { file } } }, true);
+  assert.deepEqual(back.argv, ["pi", "--no-mcp", "--session", file]);
+  assert.equal(back.conversation, "s9");
+});

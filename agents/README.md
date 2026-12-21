@@ -3,7 +3,8 @@
 Kuai 的对话底下是终端里各家原生的 AI 程序。认会话、读记录、认画面、往终端里交字这些「每家不一样」的部分由 agent 实现来做：一个独立的进程，和 kuaid 之间只走一套消息。
 
 - `claude`、`codex`、`opencode`：随 Kuai 提供的三家，编进 kuaid，由它另起进程（`kuaid agent-impl <名字>`）。
-- `example-node`：最小的示例，Node.js 写的，照它改。
+- `pi`：[pi](https://pi.dev) 的实现，Node.js 写的另装的插件（不编进 kuaid）。完整的参考：自己带程序的定义，启动、恢复、认会话、读记录、列对话、认画面都做了。
+- `example-node`：最小的示例，只握手、回心跳，照它起头。
 
 另装的插件和这三家走同一条路，任何语言都能写。
 
@@ -16,7 +17,7 @@ kuai plugin enable <名字>      # 确认并启用
 kuai plugin list              # 装着哪些
 kuai plugin programs          # 各家程序的各组现在由谁做
 kuai plugin use <程序> <插件|auto> [--group <组>]   # 指定由谁做
-kuai plugin update|disable|remove <名字>
+kuai plugin update|disable|remove <名字>     # remove --data：它保存的数据一起删
 ```
 
 - 启用以后，插件的代码以你的身份在主机上运行。确认的是整个目录当时的内容：之后任何文件变了都要重新 `enable`，目录里有指到外面的链接的不给确认。
@@ -24,13 +25,32 @@ kuai plugin update|disable|remove <名字>
 - 插件按主机装、按主机选。
 - 界面上：「管理此主机」的「插件」页装、启用、更新、卸载，「AI 程序」页的「提供方」一列选由谁做（点开一行按组选）。手机在主机页的「插件」「AI 程序」里，只能按整家选。
 
+## 写一个
+
+```sh
+kuai plugin dev <目录>                    # 开发模式：直接运行这个目录里的代码，不用确认，文件改了自动重起
+kuai plugin log <名字> -f                 # 看 kuaid 和它之间收发的每一行（→ 发给插件，← 插件发来，! 它的标准错误输出）
+kuai plugin record <会话> <目录> <样本名>   # 把终端现在的一屏存成样本
+kuai plugin check <目录>                  # 握手，拿每个样本的画面问一次 view，和样本里记的比
+```
+
+1. 清单里先只写程序的定义和 `session`、`screen` 两个组各一个功能点（照 `example-node`），`kuai plugin dev` 关联上。
+2. 在 Kuai 的终端里起那个程序，`kuai plugin log -f` 里看得到 kuaid 问了什么、屏幕长什么样。
+3. 一样一样做：`view`（认画面）→ `locate`（这次运行连着哪个对话）→ `records.read`（读记录）→ `launch`（启动的参数）。改了文件马上生效，会话不用重开。
+4. 把各种画面开出来（空的输入框、有字、在干活、提问、菜单），各 `kuai plugin record` 一份。样本里的 `view` 是当时的识别结果：认错的改成对的再提交；公开前去掉画面里的路径、账号。
+5. `kuai plugin check` 过了，`kuai plugin remove` 解除关联，照正常的装法装一遍试试。
+
+开发模式的插件不经确认就运行，只给自己写的代码用；界面上它的状态写「开发模式」。
+
 ## 目录
 
 ```
 plugin.toml        清单
 main.js            代码（怎么起写在清单的 run）
-samples/<版本>/     录下来的真实画面和记录，测试用（可选）
+samples/<版本>/     录下来的画面和当时的识别结果，kuai plugin check 用（可选）
 ```
+
+样本是 `{ "about": "这一屏是什么情形", "screen": {…}, "view": {…} }`，`<版本>` 是程序的版本。
 
 ## 清单 `plugin.toml`
 
@@ -60,11 +80,14 @@ id = "pi"                      # 编号是 <插件名>/<id>：pi-agent/pi
 name = "pi"
 bins = ["pi"]                  # 进程名、命令名
 wait = 3                       # 静默几分钟算待查看
+# 怎么按会话号继续（休眠后恢复、归档的「继续」）；没写的不能休眠、归档后不能继续
+resume = { flag = "--session-id", drop = ["-c", "--continue"], drop_valued = ["--session"], last = "-c" }
 ```
 
 - `for`：程序表里的编号（`claude`、`codex`、`opencode`、`agy`、`qwen`、`kimi`、`copilot`、`gemini`、`aider`、`codebuddy`、`cursor-agent`、`amp`、`goose`、`crush`、`droid`、`auggie`），或自己 `[program]` 里的 `id`。
 - 功能点的 `by`：`plugin`（默认，插件自己做）、`default`（用 kuaid 的默认做法）、`none`。没列的、版本和系统不在范围里的都是不做，不落到默认。
 - 程序升级改了画面或参数：旧的那一段区间收到新版本为止，另加一段从新版本起的。认不出程序版本时当成最新。
+- `resume`：`flag`（命令后面加 `<flag> <会话号>`）和 `subcommand`（程序名后面加 `<subcommand> <会话号>`）写一个；`drop`、`drop_valued` 是平时的命令里要先去掉的「继续」参数（不带值的、带一个值的）；`last` 是继续上一次对话的参数。
 
 ## 四个组
 
@@ -89,7 +112,66 @@ wait = 3                       # 静默几分钟算待查看
 - 不认得的字段忽略，不认得的方法回 `-32601`，这个版本做不了的回 `-32001`。
 - 一个请求的时限：`view` 1 秒，`locate`、`records.read`、`session.open` 10 秒，`caps`、`quota` 100 秒，别的 60 秒。
 
-各条消息带什么，以 [`crates/fr-plugin/src/proto.rs`](../crates/fr-plugin/src/proto.rs) 为准；清单的字段见 [`manifest.rs`](../crates/fr-plugin/src/manifest.rs)。
+各条消息带什么，以 [`crates/fr-plugin/src/proto.rs`](../crates/fr-plugin/src/proto.rs) 为准；清单的字段见 [`manifest.rs`](../crates/fr-plugin/src/manifest.rs)。真实的收发用 `kuai plugin log` 看。
+
+### 几条主要的
+
+会话级的请求都带 `at`：`{session（终端的编号）, run, bind, serve}`，原样当成这次运行的记号用。
+
+`session.open`：一个终端里起了这家程序（会话组、画面组各来一次）。
+
+```json
+{"at": {"session": "t12", "run": 1, "bind": 1, "serve": 1}, "group": "session",
+ "ctx": {"os": "linux", "home": "/home/me", "cwd": "/work/demo", "program": "pi-agent/pi"},
+ "pid": 4242, "started": 1767225600000, "argv": ["pi", "--thinking", "low"]}
+```
+
+`locate` → 这次运行连着哪个对话。`records` 自己定，kuaid 原样存着；`sure` 是有没有把握没认反。
+
+```json
+{"state": "bound", "conversation": "0a1b…", "records": {"file": "/home/me/.pi/…jsonl"}, "by": "launch", "sure": true, "version": "1.2.0"}
+```
+
+还认不出回 `{"state": "pending"}`。
+
+`records.read`：`mode` 是 `open`（最近的一段）、`tail`（上次以后新增和改了的，带着上次回的 `gen`、`tail`）、`before`（更早的一页，带 `head`）。回：
+
+```json
+{"state": "ok", "gen": "k3-1", "tail": "7:0", "head": "0", "more_before": false, "through": 2, "open_turn": false,
+ "info": {"turn": 2, "model": "acme/big", "effort": "low"},
+ "items": [
+   {"id": "u1", "rev": 1, "turn": 1, "at": 1767225601000, "status": "done", "kind": "user", "text": "跑一下"},
+   {"id": "a1.0", "rev": 1, "turn": 1, "at": 1767225602000, "status": "done", "kind": "reasoning", "text": "…"},
+   {"id": "c1", "rev": 2, "call": "c1", "turn": 1, "at": 1767225602000, "end": 1767225603000, "status": "done",
+    "kind": "command", "command": "echo hi", "output": "hi\n"},
+   {"id": "a2.0", "rev": 1, "turn": 1, "at": 1767225604000, "status": "done", "kind": "assistant", "text": "好了"},
+   {"id": "t1", "rev": 1, "turn": 1, "at": 1767225604000, "kind": "turn", "stop": "done", "ms": 3000}
+ ]}
+```
+
+- 条目的 `kind`：`user`、`assistant`、`reasoning`、`command`、`edit`、`tool`（`class`：`read`、`list`、`search`、`web`、`fetch`、`agent`、`mcp`、`other`）、`todo`、`plan`、`notice`、`error`、`turn`（一轮结束，`stop`：`done`、`interrupted`、`limit`、`auth`、`error`）。
+- 一条改了（调用有了结果）就把 `rev` 加一再给一次；`status` 是 `running`、`done`、`failed`、`declined`、`stopped`。
+- `gen` 是这份记录的代次：记录被重写、回到前面另起一支时换一个，kuaid 看到对不上会重新 `open`。
+
+`view`：一屏字 → 现在是哪种界面。`screen.lines[].text` 是各行的字，`faint` 是行尾几个字是淡色的。回：
+
+```json
+{"noise": [[0, 25], [28, 29]], "screen": "input", "busy": "no", "can_send": true,
+ "draft": {"state": "empty"}, "ask": {"state": "none"}, "status": {"state": "present", "effort": "low"}}
+```
+
+- `screen`：`starting`、`input`（输入框）、`ask`（提问）、`terminal`（要到终端操作）、`unknown`。
+- `noise`：可以随便变的行（`[从, 到]`）；别的行变了 kuaid 就再问一次。
+- `draft`：输入框里的字，`state` 是 `empty`、`text`（带 `text`）、`folded`（程序把贴进去的折成了一行摘要）、`partial`、`unknown`。
+- 用默认做法发话（`act.send` 的 `by = "default"`）要认得出：`screen` 是 `input`、`can_send`、`ask.state` 是 `none`，`draft` 认得出是空的还是那句话。kuaid 先清掉框里没发的字（清单里的 `clear` 键），贴进去，等 `draft` 就是这句话再回车。
+
+`launch`、`resume` → 启动的参数表（不是一行命令，怎么加引号是 kuaid 的事）：
+
+```json
+{"argv": ["pi", "--session-id", "0a1b…", "--model", "acme/big"],
+ "with_prompt": {"argv": ["pi", "--session-id", "0a1b…", "--model", "acme/big", "--", "{prompt}"]},
+ "conversation": "0a1b…", "stays": true, "ready_ms": 60000, "refused": [{"option": "mode", "why": "…"}]}
+```
 
 ## 用 Rust 写
 

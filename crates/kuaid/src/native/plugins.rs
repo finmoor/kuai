@@ -312,6 +312,7 @@ impl Plugins {
                     name: def.name.clone(),
                     bins: def.bins.clone(),
                     wait: def.wait,
+                    resume: def.resume.clone(),
                 })
             })
             .collect();
