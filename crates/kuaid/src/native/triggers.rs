@@ -1,0 +1,230 @@
+//! 触发器：定时任务挂着的（[`fr_core::tasks::On`]）交给插件盯着，插件说该运行了就叫任务运行。
+//!
+//! - 要盯哪些由定时任务给（[`Triggers::set_source`]）：启用着、挂了触发器的任务，一个任务一个，`key`
+//!   是任务的编号。
+//! - [`Triggers::sync`] 把「要盯的」和「已经交给插件的」对一遍：多的撤、少的补、参数变了的重交；插件
+//!   重起过的（换了一个进程）全部重交。心跳时、任务改了以后各做一次。
+//! - 插件报的（`trigger.fired`）由 [`Triggers::poll`] 取出来交给定时任务。有任务挂着的插件算在用，
+//!   不因为闲着结束。
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+
+use fr_core::tasks::On;
+use fr_plugin::proto::{TriggerUnwatch, TriggerWatch};
+use serde_json::Value;
+
+use super::plugins::Plugins;
+
+/// 要盯的一个：`key` 是任务的编号。
+pub struct Want {
+    pub key: String,
+    pub on: On,
+}
+
+struct Armed {
+    on: On,
+    /// 交给了插件的哪一个进程
+    instance: u64,
+}
+
+pub type Source = Box<dyn Fn() -> Vec<Want> + Send + Sync>;
+pub type Fire = Box<dyn Fn(&str, &str) + Send + Sync>;
+
+#[derive(Default)]
+pub struct Triggers {
+    armed: Mutex<HashMap<String, Armed>>,
+    /// 没交成的原因（任务的编号 → 一句话）
+    errors: Mutex<HashMap<String, String>>,
+    source: Mutex<Option<Source>>,
+    fire: Mutex<Option<Fire>>,
+}
+
+impl Triggers {
+    pub fn set_source(&self, source: Source) {
+        *self.source.lock().unwrap_or_else(|e| e.into_inner()) = Some(source);
+    }
+
+    pub fn set_fire(&self, fire: Fire) {
+        *self.fire.lock().unwrap_or_else(|e| e.into_inner()) = Some(fire);
+    }
+
+    /// 有任务挂着的插件：算在用。
+    pub fn used(&self) -> HashSet<String> {
+        let armed = self.armed.lock().unwrap_or_else(|e| e.into_inner());
+        armed.values().map(|one| one.on.plugin.clone()).collect()
+    }
+
+    /// 这个任务的触发器没交成的原因；交成了、没挂的是 None。
+    pub fn error(&self, key: &str) -> Option<String> {
+        (self.errors.lock().unwrap_or_else(|e| e.into_inner()))
+            .get(key)
+            .cloned()
+    }
+
+    /// 把要盯的和已经交给插件的对一遍。
+    pub fn sync(&self, plugins: &Plugins) {
+        let wanted = match self
+            .source
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            Some(source) => source(),
+            None => return,
+        };
+        let mut armed = self.armed.lock().unwrap_or_else(|e| e.into_inner());
+        if wanted.is_empty() && armed.is_empty() {
+            return;
+        }
+        // 不要了的、参数变了的：撤
+        let stale: Vec<String> = (armed.iter())
+            .filter(|(key, one)| {
+                !wanted
+                    .iter()
+                    .any(|want| want.key == **key && want.on == one.on)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in stale {
+            let Some(one) = armed.remove(&key) else {
+                continue;
+            };
+            // 插件没起着的不用撤：起来以后只交现在要的
+            if plugins.instance(&one.on.plugin) == Some(one.instance)
+                && let Ok(running) = plugins.get(&one.on.plugin)
+            {
+                let _ = running.call::<Value>("trigger.unwatch", TriggerUnwatch { key });
+            }
+        }
+        let mut errors = HashMap::new();
+        for want in wanted {
+            let running = match plugins.get(&want.on.plugin) {
+                Ok(running) => running,
+                Err(err) => {
+                    armed.remove(&want.key);
+                    errors.insert(want.key, err.message);
+                    continue;
+                }
+            };
+            let same = (armed.get(&want.key)).is_some_and(|one| one.instance == running.instance);
+            if same {
+                continue;
+            }
+            let watch = TriggerWatch {
+                key: want.key.clone(),
+                trigger: want.on.trigger.clone(),
+                params: want.on.params.clone(),
+            };
+            match running.call::<Value>("trigger.watch", &watch) {
+                Ok(_) => {
+                    let instance = running.instance;
+                    armed.insert(
+                        want.key,
+                        Armed {
+                            on: want.on,
+                            instance,
+                        },
+                    );
+                }
+                Err(err) => {
+                    armed.remove(&want.key);
+                    errors.insert(want.key, err.message);
+                }
+            }
+        }
+        *self.errors.lock().unwrap_or_else(|e| e.into_inner()) = errors;
+    }
+
+    /// 插件报的取出来，交给定时任务。不是现在盯着的（撤了以后才到的）不理。
+    pub fn poll(&self, plugins: &Plugins) {
+        let fired = plugins.take_fired();
+        if fired.is_empty() {
+            return;
+        }
+        let known: Vec<(String, String)> = {
+            let armed = self.armed.lock().unwrap_or_else(|e| e.into_inner());
+            (fired.into_iter())
+                .filter(|(plugin, key, _)| {
+                    armed.get(key).is_some_and(|one| one.on.plugin == *plugin)
+                })
+                .map(|(_, key, summary)| (key, summary))
+                .collect()
+        };
+        let fire = self.fire.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(fire) = fire.as_ref() {
+            for (key, summary) in known {
+                fire(&key, &summary);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn 挂了触发器的任务交给插件盯_文件变了叫到任务_不要了就撤() {
+        let plugins = Arc::new(Plugins::default());
+        let triggers = Triggers::default();
+        let dir = std::env::temp_dir().join(format!("kuaid-triggers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let on = |path: &std::path::Path| On {
+            plugin: "triggers-official".into(),
+            trigger: "file".into(),
+            params: [("path".to_string(), json!(path.to_string_lossy()))].into(),
+        };
+        let wanted: Arc<Mutex<Vec<(String, On)>>> = Arc::default();
+        let source = wanted.clone();
+        triggers.set_source(Box::new(move || {
+            (source.lock().unwrap().iter())
+                .map(|(key, on)| Want {
+                    key: key.clone(),
+                    on: on.clone(),
+                })
+                .collect()
+        }));
+        let fired: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let got = fired.clone();
+        triggers.set_fire(Box::new(move |key, summary| {
+            got.lock()
+                .unwrap()
+                .push((key.to_string(), summary.to_string()));
+        }));
+        // 没有的路径：交不成，记下原因
+        *wanted.lock().unwrap() = vec![
+            ("k1".to_string(), on(&dir)),
+            ("k2".to_string(), on(&dir.join("none"))),
+        ];
+        triggers.sync(&plugins);
+        assert!(triggers.error("k1").is_none() && triggers.error("k2").is_some());
+        assert_eq!(triggers.used(), ["triggers-official".to_string()].into());
+
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::write(dir.join("a.txt"), "1").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while fired.lock().unwrap().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(200));
+            triggers.poll(&plugins);
+        }
+        assert_eq!(
+            *fired.lock().unwrap(),
+            [("k1".to_string(), "a.txt".to_string())]
+        );
+
+        // 不要了：撤掉，再改不叫
+        wanted.lock().unwrap().clear();
+        triggers.sync(&plugins);
+        assert!(triggers.used().is_empty());
+        std::fs::write(dir.join("a.txt"), "2").unwrap();
+        std::thread::sleep(Duration::from_secs(5));
+        triggers.poll(&plugins);
+        assert_eq!(fired.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

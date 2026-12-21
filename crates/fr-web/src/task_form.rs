@@ -790,6 +790,8 @@ pub fn save(
         keep: draft.keep,
         notify_done: draft.notify_done,
         rev: old.map_or(0, |old| old.rev),
+        // 触发器在界面上还改不了：原样留着
+        on: old.and_then(|old| old.on.clone()),
     };
     tasks::check(&task)?;
     let new = old.is_none();

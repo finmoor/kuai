@@ -459,7 +459,7 @@ impl Notices {
         }
     }
 
-    /// 定时任务的一次运行没跑成（跳过、启动失败）。
+    /// 定时任务的一次运行运行不了（启动失败）。
     pub fn task_failed(&self, plugins: &Plugins, task: TaskRef, reason: &str) {
         if !self.wants(plugins, Kind::TaskFailed) {
             return;

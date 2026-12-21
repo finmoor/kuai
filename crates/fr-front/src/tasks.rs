@@ -284,7 +284,7 @@ pub fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
                 name: task.name.clone(),
                 prompt: task.prompt.trim().to_string(),
                 enabled: task.enabled,
-                schedule: task_text::schedule(&task.schedule),
+                schedule: task_text::when_runs(task),
                 place: place_of(board, task),
                 program,
                 tool: tool_of(task),
@@ -491,6 +491,9 @@ fn run_view(
         trigger: match run.trigger {
             tasks::Trigger::CatchUp => tr("补运行").to_string(),
             tasks::Trigger::Manual => tr("手动").to_string(),
+            // 触发器叫起来的：写它说的原因
+            tasks::Trigger::Event if !run.cause.is_empty() => run.cause.clone(),
+            tasks::Trigger::Event => tr("事件触发").to_string(),
             tasks::Trigger::Scheduled => String::new(),
         },
         took_cell: match (&run.wait, run.seconds) {

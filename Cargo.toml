@@ -28,6 +28,7 @@ agent-codex = { path = "agents/codex" }
 agent-opencode = { path = "agents/opencode" }
 plugin-office = { path = "agents/office" }
 plugin-notify = { path = "agents/notify" }
+plugin-triggers = { path = "agents/triggers" }
 anyhow = "1"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }

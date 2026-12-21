@@ -16,6 +16,7 @@ pub mod notices;
 mod plugins;
 mod talk;
 mod trace;
+pub mod triggers;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -101,6 +102,7 @@ impl Pending {
 struct Inner {
     plugins: Arc<Plugins>,
     notices: notices::Notices,
+    triggers: triggers::Triggers,
     talks: Mutex<HashMap<String, Entry>>,
     /// 等着程序起来的（[`Native::expect`]）。和 `talks` 一起拿时先拿 `talks`
     pending: Mutex<HashMap<String, Pending>>,
@@ -151,6 +153,33 @@ impl Native {
     pub fn load_plugins(&self, root: std::path::PathBuf) {
         self.0.plugins.load(root.clone());
         self.0.notices.start(root, self.0.plugins.clone());
+    }
+
+    /// 定时任务挂着的触发器。
+    pub fn triggers(&self) -> &triggers::Triggers {
+        &self.0.triggers
+    }
+
+    /// 有哪些触发器（`task.triggers`）。
+    pub fn trigger_kinds(&self) -> Vec<fr_core::tasks::TriggerKind> {
+        self.0.plugins.triggers()
+    }
+
+    /// 任务挂的触发器对不对：有这一种、要填的填了。
+    pub fn check_on(&self, on: &fr_core::tasks::On) -> std::result::Result<(), String> {
+        let kinds = self.0.plugins.triggers();
+        let kind = (kinds.iter())
+            .find(|kind| kind.plugin == on.plugin && kind.id == on.trigger)
+            .ok_or_else(|| tr("没有这种触发器").to_string())?;
+        fr_core::form::check(&kind.fields, &on.params)
+    }
+
+    /// 任务改了：把要盯的和交给插件的对一遍。要起插件，另起线程。
+    pub fn sync_triggers(&self) {
+        let inner = self.0.clone();
+        let _ = std::thread::Builder::new()
+            .name("triggers-sync".into())
+            .spawn(move || inner.triggers.sync(&inner.plugins));
     }
 
     /// 发生的事和通知渠道。
@@ -982,12 +1011,16 @@ fn scan_loop(inner: Weak<Inner>, terms: Registry) {
         }
         scan(&inner, &terms);
         observe(&inner, &terms);
+        inner.triggers.poll(&inner.plugins);
         if beat.elapsed() >= BEAT {
             beat = Instant::now();
+            // 插件重起过、任务改了没对上的：补上
+            inner.triggers.sync(&inner.plugins);
             let used: HashSet<String> = {
                 let talks = inner.talks.lock().unwrap_or_else(|e| e.into_inner());
                 (talks.values())
                     .flat_map(|entry| entry.talk.plugins_used())
+                    .chain(inner.triggers.used())
                     .collect()
             };
             inner.plugins.beat(&used);
