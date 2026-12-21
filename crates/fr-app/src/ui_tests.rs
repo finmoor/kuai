@@ -1626,8 +1626,14 @@ async fn 插件页安装一个插件_确认后启用_停用_卸载_主机上跟�
             .find(|plugin| plugin["name"] == "claude-alt")
             .map(|plugin| plugin["state"].as_str().unwrap().to_string())
     };
-    // 随 Kuai 提供的三家排在前面：另装的是第四行
-    const ROW: usize = 3;
+    // 随 Kuai 提供的排在前面：另装的接在它们后面
+    let list: serde_json::Value =
+        serde_json::from_str(&ui.kuai(&["plugin", "list", "--json"])).unwrap();
+    let builtin = |plugin: &&serde_json::Value| plugin["builtin"] == true;
+    #[allow(non_snake_case)]
+    let ROW: usize = (list["plugins"].as_array().unwrap().iter())
+        .filter(builtin)
+        .count();
 
     // 安装：填来源目录。装上是未确认的，不运行
     cx.wait_for(handle, WAIT, |window, _| ready(window, "plugins-add"))
