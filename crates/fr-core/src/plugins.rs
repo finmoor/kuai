@@ -469,7 +469,10 @@ impl Plugins {
             (true, false) => tr("跟随整家").to_string(),
             // 自动选的那家起不来、换了下一家
             (true, true) if !group.down.is_empty() => {
-                crate::tf!("自动，「{name}」无法启动", name = group.down.as_str())
+                match self.named(&group.down).is_some_and(|plugin| plugin.builtin) {
+                    true => tr("自动，内置的插件无法启动").to_string(),
+                    false => crate::tf!("自动，「{name}」无法启动", name = group.down.as_str()),
+                }
             }
             (true, true) => tr("自动").to_string(),
         };

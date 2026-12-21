@@ -4873,5 +4873,6 @@
   "插件超过 64 MB，无法复制": "The plugin is larger than 64 MB and cannot be copied",
   "收到的插件内容不完整": "The plugin content received is incomplete",
   "文件路径无效：{path}": "Invalid file path: {path}",
-  "目录中有链接，无法复制：{path}": "The directory contains a link and cannot be copied: {path}"
+  "目录中有链接，无法复制：{path}": "The directory contains a link and cannot be copied: {path}",
+  "自动，内置的插件无法启动": "Automatic; the built-in plugin failed to start"
 }
