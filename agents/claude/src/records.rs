@@ -563,9 +563,17 @@ impl Reader {
         let at = (value["timestamp"].as_str())
             .and_then(fr_core::quota::parse_time_ms)
             .unwrap_or(self.last);
+        let mut seen = 0;
         for block in value["message"]["content"].as_array().into_iter().flatten() {
-            if block["type"] == "tool_result" {
-                self.result(block, &value["toolUseResult"], at);
+            match block["type"].as_str() {
+                Some("tool_result") => {
+                    let shots = shot_types(block);
+                    let row = value["uuid"].as_str().map(|uuid| (uuid, seen));
+                    seen += shots.len();
+                    self.result(block, &value["toolUseResult"], at, row, &shots);
+                }
+                Some("image") => seen += 1,
+                _ => {}
             }
         }
     }
@@ -601,16 +609,25 @@ impl Reader {
 
     fn user(&mut self, value: &Value, at: u64) {
         let mut texts = Vec::new();
-        let mut images: Vec<&str> = Vec::new();
+        // 这一行里的图：第几张（连工具结果里的一起数，[`image`] 照它取）、类型
+        let mut images: Vec<(usize, &str)> = Vec::new();
+        let mut seen = 0;
         match &value["message"]["content"] {
             Value::String(text) => texts.push(text.as_str()),
             Value::Array(blocks) => {
                 for block in blocks {
                     match block["type"].as_str() {
-                        Some("tool_result") => self.result(block, &value["toolUseResult"], at),
+                        Some("tool_result") => {
+                            let shots = shot_types(block);
+                            let row = value["uuid"].as_str().map(|uuid| (uuid, seen));
+                            seen += shots.len();
+                            self.result(block, &value["toolUseResult"], at, row, &shots);
+                        }
                         Some("text") => texts.extend(block["text"].as_str()),
                         Some("image") => {
-                            images.push(block["source"]["media_type"].as_str().unwrap_or_default())
+                            let mime = block["source"]["media_type"].as_str().unwrap_or_default();
+                            images.push((seen, mime));
+                            seen += 1;
                         }
                         _ => {}
                     }
@@ -680,7 +697,7 @@ impl Reader {
         };
         self.begin_turn(at);
         // 图的编号：这一行的行号加它是第几张（[`image`] 照它取）
-        let images = (images.iter().enumerate())
+        let images = (images.iter())
             .filter_map(|(nth, mime)| {
                 Some(fr_core::agent::Image {
                     id: format!("{}:{nth}", id.as_ref()?),
@@ -893,8 +910,16 @@ impl Reader {
         self.push(id, None, at, ItemStatus::Done, body);
     }
 
-    /// 工具的结果放回那一条。
-    fn result(&mut self, block: &Value, detail: &Value, at: u64) {
+    /// 工具的结果放回那一条。`row`：这一行的行号、结果里的第一张图是这一行的第几张；`shots`：结果里各张
+    /// 图的类型（读了一张图片、截的屏）。
+    fn result(
+        &mut self,
+        block: &Value,
+        detail: &Value,
+        at: u64,
+        row: Option<(&str, usize)>,
+        shots: &[&str],
+    ) {
         let id = block["tool_use_id"].as_str().unwrap_or_default();
         let Some(index) = self.tools.remove(id) else {
             return;
@@ -906,6 +931,15 @@ impl Reader {
         let error = block["is_error"] == true;
         let text = tools::result_text(&block["content"]);
         tools::apply_result(&mut entry.rec.item.body, &text, detail, error);
+        if let (Body::Tool { images, .. }, Some((uuid, first))) = (&mut entry.rec.item.body, row) {
+            *images = (shots.iter().enumerate())
+                .map(|(nth, mime)| fr_core::agent::Image {
+                    id: format!("{uuid}:{}", first + nth),
+                    mime: mime.to_string(),
+                    name: String::new(),
+                })
+                .collect();
+        }
         entry.rec.item.status = match error {
             true => ItemStatus::Failed,
             false => ItemStatus::Done,
@@ -1028,6 +1062,18 @@ pub fn strip_images(text: &str) -> (String, usize) {
     (out, count)
 }
 
+/// 工具结果的内容里的图。
+fn image_blocks(content: &Value) -> impl Iterator<Item = &Value> {
+    (content.as_array().into_iter().flatten()).filter(|part| part["type"] == "image")
+}
+
+/// 一个工具结果里各张图的类型。
+fn shot_types(result: &Value) -> Vec<&str> {
+    image_blocks(&result["content"])
+        .map(|image| image["source"]["media_type"].as_str().unwrap_or_default())
+        .collect()
+}
+
 /// 取记录里的一张图：`id` 是「行号:第几张」。记录里存的是 base64，照原样给。
 pub fn image(path: &std::path::Path, id: &str) -> Option<fr_plugin::proto::ImageData> {
     use std::io::BufRead as _;
@@ -1051,8 +1097,15 @@ pub fn image(path: &std::path::Path, id: &str) -> Option<fr_plugin::proto::Image
             continue;
         }
         let blocks = value["message"]["content"].as_array()?;
+        // 人发的图是这一行的块，工具结果里的图在结果的内容里：一起数
         let source = &(blocks.iter())
-            .filter(|block| block["type"] == "image")
+            .flat_map(|block| -> Box<dyn Iterator<Item = &Value>> {
+                match block["type"].as_str() {
+                    Some("image") => Box::new(std::iter::once(block)),
+                    Some("tool_result") => Box::new(image_blocks(&block["content"])),
+                    _ => Box::new(std::iter::empty()),
+                }
+            })
             .nth(nth)?["source"];
         return Some(fr_plugin::proto::ImageData {
             mime: source["media_type"].as_str()?.to_string(),

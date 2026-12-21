@@ -135,12 +135,13 @@ pub enum StepView {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StepDetail {
     /// 命令（多行的才给）、输出的最后几行、说明；`cut`：输出前面没给的行数（`output` 开头那行「…」
-    /// 代替它们）
+    /// 代替它们）；`images`：结果里的图，`chat.image` 用 `id` 取
     Output {
         command: String,
         output: String,
         note: String,
         cut: u32,
+        images: Vec<ImageRef>,
     },
     /// 思考的内容
     Text {
@@ -960,7 +961,7 @@ fn step_view(ctx: &Ctx, linker: &Linker, step: &Step) -> StepView {
     };
     match step {
         Step::Reads(list) => match list.as_slice() {
-            [one] => line(tool_detail(&items[*one])),
+            [one] => line(tool_detail(&items[*one], false)),
             list => line(Some(StepDetail::Lines {
                 lines: list
                     .iter()
@@ -1037,14 +1038,20 @@ fn step_view(ctx: &Ctx, linker: &Linker, step: &Step) -> StepView {
                             .collect(),
                     }
                 })),
-                _ => line(tool_detail(item)),
+                _ => line(tool_detail(item, true)),
             }
         }
     }
 }
 
-/// 命令、工具点开看的：命令（多行的）、参数、输出的最后几行。
-fn tool_detail(item: &Item) -> Option<StepDetail> {
+/// 命令、工具点开看的：命令（多行的）、参数（`args`，读取、搜索的不给）、输出的最后几行、结果里的图。
+fn tool_detail(item: &Item, args: bool) -> Option<StepDetail> {
+    let images: Vec<ImageRef> = (view::shots(item).iter())
+        .map(|image| ImageRef {
+            id: image.id.clone(),
+            name: image.name.clone(),
+        })
+        .collect();
     let (command, output, note) = match &item.body {
         Body::Command {
             command,
@@ -1058,11 +1065,17 @@ fn tool_detail(item: &Item) -> Option<StepDetail> {
             };
             (command, output.as_str(), detail.clone())
         }
-        Body::Tool { input, output, .. } => (pretty_json(input), output.as_str(), String::new()),
+        Body::Tool { input, output, .. } => {
+            let input = match args {
+                true => pretty_json(input),
+                false => String::new(),
+            };
+            (input, output.as_str(), String::new())
+        }
         _ => return None,
     };
     let (output, cut) = tail(output, OUTPUT_LINES);
-    if command.is_empty() && output.trim().is_empty() && note.is_empty() {
+    if command.is_empty() && output.trim().is_empty() && note.is_empty() && images.is_empty() {
         return None;
     }
     Some(StepDetail::Output {
@@ -1070,6 +1083,7 @@ fn tool_detail(item: &Item) -> Option<StepDetail> {
         output,
         note,
         cut: cut as u32,
+        images,
     })
 }
 
@@ -1704,6 +1718,7 @@ mod tests {
                     detail: String::new(),
                     input: String::new(),
                     output: "fn a() {}".into(),
+                    images: Vec::new(),
                 },
             ),
             item(
@@ -1766,6 +1781,7 @@ mod tests {
                     detail: String::new(),
                     input: String::new(),
                     output: String::new(),
+                    images: Vec::new(),
                 },
             ),
         ];

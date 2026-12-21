@@ -215,6 +215,7 @@ export function ChatPane(props: { source: ChatSource }) {
       if (!next.delete(key)) next.add(key);
       setOpen(next);
     },
+    zoom: setZoom,
   };
 
   const ask = live ? (info.asks[0] ?? null) : null;

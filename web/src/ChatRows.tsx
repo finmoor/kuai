@@ -34,6 +34,8 @@ export interface RowActions {
   /** 记着哪些行点开了（重画时不丢） */
   open: Set<string>;
   toggle(key: string): void;
+  /** 看大图；没给的不显示结果里的图 */
+  zoom?: (url: string) => void;
 }
 
 export function Markdown(props: { text: string; class?: string }) {
@@ -138,6 +140,16 @@ function Detail(props: { detail: StepDetail; id: string; actions: RowActions }) 
             </pre>
           )}
           {!detail.output && detail.note && <div class="nt">{detail.note}</div>}
+          {detail.images.length > 0 && props.actions.session && props.actions.zoom && (
+            <div class="pics">
+              {detail.images.map((image) => (
+                <Picture key={image.id} session={props.actions.session!} image={image} onZoom={props.actions.zoom!} />
+              ))}
+            </div>
+          )}
+          {detail.images.length > 0 && !(props.actions.session && props.actions.zoom) && (
+            <div class="nt">{tf("{n} 张图片", { n: detail.images.length })}</div>
+          )}
         </div>
       );
     case "text":

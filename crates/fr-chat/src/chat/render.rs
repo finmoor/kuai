@@ -226,6 +226,27 @@ impl ChatView {
             .into_any_element()
     }
 
+    /// 工具结果里的图：一排缩略图。
+    fn render_shots(
+        &mut self,
+        key: &str,
+        images: &[AgentImage],
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if images.is_empty() {
+            return None;
+        }
+        let thumbs: Vec<AnyElement> = images
+            .iter()
+            .enumerate()
+            .map(|(index, image)| {
+                let id = SharedString::from(format!("chat-shot-{key}-{index}"));
+                self.render_image(id, image, THUMB_HIGH, cx)
+            })
+            .collect();
+        Some(h_flex().p(px(8.)).gap(px(6.)).flex_wrap().children(thumbs))
+    }
+
     /// 会话里的一张图：缩略图，点了看大图。
     fn render_image(
         &mut self,
@@ -475,14 +496,14 @@ impl ChatView {
     fn render_reads(&mut self, key: &str, list: &[usize], cx: &mut Context<Self>) -> AnyElement {
         let items = &self.state.items;
         let single = list.len() == 1;
-        let output = match single {
+        let (output, shots) = match single {
             true => match &items[list[0]].body {
-                Body::Tool { output, .. } => output.clone(),
-                _ => String::new(),
+                Body::Tool { output, images, .. } => (output.clone(), images.clone()),
+                _ => Default::default(),
             },
-            false => String::new(),
+            false => Default::default(),
         };
-        let can_open = !single || !output.trim().is_empty();
+        let can_open = !single || !output.trim().is_empty() || !shots.is_empty();
         let open = can_open && self.is_open(key, false);
         let line = self.reads_line(list);
         let head = self.draw_line(
@@ -544,7 +565,17 @@ impl ChatView {
                     )
                 }))
         });
-        let detail = (open && single).then(|| detail_box(cx).child(output_block(&output, cx)));
+        let shots = match open && single {
+            true => self.render_shots(key, &shots, cx),
+            false => None,
+        };
+        let detail = (open && single).then(|| {
+            detail_box(cx)
+                .when(!output.trim().is_empty(), |el| {
+                    el.child(output_block(&output, cx))
+                })
+                .children(shots)
+        });
         v_flex()
             .w_full()
             .child(head)
@@ -772,9 +803,19 @@ impl ChatView {
                     .children(body)
                     .into_any_element()
             }
-            Body::Tool { input, output, .. } => {
-                let has_body = !input.trim().is_empty() || !output.trim().is_empty();
+            Body::Tool {
+                input,
+                output,
+                images,
+                ..
+            } => {
+                let has_body =
+                    !input.trim().is_empty() || !output.trim().is_empty() || !images.is_empty();
                 let open = has_body && self.is_open(key, false);
+                let shots = match open {
+                    true => self.render_shots(key, images, cx),
+                    false => None,
+                };
                 let line = self.item_line(at);
                 let head = self.draw_line(
                     SharedString::from(format!("chat-tool-{key}")),
@@ -789,6 +830,7 @@ impl ChatView {
                         .when(!output.trim().is_empty(), |el| {
                             el.child(output_block(output, cx))
                         })
+                        .children(shots)
                 });
                 v_flex()
                     .w_full()

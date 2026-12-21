@@ -125,6 +125,14 @@ pub fn is_read(item: &Item) -> bool {
     )
 }
 
+/// 工具结果里的图。
+pub fn shots(item: &Item) -> &[crate::agent::Image] {
+    match &item.body {
+        Body::Tool { images, .. } => images,
+        _ => &[],
+    }
+}
+
 fn is_edit(item: &Item) -> bool {
     matches!(item.body, Body::Edit { .. })
 }
@@ -216,10 +224,15 @@ pub fn blocks(items: &[Item], live: bool) -> Vec<Block> {
 /// 过程里的条目合成一行行：连着的读取、搜索一行，连着的改文件一行。
 pub fn group(items: &[Item], body: &[usize]) -> Vec<Step> {
     let mut out: Vec<Step> = Vec::new();
+    // 结果带图的读取自己一行（点开看图）
+    let mut alone = false;
     for &at in body {
         let item = &items[at];
+        let pictured = !shots(item).is_empty();
+        let joins = !pictured && !alone;
+        alone = pictured;
         match out.last_mut() {
-            Some(Step::Reads(list)) if is_read(item) => list.push(at),
+            Some(Step::Reads(list)) if joins && is_read(item) => list.push(at),
             Some(Step::Edits(list)) if is_edit(item) => list.push(at),
             _ if is_read(item) => out.push(Step::Reads(vec![at])),
             _ if is_edit(item) => out.push(Step::Edits(vec![at])),
@@ -1270,6 +1283,7 @@ mod tests {
                 detail: String::new(),
                 input: String::new(),
                 output: String::new(),
+                images: Vec::new(),
             },
         )
     }
@@ -1435,6 +1449,7 @@ mod tests {
                 detail: String::new(),
                 input: String::new(),
                 output: String::new(),
+                images: Vec::new(),
             },
         )
     }
@@ -1454,6 +1469,27 @@ mod tests {
     }
 
     #[test]
+    fn 结果带图的读取自己一行() {
+        let mut shot = read("r2");
+        if let Body::Tool { images, .. } = &mut shot.body {
+            images.push(crate::agent::Image {
+                id: "u1:0".into(),
+                mime: "image/png".into(),
+                name: String::new(),
+            });
+        }
+        let items = [read("r1"), shot, read("r3"), read("r4")];
+        assert_eq!(
+            group(&items, &[0, 1, 2, 3]),
+            vec![
+                Step::Reads(vec![0]),
+                Step::Reads(vec![1]),
+                Step::Reads(vec![2, 3])
+            ]
+        );
+    }
+
+    #[test]
     fn 读文件的命令照命令确认() {
         // Codex 读文件的命令记成工具 `command`：确认时说运行命令，框里是命令
         let items = vec![item(
@@ -1465,6 +1501,7 @@ mod tests {
                 detail: String::new(),
                 input: "cat README.md".into(),
                 output: String::new(),
+                images: Vec::new(),
             },
         )];
         let ctx = Ctx {
