@@ -252,6 +252,8 @@ pub fn method_allowed(method: &str) -> bool {
         "operation.",
         "worktree.",
         "sftp.",
+        // 管理此主机 › 插件：装、启用的是在主机上运行的代码，和能开终端是一回事
+        "plugin.",
     ];
     EXACT.contains(&method) || PREFIX.iter().any(|prefix| method.starts_with(prefix))
 }
@@ -385,6 +387,8 @@ mod tests {
             "ssh.phone.list",
             "daemon.move",
             "lang.set",
+            "plugin.list",
+            "plugin.enable",
         ] {
             assert!(method_allowed(method), "{method}");
         }

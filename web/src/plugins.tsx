@@ -1,0 +1,114 @@
+// 此主机上的插件（同电脑版 plugins_page.rs）：「插件」页、「AI 程序」页的提供方、左栏的数读的是同一份。
+// 主机换了整页重开，不用按主机分。
+import { signal } from "@preact/signals";
+import { plugins_view } from "./core/fr_web";
+import { Icon } from "./icons";
+import { call, can, link } from "./state";
+import { fail, menu, reason } from "./ui";
+
+/** 启用前的确认框（同核心 `plugins::Confirm`）。 */
+export interface Confirm {
+  title: string;
+  lead: string;
+  points: string[];
+  run: string;
+  source: string;
+  digest: string;
+}
+export interface PluginRow {
+  name: string;
+  version: string;
+  source: string;
+  program: string;
+  groups: string;
+  state: string;
+  tone: "" | "ok" | "warn" | "bad";
+  note: string;
+  builtin: boolean;
+  enable?: { label: string; primary: boolean; confirm: Confirm };
+  disable: boolean;
+}
+export interface Choice {
+  picked: string;
+  options: { value: string; label: string }[];
+}
+export interface GroupRow {
+  group: string;
+  label: string;
+  by: string;
+  why: string;
+  missing: string;
+  choice?: Choice;
+}
+export interface Provider {
+  program: string;
+  text: string;
+  choice?: Choice;
+  groups: GroupRow[];
+}
+export interface View {
+  rows: PluginRow[];
+  waiting: number;
+  providers: Provider[];
+}
+
+/** 读到的；还没读过是 null。读到之前留着上次的。 */
+export const plugins = signal<{ view?: View; error?: string } | null>(null);
+/** 正在等主机做完一个改动：按钮灰着 */
+export const pluginsBusy = signal(false);
+let loading = false;
+
+function take(got: unknown): void {
+  plugins.value = { view: JSON.parse(plugins_view(JSON.stringify(got))) as View };
+}
+
+/** 问主机（它顺带核对一遍各个插件的文件变没变）。 */
+export function loadPlugins(): void {
+  if (link.value.phase !== "live" || !can("plugins") || loading) return;
+  loading = true;
+  void call("plugin.list", {})
+    .then(take, (err) => (plugins.value = { error: reason(err) }))
+    .finally(() => (loading = false));
+}
+
+/** 让主机做一个改动（回的是改完以后的整份）；出错说原因，再读一遍。 */
+export async function runPlugin(method: string, params: object): Promise<void> {
+  if (pluginsBusy.value) return;
+  pluginsBusy.value = true;
+  try {
+    take(await call(method, params));
+  } catch (err) {
+    fail(reason(err));
+    loadPlugins();
+  } finally {
+    pluginsBusy.value = false;
+  }
+}
+
+/** 提供方的下拉（同电脑版的下拉按钮）：选了就让主机改；`group` 空着是整家。 */
+export function Pick(props: { program: string; group: string; choice: Choice }) {
+  const { choice } = props;
+  const label = choice.options.find((one) => one.value === choice.picked)?.label ?? "";
+  return (
+    <button
+      class="btn sm pickb"
+      disabled={pluginsBusy.value}
+      onClick={(event) => {
+        // 行本身点了是展开
+        event.stopPropagation();
+        menu(
+          event.currentTarget,
+          choice.options.map((one) => ({
+            text: one.label,
+            on: one.value === choice.picked,
+            run: () => void runPlugin("plugin.pick", { program: props.program, group: props.group, plugin: one.value }),
+          })),
+          { min: 160 },
+        );
+      }}
+    >
+      <span class="tx">{label}</span>
+      <Icon name="down" />
+    </button>
+  );
+}

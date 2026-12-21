@@ -1,4 +1,4 @@
-// 管理此主机：仓库、预设、AI 程序、连接、常驻进程、手机、网页（同电脑版的「管理此主机」）。
+// 管理此主机：仓库、预设、AI 程序、插件、连接、常驻进程、手机、网页（同电脑版的「管理此主机」）。
 import { type ComponentChildren } from "preact";
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
@@ -8,6 +8,8 @@ import { CloneDialog, NewProjectDialog } from "./RepoAdd";
 import { WorktreePage } from "./ManageWorktrees";
 import { PresetsSection } from "./ManagePresets";
 import { ProgramsSection } from "./ManagePrograms";
+import { PluginsSection } from "./ManagePlugins";
+import { loadPlugins, plugins } from "./plugins";
 import { DaemonSection } from "./ManageDaemon";
 import { ConnSection, removeHost } from "./ManageConn";
 import { WebSection } from "./ManageWeb";
@@ -46,10 +48,20 @@ import "./manage.css";
 export type ManageRoute = Extract<Route, { page: "manage" }>;
 
 /** 左栏各节（图标、先后同电脑版 manager.rs `render_side`）。「手机」同电脑版在设置里。 */
-const SECTIONS: { key: ManageSection; icon: string; text: () => string; when?: () => boolean; count?: () => number | undefined }[] = [
+const SECTIONS: {
+  key: ManageSection;
+  icon: string;
+  text: () => string;
+  when?: () => boolean;
+  count?: () => number | undefined;
+  /** 要人处理的有几个（黄底的数）；没有不画 */
+  wait?: () => number;
+}[] = [
   { key: "repos", icon: "folderGit", text: () => t("仓库|列表"), count: () => countOf((host) => (JSON.parse(host.repos_page("")) as { total: number }).total) },
   { key: "presets", icon: "play", text: () => t("预设|列表"), count: () => countOf((host) => (JSON.parse(host.presets_page()) as { rows: unknown[] }).rows.length) },
   { key: "programs", icon: "bolt", text: () => t("AI 程序"), when: () => can("programs") },
+  // 等着确认的插件有几个（未确认、文件变了）
+  { key: "plugins", icon: "pkg", text: () => t("插件|列表"), when: () => can("plugins"), wait: () => plugins.value?.view?.waiting ?? 0 },
   // 经由转接看的这台：它在上一台名单里的连接设置（登录的这台没有）
   { key: "conn", icon: "plug", text: () => t("连接"), when: () => Boolean(via) },
   { key: "daemon", icon: "cpu", text: () => t("常驻进程") },
@@ -96,6 +108,11 @@ export function ManageSide(props: { at: ManageRoute }) {
   void lang.value;
   void tick.value;
   const now = props.at.section ?? (narrow.value ? null : "repos");
+  // 左栏「插件」后面的数：连上了读一次（各页自己还会再读）
+  const phase = link.value.phase;
+  useEffect(() => {
+    loadPlugins();
+  }, [phase, generation.value]);
   // 经此主机连接的（它名单里的主机，同电脑版 relays）：点了换到那台的管理页
   const relays = core() ? (JSON.parse(core()!.store()) as { servers?: Server[] }).servers ?? [] : [];
   return (
@@ -113,11 +130,13 @@ export function ManageSide(props: { at: ManageRoute }) {
       <div class="sbody mnav">
         {SECTIONS.filter((section) => section.when?.() ?? true).map((section) => {
           const count = section.count?.();
+          const wait = section.wait?.() ?? 0;
           return (
             <button key={section.key} class={`nr ${now === section.key ? "on" : ""}`} onClick={() => go(`/manage/${section.key}`)}>
               <Icon name={section.icon} />
               <span class="nt">{section.text()}</span>
               {count !== undefined && <span class="n">{count}</span>}
+              {wait > 0 && <span class="n wait">{wait}</span>}
             </button>
           );
         })}
@@ -160,6 +179,8 @@ export function ManagePage(props: { at: ManageRoute }) {
       return <PresetsSection />;
     case "programs":
       return <ProgramsSection />;
+    case "plugins":
+      return <PluginsSection />;
     case "conn":
       return <ConnSection />;
     case "daemon":

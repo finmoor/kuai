@@ -16,6 +16,7 @@ pub mod keys;
 pub mod manage;
 pub mod md;
 pub mod pair;
+pub mod plugins;
 pub mod prompts;
 pub mod ssh;
 pub mod sshpage;

@@ -1009,6 +1009,17 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    /// 插件（`plugin.*`，能力 `plugins`，见 [`fr_core::plugins`]）：`method` 是 `plugin.list` 这样的方法名，
+    /// 改动的几个回的也是改完以后的整份。
+    pub fn plugins(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> BoxFuture<'static, Result<fr_core::plugins::Plugins>> {
+        let call = self.call(method, params, Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
     /// 卸载 kuai 技能（`skill.uninstall`）。
     pub fn skill_uninstall(&self, dir: &str) -> BoxFuture<'static, Result<()>> {
         let ask = fr_core::skill::UninstallAsk {

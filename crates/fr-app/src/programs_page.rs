@@ -2,7 +2,10 @@
 //! 登录在这台主机的新终端里运行官方的命令，要输入的在终端里完成，回到这一页时再问一遍。预设用了别的
 //! 配置目录的（[`fr_core::preset::Preset::home`]），程序下面每个目录多一行：是另一个登录。
 
+use std::collections::HashSet;
+
 use fr_core::i18n::{tr, tr_key};
+use fr_core::plugins::{Choice, GroupRow, Provider};
 use fr_core::programs::{Home, Login, Programs, ProgramsAsk, State};
 use fr_core::tf;
 use fr_ui::app_state::AppState;
@@ -10,9 +13,12 @@ use fr_ui::presets::{self, Start};
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+
+use crate::plugins_page::PluginsPage;
 
 pub enum ProgramsEvent {
     /// 在这台主机的新终端里运行
@@ -28,18 +34,32 @@ pub struct ProgramsPage {
     loading: bool,
     /// 正在问的时候又要重问（装完、登录完回来）：问完再问一遍
     again: bool,
+    /// 各家程序由谁提供（「插件」页读到的那一份）；主机没有插件这项功能是 None，不画「提供方」
+    plugins: Option<Entity<PluginsPage>>,
+    /// 点开了的程序（看四个组各由谁提供）
+    open: HashSet<String>,
+    _watch: Option<Subscription>,
 }
 
 impl EventEmitter<ProgramsEvent> for ProgramsPage {}
 
 impl ProgramsPage {
-    pub fn new(app: Entity<AppState>, key: &str, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        app: Entity<AppState>,
+        key: &str,
+        plugins: Option<Entity<PluginsPage>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let watch = (plugins.as_ref()).map(|plugins| cx.observe(plugins, |_, _, cx| cx.notify()));
         let mut page = Self {
             app,
             key: key.to_string(),
             status: None,
             loading: false,
             again: false,
+            plugins,
+            open: HashSet::new(),
+            _watch: watch,
         };
         page.load(false, cx);
         page
@@ -90,9 +110,106 @@ impl ProgramsPage {
         }));
     }
 
-    fn render_row(&self, index: usize, state: &State, cx: &mut Context<Self>) -> Div {
+    /// 这家程序由谁提供：「插件」页读到了才有；没有插件在做的是 None（只能在终端里用）。
+    fn provider(&self, program: &str, cx: &App) -> Option<Provider> {
+        let view = self.plugins.as_ref()?.read(cx).view()?;
+        (view.providers.iter())
+            .find(|one| one.program == program)
+            .cloned()
+    }
+
+    /// 提供方的下拉：选了就让主机改（`group` 空着是整家）。
+    fn choice(
+        &self,
+        id: impl Into<ElementId>,
+        program: &str,
+        group: &str,
+        choice: &Choice,
+        cx: &App,
+    ) -> AnyElement {
+        let Some(plugins) = self.plugins.clone() else {
+            return div().into_any_element();
+        };
+        let busy = plugins.read(cx).busy();
+        let (program, group, choice) = (program.to_string(), group.to_string(), choice.clone());
+        // 行本身点了是展开：按下的事件到这里为止
+        div()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                Button::new(id)
+                    .small()
+                    .outline()
+                    .label(choice.label().to_string())
+                    .dropdown_caret(true)
+                    .disabled(busy)
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for option in &choice.options {
+                            let (plugins, program, group, value) = (
+                                plugins.clone(),
+                                program.clone(),
+                                group.clone(),
+                                option.value.clone(),
+                            );
+                            menu = menu.item(
+                                PopupMenuItem::new(option.label.clone())
+                                    .checked(option.value == choice.picked)
+                                    .on_click(move |_, window, cx| {
+                                        plugins.update(cx, |page, cx| {
+                                            page.pick(&program, &group, &value, window, cx)
+                                        });
+                                    }),
+                            );
+                        }
+                        menu
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// 点开一家程序看到的一个组：由谁提供、怎么定的；有第二个候选时带下拉。
+    fn render_group(&self, id: usize, program: &str, group: &GroupRow, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let (muted, border, warning) = (theme.muted_foreground, theme.border, theme.warning);
+        let who: AnyElement = match group.by.is_empty() {
+            true => ui::clipped(("group-missing", id), group.missing.clone())
+                .text_color(warning)
+                .into_any_element(),
+            false => h_flex()
+                .gap(px(6.))
+                .child(group.by.clone())
+                .child(div().text_color(muted).child(format!("· {}", group.why)))
+                .into_any_element(),
+        };
+        let choice = (group.choice.as_ref())
+            .map(|choice| self.choice(("group-pick", id), program, &group.group, choice, cx));
+        h_flex()
+            .gap(px(12.))
+            .px(px(14.))
+            .min_h(px(34.))
+            .border_t_1()
+            .border_color(border)
+            .bg(theme.background.opacity(0.5))
+            .text_size(ui::text_px(12.5))
+            .child(
+                div()
+                    .w(px(200.))
+                    .flex_none()
+                    .pl(px(43.))
+                    .child(group.label.clone()),
+            )
+            .child(div().flex_1().min_w_0().child(who))
+            .child(div().w(px(PROVIDER)).flex_none().children(choice))
+            .child(div().w(px(ACTIONS)).flex_none())
+            .into_any_element()
+    }
+
+    fn render_row(&self, index: usize, state: &State, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let provider = self.provider(state.program.id, cx);
+        let expands = provider.as_ref().is_some_and(|one| !one.groups.is_empty());
+        let open = expands && self.open.contains(state.program.id);
+        let theme = cx.theme();
+        let (muted, border, warning) = (theme.muted_foreground, theme.border, theme.warning);
+        let hover = theme.list_hover;
         let label = state.program.spec().name;
         let icon = state.program.spec().logo.unwrap_or_default();
         let color = presets::color(icon, None, cx);
@@ -176,17 +293,70 @@ impl ProgramsPage {
                 );
             }
         }
-        cells(
+        // 提供方：有下拉的照下拉，只有一家的写它（随 Kuai 提供的写「内置」），没有插件在做的只能在终端里用
+        let provided = self.plugins.as_ref().map(|_| match &provider {
+            Some(one) => match &one.choice {
+                Some(choice) => {
+                    self.choice(("program-pick", index), state.program.id, "", choice, cx)
+                }
+                None => div()
+                    .text_color(muted)
+                    .child(one.text.clone())
+                    .into_any_element(),
+            },
+            None => div()
+                .text_color(muted)
+                .child(tr("仅终端"))
+                .into_any_element(),
+        });
+        let caret = self.plugins.as_ref().map(|_| {
+            div().w(px(12.)).flex_none().children(expands.then(|| {
+                ui::icon(match open {
+                    true => IconName::ChevronDown,
+                    false => IconName::ChevronRight,
+                })
+                .size(px(12.))
+                .text_color(muted)
+            }))
+        });
+        let row = cells(
             border,
             h_flex()
                 .gap(px(8.))
+                .children(caret)
                 .child(presets::icon(icon).size(px(15.)).text_color(color))
                 .child(label)
                 .into_any_element(),
             version,
             login,
-            actions.into_any_element(),
-        )
+            provided,
+            div()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(actions)
+                .into_any_element(),
+        );
+        if !expands {
+            return vec![row.into_any_element()];
+        }
+        let id = state.program.id.to_string();
+        let mut rows = vec![
+            row.id(("program-row", index))
+                .cursor_pointer()
+                .hover(|row| row.bg(hover))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.open.remove(&id) {
+                        this.open.insert(id.clone());
+                    }
+                    cx.notify();
+                }))
+                .into_any_element(),
+        ];
+        if open && let Some(provider) = &provider {
+            for (sub, group) in provider.groups.iter().enumerate() {
+                rows.push(self.render_group(index * 100 + sub, state.program.id, group, cx));
+            }
+        }
+        rows
     }
 }
 
@@ -236,7 +406,10 @@ impl ProgramsPage {
         cells(
             border,
             ui::clipped(("home-dir", id), home.dir.clone())
-                .pl(px(23.))
+                .pl(px(match self.plugins {
+                    Some(_) => 43.,
+                    None => 23.,
+                }))
                 .text_xs()
                 .font_family(mono)
                 .into_any_element(),
@@ -244,6 +417,7 @@ impl ProgramsPage {
                 .text_color(muted)
                 .into_any_element(),
             login,
+            self.plugins.as_ref().map(|_| div().into_any_element()),
             actions.into_any_element(),
         )
         .min_h(px(36.))
@@ -294,14 +468,26 @@ fn login_cell(
     }
 }
 
-/// 表格的一行：程序、版本、登录、按钮。
+/// 「版本」「提供方」「按钮」三列的宽度：有「提供方」时按钮那列定宽（前面的各列才对得齐）、版本那列收窄，
+/// 给「登录」留地方
+const VERSION: f32 = 180.;
+const VERSION_NARROW: f32 = 140.;
+const PROVIDER: f32 = 150.;
+const ACTIONS: f32 = 130.;
+
+/// 表格的一行：程序、版本、登录、提供方（主机有插件这项功能才有）、按钮。
 fn cells(
     border: Hsla,
     program: AnyElement,
     version: AnyElement,
     login: AnyElement,
+    provider: Option<AnyElement>,
     act: AnyElement,
 ) -> Div {
+    let version_width = match provider {
+        Some(_) => VERSION_NARROW,
+        None => VERSION,
+    };
     h_flex()
         .gap(px(12.))
         .px(px(14.))
@@ -309,9 +495,12 @@ fn cells(
         .border_t_1()
         .border_color(border)
         .child(div().w(px(200.)).flex_none().min_w_0().child(program))
-        .child(div().w(px(180.)).flex_none().child(version))
+        .child(div().w(px(version_width)).flex_none().child(version))
         .child(div().flex_1().min_w_0().child(login))
-        .child(div().flex_none().child(act))
+        .children(
+            provider.map(|provider| div().w(px(PROVIDER)).flex_none().min_w_0().child(provider)),
+        )
+        .child(h_flex().w(px(ACTIONS)).flex_none().justify_end().child(act))
 }
 
 impl Render for ProgramsPage {
@@ -369,6 +558,7 @@ impl Render for ProgramsPage {
                     head_cell(tr_key("程序")),
                     head_cell(tr_key("版本")),
                     head_cell(tr_key("登录")),
+                    self.plugins.as_ref().map(|_| head_cell(tr_key("提供方"))),
                     div().into_any_element(),
                 )
                 .border_t_0(),
@@ -398,11 +588,12 @@ impl Render for ProgramsPage {
                 );
             }
             Some(Ok(status)) => {
-                let mut rows: Vec<Div> = Vec::new();
+                let mut rows: Vec<AnyElement> = Vec::new();
                 for (index, state) in status.items.iter().enumerate() {
-                    rows.push(self.render_row(index, state, cx));
+                    rows.extend(self.render_row(index, state, cx));
                     for (sub, home) in state.homes.iter().enumerate() {
-                        rows.push(self.render_home(index * 100 + sub, state, home, cx));
+                        let home = self.render_home(index * 100 + sub, state, home, cx);
+                        rows.push(home.into_any_element());
                     }
                 }
                 table = table.children(rows);

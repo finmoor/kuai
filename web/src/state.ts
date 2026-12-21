@@ -781,8 +781,8 @@ export type Route =
 /** Git 页的几种主区：本地修改、所有提交、比较、文件历史、逐行追溯、找回提交、子仓库、工作树 */
 export type GitView = "changes" | "log" | "compare" | "file" | "blame" | "merge" | "recover" | "curate" | "subrepos" | "worktrees";
 
-export type ManageSection = "repos" | "presets" | "programs" | "conn" | "daemon" | "web";
-const MANAGE_SECTIONS: ManageSection[] = ["repos", "presets", "programs", "conn", "daemon", "web"];
+export type ManageSection = "repos" | "presets" | "programs" | "plugins" | "conn" | "daemon" | "web";
+const MANAGE_SECTIONS: ManageSection[] = ["repos", "presets", "programs", "plugins", "conn", "daemon", "web"];
 
 export type SshView = "hosts" | "new" | "edit" | "forwards" | "snippets" | "keys" | "term" | "files";
 

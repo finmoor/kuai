@@ -60,11 +60,16 @@ fn extra_homes(presets: &[fr_core::preset::Preset]) -> Extra {
     extra
 }
 
-/// 列出的几家（[`listed`]）的情况，带上 `presets` 用的别的配置目录各自的登录状态；`refresh` 时不用
-/// 存着的。
+/// 列出的几家（[`listed`]，加上插件带来的程序：只查版本）的情况，带上 `presets` 用的别的配置目录各自的
+/// 登录状态；`refresh` 时不用存着的。
 pub fn status(refresh: bool, presets: &[fr_core::preset::Preset]) -> Programs {
     let extra = extra_homes(presets);
+    let programs: Vec<Program> = listed().chain(crate::native::hosted_programs()).collect();
     let wanted = |kept: &Programs| {
+        // 存着的那份问的是不是这几家（插件带来的程序跟着插件变）
+        if !(kept.items.iter().map(|state| state.program)).eq(programs.iter().copied()) {
+            return false;
+        }
         // 存着的那份问的是不是这些目录（预设改了就不是了）
         let had: Vec<(Program, &str)> = (kept.items.iter())
             .flat_map(|state| {
@@ -91,7 +96,7 @@ pub fn status(refresh: bool, presets: &[fr_core::preset::Preset]) -> Programs {
         name_homes(&mut kept, &extra);
         return kept;
     }
-    let probes: Vec<_> = listed()
+    let probes: Vec<_> = (programs.iter().copied())
         .map(|program| {
             let dirs: Vec<std::path::PathBuf> = (extra.iter())
                 .filter(|(other, _, _)| *other == program)

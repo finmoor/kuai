@@ -54,6 +54,7 @@ pub const API: u32 = 1;
 /// - `pair`：添加手机（`pair.*`、`phone.*`，见 [`crate::pair`]）
 /// - `ssh_pair`：SSH 页的主机当手机的跳板机（`ssh.pair.*`、`ssh.phone.*`，[`crate::pair::SshJump`]）
 /// - `glance`：订阅主题 `glance`（[`crate::events::Topic::Glance`]，会话列表只在状态变了时推）
+/// - `plugins`：插件的安装、启用，各家程序由谁提供（`plugin.*`，见 [`crate::plugins`]）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -81,12 +82,16 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_WEB,
     CAP_PRESET_PROGRAM,
     CAP_SESSION_MENTIONS,
+    CAP_PLUGINS,
 ];
 
 /// 预设的程序和配置目录：主机上这家程序的配置目录和登录的账号（`preset.homes`）、命令是包装脚本时读出它
 /// 运行的程序和设的目录（`preset.inspect`），`programs.status` 带账号和别的配置目录的登录状态；终端带着
 /// 预设的配置目录启动（见 [`crate::preset::Preset::run`]）。见 [`CAPABILITIES`]。
 pub const CAP_PRESET_PROGRAM: &str = "preset_program";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_PLUGINS: &str = "plugins";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_PROXY: &str = "proxy";

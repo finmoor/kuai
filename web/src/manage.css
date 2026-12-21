@@ -399,6 +399,64 @@ button.wtag:hover { color: var(--fg); }
   .aitbl .pl { order: 3; flex-basis: 100%; }
 }
 
+/* AI 程序的「提供方」（主机有插件这项功能才有，同电脑版 programs_page.rs）：多一列，按钮那列定宽才对得齐；
+   有插件在做的那一行能点开，看四个组各由谁提供 */
+.aitbl .mut { color: var(--mute); }
+.aitbl.prov .pv { width: 140px; }
+.aitbl.prov .pp { width: 150px; flex: none; min-width: 0; display: flex; align-items: center; }
+.aitbl.prov .pp > .mut { overflow: hidden; text-overflow: ellipsis; }
+.aitbl.prov .pa { width: 130px; }
+.aitbl .pp-l { display: none; }
+.aitbl .ai-caret { width: 12px; flex: none; display: flex; }
+.aitbl .ai-caret svg { width: 12px; height: 12px; color: var(--mute); }
+.aitbl .trw.ai-exp { cursor: pointer; }
+.aitbl .trw.ai-exp:hover { background: var(--hover); }
+.aitbl.prov .trw.sub .pn { padding-left: 43px; }
+.aitbl .trw.ai-grp { min-height: 34px; background: color-mix(in srgb, var(--main) 50%, transparent); font-size: calc(12.5px * var(--k)); }
+.aitbl .trw.ai-grp .pn { display: block; padding-left: 43px; }
+.aitbl .trw.ai-grp .ai-gw { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.btn.pickb { max-width: 100%; height: 26px; padding: 0 8px; gap: 6px; border-radius: 6px; }
+.btn.pickb .tx { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.btn.pickb svg { width: 12px; height: 12px; flex: none; color: var(--mute); }
+@media (max-width: 760px) {
+  .aitbl.prov .pp { order: 4; width: auto; flex-basis: 100%; gap: 8px; }
+  .aitbl.prov .pp:empty { display: none; }
+  .aitbl .pp-l { display: inline; color: var(--mute); font-size: calc(12px * var(--k)); }
+  .aitbl.prov .pv, .aitbl.prov .pa { width: auto; }
+  .aitbl .trw.ai-grp .ai-gw { white-space: normal; }
+  .mprog > h2 .plg-sub { display: none; }
+  .aitbl .trw.ai-grp .pn { width: auto; flex: none; }
+  .aitbl .trw.ai-grp .pp { flex-basis: auto; }
+}
+
+/* 插件（同电脑版 plugins_page.rs）：名称（下面是来源）、程序、提供、状态、按钮 */
+.mside .nr .n.wait { min-width: 18px; padding: 0 6px; border-radius: 9px; background: var(--warn); color: var(--main); font-size: calc(11.5px * var(--k)); text-align: center; }
+.plgtbl .trw { padding-block: 6px; }
+.plgtbl .trw.h { min-height: 32px; }
+.plgtbl .plc-name { flex: 1; min-width: 160px; display: flex; flex-direction: column; overflow: hidden; }
+.plgtbl .plg-name { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.plgtbl .plg-name b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.plgtbl code { font: calc(12px * var(--k)) var(--mono); color: var(--mute); }
+.plgtbl .plg-src { overflow: hidden; text-overflow: ellipsis; }
+.plgtbl .plc-prog { width: 120px; flex: none; overflow: hidden; text-overflow: ellipsis; }
+.plgtbl .plc-grp, .plgtbl .plc-st { width: 170px; flex: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.plgtbl .plc-st { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; }
+.plgtbl .plc-act { width: 170px; flex: none; display: flex; gap: 6px; justify-content: flex-end; }
+.plg-chip { max-width: 100%; padding: 1px 7px; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; text-overflow: ellipsis; font-size: calc(11.5px * var(--k)); color: var(--mute); }
+.plg-chip.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+.plg-chip.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+.plg-chip.bad { color: var(--del); border-color: color-mix(in srgb, var(--del) 40%, transparent); }
+.plg-note { max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-size: calc(12px * var(--k)); color: var(--mute); }
+.plg-lead { color: var(--fg); }
+.plg-pts { margin: 0 0 10px; padding-left: 18px; font-size: calc(14px * var(--k)); line-height: 1.6; }
+.plg-kv { display: grid; grid-template-columns: 52px 1fr; gap: 3px 10px; font-size: calc(14px * var(--k)); color: var(--mute); }
+.plg-kv code { font: calc(12px * var(--k)) var(--mono); color: var(--fg); overflow-wrap: anywhere; align-self: center; }
+@media (max-width: 760px) {
+  .plgtbl .plc-name { flex-basis: 100%; }
+  .plgtbl .plc-prog, .plgtbl .plc-grp, .plgtbl .plc-st { width: auto; }
+  .plgtbl .plc-act { width: auto; flex: 1; }
+}
+
 /* 管理页的设置卡（常驻进程、网页共用，同电脑版 daemon.rs、web_page.rs 的 row）：圆角 8、侧栏底、14 号字；行左右 14、上下 10，
    控件隔 12，标题（中等字重）和说明（12 号次要色）隔 2；行下面还有几行的，整块隔 8 */
 .mset { border: 1px solid var(--line); border-radius: 8px; background: var(--side); font-size: calc(14px * var(--k)); }

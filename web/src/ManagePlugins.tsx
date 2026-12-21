@@ -1,0 +1,162 @@
+// 管理此主机 → 插件（同电脑版 fr-app/src/plugins_page.rs）：此主机上的插件，安装、启用（先确认）、停用、更新、卸载。
+import { useEffect, useState } from "preact/hooks";
+import { Back } from "./Head";
+import { Icon } from "./icons";
+import { t, tf } from "./i18n";
+import { loadPlugins, plugins, pluginsBusy, runPlugin, type Confirm, type PluginRow } from "./plugins";
+import { generation, link, narrow } from "./state";
+import { confirm, Dialog, input } from "./ui";
+
+/** 启用前的确认：它能做什么、怎么运行、从哪来。回车不算，要点「启用」。 */
+function EnableDialog(props: { name: string; ask: Confirm; onClose: () => void }) {
+  const { ask } = props;
+  return (
+    <Dialog title={ask.title} onClose={props.onClose} width={520}>
+      <p class="dbody plg-lead">{ask.lead}</p>
+      <ul class="plg-pts">
+        {ask.points.map((point) => (
+          <li key={point}>{point}</li>
+        ))}
+      </ul>
+      <div class="plg-kv">
+        {ask.run && (
+          <>
+            <span>{t("运行")}</span>
+            <code>{ask.run}</code>
+          </>
+        )}
+        {ask.source && (
+          <>
+            <span>{t("来源")}</span>
+            <code>{ask.source}</code>
+          </>
+        )}
+      </div>
+      <div class="dbtns">
+        <button class="btn" onClick={props.onClose}>
+          {t("取消")}
+        </button>
+        <button
+          class="btn pri"
+          onClick={() => {
+            props.onClose();
+            void runPlugin("plugin.enable", { name: props.name, digest: ask.digest });
+          }}
+        >
+          {t("启用")}
+        </button>
+      </div>
+    </Dialog>
+  );
+}
+
+async function add(): Promise<void> {
+  const source = await input({
+    title: t("安装插件"),
+    placeholder: t("此主机上的目录，或 git 地址"),
+    note: t("安装后为「未确认」，启用前不会运行。"),
+    value: "",
+    action: t("安装"),
+    required: true,
+    width: 520,
+  });
+  if (source) await runPlugin("plugin.add", { source });
+}
+
+async function remove(name: string): Promise<void> {
+  const ok = await confirm({
+    title: tf("卸载插件「{name}」？", { name }),
+    body: t("它修改过的程序配置和它保存的数据不会删除。"),
+    action: t("卸载"),
+    danger: true,
+  });
+  if (ok) await runPlugin("plugin.remove", { name });
+}
+
+export function PluginsSection() {
+  const live = link.value.phase === "live";
+  // 回到这一页、重连上：再读一遍（命令行可能装过、改过，文件可能变了）
+  useEffect(() => {
+    loadPlugins();
+  }, [live, generation.value]);
+  const [asking, setAsking] = useState<PluginRow | null>(null);
+  const now = plugins.value;
+  const busy = pluginsBusy.value;
+  return (
+    <div class="pg mpg mprog">
+      <h2>
+        {narrow.value && <Back to="/manage" />}
+        {t("插件|列表")}
+        <small class="ai-node plg-sub">{t("插件为 AI 程序提供对话功能。另装的插件需确认后才会运行。")}</small>
+        <span class="sp" />
+        <button class="btn sm" disabled={!live || busy} onClick={() => void add()}>
+          <Icon name="plus" />
+          {t("安装插件…")}
+        </button>
+      </h2>
+      <div class="tbl2 aitbl plgtbl">
+        <div class="trw h">
+          <span class="plc-name">{t("名称")}</span>
+          <span class="plc-prog">{t("程序")}</span>
+          <span class="plc-grp">{t("提供")}</span>
+          <span class="plc-st">{t("状态")}</span>
+          <span class="plc-act" />
+        </div>
+        {!now && <div class="ai-msg">{live ? t("正在读取…") : t("主机未连接")}</div>}
+        {now?.error && <div class="ai-msg">{now.error}</div>}
+        {now?.view?.rows.map((row) => (
+          <div key={row.name} class="trw">
+            <span class="plc-name">
+              <span class="plg-name">
+                <b title={row.name}>{row.name}</b>
+                <code>{row.version}</code>
+              </span>
+              {row.source && (
+                <code class="plg-src" title={row.source}>
+                  {row.source}
+                </code>
+              )}
+            </span>
+            <span class="plc-prog" title={row.program}>
+              {row.program}
+            </span>
+            <span class="plc-grp" title={row.groups}>
+              {row.groups}
+            </span>
+            <span class="plc-st">
+              <span class={`plg-chip ${row.tone}`}>{row.state}</span>
+              {row.note && (
+                <small class="plg-note" title={row.note}>
+                  {row.note}
+                </small>
+              )}
+            </span>
+            <span class="plc-act">
+              {row.enable && (
+                <button class={`btn sm ${row.enable.primary ? "pri" : ""}`} disabled={busy} onClick={() => setAsking(row)}>
+                  {row.enable.label}
+                </button>
+              )}
+              {row.disable && (
+                <button class="btn sm" disabled={busy} onClick={() => void runPlugin("plugin.disable", { name: row.name })}>
+                  {t("停用")}
+                </button>
+              )}
+              {!row.builtin && (
+                <>
+                  <button class="btn sm ghost" disabled={busy} onClick={() => void runPlugin("plugin.update", { name: row.name })}>
+                    {t("更新")}
+                  </button>
+                  <button class="btn sm ghost" disabled={busy} onClick={() => void remove(row.name)}>
+                    {t("卸载")}
+                  </button>
+                </>
+              )}
+            </span>
+          </div>
+        ))}
+      </div>
+      {asking?.enable && <EnableDialog name={asking.name} ask={asking.enable.confirm} onClose={() => setAsking(null)} />}
+    </div>
+  );
+}

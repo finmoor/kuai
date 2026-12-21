@@ -148,6 +148,15 @@ pub fn hosted_item() -> Option<crate::events::Item> {
     })
 }
 
+/// 能用的插件带来的程序（程序表里没有的）：「AI 程序」里也列。
+pub fn hosted_programs() -> Vec<fr_core::program::Program> {
+    let hosted = HOSTED.lock().unwrap_or_else(|e| e.into_inner());
+    (hosted.iter())
+        .flat_map(|hosted| hosted.extra.iter())
+        .filter_map(|def| fr_core::program::Program::by_id(&def.id))
+        .collect()
+}
+
 /// 插件自己带的程序的编号：`<插件名>/<程序名>`，整个是一个词。
 fn program_id(plugin: &str, program: &str) -> String {
     format!("{plugin}/{program}")
@@ -425,6 +434,12 @@ impl Plugins {
                 dir: crate::dirs::shown(&found.dir.to_string_lossy()),
                 digest: found.digest.clone(),
                 program: manifest.map_or(String::new(), program),
+                program_name: manifest
+                    .and_then(|one| {
+                        let def = one.program.as_ref()?;
+                        (program(one) == program_id(&one.name, &def.id)).then(|| def.name.clone())
+                    })
+                    .unwrap_or_default(),
                 groups: manifest.map_or(Vec::new(), groups),
                 run: manifest.map_or(Vec::new(), |one| one.run.clone()),
                 needs: manifest.map_or(String::new(), |one| one.needs.clone()),
@@ -1121,7 +1136,7 @@ run = ["node", "main.js"]
 
 [program]
 id = "pi"
-name = "pi"
+name = "Pi"
 bins = ["pi"]
 wait = 4
 
@@ -1144,11 +1159,17 @@ features = [{ id = "launch" }, { id = "records" }]
         let one = listed.plugins.iter().find(|one| one.name == "pi-agent");
         let one = one.unwrap();
         assert_eq!(one.program, "pi-agent/pi");
+        // 没启用时各端的程序表里还没有它：名字随列表带上
+        assert_eq!(one.program_name, "Pi");
+        assert!(
+            listed.plugins[0].program_name.is_empty(),
+            "做表里的程序的不带"
+        );
         plugins.enable("pi-agent", &one.digest).unwrap();
         let hosted = plugins.hosted();
         assert_eq!(hosted.extra.len(), 1);
         let pi = &hosted.extra[0];
-        assert_eq!((pi.id.as_str(), pi.name.as_str()), ("pi-agent/pi", "pi"));
+        assert_eq!((pi.id.as_str(), pi.name.as_str()), ("pi-agent/pi", "Pi"));
         assert_eq!(
             (pi.bins.as_slice(), pi.wait),
             (&["pi".to_string()][..], Some(4))

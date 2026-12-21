@@ -390,4 +390,25 @@
     <string name="no_match_files">No matching files</string>
     <string name="show_ignored">Show ignored files</string>
     <plurals name="items_count"><item quantity="one">%d item</item><item quantity="other">%d items</item></plurals>
+    <string name="this_host">This host</string>
+    <string name="ai_programs">AI programs</string>
+    <string name="plugins">Plugins</string>
+    <string name="plugins_sub">Plugins provide the chat view for AI programs. A plugin you install runs only after you confirm it.</string>
+    <string name="provider">Provider</string>
+    <string name="provider_of">Provider for %1$s</string>
+    <string name="sign_in_state">Sign-in</string>
+    <string name="signed_in">Signed in</string>
+    <string name="not_signed_in">Not signed in</string>
+    <string name="not_installed">Not installed</string>
+    <string name="checking">Checking…</string>
+    <string name="reading">Loading…</string>
+    <string name="enable">Enable</string>
+    <string name="disable">Disable</string>
+    <string name="uninstall">Uninstall</string>
+    <string name="plugin_install">Install plugin…</string>
+    <string name="plugin_install_title">Install plugin</string>
+    <string name="plugin_source_hint">A directory on this host, or a git URL</string>
+    <string name="plugin_install_note">It is installed as “Not confirmed” and does not run until you enable it.</string>
+    <string name="plugin_remove_title">Uninstall plugin “%1$s”?</string>
+    <string name="plugin_remove_body">Program configuration it changed and data it saved are not removed.</string>
 </resources>
