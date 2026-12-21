@@ -261,8 +261,9 @@ internal fun Field(label: String, value: String, mono: Boolean = false, note: St
     }
 }
 
-/** 主机页：状态、地址、账户、连接方式。电脑另有主机密钥和「移除主机…」；经它连接的主机由电脑核对主机密钥，
- * 在电脑版中管理。`hub` 是电脑，`others` 是经它连接的主机有几台。 */
+/** 主机页：状态、地址、账户、连接方式；连着时下面是「AI 程序」「插件」两行（主机有这两项功能才有，各进一页，
+ * 见 Plugins.kt）。电脑另有主机密钥和「移除主机…」；经它连接的主机由电脑核对主机密钥，在电脑版中管理。
+ * `hub` 是电脑，`others` 是经它连接的主机有几台。 */
 @Composable
 fun HostScreen(
     core: Core,
@@ -279,7 +280,21 @@ fun HostScreen(
     var detail by remember { mutableStateOf<HostDetail?>(null) }
     var removing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // 「AI 程序」「插件」：主机有哪几项、等着确认的插件有几个、开着哪一页
+    var extras by remember { mutableStateOf<List<String>>(emptyList()) }
+    var waiting by remember { mutableStateOf(0u) }
+    var sub by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(host.id, host.status) { detail = call { core.hostDetail(host.id) }.getOrNull() }
+    // 从那两页回来再读一遍（可能刚确认过）
+    LaunchedEffect(host.id, host.status, sub) {
+        if (sub != null) return@LaunchedEffect
+        extras = call { core.hostExtras(host.id) }.getOrDefault(emptyList())
+        waiting = if ("plugins" in extras) call { core.plugins(host.id).waiting }.getOrDefault(0u) else 0u
+    }
+    when (sub) {
+        "programs" -> return ProgramsScreen(core, host.id) { sub = null }
+        "plugins" -> return PluginsScreen(core, host.id) { sub = null }
+    }
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         TopBar(host.name, onBack)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide()) {
@@ -340,6 +355,17 @@ fun HostScreen(
                     if (d.user.isNotEmpty()) Field(stringResource(R.string.user_name), d.user, mono = true)
                     Field(stringResource(R.string.route), route ?: "")
                     if (d.hub) Field(stringResource(R.string.host_key), d.hostKey, mono = true)
+                }
+                if (extras.isNotEmpty()) {
+                    SectionLabel(stringResource(R.string.this_host))
+                    Group {
+                        if ("programs" in extras) ValueRow(stringResource(R.string.ai_programs), "") { sub = "programs" }
+                        if (extras.size > 1) RowLine()
+                        if ("plugins" in extras) {
+                            // 等着确认的插件有几个（未确认、文件变了）
+                            ValueRow(stringResource(R.string.plugins), if (waiting > 0u) waiting.toString() else "", valueColor = p.waitText) { sub = "plugins" }
+                        }
+                    }
                 }
                 if (d.hub) {
                     Spacer(Modifier.height(12.dp))

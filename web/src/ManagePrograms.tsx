@@ -1,14 +1,15 @@
 // 管理此主机 → AI 程序（同电脑版 fr-app/src/programs_page.rs）：各家装了哪个版本、能不能更新、登录了没有；
-// 安装、更新、登录在临时目录开终端运行。
+// 安装、更新、登录在临时目录开终端运行。主机有插件这项功能时多一列「提供方」，点开一行看四个组各由谁提供。
 import { signal } from "@preact/signals";
 import { Fragment } from "preact";
-import { useEffect } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { programs_view } from "./core/fr_web";
 import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t } from "./i18n";
 import { PresetIcon, type IconView } from "./ManagePresets";
-import { call, core, generation, go, handshake, link, listed, listedKeys, narrow, open, see, termSize, type Call } from "./state";
+import { loadPlugins, Pick, plugins } from "./plugins";
+import { call, can, core, generation, go, handshake, link, listed, listedKeys, narrow, open, see, termSize, type Call } from "./state";
 import { fail, reason } from "./ui";
 
 interface LoginView {
@@ -129,9 +130,14 @@ export function ProgramsSection() {
   useEffect(() => {
     load(seen);
     seen = true;
+    loadPlugins();
   }, [live, generation.value]);
   const { status, loading } = shown.value;
   const view = status?.view;
+  // 「提供方」：主机有插件这项功能才有这一列
+  const prov = can("plugins");
+  const providers = plugins.value?.view?.providers ?? [];
+  const [open, setOpen] = useState<string[]>([]);
   return (
     <div class="pg mpg mprog">
       <h2>
@@ -143,19 +149,26 @@ export function ProgramsSection() {
           <Icon name="refresh" />
         </button>
       </h2>
-      <div class="tbl2 aitbl">
+      <div class={`tbl2 aitbl ${prov ? "prov" : ""}`}>
         <div class="trw h">
           <span class="pn">{t("程序")}</span>
           <span class="pv">{t("版本")}</span>
           <span class="pl">{t("登录")}</span>
+          {prov && <span class="pp">{t("提供方")}</span>}
           <span class="pa" />
         </div>
         {!status && <div class="ai-msg">{t("正在检查…")}</div>}
         {status?.error && <div class="ai-msg">{status.error}</div>}
-        {view?.rows.map((row) => (
+        {view?.rows.map((row) => {
+          const provider = providers.find((one) => one.program === row.id);
+          const expands = prov && (provider?.groups.length ?? 0) > 0;
+          const isOpen = expands && open.includes(row.id);
+          const toggle = () => setOpen(isOpen ? open.filter((one) => one !== row.id) : [...open, row.id]);
+          return (
           <Fragment key={row.id}>
-            <div class="trw">
+            <div class={`trw ${expands ? "ai-exp" : ""}`} onClick={expands ? toggle : undefined}>
               <span class="pn">
+                {prov && <span class="ai-caret">{expands && <Icon name={isOpen ? "down" : "right"} />}</span>}
                 <PresetIcon icon={row.icon} />
                 <span class="tx">{row.name}</span>
               </span>
@@ -175,12 +188,39 @@ export function ProgramsSection() {
               <span class="pl">
                 <Login login={row.login} />
               </span>
-              <span class="pa">
+              {prov && (
+                <span class="pp">
+                  <span class="pp-l">{t("提供方")}</span>
+                  {provider?.choice ? (
+                    <Pick program={row.id} group="" choice={provider.choice} />
+                  ) : (
+                    <span class="mut">{provider ? provider.text : t("仅终端")}</span>
+                  )}
+                </span>
+              )}
+              <span class="pa" onClick={(event) => event.stopPropagation()}>
                 <Button program={row.id} action={row.install} text={t("安装")} icon="dl" />
                 <Button program={row.id} action={row.update} text={t("更新")} icon="dl" pri />
                 <Button program={row.id} action={row.sign_in} text={t("登录…")} />
               </span>
             </div>
+            {isOpen &&
+              provider?.groups.map((group) => (
+                <div key={`${row.id}:${group.group}`} class="trw ai-grp">
+                  <span class="pn">{group.label}</span>
+                  <span class="ai-gw" title={group.by ? undefined : group.missing}>
+                    {group.by ? (
+                      <>
+                        {group.by} <span class="mut">· {group.why}</span>
+                      </>
+                    ) : (
+                      <span class="warn">{group.missing}</span>
+                    )}
+                  </span>
+                  <span class="pp">{group.choice && <Pick program={row.id} group={group.group} choice={group.choice} />}</span>
+                  <span class="pa" />
+                </div>
+              ))}
             {row.homes.map((home) => (
               <div key={`${row.id}:${home.dir}`} class="trw sub">
                 <span class="pn" title={home.dir}>
@@ -190,13 +230,15 @@ export function ProgramsSection() {
                   {home.presets}
                 </span>
                 <span class="pl">{home.exists ? <Login login={home.login} /> : <span class="mut">{t("目录不存在")}</span>}</span>
+                {prov && <span class="pp" />}
                 <span class="pa">
                   <Button program={row.id} action={home.sign_in} text={t("登录…")} />
                 </span>
               </div>
             ))}
           </Fragment>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

@@ -145,6 +145,13 @@ pub fn programs_view(status: &str, windows: bool) -> Result<String, JsError> {
     Ok(json(&ai::programs_view(&status, windows)))
 }
 
+/// 插件页、AI 程序页的提供方：`plugin.list`（和各个改动）回的（JSON）算成 [`fr_core::plugins::View`]。
+#[wasm_bindgen]
+pub fn plugins_view(list: &str) -> Result<String, JsError> {
+    let list: fr_core::plugins::Plugins = serde_json::from_str(list).map_err(bad)?;
+    Ok(json(&list.view()))
+}
+
 /// 网页访问页：`web.get` 问来的（JSON）算成 [`web_access::WebView`]。`offsets`：各浏览器到期那一刻浏览器
 /// 所在时区比 UTC 快几分钟（JSON `[[到期的 Unix 秒, 分钟], …]`，夏令时前后不同）。
 #[wasm_bindgen]

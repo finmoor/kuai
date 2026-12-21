@@ -54,6 +54,9 @@ pub struct Plugin {
     /// 做哪家程序（程序表里的编号）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub program: String,
+    /// 做的是它自己带来的程序（清单的 `[program]`）时：程序叫什么。没启用时各端的程序表里还没有它
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub program_name: String,
     /// 做哪几个组（`session`、`screen`、`quota`、`links`）
     #[serde(default)]
     pub groups: Vec<String>,
@@ -163,25 +166,34 @@ pub struct Pick {
     pub plugin: String,
 }
 
-/// 启用前给人看的：这个插件启用以后能做什么。
+/// 启用以后这个插件能做什么（确认时列给人看的几条）。
+fn confirm_points(program: &str) -> Vec<String> {
+    vec![
+        crate::tf!(
+            "可读取 {program} 的登录信息和您的文件，可访问网络。",
+            program = program
+        ),
+        tr("可向会话输入内容，包括批准命令。").to_string(),
+        tr("自动选择和定时任务可能在无人值守时使用它。").to_string(),
+        crate::tf!(
+            "可修改 {program} 的配置，停用后改动可能保留。",
+            program = program
+        ),
+        tr("文件更改后需重新确认；它依赖的解释器和外部程序不在检查范围内。").to_string(),
+    ]
+}
+
+/// 启用前给人看的（命令行）：这个插件启用以后能做什么。
 pub fn confirm_lines(plugin: &Plugin, program: &str) -> Vec<String> {
-    let mut lines = vec![
-        crate::tf!(
-            "启用后，插件「{name}」的代码以您的身份在此主机上运行：",
-            name = plugin.name.as_str()
-        ),
-        crate::tf!(
-            "· 可读取 {program} 的登录信息和您的文件，可访问网络。",
-            program = program
-        ),
-        tr("· 可向会话输入内容，包括批准命令。").to_string(),
-        tr("· 自动选择和定时任务可能在无人值守时使用它。").to_string(),
-        crate::tf!(
-            "· 可修改 {program} 的配置，停用后改动可能保留。",
-            program = program
-        ),
-        tr("· 文件更改后需重新确认；它依赖的解释器和外部程序不在检查范围内。").to_string(),
-    ];
+    let mut lines = vec![crate::tf!(
+        "启用后，插件「{name}」的代码以您的身份在此主机上运行：",
+        name = plugin.name.as_str()
+    )];
+    lines.extend(
+        confirm_points(program)
+            .into_iter()
+            .map(|point| format!("· {point}")),
+    );
     if !plugin.run.is_empty() {
         lines.push(crate::tf!(
             "运行：{run}",
@@ -195,4 +207,432 @@ pub fn confirm_lines(plugin: &Plugin, program: &str) -> Vec<String> {
         ));
     }
     lines
+}
+
+// ---------- 界面上的样子：「管理此主机」的「插件」页、「AI 程序」页的提供方，各端照着画 ----------
+
+/// 「插件」页、「AI 程序」页的提供方（[`Plugins::view`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct View {
+    pub rows: Vec<PluginRow>,
+    /// 等着确认的有几个（未确认、文件变了）：左栏「插件」后面的数
+    pub waiting: usize,
+    /// 有插件在做的各家程序由谁提供；不在里面的程序只能在终端里用
+    pub providers: Vec<Provider>,
+}
+
+/// 「插件」页的一行。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct PluginRow {
+    pub name: String,
+    pub version: String,
+    /// 另装的：从哪装的
+    pub source: String,
+    /// 做哪家程序（名字）
+    pub program: String,
+    /// 做哪几个组（「、」连着）
+    pub groups: String,
+    /// 「内置」，另装的是状态
+    pub state: String,
+    /// 状态的颜色：`ok`、`warn`、`bad`；空的不上色
+    pub tone: &'static str,
+    /// 不能用的原因
+    pub note: String,
+    pub builtin: bool,
+    /// 「启用」「重新确认」：点了先确认
+    pub enable: Option<Enable>,
+    /// 能「停用」
+    pub disable: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Enable {
+    /// 按钮上的字
+    pub label: String,
+    /// 等着确认的（未确认、文件变了）：主按钮
+    pub primary: bool,
+    pub confirm: Confirm,
+}
+
+/// 启用前的确认框。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Confirm {
+    pub title: String,
+    pub lead: String,
+    pub points: Vec<String>,
+    /// 怎么运行；清单里没写是空的
+    pub run: String,
+    pub source: String,
+    /// 确认的是哪一份（[`Named::digest`]）
+    pub digest: String,
+}
+
+/// 一家程序由谁提供。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Provider {
+    /// 程序表里的编号
+    pub program: String,
+    /// 「内置」或插件的名字；有下拉时照下拉
+    pub text: String,
+    /// 整家的下拉：有第二个候选、或指定的那个不能用了才有
+    pub choice: Option<Choice>,
+    pub groups: Vec<GroupRow>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Choice {
+    /// 选着的那一项的 [`Opt::value`]
+    pub picked: String,
+    /// 头一项是「自动」（组上是「跟随整家」），值是空的
+    pub options: Vec<Opt>,
+}
+
+impl Choice {
+    /// 选着的那一项的名字。
+    pub fn label(&self) -> &str {
+        (self.options.iter())
+            .find(|option| option.value == self.picked)
+            .map_or("", |option| option.label.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Opt {
+    pub value: String,
+    pub label: String,
+}
+
+/// 点开一家程序看到的一个组。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct GroupRow {
+    pub group: String,
+    pub label: String,
+    /// 由谁做（「内置」或插件的名字）；没人做是空的
+    pub by: String,
+    /// 怎么定的：「自动」「跟随整家」「单独指定」
+    pub why: String,
+    /// 没人做的原因
+    pub missing: String,
+    /// 这一组的下拉：有第二个候选、或单独指定了才有
+    pub choice: Option<Choice>,
+}
+
+impl Plugins {
+    fn named(&self, name: &str) -> Option<&Plugin> {
+        self.plugins.iter().find(|plugin| plugin.name == name)
+    }
+
+    /// 插件在界面上叫什么：随 Kuai 提供的写「内置」。
+    fn shown(&self, name: &str) -> String {
+        match self.named(name).is_some_and(|plugin| plugin.builtin) {
+            true => tr("内置").to_string(),
+            false => name.to_string(),
+        }
+    }
+
+    fn option(&self, name: &str) -> Opt {
+        Opt {
+            value: name.to_string(),
+            label: self.shown(name),
+        }
+    }
+
+    /// 下拉：`first` 是头一项的名字，`picked` 不在候选里（不能用了）也列上。
+    fn choice(&self, first: &str, candidates: &[String], picked: &str) -> Choice {
+        let mut options = vec![Opt {
+            value: String::new(),
+            label: first.to_string(),
+        }];
+        options.extend(candidates.iter().map(|name| self.option(name)));
+        if !picked.is_empty() && !candidates.iter().any(|name| name == picked) {
+            options.push(self.option(picked));
+        }
+        Choice {
+            picked: picked.to_string(),
+            options,
+        }
+    }
+
+    pub fn view(&self) -> View {
+        let rows: Vec<PluginRow> = self.plugins.iter().map(plugin_row).collect();
+        View {
+            waiting: (self.plugins.iter())
+                .filter(|plugin| matches!(plugin.state, State::Unconfirmed | State::Changed))
+                .count(),
+            rows,
+            providers: (self.programs.iter())
+                .map(|program| self.provider(program))
+                .collect(),
+        }
+    }
+
+    fn provider(&self, program: &ProgramImpl) -> Provider {
+        // 能做这家的（能用的），内置的在前
+        let candidates: Vec<String> = (self.plugins.iter())
+            .filter(|plugin| plugin.state == State::Enabled && plugin.program == program.program)
+            .map(|plugin| plugin.name.clone())
+            .collect();
+        let choice = (candidates.len() > 1 || !program.pick.is_empty())
+            .then(|| self.choice(tr("自动"), &candidates, &program.pick));
+        Provider {
+            program: program.program.clone(),
+            text: match candidates.as_slice() {
+                [only] => self.shown(only),
+                _ => String::new(),
+            },
+            choice,
+            groups: (program.groups.iter())
+                .map(|group| self.group_row(program, group))
+                .collect(),
+        }
+    }
+
+    fn group_row(&self, program: &ProgramImpl, group: &GroupImpl) -> GroupRow {
+        // 整家指定的那个做不做这一组：不做的这一组照自动
+        let whole = (self.named(&program.pick))
+            .filter(|plugin| plugin.groups.contains(&group.group))
+            .map_or("", |plugin| plugin.name.as_str());
+        let pinned = match group.pick.is_empty() {
+            true => whole,
+            false => group.pick.as_str(),
+        };
+        let why = match (group.pick.is_empty(), whole.is_empty()) {
+            (false, _) => tr("单独指定"),
+            (true, false) => tr("跟随整家"),
+            (true, true) => tr("自动"),
+        };
+        let missing = match group.by.is_empty() {
+            false => String::new(),
+            true => match self.named(pinned) {
+                Some(plugin) if plugin.state != State::Enabled => crate::tf!(
+                    "无人提供：「{name}」{state}",
+                    name = plugin.name.as_str(),
+                    state = plugin.state.label()
+                ),
+                _ => tr("无人提供：当前版本不支持").to_string(),
+            },
+        };
+        GroupRow {
+            group: group.group.clone(),
+            label: group_label(&group.group),
+            by: match group.by.is_empty() {
+                true => String::new(),
+                false => self.shown(&group.by),
+            },
+            why: why.to_string(),
+            missing,
+            choice: (group.candidates.len() > 1 || !group.pick.is_empty())
+                .then(|| self.choice(tr("跟随整家"), &group.candidates, &group.pick)),
+        }
+    }
+}
+
+/// 程序的名字：程序表里的（插件带来的、主机报过的也在里面）；不认得的写编号里的程序名。
+pub fn program_name(id: &str) -> String {
+    match crate::program::Program::by_id(id) {
+        Some(program) => program.name.to_string(),
+        None => id.rsplit('/').next().unwrap_or(id).to_string(),
+    }
+}
+
+fn plugin_row(plugin: &Plugin) -> PluginRow {
+    let program = match plugin.program_name.is_empty() {
+        true => program_name(&plugin.program),
+        false => plugin.program_name.clone(),
+    };
+    let enable = |label: &str, primary: bool| Enable {
+        label: label.to_string(),
+        primary,
+        confirm: Confirm {
+            title: crate::tf!("启用插件「{name}」？", name = plugin.name.as_str()),
+            lead: tr("启用后，它的代码以您的身份在此主机上运行：").to_string(),
+            points: confirm_points(&program),
+            run: plugin.run.join(" "),
+            source: plugin.source.clone(),
+            digest: plugin.digest.clone(),
+        },
+    };
+    let groups: Vec<String> = plugin.groups.iter().map(|id| group_label(id)).collect();
+    PluginRow {
+        name: plugin.name.clone(),
+        version: plugin.version.clone(),
+        source: plugin.source.clone(),
+        groups: groups.join(tr("、")),
+        state: match plugin.builtin {
+            true => tr("内置").to_string(),
+            false => plugin.state.label().to_string(),
+        },
+        tone: match plugin.state {
+            _ if plugin.builtin => "",
+            State::Enabled => "ok",
+            State::Disabled => "",
+            State::Unconfirmed | State::Changed => "warn",
+            State::Broken => "bad",
+        },
+        note: plugin.note.clone(),
+        builtin: plugin.builtin,
+        enable: match plugin.state {
+            _ if plugin.builtin => None,
+            State::Unconfirmed => Some(enable(tr("启用"), true)),
+            State::Changed => Some(enable(tr("重新确认"), true)),
+            State::Disabled => Some(enable(tr("启用"), false)),
+            State::Enabled | State::Broken => None,
+        },
+        disable: !plugin.builtin && plugin.state == State::Enabled,
+        program,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plugin(name: &str, program: &str, groups: &[&str], state: State) -> Plugin {
+        Plugin {
+            name: name.into(),
+            program: program.into(),
+            groups: groups.iter().map(|group| group.to_string()).collect(),
+            state,
+            ..Plugin::default()
+        }
+    }
+
+    fn group(id: &str, by: &str, pick: &str, candidates: &[&str]) -> GroupImpl {
+        GroupImpl {
+            group: id.into(),
+            by: by.into(),
+            pick: pick.into(),
+            candidates: candidates.iter().map(|name| name.to_string()).collect(),
+        }
+    }
+
+    fn official() -> Plugin {
+        Plugin {
+            builtin: true,
+            ..plugin(
+                "claude-official",
+                "claude",
+                &["session", "screen"],
+                State::Enabled,
+            )
+        }
+    }
+
+    #[test]
+    fn 只有内置的_不出下拉_写内置() {
+        let list = Plugins {
+            plugins: vec![official()],
+            programs: vec![ProgramImpl {
+                program: "claude".into(),
+                pick: String::new(),
+                groups: vec![
+                    group("session", "claude-official", "", &["claude-official"]),
+                    group("screen", "claude-official", "", &["claude-official"]),
+                ],
+            }],
+        };
+        let view = list.view();
+        assert_eq!(view.waiting, 0);
+        let row = &view.rows[0];
+        assert_eq!(
+            (row.state.as_str(), row.tone, row.program.as_str()),
+            ("内置", "", "Claude Code")
+        );
+        assert!(row.enable.is_none() && !row.disable);
+        let provider = &view.providers[0];
+        assert_eq!(provider.text, "内置");
+        assert!(provider.choice.is_none());
+        let screen = &provider.groups[1];
+        assert_eq!(
+            (
+                screen.label.as_str(),
+                screen.by.as_str(),
+                screen.why.as_str()
+            ),
+            ("画面和操作", "内置", "自动")
+        );
+        assert!(screen.choice.is_none() && screen.missing.is_empty());
+    }
+
+    #[test]
+    fn 有第二个候选才出下拉_单独指定的写明() {
+        let list = Plugins {
+            plugins: vec![
+                official(),
+                plugin("fix", "claude", &["screen", "links"], State::Enabled),
+                plugin("fresh", "claude", &["session"], State::Unconfirmed),
+            ],
+            programs: vec![ProgramImpl {
+                program: "claude".into(),
+                pick: String::new(),
+                groups: vec![
+                    group("session", "claude-official", "", &["claude-official"]),
+                    group("screen", "fix", "fix", &["claude-official", "fix"]),
+                    group("links", "fix", "", &["fix"]),
+                ],
+            }],
+        };
+        let view = list.view();
+        assert_eq!(view.waiting, 1);
+        let fresh = &view.rows[2];
+        let enable = fresh.enable.as_ref().expect("未确认的给「启用」");
+        assert!(enable.primary && enable.label == "启用" && fresh.tone == "warn");
+        assert_eq!(enable.confirm.points.len(), 5);
+        assert!(view.rows[1].disable && view.rows[1].enable.is_none());
+        let provider = &view.providers[0];
+        let whole = provider.choice.as_ref().expect("两个能用的：出下拉");
+        let labels: Vec<&str> = (whole.options.iter())
+            .map(|option| option.label.as_str())
+            .collect();
+        assert_eq!(labels, ["自动", "内置", "fix"]);
+        assert_eq!(whole.label(), "自动");
+        let [session, screen, links] = provider.groups.as_slice() else {
+            panic!()
+        };
+        assert!(session.choice.is_none());
+        assert_eq!(
+            (screen.by.as_str(), screen.why.as_str()),
+            ("fix", "单独指定")
+        );
+        assert_eq!(screen.choice.as_ref().map(Choice::label), Some("fix"));
+        assert_eq!((links.by.as_str(), links.why.as_str()), ("fix", "自动"));
+    }
+
+    #[test]
+    fn 指定的那个文件变了_这一组没人做_写明原因() {
+        let list = Plugins {
+            plugins: vec![
+                official(),
+                plugin("fix", "claude", &["screen"], State::Changed),
+            ],
+            programs: vec![ProgramImpl {
+                program: "claude".into(),
+                pick: "fix".into(),
+                groups: vec![
+                    group("session", "claude-official", "", &["claude-official"]),
+                    group("screen", "", "", &["claude-official"]),
+                ],
+            }],
+        };
+        let view = list.view();
+        assert_eq!(view.waiting, 1);
+        assert_eq!(
+            view.rows[1].enable.as_ref().map(|one| one.label.as_str()),
+            Some("重新确认")
+        );
+        let provider = &view.providers[0];
+        // 指定的不能用了：下拉里还列着它
+        let whole = provider.choice.as_ref().expect("指定了：出下拉");
+        assert_eq!(whole.label(), "fix");
+        let [session, screen] = provider.groups.as_slice() else {
+            panic!()
+        };
+        // 它不做的组照自动
+        assert_eq!(
+            (session.by.as_str(), session.why.as_str()),
+            ("内置", "自动")
+        );
+        assert_eq!(screen.by, "");
+        assert_eq!(screen.missing, "无人提供：「fix」文件已更改，需重新确认");
+    }
 }

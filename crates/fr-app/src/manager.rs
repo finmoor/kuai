@@ -89,6 +89,8 @@ pub struct ManagerView {
     worktrees: Option<(Entity<crate::worktree_page::WorktreePage>, Subscription)>,
     /// 「AI 程序」那一页（哪台主机的）
     programs: Option<(Entity<crate::programs_page::ProgramsPage>, Subscription)>,
+    /// 「插件」那一页（哪台主机的）：「AI 程序」的提供方、左栏的数也读它
+    plugins: Option<(Entity<crate::plugins_page::PluginsPage>, Subscription)>,
     /// 「网页」那一页（哪台主机的）
     web: Option<Entity<crate::web_page::WebPage>>,
     _subscriptions: Vec<Subscription>,
@@ -112,6 +114,8 @@ pub enum Section {
     Presets,
     /// 主机上的 AI 程序（见 `programs_page.rs`）
     Programs,
+    /// 主机上的插件（见 `plugins_page.rs`）
+    Plugins,
     /// 常驻进程内置的网页访问（见 `web_page.rs`）
     Web,
     Conn,
@@ -211,6 +215,7 @@ impl ManagerView {
             discovered: std::collections::HashMap::new(),
             worktrees: None,
             programs: None,
+            plugins: None,
             web: None,
             _subscriptions: subscriptions,
         }
@@ -727,6 +732,30 @@ impl ManagerView {
         }
     }
 
+    /// 「插件」那一页：主机认得 `plugins` 才有，换了主机重新建。
+    fn plugins_page(
+        &mut self,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::plugins_page::PluginsPage>> {
+        use crate::plugins_page::PluginsPage;
+        let can = (self.app.read(cx).live_conn(key))
+            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_PLUGINS));
+        let kept = (self.plugins.as_ref())
+            .filter(|(page, _)| page.read(cx).key() == key)
+            .map(|(page, _)| page.clone());
+        // 断开以后页面留着（上面写着没连接），左栏那一项不显示
+        if !can || kept.is_some() {
+            return kept;
+        }
+        let app = self.app.clone();
+        let page = cx.new(|cx| PluginsPage::new(app, key, cx));
+        // 左栏的数跟着它变
+        let watch = cx.observe(&page, |_, _, cx| cx.notify());
+        self.plugins = Some((page.clone(), watch));
+        Some(page)
+    }
+
     /// 「AI 程序」那一页：换了主机重新建。
     fn programs_page(
         &mut self,
@@ -742,7 +771,8 @@ impl ManagerView {
             return page.clone();
         }
         let app = self.app.clone();
-        let page = cx.new(|cx| ProgramsPage::new(app, key, cx));
+        let plugins = self.plugins_page(key, cx);
+        let page = cx.new(|cx| ProgramsPage::new(app, key, plugins, cx));
         let events = cx.subscribe(&page, |_, _, event: &ProgramsEvent, cx| match event {
             ProgramsEvent::Run(start) => cx.emit(ManagerEvent::RunCommand(start.clone())),
         });
@@ -865,6 +895,12 @@ impl ManagerView {
             && let Some((page, _)) = &self.programs
         {
             page.update(cx, |page, cx| page.load(true, cx));
+        }
+        // 「插件」和「AI 程序」的提供方：再读一遍（命令行可能装过、改过，文件可能变了）
+        if matches!(section, Section::Programs | Section::Plugins)
+            && let Some((page, _)) = &self.plugins
+        {
+            page.update(cx, |page, cx| page.load(cx));
         }
         // 回到「网页」：再读一遍（浏览器可能在别处登录、移除过）
         if section == Section::Web
@@ -1099,6 +1135,9 @@ impl ManagerView {
             && let Some((page, _)) = &self.programs
         {
             page.update(cx, |page, cx| page.load(true, cx));
+        }
+        if let Some((page, _)) = &self.plugins {
+            page.update(cx, |page, cx| page.load(cx));
         }
         cx.notify();
     }
@@ -1398,6 +1437,14 @@ impl ManagerView {
         let programs =
             (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_PROGRAMS));
         let web = (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_WEB));
+        // 主机认得 `plugins` 才有「插件」；等着确认的有几个写在后面
+        let plugins = (app.live_conn(&host))
+            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_PLUGINS))
+            .then(|| {
+                (self.plugins.as_ref())
+                    .filter(|(page, _)| page.read(cx).key() == host)
+                    .map_or(0, |(page, _)| page.read(cx).waiting())
+            });
         let item = |section: Section, icon: IconName, label: &'static str, count: Option<usize>| {
             Self::nav_row(
                 label,
@@ -1434,6 +1481,30 @@ impl ManagerView {
         if programs {
             rows.push(
                 item(Section::Programs, IconName::Zap, tr("AI 程序"), None).into_any_element(),
+            );
+        }
+        if let Some(waiting) = plugins {
+            let (warning, on_warning) = (cx.theme().warning, cx.theme().background);
+            rows.push(
+                item(
+                    Section::Plugins,
+                    IconName::Package,
+                    trc("列表", "插件"),
+                    None,
+                )
+                .when(waiting > 0, |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .px(px(6.))
+                            .rounded(px(9.))
+                            .bg(warning)
+                            .text_xs()
+                            .text_color(on_warning)
+                            .child(waiting.to_string()),
+                    )
+                })
+                .into_any_element(),
             );
         }
         if !local {
@@ -2776,6 +2847,8 @@ impl Render for ManagerView {
         let viewport = window.viewport_size().width.as_f32();
         let width = fr_ui::side_split::sidebar_open(&self.app.read(cx).settings.layout, viewport);
         let selected = self.selected(cx);
+        let host = self.host_key(cx);
+        let plugins = self.plugins_page(&host, cx);
         let side = self.render_side(&selected, width, colors, cx);
         let compact = viewport < fr_git::repo_rows::COMPACT_BELOW;
         // 经这台连的别的主机：一页看完（连接情况、常驻进程、仓库）；这台自己按左边选的那一项
@@ -2827,6 +2900,12 @@ impl Render for ManagerView {
         }
         if !relay && self.section == Section::Programs {
             parts.push(self.programs_page(&selected, cx).into_any_element());
+        }
+        if !relay
+            && self.section == Section::Plugins
+            && let Some(page) = plugins
+        {
+            parts.push(page.into_any_element());
         }
         if !relay && self.section == Section::Web {
             parts.push(self.web_page(&selected, window, cx).into_any_element());

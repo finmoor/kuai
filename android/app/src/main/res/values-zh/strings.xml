@@ -389,4 +389,25 @@
     <string name="no_match_files">未找到匹配的文件</string>
     <string name="show_ignored">显示忽略的文件</string>
     <plurals name="items_count"><item quantity="other">%d 项</item></plurals>
+    <string name="this_host">此主机</string>
+    <string name="ai_programs">AI 程序</string>
+    <string name="plugins">插件</string>
+    <string name="plugins_sub">插件为 AI 程序提供对话功能。另装的插件需确认后才会运行。</string>
+    <string name="provider">提供方</string>
+    <string name="provider_of">%1$s 的提供方</string>
+    <string name="sign_in_state">登录</string>
+    <string name="signed_in">已登录</string>
+    <string name="not_signed_in">未登录</string>
+    <string name="not_installed">未安装</string>
+    <string name="checking">正在检查…</string>
+    <string name="reading">正在读取…</string>
+    <string name="enable">启用</string>
+    <string name="disable">停用</string>
+    <string name="uninstall">卸载</string>
+    <string name="plugin_install">安装插件…</string>
+    <string name="plugin_install_title">安装插件</string>
+    <string name="plugin_source_hint">此主机上的目录，或 git 地址</string>
+    <string name="plugin_install_note">安装后为「未确认」，启用前不会运行。</string>
+    <string name="plugin_remove_title">卸载插件「%1$s」？</string>
+    <string name="plugin_remove_body">它修改过的程序配置和它保存的数据不会删除。</string>
 </resources>

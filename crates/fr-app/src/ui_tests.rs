@@ -1582,3 +1582,106 @@ async fn 换到别的主机再换回来_回到原来的会话和页面(cx: &mut 
     .await;
     ui.finish(cx);
 }
+
+/// 另装的一份插件的来源目录：清单照抄 Claude Code 那一份，换个名字，运行的是测试的 kuaid 里那一份实现。
+fn alt_plugin(ui: &Ui) -> PathBuf {
+    let kuaid = (std::fs::read_dir(ui.dir.join("bin")).unwrap().flatten())
+        .map(|triple| {
+            triple
+                .path()
+                .join(if cfg!(windows) { "kuaid.exe" } else { "kuaid" })
+        })
+        .find(|path| path.is_file())
+        .expect("测试的 kuaid");
+    let dir = ui.dir.join("alt-src");
+    std::fs::create_dir_all(&dir).unwrap();
+    let head = format!(
+        "name = \"claude-alt\"\nrun = ['{}', \"agent-impl\", \"claude-official\"]",
+        kuaid.display()
+    );
+    let manifest = include_str!("../../../agents/claude/plugin.toml")
+        .replace("name = \"claude-official\"", &head);
+    std::fs::write(dir.join("plugin.toml"), manifest).unwrap();
+    dir
+}
+
+#[gpui_kit::test]
+async fn 插件页安装一个插件_确认后启用_停用_卸载_主机上跟着变(
+    cx: &mut TestAppContext,
+) {
+    let ui = Ui::new(cx);
+    let source = alt_plugin(&ui);
+    let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_host_section(crate::manager::Section::Plugins, window, cx)
+        })
+    });
+    // 主机上这个插件的状态；没装是 None
+    let state = |ui: &Ui| -> Option<String> {
+        let list: serde_json::Value =
+            serde_json::from_str(&ui.kuai(&["plugin", "list", "--json"])).unwrap();
+        (list["plugins"].as_array().unwrap().iter())
+            .find(|plugin| plugin["name"] == "claude-alt")
+            .map(|plugin| plugin["state"].as_str().unwrap().to_string())
+    };
+    // 随 Kuai 提供的三家排在前面：另装的是第四行
+    const ROW: usize = 3;
+
+    // 安装：填来源目录。装上是未确认的，不运行
+    cx.wait_for(handle, WAIT, |window, _| ready(window, "plugins-add"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("plugins-add", cx));
+    cx.wait_for(handle, WAIT, settled("ok")).await;
+    in_window(cx, handle, |window, cx| {
+        window.input(&source.to_string_lossy(), cx);
+        window.click("ok", cx);
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        ready(window, ("plugin-enable", ROW))
+    })
+    .await;
+    assert_eq!(state(&ui).as_deref(), Some("unconfirmed"));
+    // 上一个对话框收完了再开下一个（收起有动画，两个「确定」同时在就分不清点哪个）
+    let closed =
+        |window: &mut gpui_kit::Window, _: &mut gpui_kit::App| window.find_all("ok").is_empty();
+    cx.wait_for(handle, WAIT, closed).await;
+
+    // 启用：先出确认框，点了「启用」才启用
+    in_window(cx, handle, |window, cx| {
+        window.click(("plugin-enable", ROW), cx)
+    });
+    cx.wait_for(handle, WAIT, settled("ok")).await;
+    assert_eq!(state(&ui).as_deref(), Some("unconfirmed"), "还没确认");
+    in_window(cx, handle, |window, cx| window.click("ok", cx));
+    cx.wait_for(handle, WAIT, |window, _| {
+        ready(window, ("plugin-disable", ROW))
+    })
+    .await;
+    assert_eq!(state(&ui).as_deref(), Some("enabled"));
+
+    // 停用：不用确认
+    in_window(cx, handle, |window, cx| {
+        window.click(("plugin-disable", ROW), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        ready(window, ("plugin-enable", ROW))
+    })
+    .await;
+    assert_eq!(state(&ui).as_deref(), Some("disabled"));
+
+    cx.wait_for(handle, WAIT, closed).await;
+    // 卸载：确认后这一行没了
+    in_window(cx, handle, |window, cx| {
+        window.click(("plugin-remove", ROW), cx)
+    });
+    cx.wait_for(handle, WAIT, settled("ok")).await;
+    in_window(cx, handle, |window, cx| window.click("ok", cx));
+    cx.wait_for(handle, WAIT, |window, _| {
+        !shown(window, ("plugin-remove", ROW))
+    })
+    .await;
+    assert_eq!(state(&ui), None);
+    ui.finish(cx);
+}

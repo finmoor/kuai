@@ -1,0 +1,306 @@
+//! 主机页的「AI 程序」「插件」（同电脑版「管理此主机」的那两页，见 [`fr_core::plugins`]）：此主机上的插件，
+//! 安装、启用（先确认）、停用、更新、卸载；各家程序的版本、登录状态和提供方。手机上只改整家的提供方，
+//! 单个组在电脑版、网页里改。
+
+use fr_core::i18n::tr;
+use fr_core::plugins::{Choice, Named, Pick, Plugins, Source, View, method};
+use fr_core::programs::{Login, ProgramsAsk};
+use fr_core::protocol::{CAP_PLUGINS, CAP_PROGRAMS};
+use fr_core::tf;
+use serde_json::{Value, json};
+
+use crate::app::{Core, CoreError};
+use crate::ssh::runtime;
+
+/// 「插件」页。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PluginList {
+    pub plugins: Vec<PluginLine>,
+    /// 等着确认的有几个（未确认、文件变了）
+    pub waiting: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PluginLine {
+    pub name: String,
+    pub version: String,
+    /// 另装的：从哪装的
+    pub source: String,
+    /// 做哪家程序（名字）
+    pub program: String,
+    /// 做哪几个组（「、」连着）
+    pub groups: String,
+    /// 「内置」，另装的是状态
+    pub state: String,
+    /// 状态的颜色：`ok`、`warn`、`bad`；空的不上色
+    pub tone: String,
+    /// 不能用的原因
+    pub note: String,
+    pub builtin: bool,
+    /// 「启用」「重新确认」：点了先确认
+    pub enable: Option<EnableAsk>,
+    /// 能「停用」
+    pub disable: bool,
+}
+
+/// 启用前的确认框。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct EnableAsk {
+    /// 按钮上的字
+    pub label: String,
+    /// 等着确认的（未确认、文件变了）
+    pub primary: bool,
+    pub title: String,
+    /// 它能做什么、怎么运行、从哪来
+    pub body: String,
+    /// 确认的是哪一份
+    pub digest: String,
+}
+
+/// 「AI 程序」页的一家。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ProgramLine {
+    /// 程序表里的编号（图标按它）
+    pub id: String,
+    pub name: String,
+    /// 装的版本；没装是空的
+    pub version: String,
+    /// 有新版本时是新版本
+    pub latest: String,
+    /// `yes`、`no`；不知道、没装是空的
+    pub login: String,
+    /// 登录的账号、订阅
+    pub who: String,
+    /// 提供方：「内置」、插件的名字、「仅终端」；主机没有插件这项功能是空的
+    pub provider: String,
+    /// 能改整家的提供方时：有哪几个可选
+    pub choice: Option<ProviderChoice>,
+    pub groups: Vec<GroupLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ProviderChoice {
+    /// 选着的那一项的值
+    pub picked: String,
+    /// 头一项是「自动」，值是空的
+    pub options: Vec<ProviderOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ProviderOption {
+    pub value: String,
+    pub label: String,
+}
+
+/// 一家程序的一个组由谁提供。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct GroupLine {
+    pub label: String,
+    /// 由谁做、怎么定的（「内置 · 自动」）；没人做是空的
+    pub by: String,
+    /// 没人做的原因
+    pub missing: String,
+}
+
+fn plugin_list(view: View) -> PluginList {
+    PluginList {
+        waiting: view.waiting as u32,
+        plugins: (view.rows.into_iter())
+            .map(|row| PluginLine {
+                enable: row.enable.map(|enable| {
+                    let confirm = enable.confirm;
+                    let mut body = vec![confirm.lead];
+                    body.extend(confirm.points.iter().map(|point| format!("• {point}")));
+                    if !confirm.run.is_empty() {
+                        body.push(String::new());
+                        body.push(tf!("运行：{run}", run = confirm.run.as_str()));
+                    }
+                    if !confirm.source.is_empty() {
+                        body.push(tf!("来源：{source}", source = confirm.source.as_str()));
+                    }
+                    EnableAsk {
+                        label: enable.label,
+                        primary: enable.primary,
+                        title: confirm.title,
+                        body: body.join("\n"),
+                        digest: confirm.digest,
+                    }
+                }),
+                name: row.name,
+                version: row.version,
+                source: row.source,
+                program: row.program,
+                groups: row.groups,
+                state: row.state,
+                tone: row.tone.to_string(),
+                note: row.note,
+                builtin: row.builtin,
+                disable: row.disable,
+            })
+            .collect(),
+    }
+}
+
+fn choice(choice: &Choice) -> ProviderChoice {
+    ProviderChoice {
+        picked: choice.picked.clone(),
+        options: (choice.options.iter())
+            .map(|option| ProviderOption {
+                value: option.value.clone(),
+                label: option.label.clone(),
+            })
+            .collect(),
+    }
+}
+
+impl Core {
+    fn plugin_call(&self, host: &str, method: &str, params: Value) -> Result<Plugins, CoreError> {
+        let conn = self.live(host)?;
+        Ok(runtime().block_on(conn.plugins(method, params))?)
+    }
+
+    fn plugin_change(
+        &self,
+        host: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<PluginList, CoreError> {
+        Ok(plugin_list(self.plugin_call(host, method, params)?.view()))
+    }
+}
+
+fn named(name: String, digest: String) -> Value {
+    json!(Named { name, digest })
+}
+
+#[uniffi::export]
+impl Core {
+    /// 主机页有没有「AI 程序」「插件」两行：连着、主机有这两项功能。
+    pub fn host_extras(&self, host: String) -> Vec<String> {
+        let Some(conn) = self.inner.conn_of(&host) else {
+            return Vec::new();
+        };
+        [CAP_PROGRAMS, CAP_PLUGINS]
+            .into_iter()
+            .filter(|cap| conn.can(cap))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// 此主机上的插件（主机顺带核对一遍各个插件的文件变没变）。
+    pub fn plugins(&self, host: String) -> Result<PluginList, CoreError> {
+        self.plugin_change(&host, method::LIST, json!({}))
+    }
+
+    /// 安装：`source` 是主机上的目录或 git 地址。装上是「未确认」。
+    pub fn plugin_add(&self, host: String, source: String) -> Result<PluginList, CoreError> {
+        let ask = Source {
+            source,
+            name: String::new(),
+        };
+        self.plugin_change(&host, method::ADD, json!(ask))
+    }
+
+    /// 启用：`digest` 是确认的那一份（[`EnableAsk::digest`]），对不上的不启用。
+    pub fn plugin_enable(
+        &self,
+        host: String,
+        name: String,
+        digest: String,
+    ) -> Result<PluginList, CoreError> {
+        self.plugin_change(&host, method::ENABLE, named(name, digest))
+    }
+
+    pub fn plugin_disable(&self, host: String, name: String) -> Result<PluginList, CoreError> {
+        self.plugin_change(&host, method::DISABLE, named(name, String::new()))
+    }
+
+    /// 从原来的地方再取一次。
+    pub fn plugin_update(&self, host: String, name: String) -> Result<PluginList, CoreError> {
+        let ask = Source {
+            source: String::new(),
+            name,
+        };
+        self.plugin_change(&host, method::UPDATE, json!(ask))
+    }
+
+    pub fn plugin_remove(&self, host: String, name: String) -> Result<PluginList, CoreError> {
+        self.plugin_change(&host, method::REMOVE, named(name, String::new()))
+    }
+
+    /// 各家程序的版本、登录状态和提供方；`refresh` 时不用主机存着的。
+    pub fn programs(&self, host: String, refresh: bool) -> Result<Vec<ProgramLine>, CoreError> {
+        let conn = self.live(&host)?;
+        let status = runtime().block_on(conn.programs_status(&ProgramsAsk { refresh }))?;
+        // 主机没有插件这项功能：不写提供方
+        let view = match conn.can(CAP_PLUGINS) {
+            true => Some(self.plugin_call(&host, method::LIST, json!({}))?.view()),
+            false => None,
+        };
+        let lines = (status.items.iter())
+            .map(|state| {
+                let installed = !state.version.is_empty();
+                let provider = (view.iter())
+                    .flat_map(|view| view.providers.iter())
+                    .find(|one| one.program == state.program.id);
+                ProgramLine {
+                    id: state.program.id.to_string(),
+                    name: state.program.spec().name.to_string(),
+                    version: state.version.clone(),
+                    latest: match state.outdated() {
+                        true => state.latest.clone(),
+                        false => String::new(),
+                    },
+                    login: match (installed, state.login) {
+                        (true, Login::Yes) => "yes",
+                        (true, Login::No) => "no",
+                        _ => "",
+                    }
+                    .to_string(),
+                    who: [state.account.as_str(), state.plan.as_str()]
+                        .into_iter()
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                    provider: match (&view, provider) {
+                        (None, _) => String::new(),
+                        (Some(_), None) => tr("仅终端").to_string(),
+                        (Some(_), Some(one)) => match &one.choice {
+                            Some(choice) => choice.label().to_string(),
+                            None => one.text.clone(),
+                        },
+                    },
+                    choice: provider.and_then(|one| one.choice.as_ref()).map(choice),
+                    groups: (provider.iter())
+                        .flat_map(|one| one.groups.iter())
+                        .map(|group| GroupLine {
+                            label: group.label.clone(),
+                            by: match group.by.is_empty() {
+                                true => String::new(),
+                                false => format!("{} · {}", group.by, group.why),
+                            },
+                            missing: group.missing.clone(),
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        Ok(lines)
+    }
+
+    /// 指定一家程序由哪个插件提供；`plugin` 空着是自动。
+    pub fn pick_provider(
+        &self,
+        host: String,
+        program: String,
+        plugin: String,
+    ) -> Result<(), CoreError> {
+        let ask = Pick {
+            program,
+            group: String::new(),
+            plugin,
+        };
+        self.plugin_call(&host, method::PICK, json!(ask))?;
+        Ok(())
+    }
+}
