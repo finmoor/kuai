@@ -144,6 +144,8 @@ struct Core {
     /// 两个组各是第几次接手
     serve: BTreeMap<Group, u64>,
     opened: BTreeMap<Group, bool>,
+    /// 各组上一次是哪个插件在做（`名字@版本`；没人做是空的）
+    by: BTreeMap<Group, String>,
     bind: u64,
     /// 认领的会话号
     conversation: Option<String>,
@@ -337,6 +339,7 @@ impl Talk {
             core: Mutex::new(Core {
                 serve: BTreeMap::from([(Group::Session, 1), (Group::Screen, 1)]),
                 opened: BTreeMap::new(),
+                by: BTreeMap::new(),
                 bind: 1,
                 conversation: None,
                 records: serde_json::Value::Null,
@@ -443,6 +446,7 @@ impl Talk {
         let by_session = self.plugin(Group::Session);
         let by_screen = self.plugin(Group::Screen);
         for (group, plugin) in [(Group::Session, &by_session), (Group::Screen, &by_screen)] {
+            self.handed(group, plugin.as_ref().map_or("", |plugin| &plugin.label));
             if let Some(plugin) = plugin {
                 self.open(session, group, plugin);
             }
@@ -463,6 +467,19 @@ impl Talk {
             }
         }
         self.sync();
+    }
+
+    /// 这一组换了一家做（改了选择、原来那家停用了）：照插件没了那样换一次接手。画面和操作组是对着
+    /// 会话组认出的对话做的，会话组换了它跟着换。
+    fn handed(&self, group: Group, label: &str) {
+        let was = self.core().by.insert(group, label.to_string());
+        if was.is_none_or(|was| was == label) {
+            return;
+        }
+        self.lost(group);
+        if group == Group::Session {
+            self.lost(Group::Screen);
+        }
     }
 
     /// `session.open`：这一组还没开过（刚开始、插件重启过）就开。

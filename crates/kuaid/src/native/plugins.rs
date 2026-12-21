@@ -1,14 +1,23 @@
 //! 插件管理：有哪些 agent 实现、谁做哪一组、起进程、握手、心跳、时限。
 //!
-//! 现在只有编进来的官方几家（[`BUILTIN`]），由 kuaid 用自己这个文件另起进程（`kuaid agent-impl
-//! <名字>`），走的是和第三方插件同一套消息。第三方的（`~/.kuai/plugins/`）、由用户选、确认，还没做。
+//! 两种来源走同一套消息：
+//!
+//! - 编进来的官方几家（[`BUILTIN`]）：kuaid 用自己这个文件另起进程（`kuaid agent-impl <名字>`），不用确认。
+//! - 另装的（`~/.kuai/plugins/<名字>/`，见 [`super::installed`]）：照清单里的 `run` 起，确认过、启用着的
+//!   才起。
+//!
+//! 同一家程序的一个组有几个能做时怎么选见 [`Plugins::pick`]。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use fr_core::i18n::tr;
+use fr_core::plugins as api;
+use fr_core::tf;
 use fr_plugin::manifest::{Group, Manifest, Os};
 use fr_plugin::proto::{Initialize, Initialized, Lanes};
 use fr_plugin::rpc::{Incoming, Peer, RpcError};
@@ -17,6 +26,8 @@ use fr_plugin::version::Version;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+
+use super::installed::{Installed, Picked};
 
 /// 编进来的一家：清单，和它怎么服务。
 struct Builtin {
@@ -52,6 +63,8 @@ pub const BEAT: Duration = Duration::from_secs(10);
 const MISSED: u64 = 3;
 /// 没人用了这么久就结束进程
 const IDLE: Duration = Duration::from_secs(600);
+/// 另装的、正起着的插件，隔这么多次心跳看一眼它的目录变没变
+const RECHECK: u64 = 6;
 
 /// `kuaid agent-impl <名字>`：当这一家的插件进程，在标准输入输出上服务到读到头。
 pub fn serve(name: &str) -> anyhow::Result<()> {
@@ -110,25 +123,61 @@ pub fn limit(method: &str, params: &Value) -> Duration {
     })
 }
 
+/// 从哪来的。
+enum Origin {
+    /// 编进来的
+    Builtin {
+        #[cfg_attr(not(test), allow(dead_code))]
+        agent: fn() -> Arc<dyn Agent>,
+    },
+    /// 另装的：装在哪个目录
+    Installed { dir: PathBuf },
+}
+
 struct Known {
-    manifest: Manifest,
-    #[cfg_attr(not(test), allow(dead_code))]
-    agent: fn() -> Arc<dyn Agent>,
+    manifest: Arc<Manifest>,
+    origin: Origin,
+    /// 能起：编进来的，或确认过、启用着的。不能起的也留着：指定了它的组不落到别家
+    usable: bool,
+}
+
+impl Known {
+    fn does(&self, program: &str) -> bool {
+        (self.manifest.agent.as_ref()).is_some_and(|agent| agent.program == program)
+    }
+
+    /// 清单里写了做这个组（不看版本），系统对得上。
+    fn declares(&self, group: Group) -> bool {
+        (self.manifest.agent.as_ref()).is_some_and(|agent| {
+            (agent.groups.iter())
+                .any(|def| def.id == group && (def.os.is_empty() || def.os.contains(&Os::here())))
+        })
+    }
 }
 
 pub struct Plugins {
-    known: Vec<Known>,
+    builtin: Vec<Arc<Known>>,
+    store: Installed,
+    /// 编进来的在前，另装的照装的先后
+    known: RwLock<Vec<Arc<Known>>>,
+    /// 各家程序指定了谁（程序的编号 → 整家的、各组的）
+    picks: RwLock<BTreeMap<String, Picked>>,
     running: Mutex<HashMap<String, Arc<Running>>>,
+    /// 心跳了几次
+    beats: AtomicU64,
 }
 
 impl Default for Plugins {
     fn default() -> Plugins {
-        let known = (BUILTIN.iter())
+        let builtin: Vec<Arc<Known>> = (BUILTIN.iter())
             .filter_map(|builtin| match Manifest::parse(builtin.manifest) {
-                Ok(manifest) => Some(Known {
-                    manifest,
-                    agent: builtin.agent,
-                }),
+                Ok(manifest) => Some(Arc::new(Known {
+                    manifest: Arc::new(manifest),
+                    origin: Origin::Builtin {
+                        agent: builtin.agent,
+                    },
+                    usable: true,
+                })),
                 Err(err) => {
                     crate::daemon::log(&format!("编进来的 agent 实现的清单读不了：{err}"));
                     None
@@ -136,33 +185,97 @@ impl Default for Plugins {
             })
             .collect();
         Plugins {
-            known,
+            known: RwLock::new(builtin.clone()),
+            builtin,
+            store: Installed::default(),
+            picks: RwLock::default(),
             running: Mutex::new(HashMap::new()),
+            beats: AtomicU64::new(0),
         }
     }
 }
 
 impl Plugins {
+    /// 读另装的插件和记下的选择（`root` 是 `~/.kuai`）。
+    pub fn load(&self, root: PathBuf) {
+        self.store.load(root);
+        self.refresh();
+    }
+
+    /// 照盘上现在的重列一遍；不能用了的（停用、卸了、文件变了）结束它的进程。
+    fn refresh(&self) {
+        let mut known = self.builtin.clone();
+        for found in self.store.all() {
+            let Ok(manifest) = found.manifest else {
+                continue;
+            };
+            // 和编进来的同名的装不进来（见 `add`）；手放进目录里的不认
+            if known.iter().any(|one| one.manifest.name == manifest.name) {
+                continue;
+            }
+            known.push(Arc::new(Known {
+                manifest: Arc::new(manifest),
+                origin: Origin::Installed { dir: found.dir },
+                usable: found.state == api::State::Enabled,
+            }));
+        }
+        let usable: HashSet<String> = (known.iter())
+            .filter(|one| one.usable)
+            .map(|one| one.manifest.name.clone())
+            .collect();
+        *self.known.write().unwrap_or_else(|e| e.into_inner()) = known;
+        *self.picks.write().unwrap_or_else(|e| e.into_inner()) = self.store.picks();
+        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        running.retain(|name, plugin| {
+            let keep = usable.contains(name);
+            if !keep {
+                plugin.stop();
+            }
+            keep
+        });
+    }
+
+    fn known(&self) -> Vec<Arc<Known>> {
+        self.known.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// 程序 `program` 的 `group` 这一组，在这个版本上由谁做。没有人做是 None。
+    ///
+    /// 指定过的（这一组单独指定的，没有就看整家指定的）就是它：它做这个组但这个版本罩不住、现在不能
+    /// 用（文件变了等重新确认）时这一组没人做，不落到别家；它根本不做这个组的照自动。自动：编进来的
+    /// 在前，另装的照装的先后，取第一个罩得住这个版本的。
     pub fn pick(
         &self,
         program: &str,
         group: Group,
         version: Option<&Version>,
-    ) -> Option<&Manifest> {
-        (self.known.iter())
-            .map(|known| &known.manifest)
-            .filter(|manifest| {
-                (manifest.agent.as_ref()).is_some_and(|agent| agent.program == program)
-            })
-            .find(|manifest| manifest.group(group, version, Os::here()).is_some())
+    ) -> Option<Arc<Manifest>> {
+        let known = self.known();
+        let covers = |one: &Known| one.manifest.group(group, version, Os::here()).is_some();
+        if let Some(name) = self.picked(program, group)
+            && let Some(one) = (known.iter()).find(|one| one.manifest.name == name)
+            && one.does(program)
+            && one.declares(group)
+        {
+            return (one.usable && covers(one)).then(|| one.manifest.clone());
+        }
+        (known.iter())
+            .find(|one| one.usable && one.does(program) && covers(one))
+            .map(|one| one.manifest.clone())
+    }
+
+    /// 这一组指定了谁：单独指定的，没有就是整家指定的。
+    fn picked(&self, program: &str, group: Group) -> Option<String> {
+        let picks = self.picks.read().unwrap_or_else(|e| e.into_inner());
+        let picked = picks.get(program)?;
+        (picked.groups.get(group.id()))
+            .or(Some(&picked.all).filter(|all| !all.is_empty()))
+            .cloned()
     }
 
     /// 这家程序有没有人做（不看版本）：要不要去认它的进程。
     pub fn knows(&self, program: &str) -> bool {
-        self.known.iter().any(|known| {
-            (known.manifest.agent.as_ref()).is_some_and(|agent| agent.program == program)
-        })
+        (self.known().iter()).any(|known| known.usable && known.does(program))
     }
 
     /// 起着的那个插件；没起、没了就起一个。
@@ -172,15 +285,192 @@ impl Plugins {
             found.touch();
             return Ok(found.clone());
         }
-        let known = (self.known.iter().find(|known| known.manifest.name == name))
+        let known = (self.known().into_iter())
+            .find(|known| known.usable && known.manifest.name == name)
             .ok_or_else(|| RpcError::other(format!("没有这个 agent 实现：{name}")))?;
-        let started = Running::start(known)?;
+        // 另装的：还是确认过的那一份才起
+        if let Origin::Installed { .. } = known.origin
+            && let Err(err) = self.store.usable(name)
+        {
+            drop(running);
+            self.refresh();
+            return Err(RpcError::other(err));
+        }
+        let data = self.store.data_dir(name);
+        let started = Running::start(&known, data)?;
         running.insert(name.to_string(), started.clone());
         Ok(started)
     }
 
+    // ---------- 装、确认、选（`plugin.*`） ----------
+
+    /// `plugin.list`：装着哪些、各家程序的各组由谁做。顺带照盘上现在的重列一遍（文件变了的停下来）。
+    pub fn list(&self) -> api::Plugins {
+        self.refresh();
+        let known = self.known();
+        let groups = |manifest: &Manifest| -> Vec<String> {
+            (manifest.agent.iter())
+                .flat_map(|agent| agent.groups.iter())
+                .map(|def| def.id.id().to_string())
+                .collect()
+        };
+        let program = |manifest: &Manifest| {
+            (manifest.agent.as_ref()).map_or(String::new(), |agent| agent.program.clone())
+        };
+        let mut plugins: Vec<api::Plugin> = (self.builtin.iter())
+            .map(|one| api::Plugin {
+                name: one.manifest.name.clone(),
+                version: one.manifest.version.clone(),
+                builtin: true,
+                program: program(&one.manifest),
+                groups: groups(&one.manifest),
+                ..api::Plugin::default()
+            })
+            .collect();
+        for found in self.store.all() {
+            let manifest = found.manifest.as_ref().ok();
+            let taken = self
+                .builtin
+                .iter()
+                .any(|one| one.manifest.name == found.name);
+            plugins.push(api::Plugin {
+                name: found.name.clone(),
+                version: manifest.map_or(String::new(), |one| one.version.clone()),
+                builtin: false,
+                state: match taken {
+                    true => api::State::Broken,
+                    false => found.state,
+                },
+                note: match taken {
+                    true => tr("与随 Kuai 提供的插件同名").to_string(),
+                    false => found.note.clone(),
+                },
+                source: found.source.clone(),
+                dir: crate::dirs::shown(&found.dir.to_string_lossy()),
+                digest: found.digest.clone(),
+                program: manifest.map_or(String::new(), program),
+                groups: manifest.map_or(Vec::new(), groups),
+                run: manifest.map_or(Vec::new(), |one| one.run.clone()),
+                needs: manifest.map_or(String::new(), |one| one.needs.clone()),
+            });
+        }
+        // 有人做的各家程序：程序表里的在前
+        let mut programs: Vec<String> = Vec::new();
+        for id in (fr_core::program::Program::all().map(|program| program.id.to_string()))
+            .chain(known.iter().map(|one| program(&one.manifest)))
+        {
+            let done = known.iter().any(|one| one.usable && one.does(&id));
+            if done && !programs.contains(&id) {
+                programs.push(id);
+            }
+        }
+        let picks = self.picks.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let programs = (programs.into_iter())
+            .map(|id| {
+                let picked = picks.get(&id).cloned().unwrap_or_default();
+                let groups = (Group::ALL.iter())
+                    .filter_map(|group| {
+                        let candidates: Vec<String> = (known.iter())
+                            .filter(|one| one.usable && one.does(&id) && one.declares(*group))
+                            .map(|one| one.manifest.name.clone())
+                            .collect();
+                        let pick = picked.groups.get(group.id()).cloned().unwrap_or_default();
+                        (!candidates.is_empty() || !pick.is_empty()).then(|| api::GroupImpl {
+                            group: group.id().to_string(),
+                            by: (self.pick(&id, *group, None))
+                                .map_or(String::new(), |manifest| manifest.name.clone()),
+                            pick,
+                            candidates,
+                        })
+                    })
+                    .collect();
+                api::ProgramImpl {
+                    program: id,
+                    pick: picked.all,
+                    groups,
+                }
+            })
+            .collect();
+        api::Plugins { plugins, programs }
+    }
+
+    /// `plugin.add`：装一个（目录或 git 地址）。装上是未确认的。
+    pub fn add(&self, source: &str) -> Result<String, String> {
+        let name = self.store.add(source)?;
+        if self.builtin.iter().any(|one| one.manifest.name == name) {
+            let _ = self.store.remove(&name);
+            return Err(tf!(
+                "插件「{name}」与随 Kuai 提供的插件同名，无法安装",
+                name = name.as_str()
+            ));
+        }
+        self.refresh();
+        Ok(name)
+    }
+
+    pub fn update(&self, name: &str) -> Result<(), String> {
+        let done = self.store.update(name);
+        self.refresh();
+        done
+    }
+
+    pub fn remove(&self, name: &str) -> Result<(), String> {
+        let done = self.store.remove(name);
+        self.refresh();
+        done
+    }
+
+    pub fn enable(&self, name: &str, digest: &str) -> Result<(), String> {
+        let done = self.store.enable(name, digest);
+        self.refresh();
+        done
+    }
+
+    pub fn disable(&self, name: &str) -> Result<(), String> {
+        let done = self.store.disable(name);
+        self.refresh();
+        done
+    }
+
+    /// `plugin.pick`：指定 `program` 整家（`group` 是空的）或其中一个组由 `plugin` 做，`plugin` 是空的改回
+    /// 自动。指定的得是能用的、做这家（这一组）的。
+    pub fn set_pick(&self, program: &str, group: &str, plugin: &str) -> Result<(), String> {
+        let group_id = match group {
+            "" => None,
+            id => Some(
+                (Group::ALL.iter().copied().find(|one| one.id() == id))
+                    .ok_or_else(|| tf!("没有这个组：{group}", group = id))?,
+            ),
+        };
+        if !plugin.is_empty() {
+            let known = self.known();
+            let one = (known.iter())
+                .find(|one| one.usable && one.manifest.name == plugin)
+                .ok_or_else(|| tf!("插件「{name}」未安装或未启用", name = plugin))?;
+            if !one.does(program) || group_id.is_some_and(|group| !one.declares(group)) {
+                return Err(tf!("插件「{name}」不提供这一项", name = plugin));
+            }
+        }
+        self.store.pick(program, group, plugin);
+        self.refresh();
+        Ok(())
+    }
+
     /// 心跳，顺带结束没人用的。隔 [`BEAT`] 调用一次；`used` 是有会话在用的插件。
     pub fn beat(&self, used: &HashSet<String>) {
+        // 另装的、正起着的：隔一阵看一眼目录变没变，变了的停下来等重新确认
+        if self.beats.fetch_add(1, Ordering::Relaxed) % RECHECK == RECHECK - 1 {
+            let names: Vec<String> = {
+                let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+                running.keys().cloned().collect()
+            };
+            let changed = (names.iter())
+                .filter(|name| !self.builtin.iter().any(|one| one.manifest.name == **name))
+                .any(|name| self.store.usable(name).is_err());
+            if changed {
+                self.refresh();
+            }
+        }
         let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
         running.retain(|name, plugin| {
             if !plugin.alive() {
@@ -249,11 +539,17 @@ pub struct Running {
 }
 
 impl Running {
-    fn start(known: &Known) -> Result<Arc<Running>, RpcError> {
+    fn start(known: &Known, data: Option<PathBuf>) -> Result<Arc<Running>, RpcError> {
         let name = known.manifest.name.clone();
         let pongs = Arc::new(AtomicU64::new(0));
         let dirty: Arc<Mutex<HashSet<String>>> = Arc::default();
-        let (peer, child) = spawn(known, &name, pongs.clone(), dirty.clone())?;
+        let (peer, child) = match &known.origin {
+            Origin::Builtin { agent } => spawn_builtin(*agent, &name, pongs.clone(), dirty.clone()),
+            Origin::Installed { dir } => {
+                let command = external(&known.manifest, dir, data)?;
+                spawn_process(command, &name, pongs.clone(), dirty.clone())
+            }
+        }?;
         let init = Initialize {
             protocol: fr_plugin::PROTOCOL,
             kuaid: crate::VERSION.to_string(),
@@ -280,7 +576,14 @@ impl Running {
             }
             Err(err) => {
                 stop(child);
-                return Err(RpcError::other(format!("{name} 没有起来：{}", err.message)));
+                let needs = match known.manifest.needs.as_str() {
+                    "" => String::new(),
+                    needs => format!("（需要 {needs}）"),
+                };
+                return Err(RpcError::other(format!(
+                    "{name} 没有起来：{}{needs}",
+                    err.message
+                )));
             }
         };
         let Lanes { watch, .. } = lanes;
@@ -427,19 +730,55 @@ fn read_from(
     }
 }
 
-/// 起插件进程：`kuaid agent-impl <名字>`，标准输入输出接成管子，标准错误输出进日志。
+/// 另装的插件怎么起：照清单的 `run`，在它自己的目录里。第一个词是目录里的文件就用它，不是的照
+/// PATH 找（`node`、`python`）。告诉它自己装在哪、数据放哪（`KUAI_PLUGIN_DIR`、`KUAI_PLUGIN_DATA`）。
+fn external(
+    manifest: &Manifest,
+    dir: &std::path::Path,
+    data: Option<PathBuf>,
+) -> Result<std::process::Command, RpcError> {
+    let (first, rest) = (manifest.run.split_first())
+        .ok_or_else(|| RpcError::other(format!("{} 的清单没写怎么运行", manifest.name)))?;
+    let inside = dir.join(first);
+    let mut command = match inside.is_file() {
+        true => std::process::Command::new(inside),
+        false => std::process::Command::new(first),
+    };
+    command.args(rest).current_dir(dir);
+    command.env("KUAI_PLUGIN_DIR", dir);
+    if let Some(data) = data {
+        let _ = std::fs::create_dir_all(&data);
+        command.env("KUAI_PLUGIN_DATA", data);
+    }
+    let mut env = Vec::new();
+    crate::proxy::add_env(&mut env);
+    command.envs(env);
+    Ok(command)
+}
+
+/// 起编进来的那一家：`kuaid agent-impl <名字>`。
 #[cfg(not(test))]
-fn spawn(
-    _known: &Known,
+fn spawn_builtin(
+    _agent: fn() -> Arc<dyn Agent>,
     name: &str,
     pongs: Arc<AtomicU64>,
     dirty: Arc<Mutex<HashSet<String>>>,
 ) -> Result<(Arc<Peer>, Option<std::process::Child>), RpcError> {
-    use std::process::{Command, Stdio};
     let exe = crate::exe().map_err(|err| RpcError::other(format!("找不到 kuaid 自己：{err}")))?;
-    let mut command = Command::new(exe);
+    let mut command = std::process::Command::new(exe);
+    command.args(["agent-impl", name]);
+    spawn_process(command, name, pongs, dirty)
+}
+
+/// 起插件进程：标准输入输出接成管子，标准错误输出进日志。
+fn spawn_process(
+    mut command: std::process::Command,
+    name: &str,
+    pongs: Arc<AtomicU64>,
+    dirty: Arc<Mutex<HashSet<String>>>,
+) -> Result<(Arc<Peer>, Option<std::process::Child>), RpcError> {
+    use std::process::Stdio;
     command
-        .args(["agent-impl", name])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -477,10 +816,10 @@ fn spawn(
     Ok((peer, Some(child)))
 }
 
-/// 测试里：在进程里起，用两根管子接上，走的还是那一套收发。
+/// 测试里编进来的：在进程里起，用两根管子接上，走的还是那一套收发。
 #[cfg(test)]
-fn spawn(
-    known: &Known,
+fn spawn_builtin(
+    agent: fn() -> Arc<dyn Agent>,
     name: &str,
     pongs: Arc<AtomicU64>,
     dirty: Arc<Mutex<HashSet<String>>>,
@@ -488,7 +827,7 @@ fn spawn(
     let pipe = || std::io::pipe().map_err(|err| RpcError::other(err.to_string()));
     let (to_plugin_read, to_plugin_write) = pipe()?;
     let (from_plugin_read, from_plugin_write) = pipe()?;
-    let agent = (known.agent)();
+    let agent = agent();
     std::thread::spawn(move || {
         fr_plugin::serve::serve_on(agent, BufReader::new(to_plugin_read), from_plugin_write);
     });
@@ -558,5 +897,137 @@ mod tests {
         assert!(!running.alive());
         assert!(plugins.get("claude-official").unwrap().alive());
         assert!(plugins.get("nobody").is_err());
+    }
+
+    /// 另装的一个：做 Claude Code 的画面和操作、路径和网址两组。
+    const ALT: &str = r#"
+protocol = 4
+name = "claude-alt"
+version = "0.3.0"
+run = ["node", "main.js"]
+
+[agent]
+for = "claude"
+
+[[agent.group]]
+id = "screen"
+ranges = [{ since = "2.0.0" }]
+features = [{ id = "view" }]
+
+[[agent.group]]
+id = "links"
+features = [{ id = "links" }]
+"#;
+
+    #[test]
+    fn 另装的插件_确认过才参加选择_指定的不落到别家() {
+        let root = std::env::temp_dir().join(format!("kuaid-plugins-pick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let source = root.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("plugin.toml"), ALT).unwrap();
+        std::fs::write(source.join("main.js"), "// 1").unwrap();
+
+        let plugins = Plugins::default();
+        plugins.load(root.join("home"));
+        let by = |group: Group| {
+            (plugins.pick("claude", group, None)).map(|manifest| manifest.name.clone())
+        };
+        let official = Some("claude-official".to_string());
+        let alt = Some("claude-alt".to_string());
+
+        // 装上是未确认的：不参加选择，也指定不了
+        assert_eq!(
+            plugins.add(&source.to_string_lossy()).unwrap(),
+            "claude-alt"
+        );
+        let listed = plugins.list();
+        let one = listed.plugins.iter().find(|one| one.name == "claude-alt");
+        let one = one.unwrap().clone();
+        assert_eq!(one.state, api::State::Unconfirmed);
+        assert_eq!((one.program.as_str(), one.groups.len()), ("claude", 2));
+        assert_eq!(by(Group::Links), None);
+        assert!(plugins.set_pick("claude", "", "claude-alt").is_err());
+        assert!(plugins.get("claude-alt").is_err());
+
+        // 确认以后：编进来的在前；编进来的不做的组由它做
+        plugins.enable("claude-alt", &one.digest).unwrap();
+        assert_eq!(by(Group::Screen), official);
+        assert_eq!(by(Group::Links), alt);
+        let claude = |list: &api::Plugins| {
+            (list.programs.iter())
+                .find(|one| one.program == "claude")
+                .unwrap()
+                .clone()
+        };
+        let screen = |program: &api::ProgramImpl| {
+            (program.groups.iter())
+                .find(|group| group.group == "screen")
+                .unwrap()
+                .clone()
+        };
+        let listed = claude(&plugins.list());
+        assert_eq!(
+            screen(&listed).candidates,
+            ["claude-official", "claude-alt"]
+        );
+        assert_eq!(screen(&listed).by, "claude-official");
+
+        // 整家指定它：它做的组归它，它不做的组照自动
+        plugins.set_pick("claude", "", "claude-alt").unwrap();
+        assert_eq!(by(Group::Screen), alt);
+        assert_eq!(by(Group::Session), official);
+        // 版本罩不住的：这一组没人做，不落到别家
+        let old = Version::parse("1.9.0");
+        assert!(
+            plugins
+                .pick("claude", Group::Screen, old.as_ref())
+                .is_none()
+        );
+        // 单个组另选
+        plugins
+            .set_pick("claude", "screen", "claude-official")
+            .unwrap();
+        assert_eq!(by(Group::Screen), official);
+        let listed = claude(&plugins.list());
+        assert_eq!(listed.pick, "claude-alt");
+        assert_eq!(screen(&listed).pick, "claude-official");
+        plugins.set_pick("claude", "screen", "").unwrap();
+        assert_eq!(by(Group::Screen), alt);
+        // 指定的得做这家、这一组
+        assert!(plugins.set_pick("codex", "", "claude-alt").is_err());
+        assert!(plugins.set_pick("claude", "session", "claude-alt").is_err());
+        assert!(plugins.set_pick("claude", "nope", "claude-alt").is_err());
+
+        // 文件变了：要重新确认，起不来；指定着它的组没人做
+        let dir = root.join("home/plugins/claude-alt");
+        std::fs::write(dir.join("main.js"), "// changed").unwrap();
+        let err = plugins.get("claude-alt").err().unwrap();
+        assert!(err.message.contains("claude-alt"), "{}", err.message);
+        assert_eq!(by(Group::Screen), None);
+        assert_eq!(by(Group::Session), official);
+        let listed = plugins.list();
+        let one = listed.plugins.iter().find(|one| one.name == "claude-alt");
+        assert_eq!(one.unwrap().state, api::State::Changed);
+
+        // 停用：指定它的选择去掉，回到编进来的
+        plugins.disable("claude-alt").unwrap();
+        assert_eq!(by(Group::Screen), official);
+        assert_eq!(claude(&plugins.list()).pick, "");
+
+        // 和编进来的同名的装不上
+        let same = root.join("same");
+        std::fs::create_dir_all(&same).unwrap();
+        std::fs::write(
+            same.join("plugin.toml"),
+            ALT.replace("claude-alt", "claude-official"),
+        )
+        .unwrap();
+        assert!(plugins.add(&same.to_string_lossy()).is_err());
+        assert!(!root.join("home/plugins/claude-official").exists());
+
+        plugins.remove("claude-alt").unwrap();
+        assert!(plugins.list().plugins.iter().all(|one| one.builtin));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

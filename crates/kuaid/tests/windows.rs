@@ -3674,3 +3674,112 @@ fn pty_hosts(home: &Home) -> Vec<String> {
         .map(str::to_string)
         .collect()
 }
+
+/// 把 Claude Code 的那一家当另装的插件：清单照抄、换个名字，`run` 是 kuaid 自己的 `agent-impl`。
+fn alt_plugin(home: &Home, exe: &Path) -> PathBuf {
+    let dir = home.dir.join("alt-src");
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = format!(
+        "name = \"claude-alt\"\nrun = ['{}', \"agent-impl\", \"claude-official\"]",
+        exe.display()
+    );
+    let manifest = include_str!("../../../agents/claude/plugin.toml")
+        .replace("name = \"claude-official\"", &run);
+    std::fs::write(dir.join("plugin.toml"), manifest).unwrap();
+    std::fs::write(dir.join("notes.txt"), "1").unwrap();
+    dir
+}
+
+#[test]
+fn 另装的插件_确认后由它做_文件变了不再运行() {
+    let mut home = Home::new();
+    let claude_dir = home.dir.join("claude");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    home.env = vec![(
+        "CLAUDE_CONFIG_DIR".into(),
+        claude_dir.to_string_lossy().into_owned(),
+    )];
+    let exe = home.install("1.0.0-plugin");
+    let source = alt_plugin(&home, &exe);
+    let source = source.to_string_lossy().into_owned();
+    let run = |args: &[&str]| ok(&home, &exe, args);
+    let listed = || -> Value { serde_json::from_str(&run(&["plugin", "list", "--json"])).unwrap() };
+    let state = |list: &Value| -> String {
+        (list["plugins"].as_array().unwrap().iter())
+            .find(|one| one["name"] == "claude-alt")
+            .map_or(String::new(), |one| {
+                one["state"].as_str().unwrap().to_string()
+            })
+    };
+    let by = |list: &Value, group: &str| -> String {
+        let claude = (list["programs"].as_array().unwrap().iter())
+            .find(|one| one["program"] == "claude")
+            .unwrap();
+        (claude["groups"].as_array().unwrap().iter())
+            .find(|one| one["group"] == group)
+            .map_or(String::new(), |one| {
+                one["by"].as_str().unwrap_or("").to_string()
+            })
+    };
+
+    // 不经常驻进程检查：清单、起得来、握手
+    let checked = run(&["plugin", "check", &source]);
+    assert!(checked.contains("claude-alt 0.1.0"), "{checked}");
+    assert!(checked.contains("握手：通过"), "{checked}");
+
+    // 装上是未确认的；没带 --yes 又不在终端里的不启用
+    let added = run(&["plugin", "add", &source]);
+    assert!(added.contains("尚未启用"), "{added}");
+    assert_eq!(state(&listed()), "unconfirmed");
+    let (code, _, err) = cli(&home, &exe, &["plugin", "enable", "claude-alt"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("--yes"), "{err}");
+    assert_eq!(state(&listed()), "unconfirmed");
+    let (code, _, err) = cli(&home, &exe, &["plugin", "use", "claude", "claude-alt"]);
+    assert_ne!(code, 0, "未启用的指定不了");
+    assert!(err.contains("claude-alt"), "{err}");
+
+    // 确认以后：随 Kuai 提供的在前，指定了才由它做
+    run(&["plugin", "enable", "claude-alt", "--yes"]);
+    let list = listed();
+    assert_eq!(state(&list), "enabled");
+    assert_eq!(by(&list, "session"), "claude-official");
+    let shown = run(&["plugin", "use", "claude", "claude-alt"]);
+    assert!(shown.contains("claude-alt"), "{shown}");
+    let list = listed();
+    assert_eq!(by(&list, "session"), "claude-alt");
+    assert_eq!(by(&list, "screen"), "claude-alt");
+
+    // 真的由它做：问这个目录下的对话，答的是另起的那个进程
+    let mut client = home.connect(&exe);
+    client.hello();
+    let ask = json!({ "program": "claude", "cwd": home.dir });
+    let sessions = client.call("conversations.list", ask.clone());
+    assert!(sessions["sessions"].is_array(), "{sessions}");
+    wait_until("另装的插件起来了", || {
+        home.log().contains("claude-alt@0.1.0 起来了")
+    });
+
+    // 目录里的文件变了：不再运行，要重新确认；指定着它的组没人做
+    let installed = home.dir.join(".kuai/plugins/claude-alt");
+    std::fs::write(installed.join("notes.txt"), "changed").unwrap();
+    let list = listed();
+    assert_eq!(state(&list), "changed");
+    assert_eq!(by(&list, "session"), "");
+    let id = client.send("conversations.list", ask.clone(), &[]);
+    let (response, _) = client.reply(id, "文件变了以后的回答");
+    assert!(response.error.is_some(), "{response:?}");
+    run(&["plugin", "enable", "claude-alt", "--yes"]);
+    assert_eq!(by(&listed(), "session"), "claude-alt");
+    client.call("conversations.list", ask.clone());
+
+    // 停用：回到随 Kuai 提供的；卸载：目录没了
+    run(&["plugin", "disable", "claude-alt"]);
+    let list = listed();
+    assert_eq!(state(&list), "disabled");
+    assert_eq!(by(&list, "session"), "claude-official");
+    client.call("conversations.list", ask);
+    run(&["plugin", "remove", "claude-alt", "--yes"]);
+    assert_eq!(state(&listed()), "");
+    assert!(!installed.exists());
+}

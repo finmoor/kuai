@@ -11,6 +11,7 @@
 #[cfg(debug_assertions)]
 pub mod fake;
 mod images;
+mod installed;
 mod plugins;
 mod talk;
 
@@ -23,13 +24,14 @@ use anyhow::Result;
 use fr_core::agent::{Event, History, HistoryAsk, Info, State, Status};
 use fr_core::i18n::tr;
 use fr_core::program::Program;
-use fr_core::protocol::ApiError;
+use fr_core::protocol::{ApiError, ErrorCode};
 use fr_plugin::manifest::Group;
 use fr_plugin::proto::{
     Ctx, LaunchAsk, Plan, ReadMode, Records, RecordsAsk, RecordsState, Ref, Sessions, SessionsAsk,
     User,
 };
 
+pub use installed::{digest, read_manifest};
 pub use plugins::serve;
 use plugins::{BEAT, Plugins};
 pub use talk::Picks;
@@ -130,6 +132,58 @@ impl Native {
         if let Err(err) = spawned {
             crate::daemon::log(&format!("起不了盯终端的线程：{err}"));
         }
+    }
+
+    /// 读另装的插件和各家程序的选择（`root` 是 `~/.kuai`）。
+    pub fn load_plugins(&self, root: std::path::PathBuf) {
+        self.0.plugins.load(root);
+    }
+
+    /// `plugin.*`：装着哪些插件、各家程序的各组由谁做；装、更新、卸、启用、停用、指定。改完回新的一份。
+    pub fn plugin_request(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        use fr_core::plugins::{Named, Pick, Source};
+        let plugins = &self.0.plugins;
+        let bad = |err: serde_json::Error| {
+            anyhow::Error::from(ApiError::new(ErrorCode::BadRequest, err.to_string()))
+        };
+        let done: std::result::Result<(), String> = match method {
+            "plugin.list" => Ok(()),
+            "plugin.add" => {
+                let ask: Source = serde_json::from_value(params).map_err(bad)?;
+                plugins.add(&ask.source).map(drop)
+            }
+            "plugin.update" => {
+                let ask: Source = serde_json::from_value(params).map_err(bad)?;
+                plugins.update(&ask.name)
+            }
+            "plugin.remove" => {
+                let ask: Named = serde_json::from_value(params).map_err(bad)?;
+                plugins.remove(&ask.name)
+            }
+            "plugin.enable" => {
+                let ask: Named = serde_json::from_value(params).map_err(bad)?;
+                plugins.enable(&ask.name, &ask.digest)
+            }
+            "plugin.disable" => {
+                let ask: Named = serde_json::from_value(params).map_err(bad)?;
+                plugins.disable(&ask.name)
+            }
+            "plugin.pick" => {
+                let ask: Pick = serde_json::from_value(params).map_err(bad)?;
+                plugins.set_pick(&ask.program, &ask.group, &ask.plugin)
+            }
+            other => Err(format!("没有这个方法：{other}")),
+        };
+        done.map_err(|err| anyhow::Error::from(ApiError::new(ErrorCode::Failed, err)))?;
+        if method != "plugin.list" {
+            // 换了人做：问过的「能选什么」不算数了
+            (self.0.caps_kept.lock().unwrap_or_else(|e| e.into_inner())).clear();
+        }
+        Ok(serde_json::to_value(plugins.list())?)
     }
 
     fn talk(&self, term: &str) -> Result<Arc<Talk>> {

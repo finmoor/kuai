@@ -107,6 +107,55 @@ pub enum Cmd {
     Drop(DropCmd),
     #[command(subcommand, about = tr("给 AI 程序的 kuai 技能"))]
     Skill(SkillCmd),
+    #[command(subcommand, about = tr("插件：安装、启用，选择各 AI 程序由谁提供"))]
+    Plugin(PluginCmd),
+}
+
+#[derive(Subcommand)]
+pub enum PluginCmd {
+    #[command(about = tr("列出插件"))]
+    List,
+    #[command(about = tr("列出各 AI 程序的各组由哪个插件提供"))]
+    Programs,
+    #[command(about = tr("安装插件；安装后需启用"))]
+    Add {
+        #[arg(value_name = trc("参数名", "来源"), help = tr("此主机上的目录，或 git 地址"))]
+        source: String,
+    },
+    #[command(about = tr("按安装时的来源更新；文件有更改时需重新启用"))]
+    Update {
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+    },
+    #[command(about = tr("卸载"))]
+    Remove {
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+    },
+    #[command(about = tr("确认并启用；启用后其代码以您的身份在此主机上运行"))]
+    Enable {
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+    },
+    #[command(about = tr("停用"))]
+    Disable {
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+    },
+    #[command(about = tr("指定 AI 程序由哪个插件提供"))]
+    Use {
+        #[arg(value_name = trc("参数名", "程序"), help = tr("如 claude、codex"))]
+        program: String,
+        #[arg(value_name = trc("参数名", "插件"), help = tr("插件名称；auto 表示自动选择"))]
+        plugin: String,
+        #[arg(long, value_name = trc("参数名", "组"), help = tr("只指定一个组：session、screen、quota、links"))]
+        group: Option<String>,
+    },
+    #[command(about = tr("检查目录中的插件：清单、能否启动和握手"))]
+    Check {
+        #[arg(value_name = trc("参数名", "目录"))]
+        dir: String,
+    },
 }
 
 // ---------- 常驻进程 ----------
