@@ -66,6 +66,16 @@ pub struct Plugin {
     /// 运行它要先装什么（清单里写的）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub needs: String,
+    /// 开发模式：直接运行 `dir` 里的代码，不用确认，文件变了自动重起
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dev: bool,
+    /// 它保存了数据：数据目录占多少字节；没有数据目录是 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<u64>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +153,9 @@ pub struct Source {
     /// 更新哪一个（`plugin.update`）
     #[serde(default)]
     pub name: String,
+    /// 开发模式（`plugin.add`）：不拷进来，直接运行 `source` 这个目录里的代码
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dev: bool,
 }
 
 /// `plugin.enable`、`plugin.disable`、`plugin.remove`
@@ -152,6 +165,9 @@ pub struct Named {
     /// 启用时：确认的是哪一份（[`Plugin::digest`]）。对不上的不启用
     #[serde(default)]
     pub digest: String,
+    /// 卸载时：它保存的数据一起删
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub data: bool,
 }
 
 /// `plugin.pick`：指定一家程序（或其中一个组）由谁做。
@@ -243,6 +259,19 @@ pub struct PluginRow {
     pub enable: Option<Enable>,
     /// 能「停用」
     pub disable: bool,
+    /// 能「更新」（照来源再取一次）
+    pub update: bool,
+    /// 「卸载」前的确认；内置的没有
+    pub remove: Option<Remove>,
+}
+
+/// 卸载前的确认框。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Remove {
+    pub title: String,
+    pub body: String,
+    /// 「同时删除它保存的数据」那个勾选项上的字；它没存过数据是空的，不出这一项
+    pub data: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -440,17 +469,23 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
         true => program_name(&plugin.program),
         false => plugin.program_name.clone(),
     };
-    let enable = |label: &str, primary: bool| Enable {
+    let enable = |label: &str, primary: bool| {
+        Enable {
         label: label.to_string(),
         primary,
         confirm: Confirm {
             title: crate::tf!("启用插件「{name}」？", name = plugin.name.as_str()),
-            lead: tr("启用后，它的代码以您的身份在此主机上运行：").to_string(),
+            lead: match plugin.dev {
+                true => tr("开发模式：直接运行此目录中的代码，文件更改后不再确认。它的代码以您的身份在此主机上运行：")
+                    .to_string(),
+                false => tr("启用后，它的代码以您的身份在此主机上运行：").to_string(),
+            },
             points: confirm_points(&program),
             run: plugin.run.join(" "),
             source: plugin.source.clone(),
             digest: plugin.digest.clone(),
         },
+    }
     };
     let groups: Vec<String> = plugin.groups.iter().map(|id| group_label(id)).collect();
     PluginRow {
@@ -458,12 +493,14 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
         version: plugin.version.clone(),
         source: plugin.source.clone(),
         groups: groups.join(tr("、")),
-        state: match plugin.builtin {
-            true => tr("内置").to_string(),
-            false => plugin.state.label().to_string(),
+        state: match (plugin.builtin, plugin.dev, plugin.state) {
+            (true, _, _) => tr("内置").to_string(),
+            (_, true, State::Enabled) => tr("开发模式").to_string(),
+            (_, _, state) => state.label().to_string(),
         },
         tone: match plugin.state {
             _ if plugin.builtin => "",
+            State::Enabled if plugin.dev => "warn",
             State::Enabled => "ok",
             State::Disabled => "",
             State::Unconfirmed | State::Changed => "warn",
@@ -479,6 +516,26 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
             State::Enabled | State::Broken => None,
         },
         disable: !plugin.builtin && plugin.state == State::Enabled,
+        update: !plugin.builtin && !plugin.dev && !plugin.source.is_empty(),
+        remove: (!plugin.builtin).then(|| Remove {
+            title: crate::tf!("卸载插件「{name}」？", name = plugin.name.as_str()),
+            body: match plugin.dev {
+                true => crate::tf!(
+                    "仅解除关联，不删除 {dir}。它修改过的程序配置不会还原。",
+                    dir = plugin.dir.as_str()
+                ),
+                false => crate::tf!(
+                    "将删除 {dir}。它修改过的程序配置不会还原。",
+                    dir = plugin.dir.as_str()
+                ),
+            },
+            data: plugin.data.map_or(String::new(), |bytes| {
+                crate::tf!(
+                    "同时删除它保存的数据（{size}）",
+                    size = crate::files::human_size(bytes).as_str()
+                )
+            }),
+        }),
         program,
     }
 }
@@ -634,5 +691,46 @@ mod tests {
         );
         assert_eq!(screen.by, "");
         assert_eq!(screen.missing, "无人提供：「fix」文件已更改，需重新确认");
+    }
+
+    #[test]
+    fn 卸载的确认_存过数据才问删不删_开发模式的不更新不删目录() {
+        let installed = Plugin {
+            source: "/src/fix".into(),
+            dir: "/home/me/.kuai/plugins/fix".into(),
+            data: Some(2048),
+            ..plugin("fix", "claude", &["screen"], State::Enabled)
+        };
+        let linked = Plugin {
+            source: "/work/pi".into(),
+            dir: "/work/pi".into(),
+            dev: true,
+            ..plugin("pi", "pi/pi", &["session"], State::Enabled)
+        };
+        let list = Plugins {
+            plugins: vec![official(), installed, linked],
+            programs: Vec::new(),
+        };
+        let view = list.view();
+        let [builtin, fix, pi] = view.rows.as_slice() else {
+            panic!()
+        };
+        assert!(builtin.remove.is_none() && !builtin.update);
+        let remove = fix.remove.as_ref().unwrap();
+        assert!(fix.update);
+        assert_eq!(
+            remove.body,
+            "将删除 /home/me/.kuai/plugins/fix。它修改过的程序配置不会还原。"
+        );
+        assert_eq!(remove.data, "同时删除它保存的数据（2 KB）");
+        // 开发模式：状态写明、不能更新，卸载不删目录；没存过数据的不出勾选项
+        assert_eq!((pi.state.as_str(), pi.tone), ("开发模式", "warn"));
+        assert!(!pi.update && pi.disable);
+        let remove = pi.remove.as_ref().unwrap();
+        assert_eq!(
+            remove.body,
+            "仅解除关联，不删除 /work/pi。它修改过的程序配置不会还原。"
+        );
+        assert_eq!(remove.data, "");
     }
 }

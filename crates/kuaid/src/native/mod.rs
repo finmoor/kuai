@@ -14,6 +14,7 @@ mod images;
 mod installed;
 mod plugins;
 mod talk;
+mod trace;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,6 +37,8 @@ use plugins::{BEAT, Plugins};
 pub use plugins::{hosted_item, hosted_programs, serve, set_machine};
 pub use talk::Picks;
 use talk::Talk;
+pub use talk::plain_screen;
+pub use trace::FILE as TRACE_FILE;
 
 use crate::out::Outbox;
 use crate::term::{Procs, Registry, Session};
@@ -159,7 +162,7 @@ impl Native {
             "plugin.list" => Ok(()),
             "plugin.add" => {
                 let ask: Source = serde_json::from_value(params).map_err(bad)?;
-                plugins.add(&ask.source).map(drop)
+                plugins.add(&ask.source, ask.dev).map(drop)
             }
             "plugin.update" => {
                 let ask: Source = serde_json::from_value(params).map_err(bad)?;
@@ -167,7 +170,7 @@ impl Native {
             }
             "plugin.remove" => {
                 let ask: Named = serde_json::from_value(params).map_err(bad)?;
-                plugins.remove(&ask.name)
+                plugins.remove(&ask.name, ask.data)
             }
             "plugin.enable" => {
                 let ask: Named = serde_json::from_value(params).map_err(bad)?;

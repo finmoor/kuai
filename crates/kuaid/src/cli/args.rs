@@ -131,6 +131,8 @@ pub enum PluginCmd {
     Remove {
         #[arg(value_name = trc("参数名", "名称"))]
         name: String,
+        #[arg(long, help = tr("同时删除它保存的数据"))]
+        data: bool,
     },
     #[command(about = tr("确认并启用；启用后其代码以您的身份在此主机上运行"))]
     Enable {
@@ -151,10 +153,35 @@ pub enum PluginCmd {
         #[arg(long, value_name = trc("参数名", "组"), help = tr("只指定一个组：session、screen、quota、links"))]
         group: Option<String>,
     },
-    #[command(about = tr("检查目录中的插件：清单、能否启动和握手"))]
+    #[command(about = tr("检查目录中的插件：清单、能否启动和握手，用 samples 中的样本核对识别结果"))]
     Check {
         #[arg(value_name = trc("参数名", "目录"))]
         dir: String,
+    },
+    #[command(about = tr("开发模式：直接运行目录中的代码，无需确认，文件更改后自动重新启动"))]
+    Dev {
+        #[arg(value_name = trc("参数名", "目录"))]
+        dir: String,
+    },
+    #[command(about = tr("查看开发模式的插件收发的消息"))]
+    Log {
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+        #[arg(short = 'f', long, help = tr("持续输出新的消息"))]
+        follow: bool,
+    },
+    #[command(about = tr("将终端当前的画面录成样本，保存到插件目录的 samples 中"))]
+    Record {
+        #[arg(value_name = trc("参数名", "会话"), help = tr("编号或名称"))]
+        session: String,
+        #[arg(value_name = trc("参数名", "目录"), help = tr("插件的目录"))]
+        dir: String,
+        #[arg(value_name = trc("参数名", "样本"), help = tr("样本的名称，如 idle、ask-command"))]
+        sample: String,
+        #[arg(long, value_name = trc("参数名", "说明"), help = tr("这一屏是什么情形"))]
+        about: Option<String>,
+        #[arg(long, help = tr("覆盖同名的样本"))]
+        force: bool,
     },
 }
 

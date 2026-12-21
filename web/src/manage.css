@@ -448,6 +448,7 @@ button.wtag:hover { color: var(--fg); }
 .plg-chip.bad { color: var(--del); border-color: color-mix(in srgb, var(--del) 40%, transparent); }
 .plg-note { max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-size: calc(12px * var(--k)); color: var(--mute); }
 .plg-lead { color: var(--fg); }
+.plg-data { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: calc(13px * var(--k)); }
 .plg-pts { margin: 0 0 10px; padding-left: 18px; font-size: calc(14px * var(--k)); line-height: 1.6; }
 .plg-kv { display: grid; grid-template-columns: 52px 1fr; gap: 3px 10px; font-size: calc(14px * var(--k)); color: var(--mute); }
 .plg-kv code { font: calc(12px * var(--k)) var(--mono); color: var(--fg); overflow-wrap: anywhere; align-self: center; }

@@ -337,8 +337,14 @@ pub(super) fn handle(
             spawn(move || conn.reply(id, shared.native.plugin_request(&method, params)));
         }
         "talk.sample" => {
-            let sample =
-                required(&request.params, "term").and_then(|term| shared.native.sample(&term));
+            let sample = required(&request.params, "term").and_then(|term| {
+                shared.native.sample(&term).or_else(|err| {
+                    // 没连着对话的终端（还没有插件做这家程序）：只给画面
+                    let shot = shared.terms.get(&term).and_then(|session| session.shot());
+                    let screen = shot.and_then(crate::native::plain_screen).ok_or(err)?;
+                    Ok(serde_json::json!({ "screen": screen }))
+                })
+            });
             conn.reply(id, sample);
         }
         // 给不绑仓库的会话建目录、替程序信任它：和 `task_trust` 一样放到自己的线程里

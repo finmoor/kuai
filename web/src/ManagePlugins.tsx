@@ -2,10 +2,10 @@
 import { useEffect, useState } from "preact/hooks";
 import { Back } from "./Head";
 import { Icon } from "./icons";
-import { t, tf } from "./i18n";
+import { t } from "./i18n";
 import { loadPlugins, plugins, pluginsBusy, runPlugin, type Confirm, type PluginRow } from "./plugins";
 import { generation, link, narrow } from "./state";
-import { confirm, Dialog, input } from "./ui";
+import { Dialog, input } from "./ui";
 
 /** 启用前的确认：它能做什么、怎么运行、从哪来。回车不算，要点「启用」。 */
 function EnableDialog(props: { name: string; ask: Confirm; onClose: () => void }) {
@@ -63,14 +63,35 @@ async function add(): Promise<void> {
   if (source) await runPlugin("plugin.add", { source });
 }
 
-async function remove(name: string): Promise<void> {
-  const ok = await confirm({
-    title: tf("卸载插件「{name}」？", { name }),
-    body: t("它修改过的程序配置和它保存的数据不会删除。"),
-    action: t("卸载"),
-    danger: true,
-  });
-  if (ok) await runPlugin("plugin.remove", { name });
+/** 卸载前的确认：删什么；它存过数据的多一个勾选项（默认不删）。回车不算。 */
+function RemoveDialog(props: { name: string; ask: NonNullable<PluginRow["remove"]>; onClose: () => void }) {
+  const { ask } = props;
+  const [data, setData] = useState(false);
+  return (
+    <Dialog title={ask.title} onClose={props.onClose} width={460}>
+      <p class="dbody">{ask.body}</p>
+      {ask.data && (
+        <label class="plg-data">
+          <input type="checkbox" checked={data} onChange={() => setData(!data)} />
+          {ask.data}
+        </label>
+      )}
+      <div class="dbtns">
+        <button class="btn" onClick={props.onClose}>
+          {t("取消")}
+        </button>
+        <button
+          class="btn dgr"
+          onClick={() => {
+            props.onClose();
+            void runPlugin("plugin.remove", { name: props.name, data });
+          }}
+        >
+          {t("卸载")}
+        </button>
+      </div>
+    </Dialog>
+  );
 }
 
 export function PluginsSection() {
@@ -80,6 +101,7 @@ export function PluginsSection() {
     loadPlugins();
   }, [live, generation.value]);
   const [asking, setAsking] = useState<PluginRow | null>(null);
+  const [removing, setRemoving] = useState<PluginRow | null>(null);
   const now = plugins.value;
   const busy = pluginsBusy.value;
   return (
@@ -142,21 +164,22 @@ export function PluginsSection() {
                   {t("停用")}
                 </button>
               )}
-              {!row.builtin && (
-                <>
-                  <button class="btn sm ghost" disabled={busy} onClick={() => void runPlugin("plugin.update", { name: row.name })}>
-                    {t("更新")}
-                  </button>
-                  <button class="btn sm ghost" disabled={busy} onClick={() => void remove(row.name)}>
-                    {t("卸载")}
-                  </button>
-                </>
+              {row.update && (
+                <button class="btn sm ghost" disabled={busy} onClick={() => void runPlugin("plugin.update", { name: row.name })}>
+                  {t("更新")}
+                </button>
+              )}
+              {row.remove && (
+                <button class="btn sm ghost" disabled={busy} onClick={() => setRemoving(row)}>
+                  {t("卸载")}
+                </button>
               )}
             </span>
           </div>
         ))}
       </div>
       {asking?.enable && <EnableDialog name={asking.name} ask={asking.enable.confirm} onClose={() => setAsking(null)} />}
+      {removing?.remove && <RemoveDialog name={removing.name} ask={removing.remove} onClose={() => setRemoving(null)} />}
     </div>
   );
 }

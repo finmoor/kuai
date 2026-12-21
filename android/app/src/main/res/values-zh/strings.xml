@@ -408,6 +408,4 @@
     <string name="plugin_install_title">安装插件</string>
     <string name="plugin_source_hint">此主机上的目录，或 git 地址</string>
     <string name="plugin_install_note">安装后为「未确认」，启用前不会运行。</string>
-    <string name="plugin_remove_title">卸载插件「%1$s」？</string>
-    <string name="plugin_remove_body">它修改过的程序配置和它保存的数据不会删除。</string>
 </resources>

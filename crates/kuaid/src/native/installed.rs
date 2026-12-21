@@ -4,6 +4,9 @@
 //! 摘要），之后任何文件变了都要重新确认。目录里有指到外面的链接的不给确认。每次起它之前先看一眼
 //! 目录的大小和改动时刻（[`stamp`]），变了才重算摘要。
 //!
+//! 开发模式（写插件的人用）：不拷进来，记下的是一个目录，直接运行里面的代码，不用确认；文件变了
+//! 下次用到时重起（[`Installed::dev_stamp`]）。
+//!
 //! 设计见 `docs/design/native-chat/插件框架.md` 2.2、2.7。
 
 use std::collections::BTreeMap;
@@ -44,6 +47,9 @@ struct Entry {
     stamp: String,
     #[serde(default)]
     enabled: bool,
+    /// 开发模式：直接运行这个目录里的代码（完整路径）；不是开发模式是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    dev: String,
 }
 
 /// 一家程序选了谁。
@@ -86,6 +92,8 @@ pub struct Found {
     /// 目录现在的摘要（算不出是空的）
     pub digest: String,
     pub added: u64,
+    /// 开发模式
+    pub dev: bool,
 }
 
 #[derive(Default)]
@@ -129,6 +137,24 @@ impl Installed {
         Some(self.root().ok()?.join("plugin-data").join(name))
     }
 
+    /// 它的数据目录占多少字节；还没有数据目录是 None。
+    pub fn data_size(&self, name: &str) -> Option<u64> {
+        let dir = self.data_dir(name).filter(|dir| dir.is_dir())?;
+        let files = walk(&dir).ok()?;
+        Some(
+            (files.iter())
+                .filter_map(|(_, path, _)| std::fs::symlink_metadata(path).ok())
+                .map(|meta| meta.len())
+                .sum(),
+        )
+    }
+
+    /// 开发模式的插件：目录现在的样子（[`watch_stamp`]）。不是开发模式的是 None。
+    pub fn dev_stamp(&self, name: &str) -> Option<String> {
+        let dir = self.file.locked().plugins.get(name)?.dev.clone();
+        (!dir.is_empty()).then(|| watch_stamp(Path::new(&dir)))
+    }
+
     fn save(&self, file: &File) {
         let Ok(root) = self.root() else {
             return;
@@ -161,6 +187,12 @@ impl Installed {
             // 装到一半的
             .filter(|name| !name.starts_with('.'))
             .collect();
+        // 开发模式的不在这个目录里
+        for (name, entry) in &self.file.locked().plugins {
+            if !entry.dev.is_empty() && !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
         names.sort();
         let mut found: Vec<Found> = names.iter().map(|name| self.look(&dir, name)).collect();
         found.sort_by(|a, b| a.added.cmp(&b.added).then_with(|| a.name.cmp(&b.name)));
@@ -170,12 +202,16 @@ impl Installed {
     /// 装着的一个；没有是 None。
     pub fn one(&self, name: &str) -> Option<Found> {
         let dir = self.plugins_dir().ok()?;
-        (valid_name(name) && dir.join(name).is_dir()).then(|| self.look(&dir, name))
+        let dev = (self.file.locked().plugins.get(name)).is_some_and(|entry| !entry.dev.is_empty());
+        (valid_name(name) && (dev || dir.join(name).is_dir())).then(|| self.look(&dir, name))
     }
 
     fn look(&self, plugins: &Path, name: &str) -> Found {
-        let dir = plugins.join(name);
         let entry = (self.file.locked().plugins.get(name).cloned()).unwrap_or_default();
+        if !entry.dev.is_empty() {
+            return look_dev(name, entry);
+        }
+        let dir = plugins.join(name);
         let manifest = read_manifest(&dir).and_then(|manifest| match manifest.name == name {
             true => Ok(manifest),
             false => Err(tf!(
@@ -203,6 +239,7 @@ impl Installed {
             source: entry.source,
             digest: digest.unwrap_or_default(),
             added: entry.added,
+            dev: false,
         }
     }
 
@@ -254,6 +291,15 @@ impl Installed {
                     name = manifest.name.as_str()
                 ));
             }
+            // 开发模式关联着同名的
+            let linked = (self.file.locked().plugins.get(&manifest.name))
+                .is_some_and(|entry| !entry.dev.is_empty());
+            if linked {
+                return Err(tf!(
+                    "插件「{name}」已安装，请先卸载",
+                    name = manifest.name.as_str()
+                ));
+            }
             std::fs::rename(&staged, &target).map_err(|err| err.to_string())?;
             Ok(manifest.name)
         })();
@@ -276,9 +322,43 @@ impl Installed {
         Ok(name)
     }
 
+    /// 开发模式：记下 `source` 这个目录，直接运行里面的代码，不用确认。回它的名字。
+    pub fn add_dev(&self, source: &str) -> Result<String, String> {
+        let dir = std::fs::canonicalize(source.trim())
+            .ok()
+            .filter(|dir| dir.is_dir())
+            .ok_or_else(|| tf!("找不到目录 {path}", path = source.trim()))?;
+        let dir = clean_path(&dir);
+        let manifest = read_manifest(Path::new(&dir))?;
+        if manifest.run.is_empty() {
+            return Err(tr("清单未写明如何运行（run）").to_string());
+        }
+        let plugins = self.plugins_dir()?;
+        let mut file = self.file.locked();
+        if plugins.join(&manifest.name).exists() || file.plugins.contains_key(&manifest.name) {
+            return Err(tf!(
+                "插件「{name}」已安装，请先卸载",
+                name = manifest.name.as_str()
+            ));
+        }
+        let entry = Entry {
+            source: crate::dirs::shown(&dir),
+            added: fr_core::store::now_ms(),
+            enabled: true,
+            dev: dir,
+            ..Entry::default()
+        };
+        file.plugins.insert(manifest.name.clone(), entry);
+        self.save(&file);
+        Ok(manifest.name)
+    }
+
     /// 照装的时候的来源再取一次。内容变了的要重新确认。
     pub fn update(&self, name: &str) -> Result<(), String> {
         let found = self.one(name).ok_or_else(|| gone(name))?;
+        if found.dev {
+            return Err(tr("开发模式的插件直接运行目录中的代码，无需更新").to_string());
+        }
         if found.source.is_empty() {
             return Err(tr("未记录此插件的来源，请卸载后重新安装").to_string());
         }
@@ -314,10 +394,16 @@ impl Installed {
         Ok(())
     }
 
-    /// 卸掉：目录删掉，记下的、指定它的选择一起去掉。它自己的数据目录留着。
-    pub fn remove(&self, name: &str) -> Result<(), String> {
+    /// 卸掉：目录删掉（开发模式的只是不再记着，目录不动），记下的、指定它的选择一起去掉。它自己的
+    /// 数据目录 `data` 为真才删。
+    pub fn remove(&self, name: &str, data: bool) -> Result<(), String> {
         let found = self.one(name).ok_or_else(|| gone(name))?;
-        std::fs::remove_dir_all(&found.dir).map_err(|err| err.to_string())?;
+        if !found.dev {
+            std::fs::remove_dir_all(&found.dir).map_err(|err| err.to_string())?;
+        }
+        if data && let Some(dir) = self.data_dir(name) {
+            remove_tree(&dir);
+        }
         let mut file = self.file.locked();
         file.plugins.remove(name);
         unpick(&mut file, name);
@@ -332,7 +418,7 @@ impl Installed {
         if found.state == State::Broken {
             return Err(found.note);
         }
-        if digest != found.digest {
+        if !found.dev && digest != found.digest {
             return Err(tr("插件的文件在确认期间已更改，请重新查看后确认").to_string());
         }
         let mut file = self.file.locked();
@@ -378,6 +464,65 @@ impl Installed {
 
 fn gone(name: &str) -> String {
     tf!("未安装插件「{name}」", name = name)
+}
+
+/// 开发模式的一个：不算摘要、不用确认，清单读得了、没停用就能用。
+fn look_dev(name: &str, entry: Entry) -> Found {
+    let dir = PathBuf::from(&entry.dev);
+    let manifest = read_manifest(&dir).and_then(|manifest| match manifest.name == name {
+        true => Ok(manifest),
+        false => Err(tf!(
+            "清单中的名称已改为「{manifest}」，请卸载后重新关联",
+            manifest = manifest.name.as_str()
+        )),
+    });
+    let (state, note) = match &manifest {
+        Err(err) => (State::Broken, err.clone()),
+        Ok(manifest) if manifest.run.is_empty() => {
+            (State::Broken, tr("清单未写明如何运行（run）").to_string())
+        }
+        Ok(_) if !entry.enabled => (State::Disabled, String::new()),
+        Ok(_) => (State::Enabled, String::new()),
+    };
+    Found {
+        name: name.to_string(),
+        dir,
+        manifest,
+        state,
+        note,
+        source: entry.source,
+        digest: String::new(),
+        added: entry.added,
+        dev: true,
+    }
+}
+
+/// 开发模式的目录现在的样子：各个文件的大小和改动时刻。依赖、编译结果、样本、版本库不看
+/// （`node_modules`、`target`、`samples` 和以 `.` 开头的），不然每次都要走一遍几万个文件。
+fn watch_stamp(dir: &Path) -> String {
+    fn inner(dir: &Path, sum: &mut (u64, u64, u128)) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') || ["node_modules", "target", "samples"].contains(&&*name) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                inner(&entry.path(), sum);
+                continue;
+            }
+            let modified = (meta.modified().ok())
+                .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |since| since.as_nanos());
+            *sum = (sum.0 + 1, sum.1 + meta.len(), sum.2.max(modified));
+        }
+    }
+    let mut sum = (0, 0, 0);
+    inner(dir, &mut sum);
+    format!("{}:{}:{}", sum.0, sum.1, sum.2)
 }
 
 /// 指定 `name` 的选择都去掉（卸了、停用了）。
@@ -742,9 +887,59 @@ features = [{ id = "view" }]
         assert!(!picks.contains_key("claude"));
         assert_eq!(picks["codex"].groups["screen"], "other");
 
-        store.remove("pi-fix").unwrap();
+        store.remove("pi-fix", false).unwrap();
         assert!(store.one("pi-fix").is_none());
         assert!(store.all().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 开发模式_直接用那个目录_不用确认_卸载不删目录() {
+        let dir = scratch("dev");
+        let store = Installed::default();
+        store.load(dir.join("home"));
+        let from = source(&dir);
+        assert_eq!(store.add_dev(&from.to_string_lossy()).unwrap(), "pi-fix");
+        let found = store.one("pi-fix").unwrap();
+        assert!(found.dev);
+        assert_eq!(found.state, State::Enabled);
+        assert_eq!(
+            std::fs::canonicalize(&found.dir).unwrap(),
+            std::fs::canonicalize(&from).unwrap()
+        );
+        assert!(store.usable("pi-fix").is_ok());
+        assert_eq!(store.all().len(), 1);
+        // 同名的不能再装、再关联
+        assert!(store.add(&from.to_string_lossy()).is_err());
+        assert!(store.add_dev(&from.to_string_lossy()).is_err());
+        assert!(store.update("pi-fix").is_err());
+        // 改了文件：还是能用，目录的样子变了（据此重起）；依赖、样本、版本库里的不算
+        let before = store.dev_stamp("pi-fix").unwrap();
+        std::fs::create_dir_all(from.join("node_modules/x")).unwrap();
+        std::fs::write(from.join("node_modules/x/index.js"), "// dep").unwrap();
+        std::fs::write(from.join(".git/HEAD"), "changed").unwrap();
+        assert_eq!(store.dev_stamp("pi-fix").unwrap(), before);
+        std::fs::write(from.join("main.js"), "// changed").unwrap();
+        assert_ne!(store.dev_stamp("pi-fix").unwrap(), before);
+        assert_eq!(store.one("pi-fix").unwrap().state, State::Enabled);
+        // 停用、再启用不用摘要
+        store.disable("pi-fix").unwrap();
+        assert_eq!(store.one("pi-fix").unwrap().state, State::Disabled);
+        store.enable("pi-fix", "").unwrap();
+        assert_eq!(store.one("pi-fix").unwrap().state, State::Enabled);
+        // 清单坏了：不能用，写明原因
+        std::fs::write(from.join(MANIFEST), "name = ").unwrap();
+        assert_eq!(store.one("pi-fix").unwrap().state, State::Broken);
+        // 卸载：只是不再记着，目录还在；数据目录要了才删
+        let data = store.data_dir("pi-fix").unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("kept.txt"), "12345").unwrap();
+        assert_eq!(store.data_size("pi-fix"), Some(5));
+        store.remove("pi-fix", true).unwrap();
+        assert!(store.one("pi-fix").is_none());
+        assert!(from.join("main.js").exists());
+        assert!(!data.exists());
+        assert_eq!(store.data_size("pi-fix"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
