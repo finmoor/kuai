@@ -8,8 +8,8 @@ repository.workspace = true
 
 # 通知渠道：把发生的事发到 Webhook、Telegram。编进 kuaid，由它另起进程
 # （`kuaid agent-impl notify-official`）经插件协议说话。清单是同目录的 plugin.toml。
+# 发请求交给主机上的 curl：这里不依赖带 TLS 的库（Linux 版 kuaid 只依赖纯 Rust 的库）。
 [dependencies]
 fr-core.workspace = true
 fr-plugin.workspace = true
 serde_json.workspace = true
-ureq.workspace = true
