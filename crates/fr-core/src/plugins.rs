@@ -148,9 +148,12 @@ pub struct Plugin {
     /// 能预览哪些文件（扩展名，小写）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub previews: Vec<String>,
-    /// 带来的通知渠道（名字）
+    /// 带来的通知渠道、触发器、导出格式、命令（名字）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels: Vec<String>,
+    /// `channels` 里有哪几类：`notify`、`trigger`、`export`、`command`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<String>,
     /// 它的设置：要填的几样、现在填的（不带密码类的）、密码类里已经填了的
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<crate::form::Field>,
@@ -179,13 +182,26 @@ pub struct Plugin {
 }
 
 impl Plugin {
-    /// 给人看的两栏：做哪家程序、提供什么。只做文件预览的是「文件预览」和各个扩展名。
+    /// 给人看的两栏：做哪家程序、提供什么。不做哪家程序的，前一栏写它带来的那一类（几类都有写「扩展」），
+    /// 后一栏是各个名字。
     pub fn shown(&self) -> (String, String) {
-        if self.program.is_empty() && !self.previews.is_empty() {
-            return (tr("文件预览").to_string(), self.previews.join(tr("、")));
-        }
-        if self.program.is_empty() && !self.channels.is_empty() {
-            return (tr("通知渠道").to_string(), self.channels.join(tr("、")));
+        if self.program.is_empty() {
+            let mut kinds: Vec<&str> = self.kinds.iter().map(String::as_str).collect();
+            if !self.previews.is_empty() {
+                kinds.insert(0, "preview");
+            }
+            let label = match kinds.as_slice() {
+                ["preview"] => tr("文件预览"),
+                ["notify"] => tr("通知渠道"),
+                ["trigger"] => tr("触发器"),
+                ["export"] => tr("导出格式"),
+                ["command"] => tr("命令"),
+                _ => tr("扩展"),
+            };
+            let names: Vec<&str> = (self.previews.iter().chain(&self.channels))
+                .map(String::as_str)
+                .collect();
+            return (label.to_string(), names.join(tr("、")));
         }
         let program = match self.program_name.is_empty() {
             true => program_name(&self.program),

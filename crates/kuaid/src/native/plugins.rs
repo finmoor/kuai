@@ -205,6 +205,20 @@ fn channel_names(manifest: &Manifest) -> Vec<String> {
         .collect()
 }
 
+/// `channel_names` 里有哪几类。
+fn kinds(manifest: &Manifest) -> Vec<String> {
+    [
+        ("notify", manifest.notify.is_empty()),
+        ("trigger", manifest.trigger.is_empty()),
+        ("export", manifest.export.is_empty()),
+        ("command", manifest.command.is_empty()),
+    ]
+    .into_iter()
+    .filter(|(_, none)| !none)
+    .map(|(kind, _)| kind.to_string())
+    .collect()
+}
+
 /// 清单里写的能预览的文件：扩展名，小写、不带点。
 fn extensions(manifest: &Manifest) -> Vec<String> {
     let mut all: Vec<String> = (manifest.preview.iter())
@@ -723,6 +737,7 @@ impl Plugins {
                 groups: groups(&one.manifest),
                 previews: extensions(&one.manifest),
                 channels: channel_names(&one.manifest),
+                kinds: kinds(&one.manifest),
                 resident: one.manifest.resident,
                 ..self.settings_shown(&one.manifest)
             })
@@ -765,6 +780,7 @@ impl Plugins {
                 groups: manifest.map_or(Vec::new(), groups),
                 previews: manifest.map_or(Vec::new(), extensions),
                 channels: manifest.map_or(Vec::new(), channel_names),
+                kinds: manifest.map_or(Vec::new(), kinds),
                 resident: manifest.is_some_and(|one| one.resident),
                 settings: shown.settings,
                 values: shown.values,

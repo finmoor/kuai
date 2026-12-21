@@ -129,11 +129,16 @@ pub fn all<'a, 'i>(node: Node<'a, 'i>, name: &'static str) -> impl Iterator<Item
 pub mod tests {
     use std::io::Write as _;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// 测试用：把几个文件打成一个 zip，放在临时目录里。
+    /// 测试用：把几个文件打成一个 zip，放在临时目录里。各条测试同时跑，文件名各不相同。
     pub fn pack(name: &str, files: &[(&str, &str)]) -> PathBuf {
-        let path =
-            std::env::temp_dir().join(format!("plugin-office-{}-{name}", std::process::id()));
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "plugin-office-{}-{}-{name}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
         let options = zip::write::SimpleFileOptions::default();
         for (name, text) in files {
