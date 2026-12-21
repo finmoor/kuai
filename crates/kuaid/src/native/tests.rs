@@ -995,11 +995,15 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
         detail,
         choices,
         custom,
+        terminal,
     } = &ask.kind
     else {
         panic!("{ask:?}");
     };
-    assert_eq!((title.as_str(), *custom), ("Export conversation", true));
+    assert_eq!(
+        (title.as_str(), *custom, *terminal),
+        ("Export conversation", true, false)
+    );
     assert_eq!(detail, "Copy to clipboard：About 0\nSave to file：About 1");
     let shown: Vec<(&str, ChoiceKind, &str)> = (choices.iter())
         .map(|choice| (choice.id.as_str(), choice.kind, choice.label.as_str()))
@@ -1009,7 +1013,8 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
         [
             ("o1", ChoiceKind::Other, "Copy to clipboard"),
             ("o2", ChoiceKind::Other, "Save to file"),
-            ("cancel", ChoiceKind::Deny, "取消"),
+            // 「取消」两个字由各端照自己的语言写
+            ("cancel", ChoiceKind::Cancel, ""),
         ]
     );
     // 选第二项：按下、看到指过去了、回车
@@ -1075,19 +1080,20 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
         title,
         detail,
         choices,
+        terminal,
         ..
     } = &state.asks[0].kind
     else {
         panic!("{:?}", state.asks);
     };
-    // 标题照程序写的，只有一个「取消」（按 Esc）
+    // 标题照程序写的，只有一个「取消」（按 Esc）；「请切换到终端操作」由各端写
     assert_eq!(title, "Export conversation");
     assert_eq!(choices.len(), 1);
     assert_eq!(
-        (choices[0].id.as_str(), choices[0].label.as_str()),
-        ("cancel", "取消")
+        (choices[0].id.as_str(), choices[0].kind),
+        ("cancel", ChoiceKind::Cancel)
     );
-    assert_eq!(detail, "请切换到终端操作");
+    assert!(*terminal && detail.is_empty());
     stage.show(&mut program);
     assert!(stage.step().asks.is_empty());
     // 人自己在终端里开的选项面板也一样

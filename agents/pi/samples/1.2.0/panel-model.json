@@ -168,9 +168,9 @@
     },
     "ask": {
       "state": "present",
-      "mark": "12cb9d0ba142",
+      "mark": "20deafdf346d",
       "kind": "dialog",
-      "title": "Only showing models from configured providers. Use /login to add providers.",
+      "title": "Select model",
       "complete": true,
       "choices": [
         {

@@ -165,8 +165,9 @@ function view(screen) {
     let start = hintRow;
     while (start > 0 && !RULE.test(rows[start - 1]) && !BUSY_RULE.test(rows[start - 1])) start--;
     // 标题那一行右边可能还有别的（恢复会话的筛选条件）
-    const title = (rows.slice(start, bottom).find((text) => text.trim() !== "") ?? "").trim().split(/\s{2,}/)[0].slice(0, 80);
     const picker = modelPanel(rows, start, hintRow, hint.text);
+    // 选模型的面板没有标题（第一行是一句提醒）
+    const title = picker ? "Select model" : (rows.slice(start, bottom).find((text) => text.trim() !== "") ?? "").trim().split(/\s{2,}/)[0].slice(0, 80);
     return {
       noise: start > 0 ? [[0, start - 1]] : [],
       screen: "terminal",
