@@ -1,0 +1,161 @@
+//! zip 包里的文件：取出来、解析成 XML。
+
+use std::fs::File;
+use std::io::Read as _;
+use std::path::Path;
+
+use fr_plugin::rpc::RpcError;
+use roxmltree::Node;
+
+pub type Fallible<T> = Result<T, RpcError>;
+
+/// 文件坏了，或不是这种格式。
+pub fn broken() -> RpcError {
+    RpcError::new(RpcError::BROKEN, "文件已损坏或不是这种格式")
+}
+
+fn other(err: impl ToString) -> RpcError {
+    RpcError::other(err.to_string())
+}
+
+/// 包里的一个文件解开以后最多这么大（再大的不读：一张几十万行的表）
+const ENTRY_MAX: u64 = 64 * 1024 * 1024;
+
+pub struct Pack {
+    archive: zip::ZipArchive<File>,
+}
+
+impl Pack {
+    pub fn open(path: &Path) -> Fallible<Pack> {
+        let file = File::open(path).map_err(other)?;
+        let archive = zip::ZipArchive::new(file).map_err(|_| broken())?;
+        Ok(Pack { archive })
+    }
+
+    /// 包里的一个文件的内容；没有是 None。
+    pub fn read(&mut self, name: &str) -> Fallible<Option<String>> {
+        let name = name.trim_start_matches('/');
+        let mut entry = match self.archive.by_name(name) {
+            Ok(entry) => entry,
+            Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+            Err(_) => return Err(broken()),
+        };
+        if entry.size() > ENTRY_MAX {
+            return Err(RpcError::new(RpcError::TOO_BIG, "文件过大"));
+        }
+        let mut bytes = Vec::new();
+        (&mut entry)
+            .take(ENTRY_MAX)
+            .read_to_end(&mut bytes)
+            .map_err(|_| broken())?;
+        // 有的程序写出来带着 BOM
+        let text = String::from_utf8_lossy(&bytes);
+        Ok(Some(text.trim_start_matches('\u{feff}').to_string()))
+    }
+
+    /// 一定要有的那个文件。
+    pub fn must(&mut self, name: &str) -> Fallible<String> {
+        (self.read(name)?).ok_or_else(broken)
+    }
+}
+
+/// 解析 XML。
+pub fn parse(text: &str) -> Fallible<roxmltree::Document<'_>> {
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..roxmltree::ParsingOptions::default()
+    };
+    roxmltree::Document::parse_with_options(text, options).map_err(|_| broken())
+}
+
+/// 关系文件（`_rels/*.rels`）：编号 → 指到哪（照 `base` 这个目录算成包里的完整路径）。
+pub fn rels(text: &str, base: &str) -> Vec<(String, String)> {
+    let Ok(doc) = parse(text) else {
+        return Vec::new();
+    };
+    (doc.descendants())
+        .filter(|node| named(node, "Relationship"))
+        .filter_map(|node| {
+            let target = node.attribute("Target")?;
+            let full = match target.strip_prefix('/') {
+                Some(absolute) => absolute.to_string(),
+                None => join(base, target),
+            };
+            Some((node.attribute("Id")?.to_string(), full))
+        })
+        .collect()
+}
+
+/// `base/target`，把 `..` 走掉。
+fn join(base: &str, target: &str) -> String {
+    let mut parts: Vec<&str> = base.split('/').filter(|part| !part.is_empty()).collect();
+    for part in target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => drop(parts.pop()),
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
+/// 只看标签的名字、不看名字空间（这几种格式里前缀各家写法不一）。
+pub fn named(node: &Node, name: &str) -> bool {
+    node.is_element() && node.tag_name().name() == name
+}
+
+/// 不看名字空间取属性（`w:val`、`r:id` 这类）。
+pub fn attr<'a>(node: &Node<'a, '_>, name: &str) -> Option<&'a str> {
+    (node.attributes())
+        .find(|attribute| attribute.name() == name)
+        .map(|attribute| attribute.value())
+}
+
+/// 名字是 `name` 的子节点。
+pub fn kids<'a, 'i>(node: Node<'a, 'i>, name: &'static str) -> impl Iterator<Item = Node<'a, 'i>> {
+    node.children().filter(move |child| named(child, name))
+}
+
+pub fn kid<'a, 'i>(node: Node<'a, 'i>, name: &'static str) -> Option<Node<'a, 'i>> {
+    kids(node, name).next()
+}
+
+/// 名字是 `name` 的后代节点（各层都算）。
+pub fn all<'a, 'i>(node: Node<'a, 'i>, name: &'static str) -> impl Iterator<Item = Node<'a, 'i>> {
+    node.descendants().filter(move |child| named(child, name))
+}
+
+#[cfg(test)]
+pub mod tests {
+    use std::io::Write as _;
+    use std::path::PathBuf;
+
+    /// 测试用：把几个文件打成一个 zip，放在临时目录里。
+    pub fn pack(name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("plugin-office-{}-{name}", std::process::id()));
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, text) in files {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn 关系文件里的路径_照所在的目录算() {
+        let text = r#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+            <Relationship Id="rId2" Target="/xl/worksheets/sheet2.xml"/>
+            <Relationship Id="rId3" Target="../media/a.png"/></Relationships>"#;
+        assert_eq!(
+            super::rels(text, "xl"),
+            [
+                ("rId1".to_string(), "xl/worksheets/sheet1.xml".to_string()),
+                ("rId2".to_string(), "xl/worksheets/sheet2.xml".to_string()),
+                ("rId3".to_string(), "media/a.png".to_string()),
+            ]
+        );
+    }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "plugin-office"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Word、Excel、PowerPoint 文件的预览：转成 Markdown、表格。编进 kuaid，由它另起进程
+# （`kuaid agent-impl office-official`）经插件协议说话。清单是同目录的 plugin.toml。
+[dependencies]
+fr-core.workspace = true
+fr-plugin.workspace = true
+# 这几种文件都是 zip 包着的 XML
+zip = { version = "9.5.1", default-features = false, features = ["deflate"] }
+roxmltree = "0.21"

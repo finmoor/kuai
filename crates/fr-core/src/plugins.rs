@@ -89,6 +89,9 @@ pub struct Plugin {
     /// 做哪几个组（`session`、`screen`、`quota`、`links`）
     #[serde(default)]
     pub groups: Vec<String>,
+    /// 能预览哪些文件（扩展名，小写）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previews: Vec<String>,
     /// 怎么运行（清单里写的）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub run: Vec<String>,
@@ -104,6 +107,24 @@ pub struct Plugin {
     /// 来源里有新版：git 装的是新提交的短号，目录装的是空的。没有、没看过是 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub newer: Option<String>,
+}
+
+impl Plugin {
+    /// 给人看的两栏：做哪家程序、提供什么。只做文件预览的是「文件预览」和各个扩展名。
+    pub fn shown(&self) -> (String, String) {
+        if self.program.is_empty() && !self.previews.is_empty() {
+            return (tr("文件预览").to_string(), self.previews.join(tr("、")));
+        }
+        let program = match self.program_name.is_empty() {
+            true => program_name(&self.program),
+            false => self.program_name.clone(),
+        };
+        let mut groups: Vec<String> = self.groups.iter().map(|id| group_label(id)).collect();
+        if !self.previews.is_empty() {
+            groups.push(tr("文件预览").to_string());
+        }
+        (program, groups.join(tr("、")))
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -219,6 +240,14 @@ pub struct Pick {
 
 /// 启用以后这个插件能做什么（确认时列给人看的几条）。
 fn confirm_points(program: &str) -> Vec<String> {
+    // 只做文件预览的：不碰 AI 程序
+    if program.is_empty() {
+        return vec![
+            tr("可读取您的文件，可访问网络。").to_string(),
+            tr("打开它支持的文件时自动运行。").to_string(),
+            tr("文件更改后需重新确认；它依赖的解释器和外部程序不在检查范围内。").to_string(),
+        ];
+    }
     vec![
         crate::tf!(
             "可读取 {program} 的登录信息和您的文件，可访问网络。",
@@ -511,9 +540,11 @@ pub fn program_name(id: &str) -> String {
 }
 
 fn plugin_row(plugin: &Plugin) -> PluginRow {
-    let program = match plugin.program_name.is_empty() {
-        true => program_name(&plugin.program),
-        false => plugin.program_name.clone(),
+    let (program, groups) = plugin.shown();
+    // 确认时说的是哪家程序；只做文件预览的没有
+    let subject = match plugin.program.is_empty() {
+        true => String::new(),
+        false => program.clone(),
     };
     let enable = |label: &str, primary: bool| {
         Enable {
@@ -526,19 +557,18 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
                     .to_string(),
                 false => tr("启用后，它的代码以您的身份在此主机上运行：").to_string(),
             },
-            points: confirm_points(&program),
+            points: confirm_points(&subject),
             run: plugin.run.join(" "),
             source: plugin.source.clone(),
             digest: plugin.digest.clone(),
         },
     }
     };
-    let groups: Vec<String> = plugin.groups.iter().map(|id| group_label(id)).collect();
     PluginRow {
         name: plugin.name.clone(),
         version: plugin.version.clone(),
         source: plugin.source.clone(),
-        groups: groups.join(tr("、")),
+        groups,
         state: match (plugin.builtin, plugin.dev, plugin.state) {
             (true, _, _) => tr("内置").to_string(),
             (_, true, State::Enabled) => tr("开发模式").to_string(),

@@ -201,6 +201,48 @@ impl Native {
         Ok(serde_json::to_value(plugins.list())?)
     }
 
+    /// `fs.preview`：把一个文件交给能预览它的插件转成能画的。
+    pub fn preview(&self, params: serde_json::Value) -> Result<serde_json::Value> {
+        use fr_core::preview::{Preview, Purpose};
+        use fr_plugin::rpc::RpcError;
+        let text = |name: &str| params[name].as_str().unwrap_or_default();
+        let (repo, path) = (text("repo"), text("path"));
+        let purpose: Purpose =
+            serde_json::from_value(params["purpose"].clone()).unwrap_or_default();
+        let missing = || ApiError::new(ErrorCode::NotFound, tr("文件不存在"));
+        let full = match params["confine"] == true {
+            true => fr_core::files::confined(repo, path)?.ok_or_else(missing)?,
+            false => fr_core::files::resolve(repo, path)?,
+        };
+        if !full.is_file() {
+            return Err(missing().into());
+        }
+        let extension = (full.extension().and_then(|ext| ext.to_str())).unwrap_or_default();
+        let plugins = &self.0.plugins;
+        let name = plugins
+            .previewer(extension)
+            .ok_or_else(|| ApiError::new(ErrorCode::Unsupported, tr("没有可预览此类文件的插件")))?;
+        let failed = |err: RpcError| {
+            let message = match err.code {
+                RpcError::BROKEN => tr("文件已损坏或格式不符"),
+                RpcError::TOO_BIG => tr("文件过大，无法预览"),
+                RpcError::TIMEOUT => tr("文件过大，转换超时"),
+                _ => tr("无法预览此文件"),
+            };
+            ApiError::new(ErrorCode::Failed, message)
+                .with_details(serde_json::json!({ "plugin": name, "reason": err.message }))
+        };
+        let ask = fr_plugin::proto::PreviewAsk {
+            path: full.to_string_lossy().into_owned(),
+            limit: purpose.limit(),
+            purpose,
+        };
+        let plugin = plugins.get(&name).map_err(failed)?;
+        let mut preview: Preview = plugin.call("preview.open", ask).map_err(failed)?;
+        preview.by = name.clone();
+        Ok(serde_json::to_value(preview)?)
+    }
+
     /// `plugin.export`：一份打好的插件和它各个文件的内容。
     pub fn plugin_export(&self, params: serde_json::Value) -> Result<(serde_json::Value, Vec<u8>)> {
         let failed = |err: String| anyhow::Error::from(ApiError::new(ErrorCode::Failed, err));

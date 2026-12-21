@@ -6,6 +6,7 @@ Kuai 的对话底下是终端里各家原生的 AI 程序。认会话、读记�
 - `pi`：[pi](https://pi.dev) 的实现，Node.js 写的另装的插件（不编进 kuaid）。完整的参考：自己带程序的定义，启动、恢复、认会话、读记录、列对话、认画面都做了。
 - `codebuddy`：[CodeBuddy Code](https://www.codebuddy.ai/cli) 的实现，也是 Node.js 写的另装的插件。程序在 Kuai 的程序表里，清单不带定义；确认框、换模型和思考深度的面板、权限模式都做了。
 - `example-node`：最小的示例，只握手、回心跳，照它起头。
+- `office`：Word、Excel、PowerPoint 文件的预览，随 Kuai 提供。不做哪家程序，只做「文件预览」（见下）。
 
 另装的插件和这三家走同一条路，任何语言都能写。
 
@@ -188,6 +189,38 @@ args = { model = "--model", effort = "--thinking" }
  "with_prompt": {"argv": ["pi", "--session-id", "0a1b…", "--model", "acme/big", "--", "{prompt}"]},
  "conversation": "0a1b…", "stays": true, "ready_ms": 60000, "refused": [{"option": "mode", "why": "…"}]}
 ```
+
+## 文件预览
+
+不能直接显示的文件由插件转成能画的东西，画是各端的事。清单里写能转哪些扩展名（不写 `[agent]` 也行）：
+
+```toml
+[[preview]]
+name = "Excel"
+extensions = ["xlsx", "xlsm"]
+```
+
+kuaid 收到 `fs.preview` 时照扩展名找插件（随 Kuai 提供的在前，另装的照装的先后），发 `preview.open`：
+
+```json
+{"path": "/home/me/报价.xlsx", "limit": 2097152, "purpose": "view"}
+```
+
+- `limit`：内容最多给这么多字节，超了截掉并回 `cut: true`。
+- `purpose`：`view` 给人看；`agent` 给 AI 程序读，`limit` 小些，尽量给纯文字。
+
+回一份预览，`format` 四选一：
+
+```json
+{"format": "markdown", "text": "# 标题\n\n正文"}
+{"format": "sheets", "sheets": [{"name": "订单", "rows": [["名称", "数量"], ["螺丝", "300"]], "more": 3000}]}
+```
+
+- `text`：纯文字。`markdown`：Markdown。`html`：一份不联网、不跑脚本也能看的网页（各端放在隔离的框里画）。这三种内容都在 `text`。
+- `sheets`：表格，一张表一行行的格子，每格是显示的字；`more` 是后面没给的行数。
+- 报错：文件坏了或不是这种格式回 `-32009`，太大不转回 `-32010`，别的照常。时限 60 秒。
+
+命令行：`kuai fs preview <路径>`（`--agent` 照给 AI 程序读的长度，`--json` 原样输出）。
 
 ## 用 Rust 写
 

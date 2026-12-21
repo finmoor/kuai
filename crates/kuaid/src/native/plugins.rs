@@ -56,6 +56,11 @@ const BUILTIN: &[Builtin] = &[
         serve: agent_opencode::serve,
         agent: || agent_opencode::OpenCode::new(),
     },
+    Builtin {
+        manifest: plugin_office::MANIFEST,
+        serve: plugin_office::serve,
+        agent: || plugin_office::Office::new(),
+    },
 ];
 
 /// 握手最多等多久
@@ -164,6 +169,17 @@ pub fn hosted_programs() -> Vec<fr_core::program::Program> {
 /// 插件自己带的程序的编号：`<插件名>/<程序名>`，整个是一个词。
 fn program_id(plugin: &str, program: &str) -> String {
     format!("{plugin}/{program}")
+}
+
+/// 清单里写的能预览的文件：扩展名，小写、不带点。
+fn extensions(manifest: &Manifest) -> Vec<String> {
+    let mut all: Vec<String> = (manifest.preview.iter())
+        .flat_map(|preview| preview.extensions.iter())
+        .map(|extension| extension.trim_start_matches('.').to_lowercase())
+        .filter(|extension| !extension.is_empty())
+        .collect();
+    all.dedup();
+    all
 }
 
 /// 清单里带着程序定义（`[program]`）、`for` 写的就是这家的：换成完整的编号。
@@ -330,11 +346,24 @@ impl Plugins {
             .collect();
         chats.sort();
         chats.dedup();
+        let mut previews: Vec<String> =
+            usable().flat_map(|one| extensions(&one.manifest)).collect();
+        previews.sort();
+        previews.dedup();
         fr_core::program::Hosted {
             machine: String::new(),
             extra,
             chats,
+            previews,
         }
+    }
+
+    /// 扩展名是 `extension` 的文件由谁预览：编进来的在前，另装的照装的先后。没有人做是 None。
+    pub fn previewer(&self, extension: &str) -> Option<String> {
+        let extension = extension.to_lowercase();
+        (self.known().iter())
+            .find(|one| one.usable && extensions(&one.manifest).contains(&extension))
+            .map(|one| one.manifest.name.clone())
     }
 
     /// 程序 `program` 的 `group` 这一组，在这个版本上由谁做。没有人做是 None。
@@ -491,6 +520,7 @@ impl Plugins {
                 builtin: true,
                 program: program(&one.manifest),
                 groups: groups(&one.manifest),
+                previews: extensions(&one.manifest),
                 ..api::Plugin::default()
             })
             .collect();
@@ -527,6 +557,7 @@ impl Plugins {
                     })
                     .unwrap_or_default(),
                 groups: manifest.map_or(Vec::new(), groups),
+                previews: manifest.map_or(Vec::new(), extensions),
                 run: manifest.map_or(Vec::new(), |one| one.run.clone()),
                 needs: manifest.map_or(String::new(), |one| one.needs.clone()),
             });
@@ -1157,6 +1188,40 @@ fn spawn_builtin(
 mod tests {
     use super::*;
     use fr_plugin::proto::{Screen, View, ViewAsk};
+
+    #[test]
+    fn 文件预览_照扩展名找插件_坏文件报的是坏文件() {
+        let plugins = Plugins::default();
+        assert_eq!(
+            plugins.previewer("DOCX").as_deref(),
+            Some("office-official")
+        );
+        assert_eq!(
+            plugins.previewer("xlsm").as_deref(),
+            Some("office-official")
+        );
+        assert!(plugins.previewer("txt").is_none() && plugins.previewer("").is_none());
+        assert!(plugins.hosted().previews.contains(&"pptx".to_string()));
+        // 只做预览的不算哪家程序的提供方
+        let list = plugins.list();
+        assert!(list.programs.iter().all(|one| !one.program.is_empty()));
+        let office = (list.plugins.iter()).find(|one| one.name == "office-official");
+        assert_eq!(office.unwrap().previews, ["docx", "xlsx", "xlsm", "pptx"]);
+
+        let file = std::env::temp_dir().join(format!("kuai-preview-{}.docx", std::process::id()));
+        std::fs::write(&file, b"not a zip").unwrap();
+        let ask = fr_plugin::proto::PreviewAsk {
+            path: file.to_string_lossy().into_owned(),
+            limit: 1024,
+            purpose: Default::default(),
+        };
+        let running = plugins.get("office-official").unwrap();
+        let err = running
+            .call::<fr_core::preview::Preview>("preview.open", &ask)
+            .unwrap_err();
+        let _ = std::fs::remove_file(&file);
+        assert!(err.is(RpcError::BROKEN), "{err:?}");
+    }
 
     #[test]
     fn 编进来的那一家_起得来_问得通_心跳有回() {

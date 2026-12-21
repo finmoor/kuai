@@ -37,6 +37,10 @@ impl RpcError {
     pub const CANCELLED: i64 = -32007;
     /// 凭证的用途不许这样写
     pub const BLOCKED: i64 = -32008;
+    /// 文件坏了，或不是说的那种格式（`preview.open`）
+    pub const BROKEN: i64 = -32009;
+    /// 文件太大，不转（`preview.open`）
+    pub const TOO_BIG: i64 = -32010;
     /// 对方没了（进程退出、管子断了）。不是协议里的码，只在本地用
     pub const CLOSED: i64 = -32099;
 
