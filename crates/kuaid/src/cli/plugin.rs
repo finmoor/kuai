@@ -168,6 +168,57 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             let list: Plugins = client.call_as(m::DISABLE, json!(ask))?;
             done(ctx, &list, tf!("已停用「{name}」", name = name.as_str()))
         }
+        PluginCmd::Outdated => {
+            let list: Plugins = client.call_as(m::OUTDATED, json!({}))?;
+            if ctx.json {
+                return out::json(&list);
+            }
+            let newer: Vec<&Plugin> = (list.plugins.iter())
+                .filter(|one| one.newer.is_some())
+                .collect();
+            if ctx.quiet {
+                return out::ids(newer.iter().map(|one| one.name.as_str()));
+            }
+            if newer.is_empty() {
+                outln!("{}", tr("所有插件均为最新"));
+            }
+            for one in newer {
+                match one.newer.as_deref() {
+                    Some(commit) if !commit.is_empty() => {
+                        outln!("{}  {} ({commit})", one.name, tr("有新版本"))
+                    }
+                    _ => outln!("{}  {}", one.name, tr("有新版本")),
+                }
+            }
+            Ok(())
+        }
+        PluginCmd::Copy { name, to } => {
+            let (pack, bytes) = client.call_with(m::EXPORT, json!({ "name": name }), &[])?;
+            let mut there = Client::to_host(&to)?;
+            let (list, _) = there.call_with(m::IMPORT, pack, &bytes)?;
+            if ctx.json {
+                return out::json(&list);
+            }
+            if !ctx.quiet {
+                outln!(
+                    "{}",
+                    tf!(
+                        "已复制「{name}」到 {host}，尚未启用",
+                        name = name.as_str(),
+                        host = to.as_str()
+                    )
+                );
+                outln!(
+                    "{}",
+                    tf!(
+                        "启用请运行 kuai --host {host} plugin enable {name}",
+                        host = to.as_str(),
+                        name = name.as_str()
+                    )
+                );
+            }
+            Ok(())
+        }
         PluginCmd::Use {
             program,
             plugin,
@@ -248,6 +299,10 @@ fn print_plugins(ctx: &Ctx, list: &Plugins) -> Result<()> {
                 format!("{}{}{note}", State::Broken.label(), tr("："))
             }
             (_, state, _) => state.label().to_string(),
+        };
+        let state = match one.newer {
+            Some(_) => format!("{state}{}{}", tr("，"), tr("有新版本")),
+            None => state,
         };
         table.row(vec![
             one.name.clone(),

@@ -170,6 +170,20 @@ pub struct Info {
     /// 正在压缩对话：开始的时刻（1970 年以来的毫秒数）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacting: Option<u64>,
+    /// 这一次运行各组由哪个插件做（会话、画面和操作）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by: Vec<By>,
+}
+
+/// 一个组这一次由谁做。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct By {
+    /// `session`、`screen`
+    pub group: String,
+    /// 插件的名字、版本
+    pub plugin: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
 }
 
 impl Info {

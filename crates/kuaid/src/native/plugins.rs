@@ -65,6 +65,8 @@ pub const BEAT: Duration = Duration::from_secs(10);
 const MISSED: u64 = 3;
 /// 没人用了这么久就结束进程
 const IDLE: Duration = Duration::from_secs(600);
+/// 起不来、被换掉的那家过这么久再试；这期间同一个组不再自动换
+const DOWN: Duration = Duration::from_secs(3600);
 /// 另装的、正起着的插件，隔这么多次心跳看一眼它的目录变没变
 const RECHECK: u64 = 6;
 
@@ -214,6 +216,9 @@ pub struct Plugins {
     /// 各家程序指定了谁（程序的编号 → 整家的、各组的）
     picks: RwLock<BTreeMap<String, Picked>>,
     running: Mutex<HashMap<String, Arc<Running>>>,
+    /// 自动选的那家起不来、换了下一家的：（程序，组）→ 起不来的那个、什么时候换的。过了 [`DOWN`] 再试它；
+    /// 这期间新选的那家也起不来就不再换（免得来回跳）
+    down: Mutex<HashMap<(String, Group), (String, Instant)>>,
     /// 心跳了几次
     beats: AtomicU64,
 }
@@ -241,6 +246,7 @@ impl Default for Plugins {
             store: Installed::default(),
             picks: RwLock::default(),
             running: Mutex::new(HashMap::new()),
+            down: Mutex::new(HashMap::new()),
             beats: AtomicU64::new(0),
         }
     }
@@ -351,9 +357,56 @@ impl Plugins {
         {
             return (one.usable && covers(one)).then(|| one.manifest.clone());
         }
+        let down = self.down_now(program, group);
         (known.iter())
-            .find(|one| one.usable && one.does(program) && covers(one))
+            .find(|one| {
+                one.usable
+                    && one.does(program)
+                    && covers(one)
+                    && down.as_deref() != Some(one.manifest.name.as_str())
+            })
             .map(|one| one.manifest.clone())
+    }
+
+    /// 这一组里现在被跳过的那家（起不来、已经换了下一家，还没到再试的时候）。
+    fn down_now(&self, program: &str, group: Group) -> Option<String> {
+        let down = self.down.lock().unwrap_or_else(|e| e.into_inner());
+        (down.get(&(program.to_string(), group)))
+            .filter(|(_, at)| at.elapsed() < DOWN)
+            .map(|(name, _)| name.clone())
+    }
+
+    /// 自动选的 `name` 起不来：这一组还有别的候选就换下一家，返回 true。指定的不换；[`DOWN`] 里已经换过
+    /// 一次的不再换。
+    pub fn failed(
+        &self,
+        program: &str,
+        group: Group,
+        name: &str,
+        version: Option<&Version>,
+    ) -> bool {
+        if self.picked(program, group).is_some() {
+            return false;
+        }
+        let known = self.known();
+        let other = known.iter().any(|one| {
+            one.usable
+                && one.does(program)
+                && one.manifest.name != name
+                && one.manifest.group(group, version, Os::here()).is_some()
+        });
+        let mut down = self.down.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (program.to_string(), group);
+        let recent = down.get(&key).is_some_and(|(_, at)| at.elapsed() < DOWN);
+        if !other || recent {
+            return false;
+        }
+        crate::daemon::log(&format!(
+            "{program} 的{}：{name} 起不来，换下一家",
+            api::group_label(group.id())
+        ));
+        down.insert(key, (name.to_string(), Instant::now()));
+        true
     }
 
     /// 这一组指定了谁：单独指定的，没有就是整家指定的。
@@ -461,6 +514,7 @@ impl Plugins {
                     false => found.note.clone(),
                 },
                 dev: found.dev,
+                newer: found.newer.clone(),
                 data: self.store.data_size(&found.name),
                 source: found.source.clone(),
                 dir: crate::dirs::shown(&found.dir.to_string_lossy()),
@@ -502,6 +556,10 @@ impl Plugins {
                             group: group.id().to_string(),
                             by: (self.pick(&id, *group, None))
                                 .map_or(String::new(), |manifest| manifest.name.clone()),
+                            down: match pick.is_empty() && picked.all.is_empty() {
+                                true => self.down_now(&id, *group).unwrap_or_default(),
+                                false => String::new(),
+                            },
                             pick,
                             candidates,
                         })
@@ -539,6 +597,33 @@ impl Plugins {
         let done = self.store.update(name, &|| self.halt(name));
         self.refresh();
         done
+    }
+
+    /// 看一遍各个另装的插件的来源里有没有新版（要联网，慢）。结果和上次不一样返回 true。
+    pub fn check_updates(&self) -> bool {
+        self.store.check_updates()
+    }
+
+    /// `plugin.export`：把一个另装的插件打成一份。
+    pub fn export(&self, name: &str) -> Result<(api::Pack, Vec<u8>), String> {
+        self.store.export(name)
+    }
+
+    /// `plugin.import`：装一份打好的。装上是未确认的。
+    pub fn import(&self, pack: &api::Pack, bytes: &[u8]) -> Result<String, String> {
+        if self
+            .builtin
+            .iter()
+            .any(|one| one.manifest.name == pack.name)
+        {
+            return Err(tf!(
+                "插件「{name}」与随 Kuai 提供的插件同名，无法安装",
+                name = pack.name.as_str()
+            ));
+        }
+        let name = self.store.import(pack, bytes)?;
+        self.refresh();
+        Ok(name)
     }
 
     /// `data`：它保存的数据一起删。
@@ -1144,6 +1229,45 @@ features = [{ id = "view" }]
 id = "links"
 features = [{ id = "links" }]
 "#;
+
+    #[test]
+    fn 自动选的那家起不来_换下一家_一小时里只换一次_指定的不换() {
+        let root = std::env::temp_dir().join(format!("kuaid-plugins-down-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let source = root.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("plugin.toml"), ALT).unwrap();
+        std::fs::write(source.join("main.js"), "// 1").unwrap();
+        let plugins = Plugins::default();
+        plugins.load(root.join("home"));
+        plugins.add(&source.to_string_lossy(), false).unwrap();
+        let digest = plugins.store.one("claude-alt").unwrap().digest;
+        plugins.enable("claude-alt", &digest).unwrap();
+        let by = |group: Group| {
+            (plugins.pick("claude", group, None)).map(|manifest| manifest.name.clone())
+        };
+        assert_eq!(by(Group::Screen).as_deref(), Some("claude-official"));
+
+        // 这一组只有它一家：不换（换了就没人做了）
+        assert!(!plugins.failed("claude", Group::Links, "claude-alt", None));
+        assert_eq!(by(Group::Links).as_deref(), Some("claude-alt"));
+        // 有别的候选：换下一家，「AI 程序」页写着谁起不来
+        assert!(plugins.failed("claude", Group::Screen, "claude-official", None));
+        assert_eq!(by(Group::Screen).as_deref(), Some("claude-alt"));
+        let listed = plugins.list();
+        let claude = (listed.programs.iter()).find(|one| one.program == "claude");
+        let screen = (claude.unwrap().groups.iter()).find(|group| group.group == "screen");
+        assert_eq!(screen.unwrap().down, "claude-official");
+        assert_eq!(screen.unwrap().by, "claude-alt");
+        // 别的组不受影响；新选的那家也起不来：不再换
+        assert_eq!(by(Group::Session).as_deref(), Some("claude-official"));
+        assert!(!plugins.failed("claude", Group::Screen, "claude-alt", None));
+        assert_eq!(by(Group::Screen).as_deref(), Some("claude-alt"));
+        // 指定的不换
+        plugins.set_pick("codex", "", "codex-official").unwrap();
+        assert!(!plugins.failed("codex", Group::Session, "codex-official", None));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn 另装的插件_确认过才参加选择_指定的不落到别家() {

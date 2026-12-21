@@ -118,6 +118,15 @@ impl Client {
         Ok(client)
     }
 
+    /// 另开一条连接通到 `host`（编号或名称，在这台电脑的名单里找）：一条命令要同时和两台主机说话时用
+    /// （`--host` 给的那台照旧是 [`Self::connect`]）。
+    pub fn to_host(host: &str) -> Result<Client> {
+        let mut client = crate::bridge::open().and_then(Client::over)?;
+        let (key, name) = client.locate(host)?;
+        client.join(&key, &name)?;
+        Ok(client)
+    }
+
     /// 只连正在跑的：没在跑是 None。带 `--host` 的不分：本机的常驻进程要转接，没在跑就拉起来；那台
     /// 主机上的由它连接时拉起来。
     pub fn running() -> Result<Option<Client>> {
