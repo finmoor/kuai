@@ -1001,6 +1001,12 @@ pub struct PanelOption {
     /// 不是一个值：确认它是进下一层，里面是同一个选项更多的值
     #[serde(default, skip_serializing_if = "is_false")]
     pub more: bool,
+    /// 现在用着的是这一项（程序在这一行打了勾）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub current: bool,
+    /// 程序写在这一项后面的说明
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hint: String,
 }
 
 /// 选项没有自己的键时怎么选：挪到那一项再按确认。
@@ -1137,6 +1143,9 @@ pub struct AskChoice {
     /// 程序写在这一项后面的说明
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hint: String,
+    /// 现在用着的是这一项（程序打了勾、写了 `(current)`；`label` 里去掉这个记号）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub current: bool,
 }
 
 #[cfg(test)]

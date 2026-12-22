@@ -241,6 +241,7 @@ fun App(app: Kuai) {
                             changesName = name
                             diffFile = null
                         },
+                        onOpen = { openId = it },
                     ) {
                         openId = null
                     }

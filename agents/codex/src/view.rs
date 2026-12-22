@@ -474,6 +474,14 @@ fn hotkey(label: &str) -> Option<(String, String)> {
     short.then(|| (head.trim_end().to_string(), key.to_string()))
 }
 
+/// 选项的名字和是不是现在用着的：用着的后面写着 `(current)`。
+fn current(label: &str) -> (String, bool) {
+    match label.trim_end().strip_suffix("(current)") {
+        Some(name) => (name.trim_end().to_string(), true),
+        None => (label.to_string(), false),
+    }
+}
+
 fn ask(block: &Block) -> AskView {
     let approve = block.title.starts_with("Would you like to");
     let mut choices: Vec<AskChoice> = Vec::new();
@@ -495,10 +503,11 @@ fn ask(block: &Block) -> AskView {
                 (true, more) => format!("{kind}{}", more + 1),
             },
             kind: kind.to_string(),
-            label: choice.label.clone(),
+            label: current(&choice.label).0,
             key: choice.key.clone(),
             selected: choice.pointed,
             hint: choice.hint.clone(),
+            current: current(&choice.label).1,
             ..AskChoice::default()
         });
     }
@@ -571,6 +580,8 @@ fn panel(block: &Block) -> Option<Panel> {
                 label: name.to_string(),
                 pointed: choice.pointed,
                 more: id == "effort" && name.ends_with('…'),
+                current: current(&choice.label).1,
+                hint: choice.hint.clone(),
             }
         })
         .collect();

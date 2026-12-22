@@ -60,6 +60,9 @@ pub struct Brief {
     /// 那个工作树里时空着
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub work: String,
+    /// 程序用的配置目录（同 [`crate::quota::Account::homes`] 的写法，默认的是空串）：认它用的是哪个订阅
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
     /// 等着回答的第一件事
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<AskBrief>,
@@ -219,7 +222,7 @@ impl By {
 }
 
 impl Info {
-    /// 会话列表里带的一点；等着回答的（[`Brief::ask`]）在 [`State::asks`] 里，由调用的填。
+    /// 会话列表里带的一点；等着回答的（[`Brief::ask`]，在 [`State::asks`] 里）、配置目录由调用的填。
     pub fn brief(&self) -> Brief {
         Brief {
             agent: self.agent,
@@ -227,6 +230,7 @@ impl Info {
             model: self.model.clone(),
             session: self.session.clone(),
             work: self.work.clone(),
+            home: None,
             ask: None,
             by: self.by.clone(),
         }
@@ -782,13 +786,16 @@ pub enum AskKind {
         /// 主按钮
         #[serde(default, skip_serializing_if = "is_false")]
         custom: bool,
-        /// 程序开着的菜单、对话框，对话里答不了：各端写「请切换到终端操作」，`title` 空着的写「终端中有
+        /// 程序开着的菜单、对话框，对话里答不了：各端写「只能在终端中操作」，`title` 空着的写「终端中有
         /// 菜单或对话框」（这些话由各端照自己的语言写，kuaid 不写）
         #[serde(default, skip_serializing_if = "is_false")]
         terminal: bool,
         /// `detail` 是要做的事的全文（命令、对比、新文件的内容）：等宽、放在能滚的框里
         #[serde(default, skip_serializing_if = "is_false")]
         code: bool,
+        /// 选项是从低到高的几档（思考深度）：排成一行
+        #[serde(default, skip_serializing_if = "is_false")]
+        row: bool,
     },
     /// 提问
     Question { questions: Vec<Question> },
@@ -807,6 +814,24 @@ pub struct Choice {
     /// 程序给的说法（「don't ask again for: npm test」）；空着客户端按类别写
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
+    /// 程序写在这一项后面的说明
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    /// 现在用着的是这一项
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub current: bool,
+}
+
+impl Choice {
+    pub fn new(id: impl Into<String>, kind: ChoiceKind, label: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            kind,
+            label: label.into(),
+            detail: String::new(),
+            current: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1407,14 +1432,11 @@ mod tests {
             kind: AskKind::Approve {
                 title: "运行命令".into(),
                 detail: String::new(),
-                choices: vec![Choice {
-                    id: "allow".into(),
-                    kind: ChoiceKind::Allow,
-                    label: String::new(),
-                }],
+                choices: vec![Choice::new("allow", ChoiceKind::Allow, "")],
                 custom: false,
                 terminal: false,
                 code: false,
+                row: false,
             },
         }));
         let json = serde_json::to_string(&ask).unwrap();
@@ -1639,6 +1661,7 @@ mod tests {
                 custom: false,
                 terminal: false,
                 code: false,
+                row: false,
             },
         };
         let command = Body::Command {

@@ -149,24 +149,30 @@
       "options": [
         {
           "id": "default",
-          "label": "Default (recommended)"
+          "label": "Default (recommended)",
+          "hint": "Opus 5.5 · For complex work and everyday tasks"
         },
         {
           "id": "opus",
-          "label": "Opus"
+          "label": "Opus",
+          "hint": "Opus 5.5 · For complex work and everyday tasks"
         },
         {
           "id": "fable",
           "label": "Fable",
-          "pointed": true
+          "pointed": true,
+          "hint": "Fable 5.2 · For your toughest challenges",
+          "current": true
         },
         {
           "id": "sonnet",
-          "label": "Sonnet"
+          "label": "Sonnet",
+          "hint": "Sonnet 5.5 · Most efficient for simpler tasks"
         },
         {
           "id": "haiku",
-          "label": "Haiku"
+          "label": "Haiku",
+          "hint": "Haiku 5.5 · Fastest for quick answers"
         }
       ],
       "prev": "up"

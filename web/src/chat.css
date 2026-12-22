@@ -225,6 +225,11 @@ button.ln:hover { background: var(--hover); }
 .cdock { flex: none; width: 100%; max-width: 784px; margin: 0 auto; padding: 4px 24px 14px; }
 .cdock .comp { width: 100%; max-width: none; margin: 0; position: relative; padding: 14px 16px 10px; border: 1px solid var(--line); border-radius: 18px; background: var(--card); }
 .cdock .comp:focus-within { border-color: var(--line2); }
+/* 有确认、提问时，窗口矮的话卡片里能滚的那一块（.akw、.akplan、.akqs）缩小，输入框和按钮留在窗口里 */
+.cdock:has(.akp) { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.cdock:has(.akp) .comp { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.cdock .akp { min-height: 0; }
+.cdock:has(.akp) .comp > :not(.akp) { flex: none; }
 .comp textarea { display: block; width: 100%; margin: 0; padding: 0; resize: none; border: 0; outline: 0; background: none; color: var(--fg); font: calc(15px * var(--k))/1.5 var(--ui); }
 .comp textarea::placeholder { color: var(--dim); }
 .cdock .comp .row { display: flex; align-items: center; gap: 4px; margin-top: 4px; min-width: 0; }
@@ -631,7 +636,7 @@ textarea.field::placeholder { color: var(--dim); }
 .akw pre.cmd { margin: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--main); font: calc(12.5px * var(--k))/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .akd { border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--main); }
 .akplan { max-height: 280px; overflow-y: auto; } .akplan .md { font-size: calc(14px * var(--k)); line-height: 1.6; }
-.akqs { max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.akqs { max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; } .akqs > * { flex: none; }
 .akqh { font-size: calc(12px * var(--k)); color: var(--dim); } .akqh.gap { padding-top: 6px; }
 .akqt { font-size: calc(14px * var(--k)); white-space: pre-wrap; }
 .akos { display: flex; flex-direction: column; gap: 6px; }
@@ -645,6 +650,13 @@ textarea.field::placeholder { color: var(--dim); }
 .akopt span { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .akopt b { font-weight: 400; font-size: calc(14px * var(--k)); color: var(--fg); }
 .akopt small { font-size: calc(12px * var(--k)); color: var(--mute); }
+/* 程序的菜单：点一下就答的一列（36 高，现在用着的写「当前」）；思考深度几档排成一行 */
+.akopt.pick { min-height: 36px; padding: 6px 12px; } .akopt.pick:not(:disabled):hover { border-color: var(--acc); }
+.akopt.pick em { flex: none; font-style: normal; font-size: calc(12px * var(--k)); color: var(--acc-t); }
+.aklv { display: flex; gap: 2px; padding: 3px; border-radius: 9px; background: var(--hover); }
+.aklv button { flex: 1; min-width: 0; display: block; text-align: center; height: 32px; padding: 0 4px; border-radius: 7px; font-size: calc(13px * var(--k)); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aklv button:not(.on, :disabled):hover { background: var(--line); color: var(--fg); } .aklv .on { background: var(--acc); color: #fff; }
+.akends { display: flex; justify-content: space-between; font-size: calc(12px * var(--k)); color: var(--dim); }
 .comp .row .akb { flex: none; height: 32px; font-size: calc(14px * var(--k)); }
 .comp .row .akb svg { width: 14px; height: 14px; }
 

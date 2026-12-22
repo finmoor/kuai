@@ -731,14 +731,11 @@ mod tests {
                 kind: AskKind::Approve {
                     title: "选一个".into(),
                     detail: String::new(),
-                    choices: vec![Choice {
-                        id: "ok".into(),
-                        label: "好".into(),
-                        kind: ChoiceKind::Allow,
-                    }],
+                    choices: vec![Choice::new("ok", ChoiceKind::Allow, "好")],
                     custom: true,
                     terminal: false,
                     code: false,
+                    row: false,
                 },
             },
             item: None,
@@ -749,6 +746,7 @@ mod tests {
             model: String::new(),
             session: String::new(),
             work: String::new(),
+            home: None,
             ask,
             by: Vec::new(),
         })

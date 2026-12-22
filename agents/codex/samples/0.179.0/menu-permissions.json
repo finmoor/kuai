@@ -172,8 +172,9 @@
           "hint": "Only ask for actions detected as potentially unsafe",
           "id": "o2",
           "kind": "other",
-          "label": "Approve for me (current)",
-          "selected": true
+          "label": "Approve for me",
+          "selected": true,
+          "current": true
         },
         {
           "hint": "Use with caution: Codex can edit files outside this workspace and access the internet without approval",
@@ -224,20 +225,25 @@
       "options": [
         {
           "id": "edits",
-          "label": "Ask for approval"
+          "label": "Ask for approval",
+          "hint": "Read and edit workspace files and run commands, with approval required for internet access or edits outside the workspace"
         },
         {
           "id": "auto",
           "label": "Approve for me",
-          "pointed": true
+          "pointed": true,
+          "current": true,
+          "hint": "Only ask for actions detected as potentially unsafe"
         },
         {
           "id": "full",
-          "label": "Full Access"
+          "label": "Full Access",
+          "hint": "Use with caution: Codex can edit files outside this workspace and access the internet without approval"
         },
         {
           "id": "supervised",
-          "label": "Read Only"
+          "label": "Read Only",
+          "hint": "Read workspace files, with approval required for edits or internet access"
         }
       ],
       "prev": "up"

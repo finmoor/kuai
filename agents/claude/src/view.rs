@@ -288,6 +288,14 @@ fn entry(text: &str) -> Option<Entry> {
     })
 }
 
+/// 选项的名字和是不是现在用着的：用着的后面打着勾。
+fn ticked(label: &str) -> (String, bool) {
+    match label.trim_end().strip_suffix('✔') {
+        Some(name) => (name.trim_end().to_string(), true),
+        None => (label.to_string(), false),
+    }
+}
+
 /// 底下的提示行：窗口窄时折成几行，接起来。返回它从第几行开始和小写的字。
 fn footer(rows: &[Row], end: usize) -> Option<(usize, String)> {
     let last = end.checked_sub(1)?;
@@ -757,9 +765,10 @@ fn menu_ask(menu: &Menu) -> AskView {
         .map(|(at, option)| AskChoice {
             id: format!("o{}", at + 1),
             kind: "other".into(),
-            label: option.label.clone(),
+            label: ticked(&option.label).0,
             selected: option.pointed,
             hint: option.hint.clone(),
+            current: ticked(&option.label).1,
             ..AskChoice::default()
         })
         .collect();
@@ -807,13 +816,14 @@ fn panel(rows: &[Row], end: usize) -> Option<(usize, Panel)> {
                 .filter_map(|row| entry(row.text.trim_end()))
                 .filter(|option| option.numbered)
                 .map(|option| {
-                    // 现在用着的后面打着勾
-                    let label = option.label.trim_end_matches('✔').trim_end().to_string();
+                    let (label, current) = ticked(&option.label);
                     PanelOption {
                         id: (label.split_whitespace().next().unwrap_or_default()).to_lowercase(),
                         label,
                         pointed: option.pointed,
                         more: false,
+                        current,
+                        hint: option.hint,
                     }
                 })
                 .collect();
@@ -871,7 +881,7 @@ fn slider(rows: &[Row]) -> Option<Vec<PanelOption>> {
                 id: label.to_lowercase(),
                 label,
                 pointed: index == near,
-                more: false,
+                ..PanelOption::default()
             })
             .collect(),
     )

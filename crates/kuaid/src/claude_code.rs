@@ -63,8 +63,8 @@ fn find_in(dir: &Path, procs: &crate::term::Procs, shell: u32) -> Option<(u32, R
         .max_by_key(|(pid, _)| *pid)
 }
 
-/// 进程 `pid` 自己设的 Claude Code 目录：命令行 `--settings` 里的 `CLAUDE_CONFIG_DIR`，其次（Linux）
-/// 它启动时的环境变量。都没有是 None。相对路径按它的工作目录解析，取不到工作目录时不按 kuaid 的
+/// 进程 `pid` 自己设的 Claude Code 目录：命令行 `--settings` 里的 `CLAUDE_CONFIG_DIR`，其次
+/// 它的环境变量。都没有是 None。相对路径按它的工作目录解析，取不到工作目录时不按 kuaid 的
 /// 目录猜。
 fn own_dir(pid: u32) -> Option<PathBuf> {
     const NAME: &str = "CLAUDE_CONFIG_DIR";
@@ -238,7 +238,7 @@ mod tests {
         // 默认目录里登记了的先认
         register(&default, std::process::id(), "s0");
         let default_first = find(&default, None, std::process::id());
-        // 没有 --settings 时（Linux）认启动时的环境变量
+        // 没有 --settings 时认环境变量
         let mut plain = spawn_with_settings("{}", &root.join("env"));
         let env_dir = own_dir(plain.id());
         let _ = (child.kill(), plain.kill());
@@ -249,9 +249,6 @@ mod tests {
             (own.clone(), pid, "s1")
         );
         assert_eq!(default_first.unwrap().0, default);
-        #[cfg(target_os = "linux")]
         assert_eq!(env_dir, Some(root.join("env")));
-        #[cfg(windows)]
-        assert_eq!(env_dir, None);
     }
 }

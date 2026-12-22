@@ -172,8 +172,9 @@
           "hint": "Balances speed and reasoning depth for everyday tasks",
           "id": "o2",
           "kind": "other",
-          "label": "Medium (current)",
-          "selected": true
+          "label": "Medium",
+          "selected": true,
+          "current": true
         },
         {
           "hint": "Greater reasoning depth for complex problems",
@@ -230,25 +231,31 @@
       "options": [
         {
           "id": "low",
-          "label": "Low"
+          "label": "Low",
+          "hint": "Fast responses with lighter reasoning"
         },
         {
           "id": "medium",
           "label": "Medium",
-          "pointed": true
+          "pointed": true,
+          "current": true,
+          "hint": "Balances speed and reasoning depth for everyday tasks"
         },
         {
           "id": "high",
-          "label": "High"
+          "label": "High",
+          "hint": "Greater reasoning depth for complex problems"
         },
         {
           "id": "xhigh",
-          "label": "Extra high"
+          "label": "Extra high",
+          "hint": "Extra high reasoning depth for complex problems"
         },
         {
           "id": "more-reasoning…",
           "label": "More reasoning…",
-          "more": true
+          "more": true,
+          "hint": "Max and Ultra consume usage limits faster"
         }
       ],
       "prev": "up"

@@ -849,6 +849,10 @@ impl Mock {
                         self.overlay = Some(("model", self.model));
                         continue;
                     }
+                    ("config", '\x1b') if at == 0 => {
+                        self.overlay = Some(("config", 1));
+                        continue;
+                    }
                     (_, '\x1b') => self.cancelled += 1,
                     ("export", '\r') => self.chosen.push(EXPORTS[at].to_string()),
                     ("model", 's' | '\r') => {
@@ -939,6 +943,23 @@ impl Mock {
                     lines.push(String::new());
                     lines.push("  ↑/↓ to navigate · enter to select · esc to cancel".into());
                 }
+                // 设置：先离开搜索，再按一次才关
+                "config" => lines.extend(
+                    [
+                        "  Settings  Status   Config   Usage   Stats",
+                        "",
+                        "  ⌕ Search settings…",
+                        "",
+                        "  ❯ Auto-compact                                on",
+                        "    Verbose output                              off",
+                        "",
+                        match at {
+                            0 => "  ↓ to navigate · ↑ to switch tabs · esc to go back",
+                            _ => "  ↑/↓ to navigate · space to toggle · / to search · esc to close",
+                        },
+                    ]
+                    .map(str::to_string),
+                ),
                 "switch" => {
                     lines.extend([
                         "  Switch model?".to_string(),
@@ -1401,7 +1422,7 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
     assert_eq!(stage.step().info.status, Status::Idle);
     stage.fake.written.lock().unwrap().clear();
 
-    // 菜单：出成让人选一样的提问，选项后面的说明接在下面，Esc 是「取消」
+    // 菜单：出成让人选一样的提问，选项带着各自的说明，Esc 是「取消」
     program.overlay = Some(("export", 0));
     stage.show(&mut program);
     let state = stage.step();
@@ -1422,17 +1443,24 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
         (title.as_str(), *custom, *terminal),
         ("Export conversation", true, false)
     );
-    assert_eq!(detail, "Copy to clipboard：About 0\nSave to file：About 1");
-    let shown: Vec<(&str, ChoiceKind, &str)> = (choices.iter())
-        .map(|choice| (choice.id.as_str(), choice.kind, choice.label.as_str()))
+    assert_eq!(detail, "");
+    let shown: Vec<(&str, ChoiceKind, &str, &str)> = (choices.iter())
+        .map(|one| {
+            (
+                one.id.as_str(),
+                one.kind,
+                one.label.as_str(),
+                one.detail.as_str(),
+            )
+        })
         .collect();
     assert_eq!(
         shown,
         [
-            ("o1", ChoiceKind::Other, "Copy to clipboard"),
-            ("o2", ChoiceKind::Other, "Save to file"),
+            ("o1", ChoiceKind::Other, "Copy to clipboard", "About 0"),
+            ("o2", ChoiceKind::Other, "Save to file", "About 1"),
             // 「取消」两个字由各端照自己的语言写
-            ("cancel", ChoiceKind::Cancel, ""),
+            ("cancel", ChoiceKind::Cancel, "", ""),
         ]
     );
     // 选第二项：按下、看到指过去了、回车
@@ -1482,6 +1510,23 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
         .unwrap();
     assert_eq!((program.cancelled, program.overlay), (1, None));
 
+    // 只能到终端操作的对话框要按两次 Esc 才关：关得掉
+    program.overlay = Some(("config", 0));
+    stage.show(&mut program);
+    let state = stage.step();
+    assert!(
+        matches!(&state.asks[0].kind, AskKind::Approve { terminal: true, title, .. } if title == "Settings"),
+        "{:?}",
+        state.asks
+    );
+    let id = state.asks[0].id.clone();
+    stage
+        .act(&mut program, move |talk| {
+            talk.answer(&id, "cancel", "", &[])
+        })
+        .unwrap();
+    assert_eq!((program.cancelled, program.overlay), (2, None));
+
     // 认不出的对话框（要打字的）：出一件没有选项的事，请人到终端操作；关掉以后收回
     stage.draw(&[
         "● 好",
@@ -1506,7 +1551,7 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
     else {
         panic!("{:?}", state.asks);
     };
-    // 标题照程序写的，只有一个「取消」（按 Esc）；「请切换到终端操作」由各端写
+    // 标题照程序写的，只有一个「取消」（按 Esc）；「只能在终端中操作」由各端写
     assert_eq!(title, "Export conversation");
     assert_eq!(choices.len(), 1);
     assert_eq!(
@@ -1517,7 +1562,7 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
     stage.show(&mut program);
     assert!(stage.step().asks.is_empty());
     // 在对话里发 /effort：面板上的几档出成选项，挪过去按那一屏写的「只管这一个会话」的键
-    for (choice, key) in [("high", "\\r"), ("medium", "s")] {
+    for (was, choice, key) in [("low", "high", "\\r"), ("high", "medium", "s")] {
         stage
             .act(&mut program, |talk| talk.send("/effort"))
             .unwrap();
@@ -1527,15 +1572,21 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
             choices,
             custom,
             terminal,
+            row,
             ..
         } = &state.asks[0].kind
         else {
             panic!("{:?}", state.asks);
         };
         assert_eq!(
-            (title.as_str(), *custom, *terminal),
-            ("Effort", true, false)
+            (title.as_str(), *custom, *terminal, *row),
+            ("Effort", true, false, true)
         );
+        // 滑条指着的就是现在这一档
+        let now: Vec<&str> = (choices.iter().filter(|one| one.current))
+            .map(|one| one.label.as_str())
+            .collect();
+        assert_eq!(now, [was]);
         let labels: Vec<&str> = choices.iter().map(|one| one.label.as_str()).collect();
         assert_eq!(labels, ["low", "medium", "high", ""]);
         let (ask, picked) = (state.asks[0].id.clone(), format!("p:{choice}"));
@@ -1596,7 +1647,7 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
             talk.answer(&id, "cancel", "", &[])
         })
         .unwrap();
-    assert_eq!((program.cancelled, program.overlay), (3, None));
+    assert_eq!((program.cancelled, program.overlay), (4, None));
     assert!(stage.step().asks.is_empty());
 
     // 换模型：打开面板、挪到要的那个、按 s（只管这一个会话，不按回车）

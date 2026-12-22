@@ -103,7 +103,7 @@ fn 同一个订阅合成一项() {
     cache.insert(b, entry("org-1", 10, ""));
     cache.insert(c, entry("org-2", 50, "无法连接"));
     cache.insert(x, entry("", 72, ""));
-    // 没读到过的（没装、没登录）不列
+    // 没读到过的（没装、没登录）另放
     cache.insert(
         none,
         Entry {
@@ -129,6 +129,10 @@ fn 同一个订阅合成一项() {
     assert_eq!(quota.accounts[1].error, "无法连接");
     assert_eq!(quota.accounts[1].read, 100);
     assert_eq!(quota.accounts[2].program, Program::CODEX);
+    let missed: Vec<(&str, &str)> = (quota.missed.iter())
+        .map(|one| (one.name.as_str(), one.error.as_str()))
+        .collect();
+    assert_eq!(missed, [("Antigravity CLI", "x")]);
 }
 
 #[test]

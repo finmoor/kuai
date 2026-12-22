@@ -23,6 +23,9 @@ const JUDGE: Duration = Duration::from_millis(1500);
 /// 写了以后等屏幕上出现结果最多这么久
 const SHOWN: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(40);
+/// 关对话框最多按几次，按一次等多久
+const CLOSES: usize = 3;
+const CLOSED: Duration = Duration::from_millis(1200);
 /// 清输入框：最多几轮、一轮最多按几次
 const CLEAR_ROUNDS: usize = 4;
 const CLEAR_PRESSES: usize = 120;
@@ -57,6 +60,8 @@ pub(super) fn offer(view: &mut View) {
     if view.ask.kind != "dialog" || view.ask.mark.is_empty() || pages || pointed != 1 {
         return;
     }
+    // 滑条开着时指着的就是现在这一档，没有别的记号
+    let marked = panel.options.iter().any(|one| one.current);
     let ask = &mut view.ask;
     ask.kind = "menu".into();
     // 各项变了是另一个提问，指着哪项不算
@@ -70,6 +75,11 @@ pub(super) fn offer(view: &mut View) {
         kind: "other".into(),
         label: panel_label(option).to_string(),
         selected: option.pointed,
+        hint: option.hint.clone(),
+        current: match marked {
+            true => option.current,
+            false => panel.id == "effort" && option.pointed,
+        },
         ..AskChoice::default()
     });
     ask.choices.splice(0..0, choices);
@@ -686,6 +696,19 @@ impl Talk {
         let found = (asked.choices.iter())
             .find(|one| one.id == choice)
             .ok_or_else(|| anyhow!(tr("未找到该选项")))?;
+        // 关掉对话框：有的先退回上一层（Claude Code 的 `/config` 第一次是离开搜索），还开着就再按
+        if asked.kind == "dialog" && found.kind == "cancel" && !found.key.is_empty() {
+            for _ in 0..CLOSES {
+                session.keys(std::slice::from_ref(&found.key))?;
+                let closed = self.judge(session, plugin, CLOSED, |view| {
+                    view.ask.state != Presence::Present || view.ask.mark != asked.mark
+                });
+                if let Some(view) = closed {
+                    return Ok(view);
+                }
+            }
+            bail!(tr("未能确认已回答，请到终端查看"));
+        }
         let mark = match (found.key.is_empty(), &asked.nav) {
             (false, _) => {
                 session.keys(std::slice::from_ref(&found.key))?;

@@ -68,6 +68,21 @@ pub(crate) fn shown(dir: &Path) -> String {
     }
 }
 
+/// 配置目录统一成一种写法（[`fr_core::quota::Account::homes`]）：主目录下的是 `~/…`，程序默认的是空串。
+/// 展开不了的原样。
+pub(crate) fn plain(program: Program, home: &str) -> String {
+    if home.is_empty() {
+        return String::new();
+    }
+    let Some(dir) = resolve(home) else {
+        return home.to_string();
+    };
+    match default_dir(program).is_some_and(|default| key(&default) == key(&dir)) {
+        true => String::new(),
+        false => shown(&dir).trim_end_matches(['/', '\\']).to_string(),
+    }
+}
+
 /// 预设里填的配置目录展开成路径；展开不了（引用了别的变量）、不是绝对路径的是 None。
 pub(crate) fn resolve(home: &str) -> Option<PathBuf> {
     let dir = PathBuf::from(crate::launch_env::expand_home(home.trim())?);
@@ -603,6 +618,13 @@ mod tests {
         assert_eq!(shown(&home), "~");
         assert_eq!(shown(&home.join(".claude-work")), "~/.claude-work");
         assert_eq!(shown(&home.join("a").join("b")), "~/a/b");
+        // 同一个目录的几种写法是同一个登录，默认的是空串
+        let work = home.join(".claude-work").to_string_lossy().into_owned();
+        for text in [&work, "~/.claude-work", "$HOME/.claude-work/"] {
+            assert_eq!(plain(Program::CLAUDE, text), "~/.claude-work");
+        }
+        assert_eq!(plain(Program::CODEX, "~/.codex/"), "");
+        assert_eq!(plain(Program::CODEX, "work/codex"), "work/codex");
         assert_eq!(resolve("~/.claude-work"), Some(home.join(".claude-work")));
         assert_eq!(resolve("rel/dir"), None);
         assert_eq!(resolve("$OTHER/x"), None);

@@ -42,7 +42,7 @@ use crate::out::Outbox;
 pub use programs::process_image;
 pub use programs::{
     Procs, commands_running, descendants, descends, process_args, process_cwd, process_env,
-    process_name, process_started, tree_memory,
+    process_name, process_started, process_var, tree_memory,
 };
 use screen::Screen;
 pub use screen::Size;
@@ -1007,8 +1007,8 @@ impl Session {
         }
     }
 
-    /// 开这个终端时设进环境的配置目录（照开它的预设，见 `crate::launch_env::lift`）。Windows 上读不到
-    /// 别的进程的环境变量，找终端里的程序把会话记在哪要靠它。
+    /// 开这个终端时设进环境的配置目录（照开它的预设，见 `crate::launch_env::lift`）。读不到程序的环境
+    /// 变量时，找它把会话记在哪要靠它。
     pub fn lifted(&self) -> Vec<(String, String)> {
         (self.registry.upgrade())
             .and_then(|inner| inner.names.start(&self.id, self.created))

@@ -423,7 +423,7 @@ impl Talk {
             term: session.id.clone(),
             session: Arc::downgrade(session),
             cwd: session.cwd.clone(),
-            login: crate::quota::Login::of(program, &command),
+            login: crate::quota::Login::running(program, pid, &argv, &command),
             program,
             pid,
             argv,
@@ -631,9 +631,20 @@ impl Talk {
     }
 
     fn ctx(&self, session: &Session, core: &Core, group: Group) -> Ctx {
-        // 只有会话组拿得到环境变量（开这个终端时设的配置目录）
+        // 只有会话组拿得到环境变量（配置目录）：开这个终端时设的，程序自己的环境里不一样的照它（手动运行
+        // 的包装脚本换了目录）
         let env = match group {
-            Group::Session => session.lifted().into_iter().collect(),
+            Group::Session => {
+                let mut env: BTreeMap<String, String> = session.lifted().into_iter().collect();
+                let own = (self.program.config_env)
+                    .and_then(|var| Some((var, crate::term::process_var(self.pid, var)?)));
+                match own {
+                    Some((var, Some(dir))) => drop(env.insert(var.to_string(), dir)),
+                    Some((var, None)) => drop(env.remove(var)),
+                    None => {}
+                }
+                env
+            }
             _ => BTreeMap::new(),
         };
         Ctx {
@@ -1136,19 +1147,26 @@ impl Talk {
                                 _ => ChoiceKind::Other,
                             },
                             label: choice.label.clone(),
+                            detail: choice.hint.clone(),
+                            current: choice.current,
                         })
                         .collect();
                     let mut detail = match ask.body.is_empty() {
                         true => ask.detail.clone(),
                         false => ask.body.join("\n"),
                     };
-                    // 选项后面的说明接在下面，一项一行
-                    for choice in ask.choices.iter().filter(|choice| !choice.hint.is_empty()) {
+                    // 批准工具调用的是按钮，没有地方写选项的说明：接在下面，一项一行
+                    for choice in (ask.choices.iter()).filter(|one| !menu && !one.hint.is_empty()) {
                         if !detail.is_empty() {
                             detail.push('\n');
                         }
                         detail.push_str(&format!("{}：{}", choice.label, choice.hint));
                     }
+                    // 几档思考深度排成一行；写着说明的、还有下一层的是列表
+                    let row = view.panel.as_ref().is_some_and(|panel| {
+                        menu && panel.id == "effort"
+                            && !(panel.options.iter()).any(|one| one.more || !one.hint.is_empty())
+                    });
                     let has = |kind: &str| ask.choices.iter().any(|one| one.kind == kind);
                     let kind = match ask.kind.as_str() {
                         "question" => AskKind::Question {
@@ -1189,6 +1207,7 @@ impl Talk {
                             custom: menu,
                             terminal,
                             code: !ask.body.is_empty(),
+                            row,
                         },
                     };
                     events.push(Event::Ask(Box::new(Ask {
@@ -1465,6 +1484,7 @@ impl Talk {
             return None;
         }
         let mut brief = core.state.info.brief();
+        brief.home = Some(self.login.home.clone());
         brief.ask = (core.state.asks.first())
             .map(|ask| fr_core::agent::AskBrief::of(ask, &core.state.items));
         Some(brief)

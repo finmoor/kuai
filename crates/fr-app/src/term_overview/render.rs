@@ -635,6 +635,17 @@ impl Render for TermOverview {
         let hub = self.hub(cx);
         self.sync_archive(window, cx);
         self.sync_covers(window, cx);
+        // 额度收起时写看着的会话用的那个订阅
+        if let Some(row) = (self.shown.as_ref()).and_then(|slot| row_in(&hub, slot)) {
+            use fr_core::{program::Program, session_state::Kind};
+            let program = match (row.slept.as_ref(), row.kind) {
+                (Some(slept), _) => Program::by_bin(&slept.program),
+                (None, Kind::Agent(program)) => Some(program),
+                _ => None,
+            };
+            let using = fr_core::quota::Using::of(row.talk.as_ref(), program, row.start.as_ref());
+            self.quota.update(cx, |quota, cx| quota.follow(using, cx));
+        }
         let side = self.side(&hub, cx);
         // 详情面板排得下就排在旁边；开着的话读它要的分支、改动
         self.details_inline = viewport - width >= details::INLINE_MIN;
