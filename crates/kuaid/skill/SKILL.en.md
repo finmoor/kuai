@@ -57,7 +57,7 @@ kuai session capture "$id" --area history -n 100
 kuai session keys "$id" Ctrl+C
 ```
 
-- `--wait` (terminal): Wait for all programs started by the command to exit and for output to stop, then print the output produced since sending the command. `--timeout` counts from before sending (including waiting for the shell to be ready); when it expires, print the output so far and exit with code 1. Commands that do not start a program, such as PowerShell's `Start-Sleep`, count as finished as soon as output stops. If a program is already running in the terminal (an AI program, ssh, or a REPL), send the text as input to that program and wait until it has produced no output for 5 seconds. For a sleeping terminal, timing starts once it is restored; if restoring fails, the reason is printed and the exit code is 1.
+- `--wait` (terminal): Wait for all programs started by the command to exit and for output to stop, then print the output produced since sending the command. `--timeout` counts from before sending (including waiting for the shell to be ready); when it expires, print the output so far and exit with code 1. Commands that do not start a program, such as PowerShell's `Start-Sleep`, count as finished 1 second after their output stops, or after 5 seconds if they print nothing. If a program is already running in the terminal (an AI program, ssh, or a REPL), send the text as input to that program and wait until it has produced no output for 5 seconds. For a sleeping terminal, timing starts once it is restored; if restoring fails, the reason is printed and the exit code is 1.
 - To run a command when creating a terminal: `kuai session new -q --cwd <dir> -- <command>` (does not wait).
 
 Send input to a terminal:
