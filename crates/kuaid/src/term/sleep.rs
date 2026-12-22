@@ -1026,7 +1026,8 @@ mod tests {
             woke.tick();
             let info = registry.sessions().remove(0);
             assert!(info.work_ms.is_some() && info.seen(), "钩子 {hooked}");
-            // 再问它：做完了没人看
+            // 再问它：做完了没人看。时刻只到毫秒，和上次看过的隔开
+            std::thread::sleep(Duration::from_millis(30));
             woke.typed(b"\r".to_vec());
             if hooked {
                 woke.hook("claude", HookEvent::Work);
