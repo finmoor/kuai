@@ -82,8 +82,11 @@ impl Place {
         let git = inside.components().any(|part| part.as_os_str() == ".git");
         let other = (self.only.as_ref())
             .is_some_and(|only| !(path.file_name()).is_some_and(|name| same_name(name, only)));
-        // 目录自己的变化（里面添了、删了文件时系统顺带报的）不算
-        (!git && !other && !path.is_dir()).then(|| inside.to_string_lossy().replace('\\', "/"))
+        // 目录自己的变化（里面添了、删了文件时系统顺带报的）不算。盯的那个目录没了 Linux 也会报，这时
+        // 已经看不出是目录：由 [`follow`] 隔一会儿看一次
+        let root = inside.as_os_str().is_empty();
+        (!git && !other && !root && !path.is_dir())
+            .then(|| inside.to_string_lossy().replace('\\', "/"))
     }
 
     /// 盯的那一个的名字；目录又建了一个、文件回来了的时候写它。
@@ -195,8 +198,7 @@ fn follow(
 
 /// 改了哪些：一个写它，多个写头一个和另外几个。
 pub fn summary(changed: &BTreeSet<String>) -> String {
-    let mut names = changed.iter().filter(|name| !name.is_empty());
-    match (names.next(), changed.len()) {
+    match (changed.first(), changed.len()) {
         (None, _) => String::new(),
         (Some(first), 1) => first.clone(),
         (Some(first), count) => format!("{first} (+{})", count - 1),
@@ -319,6 +321,18 @@ mod tests {
         std::fs::write(dist.join("b.js"), "1").unwrap();
         assert_eq!(fired(&heard, SOON).unwrap(), "b.js");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn 盯的目录自己没了不算改动() {
+        let place = Place {
+            root: dir("trigger-root").join("dist"),
+            only: None,
+        };
+        assert_eq!(place.counts(&place.root), None);
+        let file = place.root.join("src/a.rs");
+        assert_eq!(place.counts(&file).as_deref(), Some("src/a.rs"));
+        let _ = std::fs::remove_dir_all(place.root.parent().unwrap());
     }
 
     #[test]
