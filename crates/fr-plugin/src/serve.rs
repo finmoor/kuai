@@ -152,6 +152,11 @@ pub trait Agent: Send + Sync + 'static {
         Err(RpcError::unsupported())
     }
 
+    // 主机来源
+    fn hosts_list(&self, ask: HostsAsk) -> Reply<HostsListed> {
+        Err(RpcError::unsupported())
+    }
+
     // 当目录打开的文件
     fn files_open(&self, open: FilesOpen) -> Reply<FilesOpened> {
         Err(RpcError::unsupported())
@@ -200,6 +205,7 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "act.answer" => done(agent.act_answer(rpc::params(params)?)),
         "option.set" => done(agent.option_set(rpc::params(params)?)),
         "preview.open" => rpc::result(agent.preview_open(rpc::params(params)?)?),
+        "hosts.list" => rpc::result(agent.hosts_list(rpc::params(params)?)?),
         "files.open" => rpc::result(agent.files_open(rpc::params(params)?)?),
         "files.list" => rpc::result(agent.files_list(rpc::params(params)?)?),
         "files.stat" => rpc::result(agent.files_stat(rpc::params(params)?)?),

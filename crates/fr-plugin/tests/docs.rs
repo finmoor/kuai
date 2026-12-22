@@ -84,6 +84,7 @@ const FROM_KUAID: &[(&str, Check, Option<Check>)] = &[
     ("act.answer", exact::<ActAnswer>, Some(nothing)),
     ("option.set", exact::<OptionSet>, Some(nothing)),
     ("preview.open", exact::<PreviewAsk>, Some(read::<Preview>)),
+    ("hosts.list", exact::<HostsAsk>, Some(read::<HostsListed>)),
     ("files.open", exact::<FilesOpen>, Some(read::<FilesOpened>)),
     ("files.list", exact::<FilesAt>, Some(read::<FilesListed>)),
     ("files.stat", exact::<FilesAt>, Some(read::<FileEntry>)),

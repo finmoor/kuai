@@ -20,7 +20,7 @@ use fr_core::form;
 use fr_core::i18n::tr;
 use fr_core::plugins as api;
 use fr_core::tf;
-use fr_plugin::manifest::{Group, Manifest, Os, fits};
+use fr_plugin::manifest::{Group, HostsDef, Manifest, Os, fits};
 use fr_plugin::proto::{Initialize, Initialized, Lanes};
 use fr_plugin::rpc::{Incoming, Peer, RpcError};
 use fr_plugin::serve::Agent;
@@ -208,6 +208,7 @@ fn channel_names(manifest: &Manifest) -> Vec<String> {
                 .map(|command| command.shown().to_string()),
         )
         .chain(manifest.files.iter().map(|files| files.shown().to_string()))
+        .chain(manifest.hosts.iter().map(|hosts| hosts.shown().to_string()))
         .collect()
 }
 
@@ -220,6 +221,7 @@ fn kinds(manifest: &Manifest) -> Vec<String> {
         ("export", manifest.export.is_empty()),
         ("command", manifest.command.is_empty()),
         ("files", manifest.files.is_empty()),
+        ("hosts", manifest.hosts.is_empty()),
     ]
     .into_iter()
     .filter(|(_, none)| !none)
@@ -674,6 +676,21 @@ impl Plugins {
         (self.known().iter())
             .find(|one| one.usable && extensions(&one.manifest).contains(&extension))
             .map(|one| one.manifest.name.clone())
+    }
+
+    /// 能用的插件带来的主机来源：插件、清单里写的。
+    pub fn host_sources(&self) -> Vec<(String, HostsDef)> {
+        (self.known().iter())
+            .filter(|one| one.usable)
+            .flat_map(|one| {
+                one.manifest
+                    .hosts
+                    .iter()
+                    .map(|def| (&one.manifest.name, def))
+            })
+            .filter(|(_, def)| fits(&def.os))
+            .map(|(name, def)| (name.clone(), def.clone()))
+            .collect()
     }
 
     /// 能当目录打开的文件：插件、清单里的编号、后缀。编进来的在前，另装的照装的先后。

@@ -215,6 +215,17 @@ pub enum PluginCmd {
         #[arg(value_name = trc("参数名", "名称=值"), help = tr("不写则列出各项"))]
         values: Vec<String>,
     },
+    #[command(about = tr("列出插件提供的主机来源及其主机，或填写来源的设置"))]
+    Hosts {
+        #[arg(value_name = trc("参数名", "来源"), help = tr("写成「插件名/来源」；不写则列出全部"))]
+        source: Option<String>,
+        #[arg(value_name = trc("参数名", "名称=值"), requires = "source", help = tr("来源的设置；不写则不修改"))]
+        values: Vec<String>,
+        #[arg(long, value_name = tr("用户名"), requires = "source", help = tr("默认用户名；空文本表示清除"))]
+        user: Option<String>,
+        #[arg(long, value_name = trc("参数名", "密钥"), requires = "source", help = tr("默认密钥的编号或名称；空文本表示清除"))]
+        key: Option<String>,
+    },
     #[command(about = tr("将插件复制到其他主机；复制后需在该主机上启用"))]
     Copy {
         #[arg(value_name = trc("参数名", "名称"))]

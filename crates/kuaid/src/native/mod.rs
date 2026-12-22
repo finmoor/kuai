@@ -389,6 +389,28 @@ impl Native {
         Ok(serde_json::to_value(plugins.list())?)
     }
 
+    /// 能用的插件带来的主机来源：插件、清单里写的。
+    pub fn host_sources(&self) -> Vec<(String, fr_plugin::manifest::HostsDef)> {
+        self.0.plugins.host_sources()
+    }
+
+    /// `hosts.list`：请插件 `plugin` 的来源 `hosts` 列一遍。
+    pub fn list_hosts(
+        &self,
+        plugin: &str,
+        hosts: &str,
+        values: fr_core::form::Values,
+    ) -> std::result::Result<Vec<fr_plugin::proto::ListedHost>, String> {
+        let ask = fr_plugin::proto::HostsAsk {
+            hosts: hosts.to_string(),
+            values,
+            by: by(),
+        };
+        let done = (self.0.plugins.get(plugin))
+            .and_then(|plugin| plugin.call::<fr_plugin::proto::HostsListed>("hosts.list", ask));
+        done.map(|listed| listed.hosts).map_err(|err| err.said())
+    }
+
     /// `fs.preview`：把一个文件交给能预览它的插件转成能画的。
     pub fn preview(&self, params: serde_json::Value) -> Result<serde_json::Value> {
         use fr_core::preview::Purpose;

@@ -69,6 +69,7 @@ mod repo;
 mod resume;
 mod secrets;
 mod skill;
+mod sources;
 mod sshx;
 mod sync;
 mod system;
@@ -93,6 +94,11 @@ fn main() {
     // 经跳板机连主机时（见 `dial`、`relay`），被 ssh 当作 ProxyCommand 启动
     if let Some(code) = fr_core::hop::run_helper() {
         std::process::exit(code);
+    }
+    // 测试里替身的外部程序（只在调试版里）
+    #[cfg(debug_assertions)]
+    if native::fake::stand_in() {
+        return;
     }
     // 上面两种不去掉：askpass 不起程序；ProxyCommand 起的 ssh 用的就是 ssh 交给它的那几根管子，
     // 说明是对的

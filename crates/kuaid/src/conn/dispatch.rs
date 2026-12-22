@@ -442,10 +442,33 @@ pub(super) fn handle(
             let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
             spawn(move || conn.reply(id, shared.native.plugin_import(params, &payload)));
         }
+        // 主机来源：要起插件、等它列完
+        method if method.starts_with("plugin.hosts.") => {
+            let (conn, shared) = (conn.clone(), shared.clone());
+            let (method, params) = (method.to_string(), request.params);
+            let lang = fr_core::i18n::lang();
+            spawn(move || {
+                let _lang = fr_core::i18n::scoped(Some(lang));
+                conn.reply(id, shared.sources.request(&shared, &method, params));
+            });
+        }
         method if method.starts_with("plugin.") => {
             let (conn, shared) = (conn.clone(), shared.clone());
             let (method, params) = (method.to_string(), request.params);
-            spawn(move || conn.reply(id, shared.native.plugin_request(&method, params)));
+            spawn(move || {
+                let removed = (method == "plugin.remove").then(|| params.clone());
+                let done = shared.native.plugin_request(&method, params);
+                if done.is_ok() && method != "plugin.list" {
+                    if let Some(removed) = removed {
+                        let name = removed["name"].as_str().unwrap_or_default();
+                        shared
+                            .sources
+                            .removed(&shared, name, removed["data"] == true);
+                    }
+                    shared.sources.poke();
+                }
+                conn.reply(id, done);
+            });
         }
         "talk.sample" => {
             let sample = required(&request.params, "term").and_then(|term| {

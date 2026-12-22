@@ -68,6 +68,9 @@ pub struct Store {
     /// SSH 页的主机：由这台电脑发起连接，连着这台的 Kuai 都能改
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<Host>,
+    /// 插件列出来的主机：kuaid 叠上去的，文件里没有
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub found: Vec<Found>,
     /// 主机的分组
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<Group>,
@@ -294,6 +297,41 @@ pub struct Host {
     /// 连接后运行的快捷命令（[`Snippet::id`]）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
+}
+
+/// 插件的一个主机来源列出来的一组。叠在名单上：不存盘、不同步，只读。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Found {
+    /// `插件/来源`
+    pub id: String,
+    /// 来源的名字
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name_en: String,
+    /// SSH 页的。编号是 `插件.来源.它自己的`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<Host>,
+    /// 现在不在线的是哪几台（编号）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub off: Vec<String>,
+    /// 上次没列成的原因：列着的还是之前的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+
+impl Found {
+    /// 照现在的语言写的名字。
+    pub fn shown(&self) -> &str {
+        match crate::i18n::lang() == crate::i18n::Lang::En && !self.name_en.is_empty() {
+            true => &self.name_en,
+            false => &self.name,
+        }
+    }
+
+    /// 来源 `source` 的主机 `id` 在名单里的编号。
+    pub fn id_of(source: &str, id: &str) -> String {
+        format!("{}.{id}", source.replace('/', "."))
+    }
 }
 
 /// 主机的分组。默认值那几项：组里的主机没填的用它，它自己没填的沿用上级（见 [`GroupTree::value`]）。
@@ -1211,9 +1249,26 @@ impl Store {
         Ok((target, route))
     }
 
-    /// SSH 页的主机 `id`。
+    /// SSH 页的主机 `id`；插件列出来的也算。
     pub fn host(&self, id: &str) -> Option<&Host> {
-        self.hosts.iter().find(|host| host.id == id)
+        let mut found = self.found.iter().flat_map(|one| &one.hosts);
+        (self.hosts.iter().find(|host| host.id == id)).or_else(|| found.find(|host| host.id == id))
+    }
+
+    /// 主机 `id` 是哪个来源列出来的；自己加的是 None。
+    pub fn found_by(&self, id: &str) -> Option<&Found> {
+        (self.found.iter()).find(|one| one.hosts.iter().any(|host| host.id == id))
+    }
+
+    /// 这个动作改的是插件列出来的主机：是哪一台。
+    pub fn found_in(&self, op: &Op) -> Option<&Host> {
+        let id = match op {
+            Op::PutHost { host } => &host.id,
+            Op::RemoveHost { id } => id,
+            Op::PutForward { forward } => &forward.host,
+            _ => return None,
+        };
+        self.found_by(id)?.hosts.iter().find(|host| host.id == *id)
     }
 
     pub fn group(&self, id: &str) -> Option<&Group> {

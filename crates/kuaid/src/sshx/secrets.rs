@@ -155,7 +155,8 @@ pub fn load(path: &Path, store: &Store) -> BTreeMap<String, String> {
         .collect();
     if credman() {
         // 凭据管理器里的在前：文件里的是存不进它时留下的
-        for host in &store.hosts {
+        let listed = store.found.iter().flat_map(|one| &one.hosts);
+        for host in store.hosts.iter().chain(listed) {
             if let Some(secret) = store.resolved(&host.id).as_ref().and_then(cred_usable) {
                 found.insert(host.id.clone(), secret);
             }
@@ -175,7 +176,10 @@ pub fn set(path: &Path, store: &Store, host: &str, secret: Option<&str>) -> Resu
     {
         let _lock = LOCK.locked();
         let binding = store.resolved(host).as_ref().map(binding_of);
-        mark(path, host, binding.unwrap_or_default(), secret.is_none())?;
+        // 插件列出来的不同步
+        if !found(host) {
+            mark(path, host, binding.unwrap_or_default(), secret.is_none())?;
+        }
         match secret {
             Some(secret) => {
                 let resolved = store
@@ -224,6 +228,23 @@ pub fn set(path: &Path, store: &Store, host: &str, secret: Option<&str>) -> Resu
     Ok(saved(path, store))
 }
 
+/// 插件卸载了：它列出来的主机（编号以 `prefix` 开头，凭据管理器里的照 `ids`）存着的都删掉。
+pub fn forget_found(path: &Path, prefix: &str, ids: &[String]) -> Result<()> {
+    let _lock = LOCK.locked();
+    if credman() {
+        for id in ids {
+            cred::delete(id).map_err(|err| anyhow::anyhow!("{err}"))?;
+        }
+    }
+    let mut all: BTreeMap<String, Kept> = private::read(path)?;
+    let before = all.len();
+    all.retain(|id, _| !id.starts_with(prefix));
+    match all.len() == before {
+        true => Ok(()),
+        false => write(path, &all),
+    }
+}
+
 /// 只留还作数的：主机删了的、登录改了（地址、分组、私钥）的、没记对哪种登录作数的，不留。凭据管理器
 /// 里和名单里的主机共用一个名字空间，只看登录变了的这几台（`changed`）。返回文件里删掉的是哪几台主机。
 pub fn prune(path: &Path, store: &Store, changed: &[String]) -> Vec<String> {
@@ -247,7 +268,11 @@ pub fn prune(path: &Path, store: &Store, changed: &[String]) -> Vec<String> {
     };
     let mut dropped = Vec::new();
     all.retain(|id, kept| {
-        let keep = current(store, id).is_some_and(|now| kept.for_login(&now).is_some());
+        // 插件列出来的现在不在名单上（还没列、停用了）：留着，卸载时再删
+        let keep = match current(store, id) {
+            Some(now) => kept.for_login(&now).is_some(),
+            None => found(id),
+        };
         if !keep {
             dropped.push(id.clone());
         }
@@ -270,6 +295,11 @@ pub fn prune(path: &Path, store: &Store, changed: &[String]) -> Vec<String> {
         let _ = private::save(&meta_path(path), (!marks.is_empty()).then_some(&marks));
     }
     dropped
+}
+
+/// 是插件列出来的主机的编号（`插件.来源.它自己的`，见 [`fr_core::store::Found`]）。
+fn found(id: &str) -> bool {
+    id.split('.').count() >= 3
 }
 
 /// 一条存、删的时间戳。

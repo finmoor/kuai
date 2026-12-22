@@ -154,6 +154,12 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
                 tf!("已保存「{name}」的设置", name = name.as_str()),
             )
         }
+        PluginCmd::Hosts {
+            source,
+            values,
+            user,
+            key,
+        } => hosts(ctx, &mut client, source, &values, user, key),
         PluginCmd::List => {
             let list: Plugins = client.call_as(m::LIST, json!({}))?;
             print_plugins(ctx, &list)
@@ -386,6 +392,94 @@ fn source_arg(source: &str) -> String {
 
 fn program_name(id: &str) -> String {
     Program::by_id(id).map_or(id.to_string(), |program| program.name.to_string())
+}
+
+/// `kuai plugin hosts`：每次都请插件现列一遍。
+fn hosts(
+    ctx: &Ctx,
+    client: &mut Client,
+    source: Option<String>,
+    values: &[String],
+    user: Option<String>,
+    key: Option<String>,
+) -> Result<()> {
+    let hosts = source.unwrap_or_default();
+    let ask = api::SourceAsk {
+        hosts: hosts.clone(),
+    };
+    let mut listed: api::Sources = client.call_as(m::HOSTS_REFRESH, json!(ask))?;
+    if !values.is_empty() || user.is_some() || key.is_some() {
+        let one = listed.sources.first();
+        let one = one.ok_or_else(|| out::not_found(tr("主机来源"), &hosts))?;
+        let mut merged = one.values.clone();
+        if !values.is_empty() {
+            merged.extend(super::notify::parse(&one.fields, values)?);
+        }
+        let key = match key.as_deref() {
+            None | Some("") => key,
+            Some(key) => Some(super::ssh::find_key(&client.store()?, key)?.id.clone()),
+        };
+        let ask = api::SourceSet {
+            hosts,
+            user,
+            key,
+            values: merged,
+        };
+        listed = client.call_as(m::HOSTS_CONFIGURE, json!(ask))?;
+    }
+    if ctx.json {
+        return out::json(&listed);
+    }
+    let all = || (listed.sources.iter()).flat_map(|one| one.found.hosts.iter());
+    if ctx.quiet {
+        return out::ids(all().map(|host| host.id.as_str()));
+    }
+    if listed.sources.is_empty() {
+        errln!("{}", tr("没有插件提供主机来源"));
+        return Ok(());
+    }
+    if all().next().is_some() {
+        let mut table = Table::new(&[
+            tr("编号"),
+            tr("名称"),
+            tr("目标"),
+            tr("来源"),
+            tr("在线"),
+            tr("备注"),
+        ]);
+        for one in &listed.sources {
+            for host in &one.found.hosts {
+                table.row(vec![
+                    host.id.clone(),
+                    host.name.clone(),
+                    host.destination.clone(),
+                    one.found.shown().to_string(),
+                    out::yes_no(!one.found.off.contains(&host.id)),
+                    host.note.clone().unwrap_or_default(),
+                ]);
+            }
+        }
+        table.print()?;
+    }
+    if let [one] = listed.sources.as_slice()
+        && !one.found.error.is_empty()
+    {
+        let (name, reason) = (one.found.shown(), one.found.error.as_str());
+        return Err(out::failed(tf!(
+            "「{name}」列出主机失败：{reason}",
+            name,
+            reason
+        )));
+    }
+    for one in &listed.sources {
+        let name = one.found.shown();
+        match (one.found.error.as_str(), one.found.hosts.is_empty()) {
+            ("", true) => errln!("{}", tf!("「{name}」没有列出主机", name)),
+            ("", false) => {}
+            (reason, _) => errln!("{}", tf!("「{name}」列出主机失败：{reason}", name, reason)),
+        }
+    }
+    Ok(())
 }
 
 fn print_plugins(ctx: &Ctx, list: &Plugins) -> Result<()> {
