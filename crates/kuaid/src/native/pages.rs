@@ -360,7 +360,7 @@ impl Native {
         .map_err(&not_open)?;
         opened.held.opened(&running);
         let Some((raw, _, put)) = page.mail.take(Duration::ZERO) else {
-            return Err(not_open(RpcError::other("没有内容")).into());
+            return Err(not_open(RpcError::other("没有内容").en("No content")).into());
         };
         let done = tidy::tidy(raw);
         note(&page.plugin, &done.faults);

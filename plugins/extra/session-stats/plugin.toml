@@ -1,0 +1,15 @@
+# 会话详情里的一节：改了哪些目录、各多少行。功能点：面板（plugins/docs/panel.md）。
+protocol = 4
+name = "session-stats"
+version = "1.0.0"
+about = "在会话详情中按目录统计尚未推送的改动"
+about_en = "Totals unpushed changes per directory in the session details"
+run = ["node", "main.js"]
+needs = "Node.js 18 以上、Git"
+
+[[panel]]
+id = "stats"
+name = "改动统计"
+name_en = "Change summary"
+where = "session"
+icon = "icon.svg"

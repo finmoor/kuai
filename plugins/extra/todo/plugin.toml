@@ -1,0 +1,21 @@
+# 待办列表：每台主机一份，各端看同一份。功能点：页面（plugins/docs/page.md）、命令（plugins/docs/command.md）。
+protocol = 4
+name = "todo"
+version = "1.0.0"
+about = "待办列表，按仓库分组"
+about_en = "A to-do list grouped by repository"
+run = ["node", "main.js"]
+needs = "Node.js 18 以上"
+
+[[page]]
+id = "todo"
+name = "待办"
+name_en = "To-do"
+icon = "icon.svg"
+
+[[command]]
+id = "add"
+name = "添加待办…"
+name_en = "Add to-do…"
+where = ["session", "file", "repo"]
+icon = "icon.svg"
