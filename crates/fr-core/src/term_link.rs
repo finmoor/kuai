@@ -415,13 +415,18 @@ fn token_position(token: &str) -> (&str, Option<u32>, Option<u32>, bool) {
     }
 }
 
-/// `src/x.rs:12:5` 分成路径、行号、列号。Windows 盘符后面的冒号不算（`C:\x`）。
+/// `src/x.rs:12:5` 分成路径、行号、列号。Windows 盘符后面的冒号不算（`C:\x`）。最后写成范围的
+/// （`src/x.rs:12-20`）是它的头一个。
 fn split_position(token: &str) -> (&str, Option<u32>, Option<u32>) {
     let mut numbers: Vec<u32> = Vec::new();
     let mut rest = token;
     while numbers.len() < 2 {
         let Some((head, tail)) = rest.rsplit_once(':') else {
             break;
+        };
+        let tail = match tail.split_once('-') {
+            Some((first, last)) if numbers.is_empty() && last.parse::<u32>().is_ok() => first,
+            _ => tail,
         };
         match tail.parse::<u32>() {
             Ok(n) if !head.is_empty() && !tail.starts_with('+') => {
@@ -870,6 +875,19 @@ mod tests {
             at(r"At C:\repo\build.ps1:12 char:5", "repo").map(|l| l.1),
             Some(path(r"C:\repo\build.ps1", Some(12), None))
         );
+        // 写成范围的：第一行
+        assert_eq!(
+            at("见 src/a.rs:128-140 这里", "src"),
+            Some(("src/a.rs:128-140".into(), path("src/a.rs", Some(128), None)))
+        );
+        assert_eq!(
+            at("src/a.rs:12:5-20", "src").map(|l| l.1),
+            Some(path("src/a.rs", Some(12), Some(5)))
+        );
+        // 不是范围的照旧
+        for text in ["src/a.rs:12-", "src/a.rs:12-x", "src/a.rs:-12"] {
+            assert_eq!(at(text, "src").map(|l| l.1), Some(path(text, None, None)));
+        }
         // MSBuild、C#：行号在括号里
         assert_eq!(
             at(r"C:\src\Foo.cs(12,5): error CS1002", "Foo"),
