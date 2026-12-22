@@ -1,0 +1,71 @@
+# FTP 连接。功能点：连接方式的文件视图（plugins/docs/connect.md）。
+protocol = 4
+name = "ftp"
+version = "0.1.0"
+about = "在 SSH 页连接 FTP 服务器，浏览和传输文件，支持 TLS"
+about_en = "Connects to FTP servers from the SSH page to browse and transfer files, with TLS support"
+run = ["node", "main.js"]
+needs = "Node.js 18 以上"
+
+[[connect]]
+id = "ftp"
+name = "FTP"
+icon = "icon.svg"
+views = ["files"]
+address = "{user}@{host}:{port}"
+
+[[connect.field]]
+id = "host"
+label = "地址"
+label_en = "Address"
+example = "ftp.example.com"
+required = true
+
+[[connect.field]]
+id = "port"
+label = "端口"
+label_en = "Port"
+kind = "number"
+hint = "默认为 21，隐式 TLS 为 990。"
+hint_en = "Defaults to 21, or 990 for implicit TLS."
+
+[[connect.field]]
+id = "user"
+label = "用户名"
+label_en = "Username"
+hint = "不填写则匿名登录。"
+hint_en = "Leave blank to sign in anonymously."
+
+[[connect.field]]
+id = "password"
+label = "密码"
+label_en = "Password"
+kind = "secret"
+
+[[connect.field]]
+id = "tls"
+label = "加密"
+label_en = "Encryption"
+kind = "choice"
+options = ["auto", "explicit", "implicit", "none"]
+option_names = ["服务器支持时使用 TLS", "必须使用 TLS", "隐式 TLS", "不加密"]
+option_names_en = ["TLS if the server supports it", "Require TLS", "Implicit TLS", "None"]
+default = "auto"
+
+[[connect.field]]
+id = "dir"
+label = "起始目录"
+label_en = "Start folder"
+example = "/var/www"
+advanced = true
+
+[[connect.field]]
+id = "encoding"
+label = "文件名编码"
+label_en = "File name encoding"
+kind = "choice"
+options = ["auto", "utf-8", "gbk", "big5", "shift_jis", "euc-kr", "latin1"]
+option_names = ["自动（UTF-8、GBK）", "UTF-8", "GBK", "Big5", "Shift_JIS", "EUC-KR", "Latin-1"]
+option_names_en = ["Automatic (UTF-8, GBK)", "UTF-8", "GBK", "Big5", "Shift_JIS", "EUC-KR", "Latin-1"]
+default = "auto"
+advanced = true

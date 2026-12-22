@@ -34,6 +34,7 @@ pub fn ssh(ctx: &Ctx, cmd: SshCmd) -> Result<()> {
             let id = find_host(&client.store()?, &host)?.id.clone();
             super::system::ssh(ctx, watch, &mut client, id)
         }
+        SshCmd::File(cmd) => super::sftp::run(ctx, &mut client, cmd),
         SshCmd::Host(cmd) => host(ctx, &mut client, cmd),
         SshCmd::Group(cmd) => group(ctx, &mut client, cmd),
         SshCmd::Secret(cmd) => secret(ctx, &mut client, cmd),
@@ -137,7 +138,7 @@ fn set_sync(client: &mut Client, query: &str, off: bool) -> Result<()> {
 }
 
 /// 自己加的，和插件列出来的（自己加的在前）。
-fn find_host<'a>(store: &'a Store, query: &str) -> Result<&'a Host> {
+pub(super) fn find_host<'a>(store: &'a Store, query: &str) -> Result<&'a Host> {
     if store.found_by(query).is_some()
         && let Some(host) = store.host(query)
     {

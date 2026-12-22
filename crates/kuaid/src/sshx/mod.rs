@@ -259,12 +259,14 @@ pub fn route_sig(store: &Store, host: &str) -> String {
     (route.iter().chain([&target]))
         .map(|node| {
             format!(
-                "{}\n{}\n{}\n{}\n{}",
+                "{}\n{}\n{}\n{}\n{}\n{}",
                 node.id,
                 node.destination,
                 node.password_auth,
                 node.key.as_deref().unwrap_or_default(),
-                node.forward_agent
+                node.forward_agent,
+                (node.connect.as_ref())
+                    .map_or_else(String::new, |one| serde_json::json!(one).to_string())
             )
         })
         .collect::<Vec<_>>()
@@ -349,6 +351,8 @@ fn open_log(log: &Path, fresh: bool) -> std::io::Result<std::fs::File> {
 
 /// 运行目录里不属于 `keep` 的日志：上一个程序没来得及删的，启动时清掉。
 pub fn sweep(run: &Path, keep: &[PathBuf]) {
+    // 传文件时收在这里的（见 [`sftp`]）
+    let _ = std::fs::remove_dir_all(run.join("spool"));
     let Ok(entries) = std::fs::read_dir(run) else {
         return;
     };
@@ -787,6 +791,7 @@ mod tests {
             env: Vec::new(),
             helper: PathBuf::from("/home/me/.kuai/1.40.0-abc/kuaid"),
             run: PathBuf::from("."),
+            native: Default::default(),
         };
         let askpass = vec![("SSH_ASKPASS".to_string(), "kuaid".to_string())];
         let file = vault::file_of(&dir, "k1").to_string_lossy().into_owned();
@@ -823,6 +828,7 @@ mod tests {
             env: vec![(fr_core::askpass::TAG_ENV.to_string(), "c7".to_string())],
             helper: PathBuf::from("/home/me/.kuai/1.40.0-abc/kuaid"),
             run: PathBuf::from("."),
+            native: Default::default(),
         };
         // 目标主机存着密码，跳板机没存
         let saved = dial("web", "pw");

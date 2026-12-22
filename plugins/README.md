@@ -18,7 +18,7 @@
 | 把一种文件当目录打开 | [文件系统](docs/files.md) | [`archive`](extra/archive)：zip、tar、tar.gz、tgz |
 | 自动列出一批主机 | [主机来源](docs/hosts.md) | [`tailscale-hosts`](extra/tailscale-hosts)：Tailscale 网络里的主机 |
 | 不经 SSH 连接一台主机 | [接入方式](docs/reach.md) | [`docker-reach`](extra/docker-reach)：Docker、Podman 容器；[`wsl-reach`](extra/wsl-reach)：WSL 发行版 |
-| 在 SSH 页里不用 SSH 连接 | [连接方式](docs/connect.md) | [`telnet`](extra/telnet)：Telnet 设备；[`docker-shell`](extra/docker-shell)：容器的 shell |
+| 在 SSH 页里不用 SSH 连接 | [连接方式](docs/connect.md) | [`telnet`](extra/telnet)：Telnet 设备；[`docker-shell`](extra/docker-shell)：容器的 shell；[`ftp`](extra/ftp)：FTP 服务器上的文件 |
 | 把发生的事发到外面 | [通知渠道](docs/notify.md) | [`ntfy`](extra/ntfy)：发到 ntfy |
 | 自己盯着什么，出了事报 | [通知类型](docs/notice.md) | [`disk-watch`](extra/disk-watch)：磁盘将满 |
 | 发生了事告诉插件 | [订阅](docs/events.md) | 同上 |

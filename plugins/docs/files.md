@@ -2,6 +2,8 @@
 
 把一种文件当目录打开：压缩包、磁盘映像。插件说里面有什么、取出其中一个文件，列目录、读、预览由 kuaid 接上，和普通目录一样用。只读。
 
+[连接方式](connect.md#文件视图)的文件视图也用这里的 `files.*`，那边能写。
+
 用在命令行 `kuai fs list`、`stat`、`read`、`preview`，路径写成 `dist.zip/里面的路径`；AI 程序也用这几条。
 
 外挂插件：[`archive`](../extra/archive)，zip、tar、tar.gz、tgz。
@@ -38,7 +40,7 @@ os = ["linux", "macos", "windows"]          # 哪几种系统的主机上有；�
 ```
 
 - `key` 是 kuaid 起的，后面几条照它说是哪一个。`files` 是清单里的编号，`source` 是文件在主机上的完整路径。
-- `root`：从哪个目录看起，不写是 `/`。`can`：能改什么（`write`、`mkdir`、`rename`、`remove`、`chmod`），现在都当只读，写空的。
+- `root`：从哪个目录看起，不写是 `/`。`can`：能改什么（`write`、`mkdir`、`rename`、`remove`、`chmod`）。用 `[[files]]` 打开的都当只读，写空的。
 - 要从头读一遍才知道有什么的，在这里读完记下，后面的才快。
 - 插件重起过，下次有人看时再发一次，`key` 不变，带 `"again": true`。文件改过（大小、修改时间变了）的换一个 `key` 重新打开。
 - 不要一直开着 `source`：Windows 上开着的文件删不掉。
@@ -95,8 +97,65 @@ os = ["linux", "macos", "windows"]          # 哪几种系统的主机上有；�
 {"jsonrpc": "2.0", "id": 5, "result": {}}
 ```
 
-- `to` 是 kuaid 建好的空文件，在它自己的临时目录里，由它删。
-- `limit` 是最多写几个字节：照 `files.stat` 报的大小。到了就停，不算出错。
+- `to` 是 kuaid 建好的空文件，由它删。只往里写，不要删了重建。
+- `limit` 是最多写几个字节：压缩包里的照 `files.stat` 报的大小，别的主机上的照盘上还放得下多少。到了就停，不算出错。
+- 边取边写：kuaid 看它多大算进度，取到的先给用户看。
+
+### `files.put`
+
+把主机上的 `from` 写到 `path`。这一条和下面几条只有连接方式的文件视图用，`can` 里写了的才来。
+
+```json
+{"jsonrpc": "2.0", "id": 10, "method": "files.put", "params": {
+  "key": "c-7f3c",
+  "path": "/www/index.html",
+  "from": "/home/me/site/index.html",
+  "replace": true,
+  "mtime": 1797871210000,
+  "mode": 420,
+  "by": {"lang": "zh-CN", "ask": "f0c1a9…"}
+}}
+{"jsonrpc": "2.0", "id": 10, "result": {}}
+```
+
+- `replace` 不写、`path` 又有了的回 `-32014`。
+- 没写完、出错、取消了的，原来的文件不能动：先写成别的名字，写完换上去。
+- `mtime`、`mode` 是写好后设成的修改时间、权限；0 是不设。设不了不算出错。
+- 用 [`host.progress`](protocol.md#hostprogress) 的 `done` 报写了几个字节，进度照它显示。`total` 不用写。
+
+### `files.mkdir`
+
+新建一层目录。已经有了的回 `-32014`。
+
+```json
+{"jsonrpc": "2.0", "id": 11, "method": "files.mkdir", "params": {"key": "c-7f3c", "path": "/www/img"}}
+{"jsonrpc": "2.0", "id": 11, "result": {}}
+```
+
+### `files.rename`
+
+改名、移动。`replace` 同 `files.put`。
+
+```json
+{"jsonrpc": "2.0", "id": 12, "method": "files.rename", "params": {"key": "c-7f3c", "path": "/www/a.txt", "to": "/www/old/a.txt", "replace": true}}
+{"jsonrpc": "2.0", "id": 12, "result": {}}
+```
+
+### `files.chmod`
+
+```json
+{"jsonrpc": "2.0", "id": 13, "method": "files.chmod", "params": {"key": "c-7f3c", "path": "/www/run.sh", "mode": 493}}
+{"jsonrpc": "2.0", "id": 13, "result": {}}
+```
+
+### `files.remove`
+
+删文件，或目录连里面的一起。符号链接只删链接。要删很久的用 `host.progress` 报 `done`，不然算没有响应。
+
+```json
+{"jsonrpc": "2.0", "id": 14, "method": "files.remove", "params": {"key": "c-7f3c", "path": "/www/old", "by": {"lang": "zh-CN", "ask": "f0c1a9…"}}}
+{"jsonrpc": "2.0", "id": 14, "result": {}}
+```
 
 ### `files.close`
 
@@ -114,7 +173,11 @@ os = ["linux", "macos", "windows"]          # 哪几种系统的主机上有；�
 |---|---|
 | `files.open` | 60 秒 |
 | `files.list`、`files.stat` | 10 秒 |
-| `files.get` | `to` 30 秒没变大。不等了的发 `cancel`，见[取消](protocol.md#取消) |
+| `files.mkdir`、`files.rename`、`files.chmod` | 60 秒 |
+| `files.get` | `to` 30 秒没变大 |
+| `files.put`、`files.remove` | 30 秒没报过进度 |
+
+不等了的发 `cancel`，见[取消](protocol.md#取消)。
 
 | 错误码 | 什么时候用 | 用户看到 |
 |---|---|---|
@@ -124,6 +187,16 @@ os = ["linux", "macos", "windows"]          # 哪几种系统的主机上有；�
 | 别的 | | 无法读取压缩包：`message` |
 
 前三种的 `message` 不显示，写进 kuaid 的日志。
+
+连接方式的文件视图：
+
+| 错误码 | 什么时候用 | 用户看到 |
+|---|---|---|
+| `-32012` | 没有这一项 | 文件或目录不存在 |
+| `-32013` | 不让看、不让改 | 权限不足 |
+| `-32014` | 已经有了 | 目标已存在 |
+| `-32001` | 对方不支持 | 主机不支持此操作 |
+| 别的 | | `message` |
 
 ```json
 {"jsonrpc": "2.0", "id": 6, "method": "files.stat", "params": {"key": "a1", "path": "/app/none"}}

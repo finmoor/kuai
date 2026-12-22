@@ -527,6 +527,8 @@ fn stand_in(home: &mut Home, name: &str) -> PathBuf {
         .with_extension(std::env::consts::EXE_EXTENSION);
     link(&home.exe, &exe);
     bin_first(home);
+    // 先跑一次：Windows 上换了名字的程序头一回起，要等 Defender 看完，忙的时候十几秒
+    let _ = Command::new(&exe).arg("version").output();
     exe.with_extension("out")
 }
 
@@ -880,10 +882,10 @@ fn 连接方式_telnet() {
 
     // SSH 才有的不给，回得出原因；导出成 OpenSSH 的跳过
     let list = json!({ "host": &id, "path": "" }).to_string();
-    for args in [&["ssh", "system", &id][..], &["api", "sftp.list", &list]] {
-        let err = home.fails(args);
-        assert!(err.contains("不使用 SSH 连接"), "{err}");
-    }
+    let err = home.fails(&["ssh", "system", &id]);
+    assert!(err.contains("不使用 SSH 连接"), "{err}");
+    let err = home.fails(&["api", "sftp.list", &list]);
+    assert!(err.contains("「Telnet」没有此视图：文件"), "{err}");
     let out = home.dir.join("config").to_string_lossy().into_owned();
     let err = home.fails(&["ssh", "export", &out]);
     assert!(err.contains("不使用 SSH 连接"), "{err}");
@@ -909,6 +911,177 @@ fn 连接方式_telnet() {
     let err = home.fails(&["ssh", "connect", &id]);
     assert!(err.contains("需要插件「telnet」"), "{err}");
     home.fails(&["ssh", "host", "set", &id, "--with", "user=x"]);
+}
+
+/// `plugins/extra/ftp` 自己带的服务器，放出 `how` 里的 `root`；丢掉就停。
+struct Ftp {
+    port: u16,
+    server: std::process::Child,
+}
+
+impl Ftp {
+    fn new(how: Value) -> Ftp {
+        let mut cmd = Command::new("node");
+        cmd.arg(repo("plugins/extra/ftp/test-server.js"))
+            .arg(how.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        let mut server = cmd.spawn().unwrap();
+        let mut line = String::new();
+        let mut out = BufReader::new(server.stdout.take().unwrap());
+        out.read_line(&mut line).unwrap();
+        Ftp {
+            port: line.trim().parse().unwrap(),
+            server,
+        }
+    }
+}
+
+impl Drop for Ftp {
+    fn drop(&mut self) {
+        let _ = self.server.kill();
+        let _ = self.server.wait();
+    }
+}
+
+#[test]
+fn 连接方式_ftp() {
+    let Some(home) = Home::new() else { return };
+    let big: Vec<u8> = (0..3_000_000u32).map(|n| (n * 7 % 251) as u8).collect();
+    home.write("site/资料/说明 书.txt", "你好");
+    std::fs::write(home.dir.join("site/资料/大.bin"), &big).unwrap();
+    let site = home.dir.join("site");
+    let ftp = Ftp::new(json!({ "root": &site, "tls": "explicit" }));
+    home.add("ftp");
+    let add = |name: &str, port: u16, password: &str| {
+        let (port, password) = (format!("port={port}"), format!("password={password}"));
+        let with = ["--with", "host=127.0.0.1", "--with", "user=ops"];
+        let mut args = vec!["ssh", "host", "add", name, "--connect", "ftp/ftp", "-q"];
+        args.extend(with);
+        args.extend(["--with", &port, "--with", &password, "--with", "tls=none"]);
+        home.kuai(&args)
+    };
+    let id = add("资料", ftp.port, "secret");
+    let file = |args: &[&str]| home.kuai(&[&["ssh", "file"], args].concat());
+    let tested = home.json(&["ssh", "host", "test", "资料"]);
+    assert!(tested["message"].is_string(), "{tested}");
+    // 只有文件视图，没有终端
+    let err = home.fails(&["ssh", "connect", "资料"]);
+    assert!(err.contains("「FTP」没有此视图：终端"), "{err}");
+
+    // 列目录、看一项
+    let listed = home.json(&["ssh", "file", "list", "资料", "/资料"]);
+    assert_eq!(listed["path"], "/资料");
+    let names: Vec<_> = (listed["items"].as_array().unwrap().iter())
+        .map(|item| (item["name"].as_str().unwrap(), &item["size"]))
+        .collect();
+    assert_eq!(
+        names,
+        [("大.bin", &json!(big.len())), ("说明 书.txt", &json!(6))]
+    );
+    let can = listed["can"].to_string();
+    assert!(can.contains("write") && can.contains("remove"), "{can}");
+    let shown = home.json(&["ssh", "file", "stat", "资料", "/资料"]);
+    assert_eq!(shown["dir"], true);
+    let err = home.fails(&["ssh", "file", "stat", "资料", "/没有"]);
+    assert!(err.contains("未找到"), "{err}");
+
+    // 整个目录下载：放进已有的目录，修改时间一样
+    std::fs::create_dir(home.dir.join("got")).unwrap();
+    let done = home.json(&["ssh", "file", "get", "资料", "/资料", "got"]);
+    assert_eq!(done["files"], 2, "{done}");
+    let got = home.dir.join("got/资料");
+    assert_eq!(std::fs::read(got.join("大.bin")).unwrap(), big);
+    let time = |file: &Path| {
+        let time = std::fs::metadata(file).unwrap().modified().unwrap();
+        time.duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    assert_eq!(time(&got.join("大.bin")), time(&site.join("资料/大.bin")));
+
+    // 上传：已有的要确认，`--create` 的不盖
+    let new = home.write("新.txt", "第一版");
+    file(&["put", "资料", &new, "/资料"]);
+    let there = site.join("资料/新.txt");
+    assert_eq!(std::fs::read_to_string(&there).unwrap(), "第一版");
+    assert_eq!(time(&there), time(Path::new(&new)));
+    home.write("新.txt", "第二版");
+    let err = home.fails(&["ssh", "file", "put", "资料", &new, "/资料"]);
+    assert!(err.contains("需要确认"), "{err}");
+    let err = home.fails(&["ssh", "file", "put", "资料", &new, "/资料", "--create"]);
+    assert!(err.contains("目标已存在：/资料/新.txt"), "{err}");
+    file(&["put", "资料", &new, "/资料", "--yes"]);
+    assert_eq!(std::fs::read_to_string(&there).unwrap(), "第二版");
+    let left = std::fs::read_dir(site.join("资料")).unwrap().count();
+    assert_eq!(left, 3, "没留下临时文件");
+
+    // 新建、改名、删除
+    file(&["mkdir", "资料", "/旧"]);
+    file(&["rename", "资料", "/资料/新.txt", "/旧/新.txt"]);
+    assert!(site.join("旧/新.txt").is_file());
+    let err = home.fails(&["ssh", "file", "mkdir", "资料", "/旧"]);
+    assert!(err.contains("已存在"), "{err}");
+    if cfg!(unix) {
+        file(&["chmod", "资料", "600", "/旧/新.txt"]);
+        let shown = home.json(&["ssh", "file", "stat", "资料", "/旧/新.txt"]);
+        assert_eq!(shown["mode"], 0o600);
+    }
+    file(&["delete", "资料", "/旧", "--yes"]);
+    assert!(!site.join("旧").exists());
+
+    // 两台之间：先收到这台电脑，再交给另一台
+    std::fs::create_dir(home.dir.join("other")).unwrap();
+    let other = Ftp::new(json!({ "root": home.dir.join("other"), "mlsd": false, "epsv": false }));
+    let to = add("另一台", other.port, "secret");
+    let ask = json!({
+        "from": { "host": &id, "path": "/资料" },
+        "to": { "host": &to, "path": "/资料" },
+        "direct": true,
+    });
+    // 前面几行是进度
+    let out = home.kuai(&["api", "sftp.copy", &ask.to_string()]);
+    let done: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+    assert_eq!(done["bytes"], big.len() + 6);
+    let there = home.dir.join("other/资料/大.bin");
+    assert_eq!(std::fs::read(there).unwrap(), big);
+    let spool = home.dir.join(".kuai/run/spool");
+    assert_eq!(std::fs::read_dir(spool).unwrap().count(), 0);
+    // 客户端走了，它的连接都关了
+    let using = home.api("plugin.using", json!({ "plugin": "ftp" }));
+    assert_eq!(using["items"], json!([]));
+
+    // 密码不对：没人在场的直说；在终端里就问，问来的接着用。证书不认得的给看指纹，信任过不再问
+    home.kuai(&["ssh", "host", "delete", "另一台", "--yes"]);
+    add("另一台", ftp.port, "错的");
+    let err = home.fails(&["ssh", "file", "list", "另一台"]);
+    assert!(err.contains("用户名或密码不正确"), "{err}");
+    home.kuai(&["ssh", "host", "set", "另一台", "--with", "tls=explicit"]);
+    let err = home.fails(&["ssh", "file", "list", "另一台"]);
+    assert!(err.contains("无法验证"), "{err}");
+    let term = home.kuai(&["session", "new", "-q"]);
+    let sees = |what: &str| {
+        home.wait(what, || {
+            let screen = home.kuai(&["session", "capture", &term]);
+            screen.contains(what).then_some(screen)
+        })
+    };
+    let send = |text: &str| home.kuai(&["session", "send", &term, text, "--enter"]);
+    let exe = home.exe.to_string_lossy();
+    send(&format!("\"{exe}\" ssh file list 另一台"));
+    let asked = sees("SHA-256");
+    assert!(asked.contains("ftp.test（自签名证书）"), "{asked}");
+    send("y");
+    sees("用户名或密码不正确");
+    send("secret");
+    sees("资料/");
+    // 证书记着，密码插件退出前也记着
+    file(&["list", "另一台"]);
+
+    home.kuai(&["session", "close", &term, "--yes"]);
+    home.kuai(&["plugin", "disable", "ftp"]);
+    let err = home.fails(&["ssh", "file", "list", "资料"]);
+    assert!(err.contains("需要插件「ftp」"), "{err}");
 }
 
 #[test]

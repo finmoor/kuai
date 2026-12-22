@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use fr_core::agent::{Body, Item, TurnEnd};
 use fr_core::offers::Client;
+pub use fr_core::protocol::Can;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
@@ -48,11 +49,12 @@ pub struct Lanes {
 
 impl Lanes {
     /// 走 `act` 那条道的方法。
-    pub const ACT: [&str; 8] = [
+    pub const ACT: [&str; 9] = [
         "command.run",
         "connect.open",
         "files.get",
         "files.put",
+        "files.remove",
         "forge.create",
         "oneshot",
         "reach.command",
@@ -804,7 +806,7 @@ pub struct ConnectOpen {
     pub connect: String,
     #[serde(default)]
     pub values: fr_core::form::Values,
-    /// 要哪一种视图：`terminal`
+    /// 要哪一种视图：`terminal`、`files`
     pub view: fr_core::connect::View,
     #[serde(default)]
     pub by: By,
@@ -815,6 +817,9 @@ pub struct ConnectOpen {
 pub struct ConnectOpened {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<TerminalPlan>,
+    /// 后面的 `files.*` 用这次的 `key`，不发 `files.open`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<FilesOpened>,
 }
 
 /// kuaid 在伪终端里运行它，它的输入输出就是这个终端。
@@ -858,12 +863,12 @@ pub struct FilesOpened {
     /// 从哪个目录看起；空的是 `/`
     #[serde(default)]
     pub root: String,
-    /// 能做哪几样：`write`、`mkdir`、`rename`、`remove`、`chmod`。空的是只读
+    /// 能做哪几样；空的是只读
     #[serde(default)]
-    pub can: Vec<String>,
+    pub can: Vec<Can>,
 }
 
-/// `files.list`、`files.stat`：哪一处。
+/// `files.list`、`files.stat`、`files.mkdir`：哪一处。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FilesAt {
     pub key: String,
@@ -905,6 +910,56 @@ pub struct FilesGet {
     pub to: String,
     /// 最多写这么多字节，到了就停，不算出错
     pub limit: u64,
+}
+
+/// `files.put`：把主机上的 `from` 写到 `path`。没写完、出错的不能动原来的文件。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FilesPut {
+    pub key: String,
+    pub path: String,
+    pub from: String,
+    /// 已经有了的换掉；不写的有了就回 [`EXISTS`](crate::rpc::RpcError::EXISTS)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub replace: bool,
+    /// 写好以后设成这个修改时间；0 是不设
+    #[serde(default)]
+    pub mtime: u64,
+    /// 设成这样的权限；0 是不设
+    #[serde(default)]
+    pub mode: u32,
+    /// 报写了多少字节（`host.progress` 的 `done`）
+    #[serde(default)]
+    pub by: By,
+}
+
+/// `files.rename`：改名、移动。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FilesRename {
+    pub key: String,
+    pub path: String,
+    /// 新的完整路径
+    pub to: String,
+    /// 同 [`FilesPut::replace`]
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub replace: bool,
+}
+
+/// `files.chmod`。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FilesChmod {
+    pub key: String,
+    pub path: String,
+    pub mode: u32,
+}
+
+/// `files.remove`：目录连里面的一起。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FilesRemove {
+    pub key: String,
+    pub path: String,
+    /// 做得久的报进度
+    #[serde(default)]
+    pub by: By,
 }
 
 /// 通知 `files.close`：不看了。

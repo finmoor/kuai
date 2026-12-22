@@ -392,27 +392,31 @@ impl Shared {
     /// 照存着的把端口转发对一遍（见 [`crate::sshx::forward::Forwards::sync`]）。`asker`：新起的要
     /// 密码时问哪个客户端、它带来的密码；没有就不问人（常驻进程启动时、改了设置）。
     pub fn sync_forwards(&self, asker: Option<(&Conn, BTreeMap<String, String>)>) {
-        let Ok(helper) = crate::exe() else {
-            return;
-        };
+        let quiet = asker.is_none();
+        let (conn, carried) = asker.unzip();
+        if let Ok(dial) = self.ssh_dial(conn, carried.unwrap_or_default()) {
+            self.forwards.sync(dial, quiet);
+        }
+    }
+
+    /// 连 SSH 页的主机要的东西：这台电脑存着的密码，加上客户端带来的 `carried`。`conn`：问哪个客户端。
+    pub fn ssh_dial(
+        &self,
+        conn: Option<&Conn>,
+        carried: BTreeMap<String, String>,
+    ) -> Result<crate::sshx::sftp::Dial> {
         let store = self.workspaces.get();
         let mut secrets = crate::sshx::secrets::load(&self.ssh_secrets(), &store);
-        let (conn, env, quiet) = match asker {
-            Some((conn, carried)) => {
-                secrets.extend(carried);
-                (conn.id, conn.env(), false)
-            }
-            None => (0, Vec::new(), true),
-        };
-        let dial = crate::sshx::sftp::Dial {
+        secrets.extend(carried);
+        Ok(crate::sshx::sftp::Dial {
             store,
             secrets,
-            conn,
-            env,
-            helper,
+            conn: conn.map_or(0, |conn| conn.id),
+            env: conn.map(Conn::env).unwrap_or_default(),
+            helper: own_exe()?,
             run: self.ssh_run_dir(),
-        };
-        self.forwards.sync(dial, quiet);
+            native: self.native.clone(),
+        })
     }
 
     /// SSH 会话的日志放在哪：运行目录；单元测试放在状态文件旁边，不碰用户的目录。

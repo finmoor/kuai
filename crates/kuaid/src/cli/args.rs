@@ -1081,6 +1081,8 @@ pub enum SshCmd {
         #[arg(short, long, help = tr("持续更新"))]
         watch: bool,
     },
+    #[command(subcommand, about = tr("SSH 主机上的文件"))]
+    File(SshFileCmd),
     #[command(subcommand, about = tr("SSH 主机"))]
     Host(SshHostCmd),
     #[command(subcommand, about = tr("分组"))]
@@ -1099,6 +1101,79 @@ pub enum SshCmd {
     Export(SshExportArgs),
     #[command(subcommand, about = tr("和其他主机同步"))]
     Sync(SshSyncCmd),
+}
+
+/// SSH 主机上的路径从它的主目录算。
+#[derive(Subcommand)]
+pub enum SshFileCmd {
+    #[command(about = tr("列出目录内容"))]
+    List {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+        #[arg(value_name = trc("参数名", "路径"), default_value = "~")]
+        path: String,
+    },
+    #[command(about = tr("查看文件的大小、修改时间"))]
+    Stat {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+        #[arg(value_name = trc("参数名", "路径"))]
+        path: String,
+    },
+    #[command(about = tr("将 SSH 主机上的文件或目录下载到此主机"))]
+    Get {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+        #[arg(value_name = trc("参数名", "路径"))]
+        path: String,
+        #[arg(value_name = trc("参数名", "目标"), default_value = ".", help = tr("已有的目录则存到其中"))]
+        to: String,
+        #[arg(long, help = tr("目标已存在则失败"))]
+        create: bool,
+    },
+    #[command(about = tr("将此主机上的文件或目录上传到 SSH 主机"))]
+    Put {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+        #[arg(value_name = trc("参数名", "路径"))]
+        path: String,
+        #[arg(value_name = trc("参数名", "目标"), default_value = "~", help = tr("已有的目录则存到其中"))]
+        to: String,
+        #[arg(long, help = tr("目标已存在则失败"))]
+        create: bool,
+    },
+    #[command(about = tr("新建目录"))]
+    Mkdir {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+        #[arg(value_name = trc("参数名", "路径"))]
+        path: String,
+    },
+    #[command(about = tr("重命名或移动"))]
+    Rename {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+        #[arg(value_name = trc("参数名", "路径"))]
+        path: String,
+        #[arg(value_name = trc("参数名", "新路径"))]
+        to: String,
+    },
+    #[command(about = tr("修改权限"))]
+    Chmod {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+        #[arg(value_name = trc("参数名", "权限"), help = tr("八进制，如 644"))]
+        mode: String,
+        #[arg(value_name = trc("参数名", "路径"))]
+        path: String,
+    },
+    #[command(about = tr("删除文件或目录"))]
+    Delete {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+        #[arg(required = true, value_name = trc("参数名", "路径"), help = tr("- 表示从标准输入读取"))]
+        paths: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]

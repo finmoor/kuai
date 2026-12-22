@@ -13,8 +13,11 @@ use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::store::Connect;
 use fr_core::tf;
 use fr_plugin::proto::{
-    ConnectClose, ConnectOpen, ConnectOpened, ConnectTest, TerminalPlan, Tested,
+    ConnectClose, ConnectOpen, ConnectOpened, ConnectTest, FilesOpened, TerminalPlan, Tested,
 };
+use fr_plugin::rpc::RpcError;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use super::Native;
 use super::open::Held;
@@ -44,8 +47,30 @@ pub fn way(offer: &Offer) -> Way {
 
 /// 打开着的一条；丢掉就关。
 pub struct Open {
+    plugin: String,
     held: Held,
     running: Arc<Running>,
+}
+
+impl Open {
+    pub fn key(&self) -> &str {
+        &self.held.key
+    }
+
+    /// 在这条连接上问插件。`size` 见 [`Running::call_moving`]。
+    pub fn call<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: impl Serialize,
+        size: impl Fn() -> u64,
+    ) -> Result<T, RpcError> {
+        self.running.call_moving(method, params, size)
+    }
+
+    /// 插件报的错写成给人看的；原话进日志。
+    pub fn failed(&self, err: RpcError) -> anyhow::Error {
+        failed(&self.plugin, "文件操作")(err).into()
+    }
 }
 
 impl Drop for Open {
@@ -113,7 +138,23 @@ impl Native {
         let done: ConnectOpened =
             (running.call("connect.open", &ask)).map_err(failed(name, "连接"))?;
         held.opened(&running);
-        Ok((Open { held, running }, done))
+        let plugin = name.clone();
+        let open = Open {
+            plugin,
+            held,
+            running,
+        };
+        Ok((open, done))
+    }
+
+    /// 打开文件视图。
+    pub fn open_files(&self, dial: &Dial) -> Result<(Open, FilesOpened)> {
+        let (open, done) = self.open_connect(dial, View::Files)?;
+        let files = done.files.ok_or_else(|| {
+            let name = &dial.offer.plugin;
+            ApiError::new(ErrorCode::Failed, tf!("插件「{name}」未打开文件", name))
+        })?;
+        Ok((open, files))
     }
 
     /// 打开终端视图：在伪终端里运行什么。程序照起插件时那样找好，把 PATH 带上。

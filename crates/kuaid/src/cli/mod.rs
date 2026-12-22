@@ -45,6 +45,7 @@ mod out;
 mod path;
 mod plugin;
 mod session;
+mod sftp;
 mod skill;
 mod ssh;
 mod system;

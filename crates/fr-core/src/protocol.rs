@@ -1931,6 +1931,24 @@ pub struct SftpListing {
     #[serde(default)]
     pub parent: Option<String>,
     pub entries: Vec<SftpEntry>,
+    /// 能做哪几样（插件连的主机）；没有这一格的都能
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can: Option<Vec<Can>>,
+}
+
+/// 对一处文件能做的，读以外的几样。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Can {
+    /// 新建、覆盖文件
+    Write,
+    Mkdir,
+    Rename,
+    Remove,
+    Chmod,
+    /// 这一版不认得的
+    #[serde(other)]
+    Other,
 }
 
 /// `sftp.copy` 的参数。
