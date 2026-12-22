@@ -389,11 +389,14 @@ impl PluginsPage {
         let name = v_flex()
             .min_w_0()
             .child(
+                // 放不下时小牌折到下一行，名称不截
                 h_flex()
-                    .gap(px(8.))
+                    .flex_wrap()
+                    .gap_x(px(8.))
+                    .gap_y(px(2.))
                     .child(
                         div()
-                            .min_w_0()
+                            .max_w_full()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(row.name.clone()),
@@ -423,6 +426,7 @@ impl PluginsPage {
                         line.child(
                             div()
                                 .id(("plugin-newer", index))
+                                .test_support()
                                 .flex_none()
                                 .px(px(6.))
                                 .rounded(px(8.))

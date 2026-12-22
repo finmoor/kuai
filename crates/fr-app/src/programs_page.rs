@@ -52,24 +52,34 @@ impl ProgramsPage {
         plugins: Option<Entity<PluginsPage>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let watch = (plugins.as_ref()).map(|plugins| cx.observe(plugins, |_, _, cx| cx.notify()));
         let mut page = Self {
             app,
             key: key.to_string(),
             status: None,
             loading: false,
             again: false,
-            plugins,
+            plugins: None,
             open: HashSet::new(),
             pointed: None,
-            _watch: watch,
+            _watch: None,
         };
+        page.follow(plugins, cx);
         page.load(false, cx);
         page
     }
 
     pub fn key(&self) -> &str {
         &self.key
+    }
+
+    /// 提供方照这一份「插件」页的：换过主机再回来，那一页是重新建的。
+    pub fn follow(&mut self, plugins: Option<Entity<PluginsPage>>, cx: &mut Context<Self>) {
+        if self.plugins == plugins {
+            return;
+        }
+        self._watch = (plugins.as_ref()).map(|plugins| cx.observe(plugins, |_, _, cx| cx.notify()));
+        self.plugins = plugins;
+        cx.notify();
     }
 
     /// 点开程序 `program`，标出它的 `group` 那一组；点了哪一行、换了一栏再回来就不标了。
@@ -195,9 +205,13 @@ impl ProgramsPage {
             false => h_flex()
                 .gap(px(6.))
                 .child(group.by.clone())
-                .child(div().flex_1().min_w_0().child(
-                    ui::clipped(("group-why", id), format!("· {}", group.why)).text_color(muted),
-                ))
+                .child(div().text_color(muted).child("·"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(ui::clipped(("group-why", id), group.why.clone()).text_color(muted)),
+                )
                 .into_any_element(),
         };
         let choice = (group.choice.as_ref())
@@ -217,6 +231,7 @@ impl ProgramsPage {
                 row.child(
                     div()
                         .id("group-pointed")
+                        .test_support()
                         .absolute()
                         .left_0()
                         .top_0()

@@ -100,6 +100,8 @@ pub struct Found {
     pub dev: bool,
     /// 来源里有新版（[`Installed::check_updates`] 看到的）：git 的是新提交的短号
     pub newer: Option<String>,
+    /// 上次看有没有新版时来源访问不了
+    pub unchecked: bool,
 }
 
 #[derive(Default)]
@@ -109,8 +111,8 @@ pub struct Installed {
     file: Mutex<File>,
     /// 算过的摘要：名字 → 当时目录的样子、摘要
     digests: Mutex<BTreeMap<String, (String, String)>>,
-    /// 来源里有新版的：名字 → 新提交的短号（目录装的是空的）
-    updates: Mutex<BTreeMap<String, String>>,
+    /// 来源里有新版的：名字 → 新提交的短号（目录装的是空的）；来源访问不了的是 None
+    updates: Mutex<BTreeMap<String, Option<String>>>,
 }
 
 impl Installed {
@@ -238,6 +240,7 @@ impl Installed {
             (Ok(_), Ok(_)) if !entry.enabled => (State::Disabled, String::new()),
             (Ok(_), Ok(_)) => (State::Enabled, String::new()),
         };
+        let update = self.updates.locked().get(name).cloned();
         Found {
             name: name.to_string(),
             dir,
@@ -248,7 +251,8 @@ impl Installed {
             digest: digest.unwrap_or_default(),
             added: entry.added,
             dev: false,
-            newer: self.updates.locked().get(name).cloned(),
+            unchecked: update == Some(None),
+            newer: update.flatten(),
         }
     }
 
@@ -423,7 +427,8 @@ impl Installed {
     }
 
     /// 看各个另装的插件的来源里有没有新版，记下来（[`Found::newer`]）：git 装的问远端现在的提交，目录
-    /// 装的比目录现在的内容。连不上的、来源没了的当没有。结果和上次不一样返回 true。
+    /// 装的比目录现在的内容。来源访问不了的记成没看成（[`Found::unchecked`]）。结果和上次不一样
+    /// 返回 true。
     pub fn check_updates(&self) -> bool {
         let Ok(plugins) = self.plugins_dir() else {
             return false;
@@ -434,21 +439,25 @@ impl Installed {
             .collect();
         let mut found = BTreeMap::new();
         for (name, entry) in entries {
+            // 外层 None 是来源访问不了，里层 None 是没有新版
             let newer = match is_git(&entry.source) {
-                true => remote_head(&entry.source)
-                    .filter(|head| !entry.commit.is_empty() && *head != entry.commit)
-                    .map(|head| head.chars().take(7).collect::<String>()),
+                true => remote_head(&entry.source).map(|head| {
+                    (!entry.commit.is_empty() && head != entry.commit)
+                        .then(|| head.chars().take(7).collect::<String>())
+                }),
                 false => (|| {
                     // 照装的时候那样拷一份出来比（`.git` 不算）
                     let (staged, _) = fetch(&entry.source, &plugins).ok()?;
                     let theirs = digest(&staged);
                     remove_tree(&staged);
                     let ours = digest(&plugins.join(&name)).ok()?;
-                    (theirs.ok()? != ours).then(String::new)
+                    Some((theirs.ok()? != ours).then(String::new))
                 })(),
             };
-            if let Some(newer) = newer {
-                found.insert(name, newer);
+            match newer {
+                Some(None) => {}
+                Some(newer) => drop(found.insert(name, newer)),
+                None => drop(found.insert(name, None)),
             }
         }
         let mut updates = self.updates.locked();
@@ -638,6 +647,7 @@ fn look_dev(name: &str, entry: Entry) -> Found {
         added: entry.added,
         dev: true,
         newer: None,
+        unchecked: false,
     }
 }
 
@@ -1166,6 +1176,14 @@ features = [{ id = "view" }]
         store.update("pi-fix", &|| ()).unwrap();
         assert_eq!(store.one("pi-fix").unwrap().newer, None);
         assert!(!store.check_updates());
+        // 来源没了：写明没看成，不当成没有新版
+        std::fs::rename(&from, dir.join("away")).unwrap();
+        assert!(store.check_updates());
+        let found = store.one("pi-fix").unwrap();
+        assert!(found.unchecked && found.newer.is_none());
+        std::fs::rename(dir.join("away"), &from).unwrap();
+        assert!(store.check_updates());
+        assert!(!store.one("pi-fix").unwrap().unchecked);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
