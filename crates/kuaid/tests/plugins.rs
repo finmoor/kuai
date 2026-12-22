@@ -666,7 +666,7 @@ serve({
   }),
   view: () => ({
     screen: ask ? "ask" : "input", busy: busy ? "yes" : "no", can_send: !ask, draft: { state: "empty" },
-    ...(ask ? { ask: { state: "present", complete: true, ...ask } } : {}), ttl_ms: 200,
+    ask: ask ? { state: "present", complete: true, ...ask } : { state: "none" }, ttl_ms: 200,
   }),
   "act.send"(act) {
     did("act.send", act);
@@ -680,6 +680,10 @@ serve({
     }
     else if (act.text !== "慢慢来") end(`收到：${act.text}`);
   },
+  launch: ({ options }) => {
+    const argv = ["robot", "--new", ...(options.model ? ["--model", options.model] : [])];
+    return { argv, with_prompt: { argv: [...argv, "--", "{prompt}"] }, env: { set: { ROBOT_HOME: "here" } } };
+  },
   "act.answer"(act) { did("act.answer", act); end("答过了"); },
   "act.interrupt"(act) { did("act.interrupt", act); end("停下了"); },
   "option.set"(act) { did("option.set", act); picked[act.id] = act.value; },
@@ -690,7 +694,13 @@ serve({
 #[test]
 fn 插件自己做的动作() {
     let Some(mut home) = Home::new() else { return };
-    let command = fake_program(&mut home, "robot", "setInterval(() => {}, 1000);");
+    // 替身程序：记下起它的参数、环境，一直开着
+    let command = fake_program(
+        &mut home,
+        "robot",
+        r#"require("node:fs").writeFileSync(__dirname + "/started.json", JSON.stringify([process.argv.slice(2), process.env.ROBOT_HOME]));
+           setInterval(() => {}, 1000);"#,
+    );
     let own = |id: &str| format!("{{ id = \"{id}\" }}");
     let features = |ids: &[&str]| ids.iter().map(|id| own(id)).collect::<Vec<_>>().join(", ");
     home.write(
@@ -701,7 +711,7 @@ fn 插件自己做的动作() {
              [agent]\nfor = \"robot\"\n\
              [[agent.group]]\nid = \"session\"\nfeatures = [{}]\n\
              [[agent.group]]\nid = \"screen\"\nfeatures = [{}]\n",
-            features(&["locate", "records", "sessions.list"]),
+            features(&["launch", "locate", "records", "sessions.list"]),
             features(&[
                 "view",
                 "act.send",
@@ -802,6 +812,33 @@ fn 插件自己做的动作() {
             (json!("option.set"), json!({ "id": id, "value": value }))
         );
     }
+
+    // 新建对话：预设的命令后面接上它给的参数，带上它给的环境。第一句话当参数传；cmd 里引号没法原样传到，
+    // 等它停在输入框再交
+    let started = home.dir.join("bin/node_modules/fake-robot/started.json");
+    std::fs::remove_file(&started).unwrap();
+    let mut open = json!({ "agent": "robot-agent/robot", "command": command, "cwd": cwd });
+    (open["key"], open["model"], open["text"]) = (json!("新的"), json!("big"), json!("第一句"));
+    let opened = home.kuai(&["api", "chat.open", &open.to_string()]);
+    let opened: Value = serde_json::from_str(&opened).unwrap();
+    let got = home.wait("启动", || std::fs::read_to_string(&started).ok());
+    let mut args = vec!["--new", "--model", "big"];
+    if cfg!(windows) {
+        let want = json!(["act.send", { "text": "第一句" }, opened["id"]]).to_string();
+        home.wait("交第一句话", || {
+            let all = std::fs::read_to_string(&acts).unwrap();
+            all.lines().any(|line| line == want).then_some(())
+        });
+    } else {
+        args.extend(["--", "第一句"]);
+    }
+    let got: Value = serde_json::from_str(&got).unwrap();
+    assert_eq!(got, json!([args, "here"]));
+
+    // 没做 resume 的接不了旧对话，说得出来
+    (open["key"], open["resume"]) = (json!("接着"), json!("c1"));
+    let err = home.fails(&["api", "chat.open", &open.to_string()]);
+    assert!(err.contains("Robot 的插件不支持继续对话"), "{err}");
 }
 
 #[test]
