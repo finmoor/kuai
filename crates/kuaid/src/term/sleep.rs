@@ -352,9 +352,10 @@ impl Registry {
         let dormant = self.dormant(&snapshot, plan);
         // 刻度和原来的一样，不用再发
         move_clients(&mut dormant.state.locked(), clients, false);
+        // 换上以前标好：列表里一出现休眠的，就不再连着对话
+        live.discard();
         sessions.insert(live.id.clone(), dormant.clone());
         drop(sessions);
-        live.discard();
         live.backend.kill();
         let plan = &dormant.asleep.as_ref()?.plan;
         match stored {
@@ -965,6 +966,41 @@ mod tests {
         assert!(!registry.wake_done(&dormant, &woke));
         assert!(*fakes.locked()[2].killed.locked());
         assert!(registry.get(&live.id).is_none());
+    }
+
+    #[test]
+    fn 常驻进程停下_恢复到一半的一起结束_休眠的不用等() {
+        let (registry, fakes, live, _inbox) = opened();
+        registry.on_wake(Box::new(|_| {}));
+        let dormant = registry.put_to_sleep(&live, plan(), Sleep::Gone).unwrap();
+        dormant.wake_up();
+        let (woke, waking) = registry.wake_begin(&dormant, Vec::new()).unwrap();
+        let stopping = {
+            let registry = registry.clone();
+            std::thread::spawn(move || registry.close_all(Duration::from_secs(30)))
+        };
+        let until = |what: &str, check: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !check() {
+                assert!(std::time::Instant::now() < deadline, "等不到：{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let fake = fakes.locked()[1].clone();
+        until("结束恢复到一半的", &|| *fake.killed.locked());
+        assert!(!stopping.is_finished(), "等它退出");
+        woke.finish(None);
+        registry.wake_failed(&dormant, Some(&woke), "程序已退出".into());
+        drop(waking);
+        until("停好", &|| stopping.is_finished());
+        assert!(registry.wake_begin(&dormant, Vec::new()).is_err());
+
+        // 只剩休眠的：没有程序要等
+        let (registry, _fakes, live, _inbox) = opened();
+        registry.put_to_sleep(&live, plan(), Sleep::Gone).unwrap();
+        let begun = std::time::Instant::now();
+        registry.close_all(Duration::from_secs(30));
+        assert!(begun.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

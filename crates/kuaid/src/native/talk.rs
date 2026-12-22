@@ -549,10 +549,20 @@ impl Talk {
             .collect()
     }
 
+    /// 这次运行所在的会话；结束、归档、休眠了的没有。
+    fn session(&self) -> Option<Arc<Session>> {
+        (self.session.upgrade()).filter(|session| !session.discarded())
+    }
+
+    /// 这次运行还在。不在了的留在表里，等盯终端的线程看到。
+    pub fn live(&self) -> bool {
+        self.session().is_some()
+    }
+
     /// 线程：一直做到这次运行结束。
     pub fn run(self: Arc<Talk>) {
         while !self.stop.load(Ordering::SeqCst) {
-            let Some(session) = self.session.upgrade() else {
+            let Some(session) = self.session() else {
                 break;
             };
             self.step(&session);
@@ -567,6 +577,10 @@ impl Talk {
     }
 
     pub(super) fn step(&self, session: &Session) {
+        // 常驻进程要退出、换成新程序，插件都停了：不算没人做
+        if self.plugins.closing() {
+            return;
+        }
         let by_session = self.plugin(Group::Session);
         let by_screen = self.plugin(Group::Screen);
         for (group, plugin) in [(Group::Session, &by_session), (Group::Screen, &by_screen)] {
@@ -1644,7 +1658,7 @@ impl Talk {
             let version = core.version.as_deref().and_then(Version::parse);
             let name = (self.plugins.pick(self.program.id, group, version.as_ref()))
                 .map(|manifest| manifest.name.clone());
-            if let Some(plugin) = name.and_then(|name| self.plugins.get(&name).ok()) {
+            if let Some(plugin) = name.and_then(|name| self.plugins.up(&name)) {
                 let close = SessionClose {
                     at: self.at(&core, group),
                     group,

@@ -2,7 +2,7 @@
 //! 用一次它做的功能点，核对结果。每个插件一条，Windows、Linux 都跑。
 //!
 //! 网络上的东西是本机的假服务器，AI 程序是替身，不起真的。插件都是 Node.js 写的：没有 Node 时在 CI 上算失败，
-//! 在别处跳过。
+//! 在别处跳过（`git daemon` 也是）。
 #![cfg(any(windows, target_os = "linux"))]
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -20,11 +20,19 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// 不让测试继承的代理变量（大小写两种都去掉）：假服务器在本机
 const PROXY_VARS: [&str; 4] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];
 
-/// 仓库里的一个目录。
+/// 仓库里的一个目录。编好拿到别的电脑上跑的，用环境变量 `KUAI_REPO` 指着仓库（`KUAID_BIN` 指着 kuaid）。
 fn repo(dir: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
+    std::env::var_os("KUAI_REPO")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .join(dir)
+}
+
+/// 这台电脑上没有测试要用的 `what`。
+fn missing<T>(what: &str) -> Option<T> {
+    assert!(std::env::var_os("CI").is_none(), "CI 上要有 {what}");
+    eprintln!("没有 {what}，跳过");
+    None
 }
 
 /// 一个临时的主目录，装着 kuaid。丢弃时让常驻进程退出、删掉目录。
@@ -39,9 +47,7 @@ impl Home {
     fn new() -> Option<Home> {
         let node = Command::new("node").arg("--version").output();
         if !node.is_ok_and(|out| out.status.success()) {
-            assert!(std::env::var_os("CI").is_none(), "CI 上要有 Node.js");
-            eprintln!("没有 Node.js，跳过");
-            return None;
+            return missing("Node.js");
         }
         static NEXT: AtomicU32 = AtomicU32::new(0);
         // Windows 上放 target/tmp：Defender 拦系统临时目录里没签名的程序。Linux 上放系统的临时目录：
@@ -891,8 +897,13 @@ fn 自带程序_pi_另一套配置_休眠_归档后继续() {
     let images = pi.images(&term);
     assert!(Path::new(&work).join("sessions").is_dir());
 
-    // 休眠：程序不在了，照记录看；恢复以后还是这个对话
+    // 休眠：程序不在了，马上就没有连着的对话，照记录看；恢复以后还是这个对话
     home.kuai(&["session", "sleep", &term]);
+    let slept = home.json(&["session", "show", &term]);
+    assert!(
+        slept["slept"].is_object() && slept["talk"].is_null(),
+        "{slept}"
+    );
     pi.shows(&term, &images);
     home.kuai(&["session", "wake", &term]);
     let shown = home.talking(&term, "idle");
@@ -909,6 +920,71 @@ fn 自带程序_pi_另一套配置_休眠_归档后继续() {
     pi.send(&next, "还在吗");
     pi.said(&next, "收到：还在吗");
     pi.said(&next, "收到：醒了");
+}
+
+#[test]
+fn 自带程序_pi_在同一个终端里退出再启动_换成新的对话() {
+    let Some(pi) = Pi::new() else { return };
+    let home = &pi.home;
+    let term = pi.open("一", json!({}));
+    pi.send(&term, "第一次");
+    pi.said(&term, "收到：第一次");
+    let first = home.talking(&term, "idle")["talk"]["session"].clone();
+    // 退出就再启动：盯终端的线程看到的是换了一个进程
+    home.kuai(&["session", "keys", &term, "Ctrl+C"]);
+    home.wait("退出", || {
+        let left = home.api("term.programs", json!({ "term": term }));
+        left["items"].as_array().unwrap().is_empty().then_some(())
+    });
+    let start = [
+        "session",
+        "send",
+        &term,
+        "--no-paste",
+        "--enter",
+        &pi.command,
+    ];
+    home.kuai(&start);
+    home.wait("换成新的对话", || {
+        let shown = home.json(&["session", "show", &term]);
+        let talk = &shown["talk"];
+        (talk["status"] == "idle" && talk["session"].is_string() && talk["session"] != first)
+            .then_some(())
+    });
+    pi.send(&term, "第二次");
+    pi.said(&term, "收到：第二次");
+    let items = pi.items(&term);
+    assert!(
+        items.iter().all(|item| item["text"] != "收到：第一次"),
+        "{items:?}"
+    );
+}
+
+#[test]
+fn 自带程序_pi_常驻进程停了再起_按休眠留着_恢复到一半的也是() {
+    let Some(pi) = Pi::new() else { return };
+    let home = &pi.home;
+    let term = pi.open("一", json!({}));
+    pi.send(&term, "记住这句");
+    pi.said(&term, "收到：记住这句");
+    let conversation = home.talking(&term, "idle")["talk"]["session"].clone();
+    // 停下以后再运行命令就重新起来：会话还在，是休眠的
+    let restart = |why: &str| {
+        home.stop();
+        let shown = home.json(&["session", "show", &term]);
+        assert!(shown["slept"].is_object(), "{why}：{shown}");
+        assert!(shown["slept"]["waking"] != true, "{why}：{shown}");
+    };
+    // 开出来不到 10 秒，也记得是哪个对话
+    restart("开着的");
+    home.kuai(&["session", "wake", &term]);
+    restart("恢复到一半的");
+    home.kuai(&["session", "wake", &term]);
+    let shown = home.talking(&term, "idle");
+    assert_eq!(shown["talk"]["session"], conversation, "{shown}");
+    pi.send(&term, "还在吗");
+    pi.said(&term, "收到：还在吗");
+    pi.said(&term, "收到：记住这句");
 }
 
 #[test]
@@ -1064,11 +1140,17 @@ struct GitServer {
 }
 
 impl GitServer {
-    fn new(base: &Path) -> GitServer {
-        let port = listener().local_addr().unwrap().port();
+    /// 没有 `git daemon` 的是 None（有的 Linux 上另外装）。
+    fn new(base: &Path) -> Option<GitServer> {
         // 直接运行 git-daemon：经 git 转一道的话，结束的是转的那一层，它自己还留着
-        let programs = PathBuf::from(git(base, &["--exec-path"]));
-        let daemon = Command::new(programs.join("git-daemon"))
+        let program = Path::new(&git(base, &["--exec-path"]))
+            .join("git-daemon")
+            .with_extension(std::env::consts::EXE_EXTENSION);
+        if !program.is_file() {
+            return missing("git daemon");
+        }
+        let port = listener().local_addr().unwrap().port();
+        let daemon = Command::new(program)
             .args(["--listen=127.0.0.1", "--export-all"])
             .arg(format!("--port={port}"))
             .arg(format!("--base-path={}", base.display()))
@@ -1082,7 +1164,7 @@ impl GitServer {
             assert!(Instant::now() < deadline, "git daemon 没起来");
             std::thread::sleep(Duration::from_millis(100));
         }
-        GitServer { daemon, url }
+        Some(GitServer { daemon, url })
     }
 }
 
@@ -1110,7 +1192,9 @@ fn 从_git_地址安装_更新_带到另一台主机() {
         git(&source, &["rev-parse", "HEAD"])
     };
     commit("第一版");
-    let server = GitServer::new(&home.dir);
+    let Some(server) = GitServer::new(&home.dir) else {
+        return;
+    };
     let url = format!("{}/my-tool", server.url);
     let failed = home.fails(&["plugin", "add", &format!("{}/gone", server.url)]);
     assert!(failed.contains("git clone 失败"), "{failed}");

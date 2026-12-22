@@ -305,7 +305,7 @@ impl Talk {
     }
 
     fn hands(&self) -> Result<(Arc<Session>, Arc<Running>)> {
-        let session = (self.session.upgrade()).ok_or_else(|| anyhow!(tr("终端已结束")))?;
+        let session = (self.session()).ok_or_else(|| anyhow!(tr("终端已结束")))?;
         let plugin = (self.plugin(Group::Screen))
             .ok_or_else(|| unsure(tr("该程序暂不支持在对话中操作，请切换到终端")))?;
         Ok((session, plugin))

@@ -240,10 +240,11 @@ fn stdio() {
 
 /// 不常驻的收尾：客户端走了，终端里的程序也结束（等它们退出再走，不理挂断的等到被强杀）。
 fn finish(shared: &conn::Shared) {
+    // 要用连着的对话，先于停插件
+    shared.archive.stop_all(shared);
     shared.hosts.stop_all();
     shared.native.stop_all();
     shared.forwards.stop_all();
-    shared.archive.stop_all(shared);
     shared.terms.close_all(std::time::Duration::from_secs(3));
     fr_core::exec::wait_kills(std::time::Duration::from_secs(5));
 }

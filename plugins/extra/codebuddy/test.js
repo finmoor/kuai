@@ -8,7 +8,8 @@ const path = require("node:path");
 const test = require("node:test");
 
 const { Book } = require("./kit.js");
-const { plan, requests } = require("./main.js");
+const { codes } = require("./kuai.js");
+const { notifications, plan, requests } = require("./main.js");
 const { digest, single, title } = require("./records.js");
 const sessions = require("./sessions.js");
 const { view } = require("./view.js");
@@ -162,6 +163,29 @@ test("预设用了另一套配置：没在跑的对话照那一套找", () => {
   const ref = { conversation: "s9", origin };
   assert.equal(requests["handoff.path"]({ ref }).path, file);
   assert.equal(requests["records.read"]({ ref, mode: "open" }).items[0].text, "在另一套里");
+});
+
+test("在同一个终端里退出再启动：上一次的关闭晚到，不动新的", () => {
+  const cwd = process.platform === "win32" ? "C:\\work\\demo" : "/work/demo";
+  const env = { CODEBUDDY_CONFIG_DIR: scratch() };
+  const dir = sessions.sessionDir(cwd, env);
+  write(path.join(dir, "one.jsonl"), [{ ...user("u1", "第一次", 1), cwd }]);
+  write(path.join(dir, "two.jsonl"), [{ ...user("u1", "第二次", 2), cwd }]);
+  const at = (run) => ({ session: "t1", run, bind: 1, serve: 1 });
+  const open = (run, id) => requests["session.open"]({ at: at(run), group: "session", ctx: { cwd, env }, argv: ["codebuddy", "--session-id", id] });
+  const read = (run) => requests["records.read"]({ at: at(run), mode: "open" }).items[0].text;
+  open(1, "one");
+  assert.equal(read(1), "第一次");
+  open(2, "two");
+  notifications["session.close"]({ at: at(1), group: "session" });
+  assert.equal(read(2), "第二次");
+  // 过期的、关了的都回「过期」
+  const stale = { code: codes.STALE };
+  assert.throws(() => read(1), stale);
+  open(1, "one");
+  assert.equal(read(2), "第二次");
+  notifications["session.close"]({ at: at(2), group: "session" });
+  assert.throws(() => read(2), stale);
 });
 
 test("启动、恢复的参数表", () => {

@@ -2108,13 +2108,29 @@ impl Registry {
     /// 结束所有会话，等里面的程序退出，最多等 `wait`（比强杀前的宽限长一点，不理挂断的也等到
     /// 被强杀）。等的是拿出来的这些会话：原来叫停的地方先清空表、再按表里还剩几个活着的等，
     /// 表已经空了，根本没等；Linux 上过一会儿强杀靠读线程，进程先退了就没杀成。
+    ///
+    /// 之后不再开新的；正在开的、正在恢复的（还没进登记表）一起结束，不然常驻进程退出以后它们还在跑。
+    /// 恢复到一半的，盘上的记录还在，下次启动仍是休眠的。
     pub fn close_all(&self, wait: Duration) {
-        let sessions = std::mem::take(&mut *self.0.sessions.locked());
-        for session in sessions.values() {
-            session.backend.kill();
-        }
+        self.0.opening.locked().held = true;
         let deadline = Instant::now() + wait;
-        while sessions.values().any(|session| session.is_alive()) && Instant::now() < deadline {
+        let (mut asleep, mut ending) = (Vec::new(), Vec::<Arc<Session>>::new());
+        loop {
+            let sessions = std::mem::take(&mut *self.0.sessions.locked());
+            let (dormant, live): (Vec<_>, Vec<_>) =
+                (sessions.into_values()).partition(|session| session.asleep.is_some());
+            asleep.extend(dormant);
+            let waking = (asleep.iter())
+                .filter_map(|session| session.asleep.as_ref()?.next())
+                .filter(|next| !ending.iter().any(|known| Arc::ptr_eq(known, next)));
+            let found: Vec<_> = live.into_iter().chain(waking).collect();
+            found.iter().for_each(|session| session.backend.kill());
+            ending.extend(found);
+            let left = ending.iter().any(|session| session.is_alive())
+                || self.0.opening.locked().in_flight > 0;
+            if !left || Instant::now() >= deadline {
+                return;
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
     }

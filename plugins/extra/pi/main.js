@@ -19,7 +19,7 @@ const BOOT = Date.now().toString(36);
 // 在程序里换了对话时，照屏幕认是哪个：只在最近改过的这么多个里找
 const CANDIDATES = 40;
 
-/** 各个终端里的这一次运行：`at.session` → {cwd, argv, env, started, conversation, …} */
+/** 各个终端里的这一次运行：`at.session` → {run, cwd, argv, env, started, conversation, …} */
 const runs = new Map();
 /** 读过的记录：文件 → Book */
 const books = new Map();
@@ -56,6 +56,13 @@ function watch(at, file) {
 function unwatch(session) {
   watching.get(session)?.watcher?.close();
   watching.delete(session);
+}
+
+/** `at` 说的那次运行。没收到过它的 `session.open`（这个进程重起过）、已经换成下一次的：回「过期」，kuaid 会重新打开。 */
+function running(at) {
+  const run = runs.get(at.session);
+  if (run?.run !== at.run) throw fail("没有这个会话", { code: codes.STALE });
+  return run;
 }
 
 function book(file) {
@@ -161,9 +168,14 @@ function caps(ask) {
 const requests = {
   // 一个终端里起了 pi：记下这次运行（会话组、画面组各来一次）
   "session.open"(params) {
-    const run = runs.get(params.at.session) ?? {};
-    runs.set(params.at.session, {
+    const { session, run: number } = params.at;
+    const known = runs.get(session);
+    if (known?.run > number) return {};
+    // 上一次运行留下的不要
+    const run = known?.run === number ? known : {};
+    runs.set(session, {
       ...run,
+      run: number,
       cwd: params.ctx?.cwd || run.cwd || "",
       argv: params.argv?.length ? params.argv : (run.argv ?? []),
       env: { ...run.env, ...params.ctx?.env },
@@ -181,8 +193,7 @@ const requests = {
 
   // 这次运行连着哪个对话
   locate(ask) {
-    const run = runs.get(ask.at.session);
-    if (!run) throw fail("还没有 session.open", { code: codes.UNSUPPORTED });
+    const run = running(ask.at);
     const found = sessions.locate(run);
     const version = programVersion();
     if (!found) return { state: "pending", ...(version ? { version } : {}) };
@@ -197,14 +208,10 @@ const requests = {
   },
 
   "records.read"(ask) {
-    // 运行中的：locate 认出的那个文件；没在跑的：照引用找
-    let file = ask.at ? runs.get(ask.at.session)?.file : fileOf(ask.ref);
-    if (ask.at && !file) {
-      // 指定了会话号、还没说第一句话：文件还没有
-      const run = runs.get(ask.at.session);
-      file = (run && sessions.locate(run)?.file) || "";
-      if (run) run.file = file;
-    }
+    // 运行中的：locate 认出的那个文件，指定了会话号、还没说第一句话的还没有；没在跑的：照引用找
+    const run = ask.at ? running(ask.at) : null;
+    if (run) run.file ||= sessions.locate(run)?.file ?? "";
+    const file = run ? run.file : fileOf(ask.ref);
     if (!file) return { state: "ok", gen: `${BOOT}-0`, items: [], tail: "0:0", head: "0", info: { turn: 0 } };
     const answer = book(file).answer(BOOT, ask);
     // 运行中的：盯着记录文件，变了告诉 kuaid
@@ -213,7 +220,7 @@ const requests = {
 
   // 对话里的一张图
   "records.image"(ask) {
-    const file = ask.at ? runs.get(ask.at.session)?.file : fileOf(ask.ref);
+    const file = ask.at ? running(ask.at).file : fileOf(ask.ref);
     const found = file ? image(file, ask.id) : null;
     if (!found) throw fail("找不到这张图", { code: codes.BAD_PARAMS, en: "Image not found" });
     return found;
@@ -250,7 +257,7 @@ const requests = {
   view(ask) {
     const seen = view(ask.screen);
     const run = runs.get(ask.at.session);
-    if (run) {
+    if (run?.run === ask.at.run) {
       if (seen.ask?.kind === "dialog" && /^Resume Session/i.test(seen.ask.title ?? "")) run.picking = true;
       // 只看输入框那一屏：开着面板时记号还在屏幕上，关了不算新出现的
       if (seen.screen === "input") {
@@ -279,12 +286,14 @@ const requests = {
 
 // kuaid 发的通知
 const notifications = {
-  "session.close"(params) {
-    runs.delete(params.at.session);
-    unwatch(params.at.session);
+  // 在同一个终端里退出再启动：上一次的这一条会在下一次的 `session.open` 之后才到
+  "session.close"({ at }) {
+    if (runs.get(at.session)?.run !== at.run) return;
+    runs.delete(at.session);
+    unwatch(at.session);
   },
 };
 
 if (require.main === module) serve(requests, { on: notifications });
 
-module.exports = { modelsOf, plan, requests };
+module.exports = { modelsOf, notifications, plan, requests };

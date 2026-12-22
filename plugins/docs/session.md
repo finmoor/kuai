@@ -47,7 +47,7 @@ bins = ["pi"]
 
 ## 消息
 
-会话的请求都带 `at`：`session` 是终端的编号，`run` 是这个终端里第几次起这家程序，`bind` 是这次运行连着的第几个对话，`serve` 是这一组第几次接手。四样合起来是这次运行的记号：原样存、原样带，不用解释。不认得它（进程刚重起，没收到过它的 `session.open`）就回 `-32005`，kuaid 会重新 `session.open`。
+会话的请求都带 `at`：`session` 是终端的编号，`run` 是这个终端里第几次运行 AI 程序（不分哪家，只增），`bind` 是这次运行连着的第几个对话，`serve` 是这一组第几次接手。四样合起来是这次运行的记号：原样存、原样带，不用解释。不认得它（进程刚重起，没收到过它的 `session.open`）就回 `-32005`，kuaid 会重新 `session.open`。
 
 ### `session.open`
 
@@ -83,6 +83,8 @@ bins = ["pi"]
 ### `session.close`
 
 程序退出了、终端关了。通知，不用回。
+
+在同一个终端里退出再启动的，上一次的这一条会在下一次的 `session.open` 之后才到：`at.run` 和手上的不一样就不管它。
 
 ```json
 {"jsonrpc": "2.0", "method": "session.close", "params": {

@@ -55,7 +55,7 @@ impl Default for Lanes {
 pub struct At {
     /// 终端的编号（`t12`）
     pub session: String,
-    /// 这个终端里这家程序的第几次运行
+    /// 这个终端里第几次运行 AI 程序（不分哪家），只增
     pub run: u64,
     /// 这次运行连着的第几个对话
     pub bind: u64,

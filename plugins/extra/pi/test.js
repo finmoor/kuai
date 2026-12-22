@@ -7,7 +7,8 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
-const { modelsOf, plan, requests } = require("./main.js");
+const { codes } = require("./kuai.js");
+const { modelsOf, notifications, plan, requests } = require("./main.js");
 const { Book, image, said } = require("./records.js");
 const sessions = require("./sessions.js");
 const { marker, view } = require("./view.js");
@@ -156,6 +157,30 @@ test("会话存在哪、这次运行连着哪个", () => {
   assert.equal(sessions.locate(fresh), null);
   const next = write(dir, "next", cwd, started + 31000, []);
   assert.deepEqual(sessions.locate(fresh), { file: next, id: "next", sure: true });
+});
+
+test("在同一个终端里退出再启动：上一次的关闭晚到，不动新的", () => {
+  const cwd = process.platform === "win32" ? "C:\\work\\demo" : "/work/demo";
+  const env = { PI_CODING_AGENT_DIR: scratch() };
+  const dir = sessions.sessionDir(cwd, [], env);
+  fs.mkdirSync(dir, { recursive: true });
+  write(dir, "one", cwd, Date.UTC(2026, 0, 1), [user("u1", null, "第一次", 1)]);
+  write(dir, "two", cwd, Date.UTC(2026, 0, 2), [user("u1", null, "第二次", 1)]);
+  const at = (run) => ({ session: "t1", run, bind: 1, serve: 1 });
+  const open = (run, id) => requests["session.open"]({ at: at(run), group: "session", ctx: { cwd, env }, argv: ["pi", "--session-id", id] });
+  const read = (run) => requests["records.read"]({ at: at(run), mode: "open" }).items[0].text;
+  open(1, "one");
+  assert.equal(read(1), "第一次");
+  open(2, "two");
+  notifications["session.close"]({ at: at(1), group: "session" });
+  assert.equal(read(2), "第二次");
+  // 过期的、关了的都回「过期」
+  const stale = { code: codes.STALE };
+  assert.throws(() => read(1), stale);
+  open(1, "one");
+  assert.equal(read(2), "第二次");
+  notifications["session.close"]({ at: at(2), group: "session" });
+  assert.throws(() => read(2), stale);
 });
 
 test("启动、恢复的参数表", () => {
