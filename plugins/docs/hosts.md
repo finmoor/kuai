@@ -4,7 +4,7 @@
 
 列出来的只读：不存盘，不同步到别的主机，插件停用就不见了。要改的由用户另存为自己的主机。命令行：`kuai plugin hosts`，`kuai ssh host list`、`kuai ssh connect` 里也有。
 
-外挂插件：[`tailscale-hosts`](../extra/tailscale-hosts)，列出 Tailscale 网络里的主机；[`docker-reach`](../extra/docker-reach)，列出容器。
+外挂插件：[`tailscale-hosts`](../extra/tailscale-hosts)，列出 Tailscale 网络里的主机；[`docker-reach`](../extra/docker-reach)、[`docker-shell`](../extra/docker-shell)，列出容器。
 
 ## 清单
 
@@ -55,6 +55,15 @@ example = "tag:server"
 {"jsonrpc": "2.0", "id": 4, "method": "hosts.list", "params": {"hosts": "containers", "values": {}, "by": {"lang": "zh-CN"}}}
 {"jsonrpc": "2.0", "id": 4, "result": {"hosts": [
   {"id": "web", "name": "web", "note": "nginx", "state": "on", "reach": {"id": "docker", "values": {"container": "web"}}}
+]}}
+```
+
+- 不用 SSH 的写 `connect`：用自己的哪一种[连接方式](connect.md)，照样列在 SSH 页。不要写密码：名单各端都看得到。
+
+```json
+{"jsonrpc": "2.0", "id": 5, "method": "hosts.list", "params": {"hosts": "containers", "values": {}, "by": {"lang": "zh-CN"}}}
+{"jsonrpc": "2.0", "id": 5, "result": {"hosts": [
+  {"id": "web", "name": "web", "note": "nginx", "state": "on", "connect": {"id": "docker", "values": {"container": "web"}}}
 ]}}
 ```
 

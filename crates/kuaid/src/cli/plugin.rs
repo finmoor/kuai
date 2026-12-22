@@ -118,6 +118,35 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             }
             table.print()
         }
+        PluginCmd::Connects => {
+            let connects = fr_core::offers::of(&client.hello.machine, "connect");
+            if ctx.json {
+                return out::json(&json!({ "connects": connects }));
+            }
+            if ctx.quiet {
+                let ids: Vec<String> = connects.iter().map(|one| one.key()).collect();
+                return out::ids(ids.iter().map(String::as_str));
+            }
+            if connects.is_empty() {
+                errln!("{}", tr("没有插件提供连接方式"));
+                return Ok(());
+            }
+            let mut table = Table::new(&[tr("连接方式"), tr("名称"), tr("视图"), tr("要填的项")]);
+            for one in &connects {
+                let way = crate::native::connects::way(one);
+                let views: Vec<&str> = way.views.iter().map(|view| way.view_name(*view)).collect();
+                let fields: Vec<String> = (one.fields.iter())
+                    .map(|field| format!("{}（{}）", field.id, field.shown()))
+                    .collect();
+                table.row(vec![
+                    one.key(),
+                    one.shown().to_string(),
+                    views.join(tr("、")),
+                    fields.join(tr("、")),
+                ]);
+            }
+            table.print()
+        }
         PluginCmd::Run {
             command,
             session,

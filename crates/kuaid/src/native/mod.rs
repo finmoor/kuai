@@ -10,6 +10,7 @@
 
 mod archives;
 pub mod caller;
+pub mod connects;
 #[cfg(debug_assertions)]
 pub mod fake;
 mod host;

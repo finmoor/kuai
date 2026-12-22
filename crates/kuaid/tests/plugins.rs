@@ -702,6 +702,265 @@ fn 接入方式_wsl_reach() {
     assert!(err.contains("未找到发行版 Arch"), "{err}");
 }
 
+/// 一台替身的 Telnet 设备：谈好选项，问用户名、密码（`ops`、`secret`），报窗口大小，然后敲什么回什么；
+/// 敲 `quit` 断开。收到的密码送到返回的那一头。
+fn telnet_device() -> (u16, mpsc::Receiver<String>) {
+    const IAC: u8 = 255;
+    let device = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = device.local_addr().unwrap().port();
+    let (tell, told) = mpsc::channel();
+    let serve = move |stream: TcpStream, tell: mpsc::Sender<String>| -> std::io::Result<()> {
+        let mut out = stream.try_clone()?;
+        let mut bytes = BufReader::new(stream).bytes();
+        // WILL ECHO、WILL SGA、DO NAWS、DO TTYPE
+        out.write_all(&[
+            IAC, 251, 1, IAC, 251, 3, IAC, 253, 31, IAC, 253, 24, IAC, 250, 24, 1, IAC, 240,
+        ])?;
+        out.write_all("车间交换机\r\nlogin: ".as_bytes())?;
+        let (mut size, mut kind) = (String::new(), String::new());
+        let mut line = Vec::new();
+        let mut stage = 0;
+        while let Some(byte) = bytes.next().transpose()? {
+            let mut next = || bytes.next().unwrap_or(Ok(0));
+            match byte {
+                IAC => match next()? {
+                    250 => {
+                        let option = next()?;
+                        let mut body = Vec::new();
+                        while body.last_chunk() != Some(&[IAC, 240]) {
+                            body.push(next()?);
+                        }
+                        match (option, body.as_slice()) {
+                            (31, [a, b, c, d, ..]) => {
+                                let cols = u16::from_be_bytes([*a, *b]);
+                                size = format!("{cols}x{}", u16::from_be_bytes([*c, *d]));
+                            }
+                            (24, [0, name @ .., IAC, 240]) => {
+                                kind = String::from_utf8_lossy(name).into_owned();
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => drop(next()?),
+                },
+                13 => {
+                    let said = String::from_utf8_lossy(&std::mem::take(&mut line)).into_owned();
+                    match (stage, said.as_str()) {
+                        (0, "ops") => out.write_all(b"\r\nPassword: ")?,
+                        (1, _) => {
+                            let _ = tell.send(said);
+                            write!(out, "\r\nready {size} {kind}\r\n> ")?;
+                        }
+                        (_, "quit") => {
+                            out.shutdown(std::net::Shutdown::Write)?;
+                            return bytes.try_for_each(|byte| byte.map(drop));
+                        }
+                        _ => write!(out, "\r\nran {said}\r\n> ")?,
+                    }
+                    stage += 1;
+                }
+                0 => {}
+                byte => {
+                    if stage != 1 {
+                        out.write_all(&[byte])?;
+                    }
+                    line.push(byte);
+                }
+            }
+        }
+        Ok(())
+    };
+    std::thread::spawn(move || {
+        for stream in device.incoming().flatten() {
+            let tell = tell.clone();
+            std::thread::spawn(move || serve(stream, tell));
+        }
+    });
+    (port, told)
+}
+
+#[test]
+fn 连接方式_telnet() {
+    let Some(home) = Home::new() else { return };
+    let (port, passwords) = telnet_device();
+    let kind = "telnet/telnet";
+    let err = home.fails(&["ssh", "host", "add", "x", "--connect", kind]);
+    assert!(err.contains("未找到"), "{err}");
+    home.add("telnet");
+    assert_eq!(home.kuai(&["plugin", "connects", "-q"]), kind);
+    let kinds = home.json(&["plugin", "connects"]);
+    assert_eq!(kinds["connects"][0]["views"], json!(["terminal"]));
+
+    // 必填的没填、不认得的项；地址代好，没起名的用地址
+    let add = |with: &[&str]| {
+        let mut args = vec!["ssh", "host", "add", "--connect", kind, "-q"];
+        args.extend(with.iter().flat_map(|with| ["--with", *with]));
+        home.run(&args)
+    };
+    let (ok, _, err) = add(&["user=ops"]);
+    assert!(!ok && err.contains("地址"), "{err}");
+    let with = [
+        "host=127.0.0.1",
+        &format!("port={port}"),
+        "user=ops",
+        "password=secret",
+    ];
+    let (ok, id, err) = add(&with);
+    assert!(ok, "{err}");
+    let show = || home.json(&["ssh", "host", "show", &id]);
+    let shown = show();
+    let address = format!("127.0.0.1:{port}");
+    assert_eq!(shown["name"], address);
+    assert_eq!(shown["connect"]["address"], address);
+    // 名单里没有密码，另存着
+    assert!(!shown.to_string().contains("secret"), "{shown}");
+    let saved = home.api("ssh.secret.list", json!({}));
+    assert_eq!(saved["fields"][&id], json!(["password"]));
+    assert!(home.kuai(&["ssh", "host", "show", &id]).contains(&address));
+    assert!(home.kuai(&["ssh", "host", "list"]).contains(&address));
+
+    // 试一试：回它说的第一句
+    let tested = home.json(&["ssh", "host", "test", &id]);
+    assert_eq!(tested["message"], "车间交换机");
+
+    // 连上：选项谈好、自动登录，敲的发得过去
+    let term = home.kuai(&["ssh", "connect", &id, "-q"]);
+    assert_eq!(passwords.recv_timeout(TIMEOUT).unwrap(), "secret");
+    let screen = || home.kuai(&["session", "capture", &term]);
+    let sees = |what: &str| {
+        home.wait(what, || {
+            let screen = screen();
+            screen.contains(what).then_some(screen)
+        })
+    };
+    let first = sees("ready ");
+    assert!(first.contains("ready 120x30 XTERM-256COLOR"), "{first}");
+    assert!(
+        first.contains("车间交换机") && !first.contains("secret"),
+        "{first}"
+    );
+    home.kuai(&["session", "send", &term, "show 版本", "--enter"]);
+    sees("ran show 版本");
+    let using = home.api("plugin.using", json!({ "plugin": "telnet" }));
+    assert!(using.to_string().contains(&address), "{using}");
+    // 那头关了：会话结束，插件那边也关了
+    home.kuai(&["session", "send", &term, "quit", "--enter"]);
+    let shown = home.wait("断开", || {
+        let shown = home.json(&["session", "show", &term]);
+        (shown["alive"] == false).then_some(shown)
+    });
+    assert_eq!(shown["ssh"]["reason"], Value::Null, "{shown}");
+    let using = home.api("plugin.using", json!({ "plugin": "telnet" }));
+    assert!(!using.to_string().contains(&address), "{using}");
+
+    // 换了地址，原来的密码不给它；连不上的说原因
+    let gone = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = format!("port={}", gone.local_addr().unwrap().port());
+    drop(gone);
+    home.kuai(&["ssh", "host", "set", &id, "--with", &port]);
+    assert_eq!(show()["name"], address);
+    let saved = home.api("ssh.secret.list", json!({}));
+    assert_eq!(saved["fields"], json!({}));
+    let err = home.fails(&["ssh", "connect", &id]);
+    assert!(err.contains("连接被拒绝"), "{err}");
+    let err = home.fails(&["ssh", "host", "test", &id]);
+    assert!(err.contains("连接被拒绝"), "{err}");
+
+    // 单独存、删密码
+    let saved = home.api("ssh.secret.set", json!({ "host": &id, "secret": "again" }));
+    assert_eq!(saved["items"], json!([&id]));
+    let ask = json!({ "host": &id, "secret": "x", "field": "user" }).to_string();
+    let err = home.fails(&["api", "ssh.secret.set", &ask]);
+    assert!(err.contains("没有这一项：user"), "{err}");
+    home.kuai(&["ssh", "secret", "delete", &id, "--yes"]);
+    let saved = home.api("ssh.secret.list", json!({}));
+    assert_eq!(saved["fields"], json!({}));
+
+    // SSH 才有的不给，回得出原因；导出成 OpenSSH 的跳过
+    let list = json!({ "host": &id, "path": "" }).to_string();
+    for args in [&["ssh", "system", &id][..], &["api", "sftp.list", &list]] {
+        let err = home.fails(args);
+        assert!(err.contains("不使用 SSH 连接"), "{err}");
+    }
+    let out = home.dir.join("config").to_string_lossy().into_owned();
+    let err = home.fails(&["ssh", "export", &out]);
+    assert!(err.contains("不使用 SSH 连接"), "{err}");
+
+    // Kuai 文件里带着，删了再导入回来
+    let file = home.dir.join("hosts.kuai").to_string_lossy().into_owned();
+    home.kuai(&["ssh", "export", &file]);
+    home.kuai(&["ssh", "host", "delete", &id, "--yes"]);
+    home.kuai(&["ssh", "import", "kuai", &file]);
+    let id = home.kuai(&["ssh", "host", "list", "-q"]);
+    let show = || home.json(&["ssh", "host", "show", &id]);
+    assert_eq!(show()["connect"]["values"]["user"], "ops");
+
+    // 停用以后：改得了备注、分组，改不了填的，连不了
+    home.kuai(&["plugin", "disable", "telnet"]);
+    home.kuai(&["ssh", "host", "set", &id, "--note", "机房 2"]);
+    assert_eq!(
+        show()["connect"]["address"],
+        format!("127.0.0.1:{}", &port[5..])
+    );
+    let shown = home.kuai(&["ssh", "host", "show", &id]);
+    assert!(shown.contains("需要插件「telnet」"), "{shown}");
+    let err = home.fails(&["ssh", "connect", &id]);
+    assert!(err.contains("需要插件「telnet」"), "{err}");
+    home.fails(&["ssh", "host", "set", &id, "--with", "user=x"]);
+}
+
+#[test]
+fn 连接方式_docker_shell() {
+    let Some(mut home) = Home::new() else { return };
+    let out = stand_in(&mut home, "docker");
+    let line = json!({ "Names": "web", "Image": "nginx", "State": "running" });
+    std::fs::write(&out, format!("{line}\n")).unwrap();
+    let inspected = |file: &str, status: &str| {
+        let said = json!([{ "State": { "Status": status }, "Platform": "linux", "Config": { "Image": "nginx:1.29" } }]);
+        std::fs::write(out.with_extension(file), said.to_string()).unwrap();
+    };
+    inspected("inspect.out", "exited");
+    inspected("started", "running");
+    home.add("docker-shell");
+    // 运行着的容器自动列在 SSH 页
+    let found = "docker-shell.containers.web";
+    home.wait("列出容器", || {
+        let ids = home.kuai(&["ssh", "host", "list", "-q"]);
+        ids.contains(found).then_some(())
+    });
+    let shown = home.json(&["ssh", "host", "show", found]);
+    assert_eq!(shown["connect"]["address"], "web");
+    let err = home.fails(&["ssh", "connect", found]);
+    assert!(err.contains("容器 web 未运行"), "{err}");
+
+    let id = home.kuai(&[
+        "ssh",
+        "host",
+        "add",
+        "网站",
+        "--connect",
+        "docker-shell/docker",
+        "--with",
+        "container=web",
+        "--with",
+        "start=yes",
+        "--with",
+        "user=app",
+        "-q",
+    ]);
+    let tested = home.json(&["ssh", "host", "test", "网站"]);
+    assert_eq!(tested["message"], "nginx:1.29");
+    let term = home.kuai(&["ssh", "connect", &id, "-q"]);
+    let args = std::fs::read_to_string(out.with_extension("exec")).unwrap();
+    assert!(args.starts_with("exec\n-it\n--user\napp\n"), "{args}");
+    home.kuai(&["session", "send", &term, "ls", "--enter"]);
+    home.wait("里面答了", || {
+        let screen = home.kuai(&["session", "capture", &term]);
+        screen.contains("ran ls").then_some(())
+    });
+    home.kuai(&["session", "close", &term, "--yes"]);
+}
+
 #[test]
 fn 主机来源_tailscale_hosts() {
     let Some(mut home) = Home::new() else { return };

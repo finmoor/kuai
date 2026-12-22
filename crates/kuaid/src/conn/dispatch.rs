@@ -441,6 +441,16 @@ pub(super) fn handle(
                 conn.reply(id, done);
             });
         }
+        fr_core::plugins::method::CONNECT_TEST => {
+            let called = Called::new(conn, id, &request.params);
+            let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
+            called.spawn(move || {
+                let done = (serde_json::from_value(params).map_err(bad))
+                    .and_then(|ask| crate::sshx::plugged::test(&shared, ask))
+                    .map(|message| json!(fr_core::plugins::Connected { message }));
+                conn.reply(id, done);
+            });
+        }
         fr_core::plugins::method::USING => {
             let done = required(&request.params, "plugin")
                 .and_then(|plugin| shared.native.using(&plugin))
@@ -721,11 +731,23 @@ pub(super) fn handle(
             conn.reply(id, found);
         }
         "ssh.open" => {
-            let opened = serde_json::from_value::<SshOpen>(request.params)
-                .map_err(bad)
-                .and_then(|params| open_ssh(shared, conn, id, &params));
-            if let Err(err) = opened {
-                conn.reply(id, Err(err));
+            let called = Called::new(conn, id, &request.params);
+            let params = serde_json::from_value::<SshOpen>(request.params).map_err(bad);
+            let plugged = (params.as_ref()).is_ok_and(|params| {
+                let store = shared.workspaces.get();
+                (store.host(&params.host)).is_some_and(|host| host.connect.is_some())
+            });
+            let (conn, shared) = (conn.clone(), shared.clone());
+            let job = called.wrap(move || {
+                let opened = params.and_then(|params| open_ssh(&shared, &conn, id, &params));
+                if let Err(err) = opened {
+                    conn.reply(id, Err(err));
+                }
+            });
+            // 插件连的要问插件，可能还要问人
+            match plugged {
+                true => spawn(job),
+                false => job(),
             }
         }
         method if method.starts_with("chat.") || method == m::QUOTA_GET => {
@@ -793,9 +815,12 @@ pub(super) fn handle(
         "state.apply" => {
             let applied = serde_json::from_value::<StateApply>(request.params)
                 .map_err(bad)
-                .and_then(|params| {
+                .and_then(|mut params| {
                     use fr_core::store::Op;
+                    // 插件连的主机：地址代好，密码另存
+                    let filed = crate::sshx::plugged::settle(shared, &mut params.ops)?;
                     let (before, store) = shared.workspaces.apply_seen(&params.ops, params.rev)?;
+                    crate::sshx::plugged::file(shared, &store, filed)?;
                     shared.follow_servers(&before, &store);
                     // SSH 页的主机删了、登录变了（含分组带来的用户名、私钥）：密码、口令不再交给它
                     shared.ssh_logins_changed(&crate::sshx::changed_logins(&before, &store));

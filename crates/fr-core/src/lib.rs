@@ -11,6 +11,7 @@ pub mod claude_code;
 pub mod clone;
 pub mod compare;
 pub mod conflict;
+pub mod connect;
 pub mod diff;
 pub mod diff_find;
 pub mod dir;

@@ -166,7 +166,10 @@ pub(super) fn parse(fields: &[Field], pairs: &[String]) -> Result<Values> {
                 "false" | "no" | "off" | "0" => false,
                 _ => return Err(invalid()),
             }),
-            FieldKind::Number => json!(text.parse::<f64>().map_err(|_| invalid())?),
+            FieldKind::Number => match text.parse::<i64>() {
+                Ok(whole) => json!(whole),
+                Err(_) => json!(text.parse::<f64>().map_err(|_| invalid())?),
+            },
             _ => Value::String(text.to_string()),
         };
         values.insert(id.to_string(), value);

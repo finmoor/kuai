@@ -14,6 +14,7 @@ pub mod keys;
 pub mod load;
 pub mod login;
 pub mod phone;
+pub mod plugged;
 pub mod record;
 pub mod route;
 pub mod secrets;
@@ -49,6 +50,8 @@ pub const RUN_FLAG: &str = "--ssh-run";
 pub struct Plan {
     pub program: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// 在哪个目录运行；没有是主目录
+    pub cwd: Option<String>,
     pub link: Arc<Link>,
 }
 
@@ -148,12 +151,15 @@ pub fn plan(
         hops: hops.len() as u32 + 1,
         log,
         tags,
+        plugged: false,
+        open: Mutex::default(),
         state: Mutex::default(),
     });
     route::watch(&link);
     Ok(Plan {
         program,
         env: vars,
+        cwd: None,
         link,
     })
 }
@@ -372,8 +378,9 @@ pub fn run(log: &str, program: &[&str]) -> Result<()> {
     let mut cmd = Command::new(exe);
     cmd.args(args).stderr(Stdio::from(file));
     let failed = |err: std::io::Error| {
+        let is_ssh = (Path::new(exe).file_stem()).is_some_and(|name| name == "ssh");
         let reason = match err.kind() {
-            std::io::ErrorKind::NotFound => ssh::missing().to_string(),
+            std::io::ErrorKind::NotFound if is_ssh => ssh::missing().to_string(),
             _ => format!("{exe}: {err}"),
         };
         if let Ok(mut report) = report {
@@ -404,6 +411,10 @@ pub struct Link {
     log: PathBuf,
     /// askpass 的标记，结束时撤掉
     tags: Vec<String>,
+    /// 里面跑的不是 ssh，是插件给的命令（见 [`plugged`]）：有了输出就算连上，标准错误里的原样当原因
+    plugged: bool,
+    /// 插件那边开着的，结束了就关
+    open: Mutex<Option<crate::native::connects::Open>>,
     state: Mutex<LinkState>,
 }
 
@@ -423,6 +434,8 @@ struct LinkState {
     lost: Option<String>,
     /// 找路有了进展，还没告诉接着的客户端
     dirty: bool,
+    /// 插件给的命令写出字来没有
+    visible: plugged::Visible,
 }
 
 fn now_secs() -> u64 {
@@ -448,6 +461,8 @@ pub struct Kept {
     /// 正在记录输出的文件
     #[serde(default)]
     pub record: Option<PathBuf>,
+    #[serde(default)]
+    pub plugged: bool,
 }
 
 impl Link {
@@ -498,6 +513,12 @@ impl Link {
     /// 返回真。
     pub fn output(&self, bytes: &[u8], cols: usize) -> bool {
         let mut state = self.state.locked();
+        if self.plugged && !state.connected && state.visible.see(bytes) {
+            state.connected = true;
+            state.stage = self.hops;
+            state.since = Some(now_secs());
+            state.dirty = true;
+        }
         let Some(recorder) = state.record.as_mut() else {
             return false;
         };
@@ -546,7 +567,7 @@ impl Link {
     pub fn refresh(&self) -> bool {
         let mut state = self.state.locked();
         let dirty = std::mem::take(&mut state.dirty);
-        if state.connected || state.ended {
+        if state.connected || state.ended || self.plugged {
             return dirty;
         }
         let stage = (ssh::authenticated(&self.read_log()) as u32).min(self.hops);
@@ -574,10 +595,15 @@ impl Link {
         if let Some(Err(err)) = state.record.take().map(record::Recorder::finish) {
             crate::daemon::log(&format!("SSH 记录输出的末尾没写成：{err:#}"));
         }
-        let lost = matches!(code, Some(255) | None);
-        state.reason = match !state.connected || lost {
-            true => ssh::failure(&self.read_log()),
-            false => None,
+        drop(self.open.locked().take());
+        let lost = match self.plugged {
+            true => code != Some(0),
+            false => matches!(code, Some(255) | None),
+        };
+        state.reason = match (!state.connected || lost, self.plugged) {
+            (false, _) => None,
+            (true, false) => ssh::failure(&self.read_log()),
+            (true, true) => plugged::reason(&self.read_log()),
         };
         let _ = std::fs::remove_file(&self.log);
         if !state.connected {
@@ -601,6 +627,7 @@ impl Link {
             reason: state.reason.clone(),
             since: state.since,
             record: (state.record.as_ref()).map(|recorder| recorder.path().to_path_buf()),
+            plugged: self.plugged,
         }
     }
 
@@ -612,6 +639,8 @@ impl Link {
             hops: kept.hops.max(1),
             log: kept.log,
             tags: Vec::new(),
+            plugged: kept.plugged,
+            open: Mutex::default(),
             state: Mutex::new(LinkState {
                 stage: kept.stage,
                 connected: kept.connected,
@@ -1016,6 +1045,7 @@ mod tests {
                 reason: None,
                 since: None,
                 record: None,
+                plugged: false,
             };
             Link::adopt(kept, 80, None)
         };

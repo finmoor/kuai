@@ -418,7 +418,15 @@ pub(super) fn simple(shared: &Shared, request: &Request) -> Result<Value> {
                 false => None,
             };
             let store = shared.workspaces.get();
-            let hosts = crate::sshx::secrets::set(&shared.ssh_secrets(), &store, host, secret)?;
+            let plugged = store.host(host).filter(|host| host.connect.is_some());
+            let hosts = match plugged {
+                // 插件连的：哪一样（`field`）
+                Some(host) => {
+                    let field = param("field").unwrap_or_default();
+                    crate::sshx::plugged::set_secret(shared, &store, host, field, secret)?
+                }
+                None => crate::sshx::secrets::set(&shared.ssh_secrets(), &store, host, secret)?,
+            };
             // 存了新的、清除了：这次连接期间输入过的、客户端带来过的不再用
             shared.ssh_forget_cached(&[host.to_string()]);
             shared.replica.changed(shared);
@@ -438,7 +446,8 @@ pub(super) fn simple(shared: &Shared, request: &Request) -> Result<Value> {
         m::SSH_SECRET_LIST => {
             let store = shared.workspaces.get();
             let saved = crate::sshx::secrets::saved(&shared.ssh_secrets(), &store);
-            Ok(json!({ "items": saved }))
+            let fields = crate::sshx::plugged::saved_fields(shared, &store);
+            Ok(json!({ "items": saved, "fields": fields }))
         }
         m::HOST_SECRET_SET | m::HOST_SECRET_DELETE | m::HOST_SECRET_STATUS => {
             host_secret(shared, request)
@@ -451,8 +460,8 @@ pub(super) fn simple(shared: &Shared, request: &Request) -> Result<Value> {
             // 文件名用主机的名字；主机表里已经没有的用 id
             let host = session.ssh.as_ref().map(|link| link.host().to_string());
             let host = host.unwrap_or_default();
-            let name = match shared.workspaces.get().host_route(&host) {
-                Ok((target, _)) if !target.name.trim().is_empty() => target.name,
+            let name = match shared.workspaces.get().host(&host) {
+                Some(host) if !host.name.trim().is_empty() => host.name.clone(),
                 _ => host,
             };
             Ok(serde_json::to_value(

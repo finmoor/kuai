@@ -343,6 +343,39 @@ pub struct Host {
     /// 连接后运行的快捷命令（[`Snippet::id`]）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
+    /// 不用 SSH，由插件连；有它时 `destination` 空着，密钥、转发代理、连接路径都不用
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect: Option<Connect>,
+}
+
+impl Host {
+    /// 「地址」一栏写的。
+    pub fn shown_target(&self) -> &str {
+        match &self.connect {
+            Some(connect) => &connect.address,
+            None => &self.destination,
+        }
+    }
+}
+
+/// 一种连接方式（插件的 `[[connect]]`）和它要填的。密码类的不在这里（kuaid 的 `sshx::secrets`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Connect {
+    pub plugin: String,
+    /// 清单里的编号
+    pub id: String,
+    #[serde(default, skip_serializing_if = "crate::form::Values::is_empty")]
+    pub values: crate::form::Values,
+    /// 给人看的地址：kuaid 存的时候照清单的写法代好，没装这个插件的主机上也显示得出
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub address: String,
+}
+
+impl Connect {
+    /// `插件/编号`
+    pub fn kind(&self) -> String {
+        format!("{}/{}", self.plugin, self.id)
+    }
 }
 
 /// 插件的一个主机来源列出来的一组。叠在名单上：不存盘、不同步，只读。
@@ -1332,6 +1365,11 @@ impl Store {
         (self.hosts.iter().find(|host| host.id == id)).or_else(|| found.find(|host| host.id == id))
     }
 
+    /// SSH 页的各台主机，插件列出来的在后面。
+    pub fn every_host(&self) -> impl Iterator<Item = &Host> {
+        (self.hosts.iter()).chain(self.found.iter().flat_map(|one| &one.hosts))
+    }
+
     /// 主机 `id` 是哪个来源列出来的；自己加的是 None。
     pub fn found_by(&self, id: &str) -> Option<&Found> {
         (self.found.iter()).find(|one| {
@@ -1369,6 +1407,17 @@ impl Store {
     /// 分组没填的逐级沿用上级（跳板机就是它自己时不用）。密钥都没选的照 ssh 自己的。
     pub fn resolved(&self, id: &str) -> Option<Host> {
         let mut host = self.host(id)?.clone();
+        // 插件连的只有跳板机这一样，用不用看它支不支持
+        if host.connect.is_some() {
+            host.route = None;
+            host.key = None;
+            if let (None, Some(group)) = (&host.jump, &host.group) {
+                let jump = self.group_tree().value(group, GroupField::Jump);
+                host.jump = jump.map(|(jump, _)| jump.to_string());
+            }
+            host.jump = host.jump.filter(|jump| *jump != host.id);
+            return Some(host);
+        }
         let Some(group) = host.group.clone() else {
             host.route = host.route.filter(|route| route != AUTO);
             return Some(host);
@@ -1436,11 +1485,17 @@ impl Store {
     }
 
     /// 连 SSH 页的主机 `id`：它的设置（见 [`Store::resolved`]），和要依次经过的跳板机（从直接连的
-    /// 那台起，见 [`Host::jump`]）。没有这台主机、跳板机不在了或者绕成了圈，报错。
+    /// 那台起，见 [`Host::jump`]）。没有这台主机、跳板机不在了或者绕成了圈、它或跳板机不用 SSH，报错。
     pub fn host_route(&self, id: &str) -> Result<(Host, Vec<Host>)> {
         let target = self
             .resolved(id)
             .with_context(|| tf!("未找到主机 {id}", id))?;
+        if target.connect.is_some() {
+            bail!(tf!(
+                "主机 {name} 不使用 SSH 连接，不支持此操作",
+                name = target.name
+            ));
+        }
         let mut route: Vec<Host> = Vec::new();
         let mut jump = target.jump.clone();
         while let Some(id) = jump {
@@ -1452,6 +1507,12 @@ impl Store {
                     "{}",
                     tf!("主机 {name} 的跳板机设置有循环", name = target.name)
                 );
+            }
+            if next.connect.is_some() {
+                bail!(tf!(
+                    "主机 {name} 不经 SSH 连接，不能用作跳板机",
+                    name = next.name
+                ));
             }
             jump = next.jump.clone();
             route.push(next);
@@ -1491,7 +1552,11 @@ impl Store {
         let mut after = self.clone();
         let _ = after.apply(&[Op::RemoveHost { id: id.to_string() }], false);
         let hops = |store: &Store, host: &str| {
-            let (_, route) = store.host_route(host).ok()?;
+            let (_, route) = match store.resolved(host)? {
+                // 插件连的：经的那台自己怎么到
+                one if one.connect.is_some() => store.host_route(&one.jump?).ok()?,
+                _ => store.host_route(host).ok()?,
+            };
             Some(route.into_iter().map(|hop| hop.id).collect::<Vec<_>>())
         };
         (self.hosts.iter())

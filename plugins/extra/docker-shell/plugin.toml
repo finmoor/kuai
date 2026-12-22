@@ -1,0 +1,98 @@
+# 在 SSH 页打开容器的 shell。功能点：连接方式（plugins/docs/connect.md）、主机来源（plugins/docs/hosts.md）。
+protocol = 4
+name = "docker-shell"
+version = "0.1.0"
+about = "在 SSH 页打开容器的 shell，容器中不安装 Kuai"
+about_en = "Opens a shell in a container from the SSH page, without installing Kuai in it"
+run = ["node", "main.js"]
+needs = "Node.js 18 以上、Docker 或 Podman"
+
+[[connect]]
+id = "docker"
+name = "Docker 容器"
+name_en = "Docker container"
+icon = "icon.svg"
+views = ["terminal"]
+address = "{container}"
+
+[[connect.field]]
+id = "container"
+label = "容器"
+label_en = "Container"
+example = "web"
+hint = "名称或 ID"
+hint_en = "Name or ID"
+required = true
+source = true
+
+[[connect.field]]
+id = "user"
+label = "用户"
+label_en = "User"
+example = "root"
+hint = "留空则使用镜像的默认用户。"
+hint_en = "Leave blank for the image's default user."
+
+[[connect.field]]
+id = "shell"
+label = "Shell"
+example = "bash"
+hint = "留空则自动选择。"
+hint_en = "Leave blank to choose automatically."
+
+[[connect.field]]
+id = "dir"
+label = "工作目录"
+label_en = "Working directory"
+example = "/app"
+hint = "留空则使用镜像的默认目录。"
+hint_en = "Leave blank for the image's default directory."
+
+[[connect.field]]
+id = "start"
+label = "未运行时启动容器"
+label_en = "Start the container if it is not running"
+kind = "bool"
+default = false
+
+[[connect.field]]
+id = "context"
+label = "上下文"
+label_en = "Context"
+hint = "docker context 的名称，留空则使用当前上下文。"
+hint_en = "Name of a docker context. Leave blank for the current one."
+
+[[connect.field]]
+id = "command"
+label = "docker 命令"
+label_en = "docker command"
+example = "podman"
+hint = "名称或路径，留空则自动查找。"
+hint_en = "Name or path. Leave blank to find it automatically."
+
+[[hosts]]
+id = "containers"
+name = "Docker 容器"
+name_en = "Docker containers"
+every = 1
+
+[[hosts.field]]
+id = "label"
+label = "仅列出带此标签的容器"
+label_en = "Only containers with this label"
+example = "com.docker.compose.project=shop"
+
+[[hosts.field]]
+id = "context"
+label = "上下文"
+label_en = "Context"
+hint = "docker context 的名称，留空则使用当前上下文。"
+hint_en = "Name of a docker context. Leave blank for the current one."
+
+[[hosts.field]]
+id = "command"
+label = "docker 命令"
+label_en = "docker command"
+example = "podman"
+hint = "名称或路径，留空则自动查找。"
+hint_en = "Name or path. Leave blank to find it automatically."

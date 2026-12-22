@@ -3,6 +3,9 @@
 //! 一个功能点由谁做（[`By`]）：插件自己、kuaid 的默认做法、不做。没列的就是不做；列了但版本、系统
 //! 不在范围里也是不做。三种情况都不落到默认。
 
+use std::collections::BTreeMap;
+
+use fr_core::connect::{View, Way};
 use fr_core::link_rule::opens;
 use fr_core::offers::{Client, Offer, What};
 use serde::{Deserialize, Serialize};
@@ -159,6 +162,9 @@ pub struct Manifest {
     /// 接入方式：不经 ssh 怎么进到一台主机里
     #[serde(default)]
     pub reach: Vec<ReachDef>,
+    /// 连接方式：SSH 页里不用 SSH 的主机
+    #[serde(default)]
+    pub connect: Vec<ConnectDef>,
     /// 终端、对话、提交说明里认的链接（`[[link]]`）
     #[serde(default)]
     pub link: Vec<LinkDef>,
@@ -177,9 +183,9 @@ pub struct Manifest {
 }
 
 /// 清单最上面认得的 `[[…]]`。
-const KINDS: [&str; 13] = [
+const KINDS: [&str; 14] = [
     "setting", "notify", "notice", "trigger", "export", "command", "preview", "files", "hosts",
-    "reach", "link", "mention", "shell",
+    "reach", "connect", "link", "mention", "shell",
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -383,6 +389,40 @@ pub struct ReachDef {
     pub fields: Vec<fr_core::form::Field>,
 }
 
+/// 一种连接方式（`connect.open`）：SSH 页里不用 SSH 的主机。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ConnectDef {
+    pub id: String,
+    pub name: String,
+    pub name_en: String,
+    pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
+    /// 能怎么看：`terminal`
+    pub views: Vec<View>,
+    /// 视图写在切换上的名字，默认「终端」「文件」「网页」
+    pub names: BTreeMap<View, String>,
+    pub names_en: BTreeMap<View, String>,
+    /// 列表、顶栏上写的地址：`{host}:{port}`。不写的把填了的连着写
+    pub address: String,
+    /// 每台主机要填的
+    #[serde(rename = "field")]
+    pub fields: Vec<fr_core::form::Field>,
+}
+
+impl ConnectDef {
+    fn way(&self) -> Way {
+        Way {
+            views: self.views.clone(),
+            names: self.names.clone(),
+            names_en: self.names_en.clone(),
+            address: self.address.clone(),
+            ..Way::default()
+        }
+    }
+}
+
 /// 一种链接（[`fr_core::link_rule`]）。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -490,7 +530,9 @@ macro_rules! headed {
     )*};
 }
 
-headed!(Notify NoticeDef CommandDef Export Preview FilesDef HostsDef ReachDef LinkDef MentionDef ShellDef);
+headed!(
+    Notify NoticeDef CommandDef Export Preview FilesDef HostsDef ReachDef ConnectDef LinkDef MentionDef ShellDef
+);
 
 /// 后缀的写法归一：小写、不带点，去掉空的。
 fn suffixes(list: &[String]) -> Vec<String> {
@@ -577,6 +619,12 @@ impl Manifest {
             if let Some(field) = reach.fields.iter().find(secret) {
                 return Err(format!("接入方式的 {} 不能是密码", field.id));
             }
+        }
+        check_heads("connect", manifest.connect.iter().map(ConnectDef::head))?;
+        for connect in &manifest.connect {
+            fr_core::form::check_fields(&connect.fields)?;
+            fr_core::connect::check(&connect.way(), &connect.fields)
+                .map_err(|said| format!("[[connect]] {}：{said}", connect.id))?;
         }
         check_heads("link", manifest.link.iter().map(LinkDef::head))?;
         for link in &manifest.link {
@@ -755,6 +803,9 @@ impl Manifest {
         }
         for one in &self.reach {
             add(one.head(), &one.fields, What::Reach {});
+        }
+        for one in &self.connect {
+            add(one.head(), &one.fields, What::Connect(one.way()));
         }
         for one in &self.link {
             let what = What::Link {

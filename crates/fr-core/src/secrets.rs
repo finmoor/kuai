@@ -29,9 +29,18 @@ pub fn binding(login: Login) -> String {
         true => ("password", login.destination),
         false => ("key", login.key_file.unwrap_or_default()),
     };
-    let digest = Sha256::digest(format!("{kind}\n{value}").as_bytes());
+    digest(&format!("{kind}\n{value}"))
+}
+
+fn digest(text: &str) -> String {
+    let digest = Sha256::digest(text.as_bytes());
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     format!("v1:{hex}")
+}
+
+/// 插件连的主机：密码对连接方式和地址作数。
+pub fn connect_binding(connect: &crate::store::Connect) -> String {
+    digest(&format!("connect\n{}\n{}", connect.kind(), connect.address))
 }
 
 /// 名单里一台主机现在这种登录的 [`binding`]：kuaid 存、取都按它，客户端存密码时带上填的时候的那一份

@@ -167,8 +167,9 @@ fn state_of(info: &TermInfo, online: bool) -> (SshState, String) {
 
 /// 主机的用户、地址、端口：没写用户的沿用分组的。
 fn target_of(host: &Host, tree: GroupTree) -> Target {
-    let mut target = Target::parse(&host.destination);
+    let mut target = Target::parse(host.shown_target());
     if target.user.is_empty()
+        && host.connect.is_none()
         && let Some((user, _)) =
             (host.group.as_deref()).and_then(|g| tree.value(g, GroupField::User))
     {

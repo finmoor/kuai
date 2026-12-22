@@ -229,6 +229,7 @@ fn to_batch(content: Content) -> Batch {
             Candidate {
                 name: host.name.clone(),
                 destination: host.destination.clone(),
+                connect: host.connect.clone(),
                 groups: path(&host.group),
                 password_auth: host.password_auth,
                 has_password: password.is_some(),
