@@ -1168,7 +1168,7 @@ pub struct OptionSet {
     pub at: At,
     /// `model`、`effort`、`mode`
     pub id: String,
-    /// `caps` 里报的编号；思考深度空着是程序默认的
+    /// `caps` 里报的编号
     pub value: String,
 }
 
