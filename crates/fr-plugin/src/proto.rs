@@ -472,7 +472,8 @@ pub struct By {
     /// 哪一端；没人在场的（定时任务、后台刷新）没有
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<Client>,
-    /// 中途要问人、报进度时带回来（[`HostAsk::ask`]），这个请求做完就作废；没人在场的没有
+    /// 中途要问人、报进度时带回来（[`HostAsk::ask`]），这个请求做完就作废。没人在场的没有；照有没有动静
+    /// 算时限的（`files.get`）一直有，问人就回取消
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ask: String,
 }
@@ -1028,6 +1029,9 @@ pub struct FilesGet {
     pub to: String,
     /// 最多写这么多字节，到了就停，不算出错
     pub limit: u64,
+    /// 还没开始写就要很久的（先解一大段）报做到哪了，不算没动静
+    #[serde(default)]
+    pub by: By,
 }
 
 /// `files.put`：把主机上的 `from` 写到 `path`。没写完、出错的不能动原来的文件。

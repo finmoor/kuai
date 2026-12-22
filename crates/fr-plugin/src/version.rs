@@ -6,6 +6,8 @@
 use std::cmp::Ordering;
 use std::fmt;
 
+use fr_core::i18n::tr;
+use fr_core::tf;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -150,7 +152,11 @@ pub fn check(ranges: &[Range]) -> Result<(), String> {
         if let (Some(since), Some(until)) = (&range.since, &range.until)
             && since >= until
         {
-            return Err(format!("版本区间写反了：{since} 到 {until}"));
+            return Err(tf!(
+                "版本区间的 since 不早于 until：{since}、{until}",
+                since,
+                until
+            ));
         }
     }
     for (at, a) in ranges.iter().enumerate() {
@@ -161,7 +167,7 @@ pub fn check(ranges: &[Range]) -> Result<(), String> {
                 _ => false,
             };
             if !apart(a, b) && !apart(b, a) {
-                return Err("版本区间有重叠".to_string());
+                return Err(tr("版本区间重叠").to_string());
             }
         }
     }

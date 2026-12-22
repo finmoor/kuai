@@ -227,7 +227,7 @@ pub fn label(kind: &str) -> &str {
         "command" => tr("命令"),
         "export" => tr("导出格式"),
         "preview" => tr("文件预览"),
-        "files" => tr("压缩包"),
+        "files" => tr("文件系统"),
         "notify" => tr("通知渠道"),
         "notice" => tr("通知类型"),
         "trigger" => tr("触发器"),

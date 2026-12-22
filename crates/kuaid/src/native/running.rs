@@ -170,10 +170,10 @@ impl Running {
         host: Host,
     ) -> Result<Arc<Running>, RpcError> {
         Running::open(manifest, origin, start, host).map_err(|err| {
-            let (name, needs) = (&manifest.name, &manifest.needs);
-            both(|| match needs.is_empty() {
-                true => tf!("无法启动插件「{name}」：{err}", name, err = err.said()),
-                false => tf!(
+            let name = &manifest.name;
+            both(|| match manifest.needs() {
+                "" => tf!("无法启动插件「{name}」：{err}", name, err = err.said()),
+                needs => tf!(
                     "无法启动插件「{name}」：{err}（需要 {needs}）",
                     name,
                     err = err.said(),
@@ -329,7 +329,9 @@ impl Running {
             false => gone(),
         })?;
         let client = caller.as_ref().and_then(|caller| caller.client);
-        let asks = (caller.as_ref()).is_some_and(|caller| caller.person.here());
+        // 照动静算时限的，没人在场也要能报进度
+        let asks = matches!(limit, Limit::Still(_))
+            || (caller.as_ref()).is_some_and(|caller| caller.person.here());
         let doing = Doing::new(lane.clone(), limit, caller);
         let token = asks.then(|| self.host.token(&doing));
         if let Some(by) = params.get_mut("by") {
@@ -350,7 +352,21 @@ impl Running {
         let answer = (self.peer).call_heard(method, params, heard, wait, || doing.late());
         drop(token);
         doing.done();
-        (answer.and_then(|answer| rpc::answer(method, answer))).map_err(|err| self.host.clean(err))
+        let answer = answer.and_then(|answer| {
+            self.host.review(method, true, &answer);
+            let name = &self.host.plugin;
+            rpc::read(answer).map_err(|err| {
+                both(|| {
+                    tf!(
+                        "插件「{name}」对 {method} 的回答格式错误：{err}",
+                        name,
+                        method,
+                        err
+                    )
+                })
+            })
+        });
+        answer.map_err(|err| self.host.clean(err))
     }
 
     /// 要交给它的这些值里密码类的：不写进收发记录、日志、报错。
@@ -477,6 +493,9 @@ impl Drop for Running {
 /// 插件发来的：心跳的回话、日志、进度、记录变了、触发器该运行了当场收下；它问 kuaid 的（`host.*`）
 /// 另起线程答。
 fn incoming(peer: &Arc<Peer>, inbox: &Inbox, host: &Arc<Host>, incoming: Incoming) {
+    let (Incoming::Notify { method, params } | Incoming::Request { method, params, .. }) =
+        &incoming;
+    host.review(method, false, params);
     match incoming {
         Incoming::Notify { method, params } => match method.as_str() {
             "pong" => {

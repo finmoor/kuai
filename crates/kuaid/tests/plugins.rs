@@ -3601,7 +3601,7 @@ fn 公共的几样_谁发起的_问人_密钥_选项_停手_插字() {
     }
     assert!(!log.contains("s3cret-token"), "{log}");
     let (ok, _, err) = run("odd", &[]);
-    assert!(!ok && err.contains("command.run 的回答格式不对"), "{err}");
+    assert!(!ok && err.contains("command.run 的回答格式错误"), "{err}");
     no_secrets();
 
     // 不留数据的卸载：存的密码一起删
@@ -3997,4 +3997,114 @@ fn 生成的插件_不改就能用_开发模式() {
     let said = home.kuai(&["plugin", "run", "my-snake/hello", "--file", &file]);
     assert_eq!(said, format!("你好，{file}"));
     assert!(!home.dir.join("my-snake").join("__pycache__").exists());
+}
+
+/// 问人、存东西、答错的插件。
+const SLOPPY: &str = r#"
+const { askUser, keep, notify, serve } = require("./kuai.js");
+serve({
+  async "command.run"({ command, by }) {
+    if (command !== "code") return { mesage: "好了" };
+    const { code } = await askUser(by, { title: "验证码", fields: [{ id: "code", label: "验证码", required: true }] });
+    await keep.set("last", code);
+    notify("host.progres", {});
+    return { message: await keep.get("last") };
+  },
+  "link.open": () => ({ copy: 3 }),
+});
+"#;
+
+#[test]
+fn 写插件时_不装也能问一句_写错的说得出是哪里() {
+    let Some(home) = Home::new() else { return };
+    home.kuai(&["plugin", "new", "my-tool"]);
+    let run = |command: &str| {
+        let target = json!({ "kind": "repo", "path": "/srv" });
+        json!({ "command": command, "target": target }).to_string()
+    };
+    fn call<'a>(words: &[&'a str]) -> Vec<&'a str> {
+        [&["plugin", "call", "my-tool"], words].concat()
+    }
+    // 照清单里的默认值起，也能给别的；几句一次问完
+    let said = home.json(&call(&["command.run", &run("hello")]));
+    assert_eq!(said, json!({ "message": "你好，/srv" }));
+    let twice = [
+        "command.run",
+        &run("hello"),
+        "command.run",
+        &run("hello"),
+        "--set",
+        "greeting=早",
+        "--json",
+    ];
+    let said = home.kuai(&call(&twice));
+    assert_eq!(
+        said.matches(r#"{"message":"早，/srv"}"#).count(),
+        2,
+        "{said}"
+    );
+    // 写错的方法、参数不发出去
+    let err = home.fails(&call(&["command.rum"]));
+    assert!(err.contains("未找到方法 command.rum"), "{err}");
+    for (params, wrong) in [
+        ("{", "格式错误：EOF"),
+        (r#"{"command": 1}"#, "格式错误：command: invalid type"),
+        (
+            &run("hello").replace("path", "paht"),
+            "无法识别的项：target.paht",
+        ),
+    ] {
+        let err = home.fails(&call(&["command.run", params]));
+        assert!(
+            err.contains(&format!("command.run 的参数：{wrong}")),
+            "{err}"
+        );
+    }
+
+    // 它问的在终端里答，存的记到这次结束；答错的写明是哪一格
+    home.write("my-tool/main.js", SLOPPY);
+    let said = home.json(&call(&["command.run", &run("code"), "--answer", "code=42"]));
+    assert_eq!(said, json!({ "message": "42" }));
+    let err = home.fails(&call(&["command.run", &run("hello")]));
+    assert!(err.contains("command.run：无法识别的项：mesage"), "{err}");
+    let ask = json!({ "link": "a", "text": "#1" }).to_string();
+    let err = home.fails(&call(&["link.open", &ask]));
+    assert!(err.contains("link.open：格式错误：copy: "), "{err}");
+
+    // 清单里写错的：检查时、开发模式里都提出来
+    let manifest = home.dir.join("my-tool/plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let text = text.replace(
+        "name_en = \"Say hello\"",
+        "nmae_en = \"Say hello\"\nicon = \"no.svg\"",
+    );
+    std::fs::write(&manifest, text).unwrap();
+    let wrong = [
+        "清单中有无法识别的项：command[0].nmae_en",
+        "无法使用图标 no.svg：文件不存在",
+    ];
+    let checked = home.fails(&["plugin", "check", "my-tool"]);
+    let dev = (home.command().args(["plugin", "dev", "my-tool"]))
+        .output()
+        .unwrap();
+    let dev = String::from_utf8_lossy(&dev.stderr).into_owned();
+    let shown = home.kuai(&["plugin", "show", "my-tool"]);
+    for wrong in wrong {
+        for said in [&checked, &dev, &shown] {
+            assert!(said.contains(wrong), "{wrong}\n{said}");
+        }
+    }
+    // 开发模式的收发记录里，写错的只提醒一次
+    for _ in 0..2 {
+        home.kuai(&[
+            "plugin",
+            "run",
+            "my-tool/hello",
+            "--repo",
+            &home.dir.to_string_lossy(),
+        ]);
+    }
+    let log = home.kuai(&["plugin", "log", "my-tool"]);
+    let told = "? command.run 的回答：无法识别的项：mesage";
+    assert_eq!(log.matches(told).count(), 1, "{log}");
 }

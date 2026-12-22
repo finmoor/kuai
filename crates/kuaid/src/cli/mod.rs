@@ -46,6 +46,7 @@ mod out;
 mod page;
 mod path;
 mod plugin;
+mod probe;
 mod session;
 mod sftp;
 mod skill;

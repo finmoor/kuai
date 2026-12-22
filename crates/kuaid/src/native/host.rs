@@ -3,15 +3,18 @@
 //! 做到一半问人（`host.ask`）、报进度（`host.progress`）要带着正在做的那个请求的记号（`by.ask`，见
 //! [`Doing`]）：记号只在请求做的时候、只对收到它的那个插件有用。等人的时间不算进时限，也不占着道。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use fr_core::form;
+use fr_core::i18n::tr;
 use fr_core::protocol::AskForm;
+use fr_core::tf;
 use fr_plugin::proto::{HostAnswer, HostAsk, HostKeep, HostKept, HostProgress};
 use fr_plugin::rpc::{self, RpcError};
+use fr_plugin::shape;
 use serde_json::{Value, json};
 
 use super::caller::{Caller, Progress};
@@ -268,6 +271,8 @@ pub struct Host {
     pub masks: Masks,
     /// 开发模式的收发记录
     pub trace: Option<Trace>,
+    /// 提醒过的写错的（[`Self::review`]）
+    told: Mutex<HashSet<String>>,
     /// 它开着的东西（`connect.state` 说的是哪一样）
     pub opens: super::open::Opens,
     /// 正在做的：记号 → 请求
@@ -309,6 +314,7 @@ impl Host {
             outside,
             masks: Masks::default(),
             trace: None,
+            told: Mutex::default(),
             opens: Default::default(),
             doing: Mutex::default(),
             answering: AtomicU32::new(0),
@@ -335,6 +341,34 @@ impl Host {
             *english = self.masks.text(text).into();
         }
         error
+    }
+
+    /// 开发模式：插件写的 `value`（`answer` 是它对 `method` 的回答，不是的是它发来的参数）写错了的，在收发
+    /// 记录里提醒一句。一样的只说一次。
+    pub fn review(&self, method: &str, answer: bool, value: &Value) {
+        let Some(trace) = &self.trace else {
+            return;
+        };
+        let known = match answer {
+            true => shape::from_kuaid(method).map(|one| one.answer),
+            false => shape::from_plugin(method).map(|one| Some(one.params)),
+        };
+        let wrong = match known {
+            Some(shape) => shape.and_then(|shape| shape.wrong(value)),
+            None => Some(tr("无法识别的方法").to_string()),
+        };
+        let Some(wrong) = wrong else {
+            return;
+        };
+        let line = match answer {
+            true => tf!("{method} 的回答：{wrong}", method, wrong),
+            false => format!("{method}{}{wrong}", tr("：")),
+        };
+        let mut told = self.told.lock().unwrap_or_else(|e| e.into_inner());
+        if !told.contains(&line) {
+            trace.line('?', line.as_bytes());
+            told.insert(line);
+        }
     }
 
     /// 答插件问的一件：另起线程，`answer` 把结果发回去。

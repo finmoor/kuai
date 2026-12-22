@@ -264,31 +264,34 @@ pub fn check_fields(fields: &[Field]) -> Result<(), String> {
         let named = !field.id.is_empty()
             && (field.id.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
         if !named {
-            return Err(format!("字段的编号只能是字母、数字、- 和 _：{}", field.id));
+            return Err(tf!(
+                "字段的编号只能包含字母、数字、-、_：{id}",
+                id = field.id
+            ));
         }
         if seen.contains(&field.id.as_str()) {
-            return Err(format!("字段 {} 写了两次", field.id));
+            return Err(tf!("字段重复：{id}", id = field.id));
         }
         seen.push(&field.id);
         if field.kind == Kind::Choice && field.options.is_empty() {
-            return Err(format!("字段 {} 没写选项", field.id));
+            return Err(tf!("字段未写选项（options）：{id}", id = field.id));
         }
         if field.source && field.kind != Kind::Text {
-            return Err(format!("source 只能用在 text 字段上：{}", field.id));
+            return Err(tf!("source 只能用于 text 字段：{id}", id = field.id));
         }
         if field.endpoint && field.kind == Kind::Secret {
-            return Err(format!("endpoint 不能用在 secret 字段上：{}", field.id));
+            return Err(tf!("endpoint 不能用于 secret 字段：{id}", id = field.id));
         }
         let ends = [&field.min, &field.max].map(|end| end.as_ref().and_then(Number::as_f64));
         if field.kind != Kind::Number && (field.min.is_some() || field.max.is_some()) {
-            return Err(format!("min、max 只能用在 number 字段上：{}", field.id));
+            return Err(tf!("min、max 只能用于 number 字段：{id}", id = field.id));
         }
         if matches!(ends, [Some(min), Some(max)] if min > max) {
-            return Err(format!("字段 {} 的 min 比 max 大", field.id));
+            return Err(tf!("字段的 min 大于 max：{id}", id = field.id));
         }
         for names in [&field.option_names, &field.option_names_en] {
             if !names.is_empty() && names.len() != field.options.len() {
-                return Err(format!("字段 {} 的选项和选项的名字个数不一样", field.id));
+                return Err(tf!("字段的选项与选项名称数量不一致：{id}", id = field.id));
             }
         }
         let allowed = match &field.default {
@@ -298,7 +301,7 @@ pub fn check_fields(fields: &[Field]) -> Result<(), String> {
             }
         };
         if !allowed {
-            return Err(format!("字段 {} 的默认值不对", field.id));
+            return Err(tf!("字段的默认值无效：{id}", id = field.id));
         }
     }
     Ok(())

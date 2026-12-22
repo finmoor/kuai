@@ -333,6 +333,19 @@ pub enum PluginCmd {
         #[arg(value_name = trc("参数名", "目录"), help = tr("插件库所在的仓库"))]
         dir: String,
     },
+    #[command(about = tr("启动目录中的插件，向其发送请求并输出回答"))]
+    Call {
+        #[arg(value_name = trc("参数名", "目录"))]
+        dir: String,
+        #[arg(required = true, value_name = tr("方法 [参数]"), help = tr("如 command.run '{\"command\": \"login\"}'；参数为 JSON，写 - 从标准输入读取。可写多组，依次发送"))]
+        calls: Vec<String>,
+        #[arg(long, value_name = trc("参数名", "名称=值"), help = tr("插件的设置，可重复使用；不写则用默认值"))]
+        set: Vec<String>,
+        #[arg(long, value_name = trc("参数名", "时长"), help = tr("发送后继续接收插件的消息，如 30s"))]
+        wait: Option<String>,
+        #[arg(long, value_name = trc("参数名", "名称=值"), help = tr("预先回答插件的提问，可重复使用"))]
+        answer: Vec<String>,
+    },
     #[command(about = tr("开发模式：直接运行目录中的代码，无需确认，文件更改后自动重新启动"))]
     Dev {
         #[arg(value_name = trc("参数名", "目录"))]

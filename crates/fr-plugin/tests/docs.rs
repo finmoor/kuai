@@ -8,192 +8,45 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use fr_core::agent::Caps;
-use fr_core::export::Exported;
-use fr_core::plugins::{Options, Outcome};
 use fr_core::preview::Preview;
-use fr_core::view::{self, Item};
+use fr_core::view::Item;
 use fr_plugin::manifest::{Group, Manifest};
 use fr_plugin::proto::*;
 use fr_plugin::rpc::RpcError;
-use fr_plugin::unread::unread;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use fr_plugin::shape::{self, Method, Shape};
+use serde_json::Value;
 
-// ---------- 各个方法带什么 ----------
-
-type Check = fn(&Value) -> Result<(), String>;
-
-/// 照 `T` 读得进去，没有多出来的键。
-fn read<T: DeserializeOwned + PartialEq>(value: &Value) -> Result<(), String> {
-    match unread::<T>(value)?.join("、") {
+/// 照类型读得进去，没有多出来的键。
+fn read(shape: &Shape, value: &Value) -> Result<(), String> {
+    match shape.unread(value)?.join("、") {
         extra if extra.is_empty() => Ok(()),
         extra => Err(format!("类型里没有：{extra}")),
     }
 }
 
 /// 另外和代码写出来的一样：kuaid 发出去的就是这个样子。
-fn exact<T: DeserializeOwned + PartialEq + Serialize>(value: &Value) -> Result<(), String> {
-    read::<T>(value)?;
-    let sent: T = serde_json::from_value(value.clone()).map_err(|err| err.to_string())?;
-    match json!(sent) {
+fn exact(shape: &Shape, value: &Value) -> Result<(), String> {
+    read(shape, value)?;
+    match shape.written(value)? {
         sent if sent == *value => Ok(()),
         sent => Err(format!("kuaid 发的是 {sent}")),
     }
 }
 
-/// 没有别的要说的：`{}`。
-fn nothing(value: &Value) -> Result<(), String> {
-    match *value == json!({}) {
-        true => Ok(()),
-        false => Err("要是 {}".to_string()),
-    }
-}
-
-/// kuaid 发给插件的：方法、参数、回答（通知没有）。
-const FROM_KUAID: &[(&str, Check, Option<Check>)] = &[
-    ("initialize", exact::<Initialize>, Some(read::<Initialized>)),
-    ("session.open", exact::<SessionOpen>, Some(nothing)),
-    ("session.close", exact::<SessionClose>, None),
-    ("bind.set", exact::<BindSet>, None),
-    (
-        "config.resolve",
-        exact::<ConfigAsk>,
-        Some(read::<ConfigResolved>),
-    ),
-    ("launch", exact::<LaunchAsk>, Some(read::<Plan>)),
-    ("resume", exact::<LaunchAsk>, Some(read::<Plan>)),
-    ("locate", exact::<LocateAsk>, Some(read::<Located>)),
-    ("records.read", exact::<RecordsAsk>, Some(read::<Records>)),
-    ("records.image", exact::<ImageAsk>, Some(read::<ImageData>)),
-    (
-        "sessions.list",
-        exact::<SessionsAsk>,
-        Some(read::<Sessions>),
-    ),
-    (
-        "handoff.path",
-        exact::<HandoffAsk>,
-        Some(read::<HandoffPath>),
-    ),
-    ("caps", exact::<CapsQuery>, Some(read::<Caps>)),
-    ("quota", exact::<QuotaQuery>, Some(read::<QuotaRead>)),
-    ("view", exact::<ViewAsk>, Some(read::<View>)),
-    ("act.send", exact::<ActSend>, Some(nothing)),
-    ("act.interrupt", exact::<ActInterrupt>, Some(nothing)),
-    ("act.answer", exact::<ActAnswer>, Some(nothing)),
-    ("option.set", exact::<OptionSet>, Some(nothing)),
-    ("preview.open", exact::<PreviewAsk>, Some(read::<Preview>)),
-    ("hosts.list", exact::<HostsAsk>, Some(read::<HostsListed>)),
-    (
-        "reach.command",
-        exact::<ReachAsk>,
-        Some(read::<ReachCommand>),
-    ),
-    ("connect.test", exact::<ConnectTest>, Some(read::<Tested>)),
-    (
-        "connect.open",
-        exact::<ConnectOpen>,
-        Some(read::<ConnectOpened>),
-    ),
-    ("connect.close", exact::<ConnectClose>, None),
-    ("files.open", exact::<FilesOpen>, Some(read::<FilesOpened>)),
-    ("files.list", exact::<FilesAt>, Some(read::<FilesListed>)),
-    ("files.stat", exact::<FilesAt>, Some(read::<FileEntry>)),
-    ("files.get", exact::<FilesGet>, Some(nothing)),
-    ("files.put", exact::<FilesPut>, Some(nothing)),
-    ("files.mkdir", exact::<FilesAt>, Some(nothing)),
-    ("files.rename", exact::<FilesRename>, Some(nothing)),
-    ("files.chmod", exact::<FilesChmod>, Some(nothing)),
-    ("files.remove", exact::<FilesRemove>, Some(nothing)),
-    ("files.close", exact::<FilesClose>, None),
-    ("notify.send", exact::<NotifySend>, Some(nothing)),
-    ("events.push", exact::<EventsPush>, Some(nothing)),
-    ("trigger.watch", exact::<TriggerWatch>, Some(nothing)),
-    ("trigger.unwatch", exact::<TriggerUnwatch>, Some(nothing)),
-    (
-        "export.render",
-        exact::<ExportRender>,
-        Some(read::<Exported>),
-    ),
-    ("command.run", exact::<CommandRun>, Some(read::<Outcome>)),
-    ("link.open", exact::<LinkOpen>, Some(read::<Outcome>)),
-    (
-        "mention.list",
-        exact::<MentionList>,
-        Some(read::<MentionsListed>),
-    ),
-    ("view.open", exact::<ViewOpen>, Some(content)),
-    ("view.select", exact::<ViewSelect>, Some(content)),
-    ("view.action", exact::<ViewAction>, Some(read::<Outcome>)),
-    ("view.close", exact::<ViewClose>, None),
-    ("field.options", exact::<FieldAsk>, Some(read::<Options>)),
-    ("ping", any, None),
-    ("cancel", exact::<Cancel>, None),
-];
-
-/// 插件发给 kuaid 的。
-const FROM_PLUGIN: &[(&str, Check, Option<Check>)] = &[
-    ("pong", any, None),
-    ("host.sessions", nothing, Some(exact::<HostSessions>)),
-    (
-        "host.notice",
-        read::<HostNotice>,
-        Some(exact::<HostNoticed>),
-    ),
-    ("host.ask", read::<HostAsk>, Some(exact::<HostAnswer>)),
-    ("host.progress", read::<HostProgress>, None),
-    ("host.keep.get", read::<HostKeep>, Some(exact::<HostKept>)),
-    ("host.keep.set", read::<HostKeep>, Some(nothing)),
-    ("host.keep.delete", read::<HostKeep>, Some(nothing)),
-    ("host.log", read::<HostLog>, None),
-    ("records.dirty", read::<RecordsDirty>, None),
-    ("trigger.fired", read::<TriggerFired>, None),
-    ("trigger.state", read::<TriggerState>, None),
-    ("connect.state", exact::<ConnectState>, None),
-    ("view.changed", changed, None),
-];
-
-/// 页面的内容。写坏的块读得进去（当不认得的），另外查。
-fn content(value: &Value) -> Result<(), String> {
-    read::<ViewContent>(value)?;
-    blocks(&value["blocks"])
-}
-
-fn changed(value: &Value) -> Result<(), String> {
-    read::<ViewChanged>(value)?;
-    blocks(&value["blocks"])
-}
-
-fn block(value: &Value) -> Result<(), String> {
-    blocks(&json!([value]))
-}
-
-fn blocks(value: &Value) -> Result<(), String> {
-    match view::faults(value).join("、") {
-        faults if faults.is_empty() => Ok(()),
-        faults => Err(faults),
-    }
-}
-
-/// 没有类型的（心跳）。
-fn any(_: &Value) -> Result<(), String> {
-    Ok(())
-}
-
 /// ` ```json <类型名> ` 里写的一段。
-const PIECES: &[(&str, Check)] = &[
-    ("RecItem", read::<RecItem>),
-    ("AskView", read::<AskView>),
-    ("Panel", read::<Panel>),
-    ("Preview", read::<Preview>),
-    ("Block", block),
-    ("Item", read::<Item>),
+const PIECES: &[(&str, Shape)] = &[
+    ("RecItem", Shape::of::<RecItem>()),
+    ("AskView", Shape::of::<AskView>()),
+    ("Panel", Shape::of::<Panel>()),
+    ("Preview", Shape::of::<Preview>()),
+    ("Block", Shape::BLOCK),
+    ("Item", Shape::of::<Item>()),
 ];
 
-fn method(name: &str) -> Option<&'static (&'static str, Check, Option<Check>)> {
-    (FROM_KUAID.iter().chain(FROM_PLUGIN)).find(|(known, ..)| *known == name)
+/// 方法，和它的参数、回答哪一头是 kuaid 写的。
+fn method(name: &str) -> Option<(&'static Method, bool)> {
+    (shape::from_kuaid(name).map(|one| (one, true)))
+        .or_else(|| shape::from_plugin(name).map(|one| (one, false)))
 }
 
 // ---------- 读文档 ----------
@@ -293,15 +146,15 @@ fn 例子照类型读得进去_kuaid_发的和它真发的一样() {
                 .unwrap_or_else(|err| panic!("{at}：不是 JSON：{err}"));
             assert!(!values.is_empty(), "{at}：空的");
             if !piece.trim().is_empty() {
-                let (_, check) = (PIECES.iter().find(|(name, _)| *name == piece.trim()))
+                let (_, shape) = (PIECES.iter().find(|(name, _)| *name == piece.trim()))
                     .unwrap_or_else(|| panic!("{at}：没有这个类型：{piece}"));
                 for value in &values {
-                    check(value).unwrap_or_else(|err| panic!("{at}：{err}\n{value}"));
+                    read(shape, value).unwrap_or_else(|err| panic!("{at}：{err}\n{value}"));
                 }
                 continue;
             }
             // 这一块里问了还没答的：编号 → 方法
-            let mut open: BTreeMap<u64, &(&str, Check, Option<Check>)> = BTreeMap::new();
+            let mut open: BTreeMap<u64, (&Method, bool)> = BTreeMap::new();
             for value in &values {
                 let wrong = |err: String| -> ! { panic!("{at}：{err}\n{value}") };
                 if value["jsonrpc"] != "2.0" {
@@ -312,9 +165,11 @@ fn 例子照类型读得进去_kuaid_发的和它真发的一样() {
                     let Some(known) = method(name) else {
                         wrong(format!("没有这个方法：{name}"))
                     };
-                    known.1(&value["params"]).unwrap_or_else(|err| wrong(err));
-                    asked.insert(known.0);
-                    match (id, known.2) {
+                    let (one, ours) = known;
+                    let check = if ours { exact } else { read };
+                    check(&one.params, &value["params"]).unwrap_or_else(|err| wrong(err));
+                    asked.insert(one.name);
+                    match (id, one.answer) {
                         (Some(id), Some(_)) => drop(open.insert(id, known)),
                         (None, None) => {}
                         (Some(_), None) => wrong("通知不带 id".to_string()),
@@ -331,20 +186,22 @@ fn 例子照类型读得进去_kuaid_发的和它真发的一样() {
                     assert!(!error.message.is_empty(), "{at}：出错要写原因");
                     continue;
                 }
-                known.2.unwrap()(&value["result"]).unwrap_or_else(|err| wrong(err));
-                answered.insert(known.0);
+                let (one, ours) = known;
+                let check = if ours { read } else { exact };
+                check(&one.answer.unwrap(), &value["result"]).unwrap_or_else(|err| wrong(err));
+                answered.insert(one.name);
             }
             assert!(
                 open.is_empty(),
                 "{at}：问了没答：{:?}",
-                open.values().map(|one| one.0).collect::<Vec<_>>()
+                open.values().map(|one| one.0.name).collect::<Vec<_>>()
             );
         }
     }
-    for (name, _, reply) in FROM_KUAID.iter().chain(FROM_PLUGIN) {
+    for Method { name, answer, .. } in shape::FROM_KUAID.iter().chain(shape::FROM_PLUGIN) {
         assert!(asked.contains(name), "文档里没有 {name} 的例子");
         assert!(
-            reply.is_none() || answered.contains(name),
+            answer.is_none() || answered.contains(name),
             "文档里没有 {name} 的回答"
         );
     }
@@ -358,15 +215,12 @@ fn 方法都在表里() {
     for line in source.lines().take_while(|line| *line != "mod tests {") {
         let name = (line.trim().strip_prefix('"')).and_then(|rest| rest.split_once("\" =>"));
         if let Some((name, _)) = name {
-            assert!(
-                FROM_KUAID.iter().any(|(known, ..)| *known == name),
-                "{name}"
-            );
+            assert!(shape::from_kuaid(name).is_some(), "{name}");
             found += 1;
         }
     }
     // 表里另有 initialize：架子自己答
-    assert_eq!(found + 1, FROM_KUAID.len());
+    assert_eq!(found + 1, shape::FROM_KUAID.len());
 }
 
 #[test]

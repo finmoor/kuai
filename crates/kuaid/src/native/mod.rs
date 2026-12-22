@@ -17,6 +17,7 @@ mod host;
 mod images;
 mod installed;
 pub mod library;
+pub mod lint;
 mod mask;
 mod mention;
 pub mod notices;
@@ -586,10 +587,11 @@ impl Native {
         };
         let Some(at) = find(text("path"))? else {
             // 普通文件改名改进压缩包里的
-            return match method == "fs.rename" && find(text("to"))?.is_some() {
-                true => Err(archives::read_only()),
-                false => Ok(None),
+            let to = match method {
+                "fs.rename" => find(text("to"))?,
+                _ => None,
             };
+            return to.map_or(Ok(None), |at| Err(at.read_only()));
         };
         let done = |result| Ok(Some((result, Vec::new())));
         match method {
@@ -609,7 +611,7 @@ impl Native {
             "repo.subrepos" => done(to_value(fr_core::protocol::SubRepos::default())?),
             // 剩多少空间照压缩包所在的盘
             "fs.space" => done(to_value(at.space()?)?),
-            _ => Err(archives::read_only()),
+            _ => Err(at.read_only()),
         }
     }
 
