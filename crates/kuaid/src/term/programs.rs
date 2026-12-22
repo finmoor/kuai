@@ -500,6 +500,10 @@ pub fn process_var(pid: u32, name: &str) -> Option<Option<String>> {
     #[cfg(target_os = "linux")]
     {
         let bytes = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+        // 刚起来、环境还没建好的，已经结束还没收的，读出来是空的
+        if bytes.is_empty() {
+            return None;
+        }
         let prefix = format!("{name}=");
         Some(bytes.split(|byte| *byte == 0).find_map(|item| {
             let value = item.strip_prefix(prefix.as_bytes())?;
@@ -1101,10 +1105,16 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = child.id();
-        let (set, unset) = (
-            process_var(pid, "KUAI_TEST_VAR"),
-            process_var(pid, "KUAI_TEST_NONE"),
-        );
+        // 刚起来时环境还没建好：等到读得到
+        let mut set = None;
+        for _ in 0..200 {
+            set = process_var(pid, "KUAI_TEST_VAR");
+            if set.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let unset = process_var(pid, "KUAI_TEST_NONE");
         let _ = (child.kill(), child.wait());
         assert_eq!(set, Some(Some("目录 a".to_string())));
         assert_eq!(unset, Some(None));
