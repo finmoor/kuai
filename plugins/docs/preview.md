@@ -12,10 +12,45 @@
 [[preview]]
 id = "jupyter"
 extensions = ["ipynb"]   # 不带点，不分大小写
-name = "Jupyter"         # 是什么文件。现在还没有地方显示
+name = "Jupyter"         # 是什么文件：写在 kuai plugin list、check 里
 ```
 
 几个插件都认同一种扩展名时，另装的先（后装的在前），再是随 Kuai 提供的；当目录打开的（[`[[files]]`](files.md)）在预览前面。用户可以指定：`kuai plugin use .ipynb notebook`，改回自动写 `auto`。
+
+## 代码
+
+```js main.js
+const fs = require("node:fs/promises");
+const { codes, fail, serve } = require("./kuai.js");
+
+const joined = (text) => [text ?? ""].flat().join("");
+const fenced = (lang, text) => `\`\`\`${lang}\n${text.trimEnd()}\n\`\`\``;
+
+serve({
+  async "preview.open"({ path, limit }) {
+    const text = await fs.readFile(path, "utf8");
+    let book;
+    try {
+      book = JSON.parse(text);
+    } catch {
+      throw fail("不是 JSON", { code: codes.BROKEN, en: "Not a JSON file" });
+    }
+
+    const parts = [];
+    let [size, cut] = [0, false];
+    for (const { cell_type, source, outputs } of book.cells) {
+      const code = cell_type === "code";
+      const printed = (outputs ?? []).map((one) => joined(one.text ?? one.data?.["text/plain"])).join("");
+      const part = [code ? fenced("python", joined(source)) : joined(source), printed && fenced("", printed)].filter(Boolean).join("\n\n");
+      // 照字节算，放不下的那一格起不要了
+      size += Buffer.byteLength(part) + 2;
+      if ((cut = size > limit)) break;
+      parts.push(part);
+    }
+    return { format: "markdown", text: parts.join("\n\n"), cut, plain: true };
+  },
+});
+```
 
 ## 消息
 
@@ -97,6 +132,7 @@ name = "Jupyter"         # 是什么文件。现在还没有地方显示
 ## 调试
 
 ```sh
+kuai plugin call . preview.open '{"path": "/home/me/app/sales.ipynb", "limit": 2097152, "purpose": "view"}'
 kuai plugin dev .
 kuai fs preview sales.ipynb           # 给人看的那一份
 kuai fs preview sales.ipynb --agent   # 给 AI 程序读的那一份

@@ -16,6 +16,33 @@ name_en = "Web page"   # 界面是英文时用；不写用 name
 extension = "html"     # 文件的扩展名：字母、数字，不带点
 ```
 
+## 代码
+
+```js main.js
+const { serve } = require("./kuai.js");
+
+/** 对话里什么都可能有：都当文字写。 */
+const plain = (text) => String(text ?? "").replace(/[&<>"']/g, (one) => `&#${one.charCodeAt(0)};`);
+const block = (text) => `<pre>${plain(text)}</pre>`;
+
+/** 一种条目怎么写。没列的跳过 */
+const kinds = {
+  user: ({ text }, zh) => `<h2>${zh ? "你" : "You"}</h2>${block(text)}`,
+  assistant: ({ text }) => block(text),
+  command: ({ command, output }) => block(`$ ${command}\n${output ?? ""}`),
+  edit: ({ files }) => files.map(({ path, added, removed }) => block(`${path} +${added} −${removed}`)).join(""),
+};
+
+serve({
+  "export.render"({ meta, items, by }) {
+    const zh = by.lang !== "en";
+    const body = items.map((item) => kinds[item.kind]?.(item, zh) ?? "").join("\n");
+    const head = `<meta charset="utf-8">\n<title>${plain(meta.title)}</title>`;
+    return { text: `<!doctype html>\n<html lang="${zh ? "zh-CN" : "en"}">\n${head}\n<h1>${plain(meta.title)}</h1>\n${body}\n</html>\n` };
+  },
+});
+```
+
 ## 消息
 
 ### `export.render`
@@ -80,8 +107,9 @@ extension = "html"     # 文件的扩展名：字母、数字，不带点
 ## 调试
 
 ```sh
-kuai session formats                                          # 看有没有自己的
+kuai plugin call . export.render - < samples/login.json         # 存着的一段对话：export.render 的参数
 kuai plugin dev .
+kuai session formats                                          # 看有没有自己的
 kuai session export t12 --format export-html/html -o out.html
 kuai plugin log export-html -f                                # 整段对话的 items 就在里面，存下来当测试用的数据
 ```

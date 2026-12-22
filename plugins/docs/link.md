@@ -17,6 +17,12 @@ pattern = '\b([A-Z][A-Z0-9]+-\d+)\b'
 url = "{base}/browse/{1}"  # 不写的点了问插件，见下面
 programs = ["claude"]      # 只在这几家 AI 程序的终端、对话里认；不写是哪都认
 
+[[link]]
+id = "commit"
+name = "提交"
+name_en = "Commit"
+pattern = '\b[0-9a-f]{7,40}\b'
+
 [[setting]]                # 网址里用到的设置
 id = "base"
 label = "工单系统的网址"
@@ -42,6 +48,24 @@ example = "https://example.atlassian.net"
 认出来的字换进去时会转义，`/` 照原样。只打开 `http`、`https` 的；设置没填、仓库没有网页时，那段字不算链接。
 
 `programs` 写程序的编号，见 [AI 程序](program.md#清单)；插件自己带的程序写它在 `[program]` 里的编号。
+
+## 代码
+
+都写了 `url` 的不用代码，清单里也不用写 `run`。上面的 `commit` 没写，点了说明是哪次提交：
+
+```js main.js
+const { fail, run, serve } = require("./kuai.js");
+
+serve({
+  async "link.open"({ text, cwd }) {
+    if (!cwd) throw fail("不知道是哪个仓库", { en: "Cannot tell which repository this is" });
+    const { code, stdout } = await run("git", ["show", "--no-patch", "--format=%s%n%an, %as%n%H", text, "--"], { cwd });
+    if (code) throw fail(`此仓库中没有提交 ${text}`, { en: `No commit ${text} in this repository` });
+    const [subject, who, hash] = stdout.split("\n");
+    return { message: `${subject}\n${who}`, copy: hash };
+  },
+});
+```
 
 ## 在哪认、谁先谁后
 
@@ -88,6 +112,7 @@ example = "https://example.atlassian.net"
 ## 调试
 
 ```sh
+kuai plugin call . link.open '{"link": "commit", "text": "3f9c2ab", "groups": [], "cwd": "/home/me/app"}'
 kuai plugin dev .
 kuai plugin config issue-links tickets=https://example.atlassian.net/browse
 kuai plugin links '修复 CORE-7，关闭 #12'    # 认出哪些、点了打开什么；认不了的写明缺什么

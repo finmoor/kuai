@@ -471,7 +471,21 @@ bins = ["pi"]
 
 下面是一个完整的插件：这家程序一个对话一个文件 `~/.aide/<会话号>.jsonl`，一行是一条 `{"id", "role", "text", "time"}`。
 
-```js
+```toml
+[program]
+id = "aide"
+name = "Aide"
+bins = ["aide"]
+
+[agent]
+for = "aide"
+
+[[agent.group]]
+id = "session"
+features = [{ id = "locate" }, { id = "records" }]
+```
+
+```js main.js
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -562,6 +576,7 @@ serve(
 ## 调试
 
 ```sh
+kuai plugin call . session.open '{"at": {"session": "t1", "run": 1, "bind": 1, "serve": 1}, "group": "session", "ctx": {"os": "linux", "home": "/home/me"}, "pid": 1, "started": 0}' locate '{"at": {"session": "t1", "run": 1, "bind": 1, "serve": 1}}'
 kuai plugin dev .
 kuai session new -- pi                          # 开个终端起这家程序
 kuai plugin log pi-agent -f                     # 问了什么、回了什么

@@ -12,7 +12,7 @@
 [[hosts]]
 id = "tailscale"           # 小写字母、数字、-、_
 name = "Tailscale"
-every = 5                  # 几分钟列一次，不写是 10。只在有客户端连着时列
+every = 5                  # 几分钟列一次，不写是 10。没有客户端连着时不按时列
 
 [[hosts.field]]            # 要用户填的，写法见 settings.md
 id = "tag"
@@ -24,11 +24,41 @@ example = "tag:server"
 - 可带 `name_en`（界面是英文时用）、`os`（哪几种系统的主机上有，如 `["linux"]`；不写是都有）。
 - 默认用户名、默认密钥不用声明：每个来源 Kuai 都给这两格。
 
+## 代码
+
+```js main.js
+const { codes, fail, run, serve } = require("./kuai.js");
+
+serve({
+  async "hosts.list"({ values }, { signal }) {
+    const { stdout, stderr } = await run("tailscale", ["status", "--json"], { signal });
+    let status;
+    try {
+      status = JSON.parse(stdout);
+    } catch {
+      throw fail(stderr.trim() || "tailscale 的回答无法识别", { code: codes.UNEXPECTED });
+    }
+    if (status.BackendState !== "Running") throw fail("Tailscale 未登录", { code: codes.LOGIN, en: "Tailscale is not logged in" });
+
+    const peers = Object.values(status.Peer ?? {}).filter(({ Tags }) => !values.tag || Tags?.includes(values.tag));
+    return {
+      hosts: peers.map((peer) => ({
+        id: peer.ID,
+        name: peer.HostName,
+        address: peer.TailscaleIPs[0],
+        note: peer.OS,
+        state: peer.Online ? "on" : "off",
+      })),
+    };
+  },
+});
+```
+
 ## 消息
 
 ### `hosts.list`
 
-现在有哪些主机。到时候了、用户点了刷新、改了设置时发。
+现在有哪些主机。到时候了、用户点了刷新、启用了插件、改了设置时发。
 
 ```json
 {"jsonrpc": "2.0", "id": 2, "method": "hosts.list", "params": {
@@ -81,6 +111,7 @@ example = "tag:server"
 ## 调试
 
 ```sh
+kuai plugin call . hosts.list '{"hosts": "tailscale", "values": {}}'
 kuai plugin dev .
 kuai plugin hosts                                          # 现列一遍
 kuai plugin hosts tailscale-hosts/tailscale tag=tag:server # 填设置，再列一遍

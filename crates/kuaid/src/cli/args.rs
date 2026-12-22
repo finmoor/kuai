@@ -435,7 +435,7 @@ pub enum PluginCmd {
     Call {
         #[arg(value_name = trc("参数名", "目录"))]
         dir: String,
-        #[arg(required = true, value_name = tr("方法 [参数]"), help = tr("如 command.run '{\"command\": \"login\"}'；参数为 JSON，写 - 从标准输入读取。可写多组，依次发送"))]
+        #[arg(required_unless_present = "wait", value_name = tr("方法 [参数]"), help = tr("如 command.run '{\"command\": \"login\"}'；参数为 JSON，写 - 从标准输入读取。可写多组，依次发送"))]
         calls: Vec<String>,
         #[arg(long, value_name = trc("参数名", "名称=值"), help = tr("插件的设置，可重复使用；不写则用默认值"))]
         set: Vec<String>,

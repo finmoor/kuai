@@ -121,10 +121,15 @@ fn next_run(file: &TaskFile, task: &Task) -> String {
 
 /// 一次运行的状态，和任务页一致（能由运行记录定下的那几种）。
 fn outcome_text(run: &Run) -> String {
+    // 启动了、但有事要说的（提示词没发出去）跟在后面
+    let started = |state: &str| match run.reason.is_empty() {
+        true => state.to_string(),
+        false => format!("{state} · {}", task_text::reason(&run.reason)),
+    };
     match run.outcome {
-        Outcome::Started if run.detached => tr("已转为会话").into(),
-        Outcome::Started if run.ended.is_some() => tr("已完成").into(),
-        Outcome::Started => tr("运行中").into(),
+        Outcome::Started if run.detached => started(tr("已转为会话")),
+        Outcome::Started if run.ended.is_some() => started(tr("已完成")),
+        Outcome::Started => started(tr("运行中")),
         Outcome::Skipped => tf!("已跳过：{reason}", reason = task_text::reason(&run.reason)),
         Outcome::Failed => tf!("失败：{reason}", reason = task_text::reason(&run.reason)),
         Outcome::Waiting => match &run.wait {
@@ -384,18 +389,21 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 tr("编号"),
                 tr("任务"),
                 tr("开始时间"),
+                tr("触发原因"),
                 tr("结果"),
                 tr("会话"),
                 tr("用时"),
                 tr("最后一行"),
             ])
             .cap(1, 24)
-            .cap(6, 48);
+            .cap(3, 32)
+            .cap(7, 48);
             for run in runs {
                 table.row(vec![
                     run.id.clone(),
                     name(&run.task),
                     started_at(&file, run),
+                    run.cause.clone(),
                     outcome_text(run),
                     run.term.clone().unwrap_or_default(),
                     run.seconds.map(out::span).unwrap_or_default(),

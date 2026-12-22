@@ -51,6 +51,40 @@ features = [
 
 键的写法：`esc`、`enter`、`tab`、`up`、`backspace`、`ctrl+u`、`shift+tab`、`s`。
 
+## 代码
+
+动作都用默认做法的，写一个 `view` 就能发话、打断。认的是下面[例子](#view)里那样的画面：输入框上下各一道线，干活时上面那道里转着圈，最下面一行写着思考深度。
+
+```js main.js
+const { serve } = require("./kuai.js");
+
+serve({
+  "session.open": () => ({}),
+
+  view({ screen: { lines } }) {
+    const rows = lines.map(({ text }) => text);
+    const [top, bottom] = rows.flatMap((text, row) => (/^──.*──$/.test(text) ? [row] : [])).slice(-2);
+    // 认不出就说认不出，不要猜
+    if (bottom === undefined) return { screen: "unknown" };
+
+    const typed = rows.slice(top + 1, bottom).join("\n");
+    const effort = / • (\S+)$/.exec(rows.at(-1))?.[1];
+    return {
+      screen: "input",
+      busy: /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/.test(rows[top]) ? "yes" : "no",
+      can_send: true,
+      draft: typed ? { state: "text", text: typed } : { state: "empty" },
+      ask: { state: "none" },
+      // 输入框外面随便变，不影响往框里写字
+      noise: [[0, top], [bottom + 1, rows.length - 1]],
+      status: effort ? { effort } : {},
+    };
+  },
+});
+```
+
+在问人的画面（[`ask`](#提问)）一种一种加，照着 [`pi/view.js`](../extra/pi/view.js) 写。
+
 ## 消息
 
 请求都带 `at`，见 [session.md](session.md#消息)。`session.open` 也来一次，`group` 是 `screen`。
@@ -289,6 +323,7 @@ kuaid 每写一步都等屏幕上出现结果，最多 3 秒，等不到就停�
 把各种画面开出来，一样录一份：空的输入框、有字、贴了很多行、在干活、各种提问、菜单、面板。
 
 ```sh
+kuai plugin call . view - < screen.json                         # 不装：view 的参数存成文件，问一次
 kuai plugin dev .
 kuai plugin record t12 . ask-command --about "要人确认：运行命令"   # 存成 samples/<版本>/ask-command.json
 kuai plugin check .                                             # 拿每个样本问一次 view，和样本里记的比

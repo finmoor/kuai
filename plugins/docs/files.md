@@ -21,6 +21,65 @@ os = ["linux", "macos", "windows"]          # 哪几种系统的主机上有；�
 
 几种都对得上的照最长的后缀认（`a.tar.gz` 先看 `tar.gz`）；一样长的，用户指定的先（`kuai plugin use .zip <插件>`），再是另装的（后装的在前），最后是随 Kuai 提供的。只看文件名，内容对不对由插件认。
 
+## 代码
+
+只认 tar、tar.gz 里的普通文件和目录，整个读进内存。大的、长名字、链接怎么做见 `archive`：
+
+```js main.js
+const fs = require("node:fs/promises");
+const zlib = require("node:zlib");
+const { codes, fail, serve } = require("./kuai.js");
+
+/** 开着的：key → 路径 → 一项。文件的内容在 body 里 */
+const opened = new Map();
+
+/** tar 是一个个 512 字节的头，后面跟着内容，补齐到 512 的倍数。 */
+function read(bytes) {
+  const found = new Map([["/", { name: "", dir: true }]]);
+  for (let at = 0; bytes[at]; ) {
+    const field = (from, size) => bytes.toString("utf8", at + from, at + from + size).split("\0")[0].trim();
+    if (field(257, 5) !== "ustar") throw fail("不是 tar", { code: codes.BROKEN, en: "Not a tar file" });
+    const number = (from, size) => parseInt(field(from, size), 8) || 0;
+    const path = `/${field(0, 100).replace(/^\.?\/|\/$/g, "")}`;
+    const [size, body] = [number(124, 12), at + 512];
+    const kind = field(156, 1);
+    if (path !== "/" && /^[05]?$/.test(kind)) {
+      const name = path.slice(path.lastIndexOf("/") + 1);
+      found.set(path, { name, dir: kind === "5", size, mtime: number(136, 12) * 1000, mode: number(100, 8), body: bytes.subarray(body, body + size) });
+    }
+    at = body + Math.ceil(size / 512) * 512;
+  }
+  return found;
+}
+
+function find(key, path) {
+  const found = opened.get(key)?.get(path);
+  if (!found) throw fail("不存在", { code: codes.MISSING, en: "Not found" });
+  return found;
+}
+
+const entry = ({ body, ...rest }) => rest;
+
+serve({
+  async "files.open"({ key, source }) {
+    const bytes = await fs.readFile(source);
+    const packed = bytes[0] === 0x1f && bytes[1] === 0x8b;
+    opened.set(key, read(packed ? zlib.gunzipSync(bytes) : bytes));
+    return { root: "/", can: [] };
+  },
+  "files.list"({ key, path }) {
+    find(key, path);
+    const under = path === "/" ? "/" : `${path}/`;
+    const inside = [...opened.get(key)].filter(([one]) => one.startsWith(under) && one !== "/" && !one.slice(under.length).includes("/"));
+    return { entries: inside.map(([, one]) => entry(one)) };
+  },
+  "files.stat": ({ key, path }) => entry(find(key, path)),
+  "files.get": ({ key, path, to, limit }) => fs.writeFile(to, find(key, path).body.subarray(0, limit)),
+}, {
+  on: { "files.close": ({ key }) => opened.delete(key) },
+});
+```
+
 ## 消息
 
 路径都是文件里面的，`/` 开头、`/` 隔开。kuaid 查过：没有 `..`、控制字符。
@@ -207,6 +266,7 @@ os = ["linux", "macos", "windows"]          # 哪几种系统的主机上有；�
 ## 调试
 
 ```sh
+kuai plugin call . files.open '{"key": "a", "files": "archive", "source": "/home/me/app/dist.tar.gz"}' files.list '{"key": "a", "path": "/"}'
 kuai plugin dev .
 kuai fs list dist.tar.gz                  # 最外面一层
 kuai fs list dist.tar.gz/app --json

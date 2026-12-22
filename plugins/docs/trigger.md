@@ -20,9 +20,60 @@ label = "路径"
 label_en = "Path"
 required = true
 example = "deploy"
+
+[[setting]]                # 口令是几个任务合用的，写成插件的设置
+id = "token"
+label = "口令"
+label_en = "Token"
+kind = "secret"
+required = true
+
+[[setting]]
+id = "port"
+label = "端口"
+label_en = "Port"
+kind = "number"
+default = 8795
 ```
 
 字段的 `kind` 不能是 `secret`：每个任务填的随任务发给各端。口令、令牌写成插件的[设置](settings.md)。
+
+## 代码
+
+```js main.js
+const http = require("node:http");
+const { fail, fired, serve, settings } = require("./kuai.js");
+
+/** 盯着的：key → 路径 */
+const watched = new Map();
+
+const server = http.createServer((ask, reply) => {
+  const keys = [...watched.keys()].filter((key) => ask.url === `/${watched.get(key)}`);
+  const allowed = ask.headers.authorization === `Bearer ${settings.token}`;
+  if (allowed) for (const key of keys) fired(key, `${ask.method} ${ask.url}`);
+  reply.writeHead(!allowed ? 401 : keys.length ? 202 : 404).end();
+});
+
+/** 头一个任务来了才开端口。 */
+const listen = () =>
+  new Promise((resolve, reject) => {
+    if (server.listening) return resolve();
+    const failed = (err) => reject(fail(`无法使用端口 ${settings.port}：${err.code}`, { en: `Cannot use port ${settings.port}: ${err.code}` }));
+    server.once("error", failed).listen(settings.port, "127.0.0.1", () => resolve(server.off("error", failed)));
+  });
+
+serve({
+  async "trigger.watch"({ key, params }) {
+    if (!settings.token) throw fail("请先在插件的设置中填写口令", { en: "Set the token in the plugin's settings first" });
+    await listen();
+    watched.set(key, params.path);
+  },
+  "trigger.unwatch"({ key }) {
+    watched.delete(key);
+    if (watched.size === 0) server.close();
+  },
+});
+```
 
 ## 消息
 
@@ -106,11 +157,14 @@ SDK：`kuai.fired(key, "POST /deploy")`。
 ## 调试
 
 ```sh
-kuai task triggers                    # 有哪些触发器、各要填什么
+kuai plugin call . trigger.watch '{"key": "a", "trigger": "http", "params": {"path": "deploy"}}' --set token=k7Q2 --wait 60s   # 不装，盯一分钟
+curl -X POST -H "Authorization: Bearer k7Q2" http://127.0.0.1:8795/deploy    # 在另一个终端里
+
+kuai plugin dev .
+kuai task triggers                       # 有哪些触发器、各要填什么
 kuai plugin config http-trigger token    # 随后输入口令
-kuai task add --name 部署 --repo - --command echo --prompt 部署 --on http --with path=deploy --enabled yes
-kuai task show 部署                   # 没盯上的写着原因
-curl -X POST -H "Authorization: Bearer k7Q2" http://127.0.0.1:8795/deploy
-kuai task runs 部署                   # 起来了没有、原因
-kuai plugin log http-trigger -f
+kuai task add --name 部署 --repo - --command claude --prompt '拉取最新代码并部署' --on http --with path=deploy --enabled yes
+kuai task show 部署                      # 没盯上的写着原因
+kuai task runs 部署                      # 运行了没有、触发原因
+kuai plugin log http-trigger -f          # 开发模式的才看得到收发的消息
 ```

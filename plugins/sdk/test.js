@@ -241,7 +241,7 @@ test("问用户、报进度、存密钥：带着请求里的记号；取消了�
 
 test("开发文档：代码都读得进去，SDK 那一段运行得了，每个函数都写到了", async () => {
   const docs = path.join(__dirname, "..", "docs");
-  const code = (file) => [...fs.readFileSync(path.join(docs, file), "utf8").matchAll(/^```js\r?\n([\s\S]*?)^```/gm)].map((found) => found[1]);
+  const code = (file) => [...fs.readFileSync(path.join(docs, file), "utf8").matchAll(/^```js(?: main\.js)?\r?\n([\s\S]*?)^```/gm)].map((found) => found[1]);
   for (const block of fs.readdirSync(docs).flatMap(code)) new vm.Script(`(async () => {${block}\n})`);
 
   for (const [file, sdk] of [["protocol.md", SDK], ["session.md", JSONL]]) {
@@ -676,7 +676,7 @@ test("记录：从头一条条看、只看开头和末尾", async () => {
 });
 
 test("会话那篇的例子：认对话、读记录，盯着的文件变了会说", async () => {
-  const [example] = [...fs.readFileSync(path.join(__dirname, "..", "docs", "session.md"), "utf8").matchAll(/^```js\r?\n([\s\S]*?)^```/gm)].map((found) => found[1]);
+  const [example] = [...fs.readFileSync(path.join(__dirname, "..", "docs", "session.md"), "utf8").matchAll(/^```js main\.js\r?\n([\s\S]*?)^```/gm)].map((found) => found[1]);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kuai-sdk-"));
   const source = example.replace('"./kuai.js"', JSON.stringify(SDK)).replace('"./jsonl.js"', JSON.stringify(JSONL));
   const one = stand(["-e", source], { env: { HOME: home, USERPROFILE: home } });

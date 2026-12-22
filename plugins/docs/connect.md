@@ -52,6 +52,48 @@ kind = "secret"
 - 密码类的不要写 `required`：用户不想存的，连接时用 [`host.ask`](protocol.md#hostask) 问他。
 - 没装这个插件的主机上照样列着、能改分组和备注，连接时提示「需要插件「telnet」」。所以 `id` 和字段的编号定了就不要改。
 
+## 代码
+
+终端视图。收发原样转，没管 Telnet 的协商和密码，全的见 `telnet`。[文件](#文件视图)、[网页](#网页视图)两种在后面。
+
+```js main.js
+const net = require("node:net");
+const { fail, serve } = require("./kuai.js");
+
+/** 在用户的终端里运行的那个程序：这个文件自己，带着环境变量 TARGET 起的。 */
+function client({ host, port }) {
+  const socket = net.connect(port, host, () => {
+    process.stdout.write(`已连接 ${host}\r\n`);
+    process.stdin.setRawMode?.(true);
+    process.stdin.pipe(socket).pipe(process.stdout);
+  });
+  socket.on("error", (err) => {
+    console.error(err.message);
+    process.exit(1);
+  });
+  socket.on("close", () => process.exit(0));
+}
+
+/** 连一下就断开。 */
+const reach = ({ host, port = 23 }) =>
+  new Promise((resolve, reject) => {
+    const socket = net.connect(port, host, () => resolve(void socket.destroy()));
+    socket.on("error", (err) => reject(fail(`无法连接：${err.code}`, { en: `Cannot connect: ${err.code}` })));
+  });
+
+if (process.env.TARGET) {
+  client(JSON.parse(process.env.TARGET));
+} else {
+  serve({
+    "connect.test": ({ values }) => reach(values),
+    // 要去连的放在上面那个程序里，这里只回怎么起它
+    "connect.open": ({ values: { host, port = 23 } }) => ({
+      terminal: { argv: [process.execPath, __filename], env: { TARGET: JSON.stringify({ host, port }) } },
+    }),
+  });
+}
+```
+
 ## 消息
 
 ### `connect.test`
@@ -139,7 +181,19 @@ kind = "secret"
 
 最小的一个，把主机上的一个目录当远程的看：
 
-```js
+```toml
+[[connect]]
+id = "dir"
+name = "目录"
+views = ["files"]
+
+[[connect.field]]
+id = "dir"
+label = "目录"
+required = true
+```
+
+```js main.js
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { codes, fail, serve } = require("./kuai.js");
@@ -217,7 +271,20 @@ serve({
 
 最小的一个，把一个地址的响应当画面：
 
-```js
+```toml
+[[connect]]
+id = "site"
+name = "网页"
+views = ["web"]
+
+[[connect.field]]
+id = "url"
+label = "网址"
+required = true
+example = "http://10.0.0.8/"
+```
+
+```js main.js
 const { serve, webPage } = require("./kuai.js");
 
 const pages = new Map();
@@ -279,6 +346,7 @@ serve({
 ## 调试
 
 ```sh
+kuai plugin call . connect.test '{"connect": "telnet", "values": {"host": "10.0.0.5"}, "address": "10.0.0.5"}'
 kuai plugin dev .
 kuai plugin connects                                              # 有哪些、要填什么
 kuai ssh host add 交换机 --connect telnet/telnet --with host=10.0.0.5 --with port=2323
