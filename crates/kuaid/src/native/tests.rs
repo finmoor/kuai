@@ -293,6 +293,138 @@ fn 终端里的_claude_code_看成对话_认会话_读屏_读记录_换对话() 
     assert_eq!(client, expected);
 }
 
+/// 问命令、改文件的确认框，和问着的时候的一屏。`body`：两条虚线中间的。
+fn approving(title: &str, lines: &[&str], body: &[&str], question: &str) -> Vec<String> {
+    let mut screen = vec!["● 先跑一遍".to_string(), String::new(), RULE.into()];
+    screen.push(format!(" {title}"));
+    screen.push(String::new());
+    screen.extend(lines.iter().map(|line| format!("   {line}")));
+    screen.push(String::new());
+    if !body.is_empty() {
+        let dashed = "╌".repeat(60);
+        screen.push(dashed.clone());
+        screen.extend(body.iter().map(|line| format!(" {line}")));
+        screen.extend([dashed, String::new()]);
+    }
+    for line in [question, "❯ 1. Yes", "  2. No"] {
+        screen.push(format!(" {line}"));
+    }
+    screen.extend([String::new(), " Esc to cancel · Tab to amend".into()]);
+    screen
+}
+
+#[test]
+fn 在等人批准什么_照记录里的那一条_对不上的说不准() {
+    let mut stage = Stage::new("pending");
+    stage.register(FIRST);
+    stage.record(
+        FIRST,
+        json!({"type": "user", "uuid": "u1", "parentUuid": null,
+        "message": {"role": "user", "content": "跑一下测试"}}),
+    );
+    let calls = json!([
+        {"type": "tool_use", "id": "t1", "name": "Bash",
+            "input": {"command": "cargo test\n--workspace", "description": "Run tests"}},
+        {"type": "tool_use", "id": "t2", "name": "Edit",
+            "input": {"file_path": "/work/repo/src/main.rs", "old_string": "a", "new_string": "b"}}]);
+    stage.record(
+        FIRST,
+        json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1",
+        "message": {"role": "assistant", "model": "claude-opus-5-5", "content": calls}}),
+    );
+    let ask = |stage: &Stage, title: &str, lines: &[&str], body: &[&str]| {
+        let screen = approving(title, lines, body, "Do you want to proceed?");
+        stage.draw(&screen.iter().map(String::as_str).collect::<Vec<_>>());
+        stage.step();
+        stage.talk.pending().unwrap()
+    };
+    let line = |line: &str| Wanted::Command {
+        line: line.into(),
+        cwd: String::new(),
+    };
+
+    // 屏幕上折了行、带着说明的，照记录里的原文
+    stage.talk.guard(true);
+    let one = ask(
+        &stage,
+        "Bash command",
+        &["cargo test", "--workspace", "Run tests"],
+        &[],
+    );
+    assert_eq!(one.what, line("cargo test\n--workspace"));
+    // 自动回答还没说答不答得了：列表里还在干活
+    let brief = stage.talk.brief().unwrap();
+    assert!(brief.ask.is_none());
+    assert_eq!(brief.status, Status::Running);
+    stage.talk.show("q9");
+    assert!(stage.talk.brief().unwrap().ask.is_none());
+    stage.talk.show(&one.ask.id);
+    let brief = stage.talk.brief().unwrap();
+    assert!(brief.ask.is_some());
+    assert_eq!(brief.status, Status::Waiting);
+    stage.talk.guard(false);
+
+    // 记录里还没有的那一条，照屏幕上的；和说明混在一起的、省略了的说不准
+    let one = ask(&stage, "Bash command", &["Run benches"], &["cargo bench"]);
+    assert_eq!(one.what, line("cargo bench"));
+    assert!(stage.talk.brief().unwrap().ask.is_some());
+    let one = ask(&stage, "Bash command", &["cargo clippy", "Lint"], &[]);
+    assert_eq!(one.what, Wanted::Unclear);
+    let one = ask(&stage, "Bash command", &["Build"], &["cargo build", "…"]);
+    assert_eq!(one.what, Wanted::Unclear);
+
+    // 改文件只认记录里的
+    let one = ask(&stage, "Edit file", &["src/main.rs"], &["1 -a", "1 +b"]);
+    let Wanted::Edit(files) = one.what else {
+        panic!("{:?}", one.what);
+    };
+    assert_eq!(files[0].path, "/work/repo/src/main.rs");
+    let one = ask(&stage, "Edit file", &["src/other.rs"], &["1 -a"]);
+    assert_eq!(one.what, Wanted::Unclear);
+    // 别的工具不知道要做什么
+    let one = ask(&stage, "Tool use", &["mcp - deploy()"], &[]);
+    assert_eq!(one.what, Wanted::Unclear);
+}
+
+#[test]
+fn 停在用量上限上_接着说了就不算() {
+    let mut stage = Stage::new("limited");
+    assert_eq!(stage.talk.limited(), None);
+    stage.register(FIRST);
+    let idle = [RULE, "❯ ", RULE, "  ⏵⏵ auto mode on (shift+tab to cycle)"];
+    let say = |stage: &mut Stage, id: &str, after: Option<&str>| {
+        stage.record(
+            FIRST,
+            json!({"type": "user", "uuid": id, "parentUuid": after,
+            "message": {"role": "user", "content": "继续"}}),
+        );
+    };
+    say(&mut stage, "u1", None);
+    stage.draw(&idle);
+    stage.step();
+    assert_eq!(stage.talk.limited(), Some(None));
+    let full = |stage: &mut Stage, id: &str, after: &str| {
+        stage.record(
+            FIRST,
+            json!({"type": "assistant", "uuid": id, "parentUuid": after,
+            "isApiErrorMessage": true, "message": {"role": "assistant", "model": "<synthetic>",
+            "content": [{"type": "text", "text": "You've hit your session limit · resets 5pm"}]}}),
+        );
+    };
+    full(&mut stage, "e1", "u1");
+    stage.step();
+    let first = stage.talk.limited().unwrap().unwrap();
+    assert_eq!(first.resets, None);
+
+    say(&mut stage, "u2", Some("e1"));
+    stage.step();
+    assert_eq!(stage.talk.limited(), Some(None));
+    // 又撞上一次：是另一条
+    full(&mut stage, "e2", "u2");
+    stage.step();
+    assert_ne!(stage.talk.limited().unwrap().unwrap().item, first.item);
+}
+
 #[test]
 fn 界面认不出一阵才说_认出来就撤_发不出去怪提供方_列表里带着由谁提供() {
     let stage = Stage::new("unseen");

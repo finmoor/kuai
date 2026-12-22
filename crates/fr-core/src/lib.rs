@@ -67,6 +67,7 @@ pub mod refs;
 pub mod replica;
 pub mod repo;
 pub mod repo_tabs;
+pub mod rules;
 pub mod schedule;
 pub mod secrets;
 pub mod session_name;

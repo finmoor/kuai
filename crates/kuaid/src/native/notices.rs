@@ -170,7 +170,7 @@ impl Drop for Sending {
 
 /// 按终端找它是哪个定时任务的哪次运行；`true`：答完了不用在这里报，后面还有步骤，做完由定时任务报
 /// （[`Notices::task_ended`]）。
-pub type TaskOf = Box<dyn Fn(&str) -> Option<(TaskRef, bool)> + Send + Sync>;
+pub type TaskOf = Box<dyn Fn(&str) -> Option<(TaskRef, crate::tasks::Quiet)> + Send + Sync>;
 
 /// 一个会话给人看的几样（要发的时候才问）。
 #[derive(Default)]
@@ -575,7 +575,7 @@ impl Notices {
             let task = tasks.as_ref().and_then(|tasks| tasks(term));
             drop(tasks);
             let kind = match (kind, &task) {
-                (Kind::Done, Some((_, true))) => continue,
+                (Kind::Done, Some((_, quiet))) if quiet.done || failed && quiet.failed => continue,
                 (Kind::Done, Some(_)) => Kind::TaskDone,
                 (kind, _) => kind,
             };
@@ -685,6 +685,22 @@ impl Notices {
             (title, reason.to_string())
         };
         self.emit(plugins, Kind::TaskFailed.id(), None, Some(task), &words);
+    }
+
+    /// 定时任务的一次运行还在等人回答，快到时限了。
+    pub fn task_asks(&self, plugins: &Plugins, task: TaskRef, text: &str) {
+        if !self.wants(plugins, Kind::Ask.id()) {
+            return;
+        }
+        let name = task.name.clone();
+        let words = || {
+            let title = tf!("定时任务「{name}」", name = name.as_str());
+            (
+                format!("{title}{}{}", tr("："), tr("仍在等待确认")),
+                text.to_string(),
+            )
+        };
+        self.emit(plugins, Kind::Ask.id(), None, Some(task), &words);
     }
 
     /// 定时任务的一次运行（含运行后的步骤）做完了、没做成。

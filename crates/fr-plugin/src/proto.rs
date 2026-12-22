@@ -1875,6 +1875,9 @@ pub struct AskView {
     /// 问的是记录里的哪一条（它的 `id`）：各端照那一条写命令、画改动
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub item: String,
+    /// 要批准的是什么：`command`（`body` 是命令）、`edit`、`web`。定时任务的自动回答照它认，没写的等人
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<AskChoice>,
     /// 没有 `key` 的选项怎么选

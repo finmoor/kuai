@@ -120,6 +120,7 @@ kuai task show <任务>
 kuai task runs [<任务>] -n 10 --json    # 运行记录
 kuai task screen <运行>                 # 运行结束时的终端画面
 kuai task step <运行> 2                 # 第 2 步的输出；省略序号时列出各步
+kuai task answers <运行>                # 自动回答了什么，依据哪条规则
 kuai task kinds --json                  # 可用的任务种类、步骤，和各自要填的项
 kuai task run <任务> --wait             # 立即运行，等会话结束后输出最后一行
 kuai task enable|disable <任务>…
@@ -131,6 +132,7 @@ kuai task delete <任务>… --yes          # 连同运行记录
 - `--schedule`：`manual`、`hourly`、`daily 09:00`、`weekdays 09:00`、`weekly 1,3,5 09:00`、`once 2026-12-24 09:00`，或 cron 表达式。
 - `--before <步骤>`、`--after <步骤>`：运行前后的步骤，可重复，按先后执行。`'command npm ci'`、`'check git diff --quiet'`、`'worktree remote'`（仅运行前），或 `'插件名/编号 名称=值'`。会替换原有步骤；以 `+` 开头时加在原有步骤之后，`-` 清空。运行后的步骤只在运行成功后执行。
 - `--job 'command <命令>'`、`--job '插件名/编号 名称=值'`：不运行 AI 程序，直接运行命令或插件的任务，退出码 0 为成功。
+- 无人回答时（均默认不设，未写明的一律等待用户）：`--answer-within 2h`（等待回答最多多久，超过后结束本次运行）；`--on-quota wait|stop`（额度用完时等待重置后继续，或结束本次运行）；`--retry 2 --retry-every 10m`（没成时重试）；`--answer '<类别> <匹配内容> = <回答>'`：自动回答，可重复，自上而下匹配，`*` 匹配任意文字，如 `'command npm test* = allow'`、`'edit .env* = deny'`、`'web docs.example.com = allow'`、`'question 是否提交 = 不提交'`（`first` 选择第一项）。`&&` 等连接的命令每一段都有规则允许时才允许。同样 `+` 追加、`-` 清空。只按用户明确同意的范围添加允许规则。
 - 其他选项：`--model`、`--effort`；`--confirm default|read-only|accept-edits|auto|skip-all`（程序需要确认时）；`--check <命令>`（运行前检查：退出码不为 0 时跳过这次，不开程序）；`--worktree no|head|remote`（每次运行新建工作树）；`--trust yes|no`（替程序信任运行目录）；`--keep N`（保留最近 N 次运行的会话，0 全部保留；交互的 AI 程序不用此项，回答完闲置 10 分钟后结束）；`--missed catch-up|skip`；`--overlap skip|run`；`--notify-done yes|no`（跑完时也通知；等待确认、启动失败总会通知）；`--enabled yes|no`；`--command`（自定义运行命令）；`--from <JSON 文件>`。部分选项写 `-` 表示清空或用默认，见 `kuai help task add`。
 
 ## 仓库、工作区、预设

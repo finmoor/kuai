@@ -129,6 +129,29 @@ pub(crate) fn limits(login: &Login) -> Vec<fr_core::agent::Limit> {
         .collect()
 }
 
+/// 去读一次这个登录的额度：用满的几项都重置是什么时候（见 [`latest`]）；读不到的是 None。
+pub(crate) fn resets(native: &Native, login: &Login, command: &str) -> Option<u64> {
+    refresh(native, login, command, true);
+    let cache = lock(cache());
+    let entry = cache.get(login).filter(|entry| entry.error.is_empty())?;
+    let (_, read) = entry.read.as_ref()?;
+    latest(&read.windows)
+}
+
+/// 先看管全部模型的几项，再看只管一个模型的；没有一项满的（数还没更新）照用得最多的那一项。
+fn latest(windows: &[fr_core::quota::Window]) -> Option<u64> {
+    let full = |scoped: bool| {
+        (windows.iter())
+            .filter(|window| window.used >= 100 && window.scope.is_empty() != scoped)
+            .filter_map(|window| window.resets)
+            .max()
+    };
+    full(false).or_else(|| full(true)).or_else(|| {
+        let most = windows.iter().max_by_key(|window| window.used)?;
+        most.resets
+    })
+}
+
 #[derive(Debug, Default)]
 struct Entry {
     /// 读到的和什么时候读到的（秒）

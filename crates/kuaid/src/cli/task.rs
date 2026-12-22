@@ -1,5 +1,6 @@
 //! 定时任务：`task`。改动经 `task.apply` 交给常驻进程，和桌面端的任务页是同一份。
 
+mod rules;
 mod steps;
 
 use std::time::Duration;
@@ -154,9 +155,13 @@ fn follow_run(
             _ if failed => bail!("{}", steps::outcome(&run)),
             // 步骤都做完了才算完
             _ if run.unfinished() => {}
-            Outcome::Started if run.ended.is_some() || !run.steps.is_empty() => {
+            Outcome::Started
+                if run.ended.is_some() || run.end.is_some() || !run.steps.is_empty() =>
+            {
                 return Ok((run, false));
             }
+            // 等额度重置、等人回答（有时限的），都还没完
+            _ if run.limit.is_some() || run.deadline.is_some() => calm = 0,
             // 命令还没输完的不看
             Outcome::Started if !run.pending => {
                 calm = match finished(client, &run, stays)? {
@@ -277,6 +282,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
         }
         TaskCmd::Kinds => steps::print_kinds(ctx, &mut client),
         TaskCmd::Step { run, step } => steps::print_step(ctx, &mut client, &file, &run, step),
+        TaskCmd::Answers { run } => rules::print_answers(ctx, &file, &run),
         TaskCmd::Show { task } => {
             let task = find(&file, &task)?;
             if ctx.json {
@@ -296,6 +302,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 Some(WorktreeBase::Head) => tr("从当前检出的提交新建工作树"),
                 Some(WorktreeBase::Remote) => tr("获取后从远程默认分支新建工作树"),
             };
+            let [wait, quota, retry, answers] = rules::rows(&task.rules);
             out::fields(&[
                 (tr("编号"), task.id.clone()),
                 (tr("名称"), task.name.clone()),
@@ -360,6 +367,10 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                     tr("上次运行尚未结束时"),
                     task_text::overlap(task.overlap).into(),
                 ),
+                wait,
+                quota,
+                retry,
+                answers,
                 (tr("提示词"), task.prompt.clone()),
             ])
         }
@@ -406,13 +417,24 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 heads.push(tr("步骤"));
             }
             let mut table = Table::new(&heads).cap(1, 24).cap(3, 32).cap(7, 48);
+            let at = |seconds: u64| match &file.clock {
+                Some(clock) => out::wall(clock.wall_at(seconds)),
+                None => out::local(seconds),
+            };
             for run in runs {
+                let mut state = rules::waiting(run, at).unwrap_or_else(|| steps::outcome(run));
+                if let Some(due) = run.retry {
+                    state += &format!(" · {}", tf!("{time} 重试", time = at(due)));
+                }
                 let mut row = vec![
                     run.id.clone(),
                     name(&run.task),
                     started_at(&file, run),
-                    run.cause.clone(),
-                    steps::outcome(run),
+                    match run.attempt {
+                        0 => run.cause.clone(),
+                        n => tf!("第 {n} 次重试", n),
+                    },
+                    state,
                     run.term.clone().unwrap_or_default(),
                     run.seconds.map(out::span).unwrap_or_default(),
                     run.last.clone(),
@@ -631,6 +653,7 @@ fn blank() -> Task {
         job: None,
         before: Vec::new(),
         after: Vec::new(),
+        rules: Default::default(),
     }
 }
 
@@ -815,6 +838,9 @@ fn edit(
             OverlapArg::Skip => Overlap::Skip,
             OverlapArg::Run => Overlap::Run,
         };
+    }
+    if rules::edit(&mut task.rules, fields)? {
+        client.require(fr_core::protocol::CAP_STEPS)?;
     }
     task.notify_done = toggle(fields.notify_done, task.notify_done);
     // 触发器：`-` 是不用；只写 `--with` 是改现在这个的参数

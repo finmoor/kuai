@@ -513,6 +513,7 @@ fn run_view(
             // 触发器叫起来的：写它说的原因
             tasks::Trigger::Event if !run.cause.is_empty() => run.cause.clone(),
             tasks::Trigger::Event => tr("事件触发").to_string(),
+            tasks::Trigger::Retry => tf!("第 {n} 次重试", n = run.attempt),
             tasks::Trigger::Scheduled => String::new(),
         },
         took_cell: match (&run.wait, run.seconds) {

@@ -251,3 +251,28 @@ fn 几队一起问_一队里同时最多问两个_都问到() {
     let count = |one: &AtomicUsize| one.load(Ordering::SeqCst);
     assert_eq!((count(&most), count(&done), count(&both)), (2, 8, 1));
 }
+
+#[test]
+fn 额度用完时等到哪一刻() {
+    let window = |scope: &str, used: u8, resets: Option<u64>| Window {
+        span: "5h".into(),
+        scope: scope.into(),
+        used,
+        resets,
+        ..Window::default()
+    };
+    let (all, one) = (window("", 100, Some(10)), window("opus", 100, Some(30)));
+    assert_eq!(
+        latest(&[all.clone(), window("", 40, Some(20)), one.clone()]),
+        Some(10)
+    );
+    assert_eq!(latest(&[all.clone(), window("", 100, Some(20))]), Some(20));
+    assert_eq!(latest(&[window("", 40, Some(20)), one]), Some(30));
+    // 数还没更新
+    assert_eq!(
+        latest(&[window("", 97, Some(10)), window("", 40, Some(20))]),
+        Some(10)
+    );
+    assert_eq!(latest(&[window("", 100, None)]), None);
+    assert_eq!(latest(&[]), None);
+}

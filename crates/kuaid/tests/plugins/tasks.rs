@@ -16,19 +16,19 @@ else setInterval(() => fs.existsSync(at(`${name}.go`)) && end(), 50);
 "#;
 
 /// 一个仓库，有一次提交；`step.js` 在主目录。
-struct Work {
-    home: Home,
+pub(super) struct Work {
+    pub home: Home,
     code: String,
 }
 
 impl Work {
-    fn new() -> Option<Work> {
+    pub fn new() -> Option<Work> {
         let mut home = Home::new()?;
         home.env.push(("FR_KUAID_TASK_TICK".into(), "300".into()));
         Some(Work::at(home))
     }
 
-    fn at(home: Home) -> Work {
+    pub fn at(home: Home) -> Work {
         home.write("step.js", STEP);
         home.write("code/a.txt", "a\n");
         let code = home.dir.join("code");
@@ -45,19 +45,19 @@ impl Work {
     }
 
     /// 加一个在仓库里运行的任务。
-    fn add(&self, name: &str, more: &[&str]) {
+    pub fn add(&self, name: &str, more: &[&str]) {
         let args = ["task", "add", "--name", name, "--repo", &self.code];
         self.home.kuai(&[&args[..], more].concat());
     }
 
-    fn run(&self, id: &str) -> Value {
+    pub fn run(&self, id: &str) -> Value {
         let runs = self.home.json(&["task", "runs"]);
         let run = (runs["items"].as_array().unwrap().iter()).find(|run| run["id"] == id);
         run.unwrap_or_else(|| panic!("没有 {id}：{runs}")).clone()
     }
 
     /// 立即运行，不等。
-    fn start(&self, name: &str) -> String {
+    pub fn start(&self, name: &str) -> String {
         self.home.kuai(&["task", "run", name, "-q"])
     }
 
