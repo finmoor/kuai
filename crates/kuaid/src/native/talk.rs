@@ -62,6 +62,11 @@ fn now_ms() -> u64 {
         .map_or(0, |since| since.as_millis() as u64)
 }
 
+/// 程序启动好了的界面。
+fn landed(view: &View) -> bool {
+    !matches!(view.screen, ScreenKind::Unknown | ScreenKind::Starting)
+}
+
 /// 屏幕上的提问读全了、能在对话里答。
 fn readable(view: &View) -> bool {
     view.screen == ScreenKind::Ask
@@ -270,8 +275,13 @@ struct Core {
     view_rev: u64,
     /// 这个判断是什么时候问来的
     view_at: Option<Instant>,
-    /// 认出过这家程序的界面（没认出过的算启动中）
+    /// 认出过这家程序的界面
     recognized: bool,
+    /// 程序启动好了，对话也认过、记录也读过一遍了（见 [`Talk::step`]）。这之前都报正在启动：先报闲着，
+    /// 各端会闪一下空的对话
+    up: bool,
+    /// 到这时还认不出界面的，不再当成正在启动。程序早就在跑的（常驻进程重启过）已经过了
+    patience: Instant,
     /// 从什么时候起认不出界面（或插件一直报错）；认得出是 None
     unseen: Option<Instant>,
     busy_at: Option<Instant>,
@@ -437,6 +447,8 @@ impl Talk {
         };
         let command =
             (session.start()).map_or_else(|| program.bin().to_string(), |start| start.command);
+        let running =
+            crate::term::process_started(pid).map_or(0, |started| now_ms().saturating_sub(started));
         Arc::new(Talk {
             term: session.id.clone(),
             session: Arc::downgrade(session),
@@ -477,6 +489,9 @@ impl Talk {
                 view_rev: 0,
                 view_at: None,
                 recognized: false,
+                up: false,
+                patience: Instant::now()
+                    + UNSEEN_START.saturating_sub(Duration::from_millis(running)),
                 unseen: None,
                 busy_at: None,
                 working_since: None,
@@ -612,6 +627,10 @@ impl Talk {
         let hook = session.hook_state();
         {
             let mut core = self.core();
+            // 没人认画面的、一直认不出的，认出对话就算
+            core.up |= core.view.as_ref().is_some_and(landed)
+                || core.conversation.is_some()
+                    && (by_screen.is_none() || Instant::now() >= core.patience);
             if core.hook.map(|(state, _)| state) != hook {
                 core.hook = hook.map(|state| (state, Instant::now()));
             }
@@ -1104,6 +1123,13 @@ impl Talk {
         if view.rebind {
             core.locate_now = true;
         }
+        // 头一次停下来：程序写好记录才画界面，前面认的、读的可能是写了一半的，马上再来一遍。对话还没认出来的
+        // （先问信任目录），换了界面也马上认
+        let moved = core.view.as_ref().map(|view| view.screen) != Some(view.screen);
+        if landed(&view) && (!core.up || moved && core.conversation.is_none()) {
+            core.locate_now = true;
+            core.records_at = None;
+        }
         match view.screen {
             ScreenKind::Unknown => drop(core.unseen.get_or_insert_with(Instant::now)),
             _ => {
@@ -1314,16 +1340,13 @@ impl Talk {
             Status::Waiting
         } else if working {
             Status::Running
-        } else if view
-            .as_ref()
-            .is_some_and(|view| view.screen == ScreenKind::Starting)
+        } else if !core.up
+            || (view.as_ref()).is_some_and(|view| view.screen == ScreenKind::Starting)
         {
-            // 界面出来了、程序还没准备好（写着正在启动）
+            // 后一种：界面出来了、程序还没准备好（写着正在启动）
             Status::Starting
-        } else if core.recognized || core.conversation.is_some() {
-            Status::Idle
         } else {
-            Status::Starting
+            Status::Idle
         };
         core.stage = status;
         // 第一句话还没交：程序停在输入框上也还是在启动，不是做完了一轮（各端会当成有新回复来提醒）。
@@ -1537,10 +1560,10 @@ impl Talk {
         Some(brief)
     }
 
-    /// 认出了是哪个对话，记录也读过一遍：整份推出去不是空的。
+    /// 认出了是哪个对话，记录也读过一遍，状态也定下来了：整份推出去不是空的。
     pub fn settled(&self) -> bool {
         let core = self.core();
-        core.bound == LocateState::Bound && core.r#gen.is_some()
+        core.bound == LocateState::Bound && core.r#gen.is_some() && core.stage != Status::Starting
     }
 
     /// 程序现在的状态，不管第一句话交了没有（[`Core::stage`]）；列表里还没有的（见 [`Self::brief`]）没有。
@@ -1633,6 +1656,7 @@ impl Talk {
     pub fn age_unseen(&self) {
         let mut core = self.core();
         core.unseen = core.unseen.and_then(|at| at.checked_sub(UNSEEN_START));
+        core.patience = Instant::now();
     }
 
     #[cfg(test)]

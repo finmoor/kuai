@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use fr_ui::app_state::AppState;
+use fr_ui::app_state::{AppState, ConnStatus};
 use fr_ui::machines::LOCAL;
 use fr_ui::settings::Settings;
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt};
@@ -189,11 +189,18 @@ impl Ui {
     /// 等本机的 kuaid 连上。
     pub async fn local_ready(&self, app: &Entity<AppState>, cx: &mut TestAppContext) {
         let app = app.clone();
+        let mut said = None;
         wait(cx, "本机的 kuaid 连上", move |cx| {
-            matches!(
-                app.read(cx).status(LOCAL),
-                fr_ui::app_state::ConnStatus::Ready(_)
-            )
+            match app.read(cx).status(LOCAL) {
+                ConnStatus::Ready(_) => return true,
+                // 没过时和测试的输出一起打出来
+                ConnStatus::Failed(why) if said.as_ref() != Some(&why) => {
+                    eprintln!("本机的 kuaid 没连上：{why}");
+                    said = Some(why);
+                }
+                _ => {}
+            }
+            false
         })
         .await;
     }

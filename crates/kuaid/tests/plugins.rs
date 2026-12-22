@@ -6,9 +6,10 @@
 #![cfg(any(windows, target_os = "linux"))]
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -236,13 +237,17 @@ fn link(from: &Path, to: &Path) {
     }
 }
 
-/// 一个没人用的端口，已经占着。各条测试用的不一样。
+/// 一个没人用的端口，已经占着。各条测试用的不一样；同号的 UDP 端口占到进程结束，放开了交给插件听的，同时跑的
+/// 别的测试进程也不会挑走。
 fn listener() -> TcpListener {
     static NEXT: AtomicU16 = AtomicU16::new(47110);
+    static HELD: Mutex<Vec<UdpSocket>> = Mutex::new(Vec::new());
     loop {
         let port = NEXT.fetch_add(1, Ordering::Relaxed);
         assert!(port < 47130, "47110～47129 都占着");
-        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
+        let at = ("127.0.0.1", port);
+        if let (Ok(held), Ok(listener)) = (UdpSocket::bind(at), TcpListener::bind(at)) {
+            HELD.lock().unwrap().push(held);
             return listener;
         }
     }

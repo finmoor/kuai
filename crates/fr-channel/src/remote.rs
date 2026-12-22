@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::boot::{MISSING_MARKER, START_MARKER};
 use fr_core::events::{Event, Items, StateFeed, Subscribe, Topic};
+use fr_core::exe::launch;
 use fr_core::moment::Moment;
 use fr_core::operation::Operation;
 use fr_core::protocol::{
@@ -227,7 +228,7 @@ fn spawn_pipes(mut cmd: Command) -> Result<Pipes> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     no_window(&mut cmd);
-    let mut child = cmd.spawn().map_err(|err| {
+    let mut child = launch(&mut cmd).map_err(|err| {
         let program = std::path::Path::new(cmd.get_program());
         anyhow::Error::new(err).context(tf!(
             "无法启动 {to_string_lossy}",
@@ -2455,7 +2456,7 @@ fn install_local(binaries: &Binaries) -> Result<(PathBuf, bool)> {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         no_window(&mut clean);
-        let _ = clean.status();
+        let _ = launch(&mut clean).and_then(|mut clean| clean.wait());
     }
     Ok((exe, installed))
 }
@@ -3453,6 +3454,32 @@ mod tests {
             typed: TypedSecret::default(),
             inner,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn 刚放好的程序_别的线程正在起子进程时也起得来() {
+        let dir = std::env::temp_dir().join(format!("fr-launch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while !stop.load(Ordering::Relaxed) {
+                        Command::new("true").status().unwrap();
+                    }
+                });
+            }
+            let failed = (0..500).find_map(|round| {
+                let dir = dir.join(round.to_string());
+                crate::binaries::place(Path::new("/bin/true"), &dir, "true").unwrap();
+                let run = launch(&mut Command::new(dir.join("true")));
+                run.and_then(|mut run| run.wait()).err()
+            });
+            stop.store(true, Ordering::Relaxed);
+            assert!(failed.is_none(), "{failed:?}");
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// 手机那条路（调用方给连接底下那一段）：启动脚本走固定入口；标记前登录时打印的东西跳过，之后照常
