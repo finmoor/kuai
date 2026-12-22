@@ -434,6 +434,15 @@ pub struct TriggerFired {
     pub summary: String,
 }
 
+/// 通知 `trigger.state`（插件发给 kuaid）：盯着的这一个出了问题（远程连不上、目录没了），任务里写着
+/// 原因，插件自己接着试；`error` 空着是又好了。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TriggerState {
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<crate::rpc::RpcError>,
+}
+
 /// 请求是谁发起的。kuaid 发的时候填（发请求的地方写默认值就行）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct By {

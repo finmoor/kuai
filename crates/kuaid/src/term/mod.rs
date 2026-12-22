@@ -2217,6 +2217,20 @@ impl Registry {
     /// 升级没成：又可以开终端了。
     pub fn release_opens(&self) {
         self.0.opening.locked().held = false;
+        self.0.opened.notify_all();
+    }
+
+    /// 现在不许开终端：正要换成新程序。
+    pub fn opens_held(&self) -> bool {
+        self.0.opening.locked().held
+    }
+
+    /// 不许开的时候等到又许开。换成了新程序的等不到，跟着进程一起没了。
+    pub fn wait_opens(&self) {
+        let mut opening = self.0.opening.locked();
+        while opening.held {
+            opening = self.0.opened.wait_locked(opening);
+        }
     }
 
     /// 升级换程序前：把每个会话拍下来。调用前要先让伪终端那一层停止读输出。

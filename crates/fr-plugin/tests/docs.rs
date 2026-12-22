@@ -129,6 +129,7 @@ const FROM_PLUGIN: &[(&str, Check, Option<Check>)] = &[
     ("host.log", read::<HostLog>, None),
     ("records.dirty", read::<RecordsDirty>, None),
     ("trigger.fired", read::<TriggerFired>, None),
+    ("trigger.state", read::<TriggerState>, None),
 ];
 
 /// 没有类型的（心跳）。

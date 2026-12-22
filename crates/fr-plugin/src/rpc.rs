@@ -145,6 +145,8 @@ type Waiting = mpsc::Sender<Result<Value, RpcError>>;
 pub struct Peer {
     /// 要写出去的行，由写的那个线程照先后写；断开以后是 None
     out: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+    /// 写的那个线程（见 [`Self::finish`]）
+    writer: Mutex<Option<std::thread::JoinHandle<()>>>,
     waiting: Mutex<HashMap<u64, Waiting>>,
     next: AtomicU64,
     closed: AtomicBool,
@@ -156,6 +158,7 @@ impl Peer {
         let (send, lines) = mpsc::channel::<Vec<u8>>();
         let peer = Arc::new(Peer {
             out: Mutex::new(Some(send)),
+            writer: Mutex::default(),
             waiting: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
             closed: AtomicBool::new(false),
@@ -173,8 +176,9 @@ impl Peer {
                     }
                 }
             });
-        if spawned.is_err() {
-            peer.close();
+        match spawned {
+            Ok(writer) => *peer.writer.lock().unwrap_or_else(|e| e.into_inner()) = Some(writer),
+            Err(_) => peer.close(),
         }
         peer
     }
@@ -252,7 +256,13 @@ impl Peer {
 
     /// 一行行读，读到头为止。回答交给等着的 [`Peer::call`]；对方的请求和通知交给 `on`（它不能
     /// 久占：做得久的自己另开线程）。读到头以后等着的都按断开回。
-    pub fn read(&self, input: impl BufRead, mut on: impl FnMut(Incoming)) {
+    pub fn read(&self, input: impl BufRead, on: impl FnMut(Incoming)) {
+        self.each(input, on);
+        self.close();
+    }
+
+    /// 同 [`Self::read`]，读到头不断开：还有话要说的自己断（[`Self::finish`]）。
+    pub fn each(&self, input: impl BufRead, mut on: impl FnMut(Incoming)) {
         lines(input, |line| {
             let Ok(Value::Object(mut map)) = serde_json::from_slice(line) else {
                 return;
@@ -284,7 +294,15 @@ impl Peer {
                 (None, None) => {}
             }
         });
+    }
+
+    /// 断开，等交出去的都写完：写的人马上要退出时用。
+    pub fn finish(&self) {
         self.close();
+        let writer = (self.writer.lock().unwrap_or_else(|e| e.into_inner())).take();
+        if let Some(writer) = writer {
+            let _ = writer.join();
+        }
     }
 
     /// 断开：等着回答的都按断开回，之后的请求马上失败；交出去的写完就关掉写的那一头（对方读到头）。

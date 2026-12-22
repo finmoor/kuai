@@ -200,6 +200,7 @@ SDK 里是处理函数的第二个参数里的 `signal`（`AbortSignal`），直
 | `host.notice` | 报一件事，见 [notice.md](notice.md) |
 | `records.dirty`（通知） | 对话的记录变了，见 [session.md](session.md) |
 | `trigger.fired`（通知） | 触发器该运行了，见 [trigger.md](trigger.md) |
+| `trigger.state`（通知） | 触发器盯不了了、又好了，见 [trigger.md](trigger.md) |
 
 ## SDK
 

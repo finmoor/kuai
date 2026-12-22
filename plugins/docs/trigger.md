@@ -41,12 +41,12 @@ example = "deploy"
 
 - `key` 是哪一个任务，原样记着；`params` 是它填的，没填的给默认值。
 - 回了 `{}` 就是盯上了。
-- 不用存盘：插件重起后 kuaid 把在用的重发一遍。
+- 盯哪些不用存盘：插件重起后 kuaid 把在用的重发一遍。要拿上次的比的（远程的提交号、文章列表），看到哪了自己写进[数据目录](protocol.md#起进程)，重起后接着比，停着那一阵的不会漏。
 - 有任务挂着时，插件不会因为闲着被结束，不用写 `resident`；一个都没有时不会起它，端口、连接等到第一个 `trigger.watch` 再开。
 
 ### `trigger.unwatch`
 
-不盯了：任务删了、暂停了、换了触发器。改了参数的先 `trigger.unwatch` 再 `trigger.watch`。
+不盯了：任务删了、暂停了、换了触发器。改了参数的先 `trigger.unwatch` 再 `trigger.watch`。存着的「看到哪了」跟着忘掉：再盯上从那时算起。
 
 ```json
 {"jsonrpc": "2.0", "id": 3, "method": "trigger.unwatch", "params": {"key": "task1797871210983"}}
@@ -64,14 +64,29 @@ example = "deploy"
 - `summary` 是一句原因，写进这次运行的记录，不要带口令。
 - 任务照到点那样运行一次：「上次运行尚未结束时」怎么办、运行前检查都照任务的设定。任务会改被盯的东西时，让用户把它设成跳过，不然自己叫自己。
 - 同一个任务 5 秒内再叫的不理。连着来的（一直在改的文件）由插件攒一攒再报。
+- kuaid 要停插件时关掉标准输入。还攒着的这时马上报，半秒内写出来的都收得到。
 
 SDK：`kuai.fired(key, "POST /deploy")`。
+
+### `trigger.state`
+
+插件发的通知：盯上以后又盯不了了（远程连不上、目录没了）。任务里写着原因，插件自己接着试；好了再发一次，不带 `error`。
+
+```json
+{"jsonrpc": "2.0", "method": "trigger.state", "params": {"key": "task1797871210983", "error": {
+  "code": -32000,
+  "message": "无法查询远程：Could not resolve host: git.example.com",
+  "data": {"en": "Cannot query the remote: Could not resolve host: git.example.com"}
+}}}
+{"jsonrpc": "2.0", "method": "trigger.state", "params": {"key": "task1797871210983"}}
+```
+
+`error` 和请求报错一个写法。
 
 ## 时限和出错
 
 - 30 秒。
-- 盯不了（路径不存在、端口被占）就让 `trigger.watch` 报错：`message` 显示在任务里（「未生效」），每 10 秒再交一次，好了自然就盯上。
-- 盯上以后才断的（连接掉了）自己重连。连不回来就退出：任务挂着的插件 kuaid 会再起，重新交一遍。
+- 盯不了（路径不存在、端口被占）就让 `trigger.watch` 报错：`message` 显示在任务里（「未生效」），每 10 秒再交一次，好了自然就盯上。要连网才知道行不行的别在这里等，先回 `{}`，不行再发 `trigger.state`。
 
 ```json
 {"jsonrpc": "2.0", "id": 4, "method": "trigger.watch", "params": {

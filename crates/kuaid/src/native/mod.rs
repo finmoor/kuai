@@ -1310,7 +1310,7 @@ impl Native {
     /// 以后才退，新程序不认得这些子进程，留成僵尸；Windows 上卡住的、它们起的留下来，占着端口和插件的
     /// 目录。连着的对话不动，新程序用到时再起。
     pub fn stop_plugins(&self) {
-        self.0.plugins.stop_all();
+        self.0.triggers.hand(self.0.plugins.stop_all());
     }
 
     /// 没换成：又可以起插件了。
@@ -1326,7 +1326,8 @@ impl Native {
         for (_, entry) in talks.drain() {
             entry.talk.end();
         }
-        self.0.plugins.stop_all();
+        drop(talks);
+        self.stop_plugins();
     }
 }
 

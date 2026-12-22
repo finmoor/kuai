@@ -50,6 +50,13 @@ impl Host {
             .notify("trigger.fired", json!({ "key": key, "summary": summary }));
     }
 
+    /// 告诉 kuaid 盯着的这一个出了问题；None 是又好了（[`TriggerState`]）。
+    pub fn trigger_state(&self, key: &str, error: Option<RpcError>) {
+        let key = key.to_string();
+        self.0
+            .notify("trigger.state", json!(TriggerState { key, error }));
+    }
+
     /// 做到一半要人填几样、确认一下（`host.ask`）：等他填完。取消了、没人在场是
     /// [`RpcError::CANCELLED`]。
     pub fn ask(&self, ask: &HostAsk) -> Reply<fr_core::form::Values> {
@@ -99,6 +106,9 @@ pub trait Agent: Send + Sync + 'static {
             lanes: Lanes::default(),
         }
     }
+
+    /// kuaid 关了标准输入，要停它了：还攒着没说的在这里说（通知发得出去，半秒内要做完）。
+    fn closing(&self) {}
 
     // 会话开始、结束、绑定
     fn session_open(&self, open: SessionOpen) -> Reply<()> {
@@ -325,7 +335,7 @@ pub fn serve_on(agent: Arc<dyn Agent>, input: impl BufRead, output: impl Write +
     let reader = peer.clone();
     // 正在做的：请求的编号 → 不等了
     let working: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>> = Arc::default();
-    reader.read(input, |incoming| match incoming {
+    reader.each(input, |incoming| match incoming {
         Incoming::Request { id, method, params } => {
             if method == "initialize" {
                 let reply = rpc::params::<Initialize>(params)
@@ -355,6 +365,8 @@ pub fn serve_on(agent: Arc<dyn Agent>, input: impl BufRead, output: impl Write +
             _ => notified(agent.as_ref(), &method, params),
         },
     });
+    agent.closing();
+    reader.finish();
 }
 
 #[cfg(test)]

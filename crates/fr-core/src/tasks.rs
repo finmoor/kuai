@@ -740,6 +740,17 @@ impl Clock {
     }
 }
 
+/// 触发器叫起来的一次，见 [`TaskFile::owed`]。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Owed {
+    /// 占好的运行记录编号
+    pub run: String,
+    pub task: String,
+    /// 触发器说的原因
+    #[serde(default)]
+    pub summary: String,
+}
+
 /// 一台主机上的全部任务和运行记录。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskFile {
@@ -757,6 +768,9 @@ pub struct TaskFile {
     /// 下一个运行记录的编号
     #[serde(default)]
     pub next_run: u64,
+    /// 触发器叫了、还没启动完的（命令还没输完）：kuaid 退出、换成新程序的，下一个接着启动。不推给客户端
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owed: Vec<Owed>,
     /// 推给客户端时带上的主机的钟，不存盘
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock: Option<Clock>,
