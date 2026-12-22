@@ -1092,7 +1092,7 @@ fn agent_cwd(procs: &Procs, shell: u32, agent: Program) -> Option<String> {
         return None;
     }
     let pid = (crate::term::descendants(procs, shell).into_iter()).find(|pid| {
-        crate::resume::program_name(*pid).is_some_and(|name| agent_of(&name) == Some(agent))
+        crate::term::started_as(procs, *pid).is_some_and(|name| agent_of(&name) == Some(agent))
     })?;
     let dir = crate::term::process_cwd(pid)?;
     Some(dir.to_string_lossy().into_owned())

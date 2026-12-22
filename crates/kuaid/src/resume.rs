@@ -249,7 +249,9 @@ fn opencode_process(procs: &Procs, shell: u32) -> Option<(PathBuf, Vec<String>)>
     let service = opencode_server()?.service;
     let (pid, args) = crate::term::descendants(procs, shell)
         .into_iter()
-        .filter(|pid| program_name(*pid).as_deref() == Some(Program::OPENCODE.bin()))
+        .filter(|pid| {
+            crate::term::started_as(procs, *pid).as_deref() == Some(Program::OPENCODE.bin())
+        })
         .map(|pid| (pid, crate::term::process_args(pid)))
         .min_by_key(|(_, args)| args.get(1).is_some_and(|sub| sub == service))?;
     let program = PathBuf::from(image(pid)?);
@@ -280,23 +282,6 @@ fn service_flags(args: &[String]) -> Vec<String> {
 /// 程序表里 OpenCode 连服务的参数。
 fn opencode_server() -> Option<&'static Server> {
     Program::OPENCODE.spec().term.server.as_ref()
-}
-
-/// 进程的程序名（小写，去掉 `.exe`）。
-pub(crate) fn program_name(pid: u32) -> Option<String> {
-    #[cfg(windows)]
-    let name = image(pid)?.rsplit(['\\', '/']).next()?.to_lowercase();
-    #[cfg(target_os = "linux")]
-    let name = std::fs::read_to_string(format!("/proc/{pid}/comm"))
-        .ok()?
-        .trim_end()
-        .to_lowercase();
-    #[cfg(not(any(windows, target_os = "linux")))]
-    let name = {
-        let _ = pid;
-        return None;
-    };
-    Some(name.strip_suffix(".exe").unwrap_or(&name).to_string())
 }
 
 /// 进程的程序文件的完整路径。

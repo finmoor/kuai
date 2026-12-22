@@ -1556,7 +1556,7 @@ fn detect(inner: &Inner, session: &Session, procs: &Procs) -> Option<(Program, u
     crate::term::descendants(procs, shell)
         .into_iter()
         .find_map(|pid| {
-            let name = crate::term::process_name(pid)?;
+            let name = crate::term::process_name(procs, pid)?;
             (Program::by_bin(&name) == Some(program))
                 .then(|| (program, pid, crate::term::process_args(pid)))
         })
