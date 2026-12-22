@@ -219,6 +219,9 @@ pub struct ProgramDef {
     /// 命令参数的写法（开成终端时选模型、定时任务）
     #[serde(default)]
     pub args: Option<fr_core::program::ArgsDef>,
+    /// 配置目录（几套配置、几个账号各用各的）：预设里能填，请求的 `ctx.env` 里带着
+    #[serde(default)]
+    pub config: Option<fr_core::program::ConfigDef>,
 }
 
 /// 一个通知渠道（把一件发生的事发到外面），或一种触发器（叫定时任务运行）：编号、名字、要填的几样。
@@ -382,6 +385,7 @@ impl Manifest {
                 .as_ref()
                 .map_or(Ok(()), |resume| resume.check())?;
             def.args.as_ref().map_or(Ok(()), |args| args.check())?;
+            def.config.as_ref().map_or(Ok(()), |one| one.check())?;
         }
         check_ids("通知渠道", manifest.notify.iter().map(|one| &one.id))?;
         check_ids("通知类型", manifest.notice.iter().map(|one| &one.id))?;
@@ -587,6 +591,23 @@ features = [
             "ranges = [{ since = \"2.0\", until = \"1.0\" }]"
         ));
         assert!(bad("{ id = \"option:model\" }", "{ id = \"view\" }"));
+        // 自带的程序：几张小表各自查
+        let program = |more: &str| {
+            let text = format!("{TEXT}\n[program]\nid = \"pi\"\nname = \"pi\"\n{more}");
+            Manifest::parse(&text)
+        };
+        let good = program(r#"config = { env = "PI_DIR", dir = ".pi/agent" }"#).unwrap();
+        let config = good.program.unwrap().config.unwrap();
+        assert_eq!((&*config.env, &*config.dir), ("PI_DIR", ".pi/agent"));
+        for more in [
+            r#"config = { env = "PI DIR", dir = ".pi/agent" }"#,
+            r#"config = { env = "PI_DIR", dir = "~/.pi" }"#,
+            r#"config = { env = "PI_DIR" }"#,
+            r#"resume = { last = "-c" }"#,
+            r#"args = { model = "" }"#,
+        ] {
+            assert!(program(more).is_err(), "{more}");
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const { codes, dirty, fail, serve } = require("./kuai.js");
-const { Book, said, title } = require("./records.js");
+const { Book, image, said, title } = require("./records.js");
 const sessions = require("./sessions.js");
 const { marker, view } = require("./view.js");
 
@@ -65,11 +65,12 @@ function book(file) {
   return found;
 }
 
-/** 运行 `pi <参数>`，回它的输出；起不来、超时是空的。 */
-function pi(args) {
+/** 运行 `pi <参数>`，回它的输出；起不来、超时是空的。`set` 是预设里另设的变量。 */
+function pi(args, set = {}) {
   try {
     // Windows 上 pi 是 npm 的 .cmd，要经 shell 起；参数都是写死的，不用加引号
-    return childProcess.execSync(`pi ${args}`, { encoding: "utf8", timeout: 20000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    const env = { ...process.env, ...set };
+    return childProcess.execSync(`pi ${args}`, { env, encoding: "utf8", timeout: 20000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
   } catch {
     return "";
   }
@@ -85,8 +86,8 @@ function programVersion() {
 function fileOf(reference) {
   const known = reference?.records?.file;
   if (known && fs.existsSync(known)) return known;
-  const cwd = reference?.origin?.cwd ?? "";
-  const dir = reference?.records?.dir || sessions.sessionDir(cwd);
+  const { cwd = "", config_dir: config } = reference?.origin ?? {};
+  const dir = reference?.records?.dir || sessions.sessionDir(cwd, [], { PI_CODING_AGENT_DIR: config });
   return sessions.byId(dir, reference?.conversation ?? "")?.file ?? "";
 }
 
@@ -141,15 +142,16 @@ function modelsOf(text, settings) {
     }));
 }
 
-/** 能选的模型、思考深度。 */
-function caps() {
+/** 能选的模型、思考深度：各套配置登录的不一样。 */
+function caps(ask) {
+  const env = ask.ctx?.env ?? {};
   let settings = {};
   try {
-    settings = JSON.parse(fs.readFileSync(path.join(sessions.agentDir(), "settings.json"), "utf8"));
+    settings = JSON.parse(fs.readFileSync(path.join(sessions.agentDir(env), "settings.json"), "utf8"));
   } catch {
     // 没有设置文件
   }
-  const models = modelsOf(pi("--list-models"), settings);
+  const models = modelsOf(pi("--list-models", env), settings);
   if (models.length === 0) throw fail("pi 没有可用的模型，请先登录", { code: codes.LOGIN, en: "pi has no models available; sign in first" });
   // 干活时发的话排着，这一步做完交给模型
   return { models, modes: [], commands: [], steer: true };
@@ -170,6 +172,9 @@ const requests = {
     });
     return {};
   },
+
+  // 预设用的是哪一套配置：休眠、归档以后照它找记录
+  "config.resolve": ({ ctx }) => ({ origin: { config_dir: sessions.agentDir(ctx.env), cwd: ctx.cwd } }),
 
   launch: (ask) => plan(ask, false),
   resume: (ask) => plan(ask, true),
@@ -204,6 +209,14 @@ const requests = {
     const answer = book(file).answer(BOOT, ask);
     // 运行中的：盯着记录文件，变了告诉 kuaid
     return ask.at && watch(ask.at, file) ? { ...answer, watched: true } : answer;
+  },
+
+  // 对话里的一张图
+  "records.image"(ask) {
+    const file = ask.at ? runs.get(ask.at.session)?.file : fileOf(ask.ref);
+    const found = file ? image(file, ask.id) : null;
+    if (!found) throw fail("找不到这张图", { code: codes.BAD_PARAMS, en: "Image not found" });
+    return found;
   },
 
   // 一个目录下的对话，最近的在前

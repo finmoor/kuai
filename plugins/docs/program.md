@@ -76,6 +76,12 @@ login = "pi login"
 model = "--model"
 effort = "--thinking"
 
+# 配置目录：写了的，预设里能填「配置目录」（另一套设置、另一个账号），额度也照它分账号。插件从 ctx.env 拿到它，
+# 要做 config.resolve（见 session.md）
+[program.config]
+env = "PI_CODING_AGENT_DIR"    # 指定它的环境变量
+dir = ".pi/agent"              # 没设时用哪个，主目录下的
+
 [agent]
 for = "pi"
 

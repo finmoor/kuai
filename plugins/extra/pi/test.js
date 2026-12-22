@@ -7,8 +7,8 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
-const { modelsOf, plan } = require("./main.js");
-const { Book, said } = require("./records.js");
+const { modelsOf, plan, requests } = require("./main.js");
+const { Book, image, said } = require("./records.js");
 const sessions = require("./sessions.js");
 const { marker, view } = require("./view.js");
 
@@ -94,6 +94,23 @@ test("记录：一轮里的思考、调用、结果、回答；往后追只给�
   assert.deepEqual([before.items.length, before.more_before], [3, false]);
 });
 
+test("记录里的图：人附的、read 读出来的，要看时再取", () => {
+  const picture = (data) => ({ type: "image", data, mimeType: "image/png" });
+  const file = write(scratch(), "s1", "/work/demo", Date.UTC(2026, 0, 1), [
+    { ...user("u1", null, "", 1), message: { role: "user", content: [{ type: "text", text: "看这两张" }, picture("AAAA"), picture("BBBB")] } },
+    assistant("a1", "u1", [{ type: "toolCall", id: "c1", name: "read", arguments: { path: "shot.png" } }], "toolUse", 2),
+    { type: "message", id: "r1", parentId: "a1", timestamp: at(3), message: { role: "toolResult", toolCallId: "c1", content: [{ type: "text", text: "Read image file [image/png]" }, picture("CCCC")], isError: false } },
+    assistant("a2", "r1", [{ type: "text", text: "看到了" }], "stop", 4),
+  ]);
+  const book = new Book(file);
+  book.refresh();
+  const items = book.answer("b", { mode: "open" }).items;
+  const png = (id) => ({ id, mime: "image/png" });
+  assert.deepEqual(items.map((item) => item.images), [[png("u1#0"), png("u1#1")], [png("r1#0")], undefined, undefined]);
+  assert.deepEqual(["u1#1", "r1#0"].map((id) => image(file, id)), [{ mime: "image/png", data: "BBBB" }, { mime: "image/png", data: "CCCC" }]);
+  assert.deepEqual(["u1#2", "u1", "zz#0", "a2#0"].map((id) => image(file, id)), [null, null, null, null]);
+});
+
 test("记录：回到前面另起一支，换一代", () => {
   const dir = scratch();
   const file = write(dir, "s1", "/work/demo", Date.UTC(2026, 0, 1), [user("u1", null, "第一句", 1), assistant("a1", "u1", [{ type: "text", text: "甲" }], "stop", 2), user("u2", "a1", "第二句", 3)]);
@@ -154,6 +171,21 @@ test("启动、恢复的参数表", () => {
   const back = plan({ ctx: { argv: ["pi", "--no-mcp"] }, ref: { conversation: "s9", records: { file } } }, true);
   assert.deepEqual(back.argv, ["pi", "--no-mcp", "--session", file]);
   assert.equal(back.conversation, "s9");
+});
+
+test("预设用了另一套配置：没在跑的对话照那一套找", () => {
+  const home = scratch();
+  const cwd = process.platform === "win32" ? "C:\\work\\demo" : "/work/demo";
+  const env = { PI_CODING_AGENT_DIR: home };
+  const dir = sessions.sessionDir(cwd, [], env);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = write(dir, "s9", cwd, Date.UTC(2026, 0, 1), [user("u1", null, "在另一套里", 1)]);
+  const { origin } = requests["config.resolve"]({ ctx: { cwd, env } });
+  assert.deepEqual(origin, { config_dir: home, cwd });
+  const ref = { conversation: "s9", origin };
+  assert.equal(requests["handoff.path"]({ ref }).path, file);
+  assert.equal(requests["records.read"]({ ref, mode: "open" }).items[0].text, "在另一套里");
+  assert.deepEqual(plan({ ctx: { argv: [], cwd }, ref }, true).argv, ["pi", "--session", file]);
 });
 
 test("在程序里换到别的对话（/resume）：照屏幕上重画的那几句认是哪个", () => {

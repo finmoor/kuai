@@ -8,7 +8,7 @@ const path = require("node:path");
 const test = require("node:test");
 
 const { Book } = require("./kit.js");
-const { plan } = require("./main.js");
+const { plan, requests } = require("./main.js");
 const { digest, single, title } = require("./records.js");
 const sessions = require("./sessions.js");
 const { view } = require("./view.js");
@@ -150,6 +150,18 @@ test("会话存在哪、这次运行连着哪个", () => {
   write(path.join(real, "theirs.jsonl"), [{ ...user("u1", "别人的", 201), cwd }]);
   write(path.join(home, "sessions", "77.json"), [{ pid: 77, sessionId: "theirs" }]);
   assert.deepEqual(sessions.locate({ ...named, fresh: at(201) }), { file: next, id: "next", sure: true });
+});
+
+test("预设用了另一套配置：没在跑的对话照那一套找", () => {
+  const home = scratch();
+  const cwd = process.platform === "win32" ? "C:\\work\\demo" : "/work/demo";
+  const env = { CODEBUDDY_CONFIG_DIR: home };
+  const file = write(path.join(sessions.sessionDir(cwd, env), "s9.jsonl"), [{ ...user("u1", "在另一套里", 1), cwd }]);
+  const { origin } = requests["config.resolve"]({ ctx: { cwd, env } });
+  assert.deepEqual(origin, { config_dir: home, cwd });
+  const ref = { conversation: "s9", origin };
+  assert.equal(requests["handoff.path"]({ ref }).path, file);
+  assert.equal(requests["records.read"]({ ref, mode: "open" }).items[0].text, "在另一套里");
 });
 
 test("启动、恢复的参数表", () => {

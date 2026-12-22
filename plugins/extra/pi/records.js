@@ -7,6 +7,7 @@
 // - `message` 的 `role`：`user`、`assistant`（`content` 里是 `thinking`、`text`、`toolCall`）、`toolResult`
 //   （用 `toolCallId` 对上调用）、`system`（不显示）。`assistant` 的 `stopReason` 是 `toolUse` 时这一轮还没完。
 // - `model_change`、`thinking_level_change` 是现在的模型、思考深度。
+// - 图在 `content` 里：`{"type":"image","data":…,"mimeType":…}`，人附的和 `read` 读出来的都是。
 "use strict";
 
 const fs = require("node:fs");
@@ -25,6 +26,29 @@ function textOf(content) {
     .filter((part) => part.type === "text")
     .map((part) => part.text ?? "")
     .join("\n");
+}
+
+/** 内容里的图，编号是 `<这一条的 id>#<第几张>`。只写编号和格式，要看时再取（[image]）。 */
+function imagesOf(id, content) {
+  const images = (Array.isArray(content) ? content : []).filter((part) => part.type === "image");
+  return images.length > 0 ? { images: images.map((part, index) => ({ id: `${id}#${index}`, mime: part.mimeType ?? "" })) } : {};
+}
+
+/** 记录里的一张图；没有是 null。 */
+function image(file, id) {
+  const [, entry, index] = /^(.*)#(\d+)$/.exec(id) ?? [];
+  if (!entry) return null;
+  for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+    if (!line.includes(entry)) continue;
+    try {
+      const row = JSON.parse(line);
+      const part = row.id === entry && row.message.content.filter((part) => part.type === "image")[index];
+      if (part) return { mime: part.mimeType ?? "", data: part.data };
+    } catch {
+      // 没写完的行
+    }
+  }
+  return null;
 }
 
 /** 一次工具调用 → 条目的内容。 */
@@ -128,8 +152,8 @@ class Book {
     let turn = 0;
     let began = 0;
     let open = false;
-    const close = (at, stop, text) => {
-      items.push({ id: `t${turn}`, turn, at, end: at, status: "done", kind: "turn", ms: Math.max(0, at - began), stop, ...(text ? { text } : {}) });
+    const close = (at, stop) => {
+      items.push({ id: `t${turn}`, turn, at, end: at, status: "done", kind: "turn", ms: Math.max(0, at - began), stop });
       open = false;
     };
     for (const entry of branch) {
@@ -145,7 +169,7 @@ class Book {
         turn += 1;
         began = at;
         open = true;
-        items.push({ id: entry.id, turn, at, status: "done", kind: "user", text: textOf(message.content) });
+        items.push({ id: entry.id, turn, at, status: "done", kind: "user", text: textOf(message.content), ...imagesOf(entry.id, message.content) });
       } else if (message.role === "assistant") {
         (message.content ?? []).forEach((part, index) => {
           const id = `${entry.id}.${index}`;
@@ -168,7 +192,7 @@ class Book {
             break;
           case "error":
             items.push({ id: `${entry.id}.error`, turn, at: end, status: "failed", kind: "error", text: String(message.errorMessage ?? "") });
-            close(end, "error", String(message.errorMessage ?? ""));
+            close(end, "error");
             break;
           default:
             close(end, "done");
@@ -177,6 +201,7 @@ class Book {
         const item = calls.get(message.toolCallId);
         if (!item) continue;
         item.output = clip(textOf(message.content));
+        if (item.kind === "tool") Object.assign(item, imagesOf(entry.id, message.content));
         item.status = message.isError ? "failed" : "done";
         item.end = at;
       }
@@ -289,4 +314,4 @@ function said(file, count) {
   return found.slice(-count);
 }
 
-module.exports = { Book, said, title };
+module.exports = { Book, image, said, title };

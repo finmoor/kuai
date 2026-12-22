@@ -658,8 +658,10 @@ impl Native {
             let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
             talks.get(term).map(|entry| entry.talk.clone())
         };
-        let found: fr_plugin::proto::ImageData = match talk {
-            Some(talk) => talk.image(image).map_err(|_| gone())?,
+        // 刚休眠的，表里还是运行时的那一份，它已经取不到了
+        let running = talk.and_then(|talk| talk.image(image).ok());
+        let found: fr_plugin::proto::ImageData = match running {
+            Some(found) => found,
             None => {
                 let reference = reference().ok_or_else(gone)?;
                 let plugin = self.session_plugin(&reference.program)?;

@@ -513,6 +513,38 @@ pub struct Defined {
     /// 命令参数的写法；没写的开成终端时不能选模型，也不能用在定时任务里
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<ArgsDef>,
+    /// 配置目录；没写的只有一套配置，预设里不能填「配置目录」
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<ConfigDef>,
+}
+
+/// 插件带来的程序的配置目录（清单 `[program]` 的 `config`，同程序表的 [`Spec::config_env`]、
+/// [`Spec::config_dir`]）：几套配置、几个账号各用各的目录。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigDef {
+    /// 指定配置目录的环境变量（`PI_CODING_AGENT_DIR`）
+    pub env: String,
+    /// 没设它时的配置目录，主目录下的这个（`.pi/agent`）
+    pub dir: String,
+}
+
+impl ConfigDef {
+    /// 写得对不对：`env` 是一个变量名，`dir` 是主目录下的一个目录。
+    pub fn check(&self) -> Result<(), String> {
+        let name = !self.env.is_empty()
+            && !self.env.starts_with(|c: char| c.is_ascii_digit())
+            && (self.env.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if !name {
+            return Err("config 里的 env 要写环境变量的名字（如 PI_CODING_AGENT_DIR）".to_string());
+        }
+        let inside = !self.dir.starts_with('~')
+            && !self.dir.contains(['\\', ':'])
+            && (self.dir.split('/')).all(|part| !matches!(part, "" | "." | ".."));
+        match inside {
+            true => Ok(()),
+            false => Err("config 里的 dir 要写主目录下的哪个目录（如 .pi/agent）".to_string()),
+        }
+    }
 }
 
 /// 插件带来的程序的命令参数（清单 `[program]` 的 `args`，同程序表的 [`Args`]）：开成终端时选模型、定时
@@ -714,6 +746,7 @@ pub fn hosted(host: &str, hosted: &Hosted) {
         let at = registry.extra.iter().position(|spec| spec.id == def.id);
         let resume = def.resume.as_ref().filter(|resume| resume.check().is_ok());
         let args = def.args.as_ref().filter(|args| args.check().is_ok());
+        let config = def.config.as_ref().filter(|one| one.check().is_ok());
         let [install, update, npm, login] = def.setup.clone().unwrap_or_default().commands();
         let same = at.is_some_and(|at| {
             let old = registry.extra[at];
@@ -723,6 +756,7 @@ pub fn hosted(host: &str, hosted: &Hosted) {
                 && old.bins == bins
                 && resume_def(old) == resume.cloned()
                 && args_def(old) == args.map(ArgsDef::trimmed)
+                && config_def(old) == config.cloned()
                 && had(old.setup.install.as_ref().map(|install| install.unix)) == install
                 && had(old.setup.update) == update
                 && had(old.setup.npm) == npm
@@ -744,6 +778,8 @@ pub fn hosted(host: &str, hosted: &Hosted) {
                 command,
                 resume: resume.map_or("", |resume| keep(resume.last.trim())),
             }),
+            config_env: config.map(|config| keep(&config.env)),
+            config_dir: config.map(|config| keep(&config.dir)),
             ..only(
                 keep(&def.id),
                 keep(&def.name),
@@ -863,6 +899,14 @@ impl ArgsDef {
             skip_all,
         }
     }
+}
+
+/// 运行时记下的一条是照哪份 [`ConfigDef`] 建的（比有没有变用）。
+fn config_def(spec: &Spec) -> Option<ConfigDef> {
+    Some(ConfigDef {
+        env: spec.config_env?.to_string(),
+        dir: spec.config_dir?.to_string(),
+    })
 }
 
 /// 运行时记下的一条是照哪份 [`ArgsDef`] 建的（比有没有变用）。
@@ -1510,6 +1554,7 @@ mod tests {
             resume: None,
             setup: None,
             args: None,
+            config: None,
         };
         assert!(Program::by_id("pi-official/pi").is_none());
         assert!(!Program::by_id("gemini").unwrap().talks());
@@ -1636,6 +1681,30 @@ mod tests {
         let launch = compose("pi-test", Some(found), "big", "low", Confirm::Default);
         assert_eq!(launch.command, "pi-test -m big");
         assert_eq!(launch.prompt_flag, "--prompt");
+        // 写了配置目录的：预设里能填，命令前面写的认得出
+        let config = ConfigDef {
+            env: "PI_TEST_DIR".into(),
+            dir: ".pi/agent".into(),
+        };
+        let homed = Hosted {
+            extra: vec![Defined {
+                config: Some(config.clone()),
+                ..pi.clone()
+            }],
+            ..with.clone()
+        };
+        hosted("host-a", &homed);
+        let found = Program::by_id("pi-official/pi").unwrap();
+        assert_eq!(config_def(found.spec()), Some(config));
+        let preset: crate::preset::Preset = serde_json::from_str(
+            r#"{"id": "custom-1", "name": "pi", "command": "pi-test -c", "home": "~/.pi-b"}"#,
+        )
+        .unwrap();
+        assert_eq!(preset.run(), "PI_TEST_DIR=~/.pi-b pi-test -c");
+        assert_eq!(
+            crate::preset_edit::lift_home(&preset.run()),
+            Some(("pi-test -c".into(), "PI_TEST_DIR", "~/.pi-b".into()))
+        );
         // 排在「其他」前面；编号还是不重复
         let ids: Vec<&str> = Program::all().map(|program| program.id).collect();
         assert_eq!(ids[ids.len() - 2..], ["pi-official/pi", "other"]);
@@ -1649,6 +1718,21 @@ mod tests {
         // 存盘的编号读得回来
         let read: Program = serde_json::from_str("\"pi-official/pi\"").unwrap();
         assert_eq!(read, found);
+    }
+
+    #[test]
+    fn 插件写的配置目录_变量名和主目录下的位置() {
+        let check = |env: &str, dir: &str| {
+            let (env, dir) = (env.to_string(), dir.to_string());
+            ConfigDef { env, dir }.check().is_ok()
+        };
+        assert!(check("PI_CODING_AGENT_DIR", ".pi/agent"));
+        for env in ["", "1A", "A B", "A=B", "目录"] {
+            assert!(!check(env, ".pi"), "{env}");
+        }
+        for dir in ["", "/etc", "~/.pi", "../x", ".pi//x", "C:/x", r".pi\x"] {
+            assert!(!check("PI_DIR", dir), "{dir}");
+        }
     }
 
     #[test]

@@ -76,7 +76,7 @@ bins = ["pi"]
 
 - 做了画面组的，那一组也来一次，`group` 是 `screen`，`ctx` 里没有 `env`。
 - `pid` 是程序自己的进程（不是 shell，不是包装脚本），`argv` 是它的命令行，`started` 是它什么时候起的，查不到是 0。
-- `ctx.cwd` 是终端开在哪；`ctx.env` 是开终端时设的变量，配置目录照它找（程序自己又换过的，已经换成它现在用的）。`ctx.version` 是程序的版本，`locate` 报过才有。`ctx.user.root` 是不是管理员（有的程序不让管理员用某种权限模式）。
+- `ctx.cwd` 是终端开在哪；`ctx.env` 里只有指定配置目录的那个变量（程序表里的，或 `[program]` 的 `config` 写的），是程序现在用的；用默认目录的没有。`ctx.version` 是程序的版本，`locate` 报过才有。`ctx.user.root` 是不是管理员（有的程序不让管理员用某种权限模式）。
 - `title` 是终端现在的标题，刚起来是空的。启动时指定了会话号的以后会放在 `conversation`，现在还没有，照命令行认。
 - 回了才会来问别的，所以在这里把 `at.session` 和要用的几样记下来。
 
@@ -224,7 +224,7 @@ bins = ["pi"]
 - `open_turn`：最后一轮还没写完。
 - `state`：`ok`；`busy` 暂时读不了（库锁着），过会再来；`cursor` 位置认不得了，会重新 `open`；`gone` 记录没了。
 - `info` 是对话的情况，知道几样写几样：到第几轮、模型、思考深度、权限模式、标题、工作目录、上下文用了多少（`max` 不知道写 0）。
-- `ref` 里可能没有 `records`（没连上过），照会话号和 `origin` 去找。
+- `ref` 里没有 `records` 的（休眠、归档了的），照会话号和 `origin` 去找：`cwd` 是开在哪个目录，`config_dir` 是 `config.resolve` 回的。
 
 每条是什么、各带什么见「[条目](#条目)」。
 
@@ -281,13 +281,17 @@ bins = ["pi"]
 
 ### `resume`
 
-接着一个旧对话。多一个 `ref`，回的和 `launch` 一样。
+接着一个旧对话。多一个 `ref`（没有 `records`，和读归档的一样），回的和 `launch` 一样。
 
 ```json
 {"jsonrpc": "2.0", "id": 13, "method": "resume", "params": {
   "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi-agent/pi", "argv": [], "user": {"root": false}},
   "options": {},
-  "ref": {"program": "pi-agent/pi", "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7", "origin": {}}
+  "ref": {
+    "program": "pi-agent/pi",
+    "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7",
+    "origin": {"config_dir": "/home/me/.pi/agent", "cwd": "/home/me/app"}
+  }
 }}
 {"jsonrpc": "2.0", "id": 13, "result": {"argv": ["pi", "--session-id", "afb561dc-d9ef-4424-a1a5-924cf671e2e7"]}}
 ```
@@ -377,7 +381,7 @@ bins = ["pi"]
 
 ### `config.resolve`
 
-照预设的命令，这家程序用的是哪一套配置。读归档、休眠的对话时先问它，回的 `origin` 放进 `ref`。只有一套配置的不用做。
+预设用的是哪一套配置：填了「配置目录」的在 `ctx.env` 里，没填的回默认的。读休眠、归档的对话和继续对话时先问它，回的 `origin` 放进 `ref`。只有一套配置的不用做，`origin` 里只有 `cwd`。
 
 ```json
 {"jsonrpc": "2.0", "id": 17, "method": "config.resolve", "params": {
