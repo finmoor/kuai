@@ -547,7 +547,7 @@ export function Modal() {
 /** 一个勾选。 */
 export function Check(props: { label: string; on: boolean; onChange: (on: boolean) => void }) {
   return (
-    <button class="dcheck" role="checkbox" aria-checked={props.on} onClick={() => props.onChange(!props.on)}>
+    <button type="button" class="dcheck" role="checkbox" aria-checked={props.on} onClick={() => props.onChange(!props.on)}>
       <i class={`cx ${props.on ? "on" : ""}`}>{props.on && <Icon name="check" />}</i>
       {props.label}
     </button>
@@ -928,6 +928,7 @@ export function ContextMenu() {
 export function Switch(props: { on: boolean; onChange: (on: boolean) => void; label?: string; disabled?: boolean; small?: boolean }) {
   return (
     <button
+      type="button"
       class={`sw ${props.on ? "on" : ""} ${props.small ? "small" : ""}`}
       role="switch"
       aria-checked={props.on}

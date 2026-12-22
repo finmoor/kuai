@@ -2,14 +2,18 @@
 //! 安装、启用（先确认）、停用、更新、卸载；各家程序的版本、登录状态和提供方。手机上只改整家的提供方，
 //! 单个组在电脑版、网页里改。会话各组这一次由谁提供也在这里。
 
+use std::collections::HashMap;
+
+use fr_core::form;
 use fr_core::i18n::tr;
-use fr_core::plugins::{Choice, Named, Pick, Plugins, Source, View, method};
+use fr_core::plugins::{Choice, Configure, Named, Pick, Plugins, Source, View, method};
 use fr_core::programs::{Login, ProgramsAsk};
 use fr_core::protocol::{CAP_PLUGINS, CAP_PROGRAMS};
 use fr_core::tf;
 use serde_json::{Value, json};
 
 use crate::app::{Core, CoreError};
+use crate::form::FormCell;
 use crate::ssh::runtime;
 
 /// 「插件」页。
@@ -32,6 +36,8 @@ pub struct PluginLine {
     pub newer: String,
     /// 能「复制到…」
     pub copy: bool,
+    /// 「设置」那一页；没有设置的没有
+    pub settings: Option<PluginSettings>,
     /// 做哪家程序（名字）
     pub program: String,
     /// 做哪几个组（「、」连着）
@@ -51,6 +57,13 @@ pub struct PluginLine {
     pub update: bool,
     /// 「卸载」前的确认；内置的没有
     pub remove: Option<RemoveAsk>,
+}
+
+/// 插件的设置。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PluginSettings {
+    pub title: String,
+    pub cells: Vec<FormCell>,
 }
 
 /// 「复制到…」列的一台主机。
@@ -173,6 +186,13 @@ fn plugin_list(view: View) -> PluginList {
                 resident: row.resident,
                 newer: row.newer,
                 copy: row.copy,
+                settings: row.settings.map(|settings| PluginSettings {
+                    cells: form::cells(&settings.fields, &settings.values, &settings.set)
+                        .into_iter()
+                        .map(FormCell::from)
+                        .collect(),
+                    title: settings.title,
+                }),
                 program: row.program,
                 groups: row.groups,
                 state: row.state,
@@ -267,6 +287,23 @@ impl Core {
 
     pub fn plugin_disable(&self, host: String, name: String) -> Result<PluginList, CoreError> {
         self.plugin_change(&host, method::DISABLE, named(name, String::new()))
+    }
+
+    /// 存插件的设置：`typed` 是各格里写着的（编号 → 文字）；密码类空着是不改。
+    pub fn plugin_configure(
+        &self,
+        host: String,
+        name: String,
+        typed: HashMap<String, String>,
+    ) -> Result<PluginList, CoreError> {
+        let list = self.plugin_call(&host, method::LIST, json!({}))?;
+        let one = (list.plugins.iter())
+            .find(|one| one.name == name)
+            .ok_or_else(|| anyhow::anyhow!(tf!("插件「{name}」未安装", name = name.as_str())))?;
+        let values = form::submit(&one.settings, &typed.into_iter().collect(), &one.set)
+            .map_err(|err| anyhow::anyhow!(err))?;
+        let ask = Configure { name, values };
+        self.plugin_change(&host, method::CONFIGURE, json!(ask))
     }
 
     /// 从原来的地方再取一次。

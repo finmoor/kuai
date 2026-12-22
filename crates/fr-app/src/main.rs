@@ -9,6 +9,7 @@ mod notify_page;
 mod phones;
 mod plugins_copy;
 mod plugins_page;
+mod plugins_settings;
 mod programs_page;
 mod prompt;
 mod session_new;

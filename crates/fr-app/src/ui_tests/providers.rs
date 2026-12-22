@@ -125,3 +125,59 @@ async fn 来源改了_检查更新后出有新版本_更新后等着重新确认
     assert_eq!(alt(&ui).1["version"], "99.0.0");
     ui.finish(cx);
 }
+
+#[gpui_kit::test]
+async fn 插件的设置_没填对说明是哪一项_存下后密码不回显(
+    cx: &mut TestAppContext,
+) {
+    let ui = Ui::new(cx);
+    let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    let source = alt_plugin(&ui);
+    let manifest = source.join("plugin.toml");
+    let fields =
+        "\n[[setting]]\nid = \"token\"\nlabel = \"令牌\"\nkind = \"secret\"\nrequired = true\n";
+    std::fs::write(&manifest, read(&manifest) + fields).unwrap();
+    ui.kuai(&["plugin", "add", &source.to_string_lossy(), "-y"]);
+    let alt = |ui: &Ui| -> (usize, serde_json::Value) {
+        let list: serde_json::Value =
+            serde_json::from_str(&ui.kuai(&["plugin", "list", "--json"])).unwrap();
+        let plugins = list["plugins"].as_array().unwrap();
+        let at = (plugins.iter()).position(|one| one["name"] == "claude-alt");
+        (at.unwrap(), plugins[at.unwrap()].clone())
+    };
+    let (row, _) = alt(&ui);
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_host_section(crate::manager::Section::Plugins, window, cx)
+        })
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        ready(window, ("plugin-settings", row))
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("plugin-settings", row), cx)
+    });
+    cx.wait_for(handle, WAIT, settled("ok")).await;
+
+    // 必填的空着：说明是哪一项，不关
+    in_window(cx, handle, |window, cx| window.click("ok", cx));
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, "plugin-settings-error")
+    })
+    .await;
+    // 第一格已经选中，直接输入
+    in_window(cx, handle, |window, cx| {
+        window.input("s3cret", cx);
+        window.click("ok", cx);
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        !shown(window, "ok") && ready(window, ("plugin-settings", row))
+    })
+    .await;
+    let (_, now) = alt(&ui);
+    assert_eq!(now["set"], serde_json::json!(["token"]), "{now}");
+    assert!(!now.to_string().contains("s3cret"), "密码不给各端");
+    ui.finish(cx);
+}

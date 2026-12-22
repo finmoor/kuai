@@ -440,6 +440,7 @@ button.wtag:hover { color: var(--fg); }
 .plgtbl code { font: calc(12px * var(--k)) var(--mono); color: var(--mute); }
 .plgtbl .plg-new { flex: none; padding: 0 6px; border-radius: 8px; background: color-mix(in srgb, var(--acc) 14%, transparent); font-size: calc(11.5px * var(--k)); color: var(--acc-t); }
 .plgtbl .plg-stay { flex: none; }
+.plg-bad { margin-top: 10px; color: var(--del); }
 .plgtbl .plg-src { overflow: hidden; text-overflow: ellipsis; }
 .plgtbl .plc-prog { width: 120px; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .plgtbl .plc-grp, .plgtbl .plc-st { width: 170px; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

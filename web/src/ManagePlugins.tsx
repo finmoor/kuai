@@ -4,9 +4,10 @@ import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t } from "./i18n";
 import { PluginCopyDialog } from "./PluginCopy";
+import { formCells, formSubmit, PluginForm, typedOf } from "./PluginForm";
 import { loadPlugins, plugins, pluginsBusy, runPlugin, type Confirm, type PluginRow } from "./plugins";
 import { generation, link, narrow, otherHosts } from "./state";
-import { Dialog, input } from "./ui";
+import { Dialog, input, reason } from "./ui";
 
 /** 启用前的确认：它能做什么、怎么运行、从哪来。回车不算，要点「启用」。 */
 function EnableDialog(props: { name: string; ask: Confirm; onClose: () => void }) {
@@ -95,6 +96,51 @@ function RemoveDialog(props: { name: string; ask: NonNullable<PluginRow["remove"
   );
 }
 
+/** 「设置」：清单里声明的几样；存下后插件下次用到时照新的起。 */
+function SettingsDialog(props: { name: string; ask: NonNullable<PluginRow["settings"]>; onClose: () => void }) {
+  const { ask } = props;
+  const [cells] = useState(() => formCells(ask.fields, ask.values, ask.set));
+  const [typed, setTyped] = useState(() => typedOf(cells));
+  const [error, setError] = useState("");
+  const save = () => {
+    try {
+      const values = formSubmit(ask.fields, typed, ask.set);
+      props.onClose();
+      void runPlugin("plugin.configure", { name: props.name, values });
+    } catch (err) {
+      setError(reason(err));
+    }
+  };
+  return (
+    <Dialog title={ask.title} onClose={props.onClose} width={520}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          save();
+        }}
+      >
+        <PluginForm
+          cells={cells}
+          typed={typed}
+          onChange={(next) => {
+            setTyped(next);
+            setError("");
+          }}
+        />
+        {error && <p class="dbody plg-bad">{error}</p>}
+        <div class="dbtns">
+          <button type="button" class="btn" onClick={props.onClose}>
+            {t("取消")}
+          </button>
+          <button type="submit" class="btn pri">
+            {t("保存")}
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 export function PluginsSection() {
   const live = link.value.phase === "live";
   // 回到这一页、重连上：再读一遍（命令行可能装过、改过，文件可能变了）
@@ -103,6 +149,7 @@ export function PluginsSection() {
   }, [live, generation.value]);
   const [asking, setAsking] = useState<PluginRow | null>(null);
   const [removing, setRemoving] = useState<PluginRow | null>(null);
+  const [setting, setSetting] = useState<PluginRow | null>(null);
   const [copying, setCopying] = useState<string | null>(null);
   const now = plugins.value;
   const busy = pluginsBusy.value;
@@ -166,6 +213,11 @@ export function PluginsSection() {
                   {row.enable.label}
                 </button>
               )}
+              {row.settings && (
+                <button class="btn sm" disabled={busy} onClick={() => setSetting(row)}>
+                  {t("设置")}
+                </button>
+              )}
               {row.disable && (
                 <button class="btn sm" disabled={busy} onClick={() => void runPlugin("plugin.disable", { name: row.name })}>
                   {t("停用")}
@@ -191,6 +243,7 @@ export function PluginsSection() {
         ))}
       </div>
       {asking?.enable && <EnableDialog name={asking.name} ask={asking.enable.confirm} onClose={() => setAsking(null)} />}
+      {setting?.settings && <SettingsDialog name={setting.name} ask={setting.settings} onClose={() => setSetting(null)} />}
       {copying && <PluginCopyDialog name={copying} onClose={() => setCopying(null)} />}
       {removing?.remove && <RemoveDialog name={removing.name} ask={removing.remove} onClose={() => setRemoving(null)} />}
     </div>

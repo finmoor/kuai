@@ -3,7 +3,7 @@
 //! （[`PluginsPage::pick`]）。
 
 use fr_core::i18n::{tr, tr_key, trc};
-use fr_core::plugins::{Confirm, Named, Pick, PluginRow, Remove, Source, View, method};
+use fr_core::plugins::{Configure, Confirm, Named, Pick, PluginRow, Remove, Source, View, method};
 use fr_ui::app_state::AppState;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
@@ -301,6 +301,26 @@ impl PluginsPage {
         });
     }
 
+    /// 「设置」：清单里声明的几样；存下后插件下次用到时照新的起。
+    fn settings_dialog(
+        &mut self,
+        name: String,
+        settings: fr_core::plugins::Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let page = cx.entity().downgrade();
+        let save = move |values: fr_core::form::Values, window: &mut Window, cx: &mut App| {
+            let ask = json!(Configure {
+                name: name.clone(),
+                values,
+            });
+            page.update(cx, |page, cx| page.run(method::CONFIGURE, ask, window, cx))
+                .ok();
+        };
+        crate::plugins_settings::open(settings, save, window, cx);
+    }
+
     /// 「复制到…」：选其他主机。
     fn copy_dialog(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
@@ -484,6 +504,18 @@ impl PluginsPage {
                 true => button.primary(),
                 false => button.outline(),
             });
+        }
+        if let Some(settings) = row.settings.clone() {
+            let name = row.name.clone();
+            actions = actions.child(
+                Button::new(("plugin-settings", index))
+                    .small()
+                    .label(tr("设置"))
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.settings_dialog(name.clone(), settings.clone(), window, cx)
+                    })),
+            );
         }
         if row.disable {
             let name = row.name.clone();
