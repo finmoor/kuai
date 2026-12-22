@@ -87,10 +87,11 @@ fun SessionScreen(
                 val wants = picked ?: (row?.chatFirst == true || show == SessionShow.CHAT)
                 val switches = talk || row?.talkSaved == true
                 Header(found, host.name, onBack, if (canFiles) ({ files = true }) else null, if (switches) wants else null, { picked = !wants }) { menu = true }
-                if (talk && wants) {
-                    ChatBody(core, host.id, id, row?.tool, onTerminal = { picked = false })
-                } else {
-                    TerminalBody(core, host.id, id, chat = wants)
+                when {
+                    // 列表还没到（刚打开、点了通知进来）：不知道该显示对话还是终端。先当终端接上去的话，电脑上的终端会被改成手机的大小
+                    found == null && !host.listed -> Strip(null, stringResource(R.string.term_connecting), spin = true)
+                    talk && wants -> ChatBody(core, host.id, id, row?.tool, onTerminal = { picked = false })
+                    else -> TerminalBody(core, host.id, id, chat = wants)
                 }
             }
             nav.pages.lastOrNull()?.let { FilePageHost(nav, it) }

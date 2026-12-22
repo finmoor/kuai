@@ -3764,6 +3764,85 @@ fn 插件带来的程序_握手时报给客户端_按它的编号找得到插件
     assert!(!now["chats"].to_string().contains("pix"), "{now}");
 }
 
+/// 新程序要过几秒才认回终端里的对话。这几秒列表里没有它的话，各端会从对话换成终端再换回来。
+#[test]
+fn 换成新程序_连着的对话列表里一直有_订阅头一份就有内容() {
+    let mut home = Home::new();
+    let claude_dir = home.dir.join("claude");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    home.env = vec![(
+        "CLAUDE_CONFIG_DIR".into(),
+        claude_dir.to_string_lossy().into_owned(),
+    )];
+    let Some(claude) = fake_claude(&home) else {
+        eprintln!("没有 csc.exe，跳过");
+        return;
+    };
+    let old = home.install("1.0.0-aaaaaaaaaaaa");
+    let new = home.install("1.0.1-bbbbbbbbbbbb");
+    let repo = home.dir.join("code");
+    std::fs::create_dir_all(&repo).unwrap();
+    let mut client = home.connect(&old);
+    client.hello();
+    let stream = client.send(
+        "term.open",
+        json!({
+            "key": repo, "cwd": repo, "cols": 160, "rows": 40, "shell": shell(),
+            "launch": {
+                "launch": { "command": claude.to_string_lossy(), "prompt": "paste" },
+                "prompt": "",
+            },
+        }),
+        &[],
+    );
+    let (response, _) = client.take("term.open 的回答", |r| r.id == stream && r.ask.is_none());
+    assert_eq!(response.error, None);
+    let term = serde_json::from_value::<TermOpened>(response.result.unwrap())
+        .unwrap()
+        .term;
+    client.output_until(stream, "fake-claude new ");
+    client.output_until(stream, "> ");
+    client.line(&term, "hello");
+    client.output_until(stream, "reply 13 to: hello");
+    let listed = term_until(&mut client, &term, "连上对话", |info| {
+        (info.talk.as_ref()).is_some_and(|talk| !talk.session.is_empty() && !talk.blank)
+    });
+    let before = listed.talk.unwrap();
+    // 假程序写的记录是空壳：补一句正经的
+    let records = (std::fs::read_dir(claude_dir.join("projects")).unwrap())
+        .map(|dir| dir.unwrap().path())
+        .map(|dir| dir.join(format!("{}.jsonl", before.session)))
+        .find(|file| file.is_file())
+        .expect("假程序的对话记录");
+    let said = json!({
+        "type": "user", "uuid": "u1", "parentUuid": null,
+        "timestamp": "2026-12-19T10:00:00.000Z",
+        "message": { "role": "user", "content": "hello" },
+    });
+    std::fs::write(&records, format!("{said}\n")).unwrap();
+
+    // 新版本的客户端连上来，常驻进程换成新的
+    let mut second = home.connect(&new);
+    assert_eq!(second.hello().build, "1.0.1-bbbbbbbbbbbb");
+    let watch = second.send("chat.watch", json!({ "id": term }), &[]);
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(6) {
+        let terms = second.terms();
+        let info = terms.iter().find(|info| info.term == term).unwrap();
+        let talk = (info.talk.as_ref())
+            .unwrap_or_else(|| panic!("过了 {:?} 列表里没有对话了", since.elapsed()));
+        assert_eq!((talk.agent, &talk.session), (before.agent, &before.session));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (first, _) = second.take("对话的整份", |r| r.id == watch && r.chunk);
+    let events: Vec<fr_core::agent::Event> =
+        serde_json::from_value(first.result.unwrap()["events"].clone()).unwrap();
+    let [fr_core::agent::Event::Snapshot(snapshot)] = events.as_slice() else {
+        panic!("先推整份：{events:?}");
+    };
+    assert_eq!(snapshot.items.len(), 1, "{:?}", snapshot.items);
+}
+
 #[test]
 fn 插件带来的程序_终端里起它_认成对话() {
     let mut home = Home::new();

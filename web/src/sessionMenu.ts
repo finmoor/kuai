@@ -13,7 +13,7 @@ import { splitEntry } from "./sessionSplit";
 import { showsTalk } from "./termPrefs";
 import { afterSession, madeOf } from "./worktreeAsk";
 import { BROWSER_KEYS, pastePaths, termTools } from "./Term";
-import { call, core, go, groups, narrow, route, rowOf, sessionActions, sideHidden, termSize, via, type SessionGroup, type SessionRow } from "./state";
+import { call, core, go, groups, narrow, route, rowOf, sessionActions, sessionInfo, sideHidden, termSize, via, type SessionGroup, type SessionRow } from "./state";
 import { attempt, confirm, fail, input, reason, type MenuEntry } from "./ui";
 
 // ---------- 固定、收起 ----------
@@ -208,7 +208,8 @@ async function upload(row: SessionRow, files: File[]): Promise<void> {
   const attach = row.talk && showsTalk(row) ? chatAttach.get(row.id) : undefined;
   if (attach) return attach(files);
   if (row.side.badge === "exited") return fail(t("终端未运行，无法发送。"));
-  if (row.state === "asleep") return fail(t("会话已休眠，请先点击「继续」。"));
+  const slept = sessionInfo(row.id)?.slept;
+  if (slept && !slept.waking) return fail(t("会话已休眠，请先点击「继续」。"));
   // 开着画面的：交给它（底下写进度，Esc 取消）
   const shown = termTools.get(row.id);
   if (shown) return shown.send(files);

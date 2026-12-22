@@ -302,6 +302,19 @@ export interface TermInfo {
   cwd: string;
   name: string;
   no_sleep?: boolean;
+  /** 休眠着、正在恢复。主机断开时也照它最后说的（`SessionRow.state` 那时一律是「不确定」） */
+  slept?: Slept;
+}
+
+/** 休眠的说明（同电脑版 `TermSlept`）。 */
+export interface Slept {
+  reason: "idle" | "manual" | "restart" | string;
+  freed?: number;
+  at: number;
+  waking?: boolean;
+  failed?: string;
+  typed?: string;
+  enter?: boolean;
 }
 
 export function sessionInfo(id: string): TermInfo | null {
@@ -644,9 +657,12 @@ async function connect(attempt: number, redial = false): Promise<void> {
     if (hello && (hello.version !== shook.version || hello.build !== shook.build)) {
       updated.value = shook.version;
     }
+    // 重连的还是那台：接着用原来的，列表到了整份换掉；页面不先空一下，打开着的会话留在原处
+    const same = hello?.machine === shook.machine && hello.os === shook.os && hello.root === shook.root ? host : null;
     hello = shook;
     host_programs(shook.machine, JSON.stringify(shook.programs ?? {}));
-    host = new Host(shook.os, shook.machine, shook.root);
+    same?.set_online(true);
+    host = same ?? new Host(shook.os, shook.machine, shook.root);
     arrived.value = false;
     const until = Number(localStorage.getItem(UNTIL));
     if (until > 0) host.came_back(until, termPrefs.value.away);

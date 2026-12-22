@@ -59,6 +59,8 @@ pub struct HostView {
     pub connected_at: u64,
     /// 是手机登录的那台电脑；别的经它连接
     pub hub: bool,
+    /// 收到过它的会话列表：没收到时列表空着、没有某个会话，都不能当真
+    pub listed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
@@ -897,15 +899,21 @@ impl Inner {
     }
 
     fn with_board(&self, id: &str, change: impl FnOnce(&mut Board)) {
-        {
+        let first = {
             let mut state = self.state.lock().unwrap();
             let Some(run) = state.runs.get_mut(id) else {
                 return;
             };
+            let before = run.board.arrived();
             change(&mut run.board);
-        }
+            run.board.arrived() != before
+        };
         self.tell_seen(id);
         self.publish(id);
+        // 头一份列表是空的：会话没有变化，「收到过了」要另外交给界面
+        if first {
+            self.publish_hosts();
+        }
     }
 
     /// 主机列表：电脑在前，经它连接的照电脑上的名单。
@@ -927,6 +935,7 @@ impl Inner {
                 unread,
                 connected_at: run.connected_at,
                 hub,
+                listed: run.board.arrived(),
             })
         };
         let others = (state.servers.iter())

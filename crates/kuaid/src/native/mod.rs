@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use fr_core::agent::{Event, History, HistoryAsk, Info, State, Status};
+use fr_core::agent::{Brief, Event, History, HistoryAsk, Info, State, Status};
 use fr_core::i18n::tr;
 use fr_core::program::Program;
 use fr_core::protocol::{ApiError, ErrorCode};
@@ -60,6 +60,8 @@ const WHOLE_ITEMS: usize = 5000;
 const AFTER_ANSWER: Duration = Duration::from_secs(8);
 /// 程序连着这么多次没找到才算退出了（进程表偶尔读不全）
 const MISSES: u32 = 2;
+/// 换成新程序前连着的对话，最多等这么久认回来
+const RECALL: Duration = Duration::from_secs(20);
 /// 往回翻时「第几条」从这里往下数：记录一共多少条要读到头才知道
 const FAR: usize = 1_000_000_000;
 /// 记着多少个没在跑的对话翻到了哪
@@ -77,7 +79,7 @@ struct Entry {
 }
 
 /// 从「新建对话」开的终端、程序还没连上对话的那一阵：会话列表里先报「正在启动」，先来的订阅记着，
-/// 认出来了交给它的 [`Talk`]。
+/// 认出来了交给它的 [`Talk`]。换成新程序（升级、重启）以后、认回来以前也用它（[`Native::recall`]）。
 struct Pending {
     program: Program,
     /// kuaid 替人拿着的第一句话（见 [`Talk::hold`]）
@@ -85,6 +87,36 @@ struct Pending {
     /// 启动时选的模型、思考深度、权限模式（见 [`Talk::launched`]）
     picks: talk::Picks,
     watchers: Vec<(u64, u64, Outbox)>,
+    recalled: Option<Recalled>,
+}
+
+/// 换成新程序前连着的对话。
+struct Recalled {
+    /// 那时的样子：认回来以前列表照它报
+    brief: Brief,
+    /// 等到什么时候
+    until: Instant,
+    /// 连着几次没看到程序在跑
+    missed: u32,
+}
+
+impl Recalled {
+    /// 认回来了：记录也读过。那时还没有会话号的（刚打开、还没问过）认得出界面就算。
+    fn back(&self, talk: &Talk) -> bool {
+        match self.brief.session.is_empty() {
+            true => talk.brief().is_some(),
+            false => talk.settled(),
+        }
+    }
+
+    /// 还等不等。`running`：这一次看到程序在跑。
+    fn waits(&mut self, running: bool) -> bool {
+        self.missed = match running {
+            true => 0,
+            false => self.missed + 1,
+        };
+        self.missed < MISSES && Instant::now() < self.until
+    }
 }
 
 impl Pending {
@@ -94,6 +126,26 @@ impl Pending {
             status: Status::Starting,
             queued: talk::held_queue(self.first.as_deref()),
             ..Info::default()
+        }
+    }
+
+    /// 不等了：还记着的订阅结束。
+    fn give_up(&mut self) {
+        let info = Info {
+            status: Status::Stopped,
+            ..self.info()
+        };
+        for (_, request, out) in self.watchers.drain(..) {
+            out.push(
+                &talk::events_chunk(request, &[Event::Info(Box::new(info.clone()))]),
+                &[],
+            );
+            let done = fr_core::protocol::Response {
+                id: request,
+                result: Some(serde_json::json!({})),
+                ..Default::default()
+            };
+            out.push(&done, &[]);
         }
     }
 }
@@ -115,6 +167,56 @@ struct Inner {
     stop: AtomicBool,
 }
 
+impl Inner {
+    /// 会话列表里带的（[`fr_core::protocol::TermInfo::talk`]）：连着的对话；换成新程序前连着、还没认回来的
+    /// 照那时的；「新建对话」刚开的是「正在启动」。
+    fn brief(&self, term: &str) -> Option<Brief> {
+        let waiting = {
+            let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            pending.get(term).map(|entry| match &entry.recalled {
+                Some(recalled) => (true, recalled.brief.clone()),
+                None => (false, entry.info().brief()),
+            })
+        };
+        if let Some((true, brief)) = waiting {
+            return Some(brief);
+        }
+        let bound = {
+            let talks = self.talks.lock().unwrap_or_else(|e| e.into_inner());
+            talks.get(term).and_then(|entry| entry.talk.brief())
+        };
+        bound.or(waiting.map(|(_, brief)| brief))
+    }
+
+    /// 垫着的认出来了：先来的订阅交给它，连上对话了不用再垫着。`running`：这一次看到有认得的程序在跑的
+    /// 终端。
+    fn settle(&self, running: &HashSet<String>) {
+        let talks = self.talks.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.retain(|term, entry| {
+            let found = talks.get(term).map(|found| found.talk.clone());
+            if let Some(recalled) = &mut entry.recalled {
+                let back = found.as_ref().is_some_and(|talk| recalled.back(talk));
+                if !back && recalled.waits(running.contains(term)) {
+                    return true;
+                }
+            }
+            let Some(talk) = found else {
+                let over = entry.recalled.is_some();
+                if over {
+                    entry.give_up();
+                }
+                return !over;
+            };
+            for (conn, request, out) in entry.watchers.drain(..) {
+                talk.watch(conn, request, &out);
+                ask_caps(self, talk.clone());
+            }
+            entry.recalled.is_none() && talk.brief().is_none()
+        });
+    }
+}
+
 /// 各个终端连着的对话。
 #[derive(Clone, Default)]
 pub struct Native(Arc<Inner>);
@@ -124,17 +226,12 @@ impl Native {
     /// [`Talk`]。会话列表里带上各终端连着的对话。
     pub fn start(&self, terms: &Registry) {
         let weak = Arc::downgrade(&self.0);
-        terms.set_talks(Box::new(move |term| {
-            let inner = weak.upgrade()?;
-            let bound = {
-                let talks = inner.talks.lock().unwrap_or_else(|e| e.into_inner());
-                talks.get(term).and_then(|entry| entry.talk.brief())
-            };
-            bound.or_else(|| {
-                let pending = inner.pending.lock().unwrap_or_else(|e| e.into_inner());
-                pending.get(term).map(|entry| entry.info().brief())
-            })
-        }));
+        terms.set_talks(Box::new(move |term| weak.upgrade()?.brief(term)));
+        for (term, talk) in terms.take_recalled() {
+            if let Ok(brief) = serde_json::from_value(talk) {
+                self.recall(&term, brief);
+            }
+        }
         let (weak, terms) = (Arc::downgrade(&self.0), terms.clone());
         let spawned = std::thread::Builder::new()
             .name("native".into())
@@ -357,18 +454,23 @@ impl Native {
 
     /// `chat.watch`（编号是终端的）：先推整份，之后推改动；这次运行结束时流结束。
     pub fn watch(&self, conn: u64, request: u64, term: &str, out: &Outbox) -> Result<()> {
-        let found = {
-            let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
-            talks.get(term).map(|entry| entry.talk.clone())
-        };
-        let talk = match found {
-            Some(talk) => talk,
+        // 两份一起看：认出来交接的那一下（[`Inner::settle`]）不会哪边都没有
+        let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = self.0.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let found = talks.get(term).map(|entry| entry.talk.clone());
+        match (pending.get_mut(term), found) {
+            // 换成新程序前连着的：认回来再推，先推一份空的会把各端手上的对话清掉
+            (Some(entry), _) if entry.recalled.is_some() => {
+                entry.watchers.push((conn, request, out.clone()));
+            }
+            (_, Some(talk)) => {
+                drop(pending);
+                drop(talks);
+                talk.watch(conn, request, out);
+                ask_caps(&self.0, talk);
+            }
             // 程序还在起：先推一份「正在启动」，认出来了接着推它的
-            None => {
-                let mut pending = self.0.pending.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(entry) = pending.get_mut(term) else {
-                    return Err(ApiError::not_found(tr("该终端没有关联的对话")).into());
-                };
+            (Some(entry), None) => {
                 let state = State {
                     info: entry.info(),
                     ..State::default()
@@ -376,11 +478,11 @@ impl Native {
                 let snapshot = Event::Snapshot(Box::new(state.snapshot()));
                 out.push(&talk::events_chunk(request, &[snapshot]), &[]);
                 entry.watchers.push((conn, request, out.clone()));
-                return Ok(());
             }
-        };
-        talk.watch(conn, request, out);
-        ask_caps(&self.0, talk);
+            (None, None) => {
+                return Err(ApiError::not_found(tr("该终端没有关联的对话")).into());
+            }
+        }
         Ok(())
     }
 
@@ -442,6 +544,25 @@ impl Native {
             first,
             picks,
             watchers: Vec::new(),
+            recalled: None,
+        };
+        let mut pending = self.0.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.insert(term.to_string(), entry);
+    }
+
+    /// 终端 `term` 在换成新程序（升级、重启）前连着对话，那时是 `brief` 这样：认回来要几秒，这期间列表照它
+    /// 报、来的订阅先等着。不然各端以为没有对话了，从对话换成终端再换回来。
+    fn recall(&self, term: &str, brief: Brief) {
+        let entry = Pending {
+            program: brief.agent,
+            first: None,
+            picks: talk::Picks::default(),
+            watchers: Vec::new(),
+            recalled: Some(Recalled {
+                brief,
+                until: Instant::now() + RECALL,
+                missed: 0,
+            }),
         };
         let mut pending = self.0.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.insert(term.to_string(), entry);
@@ -454,24 +575,8 @@ impl Native {
     /// 不等了（程序没起来、退出了、一直没连上对话）：还记着的订阅结束，列表里不再报。
     pub fn unexpect(&self, term: &str) {
         let gone = (self.0.pending.lock().unwrap_or_else(|e| e.into_inner())).remove(term);
-        let Some(entry) = gone else {
-            return;
-        };
-        let info = Info {
-            status: Status::Stopped,
-            ..entry.info()
-        };
-        for (_, request, out) in entry.watchers {
-            out.push(
-                &talk::events_chunk(request, &[Event::Info(Box::new(info.clone()))]),
-                &[],
-            );
-            let done = fr_core::protocol::Response {
-                id: request,
-                result: Some(serde_json::json!({})),
-                ..Default::default()
-            };
-            out.push(&done, &[]);
+        if let Some(mut entry) = gone {
+            entry.give_up();
         }
     }
 
@@ -1280,6 +1385,7 @@ fn scan(inner: &Arc<Inner>, terms: &Registry) {
             found.insert(session.id.clone(), (session, program, pid, argv));
         }
     }
+    let running: HashSet<String> = found.keys().cloned().collect();
     let mut talks = inner.talks.lock().unwrap_or_else(|e| e.into_inner());
     talks.retain(|term, entry| {
         let same = (found.get(term)).is_some_and(|(_, program, pid, _)| {
@@ -1310,7 +1416,7 @@ fn scan(inner: &Arc<Inner>, terms: &Registry) {
         // 「新建对话」开的：启动时选的先照着显示，替人拿着的第一句话接着报
         let (first, picks) = {
             let pending = inner.pending.lock().unwrap_or_else(|e| e.into_inner());
-            match pending.get(&term) {
+            match pending.get(&term).filter(|entry| entry.recalled.is_none()) {
                 Some(entry) => (entry.first.clone(), Some(entry.picks.clone())),
                 None => (None, None),
             }
@@ -1332,18 +1438,8 @@ fn scan(inner: &Arc<Inner>, terms: &Registry) {
             Err(err) => crate::daemon::log(&format!("起不了终端 {term} 的线程：{err}")),
         }
     }
-    // 「新建对话」开的：认出来了，先来的订阅交给它；连上对话了不用再垫着
-    let mut pending = inner.pending.lock().unwrap_or_else(|e| e.into_inner());
-    pending.retain(|term, entry| {
-        let Some(found) = talks.get(term) else {
-            return true;
-        };
-        for (conn, request, out) in entry.watchers.drain(..) {
-            found.talk.watch(conn, request, &out);
-            ask_caps(inner, found.talk.clone());
-        }
-        found.talk.brief().is_none()
-    });
+    drop(talks);
+    inner.settle(&running);
 }
 
 /// 这家的 agent 实现给不给「能选什么」。
