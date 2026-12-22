@@ -87,7 +87,7 @@ test("对方不回显的攒成一行，能退格", () => {
 
 /** 起 client.js，回它写的和退出码。 */
 function run(port, input) {
-  const config = { host: "127.0.0.1", port, encoding: "gbk", term: "vt220", enter: "cr", user: "ops", password: "secret", lang: "zh-CN" };
+  const config = { host: "127.0.0.1", port, name: `127.0.0.1:${port}`, encoding: "gbk", term: "vt220", enter: "cr", user: "ops", password: "secret", lang: "zh-CN" };
   const child = spawn(process.execPath, [path.join(__dirname, "client.js")], {
     env: { ...process.env, KUAI_TELNET: JSON.stringify(config) },
   });

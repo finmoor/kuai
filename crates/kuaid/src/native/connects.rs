@@ -25,17 +25,31 @@ use super::caller::{self, Caller};
 use super::open::Held;
 use super::points::failed;
 use super::running::{Running, find_in, search_path};
+use crate::sshx::forward::Tunnel;
+use crate::sshx::plugged;
 
 /// 要连的一条：用哪种、交给插件的值（默认值填好了，密码也在）、给人看的名字。
 pub struct Dial {
     pub offer: Offer,
     pub values: Values,
     pub name: String,
+    /// 列表里写的地址
+    pub address: String,
+    /// 经跳板机的：转发开着，`values` 里换成了本机的地址
+    pub tunnel: Option<Arc<Tunnel>>,
 }
 
 impl Dial {
     pub fn way(&self) -> Way {
         way(&self.offer)
+    }
+
+    /// 插件报的错。经跳板机的，插件只看得到连上本机又断了：那边连不过去的，写跳板机说的原因。
+    fn explain(&self, err: ApiError) -> anyhow::Error {
+        match self.tunnel.as_ref().and_then(|tunnel| tunnel.refused()) {
+            Some(reason) => ApiError::new(err.code, plugged::refused(&reason)).into(),
+            None => err.into(),
+        }
     }
 }
 
@@ -53,6 +67,7 @@ pub struct Open {
     held: Held,
     /// 开在哪一个进程里：插件重起过就是新的那个
     running: Arc<Mutex<Arc<Running>>>,
+    _tunnel: Option<Arc<Tunnel>>,
 }
 
 fn locked(running: &Mutex<Arc<Running>>) -> MutexGuard<'_, Arc<Running>> {
@@ -108,12 +123,13 @@ impl Native {
         let ask = ConnectTest {
             connect: dial.offer.id.clone(),
             values: dial.values.clone(),
+            address: dial.address.clone(),
             by: Default::default(),
         };
         let done: Tested = (self.plugin_for(dial)).and_then(|running| {
             (running.call("connect.test", &ask))
                 .map_err(failed(&dial.offer.plugin, "连接测试"))
-                .map_err(Into::into)
+                .map_err(|err| dial.explain(err))
         })?;
         Ok(done.message)
     }
@@ -139,14 +155,16 @@ impl Native {
         let running = self.plugin_for(dial)?;
         let held = self.0.plugins.opens.add(name, "connect", &dial.name);
         let ask = ask_open(dial, &held.key, view);
-        let done: ConnectOpened =
-            (running.call("connect.open", &ask)).map_err(failed(name, "连接"))?;
+        let done: ConnectOpened = (running.call("connect.open", &ask))
+            .map_err(failed(name, "连接"))
+            .map_err(|err| dial.explain(err))?;
         held.opened(&running);
         let plugin = name.clone();
         let open = Open {
             plugin,
             held,
             running: Arc::new(Mutex::new(running)),
+            _tunnel: dial.tunnel.clone(),
         };
         Ok((open, done))
     }
@@ -224,6 +242,7 @@ fn ask_open(dial: &Dial, key: &str, view: View) -> ConnectOpen {
         key: key.to_string(),
         connect: dial.offer.id.clone(),
         values: dial.values.clone(),
+        address: dial.address.clone(),
         view,
         ..ConnectOpen::default()
     }

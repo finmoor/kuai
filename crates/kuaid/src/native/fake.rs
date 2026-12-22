@@ -27,10 +27,17 @@ pub fn stand_in() -> bool {
         return false;
     };
     let name = (exe.file_stem()).map(|stem| stem.to_string_lossy().to_lowercase());
-    if !["tailscale", "docker", "wsl"].contains(&name.as_deref().unwrap_or_default()) {
+    if !["tailscale", "docker", "wsl", "ssh"].contains(&name.as_deref().unwrap_or_default()) {
         return false;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if name.as_deref() == Some("ssh") {
+        // `-G`（问配置）：什么都没有
+        if !args.iter().any(|arg| arg == "-G") {
+            std::process::exit(jump(&exe, &args));
+        }
+        return true;
+    }
     if args.iter().any(|arg| arg == "exec" || arg == "--exec") {
         let _ = std::fs::write(exe.with_extension("exec"), args.join("\n"));
         if args.iter().any(|arg| arg == "-it") {
@@ -53,6 +60,57 @@ pub fn stand_in() -> bool {
     let said = own.or_else(|| std::fs::read(exe.with_extension("out")).ok());
     let _ = std::io::stdout().write_all(&said.unwrap_or_default());
     true
+}
+
+/// 替身的 `ssh`，只做 `-L` 转发：目标照 `ssh.hosts`（一行一个 `名字:端口=地址:端口`）改写，没有的连
+/// 不过去。参数记进 `ssh.args`；有 `ssh.deny` 的登录不上；出现 `ssh.drop` 就断开。
+fn jump(exe: &std::path::Path, args: &[String]) -> i32 {
+    use std::net::{TcpListener, TcpStream};
+    let _ = std::fs::write(exe.with_extension("args"), args.join("\n"));
+    if exe.with_extension("deny").exists() {
+        eprintln!("ops@jump: Permission denied (publickey).");
+        return 255;
+    }
+    let rule = args.iter().skip_while(|arg| *arg != "-L").nth(1);
+    let Some((port, target)) = rule
+        .and_then(|rule| rule.strip_prefix("127.0.0.1:"))
+        .and_then(|rule| rule.split_once(':'))
+    else {
+        return 1;
+    };
+    let Ok(listener) = TcpListener::bind(format!("127.0.0.1:{port}")) else {
+        eprintln!("bind [127.0.0.1]:{port}: Address already in use");
+        return 255;
+    };
+    eprintln!("Authenticated to jump ([127.0.0.1]:22) using \"publickey\".");
+    let (hosts, target) = (exe.with_extension("hosts"), target.to_string());
+    std::thread::spawn(move || {
+        for near in listener.incoming().flatten() {
+            let hosts = std::fs::read_to_string(&hosts).unwrap_or_default();
+            let place = (hosts.lines())
+                .filter_map(|line| line.split_once('='))
+                .find(|(name, _)| *name == target);
+            let Some(far) = place.and_then(|(_, place)| TcpStream::connect(place).ok()) else {
+                eprintln!("channel 2: open failed: connect failed: Connection refused");
+                continue;
+            };
+            for (from, to) in [(&near, &far), (&far, &near)] {
+                let (Ok(mut from), Ok(mut to)) = (from.try_clone(), to.try_clone()) else {
+                    continue;
+                };
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from, &mut to);
+                    let _ = to.shutdown(std::net::Shutdown::Write);
+                });
+            }
+        }
+    });
+    let drop = exe.with_extension("drop");
+    while std::fs::remove_file(&drop).is_err() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    eprintln!("Connection to jump closed by remote host.");
+    255
 }
 
 /// 假的 shell：敲一行答一行，`exit <码>` 退出。

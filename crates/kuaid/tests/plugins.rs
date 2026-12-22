@@ -1003,6 +1003,124 @@ fn 连接方式_telnet() {
     home.fails(&["ssh", "host", "set", &id, "--with", "user=x"]);
 }
 
+/// 经跳板机连：转发由替身的 ssh 做，要去的主机名只有它那边认得。
+#[test]
+fn 连接方式_经跳板机() {
+    let Some(mut home) = Home::new() else { return };
+    let ssh = stand_in(&mut home, "ssh");
+    let exe = ssh.with_extension(std::env::consts::EXE_EXTENSION);
+    let exe = exe.to_string_lossy().into_owned();
+    home.env.push(("FR_TEST_SSH".into(), exe));
+    let (port, passwords) = telnet_device();
+    let desktop = Fake::new("vnc", json!({ "name": "前台" }));
+    let hosts = format!(
+        "switch.inner:2323=127.0.0.1:{port}\ndesk.inner:5900=127.0.0.1:{}\n",
+        desktop.port
+    );
+    std::fs::write(ssh.with_extension("hosts"), hosts).unwrap();
+    home.add("telnet");
+    home.add("vnc");
+    home.add("docker-shell");
+    home.kuai(&["ssh", "host", "add", "跳板", "ops@jump", "-q"]);
+    let add = |name: &str, kind: &str, with: &[&str]| {
+        let mut args = vec!["ssh", "host", "add", name, "--connect", kind, "-q"];
+        args.extend(with.iter().flat_map(|with| ["--with", *with]));
+        home.run(&args)
+    };
+    let device = [
+        "host=switch.inner",
+        "port=2323",
+        "user=ops",
+        "password=secret",
+    ];
+    assert!(add("交换机", "telnet/telnet", &device).0);
+    assert!(add("前台", "vnc/vnc", &["host=desk.inner"]).0);
+
+    // 直接连的解析不了那个名字；选了跳板机的连得上，说的是主机自己的地址
+    let err = home.fails(&["ssh", "host", "test", "交换机"]);
+    assert!(err.contains("switch.inner:2323"), "{err}");
+    home.kuai(&["ssh", "host", "set", "交换机", "--jump", "跳板"]);
+    let tested = home.json(&["ssh", "host", "test", "交换机"]);
+    assert_eq!(tested["message"], "车间交换机");
+    let args = std::fs::read_to_string(ssh.with_extension("args")).unwrap();
+    assert!(
+        args.contains(":switch.inner:2323") && args.ends_with("\nops@jump"),
+        "{args}"
+    );
+
+    // 最近一次的 ssh 开在哪个端口
+    let latest = || {
+        let args = std::fs::read_to_string(ssh.with_extension("args")).ok()?;
+        args.lines().find_map(|line| {
+            let (near, _) = line.strip_prefix("127.0.0.1:")?.split_once(':')?;
+            near.parse::<u16>().ok()
+        })
+    };
+
+    // 终端：转发跟着它起、跟着它停
+    let term = home.kuai(&["ssh", "connect", "交换机", "-q"]);
+    assert_eq!(passwords.recv_timeout(TIMEOUT).unwrap(), "secret");
+    let screen = home.wait("ready", || {
+        let screen = home.kuai(&["session", "capture", &term]);
+        screen.contains("ready ").then_some(screen)
+    });
+    assert!(screen.contains("已连接 switch.inner:2323"), "{screen}");
+    let near = latest().unwrap();
+    let listening = || TcpStream::connect(("127.0.0.1", near)).is_ok();
+    assert!(listening());
+    home.kuai(&["session", "send", &term, "quit", "--enter"]);
+    let ended = home.wait("结束", || {
+        let shown = home.json(&["session", "show", &term]);
+        (shown["alive"] == false).then_some(shown)
+    });
+    assert_eq!(ended["ssh"]["reason"], Value::Null);
+    home.wait("转发停了", || (!listening()).then_some(()));
+
+    // 分组的跳板机也算；网页视图的转发断了，在原来的端口上重连
+    home.kuai(&["ssh", "group", "add", "机房", "--jump", "跳板"]);
+    home.kuai(&["ssh", "host", "set", "前台", "--group", "机房"]);
+    let opened = Opened::new(&home, &["ssh", "connect", "前台"]);
+    let now = opened.next();
+    assert_eq!(now["state"], "up", "{now}");
+    let web = now["web"]["port"].as_u64().unwrap() as u16;
+    let path = now["web"]["path"].as_str().unwrap().to_string();
+    let hello = || Socket::new(web, &path).read(12);
+    assert_eq!(hello(), b"RFB 003.008\n");
+    std::fs::write(ssh.with_extension("drop"), "").unwrap();
+    home.wait("断开", || {
+        (!ssh.with_extension("drop").exists()).then_some(())
+    });
+    let was = latest().unwrap();
+    std::fs::remove_file(ssh.with_extension("args")).unwrap();
+    assert_eq!(home.wait("重连", latest), was);
+    drop(opened);
+
+    // 跳板机那边连不过去、跳板机登录不上，各说各的
+    std::fs::write(ssh.with_extension("hosts"), "").unwrap();
+    let refused = "跳板机无法连接该主机：Connection refused";
+    for name in ["交换机", "前台"] {
+        home.kuai(&["ssh", "host", "set", name, "--jump", "跳板"]);
+        let err = home.fails(&["ssh", "host", "test", name]);
+        assert!(err.contains(refused), "{err}");
+        let err = home.fails(&["ssh", "connect", name]);
+        assert!(err.contains(refused), "{err}");
+    }
+    std::fs::write(ssh.with_extension("deny"), "").unwrap();
+    let err = home.fails(&["ssh", "host", "test", "交换机"]);
+    assert!(err.contains("无法连接跳板机 跳板"), "{err}");
+    assert!(err.contains("Permission denied"), "{err}");
+    let err = home.fails(&["ssh", "connect", "交换机"]);
+    assert!(err.contains("Permission denied"), "{err}");
+
+    // 不支持的：自己选的不收，分组的不用
+    assert!(add("容器", "docker-shell/docker", &["container=web"]).0);
+    let err = home.fails(&["ssh", "host", "set", "容器", "--jump", "跳板"]);
+    assert!(err.contains("不支持跳板机"), "{err}");
+    home.kuai(&["ssh", "host", "set", "容器", "--group", "机房"]);
+    let err = home.fails(&["ssh", "host", "test", "容器"]);
+    assert!(!err.contains("跳板机"), "{err}");
+}
+
 /// 插件自带的假服务器（它目录里的 `test-server.js`）：头一行写出端口，后面一行一样收到的。
 struct Fake {
     port: u16,

@@ -406,6 +406,8 @@ pub struct ConnectDef {
     pub names_en: BTreeMap<View, String>,
     /// 列表、顶栏上写的地址：`{host}:{port}`。不写的把填了的连着写
     pub address: String,
+    /// 能经跳板机连：主机、端口是哪两个字段
+    pub tunnel: Vec<String>,
     /// 每台主机要填的
     #[serde(rename = "field")]
     pub fields: Vec<fr_core::form::Field>,
@@ -418,7 +420,7 @@ impl ConnectDef {
             names: self.names.clone(),
             names_en: self.names_en.clone(),
             address: self.address.clone(),
-            ..Way::default()
+            tunnel: self.tunnel.clone(),
         }
     }
 }

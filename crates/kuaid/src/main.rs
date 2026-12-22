@@ -149,6 +149,7 @@ fn main() {
         }
         // SSH 会话里跑的是这个：包着 ssh，把它的标准错误接到日志（见 `sshx::run`）
         [sshx::RUN_FLAG, log, program @ ..] => sshx::run(log, program),
+        [sshx::tunnel::TETHER_FLAG, program @ ..] => sshx::tunnel::hold(program),
         // SSH 页的主机的第一台由 kuaid 找路：被 ssh 当作 ProxyCommand 启动（见 `sshx::route`）
         [sshx::route::VIA_FLAG, host, to_host, to_port] => {
             std::process::exit(sshx::route::helper(host, to_host, to_port))

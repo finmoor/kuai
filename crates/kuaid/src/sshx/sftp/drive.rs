@@ -48,8 +48,7 @@ pub struct Drive {
 impl Drive {
     pub fn connect(dial: &Dial, host: &Host) -> Result<Drive> {
         let sig = super::super::route_sig(&dial.store, &host.id);
-        let secrets = dial.secrets.get(&host.id).map(String::as_str);
-        let ready = super::super::plugged::dial_with(&dial.native, host, secrets)?;
+        let ready = super::super::plugged::ready(dial, host)?;
         let (open, files) = dial.native.open_files(&ready)?;
         Ok(Drive {
             open: Arc::new(open),

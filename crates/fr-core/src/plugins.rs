@@ -254,6 +254,14 @@ pub struct ConnectAsk {
     /// 改已有的：它的编号。没填的密码用它存着的（地址没变才给）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub host: String,
+    /// 正填着的跳板机、分组（编号）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// 同 [`SshOpen::secrets`](crate::protocol::SshOpen::secrets)：登录跳板机用
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secrets: BTreeMap<String, String>,
 }
 
 /// 连上了：插件说连到的是什么。

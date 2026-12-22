@@ -4,22 +4,21 @@
 //! 密码类的一台主机存一条（[`super::secrets`]），内容是「字段 → 值」的 JSON，和 SSH 密码一起同步。它只对
 //! 存的时候那种连接方式、那个地址作数，改了就不再交出去。
 
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use fr_core::connect;
 use fr_core::form::{self, Field, Kind, Values};
 use fr_core::i18n::tr;
 use fr_core::plugins::ConnectAsk;
 use fr_core::protocol::{ApiError, ErrorCode};
-use fr_core::store::{Connect, Host, Op, Store};
+use fr_core::store::{Connect, Forward, Host, Op, Store};
 use fr_core::tf;
 
-use super::{Link, Plan, RUN_FLAG, log_path, path_text, secrets};
-use crate::conn::Shared;
-use crate::native::Native;
-use crate::native::connects::Dial;
+use super::sftp::Dial;
+use super::{Link, Plan, RUN_FLAG, forward, log_path, path_text, route, secrets, tunnel};
+use crate::conn::{Conn, Shared};
+use crate::native::connects::Dial as Plugged;
 
 /// 存了这些改动以后，这几台主机的密码类要存成什么；空的是删掉。
 pub type Filed = Vec<(String, Values)>;
@@ -213,39 +212,49 @@ pub fn saved_fields(
         .collect()
 }
 
-/// 存着的主机 `host` 怎么连：填的和密码合到一起，没填的用默认值。
-pub fn dial(shared: &Shared, store: &Store, host: &Host) -> Result<Dial> {
-    let secrets = secrets::one(&shared.ssh_secrets(), store, &host.id);
-    dial_with(&shared.native, host, secrets.as_deref())
+/// 主机 `host` 怎么连：填的和 `dial` 里的密码合到一起，没填的用默认值。经跳板机的先把转发开好。
+pub fn ready(dial: &Dial, host: &Host) -> Result<Plugged> {
+    let (mut ready, forward) = prepare(dial, host)?;
+    if let Some(forward) = forward {
+        let name = (dial.store.host(&forward.host)).map_or(String::new(), |jump| jump.name.clone());
+        let opened = forward::tunnel(dial.clone(), forward);
+        let opened = opened.map_err(|err| match err.is::<ApiError>() {
+            true => err,
+            false => anyhow!(tf!(
+                "无法连接跳板机 {name}：{err}",
+                name = name,
+                err = format!("{err:#}")
+            )),
+        })?;
+        ready.tunnel = Some(Arc::new(opened));
+    }
+    Ok(ready)
 }
 
-/// 同 [`dial`]，`secrets` 是存着的密码类（那一条 JSON）。
-pub fn dial_with(native: &Native, host: &Host, secrets: Option<&str>) -> Result<Dial> {
+/// 同 [`ready`]，要的转发还没开。
+fn prepare(dial: &Dial, host: &Host) -> Result<(Plugged, Option<Forward>)> {
     let connect = host.connect.clone().unwrap_or_default();
-    let secrets = secrets.and_then(|text| serde_json::from_str(text).ok());
-    ready(
-        native,
-        connect,
-        secrets.unwrap_or_default(),
-        host.name.clone(),
-    )
-}
-
-fn ready(native: &Native, connect: Connect, secrets: Values, name: String) -> Result<Dial> {
-    let offer = native.connect_offer(&connect)?;
+    let offer = dial.native.connect_offer(&connect)?;
     let mut values = connect.values;
-    values.extend(secrets);
+    let secrets = dial.secrets.get(&host.id);
+    let secrets = secrets.and_then(|text| serde_json::from_str::<Values>(text).ok());
+    values.extend(secrets.unwrap_or_default());
     let values = form::filled(&offer.fields, &values);
     form::check(&offer.fields, &values).map_err(|said| ApiError::new(ErrorCode::Failed, said))?;
-    Ok(Dial {
+    let mut ready = Plugged {
         offer,
         values,
-        name,
-    })
+        name: host.name.clone(),
+        address: connect.address,
+        tunnel: None,
+    };
+    let jump = dial.store.resolve(host.clone()).jump;
+    let forward = tunnel::divert(dial, jump.as_deref(), &mut ready)?;
+    Ok((ready, forward))
 }
 
 /// `plugin.connect.test`：照正填着的试一次。没填的密码用主机存着的（地址没变才给）。
-pub fn test(shared: &Shared, ask: ConnectAsk) -> Result<String> {
+pub fn test(shared: &Shared, conn: &Conn, ask: ConnectAsk) -> Result<String> {
     let store = shared.workspaces.get();
     let Filled {
         connect, secrets, ..
@@ -254,35 +263,54 @@ pub fn test(shared: &Shared, ask: ConnectAsk) -> Result<String> {
         Some(host) => host.name.clone(),
         None => connect.address.clone(),
     };
-    shared
-        .native
-        .test_connect(&ready(&shared.native, connect, secrets, name)?)
+    let mut dial = shared.ssh_dial(Some(conn), ask.secrets)?;
+    (dial.secrets).insert(ask.host.clone(), serde_json::to_string(&secrets)?);
+    let host = Host {
+        id: ask.host,
+        name,
+        jump: ask.jump,
+        group: ask.group,
+        connect: Some(connect),
+        ..Host::default()
+    };
+    shared.native.test_connect(&ready(&dial, &host)?)
 }
 
 /// 主机 `host` 的终端怎么起：在伪终端里运行插件给的命令，标准错误接到日志（同 ssh，见 [`super::run`]）。
-pub fn terminal(
-    shared: &Shared,
-    store: &Store,
-    host: &Host,
-    (helper, run): (&Path, &Path),
-) -> Result<Plan> {
-    let (open, plan) = shared.native.open_terminal(&dial(shared, store, host)?)?;
-    let log = log_path(run)?;
-    let mut program = vec![path_text(helper), RUN_FLAG.to_string(), path_text(&log)];
+///
+/// 经跳板机的，转发也由那个程序起（见 [`tunnel::run`]）：插件算命令的时候还没开。
+pub fn terminal(dial: &Dial, host: &Host) -> Result<Plan> {
+    let (ready, forward) = prepare(dial, host)?;
+    let (open, plan) = dial.native.open_terminal(&ready)?;
+    let log = log_path(&dial.run)?;
+    let mut program = vec![
+        path_text(&dial.helper),
+        RUN_FLAG.to_string(),
+        path_text(&log),
+    ];
     program.extend(plan.argv);
+    let mut env: Vec<(String, String)> = plan.env.into_iter().collect();
+    let (mut hops, mut tags) = (1, Vec::new());
+    if let Some(forward) = &forward {
+        let (spec, jumps, marks) = tunnel::spec(dial, forward)?;
+        env.push((tunnel::SPEC.to_string(), spec));
+        (hops, tags) = (hops + jumps as u32, marks);
+    }
+    let link = Arc::new(Link {
+        host: host.id.clone(),
+        hops,
+        log,
+        tags,
+        plugged: true,
+        open: Mutex::new(Some(open)),
+        state: Mutex::default(),
+    });
+    route::watch(&link);
     Ok(Plan {
         program,
-        env: plan.env.into_iter().collect(),
+        env,
         cwd: Some(plan.cwd).filter(|cwd| !cwd.is_empty()),
-        link: Arc::new(Link {
-            host: host.id.clone(),
-            hops: 1,
-            log,
-            tags: Vec::new(),
-            plugged: true,
-            open: Mutex::new(Some(open)),
-            state: Mutex::default(),
-        }),
+        link,
     })
 }
 
@@ -320,12 +348,17 @@ impl Visible {
     }
 }
 
-/// 插件给的命令写在标准错误里的，最后几行：没连上、出错退出时当原因。
+/// 跳板机连不到主机时的那句话。
+pub fn refused(reason: &str) -> String {
+    tf!("跳板机无法连接该主机：{reason}", reason)
+}
+
+/// 插件给的命令写在标准错误里的，最后几行：没连上、出错退出时当原因。经跳板机的，ssh 也写在这里。
 pub fn reason(log: &str) -> Option<String> {
-    let lines: Vec<&str> = (log.lines())
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
+    if let Some(reason) = fr_core::ssh::refused(log) {
+        return Some(refused(reason));
+    }
+    let lines: Vec<&str> = fr_core::ssh::said(log).collect();
     let last = &lines[lines.len().saturating_sub(LINES)..];
     let text: String = last.join("\n").chars().take(MOST).collect();
     (!text.is_empty()).then_some(text)
