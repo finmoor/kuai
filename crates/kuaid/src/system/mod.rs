@@ -23,25 +23,24 @@ use fr_core::system::{Net, Process, SystemInfo};
 const EVERY: Duration = Duration::from_secs(2);
 /// 只要那几样的隔多久一份：左栏那一行一直开着
 const EVERY_BRIEF: Duration = Duration::from_secs(5);
-/// 头两份隔这么久：占用率、网速要两次相减，早点有
-const FIRST: Duration = Duration::from_secs(1);
+/// 开始以后隔这么久报头一份：占用率、网速要两次相减
+const FIRST: Duration = Duration::from_millis(400);
 /// 占 CPU、内存最多的各报这么多个
 const TOP: usize = 5;
 
-/// 量这台电脑，马上一份，之后隔一会儿一份，直到 `stopped`。`brief`：只要 CPU、内存、磁盘。返回这个
-/// 系统量不量得了。
+/// 量这台电脑，隔一会儿报一份，直到 `stopped`。`brief`：只要 CPU、内存、磁盘。返回这个系统量不量得了。
 pub fn watch(brief: bool, stopped: &dyn Fn() -> bool, each: &mut dyn FnMut(SystemInfo)) -> bool {
     let Some(mut machine) = local::Machine::new(brief) else {
         return false;
     };
+    // 先量一遍垫底：报出去的每一份都是全的，界面不用先画没有占用率的
+    machine.sample();
     let mut wait = FIRST;
-    loop {
+    while !rest(wait, stopped) {
         each(machine.sample());
-        if rest(wait, stopped) {
-            return true;
-        }
         wait = if brief { EVERY_BRIEF } else { EVERY };
     }
+    true
 }
 
 /// 歇 `wait` 这么久，途中 `stopped` 了马上返回 true。
@@ -217,16 +216,18 @@ mod tests {
     fn 量得出这台电脑() {
         let mut seen: Vec<SystemInfo> = Vec::new();
         let count = std::cell::Cell::new(0);
-        let supported = watch(false, &|| count.get() == 2, &mut |info| {
+        let supported = watch(false, &|| count.get() == 1, &mut |info| {
             count.set(count.get() + 1);
             seen.push(info);
         });
         assert!(supported);
-        assert_eq!(seen.len(), 2);
-        let (first, second) = (&seen[0], &seen[1]);
+        assert_eq!(seen.len(), 1);
+        // 头一份就是全的
+        let first = &seen[0];
         assert!(!first.os.is_empty() && !first.kernel.is_empty() && !first.arch.is_empty());
         assert!(!first.host.is_empty() && first.uptime > 0);
-        assert!(first.cpu.cores > 0 && first.cpu.percent.is_none() && first.net.is_none());
+        assert!(first.cpu.cores > 0);
+        assert!(first.cpu.percent.is_some_and(|percent| percent <= 100));
         assert!(first.mem.used > 0 && first.mem.used < first.mem.total);
         assert!(!first.disks.is_empty());
         for disk in &first.disks {
@@ -235,19 +236,18 @@ mod tests {
                 "{disk:?}"
             );
         }
-        assert!(second.cpu.percent.is_some_and(|percent| percent <= 100));
-        assert!(second.net.is_some());
-        assert!(!second.top.is_empty() && second.top.len() <= 2 * TOP);
-        // 自己占着内存，编号对得上的那种
+        assert!(first.net.is_some());
+        assert!(!first.top.is_empty() && first.top.len() <= 2 * TOP);
         assert!(
-            second
-                .top
-                .iter()
-                .all(|one| one.pid > 0 && !one.name.is_empty())
+            (first.top.iter()).all(|one| one.pid > 0 && !one.name.is_empty() && one.cpu.is_some())
         );
 
-        let mut brief = Vec::new();
-        watch(true, &|| true, &mut |info| brief.push(info));
+        let mut brief: Vec<SystemInfo> = Vec::new();
+        let done = std::cell::Cell::new(false);
+        watch(true, &|| done.get(), &mut |info| {
+            done.set(true);
+            brief.push(info);
+        });
         let brief = &brief[0];
         assert!(brief.mem.total > 0 && !brief.disks.is_empty() && brief.cpu.cores > 0);
         assert!(brief.os.is_empty() && brief.top.is_empty() && brief.uptime == 0);

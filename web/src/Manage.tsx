@@ -1,9 +1,10 @@
-// 管理此主机：仓库、预设、AI 程序、插件、通知、连接、常驻进程、手机、网页（同电脑版的「管理此主机」）。
+// 管理此主机：概览、仓库、预设、AI 程序、插件、通知、连接、常驻进程、手机、网页（同电脑版的「管理此主机」）。
 import { type ComponentChildren } from "preact";
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
 import { host_join } from "./core/fr_web";
 import { DirBrowser } from "./DirBrowser";
+import { OverviewSection } from "./HostInfo";
 import { CloneDialog, NewProjectDialog } from "./RepoAdd";
 import { WorktreePage } from "./ManageWorktrees";
 import { PresetsSection } from "./ManagePresets";
@@ -58,6 +59,7 @@ const SECTIONS: {
   /** 要人处理的有几个（黄底的数）；没有不画 */
   wait?: () => number;
 }[] = [
+  { key: "overview", icon: "activity", text: () => t("概览"), when: () => can("system") },
   { key: "repos", icon: "folderGit", text: () => t("仓库|列表"), count: () => countOf((host) => (JSON.parse(host.repos_page("")) as { total: number }).total) },
   { key: "presets", icon: "play", text: () => t("预设|列表"), count: () => countOf((host) => (JSON.parse(host.presets_page()) as { rows: unknown[] }).rows.length) },
   { key: "programs", icon: "bolt", text: () => t("AI 程序"), when: () => can("programs") },
@@ -91,6 +93,11 @@ export function openWorkspace(id: string): void {
   go("/manage/repos");
 }
 
+/** 没选一节时看哪一节：概览；旧版的主机上没有，是「仓库」。 */
+function firstSection(): ManageSection {
+  return can("system") ? "overview" : "repos";
+}
+
 /** 窄屏上没选一节时显示左栏。 */
 export function manageListing(at: ManageRoute): boolean {
   return !at.section;
@@ -109,7 +116,7 @@ export function ManageSide(props: { at: ManageRoute }) {
   void link.value;
   void lang.value;
   void tick.value;
-  const now = props.at.section ?? (narrow.value ? null : "repos");
+  const now = props.at.section ?? (narrow.value ? null : firstSection());
   // 左栏「插件」后面的数：连上了读一次（各页自己还会再读）
   const phase = link.value.phase;
   useEffect(() => {
@@ -174,9 +181,12 @@ export function ManageSide(props: { at: ManageRoute }) {
 }
 
 export function ManagePage(props: { at: ManageRoute }) {
-  const section = props.at.section ?? "repos";
+  void link.value;
+  const section = props.at.section ?? firstSection();
   if (narrow.value && !props.at.section) return null;
   switch (section) {
+    case "overview":
+      return <OverviewSection />;
     case "presets":
       return <PresetsSection />;
     case "programs":

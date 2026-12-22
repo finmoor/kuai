@@ -23,7 +23,7 @@ export function switchHost(chain: string, name: string): void {
   if (chain) sessionStorage.setItem(`kuai.host:${chain}`, name);
   // 同电脑版：回到那台上次看的页面；在管理此主机里换的留在同一个分栏
   const now = route.value;
-  const page = now.page === "manage" ? `/manage/${now.section ?? "repos"}` : (localStorage.getItem(chain ? `kuai.lastpage:${chain}` : "kuai.lastpage") ?? "/");
+  const page = now.page === "manage" ? `/manage/${now.section ?? ""}` : (localStorage.getItem(chain ? `kuai.lastpage:${chain}` : "kuai.lastpage") ?? "/");
   location.assign(`${chain ? `/h/${encodeURIComponent(chain)}` : ""}${page.startsWith("/") ? page : "/"}`);
 }
 
@@ -851,8 +851,8 @@ export type Route =
 /** Git 页的几种主区：本地修改、所有提交、比较、文件历史、逐行追溯、找回提交、子仓库、工作树 */
 export type GitView = "changes" | "log" | "compare" | "file" | "blame" | "merge" | "recover" | "curate" | "subrepos" | "worktrees";
 
-export type ManageSection = "repos" | "presets" | "programs" | "plugins" | "notify" | "conn" | "daemon" | "web";
-const MANAGE_SECTIONS: ManageSection[] = ["repos", "presets", "programs", "plugins", "notify", "conn", "daemon", "web"];
+export type ManageSection = "overview" | "repos" | "presets" | "programs" | "plugins" | "notify" | "conn" | "daemon" | "web";
+const MANAGE_SECTIONS: ManageSection[] = ["overview", "repos", "presets", "programs", "plugins", "notify", "conn", "daemon", "web"];
 
 export type SshView = "hosts" | "new" | "edit" | "forwards" | "snippets" | "keys" | "term" | "files";
 

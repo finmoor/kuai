@@ -3,6 +3,7 @@
 pub mod board;
 pub mod chat;
 pub mod links;
+pub mod system;
 pub mod tasks;
 
 #[cfg(feature = "uniffi")]

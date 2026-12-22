@@ -175,14 +175,12 @@ fn 主机信息一份份来_取消就停() {
     let shared = Shared::new(registry, None, String::new());
     let mut client = connect(&shared);
     let id = client.send("system.watch", json!({ "brief": true }), &[]);
-    for percent in [false, true] {
-        let (round, _) = client.next();
-        assert_eq!((round.id, round.chunk), (id, true));
-        let info: protocol::SystemInfo = serde_json::from_value(round.result.unwrap()).unwrap();
-        assert!(info.mem.total > 0 && !info.disks.is_empty());
-        assert_eq!(info.cpu.percent.is_some(), percent, "第一份没有占用率");
-        assert!(info.os.is_empty() && info.top.is_empty());
-    }
+    let (round, _) = client.next();
+    assert_eq!((round.id, round.chunk), (id, true));
+    let info: protocol::SystemInfo = serde_json::from_value(round.result.unwrap()).unwrap();
+    assert!(info.mem.total > 0 && !info.disks.is_empty());
+    assert!(info.cpu.percent.is_some(), "头一份就有占用率");
+    assert!(info.os.is_empty() && info.top.is_empty());
     client.send("cancel", json!({ "id": id }), &[]);
     let end = loop {
         let (response, _) = client.next();

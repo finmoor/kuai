@@ -97,7 +97,7 @@ pub fn watch(
     };
     spawned(tree.killer());
     let (mut lines, mut reader) = (Lines::default(), Reader::default());
-    let (mut seen, mut supported) = (false, true);
+    let (mut seen, mut supported, mut primed) = (false, true, false);
     if let Some(stdout) = pipes.stdout {
         // 进程名、挂载点不一定是 UTF-8
         for line in BufReader::new(stdout).split(b'\n').map_while(Result::ok) {
@@ -111,7 +111,11 @@ pub fn watch(
                 supported = false;
             }
             if let Some(round) = lines.line(&line) {
-                each(reader.round(&round, Extra::default()));
+                let info = reader.round(&round, Extra::default());
+                // 头一轮只垫底，同 [`crate::system::watch`]
+                if std::mem::replace(&mut primed, true) {
+                    each(info);
+                }
             }
         }
     }
@@ -168,11 +172,16 @@ mod tests {
         tree.killer().kill();
         let _ = tree.wait();
         let mut own = Vec::new();
-        crate::system::watch(false, &|| true, &mut |info| own.push(info));
+        let done = std::cell::Cell::new(false);
+        crate::system::watch(false, &|| done.get(), &mut |info| {
+            done.set(true);
+            own.push(info);
+        });
         let (own, theirs) = (&own[0], &rounds[0]);
         assert_eq!((&theirs.os, &theirs.host), (&own.os, &own.host));
         assert_eq!((&theirs.kernel, &theirs.arch), (&own.kernel, &own.arch));
-        assert_eq!(theirs.cpu, own.cpu);
+        assert_eq!(theirs.cpu.model, own.cpu.model);
+        assert_eq!(theirs.cpu.cores, own.cpu.cores);
         assert_eq!(theirs.mem.total, own.mem.total);
         let names = |info: &SystemInfo| -> Vec<(String, u64)> {
             (info.disks.iter())
