@@ -302,6 +302,7 @@ impl Native {
             let message = match err.code {
                 RpcError::BROKEN => tr("文件已损坏或格式不符"),
                 RpcError::TOO_BIG => tr("文件过大，无法预览"),
+                RpcError::LOCKED => tr("文件已加密，无法预览"),
                 RpcError::TIMEOUT => tr("文件过大，转换超时"),
                 _ => tr("无法预览此文件"),
             };
@@ -315,6 +316,10 @@ impl Native {
         };
         let plugin = plugins.get(&name).map_err(failed)?;
         let mut preview: Preview = plugin.call("preview.open", ask).map_err(failed)?;
+        if preview.is_blank() {
+            let message = tr("文件中没有可显示的文字");
+            return Err(ApiError::new(ErrorCode::Failed, message).into());
+        }
         preview.by = name.clone();
         Ok(serde_json::to_value(preview)?)
     }

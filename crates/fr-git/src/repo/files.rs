@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use fr_channel::{Channel, FsEntry, FsStat, FsWrite};
 use fr_core::i18n::tr;
+use fr_core::preview::Refusal;
 use fr_core::repo::FilesKind;
 use fr_core::status::{Kind, Status};
 use fr_core::tf;
@@ -65,6 +66,15 @@ pub(super) fn classify(path: &str) -> Class {
 /// 这种文件默认自动换行（文档、纯文本）；代码默认不换。
 fn wraps(path: &str) -> bool {
     matches!(language(path).0, "markdown" | "text")
+}
+
+/// 读回来的内容能直接显示：是文字、图片，也没超过上限。
+fn readable(class: Class, stat: &FsStat, bytes: &[u8]) -> bool {
+    match class {
+        Class::Opaque(_) => false,
+        Class::Image(_) => stat.size <= IMAGE_LIMIT,
+        Class::Text => stat.size <= TEXT_LIMIT && decode(bytes).is_some(),
+    }
 }
 
 /// 看开头几百行猜缩进：用制表符还是空格，空格的话几个一级。
@@ -115,7 +125,7 @@ pub(super) struct ImageDoc {
 }
 
 /// 不在这里显示的文件为什么不显示。
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum Opaque {
     /// 这一类文件（PDF、表格、视频……）不显示
     Kind(&'static str),
@@ -123,6 +133,8 @@ pub(super) enum Opaque {
     Binary,
     /// 太大
     Large,
+    /// 有插件能转，这个文件转不了：给人看的原因（坏了、太大、加了密）
+    Refused(SharedString),
 }
 
 /// 本机上的一份副本：服务器上的文件拿默认程序打开时先下载到这里。
@@ -158,6 +170,8 @@ pub(super) struct OpaqueDoc {
     /// 正在下载（或者传回去）：说明、已经传了多少、一共多少
     pub(crate) busy: Option<(SharedString, u64, u64)>,
     pub(crate) local: Option<LocalCopy>,
+    /// 插件转出来能看的（见 [`super::preview`]）：有就画它，不画卡片
+    pub(super) shown: Option<super::preview::Shown>,
     pub(super) task: Option<Task<()>>,
     pub(super) poll: Option<Task<()>>,
 }
@@ -238,6 +252,14 @@ impl OpenFile {
     pub(super) fn opaque_mut(&mut self) -> Option<&mut OpaqueDoc> {
         match &mut self.body {
             Body::Opaque(doc) => Some(doc),
+            _ => None,
+        }
+    }
+
+    /// 正预览着的（插件转出来的）。
+    pub(super) fn shown(&self) -> Option<&super::preview::Shown> {
+        match &self.body {
+            Body::Opaque(doc) => doc.shown.as_ref(),
             _ => None,
         }
     }
@@ -669,9 +691,11 @@ impl RepoView {
 
     /// 切到文件页时：焦点放到打开的文件上，没有就放到树上。
     pub(super) fn focus_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.files.active_tab().and_then(OpenFile::text) {
-            Some(doc) => doc.editor.focus_handle(cx).focus(window, cx),
-            None => self.files.focus.focus(window, cx),
+        let tab = self.files.active_tab();
+        match (tab.and_then(OpenFile::text), tab) {
+            (Some(doc), _) => doc.editor.focus_handle(cx).focus(window, cx),
+            (None, Some(tab)) if tab.shown().is_some() => self.focus_preview(tab, window, cx),
+            _ => self.files.focus.focus(window, cx),
         }
     }
 
@@ -1272,8 +1296,15 @@ impl RepoView {
         tab.epoch += 1;
         tab.load_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
+            // 不能直接显示的：主机上有插件能转就去转
+            let asked = match &result {
+                Ok((stat, bytes)) if stat.exists && !stat.dir && !readable(class, stat, bytes) => {
+                    super::preview::ask(&channel, &repo, &path).await
+                }
+                _ => None,
+            };
             this.update_in(cx, |this, window, cx| {
-                this.file_loaded(id, class, result, window, cx)
+                this.file_loaded(id, class, result, asked, window, cx)
             })
             .ok();
         }));
@@ -1284,6 +1315,7 @@ impl RepoView {
         id: u64,
         class: Class,
         result: anyhow::Result<(FsStat, Vec<u8>)>,
+        asked: Option<super::preview::Asked>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1334,11 +1366,45 @@ impl RepoView {
                     reason,
                     busy: None,
                     local: None,
+                    shown: None,
                     task: None,
                     poll: None,
                 })
             }
         };
+        // 问过插件的：转好了画出来，转不了写明原因，没问到的可以重试
+        match asked {
+            Some(Err(Refusal::Failed(err))) => {
+                tab.body = Body::Failed(tf!("读取文件失败：{err}", err).into());
+                return;
+            }
+            Some(Err(Refusal::Why(why))) => {
+                opaque(tab, Opaque::Refused(why.into()));
+                if let Some(doc) = tab.opaque_mut() {
+                    doc.shown = None;
+                }
+                return;
+            }
+            Some(Ok(preview)) => {
+                opaque(tab, Opaque::Binary);
+                let old = tab.opaque_mut().and_then(|doc| doc.shown.take());
+                let first = old.is_none();
+                let shown = self.preview_shown(id, preview, old, window, cx);
+                if let Some(doc) = self.files.tab_mut(id).and_then(OpenFile::opaque_mut) {
+                    doc.shown = Some(shown);
+                }
+                if first && self.may_focus(id, window, cx) {
+                    self.focus_files(window, cx);
+                }
+                return;
+            }
+            // 没有插件能转（或刚停用）：照原来的
+            Some(Err(Refusal::None)) | None => {
+                if let Some(doc) = tab.opaque_mut() {
+                    doc.shown = None;
+                }
+            }
+        }
         let limit = match class {
             Class::Image(_) => IMAGE_LIMIT,
             _ => TEXT_LIMIT,
@@ -1423,11 +1489,7 @@ impl RepoView {
                 this.file_edited(id, cx);
             }
         });
-        let focus = self.page == Page::Files && self.files.active_tab().is_some_and(|t| t.id == id);
-        if focus
-            && !self.files.filter.focus_handle(cx).is_focused(window)
-            && !self.files.focus.is_focused(window)
-        {
+        if self.may_focus(id, window, cx) {
             editor.focus_handle(cx).focus(window, cx);
         }
         let Some(tab) = self.files.tab_mut(id) else {
@@ -1451,6 +1513,14 @@ impl RepoView {
             save_task: None,
             _subscription: subscription,
         });
+    }
+
+    /// 刚读回来的这个文件正显示着，人也没在过滤框、目录树里：焦点可以放进去。
+    fn may_focus(&self, id: u64, window: &Window, cx: &App) -> bool {
+        self.page == Page::Files
+            && self.files.active_tab().is_some_and(|tab| tab.id == id)
+            && !self.files.filter.focus_handle(cx).is_focused(window)
+            && !self.files.focus.is_focused(window)
     }
 
     /// 编辑器里的内容变了：算一下和磁盘上的还一不一样；预览的标签改过就留下。
@@ -1521,6 +1591,9 @@ impl RepoView {
     /// Ctrl+F 在文件页上：在显示着的文件里查找；没有打开文本文件（一个都没开、开的是图片）时
     /// 把焦点放到按名称过滤文件的框里。Markdown 正预览着的先回到源文件（查找条在编辑器上）。
     pub(super) fn find_in_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find_in_preview(window, cx) {
+            return;
+        }
         // 预览着：先回到源文件。编辑器这时还不在画面上，查找条要等它画出来再开（同 `jump_to`）
         let active = self.files.active;
         let was_rendered = self

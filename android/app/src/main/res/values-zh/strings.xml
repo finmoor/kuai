@@ -387,6 +387,7 @@
     <string name="file_missing_body">可能已被删除或移动</string>
     <string name="file_unpreviewable">无法预览此类文件</string>
     <string name="file_cut">仅显示前 4 MB · 共 %1$s</string>
+    <string name="sheet_empty">此工作表为空</string>
     <string name="file_failed">无法读取文件</string>
     <string name="forwarding_port">正在转发端口 %1$d…</string>
     <string name="forwarding">正在转发…</string>

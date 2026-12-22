@@ -20,7 +20,9 @@ pub fn convert(pack: &mut Pack, limit: usize) -> Fallible<Preview> {
     let doc = parse(&text)?;
     let body = all(doc.root(), "body").next().ok_or_else(broken)?;
     let (mut out, mut cut, mut listed) = (String::new(), false, false);
-    for node in body.children() {
+    let mut blocks = Vec::new();
+    flatten(body, &mut blocks);
+    for node in blocks {
         let (block, list) = if named(&node, "p") {
             paragraph(node, &book)
         } else if named(&node, "tbl") {
@@ -46,8 +48,35 @@ pub fn convert(pack: &mut Pack, limit: usize) -> Fallible<Preview> {
         format: Format::Markdown,
         text: out,
         cut,
+        plain: true,
         ..Preview::default()
     })
+}
+
+/// `node` 里的各块照先后排开：内容控件（`w:sdt`）、自定义标记、插入的修订只是套在外面的一层，里面的
+/// 照样算；自动生成的目录不要（各节的标题正文里都有，页码在这里没有意义）。
+fn flatten<'a, 'i>(node: Node<'a, 'i>, blocks: &mut Vec<Node<'a, 'i>>) {
+    for child in node.children().filter(Node::is_element) {
+        match child.tag_name().name() {
+            "sdt" => {
+                let contents = (all(child, "docPartGallery").next())
+                    .and_then(|gallery| attr(&gallery, "val"))
+                    == Some("Table of Contents");
+                if !contents && let Some(content) = kid(child, "sdtContent") {
+                    flatten(content, blocks);
+                }
+            }
+            "customXml" | "ins" | "smartTag" => flatten(child, blocks),
+            _ => blocks.push(child),
+        }
+    }
+}
+
+/// 不算在字里的：删掉的、移走的修订，同一个文本框为老版本另存的一份。
+fn dropped(node: Node, top: Node) -> bool {
+    (node.ancestors())
+        .take_while(|above| *above != top)
+        .any(|above| ["del", "moveFrom", "Fallback"].contains(&above.tag_name().name()))
 }
 
 /// 样式表、编号表里认段落要的。
@@ -65,26 +94,22 @@ enum Style {
 }
 
 /// 样式表里哪些样式是标题、列表项：样式的编号 → 是什么。编号各语言的 Word 写法不一（`Heading1`、
-/// `1`），认的是样式的名字（`heading 1`、`Title`、`List Bullet`）和样式里有没有编号。
+/// `1`），认的是样式的名字（`heading 1`、`Title`、`List Bullet`）和样式里有没有编号；自己建的样式照
+/// 它写的大纲级别，没写的看它基于哪个样式。
 fn styles_of(styles: &str) -> HashMap<String, Style> {
     let mut found = HashMap::new();
     let Ok(doc) = parse(styles) else {
         return found;
     };
-    for style in all(doc.root(), "style") {
-        let (Some(id), Some(name)) = (
-            attr(&style, "styleId"),
-            kid(style, "name").and_then(|name| attr(&name, "val")),
-        ) else {
+    let known: HashMap<&str, Node> = all(doc.root(), "style")
+        .filter_map(|style| Some((attr(&style, "styleId")?, style)))
+        .collect();
+    for (id, style) in &known {
+        let style = *style;
+        let Some(name) = style_name(style) else {
             continue;
         };
-        let name = name.to_lowercase();
-        let level = match name.strip_prefix("heading ") {
-            Some(level) => level.trim().parse::<usize>().ok(),
-            None if name == "title" => Some(1),
-            None => None,
-        };
-        if let Some(level) = level.filter(|level| (1..=6).contains(level)) {
+        if let Some(level) = heading_of(style, &known) {
             found.insert(id.to_string(), Style::Heading(level));
             continue;
         }
@@ -98,6 +123,37 @@ fn styles_of(styles: &str) -> HashMap<String, Style> {
         }
     }
     found
+}
+
+fn style_name(style: Node) -> Option<String> {
+    let name = kid(style, "name").and_then(|name| attr(&name, "val"))?;
+    Some(name.to_lowercase())
+}
+
+/// 段落属性里的大纲级别（从 1 起；「正文文本」写的是 9，不算）。
+fn outline(props: Node) -> Option<usize> {
+    let level = kid(props, "outlineLvl").and_then(|level| attr(&level, "val"))?;
+    level.parse::<usize>().ok().map(|level| level + 1)
+}
+
+/// 样式是第几级标题：先看自己，再顺着它基于的样式往上看。
+fn heading_of(style: Node, known: &HashMap<&str, Node>) -> Option<usize> {
+    let mut at = style;
+    // 写坏的文件里可能绕成圈
+    for _ in 0..10 {
+        let name = style_name(at).unwrap_or_default();
+        let level = match name.strip_prefix("heading ") {
+            Some(level) => level.trim().parse::<usize>().ok(),
+            None if name == "title" => Some(1),
+            None => kid(at, "pPr").and_then(outline),
+        };
+        if let Some(level) = level {
+            return (1..=6).contains(&level).then_some(level);
+        }
+        let base = kid(at, "basedOn").and_then(|base| attr(&base, "val"))?;
+        at = *known.get(base)?;
+    }
+    None
 }
 
 /// 段落属性里的编号：`numId` 和第几级。`numId` 是 0 的是「不编号」。
@@ -152,12 +208,18 @@ fn paragraph(node: Node, book: &Book) -> (String, bool) {
         .and_then(|props| kid(props, "pStyle"))
         .and_then(|style| attr(&style, "val"))
         .and_then(|style| book.styles.get(style));
-    if let Some(Style::Heading(level)) = style {
+    // 段落自己写了大纲级别的也是标题
+    let heading = match (props.and_then(outline), style) {
+        (Some(level), _) => (level <= 6).then_some(level),
+        (None, Some(Style::Heading(level))) => Some(*level),
+        _ => None,
+    };
+    if let Some(level) = heading {
         let text = inline(node, false);
         let line = text.trim().replace('\n', " ");
         return match line.is_empty() {
             true => (String::new(), false),
-            false => (format!("{} {line}", "#".repeat(*level)), false),
+            false => (format!("{} {line}", "#".repeat(level)), false),
         };
     }
     let text = inline(node, true);
@@ -194,8 +256,9 @@ fn paragraph(node: Node, book: &Book) -> (String, bool) {
 fn inline(node: Node, marks: bool) -> String {
     // 连着的、样子一样的文字块并成一截
     let mut spans: Vec<(bool, bool, String)> = Vec::new();
+    let mut last_paragraph = None;
     for run in node.descendants().filter(|run| named(run, "r")) {
-        if run.ancestors().any(|above| named(&above, "del")) {
+        if dropped(run, node) {
             continue;
         }
         let mut text = String::new();
@@ -210,6 +273,12 @@ fn inline(node: Node, marks: bool) -> String {
         if text.is_empty() {
             continue;
         }
+        // 一段里套着的几个文本框：各占一行，不连成一串
+        let paragraph = run.ancestors().find(|above| named(above, "p"));
+        if last_paragraph.is_some() && last_paragraph != paragraph {
+            spans.push((false, false, "\n".to_string()));
+        }
+        last_paragraph = paragraph;
         let on = |name: &'static str| {
             marks
                 && kid(run, "rPr")
@@ -258,7 +327,7 @@ fn text_of(node: Node) -> String {
         if !child.is_element() {
             continue;
         }
-        if child.ancestors().any(|above| named(&above, "del")) {
+        if dropped(child, node) {
             continue;
         }
         match child.tag_name().name() {
@@ -271,19 +340,36 @@ fn text_of(node: Node) -> String {
     out
 }
 
-/// 一张表：一行行的格子，格子里几段的用空格连着。
+/// 一张表：一行行的格子，格子里几段的用空格连着（套在里面的表也写成字）。横着合并的格子后面补上空的，
+/// 各列才对得齐；竖着合并的，下面几行里本来就留着空格子。
 fn table(node: Node) -> Vec<Vec<String>> {
-    kids(node, "tr")
+    let mut rows = Vec::new();
+    flatten(node, &mut rows);
+    (rows.into_iter())
+        .filter(|row| named(row, "tr"))
         .map(|row| {
-            kids(row, "tc")
-                .map(|cell| {
-                    let parts: Vec<String> = kids(cell, "p")
-                        .map(|paragraph| text_of(paragraph).trim().to_string())
-                        .filter(|text| !text.is_empty())
-                        .collect();
-                    parts.join(" ")
-                })
-                .collect()
+            let (mut line, mut cells) = (Vec::new(), Vec::new());
+            flatten(row, &mut cells);
+            for cell in cells.into_iter().filter(|cell| named(cell, "tc")) {
+                // 段落里还套着段落的（文本框）：外面那段的字里已经有了
+                let nested = |paragraph: &Node| {
+                    (paragraph.ancestors().skip(1))
+                        .take_while(|above| *above != cell)
+                        .any(|above| named(&above, "p"))
+                };
+                let parts: Vec<String> = all(cell, "p")
+                    .filter(|paragraph| !nested(paragraph))
+                    .map(|paragraph| text_of(paragraph).trim().to_string())
+                    .filter(|text| !text.is_empty())
+                    .collect();
+                line.push(parts.join(" "));
+                let span = kid(cell, "tcPr")
+                    .and_then(|props| kid(props, "gridSpan"))
+                    .and_then(|span| attr(&span, "val")?.parse::<usize>().ok())
+                    .unwrap_or(1);
+                line.resize(line.len() + span.clamp(1, 64) - 1, String::new());
+            }
+            line
         })
         .collect()
 }
@@ -341,6 +427,67 @@ mod tests {
              | 系统 | 版本 |\n| --- | --- |\n| Windows | 11 以上 |"
         );
         assert!(!preview.cut);
+    }
+
+    fn text_of(styles: &str, body: &str) -> String {
+        let document = format!(r#"<w:document xmlns:w="w"><w:body>{body}</w:body></w:document>"#);
+        let path = pack(
+            "d.docx",
+            &[
+                ("word/styles.xml", styles),
+                ("word/document.xml", &document),
+            ],
+        );
+        let preview = crate::convert(&path, 1 << 20).unwrap();
+        let _ = std::fs::remove_file(&path);
+        preview.text
+    }
+
+    #[test]
+    fn 自己建的样式_照大纲级别和它基于的样式认标题() {
+        let styles = r#"<w:styles xmlns:w="w">
+            <w:style w:styleId="2"><w:name w:val="heading 2"/></w:style>
+            <w:style w:styleId="a5"><w:name w:val="章节"/><w:basedOn w:val="2"/></w:style>
+            <w:style w:styleId="a6"><w:name w:val="附录"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
+            <w:style w:styleId="a7"><w:name w:val="题注"/><w:basedOn w:val="2"/>
+                <w:pPr><w:outlineLvl w:val="9"/></w:pPr></w:style>
+            <w:style w:styleId="x"><w:name w:val="圈"/><w:basedOn w:val="x"/></w:style></w:styles>"#;
+        let line = |style: &str, text: &str| {
+            format!(
+                r#"<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
+            )
+        };
+        let body = [
+            line("a5", "一"),
+            line("a6", "二"),
+            line("a7", "三"),
+            line("x", "四"),
+        ]
+        .concat();
+        assert_eq!(text_of(styles, &body), "## 一\n\n# 二\n\n三\n\n四");
+    }
+
+    #[test]
+    fn 合并的格子补齐_内容控件里的照算_目录不要_文本框只写一遍() {
+        let cell = |text: &str| format!("<w:tc><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>");
+        let body = format!(
+            r#"<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/></w:docPartObj></w:sdtPr>
+                <w:sdtContent><w:p><w:r><w:t>目录</w:t></w:r></w:p></w:sdtContent></w:sdt>
+            <w:sdt><w:sdtContent><w:p><w:r><w:t>控件</w:t></w:r></w:p></w:sdtContent></w:sdt>
+            <w:p><w:r><mc:AlternateContent xmlns:mc="mc"><mc:Choice><w:p><w:r><w:t>框</w:t></w:r></w:p></mc:Choice>
+                <mc:Fallback><w:p><w:r><w:t>框</w:t></w:r></w:p></mc:Fallback></mc:AlternateContent></w:r>
+                <w:r><w:pict><w:p><w:r><w:t>另一个</w:t></w:r></w:p></w:pict></w:r></w:p>
+            <w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>合并</w:t></w:r></w:p></w:tc>{}</w:tr>
+                <w:tr>{}{}{}</w:tr></w:tbl>"#,
+            cell("丙"),
+            cell("1"),
+            cell("2"),
+            cell("3")
+        );
+        assert_eq!(
+            text_of("<w:styles xmlns:w=\"w\"/>", &body),
+            "控件\n\n框  \n另一个\n\n| 合并 |  | 丙 |\n| --- | --- | --- |\n| 1 | 2 | 3 |"
+        );
     }
 
     #[test]

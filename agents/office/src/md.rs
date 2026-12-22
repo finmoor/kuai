@@ -1,15 +1,18 @@
 //! 写 Markdown：原文里碰巧像记号的字转义掉，表格。
 
-/// 一段正文：`*`、`_`、`` ` ``、`<`、`\\` 转义；行首像标题、引用、列表的也转义。
+/// 一段正文：字里、行首像记号的都转义。
 pub fn escape(text: &str) -> String {
     escape_lead(&escape_inline(text))
 }
 
-/// 字里碰巧像记号的：`*`、`_`、`` ` ``、`<`、`\\`。
+/// 字里碰巧像记号的：强调、代码、标签、链接和图片（`[`）、删除线、实体（`&amp;`）、公式（`$`）。
 pub fn escape_inline(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     for ch in text.chars() {
-        if matches!(ch, '*' | '_' | '`' | '<' | '\\') {
+        if matches!(
+            ch,
+            '*' | '_' | '`' | '<' | '\\' | '[' | ']' | '~' | '&' | '$'
+        ) {
             out.push('\\');
         }
         out.push(ch);
@@ -17,7 +20,7 @@ pub fn escape_inline(text: &str) -> String {
     out
 }
 
-/// 行首像标题、引用、列表的。
+/// 行首像标题、引用、列表、分隔线的。
 pub fn escape_lead(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     for (at, line) in text.split('\n').enumerate() {
@@ -25,17 +28,23 @@ pub fn escape_lead(text: &str) -> String {
             out.push('\n');
         }
         let lead = line.trim_start();
-        let numbered = lead.split_once(". ").is_some_and(|(number, _)| {
-            !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
-        });
-        if lead.starts_with(['#', '>', '+']) || lead.starts_with("- ") {
+        let blank = &line[..line.len() - lead.len()];
+        let digits = lead.bytes().take_while(u8::is_ascii_digit).count();
+        // `1. `、`1) `，后面没字的也算
+        let numbered = digits > 0
+            && lead[digits..].starts_with(['.', ')'])
+            && (lead[digits + 1..].is_empty() || lead[digits + 1..].starts_with([' ', '\t']));
+        out.push_str(blank);
+        if lead.starts_with(['#', '>', '+', '-', '=']) {
             out.push('\\');
-            out.push_str(line);
+            out.push_str(lead);
         } else if numbered {
             // `1. ` 写成 `1\. `
-            out.push_str(&line.replacen(". ", "\\. ", 1));
+            out.push_str(&lead[..digits]);
+            out.push('\\');
+            out.push_str(&lead[digits..]);
         } else {
-            out.push_str(line);
+            out.push_str(lead);
         }
     }
     out
@@ -92,6 +101,14 @@ mod tests {
         assert_eq!(
             escape("# 不是标题\n- 不是列表"),
             "\\# 不是标题\n\\- 不是列表"
+        );
+        assert_eq!(
+            escape("![图](http://x/a.png) &amp; ~~删~~"),
+            "!\\[图\\](http://x/a.png) \\&amp; \\~\\~删\\~\\~"
+        );
+        assert_eq!(
+            escape("3) 三\n---\n4.5 元\n5."),
+            "3\\) 三\n\\---\n4.5 元\n5\\."
         );
         let rows = vec![
             vec!["名称".to_string(), "数量".to_string()],

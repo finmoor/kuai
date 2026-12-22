@@ -70,6 +70,35 @@ pub fn opening(path: &str) -> Opening {
     }
 }
 
+/// 一份预览里各端要一样的：状态条上写的，各张表的列、没给全的说明（字都在核心里写）。
+#[derive(Debug, Default, Serialize)]
+pub struct PreviewLayout {
+    pub note: String,
+    pub sheets: Vec<SheetLayout>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct SheetLayout {
+    pub note: String,
+    /// 表尾那一行；给全了是空的
+    pub tail: String,
+    pub columns: Vec<fr_core::preview::Column>,
+}
+
+pub fn preview_layout(preview: &str) -> PreviewLayout {
+    let preview: fr_core::preview::Preview = serde_json::from_str(preview).unwrap_or_default();
+    PreviewLayout {
+        note: preview.note(),
+        sheets: (preview.sheets.iter())
+            .map(|sheet| SheetLayout {
+                note: sheet.note(),
+                tail: sheet.tail(),
+                columns: sheet.columns(),
+            })
+            .collect(),
+    }
+}
+
 /// 解出来的文字。`binary` 为真时别的都没有（内容是二进制）。
 #[derive(Debug, Default, Serialize, PartialEq)]
 pub struct Text {

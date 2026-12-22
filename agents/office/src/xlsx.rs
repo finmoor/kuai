@@ -1,5 +1,6 @@
 //! `.xlsx`、`.xlsm` → 表格：每张表一行行的格子，格子里是显示的字。公式给算好的值；日期照格式认出来写成
-//! 日期（别的数字格式不套，给原来的数）。合并的格子、隐藏的行列、图表不管。
+//! 日期（别的数字格式不套，给原来的数）。合并的格子只有左上角那格有字（文件里就是这样存的），隐藏的
+//! 行列、图表不管。
 
 use fr_core::preview::{Format, Preview, Sheet};
 use roxmltree::Node;
@@ -29,13 +30,22 @@ pub fn convert(pack: &mut Pack, limit: usize) -> Fallible<Preview> {
         .next()
         .and_then(|props| attr(&props, "date1904"))
         .is_some_and(|value| value == "1" || value == "true");
-    let (mut sheets, mut used, mut cut) = (Vec::new(), 0usize, false);
+    let (mut sheets, mut used, mut full, mut more_sheets) = (Vec::new(), 0usize, false, 0u32);
     for sheet in all(doc.root(), "sheet") {
         let name = attr(&sheet, "name").unwrap_or_default().to_string();
         let path = attr(&sheet, "id")
             .and_then(|id| links.iter().find(|(link, _)| link == id))
             .map(|(_, path)| path.clone());
-        let Some(text) = path.map(|path| pack.read(&path)).transpose()?.flatten() else {
+        // 图表占一整张的（`chartsheets/`）、宏表没有格子
+        let Some(path) = path.filter(|path| path.contains("worksheets/")) else {
+            continue;
+        };
+        // 前面的已经到了上限
+        if full {
+            more_sheets += 1;
+            continue;
+        }
+        let Some(text) = pack.read(&path)? else {
             continue;
         };
         let book = Book {
@@ -43,31 +53,39 @@ pub fn convert(pack: &mut Pack, limit: usize) -> Fallible<Preview> {
             dates: &dates,
             late,
         };
-        let (rows, more, over) = rows_of(&text, &book, limit.saturating_sub(used))?;
-        used += rows
-            .iter()
-            .flatten()
+        let (sheet, over) = rows_of(&text, name, &book, limit.saturating_sub(used))?;
+        used += (sheet.rows.iter().flatten())
             .map(|cell| cell.len() + 1)
             .sum::<usize>();
-        cut |= over || more > 0;
-        sheets.push(Sheet { name, rows, more });
-        if over {
-            break;
-        }
+        full = over;
+        sheets.push(sheet);
     }
+    let cut = more_sheets > 0
+        || (sheets.iter()).any(|sheet: &Sheet| sheet.more > 0 || sheet.more_cols > 0);
     Ok(Preview {
         format: Format::Sheets,
         sheets,
         cut,
+        more_sheets,
+        plain: true,
         ..Preview::default()
     })
 }
 
 struct Book<'a> {
     strings: &'a [String],
-    /// 各个格子样式是不是日期（格子的 `s` 是第几个）
-    dates: &'a [bool],
+    /// 各个格子样式是不是日期、时长（格子的 `s` 是第几个）
+    dates: &'a [Kind],
     late: bool,
+}
+
+/// 格子里的数照格式是什么。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    Number,
+    Date,
+    /// 过了多久（`[h]:mm`）：小时数不到天就进位
+    Elapsed,
 }
 
 /// 共用的字符串表：一项里几段不同字体的连起来，注音不算。
@@ -90,18 +108,47 @@ fn rich(node: Node) -> String {
             _ => {}
         }
     }
+    unescape(out)
+}
+
+/// Excel 把控制字符写成 `_x000D_` 这样：换回来（回车不要，换行另有一个）。
+fn unescape(text: String) -> String {
+    if !text.contains("_x") {
+        return text;
+    }
+    let (mut out, mut rest) = (String::with_capacity(text.len()), text.as_str());
+    while let Some(at) = rest.find("_x") {
+        out.push_str(&rest[..at]);
+        let code = (rest.get(at + 2..at + 6))
+            .filter(|_| rest.as_bytes().get(at + 6) == Some(&b'_'))
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .and_then(char::from_u32);
+        match code {
+            Some(ch) => {
+                if ch != '\r' {
+                    out.push(ch);
+                }
+                rest = &rest[at + 7..];
+            }
+            None => {
+                out.push_str("_x");
+                rest = &rest[at + 2..];
+            }
+        }
+    }
+    out.push_str(rest);
     out
 }
 
 /// 样式表里各个格子样式是不是日期：内置的日期格式编号，或者自定义格式里写着年月日时分。
-fn date_styles(text: &str) -> Vec<bool> {
+fn date_styles(text: &str) -> Vec<Kind> {
     let Ok(doc) = parse(text) else {
         return Vec::new();
     };
-    let custom: Vec<(u32, bool)> = all(doc.root(), "numFmt")
+    let custom: Vec<(u32, Kind)> = all(doc.root(), "numFmt")
         .filter_map(|format| {
             let id = attr(&format, "numFmtId")?.parse().ok()?;
-            Some((id, is_date_code(attr(&format, "formatCode")?)))
+            Some((id, kind_of(attr(&format, "formatCode")?)))
         })
         .collect();
     let Some(formats) = all(doc.root(), "cellXfs").next() else {
@@ -113,54 +160,77 @@ fn date_styles(text: &str) -> Vec<bool> {
                 .and_then(|id| id.parse().ok())
                 .unwrap_or(0);
             match custom.iter().find(|(known, _)| *known == id) {
-                Some((_, date)) => *date,
-                None => matches!(id, 14..=22 | 27..=36 | 45..=47 | 50..=58),
+                Some((_, kind)) => *kind,
+                None if id == 46 => Kind::Elapsed,
+                None if matches!(id, 14..=22 | 27..=36 | 45..=47 | 50..=58) => Kind::Date,
+                None => Kind::Number,
             }
         })
         .collect()
 }
 
-/// 格式码写的是不是日期、时间：去掉引号里的字、方括号里的（颜色、区域）以后还有 y、m、d、h、s。
-fn is_date_code(code: &str) -> bool {
+/// 格式码写的是不是日期、时间：去掉引号里的字、方括号里的（颜色、区域）、照写的一个字（`\\` 后面的，
+/// 占位的 `_`、`*` 后面的）以后还有 y、m、d、h、s。
+fn kind_of(code: &str) -> Kind {
+    // 方括号里是时、分、秒的是时长
+    let lower = code.to_lowercase();
+    if ["[h]", "[hh]", "[m]", "[mm]", "[s]", "[ss]"]
+        .iter()
+        .any(|mark| lower.contains(mark))
+    {
+        return Kind::Elapsed;
+    }
     let (mut quoted, mut bracket) = (false, false);
-    for ch in code.chars() {
+    let mut chars = lower.chars();
+    while let Some(ch) = chars.next() {
         match ch {
             '"' => quoted = !quoted,
-            '[' if !quoted => bracket = true,
-            ']' if !quoted => bracket = false,
-            'y' | 'Y' | 'm' | 'M' | 'd' | 'D' | 'h' | 'H' | 's' | 'S' if !quoted && !bracket => {
-                return true;
+            _ if quoted => {}
+            '[' => bracket = true,
+            ']' => bracket = false,
+            '\\' | '_' | '*' => {
+                chars.next();
             }
+            'y' | 'm' | 'd' | 'h' | 's' if !bracket => return Kind::Date,
             _ => {}
         }
     }
-    false
+    Kind::Number
 }
 
-/// 一张表的各行。返回行、后面没给的行数、是不是因为超了字节数停的。
-fn rows_of(text: &str, book: &Book, limit: usize) -> Fallible<(Vec<Vec<String>>, u32, bool)> {
+/// 一张表。第二项：是不是因为超了字节数停的。
+fn rows_of(text: &str, name: String, book: &Book, limit: usize) -> Fallible<(Sheet, bool)> {
     let doc = parse(text)?;
-    let Some(data) = all(doc.root(), "sheetData").next() else {
-        return Ok((Vec::new(), 0, false));
+    let mut sheet = Sheet {
+        name,
+        ..Sheet::default()
     };
-    let (mut rows, mut used, mut more, mut over) = (Vec::<Vec<String>>::new(), 0usize, 0u32, false);
+    let Some(data) = all(doc.root(), "sheetData").next() else {
+        return Ok((sheet, false));
+    };
+    let (mut rows, mut used, mut over) = (Vec::<Vec<String>>::new(), 0usize, false);
+    // 有字的最后一行、最右一列（都从 1 起）：只设了格式的空行空列不算没给
+    let (mut last_row, mut last_col) = (0usize, 0usize);
     for (index, row) in kids(data, "row").enumerate() {
         // 行号写着的照它（中间空着的行补上），没写的接着排
         let at = attr(&row, "r")
             .and_then(|number| number.parse::<usize>().ok())
             .map_or(index, |number| number.saturating_sub(1));
         if over || at >= ROWS {
-            more += 1;
+            if kids(row, "c").any(|cell| !value_of(cell, book).is_empty()) {
+                last_row = last_row.max(at + 1);
+            }
             continue;
         }
         let mut cells: Vec<String> = Vec::new();
         for (order, cell) in kids(row, "c").enumerate() {
             let col = attr(&cell, "r").and_then(column).unwrap_or(order);
-            if col >= COLS {
-                continue;
-            }
             let value = value_of(cell, book);
             if value.is_empty() {
+                continue;
+            }
+            last_col = last_col.max(col + 1);
+            if col >= COLS {
                 continue;
             }
             if cells.len() <= col {
@@ -171,7 +241,7 @@ fn rows_of(text: &str, book: &Book, limit: usize) -> Fallible<(Vec<Vec<String>>,
         used += cells.iter().map(|cell| cell.len() + 1).sum::<usize>();
         if used > limit {
             over = true;
-            more += 1;
+            last_row = last_row.max(at + 1);
             continue;
         }
         if rows.len() < at {
@@ -183,7 +253,11 @@ fn rows_of(text: &str, book: &Book, limit: usize) -> Fallible<(Vec<Vec<String>>,
     while rows.last().is_some_and(Vec::is_empty) {
         rows.pop();
     }
-    Ok((rows, more, over))
+    // 照最后有字的那行算，中间空着的也在内
+    sheet.more = last_row.saturating_sub(rows.len()) as u32;
+    sheet.more_cols = last_col.saturating_sub(COLS) as u32;
+    sheet.rows = rows;
+    Ok((sheet, over))
 }
 
 /// 格子的位置（`B3`）里是第几列（从 0 起）。
@@ -221,7 +295,8 @@ fn value_of(cell: Node, book: &Book) -> String {
             "1" => "TRUE".to_string(),
             _ => "FALSE".to_string(),
         },
-        Some("str" | "e" | "d") => raw.to_string(),
+        Some("str") => unescape(raw.to_string()),
+        Some("e" | "d") => raw.to_string(),
         _ => {
             let Ok(number) = raw.trim().parse::<f64>() else {
                 return raw.to_string();
@@ -230,10 +305,11 @@ fn value_of(cell: Node, book: &Book) -> String {
                 .and_then(|style| style.parse::<usize>().ok())
                 .and_then(|style| book.dates.get(style))
                 .copied()
-                .unwrap_or(false);
+                .unwrap_or(Kind::Number);
             match date {
-                true => date_text(number, book.late),
-                false => number_text(number),
+                Kind::Date => date_text(number, book.late),
+                Kind::Elapsed => elapsed_text(number),
+                Kind::Number => number_text(number),
             }
         }
     }
@@ -249,6 +325,18 @@ fn number_text(number: f64) -> String {
         .trim_end_matches('0')
         .trim_end_matches('.')
         .to_string()
+}
+
+/// 时长（天数）→ `26:30:00`。
+fn elapsed_text(days: f64) -> String {
+    let seconds = (days.abs() * 86_400.0).round() as u64;
+    let sign = if days < 0.0 { "-" } else { "" };
+    format!(
+        "{sign}{}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
 }
 
 /// 日期的序号（1900 年起的天数，小数是一天里的时刻）→ `2026-03-01`、`2026-03-01 09:30:00`、`09:30:00`。
@@ -380,8 +468,55 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(preview.sheets.len(), 1);
         assert_eq!(preview.sheets[0].rows.len(), 1);
-        assert_eq!(preview.sheets[0].more, 2);
+        // 照第几行算：第 4 行有字，中间空着的第 2 行也在内
+        assert_eq!(preview.sheets[0].more, 3);
+        assert_eq!(preview.more_sheets, 1);
         assert!(preview.cut);
+    }
+
+    #[test]
+    fn 右边没给的列_末尾只有格式的行不算() {
+        let book = Book {
+            strings: &[],
+            dates: &[],
+            late: false,
+        };
+        let text = r#"<worksheet><sheetData>
+            <row r="1"><c r="A1"><v>1</v></c><c r="GT1"><v>2</v></c><c r="GZ1" s="1"/></row>
+            <row r="2001"><c r="A2001" s="1"/></row></sheetData></worksheet>"#;
+        let (sheet, over) = rows_of(text, String::new(), &book, 1 << 20).unwrap();
+        assert!(!over);
+        // GT 是第 202 列；GZ 只有格式
+        assert_eq!((sheet.rows.len(), sheet.more, sheet.more_cols), (1, 0, 2));
+    }
+
+    #[test]
+    fn 格式码是日期还是时长() {
+        for code in [
+            "yyyy/m/d;@",
+            "[$-804]aaaa;@d",
+            "上午/下午h\"时\"mm\"分\"",
+            "m\\-d",
+        ] {
+            assert_eq!(kind_of(code), Kind::Date, "{code}");
+        }
+        for code in [
+            "G/通用格式",
+            "0.00\\d",
+            "#,##0_d",
+            "\"共\"0\"days\"",
+            "[Red]0.00",
+        ] {
+            assert_eq!(kind_of(code), Kind::Number, "{code}");
+        }
+        assert_eq!(kind_of("[h]:mm"), Kind::Elapsed);
+        assert_eq!(elapsed_text(1.104_166_666_7), "26:30:00");
+    }
+
+    #[test]
+    fn 控制字符的写法换回来() {
+        assert_eq!(unescape("第一行_x000D_\n第二行".into()), "第一行\n第二行");
+        assert_eq!(unescape("a_x_b_x005F_x000D_".into()), "a_x_b_x000D_");
     }
 
     #[test]

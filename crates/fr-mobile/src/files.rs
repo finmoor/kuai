@@ -369,6 +369,98 @@ pub struct BlobView {
     pub too_big: bool,
 }
 
+/// 不能直接显示的文件由主机上的插件转出来的样子（[`fr_core::preview`]）。`cut`：没给全的说明，给全了是
+/// 空的。
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum PreviewView {
+    /// 没有插件能转这种文件
+    None,
+    /// 转不了，给人看的原因（坏了、太大、加了密）
+    Refused {
+        why: String,
+    },
+    Markdown {
+        blocks: Vec<MdBlock>,
+        cut: String,
+    },
+    Text {
+        text: String,
+        cut: String,
+    },
+    /// 一份网页：放在不联网、不跑脚本的框里
+    Html {
+        text: String,
+    },
+    Sheets {
+        sheets: Vec<SheetView>,
+        cut: String,
+    },
+}
+
+/// 一张工作表。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SheetView {
+    pub name: String,
+    pub rows: Vec<Vec<String>>,
+    pub columns: Vec<SheetColumn>,
+    /// 没给全的说明（几行、几列），给全了是空的
+    pub cut: String,
+    /// 表尾写的一行，给全了是空的
+    pub tail: String,
+}
+
+/// 表格的一列：名字（A、B……）和最宽的那格的字（量列宽用）。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SheetColumn {
+    pub name: String,
+    pub widest: String,
+}
+
+fn preview_view(preview: fr_core::preview::Preview) -> PreviewView {
+    use fr_core::preview::Format;
+    let cut = match preview.cut {
+        true => preview.note(),
+        false => String::new(),
+    };
+    match preview.format {
+        Format::Markdown => PreviewView::Markdown {
+            blocks: md::parse(&preview.text),
+            cut,
+        },
+        Format::Text => PreviewView::Text {
+            text: preview.text,
+            cut,
+        },
+        Format::Html => PreviewView::Html { text: preview.text },
+        Format::Sheets => PreviewView::Sheets {
+            sheets: (preview.sheets.into_iter())
+                .map(|sheet| SheetView {
+                    columns: (sheet.columns().into_iter())
+                        .map(|column| SheetColumn {
+                            name: column.name,
+                            widest: column.widest,
+                        })
+                        .collect(),
+                    cut: match sheet.more > 0 || sheet.more_cols > 0 {
+                        true => sheet.note(),
+                        false => String::new(),
+                    },
+                    tail: sheet.tail(),
+                    name: sheet.name,
+                    rows: sheet.rows,
+                })
+                .collect(),
+            cut,
+        },
+    }
+}
+
+/// 格子里是一个数（靠右画）。
+#[uniffi::export]
+pub fn cell_is_number(text: String) -> bool {
+    fr_core::preview::is_number(&text)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum MentionAct {
     Write,
@@ -745,6 +837,29 @@ impl Core {
         })
     }
 
+    /// 不能直接显示的文件：主机上有插件能转就转出来。要等一会儿：在后台线程上调。
+    pub fn read_preview(
+        &self,
+        host: String,
+        root: String,
+        path: String,
+    ) -> Result<PreviewView, CoreError> {
+        use fr_core::preview::Refusal;
+        let conn = self.live(&host)?;
+        if !fr_core::program::previewable(&conn.hello.machine, &path) {
+            return Ok(PreviewView::None);
+        }
+        let channel = Channel::Remote(conn);
+        match runtime().block_on(channel.fs_preview(&root, &path, true)) {
+            Ok(preview) => Ok(preview_view(preview)),
+            Err(err) => match Refusal::of(&err) {
+                Refusal::None => Ok(PreviewView::None),
+                Refusal::Why(why) => Ok(PreviewView::Refused { why }),
+                Refusal::Failed(_) => Err(err.into()),
+            },
+        }
+    }
+
     /// 读整个文件（图片、网页里的资源）：比 `max` 大的不读（`too_big`）。
     pub fn read_blob(
         &self,
@@ -985,6 +1100,40 @@ mod tests {
         assert_eq!(rel_join("docs".into(), "/etc/passwd".into()), None);
         assert_eq!(rel_join("docs".into(), "https://x.dev/a.png".into()), None);
         assert_eq!(rel_join("docs".into(), "C:/a.png".into()), None);
+    }
+
+    #[test]
+    fn 预览_没给全的才写说明() {
+        use fr_core::preview::{Format, Preview, Sheet};
+        let sheet = |more| Sheet {
+            rows: vec![vec!["名称".into(), "1".into()]],
+            more,
+            ..Sheet::default()
+        };
+        let book = Preview {
+            format: Format::Sheets,
+            sheets: vec![sheet(0), sheet(5)],
+            cut: true,
+            plain: true,
+            ..Preview::default()
+        };
+        let PreviewView::Sheets { sheets, cut } = preview_view(book) else {
+            panic!("不是表格");
+        };
+        assert_eq!(cut, "");
+        assert_eq!((sheets[0].cut.as_str(), sheets[0].tail.as_str()), ("", ""));
+        assert!(!sheets[1].cut.is_empty() && !sheets[1].tail.is_empty());
+        assert_eq!(sheets[1].columns[0].widest, "名称");
+        let doc = Preview {
+            format: Format::Markdown,
+            text: "# 标题".into(),
+            plain: true,
+            ..Preview::default()
+        };
+        assert!(
+            matches!(preview_view(doc), PreviewView::Markdown { blocks, cut }
+            if blocks.len() == 1 && cut.is_empty())
+        );
     }
 
     #[test]

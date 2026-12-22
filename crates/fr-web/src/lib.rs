@@ -779,6 +779,18 @@ pub fn file_opening(path: &str) -> String {
     json(&files::opening(path))
 }
 
+/// 主机（握手报的 `machine`）上有插件能预览这个文件：打开它时问 `fs.preview`。
+#[wasm_bindgen]
+pub fn file_previewable(machine: &str, path: &str) -> bool {
+    fr_core::program::previewable(machine, path)
+}
+
+/// `fs.preview` 的结果怎么摆：状态条上写什么，各张表的列（[`files::PreviewLayout`]）。
+#[wasm_bindgen]
+pub fn preview_layout(preview: &str) -> String {
+    json(&files::preview_layout(preview))
+}
+
 /// 文件内容解成能编辑的文字（[`files::Text`]）。
 #[wasm_bindgen]
 pub fn file_decode(bytes: &[u8]) -> String {

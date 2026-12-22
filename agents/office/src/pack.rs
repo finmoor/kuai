@@ -1,7 +1,7 @@
 //! zip 包里的文件：取出来、解析成 XML。
 
 use std::fs::File;
-use std::io::Read as _;
+use std::io::{Read as _, Seek as _};
 use std::path::Path;
 
 use fr_plugin::rpc::RpcError;
@@ -21,13 +21,23 @@ fn other(err: impl ToString) -> RpcError {
 /// 包里的一个文件解开以后最多这么大（再大的不读：一张几十万行的表）
 const ENTRY_MAX: u64 = 64 * 1024 * 1024;
 
+/// 复合文档（老格式的 Office 文件、加了密的新格式）开头的几个字节
+const COMPOUND: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+
 pub struct Pack {
     archive: zip::ZipArchive<File>,
 }
 
 impl Pack {
     pub fn open(path: &Path) -> Fallible<Pack> {
-        let file = File::open(path).map_err(other)?;
+        let mut file = File::open(path).map_err(other)?;
+        // 加了密的不是 zip，是老格式的复合文档
+        let mut magic = [0u8; 8];
+        let size = file.read(&mut magic).map_err(other)?;
+        if magic[..size] == COMPOUND {
+            return Err(RpcError::new(RpcError::LOCKED, "文件加了密"));
+        }
+        file.rewind().map_err(other)?;
         let archive = zip::ZipArchive::new(file).map_err(|_| broken())?;
         Ok(Pack { archive })
     }
@@ -35,7 +45,21 @@ impl Pack {
     /// 包里的一个文件的内容；没有是 None。
     pub fn read(&mut self, name: &str) -> Fallible<Option<String>> {
         let name = name.trim_start_matches('/');
-        let mut entry = match self.archive.by_name(name) {
+        // 名字不分大小写；有的程序写出来还是反斜杠
+        let same = |known: &str| known.replace('\\', "/").eq_ignore_ascii_case(name);
+        let known = match self.archive.index_for_name(name) {
+            Some(_) => name.to_string(),
+            None => match self
+                .archive
+                .file_names()
+                .flatten()
+                .find(|known| same(known))
+            {
+                Some(known) => known.into_owned(),
+                None => return Ok(None),
+            },
+        };
+        let mut entry = match self.archive.by_name(&known) {
             Ok(entry) => entry,
             Err(zip::result::ZipError::FileNotFound) => return Ok(None),
             Err(_) => return Err(broken()),
@@ -147,6 +171,33 @@ pub mod tests {
         }
         zip.finish().unwrap();
         path
+    }
+
+    #[test]
+    fn 包里的名字不分大小写_反斜杠也认() {
+        let path = pack("n.zip", &[("xl\\SharedStrings.xml", "<sst/>")]);
+        let mut pack = super::Pack::open(&path).unwrap();
+        assert_eq!(
+            pack.read("xl/sharedStrings.xml").unwrap().as_deref(),
+            Some("<sst/>")
+        );
+        assert_eq!(pack.read("xl/styles.xml").unwrap(), None);
+        drop(pack);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn 加了密的说加密_不说坏了() {
+        let path = std::env::temp_dir().join(format!("plugin-office-{}.xlsx", std::process::id()));
+        let mut bytes = super::COMPOUND.to_vec();
+        bytes.extend([0; 600]);
+        std::fs::write(&path, bytes).unwrap();
+        let locked = crate::convert(&path, 1 << 20).unwrap_err();
+        std::fs::write(&path, b"PK").unwrap();
+        let broken = crate::convert(&path, 1 << 20).unwrap_err();
+        let _ = std::fs::remove_file(&path);
+        assert!(locked.is(super::RpcError::LOCKED), "{locked:?}");
+        assert!(broken.is(super::RpcError::BROKEN), "{broken:?}");
     }
 
     #[test]

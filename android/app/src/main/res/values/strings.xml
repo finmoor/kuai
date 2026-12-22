@@ -388,6 +388,7 @@
     <string name="file_missing_body">It may have been deleted or moved</string>
     <string name="file_unpreviewable">Cannot preview this type of file</string>
     <string name="file_cut">Showing the first 4 MB of %1$s</string>
+    <string name="sheet_empty">This sheet is empty</string>
     <string name="file_failed">Cannot read the file</string>
     <string name="forwarding_port">Forwarding port %1$d…</string>
     <string name="forwarding">Forwarding…</string>

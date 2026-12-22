@@ -211,8 +211,7 @@ impl RepoView {
     ) -> AnyElement {
         let text = doc.editor.read(cx).value();
         let dir = split(&tab.path).0.to_string();
-        let view = cx.entity().downgrade();
-        let link_dir = dir.clone();
+        let links = self.md_link_handler(dir.clone(), cx);
         let images = self.md_image_source(dir);
         TextView::markdown(("md-preview", tab.id), text)
             .selectable(true)
@@ -220,26 +219,36 @@ impl RepoView {
             .size_full()
             .px(px(36.))
             .py(px(20.))
-            .on_link_click(move |url, _, window, cx| {
-                let url = url.to_string();
-                // 只认完整的网址：`http.md`、`https-setup.md` 这类是仓库里的文件
-                let lower = url.trim().to_ascii_lowercase();
-                if lower.starts_with("http://") || lower.starts_with("https://") {
-                    return fr_ui::shell::report(fr_ui::shell::open_link(&url), window, cx);
-                }
-                let Some(path) = resolve_link(&link_dir, &url) else {
-                    return;
-                };
-                view.update(cx, |this, cx| this.open_md_link(path, window, cx))
-                    .ok();
-            })
+            .on_link_click(links)
             .image_source(images)
             .into_any_element()
     }
 
+    /// 点了预览里的链接：网址交给浏览器，仓库里的（相对 `dir`）在文件页打开。
+    pub(super) fn md_link_handler(
+        &self,
+        dir: String,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + 'static {
+        let view = cx.entity().downgrade();
+        move |url, _, window, cx| {
+            let url = url.to_string();
+            // 只认完整的网址：`http.md`、`https-setup.md` 这类是仓库里的文件
+            let lower = url.trim().to_ascii_lowercase();
+            if lower.starts_with("http://") || lower.starts_with("https://") {
+                return fr_ui::shell::report(fr_ui::shell::open_link(&url), window, cx);
+            }
+            let Some(path) = resolve_link(&dir, &url) else {
+                return;
+            };
+            view.update(cx, |this, cx| this.open_md_link(path, window, cx))
+                .ok();
+        }
+    }
+
     /// 预览里的图片从哪读：都交给读图片的任务（[`Self::start_md_images`]），读回来之前空着。
     /// 网址上的、`data:` 的按地址记，仓库里的按相对仓库根的路径记；出了仓库、进了 `.git` 的不读。
-    fn md_image_source(
+    pub(super) fn md_image_source(
         &self,
         dir: String,
     ) -> impl Fn(&SharedUri) -> ImageSource + Send + Sync + 'static {
