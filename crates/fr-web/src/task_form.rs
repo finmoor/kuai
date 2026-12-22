@@ -59,6 +59,9 @@ pub struct Draft {
     /// 「保存时信任此目录」勾着（编辑时沿用任务原来的授权）
     #[serde(default = "yes")]
     pub trust_on_save: bool,
+    /// 挂着的触发器（界面用 `trigger_draft`、`trigger_build` 选、收）；没读到有哪些时照原来的
+    #[serde(default)]
+    pub on: Option<tasks::On>,
 }
 
 fn yes() -> bool {
@@ -269,6 +272,7 @@ pub fn draft(board: &Board, id: &str) -> Result<Draft> {
             notify_done: false,
             untrusted: false,
             trust_on_save: true,
+            on: None,
         });
     }
     let task = board
@@ -315,6 +319,7 @@ pub fn draft(board: &Board, id: &str) -> Result<Draft> {
         notify_done: task.notify_done,
         untrusted: false,
         trust_on_save: task.trust,
+        on: task.on.clone(),
     })
 }
 
@@ -790,8 +795,7 @@ pub fn save(
         keep: draft.keep,
         notify_done: draft.notify_done,
         rev: old.map_or(0, |old| old.rev),
-        // 触发器在界面上还改不了：原样留着
-        on: old.and_then(|old| old.on.clone()),
+        on: draft.on.clone(),
     };
     tasks::check(&task)?;
     let new = old.is_none();

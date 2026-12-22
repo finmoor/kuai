@@ -148,6 +148,7 @@
     <string name="delete_ellipsis">删除…</string>
     <string name="delete_archive_title">删除此归档？</string>
     <string name="delete_archive_body">删除后无法恢复。</string>
+    <string name="save">保存</string>
     <string name="delete">删除</string>
     <string name="host_info">主机信息</string>
     <string name="connection">连接</string>
@@ -209,6 +210,8 @@
     <string name="enable_task">启用任务</string>
     <string name="location">位置</string>
     <string name="next_run">下次运行</string>
+    <string name="trigger">触发器</string>
+    <string name="trigger_error">触发器未生效：%1$s</string>
     <string name="run_now">立即运行</string>
     <string name="runs">运行记录</string>
     <string name="no_runs">暂无运行记录</string>
@@ -393,6 +396,20 @@
     <string name="ai_programs">AI 程序</string>
     <string name="plugins">插件</string>
     <string name="plugins_sub">插件为 AI 程序提供对话功能。另装的插件需确认后才会运行。</string>
+    <string name="notify">通知</string>
+    <string name="notify_sub">此主机将通知发送到以下渠道，Kuai 未打开时也发送。</string>
+    <string name="notify_none">暂无通知渠道</string>
+    <string name="notify_add">添加通知渠道…</string>
+    <string name="notify_add_title">添加通知渠道</string>
+    <string name="notify_edit_title">编辑通知渠道</string>
+    <string name="notify_type">种类</string>
+    <string name="notify_kinds">通知类型</string>
+    <string name="notify_test">测试</string>
+    <string name="notify_edit">编辑</string>
+    <string name="notify_send_test">发送测试通知</string>
+    <string name="notify_sent">测试通知已发送</string>
+    <string name="notify_remove_title">删除通知渠道？</string>
+    <string name="notify_remove_body">将删除「%1$s」及其设置，此操作无法撤销。</string>
     <string name="provider">提供方</string>
     <string name="provider_of">%1$s 的提供方</string>
     <string name="sign_in_state">登录</string>

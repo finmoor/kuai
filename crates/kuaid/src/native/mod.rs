@@ -209,6 +209,11 @@ impl Native {
                 notices.set(plugins, wanted, fr_core::i18n::lang())
             }
             m::REMOVE => notices.remove(&id()),
+            m::TEST if params.get("destination").is_some() => {
+                let wanted = serde_json::from_value(params["destination"].clone())
+                    .map_err(|err| ApiError::new(ErrorCode::BadRequest, err.to_string()))?;
+                notices.test_draft(plugins, wanted, fr_core::i18n::lang())
+            }
             m::TEST => notices.test(plugins, &id()),
             other => Err(format!("没有这个方法：{other}")),
         };

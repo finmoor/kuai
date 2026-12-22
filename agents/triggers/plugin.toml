@@ -13,7 +13,8 @@ id = "path"
 label = "文件或目录"
 label_en = "File or directory"
 required = true
-hint = "目录连同子目录一起；.git 里的不算"
+hint = "包含子目录，不含 .git。改动停止 3 秒后运行。"
+hint_en = "Includes subdirectories, except .git. Runs 3 seconds after changes stop."
 
 [[trigger]]
 id = "git"
@@ -30,17 +31,17 @@ required = true
 id = "remote"
 label = "远程"
 label_en = "Remote"
-hint = "origin"
+default = "origin"
 
 [[trigger.field]]
 id = "branch"
 label = "分支"
 label_en = "Branch"
-hint = "HEAD"
+default = "HEAD"
 
 [[trigger.field]]
 id = "minutes"
-label = "每隔几分钟检查"
+label = "检查间隔（分钟）"
 label_en = "Check every (minutes)"
 kind = "number"
-hint = "5"
+default = 5

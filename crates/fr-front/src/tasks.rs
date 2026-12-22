@@ -39,8 +39,10 @@ pub struct TaskView {
     /// 预设的图标和颜色（同网页 `IconView` 的 `color`：`hue<n>`、`#rrggbb`、`fg`，空的是次要文字色）
     pub icon: String,
     pub icon_color: String,
-    /// 只手动运行
+    /// 不按时间运行（只手动、只由触发器）
     pub manual: bool,
+    /// 挂着触发器
+    pub event: bool,
     /// 主机的时区（「UTC+8」）；没读到主机的钟是空的
     pub zone: String,
     /// 下一次（「明天 02:00」）、还有多久（「21 小时后」）；暂停了、不会再运行的是空的
@@ -292,6 +294,7 @@ pub fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
                 attention: runs.iter().filter(|run| run.attention).count() as u32,
                 icon: task.preset.icon.clone(),
                 icon_color: icon_color(&task.preset.icon, task.preset.hue),
+                event: task.on.is_some(),
                 manual: matches!(task.schedule, fr_core::schedule::Schedule::Manual),
                 zone: (file.clock.as_ref())
                     .map(|clock| clock.offset_text())

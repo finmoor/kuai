@@ -293,6 +293,37 @@ impl Notices {
             .find(|one| one.id == id)
             .cloned()
             .ok_or_else(|| tr("通知渠道不存在").to_string())?;
+        let sent = self.send_test(plugins, &destination);
+        self.note(id, sent.as_ref().err());
+        sent
+    }
+
+    /// 照对话框里填着的发一条测试的，不存。改着的（带 `id`）密码类空着照存着的。
+    pub fn test_draft(
+        &self,
+        plugins: &Plugins,
+        mut wanted: Destination,
+        lang: Lang,
+    ) -> Result<(), String> {
+        let channels = plugins.channels();
+        let channel = (channels.iter())
+            .find(|one| one.plugin == wanted.plugin && one.id == wanted.channel)
+            .ok_or_else(|| tr("没有这种通知渠道").to_string())?;
+        let old = (self.kept().destinations.iter())
+            .find(|one| {
+                one.id == wanted.id && one.plugin == wanted.plugin && one.channel == wanted.channel
+            })
+            .map(|one| one.values.clone())
+            .unwrap_or_default();
+        wanted.values = form::merge(&channel.fields, &old, &wanted.values);
+        form::check(&channel.fields, &wanted.values)?;
+        if wanted.lang.is_empty() {
+            wanted.lang = lang_id(lang).to_string();
+        }
+        self.send_test(plugins, &wanted)
+    }
+
+    fn send_test(&self, plugins: &Plugins, destination: &Destination) -> Result<(), String> {
         let words = || {
             (
                 tr("Kuai 测试通知").to_string(),
@@ -300,9 +331,7 @@ impl Notices {
             )
         };
         let job = self.job(Kind::Ask.id(), None, None, &words, 0);
-        let sent = send(plugins, &destination, &job);
-        self.note(id, sent.as_ref().err());
-        sent
+        send(plugins, destination, &job)
     }
 
     fn note(&self, id: &str, error: Option<&String>) {
@@ -771,6 +800,20 @@ mod tests {
             got.recv_timeout(Duration::from_secs(10)).unwrap()["title"],
             "Kuai test notification"
         );
+
+        // 照填着的测试：改着的密码空着用存着的，不存；没填对的报错
+        let mut draft = notices.board(&plugins).destinations.remove(0);
+        draft.lang = "zh".into();
+        notices
+            .test_draft(&plugins, draft.clone(), Lang::En)
+            .unwrap();
+        assert_eq!(
+            got.recv_timeout(Duration::from_secs(10)).unwrap()["title"],
+            "Kuai 测试通知"
+        );
+        assert_eq!(notices.board(&plugins).destinations[0].lang, "en");
+        draft.values.clear();
+        assert!(notices.test_draft(&plugins, draft, Lang::En).is_err());
 
         let describe = |_: &str| Described {
             name: "修登录".into(),
