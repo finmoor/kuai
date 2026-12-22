@@ -588,7 +588,8 @@ mod tests {
             }
         });
         let dir = std::env::temp_dir();
-        let limit = Duration::from_secs(15);
+        // CI 上头一次起 git 的凭据程序很慢，15 秒不够
+        let limit = Duration::from_secs(60);
         let done = unattended(&dir, &["ls-remote", "--", &url], limit, &[]);
         let (_, finished) = done.unwrap().expect("没有在时限内失败");
         assert_ne!(finished.code, Some(0));
