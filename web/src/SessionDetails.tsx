@@ -194,7 +194,7 @@ function Card(props: { row: SessionRow; floating: boolean }) {
             <div key={name} class="cr by">
               {name}
               <span class="end" title={who}>
-                <span class="who">{who}</span>
+                <span class="byw">{who}</span>
                 {version && <code>{version}</code>}
               </span>
             </div>

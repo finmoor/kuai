@@ -789,15 +789,17 @@ impl ManagerView {
         cx: &mut Context<Self>,
     ) -> Entity<crate::programs_page::ProgramsPage> {
         use crate::programs_page::{ProgramsEvent, ProgramsPage};
+        let plugins = self.plugins_page(key, cx);
         if let Some((page, _)) = self
             .programs
             .as_ref()
             .filter(|(p, _)| p.read(cx).key() == key)
         {
-            return page.clone();
+            let page = page.clone();
+            page.update(cx, |page, cx| page.follow(plugins, cx));
+            return page;
         }
         let app = self.app.clone();
-        let plugins = self.plugins_page(key, cx);
         let page = cx.new(|cx| ProgramsPage::new(app, key, plugins, cx));
         let events = cx.subscribe(&page, |_, _, event: &ProgramsEvent, cx| match event {
             ProgramsEvent::Run(start) => cx.emit(ManagerEvent::RunCommand(start.clone())),

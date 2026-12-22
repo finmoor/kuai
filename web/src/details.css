@@ -21,7 +21,7 @@
 .rdet .end .wn { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rdet .cr.by { height: 28px; }
 .rdet .cr.by .end { flex: 0 1 auto; min-width: 0; }
-.rdet .cr.by .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rdet .cr.by .byw { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rdet .cr.by code { flex: none; font: calc(12px * var(--k)) var(--mono); color: var(--dim); }
 .rdet .cv { width: 12px !important; height: 12px !important; }
 .rdet .hm { width: 7px; height: 7px; border-radius: 2px; flex: none; }

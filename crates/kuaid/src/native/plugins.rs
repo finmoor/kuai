@@ -809,6 +809,7 @@ impl Plugins {
                 },
                 dev: found.dev,
                 newer: found.newer.clone(),
+                unchecked: found.unchecked,
                 data: self.store.data_size(&found.name),
                 source: found.source.clone(),
                 dir: crate::dirs::shown(&found.dir.to_string_lossy()),

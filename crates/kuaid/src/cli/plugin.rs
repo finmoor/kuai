@@ -289,8 +289,12 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             if ctx.quiet {
                 return out::ids(newer.iter().map(|one| one.name.as_str()));
             }
-            if newer.is_empty() {
+            let unchecked = (list.plugins.iter()).filter(|one| one.unchecked);
+            if newer.is_empty() && unchecked.clone().next().is_none() {
                 outln!("{}", tr("所有插件均为最新"));
+            }
+            for one in unchecked {
+                outln!("{}  {}", one.name, tr("无法访问来源，未检查更新"));
             }
             for one in newer {
                 match one.newer.as_deref() {

@@ -4881,6 +4881,7 @@
   "启用请运行 kuai --host {host} plugin enable {name}": "To enable it, run kuai --host {host} plugin enable {name}",
   "已复制「{name}」到 {host}，尚未启用": "Copied \"{name}\" to {host}; not enabled yet",
   "所有插件均为最新": "All plugins are up to date",
+  "无法访问来源，未检查更新": "Source unavailable; not checked for updates",
   "插件超过 64 MB，无法复制": "The plugin is larger than 64 MB and cannot be copied",
   "收到的插件内容不完整": "The plugin content received is incomplete",
   "文件路径无效：{path}": "Invalid file path: {path}",

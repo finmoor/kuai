@@ -61,7 +61,9 @@ function load(refresh: boolean): void {
     again ||= refresh;
     return;
   }
-  shown.value = { ...shown.value, loading: true };
+  // 上次的报错不留着（刚打开时是「主机未连接」）
+  const { status } = shown.value;
+  shown.value = { status: status?.view ? status : null, loading: true };
   const windows = handshake()?.os === "windows";
   void call("programs.status", { refresh })
     .then(

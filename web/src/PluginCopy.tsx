@@ -86,7 +86,11 @@ export function PluginCopyDialog(props: { name: string; onClose: () => void }) {
               {one.state === "done" && (
                 <>
                   <span>{t("已复制，尚未启用")}</span>
-                  <a class="lk" href={`${one.chain ? `/h/${encodeURIComponent(one.chain)}` : ""}/manage/plugins`}>
+                  <a
+                    class="lk"
+                    href={`${one.chain ? `/h/${encodeURIComponent(one.chain)}` : ""}/manage/plugins`}
+                    onClick={() => one.chain && sessionStorage.setItem(`kuai.host:${one.chain}`, one.name)}
+                  >
                     {t("前往启用")}
                   </a>
                 </>

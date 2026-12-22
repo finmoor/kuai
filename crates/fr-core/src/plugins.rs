@@ -211,6 +211,9 @@ pub struct Plugin {
     /// 来源里有新版：git 装的是新提交的短号，目录装的是空的。没有、没看过是 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub newer: Option<String>,
+    /// 上次看有没有新版时来源访问不了
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unchecked: bool,
 }
 
 impl Plugin {
@@ -754,7 +757,10 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
             State::Unconfirmed | State::Changed => "warn",
             State::Broken => "bad",
         },
-        note: plugin.note.clone(),
+        note: match plugin.unchecked && plugin.note.is_empty() {
+            true => tr("无法访问来源，未检查更新").to_string(),
+            false => plugin.note.clone(),
+        },
         builtin: plugin.builtin,
         enable: match plugin.state {
             _ if plugin.builtin => None,

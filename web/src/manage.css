@@ -435,8 +435,8 @@ button.wtag:hover { color: var(--fg); }
 .plgtbl .trw { padding-block: 6px; }
 .plgtbl .trw.h { min-height: 32px; }
 .plgtbl .plc-name { flex: 1; min-width: 160px; display: flex; flex-direction: column; overflow: hidden; }
-.plgtbl .plg-name { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.plgtbl .plg-name b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.plgtbl .plg-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
+.plgtbl .plg-name b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .plgtbl code { font: calc(12px * var(--k)) var(--mono); color: var(--mute); }
 .plgtbl .plg-new { flex: none; padding: 0 6px; border-radius: 8px; background: color-mix(in srgb, var(--acc) 14%, transparent); font-size: calc(11.5px * var(--k)); color: var(--acc-t); }
 .plgtbl .plg-stay { flex: none; }

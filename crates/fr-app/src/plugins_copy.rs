@@ -4,7 +4,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use fr_channel::remote::Connection;
+use fr_channel::Connection;
 use fr_core::i18n::tr;
 use fr_core::plugins::method;
 use fr_core::protocol::CAP_PLUGINS;
