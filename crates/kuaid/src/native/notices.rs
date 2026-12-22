@@ -4,11 +4,12 @@
 //! - 有哪几类：内置的四类，和插件声明的（`[[notice]]`，插件用 `host.notice` 报）。
 //! - 从哪知道：盯终端的线程每看一遍，把各个对话现在的样子交过来（[`Notices::observe`]），这里和上一次
 //!   比；定时任务没跑成的由它自己报（[`Notices::task_failed`]）。
-//! - 发：一个线程排着队发。渠道没发出去的隔一阵再试两次；订阅的插件没收下的攒着（每家最多
-//!   [`PENDING`] 件），下次有事、kuaid 重启后再交。
-//! - 存：`~/.kuai/notify.json`，密码类的另存（[`super::safe`]）。编号接着往下编，重启不重复。
+//! - 发：各个去处（渠道、订阅的插件）各排各的，一处卡住不耽误别处。渠道没发出去的隔一阵再试两次；
+//!   订阅的插件没收下的攒着（每家最多 [`PENDING`] 件），下次有事、隔一阵再交。
+//! - 存：`~/.kuai/notify.json`，密码类的另存（[`super::safe`]）。没发完的也在里面，重启后接着发；编号
+//!   接着往下编，重启不重复。
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -26,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::plugins::Plugins;
+use crate::private::Stored;
 
 const FILE: &str = "notify.json";
 /// 一轮至少做了这么久，做完才算一件事（一问一答的不报）
@@ -34,19 +36,28 @@ const DONE_MIN: Duration = Duration::from_secs(20);
 const SETTLE: Duration = Duration::from_secs(30);
 /// 渠道没发出去：隔这么久再试，试完为止
 const RETRY: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(60)];
+/// 一个渠道最多排着这么多件（多了丢最早的）
+const UNSENT: usize = 50;
+/// 过了这么久还没发出去的不发了（毫秒）：电脑睡了一夜，醒来再发没有意义
+const STALE: u64 = 3600 * 1000;
 /// 给订阅的插件攒着的，每家最多这么多件（多了丢最早的）
 const PENDING: usize = 200;
+/// 订阅的插件没收下的，隔这么久再交
+const AGAIN: Duration = Duration::from_secs(300);
 /// 插件报同一类事（`host.notice`）至少隔这么久
 const PLUGIN_GAP: Duration = Duration::from_secs(2);
 
 /// 存盘的。
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 struct Kept {
     #[serde(default)]
     seq: u64,
     /// 值里没有密码类的（见 [`whole`]）
     #[serde(default)]
     destinations: Vec<Destination>,
+    /// 还没发出去的
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unsent: Vec<Unsent>,
     /// 订阅的插件还没收下的
     #[serde(default)]
     pending: BTreeMap<String, Vec<Notice>>,
@@ -62,23 +73,98 @@ struct Seen {
 }
 
 /// 要发的一件：中文的一份，和英文的两行。
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Job {
     notice: Notice,
     en: (String, String),
 }
 
-struct Retry {
-    at: Instant,
+/// 一件事里，一个渠道还没发出去的那份。
+#[derive(Clone, Serialize, Deserialize)]
+struct Unsent {
+    /// 去处的编号
+    to: String,
     job: Job,
-    destination: String,
+    /// 试过几次
+    #[serde(default)]
     tries: usize,
 }
 
+impl Unsent {
+    fn same(&self, other: &Unsent) -> bool {
+        self.to == other.to && self.job.notice.seq == other.job.notice.seq
+    }
+}
+
+/// 发给谁。
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum To {
+    /// 渠道：去处的编号
+    Channel(String),
+    /// 订阅了的插件
+    Plugin(String),
+}
+
+/// 到时候了的一份。
+enum Due {
+    Send(Unsent),
+    Push(String, Vec<Notice>),
+}
+
 #[derive(Default)]
-struct Queue {
-    jobs: VecDeque<Job>,
-    retries: Vec<Retry>,
+struct State {
+    file: Stored<Kept>,
+    /// 正在发的：一处同时只发一份
+    busy: HashSet<To>,
+    /// 没发出去的什么时候再试：发给谁、哪一件（交给插件的是攒着的一起交，写 0）
+    later: HashMap<(To, u64), Instant>,
+}
+
+impl State {
+    /// 到时候了的，和离下一份还有多久。
+    fn due(&mut self) -> (Vec<(To, u64, Due)>, Duration) {
+        let State { file, busy, later } = self;
+        let kept = file.get();
+        let sends = (kept.unsent.iter()).map(|one| {
+            let to = To::Channel(one.to.clone());
+            (to, one.job.notice.seq, Due::Send(one.clone()))
+        });
+        let pushes = (kept.pending.iter())
+            .filter(|(_, events)| !events.is_empty())
+            .map(|(name, events)| {
+                let push = Due::Push(name.clone(), events.clone());
+                (To::Plugin(name.clone()), 0, push)
+            });
+        let now = Instant::now();
+        let mut wait = Duration::from_secs(3600);
+        let mut due = Vec::new();
+        for (to, seq, one) in sends.chain(pushes) {
+            if busy.contains(&to) {
+                continue;
+            }
+            match later.get(&(to.clone(), seq)) {
+                Some(at) if *at > now => wait = wait.min(*at - now),
+                _ => {
+                    busy.insert(to.clone());
+                    due.push((to, seq, one));
+                }
+            }
+        }
+        (due, wait)
+    }
+}
+
+/// 正在往一处发：丢掉时放开它，叫醒排着的。
+struct Sending {
+    notices: Notices,
+    to: To,
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        self.notices.state().busy.remove(&self.to);
+        self.notices.0.wake.notify_all();
+    }
 }
 
 /// 按终端找它是哪个定时任务的哪次运行。
@@ -96,12 +182,10 @@ pub struct Described {
 }
 
 struct Inner {
-    file: Mutex<Option<PathBuf>>,
-    kept: Mutex<Kept>,
+    state: Mutex<State>,
     /// 各个去处最近一次没发出去的原因
     errors: Mutex<HashMap<String, RpcError>>,
     seen: Mutex<HashMap<String, Seen>>,
-    queue: Mutex<Queue>,
     wake: Condvar,
     tasks: Mutex<Option<TaskOf>>,
     /// 插件的各类事上一次报的时刻
@@ -116,11 +200,9 @@ pub struct Notices(Arc<Inner>);
 impl Default for Notices {
     fn default() -> Notices {
         Notices(Arc::new(Inner {
-            file: Mutex::default(),
-            kept: Mutex::default(),
+            state: Mutex::default(),
             errors: Mutex::default(),
             seen: Mutex::default(),
-            queue: Mutex::default(),
             wake: Condvar::new(),
             tasks: Mutex::default(),
             plugin_last: Mutex::default(),
@@ -144,15 +226,13 @@ fn now_ms() -> u64 {
 }
 
 impl Notices {
-    fn kept(&self) -> std::sync::MutexGuard<'_, Kept> {
-        self.0.kept.lock().unwrap_or_else(|e| e.into_inner())
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// 读存着的（`root` 是 `~/.kuai`），起发的线程。
     pub fn start(&self, root: PathBuf, plugins: Arc<Plugins>) {
-        let file = root.join(FILE);
-        *self.kept() = crate::private::load(&file);
-        *self.0.file.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+        self.state().file = Stored::open(root.join(FILE));
         let notices = self.clone();
         let spawned = std::thread::Builder::new()
             .name("notices".into())
@@ -160,6 +240,11 @@ impl Notices {
         if let Err(err) = spawned {
             crate::daemon::log(&format!("起不了发通知的线程：{err}"));
         }
+    }
+
+    /// 存着的读到了没有：没读到的列出来是空的，也改不了。
+    pub fn ready(&self) -> Result<(), String> {
+        (self.state().file.ready()).map_err(|err| format!("{err:#}"))
     }
 
     pub fn stop(&self) {
@@ -171,23 +256,15 @@ impl Notices {
         *self.0.tasks.lock().unwrap_or_else(|e| e.into_inner()) = Some(tasks);
     }
 
-    fn save(&self, kept: &Kept) {
-        let file = self.0.file.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(file) = file.as_ref()
-            && let Err(err) = crate::private::save(file, Some(kept))
-        {
-            crate::daemon::log(&format!("通知渠道存不下来：{err:#}"));
-        }
-    }
-
     // ---------- 配（`notify.*`） ----------
 
     /// 有哪些渠道、配了哪些。值里不带密码类的。
     pub fn board(&self, plugins: &Plugins) -> Board {
         self.move_secrets(plugins);
         let channels = plugins.channels();
-        let errors = self.0.errors.lock().unwrap_or_else(|e| e.into_inner());
-        let destinations = (self.kept().destinations.iter())
+        // 先拷出来放开：两把锁一起拿着，和别处次序反了就都放不开
+        let errors = (self.0.errors.lock().unwrap_or_else(|e| e.into_inner())).clone();
+        let destinations = (self.state().file.get().destinations.iter())
             .map(|kept| {
                 let channel = (channels.iter())
                     .find(|one| one.plugin == kept.plugin && one.id == kept.channel);
@@ -228,7 +305,9 @@ impl Notices {
         let channel = (channels.iter())
             .find(|one| one.plugin == wanted.plugin && one.id == wanted.channel)
             .ok_or_else(|| tr("没有这种通知渠道").to_string())?;
-        let mut kept = self.kept();
+        let mut state = self.state();
+        (state.file.ready()).map_err(|err| format!("{err:#}"))?;
+        let kept = state.file.get();
         let at = kept.destinations.iter().position(|one| one.id == wanted.id);
         if !wanted.id.is_empty() && at.is_none() {
             return Err(tr("通知渠道不存在").to_string());
@@ -267,24 +346,36 @@ impl Notices {
             wanted.id = format!("n{}", last.unwrap_or(0) + 1);
         }
         let what = safe_id(&wanted.id);
-        if let Some(before) = before.as_ref().filter(|_| same.is_none()) {
-            plugins.forget(&before.plugin, &what);
-        }
-        wanted.values = plugins.put_away(&wanted.plugin, &what, &channel.fields, wanted.values)?;
-        match at {
+        let plugin = wanted.plugin.clone();
+        wanted.values = plugins.put_away(&plugin, &what, &channel.fields, wanted.values)?;
+        let saved = state.file.change(|kept| match at {
             Some(at) => kept.destinations[at] = wanted,
             None => kept.destinations.push(wanted),
+        });
+        match (saved, before) {
+            (Err(err), before) => {
+                // 没存成：密码也换回原来的
+                match before.is_some_and(|one| one.plugin == plugin) {
+                    true => drop(plugins.put_away(&plugin, &what, &channel.fields, old)),
+                    false => plugins.forget(&plugin, &what),
+                }
+                Err(format!("{err:#}"))
+            }
+            (Ok(()), Some(before)) if before.plugin != plugin => {
+                plugins.forget(&before.plugin, &what);
+                Ok(())
+            }
+            (Ok(()), _) => Ok(()),
         }
-        self.save(&kept);
-        Ok(())
     }
 
     /// 以前写在文件里的密码类搬走（停用着的插件没有清单可看，启用了再搬）。
     fn move_secrets(&self, plugins: &Plugins) {
         let channels = plugins.channels();
-        let mut kept = self.kept();
+        let mut state = self.state();
+        let mut destinations = state.file.get().destinations.clone();
         let mut changed = false;
-        for one in &mut kept.destinations {
+        for one in &mut destinations {
             let channel = (channels.iter())
                 .find(|channel| channel.plugin == one.plugin && channel.id == one.channel);
             if let Some(channel) = channel {
@@ -293,25 +384,32 @@ impl Notices {
             }
         }
         if changed {
-            self.save(&kept);
+            state.file.apply(|kept| kept.destinations = destinations);
         }
     }
 
     pub fn remove(&self, plugins: &Plugins, id: &str) -> Result<(), String> {
-        let mut kept = self.kept();
-        let at = (kept.destinations.iter())
-            .position(|one| one.id == id)
-            .ok_or_else(|| tr("通知渠道不存在").to_string())?;
-        let gone = kept.destinations.remove(at);
+        let gone = {
+            let mut state = self.state();
+            let gone = (state.file.get().destinations.iter())
+                .find(|one| one.id == id)
+                .cloned()
+                .ok_or_else(|| tr("通知渠道不存在").to_string())?;
+            let removed = state.file.change(|kept| {
+                kept.destinations.retain(|one| one.id != id);
+                kept.unsent.retain(|one| one.to != id);
+            });
+            removed.map_err(|err| format!("{err:#}"))?;
+            gone
+        };
         plugins.forget(&gone.plugin, &safe_id(id));
-        self.save(&kept);
-        (self.0.errors.lock().unwrap_or_else(|e| e.into_inner())).remove(id);
+        self.note(id, None);
         Ok(())
     }
 
     /// 往一个去处发一条测试的，等它发完。
     pub fn test(&self, plugins: &Plugins, id: &str) -> Result<(), String> {
-        let destination = (self.kept().destinations.iter())
+        let destination = (self.state().file.get().destinations.iter())
             .find(|one| one.id == id)
             .cloned()
             .ok_or_else(|| tr("通知渠道不存在").to_string())?;
@@ -331,7 +429,7 @@ impl Notices {
         let channel = (channels.iter())
             .find(|one| one.plugin == wanted.plugin && one.id == wanted.channel)
             .ok_or_else(|| tr("没有这种通知渠道").to_string())?;
-        let old = (self.kept().destinations.iter())
+        let old = (self.state().file.get().destinations.iter())
             .find(|one| {
                 one.id == wanted.id && one.plugin == wanted.plugin && one.channel == wanted.channel
             })
@@ -354,7 +452,7 @@ impl Notices {
                 tr("通知渠道可用。").to_string(),
             )
         };
-        let job = self.job(Kind::Ask.id(), None, None, &words, 0);
+        let job = job(Kind::Ask.id(), None, None, &words);
         send(plugins, destination, &job)
     }
 
@@ -370,56 +468,54 @@ impl Notices {
 
     /// 这一类有没有人要（配了的去处、订阅的插件）。
     fn wants(&self, plugins: &Plugins, kind: &str) -> bool {
-        self.kept().destinations.iter().any(|one| one.wants(kind))
+        (self.state().file.get().destinations.iter()).any(|one| one.wants(kind))
             || !plugins.subscribers(kind).is_empty()
     }
 
-    fn job(
-        &self,
-        kind: &str,
-        session: Option<SessionRef>,
-        task: Option<TaskRef>,
-        words: &dyn Fn() -> (String, String),
-        seq: u64,
-    ) -> Job {
-        let zh = {
-            let _lang = scoped(Some(Lang::Zh));
-            words()
-        };
-        let en = {
-            let _lang = scoped(Some(Lang::En));
-            words()
-        };
-        let notice = Notice {
-            seq,
-            kind: kind.to_string(),
-            at: now_ms(),
-            host: fr_core::pair::computer_name(),
-            session,
-            task,
-            title: zh.0,
-            text: zh.1,
-        };
-        Job { notice, en }
-    }
-
-    /// 记一件，排进队里。`words` 照现在的语言写两行（各种语言各调一次）。
+    /// 记一件，排给要它的各处。`words` 照现在的语言写两行（各种语言各调一次）。
     fn emit(
         &self,
+        plugins: &Plugins,
         kind: &str,
         session: Option<SessionRef>,
         task: Option<TaskRef>,
         words: &dyn Fn() -> (String, String),
     ) {
-        let seq = {
-            let mut kept = self.kept();
+        let mut job = job(kind, session, task, words);
+        let subscribers = plugins.subscribers(kind);
+        let mut state = self.state();
+        state.file.apply(|kept| {
             kept.seq += 1;
-            self.save(&kept);
-            kept.seq
-        };
-        let job = self.job(kind, session, task, words, seq);
-        let mut queue = self.0.queue.lock().unwrap_or_else(|e| e.into_inner());
-        queue.jobs.push_back(job);
+            job.notice.seq = kept.seq;
+            let wanted: Vec<String> = (kept.destinations.iter())
+                .filter(|one| one.wants(kind))
+                .map(|one| one.id.clone())
+                .collect();
+            for to in wanted {
+                let mine = kept.unsent.iter().filter(|one| one.to == to).count();
+                if mine >= UNSENT
+                    && let Some(first) = kept.unsent.iter().position(|one| one.to == to)
+                {
+                    kept.unsent.remove(first);
+                }
+                kept.unsent.push(Unsent {
+                    to,
+                    job: job.clone(),
+                    tries: 0,
+                });
+            }
+            for name in &subscribers {
+                let pending = kept.pending.entry(name.clone()).or_default();
+                pending.push(job.notice.clone());
+                let over = pending.len().saturating_sub(PENDING);
+                pending.drain(..over);
+            }
+        });
+        // 有新的了：连同没收下的马上再交
+        for name in subscribers {
+            state.later.remove(&(To::Plugin(name), 0));
+        }
+        drop(state);
         self.0.wake.notify_all();
     }
 
@@ -526,7 +622,7 @@ impl Notices {
                     }
                 }
             };
-            self.emit(kind.id(), Some(session), task.clone(), &words);
+            self.emit(plugins, kind.id(), Some(session), task.clone(), &words);
         }
     }
 
@@ -566,7 +662,7 @@ impl Notices {
                     said(&notice.text, &notice.text_en),
                 )
             };
-            self.emit(&id, None, None, &words);
+            self.emit(plugins, &id, None, None, &words);
         }
         Ok(())
     }
@@ -581,120 +677,147 @@ impl Notices {
             let title = tf!("定时任务「{name}」未能运行", name = name.as_str());
             (title, reason.to_string())
         };
-        self.emit(Kind::TaskFailed.id(), None, Some(task), &words);
+        self.emit(plugins, Kind::TaskFailed.id(), None, Some(task), &words);
     }
 
     // ---------- 发 ----------
 
-    fn work(&self, plugins: &Plugins) {
+    fn work(&self, plugins: &Arc<Plugins>) {
         self.move_secrets(plugins);
-        // 重启前攒着的先交一次
-        self.flush(plugins);
-        loop {
-            let (job, due) = {
-                let mut queue = self.0.queue.lock().unwrap_or_else(|e| e.into_inner());
-                loop {
-                    if self.0.stop.load(Ordering::SeqCst) {
-                        return;
+        let mut state = self.state();
+        while !self.0.stop.load(Ordering::SeqCst) {
+            let wait = match plugins.closing() {
+                // 要换成新程序了，插件都停了：没发的留给它发
+                true => Duration::from_secs(1),
+                false => {
+                    let (due, wait) = state.due();
+                    for (to, seq, one) in due {
+                        if !self.begin(plugins, to.clone(), one) {
+                            state.busy.remove(&to);
+                            state.later.insert((to, seq), Instant::now() + RETRY[0]);
+                        }
                     }
-                    let now = Instant::now();
-                    let due: Vec<Retry> = {
-                        let (due, later) = (queue.retries.drain(..)).partition(|one| one.at <= now);
-                        queue.retries = later;
-                        due
-                    };
-                    let job = queue.jobs.pop_front();
-                    if job.is_some() || !due.is_empty() {
-                        break (job, due);
-                    }
-                    let wait = (queue.retries.iter())
-                        .map(|one| one.at.saturating_duration_since(now))
-                        .min()
-                        .unwrap_or(Duration::from_secs(3600));
-                    queue = (self.0.wake.wait_timeout(queue, wait))
-                        .unwrap_or_else(|e| e.into_inner())
-                        .0;
+                    wait
                 }
             };
-            for retry in due {
-                self.deliver(plugins, &retry.job, &retry.destination, retry.tries);
-            }
-            let Some(job) = job else {
-                continue;
-            };
-            let kind = job.notice.kind.as_str();
-            let destinations: Vec<String> = (self.kept().destinations.iter())
-                .filter(|one| one.wants(kind))
-                .map(|one| one.id.clone())
-                .collect();
-            for id in destinations {
-                self.deliver(plugins, &job, &id, 0);
-            }
-            let subscribers = plugins.subscribers(kind);
-            if !subscribers.is_empty() {
-                let mut kept = self.kept();
-                for name in subscribers {
-                    let pending = kept.pending.entry(name).or_default();
-                    pending.push(job.notice.clone());
-                    let over = pending.len().saturating_sub(PENDING);
-                    pending.drain(..over);
-                }
-                self.save(&kept);
-                drop(kept);
-                self.flush(plugins);
-            }
+            state = (self.0.wake.wait_timeout(state, wait))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
     }
 
-    /// 往一个去处发一次；没发出去的排进重试。
-    fn deliver(&self, plugins: &Plugins, job: &Job, id: &str, tries: usize) {
-        let found = (self.kept().destinations.iter())
-            .find(|one| one.id == id && one.enabled)
+    /// 另起线程发一份；起不了线程是 false。
+    fn begin(&self, plugins: &Arc<Plugins>, to: To, due: Due) -> bool {
+        let (notices, plugins) = (self.clone(), plugins.clone());
+        let run = move || {
+            let sending = Sending {
+                notices: notices.clone(),
+                to,
+            };
+            match due {
+                Due::Send(one) => notices.deliver(&plugins, &one),
+                Due::Push(name, events) => notices.push(&plugins, &name, events),
+            }
+            drop(sending);
+        };
+        (std::thread::Builder::new().name("notice-send".into()))
+            .spawn(run)
+            .is_ok()
+    }
+
+    /// 往一个渠道发一份：没发出去的隔一阵再试，试完为止。
+    fn deliver(&self, plugins: &Plugins, one: &Unsent) {
+        let fresh = now_ms().saturating_sub(one.job.notice.at) < STALE;
+        let destination = (self.state().file.get().destinations.iter())
+            .find(|found| found.id == one.to && found.enabled && fresh)
             .cloned();
-        let Some(destination) = found else {
-            return;
+        let sent = match destination {
+            Some(destination) => send(plugins, &destination, &one.job),
+            // 停用了、放太久了
+            None => Ok(()),
         };
-        let sent = send(plugins, &destination, job);
-        self.note(id, sent.as_ref().err());
-        let Err(err) = sent else {
+        // 插件都停了才没发成的，不算试过
+        if sent.is_err() && plugins.closing() {
             return;
-        };
-        crate::daemon::log(&format!("通知渠道 {id} 没发出去：{}", err.message));
-        if let Some(wait) = RETRY.get(tries) {
-            let mut queue = self.0.queue.lock().unwrap_or_else(|e| e.into_inner());
-            queue.retries.push(Retry {
-                at: Instant::now() + *wait,
-                job: job.clone(),
-                destination: id.to_string(),
-                tries: tries + 1,
+        }
+        let again = RETRY.get(one.tries).filter(|_| sent.is_err());
+        {
+            let mut state = self.state();
+            // 发的时候渠道删了
+            if !state.file.get().unsent.iter().any(|kept| kept.same(one)) {
+                return;
+            }
+            state.file.apply(|kept| match again {
+                Some(_) => (kept.unsent.iter_mut().filter(|kept| kept.same(one)))
+                    .for_each(|kept| kept.tries += 1),
+                None => kept.unsent.retain(|kept| !kept.same(one)),
             });
+            let key = (To::Channel(one.to.clone()), one.job.notice.seq);
+            match again {
+                Some(wait) => state.later.insert(key, Instant::now() + *wait),
+                None => state.later.remove(&key),
+            };
+        }
+        self.note(&one.to, sent.as_ref().err());
+        if let Err(err) = sent {
+            crate::daemon::log(&format!("通知渠道 {} 没发出去：{}", one.to, err.message));
         }
     }
 
     /// 把攒着的交给订阅的插件：收下了的清掉，没收下的留着。不订阅了、卸了的那几家的丢掉。
-    fn flush(&self, plugins: &Plugins) {
-        let pending: Vec<(String, Vec<Notice>)> = (self.kept().pending.iter())
-            .filter(|(_, events)| !events.is_empty())
-            .map(|(name, events)| (name.clone(), events.clone()))
-            .collect();
-        for (name, events) in pending {
-            let last = events.last().map_or(0, |one| one.seq);
-            let gone = !plugins.subscribes(&name);
-            let taken = gone || {
-                let push = EventsPush { events };
-                (plugins.get(&name))
-                    .and_then(|running| running.call::<Value>("events.push", &push))
-                    .is_ok()
-            };
-            if taken {
-                let mut kept = self.kept();
-                if let Some(left) = kept.pending.get_mut(&name) {
-                    left.retain(|one| one.seq > last);
-                }
-                kept.pending.retain(|_, left| !left.is_empty());
-                self.save(&kept);
+    fn push(&self, plugins: &Plugins, name: &str, events: Vec<Notice>) {
+        let last = events.last().map_or(0, |one| one.seq);
+        let taken = !plugins.subscribes(name)
+            || (plugins.steady(name))
+                .and_then(|running| running.call::<Value>("events.push", EventsPush { events }))
+                .inspect_err(|err| {
+                    let err = &err.message;
+                    crate::daemon::log(&format!("插件 {name} 没收下订阅的事：{err}"));
+                })
+                .is_ok();
+        let mut state = self.state();
+        let key = (To::Plugin(name.to_string()), 0);
+        match taken {
+            true => {
+                state.file.apply(|kept| {
+                    if let Some(left) = kept.pending.get_mut(name) {
+                        left.retain(|one| one.seq > last);
+                    }
+                    kept.pending.retain(|_, left| !left.is_empty());
+                });
+                state.later.remove(&key);
+            }
+            false => {
+                state.later.insert(key, Instant::now() + AGAIN);
             }
         }
+    }
+}
+
+fn job(
+    kind: &str,
+    session: Option<SessionRef>,
+    task: Option<TaskRef>,
+    words: &dyn Fn() -> (String, String),
+) -> Job {
+    let said = |lang| {
+        let _lang = scoped(Some(lang));
+        words()
+    };
+    let (title, text) = said(Lang::Zh);
+    let notice = Notice {
+        seq: 0,
+        kind: kind.to_string(),
+        at: now_ms(),
+        host: fr_core::pair::computer_name(),
+        session,
+        task,
+        title,
+        text,
+    };
+    Job {
+        notice,
+        en: said(Lang::En),
     }
 }
 
@@ -840,9 +963,12 @@ mod tests {
         // 存下来了，密码不在里面；以前写在里面的会搬走
         let kept: Kept = crate::private::load(&dir.join(FILE));
         assert!(!kept.destinations[0].values.contains_key("auth"));
-        (notices.kept().destinations[0].values).insert("auth".into(), json!("Bearer old"));
+        notices.state().file.apply(|kept| {
+            (kept.destinations[0].values).insert("auth".into(), json!("Bearer old"));
+        });
         assert_eq!(notices.board(&plugins).destinations[0].set, ["auth"]);
-        let moved = notices.kept().destinations[0].clone();
+        let first = || notices.state().file.get().destinations[0].clone();
+        let moved = first();
         assert!(!moved.values.contains_key("auth"));
         let fields = &board.channel("notify-official", "webhook").unwrap().fields;
         assert_eq!(whole(&plugins, fields, &moved)["auth"], json!("Bearer old"));
@@ -897,11 +1023,73 @@ mod tests {
         notices.observe(&plugins, &talks(brief(Status::Idle, None)), &describe);
         assert!(got.recv_timeout(Duration::from_millis(300)).is_err());
 
-        let gone = notices.kept().destinations[0].clone();
+        let gone = first();
         notices.remove(&plugins, "n1").unwrap();
         assert!(!whole(&plugins, fields, &gone).contains_key("auth"));
         assert!(notices.remove(&plugins, "n1").is_err());
         assert!(notices.board(&plugins).destinations.is_empty());
+        notices.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 一处卡住不耽误别处_没发完的重启后接着发_放久了的不发() {
+        let dir = std::env::temp_dir().join(format!("kuai-unsent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let destination = |url: String| Destination {
+            plugin: "notify-official".into(),
+            channel: "webhook".into(),
+            kinds: vec!["task_failed".into()],
+            enabled: true,
+            values: [("url".to_string(), json!(url))].into(),
+            ..Destination::default()
+        };
+        let task = |name: &str| TaskRef {
+            name: name.into(),
+            ..TaskRef::default()
+        };
+        // 接了连接不回话的
+        let stuck = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let slow = format!("http://{}/", stuck.local_addr().unwrap());
+        let (url, got) = hook();
+        let plugins = Arc::new(Plugins::default());
+        let notices = Notices::default();
+        notices.start(dir.clone(), plugins.clone());
+        notices.set(&plugins, destination(slow), Lang::En).unwrap();
+        notices.set(&plugins, destination(url), Lang::En).unwrap();
+        notices.task_failed(&plugins, task("a"), "why");
+        notices.task_failed(&plugins, task("b"), "why");
+        for name in ["a", "b"] {
+            let sent = got.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(sent["task"]["name"], name);
+        }
+        let kept = || Stored::<Kept>::open(dir.join(FILE)).get().clone();
+        let since = Instant::now();
+        while kept().unsent.len() != 2 {
+            assert!(since.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(kept().unsent.iter().all(|one| one.to == "n1"));
+        notices.stop();
+
+        // 重启：第一件放太久了，第二件接着发
+        let (url, got) = hook();
+        Stored::<Kept>::open(dir.join(FILE)).apply(|kept| {
+            kept.destinations[0].values.insert("url".into(), json!(url));
+            kept.unsent[0].job.notice.at -= STALE;
+        });
+        let plugins = Arc::new(Plugins::default());
+        let notices = Notices::default();
+        notices.start(dir.clone(), plugins.clone());
+        let sent = got.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(sent["task"]["name"], "b");
+        let since = Instant::now();
+        while !kept().unsent.is_empty() {
+            assert!(since.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // 编号接着编，渠道删了排着的也不发
+        assert_eq!(kept().seq, 2);
         notices.stop();
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1015,14 +1203,16 @@ name = "每日用量"
         // 没勾的不发；勾了的发；两秒内同一类再报的不收；没声明的报不了
         report("daily").unwrap();
         report("low").unwrap();
-        let sent = got.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert_eq!(
-            (&sent["kind"], &sent["title"]),
-            (&json!("disk-watch/low"), &json!("只剩 2 GB"))
-        );
-        // 选了英文的去处发它写的英文
-        let sent = got.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert_eq!(sent["title"], "2 GB left");
+        // 选了英文的去处发它写的英文。两处各发各的，先后不定
+        let mut titles: Vec<String> = (0..2)
+            .map(|_| {
+                let sent = got.recv_timeout(Duration::from_secs(10)).unwrap();
+                assert_eq!(sent["kind"], "disk-watch/low");
+                sent["title"].as_str().unwrap().to_string()
+            })
+            .collect();
+        titles.sort();
+        assert_eq!(titles, ["2 GB left", "只剩 2 GB"]);
         assert_eq!(report("low"), Err(RpcError::BUSY));
         assert_eq!(report("nope"), Err(RpcError::INVALID_PARAMS));
 

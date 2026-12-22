@@ -16,6 +16,7 @@ use fr_core::agent::{
     Ask, AskKind, Brief, Choice, ChoiceKind, Context, Event, History, Info, Item, Question,
     QuestionOption, SNAPSHOT_ITEMS, State, Status,
 };
+use fr_core::i18n::tr;
 use fr_core::program::Program;
 use fr_core::protocol::{HookState, Response};
 use fr_plugin::manifest::Group;
@@ -29,7 +30,7 @@ use fr_plugin::version::Version;
 use serde_json::json;
 
 use super::plugins::Plugins;
-use super::running::Running;
+use super::running::{Running, both};
 use crate::out::Outbox;
 use crate::term::Session;
 use crate::term::screen::Shot;
@@ -61,6 +62,11 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64)
+}
+
+/// 没有插件读这个对话。
+fn unread() -> &'static str {
+    tr("无法读取该程序的对话")
 }
 
 /// 程序启动好了的界面。
@@ -253,6 +259,8 @@ struct Core {
     registered: String,
     /// 这个版本没人做、分不清是哪个对话：对话页写的原因
     trouble: String,
+    /// 现在没有插件读这个对话的原因（起不来、这个版本没人做）
+    down: String,
 
     // 记录
     r#gen: Option<String>,
@@ -476,6 +484,7 @@ impl Talk {
                 version: None,
                 registered: String::new(),
                 trouble: String::new(),
+                down: String::new(),
                 r#gen: None,
                 tail: String::new(),
                 revs: HashMap::new(),
@@ -538,21 +547,29 @@ impl Talk {
         }
     }
 
-    /// 做这一组的那个插件（没起的起来）。这个版本没人做是 None。
-    fn plugin(&self, group: Group) -> Option<Arc<Running>> {
+    /// 做这一组的那个插件（没起的起来）。这个版本没人做是 `Err(None)`。`now`：刚才没起来的也马上再试
+    /// （用户要的）；这个线程自己隔一会就来一次，先歇着。
+    fn plugin(&self, group: Group, now: bool) -> Result<Arc<Running>, Option<RpcError>> {
         let version = (self.core().version.as_deref()).and_then(Version::parse);
-        let name = (self.plugins.pick(self.program.id, group, version.as_ref()))?
+        let name = (self.plugins.pick(self.program.id, group, version.as_ref()))
+            .ok_or(None)?
             .name
             .clone();
-        match self.plugins.get(&name) {
-            Ok(plugin) => Some(plugin),
-            Err(err) => {
-                crate::daemon::log(&format!("终端 {}：{}", self.term, err.message));
-                // 自动选的起不来：还有别的候选就换下一家，下一步用它
-                (self.plugins).failed(self.program.id, group, &name, version.as_ref());
-                None
-            }
-        }
+        let plugin = match now {
+            true => self.plugins.get(&name),
+            false => self.plugins.steady(&name),
+        };
+        plugin.map_err(|err| {
+            // 自动选的起不来：还有别的候选就换下一家，下一步用它
+            (self.plugins).failed(self.program.id, group, &name, version.as_ref());
+            Some(err)
+        })
+    }
+
+    /// 读这个对话的那个插件，用户要看的时候用。
+    fn reader(&self) -> Result<Arc<Running>, RpcError> {
+        (self.plugin(Group::Session, true))
+            .map_err(|err| err.unwrap_or_else(|| both(|| unread().to_string())))
     }
 
     /// 这次运行用着的插件（心跳时算谁有人用）。
@@ -597,8 +614,13 @@ impl Talk {
         if self.plugins.closing() {
             return;
         }
-        let by_session = self.plugin(Group::Session);
-        let by_screen = self.plugin(Group::Screen);
+        let by_session = self.plugin(Group::Session, false);
+        let by_screen = self.plugin(Group::Screen, false).ok();
+        self.core().down = match &by_session {
+            Ok(_) => String::new(),
+            Err(err) => (err.as_ref()).map_or(unread().to_string(), RpcError::said),
+        };
+        let by_session = by_session.ok();
         for (group, plugin) in [(Group::Session, &by_session), (Group::Screen, &by_screen)] {
             // 同一个插件重起过（心跳断了、开发模式改了文件）也算换了：新的进程不认得这个会话
             let by = (plugin.as_ref()).map_or(String::new(), |plugin| {
@@ -612,17 +634,9 @@ impl Talk {
         if let Some(plugin) = &by_screen {
             self.look(session, plugin);
         }
-        match &by_session {
-            Some(plugin) => {
-                self.locate(plugin);
-                self.read(plugin);
-            }
-            None => {
-                let mut core = self.core();
-                if core.trouble.is_empty() {
-                    core.trouble = "这个版本的程序还没有 agent 实现".into();
-                }
-            }
+        if let Some(plugin) = &by_session {
+            self.locate(plugin);
+            self.read(plugin);
         }
         // 钩子报的状态：变了记下是什么时候变的
         let hook = session.hook_state();
@@ -968,9 +982,7 @@ impl Talk {
             reference: None,
             id: id.to_string(),
         };
-        let plugin = (self.plugin(Group::Session))
-            .ok_or_else(|| RpcError::other("没有 agent 实现在读这个对话"))?;
-        plugin.call("records.image", &ask)
+        self.reader()?.call("records.image", &ask)
     }
 
     /// `chat.history`：更早的一页。
@@ -1010,9 +1022,7 @@ impl Talk {
             };
             (ask, core.r#gen.clone())
         };
-        let plugin = (self.plugin(Group::Session))
-            .ok_or_else(|| RpcError::other("没有 agent 实现在读这个对话"))?;
-        let records: Records = plugin.call("records.read", &ask)?;
+        let records: Records = self.reader()?.call("records.read", &ask)?;
         let mut core = self.core();
         if core.r#gen != known || Some(records.r#gen.as_str()) != known.as_deref() {
             return Err(RpcError::stale("对话已经变了，请重新打开"));
@@ -1398,7 +1408,10 @@ impl Talk {
         let info = Info {
             agent: self.program,
             status,
-            error: core.trouble.clone(),
+            error: match core.down.is_empty() {
+                true => core.trouble.clone(),
+                false => core.down.clone(),
+            },
             title: core.info.title.clone().unwrap_or_default(),
             cwd: (core.info.cwd.clone()).unwrap_or_else(|| core.state.info.cwd.clone()),
             model: listed_model(
@@ -1623,6 +1636,7 @@ impl Talk {
             "version": core.version,
             "registered": core.registered,
             "trouble": core.trouble,
+            "down": core.down,
             "gen": core.r#gen,
             "items": core.state.items.len(),
             "more_before": core.state.first > 0,

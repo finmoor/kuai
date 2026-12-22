@@ -55,7 +55,7 @@ subscribe = ["ask", "task_failed", "backup/failed"]
 
 各项同[通知渠道](notify.md#notifysend)的 `notice`；`title`、`text` 是中文的。
 
-回了 `{}` 才算收到。没回的、报错的 kuaid 攒着，下次有新的事、或 kuaid 重启后，连同新的照先后再交，所以同一件可能来两次，照 `seq` 认。每个插件最多攒 200 件，再多丢最早的。
+回了 `{}` 才算收到。没回的、报错的 kuaid 攒着，5 分钟后、有新的事时、kuaid 重启后，连同新的照先后再交，所以同一件可能来两次，照 `seq` 认。每个插件最多攒 200 件，再多丢最早的。
 
 插件没起着时，有事 kuaid 会起它，不用写 `resident`。
 

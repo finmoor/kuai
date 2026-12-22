@@ -250,6 +250,7 @@ impl Control for Daemon {
                 // 转发用的 ssh 也结束（不然占着端口），新程序照存着的再起
                 shared.forwards.stop_all();
                 shared.hosts.stop_all();
+                shared.native.stop_plugins();
                 // 结束是另起线程做的：不等它们做完就退出，程序会留下来接着跑
                 fr_core::exec::wait_kills(KILL_WAIT);
                 // 新程序在等我们放开锁；连着的客户端跟着断开，自己重连

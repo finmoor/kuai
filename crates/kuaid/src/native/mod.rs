@@ -8,9 +8,9 @@
 //! 开的终端照插件给的启动计划起程序（[`Native::plan`]），认出来以前先报「正在启动」（[`Native::expect`]）。
 //! 设计见 `docs/design/native-chat/`。
 
-#[cfg(debug_assertions)]
 mod archives;
 pub mod caller;
+#[cfg(debug_assertions)]
 pub mod fake;
 mod host;
 mod images;
@@ -366,7 +366,7 @@ impl Native {
         let (plugins, notices) = (&self.0.plugins, &self.0.notices);
         let id = || params["id"].as_str().unwrap_or_default().to_string();
         let done = match method {
-            m::LIST => Ok(()),
+            m::LIST => notices.ready(),
             m::SET => {
                 let wanted = serde_json::from_value(params.clone())
                     .map_err(|err| ApiError::new(ErrorCode::BadRequest, err.to_string()))?;
@@ -1306,9 +1306,9 @@ impl Native {
         }))
     }
 
-    /// 常驻进程原地换成新程序前（升级、重启）：结束各家 agent 实现的进程并等它们退出。不等的话它们
-    /// 在换了以后才退，新程序不认得这些子进程，留成僵尸。连着的对话不动，新程序用到时再起。
-    #[cfg(unix)]
+    /// 常驻进程换成新程序前（升级、重启）：结束各个插件的进程并等它们退出。不等的话：Linux 上它们在换了
+    /// 以后才退，新程序不认得这些子进程，留成僵尸；Windows 上卡住的、它们起的留下来，占着端口和插件的
+    /// 目录。连着的对话不动，新程序用到时再起。
     pub fn stop_plugins(&self) {
         self.0.plugins.stop_all();
     }
