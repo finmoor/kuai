@@ -26,6 +26,8 @@ mod forge;
 mod library;
 #[path = "plugins/pages.rs"]
 mod pages;
+#[path = "plugins/tasks.rs"]
+mod tasks;
 
 /// 等一样东西最多这么久：起插件（握手 30 秒）也算在里面
 const TIMEOUT: Duration = Duration::from_secs(60);

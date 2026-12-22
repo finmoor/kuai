@@ -238,6 +238,14 @@ pub trait Agent: Send + Sync + 'static {
         Ok(())
     }
 
+    // 定时任务
+    fn job_plan(&self, ask: JobAsk) -> Reply<JobPlan> {
+        Err(RpcError::unsupported())
+    }
+    fn step_run(&self, ask: StepAsk) -> Reply<StepDone> {
+        Err(RpcError::unsupported())
+    }
+
     // 文件预览
     fn preview_open(&self, ask: PreviewAsk) -> Reply<fr_core::preview::Preview> {
         Err(RpcError::unsupported())
@@ -364,6 +372,8 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "forge.create" => rpc::result(agent.forge_create(rpc::params(params)?)?),
         "trigger.watch" => done(agent.trigger_watch(rpc::params(params)?)),
         "trigger.unwatch" => done(agent.trigger_unwatch(rpc::params(params)?)),
+        "job.plan" => rpc::result(agent.job_plan(rpc::params(params)?)?),
+        "step.run" => rpc::result(agent.step_run(rpc::params(params)?)?),
         "events.push" => done(agent.events_push(rpc::params(params)?)),
         other => agent.other(other, params),
     }

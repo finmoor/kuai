@@ -25,6 +25,8 @@
 | 自己盯着什么，出了事报 | [通知类型](docs/notice.md) | [`disk-watch`](extra/disk-watch)：磁盘将满 |
 | 发生了事告诉插件 | [订阅](docs/events.md) | 同上 |
 | 叫定时任务运行 | [触发器](docs/trigger.md) | [`http-trigger`](extra/http-trigger)：收到一个 HTTP 请求 |
+| 定时任务运行什么 | [任务种类](docs/job.md) | [`http-check`](extra/http-check)：检查一个网址 |
+| 定时任务运行前后做什么 | [任务步骤](docs/step.md) | [`git-publish`](extra/git-publish)：提交、推送、创建合并请求 |
 | 标题栏里加一个页面 | [页面](docs/page.md) | [`todo`](extra/todo)：待办列表；[`web-page`](extra/web-page)：把一个网页放进来，经主机打开 |
 | 会话的详情里加一节 | [面板](docs/panel.md) | [`session-stats`](extra/session-stats)：按目录统计改动 |
 | 菜单里加一条命令 | [命令](docs/command.md) | [`permalink`](extra/permalink)：复制网页链接 |
@@ -32,7 +34,7 @@
 | 输入框里打 `@` 时的候选 | [`@` 候选](docs/mention.md) | [`mention-git`](extra/mention-git)：提交、分支和标签 |
 | 一种 shell 的写法、提示符 | [shell](docs/shell.md) | [`nushell`](extra/nushell)：Nushell |
 | 把对话导出成一种文件 | [导出](docs/export.md) | [`export-html`](extra/export-html)：不联网也能看的网页 |
-| 要用户填几样东西 | [设置](docs/settings.md) | `opencode-budget`、`http-trigger`、`disk-watch`、`permalink`、`web-page` |
+| 要用户填几样东西 | [设置](docs/settings.md) | `opencode-budget`、`http-trigger`、`git-publish`、`disk-watch`、`permalink`、`web-page` |
 
 握手、心跳、出错、时限、问 kuaid、用 Rust 写，见[消息的收发](docs/protocol.md)。
 
@@ -128,7 +130,7 @@ where = ["session", "file", "repo"]
 
 - 整个插件的几项（`name`、`run`、`resident`……）写在最前面：TOML 里写到第一个 `[[…]]` 后面的算那一样的。
 - 各样的编号（`id`）只能用小写字母、数字、`-`、`_`。别处写成 `插件名/编号`。
-- `name`、`name_en`、`icon`、`os`、`clients` 哪一种都能写。通知渠道、通知类型、触发器、主机来源、密钥来源、shell 不分端，`clients` 写了不管。
+- `name`、`name_en`、`icon`、`os`、`clients` 哪一种都能写。通知渠道、通知类型、触发器、任务种类、任务步骤、主机来源、密钥来源、shell 不分端，`clients` 写了不管。
 - `os`、`clients` 对不上的不报错，只是看不到：`kuai plugin check`、`dev` 会写明。
 - 图标只看形状，颜色照各端的界面来：单色、透明底，画布是正方形，四周留一点边，32 KB 以内。不是 SVG、文件不在的用默认的。
 - 启用前的确认照清单逐样写明插件能做什么；这一版不认得的种类照样装得上，会写明「此版本不支持」。

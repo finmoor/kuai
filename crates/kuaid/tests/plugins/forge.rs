@@ -45,7 +45,7 @@ fn pull(number: u32, title: &str) -> Value {
 }
 
 /// 假的 GitHub：`limited` 里是真的时限流；`topic` 创建过一次就已经有了。
-fn github(limited: Arc<Mutex<bool>>) -> Server {
+pub fn github(limited: Arc<Mutex<bool>>) -> Server {
     let made = Mutex::new(false);
     Server::new(move |asked| {
         if *limited.lock().unwrap() {

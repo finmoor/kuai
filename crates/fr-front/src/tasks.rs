@@ -162,6 +162,16 @@ pub enum RunState {
     Failed,
     /// 在等主机的代理就绪，还没开终端
     Proxy,
+    /// 运行前、运行后有一步失败了
+    StepFailed,
+    /// 命令的退出码不是 0，AI 程序报错
+    RunFailed,
+    /// 等人回答等到了时限
+    Timeout,
+    /// 常驻进程断了，不知道做到哪了
+    Interrupted,
+    /// 额度用完了，在等重置
+    Quota,
 }
 
 impl From<tasks::RunState> for RunState {
@@ -176,6 +186,11 @@ impl From<tasks::RunState> for RunState {
             tasks::RunState::Skipped => RunState::Skipped,
             tasks::RunState::Failed => RunState::Failed,
             tasks::RunState::Proxy => RunState::Proxy,
+            tasks::RunState::StepFailed => RunState::StepFailed,
+            tasks::RunState::RunFailed => RunState::RunFailed,
+            tasks::RunState::Timeout => RunState::Timeout,
+            tasks::RunState::Interrupted => RunState::Interrupted,
+            tasks::RunState::Quota => RunState::Quota,
         }
     }
 }
@@ -389,9 +404,9 @@ fn keep_note(task: &Task) -> String {
 fn tone_of(state: tasks::RunState) -> &'static str {
     match state {
         tasks::RunState::Running => "acc",
-        tasks::RunState::Asking | tasks::RunState::Proxy => "warn",
+        tasks::RunState::Asking | tasks::RunState::Proxy | tasks::RunState::Quota => "warn",
         tasks::RunState::Done => "ok",
-        tasks::RunState::Failed => "bad",
+        state if state.failed() => "bad",
         _ => "mute",
     }
 }
@@ -416,12 +431,13 @@ fn run_view(
     // 接着聊的对话：会话列表里还有它才算（结束了的 kuaid 过一会儿清掉记录）
     let chat = (run.chat.clone()).filter(|chat| board.info(chat).is_some());
     let last = match state {
-        tasks::RunState::Skipped | tasks::RunState::Failed => {
+        tasks::RunState::Skipped => task_text::reason(&run.reason).to_string(),
+        state if state.failed() && !run.reason.is_empty() => {
             task_text::reason(&run.reason).to_string()
         }
         // 会话还开着：屏幕上现在的最后一行
         _ => match term.as_ref().filter(|term| !term.last.is_empty()) {
-            Some(term) if state.open() => term.last.clone(),
+            Some(term) if run.enterable(state) => term.last.clone(),
             _ => run.last.clone(),
         },
     };
@@ -435,8 +451,8 @@ fn run_view(
     let chatting = run
         .own_chat()
         .is_some_and(|chat| board.info(chat).is_some());
-    let opens = (state.open() && run.term.is_some() || chatting) && online;
-    let views = state == tasks::RunState::Ended && run.screen && online;
+    let opens = (run.enterable(state) || chatting) && online;
+    let views = state.over() && run.ended.is_some() && run.screen && online;
     let session = (run.term.clone())
         .filter(|term| state == tasks::RunState::Detached && board.info(term).is_some());
     let action = match state {
@@ -459,7 +475,7 @@ fn run_view(
             "mute",
         ),
         tasks::RunState::Skipped => (task_text::reason(&run.reason).to_string(), "mute"),
-        tasks::RunState::Failed => (run.reason.clone(), "bad"),
+        state if state.failed() && !run.reason.is_empty() => (run.reason.clone(), "bad"),
         // 运行了但要人处理（信任没写上、提示词没送到）：写原因
         _ if !run.reason.is_empty() => (run.reason.clone(), "warn"),
         _ => (run.last.clone(), ""),
@@ -539,10 +555,10 @@ fn run_view(
         attention: tasks::attention(file, run, state),
         took: run.seconds.map(task_text::duration).unwrap_or_default(),
         last,
-        term: (run.term.clone()).filter(|_| run.ended.is_none() && state.open()),
+        term: (run.term.clone()).filter(|_| run.enterable(state)),
         screen: run.screen && run.ended.is_some(),
-        answer: tasks::turn_readable(run) && state.finished(),
-        can_continue: started && interactive && target.is_ok() && state.finished(),
+        answer: tasks::turn_readable(run) && state.over(),
+        can_continue: started && interactive && target.is_ok() && state.over(),
         no_continue: match (target, interactive && started) {
             (Err(why), true) => why.to_string(),
             _ => String::new(),

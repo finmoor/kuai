@@ -14,8 +14,11 @@
 //!   来的时刻」认，kuaid 重启后编号会重用，旧记录认不到新开的终端。
 //! - 闲置结束：交互的 AI 程序回答完不退出，没人在看、闲置 [`IDLE`]、下面没有命令在跑（后台任务）
 //!   以后结束它（见 [`idle_out`]），同样存下最后的画面。结束时都记下认出的 AI 程序和它的会话号（归档那边认的），「继续对话」用。
+//! - 运行前后的步骤见 `steps`。命令类的（[`Task::direct`]）直接在终端里运行，不在 shell 里输入，退出码说成没成。
 //! - 转为普通会话（`TaskOp::Detach`）：运行记成结束，会话不动。上面这几样都只管没结束的
 //!   运行，转过去的会话就不再算任务的：不算进「保留会话」、不跟着、结束它时不存画面也不删工作树。
+
+mod steps;
 
 use crate::sync::LockExt as _;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -29,6 +32,7 @@ use fr_core::events::Topic;
 use fr_core::i18n::tr;
 use fr_core::program::Program;
 use fr_core::schedule::{Schedule, Wall};
+use fr_core::steps::End;
 use fr_core::task::{self, PROMPT_ENV, PromptVia, Shell, TASK_ENV, TERM_KEY_SEPARATOR};
 use fr_core::tasks::{
     self, Missed, Outcome, Overlap, Run, Task, TaskFile, TaskOp, Trigger, TrustAsk, TrustState,
@@ -100,10 +104,10 @@ struct Job {
     trigger: Trigger,
 }
 
-/// 开了终端、等着输入的命令（[`Tasks::launch`] 返回，记下运行记录以后才输）。
+/// 开了终端、等着输入的命令（[`Tasks::launch`] 返回，记下运行记录以后才输）。直接运行命令的没有 `line`。
 struct Typing {
     session: Arc<Session>,
-    line: String,
+    line: Option<String>,
     paste: Option<Paste>,
 }
 
@@ -142,6 +146,12 @@ pub struct Tasks {
     path: PathBuf,
     /// 结束的会话最后的画面放在这里，一次运行一个文件
     screens: PathBuf,
+    /// 各步的输出放在这里，一次运行一个目录
+    outputs: PathBuf,
+    /// 正在做步骤的运行
+    going: steps::Going,
+    /// 常驻进程要退出、换成新程序：步骤都停手
+    halted: AtomicBool,
     file: Mutex<TaskFile>,
     /// 改动推给哪（见 [`Self::attach`]）
     events: OnceLock<Arc<Events>>,
@@ -217,10 +227,15 @@ impl Tasks {
     pub fn new(path: PathBuf) -> Tasks {
         let mut file = tasks::load(&path);
         kept_leftovers(&mut file);
-        // 命令没输完就退出了的，那次已经有了记录（见 [`Self::undelivered`]）：另算一次
+        // 命令没输完就退出了的，那次已经有了记录（见 [`Self::undelivered`]）：另算一次。还在做运行前的步骤
+        // 的接着做（[`Self::carry_on`]），不再启动一次
+        let mut owing = HashSet::new();
         for ix in 0..file.owed.len() {
-            if file.runs.iter().any(|run| run.id == file.owed[ix].run) {
-                file.owed[ix].run = file.reserve_run();
+            let id = file.owed[ix].run.clone();
+            match file.runs.iter().find(|run| run.id == id) {
+                Some(run) if run.outcome == Outcome::Waiting => drop(owing.insert(id)),
+                Some(_) => file.owed[ix].run = file.reserve_run(),
+                None => {}
             }
         }
         let left_pending = (file.runs.iter())
@@ -229,6 +244,9 @@ impl Tasks {
             .collect();
         Tasks {
             screens: path.with_file_name("task-screens"),
+            outputs: path.with_file_name("task-runs"),
+            going: Default::default(),
+            halted: AtomicBool::default(),
             path,
             file: Mutex::new(file),
             events: OnceLock::new(),
@@ -239,7 +257,7 @@ impl Tasks {
             queue: Mutex::default(),
             hold: Mutex::default(),
             fired: Mutex::default(),
-            owing: Mutex::default(),
+            owing: Mutex::new(owing),
             closing: AtomicBool::default(),
             starting: Mutex::default(),
             waiting: Mutex::default(),
@@ -280,6 +298,11 @@ impl Tasks {
         pushed(&file, &self.waiting.locked())
     }
 
+    /// 存着的任务 `id`。
+    pub fn task(&self, id: &str) -> Option<Task> {
+        self.file.locked().task(id).cloned()
+    }
+
     /// 有没有启用的、会按时运行的任务：有就不空闲退出。
     pub fn has_scheduled(&self) -> bool {
         self.file.locked().has_scheduled()
@@ -308,6 +331,12 @@ impl Tasks {
         events.join(conn, id, out, Topic::Tasks, now, since);
     }
 
+    /// 发来的改动（没解析的）里，不认得步骤、任务种类的客户端没写的几项照存着的补上
+    /// （[`tasks::fill_absent`]）。
+    pub fn fill(&self, params: &mut serde_json::Value) {
+        tasks::fill_absent(params, &self.file.locked());
+    }
+
     /// 客户端 `client`（握手报的版本）发来的一串改动：它不认得的任务字段照旧值留下
     /// （[`tasks::keep_unknown`]），再照 [`Self::apply`] 执行。
     pub fn apply_from(&self, mut ops: Vec<TaskOp>, client: &str) -> Result<TaskFile> {
@@ -326,9 +355,17 @@ impl Tasks {
                 next.checked = Some(clock::now().wall);
             }
             self.save(&next)?;
+            let doing: Vec<String> = (file.runs.iter())
+                .filter(|run| run.unfinished())
+                .map(|run| run.id.clone())
+                .collect();
             *file = next;
             self.notify(&file);
             self.prune_screens(&file);
+            // 删了任务、转成了普通会话的：在做的步骤停手
+            let kept = |id: &str| file.runs.iter().any(|run| run.id == id && run.unfinished());
+            self.going
+                .stop(|id| doing.iter().any(|one| one == id) && !kept(id));
         }
         Ok(pushed(&file, &self.waiting.locked()))
     }
@@ -477,10 +514,11 @@ impl Tasks {
     /// 删掉运行记录里已经没有了的画面：存上盘的这一份、上一份（主文件坏了读它）都没有了的才删。
     /// 只在存盘成功后调用：没存上时盘上的记录还指着它们。
     fn prune_screens(&self, file: &TaskFile) {
+        let backup = tasks::load_backup(&self.path);
+        self.prune_outputs(|run| file.runs.iter().chain(&backup.runs).any(|r| r.id == run));
         let Ok(entries) = std::fs::read_dir(&self.screens) else {
             return;
         };
-        let backup = tasks::load_backup(&self.path);
         let kept =
             |run: &str| (file.runs.iter().chain(&backup.runs)).any(|r| r.id == run && r.screen);
         for entry in entries.flatten() {
@@ -535,12 +573,12 @@ impl Tasks {
             let (shared, id) = (shared.clone(), waiting.id.clone());
             std::thread::spawn(move || {
                 let tasks = &shared.tasks;
-                tasks.start_run(&shared, &task, at, Trigger::Manual, false, id);
+                tasks.start_run(&shared, &task, at, Trigger::Manual, None, id);
             });
             return Ok(waiting);
         }
         let at = clock::now().wall;
-        Ok(self.start_run(shared, &task, at, Trigger::Manual, false, String::new()))
+        Ok(self.start_run(shared, &task, at, Trigger::Manual, None, String::new()))
     }
 
     /// 看一次时间：登记到点的，跟着在运行的。
@@ -608,6 +646,7 @@ impl Tasks {
         }
         // 上一个常驻进程留下的、换程序没换成时留着的
         self.start_owed(shared);
+        self.carry_on(shared);
     }
 
     /// 到期的交给工作线程启动（最多 [`MAX_STARTS`] 个线程），调度线程不等。
@@ -648,14 +687,28 @@ impl Tasks {
                     }
                 }
             };
-            let _finish = Finish(tasks);
             // 等的时候任务可能被删了、停用了：启动前按现在的任务来
             let task = {
                 let file = tasks.file.locked();
                 file.task(&job.task).filter(|task| task.enabled).cloned()
             };
-            if let Some(task) = task {
-                tasks.start_run(shared, &task, job.at, job.trigger, true, String::new());
+            let Some(task) = task else {
+                drop(Finish(tasks));
+                continue;
+            };
+            let slow = steps::slow(&task);
+            let start = {
+                let shared = shared.clone();
+                move || {
+                    let hold = Some(Finish(&shared.tasks));
+                    let id = String::new();
+                    (shared.tasks).start_run(&shared, &task, job.at, job.trigger, hold, id);
+                }
+            };
+            // 运行前有步骤要做的可能很久：不占着启动线程
+            match slow {
+                true => drop(std::thread::spawn(start)),
+                false => start(),
             }
         }
     }
@@ -680,13 +733,14 @@ impl Tasks {
     /// 运行一次：开终端，记一条运行记录（跳过、失败的也记），再输入命令。`hold`：到点登记的
     /// （存盘的游标停着，见 [`Hold`]），命令输完才放开：常驻进程在这之前退出的，重启后重新排。
     /// `id`：占好的运行记录编号（等代理的立即运行），空着现在占。
+    /// 运行前有步骤要做的，「立即运行」的马上回，步骤在后台做。
     fn start_run(
         &self,
         shared: &Arc<Shared>,
         task: &Task,
         at: Wall,
         trigger: Trigger,
-        hold: bool,
+        mut hold: Option<Finish>,
         id: String,
     ) -> Run {
         let id = match id.is_empty() {
@@ -721,48 +775,91 @@ impl Tasks {
             _ => None,
         };
         // 设了代理、还没就绪：先等它，再建工作树、开终端（等的时候占着上面的位，算「仍在运行」）
-        if let Some((outcome, reason)) = self.wait_proxy(task, &run) {
+        if let Some((outcome, reason)) = self.wait_proxy(task, &run, || false) {
             run.outcome = outcome;
             run.reason = reason;
             return self.record(shared, task, run);
         }
-        // 等代理、做检查都要一会儿：每一步之后按现在的任务来
+        // 等代理、做步骤都要一会儿：每一步之后按现在的任务来
         let task = match self.recheck(task, trigger) {
             Ok(task) => task,
             Err(reason) => return self.dropped(shared, task, run, reason),
         };
-        // 运行前检查不通过：跳过这次，不建工作树、不开程序。检查在这次运行的目录里跑：仓库不在了、
-        // 任务目录用不了的照运行失败记
-        if !task.check.trim().is_empty() {
-            let dir = match self.place(&task) {
-                Ok(dir) => dir,
-                Err(err) => {
-                    run.outcome = Outcome::Failed;
-                    run.reason = format!("{err:#}");
-                    return self.record(shared, &task, run);
-                }
-            };
-            if let Some(reason) = precheck(&task, &dir) {
-                crate::daemon::log(&format!("定时任务「{}」跳过：{reason}", task.name));
-                run.outcome = Outcome::Skipped;
-                run.reason = reason;
-                return self.record(shared, &task, run);
+        run.steps = steps::listed(shared, &task);
+        // 编号是刚占的，没有别人在做
+        let Some(turn) = self.going.enter(&run.id) else {
+            return run;
+        };
+        let shown = steps::slow(&task);
+        if shown {
+            if !self.begin(&task, &mut run) {
+                return run;
+            }
+            // 已经记在盘上了，不用再停着游标
+            drop(hold.take());
+            if trigger == Trigger::Manual {
+                let (shared, begun) = (shared.clone(), run.clone());
+                std::thread::spawn(move || {
+                    (shared.tasks).go_on(&shared, task, run, shown, false, Vec::new(), turn)
+                });
+                return begun;
             }
         }
-        let task = match self.recheck(&task, trigger) {
-            Ok(task) => task,
-            Err(reason) => return self.dropped(shared, &task, run, reason),
-        };
+        self.go_on(shared, task, run, shown, hold.is_some(), Vec::new(), turn)
+    }
+
+    /// 做运行前的步骤（做过了的跳过），开终端，记下这次运行，输入命令。`shown`：步骤怎么样随时写进运行记录
+    /// （见 `steps`）；`env`：做过的步骤给的环境变量。
+    #[allow(clippy::too_many_arguments)]
+    fn go_on(
+        &self,
+        shared: &Arc<Shared>,
+        mut task: Task,
+        mut run: Run,
+        mut shown: bool,
+        hold: bool,
+        mut env: Vec<(String, String)>,
+        turn: steps::Turn,
+    ) -> Run {
+        // 清理工作树、「继续对话」只认启动时的这几样，任务之后改了也不跟着变
+        run.repo = task.repo.clone();
+        run.command = task.program_command().to_string();
+        run.launch = task.program_command().to_string();
+        run.stays = task.stays();
+        if !task.before.is_empty() {
+            // 步骤在这次运行的目录里做：仓库不在了、任务目录用不了的照运行失败记
+            if let Err(err) = self.place(&task) {
+                run.outcome = Outcome::Failed;
+                run.reason = format!("{err:#}");
+                run.skip_rest();
+                return self.record(shared, &task, run);
+            }
+            match self.before(shared, &mut task, &mut run, shown, env, &turn) {
+                steps::Before::Go(given) => env = given,
+                steps::Before::Left => return run,
+                steps::Before::Over => {
+                    self.wrap(&task, &mut run);
+                    return self.record(shared, &task, run);
+                }
+            }
+        }
         let typing = loop {
-            // 正在换成新程序：等着。换成了由它接着启动（没启动完的都记在盘上），没换成的接着来
+            // 正在换成新程序：等着。换成了由它接着启动（没启动完的都记在盘上），没换成的接着来。工作树
+            // 已经建了的也先记下，不然它又建一个
+            if shared.terms.opens_held() && !shown && run.worktree.is_some() {
+                shown = self.begin(&task, &mut run);
+            }
             shared.terms.wait_opens();
-            match self.launch(shared, &task, &at, &mut run) {
+            run.outcome = Outcome::Started;
+            match self.launch(shared, &task, &env, &mut run) {
                 Ok(typing) => break typing,
                 // 刚要开就换了
                 Err(_) if shared.terms.opens_held() => {}
                 Err(err) => {
+                    self.undo(&mut run);
                     run.outcome = Outcome::Failed;
                     run.reason = format!("{err:#}");
+                    run.skip_rest();
                     crate::daemon::log(&format!("定时任务「{}」运行失败：{err:#}", task.name));
                     break None;
                 }
@@ -847,13 +944,19 @@ impl Tasks {
     }
 
     /// 启动前等代理就绪（最多 [`crate::proxy::background_limit`]）：等的时候这次运行以
-    /// [`Outcome::Waiting`] 推给订阅的（不存盘）。就绪了是 None；取消了、超时了是要记的结果和原因。
-    fn wait_proxy(&self, task: &Task, run: &Run) -> Option<(Outcome, String)> {
+    /// [`Outcome::Waiting`] 推给订阅的（不存盘）。就绪了是 None；取消了（`stop` 说不等了也是）、超时了是
+    /// 要记的结果和原因。
+    fn wait_proxy(
+        &self,
+        task: &Task,
+        run: &Run,
+        stop: impl Fn() -> bool,
+    ) -> Option<(Outcome, String)> {
         let id = run.id.clone();
         let waited = crate::proxy::wait_ready(
             &run_name(task),
             Some(crate::proxy::background_limit()),
-            || self.cancelled.locked().contains(&id),
+            || stop() || self.cancelled.locked().contains(&id),
             |wait| {
                 // 等完了（无论结果）不在这里拿掉：记下运行记录时一起换掉（[`Self::unshow`]），
                 // 客户端跟着这个编号不会断档
@@ -886,12 +989,16 @@ impl Tasks {
         }
     }
 
-    /// `task.cancel`：在等代理的那次运行不再等，记成「已跳过」。
+    /// `task.cancel`：在等代理的、在做运行前的步骤的不再运行，记成「已跳过」；在做运行后的步骤的，剩下的
+    /// 不做。
     pub fn cancel(&self, run: &str) -> Result<()> {
+        if self.going.stop(|id| id == run) {
+            return Ok(());
+        }
         let waiting = self.waiting.locked().iter().any(|shown| shown.id == run);
         if !waiting {
             bail!(fr_core::protocol::ApiError::not_found(tr(
-                "该运行未在等待代理"
+                "该运行没有可取消的步骤"
             )));
         }
         self.cancelled.locked().insert(run.to_string());
@@ -911,21 +1018,19 @@ impl Tasks {
         })
     }
 
-    /// 新建工作树（需要的话）、替程序信任运行的目录（需要的话）、开终端，返回要输入的命令（由
-    /// [`Self::type_in`] 等提示符出来再输）。失败时建了的工作树删掉。没选仓库的在任务目录里运行，没有
-    /// 就新建。
+    /// 替程序信任运行的目录（需要的话）、开终端，返回要输入的命令（由 [`Self::type_in`] 等提示符出来再
+    /// 输；直接运行命令的多半没有）。没选仓库的在任务目录里运行，没有就新建。
     fn launch(
         &self,
         shared: &Arc<Shared>,
         task: &Task,
-        at: &Wall,
+        given: &[(String, String)],
         run: &mut Run,
     ) -> Result<Option<Typing>> {
-        // 命令提示符这样的 shell 里 `opencode run` 收不到提示词：不建工作树、不开终端（不然带着空消息运行一次）
-        if task.launch.unreachable_in(shell_kind(&task.shell)) {
+        // 命令提示符这样的 shell 里 `opencode run` 收不到提示词：不开终端（不然带着空消息运行一次）
+        if task.job.is_none() && task.launch.unreachable_in(shell_kind(&task.shell)) {
             bail!("{}", tr(tasks::CMD_NO_PROMPT));
         }
-        let repo = Path::new(&task.repo);
         // 终端会话按这个目录起名（`目录␟序号`）
         let place = self.place(task)?;
         let mut cwd = match task.in_task_dir() {
@@ -933,18 +1038,8 @@ impl Tasks {
             false => task.repo.clone(),
         };
         let key_base = cwd.clone();
-        // 清理工作树、「继续对话」只认启动时的这几样，任务之后改了也不跟着变
-        run.repo = task.repo.clone();
-        run.command = task.program_command().to_string();
-        run.launch = task.program_command().to_string();
-        run.stays = task.stays();
-        if let Some(base) = task.worktree.filter(|_| !task.in_task_dir()) {
-            let name = tasks::worktree_name(&task.name, at);
-            let made = crate::worktree::make(&task.repo, &name, base, "")?;
-            cwd = made.path.clone();
-            run.worktree = Some(made.path);
-            run.branch = Some(made.branch);
-            run.base = Some(made.base);
+        if let Some(path) = &run.worktree {
+            cwd = path.clone();
         }
         // 任务目录是 Kuai 建的，一律信任
         if (task.trust || task.in_task_dir())
@@ -952,16 +1047,30 @@ impl Tasks {
         {
             run.reason = note;
         }
+        run.direct = task.direct();
+        // 直接运行的：命令经 shell，插件给的程序直接起
+        let (shell, program) = match (run.direct, &task.job) {
+            (false, _) => (task.shell.clone(), None),
+            (true, Some(job)) if job.plugged().is_some() => {
+                let about = fr_plugin::proto::TaskName {
+                    id: task.id.clone(),
+                    name: task.name.clone(),
+                };
+                (Vec::new(), Some(shared.native.job_plan(job, &cwd, about)?))
+            }
+            (true, _) => (direct_shell(task, &cwd), None),
+        };
         // 取序号和开终端放在一起：两个任务同时开，不会挑到同一个序号
         static OPEN: Mutex<()> = Mutex::new(());
         let opened = {
             let _open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
             // 从 2 起：1.5 里第 1 个是仓库页自己开的
             let key = free_key(&shared.terms.keys(), &key_base, 2);
-            let env = vec![
+            let mut env = vec![
                 (PROMPT_ENV.to_string(), task.prompt.clone()),
                 (TASK_ENV.to_string(), task.id.clone()),
             ];
+            env.extend(given.iter().cloned());
             let size = Size::new(SIZE.0, SIZE.1);
             // 会话叫任务的名字，图标照它的预设
             let start = fr_core::protocol::SessionStart {
@@ -971,40 +1080,65 @@ impl Tasks {
                 hue: task.preset.hue,
                 chat: false,
             };
-            shared
-                .terms
-                .open_detached(&key, &cwd, size, env, task.shell.clone(), Some(start))
-        };
-        let session = match opened {
-            Ok(session) => session,
-            Err(err) => {
-                if let Some(path) = &run.worktree {
-                    crate::worktree::remove(repo, path, run.branch.as_deref(), run.base.as_deref());
-                    if run.trusted {
-                        untrust(&run.command, run.trust_file.as_deref(), path);
-                    }
-                    run.worktree = None;
-                    run.branch = None;
-                    run.base = None;
-                    run.trusted = false;
-                    run.trust_file = None;
+            match program {
+                Some(plan) => {
+                    env.extend(plan.env);
+                    (shared.terms).open_program(&key, &plan.cwd, size, env, plan.argv, Some(start))
                 }
-                return Err(err);
+                None if run.direct => {
+                    (shared.terms).open_program(&key, &cwd, size, env, shell, Some(start))
+                }
+                None => (shared.terms).open_detached(&key, &cwd, size, env, shell, Some(start)),
             }
         };
+        let session = opened?;
         run.term = Some(session.id.clone());
         run.term_at = session.created_at();
-        run.pending = true;
         let shell = shell_kind(&task.shell);
+        if run.direct {
+            let paste = (task.job.is_none())
+                .then(|| Paste::of(&task.launch, shell, task.prompt.clone()))
+                .flatten();
+            run.pending = paste.is_some();
+            return Ok(paste.map(|paste| Typing {
+                session,
+                line: None,
+                paste: Some(paste),
+            }));
+        }
+        run.pending = true;
         // 带上状态钩子（见 `crate::hooks`）：程序做完了就知道，不用看屏幕猜
         let launch = crate::hooks::adjust(&crate::proxy::adjust(&task.launch), &session.cwd);
         let line = session.typed_line(&launch.typed_line(shell));
         let paste = Paste::of(&launch, shell, task.prompt.clone());
         Ok(Some(Typing {
             session,
-            line,
+            line: Some(line),
             paste,
         }))
+    }
+
+    /// 不运行了：运行前建的工作树照结束时那样收拾。
+    fn wrap(&self, task: &Task, run: &mut Run) {
+        run.skip_rest();
+        if run.worktree.is_some() {
+            run.ended = Some(now_secs());
+            self.tidy(run, Some(task));
+        }
+    }
+
+    /// 没开成：为它建的工作树删掉。
+    fn undo(&self, run: &mut Run) {
+        let Some(path) = run.worktree.take() else {
+            return;
+        };
+        let (branch, base) = (run.branch.take(), run.base.take());
+        let repo = Path::new(&run.repo);
+        crate::worktree::remove(repo, &path, branch.as_deref(), base.as_deref());
+        if std::mem::take(&mut run.trusted) {
+            untrust(&run.command, run.trust_file.as_deref(), &path);
+        }
+        run.trust_file = None;
     }
 
     /// 这次运行在哪个目录：选了仓库的是仓库（不在了报错）；没选的是任务目录，没有就新建、认领
@@ -1087,13 +1221,23 @@ impl Tasks {
         let file = self.file.locked();
         let open: Vec<Run> = file
             .runs_of(&task.id)
-            .filter(|run| run.outcome == Outcome::Started && run.ended.is_none())
+            .filter(|run| {
+                run.unfinished() || run.outcome == Outcome::Started && run.ended.is_none()
+            })
             .cloned()
             .collect();
         open.iter().any(|run| {
+            // 在做运行前、运行后的步骤
+            if run.outcome == Outcome::Waiting || run.unfinished() && run.end == Some(End::Ok) {
+                return true;
+            }
             let Some(session) = self.session_of(shared, run) else {
                 return false;
             };
+            // 直接运行命令的，运行完会话就结束；AI 刚答完、还没轮到运行后的步骤的也算
+            if run.direct || run.unfinished() {
+                return session.is_alive();
+            }
             let age = now_secs().saturating_sub(opened_at(run));
             running(stays, &session.glance(), age, || session.busy())
         })
@@ -1110,7 +1254,10 @@ impl Tasks {
                 name: task.name.clone(),
                 run: run.id.clone(),
             };
-            shared.native.task_failed(failed, &run.reason);
+            match run.end {
+                Some(End::Step) => self.report(shared, Some(task), &run),
+                _ => shared.native.task_failed(failed, &run.reason),
+            }
         }
         let mut file = self.file.locked();
         let shown = self.unshow(&run.id);
@@ -1127,7 +1274,16 @@ impl Tasks {
         // 刚开的会话还没人接过，不会被拿掉，这时一定在登记表里
         self.session_of(shared, &run);
         let spends = !run.pending && spends_once(&run, task);
+        if run.unfinished() && file.snap(&run.id).is_none() {
+            file.snaps.push(tasks::Snap {
+                run: run.id.clone(),
+                task: task.clone(),
+                env: Vec::new(),
+                reply: String::new(),
+            });
+        }
         let id = file.add_run(run);
+        file.trim_snaps();
         if spends {
             spend(&mut file, task);
         }
@@ -1136,6 +1292,8 @@ impl Tasks {
                 .runs_of(&task.id)
                 .filter(|run| run.term.is_some() && run.ended.is_none())
                 .skip(keep as usize)
+                // 运行完自己会结束的、步骤没做完的不管
+                .filter(|run| !run.direct && !run.unfinished())
                 .map(|run| run.id.clone())
                 .collect();
             for id in old {
@@ -1167,6 +1325,7 @@ impl Tasks {
     /// 终端结束以后才删得掉（Windows 上 shell 还在时目录删不掉），退出前等它们一会儿。
     pub fn stopping(&self, shared: &Shared) -> Vec<std::thread::JoinHandle<()>> {
         self.closing.store(true, Ordering::SeqCst);
+        self.halt();
         let mut file = self.file.locked();
         let open: Vec<String> = file
             .runs
@@ -1176,6 +1335,15 @@ impl Tasks {
             .collect();
         if open.is_empty() {
             return Vec::new();
+        }
+        // 还没运行完的是被打断的，不再运行一次
+        for id in &open {
+            let run = file.runs.iter().find(|run| run.id == *id).cloned();
+            let alive = (run.and_then(|run| self.session_of(shared, &run)))
+                .is_some_and(|session| session.is_alive());
+            if alive {
+                broken(&mut file, id);
+            }
         }
         let cleanups = open
             .iter()
@@ -1209,9 +1377,8 @@ impl Tasks {
     ) -> Option<std::thread::JoinHandle<()>> {
         let screens = self.screens.clone();
         let snap = file.runs.iter().find(|run| run.id == id)?.clone();
-        let task = file.task(&snap.task);
-        let replies = task.is_some_and(replies);
-        let target = cleanup_target(&snap, task);
+        let task = file.task(&snap.task).cloned();
+        let replies = task.as_ref().is_some_and(replies);
         let session = self.session_of(shared, &snap);
         if let Some(term) = &snap.term {
             self.held.locked().remove(term);
@@ -1228,6 +1395,14 @@ impl Tasks {
                 run.program = program;
                 run.resume = resume;
             }
+            // 命令运行完了
+            if run.direct && run.end.is_none() && !session.is_alive() {
+                run.exit = session.exit_code();
+                run.end = Some(match run.exit {
+                    Some(0) => End::Ok,
+                    _ => End::Failed,
+                });
+            }
             if close {
                 shared.terms.close(&session.id);
             }
@@ -1235,11 +1410,22 @@ impl Tasks {
         let ended = now_secs();
         run.ended = Some(ended);
         run.seconds.get_or_insert(ended.saturating_sub(run.started));
-        if keep_tree {
+        if run.end != Some(End::Ok) {
+            run.skip_rest();
+        }
+        // 运行后的步骤要用工作树，做完了再收拾
+        if keep_tree || run.unfinished() {
             return None;
         }
+        self.tidy(run, task.as_ref())
+    }
+
+    /// 收拾结束了的运行 `run` 的工作树：没有改动的在后台删掉，返回那个线程；别的留着，写明原因。
+    fn tidy(&self, run: &mut Run, task: Option<&Task>) -> Option<std::thread::JoinHandle<()>> {
         let path = run.worktree.clone()?;
-        let Some(target) = target else {
+        // 改动已经交出去了的，从那时算起有没有别的
+        let base = run.clean.clone().or(run.base.clone());
+        let Some(target) = cleanup_target(run, task) else {
             crate::daemon::log(&format!("无法确认工作树 {path} 属于哪个仓库，保留"));
             add_reason(run, tr(KEPT_UNKNOWN));
             return None;
@@ -1247,7 +1433,7 @@ impl Tasks {
         let counted = cleanup_changes(
             Path::new(&target.repo),
             Path::new(&path),
-            run.base.as_deref(),
+            base.as_deref(),
             run.branch.as_deref(),
         );
         let changes = match counted {
@@ -1269,7 +1455,7 @@ impl Tasks {
         }
         // 终端里的 shell 刚结束：Windows 上它还没退出时目录删不掉，放到后台多试几次。删不掉的由
         // [`Self::take_cleanups`] 改回「保留」
-        let (branch, base) = (run.branch.clone(), run.base.clone());
+        let branch = run.branch.clone();
         let trusted = run.trusted;
         let (id, cleaned) = (run.id.clone(), self.cleaned.clone());
         let guard = crate::worktree::guard(&path);
@@ -1282,9 +1468,10 @@ impl Tasks {
                 if attempt > 0 {
                     std::thread::sleep(Duration::from_millis(300));
                 }
-                // 还是工作树的（git 没删过）每次删之前再数一遍被忽略的文件：程序刚退出时可能还在写
+                // 还是工作树的（git 没删过）每次删之前再数一遍被忽略的文件：程序刚退出时可能还在写。
+                // 删到一半的 `.git` 可能还在（被占着），git 已经不认得它，数不了
                 let dir = Path::new(&path);
-                if dir.join(".git").is_file() {
+                if dir.join(".git").is_file() && !crate::worktree::unlinked(dir) {
                     match crate::worktree::ignored_outputs(dir) {
                         Ok(found) if found.is_empty() => {}
                         Ok(_) => return kept(KEPT_IGNORED),
@@ -1400,7 +1587,7 @@ impl Tasks {
                     match task {
                         Some(task) => {
                             let at = clock::now().wall;
-                            tasks.start_run(&shared, &task, at, Trigger::Event, false, one.run);
+                            tasks.start_run(&shared, &task, at, Trigger::Event, None, one.run);
                         }
                         // 这一阵里删了、停用了
                         None => tasks.settle(&one.run),
@@ -1428,19 +1615,21 @@ impl Tasks {
         }
     }
 
-    /// 这个终端是哪个任务的哪次运行开的（转成普通会话的不算）。
-    pub fn task_of(&self, term: &str) -> Option<fr_core::notice::TaskRef> {
+    /// 这个终端是哪个任务的哪次运行开的（转成普通会话的不算）；程序答完了是不是不用报：运行后还有步骤，
+    /// 做完了由 [`Self::report`] 报。
+    pub fn task_of(&self, term: &str) -> Option<(fr_core::notice::TaskRef, bool)> {
         let file = self.file.locked();
         let run =
             (file.runs.iter()).find(|run| run.term.as_deref() == Some(term) && !run.detached)?;
-        Some(fr_core::notice::TaskRef {
+        let about = fr_core::notice::TaskRef {
             id: run.task.clone(),
             name: file
                 .task(&run.task)
                 .map(|task| task.name.clone())
                 .unwrap_or_default(),
             run: run.id.clone(),
-        })
+        };
+        Some((about, run.unfinished()))
     }
 
     /// 是某次运行名下接着聊的对话（[`Run::own_chat`]）：只在任务页里看，结束了不归档（那次运行可以再
@@ -1504,10 +1693,15 @@ impl Tasks {
                 changed = true;
             }
         }
+        // 结束了、要报的，放开锁再报
+        let mut over: Vec<(Option<Task>, Run)> = Vec::new();
         for (run, replies, stays) in open {
             let id = run.id.clone();
             let Some(session) = self.session_of(shared, &run) else {
                 // 会话已经不在了（或编号被重启后新开的终端用了），存不了画面
+                if let Some(run) = broken(&mut file, &id) {
+                    over.push((file.task(&run.task).cloned(), run));
+                }
                 self.close_run(shared, &mut file, &id, false);
                 changed = true;
                 continue;
@@ -1516,12 +1710,39 @@ impl Tasks {
             if !glance.alive {
                 self.close_run(shared, &mut file, &id, false);
                 changed = true;
+                // 还有步骤的做完再报
+                if run.direct && run.end.is_none() {
+                    let run = file.run_mut(&id).expect("上面刚找到");
+                    if run.end == Some(End::Failed) || !run.unfinished() {
+                        let run = run.clone();
+                        over.push((file.task(&run.task).cloned(), run));
+                    }
+                }
                 continue;
+            }
+            // AI 答完了这一轮，该做运行后的步骤了；出错了的不做
+            let ripe = run.unfinished() && !run.direct && !run.pending && run.end.is_none();
+            if ripe && let Some((end, reply, reason)) = answered(shared, &session, &glance) {
+                if let Some(snap) = file.snaps.iter_mut().find(|snap| snap.run == id) {
+                    snap.reply = reply;
+                }
+                let run = file.run_mut(&id).expect("上面刚找到");
+                run.end = Some(end);
+                if end != End::Ok {
+                    run.reason = reason;
+                    run.skip_rest();
+                    let run = run.clone();
+                    over.push((file.task(&run.task).cloned(), run));
+                }
+                changed = true;
             }
             let age = Duration::from_secs(now_secs().saturating_sub(opened_at(&run)));
             // 在等后台命令的（Claude Code 的后台任务跑完会自己接着干）不算闲着；输入区里有没发出去的
             // 字的不结束（和普通终端休眠一样）
+            let doing =
+                (file.run_mut(&id)).is_some_and(|run| run.unfinished() && run.end == Some(End::Ok));
             if stays
+                && !doing
                 && idle_out(&glance, age, self.idle)
                 && !session.commands_running()
                 && !crate::doze::has_draft(shared, &session)
@@ -1535,7 +1756,10 @@ impl Tasks {
             let last = session.summary(replies);
             let run = file.run_mut(&id).expect("上面刚找到");
             changed |= note_last(run, last, replies);
-            changed |= settle(run, glance.quiet, glance.entered, now_secs());
+            // 直接运行命令的用时到它结束为止
+            if !run.direct {
+                changed |= settle(run, glance.quiet, glance.entered, now_secs());
+            }
             // 认出了程序的会话号就记上：还开着时也能看回答、继续对话
             if let Some((program, Some(resume))) = shared.resume_of(&session)
                 && (run.program != program || run.resume.as_deref() != Some(resume.as_str()))
@@ -1545,10 +1769,77 @@ impl Tasks {
                 changed = true;
             }
         }
+        file.trim_snaps();
         if changed && self.commit(&file) {
             self.prune_screens(&file);
         }
+        drop(file);
+        for (task, run) in over {
+            self.report(shared, task.as_ref(), &run);
+        }
     }
+}
+
+/// 会话没了、不知道运行得怎么样的（命令类的，后面还有步骤的）记成中断，步骤不做了。不是的不动，返回 None。
+fn broken(file: &mut TaskFile, id: &str) -> Option<Run> {
+    let run = file.run_mut(id)?;
+    if run.end.is_some() || !(run.direct || run.unfinished()) {
+        return None;
+    }
+    run.end = Some(End::Interrupted);
+    run.skip_rest();
+    Some(run.clone())
+}
+
+/// 还有运行后的步骤要做的 AI 程序答完了没有：成没成、最后一条回复、出错的原因。读不了对话的看钩子报的，也
+/// 没有钩子的看它多久没干活了。
+fn answered(shared: &Shared, session: &Session, glance: &Glance) -> Option<(End, String, String)> {
+    use fr_core::agent::Body;
+    use fr_core::protocol::HookState;
+    /// 读不出对话说完了没有：停下这么久才算
+    const STILL: Duration = Duration::from_secs(60);
+    let end = match shared.native.turned(&session.id) {
+        Some(turned) => match turned.error {
+            Some(Body::Error { text, .. }) => {
+                let why = match text.trim() {
+                    "" => tr("程序执行出错").to_string(),
+                    text => text.to_string(),
+                };
+                (End::Failed, turned.reply, why)
+            }
+            _ => (End::Ok, turned.reply, String::new()),
+        },
+        None => {
+            let rested = glance.work.is_some_and(|idle| idle >= STILL);
+            let done = matches!(session.hook_state(), Some(HookState::Done) | None);
+            if !rested || !done || shared.native.bound(&session.id) {
+                return None;
+            }
+            (End::Ok, String::new(), String::new())
+        }
+    };
+    // 在等后台命令的，跑完它会自己接着干
+    (!session.commands_running()).then_some(end)
+}
+
+/// 直接运行命令的（[`Task::direct`]）：开哪个 shell、带什么参数。
+fn direct_shell(task: &Task, cwd: &str) -> Vec<String> {
+    let shell = shell_kind(&task.shell);
+    let line = match &task.job {
+        Some(job) => job.line().to_string(),
+        None => {
+            let launch = crate::hooks::adjust(&crate::proxy::adjust(&task.launch), cwd);
+            let lifted = crate::launch_env::lift(&launch.command);
+            crate::launch_env::typed(&launch.typed_line(shell), &lifted)
+        }
+    };
+    let program = match task.shell.first() {
+        Some(program) => program.clone(),
+        None => crate::term::default_shell(),
+    };
+    std::iter::once(program)
+        .chain(shell.run_args(&line))
+        .collect()
 }
 
 fn schedule_loop(shared: Weak<Shared>, tick: Duration) {
@@ -1688,28 +1979,6 @@ pub fn session_dir(ask: &fr_core::tasks::SessionDirAsk) -> Result<fr_core::tasks
     })
 }
 
-/// 任务运行的目录：选了仓库是仓库，没选是 `~/.kuai/tasks/<dir>`。
-/// 运行前检查最多等多久
-const CHECK_WAIT: Duration = Duration::from_secs(30);
-
-/// 运行前检查（[`Task::check`]）：在这次运行的目录 `dir`（仓库或任务目录，见 [`Tasks::place`]）里像在
-/// 它的终端里那样运行，最多等 [`CHECK_WAIT`]。没设、通过（退出码 0）是 None；不通过是记进运行记录的
-/// 原因。
-fn precheck(task: &Task, dir: &Path) -> Option<String> {
-    let script = task.check.trim();
-    if script.is_empty() {
-        return None;
-    }
-    match crate::launch_env::check(script, &task.shell, dir, CHECK_WAIT) {
-        Ok(out) if out.code == Some(0) => None,
-        Ok(out) => Some(match out.code {
-            Some(code) => tf!("检查退出码 {code}", code),
-            None => tr("检查被终止").to_string(),
-        }),
-        Err(err) => Some(tf!("检查失败：{err}", err = format!("{err:#}"))),
-    }
-}
-
 /// 这次运行的程序在哪个目录里跑的：新建的工作树、仓库，没选仓库的是任务目录。
 fn run_cwd(task: &Task, run: &Run) -> Result<String> {
     if let Some(path) = &run.worktree {
@@ -1731,6 +2000,7 @@ fn run_launch<'a>(task: &'a Task, run: &'a Run) -> &'a str {
     }
 }
 
+/// 任务运行的目录：选了仓库是仓库，没选是 `~/.kuai/tasks/<dir>`。
 fn run_dir(repo: &str, dir: &str) -> Result<PathBuf> {
     match (repo.is_empty(), dir.is_empty()) {
         (false, _) => Ok(PathBuf::from(repo)),
@@ -2028,8 +2298,15 @@ fn pushed(file: &TaskFile, waiting: &[Run]) -> TaskFile {
     let mut copy = file.clone();
     copy.clock = Some(clock::now().clock);
     copy.owed.clear();
+    copy.snaps.clear();
+    copy.runs.retain(|run| !again(waiting, run));
     copy.runs.splice(0..0, waiting.iter().cloned());
     copy
+}
+
+/// 已经记下了、又在等代理的（重启后接着做运行前的步骤）：只推在等的那份。
+fn again(waiting: &[Run], run: &Run) -> bool {
+    waiting.iter().any(|shown| shown.id == run.id)
 }
 
 /// 订阅 `tasks` 推的对象：任务、运行记录（新的在前，在等代理的最前）、主机的钟（编号为空）。
@@ -2047,7 +2324,8 @@ fn items(file: &TaskFile, waiting: &[Run]) -> Vec<Item> {
             serde_json::to_value(task).unwrap_or_default(),
         )
     });
-    let runs = (waiting.iter().chain(&file.runs)).map(|run| {
+    let kept = file.runs.iter().filter(|run| !again(waiting, run));
+    let runs = waiting.iter().chain(kept).map(|run| {
         item(
             "run",
             &run.id,
@@ -2146,7 +2424,7 @@ pub(crate) fn type_first_now(
     if !session.glance().alive {
         return false;
     }
-    type_when_ready(session.clone(), line, paste);
+    type_when_ready(session.clone(), Some(line), paste);
     true
 }
 
@@ -2172,7 +2450,7 @@ pub(crate) fn type_prep(
 
 /// [`type_prep`] 的前一半，在调用的线程里做：输入准备命令 `prep`，等它运行完才返回。会话结束了是 false。
 pub(crate) fn type_prep_now(session: &Arc<Session>, prep: String) -> bool {
-    type_when_ready(session.clone(), prep, None);
+    type_when_ready(session.clone(), Some(prep), None);
     let typed = Instant::now();
     loop {
         std::thread::sleep(Duration::from_millis(500));
@@ -2192,11 +2470,11 @@ pub(crate) fn type_prep_now(session: &Arc<Session>, prep: String) -> bool {
 /// 程序没起来、已经退出（不粘贴，免得粘进 shell 的提示词被当成命令执行），一直没闲下来（在等人确认）。
 fn type_when_ready(
     session: Arc<Session>,
-    line: String,
+    line: Option<String>,
     paste: Option<Paste>,
 ) -> Option<&'static str> {
     let start = Instant::now();
-    loop {
+    while line.is_some() {
         std::thread::sleep(Duration::from_millis(100));
         let glance = session.glance();
         if !glance.alive {
@@ -2208,7 +2486,9 @@ fn type_when_ready(
             break;
         }
     }
-    session.input(format!("{line}\r").into_bytes());
+    if let Some(line) = line {
+        session.input(format!("{line}\r").into_bytes());
+    }
     let Paste { text, program } = paste?;
     if deliver::wait_ready(&session, program, Instant::now()) == deliver::Up::Gone {
         return Some(NOT_DELIVERED);
@@ -2517,6 +2797,9 @@ mod tests {
             notify_done: false,
             rev: 0,
             on: None,
+            job: None,
+            before: Vec::new(),
+            after: Vec::new(),
         }
     }
 
@@ -2748,7 +3031,7 @@ mod tests {
             &task,
             at(3, 0),
             Trigger::Scheduled,
-            true,
+            Some(Finish(&shared.tasks)),
             String::new(),
         );
         // 记下了、命令还没输完：一次性任务的计划还没用掉

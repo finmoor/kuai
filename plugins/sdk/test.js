@@ -170,6 +170,8 @@ test("问 kuaid：答了、报了错、没答；触发、记录变了是通知",
         kuai.trouble("k1", kuai.fail("连不上", { en: "Offline" }));
         kuai.trouble("k1");
         kuai.fired("k1", "GET /");
+        kuai.output("s1", "a\\n");
+        kuai.output("s1", "");
         kuai.dirty({ session: "t1" });
       },
     });`);
@@ -199,6 +201,7 @@ test("问 kuaid：答了、报了错、没答；触发、记录变了是通知",
   assert.deepEqual(await state(), { key: "k1" });
   assert.deepEqual((await one.next((message) => message.method === "trigger.fired")).params, { key: "k1", summary: "GET /" });
   assert.deepEqual((await one.next((message) => message.method === "records.dirty")).params, { at: { session: "t1" } });
+  assert.deepEqual(one.left("step.output").map((message) => message.params), [{ key: "s1", text: "a\n" }]);
   one.child.stdin.end();
   await one.closed;
 });

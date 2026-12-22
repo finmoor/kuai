@@ -2673,10 +2673,15 @@ impl Workspace {
         let title = match alert.state {
             RunState::Asking => tf!("定时任务「{name}」等待确认", name = name.as_str()),
             RunState::Failed => tf!("定时任务「{name}」启动失败", name = name.as_str()),
+            state if state.failed() => tf!(
+                "定时任务「{name}」{state}",
+                name = name.as_str(),
+                state = state.label()
+            ),
             _ => tf!("定时任务「{name}」已完成", name = name.as_str()),
         };
         let body = match alert.state {
-            RunState::Failed => alert.run.reason.clone(),
+            state if state.failed() && !alert.run.reason.is_empty() => alert.run.reason.clone(),
             _ => alert.run.last.clone(),
         };
         let key = format!("task-run:{}:{}", alert.machine, alert.run.id);

@@ -73,7 +73,7 @@ fn wants(before: Option<RunState>, now: RunState, notify_done: bool) -> bool {
     let live = |state: Option<RunState>| {
         matches!(
             state,
-            Some(RunState::Running | RunState::Asking | RunState::Proxy)
+            Some(RunState::Running | RunState::Asking | RunState::Proxy | RunState::Quota)
         )
     };
     if now.needs_hand() {

@@ -640,10 +640,9 @@ impl Plugins {
             refresh: true,
             ..RequestsAsk::default()
         });
-        let found = open.ok().and_then(|open| {
-            let same = |one: &&Request| ask.target.is_empty() || one.target == ask.target;
-            (open.requests.iter().find(same).or(open.requests.first())).cloned()
-        });
+        let open = open.unwrap_or_default();
+        let same = |one: &&Request| ask.target.is_empty() || one.target == ask.target;
+        let found = (open.requests.iter().find(same).or(open.requests.first())).cloned();
         let said = match &found {
             Some(one) => tf!(
                 "已有打开的合并请求：{id} {url}",
@@ -653,7 +652,7 @@ impl Plugins {
             None => err.said(),
         };
         ApiError::new(ErrorCode::Conflict, said)
-            .with_details(serde_json::json!({ "request": found }))
+            .with_details(serde_json::json!({ "place": open.place, "request": found }))
             .into()
     }
 

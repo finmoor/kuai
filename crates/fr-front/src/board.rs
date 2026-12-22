@@ -658,10 +658,10 @@ impl Board {
                         .map_or(now, |ms| ms / 1000);
                     (info.term.clone(), why, text, info.reply.clone(), since)
                 }
-                (fr_core::tasks::RunState::Failed, _) => (
+                (state, _) if state.failed() => (
                     run.id.clone(),
                     WaitWhy::Failed,
-                    tr("启动失败").to_string(),
+                    state.label().to_string(),
                     fr_core::task_text::reason(&run.reason).to_string(),
                     run.started,
                 ),

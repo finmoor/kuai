@@ -250,6 +250,7 @@ class Sdk(unittest.TestCase):
             "    kuai.trouble('k1', kuai.fail('连不上', en='Offline'))\n"
             "    kuai.trouble('k1')\n"
             "    kuai.fired('k1', 'GET /')\n"
+            "    kuai.output('s1', 'a')\n"
             "    kuai.dirty({'session': 't1'})\n"
             "kuai.serve({'list': lambda params: {'list': kuai.sessions()},\n"
             "            'report': lambda params: kuai.notice({'kind': 'low', 'title': '满了', 'title_en': 'Full'}),\n"
@@ -279,6 +280,7 @@ class Sdk(unittest.TestCase):
         self.assertEqual(one.asked("trigger.state")["params"], {"key": "k1", "error": error})
         self.assertEqual(one.asked("trigger.state")["params"], {"key": "k1"})
         self.assertEqual(one.asked("trigger.fired")["params"], {"key": "k1", "summary": "GET /"})
+        self.assertEqual(one.asked("step.output")["params"], {"key": "s1", "text": "a"})
         self.assertEqual(one.asked("records.dirty")["params"], {"at": {"session": "t1"}})
         one.close()
 

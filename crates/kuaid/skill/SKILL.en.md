@@ -118,6 +118,8 @@ kuai task list --json
 kuai task show <task>
 kuai task runs [<task>] -n 10 --json    # Runs
 kuai task screen <run>                  # Terminal screen at the end of the run
+kuai task step <run> 2                  # Output of step 2; omit the number to list the steps
+kuai task kinds --json                  # Available task types and steps, and their fields
 kuai task run <task> --wait             # Run now and print the last line after the session ends
 kuai task enable|disable <task>…
 kuai task add --name <name> --preset <preset> --prompt '<first-message>' --repo <repo> --schedule 'weekdays 09:00'
@@ -126,6 +128,8 @@ kuai task delete <task>… --yes          # Delete the runs too
 ```
 
 - `--schedule`: `manual`, `hourly`, `daily 09:00`, `weekdays 09:00`, `weekly 1,3,5 09:00`, `once 2026-12-24 09:00`, or a cron expression.
+- `--before <step>`, `--after <step>`: steps before and after the run, repeatable, run in order. `'command npm ci'`, `'check git diff --quiet'`, `'worktree remote'` (before only), or `'plugin-name/id name=value'`. They replace the existing steps; start with `+` to append instead, or use `-` to clear. Steps after the run only run when it succeeds.
+- `--job 'command <command>'`, `--job 'plugin-name/id name=value'`: run a command or a plugin's task directly instead of an AI program; exit code 0 means success.
 - Other options: `--model`, `--effort`; `--confirm default|read-only|accept-edits|auto|skip-all` (when the program requires approval); `--check <command>` (pre-run check: skip the run, without starting the program, when it exits non-zero); `--worktree no|head|remote` (create a worktree for each run); `--trust yes|no` (trust the working directory on the program's behalf); `--keep N` (keep the sessions from the last N runs; 0 keeps all; not used for interactive AI programs, which end after 10 idle minutes); `--missed catch-up|skip`; `--overlap skip|run`; `--notify-done yes|no` (also notify when a run finishes; confirmations and failed starts always notify); `--enabled yes|no`; `--command` (custom command to run); `--from <json-file>`. Some options accept `-` to clear the value or use the default. See `kuai help task add`.
 
 ## Repositories, Workspaces, and Presets

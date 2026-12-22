@@ -220,6 +220,8 @@ impl Control for Daemon {
         }
         shared.kill_git();
         shared.terms.hold_opens();
+        // 定时任务的步骤停手，新程序接着做
+        shared.tasks.halt();
         shared.terms.close_views();
         // 从这里起不再读终端的输出：程序写的东西留在伪终端里，新程序接着读
         let gate = pty::freeze();
@@ -253,6 +255,7 @@ impl Control for Daemon {
         drop(gate);
         shared.native.resume_plugins();
         shared.terms.release_opens();
+        shared.tasks.go();
         shared.sync_forwards(None);
         shared.operations.reopen();
         self.upgrading.store(false, Ordering::Release);

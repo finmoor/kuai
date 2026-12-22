@@ -233,6 +233,15 @@ pub fn plain_screen(shot: Shot) -> Option<Screen> {
     tracker.screen()
 }
 
+/// 答完的那一轮（[`Talk::turned`]）。
+#[derive(Debug, Clone, Default)]
+pub struct Turned {
+    /// 最后一条回复
+    pub reply: String,
+    /// 停在出错上：[`fr_core::agent::Body::Error`]
+    pub error: Option<fr_core::agent::Body>,
+}
+
 /// 「新建对话」启动时选的（空的是没选）。
 #[derive(Debug, Clone, Default)]
 pub struct Picks {
@@ -1586,6 +1595,46 @@ impl Talk {
             .find(|item| matches!(item.body, fr_core::agent::Body::User { .. }))
             .map(|item| item.id.clone())
             .unwrap_or_default()
+    }
+
+    /// 最后问的那一句答完了：它最后说的、出的错。还没问过、还在干、在等人回答、被打断的是 None。
+    pub fn turned(&self) -> Option<Turned> {
+        use fr_core::agent::Body;
+        let core = self.core();
+        let resting = core.bound == LocateState::Bound
+            && core.r#gen.is_some()
+            && core.stage == Status::Idle
+            && core.state.asks.is_empty()
+            && !core.open_turn;
+        if !resting {
+            return None;
+        }
+        let items = &core.state.items;
+        let asked = (items.iter()).rposition(|item| matches!(item.body, Body::User { .. }))?;
+        let mut turned = None;
+        for item in &items[asked + 1..] {
+            match &item.body {
+                Body::Assistant { text } if !text.trim().is_empty() => {
+                    turned = Some(Turned {
+                        reply: text.clone(),
+                        error: None,
+                    });
+                }
+                Body::Error { .. } => {
+                    turned.get_or_insert_default().error = Some(item.body.clone());
+                }
+                Body::Turn { outcome, .. } => match outcome {
+                    fr_core::agent::TurnEnd::Stopped => return None,
+                    fr_core::agent::TurnEnd::Failed => {
+                        let turned = turned.get_or_insert_default();
+                        turned.error.get_or_insert_with(|| Body::error(""));
+                    }
+                    _ => drop(turned.get_or_insert_default()),
+                },
+                _ => {}
+            }
+        }
+        turned
     }
 
     pub fn unwatch(&self, conn: u64, request: Option<u64>) {

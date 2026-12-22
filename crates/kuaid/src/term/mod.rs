@@ -573,6 +573,11 @@ impl Session {
         state.screen.title().unwrap_or_default().to_string()
     }
 
+    /// 程序的退出码；还在跑、不知道的是 None。
+    pub fn exit_code(&self) -> Option<i32> {
+        self.state.locked().exit.flatten()
+    }
+
     /// 归档要的：现在的画面和样子。
     pub fn archive_view(&self) -> ArchiveView {
         let mut state = self.state.locked();
@@ -2012,7 +2017,37 @@ impl Registry {
         made: Option<fr_core::worktree::Made>,
         before: Option<Before>,
     ) -> Result<Arc<Session>> {
-        let key = session_key(key);
+        self.open_free(New {
+            env,
+            shell,
+            start,
+            made,
+            before,
+            ..New::base(session_key(key), cwd.to_string(), size)
+        })
+    }
+
+    /// 同 [`Self::open_detached`]，不开 shell，直接运行 `program`：它退出了会话就结束，退出码见
+    /// [`Session::exit_code`]。
+    pub fn open_program(
+        &self,
+        key: &str,
+        cwd: &str,
+        size: Size,
+        env: Vec<(String, String)>,
+        program: Vec<String>,
+        start: Option<SessionStart>,
+    ) -> Result<Arc<Session>> {
+        self.open_free(New {
+            env,
+            program,
+            start,
+            ..New::base(session_key(key), cwd.to_string(), size)
+        })
+    }
+
+    fn open_free(&self, new: New) -> Result<Arc<Session>> {
+        let key = new.key.clone();
         {
             let mut opening = self.0.opening.locked();
             if opening.held {
@@ -2031,16 +2066,9 @@ impl Registry {
         }
         let _opening = OpenGuard {
             inner: &self.0,
-            key: key.clone(),
+            key,
         };
-        let session = self.create(New {
-            env,
-            shell,
-            start,
-            made,
-            before,
-            ..New::base(key, cwd.to_string(), size)
-        })?;
+        let session = self.create(new)?;
         session.backend.start(session.clone());
         Ok(session)
     }

@@ -170,6 +170,8 @@ pub const FROM_KUAID: &[Method] = methods! {
     "events.push" EventsPush => Nothing;
     "trigger.watch" TriggerWatch => Nothing;
     "trigger.unwatch" TriggerUnwatch => Nothing;
+    "job.plan" JobAsk => JobPlan;
+    "step.run" StepAsk => StepDone;
     "export.render" ExportRender => Exported;
     "command.run" CommandRun => Outcome;
     "link.open" LinkOpen => Outcome;
@@ -203,6 +205,7 @@ pub const FROM_PLUGIN: &[Method] = methods! {
     "records.dirty" RecordsDirty;
     "trigger.fired" TriggerFired;
     "trigger.state" TriggerState;
+    "step.output" StepSaid;
     "connect.state" ConnectState;
     "view.changed" ViewChanged [blocks];
 };
