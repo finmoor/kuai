@@ -6,8 +6,10 @@
 //!
 //! - 最近的一段每次重新要一遍（干活时内容一直在变），条目变了才加版本号，kuaid 只收变了的。
 //! - 一页的开头不在一轮中间：不是用户的话就接着往前要，到一轮的开头为止。
-//! - 子任务（`task`）是另一个会话，号在 `metadata.sessionId` 里：读它的消息，调的工具挂到起它的那次
-//!   调用上。做完的读一次就记着，没做完的每次重读。
+//! - 子任务（`subagent`，旧版叫 `task`）是另一个会话，号在 `metadata` 的 `sessionID`（旧版 `sessionId`）里：
+//!   读它的消息，调的工具挂到起它的那次调用上。做完的读一次就记着，没做完的每次重读。
+//! - 子任务起在后台：那次调用马上就有结果（一句「在后台跑」），做完了另来一条 `synthetic` 消息；同一个
+//!   子任务可以接着派活，每一轮来一条。
 //! - 第几轮：接口不给，从后往前读也数不出来。用这一轮第一句话的时刻当轮号（十分之一秒，只增不重）。
 
 use std::collections::HashMap;
@@ -47,7 +49,7 @@ pub struct Books {
     boot: u64,
     seen: Mutex<HashMap<String, HashMap<String, (u64, u64)>>>,
     /// 做完的子任务（它的会话号）：各步、最后的报告
-    subs: Mutex<HashMap<String, (Sub, String)>>,
+    subs: Mutex<HashMap<(String, usize), (Sub, String)>>,
 }
 
 impl Books {
@@ -139,7 +141,8 @@ pub fn read(
     let mut items = maker.items;
     for (at, child, running) in maker.children {
         if let Some(rec) = items.get_mut(at) {
-            attach_sub(http, books, rec, &child, running);
+            let rounds = maker.returned.get(&child).copied().unwrap_or(0);
+            attach_sub(http, books, rec, (child, rounds), running);
         }
     }
     if !older {
@@ -172,14 +175,21 @@ pub fn read(
     }
 }
 
-/// 把子任务（会话 `child`）做的各步挂到起它的那次调用上。读不到的不挂，下次再读。
-fn attach_sub(http: &Http, books: &Books, rec: &mut RecItem, child: &str, running: bool) {
+/// 把子任务做的各步挂到起它的那次调用上。`child` 是它的会话号、在后台做完过几轮（又做完一轮就重读）。
+/// 读不到的不挂，下次再读。
+fn attach_sub(
+    http: &Http,
+    books: &Books,
+    rec: &mut RecItem,
+    child: (String, usize),
+    running: bool,
+) {
     let kept = || books.subs.lock().unwrap_or_else(|e| e.into_inner());
-    let known = kept().get(child).filter(|_| !running).cloned();
+    let known = kept().get(&child).filter(|_| !running).cloned();
     let (steps, report, ended) = match known {
         Some((sub, report)) => (sub, report, true),
         None => {
-            let Ok((messages, ..)) = page(http, child, None, PAGE_MAX) else {
+            let Ok((messages, ..)) = page(http, &child.0, None, PAGE_MAX) else {
                 return;
             };
             let (sub, report, ended) = sub_of(&messages);
@@ -188,7 +198,7 @@ fn attach_sub(http: &Http, books: &Books, rec: &mut RecItem, child: &str, runnin
                 if kept.len() >= SUBS_KEPT {
                     kept.clear();
                 }
-                kept.insert(child.to_string(), (sub.clone(), report.clone()));
+                kept.insert(child, (sub.clone(), report.clone()));
             }
             (sub, report, ended)
         }
@@ -403,6 +413,8 @@ struct Maker {
     through: u32,
     /// 子任务：起它的那次调用（在 `items` 里的位置）、它的会话号、还在做
     children: Vec<(usize, String, bool)>,
+    /// 后台的子任务交回过几次结果
+    returned: HashMap<String, usize>,
 }
 
 impl Maker {
@@ -489,6 +501,22 @@ impl Maker {
                 self.open = false;
                 self.through = self.turn;
             }
+            // 后台的子任务做完一轮：不是人说的，程序接着干
+            "synthetic" if message["metadata"]["source"] == "subagent" => {
+                let child = message["metadata"]["childID"].as_str().unwrap_or_default();
+                *self.returned.entry(child.to_string()).or_default() += 1;
+                if !self.open {
+                    self.begin(at);
+                }
+                let text = match message["description"].as_str() {
+                    Some(text) if !text.trim().is_empty() => text.to_string(),
+                    _ => "后台任务有了结果".to_string(),
+                };
+                let state = message["metadata"]["state"].as_str();
+                let warn = matches!(state, Some("error" | "failed"));
+                let body = Body::Notice { text, warn };
+                self.push(id, at, Some(at), ItemStatus::Done, body);
+            }
             "compaction" => {
                 let note = match message["status"].as_str() {
                     Some("completed") => "对话已压缩",
@@ -555,12 +583,13 @@ impl Maker {
                 } = &mut body
                 {
                     let metadata = &state["metadata"];
-                    if metadata["background"] == true {
+                    // 起在后台：结果是给模型看的话
+                    if metadata["background"] == true || metadata["status"] == "running" {
                         output.clear();
                     }
                     *output = task_result(output).to_string();
                     let child =
-                        (metadata["sessionId"].as_str()).or_else(|| metadata["sessionID"].as_str());
+                        (metadata["sessionID"].as_str()).or_else(|| metadata["sessionId"].as_str());
                     if let Some(child) = child.filter(|child| child.starts_with("ses_")) {
                         let running = status == ItemStatus::Running;
                         self.children
@@ -672,6 +701,7 @@ fn tool_body(name: &str, input: &Value) -> Body {
         "grep" => tool(ToolClass::Search, arg("pattern"), arg("path")),
         "websearch" => tool(ToolClass::Web, arg("query"), String::new()),
         "webfetch" => tool(ToolClass::Fetch, arg("url"), String::new()),
+        "subagent" => tool(ToolClass::Agent, arg("description"), arg("agent")),
         "task" => tool(ToolClass::Agent, arg("description"), arg("subagent_type")),
         "todowrite" => Body::Todo {
             todos: (input["todos"].as_array().into_iter().flatten())
@@ -905,7 +935,8 @@ mod tests {
         let shown = |maker: Maker| {
             let (at, child, running) = maker.children[0].clone();
             let mut rec = maker.items[at].clone();
-            attach_sub(&http, &books, &mut rec, &child, running);
+            let rounds = maker.returned.get(&child).copied().unwrap_or(0);
+            attach_sub(&http, &books, &mut rec, (child, rounds), running);
             match rec.item.body {
                 Body::Tool { sub, output, .. } => (sub.unwrap(), output),
                 other => panic!("{other:?}"),
@@ -936,6 +967,35 @@ mod tests {
         let state = json!({"status": "completed", "input": input, "metadata": metadata,
             "content": [{"type": "text", "text": "The task is working in the background."}]});
         assert_eq!(shown(task(state)).1, "共 3 处");
+
+        // 2.5.1：叫 `subagent`，都起在后台；做完一轮来一条消息，又做完一轮就重读
+        let started = json!({"id": "m1", "type": "assistant", "time": {"created": 1_000_000},
+            "content": [{"type": "tool", "id": "call_2", "name": "subagent", "time": {"created": 1_000_100},
+                "state": {"status": "completed",
+                    "input": {"agent": "explore", "description": "查调用方", "prompt": "…"},
+                    "content": [{"type": "text", "text": "The subagent is working in the background"}],
+                    "metadata": {"sessionID": "ses_child", "status": "running"}}}]});
+        let back = json!({"id": "m3", "type": "synthetic", "time": {"created": 1_009_000},
+            "metadata": {"source": "subagent", "childID": "ses_child", "state": "completed"},
+            "description": "查调用方", "text": "<background-result kind=\"subagent\">…"});
+        let idle = json!({"id": "m2", "type": "idle", "outcome": "succeeded", "time": {"created": 1_001_000}});
+        let before = asked.load(std::sync::atomic::Ordering::SeqCst);
+        for rounds in [1, 1, 2] {
+            let mut maker = Maker::default();
+            maker.message(&started);
+            maker.message(&idle);
+            (0..rounds).for_each(|_| maker.message(&back));
+            let notice = maker.items[2].item.clone();
+            assert!(
+                matches!(&notice.body, Body::Notice { text, warn: false } if text == "查调用方")
+            );
+            assert!(notice.turn > maker.items[0].item.turn, "另起一轮");
+            assert!(matches!(&maker.items[0].item.body,
+                Body::Tool { class: ToolClass::Agent, target, detail, .. }
+                    if target == "查调用方" && detail == "explore"));
+            assert_eq!(shown(maker).1, "共 3 处");
+        }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), before + 2);
     }
 
     #[test]
