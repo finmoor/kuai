@@ -10,7 +10,7 @@ use anyhow::{Result, anyhow, bail};
 use fr_core::i18n::tr;
 use fr_plugin::manifest::{By, Feature, Group, Os};
 use fr_plugin::proto::{
-    Draft, DraftState, Nav, Panel, PanelOption, Presence, ScreenKind, Tri, View,
+    AskChoice, Draft, DraftState, Nav, Panel, PanelOption, Presence, ScreenKind, Tri, View,
 };
 use fr_plugin::version::Version;
 
@@ -43,6 +43,48 @@ impl Core {
         let moved = (self.tracker.lines.iter().enumerate())
             .any(|(row, line)| line.at > self.view_rev && relied(row));
         (!moved).then_some(view)
+    }
+}
+
+/// 人自己开的选项面板（在对话里发 `/model`、`/effort`）：插件只当成要到终端操作的对话框，面板却认出来了，
+/// 就把各项出成选项，和菜单一样在对话里选。生效的键同时是挪动的键的不算（那是翻页）。
+pub(super) fn offer(view: &mut View) {
+    let Some(panel) = &view.panel else {
+        return;
+    };
+    let pointed = panel.options.iter().filter(|one| one.pointed).count();
+    let pages = [&panel.prev, &panel.next].contains(&&panel.apply);
+    if view.ask.kind != "dialog" || view.ask.mark.is_empty() || pages || pointed != 1 {
+        return;
+    }
+    let ask = &mut view.ask;
+    ask.kind = "menu".into();
+    // 各项变了是另一个提问，指着哪项不算
+    for option in &panel.options {
+        ask.mark.push('|');
+        ask.mark.push_str(panel_label(option));
+    }
+    let choices = panel.options.iter().map(|option| AskChoice {
+        // 名字各不相同，编号可能重（同一系列的两个版本）
+        id: format!("p:{}", panel_label(option)),
+        kind: "other".into(),
+        label: panel_label(option).to_string(),
+        selected: option.pointed,
+        ..AskChoice::default()
+    });
+    ask.choices.splice(0..0, choices);
+    ask.nav = Some(Nav {
+        prev: panel.prev.clone(),
+        next: panel.next.clone(),
+        confirm: panel.apply.clone(),
+    });
+    view.screen = ScreenKind::Ask;
+}
+
+fn panel_label(option: &PanelOption) -> &str {
+    match option.label.is_empty() {
+        true => &option.id,
+        false => &option.label,
     }
 }
 
@@ -128,7 +170,7 @@ impl Talk {
     }
 
     /// 这个动作清单里写的是插件自己做（它自己往终端里写，或交给程序的服务）。
-    fn by_plugin(&self, id: &str) -> bool {
+    pub(super) fn by_plugin(&self, id: &str) -> bool {
         let version = (self.core().version.as_deref()).and_then(Version::parse);
         (self
             .plugins
@@ -338,17 +380,31 @@ impl Talk {
         };
         // 选的是不换（取消、拒绝）
         let declined = matches!(chosen.kind.as_str(), "cancel" | "deny");
+        // 选的是选项面板里的一项：换的是哪个选项、换成什么
+        let option = (view.panel.as_ref()).and_then(|panel| {
+            let at = panel.options.iter().find(|one| {
+                (choice.strip_prefix("p:")).is_some_and(|label| label == panel_label(one))
+            })?;
+            Some((panel.id.clone(), at.id.clone()))
+        });
         // 这一句是替人换选项时程序再问的：答完由 kuaid 收尾，中间的画面不给人看
         let mine = {
             let mut core = self.core();
             let mine = core.pending.take();
-            core.driving = mine.is_some();
+            core.driving = mine.is_some() || option.is_some();
             mine
         };
         let done = (self.choose(&session, &plugin, &view, choice))
             .and_then(|after| self.settle(&session, &plugin, mine, declined, &after));
-        self.shown();
+        let asked = self.shown();
         done?;
+        if let Some((id, value)) = option {
+            // 程序再问一句的，答了才知道换没换成
+            match asked {
+                true => self.core().pending = Some((id, value)),
+                false => self.picked(&id, &value),
+            }
+        }
         self.nudge();
         Ok(())
     }
@@ -365,16 +421,20 @@ impl Talk {
         let found = (asked.choices.iter())
             .find(|one| one.id == choice)
             .ok_or_else(|| anyhow!(tr("未找到该选项")))?;
-        match (found.key.is_empty(), &asked.nav) {
-            (false, _) => session.keys(std::slice::from_ref(&found.key))?,
-            // 没有自己的键：挪到它再确认
+        let mark = match (found.key.is_empty(), &asked.nav) {
+            (false, _) => {
+                session.keys(std::slice::from_ref(&found.key))?;
+                asked.mark.clone()
+            }
+            // 没有自己的键：挪到它再确认。确认的键照挪到以后那一屏写的（指着不同的项可以不一样）
             (true, Some(nav)) => {
-                self.point(session, plugin, view, choice, nav)?;
+                let there = self.point(session, plugin, view, choice, nav)?;
+                let nav = there.ask.nav.as_ref().unwrap_or(nav);
                 session.keys(std::slice::from_ref(&nav.confirm))?;
+                there.ask.mark
             }
             (true, None) => bail!(tr("该选项需在终端中操作")),
-        }
-        let mark = asked.mark.clone();
+        };
         (self.judge(session, plugin, SHOWN, |view| {
             view.ask.state != Presence::Present || view.ask.mark != mark
         }))
@@ -413,7 +473,7 @@ impl Talk {
         !core.ask_id.is_empty()
     }
 
-    /// 把提问里指着的那一项挪到 `choice`：按一下看一眼，挪到了才回来。
+    /// 把提问里指着的那一项挪到 `choice`：按一下看一眼，挪到了才回来，给那一屏。
     fn point(
         &self,
         session: &Arc<Session>,
@@ -421,9 +481,23 @@ impl Talk {
         view: &View,
         choice: &str,
         nav: &Nav,
-    ) -> Result<()> {
+    ) -> Result<View> {
         let unable = || anyhow!(tr("未能选中该选项，请切换到终端"));
         let mark = view.ask.mark.clone();
+        // 面板的列表长时边挪边滚，看得见的几项会变，还是同一个
+        let panel = view.panel.as_ref().map(|panel| panel.id.clone());
+        let same = |view: &View| {
+            view.ask.state == Presence::Present
+                && (view.ask.mark == mark
+                    || (panel.is_some()
+                        && view.ask.nav.is_some()
+                        && view.panel.as_ref().map(|panel| &panel.id) == panel.as_ref()))
+        };
+        let selected = |view: &View| {
+            (view.ask.choices.iter())
+                .find(|one| one.selected)
+                .map(|one| one.id.clone())
+        };
         let place = |view: &View, pick: &dyn Fn(&fr_plugin::proto::AskChoice) -> bool| {
             (view.ask.choices.iter())
                 .filter(|one| one.key.is_empty())
@@ -434,20 +508,19 @@ impl Talk {
             let want = place(&view, &|one| one.id == choice).ok_or_else(unable)?;
             let at = place(&view, &|one| one.selected).ok_or_else(unable)?;
             if at == want {
-                return Ok(());
+                return Ok(view);
             }
+            let from = selected(&view);
             let key = match want > at {
                 true => &nav.next,
                 false => &nav.prev,
             };
             session.keys(std::slice::from_ref(key))?;
             view = (self.judge(session, plugin, SHOWN, |view| {
-                view.ask.state != Presence::Present
-                    || view.ask.mark != mark
-                    || place(view, &|one| one.selected) != Some(at)
+                !same(view) || selected(view) != from
             }))
             .ok_or_else(unable)?;
-            if view.ask.state != Presence::Present || view.ask.mark != mark {
+            if !same(&view) {
                 bail!(tr("该提问已结束"));
             }
         }
