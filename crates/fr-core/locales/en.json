@@ -4157,6 +4157,8 @@
   "跳板机的主机密钥指纹不符：收到 {seen} · 已记录 {expected}": "Jump host key mismatch: received {seen} · recorded {expected}",
   "此手机尚无密钥": "This phone has no key yet",
   "跳板机无法连接该主机": "The jump host cannot reach this host",
+  "跳板机无法连接该主机：{reason}": "The jump host cannot reach this host: {reason}",
+  "无法连接跳板机 {name}：{err}": "Cannot connect to jump host {name}: {err}",
   "二维码不含主机信息": "The QR code contains no hosts",
   "主机上的 Kuai 未响应": "Kuai on the host is not responding",
   "将结束 {n} 个终端（{m} 个正在运行定时任务）。": "{n} {n|terminal|terminals} will be closed ({m} running scheduled tasks).",

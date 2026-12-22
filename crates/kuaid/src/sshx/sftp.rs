@@ -266,6 +266,7 @@ fn expect(reply: (u8, Vec<u8>), want: u8) -> Result<Vec<u8>> {
 }
 
 /// 连接要的东西。
+#[derive(Clone)]
 pub struct Dial {
     pub store: Store,
     /// 存着的密码、口令（按主机 id）：这台电脑存的，加上客户端带来的

@@ -8,25 +8,27 @@
 
 use crate::sync::LockExt as _;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::exec::{Killer, Tree};
 use fr_core::i18n::tr;
-use fr_core::protocol::ForwardState;
+use fr_core::protocol::{ApiError, ErrorCode, ForwardState};
 use fr_core::store::{Forward, ForwardKind};
 use fr_core::{ssh, tf};
 
 use super::answers;
 use super::sftp::Dial;
+use crate::native::caller;
 
 /// 没开起来时隔这么久看一次日志
 const POLL: Duration = Duration::from_millis(150);
 /// 登录上以后再过这么久没退出，才算开起来了（端口被占的话 ssh 这时已经退出）
-const SETTLE: Duration = Duration::from_millis(700);
+pub const SETTLE: Duration = Duration::from_millis(700);
 /// 断了以后隔多久重连：从头一个起，一次比一次长，到后一个为止
 const RETRY: (Duration, Duration) = (Duration::from_secs(2), Duration::from_secs(30));
 /// ssh 报的错里有这些的，再连也一样：不重试
@@ -40,7 +42,7 @@ const FATAL: [&str; 6] = [
 ];
 
 /// 起转发用的 ssh：登录同 [`super::command`]，监听 `port`。返回要登录几台。
-fn command(
+pub fn command(
     dial: &Dial,
     forward: &Forward,
     port: u16,
@@ -91,13 +93,13 @@ enum End {
     Dropped(String),
 }
 
-/// 起一次 ssh，等到它结束。`spawned`：起来了，拿去登记（停的时候结束它）；`stopped`：是不是被叫停了；
+/// 起一次 ssh，等到它结束。`spawned`：起来了，拿去登记（停的时候结束它），连同它的日志在哪；`stopped`：是不是被叫停了；
 /// `up`：转发开起来了。
 fn attempt(
     dial: &Dial,
     forward: &Forward,
     (port, quiet): (u16, bool),
-    spawned: &dyn Fn(Killer),
+    spawned: &dyn Fn(Killer, &Path),
     stopped: &dyn Fn() -> bool,
     up: &mut dyn FnMut(),
 ) -> End {
@@ -134,7 +136,7 @@ fn attempt(
             return failed(err);
         }
     };
-    spawned(tree.killer());
+    spawned(tree.killer(), &log);
     // 起的时候正好被叫停
     if stopped() {
         tree.killer().kill();
@@ -196,6 +198,8 @@ struct SlotState {
     on: bool,
     reason: Option<String>,
     killer: Option<Killer>,
+    /// 在跑的 ssh 的日志
+    log: PathBuf,
     /// 不再试了（等人重新点开）
     gave_up: bool,
 }
@@ -236,7 +240,10 @@ fn keep(dial: &Dial, forward: &Forward, mut quiet: bool, slot: &Slot) {
             dial,
             forward,
             (forward.port, quiet),
-            &|killer| slot.state.locked().killer = Some(killer),
+            &|killer, log| {
+                let mut state = slot.state.locked();
+                (state.killer, state.log) = (Some(killer), log.to_path_buf());
+            },
             &|| slot.stopped(),
             &mut || {
                 was_up = true;
@@ -346,7 +353,73 @@ impl Forwards {
         for (_, (_, slot)) in self.live.locked().drain() {
             slot.halt();
         }
+        for slot in TUNNELS.locked().drain(..) {
+            if let Some(slot) = slot.upgrade() {
+                slot.halt();
+            }
+        }
     }
+}
+
+/// 开着的 [`Tunnel`]
+static TUNNELS: Mutex<Vec<Weak<Slot>>> = Mutex::new(Vec::new());
+
+/// 一条连接自己用的转发（见 [`super::tunnel`]）：断了在原来的端口上重连，丢掉就停。
+pub struct Tunnel(Arc<Slot>);
+
+impl Tunnel {
+    /// 跳板机连不到要去的地方：最后一次的原因。
+    pub fn refused(&self) -> Option<String> {
+        let log = std::fs::read(&self.0.state.locked().log).ok()?;
+        ssh::refused(&String::from_utf8_lossy(&log)).map(str::to_string)
+    }
+}
+
+impl Drop for Tunnel {
+    fn drop(&mut self) {
+        self.0.halt();
+    }
+}
+
+/// 开 [`Tunnel`]，等到能用。头一次要密码的问 `dial.conn`。
+pub fn tunnel(dial: Dial, forward: Forward) -> Result<Tunnel> {
+    let slot = Arc::new(Slot::default());
+    {
+        let mut tunnels = TUNNELS.locked();
+        tunnels.retain(|slot| slot.strong_count() > 0);
+        tunnels.push(Arc::downgrade(&slot));
+    }
+    let tunnel = Tunnel(slot.clone());
+    let lang = fr_core::i18n::lang();
+    std::thread::spawn(move || {
+        let _lang = fr_core::i18n::scoped(Some(lang));
+        keep(&dial, &forward, false, &slot);
+    });
+    loop {
+        let (on, failed) = {
+            let state = tunnel.0.state.locked();
+            let failed = state.gave_up.then(|| state.reason.clone());
+            (state.on, failed)
+        };
+        if on {
+            return Ok(tunnel);
+        }
+        if let Some(reason) = failed {
+            bail!(reason.unwrap_or_default());
+        }
+        if caller::current().is_some_and(|caller| caller.stopped()) {
+            return Err(ApiError::new(ErrorCode::Cancelled, tr("已取消")).into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// 本机一个空着的端口。
+pub fn free_port() -> Result<u16> {
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|listener| listener.local_addr())
+        .context(tr("无法分配端口"))?;
+    Ok(port.port())
 }
 
 /// 监听在客户端的转发在这台的那一段：起在一个空闲端口上，开起来了用 `up` 报端口，然后等到 ssh 结束。
@@ -360,15 +433,12 @@ pub fn open(
     if forward.kind == ForwardKind::Remote {
         bail!(tr("无法通过客户端设置远程转发"));
     }
-    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
-        .and_then(|listener| listener.local_addr())
-        .context(tr("无法分配端口"))?
-        .port();
+    let port = free_port()?;
     let end = attempt(
         dial,
         forward,
         (port, false),
-        spawned,
+        &|killer, _| spawned(killer),
         &|| false,
         &mut || up(port),
     );
@@ -381,7 +451,6 @@ pub fn open(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
 
     use fr_core::store::{Host, Op, Store};
 

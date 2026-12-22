@@ -13,6 +13,7 @@ name = "Telnet"
 icon = "icon.svg"
 views = ["terminal"]
 address = "{host}:{port}"
+tunnel = ["host", "port"]
 
 [[connect.field]]
 id = "host"

@@ -19,6 +19,7 @@ pub mod record;
 pub mod route;
 pub mod secrets;
 pub mod sftp;
+pub mod tunnel;
 pub mod vault;
 
 use crate::sync::LockExt as _;
@@ -253,20 +254,23 @@ fn build(
 /// 连 SSH 页的主机 `host` 现在连到哪、怎么登录（沿路各台的地址、登录方式、私钥、转发代理）：连接
 /// 留着复用时拿它对一遍，主机改过就不再复用。
 pub fn route_sig(store: &Store, host: &str) -> String {
+    // 插件连的：填的那些，和经的跳板机
+    if let Some(target) = store.resolved(host).filter(|host| host.connect.is_some()) {
+        let jump = (target.jump.as_ref()).map(|jump| route_sig(store, jump));
+        return serde_json::json!([target.connect, target.jump, jump]).to_string();
+    }
     let Ok((target, route)) = store.host_route(host) else {
         return String::new();
     };
     (route.iter().chain([&target]))
         .map(|node| {
             format!(
-                "{}\n{}\n{}\n{}\n{}\n{}",
+                "{}\n{}\n{}\n{}\n{}",
                 node.id,
                 node.destination,
                 node.password_auth,
                 node.key.as_deref().unwrap_or_default(),
-                node.forward_agent,
-                (node.connect.as_ref())
-                    .map_or_else(String::new, |one| serde_json::json!(one).to_string())
+                node.forward_agent
             )
         })
         .collect::<Vec<_>>()
@@ -381,6 +385,9 @@ pub fn run(log: &str, program: &[&str]) -> Result<()> {
     let report = file.try_clone();
     let mut cmd = Command::new(exe);
     cmd.args(args).stderr(Stdio::from(file));
+    if let Ok(spec) = std::env::var(tunnel::SPEC) {
+        std::process::exit(tunnel::run(&spec, Path::new(log), cmd)?);
+    }
     let failed = |err: std::io::Error| {
         let is_ssh = (Path::new(exe).file_stem()).is_some_and(|name| name == "ssh");
         let reason = match err.kind() {
@@ -571,15 +578,19 @@ impl Link {
     pub fn refresh(&self) -> bool {
         let mut state = self.state.locked();
         let dirty = std::mem::take(&mut state.dirty);
-        if state.connected || state.ended || self.plugged {
+        // 插件连的：日志里只看得出跳板机，连上没有看它写没写出字来
+        let logins = self.hops - u32::from(self.plugged);
+        if state.connected || state.ended || state.stage >= logins {
             return dirty;
         }
-        let stage = (ssh::authenticated(&self.read_log()) as u32).min(self.hops);
+        let stage = (ssh::authenticated(&self.read_log()) as u32).min(logins);
         let changed = dirty || stage != state.stage;
         state.stage = stage;
-        state.connected = stage == self.hops;
-        if state.connected {
-            state.since = Some(now_secs());
+        if stage == logins {
+            if !self.plugged {
+                state.connected = true;
+                state.since = Some(now_secs());
+            }
             // 客户端输入的密码、口令是对的：它连着的期间留着
             answers::confirm(&self.tags);
         }
@@ -604,13 +615,14 @@ impl Link {
             true => code != Some(0),
             false => matches!(code, Some(255) | None),
         };
-        state.reason = match (!state.connected || lost, self.plugged) {
+        let logged_in = state.connected || (self.plugged && state.stage + 1 >= self.hops);
+        state.reason = match (!state.connected || lost, self.plugged && logged_in) {
             (false, _) => None,
             (true, false) => ssh::failure(&self.read_log()),
             (true, true) => plugged::reason(&self.read_log()),
         };
         let _ = std::fs::remove_file(&self.log);
-        if !state.connected {
+        if !logged_in {
             answers::reject(&self.tags);
         }
         for tag in &self.tags {
@@ -732,6 +744,29 @@ mod tests {
         jumped.hosts[1].jump = Some("c".into());
         assert!(changed_logins(&before, &jumped).is_empty());
         assert_ne!(route_sig(&before, "b"), route_sig(&jumped, "b"));
+    }
+
+    #[test]
+    fn 插件连的_改了填的_跳板机的地址_留着的连接也作废() {
+        let mut store = Store {
+            hosts: vec![host("a", ""), host("b", "203.0.113.2")],
+            ..Store::default()
+        };
+        let connect = fr_core::store::Connect {
+            values: [("host".to_string(), "10.0.0.5".into())].into(),
+            ..Default::default()
+        };
+        store.hosts[0].connect = Some(connect);
+        store.hosts[0].jump = Some("b".into());
+        let before = route_sig(&store, "a");
+        store.hosts[0].note = Some("备注".into());
+        assert_eq!(route_sig(&store, "a"), before);
+        let mut moved = store.clone();
+        moved.hosts[1].destination = "203.0.113.3".into();
+        assert_ne!(route_sig(&moved, "a"), before);
+        let connect = store.hosts[0].connect.as_mut().unwrap();
+        connect.values.insert("host".into(), "10.0.0.6".into());
+        assert_ne!(route_sig(&store, "a"), before);
     }
 
     #[test]
@@ -1069,6 +1104,50 @@ mod tests {
         let kept = dropped.kept();
         assert!(kept.connected && kept.ended && kept.reason.is_some());
         assert_eq!(Link::adopt(kept.clone(), 80, None).kept(), kept);
+        let _ = std::fs::remove_dir_all(&run);
+    }
+
+    #[test]
+    fn 插件连的_经跳板机_哪一段断的说哪一段的原因() {
+        let run = run_in("tunnel");
+        let link = |text: &str| {
+            let log = log_path(&run).unwrap();
+            std::fs::write(&log, text).unwrap();
+            let kept = Kept {
+                host: "switch".into(),
+                hops: 2,
+                log,
+                stage: 0,
+                connected: false,
+                ended: false,
+                reason: None,
+                since: None,
+                record: None,
+                plugged: true,
+            };
+            Link::adopt(kept, 80, None)
+        };
+        let denied = link("ops@203.0.113.10: Permission denied (publickey).\n");
+        assert_eq!(
+            denied.finish(Some(255)).as_deref(),
+            Some("ops@203.0.113.10: Permission denied (publickey).")
+        );
+        // 登录上跳板机不算连上
+        let failed = link(&format!("{OK}无法连接 10.0.0.5:23：连接超时\n"));
+        assert!(failed.refresh() && !failed.connected());
+        assert_eq!(failed.kept().stage, 1);
+        assert_eq!(
+            failed.finish(Some(1)).as_deref(),
+            Some("无法连接 10.0.0.5:23：连接超时")
+        );
+        let refused = "channel 2: open failed: connect failed: Connection refused\n";
+        let refused = link(&format!(
+            "{OK}{refused}无法连接 10.0.0.5:23：连接被对方关闭\n"
+        ));
+        assert_eq!(
+            refused.finish(Some(1)).as_deref(),
+            Some("跳板机无法连接该主机：Connection refused")
+        );
         let _ = std::fs::remove_dir_all(&run);
     }
 

@@ -17,13 +17,14 @@ const KEEP = 20_000;
 /** 开着的，按 key */
 const open = new Map();
 
-function target(values) {
+/** `address` 是说给人看的、记服务器公钥用的：经跳板机时 `values` 里的是本机的。 */
+function target(values, address) {
   const host = values.host.trim().replace(/^\[|\]$/g, "");
   const { port } = values;
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw fail("端口须为 1～65535 的整数", { code: codes.BAD_PARAMS, en: "The port must be a whole number from 1 to 65535" });
   }
-  const name = `${net.isIPv6(host) ? `[${host}]` : host}:${port}`;
+  const name = address || `${net.isIPv6(host) ? `[${host}]` : host}:${port}`;
   return { ...values, host, port, name, user: (values.user ?? "").trim() };
 }
 
@@ -142,14 +143,14 @@ async function show(key, to, lang, line) {
 
 serve(
   {
-    async "connect.test"({ values, by }, { signal }) {
-      const to = target(values);
+    async "connect.test"({ values, address, by }, { signal }) {
+      const to = target(values, address);
       const { version, name, checked } = await plain(to, signal, () => test(to, signal));
       const unsure = !checked && (by.lang === "en" ? "sign-in not verified" : "未验证登录");
       return { message: [name, `RFB ${version}`, unsure].filter(Boolean).join(" · ") };
     },
-    async "connect.open"({ key, values, again, by }, { signal }) {
-      const to = target(values);
+    async "connect.open"({ key, values, address, again, by }, { signal }) {
+      const to = target(values, address);
       // 插件重起过的不先试：连不连得上网页自己会说、会重连
       const line = again ? undefined : await plain(to, signal, () => dial(to, signal));
       const page = await show(key, to, by.lang, line);

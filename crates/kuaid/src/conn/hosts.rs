@@ -367,9 +367,8 @@ pub(super) fn open_ssh(
     {
         let created =
             (shared.terms).open_ssh(&params.key, size, conn.caller(id), &conn.out, || {
-                let helper = own_exe()?;
-                let at = (helper.as_path(), shared.ssh_run_dir());
-                let plan = crate::sshx::plugged::terminal(shared, &store, host, (at.0, &at.1))?;
+                let dial = shared.ssh_dial(Some(conn), params.secrets.clone())?;
+                let plan = crate::sshx::plugged::terminal(&dial, host)?;
                 match caller::current().is_some_and(|caller| caller.stopped()) {
                     true => Err(ApiError::new(ErrorCode::Cancelled, tr("已取消")).into()),
                     false => Ok(plan),

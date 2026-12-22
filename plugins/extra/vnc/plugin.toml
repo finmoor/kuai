@@ -15,6 +15,7 @@ views = ["web"]
 names = {web = "画面"}
 names_en = {web = "Screen"}
 address = "{host}:{port}"
+tunnel = ["host", "port"]
 
 [[connect.field]]
 id = "host"

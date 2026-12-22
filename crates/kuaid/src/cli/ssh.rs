@@ -544,6 +544,9 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
                     let ask = json!(ConnectAsk {
                         connect: connect.clone(),
                         host: host.id.clone(),
+                        jump: host.jump.clone(),
+                        group: host.group.clone(),
+                        ..Default::default()
                     });
                     let done: Connected = client.call_as(pm::CONNECT_TEST, ask)?;
                     done.message

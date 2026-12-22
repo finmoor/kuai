@@ -1408,7 +1408,11 @@ impl Store {
     /// SSH 页的主机 `id` 连接时实际用的设置：没填的用户名、密钥、跳板机、连接路径用它分组的默认值，
     /// 分组没填的逐级沿用上级（跳板机就是它自己时不用）。密钥都没选的照 ssh 自己的。
     pub fn resolved(&self, id: &str) -> Option<Host> {
-        let mut host = self.host(id)?.clone();
+        self.host(id).cloned().map(|host| self.resolve(host))
+    }
+
+    /// 同 [`Self::resolved`]，`host` 不一定存着。
+    pub fn resolve(&self, mut host: Host) -> Host {
         // 插件连的只有跳板机这一样，用不用看它支不支持
         if host.connect.is_some() {
             host.route = None;
@@ -1418,11 +1422,11 @@ impl Store {
                 host.jump = jump.map(|(jump, _)| jump.to_string());
             }
             host.jump = host.jump.filter(|jump| *jump != host.id);
-            return Some(host);
+            return host;
         }
         let Some(group) = host.group.clone() else {
             host.route = host.route.filter(|route| route != AUTO);
-            return Some(host);
+            return host;
         };
         let tree = self.group_tree();
         let value = |field| {
@@ -1442,7 +1446,7 @@ impl Store {
             host.route = value(GroupField::Route);
         }
         host.route = host.route.filter(|route| route != AUTO);
-        Some(host)
+        host
     }
 
     /// 从机器 `origin` 连主机 `host`：各条路径试过的结果（[`DIRECT`] 或机器标识）。

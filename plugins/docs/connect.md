@@ -19,6 +19,7 @@ views = ["terminal"]       # 能怎么看：terminal 终端、files 文件、web
 names = {terminal = "控制台"}        # 视图的名字，不写是「终端」「文件」「网页」
 names_en = {terminal = "Console"}
 address = "{host}:{port}"  # 列表里写的地址：{字段的编号}
+tunnel = ["host", "port"]  # 能经跳板机连：主机、端口是哪两个字段。不写是不能
 
 [[connect.field]]          # 每台主机要填的，写法见 settings.md
 id = "host"
@@ -41,6 +42,7 @@ kind = "secret"
 ```
 
 - `address` 没填的那一格连同它前面的标点一起去掉：上面没填端口时是 `10.0.0.5`。不写 `address` 的把填了的连着写。有默认值的照填的写，不代默认值。不能写密码。
+- 写了 `tunnel` 的能选跳板机，见[经跳板机](#经跳板机)。两个字段都要有值，端口给个默认值。
 - 填的跟着主机名单走，各端都看得到，也同步到别的主机。密码类的（`kind = "secret"`）另存，和 SSH 密码一起同步；改了地址就不再用，要重新填。
 - 密码类的不要写 `required`：用户不想存的，连接时用 [`host.ask`](protocol.md#hostask) 问他。
 - 没装这个插件的主机上照样列着、能改分组和备注，连接时提示「需要插件「telnet」」。所以 `id` 和字段的编号定了就不要改。
@@ -55,12 +57,14 @@ kind = "secret"
 {"jsonrpc": "2.0", "id": 2, "method": "connect.test", "params": {
   "connect": "telnet",
   "values": {"host": "10.0.0.5", "port": 23, "password": "…"},
+  "address": "10.0.0.5:23",
   "by": {"lang": "zh-CN", "client": "desktop", "ask": "f0c1a9…"}
 }}
 {"jsonrpc": "2.0", "id": 2, "result": {"message": "SW-3F-01"}}
 ```
 
 - `connect` 是清单里的编号；`values` 是这台主机填的，密码也在，没填的给默认值。
+- `address` 是列表里写的地址。说给用户看的、按服务器记东西的（公钥、登录信息）用它，不用 `values` 里的：经跳板机时那里是本机。
 - `message` 写连到的是什么（版本、欢迎词的第一行），可以没有。连不上就报错。
 - 只看一眼：不要改对方的东西，连上就断开。
 
@@ -73,6 +77,7 @@ kind = "secret"
   "key": "c-7f3a",
   "connect": "telnet",
   "values": {"host": "10.0.0.5", "port": 23, "password": "…"},
+  "address": "10.0.0.5:23",
   "view": "terminal",
   "by": {"lang": "zh-CN", "client": "desktop", "ask": "f0c1a9…"}
 }}
@@ -114,6 +119,7 @@ kind = "secret"
   "key": "c-7f3c",
   "connect": "ftp",
   "values": {"host": "ftp.example.com", "user": "ops", "password": "…", "tls": "auto"},
+  "address": "ftp.example.com",
   "view": "files",
   "by": {"lang": "zh-CN", "client": "desktop", "ask": "f0c1a9…"}
 }}
@@ -162,6 +168,7 @@ serve({
   "key": "c-7f3d",
   "connect": "vnc",
   "values": {"host": "10.0.0.8", "port": 5900, "password": "…"},
+  "address": "10.0.0.8:5900",
   "view": "web",
   "by": {"lang": "zh-CN", "client": "desktop", "ask": "f0c1a9…"}
 }}
@@ -195,6 +202,7 @@ serve({
   "key": "c-7f3d",
   "connect": "vnc",
   "values": {"host": "10.0.0.8", "port": 5900, "password": "…"},
+  "address": "10.0.0.8:5900",
   "view": "web",
   "again": true,
   "by": {"lang": "zh-CN", "client": "desktop"}
@@ -220,6 +228,31 @@ serve({
 }, { on: { "connect.close": ({ key }) => pages.get(key)?.close() } });
 ```
 
+## 经跳板机
+
+清单写了 `tunnel` 的，主机上能选一台 SSH 主机当跳板机，分组默认的跳板机也用。插件不用管 SSH：Kuai 用 `ssh -L` 在本机开一个端口转到主机，`tunnel` 那两个字段换成 `127.0.0.1` 和这个端口，照样连就行。
+
+```json
+{"jsonrpc": "2.0", "id": 7, "method": "connect.open", "params": {
+  "key": "c-7f3e",
+  "connect": "telnet",
+  "values": {"host": "127.0.0.1", "port": 47213, "password": "…"},
+  "address": "10.0.0.5:23",
+  "view": "terminal",
+  "by": {"lang": "zh-CN", "client": "desktop", "ask": "f0c1a9…"}
+}}
+{"jsonrpc": "2.0", "id": 7, "result": {"terminal": {
+  "argv": ["node", "/home/me/.kuai/plugins/telnet/client.js"],
+  "env": {"TELNET_CONFIG": "{\"host\":\"127.0.0.1\",\"port\":47213}"},
+  "cwd": ""
+}}}
+```
+
+- 终端的：回命令时转发还没开，登录上跳板机才运行它。`connect.open` 里不要去连，连的事都放在那个程序里。
+- 文件、网页、`connect.test` 的：发过来时已经开好。断了在原来的端口上重连，插件照常自己重试。
+- 主机连不上时，本机的端口是先连上、马上断开，不是「连接被拒绝」。等对方说了话再算连上；真正的原因由 Kuai 从 SSH 那边取来写给用户。
+- 只转一个 TCP 端口。要用好几个端口的（FTP）、UDP 的不要写。
+
 ## 时限和出错
 
 `connect.test`、`connect.open` 各 60 秒，不包括等用户回答。用户取消了会收到 `cancel`。
@@ -227,13 +260,13 @@ serve({
 终端的 `connect.open` 只管把命令算出来，慢的（真的去连）放在那个程序里做。明显不行的在这里就报错，原样给用户看：
 
 ```json
-{"jsonrpc": "2.0", "id": 4, "method": "connect.open", "params": {"key": "c-7f3b", "connect": "docker", "values": {"container": "web"}, "view": "terminal", "by": {"lang": "zh-CN"}}}
+{"jsonrpc": "2.0", "id": 4, "method": "connect.open", "params": {"key": "c-7f3b", "connect": "docker", "values": {"container": "web"}, "address": "web", "view": "terminal", "by": {"lang": "zh-CN"}}}
 {"jsonrpc": "2.0", "id": 4, "error": {"code": -32000, "message": "容器 web 未运行", "data": {"en": "Container web is not running"}}}
 ```
 
 ## 限制
 
-- SSH 才有的不能用：密钥、转发 agent、安装公钥、端口转发、主机信息、跳板机。
+- SSH 才有的不能用：密钥、转发 agent、安装公钥、端口转发、主机信息。没写 `tunnel` 的不能经跳板机。
 - 没有 `files` 视图的不能传文件，没有 `terminal` 视图的不能打开终端，提示「「Telnet」没有此视图：文件」。
 - 网页视图不像终端那样留着：看的那一端关了、断了就关，再开是新的一条。
 - 导出成 OpenSSH、CSV 时跳过，导出成 Kuai 文件时带上，选了包含密码的连密码一起。
@@ -246,6 +279,7 @@ kuai plugin connects                                              # 有哪些、
 kuai ssh host add 交换机 --connect telnet/telnet --with host=10.0.0.5 --with port=2323
 kuai ssh secret set 交换机                                         # 存密码；有几项密码时加 --field 说是哪一项
 kuai ssh host test 交换机
+kuai ssh host set 交换机 --jump 跳板机                              # 经一台 SSH 主机连
 kuai ssh connect 交换机 --attach                                   # 在现在这个终端里连，Ctrl+] 离开
 kuai ssh file list 资料                                            # 文件视图；还有 get、put、mkdir、rename、chmod、delete
 kuai ssh connect 前台 --view web                                   # 网页视图：写出地址，在浏览器里开，Ctrl+C 关闭

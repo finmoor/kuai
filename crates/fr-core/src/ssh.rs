@@ -26,6 +26,11 @@ pub const STAGE_OPTIONS: &[&str] = &["-o", "LogLevel=VERBOSE"];
 
 /// 系统的 ssh：Windows 上是 `System32\OpenSSH\ssh.exe`（不用 PATH 里别的，比如 Git 带的那个）。
 pub fn program() -> PathBuf {
+    // 集成测试里用替身
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::var_os("FR_TEST_SSH") {
+        return path.into();
+    }
     #[cfg(windows)]
     if let Some(root) = std::env::var_os("SystemRoot") {
         let builtin = PathBuf::from(root).join(r"System32\OpenSSH\ssh.exe");
@@ -275,9 +280,8 @@ pub fn authenticated(log: &str) -> usize {
         .count()
 }
 
-/// ssh 的标准错误里报的那句错；没有是 None。传输统计、登录成功、版本、调试的那些行不算。经跳板机时
-/// 只看最先断的那一台断开之前的（[`crate::hop::FAILED`]）：后面几层是跟着断的。
-pub fn failure(log: &str) -> Option<String> {
+/// 日志里 ssh 自己例行写的（传输统计、登录成功、版本、调试）以外的那些行。
+pub fn said(log: &str) -> impl DoubleEndedIterator<Item = &str> {
     const NOISE: [&str; 6] = [
         "Authenticated to ",
         "Transferred: ",
@@ -286,12 +290,22 @@ pub fn failure(log: &str) -> Option<String> {
         "debug",
         "Warning: Permanently added ",
     ];
+    (log.lines().map(str::trim))
+        .filter(|line| !line.is_empty() && !NOISE.iter().any(|noise| line.starts_with(noise)))
+}
+
+/// 登录上了，但从那台连不过去（转发的目标不通）：最后一次的原因。
+pub fn refused(log: &str) -> Option<&str> {
+    let (_, reason) = log.trim_end().rsplit_once(": open failed: ")?;
+    let line = reason.lines().next()?.trim();
+    Some(line.strip_prefix("connect failed: ").unwrap_or(line))
+}
+
+/// ssh 的标准错误里报的那句错；没有是 None。传输统计、登录成功、版本、调试的那些行不算。经跳板机时
+/// 只看最先断的那一台断开之前的（[`crate::hop::FAILED`]）：后面几层是跟着断的。
+pub fn failure(log: &str) -> Option<String> {
     let first = log.find(crate::hop::FAILED).unwrap_or(log.len());
-    let mut lines = log[..first]
-        .lines()
-        .rev()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !NOISE.iter().any(|noise| line.starts_with(noise)));
+    let mut lines = said(&log[..first]).rev();
     let last = lines.next()?;
     // 跳板机转接不过去：前一句才是原因（channel 0: open failed: …）
     let reason = match last == "stdio forwarding failed" {
@@ -586,6 +600,8 @@ mod tests {
             failure(closed).as_deref(),
             Some("channel 0: open failed: connect failed: Connection refused")
         );
+        assert_eq!(super::refused(closed), Some("Connection refused"));
+        assert_eq!(super::refused(jumped), None);
         assert_eq!(
             failure("stdio forwarding failed\n").as_deref(),
             Some("stdio forwarding failed")

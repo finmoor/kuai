@@ -6,18 +6,19 @@ const path = require("node:path");
 
 const { codes, fail, serve } = require("./kuai.js");
 const { Telnet } = require("./telnet.js");
-const { decoder, why } = require("./text.js");
+const { CLOSED, decoder, why } = require("./text.js");
 
-/** 要连的：地址去掉空白，端口查一下。 */
-function target({ host, port }) {
+/** 要连的：地址去掉空白，端口查一下。`name` 是说给人看的：经跳板机时 `host` 是本机。 */
+function target({ host, port }, address) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw fail("端口须为 1～65535 的整数", { code: codes.BAD_PARAMS, en: "The port must be a whole number from 1 to 65535" });
   }
-  return { host: host.trim().replace(/^\[|\]$/g, ""), port };
+  const bare = host.trim().replace(/^\[|\]$/g, "");
+  return { host: bare, port, name: address || `${bare.includes(":") ? `[${bare}]` : bare}:${port}` };
 }
 
-function open({ values, by }) {
-  const config = { ...values, ...target(values), lang: by.lang };
+function open({ values, address, by }) {
+  const config = { ...values, ...target(values, address), lang: by.lang };
   return {
     terminal: {
       argv: [process.execPath, path.join(__dirname, "client.js")],
@@ -27,13 +28,14 @@ function open({ values, by }) {
 }
 
 /** 连上，等它先说一句（登录提示、设备的名字）。 */
-function test({ values }, { signal }) {
-  const { host, port } = target(values);
+function test({ values, address }, { signal }) {
+  const { host, port, name } = target(values, address);
   return new Promise((resolve, reject) => {
     const telnet = new Telnet({ term: values.term });
     const decode = decoder(values.encoding);
     let text = "";
     const socket = net.connect({ host, port, signal });
+    const refuse = ([zh, en]) => fail(`无法连接 ${name}：${zh}`, { en: `Could not connect to ${name}: ${en}` });
     const finish = () => {
       socket.destroy();
       const first = text.split(/[\r\n]+/).map((one) => one.trim()).find(Boolean);
@@ -54,10 +56,10 @@ function test({ values }, { signal }) {
     });
     socket.on("error", (err) => {
       clearTimeout(late);
-      const [zh, en] = why(err);
-      const name = `${host}:${port}`;
-      reject(signal.aborted ? err : fail(`无法连接 ${name}：${zh}`, { en: `Could not connect to ${name}: ${en}` }));
+      reject(signal.aborted ? err : refuse(why(err)));
     });
+    // 一句没说就断了
+    socket.on("close", () => text || reject(refuse(CLOSED)));
   });
 }
 

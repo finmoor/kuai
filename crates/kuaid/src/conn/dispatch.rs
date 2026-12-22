@@ -446,7 +446,7 @@ pub(super) fn handle(
             let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
             called.spawn(move || {
                 let done = (serde_json::from_value(params).map_err(bad))
-                    .and_then(|ask| crate::sshx::plugged::test(&shared, ask))
+                    .and_then(|ask| crate::sshx::plugged::test(&shared, &conn, ask))
                     .map(|message| json!(fr_core::plugins::Connected { message }));
                 conn.reply(id, done);
             });
@@ -1224,8 +1224,7 @@ fn connect_web(
         );
         return Err(ApiError::new(ErrorCode::Unsupported, no).into());
     }
-    let secrets = dial.secrets.get(&host.id).map(String::as_str);
-    let ready = crate::sshx::plugged::dial_with(&shared.native, host, secrets)?;
+    let ready = crate::sshx::plugged::ready(&dial, host)?;
     let (_open, changes) = shared.native.open_web(&ready)?;
     let stopped = || caller::current().is_some_and(|caller| caller.stopped());
     while !stopped() {

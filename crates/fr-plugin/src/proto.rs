@@ -812,6 +812,9 @@ pub struct ConnectTest {
     /// 主机上填的（清单的 `[[connect.field]]`），连同密码
     #[serde(default)]
     pub values: fr_core::form::Values,
+    /// 列表里写的地址：说给人看的、记东西的都用它。经跳板机时 `values` 里的是转发用的本机地址
+    #[serde(default)]
+    pub address: String,
     #[serde(default)]
     pub by: By,
 }
@@ -831,6 +834,9 @@ pub struct ConnectOpen {
     pub connect: String,
     #[serde(default)]
     pub values: fr_core::form::Values,
+    /// 同 [`ConnectTest::address`]
+    #[serde(default)]
+    pub address: String,
     /// 要哪一种视图：`terminal`、`files`、`web`
     pub view: fr_core::connect::View,
     /// 插件重起过，把开着的照原来的 `key` 再打开一次（只有 `web` 的会）

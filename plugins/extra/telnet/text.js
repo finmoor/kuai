@@ -109,9 +109,12 @@ const REASONS = {
   ETIMEDOUT: ["连接超时", "Connection timed out"],
 };
 
+/** 连上了马上被关掉的。 */
+const CLOSED = ["连接被对方关闭", "Connection closed by the other side"];
+
 /** 网络的错怎么说：`[中文, 英文]`。 */
 function why(err) {
   return REASONS[err.code] ?? [err.message, err.message];
 }
 
-module.exports = { Line, Login, decoder, encoder, why };
+module.exports = { CLOSED, Line, Login, decoder, encoder, why };
