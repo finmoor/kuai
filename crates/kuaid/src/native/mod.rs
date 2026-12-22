@@ -16,6 +16,7 @@ pub mod fake;
 mod host;
 mod images;
 mod installed;
+pub mod library;
 mod mask;
 mod mention;
 pub mod notices;
@@ -54,7 +55,7 @@ use plugins::{BEAT, Plugins};
 pub use plugins::{hosted_item, hosted_programs, provides, serve, set_machine};
 use running::Running;
 pub use running::{HANDSHAKE, find_in, plugin_command, search_path, stray};
-pub use source::split_login;
+pub use source::{is_git, split_login};
 pub use talk::Picks;
 use talk::Talk;
 pub use talk::plain_screen;
@@ -411,12 +412,25 @@ impl Native {
         let done: std::result::Result<(), String> = match method {
             "plugin.list" => Ok(()),
             "plugin.outdated" => {
-                plugins.check_updates();
+                plugins.check_updates(true);
                 Ok(())
+            }
+            fr_core::library::method::LIST => {
+                let ask = serde_json::from_value(params).map_err(bad)?;
+                return Ok(serde_json::to_value(plugins.library.list(&ask))?);
+            }
+            fr_core::library::method::SHOW => {
+                let ask: fr_core::library::ShowAsk = serde_json::from_value(params).map_err(bad)?;
+                let intro = plugins.intro(&ask.name);
+                let failed = |err| ApiError::new(ErrorCode::Failed, err);
+                return Ok(serde_json::to_value(intro.map_err(failed)?)?);
             }
             "plugin.add" => {
                 let ask: Source = serde_json::from_value(params).map_err(bad)?;
-                plugins.add(&ask.source, ask.dev).map(drop)
+                match ask.store.is_empty() {
+                    true => plugins.add(&ask.source, ask.dev).map(drop),
+                    false => plugins.add_shelved(&ask.store),
+                }
             }
             "plugin.update" => {
                 let ask: Source = serde_json::from_value(params).map_err(bad)?;
@@ -1451,7 +1465,7 @@ fn scan_loop(inner: Weak<Inner>, terms: Registry) {
             let _ = std::thread::Builder::new()
                 .name("plugin-updates".into())
                 .spawn(move || {
-                    checking.plugins.check_updates();
+                    checking.plugins.check_updates(false);
                 });
         }
         scan(&inner, &terms);

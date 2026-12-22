@@ -1,0 +1,473 @@
+{
+  "plugins": [
+    {
+      "name": "archive",
+      "version": "1.0.0",
+      "about": "将压缩包作为目录浏览",
+      "about_en": "Browse archives as folders",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "files",
+          "name": "压缩包",
+          "name_en": "Archives"
+        }
+      ],
+      "needs": "Node.js 18 以上",
+      "path": "plugins/extra/archive",
+      "digest": "f951bf28839fc5e8f1c1e20547d0a1807b641dbe41460ad1ce53ce53535941e9",
+      "updated": "2026-12-22"
+    },
+    {
+      "name": "codebuddy-agent",
+      "version": "1.0.0",
+      "about": "在对话中使用 CodeBuddy Code",
+      "about_en": "Use CodeBuddy Code in chats",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "agent",
+          "name": "CodeBuddy"
+        }
+      ],
+      "needs": "Node.js 20 以上",
+      "path": "plugins/extra/codebuddy",
+      "digest": "b2ff86b5ef4ae37744f10337478577e6d2569674149ffff50056d99631c00432",
+      "updated": "2026-12-22"
+    },
+    {
+      "name": "disk-watch",
+      "version": "1.0.0",
+      "about": "磁盘将满时通知",
+      "about_en": "Notifies you when a disk is almost full",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "notice",
+          "name": "磁盘将满",
+          "name_en": "Disk almost full"
+        },
+        {
+          "kind": "notice",
+          "name": "无法检查磁盘",
+          "name_en": "Disk cannot be checked"
+        }
+      ],
+      "needs": "Node.js 18.15 以上",
+      "events": [
+        "task_failed"
+      ],
+      "resident": true,
+      "path": "plugins/extra/disk-watch",
+      "digest": "4cec854524a10be6b434ab68b5183fc72fca2805b12b3c1f0cf7cd87d2c3abbb",
+      "updated": "2026-12-22"
+    },
+    {
+      "name": "docker-reach",
+      "version": "1.0.0",
+      "about": "将 Docker 容器作为主机管理",
+      "about_en": "Manage Docker containers as hosts",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "hosts",
+          "name": "Docker 容器",
+          "name_en": "Docker containers"
+        },
+        {
+          "kind": "reach",
+          "name": "Docker 容器",
+          "name_en": "Docker container"
+        }
+      ],
+      "needs": "Node.js 18 以上、Docker 或 Podman",
+      "path": "plugins/extra/docker-reach",
+      "digest": "40c51d1890e29e3d6c7a03b824b530a6bc4565000e35eea1aa4d74a8e427826a",
+      "updated": "2026-12-22"
+    },
+    {
+      "name": "docker-shell",
+      "version": "1.0.0",
+      "about": "在 SSH 页打开容器的 shell，容器中不安装 Kuai",
+      "about_en": "Opens a shell in a container from the SSH page, without installing Kuai in it",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "hosts",
+          "name": "Docker 容器",
+          "name_en": "Docker containers"
+        },
+        {
+          "kind": "connect",
+          "name": "Docker 容器",
+          "name_en": "Docker container"
+        }
+      ],
+      "needs": "Node.js 18 以上、Docker 或 Podman",
+      "path": "plugins/extra/docker-shell",
+      "digest": "c4c7cd221ad6556101f4b075622d3e2c3e0cf4e6b301959890041f67503dafef",
+      "updated": "2026-12-22"
+    },
+    {
+      "name": "export-html",
+      "version": "1.0.0",
+      "about": "将对话导出为网页",
+      "about_en": "Exports chats as web pages",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "export",
+          "name": "网页",
+          "name_en": "Web page"
+        }
+      ],
+      "needs": "Node.js 18 以上",
+      "path": "plugins/extra/export-html",
+      "digest": "f3fae66aa790ee9a2885d29d0ad6883483994a10abe7f081a7b0b55a0bcfa19e",
+      "updated": "2026-12-22"
+    },
+    {
+      "name": "ftp",
+      "version": "1.0.0",
+      "about": "在 SSH 页连接 FTP 服务器，浏览和传输文件，支持 TLS",
+      "about_en": "Connects to FTP servers from the SSH page to browse and transfer files, with TLS support",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "connect",
+          "name": "FTP"
+        }
+      ],
+      "needs": "Node.js 18 以上",
+      "path": "plugins/extra/ftp",
+      "digest": "00312ac29f2e24811b8655146dac0c1c52e519ca060d94d9f2e79890a8a51837",
+      "updated": "2026-12-23"
+    },
+    {
+      "name": "http-trigger",
+      "version": "1.0.0",
+      "about": "收到 HTTP 请求时运行定时任务",
+      "about_en": "Runs tasks when an HTTP request arrives",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "trigger",
+          "name": "收到 HTTP 请求",
+          "name_en": "HTTP request"
+        }
+      ],
+      "needs": "Node.js 18 以上",
+      "path": "plugins/extra/http-trigger",
+      "digest": "b46d3988148b40754d948f9205ee3c61f174d126f608050d53df8228997d8123",
+      "updated": "2026-12-22"
+    },
+    {
+      "name": "issue-links",
+      "version": "1.0.0",
+      "about": "识别终端、对话和提交说明中的工单号、#12 和提交号",
+      "about_en": "Recognizes ticket keys, #12 and commit hashes in terminals, chats and commit messages",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "link",
+          "name": "工单",
+          "name_en": "Ticket"
+        },
+        {
+          "kind": "link",
+          "name": "议题",
+          "name_en": "Issue"
+        },
+        {
+          "kind": "link",
+          "name": "提交",
+          "name_en": "Commit"
+        }
+      ],
+      "needs": "Node.js 18 以上、Git",
+      "path": "plugins/extra/issue-links",
+      "digest": "7b2aa259706ece676cfd1a095634e300c80ad48cb73c5d215d2ba0c0be4efea6",
+      "updated": "2026-12-22"
+    },
+    {
+      "name": "mention-git",
+      "version": "1.0.0",
+      "about": "在输入框中用 @ 引用提交、分支和标签",
+      "about_en": "Refer to commits, branches and tags with @ in the message box",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "mention",
+          "name": "提交",
+          "name_en": "Commits"
+        },
+        {
+          "kind": "mention",
+          "name": "分支和标签",
+          "name_en": "Branches and tags"
+        }
+      ],
+      "needs": "Node.js 18 以上、Git",
+      "path": "plugins/extra/mention-git",
+      "digest": "61b2e9c2dd2a6b9e62024a00d52a95f535f270b9429c8c277e67b8c11cf01e25",
+      "updated": "2026-12-22"
+    },
+    {
+      "name": "notebook",
+      "version": "1.0.0",
+      "about": "预览 Jupyter 笔记本",
+      "about_en": "Previews Jupyter notebooks",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "preview",
+          "name": "Jupyter"
+        }
+      ],
+      "needs": "Node.js 18 以上",
+      "path": "plugins/extra/notebook",
+      "digest": "d487c72efcf681790f65f1782652f7f7cf2fc2d5674fa71aa5dc1eafba6003c1",
+      "updated": "2026-12-22"
+    },
+    {
+      "name": "ntfy",
+      "version": "1.0.0",
+      "about": "通过 ntfy 发送通知",
+      "about_en": "Sends notifications through ntfy",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "notify",
+          "name": "ntfy"
+        }
+      ],
+      "needs": "Node.js 18.17 以上",
+      "path": "plugins/extra/ntfy",
+      "digest": "996280a4c098924171ca2ba24163e1fc416599fb00f6a57479ac822351be1c8a",
+      "updated": "2026-12-22"
+    },
+    {
+      "name": "nushell",
+      "version": "1.0.0",
+      "about": "在 Nushell 终端中运行命令、识别提示符",
+      "about_en": "Runs commands and recognizes the prompt in Nushell terminals",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "shell",
+          "name": "Nushell"
+        }
+      ],
+      "needs": "Nushell 0.96 以上",
+      "declared": true,
+      "path": "plugins/extra/nushell",
+      "digest": "3ce879d4e80c9428dcb107df049f763f10ec7783c4c71fd8e3575f0c23d52d2f",
+      "updated": "2026-12-22"
+    },
+    {
+      "name": "opencode-budget",
+      "version": "1.0.0",
+      "about": "显示 OpenCode 本月花费占预算的比例",
+      "about_en": "Shows OpenCode spending this month against a budget",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "agent",
+          "name": "OpenCode"
+        }
+      ],
+      "needs": "Node.js 18 以上、OpenCode 2.5 以上",
+      "path": "plugins/extra/opencode-budget",
+      "digest": "3856a412a6a08e79525c0ff544d2b8b7e05c7e95eeddc60d870a4d79476631af",
+      "updated": "2026-12-22"
+    },
+    {
+      "name": "permalink",
+      "version": "1.0.0",
+      "about": "复制文件和仓库的网页链接",
+      "about_en": "Copies web links to files and repositories",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "command",
+          "name": "复制网页链接",
+          "name_en": "Copy web link"
+        }
+      ],
+      "needs": "Node.js 18 以上、Git",
+      "path": "plugins/extra/permalink",
+      "digest": "0cc06b5907662cb3e82ea35b897b7fbdb5efba4002c54905850ae759baae183e",
+      "updated": "2026-12-22"
+    },
+    {
+      "name": "pi-agent",
+      "version": "1.0.0",
+      "about": "在对话中使用 pi",
+      "about_en": "Use pi in chats",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "agent",
+          "name": "pi"
+        }
+      ],
+      "needs": "Node.js 20 以上",
+      "path": "plugins/extra/pi",
+      "digest": "c51e5a18937430fb750ac81a451568e760e3f6c7ae0c78e222df0c314fdfdf7e",
+      "updated": "2026-12-22"
+    },
+    {
+      "name": "session-stats",
+      "version": "1.0.0",
+      "about": "在会话详情中按目录统计尚未推送的改动",
+      "about_en": "Totals unpushed changes per directory in the session details",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "panel",
+          "name": "改动统计",
+          "name_en": "Change summary"
+        }
+      ],
+      "needs": "Node.js 18 以上、Git",
+      "path": "plugins/extra/session-stats",
+      "digest": "1571da415c2e5b775b9b11a9056cf806ccf12aa1cd1d8a279e06efb312b2f278",
+      "updated": "2026-12-23"
+    },
+    {
+      "name": "sqlite",
+      "version": "1.0.0",
+      "about": "预览 SQLite 数据库：结构和各表的前 200 行",
+      "about_en": "Previews SQLite databases: the structure and the first 200 rows of each table",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "preview",
+          "name": "SQLite"
+        }
+      ],
+      "needs": "Python 3.9 以上",
+      "path": "plugins/extra/sqlite",
+      "digest": "193e89b763cb1a588350249e05225a0afbb75892efb31e2767eb92fd84cf8bc1",
+      "updated": "2026-12-22"
+    },
+    {
+      "name": "tailscale-hosts",
+      "version": "1.0.0",
+      "about": "列出 Tailscale 网络中的主机",
+      "about_en": "Lists the hosts in your Tailscale network",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "hosts",
+          "name": "Tailscale"
+        }
+      ],
+      "needs": "Node.js 18 以上、Tailscale",
+      "path": "plugins/extra/tailscale-hosts",
+      "digest": "49145816c05f94249713b80434a6be0cf8aa550ec0f9339ccd712ad6e7c034bf",
+      "updated": "2026-12-22"
+    },
+    {
+      "name": "telnet",
+      "version": "1.0.0",
+      "about": "在 SSH 页连接 Telnet 设备和服务",
+      "about_en": "Connects to Telnet devices and services from the SSH page",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "connect",
+          "name": "Telnet"
+        }
+      ],
+      "needs": "Node.js 18 以上",
+      "path": "plugins/extra/telnet",
+      "digest": "737161cec70484ed9c20d8854348fa33a967d22a27a3fc425c15793bd6ad5e46",
+      "updated": "2026-12-22"
+    },
+    {
+      "name": "todo",
+      "version": "1.0.0",
+      "about": "待办列表，按仓库分组",
+      "about_en": "A to-do list grouped by repository",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "command",
+          "name": "添加待办…",
+          "name_en": "Add to-do…"
+        },
+        {
+          "kind": "page",
+          "name": "待办",
+          "name_en": "To-do"
+        }
+      ],
+      "needs": "Node.js 18 以上",
+      "path": "plugins/extra/todo",
+      "digest": "21e7e744b4b549133c14fab76eca62adf35f057e622e92cc491c2d50a7022802",
+      "updated": "2026-12-23"
+    },
+    {
+      "name": "vnc",
+      "version": "1.0.0",
+      "about": "在 SSH 页连接 VNC 远程桌面：画面、键盘、鼠标、剪贴板",
+      "about_en": "Connects to VNC remote desktops from the SSH page: screen, keyboard, mouse, and clipboard",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "connect",
+          "name": "VNC"
+        }
+      ],
+      "needs": "Node.js 18 以上",
+      "path": "plugins/extra/vnc",
+      "digest": "18b90088d409cd9f8166eda1f436e36e9741d6f44f79112f06a1c7099aced144",
+      "updated": "2026-12-23"
+    },
+    {
+      "name": "web-page",
+      "version": "1.0.0",
+      "about": "将网页添加到标题栏，经此主机访问",
+      "about_en": "Adds a web page to the title bar, reached through this host",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "page",
+          "name": "网页",
+          "name_en": "Web page"
+        }
+      ],
+      "needs": "Node.js 18 以上",
+      "path": "plugins/extra/web-page",
+      "digest": "34121eb38e779726a47b723cfc8a40ffc4db0313c3db193c52a1531d9a20c8f2",
+      "updated": "2026-12-23"
+    },
+    {
+      "name": "wsl-reach",
+      "version": "1.0.0",
+      "about": "将 WSL 发行版作为主机管理",
+      "about_en": "Manage WSL distributions as hosts",
+      "protocol": 4,
+      "offers": [
+        {
+          "kind": "hosts",
+          "name": "WSL 发行版",
+          "name_en": "WSL distributions"
+        },
+        {
+          "kind": "reach",
+          "name": "WSL 发行版",
+          "name_en": "WSL distribution"
+        }
+      ],
+      "os": [
+        "windows"
+      ],
+      "needs": "Node.js 18 以上、WSL",
+      "path": "plugins/extra/wsl-reach",
+      "digest": "960b3cab44f09fc160d091028e9e49ee0f6fc5e0a3299f5d2508b1b3d373dd82",
+      "updated": "2026-12-22"
+    }
+  ]
+}

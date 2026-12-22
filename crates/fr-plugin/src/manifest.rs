@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use fr_core::connect::{View, Way};
+use fr_core::library::{Given, Item};
 use fr_core::link_rule::opens;
 use fr_core::offers::{Client, Offer, What};
 use serde::{Deserialize, Serialize};
@@ -193,6 +194,11 @@ const KINDS: [&str; 16] = [
     "setting", "notify", "notice", "trigger", "export", "command", "preview", "files", "hosts",
     "reach", "connect", "link", "mention", "shell", "page", "panel",
 ];
+
+/// 插件库的目录里的一种，这一版认不认得。
+pub fn knows_kind(kind: &str) -> bool {
+    kind == "agent" || (kind != "setting" && KINDS.contains(&kind))
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Agent {
@@ -817,23 +823,86 @@ impl Manifest {
 
     /// 它带来的各样，这种系统的主机上有的。`icon` 照文件名（相对插件的目录）读出图标的 SVG。
     pub fn offers(&self, icon: impl Fn(&str) -> String) -> Vec<Offer> {
+        (self.every(icon).into_iter())
+            .filter(|(os, _)| fits(os))
+            .map(|(_, offer)| offer)
+            .collect()
+    }
+
+    /// 插件库的目录里写的那几样：在哪种系统上生成都一样，不照这台的筛。
+    pub fn listed(&self) -> Item {
+        let every = self.every(|_| String::new());
+        let program = self.agent.as_ref().map(|agent| {
+            let own = (self.program.as_ref()).filter(|def| def.id == agent.program);
+            let name = own.map_or_else(
+                || fr_core::plugins::program_name(&agent.program),
+                |def| def.name.clone(),
+            );
+            Given {
+                kind: "agent".to_string(),
+                name,
+                name_en: String::new(),
+            }
+        });
+        let offers = every.iter().map(|(_, offer)| Given {
+            kind: offer.what.kind().to_string(),
+            name: offer.name.clone(),
+            name_en: offer.name_en.clone(),
+        });
+        // 有一样不挑的，整个插件就不挑
+        let mut os: Vec<String> = Vec::new();
+        let mut clients: Vec<String> = Vec::new();
+        for (on, offer) in &every {
+            os.extend(on.iter().map(|os| os.id().to_string()));
+            clients.extend(offer.clients.iter().map(|one| one.id().to_string()));
+        }
+        let groups = (self.agent.iter()).flat_map(|agent| agent.groups.iter().map(|one| &one.os));
+        os.extend((groups.clone().flatten()).map(|os| os.id().to_string()));
+        if every.iter().any(|(os, _)| os.is_empty()) || groups.clone().any(|os| os.is_empty()) {
+            os.clear();
+        }
+        if program.is_some() || every.iter().any(|(_, offer)| offer.clients.is_empty()) {
+            clients.clear();
+        }
+        for all in [&mut os, &mut clients] {
+            all.sort();
+            all.dedup();
+        }
+        Item {
+            name: self.name.clone(),
+            version: self.version.clone(),
+            about: self.about.clone(),
+            about_en: self.about_en.clone(),
+            protocol: self.protocol,
+            offers: program.into_iter().chain(offers).collect(),
+            os,
+            clients,
+            needs: self.needs.clone(),
+            events: self.events.subscribe.clone(),
+            resident: self.resident,
+            declared: self.run.is_empty(),
+            ..Item::default()
+        }
+    }
+
+    /// 它带来的各样，和各在哪几种系统上有（空的是都有）。
+    fn every(&self, icon: impl Fn(&str) -> String) -> Vec<(Vec<Os>, Offer)> {
         let mut all = Vec::new();
         let mut add = |head: Head, fields: &[fr_core::form::Field], what: What| {
-            if fits(head.os) {
-                all.push(Offer {
-                    plugin: self.name.clone(),
-                    id: head.id.clone(),
-                    name: head.name.to_string(),
-                    name_en: head.name_en.to_string(),
-                    icon: match head.icon {
-                        "" => String::new(),
-                        file => icon(file),
-                    },
-                    clients: head.clients.to_vec(),
-                    fields: fields.to_vec(),
-                    what,
-                });
-            }
+            let offer = Offer {
+                plugin: self.name.clone(),
+                id: head.id.clone(),
+                name: head.name.to_string(),
+                name_en: head.name_en.to_string(),
+                icon: match head.icon {
+                    "" => String::new(),
+                    file => icon(file),
+                },
+                clients: head.clients.to_vec(),
+                fields: fields.to_vec(),
+                what,
+            };
+            all.push((head.os.to_vec(), offer));
         };
         for one in &self.preview {
             let extensions = suffixes(&one.extensions);

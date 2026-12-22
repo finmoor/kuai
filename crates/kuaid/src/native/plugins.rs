@@ -27,6 +27,7 @@ use fr_plugin::version::Version;
 
 use super::host::{Host, Outside};
 use super::installed::{Installed, Picked};
+use super::library::Library;
 use super::open::Opens;
 use super::running::{Origin, Running, Start, TriggerNews, both, exited, search_path};
 use super::safe::{Owner, Safe};
@@ -291,6 +292,7 @@ impl Failed {
 pub struct Plugins {
     builtin: Vec<Arc<Known>>,
     store: Installed,
+    pub library: Library,
     /// 编进来的在前，另装的照装的先后
     known: RwLock<Vec<Arc<Known>>>,
     /// 各家程序指定了谁（程序的编号 → 整家的、各组的）
@@ -339,6 +341,7 @@ impl Default for Plugins {
             known: RwLock::new(builtin.clone()),
             builtin,
             store: Installed::default(),
+            library: Library::default(),
             picks: RwLock::default(),
             running: Mutex::new(HashMap::new()),
             starting: Mutex::default(),
@@ -359,6 +362,7 @@ impl Plugins {
     pub fn load(&self, root: PathBuf) {
         *self.settings.locked() = Stored::open(root.join(SETTINGS));
         self.safe.load(&root);
+        self.library.load(&root);
         self.store.load(root);
         for (owner, login) in self.store.take_logins() {
             if let Err(err) = self.safe.set(&owner, LOGIN, &login) {
@@ -1120,6 +1124,7 @@ impl Plugins {
                 unchecked: found.unchecked,
                 data: self.store.data_size(&found.name),
                 source: found.source.clone(),
+                store: found.store,
                 from: found.from.clone(),
                 dir: crate::dirs::shown(&found.dir.to_string_lossy()),
                 digest: found.digest.clone(),
@@ -1258,6 +1263,25 @@ impl Plugins {
         Ok(name)
     }
 
+    /// `plugin.add` 带 `store`：装插件库里的 `name`。装上是未确认的。
+    pub fn add_shelved(&self, name: &str) -> Result<(), String> {
+        let shelf = self.library.holding(name)?;
+        (self.store).add_shelved(name, &shelf, &|name| self.is_builtin(name))?;
+        self.retry(name);
+        self.refresh();
+        Ok(())
+    }
+
+    /// `plugin.store.show`：插件库里的；不在里面、装着的，读装着的那一份。
+    pub fn intro(&self, name: &str) -> Result<fr_core::library::Intro, String> {
+        if let Some(intro) = self.library.intro(name) {
+            return intro;
+        }
+        let found = self.store.one(name);
+        (found.map(|found| super::library::intro_in(&found.dir)))
+            .ok_or_else(|| tf!("插件库中没有「{name}」", name = name))
+    }
+
     /// 插件 `name` 来源的登录；没有、读不了是空的。
     fn login(&self, name: &str) -> String {
         let kept = self.safe.get(&self.store.owner(name), LOGIN);
@@ -1266,16 +1290,28 @@ impl Plugins {
 
     pub fn update(&self, name: &str) -> Result<(), String> {
         // 取的时候照常能用，只在换的那一下停着
-        let staged = self.store.fetch_again(name, &self.login(name))?;
+        let shelved = || match self.library.read(true) {
+            // 没读成的不拿上次的充数：看着像更新过了
+            (_, err) if !err.is_empty() => Err(err),
+            (shelf, _) => shelf.ok_or_else(String::new),
+        };
+        let staged = (self.store).fetch_again(name, &self.login(name), &shelved)?;
         let done = self.halted(name, || self.store.swap(name, staged));
         self.retry(name);
         self.refresh();
         done
     }
 
-    /// 看一遍各个另装的插件的来源里有没有新版（要联网，慢）。结果和上次不一样返回 true。
-    pub fn check_updates(&self) -> bool {
-        self.store.check_updates(&|name| self.login(name))
+    /// 看一遍各个另装的插件的来源里有没有新版（要联网，慢）。`now`：插件库的目录没旧也重新读。结果和上次
+    /// 不一样返回 true。
+    pub fn check_updates(&self, now: bool) -> bool {
+        // 装着几个插件库里的都只读一遍
+        let read = std::cell::OnceCell::new();
+        let shelved = || match read.get_or_init(|| self.library.read(now)) {
+            (_, err) if !err.is_empty() => Err(err.clone()),
+            (shelf, _) => shelf.clone().ok_or_else(String::new),
+        };
+        (self.store).check_updates(&|name| self.login(name), &shelved)
     }
 
     /// `plugin.export`：把一个另装的插件打成一份。

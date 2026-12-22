@@ -393,7 +393,7 @@ fn 页面_怪东西收拾过再给_退出了重新打开_终端不算会话() {
     home.write("odd/main.js", ODD.1);
     home.write("odd/inner.js", INNER);
     std::fs::copy(repo("plugins/sdk/kuai.js"), home.dir.join("odd/kuai.js")).unwrap();
-    home.kuai(&["plugin", "add", "odd", "-q"]);
+    home.kuai(&["plugin", "add", "./odd", "-q"]);
     home.kuai(&["plugin", "enable", "odd", "--yes"]);
     let noted = || {
         let file = home.dir.join(".kuai/plugin-data/odd/log.txt");
@@ -588,7 +588,7 @@ kuai.serve(pages.methods, {{ on: pages.on }});
     let ended = page.child.wait().unwrap();
     assert!(!ended.success());
 
-    home.kuai(&["plugin", "add", "added", "-q"]);
+    home.kuai(&["plugin", "add", "./added", "-q"]);
     home.kuai(&["plugin", "enable", "added", "--yes"]);
     let mut page = Viewing::new(&home, &["added/a"]);
     let err = home.fails(&["plugin", "disable", "added"]);

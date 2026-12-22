@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "plugins/library.rs"]
+mod library;
 #[path = "plugins/pages.rs"]
 mod pages;
 
@@ -2762,7 +2764,7 @@ fn 插件自己做的动作() {
         home.dir.join("robot-agent/kuai.js"),
     )
     .unwrap();
-    home.kuai(&["plugin", "add", "robot-agent", "-q"]);
+    home.kuai(&["plugin", "add", "./robot-agent", "-q"]);
     home.kuai(&["plugin", "enable", "robot-agent", "--yes"]);
 
     let cwd = home.dir.to_string_lossy().into_owned();
@@ -2912,7 +2914,7 @@ fn 自带程序_codebuddy() {
         .take(2)
         .collect();
     assert_eq!(said, ["看一下构建", "构建通过"], "{read}");
-    assert!(home.log().contains("codebuddy-agent@0.1.0 起来了"));
+    assert!(home.log().contains("codebuddy-agent@1.0.0 起来了"));
 }
 
 /// 在 `dir` 里运行 git。不看这台机器上的配置。
@@ -3443,7 +3445,7 @@ fn 公共的几样_谁发起的_问人_密钥_选项_停手_插字() {
     home.write("kit/plugin.toml", KIT.0);
     home.write("kit/main.js", KIT.1);
     std::fs::copy(repo("plugins/sdk/kuai.js"), home.dir.join("kit/kuai.js")).unwrap();
-    let said = home.kuai(&["plugin", "add", "kit"]);
+    let said = home.kuai(&["plugin", "add", "./kit"]);
     assert!(said.contains("此版本不支持：future"), "{said}");
     home.kuai(&["plugin", "remove", "kit", "--yes"]);
     home.kuai(&["plugin", "dev", "kit"]);

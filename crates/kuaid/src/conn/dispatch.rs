@@ -561,7 +561,8 @@ pub(super) fn handle(
             spawn(move || {
                 let removed = (method == "plugin.remove").then(|| params.clone());
                 let done = shared.native.plugin_request(&method, params);
-                if done.is_ok() && method != "plugin.list" {
+                let reads = method == "plugin.list" || method.starts_with("plugin.store.");
+                if done.is_ok() && !reads {
                     if let Some(removed) = removed {
                         let name = removed["name"].as_str().unwrap_or_default();
                         shared

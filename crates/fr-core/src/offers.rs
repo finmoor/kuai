@@ -223,6 +223,7 @@ impl Offer {
 /// 种类给人看的名字；不认得的写编号。
 pub fn label(kind: &str) -> &str {
     match kind {
+        "agent" => tr("AI 程序"),
         "command" => tr("命令"),
         "export" => tr("导出格式"),
         "preview" => tr("文件预览"),
@@ -273,11 +274,10 @@ pub fn does(kind: &str) -> &'static str {
     }
 }
 
-/// 几样东西照种类排成几行：`主机来源（Tailscale）：可向……`。一种一行，名字连着写。
-pub fn points(offers: &[Offer]) -> Vec<String> {
+/// 几样东西（种类、名字）照种类排成几行：`主机来源（Tailscale）：可向……`。一种一行，名字连着写。
+pub fn points(offers: &[(&str, &str)]) -> Vec<String> {
     let mut kinds: Vec<&str> = Vec::new();
-    for offer in offers {
-        let kind = offer.what.kind();
+    for &(kind, _) in offers {
         if !kinds.contains(&kind) && !does(kind).is_empty() {
             kinds.push(kind);
         }
@@ -285,8 +285,8 @@ pub fn points(offers: &[Offer]) -> Vec<String> {
     (kinds.into_iter())
         .map(|kind| {
             let names: Vec<&str> = (offers.iter())
-                .filter(|offer| offer.what.kind() == kind)
-                .map(Offer::shown)
+                .filter(|(of, _)| *of == kind)
+                .map(|(_, name)| *name)
                 .collect();
             crate::tf!(
                 "{kind}（{names}）：{does}",
@@ -464,12 +464,7 @@ mod tests {
 
     #[test]
     fn 确认时一种一行_名字连着写() {
-        let all = [
-            offer("a", What::Hosts {}),
-            offer("b", What::Notify {}),
-            offer("c", What::Hosts {}),
-            offer("d", What::Unknown),
-        ];
+        let all = [("hosts", "a"), ("notify", "b"), ("hosts", "c"), ("", "d")];
         assert_eq!(
             points(&all),
             [

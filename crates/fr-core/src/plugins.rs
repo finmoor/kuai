@@ -452,6 +452,9 @@ pub struct Pack {
     pub source: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub commit: String,
+    /// 从插件库装的：在仓库里的哪个目录
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
     #[serde(default)]
     pub files: Vec<PackFile>,
 }
@@ -510,6 +513,9 @@ pub struct Plugin {
     /// 从哪装的：目录或 git 地址
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source: String,
+    /// 从插件库装的
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub store: bool,
     /// 从哪台主机复制来的：`source` 是那台说的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub from: String,
@@ -564,7 +570,8 @@ pub struct Plugin {
     /// 它保存了数据：数据目录占多少字节；没有数据目录是 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<u64>,
-    /// 来源里有新版：git 装的是新提交的短号，目录装的是空的。没有、没看过是 None
+    /// 来源里有新版：插件库的是新的版本（版本没变、内容变了的是空的），git 装的是新提交的短号，目录装的是
+    /// 空的。没有、没看过是 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub newer: Option<String>,
     /// 上次看有没有新版时来源访问不了
@@ -581,6 +588,7 @@ impl Plugin {
     /// 来源给人看的写法：复制来的写明从哪台主机来，地址是那台说的。
     pub fn source_shown(&self) -> String {
         match (self.source.as_str(), self.from.as_str()) {
+            (source, "") if self.store => crate::tf!("插件库（{source}）", source),
             (source, "") => source.to_string(),
             ("", from) => crate::tf!("从主机「{from}」复制", from),
             (source, from) => crate::tf!("{source}（从主机「{from}」复制）", source, from),
@@ -713,6 +721,9 @@ pub struct Source {
     /// 更新哪一个（`plugin.update`）
     #[serde(default)]
     pub name: String,
+    /// 装插件库里的这一个（`plugin.add`）：不看 `source`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub store: String,
     /// 开发模式（`plugin.add`）：不拷进来，直接运行 `source` 这个目录里的代码
     #[serde(default, skip_serializing_if = "is_false")]
     pub dev: bool,
@@ -760,50 +771,97 @@ pub struct Pick {
     pub plugin: String,
 }
 
-/// 启用以后这个插件能做什么（确认时列给人看的几条）：先是共通的，再照它带来的一样样说。`program` 是它做
-/// 的那家程序的名字，不做哪家程序的是空的。
+/// 启用以后能做什么，照这几样说：装着的（[`Plugin`]）和插件库里的（[`crate::library::Item`]）一个说法。
+pub(crate) struct Grants<'a> {
+    /// 只声明了几样，没有代码要运行
+    pub declared: bool,
+    /// 它做的那家程序的名字；不做哪家程序的是空的
+    pub program: &'a str,
+    /// 带来的各样：种类、名字
+    pub offers: Vec<(&'a str, &'a str)>,
+    pub events: &'a [String],
+    pub resident: bool,
+    /// 这一版不支持哪些
+    pub unsupported: Option<String>,
+}
+
+impl<'a> From<&'a crate::library::Item> for Grants<'a> {
+    fn from(item: &'a crate::library::Item) -> Grants<'a> {
+        let program = item.offers.iter().find(|one| one.kind == "agent");
+        Grants {
+            declared: item.declared,
+            program: program.map_or("", |one| one.shown()),
+            offers: (item.offers.iter())
+                .map(|one| (one.kind.as_str(), one.shown()))
+                .collect(),
+            events: &item.events,
+            resident: item.resident,
+            unsupported: None,
+        }
+    }
+}
+
+impl Grants<'_> {
+    /// 一条一行：先是共通的，再照它带来的一样样说。
+    pub fn points(self) -> Vec<String> {
+        // 只声明的（shell、带网址的链接）没有代码要运行
+        if self.declared {
+            let mut points = crate::offers::points(&self.offers);
+            points.extend(self.unsupported);
+            points.push(tr("文件更改后需重新确认。").to_string());
+            return points;
+        }
+        let mut points = match self.program {
+            // 不做哪家程序的（文件预览、通知渠道）：不碰 AI 程序
+            "" => vec![tr("可读取您的文件，可访问网络。").to_string()],
+            program => vec![
+                crate::tf!(
+                    "可读取 {program} 的登录信息和您的文件，可访问网络。",
+                    program = program
+                ),
+                tr("可向会话输入内容，包括批准命令。").to_string(),
+                tr("自动选择和定时任务可能在无人值守时使用它。").to_string(),
+                crate::tf!(
+                    "可修改 {program} 的配置，停用后改动可能保留。",
+                    program = program
+                ),
+            ],
+        };
+        points.extend(crate::offers::points(&self.offers));
+        if !self.events.is_empty() {
+            let kinds: Vec<&str> = (self.events.iter())
+                .map(|id| crate::notice::Kind::by_id(id).map_or(id.as_str(), |kind| kind.label()))
+                .collect();
+            points.push(crate::tf!(
+                "可读取这些事件，包括会话、任务的名称和目录：{kinds}。",
+                kinds = kinds.join(tr("、"))
+            ));
+        }
+        if self.resident {
+            points.push(tr("启用后一直在后台运行。").to_string());
+        } else if self.program.is_empty() {
+            points.push(tr("用到时自动运行。").to_string());
+        }
+        points.extend(self.unsupported);
+        points
+            .push(tr("文件更改后需重新确认；它依赖的解释器和外部程序不在检查范围内。").to_string());
+        points
+    }
+}
+
+/// 启用以后这个插件能做什么。`program` 是它做的那家程序的名字，不做哪家程序的是空的。
 fn confirm_points(plugin: &Plugin, program: &str) -> Vec<String> {
-    // 只声明的（shell、带网址的链接）没有代码要运行
-    if plugin.declares() {
-        let mut points = crate::offers::points(&plugin.offers);
-        points.extend(plugin.unsupported());
-        points.push(tr("文件更改后需重新确认。").to_string());
-        return points;
-    }
-    let mut points = match program.is_empty() {
-        // 不做哪家程序的（文件预览、通知渠道）：不碰 AI 程序
-        true => vec![tr("可读取您的文件，可访问网络。").to_string()],
-        false => vec![
-            crate::tf!(
-                "可读取 {program} 的登录信息和您的文件，可访问网络。",
-                program = program
-            ),
-            tr("可向会话输入内容，包括批准命令。").to_string(),
-            tr("自动选择和定时任务可能在无人值守时使用它。").to_string(),
-            crate::tf!(
-                "可修改 {program} 的配置，停用后改动可能保留。",
-                program = program
-            ),
-        ],
+    let grants = Grants {
+        declared: plugin.declares(),
+        program,
+        offers: (plugin.offers.iter())
+            .map(|offer| (offer.what.kind(), offer.shown()))
+            .collect(),
+        events: &plugin.events,
+        resident: plugin.resident,
+        unsupported: plugin.unsupported(),
     };
-    points.extend(crate::offers::points(&plugin.offers));
-    if !plugin.events.is_empty() {
-        let kinds: Vec<&str> = (plugin.events.iter())
-            .map(|id| crate::notice::Kind::by_id(id).map_or(id.as_str(), |kind| kind.label()))
-            .collect();
-        points.push(crate::tf!(
-            "可读取这些事件，包括会话、任务的名称和目录：{kinds}。",
-            kinds = kinds.join(tr("、"))
-        ));
-    }
-    if plugin.resident {
-        points.push(tr("启用后一直在后台运行。").to_string());
-    } else if program.is_empty() {
-        points.push(tr("用到时自动运行。").to_string());
-    }
-    points.extend(plugin.unsupported());
-    points.push(tr("文件更改后需重新确认；它依赖的解释器和外部程序不在检查范围内。").to_string());
-    points
+    grants.points()
 }
 
 /// 启用前给人看的（命令行）：这个插件启用以后能做什么。
