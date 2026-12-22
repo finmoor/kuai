@@ -47,9 +47,18 @@ async fn 对话页认不出界面_能更换提供方也能切换到终端(cx: &m
     cx.wait_for(handle, WAIT, |window, _| ready(window, "chat-unseen-swap"))
         .await;
 
+    // 这时发消息发不出去：报错旁边也给「更换提供方」
+    in_window(cx, handle, |window, cx| {
+        assert!(!shown(window, "chat-notice-swap"));
+        window.input("hello", cx);
+        window.press("enter", cx);
+    });
+    cx.wait_for(handle, WAIT, |window, _| ready(window, "chat-notice-swap"))
+        .await;
+
     // 到「AI 程序」页，点开了这一家、标着「画面和操作」
     in_window(cx, handle, |window, cx| {
-        window.click("chat-unseen-swap", cx)
+        window.click("chat-notice-swap", cx)
     });
     cx.wait_for(handle, WAIT, |window, _| shown(window, "group-pointed"))
         .await;
