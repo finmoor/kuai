@@ -324,18 +324,7 @@ impl ChatView {
     ) {
         match want {
             Want::Menu(position) => self.link_menu(position, shown, open, window, cx),
-            Want::Open => match open {
-                Open::Url(url) => self.link_action(LinkAction::Url(url), window, cx),
-                Open::Repo { path, at, dir } => {
-                    self.link_action(LinkAction::Files { path, at, dir }, window, cx)
-                }
-                Open::Outside { path, dir: true } => {
-                    self.link_action(LinkAction::OutsideDir(path), window, cx)
-                }
-                Open::Outside { path, dir: false } => {
-                    self.link_action(LinkAction::OutsideFile(path), window, cx)
-                }
-            },
+            Want::Open => self.link_action(open.action(), window, cx),
         }
     }
 
@@ -432,7 +421,7 @@ impl ChatView {
             }
             LinkAction::OutsideDir(path) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(path));
-                let text = tr("主机上仓库外的目录无法在此打开，已复制路径。");
+                let text = tr("无法打开主机上的网络路径，已复制路径。");
                 fr_ui::shell::report(Err(text.into()), window, cx);
             }
             LinkAction::Reveal(path) => {

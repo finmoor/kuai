@@ -185,13 +185,18 @@ impl Workspace {
 
     // ---- Git、文件 ----
 
-    /// 标题栏的「Git」「文件」：已经在一个仓库上就只换页；从会话过来的打开看着的会话所在的仓库，
+    /// 标题栏的「Git」「文件」：已经在一个仓库上就只换页；从会话过来的打开看着的会话所在的仓库、目录，
     /// 没有就是这台主机上次看的、当前工作区的第一个；一个仓库都没有显示空的样子。
     pub fn show_side(&mut self, files: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.want_files = files;
         let target = match self.active_repo() {
             Some(tab) => Some(tab.entry.clone()),
-            None => self.repo_to_show(cx),
+            None => {
+                if let Some(entry) = self.session_dir_to_show(files, cx) {
+                    return self.open_session_dir(&entry, files, window, cx);
+                }
+                self.repo_to_show(cx)
+            }
         };
         match target {
             Some(entry) => self.open_in_side(entry, window, cx),

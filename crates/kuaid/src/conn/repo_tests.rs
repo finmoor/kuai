@@ -395,6 +395,25 @@ fn 仓库的其余读_找回_影响_文件_提交前后() {
     let plain = dir.0.join("plain");
     std::fs::create_dir_all(&plain).unwrap();
     assert_eq!(root(&plain), json!({}));
+    // 别的仓库的工作树：认出来，不登记进仓库列表
+    let tree = dir.0.join("tree");
+    let at = tree.to_string_lossy();
+    fr_core::git::run(&repo, &["worktree", "add", "-q", "--detach", &at]).unwrap();
+    assert_eq!(root(&tree)["worktree"], json!(true));
+    assert!(root(&repo).get("worktree").is_none());
+    // 不是仓库的目录也列得出文件（按名称过滤用）；跟踪着的、忽略的没有这回事
+    std::fs::write(plain.join("note.md"), "x").unwrap();
+    let files = |kind: &str| {
+        send(
+            "repo.files",
+            json!({ "repo": plain.to_string_lossy(), "kind": kind }),
+        )
+    };
+    assert_eq!(
+        files("all").result.unwrap(),
+        json!({ "items": ["note.md"] })
+    );
+    assert!(files("ignored").error.is_some());
     let gone = dir.0.join("gone");
     let error = send("repo.locate", json!({ "path": gone.to_string_lossy() }))
         .error

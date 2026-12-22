@@ -30,20 +30,10 @@ pub(super) fn term_menu(
             .as_ref()
             .is_some_and(|row| this.read(cx).can_archive(row, cx));
         let split = this.read(cx).split_entry(&slot, cx);
-        // 不绑仓库的会话、不是仓库的目录没有 Git 可开
-        let is_repo = this.read(cx).is_git_repo(&slot.entry, cx);
         let term = row.as_ref().map(|row| row.id.term.clone());
 
         // 看
-        let menu = match is_repo {
-            true => menu.item(
-                PopupMenuItem::new(tr("打开仓库")).on_click(move |_, _, cx| {
-                    go.0.update(cx, |_, cx| cx.emit(Go::Repo(go.1.entry.clone())))
-                        .ok();
-                }),
-            ),
-            false => menu,
-        };
+        let menu = menu.item(open_item(&go.0, &go.1.entry, cx));
         let menu = split_item(menu, split, &view, &slot, window, cx).item(
             PopupMenuItem::new(if pinned {
                 tr("取消固定")
@@ -401,18 +391,7 @@ pub(super) fn repo_menu(
                         .ok();
                 }),
             );
-        let menu = match view
-            .upgrade()
-            .is_none_or(|view| view.read(cx).is_git_repo(&entry, cx))
-        {
-            true => menu.item(
-                PopupMenuItem::new(tr("打开仓库")).on_click(move |_, _, cx| {
-                    go.0.update(cx, |_, cx| cx.emit(Go::Repo(go.1.clone())))
-                        .ok();
-                }),
-            ),
-            false => menu,
-        };
+        let menu = menu.item(open_item(&go.0, &go.1, cx));
         // 它有归档：「查看归档」到归档页、露出它那一组
         let archived = view
             .upgrade()
@@ -434,6 +413,21 @@ pub(super) fn repo_menu(
             false => menu,
         }
     }
+}
+
+/// 「打开仓库」；会话开在的不是仓库（「其他目录…」、临时会话）时是「在文件页中打开」。
+fn open_item(view: &WeakEntity<TermOverview>, entry: &RepoEntry, cx: &App) -> PopupMenuItem {
+    let is_repo = (view.upgrade()).is_none_or(|view| view.read(cx).is_git_repo(entry, cx));
+    let label = match is_repo {
+        true => tr("打开仓库"),
+        false => tr("在文件页中打开"),
+    };
+    let (view, entry) = (view.clone(), entry.clone());
+    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+        let entry = entry.clone();
+        view.update(cx, |this, cx| cx.emit(this.go_to(entry, cx)))
+            .ok();
+    })
 }
 
 /// 「查看归档」和后面的条数（仓库行、「临时会话」那一行的右键菜单）：到归档页，露出 `place` 那一组。

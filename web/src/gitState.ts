@@ -1,10 +1,10 @@
 // Git 页的状态：打开着的仓库（订阅主题 `repo`）、选中的文件和它的改动、正在做的写操作。
 // 仓库的状态由核心还原（crates/fr-web 的 git.rs），这里管订阅、请求和通知界面重画。
 import { computed, signal } from "@preact/signals";
-import { Diff, Repo, op_end } from "./core/fr_web";
+import { Diff, Repo, op_end, path_within } from "./core/fr_web";
 import { ApiError, Disconnected, type Stream } from "./conn";
 import { t, tf } from "./i18n";
-import { connection, core, generation, go, tick, type Call } from "./state";
+import { call, connection, core, generation, go, keyed, tick, type Call } from "./state";
 import { confirm, fail, notice, reason, say } from "./ui";
 import { track } from "./gitActivity";
 
@@ -15,26 +15,34 @@ export interface RepoItem {
   name: string;
   /** 在哪个工作区里；空的是未加入 */
   workspace: string;
+  /** 在仓库列表里；假的是开过会话的别的目录 */
+  listed: boolean;
 }
 
 /** 主机上登记的仓库（工作区里的、打开过的）。 */
 export const repos = computed<RepoItem[]>(() => {
   void tick.value;
   const host = core();
-  return host ? (JSON.parse(host.repos()) as RepoItem[]) : [];
+  return host ? (JSON.parse(host.repos()) as RepoItem[]).filter((repo) => repo.listed) : [];
 });
+
+/** 名单里的这个仓库：Windows 上登记的是反斜杠，git 给的、会话里的是正斜杠，大小写也可能不同。 */
+function known(path: string): RepoItem | undefined {
+  const all = repos.value;
+  return all.find((repo) => repo.path === path) ?? all.find((repo) => path_within(repo.path, path) === "");
+}
 
 /** 仓库在网址里怎么写：名字；重名的后面带「~序号」；名单里没有的写 `:` 加路径。 */
 export function slugOf(path: string): string {
   const all = repos.value;
-  const mine = all.find((repo) => repo.path === path);
+  const mine = known(path);
   if (!mine) return `:${path}`;
   const same = all.filter((repo) => repo.name === mine.name);
   return same.length === 1 ? mine.name : `${mine.name}~${same.indexOf(mine) + 1}`;
 }
 
 export function pathOf(slug: string): string | null {
-  if (slug.startsWith(":")) return slug.slice(1);
+  if (slug.startsWith(":")) return known(slug.slice(1))?.path ?? slug.slice(1);
   const all = repos.value;
   const exact = all.filter((repo) => repo.name === slug);
   if (exact.length >= 1) return exact[0].path;
@@ -44,8 +52,7 @@ export function pathOf(slug: string): string | null {
 }
 
 export function nameOf(path: string): string {
-  const known = repos.value.find((repo) => repo.path === path);
-  return known?.name ?? path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? path;
+  return known(path)?.name ?? path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? path;
 }
 
 /** 仓库的地址。 */
@@ -285,8 +292,70 @@ let failures = 0;
 export const repoPath = signal("");
 /** 仓库的数据每变一次加一。自己写完、切回页面时也加：内容变了而改动类型没变的，主机不推。 */
 export const rtick = signal(0);
-/** 读不了的原因（不是仓库、目录没了）。 */
+/** 读不了的原因（目录没了、仓库打不开）。 */
 export const repoError = signal<string | null>(null);
+
+// ---------- 不是仓库的目录 ----------
+
+/** 打开过的、不是 Git 仓库的目录（会话里点到的、会话开在的，见 openPath.ts）：文件页照用，Git 页给「初始化仓库」，
+ *  标签上画文件夹（同电脑版 `RepoView::is_plain`）。 */
+const PLAIN = "kuai.plain";
+const plainDirs = signal<string[]>(
+  (() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(keyed(PLAIN)) ?? "[]") as string[];
+    } catch {
+      return [];
+    }
+  })(),
+);
+
+export function isPlain(path: string): boolean {
+  return plainDirs.value.includes(path);
+}
+
+export function markPlain(path: string, on: boolean): void {
+  if (isPlain(path) === on) return;
+  plainDirs.value = on ? [...plainDirs.value, path] : plainDirs.value.filter((one) => one !== path);
+  sessionStorage.setItem(keyed(PLAIN), JSON.stringify(plainDirs.value));
+}
+
+/** 认出来的仓库登记进这台主机的列表（没加入工作区的那一组），回登记的写法；登记不上照样打开。 */
+export async function adoptRepo(path: string): Promise<string> {
+  try {
+    const store = await call<{ repos?: string[] }>("state.apply", { ops: [{ op: "add_repo", path }] });
+    return store.repos?.find((one) => path_within(one, path) === "") ?? path;
+  } catch (err) {
+    console.warn("add_repo", err);
+    return path;
+  }
+}
+
+/** 目录 `dir` 自己就是仓库、列表里还没有的话登记进去（会话开在它里面、刚初始化的）。别的仓库的工作树、列表里的
+ *  仓库里面的不登记。 */
+export async function recognizeDir(dir: string): Promise<void> {
+  if (repos.value.some((one) => path_within(one.path, dir) !== undefined)) return;
+  const found = await call<{ root?: string | null; worktree?: boolean }>("repo.locate", { path: dir }).catch(() => null);
+  if (found?.root && !found.worktree && path_within(found.root, dir) === "") await adoptRepo(dir);
+}
+
+/** 正在初始化 */
+export const initing = signal(false);
+
+/** Git 页的「初始化仓库」：在这个目录里 `git init`，成了接着订阅，读到了就是平常的仓库页。 */
+export async function initHere(): Promise<void> {
+  const path = repoPath.value;
+  if (!path || initing.value) return;
+  initing.value = true;
+  try {
+    await call("repo.init", { dir: path });
+    if (repoPath.value === path) retryRepo();
+  } catch (err) {
+    fail(tf("初始化仓库失败：{err}", { err: reason(err) }));
+  } finally {
+    initing.value = false;
+  }
+}
 
 function subscribe(path: string): void {
   window.clearTimeout(again);
@@ -303,6 +372,11 @@ function subscribe(path: string): void {
       repoError.value = null;
       failures = 0;
       rtick.value += 1;
+      // 按普通目录打开的成了仓库（点了「初始化仓库」、在终端里 `git init`）
+      if (isPlain(path)) {
+        markPlain(path, false);
+        void recognizeDir(path);
+      }
     } catch (err) {
       console.error("repo", err);
     }
@@ -314,11 +388,24 @@ function subscribe(path: string): void {
       if (repo !== mine || feed !== stream) return;
       feed = null;
       if (err instanceof Disconnected) return;
-      // 仓库目录删了、换了，不是仓库（对话里的链接打开的目录）：说原因，过一会儿再订，从 3 秒起
-      // 每次翻倍，最多等 1 分钟
-      repoError.value = reason(err);
+      // 仓库目录删了、换了的说原因，不是仓库的按普通目录显示；过一会儿再订，从 3 秒起每次翻倍，最多等
+      // 1 分钟
       again = window.setTimeout(() => subscribe(path), Math.min(3000 * 2 ** failures, 60000));
       failures += 1;
+      const told = (plain: boolean) => {
+        // 换了仓库、已经重订了
+        if (repo !== mine || feed) return;
+        repoError.value = plain ? null : reason(err);
+        if (!plain || isPlain(path)) return;
+        markPlain(path, true);
+        // 原来读到的（`.git` 删了的）不算了
+        repo = new Repo(path);
+        rtick.value += 1;
+      };
+      call<{ root?: string | null }>("repo.locate", { path }).then(
+        (found) => told(!found.root),
+        () => told(false),
+      );
     },
   );
 }
@@ -348,6 +435,8 @@ export function openRepo(path: string): () => void {
   // 切回页面：请主机重读一遍（监听不到的也读得到），看着的改动跟着重读
   const back = () => {
     if (document.visibilityState !== "visible" || repoPath.value !== path) return;
+    // 不是仓库的：看看是不是初始化过了
+    if (isPlain(path)) return retryRepo();
     connection()?.call("repo.refresh", { repo: path }).then(
       () => (rtick.value += 1),
       () => undefined,

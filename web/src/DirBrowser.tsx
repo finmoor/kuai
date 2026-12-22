@@ -43,7 +43,8 @@ function baseName(path: string): string {
   return trimmed.slice(Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) + 1) || trimmed;
 }
 
-function isHome(dir: string): boolean {
+/** `dir` 是不是这台主机的主目录。 */
+export function isHome(dir: string): boolean {
   const home = handshake()?.home ?? "";
   const norm = (path: string) => {
     const one = path.replace(/\\/g, "/").replace(/\/+$/, "");

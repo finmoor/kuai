@@ -884,6 +884,18 @@ pub fn worktree_same_path(a: &str, b: &str) -> bool {
     fr_core::worktree::same_path(a, b)
 }
 
+/// 完整路径 `full` 在目录 `root` 里的话，相对它的路径（见 [`fr_core::term_link::within`]）。
+#[wasm_bindgen]
+pub fn path_within(root: &str, full: &str) -> Option<String> {
+    fr_core::term_link::within(root, full)
+}
+
+/// 主机上的路径所在的目录（见 [`fr_core::term_link::parent_dir`]）。
+#[wasm_bindgen]
+pub fn path_parent(path: &str) -> String {
+    fr_core::term_link::parent_dir(path)
+}
+
 /// 主机的 git（握手里报的 `git version …`）不低于这个版本；认不出算不够。
 #[wasm_bindgen]
 pub fn git_at_least(raw: &str, major: u32, minor: u32, patch: u32) -> bool {

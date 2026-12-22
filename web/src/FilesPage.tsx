@@ -32,6 +32,7 @@ import {
   openFile,
   pickFiles,
   pinned,
+  readActive,
   readInside,
   refresh,
   reload,
@@ -58,7 +59,7 @@ import {
   type Doc,
   type Opening,
 } from "./filesState";
-import { changes, gitUrl, nameOf, openRepo, pathOf, repoPath, repos, rtick, selected } from "./gitState";
+import { changes, gitUrl, isPlain, nameOf, openRepo, pathOf, repoPath, repos, rtick, selected } from "./gitState";
 import { findSubrepos, subrepos } from "./gitTrees";
 import { lastRepo, NoRepo, rememberRepo } from "./RepoTabs";
 import { blameUrl, fileHistoryUrl } from "./gitHistory";
@@ -246,24 +247,25 @@ function openItems(path: string): MenuEntry[] {
 /** 树的右键菜单（电脑版 `tree_menu`）：`row` 为空是空白处。 */
 function treeMenu(repo: string, row: { path: string; dir: boolean } | null): MenuEntry[] {
   const dir = !row ? "" : row.dir ? row.path : split(row.path)[0];
+  // 不是仓库的目录没有历史
+  const plain = isPlain(repo);
   const items: MenuEntry[] = [];
   if (row && !row.dir) {
     const { path } = row;
     items.push({ text: t("打开"), run: () => openFile(path, true) }, ...openItems(path), { sep: true });
     if (marks.value.files[path]) items.push({ text: t("查看改动"), run: () => showChanges(repo, path) });
-    items.push(
-      { text: t("文件历史"), run: () => go(fileHistoryUrl(repo, path)) },
-      { text: t("逐行追溯"), run: () => go(blameUrl(repo, path)) },
-      { sep: true },
-    );
+    if (!plain) {
+      items.push(
+        { text: t("文件历史"), run: () => go(fileHistoryUrl(repo, path)) },
+        { text: t("逐行追溯"), run: () => go(blameUrl(repo, path)) },
+        { sep: true },
+      );
+    }
   }
   if (row?.dir && row.path) {
     const { path } = row;
-    items.push(
-      { text: t("目录历史"), run: () => go(fileHistoryUrl(repo, `${path}/`)) },
-      { text: pinned().includes(path) ? t("取消固定") : t("固定"), run: () => togglePin(path) },
-      { sep: true },
-    );
+    if (!plain) items.push({ text: t("目录历史"), run: () => go(fileHistoryUrl(repo, `${path}/`)) });
+    items.push({ text: pinned().includes(path) ? t("取消固定") : t("固定"), run: () => togglePin(path) }, { sep: true });
   }
   items.push(
     { text: t("新建文件…"), run: () => void newFile(dir) },
@@ -304,8 +306,7 @@ function moreMenu(): MenuEntry[] {
 /** 顶栏「⋯」（电脑版 `file_head_menu`，服务器上的那份）。 */
 function headMenu(repo: string, path: string): MenuEntry[] {
   return [
-    { text: t("逐行追溯"), run: () => go(blameUrl(repo, path)) },
-    { sep: true },
+    ...(isPlain(repo) ? [] : [{ text: t("逐行追溯"), run: () => go(blameUrl(repo, path)) }, { sep: true } as MenuEntry]),
     { text: t("复制路径"), run: () => copy(fullPath(repo, path)) },
     { text: t("复制相对路径"), run: () => copy(path) },
     { sep: true },
@@ -892,7 +893,7 @@ function DocHead(props: { doc?: Doc; repo: string }) {
       <button class="ib" disabled={!mark} title={mark ? t("在「本地修改」中查看改动") : t("无未提交的改动")} onClick={() => doc && showChanges(repo, doc.path)}>
         <Icon name="fileDiff" />
       </button>
-      <button class="ib" disabled={!doc} title={t("查看改过此文件的提交")} onClick={() => doc && go(fileHistoryUrl(repo, doc.path))}>
+      <button class="ib" disabled={!doc || isPlain(repo)} title={t("查看改过此文件的提交")} onClick={() => doc && go(fileHistoryUrl(repo, doc.path))}>
         <Icon name="fileClock" />
       </button>
       <button
@@ -1236,7 +1237,7 @@ export function FilesPage(props: { at: FilesRoute }) {
     if (at.path) {
       const now = activeDoc();
       if (now?.path !== at.path || now.state === "idle") show(at.path, false);
-    }
+    } else readActive();
     // 别的页要跳到的行、要展开的目录：在树上选中、定位
     const want = takeWanted(path);
     if (want?.path) selectInTree(want.path);

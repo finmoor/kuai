@@ -29,9 +29,6 @@ pub const BLOB_MAX: u64 = 32 << 20;
 const PATH_MAX: usize = 400;
 /// 搜索最多列这么多个
 const SEARCH_MAX: usize = 200;
-/// 不在仓库里的目录搜索时最多往下走这么多层、看这么多项
-const WALK_DEPTH: usize = 6;
-const WALK_MAX: usize = 5000;
 /// 仓库里忽略的文件记这么久（浏览时一层一层点进去不用每次都问）
 const IGNORED_KEPT: Duration = Duration::from_secs(30);
 
@@ -287,7 +284,7 @@ async fn scope_of(channel: &Channel, path: &str, dir: bool) -> FileRef {
         None => ("", normal),
     };
     let base = if dir { normal } else { parent };
-    let repo = channel.repo_locate(base).await.ok().flatten();
+    let repo = (channel.repo_locate(base).await.ok()).and_then(|found| found.root);
     if let Some(repo) = repo {
         let lower = |text: &str| text.replace('\\', "/").to_lowercase();
         let root = repo.trim_end_matches(['/', '\\']);
@@ -738,17 +735,12 @@ impl Core {
         let conn = self.live(&host)?;
         let channel = Channel::Remote(conn.clone());
         let files: Vec<String> = runtime().block_on(async {
-            match channel.repo_files(&root, FilesKind::All).await {
-                Ok(mut files) => {
-                    if ignored {
-                        let extra = ignored_of(&conn, &host, &root).await;
-                        files.extend(extra.iter().cloned());
-                    }
-                    Ok(files)
-                }
-                // 不是仓库：往下走几层
-                Err(_) => walk(&channel, &root).await,
+            let mut files = channel.repo_files(&root, FilesKind::All).await?;
+            if ignored {
+                let extra = ignored_of(&conn, &host, &root).await;
+                files.extend(extra.iter().cloned());
             }
+            anyhow::Ok(files)
         })?;
         let found = textfile::filter_paths(files.iter().map(String::as_str), &query);
         Ok(found
@@ -1027,37 +1019,6 @@ fn trim_partial(bytes: &[u8]) -> &[u8] {
         Err(err) if err.error_len().is_none() => &bytes[..err.valid_up_to()],
         Err(_) => bytes,
     }
-}
-
-/// 不在仓库里的目录：往下走几层列出文件（目录末尾带 `/`）。
-async fn walk(channel: &Channel, root: &str) -> anyhow::Result<Vec<String>> {
-    let mut out = Vec::new();
-    let mut queue = vec![(String::new(), 0usize)];
-    while let Some((dir, depth)) = queue.pop() {
-        let Ok(entries) = channel.fs_list_confined(root, &dir).await else {
-            continue;
-        };
-        for entry in entries {
-            let path = match dir.is_empty() {
-                true => entry.name.clone(),
-                false => format!("{dir}/{}", entry.name),
-            };
-            if entry.dir {
-                out.push(format!("{path}/"));
-                // node_modules 这类大目录不往下走
-                if depth + 1 < WALK_DEPTH && !matches!(entry.name.as_str(), "node_modules" | ".git")
-                {
-                    queue.push((path, depth + 1));
-                }
-            } else {
-                out.push(path);
-            }
-            if out.len() >= WALK_MAX {
-                return Ok(out);
-            }
-        }
-    }
-    Ok(out)
 }
 
 #[cfg(test)]

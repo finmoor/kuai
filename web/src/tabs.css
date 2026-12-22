@@ -22,6 +22,8 @@
 .rtb-tab .rt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 2; color: var(--mute); }
 .rtb-tab .rtb-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
 .rtb-tab .pinned { flex: none; width: 11px; height: 11px; color: var(--mute); }
+/* 不是仓库的目录：文件夹（同电脑版 tab_mark） */
+.rtb-dir { flex: none; width: 15px; height: 15px; color: var(--mute); }
 .rtb-tab .spin { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--info); border-right-color: transparent; animation: rtb-spin .8s linear infinite; }
 @keyframes rtb-spin { to { transform: rotate(360deg); } }
 .rtb-tab .subs { flex: none; width: 20px; height: 20px; border-radius: 5px; display: inline-grid; place-items: center; color: var(--mute); }

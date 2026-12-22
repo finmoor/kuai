@@ -6,6 +6,7 @@ import { upload as uploadFiles } from "./attach";
 import { gitUrl } from "./gitState";
 import { HANDOFF_SIZE, canHandOff, handoffItems } from "./handoff";
 import { t } from "./i18n";
+import { dirOf, openDir } from "./openPath";
 import { commandItems } from "./pluginCommands";
 import { exportChat } from "./sessionExport";
 import { splitEntry } from "./sessionSplit";
@@ -231,7 +232,7 @@ export interface MenuHooks {
 }
 
 /**
- * 会话的菜单（同电脑版 `term_menu`）。四组：看（打开仓库、固定）、这个会话（重命名、发送文件、定时任务、转交、导出）、
+ * 会话的菜单（同电脑版 `term_menu`）。四组：看（打开仓库或目录、固定）、这个会话（重命名、发送文件、定时任务、转交、导出）、
  * 运行（休眠或继续、不自动休眠、重启）、结束（归档、结束并删除）。
  */
 export function sessionMenu(row: SessionRow, hooks: MenuHooks): MenuEntry[] {
@@ -239,7 +240,9 @@ export function sessionMenu(row: SessionRow, hooks: MenuHooks): MenuEntry[] {
   const pinned = sidePrefs.value.terms.includes(row.id);
   const actions = sessionActions(row.id);
   const items: MenuEntry[] = [];
+  const dir = dirOf(row.id);
   if (group?.kind === "repo") items.push({ text: t("打开仓库"), run: () => go(gitUrl(group.key)) });
+  else if (dir) items.push({ text: t("在文件页中打开"), run: () => void openDir(dir, true) });
   const at = route.value;
   const beside = splitEntry(row, at.page === "session" ? at.id : null);
   if (beside) items.push(beside);

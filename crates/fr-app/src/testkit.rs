@@ -112,6 +112,16 @@ impl Ui {
         unsafe { std::env::set_var("HOME", &home) };
     }
 
+    /// 测试目录在 Kuai 自己的仓库里：要「不是仓库的目录」时先调（在 [`Self::workspace`] 之前，常驻进程
+    /// 带着它启动），git 找仓库时不往测试目录上面找。
+    pub fn outside_repos(&mut self) {
+        let key = "GIT_CEILING_DIRECTORIES";
+        self.restore.push((key, std::env::var_os(key)));
+        let dir = self.dir.to_string_lossy().replace('\\', "/");
+        // SAFETY: 同 `Ui::new`
+        unsafe { std::env::set_var(key, dir) };
+    }
+
     /// 用测试的 kuaid 跑一条 `kuai` 命令（连的是测试的常驻进程），返回标准输出；失败 panic。
     pub fn kuai(&self, args: &[&str]) -> String {
         let out = std::process::Command::new(&self.kuaid)

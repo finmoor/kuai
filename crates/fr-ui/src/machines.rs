@@ -1711,6 +1711,16 @@ impl AppState {
         }
     }
 
+    /// 认出来的仓库（会话里点到的文件在它里面、会话开在它里面、刚初始化的）登记进列表；主机 `host` 的
+    /// 窗口原来当普通目录的，不再当普通目录。
+    pub fn adopt_repo(&mut self, host: &str, entry: &RepoEntry, cx: &mut Context<Self>) {
+        log::info!("登记到仓库列表：{}", entry.path);
+        self.add_repo(entry.clone(), cx);
+        self.edit_host_view(host, cx, |view| {
+            (view.form.dirs).retain(|dir| !fr_core::repo_tabs::same_path(dir, &entry.path))
+        });
+    }
+
     /// 从它所在那台电脑的列表里去掉仓库（仓库本身不动）；各台电脑的工作区里有它的也去掉。
     pub fn remove_repo(&mut self, entry: &RepoEntry, cx: &mut Context<Self>) {
         let machine = machine_of(entry).to_string();

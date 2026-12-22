@@ -5,6 +5,7 @@ import { worktree_same_path as same_dir } from "./core/fr_web";
 import { Avatar, groupName } from "./Head";
 import { Icon, Logo } from "./icons";
 import { t, tf } from "./i18n";
+import { openDir } from "./openPath";
 import {
   archive,
   closesByArchive,
@@ -203,7 +204,7 @@ function Row(props: { row: SessionRow; on: boolean; pinned?: boolean; place?: st
 }
 
 /** 一层的头（同电脑版 `folder_head`）：色块、名字；收起时写收起了几个，里面有要看的加一个点；悬停时个数换成
- * 「+」；右边箭头。点一下收起、展开，双击打开仓库。 */
+ * 「+」；右边箭头。点一下收起、展开，双击打开仓库（不是仓库的目录到文件页）。 */
 function GroupHead(props: { group: SessionGroup; shut: boolean; hidden: SessionRow[] }) {
   const { group, shut, hidden } = props;
   const name = groupName(group);
@@ -224,13 +225,14 @@ function GroupHead(props: { group: SessionGroup; shut: boolean; hidden: SessionR
         : null;
   const repo = group.kind === "repo";
   const pinned = sidePrefs.value.repos.includes(group.key);
-  const archived = archives.value.find((one) => one.kind === group.kind && one.key === group.key)?.rows.length ?? 0;
+  const archived = archives.value.find((one) => one.kind === group.kind && same_dir(one.key, group.key))?.rows.length ?? 0;
   const items = (): MenuEntry[] => {
     const list: MenuEntry[] = [];
     if (group.kind !== "scratch") list.push({ text: pinned ? t("取消固定") : t("固定"), run: () => togglePinRepo(group.key) }, { sep: true });
     list.push({ text: t("新建终端"), children: termMenu(group.key, name) });
     list.push({ text: t("新建定时任务…"), run: () => go(`/tasks?new&${new URLSearchParams({ repo: repo ? group.key : "" })}`) });
     if (repo) list.push({ text: t("打开仓库"), run: () => openRepo(group.key) });
+    else if (group.kind === "dir") list.push({ text: t("在文件页中打开"), run: () => void openDir(group.key, true) });
     if (archived > 0) list.push({ text: t("查看归档"), trail: String(archived), run: () => go("/archive") });
     if (repo) list.push(...commandItems({ kind: "repo", path: group.key }));
     return list;
@@ -241,7 +243,7 @@ function GroupHead(props: { group: SessionGroup; shut: boolean; hidden: SessionR
       title={group.kind === "scratch" ? undefined : group.key}
       ref={box}
       onClick={() => toggleShut(group.key)}
-      onDblClick={() => repo && openRepo(group.key)}
+      onDblClick={() => (repo ? openRepo(group.key) : group.kind === "dir" && void openDir(group.key, true))}
       onContextMenu={(event) => menu(event, items())}
     >
       <Avatar name={name} kind={group.kind} />

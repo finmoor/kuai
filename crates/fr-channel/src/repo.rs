@@ -320,13 +320,12 @@ impl Channel {
         self.repo_bytes(m::REPO_BLOB_GET, ask)
     }
 
-    /// `path`（目录）所在仓库的根；不在仓库里是 None。目录进不去、仓库打不开的回错误。
-    pub fn repo_locate(&self, path: &str) -> BoxFuture<'static, Result<Option<String>>> {
+    /// `path`（目录）在哪个仓库里（见 [`Located`]）。目录进不去、仓库打不开的回错误。
+    pub fn repo_locate(&self, path: &str) -> BoxFuture<'static, Result<Located>> {
         let ask = LocateAsk {
             path: path.to_string(),
         };
-        let call = self.repo_get::<Located>(m::REPO_LOCATE, &ask);
-        async move { Ok(call.await?.root) }.boxed()
+        self.repo_get::<Located>(m::REPO_LOCATE, &ask)
     }
 
     /// 仓库里的文件（`git ls-files`，见 [`FilesKind`]）。
@@ -568,7 +567,7 @@ impl Channel {
         self.repo_items(m::REPO_CONFIG_GET, &ask)
     }
 
-    /// 在已有的目录里建仓库，回仓库根（同 [`Self::repo_locate`]）。
+    /// 在已有的目录里建仓库，回仓库根。
     pub fn repo_init(&self, dir: &str) -> BoxFuture<'static, Result<Option<String>>> {
         let ask = InitAsk {
             dir: dir.to_string(),

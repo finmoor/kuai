@@ -86,7 +86,7 @@ use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -155,6 +155,8 @@ pub enum RepoEvent {
     },
     /// 换了一页（Git、终端、文件）：主窗口记下显示着的是哪一页
     Page,
+    /// 按普通目录打开的成了仓库（点了「初始化仓库」、在终端里 `git init`）：主窗口登记进列表
+    Inited(RepoEntry),
 }
 
 impl EventEmitter<RepoEvent> for RepoView {}
@@ -181,6 +183,10 @@ pub struct RepoView {
     connect_task: Option<Task<()>>,
     /// 连接失败或读不了仓库的原因
     error: Option<SharedString>,
+    /// 不是仓库，按普通目录打开（会话里点到的）：文件页照用，Git 页给「初始化仓库」
+    plain: bool,
+    /// 正在初始化
+    init_task: Option<Task<()>>,
     mode: Mode,
     /// 是不是当前显示的标签页
     visible: bool,
@@ -336,6 +342,8 @@ impl RepoView {
             connecting: false,
             connect_task: None,
             error: None,
+            plain: false,
+            init_task: None,
             mode: Mode::History,
             visible: false,
             status: None,
@@ -478,6 +486,7 @@ impl RepoView {
     /// [`Self::on_snapshot`]。只在看得见时订阅，见 [`Self::apply_visibility`]。
     fn subscribe_repo(&mut self, channel: &Channel, cx: &mut Context<Self>) {
         let mut stream = channel.repo_watch(&self.entry.path, false);
+        let (channel, path) = (channel.clone(), self.entry.path.clone());
         self.parked = None;
         self.watch_retry.lost = false;
         self.watch_retry.since = Some(std::time::Instant::now());
@@ -495,10 +504,12 @@ impl RepoView {
                     Err(err) => failure = Some(err),
                 }
             }
+            let mut plain = false;
             if let Some(err) = &failure {
                 log::info!("仓库订阅结束：{err:#}");
+                plain = (channel.repo_locate(&path).await).is_ok_and(|found| found.root.is_none());
             }
-            this.update(cx, |this, cx| this.subscription_ended(failure, cx))
+            this.update(cx, |this, cx| this.subscription_ended(failure, plain, cx))
                 .ok();
         }));
     }
@@ -512,14 +523,21 @@ impl RepoView {
 
     /// 订阅结束了。主机的连接断了就按现在的设置重连（改了主机设置时也会主动断开）。读不了（仓库目录
     /// 没了、换了，kuaid 太旧、起不来）的说出原因；连接断了的不带错误（见 [`fr_channel::RepoStream`]），
-    /// 不说。都是隔一会儿重新订阅，越订不上隔得越久。
-    fn subscription_ended(&mut self, failure: Option<anyhow::Error>, cx: &mut Context<Self>) {
+    /// 不说；不是仓库的（`plain`）按普通目录显示。都是隔一会儿重新订阅，越订不上隔得越久。
+    fn subscription_ended(
+        &mut self,
+        failure: Option<anyhow::Error>,
+        plain: bool,
+        cx: &mut Context<Self>,
+    ) {
         if matches!(&self.channel, Some(Channel::Remote(conn)) if !conn.is_alive()) {
             self.watch_retry.lost = true;
             self.refresh(cx);
             return;
         }
-        if let Some(err) = failure {
+        if plain {
+            self.become_plain(cx);
+        } else if let Some(err) = failure {
             self.error = Some(format!("{err:#}").into());
         }
         let retry = &mut self.watch_retry;
@@ -539,6 +557,48 @@ impl RepoView {
                 if this.visible && this.watch_retry.lost {
                     this.refresh(cx);
                 }
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// 不是仓库（会话里点到的目录、`.git` 删了的）：原来读到的都不算了。打开时就知道的由外面先说，
+    /// 不等订阅失败。
+    pub fn become_plain(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        if self.plain {
+            return;
+        }
+        self.plain = true;
+        self.status = None;
+        self.in_progress = None;
+        self.refs = Refs::default();
+        self.history_key = None;
+        self.first_status = true;
+        self.files_status_changed(cx);
+    }
+
+    /// 是不是按普通目录打开的（不是仓库）。
+    pub fn is_plain(&self) -> bool {
+        self.plain
+    }
+
+    /// Git 页的「初始化仓库」：在这个目录里 `git init`，成了接着订阅，读到了就是平常的仓库页。
+    fn init_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(channel) = self.channel.clone() else {
+            return;
+        };
+        let dir = self.entry.path.clone();
+        self.init_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let made = fr_ui::open_dir::init(&channel, &dir).await;
+            this.update_in(cx, |this, window, cx| {
+                this.init_task = None;
+                match made {
+                    Ok(_) => this.refresh(cx),
+                    Err(err) => fr_ui::shell::report(Err(err), window, cx),
+                }
+                cx.notify();
             })
             .ok();
         }));
@@ -640,6 +700,9 @@ impl RepoView {
             remotes,
         } = snapshot;
         self.error = None;
+        if std::mem::take(&mut self.plain) {
+            cx.emit(RepoEvent::Inited(self.entry.clone()));
+        }
         self.in_progress = head.op;
         self.files_truncated = head.files_truncated;
         self.submodules = submodules;
@@ -1192,9 +1255,56 @@ impl RepoView {
             .into_any_element()
     }
 
+    /// 不是仓库的目录的 Git 页：说一声，带「初始化仓库」。主目录不给初始化（多半是点错了，整个主目录
+    /// 变成仓库很难收拾）。
+    fn render_not_repo(&self, channel: &Channel, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (fg, muted) = (theme.foreground, theme.muted_foreground);
+        let home = fr_ui::open_dir::is_home(channel, &self.entry.path);
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .px(px(24.))
+            .child(
+                Icon::new(IconName::Folder)
+                    .size(px(28.))
+                    .text_color(muted)
+                    .mb(px(4.)),
+            )
+            .child(div().text_color(fg).child(tr("此目录不是 Git 仓库")))
+            .child(
+                div()
+                    .max_w(px(640.))
+                    .text_sm()
+                    .text_color(muted)
+                    .child(self.entry.path.clone()),
+            )
+            .when(!home, |body| {
+                body.child(
+                    div().mt(px(10.)).child(
+                        Button::new("repo-init")
+                            .small()
+                            .primary()
+                            .label(tr("初始化仓库"))
+                            .tooltip(tr("初始化不影响现有文件"))
+                            .loading(self.init_task.is_some())
+                            .disabled(self.init_task.is_some())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.init_here(window, cx)),
+                            ),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+
     /// Git 页的右边：工具栏，停在一半的操作的横幅，下面是本地修改或提交历史。
     fn render_git_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let main = if self.channel.is_none() {
+        let main = if let Some(channel) = self.channel.clone().filter(|_| self.plain) {
+            self.render_not_repo(&channel, cx)
+        } else if self.channel.is_none() {
             match self.error.clone() {
                 Some(err) => self.render_placeholder(err, true, cx),
                 None => {

@@ -876,8 +876,11 @@ impl RepoView {
 
     /// 工作区状态读回来了：树里的标记跟着变。
     pub(super) fn files_status_changed(&mut self, cx: &mut Context<Self>) {
-        if let Some(status) = &self.status {
-            self.files.set_status(status);
+        match &self.status {
+            Some(status) => self.files.set_status(status),
+            // 不是仓库了（见 `become_plain`）：标记、变淡的都不算了
+            None if self.plain => self.files.set_status(&Default::default()),
+            None => {}
         }
         if self.page == Page::Files || self.files.loaded {
             self.refresh_files(cx);
@@ -1236,7 +1239,8 @@ impl RepoView {
     }
 
     /// 终端里按住 Ctrl 单击了仓库里的 `path`（相对仓库根，`/` 分隔）：切到文件页打开它，带行号的
-    /// （`at`，从 1 起）光标跳到那一行；目录在树里展开、选中；仓库根（空的）只切到文件页。
+    /// （`at`，从 1 起）光标跳到那一行；目录在树里展开、选中（左栏收着的展开：目录只在树里看得到）；仓库根
+    /// （空的）只切到文件页。
     pub fn show_path(
         &mut self,
         path: String,
@@ -1254,6 +1258,9 @@ impl RepoView {
         }
         if dir || path.is_empty() {
             self.show_page(Page::Files, window, cx);
+            if self.sidebar_hidden(cx) {
+                self.toggle_sidebar(window, cx);
+            }
             if !path.is_empty() {
                 self.expand_dir(path.clone(), cx);
                 self.reveal_in_tree(&path, cx);

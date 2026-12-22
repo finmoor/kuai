@@ -685,7 +685,8 @@ impl RepoView {
 
     /// 左栏：这一页的内容；子仓库的页面顶上多一个返回。藏着时不画。
     pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.sidebar_hidden(cx) {
+        // 不是仓库的目录：Git 页没有分支、提交可列
+        if self.sidebar_hidden(cx) || (self.plain && self.page == Page::Git) {
             return None;
         }
         let theme = cx.theme();

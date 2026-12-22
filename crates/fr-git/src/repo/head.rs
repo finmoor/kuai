@@ -205,7 +205,8 @@ impl RepoView {
 
     /// 面包屑：分支 ⌄（仓库名在窗口的标签行上）。
     fn render_crumb(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        crumb_row().child(self.render_branch_button(cx))
+        // 不是仓库的目录没有分支
+        crumb_row().children((!self.plain).then(|| self.render_branch_button(cx)))
     }
 
     /// 面包屑最后的分支：点开切换分支、新建分支；左栏的分支拖到这里是合并或变基。
@@ -420,12 +421,12 @@ impl RepoView {
                             .size(px(12.))
                             .text_color(dim),
                     )
-                    .disabled(!self.op.is_none() || self.channel.is_none())
+                    .disabled(!self.op.is_none() || self.channel.is_none() || self.plain)
                     .dropdown_menu_with_anchor(Anchor::TopRight, menu)
                     .into_any_element(),
             ),
         };
-        let idle = self.op.is_none() && self.channel.is_some();
+        let idle = self.op.is_none() && self.channel.is_some() && !self.plain;
         let act = h_flex()
             .id(SharedString::from(format!("{}-act", act.id)))
             .flex_none()
@@ -507,7 +508,7 @@ impl RepoView {
         let view = cx.entity().downgrade();
         let entry = self.entry.clone();
         let app = self.app.clone();
-        let is_sub = self.sub_of.is_some();
+        let unlisted = self.sub_of.is_some() || self.plain;
         let running = self.activity_running();
         let dir = self.entry.path.clone();
         let server = (self.entry.server.as_deref())
@@ -599,8 +600,8 @@ impl RepoView {
                             cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
                         }),
                 );
-            // 子仓库不在仓库列表里，没有可改的显示名称
-            let menu = match is_sub {
+            // 子仓库、不是仓库的目录不在仓库列表里，没有可改的显示名称
+            let menu = match unlisted {
                 true => menu,
                 false => {
                     let (view, entry) = (view.clone(), entry.clone());

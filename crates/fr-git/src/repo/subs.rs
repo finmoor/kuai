@@ -232,7 +232,7 @@ pub async fn summarize(channel: Channel, repo: String) -> Summary {
 
 /// 仓库根（kuaid 的 `repo.locate`）；不在仓库里、读不了是 None。
 pub(super) async fn toplevel(channel: &Channel, path: &str) -> Option<String> {
-    channel.repo_locate(path).await.ok().flatten()
+    channel.repo_locate(path).await.ok()?.root
 }
 
 /// `path` 是不是独立的仓库：有自己的仓库根，不是外面那个（`outer`，外面仓库的 [`toplevel`]）。
@@ -561,7 +561,7 @@ impl RepoView {
                         notes: notes.clone(),
                     }),
                     RepoEvent::Page => cx.emit(RepoEvent::Page),
-                    RepoEvent::Rename(_) => {}
+                    RepoEvent::Rename(_) | RepoEvent::Inited(_) => {}
                 })
                 .detach();
                 // 标签上的「正在做」、标题跟着它变

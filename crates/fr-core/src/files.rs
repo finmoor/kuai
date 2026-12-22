@@ -999,8 +999,67 @@ pub fn find_repos(repo: &str) -> Result<SubRepos> {
     Ok(found)
 }
 
+/// 不是仓库的目录列文件时往下最多走几层、最多看几个目录、最多列几个文件。
+const WALK_MAX_DEPTH: usize = 8;
+const WALK_MAX_DIRS: usize = 5_000;
+const WALK_MAX_FILES: usize = 20_000;
+
+/// 不是仓库的目录里的文件（按名称过滤用），写法同 `git ls-files`：相对 `dir`、用 `/` 分隔，里面的
+/// 仓库只列一项目录（末尾带 `/`）。`.git`、`node_modules` 不进去，指向目录的链接不跟；近的先列，到了
+/// 上限不再列。
+pub fn walk_files(dir: &str) -> Result<Vec<String>> {
+    let root = resolve(dir, "")?;
+    fs::read_dir(&root).with_context(|| tf!("无法读取 {path}", path = root.display()))?;
+    let mut found = Vec::new();
+    let mut level: Vec<(PathBuf, String)> = vec![(root, String::new())];
+    let mut seen = 0;
+    'walk: for _ in 0..WALK_MAX_DEPTH {
+        let mut next = Vec::new();
+        for (dir, relative) in level {
+            seen += 1;
+            if seen > WALK_MAX_DIRS {
+                break 'walk;
+            }
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if found.len() >= WALK_MAX_FILES {
+                    break 'walk;
+                }
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                let (path, name) = (entry.path(), entry.file_name());
+                let name = name.to_string_lossy();
+                let relative = match relative.is_empty() {
+                    true => name.to_string(),
+                    false => format!("{relative}/{name}"),
+                };
+                if kind.is_dir() {
+                    match name.as_ref() {
+                        ".git" | "node_modules" => {}
+                        _ if fs::symlink_metadata(path.join(".git")).is_ok() => {
+                            found.push(format!("{relative}/"))
+                        }
+                        _ => next.push((path, relative)),
+                    }
+                } else if kind.is_file() || path.is_file() {
+                    found.push(relative);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        level = next;
+    }
+    found.sort_unstable();
+    Ok(found)
+}
+
 /// `dir` 是工作树（`git worktree add` 建的）：`.git` 是文件，指向的目录里有 `commondir`（子模块的没有）。
-fn linked_worktree(dir: &Path) -> bool {
+pub fn linked_worktree(dir: &Path) -> bool {
     let Ok(text) = fs::read_to_string(dir.join(".git")) else {
         return false;
     };
@@ -1501,6 +1560,39 @@ mod tests {
         assert_eq!(found.worktrees, ["trees/rel", "trees/wt"]);
         assert!(!found.truncated);
         assert!(find_repos(temp.0.join("nope").to_str().unwrap()).is_err());
+    }
+
+    #[test]
+    fn 不是仓库的目录列文件_不进_git_和_node_modules_里面的仓库只列一项() {
+        let temp = TempRepo::new();
+        let put = |path: &str| {
+            let full = temp.0.join(path);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(full, "x").unwrap();
+        };
+        for path in [
+            "a.txt",
+            "docs/b.md",
+            "docs/deep/c.md",
+            ".hidden/d",
+            ".git/config",
+            "node_modules/x/index.js",
+            "inner/.git/HEAD",
+            "inner/src/e.rs",
+        ] {
+            put(path);
+        }
+        assert_eq!(
+            walk_files(temp.repo()).unwrap(),
+            [
+                ".hidden/d",
+                "a.txt",
+                "docs/b.md",
+                "docs/deep/c.md",
+                "inner/"
+            ]
+        );
+        assert!(walk_files(temp.0.join("nope").to_str().unwrap()).is_err());
     }
 
     #[test]

@@ -82,7 +82,9 @@ fn restore_entry(
     known: &[RepoEntry],
     form: &fr_ui::settings::SessionForm,
 ) -> Option<RepoEntry> {
-    (known.contains(entry) || form.dirs.contains(&entry.path)).then(|| entry.clone())
+    // 原来是普通目录、后来初始化成了仓库的，写法可能不同
+    let repo = known.iter().find(|repo| repo.same_repo(entry)).cloned();
+    repo.or_else(|| form.dirs.contains(&entry.path).then(|| entry.clone()))
 }
 
 /// 旧版只记了路径：仓库只在列表里恰好一个对得上时认（直连和转接的同路径分不清就不选）；别的照

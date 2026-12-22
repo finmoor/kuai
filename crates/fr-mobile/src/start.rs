@@ -11,9 +11,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fr_channel::TermItem;
+use fr_channel::{Channel, Connection, TermItem};
 use fr_core::agent;
 use fr_core::i18n::tr;
 use fr_core::preset::{self, Preset};
@@ -21,8 +22,10 @@ use fr_core::program::Program;
 use fr_core::protocol::{SessionStart, TermLaunch, TermOpen};
 use fr_core::quota;
 use fr_core::session_name::split_key;
+use fr_core::store::Op;
 use fr_core::task::{self, Confirm, term_efforts};
 use fr_core::tasks::{ModelAsk, SessionDirAsk};
+use fr_core::term_link::within;
 use fr_core::tf;
 use futures::StreamExt as _;
 use serde::{Deserialize, Serialize};
@@ -474,8 +477,16 @@ impl Core {
     }
 
     /// 开始：开好会话、等它出现在列表里，返回它的编号。记住这次选的。
-    pub fn start_session(&self, host: String, request: NewRequest) -> Result<String, CoreError> {
+    pub fn start_session(
+        &self,
+        host: String,
+        mut request: NewRequest,
+    ) -> Result<String, CoreError> {
         let (conn, preset) = self.target(&host, &request.preset)?;
+        // 「其他目录」里可以写 `~`：换成完整路径，会话的名字、登记的仓库照它写
+        if !request.dir.is_empty() {
+            request.dir = fr_core::clone::host_dir(&request.dir, &conn.hello);
+        }
         let agent = preset.as_ref().and_then(Preset::chat_program);
         let chat = request.chat && agent.is_some();
         let command = preset
@@ -570,6 +581,9 @@ impl Core {
         );
         self.remember(&host, &request, chat);
         self.await_listed(&host, &id);
+        if !request.dir.is_empty() {
+            self.recognize_dir(&host, &conn, request.dir);
+        }
         Ok(id)
     }
 
@@ -681,12 +695,36 @@ impl Core {
         }
     }
 
+    /// 会话开在「其他目录」里：那个目录自己就是仓库、列表里还没有的话登记进去（没加入工作区的那一组），
+    /// 电脑上才看得到它的分支、改动、Git 页。别的仓库的工作树、列表里的仓库里面的不登记（同电脑版
+    /// `recognize_dir`）。
+    fn recognize_dir(&self, host: &str, conn: &Arc<Connection>, dir: String) {
+        let inside = |repo: &RepoView| within(&repo.path, &dir).is_some();
+        let listed = (self.inner).read_board(host, |board| {
+            (board.repo_views().iter()).any(|repo| repo.listed && inside(repo))
+        });
+        if listed.unwrap_or(true) {
+            return;
+        }
+        let conn = conn.clone();
+        runtime().spawn(async move {
+            let found = Channel::Remote(conn.clone()).repo_locate(&dir).await;
+            let own = found.is_ok_and(|found| {
+                let root = found.root.as_deref().unwrap_or_default();
+                !found.worktree && within(root, &dir).is_some_and(|rest| rest.is_empty())
+            });
+            if own && let Err(err) = conn.state_apply(vec![Op::AddRepo { path: dir }]).await {
+                log::warn!("登记不进仓库列表：{err:#}");
+            }
+        });
+    }
+
     /// 这台的连接和选的预设（只开 shell 是 None）。
     fn target(
         &self,
         host: &str,
         preset: &str,
-    ) -> Result<(std::sync::Arc<fr_channel::Connection>, Option<Preset>), CoreError> {
+    ) -> Result<(Arc<Connection>, Option<Preset>), CoreError> {
         let conn = self
             .inner
             .conn_of(host)

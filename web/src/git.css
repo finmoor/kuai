@@ -1068,6 +1068,12 @@ input.field.mono { font-family: var(--mono); }
 .gwait .gw-t { max-width: 640px; font-size: calc(14px * var(--k)); color: var(--mute); text-align: center; white-space: pre-wrap; }
 .gwait .gw-t.err { color: var(--del); }
 .gwait .btn { height: 26px; padding: 0 10px; font-size: calc(12.5px * var(--k)); }
+/* 不是仓库的目录（同电脑版 render_not_repo）：文件夹 28，一句话，路径小一号，按钮离远一点 */
+.gwait.notrepo { gap: 6px; padding: 0 24px; }
+.gwait.notrepo > svg { width: 28px; height: 28px; color: var(--mute); margin-bottom: 4px; }
+.gwait.notrepo b { font-weight: 400; font-size: calc(14px * var(--k)); }
+.gwait.notrepo .gw-t { font-size: calc(12.5px * var(--k)); overflow-wrap: anywhere; }
+.gwait.notrepo .btn { margin-top: 10px; }
 
 /* 并排放不下（同电脑版 narrow_split_strip）：28 高、左右 12、黄色 10% 底、下边线，12 号字，info 图标黄色，右边超小号按钮 */
 .dnarrow { flex: none; height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 12px; background: color-mix(in srgb, var(--warn) 10%, transparent); border-bottom: 1px solid var(--line); font-size: calc(12px * var(--k)); }

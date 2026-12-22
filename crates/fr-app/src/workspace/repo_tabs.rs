@@ -4,7 +4,8 @@
 //!
 //! - 标签：色块、名字（看着的是它的子仓库时后面带上）、有改动的点、正在做的转圈，固定的带图钉；
 //!   当前的浮起来（同标题栏选中的页）。当前标签有子仓库的带「⌄」：列出子仓库，也在这里把子仓库
-//!   固定到标签行上。标签上没有关闭，移出工作区在「管理仓库」里。
+//!   固定到标签行上。标签上没有关闭，移出工作区在「管理仓库」里；单独开着的（列表里没有的目录、工作
+//!   树）右键能关。
 //! - 先后（[`tab_list`]）：固定的在前，按固定的先后；后面没固定的，拖动排过的按排过的先后，没排过
 //!   的照这一组里的先后。拖着排（[`move_tab`]），落进固定的那一段就固定，落进没固定的那一段就取消
 //!   固定；右键也能固定、取消固定。各组各记各的，记在这台电脑上（`HostView::tabs`）。
@@ -37,6 +38,7 @@ struct HiddenTab {
     entry: RepoEntry,
     changed: bool,
     pinned: bool,
+    plain: bool,
     /// 固定的子仓库所在的仓库（名字前面带上它，同名的子仓库分得清）
     root: Option<RepoEntry>,
 }
@@ -220,6 +222,30 @@ fn dot(color: Hsla) -> Div {
     div().flex_none().size(px(6.)).rounded_full().bg(color)
 }
 
+/// 标签前面的：仓库是色块，不是仓库的目录画文件夹。
+fn tab_mark(name: &str, plain: bool, cx: &App) -> AnyElement {
+    match plain {
+        true => Icon::new(IconName::Folder)
+            .size(px(15.))
+            .flex_none()
+            .text_color(cx.theme().muted_foreground)
+            .into_any_element(),
+        false => ui::repo_chip(name, 16., cx).into_any_element(),
+    }
+}
+
+/// 标签右键菜单里跟着标签的情况变的。
+#[derive(Clone)]
+struct TabKind {
+    pinned: bool,
+    /// 不是仓库，按普通目录打开的：没有工作区、重命名
+    plain: bool,
+    /// 不在这台主机的仓库列表里、单独开着的（普通目录、工作树）：能关掉
+    loose: bool,
+    /// 看着的是它的哪个子仓库
+    inner: Option<RepoEntry>,
+}
+
 impl Workspace {
     /// 一个仓库在标签上的情况：打开过的照它的页面（实时），没打开过的照扫到的（`scan`）。
     fn brief(&self, repo: &RepoEntry, cx: &App) -> Brief {
@@ -271,6 +297,60 @@ impl Workspace {
             .collect();
         let known = scope::candidates(app, &self.host);
         with_loose(tab_list(&repos, &self.tab_order(cx)), &open, &known)
+    }
+
+    /// 打开着、按普通目录打开的（不是仓库）。
+    fn opened_plain(&self, entry: &RepoEntry, cx: &App) -> bool {
+        (self.tabs.iter())
+            .find(|tab| tab.entry.same_repo(entry))
+            .is_some_and(|tab| tab.view.read(cx).is_plain())
+    }
+
+    /// 在这台主机的仓库列表里（子仓库跟着它所在的仓库算）。
+    fn listed(&self, entry: &RepoEntry, cx: &App) -> bool {
+        scope::candidates(self.app.read(cx), &self.host)
+            .iter()
+            .any(|repo| repo.same_repo(entry) || repo.contains(entry))
+    }
+
+    /// 关掉单独开着的一个标签（列表里没有它，不关就一直在）。正看着它的话换到这一行的下一个，没有别的
+    /// 回会话页。有没保存的文件、正在做操作时先问。
+    fn close_loose(&mut self, entry: &RepoEntry, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.entry.same_repo(entry)) else {
+            return;
+        };
+        let view = tab.view.read(cx);
+        let unsaved = view.unsaved_with_subs(cx);
+        let busy = usize::from(view.busy_with_subs(cx).is_some());
+        if unsaved + busy > 0 {
+            let title = tf!(
+                "关闭「{name}」？",
+                name = self.app.read(cx).repo_name(entry)
+            );
+            let (this, entry) = (cx.entity().downgrade(), entry.clone());
+            return self.confirm_discard(title, unsaved, busy, window, cx, move |window, cx| {
+                this.update(cx, |this, cx| this.close_loose_now(&entry, window, cx))
+                    .ok();
+            });
+        }
+        self.close_loose_now(entry, window, cx);
+    }
+
+    fn close_loose_now(&mut self, entry: &RepoEntry, window: &mut Window, cx: &mut Context<Self>) {
+        let front = self.front_repo().is_some_and(|now| now.same_repo(entry));
+        let next = front
+            .then(|| {
+                let tabs = self.tab_spots(cx);
+                let at = tabs.iter().position(|tab| tab.entry.same_repo(entry))?;
+                let before = || at.checked_sub(1).and_then(|at| tabs.get(at));
+                let beside = tabs.get(at + 1).or_else(before);
+                beside.map(|tab| tab.entry.clone())
+            })
+            .flatten();
+        self.drop_repo_tabs(entry, window, cx);
+        if let Some(next) = next {
+            self.open_in_side(next, window, cx);
+        }
     }
 
     /// 改这一组的先后，记在这台电脑上。
@@ -499,6 +579,7 @@ impl Workspace {
                     entry: tab.entry.clone(),
                     changed: briefs[*ix].changed(),
                     pinned: tab.pinned,
+                    plain: self.opened_plain(&tab.entry, cx),
                     root,
                 }
             })
@@ -740,7 +821,7 @@ impl Workspace {
     /// 仓库所在的仓库、带图钉；最下面「取消固定」不用先切过去。
     fn render_tabs_more(&self, hidden: Vec<HiddenTab>, cx: &mut Context<Self>) -> impl IntoElement {
         let app = self.app.read(cx);
-        let rows: Vec<(RepoEntry, SharedString, bool, bool)> = hidden
+        let rows: Vec<(RepoEntry, SharedString, bool, bool, bool)> = hidden
             .into_iter()
             .map(|tab| {
                 let name = app.repo_name(&tab.entry);
@@ -748,7 +829,7 @@ impl Workspace {
                     Some(root) => format!("{} / {name}", app.repo_name(root)).into(),
                     None => name,
                 };
-                (tab.entry, name, tab.changed, tab.pinned)
+                (tab.entry, name, tab.changed, tab.pinned, tab.plain)
             })
             .collect();
         let count = rows.len();
@@ -770,9 +851,9 @@ impl Workspace {
                 .tooltip(tr("更多仓库"))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, cx| {
                     menu = menu.min_w(px(240.)).max_h(px(480.)).scrollable(true);
-                    for (entry, name, changed, pinned) in rows.iter() {
-                        let (this, entry, name, changed, pinned) =
-                            (this.clone(), entry.clone(), name.clone(), *changed, *pinned);
+                    for (entry, name, changed, pinned, plain) in rows.iter() {
+                        let (this, entry, name) = (this.clone(), entry.clone(), name.clone());
+                        let (changed, pinned, plain) = (*changed, *pinned, *plain);
                         menu = menu.item(
                             PopupMenuItem::element(move |_, cx| {
                                 let (warning, muted) =
@@ -780,7 +861,7 @@ impl Workspace {
                                 h_flex()
                                     .w_full()
                                     .gap(px(9.))
-                                    .child(ui::repo_chip(&name, 16., cx))
+                                    .child(tab_mark(&name, plain, cx))
                                     .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                                     .when(changed, |row| row.child(dot(warning)))
                                     .when(pinned, |row| {
@@ -953,8 +1034,15 @@ impl Workspace {
             grab: Point::default(),
         };
         let (open, aim_target, drop_target) = (repo.clone(), repo.clone(), repo.clone());
-        let (menu_entry, menu_inner, menu_home) = (repo.clone(), inner_entry, home.clone());
-        let (menu_app, menu_this, pinned) = (self.app.clone(), cx.entity().downgrade(), tab.pinned);
+        let plain = self.opened_plain(repo, cx);
+        let kind = TabKind {
+            pinned: tab.pinned,
+            plain,
+            loose: open_tab.is_some() && !self.listed(repo, cx),
+            inner: inner_entry,
+        };
+        let (menu_entry, menu_home) = (repo.clone(), home.clone());
+        let (menu_app, menu_this) = (self.app.clone(), cx.entity().downgrade());
         h_flex()
             .id(("repo-tab", ix))
             .relative()
@@ -976,7 +1064,7 @@ impl Workspace {
             .when(!on, |tab| {
                 tab.text_color(muted).hover(|s| s.bg(hover).text_color(fg))
             })
-            .child(ui::repo_chip(&name, 16., cx))
+            .child(tab_mark(&name, plain, cx))
             .child(label)
             .when(brief.changed(), |tab| tab.child(dot(warning)))
             .when(brief.busy, |tab| {
@@ -1011,8 +1099,7 @@ impl Workspace {
                 tab_menu(
                     menu,
                     menu_entry.clone(),
-                    pinned,
-                    menu_inner.clone(),
+                    kind.clone(),
                     menu_home.as_ref(),
                     &menu_app,
                     &menu_this,
@@ -1165,8 +1252,7 @@ fn sub_row(name: &SharedString, path: &SharedString, cx: &App) -> Div {
 fn tab_menu(
     menu: PopupMenu,
     entry: RepoEntry,
-    pinned: bool,
-    inner: Option<RepoEntry>,
+    kind: TabKind,
     home: Option<&WorkspaceKey>,
     app: &Entity<AppState>,
     this: &WeakEntity<Workspace>,
@@ -1175,7 +1261,7 @@ fn tab_menu(
 ) -> PopupMenu {
     let (pin, pin_entry) = (this.clone(), entry.clone());
     let mut menu = menu.item(
-        PopupMenuItem::new(match pinned {
+        PopupMenuItem::new(match kind.pinned {
             true => tr("取消固定"),
             false => tr("固定"),
         })
@@ -1185,7 +1271,7 @@ fn tab_menu(
                 .ok();
         }),
     );
-    if let Some(inner) = inner {
+    if let Some(inner) = kind.inner {
         let name = app.read(cx).repo_name(&inner);
         let pin = this.clone();
         menu = menu.item(PopupMenuItem::new(tf!("固定「{name}」", name)).on_click(
@@ -1196,13 +1282,34 @@ fn tab_menu(
             },
         ));
     }
-    repo_menu(menu.separator(), entry, home, app, this, window, cx)
+    if kind.loose {
+        let (close, entry) = (this.clone(), entry.clone());
+        menu = menu.item(
+            PopupMenuItem::new(tr("关闭")).on_click(move |_, window, cx| {
+                close
+                    .update(cx, |this, cx| this.close_loose(&entry, window, cx))
+                    .ok();
+            }),
+        );
+    }
+    repo_menu(
+        menu.separator(),
+        entry,
+        kind.plain,
+        home,
+        app,
+        this,
+        window,
+        cx,
+    )
 }
 
-/// 一个仓库的右键菜单（标签上的）。
+/// 一个仓库、目录（`plain`）的右键菜单（标签上的）。
+#[allow(clippy::too_many_arguments)]
 fn repo_menu(
     menu: PopupMenu,
     entry: RepoEntry,
+    plain: bool,
     home: Option<&WorkspaceKey>,
     app: &Entity<AppState>,
     this: &WeakEntity<Workspace>,
@@ -1223,21 +1330,28 @@ fn repo_menu(
             }),
         )
         .separator();
-    let add = fr_ui::ws_links::plain_add(app);
-    let menu = fr_ui::ws_links::context_items(menu, app, &entry, home, true, &add, window, cx)
-        .separator()
-        .item(
-            PopupMenuItem::new(tr("在新窗口打开")).on_click(move |_, _, cx| {
-                split
-                    .update(cx, |this, cx| {
-                        let files = this.side(cx) == Some(Side::Files);
-                        let host = this.host.clone();
-                        this.open_window(host, Some((for_window.clone(), files)), cx);
-                    })
-                    .ok();
-            }),
-        )
-        .item(
+    let menu = match plain {
+        true => menu,
+        false => {
+            let add = fr_ui::ws_links::plain_add(app);
+            fr_ui::ws_links::context_items(menu, app, &entry, home, true, &add, window, cx)
+                .separator()
+        }
+    };
+    let menu = menu.item(
+        PopupMenuItem::new(tr("在新窗口打开")).on_click(move |_, _, cx| {
+            split
+                .update(cx, |this, cx| {
+                    let files = this.side(cx) == Some(Side::Files);
+                    let host = this.host.clone();
+                    this.open_window(host, Some((for_window.clone(), files)), cx);
+                })
+                .ok();
+        }),
+    );
+    let menu = match plain {
+        true => menu,
+        false => menu.item(
             PopupMenuItem::new(tr("重命名…")).on_click(move |_, window, cx| {
                 rename
                     .update(cx, |this, cx| {
@@ -1245,12 +1359,18 @@ fn repo_menu(
                     })
                     .ok();
             }),
-        )
-        .item(
-            PopupMenuItem::new(tr("复制仓库路径")).on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-            }),
-        );
+        ),
+    };
+    let label = match plain {
+        true => tr("复制路径"),
+        false => tr("复制仓库路径"),
+    };
+    let menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+    }));
     let menu = fr_ui::mapping::entry_items(menu, app, &entry, cx);
-    fr_ui::plugin_commands::repo_items(menu, app, &entry, cx)
+    match plain {
+        true => menu,
+        false => fr_ui::plugin_commands::repo_items(menu, app, &entry, cx),
+    }
 }

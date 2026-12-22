@@ -19,6 +19,7 @@ use crate::workspace::Workspace;
 mod export;
 mod links;
 mod notify;
+mod outside;
 mod preview;
 mod providers;
 mod seen;

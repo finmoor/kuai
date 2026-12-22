@@ -232,7 +232,7 @@ impl TermOverview {
             .and_then(split_relay)
             .map(|(via, _)| app.machine_name(via));
         let section = || v_flex().p(px(6.));
-        // 主机和目录；仓库的有「在文件页打开」
+        // 主机和目录，「在文件页打开」
         // 在别的工作树里时只写它的目录名（整条路径开头和会话的目录一样，截断后分不出来）
         let path: SharedString = match work {
             Some(work) => {
@@ -246,7 +246,7 @@ impl TermOverview {
             }
             None => entry.path.clone().into(),
         };
-        let files = git.then(|| {
+        let files = {
             let entry = entry.clone();
             div()
                 .id("details-files")
@@ -270,7 +270,7 @@ impl TermOverview {
                         dir: true,
                     });
                 }))
-        });
+        };
         let host_row = Self::card_row("details-host", IconName::Monitor, cx)
             .cursor_default()
             .child(div().flex_none().max_w(px(110.)).truncate().child(host))
@@ -281,7 +281,7 @@ impl TermOverview {
                     .text_size(ui::text_px(12.))
                     .text_color(tones.dim),
             )
-            .children(files);
+            .child(files);
         // 用 VS Code 打开；箭头是别的打开方式（外部终端、资源管理器）
         let code_row = {
             let dir = entry.path.clone();
