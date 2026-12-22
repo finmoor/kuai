@@ -194,8 +194,10 @@ pub(super) struct QuotaPanel {
     block: Rc<Cell<Bounds<Pixels>>>,
     rows: Rc<RefCell<HashMap<Key, Bounds<Pixels>>>>,
     focus: FocusHandle,
+    /// 上面的主机占用：有它时合成一块，这里不画分隔线
+    above: Entity<super::hosts::HostsPanel>,
     _tick: Task<()>,
-    _watch: [Subscription; 2],
+    _watch: [Subscription; 3],
 }
 
 impl QuotaPanel {
@@ -203,6 +205,7 @@ impl QuotaPanel {
         app: Entity<AppState>,
         board: Entity<TermBoard>,
         host: String,
+        above: Entity<super::hosts::HostsPanel>,
         cx: &mut Context<Self>,
     ) -> Self {
         let tick = cx.spawn(async move |this, cx| {
@@ -217,6 +220,7 @@ impl QuotaPanel {
             cx.observe_global::<Book>(|_, cx| cx.notify()),
             // 连上了、换了连接：不用等下一次
             cx.observe(&board, |this, _, cx| this.poll(cx)),
+            cx.observe(&above, |_, _, cx| cx.notify()),
         ];
         Self {
             app,
@@ -228,6 +232,7 @@ impl QuotaPanel {
             block: Rc::new(Cell::new(Bounds::default())),
             rows: Rc::default(),
             focus: cx.focus_handle(),
+            above,
             _tick: tick,
             _watch: watch,
         }
@@ -898,8 +903,13 @@ impl QuotaPanel {
 
 impl Render for QuotaPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let joined = self.above.read(cx).shown(cx);
         let Some(view) = self.view(cx) else {
-            return div().into_any_element();
+            // 上面那一行的底边距
+            return div()
+                .flex_none()
+                .when(joined, |el| el.h(px(4.)))
+                .into_any_element();
         };
         let shut = self.shut(cx);
         let border = cx.theme().sidebar_border;
@@ -950,10 +960,10 @@ impl Render for QuotaPanel {
             .group("quota")
             .relative()
             .flex_none()
-            .border_t_1()
-            .border_color(border)
+            .when(!joined, |el| {
+                el.border_t_1().border_color(border).pt(px(4.))
+            })
             .px(px(8.))
-            .pt(px(4.))
             .pb(px(if shut { 4. } else { 8. }))
             .child(measure)
             .children(head)

@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 fr-core.workspace = true
+fr-front.workspace = true
 fr-channel.workspace = true
 fr-ui.workspace = true
 fr-term.workspace = true
@@ -15,6 +16,7 @@ anyhow.workspace = true
 futures.workspace = true
 gpui-kit.workspace = true
 chrono.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

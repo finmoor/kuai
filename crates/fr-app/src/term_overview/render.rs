@@ -327,6 +327,7 @@ impl TermOverview {
                         }),
                 ),
             )
+            .child(self.hosts.clone())
             .child(self.quota.clone())
             .children(picking)
             .child(fr_ui::side_split::handle("hub-side-split", &self.app))

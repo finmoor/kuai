@@ -6,6 +6,7 @@ mod keys_page;
 mod manager;
 mod new_project;
 mod notify_page;
+mod overview_page;
 mod phones;
 mod plugins_copy;
 mod plugins_page;
