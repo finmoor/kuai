@@ -1,6 +1,6 @@
 // CodeBuddy Code（https://www.codebuddy.ai/cli）的 agent 实现：Node.js 写的插件，不依赖别的包。
 //
-// 标准输入输出上一行一条 JSON-RPC 2.0；日志写标准错误输出。各条消息带什么见 ../README.md。
+// 标准输入输出上一行一条 JSON-RPC 2.0；日志写标准错误输出。各条消息带什么见 ../../README.md。
 "use strict";
 
 const childProcess = require("node:child_process");

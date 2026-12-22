@@ -289,7 +289,7 @@ pub struct Server {
     pub service: &'static str,
 }
 
-/// 能开成对话：这家有 agent 实现（`agents/`），终端里的原生程序连着对话。
+/// 能开成对话：这家有 agent 实现（`plugins/`），终端里的原生程序连着对话。
 #[derive(Debug)]
 pub struct Chat {
     /// 开会话没选模式时先用的几种（程序报的里面有的话），没有再用程序报的默认

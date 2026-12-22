@@ -1,4 +1,4 @@
-// node --test agents/pi/test.js
+// node --test plugins/extra/pi/test.js
 "use strict";
 
 const assert = require("node:assert/strict");

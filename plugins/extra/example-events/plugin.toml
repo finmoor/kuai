@@ -5,7 +5,7 @@
 # - 设置：每行前面加的一段字
 # - 导出格式：把对话的条目原样写成 JSON
 # - 命令：会话菜单里「复制会话目录」、文件菜单里「文件大小」
-# 写法见 ../README.md。
+# 写法见 ../../README.md。
 protocol = 4
 name = "example-events"
 version = "0.1.0"

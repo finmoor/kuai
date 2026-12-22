@@ -2,13 +2,18 @@
 
 Kuai 的对话底下是终端里各家原生的 AI 程序。认会话、读记录、认画面、往终端里交字这些「每家不一样」的部分由 agent 实现来做：一个独立的进程，和 kuaid 之间只走一套消息。
 
-- `claude`、`codex`、`opencode`：随 Kuai 提供的三家，编进 kuaid，由它另起进程（`kuaid agent-impl <名字>`）。
-- `pi`：[pi](https://pi.dev) 的实现，Node.js 写的另装的插件（不编进 kuaid）。完整的参考：自己带程序的定义，启动、恢复、认会话、读记录、列对话、认画面都做了。
-- `codebuddy`：[CodeBuddy Code](https://www.codebuddy.ai/cli) 的实现，也是 Node.js 写的另装的插件。程序在 Kuai 的程序表里，清单不带定义；确认框、换模型和思考深度的面板、权限模式都做了。
+`builtin/` 编进 kuaid，由它另起进程（`kuaid agent-impl <名字>`）：
+
+- `claude`、`codex`、`opencode`：随 Kuai 提供的三家。
+- `office`：Word、Excel、PowerPoint 文件的预览。不做哪家程序，只做「文件预览」（见下）。
+- `notify`：通知渠道 Webhook、Telegram（见「发生的事」）。
+- `triggers`：触发器「文件有改动」「远程仓库有新提交」（见「触发器」）。
+
+`extra/` 是另装的，Node.js 写，不编进 kuaid：
+
+- `pi`：[pi](https://pi.dev) 的实现。完整的参考：自己带程序的定义，启动、恢复、认会话、读记录、列对话、认画面都做了。
+- `codebuddy`：[CodeBuddy Code](https://www.codebuddy.ai/cli) 的实现。程序在 Kuai 的程序表里，清单不带定义；确认框、换模型和思考深度的面板、权限模式都做了。
 - `example-node`：最小的示例，只握手、回心跳，照它起头。
-- `office`：Word、Excel、PowerPoint 文件的预览，随 Kuai 提供。不做哪家程序，只做「文件预览」（见下）。
-- `notify`：通知渠道 Webhook、Telegram，随 Kuai 提供（见「发生的事」）。
-- `triggers`：触发器「文件有改动」「远程仓库有新提交」，随 Kuai 提供（见「触发器」）。
 - `example-events`：不做 AI 程序的示例：订阅发生的事、做一个通知渠道、报一种通知类型、带一项设置。
 
 另装的插件和这三家走同一条路，任何语言都能写。

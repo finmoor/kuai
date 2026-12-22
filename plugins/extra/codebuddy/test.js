@@ -1,4 +1,4 @@
-// node --test agents/codebuddy/test.js
+// node --test plugins/extra/codebuddy/test.js
 "use strict";
 
 const assert = require("node:assert/strict");
