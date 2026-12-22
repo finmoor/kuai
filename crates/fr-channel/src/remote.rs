@@ -28,10 +28,11 @@ use fr_core::exe::launch;
 use fr_core::moment::Moment;
 use fr_core::operation::Operation;
 use fr_core::protocol::{
-    self, ApiError, Archived, Ask, Bundle, DaemonStatus, DialFailure, DirListing, FilePut,
-    FilePutReply, FsEntry, FsStat, FsWrite, FsWritten, GitResult, Hello, HelloAsk, HostEvent,
-    HostForward, HostSecret, HostSecretSet, HostTest, HostTested, Request, Response, SecretKind,
-    SecretStatus, SubRepos, TermExit, TermInfo, TermMarks, TermOpen, TermOpened, method as m,
+    self, ApiError, Archived, Ask, AskHosts, Bundle, DaemonStatus, DialFailure, DirListing,
+    FilePut, FilePutReply, FsEntry, FsStat, FsWrite, FsWritten, GitResult, Hello, HelloAsk,
+    HostEvent, HostForward, HostSecret, HostSecretSet, HostTest, HostTested, HostsInfo, Request,
+    Response, SecretKind, SecretStatus, SubRepos, SystemAsk, SystemInfo, TermExit, TermInfo,
+    TermMarks, TermOpen, TermOpened, method as m,
 };
 use fr_core::repo::Snapshot;
 use fr_core::ssh::no_window;
@@ -111,7 +112,7 @@ pub(crate) enum Pending {
     /// 问的话写明是哪一台（`host.forward` 要转的那台、依次经过的跳板机）
     Forward(mpsc::UnboundedSender<Result<u16>>, Names),
     /// `ssh.load`：隔几秒来一份，出了错来一个错误
-    Load(mpsc::UnboundedSender<Result<fr_core::protocol::SystemInfo>>),
+    Load(mpsc::UnboundedSender<Result<Value>>),
     /// 连主机、测试连接（握手带 `host`、`host.test`）：途中来进度，最后是结果
     Dial(Dial),
     /// 订阅 `repo`：推来的快照、改动照做，交出还原的整份
@@ -1724,18 +1725,37 @@ impl Connection {
         }
     }
 
-    /// 这台电脑保存的主机 `host` 的负载：隔几秒来一份。`secrets` 同 [`Self::ssh_open`]；
-    /// 不问人，连不上就结束。丢弃返回的流就是停下。
+    /// 这台电脑保存的主机 `host` 的负载：隔几秒来一份，`top` 时连同占用最多的进程。`secrets` 同
+    /// [`Self::ssh_open`]；不问人，连不上就结束。
     pub fn ssh_load(
         &self,
         host: &str,
         secrets: std::collections::BTreeMap<String, String>,
-    ) -> crate::LoadStream {
+        top: bool,
+    ) -> crate::Samples<SystemInfo> {
         let ask = fr_core::protocol::SshLoadAsk {
             host: host.to_string(),
             secrets,
-            top: false,
+            top,
         };
+        self.samples(m::SSH_LOAD, json!(ask))
+    }
+
+    /// 这台主机的信息：约 2 秒一份。没有 [`fr_core::protocol::CAP_SYSTEM`] 的主机不要问。
+    pub fn system_watch(&self) -> crate::Samples<SystemInfo> {
+        self.samples(m::SYSTEM_WATCH, json!(SystemAsk::default()))
+    }
+
+    /// 这台主机和它名单里的各台：CPU、内存、磁盘，哪台变了来一份新的。`hosts` 是没连着的连不连。
+    pub fn system_hosts(&self, hosts: AskHosts) -> crate::Samples<HostsInfo> {
+        let ask = SystemAsk {
+            brief: true,
+            hosts: Some(hosts),
+        };
+        self.samples(m::SYSTEM_WATCH, json!(ask))
+    }
+
+    fn samples<T>(&self, method: &str, params: Value) -> crate::Samples<T> {
         let (tx, rx) = mpsc::unbounded();
         let id = self.inner.next_id();
         self.inner
@@ -1745,20 +1765,21 @@ impl Connection {
             .insert(id, Pending::Load(tx.clone()));
         let request = Request {
             id,
-            method: m::SSH_LOAD.into(),
-            params: json!(ask),
+            method: method.into(),
+            params,
             bytes: 0,
         };
         if let Err(err) = self.inner.send(request, Vec::new()) {
             self.inner.pending.lock().unwrap().remove(&id);
             let _ = tx.unbounded_send(Err(err));
         }
-        crate::LoadStream {
+        crate::Samples {
             rx,
             _cancel: Box::new(CancelOnDrop {
                 inner: Arc::downgrade(&self.inner),
                 id,
             }),
+            what: std::marker::PhantomData,
         }
     }
 
@@ -2800,7 +2821,7 @@ impl Inner {
                 }
                 Some(Pending::Load(tx)) => {
                     if let Some(load) = response.result.take() {
-                        let _ = tx.unbounded_send(parsed(load));
+                        let _ = tx.unbounded_send(Ok(load));
                     }
                 }
                 Some(Pending::Repo(tx, items)) => {
@@ -2906,7 +2927,11 @@ impl Inner {
                 }
             }
             Pending::Load(tx) => {
-                if let Err(err) = outcome {
+                let end = outcome.and_then(|end| match end["supported"] {
+                    Value::Bool(false) => Err(crate::Unsupported.into()),
+                    _ => Ok(()),
+                });
+                if let Err(err) = end {
                     let _ = tx.unbounded_send(Err(err));
                 }
             }

@@ -259,20 +259,37 @@ impl Stream for ForwardStream {
     }
 }
 
-/// 主机的负载（见 [`Connection::ssh_load`]）：隔几秒来一份；连不上以一个错误结束，那边的 ssh 自己
-/// 退出了就到头。丢弃就是停下。
-pub struct LoadStream {
-    rx: mpsc::UnboundedReceiver<Result<fr_core::protocol::SystemInfo>>,
+/// 隔几秒一份的占用：主机信息（[`Connection::system_watch`]、[`Connection::system_hosts`]）、SSH 主机的负载
+/// （[`Connection::ssh_load`]）。连不上以一个错误结束，量不了的以 [`Unsupported`] 结束，那边的 ssh 自己退出了
+/// 就到头。丢弃就是停下。
+pub struct Samples<T> {
+    rx: mpsc::UnboundedReceiver<Result<serde_json::Value>>,
     _cancel: Box<dyn Send>,
+    what: std::marker::PhantomData<fn() -> T>,
 }
 
-impl Stream for LoadStream {
-    type Item = Result<fr_core::protocol::SystemInfo>;
+impl<T: serde::de::DeserializeOwned> Stream for Samples<T> {
+    type Item = Result<T>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        Pin::new(&mut self.rx).poll_next(cx)
+        let read = |sample: Result<serde_json::Value>| Ok(serde_json::from_value(sample?)?);
+        Pin::new(&mut self.rx)
+            .poll_next(cx)
+            .map(|sample| sample.map(read))
     }
 }
+
+/// 那台量不了占用（没有 `/proc`）：不用再问。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unsupported;
+
+impl std::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(fr_core::i18n::tr("无法读取此主机的占用"))
+    }
+}
+
+impl std::error::Error for Unsupported {}
 
 /// 一台电脑保存的仓库列表和工作区：先来现在的整份，之后每次有改动来一份新的
 /// （见 [`Connection::state_watch`]）。连接断了，流以一个错误结束。丢弃就不订阅了。

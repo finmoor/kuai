@@ -24,6 +24,7 @@ pub mod prompts;
 pub mod ssh;
 pub mod sshpage;
 pub mod start;
+pub mod system;
 pub mod tasks;
 pub mod term;
 

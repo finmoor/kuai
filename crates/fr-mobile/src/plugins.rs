@@ -8,7 +8,7 @@ use fr_core::form;
 use fr_core::i18n::tr;
 use fr_core::plugins::{Choice, Configure, Named, Pick, Plugins, Source, View, method};
 use fr_core::programs::{Login, ProgramsAsk};
-use fr_core::protocol::{CAP_PLUGINS, CAP_PROGRAMS};
+use fr_core::protocol::{CAP_PLUGINS, CAP_PROGRAMS, CAP_SYSTEM};
 use fr_core::tf;
 use serde_json::{Value, json};
 
@@ -249,12 +249,12 @@ fn named(name: String, digest: String) -> Value {
 
 #[uniffi::export]
 impl Core {
-    /// 主机页有没有「AI 程序」「插件」两行：连着、主机有这两项功能。
+    /// 主机页有没有「概览」、「AI 程序」「插件」两行：连着、主机有这几项功能。
     pub fn host_extras(&self, host: String) -> Vec<String> {
         let Some(conn) = self.inner.conn_of(&host) else {
             return Vec::new();
         };
-        [CAP_PROGRAMS, CAP_PLUGINS]
+        [CAP_SYSTEM, CAP_PROGRAMS, CAP_PLUGINS]
             .into_iter()
             .filter(|cap| conn.can(cap))
             .map(str::to_string)

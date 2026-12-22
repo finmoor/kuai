@@ -13,7 +13,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ICONS = [
-    "archive", "arrow-left", "arrow-right-left", "arrow-up", "bell", "bot", "brain", "camera", "check",
+    "archive", "arrow-down-to-line", "arrow-left", "arrow-right-left", "arrow-up", "arrow-up-from-line", "bell",
+    "bot", "brain", "camera", "check",
     "chevron-down", "chevron-right", "chevron-up", "circle", "circle-arrow-up", "circle-check", "circle-x", "clock",
     "cloud-off", "code", "copy", "corner-down-left", "download", "ellipsis-vertical", "external-link", "eye", "file",
     "file-diff", "file-minus", "file-plus", "file-text", "file-x", "files", "fingerprint-pattern", "folder",

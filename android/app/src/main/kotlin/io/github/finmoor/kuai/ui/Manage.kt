@@ -45,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -313,9 +314,9 @@ private fun HandoffSheet(core: Core, host: String, id: String, onDismiss: () -> 
     }
 }
 
-/** 顶栏：返回（`close` 时是关闭）和标题。 */
+/** 顶栏：返回（`close` 时是关闭）和标题，下面可有一行小字。 */
 @Composable
-internal fun TopBar(title: String, onBack: () -> Unit, close: Boolean = false) {
+internal fun TopBar(title: String, onBack: () -> Unit, close: Boolean = false, sub: String = "") {
     val p = kuai
     val back = stringResource(if (close) R.string.close else R.string.back)
     val land = isLandscape()
@@ -330,19 +331,34 @@ internal fun TopBar(title: String, onBack: () -> Unit, close: Boolean = false) {
         ) {
             Ico(if (close) R.drawable.ic_x else R.drawable.ic_arrow_left, p.fg)
         }
-        Text(title, color = p.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column {
+            Text(title, color = p.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (sub.isNotEmpty()) Text(sub, color = p.mute, fontSize = 12.5.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
+/** 一组的名称，右边可有一句（放不下的截断）。 */
 @Composable
-internal fun SectionLabel(text: String) {
-    Text(
-        text,
-        color = kuai.mute,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Medium,
-        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp),
-    )
+internal fun SectionLabel(text: String, trail: String = "") {
+    val p = kuai
+    Row(
+        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(text, color = p.mute, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.alignByBaseline())
+        if (trail.isNotEmpty()) {
+            Text(
+                trail,
+                color = p.mute,
+                fontSize = 12.5.sp,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).alignByBaseline(),
+            )
+        }
+    }
 }
 
 @Composable
@@ -368,8 +384,9 @@ internal fun Field(label: String, value: String, mono: Boolean = false, note: St
     }
 }
 
-/** 主机页：状态、地址、账户、连接方式；连着时下面是「AI 程序」「插件」两行（主机有这两项功能才有，各进一页，
- * 见 Plugins.kt）。电脑另有主机密钥和「移除主机…」；经它连接的主机由电脑核对主机密钥，在电脑版中管理。
+/** 主机页：状态、占用（进「概览」，见 HostInfo.kt）、地址、账户、连接方式；连着时下面是「AI 程序」「插件」两行
+ * （各进一页，见 Plugins.kt）。主机有这几项功能才有。
+ * 电脑另有主机密钥和「移除主机…」；经它连接的主机由电脑核对主机密钥，在电脑版中管理。
  * `hub` 是电脑，`others` 是经它连接的主机有几台。 */
 @Composable
 fun HostScreen(
@@ -387,11 +404,11 @@ fun HostScreen(
     var detail by remember { mutableStateOf<HostDetail?>(null) }
     var removing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    // 「AI 程序」「插件」「通知」：主机有哪几项、等着确认的插件有几个、开着哪一页
+    // 「概览」「AI 程序」「插件」「通知」：主机有哪几项、等着确认的插件有几个、开着哪一页
     var extras by remember { mutableStateOf<List<String>>(emptyList()) }
     var waiting by remember { mutableStateOf(0u) }
     var notify by remember { mutableStateOf(false) }
-    var sub by remember { mutableStateOf<String?>(null) }
+    var sub by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(host.id, host.status) { detail = call { core.hostDetail(host.id) }.getOrNull() }
     // 从那两页回来再读一遍（可能刚确认过）
     LaunchedEffect(host.id, host.status, sub) {
@@ -400,7 +417,12 @@ fun HostScreen(
         waiting = if ("plugins" in extras) call { core.plugins(host.id).waiting }.getOrDefault(0u) else 0u
         notify = call { core.canNotify(host.id) }.getOrDefault(false)
     }
+    val connected = host.status is HostStatus.Connected
+    val load = rememberLoad(host.id, on = connected && "system" in extras && (sub == null || sub == "overview")) {
+        core.watchHost(host.id, host.name, it)
+    }
     when (sub) {
+        "overview" -> return LoadScreen(stringResource(R.string.overview), host.name, connected, load) { sub = null }
         "programs" -> return ProgramsScreen(core, host.id) { sub = null }
         "plugins" -> return PluginsScreen(core, host.id) { sub = null }
         "notify" -> return NotifyScreen(core, host.id) { sub = null }
@@ -457,6 +479,11 @@ fun HostScreen(
             if (status is HostStatus.Failed) {
                 Box(Modifier.padding(start = 20.dp, top = 14.dp)) { PrimaryButton(stringResource(R.string.reconnect)) { core.reconnect(host.id) } }
             }
+            if ("system" in extras) {
+                val info by load.info.collectAsState()
+                SectionLabel(stringResource(R.string.overview), info?.brief ?: "")
+                Group { LoadCard(load) { sub = "overview" } }
+            }
             val d = detail
             if (d != null) {
                 SectionLabel(stringResource(R.string.connection))
@@ -466,17 +493,18 @@ fun HostScreen(
                     Field(stringResource(R.string.route), route ?: "")
                     if (d.hub) Field(stringResource(R.string.host_key), d.hostKey, mono = true)
                 }
-                if (extras.isNotEmpty() || notify) {
+                val (programs, plugins) = listOf("programs" in extras, "plugins" in extras)
+                if (programs || plugins || notify) {
                     SectionLabel(stringResource(R.string.this_host))
                     Group {
-                        if ("programs" in extras) ValueRow(stringResource(R.string.ai_programs), "") { sub = "programs" }
-                        if (extras.size > 1) RowLine()
-                        if ("plugins" in extras) {
+                        if (programs) ValueRow(stringResource(R.string.ai_programs), "") { sub = "programs" }
+                        if (programs && plugins) RowLine()
+                        if (plugins) {
                             // 等着确认的插件有几个（未确认、文件变了）
                             ValueRow(stringResource(R.string.plugins), if (waiting > 0u) waiting.toString() else "", valueColor = p.waitText) { sub = "plugins" }
                         }
                         if (notify) {
-                            if (extras.isNotEmpty()) RowLine()
+                            if (programs || plugins) RowLine()
                             ValueRow(stringResource(R.string.notify), "") { sub = "notify" }
                         }
                     }

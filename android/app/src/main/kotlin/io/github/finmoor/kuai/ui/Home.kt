@@ -598,28 +598,27 @@ private fun Home(
         }
         val status = host.status
         val connected = status is HostStatus.Connected
-        val tabs = connected && sshContent != null && tasksContent != null
+        // 重连时先照上次的显示，标签也留着；头一份还没到时空着的不算
+        val again = status is HostStatus.Connecting && host.listed && groups != null
+        val tabs = (connected || again) && sshContent != null && tasksContent != null
         if (tabs) Box(Modifier.wide()) { HomeTabs(tab, attention, onTab) }
+        if (again) Banner(stringResource(R.string.connecting_to, host.name))
         // 别的标签下按返回先回到会话
         BackHandler(enabled = tabs && tab != HomeTab.SESSIONS) { onTab(HomeTab.SESSIONS) }
         when {
             tabs && tab == HomeTab.SSH -> sshContent(Modifier.weight(1f))
             tabs && tab == HomeTab.TASKS -> tasksContent(Modifier.weight(1f))
-            // 重连时先显示上次的列表；头一份还没到时空着的不算
-            groups != null && host.listed && (connected || status is HostStatus.Connecting) -> Box(Modifier.weight(1f)) {
-                Column {
-                    if (!connected) Banner(stringResource(R.string.connecting_to, host.name))
-                    val header = @Composable {
-                        optin?.invoke()
-                        Inbox(waiting.filter { it.needs }, hosts, host.id, onWaiting)
-                        OtherNews(waiting, hosts, host.id, onSwitch)
-                    }
-                    // 顶部「待查看」里列了的这台的会话，下面不再列
-                    val top = waiting.filter { it.needs && it.host == host.id && it.run.isEmpty() }.map { it.session }.toSet()
-                    val shown = groups.map { g -> g.copy(sessions = g.sessions.filter { it.id !in top }) }.filter { it.sessions.isNotEmpty() }
-                    Sessions(shown, empty = groups.isEmpty(), onOpen, header = header) {
-                        if (archived > 0) ArchivesLine(archived, onArchives)
-                    }
+            groups != null && host.listed && (connected || again) -> Box(Modifier.weight(1f)) {
+                val header = @Composable {
+                    optin?.invoke()
+                    Inbox(waiting.filter { it.needs }, hosts, host.id, onWaiting)
+                    OtherNews(waiting, hosts, host.id, onSwitch)
+                }
+                // 顶部「待查看」里列了的这台的会话，下面不再列
+                val top = waiting.filter { it.needs && it.host == host.id && it.run.isEmpty() }.map { it.session }.toSet()
+                val shown = groups.map { g -> g.copy(sessions = g.sessions.filter { it.id !in top }) }.filter { it.sessions.isNotEmpty() }
+                Sessions(shown, empty = groups.isEmpty(), onOpen, header = header) {
+                    if (archived > 0) ArchivesLine(archived, onArchives)
                 }
                 if (connected) NewButton(Modifier.align(Alignment.BottomEnd), onClick = onNew)
             }

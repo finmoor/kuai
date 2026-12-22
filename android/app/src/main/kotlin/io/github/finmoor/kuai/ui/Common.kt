@@ -19,15 +19,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.CoreException
 import io.github.finmoor.kuai.front.RowState
@@ -139,6 +145,21 @@ val CONTENT_MAX = 620.dp
 
 /** 内容限宽居中（[CONTENT_MAX]）：竖屏的手机放不满，照旧占满。 */
 fun Modifier.wide(): Modifier = fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = CONTENT_MAX)
+
+/** 叠在现在这页上的一整页：返回后下面的照旧。 */
+@Composable
+internal fun FullPage(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        // 弹层是单独的窗口，状态栏图标的深浅不跟着主界面，自己定
+        val view = LocalView.current
+        val dark = kuai.dark
+        LaunchedEffect(view, dark) {
+            val window = (view.parent as? DialogWindowProvider)?.window ?: return@LaunchedEffect
+            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !dark
+        }
+        content()
+    }
+}
 
 /** 核心报的错写给人看的那句（`CoreException` 的 message 带着字段名）。 */
 fun Throwable.reason(): String = (this as? CoreException.Failed)?.reason ?: message ?: toString()

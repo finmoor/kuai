@@ -1274,6 +1274,7 @@
   "改显示名称": "Change display name",
   "无改动": "No changes",
   "无法读取": "Cannot read",
+  "无法读取此主机的占用": "Cannot read usage on this host",
   "主机|页面": "Hosts",
   "仓库|列表": "Repositories",
   "添加仓库…": "Add repositories…",
