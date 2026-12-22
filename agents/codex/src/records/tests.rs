@@ -43,6 +43,22 @@ impl Log {
         writeln!(file, "{value}").unwrap();
     }
 
+    /// 发给模型的原文：字段的先后照真的写（读的时候只看一行的开头认是哪一类）。
+    fn raw(&mut self, kind: &str, rest: &str, content: Value) {
+        use std::io::Write as _;
+        self.time += 1;
+        let at = format!("2026-12-20T09:00:{:02}.000Z", self.time);
+        let mut file = (std::fs::OpenOptions::new().append(true))
+            .open(&self.path)
+            .unwrap();
+        writeln!(
+            file,
+            "{{\"timestamp\":\"{at}\",\"ordinal\":{},\"type\":\"response_item\",\"payload\":{{\"type\":\"{kind}\",\"id\":\"r1\",{rest}:{content}}}}}",
+            self.time
+        )
+        .unwrap();
+    }
+
     fn event(&mut self, kind: &str, mut payload: Value) {
         payload["type"] = kind.into();
         self.add("event_msg", payload);
@@ -378,6 +394,20 @@ fn 真记录_各读一遍() {
         open += usize::from(records.open_turn);
         untitled += usize::from(records.info.is_none_or(|info| info.title.is_none()));
         for rec in &records.items {
+            // 看的图、发的图：有几条带着图、取得出来
+            if let Body::User { images, .. } | Body::Tool { images, .. } = &rec.item.body {
+                for one in images {
+                    let data = image(path, &one.id).expect("取得出图");
+                    assert_eq!(data.mime, one.mime);
+                    assert!(fr_core::b64::decode(&data.data).is_some());
+                    *kinds.entry("image").or_default() += 1;
+                }
+                if matches!(&rec.item.body, Body::Tool { name, .. } if name == "imageView")
+                    && images.is_empty()
+                {
+                    *kinds.entry("image-missing").or_default() += 1;
+                }
+            }
             let kind = match &rec.item.body {
                 Body::User { .. } => "user",
                 Body::Assistant { .. } => "assistant",
@@ -397,4 +427,90 @@ fn 真记录_各读一遍() {
         "files {} turns {turns} open {open} untitled {untitled} {kinds:?}",
         files.len().min(200)
     );
+}
+
+#[test]
+fn 看的图_发的图从原文里取() {
+    let png = |text: &str| {
+        let data = fr_core::b64::encode(text.as_bytes());
+        json!({"type": "input_image", "image_url": format!("data:image/png;base64,{data}"), "detail": "original"})
+    };
+    let view = |id: &str, name: &str| json!({"type": "ImageView", "id": id, "path": format!("file:///C:/work/a%20b/{name}")});
+    let mut log = Log::new("shots");
+    log.start("turn-1");
+    log.raw(
+        "message",
+        r#""role":"user","content""#,
+        json!([{"type": "input_text", "text": "<image name=[Image #1]>"}, png("sent"),
+            {"type": "input_text", "text": "</image>"}]),
+    );
+    log.item(json!({"type": "UserMessage", "id": "u1",
+        "content": [{"type": "local_image", "path": "C:\\gone.png"}]}));
+    log.item(view("v1", "1.png"));
+    log.item(view("v2", "2.png"));
+    let images = |rec: &RecItem| match &rec.item.body {
+        Body::User { images, .. } | Body::Tool { images, .. } => images.clone(),
+        other => panic!("{other:?}"),
+    };
+    let first = log.books.read(Some(&log.path), &RecordsAsk::default());
+    assert!(images(&first.items[1]).is_empty(), "图还没写进来");
+
+    // 别的输出、没有图的不算；一次带几张的照先后给
+    log.raw(
+        "function_call_output",
+        r#""call_id":"c0","output""#,
+        json!([{"type": "input_text", "text": "no image"}]),
+    );
+    log.raw(
+        "custom_tool_call_output",
+        r#""call_id":"c1","output""#,
+        json!([{"type": "input_text", "text": "ok"}, png("one"), png("two")]),
+    );
+    log.item(
+        json!({"type": "McpToolCall", "id": "p1", "server": "shot", "tool": "take", "arguments": {},
+        "status": "completed", "result": {"content": [
+            {"type": "text", "text": "done"},
+            {"type": "image", "mimeType": "image/jpeg", "data": fr_core::b64::encode(b"mcp")}]}}),
+    );
+    let tail = log.books.read(
+        Some(&log.path),
+        &RecordsAsk {
+            mode: ReadMode::Tail,
+            r#gen: Some(first.r#gen.clone()),
+            tail: Some(first.tail.clone()),
+            ..RecordsAsk::default()
+        },
+    );
+    assert_eq!(tail.items.len(), 3, "图读到了的那两条、新的一条");
+    let all = log.books.read(Some(&log.path), &RecordsAsk::default());
+    let Body::User { text, .. } = &all.items[0].item.body else {
+        panic!()
+    };
+    assert!(text.is_empty());
+    let Body::Tool { target, .. } = &all.items[1].item.body else {
+        panic!()
+    };
+    assert_eq!(target, "C:/work/a b/1.png");
+    let got: Vec<(String, String)> = (all.items.iter())
+        .flat_map(images)
+        .map(|one| {
+            let data = image(&log.path, &one.id).unwrap();
+            assert_eq!(data.mime, one.mime);
+            let text = fr_core::b64::decode(&data.data).unwrap();
+            (one.mime, String::from_utf8(text).unwrap())
+        })
+        .collect();
+    let want = [
+        ("image/png", "sent"),
+        ("image/png", "one"),
+        ("image/png", "two"),
+        ("image/jpeg", "mcp"),
+    ];
+    assert_eq!(
+        got,
+        want.map(|(mime, text)| (mime.to_string(), text.to_string()))
+    );
+    for id in ["", "0:0", "7:0", "x:1", "999999999:0"] {
+        assert!(image(&log.path, id).is_none(), "{id}");
+    }
 }

@@ -17,6 +17,8 @@ features = [
   # 没有便宜的线索（它不按进程登记）
   { id = "locate.quick", by = "none" },
   { id = "records" },
+  # 看的图、发的图：图在记录里（发给模型的原文）
+  { id = "records.image" },
   { id = "sessions.list" },
   { id = "handoff.path" },
   # 能选的模型、思考深度、权限模式、技能：起一次 app-server 问
