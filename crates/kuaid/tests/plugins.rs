@@ -2071,6 +2071,95 @@ fn 公共的几样_谁发起的_问人_密钥_选项_停手_插字() {
     assert!(!left.unwrap_or_default().contains("kit:"));
 }
 
+/// 起几个听着口的程序：两个脱离了插件的（像共用的后台服务）、一个没有的。口写进 `<目录>/<名字>`，收到字就
+/// 退出，最多活一分钟。
+const STARTER: (&str, &str) = (
+    r#"
+protocol = 4
+name = "starter"
+version = "0.1.0"
+run = ["node", "main.js"]
+
+[[command]]
+id = "go"
+name = "起"
+where = ["repo"]
+"#,
+    r#"
+const { spawn } = require("node:child_process");
+const path = require("node:path");
+const { serve } = require("./kuai.js");
+
+const LISTEN = `
+const fs = require("node:fs");
+const file = process.argv[1];
+const server = require("node:net").createServer((one) => one.on("data", () => process.exit()).on("error", () => {}));
+server.listen(0, "127.0.0.1", () => {
+  fs.writeFileSync(file + ".tmp", String(server.address().port));
+  fs.renameSync(file + ".tmp", file);
+});
+setTimeout(() => process.exit(), 60000);
+`;
+
+serve({
+  "command.run": ({ target }) => {
+    for (const [name, detached] of [["shared", true], ["idle", true], ["tool", false]]) {
+      const args = ["-e", LISTEN, path.join(target.path, name)];
+      spawn(process.execPath, args, { detached, stdio: "ignore", windowsHide: true }).unref();
+    }
+    return {};
+  },
+});
+"#,
+);
+
+#[test]
+fn 停插件时_它起的一起结束_别处正连着的后台服务留下() {
+    let Some(home) = Home::new() else { return };
+    home.write("starter/plugin.toml", STARTER.0);
+    home.write("starter/main.js", STARTER.1);
+    std::fs::copy(
+        repo("plugins/sdk/kuai.js"),
+        home.dir.join("starter/kuai.js"),
+    )
+    .unwrap();
+    home.kuai(&["plugin", "dev", "starter"]);
+    home.kuai(&["plugin", "run", "starter/go", "--repo", "."]);
+    let port = |name: &str| {
+        home.wait(name, || {
+            let text = std::fs::read_to_string(home.dir.join(name)).ok()?;
+            text.parse::<u16>().ok()
+        })
+    };
+    let connect = |port: u16| TcpStream::connect(("127.0.0.1", port));
+    let (shared, idle, tool) = (port("shared"), port("idle"), port("tool"));
+    let mut held = connect(shared).unwrap();
+    let mut other = connect(tool).unwrap();
+    // 等它们接上：接了才算连着
+    std::thread::sleep(Duration::from_millis(300));
+    home.kuai(&["plugin", "disable", "starter"]);
+    // 断开了：读到头，或者报错
+    other.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let ended = other.read(&mut [0]);
+    assert!(
+        !matches!(&ended, Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)),
+        "插件起的没有结束"
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    held.write_all(b"x").expect("别处正连着的后台服务留下");
+    home.wait("收到字就退出", || {
+        connect(shared).is_err().then_some(())
+    });
+    // 没人连着的：Windows 上结束，Linux 上它自成一个会话，留着
+    match connect(idle) {
+        Ok(mut left) => {
+            assert!(!cfg!(windows), "没人连着的后台服务结束");
+            left.write_all(b"x").unwrap();
+        }
+        Err(_) => assert!(cfg!(windows), "自成一个会话的留着"),
+    }
+}
+
 #[test]
 fn 生成的插件_不改就能用_开发模式() {
     let Some(home) = Home::new() else { return };

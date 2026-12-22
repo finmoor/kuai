@@ -370,9 +370,21 @@ impl Running {
         self.peer.close();
         let child = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(child) = child {
-            child.end(LEAVE);
+            end(&child);
         }
     }
+}
+
+/// 结束插件的进程和它起的。它起的后台服务别处正连着的留下（OpenCode 的插件会起各会话共用的那个）：
+/// Linux 上这类程序自成一个会话，本来就不在这一组里。
+fn end(child: &Tree) {
+    #[cfg(windows)]
+    child.end_with(LEAVE, |job| {
+        use std::os::windows::io::AsRawHandle as _;
+        crate::term::shared::end(job.as_raw_handle());
+    });
+    #[cfg(not(windows))]
+    child.end(LEAVE);
 }
 
 impl Drop for Running {

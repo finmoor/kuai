@@ -18,7 +18,7 @@ mod programs;
 pub mod pty;
 pub mod screen;
 #[cfg(windows)]
-mod shared;
+pub mod shared;
 mod sleep;
 
 use crate::sync::{CondvarExt as _, LockExt as _};
