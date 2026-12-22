@@ -816,12 +816,14 @@ fn 插件自己做的动作() {
     // 新建对话：预设的命令后面接上它给的参数，带上它给的环境。第一句话当参数传；cmd 里引号没法原样传到，
     // 等它停在输入框再交
     let started = home.dir.join("bin/node_modules/fake-robot/started.json");
-    std::fs::remove_file(&started).unwrap();
+    home.wait("第一次起来", || std::fs::remove_file(&started).ok());
     let mut open = json!({ "agent": "robot-agent/robot", "command": command, "cwd": cwd });
     (open["key"], open["model"], open["text"]) = (json!("新的"), json!("big"), json!("第一句"));
     let opened = home.kuai(&["api", "chat.open", &open.to_string()]);
     let opened: Value = serde_json::from_str(&opened).unwrap();
-    let got = home.wait("启动", || std::fs::read_to_string(&started).ok());
+    let got: Value = home.wait("启动", || {
+        serde_json::from_str(&std::fs::read_to_string(&started).ok()?).ok()
+    });
     let mut args = vec!["--new", "--model", "big"];
     if cfg!(windows) {
         let want = json!(["act.send", { "text": "第一句" }, opened["id"]]).to_string();
@@ -832,7 +834,6 @@ fn 插件自己做的动作() {
     } else {
         args.extend(["--", "第一句"]);
     }
-    let got: Value = serde_json::from_str(&got).unwrap();
     assert_eq!(got, json!([args, "here"]));
 
     // 没做 resume 的接不了旧对话，说得出来
