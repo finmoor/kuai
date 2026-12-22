@@ -1,10 +1,10 @@
 # 消息的收发
 
-插件是一个独立的进程，和 kuaid 在标准输入输出上说话。用 [`sdk/kuai.js`](../sdk/kuai.js) 写的，这一篇的大半（断行、握手、心跳、取消、报错的写法）它都替你做了；换别的语言写时照这里来。
+插件是一个独立的进程，和 kuaid 在标准输入输出上说话。用 [SDK](#sdk)（Node.js、Python）写的，这一篇的大半（断行、握手、心跳、取消、报错的写法）它都替你做了；换别的语言写时照这里来。
 
 ## 起进程
 
-- 用到才起，照清单的 `run`，在插件的目录里起。第一个词是目录里的文件就用它，不是的照 PATH 找。
+- 用到才起，照清单的 `run`，在插件的目录里起。第一个词是目录里的文件就用它，不是的照 PATH 找。写 `python3` 就行：Windows 上只有 `python`、`py` 的也找得到。
 - 环境变量：`KUAI_PLUGIN_DIR` 是插件的目录，`KUAI_PLUGIN_DATA` 是给它放数据的目录（更新插件时留着），`KUAI_BIN` 是 `kuai` 命令的完整路径（要用命令行做的事运行它，不要写死 `kuai`），`PATH` 和用户登录 shell 里的一样。主机设了代理的，带着 `HTTP_PROXY` 这些变量，另有 `NODE_USE_ENV_PROXY=1`（Node.js 22.21、24.5 起，`fetch` 才照着走代理）。
 - 没人用 10 分钟后结束。清单写了 `resident = true` 的、有任务挂着它的触发器的、有东西开着的（看着的压缩包）一直跑着；请求没做完不算没人用。
 - 要它退出时，kuaid 关掉它的标准输入，等半秒，还在就结束它。读到输入结束就该退：开着端口、定时器的要自己调退出。它起的子进程跟着它一起结束，要留下来的活别放在插件里；脱离了它的后台服务（`detached`），别的程序正连着的留下。
@@ -203,7 +203,11 @@ SDK 里是处理函数的第二个参数里的 `signal`（`AbortSignal`），直
 
 ## SDK
 
-[`kuai.js`](../sdk/kuai.js) 一个文件，Node.js 18 以上，不依赖别的包。`kuai plugin new` 生成的插件里就有一份，原样留着、不要改。
+各是一个文件，不依赖别的包。`kuai plugin new` 生成的插件里就有一份，原样留着、不要改。
+
+### Node.js
+
+[`kuai.js`](../sdk/kuai.js)，Node.js 18 以上。
 
 ```js
 const { codes, fail, serve, settings } = require("./kuai.js");
@@ -235,6 +239,48 @@ serve({
 | `ask(method, params, ms)`、`notify(method, params)` | 别的请求、通知 |
 | `PROTOCOL` | 协议号 |
 | `dataDir()`、`load(name, fallback)`、`save(name, value)` | 数据目录，读写里面的 JSON 文件 |
+
+### Python
+
+[`kuai.py`](../sdk/kuai.py)，Python 3.9 以上，只用标准库。`kuai plugin new <目录> --lang python` 生成的用它。
+
+```python
+import urllib.request
+
+from kuai import codes, fail, log, serve, settings
+
+
+def run(params, stop):  # 不用 stop 的只写 params
+    stop.check()        # 已经取消了就到这里为止
+    try:
+        with urllib.request.urlopen(settings["server"], timeout=10):
+            return {"message": params["target"]["path"]}
+    except OSError:
+        raise fail("服务器未响应", code=codes.TIMEOUT, en="The server did not respond")
+
+
+serve(
+    {"command.run": run},             # 方法名 → 函数。没东西可回就不回
+    start=lambda init: log("启动"),    # 握手前先做的：起本机的服务。抛错就是起不来
+    on={"session.close": lambda params: None},  # kuaid 发的通知，照先后一条条做
+    lanes={"watch": 1, "act": 1},     # 各道一次只做一件；不写同时 4 件，各在各的线程里
+)
+```
+
+和上面那张表一一对应，名字换成 Python 的写法：
+
+| | |
+|---|---|
+| `settings`、`PROTOCOL`、`sessions()`、`notice({…})`、`fired(key, summary)`、`dirty(at)`、`notify(method, params)` | 一样 |
+| `fail(message, code, en)`、`codes` | 拿去 `raise`。要接住的接 `Failure`，有 `code`、`en` |
+| `log(…)` | 写日志。`print`、起的子程序打印的也到日志里 |
+| `ask_user(by, {…})`、`progress(by, {…})` | 问用户，回各格的值；做到哪了 |
+| `keep.get(id)`、`keep.set(id, value)`、`keep.delete(id)` | 没存过的 `get` 回 `None` |
+| `ask(method, params, timeout)` | 别的请求，`timeout` 是秒 |
+| `data_dir()`、`load(name, fallback)`、`save(name, value)` | 数据目录，读写里面的 JSON 文件 |
+| `Stop` | 处理函数的第二个参数：`is_set()`、`check()`，等的用 `wait(秒)`，返回真就是取消了 |
+
+kuaid 起它时设了 `PYTHONUTF8`，读写文件默认是 UTF-8；不会在插件的目录里写 `__pycache__`。
 
 ## 用 Rust 写
 

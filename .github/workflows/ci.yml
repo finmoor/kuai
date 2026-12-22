@@ -19,10 +19,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # 另装的插件是 Node.js 写的：crates/kuaid/tests/plugins.rs 真装上跑
+      # 另装的插件是 Node.js、Python 写的：crates/kuaid/tests/plugins.rs 真装上跑
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # 标准输入输出两个系统不一样；别的插件的测试在 web 任务里
+      - name: Python 的 SDK
+        run: python plugins/sdk/test.py
       - name: 测试
         run: cargo test --workspace
 
@@ -59,9 +62,11 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      # Node.js 写的插件和它们用的 SDK：认画面的样本、读记录、认会话、收发
+      # 插件和它们用的 SDK：认画面的样本、读记录、认会话、收发
       - name: 插件的测试
-        run: node --test plugins/sdk/test.js plugins/extra/*/test.js
+        run: |
+          node --test plugins/sdk/test.js plugins/extra/*/test.js
+          for test in plugins/sdk/test.py plugins/extra/*/test.py; do python3 "$test"; done
       - name: 装 wasm-bindgen（版本同 crates/fr-web/Cargo.toml）
         run: |
           version=$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' crates/fr-web/Cargo.toml)

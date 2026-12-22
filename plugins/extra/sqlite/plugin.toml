@@ -1,0 +1,13 @@
+# 预览 SQLite 数据库。功能点：文件预览（plugins/docs/preview.md）。用 Python 写的例子。
+protocol = 4
+name = "sqlite"
+version = "0.1.0"
+about = "预览 SQLite 数据库：结构和各表的前 200 行"
+about_en = "Previews SQLite databases: the structure and the first 200 rows of each table"
+run = ["python3", "main.py"]
+needs = "Python 3.9 以上"
+
+[[preview]]
+id = "sqlite"
+name = "SQLite"
+extensions = ["sqlite", "sqlite3", "db", "db3"]

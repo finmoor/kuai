@@ -2347,6 +2347,57 @@ fn 停插件时_它起的一起结束_别处正连着的后台服务留下() {
     }
 }
 
+/// 在 `dir` 里用 Python 跑一段代码；没有 Python 的是 None。
+fn python(dir: &Path, code: &str) -> Option<()> {
+    let run = |name: &str, code: &str| {
+        (Command::new(name).args(["-X", "utf8", "-c", code]))
+            .current_dir(dir)
+            .output()
+            .is_ok_and(|out| out.status.success())
+    };
+    let Some(name) = ["python3", "python"].into_iter().find(|name| run(name, "")) else {
+        return missing("Python");
+    };
+    assert!(run(name, code), "{code}");
+    Some(())
+}
+
+#[test]
+fn 文件预览_sqlite_用_python_写的() {
+    let Some(home) = Home::new() else { return };
+    let made = python(
+        &home.dir,
+        "import sqlite3\n\
+         base = sqlite3.connect('订单.db')\n\
+         base.execute('CREATE TABLE t (n)')\n\
+         base.execute('INSERT INTO t VALUES (?)', ('螺丝',))\n\
+         base.commit()",
+    );
+    if made.is_none() {
+        return;
+    }
+    home.add("sqlite");
+    let file = home.dir.join("订单.db").to_string_lossy().into_owned();
+    let preview = home.json(&["fs", "preview", &file]);
+    assert_eq!(preview["by"], "sqlite");
+    assert_eq!(
+        preview["sheets"],
+        json!([
+            { "name": "结构", "rows": [
+                ["名称", "种类", "行数", "建表语句"],
+                ["t", "表", "1", "CREATE TABLE t (n)"],
+            ] },
+            { "name": "t", "rows": [["n"], ["螺丝"]] },
+        ])
+    );
+    let bad = home.write("坏的.db", "not a database");
+    assert!(home.fails(&["fs", "preview", &bad]).contains("文件已损坏"));
+
+    // Python 没在插件的目录里写编译的缓存：确认过的还算数
+    let dir = home.dir.join(".kuai").join("plugins").join("sqlite");
+    assert!(dir.join("main.py").is_file() && !dir.join("__pycache__").exists());
+}
+
 #[test]
 fn 生成的插件_不改就能用_开发模式() {
     let Some(home) = Home::new() else { return };
@@ -2372,4 +2423,15 @@ fn 生成的插件_不改就能用_开发模式() {
     // 收发的消息看得到
     let log = home.kuai(&["plugin", "log", "my-tool"]);
     assert!(log.contains("command.run") && log.contains("早"), "{log}");
+
+    if python(&home.dir, "").is_none() {
+        return;
+    }
+    home.kuai(&["plugin", "new", "my-snake", "--lang", "python"]);
+    let checked = home.kuai(&["plugin", "check", "my-snake"]);
+    assert!(checked.contains("握手：通过"), "{checked}");
+    home.kuai(&["plugin", "dev", "my-snake"]);
+    let said = home.kuai(&["plugin", "run", "my-snake/hello", "--file", &file]);
+    assert_eq!(said, format!("你好，{file}"));
+    assert!(!home.dir.join("my-snake").join("__pycache__").exists());
 }
