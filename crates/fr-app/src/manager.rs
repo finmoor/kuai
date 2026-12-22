@@ -91,6 +91,8 @@ pub struct ManagerView {
     programs: Option<(Entity<crate::programs_page::ProgramsPage>, Subscription)>,
     /// 「插件」那一页（哪台主机的）：「AI 程序」的提供方、左栏的数也读它
     plugins: Option<(Entity<crate::plugins_page::PluginsPage>, Subscription)>,
+    /// 「通知」页
+    notify: Option<Entity<crate::notify_page::NotifyPage>>,
     /// 「网页」那一页（哪台主机的）
     web: Option<Entity<crate::web_page::WebPage>>,
     _subscriptions: Vec<Subscription>,
@@ -116,6 +118,8 @@ pub enum Section {
     Programs,
     /// 主机上的插件（见 `plugins_page.rs`）
     Plugins,
+    /// 通知渠道（见 `notify_page.rs`）
+    Notify,
     /// 常驻进程内置的网页访问（见 `web_page.rs`）
     Web,
     Conn,
@@ -216,6 +220,7 @@ impl ManagerView {
             worktrees: None,
             programs: None,
             plugins: None,
+            notify: None,
             web: None,
             _subscriptions: subscriptions,
         }
@@ -756,6 +761,22 @@ impl ManagerView {
         Some(page)
     }
 
+    /// 「通知」那一页：换了主机重新建。
+    fn notify_page(
+        &mut self,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::notify_page::NotifyPage> {
+        use crate::notify_page::NotifyPage;
+        if let Some(page) = self.notify.as_ref().filter(|p| p.read(cx).key() == key) {
+            return page.clone();
+        }
+        let app = self.app.clone();
+        let page = cx.new(|cx| NotifyPage::new(app, key, cx));
+        self.notify = Some(page.clone());
+        page
+    }
+
     /// 「AI 程序」那一页：换了主机重新建。
     fn programs_page(
         &mut self,
@@ -899,6 +920,12 @@ impl ManagerView {
         // 「插件」和「AI 程序」的提供方：再读一遍（命令行可能装过、改过，文件可能变了）
         if matches!(section, Section::Programs | Section::Plugins)
             && let Some((page, _)) = &self.plugins
+        {
+            page.update(cx, |page, cx| page.load(cx));
+        }
+        // 回到「通知」：再读一遍（可能刚有一条没发出去，别处可能改过）
+        if section == Section::Notify
+            && let Some(page) = &self.notify
         {
             page.update(cx, |page, cx| page.load(cx));
         }
@@ -1137,6 +1164,11 @@ impl ManagerView {
             page.update(cx, |page, cx| page.load(true, cx));
         }
         if let Some((page, _)) = &self.plugins {
+            page.update(cx, |page, cx| page.load(cx));
+        }
+        if self.section == Section::Notify
+            && let Some(page) = &self.notify
+        {
             page.update(cx, |page, cx| page.load(cx));
         }
         cx.notify();
@@ -1437,6 +1469,8 @@ impl ManagerView {
         let programs =
             (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_PROGRAMS));
         let web = (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_WEB));
+        let notify =
+            (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_NOTIFY));
         // 主机认得 `plugins` 才有「插件」；等着确认的有几个写在后面
         let plugins = (app.live_conn(&host))
             .is_some_and(|conn| conn.can(fr_core::protocol::CAP_PLUGINS))
@@ -1506,6 +1540,9 @@ impl ManagerView {
                 })
                 .into_any_element(),
             );
+        }
+        if notify {
+            rows.push(item(Section::Notify, IconName::Bell, tr("通知"), None).into_any_element());
         }
         if !local {
             rows.push(item(Section::Conn, IconName::Plug, tr("连接"), None).into_any_element());
@@ -2906,6 +2943,9 @@ impl Render for ManagerView {
             && let Some(page) = plugins
         {
             parts.push(page.into_any_element());
+        }
+        if !relay && self.section == Section::Notify {
+            parts.push(self.notify_page(&selected, cx).into_any_element());
         }
         if !relay && self.section == Section::Web {
             parts.push(self.web_page(&selected, window, cx).into_any_element());
