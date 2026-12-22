@@ -166,11 +166,7 @@
           "label": "",
           "key": "esc"
         }
-      ],
-      "note": "no"
-    },
-    "status": {
-      "state": "unknown"
+      ]
     },
     "panel": {
       "id": "model-scope",

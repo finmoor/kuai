@@ -128,8 +128,7 @@
     ],
     "screen": "input",
     "status": {
-      "mode": "supervised",
-      "state": "present"
+      "mode": "supervised"
     }
   }
 }

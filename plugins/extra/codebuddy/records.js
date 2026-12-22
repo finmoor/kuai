@@ -191,7 +191,7 @@ function digest(entries) {
         break;
       }
       case "function_call": {
-        const item = { id: entry.id, call: entry.callId, turn, at, status: "running", ...callBody(String(entry.name ?? ""), parse(entry.arguments)) };
+        const item = { id: entry.id, turn, at, status: "running", ...callBody(String(entry.name ?? ""), parse(entry.arguments)) };
         calls.set(entry.callId, item);
         items.push(item);
         info.turn = turn;
@@ -219,7 +219,7 @@ function digest(entries) {
   }
   // 停下的这一轮里没等到结果的调用
   if (!open) for (const item of calls.values()) if (item.status === "running") item.status = "stopped";
-  return { items, info, through: turn, open };
+  return { items, info, open };
 }
 
 /** 一份记录的标题：程序起的（`ai-title`），没有就是第一句话的开头。 */

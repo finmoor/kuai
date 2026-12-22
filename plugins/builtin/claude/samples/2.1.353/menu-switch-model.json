@@ -140,7 +140,6 @@
         "next": "down",
         "prev": "up"
       },
-      "note": "no",
       "state": "present",
       "title": "Switch model?"
     },
@@ -155,9 +154,6 @@
         6
       ]
     ],
-    "screen": "ask",
-    "status": {
-      "state": "unknown"
-    }
+    "screen": "ask"
   }
 }

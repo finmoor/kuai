@@ -185,7 +185,6 @@
         "next": "down",
         "prev": "up"
       },
-      "note": "no",
       "state": "present",
       "title": "Advanced Reasoning"
     },
@@ -219,9 +218,6 @@
       ],
       "prev": "up"
     },
-    "screen": "ask",
-    "status": {
-      "state": "unknown"
-    }
+    "screen": "ask"
   }
 }

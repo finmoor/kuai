@@ -184,11 +184,7 @@
           "label": "No, and tell CodeBuddy what to do differently",
           "key": "3"
         }
-      ],
-      "note": "after"
-    },
-    "status": {
-      "state": "unknown"
+      ]
     }
   }
 }

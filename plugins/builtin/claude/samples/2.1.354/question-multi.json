@@ -159,7 +159,6 @@
         "prev": "up",
         "toggle": "space"
       },
-      "note": "after",
       "state": "present",
       "title": "Which toppings?"
     },
@@ -174,9 +173,6 @@
         10
       ]
     ],
-    "screen": "ask",
-    "status": {
-      "state": "unknown"
-    }
+    "screen": "ask"
   }
 }

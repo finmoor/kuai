@@ -88,7 +88,6 @@ fn dialog(title: String, esc: bool) -> AskView {
             }],
             false => Vec::new(),
         },
-        note: "no".into(),
         ..AskView::default()
     }
 }
@@ -161,7 +160,6 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
                 let compacting = spinner_row.is_some_and(|at| rows[at].text.contains(COMPACTING));
                 view.progress = Some(Progress {
                     secs: spinner.map(|spinner| spinner.secs),
-                    tokens: spinner.and_then(|spinner| spinner.tokens),
                     why: match compacting {
                         true => "compact".into(),
                         false => "work".into(),
@@ -169,7 +167,6 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
                 });
             }
             view.status = Status {
-                state: Presence::Present,
                 model: banner_model(&rows),
                 effort: term_text::claude_effort(&rows).map(str::to_string),
                 // 对不上统一的五个的不给
@@ -522,7 +519,6 @@ fn question(rows: &[Row], end: usize, cols: usize) -> Option<(usize, AskView)> {
             detail: detail.join("\n"),
             complete: true,
             choices,
-            note: "no".into(),
             nav: Some(arrows("")),
             ..AskView::default()
         };
@@ -581,7 +577,6 @@ fn question(rows: &[Row], end: usize, cols: usize) -> Option<(usize, AskView)> {
         detail: header.to_string(),
         complete: true,
         choices,
-        note: "after".into(),
         nav: Some(arrows("space")),
         ..AskView::default()
     };
@@ -675,7 +670,6 @@ fn plan(rows: &[Row], end: usize, cols: usize) -> Option<(usize, AskView)> {
         file: plan_file(&rows[line + 1..end]).unwrap_or_default(),
         body,
         choices,
-        note: "after".into(),
         nav: Some(arrows("")),
         ..AskView::default()
     };
@@ -791,7 +785,6 @@ fn menu_ask(menu: &Menu) -> AskView {
         detail: menu.detail.join("\n"),
         complete: true,
         choices,
-        note: "no".into(),
         nav: Some(arrows("")),
         ..AskView::default()
     }
@@ -1033,9 +1026,7 @@ fn ask(prompt: &Prompt) -> AskView {
         },
         body: prompt.body.clone(),
         complete,
-        call: None,
         choices,
-        note: "after".into(),
         ..AskView::default()
     }
 }
@@ -1198,8 +1189,7 @@ mod tests {
         assert_eq!(busy.busy, Tri::Yes);
         assert_eq!(busy.noise, vec![[0, 4]]);
         let progress = busy.progress.unwrap();
-        assert_eq!((progress.secs, progress.tokens), (Some(65), Some(2300)));
-        assert_eq!(progress.why, "work");
+        assert_eq!((progress.secs, progress.why.as_str()), (Some(65), "work"));
         assert_eq!(busy.draft.state, DraftState::Text);
         assert_eq!(busy.draft.text, "顺便把文档也改了");
         // 状态行上没写模式：默认的那一种

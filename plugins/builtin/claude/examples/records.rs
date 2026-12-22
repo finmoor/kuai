@@ -19,12 +19,7 @@ fn main() {
     let first = started.elapsed();
     let mut kinds: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut total = 0;
-    let (generation, through, open_turn, info) = (
-        page.r#gen.clone(),
-        page.through,
-        page.open_turn,
-        page.info.clone(),
-    );
+    let (generation, open_turn, info) = (page.r#gen.clone(), page.open_turn, page.info.clone());
     loop {
         for rec in &page.items {
             total += 1;
@@ -63,15 +58,14 @@ fn main() {
     books.read(Some(path.as_ref()), &RecordsAsk::default());
     println!("第一次读 {first:?}，再读一次 {:?}", again.elapsed());
     println!("{total} 条：{kinds:?}");
-    println!("读到第 {through} 轮，最后一轮没写完整：{open_turn}");
+    println!("最后一轮没写完整：{open_turn}");
     if let Some(info) = info {
         println!(
-            "模型 {:?}，思考深度 {:?}，模式 {:?}，上下文 {:?}，版本 {:?}，有标题 {}",
+            "模型 {:?}，思考深度 {:?}，模式 {:?}，上下文 {:?}，有标题 {}",
             info.model,
             info.effort,
             info.mode,
             info.context,
-            info.version,
             info.title.is_some()
         );
     }

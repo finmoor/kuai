@@ -164,7 +164,6 @@
       "complete": false
     },
     "status": {
-      "state": "present",
       "effort": "low"
     }
   }

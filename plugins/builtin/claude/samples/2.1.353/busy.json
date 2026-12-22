@@ -131,15 +131,13 @@
     ],
     "progress": {
       "secs": 4,
-      "tokens": 77,
       "why": "work"
     },
     "screen": "input",
     "status": {
       "effort": "high",
       "mode": "auto",
-      "model": "Fable 5.2",
-      "state": "present"
+      "model": "Fable 5.2"
     }
   }
 }

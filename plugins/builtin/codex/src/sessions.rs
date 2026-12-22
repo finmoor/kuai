@@ -74,7 +74,6 @@ pub fn list(scan: &mut Scan, ask: &SessionsAsk) -> Sessions {
     Sessions {
         sessions,
         next: more.then(|| (from + limit).to_string()),
-        indexing: false,
     }
 }
 

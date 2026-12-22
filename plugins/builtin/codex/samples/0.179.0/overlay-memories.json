@@ -153,7 +153,6 @@
         "next": "down",
         "prev": "up"
       },
-      "note": "no",
       "state": "present",
       "title": "Enable memories?"
     },
@@ -168,9 +167,6 @@
         9
       ]
     ],
-    "screen": "ask",
-    "status": {
-      "state": "unknown"
-    }
+    "screen": "ask"
   }
 }

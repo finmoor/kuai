@@ -44,14 +44,8 @@ pub fn version(http: &Http) -> Option<String> {
     Some(info["version"].as_str().unwrap_or_default().to_string())
 }
 
-/// 连上服务。没在运行的：`start` 时用 `bin`（没给就是 `opencode`）起（`opencode service start`），
-/// 不然报错。
-pub fn connect(
-    home: &str,
-    env: &BTreeMap<String, String>,
-    bin: &str,
-    start: bool,
-) -> Result<Http, String> {
+/// 连上服务。没在运行的：`start` 时起一个（`opencode service start`），不然报错。
+pub fn connect(home: &str, env: &BTreeMap<String, String>, start: bool) -> Result<Http, String> {
     let file = state_file(home, env);
     let live = || read(&file).filter(|http| version(http).is_some());
     if let Some(http) = live() {
@@ -60,11 +54,7 @@ pub fn connect(
     if !start {
         return Err("OpenCode 的后台服务没在运行".into());
     }
-    let bin = match bin.is_empty() {
-        true => "opencode",
-        false => bin,
-    };
-    let mut command = shell(bin);
+    let mut command = shell("opencode");
     command.args(["service", "start"]).envs(env.iter());
     let mut child =
         (command.spawn()).map_err(|err| format!("起不了 OpenCode 的后台服务：{err}"))?;

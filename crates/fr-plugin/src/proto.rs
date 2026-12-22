@@ -75,26 +75,18 @@ pub struct Ctx {
     /// 程序表里的编号
     #[serde(default)]
     pub program: String,
-    /// 程序文件在哪（认得出的话）
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub bin: String,
-    /// 预设里写的程序和附加参数，原样
+    /// 正在跑的那个进程的命令行；没在跑的是空的
     #[serde(default)]
     pub argv: Vec<String>,
-    /// 预设的命令整条，原样（前面设的变量也在）；空的是程序自己的名字
+    /// 要起程序问的（`caps`、`quota`）：预设的命令整条，原样（前面设的变量也在）；空的是程序自己的名字
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub command: String,
-    /// 只给会话组
+    /// 命令前面设的变量、预设里的变量。会话的只给会话组
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    /// 程序的版本：`locate` 报过才有
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// `installed`、`running`
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub version_by: String,
-    /// 运行配置的编号：会话组的 `config.resolve` 出，kuaid 只带回给会话组
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub config: Option<String>,
     #[serde(default)]
     pub user: User,
 }
@@ -132,7 +124,7 @@ pub struct SessionOpen {
     #[serde(default)]
     pub title: String,
     /// Kuai 启动、恢复时指定的会话号
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
 }
 
@@ -140,7 +132,7 @@ pub struct SessionOpen {
 pub struct BindSet {
     pub at: At,
     pub claimed: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub by: String,
@@ -224,13 +216,7 @@ pub struct Origin {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub config_dir: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub account: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cwd: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub endpoint: Option<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub preset: String,
 }
 
 /// `handoff.path`：把这家的一个对话换成别家读得懂的路径（接续时交给新那家）。
@@ -308,14 +294,11 @@ pub struct ImageData {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConfigResolved {
+    /// 这套配置的编号，这一家自己定
     #[serde(default)]
     pub config: String,
     #[serde(default)]
     pub origin: Origin,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub account: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub subscription: String,
 }
 
 // ---------- 启动计划 ----------
@@ -323,16 +306,11 @@ pub struct ConfigResolved {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LaunchAsk {
     pub ctx: Ctx,
-    /// `chat`（对话会话）、`task`（定时任务的一次运行）
-    #[serde(default)]
-    pub purpose: String,
-    /// 模型、思考深度、模式、别的选项
+    /// 选了的：`model`、`effort`、`mode`、`tier`
     #[serde(default)]
     pub options: BTreeMap<String, Value>,
-    #[serde(default)]
-    pub prompt: Option<String>,
     /// 新建时要指定的会话号（程序支持的话）
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
     /// 恢复时：恢复哪个对话
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
@@ -349,13 +327,9 @@ pub struct Plan {
     pub with_prompt: Option<WithPrompt>,
     #[serde(default)]
     pub env: EnvPlan,
+    /// 这次用的会话号（定得下来的话）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub config: Option<String>,
-    /// 做完以后留不留在界面里
-    #[serde(default)]
-    pub stays: bool,
     /// 从启动到能收字最多等多久
     #[serde(default)]
     pub ready_ms: u64,
@@ -388,7 +362,8 @@ pub struct SessionsAsk {
     pub ctx: Ctx,
     #[serde(default)]
     pub limit: usize,
-    #[serde(default)]
+    /// 上一页回的 `next`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
 }
 
@@ -398,9 +373,6 @@ pub struct Sessions {
     pub sessions: Vec<SessionEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
-    /// 索引还没建完（不能当成没有）
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub indexing: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -616,9 +588,6 @@ pub struct Records {
     pub head: String,
     #[serde(default)]
     pub more_before: bool,
-    /// 读到了第几轮
-    #[serde(default)]
-    pub through: u32,
     /// 最后那一轮还没写完整
     #[serde(default)]
     pub open_turn: bool,
@@ -627,13 +596,11 @@ pub struct Records {
     pub watched: bool,
 }
 
-/// 记录里的一条：上层的 [`Item`] 加修订号、程序给的调用编号；一轮结束的那条另带怎么停的。
+/// 记录里的一条：上层的 [`Item`] 加修订号；一轮结束的那条另带怎么停的。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RecItem {
     /// 这一条自己第几次改，只增
     pub rev: u64,
-    /// 程序给这次调用的编号
-    pub call: Option<String>,
     pub item: Item,
     /// 一轮结束的那条：怎么停的
     pub stop: Option<TurnStop>,
@@ -687,7 +654,6 @@ impl RecItem {
     pub fn new(item: Item) -> RecItem {
         RecItem {
             rev: 1,
-            call: None,
             item,
             stop: None,
         }
@@ -697,7 +663,6 @@ impl RecItem {
     pub fn turn(turn: u32, at: u64, ms: u64, stop: TurnStop) -> RecItem {
         RecItem {
             rev: 1,
-            call: None,
             item: Item {
                 id: format!("t{turn}"),
                 turn,
@@ -719,9 +684,6 @@ impl Serialize for RecItem {
         let mut value = serde_json::to_value(&self.item).map_err(serde::ser::Error::custom)?;
         if let Some(map) = value.as_object_mut() {
             map.insert("rev".into(), self.rev.into());
-            if let Some(call) = &self.call {
-                map.insert("call".into(), call.as_str().into());
-            }
             if let Some(stop) = &self.stop {
                 map.insert("stop".into(), stop.stop.id().into());
                 if let Some(resets) = stop.resets {
@@ -745,7 +707,6 @@ impl<'de> Deserialize<'de> for RecItem {
         let map =
             (value.as_object_mut()).ok_or_else(|| serde::de::Error::custom("条目不是一个对象"))?;
         let rev = map.remove("rev").and_then(|v| v.as_u64()).unwrap_or(1);
-        let call = (map.remove("call")).and_then(|v| v.as_str().map(str::to_string));
         let mut stop = None;
         if map.get("kind").and_then(Value::as_str) == Some("turn") {
             let how: Stop = (map.remove("stop"))
@@ -767,12 +728,7 @@ impl<'de> Deserialize<'de> for RecItem {
             }
         }
         let item: Item = serde_json::from_value(value).map_err(serde::de::Error::custom)?;
-        Ok(RecItem {
-            rev,
-            call,
-            item,
-            stop,
-        })
+        Ok(RecItem { rev, item, stop })
     }
 }
 
@@ -795,9 +751,6 @@ pub struct RecInfo {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    /// 程序版本（记录里写着的）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -916,7 +869,7 @@ pub enum Tri {
     Unknown,
 }
 
-/// `ask`、`status` 各带的：有、确定没有、这一屏认不出、这个版本认不了。
+/// 有没有提问：有、确定没有、这一屏认不出、这个版本认不了。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Presence {
@@ -1044,19 +997,16 @@ pub struct Draft {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Progress {
+    /// 干了多少秒
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secs: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tokens: Option<u64>,
-    /// `work`、`compact`、`retry`
+    /// `work`、`compact`（正在压缩上下文）、`retry`
     #[serde(default)]
     pub why: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Status {
-    #[serde(default)]
-    pub state: Presence,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1092,13 +1042,11 @@ pub struct AskView {
     /// 要做的事和每个选项会放开的范围都读全了
     #[serde(default)]
     pub complete: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub call: Option<String>,
+    /// 问的是记录里的哪一条（它的 `id`）：各端照那一条写命令、画改动
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub item: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<AskChoice>,
-    /// 拒绝时附的话：`after`（拒绝后另发一句）、`no`（不能附）
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub note: String,
     /// 没有 `key` 的选项怎么选
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nav: Option<Nav>,
@@ -1204,10 +1152,10 @@ mod tests {
 
         // 普通条目的 text 不会被当成怎么停的拿走
         let said: RecItem = serde_json::from_value(json!({
-            "id": "a1", "rev": 2, "call": "c7", "turn": 1, "kind": "assistant", "text": "好的"
+            "id": "a1", "rev": 2, "turn": 1, "kind": "assistant", "text": "好的"
         }))
         .unwrap();
-        assert_eq!((said.rev, said.call.as_deref()), (2, Some("c7")));
+        assert_eq!(said.rev, 2);
         assert!(matches!(&said.item.body, Body::Assistant { text } if text == "好的"));
         assert!(said.stop.is_none());
         let value = serde_json::to_value(&said).unwrap();
@@ -1225,7 +1173,6 @@ mod tests {
         .unwrap();
         assert_eq!(view.screen, ScreenKind::Ask);
         assert_eq!(view.draft.state, DraftState::Unknown);
-        assert_eq!(view.status.state, Presence::Unknown);
         assert_eq!(view.ask.choices[0].key, "1");
     }
 }

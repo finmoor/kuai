@@ -76,7 +76,7 @@ function slice(file, bytes, fromEnd = false) {
 
 /**
  * 一份记录文件读成条目。读过的记着，文件没变不重读。`digest(entries)` 把各行算成
- * `{items, info, through, open}`：条目（不带 `rev`）、会话信息、到第几轮、最后一轮完没完。
+ * `{items, info, open}`：条目（不带 `rev`）、会话信息、最后一轮完没完。
  */
 class Book {
   constructor(file, digest) {
@@ -89,7 +89,6 @@ class Book {
     this.items = [];
     this.info = {};
     this.infoChanged = 0;
-    this.through = 0;
     this.open = false;
     this.gone = false;
   }
@@ -112,7 +111,7 @@ class Book {
       return;
     }
     this.stamp = stamp;
-    const { items, info, through, open } = this.digest(jsonLines(text));
+    const { items, info, open } = this.digest(jsonLines(text));
     // 和上次比：哪几条变了；前面的条目对不上了（记录被重写、回到前面另起了一支）就换一代
     this.epoch += 1;
     const before = new Map(this.items.map((entry) => [entry.rec.id, entry]));
@@ -131,14 +130,13 @@ class Book {
       this.info = info;
       this.infoChanged = this.epoch;
     }
-    this.through = through;
     this.open = open;
   }
 
   /** `records.read` 的回答。`boot` 是这个进程的记号：进程重起以后旧的游标都不认。 */
   answer(boot, ask) {
     const gen = `${boot}-${this.generation}`;
-    const out = { state: "ok", gen, items: [], tail: "", head: "", more_before: false, through: this.through, open_turn: this.open };
+    const out = { state: "ok", gen, items: [], tail: "", head: "", more_before: false, open_turn: this.open };
     if (this.gone) return { ...out, state: "gone" };
     const entries = this.items;
     const limit = ask.limit > 0 ? Math.min(ask.limit, 2000) : PAGE;

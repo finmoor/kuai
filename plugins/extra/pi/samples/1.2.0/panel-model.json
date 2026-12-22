@@ -179,11 +179,9 @@
           "label": "",
           "key": "esc"
         }
-      ],
-      "note": "no"
+      ]
     },
     "status": {
-      "state": "present",
       "effort": "low"
     },
     "panel": {

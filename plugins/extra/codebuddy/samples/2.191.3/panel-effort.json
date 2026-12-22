@@ -166,11 +166,7 @@
           "label": "",
           "key": "esc"
         }
-      ],
-      "note": "no"
-    },
-    "status": {
-      "state": "unknown"
+      ]
     },
     "hint": "←/→ to adjust · Enter to confirm · Esc to cancel"
   }

@@ -123,7 +123,6 @@
       "complete": true,
       "kind": "dialog",
       "mark": "026a7eca6eebcf64",
-      "note": "no",
       "state": "present",
       "title": "Resume session"
     },
@@ -139,9 +138,6 @@
         18
       ]
     ],
-    "screen": "terminal",
-    "status": {
-      "state": "unknown"
-    }
+    "screen": "terminal"
   }
 }

@@ -151,7 +151,6 @@
         "next": "down",
         "prev": "up"
       },
-      "note": "after",
       "state": "present",
       "title": "Would you like to proceed?"
     },
@@ -166,9 +165,6 @@
         9
       ]
     ],
-    "screen": "ask",
-    "status": {
-      "state": "unknown"
-    }
+    "screen": "ask"
   }
 }

@@ -75,7 +75,6 @@ pub fn view(screen: &Screen) -> View {
             view.busy = Tri::Yes;
             view.progress = Some(Progress {
                 secs: working.and_then(|row| elapsed(&row.text)),
-                tokens: None,
                 why: "work".into(),
             });
         } else {
@@ -109,7 +108,6 @@ pub fn view(screen: &Screen) -> View {
                 key: "esc".into(),
                 ..AskChoice::default()
             }],
-            note: "no".into(),
             ..AskView::default()
         };
     }
@@ -261,16 +259,12 @@ fn status(foot: &[Line]) -> Status {
     });
     match found {
         Some((model, effort)) => Status {
-            state: Presence::Present,
             // 写的是名字（`GPT-6.2-Sol`、`GPT-6.1 Terra`），编号是它的小写、空格换成连字符
             model: Some(model.to_lowercase()),
             effort: Some(effort.to_string()),
             mode: None,
         },
-        None => Status {
-            state: Presence::None,
-            ..Status::default()
-        },
+        None => Status::default(),
     }
 }
 
@@ -538,7 +532,6 @@ fn ask(block: &Block) -> AskView {
         body: block.body.clone(),
         complete: true,
         choices,
-        note: "no".into(),
         nav: Some(Nav {
             prev: "up".into(),
             next: "down".into(),
@@ -686,7 +679,7 @@ mod tests {
         assert_eq!(typed.draft.text, "first line\nsecond");
         assert_eq!(typed.busy, Tri::Yes);
         assert_eq!(typed.progress.unwrap().secs, Some(65));
-        assert_eq!(typed.status.state, Presence::None);
+        assert_eq!(typed.status, Status::default());
 
         // 线没画满（抓到画了一半的）：认不出，等下一帧
         let half = view(&screen(&[

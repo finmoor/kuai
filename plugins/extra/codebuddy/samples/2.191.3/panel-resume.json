@@ -166,11 +166,7 @@
           "label": "",
           "key": "esc"
         }
-      ],
-      "note": "no"
-    },
-    "status": {
-      "state": "unknown"
+      ]
     },
     "hint": "Press 'r' to rename selected session · 'p' to preview · Esc to cancel"
   }

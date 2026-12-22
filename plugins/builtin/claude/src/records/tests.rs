@@ -121,7 +121,7 @@ fn 跟着记录一步步出条目_一轮结束认专门的那一行() {
     log.user("u1", None, "跑一下测试");
     let first = log.open();
     assert_eq!(kinds(&first), ["user:跑一下测试"]);
-    assert!(first.open_turn && first.through == 0);
+    assert!(first.open_turn);
     assert_eq!(first.info.as_ref().unwrap().mode.as_deref(), Some("edits"));
 
     // 一轮没做完：中间的说明、工具调用陆续出来
@@ -130,12 +130,11 @@ fn 跟着记录一步步出条目_一轮结束认专门的那一行() {
     let second = log.tail(&first);
     assert_eq!(kinds(&second), ["say:先看看有哪些测试", "run:cargo test="]);
     assert_eq!(second.items[1].item.status, ItemStatus::Running);
-    assert_eq!(second.items[1].call.as_deref(), Some("toolu_1"));
+    assert_eq!(second.items[1].item.id, "toolu_1");
     assert!(second.open_turn);
     let info = second.info.as_ref().unwrap();
     assert_eq!(info.model.as_deref(), Some("claude-opus-5-5"));
     assert_eq!(info.context, Some(ContextUse { used: 1000, max: 0 }));
-    assert_eq!(info.version.as_deref(), Some("2.1.353"));
 
     // 结果回来：改的是原来那一条，修订号加一
     log.result("r1", "a2", "toolu_1", "ok. 12 passed");
@@ -153,7 +152,7 @@ fn 跟着记录一步步出条目_一轮结束认专门的那一行() {
     let fourth = log.tail(&third);
     assert_eq!(kinds(&fourth), ["say:都过了", "turn:4200:Done"]);
     assert_eq!(fourth.items[1].stop.as_ref().unwrap().stop, Stop::Done);
-    assert!(!fourth.open_turn && fourth.through == 1);
+    assert!(!fourth.open_turn);
     // 没有新的：什么都不给
     let fifth = log.tail(&fourth);
     assert!(fifth.items.is_empty() && fifth.r#gen == first.r#gen);
@@ -224,7 +223,6 @@ fn 回退以后换代_只给当前这一支() {
     log.say("a2", "u2", "回答二");
     log.done("d2", "a2", 100);
     let first = log.open();
-    assert_eq!(first.through, 2);
     // 回退到第一轮之后，改说别的：新的一行接在 d1 后面
     log.user("u3", Some("d1"), "换个说法");
     let tail = log.tail(&first);
@@ -240,7 +238,7 @@ fn 回退以后换代_只给当前这一支() {
             "user:换个说法"
         ]
     );
-    assert!(second.open_turn && second.through == 1);
+    assert!(second.open_turn);
     // 旧一代的游标翻不了页
     let ask = RecordsAsk {
         mode: ReadMode::Before,
@@ -362,7 +360,6 @@ fn 打断_报错_压缩_本地命令_排队的话() {
         kinds(&fresh).first().map(String::as_str),
         Some("user:写个长的")
     );
-    assert_eq!(fresh.through, 5);
 }
 
 #[test]
