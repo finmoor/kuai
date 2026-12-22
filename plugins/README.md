@@ -43,6 +43,7 @@ kuai plugin programs             # 各家 AI 程序的各组现在由谁做
 kuai plugin use <程序> <插件|auto> # 指定由谁做，--group 只指定一组
 ```
 
+- 目录、仓库的根上要有 `plugin.toml`。`extra/` 里的：先克隆本仓库，再 `kuai plugin add <克隆的位置>/plugins/extra/<名字>`。
 - 启用以后，插件的代码以你的身份在主机上运行，能做你能做的任何事。只装信得过的。
 - 确认的是整个目录当时的内容：之后任何文件变了都要重新 `enable`。目录里有指到外面的链接的不给确认。
 - 按主机装、按主机选。
