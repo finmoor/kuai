@@ -924,10 +924,14 @@ impl Talk {
                 screen,
             }
         };
-        let view: View = match plugin.call("view", &ask) {
+        let mut view: View = match plugin.call("view", &ask) {
             Ok(view) => view,
             Err(err) => return self.failed(Group::Screen, plugin, &err),
         };
+        // 插件自己答的：它不认得这里拼的选项
+        if !self.by_plugin("act.answer") {
+            act::offer(&mut view);
+        }
         let mut core = self.core();
         if ask.at != self.at(&core, Group::Screen) {
             return;

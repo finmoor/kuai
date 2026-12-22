@@ -1096,7 +1096,69 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
     assert!(*terminal && detail.is_empty());
     stage.show(&mut program);
     assert!(stage.step().asks.is_empty());
-    // 人自己在终端里开的选项面板也一样
+    // 在对话里发 /effort：面板上的几档出成选项，挪过去按那一屏写的「只管这一个会话」的键
+    for (choice, key) in [("high", "\\r"), ("medium", "s")] {
+        stage
+            .act(&mut program, |talk| talk.send("/effort"))
+            .unwrap();
+        let state = stage.step();
+        let AskKind::Approve {
+            title,
+            choices,
+            custom,
+            terminal,
+            ..
+        } = &state.asks[0].kind
+        else {
+            panic!("{:?}", state.asks);
+        };
+        assert_eq!(
+            (title.as_str(), *custom, *terminal),
+            ("Effort", true, false)
+        );
+        let labels: Vec<&str> = choices.iter().map(|one| one.label.as_str()).collect();
+        assert_eq!(labels, ["low", "medium", "high", ""]);
+        let (ask, picked) = (state.asks[0].id.clone(), format!("p:{choice}"));
+        stage
+            .act(&mut program, move |talk| talk.answer(&ask, &picked))
+            .unwrap();
+        assert_eq!(
+            program.chosen.last().unwrap(),
+            &format!("effort:{choice}:{key}")
+        );
+        let state = stage.step();
+        assert!(state.asks.is_empty() && program.overlay.is_none());
+        assert_eq!(state.info.effort, choice);
+    }
+    program.effort = 0;
+
+    // 选模型的面板也一样。程序再问一句的：答了才算
+    program.confirm = true;
+    for (answer, switched) in [("o2", false), ("o1", true)] {
+        program.overlay = Some(("model", program.model));
+        stage.show(&mut program);
+        let state = stage.step();
+        let id = state.asks[0].id.clone();
+        stage
+            .act(&mut program, move |talk| talk.answer(&id, "p:Sonnet"))
+            .unwrap();
+        let state = stage.step();
+        let AskKind::Approve { title, .. } = &state.asks[0].kind else {
+            panic!("{:?}", state.asks);
+        };
+        assert_eq!(title, "Switch model?");
+        let id = state.asks[0].id.clone();
+        stage
+            .act(&mut program, move |talk| talk.answer(&id, answer))
+            .unwrap();
+        let state = stage.step();
+        assert!(state.asks.is_empty() && program.overlay.is_none());
+        assert_eq!(MODELS[program.model] == "Sonnet", switched);
+        assert_eq!(state.info.model == "sonnet", switched);
+    }
+    program.confirm = false;
+    program.model = 0;
+
     program.overlay = Some(("model", 0));
     stage.show(&mut program);
     let state = stage.step();
@@ -1108,7 +1170,7 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
     stage
         .act(&mut program, move |talk| talk.answer(&id, "cancel"))
         .unwrap();
-    assert_eq!((program.cancelled, program.overlay), (2, None));
+    assert_eq!((program.cancelled, program.overlay), (3, None));
     assert!(stage.step().asks.is_empty());
 
     // 换模型：打开面板、挪到要的那个、按 s（只管这一个会话，不按回车）
