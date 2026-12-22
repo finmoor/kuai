@@ -12,6 +12,7 @@ use std::sync::Mutex;
 
 use fr_core::tasks::On;
 use fr_plugin::proto::{TriggerUnwatch, TriggerWatch};
+use fr_plugin::rpc::RpcError;
 use serde_json::Value;
 
 use super::plugins::Plugins;
@@ -34,8 +35,8 @@ pub type Fire = Box<dyn Fn(&str, &str) + Send + Sync>;
 #[derive(Default)]
 pub struct Triggers {
     armed: Mutex<HashMap<String, Armed>>,
-    /// 没交成的原因（任务的编号 → 一句话）
-    errors: Mutex<HashMap<String, String>>,
+    /// 没交成的原因（任务的编号 → 插件说的）
+    errors: Mutex<HashMap<String, RpcError>>,
     source: Mutex<Option<Source>>,
     fire: Mutex<Option<Fire>>,
 }
@@ -57,10 +58,10 @@ impl Triggers {
 
     /// 各个任务的触发器没交成的原因（任务的编号 → 一句话）；交成了、没挂的不在里面。
     pub fn errors(&self) -> HashMap<String, String> {
-        self.errors
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        let errors = self.errors.lock().unwrap_or_else(|e| e.into_inner());
+        (errors.iter())
+            .map(|(key, err)| (key.clone(), err.said()))
+            .collect()
     }
 
     /// 把要盯的和已经交给插件的对一遍。
@@ -104,7 +105,7 @@ impl Triggers {
                 Ok(running) => running,
                 Err(err) => {
                     armed.remove(&want.key);
-                    errors.insert(want.key, err.message);
+                    errors.insert(want.key, err);
                     continue;
                 }
             };
@@ -130,7 +131,7 @@ impl Triggers {
                 }
                 Err(err) => {
                     armed.remove(&want.key);
-                    errors.insert(want.key, err.message);
+                    errors.insert(want.key, err);
                 }
             }
         }
@@ -204,7 +205,11 @@ mod tests {
         ];
         triggers.sync(&plugins);
         let errors = triggers.errors();
-        assert!(!errors.contains_key("k1") && errors.contains_key("k2"));
+        assert!(!errors.contains_key("k1") && errors["k2"].starts_with("路径不存在"));
+        {
+            let _lang = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::En));
+            assert!(triggers.errors()["k2"].starts_with("Path not found"));
+        }
         assert_eq!(triggers.used(), ["triggers-official".to_string()].into());
 
         std::thread::sleep(Duration::from_millis(300));

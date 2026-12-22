@@ -99,7 +99,7 @@ struct Inner {
     file: Mutex<Option<PathBuf>>,
     kept: Mutex<Kept>,
     /// 各个去处最近一次没发出去的原因
-    errors: Mutex<HashMap<String, String>>,
+    errors: Mutex<HashMap<String, RpcError>>,
     seen: Mutex<HashMap<String, Seen>>,
     queue: Mutex<Queue>,
     wake: Condvar,
@@ -198,7 +198,9 @@ impl Notices {
                     values,
                     set,
                     error: match channel {
-                        Some(_) => errors.get(&kept.id).cloned().unwrap_or_default(),
+                        Some(_) => (errors.get(&kept.id))
+                            .map(RpcError::said)
+                            .unwrap_or_default(),
                         None => tr("提供此渠道的插件未安装或未启用").to_string(),
                     },
                     ..kept.clone()
@@ -295,7 +297,7 @@ impl Notices {
             .ok_or_else(|| tr("通知渠道不存在").to_string())?;
         let sent = self.send_test(plugins, &destination);
         self.note(id, sent.as_ref().err());
-        sent
+        sent.map_err(|err| err.said())
     }
 
     /// 照对话框里填着的发一条测试的，不存。改着的（带 `id`）密码类空着照存着的。
@@ -320,10 +322,10 @@ impl Notices {
         if wanted.lang.is_empty() {
             wanted.lang = lang_id(lang).to_string();
         }
-        self.send_test(plugins, &wanted)
+        (self.send_test(plugins, &wanted)).map_err(|err| err.said())
     }
 
-    fn send_test(&self, plugins: &Plugins, destination: &Destination) -> Result<(), String> {
+    fn send_test(&self, plugins: &Plugins, destination: &Destination) -> Result<(), RpcError> {
         let words = || {
             (
                 tr("Kuai 测试通知").to_string(),
@@ -334,7 +336,7 @@ impl Notices {
         send(plugins, destination, &job)
     }
 
-    fn note(&self, id: &str, error: Option<&String>) {
+    fn note(&self, id: &str, error: Option<&RpcError>) {
         let mut errors = self.0.errors.lock().unwrap_or_else(|e| e.into_inner());
         match error {
             Some(error) => errors.insert(id.to_string(), error.clone()),
@@ -623,7 +625,7 @@ impl Notices {
         let Err(err) = sent else {
             return;
         };
-        crate::daemon::log(&format!("通知渠道 {id} 没发出去：{err}"));
+        crate::daemon::log(&format!("通知渠道 {id} 没发出去：{}", err.message));
         if let Some(wait) = RETRY.get(tries) {
             let mut queue = self.0.queue.lock().unwrap_or_else(|e| e.into_inner());
             queue.retries.push(Retry {
@@ -663,7 +665,7 @@ impl Notices {
 }
 
 /// 经一个去处发出去：照它的语言写两行。
-fn send(plugins: &Plugins, destination: &Destination, job: &Job) -> Result<(), String> {
+fn send(plugins: &Plugins, destination: &Destination, job: &Job) -> Result<(), RpcError> {
     let mut notice = job.notice.clone();
     if destination.lang == "en" {
         (notice.title, notice.text) = job.en.clone();
@@ -676,7 +678,6 @@ fn send(plugins: &Plugins, destination: &Destination, job: &Job) -> Result<(), S
     (plugins.get(&destination.plugin))
         .and_then(|running| running.call::<Value>("notify.send", &send))
         .map(|_| ())
-        .map_err(|err| err.message)
 }
 
 #[cfg(test)]

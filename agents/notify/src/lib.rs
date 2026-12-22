@@ -34,14 +34,14 @@ impl Agent for Notify {
         let (url, body, auth) = request(&send.channel, &send.values, &send.notice)?;
         post(&url, &body, auth.as_deref()).map_err(|err| {
             // 地址里可能带着令牌：报错里不留
-            let mut message = err;
+            let mut err = err;
             for secret in ["token", "auth"] {
                 if let Some(secret) = text(&send.values, secret).filter(|secret| secret.len() >= 6)
                 {
-                    message = message.replace(secret, "***");
+                    err.message = err.message.replace(secret, "***");
                 }
             }
-            RpcError::other(message)
+            err
         })
     }
 }
@@ -108,15 +108,17 @@ const TIMEOUT: &str = "20";
 /// POST 一段 JSON；对方回的不是 2xx 算没发出去。交给主机上的 curl 发：常驻进程是只依赖纯 Rust 库的
 /// 静态程序，不带 TLS。地址、请求头、内容从标准输入给它（`--config -`），不进命令行（进程列表里看得到
 /// 命令行，地址和头里有令牌）。代理照环境变量走。
-fn post(url: &str, body: &Value, auth: Option<&str>) -> Result<(), String> {
+fn post(url: &str, body: &Value, auth: Option<&str>) -> Reply<()> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("地址要以 http:// 或 https:// 开头".to_string());
+        let err = RpcError::other("地址要以 http:// 或 https:// 开头");
+        return Err(err.en("The URL must start with http:// or https://"));
     }
     let mut config = String::new();
-    let mut set = |key: &str, value: &str| -> Result<(), String> {
+    let mut set = |key: &str, value: &str| -> Reply<()> {
         // 一项一行：值里带换行的不发（地址、头里混进别的头）
         if value.contains(['\n', '\r']) {
-            return Err("地址、令牌中不能有换行".to_string());
+            let err = RpcError::other("地址、令牌中不能有换行");
+            return Err(err.en("The URL and token cannot contain line breaks"));
         }
         let quoted = value.replace('\\', "\\\\").replace('"', "\\\"");
         config.push_str(&format!("{key} = \"{quoted}\"\n"));
@@ -145,25 +147,27 @@ fn post(url: &str, body: &Value, auth: Option<&str>) -> Result<(), String> {
         command.creation_flags(0x0800_0000);
     }
     let mut child = command.spawn().map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound => "此主机上没有 curl".to_string(),
-        _ => err.to_string(),
+        std::io::ErrorKind::NotFound => {
+            RpcError::other("此主机上没有 curl").en("curl not found on this host")
+        }
+        _ => RpcError::other(err.to_string()),
     })?;
     if let Some(mut stdin) = child.stdin.take() {
         // curl 先退出了（参数不认）写不进去：原因在它的报错里
         let _ = stdin.write_all(config.as_bytes());
     }
-    let output = child.wait_with_output().map_err(|err| err.to_string())?;
+    let output = (child.wait_with_output()).map_err(|err| RpcError::other(err.to_string()))?;
     if !output.status.success() {
         let reason = String::from_utf8_lossy(&output.stderr);
-        return Err(match reason.trim() {
-            "" => format!("curl：{}", output.status),
+        return Err(RpcError::other(match reason.trim() {
+            "" => format!("curl: {}", output.status),
             reason => reason.to_string(),
-        });
+        }));
     }
     let reply = String::from_utf8_lossy(&output.stdout);
     match reply.trim_end().rsplit('\n').next().unwrap_or_default() {
         code if code.starts_with('2') => Ok(()),
-        code => Err(format!("HTTP {code}")),
+        code => Err(RpcError::other(format!("HTTP {code}"))),
     }
 }
 
