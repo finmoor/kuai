@@ -970,7 +970,6 @@ pub(crate) fn chat_open_native(
         .and_then(|with| with.argv.get(plan.argv.len()..with.argv.len() - 1));
     let (prompt, prompt_flag) = match tail {
         Some([]) => (PromptVia::Arg, String::new()),
-        Some([dashes]) if dashes == "--" => (PromptVia::Arg, String::new()),
         Some([flag]) => (PromptVia::Arg, flag.clone()),
         _ => (PromptVia::Paste, String::new()),
     };

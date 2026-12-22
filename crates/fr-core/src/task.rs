@@ -517,8 +517,8 @@ pub struct Launch {
     /// 不含提示词的那一段，界面上「将运行」显示它
     pub command: String,
     pub prompt: PromptVia,
-    /// 提示词前面要跟的参数（程序表的 [`PromptArg`]）：`-i`、`--prompt` 这样的；空的是提示词直接跟在
-    /// 最后（[`PromptArg::Dashes`] 的跟在 `--` 后面）
+    /// 提示词前面要跟的参数（程序表的 [`PromptArg`]，或插件的启动计划写的）：`-i`、`--prompt`、`--` 这样
+    /// 的；空的是提示词直接跟在最后（[`PromptArg::Dashes`] 的跟在 `--` 后面）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prompt_flag: String,
     /// 运行结束程序自己退出（OpenCode 指定了模型时），不留在会话里
@@ -671,7 +671,9 @@ impl Launch {
             .and_then(|program| program.args())
             .map(|args| args.prompt);
         match (self.prompt_flag.as_str(), prompt) {
-            ("", Some(PromptArg::Dashes)) => format!("{} -- {reference}", self.command),
+            ("--", _) | ("", Some(PromptArg::Dashes)) => {
+                format!("{} -- {reference}", self.command)
+            }
             ("", _) => format!("{} {spaced}", self.command),
             (flag, Some(PromptArg::Equals(equals))) if flag == equals => {
                 format!("{} {flag}={reference}", self.command)
@@ -1594,6 +1596,19 @@ mod tests {
             posix("opencode"),
             r#"opencode --prompt="$KUAI_TASK_PROMPT""#
         );
+        // 启动计划写明的照它，不管命令认不认得出是哪家
+        let planned = |command: &str, flag: &str| {
+            let launch = Launch {
+                command: command.into(),
+                prompt: PromptVia::Arg,
+                prompt_flag: flag.into(),
+                exits: false,
+            };
+            launch.line(Shell::Posix)
+        };
+        assert_eq!(planned("claude", "--"), posix("claude"));
+        assert_eq!(planned("mine", "--"), r#"mine -- "$KUAI_TASK_PROMPT""#);
+        assert_eq!(planned("mine", "-p"), r#"mine -p " $KUAI_TASK_PROMPT""#);
     }
 
     #[test]
