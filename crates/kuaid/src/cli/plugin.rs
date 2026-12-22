@@ -716,12 +716,8 @@ fn check(ctx: &Ctx, dir: &str) -> Result<()> {
         return Err(out::failed(tr("清单未写明如何运行（run）")));
     }
     let probe = Probe::start(&manifest, &dir).map_err(out::failed)?;
-    let hello = probe.handshake().map_err(out::failed)?;
-    // 各道能同时处理几个请求：只有做 AI 程序的用得上
-    lines.push(match manifest.agent.is_some() {
-        true => tf!("握手：通过（{lanes}）", lanes = hello.as_str()),
-        false => tr("握手：通过").to_string(),
-    });
+    probe.handshake().map_err(out::failed)?;
+    lines.push(tr("握手：通过").to_string());
     let samples = samples(&dir);
     let wrong = probe.views(&samples);
     drop(probe);
@@ -870,7 +866,7 @@ impl Probe {
     }
 
     /// 握手、发一次心跳等它回。
-    fn handshake(&self) -> std::result::Result<String, String> {
+    fn handshake(&self) -> std::result::Result<(), String> {
         use fr_plugin::proto::{Initialize, Initialized};
         use std::sync::atomic::Ordering;
 
@@ -905,10 +901,7 @@ impl Probe {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        Ok(format!(
-            "watch {}, act {}",
-            answer.lanes.watch, answer.lanes.act
-        ))
+        Ok(())
     }
 
     /// 每个样本的画面问一次 `view`，和样本里记的结果比。回不一致的：名字和原因。

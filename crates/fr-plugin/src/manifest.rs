@@ -106,14 +106,6 @@ impl Os {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Client {
-    Desktop,
-    Mobile,
-    Web,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Manifest {
     pub protocol: u32,
@@ -177,8 +169,6 @@ pub struct GroupDef {
     #[serde(default)]
     pub os: Vec<Os>,
     #[serde(default)]
-    pub clients: Vec<Client>,
-    #[serde(default)]
     pub features: Vec<Feature>,
 }
 
@@ -191,8 +181,6 @@ pub struct Feature {
     pub ranges: Vec<Range>,
     #[serde(default)]
     pub os: Vec<Os>,
-    #[serde(default)]
-    pub clients: Vec<Client>,
     /// 打断用：按哪个键（取第一个；不写是 `esc`）
     #[serde(default)]
     pub keys: Vec<String>,
@@ -357,6 +345,20 @@ pub fn valid_name(text: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
+/// 一种里各条的编号：照 [`valid_name`] 写，不重复（别处写成「插件名/编号」）。
+fn check_ids<'a>(what: &str, ids: impl Iterator<Item = &'a String>) -> Result<(), String> {
+    let mut seen: Vec<&str> = Vec::new();
+    for id in ids {
+        if !valid_name(id) || seen.contains(&id.as_str()) {
+            return Err(format!(
+                "{what}的编号只能是小写字母、数字、- 和 _，不能重复：{id}"
+            ));
+        }
+        seen.push(id);
+    }
+    Ok(())
+}
+
 impl Manifest {
     /// 读清单并查一遍：协议对得上、名字像样、区间不重叠不倒着写、组不重复、`default` 只用在有默认
     /// 做法的功能点上。
@@ -381,54 +383,43 @@ impl Manifest {
                 .map_or(Ok(()), |resume| resume.check())?;
             def.args.as_ref().map_or(Ok(()), |args| args.check())?;
         }
+        check_ids("通知渠道", manifest.notify.iter().map(|one| &one.id))?;
+        check_ids("通知类型", manifest.notice.iter().map(|one| &one.id))?;
+        check_ids("触发器", manifest.trigger.iter().map(|one| &one.id))?;
+        check_ids("命令", manifest.command.iter().map(|one| &one.id))?;
+        check_ids("导出格式", manifest.export.iter().map(|one| &one.id))?;
         fr_core::form::check_fields(&manifest.settings)?;
-        let mut channels: Vec<&str> = Vec::new();
         for channel in &manifest.notify {
-            if channel.id.is_empty() || channels.contains(&channel.id.as_str()) {
-                return Err(format!("通知渠道的编号空着或写了两次：{}", channel.id));
-            }
-            channels.push(&channel.id);
             fr_core::form::check_fields(&channel.fields)?;
         }
-        let mut triggers: Vec<&str> = Vec::new();
         for trigger in &manifest.trigger {
-            if trigger.id.is_empty() || triggers.contains(&trigger.id.as_str()) {
-                return Err(format!("触发器的编号空着或写了两次：{}", trigger.id));
-            }
-            triggers.push(&trigger.id);
             fr_core::form::check_fields(&trigger.fields)?;
-        }
-        let mut commands: Vec<&str> = Vec::new();
-        for command in &manifest.command {
-            let placed = !command.wheres.is_empty()
-                && (command.wheres.iter())
-                    .all(|one| matches!(one.as_str(), "session" | "file" | "repo"));
-            if command.id.is_empty() || commands.contains(&command.id.as_str()) || !placed {
+            // 每个任务填的随任务发给各端，藏不住
+            let secret = |field: &&fr_core::form::Field| field.kind == fr_core::form::Kind::Secret;
+            if let Some(field) = trigger.fields.iter().find(secret) {
                 return Err(format!(
-                    "命令的编号空着、写了两次，或 where 不是 session、file、repo：{}",
+                    "触发器的字段不能是 secret，请写成插件的设置（[[setting]]）：{}",
+                    field.id
+                ));
+            }
+        }
+        for command in &manifest.command {
+            let known = |one: &String| matches!(one.as_str(), "session" | "file" | "repo");
+            if command.wheres.is_empty() || !command.wheres.iter().all(known) {
+                return Err(format!(
+                    "命令的 where 只能是 session、file、repo，至少写一个：{}",
                     command.id
                 ));
             }
-            commands.push(&command.id);
         }
-        let mut formats: Vec<&str> = Vec::new();
         for format in &manifest.export {
-            let named = !format.extension.is_empty()
-                && format.extension.bytes().all(|b| b.is_ascii_alphanumeric());
-            if format.id.is_empty() || formats.contains(&format.id.as_str()) || !named {
-                return Err(format!("导出格式的编号、扩展名不对：{}", format.id));
-            }
-            formats.push(&format.id);
-        }
-        let mut notices: Vec<&str> = Vec::new();
-        for notice in &manifest.notice {
-            if !valid_name(&notice.id) || notices.contains(&notice.id.as_str()) {
+            let extension = &format.extension;
+            if extension.is_empty() || !extension.bytes().all(|b| b.is_ascii_alphanumeric()) {
                 return Err(format!(
-                    "通知类型的编号只能是小写字母、数字、- 和 _，不能重复：{}",
-                    notice.id
+                    "导出格式的扩展名（extension）只能是字母、数字：{}",
+                    format.id
                 ));
             }
-            notices.push(&notice.id);
         }
         for kind in &manifest.events.subscribe {
             let known = match kind.split_once('/') {
@@ -618,12 +609,37 @@ features = [
     }
 
     #[test]
-    fn 通知类型_编号要像样_订别家的可以订自己的不行() {
+    fn 各种编号照一个规矩查_触发器的字段不许是密码类() {
+        let with = |more: &str| Manifest::parse(&format!("{TEXT}\n{more}"));
+        for (kind, more) in [
+            ("notify", ""),
+            ("notice", ""),
+            ("trigger", ""),
+            ("command", "where = [\"repo\"]"),
+            ("export", "extension = \"html\""),
+        ] {
+            let one = |id: &str| format!("[[{kind}]]\nid = \"{id}\"\n{more}\n");
+            assert!(with(&one("a")).is_ok(), "{kind}");
+            assert!(with(&one("")).is_err(), "{kind}");
+            assert!(with(&one("a/b")).is_err(), "{kind}");
+            assert!(with(&(one("a") + &one("a"))).is_err(), "{kind}");
+        }
+        assert!(with("[[command]]\nid = \"a\"\nwhere = []").is_err());
+        assert!(with("[[command]]\nid = \"a\"\nwhere = [\"page\"]").is_err());
+        assert!(with("[[export]]\nid = \"a\"\nextension = \".html\"").is_err());
+        let field = |kind: &str| {
+            with(&format!(
+                "[[trigger]]\nid = \"a\"\n[[trigger.field]]\nid = \"b\"\nkind = \"{kind}\""
+            ))
+        };
+        assert!(field("text").is_ok() && field("secret").is_err());
+    }
+
+    #[test]
+    fn 通知类型_默认勾不勾_订别家的可以订自己的不行() {
         let with = |more: &str| Manifest::parse(&format!("{TEXT}\n{more}"));
         let good = with("[[notice]]\nid = \"low\"\nname = \"磁盘将满\"\ndefault = true");
         assert!(good.unwrap().notice[0].default);
-        assert!(with("[[notice]]\nid = \"a/b\"").is_err());
-        assert!(with("[[notice]]\nid = \"a\"\n[[notice]]\nid = \"a\"").is_err());
         assert!(with("[events]\nsubscribe = [\"ask\", \"disk-watch/low\"]").is_ok());
         assert!(with("[events]\nsubscribe = [\"pi-screen-fix/low\"]").is_err());
         assert!(with("[events]\nsubscribe = [\"plugin\"]").is_err());

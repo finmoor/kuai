@@ -129,16 +129,16 @@ test("会话存在哪、这次运行连着哪个", () => {
   assert.equal(sessions.locate(run), null);
   // 启动时指定了会话号、还没说话：认得，文件还没有
   const named = { ...run, argv: ["pi", "--session-id", "mine"] };
-  assert.deepEqual(sessions.locate(named), { file: "", id: "mine", by: "launch", sure: true });
+  assert.deepEqual(sessions.locate(named), { file: "", id: "mine", sure: true });
   const mine = write(dir, "mine", cwd, started + 1000, []);
-  assert.deepEqual(sessions.locate(named), { file: mine, id: "mine", by: "launch", sure: true });
+  assert.deepEqual(sessions.locate(named), { file: mine, id: "mine", sure: true });
   // 没指定的：进程起来以后建的那个
-  assert.deepEqual(sessions.locate(run), { file: mine, id: "mine", by: "match", sure: true });
+  assert.deepEqual(sessions.locate(run), { file: mine, id: "mine", sure: true });
   // 在程序里新开了对话：说第一句话之前没有文件，之后是新的那个
   const fresh = { ...named, fresh: started + 30000 };
   assert.equal(sessions.locate(fresh), null);
   const next = write(dir, "next", cwd, started + 31000, []);
-  assert.deepEqual(sessions.locate(fresh), { file: next, id: "next", by: "match", sure: true });
+  assert.deepEqual(sessions.locate(fresh), { file: next, id: "next", sure: true });
 });
 
 test("启动、恢复的参数表", () => {
@@ -177,11 +177,11 @@ test("在程序里换到别的对话（/resume）：照屏幕上重画的那几�
 
   // 认出来的照它；认不出的等它被写
   const run = { cwd: "/work/demo", argv: ["pi", "--session-dir", dir], env: {}, started: Date.UTC(2026, 0, 3), fresh: 0, switched: Date.now() + 60000, guess: two };
-  assert.deepEqual(sessions.locate(run), { file: two, id: "two", by: "match", sure: false });
+  assert.deepEqual(sessions.locate(run), { file: two, id: "two", sure: false });
   const blind = { ...run, guess: "" };
   assert.equal(sessions.locate(blind), null);
   fs.utimesSync(one, new Date(blind.switched + 1000), new Date(blind.switched + 1000));
-  assert.deepEqual(sessions.locate(blind), { file: one, id: "one", by: "match", sure: true });
+  assert.deepEqual(sessions.locate(blind), { file: one, id: "one", sure: true });
   // 认过一次就定下来，别的对话后来被写了也不换
   fs.utimesSync(two, new Date(blind.switched + 2000), new Date(blind.switched + 2000));
   assert.equal(sessions.locate(blind).file, one);

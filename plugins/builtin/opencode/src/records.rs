@@ -20,7 +20,7 @@ use fr_core::agent::{
     Body, EditOp, Fail, FileEdit, Item, ItemStatus, Sub, Todo, TodoState, ToolClass,
 };
 use fr_plugin::proto::{
-    ContextUse, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop, TurnStop,
+    ContextUse, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop,
 };
 use serde_json::Value;
 
@@ -478,21 +478,8 @@ impl Maker {
                     Some("failed") => Stop::Error,
                     _ => Stop::Done,
                 };
-                let failed = match stop {
-                    Stop::Error => error_text(&message["error"]),
-                    _ => String::new(),
-                };
-                let mut rec = RecItem::turn(
-                    self.turn,
-                    at,
-                    at.saturating_sub(self.started),
-                    TurnStop {
-                        stop,
-                        resets: None,
-                        text: failed,
-                        turn_id: None,
-                    },
-                );
+                let took = at.saturating_sub(self.started);
+                let mut rec = RecItem::turn(self.turn, at, took, stop);
                 rec.item.id = id;
                 self.items.push(rec);
                 self.open = false;

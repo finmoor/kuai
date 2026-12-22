@@ -1360,7 +1360,7 @@ impl Running {
                 });
             }
         };
-        let Lanes { watch, .. } = lanes;
+        let Lanes { watch } = lanes;
         crate::daemon::log(&format!("agent 实现 {} 起来了", known.manifest.label()));
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Ok(Arc::new(Running {
@@ -1379,7 +1379,7 @@ impl Running {
         }))
     }
 
-    /// 发一个观察道的请求，等回答。排队的时间不算进时限。
+    /// 发一个请求，等回答。排队的时间不算进时限。
     pub fn call<T: DeserializeOwned>(
         &self,
         method: &str,

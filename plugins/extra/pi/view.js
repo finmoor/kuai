@@ -12,7 +12,7 @@ const BUSY_RULE = /^── (\S) (.+?) ─{3,}$/;
 // 状态行的右边：`gpt-6.1-sol • low`
 const STATUS = /(\S+) • (off|minimal|low|medium|high|xhigh|max)$/;
 // 程序把贴进去的长文字折成的记号：`[paste #1 +12 lines]`、`[paste #2 1234 chars]`
-const FOLDED = /\[paste #\d+ (?:\+(\d+) lines|(\d+) chars)\]/;
+const FOLDED = /\[paste #\d+ (?:\+(\d+) lines|\d+ chars)\]/;
 // 在程序里新开了对话（/new）：清屏以后只有这一行
 const FRESH = /^ ✓ New session started$/;
 // 在程序里换到了别的对话（/resume）：重画那个对话，最后是这一行
@@ -193,7 +193,7 @@ function view(screen) {
   const folded = FOLDED.exec(text);
   let draft;
   if (text === "") draft = { state: "empty" };
-  else if (folded) draft = { state: "folded", ...(folded[1] ? { lines: Number(folded[1]) + 1 } : { chars: Number(folded[2]) }) };
+  else if (folded) draft = { state: "folded", ...(folded[1] ? { lines: Number(folded[1]) + 1 } : {}) };
   else draft = { state: "text", text, lines: typed.length };
   return {
     // 输入框以上的不依据（回答在往上滚、转圈在变）；状态行里的用量也在变

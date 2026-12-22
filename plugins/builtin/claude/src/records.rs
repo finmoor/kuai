@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 
 use fr_core::agent::{Body, Fail, Item, ItemStatus, ToolClass};
 use fr_plugin::proto::{
-    ContextUse, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop, TurnStop,
+    ContextUse, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -690,7 +690,7 @@ impl Reader {
             return;
         }
         if text.starts_with("[Request interrupted by user") {
-            self.close_turn(Stop::Interrupted, None, String::new(), at);
+            self.close_turn(Stop::Interrupted, None, at);
             return;
         }
         if let Some(out) = tools::local_output(text) {
@@ -703,7 +703,7 @@ impl Reader {
             }
             // `/model` 这类本地命令：出了结果就是做完了，没有模型的回答
             if self.open && !self.replied {
-                self.close_turn(Stop::Done, Some(0), String::new(), at);
+                self.close_turn(Stop::Done, Some(0), at);
             }
             return;
         }
@@ -763,10 +763,10 @@ impl Reader {
             } else {
                 (status.map_or(Fail::Other, Fail::of_status), Stop::Error)
             };
-            let body = Body::failure(text.clone(), fail);
+            let body = Body::failure(text, fail);
             self.push(Some(line.to_string()), at, ItemStatus::Done, body);
             self.last = self.last.max(at);
-            self.close_turn(stop, None, text, at);
+            self.close_turn(stop, None, at);
             return;
         }
         // 本地命令、出错时程序自己写的（不是模型写的 Markdown，按行排好的）
@@ -847,7 +847,7 @@ impl Reader {
         let id = value["uuid"].as_str().map(str::to_string);
         match value["subtype"].as_str() {
             Some("turn_duration") => {
-                self.close_turn(Stop::Done, value["durationMs"].as_u64(), String::new(), at);
+                self.close_turn(Stop::Done, value["durationMs"].as_u64(), at);
             }
             Some("compact_boundary") => {
                 let meta = match value["compactMetadata"].is_object() {
@@ -874,7 +874,7 @@ impl Reader {
                 }
                 // 出了结果就是做完了，没有模型的回答
                 if self.open && !self.replied {
-                    self.close_turn(Stop::Done, Some(0), String::new(), at);
+                    self.close_turn(Stop::Done, Some(0), at);
                 }
             }
             Some("informational") => {
@@ -998,7 +998,7 @@ impl Reader {
     fn begin_turn(&mut self, at: u64) {
         if self.open {
             let last = self.last;
-            self.close_turn(Stop::Done, None, String::new(), last);
+            self.close_turn(Stop::Done, None, last);
         }
         self.turn += 1;
         self.started = at;
@@ -1007,7 +1007,7 @@ impl Reader {
     }
 
     /// 这一轮结束：还没有结果的调用收尾，末尾记怎么停的、用时。
-    fn close_turn(&mut self, stop: Stop, ms: Option<u64>, text: String, at: u64) {
+    fn close_turn(&mut self, stop: Stop, ms: Option<u64>, at: u64) {
         if !self.open {
             return;
         }
@@ -1025,17 +1025,7 @@ impl Reader {
             }
         }
         let ms = ms.unwrap_or_else(|| end.saturating_sub(self.started));
-        let rec = RecItem::turn(
-            self.turn,
-            end,
-            ms,
-            TurnStop {
-                stop,
-                resets: None,
-                text,
-                turn_id: None,
-            },
-        );
+        let rec = RecItem::turn(self.turn, end, ms, stop);
         self.items.push(Entry {
             rec,
             changed: epoch,

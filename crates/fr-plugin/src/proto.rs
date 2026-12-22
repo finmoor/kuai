@@ -35,16 +35,16 @@ pub struct Initialized {
     pub lanes: Lanes,
 }
 
-/// 两条道各能同时处理几个请求。kuaid 不多发，多的在它那边排队。
+/// 能同时处理几个请求。kuaid 不多发，多的在它那边排队。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Lanes {
     pub watch: u32,
-    pub act: u32,
 }
 
 impl Default for Lanes {
     fn default() -> Lanes {
-        Lanes { watch: 4, act: 2 }
+        Lanes { watch: 4 }
     }
 }
 
@@ -97,12 +97,6 @@ pub struct User {
     pub root: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Size {
-    pub cols: u16,
-    pub rows: u16,
-}
-
 // ---------- 会话开始、结束、绑定 ----------
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -120,22 +114,17 @@ pub struct SessionOpen {
     #[serde(default)]
     pub argv: Vec<String>,
     #[serde(default)]
-    pub size: Size,
-    #[serde(default)]
     pub title: String,
-    /// Kuai 启动、恢复时指定的会话号
+    /// 启动时指定的会话号。现在还不带，照命令行认
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
 }
 
+/// 通知 `bind.set`：这次运行连着的对话定下来了、换了。`at` 是新的。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BindSet {
     pub at: At,
-    pub claimed: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation: Option<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub by: String,
+    pub conversation: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -178,9 +167,6 @@ pub struct Located {
     /// 记录在哪：这一家自己定的，kuaid 原样存、原样带回
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub records: Value,
-    /// `launch`、`program`、`match`、`user`
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub by: String,
     /// 有没有把握只有这个终端在用这份记录、没认反。没把握的只读
     #[serde(default)]
     pub sure: bool,
@@ -194,20 +180,16 @@ pub struct Located {
 
 // ---------- 对话引用 ----------
 
-/// 没有活进程时指回一个对话。`program`、`conversation`、`origin` 不随插件变；`records`、`config` 是
-/// `made_by` 那一家自己定的。
+/// 没有活进程时指回一个对话。`records` 是插件自己定的（`locate` 回的、`sessions.list` 给的），别的插件看
+/// 不懂；没有它时照会话号和 `origin` 找。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ref {
     pub program: String,
     pub conversation: String,
     #[serde(default)]
     pub origin: Origin,
-    #[serde(default)]
-    pub made_by: String,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub records: Value,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub config: Option<String>,
 }
 
 /// 这个对话当初用的哪套配置。
@@ -294,9 +276,6 @@ pub struct ImageData {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConfigResolved {
-    /// 这套配置的编号，这一家自己定
-    #[serde(default)]
-    pub config: String,
     #[serde(default)]
     pub origin: Origin,
 }
@@ -505,8 +484,6 @@ pub struct HostSession {
 /// 通知 `host.log`（插件发给 kuaid）：写一行日志。写到标准错误输出也一样。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct HostLog {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub level: String,
     pub text: String,
 }
 
@@ -603,18 +580,7 @@ pub struct RecItem {
     pub rev: u64,
     pub item: Item,
     /// 一轮结束的那条：怎么停的
-    pub stop: Option<TurnStop>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TurnStop {
-    pub stop: Stop,
-    /// 额度用完的：什么时候重置
-    pub resets: Option<u64>,
-    /// 出错的：程序的原话
-    pub text: String,
-    /// 程序给这一轮的编号
-    pub turn_id: Option<String>,
+    pub stop: Option<Stop>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -660,7 +626,7 @@ impl RecItem {
     }
 
     /// 一轮结束的那一条。
-    pub fn turn(turn: u32, at: u64, ms: u64, stop: TurnStop) -> RecItem {
+    pub fn turn(turn: u32, at: u64, ms: u64, stop: Stop) -> RecItem {
         RecItem {
             rev: 1,
             item: Item {
@@ -671,7 +637,7 @@ impl RecItem {
                 status: Default::default(),
                 body: Body::Turn {
                     ms,
-                    outcome: stop.stop.outcome(),
+                    outcome: stop.outcome(),
                 },
             },
             stop: Some(stop),
@@ -684,17 +650,8 @@ impl Serialize for RecItem {
         let mut value = serde_json::to_value(&self.item).map_err(serde::ser::Error::custom)?;
         if let Some(map) = value.as_object_mut() {
             map.insert("rev".into(), self.rev.into());
-            if let Some(stop) = &self.stop {
-                map.insert("stop".into(), stop.stop.id().into());
-                if let Some(resets) = stop.resets {
-                    map.insert("resets".into(), resets.into());
-                }
-                if !stop.text.is_empty() {
-                    map.insert("text".into(), stop.text.as_str().into());
-                }
-                if let Some(id) = &stop.turn_id {
-                    map.insert("turn_id".into(), id.as_str().into());
-                }
+            if let Some(stop) = self.stop {
+                map.insert("stop".into(), stop.id().into());
             }
         }
         value.serialize(serializer)
@@ -712,14 +669,7 @@ impl<'de> Deserialize<'de> for RecItem {
             let how: Stop = (map.remove("stop"))
                 .and_then(|v| serde_json::from_value(v).ok())
                 .unwrap_or_default();
-            stop = Some(TurnStop {
-                stop: how,
-                resets: map.remove("resets").and_then(|v| v.as_u64()),
-                text: (map.remove("text"))
-                    .and_then(|v| v.as_str().map(str::to_string))
-                    .unwrap_or_default(),
-                turn_id: (map.remove("turn_id")).and_then(|v| v.as_str().map(str::to_string)),
-            });
+            stop = Some(how);
             // 别的语言写的插件不用带上层的这两个字段
             map.entry("ms").or_insert(0.into());
             if !map.contains_key("outcome") {
@@ -985,9 +935,7 @@ pub struct Draft {
     pub state: DraftState,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
-    /// `folded` 时摘要上写的字数、行数
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chars: Option<u64>,
+    /// `folded` 时摘要上写的行数
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines: Option<u64>,
     /// 框里附着几张图（程序把贴进去的图片路径换成的记号；记号不算进 `text`）
@@ -1000,7 +948,7 @@ pub struct Progress {
     /// 干了多少秒
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secs: Option<u64>,
-    /// `work`、`compact`（正在压缩上下文）、`retry`
+    /// 在做什么：`work`、`compact`（压缩上下文）
     #[serde(default)]
     pub why: String,
 }
@@ -1129,16 +1077,10 @@ mod tests {
     fn 条目_带修订号_一轮结束带怎么停的() {
         // 别的语言写的插件给的一轮结束：没有上层的 ms、outcome
         let turn: RecItem = serde_json::from_value(json!({
-            "id": "t3", "kind": "turn", "turn": 3, "turn_id": "x9",
-            "stop": "limit", "resets": 1766120000000u64, "text": "额度用完了"
+            "id": "t3", "kind": "turn", "turn": 3, "stop": "limit"
         }))
         .unwrap();
-        let stop = turn.stop.clone().unwrap();
-        assert_eq!((stop.stop, stop.resets), (Stop::Limit, Some(1766120000000)));
-        assert_eq!(
-            (stop.text.as_str(), stop.turn_id.as_deref()),
-            ("额度用完了", Some("x9"))
-        );
+        assert_eq!(turn.stop, Some(Stop::Limit));
         assert!(matches!(
             turn.item.body,
             Body::Turn {

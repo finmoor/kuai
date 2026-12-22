@@ -41,13 +41,11 @@ fn home(ctx: &Ctx) -> String {
     }
 }
 
-/// `config.resolve`：运行配置的编号就是配置目录。
+/// `config.resolve`：哪个配置目录。
 pub fn resolve(ctx: &Ctx) -> ConfigResolved {
-    let text = dir(ctx, &[]).to_string_lossy().into_owned();
     ConfigResolved {
-        config: text.clone(),
         origin: Origin {
-            config_dir: text,
+            config_dir: dir(ctx, &[]).to_string_lossy().into_owned(),
             cwd: ctx.cwd.clone(),
         },
     }

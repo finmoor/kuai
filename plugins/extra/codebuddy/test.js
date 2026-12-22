@@ -134,9 +134,9 @@ test("会话存在哪、这次运行连着哪个", () => {
   assert.equal(sessions.locate(run), null);
   // 启动时指定了会话号：认得；文件在不在都算
   const named = { ...run, argv: ["codebuddy", "--session-id", "mine"] };
-  assert.deepEqual(sessions.locate(named), { file: "", id: "mine", by: "launch", sure: true });
+  assert.deepEqual(sessions.locate(named), { file: "", id: "mine", sure: true });
   const mine = write(path.join(real, "mine.jsonl"), []);
-  assert.deepEqual(sessions.locate(named), { file: mine, id: "mine", by: "launch", sure: true });
+  assert.deepEqual(sessions.locate(named), { file: mine, id: "mine", sure: true });
   // 进程登记的会话号比参数里的准
   write(path.join(real, "kept.jsonl"), [{ ...user("u1", "接着说", 101), cwd }]);
   write(path.join(home, "sessions", "4242.json"), [{ pid: 4242, sessionId: "kept" }]);
@@ -149,7 +149,7 @@ test("会话存在哪、这次运行连着哪个", () => {
   const next = write(path.join(real, "next.jsonl"), [{ ...user("u1", "<command-name>/clear</command-name>", 200), cwd }]);
   write(path.join(real, "theirs.jsonl"), [{ ...user("u1", "别人的", 201), cwd }]);
   write(path.join(home, "sessions", "77.json"), [{ pid: 77, sessionId: "theirs" }]);
-  assert.deepEqual(sessions.locate({ ...named, fresh: at(201) }), { file: next, id: "next", by: "match", sure: true });
+  assert.deepEqual(sessions.locate({ ...named, fresh: at(201) }), { file: next, id: "next", sure: true });
 });
 
 test("启动、恢复的参数表", () => {
