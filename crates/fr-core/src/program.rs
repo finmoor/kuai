@@ -55,6 +55,9 @@ pub struct Spec {
     pub config_env: Option<&'static str>,
     /// 没设 [`Self::config_env`] 时的配置目录，主目录下的这个（`.claude`）；没有这个变量的是 None
     pub config_dir: Option<&'static str>,
+    /// 另外几个指定目录的环境变量：记录另放在别处的（`PI_CODING_AGENT_SESSION_DIR`）。和
+    /// [`Self::config_env`] 一样设进终端、交给插件，不拿来分账号
+    pub config_also: &'static [&'static str],
     /// 命令行的 `--settings` 里能设环境变量（Claude Code）：找配置目录先看它
     pub settings: bool,
     /// 程序自己开的工作树放在哪（路径里含这一段，`/` 分隔）
@@ -363,10 +366,10 @@ impl Program {
     /// 表里没有的程序（更新的 kuaid 报来的、不认得的编号读成它）
     pub const OTHER: Program = Program(&SPECS[SPECS.len() - 1]);
 
-    /// 表里的全部，按这个先后；插件带来的（[`hosted`]）排在 [`Program::OTHER`] 前面。
+    /// 表里的全部，按这个先后；插件带来的、现在有主机报着的（[`hosted`]）排在 [`Program::OTHER`] 前面。
     pub fn all() -> impl Iterator<Item = Program> {
         let (table, other) = SPECS.split_at(SPECS.len() - 1);
-        let extra = registry().extra.clone();
+        let extra: Vec<_> = registry().live().collect();
         (table.iter()).chain(extra).chain(other).map(Program)
     }
 
@@ -383,9 +386,12 @@ impl Program {
         self.quota.is_some() || quotas.get(host).is_some_and(|ids| ids.contains(self.id))
     }
 
-    /// 编号是 `id` 的。
+    /// 编号是 `id` 的：带来它的插件停用、卸掉了也认得，会话、归档里还写着它的名字。
     pub fn by_id(id: &str) -> Option<Program> {
-        Program::all().find(|program| program.id == id)
+        let named = |spec: &&'static Spec| spec.id == id;
+        (SPECS.iter().find(named))
+            .or_else(|| registry().extra.iter().copied().find(named))
+            .map(Program)
     }
 
     /// 进程名、命令名是 `name` 的：去掉目录和 `.exe` 这类后缀、不分大小写（[`crate::task::program_name`]）。
@@ -413,6 +419,11 @@ impl Program {
 
     pub fn spec(self) -> &'static Spec {
         self.0
+    }
+
+    /// 指定目录的环境变量：配置目录的那个，和 [`Spec::config_also`]。
+    pub fn config_vars(self) -> impl Iterator<Item = &'static str> {
+        (self.config_env.into_iter()).chain(self.config_also.iter().copied())
     }
 
     /// 平时运行的命令名。
@@ -544,16 +555,26 @@ pub struct ConfigDef {
     pub env: String,
     /// 没设它时的配置目录，主目录下的这个（`.pi/agent`）
     pub dir: String,
+    /// 另外几个指定目录的环境变量，见 [`Spec::config_also`]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
 }
 
 impl ConfigDef {
-    /// 写得对不对：`env` 是一个变量名，`dir` 是主目录下的一个目录。
+    /// 写得对不对：`env`、`also` 是变量名，`dir` 是主目录下的一个目录。
     pub fn check(&self) -> Result<(), String> {
-        let name = !self.env.is_empty()
-            && !self.env.starts_with(|c: char| c.is_ascii_digit())
-            && (self.env.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'_');
-        if !name {
+        let name = |text: &str| {
+            !text.is_empty()
+                && !text.starts_with(|c: char| c.is_ascii_digit())
+                && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        };
+        if !name(&self.env) {
             return Err("config 里的 env 要写环境变量的名字（如 PI_CODING_AGENT_DIR）".to_string());
+        }
+        if let Some(bad) = self.also.iter().find(|one| !name(one)) {
+            return Err(format!(
+                "config 里的 also 要写环境变量的名字，「{bad}」不是"
+            ));
         }
         let inside = !self.dir.starts_with('~')
             && !self.dir.contains(['\\', ':'])
@@ -700,8 +721,10 @@ pub struct Hosted {
 }
 
 struct Registry {
-    /// 插件带来的各家
+    /// 插件带来的各家：报过的都留着
     extra: Vec<&'static Spec>,
+    /// 各台主机现在报着哪几家（主机的标识 → 程序的编号）
+    defined: BTreeMap<String, BTreeSet<String>>,
     /// 各台主机上能开成对话的（主机的标识 → 程序的编号）
     chats: BTreeMap<String, BTreeSet<String>>,
     /// 各台主机上查得了额度的（主机的标识 → 程序的编号）
@@ -714,9 +737,18 @@ struct Registry {
     shells: &'static [&'static crate::shell::Rule],
 }
 
+impl Registry {
+    /// 插件带来的、现在有主机报着的。
+    fn live(&self) -> impl Iterator<Item = &'static Spec> {
+        (self.extra.iter().copied())
+            .filter(|spec| (self.defined.values()).any(|ids| ids.contains(spec.id)))
+    }
+}
+
 const fn empty_registry() -> RwLock<Registry> {
     RwLock::new(Registry {
         extra: Vec::new(),
+        defined: BTreeMap::new(),
         chats: BTreeMap::new(),
         quotas: BTreeMap::new(),
         offers: BTreeMap::new(),
@@ -749,20 +781,24 @@ fn registry() -> std::sync::RwLockReadGuard<'static, Registry> {
 /// 一个进程里连着几台主机时各台的合在一起用：程序的定义按编号认（后报的换掉先报的），能不能开成
 /// 对话是「有一台能就算能」，在不能的那台上开，由那台的 kuaid 报错。定义存下就不释放（[`Program`] 是
 /// 表里一条的引用），换一次多留一份，量很小。
+///
+/// 进程名先到先得：表里的，别的主机现在报着的，这一份里排在前面的。不再报的不占。
 pub fn hosted(host: &str, hosted: &Hosted) {
     let mut registry = registry_lock().write().unwrap_or_else(|e| e.into_inner());
+    let ids: BTreeSet<String> = hosted.extra.iter().map(|def| def.id.clone()).collect();
+    (registry.defined).insert(host.to_string(), ids.clone());
+    let mut taken: BTreeSet<String> = (SPECS.iter())
+        .chain(registry.live().filter(|spec| !ids.contains(spec.id)))
+        .flat_map(|spec| spec.bins.iter().map(|bin| bin.to_string()))
+        .collect();
     for def in &hosted.extra {
-        // 表里已有的编号、别家占着的进程名不让它顶
+        // 表里已有的编号不让它顶
         if def.id.is_empty() || SPECS.iter().any(|spec| spec.id == def.id) {
             continue;
         }
-        let taken = |bin: &str| {
-            SPECS.iter().any(|spec| spec.bins.contains(&bin))
-                || (registry.extra.iter()).any(|spec| spec.id != def.id && spec.bins.contains(&bin))
-        };
         let bins: Vec<String> = (def.bins.iter())
             .map(|bin| bin.trim().to_ascii_lowercase())
-            .filter(|bin| !bin.is_empty() && !taken(bin))
+            .filter(|bin| !bin.is_empty() && taken.insert(bin.clone()))
             .collect();
         let at = registry.extra.iter().position(|spec| spec.id == def.id);
         let resume = def.resume.as_ref().filter(|resume| resume.check().is_ok());
@@ -801,6 +837,7 @@ pub fn hosted(host: &str, hosted: &Hosted) {
             }),
             config_env: config.map(|config| keep(&config.env)),
             config_dir: config.map(|config| keep(&config.dir)),
+            config_also: config.map_or(&[], |config| keep_all(&config.also)),
             ..only(
                 keep(&def.id),
                 keep(&def.name),
@@ -925,6 +962,7 @@ fn config_def(spec: &Spec) -> Option<ConfigDef> {
     Some(ConfigDef {
         env: spec.config_env?.to_string(),
         dir: spec.config_dir?.to_string(),
+        also: spec.config_also.iter().map(|one| one.to_string()).collect(),
     })
 }
 
@@ -1001,6 +1039,7 @@ const fn only(id: &'static str, name: &'static str, bins: &'static [&'static str
         skills: None,
         config_env: None,
         config_dir: None,
+        config_also: &[],
         settings: false,
         worktrees: None,
     }
@@ -1134,6 +1173,7 @@ static SPECS: [Spec; 17] = [
         skills: Some(Skills::Config(".claude")),
         config_env: Some("CLAUDE_CONFIG_DIR"),
         config_dir: Some(".claude"),
+        config_also: &[],
         settings: true,
         worktrees: Some("/.claude/worktrees/"),
     },
@@ -1228,6 +1268,7 @@ static SPECS: [Spec; 17] = [
         skills: Some(Skills::Home(".agents/skills")),
         config_env: Some("CODEX_HOME"),
         config_dir: Some(".codex"),
+        config_also: &[],
         settings: false,
         worktrees: Some("/.codex/worktrees/"),
     },
@@ -1322,6 +1363,7 @@ static SPECS: [Spec; 17] = [
         skills: Some(Skills::Home(".agents/skills")),
         config_env: None,
         config_dir: None,
+        config_also: &[],
         settings: false,
         worktrees: None,
     },
@@ -1400,6 +1442,7 @@ static SPECS: [Spec; 17] = [
         skills: Some(Skills::Home(".gemini/config/skills")),
         config_env: None,
         config_dir: None,
+        config_also: &[],
         settings: false,
         worktrees: None,
     },
@@ -1450,6 +1493,7 @@ static SPECS: [Spec; 17] = [
             ..NO_TERM
         },
         config_dir: Some(".qwen"),
+        config_also: &[],
         ..cli(
             "qwen",
             "Qwen Code",
@@ -1505,6 +1549,7 @@ static SPECS: [Spec; 17] = [
         },
         config_env: Some("CODEBUDDY_CONFIG_DIR"),
         config_dir: Some(".codebuddy"),
+        config_also: &[],
         ..cli("codebuddy", "CodeBuddy", None, None, "codebuddy --continue")
     },
     Spec {
@@ -1717,6 +1762,7 @@ mod tests {
         let config = ConfigDef {
             env: "PI_TEST_DIR".into(),
             dir: ".pi/agent".into(),
+            also: vec!["PI_TEST_SESSIONS".into()],
         };
         let homed = Hosted {
             extra: vec![Defined {
@@ -1728,6 +1774,8 @@ mod tests {
         hosted("host-a", &homed);
         let found = Program::by_id("pi-official/pi").unwrap();
         assert_eq!(config_def(found.spec()), Some(config));
+        let vars: Vec<&str> = found.config_vars().collect();
+        assert_eq!(vars, ["PI_TEST_DIR", "PI_TEST_SESSIONS"]);
         let preset: crate::preset::Preset = serde_json::from_str(
             r#"{"id": "custom-1", "name": "pi", "command": "pi-test -c", "home": "~/.pi-b"}"#,
         )
@@ -1753,10 +1801,57 @@ mod tests {
     }
 
     #[test]
+    fn 停用了的不列出来_不占进程名() {
+        let def = |id: &str, bins: &[&str]| Defined {
+            id: id.into(),
+            name: id.into(),
+            bins: bins.iter().map(|bin| bin.to_string()).collect(),
+            ..Defined::default()
+        };
+        let tell = |host: &str, extra: Vec<Defined>| {
+            hosted(
+                host,
+                &Hosted {
+                    extra,
+                    ..Hosted::default()
+                },
+            );
+        };
+        let of = |bin: &str| Program::by_bin(bin).map(|program| program.id);
+        tell("host-a", vec![def("one/x", &["x", "x"])]);
+        assert_eq!(of("x"), Some("one/x"));
+        assert_eq!(Program::by_id("one/x").unwrap().bins, ["x"]);
+        // 都报着时先到先得，照这一份里的先后；不看以前报过谁
+        tell("host-a", vec![def("two/x", &["x"]), def("one/x", &["x"])]);
+        assert_eq!(of("x"), Some("two/x"));
+        // 停用了一个：另一个接过来，停用的不再列出来，编号还认得
+        tell("host-a", vec![def("one/x", &["x"])]);
+        assert_eq!(of("x"), Some("one/x"));
+        assert!(Program::all().all(|program| program.id != "two/x"));
+        assert!(Program::by_id("two/x").is_some());
+        // 别的主机报着的照样占着；它也不报了就让出来
+        tell("host-b", vec![def("two/x", &["x", "y"])]);
+        assert_eq!((of("x"), of("y")), (Some("one/x"), Some("two/x")));
+        tell("host-a", Vec::new());
+        assert_eq!(of("x"), None);
+        tell("host-b", vec![def("two/x", &["x", "y"])]);
+        assert_eq!(of("x"), Some("two/x"));
+    }
+
+    #[test]
     fn 插件写的配置目录_变量名和主目录下的位置() {
         let check = |env: &str, dir: &str| {
-            let (env, dir) = (env.to_string(), dir.to_string());
-            ConfigDef { env, dir }.check().is_ok()
+            let config = ConfigDef {
+                env: env.to_string(),
+                dir: dir.to_string(),
+                also: vec!["PI_SESSIONS".to_string()],
+            };
+            let with = |also: &str| ConfigDef {
+                also: vec!["PI_SESSIONS".to_string(), also.to_string()],
+                ..config.clone()
+            };
+            assert!(with("").check().is_err() && with("PI DIR").check().is_err());
+            config.check().is_ok()
         };
         assert!(check("PI_CODING_AGENT_DIR", ".pi/agent"));
         for env in ["", "1A", "A B", "A=B", "目录"] {

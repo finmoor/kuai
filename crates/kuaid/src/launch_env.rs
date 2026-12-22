@@ -183,21 +183,24 @@ pub fn expand_home(value: &str) -> Option<String> {
 
 /// 运行命令 `command` 的终端要多带的环境变量：命令前面给这家程序设的配置目录（程序表的
 /// [`fr_core::program::Spec::config_env`]，预设的「配置目录」由 [`fr_core::preset::Preset::run`] 写在
-/// 那里），展开成绝对路径。终端的 shell 带着它启动，输入命令时不再写（[`typed`]）：PowerShell、cmd
+/// 那里）和别的目录（[`fr_core::program::Spec::config_also`]），展开成绝对路径。终端的 shell 带着它启动，输入命令时不再写（[`typed`]）：PowerShell、cmd
 /// 不认 `名字=值 命令`，各种 shell 里因此一样；这个终端里再运行这家程序也还是这个配置目录。
 ///
 /// 展开不了（引用了别的变量）、不是绝对路径的不带，照原样输入、留给 shell。
 pub fn lift(command: &str) -> Vec<(String, String)> {
-    let Some(var) = fr_core::program::Program::of_command(command).and_then(|p| p.config_env)
-    else {
+    let Some(program) = fr_core::program::Program::of_command(command) else {
         return Vec::new();
     };
-    let dir = (fr_core::task::command_env(command).into_iter().rev())
-        .find(|(name, _)| name == var)
-        .and_then(|(_, value)| expand_home(&value))
-        .filter(|dir| std::path::Path::new(dir).is_absolute());
-    dir.map(|dir| vec![(var.to_string(), dir)])
-        .unwrap_or_default()
+    let set = fr_core::task::command_env(command);
+    let dir = |var: &str| {
+        (set.iter().rev())
+            .find(|(name, _)| name == var)
+            .and_then(|(_, value)| expand_home(value))
+            .filter(|dir| std::path::Path::new(dir).is_absolute())
+    };
+    (program.config_vars())
+        .filter_map(|var| Some((var.to_string(), dir(var)?)))
+        .collect()
 }
 
 /// 往终端里输入的一行 `line`：去掉前面指定程序的那一个（[`fr_core::task::PROGRAM_ENV`]，只是给 Kuai
@@ -778,6 +781,31 @@ mod tests {
             lift(r#"CODEX_HOME="$HOME/my codex" codex"#),
             [("CODEX_HOME".to_string(), under("/my codex"))]
         );
+        // 插件带来的程序：配置目录、清单里另写的几个目录都设
+        let pi = serde_json::json!({ "extra": [{
+            "id": "lift/pi", "name": "pi", "bins": ["lift-pi"],
+            "config": { "env": "PI_DIR", "dir": ".pi", "also": ["PI_SESSIONS"] },
+        }]});
+        fr_core::program::hosted("lift-test", &serde_json::from_value(pi).unwrap());
+        let run = "PI_SESSIONS=~/talks FOO=1 PI_DIR=~/.pi-b lift-pi --session-dir '~/my talks'";
+        let lifted = lift(run);
+        assert_eq!(
+            lifted,
+            [
+                ("PI_DIR".to_string(), under("/.pi-b")),
+                ("PI_SESSIONS".to_string(), under("/talks")),
+            ]
+        );
+        assert_eq!(
+            typed(run, &lifted),
+            "FOO=1 lift-pi --session-dir '~/my talks'"
+        );
+        assert_eq!(
+            fr_core::task::argv(run),
+            ["lift-pi", "--session-dir", "~/my talks"]
+        );
+        assert_eq!(fr_core::task::argv("env A=1 pi -c"), ["pi", "-c"]);
+        fr_core::program::hosted("lift-test", &Default::default());
         // 别的变量、别的程序的不动；指定程序的那一个总去掉
         assert!(lift("CLAUDE_CONFIG_DIR=~/x npm run dev").is_empty());
         assert!(lift("FOO=1 claude").is_empty());

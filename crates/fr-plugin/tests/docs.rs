@@ -132,7 +132,11 @@ const FROM_KUAID: &[(&str, Check, Option<Check>)] = &[
 const FROM_PLUGIN: &[(&str, Check, Option<Check>)] = &[
     ("pong", any, None),
     ("host.sessions", nothing, Some(exact::<HostSessions>)),
-    ("host.notice", read::<HostNotice>, Some(nothing)),
+    (
+        "host.notice",
+        read::<HostNotice>,
+        Some(exact::<HostNoticed>),
+    ),
     ("host.ask", read::<HostAsk>, Some(exact::<HostAnswer>)),
     ("host.progress", read::<HostProgress>, None),
     ("host.keep.get", read::<HostKeep>, Some(exact::<HostKept>)),
@@ -321,7 +325,7 @@ fn 例子照类型读得进去_kuaid_发的和它真发的一样() {
 fn 方法都在表里() {
     let source = text_of(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/serve.rs"));
     let mut found = 0;
-    for line in source.lines() {
+    for line in source.lines().take_while(|line| *line != "mod tests {") {
         let name = (line.trim().strip_prefix('"')).and_then(|rest| rest.split_once("\" =>"));
         if let Some((name, _)) = name {
             assert!(
@@ -544,7 +548,7 @@ fn 字段都写到了() {
         (core("shell.rs"), listed(&["Def", "Quote"])),
         (
             core("program.rs"),
-            listed(&["ResumeDef", "SetupDef", "ArgsDef"]),
+            listed(&["ResumeDef", "SetupDef", "ArgsDef", "ConfigDef"]),
         ),
         (
             core("agent.rs"),
@@ -580,7 +584,7 @@ fn 字段都写到了() {
                     format!("`{name}`"),
                     format!("{name} ="),
                     format!("[[{name}]]"),
-                    format!(".{name}]]"),
+                    format!(".{name}]"),
                     format!("[{name}]"),
                 ];
                 if !shown.iter().any(|one| text.contains(one)) {

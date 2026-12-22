@@ -949,7 +949,10 @@ pub(crate) fn chat_open_native(
         Some(one) if one.option == "tier" => {
             bail!(tr("暂不支持在对话中更换速度，请切换到终端"))
         }
-        Some(one) => bail!("{}", one.why),
+        Some(one) => bail!(
+            "{}",
+            fr_core::i18n::either(&one.why, &one.why_en, &one.option)
+        ),
         None => {}
     }
     // 预设的命令（前面带着配置目录）后面接上计划给的参数；没用预设的整条照计划

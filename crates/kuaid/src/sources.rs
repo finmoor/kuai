@@ -345,8 +345,8 @@ impl Sources {
         let changed = !ask.values.is_empty();
         let saved = (|| {
             if changed {
-                let values = form::merge(&def.fields, &before, &ask.values);
-                form::check(&def.fields, &values)
+                let values = (form::merge(&def.fields, &before, &ask.values))
+                    .and_then(|values| form::check(&def.fields, &values).map(|()| values))
                     .map_err(|err| ApiError::new(ErrorCode::BadRequest, err))?;
                 config.values = put(values)?;
             }
@@ -527,7 +527,7 @@ fn plugged_of(
     let mut connect = Connect {
         plugin: plugin.to_string(),
         id: connect.id.clone(),
-        values: form::merge(&offer.fields, &Values::new(), &connect.values),
+        values: form::given(&offer.fields, &connect.values),
         address: String::new(),
     };
     (connect.values).retain(|id, _| {

@@ -322,6 +322,8 @@ impl Talk {
         want: impl Fn(&View) -> bool,
     ) -> Option<View> {
         let until = Instant::now() + wait;
+        // 正歇着的（上次没问出来）马上再问一次：有人等着
+        self.core().ask_again = None;
         loop {
             self.look(session, plugin);
             if let Some(view) = self.core().standing().filter(|view| want(view)) {

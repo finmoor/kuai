@@ -1,7 +1,8 @@
 //! 插件的保密项：设置、通知的去处、主机来源里密码类的值，和插件自己存的（`host.keep.*`）。存法见
 //! [`crate::keyring`]，和它们一起的别的值照旧在各自的文件里。
 //!
-//! 归哪个插件按名字加来源（git 地址或目录）认：换一个来源、同名的插件读不到原来那个存的。
+//! 归哪个插件按名字加来源（git 地址或目录）认：换一个来源、同名的插件读不到原来那个存的。表单里密码类的
+//! 只对存的时候连的那里作数（[`form::endpoint`]），地址改了就不再交出去。
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -23,14 +24,10 @@ pub struct Owner(String);
 impl Owner {
     /// `source` 是 git 地址或目录；随 Kuai 提供的是空的。
     pub fn new(name: &str, source: &str) -> Owner {
-        use sha2::{Digest as _, Sha256};
         let source = source.trim().replace('\\', "/");
         let source = source.trim_end_matches('/');
         let source = source.strip_suffix(".git").unwrap_or(source);
-        let from: String = (Sha256::digest(source).iter().take(8))
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        Owner(format!("{name}:{from}:"))
+        Owner(format!("{name}:{}:", digest(source)))
     }
 
     fn key(&self, id: &str) -> String {
@@ -71,6 +68,23 @@ fn secrets(fields: &[Field]) -> impl Iterator<Item = &Field> {
     fields.iter().filter(|field| field.kind == Kind::Secret)
 }
 
+/// 照 `values` 连的是哪里，写成一小段（凭据管理器里看得到，不写地址本身）；不分的是空的。
+fn binding(fields: &[Field], values: &Values) -> String {
+    let endpoint = form::endpoint(fields, values);
+    match endpoint.is_empty() {
+        true => String::new(),
+        false => digest(&serde_json::json!(endpoint).to_string()),
+    }
+}
+
+/// 摘要的头 8 个字节。
+fn digest(text: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    (Sha256::digest(text).iter().take(8))
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 impl Safe {
     /// `root` 是 `~/.kuai`。
     pub fn load(&self, root: &Path) {
@@ -82,19 +96,30 @@ impl Safe {
     }
 
     pub fn get(&self, owner: &Owner, id: &str) -> Result<Option<String>> {
+        Ok(self.bound(owner, id)?.map(|(secret, _)| secret))
+    }
+
+    /// 存着的和它对哪里作数（不分的是空的）。
+    fn bound(&self, owner: &Owner, id: &str) -> Result<Option<(String, String)>> {
         let name = owner.key(id);
         let stored = RING.stored(&name).unwrap_or_default().into_iter().next();
         if let Some(entry) = stored {
-            return Ok(Some(entry.secret));
+            return Ok(Some((entry.secret, entry.binding.unwrap_or_default())));
         }
         let kept = self.inner().all()?.remove(&name);
         Ok(kept.map(|kept| match kept {
-            Kept::Bound { secret, .. } | Kept::Legacy(secret) => secret,
+            Kept::Bound { secret, binding } => (secret, binding),
+            Kept::Legacy(secret) => (secret, String::new()),
         }))
     }
 
     /// 空的是删掉。
     pub fn set(&self, owner: &Owner, id: &str, secret: &str) -> Result<()> {
+        self.bind(owner, id, secret, "")
+    }
+
+    /// 同 [`Self::set`]，写上它对哪里作数。
+    fn bind(&self, owner: &Owner, id: &str, secret: &str, binding: &str) -> Result<()> {
         let name = owner.key(id);
         let mut inner = self.inner();
         let mut all = inner.all()?;
@@ -103,7 +128,7 @@ impl Safe {
                 RING.forget(&name)?;
                 all.remove(&name).is_some()
             }
-            false => RING.put(&mut all, &name, ("Kuai", ""), secret),
+            false => RING.put(&mut all, &name, ("Kuai", binding), secret),
         };
         match changed {
             true => inner.save(all),
@@ -132,15 +157,16 @@ impl Safe {
         }
     }
 
-    /// 一份值（`what`：设置是 `setting`）合起来的样子：`kept` 是文件里的，密码类的从这里取。
+    /// 一份值（`what`：设置是 `setting`）合起来的样子：`kept` 是文件里的（或正在填的），密码类的从这里取。
     pub fn whole(&self, owner: &Owner, what: &str, fields: &[Field], kept: &Values) -> Values {
         let mut values = form::declared(fields, kept);
+        let here = binding(fields, kept);
         for field in secrets(fields).filter(|field| !kept.contains_key(&field.id)) {
-            match self.get(owner, &format!("{what}/{}", field.id)) {
-                Ok(Some(secret)) => {
+            match self.bound(owner, &format!("{what}/{}", field.id)) {
+                Ok(Some((secret, bound))) if bound.is_empty() || bound == here => {
                     values.insert(field.id.clone(), Value::from(secret));
                 }
-                Ok(None) => {}
+                Ok(_) => {}
                 Err(err) => crate::daemon::log(&format!("读不了插件存着的密码：{err:#}")),
             }
         }
@@ -155,10 +181,11 @@ impl Safe {
         fields: &[Field],
         mut values: Values,
     ) -> Result<Values> {
+        let here = binding(fields, &values);
         for field in secrets(fields) {
             let secret = values.remove(&field.id);
             let secret = secret.as_ref().and_then(Value::as_str).unwrap_or_default();
-            self.set(owner, &format!("{what}/{}", field.id), secret)?;
+            self.bind(owner, &format!("{what}/{}", field.id), secret, &here)?;
         }
         Ok(values)
     }
@@ -167,11 +194,12 @@ impl Safe {
     /// 回去。
     pub fn take_in(&self, owner: &Owner, what: &str, fields: &[Field], kept: &mut Values) -> bool {
         let mut changed = false;
+        let here = binding(fields, kept);
         for field in secrets(fields) {
             let Some(secret) = kept.get(&field.id).and_then(Value::as_str) else {
                 continue;
             };
-            match self.set(owner, &format!("{what}/{}", field.id), secret) {
+            match self.bind(owner, &format!("{what}/{}", field.id), secret, &here) {
                 Ok(()) => {
                     kept.remove(&field.id);
                     changed = true;
@@ -222,6 +250,31 @@ mod tests {
         assert_eq!(safe.whole(&one, "setting", &fields, &kept), values);
         safe.forget("ntfy", "").unwrap();
         assert_eq!(safe.whole(&one, "setting", &fields, &kept), kept);
+    }
+
+    #[test]
+    fn 密码只对存的时候那个地址作数() {
+        let (safe, mut fields) = (Safe::default(), fields());
+        let owner = Owner::new("ntfy", "");
+        let values = |url: &str| Values::from([("url".to_string(), json!(url))]);
+        let mut whole = values("http://a");
+        whole.insert("token".into(), json!("s3"));
+        // 清单没标哪一格是地址的：不分
+        safe.put(&owner, "setting", &fields, whole.clone()).unwrap();
+        let token = |fields: &[Field], url: &str| {
+            (safe
+                .whole(&owner, "setting", fields, &values(url))
+                .get("token"))
+            .cloned()
+        };
+        assert_eq!(token(&fields, "http://b"), Some(json!("s3")));
+        fields[0].endpoint = true;
+        fields[0].default = Some(json!("http://a"));
+        safe.put(&owner, "setting", &fields, whole).unwrap();
+        assert_eq!(token(&fields, " http://a "), Some(json!("s3")));
+        assert_eq!(token(&fields, "http://b"), None);
+        // 没填就是默认的那个
+        assert_eq!(token(&fields, ""), Some(json!("s3")));
     }
 
     #[test]

@@ -230,3 +230,24 @@ fn 对话里的各项用量照存着的额度_过了重置时刻的不算() {
         ]
     );
 }
+
+#[test]
+fn 几队一起问_一队里同时最多问两个_都问到() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let now = [AtomicUsize::new(0), AtomicUsize::new(0)];
+    let (most, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let both = AtomicUsize::new(0);
+    let queues = vec![vec![0; 5], vec![1; 3]];
+    each(queues.into_iter(), 2, |queue: usize| {
+        let here = now[queue].fetch_add(1, Ordering::SeqCst) + 1;
+        most.fetch_max(here, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(40));
+        if now.iter().all(|one| one.load(Ordering::SeqCst) > 0) {
+            both.store(1, Ordering::SeqCst);
+        }
+        now[queue].fetch_sub(1, Ordering::SeqCst);
+        done.fetch_add(1, Ordering::SeqCst);
+    });
+    let count = |one: &AtomicUsize| one.load(Ordering::SeqCst);
+    assert_eq!((count(&most), count(&done), count(&both)), (2, 8, 1));
+}

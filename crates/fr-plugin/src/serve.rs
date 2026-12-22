@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -36,7 +37,7 @@ impl Host {
     /// 这台主机上现在的会话（`host.sessions`）。
     pub fn sessions(&self) -> Reply<Vec<HostSession>> {
         let answer = (self.0).call("host.sessions", json!({}), Duration::from_secs(10))?;
-        rpc::params(answer).map(|found: HostSessions| found.sessions)
+        rpc::answer("host.sessions", answer).map(|found: HostSessions| found.sessions)
     }
 
     /// 报一件事（`host.notice`）。
@@ -62,7 +63,7 @@ impl Host {
     pub fn ask(&self, ask: &HostAsk) -> Reply<fr_core::form::Values> {
         // kuaid 那边管着等多久
         let answer = (self.0).call("host.ask", json!(ask), Duration::from_secs(3600))?;
-        rpc::params(answer).map(|found: HostAnswer| found.values)
+        rpc::answer("host.ask", answer).map(|found: HostAnswer| found.values)
     }
 
     /// 做到哪了（`host.progress`）。
@@ -73,7 +74,7 @@ impl Host {
     /// 自己存着的密钥 `id`；没存过是 None。
     pub fn kept(&self, id: &str) -> Reply<Option<String>> {
         let answer = self.keep("get", id, "")?;
-        rpc::params(answer).map(|found: HostKept| found.value)
+        rpc::answer("host.keep.get", answer).map(|found: HostKept| found.value)
     }
 
     /// 存一个自己的密钥；空的是删掉。
@@ -371,7 +372,7 @@ pub fn serve_on(agent: Arc<dyn Agent>, input: impl BufRead, output: impl Write +
     let reader = peer.clone();
     // 正在做的：请求的编号 → 不等了
     let working: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>> = Arc::default();
-    reader.each(input, |incoming| match incoming {
+    let on = |incoming| match incoming {
         Incoming::Request { id, method, params } => {
             if method == "initialize" {
                 let reply = rpc::params::<Initialize>(params)
@@ -385,7 +386,11 @@ pub fn serve_on(agent: Arc<dyn Agent>, input: impl BufRead, output: impl Write +
             let (agent, peer, working) = (agent.clone(), peer.clone(), working.clone());
             std::thread::spawn(move || {
                 STOPPED.set(Some(stopped));
-                let reply = request(agent.as_ref(), &method, params);
+                // panic 的也要答：不答的话 kuaid 等满时限才知道。原因由 panic 的钩子写进日志
+                let reply = catch_unwind(AssertUnwindSafe(|| {
+                    request(agent.as_ref(), &method, params)
+                }));
+                let reply = reply.unwrap_or_else(|_| Err(broken()));
                 (working.lock().unwrap_or_else(|e| e.into_inner())).remove(&number);
                 peer.respond(id, reply);
             });
@@ -398,16 +403,61 @@ pub fn serve_on(agent: Arc<dyn Agent>, input: impl BufRead, output: impl Write +
                     stopped.store(true, Ordering::Relaxed);
                 }
             }
-            _ => notified(agent.as_ref(), &method, params),
+            // 这个线程没了插件就没了
+            _ => drop(catch_unwind(AssertUnwindSafe(|| {
+                notified(agent.as_ref(), &method, params)
+            }))),
         },
-    });
-    agent.closing();
+    };
+    // kuaid 发来的不会坏，也不限多长
+    reader.each(input, usize::MAX, on, |_| {});
+    let _ = catch_unwind(AssertUnwindSafe(|| agent.closing()));
     reader.finish();
+}
+
+fn broken() -> RpcError {
+    RpcError::other("插件内部出错，请运行 kuai log 查看日志")
+        .en("The plugin failed internally. Run kuai log to see the log.")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 处理时_panic_的_回内部出错_别的照样做() {
+        struct Bad;
+        impl Agent for Bad {
+            fn bind_set(&self, _: BindSet) {
+                panic!("通知");
+            }
+            fn other(&self, method: &str, _: Value) -> Reply<Value> {
+                match method {
+                    "ok" => Ok(json!(1)),
+                    _ => panic!("请求"),
+                }
+            }
+        }
+        let bind = BindSet {
+            at: At::default(),
+            conversation: String::new(),
+        };
+        let bind = json!({ "method": "bind.set", "params": bind });
+        let input = format!("{bind}\n{{\"id\":1,\"method\":\"bad\"}}\n");
+        let (answers, out) = std::io::pipe().unwrap();
+        let (read, mut write) = std::io::pipe().unwrap();
+        std::thread::spawn(move || serve_on(Arc::new(Bad), BufReader::new(read), out));
+        write.write_all(input.as_bytes()).unwrap();
+        let mut answers = BufReader::new(answers);
+        let mut next = || {
+            let mut line = String::new();
+            answers.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        assert_eq!(next()["error"], json!(broken()));
+        writeln!(write, r#"{{"id":2,"method":"ok"}}"#).unwrap();
+        assert_eq!(next()["result"], 1);
+    }
 
     #[test]
     fn 不等了的请求_做的那个线程看得到() {

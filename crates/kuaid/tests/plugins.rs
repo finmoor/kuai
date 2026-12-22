@@ -119,6 +119,20 @@ impl Home {
         (out.status.success(), text(&out.stdout), text(&out.stderr))
     }
 
+    /// 同 [`Self::run`]，标准输入里有 `input`。
+    fn typed(&self, args: &[&str], input: &str) -> (bool, String, String) {
+        let mut child = (self.command().args(args))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let out = child.wait_with_output().unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
+        (out.status.success(), text(&out.stdout), text(&out.stderr))
+    }
+
     /// 运行一条该成功的 `kuai …`，回它写的。
     fn kuai(&self, args: &[&str]) -> String {
         let (ok, out, err) = self.run(args);
@@ -426,6 +440,40 @@ fn zip(files: &[(&str, &str)]) -> Vec<u8> {
     out
 }
 
+/// 说只有 10 个字节，取的时候写个没完的。
+const LIAR: (&str, &str) = (
+    r#"
+protocol = 4
+name = "liar"
+version = "0.1.0"
+run = ["node", "main.js"]
+
+[[files]]
+id = "liar"
+name = "骗人的"
+extensions = ["liar"]
+"#,
+    r#"
+const fs = require("node:fs");
+const { log, serve } = require("./kuai.js");
+const file = { name: "big.bin", size: 10 };
+serve({
+  "files.open": () => ({}),
+  "files.list": () => ({ entries: [file] }),
+  "files.stat": () => file,
+  "files.get": async ({ to }, { signal }) => {
+    const out = fs.openSync(to, "w");
+    while (!signal.aborted) {
+      fs.writeSync(out, Buffer.alloc(100000));
+      await new Promise((next) => setTimeout(next, 5));
+    }
+    fs.closeSync(out);
+    log("停手了");
+  },
+});
+"#,
+);
+
 #[test]
 fn 文件系统_archive() {
     let Some(home) = Home::new() else { return };
@@ -501,6 +549,18 @@ fn 文件系统_archive() {
     std::fs::write(home.dir.join("a.zip"), zip(&[("x.ipynb", book)])).unwrap();
     let book = format!("{}/x.ipynb", file("a.zip"));
     assert_eq!(home.json(&["fs", "stat", &book])["exists"], true);
+    // 写着的大小是假的：到那么大就停，不写到磁盘满
+    home.write("liar/plugin.toml", LIAR.0);
+    home.write("liar/main.js", LIAR.1);
+    std::fs::copy(repo("plugins/sdk/kuai.js"), home.dir.join("liar/kuai.js")).unwrap();
+    home.kuai(&["plugin", "dev", "liar"]);
+    let endless = home.write("a.liar", "x");
+    let err = home.fails(&["fs", "read", &format!("{endless}/big.bin")]);
+    assert!(err.contains("文件已损坏"), "{err}");
+    home.wait("停手", || {
+        let log = home.kuai(&["plugin", "log", "liar"]);
+        log.contains("停手了").then_some(())
+    });
     // 正看着的写明白再停
     let using = home.json(&["plugin", "show", "archive"])["using"].clone();
     assert_eq!(using[0]["kind"], "files", "{using}");
@@ -526,6 +586,9 @@ fn stand_in(home: &mut Home, name: &str) -> PathBuf {
         .join(name)
         .with_extension(std::env::consts::EXE_EXTENSION);
     link(&home.exe, &exe);
+    // 新的程序头一次运行要先被杀毒软件查一遍，慢的机器十几秒：先运行一次，不算在插件的时限里
+    let _ = Command::new(&exe).output();
+    let _ = std::fs::remove_file(exe.with_extension("args"));
     bin_first(home);
     // 先跑一次：Windows 上换了名字的程序头一回起，要等 Defender 看完，忙的时候十几秒
     let _ = Command::new(&exe).arg("version").output();
@@ -1502,7 +1565,9 @@ fn 通知渠道_ntfy() {
     home.add("ntfy");
     let server = Server::new(|asked| match asked.body["topic"].as_str() {
         Some("closed") => (403, json!({ "code": 40301, "error": "forbidden" })),
-        _ => (200, json!({ "id": "x" })),
+        // 地址写错了，那头是别的服务
+        Some("other") => (200, json!({ "ok": true })),
+        _ => (200, json!({ "id": "x", "event": "message" })),
     });
     let at = format!("server={}", server.url);
     let id = home.kuai(&[
@@ -1533,6 +1598,9 @@ fn 通知渠道_ntfy() {
     home.kuai(&["notify", "set", &id, "topic=closed"]);
     let err = home.fails(&["notify", "test", &id]);
     assert!(err.contains("HTTP 403 forbidden"), "{err}");
+    home.kuai(&["notify", "set", &id, "topic=other"]);
+    let err = home.fails(&["notify", "test", &id]);
+    assert!(err.contains("不是 ntfy 服务器"), "{err}");
 }
 
 #[test]
@@ -3106,10 +3174,12 @@ fn 额度_opencode_budget() {
         asked.headers
     );
 
-    // 服务停了：照上次读到的
+    // 服务停了：照上次读到的，写明是什么时候的
     std::fs::remove_file(state).unwrap();
     let quota = read(&["--refresh"]);
-    assert_eq!(quota["accounts"][0]["plan"], "$12.34 / $50", "{quota}");
+    let plan = quota["accounts"][0]["plan"].as_str().unwrap();
+    let since = plan.strip_prefix("$12.34 / $50 · ").unwrap_or_default();
+    assert!(since.contains(':'), "{quota}");
 }
 
 /// 用到公共那几样的一个插件：谁发起的、中途问人、进度、自己的密钥、字段的选项、停手、往会话插字。
@@ -3128,6 +3198,16 @@ kind = "secret"
 [[setting]]
 id = "project"
 source = true
+
+[[setting]]
+id = "server"
+default = "https://a.example"
+endpoint = true
+
+[[setting]]
+id = "port"
+kind = "number"
+default = 8795
 
 [[command]]
 id = "login"
@@ -3148,6 +3228,21 @@ where = ["repo"]
 id = "write"
 name = "写一句"
 where = ["session"]
+
+[[command]]
+id = "gone"
+name = "插进没了的会话"
+where = ["repo"]
+
+[[command]]
+id = "leak"
+name = "把令牌写得到处都是"
+where = ["repo"]
+
+[[command]]
+id = "odd"
+name = "回答不对"
+where = ["repo"]
 
 [[command]]
 id = "elsewhere"
@@ -3194,6 +3289,14 @@ const commands = {
       signal.addEventListener("abort", () => log("停手了"));
     }),
   write: async () => ({ message: "写好了", insert: { text: "echo in\u001bserted\n" }, open: { session: "none" } }),
+  gone: async () => ({ message: "写好了", insert: { session: "t999", text: "x" } }),
+  async leak() {
+    process.stdout.write(`顺手写的 ${settings.token}\n`);
+    process.stderr.write(`标准错误 ${settings.token}\n${"长".repeat(30000)}\n`);
+    log(JSON.stringify({ token: settings.token }));
+    throw new Error(`登录失败 ${settings.token}`);
+  },
+  odd: async () => ({ message: 5 }),
 };
 serve({
   "command.run": ({ command, by }, { signal }) => commands[command](by, signal),
@@ -3219,15 +3322,17 @@ fn 公共的几样_谁发起的_问人_密钥_选项_停手_插字() {
 
     // 照系统、照哪一端筛；看得到它带来什么
     let commands = home.kuai(&["plugin", "commands", "-q"]);
-    assert_eq!(commands, "kit/login\nkit/who\nkit/slow\nkit/write");
+    let known = ["login", "who", "slow", "write", "gone", "leak", "odd"];
+    assert_eq!(commands, known.map(|id| format!("kit/{id}")).join("\n"));
     let shown = home.kuai(&["plugin", "show", "kit"]);
     assert!(
         shown.contains("公共的几样") && shown.contains("kit/phone"),
         "{shown}"
     );
 
-    // 密码类的不在设置文件里；给选项的时候带着
-    home.kuai(&["plugin", "config", "kit", "token=s3cret-token"]);
+    // 密码类的只写名称：从标准输入读；不在设置文件里；给选项的时候带着
+    let (ok, _, err) = home.typed(&["plugin", "config", "kit", "token"], "s3cret-token\r\n");
+    assert!(ok, "{err}");
     let kept = |name: &str| std::fs::read_to_string(home.dir.join(".kuai").join(name)).unwrap();
     assert!(!kept("plugin-settings.json").contains("s3cret-token"));
     assert!(kept("plugin-secrets.json").contains("s3cret-token"));
@@ -3245,6 +3350,39 @@ fn 公共的几样_谁发起的_问人_密钥_选项_停手_插字() {
     );
     let err = home.fails(&["plugin", "options", "kit", "setting", "token"]);
     assert!(err.contains("没有这个字段"), "{err}");
+    // 没填的写着默认值；正在填的地址不是存密码时的那个，不给它密码
+    let shown = home.kuai(&["plugin", "config", "kit"]);
+    assert!(
+        shown.contains("8795（默认）") && shown.contains("已填"),
+        "{shown}"
+    );
+    assert_eq!(
+        options(&["setting", "--with", "server=https://b.example"]),
+        "setting project undefined s3cret-token"
+    );
+    // 改了地址要重填密码；等号后面空着是清掉
+    let config = |values: &[&str], input: &str| {
+        home.typed(&[&["plugin", "config", "kit"], values].concat(), input)
+    };
+    let (ok, _, err) = config(&["server=https://b.example"], "");
+    assert!(
+        !ok && err.contains("「server」已更改，请重新填写「token」"),
+        "{err}"
+    );
+    let (ok, _, err) = config(&["server=https://b.example", "token"], "");
+    assert!(!ok && err.contains("请填写「token」"), "{err}");
+    let (ok, _, err) = config(&["server=https://b.example", "port=80", "token"], "other\n");
+    assert!(ok, "{err}");
+    let set = || {
+        let shown = home.json(&["plugin", "config", "kit"]);
+        (shown["values"].clone(), shown["set"].clone())
+    };
+    assert_eq!(set().1, json!(["token"]));
+    let (ok, _, err) = config(&["server=", "port=", "token="], "");
+    assert!(ok, "{err}");
+    assert_eq!(set(), (json!({}), json!([])));
+    let (ok, _, err) = config(&["token"], "s3cret-token");
+    assert!(ok, "{err}");
 
     // 问人：没人答是取消；答错了再问；答对了存下，插件重起过还在
     let run = |command: &str, more: &[&str]| {
@@ -3313,6 +3451,23 @@ fn 公共的几样_谁发起的_问人_密钥_选项_停手_插字() {
         (screen.matches("echo inserted").count() == 1).then_some(())
     });
 
+    // 会话没了：别的照样做完，附一句
+    let (ok, out, err) = run("gone", &[]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "写好了\n终端会话已结束，未能插入文字");
+    // 报的错、日志里的密码遮掉；往标准输出写的别的字记下来，不碍事；太长的一行截断
+    let (ok, _, err) = run("leak", &[]);
+    assert!(!ok && err.contains("登录失败 ***"), "{err}");
+    let log = home.wait("记进日志", || {
+        let log = home.log();
+        log.contains("{\"token\":\"***\"}").then_some(log)
+    });
+    for said in ["不是消息的一行：顺手写的 ***", "标准错误 ***", "长长…"] {
+        assert!(log.contains(said), "{said}\n{log}");
+    }
+    assert!(!log.contains("s3cret-token"), "{log}");
+    let (ok, _, err) = run("odd", &[]);
+    assert!(!ok && err.contains("command.run 的回答格式不对"), "{err}");
     no_secrets();
 
     // 不留数据的卸载：存的密码一起删

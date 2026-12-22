@@ -465,7 +465,7 @@ impl Board {
             default.clear();
         }
         vec![Op::SetPresets {
-            presets: preset::stored(&list),
+            presets: preset::stored(&list, &[]),
             default,
         }]
     }

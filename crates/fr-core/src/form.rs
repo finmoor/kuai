@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Number, Value};
 
 use crate::i18n::{Lang, tr};
 use crate::tf;
@@ -48,6 +48,11 @@ pub struct Field {
     /// 没填时用的值：文字、数字写在空框里，开关、选项直接是它。交给插件时填好（[`filled`]）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<Value>,
+    /// 数的范围，两头都算在内。只用在 `number` 上
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<Number>,
     /// 空框里的示例
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub example: String,
@@ -62,6 +67,10 @@ pub struct Field {
     /// 选项由插件给（`plugin.field.options`），也能手填。只用在 `text` 上
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub source: bool,
+    /// 决定连到哪（服务器、网址）：改了它，存着的密码类不再作数，要重填。不然改个地址就能把存着的密码
+    /// 发到别处
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub endpoint: bool,
 }
 
 impl Field {
@@ -99,6 +108,40 @@ impl Field {
             _ => false,
         }
     }
+
+    /// 数不在范围里的，说应是多少。
+    fn ranged(&self, value: &Value) -> Result<(), String> {
+        let Some(given) = value.as_f64() else {
+            return Ok(());
+        };
+        let end = |end: &Option<Number>| end.as_ref().and_then(Number::as_f64);
+        let low = end(&self.min).is_some_and(|min| given < min);
+        let high = end(&self.max).is_some_and(|max| given > max);
+        if !low && !high {
+            return Ok(());
+        }
+        let said = |end: &Number| plain(&Value::Number(end.clone()));
+        let name = self.shown();
+        Err(match (&self.min, &self.max) {
+            (Some(min), Some(max)) => tf!(
+                "「{name}」应为 {min}～{max}",
+                name = name,
+                min = said(min).as_str(),
+                max = said(max).as_str()
+            ),
+            (Some(min), None) => {
+                tf!(
+                    "「{name}」不能小于 {min}",
+                    name = name,
+                    min = said(min).as_str()
+                )
+            }
+            (None, max) => {
+                let max = max.as_ref().map(said).unwrap_or_default();
+                tf!("「{name}」不能大于 {max}", name = name, max = max.as_str())
+            }
+        })
+    }
 }
 
 /// 表单上的一格：各端照着画。写着的、选着的都用文字（开关是 `true`、`false`），交回来时由 [`submit`] 收。
@@ -130,10 +173,6 @@ pub struct Opt {
 
 /// 照字段和存着的值（`set`：已经填了的密码类，见 [`public`]）列出表单上的各格。
 pub fn cells(fields: &[Field], values: &Values, set: &[String]) -> Vec<Cell> {
-    let plain = |value: &Value| match value {
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
-    };
     (fields.iter())
         .map(|field| {
             let kept = values.get(&field.id).filter(|value| field.fits(value));
@@ -237,6 +276,16 @@ pub fn check_fields(fields: &[Field]) -> Result<(), String> {
         if field.source && field.kind != Kind::Text {
             return Err(format!("source 只能用在 text 字段上：{}", field.id));
         }
+        if field.endpoint && field.kind == Kind::Secret {
+            return Err(format!("endpoint 不能用在 secret 字段上：{}", field.id));
+        }
+        let ends = [&field.min, &field.max].map(|end| end.as_ref().and_then(Number::as_f64));
+        if field.kind != Kind::Number && (field.min.is_some() || field.max.is_some()) {
+            return Err(format!("min、max 只能用在 number 字段上：{}", field.id));
+        }
+        if matches!(ends, [Some(min), Some(max)] if min > max) {
+            return Err(format!("字段 {} 的 min 比 max 大", field.id));
+        }
         for names in [&field.option_names, &field.option_names_en] {
             if !names.is_empty() && names.len() != field.options.len() {
                 return Err(format!("字段 {} 的选项和选项的名字个数不一样", field.id));
@@ -244,7 +293,9 @@ pub fn check_fields(fields: &[Field]) -> Result<(), String> {
         }
         let allowed = match &field.default {
             None => true,
-            Some(value) => field.kind != Kind::Secret && field.fits(value),
+            Some(value) => {
+                field.kind != Kind::Secret && field.fits(value) && field.ranged(value).is_ok()
+            }
         };
         if !allowed {
             return Err(format!("字段 {} 的默认值不对", field.id));
@@ -262,21 +313,52 @@ fn blank(value: Option<&Value>) -> bool {
     }
 }
 
-/// 把新填的并进存着的：只留声明过的字段；密码类的没填（空的）照存着的，别的没填就去掉。
-pub fn merge(fields: &[Field], kept: &Values, filled: &Values) -> Values {
-    let mut out = Values::new();
-    for field in fields {
-        let new = filled.get(&field.id);
-        let value = match (blank(new), field.kind) {
-            (true, Kind::Secret) => kept.get(&field.id).cloned(),
-            (true, _) => None,
-            (false, _) => new.cloned(),
-        };
-        if let Some(value) = value {
-            out.insert(field.id.clone(), value);
+/// 填了的那几样：只留声明过的字段，空着的去掉。
+pub fn given(fields: &[Field], values: &Values) -> Values {
+    let mut out = declared(fields, values);
+    out.retain(|_, value| !blank(Some(value)));
+    out
+}
+
+/// 连到哪（[`Field::endpoint`] 的那几格现在的值，没填的照默认）；没有这种字段的是空的。
+pub fn endpoint(fields: &[Field], values: &Values) -> Vec<Value> {
+    (fields.iter().filter(|field| field.endpoint))
+        .map(|field| {
+            let value = values.get(&field.id).filter(|value| !blank(Some(value)));
+            (value.or(field.default.as_ref())).map_or(Value::Null, |value| match value {
+                Value::String(text) => text.trim().into(),
+                // `80` 和 `80.0` 是一样的
+                Value::Number(number) => number.as_f64().into(),
+                other => other.clone(),
+            })
+        })
+        .collect()
+}
+
+/// 把新填的并进存着的：只留声明过的字段。空着的去掉；密码类的没带来是没改，照存着的，带来空的是清掉。
+///
+/// 连到哪变了，存着的密码类就不能照用：没带来的报出来，请他重填。
+pub fn merge(fields: &[Field], kept: &Values, filled: &Values) -> Result<Values, String> {
+    let mut out = given(fields, filled);
+    let secret = |field: &&Field| field.kind == Kind::Secret && !filled.contains_key(&field.id);
+    let moved = (fields.iter()).find(|field| {
+        let one = std::slice::from_ref(*field);
+        field.endpoint && endpoint(one, kept) != endpoint(one, filled)
+    });
+    for field in fields.iter().filter(secret) {
+        match (kept.get(&field.id), moved) {
+            (None, _) => {}
+            (Some(_), Some(moved)) => {
+                return Err(tf!(
+                    "「{moved}」已更改，请重新填写「{secret}」",
+                    moved = moved.shown(),
+                    secret = field.shown()
+                ));
+            }
+            (Some(value), None) => drop(out.insert(field.id.clone(), value.clone())),
         }
     }
-    out
+    Ok(out)
 }
 
 /// 存着的值里声明过的那几样（清单改了以后多出来的不带）。
@@ -309,9 +391,10 @@ pub fn check(fields: &[Field], values: &Values) -> Result<(), String> {
             }
             continue;
         }
-        if !value.is_some_and(|value| field.fits(value)) {
+        let Some(value) = value.filter(|value| field.fits(value)) else {
             return Err(tf!("「{name}」的值无效", name = field.shown()));
-        }
+        };
+        field.ranged(value)?;
     }
     Ok(())
 }
@@ -334,7 +417,19 @@ pub fn value_text(field: &Field, value: Option<&Value>) -> String {
         (_, None | Some(Value::Null)) => String::new(),
         (Kind::Secret, _) => tr("已填").to_string(),
         (_, Some(Value::String(text))) => field.option_name(text).to_string(),
-        (_, Some(other)) => other.to_string(),
+        (_, Some(other)) => plain(other),
+    }
+}
+
+/// 值写成文字。整数不带小数点：网页交来的 `80` 存成了 `80.0`。
+pub fn plain(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => match number.as_f64() {
+            Some(whole) if whole.fract() == 0.0 && whole.abs() < 1e15 => (whole as i64).to_string(),
+            _ => number.to_string(),
+        },
+        other => other.to_string(),
     }
 }
 
@@ -374,11 +469,10 @@ mod tests {
         .into();
         let filled: Values = [
             ("url".to_string(), json!("http://b")),
-            ("token".to_string(), json!("")),
             ("other".to_string(), json!(1)),
         ]
         .into();
-        let merged = merge(&fields, &kept, &filled);
+        let merged = merge(&fields, &kept, &filled).unwrap();
         assert_eq!(merged.get("url"), Some(&json!("http://b")));
         assert_eq!(merged.get("token"), Some(&json!("s3")));
         assert!(!merged.contains_key("mode") && !merged.contains_key("other"));
@@ -387,6 +481,90 @@ mod tests {
         let (shown, set) = public(&fields, &merged);
         assert!(!shown.contains_key("token"));
         assert_eq!(set, ["token"]);
+    }
+
+    #[test]
+    fn 数的范围_两头都算在内() {
+        let port = |min: Option<i64>, max: Option<i64>| Field {
+            id: "port".into(),
+            label: "端口".into(),
+            kind: Kind::Number,
+            min: min.map(Number::from),
+            max: max.map(Number::from),
+            ..Field::default()
+        };
+        let given = |field: &Field, value: Value| {
+            check(
+                std::slice::from_ref(field),
+                &[("port".to_string(), value)].into(),
+            )
+        };
+        let both = port(Some(1), Some(65535));
+        for fine in [json!(1), json!(65535.0), json!(80.5)] {
+            assert_eq!(given(&both, fine), Ok(()));
+        }
+        for wrong in [json!(0), json!(-1), json!(70000), json!(65535.5)] {
+            assert_eq!(
+                given(&both, wrong),
+                Err("「端口」应为 1～65535".to_string())
+            );
+        }
+        assert!(
+            given(&port(Some(1), None), json!(0))
+                .unwrap_err()
+                .ends_with("不能小于 1")
+        );
+        assert!(
+            given(&port(None, Some(9)), json!(10))
+                .unwrap_err()
+                .ends_with("不能大于 9")
+        );
+        // 清单里写错的
+        assert!(check_fields(&[port(Some(2), Some(1))]).is_err());
+        let text = Field {
+            kind: Kind::Text,
+            ..port(Some(1), None)
+        };
+        assert!(check_fields(&[text]).is_err());
+        let default = Field {
+            default: Some(json!(0)),
+            ..both
+        };
+        assert!(check_fields(&[default]).is_err());
+    }
+
+    #[test]
+    fn 带来空的是清掉_连到哪变了要重填密码() {
+        let mut fields = fields();
+        let values = |pairs: &[(&str, Value)]| -> Values {
+            (pairs.iter())
+                .map(|(id, value)| (id.to_string(), value.clone()))
+                .collect()
+        };
+        let kept = values(&[("url", json!("http://a")), ("token", json!("s3"))]);
+        let moved = values(&[("url", json!("http://b"))]);
+        // 没标哪一格是地址的：照存着的
+        assert_eq!(merge(&fields, &kept, &moved).unwrap()["token"], "s3");
+        fields[0].endpoint = true;
+        assert!(check_fields(&fields).is_ok());
+        let said = merge(&fields, &kept, &moved).unwrap_err();
+        assert!(said.contains("url") && said.contains("token"), "{said}");
+        // 重填了、说了不要：都行。本来就没存的不用管
+        for token in ["new", " "] {
+            let mut moved = moved.clone();
+            moved.insert("token".into(), json!(token));
+            let merged = merge(&fields, &kept, &moved).unwrap();
+            assert_eq!(
+                merged.get("token"),
+                (token == "new").then(|| json!("new")).as_ref()
+            );
+        }
+        assert_eq!(merge(&fields, &Values::new(), &moved).unwrap(), moved);
+        // 地址没变的（多了空白也是没变）
+        let same = values(&[("url", json!(" http://a "))]);
+        assert_eq!(merge(&fields, &kept, &same).unwrap()["token"], "s3");
+        fields[1].endpoint = true;
+        assert!(check_fields(&fields).is_err());
     }
 
     #[test]

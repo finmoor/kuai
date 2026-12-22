@@ -432,6 +432,17 @@ pub fn word_spans(command: &str) -> Vec<(usize, usize, String)> {
     }
 }
 
+/// 命令运行时的参数表：去掉前面那一段 `名字=值`，第一个是程序。
+pub fn argv(command: &str) -> Vec<String> {
+    let names = leading_env(command);
+    let names: Vec<&str> = names.iter().map(|(name, _)| name.as_str()).collect();
+    let mut words = words(&without_env(command, &names));
+    if words.first().is_some_and(|word| word == "env") {
+        words.remove(0);
+    }
+    words
+}
+
 /// 命令拆成词：空白分开，引号里的不分，引号去掉（不认反斜杠转义）。
 fn words(command: &str) -> Vec<String> {
     let mut out = Vec::new();

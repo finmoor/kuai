@@ -120,16 +120,11 @@ fn pieces(template: &str) -> Vec<(&str, Option<&str>)> {
 /// 填了的一项写成字：数字不带小数点后的零，开关不写。
 pub fn text(value: &Value) -> Option<String> {
     let text = match value {
-        Value::String(text) => text.trim().to_string(),
-        Value::Number(number) => match number.as_f64() {
-            Some(whole) if whole.fract() == 0.0 && whole.abs() < 1e15 => {
-                format!("{}", whole as i64)
-            }
-            _ => number.to_string(),
-        },
+        Value::String(_) | Value::Number(_) => crate::form::plain(value),
         _ => return None,
     };
-    (!text.is_empty()).then_some(text)
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 /// 给人看的地址：照 `template` 把填了的代进去，没填的连同它前面的标点去掉（`{host}:{port}` 没填端口时

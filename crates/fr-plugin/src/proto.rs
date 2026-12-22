@@ -50,7 +50,8 @@ pub struct Lanes {
 
 impl Lanes {
     /// 走 `act` 那条道的方法。
-    pub const ACT: [&str; 9] = [
+    pub const ACT: [&str; 11] = [
+        "caps",
         "command.run",
         "connect.open",
         "files.get",
@@ -58,6 +59,7 @@ impl Lanes {
         "files.remove",
         "forge.create",
         "oneshot",
+        "quota",
         "reach.command",
         "step.run",
     ];
@@ -299,6 +301,9 @@ pub struct ImageData {
 pub struct ConfigResolved {
     #[serde(default)]
     pub origin: Origin,
+    /// 记录在哪的线索（另放在别处的），怎么写插件自己定；放进 [`Ref::records`]
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub records: Value,
 }
 
 // ---------- 启动计划 ----------
@@ -353,6 +358,18 @@ pub struct EnvPlan {
 pub struct Refused {
     pub option: String,
     pub why: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why_en: String,
+}
+
+impl Refused {
+    pub fn new(option: &str, why: impl Into<String>, en: impl Into<String>) -> Refused {
+        Refused {
+            option: option.to_string(),
+            why: why.into(),
+            why_en: en.into(),
+        }
+    }
 }
 
 // ---------- 列出对话 ----------
@@ -632,6 +649,13 @@ pub struct HostNotice {
     pub title_en: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text_en: String,
+}
+
+/// `host.notice` 的回答。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostNoticed {
+    /// 有人收：有通知渠道勾了这一类，或者有插件订了它
+    pub heard: bool,
 }
 
 /// 请求 `host.sessions`（插件问 kuaid）的回答：这台主机上现在的会话。

@@ -461,7 +461,7 @@ impl Plugins {
             return Err(tf!("插件「{name}」没有设置", name = name));
         }
         let before = self.settings_of(&known);
-        let merged = form::merge(fields, &before, values);
+        let merged = form::merge(fields, &before, values)?;
         form::check(fields, &merged)?;
         let saved = self
             .put_away(name, "setting", fields, merged)
@@ -569,7 +569,7 @@ impl Plugins {
             let usable = found.state == api::State::Enabled;
             known.push(Arc::new(Known {
                 owner: found.owner,
-                offers: offers_of(&manifest, Some(&*found.dir).filter(|_| usable)),
+                offers: offers_of(&manifest, usable.then_some(&*found.dir)),
                 manifest: Arc::new(own_program(manifest)),
                 origin: Origin::Installed {
                     dir: found.dir,
@@ -1738,10 +1738,10 @@ name_en = "Append to file"
         let one = find(&plugins);
         assert_eq!(one.values, values(&[("prefix", "a")]));
         assert_eq!(one.set, ["token"]);
-        // 密码空着是不改；别的空着是清掉。另一个进程读得到存下的
-        plugins
-            .configure("events-test", &values(&[("token", "")]))
-            .unwrap();
+        // 密码没带来是不改，带来空的是清掉（必填的不让清）；别的没带来就是清掉。另一个进程读得到存下的
+        let cleared = plugins.configure("events-test", &values(&[("token", "")]));
+        assert!(cleared.is_err());
+        plugins.configure("events-test", &values(&[])).unwrap();
         let again = Plugins::default();
         again.load(root.join("home"));
         let known = again.find("events-test").unwrap();

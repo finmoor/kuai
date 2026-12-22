@@ -16,6 +16,7 @@ pub mod fake;
 mod host;
 mod images;
 mod installed;
+mod mask;
 mod mention;
 pub mod notices;
 pub mod open;
@@ -51,7 +52,7 @@ pub use installed::read_manifest;
 use plugins::{BEAT, Plugins};
 pub use plugins::{hosted_item, hosted_programs, provides, serve, set_machine};
 use running::Running;
-pub use running::{HANDSHAKE, find_in, plugin_command, search_path};
+pub use running::{HANDSHAKE, find_in, plugin_command, search_path, stray};
 pub use source::split_login;
 pub use talk::Picks;
 use talk::Talk;
@@ -208,7 +209,7 @@ impl Inner {
         method: &str,
         params: serde_json::Value,
     ) -> Option<std::result::Result<serde_json::Value, fr_plugin::rpc::RpcError>> {
-        use fr_plugin::proto::{HostNotice, HostSession, HostSessions};
+        use fr_plugin::proto::{HostNotice, HostNoticed, HostSession, HostSessions};
         use fr_plugin::rpc;
         Some(match method {
             "host.sessions" => {
@@ -227,7 +228,7 @@ impl Inner {
             }
             "host.notice" => (rpc::params::<HostNotice>(params))
                 .and_then(|notice| self.notices.plugin_notice(&self.plugins, plugin, &notice))
-                .map(|()| serde_json::json!({})),
+                .and_then(|heard| rpc::result(HostNoticed { heard })),
             _ => return None,
         })
     }
@@ -622,7 +623,7 @@ impl Native {
         match self.0.talk(term) {
             Some(talk) => Ok(talk),
             None if self.expected(term) => anyhow::bail!(tr("程序正在启动。请稍后重试。")),
-            None => Err(ApiError::not_found(tr("该终端没有关联的对话")).into()),
+            None => Err(ApiError::not_found(tr("该终端没有关联的对话"))),
         }
     }
 
@@ -654,7 +655,7 @@ impl Native {
                 entry.watchers.push((conn, request, out.clone()));
             }
             (None, None) => {
-                return Err(ApiError::not_found(tr("该终端没有关联的对话")).into());
+                return Err(ApiError::not_found(tr("该终端没有关联的对话")));
             }
         }
         Ok(())
@@ -1126,7 +1127,6 @@ impl Native {
                 ..Default::default()
             },
             records: serde_json::json!({ "path": path }),
-            ..Default::default()
         })
     }
 
@@ -1161,7 +1161,7 @@ impl Native {
             let records = self.read(&ask)?;
             match records.state {
                 RecordsState::Ok => {}
-                RecordsState::Gone => return Err(gone().into()),
+                RecordsState::Gone => return Err(gone()),
                 _ => anyhow::bail!(tr("对话已更新，请重新打开")),
             }
             // 第一次读的是最后一页：模型是最后用的那个
@@ -1209,6 +1209,7 @@ impl Native {
     ) -> Option<Ref> {
         let plugin = self.session_plugin(program).ok()?;
         let ctx = Ctx {
+            argv: fr_core::task::argv(command),
             env: crate::launch_env::lift(command).into_iter().collect(),
             ..ctx_of(program, cwd)
         };
@@ -1229,7 +1230,7 @@ impl Native {
             program: program.to_string(),
             conversation: conversation.to_string(),
             origin: resolved.origin,
-            ..Ref::default()
+            records: resolved.records,
         })
     }
 
@@ -1258,7 +1259,7 @@ impl Native {
         })?;
         match records.state {
             RecordsState::Ok => {}
-            RecordsState::Gone => return Err(ApiError::not_found(tr("未找到会话记录")).into()),
+            RecordsState::Gone => return Err(ApiError::not_found(tr("未找到会话记录"))),
             _ => anyhow::bail!(tr("对话已更新，请重新打开")),
         }
         if known

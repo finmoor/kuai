@@ -15,6 +15,7 @@ use fr_plugin::rpc::{self, RpcError};
 use serde_json::{Value, json};
 
 use super::caller::{Caller, Progress};
+use super::mask::Masks;
 use super::safe::{Owner, Safe};
 use super::trace::Trace;
 
@@ -22,6 +23,11 @@ use super::trace::Trace;
 const QUEUE: Duration = Duration::from_secs(30);
 /// 有人在等的请求，隔这么久看一眼他还等不等
 const LOOK: Duration = Duration::from_millis(100);
+/// 不等了的请求，插件没答也最多再占这么久的位置
+const LATE: Duration = match cfg!(test) {
+    true => Duration::from_millis(600),
+    false => rpc::LATE,
+};
 /// 进度最多隔这么久报给客户端一次
 const GAP: Duration = Duration::from_millis(100);
 /// 一个插件同时问着的最多这么多件
@@ -36,49 +42,94 @@ const KEEP: usize = 64 * 1024;
 
 /// 一条道：同时最多放进去几个请求，多的排队。
 pub struct Lane {
-    /// 还能放几个。等人的请求让出来、答完再拿回去时不排队，会少于零
-    free: Mutex<i32>,
+    seats: Mutex<Seats>,
     freed: Condvar,
+}
+
+struct Seats {
+    /// 还能放几个。等人的请求让出来、答完再拿回去时不排队，会少于零
+    free: i32,
+    /// 不等了、插件多半还在做的（[`Late`]）：编号 → 从什么时候起。过了 [`LATE`] 不算占着
+    late: HashMap<u64, Instant>,
+    next: u64,
+}
+
+/// 不等了的请求还占着的那个位置：插件答了、断开了才丢掉（见 [`rpc::Peer::call_while`]），这时让出来。
+struct Late {
+    lane: Arc<Lane>,
+    id: u64,
+}
+
+impl Drop for Late {
+    fn drop(&mut self) {
+        let mut seats = self.lane.seats();
+        // 没了的是已经过了 [`LATE`]、让出来了
+        if seats.late.remove(&self.id).is_some() {
+            seats.free += 1;
+            self.lane.freed.notify_one();
+        }
+    }
 }
 
 impl Lane {
     pub fn new(size: u32) -> Arc<Lane> {
         Arc::new(Lane {
-            free: Mutex::new(size.clamp(1, 1000) as i32),
+            seats: Mutex::new(Seats {
+                free: size.clamp(1, 1000) as i32,
+                late: HashMap::new(),
+                next: 0,
+            }),
             freed: Condvar::new(),
         })
     }
 
-    fn free(&self) -> MutexGuard<'_, i32> {
-        self.free.lock().unwrap_or_else(|e| e.into_inner())
+    fn seats(&self) -> MutexGuard<'_, Seats> {
+        self.seats.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// 排队进去；排了 [`QUEUE`] 还没轮到、`stopped` 说不等了的不排了。
     pub fn enter(&self, stopped: impl Fn() -> bool) -> Result<(), RpcError> {
         let since = Instant::now();
-        let mut free = self.free();
-        while *free <= 0 {
+        let mut seats = self.seats();
+        loop {
+            let before = seats.late.len();
+            seats.late.retain(|_, at| at.elapsed() < LATE);
+            seats.free += (before - seats.late.len()) as i32;
+            if seats.free > 0 {
+                seats.free -= 1;
+                return Ok(());
+            }
             if stopped() {
                 return Err(RpcError::cancelled());
             }
             if since.elapsed() >= QUEUE {
                 return Err(RpcError::new(RpcError::BUSY, "插件正忙").en("The plugin is busy"));
             }
-            free = (self.freed.wait_timeout(free, LOOK))
+            seats = (self.freed.wait_timeout(seats, LOOK))
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
-        *free -= 1;
-        Ok(())
     }
 
     fn take(&self) {
-        *self.free() -= 1;
+        self.seats().free -= 1;
     }
 
     fn leave(&self) {
-        *self.free() += 1;
+        self.seats().free += 1;
         self.freed.notify_one();
+    }
+
+    /// 占着的那个位置先不让，等插件答了再让。
+    fn late(self: &Arc<Self>) -> Late {
+        let mut seats = self.seats();
+        seats.next += 1;
+        let id = seats.next;
+        seats.late.insert(id, Instant::now());
+        Late {
+            lane: self.clone(),
+            id,
+        }
     }
 }
 
@@ -161,11 +212,21 @@ impl Doing {
         }
     }
 
-    /// 做完了（答了、不等了）。
+    /// 做完了。
     pub fn done(&self) {
         let mut clock = self.clock();
         if !std::mem::replace(&mut clock.over, true) && clock.asking == 0 {
             self.lane.leave();
+        }
+    }
+
+    /// 不等它了：插件多半还在做，位置占到回的这个丢掉。
+    pub fn late(&self) -> Box<dyn Send> {
+        let mut clock = self.clock();
+        match !std::mem::replace(&mut clock.over, true) && clock.asking == 0 {
+            true => Box::new(self.lane.late()),
+            // 正在等人答的，位置早让出来了
+            false => Box::new(()),
         }
     }
 
@@ -203,7 +264,9 @@ pub struct Host {
     pub owner: Owner,
     pub safe: Arc<Safe>,
     pub outside: Arc<OnceLock<Outside>>,
-    /// 开发模式的收发记录：人填的密码、它存的密钥遮掉
+    /// 人填的密码、它存的密钥：不写进收发记录、日志、报错
+    pub masks: Masks,
+    /// 开发模式的收发记录
     pub trace: Option<Trace>,
     /// 它开着的东西（`connect.state` 说的是哪一样）
     pub opens: super::open::Opens,
@@ -244,6 +307,7 @@ impl Host {
             owner,
             safe,
             outside,
+            masks: Masks::default(),
             trace: None,
             opens: Default::default(),
             doing: Mutex::default(),
@@ -262,11 +326,15 @@ impl Host {
         Token { host: self, text }
     }
 
-    /// 不许写进收发记录的。
-    pub fn hide(&self, secret: &str) {
-        if let Some(trace) = &self.trace {
-            trace.hide(secret);
+    /// 插件报的错：里面的密码遮掉。它要写进日志、发到各端。
+    pub fn clean(&self, mut error: RpcError) -> RpcError {
+        error.message = self.masks.text(&error.message);
+        if let Some(english) = error.data.get_mut("en")
+            && let Some(text) = english.as_str()
+        {
+            *english = self.masks.text(text).into();
         }
+        error
     }
 
     /// 答插件问的一件：另起线程，`answer` 把结果发回去。
@@ -278,7 +346,9 @@ impl Host {
     ) {
         if self.answering.fetch_add(1, Ordering::Relaxed) >= MOST {
             self.answering.fetch_sub(1, Ordering::Relaxed);
-            return answer(Err(RpcError::new(RpcError::BUSY, "同时问得太多")));
+            return answer(Err(
+                RpcError::new(RpcError::BUSY, "同时问得太多").en("Too many questions at once")
+            ));
         }
         let host = self.clone();
         std::thread::spawn(move || {
@@ -332,8 +402,7 @@ impl Host {
             confirm: plain(&ask.confirm, BUTTON, false),
         };
         let answer = (doing.asking(|| caller.person.ask(form))).ok_or_else(RpcError::cancelled)?;
-        let values: form::Values = serde_json::from_str(&answer)
-            .map_err(|err| RpcError::other(format!("认不出填的：{err}")))?;
+        let values: form::Values = serde_json::from_str(&answer).map_err(RpcError::bad_params)?;
         let values = form::declared(&ask.fields, &values);
         form::check(&ask.fields, &values).map_err(RpcError::other)?;
         for field in ask
@@ -342,7 +411,7 @@ impl Host {
             .filter(|one| one.kind == form::Kind::Secret)
         {
             if let Some(secret) = values.get(&field.id).and_then(Value::as_str) {
-                self.hide(secret);
+                self.masks.add(secret);
             }
         }
         Ok(form::filled(&ask.fields, &values))
@@ -389,14 +458,16 @@ impl Host {
             "host.keep.get" => {
                 let value = self.safe.get(&self.owner, &id).map_err(failed)?;
                 if let Some(value) = &value {
-                    self.hide(value);
+                    self.masks.add(value);
                 }
                 rpc::result(HostKept { value })
             }
             "host.keep.set" => {
                 if ask.value.len() > KEEP {
-                    return Err(RpcError::new(RpcError::TOO_BIG, "太长，最多 64 KB"));
+                    return Err(RpcError::new(RpcError::TOO_BIG, "太长，最多 64 KB")
+                        .en("Too long, 64 KB at most"));
                 }
+                self.masks.add(&ask.value);
                 self.safe
                     .set(&self.owner, &id, &ask.value)
                     .map_err(failed)?;
@@ -510,7 +581,7 @@ mod tests {
         drop(token);
         doing.done();
         assert!(cancelled(ask(&text)));
-        assert_eq!(*lane.free(), 1);
+        assert_eq!(lane.seats().free, 1);
     }
 
     #[test]
@@ -533,12 +604,47 @@ mod tests {
         answers.send(Some(r#"{"code":"1"}"#.into())).unwrap();
         asking.join().unwrap().unwrap();
         assert!(doing.left().is_ok());
-        assert_eq!(*lane.free(), -1);
+        assert_eq!(lane.seats().free, -1);
         std::thread::sleep(Duration::from_millis(500));
         assert!(doing.left().unwrap_err().is(RpcError::TIMEOUT));
         doing.done();
         lane.leave();
-        assert_eq!(*lane.free(), 1);
+        assert_eq!(lane.seats().free, 1);
+    }
+
+    #[test]
+    fn 不等了的占着位置_插件答了就让_一直不答的到时候也让() {
+        let lane = Lane::new(1);
+        let start = || {
+            lane.enter(|| false).unwrap();
+            Doing::new(lane.clone(), Limit::Total(Duration::from_secs(60)), None)
+        };
+        let since = Instant::now();
+        let kept = start().late();
+        assert!(lane.enter(|| true).unwrap_err().is(RpcError::CANCELLED));
+        // 答了
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                drop(kept);
+            });
+            start().done();
+        });
+        assert!(since.elapsed() < LATE);
+        // 不答的
+        let since = Instant::now();
+        let kept = start().late();
+        lane.enter(|| false).unwrap();
+        assert!(since.elapsed() >= LATE);
+        // 到时候让过了，迟到的回答不再让一次
+        drop(kept);
+        assert_eq!(lane.seats().free, 0);
+        // 做完了的、正在等人的没有位置可占
+        lane.leave();
+        let doing = start();
+        doing.done();
+        drop(doing.late());
+        assert_eq!(lane.seats().free, 1);
     }
 
     #[test]

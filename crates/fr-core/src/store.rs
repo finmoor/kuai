@@ -1087,7 +1087,9 @@ impl Store {
                 }
             }
             Op::SetPresets { presets, default } => {
-                self.presets = presets.as_deref().and_then(crate::preset::stored);
+                let before = self.presets.as_deref().unwrap_or_default();
+                self.presets =
+                    (presets.as_deref()).and_then(|presets| crate::preset::stored(presets, before));
                 self.preset_default = default.clone();
             }
             Op::PutHost { host } => {
