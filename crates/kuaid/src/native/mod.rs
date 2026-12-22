@@ -10,6 +10,7 @@
 
 mod archives;
 pub mod caller;
+mod compare;
 pub mod connects;
 #[cfg(debug_assertions)]
 pub mod fake;
@@ -189,6 +190,7 @@ struct Inner {
     notices: notices::Notices,
     triggers: triggers::Triggers,
     archives: archives::Archives,
+    compare: compare::Compare,
     slow: mention::Slow,
     pages: pages::Pages,
     /// 各个终端（[`Native::start`]）：插件往里插字、问有哪些会话
@@ -332,6 +334,7 @@ impl Native {
     pub fn load_plugins(&self, root: std::path::PathBuf) {
         self.0.plugins.load(root.clone());
         self.0.archives.load(&root);
+        self.0.compare.load(&root);
         self.0.notices.start(root, self.0.plugins.clone());
     }
 
@@ -518,14 +521,14 @@ impl Native {
             let shown = archives.with_file(plugins, &at, None, |file, _| {
                 self.preview_file(file, purpose)
             })?;
-            return shown.map_err(|_| missing().into());
+            return Ok(serde_json::to_value(shown.map_err(|_| missing())?)?);
         }
         let full = match confine {
             true => fr_core::files::confined(repo, path)?.ok_or_else(missing)?,
             false => fr_core::files::resolve(repo, path)?,
         };
         match full.is_file() {
-            true => self.preview_file(&full, purpose),
+            true => Ok(serde_json::to_value(self.preview_file(&full, purpose)?)?),
             false => Err(missing().into()),
         }
     }
@@ -534,7 +537,7 @@ impl Native {
         &self,
         full: &std::path::Path,
         purpose: fr_core::preview::Purpose,
-    ) -> Result<serde_json::Value> {
+    ) -> Result<fr_core::preview::Preview> {
         use fr_core::preview::Preview;
         use fr_plugin::rpc::RpcError;
         let file = (full.file_name().and_then(|name| name.to_str())).unwrap_or_default();
@@ -569,7 +572,7 @@ impl Native {
             return Err(ApiError::new(ErrorCode::Failed, message).into());
         }
         preview.by = by.key();
-        Ok(serde_json::to_value(preview)?)
+        Ok(preview)
     }
 
     /// `fs.*` 说的地方在压缩包里：由插件读，回结果和跟在后面的原始字节。不在的是 None，照普通文件办。
@@ -1494,6 +1497,7 @@ fn scan_loop(inner: Weak<Inner>, terms: Registry) {
             };
             inner.plugins.beat(&used);
             inner.archives.sweep();
+            inner.compare.sweep();
         }
     }
 }

@@ -1,10 +1,12 @@
 //! Word、Excel、PowerPoint 文件的预览：`.docx` 转成 Markdown，`.xlsx`、`.xlsm` 转成表格，`.pptx` 转成
-//! Markdown（一页一节）。这几种文件都是 zip 包着的 XML，只读里面的字，不带样式、图片。
+//! Markdown（一页一节），`.csv`、`.tsv` 转成一张表。Office 的文件都是 zip 包着的 XML，只读里面的字，不带
+//! 样式、图片。
 //!
 //! - [`pack`]：从 zip 里取一个文件、解析 XML
-//! - [`docx`]、[`xlsx`]、[`pptx`]：各一种
+//! - [`docx`]、[`xlsx`]、[`pptx`]、[`csv`]：各一种
 //! - [`md`]：写 Markdown 时要转义的、表格
 
+pub mod csv;
 pub mod docx;
 pub mod md;
 pub mod pack;
@@ -35,6 +37,9 @@ pub fn convert(path: &std::path::Path, limit: usize) -> Reply<Preview> {
     let extension = (path.extension().and_then(|ext| ext.to_str()))
         .unwrap_or_default()
         .to_lowercase();
+    if matches!(extension.as_str(), "csv" | "tsv") {
+        return csv::convert(path, extension == "tsv", limit);
+    }
     let mut pack = pack::Pack::open(path)?;
     match extension.as_str() {
         "docx" => docx::convert(&mut pack, limit),

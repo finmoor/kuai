@@ -98,7 +98,7 @@ class Reader:
             # 视图用到的函数、扩展这里没有：写上原因，别的表照样看
             return {"name": name, "rows": [[self.words["unread"].format(why=err)]]}, None
         cells = [heads[:COLUMNS]] + [[shown(cell) for cell in row[:COLUMNS]] for row in rows[:limit]]
-        sheet = {"name": name, "rows": cells}
+        sheet = {"name": name, "rows": cells, "head": True}
         if len(heads) > COLUMNS:
             sheet["more_cols"] = len(heads) - COLUMNS
         if len(rows) <= limit:
@@ -118,7 +118,7 @@ def read(params, stop):
     try:
         found = tables(base)
         reader = Reader(base, stop, words)
-        structure = {"name": words["structure"], "rows": [words["heads"]]}
+        structure = {"name": words["structure"], "rows": [words["heads"]], "head": True}
         sheets, cut = [structure], False
         for name, kind, sql in found:
             sheet, count = (None, None) if cut or len(sheets) > TABLES else reader.sheet(name, limit)

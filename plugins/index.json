@@ -416,7 +416,7 @@
       ],
       "needs": "Python 3.9 以上",
       "path": "plugins/extra/sqlite",
-      "digest": "33a5364d8168d3f57014791723e6a6dcdd40b96221ec06a75c25e9916f900d46",
+      "digest": "b23d94d89be4c7f32c1fafbe8890278dbc24593f92739fe8691b347c69d2d49b",
       "updated": "2026-12-22"
     },
     {

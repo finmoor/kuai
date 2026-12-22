@@ -461,7 +461,7 @@ fn said(at: &Inside, err: RpcError) -> anyhow::Error {
 }
 
 /// 建目录，只有自己能进：压缩包里的内容不给别人看。
-fn make_private(dir: &Path) -> std::io::Result<()> {
+pub(super) fn make_private(dir: &Path) -> std::io::Result<()> {
     if dir.is_dir() {
         return Ok(());
     }

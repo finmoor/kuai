@@ -85,6 +85,9 @@ pub struct Sheet {
     pub name: String,
     #[serde(default)]
     pub rows: Vec<Vec<String>>,
+    /// 头一行是列名：不算进行数，比较两版时照它对列
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub head: bool,
     /// 后面没给的行数
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more: u32,
@@ -165,9 +168,24 @@ impl Preview {
 }
 
 impl Sheet {
+    /// 头一行像不像列名：每一列都有字、都不是数、没有重复，下面还有行。文件里没写明哪行是列名的
+    /// （CSV、Excel）照它定。
+    pub fn looks_headed(&self) -> bool {
+        let Some((first, rest)) = self.rows.split_first() else {
+            return false;
+        };
+        let mut seen = std::collections::HashSet::new();
+        first.len() > 1
+            && first.len() == self.width()
+            && !rest.is_empty()
+            && (first.iter().map(|cell| cell.trim())).all(|cell| {
+                !cell.is_empty() && !cell.contains('\n') && !is_number(cell) && seen.insert(cell)
+            })
+    }
+
     /// 一共几行、几列给了多少；空表是空的。
     pub fn note(&self) -> String {
-        let shown = self.rows.len();
+        let shown = self.rows.len().saturating_sub(self.head as usize);
         if shown == 0 && self.more == 0 {
             return String::new();
         }
@@ -353,6 +371,23 @@ mod tests {
     }
 
     #[test]
+    fn 头一行像不像列名() {
+        assert!(sheet(&[&["编号", "单价"], &["P-1", "3"], &["P-2"]]).looks_headed());
+        let no: [&[&[&str]]; 6] = [
+            &[&["编号", "单价"]],
+            &[&["说明"], &["含税"]],
+            &[&["报价单"], &["编号", "单价"]],
+            &[&["2026", "单价"], &["1", "2"]],
+            &[&["单价", "单价"], &["1", "2"]],
+            &[&["编号", ""], &["1", "2"]],
+        ];
+        for rows in no {
+            assert!(!sheet(rows).looks_headed(), "{rows:?}");
+        }
+        assert!(!Sheet::default().looks_headed());
+    }
+
+    #[test]
     fn 没给全的写明() {
         let _lang = crate::i18n::scoped(Some(crate::i18n::Lang::Zh));
         let mut table = sheet(&[&["a", "b"], &["Ab"]]);
@@ -362,6 +397,10 @@ mod tests {
         assert_eq!(table.find("b", false), [(0, 1), (1, 0)]);
         assert!(table.find("AB", true).is_empty());
         assert!(table.find("", false).is_empty());
+        // 列名不算一行
+        table.head = true;
+        assert_eq!(table.note(), "共 1 行");
+        table.head = false;
         table.more = 8;
         table.more_cols = 3;
         assert_eq!(

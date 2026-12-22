@@ -14,7 +14,7 @@
 | 启动、恢复、认会话、读对话的记录 | [会话](docs/session.md) | 同上 |
 | 认画面，在对话里发话、打断、回答、换模型 | [画面和操作](docs/screen.md) | 同上 |
 | 额度用了多少 | [额度](docs/quota.md) | [`opencode-budget`](extra/opencode-budget)：OpenCode 本月花费占预算的百分之几 |
-| 预览一种文件 | [文件预览](docs/preview.md) | [`notebook`](extra/notebook)：Jupyter 的 `.ipynb`；[`sqlite`](extra/sqlite)：SQLite 数据库，用 Python 写的 |
+| 预览一种文件，对比它的两版 | [文件预览](docs/preview.md) | [`notebook`](extra/notebook)：Jupyter 的 `.ipynb`；[`sqlite`](extra/sqlite)：SQLite 数据库，用 Python 写的 |
 | 把一种文件当目录打开 | [文件系统](docs/files.md) | [`archive`](extra/archive)：zip、tar、tar.gz、tgz |
 | 自动列出一批主机 | [主机来源](docs/hosts.md) | [`tailscale-hosts`](extra/tailscale-hosts)：Tailscale 网络里的主机 |
 | 不经 SSH 连接一台主机 | [接入方式](docs/reach.md) | [`docker-reach`](extra/docker-reach)：Docker、Podman 容器；[`wsl-reach`](extra/wsl-reach)：WSL 发行版 |
@@ -36,7 +36,7 @@
 
 握手、心跳、出错、时限、问 kuaid、用 Rust 写，见[消息的收发](docs/protocol.md)。
 
-`builtin/` 是编进 kuaid 的几个：`claude`、`codex`、`opencode`（三家 AI 程序），`office`（预览 Word、Excel、PowerPoint），`notify`（通知渠道 Webhook、Telegram），`triggers`（触发器「文件有改动」「远程仓库有新提交」）。
+`builtin/` 是编进 kuaid 的几个：`claude`、`codex`、`opencode`（三家 AI 程序），`office`（预览 Word、Excel、PowerPoint、CSV），`notify`（通知渠道 Webhook、Telegram），`triggers`（触发器「文件有改动」「远程仓库有新提交」）。
 
 ## 装、启用、选
 

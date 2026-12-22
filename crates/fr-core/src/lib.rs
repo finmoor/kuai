@@ -52,6 +52,7 @@ pub mod plugins;
 pub mod preset;
 pub mod preset_edit;
 pub mod preview;
+pub mod preview_diff;
 pub mod profile;
 pub mod program;
 pub mod programs;

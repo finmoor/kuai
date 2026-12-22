@@ -28,6 +28,79 @@ fn place_exact(path: &str) -> Result<Value> {
     Ok(json!({ "repo": repo, "path": path }))
 }
 
+/// 两版比出来的改动：表格只列改了的行，文字是一份补丁。
+fn changes(ctx: &Ctx, done: &fr_core::preview_diff::Compared) -> Result<()> {
+    use fr_core::preview_diff::{Cell, Change, State};
+    if ctx.json {
+        return out::json(done);
+    }
+    out::raw_only(ctx)?;
+    for (version, name) in [(&done.old, tr("旧版")), (&done.new, tr("新版"))] {
+        let said = match version.state {
+            State::Failed => version.why.clone(),
+            State::Missing => tr("没有此文件").to_string(),
+            State::Shown if version.cut && version.note.is_empty() => {
+                tr("内容过长，已截断").to_string()
+            }
+            State::Shown => version.note.clone(),
+        };
+        if !said.is_empty() {
+            errln!("{name}{}{said}", tr("："));
+        }
+    }
+    if done.same {
+        errln!("{}", tr("内容无变化"));
+        return Ok(());
+    }
+    if let Some(only) = &done.only {
+        outln!("{}", only.plain().trim_end());
+        return Ok(());
+    }
+    if !done.patch.is_empty() {
+        outln!("{}", done.patch.trim_end());
+        return Ok(());
+    }
+    // 格子里的换行会把一行拆开
+    let one = |text: &str| fr_core::preview::one_line(text);
+    for sheet in &done.sheets {
+        let title = match sheet.was.as_str() {
+            "" => sheet.name.clone(),
+            was => format!("{was} → {}", sheet.name),
+        };
+        let mark = match sheet.state {
+            Change::Added => "+",
+            Change::Removed => "-",
+            _ => "#",
+        };
+        outln!(
+            "{}",
+            format!("{mark} {title}  {}", sheet.summary()).trim_end()
+        );
+        if matches!(sheet.state, Change::Added | Change::Removed) {
+            continue;
+        }
+        for (at, row) in sheet.rows.iter().enumerate() {
+            // 列名那一行总写着：看得出各格是哪一列
+            let mark = match row.state {
+                Change::Same if at > 0 || !sheet.head => continue,
+                Change::Same => " ",
+                Change::Changed => "~",
+                Change::Added => "+",
+                Change::Removed => "-",
+            };
+            let number = row.at.new.or(row.at.old).unwrap_or(0);
+            let cells: Vec<String> = (row.cells.iter())
+                .map(|cell| match cell {
+                    Cell::Same(text) => one(text),
+                    Cell::Changed(old, new) => format!("[{} → {}]", one(old), one(new)),
+                })
+                .collect();
+            outln!("{mark} {number}\t{}", cells.join("\t"));
+        }
+    }
+    Ok(())
+}
+
 /// 标准输入写进 `path`：一块以内的一次写；更大的分块写进同一目录里的临时文件，写完再换上去，内存里
 /// 最多一块。中途出错删掉临时文件，原来的文件不动。
 fn write_stream(client: &mut Client, path: &str, create: bool) -> Result<()> {
@@ -158,7 +231,38 @@ pub fn fs(ctx: &Ctx, cmd: FsCmd) -> Result<()> {
             stdout.flush()?;
             Ok(())
         }
-        FsCmd::Preview { path, agent } => {
+        FsCmd::Preview {
+            path,
+            diff: true,
+            staged,
+            commit,
+            from,
+            ..
+        } => {
+            use fr_core::repo::End;
+            let to = match commit {
+                Some(commit) => End::Commit(commit),
+                None if staged => End::Index,
+                None => End::Worktree,
+            };
+            // 仓库由文件所在的目录找
+            let (root, path) = split(&path);
+            let (repo, path) = match path.rsplit_once('/') {
+                Some((dir, name)) => (format!("{root}{dir}"), name.to_string()),
+                None => (root, path),
+            };
+            let ask = fr_core::preview_diff::Ask {
+                repo,
+                path,
+                old_path: String::new(),
+                from: from.map(End::Commit),
+                to,
+                merge_base: false,
+            };
+            let done = client.call_as(fr_core::preview_diff::METHOD, serde_json::to_value(ask)?)?;
+            changes(ctx, &done)
+        }
+        FsCmd::Preview { path, agent, .. } => {
             let purpose = match agent {
                 true => fr_core::preview::Purpose::Agent,
                 false => fr_core::preview::Purpose::View,
