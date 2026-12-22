@@ -123,6 +123,8 @@ pub enum Go {
     Tasks,
     /// 右边显示着定时任务时，在左边一栏选了会话、新建了会话：右边换回会话
     Sessions,
+    /// 到「管理此主机 → AI 程序」改程序 `program` 的「画面和操作」由谁提供
+    Provider { program: String },
 }
 
 /// 右边的画面。

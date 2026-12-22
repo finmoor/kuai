@@ -145,6 +145,31 @@ pub fn programs_view(status: &str, windows: bool) -> Result<String, JsError> {
     Ok(json(&ai::programs_view(&status, windows)))
 }
 
+/// 详情面板的「提供方」：会话的 `talk.by`（JSON）算成 `[[组, 提供方, 版本], …]`，内置的版本是空的。
+#[wasm_bindgen]
+pub fn provider_rows(by: &str) -> Result<String, JsError> {
+    let by: Vec<fr_core::agent::By> = serde_json::from_str(by).map_err(bad)?;
+    let rows: Vec<[String; 3]> = (by.iter())
+        .map(|one| {
+            let (group, who) = one.shown();
+            let version = match one.builtin {
+                true => String::new(),
+                false => one.version.clone(),
+            };
+            [group, who, version]
+        })
+        .collect();
+    Ok(json(&rows))
+}
+
+/// 「复制到其他主机」里的一台：`list` 是那台的 `plugin.list`（JSON），算成
+/// [`fr_core::plugins::CopyTarget`]。
+#[wasm_bindgen]
+pub fn plugin_copy_target(list: &str, name: &str) -> Result<String, JsError> {
+    let list: fr_core::plugins::Plugins = serde_json::from_str(list).map_err(bad)?;
+    serde_json::to_string(&list.copy_target(name)).map_err(bad)
+}
+
 /// 插件页、AI 程序页的提供方：`plugin.list`（和各个改动）回的（JSON）算成 [`fr_core::plugins::View`]。
 #[wasm_bindgen]
 pub fn plugins_view(list: &str) -> Result<String, JsError> {

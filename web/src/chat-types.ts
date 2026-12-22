@@ -147,6 +147,12 @@ export interface CommandView {
 export interface ChatInfo {
   status: "starting" | "idle" | "running" | "waiting" | "stopped" | "failed";
   agent: string;
+  /** 程序表里的编号 */
+  program: string;
+  /** 程序的界面认不出了，要到终端操作 */
+  unseen: boolean;
+  /** 「画面和操作」组还有别的插件能做：给「更换提供方」 */
+  swap: boolean;
   model: string;
   effort: string;
   tier: string;

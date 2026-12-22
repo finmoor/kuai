@@ -414,6 +414,8 @@
     <string name="notify_remove_body">“%1$s” and its settings will be deleted. This cannot be undone.</string>
     <string name="provider">Provider</string>
     <string name="provider_of">Provider for %1$s</string>
+    <string name="swap_provider">Change provider</string>
+    <string name="screen_unseen">Kuai cannot read this program’s screen. Switch to the terminal to use it.</string>
     <string name="sign_in_state">Sign-in</string>
     <string name="signed_in">Signed in</string>
     <string name="not_signed_in">Not signed in</string>
@@ -423,6 +425,13 @@
     <string name="enable">Enable</string>
     <string name="disable">Disable</string>
     <string name="uninstall">Uninstall</string>
+    <string name="check_updates">Check for updates</string>
+    <string name="copy_to">Copy to…</string>
+    <string name="copy_plugin_title">Copy plugin “%1$s” to other hosts</string>
+    <string name="copy_plugin_note">The copy is “Not confirmed” and does not run until you enable it on that host.</string>
+    <string name="copying">Copying…</string>
+    <string name="copied_plugin">Copied, not enabled yet</string>
+    <string name="go_enable">Go to enable</string>
     <string name="plugin_install">Install plugin…</string>
     <string name="plugin_install_title">Install plugin</string>
     <string name="plugin_source_hint">A directory on this host, or a git URL</string>

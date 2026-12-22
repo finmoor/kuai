@@ -31,8 +31,8 @@ pub trait ChatListener: Send + Sync {
     fn rows_changed(&self, from: u32, rows: Vec<ChatRow>);
     fn info_changed(&self, info: ChatInfo);
     fn phase_changed(&self, phase: TermPhase);
-    /// 发送、回答没成功：一句话
-    fn failed(&self, message: String);
+    /// 发送、回答没成功：一句话。`swap`：换个提供方可能就行，给「更换提供方」
+    fn failed(&self, message: String, swap: bool);
 }
 
 /// 一个打开着的对话会话（界面拿着 [`ChatHandle`]，关掉时 `close()` 放下；核心记着弱引用：重连时找得到它）。
@@ -414,12 +414,21 @@ impl Shared {
     where
         F: std::future::Future<Output = anyhow::Result<()>> + std::marker::Send + 'static,
     {
+        self.call_as(call, |err| err)
+    }
+
+    /// 同 [`Self::call`]，`say` 把错误写成给人看的那句。
+    fn call_as<F>(self: &Arc<Self>, call: F, say: fn(String) -> String)
+    where
+        F: std::future::Future<Output = anyhow::Result<()>> + std::marker::Send + 'static,
+    {
         let weak = Arc::downgrade(self);
         runtime().spawn(async move {
             if let Err(err) = call.await {
                 log::warn!("对话：{err:#}");
                 if let Some(shared) = weak.upgrade() {
-                    shared.listener.failed(format!("{err:#}"));
+                    let swap = agent::swappable(&err);
+                    shared.listener.failed(say(format!("{err:#}")), swap);
                 }
             }
         });
@@ -571,11 +580,7 @@ impl ChatHandle {
             set.tier,
             set.mode
         );
-        let call = conn.agent_set(&set);
-        self.shared.call(async move {
-            call.await
-                .map_err(|err| anyhow::anyhow!(tf!("更换失败：{err}", err = format!("{err:#}"))))
-        });
+        (self.shared).call_as(conn.agent_set(&set), |err| tf!("更换失败：{err}", err));
     }
 
     /// 读更早的一段对话，接在前面（[`ChatInfo::older`] 时才有）。没读到告诉界面。
@@ -627,7 +632,7 @@ impl ChatHandle {
             };
             if let Some(message) = failed {
                 log::warn!("对话：{message}");
-                shared.listener.failed(message);
+                shared.listener.failed(message, false);
             }
             shared.schedule();
         });

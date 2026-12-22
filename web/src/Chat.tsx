@@ -13,6 +13,7 @@ import { Diff, Markdown, Row, type RowActions } from "./ChatRows";
 import { AttachStrip, dropDraft, prepare, toDrafts, Zoom, type Draft } from "./attach";
 import { Chat } from "./core/fr_web";
 import { Icon } from "./icons";
+import { ApiError } from "./conn";
 import { t, tf } from "./i18n";
 import { askLinks, linkEvent } from "./chatLinks";
 import { chatFill, removeNotes } from "./gitNotes";
@@ -21,6 +22,8 @@ import { chatAttach } from "./sessionMenu";
 import { TokenMenuView, useTokenMenu } from "./tokenMenu";
 import { canHandOff, handoffMenu } from "./Head";
 import { resetLabel } from "./Shell";
+import { swapProvider } from "./plugins";
+import { showTerminal } from "./termPrefs";
 import { call, connection, core, generation, go, handshake } from "./state";
 import { attempt, confirm, fail, menu, Popup, reason } from "./ui";
 
@@ -224,6 +227,7 @@ export function ChatPane(props: { source: ChatSource }) {
   if (source.kind === "transcript" && (!loaded || lost != null || rows.length === 0)) return null;
   return (
     <>
+      {live && !lost && info.unseen && <Unseen info={info} session={id!} />}
       <div
         class="chat"
         ref={scroller}
@@ -652,7 +656,7 @@ function Composer(props: {
     try {
       await call("chat.answer", { id: session, ask: ask.id, choice: choice?.id ?? "", message, answers });
     } catch (err) {
-      setNotice(tf("回答失败：{err}", { err: reason(err) }));
+      failed(tf("回答失败：{err}", { err: reason(err) }), err);
       if (used) setText((now) => (now.trim() ? now : used));
     } finally {
       setAnswering(false);
@@ -702,11 +706,29 @@ function Composer(props: {
         // 放回去：等着的时候又写的字接在后面
         setText((now) => (now.trim() ? `${said}\n${now}` : said));
         setImages((now) => [...sent, ...now]);
-        setNotice(tf("发送失败：{err}", { err: reason(err) }));
+        failed(tf("发送失败：{err}", { err: reason(err) }), err);
       })
       .finally(() => (sending.current = false));
   };
   const [notice, setNotice] = useState("");
+  /** 上面那句换个提供方可能就行：多一个「更换提供方」 */
+  const [swap, setSwap] = useState(false);
+  const failed = (said: string, err: unknown) => {
+    setNotice(said);
+    setSwap(swappable(err));
+  };
+  // 换模型、权限模式：换个提供方可能就行的写在输入框上面，别的照旧弹提示
+  const change = (what: object) =>
+    void call("chat.set", { id: session, ...what }).catch((err) => {
+      const said = tf("更换失败：{err}", { err: reason(err) });
+      if (swappable(err)) failed(said, err);
+      else fail(said);
+    });
+  const stop = () =>
+    void call("chat.cancel", { id: session }).catch((err) => {
+      if (swappable(err)) failed(tf("停止失败：{err}", { err: reason(err) }), err);
+      else fail(reason(err));
+    });
 
   const add = (list: Iterable<File>) => {
     const more = toDrafts(list);
@@ -728,6 +750,11 @@ function Composer(props: {
         <div class="cnote">
           <Icon name="alert" />
           <span>{notice}</span>
+          {swap && (
+            <button class="btn sm" onClick={() => swapProvider(info.program)}>
+              {t("更换提供方")}
+            </button>
+          )}
           <button class="ib" title={t("关闭")} onClick={() => setNotice("")}>
             <Icon name="x" />
           </button>
@@ -820,11 +847,11 @@ function Composer(props: {
             <AskButtons ask={ask} answering={answering} text={text} onAnswer={answer} onSubmit={submitAnswers} />
           ) : (
             <>
-          <ContextChip used={info.context_used} max={info.context_max} compact={compact} onCompact={() => void call("chat.send", { id: session, text: "/compact", images: [] }).catch((err) => setNotice(tf("发送失败：{err}", { err: reason(err) })))} />
-          <ModeChip modes={settings.modes} mode={settings.mode} onPick={(id) => set(session, { mode: id })} />
-          <ModelChip settings={settings} name={info.model} busy={live} onPick={(change) => set(session, change)} />
+          <ContextChip used={info.context_used} max={info.context_max} compact={compact} onCompact={() => void call("chat.send", { id: session, text: "/compact", images: [] }).catch((err) => failed(tf("发送失败：{err}", { err: reason(err) }), err))} />
+          <ModeChip modes={settings.modes} mode={settings.mode} onPick={(id) => change({ mode: id })} />
+          <ModelChip settings={settings} name={info.model} busy={live} onPick={change} />
           {stopping ? (
-            <button class="send stop" title={t("停止")} onClick={() => void attempt(() => call("chat.cancel", { id: session }))}>
+            <button class="send stop" title={t("停止")} onClick={stop}>
               <i />
             </button>
           ) : (
@@ -918,9 +945,28 @@ function AskButtons(props: {
   }
 }
 
-function set(session: string, change: object): void {
-  void call("chat.set", { id: session, ...change }).catch((err) =>
-    fail(tf("更换失败：{err}", { err: reason(err) })),
+/** 换个提供方可能就行的错误（同核心 `agent::swappable`）。 */
+function swappable(err: unknown): boolean {
+  return err instanceof ApiError && (err.details as { swap?: boolean } | undefined)?.swap === true;
+}
+
+/** 对话页顶上一条（同电脑版 `render_unseen`）：程序的界面认不出了，对话里操作不了。 */
+function Unseen(props: { info: ChatInfo; session: string }) {
+  return (
+    <div class="unseen">
+      <div>
+        <Icon name="alert" />
+        <span>{t("无法识别程序的界面，请切换到终端操作。")}</span>
+        {props.info.swap && (
+          <button class="btn sm ghost" onClick={() => swapProvider(props.info.program)}>
+            {t("更换提供方")}
+          </button>
+        )}
+        <button class="btn sm" onClick={() => showTerminal(props.session)}>
+          {t("切换到终端")}
+        </button>
+      </div>
+    </div>
   );
 }
 

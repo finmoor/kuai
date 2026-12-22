@@ -558,6 +558,11 @@ impl Native {
         self.talk(term)
     }
 
+    /// 终端 `term` 里的程序，「画面和操作」组还有没有别的插件能做。
+    fn can_swap(&self, term: &str) -> bool {
+        self.talk(term).is_ok_and(|talk| talk.can_swap())
+    }
+
     /// `chat.cancel`（编号是终端的）：打断正在干的这一轮。
     pub fn interrupt(&self, term: &str) -> Result<()> {
         self.talk(term)?.interrupt()
@@ -1084,6 +1089,17 @@ pub struct ReadAsk {
 /// 这个错是「现在做不了、还什么都没往终端里写」（屏幕上不是输入框）：过一会儿可以原样再试。
 pub fn not_ready(err: &anyhow::Error) -> bool {
     err.downcast_ref::<talk::NotReady>().is_some()
+}
+
+/// 回给各端的错误：怪做「画面和操作」组的插件、又有别的插件能做这一组时，带上「能换」（各端给「更换提供
+/// 方」，见 [`fr_core::agent::swappable`]）。
+pub fn with_swap(native: &Native, term: &str, err: anyhow::Error) -> anyhow::Error {
+    match talk::blamed(&err) && native.can_swap(term) {
+        true => ApiError::new(ErrorCode::Failed, format!("{err:#}"))
+            .with_details(serde_json::json!({ "swap": true }))
+            .into(),
+        false => err,
+    }
 }
 
 /// 程序级的请求带的上下文：在这台主机上、这个目录里、用默认的配置。

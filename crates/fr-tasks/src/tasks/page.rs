@@ -63,6 +63,8 @@ pub enum TaskPageEvent {
     OpenChat(TermId),
     /// 到主机页看这台（设开机时启动）
     ShowHost(String),
+    /// 对话页的「更换提供方」：到「AI 程序」页，程序 `program` 的「画面和操作」那一组
+    SwapProvider { program: String },
     /// 在标签页中打开（工作树里有改动的那一次）
     OpenRepo(RepoEntry),
     /// 运行的终端里按住 Ctrl 单击了仓库里的文件、目录：到那个仓库的文件页打开。`path` 相对仓库根，
@@ -121,6 +123,8 @@ pub struct TaskPage {
     screen: Option<RunScreen>,
     /// 那次运行接着聊的对话会话的对话页；主机没连着、会话列表里还没有它时没有
     chat: Option<RunChat>,
+    /// 在接着聊的对话页里点了「切换到终端」：右边改看它的终端
+    chat_raw: Option<TermId>,
     /// 刚点了「继续对话」：对话页建好以后光标进它的输入框
     chat_focus: bool,
     /// 这一页显示着
@@ -234,6 +238,7 @@ impl TaskPage {
             peek: None,
             screen: None,
             chat: None,
+            chat_raw: None,
             chat_focus: false,
             visible: false,
             focus: cx.focus_handle(),
@@ -349,6 +354,7 @@ impl TaskPage {
     ) {
         self.selected = Some((machine.to_string(), task.to_string()));
         self.open_run = Some((machine.to_string(), run.to_string()));
+        self.chat_raw = None;
         self.sync_run(window, cx);
         self.focus_run(window, cx);
         cx.notify();
@@ -438,6 +444,7 @@ impl TaskPage {
             return self.close_run(window, cx);
         };
         let live = run.term.clone().filter(|_| run.ended.is_none());
+        let live = live.or_else(|| self.raw_chat(&run, &machine, cx).map(|id| id.term));
         if !self.visible {
             self.peek = None;
             return;
@@ -518,6 +525,13 @@ impl TaskPage {
         });
     }
 
+    /// 接着聊的对话改看终端（[`Self::chat_raw`]）、它还在会话列表里：那个会话。
+    fn raw_chat(&self, run: &Run, machine: &str, cx: &App) -> Option<TermId> {
+        let id = self.chat_raw.clone().filter(|_| run.ended.is_some())?;
+        let own = own_chat(run, machine).as_ref() == Some(&id);
+        (own && self.board.read(cx).row(&id).is_some()).then_some(id)
+    }
+
     /// 打开着的那次运行有接着聊的对话会话（[`Run::own_chat`]）、它在会话列表里：让对话页接着它，返回
     /// true。没有、已经结束了（kuaid 过一会儿清掉记录）、主机没连着的返回 false，对话页收起。
     fn sync_chat(
@@ -547,24 +561,33 @@ impl TaskPage {
             return true;
         }
         let view = cx.new(|cx| ChatView::new(conn, id.clone(), entry.clone(), false, window, cx));
-        let events =
-            cx.subscribe_in(
-                &view,
-                window,
-                move |_, _, event: &ChatEvent, window, cx| match event {
-                    ChatEvent::OpenFile { path, at, dir } => cx.emit(TaskPageEvent::OpenFile {
-                        entry: entry.clone(),
-                        path: path.clone(),
-                        at: *at,
-                        dir: *dir,
-                    }),
-                    // 接手的新会话开在会话页里：这次运行的对话先转过去
-                    ChatEvent::HandOff { .. } => {
-                        let text = tr("此对话属于定时任务的运行。请先转为普通会话，再转交。");
-                        window.push_notification(fr_ui::failure::from_text(text), cx);
-                    }
-                },
-            );
+        let chat_id = id.clone();
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, event: &ChatEvent, window, cx| match event {
+                ChatEvent::ShowTerminal => {
+                    this.chat_raw = Some(chat_id.clone());
+                    this.sync_run(window, cx);
+                    this.focus_run(window, cx);
+                    cx.notify();
+                }
+                ChatEvent::SwapProvider { program } => cx.emit(TaskPageEvent::SwapProvider {
+                    program: program.clone(),
+                }),
+                ChatEvent::OpenFile { path, at, dir } => cx.emit(TaskPageEvent::OpenFile {
+                    entry: entry.clone(),
+                    path: path.clone(),
+                    at: *at,
+                    dir: *dir,
+                }),
+                // 接手的新会话开在会话页里：这次运行的对话先转过去
+                ChatEvent::HandOff { .. } => {
+                    let text = tr("此对话属于定时任务的运行。请先转为普通会话，再转交。");
+                    window.push_notification(fr_ui::failure::from_text(text), cx);
+                }
+            },
+        );
         if focus {
             view.focus_handle(cx).focus(window, cx);
         }
@@ -2363,7 +2386,8 @@ impl TaskPage {
         let chat = (self.chat.as_ref())
             .filter(|chat| ended && own_chat(run, machine).as_ref() == Some(&chat.id))
             .map(|chat| chat.view.clone());
-        let chatting = chat.is_some();
+        let raw = self.raw_chat(run, machine, cx).is_some();
+        let chatting = chat.is_some() || raw;
         let hollow = state == RunState::Ended;
         let chip = h_flex()
             .flex_none()
@@ -2470,7 +2494,7 @@ impl TaskPage {
         let typing = self.typing(window, cx);
         let centered = centered_text(muted);
         let body = match &self.peek {
-            _ if chatting => div().flex_1().min_h_0().children(chat).into_any_element(),
+            _ if chat.is_some() => div().flex_1().min_h_0().children(chat).into_any_element(),
             Some(peek) => div()
                 .relative()
                 .flex_1()

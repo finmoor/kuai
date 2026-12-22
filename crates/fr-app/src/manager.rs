@@ -54,6 +54,8 @@ pub enum ManagerEvent {
     Terminals(RepoEntry),
     /// 在这个仓库里新开一个终端，运行选的这个（None 是只开 shell），到会话页显示
     RunInTerminal(RepoEntry, Option<fr_ui::presets::Start>),
+    /// 到主机（设备键）的插件页（那里有窗口就用那个窗口）
+    Plugins(String),
     /// 在这台主机的临时目录里新开一个终端运行它（「AI 程序」的安装、更新、登录），到会话页显示
     RunCommand(fr_ui::presets::Start),
 }
@@ -743,7 +745,7 @@ impl ManagerView {
         key: &str,
         cx: &mut Context<Self>,
     ) -> Option<Entity<crate::plugins_page::PluginsPage>> {
-        use crate::plugins_page::PluginsPage;
+        use crate::plugins_page::{PluginsEvent, PluginsPage};
         let can = (self.app.read(cx).live_conn(key))
             .is_some_and(|conn| conn.can(fr_core::protocol::CAP_PLUGINS));
         let kept = (self.plugins.as_ref())
@@ -756,7 +758,10 @@ impl ManagerView {
         let app = self.app.clone();
         let page = cx.new(|cx| PluginsPage::new(app, key, cx));
         // 左栏的数跟着它变
-        let watch = cx.observe(&page, |_, _, cx| cx.notify());
+        cx.observe(&page, |_, _, cx| cx.notify()).detach();
+        let watch = cx.subscribe(&page, |_, _, event: &PluginsEvent, cx| match event {
+            PluginsEvent::Show(key) => cx.emit(ManagerEvent::Plugins(key.clone())),
+        });
         self.plugins = Some((page.clone(), watch));
         Some(page)
     }
@@ -799,6 +804,13 @@ impl ManagerView {
         });
         self.programs = Some((page.clone(), events));
         page
+    }
+
+    /// 「AI 程序」页上点开程序 `program`，标出它的 `group` 那一组（对话页的「更换提供方」）。
+    pub fn point_provider(&mut self, program: &str, group: &str, cx: &mut Context<Self>) {
+        let key = self.host_key(cx);
+        self.programs_page(&key, cx)
+            .update(cx, |page, cx| page.point(program, group, cx));
     }
 
     /// 「网页」那一页：换了主机重新建。
@@ -915,7 +927,10 @@ impl ManagerView {
         if section == Section::Programs
             && let Some((page, _)) = &self.programs
         {
-            page.update(cx, |page, cx| page.load(true, cx));
+            page.update(cx, |page, cx| {
+                page.unpoint();
+                page.load(true, cx)
+            });
         }
         // 「插件」和「AI 程序」的提供方：再读一遍（命令行可能装过、改过，文件可能变了）
         if matches!(section, Section::Programs | Section::Plugins)

@@ -6,7 +6,7 @@
 //! （默认 1500）再回一句；话里有 `ask` 的先弹确认框，有 `slow` 的干 8 秒，有 `touch <路径>` 的记一次改那个
 //! 文件。Ctrl+U 清一行，Esc 打断，
 //! Shift+Tab 换模式，干活时交的排着。`/export` 开一个菜单，`/model`、`/effort` 开选项面板（按 s 只管
-//! 这一个会话；答过话以后换模型先再问一句）。`--resume <会话号>` 接着这个目录里的那份记录写（没有的报错
+//! 这一个会话；答过话以后换模型先再问一句）。`/blur` 换成一屏谁也认不出的界面，按回车复原。`--resume <会话号>` 接着这个目录里的那份记录写（没有的报错
 //! 退出）。配置目录照命令行的 `--settings`、`CLAUDE_CONFIG_DIR`（都没有是
 //! 主目录下的 `.claude`；测试里总要指到别处）。
 
@@ -79,6 +79,8 @@ struct Fake {
     /// 弹着确认框：等回答的那一句
     asking: Option<String>,
     overlay: Option<Overlay>,
+    /// 画着认不出的界面（`/blur`）
+    blurred: bool,
     model: usize,
     effort: usize,
     /// 答过话：对话有了缓存，换模型要再问
@@ -186,6 +188,7 @@ impl Fake {
             working: None,
             asking: None,
             overlay: None,
+            blurred: false,
             model: model.unwrap_or(2),
             effort: effort.unwrap_or(2),
             replied: last.is_some(),
@@ -477,6 +480,10 @@ impl Fake {
                 ('\r', _) => {
                     let said = self.draft.join("\n");
                     self.draft.clear();
+                    self.blurred = said.trim() == "/blur";
+                    if self.blurred {
+                        continue;
+                    }
                     let open = match said.trim() {
                         "/export" => Some(Overlay::Export(0)),
                         "/model" => Some(Overlay::Model(self.model)),
@@ -523,7 +530,10 @@ impl Fake {
                 .iter()
                 .flat_map(|line| line.split('\n').map(str::to_string)),
         );
-        if let Some(overlay) = self.overlay {
+        if self.blurred {
+            lines.push("A brand new interface".into());
+            lines.push("[ ] nobody has seen this before".into());
+        } else if let Some(overlay) = self.overlay {
             let listed = |rows: &[(&str, &str)], at: usize, numbered: bool, tick: Option<usize>| {
                 let width = (rows.iter().map(|(name, _)| name.chars().count() + 2))
                     .max()

@@ -1426,6 +1426,57 @@ impl ChatView {
             .into_any_element()
     }
 
+    /// 对话页顶上一条：程序在运行、它的界面认不出了，对话里操作不了。认得出就没有。
+    fn render_unseen(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.archived || self.ended.is_some() || !self.state.info.unseen {
+            return None;
+        }
+        let swap = (self.state.info.swap).then(|| self.swap_button("chat-unseen-swap", cx));
+        let warning = cx.theme().warning;
+        let terminal = Button::new("chat-unseen-terminal")
+            .outline()
+            .xsmall()
+            .label(tr("切换到终端"))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(super::ChatEvent::ShowTerminal)));
+        Some(
+            div()
+                .w_full()
+                .flex_none()
+                .flex()
+                .justify_center()
+                .px(px(24.))
+                .pt(px(10.))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .max_w(px(COLUMN))
+                        .gap(px(10.))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(warning.opacity(0.45))
+                        .bg(warning.opacity(0.08))
+                        .text_size(fonts::chat_px(13.))
+                        .child(
+                            ui::icon(IconName::TriangleAlert)
+                                .flex_none()
+                                .text_color(warning),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .child(tr("无法识别程序的界面，请切换到终端操作。")),
+                        )
+                        .children(swap)
+                        .child(terminal),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_zoom(&self, image: ImageSource, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.weak_entity();
         super::attach::zoom("chat-zoom", image, move |_, cx| {
@@ -1464,6 +1515,7 @@ impl Render for ChatView {
         .pb(px(8.));
         let composer = (!self.archived).then(|| self.render_composer(window, cx));
         let zoom = self.zoom.clone().map(|image| self.render_zoom(image, cx));
+        let unseen = self.render_unseen(cx);
         v_flex()
             .id("chat-view")
             .size_full()
@@ -1494,6 +1546,7 @@ impl Render for ChatView {
                 }
             }))
             .on_key_down(cx.listener(Self::type_elsewhere))
+            .children(unseen)
             .child(
                 div()
                     .flex_1()

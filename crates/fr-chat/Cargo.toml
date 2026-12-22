@@ -16,6 +16,7 @@ serde_json.workspace = true
 gpui-kit.workspace = true
 chrono.workspace = true
 log.workspace = true
+anyhow.workspace = true
 # 附图认格式、位图转成 PNG，取回来的图量宽高
 image.workspace = true
 

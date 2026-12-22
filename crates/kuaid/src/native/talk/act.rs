@@ -189,18 +189,56 @@ fn fits(option: &PanelOption, value: &str) -> bool {
 
 /// 现在做不了、还什么都没往终端里写：屏幕上不是输入框（界面没认出来、在问别的）。过一会儿可以原样再试。
 #[derive(Debug)]
-pub struct NotReady(String);
+pub struct NotReady {
+    text: String,
+    /// 界面没认出来（不是程序在问别的、开着菜单）
+    unseen: bool,
+}
 
 impl std::fmt::Display for NotReady {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.text)
     }
 }
 
 impl std::error::Error for NotReady {}
 
 fn not_ready(text: &str) -> anyhow::Error {
-    NotReady(text.to_string()).into()
+    NotReady {
+        text: text.to_string(),
+        unseen: false,
+    }
+    .into()
+}
+
+fn not_seen() -> anyhow::Error {
+    NotReady {
+        text: tr("尚未识别程序的界面，请切换到终端").to_string(),
+        unseen: true,
+    }
+    .into()
+}
+
+/// 怪做「画面和操作」组的插件：没认出来、按了没反应。换一个插件可能就行。
+#[derive(Debug)]
+struct Unsure(String);
+
+impl std::fmt::Display for Unsure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unsure {}
+
+fn unsure(text: &str) -> anyhow::Error {
+    Unsure(text.to_string()).into()
+}
+
+/// 这个错怪做「画面和操作」组的插件。
+pub fn blamed(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<Unsure>().is_some()
+        || (err.downcast_ref::<NotReady>()).is_some_and(|err| err.unseen)
 }
 
 /// 屏幕上是输入框、没在问。
@@ -208,9 +246,7 @@ fn on_input(view: &View) -> Result<()> {
     match (view.screen, view.ask.state) {
         (ScreenKind::Input, Presence::None) if view.can_send => Ok(()),
         (ScreenKind::Ask, _) => Err(not_ready(tr("程序正在等待回答"))),
-        (ScreenKind::Unknown | ScreenKind::Starting, _) => {
-            Err(not_ready(tr("尚未识别程序的界面，请切换到终端")))
-        }
+        (ScreenKind::Unknown | ScreenKind::Starting, _) => Err(not_seen()),
         _ => Err(not_ready(tr("终端中有菜单或对话框，请切换到终端操作"))),
     }
 }
@@ -226,7 +262,7 @@ impl Talk {
             (manifest.feature(Group::Screen, id, version.as_ref(), Os::here())).cloned()
         })
         .filter(|feature| feature.by == By::Default)
-        .ok_or_else(|| anyhow!(tr("该程序暂不支持在对话中操作，请切换到终端")))
+        .ok_or_else(|| unsure(tr("该程序暂不支持在对话中操作，请切换到终端")))
     }
 
     /// 这个动作清单里写的是插件自己做（它自己往终端里写，或交给程序的服务）。
@@ -247,7 +283,7 @@ impl Talk {
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
         params["at"] = serde_json::json!(self.at(&self.core(), Group::Screen));
         let _: serde_json::Value =
-            (plugin.call(method, &params)).map_err(|err| anyhow!(err.message))?;
+            (plugin.call(method, &params)).map_err(|err| unsure(&err.message))?;
         self.core().view_at = None;
         self.nudge();
         Ok(())
@@ -256,7 +292,7 @@ impl Talk {
     fn hands(&self) -> Result<(Arc<Session>, Arc<Running>)> {
         let session = (self.session.upgrade()).ok_or_else(|| anyhow!(tr("终端已结束")))?;
         let plugin = (self.plugin(Group::Screen))
-            .ok_or_else(|| anyhow!(tr("该程序暂不支持在对话中操作，请切换到终端")))?;
+            .ok_or_else(|| unsure(tr("该程序暂不支持在对话中操作，请切换到终端")))?;
         Ok((session, plugin))
     }
 
@@ -296,8 +332,7 @@ impl Talk {
         let feature = self.default_act("act.send")?;
         let (session, plugin) = self.hands()?;
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
-        let unseen = || not_ready(tr("尚未识别程序的界面，请切换到终端"));
-        let view = (self.judge(&session, &plugin, JUDGE, |_| true)).ok_or_else(unseen)?;
+        let view = (self.judge(&session, &plugin, JUDGE, |_| true)).ok_or_else(not_seen)?;
         on_input(&view)?;
         self.clear(&session, &plugin, view.draft, feature.clear)?;
 
@@ -320,7 +355,9 @@ impl Talk {
         for _ in 0..CLEAR_ROUNDS {
             match draft.state {
                 DraftState::Empty => break,
-                DraftState::Unknown => bail!(tr("无法识别终端输入框的内容，请切换到终端")),
+                DraftState::Unknown => {
+                    return Err(unsure(tr("无法识别终端输入框的内容，请切换到终端")));
+                }
                 _ => {}
             }
             let key = (key.clone())
@@ -338,12 +375,12 @@ impl Talk {
                 view.screen != ScreenKind::Input || view.draft != before
             });
             let next =
-                next.ok_or_else(|| anyhow!(tr("未能清除终端输入框中的内容，请切换到终端")))?;
+                next.ok_or_else(|| unsure(tr("未能清除终端输入框中的内容，请切换到终端")))?;
             on_input(&next)?;
             draft = next.draft;
         }
         if draft.state != DraftState::Empty {
-            bail!(tr("未能清除终端输入框中的内容，请切换到终端"));
+            return Err(unsure(tr("未能清除终端输入框中的内容，请切换到终端")));
         }
         Ok(())
     }
@@ -375,14 +412,14 @@ impl Talk {
             view.screen != ScreenKind::Input || fits(&view.draft)
         });
         if !typed.is_some_and(|view| on_input(&view).is_ok()) {
-            bail!(tr("未能确认内容已输入，请到终端查看"));
+            return Err(unsure(tr("未能确认内容已输入，请到终端查看")));
         }
         session.keys(&["enter".to_string()])?;
         let gone = self.judge(session, plugin, SHOWN, |view| {
             view.screen != ScreenKind::Input || view.draft.state == DraftState::Empty
         });
         if gone.is_none() {
-            bail!(tr("未能确认已发送，请到终端查看"));
+            return Err(unsure(tr("未能确认已发送，请到终端查看")));
         }
         Ok(())
     }
@@ -397,7 +434,7 @@ impl Talk {
         let (session, plugin) = self.hands()?;
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
         let view = (self.judge(&session, &plugin, JUDGE, |_| true))
-            .ok_or_else(|| anyhow!(tr("尚未识别程序的界面，请切换到终端")))?;
+            .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
         on_input(&view)?;
         if view.busy != Tri::Yes {
             bail!(tr("程序未在工作"));
@@ -434,7 +471,7 @@ impl Talk {
         let (session, plugin) = self.hands()?;
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
         let view = (self.judge(&session, &plugin, JUDGE, |_| true))
-            .ok_or_else(|| anyhow!(tr("尚未识别程序的界面，请切换到终端")))?;
+            .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
         let asked = &view.ask;
         let current = {
             let core = self.core();
@@ -560,7 +597,7 @@ impl Talk {
                         view.ask.mark != mark || on(view) == want
                     }))
                     .filter(|view| view.ask.mark == mark)
-                    .ok_or_else(|| anyhow!(tr("未能选中该选项，请切换到终端")))?;
+                    .ok_or_else(|| unsure(tr("未能选中该选项，请切换到终端")))?;
                 }
                 // 终端里先写过字的那一项也要对上
                 let written = text.as_ref().is_some_and(|one| !one.label.is_empty());
@@ -608,7 +645,7 @@ impl Talk {
                 view.ask.mark != mark || written(view).as_deref() == Some(want.as_str())
             }))
             .filter(|view| view.ask.mark == mark)
-            .ok_or_else(|| anyhow!(tr("未能确认内容已输入，请到终端查看")))
+            .ok_or_else(|| unsure(tr("未能确认内容已输入，请到终端查看")))
         };
         if written(&view).is_some_and(|text| !text.is_empty()) {
             session.keys(&["ctrl+u".to_string()])?;
@@ -634,7 +671,7 @@ impl Talk {
         (self.judge(session, plugin, SHOWN, |view| {
             view.ask.state != Presence::Present || view.ask.mark != mark
         }))
-        .ok_or_else(|| anyhow!(tr("未能确认已回答，请到终端查看")))
+        .ok_or_else(|| unsure(tr("未能确认已回答，请到终端查看")))
     }
 
     /// 按屏幕上那个提问的一项，等它消失，给之后的那一屏。
@@ -707,7 +744,7 @@ impl Talk {
         choice: &str,
         nav: &Nav,
     ) -> Result<View> {
-        let unable = || anyhow!(tr("未能选中该选项，请切换到终端"));
+        let unable = || unsure(tr("未能选中该选项，请切换到终端"));
         let mark = view.ask.mark.clone();
         // 面板的列表长时边挪边滚，看得见的几项会变，还是同一个
         let panel = view.panel.as_ref().map(|panel| panel.id.clone());
@@ -765,7 +802,7 @@ impl Talk {
         let feature = self.default_act(&format!("option:{id}"))?;
         // 程序给了轮换的键的（没有面板）：按到状态行上是要的那个为止
         if let Some(key) = feature.cycle.clone() {
-            let unable = || anyhow!(tr("未能更换，请切换到终端"));
+            let unable = || unsure(tr("未能更换，请切换到终端"));
             self.cycle(id, value, &key, &unable, &|| anyhow!(tr("未找到该选项")))?;
             self.picked(id, value);
             return Ok(());
@@ -793,11 +830,11 @@ impl Talk {
         id: &str,
         value: &str,
     ) -> Result<()> {
-        let unable = || anyhow!(tr("未能更换，请切换到终端"));
+        let unable = || unsure(tr("未能更换，请切换到终端"));
         let open = feature.open.clone().ok_or_else(unable)?;
         let clear = (self.default_act("act.send").ok()).and_then(|feature| feature.clear);
         let view = (self.judge(session, plugin, JUDGE, |_| true))
-            .ok_or_else(|| anyhow!(tr("尚未识别程序的界面，请切换到终端")))?;
+            .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
         on_input(&view)?;
         if view.busy == Tri::Yes {
             bail!(tr("程序正在工作，请在本轮结束后更换"));
@@ -910,7 +947,7 @@ impl Talk {
         let Some(key) = feature.cycle.clone() else {
             return self.set_option("mode", mode);
         };
-        let unable = || anyhow!(tr("无法切换到该权限模式，请切换到终端"));
+        let unable = || unsure(tr("无法切换到该权限模式，请切换到终端"));
         self.cycle("mode", mode, &key, &unable, &unable)
     }
 
@@ -932,7 +969,7 @@ impl Talk {
         let (session, plugin) = self.hands()?;
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
         let mut view = (self.judge(&session, &plugin, JUDGE, |_| true))
-            .ok_or_else(|| anyhow!(tr("尚未识别程序的界面，请切换到终端")))?;
+            .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
         let mut seen: Vec<Option<String>> = Vec::new();
         loop {
             on_input(&view)?;

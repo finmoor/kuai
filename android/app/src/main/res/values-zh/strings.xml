@@ -413,6 +413,8 @@
     <string name="notify_remove_body">将删除「%1$s」及其设置，此操作无法撤销。</string>
     <string name="provider">提供方</string>
     <string name="provider_of">%1$s 的提供方</string>
+    <string name="swap_provider">更换提供方</string>
+    <string name="screen_unseen">无法识别程序的界面，请切换到终端操作。</string>
     <string name="sign_in_state">登录</string>
     <string name="signed_in">已登录</string>
     <string name="not_signed_in">未登录</string>
@@ -422,6 +424,13 @@
     <string name="enable">启用</string>
     <string name="disable">停用</string>
     <string name="uninstall">卸载</string>
+    <string name="check_updates">检查更新</string>
+    <string name="copy_to">复制到…</string>
+    <string name="copy_plugin_title">复制插件「%1$s」到其他主机</string>
+    <string name="copy_plugin_note">复制后为「未确认」，在该主机上启用前不会运行。</string>
+    <string name="copying">正在复制…</string>
+    <string name="copied_plugin">已复制，尚未启用</string>
+    <string name="go_enable">前往启用</string>
     <string name="plugin_install">安装插件…</string>
     <string name="plugin_install_title">安装插件</string>
     <string name="plugin_source_hint">此主机上的目录，或 git 地址</string>

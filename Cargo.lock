@@ -2535,6 +2535,7 @@ dependencies = [
 name = "fr-chat"
 version = "2.24.0"
 dependencies = [
+ "anyhow",
  "chrono",
  "fr-channel",
  "fr-core",

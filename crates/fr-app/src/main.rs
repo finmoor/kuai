@@ -7,6 +7,7 @@ mod manager;
 mod new_project;
 mod notify_page;
 mod phones;
+mod plugins_copy;
 mod plugins_page;
 mod programs_page;
 mod prompt;

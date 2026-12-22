@@ -45,6 +45,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -92,6 +93,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.ChatHandle
 import io.github.finmoor.kuai.core.ChatListener
@@ -129,7 +132,8 @@ private class ChatFeed : ChatListener {
     val rows = MutableStateFlow<List<ChatRow>>(emptyList())
     val info = MutableStateFlow<ChatInfo?>(null)
     val phase = MutableStateFlow<TermPhase>(TermPhase.Connecting)
-    val error = MutableStateFlow<String?>(null)
+    /** 没做成的一句话；第二个是换个提供方可能就行 */
+    val error = MutableStateFlow<Pair<String, Boolean>?>(null)
 
     override fun rowsChanged(from: UInt, rows: List<ChatRow>) {
         this.rows.update { it.take(from.toInt()) + rows }
@@ -143,8 +147,8 @@ private class ChatFeed : ChatListener {
         this.phase.value = phase
     }
 
-    override fun failed(message: String) {
-        error.value = message
+    override fun failed(message: String, swap: Boolean) {
+        error.value = message to swap
     }
 }
 
@@ -244,6 +248,32 @@ private fun entries(rows: List<ChatRow>): List<Entry> {
     return out
 }
 
+/** 对话顶上一条：程序的界面认不出了，要到终端操作（同电脑版）。 */
+@Composable
+private fun UnseenBar(onSwap: (() -> Unit)?, onTerminal: (() -> Unit)?) {
+    val p = kuai
+    Column(Modifier.fillMaxWidth().background(p.surf).padding(start = 16.dp, end = 8.dp, top = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Ico(R.drawable.ic_triangle_alert, p.waitText, size = 16.dp)
+            Text(
+                stringResource(R.string.screen_unseen),
+                color = p.fg,
+                fontSize = 13.5.sp,
+                lineHeight = 19.sp,
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            if (onSwap != null) {
+                TextButton(onClick = onSwap) { Text(stringResource(R.string.swap_provider), color = p.fg) }
+            }
+            if (onTerminal != null) {
+                TextButton(onClick = onTerminal) { Text(stringResource(R.string.switch_to_terminal), color = p.accText) }
+            }
+        }
+    }
+}
+
 /** 选好的一张图：发出去的字节、预览。 */
 private class Picked(val input: ImageInput, val thumb: ImageBitmap)
 
@@ -253,9 +283,9 @@ private enum class ChatSheet { MODEL, MODE }
 /** 一个对话：对话、要回答的事、输入框。离开时算看过。`tool`：程序的图标（列表还没到时不知道）。
  * `run`：看的是定时任务这次运行的对话（程序自己存的）；`asleep`：`id` 是休眠的、归档的终端，看的是里面
  * 那个 AI 程序存的对话，盖在终端存下的画面上（读到了才画，读不出就不画，底下的画面照旧）。这两种只看，
- * 没有输入框。 */
+ * 没有输入框。`onTerminal`：换成看终端（会话页里才有）。 */
 @Composable
-fun ChatBody(core: Core, host: String, id: String, tool: Tool?, run: String? = null, asleep: Boolean = false) {
+fun ChatBody(core: Core, host: String, id: String, tool: Tool?, run: String? = null, asleep: Boolean = false, onTerminal: (() -> Unit)? = null) {
     val p = kuai
     val feed = remember(host, id) { ChatFeed() }
     val handle = remember(host, id) {
@@ -322,14 +352,25 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?, run: String? = n
         snapshotFlow { list.layoutInfo.viewportSize.height }.collect { toBottom() }
     }
     LaunchedEffect(error) {
-        if (error != null) {
-            delay(5000)
+        error?.let { (_, swap) ->
+            // 带按钮的多留一会儿
+            delay(if (swap) 15_000 else 5000)
             feed.error.value = null
         }
     }
     val live = phase is TermPhase.Live
     val ask = info?.asks?.firstOrNull()
     var sheet by remember(host, id) { mutableStateOf<ChatSheet?>(null) }
+    // 「更换提供方」：叠着打开「AI 程序」页（对话照常连着）
+    var swapping by remember(host, id) { mutableStateOf(false) }
+    if (swapping) {
+        Dialog(
+            onDismissRequest = { swapping = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        ) {
+            ProgramsScreen(core, host, point = info?.program) { swapping = false }
+        }
+    }
 
     // 盖在终端画面上的：读到了才画
     if (asleep && (rows.isEmpty() || phase is TermPhase.Lost)) return
@@ -348,6 +389,9 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?, run: String? = n
                 (phase as TermPhase.Lost).reason.takeIf { run != null && it.isNotEmpty() } ?: stringResource(R.string.chat_lost),
             )
             is TermPhase.Live -> {}
+        }
+        if (live && !still && info?.unseen == true) {
+            UnseenBar(onSwap = if (info?.swap == true) ({ swapping = true }) else null, onTerminal = onTerminal)
         }
         // 横屏时内容限宽居中，滑动仍是整个宽度
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
@@ -389,7 +433,14 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?, run: String? = n
                 )
             }
         }
-        error?.let { Strip(R.drawable.ic_triangle_alert, it) }
+        error?.let { (text, swap) ->
+            Strip(
+                R.drawable.ic_triangle_alert,
+                text,
+                action = if (swap) stringResource(R.string.swap_provider) else null,
+                onAction = { swapping = true },
+            )
+        }
         if (still) return@Column
         // 横屏时和对话一样限宽居中
         Column(Modifier.wide()) {

@@ -87,6 +87,22 @@ export function toggleTalk(row: { id: string; chat_first: boolean }): void {
   talkPicked.value = { ...talkPicked.value, [row.id]: !showsTalk(row) };
 }
 
+/** 在对话页里点过「切换到终端」。 */
+export function rawPicked(id: string): boolean {
+  return talkPicked.value[id] === false;
+}
+
+/** 忘掉这一个的切换，回到默认的展示。 */
+export function dropPick(id: string): void {
+  const { [id]: _, ...rest } = talkPicked.value;
+  talkPicked.value = rest;
+}
+
+/** 对话页的「切换到终端」。 */
+export function showTerminal(id: string): void {
+  talkPicked.value = { ...talkPicked.value, [id]: false };
+}
+
 export function setTermPrefs(change: Partial<TermPrefs>): void {
   const next = { ...termPrefs.value, ...change };
   termPrefs.value = next;

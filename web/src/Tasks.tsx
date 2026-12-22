@@ -12,6 +12,7 @@ import { askEnd, rename } from "./sessionMenu";
 import { call, connection, core, generation, go, hostName, sessionInfo, tasks, tick, type RunView, type TaskView } from "./state";
 import { TaskEdit } from "./TaskEdit";
 import { StillTerm, TermView } from "./Term";
+import { dropPick, rawPicked } from "./termPrefs";
 import { attempt, confirm, fail, menu, reason, Switch } from "./ui";
 
 export function TasksPage(props: { task?: string; run?: string; edit?: boolean; from?: string; repo?: string; copy?: string; host: string }) {
@@ -507,6 +508,8 @@ function RunPage(props: { task: TaskView; run: RunView }) {
   useEffect(() => {
     if (nothing) go(back, true);
   }, [nothing]);
+  // 这一页没有切回对话的按钮：重新打开这次运行就回到对话
+  useEffect(() => () => void (chat && dropPick(chat)), [chat]);
   const detach = async () => {
     const label = core()?.task_detach_label(run.id) ?? "";
     const body = chat
@@ -595,7 +598,11 @@ function RunPage(props: { task: TaskView; run: RunView }) {
       ? tf("可继续输入。转为普通会话后，终端将移至会话页的「{repo}」，不再自动结束。", { repo })
       : tf("可继续输入。转为普通会话后，终端将移至会话页的「{repo}」，不再计入「保留会话」。", { repo });
   })();
-  const body = chat ? (
+  // 对话页里点了「切换到终端」：看它的终端
+  const raw = chat != null && rawPicked(chat);
+  const body = chat && raw ? (
+    <TermView key={chat} id={chat} watch bare head={() => null} />
+  ) : chat ? (
     <ChatPane key={chat} source={{ kind: "live", id: chat, cwd: sessionInfo(chat)?.cwd ?? "", root: core()?.session_root(chat) }} />
   ) : run.term && live ? (
     <TermView key={run.term} id={run.term} watch bare head={() => null} />

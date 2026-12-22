@@ -38,6 +38,8 @@ pub struct ProgramsPage {
     plugins: Option<Entity<PluginsPage>>,
     /// 点开了的程序（看四个组各由谁提供）
     open: HashSet<String>,
+    /// 标出来的那一组（程序、组）：从对话页「更换提供方」来的
+    pointed: Option<(String, String)>,
     _watch: Option<Subscription>,
 }
 
@@ -59,6 +61,7 @@ impl ProgramsPage {
             again: false,
             plugins,
             open: HashSet::new(),
+            pointed: None,
             _watch: watch,
         };
         page.load(false, cx);
@@ -67,6 +70,18 @@ impl ProgramsPage {
 
     pub fn key(&self) -> &str {
         &self.key
+    }
+
+    /// 点开程序 `program`，标出它的 `group` 那一组；点了哪一行、换了一栏再回来就不标了。
+    pub fn point(&mut self, program: &str, group: &str, cx: &mut Context<Self>) {
+        self.open.insert(program.to_string());
+        self.pointed = Some((program.to_string(), group.to_string()));
+        cx.notify();
+    }
+
+    /// 不标了。
+    pub fn unpoint(&mut self) {
+        self.pointed = None;
     }
 
     /// 问主机；`refresh` 时不用它存着的（装完、登录完回来）。
@@ -170,6 +185,9 @@ impl ProgramsPage {
     fn render_group(&self, id: usize, program: &str, group: &GroupRow, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let (muted, border, warning) = (theme.muted_foreground, theme.border, theme.warning);
+        let accent = theme.primary;
+        let pointed =
+            (self.pointed.as_ref()).is_some_and(|(at, id)| at == program && *id == group.group);
         let who: AnyElement = match group.by.is_empty() {
             true => ui::clipped(("group-missing", id), group.missing.clone())
                 .text_color(warning)
@@ -177,7 +195,9 @@ impl ProgramsPage {
             false => h_flex()
                 .gap(px(6.))
                 .child(group.by.clone())
-                .child(div().text_color(muted).child(format!("· {}", group.why)))
+                .child(div().flex_1().min_w_0().child(
+                    ui::clipped(("group-why", id), format!("· {}", group.why)).text_color(muted),
+                ))
                 .into_any_element(),
         };
         let choice = (group.choice.as_ref())
@@ -185,10 +205,26 @@ impl ProgramsPage {
         h_flex()
             .gap(px(12.))
             .px(px(14.))
+            .relative()
             .min_h(px(34.))
             .border_t_1()
             .border_color(border)
-            .bg(theme.background.opacity(0.5))
+            .bg(match pointed {
+                true => accent.opacity(0.1),
+                false => theme.background.opacity(0.5),
+            })
+            .when(pointed, |row| {
+                row.child(
+                    div()
+                        .id("group-pointed")
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(3.))
+                        .bg(accent),
+                )
+            })
             .text_size(ui::text_px(12.5))
             .child(
                 div()
@@ -344,6 +380,7 @@ impl ProgramsPage {
                 .cursor_pointer()
                 .hover(|row| row.bg(hover))
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pointed = None;
                     if !this.open.remove(&id) {
                         this.open.insert(id.clone());
                     }

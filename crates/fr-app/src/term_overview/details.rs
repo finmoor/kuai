@@ -406,6 +406,54 @@ impl TermOverview {
                         .child(Self::card_end(cx).child(end)),
                 )
         });
+        // 显示着的会话各组由谁提供（连着对话的才有）
+        let by = (self.shown.as_ref())
+            .and_then(|slot| row_in(hub, slot))
+            .and_then(|row| row.talk.as_ref())
+            .map(|talk| talk.by.clone())
+            .filter(|by| !by.is_empty());
+        let providers = by.map(|by| {
+            section()
+                .border_t_1()
+                .border_color(border)
+                .child(
+                    h_flex()
+                        .h(px(30.))
+                        .px(px(10.))
+                        .text_size(ui::text_px(12.5))
+                        .text_color(muted)
+                        .child(tr("提供方")),
+                )
+                .children(by.iter().enumerate().map(|(at, one)| {
+                    let (group, who) = one.shown();
+                    h_flex()
+                        .id(("details-provider", at))
+                        .h(px(28.))
+                        .px(px(10.))
+                        .gap(px(10.))
+                        .child(div().flex_none().child(group))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .justify_end()
+                                .gap(px(6.))
+                                .text_size(ui::text_px(12.5))
+                                .text_color(muted)
+                                .child(ui::clipped(("details-by", at), who))
+                                .when(!one.builtin, |row| {
+                                    row.child(
+                                        div()
+                                            .flex_none()
+                                            .font_family(fr_ui::fonts::mono())
+                                            .text_size(ui::text_px(12.))
+                                            .text_color(tones.dim)
+                                            .child(one.version.clone()),
+                                    )
+                                }),
+                        )
+                }))
+        });
         // 此仓库的会话（临时会话各在各的目录里，没有「此仓库」）：连正在看的这个一起、照左栏的先后
         // 列，切换会话时各行不挪；正在看的用选中底色，点了不动。只有它自己时不列
         let rows: Vec<Row> = match temp {
@@ -470,6 +518,7 @@ impl TermOverview {
             .when(shadow_float, |card| card.shadow_lg().occlude())
             .child(section().child(host_row).child(code_row))
             .children(git_rows)
+            .children(providers)
             .children(sessions)
             .into_any_element()
     }

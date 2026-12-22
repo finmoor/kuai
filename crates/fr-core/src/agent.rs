@@ -63,6 +63,9 @@ pub struct Brief {
     /// 等着回答的第一件事
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<AskBrief>,
+    /// 这一次运行各组由哪个插件做（详情面板的「提供方」）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by: Vec<By>,
 }
 
 /// 会话列表里带的等着回答的事（[`Brief::ask`]）：列表、通知里写在问什么，通知上直接允许、拒绝。提问照原样
@@ -173,6 +176,21 @@ pub struct Info {
     /// 这一次运行各组由哪个插件做（会话、画面和操作）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by: Vec<By>,
+    /// 程序在运行，它的界面有一阵认不出了：对话里操作不了，要到终端操作
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unseen: bool,
+    /// 「画面和操作」组还有别的插件能做：认不出界面时给「更换提供方」
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub swap: bool,
+}
+
+/// 在对话里操作没做成、怪「画面和操作」组的提供方（认不出界面、按了没反应），又有别的插件能做时，错误的
+/// `details` 带着它：各端给「更换提供方」。
+pub fn swappable(err: &anyhow::Error) -> bool {
+    use crate::protocol::ApiError;
+    (err.chain()
+        .find_map(|cause| cause.downcast_ref::<ApiError>()))
+    .is_some_and(|api| api.details["swap"] == true)
 }
 
 /// 一个组这一次由谁做。
@@ -184,6 +202,20 @@ pub struct By {
     pub plugin: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub version: String,
+    /// 随 Kuai 提供
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub builtin: bool,
+}
+
+impl By {
+    /// 给人看的两样：组的名字，提供方（「内置」，或插件的名字）。
+    pub fn shown(&self) -> (String, String) {
+        let who = match self.builtin {
+            true => crate::i18n::tr("内置").to_string(),
+            false => self.plugin.clone(),
+        };
+        (crate::plugins::group_label(&self.group), who)
+    }
 }
 
 impl Info {
@@ -196,6 +228,7 @@ impl Info {
             session: self.session.clone(),
             work: self.work.clone(),
             ask: None,
+            by: self.by.clone(),
         }
     }
 }

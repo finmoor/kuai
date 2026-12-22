@@ -69,6 +69,10 @@ pub enum ChatEvent {
     },
     /// 额度用完时输入框上方的「转交」里选了预设（编号）：会话页开新会话接手
     HandOff { preset: String },
+    /// 「切换到终端」
+    ShowTerminal,
+    /// 「更换提供方」：到「AI 程序」页，程序 `program` 的「画面和操作」那一组
+    SwapProvider { program: String },
 }
 
 /// 一个会话还没发出去的：输入框（连同里面的字、光标）和附上的图片、文件。
@@ -270,6 +274,8 @@ pub struct ChatView {
     picks: HashMap<String, Vec<Vec<Option<String>>>>,
     /// 输入框上面的一句话：发不出去、回答失败
     notice: Option<SharedString>,
+    /// 上面那句是操作没做成、换个提供方可能就行：多一个「更换提供方」
+    notice_swap: bool,
     /// 模型弹层里的搜索框（模型多时才有）
     model_query: Entity<InputState>,
     /// 刚点了复制的那一轮（复制按钮的 key），和到时把它换回去的
@@ -445,6 +451,7 @@ impl ChatView {
             typed_answer: None,
             picks: HashMap::new(),
             notice: None,
+            notice_swap: false,
             model_query,
             copied: None,
             copy_task: None,
@@ -1081,7 +1088,7 @@ impl ChatView {
             this.update_in(cx, |this, window, cx| {
                 this.answering = None;
                 if let Err(err) = result {
-                    this.notice = Some(tf!("回答失败：{err}", err = format!("{err:#}")).into());
+                    this.failed(tf!("回答失败：{err}", err = format!("{err:#}")), &err);
                     if !typed.is_empty() && this.input.read(cx).value().trim().is_empty() {
                         this.input
                             .update(cx, |input, cx| input.set_value(typed, window, cx));
@@ -1095,6 +1102,12 @@ impl ChatView {
         cx.notify();
     }
 
+    /// 操作没做成：输入框上面写一句。
+    fn failed(&mut self, text: String, err: &anyhow::Error) {
+        self.notice = Some(text.into());
+        self.notice_swap = fr_core::agent::swappable(err);
+    }
+
     /// 停下这一轮。
     fn stop(&mut self, cx: &mut Context<Self>) {
         log::info!("对话页：停止");
@@ -1102,7 +1115,7 @@ impl ChatView {
         cx.spawn(async move |this, cx| {
             if let Err(err) = call.await {
                 this.update(cx, |this, cx| {
-                    this.notice = Some(tf!("停止失败：{err}", err = format!("{err:#}")).into());
+                    this.failed(tf!("停止失败：{err}", err = format!("{err:#}")), &err);
                     cx.notify();
                 })
                 .ok();
@@ -1127,7 +1140,7 @@ impl ChatView {
         cx.spawn(async move |this, cx| {
             if let Err(err) = call.await {
                 this.update(cx, |this, cx| {
-                    this.notice = Some(tf!("更换失败：{err}", err = format!("{err:#}")).into());
+                    this.failed(tf!("更换失败：{err}", err = format!("{err:#}")), &err);
                     cx.notify();
                 })
                 .ok();
@@ -1269,6 +1282,7 @@ impl ChatView {
             let prepared = cx
                 .background_spawn(async move { attach::prepare(items, local) })
                 .await;
+            let mut swap = false;
             let sent: Result<(), String> = async {
                 let prepared = prepared?;
                 let mut paths = prepared.paths;
@@ -1289,9 +1303,10 @@ impl ChatView {
                     images: prepared.images,
                     ..Default::default()
                 };
-                conn.agent_send(&send)
-                    .await
-                    .map_err(|err| format!("{err:#}"))
+                conn.agent_send(&send).await.map_err(|err| {
+                    swap = agent::swappable(&err);
+                    format!("{err:#}")
+                })
             }
             .await;
             // 输入框、附件、批注按会话存着：对话页换掉了也照样落回去
@@ -1343,6 +1358,7 @@ impl ChatView {
                     Err(err) => {
                         this.pending = None;
                         this.notice = Some(tf!("发送失败：{err}", err = err.as_str()).into());
+                        this.notice_swap = swap;
                     }
                 }
                 this.sync_list();

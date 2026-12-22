@@ -3,7 +3,7 @@
 import { signal } from "@preact/signals";
 import { plugins_view } from "./core/fr_web";
 import { Icon } from "./icons";
-import { call, can, link } from "./state";
+import { call, can, go, link } from "./state";
 import { fail, menu, reason } from "./ui";
 
 /** 启用前的确认框（同核心 `plugins::Confirm`）。 */
@@ -19,6 +19,12 @@ export interface PluginRow {
   name: string;
   version: string;
   source: string;
+  /** 「常驻」；不是的是空的 */
+  resident: string;
+  /** 「有新版本」；没有是空的 */
+  newer: string;
+  /** 能「复制到…」 */
+  copy: boolean;
   program: string;
   groups: string;
   state: string;
@@ -53,6 +59,15 @@ export interface View {
   rows: PluginRow[];
   waiting: number;
   providers: Provider[];
+}
+
+/** 「AI 程序」页上标出来的那一组：从对话页「更换提供方」来的，离开那一页就清掉 */
+export const pointed = signal<{ program: string; group: string } | null>(null);
+
+/** 「更换提供方」：到「AI 程序」页，点开程序 `program`、标出「画面和操作」那一组。 */
+export function swapProvider(program: string): void {
+  pointed.value = { program, group: "screen" };
+  go("/manage/programs");
 }
 
 /** 读到的；还没读过是 null。读到之前留着上次的。 */
