@@ -4,6 +4,7 @@ name = "my-plugin"
 version = "0.1.0"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上"
+needs_en = "Node.js 18 or later"
 
 # 会话、文件、仓库菜单里的一条命令（docs/command.md）
 [[command]]

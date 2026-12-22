@@ -6,6 +6,7 @@ about = "识别终端、对话和提交说明中的工单号、#12 和提交号"
 about_en = "Recognizes ticket keys, #12 and commit hashes in terminals, chats and commit messages"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上、Git"
+needs_en = "Node.js 18 or later, Git"
 
 [[link]]
 id = "ticket"

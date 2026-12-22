@@ -3,7 +3,7 @@
 
 const fs = require("node:fs/promises");
 
-const { codes, fail, serve } = require("./kuai.js");
+const { codes, fail, progress, serve } = require("./kuai.js");
 const { Tree } = require("./tree.js");
 const tar = require("./tar.js");
 const zip = require("./zip.js");
@@ -41,18 +41,23 @@ function entry(tree, node) {
   };
 }
 
+/** 照内容认，不看扩展名：叫 .tar 的多半也有压过的。 */
+async function formatOf(source) {
+  const head = Buffer.alloc(512);
+  const file = await fs.open(source);
+  try {
+    await file.read(head, 0, head.length, 0);
+  } finally {
+    await file.close();
+  }
+  // 先看是不是 tar 再看末尾：最后一个文件是 zip 的 tar，末尾也有 zip 的目录
+  return zip.is(head) || (!tar.is(head) && (await zip.ends(source))) ? zip : tar;
+}
+
 async function open({ key, source }, { signal }) {
   const tree = new Tree();
   try {
-    const head = Buffer.alloc(4);
-    const file = await fs.open(source);
-    try {
-      await file.read(head, 0, 4, 0);
-    } finally {
-      await file.close();
-    }
-    // 照内容认，不看扩展名：叫 .tar 的多半也有压过的
-    const format = zip.is(head) ? zip : tar;
+    const format = await formatOf(source);
     await format.index(source, tree, signal);
     opened.set(key, { source, tree, read: format.read });
   } catch (err) {
@@ -77,14 +82,16 @@ function stat({ key, path }) {
 }
 
 /** 解一个文件，边解边写进 `to`，最多写 `limit` 个字节。 */
-async function get({ key, path, to, limit }, { signal }) {
+async function get({ key, path, to, limit, by }, { signal }) {
   const { source, tree, read } = at(key);
   const node = tree.find(path);
   if (!node || node.children) throw missing();
   const out = await fs.open(to, "w");
   let left = limit;
+  // 压过的 tar 要从头解到那里，大的要几十秒
+  const passed = (done, total) => progress(by, { done, total });
   try {
-    for await (const chunk of read(source, node)) {
+    for await (const chunk of read(source, node, { signal, passed })) {
       signal.throwIfAborted();
       await out.appendFile(chunk.subarray(0, left));
       left -= Math.min(left, chunk.length);

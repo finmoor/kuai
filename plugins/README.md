@@ -102,6 +102,7 @@ about = "打招呼"                # 一句话说它做什么
 about_en = "Says hello"
 run = ["node", "main.js"]      # 怎么起：在插件的目录里；第一个词是目录里的文件就用它，不是的照 PATH 找。Python 写 "python3"。只写了 shell、带网址的链接的不用写
 needs = "Node.js 18 以上"       # 起不来时提示用
+needs_en = "Node.js 18 or later"   # 界面是英文时用；不写用 needs
 resident = false               # 一直跑着，见 docs/notice.md。多数不用写
 
 [[command]]                    # 做什么就写什么，一样都不写的装了没用

@@ -10,6 +10,7 @@ about = "收到 HTTP 请求时运行定时任务"
 about_en = "Runs tasks when an HTTP request arrives"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上"
+needs_en = "Node.js 18 or later"
 
 [[setting]]
 id = "token"

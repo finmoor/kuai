@@ -6,6 +6,7 @@ about = "预览 Jupyter 笔记本"
 about_en = "Previews Jupyter notebooks"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上"
+needs_en = "Node.js 18 or later"
 
 [[preview]]
 id = "jupyter"

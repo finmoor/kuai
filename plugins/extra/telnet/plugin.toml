@@ -6,6 +6,7 @@ about = "在 SSH 页连接 Telnet 设备和服务"
 about_en = "Connects to Telnet devices and services from the SSH page"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上"
+needs_en = "Node.js 18 or later"
 
 [[connect]]
 id = "telnet"

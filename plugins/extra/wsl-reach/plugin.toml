@@ -6,6 +6,7 @@ about = "将 WSL 发行版作为主机管理"
 about_en = "Manage WSL distributions as hosts"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上、WSL"
+needs_en = "Node.js 18 or later, WSL"
 
 [[reach]]
 id = "wsl"

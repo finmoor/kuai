@@ -6,6 +6,7 @@ about = "将对话导出为网页"
 about_en = "Exports chats as web pages"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上"
+needs_en = "Node.js 18 or later"
 
 [[export]]
 id = "html"

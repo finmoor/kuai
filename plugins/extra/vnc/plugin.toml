@@ -6,6 +6,7 @@ about = "在 SSH 页连接 VNC 远程桌面：画面、键盘、鼠标、剪贴�
 about_en = "Connects to VNC remote desktops from the SSH page: screen, keyboard, mouse, and clipboard"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上"
+needs_en = "Node.js 18 or later"
 
 [[connect]]
 id = "vnc"

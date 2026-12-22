@@ -5,6 +5,7 @@ version = "1.0.0"
 about = "在 Nushell 终端中运行命令、识别提示符"
 about_en = "Runs commands and recognizes the prompt in Nushell terminals"
 needs = "Nushell 0.96 以上"
+needs_en = "Nushell 0.96 or later"
 
 [[shell]]
 id = "nu"

@@ -10,6 +10,7 @@ about = "在对话中使用 CodeBuddy Code"
 about_en = "Use CodeBuddy Code in chats"
 run = ["node", "main.js"]
 needs = "Node.js 20 以上"
+needs_en = "Node.js 20 or later"
 
 [agent]
 for = "codebuddy"

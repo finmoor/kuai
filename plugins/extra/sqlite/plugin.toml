@@ -6,6 +6,7 @@ about = "预览 SQLite 数据库：结构和各表的前 200 行"
 about_en = "Previews SQLite databases: the structure and the first 200 rows of each table"
 run = ["python3", "main.py"]
 needs = "Python 3.9 以上"
+needs_en = "Python 3.9 or later"
 
 [[preview]]
 id = "sqlite"

@@ -6,6 +6,7 @@ about = "列出 Tailscale 网络中的主机"
 about_en = "Lists the hosts in your Tailscale network"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上、Tailscale"
+needs_en = "Node.js 18 or later, Tailscale"
 
 [[hosts]]
 id = "tailscale"

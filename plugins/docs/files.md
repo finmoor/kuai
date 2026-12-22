@@ -92,14 +92,15 @@ os = ["linux", "macos", "windows"]          # 哪几种系统的主机上有；�
   "key": "a1",
   "path": "/app/README.md",
   "to": "/home/me/.kuai/run/archives/4120-7.md",
-  "limit": 1204
+  "limit": 1204,
+  "by": {"lang": "zh-CN", "client": "desktop", "ask": "f0c1a9…"}
 }}
 {"jsonrpc": "2.0", "id": 5, "result": {}}
 ```
 
 - `to` 是 kuaid 建好的空文件，由它删。只往里写，不要删了重建。
 - `limit` 是最多写几个字节：压缩包里的照 `files.stat` 报的大小，别的主机上的照盘上还放得下多少。到了就停，不算出错。
-- 边取边写：kuaid 看它多大算进度，取到的先给用户看。
+- 边取边写：kuaid 看它多大算进度，取到的先给用户看。30 秒没变大就不等了；开始写以前要先做很久的（压过的包要从头解到那里），用 [`host.progress`](protocol.md#hostprogress) 报做到哪了。
 
 ### `files.put`
 
@@ -184,7 +185,7 @@ os = ["linux", "macos", "windows"]          # 哪几种系统的主机上有；�
 | `-32012` | 没有这一项 | 未找到 `路径` |
 | `-32009` | 文件坏了，或不是这种格式 | 文件已损坏或格式不符 |
 | `-32011` | 加了密 | 文件已加密，无法打开 |
-| 别的 | | 无法读取压缩包：`message` |
+| 别的 | | 无法读取 `路径`：`message` |
 
 前三种的 `message` 不显示，写进 kuaid 的日志。
 

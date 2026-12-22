@@ -40,9 +40,29 @@ async function directory(file) {
   }
   const locator = await bytes(file, from + end - 20, 20);
   if (locator.toString("latin1", 0, 4) !== "PK\u0006\u0007") throw broken();
-  const record = await bytes(file, Number(locator.readBigUInt64LE(8)), 56);
-  if (record.toString("latin1", 0, 4) !== "PK\u0006\u0006") throw broken();
-  return { size: Number(record.readBigUInt64LE(40)), at: Number(record.readBigUInt64LE(48)), shift: 0 };
+  const stated = Number(locator.readBigUInt64LE(8));
+  // 前面多出来一段的不在写着的位置，在这一块的紧前面
+  for (const where of [stated, from + end - 76]) {
+    const record = await bytes(file, where, 56).catch(() => null);
+    if (record?.toString("latin1", 0, 4) !== "PK\u0006\u0006") continue;
+    const shift = where - stated;
+    return { size: Number(record.readBigUInt64LE(40)), at: Number(record.readBigUInt64LE(48)) + shift, shift };
+  }
+  throw broken();
+}
+
+/** 末尾有没有那张目录：前面多出来一段的（自解压、`#!` 开头的）只看开头认不出。 */
+async function ends(source) {
+  const file = await fs.open(source);
+  try {
+    await directory(file);
+    return true;
+  } catch (err) {
+    if (err.code === codes.BROKEN) return false;
+    throw err;
+  } finally {
+    await file.close();
+  }
 }
 
 /** 附加的一段段：编号 → 内容。 */
@@ -133,4 +153,4 @@ async function* read(source, node) {
   }
 }
 
-module.exports = { index, is, read };
+module.exports = { ends, index, is, read };

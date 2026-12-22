@@ -85,6 +85,7 @@ function notify(method, params = {}) {
 
 /** 问 kuaid 一件事，最多等 `ms` 毫秒；0 是一直等。 */
 function ask(method, params = {}, ms = 10000) {
+  if (typeof method !== "string") throw new TypeError("ask(方法, 参数)：第一个是方法名；问用户的是 askUser(by, …)");
   return new Promise((resolve, reject) => {
     const id = ++asked;
     const late = () => {
