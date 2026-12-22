@@ -23,7 +23,7 @@ use crate::sync::{CondvarExt as _, LockExt as _};
 use fr_core::i18n::tr;
 use fr_core::protocol::ApiError;
 use fr_core::tf;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -1317,6 +1317,9 @@ pub struct Frozen {
     /// 最近一次有客户端接着的时刻（见 [`Glance::viewed`]）。接过来以后接着算，不然定时任务闲置结束时把
     /// 换程序前看过的记成没看过
     pub viewed: Option<Moment>,
+    /// 连着的对话那时的样子（[`fr_core::agent::Brief`]）：新程序要过几秒才认回来，这期间照它报（见
+    /// `Native::recall`）。读不出来就当没有，不连累别的
+    pub talk: Option<serde_json::Value>,
     /// 是一条 SSH 连接：连到哪一步了
     pub ssh: Option<crate::sshx::Kept>,
 }
@@ -1374,6 +1377,8 @@ struct Inner {
     on_end: Mutex<Option<EndHook>>,
     /// 各终端连着的对话（见 `crate::native`）
     talks: Mutex<Option<TalksFn>>,
+    /// 上一个程序交过来的终端那时连着的对话（[`Frozen::talk`]）
+    recalled: Mutex<Vec<(String, serde_json::Value)>>,
     /// 会话起的名字、开它的预设（见 `crate::names`）
     names: crate::names::Names,
     /// 起名字用到的会话以外的（预设、定时任务、主机时间）；没有是空的
@@ -1606,6 +1611,7 @@ impl Registry {
             watch: Mutex::default(),
             on_end: Mutex::default(),
             talks: Mutex::default(),
+            recalled: Mutex::default(),
             names: crate::names::Names::default(),
             context: Mutex::default(),
             sleep_dir: Mutex::default(),
@@ -1670,6 +1676,11 @@ impl Registry {
     /// 终端里的 AI 程序连着的对话（见 `crate::native`）：列表里带上它的一点。
     pub fn set_talks(&self, talks: TalksFn) {
         *self.0.talks.locked() = Some(talks);
+    }
+
+    /// 上一个程序交过来的终端那时连着的对话（[`Frozen::talk`]），取走。
+    pub fn take_recalled(&self) -> Vec<(String, serde_json::Value)> {
+        std::mem::take(&mut *self.0.recalled.locked())
     }
 
     /// `session.set`：改会话起的名字（空的是改回默认的）、开它的预设（None 是去掉）、不自动休眠，
@@ -2189,14 +2200,12 @@ impl Registry {
                 crate::daemon::log(&format!("无法存下休眠的终端 {}：{err:#}", session.id));
             }
         }
-        // 刚打开、还没问过的 AI 程序：启动时屏幕也在变，带过去当没干过活。新程序要过几秒才认回对话，这期间
-        // 会被当成做完了没看过
-        let blank: HashSet<String> = match self.0.talks.locked().as_ref() {
+        // 连着的对话：新程序要过几秒才认回来
+        let talks: HashMap<String, fr_core::agent::Brief> = match self.0.talks.locked().as_ref() {
             Some(talks) => (self.all().iter())
-                .filter(|session| talks(&session.id).is_some_and(|brief| brief.blank))
-                .map(|session| session.id.clone())
+                .filter_map(|session| Some((session.id.clone(), talks(&session.id)?)))
                 .collect(),
-            None => HashSet::new(),
+            None => HashMap::new(),
         };
         let now = Moment::now();
         let frozen = self
@@ -2205,6 +2214,7 @@ impl Registry {
             .filter(|session| session.asleep.is_none())
             .map(|session| {
                 let mut state = session.state.locked();
+                let talk = talks.get(&session.id).filter(|_| state.exit.is_none());
                 Frozen {
                     id: session.id.clone(),
                     key: session.key.clone(),
@@ -2219,11 +2229,13 @@ impl Registry {
                     dump: state.screen.dump(),
                     marks: state.marks.clone(),
                     changed: state.activity.last_change,
-                    work: (state.work(now)).filter(|_| !blank.contains(&session.id)),
+                    // 刚打开、还没问过的 AI 程序启动时屏幕也在变：带过去当没干过活
+                    work: (state.work(now)).filter(|_| !talk.is_some_and(|talk| talk.blank)),
                     viewed: match state.clients.is_empty() {
                         true => state.viewed,
                         false => Some(now),
                     },
+                    talk: talk.and_then(|talk| serde_json::to_value(talk).ok()),
                     ssh: session.ssh.as_ref().map(|link| link.kept()),
                 }
             })
@@ -2271,6 +2283,9 @@ impl Registry {
             launch: Launch::default(),
             asleep: None,
         });
+        if let Some(talk) = frozen.talk {
+            (self.0.recalled.locked()).push((frozen.id.clone(), talk));
+        }
         self.0.sessions.locked().insert(frozen.id, session.clone());
         if alive {
             session.backend.start(session.clone());
@@ -2987,7 +3002,10 @@ pub(crate) mod tests {
         }));
 
         let (_, mut frozen) = registry.freeze();
-        assert_eq!(frozen.pop().unwrap().work, None);
+        let talk = frozen[0].talk.clone();
+        let blank = frozen.pop().unwrap();
+        assert_eq!(blank.work, None);
+        assert_eq!(blank.talk.unwrap()["blank"], true, "连着的对话带过去");
         moment();
         moment();
         let (fresh, _) = fake_registry();
@@ -2999,6 +3017,10 @@ pub(crate) mod tests {
             one.work = one.work.map(|at| Moment::from_unix_ms(at.unix_ms()));
             fresh.adopt(one, Box::new(fake));
         }
+        let recalled = fresh.take_recalled();
+        assert_eq!(recalled.len(), 2);
+        assert_eq!(recalled[0], (ids[0].clone(), talk.unwrap()));
+        assert!(fresh.take_recalled().is_empty(), "取走了");
         assert_eq!(seen(&fresh), [true, false]);
         // Claude Code 做完一分钟后报一次闲着：不当成没干过活
         for id in &ids {

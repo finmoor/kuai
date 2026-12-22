@@ -12,7 +12,7 @@ import { t, tf } from "./i18n";
 import { human_size, paste_paths, term_input_area, term_links, term_locate, term_palette, term_reply } from "./core/fr_web";
 import { Icon } from "./icons";
 import { restart } from "./sessionMenu";
-import { call, connection, core, generation, handshake, reconnect, rowOf, sessionInfo, tick } from "./state";
+import { call, connection, core, generation, handshake, reconnect, rowOf, sessionInfo, tick, type Slept } from "./state";
 import { attempt, fail, menu, reason, say } from "./ui";
 import { SIZE, setTermPrefs, termPrefs, type TermPrefs } from "./termPrefs";
 import { isLight, theme } from "./theme";
@@ -275,7 +275,7 @@ function cellAt(terminal: Terminal, screen: Element | null, event: MouseEvent): 
 
 /**
  * 一个开着的终端。`head`：顶栏怎么画，给它终端自己的两个按钮（发送按键、全屏）。
- * `asleep`：休眠了（程序结束了、画面留着），点「继续」恢复。
+ * `asleep`：休眠了（程序结束了、画面留着），点「继续」恢复；恢复中的也算。
  * SSH 页的：`watch` 只看（已经结束的会话，看了 kuaid 也接着留），`onSsh` 收连接的样子，`onExit` 收退出码，
  * 结束的样子由外面画；`children` 盖在画面上（连接中、连不上、断开）。
  */
@@ -331,7 +331,7 @@ export function TermView(props: {
   ownRef.current = !props.onExit;
   // 休眠着、没在恢复：敲的字不送出（同电脑版 `dormant`）
   const dormant = useRef(false);
-  dormant.current = !!props.asleep && !(sessionInfo(id) as { slept?: { waking?: boolean } } | null)?.slept?.waking;
+  dormant.current = !!props.asleep && !sessionInfo(id)?.slept?.waking;
 
   /** 把文件传到主机，路径贴进终端（同电脑版 `send`）：底下写进度，Esc 取消。 */
   const sendFiles = async (files: File[]) => {
@@ -1026,17 +1026,6 @@ function Scrolling(props: {
   );
 }
 
-/** 休眠的说明（同电脑版 `TermSlept`）。 */
-interface Slept {
-  reason: "idle" | "manual" | "restart" | string;
-  freed?: number;
-  at: number;
-  waking?: boolean;
-  failed?: string;
-  typed?: string;
-  enter?: boolean;
-}
-
 /** 休眠时刻「12-18 14:05」（同电脑版 `when_text`）。 */
 function whenText(at: number): string {
   const when = new Date(at * 1000);
@@ -1049,7 +1038,7 @@ function SleepBanner(props: { id: string }) {
   void generation.value;
   void tick.value;
   const [open, setOpen] = useState(false);
-  const slept = (sessionInfo(props.id) as { slept?: Slept } | null)?.slept ?? { reason: "idle", at: 0 };
+  const slept: Slept = sessionInfo(props.id)?.slept ?? { reason: "idle", at: 0 };
   const first = (text: string) => text.split("\n")[0] ?? "";
   const wake = () => void attempt(() => call("term.wake", { id: props.id }));
   if (slept.waking) {

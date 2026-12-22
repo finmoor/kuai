@@ -182,6 +182,9 @@ struct HandoffSession {
     /// 更早的程序写的是多久以前（毫秒）
     #[serde(flatten, skip_serializing)]
     ago: crate::term::FrozenAgo,
+    /// 连着的对话（见 `term::Frozen`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    talk: Option<serde_json::Value>,
     /// 是一条 SSH 连接：连到哪一步了
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ssh: Option<crate::sshx::Kept>,
@@ -523,6 +526,7 @@ fn write_handoff(path: &Path, host_token: &str, next_term: u64, frozen: &[Frozen
                 work_at: f.work,
                 viewed_at: f.viewed,
                 ago: Default::default(),
+                talk: f.talk.clone(),
                 ssh: f.ssh.clone(),
             })
             .collect(),
@@ -595,6 +599,7 @@ fn adopt(terms: &Registry, handoff: Handoff, dumps: Vec<Vec<u8>>, host_token: &s
                 changed: session.changed_at.or(session.ago.changed()),
                 work: session.work_at.or(session.ago.work()),
                 viewed: session.viewed_at.or(session.ago.viewed()),
+                talk: session.talk,
                 ssh: session.ssh,
             },
             backend,
@@ -670,6 +675,7 @@ mod tests {
                 changed: Some(Moment::from_unix_ms(1_700_000_050_123)),
                 work: Some(Moment::from_unix_ms(1_700_000_040_456)),
                 viewed: Some(Moment::from_unix_ms(1_700_000_060_789)),
+                talk: Some(serde_json::json!({"agent": "claude", "status": "idle"})),
                 ssh: None,
             },
             Frozen {
@@ -685,6 +691,7 @@ mod tests {
                 changed: None,
                 work: None,
                 viewed: None,
+                talk: None,
                 ssh: None,
             },
         ];

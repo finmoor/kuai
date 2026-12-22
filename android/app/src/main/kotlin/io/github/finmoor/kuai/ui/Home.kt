@@ -605,8 +605,8 @@ private fun Home(
         when {
             tabs && tab == HomeTab.SSH -> sshContent(Modifier.weight(1f))
             tabs && tab == HomeTab.TASKS -> tasksContent(Modifier.weight(1f))
-            // 重连时先显示上次的列表
-            groups != null && (connected || status is HostStatus.Connecting) -> Box(Modifier.weight(1f)) {
+            // 重连时先显示上次的列表；头一份还没到时空着的不算
+            groups != null && host.listed && (connected || status is HostStatus.Connecting) -> Box(Modifier.weight(1f)) {
                 Column {
                     if (!connected) Banner(stringResource(R.string.connecting_to, host.name))
                     val header = @Composable {

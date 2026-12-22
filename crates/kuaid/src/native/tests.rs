@@ -1793,6 +1793,113 @@ fn 新建对话开的终端_认出来以前报正在启动_没起来就结束() 
 }
 
 #[test]
+fn 换成新程序以后_连着的对话认回来以前照旧报_来的订阅等认回来再推() {
+    let native = Native::default();
+    let (out, mut inbox) = mailbox();
+    let mut stage = Stage::new("recall");
+    let term = stage.talk.term.clone();
+    let brief = Brief {
+        agent: Program::CLAUDE,
+        status: Status::Running,
+        model: "fable".into(),
+        session: FIRST.into(),
+        ..Brief::default()
+    };
+    native.recall(&term, brief.clone());
+    assert_eq!(native.0.brief(&term), Some(brief.clone()));
+    native.watch(1, 5, &term, &out).unwrap();
+    let err = native.interrupt(&term).unwrap_err().to_string();
+    assert!(err.contains("正在启动"), "{err}");
+
+    // 看到程序在跑、界面也认得，还没认出是哪个对话：照旧
+    let entry = Entry {
+        talk: stage.talk.clone(),
+        missed: 0,
+    };
+    (native.0.talks.lock().unwrap()).insert(term.clone(), entry);
+    let running = HashSet::from([term.clone()]);
+    let idle = [
+        "",
+        RULE,
+        "❯ ",
+        RULE,
+        "  ⏵⏵ auto mode on (shift+tab to cycle)",
+    ];
+    stage.draw(&idle);
+    stage.step();
+    native.0.settle(&running);
+    assert_eq!(native.0.brief(&term), Some(brief));
+    // 这时来订阅的也等着
+    native.watch(1, 6, &term, &out).unwrap();
+
+    // 认回来、读过记录：头一份推的就有内容，列表照它报
+    stage.record(
+        FIRST,
+        json!({"type": "user", "uuid": "u1", "parentUuid": null,
+        "message": {"role": "user", "content": "跑一下测试"}}),
+    );
+    stage.register(FIRST);
+    stage.step();
+    native.0.settle(&running);
+    for request in [5, 6] {
+        let (first, _) = inbox.next();
+        assert!(first.chunk && first.id == request);
+        let events: Vec<Event> =
+            serde_json::from_value(first.result.unwrap()["events"].clone()).unwrap();
+        let [Event::Snapshot(snapshot)] = events.as_slice() else {
+            panic!("推整份：{events:?}");
+        };
+        assert_eq!(snapshot.items.len(), 1);
+    }
+    let now = native.0.brief(&term).unwrap();
+    assert_eq!((now.session.as_str(), now.status), (FIRST, Status::Idle));
+    assert!(native.0.pending.lock().unwrap().is_empty());
+}
+
+#[test]
+fn 换成新程序以后_里面的程序没了_不再报_先来的订阅结束() {
+    let native = Native::default();
+    let (out, mut inbox) = mailbox();
+    let brief = Brief {
+        agent: Program::CLAUDE,
+        session: FIRST.into(),
+        ..Brief::default()
+    };
+    native.recall("t9", brief);
+    native.watch(1, 5, "t9", &out).unwrap();
+    // 进程表偶尔读不全：一次没看到不算
+    native.0.settle(&HashSet::new());
+    assert!(native.0.brief("t9").is_some());
+    native.0.settle(&HashSet::new());
+    assert_eq!(native.0.brief("t9"), None);
+    let (stopped, _) = inbox.next();
+    assert!(stopped.chunk);
+    let (done, _) = inbox.next();
+    assert!(!done.chunk && done.id == 5);
+    // 一直在跑、认不回来的：到点也不再等
+    let brief = Brief {
+        agent: Program::CLAUDE,
+        session: FIRST.into(),
+        ..Brief::default()
+    };
+    native.recall("t8", brief);
+    let running = HashSet::from(["t8".to_string()]);
+    native.0.settle(&running);
+    assert!(native.0.brief("t8").is_some());
+    let mut pending = native.0.pending.lock().unwrap();
+    pending
+        .get_mut("t8")
+        .unwrap()
+        .recalled
+        .as_mut()
+        .unwrap()
+        .until = Instant::now();
+    drop(pending);
+    native.0.settle(&running);
+    assert_eq!(native.0.brief("t8"), None);
+}
+
+#[test]
 fn 新建对话的第一句话_没交之前算正在启动_交了算在干活() {
     let mut stage = Stage::new("held");
     stage.register(FIRST);

@@ -67,7 +67,8 @@ pub enum GroupKind {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SessionRow {
     pub id: String,
-    /// 终端里的 AI 程序连着对话：能切换成对话来看、在对话里发话（休眠的、主机没连着的不算）
+    /// 终端里的 AI 程序连着对话：能切换成对话来看、在对话里发话（休眠的不算）。主机断开时照最后说的：
+    /// 对话页留着等重连，不换成终端
     pub talk: bool,
     /// 休眠着，里面那个程序存的对话读得出、存下的画面往回翻得了：画面和对话能切换着看
     /// （[`fr_core::protocol::TermSlept::switches`]；全屏程序的只显示对话，不用切）
@@ -285,6 +286,8 @@ pub struct RepoView {
 #[derive(Default)]
 pub struct Board {
     listed: Vec<Listed>,
+    /// 收到过会话列表（一个会话都没有的也算）
+    arrived: bool,
     /// 定时任务正在运行的会话：只在任务页看，列表里不列
     tasks: HashSet<String>,
     /// 整份定时任务和运行记录
@@ -354,6 +357,11 @@ impl Board {
         self.listed.iter().map(|item| &item.info)
     }
 
+    /// 收到过会话列表没有：没收到时，列表里没有的会话不能当成结束了。
+    pub fn arrived(&self) -> bool {
+        self.arrived
+    }
+
     /// 列表里的这个会话。
     pub fn info(&self, id: &str) -> Option<&TermInfo> {
         self.listed
@@ -385,6 +393,7 @@ impl Board {
     pub fn set_sessions(&mut self, list: Vec<TermInfo>) {
         let now = Moment::now();
         let back = |ms: Option<u64>| ms.map(|ms| now - Duration::from_millis(ms));
+        self.arrived = true;
         self.listed = list
             .into_iter()
             .map(|info| Listed {
@@ -771,7 +780,7 @@ impl Board {
         };
         SessionRow {
             id: info.term.clone(),
-            talk: talk_of(info).is_some() && online,
+            talk: talk_of(info).is_some(),
             talk_saved: online && info.slept.as_ref().is_some_and(|slept| slept.switches()),
             chat_first: info.start.as_ref().is_some_and(|start| start.chat),
             tool: tool_of(info, kind),
@@ -1436,6 +1445,31 @@ mod tests {
                 (GroupKind::Dir, "/tmp/dir", 1)
             ]
         );
+    }
+
+    #[test]
+    fn 主机断开时_连着对话的照旧是对话() {
+        let mut board = Board::new(false);
+        assert!(!board.arrived());
+        board.set_sessions(Vec::new());
+        assert!(board.arrived(), "一个会话都没有的也算收到了");
+        board.set_sessions(vec![
+            TermInfo {
+                talk: Some(fr_core::agent::Brief::default()),
+                ..session("t1", "/work/a")
+            },
+            session("t2", "/work/a"),
+        ]);
+        for online in [true, false] {
+            let talks: Vec<_> = (board.groups(online).iter())
+                .flat_map(|group| &group.sessions)
+                .map(|row| (row.id.clone(), row.talk))
+                .collect();
+            assert_eq!(talks.len(), 2);
+            for (id, talk) in talks {
+                assert_eq!(talk, id == "t1", "{id} {online}");
+            }
+        }
     }
 
     #[test]

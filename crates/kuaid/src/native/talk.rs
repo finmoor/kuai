@@ -1530,6 +1530,12 @@ impl Talk {
         Some(brief)
     }
 
+    /// 认出了是哪个对话，记录也读过一遍：整份推出去不是空的。
+    pub fn settled(&self) -> bool {
+        let core = self.core();
+        core.bound == LocateState::Bound && core.r#gen.is_some()
+    }
+
     /// 程序现在的状态，不管第一句话交了没有（[`Core::stage`]）；列表里还没有的（见 [`Self::brief`]）没有。
     pub fn stage(&self) -> Option<Status> {
         let core = self.core();

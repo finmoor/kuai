@@ -5,7 +5,7 @@ import { useEffect, useState } from "preact/hooks";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { AgentIcon, RowBadge } from "./SideList";
-import { go, groups, rowOf, tick, type SessionRow } from "./state";
+import { go, groups, rowOf, sessionInfo, tick, type SessionRow } from "./state";
 import { focusTerm, TermView } from "./Term";
 import { menu, say, type MenuEntry } from "./ui";
 
@@ -268,7 +268,7 @@ function Cell(props: { id: string; focused: boolean; zoomed: boolean; onFocus: (
           <Icon name="x" />
         </button>
       </div>
-      <TermView id={props.id} asleep={row.state === "asleep"} quiet={!props.focused} head={() => null} />
+      <TermView id={props.id} asleep={!!sessionInfo(props.id)?.slept} quiet={!props.focused} head={() => null} />
     </div>
   );
 }
