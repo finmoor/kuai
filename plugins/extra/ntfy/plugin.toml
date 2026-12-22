@@ -1,7 +1,9 @@
 # 通知渠道：发到 ntfy（https://ntfy.sh，或自己搭的服务器）。功能点：通知渠道（plugins/docs/notify.md）。
 protocol = 4
 name = "ntfy"
-version = "0.1.0"
+version = "1.0.0"
+about = "通过 ntfy 发送通知"
+about_en = "Sends notifications through ntfy"
 run = ["node", "main.js"]
 needs = "Node.js 18.17 以上"
 

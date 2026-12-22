@@ -1,7 +1,9 @@
 # 压缩包当目录看（zip、tar、tar.gz、tgz）。功能点：文件系统（plugins/docs/files.md）。
 protocol = 4
 name = "archive"
-version = "0.1.0"
+version = "1.0.0"
+about = "将压缩包作为目录浏览"
+about_en = "Browse archives as folders"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上"
 

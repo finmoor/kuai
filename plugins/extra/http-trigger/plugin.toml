@@ -5,7 +5,9 @@
 #   curl -X POST -H "Authorization: Bearer <口令>" http://127.0.0.1:8795/deploy
 protocol = 4
 name = "http-trigger"
-version = "0.1.0"
+version = "1.0.0"
+about = "收到 HTTP 请求时运行定时任务"
+about_en = "Runs tasks when an HTTP request arrives"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上"
 

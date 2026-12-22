@@ -1,7 +1,9 @@
 # 连接 Docker 容器。功能点：接入方式（plugins/docs/reach.md）、主机来源（plugins/docs/hosts.md）。
 protocol = 4
 name = "docker-reach"
-version = "0.1.0"
+version = "1.0.0"
+about = "将 Docker 容器作为主机管理"
+about_en = "Manage Docker containers as hosts"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上、Docker 或 Podman"
 
