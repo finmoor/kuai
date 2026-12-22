@@ -275,6 +275,6 @@ const notifications = {
   },
 };
 
-if (require.main === module) serve(requests, { on: notifications, lanes: { watch: 4, act: 2 }, screen: { styles: false } });
+if (require.main === module) serve(requests, { on: notifications });
 
 module.exports = { modelsOf, plan, requests };

@@ -78,7 +78,6 @@ impl Agent for Codex {
         Initialized {
             protocol: fr_plugin::PROTOCOL,
             lanes: Lanes::default(),
-            screen: ScreenWants::default(),
         }
     }
 
@@ -112,8 +111,8 @@ impl Agent for Codex {
         }
     }
 
-    fn config_resolve(&self, ctx: Ctx) -> Reply<ConfigResolved> {
-        Ok(config::resolve(&ctx))
+    fn config_resolve(&self, ask: ConfigAsk) -> Reply<ConfigResolved> {
+        Ok(config::resolve(&ask.ctx))
     }
 
     fn launch(&self, ask: LaunchAsk) -> Reply<Plan> {
@@ -163,17 +162,6 @@ impl Agent for Codex {
                 now: now_ms(),
             },
         );
-        if ask.quick {
-            let was = open.claim.as_ref().map(|claim| &claim.conversation);
-            let same = found.state == LocateState::Bound && found.conversation.as_ref() == was;
-            return Ok(Located {
-                quick: Some(match same {
-                    true => Quick::Same,
-                    false => Quick::Changed,
-                }),
-                ..Located::default()
-            });
-        }
         // 认领过的不会回到「还认不出」
         if let (Some(claim), Some(kept)) = (claim, sessions.get_mut(&ask.at.session)) {
             kept.claim = Some(claim);

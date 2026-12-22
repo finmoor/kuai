@@ -62,11 +62,11 @@ test("握手、心跳、关了标准输入就退出", async () => {
   const one = plugin(`
     kuai.serve(
       { "command.run": () => ({ message: kuai.settings.word }) },
-      { start: (init) => kuai.log("起来了", init.kuaid), lanes: { watch: 1, act: 1 }, screen: { styles: true } },
+      { start: (init) => kuai.log("起来了", init.kuaid), lanes: { watch: 1, act: 1 } },
     );
     setInterval(() => {}, 1000);`);
   const hello = await one.call("initialize", { ...HELLO, settings: { word: "好" } });
-  assert.deepEqual(hello.result, { protocol: 4, lanes: { watch: 1, act: 1 }, screen: { styles: true } });
+  assert.deepEqual(hello.result, { protocol: 4, lanes: { watch: 1, act: 1 } });
   assert.equal((await one.call("command.run", {})).result.message, "好");
   one.send({ method: "ping", params: { n: 7 } });
   assert.deepEqual((await one.next((message) => message.method === "pong")).params, { n: 7 });

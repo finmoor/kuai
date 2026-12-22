@@ -32,6 +32,33 @@ impl Group {
             Group::Links => "links",
         }
     }
+
+    /// 这个组有哪些功能点。写了别的 kuaid 不看。
+    pub fn features(self) -> &'static [&'static str] {
+        match self {
+            Group::Session => &[
+                "launch",
+                "resume",
+                "locate",
+                "records",
+                "records.image",
+                "sessions.list",
+                "handoff.path",
+                "caps",
+            ],
+            Group::Screen => &[
+                "view",
+                "act.send",
+                "act.interrupt",
+                "act.answer",
+                "option:model",
+                "option:effort",
+                "option:mode",
+            ],
+            Group::Quota => &["quota"],
+            Group::Links => &["links"],
+        }
+    }
 }
 
 /// 一个功能点由谁做。
@@ -48,7 +75,7 @@ pub enum By {
 }
 
 /// 有默认做法的功能点。
-pub const DEFAULTS: [&str; 4] = ["act.send", "act.interrupt", "act.answer", "handoff.opening"];
+pub const DEFAULTS: [&str; 3] = ["act.send", "act.interrupt", "act.answer"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -140,9 +167,6 @@ pub struct Agent {
     pub program: String,
     #[serde(default, rename = "group")]
     pub groups: Vec<GroupDef>,
-    /// 这家程序的版本怎么认（不写用程序表的认法）
-    #[serde(default)]
-    pub version: Option<VersionRule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -169,9 +193,6 @@ pub struct Feature {
     pub os: Vec<Os>,
     #[serde(default)]
     pub clients: Vec<Client>,
-    /// 这个功能点要用到什么（查额度要登录信息的写 `env`、`config_dir`），装的时候给用户看
-    #[serde(default)]
-    pub needs: Vec<String>,
     /// 这个动作除了打字、回车还许按的键（多行用的换行键、打断用的键）
     #[serde(default)]
     pub keys: Vec<String>,
@@ -189,15 +210,6 @@ pub struct Feature {
     /// 确认、走过去
     #[serde(default)]
     pub via: Vec<String>,
-}
-
-/// 声明式的认版本：运行 `<程序> <args>`，照 `pattern` 取第一个括号里的。
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-pub struct VersionRule {
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default)]
-    pub pattern: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -466,12 +478,23 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// 清单里写了而没人读的键（[`crate::unread`]）：多半是写错了名字。读清单时不因为它们报错（给新版写的
-    /// 清单在旧版上还能用），`kuai plugin check` 提出来。
+    /// 清单里写了而没人看的：键（[`crate::unread`]）、没有的功能点。多半是写错了名字。读清单时不因为它们报错
+    /// （给新版写的清单在旧版上还能用），`kuai plugin check` 提出来。
     pub fn unread(text: &str) -> Vec<String> {
-        (toml::from_str::<serde_json::Value>(text).ok())
+        let mut found = (toml::from_str::<serde_json::Value>(text).ok())
             .and_then(|value| crate::unread::unread::<Manifest>(&value).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let manifest: Option<Manifest> = toml::from_str(text).ok();
+        let groups = (manifest.and_then(|manifest| manifest.agent)).map(|agent| agent.groups);
+        for (at, group) in groups.iter().flatten().enumerate() {
+            for (index, feature) in group.features.iter().enumerate() {
+                if !group.id.features().contains(&feature.id.as_str()) {
+                    let id = &feature.id;
+                    found.push(format!("agent.group[{at}].features[{index}].id = {id}"));
+                }
+            }
+        }
+        found
     }
 
     /// 插件的身份里给人看的那一半：`名字@版本`。
@@ -532,10 +555,6 @@ features = [
   { id = "act.answer", ranges = [{ since = "1.3.0" }] },
   { id = "option:model" },
 ]
-
-[agent.version]
-args = ["--version"]
-pattern = "(\\d+\\.\\d+\\.\\d+)"
 "#;
 
     #[test]
@@ -582,8 +601,9 @@ pattern = "(\\d+\\.\\d+\\.\\d+)"
     }
 
     #[test]
-    fn 写错名字的键不挡着装_找得出来() {
-        let text = TEXT.replace("needs = ", "need = ").replace("since", "from")
+    fn 写错名字的不挡着装_找得出来() {
+        let text = (TEXT.replace("needs = ", "need = ").replace("since", "from"))
+            .replace("option:model", "options:model")
             + "\n[[notice]]\nid = \"low\"\ndefualt = true\n";
         assert!(Manifest::parse(&text).is_ok());
         assert_eq!(
@@ -593,6 +613,7 @@ pattern = "(\\d+\\.\\d+\\.\\d+)"
                 "agent.group[0].ranges[0].from",
                 "need",
                 "notice[0].defualt",
+                "agent.group[0].features[3].id = options:model",
             ]
         );
         assert!(Manifest::unread(TEXT).is_empty());

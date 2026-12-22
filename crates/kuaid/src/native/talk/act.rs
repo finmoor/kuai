@@ -10,7 +10,8 @@ use anyhow::{Result, anyhow, bail};
 use fr_core::i18n::tr;
 use fr_plugin::manifest::{By, Feature, Group, Os};
 use fr_plugin::proto::{
-    AskChoice, Draft, DraftState, Nav, Panel, PanelOption, Presence, ScreenKind, Tri, View,
+    ActAnswer, ActInterrupt, ActSend, AskChoice, At, Draft, DraftState, Nav, OptionSet, Panel,
+    PanelOption, Presence, ScreenKind, Tri, View,
 };
 use fr_plugin::version::Version;
 
@@ -287,13 +288,17 @@ impl Talk {
         })
     }
 
-    /// 交给插件做一个动作。做完马上重新问状态、追读记录。
-    fn plugin_act(&self, method: &str, mut params: serde_json::Value) -> Result<()> {
+    /// 交给插件做一个动作（`ask` 照现在这次运行的 `at` 写参数）。做完马上重新问状态、追读记录。
+    fn plugin_act<P: serde::Serialize>(
+        &self,
+        method: &str,
+        ask: impl FnOnce(At) -> P,
+    ) -> Result<()> {
         let (_, plugin) = self.hands()?;
         let _acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
-        params["at"] = serde_json::json!(self.at(&self.core(), Group::Screen));
+        let params = ask(self.at(&self.core(), Group::Screen));
         let _: serde_json::Value =
-            (plugin.call(method, &params)).map_err(|err| unsure(&err.message))?;
+            (plugin.call(method, &params)).map_err(|err| unsure(&err.said()))?;
         self.core().view_at = None;
         self.nudge();
         Ok(())
@@ -336,7 +341,8 @@ impl Talk {
             bail!(tr("消息不能为空"));
         }
         if self.by_plugin("act.send") {
-            return self.plugin_act("act.send", serde_json::json!({ "text": text }));
+            let text = text.to_string();
+            return self.plugin_act("act.send", |at| ActSend { at, text });
         }
         let (plain, images) = super::super::images::split(text);
         let feature = self.default_act("act.send")?;
@@ -437,7 +443,7 @@ impl Talk {
     /// `chat.cancel`：打断正在干的这一轮。
     pub fn interrupt(&self) -> Result<()> {
         if self.by_plugin("act.interrupt") {
-            return self.plugin_act("act.interrupt", serde_json::json!({}));
+            return self.plugin_act("act.interrupt", |at| ActInterrupt { at });
         }
         let feature = self.default_act("act.interrupt")?;
         let key = (feature.keys.first().cloned()).unwrap_or_else(|| "esc".to_string());
@@ -473,8 +479,12 @@ impl Talk {
                     false => bail!(tr("该提问已结束")),
                 }
             };
-            let params = serde_json::json!({ "mark": mark, "choice": choice });
-            self.plugin_act("act.answer", params)?;
+            self.plugin_act("act.answer", |at| ActAnswer {
+                at,
+                mark,
+                choice: choice.to_string(),
+                answers: answers.to_vec(),
+            })?;
             return Ok(false);
         }
         self.default_act("act.answer")?;
@@ -817,8 +827,11 @@ impl Talk {
     /// 的（换模型要重读对话）照提问出到对话里，由人回答。
     pub fn set_option(&self, id: &str, value: &str) -> Result<()> {
         if self.by_plugin(&format!("option:{id}")) {
-            let params = serde_json::json!({ "id": id, "value": value });
-            self.plugin_act("option.set", params)?;
+            self.plugin_act("option.set", |at| OptionSet {
+                at,
+                id: id.to_string(),
+                value: value.to_string(),
+            })?;
             self.picked(id, value);
             return Ok(());
         }

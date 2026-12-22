@@ -33,7 +33,6 @@ features = [
   { id = "resume" },
   { id = "locate" },
   # 没有便宜的线索（它不按进程登记）
-  { id = "locate.quick", by = "none" },
   { id = "records" },
   { id = "sessions.list" },
   { id = "handoff.path" },

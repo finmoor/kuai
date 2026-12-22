@@ -139,8 +139,7 @@ fn spawn_program(
 /// 一个请求最多等多久（从交给插件算起）。
 pub fn limit(method: &str, params: &Value) -> Duration {
     Duration::from_secs(match method {
-        "view" | "links" | "hook.event" => 1,
-        "locate" if params["quick"] == true => 1,
+        "view" | "links" => 1,
         "records.read" if params["mode"] == "open" => 60,
         "locate" | "records.read" | "session.open" => 10,
         "notify.send" | "events.push" | "trigger.watch" | "trigger.unwatch" => 30,

@@ -18,7 +18,7 @@ fn registered(dir: &Path, pid: u32) -> Option<Registered> {
 /// - 登记了：认出来了（记录还没建也算，那是刚开、还没说话）。Kuai 启动时指定了会话号而登记的不是
 ///   它：分不清。
 /// - 没登记：还认不出（程序刚起来）。
-pub fn locate(dir: &Path, open: &SessionOpen, prefer: Option<&str>) -> Located {
+pub fn locate(dir: &Path, open: &SessionOpen) -> Located {
     let Some(found) = registered(dir, open.pid) else {
         return Located::default();
     };
@@ -28,9 +28,7 @@ pub fn locate(dir: &Path, open: &SessionOpen, prefer: Option<&str>) -> Located {
     };
     let path = transcript(dir, cwd, &found.session);
     let version = (!found.version.is_empty()).then(|| found.version.clone());
-    // 登记的是这个进程自己的，用户指的（`prefer`）用不上：对不上就是分不清
-    let asked = open.conversation.as_deref().or(prefer);
-    if asked.is_some_and(|asked| asked != found.session) {
+    if (open.conversation.as_ref()).is_some_and(|asked| *asked != found.session) {
         return Located {
             state: LocateState::Ambiguous,
             version,
@@ -122,10 +120,7 @@ mod tests {
     fn 按进程号认_记录没建也算认出来_指定的对不上是分不清() {
         let dir = temp("locate");
         // 还没登记
-        assert_eq!(
-            locate(&dir, &open(7, None), None).state,
-            LocateState::Pending
-        );
+        assert_eq!(locate(&dir, &open(7, None)).state, LocateState::Pending);
         let session = "c323b398-7bc2-40fc-9210-a4de57fa9f5e";
         std::fs::write(
             dir.join("sessions").join("7.json"),
@@ -134,7 +129,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let found = locate(&dir, &open(7, None), None);
+        let found = locate(&dir, &open(7, None));
         assert_eq!(found.state, LocateState::Bound);
         assert_eq!(found.conversation.as_deref(), Some(session));
         assert_eq!((found.by.as_str(), found.sure), ("program", true));
@@ -144,21 +139,14 @@ mod tests {
         let project = dir.join("projects").join("C--work-repo");
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(project.join(format!("{session}.jsonl")), "{}\n").unwrap();
-        let found = locate(&dir, &open(7, Some(session)), None);
+        let found = locate(&dir, &open(7, Some(session)));
         assert_eq!(found.by, "launch");
         assert!(records_path(&found.records).is_some_and(|path| path.is_file()));
         // Kuai 指定的是另一个：分不清
-        let other = locate(
-            &dir,
-            &open(7, Some("11111111-1111-1111-1111-111111111111")),
-            None,
-        );
+        let other = locate(&dir, &open(7, Some("11111111-1111-1111-1111-111111111111")));
         assert_eq!(other.state, LocateState::Ambiguous);
         // 别的进程的登记不认
-        assert_eq!(
-            locate(&dir, &open(8, None), None).state,
-            LocateState::Pending
-        );
+        assert_eq!(locate(&dir, &open(8, None)).state, LocateState::Pending);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

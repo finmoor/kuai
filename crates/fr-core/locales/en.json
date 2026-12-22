@@ -4790,7 +4790,7 @@
   "由谁提供": "Provided by",
   "确认卸载？": "Uninstall?",
   "确认启用？": "Enable?",
-  "清单中有无法识别的键：{keys}": "Unrecognized keys in the manifest: {keys}",
+  "清单中有无法识别的项：{keys}": "Unrecognized entries in the manifest: {keys}",
   "组": "Group",
   "随 Kuai 提供": "Built into Kuai",
   "（需要 {needs}）": " (requires {needs})",

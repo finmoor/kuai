@@ -721,9 +721,7 @@ impl Talk {
             core.locate_at = Some(Instant::now());
             LocateAsk {
                 at: self.at(&core, Group::Session),
-                quick: false,
                 title: core.title.clone(),
-                prefer: None,
             }
         };
         let found: Located = match plugin.call("locate", &ask) {
@@ -830,7 +828,7 @@ impl Talk {
             return false;
         }
         match records.state {
-            RecordsState::Ok | RecordsState::Unknown => {}
+            RecordsState::Ok => {}
             // 暂时读不了：留着手上的，过一会儿再读
             RecordsState::Busy => return false,
             RecordsState::Cursor => {
@@ -1168,7 +1166,11 @@ impl Talk {
                                 "abort" => ChoiceKind::Abort,
                                 _ => ChoiceKind::Other,
                             },
-                            label: choice.label.clone(),
+                            // 「不再询问」的，各端把它当放开的范围写
+                            label: match choice.scope.is_empty() {
+                                true => choice.label.clone(),
+                                false => choice.scope.clone(),
+                            },
                             detail: choice.hint.clone(),
                             current: choice.current,
                         })

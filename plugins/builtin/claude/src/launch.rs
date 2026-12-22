@@ -93,7 +93,6 @@ pub fn plan(ask: &LaunchAsk, resume: Option<&Ref>) -> Reply<Plan> {
         config: ask.ctx.config.clone(),
         stays: true,
         ready_ms: 90_000,
-        hooked: Vec::new(),
         refused,
     })
 }

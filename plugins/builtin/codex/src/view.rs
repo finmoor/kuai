@@ -77,7 +77,6 @@ pub fn view(screen: &Screen) -> View {
                 secs: working.and_then(|row| elapsed(&row.text)),
                 tokens: None,
                 why: "work".into(),
-                retry: serde_json::Value::Null,
             });
         } else {
             view.busy = Tri::No;
