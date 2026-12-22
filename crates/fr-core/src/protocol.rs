@@ -2168,7 +2168,8 @@ pub struct Archived {
     /// 认出的 AI 程序（`claude`、`codex` 这样的进程名）；没认出是空
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub program: String,
-    /// 能接着对话的会话号（程序表里认得出会话号的，[`crate::program::Term::finder`]）
+    /// 能接着对话的会话号：连着对话的由插件认，没有插件的照程序表找
+    /// （[`crate::program::Term::finder`]）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
     /// 开出来、结束的时刻（1970 年以来的秒数）

@@ -641,9 +641,9 @@ pub fn attention(file: &TaskFile, run: &Run, state: RunState) -> bool {
 
 /// 「继续对话」接着哪个程序的哪个会话；接不上的写为什么。只看交互的 AI 程序开过终端的运行。
 pub fn continue_target(run: &Run) -> std::result::Result<(Program, &str), &'static str> {
-    // 接得上的：程序表里认得出会话号、能开对话的
+    // 接得上的：能开对话的程序，结束时认出了会话号
     let agent = Program::by_bin(&run.program)
-        .filter(|program| program.term.finder.is_some() && program.talks())
+        .filter(|program| program.talks())
         .ok_or_else(|| tr("未识别到原会话，无法继续对话"))?;
     match run.resume.as_deref() {
         Some(id) if crate::claude_code::valid_session(id) => Ok((agent, id)),
@@ -653,10 +653,7 @@ pub fn continue_target(run: &Run) -> std::result::Result<(Program, &str), &'stat
 
 /// 读得出这次运行的对话（`task.turn`）：这家程序有 agent 实现读它的记录、认出了会话号的。
 pub fn turn_readable(run: &Run) -> bool {
-    Program::by_bin(&run.program).is_some_and(|program| program.talks())
-        && run.outcome == Outcome::Started
-        && !run.detached
-        && continue_target(run).is_ok()
+    run.outcome == Outcome::Started && !run.detached && continue_target(run).is_ok()
 }
 
 /// 一个修改动作。
@@ -1624,6 +1621,24 @@ mod tests {
         assert!(continue_target(&run).is_err());
         run.program = "vim".into();
         assert!(continue_target(&run).is_err());
+
+        // 插件带来的程序：会话号是插件认的
+        let id = "demo/task-robot".to_string();
+        let hosted = crate::program::Hosted {
+            extra: vec![crate::program::Defined {
+                id: id.clone(),
+                name: "Robot".into(),
+                bins: vec!["task-robot".into()],
+                ..Default::default()
+            }],
+            chats: vec![id],
+            ..Default::default()
+        };
+        crate::program::hosted("host-tasks", &hosted);
+        run.program = "task-robot".into();
+        assert!(continue_target(&run).is_err(), "没认出会话号");
+        run.resume = Some("6f1c2a9e-1111-2222-3333-444455556666".into());
+        assert!(continue_target(&run).is_ok() && turn_readable(&run));
     }
 
     #[test]
