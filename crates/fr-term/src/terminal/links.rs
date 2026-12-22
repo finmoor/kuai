@@ -15,11 +15,12 @@
 //! - 主机上的终端打印的本地地址（`http://localhost:3000`）：问过以后经 SSH 转发到本机再打开（见
 //!   `port_forward`）。
 //!
-//! 认字的规则在 `fr_core::term_link`。路径要真的在（问一下仓库通道或者本机的文件系统）才算链接，
-//! 问过的记一会儿：鼠标挪来挪去不用每次都问。
+//! 认字的规则在 `fr_core::term_link`，折成几行的怎么接在 `fr_core::term_wrap`。路径要真的在（问一下仓库
+//! 通道或者本机的文件系统）才算链接，问过的记一会儿：鼠标挪来挪去不用每次都问。
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,7 @@ use fr_channel::Channel;
 use fr_core::i18n::tr;
 use fr_core::term_link::{self, Place, Target};
 use fr_core::term_text;
+use fr_core::term_wrap::{self, Cell, Found, Line, Piece, Screen};
 use fr_ui::link_open::{self, LinkAction, Open, middle_cut, network_path, opening, remote_split};
 use fr_ui::open_with;
 use fr_ui::settings::RepoEntry;
@@ -50,14 +52,6 @@ pub(super) const REST: Duration = Duration::from_millis(500);
 const SHOWN_MAX: usize = 60;
 /// 找提示符时往上最多看这么多行
 const PROMPT_SCAN: i32 = 5000;
-/// 程序主动折行时，只在鼠标所在行附近找括号里的路径。
-const PATH_WRAP_ROWS: i32 = 8;
-/// 程序自己换行（见 [`hard_wrapped`]）：一行最后一个字离右边不超过这么多格，才算写到了头
-const EDGE_SLACK: usize = 2;
-/// 程序自己换行的一段最多接这么多行
-const HARD_WRAP_ROWS: usize = 8;
-/// 程序自己换行、宽度又改过（见 [`hard_wrapped`]）：往上看这么多行，定当时写到哪一列算到了头
-const WIDTH_SCAN: i32 = 8;
 
 /// 认链接里的路径用的：终端开在哪个仓库、哪个目录，怎么去问文件在不在。
 #[derive(Clone)]
@@ -77,33 +71,27 @@ pub struct LinkBase {
 /// 现拿仓库通道（见 [`LinkBase::channel`]）。
 pub(crate) type ChannelNow = Rc<dyn Fn(&App) -> Option<Channel>>;
 
-/// 鼠标底下的链接：从哪一格到哪一格（含），单击时打开什么。
+/// 鼠标底下的链接：占哪几截（见 [`Piece`]），单击时打开什么。
 #[derive(Clone, PartialEq)]
 pub(super) struct Hover {
-    pub(crate) start: GridPoint,
-    pub(crate) end: GridPoint,
+    pieces: Vec<Piece>,
     /// 没按 Ctrl、停够了显示的：画虚线、出提示，单击不打开
     pub(crate) soft: bool,
     open: Open,
 }
 
-/// 网格上的一段：从哪一格到哪一格（含）。
-pub(super) type Span = (GridPoint, GridPoint);
-
-/// 鼠标那里可能的一个链接（见 [`candidates`]）：从哪一格到哪一格（含）、指向哪；路径的话还有提示符里
-/// 的目录（见 [`prompt_dir_above`]）。
+/// 鼠标那里可能的一个链接（见 [`candidates`]）：占哪几截、指向哪；路径的话还有提示符里的目录（见
+/// [`prompt_dir_above`]）。
 #[derive(Clone)]
 struct Candidate {
-    start: GridPoint,
-    end: GridPoint,
+    pieces: Vec<Piece>,
     target: Target,
     dir: Option<String>,
 }
 
 /// 右键点在网址、路径上：菜单列它的几项（见 [`fill_menu`]）。
 pub(super) struct LinkMenu {
-    pub(crate) start: GridPoint,
-    pub(crate) end: GridPoint,
+    pieces: Vec<Piece>,
     /// 菜单顶上那一行：认出来的写法（路径带着行号）
     shown: String,
     state: MenuState,
@@ -179,13 +167,13 @@ pub(super) struct LinkUi {
 }
 
 impl LinkUi {
-    /// 画实线、画虚线的各是哪一段：按着 Ctrl 指着的、右键菜单说的画实线，没按 Ctrl 停着的画虚线。
-    pub(super) fn lines(&self) -> (Option<Span>, Option<Span>) {
-        let menu = self.menu.as_ref().map(|menu| (menu.start, menu.end));
+    /// 画实线、画虚线的各是哪几截：按着 Ctrl 指着的、右键菜单说的画实线，没按 Ctrl 停着的画虚线。
+    pub(super) fn lines(&self) -> (&[Piece], &[Piece]) {
+        let menu = self.menu.as_ref().map_or(&[][..], |menu| &menu.pieces);
         match &self.hover {
-            Some(hover) if hover.soft => (menu, Some((hover.start, hover.end))),
-            Some(hover) => (Some((hover.start, hover.end)), None),
-            None => (menu, None),
+            Some(hover) if hover.soft => (menu, &hover.pieces),
+            Some(hover) => (&hover.pieces, &[]),
+            None => (menu, &[]),
         }
     }
 
@@ -195,54 +183,38 @@ impl LinkUi {
     }
 }
 
-/// 终端一行里的字和对应的格子，略过宽字的后半格和换行时留在行尾的占位格。
-fn line_cells(term: &Term<Proxy>, line: i32) -> impl Iterator<Item = (char, GridPoint)> + '_ {
-    let grid = term.grid();
-    let cols = grid.columns();
-    let row = &grid[GridLine(line)];
-    let last = &row[GridColumn(cols - 1)];
-    let padded = last.flags.contains(Flags::WRAPLINE)
-        && line + 1 < grid.screen_lines() as i32
-        && term_text::padded(
-            last.c,
-            grid[GridLine(line + 1)][GridColumn(0)]
-                .flags
-                .contains(Flags::WIDE_CHAR),
-        );
-    (0..cols).filter_map(move |col| {
-        let cell = &row[GridColumn(col)];
-        if cell
-            .flags
-            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-            || (padded && col == cols - 1)
-        {
-            return None;
-        }
-        Some((cell.c, GridPoint::new(GridLine(line), GridColumn(col))))
-    })
-}
+/// 终端的画面，连同往回翻的记录，给 [`term_wrap`] 认链接用。
+struct Rows<'a>(&'a Term<Proxy>);
 
-/// 网格上 `point` 所在的那一行，连同写满折下去的前后几行。
-fn line_at(term: &Term<Proxy>, point: GridPoint) -> (Vec<char>, Vec<GridPoint>) {
-    let grid = term.grid();
-    let (cols, top) = (grid.columns(), -(grid.history_size() as i32));
-    let bottom = grid.screen_lines() as i32 - 1;
-    let wraps = |line: i32| {
-        grid[GridLine(line)][GridColumn(cols - 1)]
-            .flags
-            .contains(Flags::WRAPLINE)
-    };
-    // 很长的一段（一大段没换行的输出）只看鼠标前后几屏
-    let (mut first, mut last) = (point.line.0, point.line.0);
-    while first > top && wraps(first - 1) && point.line.0 - first < 50 {
-        first -= 1;
+impl Screen for Rows<'_> {
+    fn cols(&self) -> usize {
+        self.0.grid().columns()
     }
-    while last < bottom && wraps(last) && last - point.line.0 < 50 {
-        last += 1;
+
+    fn rows(&self) -> RangeInclusive<i32> {
+        let grid = self.0.grid();
+        -(grid.history_size() as i32)..=grid.screen_lines() as i32 - 1
     }
-    (first..=last)
-        .flat_map(|line| line_cells(term, line))
-        .unzip()
+
+    fn line(&self, row: i32) -> Cow<'_, Line> {
+        let line = &self.0.grid()[GridLine(row)];
+        let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+        let cells = (0..self.cols()).map(|col| (col, &line[GridColumn(col)]));
+        Cow::Owned(Line {
+            wraps: line[GridColumn(self.cols() - 1)]
+                .flags
+                .contains(Flags::WRAPLINE),
+            cells: cells
+                .filter(|(_, cell)| !cell.flags.intersects(spacer))
+                .map(|(col, cell)| Cell {
+                    ch: cell.c,
+                    row,
+                    col,
+                    wide: cell.flags.contains(Flags::WIDE_CHAR),
+                })
+                .collect(),
+        })
+    }
 }
 
 /// 问一个路径时记的名字：提示符里的目录（没有是空的）和路径的写法。
@@ -288,8 +260,8 @@ fn prompt_dir_above(term: &Term<Proxy>, point: GridPoint) -> Option<String> {
             .collect();
         let head = head.trim_start();
         if head.starts_with("PS ") || head.contains('@') {
-            let (chars, _) = line_at(term, GridPoint::new(GridLine(line), GridColumn(0)));
-            let text: String = chars.into_iter().collect();
+            let cells = term_wrap::line_at(&Rows(term), line);
+            let text: String = cells.iter().map(|cell| cell.ch).collect();
             if let Some(dir) = term_text::prompt_dir(&text) {
                 return Some(dir);
             }
@@ -301,271 +273,37 @@ fn prompt_dir_above(term: &Term<Proxy>, point: GridPoint) -> Option<String> {
     }
 }
 
-/// 括号里的一段路径，到右括号或行尾为止；折行之间的空白是程序排版留的。
-fn path_part(chars: &[char], start: usize) -> Option<(Range<usize>, bool)> {
-    let end = start
-        + chars[start..]
-            .iter()
-            .take_while(|&&ch| ch != ')' && !ch.is_whitespace())
-            .count();
-    let closed = chars.get(end) == Some(&')');
-    (end > start && (closed || chars[end..].iter().all(|ch| ch.is_whitespace())))
-        .then_some((start..end, closed))
-}
-
-fn wrapped_path_start(chars: &[char]) -> Option<Range<usize>> {
-    let open = chars.windows(2).rposition(|pair| pair == ['(', '/'])?;
-    let (part, closed) = path_part(chars, open + 1)?;
-    (!closed).then_some(part)
-}
-
-fn wrapped_path_continuation(chars: &[char]) -> Option<(Range<usize>, bool)> {
-    let start = chars.iter().position(|ch| !ch.is_whitespace())?;
-    path_part(chars, start)
-}
-
-/// Codex 和 OpenCode 会把 `标签 (/C:/…/文件:行)` 里的路径拆到后几行。
-/// 按网格行找闭合的路径。OpenCode mini 的续行可能顶格，默认界面填满的行也可能带折行标记。
-fn wrapped_path_at(term: &Term<Proxy>, point: GridPoint) -> Option<(GridPoint, GridPoint, Target)> {
-    let (chars, cells): (Vec<_>, Vec<_>) = line_cells(term, point.line.0).unzip();
-    let at = cells.iter().position(|&cell| cell == point)?;
-    if !wrapped_path_start(&chars).is_some_and(|part| part.contains(&at))
-        && !wrapped_path_continuation(&chars).is_some_and(|(part, _)| part.contains(&at))
-    {
-        return None;
-    }
-
-    let grid = term.grid();
-    let first = (point.line.0 - PATH_WRAP_ROWS).max(-(grid.history_size() as i32));
-    let last = (point.line.0 + PATH_WRAP_ROWS).min(grid.screen_lines() as i32 - 1);
-    let mut candidate: Option<(GridPoint, String)> = None;
-    for row in first..=last {
-        let (chars, cells): (Vec<_>, Vec<_>) = line_cells(term, row).unzip();
-        if let Some((start, mut path)) = candidate.take()
-            && let Some((part, closed)) = wrapped_path_continuation(&chars)
-        {
-            let end = cells[part.end - 1];
-            path.extend(&chars[part]);
-            if !closed {
-                candidate = Some((start, path));
-                continue;
-            }
-            if start <= point
-                && point <= end
-                && let Some(link) = term_link::link_at(&path, 0)
-                && link.span == (0..path.chars().count())
-                && matches!(link.target, Target::Path { .. })
-            {
-                return Some((start, end, link.target));
-            }
-        }
-        if let Some(part) = wrapped_path_start(&chars) {
-            let start = cells[part.start];
-            if start <= point {
-                candidate = Some((start, chars[part].iter().collect()));
-            }
-        }
-    }
-    None
-}
-
-/// 网址里常见、普通的词里少见的字：程序换行接上的一截像不像网址的一部分（见 [`hard_wrapped`]）。
-fn urlish(c: char) -> bool {
-    matches!(
-        c,
-        '/' | '.' | '?' | '=' | '&' | '#' | '%' | '-' | '_' | '~' | '+' | ':'
-    )
-}
-
-/// 程序自己换行接着写的一段：Claude Code 这类自己排版的程序把放不下的长路径、长网址直接断到下一行，
-/// 下一行还按段落缩进，行尾没有终端的折行标记，[`line_at`] 接不起来。一行最后一段字写到了最右边
-/// （离右边不超过 [`EDGE_SLACK`] 格）、下一行去掉开头的空白紧接着又是一段字，就当成同一段接起来，
-/// 最多接 [`HARD_WRAP_ROWS`] 行。鼠标那里的链接没有跨行时是 None。
-///
-/// 终端改过宽度（手机看过、拖过窗口）以后，之前按原来的宽度折的行到不了现在的右边：路径的话，写到了
-/// 上面 [`WIDTH_SCAN`] 行里最靠右的地方也算写到了头。
-///
-/// 也会接错：一行字正好写满、路径后面的词换到了下一行。路径要问过在不在才算，接错的查不到，退回只看
-/// 这一行的（见 [`candidates`]）；网址不问，所以每处接口都要像网址里的（前一截以 `/`、`.` 这些结尾，
-/// 或者后一截里有）才接，也只认写到终端最右边的。
-fn hard_wrapped(term: &Term<Proxy>, point: GridPoint) -> Option<(GridPoint, GridPoint, Target)> {
-    let grid = term.grid();
-    let cols = grid.columns();
-    let (top, bottom) = (
-        -(grid.history_size() as i32),
-        grid.screen_lines() as i32 - 1,
-    );
-    // 终端自己折的行由 `line_at` 接，这里不管
-    let soft = |line: i32| {
-        grid[GridLine(line)][GridColumn(cols - 1)]
-            .flags
-            .contains(Flags::WRAPLINE)
-    };
-    let row = |line: i32| -> (Vec<char>, Vec<GridPoint>) { line_cells(term, line).unzip() };
-    let is_path = |c: &char| term_link::path_char(*c);
-    // 这一行最后一段字，写到了头才算：写到了最右边；或者写到了上面几行里最靠右的地方（只认路径，
-    // 第二项为真）
-    let tail = |line: i32, chars: &[char], cells: &[GridPoint]| {
-        let end = chars.iter().rposition(|c| !c.is_whitespace())? + 1;
-        let right = cells[end - 1].column.0 + 1;
-        let narrow = right + EDGE_SLACK < cols;
-        if narrow {
-            let widest = ((line - WIDTH_SCAN).max(top)..line)
-                .map(|above| line_right(term, above))
-                .max()
-                .unwrap_or(0);
-            if widest == 0 || right + EDGE_SLACK < widest {
-                return None;
-            }
-        }
-        let start = end - chars[..end].iter().rev().take_while(|c| is_path(c)).count();
-        (start < end).then_some((start..end, narrow))
-    };
-    // 这一行开头的一段字（去掉缩进）
-    let head = |chars: &[char]| {
-        let start = chars.iter().position(|c| !c.is_whitespace())?;
-        let len = chars[start..].iter().take_while(|c| is_path(c)).count();
-        (len > 0).then_some(start..start + len)
-    };
-    let url_join = |before: &[char], after: &[char]| {
-        before.last().is_some_and(|&c| urlish(c)) || after.iter().any(|&c| urlish(c))
-    };
-
-    let (chars, cells) = row(point.line.0);
-    let at = cells.iter().position(|cell| *cell == point)?;
-    if !is_path(&chars[at]) {
-        return None;
-    }
-    let start = at - chars[..at].iter().rev().take_while(|c| is_path(c)).count();
-    let end = at + chars[at..].iter().take_while(|c| is_path(c)).count();
-    let mut text: Vec<char> = chars[start..end].to_vec();
-    let mut places: Vec<GridPoint> = cells[start..end].to_vec();
-    // 鼠标那一格在接起来的字里是第几个
-    let mut index = at - start;
-    // 接了几行；有没有按上面几行定的头接的（只认路径）
-    let (mut joins, mut url_ok, mut narrow) = (0, true, false);
-    // 往上接：鼠标那一段在行首（前面只有缩进），上一行最后一段写到了头
-    let (mut line, mut at_head) = (
-        point.line.0,
-        chars[..start].iter().all(|c| c.is_whitespace()),
-    );
-    while at_head && line > top && joins < HARD_WRAP_ROWS && !soft(line - 1) {
-        let (above, above_cells) = row(line - 1);
-        let Some((piece, short)) = tail(line - 1, &above, &above_cells) else {
-            break;
-        };
-        narrow |= short;
-        url_ok &= url_join(&above[piece.clone()], &text);
-        index += piece.len();
-        text.splice(0..0, above[piece.clone()].iter().copied());
-        places.splice(0..0, above_cells[piece.clone()].iter().copied());
-        at_head = above[..piece.start].iter().all(|c| c.is_whitespace());
-        line -= 1;
-        joins += 1;
-    }
-    // 往下接：鼠标那一段写到了头，下一行开头接着一段
-    let mut line = point.line.0;
-    let mut edge = tail(line, &chars, &cells).filter(|(piece, _)| piece.end == end);
-    while let Some((_, short)) = edge
-        && line < bottom
-        && joins < HARD_WRAP_ROWS
-        && !soft(line)
-    {
-        let (below, below_cells) = row(line + 1);
-        let Some(piece) = head(&below) else {
-            break;
-        };
-        narrow |= short;
-        url_ok &= url_join(&text, &below[piece.clone()]);
-        text.extend_from_slice(&below[piece.clone()]);
-        places.extend_from_slice(&below_cells[piece.clone()]);
-        // 下一行整行就是这一段、又写到了头：再往下接
-        edge = tail(line + 1, &below, &below_cells).filter(|(whole, _)| *whole == piece);
-        line += 1;
-        joins += 1;
-    }
-    if joins == 0 {
-        return None;
-    }
-    let joined: String = text.iter().collect();
-    let link = term_link::link_at(&joined, index)?;
-    let (first, last) = (places[link.span.start], places[link.span.end - 1]);
-    // 认出来的没跨行（行尾的标点去掉以后只剩这一行的）：和只看这一行的一样
-    let url = matches!(link.target, Target::Url(_));
-    if first.line == last.line || (url && (!url_ok || narrow)) {
-        return None;
-    }
-    Some((first, last, link.target))
-}
-
-/// 一行最后一个不是空白的字到第几列为止（列号从 0 数，加 1；空行是 0）。
-fn line_right(term: &Term<Proxy>, line: i32) -> usize {
-    line_cells(term, line)
-        .filter(|(c, _)| !c.is_whitespace())
-        .last()
-        .map_or(0, |(_, cell)| cell.column.0 + 1)
-}
-
-/// 网格上 `point` 那里可能的链接，按先后：从哪一格到哪一格、指向哪。程序用 OSC 8 写的超链接、Codex
-/// 和 OpenCode 括号里折开的路径各只有一个；程序自己换行接起来的（见 [`hard_wrapped`]）排在只看这一行
-/// 的前面，路径问过不在再看下一个（见 [`TerminalView::link_under`]）。
-fn candidates(term: &Term<Proxy>, point: GridPoint) -> Vec<(GridPoint, GridPoint, Target)> {
-    let (chars, cells) = line_at(term, point);
-    // 宽字的后半格：算前半格那个字
-    let Some(at) = cells.iter().position(|cell| *cell == point).or_else(|| {
-        let left = GridPoint::new(point.line, GridColumn(point.column.0.checked_sub(1)?));
-        cells.iter().position(|cell| *cell == left)
-    }) else {
-        return Vec::new();
-    };
-    // 程序写的超链接排最前；它指的路径不在（相对的目录不对）、协议不认时，再按屏幕上的字认
-    let mut found: Vec<(GridPoint, GridPoint, Target)> =
-        hyperlink_at(term, &cells, at).into_iter().collect();
-    if let Some(link) = wrapped_path_at(term, cells[at]) {
-        if !found.contains(&link) {
+/// 网格上 `point` 那里可能的链接，按先后，路径问过不在再看下一个（见 [`TerminalView::link_under`]）。
+/// 程序用 OSC 8 写的超链接排最前；它指的路径不在（相对的目录不对）、协议不认时，再按屏幕上的字认（见
+/// [`term_wrap::links_at`]）。
+fn candidates(term: &Term<Proxy>, point: GridPoint) -> Vec<Found> {
+    let mut found: Vec<Found> = hyperlink_at(term, point).into_iter().collect();
+    for link in term_wrap::links_at(&Rows(term), point.line.0, point.column.0) {
+        let same = |other: &Found| other.pieces == link.pieces && other.target == link.target;
+        if !found.iter().any(same) {
             found.push(link);
-        }
-        return found;
-    }
-    if let Some(link) = hard_wrapped(term, cells[at])
-        && !found.contains(&link)
-    {
-        found.push(link);
-    }
-    let text: String = chars.iter().collect();
-    let strict = term_link::link_at(&text, at);
-    // 路径里成对的括号（`教程（新版）.pdf`）连着的一段先问，不在再按在括号处断开的
-    let bracketed = term_link::bracketed_path_at(&text, at).filter(|link| {
-        strict
-            .as_ref()
-            .is_none_or(|strict| strict.span != link.span)
-    });
-    for link in bracketed.into_iter().chain(strict) {
-        let single = (
-            cells[link.span.start],
-            cells[link.span.end - 1],
-            link.target,
-        );
-        if !found.contains(&single) {
-            found.push(single);
         }
     }
     found
 }
 
 /// 程序用 OSC 8 写的超链接：同一个链接的格子连成的一段。认哪些见 [`term_link::hyperlink_target`]。
-fn hyperlink_at(
-    term: &Term<Proxy>,
-    cells: &[GridPoint],
-    at: usize,
-) -> Option<(GridPoint, GridPoint, Target)> {
-    let grid = term.grid();
-    let link = grid[cells[at]].hyperlink()?;
+fn hyperlink_at(term: &Term<Proxy>, point: GridPoint) -> Option<Found> {
+    let cells = term_wrap::line_at(&Rows(term), point.line.0);
+    let at = term_wrap::index_of(&cells, point.line.0, point.column.0)?;
+    let link_of = |cell: &Cell| {
+        term.grid()[GridPoint::new(GridLine(cell.row), GridColumn(cell.col))].hyperlink()
+    };
+    let link = link_of(&cells[at])?;
     let target = term_link::hyperlink_target(link.uri())?;
-    let same = |cell: &GridPoint| grid[*cell].hyperlink().is_some_and(|other| other == link);
+    let same = |cell: &Cell| link_of(cell).is_some_and(|other| other == link);
     let start = (0..=at).rev().take_while(|&i| same(&cells[i])).last()?;
     let end = (at..cells.len()).take_while(|&i| same(&cells[i])).last()?;
-    Some((cells[start], cells[end], target))
+    Some(Found {
+        pieces: term_wrap::pieces(&cells[start..=end]),
+        target,
+        likely: true,
+    })
 }
 
 impl TerminalView {
@@ -616,11 +354,10 @@ impl TerminalView {
             return;
         }
         self.links.rest_at = Some(cell);
-        let on_hint = self
-            .links
-            .hover
-            .as_ref()
-            .is_some_and(|hover| hover.soft && hover.start <= cell && cell <= hover.end);
+        let on_hint = self.links.hover.as_ref().is_some_and(|hover| {
+            let mut pieces = hover.pieces.iter();
+            hover.soft && pieces.any(|piece| piece.has(cell.line.0, cell.column.0))
+        });
         if on_hint {
             return;
         }
@@ -669,8 +406,7 @@ impl TerminalView {
         }
     }
 
-    /// 网格上 `position` 那里可能的链接，按先后（见 [`candidates`]）：从哪一格到哪一格、指向哪，路径的
-    /// 话还有提示符里的目录。
+    /// 网格上 `position` 那里可能的链接，按先后（见 [`candidates`]），路径的话还有提示符里的目录。
     fn targets_at(&self, position: Point<Pixels>) -> Vec<Candidate> {
         let Some((point, _)) = self.grid_point(position) else {
             return Vec::new();
@@ -683,7 +419,8 @@ impl TerminalView {
         let mut dirs: HashMap<i32, Option<String>> = HashMap::new();
         candidates(&term, point)
             .into_iter()
-            .map(|(start, end, target)| {
+            .map(|Found { pieces, target, .. }| {
+                let start = GridPoint::new(GridLine(pieces[0].row), GridColumn(0));
                 let dir = match target {
                     Target::Path { .. } => dirs
                         .entry(start.line.0)
@@ -692,8 +429,7 @@ impl TerminalView {
                     Target::Url(_) => None,
                 };
                 Candidate {
-                    start,
-                    end,
+                    pieces,
                     target,
                     dir,
                 }
@@ -704,8 +440,7 @@ impl TerminalView {
     /// 鼠标底下的链接：几个写法按先后看，路径问过不在的看下一个；有正在问的就先等它（问到了重新看）。
     fn link_under(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> Option<Hover> {
         for Candidate {
-            start,
-            end,
+            pieces,
             target,
             dir,
         } in self.targets_at(position)
@@ -738,8 +473,7 @@ impl TerminalView {
                 }
             };
             return Some(Hover {
-                start,
-                end,
+                pieces,
                 soft: false,
                 open,
             });
@@ -1146,8 +880,7 @@ impl TerminalView {
     /// 主机上的去问、菜单先列「正在查找…」；问过了、不在的看下一个。都不算链接时是 None。
     fn menu_for(&mut self, mut rest: Vec<Candidate>, cx: &mut Context<Self>) -> Option<LinkMenu> {
         while let Some(Candidate {
-            start,
-            end,
+            pieces,
             target,
             dir,
         }) = rest.pop()
@@ -1184,8 +917,7 @@ impl TerminalView {
                 }
             };
             return Some(LinkMenu {
-                start,
-                end,
+                pieces,
                 shown,
                 state,
                 rest,
@@ -1400,9 +1132,10 @@ pub(super) fn fill_menu(
 
 #[cfg(test)]
 mod tests {
-    use super::{Candidate, GridColumn, GridLine, GridPoint, Target, Term, after_key, ask_key};
-    use super::{candidates, prompt_dir_above};
+    use super::{Candidate, GridColumn, GridLine, GridPoint, Piece, Target, Term};
+    use super::{after_key, ask_key, prompt_dir_above};
     use crate::terminal::{Grid, Proxy};
+    use alacritty_terminal::grid::Dimensions as _;
     use alacritty_terminal::vte::ansi::Processor;
 
     fn term(cols: usize, rows: usize, output: &[u8]) -> Term<Proxy> {
@@ -1420,8 +1153,11 @@ mod tests {
     #[test]
     fn ctrl_单击等着的写法不在时只接着看单击处后面的写法() {
         let candidate = |raw: &str| Candidate {
-            start: at(0, 0),
-            end: at(0, 5),
+            pieces: vec![Piece {
+                row: 0,
+                start: 0,
+                end: 5,
+            }],
             target: path(raw),
             dir: None,
         };
@@ -1437,6 +1173,18 @@ mod tests {
             after_key(all, &ask_key(None, "别处的")).is_empty(),
             "不是这里的不接着看"
         );
+    }
+
+    /// 那里可能的链接，按先后：从哪一格到哪一格、指向哪
+    fn candidates(term: &Term<Proxy>, point: GridPoint) -> Vec<(GridPoint, GridPoint, Target)> {
+        let found = super::candidates(term, point).into_iter();
+        found
+            .map(|link| {
+                let (first, last) = (link.pieces[0], link.pieces[link.pieces.len() - 1]);
+                let (start, end) = (at(first.row, first.start), at(last.row, last.end));
+                (start, end, link.target)
+            })
+            .collect()
     }
 
     /// 排在最前面的那个写法
@@ -1583,6 +1331,50 @@ mod tests {
                 Target::Url("https://example.com/docs/ver".into())
             )]
         );
+    }
+
+    #[test]
+    fn 表格格子里折成几行的路径_每一截上都认整条() {
+        let rows = [
+            "├────────────────────────┼──────────────┤",
+            "│ (C:/work/kuai/资料/des │ 见 README.md │",
+            "│ ign/table-links/dir-10 │              │",
+            "│ .html)                 │ notes.md     │",
+            "└────────────────────────┴──────────────┘",
+        ];
+        let joined = path("C:/work/kuai/资料/design/table-links/dir-10.html");
+        let mut t = term(44, 6, rows.join("\r\n").as_bytes());
+        let first = |t: &Term<Proxy>, point| super::candidates(t, point).into_iter().next();
+        let piece = |row, start, end| Piece { row, start, end };
+        let pieces = [piece(1, 3, 23), piece(2, 2, 23), piece(3, 2, 6)];
+        for point in [at(1, 3), at(1, 17), at(2, 2), at(2, 23), at(3, 4)] {
+            let link = first(&t, point).expect("link");
+            assert_eq!(link.target, joined, "{point:?}");
+            assert_eq!(link.pieces, pieces, "{point:?}");
+        }
+        // 接起来的问过不在时退回只看这一行的
+        assert_eq!(
+            candidates(&t, at(2, 5))[1],
+            (at(2, 2), at(2, 23), path("ign/table-links/dir-10"))
+        );
+        // 右括号、竖线、旁边的列
+        for point in [at(3, 7), at(2, 0), at(2, 25), at(2, 30)] {
+            assert!(first(&t, point).is_none(), "{point:?}");
+        }
+        for (point, target) in [(at(1, 32), "README.md"), (at(3, 28), "notes.md")] {
+            assert_eq!(first(&t, point).map(|link| link.target), Some(path(target)));
+        }
+
+        // 窗口改窄，表格的一行折成了几行：照样认整条，占的格子一样多
+        t.resize(Grid { cols: 20, rows: 6 });
+        let top = t.grid().topmost_line().0;
+        let cells = (top..6).flat_map(|row| (0..20).map(move |col| at(row, col)));
+        let on: Vec<GridPoint> = cells
+            .filter(|point| first(&t, *point).is_some_and(|link| link.target == joined))
+            .collect();
+        let mut lines: Vec<i32> = on.iter().map(|point| point.line.0).collect();
+        lines.dedup();
+        assert_eq!((lines.len(), on.len()), (5, 21 + 22 + 5));
     }
 
     #[test]

@@ -182,29 +182,39 @@ async function follow(
   else await reveal(open);
 }
 
-/** 终端里认出来的链接（核心的 `links::TermLink`）。 */
-export type TermLink = { start: number; end: number; shown: string } & (
-  | { kind: "url"; url: string }
-  | { kind: "path"; path: string; line: number | null; col: number | null; tries: LinkAsk["tries"] }
-);
+/** 终端里认出来的链接（核心的 `links::TermLink`）：占哪几截（`row` 是缓冲区里的行号，`end` 不含）、依次试的几个
+ *  写法。 */
+export interface TermLink {
+  pieces: { row: number; start: number; end: number }[];
+  shown: string;
+  targets: (
+    | { kind: "url"; url: string }
+    | { kind: "path"; shown: string; path: string; line: number | null; col: number | null; tries: LinkAsk["tries"] }
+  )[];
+}
+
+/** 依次试几个写法：网址就是它；路径问主机在不在，不在的看下一个（接错了的退回只看那一行的）。 */
+async function usable(link: TermLink): Promise<Exclude<LinkOpen, { kind: "ask" }> | null> {
+  for (const target of link.targets) {
+    if (target.kind === "url") return { kind: "url", shown: target.url, url: target.url };
+    const found = await probe(target);
+    const one = target.tries[found.at];
+    if (!one) continue;
+    const { shown, line, col } = target;
+    return one.confine
+      ? { kind: "repo", shown, root: one.repo, path: one.path, line, col, dir: found.dir }
+      : { kind: "outside", shown, path: `${one.repo.replace(/[\\/]+$/, "")}/${one.path}`, line, col, dir: found.dir };
+  }
+  return null;
+}
 
 /** 终端里 Ctrl+单击（`at` 空着）、右键（`at` 是鼠标的位置，出菜单）链接：网址在新标签页打开，路径先问
  *  主机在不在，在的到文件页打开（同电脑版终端）。 */
 export async function termLink(link: TermLink, at?: { x: number; y: number }): Promise<void> {
-  let open: Exclude<LinkOpen, { kind: "ask" }>;
-  if (link.kind === "url") {
-    open = { kind: "url", shown: link.shown, url: link.url };
-  } else {
-    const found = await probe({ path: link.path, tries: link.tries });
-    const one = link.tries[found.at];
-    if (!one) {
-      fail(tf("无法打开：{path}", { path: link.shown }));
-      return;
-    }
-    const { line, col } = link;
-    open = one.confine
-      ? { kind: "repo", shown: link.shown, root: one.repo, path: one.path, line, col, dir: found.dir }
-      : { kind: "outside", shown: link.shown, path: `${one.repo.replace(/[\\/]+$/, "")}/${one.path}`, line, col, dir: found.dir };
+  const open = await usable(link);
+  if (!open) {
+    fail(tf("无法打开：{path}", { path: link.shown }));
+    return;
   }
   if (at) menuAt(at.x, at.y, entries(open));
   else if (open.kind === "url") window.open(open.url, "_blank", "noopener,noreferrer");

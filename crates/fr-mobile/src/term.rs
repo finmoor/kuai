@@ -9,12 +9,15 @@
 //!
 //! 断线重连后按编号重新接上，kuaid 先给一份现在的屏幕；输出处理不过来（`Lagging`）时也这样重接。
 
+use std::borrow::Cow;
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, Rgb};
@@ -22,7 +25,8 @@ use anyhow::{Context as _, bail};
 use fr_channel::{Connection, Restore, TermItem, UploadItem, UploadSource};
 use fr_core::i18n::tr;
 use fr_core::protocol::{CAP_TERM_WAKE, TermInfo};
-use fr_core::{term_colors, tf};
+use fr_core::term_link::Target;
+use fr_core::{term_colors, term_wrap, tf};
 use futures::StreamExt as _;
 
 use crate::app::CoreError;
@@ -470,61 +474,51 @@ pub struct TermLink {
     pub url: bool,
 }
 
+/// 终端的画面，连同往回翻的记录，给 [`term_wrap`] 认链接用。
+struct Rows<'a>(&'a alacritty_terminal::Term<Quiet>);
+
+impl term_wrap::Screen for Rows<'_> {
+    fn cols(&self) -> usize {
+        self.0.grid().columns()
+    }
+
+    fn rows(&self) -> RangeInclusive<i32> {
+        let grid = self.0.grid();
+        grid.topmost_line().0..=grid.bottommost_line().0
+    }
+
+    fn line(&self, row: i32) -> Cow<'_, term_wrap::Line> {
+        let line = &self.0.grid()[Line(row)];
+        let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+        let cells = (0..self.cols()).map(|col| (col, &line[Column(col)]));
+        Cow::Owned(term_wrap::Line {
+            wraps: line[Column(self.cols() - 1)]
+                .flags
+                .contains(Flags::WRAPLINE),
+            cells: cells
+                .filter(|(_, cell)| !cell.flags.intersects(spacer))
+                .map(|(col, cell)| term_wrap::Cell {
+                    ch: cell.c,
+                    row,
+                    col,
+                    wide: cell.flags.contains(Flags::WIDE_CHAR),
+                })
+                .collect(),
+        })
+    }
+}
+
 /// [`TermHandle::link_at`]：屏幕上 `row` 行（显示着的那一屏）`col` 列上的路径、网址。
 fn link_at(term: &alacritty_terminal::Term<Quiet>, row: i32, col: usize) -> Option<TermLink> {
-    use alacritty_terminal::index::{Column, Line};
-    let grid = term.grid();
-    let line = Line(row - grid.display_offset() as i32);
-    let (top, bottom) = (grid.topmost_line(), grid.bottommost_line());
-    if line < top || line > bottom {
-        return None;
-    }
-    let cols = grid.columns();
-    let wraps = |line: Line| grid[line][Column(cols - 1)].flags.contains(Flags::WRAPLINE);
-    // 自动折行的接回一行：往上找到这一段的头，往下找到尾
-    let mut start = line;
-    while start > top && wraps(start - 1) {
-        start -= 1;
-    }
-    let mut end = line;
-    while end < bottom && wraps(end) {
-        end += 1;
-    }
-    let mut text = String::new();
-    let mut at = None;
-    let mut chars = 0usize;
-    let mut current = start;
-    loop {
-        for column in 0..cols {
-            let cell = &grid[current][Column(column)];
-            if cell
-                .flags
-                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-            {
-                if current == line && column == col && at.is_none() {
-                    at = Some(chars.saturating_sub(1));
-                }
-                continue;
-            }
-            if current == line && column == col {
-                at = Some(chars);
-            }
-            text.push(cell.c);
-            chars += 1;
-        }
-        if current >= end {
-            break;
-        }
-        current += 1;
-    }
-    let link = fr_core::term_link::link_at(&text, at?)?;
-    Some(match link.target {
-        fr_core::term_link::Target::Url(url) => TermLink {
-            text: url,
+    let line = row - term.grid().display_offset() as i32;
+    let found = term_wrap::links_at(&Rows(term), line, col);
+    Some(match &term_wrap::best(&found)?.target {
+        Target::Url(url) => TermLink {
+            text: url.clone(),
             url: true,
         },
-        fr_core::term_link::Target::Path { path, .. } => TermLink {
-            text: path,
+        Target::Path { path, .. } => TermLink {
+            text: path.clone(),
             url: false,
         },
     })
@@ -1182,7 +1176,7 @@ impl TermHandle {
     }
 
     /// 屏幕上第 `row` 行、第 `col` 列（显示着的那一屏，从 0 起）是不是在一个路径或网址上（长按弹菜单用）：
-    /// 自动折到下一行的接回一行再认，规则同电脑版终端（[`fr_core::term_link::link_at`]）。不是是 None。
+    /// 折成几行的接起来再认，规则同电脑版终端（[`term_wrap::links_at`]）。不是是 None。
     pub fn link_at(&self, row: u32, col: u32) -> Option<TermLink> {
         let state = self.shared.state.lock().unwrap();
         link_at(&state.emu.term, row as i32, col as usize)
@@ -1209,7 +1203,8 @@ mod tests {
     use fr_core::protocol::TermInfo;
 
     use super::{
-        Emu, Palette, Screen, Shared, Size, TermLink, TermListener, TermPhase, link_at, snapshot,
+        Emu, Palette, Screen, Scroll, Shared, Size, TermLink, TermListener, TermPhase, link_at,
+        snapshot,
     };
 
     struct Blind;
@@ -1324,5 +1319,39 @@ mod tests {
             Some(url.text)
         );
         assert_eq!(link_at(&emu.term, 4, 0), None);
+    }
+
+    /// 表格的格子里折成几行的路径，长按哪一截都是整条；终端改窄以后表格的一行折成了几行也一样。
+    #[test]
+    fn 长按处_表格里折成几行的路径() {
+        let mut emu = Emu::new(Size::new(44, 6));
+        let rows = [
+            "├────────────────────────┼──────────────┤",
+            "│ (C:/work/kuai/docs/des │ 见 README.md │",
+            "│ ign/table-links/protot │              │",
+            "│ ype/dir-1.html)        │              │",
+            "└────────────────────────┴──────────────┘",
+        ];
+        emu.feed(rows.join("\r\n").as_bytes());
+        let text = |emu: &Emu, row, col| link_at(&emu.term, row, col).map(|link| link.text);
+        let path = "C:/work/kuai/docs/design/table-links/prototype/dir-1.html";
+        for (row, col) in [(1, 3), (2, 2), (2, 23), (3, 15)] {
+            assert_eq!(text(&emu, row, col).as_deref(), Some(path), "{row} {col}");
+        }
+        assert_eq!(text(&emu, 1, 30).as_deref(), Some("README.md"));
+        // 括号、竖线、旁边的空格子
+        for (row, col) in [(3, 16), (2, 0), (2, 25), (2, 30)] {
+            assert_eq!(text(&emu, row, col), None, "{row} {col}");
+        }
+
+        // 20 列：表格的一行折成三行，往回翻着看
+        emu.term.resize(Size::new(20, 6));
+        emu.term.scroll_display(Scroll::Top);
+        let shown: Vec<(i32, usize)> = (0..6)
+            .flat_map(|row| (0..20).map(move |col| (row, col)))
+            .filter(|(row, col)| text(&emu, *row, *col).as_deref() == Some(path))
+            .collect();
+        assert_eq!(shown.first(), Some(&(3, 3)));
+        assert_eq!(shown.last(), Some(&(4, 3)));
     }
 }

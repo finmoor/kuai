@@ -1,5 +1,7 @@
 //! 画终端：每帧把格子拍下来，背景一块块填，字按样式连成一段段画，再画光标和装饰。
 
+use fr_core::term_wrap::Piece;
+
 use super::*;
 
 impl Render for TerminalView {
@@ -305,7 +307,7 @@ pub(super) fn prepaint(
         let rows = term.grid().screen_lines();
         let split = fixed.split(rows);
         let flash = scroll::flash_row(this.scroll.flash, offset, split);
-        // 按住 Ctrl 指着的链接、右键菜单说的那一段画实线；没按 Ctrl 停着的画虚线（见 [`links`]）
+        // 按住 Ctrl 指着的链接、右键菜单说的那几截画实线；没按 Ctrl 停着的画虚线（见 [`links`]）
         let (link, dashed) = this.links.lines();
         let (rects, shapes, runs, cursor, dashes) =
             snapshot(&term, &palette, selection, fixed, link, dashed);
@@ -388,14 +390,14 @@ pub(super) type Snapshot = (
 
 /// 把现在看得见的格子拍成要画的背景块、自己画的字、文字段和光标。往回翻着、输入区固定在最下面时
 /// （见 [`scroll::Fixed`]），那几行画的是现在的屏幕，不是往回翻到的内容。`link`：按住 Ctrl 指着
-/// 的链接从哪一格到哪一格，画下划线；`dashed`：没按 Ctrl、鼠标停着的链接，画虚线（见 [`links`]）。
+/// 的链接占哪几截，画下划线；`dashed`：没按 Ctrl、鼠标停着的链接，画虚线（见 [`links`]）。
 pub(super) fn snapshot(
     term: &Term<Proxy>,
     palette: &Palette,
     selection_color: Hsla,
     fixed: scroll::Fixed,
-    link: Option<(GridPoint, GridPoint)>,
-    dashed: Option<(GridPoint, GridPoint)>,
+    link: &[Piece],
+    dashed: &[Piece],
 ) -> Snapshot {
     let content = term.renderable_content();
     let offset = content.display_offset as i32;
@@ -477,9 +479,9 @@ pub(super) fn snapshot(
                 ch: cell.c,
             });
         }
-        // 程序把路径折成几行时，行尾的留白和下一行的缩进不画线；OSC 8 链接的文字可以有空格。
-        let in_link = |span: Option<links::Span>| {
-            span.is_some_and(|(start, end)| start <= point && point <= end)
+        // OSC 8 链接的文字可以有空格，别的空白不画线
+        let in_link = |pieces: &[Piece]| {
+            pieces.iter().any(|piece| piece.has(point.line.0, col))
                 && (!cell.c.is_whitespace() || cell.hyperlink().is_some())
         };
         let underline = flags.intersects(Flags::ALL_UNDERLINES) || in_link(link);
