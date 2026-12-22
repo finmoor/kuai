@@ -12,6 +12,7 @@ use fr_core::agent::Caps;
 use fr_core::export::Exported;
 use fr_core::plugins::{Options, Outcome};
 use fr_core::preview::Preview;
+use fr_core::view::{self, Item};
 use fr_plugin::manifest::{Group, Manifest};
 use fr_plugin::proto::*;
 use fr_plugin::rpc::RpcError;
@@ -123,6 +124,10 @@ const FROM_KUAID: &[(&str, Check, Option<Check>)] = &[
         exact::<MentionList>,
         Some(read::<MentionsListed>),
     ),
+    ("view.open", exact::<ViewOpen>, Some(content)),
+    ("view.select", exact::<ViewSelect>, Some(content)),
+    ("view.action", exact::<ViewAction>, Some(read::<Outcome>)),
+    ("view.close", exact::<ViewClose>, None),
     ("field.options", exact::<FieldAsk>, Some(read::<Options>)),
     ("ping", any, None),
     ("cancel", exact::<Cancel>, None),
@@ -147,7 +152,30 @@ const FROM_PLUGIN: &[(&str, Check, Option<Check>)] = &[
     ("trigger.fired", read::<TriggerFired>, None),
     ("trigger.state", read::<TriggerState>, None),
     ("connect.state", exact::<ConnectState>, None),
+    ("view.changed", changed, None),
 ];
+
+/// 页面的内容。写坏的块读得进去（当不认得的），另外查。
+fn content(value: &Value) -> Result<(), String> {
+    read::<ViewContent>(value)?;
+    blocks(&value["blocks"])
+}
+
+fn changed(value: &Value) -> Result<(), String> {
+    read::<ViewChanged>(value)?;
+    blocks(&value["blocks"])
+}
+
+fn block(value: &Value) -> Result<(), String> {
+    blocks(&json!([value]))
+}
+
+fn blocks(value: &Value) -> Result<(), String> {
+    match view::faults(value).join("、") {
+        faults if faults.is_empty() => Ok(()),
+        faults => Err(faults),
+    }
+}
 
 /// 没有类型的（心跳）。
 fn any(_: &Value) -> Result<(), String> {
@@ -160,6 +188,8 @@ const PIECES: &[(&str, Check)] = &[
     ("AskView", read::<AskView>),
     ("Panel", read::<Panel>),
     ("Preview", read::<Preview>),
+    ("Block", block),
+    ("Item", read::<Item>),
 ];
 
 fn method(name: &str) -> Option<&'static (&'static str, Check, Option<Check>)> {
@@ -545,6 +575,13 @@ fn 字段都写到了() {
             ]),
         ),
         (core("quota.rs"), listed(&["Window"])),
+        (
+            core("view.rs"),
+            listed(&[
+                "Changed", "Item", "Status", "Button", "Style", "Confirm", "Shape", "Column",
+                "Align", "Row",
+            ]),
+        ),
         (core("shell.rs"), listed(&["Def", "Quote"])),
         (
             core("program.rs"),

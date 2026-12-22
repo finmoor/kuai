@@ -444,6 +444,71 @@ test("运行程序：到时候没做完、kuaid 不等了，连它起的一起�
   await assert.rejects(run(process.execPath, [], { signal: stop.signal }), { name: "AbortError" });
 });
 
+test("页面：只发变了的，点了、到时候了自己再问一遍，关了就停", async () => {
+  const one = plugin(`
+    const all = ["甲"];
+    const pages = kuai.pages({
+      list: {
+        show: async (view) => {
+          await null;
+          return { title: "清单", side: [{ id: "a", text: "甲" }], blocks: [{ kind: "text", text: view.item + all.join() }] };
+        },
+        actions: {
+          add: ({ values, item }, view) => {
+            all.push(values.text);
+            return { message: [item, view.item].join("/") };
+          },
+        },
+        close: (view) => kuai.notify("closed", { key: view.key, left: pages.views().length }),
+      },
+      clock: { every: 20, show: (view) => ({ blocks: [{ kind: "text", text: String((view.n = (view.n ?? 0) + 1)) }] }) },
+      web: { show: () => kuai.webPage((req, res) => res.end("好")) },
+      bad: { show: (view) => { if (view.item) throw new Error("坏了"); } },
+    });
+    kuai.serve({ ...pages.methods, refresh: () => pages.refresh() }, { on: pages.on });`);
+  await one.call("initialize", HELLO);
+  const by = { lang: "zh-CN" };
+  const text = (text) => [{ kind: "text", text }];
+  const side = [{ id: "a", text: "甲" }];
+  assert.deepEqual((await one.call("view.open", { key: "1", page: "list", by })).result, { item: "", title: "清单", side, blocks: text("甲") });
+  assert.deepEqual((await one.call("view.open", { key: "2", panel: "list", item: "a", by })).result.blocks, text("a甲"));
+  const changed = async () => (await one.next((message) => message.method === "view.changed")).params;
+  // 点了左栏：只发变了的，在回答之前
+  one.send({ id: "s", method: "view.select", params: { key: "1", item: "a" } });
+  const first = await one.next((message) => message.id === "s" || message.method === "view.changed");
+  assert.deepEqual(first.params, { key: "1", item: "a", blocks: text("a甲") });
+  assert.deepEqual((await one.next((message) => message.id === "s")).result, { item: "a" });
+  // 一处改了，开着的都变
+  const done = await one.call("view.action", { key: "2", action: "add", item: "r", values: { text: "乙" }, by });
+  assert.deepEqual(done.result, { message: "r/a" });
+  assert.deepEqual([await changed(), await changed()], ["1", "2"].map((key) => ({ key, blocks: text("a甲,乙") })));
+  // 没变的不发
+  await one.call("refresh");
+  assert.equal((await one.call("view.action", { key: "1", action: "no", by })).error.code, -32012);
+  assert.equal((await one.call("view.open", { key: "3", page: "none", by })).error.code, -32012);
+  one.send({ method: "view.close", params: { key: "1" } });
+  assert.deepEqual((await one.next((message) => message.method !== undefined)).params, { key: "1", left: 1 });
+  assert.equal((await one.call("view.select", { key: "1", item: "" })).error.code, -32012);
+  // 开着才隔一阵问一遍
+  await one.call("view.open", { key: "4", page: "clock", by });
+  assert.deepEqual(await changed(), { key: "4", blocks: text("2") });
+  one.send({ method: "view.close", params: { key: "4" } });
+  // 网页：关了就不听了，不因为 refresh 重开
+  const { web } = (await one.call("view.open", { key: "5", page: "web", by })).result;
+  await one.call("refresh");
+  const status = () => new Promise((resolve) => http.get({ host: "127.0.0.1", port: web.port, path: web.path }, (reply) => resolve(reply.resume().statusCode)).on("error", (err) => resolve(err.code)));
+  assert.equal(await status(), 200);
+  one.send({ method: "view.close", params: { key: "5" } });
+  await one.call("refresh");
+  assert.equal(await status(), "ECONNREFUSED");
+  // 一次出错不影响下一次
+  await one.call("view.open", { key: "6", page: "bad", by });
+  assert.equal((await one.call("view.select", { key: "6", item: "x" })).error.message, "坏了");
+  assert.deepEqual((await one.call("view.select", { key: "6", item: "" })).result, { item: "" });
+  one.child.stdin.end();
+  await one.closed;
+});
+
 test("数据目录：存下读得回，读不了的是给的那个", async () => {
   const data = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "kuai-sdk-")), "data");
   const one = plugin(

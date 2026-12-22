@@ -36,7 +36,7 @@
 - `protocol` 是协议号，两边要一样，清单里写的也是它。
 - `os`：`linux`、`macos`、`windows`。
 - 有设置的插件另带 `settings`，见 [settings.md](settings.md)。
-- `lanes`：同时最多给几个请求，不写都是 4。`act` 是做得久的几种（`caps`、`command.run`、`connect.open`、`files.get`、`quota`、`reach.command`），`watch` 是别的，各排各的。多的 kuaid 排着，排队的时间不算进时限；排了 30 秒还轮不到的不给了，用户看到「插件正忙」。
+- `lanes`：同时最多给几个请求，不写都是 4。`act` 是做得久的几种（`caps`、`command.run`、`connect.open`、`files.get`、`quota`、`reach.command`、`view.action`），`watch` 是别的，各排各的。多的 kuaid 排着，排队的时间不算进时限；排了 30 秒还轮不到的不给了，用户看到「插件正忙」。
 
 ## 心跳
 
@@ -87,7 +87,7 @@ kuaid 每 10 秒发一次，照抄 `n` 回去。连着 3 次没回算卡死了�
 |---|---|
 | `view` | 1 秒 |
 | `locate`、`session.open`、`records.read`（`mode` 不是 `open` 的）、`files.list`、`files.stat`、`field.options` | 10 秒 |
-| `notify.send`、`events.push`、`trigger.watch`、`trigger.unwatch` | 30 秒 |
+| `notify.send`、`events.push`、`trigger.watch`、`trigger.unwatch`、`view.open`、`view.select` | 30 秒 |
 | `caps`、`quota` | 100 秒 |
 | `files.get` | 写的文件 30 秒没变大，也没报[进度](#hostprogress) |
 | 别的，`records.read` 第一次读 | 60 秒 |
@@ -209,6 +209,7 @@ SDK 里是处理函数的第二个参数里的 `signal`（`AbortSignal`），直
 | `trigger.fired`（通知） | 触发器该运行了，见 [trigger.md](trigger.md) |
 | `trigger.state`（通知） | 触发器盯不了了、又好了，见 [trigger.md](trigger.md) |
 | `connect.state`（通知） | 打开着的连接断了、又连上了，见 [connect.md](connect.md#connectstate) |
+| `view.changed`（通知） | 页面、面板的内容变了，见 [page.md](page.md) |
 
 ## SDK
 
@@ -246,6 +247,7 @@ serve({
 | `progress(by, {text, done, total})` | 做到哪了 |
 | `keep.get(id)`、`keep.set(id, value)`、`keep.delete(id)` | 插件自己的密码、令牌 |
 | `run(command, args, {signal, timeout, cwd, env, input, encoding})` | 运行别的程序，见[下面](#运行别的程序) |
+| `pages({编号: {show, actions, every, close}})` | 页面、面板，见 [page.md](page.md#消息) |
 | `webPage(handler, {height, socket})` | 开一个网页，见[下面](#给一个网页) |
 | `webSocket(req, socket, head)` | 接下网页来的 WebSocket，见[下面](#给一个网页) |
 | `fired(key, summary)`、`trouble(key, err)` | 触发器该运行了；盯不了了（好了再叫一次，不带 `err`） |
@@ -292,6 +294,7 @@ serve(
 | `keep.get(id)`、`keep.set(id, value)`、`keep.delete(id)` | 没存过的 `get` 回 `None` |
 | `ask(method, params, timeout)` | 别的请求，`timeout` 是秒 |
 | `run(command, args, stop, timeout, cwd, env, input)` | 运行别的程序，见[下面](#运行别的程序)。`timeout` 是秒，回的 `stdout`、`stderr` 是字节 |
+| `pages({编号: {…}})` | 页面、面板，见 [page.md](page.md#消息)；`every` 是秒 |
 | `web_page(handler, height)` | 开一个网页，见[下面](#给一个网页)。`handler` 是 `BaseHTTPRequestHandler` 的子类，回 `(web, close)` |
 | `web_socket(handler)` | 接下网页来的 WebSocket：`recv()`、`send(what)`、`close()` |
 | `data_dir()`、`load(name, fallback)`、`save(name, value)` | 数据目录，读写里面的 JSON 文件 |

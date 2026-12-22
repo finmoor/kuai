@@ -373,6 +373,133 @@ def run(command, args=(), stop=None, timeout=20, cwd=None, env=None, input=b""):
             raise fail(f"{names[0]} 没有响应", codes.TIMEOUT, f"No response from {names[0]}")
 
 
+class _View:
+    """开着的一个页面、面板：`key`、`id`（清单里的编号）、`target`（面板对着的会话）、`item`（左栏选着的那一项）、
+    `by`。自己要记什么就放在它上面。"""
+
+    def __init__(self, params):
+        self.key = params["key"]
+        self.id = params.get("page") or params.get("panel")
+        self.target = params.get("target")
+        self.item = params.get("item", "")
+        self.by = params.get("by")
+        self._last = {}
+        self._shut = None
+        self._closed = threading.Event()
+        self._turn = threading.Lock()  # 一件件来：先算的先发，后算的不会被盖住
+
+
+class pages:
+    """页面、面板：`all` 是清单里的编号 → `{"show", "actions", "every", "close"}`。
+
+    `methods`、`on` 两样交给 `serve`：`kuai.serve({**board.methods}, on=board.on)`。
+
+    - `show(view)`：现在该是什么样，回 `{title, side, buttons, blocks}`，或 `{web, close}`（`web_page` 回的两样）、
+      `{terminal}`。打开、点了左栏、`refresh()` 时都来问它；和上次不一样的几样才发出去。
+    - `actions`：按钮、表单的编号 → 函数，收 `{item, values, by}` 和 `view`，做完自动 `refresh()`。
+    - `every`：开着的时候隔多少秒 `refresh()` 一次；没人看就不做。
+    - `close(view)`：关了。
+    """
+
+    def __init__(self, all):
+        self._all = all
+        self._open = {}
+        self.methods = {"view.open": self._opened, "view.select": self._select, "view.action": self._action}
+        self.on = {"view.close": self._close}
+
+    def views(self):
+        """开着的几个。"""
+        return list(self._open.values())
+
+    def refresh(self, which=lambda view: True):
+        """重新问一遍开着的，`which(view)` 不写就是全部。"""
+        for view in self.views():
+            if which(view):
+                try:
+                    self._again(view)
+                except Exception as err:
+                    _error("view.changed", err)
+
+    def _draw(self, view):
+        content = dict(self._all[view.id]["show"](view) or {})
+        shut = content.pop("close", None)
+        return {"item": view.item, **content}, shut
+
+    def _again(self, view):
+        with view._turn:
+            # 网页、终端自己会变，不重开
+            if view.key not in self._open or view._last.get("web") or view._last.get("terminal"):
+                return
+            content, _ = self._draw(view)
+            missing = object()
+            changed = {name: value for name, value in content.items() if view._last.get(name, missing) != value}
+            if changed and view.key in self._open:
+                notify("view.changed", {"key": view.key, **changed})
+                view._last.update(content)
+
+    def _opened(self, params):
+        view = _View(params)
+        if view.id not in self._all:
+            raise fail(f"没有这个页面：{view.id}", codes.MISSING, f"No such page: {view.id}")
+        # 这个回答发出去之前不说变了的
+        view._turn.acquire()
+        try:
+            view._last, view._shut = self._draw(view)
+        except BaseException:
+            view._turn.release()
+            raise
+        self._open[view.key] = view
+        every = self._all[view.id].get("every")
+        if every:
+            threading.Thread(target=self._keep, args=(view, every), daemon=True).start()
+        return _After(view._last, view._turn.release)
+
+    def _keep(self, view, every):
+        while not view._closed.wait(every):
+            self.refresh(lambda one: one is view)
+
+    def _find(self, key):
+        view = self._open.get(key)
+        if not view:
+            raise fail("页面已关闭", codes.MISSING, "The page is closed")
+        return view
+
+    def _select(self, params):
+        view = self._find(params["key"])
+        view.item = params["item"]
+        self._again(view)
+        return {"item": view.item}
+
+    def _action(self, params):
+        view = self._find(params["key"])
+        action = params["action"]
+        work = (self._all[view.id].get("actions") or {}).get(action)
+        if not work:
+            raise fail(f"没有这个操作：{action}", codes.MISSING, f"No such action: {action}")
+        done = work({"item": params.get("item", ""), "values": params.get("values") or {}, "by": params.get("by")}, view)
+        self.refresh()
+        return done
+
+    def _close(self, params):
+        view = self._open.pop(params["key"], None)
+        if not view:
+            return
+        view._closed.set()
+        if view._shut:
+            view._shut()
+        close = self._all[view.id].get("close")
+        if close:
+            close(view)
+
+
+class _After:
+    """回答，和发出去以后接着做的。"""
+
+    def __init__(self, result, then):
+        self.result = result
+        self.then = then
+
+
 def fired(key, summary=""):
     """触发器该运行了：`key` 是 `trigger.watch` 给的，`summary` 写进运行记录。"""
     notify("trigger.fired", {"key": key, "summary": summary})
@@ -480,7 +607,13 @@ def serve(methods, start=None, on=None, lanes=None):
             if work is None:
                 raise fail(f"没有这个方法：{method}", codes.NO_METHOD, f"No such method: {method}")
             result = work(params, stop) if takes_stop else work(params)
-            _send({"id": id, "result": {} if result is None else result})
+            if isinstance(result, _After):
+                try:
+                    _send({"id": id, "result": result.result})
+                finally:
+                    result.then()
+            else:
+                _send({"id": id, "result": {} if result is None else result})
         except Exception as err:
             # 停手时抛的不是毛病，不记日志
             cancelled = stop.is_set() and not isinstance(err, Failure)
