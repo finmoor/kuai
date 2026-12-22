@@ -50,7 +50,7 @@ pub struct Lanes {
 
 impl Lanes {
     /// 走 `act` 那条道的方法。
-    pub const ACT: [&str; 11] = [
+    pub const ACT: [&str; 12] = [
         "caps",
         "command.run",
         "connect.open",
@@ -62,6 +62,7 @@ impl Lanes {
         "quota",
         "reach.command",
         "step.run",
+        "view.action",
     ];
 }
 
@@ -884,6 +885,77 @@ pub struct ConnectState {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConnectClose {
     pub key: String,
+}
+
+// ---------- 页面、面板 ----------
+
+/// `view.open`：打开一个页面或面板。两端同时开着就是两个 `key`，各开各的。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ViewOpen {
+    pub key: String,
+    /// 清单里 `[[page]]` 的编号；打开的是面板时没有
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub page: String,
+    /// 清单里 `[[panel]]` 的编号
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub panel: String,
+    /// 面板对着的会话
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<fr_core::plugins::Target>,
+    /// 左栏原来选着哪一项：断线重连、插件重新启动以后接着看它。没有的就是头一次打开
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub item: String,
+    /// 开着的时候插件重新启动过，照原来的 `key` 再开一次
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub again: bool,
+    #[serde(default)]
+    pub by: By,
+}
+
+/// `view.open` 的回答：几块、一个网页、一个终端，给一样。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ViewContent {
+    #[serde(flatten)]
+    pub parts: fr_core::view::Changed,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<TerminalPlan>,
+}
+
+/// `view.select`：点了左栏一项。回的是变了的几样，多半是 `blocks`。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ViewSelect {
+    pub key: String,
+    pub item: String,
+}
+
+/// `view.action`：点了按钮、提交了表单。回 [`fr_core::plugins::Outcome`]。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ViewAction {
+    pub key: String,
+    /// 按钮的编号；表单是那一块的编号
+    pub action: String,
+    /// 表格里的按钮：那一行的编号；别的：左栏选着的那一项
+    #[serde(default)]
+    pub item: String,
+    /// 表单里填的，默认值填好了。密码类没改的不带
+    #[serde(default)]
+    pub values: fr_core::form::Values,
+    #[serde(default)]
+    pub by: By,
+}
+
+/// `view.close`（通知）：关了，这个 `key` 不再用。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ViewClose {
+    pub key: String,
+}
+
+/// `view.changed`（插件发的通知）：给了哪样换哪样，各样整份换。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ViewChanged {
+    pub key: String,
+    #[serde(flatten)]
+    pub parts: fr_core::view::Changed,
 }
 
 // ---------- 文件系统 ----------

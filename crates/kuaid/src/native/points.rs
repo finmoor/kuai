@@ -13,7 +13,7 @@ use fr_plugin::rpc::RpcError;
 use serde_json::Value;
 
 use super::Native;
-use super::running::{find_in, search_path};
+use super::running::{exited, find_in, search_path};
 
 /// 一个字段最多给几个选项
 const OPTIONS: usize = 1000;
@@ -26,13 +26,18 @@ pub(super) fn failed(plugin: &str, what: &str) -> impl Fn(RpcError) -> ApiError 
             true => ErrorCode::Cancelled,
             false => ErrorCode::Failed,
         };
+        // 做到一半它退出了：管子断了是我们这边的说法
+        let err = match err.is(RpcError::CLOSED) {
+            true => exited(),
+            false => err,
+        };
         ApiError::new(code, err.said())
     }
 }
 
 impl Native {
-    /// `plugin.run`：运行一条。`target` 里会话的名字、目录、程序由调用的人填好。
-    pub fn run_command(&self, ask: RunAsk) -> Result<Outcome> {
+    /// `plugin.run`：运行一条。
+    pub fn run_command(&self, mut ask: RunAsk) -> Result<Outcome> {
         let plugins = &self.0.plugins;
         let known = (plugins.offer(&ask.plugin, "command", &ask.command))
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound, tr("没有这条命令")))?;
@@ -42,6 +47,9 @@ impl Native {
             return Err(ApiError::new(ErrorCode::BadRequest, tr("此命令不适用于所选对象")).into());
         }
         let session = ask.target.session.clone();
+        if ask.target.kind == "session" {
+            ask.target = self.target(&session)?;
+        }
         let run = CommandRun {
             command: ask.command,
             target: ask.target,
@@ -115,7 +123,8 @@ impl Native {
             ) {
                 (id, "", "") => term(id).is_some(),
                 ("", _, "") => file.is_absolute() && file.exists(),
-                ("", "", page) => !page.is_empty(),
+                ("", "", page) => (page.split_once('/'))
+                    .is_some_and(|(plugin, id)| self.0.plugins.offer(plugin, "page", id).is_some()),
                 _ => false,
             }
         });

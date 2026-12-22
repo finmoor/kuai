@@ -470,6 +470,8 @@ pub struct Table {
     rows: Vec<Vec<String>>,
     /// 各列最宽多少格，超出的截断加「…」；0 是不限
     caps: Vec<usize>,
+    /// 靠右的几列
+    right: Vec<usize>,
 }
 
 impl Table {
@@ -477,11 +479,17 @@ impl Table {
         Table {
             rows: vec![headers.iter().map(|h| h.to_string()).collect()],
             caps: vec![0; headers.len()],
+            right: Vec::new(),
         }
     }
 
     pub fn cap(mut self, column: usize, width: usize) -> Table {
         self.caps[column] = width;
+        self
+    }
+
+    pub fn right(mut self, column: usize) -> Table {
+        self.right.push(column);
         self
     }
 
@@ -494,6 +502,15 @@ impl Table {
     }
 
     pub fn print(self) -> Result<()> {
+        let mut out = stdout();
+        for line in self.lines() {
+            writeln!(out, "{line}")?;
+        }
+        Ok(())
+    }
+
+    /// 对齐好的几行。
+    pub fn lines(self) -> Vec<String> {
         let rows: Vec<Vec<String>> = (self.rows.into_iter())
             .map(|row| {
                 (row.into_iter().enumerate())
@@ -517,18 +534,19 @@ impl Table {
                     .unwrap_or(0)
             })
             .collect();
-        let mut out = stdout();
-        for row in &rows {
-            let mut line = String::new();
-            for (i, cell) in row.iter().enumerate() {
-                line.push_str(cell);
-                if i + 1 < row.len() {
-                    line.push_str(&" ".repeat(widths[i] - cell.width() + 2));
+        (rows.iter())
+            .map(|row| {
+                let mut line = String::new();
+                for (i, cell) in row.iter().enumerate() {
+                    let pad = " ".repeat(widths[i] - cell.width());
+                    match self.right.contains(&i) {
+                        true => line.extend([pad.as_str(), cell, "  "]),
+                        false => line.extend([cell, pad.as_str(), "  "]),
+                    }
                 }
-            }
-            writeln!(out, "{}", line.trim_end())?;
-        }
-        Ok(())
+                line.trim_end().to_string()
+            })
+            .collect()
     }
 }
 

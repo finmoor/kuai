@@ -371,24 +371,7 @@ pub(super) fn handle(
             called.spawn(move || {
                 let done = serde_json::from_value::<fr_core::plugins::RunAsk>(params)
                     .map_err(bad)
-                    .and_then(|mut ask| {
-                        // 会话：名字、目录、里面的程序照会话列表的填
-                        if ask.target.kind == "session" {
-                            let info = (shared.terms.sessions().into_iter())
-                                .find(|info| info.term == ask.target.session)
-                                .ok_or_else(|| {
-                                    ApiError::not_found(tr("未找到终端会话（可能已结束）"))
-                                })?;
-                            ask.target.program = (info.talk.as_ref())
-                                .map(|talk| talk.agent)
-                                .or_else(|| info.slept.as_ref().and_then(|slept| slept.talk()))
-                                .map(|agent| agent.id.to_string())
-                                .unwrap_or_default();
-                            ask.target.name = fr_core::session_name::shown(&info);
-                            ask.target.path = info.cwd;
-                        }
-                        shared.native.run_command(ask)
-                    });
+                    .and_then(|ask| shared.native.run_command(ask));
                 conn.reply(id, done.and_then(|done| Ok(serde_json::to_value(done)?)));
             });
         }
@@ -467,6 +450,26 @@ pub(super) fn handle(
                 .and_then(|plugin| shared.native.using(&plugin))
                 .and_then(|using| Ok(serde_json::to_value(using)?));
             conn.reply(id, done);
+        }
+        fr_core::plugins::method::VIEW_OPEN => open_view(shared, conn, request),
+        fr_core::plugins::method::VIEW_SELECT => {
+            let called = Called::new(conn, id, &request.params);
+            let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
+            called.spawn(move || {
+                let done = (serde_json::from_value(params).map_err(bad))
+                    .and_then(|ask| shared.native.select_view(&ask));
+                conn.reply(id, done.map(|()| json!({})));
+            });
+        }
+        fr_core::plugins::method::VIEW_ACTION => {
+            let called = Called::new(conn, id, &request.params);
+            let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
+            called.spawn(move || {
+                let done = (serde_json::from_value(params).map_err(bad))
+                    .and_then(|ask| shared.native.act_view(ask))
+                    .and_then(|done| Ok(serde_json::to_value(done)?));
+                conn.reply(id, done);
+            });
         }
         // 网关（或别的主机的 kuaid）跟着一个网页看它开在哪个端口
         fr_core::plugins::method::VIEW_WEB => view_web(shared, conn, request),
@@ -989,7 +992,7 @@ pub(super) fn handle(
         }
         "term.input" => {
             let term = param("term").and_then(Value::as_str).unwrap_or_default();
-            if let Some(session) = shared.terms.get(term) {
+            if let Some(session) = shared.terms.find(term) {
                 session.typed(payload);
             }
         }
@@ -1035,7 +1038,7 @@ pub(super) fn handle(
         m::DAEMON_LOG => daemon_log(conn, id, request.params),
         "term.resize" => {
             if let Ok(params) = term_params(&request)
-                && let Some(session) = shared.terms.get(&params.term)
+                && let Some(session) = shared.terms.find(&params.term)
             {
                 session.resize(
                     Size::new(params.cols, params.rows),
@@ -1243,6 +1246,34 @@ fn connect_web(
         }
     }
     Ok(())
+}
+
+/// `plugin.view.open`：先回内容，之后每次变化一块，取消、断开就是关。
+fn open_view(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request) {
+    let id = request.id;
+    let called = Called::new(conn, id, &request.params);
+    let stop = called.caller.stopped.clone();
+    let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
+    called.spawn(move || {
+        let done = serde_json::from_value(params).map_err(bad).and_then(|ask| {
+            let block = |chunk: fr_core::view::Chunk| Response {
+                id,
+                chunk: true,
+                result: serde_json::to_value(chunk).ok(),
+                ..Default::default()
+            };
+            shared.native.open_view(
+                ask,
+                &|| stop.load(Ordering::Relaxed),
+                &mut |chunk, whole| {
+                    // 收得慢的不越积越多：前面的还没发出去就换成现在的整份。第 0 路是插件报的进度
+                    conn.out
+                        .push_change((id, 1), &block(chunk), || block(whole()));
+                },
+            )
+        });
+        conn.reply(id, done.map(|()| json!({})));
+    });
 }
 
 /// `plugin.view.web`：每次换地方回一块，关了才结束。

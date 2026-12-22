@@ -662,15 +662,31 @@ impl Plugins {
             .collect()
     }
 
-    /// 链接的网址里写着设置的（`{base}`）代好：各端不知道插件的设置。没填的留着花括号，各端当它不算链接。
+    /// 照设置来的代好，各端不知道插件的设置：链接的网址里写着的（`{base}`），没填的留着花括号，各端当它不算
+    /// 链接；页面让用户起的名字（`name_from`）。
     fn settled(&self, one: &Known) -> Vec<Offer> {
         let mut offers = one.offers.clone();
         let linked = |offer: &Offer| matches!(offer.what, What::Link { .. });
-        if !offers.iter().any(linked) {
+        let named = |id: &str| {
+            (one.manifest.page.iter()).find(|page| page.id == id && !page.name_from.is_empty())
+        };
+        if !offers.iter().any(linked)
+            && one
+                .manifest
+                .page
+                .iter()
+                .all(|page| named(&page.id).is_none())
+        {
             return offers;
         }
         let values = form::filled(&one.manifest.settings, &self.settings_of(one));
         for offer in &mut offers {
+            if let (What::Page {}, Some(page)) = (&offer.what, named(&offer.id))
+                && let Some(name) = values.get(&page.name_from).and_then(|name| name.as_str())
+                && let Some(name) = name.lines().map(str::trim).find(|line| !line.is_empty())
+            {
+                (offer.name, offer.name_en) = (name.chars().take(40).collect(), String::new());
+            }
             if let What::Link { url, .. } = &mut offer.what {
                 *url = fr_core::link_rule::fill(url, |name| {
                     let text = match values.get(name)? {
@@ -1115,7 +1131,7 @@ impl Plugins {
                     })
                     .unwrap_or_default(),
                 groups: manifest.map_or(Vec::new(), groups),
-                offers: installed.map_or(Vec::new(), |one| one.offers.clone()),
+                offers: installed.map_or(Vec::new(), |one| self.settled(one)),
                 about: manifest.map_or(String::new(), |one| one.about.clone()),
                 about_en: manifest.map_or(String::new(), |one| one.about_en.clone()),
                 events: manifest.map_or(Vec::new(), |one| one.events.subscribe.clone()),

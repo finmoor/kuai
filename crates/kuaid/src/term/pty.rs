@@ -103,11 +103,14 @@ impl Pty {
         cmd.current_dir(&spawn.cwd)
             .env_clear()
             .envs(shell_env(&shell, &spawn.env))
-            // 里面的程序看得出自己在 Kuai 的哪个终端里
-            .env("KUAI_TERM", &spawn.term)
             .stdin(Stdio::from(slave.try_clone()?))
             .stdout(Stdio::from(slave.try_clone()?))
             .stderr(Stdio::from(slave));
+        // 里面的程序看得出自己在 Kuai 的哪个终端里
+        match spawn.term.is_empty() {
+            true => cmd.env_remove("KUAI_TERM"),
+            false => cmd.env("KUAI_TERM", &spawn.term),
+        };
         // SAFETY: 闭包在 fork 之后、exec 之前的子进程里跑，只做系统调用
         unsafe {
             cmd.pre_exec(|| {

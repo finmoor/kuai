@@ -58,6 +58,11 @@ impl Host {
             .notify("trigger.state", json!(TriggerState { key, error }));
     }
 
+    /// 开着的页面、面板里有几样变了（`view.changed`）：请求回答了以后再发。
+    pub fn view_changed(&self, changed: &ViewChanged) {
+        self.0.notify("view.changed", json!(changed));
+    }
+
     /// 做到一半要人填几样、确认一下（`host.ask`）：等他填完。取消了、没人在场是
     /// [`RpcError::CANCELLED`]。
     pub fn ask(&self, ask: &HostAsk) -> Reply<fr_core::form::Values> {
@@ -235,6 +240,18 @@ pub trait Agent: Send + Sync + 'static {
     }
     fn connect_close(&self, close: ConnectClose) {}
 
+    // 页面、面板
+    fn view_open(&self, open: ViewOpen) -> Reply<ViewContent> {
+        Err(RpcError::unsupported())
+    }
+    fn view_select(&self, select: ViewSelect) -> Reply<fr_core::view::Changed> {
+        Err(RpcError::unsupported())
+    }
+    fn view_action(&self, action: ViewAction) -> Reply<fr_core::plugins::Outcome> {
+        Err(RpcError::unsupported())
+    }
+    fn view_close(&self, close: ViewClose) {}
+
     // 当目录打开的文件
     fn files_open(&self, open: FilesOpen) -> Reply<FilesOpened> {
         Err(RpcError::unsupported())
@@ -299,6 +316,9 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "reach.command" => rpc::result(agent.reach_command(rpc::params(params)?)?),
         "connect.test" => rpc::result(agent.connect_test(rpc::params(params)?)?),
         "connect.open" => rpc::result(agent.connect_open(rpc::params(params)?)?),
+        "view.open" => rpc::result(agent.view_open(rpc::params(params)?)?),
+        "view.select" => rpc::result(agent.view_select(rpc::params(params)?)?),
+        "view.action" => rpc::result(agent.view_action(rpc::params(params)?)?),
         "files.open" => rpc::result(agent.files_open(rpc::params(params)?)?),
         "files.list" => rpc::result(agent.files_list(rpc::params(params)?)?),
         "files.stat" => rpc::result(agent.files_stat(rpc::params(params)?)?),
@@ -331,6 +351,11 @@ fn notified(agent: &dyn Agent, method: &str, params: Value) {
         "connect.close" => {
             if let Ok(close) = serde_json::from_value(params) {
                 agent.connect_close(close);
+            }
+        }
+        "view.close" => {
+            if let Ok(close) = serde_json::from_value(params) {
+                agent.view_close(close);
             }
         }
         "files.close" => {

@@ -432,6 +432,12 @@ pub fn pick<'a>(all: &'a [TermInfo], query: &str) -> Result<&'a TermInfo> {
     .map(|(_, info)| *info)
 }
 
+/// 照编号或名称找。
+pub fn named(client: &mut Client, query: &str) -> Result<TermInfo> {
+    let all = list_sessions(client)?;
+    pick(&all, query).cloned()
+}
+
 /// 既给了会话又加了 `--current`：不猜用哪个（关错会话收不回）。
 fn both_targets() -> anyhow::Error {
     out::usage(tr("无法同时指定会话和 --current"))
@@ -1116,6 +1122,18 @@ fn attach(
         None => errln!("{}", tf!("已断开与 {term} 的连接", term = term)),
     }
     Ok(())
+}
+
+/// 接上插件页面里的终端（`kuai plugin view`）：断开就是关了页面，程序也结束。
+pub fn attach_view(client: &mut Client, term: &str) -> Result<()> {
+    let params = json!({ "term": term });
+    attach(
+        client,
+        m::TERM_ATTACH,
+        params,
+        false,
+        &detach_bytes("Ctrl+]")?,
+    )
 }
 
 /// 接入以后：一个线程读按键送过去（看到断开键就取消接入），一个线程跟着窗口大小改。

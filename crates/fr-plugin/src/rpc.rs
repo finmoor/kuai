@@ -153,10 +153,13 @@ pub const LATE: Duration = Duration::from_secs(10);
 
 /// 发出去、对方还没答的一个请求。
 enum Waiting {
-    Answer(mpsc::Sender<Result<Value, RpcError>>),
+    Answer(mpsc::Sender<Result<Value, RpcError>>, Option<Heard>),
     /// 不等了的：从什么时候起；给的东西等对方答了、断开了、过了 [`LATE`] 才丢掉
     Late(Instant, #[allow(dead_code)] Box<dyn Send>),
 }
+
+/// 读到回答的那一刻、读下一行之前要做的（见 [`Peer::call_heard`]）。
+pub type Heard = Box<dyn FnOnce(&Value) + Send>;
 
 /// 一条连接的这一头。
 pub struct Peer {
@@ -224,6 +227,19 @@ impl Peer {
         &self,
         method: &str,
         params: Value,
+        wait: impl FnMut() -> Result<Duration, RpcError>,
+        late: impl FnOnce() -> Box<dyn Send>,
+    ) -> Result<Value, RpcError> {
+        self.call_heard(method, params, None, wait, late)
+    }
+
+    /// 同 [`Self::call_while`]。`heard` 在读的那个线程里当场做：回答和紧跟着它来的通知要分先后的，等醒过来
+    /// 再做就晚了。
+    pub fn call_heard(
+        &self,
+        method: &str,
+        params: Value,
+        heard: Option<Heard>,
         mut wait: impl FnMut() -> Result<Duration, RpcError>,
         late: impl FnOnce() -> Box<dyn Send>,
     ) -> Result<Value, RpcError> {
@@ -232,7 +248,7 @@ impl Peer {
         }
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (send, receive) = mpsc::channel();
-        self.waiting().insert(id, Waiting::Answer(send));
+        self.waiting().insert(id, Waiting::Answer(send, heard));
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         if !self.write(&message) {
             self.waiting().remove(&id);
@@ -323,7 +339,7 @@ impl Peer {
                 (None, Some(id)) => {
                     // 不等了的（[`Waiting::Late`]）在这里丢掉
                     let waiting = id.as_u64().and_then(|id| self.waiting().remove(&id));
-                    if let Some(Waiting::Answer(waiting)) = waiting {
+                    if let Some(Waiting::Answer(waiting, heard)) = waiting {
                         let result = match map.remove("error") {
                             Some(error) => {
                                 Err(serde_json::from_value(error).unwrap_or_else(|_| {
@@ -333,6 +349,9 @@ impl Peer {
                             }
                             None => Ok(map.remove("result").unwrap_or(Value::Null)),
                         };
+                        if let (Ok(result), Some(heard)) = (&result, heard) {
+                            heard(result);
+                        }
                         let _ = waiting.send(result);
                     }
                 }

@@ -255,7 +255,7 @@ pub trait Backend: Send + Sync {
 
 /// 开一个新会话要的东西。
 pub struct Spawn {
-    /// 会话的编号
+    /// 会话的编号；不是会话的（[`Registry::open_view`]）是空的
     pub term: String,
     pub cwd: String,
     pub size: Size,
@@ -1380,6 +1380,8 @@ pub struct Registry(Arc<Inner>);
 
 struct Inner {
     sessions: Mutex<BTreeMap<String, Arc<Session>>>,
+    /// 插件页面里的终端（[`Registry::open_view`]）：不是会话，除了接上、输入、改大小，谁也看不到它们
+    views: Mutex<BTreeMap<String, Arc<Session>>>,
     /// 正在开的会话（见 [`Registry::open`]）；开完了叫醒 `opened` 上等着的
     opening: Mutex<Opening>,
     opened: Condvar,
@@ -1618,6 +1620,7 @@ impl Registry {
     pub fn new(spawner: Spawner) -> Registry {
         Registry(Arc::new(Inner {
             sessions: Mutex::default(),
+            views: Mutex::default(),
             opening: Mutex::default(),
             opened: Condvar::new(),
             next: AtomicU64::new(1),
@@ -1877,31 +1880,88 @@ impl Registry {
             made,
             before,
         } = new;
-        let cwd = cwd.as_str();
         // 预设的配置目录设进终端的环境（见 `crate::launch_env::lift`）
         let mut env = env;
         if let Some(start) = &start {
             env.extend(crate::launch_env::lift(&start.command));
         }
         let id = self.take_id();
-        let created = now_secs();
-        let backend = (self.0.spawner)(&Spawn {
+        let spawn = Spawn {
             term: id.clone(),
-            cwd: cwd.to_string(),
+            cwd,
             size,
             env,
             shell: shell.clone(),
             program,
-            key: key.clone(),
-            created,
-        })
-        .with_context(|| tf!("无法在 {dir} 中打开终端", dir = cwd))?;
-        let screen = Screen::new(size);
-        let session = Arc::new(Session {
-            id: id.clone(),
             key,
-            cwd: cwd.to_string(),
-            created,
+            created: now_secs(),
+        };
+        let session = self.spawn(id.clone(), spawn, ssh)?;
+        // 先记下名字再放进列表：不然列表里先出现默认的名字，下一次才换
+        self.0
+            .names
+            .opened(&id, session.created, &name, start, made, &shell);
+        if let Some(before) = before {
+            before(&id);
+        }
+        self.0.sessions.locked().insert(id, session.clone());
+        Ok(session)
+    }
+
+    /// 插件页面里的终端：运行 `program`，编号照会话的编，可它不是会话：不进列表，不归档、不休眠、不起名，
+    /// 不算有终端在跑，升级时不交接。丢掉返回的值就结束它。
+    pub fn open_view(
+        &self,
+        program: Vec<String>,
+        env: Vec<(String, String)>,
+        cwd: String,
+        size: Size,
+    ) -> Result<ViewTerm> {
+        {
+            let mut opening = self.0.opening.locked();
+            if opening.held {
+                anyhow::bail!(tr("kuaid 正在更新。请稍后重试。"));
+            }
+            opening.in_flight += 1;
+        }
+        let _opening = OpenGuard {
+            inner: &self.0,
+            key: String::new(),
+        };
+        let spawn = Spawn {
+            // 不告诉它在哪个终端里：编号对不上会话
+            term: String::new(),
+            cwd,
+            size,
+            env,
+            shell: Vec::new(),
+            program,
+            key: String::new(),
+            created: now_secs(),
+        };
+        let id = self.take_id();
+        let session = self.spawn(id.clone(), spawn, None)?;
+        session.discard();
+        self.0.views.locked().insert(id, session.clone());
+        session.backend.start(session.clone());
+        Ok(ViewTerm(session))
+    }
+
+    /// 起伪终端，还没登记。
+    fn spawn(
+        &self,
+        id: String,
+        spawn: Spawn,
+        ssh: Option<Arc<crate::sshx::Link>>,
+    ) -> Result<Arc<Session>> {
+        let backend = (self.0.spawner)(&spawn)
+            .with_context(|| tf!("无法在 {dir} 中打开终端", dir = spawn.cwd.as_str()))?;
+        let screen = Screen::new(spawn.size);
+        Ok(Arc::new(Session {
+            id,
+            key: spawn.key,
+            cwd: spawn.cwd,
+            created: spawn.created,
             backend,
             state: Mutex::new(State {
                 activity: Activity::new(&screen),
@@ -1922,16 +1982,7 @@ impl Registry {
             ssh,
             launch: Launch::default(),
             asleep: None,
-        });
-        // 先记下名字再放进列表：不然列表里先出现默认的名字，下一次才换
-        self.0
-            .names
-            .opened(&id, session.created, &name, start, made, &shell);
-        if let Some(before) = before {
-            before(&id);
-        }
-        self.0.sessions.locked().insert(id, session.clone());
-        Ok(session)
+        }))
     }
 
     /// 定时任务开的会话：没有客户端接着，叫 `key`（已经有这个名字的会话就报错）。
@@ -2015,7 +2066,7 @@ impl Registry {
         out: &Outbox,
     ) -> Result<()> {
         let session = self
-            .get(term)
+            .find(term)
             .ok_or_else(|| ApiError::not_found(tr("未找到终端会话（可能已结束）")))?;
         session.attach(caller, out, size, false, watch);
         self.follow(&session, caller);
@@ -2047,6 +2098,11 @@ impl Registry {
 
     pub fn get(&self, term: &str) -> Option<Arc<Session>> {
         self.0.sessions.locked().get(term).cloned()
+    }
+
+    /// 会话，或者插件页面里的终端：客户端接上、输入、改大小用。
+    pub fn find(&self, term: &str) -> Option<Arc<Session>> {
+        (self.get(term)).or_else(|| self.0.views.locked().get(term).cloned())
     }
 
     pub(crate) fn all(&self) -> Vec<Arc<Session>> {
@@ -2130,7 +2186,8 @@ impl Registry {
         let deadline = Instant::now() + wait;
         let (mut asleep, mut ending) = (Vec::new(), Vec::<Arc<Session>>::new());
         loop {
-            let sessions = std::mem::take(&mut *self.0.sessions.locked());
+            let mut sessions = std::mem::take(&mut *self.0.sessions.locked());
+            sessions.append(&mut self.0.views.locked());
             let (dormant, live): (Vec<_>, Vec<_>) =
                 (sessions.into_values()).partition(|session| session.asleep.is_some());
             asleep.extend(dormant);
@@ -2149,9 +2206,17 @@ impl Registry {
         }
     }
 
+    /// 升级换程序前：插件页面里的终端跟着页面走，不交接。
+    pub fn close_views(&self) {
+        for session in std::mem::take(&mut *self.0.views.locked()).into_values() {
+            session.backend.kill();
+        }
+    }
+
     /// 一个客户端不看了（`request` 为空：它整个断开了）。
     pub fn detach(&self, conn: u64, request: Option<u64>) {
-        for session in self.all() {
+        let views: Vec<_> = self.0.views.locked().values().cloned().collect();
+        for session in self.all().into_iter().chain(views) {
             session.detach(conn, request);
         }
     }
@@ -2346,6 +2411,24 @@ impl Registry {
     /// 升级换程序后接着编号。
     pub fn set_next(&self, next: u64) {
         self.0.next.fetch_max(next, Ordering::Relaxed);
+    }
+}
+
+/// 插件页面里的终端；丢掉就结束里面的程序。
+pub struct ViewTerm(Arc<Session>);
+
+impl ViewTerm {
+    pub fn id(&self) -> &str {
+        &self.0.id
+    }
+}
+
+impl Drop for ViewTerm {
+    fn drop(&mut self) {
+        if let Some(inner) = self.0.registry.upgrade() {
+            inner.views.locked().remove(&self.0.id);
+        }
+        self.0.backend.kill();
     }
 }
 

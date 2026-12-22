@@ -152,6 +152,14 @@ pub enum What {
     Mention {},
     /// 一种 shell（[`crate::shell`]）。各端都要认它的提示符，不看 `clients`
     Shell(crate::shell::Def),
+    /// 标题栏上的一个页面（[`crate::view`]）
+    Page {},
+    /// 别处的一块（[`crate::view`]）
+    Panel {
+        /// 在哪：`session`，会话详情里的一节
+        #[serde(default, rename = "where")]
+        place: String,
+    },
     /// 这一版不认得的
     #[default]
     #[serde(other)]
@@ -175,6 +183,8 @@ impl What {
             What::Link { .. } => "link",
             What::Mention {} => "mention",
             What::Shell(_) => "shell",
+            What::Page {} => "page",
+            What::Panel { .. } => "panel",
             What::Unknown => "",
         }
     }

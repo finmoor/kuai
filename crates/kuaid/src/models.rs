@@ -294,7 +294,7 @@ fn parse_agy(text: &str) -> Vec<ModelInfo> {
 }
 
 /// 去掉颜色这类控制序列（`ESC [ … 字母`、`ESC ] … BEL`）。
-fn strip_ansi(text: &str) -> String {
+pub(crate) fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {

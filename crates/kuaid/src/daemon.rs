@@ -220,6 +220,7 @@ impl Control for Daemon {
         }
         shared.kill_git();
         shared.terms.hold_opens();
+        shared.terms.close_views();
         // 从这里起不再读终端的输出：程序写的东西留在伪终端里，新程序接着读
         let gate = pty::freeze();
         let (next_term, frozen) = shared.terms.freeze();

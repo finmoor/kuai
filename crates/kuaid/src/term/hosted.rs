@@ -325,7 +325,10 @@ pub(crate) fn shell_env(extra: &[(String, String)], term: &str) -> Vec<(String, 
         let key = key.to_uppercase();
         key.starts_with("SSH_")
             || key.starts_with("FR_")
-            || matches!(key.as_str(), "GIT_ASKPASS" | "TERM" | "COLORTERM")
+            || matches!(
+                key.as_str(),
+                "GIT_ASKPASS" | "TERM" | "COLORTERM" | "KUAI_TERM"
+            )
     };
     let mut env: Vec<(String, String)> = std::env::vars_os()
         .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
@@ -355,6 +358,8 @@ pub(crate) fn shell_env(extra: &[(String, String)], term: &str) -> Vec<(String, 
         ]
         .map(|(key, value)| (key.to_string(), value.to_string())),
     );
+    // 不是会话的（插件页面里的终端）没有编号
+    env.retain(|(key, value)| key != "KUAI_TERM" || !value.is_empty());
     super::add_kuai_env(&mut env);
     env.extend(extra.iter().cloned());
     env

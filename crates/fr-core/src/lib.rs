@@ -90,6 +90,7 @@ pub mod term_text;
 pub mod term_wrap;
 pub mod textfile;
 pub mod user_path;
+pub mod view;
 pub mod watch;
 pub mod web;
 pub mod workfile;

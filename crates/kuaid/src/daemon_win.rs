@@ -223,6 +223,7 @@ impl Control for Daemon {
         shared.kill_git();
         // 不再开新的终端，正在开的开完（暂停、拍快照都包括它）
         shared.terms.hold_opens();
+        shared.terms.close_views();
         // 从这里起托管进程不再发输出：程序写的东西留在它们手里，新程序连上去接着收。有一个没
         // 确认停下就不换：交接出去的屏幕会缺一段
         if !shared.terms.pause_all() {

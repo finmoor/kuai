@@ -219,6 +219,25 @@ pub enum PluginCmd {
         #[arg(long, value_name = trc("参数名", "名称=值"), help = tr("预先回答插件的提问，可重复使用"))]
         answer: Vec<String>,
     },
+    #[command(about = tr("打开插件的页面或面板，以文字显示其内容"))]
+    View {
+        #[arg(value_name = trc("参数名", "页面"), help = tr("写成「插件名/编号」（见 kuai plugin show）"))]
+        key: String,
+        #[arg(long, value_name = trc("参数名", "会话"), help = tr("面板所属的会话：编号或名称"))]
+        session: Option<String>,
+        #[arg(long, value_name = trc("参数名", "编号"), help = tr("选择左栏中的一项"))]
+        select: Option<String>,
+        #[arg(long, value_name = trc("参数名", "编号"), help = tr("点击按钮或提交表单"))]
+        action: Option<String>,
+        #[arg(long, value_name = trc("参数名", "编号"), requires = "action", help = tr("按钮所在的表格行"))]
+        item: Option<String>,
+        #[arg(long = "value", value_name = trc("参数名", "名称=值"), requires = "action", help = tr("表单中填写的值，可重复使用"))]
+        values: Vec<String>,
+        #[arg(long, help = tr("保持打开，持续输出变化"))]
+        watch: bool,
+        #[arg(long, value_name = trc("参数名", "名称=值"), help = tr("预先回答插件的提问，可重复使用"))]
+        answer: Vec<String>,
+    },
     #[command(about = tr("列出插件在一段文字中识别的链接，以及点击后的操作"))]
     Links {
         #[arg(value_name = trc("参数名", "文字"))]

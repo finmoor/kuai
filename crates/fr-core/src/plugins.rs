@@ -57,6 +57,13 @@ pub mod method {
     /// 一个插件现在开着哪些（参数 `{ "plugin" }`），回 [`Using`](super::Using)：更新、停用、改设置、卸载
     /// 前先问，逐个告诉用户
     pub const USING: &str = "plugin.using";
+    /// 打开一个页面、面板（[`OpenAsk`](crate::view::OpenAsk)）：一直不结束，一块一个
+    /// [`Chunk`](crate::view::Chunk)，取消、断开就是关
+    pub const VIEW_OPEN: &str = "plugin.view.open";
+    /// 点了左栏一项（[`SelectAsk`](crate::view::SelectAsk)）
+    pub const VIEW_SELECT: &str = "plugin.view.select";
+    /// 点了按钮、提交了表单（[`ActionAsk`](crate::view::ActionAsk)），回 [`Outcome`](super::Outcome)
+    pub const VIEW_ACTION: &str = "plugin.view.action";
     /// kuaid 之间：开着的一样（参数 `{ "view" }`，它的 `key`）的网页在哪，一块一个
     /// [`WebPage`](super::WebPage)，插件重起换了端口再来一块，关了才结束
     pub const VIEW_WEB: &str = "plugin.view.web";
