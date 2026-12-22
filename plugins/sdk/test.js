@@ -4,6 +4,7 @@
 const assert = require("node:assert/strict");
 const childProcess = require("node:child_process");
 const fs = require("node:fs");
+const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
@@ -80,6 +81,7 @@ test("报错：给人看的带码和英文；意外的把堆栈写进日志；�
       known: () => { throw kuai.fail("文件已损坏", { code: kuai.codes.BROKEN, en: "The file is damaged" }); },
       plain: async () => { throw kuai.fail("不行"); },
       system: () => require("node:fs").readFileSync("/no/such/file"),
+      fetched: () => fetch("data:,x", { signal: AbortSignal.abort() }),
       nothing: () => {},
       circular: () => { const it = {}; it.it = it; return it; },
     });`);
@@ -90,6 +92,8 @@ test("报错：给人看的带码和英文；意外的把堆栈写进日志；�
   const system = (await one.call("system")).error;
   assert.equal(system.code, -32000);
   assert.match(system.message, /ENOENT/);
+  // fetch 的错（DOMException）code 是个小整数，也不是协议里的码
+  assert.equal((await one.call("fetched")).error.code, -32000);
   assert.deepEqual((await one.call("nothing")).result, {});
   assert.equal((await one.call("circular")).error.code, -32000);
   assert.equal((await one.call("toString")).error.code, -32601);
@@ -97,6 +101,64 @@ test("报错：给人看的带码和英文；意外的把堆栈写进日志；�
   await one.closed;
   assert.match(one.errors(), /system: Error: ENOENT[^]*at /);
   assert.doesNotMatch(one.errors(), /文件已损坏/);
+});
+
+test("开着端口、定时器、请求做到一半：关了标准输入也退出，端口放开", async () => {
+  const one = plugin(`
+    const http = require("node:http");
+    let port;
+    kuai.serve(
+      { port: () => ({ port }), forever: () => new Promise(() => {}) },
+      {
+        start: () =>
+          new Promise((resolve) => {
+            const server = http.createServer((request, response) => response.write("…"));
+            server.listen(0, "127.0.0.1", () => resolve((port = server.address().port)));
+            setInterval(() => {}, 1000);
+          }),
+      },
+    );`);
+  await one.call("initialize", HELLO);
+  const { port } = (await one.call("port")).result;
+  // 一个连着不断的客户端，一个没做完的请求
+  const client = net.connect(port, "127.0.0.1");
+  client.on("error", () => {});
+  client.write("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  await new Promise((resolve) => client.once("data", resolve));
+  void one.call("forever");
+  const since = Date.now();
+  one.child.stdin.end();
+  assert.equal(await one.closed, 0);
+  assert.ok(Date.now() - since < 2000);
+  const refused = await new Promise((resolve) => {
+    net.connect(port, "127.0.0.1", () => resolve("")).on("error", (err) => resolve(err.code));
+  });
+  assert.equal(refused, "ECONNREFUSED");
+});
+
+test("取消：那个请求的 signal 触发，回已取消；别的请求照做，也不记日志", async () => {
+  const one = plugin(`
+    const timers = require("node:timers/promises");
+    kuai.serve({
+      slow: (params, { signal }) => timers.setTimeout(params.ms, { done: true }, { signal }),
+      clean: (params, { signal }) =>
+        new Promise((resolve, reject) => signal.addEventListener("abort", () => reject(kuai.fail("收拾好了")))),
+    });`);
+  await one.call("initialize", HELLO);
+  one.send({ id: "a", method: "slow", params: { ms: 60000 } });
+  one.send({ id: "b", method: "slow", params: { ms: 300 } });
+  one.send({ id: "c", method: "clean" });
+  one.send({ method: "cancel", params: { id: "a" } });
+  one.send({ method: "cancel", params: { id: "c" } });
+  // 早就做完的、没有的：不理
+  one.send({ method: "cancel", params: { id: 1 } });
+  const reply = (id) => one.next((message) => message.id === id);
+  assert.deepEqual((await reply("a")).error, { code: -32007, message: "已取消", data: { en: "Canceled" } });
+  assert.deepEqual((await reply("c")).error, { code: -32000, message: "收拾好了" });
+  assert.deepEqual((await reply("b")).result, { done: true });
+  one.child.stdin.end();
+  await one.closed;
+  assert.equal(one.errors(), "");
 });
 
 test("start 抛错：握手回错误，说明原因", async () => {

@@ -36,6 +36,8 @@ const codes = {
   STALE: -32005,
   /** 正忙 */
   BUSY: -32006,
+  /** 取消了 */
+  CANCELLED: -32007,
   /** 文件坏了，或不是说的那种格式 */
   BROKEN: -32009,
   /** 文件太大 */
@@ -46,13 +48,18 @@ const codes = {
 
 /** 设置里现在填的（清单的 `[[setting]]`）：握手时填好，改了设置 kuaid 会重起插件。 */
 const settings = {};
-/** 等着回答的：请求的编号 → {resolve, reject, timer} */
+/** 问出去、等着回答的：编号 → {resolve, reject, timer} */
 const waiting = new Map();
 let asked = 0;
+/** 正在做的：kuaid 的请求的编号 → 停手用的 AbortController */
+const working = new Map();
+
+/** 给人看的错。别的错（系统的、`fetch` 的）也可能有 `code`，和这里的码不是一回事，所以单分一类。 */
+class Failure extends Error {}
 
 /** 一个给人看的错：`code` 见 `codes`，`en` 是英文的说法。 */
 function fail(message, { code = codes.OTHER, en } = {}) {
-  return Object.assign(new Error(message), { code, ...(en ? { en } : {}) });
+  return Object.assign(new Failure(message), { code, ...(en ? { en } : {}) });
 }
 
 /** 写一行日志：进 kuaid 的日志，开发模式下 `kuai plugin log` 也看得到。 */
@@ -128,7 +135,7 @@ function save(name, value) {
 
 /** 错误写成协议的样子。不是 `fail` 出来的把堆栈写进日志。 */
 function errorOf(method, err) {
-  if (Number.isInteger(err?.code)) {
+  if (err instanceof Failure) {
     return { code: err.code, message: err.message, ...(err.en ? { data: { en: err.en } } : {}) };
   }
   log(`${method}: ${err?.stack ?? err}`);
@@ -138,7 +145,8 @@ function errorOf(method, err) {
 /**
  * 在标准输入输出上服务。
  *
- * - `methods`：方法名 → `(params) => 回答`，可以是 async；没东西可回就不回。做不成抛 `fail(…)`。
+ * - `methods`：方法名 → `(params, { signal }) => 回答`，可以是 async；没东西可回就不回。做不成抛
+ *   `fail(…)`。`signal` 是 AbortSignal：kuaid 不等了（取消、超时）就触发，做得久的看着它停手。
  * - `start`：握手前先做的（连上什么、起本机的服务），做完才算起来；抛错就是起不来，原因写进日志。
  * - `on`：kuaid 发的通知，方法名 → `(params) => {}`。
  * - `lanes`、`screen`：见 plugins/docs/session.md、screen.md。
@@ -154,17 +162,24 @@ function serve(methods, { start, on = {}, lanes, screen } = {}) {
   };
 
   const answer = async (id, method, params) => {
+    const stop = new AbortController();
+    working.set(id, stop);
     try {
       const work = method === "initialize" ? initialize : Object.hasOwn(methods, method) ? methods[method] : null;
       if (!work) throw fail(`没有这个方法：${method}`, { code: codes.NO_METHOD, en: `No such method: ${method}` });
-      send({ id, result: (await work(params)) ?? {} });
+      send({ id, result: (await work(params, { signal: stop.signal })) ?? {} });
     } catch (err) {
-      send({ id, error: errorOf(method, err) });
+      // 停手时抛的（AbortError）不是毛病，不记日志
+      const cancelled = stop.signal.aborted && !(err instanceof Failure);
+      send({ id, error: cancelled ? { code: codes.CANCELLED, message: "已取消", data: { en: "Canceled" } } : errorOf(method, err) });
+    } finally {
+      working.delete(id);
     }
   };
 
   const noted = async (method, params) => {
     if (method === "ping") return notify("pong", { n: params.n });
+    if (method === "cancel") return working.get(params.id)?.abort();
     if (!Object.hasOwn(on, method)) return;
     try {
       await on[method](params);
