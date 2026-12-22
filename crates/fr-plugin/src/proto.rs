@@ -666,15 +666,16 @@ impl<'de> Deserialize<'de> for RecItem {
         let rev = map.remove("rev").and_then(|v| v.as_u64()).unwrap_or(1);
         let mut stop = None;
         if map.get("kind").and_then(Value::as_str) == Some("turn") {
-            let how: Stop = (map.remove("stop"))
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default();
-            stop = Some(how);
+            // 没写的是做完了；不认得的说法不记，也照做完了算
+            stop = match map.remove("stop") {
+                Some(how) => serde_json::from_value(how).ok(),
+                None => Some(Stop::Done),
+            };
             // 别的语言写的插件不用带上层的这两个字段
             map.entry("ms").or_insert(0.into());
             if !map.contains_key("outcome") {
-                let outcome = serde_json::to_value(how.outcome()).unwrap_or_default();
-                map.insert("outcome".into(), outcome);
+                let outcome = serde_json::to_value(stop.unwrap_or_default().outcome());
+                map.insert("outcome".into(), outcome.unwrap_or_default());
             }
         }
         let item: Item = serde_json::from_value(value).map_err(serde::de::Error::custom)?;
@@ -717,9 +718,6 @@ pub struct ContextUse {
 pub struct Screen {
     /// 屏幕上任何一格的字或样式、光标、主备用屏、终端模式、大小变了就加一
     pub rev: u64,
-    /// 每有字节写进这个终端加一
-    #[serde(default)]
-    pub seq: u64,
     pub cols: u16,
     pub rows: u16,
     /// 在备用屏里

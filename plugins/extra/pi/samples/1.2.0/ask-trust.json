@@ -2,7 +2,6 @@
   "about": "启动时问信不信任这个目录：一列选项选一个",
   "screen": {
     "rev": 1,
-    "seq": 0,
     "cols": 120,
     "rows": 32,
     "alt": false,

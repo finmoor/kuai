@@ -2,7 +2,6 @@
   "about": "刚启动：空的输入框",
   "screen": {
     "rev": 1,
-    "seq": 0,
     "cols": 120,
     "rows": 30,
     "alt": false,

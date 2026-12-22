@@ -2,7 +2,6 @@
   "about": "回答完了",
   "screen": {
     "rev": 14,
-    "seq": 0,
     "cols": 120,
     "rows": 30,
     "alt": true,

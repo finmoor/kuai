@@ -2,7 +2,6 @@
   "about": "敲了 /：候选列表在输入框上面",
   "screen": {
     "rev": 1,
-    "seq": 0,
     "cols": 120,
     "rows": 30,
     "alt": false,

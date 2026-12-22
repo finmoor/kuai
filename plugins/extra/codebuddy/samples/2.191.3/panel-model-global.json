@@ -2,7 +2,6 @@
   "about": "选模型的面板：全局那一页",
   "screen": {
     "rev": 1,
-    "seq": 0,
     "cols": 120,
     "rows": 30,
     "alt": false,

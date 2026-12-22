@@ -2,7 +2,6 @@
   "about": "在程序里新开了对话（/new）",
   "screen": {
     "rev": 5,
-    "seq": 0,
     "cols": 120,
     "rows": 30,
     "alt": true,

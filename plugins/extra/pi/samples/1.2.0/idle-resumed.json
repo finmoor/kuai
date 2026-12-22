@@ -2,7 +2,6 @@
   "about": "在程序里换到了别的对话（/resume）：重画那个对话，最后一行是记号",
   "screen": {
     "rev": 1,
-    "seq": 0,
     "cols": 120,
     "rows": 32,
     "alt": true,

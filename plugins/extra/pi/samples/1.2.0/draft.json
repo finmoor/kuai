@@ -2,7 +2,6 @@
   "about": "输入框里有没发的字",
   "screen": {
     "rev": 3,
-    "seq": 0,
     "cols": 120,
     "rows": 30,
     "alt": true,

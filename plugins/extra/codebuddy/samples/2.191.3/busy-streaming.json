@@ -2,7 +2,6 @@
   "about": "在输出回答",
   "screen": {
     "rev": 1,
-    "seq": 0,
     "cols": 120,
     "rows": 30,
     "alt": false,

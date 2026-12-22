@@ -2,7 +2,6 @@
   "about": "一轮做完：输入框里是程序给的建议（不是人敲的字）",
   "screen": {
     "rev": 1,
-    "seq": 0,
     "cols": 120,
     "rows": 36,
     "alt": false,

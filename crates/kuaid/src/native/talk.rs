@@ -193,7 +193,6 @@ impl Tracker {
         let shot = self.shot.as_ref()?;
         Some(Screen {
             rev: self.rev,
-            seq: 0,
             cols: shot.size.cols,
             rows: shot.size.rows,
             alt: shot.alt,
