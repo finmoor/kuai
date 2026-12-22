@@ -36,8 +36,8 @@ function book(file) {
 /** 运行 `codebuddy <参数>`，回它的输出；起不来、超时是空的。 */
 function codebuddy(args) {
   try {
-    // Windows 上是 npm 的 .cmd，要经 shell 起
-    return childProcess.execFileSync("codebuddy", args, { encoding: "utf8", timeout: 20000, shell: process.platform === "win32", stdio: ["ignore", "pipe", "ignore"] });
+    // Windows 上是 npm 的 .cmd，要经 shell 起；参数都是写死的，不用加引号
+    return childProcess.execSync(`codebuddy ${args}`, { encoding: "utf8", timeout: 20000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
   } catch {
     return "";
   }
@@ -45,7 +45,7 @@ function codebuddy(args) {
 
 let version;
 function programVersion() {
-  if (version === undefined) version = /\d+\.\d+\.\d+/.exec(codebuddy(["--version"]))?.[0] ?? null;
+  if (version === undefined) version = /\d+\.\d+\.\d+/.exec(codebuddy("--version"))?.[0] ?? null;
   return version;
 }
 
@@ -97,7 +97,7 @@ function caps(ask) {
   } catch {
     // 没有设置文件
   }
-  const listed = /Currently supported:\s*\(([^)]*)\)/.exec(codebuddy(["--help"]))?.[1] ?? "";
+  const listed = /Currently supported:\s*\(([^)]*)\)/.exec(codebuddy("--help"))?.[1] ?? "";
   const ids = listed.split(",").map((id) => id.trim()).filter(Boolean);
   // 设置里的那个不在说明里列着的也算
   if (typeof settings.model === "string" && settings.model && !ids.includes(settings.model)) ids.unshift(settings.model);

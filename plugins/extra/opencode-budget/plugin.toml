@@ -1,0 +1,23 @@
+# OpenCode 本月的花费占预算的百分之几，和各家的订阅额度列在一起。功能点：额度组（plugins/docs/quota.md）、
+# 设置（plugins/docs/settings.md）。
+protocol = 4
+name = "opencode-budget"
+version = "0.1.0"
+run = ["node", "main.js"]
+needs = "Node.js 18 以上、OpenCode 2.5 以上"
+
+[agent]
+for = "opencode"
+
+# 只做额度这一组：会话、画面照旧由随 Kuai 提供的那家做
+[[agent.group]]
+id = "quota"
+features = [{ id = "quota" }]
+
+[[setting]]
+id = "budget"
+label = "每月预算（美元）"
+label_en = "Monthly budget (USD)"
+kind = "number"
+required = true
+example = "50"

@@ -69,8 +69,8 @@ function book(file) {
 /** 运行 `pi <参数>`，回它的输出；起不来、超时是空的。 */
 function pi(args) {
   try {
-    // Windows 上 pi 是 npm 的 .cmd，要经 shell 起
-    return childProcess.execFileSync("pi", args, { encoding: "utf8", timeout: 20000, shell: process.platform === "win32", stdio: ["ignore", "pipe", "ignore"] });
+    // Windows 上 pi 是 npm 的 .cmd，要经 shell 起；参数都是写死的，不用加引号
+    return childProcess.execSync(`pi ${args}`, { encoding: "utf8", timeout: 20000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
   } catch {
     return "";
   }
@@ -78,7 +78,7 @@ function pi(args) {
 
 let version;
 function programVersion() {
-  if (version === undefined) version = /\d+\.\d+\.\d+/.exec(pi(["--version"]))?.[0] ?? null;
+  if (version === undefined) version = /\d+\.\d+\.\d+/.exec(pi("--version"))?.[0] ?? null;
   return version;
 }
 
@@ -134,7 +134,7 @@ function caps() {
     // 没有设置文件
   }
   const models = [];
-  for (const line of pi(["--list-models"]).split("\n").slice(1)) {
+  for (const line of pi("--list-models").split("\n").slice(1)) {
     const [provider, model, context, , thinking] = line.trim().split(/\s+/);
     if (!provider || !model) continue;
     models.push({

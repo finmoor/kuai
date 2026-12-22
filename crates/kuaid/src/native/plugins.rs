@@ -1189,6 +1189,11 @@ fn search_path() -> Option<String> {
     if cfg!(test) {
         return None;
     }
+    // 集成测试里插件要找到的是替身程序，不是这台机器上装的
+    #[cfg(debug_assertions)]
+    if let Ok(path) = std::env::var("FR_TEST_PATH") {
+        return Some(path);
+    }
     let env = crate::launch_env::Env::for_command("");
     env.get("PATH").map(str::to_string)
 }

@@ -1,0 +1,12 @@
+# 把对话导出成一个网页文件，不联网也能看。功能点：导出（plugins/docs/export.md）。
+protocol = 4
+name = "export-html"
+version = "0.1.0"
+run = ["node", "main.js"]
+needs = "Node.js 18 以上"
+
+[[export]]
+id = "html"
+name = "网页"
+name_en = "Web page"
+extension = "html"

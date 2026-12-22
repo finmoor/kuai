@@ -19,6 +19,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # 另装的插件是 Node.js 写的：crates/kuaid/tests/plugins.rs 真装上跑
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: 测试
         run: cargo test --workspace
 
@@ -35,7 +39,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev \
             libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libzstd-dev
-      - name: 测试（含 kuaid 的 tests/linux.rs）
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 测试（含 kuaid 的 tests/linux.rs、tests/plugins.rs）
         run: cargo test --workspace
 
   # 网页端（web/）：核心编成 WebAssembly，界面过类型检查、打包（缺英文译文时打包不过）

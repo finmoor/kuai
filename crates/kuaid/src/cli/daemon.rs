@@ -523,6 +523,7 @@ pub fn quota(ctx: &Ctx, args: QuotaArgs) -> Result<()> {
     let store = client.store()?;
     let machine = client.hello.machine.as_str();
     let mut sources = fr_core::quota::sources(machine, &fr_core::preset::resolved(&store));
+    let named = args.provider.is_some();
     if let Some(wanted) = args.provider {
         // 主机上装的插件也能查：连上了才知道有哪几家
         let known: Vec<&str> = (Program::all())
@@ -576,7 +577,21 @@ pub fn quota(ctx: &Ctx, args: QuotaArgs) -> Result<()> {
         return failed(&quota);
     }
     if quota.accounts.is_empty() {
-        errln!("{}", tr("暂无提供额度数据的订阅"));
+        // 指名要的那家：说没读成是为什么
+        let missed: &[_] = if named { &quota.missed } else { &[] };
+        for account in missed {
+            errln!(
+                "{}",
+                tf!(
+                    "{name}：{error}",
+                    name = account.name.as_str(),
+                    error = account.error.as_str()
+                )
+            );
+        }
+        if missed.is_empty() {
+            errln!("{}", tr("暂无提供额度数据的订阅"));
+        }
         return Ok(());
     }
     let mut table = Table::new(&[tr("订阅"), tr("档"), tr("已用"), tr("重置时间")]);
