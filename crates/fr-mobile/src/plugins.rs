@@ -1,6 +1,6 @@
 //! 主机页的「AI 程序」「插件」（同电脑版「管理此主机」的那两页，见 [`fr_core::plugins`]）：此主机上的插件，
 //! 安装、启用（先确认）、停用、更新、卸载；各家程序的版本、登录状态和提供方。手机上只改整家的提供方，
-//! 单个组在电脑版、网页里改。
+//! 单个组在电脑版、网页里改。会话各组这一次由谁提供也在这里。
 
 use fr_core::i18n::tr;
 use fr_core::plugins::{Choice, Named, Pick, Plugins, Source, View, method};
@@ -26,6 +26,12 @@ pub struct PluginLine {
     pub version: String,
     /// 另装的：从哪装的
     pub source: String,
+    /// 「常驻」；不是的是空的
+    pub resident: String,
+    /// 「有新版本」；没有是空的
+    pub newer: String,
+    /// 能「复制到…」
+    pub copy: bool,
     /// 做哪家程序（名字）
     pub program: String,
     /// 做哪几个组（「、」连着）
@@ -45,6 +51,26 @@ pub struct PluginLine {
     pub update: bool,
     /// 「卸载」前的确认；内置的没有
     pub remove: Option<RemoveAsk>,
+}
+
+/// 「复制到…」列的一台主机。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct CopyHost {
+    pub host: String,
+    pub name: String,
+    pub can: bool,
+    /// 不能选的原因（未连接、已安装哪一版）
+    pub note: String,
+}
+
+/// 一个会话的一个组这一次由谁提供。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SessionProvider {
+    pub group: String,
+    /// 「内置」、插件的名字
+    pub by: String,
+    /// 内置的是空的
+    pub version: String,
 }
 
 /// 卸载前的确认框。
@@ -108,6 +134,8 @@ pub struct ProviderOption {
 /// 一家程序的一个组由谁提供。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct GroupLine {
+    /// 组的编号（`session`、`screen`……）
+    pub group: String,
     pub label: String,
     /// 由谁做、怎么定的（「内置 · 自动」）；没人做是空的
     pub by: String,
@@ -142,6 +170,9 @@ fn plugin_list(view: View) -> PluginList {
                 name: row.name,
                 version: row.version,
                 source: row.source,
+                resident: row.resident,
+                newer: row.newer,
+                copy: row.copy,
                 program: row.program,
                 groups: row.groups,
                 state: row.state,
@@ -247,6 +278,72 @@ impl Core {
         self.plugin_change(&host, method::UPDATE, json!(ask))
     }
 
+    /// 「检查更新」：马上看一次各个来源。
+    pub fn plugin_outdated(&self, host: String) -> Result<PluginList, CoreError> {
+        self.plugin_change(&host, method::OUTDATED, json!({}))
+    }
+
+    /// 插件 `name` 能复制到哪几台：`host` 以外的各台主机（一起问，等最慢的一台）。
+    pub fn plugin_copy_hosts(&self, host: String, name: String) -> Vec<CopyHost> {
+        let asks = (self.inner.host_views().into_iter())
+            .filter(|one| one.id != host)
+            .map(|one| {
+                let conn = self.inner.conn_of(&one.id);
+                let name = name.clone();
+                async move {
+                    let target = match conn {
+                        None => Err(tr("未连接").to_string()),
+                        Some(conn) if !conn.can(CAP_PLUGINS) => {
+                            Err(tr("对方的常驻进程版本过旧").to_string())
+                        }
+                        Some(conn) => (conn.plugins(method::LIST, json!({})).await)
+                            .map(|list| list.copy_target(&name))
+                            .map_err(|err| format!("{err:#}")),
+                    };
+                    let (can, note) = match target {
+                        Ok(target) => (target.can, target.note),
+                        Err(note) => (false, note),
+                    };
+                    CopyHost {
+                        host: one.id,
+                        name: one.name,
+                        can,
+                        note,
+                    }
+                }
+            });
+        runtime().block_on(futures::future::join_all(asks))
+    }
+
+    /// 把插件 `name` 复制到主机 `to`；到了那边是「未确认」。
+    pub fn plugin_copy(&self, host: String, name: String, to: String) -> Result<(), CoreError> {
+        let (from, to) = (self.live(&host)?, self.live(&to)?);
+        runtime().block_on(from.plugin_copy(&name, to))?;
+        Ok(())
+    }
+
+    /// 会话这一次运行各组由谁提供；里面没有程序、没有插件在做的是空的。
+    pub fn session_providers(&self, host: String, session: String) -> Vec<SessionProvider> {
+        (self.inner)
+            .read_board(&host, |board| {
+                let talk = board.info(&session)?.talk.as_ref()?;
+                let rows = talk.by.iter().map(|one| {
+                    let (group, by) = one.shown();
+                    SessionProvider {
+                        group,
+                        by,
+                        version: match one.builtin {
+                            true => String::new(),
+                            false => one.version.clone(),
+                        },
+                    }
+                });
+                Some(rows.collect())
+            })
+            .flatten()
+            .unwrap_or_default()
+    }
+
     /// `data`：它保存的数据一起删。
     pub fn plugin_remove(
         &self,
@@ -308,6 +405,7 @@ impl Core {
                     groups: (provider.iter())
                         .flat_map(|one| one.groups.iter())
                         .map(|group| GroupLine {
+                            group: group.group.clone(),
                             label: group.label.clone(),
                             by: match group.by.is_empty() {
                                 true => String::new(),

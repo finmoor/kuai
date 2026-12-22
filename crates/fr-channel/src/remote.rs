@@ -1066,6 +1066,22 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    /// 把这台主机上的插件 `name` 复制到 `to` 那台：打成一份，经这一端转手装上（未确认的）。回那台改完
+    /// 以后的整份。
+    pub fn plugin_copy(
+        &self,
+        name: &str,
+        to: Arc<Connection>,
+    ) -> BoxFuture<'static, Result<fr_core::plugins::Plugins>> {
+        use fr_core::plugins::method;
+        let export = self.call(method::EXPORT, json!({ "name": name }), Vec::new());
+        async move {
+            let (pack, bytes) = export.await?;
+            parsed(to.call(method::IMPORT, pack, bytes).await?.0)
+        }
+        .boxed()
+    }
+
     /// 卸载 kuai 技能（`skill.uninstall`）。
     pub fn skill_uninstall(&self, dir: &str) -> BoxFuture<'static, Result<()>> {
         let ask = fr_core::skill::UninstallAsk {

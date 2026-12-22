@@ -458,8 +458,29 @@ pub struct PluginRow {
     pub newer: String,
     /// 能装到其他主机（另装的、读得了的）
     pub copy: bool,
+    /// 启用后一直跑着的：名称后面的小牌「常驻」；不是的是空的
+    pub resident: String,
+    /// 「设置」对话框；没有设置的没有这个按钮
+    pub settings: Option<Settings>,
     /// 「卸载」前的确认；内置的没有
     pub remove: Option<Remove>,
+}
+
+/// 「复制到其他主机」里的一台：能不能复制过去，不能的写明原因（已经装了哪一版）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct CopyTarget {
+    pub can: bool,
+    pub note: String,
+}
+
+/// 「设置」对话框：要填的几样和现在填的，画法见 [`crate::form::cells`]。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Settings {
+    pub title: String,
+    pub fields: Vec<crate::form::Field>,
+    pub values: crate::form::Values,
+    /// 密码类里已经填了的
+    pub set: Vec<String>,
 }
 
 /// 卸载前的确认框。
@@ -576,6 +597,22 @@ impl Plugins {
         Choice {
             picked: picked.to_string(),
             options,
+        }
+    }
+
+    /// 这台主机（这一份是它的）能不能装从别处复制来的插件 `name`。
+    pub fn copy_target(&self, name: &str) -> CopyTarget {
+        match self.named(name) {
+            None => CopyTarget {
+                can: true,
+                note: String::new(),
+            },
+            Some(plugin) => CopyTarget {
+                can: false,
+                note: crate::tf!("已安装 {version}", version = plugin.version.as_str())
+                    .trim_end()
+                    .to_string(),
+            },
         }
     }
 
@@ -733,6 +770,16 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
             None => String::new(),
         },
         copy: !plugin.builtin && plugin.state != State::Broken,
+        resident: match plugin.resident {
+            true => tr("常驻").to_string(),
+            false => String::new(),
+        },
+        settings: (!plugin.settings.is_empty()).then(|| Settings {
+            title: crate::tf!("「{name}」的设置", name = plugin.name.as_str()),
+            fields: plugin.settings.clone(),
+            values: plugin.values.clone(),
+            set: plugin.set.clone(),
+        }),
         remove: (!plugin.builtin).then(|| Remove {
             title: crate::tf!("卸载插件「{name}」？", name = plugin.name.as_str()),
             body: match plugin.dev {
@@ -908,6 +955,50 @@ mod tests {
         );
         assert_eq!(screen.by, "");
         assert_eq!(screen.missing, "无人提供：「fix」文件已更改，需重新确认");
+    }
+
+    #[test]
+    fn 复制到其他主机_已经装了的不能选_写明版本() {
+        let there = Plugins {
+            plugins: vec![
+                official(),
+                Plugin {
+                    version: "0.3.0".into(),
+                    ..plugin("fix", "claude", &["screen"], State::Disabled)
+                },
+            ],
+            programs: Vec::new(),
+        };
+        assert!(there.copy_target("other").can);
+        let has = there.copy_target("fix");
+        assert_eq!((has.can, has.note.as_str()), (false, "已安装 0.3.0"));
+    }
+
+    #[test]
+    fn 有设置的带对话框_一直运行的带小牌() {
+        let field = crate::form::Field {
+            id: "token".into(),
+            kind: crate::form::Kind::Secret,
+            ..Default::default()
+        };
+        let list = Plugins {
+            plugins: vec![
+                official(),
+                Plugin {
+                    settings: vec![field],
+                    set: vec!["token".into()],
+                    resident: true,
+                    ..plugin("events", "", &[], State::Enabled)
+                },
+            ],
+            programs: Vec::new(),
+        };
+        let view = list.view();
+        assert!(view.rows[0].settings.is_none() && view.rows[0].resident.is_empty());
+        let settings = view.rows[1].settings.as_ref().unwrap();
+        assert_eq!(settings.title, "「events」的设置");
+        assert_eq!((settings.fields.len(), settings.set.len()), (1, 1));
+        assert_eq!(view.rows[1].resident, "常驻");
     }
 
     #[test]

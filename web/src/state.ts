@@ -678,19 +678,30 @@ export function reconnect(redial = false): void {
  * 问一次、问完关掉。要输密码、确认主机密钥的不问，直接报错。
  */
 export async function storeOf(chain: string): Promise<unknown> {
+  const { conn: other } = await quietOn(chain);
+  try {
+    return await other.call("state.get", {});
+  } finally {
+    other.close();
+  }
+}
+
+/** 同 [`openOn`]，但不问人：要输密码、确认主机密钥的直接报错。用完 `close`。 */
+export async function quietOn(chain: string): Promise<{ conn: Conn; hello: Hello }> {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   const other = await Conn.open(`${scheme}://${location.host}/ws`);
   try {
     other.onAsk = (ask) => other.answer(ask.id, null);
-    await other.call<Hello>("hello", {
+    const shook = await other.call<Hello>("hello", {
       api: 1,
       client: `kuai-web/${__VERSION__}`,
       lang: lang.value,
       ...(chain ? { host: chain, quiet: true } : {}),
     });
-    return await other.call("state.get", {});
-  } finally {
+    return { conn: other, hello: shook };
+  } catch (err) {
     other.close();
+    throw err;
   }
 }
 

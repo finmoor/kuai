@@ -18,6 +18,13 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
+pub enum PluginsEvent {
+    /// 到主机（设备键）的插件页：复制过去的插件要在那里启用
+    Show(String),
+}
+
+impl EventEmitter<PluginsEvent> for PluginsPage {}
+
 pub struct PluginsPage {
     app: Entity<AppState>,
     /// 哪台主机
@@ -294,6 +301,16 @@ impl PluginsPage {
         });
     }
 
+    /// 「复制到…」：选其他主机。
+    fn copy_dialog(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let page = cx.entity().downgrade();
+        let show = move |key: String, _: &mut Window, cx: &mut App| {
+            page.update(cx, |_, cx| cx.emit(PluginsEvent::Show(key)))
+                .ok();
+        };
+        crate::plugins_copy::open(&self.app.clone(), &self.key, name, show, window, cx);
+    }
+
     /// 卸载前的确认：删什么；它存过数据的多一个勾选项（默认不删）。回车不算。
     fn remove_dialog(
         &mut self,
@@ -362,6 +379,7 @@ impl PluginsPage {
             theme.border,
             theme.mono_font_family.clone(),
         );
+        let accent = theme.primary;
         let tone = match row.tone {
             "ok" => theme.success,
             "warn" => theme.warning,
@@ -387,7 +405,33 @@ impl PluginsPage {
                             .font_family(mono.clone())
                             .text_color(muted)
                             .child(row.version.clone()),
-                    ),
+                    )
+                    .when(!row.resident.is_empty(), |line| {
+                        line.child(
+                            div()
+                                .flex_none()
+                                .px(px(6.))
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(border)
+                                .text_xs()
+                                .text_color(muted)
+                                .child(row.resident.clone()),
+                        )
+                    })
+                    .when(!row.newer.is_empty(), |line| {
+                        line.child(
+                            div()
+                                .id(("plugin-newer", index))
+                                .flex_none()
+                                .px(px(6.))
+                                .rounded(px(8.))
+                                .bg(accent.opacity(0.14))
+                                .text_xs()
+                                .text_color(accent)
+                                .child(row.newer.clone()),
+                        )
+                    }),
             )
             .when(!row.source.is_empty(), |cell| {
                 cell.child(
@@ -421,7 +465,7 @@ impl PluginsPage {
                         .text_color(muted),
                 )
             });
-        let mut actions = h_flex().gap(px(6.)).justify_end();
+        let mut actions = h_flex().flex_wrap().gap(px(6.)).justify_end();
         let busy = self.busy;
         if let Some(enable) = &row.enable {
             let (name, confirm) = (row.name.clone(), enable.confirm.clone());
@@ -452,10 +496,14 @@ impl PluginsPage {
         }
         if row.update {
             let update = row.name.clone();
+            // 来源里有新版本的突出它
+            let button = Button::new(("plugin-update", index)).small();
+            let button = match row.newer.is_empty() {
+                true => button.ghost(),
+                false => button.primary(),
+            };
             actions = actions.child(
-                Button::new(("plugin-update", index))
-                    .small()
-                    .ghost()
+                button
                     .label(tr("更新"))
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -464,6 +512,21 @@ impl PluginsPage {
                             ..Source::default()
                         });
                         this.run(method::UPDATE, ask, window, cx)
+                    })),
+            );
+        }
+        // 只有这一台主机时没有别处可复制
+        let elsewhere = !self.key.is_empty() || !self.app.read(cx).settings.servers().is_empty();
+        if row.copy && elsewhere {
+            let copy = row.name.clone();
+            actions = actions.child(
+                Button::new(("plugin-copy", index))
+                    .small()
+                    .ghost()
+                    .label(tr("复制到…"))
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.copy_dialog(copy.clone(), window, cx)
                     })),
             );
         }
@@ -491,7 +554,7 @@ impl PluginsPage {
     }
 }
 
-/// 表格的一行：名称、程序、提供、状态、按钮。窗口窄时中间三列收窄（字截断、悬停看全），按钮那列不动。
+/// 表格的一行：名称、程序、提供、状态、按钮。窗口窄时名称以外的各列收窄（字截断、悬停看全，按钮折行）。
 fn cells(
     border: Hsla,
     name: AnyElement,
@@ -511,7 +574,7 @@ fn cells(
         .child(div().w(px(120.)).min_w_0().child(program))
         .child(div().w(px(170.)).min_w_0().child(groups))
         .child(div().w(px(170.)).min_w(px(76.)).child(state))
-        .child(div().w(px(200.)).flex_none().child(act))
+        .child(div().w(px(290.)).min_w(px(130.)).child(act))
 }
 
 impl Render for PluginsPage {
@@ -539,6 +602,16 @@ impl Render for PluginsPage {
                     .child(tr(
                         "插件为 AI 程序提供对话功能。另装的插件需确认后才会运行。",
                     )),
+            )
+            .child(
+                Button::new("plugins-check")
+                    .small()
+                    .ghost()
+                    .label(tr("检查更新"))
+                    .disabled(!live || self.busy)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.run(method::OUTDATED, json!({}), window, cx)
+                    })),
             )
             .child(
                 Button::new("plugins-add")

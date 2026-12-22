@@ -578,6 +578,7 @@ pub(super) fn agent_request(
                         .and_then(|answer| native.answer(&answer))
                         .map(|()| json!({})),
                 };
+                let result = result.map_err(|err| crate::native::with_swap(native, &target, err));
                 conn.reply(id, result);
             });
         }

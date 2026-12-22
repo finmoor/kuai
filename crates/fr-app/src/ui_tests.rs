@@ -18,6 +18,7 @@ use crate::workspace::Workspace;
 
 mod export;
 mod notify;
+mod providers;
 
 /// 本地修改列表里的第一个文件
 const FIRST_FILE: (&str, usize) = ("change-file", 0);

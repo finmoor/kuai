@@ -242,6 +242,13 @@ button.ln:hover { background: var(--hover); }
 .cnote { display: flex; align-items: center; gap: 6px; padding-bottom: 6px; font-size: calc(12px * var(--k)); color: var(--warn); }
 .cnote > svg { width: 14px; height: 14px; flex: none; }
 .cnote span { flex: 1; min-width: 0; }
+.cnote .btn { flex: none; }
+/* 程序的界面认不出了：对话页顶上一条 */
+.unseen { flex: none; padding: 10px 24px 0; }
+.unseen > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; max-width: 736px; margin: 0 auto; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--warn) 8%, transparent); font-size: calc(13px * var(--k)); }
+.unseen svg { width: 16px; height: 16px; flex: none; color: var(--warn); }
+.unseen span { flex: 1; min-width: 160px; }
+@media (max-width: 760px) { .unseen { padding: 8px 12px 0; } }
 .cnote .ib { width: 22px; height: 22px; }
 /* 输入框底下的按钮（同电脑版 Trigger：32 高、左右 10、间距 7、圆角 9、14 号字） */
 .ctlb { flex: none; display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 10px; border-radius: 9px; font-size: calc(14px * var(--k)); color: var(--fg); white-space: nowrap; cursor: pointer; }

@@ -253,6 +253,7 @@ fun SessionMenu(
         commands.forEach { one ->
             MenuRow(R.drawable.ic_plug, one.name, trail = one.plugin, busy = busy == one.plugin + "/" + one.id) { command(one) }
         }
+        ProviderLines(core, host, id)
         ErrorLine(error)
     }
     if (ending) {

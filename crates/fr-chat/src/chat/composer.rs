@@ -276,6 +276,8 @@ impl ChatView {
                 right
             }
         };
+        let swap = (self.notice.is_some() && self.notice_swap)
+            .then(|| self.swap_button("chat-notice-swap", cx));
         let notice = self.notice.clone().map(|text| {
             h_flex()
                 .gap(px(6.))
@@ -284,6 +286,7 @@ impl ChatView {
                 .text_color(warning)
                 .child(ui::icon_small(IconName::CircleAlert))
                 .child(div().flex_1().min_w_0().child(text))
+                .children(swap)
                 .child(
                     Button::new("chat-notice-close")
                         .ghost()
@@ -338,6 +341,20 @@ impl ChatView {
                     ),
             )
             .into_any_element()
+    }
+
+    /// 「更换提供方」：到「AI 程序」页改「画面和操作」由谁做。
+    pub(super) fn swap_button(&self, id: &'static str, cx: &mut Context<Self>) -> Button {
+        let program = self.state.info.agent.id.to_string();
+        Button::new(id)
+            .ghost()
+            .xsmall()
+            .label(tr("更换提供方"))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(super::ChatEvent::SwapProvider {
+                    program: program.clone(),
+                })
+            }))
     }
 
     /// 额度用了 75% 以上：输入框上方一条（第六版 `.ub`），点「详情」看各个时段；用完了的带「转交」。

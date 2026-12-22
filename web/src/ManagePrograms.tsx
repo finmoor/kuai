@@ -8,7 +8,7 @@ import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t } from "./i18n";
 import { PresetIcon, type IconView } from "./ManagePresets";
-import { loadPlugins, Pick, plugins } from "./plugins";
+import { loadPlugins, Pick, plugins, pointed } from "./plugins";
 import { call, can, core, generation, go, handshake, link, listed, listedKeys, narrow, open, see, termSize, type Call } from "./state";
 import { fail, reason } from "./ui";
 
@@ -137,7 +137,9 @@ export function ProgramsSection() {
   // 「提供方」：主机有插件这项功能才有这一列
   const prov = can("plugins");
   const providers = plugins.value?.view?.providers ?? [];
-  const [open, setOpen] = useState<string[]>([]);
+  const [open, setOpen] = useState<string[]>(pointed.value ? [pointed.value.program] : []);
+  useEffect(() => () => void (pointed.value = null), []);
+  const point = pointed.value;
   return (
     <div class="pg mpg mprog">
       <h2>
@@ -163,7 +165,10 @@ export function ProgramsSection() {
           const provider = providers.find((one) => one.program === row.id);
           const expands = prov && (provider?.groups.length ?? 0) > 0;
           const isOpen = expands && open.includes(row.id);
-          const toggle = () => setOpen(isOpen ? open.filter((one) => one !== row.id) : [...open, row.id]);
+          const toggle = () => {
+            pointed.value = null;
+            setOpen(isOpen ? open.filter((one) => one !== row.id) : [...open, row.id]);
+          };
           return (
           <Fragment key={row.id}>
             <div class={`trw ${expands ? "ai-exp" : ""}`} onClick={expands ? toggle : undefined}>
@@ -206,9 +211,9 @@ export function ProgramsSection() {
             </div>
             {isOpen &&
               provider?.groups.map((group) => (
-                <div key={`${row.id}:${group.group}`} class="trw ai-grp">
+                <div key={`${row.id}:${group.group}`} class={`trw ai-grp ${point?.program === row.id && point.group === group.group ? "point" : ""}`}>
                   <span class="pn">{group.label}</span>
-                  <span class="ai-gw" title={group.by ? undefined : group.missing}>
+                  <span class="ai-gw" title={group.by ? `${group.by} · ${group.why}` : group.missing}>
                     {group.by ? (
                       <>
                         {group.by} <span class="mut">· {group.why}</span>

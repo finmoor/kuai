@@ -86,7 +86,7 @@ fun SessionScreen(
                 val wants = picked ?: (row?.chatFirst == true || show == SessionShow.CHAT)
                 val switches = talk || row?.talkSaved == true
                 Header(found, host.name, onBack, if (canFiles) ({ files = true }) else null, if (switches) wants else null, { picked = !wants }) { menu = true }
-                if (talk && wants) ChatBody(core, host.id, id, row?.tool) else TerminalBody(core, host.id, id, chat = wants)
+                if (talk && wants) ChatBody(core, host.id, id, row?.tool, onTerminal = { picked = false }) else TerminalBody(core, host.id, id, chat = wants)
             }
             nav.pages.lastOrNull()?.let { FilePageHost(nav, it) }
         }

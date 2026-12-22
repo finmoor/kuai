@@ -3,6 +3,7 @@
 // 点按钮浮在会话上（不记）。网页没有「在 VS Code 中打开」那一行。
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
+import { provider_rows } from "./core/fr_web";
 import { filesUrl } from "./filesState";
 import { gitUrl } from "./gitState";
 import { Icon } from "./icons";
@@ -113,11 +114,13 @@ function Card(props: { row: SessionRow; floating: boolean }) {
   const { row } = props;
   void tick.value;
   const group = groupOf(row.id);
-  const info = sessionInfo(row.id) as (ReturnType<typeof sessionInfo> & { talk?: { work?: string } }) | null;
+  const info = sessionInfo(row.id) as (ReturnType<typeof sessionInfo> & { talk?: { work?: string; by?: unknown[] } }) | null;
   const home = group && group.kind !== "scratch" ? group.key : (info?.cwd ?? "");
   const work = info?.talk?.work || "";
   const dir = work || home;
   const git = group?.kind === "repo";
+  // 这一次运行各组由谁提供
+  const by = info?.talk?.by?.length ? (JSON.parse(provider_rows(JSON.stringify(info.talk.by))) as [string, string, string][]) : [];
   useEffect(() => {
     if (git && dir) void want(dir);
   }, [git, dir, tick.value]);
@@ -182,6 +185,20 @@ function Card(props: { row: SessionRow; floating: boolean }) {
             {change.label}
             <span class="end">{change.end}</span>
           </button>
+        </div>
+      )}
+      {by.length > 0 && (
+        <div class="sec">
+          <div class="cr head">{t("提供方")}</div>
+          {by.map(([name, who, version]) => (
+            <div key={name} class="cr by">
+              {name}
+              <span class="end" title={who}>
+                <span class="who">{who}</span>
+                {version && <code>{version}</code>}
+              </span>
+            </div>
+          ))}
         </div>
       )}
       {rows.some((one) => one.id !== row.id) && (

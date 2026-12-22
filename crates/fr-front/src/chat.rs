@@ -382,6 +382,12 @@ pub struct ChatInfo {
     pub status: ChatStatus,
     /// 程序的名字（Claude、Codex……）
     pub agent: String,
+    /// 程序在程序表里的编号（「更换提供方」到「AI 程序」页找它）
+    pub program: String,
+    /// 程序的界面认不出了，要到终端操作：对话页顶上写一条
+    pub unseen: bool,
+    /// 「画面和操作」组还有别的插件能做：给「更换提供方」
+    pub swap: bool,
     /// 输入框上方按钮写的：模型名、思考深度（空的是默认）、速度（标准是空的）、模式（能切的不到两种
     /// 是 None）
     pub model: String,
@@ -1260,6 +1266,9 @@ fn info_of(state: &ChatState) -> ChatInfo {
             Status::Failed => ChatStatus::Failed,
         },
         agent: info.agent.label().to_string(),
+        program: info.agent.id.to_string(),
+        unseen: !state.archived && info.unseen,
+        swap: info.swap,
         model: model_name,
         effort,
         tier,

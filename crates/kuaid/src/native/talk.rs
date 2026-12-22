@@ -4,7 +4,7 @@
 //! 会话，连着对话时追读记录。问插件都不拿着锁。往终端里写的动作在 [`act`]。
 
 mod act;
-pub use act::NotReady;
+pub use act::{NotReady, blamed};
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -48,6 +48,9 @@ const WATCHED_IDLE: Duration = Duration::from_secs(30);
 const SETTLE: Duration = Duration::from_secs(30);
 /// 画面上不在干活了持续这么久才算停下（两次工具调用之间有空档）
 const QUIET: Duration = Duration::from_secs(2);
+/// 认不出界面这么久才告诉人（一闪而过的不算）；还没认出过的（程序在启动）多等一阵
+const UNSEEN: Duration = Duration::from_secs(5);
+const UNSEEN_START: Duration = Duration::from_secs(20);
 /// 记录里更早的还没给时，整份里「第一条是第几条」从这个数起（往前翻一页减一页，见 [`Core::pages`]）
 const FAR: usize = 1_000_000_000;
 
@@ -268,6 +271,8 @@ struct Core {
     view_at: Option<Instant>,
     /// 认出过这家程序的界面（没认出过的算启动中）
     recognized: bool,
+    /// 从什么时候起认不出界面（或插件一直报错）；认得出是 None
+    unseen: Option<Instant>,
     busy_at: Option<Instant>,
     working_since: Option<u64>,
     /// 程序最近在哪个目录里干活（改的文件、命令的工作目录）
@@ -453,6 +458,7 @@ impl Talk {
                 view_rev: 0,
                 view_at: None,
                 recognized: false,
+                unseen: None,
                 busy_at: None,
                 working_since: None,
                 last_dir: PathBuf::new(),
@@ -581,12 +587,17 @@ impl Talk {
     /// 接手。画面和操作组是对着会话组认出的对话做的，会话组换了它跟着换。
     fn handed(&self, group: Group, label: &str) {
         let was = self.core().by.insert(group, label.to_string());
-        if was.is_none_or(|was| was == label) {
+        if was.as_ref().is_none_or(|was| was == label) {
             return;
         }
         self.lost(group);
         if group == Group::Session {
             self.lost(Group::Screen);
+        }
+        // 换了一家认画面的（不是同一个插件重起）：重新算认不认得出
+        let name = |label: &str| label.split('#').next().unwrap_or_default().to_string();
+        if group == Group::Screen && was.is_some_and(|was| name(&was) != name(label)) {
+            self.core().unseen = None;
         }
     }
 
@@ -1003,7 +1014,10 @@ impl Talk {
         };
         let mut view: View = match plugin.call("view", &ask) {
             Ok(view) => view,
-            Err(err) => return self.failed(Group::Screen, plugin, &err),
+            Err(err) => {
+                self.core().unseen.get_or_insert_with(Instant::now);
+                return self.failed(Group::Screen, plugin, &err);
+            }
         };
         // 提问比屏幕高：把滚出去的那几行补上再问一次
         if (1..=OVER_ROWS).contains(&view.above) {
@@ -1056,8 +1070,12 @@ impl Talk {
         if view.rebind {
             core.locate_now = true;
         }
-        if view.screen != ScreenKind::Unknown {
-            core.recognized = true;
+        match view.screen {
+            ScreenKind::Unknown => drop(core.unseen.get_or_insert_with(Instant::now)),
+            _ => {
+                core.recognized = true;
+                core.unseen = None;
+            }
         }
         if view.busy == Tri::Yes {
             core.busy_at = Some(Instant::now());
@@ -1198,7 +1216,18 @@ impl Talk {
 
     /// 三个来源合成会话现在的样子，变了就推。
     fn sync(&self) {
+        let version = (self.core().version.as_deref()).and_then(Version::parse);
+        let (doing, swap) =
+            (self.plugins).standby(self.program.id, Group::Screen, version.as_ref());
         let mut core = self.core();
+        // 启动时画面空着的那一阵不算
+        let patience = match core.recognized {
+            true => UNSEEN,
+            false => UNSEEN_START,
+        };
+        // 指定的那个做不了、又有别的能做：同样操作不了
+        let unseen =
+            (!doing && swap) || core.unseen.is_some_and(|since| since.elapsed() >= patience);
         let view = core.view.clone();
         let hook = core.hook;
         let hooked = |want: HookState| hook.is_some_and(|(state, _)| state == want);
@@ -1325,9 +1354,12 @@ impl Talk {
                         group: group.id().to_string(),
                         plugin: plugin.to_string(),
                         version: version.to_string(),
+                        builtin: self.plugins.is_builtin(plugin),
                     }
                 })
                 .collect(),
+            unseen,
+            swap,
             ..Info::default()
         };
         if info != core.state.info {
@@ -1458,6 +1490,11 @@ impl Talk {
         Some((self.program.bin(), conversation))
     }
 
+    /// 「画面和操作」组还有没有别的插件能做。
+    pub fn can_swap(&self) -> bool {
+        self.core().state.info.swap
+    }
+
     /// 排查用：现在认成了什么（`kuai session talk`）。
     pub fn inspect(&self) -> serde_json::Value {
         let core = self.core();
@@ -1503,6 +1540,13 @@ impl Talk {
     }
 
     /// 测试用：不等各种间隔，下一步就认会话、读记录；画面上刚才的「在干活」不算数。
+    /// 测试用：认不出界面已经很久了（不等 [`UNSEEN_START`]）。
+    #[cfg(test)]
+    pub fn age_unseen(&self) {
+        let mut core = self.core();
+        core.unseen = core.unseen.and_then(|at| at.checked_sub(UNSEEN_START));
+    }
+
     #[cfg(test)]
     pub(super) fn rush(&self) {
         let mut core = self.core();

@@ -417,6 +417,7 @@ impl Workspace {
                 ManagerEvent::RunInTerminal(entry, start) => {
                     this.new_terminal_for(entry.clone(), start.clone(), window, cx)
                 }
+                ManagerEvent::Plugins(host) => this.host_plugins(host.clone(), window, cx),
                 ManagerEvent::RunCommand(start) => {
                     this.show_terms(window, cx);
                     let start = start.clone();
@@ -444,6 +445,9 @@ impl Workspace {
                             manager.show_section(crate::manager::Section::Daemon, None, cx)
                         });
                         this.show_page(Page::Servers, window, cx);
+                    }
+                    TaskPageEvent::SwapProvider { program } => {
+                        this.swap_provider(program, window, cx)
                     }
                     TaskPageEvent::OpenRepo(entry) => this.open_repo_git(entry, window, cx),
                     TaskPageEvent::OpenChat(id) => {
@@ -534,6 +538,7 @@ impl Workspace {
                         this.show_page(Page::Tasks, window, cx);
                     }
                     Go::Sessions => this.show_terms(window, cx),
+                    Go::Provider { program } => this.swap_provider(program, window, cx),
                 },
             ),
             cx.subscribe_in(&board, window, |this, _, event: &Waiting, window, cx| {
@@ -2243,6 +2248,36 @@ impl Workspace {
             self.toggle_settings(window, cx);
         }
         self.show_page(Page::Servers, window, cx);
+    }
+
+    /// 对话页的「更换提供方」：到「AI 程序」页，标出程序 `program` 的「画面和操作」那一组。
+    fn swap_provider(&mut self, program: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_host_section(crate::manager::Section::Programs, window, cx);
+        self.manager.update(cx, |manager, cx| {
+            manager.point_provider(program, "screen", cx)
+        });
+    }
+
+    /// 到主机 `host` 的插件页：已经有它的窗口就用那个窗口，没有就把这个窗口换成它。
+    fn host_plugins(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {
+        let section = crate::manager::Section::Plugins;
+        if host == self.host {
+            return self.open_host_section(section, window, cx);
+        }
+        let Some(open) = self.window_of(&host, cx) else {
+            self.set_host(host, window, cx);
+            return self.open_host_section(section, window, cx);
+        };
+        cx.defer(move |cx| {
+            open.handle
+                .update(cx, |_, window, cx| {
+                    window.activate_window();
+                    open.workspace
+                        .update(cx, |ws, cx| ws.open_host_section(section, window, cx))
+                        .ok();
+                })
+                .ok();
+        });
     }
 
     /// Ctrl+Shift+A：打开会话页；已经在上面就回到原来那一页。

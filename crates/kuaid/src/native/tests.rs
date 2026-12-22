@@ -287,6 +287,39 @@ fn 终端里的_claude_code_看成对话_认会话_读屏_读记录_换对话() 
 }
 
 #[test]
+fn 界面认不出一阵才说_认出来就撤_发不出去怪提供方_列表里带着由谁提供() {
+    let stage = Stage::new("unseen");
+    stage.register(FIRST);
+    let input = [
+        "",
+        RULE,
+        "❯ ",
+        RULE,
+        "  ⏵⏵ auto mode on (shift+tab to cycle)",
+    ];
+    stage.draw(&input);
+    let state = stage.step();
+    assert!(!state.info.unseen && !state.info.swap);
+    let by = stage.talk.brief().unwrap().by;
+    let groups: Vec<&str> = by.iter().map(|one| one.group.as_str()).collect();
+    assert_eq!(groups, ["session", "screen"]);
+    assert!(by.iter().all(|one| one.builtin && !one.version.is_empty()));
+
+    // 刚认不出（一闪而过）：不说
+    stage.draw(&["something new", "that nobody has seen"]);
+    assert!(!stage.step().info.unseen);
+    stage.talk.age_unseen();
+    assert!(stage.step().info.unseen);
+    // 这时发话：怪做「画面和操作」的插件（没有别的插件能做，就不给「更换提供方」）
+    let err = stage.talk.send("你好").unwrap_err();
+    assert!(talk::blamed(&err), "{err:#}");
+    assert!(!stage.talk.can_swap());
+
+    stage.draw(&input);
+    assert!(!stage.step().info.unseen);
+}
+
+#[test]
 fn 接续_在跑的对话给得出记录的路径_找不到记录的给不出() {
     let mut stage = Stage::new("handoff");
     stage.register(FIRST);

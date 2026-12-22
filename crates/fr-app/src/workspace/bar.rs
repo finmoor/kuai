@@ -52,14 +52,7 @@ impl Workspace {
             self.show_terms(window, cx);
             return;
         }
-        let other = crate::windows::all(cx).into_iter().find(|open| {
-            open.workspace.entity_id() != self.me
-                && open.workspace.upgrade().is_some_and(|ws| {
-                    let ws = ws.read(cx);
-                    ws.host == host && !ws.parked.get()
-                })
-        });
-        match other {
+        match self.window_of(&host, cx) {
             Some(open) => cx.defer(move |cx| {
                 open.handle
                     .update(cx, |_, window, _| window.activate_window())
@@ -67,6 +60,17 @@ impl Workspace {
             }),
             None => self.set_host(host, window, cx),
         }
+    }
+
+    /// 别的窗口里看着主机 `host` 的那个。
+    pub(super) fn window_of(&self, host: &str, cx: &App) -> Option<crate::windows::Open> {
+        crate::windows::all(cx).into_iter().find(|open| {
+            open.workspace.entity_id() != self.me
+                && open.workspace.upgrade().is_some_and(|ws| {
+                    let ws = ws.read(cx);
+                    ws.host == host && !ws.parked.get()
+                })
+        })
     }
 
     /// 窗口换到主机 `host`：这个窗口看过它就回到上次离开它时的那一页（会话、定时任务、SSH、哪个仓库的

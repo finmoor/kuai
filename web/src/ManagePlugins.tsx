@@ -3,8 +3,9 @@ import { useEffect, useState } from "preact/hooks";
 import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t } from "./i18n";
+import { PluginCopyDialog } from "./PluginCopy";
 import { loadPlugins, plugins, pluginsBusy, runPlugin, type Confirm, type PluginRow } from "./plugins";
-import { generation, link, narrow } from "./state";
+import { generation, link, narrow, otherHosts } from "./state";
 import { Dialog, input } from "./ui";
 
 /** 启用前的确认：它能做什么、怎么运行、从哪来。回车不算，要点「启用」。 */
@@ -102,6 +103,7 @@ export function PluginsSection() {
   }, [live, generation.value]);
   const [asking, setAsking] = useState<PluginRow | null>(null);
   const [removing, setRemoving] = useState<PluginRow | null>(null);
+  const [copying, setCopying] = useState<string | null>(null);
   const now = plugins.value;
   const busy = pluginsBusy.value;
   return (
@@ -111,6 +113,9 @@ export function PluginsSection() {
         {t("插件|列表")}
         <small class="ai-node plg-sub">{t("插件为 AI 程序提供对话功能。另装的插件需确认后才会运行。")}</small>
         <span class="sp" />
+        <button class="btn sm ghost" disabled={!live || busy} onClick={() => void runPlugin("plugin.outdated", {})}>
+          {t("检查更新")}
+        </button>
         <button class="btn sm" disabled={!live || busy} onClick={() => void add()}>
           <Icon name="plus" />
           {t("安装插件…")}
@@ -132,6 +137,8 @@ export function PluginsSection() {
               <span class="plg-name">
                 <b title={row.name}>{row.name}</b>
                 <code>{row.version}</code>
+                {row.resident && <span class="plg-chip plg-stay">{row.resident}</span>}
+                {row.newer && <span class="plg-new">{row.newer}</span>}
               </span>
               {row.source && (
                 <code class="plg-src" title={row.source}>
@@ -165,8 +172,13 @@ export function PluginsSection() {
                 </button>
               )}
               {row.update && (
-                <button class="btn sm ghost" disabled={busy} onClick={() => void runPlugin("plugin.update", { name: row.name })}>
+                <button class={`btn sm ${row.newer ? "pri" : "ghost"}`} disabled={busy} onClick={() => void runPlugin("plugin.update", { name: row.name })}>
                   {t("更新")}
+                </button>
+              )}
+              {row.copy && otherHosts().length > 0 && (
+                <button class="btn sm ghost" disabled={busy} onClick={() => setCopying(row.name)}>
+                  {t("复制到…")}
                 </button>
               )}
               {row.remove && (
@@ -179,6 +191,7 @@ export function PluginsSection() {
         ))}
       </div>
       {asking?.enable && <EnableDialog name={asking.name} ask={asking.enable.confirm} onClose={() => setAsking(null)} />}
+      {copying && <PluginCopyDialog name={copying} onClose={() => setCopying(null)} />}
       {removing?.remove && <RemoveDialog name={removing.name} ask={removing.remove} onClose={() => setRemoving(null)} />}
     </div>
   );

@@ -750,6 +750,7 @@ mod tests {
             session: String::new(),
             work: String::new(),
             ask,
+            by: Vec::new(),
         })
     }
 

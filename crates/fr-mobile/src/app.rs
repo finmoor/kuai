@@ -923,7 +923,7 @@ impl Inner {
     }
 
     /// 主机列表：电脑在前，经它连接的照电脑上的名单。
-    fn host_views(&self) -> Vec<HostView> {
+    pub(crate) fn host_views(&self) -> Vec<HostView> {
         let state = self.state.lock().unwrap();
         let Some(hub) = &state.config.hub else {
             return Vec::new();

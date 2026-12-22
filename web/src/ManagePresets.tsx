@@ -88,7 +88,7 @@ function PickItem(props: { text: string; on: boolean; onClick: () => void }) {
 }
 
 /** 勾选框（同电脑版 Checkbox：16 的框、圆角 4，和字隔 8）。 */
-function PCheck(props: { label: string; on: boolean; disabled?: boolean; onChange: (on: boolean) => void }) {
+export function PCheck(props: { label: string; on: boolean; disabled?: boolean; onChange: (on: boolean) => void }) {
   return (
     <button
       class="pchk"

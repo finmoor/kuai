@@ -65,6 +65,16 @@ impl TermOverview {
         cx.notify();
     }
 
+    /// 对话页里点了「切换到终端」。
+    fn show_terminal(&mut self, id: &TermId, window: &mut Window, cx: &mut Context<Self>) {
+        self.talk_show.insert(id.clone(), false);
+        self.sync(window, cx);
+        if let Some(peek) = &self.peek {
+            peek.view.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
     /// 顶栏上切换终端和对话的按钮：图标是换过去的那一种。连着对话的终端才有；休眠着、存下的画面和
     /// 对话能切换着看的也有。
     pub(super) fn talk_button(&self, row: &Row, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -115,6 +125,10 @@ impl TermOverview {
                 ChatEvent::HandOff { preset } => {
                     this.hand_off(from.clone(), entry.clone(), preset.clone(), window, cx)
                 }
+                ChatEvent::ShowTerminal => this.show_terminal(&from, window, cx),
+                ChatEvent::SwapProvider { program } => cx.emit(Go::Provider {
+                    program: program.clone(),
+                }),
             },
         );
         if focus {

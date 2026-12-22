@@ -637,6 +637,23 @@ impl Plugins {
             .map(|one| one.manifest.clone())
     }
 
+    /// 这一组在这个版本上现在有没有人做，另外还有没有别的插件能做（「更换提供方」有没有得换）。
+    pub fn standby(&self, program: &str, group: Group, version: Option<&Version>) -> (bool, bool) {
+        let now = self.pick(program, group, version);
+        let other = (self.known().iter()).any(|one| {
+            one.usable
+                && one.does(program)
+                && one.manifest.group(group, version, Os::here()).is_some()
+                && (now.as_ref()).is_none_or(|now| now.name != one.manifest.name)
+        });
+        (now.is_some(), other)
+    }
+
+    /// 随 Kuai 提供的那几个里有没有 `name`。
+    pub fn is_builtin(&self, name: &str) -> bool {
+        self.builtin.iter().any(|one| one.manifest.name == name)
+    }
+
     /// 这一组里现在被跳过的那家（起不来、已经换了下一家，还没到再试的时候）。
     fn down_now(&self, program: &str, group: Group) -> Option<String> {
         let down = self.down.lock().unwrap_or_else(|e| e.into_inner());
@@ -1667,6 +1684,12 @@ features = [{ id = "links" }]
             (plugins.pick("claude", group, None)).map(|manifest| manifest.name.clone())
         };
         assert_eq!(by(Group::Screen).as_deref(), Some("claude-official"));
+        // 有没有得换：画面这一组有第二家，会话那一组没有
+        assert_eq!(plugins.standby("claude", Group::Screen, None), (true, true));
+        assert_eq!(
+            plugins.standby("claude", Group::Session, None),
+            (true, false)
+        );
 
         // 这一组只有它一家：不换（换了就没人做了）
         assert!(!plugins.failed("claude", Group::Links, "claude-alt", None));
