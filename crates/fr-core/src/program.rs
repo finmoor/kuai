@@ -358,6 +358,13 @@ impl Program {
         self.chat.is_some() || (registry().chats.values()).any(|ids| ids.contains(self.id))
     }
 
+    /// 主机 `host`（它的标识）上查得了订阅额度：程序表里写着怎么查（[`Spec::quota`]），或者那台主机上有
+    /// 插件做它的额度组。
+    pub fn metered(self, host: &str) -> bool {
+        let quotas = &registry().quotas;
+        self.quota.is_some() || quotas.get(host).is_some_and(|ids| ids.contains(self.id))
+    }
+
     /// 编号是 `id` 的。
     pub fn by_id(id: &str) -> Option<Program> {
         Program::all().find(|program| program.id == id)
@@ -631,6 +638,9 @@ pub struct Hosted {
     /// 能开成对话的程序的编号（有插件做它的会话组）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chats: Vec<String>,
+    /// 查得了订阅额度的程序的编号（有插件做它的额度组）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quotas: Vec<String>,
     /// 有插件能预览的文件（扩展名，小写）：`fs.preview`
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub previews: Vec<String>,
@@ -644,6 +654,8 @@ struct Registry {
     extra: Vec<&'static Spec>,
     /// 各台主机上能开成对话的（主机的标识 → 程序的编号）
     chats: BTreeMap<String, BTreeSet<String>>,
+    /// 各台主机上查得了额度的（主机的标识 → 程序的编号）
+    quotas: BTreeMap<String, BTreeSet<String>>,
     /// 各台主机上能预览的文件（主机的标识 → 扩展名）
     previews: BTreeMap<String, BTreeSet<String>>,
     /// 各台主机上插件带来的命令
@@ -654,6 +666,7 @@ const fn empty_registry() -> RwLock<Registry> {
     RwLock::new(Registry {
         extra: Vec::new(),
         chats: BTreeMap::new(),
+        quotas: BTreeMap::new(),
         previews: BTreeMap::new(),
         commands: BTreeMap::new(),
     })
@@ -791,6 +804,8 @@ pub fn hosted(host: &str, hosted: &Hosted) {
     }
     let chats = hosted.chats.iter().cloned().collect();
     registry.chats.insert(host.to_string(), chats);
+    let quotas = hosted.quotas.iter().cloned().collect();
+    registry.quotas.insert(host.to_string(), quotas);
     let previews = hosted.previews.iter().cloned().collect();
     registry.previews.insert(host.to_string(), previews);
     (registry.commands).insert(host.to_string(), hosted.commands.clone());

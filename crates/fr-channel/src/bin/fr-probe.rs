@@ -203,8 +203,8 @@ fn main() -> Result<()> {
         let mut sources = Vec::new();
         for item in &quota {
             let (name, command) = item.split_once('=').context("--quota 写成 名字=命令")?;
-            let program = fr_core::quota::of(command)
-                .with_context(|| format!("{command}：程序表里没有查得到额度的程序"))?;
+            let program = fr_core::quota::of(&conn.hello.machine, command)
+                .with_context(|| format!("{command}：此主机上查不到它的额度"))?;
             sources.push(fr_core::quota::Source {
                 name: name.to_string(),
                 program,

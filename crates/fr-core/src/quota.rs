@@ -1,5 +1,5 @@
 //! 订阅额度：会话页左栏底部列出窗口那台主机上登录的各个订阅用了
-//! 多少（程序表里写了怎么查额度的，[`crate::program::Spec::quota`]）。
+//! 多少（查得了额度的各家程序，[`Program::metered`]）。
 //!
 //! 客户端把这台主机上这几个程序的预设（名字和命令）交给 kuaid（`quota.get`，参数 [`QuotaAsk`]），
 //! kuaid 按预设命令运行时的环境分出各个登录（同一个程序、同一个配置目录是同一个登录），逐个去问程序，
@@ -11,17 +11,17 @@ use serde::{Deserialize, Serialize};
 use crate::i18n::tr;
 use crate::program::Program;
 
-/// 程序表里写了怎么查额度的（[`crate::program::Spec::quota`]）：命令运行的是它就能查。
-pub fn of(command: &str) -> Option<Program> {
-    Program::of_command(command).filter(|program| program.quota.is_some())
+/// 命令运行的那家程序，主机 `host`（它的标识）上查得了额度的（[`Program::metered`]）。
+pub fn of(host: &str, command: &str) -> Option<Program> {
+    Program::of_command(command).filter(|program| program.metered(host))
 }
 
-/// 能查额度的预设（[`of`]），按排的先后；隐藏了的不算。
-pub fn sources(presets: &[crate::preset::Preset]) -> Vec<Source> {
+/// 主机 `host` 上能查额度的预设（[`of`]），按排的先后；隐藏了的不算。
+pub fn sources(host: &str, presets: &[crate::preset::Preset]) -> Vec<Source> {
     (presets.iter())
         .filter(|preset| preset.shown)
         .filter_map(|preset| {
-            let program = of(&preset.run())?;
+            let program = of(host, &preset.run())?;
             Some(Source {
                 name: preset.name.clone(),
                 program,
@@ -31,11 +31,12 @@ pub fn sources(presets: &[crate::preset::Preset]) -> Vec<Source> {
         .collect()
 }
 
-/// 一档叫什么：「5 小时」「本周」「本周（Fable）」。
+/// 一档叫什么：「5 小时」「本周」「本月」「本周（Fable）」。
 pub fn window_label(window: &Window) -> String {
     let span = match window.span.as_str() {
         "5h" => crate::i18n::tr("5 小时").to_string(),
         "7d" => crate::i18n::tr("本周").to_string(),
+        "30d" => crate::i18n::tr("本月").to_string(),
         "1d" => crate::i18n::tr("今天").to_string(),
         other => other.to_string(),
     };
@@ -99,30 +100,31 @@ pub struct Using {
 }
 
 impl Using {
-    /// 列表里的会话 `info` 的。
-    pub fn of_info(info: &crate::protocol::TermInfo) -> Option<Using> {
+    /// 主机 `host` 上列表里的会话 `info` 的。
+    pub fn of_info(host: &str, info: &crate::protocol::TermInfo) -> Option<Using> {
         use crate::session_state::{Kind, kind_of_info};
         let program = match (&info.slept, kind_of_info(info)) {
             (Some(slept), _) => Program::by_bin(&slept.program),
             (None, Kind::Agent(program)) => Some(program),
             _ => None,
         };
-        Using::of(info.talk.as_ref(), program, info.start.as_ref())
+        Using::of(host, info.talk.as_ref(), program, info.start.as_ref())
     }
 
     /// 会话的额度记在哪：`talk` 是连着的对话，`program` 是没连着时知道的程序，`start` 是开它的预设。
-    /// 不是 AI 程序的、这家程序查不了额度的是 None。
+    /// 不是 AI 程序的、这台主机上查不了这家程序的额度的是 None。
     pub fn of(
+        host: &str,
         talk: Option<&crate::agent::Brief>,
         program: Option<Program>,
         start: Option<&crate::protocol::SessionStart>,
     ) -> Option<Using> {
         let program = (talk.map(|talk| talk.agent)).or(program)?;
-        program.quota.is_some().then(|| Using {
+        program.metered(host).then(|| Using {
             program,
             home: talk.and_then(|talk| talk.home.clone()),
             // 开着别的程序的预设（在它开的终端里换了程序）不算
-            preset: (start.filter(|start| of(&start.command) == Some(program)))
+            preset: (start.filter(|start| of(host, &start.command) == Some(program)))
                 .map(|start| start.name.clone())
                 .unwrap_or_default(),
         })
@@ -262,7 +264,7 @@ pub struct Account {
 /// 一档额度（5 小时、每周……）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Window {
-    /// 多长：`5h`、`7d`、`1d`（别的按分钟数写成 `90m` 这样）
+    /// 多长：`5h`、`7d`、`30d`（一个月）、`1d`（别的按分钟数写成 `90m` 这样）
     pub span: String,
     /// 只算某个模型、某组模型的：模型或组的名字（Fable、Gemini）；空的是全部
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -402,6 +404,43 @@ mod tests {
         assert_eq!(
             show(Program::CODEX, None, "审查"),
             format!("审查：{unread}")
+        );
+    }
+
+    #[test]
+    fn 有插件查得了额度的程序_只在那台主机上算() {
+        let presets = crate::preset::resolved(&crate::store::Store::default());
+        let asked = |host: &str| -> Vec<Program> {
+            (sources(host, &presets).into_iter())
+                .map(|source| source.program)
+                .collect()
+        };
+        assert!(!asked("host-a").contains(&Program::OPENCODE));
+        crate::program::hosted(
+            "host-a",
+            &crate::program::Hosted {
+                quotas: vec!["opencode".into()],
+                ..Default::default()
+            },
+        );
+        assert!(asked("host-a").contains(&Program::OPENCODE));
+        assert!(!asked("host-b").contains(&Program::OPENCODE));
+        assert!(asked("host-b").contains(&Program::CLAUDE));
+        let using = |host: &str| Using::of(host, None, Some(Program::OPENCODE), None);
+        assert!(using("host-a").is_some() && using("host-b").is_none());
+        // 只有每月一档的：一行写的就是它
+        let account = Account {
+            windows: vec![Window {
+                span: "30d".into(),
+                used: 41,
+                minutes: 31 * 1440,
+                ..Window::default()
+            }],
+            ..Account::default()
+        };
+        assert_eq!(
+            (headline(&account), headline_label(&account)),
+            (41, "本月".to_string())
         );
     }
 

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::tr;
+use fr_core::program::Program;
 use fr_core::protocol::{
     DaemonPath, DaemonStatus, LogAsk, LogLines, Logon, LogonReply, LogonState, method as m,
 };
@@ -520,9 +521,24 @@ fn split_stamp(line: &str) -> Option<(u64, &str)> {
 pub fn quota(ctx: &Ctx, args: QuotaArgs) -> Result<()> {
     let mut client = Client::connect(true)?;
     let store = client.store()?;
-    let mut sources = fr_core::quota::sources(&fr_core::preset::resolved(&store));
-    if let Some(program) = args.provider {
-        sources.retain(|source| source.program == program);
+    let machine = client.hello.machine.as_str();
+    let mut sources = fr_core::quota::sources(machine, &fr_core::preset::resolved(&store));
+    if let Some(wanted) = args.provider {
+        // 主机上装的插件也能查：连上了才知道有哪几家
+        let known: Vec<&str> = (Program::all())
+            .filter(|program| program.metered(machine))
+            .map(|program| program.id)
+            .collect();
+        if !known.contains(&wanted.as_str()) {
+            let head = tf!(
+                "{arg} 的值无效：{value}",
+                arg = "--provider",
+                value = wanted
+            );
+            let rest = tf!("。可选：{values}", values = known.join(tr("、")));
+            return Err(out::usage(head + &rest));
+        }
+        sources.retain(|source| source.program.id == wanted);
     }
     let ask = QuotaAsk {
         sources,
