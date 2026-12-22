@@ -391,7 +391,7 @@ impl Native {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value> {
-        use fr_core::plugins::{Named, Pick, Source};
+        use fr_core::plugins::{Named, Opener, Pick, Source};
         let plugins = &self.0.plugins;
         let bad = |err: serde_json::Error| {
             anyhow::Error::from(ApiError::new(ErrorCode::BadRequest, err.to_string()))
@@ -430,6 +430,10 @@ impl Native {
             "plugin.pick" => {
                 let ask: Pick = serde_json::from_value(params).map_err(bad)?;
                 plugins.set_pick(&ask.program, &ask.group, &ask.plugin)
+            }
+            "plugin.opener.set" => {
+                let ask: Opener = serde_json::from_value(params).map_err(bad)?;
+                plugins.set_opener(&ask)
             }
             other => Err(format!("没有这个方法：{other}")),
         };
@@ -504,10 +508,11 @@ impl Native {
         use fr_plugin::rpc::RpcError;
         let file = (full.file_name().and_then(|name| name.to_str())).unwrap_or_default();
         let plugins = &self.0.plugins;
-        let name = plugins
-            .opener("preview", file)
-            .map(|offer| offer.plugin)
+        let openers = plugins.openers();
+        let by = openers
+            .of("preview", file)
             .ok_or_else(|| ApiError::new(ErrorCode::Unsupported, tr("没有可预览此类文件的插件")))?;
+        let name = by.plugin.as_str();
         let failed = |err: RpcError| {
             crate::daemon::log(&format!("插件 {name} 没预览成：{}", err.message));
             let message = match err.code {
@@ -526,13 +531,13 @@ impl Native {
             purpose,
             by: Default::default(),
         };
-        let plugin = plugins.get(&name).map_err(failed)?;
+        let plugin = plugins.get(name).map_err(failed)?;
         let mut preview: Preview = plugin.call("preview.open", ask).map_err(failed)?;
         if preview.is_blank() {
             let message = tr("文件中没有可显示的文字");
             return Err(ApiError::new(ErrorCode::Failed, message).into());
         }
-        preview.by = name.clone();
+        preview.by = by.key();
         Ok(serde_json::to_value(preview)?)
     }
 

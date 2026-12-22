@@ -20,6 +20,8 @@ pub mod method {
     pub const ENABLE: &str = "plugin.enable";
     pub const DISABLE: &str = "plugin.disable";
     pub const PICK: &str = "plugin.pick";
+    /// [`super::Opener`]：某种后缀的文件由谁打开
+    pub const OPENER: &str = "plugin.opener.set";
     /// 现在就看一遍各个插件的来源里有没有新版，回 [`Plugins`]（平时主机隔几小时自己看一次）
     pub const OUTDATED: &str = "plugin.outdated";
     /// 把一个插件打成一份（[`Pack`]，文件内容跟在回答后面）：装到其他主机用
@@ -401,6 +403,24 @@ pub struct Plugins {
     /// 有插件在做的各家程序
     #[serde(default)]
     pub programs: Vec<ProgramImpl>,
+    /// 能打开的不止一个、或者指定过的那些后缀
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub openers: Vec<OpenerImpl>,
+}
+
+/// 一种后缀的文件由谁打开（见 [`crate::offers::openers`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenerImpl {
+    /// 后缀，不带点
+    pub extension: String,
+    /// 现在由谁：`插件/编号`
+    pub by: String,
+    /// 指定的；空的是自动
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pick: String,
+    /// 能打开它的，照自动时的先后
+    #[serde(default)]
+    pub candidates: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -625,6 +645,16 @@ pub struct Named {
     /// 卸载时：它保存的数据一起删
     #[serde(default, skip_serializing_if = "is_false")]
     pub data: bool,
+}
+
+/// `plugin.opener.set`：指定某种后缀的文件由谁打开（当目录打开的、预览）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Opener {
+    /// 后缀，小写、不带点，可以有两节（`tar.gz`）
+    pub extension: String,
+    /// `插件/编号`；空的是自动
+    #[serde(default)]
+    pub offer: String,
 }
 
 /// `plugin.pick`：指定一家程序（或其中一个组）由谁做。
@@ -1155,6 +1185,7 @@ mod tests {
                     group("screen", "claude-official", "", &["claude-official"]),
                 ],
             }],
+            ..Plugins::default()
         };
         let view = list.view();
         assert_eq!(view.waiting, 0);
@@ -1196,6 +1227,7 @@ mod tests {
                     group("quota", "fix", "", &["fix"]),
                 ],
             }],
+            ..Plugins::default()
         };
         let view = list.view();
         assert_eq!(view.waiting, 1);
@@ -1238,6 +1270,7 @@ mod tests {
                     group("screen", "", "", &["claude-official"]),
                 ],
             }],
+            ..Plugins::default()
         };
         let view = list.view();
         assert_eq!(view.waiting, 1);
@@ -1271,7 +1304,7 @@ mod tests {
                     ..plugin("fix", "claude", &["screen"], State::Disabled)
                 },
             ],
-            programs: Vec::new(),
+            ..Plugins::default()
         };
         assert!(there.copy_target("other").can);
         let has = there.copy_target("fix");
@@ -1295,7 +1328,7 @@ mod tests {
                     ..plugin("events", "", &[], State::Enabled)
                 },
             ],
-            programs: Vec::new(),
+            ..Plugins::default()
         };
         let view = list.view();
         assert!(view.rows[0].settings.is_none() && view.rows[0].resident.is_empty());
@@ -1321,7 +1354,7 @@ mod tests {
         };
         let list = Plugins {
             plugins: vec![official(), installed, linked],
-            programs: Vec::new(),
+            ..Plugins::default()
         };
         let view = list.view();
         let [builtin, fix, pi] = view.rows.as_slice() else {

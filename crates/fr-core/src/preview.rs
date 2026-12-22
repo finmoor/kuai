@@ -73,7 +73,7 @@ pub struct Preview {
     /// 后面没给的工作表有几张
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more_sheets: u32,
-    /// 由哪个插件转的（kuaid 填）
+    /// 由谁转的：`插件/编号`（kuaid 填）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub by: String,
 }

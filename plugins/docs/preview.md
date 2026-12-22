@@ -15,7 +15,7 @@ extensions = ["ipynb"]   # 不带点，不分大小写
 name = "Jupyter"         # 是什么文件。现在还没有地方显示
 ```
 
-几个插件都能转同一种扩展名时，随 Kuai 提供的在前，另装的照装的先后。
+几个插件都认同一种扩展名时，另装的先（后装的在前），再是随 Kuai 提供的；当目录打开的（[`[[files]]`](files.md)）在预览前面。用户可以指定：`kuai plugin use .ipynb notebook`，改回自动写 `auto`。
 
 ## 消息
 

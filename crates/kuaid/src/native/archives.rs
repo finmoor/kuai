@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use fr_core::files;
 use fr_core::i18n::tr;
-use fr_core::offers::{Offer, by_suffix};
+use fr_core::offers::Offer;
 use fr_core::protocol::{ApiError, ErrorCode, FsEntry, FsStat, sftp_listable};
 use fr_core::tf;
 use fr_plugin::proto::{
@@ -55,6 +55,8 @@ type Slot = Arc<Mutex<Option<Arc<Opened>>>>;
 
 struct Opened {
     plugin: String,
+    /// 清单里的编号
+    files: String,
     running: Arc<Running>,
     held: Arc<Held>,
     /// 打开时压缩包的修改时间、大小：变了就重新打开
@@ -118,8 +120,8 @@ impl Archives {
         whole: bool,
         confine: bool,
     ) -> Result<Option<Inside>> {
-        let known: Vec<Offer> = plugins.of_kind("files").collect();
-        if known.is_empty() {
+        let known = plugins.openers();
+        if !known.any("files") {
             return Ok(None);
         }
         let inside = |source: PathBuf, path: &str, by: &Offer| Inside {
@@ -130,14 +132,14 @@ impl Archives {
         };
         let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
         let name = repo.rsplit(['/', '\\']).next().unwrap_or_default();
-        if let Some(by) = by_suffix(known.iter(), name)
+        if let Some(by) = known.of("files", name)
             && Path::new(repo).is_file()
         {
             return Ok(Some(inside(repo.into(), &normal(&parts, path)?, by)));
         }
         for (at, part) in parts.iter().enumerate() {
             let last = at + 1 == parts.len();
-            let Some(by) = by_suffix(known.iter(), part).filter(|_| whole || !last) else {
+            let Some(by) = known.of("files", part).filter(|_| whole || !last) else {
                 continue;
             };
             let upto = parts[..=at].join("/");
@@ -293,7 +295,7 @@ impl Archives {
         let mut slot = lock(&slot);
         let same = slot
             .as_ref()
-            .filter(|one| one.stamp == stamp && one.plugin == at.plugin);
+            .filter(|one| one.stamp == stamp && one.plugin == at.plugin && one.files == at.files);
         if let Some(one) =
             same.filter(|one| plugins.instance(&one.plugin) == Some(one.running.instance))
         {
@@ -320,6 +322,7 @@ impl Archives {
         held.opened(&running);
         let opened = Arc::new(Opened {
             plugin: at.plugin.clone(),
+            files: at.files.clone(),
             running,
             held,
             stamp,

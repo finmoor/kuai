@@ -40,6 +40,31 @@ fn 每份清单都读得进_没有写错的键() {
     }
 }
 
+/// 它们编进了 kuaid，容易不知不觉用上内部的东西：仓库里的包只许依赖接口包和公共的库。
+#[test]
+fn 随_kuai_提供的几家只依赖接口包() {
+    for dir in dirs("builtin") {
+        let text = read(&dir.join("Cargo.toml"));
+        let file: toml::Table = text.parse().unwrap();
+        for part in [
+            "dependencies",
+            "dev-dependencies",
+            "build-dependencies",
+            "target",
+        ] {
+            let own = (file.get(part).and_then(|part| part.as_table()).into_iter())
+                .flat_map(|part| part.keys())
+                .filter(|name| Path::new("..").join(name).is_dir() || part == "target");
+            let own: Vec<&String> = own.collect();
+            let known = own
+                .iter()
+                .all(|name| *name == "fr-core" || *name == "fr-plugin");
+            assert!(known, "{dir:?} 的 {part}：{own:?}");
+        }
+        assert!(!text.contains("path ="), "{dir:?} 直接依赖了仓库里的目录");
+    }
+}
+
 /// 插件装上去是整个目录拷走，所以各带一份 SDK。改了 `plugins/sdk/kuai.js`、`kuai.py` 要拷到各个插件里：
 ///
 /// ```text

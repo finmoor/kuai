@@ -4,6 +4,7 @@
 //! 加一种：清单里加一节（`fr-plugin` 的 `manifest.rs`），这里的 [`What`] 加一个变体。各种的名字、启用前
 //! 怎么说（[`label`]、[`does`]）已经写全了，没接上的也在里面。
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -171,6 +172,14 @@ impl What {
             What::Unknown => "",
         }
     }
+
+    /// 能打开哪些后缀的文件；不是打开文件的没有。
+    pub fn extensions(&self) -> &[String] {
+        match self {
+            What::Preview { extensions } | What::Files { extensions } => extensions,
+            _ => &[],
+        }
+    }
 }
 
 impl Offer {
@@ -182,6 +191,11 @@ impl Offer {
     /// `插件/编号`。
     pub fn key(&self) -> String {
         format!("{}/{}", self.plugin, self.id)
+    }
+
+    /// 能不能打开后缀 `extension` 的文件。
+    pub fn opens(&self, extension: &str) -> bool {
+        self.what.extensions().iter().any(|one| one == extension)
     }
 
     /// 这一端上有没有。
@@ -268,26 +282,57 @@ pub fn points(offers: &[Offer]) -> Vec<String> {
         .collect()
 }
 
-/// 文件 `name` 照后缀归哪一样：认的后缀最长的那个（`a.tar.gz` 归认 `tar.gz` 的，不归认 `gz` 的）。
-/// `offers` 里是哪一种由调用的人先挑好。
-pub fn by_suffix<'a>(offers: impl Iterator<Item = &'a Offer>, name: &str) -> Option<&'a Offer> {
+/// 文件 `name` 照后缀能由谁打开，和那个后缀：认的后缀最长的那些（`a.tar.gz` 归认 `tar.gz` 的，不归认 `gz`
+/// 的）。没有认得的，后缀是空的。
+///
+/// 排在前面的先用：当目录打开的（压缩包）在预览前面，一种里后装的在前、随 Kuai 提供的最后。`offers` 是
+/// kuaid 报的次序，正好倒过来。
+pub fn openers<'a>(offers: &'a [Offer], name: &str) -> (String, Vec<&'a Offer>) {
     let name = name.to_lowercase();
-    let mut best: Option<(usize, &Offer)> = None;
-    for offer in offers {
-        let (What::Preview { extensions } | What::Files { extensions }) = &offer.what else {
+    let (mut longest, mut found) = (String::new(), Vec::new());
+    for offer in offers.iter().rev() {
+        let hit = |end: &&String| {
+            (name.strip_suffix(end.as_str()))
+                .and_then(|rest| rest.strip_suffix('.'))
+                .is_some_and(|stem| !stem.is_empty())
+        };
+        let ends = offer.what.extensions().iter().filter(hit);
+        let Some(end) = ends.max_by_key(|end| end.len()) else {
             continue;
         };
-        for end in extensions {
-            let hit = (name.strip_suffix(end.as_str()))
-                .and_then(|rest| rest.strip_suffix('.'))
-                .is_some_and(|stem| !stem.is_empty());
-            // 一样长的先列的算
-            if hit && best.is_none_or(|(len, _)| end.len() > len) {
-                best = Some((end.len(), offer));
-            }
+        if end.len() > longest.len() {
+            longest = end.clone();
+            found.clear();
+        }
+        if end.len() == longest.len() {
+            found.push(offer);
         }
     }
-    best.map(|(_, offer)| offer)
+    found.sort_by_key(|offer| !matches!(offer.what, What::Files { .. }));
+    (longest, found)
+}
+
+/// 文件 `name` 由谁打开：给那个后缀指定了的（`picks`：后缀 → `插件/编号`）用它，不然是 [`openers`] 里的
+/// 第一个。
+pub fn opener<'a>(
+    offers: &'a [Offer],
+    picks: &BTreeMap<String, String>,
+    name: &str,
+) -> Option<&'a Offer> {
+    let (end, found) = openers(offers, name);
+    let pick = picks.get(&end);
+    (found.iter().copied())
+        .find(|one| pick.is_some_and(|pick| one.key() == *pick))
+        .or(found.first().copied())
+}
+
+/// 主机 `host` 上的文件 `name` 由谁打开，和 kuaid 同一个判断：[`What::Files`] 当目录打开，
+/// [`What::Preview`] 问 `fs.preview`，没有的照普通文件。
+pub fn opener_on(host: &str, name: &str) -> Option<Offer> {
+    let client = Client::here();
+    let mut offers = crate::program::offers(host);
+    offers.retain(|offer| offer.fits(client));
+    opener(&offers, &crate::program::openers(host), name).cloned()
 }
 
 /// 主机 `host`（它的标识）上的插件带来的 `kind` 这一种，这一端上有的。
@@ -310,7 +355,7 @@ pub fn commands(host: &str, target: &str) -> Vec<Offer> {
 
 /// 主机 `host` 上有插件能预览这个文件（照扩展名）：打开它时问 `fs.preview`，不当二进制文件。
 pub fn previewable(host: &str, name: &str) -> bool {
-    by_suffix(of(host, "preview").iter(), name).is_some()
+    opener_on(host, name).is_some_and(|offer| matches!(offer.what, What::Preview { .. }))
 }
 
 #[cfg(test)]
@@ -363,16 +408,42 @@ mod tests {
     }
 
     #[test]
-    fn 照后缀认_最长的算_只有后缀的不算() {
-        let ends = |list: &[&str]| What::Files {
-            extensions: list.iter().map(|one| one.to_string()).collect(),
+    fn 由谁打开_最长的后缀_指定的_后装的_当目录打开的在预览前面() {
+        let ends =
+            |list: &[&str]| -> Vec<String> { list.iter().map(|one| one.to_string()).collect() };
+        let files = |list: &[&str]| What::Files {
+            extensions: ends(list),
         };
-        let all = [offer("gz", ends(&["gz"])), offer("tar", ends(&["tar.gz"]))];
-        let found = |name: &str| by_suffix(all.iter(), name).map(|one| one.id.as_str());
-        assert_eq!(found("a.tar.gz"), Some("tar"));
-        assert_eq!(found("A.GZ"), Some("gz"));
-        assert_eq!(found(".gz"), None);
-        assert_eq!(found("agz"), None);
+        let preview = |list: &[&str]| What::Preview {
+            extensions: ends(list),
+        };
+        // 编进来的在前，另装的照装的先后
+        let all = [
+            offer("own", preview(&["docx", "gz"])),
+            offer("zip", files(&["gz", "tar.gz", "docx"])),
+            offer("doc", preview(&["docx"])),
+            offer("log", preview(&["gz"])),
+        ];
+        let able = |name: &str| -> (String, Vec<&str>) {
+            let (end, found) = openers(&all, name);
+            (end, found.iter().map(|one| one.id.as_str()).collect())
+        };
+        assert_eq!(able("x.docx"), ("docx".into(), vec!["zip", "doc", "own"]));
+        assert_eq!(able("X.GZ"), ("gz".into(), vec!["zip", "log", "own"]));
+        assert_eq!(able("x.tar.gz"), ("tar.gz".into(), vec!["zip"]));
+        for name in ["x.txt", ".gz", "xgz"] {
+            assert_eq!(able(name), (String::new(), Vec::new()));
+        }
+
+        let picks = [("docx", "p/own"), ("gz", "p/log"), ("tar.gz", "p/gone")]
+            .map(|(end, pick)| (end.to_string(), pick.to_string()))
+            .into();
+        let by = |name: &str| opener(&all, &picks, name).map(|one| one.id.as_str());
+        assert_eq!(by("x.docx"), Some("own"));
+        assert_eq!(by("x.gz"), Some("log"));
+        // 指定的不在了的照先后；给短的后缀指定的，不抢长的
+        assert_eq!(by("x.tar.gz"), Some("zip"));
+        assert_eq!(by("x.txt"), None);
     }
 
     #[test]

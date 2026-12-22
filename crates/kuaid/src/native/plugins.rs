@@ -7,9 +7,9 @@
 //!   才起。开发模式的直接运行登记的那个目录，文件变了下次用到时重起，收发的消息记下来
 //!   （[`super::trace`]）。
 //!
-//! 同一家程序的一个组有几个能做时怎么选见 [`Plugins::pick`]。
+//! 同一家程序的一个组有几个能做时怎么选见 [`Plugins::pick`]，同一种文件有几个能打开时见 [`offers::openers`]。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -87,6 +87,25 @@ const ICON: u64 = 32 * 1024;
 const SETTINGS: &str = "plugin-settings.json";
 /// 没起来的插件，自己要起它的（要一直跑着的、挂着触发器的）过这么久再试
 const RETRY: Duration = Duration::from_secs(300);
+
+/// 哪种文件由谁打开（[`offers::opener`]），照现在装着的、指定的。
+pub struct Openers {
+    offers: Vec<Offer>,
+    /// 指定的：后缀 → `插件/编号`
+    picks: BTreeMap<String, String>,
+}
+
+impl Openers {
+    /// 有没有 `kind`（`preview`、`files`）这一种。
+    pub fn any(&self, kind: &str) -> bool {
+        self.offers.iter().any(|one| one.what.kind() == kind)
+    }
+
+    /// 文件 `name` 由谁打开；归别的种类打开的没有。
+    pub fn of(&self, kind: &str, name: &str) -> Option<&Offer> {
+        offers::opener(&self.offers, &self.picks, name).filter(|one| one.what.kind() == kind)
+    }
+}
 
 /// `kuaid agent-impl <名字>`：当这一家的插件进程，在标准输入输出上服务到读到头。
 pub fn serve(name: &str) -> anyhow::Result<()> {
@@ -543,6 +562,7 @@ impl Plugins {
             chats,
             quotas,
             offers: self.offers(),
+            openers: self.store.openers(),
         }
     }
 
@@ -663,10 +683,49 @@ impl Plugins {
         })
     }
 
-    /// 文件 `name` 照后缀由哪一样（`kind`：`preview`、`files`）打开（[`offers::by_suffix`]）。
-    pub fn opener(&self, kind: &str, name: &str) -> Option<Offer> {
-        let offers: Vec<Offer> = self.of_kind(kind).collect();
-        offers::by_suffix(offers.iter(), name).cloned()
+    /// 哪种文件由谁打开。
+    pub fn openers(&self) -> Openers {
+        Openers {
+            offers: self.offers(),
+            picks: self.store.openers(),
+        }
+    }
+
+    /// `plugin.opener.set`：指定某种后缀的文件由谁打开，空的改回自动。只写插件的名字也行：它那里认这个
+    /// 后缀的头一样。
+    pub fn set_opener(&self, ask: &api::Opener) -> Result<(), String> {
+        let end = ask.extension.trim().trim_start_matches('.').to_lowercase();
+        let pick = match ask.offer.as_str() {
+            "" => String::new(),
+            offer => (self.offers().iter())
+                .find(|one| (one.plugin == offer || one.key() == offer) && one.opens(&end))
+                .map(Offer::key)
+                .ok_or_else(|| tf!("插件「{name}」不能打开 .{end} 文件", name = offer, end))?,
+        };
+        self.store.set_opener(&end, &pick);
+        self.refresh();
+        Ok(())
+    }
+
+    /// 能打开的不止一个、或者指定过的那些后缀。
+    fn contested(&self) -> Vec<api::OpenerImpl> {
+        let Openers { offers, picks } = self.openers();
+        let ends: BTreeSet<&String> = (offers.iter())
+            .flat_map(|offer| offer.what.extensions())
+            .collect();
+        (ends.into_iter())
+            .filter_map(|end| {
+                let name = format!("a.{end}");
+                let (_, able) = offers::openers(&offers, &name);
+                let pick = picks.get(end).cloned().unwrap_or_default();
+                (able.len() > 1 || !pick.is_empty()).then(|| api::OpenerImpl {
+                    extension: end.clone(),
+                    by: offers::opener(&offers, &picks, &name).map_or(String::new(), Offer::key),
+                    pick,
+                    candidates: able.into_iter().map(Offer::key).collect(),
+                })
+            })
+            .collect()
     }
 
     /// 能用的插件带来的主机来源：插件、清单里写的。
@@ -1003,7 +1062,11 @@ impl Plugins {
                 }
             })
             .collect();
-        api::Plugins { plugins, programs }
+        api::Plugins {
+            plugins,
+            programs,
+            openers: self.contested(),
+        }
     }
 
     /// 一个插件的设置给各端看的那几样（别的字段空着）。
@@ -1236,7 +1299,8 @@ mod tests {
     #[test]
     fn 文件预览_照扩展名找插件_坏文件报的是坏文件() {
         let plugins = Plugins::default();
-        let by = |name: &str| (plugins.opener("preview", name)).map(|one| one.plugin);
+        let openers = plugins.openers();
+        let by = |name: &str| openers.of("preview", name).map(|one| one.plugin.clone());
         assert_eq!(by("a.DOCX").as_deref(), Some("office-official"));
         assert_eq!(by("b.xlsm").as_deref(), Some("office-official"));
         assert!(by("a.txt").is_none() && by("docx").is_none());
