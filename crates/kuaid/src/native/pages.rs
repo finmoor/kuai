@@ -523,6 +523,8 @@ impl Native {
                 let values = form::filled(&fields, &ask.values);
                 form::check(&fields, &values)
                     .map_err(|said| ApiError::new(ErrorCode::BadRequest, said))?;
+                let values = (self.0.plugins.reveal(&fields, values))
+                    .map_err(failed(&page.plugin, "页面"))?;
                 running.hide(&fields, &values);
                 values
             }

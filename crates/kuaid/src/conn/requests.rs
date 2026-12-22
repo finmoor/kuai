@@ -414,9 +414,14 @@ pub(super) fn simple(shared: &Shared, request: &Request) -> Result<Value> {
             let host = param("host").filter(|host| !host.is_empty());
             let host = host.ok_or_else(|| bad_param("host"))?;
             let secret = match request.method == m::SSH_SECRET_SET {
-                true => Some(param("secret").ok_or_else(|| bad_param("secret"))?),
+                true => Some(
+                    fr_core::secrets::given(&request.params["secret"])
+                        .ok_or_else(|| bad_param("secret"))?,
+                ),
                 false => None,
             };
+            let secret = secret.as_deref();
+            shared.native.vouch_text(secret.unwrap_or_default())?;
             let store = shared.workspaces.get();
             let plugged = store.host(host).filter(|host| host.connect.is_some());
             let hosts = match plugged {
@@ -447,7 +452,8 @@ pub(super) fn simple(shared: &Shared, request: &Request) -> Result<Value> {
             let store = shared.workspaces.get();
             let saved = crate::sshx::secrets::saved(&shared.ssh_secrets(), &store);
             let fields = crate::sshx::plugged::saved_fields(shared, &store);
-            Ok(json!({ "items": saved, "fields": fields }))
+            let refs = crate::sshx::plugged::refs(shared, &store);
+            Ok(json!({ "items": saved, "fields": fields, "refs": refs }))
         }
         m::HOST_SECRET_SET | m::HOST_SECRET_DELETE | m::HOST_SECRET_STATUS => {
             host_secret(shared, request)

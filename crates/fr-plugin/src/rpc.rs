@@ -42,7 +42,7 @@ impl RpcError {
     pub const BROKEN: i64 = -32009;
     /// 文件太大，不转（`preview.open`）
     pub const TOO_BIG: i64 = -32010;
-    /// 文件加了密，打不开（`preview.open`）
+    /// 文件加了密，打不开（`preview.open`）；密码库还锁着（`secret.get`）
     pub const LOCKED: i64 = -32011;
     /// 要的那一样不存在（`files.*`）
     pub const MISSING: i64 = -32012;

@@ -203,6 +203,14 @@ pub trait Agent: Send + Sync + 'static {
         Err(RpcError::unsupported())
     }
 
+    // 密钥来源
+    fn secret_list(&self, list: SecretList) -> Reply<fr_core::plugins::Secrets> {
+        Err(RpcError::unsupported())
+    }
+    fn secret_get(&self, get: SecretGet) -> Reply<SecretGot> {
+        Err(RpcError::unsupported())
+    }
+
     // 导出对话
     fn export_render(&self, render: ExportRender) -> Reply<fr_core::export::Exported> {
         Err(RpcError::unsupported())
@@ -334,6 +342,8 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "command.run" => rpc::result(agent.command_run(rpc::params(params)?)?),
         "link.open" => rpc::result(agent.link_open(rpc::params(params)?)?),
         "mention.list" => rpc::result(agent.mention_list(rpc::params(params)?)?),
+        "secret.list" => rpc::result(agent.secret_list(rpc::params(params)?)?),
+        "secret.get" => rpc::result(agent.secret_get(rpc::params(params)?)?),
         "trigger.watch" => done(agent.trigger_watch(rpc::params(params)?)),
         "trigger.unwatch" => done(agent.trigger_unwatch(rpc::params(params)?)),
         "events.push" => done(agent.events_push(rpc::params(params)?)),

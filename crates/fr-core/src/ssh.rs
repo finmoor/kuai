@@ -282,7 +282,8 @@ pub fn authenticated(log: &str) -> usize {
 
 /// 日志里 ssh 自己例行写的（传输统计、登录成功、版本、调试）以外的那些行。
 pub fn said(log: &str) -> impl DoubleEndedIterator<Item = &str> {
-    const NOISE: [&str; 6] = [
+    const NOISE: [&str; 7] = [
+        crate::askpass::SAID,
         "Authenticated to ",
         "Transferred: ",
         "Bytes per second: ",
@@ -302,17 +303,33 @@ pub fn refused(log: &str) -> Option<&str> {
 }
 
 /// ssh 的标准错误里报的那句错；没有是 None。传输统计、登录成功、版本、调试的那些行不算。经跳板机时
-/// 只看最先断的那一台断开之前的（[`crate::hop::FAILED`]）：后面几层是跟着断的。
+/// 只看最先断的那一台断开之前的（[`crate::hop::FAILED`]）：后面几层是跟着断的。密码没取到的
+/// （[`crate::askpass::told`]），是那个原因：ssh 只会说登录被拒绝。
 pub fn failure(log: &str) -> Option<String> {
-    let first = log.find(crate::hop::FAILED).unwrap_or(log.len());
-    let mut lines = said(&log[..first]).rev();
-    let last = lines.next()?;
+    let first = &log[..log.find(crate::hop::FAILED).unwrap_or(log.len())];
+    let mut lines = said(first).rev();
+    let last = lines.next();
+    if last.is_none_or(refuses)
+        && let Some(why) = crate::askpass::told(first)
+    {
+        return Some(why.to_string());
+    }
+    let last = last?;
     // 跳板机转接不过去：前一句才是原因（channel 0: open failed: …）
     let reason = match last == "stdio forwarding failed" {
         true => lines.next().unwrap_or(last),
         false => last,
     };
     Some(reason.to_string())
+}
+
+/// ssh 说主机不让登录：密钥、密码不对（Permission denied），试的密钥太多、超过了主机的上限
+/// （Too many authentication failures：ssh-agent 里的密钥多于 MaxAuthTries 时主机直接断开，不说
+/// Permission denied），或者能用的认证方式都试完了。再试也一样，一直试还会被当成在猜密码。
+pub fn refuses(log: &str) -> bool {
+    log.contains("Permission denied")
+        || log.contains("Too many authentication failures")
+        || log.contains("No more authentication methods")
 }
 
 /// ssh 的目标里没写用户名时补上 `user`（分组的默认用户名）；写了的原样返回。

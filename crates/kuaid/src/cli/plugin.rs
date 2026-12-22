@@ -307,7 +307,8 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
                 for field in &one.settings {
                     use fr_core::form::value_text;
                     let value = match (one.values.get(&field.id), &field.default) {
-                        _ if one.set.contains(&field.id) => tr("已填").to_string(),
+                        // 写成引用的看得到
+                        (None, _) if one.set.contains(&field.id) => tr("已填").to_string(),
                         (None, default @ Some(_)) => {
                             tf!(
                                 "{value}（默认）",
@@ -338,6 +339,50 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
                 &list,
                 tf!("已保存「{name}」的设置", name = name.as_str()),
             )
+        }
+        PluginCmd::Secrets { source: None, .. } => {
+            let sources = fr_core::offers::of(&client.hello.machine, "secret");
+            if ctx.json {
+                return out::json(&json!({ "secrets": sources }));
+            }
+            if ctx.quiet {
+                let ids: Vec<String> = sources.iter().map(|one| one.key()).collect();
+                return out::ids(ids.iter().map(String::as_str));
+            }
+            if sources.is_empty() {
+                errln!("{}", tr("没有插件提供密钥来源"));
+                return Ok(());
+            }
+            let mut table = Table::new(&[tr("来源"), tr("名称")]);
+            for one in &sources {
+                table.row(vec![one.key(), one.shown().to_string()]);
+            }
+            table.print()
+        }
+        PluginCmd::Secrets {
+            source: Some(source),
+            query,
+        } => {
+            let ask = api::SecretsAsk {
+                secret: source,
+                query: query.unwrap_or_default(),
+            };
+            let found: api::Secrets = client.call_as(m::SECRET_LIST, json!(ask))?;
+            if ctx.json {
+                return out::json(&found);
+            }
+            if ctx.quiet {
+                return out::ids(found.items.iter().map(|one| one.name.as_str()));
+            }
+            if found.items.is_empty() {
+                errln!("{}", tr("没有匹配的条目"));
+                return Ok(());
+            }
+            let mut table = Table::new(&[tr("条目"), tr("名称"), tr("说明")]);
+            for one in found.items {
+                table.row(vec![one.name, one.label, one.detail]);
+            }
+            table.print()
         }
         PluginCmd::Hosts {
             source,

@@ -414,6 +414,17 @@ pub(super) fn handle(
                 conn.reply(id, done);
             });
         }
+        // 可能要等他解锁
+        fr_core::plugins::method::SECRET_LIST => {
+            let called = Called::new(conn, id, &request.params);
+            let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
+            called.spawn(move || {
+                let done = (serde_json::from_value(params).map_err(bad))
+                    .and_then(|ask| shared.native.secrets(ask))
+                    .and_then(|found| Ok(serde_json::to_value(found)?));
+                conn.reply(id, done);
+            });
+        }
         fr_core::plugins::method::FIELD_OPTIONS => {
             let called = Called::new(conn, id, &request.params);
             let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);

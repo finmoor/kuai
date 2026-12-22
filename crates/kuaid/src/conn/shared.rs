@@ -436,7 +436,8 @@ impl Shared {
         };
         let shared = Arc::downgrade(self);
         let started = fr_core::askpass::serve_tagged_in(dir, &exe, move |prompt, tag| {
-            shared.upgrade()?.prompted(tag?, prompt)
+            let shared = shared.upgrade().ok_or(None)?;
+            shared.prompted(tag.ok_or(None)?, prompt)
         });
         match started {
             Ok(env) => fr_core::git::set_extra_env(env),
@@ -447,17 +448,27 @@ impl Shared {
 }
 
 impl Shared {
-    /// 带着标记 `tag` 的 git、ssh 问了 `prompt`：怎么答。None 是不答（它的这次认证失败）。
-    pub(super) fn prompted(&self, tag: &str, prompt: &str) -> Option<String> {
+    /// 带着标记 `tag` 的 git、ssh 问了 `prompt`：怎么答。Err 是不答（它的这次认证失败），说得出原因的带着。
+    pub(super) fn prompted(&self, tag: &str, prompt: &str) -> Result<String, Option<String>> {
         use crate::sshx::answers::{self, Asked, Reply};
         // SSH 会话、连主机、转接的 ssh：存着的密码、口令先答一次，别的问发起的客户端
         let asked = match answers::reply(tag, prompt) {
-            Some(Reply::Saved(secret)) => return Some(secret),
-            Some(Reply::Refuse) => return None,
+            Some(Reply::Saved(secret)) => return Ok(secret),
+            Some(Reply::Refuse) => return Err(None),
+            Some(Reply::Fetch { from, asked, ask }) => {
+                let taken = self.fetch(tag, &from, &asked, ask);
+                match &taken {
+                    Ok(secret) => answers::answered(tag, prompt, secret),
+                    Err(_) => answers::declined(tag),
+                }
+                return taken.map_err(Some);
+            }
             Some(Reply::Ask(asked)) => asked,
             // 客户端自己的标记：它的 git 在问
             None => Asked {
-                conn: tag.strip_prefix('c')?.parse().ok()?,
+                conn: (tag.strip_prefix('c'))
+                    .and_then(|conn| conn.parse().ok())
+                    .ok_or(None)?,
                 ..Asked::default()
             },
         };
@@ -468,6 +479,34 @@ impl Shared {
             Some(answer) => answers::answered(tag, prompt, answer),
             None => answers::declined(tag),
         }
-        answer
+        answer.ok_or(None)
+    }
+
+    /// 带着标记 `tag` 的 ssh 要的密码存的是引用：替发起的客户端向密钥来源取。`ask`：问不问得到人。
+    fn fetch(
+        &self,
+        tag: &str,
+        from: &fr_core::secrets::SecretRef,
+        asked: &crate::sshx::answers::Asked,
+        ask: bool,
+    ) -> Result<String, String> {
+        let conn = self.conns.locked().get(&asked.conn).cloned();
+        let stopped = crate::sshx::answers::stopper(tag);
+        let caller = match &conn {
+            Some(conn) if ask => conn.caller_of(asked.request, stopped, false),
+            Some(conn) => conn.caller_of(asked.request, stopped, false).silent(),
+            None => caller::Caller::nobody(stopped),
+        };
+        let lang = conn.as_ref().and_then(|conn| *conn.lang.locked());
+        let _lang = fr_core::i18n::scoped(lang);
+        let _caller = caller::scoped(Some(caller));
+        if let Some(conn) = &conn {
+            conn.fetching.fetch_add(1, Ordering::Relaxed);
+        }
+        let taken = self.native.take_secret(from);
+        if let Some(conn) = &conn {
+            conn.fetching.fetch_sub(1, Ordering::Relaxed);
+        }
+        taken
     }
 }

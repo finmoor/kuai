@@ -2,6 +2,7 @@
 //! 和桌面端改的是同一份。
 
 use anyhow::{Context as _, Result, bail};
+use fr_core::form;
 use fr_core::i18n::{tr, trc};
 use fr_core::operation::{ItemState, Operation};
 use fr_core::preset::Preset;
@@ -10,13 +11,14 @@ use fr_core::protocol::{
     CAP_GIT, FsStat, HostEvent, HostForward, HostSecret, HostTested, SecretStatus, method as m,
 };
 use fr_core::repo::StatusItem;
+use fr_core::secrets::SecretRef;
 use fr_core::store::{Op, Reach, RepoRef, Server, Store};
 use fr_core::tf;
 use serde_json::{Value, json};
 
 use super::args::{
-    AwakeCmd, HostCmd, HostSecretCmd, PresetCmd, PresetFields, ProxyCmd, RepoCmd, ServerSettings,
-    SleepCmd, Toggle, WebCmd, WorkspaceCmd,
+    AwakeCmd, HostCmd, HostSecretCmd, PresetCmd, PresetFields, ProxyCmd, RepoCmd, SecretFrom,
+    ServerSettings, SleepCmd, Toggle, WebCmd, WorkspaceCmd,
 };
 use super::client::{self, Client};
 use super::out::{self, Ctx, Table};
@@ -619,6 +621,21 @@ pub fn read_secret(stdin: bool, prompt: &str) -> Result<String> {
         .trim_start_matches('\u{feff}')
         .trim_end_matches(['\r', '\n'])
         .to_string())
+}
+
+/// 要存的密码：`from` 写了从哪取的是引用，别的同 [`read_secret`]。
+pub fn secret_arg(from: SecretFrom, stdin: bool, prompt: &str) -> Result<Value> {
+    let (Some(from), Some(name)) = (from.from, from.name) else {
+        return Ok(read_secret(stdin, prompt)?.into());
+    };
+    let one = SecretRef { from, name };
+    match SecretRef::of(&one.value()) {
+        Some(one) => Ok(one.value()),
+        None => Err(out::usage(tf!(
+            "密钥来源应写成「插件名/来源」：{from}",
+            from = one.from
+        ))),
+    }
 }
 
 /// 照选项改预设。
@@ -1283,6 +1300,9 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
             if ctx.json {
                 let mut value = serde_json::to_value(server)?;
                 value["secret"] = json!(secret.status);
+                if let Some(from) = &secret.from {
+                    value["secret_from"] = json!(from);
+                }
                 return out::json(&value);
             }
             // 用密钥登录的多半没有口令：没存就不提
@@ -1290,9 +1310,10 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 true => (tr("密码"), true),
                 false => (tr("私钥口令"), secret.status != SecretStatus::Absent),
             };
-            let secret = match secret_shown {
-                true => secret_text(secret.status),
-                false => "",
+            let secret = match (&secret.from, secret_shown) {
+                (Some(from), _) if secret.status == SecretStatus::Usable => form::from_text(from),
+                (_, true) => secret_text(secret.status).to_string(),
+                (_, false) => String::new(),
             };
             out::fields(&[
                 (tr("编号"), server.id.clone()),
@@ -1305,7 +1326,7 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 ),
                 (tr("转发 ssh-agent"), out::yes_no(server.forward_agent)),
                 (tr("用密码登录"), out::yes_no(server.password_auth)),
-                (secret_name, secret.into()),
+                (secret_name, secret),
                 (tr("初始目录"), server.start_dir.clone().unwrap_or_default()),
                 (tr("启动时自动连接"), out::yes_no(!server.manual_connect)),
                 (tr("状态"), state(server).into()),
@@ -1486,14 +1507,14 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 Ok(true)
             })
         }
-        HostCmd::Secret(HostSecretCmd::Set { host, stdin }) => {
+        HostCmd::Secret(HostSecretCmd::Set { host, stdin, from }) => {
             let server = find_server(&store, &host)?;
             let prompt = match server.password_auth {
                 true => tf!("{host} 的密码：", host = server.name),
                 false => tf!("{host} 的私钥口令：", host = server.name),
             };
-            let secret = read_secret(stdin, &prompt)?;
-            if secret.is_empty() {
+            let secret = secret_arg(from, stdin, &prompt)?;
+            if secret == "" {
                 return Err(out::usage(tr("请提供密码或口令")));
             }
             // 带上提示时那种登录：输入的这会儿别处改了地址、登录方式，常驻进程不存

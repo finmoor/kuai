@@ -345,8 +345,13 @@ impl Sources {
         let changed = !ask.values.is_empty();
         let saved = (|| {
             if changed {
+                let plugins = shared.native.plugins();
                 let values = (form::merge(&def.fields, &before, &ask.values))
                     .and_then(|values| form::check(&def.fields, &values).map(|()| values))
+                    .and_then(|values| {
+                        plugins.vouch_all(&def.fields, &values, &before)?;
+                        Ok(values)
+                    })
                     .map_err(|err| ApiError::new(ErrorCode::BadRequest, err))?;
                 config.values = put(values)?;
             }

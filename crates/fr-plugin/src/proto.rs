@@ -50,7 +50,7 @@ pub struct Lanes {
 
 impl Lanes {
     /// 走 `act` 那条道的方法。
-    pub const ACT: [&str; 12] = [
+    pub const ACT: [&str; 14] = [
         "caps",
         "command.run",
         "connect.open",
@@ -61,6 +61,8 @@ impl Lanes {
         "oneshot",
         "quota",
         "reach.command",
+        "secret.get",
+        "secret.list",
         "step.run",
         "view.action",
     ];
@@ -623,6 +625,43 @@ pub struct MentionEntry {
     /// 右边的小字
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
+}
+
+/// `secret.list`：来源里有哪些，给他挑一条。不给密码本身。回 [`fr_core::plugins::Secrets`]。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SecretList {
+    /// 清单里的编号
+    pub secret: String,
+    /// 他打的字；空的列全部
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub query: String,
+    #[serde(default)]
+    pub by: By,
+}
+
+/// `secret.get`：取一条的密码。回 [`SecretGot`]。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SecretGet {
+    /// 清单里的编号
+    pub secret: String,
+    /// 哪一条：`secret.list` 给的 `name`，也可能是他手填的
+    pub name: String,
+    #[serde(default)]
+    pub by: By,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SecretGot {
+    #[serde(deserialize_with = "unquoted")]
+    pub value: String,
+}
+
+/// 密码写成别的了：报错里不带上它。
+fn unquoted<'de, D: Deserializer<'de>>(from: D) -> Result<String, D::Error> {
+    match Value::deserialize(from)? {
+        Value::String(text) => Ok(text),
+        _ => Err(serde::de::Error::custom("expected a string")),
+    }
 }
 
 /// `export.render`：把一段对话写成这种格式的一个文件。回 [`fr_core::export::Exported`]（`name` 空着

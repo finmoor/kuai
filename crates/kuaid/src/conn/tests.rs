@@ -115,13 +115,13 @@ fn 两个客户端同时被问_一个没答不挡另一个() {
         json!({ "id": asked_bob.id, "answer": "pw-b" }),
         &[],
     );
-    assert_eq!(for_bob.join().unwrap().as_deref(), Some("pw-b"));
+    assert_eq!(for_bob.join().unwrap(), Ok("pw-b".to_string()));
     alice.send(
         "answer",
         json!({ "id": asked_alice.id, "answer": "pw-a" }),
         &[],
     );
-    assert_eq!(for_alice.join().unwrap().as_deref(), Some("pw-a"));
+    assert_eq!(for_alice.join().unwrap(), Ok("pw-a".to_string()));
 }
 
 /// 仓库目录删掉了：监听以出错结束，客户端过一会儿重新装。原来一直挂在原来那个目录上，之后在

@@ -3321,6 +3321,7 @@ mod tests {
             ssh: "user@host: Permission denied (publickey).".into(),
             reason: "登录被拒绝".into(),
             denied: true,
+            unfetched: false,
         };
         let api = ApiError::new(ErrorCode::Failed, "无法登录跳板机 b").with_details(json!(details));
         let err = LoginFailure::of(api.into());
@@ -3337,6 +3338,7 @@ mod tests {
             ssh: "connect to host 10.0.0.1 port 22: Connection refused".into(),
             reason: "连接被拒绝".into(),
             denied: false,
+            unfetched: false,
         };
         let api = ApiError::new(ErrorCode::Failed, "无法连接").with_details(json!(refused));
         let err = LoginFailure::of(api.into());
@@ -3714,6 +3716,7 @@ mod tests {
                     ssh: "u@onward: Permission denied (password).".into(),
                     reason: "登录被拒绝".into(),
                     denied: true,
+                    unfetched: false,
                 };
                 reply(Response {
                     id: dial,

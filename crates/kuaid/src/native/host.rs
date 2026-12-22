@@ -439,6 +439,11 @@ impl Host {
         let values: form::Values = serde_json::from_str(&answer).map_err(RpcError::bad_params)?;
         let values = form::declared(&ask.fields, &values);
         form::check(&ask.fields, &values).map_err(RpcError::other)?;
+        // 问的是现在要用的，不收引用：取它又要问插件
+        if form::refs(&ask.fields, &values).next().is_some() {
+            let err = RpcError::bad_params("不能填引用");
+            return Err(err.en("Invalid parameters: a reference is not allowed here"));
+        }
         for field in ask
             .fields
             .iter()

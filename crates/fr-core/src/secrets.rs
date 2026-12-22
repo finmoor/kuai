@@ -1,7 +1,63 @@
 //! 存着的登录密码、私钥口令：对哪种登录作数（[`binding`]），和 Windows 上放它们的地方
 //! （[`credman`]，凭据管理器）。kuaid（名单里的主机）和桌面端（SSH 页本机的主机）共用。
 
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest as _, Sha256};
+
+/// 写成引用的密码：不存密码本身，登录、交给插件时才向密钥来源（插件的 `[[secret]]`）取。
+///
+/// 表单里密码类的值直接是它（[`crate::form`]）；存成一段文字的（主机的密码、口令）是它的 JSON（[`Self::text`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretRef {
+    /// 哪个来源：`插件/编号`
+    pub from: String,
+    /// 那里的哪一条
+    pub name: String,
+}
+
+impl SecretRef {
+    pub fn of(value: &Value) -> Option<SecretRef> {
+        let one = SecretRef::deserialize(value.as_object().map(|_| value)?).ok()?;
+        (one.source().is_some() && !one.name.trim().is_empty()).then_some(one)
+    }
+
+    pub fn read(text: &str) -> Option<SecretRef> {
+        let text = text.trim();
+        let value: Value = text
+            .starts_with('{')
+            .then(|| serde_json::from_str(text).ok())??;
+        SecretRef::of(&value)
+    }
+
+    /// 哪个插件的哪个来源。
+    pub fn source(&self) -> Option<(&str, &str)> {
+        (self.from.split_once('/')).filter(|(plugin, id)| !plugin.is_empty() && !id.is_empty())
+    }
+
+    pub fn value(&self) -> Value {
+        serde_json::json!(self)
+    }
+
+    pub fn text(&self) -> String {
+        self.value().to_string()
+    }
+}
+
+/// 请求里的密码：一段文字，或者引用（写成对象的换成它的文字）。
+pub fn given(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        value => SecretRef::of(value).map(|one| one.text()),
+    }
+}
+
+/// 同 [`given`]，给 `serde(deserialize_with)` 用。
+pub fn either<'de, D: serde::Deserializer<'de>>(from: D) -> Result<String, D::Error> {
+    let value = Value::deserialize(from)?;
+    given(&value).ok_or_else(|| serde::de::Error::custom("应是文字，或 {from, name}"))
+}
 
 /// 存着的一条。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -393,6 +449,30 @@ pub mod credman {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 引用_写成文字再读回来_别的都是密码() {
+        let one = SecretRef {
+            from: "onepassword/op".into(),
+            name: "op://工作/数据库/密码".into(),
+        };
+        assert_eq!(SecretRef::read(&one.text()), Some(one.clone()));
+        assert_eq!(SecretRef::of(&one.value()), Some(one));
+        for text in [
+            "",
+            "p@ss",
+            "{",
+            "{}",
+            r#"{"from":"a/b"}"#,
+            r#"{"from":"a","name":"x"}"#,
+            r#"{"from":"a/","name":"x"}"#,
+            r#"{"from":"a/b","name":" "}"#,
+            r#"{"from":"a/b","name":"x","more":1}"#,
+            r#""{\"from\":\"a/b\",\"name\":\"x\"}""#,
+        ] {
+            assert_eq!(SecretRef::read(text), None, "{text}");
+        }
+    }
 
     fn saved_for(login: Login) -> Entry {
         Entry {

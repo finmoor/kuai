@@ -54,6 +54,8 @@ pub fn limit(method: &str, params: &Value) -> Limit {
         "view.open" => 30,
         "field.options" | "view.select" | "files.list" | "files.stat" => 10,
         "notify.send" | "events.push" | "trigger.watch" | "trigger.unwatch" => 30,
+        // 可能等他在密码管理器里点一下
+        "secret.get" | "secret.list" => 120,
         // 要起一次程序问
         "caps" | "quota" => 100,
         "oneshot" => 300,
@@ -372,6 +374,11 @@ impl Running {
     /// 要交给它的这些值里密码类的：不写进收发记录、日志、报错。
     pub fn hide(&self, fields: &[form::Field], values: &form::Values) {
         hide(&self.host, fields, values);
+    }
+
+    /// `secret` 不写进它的收发记录、日志、报错。
+    pub fn mask(&self, secret: &str) {
+        self.host.masks.add(secret);
     }
 
     pub fn notify(&self, method: &str, params: impl Serialize) {

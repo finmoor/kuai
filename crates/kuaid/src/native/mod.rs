@@ -27,6 +27,7 @@ mod plugins;
 mod points;
 mod running;
 mod safe;
+mod secrets;
 mod source;
 mod talk;
 mod trace;
@@ -485,7 +486,9 @@ impl Native {
         def: &fr_plugin::manifest::HostsDef,
         values: fr_core::form::Values,
     ) -> std::result::Result<Vec<fr_plugin::proto::ListedHost>, String> {
-        let done = (self.0.plugins.get(plugin)).and_then(|plugin| {
+        let revealed = self.0.plugins.reveal(&def.fields, values);
+        let done = revealed.and_then(|values| {
+            let plugin = self.0.plugins.get(plugin)?;
             plugin.hide(&def.fields, &values);
             let ask = fr_plugin::proto::HostsAsk {
                 hosts: def.id.clone(),

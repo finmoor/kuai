@@ -3,6 +3,7 @@
 //! 每行前面是从这次起来算起的秒数和方向：`→` 是 kuaid 发给插件的，`←` 是插件发来的，`!` 是它写到
 //! 标准错误输出的，`?` 是提醒它写错了的。文件超过 [`MAX`] 就从头再记。密码、令牌遮掉，见 [`super::mask`]。
 
+use std::collections::HashSet;
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -14,12 +15,16 @@ use super::mask::Masks;
 pub const FILE: &str = "trace.log";
 /// 记到多大从头再记
 const MAX: u64 = 8 << 20;
+/// 答的是密码的请求
+const GET: &[u8] = b"secret.get";
 
 struct Inner {
     path: PathBuf,
     file: Option<std::fs::File>,
     size: u64,
     since: Instant,
+    /// 问了 [`GET`]、还没答的
+    asked: HashSet<u64>,
 }
 
 #[derive(Clone)]
@@ -38,6 +43,7 @@ impl Trace {
             path,
             size: 0,
             since: Instant::now(),
+            asked: HashSet::new(),
         };
         Trace {
             inner: Arc::new(Mutex::new(inner)),
@@ -55,6 +61,7 @@ impl Trace {
         {
             self.masks.add(secret);
         }
+        self.answers(mark, line);
         let line = self.masks.bytes(line);
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.size >= MAX {
@@ -71,6 +78,41 @@ impl Trace {
             .and_then(|()| file.write_all(b"\n"));
         if written.is_ok() {
             inner.size += (head.len() + line.len() + 1) as u64;
+        }
+    }
+
+    /// 密钥来源答的密码，第一次出现也在它答的那一行里。
+    fn answers(&self, mark: char, line: &[u8]) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let worth = match mark {
+            '→' => line.windows(GET.len()).any(|part| part == GET),
+            '←' => !inner.asked.is_empty(),
+            _ => false,
+        };
+        if !worth {
+            return;
+        }
+        let Ok(message) = serde_json::from_slice::<serde_json::Value>(line) else {
+            return;
+        };
+        let Some(id) = message["id"].as_u64() else {
+            return;
+        };
+        if message["method"] == "secret.get" {
+            inner.asked.insert(id);
+        } else if message.get("method").is_none() && inner.asked.remove(&id) {
+            self.hide(&message["result"]);
+        }
+    }
+
+    /// `answer` 里的字、数都遮掉：插件写错了键的也算。
+    fn hide(&self, answer: &serde_json::Value) {
+        match answer {
+            serde_json::Value::String(text) => self.masks.add(text),
+            serde_json::Value::Number(number) => self.masks.add(&number.to_string()),
+            serde_json::Value::Array(all) => all.iter().for_each(|one| self.hide(one)),
+            serde_json::Value::Object(all) => all.values().for_each(|one| self.hide(one)),
+            _ => {}
         }
     }
 
@@ -184,6 +226,15 @@ mod tests {
             '←',
             br#"{"method":"host.keep.set","params":{"id":"a","value":"kept-1"}}"#,
         );
+        trace.line(
+            '→',
+            br#"{"id":7,"method":"secret.get","params":{"name":"a"}}"#,
+        );
+        trace.line('←', br#"{"id":7,"method":"host.ask","params":{}}"#);
+        trace.line('←', br#"{"id":7,"result":{"value":"taken-1"}}"#);
+        trace.line('←', br#"{"id":8,"result":{"value":"plain-1"}}"#);
+        trace.line('→', br#"{"id":9,"method":"secret.get","params":{}}"#);
+        trace.line('←', br#"{"id":9,"result":{"pass":["taken-2",123456]}}"#);
         let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
         let lines: Vec<&str> = (text.lines())
             .map(|line| line.trim_start().split_once(' ').unwrap().1)
@@ -198,6 +249,12 @@ mod tests {
                 "→ {\"token\":\"***\",\"mode\":\"***\",\"only\":1}",
                 "! on fire",
                 "← {\"method\":\"host.keep.set\",\"params\":{\"id\":\"a\",\"value\":\"***\"}}",
+                "→ {\"id\":7,\"method\":\"secret.get\",\"params\":{\"name\":\"a\"}}",
+                "← {\"id\":7,\"method\":\"host.ask\",\"params\":{}}",
+                "← {\"id\":7,\"result\":{\"value\":\"***\"}}",
+                "← {\"id\":8,\"result\":{\"value\":\"plain-1\"}}",
+                "→ {\"id\":9,\"method\":\"secret.get\",\"params\":{}}",
+                "← {\"id\":9,\"result\":{\"pass\":[\"***\",***]}}",
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);

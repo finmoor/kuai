@@ -192,6 +192,7 @@ impl Native {
         // 空着的密码类照存着的
         ask.values.retain(|_, value| *value != Value::from(""));
         let values = plugins.whole(&ask.plugin, &kept, &fields, &ask.values);
+        let values = (plugins.reveal(&fields, values)).map_err(failed(&ask.plugin, "选项"))?;
         let running = (plugins.get(&ask.plugin)).map_err(failed(&ask.plugin, "选项"))?;
         running.hide(&fields, &values);
         let asked = FieldAsk {

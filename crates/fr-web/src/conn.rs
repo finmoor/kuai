@@ -1345,6 +1345,7 @@ mod tests {
                 ssh: String::new(),
                 reason: "登录被拒绝".into(),
                 denied: true,
+                unfetched: false,
             }),
             after: false,
         };

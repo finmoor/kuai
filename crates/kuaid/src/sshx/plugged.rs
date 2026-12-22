@@ -5,6 +5,7 @@
 //! 存的时候那种连接方式、那个地址作数，改了就不再交出去；清单写了哪几格决定连到哪（[`Field::endpoint`]）
 //! 的，只有那几格改了才要重填。
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
@@ -13,6 +14,7 @@ use fr_core::form::{self, Field, Kind, Values};
 use fr_core::i18n::tr;
 use fr_core::plugins::ConnectAsk;
 use fr_core::protocol::{ApiError, ErrorCode};
+use fr_core::secrets::SecretRef;
 use fr_core::store::{Connect, Forward, Host, Op, Store};
 use fr_core::tf;
 
@@ -129,6 +131,10 @@ fn fill(shared: &Shared, store: &Store, host: &str, wanted: Connect) -> Result<F
     kept.extend(before.clone());
     let whole = (form::merge(fields, &kept, &wanted.values))
         .and_then(|whole| form::check(fields, &whole).map(|()| whole))
+        .and_then(|whole| {
+            (shared.native.plugins()).vouch_all(fields, &whole, &kept)?;
+            Ok(whole)
+        })
         .map_err(|said| ApiError::new(ErrorCode::BadRequest, said))?;
     let (_, secrets) = split(fields, whole);
     Ok(Filled {
@@ -195,17 +201,17 @@ pub fn set_secret(
     };
     let mut values = stored(shared, store, &host.id);
     match secret {
-        Some(secret) => values.insert(field.to_string(), secret.into()),
+        Some(secret) => {
+            let one = SecretRef::read(secret).map(|one| one.value());
+            values.insert(field.to_string(), one.unwrap_or(secret.into()))
+        }
         None => values.remove(field),
     };
     keep(shared, store, &host.id, &values)
 }
 
 /// 各台插件连的主机存着哪几样密码类的（字段的编号）。
-pub fn saved_fields(
-    shared: &Shared,
-    store: &Store,
-) -> std::collections::BTreeMap<String, Vec<String>> {
+pub fn saved_fields(shared: &Shared, store: &Store) -> BTreeMap<String, Vec<String>> {
     let connects = store.every_host().filter(|host| host.connect.is_some());
     (connects)
         .map(|host| {
@@ -216,7 +222,24 @@ pub fn saved_fields(
         .collect()
 }
 
-/// 主机 `host` 怎么连：填的和 `dial` 里的密码合到一起，没填的用默认值。经跳板机的先把转发开好。
+/// 各台主机存成引用的密码：主机 → 哪一样（SSH 主机的是空的）→ 引用。
+pub fn refs(shared: &Shared, store: &Store) -> BTreeMap<String, BTreeMap<String, SecretRef>> {
+    let saved = secrets::load(&shared.ssh_secrets(), store);
+    (saved.into_iter())
+        .filter_map(|(id, text)| {
+            let plugged = store.host(&id)?.connect.is_some();
+            let refs: BTreeMap<String, SecretRef> = match plugged {
+                true => (serde_json::from_str::<Values>(&text).ok()?.iter())
+                    .filter_map(|(field, value)| Some((field.clone(), SecretRef::of(value)?)))
+                    .collect(),
+                false => [(String::new(), SecretRef::read(&text)?)].into(),
+            };
+            (!refs.is_empty()).then_some((id, refs))
+        })
+        .collect()
+}
+
+/// 主机 `host` 怎么连：填的和 `dial` 里的密码合到一起，没填的用默认值，写成引用的现取。经跳板机的先把转发开好。
 pub fn ready(dial: &Dial, host: &Host) -> Result<Plugged> {
     let (mut ready, forward) = prepare(dial, host)?;
     if let Some(forward) = forward {
@@ -245,6 +268,7 @@ fn prepare(dial: &Dial, host: &Host) -> Result<(Plugged, Option<Forward>)> {
     values.extend(secrets.unwrap_or_default());
     let values = form::filled(&offer.fields, &values);
     form::check(&offer.fields, &values).map_err(|said| ApiError::new(ErrorCode::Failed, said))?;
+    let values = dial.native.reveal(&offer, values)?;
     let mut ready = Plugged {
         offer,
         values,
