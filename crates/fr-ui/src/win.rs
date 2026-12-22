@@ -35,6 +35,31 @@ mod imp {
         fn SetForegroundWindow(hwnd: isize) -> i32;
         fn FlashWindowEx(info: *const FlashInfo) -> i32;
         fn SystemParametersInfoW(action: u32, param: u32, value: *mut c_void, ini: u32) -> i32;
+        fn GetLastInputInfo(info: *mut LastInput) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetTickCount() -> u32;
+    }
+    /// `LASTINPUTINFO`
+    #[repr(C)]
+    struct LastInput {
+        size: u32,
+        tick: u32,
+    }
+
+    pub(crate) fn idle() -> std::time::Duration {
+        let mut last = LastInput {
+            size: size_of::<LastInput>() as u32,
+            tick: 0,
+        };
+        // SAFETY: 结构和大小照 user32 的写法给
+        let ms = match unsafe { GetLastInputInfo(&mut last) } {
+            0 => 0,
+            // 49 天转一圈，照无符号的减
+            _ => unsafe { GetTickCount() }.wrapping_sub(last.tick),
+        };
+        std::time::Duration::from_millis(ms.into())
     }
     const SPI_GETWHEELSCROLLLINES: u32 = 0x0068;
     #[link(name = "dwmapi")]
@@ -414,6 +439,18 @@ mod imp {
 
 pub fn hwnd(window: &Window) -> Option<Hwnd> {
     imp::hwnd(window)
+}
+
+/// 键盘、鼠标多久没动了（整台电脑，不只这个窗口）；问不到、Windows 以外算刚动过。
+pub fn idle() -> std::time::Duration {
+    #[cfg(windows)]
+    {
+        imp::idle()
+    }
+    #[cfg(not(windows))]
+    {
+        std::time::Duration::ZERO
+    }
 }
 
 /// startup id 末尾的 `_TIME<时间戳>`（X11 的启动通知规范）：点击、启动时的 X 服务器时间。

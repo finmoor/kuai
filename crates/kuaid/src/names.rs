@@ -1,5 +1,6 @@
-//! 会话起的名字、从哪个预设开的、为它新建的工作树、不自动休眠（`TermInfo` 的 `name`、`start`、`made`、
-//! `no_sleep`），和列表里写的名字（`label`，照 `fr_core::session_name::labels` 算）。
+//! 会话起的名字、从哪个预设开的、为它新建的工作树、不自动休眠、最近一次有人看它的时刻（`TermInfo` 的
+//! `name`、`start`、`made`、`no_sleep`、`seen_ms`），和列表里写的名字（`label`，照
+//! `fr_core::session_name::labels` 算）。
 //!
 //! 这几样记在 `workspaces.json` 旁边的 `names.json`：升级换程序、常驻进程重启以后接回来的会话
 //! （编号和开出来的时刻都对得上的）照旧。会话没了就去掉。
@@ -10,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use anyhow::{Context as _, Result};
+use fr_core::moment::Moment;
 use fr_core::tf;
 
 use fr_core::protocol::{SESSION_NAME_MAX, SessionStart, TermInfo};
@@ -22,6 +24,8 @@ use serde::{Deserialize, Serialize};
 const SLACK: u64 = 3;
 /// 列表里没有的会话，记下的名字开出来这么久以后才去掉：刚开的会话还没放进列表
 const KEEP_NEW: u64 = 60;
+/// 还没人看过的会话，[`Entry::seen`] 记成这个
+const NEVER: u64 = 0;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Entry {
@@ -39,9 +43,24 @@ struct Entry {
     /// 开它时点名要的 shell（Windows 上本机的 Kuai 带设置里选的）：休眠后恢复时照它开
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     shell: Vec<String>,
+    /// 最近一次有人看它的时刻（`session.seen`），没人看过是 [`NEVER`]。没有这一项的见 [`Names::unknown`]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seen: Option<Moment>,
 }
 
 impl Entry {
+    fn new(created: u64) -> Entry {
+        Entry {
+            created,
+            name: String::new(),
+            start: None,
+            made: None,
+            no_sleep: false,
+            shell: Vec::new(),
+            seen: None,
+        }
+    }
+
     fn matches(&self, created: u64) -> bool {
         self.created.abs_diff(created) <= SLACK
     }
@@ -53,6 +72,24 @@ impl Entry {
             && self.made.is_none()
             && !self.no_sleep
             && self.shell.is_empty()
+            && self.seen.is_none()
+    }
+
+    /// 文件读不了的那阵子记下的，缺的几样照文件里的 `old` 补上。
+    fn fill(&mut self, old: Entry) {
+        if !self.matches(old.created) {
+            return;
+        }
+        if self.name.is_empty() {
+            self.name = old.name;
+        }
+        if self.shell.is_empty() {
+            self.shell = old.shell;
+        }
+        self.start = self.start.take().or(old.start);
+        self.made = self.made.take().or(old.made);
+        self.no_sleep |= old.no_sleep;
+        self.seen = self.seen.max(old.seen);
     }
 }
 
@@ -83,6 +120,17 @@ pub struct Names {
     unread: Mutex<bool>,
     /// 常驻进程在停（[`Self::freeze`]）：列表里没了的不再去掉
     frozen: std::sync::atomic::AtomicBool,
+    /// 这个程序什么时候起来的（[`Self::load`]）
+    started: Mutex<Option<Moment>>,
+}
+
+/// 会话 `id`（`created` 时开的）记的那一条；编号重用的（开出来的时刻对不上）从空的开始。
+fn entry_of<'a>(map: &'a mut BTreeMap<String, Entry>, id: &str, created: u64) -> &'a mut Entry {
+    let entry = (map.entry(id.to_string())).or_insert_with(|| Entry::new(created));
+    if !entry.matches(created) {
+        *entry = Entry::new(created);
+    }
+    entry
 }
 
 impl Names {
@@ -101,6 +149,7 @@ impl Names {
             }
         }
         *self.path.locked() = Some(path);
+        *self.started.locked() = Some(Moment::now());
     }
 
     /// 常驻进程要停了：之后会话一个个关掉、从列表里消失，记下的不跟着去掉。存成休眠的那些下次
@@ -109,7 +158,12 @@ impl Names {
         (self.frozen).store(true, std::sync::atomic::Ordering::Release);
     }
 
-    /// 新开的会话：记下开它时给的名字、预设、为它新建的工作树和点名要的 shell（都没有就不记）。
+    /// 常驻进程在停。
+    pub fn frozen(&self) -> bool {
+        (self.frozen).load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// 新开的会话：记下开它时给的名字、预设、为它新建的工作树和点名要的 shell，还没人看过。
     pub fn opened(
         &self,
         id: &str,
@@ -120,19 +174,31 @@ impl Names {
         shell: &[String],
     ) {
         let entry = Entry {
-            created,
             name: clean(name),
             start,
             made,
-            no_sleep: false,
             shell: shell.to_vec(),
+            seen: Some(self.unknown(created)),
+            ..Entry::new(created)
         };
         let mut map = self.map.locked();
-        match entry.empty() {
-            true => drop(map.remove(id)),
-            false => drop(map.insert(id.to_string(), entry)),
-        }
+        map.insert(id.to_string(), entry);
         self.save(&mut map);
+    }
+
+    /// 没开成的会话：记下的去掉。
+    pub fn forget(&self, id: &str) {
+        let mut map = self.map.locked();
+        if map.remove(id).is_some() {
+            self.save(&mut map);
+        }
+    }
+
+    /// 没记过看没看过的会话（`created` 时开的）算什么时候看过。这个程序起来以前就有的，是更早的程序开的（那时
+    /// 各个客户端自己记）：算起来的时候，不然升级以后全成了没看过。之后开的还没人看过。
+    fn unknown(&self, created: u64) -> Moment {
+        let started = *self.started.locked();
+        (started.filter(|at| created < at.unix_ms() / 1000)).unwrap_or(Moment::from_unix_ms(NEVER))
     }
 
     /// 会话 `id`（`created` 时开的）起的名字；没起是空的。
@@ -187,14 +253,7 @@ impl Names {
     ) -> Result<bool> {
         let mut map = self.map.locked();
         let old = map.get(id).filter(|entry| entry.matches(created)).cloned();
-        let mut entry = old.clone().unwrap_or(Entry {
-            created,
-            name: String::new(),
-            start: None,
-            made: None,
-            no_sleep: false,
-            shell: Vec::new(),
-        });
+        let mut entry = old.clone().unwrap_or(Entry::new(created));
         if let Some(name) = name {
             entry.name = clean(name);
         }
@@ -223,13 +282,45 @@ impl Names {
         Ok(true)
     }
 
+    /// 有人看过了这几个会话（编号、开出来的时刻）。
+    pub fn saw(&self, sessions: &[(&str, u64)]) {
+        let now = Moment::now();
+        let mut map = self.map.locked();
+        for (id, created) in sessions {
+            entry_of(&mut map, id, *created).seen = Some(now);
+        }
+        self.save(&mut map);
+    }
+
+    /// 这几个会话（编号、开出来的时刻）最近一次有人看的时刻，没人看过是 None。
+    pub fn seen(&self, sessions: &[(&str, u64)]) -> Vec<Option<Moment>> {
+        let mut map = self.map.locked();
+        // 启动时文件读不了的先再读一次，免得把记着的当没记过
+        let _ = self.reread(&mut map);
+        let mut filled = false;
+        let seen = (sessions.iter())
+            .map(|(id, created)| {
+                let entry = entry_of(&mut map, id, *created);
+                let at = *entry.seen.get_or_insert_with(|| {
+                    filled = true;
+                    self.unknown(*created)
+                });
+                (at.unix_ms() != NEVER).then_some(at)
+            })
+            .collect();
+        if filled {
+            self.save(&mut map);
+        }
+        seen
+    }
+
     /// 列表里的会话填上记下的名字、预设，去掉列表里已经没有的会话的，再算好列表里写的名字。
     /// `now`：这一刻（1970 年以来的秒数），按「开了多久」倒推开出来的时刻。
     pub fn apply(&self, list: &mut [TermInfo], context: &Context, now: u64) {
         {
             let mut map = self.map.locked();
             let before = map.len();
-            if !self.frozen.load(std::sync::atomic::Ordering::Acquire) {
+            if !self.frozen() {
                 map.retain(|id, entry| {
                     list.iter().any(|info| info.term == *id) || now < entry.created + KEEP_NEW
                 });
@@ -278,27 +369,39 @@ impl Names {
         }
     }
 
-    /// 写回文件（没设文件的只在内存里）。启动时读不了的先再读一次，读到了把文件里有、内存里没有的
-    /// 合进来再写；还读不了报错，不盖掉它。
+    /// 启动时文件读不了的再读一次，读到了把里面的合进来；还读不了报错。
+    fn reread(&self, map: &mut BTreeMap<String, Entry>) -> Result<()> {
+        let mut unread = self.unread.locked();
+        if !*unread {
+            return Ok(());
+        }
+        let Some(path) = self.path.locked().clone() else {
+            return Ok(());
+        };
+        match read_file(&path) {
+            Ok(read) => {
+                for (id, old) in read {
+                    match map.get_mut(&id) {
+                        Some(entry) => entry.fill(old),
+                        None => drop(map.insert(id, old)),
+                    }
+                }
+            }
+            Err(Unread::Broken(_)) => {}
+            Err(Unread::Failed(err)) => {
+                return Err(err).with_context(|| tf!("无法读取 {path}", path = path.display()));
+            }
+        }
+        *unread = false;
+        Ok(())
+    }
+
+    /// 写回文件（没设文件的只在内存里）。启动时读不了、现在还读不了的报错，不盖掉它。
     fn write(&self, map: &mut BTreeMap<String, Entry>) -> Result<()> {
         let Some(path) = self.path.locked().clone() else {
             return Ok(());
         };
-        let mut unread = self.unread.locked();
-        if *unread {
-            match read_file(&path) {
-                Ok(read) => {
-                    for (id, entry) in read {
-                        map.entry(id).or_insert(entry);
-                    }
-                    *unread = false;
-                }
-                Err(Unread::Broken(_)) => *unread = false,
-                Err(Unread::Failed(err)) => {
-                    return Err(err).with_context(|| tf!("无法读取 {path}", path = path.display()));
-                }
-            }
-        }
+        self.reread(map)?;
         let text = serde_json::to_vec_pretty(map)?;
         let temp = path.with_extension("tmp");
         std::fs::write(&temp, text)
@@ -427,6 +530,47 @@ mod tests {
     }
 
     #[test]
+    fn 看过的时刻_跟着会话存_编号重用的不认() {
+        let names = Names::default();
+        let before = Moment::now();
+        names.saw(&[("t1", 990)]);
+        let seen = names.seen(&[("t1", 991), ("t2", 990)]);
+        assert!(seen[0].is_some_and(|at| at >= before) && seen[1].is_none());
+        // 编号重用：不是它
+        assert_eq!(names.seen(&[("t1", 9_000)]), [None]);
+    }
+
+    #[test]
+    fn 更早的程序写的文件_原来开着的会话算看过_新开的不算() {
+        let dir = std::env::temp_dir().join(format!("kuaid-names-seen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("names.json");
+        let now = fr_core::store::now_ms() / 1000;
+        let old = format!(
+            "{{\"t1\": {{\"created\": {}, \"name\": \"后端\"}}}}",
+            now - 600
+        );
+        std::fs::write(&path, old).unwrap();
+        let names = Names::default();
+        names.load(path.clone());
+        // 起过名字的、什么都没记的，都是原来开着的；第三个是新开的
+        names.opened("t3", now, "", None, None, &[]);
+        let sessions = [("t1", now - 600), ("t2", now - 600), ("t3", now)];
+        let seen = names.seen(&sessions);
+        assert!(seen[0].is_some() && seen[1].is_some() && seen[2].is_none());
+        // 再启动一次：照记下的，没看过的不会跟着算看过
+        let again = Names::default();
+        again.load(path);
+        let kept: Vec<_> = (again.seen(&sessions).iter())
+            .map(|at| at.map(Moment::unix_ms))
+            .collect();
+        let seen: Vec<_> = seen.iter().map(|at| at.map(Moment::unix_ms)).collect();
+        assert_eq!(kept, seen);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn 坏了的改名留着_读不了的不盖掉_改名写不进去报错() {
         let dir = std::env::temp_dir().join(format!("kuaid-names-bad-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -451,6 +595,30 @@ mod tests {
         std::fs::remove_dir_all(&blocked).unwrap();
         assert!(names.set("t2", 100, Some("后端"), None, None).unwrap());
         assert!(blocked.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 启动时读不了_后来读到了_名字和看没看过照文件里的() {
+        let dir = std::env::temp_dir().join(format!("kuaid-names-late-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("names.json");
+        // 读不了（这里是个目录）的那阵子列过会话、有人看过 t1
+        std::fs::create_dir_all(&path).unwrap();
+        let names = Names::default();
+        names.load(path.clone());
+        names.seen(&[("t1", 100)]);
+        names.saw(&[("t1", 100)]);
+        std::fs::remove_dir_all(&path).unwrap();
+        let file = r#"{"t1": {"created": 100, "name": "前端", "seen": 0},
+            "t2": {"created": 200, "name": "后端", "seen": 0}}"#;
+        std::fs::write(&path, file).unwrap();
+        let seen = names.seen(&[("t1", 100), ("t2", 200)]);
+        assert!(seen[0].is_some() && seen[1].is_none());
+        assert_eq!(
+            [names.name("t1", 100), names.name("t2", 200)],
+            ["前端", "后端"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -298,7 +298,7 @@ mod tests {
     use fr_core::store::{RepoRef, Store, Workspace};
 
     fn board() -> Board {
-        let mut board = Board::new(None, false);
+        let mut board = Board::new(false);
         board.set_store(Store {
             repos: vec!["/r/a".into(), "/r/b".into(), "/r/c".into()],
             workspaces: vec![

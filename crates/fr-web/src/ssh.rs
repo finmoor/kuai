@@ -2081,7 +2081,7 @@ mod tests {
     }
 
     fn board(store: Store, infos: Vec<TermInfo>) -> Board {
-        let mut board = Board::new(None, false);
+        let mut board = Board::new(false);
         board.set_store(store);
         board.set_sessions(infos);
         board

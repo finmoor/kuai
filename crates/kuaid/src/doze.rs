@@ -392,7 +392,7 @@ fn put_back(shared: &Shared, recovered: Recovered, mode: Option<&str>) -> bool {
         resume,
         dir,
         dump,
-        changed,
+        work,
     } = recovered;
     if !resumes(&program) || !fr_core::claude_code::valid_session(&resume) {
         return false;
@@ -419,7 +419,7 @@ fn put_back(shared: &Shared, recovered: Recovered, mode: Option<&str>) -> bool {
         size,
         dump,
         marks: Vec::new(),
-        work: changed,
+        work,
     };
     shared.terms.put_asleep(snapshot, plan).is_some()
 }
@@ -555,6 +555,9 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
     };
     match bring_up(shared, &woke, &plan) {
         Ok(ready) => {
+            if ready {
+                shared.terms.wake_quiet(dormant, &woke);
+            }
             if !shared.terms.wake_done(dormant, &woke) {
                 return;
             }

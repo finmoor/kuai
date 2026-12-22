@@ -15,6 +15,7 @@ use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
+use crate::moment::Moment;
 use crate::program::Program;
 use crate::schedule::{Schedule, Wall};
 use crate::task::{Confirm, Launch};
@@ -687,8 +688,8 @@ pub struct Clock {
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub second: u32,
     /// 客户端收到的时刻（不传）：客户端按它从 `now` 往后数，不用自己的钟，两台电脑的钟差多少都不影响
-    #[serde(skip, default = "web_time::Instant::now")]
-    pub seen: web_time::Instant,
+    #[serde(skip, default = "Moment::now")]
+    pub seen: Moment,
     /// 比 UTC 快多少分钟（东八区是 480）
     pub offset: i32,
     /// 时区的名字（`Asia/Shanghai`、`中国标准时间`）；不知道是空的
@@ -709,7 +710,7 @@ impl Default for Clock {
         Clock {
             now: Wall::default(),
             second: 0,
-            seen: web_time::Instant::now(),
+            seen: Moment::now(),
             offset: 0,
             zone: String::new(),
         }
@@ -1801,7 +1802,7 @@ mod tests {
         // 刚收到
         assert_eq!(clock.host_now(), Wall::new(2026, 11, 27, 23, 59));
         // 收到以后过了 45 秒：跨到下一分钟（跨天）
-        clock.seen -= std::time::Duration::from_secs(45);
+        clock.seen = clock.seen - std::time::Duration::from_secs(45);
         assert_eq!(clock.host_now(), Wall::new(2026, 11, 28, 0, 0));
         // 不报秒的旧 kuaid 按 0 算
         let mut json = serde_json::to_value(&clock).unwrap();

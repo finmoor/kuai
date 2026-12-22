@@ -384,7 +384,7 @@ mod tests {
     use super::*;
 
     fn board() -> Board {
-        let mut board = Board::new(None, false);
+        let mut board = Board::new(false);
         board.set_store(Store {
             repos: vec!["/work/a".into(), "/work/b".into(), "/work/c/".into()],
             names: [("/work/b".to_string(), "Bee".to_string())].into(),
@@ -438,7 +438,7 @@ mod tests {
             matches!(&board.workspace_rename("w2", " 公司 ")[0], Op::RenameWorkspace { name, .. } if name == "公司 2")
         );
         assert!(board.workspace_remove("w1").is_ok());
-        let mut one = Board::new(None, false);
+        let mut one = Board::new(false);
         one.set_store(Store {
             workspaces: vec![Workspace {
                 id: "w1".into(),

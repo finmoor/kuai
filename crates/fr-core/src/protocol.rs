@@ -312,6 +312,8 @@ pub mod method {
     pub const SESSION_CLOSE: &str = "session.close";
     pub const SESSION_ARCHIVE: &str = "session.archive";
     pub const SESSION_SET: &str = "session.set";
+    /// 看过了这几个会话（`{ "ids": [..] }`，见 [`super::TermInfo::seen_ms`]）；没有的跳过
+    pub const SESSION_SEEN: &str = "session.seen";
     /// 马上休眠 AI 会话（`{ "id" }`，能力 `sleep_now`）：AI 在工作、等确认，输入区有没发的字，下面有命令在
     /// 跑时不休眠，回 `conflict` 和原因
     pub const SESSION_SLEEP: &str = "session.sleep";
@@ -2007,6 +2009,26 @@ pub struct TermInfo {
     /// 不自动休眠（用户在会话上设的，`session.set` 的 `no_sleep`）
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_sleep: bool,
+    /// 距最近一次有人看它多久了（毫秒）：哪个客户端看的都算（`session.seen`），主机存着，换台电脑、换
+    /// 手机看到的是同一份。空着是还没人看过
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_ms: Option<u64>,
+}
+
+impl TermInfo {
+    /// 最近一次干活以后有人看过（没干过活的看过一次就算）。
+    pub fn seen(&self) -> bool {
+        match (self.seen_ms, self.work_ms) {
+            (Some(seen), Some(work)) => seen <= work,
+            (Some(_), None) => true,
+            (None, _) => false,
+        }
+    }
+
+    /// 里面的 AI 程序刚打开、还没问过它（见 [`crate::agent::Brief::blank`]）。
+    pub fn blank(&self) -> bool {
+        self.talk.as_ref().is_some_and(|talk| talk.blank)
+    }
 }
 
 /// 休眠了的终端（[`TermInfo::slept`]）：里面的 AI 程序结束了，会话和最后的画面留着（接上时照常还原），

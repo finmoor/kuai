@@ -102,17 +102,17 @@ fn uuid(seed: u64) -> String {
 }
 
 fn stamp() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
-    let (days, rest) = (secs / 86400, secs % 86400);
-    // 记录只要有个时间；日期照 1970 年起的天数粗算成当年的第几天不值得，写成当天的时分秒
-    let _ = days;
+    let ms = fr_core::store::now_ms();
+    let at = fr_core::schedule::Wall::from_minutes((ms / 60_000) as i64);
     format!(
-        "2026-01-01T{:02}:{:02}:{:02}.000Z",
-        rest / 3600,
-        rest % 3600 / 60,
-        rest % 60
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        at.year,
+        at.month,
+        at.day,
+        at.hour,
+        at.minute,
+        ms / 1000 % 60,
+        ms % 1000
     )
 }
 

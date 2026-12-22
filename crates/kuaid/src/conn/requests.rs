@@ -1092,7 +1092,7 @@ fn first_when_idle(shared: &Shared, session: &crate::term::Session, text: &str) 
     // 连着几次都停在输入框上才交：刚起来时输入框会闪一下，接着换成别的（问信任目录）
     let mut steady = 0;
     let sent = loop {
-        let status = shared.native.status(&session.id);
+        let status = shared.native.stage(&session.id);
         steady = match status {
             Some(fr_core::agent::Status::Idle) => steady + 1,
             _ => 0,

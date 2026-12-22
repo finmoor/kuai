@@ -30,6 +30,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
 use fr_core::events::Topic;
+use fr_core::moment::Moment;
 use fr_core::protocol::{
     Response, SessionStart, TermExit, TermInfo, TermMark, TermMarks, TermOpen, TermOpened,
 };
@@ -101,7 +102,7 @@ const SPINNER_ROWS: usize = 12;
 /// 不准的情况：往回翻的记录满了以后一直打一样的行（`yes`），屏幕上的字不变，会被当成停了。
 struct Activity {
     /// 屏幕上的字最近一次变了是什么时候（那块输出来的时候）。升级换程序后还没变过时是空的
-    last_change: Option<Instant>,
+    last_change: Option<Moment>,
     /// 最近一次「干活」的变化（终端列表里的「多久没干活了」，客户端拿它算 AI 终端的运行中、静默、
     /// 待查看）。一阵变化（前后两次隔不到 [`BURST_GAP`]）连续了 [`SUSTAINED`] 以上，或者这一阵里冒出了
     /// [`interrupt_hints`] 里的一句，或者这一阵前后有人按过回车，这一阵里的变化才算。闲着的 Claude Code 自己会
@@ -109,7 +110,7 @@ struct Activity {
     /// 闲了半个钟头左右加一段「※ recap: …」，都是一下子，不算；快到提示缓存过期时自己压缩对话，转好
     /// 一阵，靠转圈的字（[`COMPACTING`]）认出来，也不算。原来这些都算，看过的终端过一阵又成了「待查看」，
     /// 时间也从那一下重新算
-    work: Option<Instant>,
+    work: Option<Moment>,
     /// 眼下这一阵变化
     burst: Option<Burst>,
     /// 上一次核对时最后几行里有没有 [`interrupt_hints`] 里的话：算的是冒出来的那一下。一直在的不算，
@@ -117,17 +118,17 @@ struct Activity {
     hint: bool,
     /// 上一次核对时的摘要、核对的时候
     digest: u64,
-    checked: Option<Instant>,
+    checked: Option<Moment>,
     /// 还没核对过的最近一块输出是什么时候来的
-    pending: Option<Instant>,
+    pending: Option<Moment>,
     /// 最近一次改大小的时候
-    resized: Option<Instant>,
+    resized: Option<Moment>,
 }
 
 /// 一阵变化（见 [`Activity::work`]）。
 #[derive(Clone, Copy)]
 struct Burst {
-    start: Instant,
+    start: Moment,
     /// 算干活了：这一阵之后的变化都记进 `work`
     counted: bool,
     /// 还没算上干活时屏幕上转着压缩对话的圈：这一阵不算（有人按过回车的除外）
@@ -150,15 +151,14 @@ impl Activity {
 
     /// 来了一块输出（已经交给了仿真器）：离上一次核对够久了就核对。`entered` 是最后一次往里按回车
     /// 的时候（客户端发来的、定时任务自己敲的都算，见 `State::asked`）。核对了、屏幕上的字变了返回 true。
-    fn output(&mut self, screen: &Screen, now: Instant, entered: Option<Instant>) -> bool {
+    fn output(&mut self, screen: &Screen, now: Moment, entered: Option<Moment>) -> bool {
         self.pending = Some(now);
-        self.checked
-            .is_none_or(|at| now.saturating_duration_since(at) >= CHECK_EVERY)
+        self.checked.is_none_or(|at| now.since(at) >= CHECK_EVERY)
             && self.check(screen, now, entered)
     }
 
     /// 有没核对过的输出就核对：屏幕上的字变了，又不是刚改过大小，记下那块输出来的时候。字变了返回 true。
-    fn check(&mut self, screen: &Screen, now: Instant, entered: Option<Instant>) -> bool {
+    fn check(&mut self, screen: &Screen, now: Moment, entered: Option<Moment>) -> bool {
         let Some(at) = self.pending.take() else {
             return false;
         };
@@ -171,7 +171,7 @@ impl Activity {
             self.hint = hint;
             let resizing = self
                 .resized
-                .is_some_and(|resized| at.saturating_duration_since(resized) < RESIZE_GRACE);
+                .is_some_and(|resized| at.since(resized) < RESIZE_GRACE);
             if !resizing {
                 self.changed(screen, at, entered, appeared);
             }
@@ -183,10 +183,10 @@ impl Activity {
 
     /// 屏幕上的字在 `at` 变了：记下，再看这一阵算不算干活（见 [`Self::work`]）。`appeared`：这一下
     /// 冒出了 [`interrupt_hints`] 里的一句。
-    fn changed(&mut self, screen: &Screen, at: Instant, entered: Option<Instant>, appeared: bool) {
+    fn changed(&mut self, screen: &Screen, at: Moment, entered: Option<Moment>, appeared: bool) {
         let fresh = self
             .last_change
-            .is_none_or(|last| at.saturating_duration_since(last) >= BURST_GAP);
+            .is_none_or(|last| at.since(last) >= BURST_GAP);
         self.last_change = Some(at);
         let burst = match self.burst.as_mut() {
             Some(burst) if !fresh => burst,
@@ -201,7 +201,7 @@ impl Activity {
         if !burst.counted && !typed && screen.shows_near_end(SPINNER_ROWS, &[COMPACTING]) {
             burst.compacting = true;
         }
-        let sustained = at.saturating_duration_since(burst.start) >= SUSTAINED;
+        let sustained = at.since(burst.start) >= SUSTAINED;
         if typed || (!burst.compacting && (appeared || sustained)) {
             burst.counted = true;
         }
@@ -211,7 +211,7 @@ impl Activity {
     }
 
     /// 改了大小（仿真器已经按新的大小折好了行）：折行带来的变化不算。
-    fn resized(&mut self, screen: &Screen, now: Instant) {
+    fn resized(&mut self, screen: &Screen, now: Moment) {
         self.digest = screen.digest();
         self.hint = screen.shows_near_end(SPINNER_ROWS, interrupt_hints());
         self.resized = Some(now);
@@ -341,22 +341,22 @@ struct State {
     screen: Screen,
     /// 程序结束了：里面是退出码
     exit: Option<Option<i32>>,
-    ended: Option<Instant>,
+    ended: Option<Moment>,
     /// 屏幕上的字什么时候变过
     activity: Activity,
     /// 客户端最后一次发来回车的时候（见 [`Session::typed`]）
-    entered: Option<Instant>,
+    entered: Option<Moment>,
     /// 客户端在回车以后又敲过字：全屏程序屏幕上认不出输入区，这时当有草稿（见 [`Session::has_draft`]）
     drafting: bool,
     /// 最后一次往里按回车的时候：客户端发来的，也算定时任务自己敲的命令、粘的提示词。这之后的输出
     /// 算干活（见 [`Activity::work`]）
-    asked: Option<Instant>,
+    asked: Option<Moment>,
     clients: Vec<Client>,
     /// 发出去的消息，从早到晚，最多 [`fr_core::protocol::TERM_MARKS`] 条（见 [`Session::input`]）
     marks: Vec<TermMark>,
     /// 最近一次有客户端接着（只看的也算）的时候：定时任务看有没有人看过、多久没人看了（见
     /// [`Glance::viewed`]）
-    viewed: Option<Instant>,
+    viewed: Option<Moment>,
     /// 里面的 AI 程序的钩子报的（见 `crate::hooks`）：有就不看屏幕猜干没干活。回到 shell 时去掉
     hook: Option<crate::hooks::Hooked>,
     /// 现在的大小只在某个客户端看着时有效（见 [`Session::resize`]）
@@ -372,7 +372,7 @@ struct Held {
     /// 改之前的大小
     base: Size,
     /// 这条连接什么时候不看了（没有接着的了）；还看着是 None
-    left: Option<Instant>,
+    left: Option<Moment>,
 }
 
 impl State {
@@ -382,12 +382,9 @@ impl State {
     }
 
     /// 看着时改的大小，那一头不看了 [`HOLD_GRACE`]：改回原来的，返回要改成的大小。
-    fn release(&mut self, now: Instant) -> Option<Size> {
+    fn release(&mut self, now: Moment) -> Option<Size> {
         let held = self.held.as_ref()?;
-        if !held
-            .left
-            .is_some_and(|at| now.saturating_duration_since(at) >= HOLD_GRACE)
-        {
+        if !held.left.is_some_and(|at| now.since(at) >= HOLD_GRACE) {
             return None;
         }
         let base = self.held.take()?.base;
@@ -413,7 +410,7 @@ impl State {
     }
 
     /// 最近一次干活的时候：有钩子按钩子（在干的是现在），没有看屏幕（[`Activity::work`]）。
-    fn work(&self, now: Instant) -> Option<Instant> {
+    fn work(&self, now: Moment) -> Option<Moment> {
         match self.hook {
             Some(hook) => hook.work(now),
             None => self.activity.work,
@@ -434,7 +431,7 @@ impl Session {
         let reply = state.screen.advance(bytes);
         if state
             .activity
-            .output(&state.screen, Instant::now(), state.asked)
+            .output(&state.screen, Moment::now(), state.asked)
         {
             state.screen_changed();
         }
@@ -456,7 +453,7 @@ impl Session {
         }
         catch_up(state);
         // 一直有输出时等不到 `tick`：看着时改的大小在这里也改回去
-        let restore = state.release(Instant::now());
+        let restore = state.release(Moment::now());
         drop(guard);
         if let Some(size) = restore {
             self.backend.resize(size);
@@ -492,13 +489,13 @@ impl Session {
         state.screen.flush_sync();
         if state
             .activity
-            .check(&state.screen, Instant::now(), state.asked)
+            .check(&state.screen, Moment::now(), state.asked)
         {
             state.screen_changed();
         }
         state.clients.retain(|client| !client.out.is_closed());
         catch_up(state);
-        let restore = state.release(Instant::now());
+        let restore = state.release(Moment::now());
         drop(guard);
         if let Some(size) = restore {
             self.backend.resize(size);
@@ -513,7 +510,7 @@ impl Session {
                 return;
             }
             state.exit = Some(code);
-            state.ended = Some(Instant::now());
+            state.ended = Some(Moment::now());
             // 只看的客户端看到了不算：正经接上来的人还没见过最后的画面和退出码
             state.attended()
         };
@@ -561,7 +558,7 @@ impl Session {
     }
 
     /// 屏幕上的字最后一次变的时候（没变过是 None）。
-    pub fn changed_at(&self) -> Option<Instant> {
+    pub fn changed_at(&self) -> Option<Moment> {
         self.state.locked().activity.last_change
     }
 
@@ -668,7 +665,7 @@ impl Session {
                     watch,
                     lagging: false,
                 });
-                state.viewed = Some(Instant::now());
+                state.viewed = Some(Moment::now());
             }
         }
     }
@@ -695,13 +692,13 @@ impl Session {
             .clients
             .retain(|client| client.conn != conn || request.is_some_and(|r| r != client.request));
         if state.clients.len() < before {
-            state.viewed = Some(Instant::now());
+            state.viewed = Some(Moment::now());
         }
         let watching = state.clients.iter().any(|client| client.conn == conn);
         if let Some(held) = state.held.as_mut().filter(|held| held.conn == conn)
             && !watching
         {
-            held.left.get_or_insert_with(Instant::now);
+            held.left.get_or_insert_with(Moment::now);
         }
     }
 
@@ -732,9 +729,9 @@ impl Session {
             return;
         }
         if bytes.contains(&b'\r') {
-            state.asked = Some(Instant::now());
+            state.asked = Some(Moment::now());
         }
-        state.hook = crate::hooks::typed(state.hook, &bytes, Instant::now());
+        state.hook = crate::hooks::typed(state.hook, &bytes, Moment::now());
         if bytes == b"\r"
             && let Some((text, continued)) = state.screen.entered()
         {
@@ -760,7 +757,7 @@ impl Session {
         {
             let mut state = self.state.locked();
             if bytes.contains(&b'\r') {
-                state.entered = Some(Instant::now());
+                state.entered = Some(Moment::now());
                 state.drafting = false;
             } else if bytes == b"\x03" {
                 // Ctrl+C 清空输入框
@@ -846,7 +843,7 @@ impl Session {
         if state.exit.is_some() {
             return;
         }
-        let now = Instant::now();
+        let now = Moment::now();
         state.held = hold.map(|conn| Held {
             conn,
             // 别的手机正看着时又一台来改：改回的还是最早那个
@@ -890,7 +887,7 @@ impl Session {
     /// None）、多久没干活了、客户端多久以前按过回车、多久没人看了。
     pub fn glance(&self) -> Glance {
         let mut state = self.state.locked();
-        let now = Instant::now();
+        let now = Moment::now();
         // 连接断了的客户端还没摘掉（下一块输出、下一次 tick 才摘）：不算
         if state.clients.iter().any(|client| !client.out.is_closed()) {
             state.viewed = Some(now);
@@ -901,7 +898,7 @@ impl Session {
             quiet: state.activity.last_change.map(|at| at.elapsed()),
             work: state.work(now).map(|at| at.elapsed()),
             entered: state.entered.map(|at| at.elapsed()),
-            viewed: state.viewed.map(|at| now.saturating_duration_since(at)),
+            viewed: state.viewed.map(|at| now.since(at)),
         }
     }
 
@@ -918,7 +915,8 @@ impl Session {
         (state.screen.dump(), size)
     }
 
-    fn info(&self, procs: &programs::Procs) -> TermInfo {
+    /// 会话列表里的一项。`seen`：最近一次有人看它的时刻；「多久以前」都从 `now` 算。
+    fn info(&self, procs: &programs::Procs, now: Moment, seen: Option<Moment>) -> TermInfo {
         // 先问在跑的程序，再拿锁：问的时候要读进程表，别让输出等着。休眠的报休眠前的程序（图标照它）
         let programs = match &self.asleep {
             Some(asleep) => vec![asleep.plan.program.clone()],
@@ -930,6 +928,14 @@ impl Session {
             state.hook = None;
         }
         let size = state.screen.size();
+        let ago = |at: Moment| now.since(at).as_millis() as u64;
+        let work = state.work(now);
+        // 客户端拿两个「多久以前」比先后：改过系统时间的，光照它们算会反过来，这里按两个时刻的先后摆正
+        let seen_ms = seen.map(|at| match work {
+            Some(work) if at < work => ago(at).max(ago(work) + 1),
+            Some(work) => ago(at).min(ago(work)),
+            None => ago(at),
+        });
         TermInfo {
             term: self.id.clone(),
             kind: match self.ssh {
@@ -944,11 +950,9 @@ impl Session {
             alive: state.exit.is_none(),
             attached: state.clients.iter().filter(|c| !c.watch).count(),
             age: now_secs().saturating_sub(self.created),
-            idle_ms: state
-                .activity
-                .last_change
-                .map(|at| at.elapsed().as_millis() as u64),
-            work_ms: (state.work(Instant::now())).map(|at| at.elapsed().as_millis() as u64),
+            idle_ms: state.activity.last_change.map(ago),
+            work_ms: work.map(ago),
+            seen_ms,
             hook: state.hook.map(|hook| hook.state),
             last: state.screen.last_text(),
             // 有程序在跑才找（Windows 上 npm 装的 AI 程序进程名是 node，这里认不出是不是 AI，客户端认）
@@ -976,8 +980,8 @@ impl Session {
     }
 
     /// 最近一次「干活」的时候（见 [`Activity::work`]）；还没干过活是 None。
-    pub(crate) fn last_work(&self) -> Option<Instant> {
-        self.state.locked().work(Instant::now())
+    pub(crate) fn last_work(&self) -> Option<Moment> {
+        self.state.locked().work(Moment::now())
     }
 
     /// 程序的钩子报来的（`term.hook`，见 `crate::hooks`）。
@@ -991,7 +995,14 @@ impl Session {
         }
         let mut state = self.state.locked();
         if state.exit.is_none() {
-            let next = crate::hooks::next(state.hook, program, event, Instant::now());
+            let mut next = crate::hooks::next(state.hook, program, event, Moment::now());
+            // 升级换程序以后头一次报的就是闲着：之前什么时候停下的照带过来的（见 [`Registry::adopt`]）
+            if state.hook.is_none()
+                && event == fr_core::protocol::HookEvent::Idle
+                && let Some(next) = &mut next
+            {
+                next.stopped = state.activity.work;
+            }
             // 报做完时干活的字可能还没擦掉：记下现在的，擦掉以后再冒出来才算接着干
             state.hook = next.map(|hook| crate::hooks::Hooked {
                 busy_shown: state.busy_shown(hook.busy),
@@ -1266,6 +1277,16 @@ fn ssh_message(request: u64, brief: &fr_core::protocol::SshBrief) -> Response {
     }
 }
 
+/// 终端要开在的目录在不在：不在时系统报的错看不懂（Windows 说程序起不来）。没有权限这些照系统报的。
+fn check_dir(dir: &str) -> Result<()> {
+    match std::fs::metadata(dir) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound && !dir.is_empty() => {
+            anyhow::bail!(tr("目录不存在"))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1287,17 +1308,53 @@ pub struct Frozen {
     pub dump: Vec<u8>,
     /// 发出去的消息
     pub marks: Vec<TermMark>,
-    /// 屏幕上的字多久没变了（没变过是 None）。接过来以后接着算：不然程序刚停下就换了程序的，
+    /// 屏幕上的字最近一次变的时刻（没变过是 None）。接过来以后接着算：不然程序刚停下就换了程序的，
     /// 要等屏幕再变一次才知道它停在什么时候，定时任务的用时会记到那时候
-    pub quiet: Option<Duration>,
-    /// 多久没干活了（见 `Activity::work`；没干过的、更早的程序交过来的是 None）。接过来以后接着算，
-    /// 不然换了程序以后看过的又成了待查看
-    pub work: Option<Duration>,
-    /// 多久没有客户端接着了（见 [`Glance::viewed`]）。接过来以后接着算，不然定时任务闲置结束时把
+    pub changed: Option<Moment>,
+    /// 最近一次干活的时刻（见 `Activity::work`；没干过是 None）。接过来以后接着算，不然换了程序以后看过的
+    /// 又成了待查看
+    pub work: Option<Moment>,
+    /// 最近一次有客户端接着的时刻（见 [`Glance::viewed`]）。接过来以后接着算，不然定时任务闲置结束时把
     /// 换程序前看过的记成没看过
-    pub viewed: Option<Duration>,
+    pub viewed: Option<Moment>,
     /// 是一条 SSH 连接：连到哪一步了
     pub ssh: Option<crate::sshx::Kept>,
+}
+
+/// 更早的程序（2.24 及以前）交过来的：[`Frozen`] 里那三个时刻写的是多久以前（毫秒）。
+#[derive(Default, serde::Deserialize)]
+pub struct FrozenAgo {
+    #[serde(default)]
+    quiet_ms: Option<u64>,
+    #[serde(default)]
+    work_ms: Option<u64>,
+    /// 写了 `work_ms`（没有就是没干过）；再早的没有这一项，不知道干没干过
+    #[serde(default)]
+    work_known: bool,
+    #[serde(default)]
+    viewed_ms: Option<u64>,
+}
+
+impl FrozenAgo {
+    fn at(ms: Option<u64>) -> Option<Moment> {
+        ms.map(|ms| Moment::now() - Duration::from_millis(ms))
+    }
+
+    pub fn changed(&self) -> Option<Moment> {
+        Self::at(self.quiet_ms)
+    }
+
+    /// 不知道干没干过的，当最后一次变化就是。
+    pub fn work(&self) -> Option<Moment> {
+        Self::at(match self.work_known {
+            true => self.work_ms,
+            false => self.work_ms.or(self.quiet_ms),
+        })
+    }
+
+    pub fn viewed(&self) -> Option<Moment> {
+        Self::at(self.viewed_ms)
+    }
 }
 
 /// 所有的终端会话。
@@ -1420,6 +1477,7 @@ struct Brief {
     hook: Option<fr_core::protocol::HookState>,
     slept: Option<fr_core::protocol::TermSlept>,
     no_sleep: bool,
+    seen: bool,
     /// 终端里的 AI 程序连着的对话：认出来了、状态变了都要推
     talk: Option<fr_core::agent::Brief>,
 }
@@ -1446,6 +1504,7 @@ fn brief(info: &TermInfo, beat: u64) -> Brief {
         wait: info.wait.clone(),
         slept: info.slept.clone(),
         no_sleep: info.no_sleep,
+        seen: info.seen(),
         talk: info.talk.clone(),
     }
 }
@@ -1462,6 +1521,7 @@ struct StateMark<'a> {
     hook: Option<fr_core::protocol::HookState>,
     slept: Option<&'a fr_core::protocol::TermSlept>,
     no_sleep: bool,
+    seen: bool,
     working: bool,
 }
 
@@ -1475,6 +1535,7 @@ fn state_mark(info: &TermInfo) -> StateMark<'_> {
         hook: info.hook,
         slept: info.slept.as_ref(),
         no_sleep: info.no_sleep,
+        seen: info.seen(),
         working: (info.work_ms)
             .is_some_and(|ms| ms < fr_core::session_state::QUIET.as_millis() as u64),
     }
@@ -1518,7 +1579,8 @@ fn watch_loop(inner: Weak<Inner>, events: Arc<Events>) {
         let registry = Registry(inner);
         let mut watch = registry.0.watch.locked();
         let (full, glanced) = (events.wanted(Topic::Sessions), events.wanted(Topic::Glance));
-        if !full && !glanced {
+        // 常驻进程在停：会话一个个关掉，推过去客户端会当成都结束了、不再停在原来那个上。只让它们看到断开
+        if (!full && !glanced) || registry.0.names.frozen() {
             watch.running = false;
             return;
         }
@@ -1622,6 +1684,16 @@ impl Registry {
         let session = (self.get(id)).ok_or_else(|| ApiError::not_found(tr("会话已结束")))?;
         (self.0.names).set(id, session.created, name, start, no_sleep)?;
         Ok(())
+    }
+
+    /// `session.seen`：这几个会话有人看过了，没有的跳过。
+    pub fn saw(&self, ids: &[String]) {
+        let seen: Vec<(&str, u64)> = (ids.iter())
+            .filter_map(|id| Some((id.as_str(), self.get(id)?.created)))
+            .collect();
+        if !seen.is_empty() {
+            self.0.names.saw(&seen);
+        }
     }
 
     /// 程序结束时调用 `hook`（归档）。
@@ -1827,11 +1899,9 @@ impl Registry {
             asleep: None,
         });
         // 先记下名字再放进列表：不然列表里先出现默认的名字，下一次才换
-        if !name.trim().is_empty() || start.is_some() || made.is_some() || !shell.is_empty() {
-            self.0
-                .names
-                .opened(&id, session.created, &name, start, made, &shell);
-        }
+        self.0
+            .names
+            .opened(&id, session.created, &name, start, made, &shell);
         if let Some(before) = before {
             before(&id);
         }
@@ -1958,11 +2028,17 @@ impl Registry {
         self.0.sessions.locked().values().cloned().collect()
     }
 
+    /// 会话列表，还没填名字的（见 [`Self::sessions`]）。
     pub fn list(&self) -> Vec<TermInfo> {
         let procs = programs::Procs::take();
-        self.all()
-            .iter()
-            .map(|session| session.info(&procs))
+        let all = self.all();
+        let keys: Vec<(&str, u64)> = (all.iter())
+            .map(|session| (session.id.as_str(), session.created))
+            .collect();
+        let seen = self.0.names.seen(&keys);
+        let now = Moment::now();
+        (all.iter().zip(seen))
+            .map(|(session, seen)| session.info(&procs, now, seen))
             .collect()
     }
 
@@ -2113,6 +2189,16 @@ impl Registry {
                 crate::daemon::log(&format!("无法存下休眠的终端 {}：{err:#}", session.id));
             }
         }
+        // 刚打开、还没问过的 AI 程序：启动时屏幕也在变，带过去当没干过活。新程序要过几秒才认回对话，这期间
+        // 会被当成做完了没看过
+        let blank: HashSet<String> = match self.0.talks.locked().as_ref() {
+            Some(talks) => (self.all().iter())
+                .filter(|session| talks(&session.id).is_some_and(|brief| brief.blank))
+                .map(|session| session.id.clone())
+                .collect(),
+            None => HashSet::new(),
+        };
+        let now = Moment::now();
         let frozen = self
             .all()
             .iter()
@@ -2132,11 +2218,11 @@ impl Registry {
                     exit: state.exit,
                     dump: state.screen.dump(),
                     marks: state.marks.clone(),
-                    quiet: state.activity.last_change.map(|at| at.elapsed()),
-                    work: state.work(Instant::now()).map(|at| at.elapsed()),
+                    changed: state.activity.last_change,
+                    work: (state.work(now)).filter(|_| !blank.contains(&session.id)),
                     viewed: match state.clients.is_empty() {
-                        true => state.viewed.map(|at| at.elapsed()),
-                        false => Some(Duration::ZERO),
+                        true => state.viewed,
+                        false => Some(now),
                     },
                     ssh: session.ssh.as_ref().map(|link| link.kept()),
                 }
@@ -2154,10 +2240,8 @@ impl Registry {
         let (cols, line) = (usize::from(frozen.size.cols), screen.cursor_line());
         let alive = frozen.exit.is_none();
         let mut activity = Activity::new(&screen);
-        let ago = |past: Duration| Instant::now().checked_sub(past);
-        activity.last_change = frozen.quiet.and_then(ago);
-        // 更早的程序交过来的没有这个值，读交接文件时已经退回最后一次变化；这里 None 就是没干过
-        activity.work = frozen.work.and_then(ago);
+        activity.last_change = frozen.changed;
+        activity.work = frozen.work;
         let session = Arc::new(Session {
             id: frozen.id.clone(),
             key: frozen.key,
@@ -2168,13 +2252,13 @@ impl Registry {
                 activity,
                 screen,
                 exit: frozen.exit,
-                ended: frozen.exit.map(|_| Instant::now()),
+                ended: frozen.exit.map(|_| Moment::now()),
                 entered: None,
                 drafting: false,
                 asked: None,
                 clients: Vec::new(),
                 marks: frozen.marks,
-                viewed: frozen.viewed.and_then(ago),
+                viewed: frozen.viewed,
                 // 钩子报的不带过来：下一次报来以前看屏幕（干活的时刻带过来了）
                 hook: None,
                 held: None,
@@ -2443,7 +2527,7 @@ pub(crate) mod tests {
     /// 那一头不看了已经过了 [`HOLD_GRACE`]（还看着的不动）。
     fn left_long_ago(session: &Session) {
         if let Some(held) = session.state.locked().held.as_mut() {
-            held.left = held.left.map(|_| Instant::now() - HOLD_GRACE);
+            held.left = held.left.map(|_| Moment::now() - HOLD_GRACE);
         }
     }
 
@@ -2835,9 +2919,9 @@ pub(crate) mod tests {
         let (next, mut frozen) = registry.freeze();
         assert_eq!(frozen.len(), 1);
         assert_eq!(frozen[0].handle, Some((7, 4242)));
-        assert!(frozen[0].quiet.is_some(), "屏幕变过：带上多久没变了");
+        assert!(frozen[0].changed.is_some(), "屏幕变过：带上什么时候变的");
         assert_eq!(frozen[0].work, None, "没人按回车的一下子不算干活");
-        frozen[0].quiet = Some(Duration::from_secs(30));
+        frozen[0].changed = Some(Moment::now() - Duration::from_secs(35));
 
         // 新程序里：按拍下来的重建
         let (fresh, _) = fake_registry();
@@ -2847,7 +2931,7 @@ pub(crate) mod tests {
         assert!(fake.session.locked().is_some(), "没有接着读输出");
         // 屏幕多久没变接着算（定时任务的用时靠它）
         let quiet = fresh.get(&term).unwrap().glance().quiet.unwrap();
-        assert!((30..40).contains(&quiet.as_secs()), "{quiet:?}");
+        assert!((35..45).contains(&quiet.as_secs()), "{quiet:?}");
         // 没干过的接过来还是没干过，不退回最后一次变化
         assert_eq!(fresh.list()[0].work_ms, None);
         let (out2, mut inbox2) = mailbox();
@@ -2858,6 +2942,70 @@ pub(crate) mod tests {
         // 新开的会话编号接着往下排，不和带过来的重
         open(&fresh, "/other", 9, 2, &out2);
         assert_eq!(inbox2.opened().term, format!("t{next}"));
+    }
+
+    #[test]
+    fn 升级以后_做完就看过的还是看过_没看过的还是没看过() {
+        use fr_core::protocol::HookEvent;
+        let dir = std::env::temp_dir().join(format!("kuaid-seen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = dir.join("names.json");
+        let moment = || std::thread::sleep(Duration::from_millis(30));
+        let (registry, fakes) = fake_registry();
+        registry.names().load(names.clone());
+        let (out, mut inbox) = mailbox();
+        let mut ids = Vec::new();
+        for (index, repo) in ["/seen", "/unseen"].into_iter().enumerate() {
+            open(&registry, repo, 1, index as u64 + 1, &out);
+            ids.push(inbox.opened().term);
+            *fakes.locked()[index].programs.locked() = vec!["claude".to_string()];
+            let session = fakes.locked()[index].session.locked().clone().unwrap();
+            session.hook("claude", HookEvent::Work);
+            session.hook("claude", HookEvent::Stop);
+        }
+        moment();
+        registry.saw(&ids[..1]);
+        let seen = |registry: &Registry| -> Vec<bool> {
+            let list = registry.sessions();
+            assert!(list.iter().all(|info| info.work_ms.is_some()), "都干过活");
+            list.iter().map(TermInfo::seen).collect()
+        };
+        assert_eq!(seen(&registry), [true, false]);
+        // 第三个刚打开 Codex、还没问过：不带干活的时刻
+        open(&registry, "/fresh", 1, 3, &out);
+        let fresh_id = inbox.opened().term;
+        let asked = fakes.locked()[2].session.locked().clone().unwrap();
+        asked.typed(b"codex\r".to_vec());
+        asked.output(b"OpenAI Codex");
+        assert!(asked.last_work().is_some());
+        registry.set_talks(Box::new(move |term| {
+            Some(fr_core::agent::Brief {
+                blank: term == fresh_id,
+                ..Default::default()
+            })
+        }));
+
+        let (_, mut frozen) = registry.freeze();
+        assert_eq!(frozen.pop().unwrap().work, None);
+        moment();
+        moment();
+        let (fresh, _) = fake_registry();
+        fresh.names().load(names);
+        for mut one in frozen {
+            let fake = Arc::new(Fake::default());
+            *fake.programs.locked() = vec!["claude".to_string()];
+            // 经交接文件：写出去、读回来
+            one.work = one.work.map(|at| Moment::from_unix_ms(at.unix_ms()));
+            fresh.adopt(one, Box::new(fake));
+        }
+        assert_eq!(seen(&fresh), [true, false]);
+        // Claude Code 做完一分钟后报一次闲着：不当成没干过活
+        for id in &ids {
+            fresh.get(id).unwrap().hook("claude", HookEvent::Idle);
+        }
+        assert_eq!(seen(&fresh), [true, false]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2960,7 +3108,7 @@ pub(crate) mod tests {
 
     #[test]
     fn 屏幕上的字没变的输出不算_改大小后的重画不算() {
-        let t0 = Instant::now();
+        let t0 = Moment::now();
         let ms = |n: u64| t0 + Duration::from_millis(n);
         let mut screen = Screen::new(Size::new(40, 5));
         let mut activity = Activity::new(&screen);
@@ -3096,7 +3244,7 @@ pub(crate) mod tests {
 
     #[test]
     fn 干活才记_一下子的变化和自己压缩对话不算() {
-        let t0 = Instant::now();
+        let t0 = Moment::now();
         let ms = |n: u64| t0 + Duration::from_millis(n);
         // 屏幕比内容高：对话短的时候 Claude Code 画在屏幕上半截，下面是空的（只看屏幕最底下几行时，
         // 认不出压缩对话的转圈，在测试实例里录到过）
@@ -3150,7 +3298,7 @@ pub(crate) mod tests {
 
     #[test]
     fn 冒出_esc_to_interrupt_马上算干活_压缩时和一直在的不算() {
-        let t0 = Instant::now();
+        let t0 = Moment::now();
         let ms = |n: u64| t0 + Duration::from_millis(n);
         // Claude Code 2.1.332 的输入框和底栏（对话短，画在屏幕上半截）；干活时底栏多了 esc to interrupt
         let idle = "\x1b[10;3H\u{23f5}\u{23f5} auto mode on (shift+tab to cycle)\x1b[K";
@@ -3201,7 +3349,7 @@ pub(crate) mod tests {
 
     #[test]
     fn opencode_和_agy_的干活提示冒出来也算() {
-        let t0 = Instant::now();
+        let t0 = Moment::now();
         let ms = |n: u64| t0 + Duration::from_millis(n);
         // OpenCode 2.3.2：底栏闲着时写目录和用量，干活时前面换成进度方块和 esc interrupt（真画面里录到的）
         let mut screen = Screen::new(Size::new(100, 30));
@@ -3281,6 +3429,11 @@ pub(crate) mod tests {
         *fakes.locked()[0].programs.locked() = vec!["claude".into()];
         let list = listed();
         assert_eq!(list[0].programs, Some(vec!["claude".to_string()]));
+        assert_eq!(list[0].seen_ms, None, "还没人看过");
+
+        // 有人看过了：别的客户端也收到
+        registry.saw(&[term.clone(), "t99".to_string()]);
+        assert!(listed()[0].seen());
 
         // 结束这个终端：推来空的列表
         registry.close(&term);
@@ -3290,6 +3443,28 @@ pub(crate) mod tests {
         events.leave(5, Some(1));
         std::thread::sleep(WATCH_EVERY * 3);
         assert!(!registry.0.watch.locked().running);
+    }
+
+    #[test]
+    fn 常驻进程在停时_关掉的会话不推() {
+        let (registry, _fakes) = fake_registry();
+        let events = Arc::new(Events::default());
+        let (watch_out, mut watcher) = mailbox();
+        let mut items = fr_core::events::Items::default();
+        registry.join(&events, (5, 1), &watch_out, Topic::Sessions, None);
+        assert!(listed(&mut watcher, &mut items).is_empty());
+        let (out, mut inbox) = mailbox();
+        open(&registry, "/repo", 1, 1, &out);
+        let term = inbox.opened().term;
+        assert_eq!(listed(&mut watcher, &mut items)[0].term, term);
+
+        registry.names().freeze();
+        registry.close(&term);
+        std::thread::sleep(WATCH_EVERY * 3);
+        assert!(!registry.0.watch.locked().running);
+        // 收到的下一条就是这条，中间没有推过空的列表
+        watch_out.push(&ssh_message(77, &Default::default()), &[]);
+        assert_eq!(watcher.next().0.id, 77);
     }
 
     #[test]

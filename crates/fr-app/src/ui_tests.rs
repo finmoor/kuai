@@ -21,6 +21,7 @@ mod links;
 mod notify;
 mod preview;
 mod providers;
+mod seen;
 
 /// 本地修改列表里的第一个文件
 const FIRST_FILE: (&str, usize) = ("change-file", 0);

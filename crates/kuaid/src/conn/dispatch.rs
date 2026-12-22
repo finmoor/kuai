@@ -586,6 +586,17 @@ pub(super) fn handle(
             })();
             conn.reply(id, set.map(|()| json!({})));
         }
+        m::SESSION_SEEN => {
+            let ids = (request.params.get("ids"))
+                .cloned()
+                .and_then(|ids| serde_json::from_value::<Vec<String>>(ids).ok())
+                .ok_or_else(|| bad_param("ids"));
+            let saw = ids.map(|ids| {
+                shared.terms.saw(&ids);
+                json!({})
+            });
+            conn.reply(id, saw);
+        }
         // 马上休眠：要量内存、看进程，放到自己的线程里
         m::SESSION_SLEEP => match required(&request.params, "id") {
             Err(err) => conn.reply(id, Err(err)),

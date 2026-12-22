@@ -1087,7 +1087,7 @@ mod tests {
     use fr_core::tasks::TaskFile;
 
     fn board() -> Board {
-        let mut board = Board::new(None, false);
+        let mut board = Board::new(false);
         board.set_store(Store::default());
         board.set_tasks(&TaskFile::default());
         board

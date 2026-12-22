@@ -16,7 +16,7 @@
 //! - 没人管：超过 [`ORPHAN`] 没有常驻进程连着（它崩了），结束里面的程序，自己退出。
 
 use crate::sync::{CondvarExt as _, LockExt as _};
-use fr_core::i18n::tr;
+use fr_core::i18n::{Lang, tr};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -56,6 +56,9 @@ pub struct Launch {
     pub rows: u16,
     /// shell 的全部环境变量
     pub env: Vec<(String, String)>,
+    /// 起不来时的原因用什么语言写（[`Lang::code`]）
+    #[serde(default)]
+    pub lang: String,
 }
 
 /// 托管进程的回答（一个文件，里面是 JSON）。
@@ -315,6 +318,9 @@ pub fn run(launch_path: &str) -> Result<()> {
     // 里面有口令和环境变量，读完就删
     let _ = std::fs::remove_file(launch_path);
     let launch: Launch = serde_json::from_str(&text?).context("启动参数格式错误")?;
+    if let Some(lang) = Lang::parse(&launch.lang) {
+        fr_core::i18n::set_lang(lang);
+    }
     let report = |launched: &Launched| {
         // 先写临时文件再改名：常驻进程不会读到半个
         let answer = answer_path(launch_path);

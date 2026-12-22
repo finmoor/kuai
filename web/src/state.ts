@@ -381,14 +381,41 @@ export function termSize(): { cols: number; rows: number } {
   };
 }
 
-const SEEN = keyed("kuai.seen");
 /** 最后一次还在收这台列表的时刻：重开、重连以后标出离开期间有更新的（同电脑版 `term_memory` 的 until） */
 const UNTIL = keyed("kuai.until");
 
 function bump(): void {
   tick.value += 1;
-  const seen = host?.seen();
-  if (seen) localStorage.setItem(SEEN, seen);
+  tellSeen();
+}
+
+/** 这边看过、主机还不知道的告诉它：别的电脑、手机就不再提示没看。 */
+function tellSeen(): void {
+  if (!host || link.value.phase !== "live") return;
+  const ids = host.tell_seen();
+  if (ids.length > 0) call("session.seen", { ids }).catch(() => undefined);
+}
+
+/** 键盘、鼠标最近一次动的时刻：开着页面走开以后才做完的会话不算看过（同电脑版 `AWAY_AFTER`） */
+let touched = Date.now();
+const AWAY_AFTER = 180_000;
+
+/** 人在不在这个页面前。 */
+export function present(): boolean {
+  return !document.hidden && Date.now() - touched < AWAY_AFTER;
+}
+
+for (const kind of ["pointermove", "pointerdown", "wheel", "keydown", "touchstart"]) {
+  window.addEventListener(
+    kind,
+    () => {
+      const back = !present();
+      touched = Date.now();
+      // 回来了：正看着的会话算看过
+      if (back) bump();
+    },
+    { capture: true, passive: true },
+  );
 }
 
 /** 还连着：记下此刻（主机没推东西时也每 15 秒记一次）。 */
@@ -581,6 +608,9 @@ export function see(id: string): void {
   bump();
 }
 
+/** 这一次连上以后会话列表到了没有：到以前是空的，不能当会话都没了。 */
+export const arrived = signal(false);
+
 /** 这一次连上用了多久（毫秒）。 */
 export let connectMs = 0;
 
@@ -616,14 +646,15 @@ async function connect(attempt: number, redial = false): Promise<void> {
     }
     hello = shook;
     host_programs(shook.machine, JSON.stringify(shook.programs ?? {}));
-    host = new Host(localStorage.getItem(SEEN) ?? undefined, shook.os, shook.machine, shook.root);
+    host = new Host(shook.os, shook.machine, shook.root);
+    arrived.value = false;
     const until = Number(localStorage.getItem(UNTIL));
     if (until > 0) host.came_back(until, termPrefs.value.away);
     conn = next;
     const topics = ["state", "sessions", "archives", "tasks"];
     const feed = next.stream("events.subscribe", { topics }, (head) => {
       try {
-        host?.event(JSON.stringify(head.result));
+        if (host?.event(JSON.stringify(head.result)) === "sessions") arrived.value = true;
         bump();
         stillHere();
       } catch (err) {

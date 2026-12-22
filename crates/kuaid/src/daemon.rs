@@ -32,6 +32,7 @@ use crate::files;
 use crate::term::keep;
 use crate::term::pty::{self, Pty};
 use crate::term::{Backend, Ended, Frozen, Registry, Size};
+use fr_core::moment::Moment;
 use fr_core::protocol::TermMark;
 
 /// 没有客户端、没有终端会话这么久就退出
@@ -170,33 +171,19 @@ struct HandoffSession {
     /// 发出去的消息
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     marks: Vec<TermMark>,
-    /// 屏幕上的字多久没变了，毫秒（没变过的没有）
+    /// 三个时刻（见 `term::Frozen`）：没有过的没有
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    quiet_ms: Option<u64>,
-    /// 多久没干活了，毫秒（见 `term::Frozen::work`；没干过的、更早的程序交过来的没有）
+    changed_at: Option<Moment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    work_ms: Option<u64>,
-    /// 写了 `work_ms`（这一版起总是 true，None 就是没干过）；更早的程序交过来的没有这个字段
-    #[serde(default)]
-    work_known: bool,
-    /// 多久没有客户端接着了，毫秒（见 `term::Frozen::viewed`；没接过的、更早的程序交过来的没有）
+    work_at: Option<Moment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    viewed_ms: Option<u64>,
+    viewed_at: Option<Moment>,
+    /// 更早的程序写的是多久以前（毫秒）
+    #[serde(flatten, skip_serializing)]
+    ago: crate::term::FrozenAgo,
     /// 是一条 SSH 连接：连到哪一步了
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ssh: Option<crate::sshx::Kept>,
-}
-
-impl HandoffSession {
-    /// 多久没干活：更早的程序交过来的不知道，当作最后一次变化就是，和那一版算的一样；这一版交过来
-    /// 的没干过就是没干过（空闲重画不能被算成干过活）。
-    fn work(&self) -> Option<Duration> {
-        let ms = match self.work_known {
-            true => self.work_ms,
-            false => self.work_ms.or(self.quiet_ms),
-        };
-        ms.map(Duration::from_millis)
-    }
 }
 
 fn minus_one() -> i32 {
@@ -270,6 +257,7 @@ impl Control for Daemon {
 
     fn shutdown(&self, shared: &Shared) -> ! {
         log("收到退出请求");
+        shared.terms.names().freeze();
         // 定时任务还开着的几次运行先存下最后的画面
         let cleanups = shared.tasks.stopping(shared);
         shared.native.stop_all();
@@ -511,10 +499,10 @@ fn write_handoff(
                 exit: f.exit.flatten(),
                 dump: f.dump.len() as u64,
                 marks: f.marks.clone(),
-                quiet_ms: f.quiet.map(|quiet| quiet.as_millis() as u64),
-                work_ms: f.work.map(|work| work.as_millis() as u64),
-                work_known: true,
-                viewed_ms: f.viewed.map(|viewed| viewed.as_millis() as u64),
+                changed_at: f.changed,
+                work_at: f.work,
+                viewed_at: f.viewed,
+                ago: Default::default(),
                 ssh: f.ssh.clone(),
             })
             .collect(),
@@ -592,7 +580,6 @@ fn resume_from(path: &Path, terms: &Registry, kept: &Path) -> Result<(UnixListen
                 }
             }
         };
-        let work = session.work();
         terms.adopt(
             Frozen {
                 id: session.id,
@@ -604,9 +591,9 @@ fn resume_from(path: &Path, terms: &Registry, kept: &Path) -> Result<(UnixListen
                 exit,
                 dump,
                 marks: session.marks,
-                quiet: session.quiet_ms.map(Duration::from_millis),
-                work,
-                viewed: session.viewed_ms.map(Duration::from_millis),
+                changed: session.changed_at.or(session.ago.changed()),
+                work: session.work_at.or(session.ago.work()),
+                viewed: session.viewed_at.or(session.ago.viewed()),
                 ssh: session.ssh,
             },
             backend,
@@ -659,7 +646,7 @@ fn recover_kept(kept: &Path, terms: &Registry) -> usize {
                 exit: None,
                 dump: banner.into_bytes(),
                 marks: Vec::new(),
-                quiet: None,
+                changed: None,
                 work: None,
                 viewed: None,
                 ssh: None,
@@ -704,9 +691,9 @@ mod tests {
                     text: "git status".into(),
                     at: 1_700_000_000_123,
                 }],
-                quiet: Some(Duration::from_millis(12_345)),
-                work: Some(Duration::from_millis(60_000)),
-                viewed: Some(Duration::from_millis(5_000)),
+                changed: Some(Moment::from_unix_ms(1_700_000_050_123)),
+                work: Some(Moment::from_unix_ms(1_700_000_040_456)),
+                viewed: Some(Moment::from_unix_ms(1_700_000_060_789)),
                 ssh: None,
             },
             Frozen {
@@ -719,7 +706,7 @@ mod tests {
                 exit: Some(Some(2)),
                 dump: b"bye".to_vec(),
                 marks: Vec::new(),
-                quiet: None,
+                changed: None,
                 work: None,
                 viewed: None,
                 ssh: None,
@@ -737,21 +724,29 @@ mod tests {
         assert_eq!((live.fd, live.pid, live.exited), (9, 4321, false));
         assert_eq!((live.cols, live.rows, live.dump), (100, 30, 8));
         assert_eq!(live.marks, frozen[0].marks, "发出去的消息带过去");
-        assert_eq!(live.quiet_ms, Some(12_345), "屏幕多久没变带过去");
-        assert_eq!(live.work_ms, Some(60_000), "多久没干活带过去");
-        assert_eq!(live.viewed_ms, Some(5_000), "多久没人看了带过去");
+        assert_eq!(
+            (live.changed_at, live.work_at, live.viewed_at),
+            (frozen[0].changed, frozen[0].work, frozen[0].viewed),
+            "屏幕变、干活、有人看的时刻带过去"
+        );
         assert_eq!((ended.fd, ended.exited, ended.exit), (-1, true, Some(2)));
         assert_eq!(
-            (ended.quiet_ms, ended.work_ms, ended.viewed_ms),
+            (ended.changed_at, ended.work_at, ended.viewed_at),
             (None, None, None)
         );
-        assert_eq!(ended.work(), None, "没干过的不退回最后一次变化");
-        // 更早的程序交过来的没有 work_known：退回最后一次变化
-        let old = HandoffSession {
-            quiet_ms: Some(30_000),
-            ..Default::default()
+        assert!(ended.ago.work().is_none());
+        // 更早的程序写的是多久以前；再早的不知道干没干过，当最后一次变化就是
+        let old = |more: &str| -> HandoffSession {
+            let text = format!(r#"{{"id":"t1","cols":80,"rows":24,"quiet_ms":30000{more}}}"#);
+            serde_json::from_str(&text).unwrap()
         };
-        assert_eq!(old.work(), Some(Duration::from_secs(30)));
+        let secs = |at: Option<Moment>| at.map(|at| at.elapsed().as_secs());
+        let known = old(r#","work_ms":60000,"work_known":true,"viewed_ms":5000"#);
+        assert_eq!(secs(known.ago.changed()), Some(30));
+        assert_eq!(secs(known.ago.work()), Some(60));
+        assert_eq!(secs(known.ago.viewed()), Some(5));
+        assert!(old(r#","work_known":true"#).ago.work().is_none());
+        assert_eq!(secs(old("").ago.work()), Some(30));
         assert_eq!(&text[end + 1..], b"\x1b[mhellobye");
         // 以后的版本多写了字段、少写了后加的字段，都读得了
         let future = r#"{"format":2,"listener":3,"lock":4,"added":true,"sessions":[{"id":"t1","cols":80,"rows":24,"x":1}]}"#;

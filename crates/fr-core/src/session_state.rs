@@ -20,10 +20,9 @@
 //! 时，要靠「从哪个预设开的」认出是哪家（[`kind_of`]）。
 
 use std::time::Duration;
-// 和标准库的是同一个类型；编成 WebAssembly 时换成浏览器的时钟（标准库的在那里用不了）
-use web_time::Instant;
 
 use crate::i18n::tr;
+use crate::moment::Moment;
 use crate::program::Program;
 use crate::protocol::SessionStart;
 use crate::tf;
@@ -123,16 +122,16 @@ pub fn kind_of_info(info: &crate::protocol::TermInfo) -> Kind {
 
 /// 按最近一次输出、最近一次看它的时刻和里面跑的程序算状态。`wait`：AI 终端静默多久算待查看。
 pub fn state_of(
-    last_output: Option<Instant>,
-    seen: Option<Instant>,
+    last_output: Option<Moment>,
+    seen: Option<Moment>,
     kind: Kind,
     wait: Duration,
-    now: Instant,
+    now: Moment,
 ) -> TermState {
     let Some(at) = last_output else {
         return TermState::Idle;
     };
-    let quiet = now.saturating_duration_since(at);
+    let quiet = now.since(at);
     if quiet < QUIET {
         return TermState::Running;
     }
@@ -150,8 +149,8 @@ pub fn state_of(
 /// 没看过的算待查看，不等时长；看过的是静默，还没干过活的是空闲。`work`：最近一次停下的时刻。
 pub fn hook_state(
     hook: crate::protocol::HookState,
-    work: Option<Instant>,
-    seen: Option<Instant>,
+    work: Option<Moment>,
+    seen: Option<Moment>,
 ) -> TermState {
     use crate::protocol::HookState;
     let unseen = work.is_some_and(|at| !seen.is_some_and(|seen| seen >= at));
@@ -166,8 +165,8 @@ pub fn hook_state(
 /// 对话会话的状态（kuaid 随列表报的）：一轮做完（闲着、停了、出错）以后没看过的算待查看。
 pub fn agent_state(
     status: crate::agent::Status,
-    work: Option<Instant>,
-    seen: Option<Instant>,
+    work: Option<Moment>,
+    seen: Option<Moment>,
 ) -> TermState {
     use crate::agent::Status;
     match status {
@@ -180,13 +179,17 @@ pub fn agent_state(
     }
 }
 
-/// 连着对话的终端的状态（[`agent_state`]）。
+/// 连着对话的终端的状态（[`agent_state`]）。刚打开、还没问过的不算待查看：程序起来时屏幕也在变，`work`
+/// 是那时的。
 pub fn chat_state(
     brief: &crate::agent::Brief,
-    work: Option<Instant>,
-    seen: Option<Instant>,
+    work: Option<Moment>,
+    seen: Option<Moment>,
 ) -> TermState {
-    agent_state(brief.status, work, seen)
+    match brief.blank && brief.status == crate::agent::Status::Idle {
+        true => TermState::Idle,
+        false => agent_state(brief.status, work, seen),
+    }
 }
 
 /// 一段时长粗略地说：40 秒、3 分钟、2 小时、1 天。
@@ -253,14 +256,15 @@ pub fn words(look: &Look) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
-    use super::{Kind, Program, TermState, hook_state, kind_of, state_of};
+    use super::{Kind, Program, TermState, chat_state, hook_state, kind_of, state_of};
+    use crate::moment::Moment;
     use crate::protocol::SessionStart;
 
     #[test]
     fn 终端的状态_只有_ai_终端静默久了才待查看() {
-        let now = Instant::now() + Duration::from_secs(3600);
+        let now = Moment::now();
         let ago = |secs| Some(now - Duration::from_secs(secs));
         let claude = Kind::Agent(Program::CLAUDE);
         let wait = Duration::from_secs(180);
@@ -281,6 +285,28 @@ mod tests {
         // 停下以后看过：静默
         assert_eq!(state(ago(300), ago(200), claude), TermState::Quiet);
         assert_eq!(state(ago(300), ago(300), claude), TermState::Quiet);
+    }
+
+    #[test]
+    fn 连着对话的_做完没看过才待查看_刚打开还没问过的不算() {
+        use crate::agent::{Brief, Status};
+        let now = Moment::now();
+        let ago = |secs| Some(now - Duration::from_secs(secs));
+        let state = |status, blank, seen| {
+            let brief = Brief {
+                status,
+                blank,
+                ..Brief::default()
+            };
+            chat_state(&brief, ago(10), seen)
+        };
+        assert_eq!(state(Status::Running, false, None), TermState::Running);
+        assert_eq!(state(Status::Idle, false, None), TermState::Waiting);
+        assert_eq!(state(Status::Idle, false, ago(20)), TermState::Waiting);
+        assert_eq!(state(Status::Idle, false, ago(5)), TermState::Idle);
+        assert_eq!(state(Status::Idle, true, None), TermState::Idle);
+        // 一打开就问信任目录的照样要人处理
+        assert_eq!(state(Status::Waiting, true, None), TermState::Waiting);
     }
 
     #[test]
@@ -335,7 +361,7 @@ mod tests {
     #[test]
     fn 钩子报着状态的_ai_终端不等时长() {
         use crate::protocol::HookState::*;
-        let now = Instant::now() + Duration::from_secs(3600);
+        let now = Moment::now();
         let ago = |secs| Some(now - Duration::from_secs(secs));
         // 想得久、没出字也是运行中
         assert_eq!(hook_state(Working, ago(600), None), TermState::Running);

@@ -12,8 +12,9 @@
 //! 只有经预设、定时任务开的才有：手敲的命令 kuaid 改不了。
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use fr_core::moment::Moment;
 use fr_core::program::{Hooks, Program};
 use fr_core::protocol::{HookEvent, HookState};
 use fr_core::task::Launch;
@@ -27,7 +28,7 @@ const CLAUDE_IDLE: Duration = Duration::from_secs(60);
 pub(crate) struct Hooked {
     pub state: HookState,
     /// 最近一次停下（做完、开始等确认）的时候；还没干过活是 None
-    pub stopped: Option<Instant>,
+    pub stopped: Option<Moment>,
     /// 程序会报开始干活（Claude Code）。只报做完的（Codex）回车以后改回看屏幕
     pub starts: bool,
     /// 这家干活时屏幕底部的字（程序表的 `busy`），见 [`screen`]
@@ -38,7 +39,7 @@ pub(crate) struct Hooked {
 
 impl Hooked {
     /// 最近一次干活的时候：在干的是现在。
-    pub fn work(&self, now: Instant) -> Option<Instant> {
+    pub fn work(&self, now: Moment) -> Option<Moment> {
         match self.state {
             HookState::Working => Some(now),
             _ => self.stopped,
@@ -61,7 +62,7 @@ pub(crate) fn next(
     prev: Option<Hooked>,
     program: &str,
     event: HookEvent,
-    now: Instant,
+    now: Moment,
 ) -> Option<Hooked> {
     let base = Hooked {
         starts: reports_start(program),
@@ -84,7 +85,7 @@ pub(crate) fn next(
         HookEvent::Idle if base.state == HookState::Working => {
             return Some(Hooked {
                 state: HookState::Done,
-                stopped: Some(now.checked_sub(CLAUDE_IDLE).unwrap_or(now)),
+                stopped: Some(now - CLAUDE_IDLE),
                 ..base
             });
         }
@@ -117,7 +118,7 @@ pub(crate) fn screen(prev: Hooked, shown: bool) -> Hooked {
 /// 客户端敲进来的键以后的状态：干活、等确认时按 Esc、Ctrl+C 是打断（Claude Code 不报做完），等确认时
 /// 按别的键是答了（接着干，答「不」的闲 60 秒后由 `idle_prompt` 改回来）；只报做完的程序回车后改回
 /// 看屏幕。
-pub(crate) fn typed(prev: Option<Hooked>, bytes: &[u8], now: Instant) -> Option<Hooked> {
+pub(crate) fn typed(prev: Option<Hooked>, bytes: &[u8], now: Moment) -> Option<Hooked> {
     let hooked = prev?;
     let interrupt = matches!(bytes, b"\x1b" | b"\x03" | b"\x1b[27u");
     match hooked.state {
@@ -633,7 +634,7 @@ mod tests {
     #[test]
     fn 状态_钩子和按键() {
         use HookState::*;
-        let t0 = Instant::now();
+        let t0 = Moment::now();
         let at = |secs: u64| t0 + Duration::from_secs(secs);
         let state = |hooked: Option<Hooked>| hooked.map(|h| h.state);
 
