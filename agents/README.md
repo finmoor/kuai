@@ -9,7 +9,7 @@ Kuai 的对话底下是终端里各家原生的 AI 程序。认会话、读记�
 - `office`：Word、Excel、PowerPoint 文件的预览，随 Kuai 提供。不做哪家程序，只做「文件预览」（见下）。
 - `notify`：通知渠道 Webhook、Telegram，随 Kuai 提供（见「发生的事」）。
 - `triggers`：触发器「文件有改动」「远程仓库有新提交」，随 Kuai 提供（见「触发器」）。
-- `example-events`：不做 AI 程序的示例：订阅发生的事、做一个通知渠道、带一项设置。
+- `example-events`：不做 AI 程序的示例：订阅发生的事、做一个通知渠道、报一种通知类型、带一项设置。
 
 另装的插件和这三家走同一条路，任何语言都能写。
 
@@ -247,7 +247,7 @@ hint = "在后台的「接口」页生成"
 
 ## 发生的事
 
-会话等人回答、一轮做完、定时任务跑完或运行不了时，kuaid 记一件事。种类：`ask`、`done`、`task_done`、`task_failed`，和插件自己报的 `plugin`（见「插件问 kuaid」）。
+会话等人回答、一轮做完、定时任务跑完或运行不了时，kuaid 记一件事。内置的类型：`ask`、`done`、`task_done`、`task_failed`；插件可以另加（见「通知类型」）。
 
 ```json
 {"seq": 12, "kind": "ask", "at": 1797870190856, "host": "dev-server",
@@ -269,6 +269,8 @@ subscribe = ["ask", "task_failed"]
 ```json
 {"events": [{"seq": 12, "kind": "ask", …}]}
 ```
+
+别的插件的类型写 `插件名/编号`；自己报的不能自己订。
 
 回了（`{}`）才算收到；没回的、插件没起着时的，kuaid 攒着（每个插件最多 200 件），下次连同新的照先后再发。
 
@@ -293,6 +295,18 @@ kuaid 发 `notify.send`，`values` 是那个去处填的，`title`、`text` 已�
 ```
 
 发出去了回 `{}`；报错的 kuaid 隔 10 秒、60 秒再试两次，界面上显示最近一次的原因。时限 30 秒。
+
+**通知类型**：插件自己报的一类事。清单里声明，用户在通知渠道里和内置的几类一起勾：
+
+```toml
+[[notice]]
+id = "low"            # 别处写成 disk-watch/low（插件名/编号）
+name = "磁盘将满"
+name_en = "Disk almost full"
+default = true        # 新加的通知渠道默认勾上；只给要人处理的写，默认不勾
+```
+
+发生了用 `host.notice` 报（见「插件问 kuaid」），kuaid 发给勾了它的渠道、订了它的插件。`kuai notify kinds` 列出现有的类型。
 
 **一直跑着**：清单写 `resident = true` 的，kuaid 起来就起它，没人用也不结束，退出了 5 分钟后再起。要自己盯着什么（文件、端口）的插件用；启用时会告诉用户。只订阅、只做渠道的不用写：有事时 kuaid 会起它。
 
@@ -337,7 +351,7 @@ required = true
 | 方法 | 参数 | 回答 |
 |---|---|---|
 | `host.sessions` | 无 | `{"sessions": [{"id": "t12", "name": "修登录", "cwd": "…", "program": "claude", "status": "running"}]}`；不是 AI 程序的 `program` 是空的、`status` 是 `null` |
-| `host.notice` | `title`、`text` | `{}`。记一件「插件的消息」（种类 `plugin`），经用户配的通知渠道发出去；同一个插件两秒内再报的回 `-32006` |
+| `host.notice` | `kind`、`title`、`text` | `{}`。报一件事，`kind` 是清单 `[[notice]]` 的编号，没声明的回 `-32602`；同一类两秒内再报的回 `-32006` |
 
 另有两个通知（不带 `id`）：`host.log {"level", "text"}` 写进 kuaid 的日志，`trigger.fired` 见「触发器」。
 

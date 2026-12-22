@@ -63,9 +63,9 @@ const requests = {
         return { message: `${here.length}` };
       });
     }
-    // host.notice：报一件事，经用户配的通知渠道发出去（那个去处要勾了「插件的消息」）
+    // host.notice：报一件事。kind 是清单里 [[notice]] 的编号，发给勾了这一类的通知渠道
     if (params.command === "announce") {
-      return ask("host.notice", { title: "example-events", text: target.name || target.session }).then(() => ({}));
+      return ask("host.notice", { kind: "announce", title: "example-events", text: target.name || target.session }).then(() => ({}));
     }
     if (params.command === "size") {
       return { message: `${fs.statSync(target.path).size} B` };

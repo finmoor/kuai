@@ -119,6 +119,8 @@ pub enum NotifyCmd {
     List,
     #[command(about = tr("列出可添加的种类及各自要填的项"))]
     Types,
+    #[command(about = tr("列出通知类型"))]
+    Kinds,
     #[command(about = tr("添加通知渠道"))]
     Add {
         #[arg(value_name = trc("参数名", "种类"), help = tr("如 webhook、telegram"))]
@@ -127,7 +129,7 @@ pub enum NotifyCmd {
         values: Vec<String>,
         #[arg(long, value_name = trc("参数名", "名称"))]
         name: Option<String>,
-        #[arg(long, value_name = trc("参数名", "类别"), help = tr("发送哪几类，逗号分隔：ask、done、task_done、task_failed、all；默认 ask,task_failed"))]
+        #[arg(long, value_name = trc("参数名", "类别"), help = tr("发送哪几类，逗号分隔，编号见 kuai notify kinds；all 为全部"))]
         on: Option<String>,
     },
     #[command(about = tr("修改通知渠道"))]

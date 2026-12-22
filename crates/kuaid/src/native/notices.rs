@@ -1,6 +1,7 @@
 //! 发生的事（[`fr_core::notice`]）：会话等人回答、一轮做完、定时任务跑完或没跑成。记下来，经配好的
 //! 通知渠道发到外面，也交给订阅了的插件。没人连着时照发。
 //!
+//! - 有哪几类：内置的四类，和插件声明的（`[[notice]]`，插件用 `host.notice` 报）。
 //! - 从哪知道：盯终端的线程每看一遍，把各个对话现在的样子交过来（[`Notices::observe`]），这里和上一次
 //!   比；定时任务没跑成的由它自己报（[`Notices::task_failed`]）。
 //! - 发：一个线程排着队发。渠道没发出去的隔一阵再试两次；订阅的插件没收下的攒着（每家最多
@@ -20,6 +21,7 @@ use fr_core::i18n::{Lang, scoped, tr};
 use fr_core::notice::{Board, Destination, Kind, Notice, SessionRef, TaskRef};
 use fr_core::tf;
 use fr_plugin::proto::{EventsPush, NotifySend};
+use fr_plugin::rpc::RpcError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -34,7 +36,7 @@ const SETTLE: Duration = Duration::from_secs(30);
 const RETRY: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(60)];
 /// 给订阅的插件攒着的，每家最多这么多件（多了丢最早的）
 const PENDING: usize = 200;
-/// 同一个插件两次报事（`host.notice`）至少隔这么久
+/// 插件报同一类事（`host.notice`）至少隔这么久
 const PLUGIN_GAP: Duration = Duration::from_secs(2);
 
 /// 存盘的。
@@ -102,7 +104,7 @@ struct Inner {
     queue: Mutex<Queue>,
     wake: Condvar,
     tasks: Mutex<Option<TaskOf>>,
-    /// 各个插件上一次报事的时刻
+    /// 插件的各类事上一次报的时刻
     plugin_last: Mutex<HashMap<String, Instant>>,
     started: Instant,
     stop: AtomicBool,
@@ -205,6 +207,7 @@ impl Notices {
             .collect();
         Board {
             channels,
+            kinds: plugins.notice_kinds(),
             destinations,
         }
     }
@@ -236,9 +239,18 @@ impl Notices {
         let old = if same { old } else { Default::default() };
         wanted.values = form::merge(&channel.fields, &old, &wanted.values);
         form::check(&channel.fields, &wanted.values)?;
-        wanted.kinds.retain(|kind| Kind::by_id(kind).is_some());
-        wanted.kinds.sort_by_key(|kind| Kind::by_id(kind));
-        wanted.kinds.dedup();
+        // 照表里的先后。表里没有的只留原来就选了的：提供它的插件停用着，再启用时还算数
+        let had = (before.as_ref()).map_or(&[][..], |one| one.kinds.as_slice());
+        let mut picked: Vec<String> = (plugins.notice_kinds().into_iter())
+            .map(|one| one.id)
+            .filter(|id| wanted.kinds.contains(id))
+            .collect();
+        for id in &wanted.kinds {
+            if had.contains(id) && !picked.contains(id) {
+                picked.push(id.clone());
+            }
+        }
+        wanted.kinds = picked;
         wanted.set.clear();
         wanted.error.clear();
         wanted.name = wanted.name.trim().to_string();
@@ -287,7 +299,7 @@ impl Notices {
                 tr("通知渠道可用。").to_string(),
             )
         };
-        let job = self.job(Kind::Ask, None, None, &words, 0);
+        let job = self.job(Kind::Ask.id(), None, None, &words, 0);
         let sent = send(plugins, &destination, &job);
         self.note(id, sent.as_ref().err());
         sent
@@ -304,14 +316,14 @@ impl Notices {
     // ---------- 记 ----------
 
     /// 这一类有没有人要（配了的去处、订阅的插件）。
-    fn wants(&self, plugins: &Plugins, kind: Kind) -> bool {
+    fn wants(&self, plugins: &Plugins, kind: &str) -> bool {
         self.kept().destinations.iter().any(|one| one.wants(kind))
             || !plugins.subscribers(kind).is_empty()
     }
 
     fn job(
         &self,
-        kind: Kind,
+        kind: &str,
         session: Option<SessionRef>,
         task: Option<TaskRef>,
         words: &dyn Fn() -> (String, String),
@@ -327,7 +339,7 @@ impl Notices {
         };
         let notice = Notice {
             seq,
-            kind: kind.id().to_string(),
+            kind: kind.to_string(),
             at: now_ms(),
             host: fr_core::pair::computer_name(),
             session,
@@ -341,7 +353,7 @@ impl Notices {
     /// 记一件，排进队里。`words` 照现在的语言写两行（各种语言各调一次）。
     fn emit(
         &self,
-        kind: Kind,
+        kind: &str,
         session: Option<SessionRef>,
         task: Option<TaskRef>,
         words: &dyn Fn() -> (String, String),
@@ -413,7 +425,7 @@ impl Notices {
                 (Kind::Done, Some(_)) => Kind::TaskDone,
                 (kind, _) => kind,
             };
-            if !self.wants(plugins, kind) {
+            if !self.wants(plugins, kind.id()) {
                 continue;
             }
             let described = describe(term);
@@ -460,38 +472,44 @@ impl Notices {
                     }
                 }
             };
-            self.emit(kind, Some(session), task.clone(), &words);
+            self.emit(kind.id(), Some(session), task.clone(), &words);
         }
     }
 
-    /// 插件自己报的一件（`host.notice`）：两行照它给的。同一个插件 [`PLUGIN_GAP`] 以内再报的不收。
+    /// 插件自己报的一件（`host.notice`）：`kind` 是它清单里声明的编号，两行照它给的。同一类
+    /// [`PLUGIN_GAP`] 以内再报的不收。
     pub fn plugin_notice(
         &self,
         plugins: &Plugins,
         plugin: &str,
-        title: &str,
-        text: &str,
-    ) -> Result<(), String> {
-        {
-            let mut last = self.0.plugin_last.lock().unwrap_or_else(|e| e.into_inner());
-            if last.get(plugin).is_some_and(|at| at.elapsed() < PLUGIN_GAP) {
-                return Err("报得太勤".to_string());
-            }
-            last.insert(plugin.to_string(), Instant::now());
+        kind: &str,
+        (title, text): (&str, &str),
+    ) -> Result<(), RpcError> {
+        let invalid = |text: String| RpcError::new(RpcError::INVALID_PARAMS, text);
+        let id = format!("{plugin}/{kind}");
+        if !plugins.notice_kinds().iter().any(|one| one.id == id) {
+            return Err(invalid(format!("清单的 [[notice]] 里没有这一类：{kind}")));
         }
         if title.trim().is_empty() {
-            return Err("没写 title".to_string());
+            return Err(invalid("没写 title".to_string()));
         }
-        if self.wants(plugins, Kind::Plugin) {
+        {
+            let mut last = self.0.plugin_last.lock().unwrap_or_else(|e| e.into_inner());
+            if last.get(&id).is_some_and(|at| at.elapsed() < PLUGIN_GAP) {
+                return Err(RpcError::new(RpcError::BUSY, "报得太勤".to_string()));
+            }
+            last.insert(id.clone(), Instant::now());
+        }
+        if self.wants(plugins, &id) {
             let words = || (title.trim().to_string(), text.trim().to_string());
-            self.emit(Kind::Plugin, None, None, &words);
+            self.emit(&id, None, None, &words);
         }
         Ok(())
     }
 
     /// 定时任务的一次运行运行不了（启动失败）。
     pub fn task_failed(&self, plugins: &Plugins, task: TaskRef, reason: &str) {
-        if !self.wants(plugins, Kind::TaskFailed) {
+        if !self.wants(plugins, Kind::TaskFailed.id()) {
             return;
         }
         let name = task.name.clone();
@@ -499,7 +517,7 @@ impl Notices {
             let title = tf!("定时任务「{name}」未能运行", name = name.as_str());
             (title, reason.to_string())
         };
-        self.emit(Kind::TaskFailed, None, Some(task), &words);
+        self.emit(Kind::TaskFailed.id(), None, Some(task), &words);
     }
 
     // ---------- 发 ----------
@@ -539,9 +557,7 @@ impl Notices {
             let Some(job) = job else {
                 continue;
             };
-            let Some(kind) = Kind::by_id(&job.notice.kind) else {
-                continue;
-            };
+            let kind = job.notice.kind.as_str();
             let destinations: Vec<String> = (self.kept().destinations.iter())
                 .filter(|one| one.wants(kind))
                 .map(|one| one.id.clone())
@@ -790,5 +806,87 @@ mod tests {
         assert!(notices.board(&plugins).destinations.is_empty());
         notices.stop();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 插件声明的通知类型_勾了的渠道才收_停用后勾着的留着() {
+        const DISK: &str = r#"
+protocol = 4
+name = "disk-watch"
+version = "0.1.0"
+run = ["node", "main.js"]
+
+[[notice]]
+id = "low"
+name = "磁盘将满"
+default = true
+
+[[notice]]
+id = "daily"
+name = "每日用量"
+"#;
+        let root = std::env::temp_dir().join(format!("kuai-kinds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let source = root.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("plugin.toml"), DISK).unwrap();
+        std::fs::write(source.join("main.js"), "// 1").unwrap();
+        let plugins = Arc::new(Plugins::default());
+        plugins.load(root.join("home"));
+        plugins.add(&source.to_string_lossy(), false).unwrap();
+        let notices = Notices::default();
+        notices.start(root.join("kept"), plugins.clone());
+        // 没启用的不列，也报不了
+        assert_eq!(notices.board(&plugins).kinds.len(), 4);
+        let report = |kind: &str| {
+            notices
+                .plugin_notice(&plugins, "disk-watch", kind, ("只剩 2 GB", ""))
+                .map_err(|err| err.code)
+        };
+        assert_eq!(report("low"), Err(RpcError::INVALID_PARAMS));
+
+        let digest = (plugins.list().plugins.into_iter())
+            .find(|one| one.name == "disk-watch")
+            .unwrap()
+            .digest;
+        plugins.enable("disk-watch", &digest).unwrap();
+        let board = notices.board(&plugins);
+        assert_eq!(
+            board.default_kinds(),
+            ["ask", "task_failed", "disk-watch/low"]
+        );
+        assert_eq!(board.kind_name("disk-watch/daily"), "每日用量");
+
+        let (url, got) = hook();
+        let wanted = Destination {
+            plugin: "notify-official".into(),
+            channel: "webhook".into(),
+            kinds: vec!["disk-watch/low".into(), "gone/x".into(), "ask".into()],
+            enabled: true,
+            values: [("url".to_string(), json!(url))].into(),
+            ..Destination::default()
+        };
+        notices.set(&plugins, wanted, Lang::Zh).unwrap();
+        let one = notices.board(&plugins).destinations.remove(0);
+        assert_eq!(one.kinds, ["ask", "disk-watch/low"]);
+
+        // 没勾的不发；勾了的发；两秒内同一类再报的不收；没声明的报不了
+        report("daily").unwrap();
+        report("low").unwrap();
+        let sent = got.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            (&sent["kind"], &sent["title"]),
+            (&json!("disk-watch/low"), &json!("只剩 2 GB"))
+        );
+        assert_eq!(report("low"), Err(RpcError::BUSY));
+        assert_eq!(report("nope"), Err(RpcError::INVALID_PARAMS));
+
+        // 停用后再改别的，勾着的还在
+        plugins.disable("disk-watch").unwrap();
+        notices.set(&plugins, one, Lang::Zh).unwrap();
+        let one = notices.board(&plugins).destinations.remove(0);
+        assert_eq!(one.kinds, ["ask", "disk-watch/low"]);
+        notices.stop();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
