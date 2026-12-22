@@ -6,6 +6,7 @@ about = "待办列表，按仓库分组"
 about_en = "A to-do list grouped by repository"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上"
+needs_en = "Node.js 18 or later"
 
 [[page]]
 id = "todo"

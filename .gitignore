@@ -5,3 +5,4 @@
 /.testdata
 # 内部文档（另一个仓库）的工作副本
 /docs/
+__pycache__/
