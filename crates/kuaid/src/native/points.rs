@@ -1,0 +1,134 @@
+//! 功能点里各端来问的（`plugin.run`、`plugin.field.options`、`plugin.using`），和插件回的
+//! [`Outcome`] 里 kuaid 自己做的那几样。
+
+use anyhow::Result;
+use fr_core::i18n::tr;
+use fr_core::offers::What;
+use fr_core::plugins::{Options, OptionsAsk, Outcome, RunAsk, Using};
+use fr_core::protocol::{ApiError, ErrorCode};
+use fr_core::tf;
+use fr_plugin::proto::{CommandRun, FieldAsk};
+use fr_plugin::rpc::RpcError;
+use serde_json::Value;
+
+use super::Native;
+
+/// 一个字段最多给几个选项
+const OPTIONS: usize = 1000;
+
+/// 插件没做成：原话进日志，给人看的回给各端。
+fn failed(plugin: &str, what: &str) -> impl Fn(RpcError) -> ApiError {
+    move |err| {
+        crate::daemon::log(&format!("插件 {plugin} 的{what}没做成：{}", err.message));
+        let code = match err.is(RpcError::CANCELLED) {
+            true => ErrorCode::Cancelled,
+            false => ErrorCode::Failed,
+        };
+        ApiError::new(code, err.said())
+    }
+}
+
+impl Native {
+    /// `plugin.run`：运行一条。`target` 里会话的名字、目录、程序由调用的人填好。
+    pub fn run_command(&self, ask: RunAsk) -> Result<Outcome> {
+        let plugins = &self.0.plugins;
+        let known = (plugins.offer(&ask.plugin, "command", &ask.command))
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, tr("没有这条命令")))?;
+        let fits = matches!(&known.what,
+            What::Command { wheres } if wheres.contains(&ask.target.kind));
+        if !fits {
+            return Err(ApiError::new(ErrorCode::BadRequest, tr("此命令不适用于所选对象")).into());
+        }
+        let session = ask.target.session.clone();
+        let run = CommandRun {
+            command: ask.command,
+            target: ask.target,
+            by: Default::default(),
+        };
+        let done: Outcome = (plugins.get(&ask.plugin))
+            .and_then(|running| running.call("command.run", &run))
+            .map_err(failed(&ask.plugin, "命令"))?;
+        self.finish(done, &session)
+    }
+
+    /// 插件回的查一遍，kuaid 自己做的做了：往会话里插字。`session`：对着哪个会话做的。
+    pub fn finish(&self, mut done: Outcome, session: &str) -> Result<Outcome> {
+        // 只让各端打开网页地址
+        if !(done.url.starts_with("https://") || done.url.starts_with("http://")) {
+            done.url.clear();
+        }
+        let term = |id: &str| (self.0.terms.get()?.get(id)).filter(|term| term.is_alive());
+        if let Some(insert) = done.insert.take() {
+            let id = match insert.session.as_str() {
+                "" => session,
+                id => id,
+            };
+            let term =
+                term(id).ok_or_else(|| ApiError::not_found(tr("未找到终端会话（可能已结束）")))?;
+            term.insert(&insert.text);
+        }
+        done.open = done.open.filter(|open| {
+            let file = std::path::Path::new(&open.file);
+            match (
+                open.session.as_str(),
+                open.file.as_str(),
+                open.page.as_str(),
+            ) {
+                (id, "", "") => term(id).is_some(),
+                ("", _, "") => file.is_absolute() && file.exists(),
+                ("", "", page) => !page.is_empty(),
+                _ => false,
+            }
+        });
+        Ok(done)
+    }
+
+    /// `plugin.field.options`：由插件给选项的字段现在有哪些。
+    pub fn field_options(&self, mut ask: OptionsAsk) -> Result<Options> {
+        let plugins = &self.0.plugins;
+        let missing = || ApiError::new(ErrorCode::NotFound, tr("没有这个字段"));
+        let (kind, id) = ask.of.split_once('/').unwrap_or((&ask.of, ""));
+        // 密码类的存在哪一份里（见 `Plugins::whole`）
+        let (fields, kept) = match kind {
+            "setting" => (plugins.settings_fields(&ask.plugin), "setting".to_string()),
+            _ => {
+                let offer = (plugins.offer(&ask.plugin, kind, id)).ok_or_else(missing)?;
+                let kept = match kind {
+                    "notify" => format!("notify/{}", ask.saved),
+                    _ => ask.of.clone(),
+                };
+                (offer.fields, kept)
+            }
+        };
+        if !(fields.iter()).any(|field| field.id == ask.field && field.source) {
+            return Err(missing().into());
+        }
+        // 空着的密码类照存着的
+        ask.values.retain(|_, value| *value != Value::from(""));
+        let values = plugins.whole(&ask.plugin, &kept, &fields, &ask.values);
+        let running = (plugins.get(&ask.plugin)).map_err(failed(&ask.plugin, "选项"))?;
+        running.hide(&fields, &values);
+        let asked = FieldAsk {
+            of: ask.of,
+            field: ask.field,
+            values: fr_core::form::filled(&fields, &values),
+            query: ask.query,
+            by: Default::default(),
+        };
+        let mut found: Options =
+            (running.call("field.options", &asked)).map_err(failed(&ask.plugin, "选项"))?;
+        found.options.truncate(OPTIONS);
+        Ok(found)
+    }
+
+    /// `plugin.using`：插件 `plugin` 现在开着的。
+    pub fn using(&self, plugin: &str) -> Result<Using> {
+        if !self.0.plugins.installed(plugin) {
+            let missing = tf!("插件「{name}」未安装", name = plugin);
+            return Err(ApiError::new(ErrorCode::NotFound, missing).into());
+        }
+        Ok(Using {
+            items: self.0.plugins.opens.using(plugin),
+        })
+    }
+}

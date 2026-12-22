@@ -336,9 +336,10 @@ pub(super) fn handle(
         }
         // 原生会话：这个目录下有过的对话；只读地看一个没在跑的对话。要起插件、读文件，各在各的线程里
         "conversations.list" | "chat.read" => {
+            let called = Called::new(conn, id, &request.params);
             let (conn, shared) = (conn.clone(), shared.clone());
             let (method, params) = (request.method.clone(), request.params);
-            spawn(move || {
+            called.spawn(move || {
                 let result = match method.as_str() {
                     "chat.read" => serde_json::from_value(params)
                         .map_err(bad)
@@ -352,16 +353,11 @@ pub(super) fn handle(
                 conn.reply(id, result);
             });
         }
-        // 插件带来的命令：列出、运行一条
-        fr_core::plugins::method::COMMANDS => {
-            let commands = shared.native.commands();
-            conn.reply(id, Ok(serde_json::json!({ "commands": commands })));
-        }
+        // 插件带来的命令：运行一条
         fr_core::plugins::method::RUN => {
+            let called = Called::new(conn, id, &request.params);
             let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
-            let lang = fr_core::i18n::lang();
-            spawn(move || {
-                let _lang = fr_core::i18n::scoped(Some(lang));
+            called.spawn(move || {
                 let done = serde_json::from_value::<fr_core::plugins::RunAsk>(params)
                     .map_err(bad)
                     .and_then(|mut ask| {
@@ -385,16 +381,31 @@ pub(super) fn handle(
                 conn.reply(id, done.and_then(|done| Ok(serde_json::to_value(done)?)));
             });
         }
+        fr_core::plugins::method::FIELD_OPTIONS => {
+            let called = Called::new(conn, id, &request.params);
+            let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
+            called.spawn(move || {
+                let done = (serde_json::from_value(params).map_err(bad))
+                    .and_then(|ask| shared.native.field_options(ask))
+                    .and_then(|found| Ok(serde_json::to_value(found)?));
+                conn.reply(id, done);
+            });
+        }
+        fr_core::plugins::method::USING => {
+            let done = required(&request.params, "plugin")
+                .and_then(|plugin| shared.native.using(&plugin))
+                .and_then(|using| Ok(serde_json::to_value(using)?));
+            conn.reply(id, done);
+        }
         // 导出对话：要读整段记录，可能要起插件
         fr_core::export::FORMATS => {
             let formats = shared.native.formats();
             conn.reply(id, Ok(serde_json::json!({ "formats": formats })));
         }
         fr_core::export::METHOD => {
+            let called = Called::new(conn, id, &request.params);
             let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
-            let lang = fr_core::i18n::lang();
-            spawn(move || {
-                let _lang = fr_core::i18n::scoped(Some(lang));
+            called.spawn(move || {
                 let term = params["id"].as_str().unwrap_or_default();
                 let format = params["format"].as_str().unwrap_or_default();
                 let done = export_chat(&shared, term, format);
@@ -403,20 +414,18 @@ pub(super) fn handle(
         }
         // 通知渠道：配、测试。测试要等插件发完
         method if method.starts_with("notify.") => {
+            let called = Called::new(conn, id, &request.params);
             let (conn, shared) = (conn.clone(), shared.clone());
             let (method, params) = (method.to_string(), request.params);
-            let lang = fr_core::i18n::lang();
-            spawn(move || {
-                let _lang = fr_core::i18n::scoped(Some(lang));
+            called.spawn(move || {
                 conn.reply(id, shared.native.notify_request(&method, params));
             });
         }
         // 文件预览：交给插件转，可能慢
         fr_core::preview::METHOD => {
+            let called = Called::new(conn, id, &request.params);
             let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
-            let lang = fr_core::i18n::lang();
-            spawn(move || {
-                let _lang = fr_core::i18n::scoped(Some(lang));
+            called.spawn(move || {
                 conn.reply(id, shared.native.preview(params));
             });
         }
@@ -444,11 +453,10 @@ pub(super) fn handle(
         }
         // 主机来源：要起插件、等它列完
         method if method.starts_with("plugin.hosts.") => {
+            let called = Called::new(conn, id, &request.params);
             let (conn, shared) = (conn.clone(), shared.clone());
             let (method, params) = (method.to_string(), request.params);
-            let lang = fr_core::i18n::lang();
-            spawn(move || {
-                let _lang = fr_core::i18n::scoped(Some(lang));
+            called.spawn(move || {
                 conn.reply(id, shared.sources.request(&shared, &method, params));
             });
         }
@@ -947,9 +955,10 @@ pub(super) fn handle(
                 format!("{}\n{}", text("repo"), text("path"))
             });
             let writes = conn.writes.clone();
+            let called = Called::new(conn, id, &request.params);
             let (conn, shared) = (conn.clone(), shared.clone());
             let lang = fr_core::i18n::lang();
-            let job = move || {
+            let job = called.wrap(move || {
                 let done = {
                     let _lang = fr_core::i18n::scoped(Some(lang));
                     let inside = (shared.native).archive_request(&request.method, &request.params);
@@ -970,7 +979,7 @@ pub(super) fn handle(
                     }
                     Err(err) => conn.reply(id, Err(err)),
                 }
-            };
+            });
             match queue {
                 Some(key) => writes.push(key, Box::new(job)),
                 None => spawn(job),

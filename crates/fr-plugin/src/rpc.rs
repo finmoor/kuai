@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -72,6 +72,19 @@ impl RpcError {
         RpcError::new(Self::CLOSED, "连接已断开").en("Disconnected")
     }
 
+    pub fn timeout() -> RpcError {
+        RpcError::new(Self::TIMEOUT, "没有等到回答").en("Timed out")
+    }
+
+    pub fn cancelled() -> RpcError {
+        RpcError::new(Self::CANCELLED, "已取消").en("Canceled")
+    }
+
+    pub fn no_method(method: &str) -> RpcError {
+        let error = RpcError::new(Self::METHOD_NOT_FOUND, format!("没有这个方法：{method}"));
+        error.en(format!("No such method: {method}"))
+    }
+
     pub fn stale(message: impl Into<String>) -> RpcError {
         RpcError::new(Self::STALE, message)
     }
@@ -126,9 +139,6 @@ pub enum Incoming {
     },
 }
 
-/// [`Peer::call_while`] 隔多久问一次还等不等
-const LOOK: Duration = Duration::from_millis(500);
-
 type Waiting = mpsc::Sender<Result<Value, RpcError>>;
 
 /// 一条连接的这一头。
@@ -176,27 +186,24 @@ impl Peer {
         out.as_ref().is_some_and(|out| out.send(line).is_ok())
     }
 
-    /// 发请求，等回答，最多等 `limit`。
+    /// 发请求，等回答，最多等 `limit`；到了不等了，请对方停手（通知 `cancel`）。
     pub fn call(&self, method: &str, params: Value, limit: Duration) -> Result<Value, RpcError> {
-        self.call_until(method, params, Some(limit), || false)
+        let end = Instant::now() + limit;
+        self.call_while(method, params, || {
+            match end.saturating_duration_since(Instant::now()) {
+                Duration::ZERO => Err(RpcError::timeout()),
+                left => Ok(left),
+            }
+        })
     }
 
-    /// 发请求，等回答：每隔 [`LOOK`] 问一次 `stop`，说停就不等了，告诉对方停手（`cancel`）。
+    /// 发请求，等回答。`wait` 说接着等多久再问它一次；它说不等了（`Err`）就照它的错回，请对方停手（通知
+    /// `cancel`，带着请求的编号）。
     pub fn call_while(
         &self,
         method: &str,
         params: Value,
-        stop: impl FnMut() -> bool,
-    ) -> Result<Value, RpcError> {
-        self.call_until(method, params, None, stop)
-    }
-
-    fn call_until(
-        &self,
-        method: &str,
-        params: Value,
-        limit: Option<Duration>,
-        mut stop: impl FnMut() -> bool,
+        mut wait: impl FnMut() -> Result<Duration, RpcError>,
     ) -> Result<Value, RpcError> {
         if self.is_closed() {
             return Err(RpcError::closed());
@@ -210,16 +217,17 @@ impl Peer {
             return Err(RpcError::closed());
         }
         loop {
-            match receive.recv_timeout(limit.unwrap_or(LOOK)) {
-                Ok(result) => return result,
-                Err(mpsc::RecvTimeoutError::Timeout) if limit.is_none() && !stop() => {}
-                Err(mpsc::RecvTimeoutError::Timeout) => {
+            let left = match wait() {
+                Ok(left) => left,
+                Err(err) => {
                     self.forget(id);
-                    if limit.is_none() {
-                        self.notify("cancel", json!({ "id": id }));
-                    }
-                    return Err(RpcError::new(RpcError::TIMEOUT, "没有等到回答").en("Timed out"));
+                    self.notify("cancel", json!({ "id": id }));
+                    return Err(err);
                 }
+            };
+            match receive.recv_timeout(left) {
+                Ok(result) => return result,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err(RpcError::closed()),
             }
         }
@@ -349,23 +357,30 @@ mod tests {
     }
 
     #[test]
-    fn 没有时限的_说停才停_请对方停手() {
+    fn 不等了的_到了时限的_都请对方停手() {
         let (write, read) = pipe();
         let peer = Peer::new(write);
         let mut left = 2;
         let done = peer.call_while("files.get", json!({}), || {
             left -= 1;
-            left == 0
+            match left {
+                0 => Err(RpcError::cancelled()),
+                _ => Ok(Duration::from_millis(1)),
+            }
         });
+        assert!(done.unwrap_err().is(RpcError::CANCELLED));
+        let done = peer.call("view", json!({}), Duration::from_millis(1));
         assert!(done.unwrap_err().is(RpcError::TIMEOUT));
         peer.close();
         let mut sent = Vec::new();
         lines(BufReader::new(read), |line| {
             sent.push(serde_json::from_slice::<Value>(line).unwrap());
         });
-        assert_eq!(sent.len(), 2);
-        assert_eq!(sent[1]["method"], "cancel");
-        assert_eq!(sent[1]["params"]["id"], sent[0]["id"]);
+        assert_eq!(sent.len(), 4);
+        for pair in sent.chunks(2) {
+            assert_eq!(pair[1]["method"], "cancel");
+            assert_eq!(pair[1]["params"]["id"], pair[0]["id"]);
+        }
     }
 
     #[test]

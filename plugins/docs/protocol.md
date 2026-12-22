@@ -5,9 +5,9 @@
 ## 起进程
 
 - 用到才起，照清单的 `run`，在插件的目录里起。第一个词是目录里的文件就用它，不是的照 PATH 找。
-- 环境变量：`KUAI_PLUGIN_DIR` 是插件的目录，`KUAI_PLUGIN_DATA` 是给它放数据的目录（更新插件时留着），`PATH` 和用户登录 shell 里的一样。主机设了代理的，带着 `HTTP_PROXY` 这些变量，另有 `NODE_USE_ENV_PROXY=1`（Node.js 22.21、24.5 起，`fetch` 才照着走代理）。
-- 没人用 10 分钟后结束。清单写了 `resident = true` 的、有任务挂着它的触发器的一直跑着。
-- 要它退出时，kuaid 关掉它的标准输入，等半秒，还在就连同它起的子进程一起结束。读到输入结束就该退：开着端口、定时器的要自己调退出。
+- 环境变量：`KUAI_PLUGIN_DIR` 是插件的目录，`KUAI_PLUGIN_DATA` 是给它放数据的目录（更新插件时留着），`KUAI_BIN` 是 `kuai` 命令的完整路径（要用命令行做的事运行它，不要写死 `kuai`），`PATH` 和用户登录 shell 里的一样。主机设了代理的，带着 `HTTP_PROXY` 这些变量，另有 `NODE_USE_ENV_PROXY=1`（Node.js 22.21、24.5 起，`fetch` 才照着走代理）。
+- 没人用 10 分钟后结束。清单写了 `resident = true` 的、有任务挂着它的触发器的、有东西开着的（看着的压缩包）一直跑着；请求没做完不算没人用。
+- 要它退出时，kuaid 关掉它的标准输入，等半秒，还在就结束它。读到输入结束就该退：开着端口、定时器的要自己调退出。它起的子进程跟着它一起结束，要留下来的活别放在插件里。
 - 插件的目录不要写：文件变了要重新确认才能用。
 
 ## 一行一条
@@ -25,13 +25,13 @@
 
 ```json
 {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocol": 4, "kuaid": "2.24.0", "os": "linux"}}
-{"jsonrpc": "2.0", "id": 1, "result": {"protocol": 4, "lanes": {"watch": 4}}}
+{"jsonrpc": "2.0", "id": 1, "result": {"protocol": 4, "lanes": {"watch": 4, "act": 4}}}
 ```
 
 - `protocol` 是协议号，两边要一样，清单里写的也是它。
 - `os`：`linux`、`macos`、`windows`。
 - 有设置的插件另带 `settings`，见 [settings.md](settings.md)。
-- `lanes.watch`：同时最多给几个请求，不写是 4。多的 kuaid 排着，排队的时间不算进时限。
+- `lanes`：同时最多给几个请求，不写都是 4。`act` 是做得久的几种（`command.run`、`files.get`），`watch` 是别的，各排各的。多的 kuaid 排着，排队的时间不算进时限；排了 30 秒还轮不到的不给了，用户看到「插件正忙」。
 
 ## 心跳
 
@@ -74,26 +74,45 @@ kuaid 每 10 秒发一次，照抄 `n` 回去。连着 3 次没回算卡死了�
 
 ## 时限
 
-过了时限 kuaid 就不等了，用户看到「没有响应」。
+过了时限 kuaid 就不等了，发 `cancel`，用户看到「没有响应」。等用户回答（[`host.ask`](#hostask)）的时间不算。
 
 | | |
 |---|---|
 | `view` | 1 秒 |
-| `locate`、`session.open`、`records.read`（`mode` 不是 `open` 的）、`files.list`、`files.stat` | 10 秒 |
+| `locate`、`session.open`、`records.read`（`mode` 不是 `open` 的）、`files.list`、`files.stat`、`field.options` | 10 秒 |
 | `notify.send`、`events.push`、`trigger.watch`、`trigger.unwatch` | 30 秒 |
 | `caps`、`quota` | 100 秒 |
-| `files.get` | 写的文件 30 秒没变大 |
+| `files.get` | 写的文件 30 秒没变大，也没报[进度](#hostprogress) |
 | 别的，`records.read` 第一次读 | 60 秒 |
 
 ## 取消
 
-不等了的请求，kuaid 发一条 `cancel`，`id` 是那个请求的。停手，回 `-32007`；来不及停的照常回，没人看。
+不等了的请求（到了时限、用户取消了、发起的那一端断开了），kuaid 发一条 `cancel`，`id` 是那个请求的。停手，回 `-32007`；来不及停的照常回，没人看。
 
 ```json
 {"jsonrpc": "2.0", "method": "cancel", "params": {"id": 7}}
 ```
 
-SDK 里是处理函数的第二个参数里的 `signal`（`AbortSignal`），直接交给 `fetch`、`spawn`。现在的 kuaid 只对 `files.get` 发；别的先写上，以后不用改。
+SDK 里是处理函数的第二个参数里的 `signal`（`AbortSignal`），直接交给 `fetch`、`spawn`。
+
+## 谁发起的
+
+用户做了什么才有的请求带着 `by`：
+
+```json
+{"jsonrpc": "2.0", "id": 8, "method": "command.run", "params": {
+  "command": "login",
+  "target": {"kind": "repo", "path": "/home/me/app"},
+  "by": {"lang": "zh-CN", "client": "desktop", "ask": "f0c1a9…"}
+}}
+{"jsonrpc": "2.0", "id": 8, "result": {"message": "已登录"}}
+```
+
+| | |
+|---|---|
+| `lang` | `zh-CN` 或 `en`：写给人看的字照它写 |
+| `client` | 哪一端：`desktop`、`web`、`mobile`、`cli`。没人在场的（定时任务、kuaid 自己刷新）没有 |
+| `ask` | 记号：中途问他、报进度时带回来，这个请求做完就作废。没人在场的没有 |
 
 ## 日志
 
@@ -107,7 +126,58 @@ SDK 里是处理函数的第二个参数里的 `signal`（`AbortSignal`），直
 
 ## 问 kuaid
 
-插件也能发请求，方法以 `host.` 开头，一秒内有回答。不认得的回 `-32601`。
+插件也能发请求，方法以 `host.` 开头，除了要等人的 `host.ask`，一秒内有回答。不认得的回 `-32601`，同时问得太多的回 `-32006`。
+
+### `host.ask`
+
+做到一半问用户：验证码、选哪一个、确不确定。请求从哪一端来就在哪一端弹框，写明是哪个插件问的；命令行在终端里一格一格问。
+
+```json
+{"jsonrpc": "2.0", "id": 2, "method": "host.ask", "params": {
+  "ask": "f0c1a9…",
+  "title": "输入验证码",
+  "text": "已发送到尾号 0137 的手机",
+  "fields": [{"id": "code", "label": "验证码", "required": true}],
+  "errors": {"code": "验证码不正确"},
+  "confirm": "登录"
+}}
+{"jsonrpc": "2.0", "id": 2, "result": {"values": {"code": "402713"}}}
+```
+
+- `ask` 是正在做的那个请求的 `by.ask`。
+- `fields` 和清单里的字段一个写法，见 [settings.md](settings.md)；不写就是确认，点了确定回 `{"values": {}}`。
+- `errors`：上次填的哪几格不对，写在那一格下面。再问一次就行，不用报错。
+- `confirm`：按钮上的字，不写是「确定」。`title`、`text` 只当文字显示。
+- 用户取消了、没人在场、发起的那一端断开了都回 `-32007`：别接，让这个请求也这样结束。
+
+```json
+{"jsonrpc": "2.0", "id": 3, "method": "host.ask", "params": {"ask": "", "title": "确认覆盖？"}}
+{"jsonrpc": "2.0", "id": 3, "error": {"code": -32007, "message": "已取消", "data": {"en": "Canceled"}}}
+```
+
+### `host.progress`
+
+通知：这个请求做到哪了，显示给发起的人。`total` 不知道就不写。
+
+```json
+{"jsonrpc": "2.0", "method": "host.progress", "params": {"ask": "f0c1a9…", "text": "正在下载", "done": 12, "total": 40}}
+```
+
+### `host.keep.get`、`host.keep.set`、`host.keep.delete`
+
+插件自己要存的密码、令牌（登录换来的），放系统的密钥库里，别写进数据目录。各个插件只看得到自己的；卸载时选了删除数据的一起删。
+
+```json
+{"jsonrpc": "2.0", "id": 4, "method": "host.keep.set", "params": {"id": "session", "value": "eyJhbGci…"}}
+{"jsonrpc": "2.0", "id": 4, "result": {}}
+{"jsonrpc": "2.0", "id": 5, "method": "host.keep.get", "params": {"id": "session"}}
+{"jsonrpc": "2.0", "id": 5, "result": {"value": "eyJhbGci…"}}
+{"jsonrpc": "2.0", "id": 6, "method": "host.keep.delete", "params": {"id": "session"}}
+{"jsonrpc": "2.0", "id": 6, "result": {}}
+```
+
+- `id` 自己起，字母、数字和 `-`、`_`、`.`。`value` 是一段字，最多 64 KB。
+- 没存过的 `get` 回 `{"value": null}`，`delete` 照样算成。
 
 ### `host.sessions`
 
@@ -148,7 +218,7 @@ serve({
 }, {
   start: async () => {},                   // 握手前先做的：起本机的服务。抛错就是起不来
   on: { "session.close": ({ at }) => {} },  // kuaid 发的通知
-  lanes: { watch: 1 },                     // 一次只做一件；不写同时 4 件
+  lanes: { watch: 1, act: 1 },             // 各道一次只做一件；不写同时 4 件
 });
 ```
 
@@ -158,6 +228,9 @@ serve({
 | `fail(message, {code, en})`、`codes` | 给人看的错 |
 | `log(…)` | 写日志。`console.log` 也改到了日志里 |
 | `sessions()`、`notice({kind, title, text, title_en, text_en})` | 问 kuaid |
+| `askUser(by, {title, text, fields, errors, confirm})` | 问用户，回各格的值 |
+| `progress(by, {text, done, total})` | 做到哪了 |
+| `keep.get(id)`、`keep.set(id, value)`、`keep.delete(id)` | 插件自己的密码、令牌 |
 | `fired(key, summary)`、`dirty(at)` | 触发器该运行了、记录变了 |
 | `ask(method, params, ms)`、`notify(method, params)` | 别的请求、通知 |
 | `PROTOCOL` | 协议号 |

@@ -1,10 +1,10 @@
 //! 压缩包当目录看：`fs.*` 说的地方走进了一个压缩包（`repo` 就是它，或 `path` 穿过它），由清单里写了
 //! `[[files]]` 的插件读。只读。
 //!
-//! 一个压缩包打开一次（`files.open`，kuaid 起的 `key`），各个客户端共用，闲了 [`IDLE`] 就关；插件重起过的
-//! 照原来的 `key` 再打开一次。读里面的一个文件先请插件整份取到这里的临时目录，再照普通文件一段段读。
+//! 一个压缩包打开一次（`files.open`，登记在 [`super::open`]），各个客户端共用，闲了 [`IDLE`] 就关；插件
+//! 重起过的照原来的 `key` 再打开一次。读里面的一个文件先请插件整份取到这里的临时目录，再照普通文件一段段读。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use fr_core::files;
 use fr_core::i18n::tr;
+use fr_core::offers::{Offer, by_suffix};
 use fr_core::protocol::{ApiError, ErrorCode, FsEntry, FsStat, sftp_listable};
 use fr_core::tf;
 use fr_plugin::proto::{
@@ -20,7 +21,9 @@ use fr_plugin::proto::{
 };
 use fr_plugin::rpc::RpcError;
 
-use super::plugins::{Plugins, Running};
+use super::open::Held;
+use super::plugins::Plugins;
+use super::running::Running;
 
 /// 没人看了这么久就关掉
 const IDLE: Duration = Duration::from_secs(180);
@@ -53,7 +56,7 @@ type Slot = Arc<Mutex<Option<Arc<Opened>>>>;
 struct Opened {
     plugin: String,
     running: Arc<Running>,
-    key: String,
+    held: Arc<Held>,
     /// 打开时压缩包的修改时间、大小：变了就重新打开
     stamp: (u64, u64),
     root: String,
@@ -89,7 +92,7 @@ impl Drop for Taken {
 impl Drop for Opened {
     fn drop(&mut self) {
         // 插件退出了的发不出去，不要紧
-        let key = self.key.clone();
+        let key = self.held.key.clone();
         self.running.notify("files.close", FilesClose { key });
     }
 }
@@ -115,26 +118,26 @@ impl Archives {
         whole: bool,
         confine: bool,
     ) -> Result<Option<Inside>> {
-        let known = plugins.archives();
+        let known: Vec<Offer> = plugins.of_kind("files").collect();
         if known.is_empty() {
             return Ok(None);
         }
-        let inside = |source: PathBuf, path: &str, by: (String, String)| Inside {
+        let inside = |source: PathBuf, path: &str, by: &Offer| Inside {
             source,
             path: path.to_string(),
-            plugin: by.0,
-            files: by.1,
+            plugin: by.plugin.clone(),
+            files: by.id.clone(),
         };
         let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
         let name = repo.rsplit(['/', '\\']).next().unwrap_or_default();
-        if let Some(by) = opener(&known, name)
+        if let Some(by) = by_suffix(known.iter(), name)
             && Path::new(repo).is_file()
         {
             return Ok(Some(inside(repo.into(), &normal(&parts, path)?, by)));
         }
         for (at, part) in parts.iter().enumerate() {
             let last = at + 1 == parts.len();
-            let Some(by) = opener(&known, part).filter(|_| whole || !last) else {
+            let Some(by) = by_suffix(known.iter(), part).filter(|_| whole || !last) else {
                 continue;
             };
             let upto = parts[..=at].join("/");
@@ -261,7 +264,7 @@ impl Archives {
         };
         if stat.size > 0 {
             let ask = FilesGet {
-                key: opened.key.clone(),
+                key: opened.held.key.clone(),
                 path: opened.path(&at.path),
                 to: taken.file.to_string_lossy().into_owned(),
                 limit: stat.size,
@@ -277,7 +280,6 @@ impl Archives {
 
     /// 打开着的那一份：没打开、文件变了、插件重起过的打开一次。
     fn opened(&self, plugins: &Plugins, at: &Inside) -> Result<Arc<Opened>> {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
         let (dir, name) = split(&at.source);
         let now = files::stat(&dir, &name)?;
         if !now.exists {
@@ -299,23 +301,27 @@ impl Archives {
             return Ok(one.clone());
         }
         // 插件重起过：还是那个 `key`
-        let again = same.map(|one| one.key.clone());
+        let held = same.map(|one| one.held.clone());
+        let held = held.unwrap_or_else(|| {
+            let shown = at.source.to_string_lossy();
+            Arc::new(plugins.opens.add(&at.plugin, "files", &shown))
+        });
         let ask = FilesOpen {
-            again: again.is_some(),
-            key: again.unwrap_or_else(|| format!("a{}", NEXT.fetch_add(1, Ordering::Relaxed))),
+            again: held.again(),
+            key: held.key.clone(),
             files: at.files.clone(),
             source: at.source.to_string_lossy().into_owned(),
-            by: super::by(),
+            by: Default::default(),
         };
-        let key = ask.key.clone();
         let running = plugins.get(&at.plugin).map_err(|err| said(at, err))?;
         let done: FilesOpened = running
             .call("files.open", ask)
             .map_err(|err| said(at, err))?;
+        held.opened(&running);
         let opened = Arc::new(Opened {
             plugin: at.plugin.clone(),
             running,
-            key,
+            held,
             stamp,
             root: done.root,
             used: Mutex::new(Instant::now()),
@@ -323,13 +329,6 @@ impl Archives {
         });
         *slot = Some(opened.clone());
         Ok(opened)
-    }
-
-    /// 打开着压缩包的插件：不算闲着。
-    pub fn used(&self) -> HashSet<String> {
-        (lock(&self.open).values())
-            .filter_map(|slot| slot.try_lock().ok()?.as_ref().map(|one| one.plugin.clone()))
-            .collect()
     }
 
     /// 隔一阵看一遍：没人看的关掉，没人读的删掉。
@@ -359,7 +358,7 @@ impl Opened {
 
     fn at(&self, path: &str) -> FilesAt {
         FilesAt {
-            key: self.key.clone(),
+            key: self.held.key.clone(),
             path: self.path(path),
         }
     }
@@ -388,21 +387,6 @@ impl Opened {
             Err(err) => Err(said(at, err)),
         }
     }
-}
-
-/// 名字是 `name` 的文件由谁打开（插件、`[[files]]` 的编号）：后缀最长的那个，一样长的照先后。
-fn opener(known: &[(String, String, String)], name: &str) -> Option<(String, String)> {
-    let name = name.to_lowercase();
-    let mut best: Option<&(String, String, String)> = None;
-    for one in known {
-        let fits = (name.strip_suffix(one.2.as_str()))
-            .and_then(|rest| rest.strip_suffix('.'))
-            .is_some_and(|stem| !stem.is_empty());
-        if fits && best.is_none_or(|best| one.2.len() > best.2.len()) {
-            best = Some(one);
-        }
-    }
-    best.map(|one| (one.0.clone(), one.1.clone()))
 }
 
 /// 里面的路径：每一段是一个普通的名字，不许有 `.`、`..`、控制字符。`shown` 报错用。
@@ -476,21 +460,6 @@ fn make_private(dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn 照最长的后缀找谁打开() {
-        let one = |plugin: &str, extension: &str| {
-            (plugin.to_string(), "zip".to_string(), extension.to_string())
-        };
-        let known = [one("gz", "gz"), one("tar", "tar.gz"), one("late", "gz")];
-        let by = |name: &str| opener(&known, name).map(|by| by.0).unwrap_or_default();
-        assert_eq!(by("a.log.gz"), "gz");
-        assert_eq!(by("A.Tar.GZ"), "tar");
-        assert_eq!(by("a.zip"), "");
-        // 只有后缀的不是压缩包
-        assert_eq!(by(".gz"), "");
-        assert_eq!(by("tar.gz"), "gz");
-    }
 
     #[test]
     fn 里面的路径走不出去() {

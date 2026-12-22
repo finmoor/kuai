@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use fr_core::agent::Caps;
 use fr_core::export::Exported;
-use fr_core::plugins::Outcome;
+use fr_core::plugins::{Options, Outcome};
 use fr_core::preview::Preview;
 use fr_plugin::manifest::{Group, Manifest};
 use fr_plugin::proto::*;
@@ -100,8 +100,9 @@ const FROM_KUAID: &[(&str, Check, Option<Check>)] = &[
         Some(read::<Exported>),
     ),
     ("command.run", exact::<CommandRun>, Some(read::<Outcome>)),
+    ("field.options", exact::<FieldAsk>, Some(read::<Options>)),
     ("ping", any, None),
-    ("cancel", any, None),
+    ("cancel", exact::<Cancel>, None),
 ];
 
 /// 插件发给 kuaid 的。
@@ -109,12 +110,17 @@ const FROM_PLUGIN: &[(&str, Check, Option<Check>)] = &[
     ("pong", any, None),
     ("host.sessions", nothing, Some(exact::<HostSessions>)),
     ("host.notice", read::<HostNotice>, Some(nothing)),
+    ("host.ask", read::<HostAsk>, Some(exact::<HostAnswer>)),
+    ("host.progress", read::<HostProgress>, None),
+    ("host.keep.get", read::<HostKeep>, Some(exact::<HostKept>)),
+    ("host.keep.set", read::<HostKeep>, Some(nothing)),
+    ("host.keep.delete", read::<HostKeep>, Some(nothing)),
     ("host.log", read::<HostLog>, None),
     ("records.dirty", read::<RecordsDirty>, None),
     ("trigger.fired", read::<TriggerFired>, None),
 ];
 
-/// 没有类型的（心跳、取消）。
+/// 没有类型的（心跳）。
 fn any(_: &Value) -> Result<(), String> {
     Ok(())
 }
@@ -300,8 +306,8 @@ fn 方法都在表里() {
             found += 1;
         }
     }
-    // 表里另有 initialize（架子自己答）、cancel（架子还没接）
-    assert_eq!(found + 2, FROM_KUAID.len());
+    // 表里另有 initialize：架子自己答
+    assert_eq!(found + 1, FROM_KUAID.len());
 }
 
 #[test]
@@ -499,7 +505,17 @@ fn 字段都写到了() {
             listed(&["Notice", "SessionRef", "TaskRef"]),
         ),
         (core("export.rs"), listed(&["Exported", "Meta"])),
-        (core("plugins.rs"), listed(&["Target", "Outcome"])),
+        (
+            core("plugins.rs"),
+            listed(&[
+                "Target",
+                "Outcome",
+                "Insert",
+                "Open",
+                "Options",
+                "OptionItem",
+            ]),
+        ),
         (core("quota.rs"), listed(&["Window"])),
         (
             core("program.rs"),

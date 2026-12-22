@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use fr_core::agent::{Body, Item, TurnEnd};
+use fr_core::offers::Client;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
@@ -39,12 +40,28 @@ pub struct Initialized {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Lanes {
+    /// 平常的：读、看、列
     pub watch: u32,
+    /// 做得久的（[`Lanes::ACT`]）：单独一条道，不堵别的请求
+    pub act: u32,
+}
+
+impl Lanes {
+    /// 走 `act` 那条道的方法。
+    pub const ACT: [&str; 7] = [
+        "command.run",
+        "connect.open",
+        "files.get",
+        "files.put",
+        "forge.create",
+        "oneshot",
+        "step.run",
+    ];
 }
 
 impl Default for Lanes {
     fn default() -> Lanes {
-        Lanes { watch: 4 }
+        Lanes { watch: 4, act: 4 }
     }
 }
 
@@ -416,11 +433,97 @@ pub struct TriggerFired {
     pub summary: String,
 }
 
-/// 请求是谁发起的。
+/// 请求是谁发起的。kuaid 发的时候填（发请求的地方写默认值就行）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct By {
     /// 写给人看的字用哪种语言：`zh-CN`、`en`
     pub lang: String,
+    /// 哪一端；没人在场的（定时任务、后台刷新）没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<Client>,
+    /// 中途要问人、报进度时带回来（[`HostAsk::ask`]），这个请求做完就作废；没人在场的没有
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ask: String,
+}
+
+/// 通知 `cancel`（kuaid 发给插件）：不等这个请求了（超时、用户取消、发起的那一端断开），停手。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Cancel {
+    /// 请求的编号
+    pub id: u64,
+}
+
+/// `field.options`：清单里写了 `source = true` 的字段现在有哪些选项。回
+/// [`fr_core::plugins::Options`]。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FieldAsk {
+    /// 哪一样东西的字段：`种类/编号`；插件自己的设置是 `setting`
+    #[serde(rename = "for")]
+    pub of: String,
+    pub field: String,
+    /// 别的字段现在填着的
+    #[serde(default)]
+    pub values: fr_core::form::Values,
+    /// 已经打的字，照它筛；空的是全部
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub by: By,
+}
+
+/// 请求 `host.ask`（插件问 kuaid）：做到一半要人填几样、确认一下。人取消了、没人在场回 `-32007`。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostAsk {
+    /// 正在做的那个请求的 [`By::ask`]
+    pub ask: String,
+    pub title: String,
+    /// 纯文字，可以有几行
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<fr_core::form::Field>,
+    /// 上次填的哪几格不对（字段的编号 → 原因）：写在那一格下面
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub errors: BTreeMap<String, String>,
+    /// 按钮上的字；空的是「确定」
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub confirm: String,
+}
+
+/// `host.ask` 的回答。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostAnswer {
+    pub values: fr_core::form::Values,
+}
+
+/// 通知 `host.progress`（插件发给 kuaid）：正在做的那个请求做到哪了。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostProgress {
+    /// 同 [`HostAsk::ask`]
+    pub ask: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// 做完了多少、一共多少；不知道一共多少的 `total` 是 0
+    #[serde(default)]
+    pub done: u64,
+    #[serde(default)]
+    pub total: u64,
+}
+
+/// 请求 `host.keep.get`、`host.keep.set`、`host.keep.delete`（插件问 kuaid）：插件自己存的密钥。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostKeep {
+    /// 插件自己起：字母、数字和 `-`、`_`、`.`
+    pub id: String,
+    /// 存的内容（`host.keep.set`）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub value: String,
+}
+
+/// `host.keep.get` 的回答；没存过是 null。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostKept {
+    pub value: Option<String>,
 }
 
 /// `command.run`：用户点了菜单里的这条命令。回 [`fr_core::plugins::Outcome`]。

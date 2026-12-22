@@ -42,12 +42,18 @@ default = "auto"
 id = "quiet"
 label = "只在出错时提示"
 kind = "bool"
+advanced = true            # 不常用的：收进「高级选项」
+
+[[setting]]
+id = "project"
+label = "项目"
+source = true              # 有哪些可选由插件给，见 field.options；也能手填。只用在 text 上
 ```
 
 | `kind` | 插件拿到的 |
 |---|---|
 | `text`（不写就是它） | 一段字 |
-| `secret` | 一段字。密码、令牌用它：存在只有自己能读的文件里，存下后各端只看得到「已填」；不能写 `default` |
+| `secret` | 一段字。密码、令牌用它：Windows 上存在凭据管理器里，别的系统上存在只有自己能读的文件里，存下后各端只看得到「已填」；不能写 `default` |
 | `bool` | `true`、`false` |
 | `choice` | `options` 里的一个 |
 | `number` | 数 |
@@ -76,8 +82,32 @@ kind = "bool"
 
 SDK 里是 `kuai.settings`，握手时填好：`kuai.settings.token`。
 
+### `field.options`
+
+写了 `source = true` 的字段，用户点开、打字时问有哪些可选。
+
+```json
+{"jsonrpc": "2.0", "id": 2, "method": "field.options", "params": {
+  "for": "setting",
+  "field": "project",
+  "values": {"token": "k7Q2…", "port": 8795.0, "flavor": "auto"},
+  "query": "app",
+  "by": {"lang": "zh-CN", "client": "desktop", "ask": "f0c1a9…"}
+}}
+{"jsonrpc": "2.0", "id": 2, "result": {"options": [
+  {"value": "42", "text": "acme/app", "detail": "上次更新：昨天"},
+  {"value": "57", "text": "acme/app-docs"}
+]}}
+```
+
+- `for` 是哪一样东西的字段：插件自己的设置是 `setting`，别的写成 `种类/编号`，如 `notify/ntfy`。
+- `values` 是别的格现在填着的，密码类存过的也在。
+- `query` 是已经打的字，空的是全部。照它筛好再回，最多 1000 个。
+- `value` 是存下的值；`text` 是给人看的名字，不写就是值本身；`detail` 是名字后面的一句，可以没有。
+
 ## 时限和出错
 
+- `field.options` 10 秒。报错时那一格照样能手填，原因写在下面。
 - `required` 的没填、值的类型不对、不在选项里的，保存时 kuaid 就挡下了。
 - 「必填」只在保存时查：刚启用、还没打开过设置的插件照样会起来，要用的那一项没有就在用到时报错，写明去哪填。
 
@@ -93,4 +123,5 @@ if (!settings.token) {
 kuai plugin config http-trigger                          # 各项和现在的值，密码类的只写「已填」
 kuai plugin config http-trigger token=k7Q2 port=8800     # 只写要改的，没提到的照旧
 kuai plugin config http-trigger --json
+kuai plugin options my-plugin setting project app        # 问 project 这一格有哪些可选
 ```

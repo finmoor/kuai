@@ -11,6 +11,7 @@
 
 use crate::i18n::tr;
 use crate::tf;
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, Read, Write};
 
 use anyhow::{Context as _, Result, bail};
@@ -616,6 +617,27 @@ pub enum AskKind {
     Passphrase,
     /// 第一次连这台主机，要不要信任它的密钥：回答 `yes` 是信任
     HostKey,
+    /// 插件中途要人填的（[`Ask::form`]）：回答是各字段的值（[`crate::form::Values`]）写成的 JSON
+    Form,
+}
+
+/// 插件做到一半要人填的（插件的 `host.ask`）。提问框写明是哪个插件在问。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AskForm {
+    pub plugin: String,
+    pub title: String,
+    /// 纯文字，可以有几行
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// 要填的；没有就是只要人确认
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<crate::form::Field>,
+    /// 上次填的哪几格不对（字段的编号 → 原因）：写在那一格下面
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub errors: BTreeMap<String, String>,
+    /// 按钮上的字；空的是「确定」
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub confirm: String,
 }
 
 /// kuaid 发给客户端的提问：服务器上的 git、ssh 要密码，或者要确认主机密钥。客户端用 `answer`
@@ -642,6 +664,9 @@ pub struct Ask {
     /// 这一种（密码、口令）同一次登录里已经答过：上次的不对
     #[serde(default, skip_serializing_if = "is_false")]
     pub retry: bool,
+    /// [`AskKind::Form`] 的
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<Box<AskForm>>,
 }
 
 impl Ask {

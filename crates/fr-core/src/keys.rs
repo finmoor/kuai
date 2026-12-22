@@ -246,6 +246,19 @@ pub fn paste(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
+/// 替用户插进输入框的字：去掉控制字符和末尾的换行。没开「括号粘贴」的，中间的换行、制表符会被当成按键，
+/// 换成空格。
+pub fn insertable(text: &str, bracketed: bool) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    (text.trim_end_matches('\n').chars())
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .map(|c| match c {
+            '\n' | '\t' if !bracketed => ' ',
+            c => c,
+        })
+        .collect()
+}
+
 /// 把几个文件路径变成写给程序的字节：每个路径是一次粘贴（程序开了「括号粘贴」就包上标记），
 /// 后面跟一个空格。Claude Code、Codex 这类程序按「一次粘贴是不是一个图片路径」来认图片。
 /// `windows`：路径是 Windows 上的（引号的加法不一样）。电脑、手机往终端里发文件都走这里。
@@ -295,6 +308,14 @@ mod tests {
             b"/root/.kuai/drop/a.png '/tmp/b c.txt' "
         );
         assert!(paste_paths(&[], true, false).is_empty());
+    }
+
+    #[test]
+    fn 插进输入框的_不会替用户按键() {
+        let text = "看\x1b[31m 这个\r\n\t第二行\x03 \n\r\n";
+        assert_eq!(insertable(text, true), "看[31m 这个\n\t第二行 ");
+        assert_eq!(insertable(text, false), "看[31m 这个  第二行 ");
+        assert_eq!(insertable("\n", true), "");
     }
 
     #[test]

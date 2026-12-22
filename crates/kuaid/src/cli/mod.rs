@@ -39,6 +39,7 @@ pub(crate) mod client;
 mod daemon;
 mod data;
 mod files;
+mod form;
 mod notify;
 mod out;
 mod path;
@@ -65,6 +66,7 @@ pub use out::Ctx;
 /// 运行命令行，返回退出码。
 pub fn run(args: Vec<OsString>) -> i32 {
     set_lang();
+    fr_core::offers::Client::Cli.set();
     let matches = match command().try_get_matches_from(args) {
         Ok(matches) => matches,
         Err(err) => return clap_error(&err),

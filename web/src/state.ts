@@ -57,6 +57,8 @@ interface AskWho {
 
 /** 连另一台时 kuaid 问的：密码、口令、要不要信任主机密钥。 */
 async function asked(conn: Conn, ask: Ask, who?: AskWho): Promise<void> {
+  // 插件要人填的表单还没有对话框：当取消
+  if (ask.kind === "form") return conn.answer(ask.id, null);
   if (ask.kind === "host_key") {
     const ok = await confirm({
       title: t("确认主机密钥"),

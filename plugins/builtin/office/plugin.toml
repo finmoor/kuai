@@ -4,13 +4,16 @@ name = "office-official"
 version = "0.1.0"
 
 [[preview]]
+id = "word"
 name = "Word"
 extensions = ["docx"]
 
 [[preview]]
+id = "excel"
 name = "Excel"
 extensions = ["xlsx", "xlsm"]
 
 [[preview]]
+id = "powerpoint"
 name = "PowerPoint"
 extensions = ["pptx"]

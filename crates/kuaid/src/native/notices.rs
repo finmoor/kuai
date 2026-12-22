@@ -6,7 +6,7 @@
 //!   比；定时任务没跑成的由它自己报（[`Notices::task_failed`]）。
 //! - 发：一个线程排着队发。渠道没发出去的隔一阵再试两次；订阅的插件没收下的攒着（每家最多
 //!   [`PENDING`] 件），下次有事、kuaid 重启后再交。
-//! - 存：`~/.kuai/notify.json`（只有自己能读：里面有令牌）。编号接着往下编，重启不重复。
+//! - 存：`~/.kuai/notify.json`，密码类的另存（[`super::safe`]）。编号接着往下编，重启不重复。
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
@@ -44,7 +44,7 @@ const PLUGIN_GAP: Duration = Duration::from_secs(2);
 struct Kept {
     #[serde(default)]
     seq: u64,
-    /// 值是全的（带密码类的）
+    /// 值里没有密码类的（见 [`whole`]）
     #[serde(default)]
     destinations: Vec<Destination>,
     /// 订阅的插件还没收下的
@@ -184,6 +184,7 @@ impl Notices {
 
     /// 有哪些渠道、配了哪些。值里不带密码类的。
     pub fn board(&self, plugins: &Plugins) -> Board {
+        self.move_secrets(plugins);
         let channels = plugins.channels();
         let errors = self.0.errors.lock().unwrap_or_else(|e| e.into_inner());
         let destinations = (self.kept().destinations.iter())
@@ -191,7 +192,9 @@ impl Notices {
                 let channel = (channels.iter())
                     .find(|one| one.plugin == kept.plugin && one.id == kept.channel);
                 let (values, set) = match channel {
-                    Some(channel) => form::public(&channel.fields, &kept.values),
+                    Some(channel) => {
+                        form::public(&channel.fields, &whole(plugins, &channel.fields, kept))
+                    }
                     None => Default::default(),
                 };
                 Destination {
@@ -231,14 +234,10 @@ impl Notices {
             return Err(tr("通知渠道不存在").to_string());
         }
         let before = at.map(|at| kept.destinations[at].clone());
-        let old = before
-            .as_ref()
-            .map(|one| one.values.clone())
-            .unwrap_or_default();
         // 换了渠道的：原来填的不带过去
         let same = (before.as_ref())
-            .is_none_or(|one| one.plugin == wanted.plugin && one.channel == wanted.channel);
-        let old = if same { old } else { Default::default() };
+            .filter(|one| one.plugin == wanted.plugin && one.channel == wanted.channel);
+        let old = (same.map(|one| whole(plugins, &channel.fields, one))).unwrap_or_default();
         wanted.values = form::merge(&channel.fields, &old, &wanted.values);
         form::check(&channel.fields, &wanted.values)?;
         // 照表里的先后。表里没有的只留原来就选了的：提供它的插件停用着，再启用时还算数
@@ -261,29 +260,50 @@ impl Notices {
             (_, Some(before)) => before.lang.clone(),
             (_, None) => lang_id(lang).to_string(),
         };
+        if at.is_none() {
+            let last = (kept.destinations.iter())
+                .filter_map(|one| one.id.strip_prefix('n')?.parse::<u64>().ok())
+                .max();
+            wanted.id = format!("n{}", last.unwrap_or(0) + 1);
+        }
+        let what = safe_id(&wanted.id);
+        if let Some(before) = before.as_ref().filter(|_| same.is_none()) {
+            plugins.forget(&before.plugin, &what);
+        }
+        wanted.values = plugins.put_away(&wanted.plugin, &what, &channel.fields, wanted.values)?;
         match at {
             Some(at) => kept.destinations[at] = wanted,
-            None => {
-                let next = (kept.destinations.iter())
-                    .filter_map(|one| one.id.strip_prefix('n')?.parse::<u64>().ok())
-                    .max()
-                    .unwrap_or(0)
-                    + 1;
-                wanted.id = format!("n{next}");
-                kept.destinations.push(wanted);
-            }
+            None => kept.destinations.push(wanted),
         }
         self.save(&kept);
         Ok(())
     }
 
-    pub fn remove(&self, id: &str) -> Result<(), String> {
+    /// 以前写在文件里的密码类搬走（停用着的插件没有清单可看，启用了再搬）。
+    fn move_secrets(&self, plugins: &Plugins) {
+        let channels = plugins.channels();
         let mut kept = self.kept();
-        let before = kept.destinations.len();
-        kept.destinations.retain(|one| one.id != id);
-        if kept.destinations.len() == before {
-            return Err(tr("通知渠道不存在").to_string());
+        let mut changed = false;
+        for one in &mut kept.destinations {
+            let channel = (channels.iter())
+                .find(|channel| channel.plugin == one.plugin && channel.id == one.channel);
+            if let Some(channel) = channel {
+                let what = safe_id(&one.id);
+                changed |= plugins.take_in(&one.plugin, &what, &channel.fields, &mut one.values);
+            }
         }
+        if changed {
+            self.save(&kept);
+        }
+    }
+
+    pub fn remove(&self, plugins: &Plugins, id: &str) -> Result<(), String> {
+        let mut kept = self.kept();
+        let at = (kept.destinations.iter())
+            .position(|one| one.id == id)
+            .ok_or_else(|| tr("通知渠道不存在").to_string())?;
+        let gone = kept.destinations.remove(at);
+        plugins.forget(&gone.plugin, &safe_id(id));
         self.save(&kept);
         (self.0.errors.lock().unwrap_or_else(|e| e.into_inner())).remove(id);
         Ok(())
@@ -315,10 +335,12 @@ impl Notices {
             .find(|one| {
                 one.id == wanted.id && one.plugin == wanted.plugin && one.channel == wanted.channel
             })
-            .map(|one| one.values.clone())
+            .map(|one| whole(plugins, &channel.fields, one))
             .unwrap_or_default();
         wanted.values = form::merge(&channel.fields, &old, &wanted.values);
         form::check(&channel.fields, &wanted.values)?;
+        // 值已经合好了：别再照编号补存着的（可能是换渠道之前的）
+        wanted.id.clear();
         if wanted.lang.is_empty() {
             wanted.lang = lang_id(lang).to_string();
         }
@@ -565,6 +587,7 @@ impl Notices {
     // ---------- 发 ----------
 
     fn work(&self, plugins: &Plugins) {
+        self.move_secrets(plugins);
         // 重启前攒着的先交一次
         self.flush(plugins);
         loop {
@@ -675,6 +698,16 @@ impl Notices {
     }
 }
 
+/// 去处 `id` 的密码类存在 [`super::safe`] 的哪一份里。
+fn safe_id(id: &str) -> String {
+    format!("notify/{id}")
+}
+
+/// 一个去处的值，密码类的也在。正在填的（还没存的）照填着的。
+fn whole(plugins: &Plugins, fields: &[form::Field], one: &Destination) -> form::Values {
+    plugins.whole(&one.plugin, &safe_id(&one.id), fields, &one.values)
+}
+
 /// 经一个去处发出去：照它的语言写两行。
 fn send(plugins: &Plugins, destination: &Destination, job: &Job) -> Result<(), RpcError> {
     let mut notice = job.notice.clone();
@@ -683,18 +716,18 @@ fn send(plugins: &Plugins, destination: &Destination, job: &Job) -> Result<(), R
     }
     let channel = (plugins.channels().into_iter())
         .find(|one| one.plugin == destination.plugin && one.id == destination.channel);
+    // 插件停用着的没有清单可看，这里起它时报错
+    let running = plugins.get(&destination.plugin)?;
+    let fields = channel.map(|channel| channel.fields).unwrap_or_default();
+    let values = whole(plugins, &fields, destination);
+    running.hide(&fields, &values);
     let send = NotifySend {
         channel: destination.channel.clone(),
-        // 没填的写上清单里的默认值。插件停用着的没有清单可看，下面起它时报错
-        values: match &channel {
-            Some(channel) => form::filled(&channel.fields, &destination.values),
-            None => destination.values.clone(),
-        },
+        // 没填的写上清单里的默认值
+        values: form::filled(&fields, &values),
         notice,
     };
-    (plugins.get(&destination.plugin))
-        .and_then(|running| running.call::<Value>("notify.send", &send))
-        .map(|_| ())
+    running.call::<Value>("notify.send", &send).map(|_| ())
 }
 
 #[cfg(test)]
@@ -804,9 +837,15 @@ mod tests {
         assert_eq!(one.kinds, ["ask"]);
         assert!(!one.values.contains_key("auth") && one.set == ["auth"]);
         assert!(board.channel("notify-official", "telegram").is_some());
-        // 存下来了：另一个读得到，密码是全的
+        // 存下来了，密码不在里面；以前写在里面的会搬走
         let kept: Kept = crate::private::load(&dir.join(FILE));
-        assert_eq!(kept.destinations[0].values["auth"], json!("Bearer abcdef"));
+        assert!(!kept.destinations[0].values.contains_key("auth"));
+        (notices.kept().destinations[0].values).insert("auth".into(), json!("Bearer old"));
+        assert_eq!(notices.board(&plugins).destinations[0].set, ["auth"]);
+        let moved = notices.kept().destinations[0].clone();
+        assert!(!moved.values.contains_key("auth"));
+        let fields = &board.channel("notify-official", "webhook").unwrap().fields;
+        assert_eq!(whole(&plugins, fields, &moved)["auth"], json!("Bearer old"));
 
         notices.test(&plugins, "n1").unwrap();
         assert_eq!(
@@ -858,8 +897,10 @@ mod tests {
         notices.observe(&plugins, &talks(brief(Status::Idle, None)), &describe);
         assert!(got.recv_timeout(Duration::from_millis(300)).is_err());
 
-        notices.remove("n1").unwrap();
-        assert!(notices.remove("n1").is_err());
+        let gone = notices.kept().destinations[0].clone();
+        notices.remove(&plugins, "n1").unwrap();
+        assert!(!whole(&plugins, fields, &gone).contains_key("auth"));
+        assert!(notices.remove(&plugins, "n1").is_err());
         assert!(notices.board(&plugins).destinations.is_empty());
         notices.stop();
         let _ = std::fs::remove_dir_all(&dir);

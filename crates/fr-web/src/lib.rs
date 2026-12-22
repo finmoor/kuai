@@ -68,6 +68,12 @@ pub fn set_lang(code: &str) {
     }
 }
 
+/// 模块载入时：核心知道自己是网页这一端（插件带来的东西照它过滤）。
+#[wasm_bindgen(start)]
+pub fn start() {
+    fr_core::offers::Client::Web.set();
+}
+
 /// 核心的版本：和 kuaid、电脑版同一个版本号。
 #[wasm_bindgen]
 pub fn core_version() -> String {
@@ -254,7 +260,7 @@ fn answer<T: Serialize>(done: Result<T, String>) -> String {
 /// `[{plugin, id, name}]`，名字照现在的语言。
 #[wasm_bindgen]
 pub fn plugin_commands(machine: &str, kind: &str) -> String {
-    let commands: Vec<serde_json::Value> = (fr_core::program::commands(machine, kind).iter())
+    let commands: Vec<serde_json::Value> = (fr_core::offers::commands(machine, kind).iter())
         .map(|one| serde_json::json!({ "plugin": one.plugin, "id": one.id, "name": one.shown() }))
         .collect();
     json(&commands)
@@ -793,7 +799,7 @@ pub fn file_opening(path: &str) -> String {
 /// 主机（握手报的 `machine`）上有插件能预览这个文件：打开它时问 `fs.preview`。
 #[wasm_bindgen]
 pub fn file_previewable(machine: &str, path: &str) -> bool {
-    fr_core::program::previewable(machine, path)
+    fr_core::offers::previewable(machine, path)
 }
 
 /// `fs.preview` 的结果怎么摆：状态条上写什么，各张表的列（[`files::PreviewLayout`]）。

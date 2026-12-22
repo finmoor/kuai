@@ -35,7 +35,7 @@ export interface Head {
 export interface Ask {
   id: number;
   request: number;
-  kind: "password" | "passphrase" | "host_key" | "text";
+  kind: "password" | "passphrase" | "host_key" | "text" | "form";
   prompt: string;
   host?: string;
   key_type?: string;

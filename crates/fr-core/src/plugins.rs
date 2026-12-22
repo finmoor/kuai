@@ -4,9 +4,12 @@
 //! 提供的不用确认；另装的装上是「未确认」，启用时确认（它的代码以用户的身份在主机上运行），目录里的
 //! 文件变了要重新确认。
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
+use crate::offers::Offer;
 
 /// 方法名。改动的几个回的都是改完以后的 [`Plugins`]。
 pub mod method {
@@ -29,10 +32,14 @@ pub mod method {
     pub const HOSTS_REFRESH: &str = "plugin.hosts.refresh";
     /// 填主机来源的设置（[`SourceSet`](super::SourceSet)），再列一遍。回的同上
     pub const HOSTS_CONFIGURE: &str = "plugin.hosts.configure";
-    /// 插件带来的命令（回 `{ "commands": [Command] }`）
-    pub const COMMANDS: &str = "plugin.commands";
-    /// 运行一条（[`RunAsk`]），回 [`Outcome`]
+    /// 运行插件带来的一条命令（[`RunAsk`](super::RunAsk)），回 [`Outcome`](super::Outcome)
     pub const RUN: &str = "plugin.run";
+    /// 由插件给选项的字段（[`Field::source`](crate::form::Field::source)）现在有哪些
+    /// （[`OptionsAsk`](super::OptionsAsk)），回 [`Options`](super::Options)
+    pub const FIELD_OPTIONS: &str = "plugin.field.options";
+    /// 一个插件现在开着哪些（参数 `{ "plugin" }`），回 [`Using`](super::Using)：更新、停用、改设置、卸载
+    /// 前先问，逐个告诉用户
+    pub const USING: &str = "plugin.using";
 }
 
 /// `plugin.hosts.refresh`：哪个来源（`插件/编号`），空的是全部。
@@ -82,30 +89,6 @@ pub struct HostSource {
     pub set: Vec<String>,
 }
 
-/// 插件带来的一条命令：出现在会话、文件、仓库的菜单里，点了由插件去做。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Command {
-    pub plugin: String,
-    pub id: String,
-    pub name: String,
-    /// 英文名：随主机的插件表推给各端的带着，各端照自己的语言写（[`Command::shown`]）
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub name_en: String,
-    /// 对哪种对象：`session`、`file`、`repo`
-    #[serde(default, rename = "where")]
-    pub wheres: Vec<String>,
-}
-
-impl Command {
-    /// 照现在的语言写的名字。
-    pub fn shown(&self) -> &str {
-        match crate::i18n::lang() == crate::i18n::Lang::En && !self.name_en.is_empty() {
-            true => &self.name_en,
-            false => &self.name,
-        }
-    }
-}
-
 /// 命令对着的那个对象。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Target {
@@ -132,7 +115,7 @@ pub struct RunAsk {
     pub target: Target,
 }
 
-/// 命令做完了回的：一句话，和要发起的那一端做的事（打开网址、复制）。都可以没有。
+/// 命令（页面里的动作、点开的链接）做完了回的：一句话，和要发起的那一端做的事。都可以没有。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Outcome {
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -143,6 +126,93 @@ pub struct Outcome {
     /// 复制这段字
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub copy: String,
+    /// 插进一个会话的输入框。kuaid 自己插，不用发起的那一端做
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insert: Option<Insert>,
+    /// 跳过去看哪一样
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<Open>,
+    /// 表单不收：字段的编号 → 原因，写在那一格下面
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub errors: BTreeMap<String, String>,
+}
+
+/// 往会话 `session` 的输入框里插的字。去掉控制字符、末尾不带换行，不会替用户按回车。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Insert {
+    /// 会话的编号；空的是命令对着的那个
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    pub text: String,
+}
+
+/// 跳到哪：给一样。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Open {
+    /// 会话的编号
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    /// 文件的完整路径
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    /// 插件的页面（`插件/编号`）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub page: String,
+}
+
+/// `plugin.field.options` 的参数。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct OptionsAsk {
+    pub plugin: String,
+    /// 哪一样东西的字段：`种类/编号`（`notify/ntfy`）；插件自己的设置是 `setting`
+    #[serde(rename = "for")]
+    pub of: String,
+    pub field: String,
+    /// 别的字段现在填着的；密码类空着的由 kuaid 补上存着的
+    #[serde(default, skip_serializing_if = "crate::form::Values::is_empty")]
+    pub values: crate::form::Values,
+    /// 已经打的字，照它筛；空的是全部
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub query: String,
+    /// 改的是存着的哪一份（通知的去处的编号）：密码类照它补。新加的、不分份的是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub saved: String,
+}
+
+/// 一个字段的选项。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Options {
+    #[serde(default)]
+    pub options: Vec<OptionItem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OptionItem {
+    /// 填进字段的值
+    pub value: String,
+    /// 给人看的；没有就写值
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// 右边的小字
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
+/// 一个插件现在开着的。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Using {
+    pub items: Vec<UsingItem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsingItem {
+    /// 种类（`files`、`connect`、`page`……，见 [`crate::offers::label`]）
+    pub kind: String,
+    /// 给人看的：文件、连接的名字
+    pub name: String,
+    /// 哪一端开的：`desktop`、`web`、`mobile`、`cli`；不知道的是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub client: String,
 }
 
 impl Outcome {
@@ -228,15 +298,17 @@ pub struct Plugin {
     /// 做哪几个组（`session`、`screen`、`quota`、`links`）
     #[serde(default)]
     pub groups: Vec<String>,
-    /// 能预览哪些文件（扩展名，小写）
+    /// 一句话说它做什么；`about_en` 是英文的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about_en: String,
+    /// 带来的各样（命令、文件预览、主机来源……）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub previews: Vec<String>,
-    /// 带来的通知渠道、通知类型、触发器、导出格式、命令（名字）
+    pub offers: Vec<Offer>,
+    /// 清单里写了、这一版不支持的种类
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub channels: Vec<String>,
-    /// `channels` 里有哪几类：`notify`、`notice`、`trigger`、`export`、`command`、`files`、`hosts`
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub kinds: Vec<String>,
+    pub unknown: Vec<String>,
     /// 它的设置：要填的几样、现在填的（不带密码类的）、密码类里已经填了的
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<crate::form::Field>,
@@ -268,39 +340,46 @@ pub struct Plugin {
 }
 
 impl Plugin {
-    /// 给人看的两栏：做哪家程序、提供什么。不做哪家程序的，前一栏写它带来的那一类（几类都有写「扩展」），
+    /// 给人看的两栏：做哪家程序、提供什么。不做哪家程序的，前一栏写它带来的那一种（几种都有写「扩展」），
     /// 后一栏是各个名字。
     pub fn shown(&self) -> (String, String) {
-        if self.program.is_empty() {
-            let mut kinds: Vec<&str> = self.kinds.iter().map(String::as_str).collect();
-            if !self.previews.is_empty() {
-                kinds.insert(0, "preview");
+        let mut kinds: Vec<&str> = Vec::new();
+        for offer in &self.offers {
+            let kind = offer.what.kind();
+            if !kind.is_empty() && !kinds.contains(&kind) {
+                kinds.push(kind);
             }
+        }
+        if self.program.is_empty() {
             let label = match kinds.as_slice() {
-                ["preview"] => tr("文件预览"),
-                ["notify"] => tr("通知渠道"),
-                ["notice"] => tr("通知类型"),
-                ["trigger"] => tr("触发器"),
-                ["export"] => tr("导出格式"),
-                ["command"] => tr("命令"),
-                ["files"] => tr("压缩包"),
-                ["hosts"] => tr("主机来源"),
+                [only] => crate::offers::label(only),
                 _ => tr("扩展"),
             };
-            let names: Vec<&str> = (self.previews.iter().chain(&self.channels))
-                .map(String::as_str)
-                .collect();
+            let names: Vec<&str> = self.offers.iter().map(Offer::shown).collect();
             return (label.to_string(), names.join(tr("、")));
         }
         let program = match self.program_name.is_empty() {
             true => program_name(&self.program),
             false => self.program_name.clone(),
         };
-        let mut groups: Vec<String> = self.groups.iter().map(|id| group_label(id)).collect();
-        if !self.previews.is_empty() {
-            groups.push(tr("文件预览").to_string());
-        }
+        let groups = (self.groups.iter().map(|id| group_label(id)))
+            .chain((kinds.iter()).map(|kind| crate::offers::label(kind).to_string()));
+        let groups: Vec<String> = groups.collect();
         (program, groups.join(tr("、")))
+    }
+
+    /// 照现在的语言写的那句介绍；没写是空的。
+    pub fn about(&self) -> &str {
+        crate::i18n::either(&self.about, &self.about_en, "")
+    }
+
+    /// 有这一版不支持的种类时说一句；没有是 None。
+    pub fn unsupported(&self) -> Option<String> {
+        let names: Vec<&str> = (self.unknown.iter())
+            .map(|kind| crate::offers::label(kind))
+            .collect();
+        (!names.is_empty())
+            .then(|| crate::tf!("此版本不支持：{names}", names = names.join(tr("、"))))
     }
 }
 
@@ -423,29 +502,34 @@ pub struct Pick {
     pub plugin: String,
 }
 
-/// 启用以后这个插件能做什么（确认时列给人看的几条）。
-fn confirm_points(program: &str) -> Vec<String> {
-    // 不做哪家程序的（文件预览、通知渠道）：不碰 AI 程序
-    if program.is_empty() {
-        return vec![
-            tr("可读取您的文件，可访问网络。").to_string(),
-            tr("用到时自动运行。").to_string(),
-            tr("文件更改后需重新确认；它依赖的解释器和外部程序不在检查范围内。").to_string(),
-        ];
+/// 启用以后这个插件能做什么（确认时列给人看的几条）：先是共通的，再照它带来的一样样说。`program` 是它做
+/// 的那家程序的名字，不做哪家程序的是空的。
+fn confirm_points(plugin: &Plugin, program: &str) -> Vec<String> {
+    let mut points = match program.is_empty() {
+        // 不做哪家程序的（文件预览、通知渠道）：不碰 AI 程序
+        true => vec![tr("可读取您的文件，可访问网络。").to_string()],
+        false => vec![
+            crate::tf!(
+                "可读取 {program} 的登录信息和您的文件，可访问网络。",
+                program = program
+            ),
+            tr("可向会话输入内容，包括批准命令。").to_string(),
+            tr("自动选择和定时任务可能在无人值守时使用它。").to_string(),
+            crate::tf!(
+                "可修改 {program} 的配置，停用后改动可能保留。",
+                program = program
+            ),
+        ],
+    };
+    points.extend(crate::offers::points(&plugin.offers));
+    if plugin.resident {
+        points.push(tr("启用后一直在后台运行。").to_string());
+    } else if program.is_empty() {
+        points.push(tr("用到时自动运行。").to_string());
     }
-    vec![
-        crate::tf!(
-            "可读取 {program} 的登录信息和您的文件，可访问网络。",
-            program = program
-        ),
-        tr("可向会话输入内容，包括批准命令。").to_string(),
-        tr("自动选择和定时任务可能在无人值守时使用它。").to_string(),
-        crate::tf!(
-            "可修改 {program} 的配置，停用后改动可能保留。",
-            program = program
-        ),
-        tr("文件更改后需重新确认；它依赖的解释器和外部程序不在检查范围内。").to_string(),
-    ]
+    points.extend(plugin.unsupported());
+    points.push(tr("文件更改后需重新确认；它依赖的解释器和外部程序不在检查范围内。").to_string());
+    points
 }
 
 /// 启用前给人看的（命令行）：这个插件启用以后能做什么。
@@ -454,16 +538,7 @@ pub fn confirm_lines(plugin: &Plugin, program: &str) -> Vec<String> {
         "启用后，插件「{name}」的代码以您的身份在此主机上运行：",
         name = plugin.name.as_str()
     )];
-    let mut points = confirm_points(program);
-    if plugin.resident {
-        points.insert(1, tr("启用后一直在后台运行。").to_string());
-    }
-    if plugin.kinds.iter().any(|kind| kind == "hosts") {
-        points.insert(
-            1,
-            tr("可向 SSH 主机列表添加主机，并决定其地址。").to_string(),
-        );
-    }
+    let points = confirm_points(plugin, program);
     lines.extend(points.into_iter().map(|point| format!("· {point}")));
     if !plugin.run.is_empty() {
         lines.push(crate::tf!(
@@ -497,6 +572,8 @@ pub struct View {
 pub struct PluginRow {
     pub name: String,
     pub version: String,
+    /// 一句话说它做什么；没写是空的
+    pub about: String,
     /// 另装的：从哪装的
     pub source: String,
     /// 做哪家程序（名字）
@@ -785,13 +862,7 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
                     .to_string(),
                 false => tr("启用后，它的代码以您的身份在此主机上运行：").to_string(),
             },
-            points: {
-                let mut points = confirm_points(&subject);
-                if plugin.resident {
-                    points.insert(1, tr("启用后一直在后台运行。").to_string());
-                }
-                points
-            },
+            points: confirm_points(plugin, &subject),
             run: plugin.run.join(" "),
             source: plugin.source.clone(),
             digest: plugin.digest.clone(),
@@ -801,6 +872,7 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
     PluginRow {
         name: plugin.name.clone(),
         version: plugin.version.clone(),
+        about: plugin.about().to_string(),
         source: plugin.source.clone(),
         groups,
         state: match (plugin.builtin, plugin.dev, plugin.state) {

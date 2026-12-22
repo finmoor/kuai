@@ -38,6 +38,7 @@ pub mod mentions;
 pub mod moment;
 pub mod notes;
 pub mod notice;
+pub mod offers;
 pub mod operation;
 pub mod pair;
 pub mod palette;

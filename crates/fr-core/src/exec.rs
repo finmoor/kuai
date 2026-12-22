@@ -72,7 +72,7 @@ impl Tree {
         // 取消时 taskkill 还会按父子关系找）
         #[cfg(windows)]
         let job = job::create();
-        let mut child = cmd.spawn()?;
+        let mut child = crate::exe::launch(cmd)?;
         #[cfg(windows)]
         let job = job.filter(|job| job::assign(job, &child));
         let pipes = Pipes {
@@ -115,6 +115,58 @@ impl Tree {
 
     fn proc(&self) -> MutexGuard<'_, Proc> {
         self.proc.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 收场：最外层自己退，最多等 `grace`；之后它起的、还在的全都结束，回收最外层。和 [`Killer`] 不同：
+    /// 最外层已经退了，它留下的也结束。别和 [`Tree::wait`] 同时用。
+    pub fn end(&self, grace: Duration) {
+        let deadline = Instant::now() + grace;
+        let pause = Duration::from_millis(10);
+        let mut proc = self.proc();
+        if proc.reaped {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            let pid = proc.child.id() as libc::pid_t;
+            // 看它退没退，先不回收：进程号占着，进程组就还是它的
+            let left = |until: Instant| {
+                loop {
+                    // SAFETY: info 只由 waitid 写；子进程是我们的，还没回收
+                    let gone = unsafe {
+                        let mut info: libc::siginfo_t = std::mem::zeroed();
+                        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+                        libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) != 0
+                            || info.si_signo != 0
+                    };
+                    if gone || Instant::now() >= until {
+                        return;
+                    }
+                    std::thread::sleep(pause);
+                }
+            };
+            left(deadline);
+            // SAFETY: 只是发信号；最外层还没回收，进程组还是我们起的那个
+            unsafe { libc::kill(-pid, libc::SIGTERM) };
+            left(Instant::now() + Duration::from_millis(500));
+            std::thread::sleep(pause);
+            // SAFETY: 同上
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
+        }
+        #[cfg(windows)]
+        {
+            while matches!(proc.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+                std::thread::sleep(pause);
+            }
+            match &self.job {
+                Some(job) => job::terminate(job),
+                None => taskkill(proc.child.id()),
+            }
+        }
+        let _ = proc.child.kill();
+        let _ = proc.child.wait();
+        proc.reaped = true;
+        self.ended.notify_all();
     }
 }
 
@@ -492,6 +544,28 @@ mod tests {
             started.elapsed() < Duration::from_secs(10),
             "子进程没被杀掉"
         );
+    }
+
+    #[test]
+    fn 收场时_最外层早退了_它留下的也结束() {
+        // git 起了后台的 sleep 就退，sleep 还占着标准输出
+        let list = args(&["-c", "alias.frleave=!sleep 30 &", "frleave"]);
+        let mut cmd = crate::git::command(Path::new("."), &list);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let (tree, pipes) = Tree::spawn(&mut cmd).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let started = Instant::now();
+        tree.end(Duration::from_secs(5));
+        let mut rest = Vec::new();
+        pipes.stdout.unwrap().read_to_end(&mut rest).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "留下的没结束掉"
+        );
+        // 再来一次什么也不做
+        tree.end(Duration::from_secs(5));
     }
 
     #[test]

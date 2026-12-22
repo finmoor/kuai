@@ -822,6 +822,15 @@ impl Session {
         }
     }
 
+    /// 往输入框里插一段字，不按回车（见 [`fr_core::keys::insertable`]）。
+    pub fn insert(&self, text: &str) {
+        let bracketed = self.state.locked().screen.bracketed_paste();
+        let text = fr_core::keys::insertable(text, bracketed);
+        if !text.is_empty() {
+            self.typed(fr_core::keys::paste(&text, bracketed));
+        }
+    }
+
     /// `term.keys`：依次按这些键（见 [`fr_core::keys::bytes`]）。有不认识的键名就报错，一个也不按。
     pub fn keys(&self, names: &[String]) -> Result<()> {
         let app_cursor = self.state.locked().screen.app_cursor();

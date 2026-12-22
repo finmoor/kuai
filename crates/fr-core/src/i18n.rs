@@ -125,6 +125,15 @@ pub fn lang() -> Lang {
     }
 }
 
+/// 两种语言各写了一份的名字，照现在的语言挑：没写英文的用中文的，都没写用编号。
+pub fn either<'a>(zh: &'a str, en: &'a str, id: &'a str) -> &'a str {
+    match (lang(), en.is_empty(), zh.is_empty()) {
+        (Lang::En, false, _) => en,
+        (_, _, false) => zh,
+        _ => id,
+    }
+}
+
 /// 中文原文 → 英文。文件在编译时嵌进程序。
 fn english() -> &'static HashMap<&'static str, &'static str> {
     static TABLE: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();

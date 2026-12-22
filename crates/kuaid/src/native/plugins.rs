@@ -1,4 +1,4 @@
-//! 插件管理：有哪些 agent 实现、谁做哪一组、起进程、握手、心跳、时限。
+//! 插件管理：有哪些 agent 实现、谁做哪一组、带来哪些功能点、起和停。起着的那个见 [`super::running`]。
 //!
 //! 两种来源走同一套消息：
 //!
@@ -10,27 +10,26 @@
 //! 同一家程序的一个组有几个能做时怎么选见 [`Plugins::pick`]。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use fr_core::form;
 use fr_core::i18n::tr;
+use fr_core::offers::{self, Offer, What};
 use fr_core::plugins as api;
 use fr_core::tf;
 use fr_plugin::manifest::{Group, HostsDef, Manifest, Os, fits};
-use fr_plugin::proto::{Initialize, Initialized, Lanes};
-use fr_plugin::rpc::{Incoming, Peer, RpcError};
+use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::Agent;
 use fr_plugin::version::Version;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
 
+use super::host::{Host, Outside};
 use super::installed::{Installed, Picked};
-use super::trace::{Seen, Sent, Trace};
+use super::open::Opens;
+use super::running::{Origin, Running, Start, both, search_path};
+use super::safe::{Owner, Safe};
 
 /// 编进来的一家：清单，和它怎么服务。
 struct Builtin {
@@ -74,22 +73,17 @@ const BUILTIN: &[Builtin] = &[
     },
 ];
 
-/// 握手最多等多久。磁盘慢的电脑头一次载入 Node.js 就要十来秒
-pub const HANDSHAKE: Duration = Duration::from_secs(30);
-/// 关了标准输入等它自己退的时间，过了就结束它
-const LEAVE: Duration = Duration::from_millis(500);
-/// 心跳：隔这么久一次，连着这么多次没回算没了
+/// 心跳隔这么久一次
 pub const BEAT: Duration = Duration::from_secs(10);
-const MISSED: u64 = 3;
 /// 没人用了这么久就结束进程
 const IDLE: Duration = Duration::from_secs(600);
 /// 起不来、被换掉的那家过这么久再试；这期间同一个组不再自动换
 const DOWN: Duration = Duration::from_secs(3600);
 /// 另装的、正起着的插件，隔这么多次心跳看一眼它的目录变没变
 const RECHECK: u64 = 6;
-/// 边做边写的（`files.get`）这么久没动静就不等了
-const STALL: Duration = Duration::from_secs(30);
-/// 各个插件的设置存在哪（`~/.kuai` 下）
+/// 图标最大几个字节：随列表推给各端
+const ICON: u64 = 32 * 1024;
+/// 各个插件的设置存在哪（`~/.kuai` 下）；密码类的在 [`Safe`] 里
 const SETTINGS: &str = "plugin-settings.json";
 /// 没起来的插件，自己要起它的（要一直跑着的、挂着触发器的）过这么久再试
 const RETRY: Duration = Duration::from_secs(300);
@@ -138,19 +132,6 @@ fn spawn_program(
         .map_err(|err| format!("{err:#}"))
 }
 
-/// 一个请求最多等多久（从交给插件算起）。
-pub fn limit(method: &str, params: &Value) -> Duration {
-    Duration::from_secs(match method {
-        "view" | "links" => 1,
-        "records.read" if params["mode"] == "open" => 60,
-        "locate" | "records.read" | "session.open" | "files.list" | "files.stat" => 10,
-        "notify.send" | "events.push" | "trigger.watch" | "trigger.unwatch" => 30,
-        // 要起一次程序问
-        "caps" | "quota" => 100,
-        _ => 60,
-    })
-}
-
 /// 这台主机上另有的（[`Plugins::hosted`]），照装着的插件最近一次算的：随会话列表推给各端。
 static HOSTED: Mutex<Option<fr_core::program::Hosted>> = Mutex::new(None);
 /// 这台主机的标识：各端按它记是哪台主机报的
@@ -190,54 +171,15 @@ fn program_id(plugin: &str, program: &str) -> String {
     format!("{plugin}/{program}")
 }
 
-/// 清单里带来的各样的名字：通知渠道、触发器、通知类型、导出格式、命令、能当目录打开的文件。
-fn channel_names(manifest: &Manifest) -> Vec<String> {
-    (manifest.notify.iter().chain(&manifest.trigger))
-        .map(|channel| channel.shown().to_string())
-        .chain((manifest.notice.iter()).map(|notice| notice.shown().to_string()))
-        .chain(
-            manifest
-                .export
-                .iter()
-                .map(|format| format.shown().to_string()),
-        )
-        .chain(
-            manifest
-                .command
-                .iter()
-                .map(|command| command.shown().to_string()),
-        )
-        .chain(manifest.files.iter().map(|files| files.shown().to_string()))
-        .chain(manifest.hosts.iter().map(|hosts| hosts.shown().to_string()))
-        .collect()
-}
-
-/// `channel_names` 里有哪几类。
-fn kinds(manifest: &Manifest) -> Vec<String> {
-    [
-        ("notify", manifest.notify.is_empty()),
-        ("notice", manifest.notice.is_empty()),
-        ("trigger", manifest.trigger.is_empty()),
-        ("export", manifest.export.is_empty()),
-        ("command", manifest.command.is_empty()),
-        ("files", manifest.files.is_empty()),
-        ("hosts", manifest.hosts.is_empty()),
-    ]
-    .into_iter()
-    .filter(|(_, none)| !none)
-    .map(|(kind, _)| kind.to_string())
-    .collect()
-}
-
-/// 清单里写的能预览的文件：扩展名，小写、不带点。
-fn extensions(manifest: &Manifest) -> Vec<String> {
-    let mut all: Vec<String> = (manifest.preview.iter())
-        .flat_map(|preview| preview.extensions.iter())
-        .map(|extension| extension.trim_start_matches('.').to_lowercase())
-        .filter(|extension| !extension.is_empty())
-        .collect();
-    all.dedup();
-    all
+/// 清单里带来的各样功能点。图标读进来（`dir` 是插件的目录；读不了、不是 SVG 的当没有）。
+fn offers_of(manifest: &Manifest, dir: Option<&Path>) -> Vec<Offer> {
+    manifest.offers(|icon| {
+        (dir.map(|dir| dir.join(icon)))
+            .filter(|file| std::fs::metadata(file).is_ok_and(|meta| meta.len() <= ICON))
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .filter(|text| text.contains("<svg"))
+            .unwrap_or_default()
+    })
 }
 
 /// 清单里带着程序定义（`[program]`）、`for` 写的就是这家的：换成完整的编号。
@@ -263,28 +205,17 @@ pub fn provides(manifest: &Manifest) -> (String, String) {
         groups: (agent.iter().flat_map(|agent| &agent.groups))
             .map(|def| def.id.id().to_string())
             .collect(),
-        previews: extensions(manifest),
-        channels: channel_names(manifest),
-        kinds: kinds(manifest),
+        offers: offers_of(manifest, None),
         ..api::Plugin::default()
     };
     shown.shown()
 }
 
-/// 从哪来的。
-enum Origin {
-    /// 编进来的
-    Builtin {
-        #[cfg_attr(not(test), allow(dead_code))]
-        agent: fn() -> Arc<dyn Agent>,
-    },
-    /// 另装的：装在哪个目录；`dev` 是开发模式（直接运行那个目录）
-    Installed { dir: PathBuf, dev: bool },
-}
-
 struct Known {
     manifest: Arc<Manifest>,
     origin: Origin,
+    owner: Owner,
+    offers: Vec<Offer>,
     /// 能起：编进来的，或确认过、启用着的。不能起的也留着：指定了它的组不落到别家
     usable: bool,
 }
@@ -313,14 +244,19 @@ pub struct Plugins {
     running: Mutex<HashMap<String, Arc<Running>>>,
     /// 起、停一个插件时拿它的那一把：同一个插件同时只起一次，别的插件不用等。先拿它再拿 `running`
     starting: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    /// 各个插件的设置现在填的（带密码类的），存在 `settings_file`（只有自己能读）
+    /// 各个插件的设置现在填的，存在 `settings_file`；密码类的在 `safe` 里
     settings: Mutex<BTreeMap<String, form::Values>>,
     settings_file: Mutex<Option<PathBuf>>,
+    safe: Arc<Safe>,
+    /// 插件问的里面要会话列表、要通知渠道的那几件怎么答（[`Plugins::set_outside`]）
+    outside: Arc<OnceLock<Outside>>,
     /// 上次没起来的、什么时候：要一直跑着的、有任务挂着触发器的过 [`RETRY`] 再试（[`Plugins::resting`]）
     failed_at: Mutex<HashMap<String, Instant>>,
     /// 自动选的那家起不来、换了下一家的：（程序，组）→ 起不来的那个、什么时候换的。过了 [`DOWN`] 再试它；
     /// 这期间新选的那家也起不来就不再换（免得来回跳）
     down: Mutex<HashMap<(String, Group), (String, Instant)>>,
+    /// 各个插件里开着的东西
+    pub opens: Opens,
     /// 心跳了几次
     beats: AtomicU64,
     /// 都停了（[`Plugins::stop_all`]），不再起新的
@@ -332,6 +268,8 @@ impl Default for Plugins {
         let builtin: Vec<Arc<Known>> = (BUILTIN.iter())
             .filter_map(|builtin| match Manifest::parse(builtin.manifest) {
                 Ok(manifest) => Some(Arc::new(Known {
+                    owner: Owner::new(&manifest.name, ""),
+                    offers: offers_of(&manifest, None),
                     manifest: Arc::new(manifest),
                     origin: Origin::Builtin {
                         agent: builtin.agent,
@@ -353,8 +291,11 @@ impl Default for Plugins {
             starting: Mutex::default(),
             settings: Mutex::default(),
             settings_file: Mutex::default(),
+            safe: Arc::default(),
+            outside: Arc::default(),
             failed_at: Mutex::default(),
             down: Mutex::new(HashMap::new()),
+            opens: Opens::default(),
             beats: AtomicU64::new(0),
             closing: AtomicBool::new(false),
         }
@@ -367,15 +308,95 @@ impl Plugins {
         let file = root.join(SETTINGS);
         *self.settings.lock().unwrap_or_else(|e| e.into_inner()) = crate::private::load(&file);
         *self.settings_file.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+        self.safe.load(&root);
         self.store.load(root);
         self.refresh();
     }
 
-    /// 一个插件的设置现在填的：只给清单里声明了的那几样。
-    fn settings_of(&self, manifest: &Manifest) -> form::Values {
+    /// `host.sessions`、`host.notice` 这几件怎么答。
+    pub fn set_outside(&self, outside: Outside) {
+        let _ = self.outside.set(outside);
+    }
+
+    /// 一个插件的设置现在填的（带密码类的）：只给清单里声明了的那几样。
+    fn settings_of(&self, known: &Known) -> form::Values {
         let settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-        let kept = settings.get(&manifest.name).cloned().unwrap_or_default();
-        form::declared(&manifest.settings, &kept)
+        let kept = settings.get(&known.manifest.name).cloned();
+        drop(settings);
+        let fields = &known.manifest.settings;
+        (self.safe).whole(&known.owner, "setting", fields, &kept.unwrap_or_default())
+    }
+
+    /// 以前写在设置文件里的密码类搬走。
+    fn move_secrets(&self) {
+        let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = false;
+        for one in self.known() {
+            if let Some(kept) = settings.get_mut(&one.manifest.name) {
+                changed |= (self.safe).take_in(&one.owner, "setting", &one.manifest.settings, kept);
+            }
+        }
+        if changed && let Err(err) = self.save_settings(&settings) {
+            crate::daemon::log(&format!("插件的设置存不下来：{err}"));
+        }
+    }
+
+    /// 插件 `name` 的一份值合起来的样子，密码类的也在（见 [`Safe::whole`]）。没装着的照原样。
+    pub fn whole(
+        &self,
+        name: &str,
+        what: &str,
+        fields: &[form::Field],
+        kept: &form::Values,
+    ) -> form::Values {
+        match self.find(name) {
+            Some(known) => self.safe.whole(&known.owner, what, fields, kept),
+            None => kept.clone(),
+        }
+    }
+
+    /// 存插件 `name` 的一份值里密码类的，返回剩下的（见 [`Safe::put`]）。
+    pub fn put_away(
+        &self,
+        name: &str,
+        what: &str,
+        fields: &[form::Field],
+        values: form::Values,
+    ) -> Result<form::Values, String> {
+        let known = (self.find(name)).ok_or_else(|| tf!("插件「{name}」未安装", name = name))?;
+        (self.safe.put(&known.owner, what, fields, values)).map_err(|err| format!("{err:#}"))
+    }
+
+    /// 见 [`Safe::take_in`]。
+    pub fn take_in(
+        &self,
+        name: &str,
+        what: &str,
+        fields: &[form::Field],
+        kept: &mut form::Values,
+    ) -> bool {
+        (self.find(name)).is_some_and(|known| self.safe.take_in(&known.owner, what, fields, kept))
+    }
+
+    /// 插件 `name` 的那份值（`what`）里密码类的不要了。
+    pub fn forget(&self, name: &str, what: &str) {
+        if let Err(err) = self.safe.forget(name, &format!("{what}/")) {
+            crate::daemon::log(&format!("删不掉插件 {name} 存着的密码：{err:#}"));
+        }
+    }
+
+    /// 装着这个插件（随 Kuai 提供的也算）。
+    pub fn installed(&self, name: &str) -> bool {
+        self.find(name).is_some() || self.store.one(name).is_some()
+    }
+
+    /// 插件自己的设置有哪几样。
+    pub fn settings_fields(&self, name: &str) -> Vec<form::Field> {
+        (self.find(name)).map_or(Vec::new(), |known| known.manifest.settings.clone())
+    }
+
+    fn find(&self, name: &str) -> Option<Arc<Known>> {
+        (self.known().into_iter()).find(|known| known.manifest.name == name)
     }
 
     fn save_settings(&self, settings: &BTreeMap<String, form::Values>) -> Result<(), String> {
@@ -390,19 +411,17 @@ impl Plugins {
 
     /// `plugin.configure`：填一个插件的设置。存下后停掉它，下次用到照新的起。
     pub fn configure(&self, name: &str, values: &form::Values) -> Result<(), String> {
-        let known = (self.known().into_iter())
-            .find(|known| known.manifest.name == name)
-            .ok_or_else(|| tf!("插件「{name}」未安装", name = name))?;
+        let known = (self.find(name)).ok_or_else(|| tf!("插件「{name}」未安装", name = name))?;
         let fields = &known.manifest.settings;
         if fields.is_empty() {
             return Err(tf!("插件「{name}」没有设置", name = name));
         }
         {
-            let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-            let kept = settings.get(name).cloned().unwrap_or_default();
-            let merged = form::merge(fields, &kept, values);
+            let merged = form::merge(fields, &self.settings_of(&known), values);
             form::check(fields, &merged)?;
-            settings.insert(name.to_string(), merged);
+            let rest = self.put_away(name, "setting", fields, merged)?;
+            let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+            settings.insert(name.to_string(), rest);
             self.save_settings(&settings)?;
         }
         self.halt(name);
@@ -437,6 +456,8 @@ impl Plugins {
                 continue;
             }
             known.push(Arc::new(Known {
+                owner: Owner::new(&manifest.name, &found.source),
+                offers: offers_of(&manifest, Some(&found.dir)),
                 manifest: Arc::new(own_program(manifest)),
                 origin: Origin::Installed {
                     dir: found.dir,
@@ -451,6 +472,7 @@ impl Plugins {
             .collect();
         *self.known.write().unwrap_or_else(|e| e.into_inner()) = known;
         *self.picks.write().unwrap_or_else(|e| e.into_inner()) = self.store.picks();
+        self.move_secrets();
         // 插件带来的程序、哪些程序能开成对话：这个进程自己先认得，握手时报给各端。单元测试里不记：
         // 记下的是整个进程的，别的测试会多看到一家程序
         if !cfg!(test) {
@@ -504,112 +526,69 @@ impl Plugins {
             .collect();
         quotas.sort();
         quotas.dedup();
-        let mut previews: Vec<String> =
-            usable().flat_map(|one| extensions(&one.manifest)).collect();
-        previews.sort();
-        previews.dedup();
-        let mut archives: Vec<String> =
-            (self.archives().into_iter()).map(|(.., end)| end).collect();
-        archives.sort();
-        archives.dedup();
         fr_core::program::Hosted {
-            archives,
             machine: String::new(),
             extra,
             chats,
             quotas,
-            previews,
-            commands: self.commands_with(|command| match command.name.is_empty() {
-                true => &command.id,
-                false => &command.name,
-            }),
+            offers: self.offers(),
         }
+    }
+
+    /// 能用的插件带来的各样功能点，照系统筛过（哪一端不用的由那一端自己筛）。编进来的在前，另装的照装的
+    /// 先后。
+    pub fn offers(&self) -> Vec<Offer> {
+        (self.known().iter())
+            .filter(|one| one.usable)
+            .flat_map(|one| one.offers.clone())
+            .collect()
+    }
+
+    /// 功能点 `插件/编号`。
+    pub fn offer(&self, plugin: &str, kind: &str, id: &str) -> Option<Offer> {
+        let same = |one: &Offer| one.plugin == plugin && one.what.kind() == kind && one.id == id;
+        self.offers().into_iter().find(same)
     }
 
     /// 能用的插件带来的通知渠道。
     pub fn channels(&self) -> Vec<fr_core::notice::Channel> {
-        (self.known().iter())
-            .filter(|one| one.usable)
-            .flat_map(|one| {
-                one.manifest
-                    .notify
-                    .iter()
-                    .map(|channel| fr_core::notice::Channel {
-                        plugin: one.manifest.name.clone(),
-                        id: channel.id.clone(),
-                        name: channel.shown().to_string(),
-                        builtin: matches!(one.origin, Origin::Builtin { .. }),
-                        fields: channel.fields.clone(),
-                    })
+        (self.of_kind("notify"))
+            .map(|offer| fr_core::notice::Channel {
+                name: offer.shown().to_string(),
+                builtin: self.is_builtin(&offer.plugin),
+                plugin: offer.plugin,
+                id: offer.id,
+                fields: offer.fields,
             })
             .collect()
     }
 
     /// 现在有哪几种通知类型：内置的，和能用的插件声明的。
     pub fn notice_kinds(&self) -> Vec<fr_core::notice::KindDef> {
-        let mut all = fr_core::notice::builtin_kinds();
-        for one in self.known().iter().filter(|one| one.usable) {
-            let plugin = &one.manifest.name;
-            all.extend(
-                (one.manifest.notice.iter()).map(|notice| fr_core::notice::KindDef {
-                    id: format!("{plugin}/{}", notice.id),
-                    name: notice.shown().to_string(),
-                    plugin: plugin.clone(),
-                    default: notice.default,
-                }),
-            );
-        }
-        all
-    }
-
-    /// 能用的插件带来的命令。
-    pub fn commands(&self) -> Vec<api::Command> {
-        self.commands_with(|command| command.shown())
-    }
-
-    fn commands_with(
-        &self,
-        name: impl Fn(&fr_plugin::manifest::CommandDef) -> &str,
-    ) -> Vec<api::Command> {
-        (self.known().iter())
-            .filter(|one| one.usable)
-            .flat_map(|one| {
-                one.manifest.command.iter().map(|command| api::Command {
-                    plugin: one.manifest.name.clone(),
-                    id: command.id.clone(),
-                    name: name(command).to_string(),
-                    name_en: command.name_en.clone(),
-                    wheres: command.wheres.clone(),
-                })
-            })
+        let plugged = (self.of_kind("notice")).map(|offer| fr_core::notice::KindDef {
+            id: offer.key(),
+            name: offer.shown().to_string(),
+            default: matches!(offer.what, What::Notice { default: true }),
+            plugin: offer.plugin,
+        });
+        (fr_core::notice::builtin_kinds().into_iter())
+            .chain(plugged)
             .collect()
     }
 
-    /// 能用的插件带来的导出格式：插件、清单里的那一条。
-    pub fn exports(&self) -> Vec<(String, fr_plugin::manifest::Export)> {
-        (self.known().iter())
-            .filter(|one| one.usable)
-            .flat_map(|one| {
-                (one.manifest.export.iter())
-                    .map(|format| (one.manifest.name.clone(), format.clone()))
-            })
-            .collect()
+    /// 能用的插件带来的 `kind` 这一种。
+    pub fn of_kind(&self, kind: &str) -> impl Iterator<Item = Offer> {
+        (self.offers().into_iter()).filter(move |offer| offer.what.kind() == kind)
     }
 
     /// 能用的插件带来的触发器。
     pub fn triggers(&self) -> Vec<fr_core::tasks::TriggerKind> {
-        (self.known().iter())
-            .filter(|one| one.usable)
-            .flat_map(|one| {
-                one.manifest
-                    .trigger
-                    .iter()
-                    .map(|trigger| fr_core::tasks::TriggerKind {
-                        plugin: one.manifest.name.clone(),
-                        id: trigger.id.clone(),
-                        name: trigger.shown().to_string(),
-                        fields: trigger.fields.clone(),
-                    })
+        (self.of_kind("trigger"))
+            .map(|offer| fr_core::tasks::TriggerKind {
+                name: offer.shown().to_string(),
+                plugin: offer.plugin,
+                id: offer.id,
+                fields: offer.fields,
             })
             .collect()
     }
@@ -623,25 +602,6 @@ impl Plugins {
     /// 这个插件现在起着的是哪一个进程；没起着是 None。
     pub fn instance(&self, name: &str) -> Option<u64> {
         self.up(name).map(|found| found.instance)
-    }
-
-    /// 各个插件问 kuaid 的（`host.*`），等着答。
-    pub fn take_asks(&self) -> Vec<Asked> {
-        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        (running.iter())
-            .flat_map(|(name, found)| {
-                let asks = std::mem::take(
-                    &mut *found.inbox.asks.lock().unwrap_or_else(|e| e.into_inner()),
-                );
-                asks.into_iter().map(|(id, method, params)| Asked {
-                    plugin: name.clone(),
-                    method,
-                    params,
-                    id,
-                    running: found.clone(),
-                })
-            })
-            .collect()
     }
 
     /// 各个插件报的该运行了的触发器：插件、`key`、原因。
@@ -670,12 +630,10 @@ impl Plugins {
         })
     }
 
-    /// 扩展名是 `extension` 的文件由谁预览：编进来的在前，另装的照装的先后。没有人做是 None。
-    pub fn previewer(&self, extension: &str) -> Option<String> {
-        let extension = extension.to_lowercase();
-        (self.known().iter())
-            .find(|one| one.usable && extensions(&one.manifest).contains(&extension))
-            .map(|one| one.manifest.name.clone())
+    /// 文件 `name` 照后缀由哪一样（`kind`：`preview`、`files`）打开（[`offers::by_suffix`]）。
+    pub fn opener(&self, kind: &str, name: &str) -> Option<Offer> {
+        let offers: Vec<Offer> = self.of_kind(kind).collect();
+        offers::by_suffix(offers.iter(), name).cloned()
     }
 
     /// 能用的插件带来的主机来源：插件、清单里写的。
@@ -690,20 +648,6 @@ impl Plugins {
             })
             .filter(|(_, def)| fits(&def.os))
             .map(|(name, def)| (name.clone(), def.clone()))
-            .collect()
-    }
-
-    /// 能当目录打开的文件：插件、清单里的编号、后缀。编进来的在前，另装的照装的先后。
-    pub fn archives(&self) -> Vec<(String, String, String)> {
-        (self.known().iter())
-            .filter(|one| one.usable)
-            .flat_map(|one| {
-                let plugin = &one.manifest.name;
-                (one.manifest.files.iter())
-                    .filter(|files| fits(&files.os))
-                    .flat_map(|files| files.suffixes().map(|end| (files.id.clone(), end)))
-                    .map(|(id, end)| (plugin.clone(), id, end))
-            })
             .collect()
     }
 
@@ -826,7 +770,7 @@ impl Plugins {
         let alive = || lock().get(name).filter(|found| found.alive()).cloned();
         let old = match alive() {
             // 开发模式的：目录变了，照新的代码重起
-            Some(found) if found.outdated(&self.store, name) => Some(found.instance),
+            Some(found) if self.outdated(&found, name) => Some(found.instance),
             Some(found) => {
                 found.touch();
                 return Ok(found);
@@ -854,7 +798,7 @@ impl Plugins {
             .ok_or_else(|| both(|| tf!("插件「{name}」未安装或未启用", name)))?;
         let mut start = Start {
             data: self.store.data_dir(name),
-            settings: form::filled(&known.manifest.settings, &self.settings_of(&known.manifest)),
+            settings: form::filled(&known.manifest.settings, &self.settings_of(&known)),
             ..Start::default()
         };
         if let Origin::Installed { dev, .. } = known.origin {
@@ -867,9 +811,16 @@ impl Plugins {
             start.stamp = (dev.then(|| self.store.dev_stamp(name)).flatten()).unwrap_or_default();
             start.trace = dev;
         }
-        let started = Running::start(&known, start).inspect_err(|_| {
-            self.failed_at().insert(name.to_string(), Instant::now());
-        })?;
+        let host = Host::new(
+            name,
+            known.owner.clone(),
+            self.safe.clone(),
+            self.outside.clone(),
+        );
+        let started =
+            Running::start(&known.manifest, &known.origin, start, host).inspect_err(|_| {
+                self.failed_at().insert(name.to_string(), Instant::now());
+            })?;
         self.failed_at().remove(name);
         let mut running = lock();
         // 起的这一阵里都停了
@@ -886,6 +837,19 @@ impl Plugins {
         }
         running.insert(name.to_string(), started.clone());
         Ok(started)
+    }
+
+    /// 开发模式的：起它以后目录变了没有。最多一秒看一次。
+    fn outdated(&self, running: &Running, name: &str) -> bool {
+        if running.stamp.is_empty() {
+            return false;
+        }
+        let mut checked = running.checked.lock().unwrap_or_else(|e| e.into_inner());
+        if checked.elapsed() < Duration::from_secs(1) {
+            return false;
+        }
+        *checked = Instant::now();
+        self.store.dev_stamp(name).as_deref() != Some(running.stamp.as_str())
     }
 
     // ---------- 装、确认、选（`plugin.*`） ----------
@@ -910,19 +874,18 @@ impl Plugins {
                 builtin: true,
                 program: program(&one.manifest),
                 groups: groups(&one.manifest),
-                previews: extensions(&one.manifest),
-                channels: channel_names(&one.manifest),
-                kinds: kinds(&one.manifest),
+                offers: one.offers.clone(),
                 resident: one.manifest.resident,
-                ..self.settings_shown(&one.manifest)
+                ..self.settings_shown(one)
             })
             .collect();
         for found in self.store.all() {
-            let manifest = found.manifest.clone().ok().map(own_program);
-            let manifest = manifest.as_ref();
-            let shown = manifest
-                .map(|one| self.settings_shown(one))
-                .unwrap_or_default();
+            // 清单读得了的都在（和内置的同名的除外）
+            let installed = (known.iter()).find(|one| {
+                one.manifest.name == found.name && matches!(one.origin, Origin::Installed { .. })
+            });
+            let manifest = installed.map(|one| one.manifest.as_ref());
+            let shown = (installed.map(|one| self.settings_shown(one))).unwrap_or_default();
             let taken = self
                 .builtin
                 .iter()
@@ -954,9 +917,10 @@ impl Plugins {
                     })
                     .unwrap_or_default(),
                 groups: manifest.map_or(Vec::new(), groups),
-                previews: manifest.map_or(Vec::new(), extensions),
-                channels: manifest.map_or(Vec::new(), channel_names),
-                kinds: manifest.map_or(Vec::new(), kinds),
+                offers: installed.map_or(Vec::new(), |one| one.offers.clone()),
+                about: manifest.map_or(String::new(), |one| one.about.clone()),
+                about_en: manifest.map_or(String::new(), |one| one.about_en.clone()),
+                unknown: manifest.map_or(Vec::new(), |one| one.unknown.clone()),
                 resident: manifest.is_some_and(|one| one.resident),
                 settings: shown.settings,
                 values: shown.values,
@@ -1010,10 +974,11 @@ impl Plugins {
     }
 
     /// 一个插件的设置给各端看的那几样（别的字段空着）。
-    fn settings_shown(&self, manifest: &Manifest) -> api::Plugin {
-        let (values, set) = form::public(&manifest.settings, &self.settings_of(manifest));
+    fn settings_shown(&self, known: &Known) -> api::Plugin {
+        let fields = &known.manifest.settings;
+        let (values, set) = form::public(fields, &self.settings_of(known));
         api::Plugin {
-            settings: manifest.settings.clone(),
+            settings: fields.clone(),
             values,
             set,
             ..api::Plugin::default()
@@ -1105,6 +1070,7 @@ impl Plugins {
         self.halt(name);
         let done = self.store.remove(name, data);
         if done.is_ok() && data {
+            (self.safe.forget(name, "")).map_err(|err| format!("{err:#}"))?;
             let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
             if settings.remove(name).is_some() {
                 self.save_settings(&settings)?;
@@ -1163,9 +1129,11 @@ impl Plugins {
         Ok(())
     }
 
-    /// 心跳，顺带结束没人用的。隔 [`BEAT`] 调用一次；`used` 是有会话在用的插件。
+    /// 心跳，顺带结束没人用的。隔 [`BEAT`] 调用一次；`used` 是有会话在用的插件；有东西开着的
+    /// （[`Opens`]）也不算没人用。
     pub fn beat(self: &Arc<Self>, used: &HashSet<String>) {
         self.keep_residents();
+        let opens = self.opens.used();
         let residents: HashSet<String> = (self.known().iter())
             .filter(|one| one.usable && one.manifest.resident)
             .map(|one| one.manifest.name.clone())
@@ -1185,7 +1153,7 @@ impl Plugins {
         }
         let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
         let gone: Vec<Arc<Running>> = (running.extract_if(|name, plugin| {
-            if used.contains(name) || residents.contains(name) {
+            if used.contains(name) || opens.contains(name) || residents.contains(name) {
                 plugin.touch();
             }
             !plugin.alive() || plugin.idle() >= IDLE || !plugin.ping()
@@ -1221,602 +1189,31 @@ impl Plugins {
             running.drain().map(|(_, plugin)| plugin).collect()
         };
         // 先都关了标准输入再一个个等
-        all.iter().for_each(|plugin| plugin.peer.close());
+        all.iter().for_each(|plugin| plugin.close());
         all.iter().for_each(|plugin| plugin.stop());
     }
-}
-
-/// 一条道：同时最多放进去几个请求，多的排队。
-struct Lane {
-    free: Mutex<u32>,
-    freed: Condvar,
-}
-
-impl Lane {
-    fn new(size: u32) -> Lane {
-        Lane {
-            free: Mutex::new(size.max(1)),
-            freed: Condvar::new(),
-        }
-    }
-
-    fn enter(&self) {
-        let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
-        while *free == 0 {
-            free = self.freed.wait(free).unwrap_or_else(|e| e.into_inner());
-        }
-        *free -= 1;
-    }
-
-    fn leave(&self) {
-        *self.free.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-        self.freed.notify_one();
-    }
-}
-
-/// 另装的插件照登录 shell 的 PATH 找解释器（`node`、`python`）：开机时起的常驻进程自己的 PATH 里多半
-/// 没有 nvm 这类装的。
-fn search_path() -> Option<String> {
-    // 单元测试里不问登录 shell
-    if cfg!(test) {
-        return None;
-    }
-    // 集成测试里插件要找到的是替身程序，不是这台机器上装的
-    #[cfg(debug_assertions)]
-    if let Ok(path) = std::env::var("FR_TEST_PATH") {
-        return Some(path);
-    }
-    let env = crate::launch_env::Env::for_command("");
-    env.get("PATH").map(str::to_string)
-}
-
-/// 命令 `name` 在 `path` 的哪个目录里。Windows 上没写扩展名的试几个。
-fn find_in(path: &str, name: &str) -> Option<PathBuf> {
-    if name.contains(['/', '\\']) {
-        return None;
-    }
-    let tails: &[&str] = match cfg!(windows) && std::path::Path::new(name).extension().is_none() {
-        true => &[".exe", ".cmd", ".bat", ".com"],
-        false => &[""],
-    };
-    std::env::split_paths(path)
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .flat_map(|dir| {
-            tails
-                .iter()
-                .map(move |tail| dir.join(format!("{name}{tail}")))
-        })
-        .find(|file| file.is_file())
-}
-
-/// 怎么起一个插件。
-#[derive(Default)]
-struct Start {
-    /// 给它放数据的目录
-    data: Option<PathBuf>,
-    /// 照哪个 PATH 找解释器、给它什么 PATH；None 是常驻进程自己的
-    path: Option<String>,
-    /// 开发模式的：起它时目录的样子
-    stamp: String,
-    /// 收发的消息记下来
-    trace: bool,
-    /// 插件的设置现在填的
-    settings: form::Values,
-}
-
-/// 插件发来、等着取的。
-#[derive(Default)]
-struct Inbox {
-    /// 记录变了的会话（`records.dirty`）
-    dirty: Mutex<HashSet<String>>,
-    /// 该运行了的触发器（`trigger.fired`）：`key`、原因
-    fired: Mutex<Vec<(String, String)>>,
-    /// 它问 kuaid 的（`host.*`）：请求的编号、方法、参数
-    asks: Mutex<Vec<(Value, String, Value)>>,
-}
-
-/// 插件问 kuaid 的一件（`host.*`）。
-pub struct Asked {
-    pub plugin: String,
-    pub method: String,
-    pub params: Value,
-    id: Value,
-    running: Arc<Running>,
-}
-
-impl Asked {
-    pub fn answer(self, result: Result<Value, RpcError>) {
-        self.running.peer.respond(self.id, result);
-    }
-}
-
-/// 一个起着的插件。
-pub struct Running {
-    /// `名字@版本`
-    pub label: String,
-    /// 这个进程里第几个起来的插件进程：同一个插件重起以后是另一个数
-    pub instance: u64,
-    /// 开发模式的：起它时目录的样子（[`Installed::dev_stamp`]）；别的是空的
-    stamp: String,
-    /// 上次看目录变没变是什么时候
-    checked: Mutex<Instant>,
-    peer: Arc<Peer>,
-    child: Mutex<Option<std::process::Child>>,
-    watch: Lane,
-    dead: AtomicBool,
-    pings: AtomicU64,
-    pongs: Arc<AtomicU64>,
-    used: Mutex<Instant>,
-    /// 插件发来、等着取的
-    inbox: Arc<Inbox>,
-}
-
-/// 给人看的错，两种语言各写一份：记下来的（触发器没交成的原因）到给人看时才知道用哪种。
-fn both(words: impl Fn() -> String) -> RpcError {
-    use fr_core::i18n::{Lang, scoped};
-    let said = |lang: Lang| {
-        let _lang = scoped(Some(lang));
-        words()
-    };
-    RpcError::other(said(Lang::Zh)).en(said(Lang::En))
-}
-
-impl Running {
-    /// 起一个、握手。起不来的写明原因和它需要什么。
-    fn start(known: &Known, start: Start) -> Result<Arc<Running>, RpcError> {
-        Running::open(known, start).map_err(|err| {
-            let (name, needs) = (&known.manifest.name, &known.manifest.needs);
-            both(|| match needs.is_empty() {
-                true => tf!("无法启动插件「{name}」：{err}", name, err = err.said()),
-                false => tf!(
-                    "无法启动插件「{name}」：{err}（需要 {needs}）",
-                    name,
-                    err = err.said(),
-                    needs
-                ),
-            })
-        })
-    }
-
-    fn open(known: &Known, start: Start) -> Result<Arc<Running>, RpcError> {
-        let name = known.manifest.name.clone();
-        let pongs = Arc::new(AtomicU64::new(0));
-        let inbox: Arc<Inbox> = Arc::default();
-        let stamp = start.stamp.clone();
-        let (peer, child) = match &known.origin {
-            Origin::Builtin { agent } => spawn_builtin(*agent, &name, pongs.clone(), inbox.clone()),
-            Origin::Installed { dir, dev } => {
-                if *dev {
-                    crate::daemon::log(&format!(
-                        "插件 {name} 是开发模式：直接运行 {} 里未经确认的代码",
-                        dir.display()
-                    ));
-                }
-                let trace = (start.data.as_deref().filter(|_| start.trace)).map(Trace::open);
-                let command = external(&known.manifest, dir, &start)?;
-                spawn_process(command, &name, pongs.clone(), inbox.clone(), trace)
-            }
-        }?;
-        let init = Initialize {
-            protocol: fr_plugin::PROTOCOL,
-            kuaid: crate::VERSION.to_string(),
-            os: Os::here().id().to_string(),
-            settings: start.settings.clone(),
-        };
-        let stop = |child: Option<std::process::Child>| {
-            peer.close();
-            if let Some(mut child) = child {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        };
-        let answer = (peer.call("initialize", json!(init), HANDSHAKE))
-            .and_then(|value| fr_plugin::rpc::params::<Initialized>(value));
-        let lanes = match answer {
-            Ok(answer) if answer.protocol == fr_plugin::PROTOCOL => answer.lanes,
-            Ok(answer) => {
-                stop(child);
-                return Err(both(|| {
-                    tf!(
-                        "协议版本不一致：插件为 {theirs}，此版本的 Kuai 为 {ours}",
-                        theirs = answer.protocol,
-                        ours = fr_plugin::PROTOCOL
-                    )
-                }));
-            }
-            Err(err) => {
-                stop(child);
-                // 一起来就退出了：原因在它写到标准错误输出的那几行里，已经进了日志
-                return Err(match err.is(RpcError::CLOSED) {
-                    true => both(|| tr("插件已退出，请运行 kuai log 查看日志").to_string()),
-                    false => err,
-                });
-            }
-        };
-        let Lanes { watch } = lanes;
-        crate::daemon::log(&format!("agent 实现 {} 起来了", known.manifest.label()));
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        Ok(Arc::new(Running {
-            label: known.manifest.label(),
-            instance: NEXT.fetch_add(1, Ordering::Relaxed),
-            stamp,
-            checked: Mutex::new(Instant::now()),
-            peer,
-            child: Mutex::new(child),
-            watch: Lane::new(watch),
-            dead: AtomicBool::new(false),
-            pings: AtomicU64::new(0),
-            pongs,
-            used: Mutex::new(Instant::now()),
-            inbox,
-        }))
-    }
-
-    /// 发一个请求，等回答。排队的时间不算进时限。
-    pub fn call<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        params: impl Serialize,
-    ) -> Result<T, RpcError> {
-        if !self.alive() {
-            return Err(RpcError::new(RpcError::CLOSED, "插件已退出").en("The plugin has exited"));
-        }
-        let params = fr_plugin::rpc::result(params)?;
-        let limit = limit(method, &params);
-        self.watch.enter();
-        let answer = self.peer.call(method, params, limit);
-        self.watch.leave();
-        fr_plugin::rpc::params(answer?)
-    }
-
-    /// 同 [`Self::call`]，没有总的时限：`size` 说做到哪了，[`STALL`] 没动就不等了，请它停手。
-    pub fn call_moving<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        params: impl Serialize,
-        size: impl Fn() -> u64,
-    ) -> Result<T, RpcError> {
-        let params = fr_plugin::rpc::result(params)?;
-        self.watch.enter();
-        let mut last = (size(), Instant::now());
-        let answer = self.peer.call_while(method, params, || {
-            let now = size();
-            if now != last.0 {
-                last = (now, Instant::now());
-            }
-            last.1.elapsed() >= STALL
-        });
-        self.watch.leave();
-        fr_plugin::rpc::params(answer?)
-    }
-
-    pub fn notify(&self, method: &str, params: impl Serialize) {
-        if let Ok(params) = serde_json::to_value(params) {
-            self.peer.notify(method, params);
-        }
-    }
-
-    pub fn alive(&self) -> bool {
-        !self.dead.load(Ordering::SeqCst) && !self.peer.is_closed()
-    }
-
-    /// 开发模式的：起它以后目录变了没有。最多一秒看一次。
-    fn outdated(&self, store: &Installed, name: &str) -> bool {
-        if self.stamp.is_empty() {
-            return false;
-        }
-        let mut checked = self.checked.lock().unwrap_or_else(|e| e.into_inner());
-        if checked.elapsed() < Duration::from_secs(1) {
-            return false;
-        }
-        *checked = Instant::now();
-        store.dev_stamp(name).as_deref() != Some(self.stamp.as_str())
-    }
-
-    /// 它报的该运行了的触发器（取走）。
-    fn take_fired(&self) -> Vec<(String, String)> {
-        std::mem::take(&mut *self.inbox.fired.lock().unwrap_or_else(|e| e.into_inner()))
-    }
-
-    /// 插件说过这个会话的记录变了没有（问过就清掉）。
-    pub fn take_dirty(&self, session: &str) -> bool {
-        (self.inbox.dirty.lock().unwrap_or_else(|e| e.into_inner())).remove(session)
-    }
-
-    fn touch(&self) {
-        *self.used.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
-    }
-
-    fn idle(&self) -> Duration {
-        self.used
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .elapsed()
-    }
-
-    /// 发一次心跳；连着 [`MISSED`] 次没回的当它没了，返回 false。
-    fn ping(&self) -> bool {
-        let sent = self.pings.load(Ordering::SeqCst);
-        if sent.saturating_sub(self.pongs.load(Ordering::SeqCst)) >= MISSED {
-            crate::daemon::log(&format!("agent 实现 {} 没有回心跳，结束它", self.label));
-            return false;
-        }
-        let n = self.pings.fetch_add(1, Ordering::SeqCst) + 1;
-        self.peer.notify("ping", json!({ "n": n }));
-        true
-    }
-
-    fn stop(&self) {
-        self.dead.store(true, Ordering::SeqCst);
-        self.peer.close();
-        if let Some(mut child) = self.child.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            // 关了它的标准输入它自己会退；等不到就结束它
-            let deadline = Instant::now() + LEAVE;
-            while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-/// 插件发来的：心跳的回话、日志、记录变了、触发器该运行了当场收下；它问 kuaid 的（`host.*`）记下，
-/// 由盯终端的线程来答。
-fn incoming(peer: &Peer, name: &str, pongs: &AtomicU64, inbox: &Inbox, incoming: Incoming) {
-    match incoming {
-        Incoming::Notify { method, params } => match method.as_str() {
-            "pong" => {
-                if let Some(n) = params["n"].as_u64() {
-                    pongs.fetch_max(n, Ordering::SeqCst);
-                }
-            }
-            "host.log" => {
-                let text = params["text"].as_str().unwrap_or_default();
-                crate::daemon::log(&format!("[{name}] {text}"));
-            }
-            "records.dirty" => {
-                if let Some(session) = params["at"]["session"].as_str() {
-                    (inbox.dirty.lock().unwrap_or_else(|e| e.into_inner()))
-                        .insert(session.to_string());
-                }
-            }
-            "trigger.fired" => {
-                if let Ok(fired) = serde_json::from_value::<fr_plugin::proto::TriggerFired>(params)
-                {
-                    (inbox.fired.lock().unwrap_or_else(|e| e.into_inner()))
-                        .push((fired.key, fired.summary));
-                }
-            }
-            _ => {}
-        },
-        Incoming::Request { id, method, params } if method.starts_with("host.") => {
-            (inbox.asks.lock().unwrap_or_else(|e| e.into_inner())).push((id, method, params));
-        }
-        Incoming::Request { id, method, .. } => peer.respond(
-            id,
-            Err(RpcError::new(
-                RpcError::METHOD_NOT_FOUND,
-                format!("没有这个方法：{method}"),
-            )),
-        ),
-    }
-}
-
-/// 把读的那一头接上：一个线程读到头为止。
-fn read_from(
-    peer: Arc<Peer>,
-    name: String,
-    input: impl BufRead + Send + 'static,
-    pongs: Arc<AtomicU64>,
-    inbox: Arc<Inbox>,
-) {
-    let spawned = std::thread::Builder::new()
-        .name(format!("plugin-{name}"))
-        .spawn(move || {
-            let reader = peer.clone();
-            reader.read(input, |message| {
-                incoming(&peer, &name, &pongs, &inbox, message)
-            });
-        });
-    if let Err(err) = spawned {
-        crate::daemon::log(&format!("起不了读插件的线程：{err}"));
-    }
-}
-
-/// 另装的插件怎么起：照清单的 `run`，在它自己的目录里。第一个词是目录里的文件就用它，不是的照
-/// PATH 找（`node`、`python`；`start.path` 是登录 shell 里的）。告诉它自己装在哪、数据放哪
-/// （`KUAI_PLUGIN_DIR`、`KUAI_PLUGIN_DATA`）。
-fn external(
-    manifest: &Manifest,
-    dir: &std::path::Path,
-    start: &Start,
-) -> Result<std::process::Command, RpcError> {
-    let (first, rest) = (manifest.run.split_first())
-        .ok_or_else(|| RpcError::other(format!("{} 的清单没写怎么运行", manifest.name)))?;
-    let inside = dir.join(first);
-    let found = (start.path.as_deref()).and_then(|path| find_in(path, first));
-    let mut command = match (inside.is_file(), found) {
-        (true, _) => std::process::Command::new(inside),
-        (false, Some(found)) => std::process::Command::new(found),
-        (false, None) => std::process::Command::new(first),
-    };
-    command.args(rest).current_dir(dir);
-    command.env("KUAI_PLUGIN_DIR", dir);
-    if let Some(path) = &start.path {
-        command.env("PATH", path);
-    }
-    if let Some(data) = &start.data {
-        let _ = std::fs::create_dir_all(data);
-        command.env("KUAI_PLUGIN_DATA", data);
-    }
-    let mut env = Vec::new();
-    crate::proxy::add_env(&mut env);
-    if !env.is_empty() {
-        // Node.js 的 fetch 默认不看代理变量，设了这个才看（22.21、24.5 起）
-        env.push(("NODE_USE_ENV_PROXY".into(), "1".into()));
-    }
-    command.envs(env);
-    Ok(command)
-}
-
-/// 照常驻进程起它的办法拼出命令（`kuai plugin check` 用）：数据放 `data`。
-pub fn plugin_command(
-    manifest: &Manifest,
-    dir: &std::path::Path,
-    data: PathBuf,
-) -> Result<std::process::Command, RpcError> {
-    let start = Start {
-        data: Some(data),
-        path: search_path(),
-        ..Start::default()
-    };
-    let mut command = external(manifest, dir, &start)?;
-    hide_window(&mut command);
-    Ok(command)
-}
-
-/// Windows 上不给它新开控制台（CREATE_NO_WINDOW）：常驻进程自己没有控制台，不加就会开一个。
-fn hide_window(command: &mut std::process::Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    #[cfg(not(windows))]
-    let _ = command;
-}
-
-/// 起编进来的那一家：`kuaid agent-impl <名字>`。
-#[cfg(not(test))]
-fn spawn_builtin(
-    _agent: fn() -> Arc<dyn Agent>,
-    name: &str,
-    pongs: Arc<AtomicU64>,
-    inbox: Arc<Inbox>,
-) -> Result<(Arc<Peer>, Option<std::process::Child>), RpcError> {
-    let exe = crate::exe().map_err(|err| RpcError::other(format!("找不到 kuaid 自己：{err}")))?;
-    let mut command = std::process::Command::new(exe);
-    command.args(["agent-impl", name]);
-    // 要联网的（通知渠道）照主机设的代理走
-    let mut env = Vec::new();
-    crate::proxy::add_env(&mut env);
-    command.envs(env);
-    spawn_process(command, name, pongs, inbox, None)
-}
-
-/// 起插件进程：标准输入输出接成管子，标准错误输出进日志。`trace`：收发的每一行另记一份。
-fn spawn_process(
-    mut command: std::process::Command,
-    name: &str,
-    pongs: Arc<AtomicU64>,
-    inbox: Arc<Inbox>,
-    trace: Option<Trace>,
-) -> Result<(Arc<Peer>, Option<std::process::Child>), RpcError> {
-    use std::process::Stdio;
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    hide_window(&mut command);
-    let mut child = fr_core::exe::launch(&mut command).map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound => {
-            let program = std::path::Path::new(command.get_program());
-            let program = program.file_name().unwrap_or_default().to_string_lossy();
-            both(|| tf!("未找到 {program} 命令", program))
-        }
-        _ => RpcError::other(err.to_string()),
-    })?;
-    let (Some(stdin), Some(stdout), Some(stderr)) =
-        (child.stdin.take(), child.stdout.take(), child.stderr.take())
-    else {
-        let _ = child.kill();
-        return Err(both(|| tr("无法运行插件").to_string()));
-    };
-    let (label, stdout) = (name.to_string(), BufReader::new(stdout));
-    let peer = match &trace {
-        Some(trace) => {
-            let peer = Peer::new(Sent::new(stdin, trace.clone()));
-            let seen = Seen::new(stdout, trace.clone());
-            read_from(peer.clone(), label.clone(), seen, pongs, inbox);
-            peer
-        }
-        None => {
-            let peer = Peer::new(stdin);
-            read_from(peer.clone(), label.clone(), stdout, pongs, inbox);
-            peer
-        }
-    };
-    let _ = std::thread::Builder::new()
-        .name(format!("plugin-{name}-err"))
-        .spawn(move || {
-            // 不是 UTF-8 的（Windows 上它起的程序报的错）也要读完：没人读了它再写就出错
-            fr_plugin::rpc::lines(BufReader::new(stderr), |line| {
-                let line = crate::launch_env::text_of(line);
-                if let Some(trace) = &trace {
-                    trace.line('!', line.as_bytes());
-                }
-                crate::daemon::log(&format!("[{label}] {line}"));
-            });
-        });
-    Ok((peer, Some(child)))
-}
-
-/// 测试里编进来的：在进程里起，用两根管子接上，走的还是那一套收发。
-#[cfg(test)]
-fn spawn_builtin(
-    agent: fn() -> Arc<dyn Agent>,
-    name: &str,
-    pongs: Arc<AtomicU64>,
-    inbox: Arc<Inbox>,
-) -> Result<(Arc<Peer>, Option<std::process::Child>), RpcError> {
-    let pipe = || std::io::pipe().map_err(|err| RpcError::other(err.to_string()));
-    let (to_plugin_read, to_plugin_write) = pipe()?;
-    let (from_plugin_read, from_plugin_write) = pipe()?;
-    let agent = agent();
-    std::thread::spawn(move || {
-        fr_plugin::serve::serve_on(agent, BufReader::new(to_plugin_read), from_plugin_write);
-    });
-    let peer = Peer::new(to_plugin_write);
-    read_from(
-        peer.clone(),
-        name.to_string(),
-        BufReader::new(from_plugin_read),
-        pongs,
-        inbox,
-    );
-    Ok((peer, None))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use fr_plugin::proto::{Screen, View, ViewAsk};
+    use serde_json::{Value, json};
 
     #[test]
     fn 文件预览_照扩展名找插件_坏文件报的是坏文件() {
         let plugins = Plugins::default();
-        assert_eq!(
-            plugins.previewer("DOCX").as_deref(),
-            Some("office-official")
-        );
-        assert_eq!(
-            plugins.previewer("xlsm").as_deref(),
-            Some("office-official")
-        );
-        assert!(plugins.previewer("txt").is_none() && plugins.previewer("").is_none());
-        assert!(plugins.hosted().previews.contains(&"pptx".to_string()));
+        let by = |name: &str| (plugins.opener("preview", name)).map(|one| one.plugin);
+        assert_eq!(by("a.DOCX").as_deref(), Some("office-official"));
+        assert_eq!(by("b.xlsm").as_deref(), Some("office-official"));
+        assert!(by("a.txt").is_none() && by("docx").is_none());
+        let hosted = plugins.hosted().offers;
+        assert!(hosted.iter().any(|one| one.plugin == "office-official"));
         // 只做预览的不算哪家程序的提供方
         let list = plugins.list();
         assert!(list.programs.iter().all(|one| !one.program.is_empty()));
         let office = (list.plugins.iter()).find(|one| one.name == "office-official");
-        assert_eq!(office.unwrap().previews, ["docx", "xlsx", "xlsm", "pptx"]);
+        assert_eq!(office.unwrap().offers.len(), 3);
 
         let file = std::env::temp_dir().join(format!("kuai-preview-{}.docx", std::process::id()));
         std::fs::write(&file, b"not a zip").unwrap();
@@ -1871,10 +1268,10 @@ mod tests {
         let used: HashSet<String> = ["claude-official".to_string()].into();
         plugins.beat(&used);
         let deadline = Instant::now() + Duration::from_secs(5);
-        while running.pongs.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+        while running.pongs() == 0 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(running.pongs.load(Ordering::SeqCst), 1);
+        assert_eq!(running.pongs(), 1);
         // 再要一次是同一个；结束以后再要是新起的
         assert!(Arc::ptr_eq(
             &running,
@@ -2006,7 +1403,8 @@ name_en = "Append to file"
         );
         let one = find(&plugins);
         assert!(one.resident && one.settings.len() == 2);
-        assert_eq!(one.channels, ["写入文件"]);
+        let offers: Vec<&str> = one.offers.iter().map(|one| one.shown()).collect();
+        assert_eq!(offers, ["写入文件"]);
         plugins.enable("events-test", &one.digest).unwrap();
         assert_eq!(plugins.subscribers("ask"), ["events-test"]);
         assert!(plugins.subscribers("done").is_empty());
@@ -2039,13 +1437,20 @@ name_en = "Append to file"
             .unwrap();
         let again = Plugins::default();
         again.load(root.join("home"));
-        let known = again.known();
-        let manifest = &known
-            .iter()
-            .find(|one| one.manifest.name == "events-test")
-            .unwrap()
-            .manifest;
-        assert_eq!(again.settings_of(manifest), values(&[("token", "s3cret")]));
+        let known = again.find("events-test").unwrap();
+        assert_eq!(again.settings_of(&known), values(&[("token", "s3cret")]));
+        // 密码不在设置文件里；以前写在里面的，读进来就搬走
+        let kept = || std::fs::read_to_string(root.join("home").join(SETTINGS)).unwrap();
+        assert!(kept().contains("events-test") && !kept().contains("s3cret"));
+        let old = r#"{"events-test":{"token":"0ld","prefix":"b"}}"#;
+        std::fs::write(root.join("home").join(SETTINGS), old).unwrap();
+        let again = Plugins::default();
+        again.load(root.join("home"));
+        assert!(kept().contains("prefix") && !kept().contains("0ld"));
+        assert_eq!(
+            again.settings_of(&known),
+            values(&[("token", "0ld"), ("prefix", "b")])
+        );
         assert!(plugins.configure("claude-official", &filled).is_err());
 
         // 起不来的过一阵才自己再试；改了设置、重新启用的马上试
@@ -2064,13 +1469,14 @@ name_en = "Append to file"
         assert!(!plugins.resting("events-test"));
 
         // 卸载：设置留着，再装回来还在；连数据一起删的，设置（里面有令牌）也删
-        let kept = || std::fs::read_to_string(root.join("home").join(SETTINGS)).unwrap();
         plugins.remove("events-test", false).unwrap();
-        assert!(kept().contains("s3cret"));
+        assert!(kept().contains("events-test"));
         plugins.add(&source.to_string_lossy(), false).unwrap();
         assert_eq!(find(&plugins).set, ["token"]);
         plugins.remove("events-test", true).unwrap();
-        assert!(!kept().contains("s3cret") && !kept().contains("events-test"));
+        assert!(!kept().contains("events-test"));
+        plugins.add(&source.to_string_lossy(), false).unwrap();
+        assert!(find(&plugins).set.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

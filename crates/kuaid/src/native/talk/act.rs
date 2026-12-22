@@ -16,7 +16,7 @@ use fr_plugin::proto::{
 use fr_plugin::version::Version;
 
 use super::{Core, Talk};
-use crate::native::plugins::Running;
+use crate::native::running::Running;
 use crate::term::Session;
 
 /// 等一个成立的判断最多这么久

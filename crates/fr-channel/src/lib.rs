@@ -642,7 +642,7 @@ impl Channel {
     pub fn previewable(&self, path: &str) -> BoxFuture<'static, bool> {
         let (conn, path) = (self.kuaid(), path.to_string());
         async move {
-            (conn.await).is_ok_and(|conn| fr_core::program::previewable(&conn.hello.machine, &path))
+            (conn.await).is_ok_and(|conn| fr_core::offers::previewable(&conn.hello.machine, &path))
         }
         .boxed()
     }

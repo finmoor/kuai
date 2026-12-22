@@ -1,7 +1,8 @@
-//! 插件带来的命令（[`fr_core::plugins::Command`]）：会话、文件、仓库的右键菜单最下面一组，右边小字写是
+//! 插件带来的命令（[`fr_core::offers`] 的 `command`）：会话、文件、仓库的右键菜单最下面一组，右边小字写是
 //! 哪个插件的。点了交给主机上的插件做：回一句话就提示一次，要打开网址、复制的在这台电脑上做。
 
-use fr_core::plugins::{Command, Outcome, RunAsk, Target};
+use fr_core::offers::Offer;
+use fr_core::plugins::{Outcome, RunAsk, Target};
 use fr_core::tf;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
@@ -22,7 +23,7 @@ pub fn items(
     let Some(conn) = app.read(cx).live_conn(machine) else {
         return menu;
     };
-    let commands = fr_core::program::commands(&conn.hello.machine, &target.kind);
+    let commands = fr_core::offers::commands(&conn.hello.machine, &target.kind);
     if commands.is_empty() {
         return menu;
     }
@@ -72,7 +73,7 @@ pub fn repo_items(
 fn run(
     app: &Entity<AppState>,
     machine: &str,
-    command: Command,
+    command: Offer,
     target: Target,
     window: &mut Window,
     cx: &mut App,

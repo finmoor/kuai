@@ -532,7 +532,7 @@ impl Connection {
     ) -> BoxFuture<'static, Result<Connection>> {
         let ask = HelloAsk {
             api: protocol::API,
-            client: format!("kuai/{}", env!("CARGO_PKG_VERSION")),
+            client: fr_core::offers::Client::hello(),
             lang: fr_core::i18n::lang().code().into(),
             host: host.to_string(),
             quiet: options.quiet,
@@ -2649,7 +2649,9 @@ impl Inner {
         };
         let inner = Arc::downgrade(self);
         std::thread::spawn(move || {
-            let answer = crate::prompt_handler()
+            // 插件要人填的表单还没有对话框：当取消
+            let answer = (crate::prompt_handler())
+                .filter(|_| ask.form.is_none())
                 .and_then(|handler| handler(&ask.prompt, host.as_ref(), ask.retry));
             if let (Some(answer), Some(typed)) = (&answer, typed)
                 && let Some(kind) = crate::login_secret(&ask.prompt)
@@ -3029,7 +3031,7 @@ fn start(pipes: Pipes, remote: Option<&str>) -> Result<(Arc<Inner>, Hello)> {
         method: m::HELLO.into(),
         params: json!(HelloAsk {
             api: protocol::API,
-            client: format!("kuai/{}", env!("CARGO_PKG_VERSION")),
+            client: fr_core::offers::Client::hello(),
             lang: fr_core::i18n::lang().code().into(),
             ..Default::default()
         }),
