@@ -122,7 +122,6 @@
       "complete": true,
       "kind": "dialog",
       "mark": "1d30ab194b764a69",
-      "note": "no",
       "state": "present",
       "title": "Settings"
     },
@@ -138,9 +137,6 @@
         4
       ]
     ],
-    "screen": "terminal",
-    "status": {
-      "state": "unknown"
-    }
+    "screen": "terminal"
   }
 }

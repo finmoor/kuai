@@ -674,13 +674,16 @@ serve({
     busy = true;
     put("user", { text: act.text });
     if (act.text === "问我") ask = { mark: "q-1", kind: "question", title: "要哪几个？", choices: [other("甲"), other("乙"), { id: "own", kind: "text" }, { id: "go", kind: "submit" }] };
-    else if (act.text === "要批准") ask = { mark: "p-1", kind: "approve", title: "npm test", choices: [{ id: "allow", kind: "allow" }, { id: "always", kind: "always", scope: "npm *" }, { id: "deny", kind: "deny" }] };
+    else if (act.text === "要批准") {
+      put("command", { id: "c1", status: "running", command: "npm test" });
+      ask = { mark: "p-1", kind: "approve", title: "bash", item: "c1", choices: [{ id: "allow", kind: "allow" }, { id: "always", kind: "always", scope: "npm *" }, { id: "deny", kind: "deny" }] };
+    }
     else if (act.text !== "慢慢来") end(`收到：${act.text}`);
   },
   "act.answer"(act) { did("act.answer", act); end("答过了"); },
   "act.interrupt"(act) { did("act.interrupt", act); end("停下了"); },
   "option.set"(act) { did("option.set", act); picked[act.id] = act.value; },
-  "sessions.list": ({ limit, after }) => ({ next: `${limit}/${after}` }),
+  "sessions.list": ({ limit, after }) => ({ next: `${limit}/${after ?? "头"}` }),
 });
 "#;
 
@@ -770,9 +773,10 @@ fn 插件自己做的动作() {
         )
     );
 
-    // 批准：以后都允许的写明放开到什么范围；拒绝时附的话当下一句发
+    // 批准：对着记录里的哪一条，各端照它写命令；以后都允许的写明放开到什么范围；拒绝时附的话当下一句发
     api("chat.send", json!({ "text": "要批准" }));
     let ask = events.asked();
+    assert_eq!(ask["item"], "c1", "{ask}");
     assert_eq!(ask["choices"][1]["label"], "npm *", "{ask}");
     api(
         "chat.answer",
@@ -789,7 +793,7 @@ fn 插件自己做的动作() {
     // 没说要几条的，插件收到的也是正数
     let ask = json!({ "program": "robot-agent/robot", "cwd": cwd }).to_string();
     let listed = home.kuai(&["api", "conversations.list", &ask]);
-    assert!(listed.contains("50/null"), "{listed}");
+    assert!(listed.contains("50/头"), "{listed}");
 
     for (id, value) in [("model", "big"), ("mode", "plan")] {
         api("chat.set", json!({ id: value }));

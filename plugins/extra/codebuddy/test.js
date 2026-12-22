@@ -74,7 +74,7 @@ test("记录：直接调的工具、REPL 里调的、往后追只给变了的", 
   const first = book.answer("b", { mode: "open" });
   // 程序里运行的命令不算人说的话
   assert.deepEqual(first.items.map((item) => [item.kind, item.status]), [["user", "done"], ["reasoning", "done"], ["command", "running"]]);
-  assert.deepEqual([first.open_turn, first.through, first.info.model], [true, 1, "acme-big"]);
+  assert.deepEqual([first.open_turn, first.info.model], [true, "acme-big"]);
 
   fs.appendFileSync(file, [
     result("x1", "k1", "Bash", "completed", "Stdout: hi\nExit Code: 0", 3, "\u001b[38;2;1;2;3mhi\u001b[39m"),

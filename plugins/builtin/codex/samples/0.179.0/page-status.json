@@ -131,7 +131,6 @@
       "complete": true,
       "kind": "dialog",
       "mark": "979282477ab87ef5",
-      "note": "no",
       "state": "present",
       "title": "Session status"
     },
@@ -147,9 +146,6 @@
         15
       ]
     ],
-    "screen": "terminal",
-    "status": {
-      "state": "unknown"
-    }
+    "screen": "terminal"
   }
 }

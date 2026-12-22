@@ -160,7 +160,6 @@ impl Book {
         let generation = format!("{boot}-{}", self.generation);
         let mut out = Records {
             r#gen: generation.clone(),
-            through: self.reader.through,
             open_turn: self.reader.open,
             ..Records::default()
         };
@@ -245,8 +244,6 @@ struct Reader {
     /// 这一轮开着（还没读到它结束）
     open: bool,
     turn_id: Option<String>,
-    /// 读到了第几轮（写完整的）
-    through: u32,
     count: u64,
     epoch: u64,
     info: RecInfo,
@@ -370,7 +367,6 @@ impl Reader {
         match value["type"].as_str() {
             Some("session_meta") => {
                 self.note(|info| &mut info.cwd, payload["cwd"].as_str());
-                self.note(|info| &mut info.version, payload["cli_version"].as_str());
             }
             Some("turn_context") => {
                 self.note(|info| &mut info.cwd, payload["cwd"].as_str());
@@ -529,7 +525,6 @@ impl Reader {
         }
         let rec = RecItem {
             rev: 1,
-            call: None,
             item: Item {
                 id,
                 turn: self.turn,
@@ -582,7 +577,6 @@ impl Reader {
             changed: self.epoch,
         });
         self.open = false;
-        self.through = self.turn;
     }
 }
 

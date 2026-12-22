@@ -53,14 +53,10 @@ pub fn spawn(launch: &Launch) -> Result<(Arc<Tree>, Pipes), String> {
     (runner().spawn)(launch)
 }
 
-/// 没有宿主的做法时：直接起 `ctx.bin`（没有就是程序的名字）。
+/// 没有宿主的做法时：照名字直接起。
 fn plain(launch: &Launch) -> Result<(Arc<Tree>, Pipes), String> {
     let ctx = launch.ctx;
-    let program = match ctx.bin.is_empty() {
-        true => ctx.program.as_str(),
-        false => ctx.bin.as_str(),
-    };
-    let mut cmd = Command::new(program);
+    let mut cmd = Command::new(&ctx.program);
     cmd.args(launch.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

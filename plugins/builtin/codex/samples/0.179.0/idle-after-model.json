@@ -166,8 +166,7 @@
     "screen": "input",
     "status": {
       "effort": "medium",
-      "model": "gpt-6.2-sol",
-      "state": "present"
+      "model": "gpt-6.2-sol"
     }
   }
 }

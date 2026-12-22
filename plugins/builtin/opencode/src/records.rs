@@ -161,7 +161,6 @@ pub fn read(
         head: head.unwrap_or_default(),
         more_before: full,
         open_turn,
-        through: maker.through,
         info: (!older).then(|| {
             let mut info = info_of(&info, maker.turn);
             // 上下文的上限照模型查
@@ -410,7 +409,6 @@ struct Maker {
     started: u64,
     /// 这一轮还没读到结束
     open: bool,
-    through: u32,
     /// 子任务：起它的那次调用（在 `items` 里的位置）、它的会话号、还在做
     children: Vec<(usize, String, bool)>,
     /// 后台的子任务交回过几次结果
@@ -421,7 +419,6 @@ impl Maker {
     fn push(&mut self, id: String, at: u64, end: Option<u64>, status: ItemStatus, body: Body) {
         self.items.push(RecItem {
             rev: 1,
-            call: None,
             item: Item {
                 id,
                 turn: self.turn,
@@ -499,7 +496,6 @@ impl Maker {
                 rec.item.id = id;
                 self.items.push(rec);
                 self.open = false;
-                self.through = self.turn;
             }
             // 后台的子任务做完一轮：不是人说的，程序接着干
             "synthetic" if message["metadata"]["source"] == "subagent" => {
@@ -864,7 +860,7 @@ mod tests {
         let first = maker.items[0].item.turn;
         assert!(first > 0 && maker.items[..7].iter().all(|rec| rec.item.turn == first));
         assert!(maker.items[7].item.turn > first, "第二轮的轮号更大");
-        assert!(maker.open && maker.through == first);
+        assert!(maker.open);
         assert!(matches!(&maker.items[2].item.body,
             Body::Command { command, output, exit: Some(0), .. } if command == "echo hi" && output == "hi"));
         assert!(matches!(&maker.items[3].item.body,
@@ -1003,7 +999,6 @@ mod tests {
         let books = Books::new(7);
         let rec = |text: &str| RecItem {
             rev: 1,
-            call: None,
             item: Item {
                 id: "a".into(),
                 turn: 1,

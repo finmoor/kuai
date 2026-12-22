@@ -675,13 +675,10 @@ impl Talk {
             home: fr_core::dir::home(),
             cwd: session.cwd.clone(),
             program: self.program.id.into(),
-            bin: String::new(),
             argv: self.argv.clone(),
             command: String::new(),
             env,
             version: core.version.clone(),
-            version_by: "running".into(),
-            config: None,
             user: User { root: is_root() },
         }
     }
@@ -1236,7 +1233,7 @@ impl Talk {
                     };
                     events.push(Event::Ask(Box::new(Ask {
                         id: core.ask_id.clone(),
-                        item: String::new(),
+                        item: ask.item.clone(),
                         kind,
                     })));
                     core.emit(events);

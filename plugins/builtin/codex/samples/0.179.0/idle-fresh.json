@@ -161,9 +161,6 @@
         3
       ]
     ],
-    "screen": "starting",
-    "status": {
-      "state": "unknown"
-    }
+    "screen": "starting"
   }
 }

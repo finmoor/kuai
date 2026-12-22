@@ -224,7 +224,6 @@
         "next": "down",
         "prev": "up"
       },
-      "note": "no",
       "state": "present",
       "title": "Select Model and Effort"
     },
@@ -289,9 +288,6 @@
       ],
       "prev": "up"
     },
-    "screen": "ask",
-    "status": {
-      "state": "unknown"
-    }
+    "screen": "ask"
   }
 }

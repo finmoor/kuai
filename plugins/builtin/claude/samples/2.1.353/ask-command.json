@@ -143,7 +143,6 @@
       "detail": "Write \"second-run\" to b.txt",
       "kind": "approve",
       "mark": "b3c159564bbfe916",
-      "note": "after",
       "state": "present",
       "title": "PowerShell command"
     },
@@ -158,9 +157,6 @@
         13
       ]
     ],
-    "screen": "ask",
-    "status": {
-      "state": "unknown"
-    }
+    "screen": "ask"
   }
 }

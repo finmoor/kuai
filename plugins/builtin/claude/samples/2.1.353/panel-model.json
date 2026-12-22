@@ -126,7 +126,6 @@
       "complete": true,
       "kind": "dialog",
       "mark": "c3524342e74ad447",
-      "note": "no",
       "state": "present",
       "title": "Select model"
     },
@@ -177,9 +176,6 @@
       ],
       "prev": "up"
     },
-    "screen": "terminal",
-    "status": {
-      "state": "unknown"
-    }
+    "screen": "terminal"
   }
 }

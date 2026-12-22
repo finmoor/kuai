@@ -41,42 +41,16 @@ fn home(ctx: &Ctx) -> String {
     }
 }
 
-/// `config.resolve`：运行配置的编号就是配置目录；哪个登录读 `.claude.json` 里记的账号。
+/// `config.resolve`：运行配置的编号就是配置目录。
 pub fn resolve(ctx: &Ctx) -> ConfigResolved {
-    let dir = dir(ctx, &[]);
-    let account = account(&dir, &home(ctx)).unwrap_or_default();
-    let text = dir.to_string_lossy().into_owned();
+    let text = dir(ctx, &[]).to_string_lossy().into_owned();
     ConfigResolved {
         config: text.clone(),
         origin: Origin {
             config_dir: text,
-            account: account.clone(),
             cwd: ctx.cwd.clone(),
-            endpoint: None,
-            preset: String::new(),
         },
-        subscription: account.clone(),
-        account,
     }
-}
-
-/// 登录的账号（不透明的编号，不是邮箱）：换了配置目录的记在目录里的 `.claude.json`，默认的记在
-/// 主目录下的 `.claude.json`。
-fn account(dir: &Path, home: &str) -> Option<String> {
-    let own = dir.join(".claude.json");
-    let path = match own.is_file() {
-        true => own,
-        false => Path::new(home).join(".claude.json"),
-    };
-    let meta = std::fs::metadata(&path).ok()?;
-    // 这个文件会很大（各项目的历史），太大的不读
-    if meta.len() > 16 * 1024 * 1024 {
-        return None;
-    }
-    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
-    (value["oauthAccount"]["accountUuid"].as_str())
-        .filter(|id| !id.is_empty())
-        .map(str::to_string)
 }
 
 #[cfg(test)]

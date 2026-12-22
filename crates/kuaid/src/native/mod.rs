@@ -532,7 +532,6 @@ impl Native {
                 },
                 ..ctx_of(program, cwd)
             },
-            purpose: "chat".into(),
             options,
             reference: resume,
             ..LaunchAsk::default()
@@ -1261,7 +1260,6 @@ fn ctx_of(program: &str, cwd: &str) -> Ctx {
         home: fr_core::dir::home(),
         cwd: cwd.to_string(),
         program: program.to_string(),
-        version_by: "installed".into(),
         user: fr_plugin::proto::User {
             root: talk::is_root(),
         },

@@ -40,9 +40,9 @@ function above(top) {
 /** 状态行：`deepseek-v4.1-flash high · ← for agents · ? for shortcuts        ⏵⏵ accept edits on (…)`。 */
 function status(text) {
   const [name, level] = text.trim().split(" · ")[0].split(/\s{2,}/)[0].split(" ");
-  if (!name || !/^[\w.:/-]+$/.test(name) || !/[a-z]/i.test(name)) return { state: "unknown" };
+  if (!name || !/^[\w.:/-]+$/.test(name) || !/[a-z]/i.test(name)) return {};
   const mode = MODES.find(([pattern]) => pattern.test(text))?.[1] ?? "supervised";
-  return { state: "present", model: name, ...(EFFORTS.includes(level) ? { effort: level } : {}), mode };
+  return { model: name, ...(EFFORTS.includes(level) ? { effort: level } : {}), mode };
 }
 
 /**
@@ -130,9 +130,7 @@ function confirm(rows, end) {
       ...(body.length > 1 ? { body: body.slice(1) } : {}),
       complete,
       choices,
-      note: "after",
     },
-    status: { state: "unknown" },
   };
 }
 
@@ -220,7 +218,6 @@ function view(screen) {
     const busy = Boolean(working) || spinning;
     const timing = working?.[3] ?? "";
     const secs = /(?:(\d+)m )?(\d+)s/.exec(timing);
-    const tokens = /([\d.]+)(k?) tokens/.exec(timing);
     // 输入框上面最后一行是 `> /clear`：在程序里新开了对话
     let before = top - 1;
     while (before >= 0 && rows[before].trim() === "") before--;
@@ -236,7 +233,6 @@ function view(screen) {
         ? {
             progress: {
               ...(secs ? { secs: Number(secs[1] ?? 0) * 60 + Number(secs[2]) } : {}),
-              ...(tokens ? { tokens: Math.round(Number(tokens[1]) * (tokens[2] ? 1000 : 1)) } : {}),
               why: /compact/i.test(working?.[2] ?? "") ? "compact" : "work",
             },
           }
@@ -278,9 +274,7 @@ function view(screen) {
         title,
         complete: true,
         choices: /\besc to /i.test(rows[hintRow]) ? [{ id: "cancel", kind: "cancel", label: "", key: "esc" }] : [],
-        note: "no",
       },
-      status: { state: "unknown" },
       ...(picker ? { panel: shown } : {}),
       ...(also ? { panels: also } : {}),
       hint: rows[hintRow].trim(),

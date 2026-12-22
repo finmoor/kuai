@@ -431,7 +431,6 @@ impl Book {
         let generation = format!("{boot}-{}", self.generation);
         let mut out = Records {
             r#gen: generation.clone(),
-            through: self.reader.through,
             open_turn: self.reader.open,
             ..Records::default()
         };
@@ -545,7 +544,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// 两条除了修订号以外一样。
 fn content_eq(a: &RecItem, b: &RecItem) -> bool {
-    a.item == b.item && a.call == b.call && a.stop == b.stop
+    a.item == b.item && a.stop == b.stop
 }
 
 struct Entry {
@@ -570,8 +569,6 @@ struct Reader {
     open: bool,
     /// 这一轮里有过回答
     replied: bool,
-    /// 读到了第几轮（写完整的）
-    through: u32,
     count: u64,
     epoch: u64,
     info: RecInfo,
@@ -587,9 +584,6 @@ impl Reader {
             .unwrap_or(self.last);
         if let Some(cwd) = value["cwd"].as_str().filter(|cwd| !cwd.is_empty()) {
             self.note(|info| &mut info.cwd, cwd);
-        }
-        if let Some(version) = value["version"].as_str().filter(|v| !v.is_empty()) {
-            self.note(|info| &mut info.version, version);
         }
         match value["type"].as_str() {
             Some("user") => self.user(value, at),
@@ -705,7 +699,7 @@ impl Reader {
                     text: tools::keep_lines(&out),
                     warn: false,
                 };
-                self.push(None, None, at, ItemStatus::Done, body);
+                self.push(None, at, ItemStatus::Done, body);
             }
             // `/model` 这类本地命令：出了结果就是做完了，没有模型的回答
             if self.open && !self.replied {
@@ -721,13 +715,7 @@ impl Reader {
             let text = tag(text, "summary")
                 .unwrap_or("后台任务有了结果")
                 .to_string();
-            self.push(
-                id,
-                None,
-                at,
-                ItemStatus::Done,
-                Body::Notice { text, warn: false },
-            );
+            self.push(id, at, ItemStatus::Done, Body::Notice { text, warn: false });
             return;
         }
         // `/model opus` 这类命令：记的是 `<command-name>…`，写成人敲的样子
@@ -750,7 +738,7 @@ impl Reader {
             })
             .collect();
         let body = Body::User { text, images };
-        self.push(id, None, at, ItemStatus::Done, body);
+        self.push(id, at, ItemStatus::Done, body);
     }
 
     fn assistant(&mut self, value: &Value, at: u64) {
@@ -776,7 +764,7 @@ impl Reader {
                 (status.map_or(Fail::Other, Fail::of_status), Stop::Error)
             };
             let body = Body::failure(text.clone(), fail);
-            self.push(Some(line.to_string()), None, at, ItemStatus::Done, body);
+            self.push(Some(line.to_string()), at, ItemStatus::Done, body);
             self.last = self.last.max(at);
             self.close_turn(stop, None, text, at);
             return;
@@ -821,13 +809,7 @@ impl Reader {
                         true => tools::keep_lines(text),
                         false => text.to_string(),
                     };
-                    self.push(
-                        Some(id),
-                        None,
-                        at,
-                        ItemStatus::Done,
-                        Body::Assistant { text },
-                    );
+                    self.push(Some(id), at, ItemStatus::Done, Body::Assistant { text });
                 }
                 Some("thinking") => {
                     let text = block["thinking"].as_str().unwrap_or_default();
@@ -837,7 +819,7 @@ impl Reader {
                     let body = Body::Reasoning {
                         text: text.to_string(),
                     };
-                    self.push(Some(id), None, at, ItemStatus::Done, body);
+                    self.push(Some(id), at, ItemStatus::Done, body);
                 }
                 Some("tool_use") => {
                     let call = block["id"].as_str().map_or(id, str::to_string);
@@ -850,13 +832,7 @@ impl Reader {
                             ..
                         }
                     );
-                    let index = self.push(
-                        Some(call.clone()),
-                        Some(call.clone()),
-                        at,
-                        ItemStatus::Running,
-                        body,
-                    );
+                    let index = self.push(Some(call.clone()), at, ItemStatus::Running, body);
                     if agent {
                         self.agents.insert(call.clone(), index);
                     }
@@ -881,13 +857,7 @@ impl Reader {
                 let before = meta["preTokens"].as_u64().or(meta["pre_tokens"].as_u64());
                 let after = meta["postTokens"].as_u64().or(meta["post_tokens"].as_u64());
                 let text = fr_core::agent_view::compacted_note(before, after);
-                self.push(
-                    id,
-                    None,
-                    at,
-                    ItemStatus::Done,
-                    Body::Notice { text, warn: false },
-                );
+                self.push(id, at, ItemStatus::Done, Body::Notice { text, warn: false });
             }
             // 本地命令（`/clear`、`/model`）的输出：2.1.353 记成这样一行（更早的是一行 `user`）
             Some("local_command") => {
@@ -900,7 +870,7 @@ impl Reader {
                         text: tools::keep_lines(&out),
                         warn: false,
                     };
-                    self.push(id, None, at, ItemStatus::Done, body);
+                    self.push(id, at, ItemStatus::Done, body);
                 }
                 // 出了结果就是做完了，没有模型的回答
                 if self.open && !self.replied {
@@ -915,7 +885,7 @@ impl Reader {
                     text: text.to_string(),
                     warn: value["level"] == "warning",
                 };
-                self.push(id, None, at, ItemStatus::Done, body);
+                self.push(id, at, ItemStatus::Done, body);
             }
             _ => {}
         }
@@ -960,7 +930,7 @@ impl Reader {
                 images: Vec::new(),
             }
         };
-        self.push(id, None, at, ItemStatus::Done, body);
+        self.push(id, at, ItemStatus::Done, body);
     }
 
     /// 工具的结果放回那一条。`row`：这一行的行号、结果里的第一张图是这一行的第几张；`shots`：结果里各张
@@ -1002,19 +972,11 @@ impl Reader {
         entry.changed = epoch;
     }
 
-    fn push(
-        &mut self,
-        id: Option<String>,
-        call: Option<String>,
-        at: u64,
-        status: ItemStatus,
-        body: Body,
-    ) -> usize {
+    fn push(&mut self, id: Option<String>, at: u64, status: ItemStatus, body: Body) -> usize {
         self.count += 1;
         let done = status != ItemStatus::Running;
         let rec = RecItem {
             rev: 1,
-            call,
             item: Item {
                 id: (id.filter(|id| !id.is_empty())).unwrap_or_else(|| format!("c{}", self.count)),
                 turn: self.turn,
@@ -1079,7 +1041,6 @@ impl Reader {
             changed: epoch,
         });
         self.open = false;
-        self.through = self.turn;
     }
 }
 

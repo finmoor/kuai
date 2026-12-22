@@ -202,7 +202,6 @@
         "next": "down",
         "prev": "up"
       },
-      "note": "no",
       "state": "present",
       "title": "Select Reasoning Level for GPT-6.2-Sol"
     },
@@ -253,9 +252,6 @@
       ],
       "prev": "up"
     },
-    "screen": "ask",
-    "status": {
-      "state": "unknown"
-    }
+    "screen": "ask"
   }
 }

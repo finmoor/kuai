@@ -141,8 +141,7 @@ impl OpenCode {
         {
             return Ok(http.clone());
         }
-        let found =
-            service::connect(&ctx.home, &ctx.env, &ctx.bin, start).map_err(RpcError::other)?;
+        let found = service::connect(&ctx.home, &ctx.env, start).map_err(RpcError::other)?;
         *kept = Some(found.clone());
         Ok(found)
     }
@@ -289,7 +288,6 @@ impl OpenCode {
         Ok(Plan {
             argv,
             conversation: Some(id),
-            stays: true,
             ready_ms: 20_000,
             refused,
             ..Plan::default()
@@ -326,13 +324,11 @@ impl OpenCode {
             view.progress = Some(Progress {
                 secs: (info["time"]["busy"].as_u64())
                     .map(|since| now_ms().saturating_sub(since) / 1000),
-                tokens: None,
                 why: "work".into(),
             });
         }
         let model = &info["model"];
         view.status = Status {
-            state: Presence::Present,
             model: match (model["providerID"].as_str(), model["id"].as_str()) {
                 (Some(provider), Some(id)) => Some(format!("{provider}/{id}")),
                 _ => None,
@@ -386,13 +382,13 @@ fn ask_of(request: &Value) -> AskView {
         detail: (request["message"].as_str().map(str::to_string))
             .unwrap_or_else(|| list("resources").join("\n")),
         complete: true,
-        call: request["source"]["id"].as_str().map(str::to_string),
+        // 记录里调用的编号就是它
+        item: (request["source"]["id"].as_str().unwrap_or_default()).to_string(),
         choices: vec![
             choice("allow", String::new()),
             choice("always", list("save").join(", ")),
             choice("deny", String::new()),
         ],
-        note: "no".into(),
         ..AskView::default()
     }
 }
@@ -540,7 +536,6 @@ impl Agent for OpenCode {
         Ok(Sessions {
             sessions,
             next: (found["cursor"]["next"].as_str().map(str::to_string)).filter(|_| full),
-            indexing: false,
         })
     }
 
@@ -771,6 +766,6 @@ mod tests {
         let ids: Vec<&str> = ask.choices.iter().map(|one| one.id.as_str()).collect();
         assert_eq!(ids, ["allow", "always", "deny"]);
         assert_eq!(ask.choices[1].scope, "rm *");
-        assert_eq!(ask.call.as_deref(), Some("call_9"));
+        assert_eq!(ask.item, "call_9");
     }
 }

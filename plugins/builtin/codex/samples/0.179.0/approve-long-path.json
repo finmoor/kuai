@@ -190,7 +190,6 @@
         "next": "down",
         "prev": "up"
       },
-      "note": "no",
       "state": "present",
       "title": "Would you like to run the following command?"
     },
@@ -205,9 +204,6 @@
         13
       ]
     ],
-    "screen": "ask",
-    "status": {
-      "state": "unknown"
-    }
+    "screen": "ask"
   }
 }

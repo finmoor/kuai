@@ -125,7 +125,6 @@
       "complete": true,
       "kind": "dialog",
       "mark": "bdbb5802d21b61c1",
-      "note": "no",
       "state": "present",
       "title": "Resume a previous session"
     },
@@ -136,9 +135,6 @@
     },
     "hint": "终端里开着菜单或对话框",
     "noise": [],
-    "screen": "terminal",
-    "status": {
-      "state": "unknown"
-    }
+    "screen": "terminal"
   }
 }

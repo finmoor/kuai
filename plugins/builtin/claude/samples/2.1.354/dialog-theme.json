@@ -123,7 +123,6 @@
       "complete": true,
       "kind": "dialog",
       "mark": "7cbe4e6292ecb10d",
-      "note": "no",
       "state": "present",
       "title": "Theme"
     },
@@ -139,9 +138,6 @@
         6
       ]
     ],
-    "screen": "terminal",
-    "status": {
-      "state": "unknown"
-    }
+    "screen": "terminal"
   }
 }

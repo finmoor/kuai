@@ -152,14 +152,12 @@ fn 一轮_用户的话_命令_回答_结束() {
     log.say("msg2", "建好了。");
     let before = log.open();
     assert!(before.open_turn);
-    assert_eq!(before.through, 0);
     log.event(
         "task_complete",
         json!({"turn_id": "turn-1", "duration_ms": 42979}),
     );
     let records = log.open();
     assert!(!records.open_turn);
-    assert_eq!(records.through, 1);
     let bodies = bodies(&records);
     assert_eq!(bodies.len(), 6);
     assert_eq!(
@@ -218,7 +216,6 @@ fn 一轮_用户的话_命令_回答_结束() {
     assert_eq!(info.mode.as_deref(), Some("supervised"));
     assert_eq!(info.title.as_deref(), Some("建一个 b.txt"));
     assert_eq!(info.cwd.as_deref(), Some("C:\\work\\repo"));
-    assert_eq!(info.version.as_deref(), Some("0.179.0"));
     assert_eq!(
         info.context,
         Some(ContextUse {
@@ -262,7 +259,6 @@ fn 只给新增的_换了模型马上知道_打断的一轮() {
         json!({"turn_id": "turn-2", "reason": "interrupted", "duration_ms": 900}),
     );
     let fourth = log.tail(&third);
-    assert_eq!(fourth.through, 2);
     assert_eq!(
         fourth.items.last().unwrap().item.body,
         Body::Turn {
@@ -381,7 +377,7 @@ fn 真记录_各读一遍() {
     let files = crate::locate::rollouts(Path::new(&home), None);
     let books = Books::default();
     let mut kinds: HashMap<&'static str, usize> = HashMap::new();
-    let (mut turns, mut open, mut untitled) = (0, 0, 0);
+    let (mut open, mut untitled) = (0, 0);
     for path in files.iter().rev().take(200) {
         let records = books.read(
             Some(path),
@@ -390,7 +386,6 @@ fn 真记录_各读一遍() {
                 ..RecordsAsk::default()
             },
         );
-        turns += records.through;
         open += usize::from(records.open_turn);
         untitled += usize::from(records.info.is_none_or(|info| info.title.is_none()));
         for rec in &records.items {
@@ -424,7 +419,7 @@ fn 真记录_各读一遍() {
         }
     }
     println!(
-        "files {} turns {turns} open {open} untitled {untitled} {kinds:?}",
+        "files {} open {open} untitled {untitled} {kinds:?}",
         files.len().min(200)
     );
 }

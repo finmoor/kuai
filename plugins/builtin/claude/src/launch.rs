@@ -90,8 +90,6 @@ pub fn plan(ask: &LaunchAsk, resume: Option<&Ref>) -> Reply<Plan> {
         with_prompt: Some(WithPrompt { argv: with_prompt }),
         env,
         conversation,
-        config: ask.ctx.config.clone(),
-        stays: true,
         ready_ms: 90_000,
         refused,
     })
@@ -119,7 +117,6 @@ mod tests {
                 argv: vec!["claude".into(), "--verbose".into()],
                 ..Ctx::default()
             },
-            purpose: "chat".into(),
             options: serde_json::from_value(options).unwrap(),
             ..LaunchAsk::default()
         }
@@ -139,7 +136,6 @@ mod tests {
         assert_eq!(plan.with_prompt.unwrap().argv.last().unwrap(), "{prompt}");
         assert_eq!(plan.refused.len(), 1);
         assert_eq!(plan.refused[0].option, "tier");
-        assert!(plan.stays);
 
         // root 上不开「完全访问」，也不拿别的模式顶替
         let mut root = ask(json!({"mode": "full"}));

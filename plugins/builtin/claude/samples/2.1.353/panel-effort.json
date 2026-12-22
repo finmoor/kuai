@@ -127,7 +127,6 @@
       "complete": true,
       "kind": "dialog",
       "mark": "710dcf60cc98a118",
-      "note": "no",
       "state": "present",
       "title": "Effort"
     },
@@ -172,9 +171,6 @@
       ],
       "prev": "left"
     },
-    "screen": "terminal",
-    "status": {
-      "state": "unknown"
-    }
+    "screen": "terminal"
   }
 }

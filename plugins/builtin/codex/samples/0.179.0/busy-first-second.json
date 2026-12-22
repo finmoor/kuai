@@ -173,8 +173,7 @@
     "screen": "input",
     "status": {
       "effort": "max",
-      "model": "gpt-6.3-astra",
-      "state": "present"
+      "model": "gpt-6.3-astra"
     }
   }
 }

@@ -204,7 +204,6 @@
         "next": "down",
         "prev": "up"
       },
-      "note": "no",
       "state": "present",
       "title": "Update Model Permissions"
     },
@@ -249,9 +248,6 @@
       ],
       "prev": "up"
     },
-    "screen": "ask",
-    "status": {
-      "state": "unknown"
-    }
+    "screen": "ask"
   }
 }

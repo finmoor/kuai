@@ -119,7 +119,6 @@ function plan(ask, resume) {
     with_prompt: { argv: [...argv, "--", "{prompt}"] },
     env: {},
     ...(conversation ? { conversation } : {}),
-    stays: true,
     ready_ms: 60000,
     refused,
   };

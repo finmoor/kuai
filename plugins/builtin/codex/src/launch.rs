@@ -118,8 +118,6 @@ pub fn plan(ask: &LaunchAsk, resume: Option<&Ref>) -> Reply<Plan> {
         with_prompt: Some(WithPrompt { argv: with_prompt }),
         env,
         conversation,
-        config: ask.ctx.config.clone(),
-        stays: true,
         ready_ms: 90_000,
         refused,
     })
@@ -134,7 +132,6 @@ mod tests {
     fn ask(options: Value) -> LaunchAsk {
         LaunchAsk {
             ctx: Ctx::default(),
-            purpose: "chat".into(),
             options: serde_json::from_value(options).unwrap(),
             ..LaunchAsk::default()
         }
@@ -155,7 +152,7 @@ mod tests {
         );
         let with_prompt = plan.with_prompt.unwrap().argv;
         assert_eq!(with_prompt[with_prompt.len() - 2..], ["--", "{prompt}"]);
-        assert!(plan.conversation.is_none() && plan.refused.is_empty() && plan.stays);
+        assert!(plan.conversation.is_none() && plan.refused.is_empty());
 
         let plan = super::plan(
             &ask(json!({"mode": "plan", "tier": "priority", "color": "red"})),

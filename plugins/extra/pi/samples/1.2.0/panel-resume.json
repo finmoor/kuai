@@ -180,11 +180,9 @@
           "label": "",
           "key": "esc"
         }
-      ],
-      "note": "no"
+      ]
     },
     "status": {
-      "state": "present",
       "effort": "low"
     },
     "hint": "ctrl+s sort · ctrl+n named · ctrl+d delete · ctrl+p path (off) · ctrl+r rename"

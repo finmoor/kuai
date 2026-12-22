@@ -11,9 +11,9 @@ use crate::version::{self, Range, Version};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Group {
-    /// 启动、恢复、认会话、读记录、列出对话、能力、钩子、信任目录、登录、接续的开场白
+    /// 启动、恢复、认会话、读记录、列出对话、能选什么
     Session,
-    /// 认画面、各种动作、运行中改模型和选项、执行命令
+    /// 认画面、发话、打断、回答、运行中换模型和选项
     Screen,
     /// 查额度
     Quota,
@@ -193,7 +193,7 @@ pub struct Feature {
     pub os: Vec<Os>,
     #[serde(default)]
     pub clients: Vec<Client>,
-    /// 这个动作除了打字、回车还许按的键（多行用的换行键、打断用的键）
+    /// 打断用：按哪个键（取第一个；不写是 `esc`）
     #[serde(default)]
     pub keys: Vec<String>,
     /// 发话用：输入框里有没发的字时按这个键清掉，按一次清一行（不写就不清、不发）。清一行要按几个键的
@@ -216,10 +216,9 @@ pub struct Feature {
 pub struct ProgramDef {
     pub id: String,
     pub name: String,
+    /// 进程名、命令名
     #[serde(default)]
     pub bins: Vec<String>,
-    #[serde(default)]
-    pub icon: String,
     /// 静默几分钟算待查看
     #[serde(default)]
     pub wait: Option<u32>,
@@ -373,15 +372,14 @@ impl Manifest {
         if !valid_name(&manifest.name) {
             return Err("插件的名字只能是小写字母、数字、- 和 _".to_string());
         }
-        if let Some(resume) = manifest
-            .program
-            .as_ref()
-            .and_then(|def| def.resume.as_ref())
-        {
-            resume.check()?;
-        }
-        if let Some(args) = (manifest.program.as_ref()).and_then(|def| def.args.as_ref()) {
-            args.check()?;
+        if let Some(def) = &manifest.program {
+            if !valid_name(&def.id) {
+                return Err("程序的编号只能是小写字母、数字、- 和 _".to_string());
+            }
+            def.resume
+                .as_ref()
+                .map_or(Ok(()), |resume| resume.check())?;
+            def.args.as_ref().map_or(Ok(()), |args| args.check())?;
         }
         fr_core::form::check_fields(&manifest.settings)?;
         let mut channels: Vec<&str> = Vec::new();

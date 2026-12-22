@@ -73,7 +73,7 @@ test("记录：一轮里的思考、调用、结果、回答；往后追只给�
   book.refresh();
   const first = book.answer("b", { mode: "open" });
   assert.deepEqual(first.items.map((item) => [item.kind, item.status]), [["user", "done"], ["reasoning", "done"], ["command", "running"]]);
-  assert.deepEqual([first.open_turn, first.through, first.info.model, first.info.effort], [true, 1, "acme/big", "low"]);
+  assert.deepEqual([first.open_turn, first.info.model, first.info.effort], [true, "acme/big", "low"]);
 
   // 结果和回答写进来：调用那一条改了（修订号加一），多出回答和一轮结束
   fs.appendFileSync(file, [

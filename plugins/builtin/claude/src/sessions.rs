@@ -72,7 +72,6 @@ pub fn list(ask: &SessionsAsk) -> Sessions {
     Sessions {
         sessions,
         next: (end < files.len()).then(|| end.to_string()),
-        indexing: false,
     }
 }
 

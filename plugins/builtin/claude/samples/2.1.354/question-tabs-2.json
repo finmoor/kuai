@@ -160,7 +160,6 @@
         "prev": "up",
         "toggle": "space"
       },
-      "note": "after",
       "state": "present",
       "title": "Which extras?"
     },
@@ -175,9 +174,6 @@
         11
       ]
     ],
-    "screen": "ask",
-    "status": {
-      "state": "unknown"
-    }
+    "screen": "ask"
   }
 }

@@ -77,7 +77,6 @@ function menu(screen, rows, bottom) {
       ...(heading.length > 1 ? { detail: heading.slice(1).join("\n") } : {}),
       complete: true,
       choices,
-      note: "no",
       nav: { prev: "up", next: "down", confirm: "enter" },
     },
     hint: hint.text.trim(),
@@ -135,7 +134,7 @@ function view(screen) {
     return blank || rows.some((text) => /^ [▀█ ]+ v\d/.test(text)) ? { ...unknown, screen: "starting" } : unknown;
   }
   const found = STATUS.exec(footer[footer.length - 1]);
-  const status = found ? { state: "present", effort: found[2] } : { state: "unknown" };
+  const status = found ? { effort: found[2] } : {};
 
   // 输入框上面那条横线
   let top = -1;
@@ -181,7 +180,6 @@ function view(screen) {
         title,
         complete: true,
         choices: [{ id: "cancel", kind: "cancel", label: "", key: "esc" }],
-        note: "no",
       },
       status,
       ...(picker ? { panel: picker } : {}),
