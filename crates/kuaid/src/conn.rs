@@ -21,8 +21,8 @@ use fr_core::i18n::{Lang, tr};
 use fr_core::protocol::{
     self, ARCHIVE_TERM, ApiError, Ask, DaemonInfo, DaemonStatus, ErrorCode, FilePut, FsWrite,
     GitResult, Hello, HelloAsk, HostForward, HostSecret, HostSecretSet, HostTest, LogAsk, LogLines,
-    Request, Response, Scope, ScopeOpen, SecretKind, SshOpen, TermCapture, TermKeys, TermOpen,
-    TermOpened, TermSend, method as m,
+    Request, Response, Scope, ScopeOpen, SecretKind, SshOpen, SystemAsk, SystemInfo, TermCapture,
+    TermKeys, TermOpen, TermOpened, TermSend, method as m,
 };
 use fr_core::store::Store;
 use fr_core::tf;
@@ -49,7 +49,8 @@ mod shared;
 use dispatch::handle;
 use hosts::{
     connect_host, forward_host, host_secret, net_open, open_ssh, sftp_request, ssh_forward_request,
-    ssh_import_request, ssh_key_request, ssh_load_request, ssh_pair_request, test_host,
+    ssh_import_request, ssh_key_request, ssh_load_request, ssh_pair_request, system_watch,
+    test_host,
 };
 pub(crate) use requests::chat_open_native;
 pub(crate) use requests::refind_git;
@@ -453,6 +454,7 @@ impl Conn {
             conn: self.id,
             request,
             quiet: false,
+            attach: false,
             bundle: None,
             env: self.env(),
             abort,

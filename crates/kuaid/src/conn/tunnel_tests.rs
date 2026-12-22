@@ -14,7 +14,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use anyhow::Result;
-use fr_core::protocol::{self, DialFailure, ErrorCode, FailedAt};
+use fr_core::i18n::tr;
+use fr_core::protocol::{self, DialFailure, ErrorCode, FailedAt, HostInfo, HostState, HostsInfo};
 use fr_core::store::{Op, Server};
 use serde_json::{Value, json};
 
@@ -162,6 +163,8 @@ struct FakeHost {
     entry: AtomicBool,
     /// 入口的那一版是 2.1 的：没有 `hosts` 这项功能
     old: AtomicBool,
+    /// 装了 kuaid，常驻进程没在跑（只连的才看它）
+    stopped: AtomicBool,
     /// `uname` 报的系统和架构
     platform: Mutex<String>,
     /// 是 Windows 主机：cmd 报的架构（`AMD64`）。None 是 Linux，cmd 的写法它跑不了
@@ -370,7 +373,8 @@ impl FakeHost {
             let _ = writeln!(stdout, "KUAID-MISSING {platform} {found} {linked}");
             return 0;
         }
-        if !script.contains("--connect") {
+        let attach = script.contains("--attach");
+        if !attach && !script.contains("--connect") {
             // 安装脚本：标准输入里的就是 kuaid
             let mut kuaid = Vec::new();
             let _ = stdin.read_to_end(&mut kuaid);
@@ -388,6 +392,21 @@ impl FakeHost {
             return 0;
         }
         let _ = stdout.write_all(b"KUAID-START\n");
+        if attach && self.old.load(Ordering::SeqCst) {
+            let _ = stderr.write_all(b"error: unexpected argument '--attach' found\n");
+            return 2;
+        }
+        if attach && self.stopped.load(Ordering::SeqCst) {
+            let response = protocol::Response {
+                error: Some(protocol::ApiError::new(
+                    ErrorCode::NotFound,
+                    tr("常驻进程未运行"),
+                )),
+                ..Default::default()
+            };
+            let _ = protocol::write_message(&mut stdout, &response, &[]);
+            return 0;
+        }
         if by_entry && self.old.load(Ordering::SeqCst) {
             return Self::old_kuaid(stdin, stdout, process);
         }
@@ -533,6 +552,7 @@ fn fake_host(remote: Arc<Shared>) -> Arc<FakeHost> {
         installed: Mutex::default(),
         entry: AtomicBool::new(false),
         old: AtomicBool::new(false),
+        stopped: AtomicBool::new(false),
         platform: Mutex::new("Linux x86_64".into()),
         windows: Mutex::default(),
         sh: AtomicBool::new(true),
@@ -2526,4 +2546,214 @@ fn failed_or_said(client: &mut Client, open: Value) -> String {
             None => String::from_utf8_lossy(&said).into_owned(),
         };
     }
+}
+
+// ---- 主机信息 ----
+
+/// 开始看各台主机的主机信息（`hosts`：`linked`、`all`），返回请求的编号。
+fn look(client: &mut Client, hosts: &str) -> u64 {
+    client.send("system.watch", json!({ "hosts": hosts }), &[])
+}
+
+/// 接着读，直到主机 `s1` 那一项照 `done` 说的好了；返回那一份里的各台。
+fn seen(client: &mut Client, id: u64, done: impl Fn(&HostInfo) -> bool) -> Vec<HostInfo> {
+    loop {
+        let (response, _) = client.next();
+        assert_eq!((response.id, response.chunk), (id, true), "{response:?}");
+        let all: HostsInfo = serde_json::from_value(response.result.unwrap()).unwrap();
+        let own = &all.hosts[0];
+        assert_eq!((own.host.as_str(), own.state), ("", HostState::On));
+        assert!(own.info.as_ref().is_some_and(|info| info.mem.total > 0));
+        if all.hosts[1..]
+            .iter()
+            .any(|host| host.host == "s1" && done(host))
+        {
+            return all.hosts;
+        }
+    }
+}
+
+/// 不看了：等到流结束。
+fn stop_looking(client: &mut Client, id: u64) {
+    client.send("cancel", json!({ "id": id }), &[]);
+    loop {
+        let (response, _) = client.next();
+        if response.id == id && !response.chunk {
+            return;
+        }
+    }
+}
+
+const ON: fn(&HostInfo) -> bool = |host| host.state == HostState::On;
+const OFF: fn(&HostInfo) -> bool = |host| host.state == HostState::Off;
+
+#[test]
+fn 主机信息_只问已经连着的_不让链路一直留着() {
+    let world = world(false);
+    world.host.install();
+    let (mut a, _) = world.front();
+    let id = look(&mut a, "linked");
+    let hosts = seen(&mut a, id, OFF);
+    assert_eq!((hosts.len(), hosts[1].why.as_str()), (2, tr("未连接")));
+    assert!(world.host.runs().is_empty(), "没连着的不去连");
+
+    // 别处连上了：问得到；它名下的主机连着的也列，名字照那台的名单
+    let (mut b, _) = world.front();
+    joined(&mut b, world.hello(json!({ "bundle": world.bundle })));
+    let hosts = seen(&mut a, id, ON);
+    assert!(
+        hosts[1]
+            .info
+            .as_ref()
+            .is_some_and(|info| info.mem.total > 0)
+    );
+    world.list_far(false);
+    let name = (world
+        .host
+        .remote
+        .workspaces
+        .get()
+        .server("s2")
+        .unwrap()
+        .name)
+        .clone();
+    world.far.install();
+    let (mut c, _) = world.front();
+    joined(&mut c, world.hello_far(json!({ "bundle": world.bundle })));
+    loop {
+        let hosts = seen(&mut a, id, ON);
+        if let Some(far) = hosts.iter().find(|host| host.host == "s1>s2")
+            && far.state == HostState::On
+            && far.name == name
+        {
+            break;
+        }
+    }
+
+    // 都不用了：看着主机信息不算有人用，照常收掉
+    drop((b, c));
+    wait_until("链路收掉", || {
+        world.local.hosts.sweep(Duration::ZERO);
+        world.local.hosts.live().is_empty()
+    });
+    let hosts = seen(&mut a, id, |host| OFF(host) && host.why == tr("未连接"));
+    assert_eq!(hosts.len(), 2);
+    stop_looking(&mut a, id);
+}
+
+#[test]
+fn 主机信息_没有链路的只连在跑的_不装也不占平常的位置() {
+    let world = world(false);
+    world.host.install();
+    world.host.entry.store(true, Ordering::SeqCst);
+    let (mut a, _) = world.front();
+    let id = look(&mut a, "all");
+    let hosts = seen(&mut a, id, ON);
+    assert_eq!(hosts[1].name, "测试主机");
+    let info = hosts[1].info.as_ref().unwrap();
+    assert!(info.mem.total > 0 && !info.disks.is_empty() && info.os.is_empty());
+    let runs = world.host.runs();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert!(runs[0].contains("/.kuai/bin/kuai") && runs[0].contains("--attach"));
+    assert!(world.local.hosts.live().is_empty(), "不算平常的链路");
+
+    // 前端来连：照常拨一条，看主机信息的换到它上面，只连的那条没人用了
+    let (mut b, _) = world.front();
+    let hello = joined(&mut b, world.hello(json!({ "bundle": world.bundle })));
+    assert_eq!(hello["build"], "9.9.9-remote");
+    assert_eq!(world.host.runs().len(), 2);
+    wait_until("换到平常的链路上", || {
+        world.local.hosts.sweep(Duration::ZERO);
+        world.host.conns() == 2 && world.host.sessions.locked()[0].exit().is_some()
+    });
+    seen(&mut a, id, ON);
+    assert_eq!(world.host.runs().len(), 2, "没有再起 ssh");
+    stop_looking(&mut a, id);
+}
+
+#[test]
+fn 主机信息_连不上的写明原因_不动那台主机() {
+    let off = |state: HostState, ready: &dyn Fn(&World)| {
+        let world = world(false);
+        ready(&world);
+        let (mut a, _) = world.front();
+        let id = look(&mut a, "all");
+        let why = seen(&mut a, id, |host| host.state == state)
+            .pop()
+            .unwrap()
+            .why;
+        stop_looking(&mut a, id);
+        assert_eq!(world.host.asked(), 0, "不问人");
+        (why, world.host.runs().len(), world)
+    };
+    let entry = |world: &World| world.host.entry.store(true, Ordering::SeqCst);
+
+    let (why, runs, world) = off(HostState::Off, &|_| {});
+    assert_eq!((why.as_str(), runs), (tr("尚未安装 Kuai"), 1));
+    assert!(world.host.installed.locked().is_none());
+
+    let (why, runs, _) = off(HostState::Off, &|world| {
+        entry(world);
+        world.host.stopped.store(true, Ordering::SeqCst);
+    });
+    assert_eq!((why.as_str(), runs), (tr("常驻进程未运行"), 1));
+
+    let (why, runs, _) = off(HostState::Old, &|world| {
+        entry(world);
+        world.host.old.store(true, Ordering::SeqCst);
+    });
+    assert_eq!(
+        (why.as_str(), runs),
+        (tr("此主机的常驻进程版本过旧，请更新"), 1)
+    );
+
+    // 停用的不连
+    let set = |change: fn(&mut Server)| {
+        move |world: &World| {
+            entry(world);
+            let mut server = world.server();
+            change(&mut server);
+            let ops = [Op::SetServer { server }];
+            world.local.workspaces.apply(&ops).unwrap();
+        }
+    };
+    let (why, runs, _) = off(HostState::Disabled, &set(|server| server.disabled = true));
+    assert_eq!((why.as_str(), runs), (tr("已停用"), 0));
+}
+
+#[test]
+fn 主机信息_没存密码的不问人_改了设置重新连() {
+    let world = world(true);
+    world.host.entry.store(true, Ordering::SeqCst);
+    world.host.require("pw");
+    let (mut a, _) = world.front();
+    let id = look(&mut a, "all");
+    let why = seen(&mut a, id, OFF).pop().unwrap().why;
+    assert_eq!(why, tr("登录被拒绝：密钥或密码错误，或已取消输入"));
+    assert_eq!((world.host.asked(), world.host.runs().len()), (0, 1));
+
+    // 主机换成了 Windows，名单里的设置也改了：照新的重新连，两种写法都试
+    *world.host.password.locked() = None;
+    *world.host.windows.locked() = Some("AMD64".into());
+    world.host.sh.store(false, Ordering::SeqCst);
+    let mut server = world.server();
+    server.password_auth = false;
+    let ops = [Op::SetServer { server }];
+    world.local.workspaces.apply(&ops).unwrap();
+    seen(&mut a, id, ON);
+    let runs = world.host.runs();
+    assert_eq!(runs.len(), 3, "{runs:?}");
+    assert!(runs[2].starts_with("cmd ") && runs[2].contains(r".\kuai.exe --attach"));
+
+    // 从名单里删掉：不列了
+    let ops = [Op::RemoveServer { id: "s1".into() }];
+    world.local.workspaces.apply(&ops).unwrap();
+    loop {
+        let (response, _) = a.next();
+        let all: HostsInfo = serde_json::from_value(response.result.unwrap()).unwrap();
+        if all.hosts.len() == 1 {
+            break;
+        }
+    }
+    stop_looking(&mut a, id);
 }

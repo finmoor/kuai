@@ -60,12 +60,26 @@ pub fn entry_script_for(profile: &Profile) -> String {
     launch_script(profile, "bin/kuai")
 }
 
+/// 同 [`entry_script`]，只连在跑的常驻进程（`kuaid --attach`）：没在跑的不拉起，也不换版本。
+pub fn attach_script() -> String {
+    sh_script(profile::current(), "bin/kuai", "--attach")
+}
+
+/// Windows 主机上的 [`attach_script`]。
+pub fn windows_attach_script() -> String {
+    cmd_script(profile::current(), ("bin", "kuai.exe"), "--attach")
+}
+
 /// `program`（`~/.kuai` 下的路径）在就启动它的转接程序，不在就报告系统和架构。
 /// 包一层 `sh -c`，用户的登录 shell 是 fish 之类时也能跑。
 pub fn launch_script(profile: &Profile, program: &str) -> String {
+    sh_script(profile, program, "--connect")
+}
+
+fn sh_script(profile: &Profile, program: &str, flag: &str) -> String {
     let (pre, home) = sh_home(profile);
     format!(
-        r#"sh -c '{pre}A="{home}/.kuai/{program}"; if [ -x "$A" ]; then echo {START_MARKER}; exec "$A" --connect; fi; echo "{MISSING_MARKER} $(uname -s) $(uname -m)"'"#
+        r#"sh -c '{pre}A="{home}/.kuai/{program}"; if [ -x "$A" ]; then echo {START_MARKER}; exec "$A" {flag}; fi; echo "{MISSING_MARKER} $(uname -s) $(uname -m)"'"#
     )
 }
 
@@ -91,8 +105,12 @@ pub fn windows_entry_script_for(profile: &Profile) -> String {
 /// 启动时写 `.\<program>`：光写名字，设了 `NoDefaultCurrentDirectoryInExePath` 的系统上 cmd 不在
 /// 当前目录里找，会落到 PATH 里别的那一个（固定入口所在的目录就在 PATH 里）。
 pub fn windows_launch_script(profile: &Profile, dir: &str, program: &str) -> String {
+    cmd_script(profile, (dir, program), "--connect")
+}
+
+fn cmd_script(profile: &Profile, (dir, program): (&str, &str), flag: &str) -> String {
     let (pre, home, _) = cmd_home(profile);
     format!(
-        r#"cmd /v:on /c "{pre}2>nul cd /d {home}\.kuai\{dir} || (echo {MISSING_MARKER} Windows %PROCESSOR_ARCHITECTURE%& exit /b 0) & (if not exist {program} (echo {MISSING_MARKER} Windows %PROCESSOR_ARCHITECTURE%& exit /b 0)) & echo {START_MARKER}& .\{program} --connect""#
+        r#"cmd /v:on /c "{pre}2>nul cd /d {home}\.kuai\{dir} || (echo {MISSING_MARKER} Windows %PROCESSOR_ARCHITECTURE%& exit /b 0) & (if not exist {program} (echo {MISSING_MARKER} Windows %PROCESSOR_ARCHITECTURE%& exit /b 0)) & echo {START_MARKER}& .\{program} {flag}""#
     )
 }

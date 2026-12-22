@@ -9,6 +9,9 @@
 //! 密码、口令：先用知道的（[`Hosts::secret`]：这次运行期间输入过、登录上了的，没有就是存着的）自动
 //! 回答一次，没有、不对的问发起这次连接的前端；不许问人的（后台重连）直接失败。
 //!
+//! 只连（[`Hosts::attach`]）：不问人，也不装、不升级、不启动对面的 kuaid，在跑就连上看一眼。这样连着的
+//! 另放一处（对面可能是旧的），有平常的链路时用平常的。
+//!
 //! 测试连接（[`Hosts::test`]）照给的设置另起一个 ssh 登录一次，只问主机的情况：不占链路，不装、不启动
 //! kuaid。
 //!
@@ -82,6 +85,8 @@ impl Runner for Ssh {
 /// 这台电脑到各台主机的链路。
 pub struct Hosts {
     slots: Mutex<HashMap<String, Slot>>,
+    /// 只连的那些（[`Self::attach`]）
+    attached: Mutex<HashMap<String, Slot>>,
     /// 这次运行期间前端输入过、登录上了的密码和口令，按主机 id：同一次连接后面的 ssh、之后的重连
     /// 不用再问。只在内存里，没有前端连着时清掉
     typed: Mutex<HashMap<String, Typed>>,
@@ -222,6 +227,8 @@ pub struct Front<'a> {
     pub request: u64,
     /// 不许问人（后台重连）
     pub quiet: bool,
+    /// 只连：不装、不升级、不启动主机上的 kuaid（见 [`Hosts::attach`]）
+    pub attach: bool,
     /// 它随带的安装包
     pub bundle: Option<&'a Bundle>,
     /// 它的环境变量：它那条连接转发过来的 ssh-agent
@@ -235,6 +242,24 @@ pub struct Front<'a> {
     /// 别的主机替它那边的 ssh 问的话（经转接连它名下的主机时）转给它问：编号、引起的请求换成这边的，
     /// 返回回答
     pub ask: RelayAsker,
+}
+
+impl<'a> Front<'a> {
+    /// 后台自己连，没有前端：不问人，进度没人看。
+    fn nobody(abort: &'a Abort) -> Front<'a> {
+        Front {
+            conn: 0,
+            request: 0,
+            quiet: true,
+            attach: false,
+            bundle: None,
+            env: Vec::new(),
+            abort,
+            progress: Arc::new(|_| {}),
+            asking: Arc::new(|| false),
+            ask: Arc::new(|_| None),
+        }
+    }
 }
 
 impl Front<'_> {
@@ -389,6 +414,7 @@ impl Hosts {
     pub fn with_runner(runner: Box<dyn Runner>, secrets: Arc<Secrets>) -> Arc<Hosts> {
         let hosts = Arc::new(Hosts {
             slots: Mutex::default(),
+            attached: Mutex::default(),
             typed: Mutex::default(),
             secrets,
             windows: Mutex::default(),
@@ -434,13 +460,26 @@ impl Hosts {
 
     /// 有链路连着、正在拨，有端口转发开着：常驻进程不算闲着。
     pub fn busy(&self) -> bool {
-        !self.slots.locked().is_empty() || !self.forwards.locked().is_empty()
+        self.pools().iter().any(|pool| !pool.locked().is_empty())
+            || !self.forwards.locked().is_empty()
+    }
+
+    /// 平常的链路、只连的链路各放一处。
+    fn pools(&self) -> [&Mutex<HashMap<String, Slot>>; 2] {
+        [&self.slots, &self.attached]
+    }
+
+    fn pool(&self, attach: bool) -> &Mutex<HashMap<String, Slot>> {
+        match attach {
+            true => &self.attached,
+            false => &self.slots,
+        }
     }
 
     /// 各条链路都断开、端口转发都停（要退出、升级）。
     pub fn stop_all(&self) {
-        let slots = inner_first(self.slots.locked().drain().collect());
-        for slot in slots {
+        let drained = self.pools().map(|pool| pool.locked().drain().collect());
+        for slot in drained.into_iter().flat_map(inner_first) {
             if let Slot::Up(link, _) = slot {
                 link.retire(Down::Retired);
             }
@@ -454,18 +493,15 @@ impl Hosts {
     /// 名单变了（现在是 `store`）：照旧设置连着的链路断开，上面的前端收到原因、被挂断，再连就照新的
     /// 拨。照旧设置正在拨的让出位置（拨好了也不留），新来的马上照新的拨。照旧设置开着的端口转发停掉。
     pub fn follow(&self, store: &Store) {
-        let outdated = {
-            let mut slots = self.slots.locked();
-            let moved = |key: &String, slot: &mut Slot| {
-                let way = match slot {
-                    Slot::Up(_, way) => &*way,
-                    Slot::Dialing(dialing) => &dialing.way,
-                };
-                Way::of(store, key).ok().as_ref() != Some(way)
+        let moved = |key: &String, slot: &mut Slot| {
+            let way = match slot {
+                Slot::Up(_, way) => &*way,
+                Slot::Dialing(dialing) => &dialing.way,
             };
-            inner_first(slots.extract_if(moved).collect())
+            Way::of(store, key).ok().as_ref() != Some(way)
         };
-        for slot in outdated {
+        let outdated = (self.pools()).map(|pool| pool.locked().extract_if(moved).collect());
+        for slot in outdated.into_iter().flat_map(inner_first) {
             match slot {
                 Slot::Up(link, _) => link.retire(Down::Changed),
                 Slot::Dialing(dialing) => dialing.outdated.store(true, Ordering::Release),
@@ -530,22 +566,60 @@ impl Hosts {
     /// 后台用（同步）：接通名单里的 `key`，有现成的链路就用。不许问人：要密码、要确认主机密钥而没存着
     /// 的直接失败。返回链路和占着它的 [`Hold`]（丢掉才算没人用）。
     pub fn quiet_link(&self, key: &str, local: &Local) -> Result<(Arc<Link>, Hold)> {
-        let way = Way::of(&local.store, key)?;
-        let abort = Abort::default();
-        let front = Front {
-            conn: 0,
-            request: 0,
-            quiet: true,
-            bundle: None,
-            env: Vec::new(),
-            abort: &abort,
-            progress: Arc::new(|_| {}),
-            asking: Arc::new(|| false),
-            ask: Arc::new(|_| None),
+        self.unattended(key, local, &Front::nobody(&Abort::default()))
+    }
+
+    /// 只连名单里的 `key`：有平常的链路就用它，没有就不问人地连一条，主机上的 kuaid 没装、没在跑、
+    /// 太旧都是 Err，不去动它。`abort`：不等了。
+    pub fn attach(&self, key: &str, local: &Local, abort: &Abort) -> Result<(Arc<Link>, Hold)> {
+        let live = {
+            let way = Way::of(&local.store, key)?;
+            match self.slots.locked().get(key) {
+                Some(Slot::Up(link, dialed)) if *dialed == way => Some(link.clone()),
+                _ => None,
+            }
         };
-        let (link, _) = self.link((key, &way), &front, local)?;
+        if let Some(link) = live
+            && let Some(hold) = link.hold()
+        {
+            return Ok((link, hold));
+        }
+        let front = Front {
+            attach: true,
+            ..Front::nobody(abort)
+        };
+        self.unattended(key, local, &front)
+    }
+
+    /// `link` 是只连的那条，而到 `key` 已经有平常的链路了：该换过去。
+    pub fn superseded(&self, key: &str, link: &Arc<Link>) -> bool {
+        self.usual(key)
+            .is_some_and(|usual| !Arc::ptr_eq(&usual, link))
+    }
+
+    fn unattended(&self, key: &str, local: &Local, front: &Front) -> Result<(Arc<Link>, Hold)> {
+        let way = Way::of(&local.store, key)?;
+        let (link, _) = self.link((key, &way), front, local)?;
         let hold = link.hold().ok_or_else(|| anyhow!("{}", tr("连接已断开")))?;
         Ok((link, hold))
+    }
+
+    /// 到 `key` 平常的那条链路，连着的才有。
+    pub fn usual(&self, key: &str) -> Option<Arc<Link>> {
+        match self.slots.locked().get(key) {
+            Some(Slot::Up(link, _)) if !link.is_down() => Some(link.clone()),
+            _ => None,
+        }
+    }
+
+    /// 正在拨的、连着的（true）：主机的键。
+    pub fn phases(&self) -> HashMap<String, bool> {
+        (self.slots.locked().iter())
+            .filter_map(|(key, slot)| match slot {
+                Slot::Up(link, _) => (!link.is_down()).then(|| (key.clone(), true)),
+                Slot::Dialing(_) => Some((key.clone(), false)),
+            })
+            .collect()
     }
 
     /// 现在连着的链路（主机的键）。
@@ -565,12 +639,13 @@ impl Hosts {
         front: &Front,
         local: &Local,
     ) -> Result<(Arc<Link>, bool)> {
+        let pool = self.pool(front.attach);
         loop {
             if front.abort.fired() {
                 bail!(ApiError::new(ErrorCode::Cancelled, tr("已取消")));
             }
             let (mine, replaced) = {
-                let mut slots = self.slots.locked();
+                let mut slots = pool.locked();
                 match slots.get(key) {
                     Some(Slot::Up(link, dialed)) if !link.is_down() && dialed == way => {
                         return Ok((link.clone(), false));
@@ -597,7 +672,7 @@ impl Hosts {
                 Ok(mine) => {
                     // 出去的时候一定交代结果：等着的不会一直等
                     let mut pending = Pending {
-                        hosts: self,
+                        pool,
                         key,
                         dialing: &mine,
                         abort: front.abort,
@@ -636,6 +711,10 @@ impl Hosts {
 
     /// 拨号：登录、必要时安装、启动、握手。
     fn dial(&self, key: &str, front: &Front, local: &Local) -> Result<Arc<Link>> {
+        if front.attach {
+            let plan = Plan::new(key, front, local, (None, false))?;
+            return Ok(Link::start(self.establish_running(&plan, front)?));
+        }
         let kit = Kit::pick(front.bundle, (&local.build, &local.exe))?;
         let ready = match key.rsplit_once('>') {
             None => {
@@ -876,7 +955,9 @@ impl Hosts {
                     windows = !windows;
                 }
                 // 这两条脚本不启动 kuaid，不会走到握手
-                Started::Ready(_) => bail!(tr("连接失败")),
+                Started::Ready(_) | Started::Silent { .. } | Started::Rejected(_) => {
+                    bail!(tr("连接失败"))
+                }
             }
         }
     }
@@ -983,6 +1064,65 @@ impl Hosts {
                     })?;
                     installed = true;
                 }
+                failed @ (Started::Silent { .. } | Started::Rejected(_)) => {
+                    return Err(failed.failure().unwrap_or_else(|| anyhow!(tr("连接失败"))));
+                }
+            }
+        }
+    }
+
+    /// 连上去、握手，主机上的 kuaid 得已经在跑（见 [`Self::attach`]）。连不上的原因是一句短的，
+    /// 直接给人看。
+    fn establish_running(&self, plan: &Plan, front: &Front) -> Result<Ready> {
+        let mut windows = self.windows.locked().contains(plan.key);
+        let mut refused: Option<String> = None;
+        loop {
+            let script = match windows {
+                true => boot::windows_attach_script(),
+                false => boot::attach_script(),
+            };
+            let started = self.session(plan, front, (&script, false), false, |pipes| {
+                start::start(pipes, true, &plan.watch)
+            })?;
+            match started {
+                Started::Ready(ready) => {
+                    let mut known = self.windows.locked();
+                    match windows {
+                        true => known.insert(plan.key.to_string()),
+                        false => known.remove(plan.key),
+                    };
+                    return Ok(ready);
+                }
+                // 两种写法各试一次，见 `establish`
+                Started::Refused(message) => match refused.take() {
+                    Some(first) => bail!("{first}"),
+                    None => {
+                        refused = Some(message);
+                        windows = !windows;
+                    }
+                },
+                Started::Missing { os, .. } => {
+                    if boot::server_os(&os) == Some(Os::Windows) && !windows {
+                        windows = true;
+                        continue;
+                    }
+                    bail!(ApiError::new(ErrorCode::NotFound, tr("尚未安装 Kuai")));
+                }
+                Started::Silent {
+                    timed_out: true, ..
+                } => bail!(tr("常驻进程无响应")),
+                // 不认 `--attach` 的旧版
+                Started::Silent { .. } => {
+                    bail!(ApiError::new(
+                        ErrorCode::Unsupported,
+                        tr("此主机的常驻进程版本过旧，请更新")
+                    ))
+                }
+                // 没在跑，由 `--attach` 说的（见 `bridge::attach`）：那边不知道这边的语言，自己写
+                Started::Rejected(err) if err.code == ErrorCode::NotFound => {
+                    bail!(ApiError::new(err.code, tr("常驻进程未运行")))
+                }
+                Started::Rejected(err) => bail!(err),
             }
         }
     }
@@ -1121,7 +1261,7 @@ impl Drop for Tags {
 
 /// 正在拨的那一次的收尾：把结果交代给等着的，位置换成拨好的链路（没拨成就让出来）。
 struct Pending<'a> {
-    hosts: &'a Hosts,
+    pool: &'a Mutex<HashMap<String, Slot>>,
     key: &'a str,
     dialing: &'a Arc<Dialing>,
     abort: &'a Abort,
@@ -1135,7 +1275,7 @@ impl Drop for Pending<'_> {
             .result
             .take()
             .unwrap_or_else(|| Err(ApiError::new(ErrorCode::Internal, tr("连接失败"))));
-        let mut slots = self.hosts.slots.locked();
+        let mut slots = self.pool.locked();
         let mine = matches!(slots.get(self.key), Some(Slot::Dialing(current)) if Arc::ptr_eq(current, self.dialing));
         match (&result, mine) {
             (Ok(link), true) => {
@@ -1183,11 +1323,12 @@ impl Dialing {
 impl Hosts {
     /// 看一遍：没人用满了 `idle` 的链路收掉，断了的让出位置。
     pub(crate) fn sweep(&self, idle: Duration) {
-        let mut slots = self.slots.locked();
-        slots.retain(|_, slot| match slot {
-            Slot::Up(link, _) => !link.retire_if_idle(idle),
-            Slot::Dialing(_) => true,
-        });
+        for pool in self.pools() {
+            pool.locked().retain(|_, slot| match slot {
+                Slot::Up(link, _) => !link.retire_if_idle(idle),
+                Slot::Dialing(_) => true,
+            });
+        }
     }
 }
 

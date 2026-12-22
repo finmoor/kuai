@@ -202,6 +202,7 @@ pub fn method_allowed(method: &str) -> bool {
         // SSH 页
         "ssh.open",
         "ssh.load",
+        "system.watch",
         "ssh.sync.status",
         "ssh.secret.list",
         "ssh.secret.set",
@@ -370,6 +371,7 @@ mod tests {
             "repo.log",
             "fs.read",
             "ssh.open",
+            "system.watch",
             "ssh.secret.set",
             "ssh.secret.list",
             "ssh.key.create",

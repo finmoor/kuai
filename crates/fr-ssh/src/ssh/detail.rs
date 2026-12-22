@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use fr_core::protocol::SshLoad;
+use fr_core::protocol::SystemInfo;
 use futures::StreamExt as _;
 use gpui_kit::component::notification::NotificationType;
 
@@ -20,15 +20,10 @@ const RETRY: Duration = Duration::from_secs(15);
 /// 正盯着的那台主机的负载。
 pub(super) struct Load {
     host: String,
-    latest: Option<SshLoad>,
+    latest: Option<SystemInfo>,
     /// 读不出来（不是 Linux、连不上）：不显示
     none: bool,
     _task: Task<()>,
-}
-
-/// 占了百分之几。
-fn percent(used: u64, total: u64) -> Option<u32> {
-    (total > 0).then(|| (used.min(total) * 100 / total) as u32)
 }
 
 fn now_secs() -> u64 {
@@ -109,7 +104,7 @@ impl SshPage {
         });
     }
 
-    fn load_arrived(&mut self, host: &str, latest: Option<SshLoad>, cx: &mut Context<Self>) {
+    fn load_arrived(&mut self, host: &str, latest: Option<SystemInfo>, cx: &mut Context<Self>) {
         if let Some(load) = self.load.as_mut().filter(|load| load.host == host) {
             load.none = latest.is_none();
             load.latest = latest;
@@ -174,14 +169,15 @@ impl SshPage {
             Some(part) => format!("{part}%"),
             None => "—".to_string(),
         };
-        let cpu = latest.and_then(|load| load.cpu);
-        let memory = latest.and_then(|load| percent(load.mem_used, load.mem_total));
-        let disk = latest.and_then(|load| percent(load.disk_used, load.disk_total));
-        let memory_text = match latest.filter(|load| load.mem_total > 0) {
+        let cpu = latest.and_then(|load| load.cpu.percent);
+        let memory = latest.and_then(|load| load.mem.percent());
+        // 系统所在的分区
+        let disk = latest.and_then(|load| load.disks.first()?.percent());
+        let memory_text = match latest.filter(|load| load.mem.total > 0) {
             Some(load) => format!(
                 "{} / {}",
-                fr_ui::text::human_size(load.mem_used),
-                fr_ui::text::human_size(load.mem_total)
+                fr_ui::text::human_size(load.mem.used),
+                fr_ui::text::human_size(load.mem.total)
             ),
             None => "—".to_string(),
         };
@@ -400,17 +396,5 @@ impl SshPage {
             .child(split())
             .child(actions)
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::percent;
-
-    #[test]
-    fn 占了百分之几_总数读不到时没有() {
-        assert_eq!(percent(1, 4), Some(25));
-        assert_eq!(percent(9, 4), Some(100));
-        assert_eq!(percent(1, 0), None);
     }
 }

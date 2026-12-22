@@ -71,6 +71,7 @@ mod secrets;
 mod skill;
 mod sshx;
 mod sync;
+mod system;
 mod tasks;
 mod term;
 mod trust;
@@ -146,6 +147,8 @@ fn main() {
             std::process::exit(sshx::route::helper(host, to_host, to_port))
         }
         ["--connect"] => bridge::connect(),
+        // 只连在跑的常驻进程：别的主机来问主机信息（见 `system::hosts`）
+        ["--attach"] => bridge::attach(),
         // 手机扫码后用临时密钥登录，sshd 只许运行这个（见 `pair`）
         ["--pair", id] => pair::run(id),
         ["--daemon"] => daemon::run(None),

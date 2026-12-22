@@ -209,6 +209,8 @@ kuai proxy status | set <address> | clear | opencode yes|no  # HTTP proxy for ne
 kuai quota [--provider claude|codex|agy] [--refresh] --json   # Subscription quota: check what remains before delegating tasks
 kuai models <program-or-preset> [--refresh] --json            # Available models, reasoning effort, speed tiers, and permission modes
 kuai programs [--refresh] --json                               # Versions, updates, and sign-in status of the four AI programs
+kuai system [--all] --json                                     # CPU, memory, disks, network, GPUs, and processes of this host; --all: every host in the list
+kuai ssh system <host> --json                                  # The same for an SSH host (Linux only)
 kuai status                                                 # Version, uptime, terminals, tasks, and autostart
 kuai paths | version
 kuai log [-f] [-n 100] [--since 10m]

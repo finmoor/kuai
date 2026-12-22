@@ -29,6 +29,10 @@ pub fn ssh(ctx: &Ctx, cmd: SshCmd) -> Result<()> {
             let id = find_host(&store, &host)?.id.clone();
             super::session::ssh_connect(ctx, &mut client, &id, attach)
         }
+        SshCmd::System { host, watch } => {
+            let id = find_host(&client.store()?, &host)?.id.clone();
+            super::system::ssh(ctx, watch, &mut client, id)
+        }
         SshCmd::Host(cmd) => host(ctx, &mut client, cmd),
         SshCmd::Group(cmd) => group(ctx, &mut client, cmd),
         SshCmd::Secret(cmd) => secret(ctx, &mut client, cmd),

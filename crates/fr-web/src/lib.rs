@@ -687,6 +687,18 @@ pub fn uptime_text(seconds: f64) -> String {
     fr_core::task_text::uptime(seconds.max(0.0) as u64)
 }
 
+/// 主机信息里的百分比（内存、磁盘、显存）：用了 `used`、还能用 `free`。读不到的没有。
+#[wasm_bindgen]
+pub fn usage_percent(used: f64, free: f64) -> Option<u32> {
+    fr_core::system::percent(used.max(0.0) as u64, free.max(0.0) as u64)
+}
+
+/// 用到这么多算快满了：换颜色。
+#[wasm_bindgen]
+pub fn usage_high(percent: u32) -> bool {
+    fr_core::system::high(percent)
+}
+
 /// 代理地址填的：存的写法；写法不对报错（说明）。
 #[wasm_bindgen]
 pub fn proxy_typed(text: &str) -> Result<String, JsError> {
