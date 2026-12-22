@@ -1,6 +1,9 @@
 //! 主机来源：插件列出一批主机（清单的 `[[hosts]]`），叠在名单上（[`fr_core::store::Found`]）推给各端。
 //! 不存盘、不同步。有客户端连着时照清单写的隔几分钟列一次；列不成的留着上次的，写明原因。
 //!
+//! 插件变了（[`Sources::changed`]）当场从名单上拿掉没有了的，新有的叫醒后台的线程去列。有客户端连上来
+//! （[`Sources::poke`]）也叫醒它：命令行连一下就断，不能等它醒来再看有没有人连着。
+//!
 //! 各个来源的设置（默认用户名、默认密钥、清单里声明的几样）存在 [`FILE`]，密码类的另存（见
 //! `native::safe`）。
 
@@ -64,11 +67,14 @@ struct State {
     turns: BTreeMap<String, Arc<Mutex<()>>>,
     /// 到时候了、正在列的
     busy: BTreeSet<String>,
+    /// 插件变过几次：列着的时候变了的，这一次不算数，要重列
+    changes: u64,
     poked: bool,
 }
 
 struct Last {
-    at: Instant,
+    /// 什么时候列的；None：该重列了
+    at: Option<Instant>,
     listed: Vec<ListedHost>,
     error: String,
 }
@@ -95,17 +101,14 @@ fn run(weak: Weak<Shared>) {
         let Some(shared) = weak.upgrade() else {
             return;
         };
-        if shared.has_clients() {
+        let poked = std::mem::take(&mut shared.sources.state.locked().poked);
+        if poked || shared.has_clients() {
             look(&shared);
         }
-        let mut state = shared.sources.state.locked();
+        let state = shared.sources.state.locked();
         if !state.poked {
-            state = (shared.sources.wake)
-                .wait_timeout(state, TICK)
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
+            let _ = shared.sources.wake.wait_timeout(state, TICK);
         }
-        state.poked = false;
     }
 }
 
@@ -117,44 +120,61 @@ fn look(shared: &Arc<Shared>) {
         let every = if def.every == 0 { EVERY } else { def.every };
         {
             let mut state = shared.sources.state.locked();
-            let due = (state.last.get(&id))
-                .is_none_or(|last| last.at.elapsed() >= Duration::from_secs(every * 60));
+            let due = (state.last.get(&id).and_then(|last| last.at))
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(every * 60));
             if !due || !state.busy.insert(id.clone()) {
                 continue;
             }
         }
         let shared = shared.clone();
         std::thread::spawn(move || {
-            shared.sources.list(&shared, &plugin, &def);
+            let current = shared.sources.list(&shared, &plugin, &def);
             shared.sources.state.locked().busy.remove(&id);
             shared.sources.lay(&shared);
+            if !current {
+                shared.sources.poke();
+            }
         });
     }
 }
 
 impl Sources {
-    /// 插件变了（启用、停用、卸载、改设置）：马上看一遍。
+    /// 有客户端连上来了：看一遍有没有到时候的。
     pub fn poke(&self) {
         self.state.locked().poked = true;
         self.wake.notify_all();
     }
 
-    /// 请插件列一遍，记下。
-    fn list(&self, shared: &Shared, plugin: &str, def: &HostsDef) {
+    /// 插件变了（启用、停用、卸载、改设置）：名单当场跟上，要列的叫醒后台的线程去列。
+    pub fn changed(&self, shared: &Shared) {
+        self.state.locked().changes += 1;
+        self.lay(shared);
+        self.poke();
+    }
+
+    /// 请插件列一遍，记下。列着的时候插件变了的是 false：要重列。
+    fn list(&self, shared: &Shared, plugin: &str, def: &HostsDef) -> bool {
         let id = format!("{plugin}/{}", def.id);
         let turn = (self.state.locked().turns.entry(id.clone()).or_default()).clone();
         let _turn = turn.locked();
+        let changes = self.state.locked().changes;
         self.move_secrets(shared, plugin, def);
         let kept = (self.state.locked().configs.get(&id).cloned()).unwrap_or_default();
         let values = form::filled(&def.fields, &whole(shared, plugin, def, &kept));
         let done = shared.native.list_hosts(plugin, def, values);
         let mut state = self.state.locked();
+        let current = state.changes == changes;
+        // 停用了、卸载了的不记：卸载时清掉的不能再写回来
+        let sources = shared.native.host_sources();
+        if !(sources.iter()).any(|(name, one)| name == plugin && one.id == def.id) {
+            return current;
+        }
         let last = state.last.entry(id.clone()).or_insert_with(|| Last {
-            at: Instant::now(),
+            at: None,
             listed: Vec::new(),
             error: String::new(),
         });
-        last.at = Instant::now();
+        last.at = current.then(Instant::now);
         last.error = match done {
             Ok(mut listed) => {
                 listed.truncate(MOST);
@@ -168,6 +188,7 @@ impl Sources {
                 err
             }
         };
+        current
     }
 
     /// 以前写在文件里的密码类搬走。
@@ -191,9 +212,17 @@ impl Sources {
         let _laying = self.laying.locked();
         let store = shared.workspaces.get();
         let found = {
-            let state = self.state.locked();
+            let mut state = self.state.locked();
+            let sources = shared.native.host_sources();
+            let ids: BTreeSet<String> = (sources.iter())
+                .map(|(plugin, def)| format!("{plugin}/{}", def.id))
+                .collect();
+            // 停用了的：再启用时先给上次的，马上重列
+            for (_, last) in state.last.iter_mut().filter(|(id, _)| !ids.contains(*id)) {
+                last.at = None;
+            }
             let has_key = |key: &str| store.key(key).is_some();
-            (shared.native.host_sources().iter())
+            (sources.iter())
                 .map(|(plugin, def)| state.found(plugin, def, &has_key))
                 .collect::<Vec<Found>>()
         };
@@ -491,6 +520,111 @@ mod tests {
         assert!(host(&user).is_none());
     }
 
+    /// 装着插件 `ts` 的 kuaid，没有客户端连着。它起不来，列一遍就是记下一个错。
+    fn with_plugin() -> (crate::files::tests::TempDir, Arc<Shared>) {
+        let dir = crate::files::tests::TempDir::new();
+        let source = dir.0.join("ts");
+        std::fs::create_dir_all(&source).unwrap();
+        let manifest = "protocol = 4\nname = \"ts\"\nversion = \"1\"\nrun = [\"kuai-no-such-program\"]\n\
+                        [[hosts]]\nid = \"main\"\nname = \"来源\"\n";
+        std::fs::write(source.join("plugin.toml"), manifest).unwrap();
+        let shared = Shared::with_dirs(
+            crate::term::tests::fake_registry().0,
+            None,
+            "test".into(),
+            dir.0.clone(),
+            crate::workspaces::Workspaces::new(dir.0.join("workspaces.json")),
+        );
+        shared.native.load_plugins(dir.0.join("kuai"));
+        ask(
+            &shared,
+            "plugin.add",
+            serde_json::json!({ "source": source }),
+        );
+        (dir, shared)
+    }
+
+    /// 同 `plugin.*` 的请求做的：改完就跟上。
+    fn ask(shared: &Shared, method: &str, params: Value) -> Value {
+        let done = shared.native.plugin_request(method, params).unwrap();
+        shared.sources.changed(shared);
+        done
+    }
+
+    fn enable(shared: &Shared) {
+        let listed = ask(shared, "plugin.list", Value::Null);
+        let digest = (listed["plugins"].as_array().unwrap().iter())
+            .find(|one| one["name"] == "ts")
+            .unwrap()["digest"]
+            .clone();
+        let params = serde_json::json!({ "name": "ts", "digest": digest });
+        ask(shared, "plugin.enable", params);
+    }
+
+    /// 名单上的来源和它没列成的原因。
+    fn laid(shared: &Shared) -> Vec<(String, bool)> {
+        (shared.workspaces.get().found.iter())
+            .map(|one| (one.id.clone(), !one.error.is_empty()))
+            .collect()
+    }
+
+    #[test]
+    fn 命令行连一下就断_启用照样去列_停用当场就没有() {
+        let (_dir, shared) = with_plugin();
+        start(&shared);
+        // 后台的线程先睡下
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!shared.has_clients());
+        for _ in 0..3 {
+            enable(&shared);
+            // 名单上当场就有它；没有客户端连着也去列
+            assert_eq!(laid(&shared).len(), 1);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !laid(&shared)[0].1 {
+                assert!(Instant::now() < deadline, "一直没去列");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            ask(
+                &shared,
+                "plugin.disable",
+                serde_json::json!({ "name": "ts" }),
+            );
+            assert!(laid(&shared).is_empty());
+        }
+    }
+
+    #[test]
+    fn 列着的时候停用了_卸载了的不记_又启用的重列() {
+        let (_dir, shared) = with_plugin();
+        enable(&shared);
+        let (plugin, def) = shared.native.host_sources().remove(0);
+        let at = |shared: &Shared| {
+            let state = shared.sources.state.locked();
+            state.last.get("ts/main").map(|last| last.at.is_some())
+        };
+        assert!(shared.sources.list(&shared, &plugin, &def));
+        assert_eq!(at(&shared), Some(true));
+        // 停用过的再启用：先给上次的，要重列
+        ask(
+            &shared,
+            "plugin.disable",
+            serde_json::json!({ "name": "ts" }),
+        );
+        enable(&shared);
+        assert_eq!(at(&shared), Some(false));
+        // 卸载后才列完的不写回来
+        ask(
+            &shared,
+            "plugin.remove",
+            serde_json::json!({ "name": "ts" }),
+        );
+        shared.sources.removed(&shared, "ts", false);
+        shared.sources.list(&shared, &plugin, &def);
+        assert_eq!(at(&shared), None);
+        shared.sources.lay(&shared);
+        assert!(laid(&shared).is_empty());
+    }
+
     #[test]
     fn 默认密钥没了的不带_重了的只要第一个() {
         let def = HostsDef {
@@ -509,7 +643,7 @@ mod tests {
             ..listed("b", "b")
         };
         let last = Last {
-            at: Instant::now(),
+            at: Some(Instant::now()),
             listed: vec![listed("a", "a"), listed("a", "other"), off],
             error: "上次没成".into(),
         };

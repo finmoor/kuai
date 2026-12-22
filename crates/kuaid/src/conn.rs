@@ -680,6 +680,7 @@ impl Conn {
             peer,
         });
         shared.conns.locked().insert(conn.id, conn.clone());
+        shared.sources.poke();
         conn
     }
 

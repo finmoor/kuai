@@ -578,9 +578,7 @@ fn 主机来源_tailscale_hosts() {
 
     // 停用就不见了，自己另存的还在；名单文件里没有它。存着的密码等卸载才删
     home.kuai(&["plugin", "disable", "tailscale-hosts"]);
-    home.wait("停用后不列", || {
-        (home.kuai(&["ssh", "host", "list", "-q"]) == "h1").then_some(())
-    });
+    assert_eq!(home.kuai(&["ssh", "host", "list", "-q"]), "h1");
     let kept = std::fs::read_to_string(home.dir.join("kuai/workspaces.json"));
     assert!(!kept.unwrap().contains(web));
     status("Running", "100.64.0.88");
@@ -593,6 +591,32 @@ fn 主机来源_tailscale_hosts() {
     home.add("tailscale-hosts");
     home.kuai(&["plugin", "hosts"]);
     assert_eq!(saved(), json!([]));
+}
+
+/// 命令行做完就断开：启用后没有客户端连着也去列，停用后头一次看就没有了。
+#[test]
+fn 主机来源_启用停用时没有别的客户端连着() {
+    let Some(mut home) = Home::new() else { return };
+    let out = stand_in(&mut home, "tailscale");
+    let peers = json!({ "a": { "ID": "nWeb", "HostName": "web", "TailscaleIPs": ["100.64.0.8"], "Online": true } });
+    let said = json!({ "BackendState": "Running", "Peer": peers });
+    std::fs::write(&out, said.to_string()).unwrap();
+    let asked = out.with_extension("args");
+    home.add("tailscale-hosts");
+    for round in 0..4 {
+        if round > 0 {
+            home.kuai(&["plugin", "enable", "tailscale-hosts", "--yes"]);
+        }
+        // 不连 kuaid，只看它问没问 tailscale
+        home.wait("去列", || asked.exists().then_some(()));
+        home.wait("列出主机", || {
+            (home.kuai(&["ssh", "host", "list", "-q"]) == "tailscale-hosts.tailscale.nWeb")
+                .then_some(())
+        });
+        home.kuai(&["plugin", "disable", "tailscale-hosts"]);
+        assert_eq!(home.kuai(&["ssh", "host", "list", "-q"]), "");
+        let _ = std::fs::remove_file(&asked);
+    }
 }
 
 #[test]
