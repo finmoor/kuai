@@ -1,0 +1,170 @@
+{
+  "about": "两题的第一页：单选",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 67,
+      "row": 22,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": "  Ask  Size   Extras   Submit"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Which size?"
+      },
+      {
+        "text": "  ❯ 1. Small"
+      },
+      {
+        "text": "       Compact size option"
+      },
+      {
+        "text": "    2. Large"
+      },
+      {
+        "text": "       Full-size option"
+      },
+      {
+        "text": "    3. Type something else"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "hint": "Compact size option",
+          "id": "o1",
+          "kind": "other",
+          "label": "Small",
+          "selected": true
+        },
+        {
+          "hint": "Full-size option",
+          "id": "o2",
+          "kind": "other",
+          "label": "Large"
+        },
+        {
+          "id": "text",
+          "kind": "text",
+          "label": ""
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "question",
+      "mark": "6aa88e03ea864385",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up",
+        "toggle": "space"
+      },
+      "note": "after",
+      "state": "present",
+      "title": "Which size?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        11
+      ]
+    ],
+    "screen": "ask",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

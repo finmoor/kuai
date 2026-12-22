@@ -559,6 +559,29 @@ impl Screen {
         })
     }
 
+    /// 屏幕上面滚出去的最后 `count` 行（认画面补全比屏幕高的提问用）。没有那么多行、在备用屏里的是空的。
+    pub fn above(&self, count: usize) -> Vec<Row> {
+        let grid = self.term.grid();
+        if self.term.mode().contains(TermMode::ALT_SCREEN) || grid.history_size() < count {
+            return Vec::new();
+        }
+        let cols = grid.columns();
+        (-(count as i32)..0)
+            .map(|line| {
+                let row = &grid[Line(line)];
+                let wraps = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+                let cells = (0..cols)
+                    .map(|col| &row[Column(col)])
+                    .filter(|cell| {
+                        !(cell.flags)
+                            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                    })
+                    .map(|cell| (cell.c, shade(cell, false)));
+                Row::from_cells(cells, wraps)
+            })
+            .collect()
+    }
+
     /// 屏幕上最后一行有字的那一行往上 `rows` 行里，有没有一行写着 `texts` 里的哪一句（英文字母不分
     /// 大小写；只看一行里的，折行不连）。认 AI 助手输入框上下的转圈、提示在说什么用（见
     /// `Activity::work`）。不看屏幕最底下：对话短的时候 Claude Code 的输入框、转圈都画在屏幕上半截，

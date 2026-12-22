@@ -1,0 +1,176 @@
+{
+  "about": "开着询问，输入框还露在底下",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "faint": 11,
+        "text": "  >_ OpenAI Codex (v0.179.0)"
+      },
+      {
+        "faint": 102,
+        "text": "     ~\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\proj"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "                          Enable memories?"
+      },
+      {
+        "faint": 68,
+        "text": "                          Memories are disabled in this TUI session."
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "                        › 1. Yes, enable  Save on the server for new threads without changing"
+      },
+      {
+        "text": "                                          this thread"
+      },
+      {
+        "faint": 28,
+        "text": "                          2. Not now      Keep memories disabled"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "                          Learn more: https://developers.openai.com/codex/memories"
+      },
+      {
+        "faint": 5,
+        "text": "                          enter select · esc back"
+      },
+      {
+        "text": "  Your 2026 Codex Recap"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "› Watch now"
+      },
+      {
+        "text": "  Don’t ask again for 2026                                                                                              ",
+        "wraps": true
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 120,
+        "text": "  ↑↓ choose · enter select · esc dismiss · type to continue                                                             ",
+        "wraps": true
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "faint": 119,
+        "text": "› Ask Codex to do anything                                                                                              ",
+        "wraps": true
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  GPT-6.3-Astra max · ~\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\proj"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0,
+    "title": ""
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "hint": "Save on the server for new threads without changing this thread",
+          "id": "o1",
+          "kind": "other",
+          "label": "Yes, enable",
+          "selected": true
+        },
+        {
+          "hint": "Keep memories disabled",
+          "id": "o2",
+          "kind": "other",
+          "label": "Not now"
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "detail": "Memories are disabled in this TUI session.\nLearn more: https://developers.openai.com/codex/memories",
+      "kind": "menu",
+      "mark": "817f42a968092aae",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "note": "no",
+      "state": "present",
+      "title": "Enable memories?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        9
+      ]
+    ],
+    "screen": "ask",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

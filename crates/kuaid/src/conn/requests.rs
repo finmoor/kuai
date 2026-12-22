@@ -522,10 +522,7 @@ pub(super) fn agent_request(
                         .map(|()| json!({})),
                     _ => serde_json::from_value::<agent::Answer>(params)
                         .map_err(bad)
-                        .and_then(|answer| {
-                            let (id, ask) = (&answer.id, &answer.ask);
-                            native.answer(id, ask, &answer.choice, &answer.message)
-                        })
+                        .and_then(|answer| native.answer(&answer))
                         .map(|()| json!({})),
                 };
                 conn.reply(id, result);

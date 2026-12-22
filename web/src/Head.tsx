@@ -75,10 +75,10 @@ interface HandoffChoice {
   preset: string;
 }
 
-/** 对话的「转交」（同电脑版 `handoff_button`）：主机认得转交、连着时才有。菜单列能接手的预设和它们订阅本周用了多少。 */
+/** 「转交」（同电脑版 `handoff_button`）：连着对话的会话都有，和显示成终端还是对话无关；主机认得转交、连着时才有。菜单列能接手的预设和它们订阅本周用了多少。 */
 function HandoffButton(props: { row: SessionRow }) {
   const { row } = props;
-  if (!(row.talk && showsTalk(row)) || !canHandOff()) return null;
+  if (!(row.talk || row.talk_saved) || !canHandOff()) return null;
   return (
     <button class="btn bgh hof" onClick={(event) => handoffMenu(event.currentTarget, row.id)}>
       <Icon name="arrowLR" />

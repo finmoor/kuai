@@ -1,0 +1,157 @@
+{
+  "about": "两题都答了，列出回答问交不交",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 25,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": "  Ask  Size ✔   Extras ✔   Submit"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Size:    Large"
+      },
+      {
+        "text": "  Extras:  Bag, Box"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ❯ 1. Submit answers"
+      },
+      {
+        "text": "    2. Cancel"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "o1",
+          "kind": "submit",
+          "label": "Submit answers",
+          "selected": true
+        },
+        {
+          "id": "o2",
+          "kind": "other",
+          "label": "Cancel"
+        }
+      ],
+      "complete": true,
+      "detail": "Size:    Large\nExtras:  Bag, Box",
+      "kind": "menu",
+      "mark": "de3a32d292a30a05",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "note": "no",
+      "state": "present",
+      "title": "Submit answers?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        11
+      ]
+    ],
+    "screen": "ask",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

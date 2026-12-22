@@ -1548,6 +1548,7 @@ mod tests {
                 choices: Vec::new(),
                 custom: false,
                 terminal: false,
+                code: false,
             },
         };
         assert_eq!(ctx.ask_title(&ask), "允许运行命令？");
@@ -1565,6 +1566,7 @@ mod tests {
                 choices: Vec::new(),
                 custom: true,
                 terminal: false,
+                code: false,
             },
         };
         assert_eq!(ctx.ask_title(&login), "Qwen Code 需要登录");

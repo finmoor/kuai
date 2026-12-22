@@ -1,0 +1,177 @@
+{
+  "about": "提问：单选，每项带一行说明",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 51,
+      "row": 23,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": "  Ask · Color"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  Which color?"
+      },
+      {
+        "text": "  ❯ 1. Red"
+      },
+      {
+        "text": "       A warm, bold red."
+      },
+      {
+        "text": "    2. Green"
+      },
+      {
+        "text": "       A natural, calm green."
+      },
+      {
+        "text": "    3. Blue"
+      },
+      {
+        "text": "       A cool, clear blue."
+      },
+      {
+        "text": "    4. Type something else"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ↑/↓ to navigate · enter to select · esc to cancel"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "hint": "A warm, bold red.",
+          "id": "o1",
+          "kind": "other",
+          "label": "Red",
+          "selected": true
+        },
+        {
+          "hint": "A natural, calm green.",
+          "id": "o2",
+          "kind": "other",
+          "label": "Green"
+        },
+        {
+          "hint": "A cool, clear blue.",
+          "id": "o3",
+          "kind": "other",
+          "label": "Blue"
+        },
+        {
+          "id": "text",
+          "kind": "text",
+          "label": ""
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "detail": "Color",
+      "kind": "question",
+      "mark": "f41f19a22b978fdd",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up",
+        "toggle": "space"
+      },
+      "note": "after",
+      "state": "present",
+      "title": "Which color?"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [
+      [
+        0,
+        10
+      ]
+    ],
+    "screen": "ask",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

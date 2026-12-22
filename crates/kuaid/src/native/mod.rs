@@ -561,10 +561,11 @@ impl Native {
     /// `chat.answer`（编号是终端的）：选屏幕上那个提问的一项。
     /// `message`：拒绝时附的话。各家的做法都是拒绝以后回到输入框等人说怎么办，所以答完接着把它当
     /// 下一句话发（程序回到输入框要一会儿，等它）。
-    pub fn answer(&self, term: &str, ask: &str, choice: &str, message: &str) -> Result<()> {
-        let talk = self.talk(term)?;
-        talk.answer(ask, choice)?;
-        if message.trim().is_empty() {
+    pub fn answer(&self, answer: &fr_core::agent::Answer) -> Result<()> {
+        let message = &answer.message;
+        let talk = self.talk(&answer.id)?;
+        let told = talk.answer(&answer.ask, &answer.choice, message, &answer.answers)?;
+        if told || message.trim().is_empty() {
             return Ok(());
         }
         let since = Instant::now();

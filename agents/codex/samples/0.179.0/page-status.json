@@ -1,0 +1,155 @@
+{
+  "about": "/status：整页，最后一行写着 esc close",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 28,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "faint": 11,
+        "text": "  >_ OpenAI Codex (v0.179.0)"
+      },
+      {
+        "faint": 102,
+        "text": "     ~\\AppData\\Local\\Temp\\claude\\0000000000000000\\00000000-0000-0000-0000-000000000000\\scratchpad\\proj"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 99,
+        "text": "  >_ Session status                                                                                           v0.179.0"
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 26,
+        "text": "   Overview   Configuration   Session"
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 32,
+        "text": "  Model:               GPT-6.3-Astra (reasoning max, summaries auto)"
+      },
+      {
+        "faint": 16,
+        "text": "  Context window:      [████████████████████] 100% left (0 used / 600K)"
+      },
+      {
+        "faint": 25,
+        "text": "  Weekly limit:        [█████████████░░░░░░░] 64% left (resets 13:57 on 27 Dec)"
+      },
+      {
+        "text": "  Credits:             10000 credits"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "faint": 6,
+        "text": "  ←/→ tabs · ↑/↓/j/k select · c copy all · u usage settings · esc close"
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0,
+    "title": ""
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "979282477ab87ef5",
+      "note": "no",
+      "state": "present",
+      "title": "Session status"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        15
+      ]
+    ],
+    "screen": "terminal",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

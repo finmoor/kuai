@@ -1,0 +1,147 @@
+{
+  "about": "/theme：选项下面带预览",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 119,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "wraps": true
+      },
+      {
+        "text": "  Theme"
+      },
+      {
+        "text": "  Choose the text style that looks best with your terminal"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ❯ ✔ Auto (match terminal)"
+      },
+      {
+        "text": "      Dark mode"
+      },
+      {
+        "text": "      Light mode"
+      },
+      {
+        "text": "      Dark mode (colorblind-friendly)"
+      },
+      {
+        "text": "      Light mode (colorblind-friendly)"
+      },
+      {
+        "text": "      Dark mode (ANSI colors only)"
+      },
+      {
+        "text": "      Light mode (ANSI colors only)"
+      },
+      {
+        "text": "      New custom theme…"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌"
+      },
+      {
+        "text": "   1  function greet() {"
+      },
+      {
+        "text": "   2 -  console.log(\"Hello, World!\");"
+      },
+      {
+        "text": "   2 +  console.log(\"Hello, Claude!\");"
+      },
+      {
+        "text": "   3  }"
+      },
+      {
+        "text": "  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌"
+      },
+      {
+        "text": "   Syntax theme: Monokai Extended (ctrl+t to disable)"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ↑/↓ to navigate · enter to select · esc to cancel"
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "7cbe4e6292ecb10d",
+      "note": "no",
+      "state": "present",
+      "title": "Theme"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        6
+      ]
+    ],
+    "screen": "terminal",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

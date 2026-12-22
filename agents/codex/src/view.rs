@@ -41,6 +41,14 @@ pub fn view(screen: &Screen) -> View {
     if end == 0 {
         return view;
     }
+    // 盖在中间、输入框还露在底下的询问：先答它，这时打的字进不了输入框
+    if let Some(found) = middle(rows, end, screen.cols) {
+        view.screen = ScreenKind::Ask;
+        view.busy = Tri::No;
+        above(&mut view, found.top);
+        view.ask = ask(&found);
+        return view;
+    }
     if let Some((top, bottom)) = input_box(rows, end, screen.cols) {
         view.screen = ScreenKind::Input;
         view.can_send = true;
@@ -86,7 +94,84 @@ pub fn view(screen: &Screen) -> View {
         view.panel = panel(&found);
         return view;
     }
+    if let Some((top, title)) = page(rows, end) {
+        view.screen = ScreenKind::Terminal;
+        above(&mut view, top);
+        view.hint = "终端里开着菜单或对话框".into();
+        view.ask = AskView {
+            state: Presence::Present,
+            mark: digest(["dialog", title.as_str()].into_iter()),
+            kind: "dialog".into(),
+            title,
+            complete: true,
+            choices: vec![AskChoice {
+                id: "cancel".into(),
+                kind: "cancel".into(),
+                key: "esc".into(),
+                ..AskChoice::default()
+            }],
+            note: "no".into(),
+            ..AskView::default()
+        };
+    }
     view
+}
+
+/// 盖在中间的一块，底下还看得见输入框：提示行（`enter select · esc back`）缩进得很深。输入框上方的横幅
+/// 提示行只缩进两格，不算。
+fn middle(rows: &[Line], end: usize, cols: u16) -> Option<Block> {
+    let hint = (end.saturating_sub(BLOCK_ROWS)..end).rev().find(|&at| {
+        let text = rows[at].text.as_str();
+        let indent = text.len() - text.trim_start().len();
+        indent >= 8 && text.contains("enter ") && text.trim_end().ends_with("esc back")
+    })?;
+    overlay(rows, hint + 1, cols)
+}
+
+/// 占了整屏或下半屏的页面（`/status`、`/hooks`、`/resume`）：最后一行写着按 Esc 关。给它从第几行起、
+/// 标题。
+fn page(rows: &[Line], end: usize) -> Option<(usize, String)> {
+    let foot = rows[end - 1].text.trim();
+    // 按键之间隔着 `·`，或者两格以上的空白
+    let keys = |text: &str| {
+        (text.split(" · ").flat_map(|part| part.split("  ")))
+            .map(str::trim)
+            .any(|part| matches!(part, "esc close" | "esc back" | "esc exit" | "esc cancel"))
+    };
+    let from = end.saturating_sub(2);
+    if !keys(foot) && !rows[from..end].iter().any(|row| keys(&row.text)) {
+        return None;
+    }
+    // 提示行上面的空行、横线跳过去，再往上到连着两个空行、对话里的一条为止
+    let blank = |at: usize| rows[at].text.trim().is_empty();
+    let hints = (from..end).find(|&at| !blank(at))?;
+    let mut top = hints;
+    while top > 0 && (blank(top - 1) || rows[top - 1].text.starts_with('─')) {
+        top -= 1;
+    }
+    let bottom = top;
+    while top > 0 && end - top < BLOCK_ROWS {
+        let text = &rows[top - 1].text;
+        if text.starts_with('•') || (blank(top - 1) && (top < 2 || blank(top - 2))) {
+            break;
+        }
+        top -= 1;
+    }
+    // 编号的选项没认成菜单：多半是画了一半，等下一帧
+    if (rows[top..end].iter()).any(|row| option_row(&row.text).is_some()) {
+        return None;
+    }
+    let resume = "Resume a previous session";
+    let title = (rows[..bottom].iter())
+        .map(|row| row.text.trim())
+        .find(|text| *text == resume)
+        .or_else(|| {
+            (rows[top..bottom].iter())
+                .map(|row| row.text.trim().trim_start_matches(">_").trim())
+                .find(|text| !text.is_empty())
+        })?;
+    let title = title.split("  ").next().unwrap_or_default();
+    Some((top, title.chars().take(80).collect()))
 }
 
 /// 满宽的一条线。
@@ -241,11 +326,23 @@ fn choice_block(rows: &[Line], end: usize, cols: u16) -> Option<Block> {
         return None;
     }
     // 提示行上面隔一个空行是选项；选项多得要翻的，末尾是一行箭头，紧挨着提示行
-    let above = &rows[end - 2].text;
+    let mut tail = end - 1;
+    // 选项和提示行之间可以有一两行补充（`Learn more: …`），和选项隔着空行
+    while tail >= 2 && end - 1 - tail < 2 {
+        let text = &rows[tail - 1].text;
+        if text.trim().is_empty() || arrow(text) || option_row(text).is_some() {
+            break;
+        }
+        tail -= 1;
+    }
+    let above = &rows[tail - 1].text;
     if !above.trim().is_empty() && !arrow(above) {
         return None;
     }
-    let mut last = end - 2;
+    let note: Vec<String> = (rows[tail..end - 1].iter())
+        .map(|row| row.text.trim().to_string())
+        .collect();
+    let mut last = tail - 1;
     while last > 0 && rows[last].text.trim().is_empty() {
         last -= 1;
     }
@@ -328,6 +425,7 @@ fn choice_block(rows: &[Line], end: usize, cols: u16) -> Option<Block> {
             (None, None) => detail.push(line.to_string()),
         }
     }
+    detail.extend(note);
     Some(Block {
         top,
         title,
@@ -438,6 +536,7 @@ fn ask(block: &Block) -> AskView {
             next: "down".into(),
             // 有「只管这一个会话」的键就用它：回车这时是存成以后的默认
             confirm: hint_key(&block.hint, "session").unwrap_or_else(|| "enter".into()),
+            ..Nav::default()
         }),
         ..AskView::default()
     }

@@ -1,0 +1,146 @@
+{
+  "about": "/config：esc to go back",
+  "screen": {
+    "alt": false,
+    "cols": 120,
+    "cursor": {
+      "col": 51,
+      "row": 28,
+      "shown": false
+    },
+    "lines": [
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "text": "  Settings  Status   Config   Usage   Stats"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ⌕ Search settings…"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ❯ Auto-compact                                on"
+      },
+      {
+        "text": "    Auto-compact window                         600k tokens ›"
+      },
+      {
+        "text": "    Idle compaction                             on"
+      },
+      {
+        "text": "    Continue automatically at usage limit       on"
+      },
+      {
+        "text": "    Switch models when a message is flagged     Switch automatically ›"
+      },
+      {
+        "text": "    Show tips                                   on"
+      },
+      {
+        "text": "    Reduce motion                               off"
+      },
+      {
+        "text": "    Thinking mode                               on"
+      },
+      {
+        "text": "    Session recap                               on"
+      },
+      {
+        "text": "    Rewind code (checkpoints)                   on"
+      },
+      {
+        "text": "    Dynamic workflows                           on"
+      },
+      {
+        "text": "    Ultracode keyword trigger                   on"
+      },
+      {
+        "text": "    Dynamic workflow size                       medium (aim for <10 agents)"
+      },
+      {
+        "text": "    Artifacts                                   on"
+      },
+      {
+        "text": "    Verbose output                              off"
+      },
+      {
+        "text": "    Terminal progress bar                       on"
+      },
+      {
+        "text": "    ↓ 26 more"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  ↓ to navigate · ↑ to switch tabs · esc to go back"
+      },
+      {
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 1,
+    "rows": 30,
+    "seq": 0
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "1d30ab194b764a69",
+      "note": "no",
+      "state": "present",
+      "title": "Settings"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着菜单或对话框",
+    "noise": [
+      [
+        0,
+        4
+      ]
+    ],
+    "screen": "terminal",
+    "status": {
+      "state": "unknown"
+    }
+  }
+}

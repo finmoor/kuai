@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// 这一行连着 AI 程序的对话：正跑着的，或者休眠着、存下的画面和对话能切换着看的。
+fn has_talk(row: &Row) -> bool {
+    let saved = row.slept.as_ref().is_some_and(|slept| slept.switches());
+    (row.talk.is_some() || saved) && row.online
+}
+
 impl TermOverview {
     /// 右边要把终端 `row` 显示成对话：对话页已经接着它就留着，不然建一个。
     pub(super) fn ensure_chat(
@@ -62,8 +68,7 @@ impl TermOverview {
     /// 顶栏上切换终端和对话的按钮：图标是换过去的那一种。连着对话的终端才有；休眠着、存下的画面和
     /// 对话能切换着看的也有。
     pub(super) fn talk_button(&self, row: &Row, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let saved = row.slept.as_ref().is_some_and(|slept| slept.switches());
-        if (row.talk.is_none() && !saved) || !row.online {
+        if !has_talk(row) {
             return None;
         }
         let chat = self.wants_talk(&row.id, row.chat_first, cx);
@@ -197,13 +202,13 @@ impl TermOverview {
         .detach();
     }
 
-    /// 顶栏的「转交」：显示着的是对话、主机认得转交时才有。
+    /// 顶栏的「转交」：连着对话的会话都有，和显示成终端还是对话无关；主机认得转交时才有。
     pub(super) fn handoff_button(&self, row: &Row, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.shows_talk(row, cx) {
+        if !has_talk(row) {
             return None;
         }
         let conn = self.board.read(cx).conn(&row.id.machine)?;
-        if !conn.can(fr_core::protocol::CAP_HANDOFF) || !row.online {
+        if !conn.can(fr_core::protocol::CAP_HANDOFF) {
             return None;
         }
         let choices = fr_chat::chat::handoff::choices(&row.id.machine, cx);
