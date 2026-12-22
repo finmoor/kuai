@@ -1251,5 +1251,6 @@ fn repo_menu(
                 cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
             }),
         );
-    fr_ui::mapping::entry_items(menu, app, &entry, cx)
+    let menu = fr_ui::mapping::entry_items(menu, app, &entry, cx);
+    fr_ui::plugin_commands::repo_items(menu, app, &entry, cx)
 }

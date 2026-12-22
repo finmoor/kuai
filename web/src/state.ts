@@ -309,6 +309,11 @@ export function sessionInfo(id: string): TermInfo | null {
   return text ? (JSON.parse(text) as TermInfo) : null;
 }
 
+/** 这台主机的标识：插件带来的命令按它记。 */
+export function machine(): string {
+  return hello?.machine ?? "";
+}
+
 /** 会话的「⋯」里有什么。 */
 export interface SessionActions {
   /** 「不自动休眠」：列的话勾没勾着 */
@@ -319,6 +324,8 @@ export interface SessionActions {
   wake: boolean;
   dir: string;
   name: string;
+  /** 「导出对话…」 */
+  exports: boolean;
 }
 
 export function sessionActions(id: string): SessionActions | null {
@@ -440,6 +447,8 @@ export interface ArchivedRow {
   resume: boolean;
   /** 存下的画面和程序存的对话能切换着看：照会话选的展示盖不盖对话 */
   talk_saved: boolean;
+  /** 全屏的 AI 程序存下的只有最后一屏：总是盖上它自己存的对话 */
+  transcript: boolean;
   /** 从「新建对话」开的：没切过时显示对话，别的照设置 */
   chat_first: boolean;
   /** 最后一句话 */

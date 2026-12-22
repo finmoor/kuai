@@ -230,14 +230,58 @@ pub(super) fn term_transcript(
     ask: &fr_core::agent::HistoryAsk,
 ) -> Result<fr_core::agent::History> {
     let source = term_source(shared, &ask.id)?;
-    let reference =
-        source
-            .reference(shared)
-            .ok_or_else(|| match shared.native.reads(source.agent.id) {
-                true => ApiError::not_found(tr("未找到会话记录")).into(),
-                false => anyhow::anyhow!(tr("无法读取该程序的对话")),
-            })?;
+    let reference = source.found(shared)?;
     (shared.native).page(&ask.id, &reference, ask.before, ask.limit)
+}
+
+/// `chat.export`：一个会话的整段对话写成 `format` 这种格式。开着的读连着的那份；休眠、归档的读程序存的
+/// （`term` 的写法同 `term.transcript`）。
+pub(super) fn export_chat(
+    shared: &Shared,
+    term: &str,
+    format: &str,
+) -> Result<fr_core::export::Exported> {
+    use fr_core::session_name;
+    let info = (shared.terms.sessions().into_iter()).find(|info| info.term == term);
+    let archived = match term.strip_prefix(fr_core::protocol::ARCHIVE_TERM) {
+        Some(id) => Some(shared.archive.info(id)?),
+        None => None,
+    };
+    let (title, cwd) = match (&info, &archived) {
+        (Some(info), _) => (session_name::shown(info), info.cwd.clone()),
+        (_, Some(archived)) => {
+            let presets = fr_core::preset::resolved(&shared.workspaces.get());
+            let title = session_name::archived(archived, &presets);
+            (title, archived.cwd.clone())
+        }
+        _ => {
+            return Err(ApiError::not_found(tr("未找到终端会话（可能已结束）")).into());
+        }
+    };
+    let asleep = info.as_ref().is_some_and(|info| info.slept.is_some());
+    let (agent, (items, model)) = if asleep || archived.is_some() {
+        let source = term_source(shared, term)?;
+        let reference = source.found(shared)?;
+        (Some(source.agent), shared.native.whole_saved(reference)?)
+    } else {
+        let talk = info.and_then(|info| info.talk);
+        (talk.map(|talk| talk.agent), shared.native.whole(term)?)
+    };
+    let now = crate::clock::now().wall;
+    let meta = fr_core::export::Meta {
+        title,
+        program: agent
+            .map(|agent| agent.name.to_string())
+            .unwrap_or_default(),
+        model,
+        cwd,
+        host: fr_core::pair::computer_name(),
+        when: format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            now.year, now.month, now.day, now.hour, now.minute
+        ),
+    };
+    shared.native.export(items, format, meta)
 }
 
 /// 休眠、归档的终端里那个对话：哪家程序、起它的命令（认配置目录）、目录、程序那边的会话号。
@@ -252,6 +296,15 @@ impl TermSource {
     /// 给 agent 实现的引用（[`crate::native::Native::reference_of`]）。
     fn reference(&self, shared: &Shared) -> Option<fr_plugin::proto::Ref> {
         (shared.native).reference_of(self.agent, &self.command, &self.cwd, &self.session)
+    }
+
+    /// 同 [`Self::reference`]，没有的写明原因。
+    fn found(&self, shared: &Shared) -> Result<fr_plugin::proto::Ref> {
+        self.reference(shared)
+            .ok_or_else(|| match shared.native.reads(self.agent.id) {
+                true => ApiError::not_found(tr("未找到会话记录")).into(),
+                false => anyhow::anyhow!(tr("无法读取该程序的对话")),
+            })
     }
 }
 

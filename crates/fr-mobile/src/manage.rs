@@ -32,6 +32,8 @@ pub struct SessionActions {
     pub wake: bool,
     /// 会话所在的仓库或目录（「查看改动」看它）；临时会话是空的
     pub dir: String,
+    /// 「导出对话」（[`fr_core::export::exportable`]）
+    pub exports: bool,
 }
 
 /// 主机页。
@@ -71,6 +73,10 @@ impl Core {
                             path if fr_core::protocol::is_session_dir(path) => String::new(),
                             path => path.to_string(),
                         },
+                        exports: fr_core::export::exportable(
+                            info.talk.is_some(),
+                            info.slept.as_ref(),
+                        ),
                     }
                 })
             })
@@ -80,6 +86,7 @@ impl Core {
                 sleep: false,
                 wake: false,
                 dir: String::new(),
+                exports: false,
             })
     }
 

@@ -30,6 +30,35 @@ pub struct Format {
     pub extension: String,
 }
 
+impl Format {
+    /// 内置的那一种。
+    pub fn markdown() -> Format {
+        Format {
+            id: MARKDOWN.to_string(),
+            name: "Markdown".to_string(),
+            extension: "md".to_string(),
+        }
+    }
+
+    /// 选格式时写的：「Markdown（.md）」，插件做的后面写是哪个插件。
+    pub fn label(&self) -> String {
+        let name = tf!(
+            "{name}（.{extension}）",
+            name = self.name,
+            extension = self.extension
+        );
+        match self.id.split_once('/') {
+            Some((plugin, _)) => format!("{name} · {plugin}"),
+            None => name,
+        }
+    }
+}
+
+/// 会话的对话能导出：连着对话的（`talk`），休眠了而程序存的对话读得出的。
+pub fn exportable(talk: bool, slept: Option<&crate::protocol::TermSlept>) -> bool {
+    talk || slept.is_some_and(|slept| slept.talk().is_some())
+}
+
 /// 导出的结果。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exported {
@@ -73,6 +102,14 @@ pub fn file_name(title: &str, extension: &str) -> String {
         name = "chat".to_string();
     }
     format!("{name}.{extension}")
+}
+
+/// 换了格式：文件名的扩展名跟着换（`old` 换成 `new`）。扩展名自己改过的不动。
+pub fn with_extension(name: &str, old: &str, new: &str) -> String {
+    match name.strip_suffix(&format!(".{old}")) {
+        Some(stem) => format!("{stem}.{new}"),
+        None => name.to_string(),
+    }
 }
 
 /// 长的输出留头尾。
@@ -430,6 +467,15 @@ mod tests {
     fn 文件名和围栏() {
         assert_eq!(file_name("修 a/b:c?", "md"), "修 a-b-c-.md");
         assert_eq!(file_name("  ", "md"), "chat.md");
+        assert_eq!(with_extension("修登录.md", "md", "json"), "修登录.json");
+        assert_eq!(with_extension("修登录.txt", "md", "json"), "修登录.txt");
+        let json = Format {
+            id: "example-events/json".into(),
+            name: "JSON".into(),
+            extension: "json".into(),
+        };
+        assert_eq!(json.label(), "JSON（.json） · example-events");
+        assert_eq!(Format::markdown().label(), "Markdown（.md）");
         assert_eq!(fenced("", "a ``` b"), "````\na ``` b\n````");
         assert_eq!(code("a`b"), "`` a`b ``");
     }

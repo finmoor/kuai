@@ -539,7 +539,7 @@ impl RepoView {
         let name = file_name(&source);
         let patch = self.fetch_patch(&source, cx);
         cx.spawn_in(window, async move |_, cx| {
-            let Some(path) = super::files_ops::pick_save_path(name, cx).await else {
+            let Some(path) = fr_ui::shell::pick_save_path(name, cx).await else {
                 return;
             };
             let result = match patch.await {

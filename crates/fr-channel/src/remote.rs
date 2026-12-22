@@ -1036,6 +1036,36 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    /// 运行插件带来的一条命令（`plugin.run`）：回一句话、要打开的网址、要复制的字。
+    pub fn plugin_run(
+        &self,
+        ask: &fr_core::plugins::RunAsk,
+    ) -> BoxFuture<'static, Result<fr_core::plugins::Outcome>> {
+        let call = self.call(fr_core::plugins::method::RUN, json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 对话能导出成哪些格式（`chat.formats`）。
+    pub fn chat_formats(&self) -> BoxFuture<'static, Result<Vec<fr_core::export::Format>>> {
+        let call = self.call(fr_core::export::FORMATS, json!({}), Vec::new());
+        async move {
+            let mut listed = call.await?.0;
+            parsed(listed["formats"].take())
+        }
+        .boxed()
+    }
+
+    /// 导出一段对话（`chat.export`）：`term` 是会话的编号，归档的带 `archive:`。
+    pub fn chat_export(
+        &self,
+        term: &str,
+        format: &str,
+    ) -> BoxFuture<'static, Result<fr_core::export::Exported>> {
+        let ask = json!({ "id": term, "format": format });
+        let call = self.call(fr_core::export::METHOD, ask, Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
     /// 卸载 kuai 技能（`skill.uninstall`）。
     pub fn skill_uninstall(&self, dir: &str) -> BoxFuture<'static, Result<()>> {
         let ask = fr_core::skill::UninstallAsk {

@@ -69,6 +69,7 @@ import { markdownFile } from "./md";
 import { hint, useKey, withKey } from "./keys";
 import { generation, go, link, narrow, type Route } from "./state";
 import { termMenu } from "./termMenu";
+import { commandItems } from "./pluginCommands";
 import { fail, menu, type MenuEntry } from "./ui";
 
 type FilesRoute = Extract<Route, { page: "files" }>;
@@ -280,6 +281,7 @@ function treeMenu(repo: string, row: { path: string; dir: boolean } | null): Men
     { sep: true },
     { text: t("重命名…"), run: () => void rename(path) },
     { text: t("删除…"), run: () => void remove(path, row.dir) },
+    ...(row.dir ? [] : commandItems({ kind: "file", path: fullPath(repo, path) })),
   ];
 }
 

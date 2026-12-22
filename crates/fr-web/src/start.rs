@@ -704,6 +704,8 @@ pub struct SessionActions {
     pub dir: String,
     /// 起的名字（归档时带上）；没起是空的
     pub name: String,
+    /// 「导出对话…」（[`fr_core::export::exportable`]）
+    pub exports: bool,
 }
 
 /// `can`：主机有这个能力。
@@ -723,6 +725,7 @@ pub fn session_actions(
                 path => path.to_string(),
             },
             name: info.name.clone(),
+            exports: fr_core::export::exportable(info.talk.is_some(), info.slept.as_ref()),
         }
     })
 }

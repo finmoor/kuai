@@ -76,6 +76,7 @@
     <string name="images_count">%1$d images</string>
     <string name="more_lines">%1$d more lines</string>
     <string name="view_changes">View changes</string>
+    <string name="export_chat">Export chat</string>
     <string name="hide_changes">Hide</string>
     <string name="copy">Copy</string>
     <string name="stop">Stop</string>

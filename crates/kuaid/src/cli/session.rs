@@ -92,35 +92,7 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
         } => {
             let mut client = Client::connect(true)?;
             let info = find(&mut client, &target)?;
-            let ask = json!({ "id": info.term, "format": format.unwrap_or_default() });
-            let done: fr_core::export::Exported = client.call_as(fr_core::export::METHOD, ask)?;
-            match output {
-                Some(path) => {
-                    let file = match path.is_dir() {
-                        true => path.join(&done.name),
-                        false => path,
-                    };
-                    std::fs::write(&file, done.text.as_bytes())
-                        .with_context(|| tf!("无法写入 {path}", path = file.display()))?;
-                    if ctx.json {
-                        return out::json(&json!({ "file": file.to_string_lossy() }));
-                    }
-                    if !ctx.quiet {
-                        outln!("{}", tf!("已导出到 {path}", path = file.display()));
-                    }
-                    Ok(())
-                }
-                None => {
-                    if ctx.json {
-                        return out::json(&done);
-                    }
-                    use std::io::Write as _;
-                    let mut stdout = std::io::stdout().lock();
-                    stdout.write_all(done.text.as_bytes())?;
-                    stdout.flush()?;
-                    Ok(())
-                }
-            }
+            export(ctx, &mut client, &info.term, format, output)
         }
         SessionCmd::Send {
             mut target,
@@ -1904,6 +1876,41 @@ impl Printer {
     }
 }
 
+/// 导出一个会话（`term` 是会话的编号，归档的带前缀）的对话：写进文件，没给的写到标准输出。
+fn export(
+    ctx: &Ctx,
+    client: &mut Client,
+    term: &str,
+    format: Option<String>,
+    output: Option<std::path::PathBuf>,
+) -> Result<()> {
+    let ask = json!({ "id": term, "format": format.unwrap_or_default() });
+    let done: fr_core::export::Exported = client.call_as(fr_core::export::METHOD, ask)?;
+    let Some(path) = output else {
+        if ctx.json {
+            return out::json(&done);
+        }
+        use std::io::Write as _;
+        let mut stdout = std::io::stdout().lock();
+        stdout.write_all(done.text.as_bytes())?;
+        stdout.flush()?;
+        return Ok(());
+    };
+    let file = match path.is_dir() {
+        true => path.join(&done.name),
+        false => path,
+    };
+    std::fs::write(&file, done.text.as_bytes())
+        .with_context(|| tf!("无法写入 {path}", path = file.display()))?;
+    if ctx.json {
+        return out::json(&json!({ "file": file.to_string_lossy() }));
+    }
+    if !ctx.quiet {
+        outln!("{}", tf!("已导出到 {path}", path = file.display()));
+    }
+    Ok(())
+}
+
 // ---------- archive ----------
 
 pub fn archive(ctx: &Ctx, cmd: ArchiveCmd) -> Result<()> {
@@ -1987,6 +1994,15 @@ pub fn archive(ctx: &Ctx, cmd: ArchiveCmd) -> Result<()> {
                 ),
                 (tr("程序的会话 ID"), item.resume.clone().unwrap_or_default()),
             ])
+        }
+        ArchiveCmd::Export {
+            archive,
+            format,
+            output,
+        } => {
+            let item = find(&archive)?;
+            let term = format!("{}{}", fr_core::protocol::ARCHIVE_TERM, item.id);
+            export(ctx, &mut client, &term, format, output)
         }
         ArchiveCmd::Rename { archive, name } => {
             let item = find(&archive)?;

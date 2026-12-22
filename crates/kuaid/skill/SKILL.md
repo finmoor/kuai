@@ -104,6 +104,7 @@ kuai session send <对话> '<追问>' --wait
 ```sh
 kuai archive list --json
 kuai archive show <归档>              # --screen：原样输出保存的终端画面
+kuai archive export <归档> -o <文件>   # 把对话导出为 Markdown；会话用 kuai session export
 kuai archive rename <归档> <名称>
 kuai archive delete <归档>… --dry-run
 ```

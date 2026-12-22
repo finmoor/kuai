@@ -66,6 +66,7 @@ import { startDefault } from "./termMenu";
 import { useKey, withKey } from "./keys";
 import { worktree_same_path as same_dir } from "./core/fr_web";
 import { showsTalk } from "./termPrefs";
+import { ExportChat } from "./sessionExport";
 import { ContextMenu, menu, Modal, Notice, Sash, useSize } from "./ui";
 import { WorktreeAsk } from "./worktreeAsk";
 
@@ -179,6 +180,7 @@ export function Shell(props: { me: Me }) {
       </div>
       <CommandPaletteRoot />
       <Modal />
+      <ExportChat />
       <WorktreeAsk />
       <ContextMenu />
       <Notice />

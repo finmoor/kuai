@@ -729,6 +729,41 @@ pub fn open_vscode_remote(destination: &str, path: &str) -> Result<(), String> {
     run_code(&["--remote", &format!("ssh-remote+{host}"), path])
 }
 
+/// 问存到哪，默认在「下载」文件夹，建议的名字是 `name`。选了给出路径，取消是 None。查「下载」
+/// 文件夹要运行程序、看磁盘（见 [`downloads_dir`]），放到后台，查好了再弹保存框：原来在界面线程里
+/// 等，那一下整个窗口卡住。
+pub async fn pick_save_path(
+    name: String,
+    cx: &mut gpui_kit::AsyncWindowContext,
+) -> Option<PathBuf> {
+    let downloads = (cx.background_executor())
+        .spawn(async { downloads_dir().unwrap_or_else(std::env::temp_dir) })
+        .await;
+    let picked = cx
+        .update(|_, cx| cx.prompt_for_new_path(&downloads, Some(&name)))
+        .ok()?;
+    picked.await.ok()?.ok()?
+}
+
+/// 「下载」文件夹：Windows 是 `<用户目录>\Downloads`；Linux 问 `xdg-user-dir`（中文桌面上叫「下载」），
+/// 问不到用 `~/Downloads`。不存在时是 None。会运行程序、看磁盘，不在界面线程里调。
+fn downloads_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let dir = std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("Downloads"));
+    #[cfg(not(windows))]
+    let dir = std::process::Command::new("xdg-user-dir")
+        .arg("DOWNLOAD")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|dir| PathBuf::from(dir.trim()))
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Downloads")));
+    dir.filter(|dir| dir.is_dir())
+}
+
 #[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;

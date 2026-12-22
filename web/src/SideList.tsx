@@ -22,6 +22,7 @@ import { archives, awayCount, clearAway, go, groups, hostName, link, reconnect, 
 import { focusTerm, keepSide } from "./Term";
 import { termPrefs } from "./termPrefs";
 import { termMenu } from "./termMenu";
+import { commandItems } from "./pluginCommands";
 import { menu, type MenuEntry } from "./ui";
 
 /** 会话前面的程序图标（同电脑版 `agent_icon`，15 见方）：认得出的画标志、用它的颜色；别的是星芒、三角、
@@ -231,6 +232,7 @@ function GroupHead(props: { group: SessionGroup; shut: boolean; hidden: SessionR
     list.push({ text: t("新建定时任务…"), run: () => go(`/tasks?new&${new URLSearchParams({ repo: repo ? group.key : "" })}`) });
     if (repo) list.push({ text: t("打开仓库"), run: () => openRepo(group.key) });
     if (archived > 0) list.push({ text: t("查看归档"), trail: String(archived), run: () => go("/archive") });
+    if (repo) list.push(...commandItems({ kind: "repo", path: group.key }));
     return list;
   };
   return (

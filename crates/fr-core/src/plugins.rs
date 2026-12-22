@@ -37,9 +37,22 @@ pub struct Command {
     pub plugin: String,
     pub id: String,
     pub name: String,
+    /// 英文名：随主机的插件表推给各端的带着，各端照自己的语言写（[`Command::shown`]）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name_en: String,
     /// 对哪种对象：`session`、`file`、`repo`
     #[serde(default, rename = "where")]
     pub wheres: Vec<String>,
+}
+
+impl Command {
+    /// 照现在的语言写的名字。
+    pub fn shown(&self) -> &str {
+        match crate::i18n::lang() == crate::i18n::Lang::En && !self.name_en.is_empty() {
+            true => &self.name_en,
+            false => &self.name,
+        }
+    }
 }
 
 /// 命令对着的那个对象。
@@ -79,6 +92,25 @@ pub struct Outcome {
     /// 复制这段字
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub copy: String,
+}
+
+impl Outcome {
+    /// 提示里写什么：插件回的一句，复制了的加一行「已复制」。空的不用提示（只打开了网址、什么都没回）。
+    pub fn note(&self) -> String {
+        let message = self.message.trim();
+        match (message.is_empty(), self.copy.is_empty()) {
+            (_, true) => message.to_string(),
+            (false, false) => format!("{message}\n{}", tr("已复制")),
+            (true, false) => {
+                let line = self.copy.trim().lines().next().unwrap_or_default();
+                let mut text: String = line.chars().take(120).collect();
+                if text.len() < self.copy.trim().len() {
+                    text.push('…');
+                }
+                crate::tf!("已复制：{text}", text = text)
+            }
+        }
+    }
 }
 
 /// 一份打好的插件：各个文件的内容照 `files` 的先后连着，跟在消息后面。

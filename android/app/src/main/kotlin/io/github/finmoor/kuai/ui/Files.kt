@@ -205,8 +205,11 @@ internal fun sizeText(bytes: ULong): String {
 }
 
 internal fun copyText(clipboard: Clipboard, scope: CoroutineScope, text: String) {
-    scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Kuai", text))) }
+    scope.launch { clipboard.put(text) }
 }
+
+internal suspend fun Clipboard.put(text: String) =
+    setClipEntry(ClipEntry(ClipData.newPlainText("Kuai", text)))
 
 /** 把主机上的文件存到手机的缓存里，交给系统的分享面板。 */
 internal suspend fun shareFile(context: Context, core: Core, host: String, file: FileRef): Result<Unit> {

@@ -892,3 +892,7 @@ textarea.field::placeholder { color: var(--dim); }
 .norepo .nr-acts { display: flex; gap: 8px; }
 .norepo .btn.sm { height: 28px; padding: 0 12px; gap: 6px; font-size: calc(13px * var(--k)); }
 .norepo .btn.sm svg { width: 14px; height: 14px; }
+
+/* 导出对话 */
+.expc { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 10px 12px; align-items: center; font-size: calc(13px * var(--k)); color: var(--mute); }
+.expc .field { width: 100%; color: var(--fg); }

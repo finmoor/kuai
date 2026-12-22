@@ -89,6 +89,24 @@ pub(super) fn term_menu(
                 }),
             )
         };
+        // 「导出对话…」：连着对话的、休眠了而对话读得出的
+        let menu = match row.as_ref().filter(|row| {
+            row.online && fr_core::export::exportable(row.talk.is_some(), row.slept.as_ref())
+        }) {
+            Some(row) => {
+                let (view, id) = (view.clone(), row.id.clone());
+                let title = fr_term::term_look::term_name(row, cx);
+                menu.item(
+                    PopupMenuItem::new(tr("导出对话…")).on_click(move |_, window, cx| {
+                        view.update(cx, |this, cx| {
+                            this.export_chat(&id.machine, &id.term, &title, window, cx)
+                        })
+                        .ok();
+                    }),
+                )
+            }
+            None => menu,
+        };
 
         // 运行
         let board = this.read(cx).board.clone();
@@ -134,7 +152,8 @@ pub(super) fn term_menu(
         }
 
         // 结束
-        menu.separator()
+        let menu = menu
+            .separator()
             .when(archives, |menu| {
                 menu.item(
                     PopupMenuItem::new(tr("归档")).on_click(move |_, window, cx| {
@@ -156,7 +175,19 @@ pub(super) fn term_menu(
                         .update(cx, |this, cx| this.end(&end.1, window, cx))
                         .ok();
                 }),
-            )
+            );
+
+        // 插件带来的命令
+        let Some(id) = id else {
+            return menu;
+        };
+        let target = fr_core::plugins::Target {
+            kind: "session".to_string(),
+            session: id.term.clone(),
+            ..Default::default()
+        };
+        let app = this.read(cx).app.clone();
+        fr_ui::plugin_commands::items(menu, &app, &id.machine, target, cx)
     }
 }
 
@@ -379,7 +410,18 @@ pub(super) fn repo_menu(
             0 => menu,
             n => menu.item(archives_item(&view, archive::Place::Repo(entry.clone()), n)),
         };
-        workspace_items(menu, &view, &entry, true, window, cx)
+        let menu = workspace_items(menu, &view, &entry, true, window, cx);
+        // 插件带来的命令：不是仓库的目录没有
+        let Some(this) = view.upgrade() else {
+            return menu;
+        };
+        match this.read(cx).is_git_repo(&entry, cx) {
+            true => {
+                let app = this.read(cx).app.clone();
+                fr_ui::plugin_commands::repo_items(menu, &app, &entry, cx)
+            }
+            false => menu,
+        }
     }
 }
 

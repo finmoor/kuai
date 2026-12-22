@@ -5,6 +5,8 @@ import { end_texts } from "./core/fr_web";
 import { upload as uploadFiles } from "./attach";
 import { gitUrl } from "./gitState";
 import { t } from "./i18n";
+import { commandItems } from "./pluginCommands";
+import { exportChat } from "./sessionExport";
 import { splitEntry } from "./sessionSplit";
 import { showsTalk } from "./termPrefs";
 import { afterSession, madeOf } from "./worktreeAsk";
@@ -240,6 +242,7 @@ export function sessionMenu(row: SessionRow, hooks: MenuHooks): MenuEntry[] {
   items.push({ sep: true }, { text: t("重命名…"), trail: "F2", run: hooks.rename }, { text: t("发送图片或文件…"), run: () => sendFiles(row) });
   const query = new URLSearchParams({ from: row.id, repo: group?.kind === "repo" ? group.key : "" });
   items.push({ text: t("设为定时任务…"), run: () => go(`/tasks?new&${query}`) });
+  if (actions?.exports) items.push({ text: t("导出对话…"), run: () => exportChat(row.id, row.title) });
   // 网页才有：浏览器占着的键从这里发，全屏后这些键直接进终端
   const tools = termTools.get(row.id);
   if (tools) {
@@ -259,6 +262,7 @@ export function sessionMenu(row: SessionRow, hooks: MenuHooks): MenuEntry[] {
     { sep: true },
     { text: t("归档"), run: () => void archive(row) },
     { text: t("结束并删除"), run: () => void end(row) },
+    ...commandItems({ kind: "session", session: row.id }),
   );
   return items;
 }

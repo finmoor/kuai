@@ -634,6 +634,9 @@ pub struct Hosted {
     /// 有插件能预览的文件（扩展名，小写）：`fs.preview`
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub previews: Vec<String>,
+    /// 插件带来的命令：会话、文件、仓库的菜单最下面一组
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<crate::plugins::Command>,
 }
 
 struct Registry {
@@ -643,6 +646,8 @@ struct Registry {
     chats: BTreeMap<String, BTreeSet<String>>,
     /// 各台主机上能预览的文件（主机的标识 → 扩展名）
     previews: BTreeMap<String, BTreeSet<String>>,
+    /// 各台主机上插件带来的命令
+    commands: BTreeMap<String, Vec<crate::plugins::Command>>,
 }
 
 const fn empty_registry() -> RwLock<Registry> {
@@ -650,6 +655,7 @@ const fn empty_registry() -> RwLock<Registry> {
         extra: Vec::new(),
         chats: BTreeMap::new(),
         previews: BTreeMap::new(),
+        commands: BTreeMap::new(),
     })
 }
 
@@ -787,6 +793,15 @@ pub fn hosted(host: &str, hosted: &Hosted) {
     registry.chats.insert(host.to_string(), chats);
     let previews = hosted.previews.iter().cloned().collect();
     registry.previews.insert(host.to_string(), previews);
+    (registry.commands).insert(host.to_string(), hosted.commands.clone());
+}
+
+/// 主机 `host` 上插件带来的命令里，对 `kind`（`session`、`file`、`repo`）这种对象的。
+pub fn commands(host: &str, kind: &str) -> Vec<crate::plugins::Command> {
+    (registry().commands.get(host).into_iter().flatten())
+        .filter(|command| command.wheres.iter().any(|one| one == kind))
+        .cloned()
+        .collect()
 }
 
 /// 主机 `host` 上有插件能预览这个文件（照扩展名）：打开它时问 `fs.preview`，不当二进制文件。

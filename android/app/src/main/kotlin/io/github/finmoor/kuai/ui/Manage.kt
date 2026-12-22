@@ -3,11 +3,14 @@ package io.github.finmoor.kuai.ui
 import android.Manifest
 import android.app.LocaleManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -70,6 +74,7 @@ import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostDetail
 import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
+import io.github.finmoor.kuai.core.PluginCommand
 import io.github.finmoor.kuai.core.SessionActions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -103,17 +108,29 @@ internal fun Sheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() ->
     }
 }
 
+/** 菜单里的一行。`trail`：行尾的小字；`busy`：正在做，行尾转圈；`onLong`：长按。 */
 @Composable
-internal fun MenuRow(icon: Int, text: String, danger: Boolean = false, checked: Boolean = false, onClick: () -> Unit) {
+internal fun MenuRow(
+    icon: Int,
+    text: String,
+    danger: Boolean = false,
+    checked: Boolean = false,
+    trail: String = "",
+    busy: Boolean = false,
+    onLong: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     val p = kuai
     val color = if (danger) p.red else p.fg
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 54.dp).clickable(onClick = onClick).padding(horizontal = 18.dp),
+        Modifier.fillMaxWidth().heightIn(min = 54.dp).combinedClickable(onLongClick = onLong, onClick = onClick).padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Ico(icon, color, size = 22.dp)
         Text(text, color = color, fontSize = 16.sp, modifier = Modifier.weight(1f))
+        if (trail.isNotEmpty()) Text(trail, color = p.mute, fontSize = 12.5.sp, maxLines = 1)
+        if (busy) Spinner(18.dp)
         if (checked) Ico(R.drawable.ic_check, p.accText, size = 20.dp)
     }
 }
@@ -144,8 +161,8 @@ internal fun ErrorLine(text: String?) {
     Text(text, color = kuai.red, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
 }
 
-/** 会话的「⋯」：浏览文件（给了 `onBrowse` 时），查看改动（在仓库、目录里的），休眠或继续、不自动休眠（AI 会话）、归档、
- * 结束并删除。做完关掉会话页（`onGone`）；「查看改动」把会话所在的目录交给 `onChanges`。 */
+/** 会话的「⋯」：浏览文件（给了 `onBrowse` 时），查看改动（在仓库、目录里的），导出对话（长按选格式），休眠或继续、
+ * 不自动休眠（AI 会话）、归档、结束并删除，最下面一组是插件带来的命令。做完关掉会话页（`onGone`）；「查看改动」把会话所在的目录交给 `onChanges`。 */
 @Composable
 fun SessionMenu(
     core: Core,
@@ -161,7 +178,32 @@ fun SessionMenu(
     var actions by remember { mutableStateOf<SessionActions?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var ending by remember { mutableStateOf(false) }
-    LaunchedEffect(id) { actions = call { core.sessionActions(host, id) }.getOrNull() }
+    val context = LocalContext.current
+    val clipboard = LocalClipboard.current
+    var commands by remember { mutableStateOf<List<PluginCommand>>(emptyList()) }
+    // 正在做的：导出、哪条命令
+    var busy by remember { mutableStateOf<String?>(null) }
+    var formats by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf<Pair<String, String>?>(null) }
+    LaunchedEffect(id) {
+        actions = call { core.sessionActions(host, id) }.getOrNull()
+        commands = call { core.sessionCommands(host) }.getOrDefault(emptyList())
+    }
+    if (formats) return ExportSheet(core, host, id, onDismiss)
+    note?.let { (name, text) -> return NoteSheet(name, text, onDismiss) }
+    fun command(one: PluginCommand) {
+        if (busy != null) return
+        busy = one.plugin + "/" + one.id
+        error = null
+        scope.launch {
+            call { core.runSessionCommand(host, id, one) }.fold({ done ->
+                if (done.copy.isNotEmpty()) clipboard.put(done.copy)
+                if (done.url.isNotEmpty()) runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(done.url))) }
+                if (done.note.isEmpty()) onDismiss() else note = one.name to done.note
+            }, { error = it.reason() })
+            busy = null
+        }
+    }
     fun run(block: () -> Unit, gone: Boolean) {
         scope.launch {
             call(block).fold({ if (gone) onGone() else onDismiss() }, { error = it.reason() })
@@ -174,8 +216,24 @@ fun SessionMenu(
         }
         if (a != null && a.dir.isNotEmpty()) {
             MenuRow(R.drawable.ic_file_diff, stringResource(R.string.view_changes)) { onChanges(a.dir) }
-            MenuSep()
         }
+        if (a?.exports == true) {
+            MenuRow(
+                R.drawable.ic_share_2,
+                stringResource(R.string.export_chat),
+                busy = busy == "export",
+                onLong = { if (busy == null) formats = true },
+            ) {
+                if (busy != null) return@MenuRow
+                busy = "export"
+                error = null
+                scope.launch {
+                    shareChat(context, core, host, id).fold({ onDismiss() }, { error = it.reason() })
+                    busy = null
+                }
+            }
+        }
+        if (a != null && (a.dir.isNotEmpty() || a.exports)) MenuSep()
         // 休眠那一组（同电脑版右键）：休眠或继续、不自动休眠
         if (a?.sleep == true) {
             MenuRow(R.drawable.ic_moon, stringResource(R.string.sleep_now)) { run({ core.sleepSession(host, id) }, gone = false) }
@@ -191,6 +249,10 @@ fun SessionMenu(
         if (a?.sleep == true || a?.wake == true || a?.noSleep != null) MenuSep()
         MenuRow(R.drawable.ic_archive, stringResource(R.string.archive)) { run({ core.archiveSession(host, id) }, gone = true) }
         MenuRow(R.drawable.ic_trash, stringResource(R.string.end_delete), danger = true) { ending = true }
+        if (commands.isNotEmpty()) MenuSep()
+        commands.forEach { one ->
+            MenuRow(R.drawable.ic_plug, one.name, trail = one.plugin, busy = busy == one.plugin + "/" + one.id) { command(one) }
+        }
         ErrorLine(error)
     }
     if (ending) {
