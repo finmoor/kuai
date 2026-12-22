@@ -147,6 +147,19 @@ struct Live {
 }
 
 impl Live {
+    /// 里面跑的是 `program` 了：换了程序的，上一个的会话号、目录接不上这一个。
+    fn switch(&mut self, program: &str) {
+        if self.program == program {
+            return;
+        }
+        self.program = program.to_string();
+        self.resume = None;
+        self.dir = None;
+        self.since = None;
+        self.agy = None;
+        self.opencode = Default::default();
+    }
+
     /// 意外退出后补存、按休眠放回要的那几样（见 [`Archive::recover`]）。
     fn identity(&self) -> (String, Option<String>, bool) {
         (self.program.clone(), self.resume.clone(), self.running)
@@ -309,6 +322,25 @@ impl Archive {
         if let Some(events) = self.events.get() {
             events.publish(Topic::Archives, Now::Items(items(&state.list)));
         }
+    }
+
+    /// 终端里现在连着的对话 `talk` 记到这个会话上（见 `Shared::note_talk`）。
+    pub fn note_talk(&self, session: &Session, talk: Option<(&'static str, String)>) {
+        let Some((program, conversation)) = talk else {
+            return;
+        };
+        let mut state = self.state.locked();
+        let live = state.live.entry(session.id.clone()).or_default();
+        if live.created != session.created_at() {
+            *live = Live {
+                created: session.created_at(),
+                key: session.key.clone(),
+                cwd: session.cwd.clone(),
+                ..Default::default()
+            };
+        }
+        live.switch(program);
+        live.resume = Some(conversation);
     }
 
     /// 归档这个会话（不结束它）。`force`：没输入过、没跑过 AI 程序的也留（用户点的）。返回存下的；
@@ -780,19 +812,8 @@ impl Archive {
                 .running(&procs)
                 .iter()
                 .find_map(|name| agent_of(name));
-            // 换了程序：上一个的会话号接不上这一个
-            if let Some(agent) = agent
-                && live.program != agent.bin()
-            {
-                live = Live {
-                    program: agent.bin().to_string(),
-                    resume: None,
-                    dir: None,
-                    since: None,
-                    agy: None,
-                    opencode: Default::default(),
-                    ..live
-                };
+            if let Some(agent) = agent {
+                live.switch(agent.bin());
             }
             let since = *live.since.get_or_insert_with(SystemTime::now);
             let shell = session.shell_pid();
@@ -929,7 +950,7 @@ impl Archive {
         self.settle();
     }
 
-    /// 认出的 AI 程序（`claude` 这样）和它的会话号；没认出程序是 None。定时任务结束一次运行时记下。
+    /// 上一轮认出的 AI 程序（`claude` 这样）和它的会话号；没认出程序是 None。要现在的用 `Shared::resume_of`。
     pub fn resume_of(&self, session: &Session) -> Option<(String, Option<String>)> {
         let state = self.state.locked();
         let live = (state.live.get(&session.id))
@@ -979,6 +1000,7 @@ impl Archive {
             if !session.is_alive() || session.discarded() || shared.tasks.owns(&session) {
                 continue;
             }
+            shared.note_talk(&session);
             // 里面跑着接得上的 AI 程序：存成休眠的，下次启动还在原处（见 `crate::doze`）
             if crate::doze::on_stop(shared, &session) {
                 self.forget_live(&session.id);
@@ -1029,6 +1051,7 @@ impl Archive {
         if shared.tasks.owns(session) {
             return false;
         }
+        shared.note_talk(session);
         // AI 程序还在跑时连同终端一起没了（电脑重启、托管进程被结束）：按休眠留着，不进归档
         if crate::doze::on_end(shared, session, code) {
             return true;
@@ -1621,6 +1644,40 @@ mod tests {
     }
 
     #[test]
+    fn 归档前再记一次连着的对话_换了程序的不带上一个的目录() {
+        use crate::term::tests::fake_registry;
+        let temp = TempDir::new();
+        let archive = Archive::new(temp.0.clone());
+        let (registry, fakes) = fake_registry();
+        let session = opened(&fakes, &registry, None);
+        // 还没轮到看它（隔 10 秒看一次）
+        archive.note_talk(&session, Some(("pi", "s1".into())));
+        let resume = |archive: &Archive| {
+            let state = archive.state.locked();
+            let live = &state.live[&session.id];
+            assert_eq!(live.created, session.created_at());
+            (live.program.clone(), live.resume.clone(), live.dir.clone())
+        };
+        assert_eq!(resume(&archive), ("pi".into(), Some("s1".into()), None));
+
+        let dir = Some("/repo/web".to_string());
+        (archive.state.locked().live.get_mut(&session.id).unwrap()).dir = dir.clone();
+        archive.note_talk(&session, Some(("pi", "s2".into())));
+        assert_eq!(resume(&archive), ("pi".into(), Some("s2".into()), dir));
+        archive.note_talk(&session, Some(("codex", "s3".into())));
+        assert_eq!(resume(&archive), ("codex".into(), Some("s3".into()), None));
+        // 没连着对话的不动
+        archive.note_talk(&session, None);
+
+        let info = archive.save(&session, ArchiveReason::Manual, "", true);
+        let info = info.unwrap().unwrap();
+        assert_eq!(
+            (info.program.as_str(), info.resume.as_deref()),
+            ("codex", Some("s3"))
+        );
+    }
+
+    #[test]
     fn 列表里的最后一行_ai_程序的取最后一条回复_别的取最后一行() {
         use crate::term::tests::fake_registry;
         let temp = TempDir::new();
@@ -1635,18 +1692,12 @@ mod tests {
         assert_eq!(saved(""), "⏵⏵ auto mode on");
     }
 
-    /// 开一个 40×8 的终端（从预设 `start` 开的），画上 `screen`，在跑记录记着程序 `program`（空的不记）
-    /// 和会话号，归档。
-    fn saved_screen(
-        archive: &Archive,
-        (registry, fakes): (
-            &crate::term::Registry,
-            &Mutex<Vec<Arc<crate::term::tests::Fake>>>,
-        ),
+    /// 开一个 40×8 的终端（从预设 `start` 开的）。
+    fn opened(
+        fakes: &Mutex<Vec<Arc<crate::term::tests::Fake>>>,
+        registry: &crate::term::Registry,
         start: Option<fr_core::protocol::SessionStart>,
-        program: &str,
-        screen: &str,
-    ) -> Archived {
+    ) -> Arc<Session> {
         let (out, mut inbox) = crate::term::tests::mailbox();
         // 名字不同：同名的会接回已有的那个
         let params = fr_core::protocol::TermOpen {
@@ -1663,7 +1714,21 @@ mod tests {
         };
         registry.open(&params, Vec::new(), caller, &out).unwrap();
         inbox.opened();
-        let live = (fakes.locked().last().unwrap().session.locked().clone()).unwrap();
+        (fakes.locked().last().unwrap().session.locked().clone()).unwrap()
+    }
+
+    /// 开一个终端，画上 `screen`，在跑记录记着程序 `program`（空的不记）和会话号，归档。
+    fn saved_screen(
+        archive: &Archive,
+        (registry, fakes): (
+            &crate::term::Registry,
+            &Mutex<Vec<Arc<crate::term::tests::Fake>>>,
+        ),
+        start: Option<fr_core::protocol::SessionStart>,
+        program: &str,
+        screen: &str,
+    ) -> Archived {
+        let live = opened(fakes, registry, start);
         live.output(screen.as_bytes());
         if !program.is_empty() {
             archive.state.locked().live.insert(

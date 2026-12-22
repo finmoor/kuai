@@ -207,6 +207,7 @@ pub(super) fn archive_term(
             tr("此终端由定时任务运行。请在「定时任务」页结束。")
         ));
     }
+    shared.note_talk(&session);
     let saved = shared
         .archive
         .save(

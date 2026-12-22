@@ -369,8 +369,9 @@ impl Native {
         };
         done.map_err(|err| anyhow::Error::from(ApiError::new(ErrorCode::Failed, err)))?;
         if method != "plugin.list" {
-            // 换了人做：问过的「能选什么」不算数了
+            // 换了人做、改了设置：问过的「能选什么」、额度不算数了
             (self.0.caps_kept.lock().unwrap_or_else(|e| e.into_inner())).clear();
+            crate::quota::recheck();
         }
         Ok(serde_json::to_value(plugins.list())?)
     }
@@ -927,7 +928,12 @@ impl Native {
             limit: ask.limit,
             after: ask.after.clone(),
         };
-        (plugin.call("sessions.list", &ask)).map_err(|err| anyhow::anyhow!(err.message))
+        match plugin.call("sessions.list", &ask) {
+            Ok(sessions) => Ok(sessions),
+            // 没做的：列不出，当没有
+            Err(err) if err.missing() => Ok(Sessions::default()),
+            Err(err) => Err(anyhow::anyhow!(err.said())),
+        }
     }
 
     /// `chat.read`：只读地看一个没在跑的对话（归档、休眠的、列表里的旧对话）。不带 `head` 是最近的
@@ -1076,8 +1082,18 @@ impl Native {
             ..ctx_of(program, cwd)
         };
         let ask = serde_json::json!({ "ctx": ctx });
-        let resolved: fr_plugin::proto::ConfigResolved =
-            plugin.call("config.resolve", &ask).ok()?;
+        let resolved = match plugin.call("config.resolve", &ask) {
+            Ok(resolved) => resolved,
+            // 没做的：只有一套配置，照目录和会话号找
+            Err(err) if err.missing() => fr_plugin::proto::ConfigResolved {
+                origin: fr_plugin::proto::Origin {
+                    cwd: cwd.to_string(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Err(_) => return None,
+        };
         Some(Ref {
             program: program.to_string(),
             conversation: conversation.to_string(),

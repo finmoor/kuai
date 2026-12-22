@@ -89,6 +89,11 @@ impl RpcError {
         english.unwrap_or(&self.message).to_string()
     }
 
+    /// 插件没做这个方法。
+    pub fn missing(&self) -> bool {
+        self.is(Self::METHOD_NOT_FOUND) || self.is(Self::UNSUPPORTED)
+    }
+
     pub fn is(&self, code: i64) -> bool {
         self.code == code
     }

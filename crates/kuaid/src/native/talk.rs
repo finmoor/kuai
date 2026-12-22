@@ -647,9 +647,9 @@ impl Talk {
                 conversation: None,
             }
         };
-        let opened = plugin
-            .call::<serde_json::Value>("session.open", &ask)
-            .is_ok();
+        // 没做的不用再告诉它
+        let opened = (plugin.call::<serde_json::Value>("session.open", &ask))
+            .map_or_else(|err| err.missing(), |_| true);
         self.core().opened.insert(group, opened);
     }
 

@@ -177,6 +177,13 @@ fn due(login: &Login, now: u64) -> bool {
     now.saturating_sub(entry.tried) >= wait
 }
 
+/// 插件换了、设置改了：存着的不算新的了，下次要时重读。
+pub(crate) fn recheck() {
+    for entry in lock(cache()).values_mut() {
+        entry.tried = 0;
+    }
+}
+
 /// `quota.get`。
 pub(crate) fn get(native: &Native, ask: &QuotaAsk) -> Quota {
     // 按登录分组，照预设的先后
