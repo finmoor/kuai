@@ -608,8 +608,9 @@ const QUOTA_RETRY = 60 * 1000;
 const QUOTA_WARN = 75;
 const QUOTA_SHUT = "kuai.quotaShut";
 
-/** 读到的：哪一台、问到的行、收到的时刻、最近一次没读到的原因、正在问。 */
+/** 读到的：哪一台（重连的还是那台就不变）、哪一次连上时问的、问到的行、收到的时刻、最近一次没读到的原因、正在问。 */
 interface QuotaBook {
+  host: ReturnType<typeof core>;
   round: number;
   rows: QuotaRow[] | null;
   /** 问到的原样（算收起时写哪一行） */
@@ -619,7 +620,8 @@ interface QuotaBook {
   asking: boolean;
 }
 
-export const quotaBook = signal<QuotaBook>({ round: -1, rows: null, at: 0, failed: "", asking: false });
+const NO_QUOTA: QuotaBook = { host: null, round: -1, rows: null, at: 0, failed: "", asking: false };
+export const quotaBook = signal<QuotaBook>(NO_QUOTA);
 const quotaShut = signal(localStorage.getItem(QUOTA_SHUT) === "1");
 
 /** 预设（按名字）的订阅本周已用多少（同电脑版 `weekly_used`）；没问到是 null。 */
@@ -628,18 +630,23 @@ export function weeklyUsed(preset: string): number | null {
   return row?.long ?? null;
 }
 
+/** 正在问。上一次连接上问的不算：重新连接时旧连接可能很久才关上，算上它就一直不问了。 */
+function quotaAsking(): boolean {
+  return quotaBook.value.asking && quotaBook.value.round === generation.value;
+}
+
 function loadQuota(refresh: boolean): void {
   const host = core();
   const ask = host?.quota_ask(refresh);
   const round = generation.value;
-  if (!host || !ask || quotaBook.value.asking) return;
-  quotaBook.value = { ...quotaBook.value, round, asking: true };
+  if (!host || !ask || quotaAsking()) return;
+  quotaBook.value = { ...(quotaBook.value.host === host ? quotaBook.value : NO_QUOTA), host, round, asking: true };
   call("quota.get", JSON.parse(ask) as object).then(
     (got) => {
       if (generation.value !== round) return;
       const text = JSON.stringify(got);
       const rows = JSON.parse(host.quota_rows(text)) as QuotaRow[];
-      quotaBook.value = { round, rows, got: text, at: Date.now(), failed: "", asking: false };
+      quotaBook.value = { host, round, rows, got: text, at: Date.now(), failed: "", asking: false };
     },
     (err: unknown) => {
       if (generation.value !== round) return;
@@ -683,7 +690,7 @@ function agoText(seconds: number): string {
 }
 
 function QuotaRefresh(props: { big?: boolean }) {
-  const asking = quotaBook.value.asking;
+  const asking = quotaAsking();
   return (
     <button
       class={`ib qref ${props.big ? "big" : ""} ${asking ? "asking" : ""}`}
@@ -756,13 +763,14 @@ function Quota() {
     };
   }, [open]);
   if (!host || !ask || link.value.phase !== "live") return null;
-  const fresh = book.round === round;
+  // 重连的还是那台：读到新的以前写着上次的
+  const fresh = book.host === host;
   const rows = fresh ? book.rows : null;
   if (rows && rows.length === 0) return null;
   const failed = fresh ? book.failed : "";
   const pending = rows ? [] : (JSON.parse(host.quota_pending()) as QuotaPending[]);
   // 头一次就没读到：照预设的名字画，各行标失败
-  const dead = !rows && !!failed && !book.asking;
+  const dead = !rows && !!failed && !quotaAsking();
   const passed = Math.max(0, Math.floor((Date.now() - book.at) / 1000));
   const keyOf = (row: { program: string; name: string }) => `${row.program}:${row.name}`;
   const at = route.value;

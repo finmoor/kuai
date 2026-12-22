@@ -116,7 +116,7 @@ pub struct QuotaBoard {
     pub rows: Vec<QuotaRow>,
     /// 各行里最高的一行写的数（顶栏的环画它）；没有行是 0
     pub worst: u8,
-    /// 多久以前读的（秒）：各行里最久的；刚读的是 0
+    /// 多久以前读的（秒）：各行里最久的；刚读的是 0。这次没读到的行不算（它自己写着原因），都没读到时才算
     pub age: u64,
 }
 
@@ -801,13 +801,15 @@ fn quota_board(got: &quota::Quota) -> QuotaBoard {
             error: account.error.clone(),
         })
         .collect();
-    QuotaBoard {
-        worst: rows.iter().map(|row| row.used).max().unwrap_or(0),
-        age: (got.accounts.iter())
-            .filter(|account| account.read > 0)
+    let age = |fresh: bool| {
+        (got.accounts.iter())
+            .filter(|account| account.read > 0 && (!fresh || account.error.is_empty()))
             .map(|account| got.now.saturating_sub(account.read))
             .max()
-            .unwrap_or(0),
+    };
+    QuotaBoard {
+        worst: rows.iter().map(|row| row.used).max().unwrap_or(0),
+        age: age(true).or_else(|| age(false)).unwrap_or(0),
         rows,
     }
 }
@@ -908,6 +910,12 @@ mod tests {
         assert_eq!((codex.label.as_str(), codex.used), ("5 小时", 31));
         assert_eq!(codex.error, "登录已过期");
         assert_eq!((board.worst, board.age), (78, 60));
+        // 一家一直读不到：标题写的是别家的，不停在它上次读到的时候
+        let mut late = got.clone();
+        late.accounts[1].read = 100;
+        assert_eq!(quota_board(&late).age, 60);
+        late.accounts[0].error = "命令超时（30 秒）".into();
+        assert_eq!(quota_board(&late).age, 900);
         // 没有订阅
         let none = quota_board(&quota::Quota::default());
         assert!(none.rows.is_empty() && none.worst == 0 && none.age == 0);
