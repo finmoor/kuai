@@ -1695,6 +1695,8 @@ const POLL: Duration = Duration::from_millis(250);
 const SETTLE: Duration = Duration::from_secs(1);
 /// 给正在运行的程序（AI 程序、ssh、REPL）的输入：输出停了这么久，算它答完了
 const QUIET: Duration = Duration::from_secs(5);
+/// 送进去的那句的回显在多出来的头几行里找
+const ECHO_LINES: usize = 200;
 /// 刚开的终端：屏幕上有了字、停了这么久，算 shell 起来了
 const READY_QUIET: Duration = Duration::from_millis(500);
 /// 等 shell 起来最多等这么久（Windows 上 PowerShell 起得慢）
@@ -1726,9 +1728,10 @@ const GRACE: Duration = Duration::from_secs(3);
 /// 终端的 `send --wait`：送进去，等跑完，输出这期间新增的内容。
 ///
 /// 没有 shell 集成，靠进程和输出判断：送之前除了 shell 没有别的程序的（在提示符下，送的是命令），等
-/// 命令起的程序都结束、输出停了 [`SETTLE`]；送之前就有程序在跑的（AI 程序、ssh、REPL），是给它的
-/// 输入，等输出停了 [`QUIET`]，或者它退出了。不算 shell 内置命令（PowerShell 的 `Start-Sleep`）：
-/// 它们不起程序，输出一停就算跑完。新增的内容：送之前、之后各截一份（含滚动历史），去掉之前就有的。
+/// 命令起的程序都结束、输出停了 [`SETTLE`]，而且 shell 收下了它（见 [`taken`]，看不出来的等输出停了
+/// [`QUIET`]）；送之前就有程序在跑的（AI 程序、ssh、REPL），是给它的输入，等输出停了 [`QUIET`]，或者
+/// 它退出了。shell 内置命令（PowerShell 的 `Start-Sleep`）不起程序，没输出的满 [`QUIET`] 就算跑完。
+/// 新增的内容：送之前、之后各截一份（含滚动历史），去掉之前就有的。
 /// 休眠的终端：送进去的字等程序恢复好了才交给它，从恢复好起算；恢复失败报原因。
 ///
 /// `limit` 从这里算起：等 shell 起来、截屏、送、等跑完都算；到点后截取输出最多再用 [`GRACE`]。
@@ -1748,6 +1751,9 @@ fn term_wait(
     };
     let term = info.term.as_str();
     let mut asleep = info.slept.is_some();
+    let text = params["text"].as_str().unwrap_or_default().to_string();
+    // 没回车的留在提示符后面，不会执行
+    let entered = params["enter"] == true || text.ends_with(['\n', '\r']);
     let (before, busy) = (|| -> Result<_> {
         wait_ready(client, info, until)?;
         let before = all_lines(client, term)?;
@@ -1797,8 +1803,17 @@ fn term_wait(
             true => calm + 1,
             false => 0,
         };
-        let finished = calm >= 3 && quiet >= SETTLE && since.elapsed() >= SETTLE;
-        let answered = busy && quiet >= QUIET && since.elapsed() >= QUIET;
+        let long = quiet >= QUIET && since.elapsed() >= QUIET;
+        let settled = calm >= 3 && quiet >= SETTLE && since.elapsed() >= SETTLE;
+        let finished = settled && {
+            // 电脑忙的时候 shell 一个字一个字回显，中间能停一两秒：停在半句上的不是跑完了
+            long || !entered || {
+                let after = all_lines(client, term).map_err(cut_off)?;
+                // 清屏的回显也清掉了：比送之前还少，也是执行过了
+                filled(&after) < filled(&before) || taken(new_lines(&before, &after), &text)
+            }
+        };
+        let answered = busy && long;
         if finished || answered {
             break false;
         }
@@ -1839,6 +1854,30 @@ fn all_lines(client: &mut Client, term: &str) -> Result<Vec<String>> {
         .split('\n')
         .map(|line| line.trim_end().to_string())
         .collect())
+}
+
+/// 有字的有几行。
+fn filled(lines: &[String]) -> usize {
+    lines.iter().filter(|line| !line.is_empty()).count()
+}
+
+/// 送进去的 `text` 是不是被 shell 收下了：`added`（送了以后多出来的）里有整句的回显，后面又有了新的一
+/// 行（输出、下一个提示符）。空白不比：自动折行的断在哪、行尾的空格去没去都不一定。
+fn taken(added: &[String], text: &str) -> bool {
+    let bare = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
+    // 几行的看最后一行：前面几行中间夹着续行的提示符
+    let Some(last) = (text.lines().rev().map(bare)).find(|line| !line.is_empty()) else {
+        return true;
+    };
+    let mut seen = String::new();
+    for (at, line) in added.iter().take(ECHO_LINES).enumerate() {
+        seen.push_str(&bare(line));
+        if seen.contains(&last) {
+            return added[at + 1..].iter().any(|line| !line.is_empty());
+        }
+    }
+    // 多出来这么多行：回显的那一句已经滚出历史了
+    added.len() > ECHO_LINES
 }
 
 /// `after` 里比 `before` 多出来的：从第一行变了的起（提示符后面跟上了命令；REPL、Claude Code 这类
@@ -2403,6 +2442,40 @@ mod tests {
         assert_eq!(new_lines(&before, &after), &after[1..]);
         // 什么都没变
         assert!(new_lines(&before, &before).is_empty());
+    }
+
+    #[test]
+    fn 送进去的整句回显了_后面又有了新的一行_才算_shell_收下() {
+        let lines = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let text = r#"cmd /c "ping -n 3 127.0.0.1 >nul && echo DONE""#;
+        // 回显到一半（后面的 codex 是 PowerShell 照历史给的建议）
+        assert!(!taken(&lines(&["PS C:\\r> cmd /c codex"]), text));
+        assert!(!taken(
+            &lines(&[r#"PS C:\r> cmd /c "ping -n 3 127.0.0.1 >nul &&"#, "echo D"]),
+            text
+        ));
+        // 整句都在，还没执行
+        let echoed = [
+            r#"PS C:\r> cmd /c "ping -n 3 127.0.0.1 >nul &&"#,
+            r#"echo DONE""#,
+        ];
+        assert!(!taken(&lines(&echoed), text));
+        assert!(!taken(&lines(&[echoed[0], echoed[1], "", ""]), text));
+        // 有了输出、下一个提示符
+        assert!(taken(&lines(&[echoed[0], echoed[1], "DONE"]), text));
+        assert!(taken(&lines(&["$ true", "$"]), "true"));
+        // 几行的：中间夹着续行的提示符
+        let block = ["$ for i in 1 2; do", "> echo $i", "> done"];
+        assert!(!taken(&lines(&block), "for i in 1 2; do\necho $i\ndone\n"));
+        let done = lines(&[block[0], block[1], block[2], "1", "2", "$"]);
+        assert!(taken(&done, "for i in 1 2; do\necho $i\ndone\n"));
+        // 输出太多，回显的那一句滚没了
+        let many = vec!["x".to_string(); ECHO_LINES + 1];
+        assert!(taken(&many, "make"));
+        // 清了屏：看不出来
+        assert!(!taken(&lines(&["$"]), "clear"));
+        // 只有回车
+        assert!(taken(&[], ""));
     }
 
     #[test]
