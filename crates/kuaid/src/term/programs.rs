@@ -394,26 +394,47 @@ fn parse_start(stat: &str) -> Option<u64> {
     rest.split_whitespace().nth(19)?.parse().ok()
 }
 
-/// 进程 `pid` 算作哪个程序（名字小写、去掉 `.exe`）：node 这类运行的是 npm 装的命令时是那个命令
-/// （和终端列表报的名字同一套认法）。查不到是 None。
-pub fn process_name(pid: u32) -> Option<String> {
+/// 进程 `pid` 启动时的程序名（小写、去掉 `.exe`）。查不到是 None。
+///
+/// Windows 上看进程表，不看程序文件现在叫什么：Claude Code 自动更新时把正在跑的改名成
+/// `claude.exe.old.<时刻>.<进程号>`。
+pub fn started_as(procs: &Procs, pid: u32) -> Option<String> {
     #[cfg(windows)]
     {
-        let image = win::image(pid)?;
-        let name = (std::path::Path::new(&image).file_name()?.to_str()?).to_lowercase();
-        let short = name.strip_suffix(".exe").unwrap_or(&name).to_string();
-        match SCRIPT_HOSTS.contains(&short.as_str()) {
-            true => Some(win::command(pid).unwrap_or(short)),
-            false => Some(short),
+        let name = (procs.all.iter().find(|entry| entry.pid == pid)?.name).to_lowercase();
+        Some(name.strip_suffix(".exe").unwrap_or(&name).to_string())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = procs;
+        comm(pid as i32).map(|comm| comm.to_lowercase())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (procs, pid);
+        None
+    }
+}
+
+/// 进程 `pid` 算作哪个程序：[`started_as`]；node 这类运行的是 npm 装的命令时是那个命令（和终端列表报的
+/// 名字同一套认法）。查不到是 None。
+pub fn process_name(procs: &Procs, pid: u32) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let name = started_as(procs, pid)?;
+        match SCRIPT_HOSTS.contains(&name.as_str()) {
+            true => Some(win::command(pid).unwrap_or(name)),
+            false => Some(name),
         }
     }
     #[cfg(target_os = "linux")]
     {
+        let _ = procs;
         comm(pid as i32).map(|comm| npm_name(pid as i32, comm))
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
-        let _ = pid;
+        let _ = (procs, pid);
         None
     }
 }
@@ -1615,6 +1636,37 @@ mod tests {
         assert!(names.contains(&"fake-ai".to_string()), "{names:?}");
         assert!(!names.contains(&"node".to_string()), "{names:?}");
         assert_eq!(win::command_line(u32::MAX - 3), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn 真的进程_跑着时程序文件被改名_仍按启动时的名字认() {
+        use std::process::{Command, Stdio};
+        let dir = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(format!("programs-renamed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 拿 findstr 冒充：没给文件就一直读输入
+        let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let program = dir.join("claude.exe");
+        std::fs::copy(format!(r"{system}\System32\findstr.exe"), &program).unwrap();
+        let mut child = Command::new(&program)
+            .arg("x")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let old = format!("claude.exe.old.1797918920795.{}", child.id());
+        std::fs::rename(&program, dir.join(&old)).unwrap();
+        let (procs, image) = (Procs::take(), win::image(child.id()));
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(image.unwrap().ends_with(&old));
+        assert_eq!(process_name(&procs, child.id()).as_deref(), Some("claude"));
     }
 
     #[cfg(target_os = "linux")]
