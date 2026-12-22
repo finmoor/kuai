@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use fr_core::form;
 use fr_core::i18n::tr;
 use fr_core::plugins as api;
 use fr_core::tf;
@@ -75,6 +76,8 @@ const BUILTIN: &[Builtin] = &[
 
 /// 握手最多等多久
 const HANDSHAKE: Duration = Duration::from_secs(10);
+/// 关了标准输入等它自己退的时间，过了就结束它
+const LEAVE: Duration = Duration::from_millis(500);
 /// 心跳：隔这么久一次，连着这么多次没回算没了
 pub const BEAT: Duration = Duration::from_secs(10);
 const MISSED: u64 = 3;
@@ -86,8 +89,8 @@ const DOWN: Duration = Duration::from_secs(3600);
 const RECHECK: u64 = 6;
 /// 各个插件的设置存在哪（`~/.kuai` 下）
 const SETTINGS: &str = "plugin-settings.json";
-/// 要一直跑着的插件没起来：过这么久再试
-const RESIDENT_RETRY: Duration = Duration::from_secs(300);
+/// 没起来的插件，自己要起它的（要一直跑着的、挂着触发器的）过这么久再试
+const RETRY: Duration = Duration::from_secs(300);
 
 /// `kuaid agent-impl <名字>`：当这一家的插件进程，在标准输入输出上服务到读到头。
 pub fn serve(name: &str) -> anyhow::Result<()> {
@@ -242,6 +245,27 @@ fn own_program(mut manifest: Manifest) -> Manifest {
     manifest
 }
 
+/// 清单里带来的，给人看的两栏：做哪家程序（或哪一类）、提供什么（[`api::Plugin::shown`]）。
+pub fn provides(manifest: &Manifest) -> (String, String) {
+    let agent = manifest.agent.as_ref();
+    let shown = api::Plugin {
+        program: agent.map_or(String::new(), |agent| agent.program.clone()),
+        // 自己带定义的程序写它的名字
+        program_name: (manifest.program.as_ref())
+            .filter(|def| agent.is_some_and(|agent| agent.program == def.id))
+            .map(|def| def.name.clone())
+            .unwrap_or_default(),
+        groups: (agent.iter().flat_map(|agent| &agent.groups))
+            .map(|def| def.id.id().to_string())
+            .collect(),
+        previews: extensions(manifest),
+        channels: channel_names(manifest),
+        kinds: kinds(manifest),
+        ..api::Plugin::default()
+    };
+    shown.shown()
+}
+
 /// 从哪来的。
 enum Origin {
     /// 编进来的
@@ -282,11 +306,13 @@ pub struct Plugins {
     /// 各家程序指定了谁（程序的编号 → 整家的、各组的）
     picks: RwLock<BTreeMap<String, Picked>>,
     running: Mutex<HashMap<String, Arc<Running>>>,
+    /// 起、停一个插件时拿它的那一把：同一个插件同时只起一次，别的插件不用等。先拿它再拿 `running`
+    starting: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// 各个插件的设置现在填的（带密码类的），存在 `settings_file`（只有自己能读）
-    settings: Mutex<BTreeMap<String, fr_core::form::Values>>,
+    settings: Mutex<BTreeMap<String, form::Values>>,
     settings_file: Mutex<Option<PathBuf>>,
-    /// 要一直跑着的那几家上次什么时候没起来（过 [`RESIDENT_RETRY`] 再试）
-    resident_failed: Mutex<HashMap<String, Instant>>,
+    /// 上次没起来的、什么时候：要一直跑着的、有任务挂着触发器的过 [`RETRY`] 再试（[`Plugins::resting`]）
+    failed_at: Mutex<HashMap<String, Instant>>,
     /// 自动选的那家起不来、换了下一家的：（程序，组）→ 起不来的那个、什么时候换的。过了 [`DOWN`] 再试它；
     /// 这期间新选的那家也起不来就不再换（免得来回跳）
     down: Mutex<HashMap<(String, Group), (String, Instant)>>,
@@ -317,9 +343,10 @@ impl Default for Plugins {
             store: Installed::default(),
             picks: RwLock::default(),
             running: Mutex::new(HashMap::new()),
+            starting: Mutex::default(),
             settings: Mutex::default(),
             settings_file: Mutex::default(),
-            resident_failed: Mutex::default(),
+            failed_at: Mutex::default(),
             down: Mutex::new(HashMap::new()),
             beats: AtomicU64::new(0),
         }
@@ -337,14 +364,24 @@ impl Plugins {
     }
 
     /// 一个插件的设置现在填的：只给清单里声明了的那几样。
-    fn settings_of(&self, manifest: &Manifest) -> fr_core::form::Values {
+    fn settings_of(&self, manifest: &Manifest) -> form::Values {
         let settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
         let kept = settings.get(&manifest.name).cloned().unwrap_or_default();
-        fr_core::form::declared(&manifest.settings, &kept)
+        form::declared(&manifest.settings, &kept)
+    }
+
+    fn save_settings(&self, settings: &BTreeMap<String, form::Values>) -> Result<(), String> {
+        let file = self.settings_file.lock().unwrap_or_else(|e| e.into_inner());
+        match file.as_ref() {
+            Some(file) => {
+                crate::private::save(file, Some(settings)).map_err(|err| format!("{err:#}"))
+            }
+            None => Ok(()),
+        }
     }
 
     /// `plugin.configure`：填一个插件的设置。存下后停掉它，下次用到照新的起。
-    pub fn configure(&self, name: &str, values: &fr_core::form::Values) -> Result<(), String> {
+    pub fn configure(&self, name: &str, values: &form::Values) -> Result<(), String> {
         let known = (self.known().into_iter())
             .find(|known| known.manifest.name == name)
             .ok_or_else(|| tf!("插件「{name}」未安装", name = name))?;
@@ -355,21 +392,29 @@ impl Plugins {
         {
             let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
             let kept = settings.get(name).cloned().unwrap_or_default();
-            let merged = fr_core::form::merge(fields, &kept, values);
-            fr_core::form::check(fields, &merged)?;
+            let merged = form::merge(fields, &kept, values);
+            form::check(fields, &merged)?;
             settings.insert(name.to_string(), merged);
-            let file = self.settings_file.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(file) = file.as_ref() {
-                crate::private::save(file, Some(&*settings)).map_err(|err| format!("{err:#}"))?;
-            }
+            self.save_settings(&settings)?;
         }
         self.halt(name);
-        (self
-            .resident_failed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()))
-        .remove(name);
+        self.retry(name);
         Ok(())
+    }
+
+    /// 改过设置、换了一份、重新启用：之前起不来的不算了，下次用到就试。
+    fn retry(&self, name: &str) {
+        self.failed_at().remove(name);
+        (self.down.lock().unwrap_or_else(|e| e.into_inner())).retain(|_, (one, _)| one != name);
+    }
+
+    fn failed_at(&self) -> std::sync::MutexGuard<'_, HashMap<String, Instant>> {
+        self.failed_at.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 刚才没起来，还没到再试的时候。自己要起它的（心跳时）先问这个，用户用到时照样马上试。
+    pub fn resting(&self, name: &str) -> bool {
+        (self.failed_at().get(name)).is_some_and(|at| at.elapsed() < RETRY)
     }
 
     /// 照盘上现在的重列一遍；不能用了的（停用、卸了、文件变了）结束它的进程。
@@ -405,14 +450,15 @@ impl Plugins {
             fr_core::program::hosted("", &hosted);
             *HOSTED.lock().unwrap_or_else(|e| e.into_inner()) = Some(hosted);
         }
-        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        running.retain(|name, plugin| {
-            let keep = usable.contains(name);
-            if !keep {
-                plugin.stop();
-            }
-            keep
-        });
+        let gone: Vec<Arc<Running>> = {
+            let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            (running.extract_if(|name, _| !usable.contains(name)))
+                .map(|(_, plugin)| plugin)
+                .collect()
+        };
+        for plugin in gone {
+            plugin.stop();
+        }
     }
 
     fn known(&self) -> Vec<Arc<Known>> {
@@ -716,13 +762,30 @@ impl Plugins {
         (self.known().iter()).any(|known| known.usable && known.does(program))
     }
 
-    /// 起着的那个插件；没起、没了就起一个。
+    /// 起、停 `name` 时拿的那一把（[`Plugins::starting`]）。
+    fn start_lock(&self, name: &str) -> Arc<Mutex<()>> {
+        let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+        starting.entry(name.to_string()).or_default().clone()
+    }
+
+    /// 起着的那个插件；没起、没了就起一个。握手最多等 [`HANDSHAKE`]，这期间不占着别的插件。
     pub fn get(&self, name: &str) -> Result<Arc<Running>, RpcError> {
         let lock = || self.running.lock().unwrap_or_else(|e| e.into_inner());
-        let found = lock().get(name).filter(|found| found.alive()).cloned();
-        match found {
+        let alive = || lock().get(name).filter(|found| found.alive()).cloned();
+        let old = match alive() {
             // 开发模式的：目录变了，照新的代码重起
-            Some(found) if found.outdated(&self.store, name) => {
+            Some(found) if found.outdated(&self.store, name) => Some(found.instance),
+            Some(found) => {
+                found.touch();
+                return Ok(found);
+            }
+            None => None,
+        };
+        let starting = self.start_lock(name);
+        let _starting = starting.lock().unwrap_or_else(|e| e.into_inner());
+        // 等的时候别人把它起来了就用那一个
+        match alive() {
+            Some(found) if Some(found.instance) == old => {
                 crate::daemon::log(&format!("插件 {name} 的文件变了，重新起它"));
                 lock().remove(name);
                 found.stop();
@@ -736,10 +799,10 @@ impl Plugins {
         }
         let known = (self.known().into_iter())
             .find(|known| known.usable && known.manifest.name == name)
-            .ok_or_else(|| RpcError::other(format!("没有这个 agent 实现：{name}")))?;
+            .ok_or_else(|| both(|| tf!("插件「{name}」未安装或未启用", name)))?;
         let mut start = Start {
             data: self.store.data_dir(name),
-            settings: self.settings_of(&known.manifest),
+            settings: form::filled(&known.manifest.settings, &self.settings_of(&known.manifest)),
             ..Start::default()
         };
         if let Origin::Installed { dev, .. } = known.origin {
@@ -748,17 +811,21 @@ impl Plugins {
                 self.refresh();
                 return Err(RpcError::other(err));
             }
-            // 头一次要问登录 shell，可能等十几秒：不在持着锁的时候问
             start.path = search_path();
             start.stamp = (dev.then(|| self.store.dev_stamp(name)).flatten()).unwrap_or_default();
             start.trace = dev;
         }
+        let started = Running::start(&known, start).inspect_err(|_| {
+            self.failed_at().insert(name.to_string(), Instant::now());
+        })?;
+        self.failed_at().remove(name);
         let mut running = lock();
-        // 等的时候别人已经把它起来了
-        if let Some(found) = running.get(name).filter(|found| found.alive()) {
-            return Ok(found.clone());
+        // 起的这一阵里停用了、卸了
+        if !(self.known().iter()).any(|one| one.usable && one.manifest.name == name) {
+            drop(running);
+            started.stop();
+            return Err(both(|| tf!("插件「{name}」未安装或未启用", name)));
         }
-        let started = Running::start(&known, start)?;
         running.insert(name.to_string(), started.clone());
         Ok(started)
     }
@@ -886,7 +953,7 @@ impl Plugins {
 
     /// 一个插件的设置给各端看的那几样（别的字段空着）。
     fn settings_shown(&self, manifest: &Manifest) -> api::Plugin {
-        let (values, set) = fr_core::form::public(&manifest.settings, &self.settings_of(manifest));
+        let (values, set) = form::public(&manifest.settings, &self.settings_of(manifest));
         api::Plugin {
             settings: manifest.settings.clone(),
             values,
@@ -895,45 +962,30 @@ impl Plugins {
         }
     }
 
-    /// 要一直跑着的（清单 `resident`）、能用而没起着的：起它。没起来的过 [`RESIDENT_RETRY`] 再试。
-    /// 握手可能等十来秒，另起线程，不挡着调用的人。
+    /// 要一直跑着的（清单 `resident`）、能用而没起着的：起它。没起来的过 [`RETRY`] 再试。握手可能等
+    /// 十来秒，另起线程，不挡着调用的人。
     fn keep_residents(self: &Arc<Self>) {
         let wanted: Vec<String> = {
             let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-            let failed = self
-                .resident_failed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
             (self.known().iter())
                 .filter(|one| one.usable && one.manifest.resident)
                 .map(|one| one.manifest.name.clone())
                 .filter(|name| !running.get(name).is_some_and(|found| found.alive()))
-                .filter(|name| {
-                    !failed
-                        .get(name)
-                        .is_some_and(|at| at.elapsed() < RESIDENT_RETRY)
-                })
                 .collect()
         };
         for name in wanted {
+            if self.resting(&name) {
+                continue;
+            }
             // 先记上：起的这一阵里下一次心跳不再起一个
-            (self
-                .resident_failed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()))
-            .insert(name.clone(), Instant::now());
+            self.failed_at().insert(name.clone(), Instant::now());
             let plugins = self.clone();
             let _ = std::thread::Builder::new()
                 .name("plugin-resident".into())
-                .spawn(move || match plugins.get(&name) {
-                    Ok(_) => {
-                        (plugins
-                            .resident_failed
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner()))
-                        .remove(&name);
+                .spawn(move || {
+                    if let Err(err) = plugins.get(&name) {
+                        crate::daemon::log(&format!("常驻的插件没起来：{}", err.message));
                     }
-                    Err(err) => crate::daemon::log(&format!("常驻的插件没起来：{}", err.message)),
                 });
         }
     }
@@ -958,6 +1010,7 @@ impl Plugins {
 
     pub fn update(&self, name: &str) -> Result<(), String> {
         let done = self.store.update(name, &|| self.halt(name));
+        self.retry(name);
         self.refresh();
         done
     }
@@ -989,16 +1042,26 @@ impl Plugins {
         Ok(name)
     }
 
-    /// `data`：它保存的数据一起删。
+    /// `data`：它保存的数据、填的设置（里面有口令、令牌）一起删。
     pub fn remove(&self, name: &str, data: bool) -> Result<(), String> {
         self.halt(name);
         let done = self.store.remove(name, data);
+        if done.is_ok() && data {
+            let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+            if settings.remove(name).is_some() {
+                self.save_settings(&settings)?;
+            }
+        }
+        self.retry(name);
         self.refresh();
         done
     }
 
-    /// 停下它的进程：Windows 上运行着的，目录删不掉、改不了名，数据目录里它开着的文件也是。
+    /// 停下它的进程：Windows 上运行着的，目录删不掉、改不了名，数据目录里它开着的文件也是。正在起的等它
+    /// 起完再停。
     fn halt(&self, name: &str) {
+        let starting = self.start_lock(name);
+        let _starting = starting.lock().unwrap_or_else(|e| e.into_inner());
         let stopped = (self.running.lock().unwrap_or_else(|e| e.into_inner())).remove(name);
         if let Some(stopped) = stopped {
             stopped.stop();
@@ -1007,6 +1070,7 @@ impl Plugins {
 
     pub fn enable(&self, name: &str, digest: &str) -> Result<(), String> {
         let done = self.store.enable(name, digest);
+        self.retry(name);
         self.refresh();
         done
     }
@@ -1062,26 +1126,31 @@ impl Plugins {
             }
         }
         let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        running.retain(|name, plugin| {
-            if !plugin.alive() {
-                return false;
-            }
+        let gone: Vec<Arc<Running>> = (running.extract_if(|name, plugin| {
             if used.contains(name) || residents.contains(name) {
                 plugin.touch();
-            } else if plugin.idle() >= IDLE {
-                plugin.stop();
-                return false;
             }
-            plugin.ping();
-            plugin.alive()
-        });
+            !plugin.alive() || plugin.idle() >= IDLE || !plugin.ping()
+        }))
+        .map(|(_, plugin)| plugin)
+        .collect();
+        drop(running);
+        if !gone.is_empty() {
+            // 卡住的要等一阵才结束：不挡着调用的人
+            let _ = std::thread::Builder::new()
+                .name("plugin-stop".into())
+                .spawn(move || gone.iter().for_each(|plugin| plugin.stop()));
+        }
     }
 
     pub fn stop_all(&self) {
-        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        for (_, plugin) in running.drain() {
-            plugin.stop();
-        }
+        let all: Vec<Arc<Running>> = {
+            let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            running.drain().map(|(_, plugin)| plugin).collect()
+        };
+        // 先都关了标准输入再一个个等
+        all.iter().for_each(|plugin| plugin.peer.close());
+        all.iter().for_each(|plugin| plugin.stop());
     }
 }
 
@@ -1155,7 +1224,7 @@ struct Start {
     /// 收发的消息记下来
     trace: bool,
     /// 插件的设置现在填的
-    settings: fr_core::form::Values,
+    settings: form::Values,
 }
 
 /// 插件发来、等着取的。
@@ -1205,8 +1274,34 @@ pub struct Running {
     inbox: Arc<Inbox>,
 }
 
+/// 给人看的错，两种语言各写一份：记下来的（触发器没交成的原因）到给人看时才知道用哪种。
+fn both(words: impl Fn() -> String) -> RpcError {
+    use fr_core::i18n::{Lang, scoped};
+    let said = |lang: Lang| {
+        let _lang = scoped(Some(lang));
+        words()
+    };
+    RpcError::other(said(Lang::Zh)).en(said(Lang::En))
+}
+
 impl Running {
+    /// 起一个、握手。起不来的写明原因和它需要什么。
     fn start(known: &Known, start: Start) -> Result<Arc<Running>, RpcError> {
+        Running::open(known, start).map_err(|err| {
+            let (name, needs) = (&known.manifest.name, &known.manifest.needs);
+            both(|| match needs.is_empty() {
+                true => tf!("无法启动插件「{name}」：{err}", name, err = err.said()),
+                false => tf!(
+                    "无法启动插件「{name}」：{err}（需要 {needs}）",
+                    name,
+                    err = err.said(),
+                    needs
+                ),
+            })
+        })
+    }
+
+    fn open(known: &Known, start: Start) -> Result<Arc<Running>, RpcError> {
         let name = known.manifest.name.clone();
         let pongs = Arc::new(AtomicU64::new(0));
         let inbox: Arc<Inbox> = Arc::default();
@@ -1244,22 +1339,21 @@ impl Running {
             Ok(answer) if answer.protocol == fr_plugin::PROTOCOL => answer.lanes,
             Ok(answer) => {
                 stop(child);
-                return Err(RpcError::other(format!(
-                    "{name} 的协议版本对不上：它是 {}，这里是 {}",
-                    answer.protocol,
-                    fr_plugin::PROTOCOL
-                )));
+                return Err(both(|| {
+                    tf!(
+                        "协议版本不一致：插件为 {theirs}，此版本的 Kuai 为 {ours}",
+                        theirs = answer.protocol,
+                        ours = fr_plugin::PROTOCOL
+                    )
+                }));
             }
             Err(err) => {
                 stop(child);
-                let needs = match known.manifest.needs.as_str() {
-                    "" => String::new(),
-                    needs => format!("（需要 {needs}）"),
-                };
-                return Err(RpcError::other(format!(
-                    "{name} 没有起来：{}{needs}",
-                    err.message
-                )));
+                // 一起来就退出了：原因在它写到标准错误输出的那几行里，已经进了日志
+                return Err(match err.is(RpcError::CLOSED) {
+                    true => both(|| tr("插件已退出，请运行 kuai log 查看日志").to_string()),
+                    false => err,
+                });
             }
         };
         let Lanes { watch, .. } = lanes;
@@ -1288,7 +1382,7 @@ impl Running {
         params: impl Serialize,
     ) -> Result<T, RpcError> {
         if !self.alive() {
-            return Err(RpcError::new(RpcError::CLOSED, "agent 实现已退出"));
+            return Err(RpcError::new(RpcError::CLOSED, "插件已退出").en("The plugin has exited"));
         }
         let params = fr_plugin::rpc::result(params)?;
         let limit = limit(method, &params);
@@ -1321,11 +1415,12 @@ impl Running {
         store.dev_stamp(name).as_deref() != Some(self.stamp.as_str())
     }
 
-    /// 插件说过这个会话的记录变了没有（问过就清掉）。
+    /// 它报的该运行了的触发器（取走）。
     fn take_fired(&self) -> Vec<(String, String)> {
         std::mem::take(&mut *self.inbox.fired.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
+    /// 插件说过这个会话的记录变了没有（问过就清掉）。
     pub fn take_dirty(&self, session: &str) -> bool {
         (self.inbox.dirty.lock().unwrap_or_else(|e| e.into_inner())).remove(session)
     }
@@ -1341,16 +1436,16 @@ impl Running {
             .elapsed()
     }
 
-    /// 发一次心跳；连着 [`MISSED`] 次没回的当它没了。
-    fn ping(&self) {
+    /// 发一次心跳；连着 [`MISSED`] 次没回的当它没了，返回 false。
+    fn ping(&self) -> bool {
         let sent = self.pings.load(Ordering::SeqCst);
         if sent.saturating_sub(self.pongs.load(Ordering::SeqCst)) >= MISSED {
             crate::daemon::log(&format!("agent 实现 {} 没有回心跳，结束它", self.label));
-            self.stop();
-            return;
+            return false;
         }
         let n = self.pings.fetch_add(1, Ordering::SeqCst) + 1;
         self.peer.notify("ping", json!({ "n": n }));
+        true
     }
 
     fn stop(&self) {
@@ -1358,6 +1453,10 @@ impl Running {
         self.peer.close();
         if let Some(mut child) = self.child.lock().unwrap_or_else(|e| e.into_inner()).take() {
             // 关了它的标准输入它自己会退；等不到就结束它
+            let deadline = Instant::now() + LEAVE;
+            while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -1370,7 +1469,8 @@ impl Drop for Running {
     }
 }
 
-/// 插件发来的：心跳的回话、日志、记录变了；它问 kuaid 的（`host.*`）这一半还没有。
+/// 插件发来的：心跳的回话、日志、记录变了、触发器该运行了当场收下；它问 kuaid 的（`host.*`）记下，
+/// 由盯终端的线程来答。
 fn incoming(peer: &Peer, name: &str, pongs: &AtomicU64, inbox: &Inbox, incoming: Incoming) {
     match incoming {
         Incoming::Notify { method, params } => match method.as_str() {
@@ -1398,7 +1498,6 @@ fn incoming(peer: &Peer, name: &str, pongs: &AtomicU64, inbox: &Inbox, incoming:
             }
             _ => {}
         },
-        // 问 kuaid 的：记下，盯终端的线程下一圈来答
         Incoming::Request { id, method, params } if method.starts_with("host.") => {
             (inbox.asks.lock().unwrap_or_else(|e| e.into_inner())).push((id, method, params));
         }
@@ -1461,8 +1560,39 @@ fn external(
     }
     let mut env = Vec::new();
     crate::proxy::add_env(&mut env);
+    if !env.is_empty() {
+        // Node.js 的 fetch 默认不看代理变量，设了这个才看（22.21、24.5 起）
+        env.push(("NODE_USE_ENV_PROXY".into(), "1".into()));
+    }
     command.envs(env);
     Ok(command)
+}
+
+/// 照常驻进程起它的办法拼出命令（`kuai plugin check` 用）：数据放 `data`。
+pub fn plugin_command(
+    manifest: &Manifest,
+    dir: &std::path::Path,
+    data: PathBuf,
+) -> Result<std::process::Command, RpcError> {
+    let start = Start {
+        data: Some(data),
+        path: search_path(),
+        ..Start::default()
+    };
+    let mut command = external(manifest, dir, &start)?;
+    hide_window(&mut command);
+    Ok(command)
+}
+
+/// Windows 上不给它新开控制台（CREATE_NO_WINDOW）：常驻进程自己没有控制台，不加就会开一个。
+fn hide_window(command: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
 }
 
 /// 起编进来的那一家：`kuaid agent-impl <名字>`。
@@ -1496,20 +1626,20 @@ fn spawn_process(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW：常驻进程没有控制台，不加就给它新开一个
-        command.creation_flags(0x0800_0000);
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|err| RpcError::other(format!("起不了 {name}：{err}")))?;
+    hide_window(&mut command);
+    let mut child = command.spawn().map_err(|err| match err.kind() {
+        std::io::ErrorKind::NotFound => {
+            let program = std::path::Path::new(command.get_program());
+            let program = program.file_name().unwrap_or_default().to_string_lossy();
+            both(|| tf!("未找到 {program} 命令", program))
+        }
+        _ => RpcError::other(err.to_string()),
+    })?;
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
         let _ = child.kill();
-        return Err(RpcError::other(format!("起不了 {name}")));
+        return Err(both(|| tr("无法运行插件").to_string()));
     };
     let (label, stdout) = (name.to_string(), BufReader::new(stdout));
     let peer = match &trace {
@@ -1528,12 +1658,14 @@ fn spawn_process(
     let _ = std::thread::Builder::new()
         .name(format!("plugin-{name}-err"))
         .spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            // 不是 UTF-8 的（Windows 上它起的程序报的错）也要读完：没人读了它再写就出错
+            fr_plugin::rpc::lines(BufReader::new(stderr), |line| {
+                let line = crate::launch_env::text_of(line);
                 if let Some(trace) = &trace {
                     trace.line('!', line.as_bytes());
                 }
                 crate::daemon::log(&format!("[{label}] {line}"));
-            }
+            });
         });
     Ok((peer, Some(child)))
 }
@@ -1594,6 +1726,7 @@ mod tests {
             path: file.to_string_lossy().into_owned(),
             limit: 1024,
             purpose: Default::default(),
+            by: Default::default(),
         };
         let running = plugins.get("office-official").unwrap();
         let err = running
@@ -1784,7 +1917,7 @@ name_en = "Append to file"
         );
 
         // 必填的没填不存；填了的读得回，密码类的只说填了
-        let values = |pairs: &[(&str, &str)]| -> fr_core::form::Values {
+        let values = |pairs: &[(&str, &str)]| -> form::Values {
             (pairs.iter())
                 .map(|(id, value)| (id.to_string(), json!(value)))
                 .collect()
@@ -1813,6 +1946,30 @@ name_en = "Append to file"
             .manifest;
         assert_eq!(again.settings_of(manifest), values(&[("token", "s3cret")]));
         assert!(plugins.configure("claude-official", &filled).is_err());
+
+        // 起不来的过一阵才自己再试；改了设置、重新启用的马上试
+        let rest = || {
+            plugins
+                .failed_at()
+                .insert("events-test".into(), Instant::now())
+        };
+        rest();
+        assert!(plugins.resting("events-test"));
+        plugins.configure("events-test", &filled).unwrap();
+        assert!(!plugins.resting("events-test"));
+        rest();
+        let digest = find(&plugins).digest;
+        plugins.enable("events-test", &digest).unwrap();
+        assert!(!plugins.resting("events-test"));
+
+        // 卸载：设置留着，再装回来还在；连数据一起删的，设置（里面有令牌）也删
+        let kept = || std::fs::read_to_string(root.join("home").join(SETTINGS)).unwrap();
+        plugins.remove("events-test", false).unwrap();
+        assert!(kept().contains("s3cret"));
+        plugins.add(&source.to_string_lossy(), false).unwrap();
+        assert_eq!(find(&plugins).set, ["token"]);
+        plugins.remove("events-test", true).unwrap();
+        assert!(!kept().contains("s3cret") && !kept().contains("events-test"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

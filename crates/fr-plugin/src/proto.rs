@@ -1,7 +1,5 @@
-//! 消息里的数据。时刻一律是 1970 年以来的毫秒数；不认得的字段忽略。
-//!
-//! 这里只有只读的那一半（握手、会话开关、认会话、记录、认画面、启动计划、列出对话）。往终端里写的
-//! 那一半（动作、`host.write`）还没有。
+//! 消息里的数据。时刻一律是 1970 年以来的毫秒数；不认得的字段忽略。每个方法的收发、例子见
+//! `plugins/docs/`，里面的 JSON 由测试照这里的类型核对。
 
 use std::collections::BTreeMap;
 
@@ -106,8 +104,6 @@ pub struct Ctx {
     /// 运行配置的编号：会话组的 `config.resolve` 出，kuaid 只带回给会话组
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub locale: String,
     #[serde(default)]
     pub user: User,
 }
@@ -512,12 +508,21 @@ pub struct TriggerFired {
     pub summary: String,
 }
 
+/// 请求是谁发起的。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct By {
+    /// 写给人看的字用哪种语言：`zh-CN`、`en`
+    pub lang: String,
+}
+
 /// `command.run`：用户点了菜单里的这条命令。回 [`fr_core::plugins::Outcome`]。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CommandRun {
     /// 清单里命令的编号
     pub command: String,
     pub target: fr_core::plugins::Target,
+    #[serde(default)]
+    pub by: By,
 }
 
 /// `export.render`：把一段对话写成这种格式的一个文件。回 [`fr_core::export::Exported`]（`name` 空着
@@ -528,6 +533,58 @@ pub struct ExportRender {
     pub format: String,
     pub meta: fr_core::export::Meta,
     pub items: Vec<fr_core::agent::Item>,
+    #[serde(default)]
+    pub by: By,
+}
+
+/// 请求 `host.notice`（插件问 kuaid）：报一件事。发给勾了这一类的通知渠道、订了它的插件。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostNotice {
+    /// 清单里 `[[notice]]` 的编号
+    pub kind: String,
+    /// 一句话：什么事
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// 两行的英文：去处选了英文的发这两行，没写的照上面的发
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title_en: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text_en: String,
+}
+
+/// 请求 `host.sessions`（插件问 kuaid）的回答：这台主机上现在的会话。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostSessions {
+    pub sessions: Vec<HostSession>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostSession {
+    /// 终端的编号（`t12`）
+    pub id: String,
+    pub name: String,
+    pub cwd: String,
+    /// 里面连着对话的 AI 程序；没有是空的
+    #[serde(default)]
+    pub program: String,
+    /// 对话的状态；没连着对话是 None
+    #[serde(default)]
+    pub status: Option<fr_core::agent::Status>,
+}
+
+/// 通知 `host.log`（插件发给 kuaid）：写一行日志。写到标准错误输出也一样。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostLog {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub level: String,
+    pub text: String,
+}
+
+/// 通知 `records.dirty`（插件发给 kuaid）：这个会话的记录变了。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RecordsDirty {
+    pub at: At,
 }
 
 /// `events.push`：订阅的几类里发生了的事，照先后。回了才算收到，没回的下次再发。
@@ -547,6 +604,8 @@ pub struct PreviewAsk {
     /// 给人看还是给 AI 程序读
     #[serde(default)]
     pub purpose: fr_core::preview::Purpose,
+    #[serde(default)]
+    pub by: By,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

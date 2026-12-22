@@ -28,6 +28,7 @@ use fr_core::agent::{Brief, Event, History, HistoryAsk, Info, State, Status};
 use fr_core::i18n::tr;
 use fr_core::program::Program;
 use fr_core::protocol::{ApiError, ErrorCode};
+use fr_core::tf;
 use fr_plugin::manifest::Group;
 use fr_plugin::proto::{
     Ctx, LaunchAsk, Plan, ReadMode, Records, RecordsAsk, RecordsState, Ref, Sessions, SessionsAsk,
@@ -36,7 +37,7 @@ use fr_plugin::proto::{
 
 pub use installed::{digest, read_manifest};
 use plugins::{BEAT, Plugins};
-pub use plugins::{hosted_item, hosted_programs, serve, set_machine};
+pub use plugins::{hosted_item, hosted_programs, plugin_command, provides, serve, set_machine};
 pub use talk::Picks;
 use talk::Talk;
 pub use talk::plain_screen;
@@ -396,12 +397,13 @@ impl Native {
             .previewer(extension)
             .ok_or_else(|| ApiError::new(ErrorCode::Unsupported, tr("没有可预览此类文件的插件")))?;
         let failed = |err: RpcError| {
+            crate::daemon::log(&format!("插件 {name} 没预览成：{}", err.message));
             let message = match err.code {
-                RpcError::BROKEN => tr("文件已损坏或格式不符"),
-                RpcError::TOO_BIG => tr("文件过大，无法预览"),
-                RpcError::LOCKED => tr("文件已加密，无法预览"),
-                RpcError::TIMEOUT => tr("文件过大，转换超时"),
-                _ => tr("无法预览此文件"),
+                RpcError::BROKEN => tr("文件已损坏或格式不符").to_string(),
+                RpcError::TOO_BIG => tr("文件过大，无法预览").to_string(),
+                RpcError::LOCKED => tr("文件已加密，无法预览").to_string(),
+                RpcError::TIMEOUT => tr("文件过大，转换超时").to_string(),
+                _ => tf!("无法预览此文件：{reason}", reason = err.said()),
             };
             ApiError::new(ErrorCode::Failed, message)
                 .with_details(serde_json::json!({ "plugin": name, "reason": err.message }))
@@ -410,6 +412,7 @@ impl Native {
             path: full.to_string_lossy().into_owned(),
             limit: purpose.limit(),
             purpose,
+            by: by(),
         };
         let plugin = plugins.get(&name).map_err(failed)?;
         let mut preview: Preview = plugin.call("preview.open", ask).map_err(failed)?;
@@ -753,11 +756,12 @@ impl Native {
                 "插件 {} 的命令没做成：{}",
                 ask.plugin, err.message
             ));
-            ApiError::new(ErrorCode::Failed, err.message)
+            ApiError::new(ErrorCode::Failed, err.said())
         };
         let run = fr_plugin::proto::CommandRun {
             command: ask.command.clone(),
             target: ask.target.clone(),
+            by: by(),
         };
         let running = self.0.plugins.get(&ask.plugin).map_err(failed)?;
         let mut done: fr_core::plugins::Outcome =
@@ -842,10 +846,12 @@ impl Native {
             format: id.to_string(),
             meta,
             items,
+            by: by(),
         };
         let failed = |err: fr_plugin::rpc::RpcError| {
             crate::daemon::log(&format!("插件 {plugin} 没导出成：{}", err.message));
-            ApiError::new(ErrorCode::Failed, tr("导出失败"))
+            let message = tf!("导出失败：{reason}", reason = err.said());
+            ApiError::new(ErrorCode::Failed, message)
                 .with_details(serde_json::json!({ "plugin": plugin, "reason": err.message }))
         };
         let running = self.0.plugins.get(plugin).map_err(failed)?;
@@ -1252,7 +1258,8 @@ fn probe_ctx(program: Program, command: &str) -> Ctx {
 /// 起程序问的没问成：给人看的一句。程序自己说了什么的照它说的。
 fn probe_error(err: &fr_plugin::rpc::RpcError) -> anyhow::Error {
     use fr_plugin::rpc::RpcError;
-    let text = match err.message.trim() {
+    let said = err.said();
+    let text = match said.trim() {
         "" if err.is(RpcError::TIMEOUT) => tr("程序未响应"),
         "" if err.is(RpcError::LOGIN) => tr("未登录"),
         "" if err.is(RpcError::UNEXPECTED) => tr("未返回额度数据"),
@@ -1260,6 +1267,13 @@ fn probe_error(err: &fr_plugin::rpc::RpcError) -> anyhow::Error {
         text => text,
     };
     anyhow::anyhow!("{text}")
+}
+
+/// 这个请求是谁发起的：插件写给人看的字照他的语言写。
+fn by() -> fr_plugin::proto::By {
+    fr_plugin::proto::By {
+        lang: fr_core::i18n::lang().code().to_string(),
+    }
 }
 
 fn scan_loop(inner: Weak<Inner>, terms: Registry) {
@@ -1290,8 +1304,11 @@ fn scan_loop(inner: Weak<Inner>, terms: Registry) {
         answer(&inner, &terms);
         if beat.elapsed() >= BEAT {
             beat = Instant::now();
-            // 插件重起过、任务改了没对上的：补上
-            inner.triggers.sync(&inner.plugins);
+            // 插件重起过、任务改了没对上的：补上。要等插件回，另起线程：不挡着认终端
+            let syncing = inner.clone();
+            let _ = std::thread::Builder::new()
+                .name("triggers-sync".into())
+                .spawn(move || syncing.triggers.recheck(&syncing.plugins));
             let used: HashSet<String> = {
                 let talks = inner.talks.lock().unwrap_or_else(|e| e.into_inner());
                 (talks.values())
@@ -1308,31 +1325,29 @@ fn scan_loop(inner: Weak<Inner>, terms: Registry) {
 /// - `host.sessions`：这台主机上现在的会话。
 /// - `host.notice`：报一件事（清单里声明过的类型），经通知渠道发出去。
 fn answer(inner: &Arc<Inner>, terms: &Registry) {
-    use fr_plugin::rpc::RpcError;
+    use fr_plugin::proto::{HostNotice, HostSession, HostSessions};
+    use fr_plugin::rpc::{self, RpcError};
     for asked in inner.plugins.take_asks() {
         let result = match asked.method.as_str() {
             "host.sessions" => {
-                let sessions: Vec<serde_json::Value> = (terms.sessions().into_iter())
-                    .map(|info| {
-                        let talk = info.talk.as_ref();
-                        serde_json::json!({
-                            "id": info.term,
-                            "name": info.label,
-                            "cwd": info.cwd,
-                            "program": talk.map(|talk| talk.agent.id).unwrap_or_default(),
-                            "status": talk.map(|talk| serde_json::json!(talk.status)),
-                        })
+                let sessions = (terms.sessions().into_iter())
+                    .map(|info| HostSession {
+                        id: info.term.clone(),
+                        name: fr_core::session_name::shown(&info),
+                        program: (info.talk.as_ref())
+                            .map(|talk| talk.agent.id.to_string())
+                            .unwrap_or_default(),
+                        status: info.talk.as_ref().map(|talk| talk.status),
+                        cwd: info.cwd,
                     })
                     .collect();
-                Ok(serde_json::json!({ "sessions": sessions }))
+                rpc::result(HostSessions { sessions })
             }
-            "host.notice" => {
-                let text = |name: &str| asked.params[name].as_str().unwrap_or_default();
-                let words = (text("title"), text("text"));
-                (inner.notices)
-                    .plugin_notice(&inner.plugins, &asked.plugin, text("kind"), words)
-                    .map(|()| serde_json::json!({}))
-            }
+            "host.notice" => rpc::params::<HostNotice>(asked.params.clone())
+                .and_then(|notice| {
+                    (inner.notices).plugin_notice(&inner.plugins, &asked.plugin, &notice)
+                })
+                .map(|()| serde_json::json!({})),
             other => Err(RpcError::new(
                 RpcError::METHOD_NOT_FOUND,
                 format!("没有这个方法：{other}"),

@@ -682,7 +682,6 @@ impl Talk {
             version: core.version.clone(),
             version_by: "running".into(),
             config: None,
-            locale: String::new(),
             user: User { root: is_root() },
         }
     }

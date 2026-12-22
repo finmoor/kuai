@@ -30,17 +30,15 @@ impl Host {
         self.0.notify("records.dirty", json!({ "at": at }));
     }
 
-    /// 这台主机上现在的会话：`[{id, name, program, cwd, status}]`（`host.sessions`）。
-    pub fn sessions(&self) -> Reply<Value> {
-        self.0
-            .call("host.sessions", json!({}), Duration::from_secs(10))
+    /// 这台主机上现在的会话（`host.sessions`）。
+    pub fn sessions(&self) -> Reply<Vec<HostSession>> {
+        let answer = (self.0).call("host.sessions", json!({}), Duration::from_secs(10))?;
+        rpc::params(answer).map(|found: HostSessions| found.sessions)
     }
 
-    /// 报一件事（`host.notice`）：发给勾了这一类的通知渠道、订了它的插件。`kind` 是清单里
-    /// `[[notice]]` 的编号。
-    pub fn notice(&self, kind: &str, title: &str, text: &str) -> Reply<Value> {
-        let params = json!({ "kind": kind, "title": title, "text": text });
-        self.0.call("host.notice", params, Duration::from_secs(10))
+    /// 报一件事（`host.notice`）。
+    pub fn notice(&self, notice: &HostNotice) -> Reply<Value> {
+        (self.0).call("host.notice", json!(notice), Duration::from_secs(10))
     }
 
     /// 告诉 kuaid 这个触发器该运行了（[`TriggerFired`]）。

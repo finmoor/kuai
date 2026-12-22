@@ -59,7 +59,11 @@ impl RpcError {
     }
 
     pub fn unsupported() -> RpcError {
-        RpcError::new(Self::UNSUPPORTED, "不支持")
+        RpcError::new(Self::UNSUPPORTED, "不支持").en("Not supported")
+    }
+
+    fn closed() -> RpcError {
+        RpcError::new(Self::CLOSED, "连接已断开").en("Disconnected")
     }
 
     pub fn stale(message: impl Into<String>) -> RpcError {
@@ -67,7 +71,8 @@ impl RpcError {
     }
 
     pub fn bad_params(err: impl std::fmt::Display) -> RpcError {
-        RpcError::new(Self::INVALID_PARAMS, format!("参数不对：{err}"))
+        let error = RpcError::new(Self::INVALID_PARAMS, format!("参数不对：{err}"));
+        error.en(format!("Invalid parameters: {err}"))
     }
 
     /// 带上英文的说法。
@@ -114,37 +119,53 @@ type Waiting = mpsc::Sender<Result<Value, RpcError>>;
 
 /// 一条连接的这一头。
 pub struct Peer {
-    out: Mutex<Box<dyn Write + Send>>,
+    /// 要写出去的行，由写的那个线程照先后写；断开以后是 None
+    out: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
     waiting: Mutex<HashMap<u64, Waiting>>,
     next: AtomicU64,
     closed: AtomicBool,
 }
 
 impl Peer {
-    pub fn new(out: impl Write + Send + 'static) -> Arc<Peer> {
-        Arc::new(Peer {
-            out: Mutex::new(Box::new(out)),
+    /// 另起一个线程来写：对方卡住了、不读，管子写满，发的人不跟着卡住，照样按时限返回。
+    pub fn new(mut out: impl Write + Send + 'static) -> Arc<Peer> {
+        let (send, lines) = mpsc::channel::<Vec<u8>>();
+        let peer = Arc::new(Peer {
+            out: Mutex::new(Some(send)),
             waiting: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
             closed: AtomicBool::new(false),
-        })
+        });
+        let broken = Arc::downgrade(&peer);
+        let spawned = std::thread::Builder::new()
+            .name("plugin-write".into())
+            .spawn(move || {
+                for line in lines {
+                    if out.write_all(&line).and_then(|()| out.flush()).is_err() {
+                        if let Some(peer) = broken.upgrade() {
+                            peer.close();
+                        }
+                        return;
+                    }
+                }
+            });
+        if spawned.is_err() {
+            peer.close();
+        }
+        peer
     }
 
     fn write(&self, message: &Value) -> bool {
-        let mut line = message.to_string();
-        line.push('\n');
-        let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
-        let sent = out.write_all(line.as_bytes()).and_then(|()| out.flush());
-        if sent.is_err() {
-            self.closed.store(true, Ordering::SeqCst);
-        }
-        sent.is_ok()
+        let mut line = message.to_string().into_bytes();
+        line.push(b'\n');
+        let out = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        out.as_ref().is_some_and(|out| out.send(line).is_ok())
     }
 
     /// 发请求，等回答，最多等 `limit`。
     pub fn call(&self, method: &str, params: Value, limit: Duration) -> Result<Value, RpcError> {
         if self.is_closed() {
-            return Err(RpcError::new(RpcError::CLOSED, "连接已断开"));
+            return Err(RpcError::closed());
         }
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (send, receive) = mpsc::channel();
@@ -152,17 +173,15 @@ impl Peer {
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         if !self.write(&message) {
             self.forget(id);
-            return Err(RpcError::new(RpcError::CLOSED, "连接已断开"));
+            return Err(RpcError::closed());
         }
         match receive.recv_timeout(limit) {
             Ok(result) => result,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 self.forget(id);
-                Err(RpcError::new(RpcError::TIMEOUT, "没有等到回答"))
+                Err(RpcError::new(RpcError::TIMEOUT, "没有等到回答").en("Timed out"))
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Err(RpcError::new(RpcError::CLOSED, "连接已断开"))
-            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(RpcError::closed()),
         }
     }
 
@@ -186,13 +205,9 @@ impl Peer {
     /// 一行行读，读到头为止。回答交给等着的 [`Peer::call`]；对方的请求和通知交给 `on`（它不能
     /// 久占：做得久的自己另开线程）。读到头以后等着的都按断开回。
     pub fn read(&self, input: impl BufRead, mut on: impl FnMut(Incoming)) {
-        for line in input.lines() {
-            let Ok(line) = line else { break };
-            let Ok(message) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            let Value::Object(mut map) = message else {
-                continue;
+        lines(input, |line| {
+            let Ok(Value::Object(mut map)) = serde_json::from_slice(line) else {
+                return;
             };
             let id = map.remove("id").filter(|id| !id.is_null());
             let method = (map.remove("method")).and_then(|m| m.as_str().map(str::to_string));
@@ -207,10 +222,10 @@ impl Peer {
                     params: map.remove("params").unwrap_or(Value::Null),
                 }),
                 (None, Some(id)) => {
-                    let Some(id) = id.as_u64() else { continue };
+                    let Some(id) = id.as_u64() else { return };
                     let waiting =
                         (self.waiting.lock().unwrap_or_else(|e| e.into_inner())).remove(&id);
-                    let Some(waiting) = waiting else { continue };
+                    let Some(waiting) = waiting else { return };
                     let result = match map.remove("error") {
                         Some(error) => Err(serde_json::from_value(error)
                             .unwrap_or_else(|_| RpcError::other("对方报了看不懂的错"))),
@@ -220,19 +235,29 @@ impl Peer {
                 }
                 (None, None) => {}
             }
-        }
+        });
         self.close();
     }
 
-    /// 断开：等着回答的都按断开回，之后的请求马上失败；写的那一头关掉（对方读到头）。
+    /// 断开：等着回答的都按断开回，之后的请求马上失败；交出去的写完就关掉写的那一头（对方读到头）。
     pub fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        *self.out.lock().unwrap_or_else(|e| e.into_inner()) = Box::new(std::io::sink());
+        *self.out.lock().unwrap_or_else(|e| e.into_inner()) = None;
         (self.waiting.lock().unwrap_or_else(|e| e.into_inner())).clear();
     }
 
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+}
+
+/// 一行行读到头，每行（不带换行）交给 `on`。照字节断行：有一行不是 UTF-8，后面的照样读。
+pub fn lines(mut input: impl BufRead, mut on: impl FnMut(&[u8])) {
+    let mut line = Vec::new();
+    while matches!(input.read_until(b'\n', &mut line), Ok(read) if read > 0) {
+        let text = line.strip_suffix(b"\n").unwrap_or(&line);
+        on(text.strip_suffix(b"\r").unwrap_or(text));
+        line.clear();
     }
 }
 
@@ -281,6 +306,53 @@ mod tests {
         }
         let (send, receive) = mpsc::channel();
         (W(send), R(receive, Vec::new()))
+    }
+
+    #[test]
+    fn 对方不读了_发的人不跟着卡住() {
+        /// 写进去就不回来，像写满了的管子
+        struct Full(mpsc::Receiver<()>);
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                let _ = self.0.recv();
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (free, full) = mpsc::channel();
+        let peer = Peer::new(Full(full));
+        let since = std::time::Instant::now();
+        let asked = |limit| peer.call("view", json!({}), Duration::from_millis(limit));
+        assert!(asked(50).unwrap_err().is(RpcError::TIMEOUT));
+        peer.notify("ping", json!({ "n": 1 }));
+        assert!(asked(50).unwrap_err().is(RpcError::TIMEOUT));
+        assert!(since.elapsed() < Duration::from_secs(5) && !peer.is_closed());
+        // 管子断了：等着的马上知道
+        let waiting = peer.clone();
+        let waiting =
+            std::thread::spawn(move || waiting.call("view", json!({}), Duration::from_secs(30)));
+        std::thread::sleep(Duration::from_millis(50));
+        drop(free);
+        let err = waiting.join().unwrap().unwrap_err();
+        assert!(err.is(RpcError::CLOSED) && since.elapsed() < Duration::from_secs(10));
+        assert!(peer.is_closed());
+    }
+
+    #[test]
+    fn 有一行不是_utf8_后面的照样读() {
+        let input = b"{\"method\":\"a\"}\n\xb4\xed\xce\xf3\r\n[1]\n{\"method\":\"\xe4\xb8\xad\"}";
+        let mut seen = Vec::new();
+        Peer::new(std::io::sink()).read(&input[..], |incoming| {
+            if let Incoming::Notify { method, .. } = incoming {
+                seen.push(method);
+            }
+        });
+        assert_eq!(seen, ["a", "中"]);
+        let mut count = 0;
+        lines(&input[..], |_| count += 1);
+        assert_eq!(count, 4);
     }
 
     #[test]

@@ -20,7 +20,7 @@ use fr_core::form;
 use fr_core::i18n::{Lang, scoped, tr};
 use fr_core::notice::{Board, Destination, Kind, Notice, SessionRef, TaskRef};
 use fr_core::tf;
-use fr_plugin::proto::{EventsPush, NotifySend};
+use fr_plugin::proto::{EventsPush, HostNotice, NotifySend};
 use fr_plugin::rpc::RpcError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -508,21 +508,21 @@ impl Notices {
         }
     }
 
-    /// 插件自己报的一件（`host.notice`）：`kind` 是它清单里声明的编号，两行照它给的。同一类
+    /// 插件自己报的一件（`host.notice`）：两行照它给的，去处选了英文的发它写的英文。同一类
     /// [`PLUGIN_GAP`] 以内再报的不收。
     pub fn plugin_notice(
         &self,
         plugins: &Plugins,
         plugin: &str,
-        kind: &str,
-        (title, text): (&str, &str),
+        notice: &HostNotice,
     ) -> Result<(), RpcError> {
         let invalid = |text: String| RpcError::new(RpcError::INVALID_PARAMS, text);
-        let id = format!("{plugin}/{kind}");
+        let id = format!("{plugin}/{}", notice.kind);
         if !plugins.notice_kinds().iter().any(|one| one.id == id) {
-            return Err(invalid(format!("清单的 [[notice]] 里没有这一类：{kind}")));
+            let text = format!("清单的 [[notice]] 里没有这一类：{}", notice.kind);
+            return Err(invalid(text));
         }
-        if title.trim().is_empty() {
+        if notice.title.trim().is_empty() {
             return Err(invalid("没写 title".to_string()));
         }
         {
@@ -533,7 +533,17 @@ impl Notices {
             last.insert(id.clone(), Instant::now());
         }
         if self.wants(plugins, &id) {
-            let words = || (title.trim().to_string(), text.trim().to_string());
+            let words = || {
+                let said = |text: &str, english: &str| {
+                    let english = Some(english.trim()).filter(|text| !text.is_empty());
+                    let english = english.filter(|_| fr_core::i18n::lang() == Lang::En);
+                    english.unwrap_or(text.trim()).to_string()
+                };
+                (
+                    said(&notice.title, &notice.title_en),
+                    said(&notice.text, &notice.text_en),
+                )
+            };
             self.emit(&id, None, None, &words);
         }
         Ok(())
@@ -671,9 +681,15 @@ fn send(plugins: &Plugins, destination: &Destination, job: &Job) -> Result<(), R
     if destination.lang == "en" {
         (notice.title, notice.text) = job.en.clone();
     }
+    let channel = (plugins.channels().into_iter())
+        .find(|one| one.plugin == destination.plugin && one.id == destination.channel);
     let send = NotifySend {
         channel: destination.channel.clone(),
-        values: destination.values.clone(),
+        // 没填的写上清单里的默认值。插件停用着的没有清单可看，下面起它时报错
+        values: match &channel {
+            Some(channel) => form::filled(&channel.fields, &destination.values),
+            None => destination.values.clone(),
+        },
         notice,
     };
     (plugins.get(&destination.plugin))
@@ -922,9 +938,13 @@ name = "每日用量"
         // 没启用的不列，也报不了
         assert_eq!(notices.board(&plugins).kinds.len(), 4);
         let report = |kind: &str| {
-            notices
-                .plugin_notice(&plugins, "disk-watch", kind, ("只剩 2 GB", ""))
-                .map_err(|err| err.code)
+            let notice = HostNotice {
+                kind: kind.to_string(),
+                title: "只剩 2 GB".into(),
+                title_en: "2 GB left".into(),
+                ..HostNotice::default()
+            };
+            (notices.plugin_notice(&plugins, "disk-watch", &notice)).map_err(|err| err.code)
         };
         assert_eq!(report("low"), Err(RpcError::INVALID_PARAMS));
 
@@ -949,9 +969,10 @@ name = "每日用量"
             values: [("url".to_string(), json!(url))].into(),
             ..Destination::default()
         };
-        notices.set(&plugins, wanted, Lang::Zh).unwrap();
+        notices.set(&plugins, wanted.clone(), Lang::Zh).unwrap();
         let one = notices.board(&plugins).destinations.remove(0);
         assert_eq!(one.kinds, ["ask", "disk-watch/low"]);
+        notices.set(&plugins, wanted, Lang::En).unwrap();
 
         // 没勾的不发；勾了的发；两秒内同一类再报的不收；没声明的报不了
         report("daily").unwrap();
@@ -961,6 +982,9 @@ name = "每日用量"
             (&sent["kind"], &sent["title"]),
             (&json!("disk-watch/low"), &json!("只剩 2 GB"))
         );
+        // 选了英文的去处发它写的英文
+        let sent = got.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(sent["title"], "2 GB left");
         assert_eq!(report("low"), Err(RpcError::BUSY));
         assert_eq!(report("nope"), Err(RpcError::INVALID_PARAMS));
 
