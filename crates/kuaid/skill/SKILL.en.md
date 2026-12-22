@@ -104,6 +104,7 @@ Sessions saved before closing: terminal contents or chat transcripts.
 ```sh
 kuai archive list --json
 kuai archive show <archive>              # --screen: print the saved terminal screen as is
+kuai archive export <archive> -o <file>  # export the chat as Markdown; for a session use kuai session export
 kuai archive rename <archive> <name>
 kuai archive delete <archive>… --dry-run
 ```

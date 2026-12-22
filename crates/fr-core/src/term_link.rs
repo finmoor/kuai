@@ -170,7 +170,7 @@ fn fragment_position(fragment: &str) -> Option<(u32, Option<u32>)> {
 }
 
 /// `file:///C:/a%20b/c.txt`、`file:///home/me/x` 里的路径：去掉 Windows 盘符前面的 `/`，`%XX` 换回字。
-fn file_url_path(rest: &str) -> String {
+pub fn file_url_path(rest: &str) -> String {
     // `file://主机/路径`：主机一般是空的或者 localhost
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
     let path = percent_decode(rest);

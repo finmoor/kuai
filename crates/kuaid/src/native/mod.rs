@@ -644,12 +644,7 @@ impl Native {
 
     /// `chat.formats`：对话能导出成哪些格式。Markdown 是自己写的，别的是插件带来的。
     pub fn formats(&self) -> Vec<fr_core::export::Format> {
-        use fr_core::export::{Format, MARKDOWN};
-        let builtin = Format {
-            id: MARKDOWN.to_string(),
-            name: "Markdown".to_string(),
-            extension: "md".to_string(),
-        };
+        use fr_core::export::Format;
         let plugged = self
             .0
             .plugins
@@ -660,18 +655,11 @@ impl Native {
                 name: format.shown().to_string(),
                 extension: format.extension,
             });
-        std::iter::once(builtin).chain(plugged).collect()
+        std::iter::once(Format::markdown()).chain(plugged).collect()
     }
 
-    /// `chat.export`：把终端 `term` 连着的对话整段写成 `format` 这种格式。`meta` 里的标题、目录由
-    /// 调用的人填好（会话列表里的），程序、模型这里补。
-    pub fn export(
-        &self,
-        term: &str,
-        format: &str,
-        mut meta: fr_core::export::Meta,
-    ) -> Result<fr_core::export::Exported> {
-        use fr_core::export::{self, Exported, MARKDOWN};
+    /// 终端 `term` 连着的整段对话，和模型。
+    pub fn whole(&self, term: &str) -> Result<(Vec<fr_core::agent::Item>, String)> {
         let talk = self.talk(term)?;
         // 一页页往回读到头
         let mut items: Vec<fr_core::agent::Item> = Vec::new();
@@ -687,12 +675,27 @@ impl Native {
                 break;
             }
         }
+        Ok((
+            items,
+            talk.brief().map(|brief| brief.model).unwrap_or_default(),
+        ))
+    }
+
+    /// 没在跑的对话（休眠、归档的）程序存下的整段，和模型（最后一次用的）。
+    pub fn whole_saved(&self, reference: Ref) -> Result<(Vec<fr_core::agent::Item>, String)> {
+        self.saved(reference, usize::MAX)
+    }
+
+    /// `chat.export`：把一段对话写成 `format` 这种格式。
+    pub fn export(
+        &self,
+        items: Vec<fr_core::agent::Item>,
+        format: &str,
+        meta: fr_core::export::Meta,
+    ) -> Result<fr_core::export::Exported> {
+        use fr_core::export::{self, Exported, MARKDOWN};
         if items.is_empty() {
             anyhow::bail!(tr("对话还没有内容"));
-        }
-        if let Some(brief) = talk.brief() {
-            meta.program = brief.agent.name.to_string();
-            meta.model = brief.model;
         }
         let format = match format {
             "" => MARKDOWN,
@@ -720,9 +723,11 @@ impl Native {
         };
         let running = self.0.plugins.get(plugin).map_err(failed)?;
         let mut done: Exported = running.call("export.render", &render).map_err(failed)?;
-        if done.name.trim().is_empty() {
-            done.name = name;
-        }
+        // 插件起的名字只当文件名：不许带目录
+        done.name = match done.name.trim() {
+            "" => name,
+            given => given.replace(['/', '\\'], "-"),
+        };
         Ok(done)
     }
 
@@ -865,15 +870,21 @@ impl Native {
         if !self.reads(program.id) {
             anyhow::bail!(tr("无法读取该程序的对话"));
         }
+        let reference = (self.reference_of(program, command, cwd, conversation))
+            .ok_or_else(|| ApiError::not_found(tr("未找到会话记录")))?;
+        Ok(self.saved(reference, WHOLE_ITEMS)?.0)
+    }
+
+    /// 从后往前读一份存下的记录，到 `most` 条上下为止。
+    fn saved(&self, reference: Ref, most: usize) -> Result<(Vec<fr_core::agent::Item>, String)> {
         let gone = || ApiError::not_found(tr("未找到会话记录"));
-        let reference =
-            (self.reference_of(program, command, cwd, conversation)).ok_or_else(gone)?;
         let mut ask = ReadAsk {
             reference,
             limit: 500,
             ..ReadAsk::default()
         };
         let mut all: Vec<fr_core::agent::Item> = Vec::new();
+        let mut model = None;
         loop {
             let records = self.read(&ask)?;
             match records.state {
@@ -881,11 +892,13 @@ impl Native {
                 RecordsState::Gone => return Err(gone().into()),
                 _ => anyhow::bail!(tr("对话已更新，请重新打开")),
             }
+            // 第一次读的是最后一页：模型是最后用的那个
+            model = model.or_else(|| records.info.and_then(|info| info.model));
             let mut page: Vec<_> = records.items.into_iter().map(|rec| rec.item).collect();
             page.append(&mut all);
             all = page;
-            if !records.more_before || all.len() >= WHOLE_ITEMS {
-                return Ok(all);
+            if !records.more_before || all.len() >= most {
+                return Ok((all, model.unwrap_or_default()));
             }
             (ask.r#gen, ask.head) = (Some(records.r#gen), Some(records.head));
         }

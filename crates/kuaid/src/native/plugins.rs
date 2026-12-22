@@ -452,6 +452,10 @@ impl Plugins {
             extra,
             chats,
             previews,
+            commands: self.commands_with(|command| match command.name.is_empty() {
+                true => &command.id,
+                false => &command.name,
+            }),
         }
     }
 
@@ -493,13 +497,21 @@ impl Plugins {
 
     /// 能用的插件带来的命令。
     pub fn commands(&self) -> Vec<api::Command> {
+        self.commands_with(|command| command.shown())
+    }
+
+    fn commands_with(
+        &self,
+        name: impl Fn(&fr_plugin::manifest::CommandDef) -> &str,
+    ) -> Vec<api::Command> {
         (self.known().iter())
             .filter(|one| one.usable)
             .flat_map(|one| {
                 one.manifest.command.iter().map(|command| api::Command {
                     plugin: one.manifest.name.clone(),
                     id: command.id.clone(),
-                    name: command.shown().to_string(),
+                    name: name(command).to_string(),
+                    name_en: command.name_en.clone(),
                     wheres: command.wheres.clone(),
                 })
             })

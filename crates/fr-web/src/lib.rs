@@ -226,6 +226,51 @@ fn answer<T: Serialize>(done: Result<T, String>) -> String {
     })
 }
 
+/// 主机 `machine` 上插件带来的命令里对 `kind`（`session`、`file`、`repo`）这种对象的：
+/// `[{plugin, id, name}]`，名字照现在的语言。
+#[wasm_bindgen]
+pub fn plugin_commands(machine: &str, kind: &str) -> String {
+    let commands: Vec<serde_json::Value> = (fr_core::program::commands(machine, kind).iter())
+        .map(|one| serde_json::json!({ "plugin": one.plugin, "id": one.id, "name": one.shown() }))
+        .collect();
+    json(&commands)
+}
+
+/// 命令做完的提示（[`fr_core::plugins::Outcome::note`]）；空的不提示。
+#[wasm_bindgen]
+pub fn outcome_note(done: &str) -> String {
+    let done: fr_core::plugins::Outcome = serde_json::from_str(done).unwrap_or_default();
+    done.note()
+}
+
+/// 导出对话能选的格式（`chat.formats` 问来的，没问到时给空的：只有 Markdown），带选的时候写的字。
+#[wasm_bindgen]
+pub fn export_formats(listed: &str) -> String {
+    use fr_core::export::Format;
+    let mut formats: Vec<Format> = serde_json::from_str(listed).unwrap_or_default();
+    if formats.is_empty() {
+        formats.push(Format::markdown());
+    }
+    let formats: Vec<serde_json::Value> = (formats.iter())
+        .map(|one| {
+            serde_json::json!({ "id": one.id, "extension": one.extension, "label": one.label() })
+        })
+        .collect();
+    json(&formats)
+}
+
+/// 导出的文件默认叫什么（[`fr_core::export::file_name`]）。
+#[wasm_bindgen]
+pub fn export_name(title: &str, extension: &str) -> String {
+    fr_core::export::file_name(title, extension)
+}
+
+/// 换了格式，扩展名跟着换（[`fr_core::export::with_extension`]）。
+#[wasm_bindgen]
+pub fn with_extension(name: &str, old: &str, new: &str) -> String {
+    fr_core::export::with_extension(name, old, new)
+}
+
 /// 网页访问页：`web.get` 问来的（JSON）算成 [`web_access::WebView`]。`offsets`：各浏览器到期那一刻浏览器
 /// 所在时区比 UTC 快几分钟（JSON `[[到期的 Unix 秒, 分钟], …]`，夏令时前后不同）。
 #[wasm_bindgen]

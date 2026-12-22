@@ -9,6 +9,7 @@ pub mod app;
 pub mod board;
 pub mod changes;
 pub mod chat;
+pub mod export;
 pub mod files;
 pub mod form;
 pub mod forward;

@@ -7,6 +7,7 @@ import { repo_chip } from "./core/fr_web";
 import { Back, groupName } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { exportChat } from "./sessionExport";
 import { ProgramIcon } from "./Shell";
 import {
   archiveOf,
@@ -96,6 +97,11 @@ async function remove(row: ArchivedRow, shown: boolean): Promise<void> {
   }
 }
 
+/** 对话读得出（能切换着看，或者全屏的只显示对话）的能导出。 */
+const exports = (row: ArchivedRow) => row.talk_saved || row.transcript;
+
+const exportArchive = (row: ArchivedRow) => exportChat(`archive:${row.id}`, row.title);
+
 export function ArchivePage(props: { id?: string }) {
   if (props.id) return <ArchiveView id={props.id} />;
   return <ArchiveList />;
@@ -157,6 +163,7 @@ function ArchiveList() {
   };
   const actions = (row: ArchivedRow) => [
     ...(row.resume ? [{ text: t("继续对话"), run: () => void resume(row) }] : []),
+    ...(exports(row) ? [{ text: t("导出对话…"), run: () => exportArchive(row) }] : []),
     { text: t("删除"), run: () => void remove(row, false) },
   ];
   return (
@@ -341,6 +348,11 @@ function ArchiveView(props: { id: string }) {
         <span class="arcb-d" title={detail}>
           {detail}
         </span>
+        {exports(row) && (
+          <button class="btn bsm gh" onClick={() => exportArchive(row)}>
+            {t("导出…")}
+          </button>
+        )}
         <button class="btn bsm gh" onClick={() => void remove(row, true)}>
           {t("删除")}
         </button>

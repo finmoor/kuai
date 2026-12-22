@@ -147,6 +147,7 @@ fun ArchiveScreen(core: Core, host: HostView, group: ArchiveGroup, row: Archived
     BackHandler(onBack = onBack)
     val p = kuai
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var canContinue by remember(row.id) { mutableStateOf(false) }
     var busy by remember(row.id) { mutableStateOf(false) }
     var error by remember(row.id) { mutableStateOf<String?>(null) }
@@ -159,7 +160,17 @@ fun ArchiveScreen(core: Core, host: HostView, group: ArchiveGroup, row: Archived
     var picked by remember(row.id) { mutableStateOf<Boolean?>(null) }
     val wants = picked ?: (row.chatFirst || show == SessionShow.CHAT)
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-        Header(row, listOf(stringResource(R.string.archived), group.name, host.name).joinToString(" · "), onBack, if (row.talkSaved) wants else null) {
+        val export: (() -> Unit)? = if (!row.transcript && !row.talkSaved) null else ({
+            if (!busy) {
+                busy = true
+                error = null
+                scope.launch {
+                    shareChat(context, core, host.id, "archive:" + row.id).onFailure { error = it.reason() }
+                    busy = false
+                }
+            }
+        })
+        Header(row, listOf(stringResource(R.string.archived), group.name, host.name).joinToString(" · "), onBack, export, if (row.talkSaved) wants else null) {
             picked = !wants
         }
         // 底栏让开了导航条：里面的对话、终端不再让
@@ -215,6 +226,8 @@ private fun Header(
     row: ArchivedRow,
     sub: String,
     onBack: () -> Unit,
+    // 「导出对话」：对话读得出的才有
+    onExport: (() -> Unit)?,
     // 存下的画面和对话能切换时：现在显示的是不是对话
     talk: Boolean?,
     onTalk: () -> Unit,
@@ -222,7 +235,7 @@ private fun Header(
     val p = kuai
     val back = stringResource(R.string.back)
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = if (talk == null) 16.dp else 12.dp),
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = if (talk == null && onExport == null) 16.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -242,6 +255,7 @@ private fun Header(
             false -> BarButton(R.drawable.ic_message_square, stringResource(R.string.switch_to_chat), onClick = onTalk)
             null -> {}
         }
+        if (onExport != null) BarButton(R.drawable.ic_share_2, stringResource(R.string.export_chat), onClick = onExport)
     }
 }
 

@@ -54,7 +54,7 @@ const requests = {
   "command.run"(params) {
     const target = params.target;
     if (params.command === "copy-dir") {
-      return { message: `${target.name || target.session}：${target.path}`, copy: target.path };
+      return { copy: target.path };
     }
     // host.sessions：这台主机上现在的会话。处理函数可以回一个 Promise
     if (params.command === "sessions") {

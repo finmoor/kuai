@@ -931,7 +931,8 @@ impl TermOverview {
             .child(actions)
             .context_menu(move |menu, _, cx| {
                 let resume = can_continue(&for_menu.machine, &for_menu.info, cx);
-                let (go, del) = (view.clone(), view.clone());
+                let (go, del, export) = (view.clone(), view.clone(), view.clone());
+                let exports = for_menu.info.talk().map(|_| for_menu.clone());
                 let (open, delete) = (for_menu.clone(), for_menu.clone());
                 menu.when(resume, |menu| {
                     menu.item(
@@ -941,6 +942,17 @@ impl TermOverview {
                                 this.continue_archive(window, cx);
                             })
                             .ok();
+                        }),
+                    )
+                })
+                .when_some(exports, |menu, item| {
+                    menu.item(
+                        PopupMenuItem::new(tr("导出对话…")).on_click(move |_, window, cx| {
+                            export
+                                .update(cx, |this, cx| {
+                                    this.export_archive(&item.machine, &item.info, window, cx)
+                                })
+                                .ok();
                         }),
                     )
                 })
@@ -1311,7 +1323,19 @@ impl TermOverview {
         let (machine, archive_id) = (peek.machine.clone(), peek.id.clone());
         let icon = Icon::new(IconName::Archive).size(px(14.));
         // 和定时任务结束的横幅一样：次要的在前，主操作「继续对话」在最右
+        let export = info.talk().map(|_| (peek.machine.clone(), info.clone()));
         let banner = ui::banner("archive-detail", icon, tr("已归档"), detail, cx)
+            .when_some(export, |banner, (machine, info)| {
+                banner.child(
+                    Button::new("archive-export")
+                        .small()
+                        .ghost()
+                        .label(tr("导出…"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.export_archive(&machine, &info, window, cx)
+                        })),
+                )
+            })
             .child(
                 Button::new("archive-delete")
                     .small()

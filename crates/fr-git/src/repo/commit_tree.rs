@@ -382,7 +382,7 @@ impl RepoView {
         let name = file_tree::split_name(&path).1.to_string();
         let repo = self.entry.path.clone();
         cx.spawn_in(window, async move |_, cx| {
-            let Some(dest) = super::files_ops::pick_save_path(name, cx).await else {
+            let Some(dest) = fr_ui::shell::pick_save_path(name, cx).await else {
                 return;
             };
             let ask = BlobAsk {

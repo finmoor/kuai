@@ -14,6 +14,7 @@ import { AddRepoDialogs, askAdd } from "./RepoAdd";
 import { account, call, core, failure, generation, go, hostName, keyed, link, reconnect, revealGroup, route, tick, via, viaName, type Route } from "./state";
 import { openWorkspace } from "./Manage";
 import { useKey } from "./keys";
+import { commandItems } from "./pluginCommands";
 import { attempt, choose, input, menu, say, type MenuEntry } from "./ui";
 import "./tabs.css";
 
@@ -262,6 +263,7 @@ function tabMenu(page: Page, row: Row, tab: Tab, inner: string | null): MenuEntr
     },
     { text: t("重命名…"), run: () => void renameRepo(tab.path, tab.name === (tab.path.split(/[\\/]/).pop() ?? "") ? "" : tab.name) },
     { text: t("复制仓库路径"), run: () => void navigator.clipboard?.writeText(tab.path) },
+    ...commandItems({ kind: "repo", path: tab.path }),
   );
   return items;
 }

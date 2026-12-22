@@ -373,9 +373,11 @@ pub(super) fn handle(
                                     ApiError::not_found(tr("未找到终端会话（可能已结束）"))
                                 })?;
                             ask.target.program = (info.talk.as_ref())
-                                .map(|talk| talk.agent.id.to_string())
+                                .map(|talk| talk.agent)
+                                .or_else(|| info.slept.as_ref().and_then(|slept| slept.talk()))
+                                .map(|agent| agent.id.to_string())
                                 .unwrap_or_default();
-                            ask.target.name = info.label;
+                            ask.target.name = fr_core::session_name::shown(&info);
                             ask.target.path = info.cwd;
                         }
                         shared.native.run_command(ask)
@@ -395,23 +397,7 @@ pub(super) fn handle(
                 let _lang = fr_core::i18n::scoped(Some(lang));
                 let term = params["id"].as_str().unwrap_or_default();
                 let format = params["format"].as_str().unwrap_or_default();
-                let info = (shared.terms.sessions().into_iter()).find(|info| info.term == term);
-                let now = crate::clock::now().wall;
-                let meta = fr_core::export::Meta {
-                    title: match &info {
-                        Some(info) if !info.label.is_empty() => info.label.clone(),
-                        Some(info) => fr_core::session_name::fallback(&info.key),
-                        None => term.to_string(),
-                    },
-                    cwd: info.map(|info| info.cwd).unwrap_or_default(),
-                    host: fr_core::pair::computer_name(),
-                    when: format!(
-                        "{:04}-{:02}-{:02} {:02}:{:02}",
-                        now.year, now.month, now.day, now.hour, now.minute
-                    ),
-                    ..Default::default()
-                };
-                let done = shared.native.export(term, format, meta);
+                let done = export_chat(&shared, term, format);
                 conn.reply(id, done.and_then(|done| Ok(serde_json::to_value(done)?)));
             });
         }

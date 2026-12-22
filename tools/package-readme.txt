@@ -362,7 +362,7 @@ Ctrl+C 中断（选中文字时为复制）；Ctrl+Shift+C 复制；Ctrl+V、Shi
 - 命令行：主机上的 kuai 命令可查看和操作会话、仓库、主机、定时任务、SSH 主机等，入口 ~/.kuai/bin/kuai 已加进 PATH（Linux 主机上经 ~/.local/bin），终端中直接运行 kuai 即可；在电脑上加 --host <主机> 操作该主机。
   kuai --help 列出全部命令，kuai status 查看常驻进程，kuai log 查看日志（~/.kuai/run/kuaid.log）。
   kuai notify 添加通知渠道（Webhook、Telegram）：会话等待确认、定时任务未能运行时，由主机上的 curl 发出；
-  kuai session export 把对话导出为 Markdown；kuai fs preview 把 Word、Excel、PowerPoint 转为文本；
+  kuai session export、kuai archive export 把对话导出为 Markdown；kuai fs preview 把 Word、Excel、PowerPoint 转为文本；
   kuai task add --on file|git 让定时任务在文件改动、远程有新提交时运行；kuai plugin 管理插件。
 - kuaid\x86_64-pc-windows-msvc 中的 conpty.dll、OpenConsole.exe 是微软 Windows Terminal 项目发布的
   新版 ConPTY（MIT 许可），供 Windows 上的终端使用。

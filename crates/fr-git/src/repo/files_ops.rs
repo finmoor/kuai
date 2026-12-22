@@ -356,7 +356,8 @@ pub(super) fn tree_menu(
                 ));
             }
         }
-        menu.separator()
+        let menu = menu
+            .separator()
             .item(item(
                 tr("重命名…"),
                 Box::new(move |this, window, cx| this.rename_dialog(rename.clone(), window, cx)),
@@ -364,7 +365,19 @@ pub(super) fn tree_menu(
             .item(item(
                 tr("删除…"),
                 Box::new(move |this, window, cx| this.delete_dialog(delete.clone(), window, cx)),
-            ))
+            ));
+        if row.dir {
+            return menu;
+        }
+        let state = this.read(cx);
+        let target = fr_core::plugins::Target {
+            kind: "file".to_string(),
+            path: state.full_path(&row.path),
+            ..Default::default()
+        };
+        let machine = fr_ui::machines::machine_of(&state.entry).to_string();
+        let app = state.app.clone();
+        fr_ui::plugin_commands::items(menu, &app, &machine, target, cx)
     }
 }
 
@@ -855,7 +868,7 @@ impl RepoView {
     ) {
         let name = split(&path).1.to_string();
         cx.spawn_in(window, async move |this, cx| {
-            let Some(dest) = pick_save_path(name, cx).await else {
+            let Some(dest) = fr_ui::shell::pick_save_path(name, cx).await else {
                 return;
             };
             this.update_in(cx, |this, window, cx| {
@@ -1311,38 +1324,6 @@ impl RepoView {
             cx.notify();
         }
     }
-}
-
-/// 问存到哪，默认在「下载」文件夹，建议的名字是 `name`。选了给出路径，取消是 None。查「下载」
-/// 文件夹要运行程序、看磁盘（见 [`downloads_dir`]），放到后台，查好了再弹保存框：原来在界面线程里
-/// 等，那一下整个窗口卡住。
-pub(super) async fn pick_save_path(name: String, cx: &mut AsyncWindowContext) -> Option<PathBuf> {
-    let downloads = (cx.background_executor())
-        .spawn(async { downloads_dir().unwrap_or_else(std::env::temp_dir) })
-        .await;
-    let picked = cx
-        .update(|_, cx| cx.prompt_for_new_path(&downloads, Some(&name)))
-        .ok()?;
-    picked.await.ok()?.ok()?
-}
-
-/// 「下载」文件夹：Windows 是 `<用户目录>\Downloads`；Linux 问 `xdg-user-dir`（中文桌面上叫「下载」），
-/// 问不到用 `~/Downloads`。不存在时是 None。会运行程序、看磁盘，不在界面线程里调。
-fn downloads_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    let dir = std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("Downloads"));
-    #[cfg(not(windows))]
-    let dir = std::process::Command::new("xdg-user-dir")
-        .arg("DOWNLOAD")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .map(|dir| PathBuf::from(dir.trim()))
-        .filter(|dir| dir.is_absolute() && dir.is_dir())
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Downloads")));
-    dir.filter(|dir| dir.is_dir())
 }
 
 #[cfg(test)]
