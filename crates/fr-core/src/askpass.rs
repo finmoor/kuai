@@ -36,9 +36,15 @@ const ASK_LIMIT: Duration = match cfg!(test) {
 const MAX_PENDING: usize = 16;
 /// 加在不许弹窗的那一条 git 命令前面（自动获取）：要密码、口令时当作取消。git 把 `-c` 的设置经
 /// 环境变量 `GIT_CONFIG_PARAMETERS` 传给它启动的程序，askpass（git 直接启动的，或者经 ssh 启动的）
-/// 看到它就不去问主进程（见 [`run_helper`]）。只管这一条命令：同时在做的别的操作照常弹窗（原来是
-/// 进程级的开关，自动获取期间别的仓库推拉、连别的主机要密码也被当作取消）。
-pub const NO_PROMPT: [&str; 2] = ["-c", "kuai.noprompt=true"];
+/// 看到它就不去问主进程（见 [`run_helper`]）；凭据助手（Git Credential Manager）也不弹登录窗口。只管
+/// 这一条命令：同时在做的别的操作照常弹窗（原来是进程级的开关，自动获取期间别的仓库推拉、连别的主机要
+/// 密码也被当作取消）。
+pub const NO_PROMPT: [&str; 4] = [
+    "-c",
+    "kuai.noprompt=true",
+    "-c",
+    "credential.interactive=false",
+];
 
 /// 发问的 git 命令带着 [`NO_PROMPT`]。
 fn no_prompt(config_parameters: Option<&str>) -> bool {

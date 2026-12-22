@@ -564,8 +564,10 @@ fn check_heads<'a>(kind: &str, heads: impl Iterator<Item = Head<'a>>) -> Result<
                 "[[{kind}]] 的编号只能是小写字母、数字、- 和 _，不能重复：{id}"
             ));
         }
-        let inside = (icon.split(['/', '\\'])).all(|part| part != ".." && !part.contains(':'));
-        if !icon.is_empty() && !(icon.ends_with(".svg") && inside && !icon.starts_with('/')) {
+        // 空的一段：写成了完整的路径，或者 `\\服务器\共享` 这样的
+        let inside = (icon.split(['/', '\\']))
+            .all(|part| !["", ".."].contains(&part) && !part.contains(':'));
+        if !icon.is_empty() && !(icon.ends_with(".svg") && inside) {
             return Err(format!(
                 "[[{kind}]] 的图标（icon）只能是插件目录里的 .svg 文件：{icon}"
             ));
@@ -1030,7 +1032,15 @@ features = [
         // 图标只能是插件目录里的 SVG
         let icon = |file: &str| with(&format!("[[hosts]]\nid = \"a\"\nicon = '{file}'"));
         assert!(icon("icons/a.svg").is_ok());
-        for bad in ["a.png", "../a.svg", "/etc/a.svg", r"C:\a.svg", r"..\a.svg"] {
+        for bad in [
+            "a.png",
+            "../a.svg",
+            "/etc/a.svg",
+            r"C:\a.svg",
+            r"..\a.svg",
+            r"\\server\share\a.svg",
+            "//server/share/a.svg",
+        ] {
             assert!(icon(bad).is_err(), "{bad}");
         }
         let field = |kind: &str| {

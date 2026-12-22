@@ -48,6 +48,8 @@ pub struct CopyDialog {
     /// 插件的名字
     plugin: String,
     from: Arc<Connection>,
+    /// 插件所在的主机叫什么：写进复制过去的来源
+    host: String,
     targets: Vec<Target>,
     /// 点过「复制」了：底部换成「完成」
     started: bool,
@@ -67,6 +69,10 @@ pub fn open(
     let state = app.read(cx);
     let Some(from) = state.live_conn(machine) else {
         return;
+    };
+    let host = match machine == LOCAL {
+        true => fr_core::pair::computer_name(),
+        false => state.machine_name(machine).to_string(),
     };
     let keys = std::iter::once(LOCAL.to_string())
         .chain(state.settings.servers().iter().map(|one| one.id.clone()));
@@ -94,6 +100,7 @@ pub fn open(
         let mut view = CopyDialog {
             plugin,
             from,
+            host,
             targets,
             started: false,
             enable: Rc::new(enable),
@@ -153,7 +160,7 @@ impl CopyDialog {
             };
             self.started = true;
             target.state = State::Copying;
-            let ask = self.from.plugin_copy(&self.plugin, conn);
+            let ask = self.from.plugin_copy(&self.host, &self.plugin, conn);
             cx.spawn(async move |this, cx| {
                 let got = ask.await;
                 this.update(cx, |this, cx| {

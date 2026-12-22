@@ -87,11 +87,7 @@ fn local(path: &str) -> String {
             other => parts.push(other),
         }
     }
-    let joined: std::path::PathBuf = parts.iter().collect();
-    let text = joined.to_string_lossy().into_owned();
-    text.strip_prefix(r"\\?\")
-        .map(str::to_string)
-        .unwrap_or(text)
+    fr_core::dir::show(&parts.iter().collect::<std::path::PathBuf>())
 }
 
 fn local_split(full: &str) -> (String, String) {

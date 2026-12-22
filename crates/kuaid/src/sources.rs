@@ -8,7 +8,6 @@
 //! `native::safe`）。
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -27,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::conn::Shared;
+use crate::private::Stored;
 use crate::sync::LockExt as _;
 
 const FILE: &str = "plugin-hosts.json";
@@ -60,8 +60,8 @@ pub struct Sources {
 
 #[derive(Default)]
 struct State {
-    file: Option<PathBuf>,
-    configs: BTreeMap<String, Config>,
+    /// 各个来源的设置，存在 [`FILE`]
+    configs: Stored<BTreeMap<String, Config>>,
     /// 各个来源（`插件/编号`）上次列的；停用的也留着，再启用时先给它
     last: BTreeMap<String, Last>,
     /// 各个来源列的时候持着自己的：同一时刻一个来源只列一遍，不等别的
@@ -82,13 +82,11 @@ struct Last {
     error: String,
 }
 
-/// 开始隔一阵看一遍。`file` 存设置，放在状态文件旁边。
+/// 开始隔一阵看一遍。设置存在状态文件旁边。
 pub fn start(shared: &Arc<Shared>) {
     {
         let mut state = shared.sources.state.locked();
-        let file = shared.workspaces.path().with_file_name(FILE);
-        state.configs = crate::private::load(&file);
-        state.file = Some(file);
+        state.configs = Stored::open(shared.workspaces.path().with_file_name(FILE));
     }
     let weak = Arc::downgrade(shared);
     let spawned = std::thread::Builder::new()
@@ -170,7 +168,7 @@ impl Sources {
         let _turn = turn.locked();
         let changes = self.state.locked().changes;
         self.move_secrets(shared, plugin, def);
-        let kept = (self.state.locked().configs.get(&id).cloned()).unwrap_or_default();
+        let kept = self.state.locked().config(&id);
         let values = form::filled(&def.fields, &whole(shared, plugin, def, &kept));
         let done = shared.native.list_hosts(plugin, def, values);
         let mut state = self.state.locked();
@@ -205,16 +203,11 @@ impl Sources {
     /// 以前写在文件里的密码类搬走。
     fn move_secrets(&self, shared: &Shared, plugin: &str, def: &HostsDef) {
         let mut state = self.state.locked();
-        let Some(config) = state.configs.get_mut(&format!("{plugin}/{}", def.id)) else {
-            return;
-        };
+        let id = format!("{plugin}/{}", def.id);
+        let mut config = state.config(&id);
         let plugins = shared.native.plugins();
-        let changed = plugins.take_in(plugin, &safe_id(def), &def.fields, &mut config.values);
-        if changed
-            && let Some(file) = &state.file
-            && let Err(err) = crate::private::save(file, Some(&state.configs))
-        {
-            crate::daemon::log(&format!("主机来源的设置存不下来：{err:#}"));
+        if plugins.take_in(plugin, &safe_id(def), &def.fields, &mut config.values) {
+            state.configs.apply(|all| drop(all.insert(id, config)));
         }
     }
 
@@ -300,12 +293,10 @@ impl Sources {
         self.lay(shared);
         let store = shared.workspaces.get();
         let known = Known::of(shared, &store);
-        let state = self.state.locked();
+        let mut state = self.state.locked();
         let sources = (picked.iter())
             .map(|(plugin, def)| {
-                let config = (state.configs.get(&format!("{plugin}/{}", def.id)))
-                    .cloned()
-                    .unwrap_or_default();
+                let config = state.config(&format!("{plugin}/{}", def.id));
                 let (values, set) = form::public(&def.fields, &whole(shared, plugin, def, &config));
                 HostSource {
                     found: state.found(plugin, def, &known),
@@ -338,60 +329,52 @@ impl Sources {
             return Err(ApiError::new(ErrorCode::NotFound, tr("未找到密钥")).into());
         }
         let mut state = self.state.locked();
-        let mut config = state.configs.get(&ask.hosts).cloned().unwrap_or_default();
+        let mut config = state.config(&ask.hosts);
         if let Some(user) = user {
             config.user = user.to_string();
         }
         if let Some(key) = key {
             config.key = key.to_string();
         }
-        if !ask.values.is_empty() {
-            let kept = whole(shared, plugin, def, &config);
-            let values = form::merge(&def.fields, &kept, &ask.values);
-            form::check(&def.fields, &values)
-                .map_err(|err| ApiError::new(ErrorCode::BadRequest, err))?;
-            config.values = (shared.native.plugins())
+        let before = whole(shared, plugin, def, &config);
+        let put = |values: Values| {
+            (shared.native.plugins())
                 .put_away(plugin, &safe_id(def), &def.fields, values)
-                .map_err(anyhow::Error::msg)?;
+                .map_err(anyhow::Error::msg)
+        };
+        let changed = !ask.values.is_empty();
+        let saved = (|| {
+            if changed {
+                let values = form::merge(&def.fields, &before, &ask.values);
+                form::check(&def.fields, &values)
+                    .map_err(|err| ApiError::new(ErrorCode::BadRequest, err))?;
+                config.values = put(values)?;
+            }
+            (state.configs).change(|all| drop(all.insert(ask.hosts.clone(), config)))
+        })();
+        if saved.is_err() && changed {
+            // 没存成的整个不算：密码也换回去
+            let _ = put(before);
         }
-        let mut configs = state.configs.clone();
-        configs.insert(ask.hosts.clone(), config);
-        if let Some(file) = &state.file {
-            crate::private::save(file, Some(&configs))?;
-        }
-        state.configs = configs;
+        saved?;
         Ok(())
     }
 
     /// 插件卸载了：它列出来的忘掉，存着的密码、口令删掉。`data`：设置也不留。
     pub fn removed(&self, shared: &Shared, plugin: &str, data: bool) {
         let prefix = format!("{plugin}/");
-        let gone: Vec<String> = {
+        {
             let mut state = self.state.locked();
-            if data {
-                let mut configs = state.configs.clone();
-                configs.retain(|id, _| !id.starts_with(&prefix));
-                if configs != state.configs {
-                    if let Some(file) = &state.file
-                        && let Err(err) = crate::private::save(file, Some(&configs))
-                    {
-                        crate::daemon::log(&format!("删不掉插件 {plugin} 的主机来源设置：{err:#}"));
-                    }
-                    state.configs = configs;
-                }
+            let ours = |id: &String| id.starts_with(&prefix);
+            if data && state.configs.get().keys().any(ours) {
+                (state.configs).apply(|all| all.retain(|id, _| !id.starts_with(&prefix)));
             }
             let dotted = format!("{plugin}.");
             state.machines.retain(|id, _| !id.starts_with(&dotted));
-            let last = std::mem::take(&mut state.last);
-            let (gone, kept): (BTreeMap<_, _>, _) =
-                (last.into_iter()).partition(|(id, _)| id.starts_with(&prefix));
-            state.last = kept;
-            (gone.iter())
-                .flat_map(|(id, last)| last.listed.iter().map(|host| Found::id_of(id, &host.id)))
-                .collect()
-        };
+            state.last.retain(|id, _| !id.starts_with(&prefix));
+        }
         let forgotten =
-            crate::sshx::secrets::forget_found(&shared.ssh_secrets(), &format!("{plugin}."), &gone);
+            crate::sshx::secrets::forget_found(&shared.ssh_secrets(), &format!("{plugin}."));
         if let Err(err) = forgotten {
             crate::daemon::log(&format!(
                 "删不掉插件 {plugin} 列出的主机存着的密码、口令：{err:#}"
@@ -427,10 +410,15 @@ impl Known {
 }
 
 impl State {
+    /// 来源 `id`（`插件/编号`）的设置。
+    fn config(&mut self, id: &str) -> Config {
+        self.configs.get().get(id).cloned().unwrap_or_default()
+    }
+
     /// 来源 `def` 上次列的，写成名单里的样子。
-    fn found(&self, plugin: &str, def: &HostsDef, known: &Known) -> Found {
+    fn found(&mut self, plugin: &str, def: &HostsDef, known: &Known) -> Found {
         let id = format!("{plugin}/{}", def.id);
-        let config = self.configs.get(&id).cloned().unwrap_or_default();
+        let config = self.config(&id);
         let name = match def.name.is_empty() {
             true => def.id.clone(),
             false => def.name.clone(),
@@ -850,7 +838,7 @@ mod tests {
             key: "k1".into(),
             ..Config::default()
         };
-        state.configs.insert("ts/main".into(), config);
+        (state.configs).apply(|all| drop(all.insert("ts/main".into(), config)));
         let off = ListedHost {
             state: HostUp::Off,
             ..listed("b", "b")

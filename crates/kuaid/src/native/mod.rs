@@ -23,8 +23,10 @@ mod plugins;
 mod points;
 mod running;
 mod safe;
+mod source;
 mod talk;
 mod trace;
+mod tree;
 pub mod triggers;
 
 use std::collections::{HashMap, HashSet};
@@ -45,11 +47,12 @@ use fr_plugin::proto::{
     User,
 };
 
-pub use installed::{digest, read_manifest};
+pub use installed::read_manifest;
 use plugins::{BEAT, Plugins};
 pub use plugins::{hosted_item, hosted_programs, provides, serve, set_machine};
 use running::Running;
 pub use running::{HANDSHAKE, find_in, plugin_command, search_path};
+pub use source::split_login;
 pub use talk::Picks;
 use talk::Talk;
 pub use talk::plain_screen;
@@ -57,6 +60,11 @@ pub use trace::FILE as TRACE_FILE;
 
 use crate::out::Outbox;
 use crate::term::{Procs, Registry, Session};
+
+/// 目录装上以后的摘要：`.git` 不拷，不算。
+pub fn digest(dir: &std::path::Path) -> Result<String, String> {
+    tree::digest(dir, false)
+}
 
 /// 多久看一遍各个终端里在跑什么
 const SCAN: Duration = Duration::from_secs(1);

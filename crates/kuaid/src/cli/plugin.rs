@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use fr_core::i18n::tr;
+use fr_core::pair::computer_name;
 use fr_core::plugins::{
     self as api, GroupImpl, Named, Opener, Pick, Plugin, Plugins, Source, State, method as m,
 };
@@ -322,11 +323,21 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
                 ..Source::default()
             };
             let list: Plugins = client.call_as(m::ADD, json!(ask))?;
-            let added = (list.plugins.iter())
-                .find(|one| !before.plugins.iter().any(|old| old.name == one.name));
+            let had = |name: &str| before.plugins.iter().any(|old| old.name == name);
+            // 没有新的：装着了，换的是来源的登录
+            let from = crate::native::split_login(&ask.source).0;
+            let added = (list.plugins.iter().find(|one| !had(&one.name)))
+                .or_else(|| list.plugins.iter().find(|one| one.source == from));
             match (ctx.json, ctx.quiet, added) {
                 (true, _, _) => out::json(&list),
                 (_, true, Some(one)) => out::ids([one.name.as_str()]),
+                (_, _, Some(one)) if had(&one.name) => {
+                    outln!(
+                        "{}",
+                        tf!("已更新「{name}」来源的登录", name = one.name.as_str())
+                    );
+                    Ok(())
+                }
                 (_, _, Some(one)) => {
                     outln!(
                         "{}",
@@ -470,7 +481,8 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             Ok(())
         }
         PluginCmd::Copy { name, to } => {
-            let (pack, bytes) = client.call_with(m::EXPORT, json!({ "name": name }), &[])?;
+            let (mut pack, bytes) = client.call_with(m::EXPORT, json!({ "name": name }), &[])?;
+            pack["from"] = json!(super::client::target().map_or_else(computer_name, String::from));
             let mut there = Client::to_host(&to)?;
             let (list, _) = there.call_with(m::IMPORT, pack, &bytes)?;
             if ctx.json {
@@ -752,7 +764,8 @@ fn show(ctx: &Ctx, client: &mut Client, name: &str) -> Result<()> {
         _ => one.state.label(),
     };
     outln!("{} {}  {state}", one.name, one.version);
-    let about = [one.about(), &one.note, &one.source, &one.dir];
+    let source = one.source_shown();
+    let about = [one.about(), &one.note, &source, &one.dir];
     for line in about.into_iter().filter(|line| !line.is_empty()) {
         outln!("{line}");
     }
@@ -960,7 +973,7 @@ fn print_plugins(ctx: &Ctx, list: &Plugins) -> Result<()> {
             one.shown().0,
             one.shown().1,
             state,
-            one.source.clone(),
+            one.source_shown(),
         ]);
     }
     table.print()

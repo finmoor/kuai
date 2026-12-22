@@ -1068,17 +1068,20 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// 把这台主机上的插件 `name` 复制到 `to` 那台：打成一份，经这一端转手装上（未确认的）。回那台改完
-    /// 以后的整份。
+    /// 把这台主机（这一端叫它 `host`）上的插件 `name` 复制到 `to` 那台：打成一份，经这一端转手装上
+    /// （未确认的）。回那台改完以后的整份。
     pub fn plugin_copy(
         &self,
+        host: &str,
         name: &str,
         to: Arc<Connection>,
     ) -> BoxFuture<'static, Result<fr_core::plugins::Plugins>> {
         use fr_core::plugins::method;
         let export = self.call(method::EXPORT, json!({ "name": name }), Vec::new());
+        let host = host.to_string();
         async move {
-            let (pack, bytes) = export.await?;
+            let (mut pack, bytes) = export.await?;
+            pack["from"] = json!(host);
             parsed(to.call(method::IMPORT, pack, bytes).await?.0)
         }
         .boxed()

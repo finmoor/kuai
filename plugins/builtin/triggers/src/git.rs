@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -44,31 +43,18 @@ impl Branch {
     /// 远程上这个分支现在的提交；没有这个分支是 None。
     fn head(&self) -> Result<Option<String>, RpcError> {
         let full = self.full();
-        let args = ["ls-remote", "--", &self.remote, &full].map(str::to_string);
-        // 后台问的：不弹登录窗口（Git Credential Manager）
-        let quiet = [("GCM_INTERACTIVE".to_string(), "never".to_string())];
+        let args = ["ls-remote", "--", &self.remote, &full];
         let failed = |why: &str| {
             RpcError::other(format!("无法查询远程：{why}"))
                 .en(format!("Cannot query the remote: {why}"))
         };
-        let (running, killer) = fr_core::exec::spawn_env(&self.repo, &args, None, None, &quiet)
+        let answer = fr_core::exec::unattended(&self.repo, &args, LIMIT, &[])
             .map_err(|err| failed(&format!("{err:#}")))?;
-        let (done, waiting) = mpsc::channel::<()>();
-        let timer = std::thread::spawn(move || {
-            let late = waiting.recv_timeout(LIMIT) == Err(RecvTimeoutError::Timeout);
-            if late {
-                killer.kill();
-            }
-            late
-        });
-        let answer = running.collect();
-        drop(done);
-        if timer.join().unwrap_or(false) {
+        let Some((out, finished)) = answer else {
             return Err(RpcError::other("查询远程超时").en("Querying the remote timed out"));
-        }
-        let (out, finished) = answer.map_err(|err| failed(&format!("{err:#}")))?;
+        };
         if finished.code != Some(0) {
-            return Err(failed(reason(&finished.stderr)));
+            return Err(failed(fr_core::git::reason(&finished.stderr)));
         }
         Ok(String::from_utf8_lossy(&out)
             .lines()
@@ -76,18 +62,6 @@ impl Branch {
             .find(|(_, name)| *name == full)
             .map(|(hash, _)| hash.to_string()))
     }
-}
-
-/// git 报的错里说原因的那一行：前面可能有警告，后面是「检查有没有权限」这类套话。
-fn reason(stderr: &str) -> &str {
-    let mut lines = (stderr.lines().map(str::trim)).filter(|line| !line.is_empty());
-    let first = lines.clone().next().unwrap_or("git");
-    lines
-        .find(|line| {
-            let head = line.split(':').next().unwrap_or_default();
-            !["warning", "hint"].contains(&head.to_lowercase().as_str())
-        })
-        .unwrap_or(first)
 }
 
 pub struct Poll {
@@ -383,13 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn 错误里挑说原因的那一行_间隔有上下限() {
-        let said =
-            "warning: x\n\nfatal: 'up' does not appear to be a git repository\nPlease make sure";
-        let found = reason(said);
-        assert_eq!(found, "fatal: 'up' does not appear to be a git repository");
-        assert_eq!(reason("warning: only"), "warning: only");
-        assert_eq!(reason(""), "git");
+    fn 间隔有上下限() {
         let every = |minutes: f64| {
             let params = [("minutes".to_string(), json!(minutes))].into();
             Poll::new(PathBuf::new(), &params).every.as_secs()

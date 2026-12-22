@@ -5,7 +5,7 @@ import type { Conn } from "./conn";
 import { plugin_copy_target } from "./core/fr_web";
 import { t, tf } from "./i18n";
 import { PCheck } from "./ManagePresets";
-import { connection, otherHosts, quietOn } from "./state";
+import { connection, hostName, otherHosts, quietOn } from "./state";
 import { Dialog, reason } from "./ui";
 
 type State = "checking" | "cannot" | "can" | "copying" | "done" | "failed";
@@ -64,7 +64,7 @@ export function PluginCopyDialog(props: { name: string; onClose: () => void }) {
       const { result, payload } = await from.fetch<object>("plugin.export", { name: props.name });
       await Promise.all(
         picks.map((one) =>
-          (conns.current.get(one.chain)?.call("plugin.import", result, payload) ?? Promise.reject(new Error(t("未连接")))).then(
+          (conns.current.get(one.chain)?.call("plugin.import", { ...result, from: hostName() }, payload) ?? Promise.reject(new Error(t("未连接")))).then(
             () => put(one.chain, { state: "done" }),
             (err) => put(one.chain, { state: "failed", note: reason(err) }),
           ),

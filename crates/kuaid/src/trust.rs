@@ -170,14 +170,10 @@ fn revoke_in(store: &Store, dir: &Path) -> Result<()> {
 
 /// 系统写法的路径：Windows 上反斜杠、去掉 `\\?\`；去掉结尾的分隔符（根目录除外）。
 fn native(dir: &Path) -> String {
-    let text = dir.to_string_lossy();
-    let mut text = match cfg!(windows) {
-        true => text
-            .strip_prefix(r"\\?\")
-            .unwrap_or(&text)
-            .replace('/', "\\"),
-        false => text.into_owned(),
-    };
+    let mut text = fr_core::dir::show(dir);
+    if cfg!(windows) {
+        text = text.replace('/', "\\");
+    }
     let sep = if cfg!(windows) { '\\' } else { '/' };
     while text.ends_with(sep) && !is_root(&text) {
         text.pop();

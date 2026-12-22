@@ -79,8 +79,17 @@ impl Keyring {
         Keyring { prefix }
     }
 
+    /// 凭据管理器里叫什么。它的名字不分大小写，大写字母写成 `%xx`：`Token`、`token` 是两条。
     fn target(&self, name: &str) -> String {
-        format!("{}{name}", self.prefix)
+        let mut out = self.prefix.to_string();
+        for c in name.chars() {
+            match c == '%' || c.is_uppercase() {
+                true => (c.encode_utf8(&mut [0; 4]).bytes())
+                    .for_each(|byte| out.push_str(&format!("%{byte:02x}"))),
+                false => out.push(c),
+            }
+        }
+        out
     }
 
     /// 凭据管理器里 `name` 那一条；不用它、没有是空的，读不了是 Err（原因）。
@@ -133,7 +142,7 @@ impl Keyring {
         }
         (cred::list(&format!("{}*", self.target(start))).iter())
             .filter_map(|target| target.strip_prefix(self.prefix))
-            .map(str::to_string)
+            .map(fr_core::term_link::percent_decode)
             .collect()
     }
 }
@@ -141,4 +150,26 @@ impl Keyring {
 /// 整份换掉文件；一条都没有了，文件也不留。
 pub fn save(path: &Path, all: &Kepts) -> Result<()> {
     private::save(path, (!all.is_empty()).then_some(all))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 名字只差大小写的不是一条_读得回来() {
+        let ring = Keyring::new("kuai:test:");
+        assert_eq!(ring.target("a.b/token-1"), "kuai:test:a.b/token-1");
+        let names = [
+            "Token", "token", "TOKEN", "100%", "100%25", "É", "é", "密钥",
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for name in names {
+            let target = ring.target(name);
+            assert!(!target.chars().any(char::is_uppercase), "{target}");
+            assert!(seen.insert(target.clone()), "{target}");
+            let back = target.strip_prefix("kuai:test:").unwrap();
+            assert_eq!(fr_core::term_link::percent_decode(back), name);
+        }
+    }
 }
