@@ -9,6 +9,7 @@
 //   });
 "use strict";
 
+const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -101,9 +102,12 @@ async function sessions() {
   return (await ask("host.sessions")).sessions;
 }
 
-/** 报一件事：`{kind, title, text, title_en, text_en}`，`kind` 是清单里 `[[notice]]` 的编号。 */
-function notice(what) {
-  return ask("host.notice", what);
+/**
+ * 报一件事：`{kind, title, text, title_en, text_en}`，`kind` 是清单里 `[[notice]]` 的编号。回有没有人收：没有
+ * 渠道勾这一类的是 false，别记成报过了。
+ */
+async function notice(what) {
+  return (await ask("host.notice", what)).heard === true;
 }
 
 /**
@@ -130,7 +134,8 @@ const keep = {
 /**
  * 在本机开一个网页，给能放网页的功能点用（回答里的 `web`）。`handler(req, res)` 同 `node:http` 的，
  * `req.url` 已经去掉地址里随机的那段，是 `/`、`/app.js?v=1`；`socket(req, socket, head)` 收 WebSocket 的
- * 握手。只听 127.0.0.1，不带那一段的一律拒绝。回 `{web, close}`：`web` 原样放进回答，不用了调 `close()`。
+ * 握手。抛了错的写进日志，回 500。只听 127.0.0.1，不带那一段的一律拒绝。回 `{web, close}`：`web` 原样放进
+ * 回答，不用了调 `close()`。
  */
 async function webPage(handler, { height, socket } = {}) {
   const key = `/${require("node:crypto").randomBytes(24).toString("hex")}`;
@@ -139,18 +144,27 @@ async function webPage(handler, { height, socket } = {}) {
     req.url = req.url.slice(key.length);
     return true;
   };
+  // 没人接的错会让整个插件退出，别的网页、正在做的事一起断
+  const safely = async (work, broken) => {
+    try {
+      await work();
+    } catch (err) {
+      log(`网页：${err?.stack ?? err}`);
+      broken();
+    }
+  };
   const server = require("node:http").createServer((req, res) => {
-    if (ours(req)) handler(req, res);
-    else res.writeHead(403).end();
+    if (!ours(req)) return res.writeHead(403).end();
+    return safely(() => handler(req, res), () => (res.headersSent ? res.destroy() : res.writeHead(500).end()));
   });
   const sockets = new Set();
   server.on("connection", (one) => {
     sockets.add(one);
-    one.on("close", () => sockets.delete(one));
+    one.on("close", () => sockets.delete(one)).on("error", () => one.destroy());
   });
   server.on("upgrade", (req, one, head) => {
-    if (socket && ours(req)) socket(req, one, head);
-    else one.destroy();
+    if (!socket || !ours(req)) return one.destroy();
+    return safely(() => socket(req, one, head), () => one.destroy());
   });
   await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
   return {
@@ -277,9 +291,106 @@ function webSocket(req, socket, head) {
   return stream;
 }
 
+/** 命令的完整路径，照 PATH 找；没有是 null。不看当前目录：不然仓库里放一个 git.exe，就会被当成 git 运行。 */
+function which(name, env) {
+  const ends = process.platform === "win32" && !/\.(exe|com|cmd|bat)$/i.test(name) ? [".exe", ".com", ".cmd", ".bat"] : [""];
+  const dirs = /[\\/]/.test(name) ? [""] : (env.PATH ?? process.env.PATH ?? "").split(path.delimiter).filter((dir) => path.isAbsolute(dir));
+  for (const dir of dirs) {
+    for (const end of ends) {
+      const full = path.join(dir, name.replace(/^~(?=[\\/])/, () => os.homedir()) + end);
+      try {
+        fs.accessSync(full, fs.constants.X_OK);
+        if (fs.statSync(full).isFile()) return full;
+      } catch {
+        // 不在这里
+      }
+    }
+  }
+  return null;
+}
+
+/** `.cmd`、`.bat`（npm 装的命令都是）只能经 cmd.exe 起：各个参数加引号，在引号里也会变样的字不收。 */
+function batch(file, args) {
+  const words = [file, ...args].map((word) => {
+    const text = String(word);
+    if (/["%\r\n\0]/.test(text)) throw fail(`不能传给 ${path.basename(file)} 的参数：${text}`, { code: codes.BAD_PARAMS, en: `Cannot pass this argument to ${path.basename(file)}: ${text}` });
+    return `"${text.replace(/\\+$/, "$&$&")}"`;
+  });
+  return [process.env.ComSpec ?? "cmd.exe", ["/d", "/v:off", "/s", "/c", `"${words.join(" ")}"`]];
+}
+
+/** 结束一个程序。Windows 上连它起的一起：结束了 cmd.exe，它起的那个还在。 */
+function end(child) {
+  if (process.platform !== "win32") return child.kill();
+  const taskkill = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
+  spawn(taskkill, ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true, stdio: "ignore" }).on("error", () => child.kill());
+}
+
+/**
+ * 运行一个程序，回 `{file, code, stdout, stderr}`：`file` 是它的完整路径，退出码不是 0 也照回，自己看 `code`。
+ * 没有这个程序抛 `MISSING`，`timeout`（毫秒）里没做完抛 `TIMEOUT`。
+ *
+ * `command` 是名字或完整路径，写几个的用头一个有的；Windows 上 npm 装的命令也起得来。`signal` 是处理函数收到的
+ * 那个，kuaid 不等了就结束它。`env` 加在现在的环境变量上，`input` 写进它的标准输入，`encoding` 写 `"buffer"`
+ * 的回原样的字节。
+ */
+async function run(command, args = [], { signal, timeout = 20_000, cwd, env = {}, input = "", encoding = "utf8" } = {}) {
+  const names = [command].flat();
+  const file = names.map((name) => which(name, env)).find(Boolean);
+  if (!file) throw fail(`未找到命令 ${names[0]}`, { code: codes.MISSING, en: `Command not found: ${names[0]}` });
+  if (cwd && !fs.existsSync(cwd)) throw fail(`目录不存在：${cwd}`, { code: codes.MISSING, en: `No such directory: ${cwd}` });
+  signal?.throwIfAborted();
+  const cmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(file);
+  const child = spawn(...(cmd ? batch(file, args) : [file, args.map(String)]), {
+    cwd,
+    env: { ...process.env, ...env },
+    windowsHide: true,
+    windowsVerbatimArguments: cmd,
+  });
+  let timer;
+  let stop;
+  try {
+    return await new Promise((resolve, reject) => {
+      const give = (err) => {
+        end(child);
+        // 它起的程序可能还开着这两个管子：不等它们关
+        for (const pipe of [child.stdin, child.stdout, child.stderr]) pipe.destroy();
+        reject(err);
+      };
+      timer = setTimeout(() => give(fail(`${names[0]} 没有响应`, { code: codes.TIMEOUT, en: `No response from ${names[0]}` })), timeout);
+      stop = () => give(signal.reason);
+      signal?.addEventListener("abort", stop, { once: true });
+      let size = 0;
+      const kept = [child.stdout, child.stderr].map((pipe) => {
+        const chunks = [];
+        pipe.on("data", (some) => {
+          size += some.length;
+          if (size > 64 << 20) give(fail(`${names[0]} 输出的内容过多`, { en: `${names[0]} printed too much` }));
+          else chunks.push(some);
+        });
+        return chunks;
+      });
+      child.on("error", reject);
+      child.on("close", (code) => {
+        const [stdout, stderr] = kept.map((chunks) => (encoding === "buffer" ? Buffer.concat(chunks) : Buffer.concat(chunks).toString(encoding)));
+        resolve({ file, code: code ?? -1, stdout, stderr });
+      });
+      child.stdin.on("error", () => {}).end(input);
+    });
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+  }
+}
+
 /** 触发器该运行了：`key` 是 `trigger.watch` 给的，`summary` 写进运行记录。 */
 function fired(key, summary = "") {
   notify("trigger.fired", { key, summary });
+}
+
+/** 触发器盯不了了：`err` 是原因（`fail(…)`），写进任务。自己接着试，好了再叫一次，不带 `err`。 */
+function trouble(key, err) {
+  notify("trigger.state", { key, ...(err ? { error: errorOf("trigger.state", err) } : {}) });
 }
 
 /** 这个会话的记录变了，请 kuaid 来读。 */
@@ -422,10 +533,12 @@ module.exports = {
   notice,
   notify,
   progress,
+  run,
   save,
   serve,
   sessions,
   settings,
+  trouble,
   webPage,
   webSocket,
 };

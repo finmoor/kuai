@@ -27,6 +27,8 @@ label = "端口"
 label_en = "Port"
 kind = "number"
 default = 23
+min = 1
+max = 65535
 
 [[connect.field]]
 id = "user"

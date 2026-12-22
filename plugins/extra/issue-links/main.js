@@ -1,26 +1,20 @@
 // 链接：工单号、`#12` 在清单里写了网址，由 Kuai 打开；提交号点了到这里：说是哪次提交，复制完整的编号。
 "use strict";
 
-const { execFile } = require("node:child_process");
-
-const { fail, serve } = require("./kuai.js");
-
-/** 在 `cwd` 里运行 git，回它写的；退出码不是 0 的回 null。 */
-function git(cwd, args, signal) {
-  return new Promise((resolve, reject) => {
-    execFile("git", ["-C", cwd, ...args], { signal, windowsHide: true }, (err, stdout) => {
-      if (!err) return resolve(stdout.trim());
-      if (typeof err.code === "number") return resolve(null);
-      reject(err.code === "ENOENT" ? fail("未找到 git 命令", { en: "git command not found" }) : err);
-    });
-  });
-}
+const { fail, run, serve } = require("./kuai.js");
 
 async function open({ text, cwd }, { signal }) {
   if (!cwd) throw fail("不知道是哪个仓库", { en: "Cannot tell which repository this is" });
-  const found = await git(cwd, ["log", "-1", "--format=%H%n%s%n%an, %ad", "--date=short", `${text}^{commit}`, "--"], signal);
-  if (!found) throw fail(`此仓库中没有提交 ${text}`, { en: `No commit ${text} in this repository` });
-  const [commit, ...about] = found.split("\n");
+  const args = ["log", "-1", "--format=%H%n%s%n%an, %ad", "--date=short", `${text}^{commit}`, "--"];
+  const { code, stdout, stderr } = await run("git", ["-C", cwd, ...args], { signal, env: { LC_ALL: "C" } });
+  if (code !== 0) {
+    if (/not a git repository/i.test(stderr)) throw fail("不在 Git 仓库中", { en: "Not in a Git repository" });
+    // git 不肯打开：仓库是别的用户建的
+    const why = /^fatal: (detected dubious ownership.*)$/m.exec(stderr)?.[1];
+    if (why) throw fail(`Git 无法打开此仓库：${why}`, { en: `Git cannot open this repository: ${why}` });
+    throw fail(`此仓库中没有提交 ${text}`, { en: `No commit ${text} in this repository` });
+  }
+  const [commit, ...about] = stdout.trim().split("\n");
   return { message: about.join("\n"), copy: commit };
 }
 

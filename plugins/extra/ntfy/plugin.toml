@@ -3,7 +3,7 @@ protocol = 4
 name = "ntfy"
 version = "0.1.0"
 run = ["node", "main.js"]
-needs = "Node.js 18 以上"
+needs = "Node.js 18.17 以上"
 
 [[notify]]
 id = "ntfy"
@@ -22,6 +22,7 @@ id = "server"
 label = "服务器"
 label_en = "Server"
 default = "https://ntfy.sh"
+endpoint = true
 
 [[notify.field]]
 id = "token"

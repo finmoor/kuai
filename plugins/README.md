@@ -81,6 +81,7 @@ kuai plugin remove my-plugin      # 写完了：解除关联，再照正常的�
 plugin.toml        清单
 main.js            代码（怎么起写在清单的 run）
 kuai.js            SDK，原样留着；Python 的是 kuai.py
+jsonl.js           也是 SDK：读程序存的对话，做 AI 程序的才有（plugins/sdk/jsonl.js，见 docs/session.md）
 samples/<版本>/     录下来的画面，做 AI 程序的才有（<版本> 是那个程序的），kuai plugin check 用
 ```
 

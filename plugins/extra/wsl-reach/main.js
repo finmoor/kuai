@@ -1,28 +1,25 @@
 // 连接这台电脑上的 WSL 发行版：`wsl.exe --exec` 就是管子，装 kuaid、开会话都由 Kuai 在里面做。
 "use strict";
 
-const { execFile } = require("node:child_process");
-
-const { codes, fail, serve } = require("./kuai.js");
+const { codes, fail, run, serve } = require("./kuai.js");
 const { decode, hosts, names, options, prefix } = require("./wsl.js");
 
 /** wsl.exe 说的话用 UTF-8。 */
 const ENV = { WSL_UTF8: "1" };
 
 /** 有哪些；`running`：只要开着的。旧版一个都没有时退出码不是 0，算空的；带错误码的才是出错。 */
-function distros(running, signal) {
+async function distros(running, signal) {
   const args = ["--list", "--quiet", ...(running ? ["--running"] : [])];
-  const options = { signal, timeout: 40000, windowsHide: true, encoding: "buffer", env: { ...process.env, ...ENV } };
-  return new Promise((resolve, reject) => {
-    execFile("wsl.exe", args, options, (err, stdout) => {
-      if (err?.code === "ENOENT") return reject(fail("未安装 WSL", { en: "WSL is not installed" }));
-      if (err?.name === "AbortError") return reject(err);
-      if (err?.killed) return reject(fail("wsl.exe 无响应", { code: codes.TIMEOUT, en: "wsl.exe is not responding" }));
-      const said = decode(stdout).trim();
-      if (err && /Wsl\/|0x[0-9a-f]{8}/i.test(said)) return reject(fail(said));
-      resolve(err ? [] : names(said));
-    });
-  });
+  let found;
+  try {
+    found = await run("wsl.exe", args, { signal, timeout: 40_000, encoding: "buffer", env: ENV });
+  } catch (err) {
+    throw err.code === codes.MISSING ? fail("未安装 WSL", { en: "WSL is not installed" }) : err;
+  }
+  const said = decode(found.stdout).trim();
+  if (found.code === 0) return names(said);
+  if (/Wsl\/|0x[0-9a-f]{8}/i.test(said)) throw fail(said);
+  return [];
 }
 
 async function reach({ values, wake }, { signal }) {

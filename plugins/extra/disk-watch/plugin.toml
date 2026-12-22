@@ -12,7 +12,14 @@ resident = true
 id = "low"
 name = "磁盘将满"
 name_en = "Disk almost full"
-# 要人去清理：新加的通知渠道默认勾上
+# 要人去处理：新加的通知渠道默认勾上
+default = true
+
+# 填的位置不存在、没挂上：不说的话用户以为在盯着
+[[notice]]
+id = "unreadable"
+name = "无法检查磁盘"
+name_en = "Disk cannot be checked"
 default = true
 
 # 任务运行不了，多半和磁盘满了有关：不等下一次，马上看一眼
@@ -25,11 +32,13 @@ label = "用到多少时通知（%）"
 label_en = "Notify when usage reaches (%)"
 kind = "number"
 default = 90
+min = 1
+max = 100
 
 [[setting]]
 id = "paths"
 label = "检查哪些位置"
 label_en = "Locations to check"
 example = "/data; /var"
-hint = "填目录，多个用分号隔开。留空时检查系统和主目录所在的磁盘。"
-hint_en = "Directories, separated by semicolons. Leave empty to check the system disk and the disk of your home directory."
+hint = "填目录，多个用分号隔开，~ 是主目录。留空时检查系统和主目录所在的磁盘。"
+hint_en = "Directories, separated by semicolons. ~ is your home directory. Leave empty to check the system disk and the disk of your home directory."

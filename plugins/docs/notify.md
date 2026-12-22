@@ -23,6 +23,7 @@ required = true
 id = "server"
 label = "服务器"
 default = "https://ntfy.sh"
+endpoint = true        # 改了它，令牌要重填
 
 [[notify.field]]
 id = "token"

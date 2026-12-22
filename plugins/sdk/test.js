@@ -2,7 +2,6 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const childProcess = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
 const net = require("node:net");
@@ -11,54 +10,14 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
+const { Books, entries, peek } = require("./jsonl.js");
+const { HELLO, stand } = require("./stand.js");
+
 const SDK = path.join(__dirname, "kuai.js");
+const JSONL = path.join(__dirname, "jsonl.js");
 
-/** 起一个用 SDK 写的插件（`source` 是它的代码），站在 kuaid 那一头和它说话。 */
-function plugin(source, env = {}) {
-  const child = childProcess.spawn(process.execPath, ["-e", `const kuai = require(${JSON.stringify(SDK)});\n${source}`], {
-    env: { ...process.env, ...env },
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-  const got = [];
-  const waiters = [];
-  let rest = "";
-  let errors = "";
-  child.stderr.setEncoding("utf8").on("data", (text) => (errors += text));
-  child.stdout.setEncoding("utf8").on("data", (text) => {
-    const lines = (rest + text).split("\n");
-    rest = lines.pop();
-    for (const line of lines) {
-      const message = JSON.parse(line);
-      const at = waiters.findIndex((one) => one.wants(message));
-      if (at >= 0) waiters.splice(at, 1)[0].resolve(message);
-      else got.push(message);
-    }
-  });
-  const next = (wants) =>
-    new Promise((resolve) => {
-      const at = got.findIndex(wants);
-      if (at >= 0) resolve(got.splice(at, 1)[0]);
-      else waiters.push({ wants, resolve });
-    });
-  const write = (bytes) => child.stdin.write(bytes);
-  const send = (message) => write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
-  let id = 0;
-  return {
-    child,
-    write,
-    send,
-    next,
-    errors: () => errors,
-    closed: new Promise((resolve) => child.on("close", (code) => resolve(code))),
-    call(method, params) {
-      const mine = ++id;
-      send({ id: mine, method, params });
-      return next((message) => message.id === mine && !message.method);
-    },
-  };
-}
-
-const HELLO = { protocol: 4, kuaid: "0.0.0", os: "linux" };
+/** 起一个用 SDK 写的插件：`source` 是它的代码。 */
+const plugin = (source, env) => stand(["-e", `const kuai = require(${JSON.stringify(SDK)});\n${source}`], { env });
 
 test("握手、心跳、关了标准输入就退出", async () => {
   const one = plugin(`
@@ -203,8 +162,14 @@ test("问 kuaid：答了、报了错、没答；触发、记录变了是通知",
     kuai.serve({
       list: async () => ({ list: await kuai.sessions() }),
       report: () => kuai.notice({ kind: "low", title: "满了", text: "/", title_en: "Full" }),
+      heard: async () => ({ heard: await kuai.notice({ kind: "low", title: "满了" }) }),
       slow: () => kuai.ask("host.none", {}, 30),
-      tell: () => { kuai.fired("k1", "GET /"); kuai.dirty({ session: "t1" }); },
+      tell: () => {
+        kuai.trouble("k1", kuai.fail("连不上", { en: "Offline" }));
+        kuai.trouble("k1");
+        kuai.fired("k1", "GET /");
+        kuai.dirty({ session: "t1" });
+      },
     });`);
   await one.call("initialize", HELLO);
   one.send({ id: "a", method: "list" });
@@ -218,8 +183,18 @@ test("问 kuaid：答了、报了错、没答；触发、记录变了是通知",
   one.send({ id: notice.id, error: { code: -32602, message: "没有这种通知类型", data: { en: "No such kind" } } });
   assert.deepEqual((await one.next((message) => message.id === "b")).error, { code: -32602, message: "没有这种通知类型", data: { en: "No such kind" } });
 
+  for (const heard of [true, false]) {
+    one.send({ id: "h", method: "heard" });
+    const asked = await one.next((message) => message.method === "host.notice");
+    one.send({ id: asked.id, result: { heard } });
+    assert.deepEqual((await one.next((message) => message.id === "h")).result, { heard });
+  }
+
   assert.equal((await one.call("slow")).error.code, -32003);
   await one.call("tell");
+  const state = () => one.next((message) => message.method === "trigger.state").then((message) => message.params);
+  assert.deepEqual(await state(), { key: "k1", error: { code: -32000, message: "连不上", data: { en: "Offline" } } });
+  assert.deepEqual(await state(), { key: "k1" });
   assert.deepEqual((await one.next((message) => message.method === "trigger.fired")).params, { key: "k1", summary: "GET /" });
   assert.deepEqual((await one.next((message) => message.method === "records.dirty")).params, { at: { session: "t1" } });
   one.child.stdin.end();
@@ -267,8 +242,10 @@ test("开发文档：代码都读得进去，SDK 那一段运行得了，每个�
   const code = (file) => [...fs.readFileSync(path.join(docs, file), "utf8").matchAll(/^```js\r?\n([\s\S]*?)^```/gm)].map((found) => found[1]);
   for (const block of fs.readdirSync(docs).flatMap(code)) new vm.Script(`(async () => {${block}\n})`);
 
-  const about = fs.readFileSync(path.join(docs, "protocol.md"), "utf8");
-  for (const name of Object.keys(require(SDK))) assert.match(about, new RegExp(`\\b${name}\\b`), `没写 ${name}`);
+  for (const [file, sdk] of [["protocol.md", SDK], ["session.md", JSONL]]) {
+    const about = fs.readFileSync(path.join(docs, file), "utf8");
+    for (const name of Object.keys(require(sdk))) assert.match(about, new RegExp(`\\b${name}\\b`), `${file} 没写 ${name}`);
+  }
 
   const [example] = code("protocol.md");
   const server = http.createServer((_, reply) => reply.end()).listen(0, "127.0.0.1");
@@ -375,6 +352,98 @@ test("WebSocket：收发文字、二进制、分几段的，答 ping；对方关
   page.close();
 });
 
+test("网页的处理函数抛错：回 500、断开，插件不退出", async () => {
+  const one = plugin(`
+    let page;
+    kuai.serve({
+      open: async () => {
+        page = await kuai.webPage(
+          (req, res) => {
+            if (req.url === "/ok") return res.end("好");
+            if (req.url === "/half") res.write("一半");
+            if (req.url === "/late") return new Promise((_, reject) => setTimeout(reject, 5, new Error("迟到的")));
+            throw new Error("坏了");
+          },
+          { socket: () => { throw new Error("也坏了"); } },
+        );
+        return page.web;
+      },
+    });`);
+  await one.call("initialize", HELLO);
+  const { port, path: at } = (await one.call("open")).result;
+  const get = (url, headers = {}) =>
+    new Promise((resolve) => {
+      const request = http.get({ host: "127.0.0.1", port, path: at + url, headers }, (reply) => {
+        reply.on("data", () => {}).on("end", () => resolve(reply.statusCode)).on("error", (err) => resolve(err.code));
+      });
+      request.on("error", (err) => resolve(err.code));
+    });
+  assert.equal(await get("bad"), 500);
+  assert.equal(await get("late"), 500);
+  assert.equal(await get("half"), "ECONNRESET");
+  assert.equal(await get("x", { Connection: "Upgrade", Upgrade: "websocket" }), "ECONNRESET");
+  assert.equal(await get("ok"), 200);
+  one.child.stdin.end();
+  await one.closed;
+  assert.match(one.errors(), /坏了[^]*迟到的[^]*也坏了/);
+});
+
+test("运行程序：参数、退出码、输入、几个里头一个有的；没有的说清楚", async () => {
+  const { run } = require(SDK);
+  const show = "process.stdin.on('data', (some) => process.stdout.write(some)).on('end', () => { process.stderr.write([JSON.stringify(process.argv.slice(1)), process.env.WORD, process.cwd()].join(' ')); process.exitCode = 3; })";
+  const odd = ["a b", 'c"d', "e%PATH%f", "&|<>^", "尾\\", ""];
+  const cwd = fs.realpathSync(os.tmpdir());
+  const one = await run(["kuai-no-such", process.execPath], ["-e", show, ...odd], { input: "进", env: { WORD: "好" }, cwd });
+  assert.deepEqual(one, { file: process.execPath, code: 3, stdout: "进", stderr: `${JSON.stringify(odd)} 好 ${cwd}` });
+  assert.ok(Buffer.isBuffer((await run(process.execPath, ["-v"], { encoding: "buffer" })).stdout));
+  await assert.rejects(run(["kuai-no-such", "kuai-none"]), { message: "未找到命令 kuai-no-such", en: "Command not found: kuai-no-such", code: -32012 });
+  await assert.rejects(run(process.execPath, [], { cwd: path.join(cwd, "没有的") }), { message: /^目录不存在/, code: -32012 });
+});
+
+test("运行程序：不认当前目录里同名的；npm 装的命令也起得来", async (t) => {
+  const { run } = require(SDK);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuai sdk-"));
+  const windows = process.platform === "win32";
+  // 和 npm 生成的一个写法
+  fs.writeFileSync(path.join(dir, "show.js"), "console.log(JSON.stringify(process.argv.slice(2)))");
+  const shim = path.join(dir, windows ? "kuai-shown.cmd" : "kuai-shown");
+  fs.writeFileSync(shim, windows ? `@"${process.execPath}" "%~dp0\\show.js" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "$(dirname "$0")/show.js" "$@"\n`, { mode: 0o755 });
+  await assert.rejects(run("kuai-shown", [], { cwd: dir }), { code: -32012 });
+  const odd = ["a b", "&|<>^!()", "尾\\", "", "--flag=x"];
+  const env = { PATH: [dir, process.env.PATH].join(path.delimiter) };
+  const one = await run("kuai-shown", odd, { env });
+  assert.equal(one.file, shim);
+  assert.deepEqual(JSON.parse(one.stdout), odd);
+  if (windows) await assert.rejects(run("kuai-shown", ["%PATH%"], { env }), { code: -32602 });
+});
+
+test("运行程序：到时候没做完、kuaid 不等了，连它起的一起结束，马上回", async () => {
+  const { run } = require(SDK);
+  const mark = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "kuai-sdk-")), "pid");
+  const forever = `require("node:fs").writeFileSync(${JSON.stringify(mark)}, String(process.pid)); setInterval(() => {}, 1000)`;
+  const gone = async () => {
+    const pid = Number(fs.readFileSync(mark, "utf8"));
+    for (let at = 0; at < 100; at += 1) {
+      try {
+        process.kill(pid, 0);
+      } catch {
+        return true;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return false;
+  };
+  const since = Date.now();
+  await assert.rejects(run(process.execPath, ["-e", forever], { timeout: 700 }), { message: `${process.execPath} 没有响应`, code: -32003 });
+  assert.ok(await gone());
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 700);
+  await assert.rejects(run(process.execPath, ["-e", forever], { signal: stop.signal }), { name: "AbortError" });
+  assert.ok(await gone());
+  assert.ok(Date.now() - since < 8000);
+  await assert.rejects(run(process.execPath, [], { signal: stop.signal }), { name: "AbortError" });
+});
+
 test("数据目录：存下读得回，读不了的是给的那个", async () => {
   const data = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "kuai-sdk-")), "data");
   const one = plugin(
@@ -392,4 +461,182 @@ test("数据目录：存下读得回，读不了的是给的那个", async () =>
   one.child.stdin.end();
   await one.closed;
   fs.rmSync(path.dirname(data), { recursive: true });
+});
+
+/** 临时目录里的一个记录文件，写着 `list`。 */
+function record(...list) {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "kuai-sdk-")), "one.jsonl");
+  fs.writeFileSync(file, jsonl(list));
+  return file;
+}
+const jsonl = (list) => list.map((one) => `${JSON.stringify(one)}\n`).join("");
+const add = (file, ...list) => fs.appendFileSync(file, jsonl(list));
+
+/** 一行一条 {id, text}，编号一样的是改了原来那条，`boom` 的读不了。读过哪几条记在 `seen` 里。 */
+const plain = (seen = []) => (items) => ({
+  add({ id, text, boom }) {
+    if (boom) throw new Error("读不了");
+    seen.push(id);
+    items.put({ id, text });
+    items.info = { turn: items.list.length };
+  },
+});
+const texts = (answer) => answer.items.map((item) => `${item.id}${item.rev} ${item.text}`);
+/** 从上一次的回答 `last` 往后追。 */
+const tail = (books, file, last) => books.read(file, { mode: "tail", gen: last.gen, tail: last.tail });
+
+test("记录：接着往后读，只给变了的；没写完的一行等写完再给", async () => {
+  const books = new Books(plain());
+  const file = record({ id: "a", text: "甲" });
+  let last = await books.read(file, { mode: "open" });
+  assert.deepEqual([last.state, texts(last), last.more_before, last.info], ["ok", ["a1 甲"], false, { turn: 1 }]);
+
+  fs.appendFileSync(file, '{"id":"b","te');
+  last = await tail(books, file, last);
+  assert.deepEqual(texts(last), []);
+  fs.appendFileSync(file, 'xt":"乙"}\n写坏了的一行\n\n');
+  last = await tail(books, file, last);
+  assert.deepEqual([texts(last), last.info], [["b1 乙"], { turn: 2 }]);
+
+  // 一次读里改了两回只算一回；写了一样的不算改
+  add(file, { id: "a", text: "甲一" }, { id: "a", text: "甲二" }, { id: "b", text: "乙" });
+  last = await tail(books, file, last);
+  assert.deepEqual([texts(last), last.info], [["a2 甲二"], undefined]);
+  assert.deepEqual(texts(await tail(books, file, last)), []);
+  assert.deepEqual(texts(await books.read(file, { mode: "open" })), ["a2 甲二", "b1 乙"]);
+});
+
+test("记录：往前翻页；位置认不得、换了一代的说清楚", async () => {
+  const books = new Books(plain());
+  const file = record(...[1, 2, 3, 4, 5].map((n) => ({ id: `${n}`, text: "字" })));
+  const last = await books.read(file, { mode: "open", limit: 2 });
+  assert.deepEqual([texts(last), last.more_before], [["41 字", "51 字"], true]);
+  const before = (head, gen = last.gen) => books.read(file, { mode: "before", gen, head, limit: 2 });
+  const page = await before(last.head);
+  assert.deepEqual([texts(page), page.more_before], [["21 字", "31 字"], true]);
+  const first = await before(page.head);
+  assert.deepEqual([texts(first), first.more_before], [["11 字"], false]);
+  // 没给过的那几条改了也不说
+  add(file, { id: "1", text: "改了" });
+  assert.deepEqual(texts(await tail(books, file, last)), []);
+  assert.equal((await before("99")).state, "cursor");
+  assert.equal((await tail(books, file, { gen: last.gen, tail: "x" })).state, "cursor");
+  const other = await before(last.head, "以前的");
+  assert.deepEqual([other.state, other.gen, texts(other)], ["ok", last.gen, []]);
+});
+
+test("记录：文件被重写、换掉、删掉", async () => {
+  const books = new Books(plain());
+  const file = record({ id: "a", text: "甲" }, { id: "b", text: "乙" });
+  let last = await books.read(file, { mode: "open" });
+
+  // 先写到旁边再换过来的：前面的一样，还是同一代，只给多出来的、改了的
+  fs.writeFileSync(`${file}.new`, jsonl([{ id: "a", text: "甲" }, { id: "b", text: "乙一" }, { id: "c", text: "丙" }]));
+  fs.renameSync(`${file}.new`, file);
+  const more = await tail(books, file, last);
+  assert.deepEqual([more.gen, texts(more)], [last.gen, ["b2 乙一", "c1 丙"]]);
+
+  // 前面的不一样了：换一代
+  fs.writeFileSync(file, jsonl([{ id: "x", text: "从头来过，写得比原来的还长一点，免得只看长短就当是接着写的" }, { id: "y", text: "字" }]));
+  const stale = await tail(books, file, more);
+  assert.deepEqual([stale.gen === more.gen, texts(stale)], [false, []]);
+  last = await books.read(file, { mode: "open" });
+  assert.deepEqual(last.items.map((item) => item.id), ["x", "y"]);
+
+  fs.unlinkSync(file);
+  assert.equal((await tail(books, file, last)).state, "gone");
+  // 没读到过的：没在跑的是记录没了，运行中的是还没说第一句话
+  const at = { session: "t1", run: 1 };
+  const never = path.join(path.dirname(file), "never.jsonl");
+  for (const none of [never, ""]) {
+    assert.equal((await books.read(none, { mode: "open" })).state, "gone");
+    assert.equal((await books.read(none, { mode: "open", at })).state, "ok");
+  }
+  require("./jsonl.js").unwatch("t1");
+});
+
+test("记录：接不上的从头再读，先挑哪几条算数", async () => {
+  // `restart` 的一条起重新算，前面的都不要
+  const books = new Books((items) => ({
+    pick: (all) => all.slice(Math.max(0, all.findLastIndex((one) => one.restart))),
+    add({ id, text, restart }) {
+      if (restart && items.list.length > 0) return false;
+      items.put({ id, text });
+      return true;
+    },
+  }));
+  const file = record({ id: "a", text: "甲" });
+  const last = await books.read(file, { mode: "open" });
+  add(file, { id: "b", text: "乙", restart: true }, { id: "c", text: "丙" });
+  assert.notEqual((await tail(books, file, last)).gen, last.gen);
+  assert.deepEqual(texts(await books.read(file, { mode: "open" })), ["b1 乙", "c1 丙"]);
+});
+
+test("记录：读到一半出了错，改好以后接得上", async () => {
+  const seen = [];
+  const books = new Books(plain(seen));
+  const file = record({ id: "a", text: "甲" });
+  const last = await books.read(file, { mode: "open" });
+  add(file, { id: "b", text: "乙" }, { boom: true });
+  for (const _ of [1, 2]) await assert.rejects(tail(books, file, last), /读不了/);
+  fs.writeFileSync(file, jsonl([{ id: "a", text: "甲" }, { id: "b", text: "乙" }, { id: "c", text: "丙" }]));
+  assert.deepEqual(texts(await tail(books, file, last)), ["b1 乙", "c1 丙"]);
+});
+
+test("记录：几兆长的一行、断在字中间的读得全；同时来的几次只读一遍", async () => {
+  const seen = [];
+  const books = new Books(plain(seen));
+  const long = "长".repeat(3_000_000);
+  const file = record({ id: "a", text: "短" }, { id: "b", text: long }, { id: "c", text: "尾" });
+  const answers = await Promise.all([1, 2, 3].map(() => books.read(file, { mode: "open" })));
+  for (const { items } of answers) assert.deepEqual(items.map((item) => item.text === long || item.text), ["短", true, "尾"]);
+  assert.deepEqual(seen, ["a", "b", "c"]);
+});
+
+test("记录：从头一条条看、只看开头和末尾", async () => {
+  const file = record(...[1, 2, 3, 4].map((id) => ({ id })));
+  fs.appendFileSync(file, '{"id":5');
+  const all = async (only) => {
+    const ids = [];
+    for await (const { id } of entries(file, only)) ids.push(id);
+    return ids;
+  };
+  assert.deepEqual([await all(), await all((line) => line.includes("3"))], [[1, 2, 3, 4], [3]]);
+  const ids = (...args) => peek(file, ...args).map((one) => one.id);
+  // 一行 9 个字节：切断了的不要，没写完的也不要
+  assert.deepEqual([ids(20), ids(20, { end: true }), ids(999, { only: (line) => line.includes("2") })], [[1, 2], [4], [2]]);
+  assert.deepEqual(peek(`${file}.none`, 20), []);
+});
+
+test("会话那篇的例子：认对话、读记录，盯着的文件变了会说", async () => {
+  const [example] = [...fs.readFileSync(path.join(__dirname, "..", "docs", "session.md"), "utf8").matchAll(/^```js\r?\n([\s\S]*?)^```/gm)].map((found) => found[1]);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kuai-sdk-"));
+  const source = example.replace('"./kuai.js"', JSON.stringify(SDK)).replace('"./jsonl.js"', JSON.stringify(JSONL));
+  const one = stand(["-e", source], { env: { HOME: home, USERPROFILE: home } });
+  await one.hello();
+  const at = { session: "t1", run: 1, bind: 1, serve: 1 };
+  assert.deepEqual((await one.call("session.open", { at, group: "session", started: Date.now() - 1000 })).result, {});
+  assert.equal((await one.call("locate", { at })).result.state, "pending");
+  assert.deepEqual((await one.call("records.read", { at, mode: "open" })).result.items, []);
+
+  const file = path.join(home, ".aide", "c1.jsonl");
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, jsonl([{ id: "u1", role: "user", text: "你好", time: 1 }]));
+  const found = (await one.call("locate", { at })).result;
+  assert.deepEqual([found.state, found.conversation, found.sure], ["bound", "c1", true]);
+  const read = (await one.call("records.read", { at, mode: "open" })).result;
+  assert.deepEqual([read.items.map((item) => item.kind), read.open_turn, read.watched], [["user"], true, true]);
+
+  add(file, { id: "a1", role: "assistant", text: "你好！", time: 2 });
+  assert.deepEqual((await one.next((message) => message.method === "records.dirty")).params, { at });
+  const more = (await one.call("records.read", { at, mode: "tail", gen: read.gen, tail: read.tail })).result;
+  assert.deepEqual([more.items.map((item) => item.text), more.open_turn], [["你好！"], false]);
+
+  // 休眠、归档的：照会话号找
+  const ref = (conversation) => one.call("records.read", { ref: { conversation }, mode: "open" });
+  assert.equal((await ref("c1")).result.items.length, 2);
+  assert.equal((await ref("c2")).result.state, "gone");
+  one.send({ method: "session.close", params: { at, group: "session" } });
+  assert.equal((await one.call("locate", { at })).error.code, require(SDK).codes.STALE);
+  assert.equal(await one.end(), 0);
 });

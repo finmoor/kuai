@@ -10,6 +10,8 @@ import threading
 import time
 import unittest
 
+import kuai
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 HELLO = {"protocol": 4, "kuaid": "0.0.0", "os": "linux"}
 
@@ -242,10 +244,13 @@ class Sdk(unittest.TestCase):
     def test_问_kuaid_答了_报了错_没答_触发和记录变了是通知(self):
         one = Plugin(
             "def tell(params):\n"
+            "    kuai.trouble('k1', kuai.fail('连不上', en='Offline'))\n"
+            "    kuai.trouble('k1')\n"
             "    kuai.fired('k1', 'GET /')\n"
             "    kuai.dirty({'session': 't1'})\n"
             "kuai.serve({'list': lambda params: {'list': kuai.sessions()},\n"
             "            'report': lambda params: kuai.notice({'kind': 'low', 'title': '满了', 'title_en': 'Full'}),\n"
+            "            'heard': lambda params: {'heard': kuai.notice({'kind': 'low', 'title': '满了'})},\n"
             "            'slow': lambda params: kuai.ask('host.none', {}, 0.03), 'tell': tell})"
         )
         one.call("initialize", HELLO)
@@ -260,8 +265,16 @@ class Sdk(unittest.TestCase):
         one.send({"id": notice["id"], "error": error})
         self.assertEqual(one.reply("b")["error"], error)
 
+        for heard in (True, False):
+            one.send({"id": "h", "method": "heard"})
+            one.send({"id": one.asked("host.notice")["id"], "result": {"heard": heard}})
+            self.assertEqual(one.reply("h")["result"], {"heard": heard})
+
         self.assertEqual(one.call("slow")["error"]["code"], -32003)
         one.call("tell")
+        error = {"code": -32000, "message": "连不上", "data": {"en": "Offline"}}
+        self.assertEqual(one.asked("trigger.state")["params"], {"key": "k1", "error": error})
+        self.assertEqual(one.asked("trigger.state")["params"], {"key": "k1"})
         self.assertEqual(one.asked("trigger.fired")["params"], {"key": "k1", "summary": "GET /"})
         self.assertEqual(one.asked("records.dirty")["params"], {"at": {"session": "t1"}})
         one.close()
@@ -387,6 +400,51 @@ class Sdk(unittest.TestCase):
         self.assertTrue(talk(b"", version=8).startswith(b"HTTP/1.0 400 "))
         close()
         self.assertEqual(seen, ["/ws", "/ws"])
+
+    def test_运行程序_参数_退出码_输入_没有的说清楚(self):
+        show = "import json, os, sys; print(json.dumps([sys.argv[1:], os.environ['WORD'], sys.stdin.read()])); sys.exit(3)"
+        odd = ["a b", 'c"d', "e%PATH%f", "&|<>^", "尾\\", ""]
+        one = kuai.run(["kuai-no-such", sys.executable], ["-c", show, *odd], env={"WORD": "好", "PYTHONUTF8": "1"}, input="进".encode())
+        self.assertEqual((one.file, one.code, one.stderr), (sys.executable, 3, b""))
+        self.assertEqual(json.loads(one.stdout), [odd, "好", "进"])
+        with self.assertRaises(kuai.Failure) as raised:
+            kuai.run("kuai-no-such")
+        self.assertEqual((str(raised.exception), raised.exception.code), ("未找到命令 kuai-no-such", kuai.codes.MISSING))
+
+    def test_运行程序_不认当前目录里同名的_npm_装的命令也起得来(self):
+        with tempfile.TemporaryDirectory(prefix="kuai sdk-") as folder:
+            with open(os.path.join(folder, "show.py"), "w", encoding="utf-8") as file:
+                file.write("import json, sys\nprint(json.dumps(sys.argv[1:]))\n")
+            shim = os.path.join(folder, "kuai-shown.cmd" if os.name == "nt" else "kuai-shown")
+            with open(shim, "w", encoding="utf-8", newline="") as file:
+                file.write(
+                    f'@"{sys.executable}" "%~dp0\\show.py" %*\r\n'
+                    if os.name == "nt"
+                    else f'#!/bin/sh\nexec "{sys.executable}" "$(dirname "$0")/show.py" "$@"\n'
+                )
+            os.chmod(shim, 0o755)
+            with self.assertRaises(kuai.Failure):
+                kuai.run("kuai-shown", cwd=folder)
+            env = {"PATH": folder + os.pathsep + os.environ["PATH"]}
+            odd = ["a b", "&|<>^!()", "尾\\", "", "--flag=x"]
+            one = kuai.run("kuai-shown", odd, env=env)
+            self.assertEqual((one.file, json.loads(one.stdout)), (shim, odd))
+            if os.name == "nt":
+                with self.assertRaises(kuai.Failure):
+                    kuai.run("kuai-shown", ["%PATH%"], env=env)
+
+    def test_运行程序_到时候没做完_kuaid_不等了就结束它(self):
+        forever = "import time; time.sleep(60)"
+        since = time.monotonic()
+        with self.assertRaises(kuai.Failure) as raised:
+            kuai.run(sys.executable, ["-c", forever], timeout=0.5)
+        self.assertEqual(raised.exception.code, kuai.codes.TIMEOUT)
+        stop = kuai.Stop()
+        threading.Timer(0.5, stop.set).start()
+        with self.assertRaises(kuai.Failure) as raised:
+            kuai.run(sys.executable, ["-c", forever], stop)
+        self.assertEqual(raised.exception.code, kuai.codes.CANCELLED)
+        self.assertLess(time.monotonic() - since, 10)
 
     def test_数据目录_存下读得回_读不了的是给的那个(self):
         with tempfile.TemporaryDirectory() as root:

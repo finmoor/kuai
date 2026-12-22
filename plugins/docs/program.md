@@ -80,6 +80,7 @@ effort = "--thinking"
 [program.config]
 env = "PI_CODING_AGENT_DIR"    # 指定它的环境变量
 dir = ".pi/agent"              # 没设时用哪个，主目录下的
+also = ["PI_CODING_AGENT_SESSION_DIR"]    # 另几个说东西放在哪的变量：预设里设了的，一样在 ctx.env 里
 
 [agent]
 for = "pi"

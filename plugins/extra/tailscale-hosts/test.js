@@ -15,10 +15,11 @@ const status = {
     ...peer("nPhone", { TailscaleIPs: ["100.64.0.10"], OS: "iOS" }),
     ...peer("nExit", { TailscaleIPs: ["100.64.0.11"], Tags: ["tag:mullvad-exit-node"] }),
     ...peer("nNew", { TailscaleIPs: null }),
+    ...peer("nFriend", { TailscaleIPs: ["100.64.0.12"], ShareeNode: true }),
   },
 };
 
-test("手机、别人的出口、没有地址的不列；先用 IPv4", () => {
+test("手机、别人的出口、别人的电脑、没有地址的不列；先用 IPv4", () => {
   assert.deepEqual(hosts(status), [
     { id: "nBox", name: "nBox", address: "fd7a:115c:a1e0::9", note: "windows", state: "off" },
     { id: "nWeb", name: "web", address: "100.64.0.8", note: "linux · web.tail1234.ts.net", state: "on" },

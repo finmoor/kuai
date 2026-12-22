@@ -1,22 +1,21 @@
 // `@` 候选：照编号、说明、作者找提交，照名字找分支和标签。
 "use strict";
 
-const { execFile } = require("node:child_process");
-
-const { serve } = require("./kuai.js");
+const { run, serve } = require("./kuai.js");
 
 /** 只在最近这么多次提交里找：再多就赶不上 2 秒了 */
 const COMMITS = 5000;
 /** 打字时每个字问一次，读过的这么久（毫秒）以内接着用 */
 const FRESH = 5000;
 
-/** 在 `cwd` 里运行 git，一行拆成几栏；不是仓库、没有 git 的是空的。 */
-function rows(cwd, args) {
-  return new Promise((resolve) => {
-    execFile("git", ["-C", cwd, ...args], { windowsHide: true, maxBuffer: 1 << 26, timeout: 20000 }, (err, stdout) => {
-      resolve(err ? [] : stdout.split("\n").filter(Boolean).map((line) => line.split("\x1f")));
-    });
-  });
+/** 在 `cwd` 里运行 git，一行拆成几栏；不是仓库、没有 git 的是空的。不跟着哪个请求取消：读完的给下一次用。 */
+async function rows(cwd, args) {
+  try {
+    const { code, stdout } = await run("git", ["-C", cwd, ...args]);
+    return code === 0 ? stdout.split("\n").filter(Boolean).map((line) => line.split("\x1f")) : [];
+  } catch {
+    return [];
+  }
 }
 
 const kept = new Map();
@@ -24,11 +23,11 @@ const kept = new Map();
 /** 同 `rows`，刚读过的不再读。 */
 function recent(cwd, args) {
   const key = [cwd, ...args].join("\0");
-  const old = kept.get(key);
-  if (old && Date.now() - old.at < FRESH) return old.rows;
+  const now = Date.now();
+  for (const [one, { at }] of kept) if (now - at >= FRESH) kept.delete(one);
+  if (kept.has(key)) return kept.get(key).rows;
   const found = rows(cwd, args);
-  kept.clear();
-  kept.set(key, { at: Date.now(), rows: found });
+  kept.set(key, { at: now, rows: found });
   return found;
 }
 
