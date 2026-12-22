@@ -1,0 +1,182 @@
+// node --test plugins/sdk/test.js
+"use strict";
+
+const assert = require("node:assert/strict");
+const childProcess = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const test = require("node:test");
+
+const SDK = path.join(__dirname, "kuai.js");
+
+/** 起一个用 SDK 写的插件（`source` 是它的代码），站在 kuaid 那一头和它说话。 */
+function plugin(source, env = {}) {
+  const child = childProcess.spawn(process.execPath, ["-e", `const kuai = require(${JSON.stringify(SDK)});\n${source}`], {
+    env: { ...process.env, ...env },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const got = [];
+  const waiters = [];
+  let rest = "";
+  let errors = "";
+  child.stderr.setEncoding("utf8").on("data", (text) => (errors += text));
+  child.stdout.setEncoding("utf8").on("data", (text) => {
+    const lines = (rest + text).split("\n");
+    rest = lines.pop();
+    for (const line of lines) {
+      const message = JSON.parse(line);
+      const at = waiters.findIndex((one) => one.wants(message));
+      if (at >= 0) waiters.splice(at, 1)[0].resolve(message);
+      else got.push(message);
+    }
+  });
+  const next = (wants) =>
+    new Promise((resolve) => {
+      const at = got.findIndex(wants);
+      if (at >= 0) resolve(got.splice(at, 1)[0]);
+      else waiters.push({ wants, resolve });
+    });
+  const write = (bytes) => child.stdin.write(bytes);
+  const send = (message) => write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+  let id = 0;
+  return {
+    child,
+    write,
+    send,
+    next,
+    errors: () => errors,
+    closed: new Promise((resolve) => child.on("close", (code) => resolve(code))),
+    call(method, params) {
+      const mine = ++id;
+      send({ id: mine, method, params });
+      return next((message) => message.id === mine && !message.method);
+    },
+  };
+}
+
+const HELLO = { protocol: 4, kuaid: "0.0.0", os: "linux" };
+
+test("握手、心跳、关了标准输入就退出", async () => {
+  const one = plugin(`
+    kuai.serve(
+      { "command.run": () => ({ message: kuai.settings.word }) },
+      { start: (init) => kuai.log("起来了", init.kuaid), lanes: { watch: 1, act: 1 }, screen: { styles: true } },
+    );
+    setInterval(() => {}, 1000);`);
+  const hello = await one.call("initialize", { ...HELLO, settings: { word: "好" } });
+  assert.deepEqual(hello.result, { protocol: 4, lanes: { watch: 1, act: 1 }, screen: { styles: true } });
+  assert.equal((await one.call("command.run", {})).result.message, "好");
+  one.send({ method: "ping", params: { n: 7 } });
+  assert.deepEqual((await one.next((message) => message.method === "pong")).params, { n: 7 });
+  one.child.stdin.end();
+  assert.equal(await one.closed, 0);
+  assert.match(one.errors(), /起来了 0\.0\.0/);
+});
+
+test("报错：给人看的带码和英文；意外的把堆栈写进日志；没有的方法", async () => {
+  const one = plugin(`
+    kuai.serve({
+      known: () => { throw kuai.fail("文件已损坏", { code: kuai.codes.BROKEN, en: "The file is damaged" }); },
+      plain: async () => { throw kuai.fail("不行"); },
+      system: () => require("node:fs").readFileSync("/no/such/file"),
+      nothing: () => {},
+      circular: () => { const it = {}; it.it = it; return it; },
+    });`);
+  await one.call("initialize", HELLO);
+  assert.deepEqual((await one.call("known")).error, { code: -32009, message: "文件已损坏", data: { en: "The file is damaged" } });
+  assert.deepEqual((await one.call("plain")).error, { code: -32000, message: "不行" });
+  // 系统的错 code 是字，不能当协议里的码
+  const system = (await one.call("system")).error;
+  assert.equal(system.code, -32000);
+  assert.match(system.message, /ENOENT/);
+  assert.deepEqual((await one.call("nothing")).result, {});
+  assert.equal((await one.call("circular")).error.code, -32000);
+  assert.equal((await one.call("toString")).error.code, -32601);
+  one.child.stdin.end();
+  await one.closed;
+  assert.match(one.errors(), /system: Error: ENOENT[^]*at /);
+  assert.doesNotMatch(one.errors(), /文件已损坏/);
+});
+
+test("start 抛错：握手回错误，说明原因", async () => {
+  const one = plugin(`kuai.serve({}, { start: async () => { throw kuai.fail("端口 47111 被占用"); } });`);
+  assert.deepEqual((await one.call("initialize", HELLO)).error, { code: -32000, message: "端口 47111 被占用" });
+  one.child.stdin.end();
+  await one.closed;
+});
+
+test("消息里有 U+2028、一个字拆在两截里、几兆长：都收得全", async () => {
+  const one = plugin(`kuai.serve({ echo: ({ text }) => ({ text }) });`);
+  await one.call("initialize", HELLO);
+  const odd = "前\u2028中\u2029后\u0085尾";
+  assert.equal((await one.call("echo", { text: odd })).result.text, odd);
+
+  const bytes = Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", id: "x", method: "echo", params: { text: "筷子" } })}\n`);
+  const cut = bytes.indexOf(Buffer.from("筷")) + 1;
+  one.write(bytes.subarray(0, cut));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  one.write(bytes.subarray(cut));
+  assert.equal((await one.next((message) => message.id === "x")).result.text, "筷子");
+
+  const long = "长".repeat(1 << 20);
+  assert.equal((await one.call("echo", { text: long })).result.text, long);
+  one.child.stdin.end();
+  await one.closed;
+});
+
+test("顺手写的 console.log 不进标准输出", async () => {
+  const one = plugin(`kuai.serve({ noisy: () => { console.log("看看", 1); return { ok: true }; } });`);
+  await one.call("initialize", HELLO);
+  assert.deepEqual((await one.call("noisy")).result, { ok: true });
+  one.child.stdin.end();
+  await one.closed;
+  assert.match(one.errors(), /看看 1/);
+});
+
+test("问 kuaid：答了、报了错、没答；触发、记录变了是通知", async () => {
+  const one = plugin(`
+    kuai.serve({
+      list: async () => ({ list: await kuai.sessions() }),
+      report: () => kuai.notice({ kind: "low", title: "满了", text: "/", title_en: "Full" }),
+      slow: () => kuai.ask("host.none", {}, 30),
+      tell: () => { kuai.fired("k1", "GET /"); kuai.dirty({ session: "t1" }); },
+    });`);
+  await one.call("initialize", HELLO);
+  one.send({ id: "a", method: "list" });
+  const sessions = await one.next((message) => message.method === "host.sessions");
+  one.send({ id: sessions.id, result: { sessions: [{ id: "t1" }] } });
+  assert.deepEqual((await one.next((message) => message.id === "a")).result, { list: [{ id: "t1" }] });
+
+  one.send({ id: "b", method: "report" });
+  const notice = await one.next((message) => message.method === "host.notice");
+  assert.deepEqual(notice.params, { kind: "low", title: "满了", text: "/", title_en: "Full" });
+  one.send({ id: notice.id, error: { code: -32602, message: "没有这种通知类型", data: { en: "No such kind" } } });
+  assert.deepEqual((await one.next((message) => message.id === "b")).error, { code: -32602, message: "没有这种通知类型", data: { en: "No such kind" } });
+
+  assert.equal((await one.call("slow")).error.code, -32003);
+  await one.call("tell");
+  assert.deepEqual((await one.next((message) => message.method === "trigger.fired")).params, { key: "k1", summary: "GET /" });
+  assert.deepEqual((await one.next((message) => message.method === "records.dirty")).params, { at: { session: "t1" } });
+  one.child.stdin.end();
+  await one.closed;
+});
+
+test("数据目录：存下读得回，读不了的是给的那个", async () => {
+  const data = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "kuai-sdk-")), "data");
+  const one = plugin(
+    `kuai.serve({
+      put: ({ value }) => kuai.save("a.json", value),
+      get: () => ({ value: kuai.load("a.json", null), none: kuai.load("b.json", []), dir: kuai.dataDir() }),
+    });`,
+    { KUAI_PLUGIN_DATA: data },
+  );
+  await one.call("initialize", HELLO);
+  await one.call("put", { value: { n: 1 } });
+  await one.call("put", { value: { n: 2 } });
+  assert.deepEqual((await one.call("get")).result, { value: { n: 2 }, none: [], dir: data });
+  assert.deepEqual(fs.readdirSync(data), ["a.json"]);
+  one.child.stdin.end();
+  await one.closed;
+  fs.rmSync(path.dirname(data), { recursive: true });
+});

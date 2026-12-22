@@ -1,23 +1,19 @@
 // pi（https://pi.dev）的 agent 实现：Node.js 写的插件，不依赖别的包。
 //
-// 标准输入输出上一行一条 JSON-RPC 2.0；日志写标准错误输出。各条消息带什么见 ../../README.md。
+// 收发在 kuai.js 里；各条消息带什么见 plugins/docs/session.md、screen.md。
 "use strict";
 
 const childProcess = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const readline = require("node:readline");
 
+const { codes, dirty, fail, serve } = require("./kuai.js");
 const { Book, said, title } = require("./records.js");
 const sessions = require("./sessions.js");
 const { marker, view } = require("./view.js");
 
-const PROTOCOL = 4;
 const NAME = "pi-agent";
-const UNSUPPORTED = -32001;
-const METHOD_NOT_FOUND = -32601;
-const BAD_PARAMS = -32602;
 const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 // 这个进程的记号：进程重起以后，记录的游标都不认
 const BOOT = Date.now().toString(36);
@@ -28,14 +24,6 @@ const CANDIDATES = 40;
 const runs = new Map();
 /** 读过的记录：文件 → Book */
 const books = new Map();
-
-function fail(code, message) {
-  return Object.assign(new Error(message), { code });
-}
-
-function send(message) {
-  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
-}
 
 /** 各个会话盯着的记录文件：`at.session` → {file, at, watcher} */
 const watching = new Map();
@@ -56,7 +44,7 @@ function watch(at, file) {
     const name = path.basename(file);
     // 装在目录上：文件被换掉也收得到；旁边别的会话的文件变了不算
     entry.watcher = fs.watch(path.dirname(file), (_event, changed) => {
-      if (changed === null || String(changed).startsWith(name)) send({ method: "records.dirty", params: { at: entry.at } });
+      if (changed === null || String(changed).startsWith(name)) dirty(entry.at);
     });
     entry.watcher.on("error", () => unwatch(at.session));
     watching.set(at.session, entry);
@@ -110,7 +98,7 @@ function plan(ask, resume) {
   if (resume) {
     const reference = ask.ref ?? {};
     const file = fileOf(reference);
-    if (!file) throw fail(BAD_PARAMS, "找不到这个对话的记录");
+    if (!file) throw fail("找不到这个对话的记录", { code: codes.BAD_PARAMS });
     argv.push("--session", file);
     conversation = reference.conversation;
   } else {
@@ -162,12 +150,8 @@ function caps() {
   return { models, modes: [], commands: [], steer: true };
 }
 
-// kuaid 问的：方法名 → 回答。抛出带 code 的错误就回错误。
+// kuaid 问的：方法名 → 回答
 const requests = {
-  initialize() {
-    return { protocol: PROTOCOL, lanes: { watch: 4, act: 2 }, screen: { styles: false } };
-  },
-
   // 一个终端里起了 pi：记下这次运行（会话组、画面组各来一次）
   "session.open"(params) {
     const run = runs.get(params.at.session) ?? {};
@@ -188,7 +172,7 @@ const requests = {
   // 这次运行连着哪个对话
   locate(ask) {
     const run = runs.get(ask.at.session);
-    if (!run) throw fail(UNSUPPORTED, "还没有 session.open");
+    if (!run) throw fail("还没有 session.open", { code: codes.UNSUPPORTED });
     const found = sessions.locate(run);
     const version = programVersion();
     if (!found) return { state: "pending", ...(version ? { version } : {}) };
@@ -239,7 +223,7 @@ const requests = {
   // 转交给别家时：记录在哪个文件
   "handoff.path"(ask) {
     const file = fileOf(ask.ref);
-    if (!file) throw fail(BAD_PARAMS, "找不到这个对话的记录");
+    if (!file) throw fail("找不到这个对话的记录", { code: codes.BAD_PARAMS });
     return { path: file };
   },
 
@@ -278,43 +262,12 @@ const requests = {
 
 // kuaid 发的通知
 const notifications = {
-  ping(params) {
-    send({ method: "pong", params: { n: params.n } });
-  },
   "session.close"(params) {
     runs.delete(params.at.session);
     unwatch(params.at.session);
   },
 };
 
-if (require.main === module) {
-  const input = readline.createInterface({ input: process.stdin });
-  // kuaid 关了输入就退出（盯着文件时进程不会自己结束）
-  input.on("close", () => process.exit(0));
-  input.on("line", (line) => {
-    let message;
-    try {
-      message = JSON.parse(line);
-    } catch {
-      return;
-    }
-    const { id, method, params = {} } = message;
-    if (id === undefined) {
-      notifications[method]?.(params);
-      return;
-    }
-    const handler = requests[method];
-    if (!handler) {
-      send({ id, error: { code: METHOD_NOT_FOUND, message: `no such method: ${method}` } });
-      return;
-    }
-    try {
-      send({ id, result: handler(params) });
-    } catch (err) {
-      console.error(`${method}: ${err.stack ?? err}`);
-      send({ id, error: { code: err.code ?? UNSUPPORTED, message: String(err.message ?? err) } });
-    }
-  });
-}
+if (require.main === module) serve(requests, { on: notifications, lanes: { watch: 4, act: 2 }, screen: { styles: false } });
 
 module.exports = { plan, requests };

@@ -464,6 +464,14 @@ impl Manifest {
         Ok(manifest)
     }
 
+    /// 清单里写了而没人读的键（[`crate::unread`]）：多半是写错了名字。读清单时不因为它们报错（给新版写的
+    /// 清单在旧版上还能用），`kuai plugin check` 提出来。
+    pub fn unread(text: &str) -> Vec<String> {
+        (toml::from_str::<serde_json::Value>(text).ok())
+            .and_then(|value| crate::unread::unread::<Manifest>(&value).ok())
+            .unwrap_or_default()
+    }
+
     /// 插件的身份里给人看的那一半：`名字@版本`。
     pub fn label(&self) -> String {
         format!("{}@{}", self.name, self.version)
@@ -569,6 +577,23 @@ pattern = "(\\d+\\.\\d+\\.\\d+)"
             "ranges = [{ since = \"2.0\", until = \"1.0\" }]"
         ));
         assert!(bad("{ id = \"option:model\" }", "{ id = \"view\" }"));
+    }
+
+    #[test]
+    fn 写错名字的键不挡着装_找得出来() {
+        let text = TEXT.replace("needs = ", "need = ").replace("since", "from")
+            + "\n[[notice]]\nid = \"low\"\ndefualt = true\n";
+        assert!(Manifest::parse(&text).is_ok());
+        assert_eq!(
+            Manifest::unread(&text),
+            [
+                "agent.group[0].features[2].ranges[0].from",
+                "agent.group[0].ranges[0].from",
+                "need",
+                "notice[0].defualt",
+            ]
+        );
+        assert!(Manifest::unread(TEXT).is_empty());
     }
 
     #[test]
