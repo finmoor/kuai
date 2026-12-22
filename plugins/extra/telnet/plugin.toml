@@ -21,6 +21,7 @@ label = "地址"
 label_en = "Address"
 example = "10.0.0.5"
 required = true
+endpoint = true
 
 [[connect.field]]
 id = "port"
@@ -30,6 +31,7 @@ kind = "number"
 default = 23
 min = 1
 max = 65535
+endpoint = true
 
 [[connect.field]]
 id = "user"

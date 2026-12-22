@@ -7,6 +7,7 @@ const net = require("node:net");
 const path = require("node:path");
 const test = require("node:test");
 
+const { stand } = require("../../sdk/stand.js");
 const { Telnet } = require("./telnet.js");
 const { Line, Login, decoder, encoder } = require("./text.js");
 
@@ -126,4 +127,25 @@ test("连上一个会问登录的：编码、登录都对，对方关了就退�
   const refused = await run(port);
   assert.deepEqual([refused.code, refused.out], [1, ""]);
   assert.match(refused.err, /无法连接 127\.0\.0\.1:\d+：连接被拒绝/);
+});
+
+test("测试连接回它先说的一句，马上断开的说出来；终端的命令里没有密码", async (t) => {
+  let say = "\r\n\x1b[1m交换机 3F\x1b[0m\r\nlogin: ";
+  const server = net.createServer((socket) => socket.on("error", () => {})[say ? "write" : "end"](say));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+  const one = stand([path.join(__dirname, "main.js")]);
+  await one.hello();
+  const values = { host: " 127.0.0.1 ", port, password: "secret", encoding: "utf-8", term: "xterm", enter: "cr" };
+  const ask = { connect: "telnet", values, address: "10.0.0.5:23", by: { lang: "zh-CN" } };
+  assert.deepEqual((await one.call("connect.test", ask)).result, { message: "交换机 3F" });
+  say = "";
+  const { error } = await one.call("connect.test", ask);
+  assert.deepEqual([error.message, error.data.en], ["无法连接 10.0.0.5:23：连接被对方关闭", "Could not connect to 10.0.0.5:23: Connection closed by the other side"]);
+  const wrong = await one.call("connect.test", { ...ask, values: { ...values, port: 23.5 } });
+  assert.equal(wrong.error.code, -32602);
+  const { terminal } = (await one.call("connect.open", { key: "c1", view: "terminal", ...ask })).result;
+  assert.ok(!terminal.argv.join(" ").includes("secret") && terminal.env.KUAI_TELNET.includes("secret"));
+  assert.equal(await one.end(), 0);
 });

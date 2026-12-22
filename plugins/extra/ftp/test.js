@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 
+const { stand } = require("../../sdk/stand.js");
 const { codes } = require("./kuai.js");
 const { Ftp } = require("./ftp.js");
 const { facts, listed, stamped } = require("./list.js");
@@ -218,6 +219,39 @@ test("登录不上、要求 TLS 却没有、没人听", async (t) => {
   server.close();
   const none = new Ftp(to, { password: async () => "secret" });
   await assert.rejects(none.run(null, () => none.home()), { code: "ECONNREFUSED" });
+});
+
+test("照协议走一遍：试连接、密码不对时问一次、列目录、下载、关了以后", async (t) => {
+  const { server, local } = await given(t);
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), "kuai-ftp-data-"));
+  const asked = [];
+  const answers = {
+    "host.ask": (params) => {
+      asked.push(params);
+      return { values: { password: "secret" } };
+    },
+  };
+  const one = stand([path.join(__dirname, "main.js")], { env: { KUAI_PLUGIN_DATA: data }, answers });
+  t.after(async () => {
+    await one.end();
+    fs.rmSync(data, { recursive: true, force: true });
+  });
+  await one.hello();
+  const values = { host: "127.0.0.1", port: server.port, user: "ops", password: "bad", tls: "auto", encoding: "auto" };
+  // 没人在场：不问，说密码不对
+  const alone = await one.call("connect.test", { connect: "ftp", values, by: { lang: "zh-CN" } });
+  assert.deepEqual([alone.error.code, alone.error.data.en], [codes.LOGIN, "Incorrect username or password"]);
+  const by = { lang: "zh-CN", ask: "a1" };
+  const { files } = (await one.call("connect.open", { key: "c1", connect: "ftp", view: "files", values, by })).result;
+  assert.equal(files.root, "/");
+  assert.deepEqual(asked.map(({ ask, errors }) => [ask, errors]), [["a1", { password: "用户名或密码不正确" }]]);
+  const { entries } = (await one.call("files.list", { key: "c1", path: "/www", by })).result;
+  assert.deepEqual(names(entries), ["a.txt", "静态 文件/"]);
+  assert.equal((await one.call("files.get", { key: "c1", path: "/www/a.txt", to: local, limit: 100, by })).error, undefined);
+  assert.equal(fs.readFileSync(local, "utf8"), "hello");
+  assert.equal((await one.call("files.stat", { key: "c1", path: "/none", by })).error.code, codes.MISSING);
+  one.send({ method: "connect.close", params: { key: "c1" } });
+  assert.equal((await one.call("files.list", { key: "c1", path: "/", by })).error.code, codes.STALE);
 });
 
 test("删目录不跟着链接走", { skip: process.platform === "win32" && "建符号链接要权限" }, async (t) => {

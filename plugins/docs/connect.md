@@ -27,12 +27,16 @@ label = "地址"
 label_en = "Address"
 example = "10.0.0.5"
 required = true
+endpoint = true            # 决定连到哪：改了它，存着的密码要重填
 
 [[connect.field]]
 id = "port"
 label = "端口"
 label_en = "Port"
 kind = "number"
+min = 1
+max = 65535
+endpoint = true
 
 [[connect.field]]
 id = "password"
@@ -43,7 +47,8 @@ kind = "secret"
 
 - `address` 没填的那一格连同它前面的标点一起去掉：上面没填端口时是 `10.0.0.5`。不写 `address` 的把填了的连着写。有默认值的照填的写，不代默认值。不能写密码。
 - 写了 `tunnel` 的能选跳板机，见[经跳板机](#经跳板机)。两个字段都要有值，端口给个默认值。
-- 填的跟着主机名单走，各端都看得到，也同步到别的主机。密码类的（`kind = "secret"`）另存，和 SSH 密码一起同步；改了地址就不再用，要重新填。
+- 填的跟着主机名单走，各端都看得到，也同步到别的主机。密码类的（`kind = "secret"`）另存，和 SSH 密码一起同步。
+- 决定连到哪的几格写 `endpoint = true`，也都要写进 `address`：改了它们，保存时要求重填密码。一格都没写的，`address` 里哪一格变了都不再用存着的密码，也不提示。
 - 密码类的不要写 `required`：用户不想存的，连接时用 [`host.ask`](protocol.md#hostask) 问他。
 - 没装这个插件的主机上照样列着、能改分组和备注，连接时提示「需要插件「telnet」」。所以 `id` 和字段的编号定了就不要改。
 

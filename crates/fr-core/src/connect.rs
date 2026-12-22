@@ -68,7 +68,8 @@ impl Way {
     }
 }
 
-/// 清单里写的对不对：地址里的、`tunnel` 里的都是声明过的字段，密码不能写进地址。
+/// 清单里写的对不对：地址里的、`tunnel` 里的都是声明过的字段，密码不能写进地址；存着的密码类只认地址，决定
+/// 连到哪的（[`Field::endpoint`]）就要写进地址。
 pub fn check(way: &Way, fields: &[Field]) -> Result<(), String> {
     let mut seen = Vec::new();
     for view in &way.views {
@@ -80,7 +81,17 @@ pub fn check(way: &Way, fields: &[Field]) -> Result<(), String> {
     if seen.is_empty() {
         return Err("没写有哪几种视图（views）：terminal、files、web".to_string());
     }
-    for (_, hole) in pieces(&way.address) {
+    let pieces = pieces(&way.address);
+    let outside = |field: &&Field| {
+        field.endpoint && !pieces.iter().any(|(_, hole)| *hole == Some(&*field.id))
+    };
+    if let Some(field) = (fields.iter().find(outside)).filter(|_| !way.address.is_empty()) {
+        return Err(format!(
+            "写了 endpoint 的字段要写进地址（address）：{}",
+            field.id
+        ));
+    }
+    for (_, hole) in pieces {
         let field = fields.iter().find(|field| Some(&*field.id) == hole);
         if hole.is_some() && field.is_none_or(|field| field.kind == Kind::Secret) {
             let hole = hole.unwrap_or_default();
@@ -233,6 +244,11 @@ mod tests {
         assert!(!ok(way("{where}", &[])) && !ok(way("{password}", &[])));
         assert!(!ok(way("", &["host"])) && !ok(way("", &["host", "tls"])));
         assert!(!ok(Way::default()));
+        let mut moving = fields();
+        moving[1].endpoint = true;
+        assert!(check(&way("{host}:{port}", &[]), &moving).is_ok());
+        assert!(check(&way("", &[]), &moving).is_ok());
+        assert!(check(&way("{host}", &[]), &moving).is_err());
         let twice = Way {
             views: vec![View::Web, View::Web],
             ..Way::default()
