@@ -66,6 +66,9 @@ kuaid 每 10 秒发一次，照抄 `n` 回去。连着 3 次没回算卡死了�
 | `-32009` | 文件坏了，或不是那种格式 | `BROKEN` |
 | `-32010` | 文件太大 | `TOO_BIG` |
 | `-32011` | 文件加了密 | `LOCKED` |
+| `-32012` | 要的那一样不存在 | `MISSING` |
+| `-32013` | 没有权限 | `DENIED` |
+| `-32014` | 已经有了 | `EXISTS` |
 
 清单里声明了、可以不做的方法回 `-32601` 或 `-32001`，kuaid 当没有这个功能处理，不当出错。
 
@@ -76,9 +79,10 @@ kuaid 每 10 秒发一次，照抄 `n` 回去。连着 3 次没回算卡死了�
 | | |
 |---|---|
 | `view` | 1 秒 |
-| `locate`、`session.open`、`records.read`（`mode` 不是 `open` 的） | 10 秒 |
+| `locate`、`session.open`、`records.read`（`mode` 不是 `open` 的）、`files.list`、`files.stat` | 10 秒 |
 | `notify.send`、`events.push`、`trigger.watch`、`trigger.unwatch` | 30 秒 |
 | `caps`、`quota` | 100 秒 |
+| `files.get` | 写的文件 30 秒没变大 |
 | 别的，`records.read` 第一次读 | 60 秒 |
 
 ## 取消
@@ -89,7 +93,7 @@ kuaid 每 10 秒发一次，照抄 `n` 回去。连着 3 次没回算卡死了�
 {"jsonrpc": "2.0", "method": "cancel", "params": {"id": 7}}
 ```
 
-SDK 里是处理函数的第二个参数里的 `signal`（`AbortSignal`），直接交给 `fetch`、`spawn`。现在的 kuaid 还不发，先写上，以后不用改。
+SDK 里是处理函数的第二个参数里的 `signal`（`AbortSignal`），直接交给 `fetch`、`spawn`。现在的 kuaid 只对 `files.get` 发；别的先写上，以后不用改。
 
 ## 日志
 

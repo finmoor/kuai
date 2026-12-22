@@ -183,7 +183,7 @@ pub struct Plugin {
     /// 带来的通知渠道、通知类型、触发器、导出格式、命令（名字）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels: Vec<String>,
-    /// `channels` 里有哪几类：`notify`、`notice`、`trigger`、`export`、`command`
+    /// `channels` 里有哪几类：`notify`、`notice`、`trigger`、`export`、`command`、`files`
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<String>,
     /// 它的设置：要填的几样、现在填的（不带密码类的）、密码类里已经填了的
@@ -232,6 +232,7 @@ impl Plugin {
                 ["trigger"] => tr("触发器"),
                 ["export"] => tr("导出格式"),
                 ["command"] => tr("命令"),
+                ["files"] => tr("压缩包"),
                 _ => tr("扩展"),
             };
             let names: Vec<&str> = (self.previews.iter().chain(&self.channels))

@@ -9,6 +9,7 @@
 //! 设计见 `docs/design/native-chat/`。
 
 #[cfg(debug_assertions)]
+mod archives;
 pub mod fake;
 mod images;
 mod installed;
@@ -164,6 +165,7 @@ struct Inner {
     plugins: Arc<Plugins>,
     notices: notices::Notices,
     triggers: triggers::Triggers,
+    archives: archives::Archives,
     talks: Mutex<HashMap<String, Entry>>,
     /// 等着程序起来的（[`Native::expect`]）。和 `talks` 一起拿时先拿 `talks`
     pending: Mutex<HashMap<String, Pending>>,
@@ -260,6 +262,7 @@ impl Native {
     /// 读另装的插件和各家程序的选择（`root` 是 `~/.kuai`）。
     pub fn load_plugins(&self, root: std::path::PathBuf) {
         self.0.plugins.load(root.clone());
+        self.0.archives.load(&root);
         self.0.notices.start(root, self.0.plugins.clone());
     }
 
@@ -388,20 +391,40 @@ impl Native {
 
     /// `fs.preview`：把一个文件交给能预览它的插件转成能画的。
     pub fn preview(&self, params: serde_json::Value) -> Result<serde_json::Value> {
-        use fr_core::preview::{Preview, Purpose};
-        use fr_plugin::rpc::RpcError;
+        use fr_core::preview::Purpose;
         let text = |name: &str| params[name].as_str().unwrap_or_default();
         let (repo, path) = (text("repo"), text("path"));
         let purpose: Purpose =
             serde_json::from_value(params["purpose"].clone()).unwrap_or_default();
         let missing = || ApiError::new(ErrorCode::NotFound, tr("文件不存在"));
-        let full = match params["confine"] == true {
+        let confine = params["confine"] == true;
+        // 压缩包里的先取出来
+        let Inner {
+            archives, plugins, ..
+        } = &*self.0;
+        if let Some(at) = archives.find(plugins, (repo, path), false, confine)? {
+            let shown = archives.with_file(plugins, &at, None, |file, _| {
+                self.preview_file(file, purpose)
+            })?;
+            return shown.map_err(|_| missing().into());
+        }
+        let full = match confine {
             true => fr_core::files::confined(repo, path)?.ok_or_else(missing)?,
             false => fr_core::files::resolve(repo, path)?,
         };
-        if !full.is_file() {
-            return Err(missing().into());
+        match full.is_file() {
+            true => self.preview_file(&full, purpose),
+            false => Err(missing().into()),
         }
+    }
+
+    fn preview_file(
+        &self,
+        full: &std::path::Path,
+        purpose: fr_core::preview::Purpose,
+    ) -> Result<serde_json::Value> {
+        use fr_core::preview::Preview;
+        use fr_plugin::rpc::RpcError;
         let extension = (full.extension().and_then(|ext| ext.to_str())).unwrap_or_default();
         let plugins = &self.0.plugins;
         let name = plugins
@@ -433,6 +456,52 @@ impl Native {
         }
         preview.by = name.clone();
         Ok(serde_json::to_value(preview)?)
+    }
+
+    /// `fs.*` 说的地方在压缩包里：由插件读，回结果和跟在后面的原始字节。不在的是 None，照普通文件办。
+    pub fn archive_request(
+        &self,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> Result<Option<(serde_json::Value, Vec<u8>)>> {
+        use serde_json::{json, to_value};
+        let Inner {
+            archives, plugins, ..
+        } = &*self.0;
+        let text = |name: &str| params[name].as_str().unwrap_or_default();
+        let number = |name: &str| params[name].as_u64();
+        let (repo, confine) = (text("repo"), params["confine"] == true);
+        let find = |path: &str| {
+            let whole = method == "fs.list";
+            archives.find(plugins, (repo, path), whole, confine)
+        };
+        let Some(at) = find(text("path"))? else {
+            // 普通文件改名改进压缩包里的
+            return match method == "fs.rename" && find(text("to"))?.is_some() {
+                true => Err(archives::read_only()),
+                false => Ok(None),
+            };
+        };
+        let done = |result| Ok(Some((result, Vec::new())));
+        match method {
+            "fs.list" => {
+                let all = params["all"] == true;
+                done(json!({ "items": archives.list(plugins, &at, all)? }))
+            }
+            "fs.stat" => done(to_value(archives.stat(plugins, &at)?)?),
+            "fs.read" => {
+                let part = (
+                    number("offset").unwrap_or(0),
+                    number("len").unwrap_or(fr_core::files::READ_MAX),
+                );
+                let (stat, bytes) = archives.read(plugins, &at, part, number("whole"))?;
+                Ok(Some((to_value(stat)?, bytes)))
+            }
+            "repo.subrepos" => done(to_value(fr_core::protocol::SubRepos::default())?),
+            // 剩多少空间照压缩包所在的盘
+            "fs.space" => done(to_value(at.space()?)?),
+            _ => Err(archives::read_only()),
+        }
     }
 
     /// `plugin.export`：一份打好的插件和它各个文件的内容。
@@ -1346,9 +1415,11 @@ fn scan_loop(inner: Weak<Inner>, terms: Registry) {
                 (talks.values())
                     .flat_map(|entry| entry.talk.plugins_used())
                     .chain(inner.triggers.used())
+                    .chain(inner.archives.used())
                     .collect()
             };
             inner.plugins.beat(&used);
+            inner.archives.sweep();
         }
     }
 }

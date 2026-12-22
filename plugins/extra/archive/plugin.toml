@@ -1,0 +1,12 @@
+# 压缩包当目录看（zip、tar、tar.gz、tgz）。功能点：文件系统（plugins/docs/files.md）。
+protocol = 4
+name = "archive"
+version = "0.1.0"
+run = ["node", "main.js"]
+needs = "Node.js 18 以上"
+
+[[files]]
+id = "archive"
+name = "压缩包"
+name_en = "Archives"
+extensions = ["zip", "tar", "tar.gz", "tgz"]

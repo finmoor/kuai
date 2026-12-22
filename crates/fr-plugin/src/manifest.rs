@@ -147,6 +147,9 @@ pub struct Manifest {
     /// 菜单里的命令
     #[serde(default)]
     pub command: Vec<CommandDef>,
+    /// 能当目录打开的文件（压缩包）
+    #[serde(default)]
+    pub files: Vec<FilesDef>,
     /// 一直跑着：kuaid 起来就起它，没人用也不结束。启用时会告诉用户
     #[serde(default)]
     pub resident: bool,
@@ -340,6 +343,51 @@ pub struct Preview {
     pub name: String,
 }
 
+/// 一种能当目录打开的文件（`files.*`）。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct FilesDef {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub name_en: String,
+    /// 哪几种系统的主机上有；空的是都有
+    #[serde(default)]
+    pub os: Vec<Os>,
+    /// 后缀，不带点：`zip`、`tar.gz`
+    #[serde(default)]
+    pub extensions: Vec<String>,
+}
+
+impl FilesDef {
+    /// 照现在的语言写的名字。
+    pub fn shown(&self) -> &str {
+        shown(&self.name, &self.name_en, &self.id)
+    }
+
+    /// 认哪几种后缀：小写、不带点。
+    pub fn suffixes(&self) -> impl Iterator<Item = String> {
+        (self.extensions.iter())
+            .map(|one| one.trim_start_matches('.').to_lowercase())
+            .filter(|one| !one.is_empty())
+    }
+}
+
+/// 照现在的语言写的名字：没写英文的用中文的，都没写用编号。
+fn shown<'a>(name: &'a str, name_en: &'a str, id: &'a str) -> &'a str {
+    let english = fr_core::i18n::lang() == fr_core::i18n::Lang::En;
+    match (english, name_en.is_empty(), name.is_empty()) {
+        (true, false, _) => name_en,
+        (_, _, false) => name,
+        _ => id,
+    }
+}
+
+/// 这种系统的主机上有没有：没写的都有。
+pub fn fits(os: &[Os]) -> bool {
+    os.is_empty() || os.contains(&Os::here())
+}
+
 /// 名字、编号的写法：小写字母、数字、- 和 _，最多 64 个字。
 pub fn valid_name(text: &str) -> bool {
     !text.is_empty()
@@ -392,6 +440,12 @@ impl Manifest {
         check_ids("触发器", manifest.trigger.iter().map(|one| &one.id))?;
         check_ids("命令", manifest.command.iter().map(|one| &one.id))?;
         check_ids("导出格式", manifest.export.iter().map(|one| &one.id))?;
+        check_ids("文件系统", manifest.files.iter().map(|one| &one.id))?;
+        for files in &manifest.files {
+            if files.suffixes().next().is_none() {
+                return Err(format!("没写认哪几种后缀（extensions）：{}", files.id));
+            }
+        }
         fr_core::form::check_fields(&manifest.settings)?;
         for channel in &manifest.notify {
             fr_core::form::check_fields(&channel.fields)?;
@@ -638,6 +692,7 @@ features = [
             ("trigger", ""),
             ("command", "where = [\"repo\"]"),
             ("export", "extension = \"html\""),
+            ("files", "extensions = [\"zip\"]"),
         ] {
             let one = |id: &str| format!("[[{kind}]]\nid = \"{id}\"\n{more}\n");
             assert!(with(&one("a")).is_ok(), "{kind}");
@@ -648,6 +703,7 @@ features = [
         assert!(with("[[command]]\nid = \"a\"\nwhere = []").is_err());
         assert!(with("[[command]]\nid = \"a\"\nwhere = [\"page\"]").is_err());
         assert!(with("[[export]]\nid = \"a\"\nextension = \".html\"").is_err());
+        assert!(with("[[files]]\nid = \"a\"\nextensions = [\".\"]").is_err());
         let field = |kind: &str| {
             with(&format!(
                 "[[trigger]]\nid = \"a\"\n[[trigger.field]]\nid = \"b\"\nkind = \"{kind}\""

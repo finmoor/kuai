@@ -152,6 +152,21 @@ pub trait Agent: Send + Sync + 'static {
         Err(RpcError::unsupported())
     }
 
+    // 当目录打开的文件
+    fn files_open(&self, open: FilesOpen) -> Reply<FilesOpened> {
+        Err(RpcError::unsupported())
+    }
+    fn files_list(&self, at: FilesAt) -> Reply<FilesListed> {
+        Err(RpcError::unsupported())
+    }
+    fn files_stat(&self, at: FilesAt) -> Reply<FileEntry> {
+        Err(RpcError::unsupported())
+    }
+    fn files_get(&self, get: FilesGet) -> Reply<()> {
+        Err(RpcError::unsupported())
+    }
+    fn files_close(&self, close: FilesClose) {}
+
     /// 上面没有的方法。
     fn other(&self, method: &str, params: Value) -> Reply<Value> {
         Err(RpcError::new(
@@ -185,6 +200,10 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "act.answer" => done(agent.act_answer(rpc::params(params)?)),
         "option.set" => done(agent.option_set(rpc::params(params)?)),
         "preview.open" => rpc::result(agent.preview_open(rpc::params(params)?)?),
+        "files.open" => rpc::result(agent.files_open(rpc::params(params)?)?),
+        "files.list" => rpc::result(agent.files_list(rpc::params(params)?)?),
+        "files.stat" => rpc::result(agent.files_stat(rpc::params(params)?)?),
+        "files.get" => done(agent.files_get(rpc::params(params)?)),
         "notify.send" => done(agent.notify_send(rpc::params(params)?)),
         "export.render" => rpc::result(agent.export_render(rpc::params(params)?)?),
         "command.run" => rpc::result(agent.command_run(rpc::params(params)?)?),
@@ -200,6 +219,11 @@ fn notified(agent: &dyn Agent, method: &str, params: Value) {
         "bind.set" => {
             if let Ok(bind) = serde_json::from_value(params) {
                 agent.bind_set(bind);
+            }
+        }
+        "files.close" => {
+            if let Ok(close) = serde_json::from_value(params) {
+                agent.files_close(close);
             }
         }
         "session.close" => {
