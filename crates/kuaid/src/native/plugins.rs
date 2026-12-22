@@ -317,6 +317,8 @@ pub struct Plugins {
     down: Mutex<HashMap<(String, Group), (String, Instant)>>,
     /// 心跳了几次
     beats: AtomicU64,
+    /// 都停了（[`Plugins::stop_all`]），不再起新的
+    closing: AtomicBool,
 }
 
 impl Default for Plugins {
@@ -348,6 +350,7 @@ impl Default for Plugins {
             failed_at: Mutex::default(),
             down: Mutex::new(HashMap::new()),
             beats: AtomicU64::new(0),
+            closing: AtomicBool::new(false),
         }
     }
 }
@@ -600,10 +603,15 @@ impl Plugins {
             .collect()
     }
 
+    /// 起着的那个插件；没起着是 None，不去起它。
+    pub fn up(&self, name: &str) -> Option<Arc<Running>> {
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        running.get(name).filter(|found| found.alive()).cloned()
+    }
+
     /// 这个插件现在起着的是哪一个进程；没起着是 None。
     pub fn instance(&self, name: &str) -> Option<u64> {
-        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        (running.get(name).filter(|found| found.alive())).map(|found| found.instance)
+        self.up(name).map(|found| found.instance)
     }
 
     /// 各个插件问 kuaid 的（`host.*`），等着答。
@@ -770,6 +778,10 @@ impl Plugins {
 
     /// 起着的那个插件；没起、没了就起一个。握手最多等 [`HANDSHAKE`]，这期间不占着别的插件。
     pub fn get(&self, name: &str) -> Result<Arc<Running>, RpcError> {
+        let closing = || both(|| tr("kuaid 正在更新。请稍后重试。").to_string());
+        if self.closing() {
+            return Err(closing());
+        }
         let lock = || self.running.lock().unwrap_or_else(|e| e.into_inner());
         let alive = || lock().get(name).filter(|found| found.alive()).cloned();
         let old = match alive() {
@@ -820,6 +832,12 @@ impl Plugins {
         })?;
         self.failed_at().remove(name);
         let mut running = lock();
+        // 起的这一阵里都停了
+        if self.closing() {
+            drop(running);
+            started.stop();
+            return Err(closing());
+        }
         // 起的这一阵里停用了、卸了
         if !(self.known().iter()).any(|one| one.usable && one.manifest.name == name) {
             drop(running);
@@ -1143,7 +1161,21 @@ impl Plugins {
         }
     }
 
+    /// 都停了、不再起新的：常驻进程要退出、换成新程序了，再起的没人等它退出。
+    pub fn closing(&self) -> bool {
+        self.closing.load(Ordering::SeqCst)
+    }
+
+    /// 没退出、没换成：又可以起了。
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub fn reopen(&self) {
+        self.closing.store(false, Ordering::SeqCst);
+    }
+
+    /// 都停掉，等它们退出，之后不再起新的（[`Self::closing`]）。
     pub fn stop_all(&self) {
+        // 先拦住再拿：正在起的要么已经在表里，要么起完看到不该起了
+        self.closing.store(true, Ordering::SeqCst);
         let all: Vec<Arc<Running>> = {
             let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
             running.drain().map(|(_, plugin)| plugin).collect()
@@ -1789,6 +1821,9 @@ mod tests {
         ));
         plugins.stop_all();
         assert!(!running.alive());
+        // 要退出、换成新程序了，不再起；没换成又可以了
+        assert!(plugins.get("claude-official").is_err());
+        plugins.reopen();
         assert!(plugins.get("claude-official").unwrap().alive());
         assert!(plugins.get("nobody").is_err());
     }

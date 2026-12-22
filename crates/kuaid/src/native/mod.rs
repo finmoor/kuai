@@ -79,6 +79,12 @@ struct Entry {
     missed: u32,
 }
 
+/// `talks` 里终端 `term` 连着的对话。刚结束、归档、休眠，表里还没去掉的不算（[`Talk::live`]）。
+fn live(talks: &HashMap<String, Entry>, term: &str) -> Option<Arc<Talk>> {
+    let talk = &talks.get(term)?.talk;
+    talk.live().then(|| talk.clone())
+}
+
 /// 从「新建对话」开的终端、程序还没连上对话的那一阵：会话列表里先报「正在启动」，先来的订阅记着，
 /// 认出来了交给它的 [`Talk`]。换成新程序（升级、重启）以后、认回来以前也用它（[`Native::recall`]）。
 struct Pending {
@@ -182,11 +188,13 @@ impl Inner {
         if let Some((true, brief)) = waiting {
             return Some(brief);
         }
-        let bound = {
-            let talks = self.talks.lock().unwrap_or_else(|e| e.into_inner());
-            talks.get(term).and_then(|entry| entry.talk.brief())
-        };
+        let bound = self.talk(term).and_then(|talk| talk.brief());
         bound.or(waiting.map(|(_, brief)| brief))
+    }
+
+    /// 终端 `term` 连着的对话（[`live`]）。
+    fn talk(&self, term: &str) -> Option<Arc<Talk>> {
+        live(&self.talks.lock().unwrap_or_else(|e| e.into_inner()), term)
     }
 
     /// 垫着的认出来了：先来的订阅交给它，连上对话了不用再垫着。`running`：这一次看到有认得的程序在跑的
@@ -195,7 +203,7 @@ impl Inner {
         let talks = self.talks.lock().unwrap_or_else(|e| e.into_inner());
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.retain(|term, entry| {
-            let found = talks.get(term).map(|found| found.talk.clone());
+            let found = live(&talks, term);
             if let Some(recalled) = &mut entry.recalled {
                 let back = found.as_ref().is_some_and(|talk| recalled.back(talk));
                 if !back && recalled.waits(running.contains(term)) {
@@ -448,9 +456,8 @@ impl Native {
     }
 
     fn talk(&self, term: &str) -> Result<Arc<Talk>> {
-        let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
-        match talks.get(term) {
-            Some(entry) => Ok(entry.talk.clone()),
+        match self.0.talk(term) {
+            Some(talk) => Ok(talk),
             None if self.expected(term) => anyhow::bail!(tr("程序正在启动。请稍后重试。")),
             None => Err(ApiError::not_found(tr("该终端没有关联的对话")).into()),
         }
@@ -461,7 +468,7 @@ impl Native {
         // 两份一起看：认出来交接的那一下（[`Inner::settle`]）不会哪边都没有
         let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
         let mut pending = self.0.pending.lock().unwrap_or_else(|e| e.into_inner());
-        let found = talks.get(term).map(|entry| entry.talk.clone());
+        let found = live(&talks, term);
         match (pending.get_mut(term), found) {
             // 换成新程序前连着的：认回来再推，先推一份空的会把各端手上的对话清掉
             (Some(entry), _) if entry.recalled.is_some() => {
@@ -601,27 +608,23 @@ impl Native {
 
     /// 终端 `term` 连着的对话现在的状态；没连着是 None。
     pub fn status(&self, term: &str) -> Option<Status> {
-        let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
-        (talks.get(term)?.talk.brief()).map(|brief| brief.status)
+        (self.0.talk(term)?.brief()).map(|brief| brief.status)
     }
 
     /// 同 [`Self::status`]，但不管「新建对话」的第一句话交了没有（没交时 [`Self::status`] 一直是正在启动）：
     /// 等程序停在输入框上好交给它的看这个。
     pub fn stage(&self, term: &str) -> Option<Status> {
-        let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
-        talks.get(term)?.talk.stage()
+        self.0.talk(term)?.stage()
     }
 
     /// 终端 `term` 的输入框里有没有没发出去的字（[`talk::Talk::draft`]）；没连着对话、认不出是 None。
     pub fn draft(&self, term: &str) -> Option<bool> {
-        let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
-        talks.get(term)?.talk.draft()
+        self.0.talk(term)?.draft()
     }
 
     /// 终端 `term` 里的程序连上对话了。
     pub fn bound(&self, term: &str) -> bool {
-        let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
-        (talks.get(term)).is_some_and(|entry| entry.talk.brief().is_some())
+        (self.0.talk(term)).is_some_and(|talk| talk.brief().is_some())
     }
 
     /// `chat.send`（编号是终端的）：把这句话交给终端里的程序。
@@ -654,12 +657,7 @@ impl Native {
             return found;
         }
         let gone = || ApiError::not_found(tr("未找到图片"));
-        let talk = {
-            let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
-            talks.get(term).map(|entry| entry.talk.clone())
-        };
-        // 刚休眠的，表里还是运行时的那一份，它已经取不到了
-        let running = talk.and_then(|talk| talk.image(image).ok());
+        let running = (self.0.talk(term)).and_then(|talk| talk.image(image).ok());
         let found: fr_plugin::proto::ImageData = match running {
             Some(found) => found,
             None => {
@@ -681,11 +679,7 @@ impl Native {
     fn started(&self, term: &str) -> Result<Arc<Talk>> {
         let since = Instant::now();
         loop {
-            let found = {
-                let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
-                talks.get(term).map(|entry| entry.talk.clone())
-            };
-            let starting = (found.as_ref()).and_then(|talk| talk.stage()) == Some(Status::Starting);
+            let starting = self.stage(term) == Some(Status::Starting);
             if !(self.expected(term) || starting) || since.elapsed() >= START_WAIT {
                 break;
             }
@@ -1055,14 +1049,12 @@ impl Native {
 
     /// 终端 `term` 里在跑的那个对话的引用。没连着对话的是 None。
     pub fn term_reference(&self, term: &str) -> Option<Ref> {
-        let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
-        talks.get(term)?.talk.reference()
+        self.0.talk(term)?.reference()
     }
 
     /// 终端 `term` 里能接着聊的对话：哪个程序（命令名）的哪个会话（[`Talk::resumable`]）。
     pub fn term_resume(&self, term: &str) -> Option<(&'static str, String)> {
-        let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
-        talks.get(term)?.talk.resumable()
+        self.0.talk(term)?.resumable()
     }
 
     /// 接续：这个对话的记录在哪（交给新那家的开场白里写的路径）。这家给不出的不能接续。
@@ -1199,6 +1191,12 @@ impl Native {
     #[cfg(unix)]
     pub fn stop_plugins(&self) {
         self.0.plugins.stop_all();
+    }
+
+    /// 没换成：又可以起插件了。
+    #[cfg(unix)]
+    pub fn resume_plugins(&self) {
+        self.0.plugins.reopen();
     }
 
     pub fn stop_all(&self) {

@@ -250,6 +250,7 @@ impl Control for Daemon {
         };
         let _ = std::fs::remove_file(&path);
         drop(gate);
+        shared.native.resume_plugins();
         shared.terms.release_opens();
         shared.sync_forwards(None);
         shared.operations.reopen();
@@ -263,10 +264,11 @@ impl Control for Daemon {
         shared.terms.names().freeze();
         // 定时任务还开着的几次运行先存下最后的画面
         let cleanups = shared.tasks.stopping(shared);
+        // 要用连着的对话，先于停插件
+        shared.archive.stop_all(shared);
         shared.native.stop_all();
         shared.forwards.stop_all();
         shared.hosts.stop_all();
-        shared.archive.stop_all(shared);
         // 等终端里的程序收到挂断退出，不理挂断的等它被强杀
         shared.terms.close_all(Duration::from_secs(3));
         crate::tasks::Tasks::wait_cleanups(cleanups, Duration::from_secs(5));
