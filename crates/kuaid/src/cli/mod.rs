@@ -389,6 +389,84 @@ mod tests {
         command().debug_assert();
     }
 
+    /// 一行 shell 拆成几条命令、各个词：引号里的是一个词，`#` 起是注释，`<…>` 是要人填的一个词。
+    fn commands(line: &str) -> Vec<Vec<String>> {
+        let mut found = vec![Vec::new()];
+        let mut word = String::new();
+        let mut quote = None;
+        for c in line.chars().chain([' ']) {
+            match (quote, c) {
+                (Some(end), _) if c == end => quote = None,
+                (Some(_), _) => word.push(c),
+                (None, '\'' | '"') => quote = Some(c),
+                (None, '<') => {
+                    word.push('x');
+                    quote = Some('>');
+                }
+                (None, '#') if word.is_empty() => break,
+                (None, ' ') => match std::mem::take(&mut word) {
+                    empty if empty.is_empty() || empty == "…" => {}
+                    and if and == "&&" => found.push(Vec::new()),
+                    word => found.last_mut().unwrap().push(word),
+                },
+                (None, _) => word.push(c),
+            }
+        }
+        found
+    }
+
+    /// 插件的开发文档里写的命令都认得：代码块里的整条读得进去；文字里提到的可以没写全，子命令、选项不能错。
+    #[test]
+    fn 插件文档里的命令都认得() {
+        use clap::error::ErrorKind::*;
+        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        let mut files = vec![plugins.join("README.md")];
+        files.extend(
+            (std::fs::read_dir(plugins.join("docs")).unwrap()).map(|entry| entry.unwrap().path()),
+        );
+        let mut found = 0;
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let mut block: Option<&str> = None;
+            for line in text.lines() {
+                let whole = match (line.strip_prefix("```"), block) {
+                    (Some(info), None) => {
+                        block = Some(info);
+                        continue;
+                    }
+                    (Some(_), Some(_)) => {
+                        block = None;
+                        continue;
+                    }
+                    (None, Some("sh")) => true,
+                    (None, Some(_)) => continue,
+                    (None, None) => false,
+                };
+                let lines: Vec<&str> = match whole {
+                    true => vec![line],
+                    false => line.split('`').skip(1).step_by(2).collect(),
+                };
+                for words in lines.into_iter().flat_map(commands) {
+                    if words.first().is_none_or(|first| first != "kuai") {
+                        continue;
+                    }
+                    found += 1;
+                    let Err(err) = command().try_get_matches_from(&words) else {
+                        continue;
+                    };
+                    let short = matches!(
+                        err.kind(),
+                        MissingRequiredArgument
+                            | MissingSubcommand
+                            | DisplayHelpOnMissingArgumentOrSubcommand
+                    );
+                    assert!(!whole && short, "{file:?}\n{line}\n{words:?}\n{err}");
+                }
+            }
+        }
+        assert!(found > 50, "{found}");
+    }
+
     #[test]
     fn 中文帮助() {
         fr_core::i18n::set_lang(Lang::Zh);
