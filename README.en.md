@@ -380,7 +380,7 @@ The Linux client is built on Linux after installing the GPUI development package
 | `crates/fr-term` | The built-in terminal |
 | `crates/fr-git` | The Git page: history, changes, files, branches and submodules, merge and rebase; the repository list, clone |
 | `crates/fr-chat` | The chat view: shows an AI program running in a terminal as a chat |
-| `crates/fr-plugin`, `agents/` | Plugins: `fr-plugin` is the protocol between `kuaid` and a plugin (JSON-RPC over standard input and output); `agents/` holds the implementations for each program and the built-in plugins (Claude Code, Codex, OpenCode, file preview, notifications and triggers are compiled into `kuaid`; pi, CodeBuddy Code and the examples are installed separately). See `agents/README.md` |
+| `crates/fr-plugin`, `plugins/` | Plugins: `fr-plugin` is the protocol between `kuaid` and a plugin (JSON-RPC over standard input and output); `plugins/builtin/` is compiled into `kuaid` (Claude Code, Codex, OpenCode, file preview, notifications and triggers), `plugins/extra/` is installed separately (pi, CodeBuddy Code and the examples). See `plugins/README.md` |
 | `crates/fr-tasks` | Scheduled tasks |
 | `crates/fr-ssh` | The SSH page |
 | `crates/fr-app` | The client program: windows and workspaces, the sessions page, host management, settings, updates; puts the crates above together |

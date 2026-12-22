@@ -1659,7 +1659,7 @@ fn alt_plugin(ui: &Ui) -> PathBuf {
         "name = \"claude-alt\"\nrun = ['{}', \"agent-impl\", \"claude-official\"]",
         kuaid.display()
     );
-    let manifest = include_str!("../../../agents/claude/plugin.toml")
+    let manifest = include_str!("../../../plugins/builtin/claude/plugin.toml")
         .replace("name = \"claude-official\"", &head);
     std::fs::write(dir.join("plugin.toml"), manifest).unwrap();
     dir

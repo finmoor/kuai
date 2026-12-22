@@ -3683,7 +3683,7 @@ fn alt_plugin(home: &Home, exe: &Path) -> PathBuf {
         "name = \"claude-alt\"\nrun = ['{}', \"agent-impl\", \"claude-official\"]",
         exe.display()
     );
-    let manifest = include_str!("../../../agents/claude/plugin.toml")
+    let manifest = include_str!("../../../plugins/builtin/claude/plugin.toml")
         .replace("name = \"claude-official\"", &run);
     std::fs::write(dir.join("plugin.toml"), manifest).unwrap();
     std::fs::write(dir.join("notes.txt"), "1").unwrap();
@@ -3701,7 +3701,7 @@ fn 插件带来的程序_握手时报给客户端_按它的编号找得到插件
         "name = \"pix-agent\"\nrun = ['{}', \"agent-impl\", \"claude-official\"]",
         exe.display()
     );
-    let manifest = include_str!("../../../agents/claude/plugin.toml")
+    let manifest = include_str!("../../../plugins/builtin/claude/plugin.toml")
         .replace("name = \"claude-official\"", &head)
         .replace("for = \"claude\"", "for = \"pix\"")
         + "\n[program]\nid = \"pix\"\nname = \"Pix\"\nbins = [\"pix\"]\n";
@@ -3787,7 +3787,7 @@ fn 插件带来的程序_终端里起它_认成对话() {
         "name = \"pix-agent\"\nrun = ['{}', \"agent-impl\", \"claude-official\"]",
         exe.display()
     );
-    let manifest = include_str!("../../../agents/claude/plugin.toml")
+    let manifest = include_str!("../../../plugins/builtin/claude/plugin.toml")
         .replace("name = \"claude-official\"", &head)
         .replace("for = \"claude\"", "for = \"pix\"")
         + "\n[program]\nid = \"pix\"\nname = \"Pix\"\nbins = [\"pix\"]\n";
