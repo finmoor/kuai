@@ -6,6 +6,7 @@ about = "在会话详情中按目录统计尚未推送的改动"
 about_en = "Totals unpushed changes per directory in the session details"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上、Git"
+needs_en = "Node.js 18 or later, Git"
 
 [[panel]]
 id = "stats"

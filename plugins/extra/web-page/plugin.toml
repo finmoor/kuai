@@ -6,6 +6,7 @@ about = "将网页添加到标题栏，经此主机访问"
 about_en = "Adds a web page to the title bar, reached through this host"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上"
+needs_en = "Node.js 18 or later"
 
 [[page]]
 id = "page"

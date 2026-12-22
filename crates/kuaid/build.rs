@@ -2,10 +2,16 @@
 //!
 //! 生成 `$OUT_DIR/web_assets.rs`：`ASSETS` 是（相对路径，内容）的表。没有 `web/dist`（没装 Node、
 //! 没打包过）时表是空的，网关回一页「此版本未包含网页」，别的照常。发布包由 CI 先打包网页再编。
+//!
+//! 另外把 Windows 上主线程的栈加到 8 MB（和 Linux、macOS 一样）。默认的 1 MB 不够调试版解析命令行：
+//! 子命令多，一层层的都在栈上。
 
 use std::path::{Path, PathBuf};
 
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+    }
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let dist = manifest.join("../../web/dist");
     // 目录不存在时也盯着：以后打包出来了要重新编
