@@ -1,4 +1,5 @@
-// 读一行一条 JSON 的记录文件（AI 程序多是这样存对话的）：从上次读到的地方接着读，攒成条目，答 `records.read`。
+// 读一行一条 JSON 的记录文件（AI 程序多是这样存对话的）：从上次读到的地方接着读，攒成条目，答 `records.read`；
+// 在许多份里找字，答 `sessions.search`。
 //
 // 和 kuai.js 一起用，也是每个插件目录里各放一份，不要改（源文件是 Kuai 仓库的 plugins/sdk/jsonl.js）。
 // 写法见 plugins/docs/session.md 的「用 jsonl.js 读」。
@@ -25,6 +26,9 @@ const CHUNK_MAX = 4 << 20;
 const SEAM = 256;
 /** 手上最多留几份读过的。 */
 const KEPT = 32;
+/** 搜对话：命中的字前后各留这么多字（kuaid 再截短），一个对话最多给几条。 */
+const AROUND = 300;
+const HITS = 20;
 
 const NEWLINE = 0x0a;
 
@@ -320,4 +324,75 @@ class Books {
   }
 }
 
-module.exports = { Books, entries, peek, unwatch };
+/** `query` 在 JSON 原文里的样子，照字节找用；找不了的是 null，要都读出来看。 */
+function rough(query) {
+  // 照字节只有 ASCII 分得清大小写：别的有大小写的字从那里断开，拿最长的一段去找
+  const parts = query.split(/(?![\0-\x7f])[\p{Lu}\p{Ll}\p{Lt}]/u);
+  const longest = parts.reduce((a, b) => (b.length > a.length ? b : a));
+  const raw = Buffer.from(JSON.stringify(longest).slice(1, -1)).toString("latin1");
+  return raw && { size: raw.length, pattern: new RegExp(raw.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&"), "i") };
+}
+
+/** 文件的原文里有没有。读不了的当没有。 */
+async function holds(file, { size, pattern }) {
+  let handle;
+  try {
+    handle = await fs.promises.open(file, "r");
+    const buffer = Buffer.allocUnsafe(CHUNK_MAX);
+    for (let last = ""; ; ) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) return false;
+      // 正好断在两截中间的也要找得到
+      const text = last + buffer.toString("latin1", 0, bytesRead);
+      if (pattern.test(text)) return true;
+      last = text.slice(text.length - size + 1);
+    }
+  } catch {
+    return false;
+  } finally {
+    await handle?.close();
+  }
+}
+
+/**
+ * 答一次 `sessions.search`：从最近写的往前看，找够了、到时间了先回。
+ *
+ * - `files`：各份记录，每个有 `file`、`updated`（最近一次写的毫秒数），先后不管。
+ * - `reader`：同 [`Books`] 的。
+ * - `about(one)`：有命中的一份，回 `{ref, title}`；不算数的回空的。
+ */
+async function search(ask, files, reader, about) {
+  const started = Date.now();
+  const query = String(ask.query ?? "").trim();
+  if (query === "") return { sessions: [] };
+  const [word, raw] = [query.toLowerCase(), rough(query)];
+  const list = files
+    .map((one) => ({ one, updated: one.updated }))
+    .filter(({ updated }) => !(updated >= ask.before))
+    .sort((a, b) => b.updated - a.updated);
+  const sessions = [];
+  let at = 0;
+  for (; at < list.length; at++) {
+    const { one, updated } = list[at];
+    const enough = sessions.length >= ask.limit || Date.now() - started >= ask.ms;
+    // 至少看一份；停在两个不同的时刻中间：`until` 说的是那个时刻和之后的都看过了
+    if (at > 0 && enough && updated !== list[at - 1].updated) break;
+    if (raw && !(await holds(one.file, raw))) continue;
+    const book = new Book(one.file, reader);
+    await book.refresh();
+    const items = book.items.list.map(({ rec }) => rec);
+    const hits = [];
+    let more = 0;
+    for (const { id, kind, text } of items) {
+      const start = kind === "user" || kind === "assistant" ? String(text ?? "").toLowerCase().indexOf(word) : -1;
+      if (start < 0) continue;
+      if (hits.length === HITS) more += 1;
+      else hits.push({ item: id, role: kind, text: text.slice(Math.max(0, start - AROUND), start + word.length + AROUND) });
+    }
+    const found = hits.length > 0 && (await about(one));
+    if (found) sessions.push({ ...found, updated, hits, ...(more > 0 ? { more } : {}) });
+  }
+  return { sessions, ...(at < list.length ? { until: list[at - 1].updated } : {}) };
+}
+
+module.exports = { Books, entries, peek, search, unwatch };

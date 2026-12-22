@@ -14,7 +14,7 @@ use crate::locate::{self, Scan};
 /// 标题从文件开头这么多字节里找（第一句话前面是系统提示、环境的快照，都不小）
 const PEEK: u64 = 4 * 1024 * 1024;
 /// 标题最多这么多字
-const TITLE_MAX: usize = 80;
+pub(crate) const TITLE_MAX: usize = 80;
 
 pub fn list(scan: &mut Scan, ask: &SessionsAsk) -> Sessions {
     let home = config::dir(&ask.ctx);

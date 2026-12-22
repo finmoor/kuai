@@ -152,6 +152,7 @@ version = "2.24.0"
 dependencies = [
  "fr-core",
  "fr-plugin",
+ "memchr",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2646,6 +2647,7 @@ dependencies = [
 name = "fr-plugin"
 version = "2.24.0"
 dependencies = [
+ "aho-corasick",
  "fr-core",
  "notify",
  "serde",

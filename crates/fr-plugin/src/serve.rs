@@ -142,6 +142,9 @@ pub trait Agent: Send + Sync + 'static {
     fn sessions_list(&self, ask: SessionsAsk) -> Reply<Sessions> {
         Err(RpcError::unsupported())
     }
+    fn sessions_search(&self, ask: SearchAsk) -> Reply<Searched> {
+        Err(RpcError::unsupported())
+    }
     fn handoff_path(&self, ask: HandoffAsk) -> Reply<HandoffPath> {
         Err(RpcError::unsupported())
     }
@@ -332,6 +335,7 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "locate" => rpc::result(agent.locate(rpc::params(params)?)?),
         "records.read" => rpc::result(agent.records_read(rpc::params(params)?)?),
         "sessions.list" => rpc::result(agent.sessions_list(rpc::params(params)?)?),
+        "sessions.search" => rpc::result(agent.sessions_search(rpc::params(params)?)?),
         "handoff.path" => rpc::result(agent.handoff_path(rpc::params(params)?)?),
         "records.image" => rpc::result(agent.records_image(rpc::params(params)?)?),
         "caps" => rpc::result(agent.caps(rpc::params(params)?)?),

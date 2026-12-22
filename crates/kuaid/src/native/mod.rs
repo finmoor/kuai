@@ -29,6 +29,7 @@ mod plugins;
 mod points;
 mod running;
 mod safe;
+mod search;
 mod secrets;
 mod source;
 mod steps;
@@ -193,6 +194,7 @@ struct Inner {
     archives: archives::Archives,
     compare: compare::Compare,
     slow: mention::Slow,
+    searches: search::Searches,
     pages: pages::Pages,
     /// 各个终端（[`Native::start`]）：插件往里插字、问有哪些会话
     terms: std::sync::OnceLock<Registry>,

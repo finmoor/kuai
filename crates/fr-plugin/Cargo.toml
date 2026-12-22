@@ -16,5 +16,7 @@ serde_json.workspace = true
 serde_path_to_error = "0.1"
 # 盯记录文件的变化（watch.rs）：同 fr-core 用的那个
 notify = "8"
+# 在记录的原文里找字（search.rs）
+aho-corasick = "1"
 # 读清单文件 plugin.toml
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }

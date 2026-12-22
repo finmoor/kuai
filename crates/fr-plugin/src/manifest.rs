@@ -48,6 +48,7 @@ impl Group {
                 "records",
                 "records.image",
                 "sessions.list",
+                "sessions.search",
                 "handoff.path",
                 "caps",
             ],

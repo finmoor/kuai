@@ -22,6 +22,7 @@ features = [                     # 做哪几样，没列的就是不做
   { id = "records" },
   { id = "records.image" },
   { id = "sessions.list" },
+  { id = "sessions.search" },
   { id = "handoff.path" },
   { id = "caps" },
 ]
@@ -42,6 +43,7 @@ bins = ["pi"]
 | `handoff.path` | 把对话转交给别家程序 | 不能从它转交 |
 | `caps` | 新建对话时能选的模型、思考深度、权限模式，输入框的 `/` 菜单 | 没得选 |
 | `sessions.list` | 列出一个目录下的旧对话。各端还没有这一页，用 `kuai api conversations.list` 看 | 列不出 |
+| `sessions.search` | 在存着的全部对话里找字 | 搜索时没有这家 |
 
 先做 `locate` 和 `records`，别的一样一样加。
 
@@ -367,6 +369,52 @@ bins = ["pi"]
 
 标题从文件的开头、末尾找，不要整份读：记录能有几百 MB。
 
+### `sessions.search`
+
+在存着的全部对话里找字，不限目录，Kuai 之外开的也算。照字面找，不分大小写，只看用户说的和程序答的；子代理的、不是人开的不算。
+
+```json
+{"jsonrpc": "2.0", "id": 18, "method": "sessions.search", "params": {
+  "ctxs": [
+    {"os": "linux", "home": "/home/me", "cwd": "/home/me", "program": "pi-agent/pi", "argv": [], "user": {"root": false}},
+    {
+      "os": "linux", "home": "/home/me", "cwd": "/home/me", "program": "pi-agent/pi",
+      "argv": ["pi"], "command": "pi", "env": {"PI_CODING_AGENT_DIR": "/home/me/.pi-work"}, "user": {"root": false}
+    }
+  ],
+  "query": "retry",
+  "limit": 20,
+  "before": 1797870200000,
+  "ms": 900
+}}
+{"jsonrpc": "2.0", "id": 18, "result": {
+  "sessions": [
+    {
+      "ref": {
+        "program": "pi-agent/pi",
+        "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7",
+        "origin": {"config_dir": "/home/me/.pi-work", "cwd": "/home/me/app"},
+        "records": {"file": "/home/me/.pi-work/sessions/app/afb561dc.jsonl"}
+      },
+      "title": "登录失败要重试",
+      "updated": 1797870100000,
+      "hits": [
+        {"item": "u1", "role": "user", "text": "登录失败后 retry 2 次"},
+        {"item": "a1", "role": "assistant", "text": "加好了：Retry 2 次，间隔 1 秒"}
+      ],
+      "more": 3
+    }
+  ],
+  "until": 1797860000000
+}}
+```
+
+- `ctxs` 是这家程序的几套配置：头一个是默认的，后面是各个预设的。几套可能存在同一处（目录联接），照真实的路径只搜一遍。
+- 最近写的在前，一份一份往前看。找够 `limit` 个对话、过了 `ms` 毫秒就先回，`until` 写看到了哪：在这个时刻和之后写的都看过了。kuaid 接着要时带在 `before` 里，只要比它早的。全看完了不写 `until`。
+- 每次至少看完一份；`updated` 一样的几份要么都看了，要么都没看。
+- `hits` 的 `item` 是对话里那一条的编号（同 `records.read`），`role` 是 `user` 或 `assistant`，`text` 给命中处前后的一段，截短和标亮由 kuaid 做。最多给 20 条，`more` 写还有几条。
+- 不要每份都解析：记录能有几个 GB。先在原文里照字节找，有的才解析。记录是一行一条 JSON 的，用 `jsonl.js` 的 [`search`](#用-jsonljs-读)。
+
 ### `handoff.path`
 
 把对话转交给别家程序：回一个它打得开的文件，写进新对话的第一句话里。一个文件里有好几个对话的（数据库）另写 `conversation`。自己的格式别家看不懂的，先导出成一个文件再回它。
@@ -467,7 +515,7 @@ bins = ["pi"]
 
 ## 用 jsonl.js 读
 
-[`jsonl.js`](../sdk/jsonl.js) 替你做 `records.read`：从上次读到的地方接着读、攒成条目、数修订号、翻页，文件被重写、换掉、删掉都认得，运行中的顺便盯着。和 `kuai.js` 一起拷进插件目录，也不要改。
+[`jsonl.js`](../sdk/jsonl.js) 替你做 `records.read`：从上次读到的地方接着读、攒成条目、数修订号、翻页，文件被重写、换掉、删掉都认得，运行中的顺便盯着。`sessions.search` 也有现成的。和 `kuai.js` 一起拷进插件目录，也不要改。
 
 下面是一个完整的插件：这家程序一个对话一个文件 `~/.aide/<会话号>.jsonl`，一行是一条 `{"id", "role", "text", "time"}`。
 
@@ -482,7 +530,7 @@ for = "aide"
 
 [[agent.group]]
 id = "session"
-features = [{ id = "locate" }, { id = "records" }]
+features = [{ id = "locate" }, { id = "records" }, { id = "sessions.search" }]
 ```
 
 ```js main.js
@@ -490,7 +538,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const { Books, unwatch } = require("./jsonl.js");
+const { Books, search, unwatch } = require("./jsonl.js");
 const { codes, fail, serve } = require("./kuai.js");
 
 const dir = path.join(os.homedir(), ".aide");
@@ -506,7 +554,7 @@ function running(at) {
 }
 
 // 每份文件从头读时叫一次，回的 add 一行收一条
-const books = new Books((items) => {
+const reader = (items) => {
   let turn = 0;
   items.info = { turn };
   return {
@@ -519,7 +567,8 @@ const books = new Books((items) => {
       items.put({ id, turn, at: time, status: "done", kind: role, text });
     },
   };
-});
+};
+const books = new Books(reader);
 
 serve(
   {
@@ -541,6 +590,13 @@ serve(
 
     // 第一个参数是哪个文件，还没有的给空的
     "records.read": (ask) => books.read(ask.at ? running(ask.at).file : fileOf(ask.ref.conversation), ask),
+
+    // 只有一套配置，不看 ask.ctxs
+    "sessions.search"(ask) {
+      const names = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+      const files = names.map((name) => ({ id: path.basename(name, ".jsonl"), file: path.join(dir, name), updated: Math.round(fs.statSync(path.join(dir, name)).mtimeMs) }));
+      return search(ask, files, reader, ({ id }) => ({ ref: { program: "aide", conversation: id }, title: id }));
+    },
   },
   {
     on: {
@@ -562,6 +618,7 @@ serve(
 - `items.info` 是对话的情况，改了就整个换；`items.open` 是最后一轮还没写完。
 - `books.read(file, ask)`：就是 `records.read` 的回答。
 - `unwatch(session)`：不再盯这个会话的文件。
+- `search(ask, files, reader, about)`：就是 `sessions.search` 的回答。`files` 是各份记录，每个有 `file` 和 `updated`；`about(one)` 给有命中的那份的 `{ref, title}`，不算数的回空的。
 - `peek(file, bytes, {end, only})`：只看文件的开头，`end: true` 看末尾；`only(行)` 回假的不解析。找标题、认是不是这个目录的对话用它。
 - `entries(file, only)`：从头一条条给，`for await` 着用，够了就 `break`。找一张图用它。
 
@@ -585,4 +642,5 @@ kuai session capture t12                        # 对话读出来是什么样
 kuai models pi-agent/pi                         # caps
 kuai session new --chat pi-agent/pi 跑一下测试     # launch
 kuai api conversations.list '{"program": "pi-agent/pi", "cwd": "/home/me/app"}'
+kuai session search retry --program pi-agent/pi --json
 ```

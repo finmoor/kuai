@@ -4,6 +4,7 @@
 //! - [`locate`]：认会话（`sessions/<进程号>.json`）
 //! - [`records`]：读它存的记录（`projects/<目录>/<会话号>.jsonl`），出对话的条目
 //! - [`sessions`]：列出一个目录下有过的对话
+//! - [`search`]：在存着的全部对话里搜字
 //! - [`launch`]：启动、恢复的参数表
 //! - [`view`]：认画面
 //! - [`tools`]：工具调用和结果 → 条目
@@ -14,6 +15,7 @@ pub mod launch;
 pub mod locate;
 pub mod probe;
 pub mod records;
+pub mod search;
 pub mod sessions;
 pub mod tools;
 pub mod view;
@@ -199,6 +201,10 @@ impl Agent for Claude {
 
     fn sessions_list(&self, ask: SessionsAsk) -> Reply<Sessions> {
         Ok(sessions::list(&ask))
+    }
+
+    fn sessions_search(&self, ask: SearchAsk) -> Reply<Searched> {
+        Ok(search::search(&ask))
     }
 
     fn handoff_path(&self, ask: HandoffAsk) -> Reply<HandoffPath> {

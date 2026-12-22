@@ -18,6 +18,8 @@ features = [
   # 能选的模型、思考深度、命令问服务
   { id = "caps" },
   { id = "sessions.list" },
+  # 直接读它的库：不用起服务，也不用把几个 GB 都经服务要一遍
+  { id = "sessions.search" },
   # 对话存在它的库里，没有现成的文件：导出一份给接手的那家读
   { id = "handoff.path" },
 ]

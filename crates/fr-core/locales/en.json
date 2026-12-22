@@ -5549,5 +5549,20 @@
   "时机": "When",
   "从 JSON 文件读取全部字段": "Read all fields from a JSON file",
   "任务种类|参数名": "task type",
-  "步骤|参数名": "step"
+  "步骤|参数名": "step",
+  "请输入要搜索的内容": "Enter text to search for",
+  "搜索已失效，请重新搜索": "This search has expired. Search again",
+  "搜索此主机上各 AI 程序保存的全部对话": "Search all chats saved by the AI programs on this host",
+  "要查找的文字，不区分大小写；仅查找发送的消息和回复": "Text to find, case-insensitive; only messages and replies are searched",
+  "仅搜索此程序的对话，如 claude、codex；可重复": "Only search chats of this program, such as claude or codex; repeatable",
+  "最多列出的对话数": "Maximum number of chats to list",
+  "接着上次继续搜索（上次 --json 的 cursor）": "Continue a previous search (cursor from the previous --json output)",
+  "无法搜索 {program} 的对话": "Can't search {program} chats",
+  "无法搜索 {program} 的对话：{reason}": "Can't search {program} chats: {reason}",
+  "未找到匹配的对话": "No matching chats",
+  "还有更多：加大 -n": "More available: increase -n",
+  "另有 {n} 条": "{n} more",
+  "会话 {term}": "Session {term}",
+  "归档 {id}": "Archive {id}",
+  "位置|参数名": "position"
 }

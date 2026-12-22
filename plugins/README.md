@@ -11,7 +11,7 @@
 | | 文档 | 外挂插件 |
 |---|---|---|
 | 让 Kuai 认得一家 AI 程序 | [AI 程序](docs/program.md) | [`pi`](extra/pi)、[`codebuddy`](extra/codebuddy) |
-| 启动、恢复、认会话、读对话的记录 | [会话](docs/session.md) | 同上 |
+| 启动、恢复、认会话，读和搜索对话的记录 | [会话](docs/session.md) | 同上 |
 | 认画面，在对话里发话、打断、回答、换模型 | [画面和操作](docs/screen.md) | 同上 |
 | 额度用了多少 | [额度](docs/quota.md) | [`opencode-budget`](extra/opencode-budget)：OpenCode 本月花费占预算的百分之几 |
 | 预览一种文件，对比它的两版 | [文件预览](docs/preview.md) | [`notebook`](extra/notebook)：Jupyter 的 `.ipynb`；[`sqlite`](extra/sqlite)：SQLite 数据库，用 Python 写的 |

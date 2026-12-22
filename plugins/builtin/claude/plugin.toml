@@ -16,6 +16,7 @@ features = [
   { id = "locate" },
   { id = "records" },
   { id = "sessions.list" },
+  { id = "sessions.search" },
   { id = "handoff.path" },
   # 记录里用户发的图（存的是 base64）
   { id = "records.image" },

@@ -26,6 +26,8 @@ mod forge;
 mod library;
 #[path = "plugins/pages.rs"]
 mod pages;
+#[path = "plugins/talks.rs"]
+mod talks;
 #[path = "plugins/tasks.rs"]
 mod tasks;
 
@@ -115,6 +117,8 @@ impl Home {
             .env("FR_KUAID_HOME", &self.dir)
             .env_remove("SSH_AUTH_SOCK")
             .env_remove("XDG_CONFIG_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
             .envs(self.env.iter().cloned())
             .current_dir(&self.dir);
         if !cfg!(windows) {

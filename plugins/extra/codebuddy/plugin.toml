@@ -25,6 +25,7 @@ features = [
   { id = "locate" },
   { id = "records" },
   { id = "sessions.list" },
+  { id = "sessions.search" },
   { id = "handoff.path" },
   # 能选的模型：`codebuddy --help` 里列着
   { id = "caps" },

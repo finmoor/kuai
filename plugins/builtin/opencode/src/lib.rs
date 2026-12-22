@@ -6,12 +6,15 @@
 //! - [`service`]：找服务、连服务
 //! - [`http`]：连本机服务用的 HTTP
 //! - [`records`]：读对话（服务给的消息 → 条目）
+//! - [`search`]：在存着的全部对话里搜字，直接读它的库（[`db`]）
 //!
 //! 启动：先经服务建好会话，再起 `opencode --session <号>`（会话不存在时界面停在首页、等说第一句话才
 //! 建，那时经服务发的话它不跟）。会话号写在命令里，认会话就看命令。
 
+pub mod db;
 pub mod http;
 pub mod records;
+pub mod search;
 pub mod service;
 
 use std::collections::HashMap;
@@ -544,6 +547,10 @@ impl Agent for OpenCode {
             sessions,
             next: (found["cursor"]["next"].as_str().map(str::to_string)).filter(|_| full),
         })
+    }
+
+    fn sessions_search(&self, ask: SearchAsk) -> Reply<Searched> {
+        search::search(&ask)
     }
 
     fn caps(&self, ask: CapsQuery) -> Reply<fr_core::agent::Caps> {

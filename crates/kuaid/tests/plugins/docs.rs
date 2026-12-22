@@ -710,7 +710,8 @@ fn 自己盯着的几篇() {
 
     // 报过一次就不再报
     let mut one = Example::new(&home, "notice", 0)
-        .change("60_000", "50")
+        // 忙的时候问一次要一会儿：隔得太近，下一次看的时候上一次还没记下
+        .change("60_000", "600")
         .change("used >= 90", "used >= 0")
         .change("used < 88", "used < 0");
     one.with.extend(["--wait".into(), "2s".into()]);

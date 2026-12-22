@@ -32,7 +32,7 @@
       ],
       "needs": "Node.js 20 以上",
       "path": "plugins/extra/codebuddy",
-      "digest": "b2dea46c82a4ea74e247ea5081cb6beeb806fdb13d01f279b3782490453b70fc",
+      "digest": "5a0318f6acd1cab249c439aab7f17fb2709d5b2be73291289257d87612994192",
       "updated": "2026-12-22"
     },
     {
@@ -417,7 +417,7 @@
       ],
       "needs": "Node.js 20 以上",
       "path": "plugins/extra/pi",
-      "digest": "a779484c59c12b0d71a540cbeeb58c7b8bb08bad71545e1402b20fd5fd789c85",
+      "digest": "1a21746cc2d20b3652f0978f23b5adae720f778845367b017f0746fe6613fb7f",
       "updated": "2026-12-22"
     },
     {

@@ -11,6 +11,8 @@ repository.workspace = true
 [dependencies]
 fr-core.workspace = true
 fr-plugin.workspace = true
+# 记录能有几百 MB，要在原文里找字
+memchr = "2"
 serde.workspace = true
 serde_json.workspace = true
 # 提问的记号（按内容算的摘要）

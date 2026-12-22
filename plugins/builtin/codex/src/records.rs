@@ -81,6 +81,14 @@ impl Books {
     }
 }
 
+/// 整份读一遍。
+pub fn whole(path: &Path) -> Vec<Item> {
+    let mut book = Book::new(path);
+    book.refresh();
+    let items = book.reader.items.into_iter();
+    items.map(|entry| entry.rec.item).collect()
+}
+
 /// 一个记录文件。
 struct Book {
     path: PathBuf,
