@@ -130,13 +130,17 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** 没做成的一句话；`swap`：换个提供方可能就行。不是 data class：同一句再来一次也要重新计时。 */
+private class Failure(val text: String, val swap: Boolean)
+
 /** 核心推来的行、状态、连接（在 Rust 的线程上写）。 */
 private class ChatFeed : ChatListener {
     val rows = MutableStateFlow<List<ChatRow>>(emptyList())
     val info = MutableStateFlow<ChatInfo?>(null)
     val phase = MutableStateFlow<TermPhase>(TermPhase.Connecting)
-    /** 没做成的一句话；第二个是换个提供方可能就行 */
-    val error = MutableStateFlow<Pair<String, Boolean>?>(null)
+    val error = MutableStateFlow<Failure?>(null)
+    /** 没发出去、要退回输入框的那句 */
+    val unsent = MutableStateFlow<String?>(null)
 
     override fun rowsChanged(from: UInt, rows: List<ChatRow>) {
         this.rows.update { it.take(from.toInt()) + rows }
@@ -151,7 +155,11 @@ private class ChatFeed : ChatListener {
     }
 
     override fun failed(message: String, swap: Boolean) {
-        error.value = message to swap
+        error.value = Failure(message, swap)
+    }
+
+    override fun unsent(text: String) {
+        unsent.value = text
     }
 }
 
@@ -315,6 +323,17 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?, run: String? = n
     var draft by rememberSaveable(host, id) { mutableStateOf("") }
     // 没发的图片：离开会话再回来还在（只在内存里，不进保存的状态：图片大）
     val images = remember(host, id) { pendingImages.getOrPut("$host/$id") { mutableStateListOf() } }
+    // 刚发的那句带的图片：没发出去时连同文字退回来
+    var sent by remember(host, id) { mutableStateOf<List<Picked>>(emptyList()) }
+    val unsent by feed.unsent.collectAsState()
+    LaunchedEffect(unsent) {
+        val text = unsent ?: return@LaunchedEffect
+        // 之后又写了的接在后面
+        draft = listOf(text, draft).filter { it.isNotBlank() }.joinToString("\n")
+        images.addAll(0, sent)
+        sent = emptyList()
+        feed.unsent.value = null
+    }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // 在最下面时，新内容来了跟着滚到底
@@ -355,9 +374,9 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?, run: String? = n
         snapshotFlow { list.layoutInfo.viewportSize.height }.collect { toBottom() }
     }
     LaunchedEffect(error) {
-        error?.let { (_, swap) ->
+        error?.let {
             // 带按钮的多留一会儿
-            delay(if (swap) 15_000 else 5000)
+            delay(if (it.swap) 15_000 else 5000)
             feed.error.value = null
         }
     }
@@ -443,11 +462,11 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?, run: String? = n
                 )
             }
         }
-        error?.let { (text, swap) ->
+        error?.let {
             Strip(
                 R.drawable.ic_triangle_alert,
-                text,
-                action = if (swap) stringResource(R.string.swap_provider) else null,
+                it.text,
+                action = if (it.swap) stringResource(R.string.swap_provider) else null,
                 onAction = { swapping = true },
             )
         }
@@ -475,7 +494,8 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?, run: String? = n
                     if (ask != null && deny != null && draft.isNotBlank()) {
                         handle.answer(ask.id, deny.id, draft.trim())
                     } else {
-                        handle.send(draft.trim(), images.map { it.input })
+                        sent = images.toList()
+                        handle.send(draft.trim(), sent.map { it.input })
                         images.clear()
                     }
                     draft = ""

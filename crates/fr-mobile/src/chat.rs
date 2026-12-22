@@ -33,6 +33,8 @@ pub trait ChatListener: Send + Sync {
     fn phase_changed(&self, phase: TermPhase);
     /// 发送、回答没成功：一句话。`swap`：换个提供方可能就行，给「更换提供方」
     fn failed(&self, message: String, swap: bool);
+    /// 刚发的话没发出去（原因另由 [`Self::failed`] 说）：文字、图片退回输入框
+    fn unsent(&self, text: String);
 }
 
 /// 一个打开着的对话会话（界面拿着 [`ChatHandle`]，关掉时 `close()` 放下；核心记着弱引用：重连时找得到它）。
@@ -511,9 +513,24 @@ impl ChatHandle {
             images,
             ..Default::default()
         };
-        self.shared.state.lock().unwrap().core.pending = Some((text, Instant::now()));
+        let at = Instant::now();
+        self.shared.state.lock().unwrap().core.pending = Some((text.clone(), at));
         self.shared.schedule();
-        self.shared.call(conn.agent_send(&send));
+        let call = conn.agent_send(&send);
+        let weak = Arc::downgrade(&self.shared);
+        let send = async move {
+            let sent = call.await;
+            if sent.is_err()
+                && let Some(shared) = weak.upgrade()
+            {
+                // 不再显示成正在发
+                (shared.state.lock().unwrap().core.pending).take_if(|(_, since)| *since == at);
+                shared.schedule();
+                shared.listener.unsent(text);
+            }
+            sent
+        };
+        (self.shared).call_as(send, |err| tf!("发送失败：{err}", err));
     }
 
     /// 回答确认：选了 `choice`；`message` 是拒绝时附的话。
