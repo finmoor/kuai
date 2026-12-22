@@ -2834,6 +2834,7 @@
   "无模型可选": "No models available",
   "是否允许？": "Allow?",
   "本周": "Weekly",
+  "本月": "Monthly",
   "本周（{model}）": "Weekly ({model})",
   "用输入框中的文字回答": "Answer with the text in the input box",
   "继续规划": "Keep planning",

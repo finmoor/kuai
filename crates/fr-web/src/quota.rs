@@ -70,7 +70,7 @@ pub enum QuotaLine {
 
 /// `quota.get` 的参数；这台主机上没有能查额度的预设是 None。
 pub fn ask(board: &Board, refresh: bool) -> Option<QuotaAsk> {
-    let sources = quota::sources(&preset::resolved(board.store()));
+    let sources = quota::sources(board.machine(), &preset::resolved(board.store()));
     (!sources.is_empty()).then_some(QuotaAsk { sources, refresh })
 }
 
@@ -78,7 +78,7 @@ pub fn ask(board: &Board, refresh: bool) -> Option<QuotaAsk> {
 pub fn pending(board: &Board) -> Vec<QuotaPending> {
     let presets = preset::resolved(board.store());
     let mut rows: Vec<QuotaPending> = Vec::new();
-    for source in quota::sources(&presets) {
+    for source in quota::sources(board.machine(), &presets) {
         if rows.iter().any(|row| row.name == source.name) {
             continue;
         }
@@ -122,7 +122,7 @@ pub fn rows(board: &Board, got: &Quota) -> Vec<QuotaRow> {
 
 /// 会话 `id` 用的哪个登录；不用额度的（shell、别的程序）是 None。
 pub fn using(board: &Board, id: &str) -> Option<quota::Using> {
-    quota::Using::of_info(board.info(id)?)
+    quota::Using::of_info(board.machine(), board.info(id)?)
 }
 
 /// 收起时写哪一行（同电脑版）：`using` 用的那个订阅（[`quota::line`]）。`got` 是问到的（[`rows`] 的）；还没

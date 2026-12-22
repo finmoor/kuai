@@ -417,13 +417,14 @@ impl Core {
         })
     }
 
-    /// 预设运行的程序的订阅额度；查不了额度的程序（OpenCode、别的命令）是 None。
+    /// 预设运行的程序的订阅额度；这台主机上查不了它的额度的是 None。
     pub fn quota(&self, host: String, preset: String) -> Result<Option<QuotaView>, CoreError> {
         let (conn, chosen) = self.target(&host, &preset)?;
         let Some(chosen) = chosen else {
             return Ok(None);
         };
-        if quota::of(&chosen.run()).is_none() {
+        let machine = &conn.hello.machine;
+        if quota::of(machine, &chosen.run()).is_none() {
             return Ok(None);
         }
         let presets = self
@@ -431,7 +432,7 @@ impl Core {
             .read_board(&host, |board| preset::resolved(board.store()))
             .unwrap_or_default();
         let ask = quota::QuotaAsk {
-            sources: quota::sources(&presets),
+            sources: quota::sources(machine, &presets),
             refresh: false,
         };
         let got = runtime().block_on(conn.agent_quota(&ask))?;
@@ -468,7 +469,7 @@ impl Core {
             .inner
             .read_board(&host, |board| preset::resolved(board.store()))
             .unwrap_or_default();
-        let sources = quota::sources(&presets);
+        let sources = quota::sources(&conn.hello.machine, &presets);
         if sources.is_empty() {
             return Ok(quota_board(&quota::Quota::default()));
         }
@@ -597,7 +598,7 @@ impl Core {
         let presets = (self.inner)
             .read_board(&host, |board| preset::resolved(board.store()))
             .unwrap_or_default();
-        let sources = quota::sources(&presets);
+        let sources = quota::sources(&conn.hello.machine, &presets);
         let got = match quota && !sources.is_empty() {
             true => {
                 let ask = quota::QuotaAsk {

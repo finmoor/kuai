@@ -643,7 +643,9 @@ impl Render for TermOverview {
                 (None, Kind::Agent(program)) => Some(program),
                 _ => None,
             };
-            let using = fr_core::quota::Using::of(row.talk.as_ref(), program, row.start.as_ref());
+            let machine = self.quota.read(cx).machine(cx);
+            let (talk, start) = (row.talk.as_ref(), row.start.as_ref());
+            let using = fr_core::quota::Using::of(&machine, talk, program, start);
             self.quota.update(cx, |quota, cx| quota.follow(using, cx));
         }
         let side = self.side(&hub, cx);

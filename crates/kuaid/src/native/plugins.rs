@@ -419,7 +419,7 @@ impl Plugins {
         self.known.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// 这台主机上另有的（握手时报给各端）：能用的插件带来的程序，和有插件做会话组的各家程序。
+    /// 这台主机上另有的（握手时报给各端）：能用的插件带来的程序，有插件做会话组、额度组的各家程序。
     pub fn hosted(&self) -> fr_core::program::Hosted {
         let known = self.known();
         let usable = || known.iter().filter(|one| one.usable);
@@ -443,6 +443,12 @@ impl Plugins {
             .collect();
         chats.sort();
         chats.dedup();
+        let mut quotas: Vec<String> = usable()
+            .filter(|one| one.declares(Group::Quota))
+            .filter_map(|one| Some(one.manifest.agent.as_ref()?.program.clone()))
+            .collect();
+        quotas.sort();
+        quotas.dedup();
         let mut previews: Vec<String> =
             usable().flat_map(|one| extensions(&one.manifest)).collect();
         previews.sort();
@@ -451,6 +457,7 @@ impl Plugins {
             machine: String::new(),
             extra,
             chats,
+            quotas,
             previews,
             commands: self.commands_with(|command| match command.name.is_empty() {
                 true => &command.id,

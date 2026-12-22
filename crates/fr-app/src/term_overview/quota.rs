@@ -69,11 +69,6 @@ impl Ready {
     }
 }
 
-/// 主机 `host` 上能查额度的预设（Claude Code、Codex、Antigravity CLI），按排的先后；隐藏了的不算。
-fn sources(host: &str, cx: &App) -> Vec<q::Source> {
-    q::sources(&presets::all(host, cx))
-}
-
 /// 去问主机 `host` 的 kuaid（`refresh`：kuaid 存着的也不用，都重新读）。正在问的不再问。
 fn load(conn: Arc<Connection>, host: String, sources: Vec<q::Source>, refresh: bool, cx: &mut App) {
     let slot = cx
@@ -281,12 +276,22 @@ impl QuotaPanel {
         self.board.read(cx).conn(&self.host)
     }
 
+    /// 主机的标识；没连着是空的。
+    pub(super) fn machine(&self, cx: &App) -> String {
+        (self.conn(cx)).map_or(String::new(), |conn| conn.hello.machine.clone())
+    }
+
+    /// 主机上能查额度的预设，按排的先后；隐藏了的不算。
+    fn sources(&self, cx: &App) -> Vec<q::Source> {
+        q::sources(&self.machine(cx), &presets::all(&self.host, cx))
+    }
+
     /// 该问了就去问：还没问过、预设变了、上次问过 [`POLL`]（失败的 [`RETRY`]）了。
     fn poll(&mut self, cx: &mut Context<Self>) {
         let Some(conn) = self.conn(cx) else {
             return;
         };
-        let sources = sources(&self.host, cx);
+        let sources = self.sources(cx);
         if sources.is_empty() {
             return;
         }
@@ -315,7 +320,7 @@ impl QuotaPanel {
         let Some(conn) = self.conn(cx) else {
             return;
         };
-        let sources = sources(&self.host, cx);
+        let sources = self.sources(cx);
         if !sources.is_empty() {
             load(conn, self.host.clone(), sources, true, cx);
         }
@@ -330,7 +335,7 @@ impl QuotaPanel {
     /// 这一块画成什么样；不画（主机没连着、kuaid 太旧、没有这几个程序的预设、都没装没登录）是 None。
     fn view(&self, cx: &App) -> Option<View> {
         self.conn(cx)?;
-        let sources = sources(&self.host, cx);
+        let sources = self.sources(cx);
         if sources.is_empty() {
             return None;
         }
