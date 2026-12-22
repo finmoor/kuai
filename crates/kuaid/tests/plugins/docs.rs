@@ -20,13 +20,14 @@ const PAGES: &[(&str, usize)] = &[
     ("quota", 1),
     ("reach", 1),
     ("screen", 1),
+    ("secret", 1),
     ("session", 1),
     ("settings", 1),
     ("trigger", 1),
 ];
 
 /// 没有代码的几篇：讲共用的、只写清单的。
-const NONE: [&str; 3] = ["program", "protocol", "shell"];
+const NONE: [&str; 4] = ["forge", "program", "protocol", "shell"];
 
 /// 一篇里的代码块：` ``` ` 后面写的、里面的字。
 fn blocks(page: &str) -> Vec<(String, String)> {
@@ -322,6 +323,43 @@ fn 仓库和文件的几篇() {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let err = home.fails(&words);
     assert!(err.contains("files.stat 出错（-32012）"), "{err}");
+}
+
+#[test]
+fn 密钥来源那篇() {
+    let Some(mut home) = Home::new() else { return };
+    // 主密码从标准输入来，不对的、没有这一条的都是退出码 1
+    let cli = r#"
+        const [verb, ...rest] = process.argv.slice(2);
+        const key = require("fs").readFileSync(0, "utf8").split(/\r?\n/)[0];
+        const items = { "servers/web": " k7 Q2 ", "servers/db": "x", mail: "y" };
+        const refuse = (why) => { console.error(why); process.exitCode = 1; };
+        if (!rest.includes("-q")) refuse("Enter password to unlock:");
+        else if (key !== "master") refuse("Invalid credentials were provided");
+        else if (verb === "ls") console.log(["servers/", ...Object.keys(items)].join("\n"));
+        else if (rest.join(" ") === `-q ${rest[1]} ${rest[2]} -a Password` && rest[2] in items) console.log(items[rest[2]]);
+        else refuse("Could not find entry with path " + rest[2]);
+    "#;
+    fake_program(&mut home, "keepassxc-cli", cli);
+    let mut one = Example::new(&home, "secret", 0).set("file=vault.kdbx");
+    // 没人在场不问
+    let (err, wanted) = one.refused(4, |_| {});
+    assert!(err.contains(&wanted), "{err}");
+
+    (one.with).extend(["--answer".to_string(), "key=master".into()]);
+    let (said, wanted) = one.asked(3, |_| {});
+    assert_eq!(said, wanted);
+    // 值里的空白留着，只去掉多写的那个换行
+    let (get, list) = (one.said(2), one.said(3));
+    let (said, _) = one.ask(&[(get.0.clone(), get.1.clone()), (list.0, list.1)]);
+    assert_eq!(said[0], json!({ "value": " k7 Q2 " }));
+    assert_eq!(said.len(), 2);
+
+    *one.with.last_mut().unwrap() = "key=wrong".into();
+    let words = one.words(&[(get.0, get.1)]);
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let err = home.fails(&words);
+    assert!(err.contains("主密码不正确，或没有这一条"), "{err}");
 }
 
 #[test]

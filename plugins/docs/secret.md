@@ -24,6 +24,44 @@ required = true
 - 引用存成 `{"from": "keepassxc/db", "name": "servers/web"}`，跟着名单到别的主机，取的时候在建立连接的那一台上取。所以 `id` 和条目的 `name` 定了就不要改。
 - 插件自己的设置里的密码不能写成引用。
 
+## 代码
+
+用 KeePassXC 自带的命令行取，主密码只问一次：
+
+```js main.js
+const { askUser, codes, fail, run, serve, settings } = require("./kuai.js");
+
+/** 主密码，留到插件退出 */
+let key;
+
+async function cli([what, ...rest], { by, signal }) {
+  if (key === undefined) {
+    if (!by.ask) throw fail("数据库未解锁", { code: codes.LOCKED, en: "The database is locked" });
+    const field = { id: "key", label: "主密码", label_en: "Database password", kind: "secret", required: true };
+    ({ key } = await askUser(by, { title: "解锁 KeePassXC", fields: [field] }));
+  }
+  const args = [what, "-q", settings.file, ...rest];
+  const { code, stdout } = await run("keepassxc-cli", args, { input: `${key}\n`, signal });
+  if (code === 0) return stdout;
+  // 分不清是主密码不对还是没有这一条：下次重新问
+  key = undefined;
+  throw fail("主密码不正确，或没有这一条", { en: "Incorrect password, or no such item" });
+}
+
+serve({
+  "secret.get": async ({ name, by }, { signal }) => {
+    const out = await cli(["show", name, "-a", "Password"], { by, signal });
+    return { value: out.replace(/\r?\n$/, "") };
+  },
+  "secret.list": async ({ query, by }, { signal }) => {
+    const out = await cli(["ls", "-R", "-f"], { by, signal });
+    const names = out.split(/\r?\n/).filter((line) => line && !line.endsWith("/") && line.includes(query));
+    const item = (name) => ({ name, label: name.split("/").at(-1), detail: name.split("/").slice(0, -1).join("/") });
+    return { items: names.slice(0, 1000).map(item) };
+  },
+});
+```
+
 ## 消息
 
 ### `secret.get`
