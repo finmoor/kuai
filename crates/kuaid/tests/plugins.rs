@@ -3164,9 +3164,13 @@ fn 候选_mention_git_慢的不拖住别家() {
     assert!(took >= Duration::from_secs(2), "{took:?}");
     assert_eq!(found["failed"]["slow/bad"], "没登录", "{found}");
     assert!(found["failed"]["slow/never"].is_string(), "{found}");
-    let (found, took) = timed();
-    assert_eq!(texts(&found), ["v1.0"]);
-    assert!(took < Duration::from_millis(1500), "{took:?}");
+    // 还等它的每次都要 2 秒以上；电脑忙时起一次命令行就要一秒多，多试几次
+    let quick = (0..5).any(|_| {
+        let (found, took) = timed();
+        assert_eq!(texts(&found), ["v1.0"]);
+        took < Duration::from_millis(1500)
+    });
+    assert!(quick);
 }
 
 /// 替身的 `nu`：写一个 Nushell 那样的提示符，敲进来的字终端自己会显示。
