@@ -6,6 +6,7 @@ about = "在输入框中用 @ 引用提交、分支和标签"
 about_en = "Refer to commits, branches and tags with @ in the message box"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上、Git"
+needs_en = "Node.js 18 or later, Git"
 
 [[mention]]
 id = "commit"

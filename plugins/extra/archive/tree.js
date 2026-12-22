@@ -1,8 +1,10 @@
 // 压缩包里有什么：一棵树。名字、链接在这里查一遍，走不到压缩包外面。
 "use strict";
 
-/** 链接最多跟这么多层：指来指去的不会转不出来。 */
-const LINKS = 40;
+/** 找一次最多跟这么多个链接：指来指去的不会转不出来，套着套着变多的也停得下。 */
+const LINKS = 1000;
+/** 链接里再有链接，最多这么多层。 */
+const DEEP = 40;
 
 /** 名字里的字：UTF-8；不是的照国标认（Windows 上旧的压缩软件写的中文）。 */
 function text(bytes) {
@@ -53,23 +55,29 @@ class Tree {
 
   /** 走到 `path`。`last`：最后一段是链接时跟过去。没有是 undefined。 */
   find(path, last = true) {
-    return this.#walk(this.root, path, last, 0);
+    return this.#walk(this.root, path, last, 0, { left: LINKS });
   }
 
   /** 链接最后指向的；不在压缩包里的是 undefined。不是链接的是它自己。 */
-  real(node, deep = 0) {
-    if (node.link === undefined) return node;
-    // 指到绝对路径的是压缩包外面
-    if (deep >= LINKS || node.link.startsWith("/")) return undefined;
-    return this.#walk(node.hard ? this.root : node.parent, node.link, true, deep + 1);
+  real(node) {
+    return this.#follow(node, 0, { left: LINKS });
   }
 
-  #walk(from, path, last, deep) {
+  /** `links`：这一次还能跟几个链接。 */
+  #follow(node, deep, links) {
+    if (node.link === undefined) return node;
+    links.left -= 1;
+    // 指到绝对路径的是压缩包外面
+    if (links.left < 0 || deep >= DEEP || node.link.startsWith("/")) return undefined;
+    return this.#walk(node.hard ? this.root : node.parent, node.link, true, deep + 1, links);
+  }
+
+  #walk(from, path, last, deep, links) {
     const names = path.split("/").filter((name) => name && name !== ".");
     let at = from;
     for (const [n, name] of names.entries()) {
       at = name === ".." ? at.parent : at.children?.get(name);
-      if (at && (last || n + 1 < names.length)) at = this.real(at, deep);
+      if (at && (last || n + 1 < names.length)) at = this.#follow(at, deep, links);
       if (!at) return undefined;
     }
     return at;

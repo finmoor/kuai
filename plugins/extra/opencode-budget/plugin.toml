@@ -7,6 +7,7 @@ about = "显示 OpenCode 本月花费占预算的比例"
 about_en = "Shows OpenCode spending this month against a budget"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上、OpenCode 2.5 以上"
+needs_en = "Node.js 18 or later, OpenCode 2.5 or later"
 
 [agent]
 for = "opencode"

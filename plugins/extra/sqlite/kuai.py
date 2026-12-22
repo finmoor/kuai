@@ -108,6 +108,8 @@ def notify(method, params=None):
 
 def ask(method, params=None, timeout=10):
     """问 kuaid 一件事，最多等 `timeout` 秒；None 是一直等。"""
+    if not isinstance(method, str):
+        raise TypeError("ask() takes a method name; to ask the user use ask_user(by, what)")
     number, answer = next(_numbers), _Answer()
     _waiting[number] = answer
     _send({"id": number, "method": method, "params": params or {}})

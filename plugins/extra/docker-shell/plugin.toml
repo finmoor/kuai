@@ -6,6 +6,7 @@ about = "在 SSH 页打开容器的 shell，容器中不安装 Kuai"
 about_en = "Opens a shell in a container from the SSH page, without installing Kuai in it"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上、Docker 或 Podman"
+needs_en = "Node.js 18 or later, Docker or Podman"
 
 [[connect]]
 id = "docker"

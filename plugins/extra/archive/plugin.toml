@@ -6,6 +6,7 @@ about = "将压缩包作为目录浏览"
 about_en = "Browse archives as folders"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上"
+needs_en = "Node.js 18 or later"
 
 [[files]]
 id = "archive"

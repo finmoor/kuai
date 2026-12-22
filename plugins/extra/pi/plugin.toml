@@ -10,6 +10,7 @@ about = "在对话中使用 pi"
 about_en = "Use pi in chats"
 run = ["node", "main.js"]
 needs = "Node.js 20 以上"
+needs_en = "Node.js 20 or later"
 
 [program]
 id = "pi"
@@ -23,7 +24,7 @@ setup = { npm = "@earendil-works/pi-coding-agent", update = "pi update self" }
 # 开成终端时选模型、定时任务拼命令：第一条消息跟在 -- 后面
 args = { model = "--model", effort = "--thinking" }
 # 预设里能填「配置目录」：另一套设置、另一个账号
-config = { env = "PI_CODING_AGENT_DIR", dir = ".pi/agent" }
+config = { env = "PI_CODING_AGENT_DIR", dir = ".pi/agent", also = ["PI_CODING_AGENT_SESSION_DIR"] }
 
 [agent]
 for = "pi"

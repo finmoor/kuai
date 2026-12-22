@@ -6,6 +6,7 @@ about = "复制文件和仓库的网页链接"
 about_en = "Copies web links to files and repositories"
 run = ["node", "main.js"]
 needs = "Node.js 18 以上、Git"
+needs_en = "Node.js 18 or later, Git"
 
 [[command]]
 id = "copy"

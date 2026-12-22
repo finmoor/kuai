@@ -6,6 +6,7 @@ about = "通过 ntfy 发送通知"
 about_en = "Sends notifications through ntfy"
 run = ["node", "main.js"]
 needs = "Node.js 18.17 以上"
+needs_en = "Node.js 18.17 or later"
 
 [[notify]]
 id = "ntfy"

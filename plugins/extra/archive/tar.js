@@ -12,6 +12,12 @@ const { text } = require("./tree.js");
 const BLOCK = 512;
 /** 长名字、附加的几样存在单独的一项里，比这大的不是正常的。 */
 const NOTE_MAX = 1 << 20;
+/** 稀疏文件最多这么多段。 */
+const SPANS_MAX = 1 << 20;
+/** 跳过去时每解这么多字节说一声。 */
+const STEP = 32 << 20;
+/** 稀疏文件里没存的，读出来是 0。 */
+const ZEROS = Buffer.alloc(1 << 20);
 
 const broken = () => fail("不是 tar 或文件不全", { code: codes.BROKEN, en: "Not a tar file, or incomplete" });
 
@@ -37,7 +43,10 @@ class Plain {
   }
 
   async *chunks(length) {
-    if (length > 0) yield* createReadStream(this.source, { start: this.at, end: this.at + length - 1 });
+    if (length <= 0) return;
+    const start = this.at;
+    this.at += length;
+    yield* createReadStream(this.source, { start, end: start + length - 1 });
   }
 
   close() {
@@ -82,14 +91,25 @@ class Packed {
     return Buffer.concat(parts);
   }
 
-  async skip(length) {
-    for await (const _ of this.chunks(length));
+  /** `passed`：解过去多少字节了。 */
+  async skip(length, signal, passed) {
+    let done = 0;
+    let told = 0;
+    for await (const part of this.chunks(length)) {
+      signal?.throwIfAborted();
+      done += part.length;
+      if (done - told < STEP) continue;
+      told = done;
+      passed?.(done, length);
+    }
   }
 
   async close() {
     this.stream.destroy();
   }
 }
+
+const gzipped = (head) => head[0] === 0x1f && head[1] === 0x8b;
 
 async function start(source) {
   const file = await fs.open(source);
@@ -99,8 +119,11 @@ async function start(source) {
   } finally {
     await file.close();
   }
-  return head.equals(Buffer.from([0x1f, 0x8b])) ? Packed.open(source) : Plain.open(source);
+  return gzipped(head) ? Packed.open(source) : Plain.open(source);
 }
+
+/** 开头的 512 个字节像不像 tar：压过的，或第一块的校验和对得上。 */
+const is = (head) => gzipped(head) || (head.some((byte) => byte !== 0) && sound(head));
 
 /** 到第一个 0 为止。 */
 function field(block, at, length) {
@@ -122,18 +145,57 @@ function sound(block) {
   return sum === number(block, 148, 8);
 }
 
+/** 写在头里的几段：各 12 个字节的「从哪起」「多长」，`length` 是最多几段。 */
+function spans(block, at, length) {
+  const found = [];
+  for (let n = 0; n < length && block[at + n * 24 + 12] !== 0; n += 1) {
+    found.push([number(block, at + n * 24, 12), number(block, at + n * 24 + 12, 12)]);
+  }
+  return found;
+}
+
+/** 写成 `从哪起,多长,从哪起,多长…` 的几段。 */
+function paired(numbers) {
+  const found = [];
+  for (let n = 0; n + 1 < numbers.length; n += 2) found.push([Number(numbers[n]), Number(numbers[n + 1])]);
+  return found;
+}
+
+/** 写在内容开头的几段：一行一个数，头一个是有几段，补齐到一块。读到后面就是内容。 */
+async function written(input) {
+  const blocks = [];
+  let wanted = 1;
+  for (let lines = 0; lines < wanted; ) {
+    const block = await input.take(BLOCK);
+    if (block.length < BLOCK) throw broken();
+    if (blocks.length === 0) {
+      const count = parseInt(block.toString("latin1"), 10);
+      if (!(count >= 0 && count <= SPANS_MAX)) throw broken();
+      wanted = count * 2 + 1;
+    }
+    for (const byte of block) lines += Number(byte === 10);
+    blocks.push(block);
+  }
+  return paired(Buffer.concat(blocks).toString("latin1").split("\n").slice(1, wanted));
+}
+
 /** `长度 名=值\n` 一条条的。 */
 function notes(buffer) {
   const found = {};
+  const pairs = [];
   for (let at = 0; at < buffer.length; ) {
     const space = buffer.indexOf(32, at);
     const length = parseInt(buffer.toString("latin1", at, space), 10);
     if (space < 0 || !(length > 0)) throw broken();
     const line = buffer.subarray(space + 1, at + length - 1);
     const equal = line.indexOf(61);
-    found[line.toString("utf8", 0, equal)] = line.subarray(equal + 1);
+    const name = line.toString("utf8", 0, equal);
+    found[name] = line.subarray(equal + 1);
+    // 最早的写法：一段两条，名字都一样
+    if (name === "GNU.sparse.offset" || name === "GNU.sparse.numbytes") pairs.push(found[name]);
     at += length;
   }
+  if (pairs.length > 0) found["GNU.sparse.map"] = Buffer.from(pairs.join(","));
   return found;
 }
 
@@ -167,13 +229,36 @@ async function index(source, tree, signal) {
         else own[type === "L" ? "path" : "linkpath"] = field(note, 0, size);
         continue;
       }
+      // 稀疏文件：只存着有内容的几段。`size` 是存着的有多长，`whole` 是读出来有多长
+      let [sparse, whole] = [undefined, size];
+      if (type === "S") {
+        sparse = spans(block, 386, 4);
+        whole = number(block, 483, 12);
+        // 头里放不下的接着写在后面几块里
+        for (let more = block[482]; more; ) {
+          const rest = await input.take(BLOCK);
+          at += rest.length;
+          if (rest.length < BLOCK || sparse.length > SPANS_MAX) throw broken();
+          sparse.push(...spans(rest, 0, 21));
+          more = rest[504];
+        }
+      } else if (known["GNU.sparse.map"]) {
+        sparse = paired(known["GNU.sparse.map"].toString("latin1").split(","));
+        whole = Number(known["GNU.sparse.size"]);
+      } else if (known["GNU.sparse.major"]) {
+        // 有哪几段写在内容开头，取的时候再读
+        sparse = [];
+        whole = Number(known["GNU.sparse.realsize"]);
+      }
+      if (!(whole >= 0)) throw broken();
       const ustar = block.toString("latin1", 257, 263) === "ustar\0";
       const prefix = ustar ? field(block, 345, 155) : Buffer.alloc(0);
       const short = field(block, 0, 100);
-      const path = text(known.path ?? (prefix.length ? Buffer.concat([prefix, Buffer.from("/"), short]) : short));
+      const path = text(known["GNU.sparse.name"] ?? known.path ?? (prefix.length ? Buffer.concat([prefix, Buffer.from("/"), short]) : short));
       const node = {
         offset: at,
-        size,
+        size: whole,
+        ...(sparse ? { sparse: { spans: sparse, kept: size, inside: Boolean(known["GNU.sparse.major"]) } } : {}),
         mtime: Math.round((known.mtime ? Number(known.mtime) : number(block, 136, 12)) * 1000) || 0,
         mode: number(block, 100, 8) & 0o7777,
       };
@@ -182,12 +267,12 @@ async function index(source, tree, signal) {
       else if (type === "2") tree.put(path, { ...node, link: link() });
       // 硬链接：从压缩包的根算起，和指向的是同一个文件
       else if (type === "1") tree.put(path, { ...node, link: link().replace(/^\/+/, ""), hard: true });
-      else if (type === "0" || type === "7") tree.put(path, node);
+      else if ("07S".includes(type)) tree.put(path, node);
       // 设备、管道没有内容，不列
       own = {};
       // 链接、目录的长度有的写着，后面没有内容
       const body = "1256".includes(type) && !known.size ? 0 : padded;
-      await input.skip(body);
+      await input.skip(body, signal);
       at += body;
     }
   } finally {
@@ -195,14 +280,32 @@ async function index(source, tree, signal) {
   }
 }
 
-async function* read(source, node) {
+function* zeros(length) {
+  for (let left = length; left > 0; left -= ZEROS.length) yield ZEROS.subarray(0, left);
+}
+
+/** 稀疏文件：存着的几段照位置放，中间是 0。 */
+async function* spread(input, { size, sparse }) {
+  let at = 0;
+  let left = sparse.kept;
+  for (const [from, length] of sparse.inside ? await written(input) : sparse.spans) {
+    left -= length;
+    if (!(from >= at && length >= 0 && from + length <= size && left >= 0)) throw broken();
+    yield* zeros(from - at);
+    yield* input.chunks(length);
+    at = from + length;
+  }
+  yield* zeros(size - at);
+}
+
+async function* read(source, node, { signal, passed } = {}) {
   const input = await start(source);
   try {
-    await input.skip(node.offset);
-    yield* input.chunks(node.size);
+    await input.skip(node.offset, signal, passed);
+    yield* node.sparse ? spread(input, node) : input.chunks(node.size);
   } finally {
     await input.close();
   }
 }
 
-module.exports = { index, read };
+module.exports = { index, is, read };
