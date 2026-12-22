@@ -120,6 +120,23 @@ impl Tree {
     /// 收场：最外层自己退，最多等 `grace`；之后它起的、还在的全都结束，回收最外层。和 [`Killer`] 不同：
     /// 最外层已经退了，它留下的也结束。别和 [`Tree::wait`] 同时用。
     pub fn end(&self, grace: Duration) {
+        #[cfg(windows)]
+        self.end_with(grace, job::terminate);
+        #[cfg(unix)]
+        self.finish(grace);
+    }
+
+    /// 同 [`Tree::end`]，它起的由 `rest` 结束：拿到的是装着它们的作业，可以挑着留。
+    #[cfg(windows)]
+    pub fn end_with(&self, grace: Duration, rest: impl FnOnce(&std::os::windows::io::OwnedHandle)) {
+        self.finish(grace, rest);
+    }
+
+    fn finish(
+        &self,
+        grace: Duration,
+        #[cfg(windows)] rest: impl FnOnce(&std::os::windows::io::OwnedHandle),
+    ) {
         let deadline = Instant::now() + grace;
         let pause = Duration::from_millis(10);
         let mut proc = self.proc();
@@ -159,7 +176,7 @@ impl Tree {
                 std::thread::sleep(pause);
             }
             match &self.job {
-                Some(job) => job::terminate(job),
+                Some(job) => rest(job),
                 None => taskkill(proc.child.id()),
             }
         }
