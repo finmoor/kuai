@@ -64,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.nativeCanvas
@@ -349,7 +350,7 @@ private fun TermView(
                     fit = cols
                     handle.setView(cols.toUShort(), rows.toUShort())
                 },
-                onScroll = { handle.scroll(it) },
+                onScroll = { lines, row, col -> handle.scroll(lines, row.toUInt(), col.toUInt()) },
                 onTap = { if (live) focus.requestFocus() },
                 onLongPress = if (nav == null) {
                     null
@@ -530,7 +531,7 @@ private fun TermCanvas(
     modifier: Modifier,
     onFont: (Float) -> Unit,
     onSize: (Int, Int) -> Unit,
-    onScroll: (Int) -> Unit,
+    onScroll: (lines: Int, row: Int, col: Int) -> Unit,
     onTap: () -> Unit,
     onLongPress: ((row: Int, col: Int) -> Unit)? = null,
 ) {
@@ -588,33 +589,44 @@ private fun TermCanvas(
         if (screen == null) return@BoxWithConstraints
         val shownNow by rememberUpdatedState(screen)
         val pressNow by rememberUpdatedState(onLongPress)
+        val scrollNow by rememberUpdatedState(onScroll)
         val cols = screen.cols.toInt()
         val contentW = if (cols > viewCols) with(density) { (cols * cellW + padX * 2).toDp() } else maxWidth
         var drag by remember { mutableFloatStateOf(0f) }
+        // 按在第几行第几列（坐标已含横滑的距离）：和下面画的时候一样往上挪
+        fun cellAt(at: Offset, height: Int): Pair<Int, Int> {
+            val top = topOf(shownNow, cellH, height.toFloat(), padY)
+            return floor((at.y - top) / cellH).toInt() to floor((at.x - padX) / cellW).toInt()
+        }
         Box(
             Modifier
                 .fillMaxSize()
                 .horizontalScroll(rememberScrollState())
-                .pointerInput(cellH) {
-                    detectVerticalDragGestures(onDragEnd = { drag = 0f }) { _, dy ->
+                .pointerInput(cellW, cellH) {
+                    // 占整屏的程序滚的是手指按下的那一块，拖到别处也还是它
+                    var from = 0 to 0
+                    detectVerticalDragGestures(
+                        onDragStart = { at ->
+                            val (row, col) = cellAt(at, size.height)
+                            from = row.coerceIn(0, (shownNow.lines.size - 1).coerceAtLeast(0)) to
+                                col.coerceIn(0, (shownNow.cols.toInt() - 1).coerceAtLeast(0))
+                        },
+                        onDragEnd = { drag = 0f },
+                    ) { _, dy ->
                         drag += dy
                         val lines = (drag / cellH).toInt()
                         if (lines != 0) {
                             drag -= lines * cellH
-                            onScroll(lines)
+                            scrollNow(lines, from.first, from.second)
                         }
                     }
                 }
                 .pointerInput(cellW, cellH, onLongPress != null) {
                     detectTapGestures(
                         onTap = { onTap() },
-                        // 长按处是第几行第几列（坐标已含横滑的距离）：和下面画的时候一样往上挪
                         onLongPress = if (onLongPress == null) null else { at ->
-                            val now = shownNow
-                            val top = topOf(now, cellH, size.height.toFloat(), padY)
-                            val row = floor((at.y - top) / cellH).toInt()
-                            val col = floor((at.x - padX) / cellW).toInt()
-                            if (row >= 0 && col >= 0 && row < now.lines.size) pressNow?.invoke(row, col)
+                            val (row, col) = cellAt(at, size.height)
+                            if (row >= 0 && col >= 0 && row < shownNow.lines.size) pressNow?.invoke(row, col)
                         },
                     )
                 },

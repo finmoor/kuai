@@ -26,7 +26,7 @@ use fr_channel::{Connection, Restore, TermItem, UploadItem, UploadSource};
 use fr_core::i18n::tr;
 use fr_core::protocol::{CAP_TERM_WAKE, TermInfo};
 use fr_core::term_link::Target;
-use fr_core::{term_colors, term_wrap, tf};
+use fr_core::{keys, term_colors, term_wrap, tf};
 use futures::StreamExt as _;
 
 use crate::app::CoreError;
@@ -38,6 +38,13 @@ const HISTORY: usize = 2000;
 const FRAME: Duration = Duration::from_millis(33);
 /// 手机改了大小以后这么久里，会话列表报的别的大小当作改之前发出的，不跟（见 [`Shared::follow`]）
 const ASK_GRACE: Duration = Duration::from_secs(3);
+/// 手指拖过这么多行，报给程序一格滚轮：Claude Code、OpenCode 一格都翻 3 行，画面正好跟着手指走
+const WHEEL_ROWS: i32 = 3;
+/// 滚轮隔这么久报一格。Claude Code 隔 75 毫秒以内的算快滚，一格翻十来行，手指划半屏就翻过两屏
+/// （2.1.355 上量的）
+const WHEEL_EVERY: Duration = Duration::from_millis(100);
+/// 快滑时攒着没报的最多这么多格（一屏上下）：手指停了，画面很快也停
+const WHEEL_AHEAD: i32 = 10;
 /// 发文件时主机正在重连（选文件那一会儿 App 在后台，连接可能断过）：最多等这么久
 const SEND_WAIT: Duration = Duration::from_secs(20);
 
@@ -582,6 +589,63 @@ struct State {
     attached: u64,
     /// 只看的一屏（[`Shared::still`]）：不接连接，大小不跟手机
     still: bool,
+    wheel: Wheel,
+}
+
+impl State {
+    /// 往回翻要报给程序滚轮：它占着整屏（没有可以往回翻的输出）、要了鼠标。程序不在了（结束、休眠、
+    /// 连接断了）的不算，画面上留着的模式是原来的。
+    fn takes_wheel(&self) -> bool {
+        let mode = self.emu.term.mode();
+        self.live() && mode.contains(TermMode::ALT_SCREEN) && mode.intersects(TermMode::MOUSE_MODE)
+    }
+
+    fn live(&self) -> bool {
+        self.phase == TermPhase::Live && self.slept.is_none()
+    }
+}
+
+/// 占整屏的程序里往回翻：手指拖过的行数攒成一格一格的滚轮，匀着报给它（见 [`Shared::roll`]）。
+/// 行数、格数正的都是往上翻。
+#[derive(Default)]
+struct Wheel {
+    /// 还不够一格的行数
+    rest: i32,
+    /// 还没报的格数
+    steps: i32,
+    /// 手指按下的是第几行第几列：程序滚那一块
+    at: (u32, u32),
+    /// 正在报
+    rolling: bool,
+}
+
+impl Wheel {
+    /// 手指又拖过 `lines` 行。换了方向，原来攒着的就不要了。
+    fn drag(&mut self, lines: i32, at: (u32, u32)) {
+        self.at = at;
+        if lines.signum() * self.steps.signum() < 0 {
+            self.steps = 0;
+        }
+        self.rest += lines;
+        let steps = self.steps + self.rest / WHEEL_ROWS;
+        self.steps = steps.clamp(-WHEEL_AHEAD, WHEEL_AHEAD);
+        self.rest %= WHEEL_ROWS;
+    }
+
+    /// 取一格，编成写给程序的字节；没有了是 None。
+    fn next(&mut self, mode: TermMode) -> Option<Vec<u8>> {
+        if self.steps == 0 {
+            return None;
+        }
+        let up = self.steps > 0;
+        self.steps -= self.steps.signum();
+        let (row, col) = (self.at.0 as usize, self.at.1 as usize);
+        let (sgr, utf8) = (
+            mode.contains(TermMode::SGR_MOUSE),
+            mode.contains(TermMode::UTF8_MOUSE),
+        );
+        keys::wheel_report(up, col, row, 0, sgr, utf8)
+    }
 }
 
 impl Shared {
@@ -610,6 +674,7 @@ impl Shared {
                 last: None,
                 attached: 0,
                 still: false,
+                wheel: Wheel::default(),
             }),
             out: Mutex::new(()),
             sends: AtomicU64::new(0),
@@ -847,6 +912,32 @@ impl Shared {
         };
         conn.term_input(&self.id, bytes);
         self.schedule();
+    }
+
+    /// 把攒着的滚轮报给程序：先报一格，之后隔 [`WHEEL_EVERY`] 一格，报完为止。只是看，不算在手机上
+    /// 操作（见 [`Shared::input`]），不改终端的大小。
+    fn roll(self: &Arc<Self>) {
+        let shared = self.clone();
+        runtime().spawn(async move {
+            loop {
+                let (conn, bytes) = {
+                    let mut state = shared.state.lock().unwrap();
+                    let mode = *state.emu.term.mode();
+                    let next = match state.takes_wheel() {
+                        true => state.wheel.next(mode),
+                        false => None,
+                    };
+                    let Some(both) = state.conn.clone().zip(next) else {
+                        state.wheel.steps = 0;
+                        state.wheel.rolling = false;
+                        return;
+                    };
+                    both
+                };
+                conn.term_input(&shared.id, bytes);
+                tokio::time::sleep(WHEEL_EVERY).await;
+            }
+        });
     }
 
     /// 把文件发给终端里的程序：传到会话所在的主机（kuaid 放在 `~/.kuai/drop/` 下），再把主机上的路径
@@ -1182,15 +1273,34 @@ impl TermHandle {
         link_at(&state.emu.term, row as i32, col as usize)
     }
 
-    /// 往回翻 `lines` 行（正的往上，负的往下）。
-    pub fn scroll(&self, lines: i32) {
-        self.shared
-            .state
-            .lock()
-            .unwrap()
-            .emu
-            .term
-            .scroll_display(Scroll::Delta(lines));
+    /// 往回翻 `lines` 行（正的往上，负的往下）。占整屏的程序没有可以往回翻的输出，和电脑版终端的滚轮
+    /// 一样交给它自己翻：要了鼠标的（全屏的 Claude Code、OpenCode）报滚轮，别的（less）当上下键。
+    /// 手指按在显示着的那一屏的第 `row` 行、第 `col` 列（从 0 起）。
+    pub fn scroll(&self, lines: i32, row: u32, col: u32) {
+        let mut state = self.shared.state.lock().unwrap();
+        if state.takes_wheel() {
+            state.wheel.drag(lines, (row, col));
+            if state.wheel.steps != 0 && !state.wheel.rolling {
+                state.wheel.rolling = true;
+                drop(state);
+                self.shared.roll();
+            }
+            return;
+        }
+        let mode = *state.emu.term.mode();
+        if state.live() && mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+            let key = if lines > 0 { "Up" } else { "Down" };
+            let conn = state.conn.clone();
+            drop(state);
+            if let (Some(conn), Ok(key)) =
+                (conn, keys::bytes(key, mode.contains(TermMode::APP_CURSOR)))
+            {
+                conn.term_input(&self.shared.id, key.repeat(lines.unsigned_abs() as usize));
+            }
+            return;
+        }
+        state.emu.term.scroll_display(Scroll::Delta(lines));
+        drop(state);
         self.shared.schedule();
     }
 }
@@ -1203,8 +1313,8 @@ mod tests {
     use fr_core::protocol::TermInfo;
 
     use super::{
-        Emu, Palette, Screen, Scroll, Shared, Size, TermLink, TermListener, TermPhase, link_at,
-        snapshot,
+        Emu, Palette, Screen, Scroll, Shared, Size, TermLink, TermListener, TermMode, TermPhase,
+        WHEEL_AHEAD, Wheel, link_at, snapshot,
     };
 
     struct Blind;
@@ -1299,6 +1409,48 @@ mod tests {
     }
 
     /// 长按处的路径、网址：自动折到下一行的接回来认；中文字占两格。
+    #[test]
+    fn 占整屏的程序里拖动攒成滚轮() {
+        let sgr = TermMode::ALT_SCREEN | TermMode::MOUSE_DRAG | TermMode::SGR_MOUSE;
+        let mut wheel = Wheel::default();
+        let next = |wheel: &mut Wheel| wheel.next(sgr).map(|out| String::from_utf8(out).unwrap());
+        // 3 行一格，不够的攒着；报的是手指按下的那一格
+        wheel.drag(2, (4, 9));
+        assert_eq!(next(&mut wheel), None);
+        wheel.drag(2, (4, 9));
+        assert_eq!(next(&mut wheel).as_deref(), Some("\x1b[<64;10;5M"));
+        assert_eq!(next(&mut wheel), None);
+        // 往回拖：攒着没报的不要了
+        wheel.drag(9, (4, 9));
+        wheel.drag(-4, (4, 9));
+        assert_eq!(wheel.steps, -1);
+        assert_eq!(next(&mut wheel).as_deref(), Some("\x1b[<65;10;5M"));
+        assert_eq!(next(&mut wheel), None);
+        // 甩得再快也只多翻一屏上下
+        for _ in 0..20 {
+            wheel.drag(9, (4, 9));
+        }
+        assert_eq!(wheel.steps, WHEEL_AHEAD);
+    }
+
+    #[test]
+    fn 只有占着整屏又要了鼠标的程序收滚轮() {
+        let shared = Shared::new("t1", None, Arc::new(Blind));
+        let takes = |bytes: &[u8]| {
+            let mut state = shared.state.lock().unwrap();
+            state.emu.feed(bytes);
+            state.takes_wheel()
+        };
+        // 还没接上的，画面上的模式不算
+        assert!(!takes(b"\x1b[?1049h\x1b[?1002h\x1b[?1006h"));
+        shared.state.lock().unwrap().phase = TermPhase::Live;
+        assert!(takes(b""));
+        // less：没要鼠标
+        assert!(!takes(b"\x1b[?1002l"));
+        // 在主屏上的（fzf）有可以往回翻的输出
+        assert!(!takes(b"\x1b[?1049l\x1b[?1002h"));
+    }
+
     #[test]
     fn 长按处的路径和网址() {
         let mut emu = Emu::new(Size::new(20, 6));

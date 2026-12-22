@@ -57,53 +57,7 @@ pub(crate) fn encode_typed(typed: &super::Typed, mode: TermMode) -> Option<Vec<u
     }
 }
 
-/// 滚一格滚轮报给要了鼠标的程序的字节（见 [`mouse_report`]）：上 64、下 65。
-pub(crate) fn wheel_report(
-    up: bool,
-    col: usize,
-    row: usize,
-    extra: u8,
-    sgr: bool,
-    utf8: bool,
-) -> Option<Vec<u8>> {
-    mouse_report(if up { 64 } else { 65 } + extra, false, col, row, sgr, utf8)
-}
-
-/// 鼠标的一下报给要了鼠标的程序的字节（xterm 的写法）。`button`：左 0、中 1、右 2、滚轮 64/65，
-/// 加上修饰键（Shift 4、Alt 8、Ctrl 16），挪动再加 32（没按键挪动是 35）；`release` 是松开。
-/// `col`、`row` 从 0 起。程序开了 SGR（`sgr`）就用它（松开用小写 m，按键号不变），开了 UTF-8 坐标
-/// （`utf8`）次之，都没开是最早的写法（松开不分哪个键，按键号是 3）；后两种表示不了的坐标（最早的
-/// 写法超过 223）不报。
-pub(crate) fn mouse_report(
-    button: u8,
-    release: bool,
-    col: usize,
-    row: usize,
-    sgr: bool,
-    utf8: bool,
-) -> Option<Vec<u8>> {
-    if sgr {
-        let end = if release { 'm' } else { 'M' };
-        return Some(format!("\x1b[<{button};{};{}{end}", col + 1, row + 1).into_bytes());
-    }
-    let button = if release { button & !0b11 | 3 } else { button };
-    let mut out = b"\x1b[M".to_vec();
-    out.push(32 + button);
-    for value in [col + 1, row + 1] {
-        let code = u32::try_from(32 + value).ok()?;
-        match utf8 {
-            true if code <= 0x7ff => {
-                let mut buf = [0; 4];
-                out.extend_from_slice(char::from_u32(code)?.encode_utf8(&mut buf).as_bytes());
-            }
-            false if code <= 0xff => out.push(code as u8),
-            _ => return None,
-        }
-    }
-    Some(out)
-}
-
-pub(crate) use fr_core::keys::paste;
+pub(crate) use fr_core::keys::{mouse_report, paste, wheel_report};
 
 #[cfg(test)]
 mod tests {
