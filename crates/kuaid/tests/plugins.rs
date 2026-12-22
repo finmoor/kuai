@@ -2298,9 +2298,16 @@ fn 链接识别_issue_links() {
         ]
     );
 
-    // 没写网址的点了问插件
-    let short = &commit[..9];
+    // 没写网址的点了问插件。提交号是随机的：前几个可能全是数字，那样的不认
+    let letter = commit.find(|c: char| c.is_ascii_lowercase()).unwrap();
+    let short = &commit[..=letter.max(8)];
     assert_eq!(links(short), [(json!(short), Value::Null)]);
+    let found = links("89536261b 123456a 12345ab 1234567 20260102 abcdef 3f9c2ab。");
+    let found: Vec<_> = found
+        .iter()
+        .map(|(text, _)| text.as_str().unwrap())
+        .collect();
+    assert_eq!(found, ["89536261b", "123456a", "12345ab", "3f9c2ab"]);
     let click = |text: &str| home.run(&["plugin", "links", text, "--open", "--repo", &dir]);
     let (ok, out, err) = click(short);
     assert!(ok, "{err}");
