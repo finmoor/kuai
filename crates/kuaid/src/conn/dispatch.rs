@@ -160,58 +160,69 @@ pub(super) fn handle(
                 });
             }
         },
-        "relay.open" => {
-            let opened = serde_json::from_value::<RelayOpen>(request.params)
-                .map_err(bad)
-                .and_then(|params| {
-                    let helper = own_exe()?;
-                    let store = shared.workspaces.get();
-                    let env = conn.env();
-                    let asker = crate::sshx::login::Asker {
-                        conn: conn.id,
-                        request: id,
-                        env: &env,
-                        helper: &helper,
-                        quiet: params.quiet,
-                    };
-                    let secret_of = |host: &str| {
-                        let server = store.server(host)?;
-                        (shared.hosts.secret(server))
-                            .filter(|_| !(params.plain && !server.password_auth))
-                    };
-                    let server = (params.server.as_str(), params.command.as_str());
-                    let askpass = shared.hosts.askpass_env();
-                    let (cmd, tags, way) =
-                        crate::relay::command(&store, &secret_of, server, &asker, &askpass)?;
-                    // 用知道的私钥口令只试公钥认证的（被拒绝时告诉客户端，它不带口令再来一次）
-                    let keyed = {
-                        let (target, route) = way.nodes();
-                        (route.iter().chain([target]))
-                            .any(|node| !node.password_auth && secret_of(&node.id).is_some())
-                    };
-                    // 标记在转接结束、起不来时撤掉
-                    let tags = crate::dial::Tags(tags);
-                    let pipes = shared.hosts.spawn(cmd)?;
-                    // 客户端答的密码、口令登录上了就记着：它这次连接后面的 ssh、之后重连不用再问
-                    let hosts = shared.hosts.clone();
-                    conn.relays
-                        .open(
-                            id,
-                            (pipes, Some(way), keyed),
-                            &conn.out,
-                            move |login| match login {
-                                Login::Passed => hosts.remember(&store, &tags.0),
-                                Login::Denied => hosts.distrust(&tags.0, |_| false),
-                            },
-                        );
-                    Ok(())
-                });
+        m::RELAY_OPEN => {
+            let params = match serde_json::from_value::<RelayOpen>(request.params) {
+                Ok(params) => params,
+                Err(err) => return conn.reply(id, Err(bad(err))),
+            };
+            let listed = shared.workspaces.get();
+            if (listed.server(&params.server)).is_some_and(|server| server.reach.is_some()) {
+                // 问插件要等：放到自己的线程里
+                conn.relays.reserve(id);
+                let (shared, conn) = (shared.clone(), conn.clone());
+                return spawn(move || relay_reach(&shared, &conn, id, &params));
+            }
+            let opened = Ok(params).and_then(|params| {
+                let helper = own_exe()?;
+                let store = shared.workspaces.get();
+                let env = conn.env();
+                let asker = crate::sshx::login::Asker {
+                    conn: conn.id,
+                    request: id,
+                    env: &env,
+                    helper: &helper,
+                    quiet: params.quiet,
+                };
+                let secret_of = |host: &str| {
+                    let server = store.server(host)?;
+                    (shared.hosts.secret(server))
+                        .filter(|_| !(params.plain && !server.password_auth))
+                };
+                let server = (params.server.as_str(), params.command.as_str());
+                let askpass = shared.hosts.askpass_env();
+                let (cmd, tags, way) =
+                    crate::relay::command(&store, &secret_of, server, &asker, &askpass)?;
+                // 用知道的私钥口令只试公钥认证的（被拒绝时告诉客户端，它不带口令再来一次）
+                let keyed = {
+                    let (target, route) = way.nodes();
+                    (route.iter().chain([target]))
+                        .any(|node| !node.password_auth && secret_of(&node.id).is_some())
+                };
+                // 标记在转接结束、起不来时撤掉
+                let tags = crate::dial::Tags(tags);
+                let pipes = shared.hosts.spawn(cmd)?;
+                // 客户端答的密码、口令登录上了就记着：它这次连接后面的 ssh、之后重连不用再问
+                let hosts = shared.hosts.clone();
+                conn.relays.open(
+                    id,
+                    (pipes, Some(way), keyed),
+                    &conn.out,
+                    move |login| match login {
+                        Login::Passed => hosts.remember(&store, &tags.0),
+                        Login::Denied => hosts.distrust(&tags.0, |_| false),
+                    },
+                );
+                Ok(())
+            });
             if let Err(err) = opened {
                 conn.reply(id, Err(err));
             }
         }
-        "relay.input" => {
+        m::RELAY_INPUT => {
             if let Some(relay) = param("relay").and_then(Value::as_u64) {
+                if let Some(count) = param("ack").and_then(Value::as_u64) {
+                    return conn.relays.ack(relay, count);
+                }
                 let eof = param("eof").and_then(Value::as_bool) == Some(true);
                 conn.relays.input(relay, payload, eof);
             }
@@ -1059,7 +1070,12 @@ pub(super) fn handle(
                 crate::sshx::route::report(shared, &report);
             }
         }
+        m::HOST_REACH => {
+            let (shared, conn, params) = (shared.clone(), conn.clone(), request.params);
+            spawn(move || reach_host(&shared, &conn, id, &params));
+        }
         m::NET_OPEN => {
+            conn.relays.reserve(id);
             let (shared, conn) = (shared.clone(), conn.clone());
             spawn(move || net_open(&shared, &conn, id, request.params));
         }

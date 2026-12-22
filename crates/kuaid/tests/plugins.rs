@@ -42,6 +42,8 @@ struct Home {
     dir: PathBuf,
     exe: PathBuf,
     env: Vec<(String, String)>,
+    /// 替身的 docker、wsl「里面」的主目录：另有一个常驻进程
+    inside: Option<PathBuf>,
 }
 
 impl Home {
@@ -82,6 +84,7 @@ impl Home {
             dir,
             exe,
             env: Vec::new(),
+            inside: None,
         })
     }
 
@@ -200,6 +203,12 @@ impl Home {
 
     fn stop(&self) {
         let _ = self.command().arg("--stop").output();
+        if let Some(inside) = &self.inside {
+            let mut cmd = self.command();
+            let _ = (cmd.arg("--stop").env("FR_KUAID_HOME", inside))
+                .env("HOME", inside)
+                .output();
+        }
     }
 }
 
@@ -208,6 +217,10 @@ impl Drop for Home {
         self.stop();
         if std::thread::panicking() {
             eprintln!("---- 常驻进程的日志 ----\n{}", self.log());
+            if let Some(inside) = &self.inside {
+                let log = std::fs::read_to_string(inside.join(".kuai/run/kuaid.log"));
+                eprintln!("---- 里面的 ----\n{}", log.unwrap_or_default());
+            }
         }
         // 程序文件要等进程真的退出才删得掉
         for _ in 0..50 {
@@ -507,6 +520,180 @@ fn stand_in(home: &mut Home, name: &str) -> PathBuf {
     link(&home.exe, &exe);
     bin_first(home);
     exe.with_extension("out")
+}
+
+/// 替身的 `docker`、`wsl`：进到「里面」是另一个主目录。
+fn stand_in_with_inside(home: &mut Home, name: &str) -> PathBuf {
+    let out = stand_in(home, name);
+    let inside = home.dir.join("inside");
+    std::fs::create_dir_all(&inside).unwrap();
+    for (name, path) in [("FR_TEST_INSIDE", &inside), ("FR_TEST_KUAID", &home.exe)] {
+        let path = path.to_string_lossy().into_owned();
+        home.env.push((name.to_string(), path));
+    }
+    home.inside = Some(inside);
+    out
+}
+
+/// 从命令行把主机 `host` 的端口转过来，发几个字节，核对原样回来（那头的服务就在这台电脑上）。
+fn forwarded(home: &Home, host: &str) {
+    let service = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = service.local_addr().unwrap().port().to_string();
+    std::thread::spawn(move || {
+        for stream in service.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut writer = stream.try_clone().unwrap();
+                let _ = std::io::copy(&mut &stream, &mut writer);
+                let _ = writer.shutdown(std::net::Shutdown::Write);
+            });
+        }
+    });
+    let mut child = (home.command())
+        .args(["host", "forward", host, &port, "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let opened: Value = serde_json::from_str(&line).unwrap_or_default();
+    let port = opened["port"].as_u64().unwrap_or_default() as u16;
+    // 比一个窗口大：两个方向都要收下了才接着发
+    let sent: Vec<u8> = (0..9_000_000u32).map(|n| (n % 251) as u8).collect();
+    let echoed = TcpStream::connect(("127.0.0.1", port)).and_then(|stream| {
+        let mut writer = stream.try_clone().unwrap();
+        let bytes = sent.clone();
+        std::thread::spawn(move || {
+            let _ = writer.write_all(&bytes);
+            let _ = writer.shutdown(std::net::Shutdown::Write);
+        });
+        let mut got = Vec::new();
+        let _ = stream.set_read_timeout(Some(TIMEOUT));
+        // 写完了也要传过来，不是等到超时
+        (&stream).read_to_end(&mut got).map_err(|err| {
+            std::io::Error::new(err.kind(), format!("收到 {} 字节：{err}", got.len()))
+        })?;
+        Ok::<_, std::io::Error>(got)
+    });
+    let _ = child.kill();
+    let _ = child.wait();
+    let echoed = echoed.unwrap_or_else(|err| panic!("{line}：{err}"));
+    assert!(echoed == sent, "收到 {} 字节", echoed.len());
+}
+
+#[test]
+fn 接入方式_docker_reach() {
+    let Some(mut home) = Home::new() else { return };
+    let out = stand_in_with_inside(&mut home, "docker");
+    let container =
+        |name: &str, state: &str| json!({ "Names": name, "Image": "nginx", "State": state });
+    let listed = format!(
+        "{}\n{}\n",
+        container("web", "exited"),
+        container("db", "running")
+    );
+    std::fs::write(&out, listed).unwrap();
+    let inspected = |file: &str, status: &str| {
+        let said = json!([{ "State": { "Status": status }, "Platform": "linux" }]);
+        std::fs::write(out.with_extension(file), said.to_string()).unwrap();
+    };
+    inspected("inspect.out", "exited");
+    inspected("started", "running");
+
+    assert!(home.kuai(&["plugin", "reaches", "-q"]).is_empty());
+    home.add("docker-reach");
+    let kind = "docker-reach/docker";
+    let reaches = home.json(&["plugin", "reaches"]);
+    assert_eq!(reaches["reaches"][0]["fields"][0]["id"], "container");
+    let options = ["plugin", "options", "docker-reach", "reach/docker"];
+    let options = home.json(&[&options[..], &["container", "we"]].concat());
+    assert_eq!(
+        options["options"],
+        json!([{ "value": "web", "detail": "nginx" }])
+    );
+    let add = |with: &[&str]| {
+        let mut args = vec!["host", "add", "网站", "--reach", kind];
+        args.extend(with.iter().flat_map(|with| ["--with", *with]));
+        args.push("-q");
+        home.run(&args)
+    };
+    let (ok, _, err) = add(&[]);
+    assert!(!ok && err.contains("容器"), "{err}");
+    let (ok, id, err) = add(&["container=web", "start=no"]);
+    assert!(ok, "{err}");
+    // 自己加的和列出来的都在；列出来的只读
+    let found = "docker-reach.containers.web";
+    let ids = home.wait("列出容器", || {
+        let ids = home.kuai(&["host", "list", "-q"]);
+        ids.contains(found).then_some(ids)
+    });
+    let ids: Vec<&str> = ids.lines().collect();
+    assert_eq!(ids, [id.as_str(), "docker-reach.containers.db", found]);
+    let err = home.fails(&["host", "set", found, "--name", "x"]);
+    assert!(err.contains("由插件列出"), "{err}");
+    let shown = home.json(&["host", "show", found]);
+    assert_eq!(shown["source"], "docker-reach/containers");
+
+    // 没运行的：设了不启动就说没运行，不拿 Windows 的写法再试
+    let err = home.fails(&["host", "test", "网站"]);
+    assert!(err.contains("容器 web 未运行"), "{err}");
+    assert!(!out.with_extension("exec").exists());
+    home.kuai(&["host", "set", "网站", "--with", "start=yes"]);
+    let tested = home.json(&["host", "test", "网站"]);
+    assert_eq!(
+        (&tested["os"], &tested["supported"]),
+        (&json!("Linux"), &json!(true))
+    );
+    let args = std::fs::read_to_string(out.with_extension("exec")).unwrap();
+    assert!(args.starts_with("exec\n-i\nweb\nsh\n-c\nsh -c "), "{args}");
+
+    // 装上、连上，在里面开会话、转发端口
+    let term = home.kuai(&["--host", "网站", "session", "new", "-q"]);
+    assert_eq!(
+        home.kuai(&["--host", id.as_str(), "session", "list", "-q"]),
+        term
+    );
+    assert!(home.kuai(&["session", "list", "-q"]).is_empty());
+    forwarded(&home, "网站");
+    // 列出来的是同一台：认得出
+    assert_eq!(home.kuai(&["--host", found, "session", "list", "-q"]), term);
+    let machine = |host: &str| home.json(&["host", "show", host])["machine"].clone();
+    assert!(machine(found).is_string());
+    assert_eq!(machine(found), machine("网站"));
+    home.kuai(&["--host", "网站", "session", "close", &term, "--yes"]);
+
+    // 停用插件：断开，列出来的不见了，自己加的说明原因
+    home.kuai(&["plugin", "disable", "docker-reach"]);
+    assert_eq!(home.kuai(&["host", "list", "-q"]), id);
+    let err = home.fails(&["host", "test", "网站"]);
+    assert!(err.contains("未安装或未启用"), "{err}");
+}
+
+#[cfg(windows)]
+#[test]
+fn 接入方式_wsl_reach() {
+    let Some(mut home) = Home::new() else { return };
+    let out = stand_in_with_inside(&mut home, "wsl");
+    std::fs::write(&out, "Ubuntu\r\nDebian\r\ndocker-desktop\r\n").unwrap();
+    std::fs::write(out.with_extension("--running.out"), "Debian\r\n").unwrap();
+    home.add("wsl-reach");
+    let ids = home.kuai(&["plugin", "hosts", "-q"]);
+    assert_eq!(ids, "wsl-reach.distros.Ubuntu\nwsl-reach.distros.Debian");
+    // 没写发行版的用默认的
+    home.kuai(&["host", "add", "wsl", "--reach", "wsl-reach/wsl"]);
+    let term = home.kuai(&["--host", "wsl", "session", "new", "-q"]);
+    let args = std::fs::read_to_string(out.with_extension("exec")).unwrap();
+    assert!(
+        args.starts_with("--distribution\nUbuntu\n--exec\nsh\n-c\n"),
+        "{args}"
+    );
+    forwarded(&home, "wsl");
+    home.kuai(&["--host", "wsl", "session", "close", &term, "--yes"]);
+    home.kuai(&["host", "set", "wsl", "--with", "distro=Arch"]);
+    let err = home.fails(&["host", "test", "wsl"]);
+    assert!(err.contains("未找到发行版 Arch"), "{err}");
 }
 
 #[test]

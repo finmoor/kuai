@@ -260,6 +260,52 @@ pub struct Server {
     /// 停用：配置留着，不连它
     #[serde(default, skip_serializing_if = "is_false")]
     pub disabled: bool,
+    /// 不经 ssh，由插件给出怎么进去；有它时地址可以空着，登录方式、跳板机都不用
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach: Option<Reach>,
+}
+
+impl Server {
+    /// 「目标」一栏写的：地址；不经 ssh 的见 [`Reach::shown`]。
+    pub fn shown_target(&self) -> String {
+        match &self.reach {
+            Some(reach) => reach.shown(),
+            None => self.destination.clone(),
+        }
+    }
+}
+
+/// 一种接入方式（插件的 `[[reach]]`）和它要填的。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reach {
+    pub plugin: String,
+    /// 清单里的编号
+    pub id: String,
+    #[serde(default, skip_serializing_if = "crate::form::Values::is_empty")]
+    pub values: crate::form::Values,
+}
+
+impl Reach {
+    /// `插件/编号`
+    pub fn kind(&self) -> String {
+        format!("{}/{}", self.plugin, self.id)
+    }
+
+    /// 写在地址那一栏的：填了的几样，都没填的是 [`Self::kind`]。
+    pub fn shown(&self) -> String {
+        let values: Vec<String> = (self.values.values())
+            .filter_map(|value| match value {
+                serde_json::Value::String(text) => Some(text.trim().to_string()),
+                serde_json::Value::Number(number) => Some(number.to_string()),
+                _ => None,
+            })
+            .filter(|text| !text.is_empty())
+            .collect();
+        match values.is_empty() {
+            true => self.kind(),
+            false => values.join(" "),
+        }
+    }
 }
 
 /// SSH 页的一台主机：只用 SSH 连，密码、口令不在这里。
@@ -311,6 +357,9 @@ pub struct Found {
     /// SSH 页的。编号是 `插件.来源.它自己的`
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<Host>,
+    /// 管理的主机（带 [`Server::reach`]）。编号同上
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<Server>,
     /// 现在不在线的是哪几台（编号）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub off: Vec<String>,
@@ -815,6 +864,19 @@ impl Server {
         if server.id.contains(['>', '/', ' ']) {
             bail!(tr("主机 ID 无效"));
         }
+        if let Some(reach) = &server.reach {
+            if reach.plugin.trim().is_empty() || reach.id.trim().is_empty() {
+                bail!(tr("接入方式无效"));
+            }
+            // 这几样是 ssh 的
+            return Ok(Server {
+                identity_file: None,
+                password_auth: false,
+                forward_agent: false,
+                jump: None,
+                ..server
+            });
+        }
         if server.destination.is_empty() {
             bail!(tr("主机地址为空"));
         }
@@ -967,7 +1029,9 @@ impl Store {
                     .position(|old| old.id == server.id)
                     .with_context(|| tf!("未找到主机 {id}", id = server.id))?;
                 let old = &self.servers[at];
-                let moved = old.destination != server.destination || old.jump != server.jump;
+                let moved = old.destination != server.destination
+                    || old.jump != server.jump
+                    || old.reach != server.reach;
                 server.machine = match moved {
                     true => None,
                     false => old.machine.clone(),
@@ -1215,8 +1279,15 @@ impl Store {
             .map(String::as_str)
     }
 
+    /// 管理的主机 `id`；插件列出来的也算。
     pub fn server(&self, id: &str) -> Option<&Server> {
-        self.servers.iter().find(|server| server.id == id)
+        self.every_server().find(|server| server.id == id)
+    }
+
+    /// 管理的主机：自己加的，后面是插件列出来的。
+    pub fn every_server(&self) -> impl Iterator<Item = &Server> {
+        let found = self.found.iter().flat_map(|one| &one.servers);
+        self.servers.iter().chain(found)
     }
 
     /// 连这台电脑配置的服务器 `id`：它的配置，和要依次经过的跳板机（从直接连的那台起，见
@@ -1236,6 +1307,12 @@ impl Store {
                     "{}",
                     tf!("主机 {name} 的跳板机设置有循环", name = target.name)
                 );
+            }
+            if next.reach.is_some() {
+                bail!(tf!(
+                    "主机 {name} 不经 SSH 连接，不能用作跳板机",
+                    name = next.name
+                ));
             }
             route.push(next);
             at = next;
@@ -1257,18 +1334,27 @@ impl Store {
 
     /// 主机 `id` 是哪个来源列出来的；自己加的是 None。
     pub fn found_by(&self, id: &str) -> Option<&Found> {
-        (self.found.iter()).find(|one| one.hosts.iter().any(|host| host.id == id))
+        (self.found.iter()).find(|one| {
+            one.hosts.iter().any(|host| host.id == id)
+                || one.servers.iter().any(|server| server.id == id)
+        })
     }
 
-    /// 这个动作改的是插件列出来的主机：是哪一台。
-    pub fn found_in(&self, op: &Op) -> Option<&Host> {
+    /// 这个动作改的是插件列出来的主机：是哪一台（名字）。
+    pub fn found_in(&self, op: &Op) -> Option<&str> {
         let id = match op {
             Op::PutHost { host } => &host.id,
             Op::RemoveHost { id } => id,
             Op::PutForward { forward } => &forward.host,
+            Op::SetServer { server } => &server.id,
+            Op::RemoveServer { id } => id,
             _ => return None,
         };
-        self.found_by(id)?.hosts.iter().find(|host| host.id == *id)
+        let one = self.found_by(id)?;
+        let host = (one.hosts.iter()).find(|host| host.id == *id);
+        let server = (one.servers.iter()).find(|server| server.id == *id);
+        host.map(|host| host.name.as_str())
+            .or_else(|| server.map(|server| server.name.as_str()))
     }
 
     pub fn group(&self, id: &str) -> Option<&Group> {
@@ -1865,6 +1951,79 @@ mod tests {
         assert_eq!(names(store.rerouted_without("bastion")), ["a", "b"]);
         assert_eq!(names(store.rerouted_without("a")), ["b"]);
         assert!(store.rerouted_without("c").is_empty());
+    }
+
+    #[test]
+    fn 不经_ssh_的主机_不用地址_不能当跳板机() {
+        let reach = Reach {
+            plugin: "docker-reach".into(),
+            id: "docker".into(),
+            values: [
+                ("container".to_string(), "web".into()),
+                ("start".to_string(), true.into()),
+                ("user".to_string(), " ".into()),
+            ]
+            .into(),
+        };
+        assert_eq!(
+            (reach.kind().as_str(), reach.shown().as_str()),
+            ("docker-reach/docker", "web")
+        );
+        let server = |id: &str| Server {
+            id: id.into(),
+            name: id.into(),
+            ..Server::default()
+        };
+        let mut store = Store::default();
+        let mut set = |server: Server| store.apply(&[Op::AddServer { server }], false);
+        assert!(set(server("a")).is_err(), "没有地址");
+        let inside = Server {
+            reach: Some(reach.clone()),
+            password_auth: true,
+            identity_file: Some("k".into()),
+            ..server("a")
+        };
+        set(inside.clone()).unwrap();
+        let nameless = Reach {
+            id: " ".into(),
+            ..reach.clone()
+        };
+        let bad = Server {
+            reach: Some(nameless),
+            ..server("b")
+        };
+        assert!(set(bad).is_err());
+        let through = Server {
+            destination: "u@in".into(),
+            jump: Some("a".into()),
+            ..server("c")
+        };
+        let err = set(through).unwrap_err().to_string();
+        assert!(err.contains("不能用作跳板机"), "{err}");
+        // ssh 的那几样不留
+        let kept = store.server("a").unwrap();
+        assert_eq!((kept.password_auth, &kept.identity_file), (false, &None));
+
+        // 插件列出来的也找得到，不能改、不能删
+        store.found = vec![Found {
+            id: "docker-reach/containers".into(),
+            servers: vec![Server {
+                id: "docker-reach.containers.db".into(),
+                ..inside
+            }],
+            ..Found::default()
+        }];
+        let listed = "docker-reach.containers.db";
+        assert!(store.server(listed).is_some());
+        assert_eq!(store.every_server().count(), 2);
+        assert_eq!(
+            store.found_by(listed).unwrap().id,
+            "docker-reach/containers"
+        );
+        let gone = Op::RemoveServer { id: listed.into() };
+        assert_eq!(store.found_in(&gone), Some("a"));
+        let own = Op::RemoveServer { id: "a".into() };
+        assert_eq!(store.found_in(&own), None);
     }
 
     #[test]

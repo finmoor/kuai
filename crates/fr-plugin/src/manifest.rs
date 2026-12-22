@@ -159,6 +159,9 @@ pub struct Manifest {
     /// 主机来源：自动列出一批主机
     #[serde(default)]
     pub hosts: Vec<HostsDef>,
+    /// 接入方式：不经 ssh 怎么进到一台主机里
+    #[serde(default)]
+    pub reach: Vec<ReachDef>,
     /// 一直跑着：kuaid 起来就起它，没人用也不结束。启用时会告诉用户
     #[serde(default)]
     pub resident: bool,
@@ -168,8 +171,9 @@ pub struct Manifest {
 }
 
 /// 清单最上面认得的 `[[…]]`。
-const KINDS: [&str; 9] = [
+const KINDS: [&str; 10] = [
     "setting", "notify", "notice", "trigger", "export", "command", "preview", "files", "hosts",
+    "reach",
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -358,6 +362,21 @@ pub struct HostsDef {
     pub fields: Vec<fr_core::form::Field>,
 }
 
+/// 一种接入方式（`reach.command`）：不经 ssh 怎么进到一台主机。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ReachDef {
+    pub id: String,
+    pub name: String,
+    pub name_en: String,
+    pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
+    /// 每台主机要填的
+    #[serde(rename = "field")]
+    pub fields: Vec<fr_core::form::Field>,
+}
+
 /// 每种都有的几样。
 struct Head<'a> {
     id: &'a String,
@@ -390,7 +409,7 @@ macro_rules! headed {
     )*};
 }
 
-headed!(Notify NoticeDef CommandDef Export Preview FilesDef HostsDef);
+headed!(Notify NoticeDef CommandDef Export Preview FilesDef HostsDef ReachDef);
 
 /// 后缀的写法归一：小写、不带点，去掉空的。
 fn suffixes(list: &[String]) -> Vec<String> {
@@ -468,6 +487,15 @@ impl Manifest {
         check_heads("hosts", manifest.hosts.iter().map(HostsDef::head))?;
         for hosts in &manifest.hosts {
             fr_core::form::check_fields(&hosts.fields)?;
+        }
+        check_heads("reach", manifest.reach.iter().map(ReachDef::head))?;
+        for reach in &manifest.reach {
+            fr_core::form::check_fields(&reach.fields)?;
+            // 填的跟着主机名单走，各端都看得到
+            let secret = |field: &&fr_core::form::Field| field.kind == fr_core::form::Kind::Secret;
+            if let Some(field) = reach.fields.iter().find(secret) {
+                return Err(format!("接入方式的 {} 不能是密码", field.id));
+            }
         }
         let ends = (manifest
             .preview
@@ -614,6 +642,9 @@ impl Manifest {
         }
         for one in &self.hosts {
             add(one.head(), &one.fields, What::Hosts {});
+        }
+        for one in &self.reach {
+            add(one.head(), &one.fields, What::Reach {});
         }
         all
     }
@@ -788,6 +819,7 @@ features = [
             ("files", "extensions = [\"zip\"]"),
             ("hosts", ""),
             ("preview", "extensions = [\"docx\"]"),
+            ("reach", ""),
         ] {
             let one = |id: &str| format!("[[{kind}]]\nid = \"{id}\"\n{more}\n");
             assert!(with(&one("a")).is_ok(), "{kind}");

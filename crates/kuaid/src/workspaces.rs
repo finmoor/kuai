@@ -153,8 +153,7 @@ impl Workspaces {
     pub fn apply_seen(&self, ops: &[Op], rev: Option<u64>) -> Result<(Store, Store)> {
         let mut guard = self.store.locked();
         let laid = self.with_found(Store::default());
-        if let Some(host) = ops.iter().find_map(|op| laid.found_in(op)) {
-            let name = host.name.as_str();
+        if let Some(name) = ops.iter().find_map(|op| laid.found_in(op)) {
             let message =
                 fr_core::tf!("「{name}」由插件列出，不能修改。请另存为自己的主机。", name);
             anyhow::bail!(fr_core::protocol::ApiError::new(

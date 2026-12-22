@@ -17,21 +17,70 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-/// 替身的外部程序：kuaid 拷成 `tailscale` 这样的名字，运行时照旁边的 `<名字>.out` 原样输出，参数记进
-/// `<名字>.args`。不是替身的回 false。
+/// 替身的外部程序：kuaid 拷成 `tailscale` 这样的名字，运行时照旁边的 `<名字>.<参数>.out`（哪个参数有
+/// 就用哪个）、`<名字>.out` 原样输出，参数记进 `<名字>.args`。不是替身的回 false。
+///
+/// `docker`、`wsl` 的 `exec` 是进到里面（[`inside`]），参数记进 `<名字>.exec`；`docker start` 以后
+/// `<名字>.inspect.out` 换成 `<名字>.started`。
 pub fn stand_in() -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
     let name = (exe.file_stem()).map(|stem| stem.to_string_lossy().to_lowercase());
-    if name.as_deref() != Some("tailscale") {
+    if !["tailscale", "docker", "wsl"].contains(&name.as_deref().unwrap_or_default()) {
         return false;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "exec" || arg == "--exec") {
+        let _ = std::fs::write(exe.with_extension("exec"), args.join("\n"));
+        let code = inside(args.last().map_or("", String::as_str));
+        std::process::exit(code.unwrap_or(1));
+    }
     let _ = std::fs::write(exe.with_extension("args"), args.join("\n"));
-    let said = std::fs::read(exe.with_extension("out")).unwrap_or_default();
-    let _ = std::io::stdout().write_all(&said);
+    if args.iter().any(|arg| arg == "start") {
+        let started = exe.with_extension("started");
+        let _ = std::fs::rename(started, exe.with_extension("inspect.out"));
+        return true;
+    }
+    let own = (args.iter()).find_map(|arg| {
+        // 参数里有路径的不是
+        let plain = arg.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        (plain.then(|| std::fs::read(exe.with_extension(format!("{arg}.out"))))?).ok()
+    });
+    let said = own.or_else(|| std::fs::read(exe.with_extension("out")).ok());
+    let _ = std::io::stdout().write_all(&said.unwrap_or_default());
     true
+}
+
+/// 在「里面」运行 `script`：主目录是环境变量 `FR_TEST_INSIDE` 指的那个。Linux 上真的用 sh 运行；
+/// Windows 上没有 Linux 的环境，当作已经装好了（`FR_TEST_KUAID` 指的那份），照脚本做的事直接做。
+fn inside(script: &str) -> Option<i32> {
+    use std::process::Command;
+    let home = std::env::var_os("FR_TEST_INSIDE")?;
+    let kuaid = std::env::var_os("FR_TEST_KUAID")?;
+    let mut cmd = match cfg!(windows) {
+        false => {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script])
+                .env("HOME", home)
+                .env_remove("FR_KUAID_HOME");
+            cmd
+        }
+        true if script.contains("git --version") => {
+            println!("git version 2.45.1\nKUAID-MISSING Linux x86_64 1 1");
+            return Some(0);
+        }
+        true => {
+            println!("KUAID-START");
+            let mut cmd = Command::new(kuaid);
+            let attach = script.contains("--attach");
+            cmd.arg(if attach { "--attach" } else { "--connect" })
+                .env("FR_KUAID_HOME", home);
+            cmd
+        }
+    };
+    cmd.env_remove("FR_SETTINGS").env_remove("FR_TEST_PATH");
+    cmd.status().ok()?.code()
 }
 
 const RULE: &str =

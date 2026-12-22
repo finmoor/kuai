@@ -1,5 +1,7 @@
 //! 主机和 ssh：接通、测试、转发主机，ssh 会话，导入书签、主机密码，ssh 的转发、密钥、配对和 sftp。
 
+use fr_plugin::proto::ReachCommand;
+
 use super::*;
 
 /// 带 `host` 的 `hello`：接通那台主机（没连着就拨，见 [`crate::dial`]），结果是它的握手结果；之后这条
@@ -7,8 +9,10 @@ use super::*;
 pub(super) fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask: &HelloAsk) {
     let abort = Arc::new(Abort::default());
     (conn.running.locked()).insert(id, Stop::Abort(abort.clone()));
+    let _caller = conn.dialing(id, &abort, ask.quiet);
     let store = shared.workspaces.get();
     let known = (store.server(ask.host.trim())).map(|server| server.machine.clone());
+    let found = store.found_by(ask.host.trim()).is_some();
     let opened = own_exe().and_then(|exe| {
         let local = Local {
             store,
@@ -38,12 +42,15 @@ pub(super) fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask:
     if let (Some(known), Some(machine)) = (known, machine.filter(|machine| !machine.is_empty()))
         && known.as_deref() != Some(machine)
     {
-        let seen = fr_core::store::Op::SeenServer {
-            id: ask.host.trim().to_string(),
-            machine: machine.to_string(),
-        };
-        if let Err(err) = shared.workspaces.apply(&[seen]) {
-            crate::daemon::log(&format!("记不下主机的标识：{err:#}"));
+        let id = ask.host.trim().to_string();
+        if found {
+            shared.sources.seen(shared, &id, machine);
+        } else {
+            let machine = machine.to_string();
+            let seen = fr_core::store::Op::SeenServer { id, machine };
+            if let Err(err) = shared.workspaces.apply(&[seen]) {
+                crate::daemon::log(&format!("记不下主机的标识：{err:#}"));
+            }
         }
     }
     {
@@ -76,6 +83,7 @@ pub(super) fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask:
 pub(super) fn test_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params: Value) {
     let abort = Arc::new(Abort::default());
     (conn.running.locked()).insert(id, Stop::Abort(abort.clone()));
+    let _caller = conn.dialing(id, &abort, false);
     let tested = (|| {
         let test: HostTest = serde_json::from_value(params).map_err(bad)?;
         let local = Local {
@@ -101,6 +109,7 @@ pub(super) fn test_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params:
 pub(super) fn forward_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params: Value) {
     let abort = Arc::new(Abort::default());
     (conn.running.locked()).insert(id, Stop::Abort(abort.clone()));
+    let _caller = conn.dialing(id, &abort, false);
     let ended = (|| {
         let ask: HostForward = serde_json::from_value(params).map_err(bad)?;
         let local = Local {
@@ -125,9 +134,8 @@ pub(super) fn net_open(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params: 
         let ask: fr_core::protocol::NetOpen = serde_json::from_value(params).map_err(bad)?;
         if ask.via.is_empty() {
             let stream = route::connect(&ask.host, ask.port, ask.wait)?;
-            let pipes = crate::dial::pipes::tcp(stream)?;
-            conn.relays
-                .open(id, (pipes, None, false), &conn.out, |_| {});
+            let pipes = crate::dial::pipes::tcp(stream);
+            conn.relays.open_net(id, pipes, ask.window, &conn.out);
             return Ok(());
         }
         let report = {
@@ -148,7 +156,7 @@ pub(super) fn net_open(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params: 
             }
         };
         report(Progress::Hop(Ok(())));
-        let pipes = link.net((&ask.host, ask.port), ask.wait);
+        let pipes = link.net((&ask.host, ask.port), ask.wait, ask.window > 0);
         drop(hold);
         let pipes = match pipes {
             Ok(pipes) => pipes,
@@ -163,11 +171,57 @@ pub(super) fn net_open(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, params: 
                 route::lost(run, step);
             }
         });
-        conn.relays
-            .open(id, (pipes, None, false), &conn.out, |_| {});
+        conn.relays.open_net(id, pipes, ask.window, &conn.out);
         Ok(())
     })();
     if let Err(err) = opened {
+        conn.relays.release(id);
+        conn.reply(id, Err(err));
+    }
+}
+
+/// `host.reach`：名单里不经 ssh 的一台怎么进去，问接入它的插件。在自己的线程里做。
+pub(super) fn reach_host(shared: &Shared, conn: &Arc<Conn>, id: u64, params: &Value) {
+    let wake = params["wake"] == true;
+    let reached = (required(params, "server"))
+        .and_then(|server| ask_reach(shared, conn, id, (&server, wake)))
+        .and_then(|(_, reached)| Ok(serde_json::to_value(crate::dial::reach::told(&reached))?));
+    conn.reply(id, reached);
+}
+
+/// 替请求 `id` 问插件：名单里的 `server` 怎么进去。`wake` 是有人等着：没开着的可以开起来，可以问他。
+fn ask_reach(
+    shared: &Shared,
+    conn: &Arc<Conn>,
+    id: u64,
+    (server, wake): (&str, bool),
+) -> Result<(crate::dial::Way, ReachCommand)> {
+    let store = shared.workspaces.get();
+    let way = crate::dial::Way::of(&store, server)?;
+    let reach = (way.nodes().0.reach.as_ref()).ok_or_else(|| bad_param("server"))?;
+    let abort = Arc::new(Abort::default());
+    (conn.running.locked()).insert(id, Stop::Abort(abort.clone()));
+    let reached = {
+        let _caller = conn.dialing(id, &abort, !wake);
+        shared.hosts.reach(reach, wake)
+    };
+    conn.running.locked().remove(&id);
+    Ok((way, reached?))
+}
+
+/// 替别的 kuaid 连名单里不经 ssh 的一台（`relay.open`，编号已经占着）：起插件给的命令。在自己的线程
+/// 里做。
+pub(super) fn relay_reach(shared: &Shared, conn: &Arc<Conn>, id: u64, ask: &RelayOpen) {
+    let opened = (|| -> Result<()> {
+        let (way, reached) = ask_reach(shared, conn, id, (&ask.server, !ask.quiet))?;
+        let cmd = crate::dial::reach::command(&reached, &ask.command);
+        let pipes = shared.hosts.spawn(cmd)?;
+        conn.relays
+            .open(id, (pipes, Some(way), false), &conn.out, |_| {});
+        Ok(())
+    })();
+    if let Err(err) = opened {
+        conn.relays.release(id);
         conn.reply(id, Err(err));
     }
 }

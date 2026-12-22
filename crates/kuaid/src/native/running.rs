@@ -277,7 +277,7 @@ impl Running {
             false => gone(),
         })?;
         let client = caller.as_ref().and_then(|caller| caller.client);
-        let asks = caller.is_some();
+        let asks = (caller.as_ref()).is_some_and(|caller| caller.person.here());
         let doing = Doing::new(lane.clone(), limit, caller);
         let token = asks.then(|| self.host.token(&doing));
         if let Some(by) = params.get_mut("by") {
@@ -469,7 +469,7 @@ pub fn search_path() -> Option<String> {
 }
 
 /// 命令 `name` 在 `path` 的哪个目录里。Windows 上没写扩展名的试几个。
-fn find_in(path: &str, name: &str) -> Option<PathBuf> {
+pub fn find_in(path: &str, name: &str) -> Option<PathBuf> {
     if name.contains(['/', '\\']) {
         return None;
     }

@@ -106,10 +106,10 @@ pub fn plan(
     live: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<Planned>> {
     let target = (store.resolved(host)).with_context(|| tf!("未找到主机 {id}", id = host))?;
-    // 手动连接的只在连着时经它（同同步）
-    let peers: Vec<Peer> = (store.servers.iter())
+    // 手动连接的只在连着时经它（同同步）；容器这类不经 ssh 的也是：多半就在这台上，不为它开起来
+    let peers: Vec<Peer> = (store.every_server())
         .filter(|server| !server.disabled && server.machine.as_deref() != Some(me))
-        .filter(|server| !server.manual_connect || live(&server.id))
+        .filter(|server| (!server.manual_connect && server.reach.is_none()) || live(&server.id))
         .map(|server| Peer {
             server: server.id.clone(),
             machine: server.machine.clone().unwrap_or_else(|| server.id.clone()),
@@ -385,10 +385,14 @@ pub fn report(shared: &Shared, report: &RouteReport) {
 /// 连 `host:port`，最多等 `wait` 毫秒（解析出几个地址的挨个试）。
 pub fn connect(host: &str, port: u16, wait: u64) -> Result<TcpStream> {
     let deadline = Instant::now() + Duration::from_millis(wait.max(1));
-    let addrs: Vec<_> = (host, port)
+    let mut addrs: Vec<_> = (host, port)
         .to_socket_addrs()
         .with_context(|| tf!("无法解析 {host}", host))?
         .collect();
+    if host.eq_ignore_ascii_case("localhost") {
+        // Windows 上连本机没人听的端口要两秒才说被拒绝，多半的服务只听 127.0.0.1：先试它
+        addrs.sort_by_key(std::net::SocketAddr::is_ipv6);
+    }
     let timeout = || anyhow!(tf!("超时（{n} 秒）", n = wait.div_ceil(1000)));
     let mut last = anyhow!(tf!("无法解析 {host}", host));
     for addr in addrs {
@@ -475,6 +479,7 @@ fn run_helper(host: &str, to_host: &str, to_port: &str) -> Result<i32> {
             via: route.via.clone(),
             run: plan.run,
             step,
+            window: 0,
         };
         let id = client.send(m::NET_OPEN, serde_json::to_value(&open)?, &[])?;
         match relayed(&mut client, id)? {

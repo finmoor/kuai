@@ -353,6 +353,8 @@ impl Plugin {
         if self.program.is_empty() {
             let label = match kinds.as_slice() {
                 [only] => crate::offers::label(only),
+                // 多半连着列出能接入的：说接入方式就够了
+                ["hosts", "reach"] => crate::offers::label("reach"),
                 _ => tr("扩展"),
             };
             let names: Vec<&str> = self.offers.iter().map(Offer::shown).collect();

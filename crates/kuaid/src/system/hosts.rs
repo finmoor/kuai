@@ -164,7 +164,7 @@ fn follow_list(
     let phases = shared.hosts.phases();
     let me = shared.workspaces.machine();
     // 主机菜单里的其他主机：名单里的，是这台自己的除外
-    let mut wanted: Vec<(String, Option<String>, Setting)> = (store.servers.iter())
+    let mut wanted: Vec<(String, Option<String>, Setting)> = (store.every_server())
         .filter(|server| server.machine.as_deref() != Some(me))
         .map(|server| {
             let phase = phases.get(&server.id).copied();

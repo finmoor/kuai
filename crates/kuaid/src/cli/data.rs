@@ -10,7 +10,7 @@ use fr_core::protocol::{
     CAP_GIT, FsStat, HostEvent, HostForward, HostSecret, HostTested, SecretStatus, method as m,
 };
 use fr_core::repo::StatusItem;
-use fr_core::store::{Op, RepoRef, Server, Store};
+use fr_core::store::{Op, Reach, RepoRef, Server, Store};
 use fr_core::tf;
 use serde_json::{Value, json};
 
@@ -1088,10 +1088,53 @@ fn current_state(
     state.filter(|state| state.url == proxy.url)
 }
 
+/// 名单里的主机；没有自己加的叫这个名字，再找插件列出来的。
 pub(super) fn find_server<'a>(store: &'a Store, query: &str) -> Result<&'a Server> {
-    out::resolve(&store.servers, query, trc("对象", "主机"), |server| {
-        (&server.id, &server.name)
+    let all: Vec<&Server> = store.every_server().collect();
+    let (own, _) = all.split_at(store.servers.len());
+    let named =
+        |server: &&Server| server.id == query || server.name.to_lowercase() == query.to_lowercase();
+    let listed = store.found_by(query).is_some() || !own.iter().any(named);
+    let pool = if listed { &all[..] } else { own };
+    out::resolve(pool, query, trc("对象", "主机"), |server| {
+        (server.id.as_str(), server.name.as_str())
     })
+    .copied()
+}
+
+/// 照 `--reach`、`--with` 改接入方式：换了一种的从头填，没换的只改给的几项。
+fn edit_reach(client: &Client, server: &mut Server, fields: &ServerSettings) -> Result<()> {
+    if let Some(reach) = &fields.reach {
+        let Some(kind) = optional(reach) else {
+            server.reach = None;
+            return Ok(());
+        };
+        let (plugin, id) = kind
+            .split_once('/')
+            .ok_or_else(|| out::usage(tr("接入方式应写成「插件名/方式」")))?;
+        if server.reach.as_ref().is_none_or(|old| old.kind() != kind) {
+            server.reach = Some(Reach {
+                plugin: plugin.into(),
+                id: id.into(),
+                ..Reach::default()
+            });
+        }
+    }
+    let Some(reach) = &mut server.reach else {
+        return match fields.with.is_empty() {
+            true => Ok(()),
+            false => Err(out::usage(tr("请用 --reach 指定接入方式"))),
+        };
+    };
+    if fields.reach.is_none() && fields.with.is_empty() {
+        return Ok(());
+    }
+    let wanted = reach.kind();
+    let kinds = fr_core::offers::of(&client.hello.machine, "reach");
+    let kind = (kinds.iter().find(|kind| kind.key() == wanted))
+        .ok_or_else(|| out::not_found(tr("接入方式"), &wanted))?;
+    (reach.values).extend(super::notify::parse(&kind.fields, &fields.with)?);
+    fr_core::form::check(&kind.fields, &reach.values).map_err(out::usage)
 }
 
 /// 照选项改主机的设置；跳板机在名单里找。
@@ -1100,7 +1143,16 @@ fn edit_server(store: &Store, server: &mut Server, fields: &ServerSettings) -> R
     if let Some(jump) = &link.jump {
         server.jump = match optional(jump) {
             None => None,
-            Some(query) => Some(find_server(store, &query)?.id.clone()),
+            Some(query) => {
+                let jump = find_server(store, &query)?;
+                if jump.reach.is_some() {
+                    return Err(out::usage(tf!(
+                        "主机 {name} 不经 SSH 连接，不能用作跳板机",
+                        name = jump.name
+                    )));
+                }
+                Some(jump.id.clone())
+            }
         };
     }
     if let Some(file) = &link.identity_file {
@@ -1162,30 +1214,69 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
     match cmd {
         HostCmd::List => {
             if ctx.json {
-                return out::json(&json!({ "items": store.servers }));
+                // 插件列出来的写明来源
+                let items = (store.every_server())
+                    .map(|server| {
+                        let mut item = serde_json::to_value(server)?;
+                        if let Some(one) = store.found_by(&server.id) {
+                            item["source"] = json!(one.id);
+                        }
+                        Ok(item)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                return out::json(&json!({ "items": items }));
             }
             if ctx.quiet {
-                return out::ids(store.servers.iter().map(|server| server.id.as_str()));
+                return out::ids(store.every_server().map(|server| server.id.as_str()));
             }
-            if store.servers.is_empty() {
+            if store.every_server().next().is_none() {
                 errln!("{}", tr("暂无主机"));
                 return Ok(());
             }
             let mut table =
                 Table::new(&[tr("编号"), tr("名称"), tr("目标"), tr("跳板机"), tr("状态")]);
-            for server in &store.servers {
+            for server in store.every_server() {
+                let state = match store.found_by(&server.id) {
+                    Some(one) => tf!("来自「{name}」", name = one.shown()),
+                    None => state(server).to_string(),
+                };
                 table.row(vec![
                     server.id.clone(),
                     server.name.clone(),
-                    server.destination.clone(),
+                    server.shown_target(),
                     name_of(&server.jump),
-                    state(server).into(),
+                    state,
                 ]);
             }
             table.print()
         }
         HostCmd::Show { host } => {
             let server = find_server(&store, &host)?;
+            if let Some(reach) = &server.reach {
+                let source = store.found_by(&server.id);
+                if ctx.json {
+                    let mut value = serde_json::to_value(server)?;
+                    if let Some(one) = source {
+                        value["source"] = json!(one.id);
+                    }
+                    return out::json(&value);
+                }
+                let state = match source {
+                    Some(one) => tf!("来自「{name}」", name = one.shown()),
+                    None => state(server).to_string(),
+                };
+                let mut rows = vec![
+                    (tr("编号"), server.id.clone()),
+                    (tr("名称"), server.name.clone()),
+                    (tr("接入方式"), reach.kind()),
+                ];
+                let start = server.start_dir.clone().unwrap_or_default();
+                rows.push((tr("目标"), reach.shown()));
+                rows.push((tr("初始目录"), start));
+                rows.push((tr("启动时自动连接"), out::yes_no(!server.manual_connect)));
+                rows.push((tr("状态"), state));
+                return out::fields(&rows);
+            }
             let secret: HostSecret =
                 client.call_as(m::HOST_SECRET_STATUS, json!({ "host": server.id }))?;
             if ctx.json {
@@ -1235,7 +1326,9 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 server.destination = destination;
             }
             edit_server(&store, &mut server, &fields)?;
-            if server.name.trim().is_empty() || server.destination.trim().is_empty() {
+            edit_reach(&mut client, &mut server, &fields)?;
+            let nowhere = server.reach.is_none() && server.destination.trim().is_empty();
+            if server.name.trim().is_empty() || nowhere {
                 return Err(out::usage(tr("请指定名称和目标")));
             }
             // 编号由发起的一端起（和桌面端一样：`s` 加毫秒数）；它是哪台电脑等连上了由常驻进程记
@@ -1265,8 +1358,11 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
             }
             if let Some(destination) = destination {
                 server.destination = destination;
+                // 给了地址就是经 SSH
+                server.reach = None;
             }
             edit_server(&store, &mut server, &fields)?;
+            edit_reach(&mut client, &mut server, &fields)?;
             // 整条换掉：只在主机上还是读到的那一份时存
             client.apply_at(vec![Op::SetServer { server }], store.version)?;
             Ok(())
@@ -1277,7 +1373,10 @@ pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 .collect::<Result<Vec<_>>>()?;
             let gone = |id: &str| picked.iter().any(|server| server.id == id);
             let mut impact: Vec<String> = (picked.iter())
-                .map(|server| format!("  {}  {}  {}", server.id, server.name, server.destination))
+                .map(|server| {
+                    let target = server.shown_target();
+                    format!("  {}  {}  {target}", server.id, server.name)
+                })
                 .collect();
             let users: Vec<&str> = (store.servers.iter())
                 .filter(|server| !gone(&server.id) && server.jump.as_deref().is_some_and(gone))

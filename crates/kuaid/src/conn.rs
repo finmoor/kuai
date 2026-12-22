@@ -35,7 +35,7 @@ use crate::dial::link::{Down, Sink};
 use crate::dial::{Abort, Front, Hosts, Local, Tunnel};
 use crate::events::Events;
 use crate::files::{self, Uploads};
-use crate::native::caller::{Person, Progress};
+use crate::native::caller::{self, Person, Progress};
 use crate::out::{Outbox, Wire};
 use crate::relay::{Login, Relays};
 use crate::secrets::Secrets;
@@ -49,9 +49,9 @@ mod requests;
 mod shared;
 use dispatch::handle;
 use hosts::{
-    connect_host, forward_host, host_secret, net_open, open_ssh, sftp_request, ssh_forward_request,
-    ssh_import_request, ssh_key_request, ssh_load_request, ssh_pair_request, system_watch,
-    test_host,
+    connect_host, forward_host, host_secret, net_open, open_ssh, reach_host, relay_reach,
+    sftp_request, ssh_forward_request, ssh_import_request, ssh_key_request, ssh_load_request,
+    ssh_pair_request, system_watch, test_host,
 };
 pub(crate) use requests::chat_open_native;
 pub(crate) use requests::refind_git;
@@ -282,33 +282,24 @@ impl Person for Asker {
 struct Called {
     conn: Arc<Conn>,
     request: u64,
-    caller: crate::native::caller::Caller,
+    caller: caller::Caller,
 }
 
 impl Called {
     fn new(conn: &Arc<Conn>, request: u64, params: &Value) -> Called {
         let stopped = Arc::new(AtomicBool::new(false));
         (conn.running.locked()).insert(request, Stop::Flag(stopped.clone()));
-        let caller = crate::native::caller::Caller {
-            client: fr_core::offers::Client::of(&conn.client.locked()),
-            person: Arc::new(Asker {
-                conn: Arc::downgrade(conn),
-                request,
-                progress: params["progress"] == true,
-            }),
-            stopped,
-        };
         Called {
             conn: conn.clone(),
             request,
-            caller,
+            caller: conn.caller_of(request, stopped, params["progress"] == true),
         }
     }
 
     /// 把 `job` 包成替这个请求做的；在哪个线程里做由调用的人定。
     fn wrap<T>(self, job: impl FnOnce() -> T) -> impl FnOnce() -> T {
         move || {
-            let _caller = crate::native::caller::scoped(Some(self.caller));
+            let _caller = caller::scoped(Some(self.caller));
             let done = job();
             self.conn.running.locked().remove(&self.request);
             done
@@ -522,6 +513,32 @@ impl Conn {
             env.push(("SSH_AUTH_SOCK".into(), sock));
         }
         env
+    }
+
+    /// 请求 `request` 的发起人；`stopped` 是取消了、断开了的标记。
+    fn caller_of(
+        self: &Arc<Self>,
+        request: u64,
+        stopped: Arc<AtomicBool>,
+        progress: bool,
+    ) -> caller::Caller {
+        caller::Caller {
+            client: fr_core::offers::Client::of(&self.client.locked()),
+            person: Arc::new(Asker {
+                conn: Arc::downgrade(self),
+                request,
+                progress,
+            }),
+            stopped,
+        }
+    }
+
+    /// 替这个客户端去连主机：到返回的这个值被丢掉为止，这个线程上问插件的照它填。`quiet` 时没人在场。
+    fn dialing(self: &Arc<Self>, request: u64, abort: &Abort, quiet: bool) -> caller::Scoped {
+        caller::scoped(Some(match quiet {
+            true => caller::Caller::nobody(abort.flag()),
+            false => self.caller_of(request, abort.flag(), false),
+        }))
     }
 
     /// 替这个客户端去登录主机（连接、测试连接）时的那一头：`request` 是引起的请求，提问、进度带它的

@@ -18,7 +18,7 @@ use fr_core::i18n::tr;
 use fr_core::plugins::{HostSource, SourceAsk, SourceSet, Sources as Listed, method as m};
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::ssh::Target;
-use fr_core::store::{Found, Host};
+use fr_core::store::{Found, Host, Reach, Server};
 use fr_core::tf;
 use fr_plugin::manifest::HostsDef;
 use fr_plugin::proto::{HostUp, ListedHost};
@@ -69,6 +69,8 @@ struct State {
     busy: BTreeSet<String>,
     /// 插件变过几次：列着的时候变了的，这一次不算数，要重列
     changes: u64,
+    /// 列出来的管理的主机是哪台电脑（[`Server::machine`]），连上过的才知道
+    machines: BTreeMap<String, String>,
     poked: bool,
 }
 
@@ -143,6 +145,14 @@ impl Sources {
     pub fn poke(&self) {
         self.state.locked().poked = true;
         self.wake.notify_all();
+    }
+
+    /// 连上了列出来的主机 `id`，它是电脑 `machine`：不存盘，这次运行里记着。
+    pub fn seen(&self, shared: &Shared, id: &str, machine: &str) {
+        let old = (self.state.locked().machines).insert(id.to_string(), machine.to_string());
+        if old.as_deref() != Some(machine) {
+            self.lay(shared);
+        }
     }
 
     /// 插件变了（启用、停用、卸载、改设置）：名单当场跟上，要列的叫醒后台的线程去列。
@@ -240,6 +250,8 @@ impl Sources {
             })
             .collect();
         shared.ssh_logins_changed(&changed);
+        // 接入方式变了的、不见了的：照旧设置连着的断开
+        shared.follow_servers(&before, &after);
     }
 
     /// `plugin.hosts.*`
@@ -366,6 +378,8 @@ impl Sources {
                     state.configs = configs;
                 }
             }
+            let dotted = format!("{plugin}.");
+            state.machines.retain(|id, _| !id.starts_with(&dotted));
             let last = std::mem::take(&mut state.last);
             let (gone, kept): (BTreeMap<_, _>, _) =
                 (last.into_iter()).partition(|(id, _)| id.starts_with(&prefix));
@@ -412,6 +426,20 @@ impl State {
             found.error = last.error.clone();
             let key = Some(config.key.clone()).filter(|key| !key.is_empty() && has_key(key));
             for listed in &last.listed {
+                if listed.reach.is_some() {
+                    let Some(mut server) = server_of(plugin, &id, listed) else {
+                        continue;
+                    };
+                    if found.servers.iter().any(|one| one.id == server.id) {
+                        continue;
+                    }
+                    server.machine = self.machines.get(&server.id).cloned();
+                    if listed.state == HostUp::Off {
+                        found.off.push(server.id.clone());
+                    }
+                    found.servers.push(server);
+                    continue;
+                }
                 let Some(mut host) = host_of(&id, listed, &config.user) else {
                     continue;
                 };
@@ -436,11 +464,47 @@ fn plain_user(user: &str) -> bool {
         && (user.chars()).all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | '@' | '\\'))
 }
 
+/// 列出来的一台的编号对不对。
+fn valid_id(id: &str) -> bool {
+    let known = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    !id.is_empty() && id.len() <= 100 && id.chars().all(known)
+}
+
+/// 插件写的名字、备注收成一行，太长的截断。
+fn one_line(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (line.chars().filter(|c| !c.is_control()).take(TEXT)).collect()
+}
+
+/// 列出来的一台带接入方式的写成管理的主机：由插件 `plugin` 自己接入。编号不对的不要。启动时不自动
+/// 连接。
+fn server_of(plugin: &str, source: &str, listed: &ListedHost) -> Option<Server> {
+    let reach = listed.reach.as_ref()?;
+    if !valid_id(&listed.id) || reach.id.is_empty() {
+        return None;
+    }
+    let name = one_line(&listed.name);
+    Some(Server {
+        id: Found::id_of(source, &listed.id),
+        name: if name.is_empty() {
+            listed.id.clone()
+        } else {
+            name
+        },
+        manual_connect: true,
+        reach: Some(Reach {
+            plugin: plugin.to_string(),
+            id: reach.id.clone(),
+            values: reach.values.clone(),
+        }),
+        ..Server::default()
+    })
+}
+
 /// 列出来的一台写成 SSH 主机。编号、地址、用户名写得不对的不要：地址要原样交给 ssh。
 fn host_of(source: &str, listed: &ListedHost, user: &str) -> Option<Host> {
-    let known = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
     let id = listed.id.as_str();
-    if id.is_empty() || id.len() > 100 || !id.chars().all(known) {
+    if !valid_id(id) {
         return None;
     }
     let user = match listed.user.trim() {
@@ -459,16 +523,12 @@ fn host_of(source: &str, listed: &ListedHost, user: &str) -> Option<Host> {
             port => port.to_string(),
         },
     };
-    let text = |text: &str| -> String {
-        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        (line.chars().filter(|c| !c.is_control()).take(TEXT)).collect()
-    };
-    let name = text(&listed.name);
+    let name = one_line(&listed.name);
     Some(Host {
         id: Found::id_of(source, id),
         name: if name.is_empty() { host.into() } else { name },
         destination: target.compose(),
-        note: Some(text(&listed.note)).filter(|note| !note.is_empty()),
+        note: Some(one_line(&listed.note)).filter(|note| !note.is_empty()),
         ..Host::default()
     })
 }
@@ -623,6 +683,50 @@ mod tests {
         assert_eq!(at(&shared), None);
         shared.sources.lay(&shared);
         assert!(laid(&shared).is_empty());
+    }
+
+    #[test]
+    fn 带接入方式的写成管理的主机_由自己接入() {
+        use fr_plugin::proto::ListedReach;
+        let def = HostsDef {
+            id: "all".into(),
+            ..HostsDef::default()
+        };
+        let reach = ListedReach {
+            id: "docker".into(),
+            values: Values::from([("container".to_string(), "web".into())]),
+        };
+        let one = ListedHost {
+            reach: Some(reach.clone()),
+            state: HostUp::Off,
+            ..listed("web", "")
+        };
+        let bad = ListedHost {
+            id: "a>b".into(),
+            ..one.clone()
+        };
+        let mut state = State::default();
+        let last = Last {
+            at: Some(Instant::now()),
+            listed: vec![one, bad, listed("h", "h")],
+            error: String::new(),
+        };
+        state.last.insert("docker/all".into(), last);
+        (state.machines).insert("docker.all.web".into(), "m1".into());
+        let found = state.found("docker", &def, &|_| false);
+        let [server] = found.servers.as_slice() else {
+            panic!("{found:?}");
+        };
+        assert_eq!(
+            (server.id.as_str(), server.name.as_str(), &server.machine),
+            ("docker.all.web", "web", &Some("m1".to_string()))
+        );
+        let given = server.reach.as_ref().unwrap();
+        assert_eq!(given.kind(), "docker/docker");
+        assert_eq!(given.values, reach.values);
+        assert!(server.manual_connect);
+        assert_eq!(found.off, ["docker.all.web"]);
+        assert_eq!(found.hosts.len(), 1);
     }
 
     #[test]

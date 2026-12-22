@@ -1602,6 +1602,9 @@ pub struct Server {
     /// 时记下，别的电脑经本机连它时也认得。不在表单里；改了地址、跳板机就清掉，下次连上再记
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
+    /// 不经 ssh 的：插件给出怎么进去（[`fr_core::store::Reach`]）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach: Option<fr_core::store::Reach>,
 }
 
 /// 把服务器上的一个目录映射成本机的盘符或文件夹。
@@ -1750,6 +1753,7 @@ impl Server {
             manual_connect: server.manual_connect,
             disabled: server.disabled,
             machine: server.machine.clone(),
+            reach: server.reach.clone(),
         }
     }
 
@@ -1773,6 +1777,7 @@ impl Server {
             start_dir: self.start_dir.clone(),
             manual_connect: self.manual_connect,
             disabled: self.disabled,
+            reach: self.reach.clone(),
         }
     }
 

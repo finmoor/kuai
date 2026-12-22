@@ -442,6 +442,9 @@ pub mod method {
     pub const HOST_SECRET_DELETE: &str = "host.secret.delete";
     pub const HOST_SECRET_STATUS: &str = "host.secret.status";
     pub const HOST_FORWARD: &str = "host.forward";
+    /// 名单里不经 ssh 的一台（`{ "server", "wake" }`，`wake`：没开着的可不可以开起来）是什么系统、
+    /// 要不要一直连着（[`super::HostReach`]）：别的 kuaid 要经这台连它（`relay.open`）时先问
+    pub const HOST_REACH: &str = "host.reach";
 
     /// 主机信息（[`super::SystemAsk`]）：隔几秒一份，取消为止
     pub const SYSTEM_WATCH: &str = "system.watch";
@@ -1599,9 +1602,23 @@ pub struct RouteReport {
     pub said: String,
 }
 
+/// `host.reach` 的结果：接入它的插件说的。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostReach {
+    /// `linux`、`windows`；不知道是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub os: String,
+    /// 里面有会话时，没人用也不断开
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep: bool,
+}
+
 /// `net.open` 的参数：连 `host:port`，最多等 `wait` 毫秒；`via` 是名单里的一台（经它连），空着这台
 /// 自己连。连上了字节同转接（`relay.input` 写进去，输出一块块回来，结束时回 `{code}`）。经别的主机
 /// 时带上 `run`、`step`（找路的编号、第几条），报进度用。
+///
+/// 带 `window` 的有流量控制：两个方向上，发出去、那头还没收下的都不超过这么多字节。收下多少说多少：
+/// 写进去的经结果 `{"ack": 字节数}`（不带负载的一块），输出的经 `relay.input` 的 `ack`。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NetOpen {
     pub host: String,
@@ -1613,6 +1630,8 @@ pub struct NetOpen {
     pub run: u64,
     #[serde(default)]
     pub step: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub window: u64,
 }
 
 /// `ssh.load` 的参数（SSH 页的「负载」）。隔几秒回一份 [`SystemInfo`]；没有 `/proc` 的系统报不出，最后

@@ -1,17 +1,19 @@
-//! 功能点里各端来问的（`plugin.run`、`plugin.field.options`、`plugin.using`），和插件回的
-//! [`Outcome`] 里 kuaid 自己做的那几样。
+//! 功能点里各端来问的（`plugin.run`、`plugin.field.options`、`plugin.using`）、连主机时要问的
+//! （`reach.command`），和插件回的 [`Outcome`] 里 kuaid 自己做的那几样。
 
 use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::offers::What;
 use fr_core::plugins::{Options, OptionsAsk, Outcome, RunAsk, Using};
 use fr_core::protocol::{ApiError, ErrorCode};
+use fr_core::store::Reach;
 use fr_core::tf;
-use fr_plugin::proto::{CommandRun, FieldAsk};
+use fr_plugin::proto::{CommandRun, FieldAsk, ReachAsk, ReachCommand};
 use fr_plugin::rpc::RpcError;
 use serde_json::Value;
 
 use super::Native;
+use super::running::{find_in, search_path};
 
 /// 一个字段最多给几个选项
 const OPTIONS: usize = 1000;
@@ -81,6 +83,44 @@ impl Native {
             }
         });
         Ok(done)
+    }
+
+    /// `reach.command`：不经 ssh 怎么进到 `reach`。命令照 [`search_path`] 找好，把它带上。`wake`：没
+    /// 开着的可不可以开起来。
+    pub fn reach(&self, reach: &Reach, wake: bool) -> Result<ReachCommand> {
+        let plugins = &self.0.plugins;
+        let name = &reach.plugin;
+        let kind = (plugins.offer(name, "reach", &reach.id)).ok_or_else(|| {
+            let missing = tf!("插件「{name}」未安装或未启用", name);
+            ApiError::new(ErrorCode::Unsupported, missing)
+        })?;
+        let values = fr_core::form::filled(&kind.fields, &reach.values);
+        fr_core::form::check(&kind.fields, &values)
+            .map_err(|said| ApiError::new(ErrorCode::Failed, said))?;
+        let ask = ReachAsk {
+            reach: reach.id.clone(),
+            values,
+            wake,
+            by: Default::default(),
+        };
+        let mut reached: ReachCommand = (plugins.get(name))
+            .and_then(|running| running.call("reach.command", &ask))
+            .map_err(failed(name, "接入方式"))?;
+        let program = (reached.prefix.first_mut()).filter(|program| !program.is_empty());
+        let program = program.ok_or_else(|| {
+            let empty = tf!("插件「{name}」未给出接入命令", name);
+            ApiError::new(ErrorCode::Failed, empty)
+        })?;
+        if let Some(path) = search_path() {
+            if let Some(found) = find_in(&path, program) {
+                *program = found.to_string_lossy().into_owned();
+            }
+            let known = (reached.env.keys()).any(|name| name.eq_ignore_ascii_case("PATH"));
+            if !known {
+                reached.env.insert("PATH".into(), path);
+            }
+        }
+        Ok(reached)
     }
 
     /// `plugin.field.options`：由插件给选项的字段现在有哪些。

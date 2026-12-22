@@ -202,6 +202,8 @@ pub enum PluginCmd {
     Outdated,
     #[command(about = tr("列出插件提供的命令"))]
     Commands,
+    #[command(about = tr("列出插件提供的接入方式"))]
+    Reaches,
     #[command(about = tr("运行插件提供的命令"))]
     Run {
         #[arg(value_name = trc("参数名", "命令"), help = tr("写成「插件名/命令」（见 kuai plugin commands）"))]
@@ -934,7 +936,7 @@ pub enum HostCmd {
     Add {
         #[arg(value_name = trc("参数名", "名称"), required_unless_present = "from")]
         name: Option<String>,
-        #[arg(value_name = trc("参数名", "目标"), required_unless_present = "from", help = tr("user@host、ssh://user@host:port 或 ~/.ssh/config 中的别名"))]
+        #[arg(value_name = trc("参数名", "目标"), required_unless_present_any = ["from", "reach"], conflicts_with = "reach", help = tr("user@host、ssh://user@host:port 或 ~/.ssh/config 中的别名"))]
         destination: Option<String>,
         #[command(flatten)]
         fields: ServerSettings,
@@ -978,6 +980,10 @@ pub enum HostCmd {
 pub struct ServerSettings {
     #[command(flatten)]
     pub server: ServerFields,
+    #[arg(long, value_name = trc("参数名", "接入方式"), conflicts_with_all = ["jump", "identity_file", "forward_agent", "password_auth"], help = tr("不经 SSH，按插件提供的方式连接，写成「插件名/方式」（见 kuai plugin reaches）；- 表示经 SSH"))]
+    pub reach: Option<String>,
+    #[arg(long = "with", value_name = trc("参数名", "名称=值"), help = tr("接入方式要填的项，可重复，如 --with container=web"))]
+    pub with: Vec<String>,
     #[arg(long, value_name = trc("参数名", "目录"), help = tr("浏览目录的起点；- 表示主目录"))]
     pub start_dir: Option<String>,
     #[arg(long, value_name = "yes|no", help = tr("启动时自动连接"))]

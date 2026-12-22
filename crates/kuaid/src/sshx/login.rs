@@ -18,6 +18,8 @@ pub struct Node {
     pub identity_file: Option<String>,
     pub password_auth: bool,
     pub forward_agent: bool,
+    /// 不经 ssh 的：怎么进去（见 [`crate::dial::reach`]）
+    pub reach: Option<fr_core::store::Reach>,
 }
 
 impl From<&Host> for Node {
@@ -28,6 +30,7 @@ impl From<&Host> for Node {
             identity_file: super::vault::key_file(host),
             password_auth: host.password_auth,
             forward_agent: host.forward_agent,
+            reach: None,
         }
     }
 }
@@ -41,6 +44,7 @@ impl From<&Server> for Node {
             identity_file: (server.identity_file.clone()).filter(|_| !server.password_auth),
             password_auth: server.password_auth,
             forward_agent: server.forward_agent,
+            reach: server.reach.clone(),
         }
     }
 }

@@ -7,7 +7,8 @@
 //! `host.forward`，发在到它的链路上），再把那个端口转过来；更往后的一层层往前转。各段各登录各的，
 //! 一段停了整条停。
 //!
-//! 每条转发另登录一次。之后可以改成在链路上搬字节（不另登录），要先有按 `scope` 的流量控制。
+//! 每条转发另登录一次。不经 ssh 的主机（[`super::reach`]）没有这个 ssh：在到它的链路上搬字节，见
+//! [`super::carry`]。
 
 use crate::sync::LockExt as _;
 use std::net::{Ipv4Addr, TcpListener};
@@ -24,7 +25,7 @@ use serde_json::{Value, json};
 
 use super::link::{Down, Stream, Streamed};
 use super::pipes::Ctl;
-use super::{Front, Hop, Hosts, Local, Node, Plan, Way, start};
+use super::{Front, Hop, Hosts, Local, Node, Plan, Way, carry, start};
 
 /// 一条开着（或者正在开）的转发。
 pub(super) struct Live {
@@ -115,7 +116,12 @@ impl Hosts {
         let way = Way::of(&local.store, key)?.plain();
         // 这台电脑起的 ssh 连的总是名单里的那台：别的主机名下的，是最前面那台
         let first = key.split('>').next().unwrap_or(key);
-        let plan = Plan::new(first, front, local, (None, false))?;
+        // 不经 ssh 的没有它：在链路上搬
+        let reach = (local.store.server(first)).is_some_and(|server| server.reach.is_some());
+        let plan = match reach {
+            true => None,
+            false => Some(self.plan(first, front, local, (None, false))?),
+        };
         let listen = pick_port(ask)?;
         let live = Arc::new(Live {
             key: key.to_string(),
@@ -124,17 +130,17 @@ impl Hosts {
         });
         self.forwards.locked().push(live.clone());
         let to = (if ask.ipv4 { "127.0.0.1" } else { "localhost" }, ask.port);
-        let ended = self.forward_to(&plan, front, key, (listen, to), &live);
+        let ended = self.forward_to((plan.as_ref(), local), front, key, (listen, to), &live);
         (self.forwards.locked()).retain(|other| !Arc::ptr_eq(other, &live));
         ended
     }
 
     /// 把 `key` 上的 `to`（地址、端口）转到这台电脑的 `listen`，到结束为止（`plan`：怎么连名单里
-    /// 最前面那台）。名单里的主机另起一个 ssh；别的主机名下的（`via>server`），先请 `via` 把它转到
-    /// `via` 上一个空着的端口，再把那个端口转过来（`via` 也可以是名下的，一层层往前）。
+    /// 最前面那台；不经 ssh 的没有）。名单里的主机另起一个 ssh；别的主机名下的（`via>server`），先请
+    /// `via` 把它转到 `via` 上一个空着的端口，再把那个端口转过来（`via` 也可以是名下的，一层层往前）。
     fn forward_to(
         &self,
-        plan: &Plan,
+        (plan, local): (Option<&Plan>, &Local),
         front: &Front,
         key: &str,
         (listen, to): (u16, (&str, u16)),
@@ -142,11 +148,14 @@ impl Hosts {
     ) -> Result<()> {
         let (host, port) = to;
         let Some((via, server)) = key.rsplit_once('>') else {
+            let Some(plan) = plan else {
+                return self.forward_over(local, front, key, (listen, to), live);
+            };
             return self.retry_plain(plan, front, |plain| {
                 self.forward_once(plan, front, plain, (listen, (host, port)), live)
             });
         };
-        let stream = self.forward_on(plan.local, front, (via, server), to)?;
+        let stream = self.forward_on(local, front, (via, server), to)?;
         // 等它那边开起来：第一块是它那边监听的端口
         let far = loop {
             if front.abort.fired() {
@@ -179,7 +188,8 @@ impl Hosts {
             }
         });
         // 它那边只听 127.0.0.1：写 localhost 的话，Windows 版的 sshd 先连 ::1，连不上不再试 127.0.0.1
-        let ended = self.forward_to(plan, front, via, (listen, ("127.0.0.1", far)), live);
+        let to = (listen, ("127.0.0.1", far));
+        let ended = self.forward_to((plan, local), front, via, to, live);
         stream.close();
         ended
     }
@@ -218,6 +228,44 @@ impl Hosts {
                 Err(err) => return Err(err),
             }
         }
+    }
+
+    /// 名单里不经 ssh 的 `key`：在到它的链路上转，到叫停、链路断了为止。
+    fn forward_over(
+        &self,
+        local: &Local,
+        front: &Front,
+        key: &str,
+        (listen, to): (u16, (&str, u16)),
+        live: &Arc<Live>,
+    ) -> Result<()> {
+        let way = Way::of(&local.store, key)?;
+        let (link, _) = self.link((key, &way), front, local)?;
+        let lost = || match link.down() {
+            Some(down) => ApiError::new(ErrorCode::Failed, down.message()),
+            None => ApiError::new(ErrorCode::Failed, tr("连接已断开")),
+        };
+        // 转着的时候链路算有人用
+        let _hold = link.hold().ok_or_else(lost)?;
+        let (listener, port) = carry::Port::listen(listen)?;
+        let ctl: Arc<dyn Ctl> = port.clone();
+        front.abort.watch(&ctl);
+        live.running(&ctl);
+        (front.progress)(HostEvent {
+            port: Some(listen),
+            ..Default::default()
+        });
+        port.serve(listener, &link, to);
+        front.abort.clear();
+        let halted = live.ended();
+        if front.abort.fired() {
+            return Ok(());
+        }
+        Err(match halted {
+            Some(why) => ApiError::new(ErrorCode::Failed, why.message()),
+            None => lost(),
+        }
+        .into())
     }
 
     /// 起一次转发用的 ssh，等到它结束。`plain`：用密钥登录的那几台不自动回答知道的口令。

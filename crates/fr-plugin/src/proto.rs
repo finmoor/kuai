@@ -48,13 +48,14 @@ pub struct Lanes {
 
 impl Lanes {
     /// 走 `act` 那条道的方法。
-    pub const ACT: [&str; 7] = [
+    pub const ACT: [&str; 8] = [
         "command.run",
         "connect.open",
         "files.get",
         "files.put",
         "forge.create",
         "oneshot",
+        "reach.command",
         "step.run",
     ];
 }
@@ -642,6 +643,58 @@ pub struct ListedHost {
     pub note: String,
     #[serde(default)]
     pub state: HostUp,
+    /// 不经 ssh 连的：用自己的哪一种接入方式。带它的进主机菜单，地址可以不写
+    #[serde(default)]
+    pub reach: Option<ListedReach>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ListedReach {
+    /// 清单里 `[[reach]]` 的编号
+    pub id: String,
+    #[serde(default)]
+    pub values: fr_core::form::Values,
+}
+
+/// `reach.command`：怎么进去。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReachAsk {
+    /// 清单里 `[[reach]]` 的编号
+    pub reach: String,
+    /// 添加主机时填的（清单的 `[[reach.field]]`）
+    #[serde(default)]
+    pub values: fr_core::form::Values,
+    /// 没开着的可不可以开起来。只是看一眼它的情况时是 `false`：没开着就报错
+    #[serde(default)]
+    pub wake: bool,
+    #[serde(default)]
+    pub by: By,
+}
+
+/// 在主机上运行 `prefix`＋`shell`＋一行脚本，标准输入输出当管子用。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReachCommand {
+    /// 程序和参数，后面接着的在里面运行
+    pub prefix: Vec<String>,
+    /// 里面用什么运行脚本，脚本是它的最后一个参数。不写是 `["sh", "-c"]`
+    #[serde(default)]
+    pub shell: Vec<String>,
+    /// 运行 `prefix` 时另加的环境变量
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// 里面是什么系统，不写就两种都试
+    #[serde(default)]
+    pub os: Option<ReachOs>,
+    /// 里面有会话时，没人用也不断开：断了它会自己关掉的（WSL）
+    #[serde(default)]
+    pub keep: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReachOs {
+    Linux,
+    Windows,
 }
 
 /// 开没开机。

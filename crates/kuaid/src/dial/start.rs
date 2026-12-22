@@ -33,8 +33,12 @@ pub struct Jump {
 /// 等的是谁、进度报给谁。
 #[derive(Clone)]
 pub struct Watch {
-    /// 目标主机的 ssh 目标（报错里用）
+    /// 目标主机的 ssh 目标（报错里用）；不经 ssh 的是它的名字
     pub destination: String,
+    /// 不经 ssh 的（[`super::reach`]）：报错照原话说，不提登录
+    pub reach: bool,
+    /// 里面有会话时，没人用也不断开
+    pub keep: bool,
     /// 依次经过的跳板机
     pub jumps: Vec<Jump>,
     /// 经跳板机时每登录上一台报一次：已经登录上的台数（跳板机按顺序算，最后是目标主机）。
@@ -52,6 +56,9 @@ pub struct Ready {
     pub ctl: Arc<dyn Ctl>,
     /// 主机的 kuaid 握手时报的新功能（[`Hello::capabilities`]）
     pub capabilities: Vec<String>,
+    /// 同 [`Watch::reach`]、[`Watch::keep`]
+    pub reach: bool,
+    pub keep: bool,
 }
 
 pub enum Started {
@@ -111,7 +118,14 @@ pub fn start(pipes: Pipes, expect_marker: bool, watch: &Watch) -> Result<Started
     let timed_out = || watchdog.as_ref().is_some_and(Watchdog::timed_out) || deadline.timed_out();
     let give_up = |noise: &[String]| {
         let _ = ctl.wait();
-        connect_error(&watch.destination, &stderr, noise, jumps, timed_out())
+        match watch.reach {
+            true => reach_error(&watch.destination, &stderr, noise, timed_out()),
+            false => connect_error(&watch.destination, &stderr, noise, jumps, timed_out()),
+        }
+    };
+    let fail = |failure: GaveUp| match watch.reach {
+        true => ApiError::new(ErrorCode::Failed, failure.message).into(),
+        false => failed(&stderr, failure),
     };
 
     // 握手请求先发出去，省一次往返。没装 kuaid 时远程的 sh 不读它，丢掉就是了。
@@ -143,11 +157,11 @@ pub fn start(pipes: Pipes, expect_marker: bool, watch: &Watch) -> Result<Started
                 let timed_out = timed_out();
                 let failure = give_up(&noise);
                 // ssh 自己出的错（连不上、登录不了）退出码是 255；别的退出码是主机上那条命令的：
-                // 登录上了，只是这种写法它跑不了
-                if code.is_some_and(|code| code != 255) && !timed_out {
+                // 登录上了，只是这种写法它跑不了。不经 ssh 的分不出来，都当作后一种
+                if code.is_some_and(|code| code != 255 || watch.reach) && !timed_out {
                     return Ok(Started::Refused(failure.message));
                 }
-                return Err(failed(&stderr, failure));
+                return Err(fail(failure));
             }
             let line = line.trim_end();
             if line == START_MARKER {
@@ -191,7 +205,7 @@ pub fn start(pipes: Pipes, expect_marker: bool, watch: &Watch) -> Result<Started
             return Ok(Started::Silent { said, timed_out });
         }
         // 读到头了，或者期限到了、ssh 被结束了：按连接失败报
-        Ok(None) | Err(_) => return Err(failed(&stderr, give_up(&[]))),
+        Ok(None) | Err(_) => return Err(fail(give_up(&[]))),
     };
     drop(watchdog);
     drop(deadline);
@@ -213,6 +227,8 @@ pub fn start(pipes: Pipes, expect_marker: bool, watch: &Watch) -> Result<Started
         stderr,
         ctl,
         capabilities: hello.capabilities,
+        reach: watch.reach,
+        keep: watch.keep,
     }))
 }
 
@@ -562,6 +578,31 @@ struct GaveUp {
     trouble: Trouble,
     reason: String,
     ssh: String,
+}
+
+/// 不经 ssh 的没进去：照它的原话说。`noise`：标准输出里的（有的程序把错写在这里）。
+fn reach_error(name: &str, log: &StderrLog, noise: &[String], timed_out: bool) -> GaveUp {
+    // 读线程可能还没把最后的报错收齐
+    std::thread::sleep(Duration::from_millis(50));
+    let stderr = log.tail();
+    let lines: Vec<&str> = match stderr.is_empty() {
+        true => noise.iter().map(String::as_str).collect(),
+        false => stderr.lines().collect(),
+    };
+    let said: Vec<&str> = (lines.into_iter().map(str::trim))
+        .filter(|line| !line.is_empty())
+        .collect();
+    let hint = match (timed_out, said.is_empty()) {
+        (true, _) => tr("连接超时").to_string(),
+        (_, true) => tr("连接失败").to_string(),
+        (_, false) => said[said.len().saturating_sub(3)..].join(" "),
+    };
+    GaveUp {
+        message: tf!("无法连接 {destination}：{hint}", destination = name, hint),
+        trouble: Trouble::Target,
+        reason: hint,
+        ssh: stderr,
+    }
 }
 
 /// 把 ssh 的报错翻译成用户看得懂的话。
