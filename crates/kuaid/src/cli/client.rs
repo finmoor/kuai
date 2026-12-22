@@ -118,10 +118,20 @@ impl Client {
         Ok(client)
     }
 
+    /// 另开一条连接，就到这台电脑的常驻进程为止，不管 `--host`。
+    pub fn here() -> Result<Client> {
+        crate::bridge::open().and_then(Client::over)
+    }
+
+    /// 通到了哪台主机：它在这台电脑名单里的键。
+    pub fn joined(&self) -> Option<&str> {
+        self.joined.as_deref()
+    }
+
     /// 另开一条连接通到 `host`（编号或名称，在这台电脑的名单里找）：一条命令要同时和两台主机说话时用
     /// （`--host` 给的那台照旧是 [`Self::connect`]）。
     pub fn to_host(host: &str) -> Result<Client> {
-        let mut client = crate::bridge::open().and_then(Client::over)?;
+        let mut client = Client::here()?;
         let (key, name) = client.locate(host)?;
         client.join(&key, &name)?;
         Ok(client)

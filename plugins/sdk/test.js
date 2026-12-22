@@ -313,6 +313,68 @@ test("网页：只认带着那一段的，WebSocket 也是；关了连着的断�
   assert.deepEqual(await get(at), ["ECONNREFUSED"]);
 });
 
+test("WebSocket：收发文字、二进制、分几段的，答 ping；对方关了、说错了话断开", async () => {
+  const { webPage, webSocket } = require(SDK);
+  const page = await webPage(() => {}, {
+    socket(req, socket, head) {
+      const ws = webSocket(req, socket, head);
+      ws?.on("data", (one) => ws.write(typeof one === "string" ? `${one}！` : one)).on("close", () => gone(req.url));
+    },
+  });
+  let gone;
+  const { port, path: at } = page.web;
+  const frame = (first, body, mask = true) => {
+    const long = Buffer.alloc(body.length > 65535 ? 10 : body.length > 125 ? 4 : 2);
+    long[0] = first;
+    long[1] = (mask ? 128 : 0) | (body.length > 65535 ? 127 : body.length > 125 ? 126 : body.length);
+    if (long.length === 4) long.writeUInt16BE(body.length, 2);
+    if (long.length === 10) long.writeBigUInt64BE(BigInt(body.length), 2);
+    const key = Buffer.from([1, 2, 3, 4]);
+    return Buffer.concat(mask ? [long, key, body.map((byte, i) => byte ^ key[i & 3])] : [long, body]);
+  };
+  /** 握手的同时把 `sent` 一起发过去，回收到的全部。 */
+  const talk = (sent, headers = {}) =>
+    new Promise((resolve) => {
+      const parts = [];
+      const socket = net.connect(port, "127.0.0.1", () => {
+        const all = { "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version": 13, ...headers };
+        const lines = Object.entries(all).map(([name, value]) => `${name}: ${value}\r\n`);
+        const hello = `GET ${at}ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n${lines.join("")}\r\n`;
+        socket.write(Buffer.concat([Buffer.from(hello), ...sent]));
+      });
+      socket.on("data", (part) => parts.push(part)).on("error", () => {});
+      socket.on("close", () => resolve(Buffer.concat(parts)));
+    });
+  const closed = new Promise((resolve) => (gone = resolve));
+  const big = Buffer.alloc(70_000, "k");
+  const bye = frame(0x88, Buffer.from([3, 232]));
+  const got = await talk([
+    frame(0x81, Buffer.from("你好")),
+    frame(0x01, Buffer.from("分")),
+    frame(0x89, Buffer.from("p")),
+    frame(0x80, Buffer.from("段")),
+    frame(0x82, big),
+    bye,
+  ], { "Sec-WebSocket-Protocol": "binary, base64" });
+  const [head, body] = [got.subarray(0, got.indexOf("\r\n\r\n")).toString(), got.subarray(got.indexOf("\r\n\r\n") + 4)];
+  assert.match(head, /^HTTP\/1\.1 101 /);
+  // RFC 6455 里的例子
+  assert.match(head, /Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK\+xOo=/);
+  assert.match(head, /Sec-WebSocket-Protocol: binary$/m);
+  const plain = (first, what) => frame(first, Buffer.from(what), false);
+  // ping 的回答插在哪里都行
+  const pong = plain(0x8a, "p");
+  const where = body.indexOf(pong);
+  assert.ok(where >= 0);
+  const rest = Buffer.concat([body.subarray(0, where), body.subarray(where + pong.length)]);
+  assert.deepEqual(rest, Buffer.concat([plain(0x81, "你好！"), plain(0x81, "分段！"), plain(0x82, big), plain(0x88, [3, 232])]));
+  assert.equal(await closed, "/ws");
+  // 没蒙着的不收；缺了要紧的头不答应
+  assert.ok(!(await talk([plain(0x81, "x")])).includes("x！"));
+  assert.match((await talk([], { "Sec-WebSocket-Version": 8 })).toString(), /^HTTP\/1\.1 400 /);
+  page.close();
+});
+
 test("数据目录：存下读得回，读不了的是给的那个", async () => {
   const data = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "kuai-sdk-")), "data");
   const one = plugin(

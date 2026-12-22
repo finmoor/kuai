@@ -193,6 +193,104 @@ def web_page(handler, height=0):
     return {"port": server.server_address[1], "path": f"{key}/", "height": height}, close
 
 
+class web_socket:
+    """接下一个 WebSocket，在 `web_page` 的 `handler` 的 `do_GET` 里用：`with kuai.web_socket(self) as ws:`。
+
+    `recv()` 等下一条消息，文字的是 str，别的是 bytes，断了是 None；`send(what)` 发一条，哪个线程都能发，断了
+    抛 OSError。不是 WebSocket 的握手已经拒绝，`recv()` 直接是 None。
+    """
+
+    LIMIT = 64 << 20  # 一条消息最长这么多字节
+
+    def __init__(self, handler):
+        import base64
+        import hashlib
+
+        self._read, self._to = handler.rfile, handler.connection
+        self._lock, self._open = threading.Lock(), False
+        handler.close_connection = True
+        key, spoken = handler.headers.get("Sec-WebSocket-Key"), handler.headers.get("Sec-WebSocket-Protocol")
+        if not key or handler.headers.get("Sec-WebSocket-Version") != "13":
+            handler.send_error(400)
+            return
+        digest = hashlib.sha1(f"{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11".encode()).digest()
+        lines = ["HTTP/1.1 101 Switching Protocols", "Upgrade: websocket", "Connection: Upgrade"]
+        lines.append(f"Sec-WebSocket-Accept: {base64.b64encode(digest).decode()}")
+        if spoken:
+            lines.append(f"Sec-WebSocket-Protocol: {spoken.split(',')[0].strip()}")
+        self._to.sendall("\r\n".join([*lines, "", ""]).encode())
+        self._open = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def recv(self):
+        parts, text = [], False
+        while self._open:
+            try:
+                first, body = self._frame(sum(map(len, parts)))
+                kind = first & 15
+                if kind == 9:
+                    self._send(10, body)
+            except (OSError, EOFError):
+                break
+            if kind == 8:
+                break
+            if kind > 2:
+                continue
+            if kind:
+                text = kind == 1
+            parts.append(body)
+            if first & 128:
+                whole = b"".join(parts)
+                return whole.decode("utf-8", "replace") if text else whole
+        self.close()
+        return None
+
+    def send(self, what):
+        if not self._open:
+            raise OSError("WebSocket closed")
+        self._send(1 if isinstance(what, str) else 2, what.encode() if isinstance(what, str) else bytes(what))
+
+    def close(self):
+        if self._open:
+            self._open = False
+            try:
+                self._send(8, (1000).to_bytes(2, "big"))
+            except OSError:
+                pass
+
+    def _exactly(self, size):
+        got = self._read.read(size)
+        if len(got) < size:
+            raise EOFError
+        return got
+
+    def _frame(self, before):
+        first, short = self._exactly(2)
+        size = short & 127
+        if size > 125:
+            size = int.from_bytes(self._exactly(2 if size == 126 else 8), "big")
+        # 浏览器发的都蒙着
+        if not short & 128 or before + size > self.LIMIT:
+            raise EOFError
+        mask, body = self._exactly(4), self._exactly(size)
+        whole = (mask * (size // 4 + 1))[:size]
+        return first, (int.from_bytes(body, "big") ^ int.from_bytes(whole, "big")).to_bytes(size, "big")
+
+    def _send(self, kind, body):
+        size = len(body)
+        if size < 126:
+            lead = bytes([size])
+        else:
+            lead = b"\x7e" + size.to_bytes(2, "big") if size < 65536 else b"\x7f" + size.to_bytes(8, "big")
+        with self._lock:
+            self._to.sendall(bytes([128 | kind]) + lead + body)
+
+
 def fired(key, summary=""):
     """触发器该运行了：`key` 是 `trigger.watch` 给的，`summary` 写进运行记录。"""
     notify("trigger.fired", {"key": key, "summary": summary})

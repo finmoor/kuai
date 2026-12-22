@@ -1,10 +1,10 @@
 # 连接方式
 
-SSH 页里不用 SSH 的主机：Telnet、FTP、容器里的 shell、各家自己的远程登录工具。插件只管连上，终端、文件、列表、分组、备注、各台主机之间的同步都是 Kuai 的，和 SSH 主机放在一起。
+SSH 页里不用 SSH 的主机：Telnet、FTP、VNC、容器里的 shell、各家自己的远程登录工具。插件只管连上，终端、文件、列表、分组、备注、各台主机之间的同步都是 Kuai 的，和 SSH 主机放在一起。
 
-命令行：`kuai plugin connects` 列出有哪些，`kuai ssh host add`、`kuai ssh host set` 用 `--connect` 指定，`kuai ssh connect` 连接终端，`kuai ssh file` 传文件。自动列出一批用[主机来源](hosts.md)，那边的一条带上 `connect` 就行。
+命令行：`kuai plugin connects` 列出有哪些，`kuai ssh host add`、`kuai ssh host set` 用 `--connect` 指定，`kuai ssh connect` 打开终端、网页，`kuai ssh file` 传文件。自动列出一批用[主机来源](hosts.md)，那边的一条带上 `connect` 就行。
 
-外挂插件：[`telnet`](../extra/telnet)，连接 Telnet 设备；[`docker-shell`](../extra/docker-shell)，打开容器的 shell，不在里面安装 Kuai；[`ftp`](../extra/ftp)，FTP 服务器上的文件。要在里面安装 Kuai、用全部功能的是[接入方式](reach.md)。
+外挂插件：[`telnet`](../extra/telnet)，连接 Telnet 设备；[`docker-shell`](../extra/docker-shell)，打开容器的 shell，不在里面安装 Kuai；[`ftp`](../extra/ftp)，FTP 服务器上的文件；[`vnc`](../extra/vnc)，VNC 远程桌面。要在里面安装 Kuai、用全部功能的是[接入方式](reach.md)。
 
 ## 清单
 
@@ -15,8 +15,8 @@ name = "Telnet"
 name_en = "Telnet"         # 界面是英文时用，不写用 name
 icon = "icon.svg"
 os = ["windows", "linux"]  # 哪几种系统的主机上有，不写是都有
-views = ["terminal"]       # 能怎么看：terminal 终端、files 文件。可以写几种
-names = {terminal = "控制台"}        # 视图的名字，不写是「终端」「文件」
+views = ["terminal"]       # 能怎么看：terminal 终端、files 文件、web 网页（画面）。可以写几种，头一种是默认
+names = {terminal = "控制台"}        # 视图的名字，不写是「终端」「文件」「网页」
 names_en = {terminal = "Console"}
 address = "{host}:{port}"  # 列表里写的地址：{字段的编号}
 
@@ -66,7 +66,7 @@ kind = "secret"
 
 ### `connect.open`
 
-打开。每开一个终端发一次；文件见[文件视图](#文件视图)。
+打开。每开一个终端发一次；另两种见[文件视图](#文件视图)、[网页视图](#网页视图)。
 
 ```json
 {"jsonrpc": "2.0", "id": 3, "method": "connect.open", "params": {
@@ -84,7 +84,7 @@ kind = "secret"
 ```
 
 - `key` 是这一次打开的编号；`view` 是要哪一种视图。
-- 要的是哪种视图就回哪一样：`terminal` 或 `files`。
+- 要的是哪种视图就回哪一样：`terminal`、`files` 或 `web`。
 - `terminal`：kuaid 在伪终端里运行 `argv`，它的输入输出就是用户看到的终端。程序照插件的 PATH 找，也可以给完整路径；用 Node.js 写的给 `process.execPath`。`env` 是另加的环境变量，`cwd` 不写是用户主目录。
 - 密码放 `env`，不要放 `argv`：同一台主机上谁都看得到别人的命令行。
 
@@ -97,13 +97,13 @@ kind = "secret"
 
 ### `connect.close`
 
-通知。终端关了、程序退出了；文件 3 分钟没人看。插件自己为这一次开的（本机的服务、临时文件）收掉。
+通知。终端关了、程序退出了；文件 3 分钟没人看；网页关了。插件自己为这一次开的（本机的服务、临时文件）收掉。
 
 ```json
 {"jsonrpc": "2.0", "method": "connect.close", "params": {"key": "c-7f3a"}}
 ```
 
-插件更新、停用、自己退出时不发。开着的终端不受影响：里面的程序是单独的进程；文件下次用时重新 `connect.open`。
+插件更新、停用、自己退出时不发。开着的终端不受影响：里面的程序是单独的进程；文件下次用时重新 `connect.open`；网页马上重新打开，见[网页视图](#网页视图)。
 
 ### 文件视图
 
@@ -153,6 +153,73 @@ serve({
 }, { on: { "connect.close": ({ key }) => roots.delete(key) } });
 ```
 
+### 网页视图
+
+`views` 里写了 `web` 的，画面由插件自己的网页画：远程桌面、设备的控制台。`connect.open` 的 `view` 是 `web`，回网页开在哪，写法见[给一个网页](protocol.md#给一个网页)：
+
+```json
+{"jsonrpc": "2.0", "id": 6, "method": "connect.open", "params": {
+  "key": "c-7f3d",
+  "connect": "vnc",
+  "values": {"host": "10.0.0.8", "port": 5900, "password": "…"},
+  "view": "web",
+  "by": {"lang": "zh-CN", "client": "desktop", "ask": "f0c1a9…"}
+}}
+{"jsonrpc": "2.0", "id": 6, "result": {"web": {"port": 53127, "path": "/9c1f0be27a5d4e33/"}}}
+```
+
+- 打开前先连一次，连不上就报错，用户不用对着空的网页等。
+- 登录、断开重连在网页里做，要填的在网页里问。语言照 `by.lang`，深色浅色照 `prefers-color-scheme`。
+- 键盘、剪贴板的事都归网页。经浏览器看的在沙盒里，不能直接写剪贴板，要给用户一个能自己复制的地方。
+- 一个 `key` 一个网页，关了收到 `connect.close`。
+
+断了、又连上了告诉 kuaid，标签上看得见：
+
+### `connect.state`
+
+插件发的通知。
+
+```json
+{"jsonrpc": "2.0", "method": "connect.state", "params": {"key": "c-7f3d", "state": "down", "text": "连接被拒绝"}}
+{"jsonrpc": "2.0", "method": "connect.state", "params": {"key": "c-7f3d", "state": "up"}}
+```
+
+`state` 是 `up` 或 `down`，刚打开时算 `up`；`text` 是断开的原因，可以不写。只用于网页视图。
+
+### 插件重起以后
+
+网页开着时插件更新、崩溃：kuaid 马上把它起起来，照原来的 `key` 重发 `connect.open`，带 `"again": true`，填的和上次一样，问不到用户。回新的端口和路径，看的那一端自己换过去。接不上的报 `-32007`，标成已断开。
+
+```json
+{"jsonrpc": "2.0", "id": 2, "method": "connect.open", "params": {
+  "key": "c-7f3d",
+  "connect": "vnc",
+  "values": {"host": "10.0.0.8", "port": 5900, "password": "…"},
+  "view": "web",
+  "again": true,
+  "by": {"lang": "zh-CN", "client": "desktop"}
+}}
+{"jsonrpc": "2.0", "id": 2, "error": {"code": -32007, "message": "已断开"}}
+```
+
+最小的一个，把一个地址的响应当画面：
+
+```js
+const { serve, webPage } = require("./kuai.js");
+
+const pages = new Map();
+serve({
+  "connect.open": async ({ key, values }) => {
+    const page = await webPage(async (req, res) => {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(await (await fetch(values.url)).text());
+    });
+    pages.set(key, page);
+    return { web: page.web };
+  },
+}, { on: { "connect.close": ({ key }) => pages.get(key)?.close() } });
+```
+
 ## 时限和出错
 
 `connect.test`、`connect.open` 各 60 秒，不包括等用户回答。用户取消了会收到 `cancel`。
@@ -168,6 +235,7 @@ serve({
 
 - SSH 才有的不能用：密钥、转发 agent、安装公钥、端口转发、主机信息、跳板机。
 - 没有 `files` 视图的不能传文件，没有 `terminal` 视图的不能打开终端，提示「「Telnet」没有此视图：文件」。
+- 网页视图不像终端那样留着：看的那一端关了、断了就关，再开是新的一条。
 - 导出成 OpenSSH、CSV 时跳过，导出成 Kuai 文件时带上，选了包含密码的连密码一起。
 
 ## 调试
@@ -180,5 +248,6 @@ kuai ssh secret set 交换机                                         # 存密�
 kuai ssh host test 交换机
 kuai ssh connect 交换机 --attach                                   # 在现在这个终端里连，Ctrl+] 离开
 kuai ssh file list 资料                                            # 文件视图；还有 get、put、mkdir、rename、chmod、delete
+kuai ssh connect 前台 --view web                                   # 网页视图：写出地址，在浏览器里开，Ctrl+C 关闭
 kuai plugin log telnet -f
 ```

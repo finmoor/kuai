@@ -90,7 +90,7 @@ kuai session send <chat> '<follow-up>' --wait
 Other operations:
 
 - Start in a new worktree (to change the same repository in parallel): `kuai session new … --cwd <repo> --worktree <branch>` (terminals and chats; `--remote` starts from the latest commit of the remote default branch). Files are copied and the setup command runs per the repository's worktree settings: `kuai worktree show|set <repo>` (`--dir`, `--prep`, `--copy`, `--after keep|ask|clean`); `kuai worktree list <repo>`; `kuai worktree remove <dir>` deletes a worktree and keeps its branch.
-- SSH session: `kuai ssh connect <ssh-host>` (`--attach` attaches after connecting, for interactive use). If a password is required but none is saved, only the user can connect from a terminal.
+- SSH session: `kuai ssh connect <ssh-host>` (`--attach` attaches after connecting, for interactive use). If a password is required but none is saved, only the user can connect from a terminal. Web views such as remote desktops (`--view web`) print an address and stay open for a person to view in a browser; do not use them.
 - Rename: `kuai session rename <session> [<name>]`. Omit the name to restore the default.
 - Sleep now (ends the program, keeps the session, frees memory): `kuai session sleep <session>`; refused while the AI is working, waiting for approval, or a command is running.
 - Don't sleep automatically: `kuai session no-sleep <session>`; `--off` clears it.

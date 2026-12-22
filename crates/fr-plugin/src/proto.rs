@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use fr_core::agent::{Body, Item, TurnEnd};
 use fr_core::offers::Client;
+pub use fr_core::plugins::{Up, WebPage};
 pub use fr_core::protocol::Can;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -806,8 +807,11 @@ pub struct ConnectOpen {
     pub connect: String,
     #[serde(default)]
     pub values: fr_core::form::Values,
-    /// 要哪一种视图：`terminal`、`files`
+    /// 要哪一种视图：`terminal`、`files`、`web`
     pub view: fr_core::connect::View,
+    /// 插件重起过，把开着的照原来的 `key` 再打开一次（只有 `web` 的会）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub again: bool,
     #[serde(default)]
     pub by: By,
 }
@@ -820,6 +824,8 @@ pub struct ConnectOpened {
     /// 后面的 `files.*` 用这次的 `key`，不发 `files.open`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<FilesOpened>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<WebPage>,
 }
 
 /// kuaid 在伪终端里运行它，它的输入输出就是这个终端。
@@ -832,6 +838,16 @@ pub struct TerminalPlan {
     /// 不写是用户的主目录
     #[serde(default)]
     pub cwd: String,
+}
+
+/// 通知 `connect.state`（插件发给 kuaid）：打开着的断了、又连上了。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConnectState {
+    pub key: String,
+    pub state: Up,
+    /// 断开的原因
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
 }
 
 /// `connect.close`（通知）：不用了。

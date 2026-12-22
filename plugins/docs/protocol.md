@@ -201,6 +201,7 @@ SDK 里是处理函数的第二个参数里的 `signal`（`AbortSignal`），直
 | `records.dirty`（通知） | 对话的记录变了，见 [session.md](session.md) |
 | `trigger.fired`（通知） | 触发器该运行了，见 [trigger.md](trigger.md) |
 | `trigger.state`（通知） | 触发器盯不了了、又好了，见 [trigger.md](trigger.md) |
+| `connect.state`（通知） | 打开着的连接断了、又连上了，见 [connect.md](connect.md#connectstate) |
 
 ## SDK
 
@@ -237,6 +238,7 @@ serve({
 | `progress(by, {text, done, total})` | 做到哪了 |
 | `keep.get(id)`、`keep.set(id, value)`、`keep.delete(id)` | 插件自己的密码、令牌 |
 | `webPage(handler, {height, socket})` | 开一个网页，见[下面](#给一个网页) |
+| `webSocket(req, socket, head)` | 接下网页来的 WebSocket，见[下面](#给一个网页) |
 | `fired(key, summary)`、`dirty(at)` | 触发器该运行了、记录变了 |
 | `ask(method, params, ms)`、`notify(method, params)` | 别的请求、通知 |
 | `PROTOCOL` | 协议号 |
@@ -280,6 +282,7 @@ serve(
 | `keep.get(id)`、`keep.set(id, value)`、`keep.delete(id)` | 没存过的 `get` 回 `None` |
 | `ask(method, params, timeout)` | 别的请求，`timeout` 是秒 |
 | `web_page(handler, height)` | 开一个网页，见[下面](#给一个网页)。`handler` 是 `BaseHTTPRequestHandler` 的子类，回 `(web, close)` |
+| `web_socket(handler)` | 接下网页来的 WebSocket：`recv()`、`send(what)`、`close()` |
 | `data_dir()`、`load(name, fallback)`、`save(name, value)` | 数据目录，读写里面的 JSON 文件 |
 | `Stop` | 处理函数的第二个参数：`is_set()`、`check()`，等的用 `wait(秒)`，返回真就是取消了 |
 
@@ -306,6 +309,19 @@ const page = await kuai.webPage((req, res) => {
 }, { height: 240 });
 // 回答里写 { web: page.web }，关的时候 page.close()
 ```
+
+收 WebSocket 的加上 `socket`，里面调 `webSocket`，拿到一个双工流，一块是一条消息：
+
+```js
+const page = await kuai.webPage(handler, {
+  socket(req, socket, head) {
+    const ws = kuai.webSocket(req, socket, head);
+    ws?.on("data", (text) => ws.write(`收到：${text}`));
+  },
+});
+```
+
+Python 的在 `do_GET` 里：`with kuai.web_socket(self) as ws:`，`ws.recv()` 等下一条，断了是 `None`。
 
 电脑、手机把端口转到本地直接开，浏览器经 kuaid 转，看到的地址不一样：
 

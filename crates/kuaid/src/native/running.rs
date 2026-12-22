@@ -14,7 +14,9 @@ use fr_core::form;
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_plugin::manifest::{Manifest, Os};
-use fr_plugin::proto::{By, Initialize, Initialized, Lanes, TriggerFired, TriggerState};
+use fr_plugin::proto::{
+    By, ConnectState, Initialize, Initialized, Lanes, TriggerFired, TriggerState,
+};
 use fr_plugin::rpc::{Incoming, Peer, RpcError};
 use fr_plugin::serve::Agent;
 use serde::Serialize;
@@ -446,6 +448,11 @@ fn incoming(peer: &Arc<Peer>, inbox: &Inbox, host: &Arc<Host>, incoming: Incomin
             "host.progress" => {
                 if let Ok(progress) = serde_json::from_value(params) {
                     host.progress(progress);
+                }
+            }
+            "connect.state" => {
+                if let Ok(ConnectState { key, state, text }) = serde_json::from_value(params) {
+                    host.opens.state(&host.plugin, &key, state, text);
                 }
             }
             "records.dirty" => {

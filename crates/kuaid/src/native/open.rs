@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 
+use fr_core::i18n::tr;
 use fr_core::offers::Client;
-use fr_core::plugins::{UsingItem, WebPage};
+use fr_core::plugins::{Up, UsingItem, ViewNow, WebPage};
 
 use super::caller;
 use super::plugins::Plugins;
@@ -34,13 +35,39 @@ struct Entry {
     web: Option<WebPage>,
     /// 等着看网页在哪的（网关），见 [`Opens::follow`]
     followers: Vec<mpsc::Sender<WebPage>>,
+    /// 连着没有，断开的原因
+    state: (Up, String),
+    /// 打开它的那一头等着看有没有变，见 [`Held::watch`]
+    watcher: Option<mpsc::Sender<ViewNow>>,
 }
 
 impl Entry {
-    fn show(&mut self, web: WebPage) {
-        if self.web.as_ref() != Some(&web) {
+    /// 换成这样。`None` 的不变。
+    fn show(&mut self, key: &str, web: Option<WebPage>, state: Option<(Up, String)>) {
+        let web = web.filter(|web| self.web.as_ref() != Some(web));
+        let state = state.filter(|state| self.state != *state);
+        if web.is_none() && state.is_none() {
+            return;
+        }
+        if let Some(web) = web {
             (self.followers).retain(|follower| follower.send(web.clone()).is_ok());
             self.web = Some(web);
+        }
+        if let Some(state) = state {
+            self.state = state;
+        }
+        if let Some(watcher) = &self.watcher {
+            let _ = watcher.send(self.now(key));
+        }
+    }
+
+    fn now(&self, key: &str) -> ViewNow {
+        let (state, text) = self.state.clone();
+        ViewNow {
+            view: key.to_string(),
+            web: self.web.clone().unwrap_or_default(),
+            state,
+            text,
         }
     }
 }
@@ -53,7 +80,7 @@ pub struct Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        self.opens.table().remove(&self.key);
+        self.release();
     }
 }
 
@@ -76,6 +103,8 @@ impl Opens {
             busy: false,
             web: None,
             followers: Vec::new(),
+            state: Default::default(),
+            watcher: None,
         };
         self.table().insert(key.clone(), entry);
         Held {
@@ -115,6 +144,26 @@ impl Opens {
         Some(rx)
     }
 
+    /// `key` 的网页在 `web`。写得不对的不收；已经关了的是 false。
+    pub fn web(&self, key: &str, web: WebPage) -> Result<bool, String> {
+        web.check()?;
+        let mut table = self.table();
+        let one = table.get_mut(key);
+        let open = one.is_some();
+        if let Some(one) = one {
+            one.show(key, Some(web), Some((Up::Up, String::new())));
+        }
+        Ok(open)
+    }
+
+    /// 插件 `plugin` 说 `key` 断了、又连上了；不是它的不听。
+    pub fn state(&self, plugin: &str, key: &str, state: Up, text: String) {
+        let mut table = self.table();
+        if let Some(one) = table.get_mut(key).filter(|one| one.plugin == plugin) {
+            one.show(key, None, Some((state, text)));
+        }
+    }
+
     /// 隔一阵看一遍：要一直开着的、插件退出了的，把插件起起来重发。起不来的过一阵再试
     /// （[`Plugins::resting`]）。
     pub fn revive(&self, plugins: &Arc<Plugins>) {
@@ -126,7 +175,8 @@ impl Opens {
                 && !one.busy
                 && plugins.instance(&one.plugin) != Some(one.instance)
             {
-                one.show(WebPage::default());
+                let gone = tr("插件已退出").to_string();
+                one.show(key, Some(WebPage::default()), Some((Up::Down, gone)));
             }
             let Some(reopen) = one
                 .reopen
@@ -161,6 +211,11 @@ impl Opens {
 }
 
 impl Held {
+    /// 关了：从登记里去掉。
+    pub fn release(&self) {
+        self.opens.table().remove(&self.key);
+    }
+
     /// 开成了，在 `running` 这个进程里。
     pub fn opened(&self, running: &Running) {
         if let Some(one) = self.opens.table().get_mut(&self.key) {
@@ -173,18 +228,22 @@ impl Held {
         (self.opens.table().get(&self.key)).is_some_and(|one| one.instance != 0)
     }
 
-    /// 插件回的是网页，在 `web`；重起后换了端口的再调一次。写得不对的不收。
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// 插件回的是网页，在 `web`。写得不对的不收。
     pub fn web(&self, web: WebPage) -> Result<(), String> {
-        web.check()?;
+        self.opens.web(&self.key, web).map(drop)
+    }
+
+    /// 现在什么样，以后每变一次来一份。
+    pub fn watch(&self) -> mpsc::Receiver<ViewNow> {
+        let (tx, rx) = mpsc::channel();
         if let Some(one) = self.opens.table().get_mut(&self.key) {
-            one.show(web);
+            let _ = tx.send(one.now(&self.key));
+            one.watcher = Some(tx);
         }
-        Ok(())
+        rx
     }
 
     /// 插件退出了马上起起来，由 `reopen` 重发 `*.open`（带 `again`）。
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn on_restart(&self, reopen: impl Fn(&Arc<Running>) + Send + Sync + 'static) {
         if let Some(one) = self.opens.table().get_mut(&self.key) {
             one.reopen = Some(Arc::new(reopen));
@@ -215,8 +274,21 @@ mod tests {
             (rx.recv().unwrap().port, rx.recv().unwrap().port),
             (5001, 5002)
         );
+        // 连着没有：打开它的那头一份一份看，别的插件说的不听
+        let now = held.watch();
+        assert_eq!(now.recv().unwrap().web, page(5002));
+        opens.state("x", &held.key, Up::Down, "假的".into());
+        opens.state("vnc", &held.key, Up::Down, "连接被拒绝".into());
+        opens.state("vnc", &held.key, Up::Down, "连接被拒绝".into());
+        assert!(opens.web(&held.key, page(5003)).unwrap());
+        let said = [now.recv().unwrap(), now.recv().unwrap()];
+        assert_eq!((said[0].state, &*said[0].text), (Up::Down, "连接被拒绝"));
+        assert_eq!((said[1].state, said[1].web.port), (Up::Up, 5003));
+        assert_eq!(rx.recv().unwrap().port, 5003);
+        let key = held.key.clone();
         drop(held);
-        assert!(rx.recv().is_err());
+        assert!(rx.recv().is_err() && now.recv().is_err());
+        assert!(!opens.web(&key, page(5004)).unwrap());
     }
 
     #[test]

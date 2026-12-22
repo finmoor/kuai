@@ -451,6 +451,17 @@ pub(super) fn handle(
                 conn.reply(id, done);
             });
         }
+        // 一直不结束：开着的样子变了回一块，取消、断开就关
+        fr_core::plugins::method::CONNECT_OPEN => {
+            let called = Called::new(conn, id, &request.params);
+            let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
+            called.spawn(move || {
+                let done = (serde_json::from_value(params).map_err(bad))
+                    .and_then(|ask| connect_web(&shared, &conn, id, ask))
+                    .map(|()| json!({}));
+                conn.reply(id, done);
+            });
+        }
         fr_core::plugins::method::USING => {
             let done = required(&request.params, "plugin")
                 .and_then(|plugin| shared.native.using(&plugin))
@@ -1194,6 +1205,45 @@ fn place(shared: &Shared, session: &str, cwd: &mut String) {
     if let Some(info) = info {
         *cwd = info.cwd;
     }
+}
+
+/// `plugin.connect.open`：打开着、每次变了回一块，直到不要了。
+fn connect_web(
+    shared: &Shared,
+    conn: &Conn,
+    id: u64,
+    ask: fr_core::plugins::ViewOpen,
+) -> Result<()> {
+    let dial = shared.ssh_dial(Some(conn), ask.secrets)?;
+    let host = (dial.store.host(&ask.host))
+        .ok_or_else(|| ApiError::not_found(tf!("未找到主机 {id}", id = ask.host.as_str())))?;
+    if host.connect.is_none() {
+        let no = tf!(
+            "主机 {name} 使用 SSH 连接，没有网页",
+            name = host.name.as_str()
+        );
+        return Err(ApiError::new(ErrorCode::Unsupported, no).into());
+    }
+    let secrets = dial.secrets.get(&host.id).map(String::as_str);
+    let ready = crate::sshx::plugged::dial_with(&shared.native, host, secrets)?;
+    let (_open, changes) = shared.native.open_web(&ready)?;
+    let stopped = || caller::current().is_some_and(|caller| caller.stopped());
+    while !stopped() {
+        match changes.recv_timeout(Duration::from_millis(200)) {
+            Ok(now) => {
+                let chunk = Response {
+                    id,
+                    chunk: true,
+                    result: serde_json::to_value(now).ok(),
+                    ..Default::default()
+                };
+                conn.out.push(&chunk, &[]);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    Ok(())
 }
 
 /// `plugin.view.web`：每次换地方回一块，关了才结束。

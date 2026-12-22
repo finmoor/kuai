@@ -51,6 +51,9 @@ pub mod method {
     /// 照正填着的试一次能不能连上（[`ConnectAsk`](super::ConnectAsk)），回
     /// [`Connected`](super::Connected)
     pub const CONNECT_TEST: &str = "plugin.connect.test";
+    /// 打开 SSH 页一台主机的网页视图（[`ViewOpen`](super::ViewOpen)）：一块一个
+    /// [`ViewNow`](super::ViewNow)，变了再来一块；取消、断开就关
+    pub const CONNECT_OPEN: &str = "plugin.connect.open";
     /// 一个插件现在开着哪些（参数 `{ "plugin" }`），回 [`Using`](super::Using)：更新、停用、改设置、卸载
     /// 前先问，逐个告诉用户
     pub const USING: &str = "plugin.using";
@@ -258,6 +261,37 @@ pub struct ConnectAsk {
 pub struct Connected {
     #[serde(default)]
     pub message: String,
+}
+
+/// `plugin.connect.open`：打开主机 `host`（SSH 页的编号）的网页视图。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewOpen {
+    pub host: String,
+    /// 同 [`SshOpen::secrets`](crate::protocol::SshOpen::secrets)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secrets: BTreeMap<String, String>,
+}
+
+/// 开着的网页视图现在的样子（整份）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewNow {
+    /// 它的 `key`：浏览器拿它换票（[`TicketAsk::view`]）
+    pub view: String,
+    /// 开在哪。插件退出了、还没重新打开时端口是 0
+    pub web: WebPage,
+    pub state: Up,
+    /// 断开的原因，可能没有
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+}
+
+/// 插件的一条连接现在连着没有。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Up {
+    #[default]
+    Up,
+    Down,
 }
 
 /// `plugin.link.open`：点了哪条规则认出来的哪段字。括号里各是什么由 kuaid 照规则再认一遍。

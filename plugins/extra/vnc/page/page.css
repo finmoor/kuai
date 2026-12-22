@@ -1,0 +1,68 @@
+:root {
+  color-scheme: light dark;
+  --back: light-dark(#e9eaec, #1f2126);
+  --card: light-dark(#fff, #2a2d33);
+  --text: light-dark(#24272d, #dfe2e7);
+  --dim: light-dark(#666c77, #989fab);
+  --line: light-dark(#d5d8dd, #3e424b);
+  --main: light-dark(#2f6fde, #4a86ec);
+  --bad: light-dark(#c4362c, #f0776d);
+  font: 14px/1.5 system-ui, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; overflow: hidden; background: var(--back); color: var(--text); }
+#screen { position: fixed; inset: 0; }
+
+button, input, textarea { font: inherit; color: inherit; }
+button {
+  padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); cursor: pointer;
+  &:hover { border-color: var(--dim); }
+  &.primary { border-color: transparent; background: var(--main); color: #fff; }
+  &.primary:hover { filter: brightness(1.08); }
+  &:disabled { opacity: .5; cursor: default; }
+}
+:is(button, input, textarea):focus-visible { outline: 2px solid var(--main); outline-offset: 1px; }
+input, textarea { width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--back); }
+textarea { resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+.row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+
+/* 收起来只剩顶上中间的一小块，不挡画面 */
+#bar {
+  position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 2;
+  display: flex; flex-direction: column-reverse; align-items: center;
+}
+#handle {
+  width: 44px; height: 14px; padding: 0; border-top: 0; border-radius: 0 0 8px 8px; opacity: .55;
+  display: grid; place-items: center;
+  & svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+  &:hover, &[aria-expanded="true"] { opacity: 1; }
+  &[aria-expanded="true"] svg { transform: scaleY(-1); }
+}
+#tools {
+  display: none; gap: 2px; padding: 4px; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 10px 10px;
+  background: var(--card); box-shadow: 0 6px 20px rgb(0 0 0 / .18); white-space: nowrap;
+  & button { border-color: transparent; }
+  & button:hover, & button[aria-pressed="true"] { background: var(--back); }
+}
+#bar.open #tools { display: flex; }
+#clip.fresh::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--main); vertical-align: middle; }
+
+#board, #card {
+  position: fixed; left: 50%; transform: translateX(-50%); z-index: 1; width: min(360px, calc(100vw - 32px)); padding: 20px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--card); box-shadow: 0 12px 40px rgb(0 0 0 / .22);
+}
+#board { top: 64px; & label { display: block; margin-bottom: 8px; color: var(--dim); } }
+#card { top: 50%; transform: translate(-50%, -50%); }
+#card h1 { margin: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+#card p { margin: 6px 0 0; color: var(--dim); overflow-wrap: anywhere; white-space: pre-line; user-select: text; }
+#card.busy { display: flex; gap: 12px; align-items: center; & p { display: none; } }
+#spin { display: none; }
+#card.busy #spin {
+  display: block; flex: none; width: 18px; height: 18px; border: 2px solid var(--line); border-top-color: var(--main);
+  border-radius: 50%; animation: spin .9s linear infinite;
+}
+@keyframes spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { #card.busy #spin { animation-duration: 3s; } }
+#login label { display: block; margin-top: 12px; & span { display: block; margin-bottom: 4px; color: var(--dim); } }
+#login #wrong { color: var(--bad); }

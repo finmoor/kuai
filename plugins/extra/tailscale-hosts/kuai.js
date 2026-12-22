@@ -162,6 +162,121 @@ async function webPage(handler, { height, socket } = {}) {
   };
 }
 
+/** 一条 WebSocket 消息最长这么多字节 */
+const MESSAGE = 64 << 20;
+
+/**
+ * 接下一个 WebSocket，在 `webPage` 的 `socket` 里用。回一个双工流：读到的一块是一条消息，文字的是字符串，
+ * 别的是 Buffer；写字符串发文字，写 Buffer 发二进制；能 `pipe`，会等对方收。断了是 `close`，不报 `error`。
+ * 不是 WebSocket 的握手已经拒绝，回 null。
+ */
+function webSocket(req, socket, head) {
+  const { Duplex } = require("node:stream");
+  const key = req.headers["sec-websocket-key"];
+  socket.on("error", () => {});
+  if (!key || req.headers["sec-websocket-version"] !== "13") {
+    socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+    return null;
+  }
+  const hash = require("node:crypto").createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`);
+  const lines = ["HTTP/1.1 101 Switching Protocols", "Upgrade: websocket", "Connection: Upgrade"];
+  lines.push(`Sec-WebSocket-Accept: ${hash.digest("base64")}`);
+  const spoken = req.headers["sec-websocket-protocol"]?.split(",")[0].trim();
+  if (spoken) lines.push(`Sec-WebSocket-Protocol: ${spoken}`);
+  socket.setNoDelay(true);
+  socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+
+  const frame = (kind, body, done) => {
+    const size = body.length;
+    const lead = Buffer.alloc(size < 126 ? 2 : size < 65536 ? 4 : 10);
+    lead[0] = 0x80 | kind;
+    lead[1] = size < 126 ? size : size < 65536 ? 126 : 127;
+    if (lead.length === 4) lead.writeUInt16BE(size, 2);
+    if (lead.length === 10) lead.writeBigUInt64BE(BigInt(size), 2);
+    socket.cork();
+    socket.write(lead);
+    socket.write(body, done && (() => done()));
+    socket.uncork();
+  };
+  let over = false;
+  const shut = () => {
+    if (over) return;
+    over = true;
+    frame(8, Buffer.from([1000 >> 8, 1000 & 255]));
+    socket.end();
+  };
+  const stream = new Duplex({
+    readableObjectMode: true,
+    decodeStrings: false,
+    read: () => socket.resume(),
+    // 对方已经走了，还在写的不管
+    write: (chunk, _, done) => (over ? done() : frame(typeof chunk === "string" ? 1 : 2, Buffer.from(chunk), done)),
+    final: (done) => done(shut()),
+    destroy(err, done) {
+      socket.destroy();
+      done(err);
+    },
+  });
+  stream.on("error", () => {});
+  let ended = false;
+  const end = () => {
+    if (!ended) stream.push(null);
+    ended = true;
+  };
+
+  // 收到的攒着，够一帧才拼：一帧几十 MB 的不能每来一段就拼一遍
+  let [chunks, have, need] = [[], 0, 2];
+  let [parts, total, text] = [[], 0, false];
+  /** 拿出头一帧：`[头一个字节, 内容]`；不够的回 undefined，`need` 是要攒到多少。 */
+  const next = () => {
+    if (have < need) return undefined;
+    const all = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+    chunks = [all];
+    const short = all[1] & 127;
+    const at = short === 126 ? 4 : short === 127 ? 10 : 2;
+    if (have < at) return void (need = at);
+    const size = short === 126 ? all.readUInt16BE(2) : short === 127 ? Number(all.readBigUInt64BE(2)) : short;
+    // 浏览器发的都蒙着
+    if (!(all[1] & 128) || total + size > MESSAGE) return void stream.destroy();
+    if (have < at + 4 + size) return void (need = at + 4 + size);
+    const mask = all.subarray(at, at + 4);
+    const body = Buffer.from(all.subarray(at + 4, at + 4 + size));
+    for (let i = 0; i < size; i += 1) body[i] ^= mask[i & 3];
+    const rest = all.subarray(at + 4 + size);
+    [chunks, have, need] = [[rest], rest.length, 2];
+    return [all[0], body];
+  };
+  const receive = (chunk) => {
+    chunks.push(chunk);
+    have += chunk.length;
+    for (let got = next(); got && !stream.destroyed; got = next()) {
+      const [first, body] = got;
+      const kind = first & 15;
+      // 收到了还没读的，读完、答完再走
+      if (kind === 8) return end(stream.once("end", () => setImmediate(shut)));
+      if (kind === 9) frame(10, body);
+      if (kind > 2) continue;
+      if (kind) text = kind === 1;
+      parts.push(body);
+      total += body.length;
+      if (!(first & 128)) continue;
+      const whole = Buffer.concat(parts);
+      [parts, total] = [[], 0];
+      if (!stream.push(text ? whole.toString() : whole)) socket.pause();
+    }
+  };
+  socket.on("data", receive);
+  socket.on("close", () => {
+    over = true;
+    if (stream.destroyed) return;
+    end();
+    if (stream.readableLength) stream.once("end", () => stream.destroy());
+    else stream.destroy();
+  });
+  if (head.length) receive(head);
+  return stream;
+}
+
 /** 触发器该运行了：`key` 是 `trigger.watch` 给的，`summary` 写进运行记录。 */
 function fired(key, summary = "") {
   notify("trigger.fired", { key, summary });
@@ -312,4 +427,5 @@ module.exports = {
   sessions,
   settings,
   webPage,
+  webSocket,
 };
