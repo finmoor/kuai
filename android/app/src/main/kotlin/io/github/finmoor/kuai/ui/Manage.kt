@@ -342,9 +342,10 @@ fun HostScreen(
     var detail by remember { mutableStateOf<HostDetail?>(null) }
     var removing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    // 「AI 程序」「插件」：主机有哪几项、等着确认的插件有几个、开着哪一页
+    // 「AI 程序」「插件」「通知」：主机有哪几项、等着确认的插件有几个、开着哪一页
     var extras by remember { mutableStateOf<List<String>>(emptyList()) }
     var waiting by remember { mutableStateOf(0u) }
+    var notify by remember { mutableStateOf(false) }
     var sub by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(host.id, host.status) { detail = call { core.hostDetail(host.id) }.getOrNull() }
     // 从那两页回来再读一遍（可能刚确认过）
@@ -352,10 +353,12 @@ fun HostScreen(
         if (sub != null) return@LaunchedEffect
         extras = call { core.hostExtras(host.id) }.getOrDefault(emptyList())
         waiting = if ("plugins" in extras) call { core.plugins(host.id).waiting }.getOrDefault(0u) else 0u
+        notify = call { core.canNotify(host.id) }.getOrDefault(false)
     }
     when (sub) {
         "programs" -> return ProgramsScreen(core, host.id) { sub = null }
         "plugins" -> return PluginsScreen(core, host.id) { sub = null }
+        "notify" -> return NotifyScreen(core, host.id) { sub = null }
     }
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         TopBar(host.name, onBack)
@@ -418,7 +421,7 @@ fun HostScreen(
                     Field(stringResource(R.string.route), route ?: "")
                     if (d.hub) Field(stringResource(R.string.host_key), d.hostKey, mono = true)
                 }
-                if (extras.isNotEmpty()) {
+                if (extras.isNotEmpty() || notify) {
                     SectionLabel(stringResource(R.string.this_host))
                     Group {
                         if ("programs" in extras) ValueRow(stringResource(R.string.ai_programs), "") { sub = "programs" }
@@ -426,6 +429,10 @@ fun HostScreen(
                         if ("plugins" in extras) {
                             // 等着确认的插件有几个（未确认、文件变了）
                             ValueRow(stringResource(R.string.plugins), if (waiting > 0u) waiting.toString() else "", valueColor = p.waitText) { sub = "plugins" }
+                        }
+                        if (notify) {
+                            if (extras.isNotEmpty()) RowLine()
+                            ValueRow(stringResource(R.string.notify), "") { sub = "notify" }
                         }
                     }
                 }

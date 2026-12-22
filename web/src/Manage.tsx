@@ -1,4 +1,4 @@
-// 管理此主机：仓库、预设、AI 程序、插件、连接、常驻进程、手机、网页（同电脑版的「管理此主机」）。
+// 管理此主机：仓库、预设、AI 程序、插件、通知、连接、常驻进程、手机、网页（同电脑版的「管理此主机」）。
 import { type ComponentChildren } from "preact";
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
@@ -9,6 +9,7 @@ import { WorktreePage } from "./ManageWorktrees";
 import { PresetsSection } from "./ManagePresets";
 import { ProgramsSection } from "./ManagePrograms";
 import { PluginsSection } from "./ManagePlugins";
+import { NotifySection } from "./ManageNotify";
 import { loadPlugins, plugins } from "./plugins";
 import { DaemonSection } from "./ManageDaemon";
 import { ConnSection, removeHost } from "./ManageConn";
@@ -62,6 +63,7 @@ const SECTIONS: {
   { key: "programs", icon: "bolt", text: () => t("AI 程序"), when: () => can("programs") },
   // 等着确认的插件有几个（未确认、文件变了）
   { key: "plugins", icon: "pkg", text: () => t("插件|列表"), when: () => can("plugins"), wait: () => plugins.value?.view?.waiting ?? 0 },
+  { key: "notify", icon: "bell", text: () => t("通知"), when: () => can("notify") },
   // 经由转接看的这台：它在上一台名单里的连接设置（登录的这台没有）
   { key: "conn", icon: "plug", text: () => t("连接"), when: () => Boolean(via) },
   { key: "daemon", icon: "cpu", text: () => t("常驻进程") },
@@ -181,6 +183,8 @@ export function ManagePage(props: { at: ManageRoute }) {
       return <ProgramsSection />;
     case "plugins":
       return <PluginsSection />;
+    case "notify":
+      return <NotifySection />;
     case "conn":
       return <ConnSection />;
     case "daemon":
