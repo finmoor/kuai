@@ -596,8 +596,9 @@ fn kuai_文件_加密_读回() {
         keys: true,
         passphrase: "口令 pass".into(),
     };
+    // 密文是 base64，短的字母数字会碰巧撞上：带一个 base64 里没有的字
     let passwords = BTreeMap::from([
-        ("h2".to_string(), "pw2".to_string()),
+        ("h2".to_string(), "pw-2".to_string()),
         ("h3".to_string(), "x".to_string()),
     ]);
     let content = export::content_for_test(&ask, &store, &passwords, |id| {
@@ -618,7 +619,7 @@ fn kuai_文件_加密_读回() {
     assert_eq!(content.keys[0].private, "PRIVATE");
     assert!(!content.forwards[0].on);
     let sealed = kuai::seal_fast(&content, Some("口令 pass")).unwrap();
-    assert!(!sealed.contains("pw2") && !sealed.contains("PRIVATE"));
+    assert!(!sealed.contains("pw-2") && !sealed.contains("PRIVATE"));
     assert!(kuai::unseal(&sealed, "").is_err());
     let wrong = kuai::unseal(&sealed, "错的").unwrap_err();
     assert_eq!(format!("{wrong:#}"), "口令不正确");
@@ -631,7 +632,7 @@ fn kuai_文件_加密_读回() {
         ]
     );
     let web = &batch.items[1];
-    assert_eq!(web.password.as_deref(), Some("pw2"));
+    assert_eq!(web.password.as_deref(), Some("pw-2"));
     assert_eq!(web.jump.as_deref(), Some("root@198.51.100.1"));
     assert_eq!(
         web.run.as_ref().map(|run| run.command.as_str()),

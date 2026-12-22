@@ -534,6 +534,14 @@ pub(crate) fn merge_ops(settings: &Settings, key: &str) -> Vec<Op> {
     ops
 }
 
+/// 一个工作区都没有时补的那个。
+fn default_workspace(store: &Store) -> Op {
+    Op::AddWorkspace {
+        id: new_workspace_id(store),
+        name: tr("默认").to_string(),
+    }
+}
+
 impl AppState {
     // ---- 启动 ----
 
@@ -559,11 +567,7 @@ impl AppState {
         let mut preview = self.machines[LOCAL].store.clone();
         let _ = preview.apply(&ops, cfg!(windows));
         if preview.workspaces.is_empty() {
-            let id = new_workspace_id(&preview);
-            ops.push(Op::AddWorkspace {
-                id,
-                name: tr("默认").to_string(),
-            });
+            ops.push(default_workspace(&preview));
         }
         self.apply(LOCAL, ops, cx);
         self.sync_presets(cx);
@@ -1032,8 +1036,14 @@ impl AppState {
             }
             Err(err) => {
                 cx.emit(Notice::Error(format!("{err:#}").into()));
-                // 界面上已经先改了：退回文件里的那份
-                self.store_arrived(LOCAL, fr_core::store::load(&path), cx);
+                // 界面上已经先改了：退回文件里的那份。文件读不了时一个工作区都没有，在内存里补一个：
+                // 留给 `store_arrived` 补又要写文件，写不成再回到这里，一直转下去
+                let mut store = fr_core::store::load(&path);
+                if store.workspaces.is_empty() {
+                    let op = default_workspace(&store);
+                    let _ = store.apply(&[op], cfg!(windows));
+                }
+                self.store_arrived(LOCAL, store, cx);
                 false
             }
         }
@@ -1216,9 +1226,8 @@ impl AppState {
         }
         if key == LOCAL && machine.store.workspaces.is_empty() {
             // 每台电脑至少有一个工作区（别的电脑删光了也补一个）
-            let id = new_workspace_id(&machine.store);
-            let name = tr("默认").to_string();
-            self.apply(LOCAL, vec![Op::AddWorkspace { id, name }], cx);
+            let op = default_workspace(&machine.store);
+            self.apply(LOCAL, vec![op], cx);
         }
         if key == LOCAL {
             self.refresh_servers(true, cx);
