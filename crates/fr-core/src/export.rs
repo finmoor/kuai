@@ -470,11 +470,11 @@ mod tests {
         assert_eq!(with_extension("修登录.md", "md", "json"), "修登录.json");
         assert_eq!(with_extension("修登录.txt", "md", "json"), "修登录.txt");
         let json = Format {
-            id: "example-events/json".into(),
+            id: "export-json/json".into(),
             name: "JSON".into(),
             extension: "json".into(),
         };
-        assert_eq!(json.label(), "JSON（.json） · example-events");
+        assert_eq!(json.label(), "JSON（.json） · export-json");
         assert_eq!(Format::markdown().label(), "Markdown（.md）");
         assert_eq!(fenced("", "a ``` b"), "````\na ``` b\n````");
         assert_eq!(code("a`b"), "`` a`b ``");

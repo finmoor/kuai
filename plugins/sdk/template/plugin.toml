@@ -1,0 +1,20 @@
+# 插件的清单。能写哪些、各项怎么写：https://github.com/finmoor/kuai/tree/main/plugins
+protocol = 4
+name = "my-plugin"
+version = "0.1.0"
+run = ["node", "main.js"]
+needs = "Node.js 18 以上"
+
+# 会话、文件、仓库菜单里的一条命令（docs/command.md）
+[[command]]
+id = "hello"
+name = "打招呼"
+name_en = "Say hello"
+where = ["session", "file", "repo"]
+
+# 插件设置里的一项（docs/settings.md）
+[[setting]]
+id = "greeting"
+label = "招呼语"
+label_en = "Greeting"
+default = "你好"
