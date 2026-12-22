@@ -473,7 +473,7 @@ pub(super) fn handle(
                             .sources
                             .removed(&shared, name, removed["data"] == true);
                     }
-                    shared.sources.poke();
+                    shared.sources.changed(&shared);
                 }
                 conn.reply(id, done);
             });
