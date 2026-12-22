@@ -24,6 +24,7 @@ use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, Rgb};
 use anyhow::{Context as _, bail};
 use fr_channel::{Connection, Restore, TermItem, UploadItem, UploadSource};
 use fr_core::i18n::tr;
+use fr_core::link_rule::Rules;
 use fr_core::protocol::{CAP_TERM_WAKE, TermInfo};
 use fr_core::term_link::Target;
 use fr_core::{keys, term_colors, term_wrap, tf};
@@ -518,7 +519,7 @@ impl term_wrap::Screen for Rows<'_> {
 /// [`TermHandle::link_at`]：屏幕上 `row` 行（显示着的那一屏）`col` 列上的路径、网址。
 fn link_at(term: &alacritty_terminal::Term<Quiet>, row: i32, col: usize) -> Option<TermLink> {
     let line = row - term.grid().display_offset() as i32;
-    let found = term_wrap::links_at(&Rows(term), line, col);
+    let found = term_wrap::links_at(&Rows(term), line, col, Rules::none());
     Some(match &term_wrap::best(&found)?.target {
         Target::Url(url) => TermLink {
             text: url.clone(),
@@ -527,6 +528,10 @@ fn link_at(term: &alacritty_terminal::Term<Quiet>, row: i32, col: usize) -> Opti
         Target::Path { path, .. } => TermLink {
             text: path.clone(),
             url: false,
+        },
+        Target::Rule { url, .. } => TermLink {
+            text: url.clone()?,
+            url: true,
         },
     })
 }

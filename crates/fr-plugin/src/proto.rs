@@ -537,6 +537,26 @@ pub struct CommandRun {
     pub by: By,
 }
 
+/// `link.open`：用户点了一处没写 `url` 的链接。回 [`fr_core::plugins::Outcome`]。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LinkOpen {
+    /// 清单里链接的编号
+    pub link: String,
+    /// 认出来的那段字
+    pub text: String,
+    /// 各个括号里的字，从第 1 个起；没用上的括号是空的
+    #[serde(default)]
+    pub groups: Vec<String>,
+    /// 在哪个会话里点的（编号）；提交说明里的没有
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    /// 会话的目录、仓库的目录；不知道的没有
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cwd: String,
+    #[serde(default)]
+    pub by: By,
+}
+
 /// `export.render`：把一段对话写成这种格式的一个文件。回 [`fr_core::export::Exported`]（`name` 空着
 /// 由 kuaid 起）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

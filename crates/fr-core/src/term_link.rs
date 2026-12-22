@@ -25,6 +25,34 @@ pub enum Target {
         line: Option<u32>,
         col: Option<u32>,
     },
+    /// 插件加的（[`crate::link_rule`]）
+    Rule {
+        /// 哪一条：`插件/编号`
+        link: String,
+        /// 认出来的那段字
+        text: String,
+        /// 点了打开的网址；没有的交给插件（`plugin.link.open`）
+        url: Option<String>,
+    },
+}
+
+impl Target {
+    /// 几样叠在一起时谁先：网址，带扩展名、行号的路径，插件加的，别的路径（`feature/AB-12`）。路径问过
+    /// 不在的轮到后面的。
+    pub fn rank(&self) -> u8 {
+        match self {
+            Target::Url(_) => 0,
+            Target::Path { line: Some(_), .. } => 1,
+            Target::Path { path, .. } => {
+                let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+                match extension(name) {
+                    true => 1,
+                    false => 3,
+                }
+            }
+            Target::Rule { .. } => 2,
+        }
+    }
 }
 
 /// `text`（一行字，写满折下去的几行连起来）里第 `at` 个字（按字符数）所在的链接。
@@ -469,7 +497,12 @@ fn looks_like_path(path: &str) -> bool {
         // 至少有一个字母、数字或者中文：`/`、`..`、`-->` 不算
         return path.chars().any(|c| c.is_alphanumeric());
     }
-    match path.rsplit_once('.') {
+    extension(path)
+}
+
+/// 带扩展名的文件名。
+fn extension(name: &str) -> bool {
+    match name.rsplit_once('.') {
         Some((name, ext)) => {
             !name.is_empty()
                 && !ext.is_empty()

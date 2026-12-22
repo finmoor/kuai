@@ -1,6 +1,6 @@
 //! 插件：此主机上装着哪些、各家 AI 程序的各组由谁做（`plugin.*`，见 kuaid 的 `native/installed.rs`）。
 //!
-//! 一家程序的 agent 实现分四个组（会话、画面和操作、额度、路径和网址），一个组只由一个插件做。随 Kuai
+//! 一家程序的 agent 实现分三个组（会话、画面和操作、额度），一个组只由一个插件做。随 Kuai
 //! 提供的不用确认；另装的装上是「未确认」，启用时确认（它的代码以用户的身份在主机上运行），目录里的
 //! 文件变了要重新确认。
 
@@ -37,6 +37,12 @@ pub mod method {
     /// 由插件给选项的字段（[`Field::source`](crate::form::Field::source)）现在有哪些
     /// （[`OptionsAsk`](super::OptionsAsk)），回 [`Options`](super::Options)
     pub const FIELD_OPTIONS: &str = "plugin.field.options";
+    /// 点了一处插件加的、没写 `url` 的链接（[`LinkAsk`](super::LinkAsk)），回
+    /// [`Outcome`](super::Outcome)
+    pub const LINK_OPEN: &str = "plugin.link.open";
+    /// 目录 `cwd` 所在仓库的网页地址（参数 `{ "cwd" }`），回 [`RepoWeb`](super::RepoWeb)：认链接时代进
+    /// `{web}`
+    pub const LINK_WEB: &str = "plugin.link.web";
     /// 一个插件现在开着哪些（参数 `{ "plugin" }`），回 [`Using`](super::Using)：更新、停用、改设置、卸载
     /// 前先问，逐个告诉用户
     pub const USING: &str = "plugin.using";
@@ -230,6 +236,26 @@ pub struct Open {
     pub page: String,
 }
 
+/// `plugin.link.open`：点了哪条规则认出来的哪段字。括号里各是什么由 kuaid 照规则再认一遍。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkAsk {
+    /// `插件/编号`
+    pub link: String,
+    pub text: String,
+    /// 在哪个会话里点的（编号）；提交说明里的没有
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    /// 仓库的目录；有会话的不用给
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cwd: String,
+}
+
+/// 仓库的网页首页，末尾不带 `/`；不是仓库、没有网页的是空的。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoWeb {
+    pub web: String,
+}
+
 /// `plugin.field.options` 的参数。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OptionsAsk {
@@ -365,7 +391,7 @@ pub struct Plugin {
     /// 做的是它自己带来的程序（清单的 `[program]`）时：程序叫什么。没启用时各端的程序表里还没有它
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub program_name: String,
-    /// 做哪几个组（`session`、`screen`、`quota`、`links`）
+    /// 做哪几个组（`session`、`screen`、`quota`）
     #[serde(default)]
     pub groups: Vec<String>,
     /// 一句话说它做什么；`about_en` 是英文的
@@ -501,7 +527,7 @@ pub struct ProgramImpl {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupImpl {
-    /// `session`、`screen`、`quota`、`links`
+    /// `session`、`screen`、`quota`
     pub group: String,
     /// 现在由哪个插件做；空的是没有
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -523,7 +549,6 @@ pub fn group_label(id: &str) -> String {
         "session" => tr("会话").to_string(),
         "screen" => tr("画面和操作").to_string(),
         "quota" => tr("额度").to_string(),
-        "links" => tr("路径和网址").to_string(),
         other => other.to_string(),
     }
 }
@@ -1119,7 +1144,7 @@ mod tests {
         let list = Plugins {
             plugins: vec![
                 official(),
-                plugin("fix", "claude", &["screen", "links"], State::Enabled),
+                plugin("fix", "claude", &["screen", "quota"], State::Enabled),
                 plugin("fresh", "claude", &["session"], State::Unconfirmed),
             ],
             programs: vec![ProgramImpl {
@@ -1128,7 +1153,7 @@ mod tests {
                 groups: vec![
                     group("session", "claude-official", "", &["claude-official"]),
                     group("screen", "fix", "fix", &["claude-official", "fix"]),
-                    group("links", "fix", "", &["fix"]),
+                    group("quota", "fix", "", &["fix"]),
                 ],
             }],
         };
@@ -1146,7 +1171,7 @@ mod tests {
             .collect();
         assert_eq!(labels, ["自动", "内置", "fix"]);
         assert_eq!(whole.label(), "自动");
-        let [session, screen, links] = provider.groups.as_slice() else {
+        let [session, screen, quota] = provider.groups.as_slice() else {
             panic!()
         };
         assert!(session.choice.is_none());
@@ -1155,7 +1180,7 @@ mod tests {
             ("fix", "单独指定")
         );
         assert_eq!(screen.choice.as_ref().map(Choice::label), Some("fix"));
-        assert_eq!((links.by.as_str(), links.why.as_str()), ("fix", "自动"));
+        assert_eq!((quota.by.as_str(), quota.why.as_str()), ("fix", "自动"));
     }
 
     #[test]

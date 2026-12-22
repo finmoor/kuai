@@ -189,6 +189,11 @@ fn own_program(mut manifest: Manifest) -> Manifest {
     {
         agent.program = program_id(&manifest.name, &def.id);
     }
+    if let Some(def) = &manifest.program {
+        let own = manifest.link.iter_mut().flat_map(|link| &mut link.programs);
+        (own.filter(|one| **one == def.id))
+            .for_each(|one| *one = program_id(&manifest.name, &def.id));
+    }
     manifest
 }
 
@@ -426,6 +431,7 @@ impl Plugins {
         }
         self.halt(name);
         self.retry(name);
+        self.announce();
         Ok(())
     }
 
@@ -475,11 +481,7 @@ impl Plugins {
         self.move_secrets();
         // 插件带来的程序、哪些程序能开成对话：这个进程自己先认得，握手时报给各端。单元测试里不记：
         // 记下的是整个进程的，别的测试会多看到一家程序
-        if !cfg!(test) {
-            let hosted = self.hosted();
-            fr_core::program::hosted("", &hosted);
-            *HOSTED.lock().unwrap_or_else(|e| e.into_inner()) = Some(hosted);
-        }
+        self.announce();
         let gone: Vec<Arc<Running>> = {
             let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
             (running.extract_if(|name, _| !usable.contains(name)))
@@ -488,6 +490,15 @@ impl Plugins {
         };
         for plugin in gone {
             plugin.stop();
+        }
+    }
+
+    /// 带来的东西变了：记下来，随会话列表推给各端。
+    fn announce(&self) {
+        if !cfg!(test) {
+            let hosted = self.hosted();
+            fr_core::program::hosted("", &hosted);
+            *HOSTED.lock().unwrap_or_else(|e| e.into_inner()) = Some(hosted);
         }
     }
 
@@ -540,8 +551,30 @@ impl Plugins {
     pub fn offers(&self) -> Vec<Offer> {
         (self.known().iter())
             .filter(|one| one.usable)
-            .flat_map(|one| one.offers.clone())
+            .flat_map(|one| self.settled(one))
             .collect()
+    }
+
+    /// 链接的网址里写着设置的（`{base}`）代好：各端不知道插件的设置。没填的留着花括号，各端当它不算链接。
+    fn settled(&self, one: &Known) -> Vec<Offer> {
+        let mut offers = one.offers.clone();
+        let linked = |offer: &Offer| matches!(offer.what, What::Link { .. });
+        if !offers.iter().any(linked) {
+            return offers;
+        }
+        let values = form::filled(&one.manifest.settings, &self.settings_of(one));
+        for offer in &mut offers {
+            if let What::Link { url, .. } = &mut offer.what {
+                *url = fr_core::link_rule::fill(url, |name| {
+                    let text = match values.get(name)? {
+                        serde_json::Value::String(text) => text.trim().trim_end_matches('/').into(),
+                        other => other.to_string(),
+                    };
+                    (!text.is_empty()).then_some(text)
+                });
+            }
+        }
+        offers
     }
 
     /// 功能点 `插件/编号`。
@@ -1289,12 +1322,12 @@ mod tests {
     /// 另装的一个：做 Claude Code 的画面和操作、路径和网址两组。
     const ALT: &str = r#"
 protocol = 4
-name = "claude-alt"
+name = "opencode-alt"
 version = "0.3.0"
 run = ["node", "main.js"]
 
 [agent]
-for = "claude"
+for = "opencode"
 
 [[agent.group]]
 id = "screen"
@@ -1302,8 +1335,8 @@ ranges = [{ since = "2.0.0" }]
 features = [{ id = "view" }]
 
 [[agent.group]]
-id = "links"
-features = [{ id = "links" }]
+id = "quota"
+features = [{ id = "quota" }]
 "#;
 
     #[test]
@@ -1317,34 +1350,37 @@ features = [{ id = "links" }]
         let plugins = Plugins::default();
         plugins.load(root.join("home"));
         plugins.add(&source.to_string_lossy(), false).unwrap();
-        let digest = plugins.store.one("claude-alt").unwrap().digest;
-        plugins.enable("claude-alt", &digest).unwrap();
+        let digest = plugins.store.one("opencode-alt").unwrap().digest;
+        plugins.enable("opencode-alt", &digest).unwrap();
         let by = |group: Group| {
-            (plugins.pick("claude", group, None)).map(|manifest| manifest.name.clone())
+            (plugins.pick("opencode", group, None)).map(|manifest| manifest.name.clone())
         };
-        assert_eq!(by(Group::Screen).as_deref(), Some("claude-official"));
+        assert_eq!(by(Group::Screen).as_deref(), Some("opencode-official"));
         // 有没有得换：画面这一组有第二家，会话那一组没有
-        assert_eq!(plugins.standby("claude", Group::Screen, None), (true, true));
         assert_eq!(
-            plugins.standby("claude", Group::Session, None),
+            plugins.standby("opencode", Group::Screen, None),
+            (true, true)
+        );
+        assert_eq!(
+            plugins.standby("opencode", Group::Session, None),
             (true, false)
         );
 
         // 这一组只有它一家：不换（换了就没人做了）
-        assert!(!plugins.failed("claude", Group::Links, "claude-alt", None));
-        assert_eq!(by(Group::Links).as_deref(), Some("claude-alt"));
+        assert!(!plugins.failed("opencode", Group::Quota, "opencode-alt", None));
+        assert_eq!(by(Group::Quota).as_deref(), Some("opencode-alt"));
         // 有别的候选：换下一家，「AI 程序」页写着谁起不来
-        assert!(plugins.failed("claude", Group::Screen, "claude-official", None));
-        assert_eq!(by(Group::Screen).as_deref(), Some("claude-alt"));
+        assert!(plugins.failed("opencode", Group::Screen, "opencode-official", None));
+        assert_eq!(by(Group::Screen).as_deref(), Some("opencode-alt"));
         let listed = plugins.list();
-        let claude = (listed.programs.iter()).find(|one| one.program == "claude");
-        let screen = (claude.unwrap().groups.iter()).find(|group| group.group == "screen");
-        assert_eq!(screen.unwrap().down, "claude-official");
-        assert_eq!(screen.unwrap().by, "claude-alt");
+        let opencode = (listed.programs.iter()).find(|one| one.program == "opencode");
+        let screen = (opencode.unwrap().groups.iter()).find(|group| group.group == "screen");
+        assert_eq!(screen.unwrap().down, "opencode-official");
+        assert_eq!(screen.unwrap().by, "opencode-alt");
         // 别的组不受影响；新选的那家也起不来：不再换
-        assert_eq!(by(Group::Session).as_deref(), Some("claude-official"));
-        assert!(!plugins.failed("claude", Group::Screen, "claude-alt", None));
-        assert_eq!(by(Group::Screen).as_deref(), Some("claude-alt"));
+        assert_eq!(by(Group::Session).as_deref(), Some("opencode-official"));
+        assert!(!plugins.failed("opencode", Group::Screen, "opencode-alt", None));
+        assert_eq!(by(Group::Screen).as_deref(), Some("opencode-alt"));
         // 指定的不换
         plugins.set_pick("codex", "", "codex-official").unwrap();
         assert!(!plugins.failed("codex", Group::Session, "codex-official", None));
@@ -1492,32 +1528,32 @@ name_en = "Append to file"
         let plugins = Plugins::default();
         plugins.load(root.join("home"));
         let by = |group: Group| {
-            (plugins.pick("claude", group, None)).map(|manifest| manifest.name.clone())
+            (plugins.pick("opencode", group, None)).map(|manifest| manifest.name.clone())
         };
-        let official = Some("claude-official".to_string());
-        let alt = Some("claude-alt".to_string());
+        let official = Some("opencode-official".to_string());
+        let alt = Some("opencode-alt".to_string());
 
         // 装上是未确认的：不参加选择，也指定不了
         assert_eq!(
             plugins.add(&source.to_string_lossy(), false).unwrap(),
-            "claude-alt"
+            "opencode-alt"
         );
         let listed = plugins.list();
-        let one = listed.plugins.iter().find(|one| one.name == "claude-alt");
+        let one = listed.plugins.iter().find(|one| one.name == "opencode-alt");
         let one = one.unwrap().clone();
         assert_eq!(one.state, api::State::Unconfirmed);
-        assert_eq!((one.program.as_str(), one.groups.len()), ("claude", 2));
-        assert_eq!(by(Group::Links), None);
-        assert!(plugins.set_pick("claude", "", "claude-alt").is_err());
-        assert!(plugins.get("claude-alt").is_err());
+        assert_eq!((one.program.as_str(), one.groups.len()), ("opencode", 2));
+        assert_eq!(by(Group::Quota), None);
+        assert!(plugins.set_pick("opencode", "", "opencode-alt").is_err());
+        assert!(plugins.get("opencode-alt").is_err());
 
         // 确认以后：编进来的在前；编进来的不做的组由它做
-        plugins.enable("claude-alt", &one.digest).unwrap();
+        plugins.enable("opencode-alt", &one.digest).unwrap();
         assert_eq!(by(Group::Screen), official);
-        assert_eq!(by(Group::Links), alt);
-        let claude = |list: &api::Plugins| {
+        assert_eq!(by(Group::Quota), alt);
+        let opencode = |list: &api::Plugins| {
             (list.programs.iter())
-                .find(|one| one.program == "claude")
+                .find(|one| one.program == "opencode")
                 .unwrap()
                 .clone()
         };
@@ -1527,67 +1563,75 @@ name_en = "Append to file"
                 .unwrap()
                 .clone()
         };
-        let listed = claude(&plugins.list());
+        let listed = opencode(&plugins.list());
         assert_eq!(
             screen(&listed).candidates,
-            ["claude-official", "claude-alt"]
+            ["opencode-official", "opencode-alt"]
         );
-        assert_eq!(screen(&listed).by, "claude-official");
+        assert_eq!(screen(&listed).by, "opencode-official");
 
         // 整家指定它：它做的组归它，它不做的组照自动
-        plugins.set_pick("claude", "", "claude-alt").unwrap();
+        plugins.set_pick("opencode", "", "opencode-alt").unwrap();
         assert_eq!(by(Group::Screen), alt);
         assert_eq!(by(Group::Session), official);
         // 版本罩不住的：这一组没人做，不落到别家
         let old = Version::parse("1.9.0");
         assert!(
             plugins
-                .pick("claude", Group::Screen, old.as_ref())
+                .pick("opencode", Group::Screen, old.as_ref())
                 .is_none()
         );
         // 单个组另选
         plugins
-            .set_pick("claude", "screen", "claude-official")
+            .set_pick("opencode", "screen", "opencode-official")
             .unwrap();
         assert_eq!(by(Group::Screen), official);
-        let listed = claude(&plugins.list());
-        assert_eq!(listed.pick, "claude-alt");
-        assert_eq!(screen(&listed).pick, "claude-official");
-        plugins.set_pick("claude", "screen", "").unwrap();
+        let listed = opencode(&plugins.list());
+        assert_eq!(listed.pick, "opencode-alt");
+        assert_eq!(screen(&listed).pick, "opencode-official");
+        plugins.set_pick("opencode", "screen", "").unwrap();
         assert_eq!(by(Group::Screen), alt);
         // 指定的得做这家、这一组
-        assert!(plugins.set_pick("codex", "", "claude-alt").is_err());
-        assert!(plugins.set_pick("claude", "session", "claude-alt").is_err());
-        assert!(plugins.set_pick("claude", "nope", "claude-alt").is_err());
+        assert!(plugins.set_pick("codex", "", "opencode-alt").is_err());
+        assert!(
+            plugins
+                .set_pick("opencode", "session", "opencode-alt")
+                .is_err()
+        );
+        assert!(
+            plugins
+                .set_pick("opencode", "nope", "opencode-alt")
+                .is_err()
+        );
 
         // 文件变了：要重新确认，起不来；指定着它的组没人做
-        let dir = root.join("home/plugins/claude-alt");
+        let dir = root.join("home/plugins/opencode-alt");
         std::fs::write(dir.join("main.js"), "// changed").unwrap();
-        let err = plugins.get("claude-alt").err().unwrap();
-        assert!(err.message.contains("claude-alt"), "{}", err.message);
+        let err = plugins.get("opencode-alt").err().unwrap();
+        assert!(err.message.contains("opencode-alt"), "{}", err.message);
         assert_eq!(by(Group::Screen), None);
         assert_eq!(by(Group::Session), official);
         let listed = plugins.list();
-        let one = listed.plugins.iter().find(|one| one.name == "claude-alt");
+        let one = listed.plugins.iter().find(|one| one.name == "opencode-alt");
         assert_eq!(one.unwrap().state, api::State::Changed);
 
         // 停用：指定它的选择去掉，回到编进来的
-        plugins.disable("claude-alt").unwrap();
+        plugins.disable("opencode-alt").unwrap();
         assert_eq!(by(Group::Screen), official);
-        assert_eq!(claude(&plugins.list()).pick, "");
+        assert_eq!(opencode(&plugins.list()).pick, "");
 
         // 和编进来的同名的装不上
         let same = root.join("same");
         std::fs::create_dir_all(&same).unwrap();
         std::fs::write(
             same.join("plugin.toml"),
-            ALT.replace("claude-alt", "claude-official"),
+            ALT.replace("opencode-alt", "opencode-official"),
         )
         .unwrap();
         assert!(plugins.add(&same.to_string_lossy(), false).is_err());
-        assert!(!root.join("home/plugins/claude-official").exists());
+        assert!(!root.join("home/plugins/opencode-official").exists());
 
-        plugins.remove("claude-alt", false).unwrap();
+        plugins.remove("opencode-alt", false).unwrap();
         assert!(plugins.list().plugins.iter().all(|one| one.builtin));
         let _ = std::fs::remove_dir_all(&root);
     }

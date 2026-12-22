@@ -392,6 +392,35 @@ pub(super) fn handle(
                 conn.reply(id, done.and_then(|done| Ok(serde_json::to_value(done)?)));
             });
         }
+        // 点了插件加的链接
+        fr_core::plugins::method::LINK_OPEN => {
+            let called = Called::new(conn, id, &request.params);
+            let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
+            called.spawn(move || {
+                let done = serde_json::from_value::<fr_core::plugins::LinkAsk>(params)
+                    .map_err(bad)
+                    .and_then(|mut ask| {
+                        let info = (shared.terms.sessions().into_iter())
+                            .find(|info| !ask.session.is_empty() && info.term == ask.session);
+                        if let Some(info) = info {
+                            ask.cwd = info.cwd;
+                        }
+                        shared.native.open_link(ask)
+                    });
+                conn.reply(id, done.and_then(|done| Ok(serde_json::to_value(done)?)));
+            });
+        }
+        // 要跑 git
+        fr_core::plugins::method::LINK_WEB => {
+            let (conn, params) = (conn.clone(), request.params);
+            spawn(move || {
+                let done = required(&params, "cwd").and_then(|cwd| {
+                    let web = crate::repo::web_at(&cwd);
+                    Ok(serde_json::to_value(fr_core::plugins::RepoWeb { web })?)
+                });
+                conn.reply(id, done);
+            });
+        }
         fr_core::plugins::method::FIELD_OPTIONS => {
             let called = Called::new(conn, id, &request.params);
             let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);

@@ -3,12 +3,13 @@
 //! 一个功能点由谁做（[`By`]）：插件自己、kuaid 的默认做法、不做。没列的就是不做；列了但版本、系统
 //! 不在范围里也是不做。三种情况都不落到默认。
 
+use fr_core::link_rule::opens;
 use fr_core::offers::{Client, Offer, What};
 use serde::{Deserialize, Serialize};
 
 use crate::version::{self, Range, Version};
 
-/// 四个组：按组换的单位。
+/// 三个组：按组换的单位。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Group {
@@ -18,19 +19,16 @@ pub enum Group {
     Screen,
     /// 查额度
     Quota,
-    /// 认终端里的路径
-    Links,
 }
 
 impl Group {
-    pub const ALL: [Group; 4] = [Group::Session, Group::Screen, Group::Quota, Group::Links];
+    pub const ALL: [Group; 3] = [Group::Session, Group::Screen, Group::Quota];
 
     pub fn id(self) -> &'static str {
         match self {
             Group::Session => "session",
             Group::Screen => "screen",
             Group::Quota => "quota",
-            Group::Links => "links",
         }
     }
 
@@ -57,7 +55,6 @@ impl Group {
                 "option:mode",
             ],
             Group::Quota => &["quota"],
-            Group::Links => &["links"],
         }
     }
 }
@@ -162,6 +159,9 @@ pub struct Manifest {
     /// 接入方式：不经 ssh 怎么进到一台主机里
     #[serde(default)]
     pub reach: Vec<ReachDef>,
+    /// 终端、对话、提交说明里认的链接（`[[link]]`）
+    #[serde(default)]
+    pub link: Vec<LinkDef>,
     /// 一直跑着：kuaid 起来就起它，没人用也不结束。启用时会告诉用户
     #[serde(default)]
     pub resident: bool,
@@ -171,9 +171,9 @@ pub struct Manifest {
 }
 
 /// 清单最上面认得的 `[[…]]`。
-const KINDS: [&str; 10] = [
+const KINDS: [&str; 11] = [
     "setting", "notify", "notice", "trigger", "export", "command", "preview", "files", "hosts",
-    "reach",
+    "reach", "link",
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -377,6 +377,55 @@ pub struct ReachDef {
     pub fields: Vec<fr_core::form::Field>,
 }
 
+/// 一种链接（[`fr_core::link_rule`]）。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LinkDef {
+    pub id: String,
+    pub name: String,
+    pub name_en: String,
+    pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
+    /// 正则（regex-lite 的写法）
+    pub pattern: String,
+    /// 点了打开的网址：`{0}` 整段、`{1}` 第几个括号、`{设置的编号}`、`{web}` 仓库的网页；不写的交给插件
+    /// （`link.open`）
+    pub url: String,
+    /// 只在这几家程序的终端、对话里认；不写是哪都认
+    pub programs: Vec<String>,
+}
+
+impl LinkDef {
+    /// 正则编译得过，网址是网页、花括号里的都换得了。
+    fn check(&self, settings: &[fr_core::form::Field]) -> Result<(), String> {
+        let id = &self.id;
+        let pattern = fr_core::link_rule::compile(&self.pattern)
+            .map_err(|err| format!("链接 {id} 的正则（pattern）不对：{err}"))?;
+        for hole in fr_core::link_rule::holes(&self.url) {
+            let known = match hole.parse::<usize>() {
+                Ok(at) => at < pattern.captures_len(),
+                // 随清单发给各端，藏不住
+                Err(_) => {
+                    let setting = settings.iter().find(|field| field.id == hole);
+                    hole == "web"
+                        || setting.is_some_and(|one| one.kind != fr_core::form::Kind::Secret)
+                }
+            };
+            if !known {
+                return Err(format!(
+                    "链接 {id} 的 url 里不认得 {{{hole}}}：能写 {{0}}、第几个括号、{{web}}、设置的编号（密码不行）"
+                ));
+            }
+        }
+        // 开头换得了的（`{base}/browse`）到换好了再看
+        match self.url.is_empty() || self.url.starts_with('{') || opens(&self.url) {
+            true => Ok(()),
+            false => Err(format!("链接 {id} 的 url 只能是 http、https 的")),
+        }
+    }
+}
+
 /// 每种都有的几样。
 struct Head<'a> {
     id: &'a String,
@@ -409,7 +458,7 @@ macro_rules! headed {
     )*};
 }
 
-headed!(Notify NoticeDef CommandDef Export Preview FilesDef HostsDef ReachDef);
+headed!(Notify NoticeDef CommandDef Export Preview FilesDef HostsDef ReachDef LinkDef);
 
 /// 后缀的写法归一：小写、不带点，去掉空的。
 fn suffixes(list: &[String]) -> Vec<String> {
@@ -496,6 +545,10 @@ impl Manifest {
             if let Some(field) = reach.fields.iter().find(secret) {
                 return Err(format!("接入方式的 {} 不能是密码", field.id));
             }
+        }
+        check_heads("link", manifest.link.iter().map(LinkDef::head))?;
+        for link in &manifest.link {
+            link.check(&manifest.settings)?;
         }
         let ends = (manifest
             .preview
@@ -645,6 +698,14 @@ impl Manifest {
         }
         for one in &self.reach {
             add(one.head(), &one.fields, What::Reach {});
+        }
+        for one in &self.link {
+            let what = What::Link {
+                pattern: one.pattern.clone(),
+                url: one.url.clone(),
+                programs: one.programs.clone(),
+            };
+            add(one.head(), &[], what);
         }
         all
     }
@@ -820,6 +881,7 @@ features = [
             ("hosts", ""),
             ("preview", "extensions = [\"docx\"]"),
             ("reach", ""),
+            ("link", "pattern = 'x'"),
         ] {
             let one = |id: &str| format!("[[{kind}]]\nid = \"{id}\"\n{more}\n");
             assert!(with(&one("a")).is_ok(), "{kind}");
@@ -885,6 +947,37 @@ id = "x"
         let gone = more.replace("os = []", &format!("os = [\"{other}\"]"));
         let manifest = Manifest::parse(&format!("{TEXT}\n{gone}")).unwrap();
         assert_eq!(manifest.offers(|_| String::new()).len(), 2);
+    }
+
+    #[test]
+    fn 链接的正则和网址装的时候就查() {
+        let with = |pattern: &str, url: &str| {
+            Manifest::parse(&format!(
+                "{TEXT}\n[[link]]\nid = \"a\"\npattern = '{pattern}'\nurl = \"{url}\"\n\
+                 [[setting]]\nid = \"base\"\n[[setting]]\nid = \"token\"\nkind = \"secret\""
+            ))
+        };
+        for url in [
+            "",
+            "https://x.dev/{0}?q={1}",
+            "{base}/{1}",
+            "{web}/issues/{1}",
+        ] {
+            assert!(with(r"#(\d+)", url).is_ok(), "{url}");
+        }
+        for url in [
+            "https://x.dev/{2}",
+            "https://x.dev/{token}",
+            "https://x.dev/{home}",
+            "ftp://x.dev/{1}",
+            "/browse/{1}",
+            "https://",
+        ] {
+            assert!(with(r"#(\d+)", url).is_err(), "{url}");
+        }
+        for pattern in ["(", "", "a*"] {
+            assert!(with(pattern, "").is_err(), "{pattern}");
+        }
     }
 
     #[test]

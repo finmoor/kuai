@@ -923,6 +923,7 @@ impl Core {
             Some((shown, Target::Path { path, .. })) => {
                 self.resolve_path(&host, &session, &path, shown)
             }
+            Some((_, Target::Rule { text, url, .. })) => Ok(url_target(&url.unwrap_or(text))),
             None => Ok(url_target(url.trim())),
         }
     }

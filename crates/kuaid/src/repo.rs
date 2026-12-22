@@ -48,6 +48,36 @@ fn git_ok(root: &Path, args: Vec<String>, stdin: Option<Vec<u8>>) -> Vec<u8> {
     git(root, args, stdin).unwrap_or_default()
 }
 
+/// 看网页、推送时用哪个远程：上游所在的，没有上游是 origin 或第一个；没有远程是 None。
+fn remote_of(read: impl Fn(&[&str]) -> String) -> Option<String> {
+    let remotes = read(&["remote"]);
+    let remotes: Vec<&str> = remotes.lines().filter(|name| !name.is_empty()).collect();
+    let upstream = read(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+    (remotes.iter())
+        .filter(|name| {
+            upstream
+                .strip_prefix(**name)
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+        .max_by_key(|name| name.len())
+        .or_else(|| remotes.iter().find(|name| **name == "origin"))
+        .or_else(|| remotes.first())
+        .map(|name| name.to_string())
+}
+
+/// 目录 `dir` 所在仓库的网页首页；不是仓库、没有网页的是空的。
+pub fn web_at(dir: &str) -> String {
+    let read = |args: &[&str]| -> String {
+        let args = args.iter().map(|arg| arg.to_string()).collect();
+        String::from_utf8_lossy(&git_ok(Path::new(dir), args, None))
+            .trim()
+            .to_string()
+    };
+    remote_of(read)
+        .and_then(|remote| fr_core::hosting::web(&read(&["remote", "get-url", &remote])))
+        .map_or(String::new(), |web| web.base)
+}
+
 /// 预设命令里的仓库变量照目录 `dir` 所在的仓库换成什么（同 Git 页：当前分支、HEAD、仓库的名字、
 /// 上游所在的远程，没有上游是 origin 或第一个远程）。`$file` 没有，是空的；不是仓库的都是空的。
 pub fn vars_at(dir: &str, store: &fr_core::store::Store) -> fr_core::preset::Vars {
@@ -62,19 +92,7 @@ pub fn vars_at(dir: &str, store: &fr_core::store::Store) -> fr_core::preset::Var
     if top.is_empty() {
         return fr_core::preset::Vars::default();
     }
-    let remotes = read(&["remote"]);
-    let remotes: Vec<&str> = remotes.lines().filter(|name| !name.is_empty()).collect();
-    let upstream = read(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
-    let remote = (remotes.iter())
-        .filter(|name| {
-            upstream
-                .strip_prefix(**name)
-                .is_some_and(|rest| rest.starts_with('/'))
-        })
-        .max_by_key(|name| name.len())
-        .or_else(|| remotes.iter().find(|name| **name == "origin"))
-        .or_else(|| remotes.first())
-        .map_or_else(|| "origin".to_string(), |name| name.to_string());
+    let remote = remote_of(read).unwrap_or_else(|| "origin".to_string());
     let windows = cfg!(windows);
     let repo = (store
         .name_of(dir, windows)

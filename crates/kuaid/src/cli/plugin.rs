@@ -152,28 +152,25 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
                 command: id.to_string(),
                 target,
             };
-            let done: api::Outcome = moving(&mut client, m::RUN, json!(ask))?;
-            if ctx.json {
-                return out::json(&done);
-            }
-            for (field, reason) in &done.errors {
-                errln!("{field}{}{reason}", tr("："));
-            }
-            // 命令行里不替人打开网址、不动剪贴板：照样写出来
-            let open = done.open.unwrap_or_default();
-            for line in [
-                &done.message,
-                &done.url,
-                &done.copy,
-                &open.session,
-                &open.file,
-                &open.page,
-            ] {
-                if !line.is_empty() {
-                    outln!("{line}");
-                }
-            }
-            Ok(())
+            outcome(ctx, moving(&mut client, m::RUN, json!(ask))?)
+        }
+        PluginCmd::Links {
+            text,
+            program,
+            repo,
+            open,
+            answer,
+        } => {
+            super::form::give(&answer)?;
+            let cwd = absolute(&repo.unwrap_or_else(|| ".".into()));
+            links(
+                ctx,
+                &mut client,
+                &text,
+                &program.unwrap_or_default(),
+                cwd,
+                open,
+            )
         }
         PluginCmd::Config { name, values } => {
             let list: Plugins = client.call_as(m::LIST, json!({}))?;
@@ -446,6 +443,134 @@ fn with_values(pairs: &[String]) -> Result<fr_core::form::Values> {
             Ok((id.to_string(), json!(text)))
         })
         .collect()
+}
+
+/// 命令、点开的链接做完了回的。命令行里不替人打开网址、不动剪贴板：照样写出来。
+fn outcome(ctx: &Ctx, done: api::Outcome) -> Result<()> {
+    if ctx.json {
+        return out::json(&done);
+    }
+    for (field, reason) in &done.errors {
+        errln!("{field}{}{reason}", tr("："));
+    }
+    let open = done.open.unwrap_or_default();
+    for line in [
+        &done.message,
+        &done.url,
+        &done.copy,
+        &open.session,
+        &open.file,
+        &open.page,
+    ] {
+        if !line.is_empty() {
+            outln!("{line}");
+        }
+    }
+    Ok(())
+}
+
+/// `kuai plugin links`：`text` 里插件认出来的，点了做什么；`run` 是点一下。
+fn links(
+    ctx: &Ctx,
+    client: &mut Client,
+    text: &str,
+    program: &str,
+    cwd: String,
+    run: bool,
+) -> Result<()> {
+    use fr_core::link_rule::{Rules, compile, holes};
+    use fr_core::offers::What;
+    use fr_core::term_link::Target;
+    let offers = fr_core::offers::of(&client.hello.machine, "link");
+    if offers.is_empty() {
+        errln!("{}", tr("没有插件提供链接识别"));
+        return Ok(());
+    }
+    let web: api::RepoWeb = client.call_as(m::LINK_WEB, json!({ "cwd": cwd }))?;
+    let rules = Rules::new(&offers, program, &web.web);
+    let found: Vec<(String, String, Option<String>)> = fr_core::md_link::scan_text(text, &rules)
+        .into_iter()
+        .filter_map(|spot| match spot.target {
+            Target::Rule { link, text, url } => Some((link, text, url)),
+            _ => None,
+        })
+        .collect();
+    if run {
+        let [(link, text, url)] = found.as_slice() else {
+            return Err(out::usage(match found.is_empty() {
+                true => tr("未识别到链接"),
+                false => tr("识别到多个链接，请只写其中一个"),
+            }));
+        };
+        let done = match url {
+            Some(url) => api::Outcome {
+                url: url.clone(),
+                ..api::Outcome::default()
+            },
+            None => {
+                let ask = api::LinkAsk {
+                    link: link.clone(),
+                    text: text.clone(),
+                    session: String::new(),
+                    cwd,
+                };
+                moving(client, m::LINK_OPEN, json!(ask))?
+            }
+        };
+        return outcome(ctx, done);
+    }
+    // 对得上、网址却凑不齐的：说明差什么
+    for one in &offers {
+        let What::Link { pattern, url, .. } = &one.what else {
+            continue;
+        };
+        if !compile(pattern).is_ok_and(|pattern| pattern.is_match(text)) {
+            continue;
+        }
+        for hole in holes(url) {
+            let name = one.shown();
+            match hole {
+                "web" if web.web.is_empty() => {
+                    errln!(
+                        "{}",
+                        tf!("「{name}」不可用：目录不是仓库，或仓库没有网页", name)
+                    )
+                }
+                "web" => {}
+                at if at.parse::<usize>().is_ok() => {}
+                field => errln!(
+                    "{}",
+                    tf!(
+                        "「{name}」不可用：请填写插件「{plugin}」的设置 {field}",
+                        name,
+                        plugin = one.plugin,
+                        field
+                    )
+                ),
+            }
+        }
+    }
+    if ctx.json {
+        let all: Vec<_> = (found.iter())
+            .map(|(link, text, url)| json!({ "link": link, "text": text, "url": url }))
+            .collect();
+        return out::json(&json!({ "links": all }));
+    }
+    if ctx.quiet {
+        return out::ids(found.iter().map(|(_, text, _)| text.as_str()));
+    }
+    if found.is_empty() {
+        errln!("{}", tr("未识别到链接"));
+        return Ok(());
+    }
+    let mut table = Table::new(&[tr("文字"), tr("链接"), tr("名称"), tr("点击后")]);
+    for (link, text, url) in found {
+        let name = (offers.iter().find(|one| one.key() == link))
+            .map_or(String::new(), |one| one.shown().to_string());
+        let does = url.unwrap_or_else(|| tr("由插件处理").to_string());
+        table.row(vec![text, link, name, does]);
+    }
+    table.print()
 }
 
 /// 调一个要插件做一阵的方法：它报的进度写在一行里（标准错误是终端时）。

@@ -105,6 +105,7 @@ const FROM_KUAID: &[(&str, Check, Option<Check>)] = &[
         Some(read::<Exported>),
     ),
     ("command.run", exact::<CommandRun>, Some(read::<Outcome>)),
+    ("link.open", exact::<LinkOpen>, Some(read::<Outcome>)),
     ("field.options", exact::<FieldAsk>, Some(read::<Options>)),
     ("ping", any, None),
     ("cancel", exact::<Cancel>, None),
@@ -359,10 +360,7 @@ fn 各篇照模板写_功能点_插件都写到了() {
     }
 
     // 组里的功能点写在那个组的那一篇里
-    for group in Group::ALL
-        .into_iter()
-        .filter(|group| *group != Group::Links)
-    {
+    for group in Group::ALL {
         let page = pages.iter().find(|page| page.name == group.id());
         let text = &page
             .unwrap_or_else(|| panic!("没有 {}.md", group.id()))

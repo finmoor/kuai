@@ -36,7 +36,7 @@ const MISSED: u64 = 3;
 pub fn limit(method: &str, params: &Value) -> Limit {
     Limit::Total(Duration::from_secs(match method {
         "files.get" | "files.put" => return Limit::Still(Duration::from_secs(30)),
-        "view" | "links" => 1,
+        "view" => 1,
         "mention.list" => 2,
         "records.read" if params["mode"] == "open" => 60,
         "locate" | "records.read" | "session.open" => 10,

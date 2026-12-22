@@ -217,6 +217,19 @@ pub enum PluginCmd {
         #[arg(long, value_name = trc("参数名", "名称=值"), help = tr("预先回答插件的提问，可重复使用"))]
         answer: Vec<String>,
     },
+    #[command(about = tr("列出插件在一段文字中识别的链接，以及点击后的操作"))]
+    Links {
+        #[arg(value_name = trc("参数名", "文字"))]
+        text: String,
+        #[arg(long, value_name = trc("参数名", "程序"), help = tr("按此 AI 程序的会话识别，如 claude、codex"))]
+        program: Option<String>,
+        #[arg(long, value_name = trc("参数名", "路径"), help = tr("所在的仓库；默认为当前目录"))]
+        repo: Option<String>,
+        #[arg(long, help = tr("运行点击后的操作：文字中只能有一个链接"))]
+        open: bool,
+        #[arg(long, value_name = trc("参数名", "名称=值"), requires = "open", help = tr("预先回答插件的提问，可重复使用"))]
+        answer: Vec<String>,
+    },
     #[command(about = tr("列出字段的可选值，由插件提供"))]
     Options {
         #[arg(value_name = trc("参数名", "名称"), help = tr("插件名称"))]
@@ -261,7 +274,7 @@ pub enum PluginCmd {
         program: String,
         #[arg(value_name = trc("参数名", "插件"), help = tr("插件名称；auto 表示自动选择"))]
         plugin: String,
-        #[arg(long, value_name = trc("参数名", "组"), help = tr("只指定一个组：session、screen、quota、links"))]
+        #[arg(long, value_name = trc("参数名", "组"), help = tr("只指定一个组：session、screen、quota"))]
         group: Option<String>,
     },
     #[command(about = tr("在目录中生成一个可以运行的插件，名称取目录名"))]

@@ -31,6 +31,7 @@ use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::Flags;
 use fr_channel::Channel;
 use fr_core::i18n::tr;
+use fr_core::link_rule::Rules;
 use fr_core::term_link::{self, Place, Target};
 use fr_core::term_text;
 use fr_core::term_wrap::{self, Cell, Found, Line, Piece, Screen};
@@ -243,7 +244,7 @@ fn ask_key(dir: Option<&str>, raw: &str) -> String {
 fn after_key(mut all: Vec<Candidate>, key: &str) -> Vec<Candidate> {
     let at = all.iter().position(|candidate| match &candidate.target {
         Target::Path { path, .. } => ask_key(candidate.dir.as_deref(), path) == key,
-        Target::Url(_) => false,
+        Target::Url(_) | Target::Rule { .. } => false,
     });
     match at {
         Some(at) => all.split_off(at + 1),
@@ -295,7 +296,7 @@ fn prompt_dir_above(term: &Term<Proxy>, point: GridPoint) -> Option<String> {
 /// [`term_wrap::links_at`]）。
 fn candidates(term: &Term<Proxy>, point: GridPoint) -> Vec<Found> {
     let mut found: Vec<Found> = hyperlink_at(term, point).into_iter().collect();
-    for link in term_wrap::links_at(&Rows(term), point.line.0, point.column.0) {
+    for link in term_wrap::links_at(&Rows(term), point.line.0, point.column.0, Rules::none()) {
         let same = |other: &Found| other.pieces == link.pieces && other.target == link.target;
         if !found.iter().any(same) {
             found.push(link);
@@ -447,7 +448,7 @@ impl TerminalView {
                         .entry(start.line.0)
                         .or_insert_with(|| prompt_dir_above(&term, start))
                         .clone(),
-                    Target::Url(_) => None,
+                    Target::Url(_) | Target::Rule { .. } => None,
                 };
                 Candidate {
                     pieces,
@@ -467,7 +468,8 @@ impl TerminalView {
         } in self.targets_at(position)
         {
             let open = match target {
-                Target::Url(url) => Open::Url(url),
+                Target::Url(url) | Target::Rule { url: Some(url), .. } => Open::Url(url),
+                Target::Rule { url: None, .. } => continue,
                 Target::Path { path, line, col } => {
                     let at = line.map(|line| (line, col.unwrap_or(1)));
                     let key = ask_key(dir.as_deref(), &path);
@@ -680,7 +682,10 @@ impl TerminalView {
         while !rest.is_empty() {
             let Candidate { target, dir, .. } = rest.remove(0);
             let (path, at) = match target {
-                Target::Url(url) => return Some((Open::Url(url), window)),
+                Target::Url(url) | Target::Rule { url: Some(url), .. } => {
+                    return Some((Open::Url(url), window));
+                }
+                Target::Rule { url: None, .. } => continue,
                 Target::Path { path, line, col } => {
                     (path, line.map(|line| (line, col.unwrap_or(1))))
                 }
@@ -898,7 +903,10 @@ impl TerminalView {
         }) = rest.pop()
         {
             let (shown, state) = match target {
-                Target::Url(url) => (url.clone(), MenuState::Ready(Open::Url(url))),
+                Target::Url(url) | Target::Rule { url: Some(url), .. } => {
+                    (url.clone(), MenuState::Ready(Open::Url(url)))
+                }
+                Target::Rule { url: None, .. } => continue,
                 Target::Path { path, line, col } => {
                     let at = line.map(|line| (line, col.unwrap_or(1)));
                     let shown = match line {

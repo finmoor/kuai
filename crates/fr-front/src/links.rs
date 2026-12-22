@@ -13,6 +13,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 
+use fr_core::link_rule::Rules;
 use fr_core::md_link;
 use fr_core::term_link::{self, Place, Target, network_path, split_absolute};
 use fr_core::term_wrap::{self, Cell, Line, Piece, Screen};
@@ -210,7 +211,10 @@ impl Links {
     pub fn open(&self, url: &str) -> Option<LinkOpen> {
         let (shown, target) = md_link::clicked(url)?;
         let (path, line, col) = match target {
-            Target::Url(url) => return Some(LinkOpen::Url { shown, url }),
+            Target::Url(url) | Target::Rule { url: Some(url), .. } => {
+                return Some(LinkOpen::Url { shown, url });
+            }
+            Target::Rule { url: None, .. } => return None,
             Target::Path { path, line, col } => (path, line, col),
         };
         Some(match self.checked.get(&path) {
@@ -375,6 +379,7 @@ pub fn term_links(rows: &TermRows, row: i32, root: &str, cwd: &str, home: &str) 
     };
     let target = |link: &term_wrap::Found| match &link.target {
         Target::Url(url) => Some(TermTarget::Url { url: url.clone() }),
+        Target::Rule { url, .. } => url.clone().map(|url| TermTarget::Url { url }),
         Target::Path { path, line, col } => {
             let tries = tries_of(&links.places(cwd, "", path), links.base(cwd));
             (!tries.is_empty()).then(|| TermTarget::Path {
@@ -393,7 +398,7 @@ pub fn term_links(rows: &TermRows, row: i32, root: &str, cwd: &str, home: &str) 
         if cell.col < taken || cell.ch.is_whitespace() {
             continue;
         }
-        let mut found = term_wrap::links_at(rows, row, cell.col);
+        let mut found = term_wrap::links_at(rows, row, cell.col, Rules::none());
         found.retain(|link| target(link).is_some());
         let Some(best) = term_wrap::best(&found) else {
             continue;
@@ -413,7 +418,7 @@ pub fn term_links(rows: &TermRows, row: i32, root: &str, cwd: &str, home: &str) 
         taken = piece.end;
         // 网址不问，就是它；路径把几个写法都带上
         let targets = match best.target {
-            Target::Url(_) => target(best).into_iter().collect(),
+            Target::Url(_) | Target::Rule { .. } => target(best).into_iter().collect(),
             Target::Path { .. } => (found.iter())
                 .filter(|link| matches!(link.target, Target::Path { .. }))
                 .filter_map(target)
@@ -447,7 +452,7 @@ impl<'a> Linker<'a> {
 
     /// 回复 `text`（条目 `key` 的）：问过在的路径、行内代码里的网址改写成链接。
     pub fn md(&self, key: &str, text: &str) -> String {
-        let spots = md_link::scan(text);
+        let spots = md_link::scan(text, Rules::none());
         let checked = &self.links.checked;
         if self.writing != Some(key) {
             let mut want = self.want.borrow_mut();
@@ -464,7 +469,7 @@ impl<'a> Linker<'a> {
             }
         }
         md_link::rewrite(text, &spots, |spot| match &spot.target {
-            Target::Url(_) => true,
+            Target::Url(_) | Target::Rule { .. } => true,
             Target::Path { path, .. } => matches!(checked.get(path), Some(Some(_))),
         })
     }
