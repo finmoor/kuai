@@ -38,8 +38,6 @@ use crate::term::{Shared, TermHandle, TermListener, TermPhase};
 
 /// 电脑在主机列表里的编号（经它连接的主机用电脑上的编号）
 pub const HUB: &str = "hub";
-/// 看过的时刻存在这里（各主机、各会话，1970 年以来的毫秒）
-const SEEN_FILE: &str = "seen.json";
 /// 连不上时依次隔这么久重试，之后都是最后一个
 const RETRY: [u64; 5] = [1, 2, 5, 10, 30];
 /// 在后台、开着通知时
@@ -328,7 +326,6 @@ impl Core {
     pub(crate) fn restart(&self) -> Result<(), CoreError> {
         let config = Config::load(&self.inner.dir)?;
         let keys = self.inner.keys()?;
-        let mut seen = load_seen(&self.inner.dir);
         let (generation, opened) = {
             let mut state = self.inner.state.lock().unwrap();
             let mut opened = (Vec::new(), Vec::new());
@@ -342,7 +339,7 @@ impl Core {
             state.session_gen += 1;
             let generation = state.next_generation();
             if config.hub.is_some() {
-                let board = Board::new(seen.remove(HUB), false);
+                let board = Board::new(false);
                 let run = HostRun::new(board, generation, HostStatus::Connecting);
                 state.runs.insert(HUB.to_string(), run);
             }
@@ -487,7 +484,7 @@ impl Core {
             run.board.see(&session);
         }
         drop(state);
-        self.inner.save_seen();
+        self.inner.tell_seen(&host);
         self.inner.publish(&host);
     }
 
@@ -826,7 +823,6 @@ impl Inner {
                 .runs
                 .retain(|id, _| id == HUB || servers.iter().any(|server| server.id == *id));
             let online = state.session.is_some();
-            let mut seen = None;
             for server in &servers {
                 let before = old.iter().find(|old| old.id == server.id);
                 if before.is_some_and(|old| old.disabled == server.disabled) {
@@ -845,8 +841,7 @@ impl Inner {
                         run.status = status;
                     }
                     None => {
-                        let seen = seen.get_or_insert_with(|| load_seen(&self.dir));
-                        let board = Board::new(seen.remove(&server.id), false);
+                        let board = Board::new(false);
                         let run = HostRun::new(board, generation, status);
                         state.runs.insert(server.id.clone(), run);
                     }
@@ -909,16 +904,7 @@ impl Inner {
             };
             change(&mut run.board);
         }
-        if self
-            .state
-            .lock()
-            .unwrap()
-            .runs
-            .get_mut(id)
-            .is_some_and(|run| run.board.take_dirty())
-        {
-            self.save_seen();
-        }
+        self.tell_seen(id);
         self.publish(id);
     }
 
@@ -1121,26 +1107,24 @@ impl Inner {
         }
     }
 
-    /// 存看过的时刻。文件里还没连上的主机的照留（名单来了再读）。
-    fn save_seen(&self) {
-        let mut all = load_seen(&self.dir);
-        {
-            let state = self.state.lock().unwrap();
-            for (id, run) in &state.runs {
-                all.insert(id.clone(), run.board.seen().clone());
+    /// 手机上看过、主机还不知道的会话告诉它：电脑、网页就不再提示没看。
+    fn tell_seen(&self, id: &str) {
+        let Some(conn) = self.conn_of(id) else {
+            return;
+        };
+        let ids = (self.state.lock().unwrap().runs.get_mut(id))
+            .map(|run| run.board.tell_seen())
+            .unwrap_or_default();
+        if ids.is_empty() {
+            return;
+        }
+        let call = conn.session_seen(&ids);
+        runtime().spawn(async move {
+            if let Err(err) = call.await {
+                log::info!("没告诉主机看过了：{err:#}");
             }
-        }
-        if let Ok(bytes) = serde_json::to_vec(&all) {
-            let _ = hosts::write_file(&self.dir.join(SEEN_FILE), &bytes);
-        }
+        });
     }
-}
-
-fn load_seen(dir: &std::path::Path) -> HashMap<String, HashMap<String, u64>> {
-    std::fs::read(dir.join(SEEN_FILE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
 }
 
 /// 连着的一台：连接和各个订阅（丢弃时取消，打开着的终端等重连）。

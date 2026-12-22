@@ -547,7 +547,10 @@ pub(crate) fn shell_env(shell: &str, extra: &[(String, String)]) -> Vec<(String,
 /// 给 [`super::Registry`] 用的：开一个真的伪终端。
 /// `keep`：每个终端起一个持有进程，说明放在这个目录（常驻进程用）；None 不起（命令行里临时开的）。
 pub fn spawner(keep: Option<std::path::PathBuf>) -> super::Spawner {
-    Box::new(move |spawn| Ok(Box::new(Pty::spawn(spawn, keep.as_deref())?) as Box<dyn Backend>))
+    Box::new(move |spawn| {
+        super::check_dir(&spawn.cwd)?;
+        Ok(Box::new(Pty::spawn(spawn, keep.as_deref())?) as Box<dyn Backend>)
+    })
 }
 
 /// 开哪个 shell、带什么参数：客户端点名的（`chosen`，本机终端设置里选的程序和参数）照它，没点名的

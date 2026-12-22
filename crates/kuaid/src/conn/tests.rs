@@ -1238,6 +1238,31 @@ fn 从归档继续的终端_名字照归档时起的() {
 }
 
 #[test]
+fn 看过的会话_换个客户端也知道() {
+    let (terms, _) = fake_registry();
+    let shared = Shared::new(terms, None, String::new());
+    let (mut opener, mut other) = (connect(&shared), connect(&shared));
+    let open = json!({ "key": "/repo", "cwd": "/repo", "cols": 20, "rows": 4 });
+    opener.send("term.open", open, &[]);
+    let opened: TermOpened = serde_json::from_value(opener.next().0.result.unwrap()).unwrap();
+    let mut seen = |more: Option<Value>| {
+        if let Some(params) = more {
+            other.call("session.seen", params);
+        }
+        let list = other.call("session.list", json!({}));
+        list["items"][0]["seen_ms"].as_u64()
+    };
+    assert_eq!(seen(None), None);
+    // 没有的会话跳过
+    assert_eq!(seen(Some(json!({ "ids": ["t99"] }))), None);
+    let ago = seen(Some(json!({ "ids": [opened.term, "t99"] })));
+    assert!(ago.is_some_and(|ago| ago < 5000), "{ago:?}");
+    let id = other.send("session.seen", json!({ "ids": "t1" }), &[]);
+    let (response, _) = other.next();
+    assert_eq!((response.id, response.error.is_some()), (id, true));
+}
+
+#[test]
 fn 开不了终端时回错误() {
     let shared = Shared::new(Registry::unsupported(), None, String::new());
     let mut client = connect(&shared);

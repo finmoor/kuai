@@ -113,8 +113,12 @@ export async function archive(row: SessionRow): Promise<void> {
   }
 }
 
+/** 刚在这边结束、归档的：主机的列表里过一会儿才没有 */
+let left = "";
+
 /** 结束、归档的是正在看的：换到事先算好的相邻那一条（`next`），没有就回首页。 */
 function leaveTo(id: string, next: string | null, empty: string): void {
+  left = id;
   const at = route.value;
   if (at.page !== "session" || at.id !== id) return;
   go(next ? `/s/${encodeURIComponent(next)}` : empty, true);
@@ -311,6 +315,12 @@ export function rememberSession(id: string): void {
 export function goneTo(id: string): string | undefined {
   if (seen.id !== id) return undefined;
   return seen.next && rowOf(seen.next) ? `/s/${encodeURIComponent(seen.next)}` : seen.empty;
+}
+
+/** 仓库 `repo` 的第一个会话（刚结束的不算）。 */
+export function firstOf(repo: string): string | null {
+  const group = groups.value.find((group) => group.kind === "repo" && group.key === repo);
+  return group?.sessions.find((row) => row.id !== left)?.id ?? null;
 }
 
 /** 回到会话页时显示哪一个（同电脑版）：上次看的还在就是它；不然先挑要人处理的，再挑第一条。 */

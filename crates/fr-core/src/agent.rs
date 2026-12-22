@@ -63,6 +63,9 @@ pub struct Brief {
     /// 程序用的配置目录（同 [`crate::quota::Account::homes`] 的写法，默认的是空串）：认它用的是哪个订阅
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
+    /// 刚打开（接着以前的对话开的也算）、还没问过它：停在输入框上不算做完了一轮，没有回复可看
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blank: bool,
     /// 等着回答的第一件事
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<AskBrief>,
@@ -231,6 +234,7 @@ impl Info {
             session: self.session.clone(),
             work: self.work.clone(),
             home: None,
+            blank: false,
             ask: None,
             by: self.by.clone(),
         }

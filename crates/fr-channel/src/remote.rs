@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::boot::{MISSING_MARKER, START_MARKER};
 use fr_core::events::{Event, Items, StateFeed, Subscribe, Topic};
+use fr_core::moment::Moment;
 use fr_core::operation::Operation;
 use fr_core::protocol::{
     self, ApiError, Archived, Ask, Bundle, DaemonStatus, DialFailure, DirListing, FilePut,
@@ -1248,6 +1249,12 @@ impl Connection {
         self.session_set(json!({ "id": id, "no_sleep": on }))
     }
 
+    /// 看过了这几个会话：主机记下，别的客户端也不再提示没看。
+    pub fn session_seen(&self, ids: &[String]) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::SESSION_SEEN, json!({ "ids": ids }), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
     /// 马上休眠 AI 会话（能力 `sleep_now`）：AI 在工作、等确认等休眠不了时，错误里是原因。
     pub fn session_sleep(&self, id: &str) -> BoxFuture<'static, Result<()>> {
         let call = self.call(m::SESSION_SLEEP, json!({ "id": id }), Vec::new());
@@ -2299,6 +2306,7 @@ fn sessions(items: &Items) -> Result<Vec<TermInfo>> {
             info.age += age.as_secs();
             info.idle_ms = info.idle_ms.map(|idle| idle + ms);
             info.work_ms = info.work_ms.map(|work| work + ms);
+            info.seen_ms = info.seen_ms.map(|seen| seen + ms);
             info
         })
         .collect())
@@ -2308,7 +2316,7 @@ fn sessions(items: &Items) -> Result<Vec<TermInfo>> {
 fn task_file(items: &Items, root: bool) -> Result<TaskFile> {
     let clock = items.list_aged::<fr_core::tasks::Clock>("clock")?;
     let clock = clock.into_iter().next().map(|(mut clock, age)| {
-        clock.seen = Instant::now().checked_sub(age).unwrap_or(clock.seen);
+        clock.seen = Moment::now() - age;
         clock
     });
     Ok(TaskFile {

@@ -78,9 +78,15 @@ impl Stage {
     }
 
     /// 往记录里加一行。
-    fn record(&mut self, conversation: &str, mut value: serde_json::Value) {
+    fn record(&mut self, conversation: &str, value: serde_json::Value) {
         self.time += 1;
-        value["timestamp"] = format!("2026-12-19T10:00:{:02}.000Z", self.time).into();
+        let at = format!("2026-12-19T10:00:{:02}.000Z", self.time);
+        self.record_at(conversation, &at, value);
+    }
+
+    /// 同 [`Self::record`]，写上是什么时候的。
+    fn record_at(&self, conversation: &str, at: &str, mut value: serde_json::Value) {
+        value["timestamp"] = at.into();
         let project = self.dir.join("projects").join("-work-repo");
         std::fs::create_dir_all(&project).unwrap();
         let mut file = (std::fs::OpenOptions::new().create(true).append(true))
@@ -1784,6 +1790,88 @@ fn 新建对话开的终端_认出来以前报正在启动_没起来就结束() 
     assert!(!done.chunk && done.id == 5);
     assert!(native.watch(1, 8, "t9", &out).is_err());
     native.unexpect("t9");
+}
+
+#[test]
+fn 新建对话的第一句话_没交之前算正在启动_交了算在干活() {
+    let mut stage = Stage::new("held");
+    stage.register(FIRST);
+    stage.talk.hold("跑一下测试".into());
+    let idle = [
+        "",
+        RULE,
+        "❯ ",
+        RULE,
+        "  ⏵⏵ auto mode on (shift+tab to cycle)",
+    ];
+    // 停在输入框上，可以交了；给外面的还是正在启动，报成闲着会被当成有新回复
+    stage.draw(&idle);
+    let state = stage.step();
+    assert!(stage.talk.brief().unwrap().blank);
+    assert_eq!(state.info.status, Status::Starting);
+    assert_eq!(state.info.queued.len(), 1);
+    assert_eq!(stage.talk.stage(), Some(Status::Idle));
+
+    // 交了，画面上还没转起来、记录里也还没有
+    stage.talk.held_done(true);
+    let state = stage.step();
+    assert!(!stage.talk.brief().unwrap().blank);
+    assert_eq!(state.info.status, Status::Running);
+    assert_eq!(state.info.queued.len(), 1);
+
+    // 记录里有了、答完了：平常的闲着
+    stage.record(
+        FIRST,
+        json!({"type": "user", "uuid": "u1", "parentUuid": null,
+        "message": {"role": "user", "content": "跑一下测试"}}),
+    );
+    stage.record(
+        FIRST,
+        json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1",
+        "message": {"role": "assistant", "model": "claude-opus-5-5",
+            "content": [{"type": "text", "text": "都过了"}]}}),
+    );
+    stage.draw(&idle);
+    let state = stage.step();
+    assert_eq!(state.info.status, Status::Idle);
+    assert!(state.info.queued.is_empty());
+
+    // 交不出去的不再拿着
+    stage.talk.hold("第二句".into());
+    assert_eq!(stage.step().info.status, Status::Starting);
+    stage.talk.held_done(false);
+    assert_eq!(stage.step().info.status, Status::Idle);
+}
+
+#[test]
+fn 接着以前的对话开的_没问过也算刚打开() {
+    let mut stage = Stage::new("resumed");
+    // 记录里的时刻早于这个终端开的时候
+    stage.record(
+        FIRST,
+        json!({"type": "user", "uuid": "u1", "parentUuid": null,
+        "message": {"role": "user", "content": "以前问的"}}),
+    );
+    stage.register(FIRST);
+    stage.draw(&[
+        "",
+        RULE,
+        "❯ ",
+        RULE,
+        "  ⏵⏵ auto mode on (shift+tab to cycle)",
+    ]);
+    let state = stage.step();
+    assert_eq!(state.items.len(), 1);
+    assert!(stage.talk.brief().unwrap().blank);
+    // 终端开了以后说过的（常驻进程升级换了程序，没见过它干活）：不算
+    stage.record_at(
+        FIRST,
+        "2099-01-01T00:00:00.000Z",
+        json!({"type": "user", "uuid": "u2", "parentUuid": "u1",
+        "message": {"role": "user", "content": "刚才问的"}}),
+    );
+    assert!(stage.step().items.len() > 1);
+    assert!(!stage.talk.brief().unwrap().blank);
 }
 
 #[test]

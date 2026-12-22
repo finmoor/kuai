@@ -13,7 +13,7 @@ import { t, tf } from "./i18n";
 import { NewPage } from "./New";
 import { announce, badge, type WaitingRow } from "./notify";
 import { RepoTabs } from "./RepoTabs";
-import { goneTo, openRepo, pickSession, rememberSession, renaming } from "./sessionMenu";
+import { firstOf, goneTo, openRepo, pickSession, rememberSession, renaming } from "./sessionMenu";
 import { inSplit, SessionSplit, splitKey, syncSplit } from "./sessionSplit";
 import { SessionDetails } from "./SessionDetails";
 import { AwayBar, SessionList, sideOrder } from "./SideList";
@@ -27,6 +27,7 @@ import { SshPage, SshSide, sshLayered } from "./SshPage";
 import {
   allServers,
   archives,
+  arrived,
   call,
   core,
   generation,
@@ -47,6 +48,7 @@ import {
   rowOf,
   see,
   sessionInfo,
+  present,
   switchHost,
   tick,
   herePath,
@@ -124,7 +126,7 @@ export function Shell(props: { me: Me }) {
   useShellKeys();
   // 正在看的会话有了新动静：算看过
   useEffect(() => {
-    if (at.page === "session" && !document.hidden) see(at.id);
+    if (at.page === "session" && present()) see(at.id);
   }, [beat, at.page === "session" ? at.id : ""]);
   const [sideW, setSideW, resetSideW] = useSize("kuai.side.w", 272);
   // SSH 页的左栏单独记宽：默认 200、最窄 150（同电脑版 `SIDE_DEFAULT`、`SIDE_MIN`）
@@ -930,7 +932,7 @@ function Main(props: { at: Route; me: Me }) {
       const row = rowOf(at.id);
       if (!row) {
         // 列表还没到，或者这个会话已经结束了：刚才看着的去旁边那一个（同电脑版）
-        const live = link.value.phase === "live" && !!core();
+        const live = link.value.phase === "live" && arrived.value;
         return <Gone id={at.id} live={live} />;
       }
       rememberSession(row.id);
@@ -1002,11 +1004,12 @@ function Main(props: { at: Route; me: Me }) {
 
 /**
  * 会话页没选中会话：宽屏上接着显示一个（同电脑版）；一个会话都没有才是终端图标和「新建会话」。`repo`：
- * 停在一个没有会话的仓库上（它最后一个会话刚结束），写「此仓库暂无会话」，新建时先填它。
+ * 停在一个没有会话的仓库上（它最后一个会话刚结束），写「此仓库暂无会话」，新建时先填它；它又有了会话就
+ * 显示那个。
  */
 function Home(props: { repo?: string }) {
-  const live = link.value.phase === "live";
-  const pick = live && !narrow.value && !props.repo ? pickSession() : null;
+  const live = link.value.phase === "live" && arrived.value;
+  const pick = live && !narrow.value ? (props.repo ? firstOf(props.repo) : pickSession()) : null;
   useEffect(() => {
     if (pick) go(`/s/${encodeURIComponent(pick)}`, true);
   }, [pick]);

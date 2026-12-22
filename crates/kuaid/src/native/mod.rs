@@ -488,6 +488,13 @@ impl Native {
         (talks.get(term)?.talk.brief()).map(|brief| brief.status)
     }
 
+    /// 同 [`Self::status`]，但不管「新建对话」的第一句话交了没有（没交时 [`Self::status`] 一直是正在启动）：
+    /// 等程序停在输入框上好交给它的看这个。
+    pub fn stage(&self, term: &str) -> Option<Status> {
+        let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
+        talks.get(term)?.talk.stage()
+    }
+
     /// 终端 `term` 的输入框里有没有没发出去的字（[`talk::Talk::draft`]）；没连着对话、认不出是 None。
     pub fn draft(&self, term: &str) -> Option<bool> {
         let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
@@ -559,9 +566,7 @@ impl Native {
                 let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
                 talks.get(term).map(|entry| entry.talk.clone())
             };
-            let starting = (found.as_ref())
-                .and_then(|talk| talk.brief())
-                .is_some_and(|brief| brief.status == Status::Starting);
+            let starting = (found.as_ref()).and_then(|talk| talk.stage()) == Some(Status::Starting);
             if !(self.expected(term) || starting) || since.elapsed() >= START_WAIT {
                 break;
             }

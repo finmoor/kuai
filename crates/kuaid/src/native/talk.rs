@@ -48,6 +48,8 @@ const WATCHED_IDLE: Duration = Duration::from_secs(30);
 const SETTLE: Duration = Duration::from_secs(30);
 /// 画面上不在干活了持续这么久才算停下（两次工具调用之间有空档）
 const QUIET: Duration = Duration::from_secs(2);
+/// 第一句话交给程序以后，记录里还没有它，这么久以内照样算在干活
+const HANDED: Duration = Duration::from_secs(10);
 /// 认不出界面这么久才告诉人（一闪而过的不算）；还没认出过的（程序在启动）多等一阵
 const UNSEEN: Duration = Duration::from_secs(5);
 const UNSEEN_START: Duration = Duration::from_secs(20);
@@ -301,6 +303,12 @@ struct Core {
     /// 「新建对话」写的第一句话，kuaid 替人拿着（等程序停在输入框上再交）、交出去了没有。对话页当成
     /// 排着的话显示；交了、记录里有了才去掉
     held: Option<(String, bool)>,
+    /// 那句话是什么时候交出去的
+    handed: Option<Instant>,
+    /// 干过活（问过它）：没干过、记录里也没有终端开了以后的是刚打开的（[`Brief::blank`]）
+    worked: bool,
+    /// 照画面、钩子、记录合成的状态。给外面的在 `state` 里：第一句话还拿着时，停在输入框上不算闲着
+    stage: Status,
 
     locate_at: Option<Instant>,
     locate_now: bool,
@@ -316,6 +324,8 @@ pub struct Talk {
     session: Weak<Session>,
     /// 终端开在哪
     cwd: String,
+    /// 终端什么时候开的（1970 年以来的毫秒数）
+    opened: u64,
     /// 程序用的哪个登录（额度按它查）
     login: crate::quota::Login,
     pub program: Program,
@@ -359,6 +369,15 @@ pub(super) fn events_chunk(request: u64, events: &[Event]) -> Response {
 }
 
 impl Core {
+    /// 会话列表里有没有它（见 [`Talk::brief`]）。
+    fn shown(&self) -> bool {
+        match self.bound {
+            LocateState::Bound => self.conversation.is_some(),
+            LocateState::Pending => self.recognized,
+            _ => false,
+        }
+    }
+
     /// 照着改、推给订阅的。
     fn emit(&mut self, events: Vec<Event>) {
         if events.is_empty() {
@@ -423,6 +442,7 @@ impl Talk {
             term: session.id.clone(),
             session: Arc::downgrade(session),
             cwd: session.cwd.clone(),
+            opened: session.created_at() * 1000,
             login: crate::quota::Login::running(program, pid, &argv, &command),
             program,
             pid,
@@ -475,6 +495,9 @@ impl Talk {
                 driving: false,
                 pending: None,
                 held: None,
+                handed: None,
+                worked: false,
+                stage: Status::Starting,
                 locate_at: None,
                 locate_now: true,
                 active_at: None,
@@ -1267,11 +1290,11 @@ impl Talk {
         // 钩子报了做完、等确认的也不用等
         let stopped = hooked(HookState::Done) || hooked(HookState::Asking);
         let recently = !stopped && core.busy_at.is_some_and(|at| at.elapsed() < QUIET);
-        let unfinished = core.open_turn || core.r#gen.is_none();
+        // 第一句话刚交出去：记录里还没有这一轮，画面也还没转起来
+        let handed = core.handed.map(|at| at.elapsed());
+        let unfinished =
+            core.open_turn || core.r#gen.is_none() || handed.is_some_and(|gone| gone < QUIET);
         let working = busy_now || (recently && !asking && unfinished);
-        if working || asking {
-            core.active_at = Some(Instant::now());
-        }
         let status = if asking {
             Status::Waiting
         } else if working {
@@ -1287,7 +1310,29 @@ impl Talk {
         } else {
             Status::Starting
         };
+        core.stage = status;
+        // 拿着的第一句话交出去了、记录里有了用户的话：不用再垫着
+        let said = || {
+            (core.state.items.iter())
+                .any(|item| matches!(item.body, fr_core::agent::Body::User { .. }))
+        };
+        if core.held.as_ref().is_some_and(|(_, sent)| *sent) && said() {
+            core.held = None;
+        }
+        // 第一句话还没交：程序停在输入框上也还是在启动，不是做完了一轮（各端会当成有新回复来提醒）。
+        // 交了、记录里还没有的算在干活
+        let status = match (status, core.held.as_ref()) {
+            (Status::Idle, Some((_, false))) => Status::Starting,
+            (Status::Idle, Some((_, true))) if handed.is_some_and(|gone| gone < HANDED) => {
+                Status::Running
+            }
+            _ => status,
+        };
+        if matches!(status, Status::Running | Status::Waiting) {
+            core.active_at = Some(Instant::now());
+        }
         if status == Status::Running {
+            core.worked = true;
             if core.working_since.is_none() {
                 // 转圈的那一行写着干了多久的，从那时算起
                 let secs = (view.as_ref())
@@ -1319,14 +1364,6 @@ impl Talk {
             .picked_effort
             .as_ref()
             .map(|(effort, _)| effort.clone());
-        // 拿着的第一句话交出去了、记录里有了用户的话：不用再垫着
-        let said = || {
-            (core.state.items.iter())
-                .any(|item| matches!(item.body, fr_core::agent::Body::User { .. }))
-        };
-        if core.held.as_ref().is_some_and(|(_, sent)| *sent) && said() {
-            core.held = None;
-        }
         let info = Info {
             agent: self.program,
             status,
@@ -1427,7 +1464,11 @@ impl Talk {
         {
             let mut core = self.core();
             match (sent, core.held.as_mut()) {
-                (true, Some(held)) => held.1 = true,
+                (true, Some(held)) => {
+                    held.1 = true;
+                    core.handed = Some(Instant::now());
+                    core.busy_at = core.handed;
+                }
                 _ => core.held = None,
             }
         }
@@ -1475,19 +1516,24 @@ impl Talk {
     /// 有：对话还没有内容，能发第一句（有的程序说了第一句话才建记录）。
     pub fn brief(&self) -> Option<Brief> {
         let core = self.core();
-        let shown = match core.bound {
-            LocateState::Bound => core.conversation.is_some(),
-            LocateState::Pending => core.recognized,
-            _ => false,
-        };
-        if !shown {
+        if !core.shown() {
             return None;
         }
         let mut brief = core.state.info.brief();
         brief.home = Some(self.login.home.clone());
+        // 最后一条比终端还早的是接着以前的对话开的，在这里没问过。没写时间的当问过
+        let asked = (core.state.items.last())
+            .is_some_and(|item| item.at == 0 || item.end.unwrap_or(item.at) >= self.opened);
+        brief.blank = !core.worked && !asked;
         brief.ask = (core.state.asks.first())
             .map(|ask| fr_core::agent::AskBrief::of(ask, &core.state.items));
         Some(brief)
+    }
+
+    /// 程序现在的状态，不管第一句话交了没有（[`Core::stage`]）；列表里还没有的（见 [`Self::brief`]）没有。
+    pub fn stage(&self) -> Option<Status> {
+        let core = self.core();
+        core.shown().then_some(core.stage)
     }
 
     /// 这个对话的引用（接续时指回它）。还没认出是哪个对话的没有。

@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
 use fr_core::events::Topic;
+use fr_core::moment::Moment;
 use fr_core::protocol::{ARCHIVE_KEEP, ArchiveReason, Archived};
 use serde::{Deserialize, Serialize};
 
@@ -61,8 +62,8 @@ pub struct Recovered {
     pub dir: Option<String>,
     /// 最后存下的画面
     pub dump: Vec<u8>,
-    /// 画面最后一次存下的时候（1970 年以来的秒数）
-    pub changed: Option<u64>,
+    /// 最近一次干活（见 `Live::work`）
+    pub work: Option<Moment>,
 }
 
 /// 补归档时照会话编号、开出来的时刻查到的（见 [`Archive::recover`]）。
@@ -117,6 +118,10 @@ struct Live {
     dir: Option<String>,
     #[serde(default)]
     entered: bool,
+    /// 存这份画面时最近一次干活的时候（见 `term::Session::last_work`；没干过存成 0）。更早的程序存的没有，按
+    /// 画面存下的时候算：闲着时屏幕也会变（底栏闪一下），看过的会又成了没看过
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    work: Option<Moment>,
     /// 上一轮看的时候这个 AI 程序还在跑：终端连同它一起没了（电脑重启、常驻进程意外退出）的按休眠
     /// 留着，不归档（见 `crate::doze`）
     #[serde(default)]
@@ -135,7 +140,7 @@ struct Live {
     opencode: crate::resume::OpenCodeAsk,
     /// 上次存画面时屏幕最后一次变的时候
     #[serde(skip)]
-    saved: Option<Option<Instant>>,
+    saved: Option<Option<Moment>>,
     /// 上次写盘时的程序、会话号、在不在跑：变了的画面没变也要写（意外退出后按盘上的补）
     #[serde(skip)]
     written: Option<(String, Option<String>, bool)>,
@@ -148,7 +153,7 @@ impl Live {
     }
 
     /// 这一轮该写盘：画面变了（`changed` 是屏幕最后一次变的时候），或者程序、会话号、在不在跑变了。
-    fn needs_write(&self, changed: Option<Instant>) -> bool {
+    fn needs_write(&self, changed: Option<Moment>) -> bool {
         self.saved != Some(changed) || self.written.as_ref() != Some(&self.identity())
     }
 }
@@ -683,7 +688,9 @@ impl Archive {
                     resume,
                     dir: live.dir.clone(),
                     dump: dump.clone(),
-                    changed: Some(changed.as_secs()).filter(|secs| *secs > 0),
+                    work: (live.work)
+                        .or(Some(Moment::from_unix_ms(changed.as_millis() as u64)))
+                        .filter(|at| at.unix_ms() > 0),
                 };
                 if asleep(recovered) {
                     // 接着记：休眠的会话就是它
@@ -898,6 +905,7 @@ impl Archive {
                 live.cols = view.cols;
                 live.rows = view.rows;
                 live.entered |= view.entered;
+                live.work = session.last_work().or(Some(Moment::from_unix_ms(0)));
                 match write_pair(&Self::live_dir(dir), &session.id, &live, &view.dump) {
                     Ok(()) => {
                         live.saved = Some(changed);
@@ -1412,6 +1420,39 @@ mod tests {
     }
 
     #[test]
+    fn 意外退出时在跑的按休眠放回_干活的时刻照记下的() {
+        let temp = TempDir::new();
+        let live_dir = Archive::live_dir(&temp.0);
+        let live = |work: Option<Moment>| Live {
+            created: 10,
+            program: "claude".into(),
+            resume: Some("01a23958-b516-7df2-90d1-49fe1dbefabc".into()),
+            entered: true,
+            running: true,
+            work,
+            ..Default::default()
+        };
+        let worked = Moment::from_unix_ms(1_700_000_000_123);
+        write_pair(&live_dir, "t1", &live(Some(worked)), b"done").unwrap();
+        let never = Moment::from_unix_ms(0);
+        write_pair(&live_dir, "t2", &live(Some(never)), b"fresh").unwrap();
+        write_pair(&live_dir, "t3", &live(None), b"old").unwrap();
+        let found = std::cell::RefCell::new(HashMap::new());
+        Archive::new(temp.0.clone()).recover(
+            &[],
+            |one| {
+                found.borrow_mut().insert(one.term, one.work);
+                true
+            },
+            |_, _| Default::default(),
+        );
+        let found = found.into_inner();
+        assert_eq!(found["t1"], Some(worked));
+        assert_eq!(found["t2"], None, "没干过的还是没干过");
+        assert!(found["t3"] > Some(worked), "更早的程序没记：画面存下的时候");
+    }
+
+    #[test]
     fn 补存时读不了的留着下次再补_记录坏了的照画面归档() {
         let temp = TempDir::new();
         let dir = temp.0.clone();
@@ -1441,7 +1482,7 @@ mod tests {
 
     #[test]
     fn 程序_会话号_在不在跑变了_画面没变也写盘() {
-        let changed = Some(Instant::now());
+        let changed = Some(Moment::now());
         let mut live = Live {
             program: "opencode".into(),
             running: true,

@@ -6,7 +6,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
-use web_time::Instant;
 
 use anyhow::{Context as _, Result, bail};
 use serde::de::DeserializeOwned;
@@ -14,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::i18n::tr;
+use crate::moment::Moment;
 use crate::store::{Op, Store};
 
 /// 订阅的主题。
@@ -92,7 +92,7 @@ pub struct Items {
     order: BTreeMap<String, Vec<String>>,
     map: HashMap<(String, String), Value>,
     /// 各个对象是什么时候收到的
-    seen: HashMap<(String, String), Instant>,
+    seen: HashMap<(String, String), Moment>,
 }
 
 impl Items {
@@ -111,7 +111,7 @@ impl Items {
                         .or_default()
                         .push(item.id.clone());
                     self.seen
-                        .insert((item.kind.clone(), item.id.clone()), Instant::now());
+                        .insert((item.kind.clone(), item.id.clone()), Moment::now());
                     self.map.insert((item.kind, item.id), data);
                 }
             }
@@ -123,7 +123,7 @@ impl Items {
                     let key = (item.kind, item.id);
                     match item.data {
                         Some(data) => {
-                            self.seen.insert(key.clone(), Instant::now());
+                            self.seen.insert(key.clone(), Moment::now());
                             if self.map.insert(key.clone(), data).is_none() && !ordered {
                                 self.order.entry(key.0).or_default().push(key.1);
                             }
@@ -145,7 +145,6 @@ impl Items {
         Ok(())
     }
 
-    /// 一种对象，按顺序，读成 `T`。
     /// 会话主题里顺带推的「主机上另有的 AI 程序、哪些程序能开成对话」（种类 `programs`，主机上的插件
     /// 变了就推）：记进程序表（[`crate::program::hosted`]）。
     pub fn note_programs(&self) {
@@ -155,6 +154,7 @@ impl Items {
         }
     }
 
+    /// 一种对象，按顺序，读成 `T`。
     pub fn list<T: DeserializeOwned>(&self, kind: &str) -> Result<Vec<T>> {
         let Some(ids) = self.order.get(kind) else {
             return Ok(Vec::new());
@@ -174,7 +174,7 @@ impl Items {
         ids.iter()
             .filter_map(|id| {
                 let key = (kind.to_string(), id.clone());
-                let age = self.seen.get(&key).map_or(Duration::ZERO, Instant::elapsed);
+                let age = (self.seen.get(&key)).map_or(Duration::ZERO, |at| at.elapsed());
                 self.map.get(&key).map(|data| (data, age))
             })
             .map(|(data, age)| {

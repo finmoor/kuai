@@ -38,12 +38,11 @@ pub mod task_form;
 pub use fr_front::tasks;
 pub mod web_access;
 
-use std::collections::HashMap;
-
 use anyhow::Result;
 use fr_core::events::{Event, Items, StateFeed, Topic};
 use fr_core::hosting::Flavor;
 use fr_core::i18n::Lang;
+use fr_core::moment::Moment;
 use fr_core::protocol::{Archived, TermInfo};
 use fr_core::tasks::TaskFile;
 use serde::{Deserialize, Serialize};
@@ -1208,14 +1207,11 @@ pub struct Host {
 
 #[wasm_bindgen]
 impl Host {
-    /// `seen`：这个浏览器上次记下的「看过」（[`Host::seen`] 给的 JSON），没记过给 `undefined`。
     /// `os`、`machine`、`root` 是握手（`hello`）的结果里的。
     #[wasm_bindgen(constructor)]
-    pub fn new(seen: Option<String>, os: &str, machine: &str, root: bool) -> Host {
-        let seen: Option<HashMap<String, u64>> =
-            seen.and_then(|text| serde_json::from_str(&text).ok());
+    pub fn new(os: &str, machine: &str, root: bool) -> Host {
         let windows = os == "windows";
-        let mut board = Board::new(seen, windows);
+        let mut board = Board::new(windows);
         board.set_machine(machine.to_string());
         Host {
             board,
@@ -1271,9 +1267,9 @@ impl Host {
         self.board.clear_away();
     }
 
-    /// 「看过」变了的话给出整份（JSON），界面存起来；没变是 `undefined`。
-    pub fn seen(&mut self) -> Option<String> {
-        self.board.take_dirty().then(|| json(self.board.seen()))
+    /// 这边看过、主机还不知道的会话（`session.seen` 的 `ids`），见 [`fr_front::board::Board::tell_seen`]。
+    pub fn tell_seen(&mut self) -> Vec<String> {
+        self.board.tell_seen()
     }
 
     /// 按仓库分好组的会话。
@@ -2083,6 +2079,7 @@ impl Host {
                         info.age += age.as_secs();
                         info.idle_ms = info.idle_ms.map(|idle| idle + ms);
                         info.work_ms = info.work_ms.map(|work| work + ms);
+                        info.seen_ms = info.seen_ms.map(|seen| seen + ms);
                         info
                     })
                     .collect();
@@ -2098,7 +2095,7 @@ impl Host {
                 // 主机的钟按收到的时刻往后数
                 let clock = self.tasks.list_aged::<fr_core::tasks::Clock>("clock")?;
                 let clock = clock.into_iter().next().map(|(mut clock, age)| {
-                    clock.seen = Instant::now().checked_sub(age).unwrap_or(clock.seen);
+                    clock.seen = Moment::now() - age;
                     clock
                 });
                 let file = TaskFile {

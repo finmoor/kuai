@@ -55,6 +55,7 @@ impl Hosted {
             cols: spawn.size.cols,
             rows: spawn.size.rows,
             env: shell_env(&spawn.env, &spawn.term),
+            lang: fr_core::i18n::lang().code().to_string(),
         };
         // 启动参数放在运行目录的一个文件里（托管进程不继承我们的句柄，见 `crate::win`），它读完就删
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -367,7 +368,10 @@ pub(crate) fn shell_env(extra: &[(String, String)], term: &str) -> Vec<(String, 
 
 /// 给 [`super::Registry`] 用的：每个终端起一个托管进程。
 pub fn spawner(token: String) -> super::Spawner {
-    Box::new(move |spawn| Ok(Box::new(Hosted::spawn(spawn, &token)?) as Box<dyn Backend>))
+    Box::new(move |spawn| {
+        super::check_dir(&spawn.cwd)?;
+        Ok(Box::new(Hosted::spawn(spawn, &token)?) as Box<dyn Backend>)
+    })
 }
 
 #[cfg(test)]

@@ -104,12 +104,12 @@ pub fn adopt(shared: &Shared, dir: &Path) {
             dir: None,
             // 没有画面：显示程序自己存的对话
             dump: crate::archive::EMPTY_FULL_SCREEN.to_vec(),
-            changed: None,
+            work: None,
         };
         match crate::doze::adopt(shared, recovered, mode) {
             true => asleep += 1,
             false => {
-                names.opened(&term, meta.created, "", None, None, &[]);
+                names.forget(&term);
                 left += 1;
             }
         }

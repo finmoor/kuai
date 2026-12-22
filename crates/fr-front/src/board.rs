@@ -1,20 +1,21 @@
 //! 一台主机的会话列表：kuaid 推来的会话、仓库、归档、定时任务，算好状态（和电脑版同一套，
 //! [`fr_core::session_state`]）、按仓库分组交给界面。
 //!
-//! 「看过」是这台手机自己的：在手机上打开过才算。第一次拿到一台的列表（没记过）时已经停着的都算看过，
-//! 只提醒之后停下来的。
+//! 看没看过是主机记的（[`TermInfo::seen_ms`]）：这边打开过的告诉它（[`Board::tell_seen`]），别的电脑、
+//! 手机、网页看过的它推来，都不再提示。
 //!
 //! 离开期间（同电脑版 `TermBoard::came_back`）：界面记下最后一次还在收这台列表的时刻，重开、重连后交给
-//! [`Board::came_back`]；头一次拿到列表时，那以后干过活的 AI 会话标成「离开期间有更新」，看过就去掉。
+//! [`Board::came_back`]；头一次拿到列表时，那以后干过活、还没人看过的 AI 会话标成「离开期间有更新」。
 //!
 //! 待查看的会话另列一份（[`Board::waiting_rows`]），各台合起来是首页的「待查看」和通知。
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
-use web_time::{Instant, SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use fr_core::agent_view::Ctx;
 use fr_core::i18n::tr;
+use fr_core::moment::Moment;
 use fr_core::program::Program;
 use fr_core::protocol::{Archived, HookState, SessionKind, TermInfo, is_session_dir};
 use fr_core::session_name::{shown, split_key};
@@ -249,28 +250,23 @@ pub struct ArchivedRow {
 struct Listed {
     info: TermInfo,
     /// 最近一次输出；不知道是 None
-    last_output: Option<Instant>,
+    last_output: Option<Moment>,
     /// 最近一次干活；还没干过是 None
-    last_work: Option<Instant>,
-    /// 同上两个，1970 年以来的毫秒
-    output_at: Option<u64>,
-    work_at: Option<u64>,
+    last_work: Option<Moment>,
 }
 
 impl Listed {
     /// AI 终端看干活，别的看输出（见 [`fr_core::session_state`]）。
-    fn active(&self, kind: Kind) -> Option<Instant> {
+    fn active(&self, kind: Kind) -> Option<Moment> {
         match kind {
             Kind::Agent(_) => self.last_work,
             Kind::Shell | Kind::Command => self.last_output,
         }
     }
 
+    /// 同上，1970 年以来的毫秒（写「多久以前」用）。
     fn active_at(&self, kind: Kind) -> Option<u64> {
-        match kind {
-            Kind::Agent(_) => self.work_at,
-            Kind::Shell | Kind::Command => self.output_at,
-        }
+        self.active(kind).map(Moment::unix_ms)
     }
 }
 
@@ -282,6 +278,8 @@ pub struct RepoView {
     pub name: String,
     /// 在哪个工作区里（在几个里的写第一个）；空的是未加入
     pub workspace: String,
+    /// 在主机的仓库列表里（登记的、工作区里的）；假的是开过会话的别的目录
+    pub listed: bool,
 }
 
 #[derive(Default)]
@@ -293,21 +291,22 @@ pub struct Board {
     task_file: TaskFile,
     store: Store,
     archives: Vec<Archived>,
-    /// 各会话在这台手机上看过的时刻（1970 年以来的毫秒）
-    seen: HashMap<String, u64>,
-    /// 还没拿到过列表、也没记过看过：拿到时已经停着的都算看过
-    fresh: bool,
+    /// 各会话最近一次看过的时刻：这边看的，和主机推来的（别的客户端看的）取晚的
+    seen: HashMap<String, Moment>,
+    /// 告诉过主机「看过了」的时刻：它还没推回来之前不重复说
+    told: HashMap<String, Moment>,
     /// 主机是 Windows：路径不分大小写
     windows: bool,
     /// 主机的机器标识（握手时报的）：SSH 页看它连各台走哪条
     machine: String,
-    /// 看过的有变化，要存
-    dirty: bool,
     /// 离开前最后一次还在收列表的时刻、要不要标出来：头一次拿到列表时用掉
     back: Option<(u64, bool)>,
     /// 离开期间有更新、还没看过的会话
     away: HashSet<String>,
 }
+
+/// 告诉主机「看过了」以后，过这么久它还没推回来就再说一次
+const TELL_AGAIN: Duration = Duration::from_secs(30);
 
 pub fn now_ms() -> u64 {
     SystemTime::now()
@@ -316,17 +315,9 @@ pub fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-/// 1970 年以来的毫秒换成 [`Instant`]（比现在早的）。
-fn instant_of(ms: u64, now: Instant, now_ms: u64) -> Option<Instant> {
-    now.checked_sub(Duration::from_millis(now_ms.saturating_sub(ms)))
-}
-
 impl Board {
-    /// `seen`：上次记下的看过；没记过这台是 None。
-    pub fn new(seen: Option<HashMap<String, u64>>, windows: bool) -> Board {
+    pub fn new(windows: bool) -> Board {
         Board {
-            fresh: seen.is_none(),
-            seen: seen.unwrap_or_default(),
             windows,
             ..Board::default()
         }
@@ -353,10 +344,6 @@ impl Board {
         self.machine = machine;
     }
 
-    pub fn seen(&self) -> &HashMap<String, u64> {
-        &self.seen
-    }
-
     /// 这台主机的机器标识（握手时报的）。
     pub fn machine(&self) -> &str {
         &self.machine
@@ -379,28 +366,30 @@ impl Board {
     /// key 里的是改成小写的）。不在列表里是 None。
     pub fn root_of(&self, id: &str) -> Option<String> {
         let info = self.info(id)?;
-        let dir = split_key(&info.key).0;
-        if let Some(repo) = self.store.repos.iter().find(|repo| self.same(repo, dir)) {
-            return Some(repo.clone());
-        }
-        Some(match self.same(&info.cwd, dir) {
-            true => info.cwd.clone(),
+        let dir = self.dir_of(&info.key, &info.cwd);
+        let repo = self.store.repos.iter().find(|repo| self.same(repo, &dir));
+        Some(repo.cloned().unwrap_or(dir))
+    }
+
+    /// 会话、归档开在的目录：名字（`key`）里的路径。Windows 上名字里是改成小写、正斜杠的，工作目录就是
+    /// 那里的话用工作目录的写法（同电脑版 `term_board::owner`）。
+    fn dir_of(&self, key: &str, cwd: &str) -> String {
+        let dir = split_key(key).0;
+        match self.same(cwd, dir) {
+            true => cwd.to_string(),
             false => dir.to_string(),
-        })
+        }
     }
 
     /// kuaid 推来的会话列表。
     pub fn set_sessions(&mut self, list: Vec<TermInfo>) {
-        let (now, stamp) = (Instant::now(), now_ms());
-        let back = |ms: Option<u64>| ms.and_then(|ms| now.checked_sub(Duration::from_millis(ms)));
-        let at = |ms: Option<u64>| ms.map(|ms| stamp.saturating_sub(ms));
+        let now = Moment::now();
+        let back = |ms: Option<u64>| ms.map(|ms| now - Duration::from_millis(ms));
         self.listed = list
             .into_iter()
             .map(|info| Listed {
                 last_output: back(info.idle_ms),
                 last_work: back(info.work_ms),
-                output_at: at(info.idle_ms),
-                work_at: at(info.work_ms),
                 info,
             })
             .collect();
@@ -410,26 +399,22 @@ impl Board {
             .iter()
             .map(|item| item.info.term.as_str())
             .collect();
-        let before = self.seen.len();
         self.seen.retain(|id, _| ids.contains(id.as_str()));
-        self.dirty |= self.seen.len() != before;
+        self.told.retain(|id, _| ids.contains(id.as_str()));
         self.away.retain(|id| ids.contains(id.as_str()));
-        if self.fresh {
-            self.fresh = false;
-            self.dirty = true;
-            let stamp = now_ms();
-            for item in &self.listed {
-                let kind = kind_of_info(&item.info);
-                let stopped = item
-                    .active(kind)
-                    .is_none_or(|at| now.saturating_duration_since(at) >= session_state::QUIET);
-                if stopped {
-                    self.seen.insert(item.info.term.clone(), stamp);
-                }
+        // 主机推来的「多久以前有人看过」并进来：别处看过的，这边也算看过
+        for item in &self.listed {
+            let Some(at) = back(item.info.seen_ms) else {
+                continue;
+            };
+            let seen = self.seen.entry(item.info.term.clone()).or_insert(at);
+            *seen = (*seen).max(at);
+            if item.info.seen() {
+                self.away.remove(&item.info.term);
             }
         }
         if let Some((until, mark)) = self.back.take() {
-            self.mark_away(until, mark, now, stamp);
+            self.mark_away(until, mark, now);
         }
     }
 
@@ -440,25 +425,24 @@ impl Board {
     }
 
     /// 离开期间干过活的 AI 会话标出来（设置里关了的、别的会话停下了的算看过）；离开期间没动过的照旧。
-    fn mark_away(&mut self, until: u64, mark: bool, now: Instant, stamp: u64) {
+    fn mark_away(&mut self, until: u64, mark: bool, now: Moment) {
         for item in &self.listed {
             let id = &item.info.term;
             let kind = kind_of_info(&item.info);
-            let Some(at) = item.active_at(kind) else {
+            let Some(active) = item.active(kind) else {
                 continue;
             };
-            // 离开期间没动过，或者别处（另一个标签页）已经看过
-            if at <= until || self.seen.get(id).is_some_and(|seen| *seen >= at) {
+            // 离开期间没动过，或者别处已经看过、刚打开还没问过
+            let seen = self.seen.get(id).is_some_and(|seen| *seen >= active);
+            if active.unix_ms() <= until || seen || item.info.blank() {
                 continue;
             }
-            let stopped = item
-                .active(kind)
-                .is_some_and(|at| now.saturating_duration_since(at) >= session_state::QUIET);
             if mark && matches!(kind, Kind::Agent(_)) {
                 self.away.insert(id.clone());
-            } else if stopped {
-                self.seen.insert(id.clone(), stamp);
-                self.dirty = true;
+            } else if now.since(active) >= session_state::QUIET {
+                // 只是这边的设置：不告诉主机
+                self.seen.insert(id.clone(), now);
+                self.told.insert(id.clone(), now);
             }
         }
     }
@@ -521,11 +505,9 @@ impl Board {
     /// 定时任务一次运行开的终端现在怎么样；不在列表里是 None。
     pub fn run_term(&self, term: &str, online: bool) -> Option<RunTerm> {
         let item = self.listed.iter().find(|item| item.info.term == term)?;
-        let (now, now_ms) = (Instant::now(), now_ms());
-        let state = self.state(item, online, now, now_ms);
-        let seen_at = (self.seen.get(term)).and_then(|ms| instant_of(*ms, now, now_ms));
-        let seen = match (item.active(kind_of_info(&item.info)), seen_at) {
-            (Some(at), Some(seen)) => seen >= at,
+        let state = self.state(item, online, Moment::now());
+        let seen = match (item.active(kind_of_info(&item.info)), self.seen.get(term)) {
+            (Some(at), Some(seen)) => *seen >= at,
             (None, Some(_)) => true,
             (_, None) => false,
         };
@@ -552,16 +534,33 @@ impl Board {
         self.task_file.task(id)
     }
 
-    /// 看过的变了（要存），取走这个标记。
-    pub fn take_dirty(&mut self) -> bool {
-        std::mem::take(&mut self.dirty)
+    /// 在手机上、浏览器里看了这个会话。之后用 [`Self::tell_seen`] 告诉主机。
+    pub fn see(&mut self, id: &str) {
+        self.seen.insert(id.to_string(), Moment::now());
+        self.away.remove(id);
     }
 
-    /// 在手机上、浏览器里看了这个会话（要存：不然刷新以后又成了没看过）。
-    pub fn see(&mut self, id: &str) {
-        self.seen.insert(id.to_string(), now_ms());
-        self.away.remove(id);
-        self.dirty = true;
+    /// 这边看过、主机还不知道的会话：告诉它（`session.seen`），别的电脑、手机就不再提示。在干活的先不
+    /// 说，停下来再看。看了、列表变了以后调。
+    pub fn tell_seen(&mut self) -> Vec<String> {
+        let now = Moment::now();
+        let ids: Vec<String> = (self.listed.iter())
+            .filter(|item| {
+                let id = &item.info.term;
+                let after = |at: &&Moment| item.last_work.is_none_or(|work| **at >= work);
+                let told =
+                    (self.told.get(id).filter(after)).is_some_and(|at| now.since(*at) < TELL_AGAIN);
+                self.seen.get(id).filter(after).is_some()
+                    && !item.info.seen()
+                    && !told
+                    && self.state(item, true, now) != TermState::Running
+            })
+            .map(|item| item.info.term.clone())
+            .collect();
+        for id in &ids {
+            self.told.insert(id.clone(), now);
+        }
+        ids
     }
 
     /// 列表里列的会话：定时任务的、SSH 页的不列。
@@ -571,15 +570,12 @@ impl Board {
         })
     }
 
-    fn state(&self, item: &Listed, online: bool, now: Instant, now_ms: u64) -> TermState {
+    fn state(&self, item: &Listed, online: bool, now: Moment) -> TermState {
         if !online {
             return TermState::Unknown;
         }
         let kind = kind_of_info(&item.info);
-        let seen = self
-            .seen
-            .get(&item.info.term)
-            .and_then(|ms| instant_of(*ms, now, now_ms));
+        let seen = self.seen.get(&item.info.term).copied();
         match (talk_of(&item.info), item.info.hook) {
             (Some(brief), _) => chat_state(brief, item.last_work, seen),
             (None, Some(hook)) => hook_state(hook, item.last_work, seen),
@@ -595,10 +591,10 @@ impl Board {
 
     /// 要人处理的（会话，加上定时任务要人处理的运行）、有新回复的各有几个：主机列表、切换主机的小圆点。
     pub fn counts(&self, online: bool) -> (u32, u32) {
-        let (now, now_ms) = (Instant::now(), now_ms());
+        let now = Moment::now();
         let (mut needs, mut unread) = (0, 0);
         for item in self.shown() {
-            if !item.info.alive || self.state(item, online, now, now_ms) != TermState::Waiting {
+            if !item.info.alive || self.state(item, online, now) != TermState::Waiting {
                 continue;
             }
             match why_of(&item.info, kind_of_info(&item.info)).0.needs() {
@@ -691,16 +687,14 @@ impl Board {
     }
 
     fn session_rows(&self, host: &str, host_name: &str) -> Vec<WaitingRow> {
-        let (now, now_ms) = (Instant::now(), now_ms());
+        let (now, now_ms) = (Moment::now(), now_ms());
         self.shown()
-            .filter(|item| {
-                item.info.alive && self.state(item, true, now, now_ms) == TermState::Waiting
-            })
+            .filter(|item| item.info.alive && self.state(item, true, now) == TermState::Waiting)
             .map(|item| {
                 let info = &item.info;
                 let kind = kind_of_info(info);
                 let (why, text, ask) = why_of(info, kind);
-                let (place, key) = self.place(split_key(&info.key).0, &[]);
+                let (place, key) = self.place(&self.dir_of(&info.key, &info.cwd), &[]);
                 WaitingRow {
                     host: host.to_string(),
                     host_name: host_name.to_string(),
@@ -723,18 +717,18 @@ impl Board {
             .collect()
     }
 
-    fn row(&self, item: &Listed, online: bool, now: Instant, now_ms: u64) -> SessionRow {
+    fn row(&self, item: &Listed, online: bool, now: Moment, now_ms: u64) -> SessionRow {
         let info = &item.info;
-        let state = self.state(item, online, now, now_ms);
+        let state = self.state(item, online, now);
         let kind = kind_of_info(info);
         let slept = info.slept.as_ref().map(|slept| Slept {
             waking: slept.waking,
             failed: slept.failed.is_some(),
         });
         let quiet_for = match state {
-            TermState::Quiet | TermState::Waiting if info.alive => item
-                .active(kind)
-                .map(|at| now.saturating_duration_since(at)),
+            TermState::Quiet | TermState::Waiting if info.alive => {
+                item.active(kind).map(|at| now.since(at))
+            }
             _ => None,
         };
         let wants_look = state == TermState::Waiting;
@@ -882,7 +876,7 @@ impl Board {
             (true, last) => last.to_string(),
         };
         // 提示：名字 · 组 · 状态，在跑的程序，状态的说明，休眠的原因，起过名字
-        let (place, key) = self.place(split_key(&info.key).0, &[]);
+        let (place, key) = self.place(&self.dir_of(&info.key, &info.cwd), &[]);
         let state_words = match (needs, away) {
             (true, _) => text.clone(),
             (false, true) => tr("离开期间有更新").to_string(),
@@ -976,11 +970,11 @@ impl Board {
     /// 按仓库分好组的会话（`online`：主机连着）。仓库按主机上的仓库列表排，之后是别的目录，临时会话
     /// 最后；只列有会话的组（只剩归档的不占位置，归档在 [`Self::archive_groups`]）。
     pub fn groups(&self, online: bool) -> Vec<SessionGroup> {
-        let (now, now_ms) = (Instant::now(), now_ms());
+        let (now, now_ms) = (Moment::now(), now_ms());
         let mut dirs: Vec<String> = Vec::new();
         let mut rows: Vec<((GroupKind, String), SessionRow)> = Vec::new();
         for item in self.shown() {
-            let spot = self.place(split_key(&item.info.key).0, &dirs);
+            let spot = self.place(&self.dir_of(&item.info.key, &item.info.cwd), &dirs);
             if spot.0 == GroupKind::Dir && !dirs.contains(&spot.1) {
                 dirs.push(spot.1.clone());
             }
@@ -1026,7 +1020,7 @@ impl Board {
         let mut dirs: Vec<String> = Vec::new();
         let mut groups: Vec<ArchiveGroup> = Vec::new();
         for info in archives {
-            let (kind, key) = self.place(split_key(&info.key).0, &dirs);
+            let (kind, key) = self.place(&self.dir_of(&info.key, &info.cwd), &dirs);
             if kind == GroupKind::Dir && !dirs.contains(&key) {
                 dirs.push(key.clone());
             }
@@ -1081,18 +1075,19 @@ impl Board {
                 add(&repo.path, &mut paths);
             }
         }
+        let listed = paths.len();
         for item in self.shown() {
-            add(split_key(&item.info.key).0, &mut paths);
+            add(&self.dir_of(&item.info.key, &item.info.cwd), &mut paths);
         }
         for info in &self.archives {
-            add(split_key(&info.key).0, &mut paths);
+            add(&self.dir_of(&info.key, &info.cwd), &mut paths);
         }
-        paths
-            .into_iter()
-            .map(|path| RepoView {
+        (paths.into_iter().enumerate())
+            .map(|(ix, path)| RepoView {
                 name: self.name_of(GroupKind::Repo, &path),
                 workspace: self.workspace_of(&path),
                 path,
+                listed: ix < listed,
             })
             .collect()
     }
@@ -1319,7 +1314,7 @@ mod tests {
             idle_ms: Some(1_000),
             ..session("sh", "/work/a")
         };
-        let mut board = Board::new(Some(HashMap::new()), false);
+        let mut board = Board::new(false);
         // 一分钟前离开：t1 10 秒前还在干活，t2 两分钟前就停了
         board.came_back(now_ms() - 60_000, true);
         board.set_sessions(vec![ai("t1", 10_000), ai("t2", 120_000), shell]);
@@ -1345,6 +1340,64 @@ mod tests {
     }
 
     #[test]
+    fn 别处看过的不提示_这边看过的告诉主机一次() {
+        let ai = |work_ms: u64, seen_ms: Option<u64>| TermInfo {
+            programs: Some(vec!["claude".into()]),
+            work_ms: Some(work_ms),
+            idle_ms: Some(work_ms),
+            hook: Some(fr_core::protocol::HookState::Ready),
+            seen_ms,
+            ..session("t1", "/work/a")
+        };
+        let unread = |board: &Board| board.counts(true).1;
+        // 离开期间做完、在别的电脑上看过了：不标、不提示
+        let mut board = Board::new(false);
+        board.came_back(now_ms() - 600_000, true);
+        board.set_sessions(vec![ai(60_000, Some(30_000))]);
+        assert_eq!((board.away_count(true), unread(&board)), (0, 0));
+        assert!(board.tell_seen().is_empty(), "主机本来就知道");
+        // 又做完一轮，没人看过
+        board.set_sessions(vec![ai(5_000, Some(60_000))]);
+        assert_eq!(unread(&board), 1);
+        assert!(board.tell_seen().is_empty(), "这边也没看");
+        // 在别的电脑上看了：跟着去掉
+        board.set_sessions(vec![ai(6_000, Some(1_000))]);
+        assert_eq!(unread(&board), 0);
+        // 还在干活时看着：先不说；停下来以后看的才说，说一次
+        board.set_sessions(vec![TermInfo {
+            hook: Some(fr_core::protocol::HookState::Working),
+            ..ai(0, Some(10_000))
+        }]);
+        board.see("t1");
+        assert!(board.tell_seen().is_empty());
+        board.set_sessions(vec![ai(0, Some(12_000))]);
+        board.see("t1");
+        assert_eq!(board.tell_seen(), ["t1"]);
+        assert!(board.tell_seen().is_empty());
+        assert_eq!(unread(&board), 0);
+    }
+
+    #[test]
+    fn 开机以前_打开网页以前做完的_没看过的照样提示() {
+        const YEARS: u64 = 10 * 365 * 24 * 3_600_000;
+        let unread = |seen_ms: Option<u64>| {
+            let mut board = Board::new(false);
+            board.set_sessions(vec![TermInfo {
+                programs: Some(vec!["claude".into()]),
+                work_ms: Some(YEARS),
+                idle_ms: Some(YEARS),
+                hook: Some(fr_core::protocol::HookState::Done),
+                seen_ms,
+                ..session("t1", "/work/a")
+            }]);
+            board.counts(true).1
+        };
+        assert_eq!(unread(None), 1);
+        assert_eq!(unread(Some(YEARS + 1_000)), 1, "看过以后又做完一轮");
+        assert_eq!(unread(Some(YEARS - 1_000)), 0, "做完以后看过");
+    }
+
+    #[test]
     fn 设置里关了_离开期间停下的算看过() {
         let ai = TermInfo {
             programs: Some(vec!["claude".into()]),
@@ -1352,17 +1405,17 @@ mod tests {
             idle_ms: Some(400_000),
             ..session("t1", "/work/a")
         };
-        let mut board = Board::new(Some(HashMap::new()), false);
+        let mut board = Board::new(false);
         board.came_back(now_ms() - 600_000, false);
         board.set_sessions(vec![ai]);
         assert_eq!(board.away_count(true), 0);
-        assert!(board.seen().contains_key("t1"));
-        assert!(board.take_dirty());
+        assert!(board.seen.contains_key("t1"));
+        assert!(board.tell_seen().is_empty(), "只是这边的设置");
     }
 
     #[test]
     fn 首页只列有会话的组_只剩归档的不列() {
-        let mut board = Board::new(None, false);
+        let mut board = Board::new(false);
         board.set_store(repos(&["/work/a", "/work/b"]));
         board.set_sessions(vec![session("t1", "/work/b"), session("t2", "/tmp/dir")]);
         board.set_archives(vec![
@@ -1396,7 +1449,7 @@ mod tests {
             }),
             ..session(term, "/work/a")
         };
-        let mut board = Board::new(None, false);
+        let mut board = Board::new(false);
         board.set_sessions(vec![
             slept("t1", "claude", false),
             slept("t2", "claude", true),
@@ -1455,9 +1508,21 @@ mod tests {
     }
 
     #[test]
+    fn 新建会话能选的_登记的仓库和开过会话的目录分得开() {
+        let mut board = Board::new(false);
+        board.set_store(repos(&["/work/a"]));
+        board.set_sessions(vec![session("t1", "/work/a"), session("t2", "/tmp/x")]);
+        let views = board.repo_views();
+        let views: Vec<(&str, bool)> = (views.iter())
+            .map(|view| (view.path.as_str(), view.listed))
+            .collect();
+        assert_eq!(views, [("/work/a", true), ("/tmp/x", false)]);
+    }
+
+    #[test]
     fn 归档按仓库分组_最近归档的组在前_临时会话在最后() {
         // Windows 主机：同一个目录有几种写法
-        let mut board = Board::new(None, true);
+        let mut board = Board::new(true);
         board.set_store(repos(&["C:/work/a"]));
         board.set_archives(vec![
             archived("a1", "c:/work/a", 10),
@@ -1490,7 +1555,7 @@ mod tests {
 
     #[test]
     fn windows_主机上登记的仓库和会话名的写法不同_仍是同一组() {
-        let mut board = Board::new(None, true);
+        let mut board = Board::new(true);
         board.set_store(repos(&[
             "C:\\Users\\me\\work\\alpha",
             "C:\\Users\\me\\work\\beta",
@@ -1498,7 +1563,10 @@ mod tests {
         board.set_sessions(vec![
             session("t2", "c:/users/me/work/alpha"),
             session("t3", "c:/users/me/work/alpha\u{1f}2"),
-            session("t4", "c:/users/me/work/notes"),
+            TermInfo {
+                cwd: "C:\\Users\\me\\work\\Notes".into(),
+                ..session("t4", "c:/users/me/work/notes")
+            },
         ]);
         let groups = board.groups(true);
         let shape: Vec<(GroupKind, &str, usize)> = groups
@@ -1509,9 +1577,11 @@ mod tests {
             shape,
             [
                 (GroupKind::Repo, "C:\\Users\\me\\work\\alpha", 2),
-                (GroupKind::Dir, "c:/users/me/work/notes", 1)
+                // 没登记的目录：照开会话时的写法，不是会话名里改成小写的
+                (GroupKind::Dir, "C:\\Users\\me\\work\\Notes", 1)
             ]
         );
+        assert_eq!(groups[1].name, "Notes");
     }
 
     #[test]
@@ -1567,7 +1637,7 @@ mod tests {
             programs: Some(vec![program.to_string()]),
             ..session(term, "/w/app")
         };
-        let mut board = Board::new(Some(HashMap::new()), false);
+        let mut board = Board::new(false);
         board.set_sessions(vec![
             chat(
                 "a1",

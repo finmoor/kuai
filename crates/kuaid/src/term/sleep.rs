@@ -15,16 +15,17 @@ use crate::sync::LockExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use fr_core::moment::Moment;
 use fr_core::protocol::{HookState, SleepReason, TermMark, TermSlept};
 use fr_core::tf;
 use serde::{Deserialize, Serialize};
 
 use super::{
     Activity, Caller, Client, Ended, Inner, Launch, Registry, SPINNER_ROWS, Screen, Session, Size,
-    Spawn, State, interrupt_hints, marks_message, now_secs, push_dump,
+    Spawn, State, interrupt_hints, marks_message, push_dump,
 };
 
 /// 只读画面（休眠的、归档的）不再把鼠标、焦点交给程序：程序已经不在了，拖选、滚轮、复制都由客户端自己
@@ -74,8 +75,8 @@ pub struct Snapshot {
     pub size: Size,
     pub dump: Vec<u8>,
     pub marks: Vec<TermMark>,
-    /// 最近一次干活（1970 年以来的秒数）
-    pub work: Option<u64>,
+    /// 最近一次干活
+    pub work: Option<Moment>,
 }
 
 /// 盘上的一个（`<编号>.json`，画面在 `<编号>.bin`）。
@@ -89,7 +90,11 @@ struct Stored {
     rows: u16,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     marks: Vec<TermMark>,
+    /// 最近一次干活：和「看过」的时刻比先后，存到秒会让做完就看过的又成了没看过
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    work_ms: Option<Moment>,
+    /// 更早的程序存的（秒）
+    #[serde(default, skip_serializing)]
     work: Option<u64>,
     plan: Plan,
 }
@@ -268,16 +273,6 @@ fn skip_escape(bytes: &[u8]) -> &[u8] {
         Some(_) => &bytes[2..],
         None => &[],
     }
-}
-
-/// 1970 年以来的秒数 → 这个程序里的时刻（太早、算不出的是 None）。
-fn instant_of(secs: u64) -> Option<Instant> {
-    Instant::now().checked_sub(Duration::from_secs(now_secs().saturating_sub(secs)))
-}
-
-/// 时刻 → 1970 年以来的秒数。
-fn secs_of(at: Instant) -> u64 {
-    now_secs().saturating_sub(at.elapsed().as_secs())
 }
 
 /// 恢复时调用的（`crate::doze` 起恢复的线程）。
@@ -513,7 +508,8 @@ impl Registry {
                 size: Size::new(stored.cols, stored.rows),
                 dump,
                 marks: stored.marks,
-                work: stored.work,
+                work: (stored.work_ms)
+                    .or((stored.work).map(|secs| Moment::from_unix_ms(secs * 1000))),
             };
             let dormant = self.dormant(&snapshot, stored.plan);
             let mut sessions = self.0.sessions.locked();
@@ -622,13 +618,26 @@ impl Registry {
             // 刻度跟着新的画面重记：接着的客户端的旧刻度清掉
             let mut state = woke.state.locked();
             move_clients(&mut state, clients, true);
-            state.viewed = Some(Instant::now());
+            state.viewed = Some(Moment::now());
         }
         woke.discard.store(false, Ordering::Release);
         sessions.insert(dormant.id.clone(), woke.clone());
         drop(sessions);
         self.forget_asleep(&dormant.id);
         true
+    }
+
+    /// 恢复好了、程序停在输入框上（换上去以前调）：启动、重画对话时屏幕一直在变，不算干活，最近一次还是
+    /// 休眠前那次。不然点了「继续」就切走的，会当成有新回复。
+    pub fn wake_quiet(&self, dormant: &Session, woke: &Session) {
+        let work = dormant.state.locked().activity.work;
+        let mut state = woke.state.locked();
+        state.asked = None;
+        state.activity.work = work;
+        state.activity.burst = None;
+        if let Some(hook) = &mut state.hook {
+            hook.stopped = hook.stopped.or(work);
+        }
     }
 
     /// 没接上：结束新会话 `woke`（开出来了的话），休眠的 `dormant` 留着、记下为什么（`why`），记下的
@@ -659,7 +668,7 @@ impl Registry {
         screen.advance(&snapshot.dump);
         screen.advance(READ_ONLY_MODES);
         let mut activity = Activity::new(&screen);
-        activity.work = snapshot.work.and_then(instant_of);
+        activity.work = snapshot.work;
         activity.last_change = activity.work;
         Arc::new(Session {
             id: snapshot.id.clone(),
@@ -709,7 +718,8 @@ impl Registry {
             cols: snapshot.size.cols,
             rows: snapshot.size.rows,
             marks: snapshot.marks.clone(),
-            work: snapshot.work,
+            work_ms: snapshot.work,
+            work: None,
             plan: plan.clone(),
         };
         std::fs::create_dir_all(&dir)
@@ -725,13 +735,13 @@ impl Registry {
 /// 会话这会儿还闲着（自动休眠结束程序前再核对，条件同 `crate::doze::sleep_idle`）：终端还在，没有客户端
 /// 接着，`after` 以内没干过活、没人按过回车、没人看过，输入区没有没发的字，程序没在忙、没在等人确认。
 fn idle_for(state: &mut State, after: Duration) -> bool {
-    let now = Instant::now();
-    let long = |at: Option<Instant>| at.is_none_or(|at| now.saturating_duration_since(at) >= after);
+    let now = Moment::now();
+    let long = |at: Option<Moment>| at.is_none_or(|at| now.since(at) >= after);
     let hooked = (state.hook)
         .is_some_and(|hook| matches!(hook.state, HookState::Working | HookState::Asking));
     state.exit.is_none()
         && !state.clients.iter().any(|client| !client.out.is_closed())
-        && (state.work(now)).is_some_and(|at| now.saturating_duration_since(at) >= after)
+        && (state.work(now)).is_some_and(|at| now.since(at) >= after)
         && long(state.entered)
         && long(state.viewed)
         && !state.draft()
@@ -772,7 +782,7 @@ fn snapshot_of(session: &Session, state: &mut State) -> Snapshot {
         size: state.screen.size(),
         dump: state.screen.dump(),
         marks: state.marks.clone(),
-        work: state.work(Instant::now()).map(secs_of),
+        work: state.work(Moment::now()),
     }
 }
 
@@ -792,6 +802,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::term::now_secs;
     use crate::term::tests::{fake_registry, mailbox};
     use fr_core::protocol::TermOpen;
 
@@ -957,6 +968,77 @@ mod tests {
     }
 
     #[test]
+    fn 做完就看过的_重启以后还是看过() {
+        use fr_core::protocol::HookEvent;
+        let dir = std::env::temp_dir().join(format!("kuaid-asleep-seen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let restarted = || {
+            let (again, _) = fake_registry();
+            again.names().load(dir.join("names.json"));
+            again.set_sleep_dir(dir.join("asleep"));
+            assert_eq!(again.restore_asleep(), 1);
+            again.sessions().remove(0)
+        };
+        let (registry, _fakes, live, _inbox) = opened();
+        registry.names().load(dir.join("names.json"));
+        registry.set_sleep_dir(dir.join("asleep"));
+        live.hook("claude", HookEvent::Work);
+        live.hook("claude", HookEvent::Stop);
+        std::thread::sleep(Duration::from_millis(30));
+        registry.saw(std::slice::from_ref(&live.id));
+        registry.put_to_sleep(&live, plan(), Sleep::Gone).unwrap();
+        assert!(registry.sessions().remove(0).seen());
+        assert!(restarted().seen());
+        // 更早的程序存的是秒
+        let path = dir.join("asleep").join(format!("{}.json", live.id));
+        let mut stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let stored_ms = stored.as_object_mut().unwrap().remove("work_ms");
+        assert!(stored_ms.is_some_and(|ms| ms.as_u64() > Some(1_700_000_000_000)));
+        stored["work"] = (now_secs() - 3600).into();
+        std::fs::write(&path, stored.to_string()).unwrap();
+        let ago = restarted().work_ms.unwrap() / 1000;
+        assert!((3599..3700).contains(&ago), "{ago}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 恢复时重画屏幕不算干活_再问它才算() {
+        use fr_core::protocol::HookEvent;
+        for hooked in [false, true] {
+            let (registry, _fakes, live, _inbox) = opened();
+            live.typed(b"\r".to_vec());
+            live.output(b"answer");
+            live.tick();
+            std::thread::sleep(Duration::from_millis(30));
+            registry.saw(std::slice::from_ref(&live.id));
+            let dormant = registry.put_to_sleep(&live, plan(), Sleep::Gone).unwrap();
+            let (woke, _waking) = registry.wake_begin(&dormant, Vec::new()).unwrap();
+            woke.input(b"claude --resume x\r".to_vec());
+            woke.output(b"welcome back");
+            if hooked {
+                woke.hook("claude", HookEvent::Ready);
+            }
+            registry.wake_quiet(&dormant, &woke);
+            assert!(registry.wake_done(&dormant, &woke));
+            woke.output(b" \r\nready");
+            woke.tick();
+            let info = registry.sessions().remove(0);
+            assert!(info.work_ms.is_some() && info.seen(), "钩子 {hooked}");
+            // 再问它：做完了没人看
+            woke.typed(b"\r".to_vec());
+            if hooked {
+                woke.hook("claude", HookEvent::Work);
+                woke.hook("claude", HookEvent::Stop);
+            }
+            woke.output(b"\r\nnew answer");
+            woke.tick();
+            assert!(!registry.sessions().remove(0).seen(), "钩子 {hooked}");
+        }
+    }
+
+    #[test]
     fn 存进盘_常驻进程重启后读回来_编号不再分给新会话() {
         let dir = std::env::temp_dir().join(format!("kuaid-asleep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1025,7 +1107,7 @@ mod tests {
         let hour = Duration::from_secs(3600);
         let idle = |live: &Session| {
             let mut state = live.state.locked();
-            state.activity.work = Instant::now().checked_sub(2 * hour);
+            state.activity.work = Some(Moment::now() - 2 * hour);
             state.viewed = None;
         };
         idle(&live);
@@ -1046,7 +1128,7 @@ mod tests {
         // 刚按过回车：不休眠
         let dir = base.join("ok");
         registry.set_sleep_dir(dir.clone());
-        live.state.locked().entered = Some(Instant::now());
+        live.state.locked().entered = Some(Moment::now());
         assert!(idle_sleep().is_none());
         assert!(
             !dir.join(format!("{}.json", live.id)).exists(),

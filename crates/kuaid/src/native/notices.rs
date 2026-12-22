@@ -439,7 +439,8 @@ impl Notices {
                     Status::Waiting => {}
                     Status::Idle | Status::Stopped | Status::Failed | Status::Other => {
                         let took = state.running.take().map(|since| since.elapsed());
-                        if took.is_some_and(|took| took >= DONE_MIN) {
+                        // 启动得慢的：还没问过它，没有回复
+                        if took.is_some_and(|took| took >= DONE_MIN) && !brief.blank {
                             let failed = brief.status == Status::Failed;
                             fired.push((Kind::Done, at, None, failed));
                         }
@@ -743,12 +744,8 @@ mod tests {
         Some(Brief {
             agent: Program::by_id("claude").unwrap(),
             status,
-            model: String::new(),
-            session: String::new(),
-            work: String::new(),
-            home: None,
             ask,
-            by: Vec::new(),
+            ..Brief::default()
         })
     }
 
@@ -848,6 +845,48 @@ mod tests {
         notices.remove("n1").unwrap();
         assert!(notices.remove("n1").is_err());
         assert!(notices.board(&plugins).destinations.is_empty());
+        notices.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 做完一轮的报有新回复_启动慢还没问过的不报() {
+        let plugins = Arc::new(Plugins::default());
+        let notices = Notices::default();
+        let dir = std::env::temp_dir().join(format!("kuai-done-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        notices.start(dir.clone(), plugins.clone());
+        let (url, got) = hook();
+        let wanted = Destination {
+            plugin: "notify-official".into(),
+            channel: "webhook".into(),
+            kinds: vec!["done".into()],
+            enabled: true,
+            values: [("url".to_string(), json!(url))].into(),
+            ..Destination::default()
+        };
+        notices.set(&plugins, wanted, Lang::En).unwrap();
+        // 先是 `busy`，过了半分钟闲下来
+        let round = |busy: Status, blank: bool| {
+            let describe = |_: &str| Described::default();
+            notices.observe(&plugins, &talks(brief(busy, None)), &describe);
+            let since = Instant::now().checked_sub(Duration::from_secs(30));
+            notices
+                .0
+                .seen
+                .lock()
+                .unwrap()
+                .get_mut("t1")
+                .unwrap()
+                .running = since;
+            let idle = brief(Status::Idle, None).map(|brief| Brief { blank, ..brief });
+            notices.observe(&plugins, &talks(idle), &describe);
+        };
+        round(Status::Starting, true);
+        assert!(got.recv_timeout(Duration::from_millis(600)).is_err());
+        round(Status::Running, false);
+        let sent = got.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(sent["kind"], "done");
         notices.stop();
         let _ = std::fs::remove_dir_all(&dir);
     }
