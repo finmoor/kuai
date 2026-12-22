@@ -42,6 +42,7 @@ mod files;
 mod form;
 mod notify;
 mod out;
+mod page;
 mod path;
 mod plugin;
 mod session;

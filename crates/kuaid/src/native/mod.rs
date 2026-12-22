@@ -20,6 +20,7 @@ mod mask;
 mod mention;
 pub mod notices;
 pub mod open;
+mod pages;
 mod plugins;
 mod points;
 mod running;
@@ -185,6 +186,7 @@ struct Inner {
     triggers: triggers::Triggers,
     archives: archives::Archives,
     slow: mention::Slow,
+    pages: pages::Pages,
     /// 各个终端（[`Native::start`]）：插件往里插字、问有哪些会话
     terms: std::sync::OnceLock<Registry>,
     talks: Mutex<HashMap<String, Entry>>,

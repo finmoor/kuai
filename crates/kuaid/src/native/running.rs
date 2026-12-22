@@ -1,7 +1,7 @@
 //! 一个起着的插件：起进程、握手、收发、心跳、停。请求分两条道（[`Lanes`]），各有时限（[`limit`]）；
 //! 是谁发起的照 [`super::caller`] 填进 `by`。插件问 kuaid 的见 [`super::host`]。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -17,7 +17,7 @@ use fr_plugin::manifest::{Manifest, Os};
 use fr_plugin::proto::{
     By, ConnectState, Initialize, Initialized, Lanes, TriggerFired, TriggerState,
 };
-use fr_plugin::rpc::{self, Incoming, Peer, RpcError};
+use fr_plugin::rpc::{self, Heard, Incoming, Peer, RpcError};
 use fr_plugin::serve::Agent;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 use super::caller;
 use super::host::{Doing, Host, Lane, Limit};
+use super::pages::Mail;
 use super::trace::{Seen, Sent, Trace};
 
 /// 握手最多等多久。磁盘慢的电脑头一次载入 Node.js 就要十来秒
@@ -49,6 +50,8 @@ pub fn limit(method: &str, params: &Value) -> Limit {
         "mention.list" => 2,
         "records.read" if params["mode"] == "open" => 60,
         "locate" | "records.read" | "session.open" => 10,
+        // 页面先开出来再慢慢取数据
+        "view.open" => 30,
         "field.options" | "view.select" | "files.list" | "files.stat" => 10,
         "notify.send" | "events.push" | "trigger.watch" | "trigger.unwatch" => 30,
         // 要起一次程序问
@@ -101,6 +104,8 @@ struct Inbox {
     dirty: Mutex<HashSet<String>>,
     /// 触发器的（`trigger.*`）
     triggers: Mutex<Vec<TriggerNews>>,
+    /// 开着的页面、面板：`key` → 变了的往哪放
+    pages: Mutex<HashMap<String, Arc<Mail>>>,
     /// 它的输出读完了
     ended: AtomicBool,
 }
@@ -274,7 +279,17 @@ impl Running {
         method: &str,
         params: impl Serialize,
     ) -> Result<T, RpcError> {
-        self.call_moving(method, params, || Ok(0))
+        self.call_with(method, params, || Ok(0), None)
+    }
+
+    /// 同 [`Self::call`]，`heard` 在读到回答的那一刻先看一眼（[`Peer::call_heard`]）。
+    pub fn call_heard<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: impl Serialize,
+        heard: impl FnOnce(&Value) + Send + 'static,
+    ) -> Result<T, RpcError> {
+        self.call_with(method, params, || Ok(0), Some(Box::new(heard)))
     }
 
     /// 同 [`Self::call`]。没动静才算到时候的（[`Limit::Still`]）：`size` 变了、它报了进度都算有动静。`size`
@@ -284,6 +299,16 @@ impl Running {
         method: &str,
         params: impl Serialize,
         size: impl Fn() -> Result<u64, RpcError>,
+    ) -> Result<T, RpcError> {
+        self.call_with(method, params, size, None)
+    }
+
+    fn call_with<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: impl Serialize,
+        size: impl Fn() -> Result<u64, RpcError>,
+        heard: Option<Heard>,
     ) -> Result<T, RpcError> {
         let gone = || RpcError::new(RpcError::CLOSED, "插件已退出").en("The plugin has exited");
         if !self.alive() {
@@ -322,7 +347,7 @@ impl Running {
             }
             doing.left()
         };
-        let answer = self.peer.call_while(method, params, wait, || doing.late());
+        let answer = (self.peer).call_heard(method, params, heard, wait, || doing.late());
         drop(token);
         doing.done();
         (answer.and_then(|answer| rpc::answer(method, answer))).map_err(|err| self.host.clean(err))
@@ -351,6 +376,15 @@ impl Running {
     /// 它说的触发器的事（取走）。
     pub fn take_triggers(&self) -> Vec<TriggerNews> {
         std::mem::take(&mut *(self.inbox.triggers.lock()).unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// 页面 `key` 变了的往 `mail` 里放（`view.changed`）；None 是关了，不再收。
+    pub fn deliver(&self, key: &str, mail: Option<Arc<Mail>>) {
+        let mut pages = self.inbox.pages.lock().unwrap_or_else(|e| e.into_inner());
+        match mail {
+            Some(mail) => pages.insert(key.to_string(), mail),
+            None => pages.remove(key),
+        };
     }
 
     /// 停了以后取它最后说的：等读完它的输出，最多 [`LAST`]。
@@ -462,6 +496,16 @@ fn incoming(peer: &Arc<Peer>, inbox: &Inbox, host: &Arc<Host>, incoming: Incomin
             "connect.state" => {
                 if let Ok(ConnectState { key, state, text }) = serde_json::from_value(params) {
                     host.opens.state(&host.plugin, &key, state, text);
+                }
+            }
+            // 只收开着的、发给这个插件的
+            "view.changed" => {
+                let key = params["key"].as_str().unwrap_or_default();
+                let mail = (inbox.pages.lock().unwrap_or_else(|e| e.into_inner()))
+                    .get(key)
+                    .cloned();
+                if let Some(mail) = mail {
+                    mail.changed(params);
                 }
             }
             "records.dirty" => {

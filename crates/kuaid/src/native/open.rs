@@ -228,7 +228,7 @@ impl Held {
         (self.opens.table().get(&self.key)).is_some_and(|one| one.instance != 0)
     }
 
-    /// 插件回的是网页，在 `web`。写得不对的不收。
+    /// 插件回的是网页，在 `web`；重起后换了端口的再调一次。写得不对的不收。
     pub fn web(&self, web: WebPage) -> Result<(), String> {
         self.opens.web(&self.key, web).map(drop)
     }
@@ -241,6 +241,24 @@ impl Held {
             one.watcher = Some(tx);
         }
         rx
+    }
+
+    /// 不再是网页了：在看的到头。
+    pub fn no_web(&self) {
+        if let Some(one) = self.opens.table().get_mut(&self.key) {
+            one.web = None;
+            one.followers.clear();
+        }
+    }
+
+    /// 插件退出了：在看的先别连那个端口，等它再起来。
+    pub fn lost(&self) {
+        if let Some(one) = self.opens.table().get_mut(&self.key)
+            && one.web.is_some()
+        {
+            let gone = tr("插件已退出").to_string();
+            one.show(&self.key, Some(WebPage::default()), Some((Up::Down, gone)));
+        }
     }
 
     /// 插件退出了马上起起来，由 `reopen` 重发 `*.open`（带 `again`）。

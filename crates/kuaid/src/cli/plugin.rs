@@ -184,6 +184,28 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             };
             outcome(ctx, moving(&mut client, m::RUN, json!(ask))?)
         }
+        PluginCmd::View {
+            key,
+            session,
+            select,
+            action,
+            item,
+            values,
+            watch,
+            answer,
+        } => {
+            super::form::give(&answer)?;
+            let ask = super::page::View {
+                key,
+                session,
+                select,
+                action,
+                item,
+                values,
+                watch,
+            };
+            super::page::view(ctx, &mut client, ask)
+        }
         PluginCmd::Mention {
             query,
             cwd,
@@ -560,7 +582,7 @@ fn with_values(pairs: &[String]) -> Result<fr_core::form::Values> {
 }
 
 /// 命令、点开的链接做完了回的。命令行里不替人打开网址、不动剪贴板：照样写出来。
-fn outcome(ctx: &Ctx, done: api::Outcome) -> Result<()> {
+pub fn outcome(ctx: &Ctx, done: api::Outcome) -> Result<()> {
     if ctx.json {
         return out::json(&done);
     }

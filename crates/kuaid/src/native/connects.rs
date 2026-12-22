@@ -249,7 +249,7 @@ fn ask_open(dial: &Dial, key: &str, view: View) -> ConnectOpen {
 }
 
 /// 要运行的程序在哪：照用户的 PATH 找。
-fn find_program(plan: &mut TerminalPlan) -> Result<()> {
+pub(super) fn find_program(plan: &mut TerminalPlan) -> Result<()> {
     let program = &mut plan.argv[0];
     let bare = !program.contains(['/', '\\']);
     if let Some(path) = search_path() {

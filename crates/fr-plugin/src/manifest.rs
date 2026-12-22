@@ -174,6 +174,12 @@ pub struct Manifest {
     /// 终端里开的 shell 怎么写（`[[shell]]`）
     #[serde(default)]
     pub shell: Vec<ShellDef>,
+    /// 标题栏上的页面（`[[page]]`）
+    #[serde(default)]
+    pub page: Vec<PageDef>,
+    /// 别处的一块（`[[panel]]`）
+    #[serde(default)]
+    pub panel: Vec<PanelDef>,
     /// 一直跑着：kuaid 起来就起它，没人用也不结束。启用时会告诉用户
     #[serde(default)]
     pub resident: bool,
@@ -183,9 +189,9 @@ pub struct Manifest {
 }
 
 /// 清单最上面认得的 `[[…]]`。
-const KINDS: [&str; 14] = [
+const KINDS: [&str; 16] = [
     "setting", "notify", "notice", "trigger", "export", "command", "preview", "files", "hosts",
-    "reach", "connect", "link", "mention", "shell",
+    "reach", "connect", "link", "mention", "shell", "page", "panel",
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -500,6 +506,50 @@ pub struct ShellDef {
     pub rule: fr_core::shell::Def,
 }
 
+/// 标题栏上的一个页面（`view.open`）。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PageDef {
+    pub id: String,
+    pub name: String,
+    pub name_en: String,
+    pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
+    /// 名字让用户定：插件的哪个设置（`[[setting]]`）；没填时用 `name`
+    pub name_from: String,
+}
+
+impl PageDef {
+    fn check(&self, settings: &[fr_core::form::Field]) -> Result<(), String> {
+        let known = |field: &fr_core::form::Field| {
+            field.id == self.name_from && field.kind == fr_core::form::Kind::Text
+        };
+        match self.name_from.is_empty() || settings.iter().any(known) {
+            true => Ok(()),
+            false => Err(format!(
+                "页面 {} 的 name_from 要写一个文字的设置（[[setting]]）：{}",
+                self.id, self.name_from
+            )),
+        }
+    }
+}
+
+/// 别处的一块（`view.open`）。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PanelDef {
+    pub id: String,
+    pub name: String,
+    pub name_en: String,
+    pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
+    /// 在哪：`session`，会话详情里的一节
+    #[serde(rename = "where")]
+    pub place: String,
+}
+
 /// 每种都有的几样。
 struct Head<'a> {
     id: &'a String,
@@ -534,6 +584,7 @@ macro_rules! headed {
 
 headed!(
     Notify NoticeDef CommandDef Export Preview FilesDef HostsDef ReachDef ConnectDef LinkDef MentionDef ShellDef
+    PageDef PanelDef
 );
 
 /// 后缀的写法归一：小写、不带点，去掉空的。
@@ -638,6 +689,14 @@ impl Manifest {
         check_heads("shell", manifest.shell.iter().map(ShellDef::head))?;
         for shell in &manifest.shell {
             (shell.rule.check()).map_err(|err| format!("shell {}：{err}", shell.id))?;
+        }
+        check_heads("page", manifest.page.iter().map(PageDef::head))?;
+        for page in &manifest.page {
+            page.check(&manifest.settings)?;
+        }
+        check_heads("panel", manifest.panel.iter().map(PanelDef::head))?;
+        if let Some(panel) = manifest.panel.iter().find(|one| one.place != "session") {
+            return Err(format!("面板的 where 只能是 session：{}", panel.id));
         }
         let ends = (manifest
             .preview
@@ -824,6 +883,13 @@ impl Manifest {
         }
         for one in &self.shell {
             add(one.head(), &[], What::Shell(one.rule.clone()));
+        }
+        for one in &self.page {
+            add(one.head(), &[], What::Page {});
+        }
+        for one in &self.panel {
+            let place = one.place.clone();
+            add(one.head(), &[], What::Panel { place });
         }
         all
     }
@@ -1020,6 +1086,8 @@ features = [
             ("link", "pattern = 'x'"),
             ("mention", ""),
             ("shell", "bins = ['x']"),
+            ("page", ""),
+            ("panel", "where = \"session\""),
         ] {
             let one = |id: &str| format!("[[{kind}]]\nid = \"{id}\"\n{more}\n");
             assert!(with(&one("a")).is_ok(), "{kind}");
@@ -1029,6 +1097,13 @@ features = [
         }
         assert!(with("[[command]]\nid = \"a\"\nwhere = []").is_err());
         assert!(with("[[command]]\nid = \"a\"\nwhere = [\"page\"]").is_err());
+        assert!(with("[[panel]]\nid = \"a\"").is_err());
+        // 名字让用户定的：要有这个文字的设置
+        let page = "[[page]]\nid = \"a\"\nname_from = \"title\"\n";
+        let setting = |kind: &str| format!("[[setting]]\nid = \"title\"\nkind = \"{kind}\"\n");
+        assert!(with(page).is_err());
+        assert!(with(&format!("{page}{}", setting("bool"))).is_err());
+        assert!(with(&format!("{page}{}", setting("text"))).is_ok());
         assert!(with("[[export]]\nid = \"a\"\nextension = \".html\"").is_err());
         assert!(with("[[files]]\nid = \"a\"\nextensions = [\".\"]").is_err());
         // 图标只能是插件目录里的 SVG
