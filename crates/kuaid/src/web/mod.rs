@@ -40,7 +40,7 @@ include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
 /// 设置的端口被占用时，往后再试这么多个
 const PORT_TRIES: u16 = 10;
 /// 一条连接多久不发请求就关掉（升级成 WebSocket 以后不限）
-const HTTP_IDLE: Duration = Duration::from_secs(75);
+const HTTP_IDLE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 75 });
 
 type Hangup = Arc<dyn Fn() + Send + Sync>;
 type Verify = Box<dyn Fn(&str) -> Result<bool> + Send + Sync>;
@@ -586,6 +586,12 @@ fn accept_loop(shared: &Arc<Shared>, listener: &TcpListener, stop: &AtomicBool) 
     }
 }
 
+/// 去掉读写的限时。Windows 上克隆出来的 socket 各记各的限时，读、写两半都要去掉。
+fn unlimited(stream: &TcpStream) {
+    let _ = stream.set_read_timeout(None);
+    let _ = stream.set_write_timeout(None);
+}
+
 /// 一条连接：一个接一个地回请求，升级成 WebSocket 以后交给接口那一层，直到断开。
 fn serve_conn(shared: &Arc<Shared>, stream: TcpStream) {
     let web = &shared.web;
@@ -623,8 +629,8 @@ fn serve_conn(shared: &Arc<Shared>, stream: TcpStream) {
                     return;
                 }
                 // 之后不限时：没人说话的会话可以一直连着；写不动由出站队列管（积太多就断开）
-                let _ = out.set_read_timeout(None);
-                let _ = out.set_write_timeout(None);
+                unlimited(input.get_ref());
+                unlimited(&out);
                 let Ok(closer) = out.try_clone() else {
                     return;
                 };

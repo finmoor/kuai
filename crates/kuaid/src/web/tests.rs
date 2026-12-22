@@ -504,6 +504,17 @@ fn 接口经_websocket_通_名单以外的方法不收() {
 }
 
 #[test]
+fn 没人说话的连接不断开() {
+    let host = host();
+    let (reply, reader) = host.websocket(&host.login(), &host.origin());
+    assert_eq!(reply.status, 101);
+    let mut api = Api::new(reader);
+    assert_eq!(api.call("ping", json!({})).error, None);
+    std::thread::sleep(HTTP_IDLE + Duration::from_secs(1));
+    assert_eq!(api.call("ping", json!({})).error, None);
+}
+
+#[test]
 fn 关掉以后不再监听_连着的断开() {
     let host = host();
     let cookie = host.login();
