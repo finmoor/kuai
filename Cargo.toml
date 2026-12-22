@@ -64,6 +64,8 @@ windows-sys = { version = "0.59", features = [
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
+    # kuaid：读终端里程序的环境变量（它用的配置目录）
+    "Win32_System_Diagnostics_Debug",
     # kuaid：终端里除了 shell 还有什么程序在跑（列进程）
     "Win32_System_Diagnostics_ToolHelp",
     # fr-core：用户的 PATH（注册表）

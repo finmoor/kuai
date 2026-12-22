@@ -72,6 +72,7 @@ import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.SystemSide
 import io.github.finmoor.kuai.Updater
 import io.github.finmoor.kuai.core.Core
+import io.github.finmoor.kuai.core.HandoffChoice
 import io.github.finmoor.kuai.core.HostDetail
 import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
@@ -162,8 +163,9 @@ internal fun ErrorLine(text: String?) {
     Text(text, color = kuai.red, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
 }
 
-/** 会话的「⋯」：浏览文件（给了 `onBrowse` 时），查看改动（在仓库、目录里的），导出对话（长按选格式），休眠或继续、
- * 不自动休眠（AI 会话）、归档、结束并删除，最下面一组是插件带来的命令。做完关掉会话页（`onGone`）；「查看改动」把会话所在的目录交给 `onChanges`。 */
+/** 会话的「⋯」：浏览文件（给了 `onBrowse` 时），查看改动（在仓库、目录里的），转交（连着对话的），导出对话（长按选
+ * 格式），休眠或继续、不自动休眠（AI 会话）、归档、结束并删除，最下面一组是插件带来的命令。做完关掉会话页
+ * （`onGone`）；「查看改动」把会话所在的目录交给 `onChanges`，转交开的新会话交给 `onOpen`。 */
 @Composable
 fun SessionMenu(
     core: Core,
@@ -173,6 +175,7 @@ fun SessionMenu(
     onDismiss: () -> Unit,
     onChanges: (String) -> Unit,
     onBrowse: (() -> Unit)? = null,
+    onOpen: (String) -> Unit,
     onGone: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -185,12 +188,14 @@ fun SessionMenu(
     // 正在做的：导出、哪条命令
     var busy by remember { mutableStateOf<String?>(null) }
     var formats by remember { mutableStateOf(false) }
+    var handoff by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<Pair<String, String>?>(null) }
     LaunchedEffect(id) {
         actions = call { core.sessionActions(host, id) }.getOrNull()
         commands = call { core.sessionCommands(host) }.getOrDefault(emptyList())
     }
     if (formats) return ExportSheet(core, host, id, onDismiss)
+    if (handoff) return HandoffSheet(core, host, id, onDismiss, onOpen)
     note?.let { (name, text) -> return NoteSheet(name, text, onDismiss) }
     fun command(one: PluginCommand) {
         if (busy != null) return
@@ -218,6 +223,9 @@ fun SessionMenu(
         if (a != null && a.dir.isNotEmpty()) {
             MenuRow(R.drawable.ic_file_diff, stringResource(R.string.view_changes)) { onChanges(a.dir) }
         }
+        if (a?.handoff == true) {
+            MenuRow(R.drawable.ic_arrow_right_left, stringResource(R.string.handoff)) { handoff = true }
+        }
         if (a?.exports == true) {
             MenuRow(
                 R.drawable.ic_share_2,
@@ -234,7 +242,7 @@ fun SessionMenu(
                 }
             }
         }
-        if (a != null && (a.dir.isNotEmpty() || a.exports)) MenuSep()
+        if (a != null && (a.dir.isNotEmpty() || a.exports || a.handoff)) MenuSep()
         // 休眠那一组（同电脑版右键）：休眠或继续、不自动休眠
         if (a?.sleep == true) {
             MenuRow(R.drawable.ic_moon, stringResource(R.string.sleep_now)) { run({ core.sleepSession(host, id) }, gone = false) }
@@ -267,6 +275,41 @@ fun SessionMenu(
             ending = false
             run({ core.endSession(host, id) }, gone = true)
         }
+    }
+}
+
+/** 转交：选一个能开成对话的预设，在新会话中接着聊，开好了打开它。额度要问主机，先列出来再补上。 */
+@Composable
+private fun HandoffSheet(core: Core, host: String, id: String, onDismiss: () -> Unit, onOpen: (String) -> Unit) {
+    val p = kuai
+    val scope = rememberCoroutineScope()
+    var choices by remember { mutableStateOf<List<HandoffChoice>>(emptyList()) }
+    var busy by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(id) {
+        call { core.handoffChoices(host, false) }.fold({ choices = it }, { error = it.reason() })
+        call { core.handoffChoices(host, true) }.onSuccess { choices = it }
+    }
+    Sheet(onDismiss) {
+        MenuTitle(stringResource(R.string.handoff_title))
+        choices.forEach { choice ->
+            MenuRow(toolIcon(choice.tool), choice.name, trail = choice.used, busy = busy == choice.id) {
+                if (busy != null) return@MenuRow
+                busy = choice.id
+                error = null
+                scope.launch {
+                    call { core.handOff(host, id, choice.id) }.fold(onOpen) { error = it.reason() }
+                    busy = null
+                }
+            }
+        }
+        Text(
+            stringResource(R.string.handoff_note),
+            color = p.mute,
+            fontSize = 12.5.sp,
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
+        )
+        ErrorLine(error)
     }
 }
 

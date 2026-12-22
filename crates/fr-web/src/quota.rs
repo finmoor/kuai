@@ -49,12 +49,23 @@ pub struct WindowRow {
     pub minutes: u32,
 }
 
-/// 还在读时照预设排的一行（名字和图标）。
+/// 没有数的一行（名字和图标）：还在读时照预设排的，看着的会话用的、没读到的那个。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct QuotaPending {
     pub program: String,
     pub name: String,
     pub icon: IconView,
+    /// 没读到的原因；还在读的是空的
+    pub error: String,
+}
+
+/// 收起时写的那一行。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuotaLine {
+    /// 第几行（问到的，或者还没问到时照预设排的）
+    Row(usize),
+    Missed(QuotaPending),
 }
 
 /// `quota.get` 的参数；这台主机上没有能查额度的预设是 None。
@@ -75,6 +86,7 @@ pub fn pending(board: &Board) -> Vec<QuotaPending> {
             program: source.program.id.to_string(),
             icon: mark(&presets, source.program, &source.name),
             name: source.name,
+            error: String::new(),
         });
     }
     rows
@@ -106,6 +118,38 @@ pub fn rows(board: &Board, got: &Quota) -> Vec<QuotaRow> {
             error: account.error.clone(),
         })
         .collect()
+}
+
+/// 会话 `id` 用的哪个登录；不用额度的（shell、别的程序）是 None。
+pub fn using(board: &Board, id: &str) -> Option<quota::Using> {
+    quota::Using::of_info(board.info(id)?)
+}
+
+/// 收起时写哪一行（同电脑版）：`using` 用的那个订阅（[`quota::line`]）。`got` 是问到的（[`rows`] 的）；还没
+/// 问到是 None，按 [`pending`] 的算，对不上的是第一行。
+pub fn current(board: &Board, got: Option<&Quota>, using: Option<&quota::Using>) -> QuotaLine {
+    if let Some(got) = got {
+        return match quota::line(&got.accounts, &got.missed, using) {
+            quota::Line::Read(at) => QuotaLine::Row(at),
+            quota::Line::Missed(one) => QuotaLine::Missed(QuotaPending {
+                program: one.program.id.to_string(),
+                icon: mark(&preset::resolved(board.store()), one.program, &one.name),
+                name: one.name,
+                error: one.error,
+            }),
+        };
+    }
+    let named = |row: QuotaPending| quota::Account {
+        program: Program::by_id(&row.program).unwrap_or_default(),
+        name: row.name,
+        ..Default::default()
+    };
+    let accounts: Vec<_> = pending(board).into_iter().map(named).collect();
+    QuotaLine::Row(
+        using
+            .and_then(|using| quota::account_of(&accounts, using))
+            .unwrap_or(0),
+    )
 }
 
 /// 订阅前面的图标：叫这个名字、挑了图标的预设的图标和颜色，没有用程序的标志（同电脑版 `mark`）。

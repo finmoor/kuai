@@ -12,7 +12,7 @@ use fr_core::agent::{
     self, Ask, AskKind, Body, ChoiceKind, EditOp, Hunk, Item, Status, TIER_STANDARD, TodoState,
     ToolClass,
 };
-use fr_core::agent_view::{self as view, Block, Ctx, End, Glyph, Line, Live, Step};
+use fr_core::agent_view::{self as view, Block, Ctx, End, Glyph, Line, Live, PickShape, Step};
 use fr_core::i18n::tr;
 use fr_core::program::Program;
 use fr_core::tf;
@@ -539,6 +539,13 @@ pub enum AskViewKind {
         custom: bool,
         /// `what` 是要运行的命令（不是文件、网址）
         shell: bool,
+        /// 选项在卡片里列出来、点一下就答的（[`view::pick_shape`]）：这时 `allow`、`others` 是空的，
+        /// `deny` 是取消
+        options: Vec<ChoiceView>,
+        /// `options` 是从低到高的几档：排成一行，不是一行一项
+        row: bool,
+        /// 只能在终端里操作：给「切换到终端」，`deny` 是关闭它（没有就关不了）
+        terminal: bool,
     },
     Plan {
         md: String,
@@ -557,6 +564,10 @@ pub enum AskViewKind {
 pub struct ChoiceView {
     pub id: String,
     pub label: String,
+    /// 写在选项下面的说明（只有列出来的有）
+    pub detail: String,
+    /// 现在用着的是这一项
+    pub current: bool,
     /// 选了以后不再询问（本次会话或以后）的：手机上先确认一次，确认框这样写；不用确认的是 None
     pub lasting: Option<LastingView>,
 }
@@ -1491,19 +1502,23 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
     })
 }
 
+/// 让人选一样的卡片里的一个选项：写它自己的说法。
+fn pick_view(choice: &agent::Choice, terminal: bool) -> ChoiceView {
+    ChoiceView {
+        id: choice.id.clone(),
+        label: view::pick_label(choice, terminal),
+        detail: choice.detail.clone(),
+        current: choice.current,
+        lasting: lasting(choice.kind, "", false),
+    }
+}
+
 /// 让人选一样的卡片（[`AskViewKind::Approve`] 的 `custom`）：第一个选项是主按钮，取消的那个是次按钮，
 /// 其余的列在下面；都写选项自己的说法（空着的按类别写）。
 fn custom_split(
     choices: &[agent::Choice],
 ) -> (Option<ChoiceView>, Option<ChoiceView>, Vec<ChoiceView>) {
-    let shown = |choice: &agent::Choice| ChoiceView {
-        id: choice.id.clone(),
-        label: match choice.label.trim() {
-            "" => view::choice_label(choice.kind, "", false),
-            label => label.to_string(),
-        },
-        lasting: lasting(choice.kind, "", false),
-    };
+    let shown = |choice: &agent::Choice| pick_view(choice, false);
     let Some((first, rest)) = choices.split_first() else {
         return (None, None, Vec::new());
     };
@@ -1528,6 +1543,8 @@ pub fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
         let view = |choice: &agent::Choice| ChoiceView {
             id: choice.id.clone(),
             label: view::choice_label(choice.kind, &choice.label, plan),
+            detail: String::new(),
+            current: false,
             lasting: lasting(choice.kind, &choice.label, plan),
         };
         let others = choices
@@ -1558,10 +1575,20 @@ pub fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
             code,
             ..
         } => {
+            // 列出来的、只能去终端的：按钮只有取消、关闭
+            let listed = view::pick_shape(&ask.kind) != PickShape::Buttons;
             let (allow, deny, others) = match custom {
+                true if listed || *terminal => {
+                    let deny = choices.iter().find(|choice| view::dismisses(choice));
+                    (None, deny.map(|one| pick_view(one, *terminal)), Vec::new())
+                }
                 true => custom_split(choices),
                 false => split(choices, false),
             };
+            let options = (choices.iter())
+                .filter(|choice| listed && !view::dismisses(choice))
+                .map(|choice| pick_view(choice, false))
+                .collect();
             let detail = match ctx.repeats(ask, detail) {
                 true => String::new(),
                 false => detail.clone(),
@@ -1605,6 +1632,9 @@ pub fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
                 others,
                 custom: *custom,
                 shell,
+                options,
+                row: view::pick_shape(&ask.kind) == PickShape::Row,
+                terminal: *terminal,
             }
         }
         AskKind::Plan { text, choices } => {
@@ -1729,11 +1759,7 @@ mod tests {
     #[test]
     fn 让人选一样的卡片_第一个是主按钮_按钮写选项的说法() {
         use fr_core::agent::{Choice, ChoiceKind};
-        let choice = |id: &str, kind, label: &str| Choice {
-            id: id.into(),
-            kind,
-            label: label.into(),
-        };
+        let choice = |id: &str, kind, label: &str| Choice::new(id, kind, label);
         let (allow, deny, others) = super::custom_split(&[
             choice("term", ChoiceKind::Other, "在终端中登录：Terminal"),
             choice("kuai-login-done", ChoiceKind::Allow, "已登录"),
@@ -1746,6 +1772,77 @@ mod tests {
         assert_eq!(deny.map(|c| c.label).as_deref(), Some("取消"));
         let others: Vec<String> = others.into_iter().map(|c| c.label).collect();
         assert_eq!(others, ["已登录"]);
+    }
+
+    #[test]
+    fn 让人选一样的_选项多的列出来_几档排成一行_只能去终端的只有关闭() {
+        use super::AskViewKind;
+        use fr_core::agent::{AskKind, Choice, ChoiceKind};
+        use fr_core::agent_view::Ctx;
+
+        let ctx = Ctx {
+            items: &[],
+            cwd: "/w",
+            asked: "",
+        };
+        let menu = |labels: &[&str], row: bool, terminal: bool| {
+            let mut choices: Vec<Choice> = (labels.iter())
+                .map(|label| Choice::new(*label, ChoiceKind::Other, *label))
+                .collect();
+            choices.push(Choice::new("cancel", ChoiceKind::Cancel, ""));
+            agent::Ask {
+                id: "q1".into(),
+                item: String::new(),
+                kind: AskKind::Approve {
+                    title: "Select model".into(),
+                    detail: String::new(),
+                    choices,
+                    custom: true,
+                    terminal,
+                    code: false,
+                    row,
+                },
+            }
+        };
+        // (按钮, 取消, 列出来的, 一行)
+        let shape = |ask: &agent::Ask| match super::ask_view(&ctx, "Claude Code", ask).kind {
+            AskViewKind::Approve {
+                allow,
+                deny,
+                others,
+                options,
+                row,
+                ..
+            } => (
+                allow.iter().chain(&others).count(),
+                deny.map(|one| one.label).unwrap_or_default(),
+                options.len(),
+                row,
+            ),
+            other => panic!("{other:?}"),
+        };
+        let few = menu(&["a", "b", "c"], false, false);
+        assert_eq!(shape(&few), (3, "取消".into(), 0, false));
+        let many = menu(&["a", "b", "c", "d"], false, false);
+        assert_eq!(shape(&many), (0, "取消".into(), 4, false));
+        let levels = menu(&["low", "high"], true, false);
+        assert_eq!(shape(&levels), (0, "取消".into(), 2, true));
+        assert_eq!(shape(&menu(&[], false, true)), (0, "关闭".into(), 0, false));
+        // 不多，可是带着说明
+        let mut told = few;
+        if let AskKind::Approve { choices, .. } = &mut told.kind {
+            choices[1].detail = "说明".into();
+            choices[1].current = true;
+        }
+        assert_eq!(shape(&told), (0, "取消".into(), 3, false));
+        let AskViewKind::Approve { options, .. } = super::ask_view(&ctx, "Claude Code", &told).kind
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (options[1].detail.as_str(), options[1].current),
+            ("说明", true)
+        );
     }
 
     #[test]

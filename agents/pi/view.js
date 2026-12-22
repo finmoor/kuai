@@ -90,8 +90,8 @@ function modelPanel(rows, start, end, hint) {
   if (!/enter to select/i.test(hint)) return null;
   const options = [];
   for (const text of rows.slice(start, end)) {
-    const found = /^(→|\s)\s+(?:✓\s+)?(\S+) \[([^\]]+)\]/.exec(text);
-    if (found) options.push({ id: `${found[3]}/${found[2]}`, label: found[2], ...(found[1] === "→" ? { pointed: true } : {}) });
+    const found = /^(→|\s)\s+(✓\s+)?(\S+) \[([^\]]+)\]/.exec(text);
+    if (found) options.push({ id: `${found[4]}/${found[3]}`, label: found[3], ...(found[1] === "→" ? { pointed: true } : {}), ...(found[2] ? { current: true } : {}) });
   }
   if (options.length < 2 || options.filter((option) => option.pointed).length !== 1) return null;
   return { id: "model", options, prev: "up", next: "down", apply: "enter" };

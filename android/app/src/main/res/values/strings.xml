@@ -324,6 +324,12 @@
     <string name="session_show">Show AI sessions as</string>
     <string name="session_show_sub">Applies when an AI program in a terminal has a linked chat. Switch in the session\'s top bar.</string>
     <string name="switch_to_terminal">Switch to terminal</string>
+    <string name="current">Current</string>
+    <string name="faster">Faster</string>
+    <string name="smarter">Smarter</string>
+    <string name="handoff">Hand off</string>
+    <string name="handoff_title">Continue in a new session</string>
+    <string name="handoff_note">The new session picks up from the original session’s record. The original stays open.</string>
     <string name="switch_to_chat">Switch to chat</string>
     <string name="language">Language</string>
     <string name="term_font_size">Terminal font size</string>

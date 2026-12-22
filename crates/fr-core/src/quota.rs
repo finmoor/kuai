@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::tr;
 use crate::program::Program;
 
 /// 程序表里写了怎么查额度的（[`crate::program::Spec::quota`]）：命令运行的是它就能查。
@@ -87,6 +88,110 @@ pub fn headline_label(account: &Account) -> String {
     }
 }
 
+/// 一个会话里和额度有关的：运行的哪家程序、用的哪个登录。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Using {
+    pub program: Program,
+    /// 运行中的程序实际用的配置目录（[`crate::agent::Brief::home`]）；不知道（休眠了、没连着对话）是 None
+    pub home: Option<String>,
+    /// 开它的预设的名字；不是预设开的是空的
+    pub preset: String,
+}
+
+impl Using {
+    /// 列表里的会话 `info` 的。
+    pub fn of_info(info: &crate::protocol::TermInfo) -> Option<Using> {
+        use crate::session_state::{Kind, kind_of_info};
+        let program = match (&info.slept, kind_of_info(info)) {
+            (Some(slept), _) => Program::by_bin(&slept.program),
+            (None, Kind::Agent(program)) => Some(program),
+            _ => None,
+        };
+        Using::of(info.talk.as_ref(), program, info.start.as_ref())
+    }
+
+    /// 会话的额度记在哪：`talk` 是连着的对话，`program` 是没连着时知道的程序，`start` 是开它的预设。
+    /// 不是 AI 程序的、这家程序查不了额度的是 None。
+    pub fn of(
+        talk: Option<&crate::agent::Brief>,
+        program: Option<Program>,
+        start: Option<&crate::protocol::SessionStart>,
+    ) -> Option<Using> {
+        let program = (talk.map(|talk| talk.agent)).or(program)?;
+        program.quota.is_some().then(|| Using {
+            program,
+            home: talk.and_then(|talk| talk.home.clone()),
+            // 开着别的程序的预设（在它开的终端里换了程序）不算
+            preset: (start.filter(|start| of(&start.command) == Some(program)))
+                .map(|start| start.name.clone())
+                .unwrap_or_default(),
+        })
+    }
+}
+
+/// `accounts` 里登录在配置目录 `home` 的那个。
+fn at_home(accounts: &[Account], using: &Using, home: &str) -> Option<usize> {
+    (accounts.iter())
+        .position(|one| one.program == using.program && one.homes.iter().any(|dir| dir == home))
+}
+
+/// `accounts` 里叫开这个会话的预设的名字的那个。
+fn by_preset(accounts: &[Account], using: &Using) -> Option<usize> {
+    let named = |one: &Account| one.name == using.preset || one.also.contains(&using.preset);
+    (accounts.iter())
+        .position(|one| !using.preset.is_empty() && one.program == using.program && named(one))
+}
+
+/// 会话用的是哪个订阅（第几个）：先照配置目录，再照开它的预设，再是程序默认的登录；都对不上的用这家
+/// 程序的第一个。这家程序一个订阅都没有的是 None。
+pub fn account_of(accounts: &[Account], using: &Using) -> Option<usize> {
+    (using.home.as_deref())
+        .and_then(|home| at_home(accounts, using, home))
+        .or_else(|| by_preset(accounts, using))
+        .or_else(|| at_home(accounts, using, ""))
+        .or_else(|| (accounts.iter()).position(|one| one.program == using.program))
+}
+
+/// 额度收起时写的那一行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Line {
+    /// [`Quota::accounts`] 里的第几个
+    Read(usize),
+    /// 没有数的：名字和没读到的原因（[`Account::error`]）
+    Missed(Account),
+}
+
+/// 收起时那一行写哪个（`read`、`missed` 是 [`Quota`] 的两组）：看着的会话用的那个订阅；还没看过用额度的
+/// 会话（`using` 是 None）是第一个。没读到它的额度时写它自己的名字和原因，不拿别的订阅的数顶。
+pub fn line(read: &[Account], missed: &[Account], using: Option<&Using>) -> Line {
+    let Some(using) = using else {
+        return Line::Read(0);
+    };
+    let pick = |find: &dyn Fn(&[Account]) -> Option<usize>| {
+        (find(read).map(Line::Read))
+            .or_else(|| find(missed).map(|at| Line::Missed(missed[at].clone())))
+    };
+    let known = (using.home.as_deref())
+        .and_then(|home| pick(&|accounts| at_home(accounts, using, home)))
+        .or_else(|| pick(&|accounts| by_preset(accounts, using)));
+    // 知道它的配置目录、对不上哪个预设的：读的那几个里没有它，不猜
+    let guess = || match using.home {
+        Some(_) => None,
+        None => pick(&|accounts| account_of(accounts, using)),
+    };
+    known.or_else(guess).unwrap_or_else(|| {
+        Line::Missed(Account {
+            program: using.program,
+            name: match using.preset.is_empty() {
+                true => using.program.spec().name.to_string(),
+                false => using.preset.clone(),
+            },
+            error: tr("只读取已显示的预设的额度").to_string(),
+            ..Default::default()
+        })
+    })
+}
+
 /// 已用到这么多算快用完（界面上变黄）。
 pub const HIGH: u8 = 75;
 
@@ -109,10 +214,13 @@ pub struct Source {
     pub command: String,
 }
 
-/// `quota.get` 的回答：一个订阅一项，按预设的先后。没装、没登录的不列。
+/// `quota.get` 的回答：一个订阅一项，按预设的先后。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Quota {
     pub accounts: Vec<Account>,
+    /// 从没读到过的登录（没装、没登录、一直连不上）：不列，看着用它的会话时写在收起的那一行（[`line`]）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missed: Vec<Account>,
     /// kuaid 回答时的时刻（1970 年以来的秒数）：客户端拿它减 [`Account::read`] 算多久以前读的，
     /// 两边的钟对不上也不差
     #[serde(default)]
@@ -128,6 +236,10 @@ pub struct Account {
     /// 合进来的别的预设的名字（同一个订阅）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<String>,
+    /// 登录着它的配置目录（主目录下的写成 `~/…`，程序默认的是空串）：认会话用的是哪个订阅
+    /// （[`account_of`]）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub homes: Vec<String>,
     /// 订阅（Max、Pro）；Antigravity CLI 是模型组（Gemini）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub plan: String,
@@ -244,6 +356,54 @@ pub fn parse_time_ms(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 收起的一行写看着的会话用的订阅_没读到的写它自己() {
+        let account = |name: &str, home: &str, error: &str| Account {
+            program: Program::CLAUDE,
+            name: name.into(),
+            homes: vec![home.into()],
+            error: error.into(),
+            ..Default::default()
+        };
+        let read = [
+            account("Claude Code", "", ""),
+            account("Claude B", "~/.b", ""),
+        ];
+        let missed = [account("Claude C", "~/.c", "未登录")];
+        let show = |program: Program, home: Option<&str>, preset: &str| {
+            let using = Using {
+                program,
+                home: home.map(str::to_string),
+                preset: preset.into(),
+            };
+            match line(&read, &missed, Some(&using)) {
+                Line::Read(at) => read[at].name.clone(),
+                Line::Missed(one) => format!("{}：{}", one.name, one.error),
+            }
+        };
+        assert_eq!(line(&read, &missed, None), Line::Read(0));
+        // 照配置目录，和开它的预设叫什么没关系
+        assert_eq!(
+            show(Program::CLAUDE, Some("~/.b"), "Claude Code"),
+            "Claude B"
+        );
+        // 还不知道配置目录：照预设的名字，再是默认的登录
+        assert_eq!(show(Program::CLAUDE, None, "Claude B"), "Claude B");
+        assert_eq!(show(Program::CLAUDE, None, ""), "Claude Code");
+        // 从没读到过的、哪个预设都对不上的、一个订阅都没有的程序：写它自己，不写别的订阅的数
+        assert_eq!(show(Program::CLAUDE, Some("~/.c"), ""), "Claude C：未登录");
+        assert_eq!(show(Program::CLAUDE, None, "Claude C"), "Claude C：未登录");
+        let unread = "只读取已显示的预设的额度";
+        assert_eq!(
+            show(Program::CLAUDE, Some("~/.d"), ""),
+            format!("Claude Code：{unread}")
+        );
+        assert_eq!(
+            show(Program::CODEX, None, "审查"),
+            format!("审查：{unread}")
+        );
+    }
 
     #[test]
     fn 时刻() {

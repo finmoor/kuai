@@ -579,7 +579,12 @@ interface QuotaPending {
   program: string;
   name: string;
   icon: IconView;
+  /** 没读到的原因 */
+  error: string;
 }
+
+/** 收起时写的那一行：第几行，或者看着的会话用的、没读到的那个 */
+type QuotaLine = { row: number } | { missed: QuotaPending };
 
 /** 多久问一次额度（主机那边也存 5 分钟）；没读到的 1 分钟后再问 */
 const QUOTA_POLL = 5 * 60 * 1000;
@@ -592,6 +597,8 @@ const QUOTA_SHUT = "kuai.quotaShut";
 interface QuotaBook {
   round: number;
   rows: QuotaRow[] | null;
+  /** 问到的原样（算收起时写哪一行） */
+  got?: string;
   at: number;
   failed: string;
   asking: boolean;
@@ -615,8 +622,9 @@ function loadQuota(refresh: boolean): void {
   call("quota.get", JSON.parse(ask) as object).then(
     (got) => {
       if (generation.value !== round) return;
-      const rows = JSON.parse(host.quota_rows(JSON.stringify(got))) as QuotaRow[];
-      quotaBook.value = { round, rows, at: Date.now(), failed: "", asking: false };
+      const text = JSON.stringify(got);
+      const rows = JSON.parse(host.quota_rows(text)) as QuotaRow[];
+      quotaBook.value = { round, rows, got: text, at: Date.now(), failed: "", asking: false };
     },
     (err: unknown) => {
       if (generation.value !== round) return;
@@ -685,21 +693,21 @@ function ThinBar(props: { used: number | null }) {
   );
 }
 
-/** 收起时一行里的一个数：没有这一档、还在读写「—」。 */
-function QuotaNumber(props: { used: number | null; dim?: boolean }) {
-  const { used } = props;
-  return <span class={`qnum ${used === null ? "" : quotaTone(used)} ${props.dim ? "qdim" : ""}`}>{used === null ? "—" : `${used}%`}</span>;
-}
-
-/** 左栏底部：这台主机上各个订阅已用多少（同电脑版 `QuotaPanel`）。没有能查额度的程序、没登录的不显示。 */
+/**
+ * 左栏底部：这台主机上各个订阅已用多少（同电脑版 `QuotaPanel`）。没有能查额度的程序、没登录的不显示。收起时
+ * 只有一行，是看着的会话用的那个订阅；看着的会话没有额度时留着上一个。
+ */
 function Quota() {
   const book = quotaBook.value;
   const round = generation.value;
   const shut = quotaShut.value;
   const [open, setOpen] = useState<string | null>(null);
   const [, redraw] = useState(0);
+  const using = useRef<string | null>(null);
   const block = useRef<HTMLDivElement>(null);
   void tick.value;
+  // 会话认出用的哪个登录、换了程序：列表推来新的
+  void groups.value;
   const host = core();
   const ask = host?.quota_ask(false);
   // 该问了就去问：还没问过、换了主机、上次问过 5 分钟（没读到的 1 分钟）了；「多久以前」每 30 秒重画
@@ -738,74 +746,79 @@ function Quota() {
   if (rows && rows.length === 0) return null;
   const failed = fresh ? book.failed : "";
   const pending = rows ? [] : (JSON.parse(host.quota_pending()) as QuotaPending[]);
-  // 头一次就没读到：只有标题和「更新失败」
+  // 头一次就没读到：照预设的名字画，各行标失败
   const dead = !rows && !!failed && !book.asking;
   const passed = Math.max(0, Math.floor((Date.now() - book.at) / 1000));
-  const reason = dead ? failed : rows?.map((row) => row.error || failed).find(Boolean) ?? "";
   const keyOf = (row: { program: string; name: string }) => `${row.program}:${row.name}`;
-  const opened = rows?.find((row) => keyOf(row) === open);
+  const at = route.value;
+  using.current = (at.page === "session" ? host.quota_using(at.id) : undefined) ?? using.current;
+  const all: (QuotaRow | QuotaPending)[] = rows ?? pending;
+  const line = shut
+    ? (JSON.parse(host.quota_current(rows ? book.got : undefined, using.current ?? undefined)) as QuotaLine)
+    : null;
+  const listed = !line ? all : "missed" in line ? [line.missed] : all.filter((_, index) => index === line.row);
+  const opened = rows?.find((row) => keyOf(row) === open && listed.includes(row));
+  const fold = () => {
+    setOpen(null);
+    quotaShut.value = !shut;
+    localStorage.setItem(QUOTA_SHUT, shut ? "0" : "1");
+  };
   return (
-    <div class="qblk" ref={block}>
-      <div class="qh">
-        <button
-          class="qt"
-          onClick={() => {
-            setOpen(null);
-            quotaShut.value = !shut;
-            localStorage.setItem(QUOTA_SHUT, shut ? "0" : "1");
-          }}
-        >
-          {t("额度")}
-          <Icon name={shut ? "right" : "down"} />
-        </button>
-        {reason && (
-          <span class="qfail" title={reason}>
-            <Icon name="alert" />
-            {t("更新失败")}
-          </span>
-        )}
-        <span class="qsp" />
-        <QuotaRefresh />
-        {shut && !dead && (
-          <span class="qcols">
-            <span>{t("5 小时")}</span>
-            <span>{t("本周")}</span>
-          </span>
-        )}
-      </div>
-      {!dead &&
-        (rows ?? (pending as (QuotaRow | QuotaPending)[])).map((row) => {
-          const full = "week" in row ? (row as QuotaRow) : null;
-          const key = keyOf(row);
-          const stale = !!full && !!(full.error || failed);
-          return (
-            <div
-              key={key}
-              data-key={key}
-              class={`qrow ${shut ? "shut" : ""} ${full && open === key ? "on" : ""} ${stale ? "stale" : ""} ${full ? "" : "skel"}`}
-              onClick={() => full && setOpen(open === key ? null : key)}
-            >
-              <PresetIcon icon={row.icon} class="qic" />
-              <span class="qname" title={row.name}>
-                {row.name}
+    <div class={`qblk ${shut ? "shut" : ""}`} ref={block}>
+      {!shut && (
+        <div class="qh">
+          <button class="qt" onClick={fold}>
+            {t("额度")}
+            <Icon name="down" />
+          </button>
+          <span class="qsp" />
+          <QuotaRefresh />
+        </div>
+      )}
+      {listed.map((row) => {
+        const full = "week" in row ? (row as QuotaRow) : null;
+        const key = keyOf(row);
+        // 没有数、也不是正在读的
+        const blank = !full && (dead || !!row.error);
+        const stale = row.error || (full || dead ? failed : "");
+        return (
+          <div
+            key={key}
+            data-key={key}
+            class={`qrow ${full && open === key ? "on" : ""} ${full ? "" : "skel"}`}
+            onClick={() => full && setOpen(open === key ? null : key)}
+          >
+            <PresetIcon icon={row.icon} class="qic" />
+            <span class="qname" title={row.name}>
+              {row.name}
+            </span>
+            {stale && (
+              <span class="qfail" title={tf("更新失败：{reason}", { reason: stale })}>
+                <Icon name="alert" />
               </span>
-              {shut ? (
-                <>
-                  <QuotaNumber used={full ? full.short : null} dim />
-                  <QuotaNumber used={full ? full.long : null} />
-                </>
-              ) : (
-                <>
-                  <span class="qbars">
-                    {full ? <ThinBar used={full.short} /> : <span class="qbar skel" />}
-                    {full ? <ThinBar used={full.long} /> : <span class="qbar skel" />}
-                  </span>
-                  <span class={`qpc ${full ? quotaTone(full.week) : ""}`}>{full ? `${full.week}%` : "—"}</span>
-                </>
-              )}
-            </div>
-          );
-        })}
+            )}
+            {!blank && (
+              <span class="qbars">
+                {full ? <ThinBar used={full.short} /> : <span class="qbar skel" />}
+                {full ? <ThinBar used={full.long} /> : <span class="qbar skel" />}
+              </span>
+            )}
+            <span class={`qpc ${full ? quotaTone(full.week) : ""}`}>{full ? `${full.week}%` : "—"}</span>
+            {shut && (
+              <button
+                class="ib qup"
+                title={t("显示全部额度")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  fold();
+                }}
+              >
+                <Icon name="chevUp" />
+              </button>
+            )}
+          </div>
+        );
+      })}
       {opened && block.current && <QuotaPop row={opened} failed={failed} passed={passed} block={block.current} />}
     </div>
   );

@@ -138,8 +138,9 @@ function confirm(rows, end) {
 
 /** 选模型的面板里的一行：`❯ deepseek-v4.1-flash  ✔    0.11x    ← High →         1M`。 */
 function modelRow(text) {
-  const found = /^ ([❯↑↓ ]) (\S+)\s+(?:✔\s+)?\d+(?:\.\d+)?x\s/.exec(text);
-  return found ? { id: found[2], label: found[2], ...(found[1] === "❯" ? { pointed: true } : {}) } : null;
+  const found = /^ ([❯↑↓ ]) (\S+)\s+(✔\s+)?\d+(?:\.\d+)?x\s/.exec(text);
+  if (!found) return null;
+  return { id: found[2], label: found[2], ...(found[1] === "❯" ? { pointed: true } : {}), ...(found[3] ? { current: true } : {}) };
 }
 
 /**

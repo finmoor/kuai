@@ -104,6 +104,10 @@ export interface ModeView {
 export interface ChoiceView {
   id: string;
   label: string;
+  /** 写在选项下面的说明（只有列出来的有） */
+  detail: string;
+  /** 现在用着的是这一项 */
+  current: boolean;
   lasting: { title: string; body: string; action: string } | null;
 }
 
@@ -127,6 +131,12 @@ export type AskKind =
       others: ChoiceView[];
       custom: boolean;
       shell: boolean;
+      /** 在卡片里列出来、点一下就答的选项：这时 `allow`、`others` 是空的，`deny` 是取消 */
+      options: ChoiceView[];
+      /** `options` 是从低到高的几档：排成一行 */
+      row: boolean;
+      /** 只能在终端里操作：给「切换到终端」，`deny` 是关闭 */
+      terminal: boolean;
     }
   | { kind: "plan"; md: string; allow: ChoiceView | null; deny: ChoiceView | null; others: ChoiceView[] }
   | { kind: "question"; title: string; questions: QuestionView[] };

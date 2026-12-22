@@ -222,7 +222,8 @@
         {
           "id": "glm-5.3-flash",
           "label": "glm-5.3-flash",
-          "pointed": true
+          "pointed": true,
+          "current": true
         },
         {
           "id": "glm-5.2",

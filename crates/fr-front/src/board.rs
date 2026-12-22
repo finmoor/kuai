@@ -1520,11 +1520,7 @@ mod tests {
         use fr_core::agent::{
             Ask, AskBrief, AskKind, Body, Brief, Choice, ChoiceKind, Item, Status,
         };
-        let choice = |id: &str, kind| Choice {
-            id: id.into(),
-            kind,
-            label: String::new(),
-        };
+        let choice = |id: &str, kind| Choice::new(id, kind, "");
         let ask = Ask {
             id: "q1".into(),
             item: "c1".into(),
@@ -1538,6 +1534,7 @@ mod tests {
                 custom: false,
                 terminal: false,
                 code: false,
+                row: false,
             },
         };
         let command = Item {

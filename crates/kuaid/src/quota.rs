@@ -4,7 +4,7 @@
 //! agent 实现查（[`crate::native::Native::quota`]；Claude Code、Codex 各起一次程序问），没有实现的
 //! Antigravity CLI 运行 `agy usage --json`。读到的存 [`KEPT`] 秒（读失败的 [`RETRY`] 秒后再试）；
 //! 同一个订阅的几个登录（Claude Code 按组织、Codex 按账号认）合成一项。
-//! 读失败时留着上次读到的，带上原因；从没读到过的（没装、没登录）不列。
+//! 读失败时留着上次读到的，带上原因；从没读到过的（没装、没登录）另放在 [`Quota::missed`]。
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -30,7 +30,8 @@ const AGY_WAIT: Duration = Duration::from_secs(30);
 /// 的目录变，算不出是哪个登录（后面接着命令，各条分开）。不去读。
 const UNSURE: &str = "?";
 
-/// 一个登录：程序加上它用的配置目录（`CLAUDE_CONFIG_DIR`、`CODEX_HOME`；没设是空的）。
+/// 一个登录：程序加上它用的配置目录（`CLAUDE_CONFIG_DIR`、`CODEX_HOME`；写法见 [`crate::homes::plain`]，
+/// 默认的是空的）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Login {
     pub program: Program,
@@ -69,7 +70,35 @@ impl Login {
                     .map(str::to_string)
             })
             .unwrap_or_default();
-        Login { program, home }
+        Login {
+            program,
+            home: crate::homes::plain(program, &home),
+        }
+    }
+
+    /// 正在跑的进程 `pid`（参数是 `argv`）用的登录：`--settings` 里设的、它的环境变量里的配置目录。读不到
+    /// 它的环境时照开它的命令 `command`（[`Login::of`]）。
+    pub(crate) fn running(program: Program, pid: u32, argv: &[String], command: &str) -> Login {
+        let set = program.config_env.and_then(|var| {
+            let settings = match program.settings {
+                true => {
+                    let cwd = crate::term::process_cwd(pid);
+                    fr_core::task::settings_env(argv, cwd.as_deref())
+                }
+                false => Vec::new(),
+            };
+            (settings.into_iter().rev())
+                .find(|(name, _)| name == var)
+                .map(|(_, value)| value)
+                .or_else(|| Some(crate::term::process_var(pid, var)?.unwrap_or_default()))
+        });
+        match set {
+            Some(home) => Login {
+                program,
+                home: crate::homes::plain(program, &home),
+            },
+            None => Self::of(program, command),
+        }
     }
 }
 
@@ -261,11 +290,22 @@ fn probe(native: &Native, program: Program, command: &str) -> Result<Read> {
 /// 那个登录的）。
 fn merged(logins: &[(Login, String, Vec<String>)], cache: &HashMap<Login, Entry>) -> Quota {
     let mut accounts: Vec<(String, Account)> = Vec::new();
+    let mut missed: Vec<Account> = Vec::new();
     for (login, _, names) in logins {
         let Some(entry) = cache.get(login) else {
             continue;
         };
         let Some((at, read)) = &entry.read else {
+            if let Some((first, rest)) = names.split_first() {
+                missed.push(Account {
+                    program: login.program,
+                    name: first.clone(),
+                    also: rest.to_vec(),
+                    homes: vec![login.home.clone()],
+                    error: entry.error.clone(),
+                    ..Default::default()
+                });
+            }
             continue;
         };
         let key = match read.identity.is_empty() {
@@ -282,6 +322,9 @@ fn merged(logins: &[(Login, String, Vec<String>)], cache: &HashMap<Login, Entry>
                 }
             }
             // 同一个订阅的另一个登录读得更近：用它的
+            if !account.homes.contains(&login.home) {
+                account.homes.push(login.home.clone());
+            }
             if *at > account.read {
                 account.plan = read.plan.clone();
                 account.windows = windows;
@@ -301,6 +344,7 @@ fn merged(logins: &[(Login, String, Vec<String>)], cache: &HashMap<Login, Entry>
                 program: login.program,
                 name: first.clone(),
                 also: rest.to_vec(),
+                homes: vec![login.home.clone()],
                 plan: read.plan.clone(),
                 windows,
                 extra_usage: read.extra_usage,
@@ -312,6 +356,7 @@ fn merged(logins: &[(Login, String, Vec<String>)], cache: &HashMap<Login, Entry>
     }
     Quota {
         accounts: accounts.into_iter().map(|(_, account)| account).collect(),
+        missed,
         now: 0,
     }
 }

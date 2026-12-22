@@ -489,22 +489,44 @@ pub fn process_cwd(pid: u32) -> Option<std::path::PathBuf> {
     }
 }
 
-/// 进程启动时的环境变量 `name`。只有 Linux 读得到（`/proc/<pid>/environ`），别的系统是 None。
+/// 进程的环境变量 `name`；没设、读不到都是 None，要分开的用 [`process_var`]。
 pub fn process_env(pid: u32, name: &str) -> Option<String> {
+    process_var(pid, name).flatten()
+}
+
+/// 进程的环境变量 `name`（Linux 上是它启动时的）：没设是 `Some(None)`；读不到它的环境（进程没了、没有
+/// 权限、macOS）是 None。
+pub fn process_var(pid: u32, name: &str) -> Option<Option<String>> {
     #[cfg(target_os = "linux")]
     {
         let bytes = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
         let prefix = format!("{name}=");
-        bytes.split(|byte| *byte == 0).find_map(|item| {
+        Some(bytes.split(|byte| *byte == 0).find_map(|item| {
             let value = item.strip_prefix(prefix.as_bytes())?;
             Some(String::from_utf8_lossy(value).into_owned())
-        })
+        }))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        Some(env_value(&win::environment(pid)?, name))
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = (pid, name);
         None
     }
+}
+
+/// Windows 的环境块（`名字=值` 一个接一个，各以 0 结尾，空的一个收尾）里 `name` 的值；名字不分大小写。
+#[cfg(any(windows, test))]
+fn env_value(block: &[u16], name: &str) -> Option<String> {
+    (block.split(|unit| *unit == 0))
+        .take_while(|item| !item.is_empty())
+        .find_map(|item| {
+            let item = String::from_utf16_lossy(item);
+            let (found, value) = item.split_once('=')?;
+            found.eq_ignore_ascii_case(name).then(|| value.to_string())
+        })
 }
 
 /// `/proc/<pid>/stat` 里的父进程号（名字后面：状态、父进程号）。
@@ -839,11 +861,12 @@ fn npm_command(script: &std::path::Path) -> Option<String> {
 #[cfg(windows)]
 mod win {
     use windows_sys::Wdk::System::Threading::{
-        NtQueryInformationProcess, ProcessCommandLineInformation,
+        NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
     };
     use windows_sys::Win32::Foundation::{
         CloseHandle, FILETIME, INVALID_HANDLE_VALUE, UNICODE_STRING,
     };
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
@@ -952,6 +975,62 @@ mod win {
         super::command_of(&super::split_command_line(&line))
     }
 
+    /// 进程的环境块。打不开（没有权限、进程没了）、读不出是 None。没有现成的接口，从它的 PEB 找：
+    /// `PEB.ProcessParameters` 指着的结构里有环境块的地址和长度，偏移是 64 位的。
+    #[cfg(target_pointer_width = "64")]
+    pub fn environment(pid: u32) -> Option<Vec<u16>> {
+        const PARAMETERS: usize = 0x20;
+        const ENVIRONMENT: usize = 0x80;
+        const ENVIRONMENT_SIZE: usize = 0x3f0;
+        /// 环境块最多读这么多字节
+        const MOST: usize = 1 << 20;
+        // SAFETY: 句柄用完关掉；每次读都写进给够长度的缓冲区，读不全的当读不出
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid);
+            if process.is_null() {
+                return None;
+            }
+            let read = |at: usize, into: *mut u8, len: usize| {
+                let mut got = 0;
+                let ok = ReadProcessMemory(process, at as _, into.cast(), len, &mut got);
+                (ok != 0 && got == len).then_some(())
+            };
+            let pointer = |at: usize| {
+                let mut value = 0usize;
+                read(at, (&raw mut value).cast(), size_of::<usize>())?;
+                (value != 0).then_some(value)
+            };
+            let block = || {
+                // PROCESS_BASIC_INFORMATION：第二个是 PEB 的地址
+                let mut basic = [0usize; 6];
+                let status = NtQueryInformationProcess(
+                    process,
+                    ProcessBasicInformation,
+                    basic.as_mut_ptr().cast(),
+                    size_of_val(&basic) as u32,
+                    std::ptr::null_mut(),
+                );
+                if status < 0 || basic[1] == 0 {
+                    return None;
+                }
+                let parameters = pointer(basic[1] + PARAMETERS)?;
+                let at = pointer(parameters + ENVIRONMENT)?;
+                let size = pointer(parameters + ENVIRONMENT_SIZE)?.min(MOST);
+                let mut block = vec![0u16; size / 2];
+                read(at, block.as_mut_ptr().cast(), block.len() * 2)?;
+                Some(block)
+            };
+            let block = block();
+            CloseHandle(process);
+            block
+        }
+    }
+
+    #[cfg(not(target_pointer_width = "64"))]
+    pub fn environment(_: u32) -> Option<Vec<u16>> {
+        None
+    }
+
     /// 进程的命令行（启动它时给的那一整行）。打不开、读不出是 None。
     pub fn command_line(pid: u32) -> Option<String> {
         // 开头是带指针的 UNICODE_STRING，后面跟着字：按 8 个字节对齐
@@ -997,6 +1076,40 @@ mod win {
 mod tests {
     use super::*;
     use crate::files::tests::TempDir;
+
+    #[test]
+    fn 环境块里找变量_名字不分大小写() {
+        let block: Vec<u16> = "=C:=C:\\w\0Path=C:\\bin\0A=x=y\0\0B=1\0"
+            .encode_utf16()
+            .collect();
+        assert_eq!(env_value(&block, "PATH").as_deref(), Some(r"C:\bin"));
+        assert_eq!(env_value(&block, "a").as_deref(), Some("x=y"));
+        // 空的一个以后不是环境了
+        assert_eq!(env_value(&block, "B"), None);
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn 读得到别的进程的环境变量_没设和读不到分得开() {
+        let mut command = match cfg!(windows) {
+            true => std::process::Command::new("cmd"),
+            false => std::process::Command::new("cat"),
+        };
+        let mut child = (command.env("KUAI_TEST_VAR", "目录 a"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let (set, unset) = (
+            process_var(pid, "KUAI_TEST_VAR"),
+            process_var(pid, "KUAI_TEST_NONE"),
+        );
+        let _ = (child.kill(), child.wait());
+        assert_eq!(set, Some(Some("目录 a".to_string())));
+        assert_eq!(unset, Some(None));
+        assert_eq!(process_var(u32::MAX - 3, "PATH"), None);
+    }
 
     #[test]
     fn 程序起的命令_包装和启动时就起的辅助进程不算() {

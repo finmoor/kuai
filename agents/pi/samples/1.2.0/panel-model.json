@@ -192,7 +192,8 @@
         {
           "id": "openai-codex/gpt-6.1-sol",
           "label": "gpt-6.1-sol",
-          "pointed": true
+          "pointed": true,
+          "current": true
         },
         {
           "id": "openai-codex/gpt-5.3-codex-spark",

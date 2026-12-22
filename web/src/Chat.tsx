@@ -20,7 +20,7 @@ import { chatFill, removeNotes } from "./gitNotes";
 import { ContextChip, ModeChip, ModelChip } from "./chatPick";
 import { chatAttach } from "./sessionMenu";
 import { TokenMenuView, useTokenMenu } from "./tokenMenu";
-import { canHandOff, handoffMenu } from "./Head";
+import { HANDOFF_SIZE, canHandOff, handoffItems } from "./handoff";
 import { resetLabel } from "./Shell";
 import { swapProvider } from "./plugins";
 import { showTerminal } from "./termPrefs";
@@ -371,7 +371,7 @@ function UsageBanner(props: { info: ChatInfo; session: string }) {
       {bar(hot.used, true)}
       <span class="ubt">{text}</span>
       {hot.used >= 100 && canHandOff() && (
-        <button class="btn bgh bsm ubh" onClick={(event) => handoffMenu(event.currentTarget, props.session)}>
+        <button class="btn bgh bsm ubh" onClick={(event) => menu(event.currentTarget, handoffItems(props.session), HANDOFF_SIZE)}>
           <Icon name="arrowLR" />
           {t("转交")}
           <Icon name="down" class="hcar" />
@@ -424,6 +424,9 @@ function AskPanel(props: {
   ask: AskView;
   picks: (string | null)[][];
   onPick: (question: number, option: string | null, multi: boolean) => void;
+  /** 点了列出来的一项：就答它 */
+  onAnswer: (choice: ChoiceView) => void;
+  answering: boolean;
   actions: RowActions;
 }) {
   const { ask } = props;
@@ -438,8 +441,15 @@ function AskPanel(props: {
     case "approve":
       return (
         <div class="akp">
-          {head("shieldAlert", t("需要确认"), "warn")}
-          <div class="akt">{kind.title}</div>
+          {kind.custom ? (
+            // 让人选一样的：标题就是程序写的那一句
+            head(kind.terminal ? "term" : "list", kind.title, kind.terminal ? "warn" : "acc")
+          ) : (
+            <>
+              {head("shieldAlert", t("需要确认"), "warn")}
+              <div class="akt">{kind.title}</div>
+            </>
+          )}
           {(kind.what || kind.files.length > 0) && (
             <div class="akw">
               {kind.what && <pre class="cmd">{kind.what}</pre>}
@@ -451,6 +461,34 @@ function AskPanel(props: {
             </div>
           )}
           {kind.detail && <div class="akx">{kind.detail}</div>}
+          {kind.options.length > 0 && kind.row && (
+            <>
+              <div class="aklv">
+                {kind.options.map((one) => (
+                  <button key={one.id} class={one.current ? "on" : ""} aria-pressed={one.current} disabled={props.answering} onClick={() => props.onAnswer(one)}>
+                    {one.label}
+                  </button>
+                ))}
+              </div>
+              <div class="akends">
+                <span>{t("更快")}</span>
+                <span>{t("更聪明")}</span>
+              </div>
+            </>
+          )}
+          {kind.options.length > 0 && !kind.row && (
+            <div class="akqs">
+              {kind.options.map((one) => (
+                <button key={one.id} class="akopt pick" disabled={props.answering} onClick={() => props.onAnswer(one)}>
+                  <span>
+                    <b>{one.label}</b>
+                    {one.detail && <small>{one.detail}</small>}
+                  </span>
+                  {one.current && <em>{t("当前")}</em>}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       );
     case "plan":
@@ -770,7 +808,7 @@ function Composer(props: {
         }}
       >
         {menu.menu && <TokenMenuView menu={menu.menu} onHover={menu.hover} onPick={take} />}
-        {ask && <AskPanel key={ask.id} ask={ask} picks={picked} onPick={pick} actions={props.actions} />}
+        {ask && <AskPanel key={ask.id} ask={ask} picks={picked} onPick={pick} onAnswer={(one) => void answer(one, "", [], "")} answering={answering} actions={props.actions} />}
         <AttachStrip
           drafts={images}
           onOpen={props.onZoom}
@@ -844,7 +882,7 @@ function Composer(props: {
           )}
           <span class="sp" />
           {ask ? (
-            <AskButtons ask={ask} answering={answering} text={text} onAnswer={answer} onSubmit={submitAnswers} />
+            <AskButtons ask={ask} answering={answering} text={text} onAnswer={answer} onSubmit={submitAnswers} onTerminal={() => showTerminal(props.session)} />
           ) : (
             <>
           <ContextChip used={info.context_used} max={info.context_max} compact={compact} onCompact={() => void call("chat.send", { id: session, text: "/compact", images: [] }).catch((err) => failed(tf("发送失败：{err}", { err: reason(err) }), err))} />
@@ -879,6 +917,7 @@ function AskButtons(props: {
   text: string;
   onAnswer: (choice: ChoiceView | null, message: string, answers: string[][], used: string) => void;
   onSubmit: () => void;
+  onTerminal: () => void;
 }) {
   const { ask, answering } = props;
   const kind = ask.kind;
@@ -913,19 +952,20 @@ function AskButtons(props: {
     case "plan": {
       const custom = kind.kind === "approve" && kind.custom;
       if (custom) {
-        // 第一个是主按钮（靠右）；其余的不超过三个都是按钮，再多的只留取消，别的收进「⋯」
-        const rest = [...kind.others, ...(kind.deny ? [kind.deny] : [])];
-        const shown = rest.length <= 3 ? rest : kind.deny ? [kind.deny] : [];
-        const hidden = rest.length <= 3 ? [] : kind.others;
+        // 第一个是主按钮（靠右）；选项多的列在卡片里，这里只有取消。只能在终端里操作的是关闭和「切换到终端」
         return (
           <>
-            {more(hidden)}
-            {shown.map((one) => (
+            {[...kind.others, ...(kind.deny ? [kind.deny] : [])].map((one) => (
               <button key={one.id} class="btn akb" disabled={answering} onClick={() => props.onAnswer(one, "", [], "")}>
                 {one.label}
               </button>
             ))}
             {kind.allow && primary(kind.allow.label, () => props.onAnswer(kind.allow, "", [], ""))}
+            {kind.terminal && (
+              <button class="btn pri akb" onClick={props.onTerminal}>
+                {t("切换到终端")}
+              </button>
+            )}
           </>
         );
       }

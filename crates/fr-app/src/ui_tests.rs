@@ -1337,6 +1337,54 @@ async fn 新建对话开的是终端里的_claude_code_先显示对话_能切到
         fake_recorded(&config, "收到：kuai-born-more")
     })
     .await;
+    // 窗口不在前台：答完弹一条提醒，压着卡片右下角的按钮。回到前台就看着这个会话了，马上收起（不等它自己
+    // 几秒后收）
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "terminal-go"))
+        .await;
+    in_window(cx, handle, |window, _| window.activate_window());
+    cx.wait_for(handle, Duration::from_millis(500), |window, _| {
+        !shown(window, "terminal-go")
+    })
+    .await;
+
+    // 思考深度的面板：几档排成一行，点一档就换，只管这个会话
+    let ask = serde_json::json!({"id": id, "text": "/effort", "images": []});
+    for _ in 0..100 {
+        let seen = ui.kuai(&["api", "talk.inspect", "{}"]);
+        if seen.contains("\"status\": \"idle\"") {
+            break;
+        }
+        cx.executor().timer(Duration::from_millis(100)).await;
+    }
+    ui.kuai(&["api", "chat.send", &ask.to_string()]);
+    cx.wait_for(handle, WAIT, |window, _| {
+        side_row(window, "chat-ask-level").is_some()
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("chat-ask-level", 0usize), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        side_row(window, "chat-ask-level").is_none()
+    })
+    .await;
+    let screen = ui.kuai(&["session", "capture", &id, "--area", "screen"]);
+    assert!(
+        screen.contains("Set effort level to low (this session only)"),
+        "{screen}"
+    );
+    // 模型带着说明：一行一项
+    let ask = serde_json::json!({"id": id, "text": "/model", "images": []});
+    ui.kuai(&["api", "chat.send", &ask.to_string()]);
+    cx.wait_for(handle, WAIT, |window, _| {
+        side_row(window, "chat-ask-option").is_some()
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click("chat-ask-cancel", cx));
+    cx.wait_for(handle, WAIT, |window, _| {
+        side_row(window, "chat-ask-option").is_none()
+    })
+    .await;
 
     // 切到终端：同一个会话，画面上是程序自己的界面。两种显示都能转交
     cx.wait_for(handle, WAIT, |window, _| shown(window, "hub-handoff"))

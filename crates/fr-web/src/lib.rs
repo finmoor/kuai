@@ -1759,6 +1759,29 @@ impl Host {
         Ok(json(&quota::rows(&self.board, &got)))
     }
 
+    /// 会话 `id` 用的哪个登录（交给 [`Self::quota_current`]）；不用额度的是 `undefined`。
+    pub fn quota_using(&self, id: &str) -> Option<String> {
+        quota::using(&self.board, id).map(|using| json(&using))
+    }
+
+    /// 收起时写哪一行。`result` 是问到的，还没问到时不给；`using` 是 [`Self::quota_using`] 的，还没看过用额度的
+    /// 会话时不给。
+    pub fn quota_current(
+        &self,
+        result: Option<String>,
+        using: Option<String>,
+    ) -> Result<String, JsError> {
+        let got: Option<fr_core::quota::Quota> =
+            (result.map(|text| serde_json::from_str(&text)).transpose()).map_err(bad)?;
+        let using: Option<fr_core::quota::Using> =
+            (using.map(|text| serde_json::from_str(&text)).transpose()).map_err(bad)?;
+        Ok(json(&quota::current(
+            &self.board,
+            got.as_ref(),
+            using.as_ref(),
+        )))
+    }
+
     /// 头一次读额度时照预设排的行（名字和图标）。
     pub fn quota_pending(&self) -> String {
         json(&quota::pending(&self.board))

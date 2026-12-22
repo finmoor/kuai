@@ -52,7 +52,7 @@ internal fun ExportSheet(core: Core, host: String, term: String, onDismiss: () -
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(host) { call { core.exportFormats(host) }.fold({ formats = it }, { error = it.reason() }) }
     Sheet(onDismiss) {
-        SheetTitle(stringResource(R.string.export_chat))
+        MenuTitle(stringResource(R.string.export_chat))
         formats.forEach { format ->
             MenuRow(R.drawable.ic_file, format.label, busy = busy == format.id) {
                 if (busy != null) return@MenuRow
@@ -72,7 +72,7 @@ internal fun ExportSheet(core: Core, host: String, term: String, onDismiss: () -
 @Composable
 internal fun NoteSheet(title: String, text: String, onDismiss: () -> Unit) {
     Sheet(onDismiss) {
-        SheetTitle(title)
+        MenuTitle(title)
         SelectionContainer {
             Text(text, color = kuai.mute, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
         }
@@ -80,6 +80,6 @@ internal fun NoteSheet(title: String, text: String, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun SheetTitle(text: String) {
+internal fun MenuTitle(text: String) {
     Text(text, color = kuai.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
 }

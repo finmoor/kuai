@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use fr_channel::TermItem;
 use fr_core::i18n::tr;
-use fr_core::protocol::{ARCHIVE_TERM, SessionStart, TermLaunch, TermOpen};
+use fr_core::protocol::{ARCHIVE_TERM, CAP_HANDOFF, SessionStart, TermLaunch, TermOpen};
 use fr_core::task;
 use futures::StreamExt as _;
 
@@ -34,6 +34,8 @@ pub struct SessionActions {
     pub dir: String,
     /// 「导出对话」（[`fr_core::export::exportable`]）
     pub exports: bool,
+    /// 「转交」：连着对话（和显示成终端还是对话无关），主机认得转交
+    pub handoff: bool,
 }
 
 /// 主机页。
@@ -77,6 +79,9 @@ impl Core {
                             info.talk.is_some(),
                             info.slept.as_ref(),
                         ),
+                        handoff: can(CAP_HANDOFF)
+                            && (info.talk.is_some()
+                                || info.slept.as_ref().is_some_and(|slept| slept.switches())),
                     }
                 })
             })
@@ -87,6 +92,7 @@ impl Core {
                 wake: false,
                 dir: String::new(),
                 exports: false,
+                handoff: false,
             })
     }
 

@@ -323,6 +323,12 @@
     <string name="session_show">AI 会话默认显示</string>
     <string name="session_show_sub">终端中的 AI 程序关联了对话时生效，可在会话顶栏切换</string>
     <string name="switch_to_terminal">切换到终端</string>
+    <string name="current">当前</string>
+    <string name="faster">更快</string>
+    <string name="smarter">更聪明</string>
+    <string name="handoff">转交</string>
+    <string name="handoff_title">在新会话中继续</string>
+    <string name="handoff_note">新会话读取原会话的记录后继续，原会话保留。</string>
     <string name="switch_to_chat">切换到对话</string>
     <string name="language">语言</string>
     <string name="term_font_size">终端字号</string>

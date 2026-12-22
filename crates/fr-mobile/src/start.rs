@@ -23,6 +23,7 @@ use fr_core::quota;
 use fr_core::session_name::split_key;
 use fr_core::task::{self, Confirm, term_efforts};
 use fr_core::tasks::{ModelAsk, SessionDirAsk};
+use fr_core::tf;
 use futures::StreamExt as _;
 use serde::{Deserialize, Serialize};
 
@@ -141,6 +142,17 @@ pub struct QuotaSpan {
     pub used: u8,
     /// 什么时候重置（1970 年以来的秒数）；不知道是 0
     pub resets: u64,
+}
+
+/// 能接手的一个预设（会话菜单的「转交」）。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct HandoffChoice {
+    pub id: String,
+    /// 内置的写程序名，别的写预设名
+    pub name: String,
+    pub tool: Tool,
+    /// 「本周额度已用 34%」；没问、没读到是空的
+    pub used: String,
 }
 
 /// 「开始」。
@@ -557,23 +569,118 @@ impl Core {
             if chat { "对话" } else { "终端" }
         );
         self.remember(&host, &request, chat);
-        // 等它出现在列表里：会话页的标题、图标照列表里的
+        self.await_listed(&host, &id);
+        Ok(id)
+    }
+
+    /// 能接手的预设：能开成对话的、没隐藏的，按排的先后。`quota` 时带上额度（要问主机，慢一些）。
+    pub fn handoff_choices(
+        &self,
+        host: String,
+        quota: bool,
+    ) -> Result<Vec<HandoffChoice>, CoreError> {
+        let (conn, _) = self.target(&host, "")?;
+        let presets = (self.inner)
+            .read_board(&host, |board| preset::resolved(board.store()))
+            .unwrap_or_default();
+        let sources = quota::sources(&presets);
+        let got = match quota && !sources.is_empty() {
+            true => {
+                let ask = quota::QuotaAsk {
+                    sources,
+                    refresh: false,
+                };
+                runtime().block_on(conn.agent_quota(&ask))?
+            }
+            false => quota::Quota::default(),
+        };
+        Ok(handoff_choices(presets, &got))
+    }
+
+    /// 转交：在会话 `session` 所在的仓库（目录）用预设 `preset` 开新的对话会话，带上它的对话，原会话保留。
+    /// 模型、思考深度、模式照新建页给这个预设记下的。等新会话出现在列表里，返回它的编号。
+    pub fn hand_off(
+        &self,
+        host: String,
+        session: String,
+        preset: String,
+    ) -> Result<String, CoreError> {
+        let (conn, preset) = self.target(&host, &preset)?;
+        let preset = preset.ok_or_else(|| failed(tr("未选择程序")))?;
+        let agent = (preset.chat_program()).ok_or_else(|| failed(tr("此程序只能在终端中运行")))?;
+        let (dir, listed) = (self.inner)
+            .read_board(&host, |board| {
+                let info = board.info(&session)?;
+                let dir = match split_key(&info.key).0 {
+                    "" => &info.cwd,
+                    dir => dir,
+                };
+                Some((dir.replace('\\', "/"), board.keys()))
+            })
+            .flatten()
+            .ok_or_else(|| failed(tr("会话已结束")))?;
+        let pick = load_forms(&self.inner.dir)
+            .remove(&host)
+            .and_then(|mut form| form.chat_picks.remove(&preset.id))
+            .unwrap_or_default();
+        let opened: anyhow::Result<String> = runtime().block_on(async {
+            let terms = conn.term_list().await?;
+            let mut keys: Vec<String> = terms.into_iter().map(|info| info.key).collect();
+            keys.extend(listed);
+            let open = agent::Open {
+                agent,
+                command: preset.chat_command(),
+                key: task::term_key(&dir, next_number(&keys, &dir)),
+                cwd: dir,
+                model: pick.model,
+                effort: pick.effort,
+                mode: pick.mode,
+                from: session.clone(),
+                ..agent::Open::default()
+            };
+            Ok(conn.agent_open(&open).await?.id)
+        });
+        let id = opened?;
+        log::info!("转交：{session} 给预设 {}，开了 {id}", preset.id);
+        self.await_listed(&host, &id);
+        Ok(id)
+    }
+}
+
+/// 转交菜单的各项：能开成对话的预设，`got` 是问到的额度。
+fn handoff_choices(presets: Vec<Preset>, got: &quota::Quota) -> Vec<HandoffChoice> {
+    let used = |name: &String| {
+        (got.accounts.iter())
+            .find(|account| account.name == *name || account.also.contains(name))
+            .and_then(|account| quota::span_used(account, true))
+            .map(|used| tf!("{window}额度已用 {n}%", window = tr("本周"), n = used))
+    };
+    (presets.into_iter())
+        .filter(|preset| preset.shown && preset.chat_program().is_some())
+        .map(|preset| HandoffChoice {
+            used: used(&preset.name).unwrap_or_default(),
+            name: preset.shown_name(true),
+            tool: tool_named(&preset::program_of(&preset.run())).unwrap_or(Tool::Command),
+            id: preset.id,
+        })
+        .collect()
+}
+
+impl Core {
+    /// 等新开的会话 `id` 出现在列表里：会话页的标题、图标照列表里的。
+    fn await_listed(&self, host: &str, id: &str) {
         let until = Instant::now() + LISTED;
         while Instant::now() < until {
-            let listed = self
-                .inner
-                .read_board(&host, |board| board.info(&id).is_some())
+            let listed = (self.inner)
+                .read_board(host, |board| board.info(id).is_some())
                 .unwrap_or(true);
             if listed {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        Ok(id)
     }
-}
 
-impl Core {
     /// 这台的连接和选的预设（只开 shell 是 None）。
     fn target(
         &self,
@@ -672,6 +779,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn 转交列能开成对话的预设_带本周额度() {
+        let preset = |id: &str, name: &str, command: &str, shown: bool| Preset {
+            id: id.into(),
+            name: name.into(),
+            command: command.into(),
+            shown,
+            ..preset::resolved(&Default::default()).remove(0)
+        };
+        let presets = vec![
+            preset("a", "审查", "claude", true),
+            preset("b", "Codex", "codex", true),
+            preset("c", "构建", "make", true),
+            preset("d", "旧的", "claude", false),
+        ];
+        let got = quota::Quota {
+            now: 0,
+            missed: Vec::new(),
+            accounts: vec![quota::Account {
+                program: Program::CLAUDE,
+                name: "Claude Code".into(),
+                also: vec!["审查".into()],
+                windows: vec![quota::Window {
+                    span: "7d".into(),
+                    used: 34,
+                    minutes: 7 * 1440,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+        let shown: Vec<(String, String)> = handoff_choices(presets, &got)
+            .into_iter()
+            .map(|choice| (choice.id, choice.used))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("a".to_string(), "本周额度已用 34%".to_string()),
+                ("b".to_string(), String::new()),
+            ]
+        );
+    }
+
+    #[test]
     fn 额度排成行_一行写本周的_环画最高的一行() {
         let window = |span: &str, scope: &str, used: u8, minutes: u32| quota::Window {
             span: span.into(),
@@ -682,6 +833,7 @@ mod tests {
         };
         let got = quota::Quota {
             now: 1_000,
+            missed: Vec::new(),
             accounts: vec![
                 quota::Account {
                     program: Program::CLAUDE,

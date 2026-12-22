@@ -3,7 +3,7 @@
 use super::*;
 
 /// 终端的右键菜单（标签上、侧栏里终端的那一行上）。四组：看（打开仓库、并排、固定）、这个会话（重命名、
-/// 发送文件、定时任务）、运行（休眠或继续、不自动休眠、重启）、结束（归档、结束并删除）。管仓库的（打开
+/// 发送文件、定时任务、转交、导出）、运行（休眠或继续、不自动休眠、重启）、结束（归档、结束并删除）。管仓库的（打开
 /// 工作区、新建终端）在仓库那一行的右键里。
 pub(super) fn term_menu(
     view: WeakEntity<TermOverview>,
@@ -88,6 +88,17 @@ pub(super) fn term_menu(
                     .ok();
                 }),
             )
+        };
+        // 「转交 ▸」：和顶栏的按钮同一个菜单
+        let menu = match row
+            .as_ref()
+            .filter(|row| this.read(cx).can_hand_off(row, cx))
+        {
+            Some(row) => {
+                let choices = TermOverview::handoff_menu(view.clone(), row, cx);
+                menu.submenu(tr("转交"), window, cx, choices)
+            }
+            None => menu,
         };
         // 「导出对话…」：连着对话的、休眠了而对话读得出的
         let menu = match row.as_ref().filter(|row| {

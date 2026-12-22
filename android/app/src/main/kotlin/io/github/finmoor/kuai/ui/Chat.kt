@@ -296,7 +296,15 @@ private enum class ChatSheet { MODEL, MODE }
  * 那个 AI 程序存的对话，盖在终端存下的画面上（读到了才画，读不出就不画，底下的画面照旧）。这两种只看，
  * 没有输入框。`onTerminal`：换成看终端（会话页里才有）。 */
 @Composable
-fun ChatBody(core: Core, host: String, id: String, tool: Tool?, run: String? = null, asleep: Boolean = false, onTerminal: (() -> Unit)? = null) {
+fun ChatBody(
+    core: Core,
+    host: String,
+    id: String,
+    tool: Tool?,
+    run: String? = null,
+    asleep: Boolean = false,
+    onTerminal: (() -> Unit)? = null,
+) {
     val p = kuai
     val feed = remember(host, id) { ChatFeed() }
     val handle = remember(host, id) {
@@ -474,7 +482,7 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?, run: String? = n
         // 横屏时和对话一样限宽居中
         Column(Modifier.wide()) {
             if (ask != null && info != null) {
-                AskDock(ask, info!!.agent, live, draft, handle) { draft = "" }
+                AskDock(ask, info!!.agent, live, draft, handle, onTerminal) { draft = "" }
             }
             // 等确认时收起：输入框这时用来写拒绝的说明
             val now = info
@@ -1213,7 +1221,15 @@ private fun ActivityLine(activity: Activity, onStop: () -> Unit) {
 
 /** 输入框上方的确认卡：批准一次工具调用、批准计划、回答提问。 */
 @Composable
-private fun AskDock(ask: AskView, agent: String, enabled: Boolean, draft: String, handle: ChatHandle, onAnswered: () -> Unit) {
+private fun AskDock(
+    ask: AskView,
+    agent: String,
+    enabled: Boolean,
+    draft: String,
+    handle: ChatHandle,
+    onTerminal: (() -> Unit)?,
+    onAnswered: () -> Unit,
+) {
     val p = kuai
     // 提问选了的：第几题 → 选项（null 是「其他」，用输入框里的字）
     val picks = remember(ask.id) { mutableStateMapOf<Int, List<String?>>() }
@@ -1244,7 +1260,19 @@ private fun AskDock(ask: AskView, agent: String, enabled: Boolean, draft: String
                     FileDiff(file, header = kind.files.size > 1, key = "${ask.id}/$index", open = fileOpen)
                 }
                 if (kind.detail.isNotEmpty()) Text(kind.detail, color = p.mute, fontSize = 13.sp)
-                Choices(kind.allow, kind.deny, kind.others, enabled, answer)
+                if (kind.options.isNotEmpty()) {
+                    if (kind.row) LevelRow(kind.options, enabled, answer) else kind.options.forEach { PickRow(it, enabled) { answer(it) } }
+                }
+                if (kind.terminal) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        kind.deny?.let { Button(it.label, primary = false, enabled = enabled, modifier = Modifier.weight(1f)) { answer(it) } }
+                        if (onTerminal != null) {
+                            Button(stringResource(R.string.switch_to_terminal), primary = true, enabled = true, modifier = Modifier.weight(1f), onClick = onTerminal)
+                        }
+                    }
+                } else {
+                    Choices(kind.allow, kind.deny, kind.others, enabled, answer)
+                }
             }
             is AskViewKind.Plan -> {
                 AskHead(R.drawable.ic_list_todo, p.accText, p.tonal, stringResource(R.string.plan_title))
@@ -1387,6 +1415,66 @@ private fun Button(text: String, primary: Boolean, enabled: Boolean, modifier: M
         contentAlignment = Alignment.Center,
     ) {
         Text(text, color = if (primary) p.onAcc else p.fg, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+/** 程序的菜单里的一项：名字、说明，现在用着的写「当前」，点一下就答。 */
+@Composable
+private fun PickRow(choice: ChoiceView, enabled: Boolean, onClick: () -> Unit) {
+    val p = kuai
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 46.dp)
+            .clip(shape)
+            .border(1.dp, p.line, shape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(choice.label, color = p.fg, fontSize = 14.5.sp)
+            if (choice.detail.isNotEmpty()) Text(choice.detail, color = p.mute, fontSize = 12.5.sp)
+        }
+        if (choice.current) Text(stringResource(R.string.current), color = p.accText, fontSize = 12.5.sp)
+    }
+}
+
+/** 从低到高的几档（思考深度）排成一行，现在的那一档填色，点一下就换。 */
+@Composable
+private fun LevelRow(levels: List<ChoiceView>, enabled: Boolean, onPick: (ChoiceView) -> Unit) {
+    val p = kuai
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.high).padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            levels.forEach { level ->
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (level.current) p.accFill else Color.Transparent)
+                        .clickable(enabled = enabled) { onPick(level) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        level.label,
+                        color = if (level.current) p.onAcc else p.mute,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(stringResource(R.string.faster), color = p.dim, fontSize = 12.sp)
+            Text(stringResource(R.string.smarter), color = p.dim, fontSize = 12.sp)
+        }
     }
 }
 

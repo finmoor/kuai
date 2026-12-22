@@ -1,7 +1,8 @@
 //! 会话页左栏底部的「额度」（原型 A，见 docs/design/quota）：窗口那台主机上登录的各个订阅已用多少。
 //! 每个订阅一行：程序图标、名字、两根细条（上面是 5 小时这样短的档、下面是每周这样长的档）、本周的
 //! 百分比；只算某个模型的档（本周（Fable））不进这一行。点一行在左栏右边弹出它的各档、重置时间和匀速
-//! 竖线。点标题收起（记在设置里）：每个订阅矮一行，只写 5 小时、本周两个数。
+//! 竖线。读失败的在自己那一行标一个图标，悬停看原因。点标题收起（记在设置里）：只剩一行，是看着的会话
+//! 用的那个订阅（[`q::account_of`]）；看着的会话没有额度（shell、别的程序）时留着上一个。
 //!
 //! 由主机的 kuaid 去问各程序（[`fr_core::quota`]）。问到的按主机记在全局（[`Book`]），同一台
 //! 主机的几个窗口共用；窗口开着时每 [`POLL`] 问一次（kuaid 那边也存 5 分钟），点刷新立即重读。
@@ -29,10 +30,6 @@ const WARN: u8 = 75;
 const POP_WIDTH: f32 = 324.;
 /// 一行的高度
 const ROW: f32 = 32.;
-/// 收起时一行的高度
-const ROW_SHUT: f32 = 22.;
-/// 收起时「5 小时」「本周」一列的宽度
-const COLUMN: f32 = 40.;
 
 /// 界面上认一个订阅用的：程序加名字（kuaid 合并以后第一个预设的名字）。
 type Key = (Program, String);
@@ -41,13 +38,15 @@ type Key = (Program, String);
 enum View {
     /// 头一次问，还没回答：照预设的名字画几行空条
     Loading(Vec<Key>),
-    /// 头一次问就失败了：只有标题和「更新失败」
-    Failed(String),
+    /// 头一次问就失败了：照预设的名字画，各行标失败；后面是原因
+    Failed(Vec<Key>, String),
     Ready(Ready),
 }
 
 struct Ready {
     accounts: Vec<q::Account>,
+    /// 从没读到过的（[`q::Quota::missed`]）
+    missed: Vec<q::Account>,
     /// 问 kuaid 失败的原因（断线、超时）：数字是上一次的
     failed: Option<String>,
     /// kuaid 回答时它的时刻，和客户端收到回答的时刻
@@ -189,6 +188,8 @@ pub(super) struct QuotaPanel {
     board: Entity<TermBoard>,
     /// 窗口那台主机（主机的键，本机是空串）
     host: String,
+    /// 看着的会话用的哪个登录：收起时只写它的
+    using: Option<q::Using>,
     /// 点开了详情的订阅
     open: Option<Key>,
     /// 打开详情前拿着焦点的（关上时还给它）
@@ -225,6 +226,7 @@ impl QuotaPanel {
             app,
             board,
             host,
+            using: None,
             open: None,
             back: None,
             block: Rc::new(Cell::new(Bounds::default())),
@@ -241,11 +243,37 @@ impl QuotaPanel {
             return;
         }
         self.host = host;
+        self.using = None;
         self.open = None;
         self.back = None;
         self.rows.borrow_mut().clear();
         self.poll(cx);
         cx.notify();
+    }
+
+    /// 看着的会话换了。`using` 是 None（不用额度的）：留着上一个。
+    pub(super) fn follow(&mut self, using: Option<q::Using>, cx: &mut Context<Self>) {
+        if using.is_none() || self.using == using {
+            return;
+        }
+        self.using = using;
+        // 收起时开着的详情是原来那个订阅的
+        if self.shut(cx) {
+            self.open = None;
+            self.back = None;
+        }
+        cx.notify();
+    }
+
+    fn shut(&self, cx: &App) -> bool {
+        self.app.read(cx).settings.layout.quota_collapsed
+    }
+
+    /// 头一次读的时候，收起的那一行写哪个预设：看着的会话用的；还没看过用额度的会话、对不上的是第一个。
+    fn current(&self, accounts: &[q::Account]) -> usize {
+        (self.using.as_ref())
+            .and_then(|using| q::account_of(accounts, using))
+            .unwrap_or(0)
     }
 
     /// 连着主机时的连接。
@@ -317,16 +345,11 @@ impl QuotaPanel {
             }
             return Some(View::Ready(Ready {
                 accounts: quota.accounts.clone(),
+                missed: quota.missed.clone(),
                 failed: slot.failed.clone(),
                 server_now: quota.now,
                 received: *received,
             }));
-        }
-        if let Some(slot) = slot
-            && !slot.asking
-            && let Some(reason) = &slot.failed
-        {
-            return Some(View::Failed(reason.clone()));
         }
         let mut keys: Vec<Key> = Vec::new();
         for source in sources {
@@ -334,7 +357,13 @@ impl QuotaPanel {
                 keys.push((source.program, source.name));
             }
         }
-        Some(View::Loading(keys))
+        match slot
+            .filter(|slot| !slot.asking)
+            .and_then(|slot| slot.failed.clone())
+        {
+            Some(reason) => Some(View::Failed(keys, reason)),
+            None => Some(View::Loading(keys)),
+        }
     }
 
     /// 点了一行：打开它的详情，开着的是它就关上。
@@ -365,38 +394,20 @@ impl QuotaPanel {
         cx.notify();
     }
 
-    /// 标题一行（`.qh`）：「额度」点了收起、展开；读失败了跟着「更新失败」；右边悬停才显示的刷新；
-    /// 收起时最右边是「5 小时」「本周」两列的名字。
-    fn render_head(&self, view: &View, shut: bool, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (fg, warning) = (theme.foreground, theme.warning);
+    /// 收起、展开。
+    fn fold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(window, cx);
+        self.app.update(cx, |app, cx| {
+            app.edit_layout(cx, |layout| {
+                layout.quota_collapsed = !layout.quota_collapsed
+            })
+        });
+    }
+
+    /// 标题一行（`.qh`，展开时才有）：「额度」点了收起；右边悬停才显示的刷新。
+    fn render_head(&self, cx: &mut Context<Self>) -> AnyElement {
+        let fg = cx.theme().foreground;
         let dim = ui::tones(cx).dim;
-        let reason: Option<String> = match view {
-            View::Failed(reason) => Some(reason.clone()),
-            View::Ready(ready) => ready
-                .accounts
-                .iter()
-                .find_map(|account| ready.stale(account).map(str::to_string)),
-            View::Loading(_) => None,
-        };
-        let failed = reason.map(|reason| {
-            h_flex()
-                .id("quota-failed")
-                .flex_none()
-                .gap(px(4.))
-                .text_color(warning)
-                .child(Icon::new(IconName::CircleAlert).size(px(12.)))
-                .child(tr("更新失败"))
-                .tooltip(move |window, cx| ui::full_text_tip(reason.clone().into(), window, cx))
-        });
-        // 和下面各行的数对齐：行的右边距是 10，标题是 4
-        let columns = (shut && !matches!(view, View::Failed(_))).then(|| {
-            h_flex()
-                .flex_none()
-                .mr(px(6.))
-                .child(div().w(px(COLUMN)).text_right().child(tr("5 小时")))
-                .child(div().w(px(COLUMN)).text_right().child(tr("本周")))
-        });
         let asking = self.asking(cx);
         h_flex()
             .flex_none()
@@ -409,28 +420,15 @@ impl QuotaPanel {
             .child(
                 h_flex()
                     .id("quota-title")
+                    .test_support()
                     .flex_none()
                     .gap(px(4.))
                     .cursor_pointer()
                     .hover(|s| s.text_color(fg))
                     .child(tr("额度"))
-                    .child(
-                        Icon::new(match shut {
-                            true => IconName::ChevronRight,
-                            false => IconName::ChevronDown,
-                        })
-                        .size(px(11.)),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close(window, cx);
-                        this.app.update(cx, |app, cx| {
-                            app.edit_layout(cx, |layout| {
-                                layout.quota_collapsed = !layout.quota_collapsed
-                            })
-                        });
-                    })),
+                    .child(Icon::new(IconName::ChevronDown).size(px(11.)))
+                    .on_click(cx.listener(|this, _, window, cx| this.fold(window, cx))),
             )
-            .children(failed)
             .child(div().flex_1())
             .child(
                 self.refresh_button("quota-refresh", 22., asking, cx)
@@ -439,8 +437,45 @@ impl QuotaPanel {
                         el.invisible().group_hover("quota", |s| s.visible())
                     }),
             )
-            .children(columns)
             .into_any_element()
+    }
+
+    /// 收起时行尾的展开按钮。
+    fn unfold_button(cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.list_hover);
+        div()
+            .id("quota-unfold")
+            .test_support()
+            .flex_none()
+            .size(px(22.))
+            .mr(px(-6.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(muted)
+            .cursor_pointer()
+            .hover(|s| s.bg(hover).text_color(fg))
+            .child(Icon::new(IconName::ChevronUp).size(px(13.)))
+            .tooltip(|window, cx| ui::tip(tr("显示全部额度"), window, cx))
+            .on_click(cx.listener(|this, _, window, cx| {
+                // 不然那一行也当点了
+                cx.stop_propagation();
+                this.fold(window, cx)
+            }))
+    }
+
+    /// 行里的失败图标：数字不是最新的，悬停看原因。
+    fn failed_mark(index: usize, reason: &str, cx: &App) -> impl IntoElement {
+        let reason: SharedString = tf!("更新失败：{reason}", reason).into();
+        div()
+            .id(("quota-failed", index))
+            .test_support()
+            .flex_none()
+            .text_color(cx.theme().warning)
+            .child(Icon::new(IconName::CircleAlert).size(px(13.)))
+            .tooltip(move |window, cx| ui::full_text_tip(reason.clone(), window, cx))
     }
 
     /// 刷新按钮（`.ib`）。正在读时淡一档、点了没反应。
@@ -492,13 +527,13 @@ impl QuotaPanel {
         )
     }
 
-    /// 一个订阅一行（`.qrow`）。展开时是两根条（上 5 小时、下本周）和本周的数；收起时（`shut`）矮一些，
-    /// 只写 5 小时、本周两个数。
+    /// 一个订阅一行（`.qrow`）：两根条（上 5 小时、下本周）和本周的数。`stale` 是读失败的原因；收起时
+    /// （`shut`）行尾是展开按钮。
     fn render_row(
         &self,
         index: usize,
         account: &q::Account,
-        stale: bool,
+        stale: Option<&str>,
         shut: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -524,72 +559,67 @@ impl QuotaPanel {
             .absolute()
             .inset_0()
         };
-        let row = Self::row_shell(shut, cx)
+        Self::row_shell()
             .id(("quota-row", index))
+            .test_support()
             .relative()
             .rounded(px(ROW_RADIUS))
             .cursor_pointer()
             .text_color(fg)
             .when(on, |row| row.bg(selected))
             .when(!on, |row| row.hover(|s| s.bg(hover)))
-            .when(stale, |row| row.opacity(0.5))
             .child(measure)
             .child(mark(&self.host, &key, 13., cx))
-            .child(ui::clipped(("quota-name", index), account.name.clone()).flex_1());
-        let row = match shut {
-            true => row
-                .child(Self::number(short, ui::tones(cx).dim, cx))
-                .child(Self::number(long, muted, cx)),
-            false => row
-                .child(
-                    v_flex()
-                        .flex_none()
-                        .w(px(52.))
-                        .gap(px(3.))
-                        .child(Self::thin_bar(short, cx))
-                        .child(Self::thin_bar(long, cx)),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(36.))
-                        .text_right()
-                        .text_size(ui::text_px(12.))
-                        .text_color(level(week, cx).unwrap_or(muted))
-                        .child(format!("{week}%")),
-                ),
-        };
-        row.on_click(cx.listener(move |this, _, window, cx| this.toggle(key.clone(), window, cx)))
+            .child(ui::clipped(("quota-name", index), account.name.clone()).flex_1())
+            .children(stale.map(|reason| Self::failed_mark(index, reason, cx)))
+            .child(
+                v_flex()
+                    .flex_none()
+                    .w(px(52.))
+                    .gap(px(3.))
+                    .child(Self::thin_bar(short, cx))
+                    .child(Self::thin_bar(long, cx)),
+            )
+            .child(Self::percent(
+                format!("{week}%"),
+                level(week, cx).unwrap_or(muted),
+            ))
+            .when(shut, |row| row.child(Self::unfold_button(cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.toggle(key.clone(), window, cx)))
             .into_any_element()
     }
 
-    /// 一行的底子：高度、边距、字号（展开、收起不一样）。
-    fn row_shell(shut: bool, _: &App) -> Div {
-        let (high, size) = match shut {
-            true => (ROW_SHUT, 12.5),
-            false => (ROW, 13.),
-        };
+    /// 一行的底子：高度、边距、字号。
+    fn row_shell() -> Div {
         h_flex()
             .flex_none()
-            .h(px(high))
+            .h(px(ROW))
             .px(px(10.))
             .gap(px(9.))
-            .text_size(ui::text_px(size))
+            .text_size(ui::text_px(13.))
     }
 
-    /// 收起时一行里的一个数（宽 [`COLUMN`]、靠右，75% 起变色）；没有这一档、还在读写「—」。
-    fn number(used: Option<u8>, base: Hsla, cx: &App) -> Div {
+    /// 行尾的百分比。
+    fn percent(text: String, color: Hsla) -> Div {
         div()
             .flex_none()
-            .w(px(COLUMN))
+            .w(px(36.))
             .text_right()
             .text_size(ui::text_px(12.))
-            .text_color(used.and_then(|used| level(used, cx)).unwrap_or(base))
-            .child(used.map_or_else(|| "—".to_string(), |used| format!("{used}%")))
+            .text_color(color)
+            .child(text)
     }
 
-    /// 头一次读的时候（`.skel`）：照预设的名字一行，条是闪的，百分比是「—」（收起时两个「—」）。
-    fn render_loading_row(&self, index: usize, key: &Key, shut: bool, cx: &App) -> AnyElement {
+    /// 还没有数的一行：照预设的名字，百分比是「—」。正在读的条是闪的（`.skel`），头一次就没读到的
+    /// （`failed` 是原因）标失败。
+    fn render_loading_row(
+        &self,
+        index: usize,
+        key: &Key,
+        failed: Option<&str>,
+        shut: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let (fg, muted) = (theme.foreground, theme.muted_foreground);
         let skeleton = |n: usize| {
@@ -598,16 +628,13 @@ impl QuotaPanel {
                 .w_full()
                 .child(Skeleton::new().h(px(3.)).rounded(px(2.)))
         };
-        let row = Self::row_shell(shut, cx)
+        Self::row_shell()
             .text_color(fg)
             .child(mark(&self.host, key, 13., cx))
-            .child(div().flex_1().min_w_0().truncate().child(key.1.clone()));
-        match shut {
-            true => row
-                .child(Self::number(None, muted, cx))
-                .child(Self::number(None, muted, cx)),
-            false => row
-                .child(
+            .child(div().flex_1().min_w_0().truncate().child(key.1.clone()))
+            .children(failed.map(|reason| Self::failed_mark(index, reason, cx)))
+            .when(failed.is_none(), |row| {
+                row.child(
                     v_flex()
                         .flex_none()
                         .w(px(52.))
@@ -615,17 +642,10 @@ impl QuotaPanel {
                         .child(skeleton(0))
                         .child(skeleton(1)),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(36.))
-                        .text_right()
-                        .text_size(ui::text_px(12.))
-                        .text_color(muted)
-                        .child("—"),
-                ),
-        }
-        .into_any_element()
+            })
+            .child(Self::percent("—".into(), muted))
+            .when(shut, |row| row.child(Self::unfold_button(cx)))
+            .into_any_element()
     }
 
     /// 详情里的一档（`.qw`）：名字和「已用 N%」、粗一点的条和匀速竖线、什么时候重置。
@@ -870,7 +890,7 @@ impl Render for QuotaPanel {
         let Some(view) = self.view(cx) else {
             return div().into_any_element();
         };
-        let shut = self.app.read(cx).settings.layout.quota_collapsed;
+        let shut = self.shut(cx);
         let border = cx.theme().sidebar_border;
         let measure = {
             let block = self.block.clone();
@@ -878,20 +898,39 @@ impl Render for QuotaPanel {
                 .absolute()
                 .inset_0()
         };
-        let head = self.render_head(&view, shut, cx);
+        let head = (!shut).then(|| self.render_head(cx));
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut pop = None;
         match &view {
-            View::Loading(keys) => {
+            View::Loading(keys) | View::Failed(keys, _) => {
+                let failed = match &view {
+                    View::Failed(_, reason) => Some(reason.as_str()),
+                    _ => None,
+                };
+                let named = |(program, name): &Key| q::Account {
+                    program: *program,
+                    name: name.clone(),
+                    ..Default::default()
+                };
+                let only = shut.then(|| self.current(&keys.iter().map(named).collect::<Vec<_>>()));
                 for (index, key) in keys.iter().enumerate() {
-                    rows.push(self.render_loading_row(index, key, shut, cx));
+                    if only.is_none_or(|only| only == index) {
+                        rows.push(self.render_loading_row(index, key, failed, shut, cx));
+                    }
                 }
             }
-            View::Failed(_) => {}
             View::Ready(ready) => {
+                let using = self.using.as_ref();
+                let line = shut.then(|| q::line(&ready.accounts, &ready.missed, using));
                 for (index, account) in ready.accounts.iter().enumerate() {
-                    let stale = ready.stale(account).is_some();
-                    rows.push(self.render_row(index, account, stale, shut, cx));
+                    if line.is_none() || line == Some(q::Line::Read(index)) {
+                        let stale = ready.stale(account);
+                        rows.push(self.render_row(index, account, stale, shut, cx));
+                    }
+                }
+                if let Some(q::Line::Missed(account)) = line {
+                    let key = (account.program, account.name);
+                    rows.push(self.render_loading_row(0, &key, Some(&account.error), shut, cx));
                 }
                 pop = self.render_pop(ready, cx);
             }
@@ -904,9 +943,9 @@ impl Render for QuotaPanel {
             .border_color(border)
             .px(px(8.))
             .pt(px(4.))
-            .pb(px(8.))
+            .pb(px(if shut { 4. } else { 8. }))
             .child(measure)
-            .child(head)
+            .children(head)
             .children(rows)
             .children(pop)
             .into_any_element()
@@ -945,6 +984,7 @@ mod tests {
     fn 读到的是多久以前() {
         let ready = Ready {
             accounts: Vec::new(),
+            missed: Vec::new(),
             failed: None,
             server_now: 1_000,
             received: Instant::now(),
@@ -1006,7 +1046,7 @@ mod tests {
         assert_eq!(span_used(&daily, true), Some(40));
         assert_eq!(headline(&daily), 40);
         let only_daily = account(vec![window(1440, "", 95)]);
-        assert_eq!(span_used(&only_daily, true), None, "收起时「本周」写「—」");
+        assert_eq!(span_used(&only_daily, true), None);
         assert_eq!(headline(&only_daily), 95);
     }
 }

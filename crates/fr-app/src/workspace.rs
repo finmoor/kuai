@@ -2777,6 +2777,19 @@ impl Workspace {
         let shown = self.shown_terminal(window, cx);
         if shown != self.told_shown {
             self.told_shown = shown.clone();
+            // 已经看着它了，说它在等的那条提醒收起：不在前台时弹的，回来会压着卡片右下角的按钮
+            let seen: Vec<TermId> = match &shown {
+                Some(Shown::Term(id) | Shown::Typing(id) | Shown::Task(id)) => vec![id.clone()],
+                Some(Shown::Split(ids)) => ids.clone(),
+                None => Vec::new(),
+            };
+            if !seen.is_empty() {
+                cx.defer_in(window, move |_, window, cx| {
+                    for id in &seen {
+                        window.remove_notification1::<TerminalStopped>(stopped_note_key(id), cx);
+                    }
+                });
+            }
             let (board, me) = (self.board.clone(), self.me);
             cx.defer(move |cx| board.update(cx, |board, cx| board.set_shown(me, shown, cx)));
         }

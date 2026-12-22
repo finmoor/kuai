@@ -2,13 +2,13 @@
 import type { ComponentChildren } from "preact";
 import { repo_chip } from "./core/fr_web";
 import { Icon } from "./icons";
-import { t, tf } from "./i18n";
-import { call, can, core, go, groupOf, keyed, link, type SessionGroup, type SessionRow } from "./state";
+import { HANDOFF_SIZE, canHandOff, handoffItems } from "./handoff";
+import { t } from "./i18n";
+import { go, groupOf, type SessionGroup, type SessionRow } from "./state";
 import { SessionDetailsButton } from "./SessionDetails";
 import { rowMenu } from "./sessionMenu";
-import { ProgramIcon, weeklyUsed } from "./Shell";
 import { showsTalk, toggleTalk } from "./termPrefs";
-import { fail, menu, reason, type MenuEntry } from "./ui";
+import { menu } from "./ui";
 
 /** 仓库名前面的小方块：缩写，颜色照名字定（同电脑版 `repo_chip`，两端一样）。 */
 export function Avatar(props: { name: string; kind: SessionGroup["kind"] }) {
@@ -68,69 +68,17 @@ export function Head(props: {
   );
 }
 
-interface HandoffChoice {
-  id: string;
-  name: string;
-  icon: { name: string; logo: boolean; color: string };
-  preset: string;
-}
-
 /** 「转交」（同电脑版 `handoff_button`）：连着对话的会话都有，和显示成终端还是对话无关；主机认得转交、连着时才有。菜单列能接手的预设和它们订阅本周用了多少。 */
 function HandoffButton(props: { row: SessionRow }) {
   const { row } = props;
-  if (!(row.talk || row.talk_saved) || !canHandOff()) return null;
+  if (!canHandOff(row)) return null;
   return (
-    <button class="btn bgh hof" onClick={(event) => handoffMenu(event.currentTarget, row.id)}>
+    <button class="btn bgh hof" onClick={(event) => menu(event.currentTarget, handoffItems(row.id), HANDOFF_SIZE)}>
       <Icon name="arrowLR" />
       {t("转交")}
       <Icon name="down" class="hcar" />
     </button>
   );
-}
-
-/** 能不能转交：主机认得、连着。 */
-export function canHandOff(): boolean {
-  return can("handoff") && link.value.phase === "live";
-}
-
-/** 转交菜单（同电脑版 `handoff::menu`）：标题、能接手的预设和它们订阅本周用了多少、最下面说带上什么。 */
-export function handoffMenu(anchor: HTMLElement, session: string): void {
-  const host = core();
-  if (!host) return;
-  const choices = JSON.parse(host.handoff_choices()) as HandoffChoice[];
-  const items: MenuEntry[] = [{ text: t("在新会话中继续"), head: true }];
-  for (const choice of choices) {
-    const used = weeklyUsed(choice.preset);
-    items.push({
-      text: choice.name,
-      lead: <ProgramIcon icon={choice.icon.name} color={choice.icon.color} />,
-      trail: used === null ? undefined : tf("{window}额度已用 {n}%", { window: t("本周"), n: used }),
-      run: () => void handOff(session, choice.id),
-    });
-  }
-  items.push({ sep: true }, { text: t("新会话读取原会话的记录后继续，原会话保留。"), note: true });
-  menu(anchor, items, { min: 280 });
-}
-
-/** 转交给预设 `preset`：模型、思考深度、权限模式照新建会话页给它记下的；开好了显示新会话。 */
-async function handOff(session: string, preset: string): Promise<void> {
-  const host = core();
-  if (!host) return;
-  let saved: { chatPicks?: Record<string, { model?: string; effort?: string; mode?: string; tier?: string }> } = {};
-  try {
-    saved = JSON.parse(localStorage.getItem(keyed("kuai.new")) ?? "{}");
-  } catch {
-    // 没记过
-  }
-  const picks = saved.chatPicks?.[preset] ?? {};
-  try {
-    const plan = JSON.parse(host.handoff(session, preset, JSON.stringify({ ...picks }), "[]")) as { method: string; params: object };
-    const got = await call<{ id?: string; term?: string }>(plan.method, plan.params);
-    const opened = got.id ?? got.term ?? "";
-    if (opened) go(`/s/${encodeURIComponent(opened)}`);
-  } catch (err) {
-    fail(tf("转交失败：{err}", { err: reason(err) }));
-  }
 }
 
 /** 一个会话的顶栏：`children` 是这种会话自己的按钮（终端的发送按键、全屏）。「⋯」和左栏右键同一个菜单。 */

@@ -208,11 +208,13 @@
         {
           "id": "max",
           "label": "Max",
-          "pointed": true
+          "pointed": true,
+          "hint": "For difficult problems when quality matters more than speed · higher usage"
         },
         {
           "id": "ultra",
-          "label": "Ultra"
+          "label": "Ultra",
+          "hint": "For demanding work using multiple agents · highest usage"
         }
       ],
       "prev": "up"

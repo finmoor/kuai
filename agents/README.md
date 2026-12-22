@@ -180,13 +180,13 @@ args = { model = "--model", effort = "--thinking" }
 - `screen`：`starting`、`input`（输入框）、`ask`（提问）、`terminal`（要到终端操作）、`unknown`。
 - `noise`：可以随便变的行（`[从, 到]`）；别的行变了 kuaid 就再问一次。
 - `draft`：输入框里的字，`state` 是 `empty`、`text`（带 `text`）、`folded`（程序把贴进去的折成了一行摘要）、`partial`、`unknown`。
-- `ask`：程序在问（确认框、菜单）。`state` 是 `present` 时带 `mark`（按内容算的记号，换了一个提问就变）、`kind`、`title`、`detail`、`choices`（`id`、`kind`、`label`，按哪个 `key` 选它，指着的那项 `selected`）。选项没有自己的键时给 `nav`（`prev`、`next`、`confirm`），用默认做法回答（`act.answer`）时 kuaid 挪到那一项再确认。`kind` 是 `dialog` 的只出一个「关掉」，请人到终端操作；同时带着 `panel` 的，kuaid 把面板的各项出成选项。
+- `ask`：程序在问（确认框、菜单）。`state` 是 `present` 时带 `mark`（按内容算的记号，换了一个提问就变）、`kind`、`title`、`detail`、`choices`（`id`、`kind`、`label`，按哪个 `key` 选它，指着的那项 `selected`，后面写的说明 `hint`，现在用着的 `current`、`label` 里去掉打的勾、`(current)`）。选项没有自己的键时给 `nav`（`prev`、`next`、`confirm`），用默认做法回答（`act.answer`）时 kuaid 挪到那一项再确认。`kind` 是 `dialog` 的只出一个「关掉」，请人到终端操作；同时带着 `panel` 的，kuaid 把面板的各项出成选项。
   - `kind` 是 `question`（程序问人，几选一或多选）：`title` 是问的话，`detail` 是短标题；选项的 `kind` 写 `other`（说明放 `hint`，勾上的 `checked`），能自己写的那一项写 `text`（`label` 是已经写的字），多选的「交」写 `submit`；`nav` 多一个 `toggle`（勾选的键）。几题分几页的一页一个提问；最后问交不交的那页用 `menu`，都答了时「交」的 `kind` 写 `submit`，kuaid 替人按。
   - `kind` 是 `plan`（确认计划）：`body` 是屏幕上的计划，全文另存成文件的把路径写进 `file`；能写修改意见的那一项写 `text`。
   - 提问比屏幕高、顶上滚出去了：`above` 写滚出去几行，kuaid 把它们放进 `screen.over` 马上再问一次；带 `kept` 的是 kuaid 早先记下、已经核对过接得上的，不用再对行数。补不全的写 `dialog`。
 - 运行中换模型、思考深度、权限模式用默认做法（`option:*` 的 `by = "default"`）有两种写法：
   - `cycle = "<键>"`：kuaid 按这个键，按到 `status` 里的 `model`、`effort`、`mode` 是要的那个为止，转了一圈没有就报没有这一项。
-  - `open = "<命令>"`：kuaid 输入这句、回车打开面板，照 `panel` 挪到要的那一项再按 `apply`。面板开着时 `view` 里带 `panel`：`{"id": "model", "options": [{"id": "acme/big", "pointed": true}, …], "prev": "up", "next": "down", "apply": "enter"}`，`id` 和 `caps` 里报的一样。先开出来的是别的面板（先选范围、先选模型）时在清单里写 `via = ["<那个面板的 id>"]`，kuaid 按它的 `apply` 走过去；同一屏上还能调别的选项（选模型的面板里左右键调思考深度）的放在 `panels` 里。
+  - `open = "<命令>"`：kuaid 输入这句、回车打开面板，照 `panel` 挪到要的那一项再按 `apply`。面板开着时 `view` 里带 `panel`：`{"id": "model", "options": [{"id": "acme/big", "pointed": true}, …], "prev": "up", "next": "down", "apply": "enter"}`，`id` 和 `caps` 里报的一样；选项可带 `hint`、`current`（同 `choices`，对话里列出来时写）。先开出来的是别的面板（先选范围、先选模型）时在清单里写 `via = ["<那个面板的 id>"]`，kuaid 按它的 `apply` 走过去；同一屏上还能调别的选项（选模型的面板里左右键调思考深度）的放在 `panels` 里。
 - `rebind`：屏幕上看得出换了对话（程序里新开、恢复了别的）。kuaid 马上再问一次 `locate`。
 - 用默认做法发话（`act.send` 的 `by = "default"`）要认得出：`screen` 是 `input`、`can_send`、`ask.state` 是 `none`，`draft` 认得出是空的还是那句话。kuaid 先清掉框里没发的字（清单里的 `clear` 键，按一次清一行；清一行要按几个键的用空格隔开，如 `ctrl+u backspace`），贴进去，等 `draft` 就是这句话再回车。
 

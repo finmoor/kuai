@@ -216,17 +216,20 @@ impl TermOverview {
         .detach();
     }
 
-    /// 顶栏的「转交」：连着对话的会话都有，和显示成终端还是对话无关；主机认得转交时才有。
-    pub(super) fn handoff_button(&self, row: &Row, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !has_talk(row) {
-            return None;
-        }
-        let conn = self.board.read(cx).conn(&row.id.machine)?;
-        if !conn.can(fr_core::protocol::CAP_HANDOFF) {
-            return None;
-        }
+    /// 能不能转交：连着对话的会话都能，和显示成终端还是对话无关；主机要认得转交。
+    pub(super) fn can_hand_off(&self, row: &Row, cx: &App) -> bool {
+        has_talk(row)
+            && (self.board.read(cx).conn(&row.id.machine))
+                .is_some_and(|conn| conn.can(fr_core::protocol::CAP_HANDOFF))
+    }
+
+    /// 「转交」的菜单（顶栏的按钮、右键菜单里的那一项）：选了预设就把 `row` 转交给它。
+    pub(super) fn handoff_menu(
+        view: WeakEntity<Self>,
+        row: &Row,
+        cx: &App,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let choices = fr_chat::chat::handoff::choices(&row.id.machine, cx);
-        let view = cx.entity().downgrade();
         let (from, entry) = (row.id.clone(), row.entry.clone());
         let pick: fr_chat::chat::handoff::Pick = Rc::new(move |preset, window, cx| {
             let (from, entry) = (from.clone(), entry.clone());
@@ -235,6 +238,15 @@ impl TermOverview {
             })
             .ok();
         });
+        move |menu, _, cx| fr_chat::chat::handoff::menu(menu, &choices, pick.clone(), cx)
+    }
+
+    /// 顶栏的「转交」。
+    pub(super) fn handoff_button(&self, row: &Row, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.can_hand_off(row, cx) {
+            return None;
+        }
+        let view = cx.entity().downgrade();
         Some(
             Button::new("hub-handoff")
                 .ghost()
@@ -242,9 +254,7 @@ impl TermOverview {
                 .icon(ui::icon(IconName::ArrowLeftRight))
                 .label(tr("转交"))
                 .dropdown_caret(true)
-                .dropdown_menu(move |menu, _, cx| {
-                    fr_chat::chat::handoff::menu(menu, &choices, pick.clone(), cx)
-                })
+                .dropdown_menu(Self::handoff_menu(view, row, cx))
                 .into_any_element(),
         )
     }

@@ -165,7 +165,8 @@
           "hint": "Fast responses with lighter reasoning",
           "id": "o1",
           "kind": "other",
-          "label": "Low (default) (current)"
+          "label": "Low (default)",
+          "current": true
         },
         {
           "hint": "Balances speed and reasoning depth for everyday tasks",
@@ -229,25 +230,31 @@
       "options": [
         {
           "id": "low",
-          "label": "Low"
+          "label": "Low",
+          "current": true,
+          "hint": "Fast responses with lighter reasoning"
         },
         {
           "id": "medium",
-          "label": "Medium"
+          "label": "Medium",
+          "hint": "Balances speed and reasoning depth for everyday tasks"
         },
         {
           "id": "high",
-          "label": "High"
+          "label": "High",
+          "hint": "Greater reasoning depth for complex problems"
         },
         {
           "id": "xhigh",
-          "label": "Extra high"
+          "label": "Extra high",
+          "hint": "Extra high reasoning depth for complex problems"
         },
         {
           "id": "more-reasoning…",
           "label": "More reasoning…",
           "more": true,
-          "pointed": true
+          "pointed": true,
+          "hint": "Max and Ultra consume usage limits faster"
         }
       ],
       "prev": "up"

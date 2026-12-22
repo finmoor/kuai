@@ -10,7 +10,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::agent::{
-    Ask, AskKind, Body, ChoiceKind, EditOp, Fail, Hunk, Item, ItemStatus, Model, Sub,
+    Ask, AskKind, Body, Choice, ChoiceKind, EditOp, Fail, Hunk, Item, ItemStatus, Model, Sub,
     TIER_STANDARD, Tier, TodoState, ToolClass, TurnEnd,
 };
 use crate::i18n::{tr, tr_key, trc};
@@ -1079,8 +1079,56 @@ pub fn choice_label(kind: ChoiceKind, label: &str, plan: bool) -> String {
 /// 确认框的说明：要到终端操作的（[`AskKind::Approve`] 的 `terminal`）程序没给说明时写一句。
 pub fn terminal_note(detail: String, terminal: bool) -> String {
     match terminal && detail.trim().is_empty() {
-        true => tr("请切换到终端操作").to_string(),
+        true => tr("只能在终端中操作").to_string(),
         false => detail,
+    }
+}
+
+/// 让人选一样的卡片（[`AskKind::Approve`] 的 `custom`）里选项怎么摆。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickShape {
+    /// 输入框旁边的按钮：选项少、没有说明
+    Buttons,
+    /// 卡片里一行一项
+    List,
+    /// 卡片里排成一行的几档
+    Row,
+}
+
+/// 选项怎么摆。列表、一行里不放「取消」（[`dismisses`]），它是输入框旁边的按钮。
+pub fn pick_shape(kind: &AskKind) -> PickShape {
+    const BUTTONS: usize = 3;
+    let AskKind::Approve {
+        choices,
+        custom: true,
+        terminal: false,
+        row,
+        ..
+    } = kind
+    else {
+        return PickShape::Buttons;
+    };
+    let mut options = choices.iter().filter(|choice| !dismisses(choice));
+    match *row {
+        true => PickShape::Row,
+        false if options.clone().count() > BUTTONS || options.any(|one| !one.detail.is_empty()) => {
+            PickShape::List
+        }
+        false => PickShape::Buttons,
+    }
+}
+
+/// 选它是什么都不选（取消、拒绝）。
+pub fn dismisses(choice: &Choice) -> bool {
+    matches!(choice.kind, ChoiceKind::Deny | ChoiceKind::Cancel)
+}
+
+/// 让人选一样的卡片里一个选项的说法：写它自己的，空着的按类别写；要到终端操作的，不选是「关闭」。
+pub fn pick_label(choice: &Choice, terminal: bool) -> String {
+    match choice.label.trim() {
+        "" if terminal && dismisses(choice) => tr("关闭").to_string(),
+        "" => choice_label(choice.kind, "", false),
+        label => label.to_string(),
     }
 }
 
@@ -1549,6 +1597,7 @@ mod tests {
                 custom: false,
                 terminal: false,
                 code: false,
+                row: false,
             },
         };
         assert_eq!(ctx.ask_title(&ask), "允许运行命令？");
@@ -1567,6 +1616,7 @@ mod tests {
                 custom: true,
                 terminal: false,
                 code: false,
+                row: false,
             },
         };
         assert_eq!(ctx.ask_title(&login), "Qwen Code 需要登录");
@@ -1647,7 +1697,7 @@ mod tests {
         assert_eq!(choice_label(ChoiceKind::Allow, "", false), "批准");
         assert_eq!(choice_label(ChoiceKind::Cancel, "", false), "取消");
         // 要到终端操作的：程序没给说明时写一句
-        assert_eq!(terminal_note(String::new(), true), "请切换到终端操作");
+        assert_eq!(terminal_note(String::new(), true), "只能在终端中操作");
         assert_eq!(terminal_note("说明".into(), true), "说明");
         assert_eq!(terminal_note(String::new(), false), "");
         assert!(choice_label(ChoiceKind::Always, "npm test", false).contains("npm test"));

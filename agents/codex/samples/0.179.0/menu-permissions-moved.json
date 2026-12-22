@@ -186,7 +186,8 @@
           "hint": "Read workspace files, with approval required for edits or internet access",
           "id": "o4",
           "kind": "other",
-          "label": "Read Only (current)"
+          "label": "Read Only",
+          "current": true
         },
         {
           "id": "cancel",
@@ -225,20 +226,25 @@
       "options": [
         {
           "id": "edits",
-          "label": "Ask for approval"
+          "label": "Ask for approval",
+          "hint": "Read and edit workspace files and run commands, with approval required for internet access or edits outside the workspace"
         },
         {
           "id": "auto",
-          "label": "Approve for me"
+          "label": "Approve for me",
+          "hint": "Only ask for actions detected as potentially unsafe"
         },
         {
           "id": "full",
           "label": "Full Access",
-          "pointed": true
+          "pointed": true,
+          "hint": "Use with caution: Codex can edit files outside this workspace and access the internet without approval"
         },
         {
           "id": "supervised",
-          "label": "Read Only"
+          "label": "Read Only",
+          "current": true,
+          "hint": "Read workspace files, with approval required for edits or internet access"
         }
       ],
       "prev": "up"
