@@ -223,6 +223,21 @@ impl Agent for Codex {
         })
     }
 
+    fn records_image(&self, ask: ImageAsk) -> Reply<ImageData> {
+        let path = match (&ask.at, &ask.reference) {
+            (Some(at), _) => {
+                let sessions = self.sessions();
+                let open = (sessions.get(&at.session)).filter(|open| open.open.at.run == at.run);
+                let open = open.ok_or_else(|| RpcError::stale("没有这个会话"))?;
+                open.claim.as_ref().and_then(|claim| claim.path.clone())
+            }
+            (None, Some(reference)) => sessions::records_of(&mut self.scan(), reference),
+            (None, None) => return Err(RpcError::bad_params("没说读哪个对话")),
+        };
+        path.and_then(|path| records::image(&path, &ask.id))
+            .ok_or_else(|| RpcError::bad_params("没有这张图"))
+    }
+
     fn sessions_list(&self, ask: SessionsAsk) -> Reply<Sessions> {
         Ok(sessions::list(&mut self.scan(), &ask))
     }

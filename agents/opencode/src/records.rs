@@ -6,13 +6,17 @@
 //!
 //! - 最近的一段每次重新要一遍（干活时内容一直在变），条目变了才加版本号，kuaid 只收变了的。
 //! - 一页的开头不在一轮中间：不是用户的话就接着往前要，到一轮的开头为止。
+//! - 子任务（`task`）是另一个会话，号在 `metadata.sessionId` 里：读它的消息，调的工具挂到起它的那次
+//!   调用上。做完的读一次就记着，没做完的每次重读。
 //! - 第几轮：接口不给，从后往前读也数不出来。用这一轮第一句话的时刻当轮号（十分之一秒，只增不重）。
 
 use std::collections::HashMap;
 use std::hash::{Hash as _, Hasher as _};
 use std::sync::Mutex;
 
-use fr_core::agent::{Body, EditOp, Fail, FileEdit, Item, ItemStatus, Todo, TodoState, ToolClass};
+use fr_core::agent::{
+    Body, EditOp, Fail, FileEdit, Item, ItemStatus, Sub, Todo, TodoState, ToolClass,
+};
 use fr_plugin::proto::{
     ContextUse, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop, TurnStop,
 };
@@ -31,6 +35,10 @@ const EXPORT_PAGES: usize = 25;
 const EXTEND: usize = 6;
 /// 命令、工具的输出最多留这么多（尾部）
 const OUTPUT_MAX: usize = 64 * 1024;
+/// 子任务挂到调用上的最多这么多步（留最近的）
+const STEPS: usize = 50;
+/// 记着多少个做完的子任务，多了清掉重读
+const SUBS_KEPT: usize = 200;
 
 /// 各会话的条目上次是什么样、第几版。
 #[derive(Default)]
@@ -38,6 +46,8 @@ pub struct Books {
     /// 这个进程什么时候起来的：换了进程版本号重新数，`gen` 跟着换
     boot: u64,
     seen: Mutex<HashMap<String, HashMap<String, (u64, u64)>>>,
+    /// 做完的子任务（它的会话号）：各步、最后的报告
+    subs: Mutex<HashMap<String, (Sub, String)>>,
 }
 
 impl Books {
@@ -45,6 +55,7 @@ impl Books {
         Books {
             boot,
             seen: Mutex::default(),
+            subs: Mutex::default(),
         }
     }
 
@@ -126,6 +137,11 @@ pub fn read(
     }
     let open_turn = !older && (busy || maker.open);
     let mut items = maker.items;
+    for (at, child, running) in maker.children {
+        if let Some(rec) = items.get_mut(at) {
+            attach_sub(http, books, rec, &child, running);
+        }
+    }
     if !older {
         if ask.mode == ReadMode::Open {
             books.forget(session);
@@ -154,6 +170,118 @@ pub fn read(
         items,
         ..Records::default()
     }
+}
+
+/// 把子任务（会话 `child`）做的各步挂到起它的那次调用上。读不到的不挂，下次再读。
+fn attach_sub(http: &Http, books: &Books, rec: &mut RecItem, child: &str, running: bool) {
+    let kept = || books.subs.lock().unwrap_or_else(|e| e.into_inner());
+    let known = kept().get(child).filter(|_| !running).cloned();
+    let (steps, report, ended) = match known {
+        Some((sub, report)) => (sub, report, true),
+        None => {
+            let Ok((messages, ..)) = page(http, child, None, PAGE_MAX) else {
+                return;
+            };
+            let (sub, report, ended) = sub_of(&messages);
+            if ended && !running {
+                let mut kept = kept();
+                if kept.len() >= SUBS_KEPT {
+                    kept.clear();
+                }
+                kept.insert(child.to_string(), (sub.clone(), report.clone()));
+            }
+            (sub, report, ended)
+        }
+    };
+    if let Body::Tool { sub, output, .. } = &mut rec.item.body {
+        // 起在后台的：调用的结果里没有报告
+        if output.is_empty() && ended && !running {
+            *output = tail(&report, OUTPUT_MAX);
+        }
+        *sub = Some(steps).filter(|sub| sub.total > 0);
+    }
+}
+
+/// 子任务的消息 → 各步、最后说的一段话、做完没有。每步只留画一行要的，不带参数、对比和输出。
+fn sub_of(messages: &[Value]) -> (Sub, String, bool) {
+    let (mut steps, mut report, mut ended): (Vec<Item>, String, bool) = Default::default();
+    for message in messages {
+        ended = match message["type"].as_str() {
+            Some("idle") => true,
+            Some("user") => false,
+            // 旧版本转过来的没有 `idle`：最后一条回答写完了、没有再调工具
+            Some("assistant") => message["finish"] == "stop",
+            _ => ended,
+        };
+        for part in message["content"].as_array().into_iter().flatten() {
+            let text = part["text"].as_str().unwrap_or_default().trim();
+            match part["type"].as_str() {
+                Some("text") if !text.is_empty() => report = text.to_string(),
+                Some("tool") => {
+                    let state = &part["state"];
+                    let mut body =
+                        tool_body(part["name"].as_str().unwrap_or_default(), &state["input"]);
+                    match &mut body {
+                        Body::Edit { files, .. } => {
+                            files.iter_mut().for_each(|file| file.hunks.clear())
+                        }
+                        Body::Tool { input, .. } => input.clear(),
+                        Body::Command {
+                            command, detail, ..
+                        } => {
+                            let line = command.lines().next().unwrap_or_default();
+                            *command = line.chars().take(300).collect();
+                            detail.clear();
+                        }
+                        _ => {}
+                    }
+                    steps.push(Item {
+                        id: part["id"].as_str().unwrap_or_default().to_string(),
+                        turn: 0,
+                        at: part["time"]["created"].as_u64().unwrap_or(0),
+                        end: part["time"]["completed"].as_u64(),
+                        status: status_of(state),
+                        body,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    let total = steps.len();
+    let mut steps = steps.split_off(total.saturating_sub(STEPS));
+    if ended {
+        // 做完了还没结果的（被打断的）算停了
+        for step in &mut steps {
+            if step.status == ItemStatus::Running {
+                step.status = ItemStatus::Stopped;
+            }
+        }
+    }
+    let sub = Sub {
+        total: total as u32,
+        steps,
+    };
+    (sub, report, ended)
+}
+
+/// 工具调用现在怎样。
+fn status_of(state: &Value) -> ItemStatus {
+    match state["status"].as_str() {
+        Some("completed") => ItemStatus::Done,
+        Some("error") => ItemStatus::Failed,
+        _ => ItemStatus::Running,
+    }
+}
+
+/// 子任务交回的结果外面包着 `<task_result>` 和怎么接着用它的说明（给模型看的）：只留里面的报告。
+fn task_result(text: &str) -> &str {
+    let Some((_, rest)) = text.split_once("<task_result>") else {
+        return text;
+    };
+    rest.rsplit_once("</task_result>")
+        .map_or(rest, |(report, _)| report)
+        .trim()
 }
 
 /// 一页消息，旧的在前：游标 `cursor` 之前的（没给就是最近的）最多 `limit` 条，再往前凑到一轮的开头。
@@ -273,6 +401,8 @@ struct Maker {
     /// 这一轮还没读到结束
     open: bool,
     through: u32,
+    /// 子任务：起它的那次调用（在 `items` 里的位置）、它的会话号、还在做
+    children: Vec<(usize, String, bool)>,
 }
 
 impl Maker {
@@ -397,11 +527,7 @@ impl Maker {
                 let state = &part["state"];
                 let name = part["name"].as_str().unwrap_or_default();
                 let mut body = tool_body(name, &state["input"]);
-                let status = match state["status"].as_str() {
-                    Some("completed") => ItemStatus::Done,
-                    Some("error") => ItemStatus::Failed,
-                    _ => ItemStatus::Running,
-                };
+                let status = status_of(state);
                 if status != ItemStatus::Running {
                     let out = match status {
                         ItemStatus::Failed if state["content"].is_null() => {
@@ -422,6 +548,25 @@ impl Maker {
                     (_, status) => status,
                 };
                 let id = (part["id"].as_str().map(str::to_string)).unwrap_or(id);
+                if let Body::Tool {
+                    class: ToolClass::Agent,
+                    output,
+                    ..
+                } = &mut body
+                {
+                    let metadata = &state["metadata"];
+                    if metadata["background"] == true {
+                        output.clear();
+                    }
+                    *output = task_result(output).to_string();
+                    let child =
+                        (metadata["sessionId"].as_str()).or_else(|| metadata["sessionID"].as_str());
+                    if let Some(child) = child.filter(|child| child.starts_with("ses_")) {
+                        let running = status == ItemStatus::Running;
+                        self.children
+                            .push((self.items.len(), child.to_string(), running));
+                    }
+                }
                 self.push(id, created, done, status, body);
             }
             _ => {}
@@ -703,6 +848,94 @@ mod tests {
         ));
         assert_eq!(maker.items[6].item.id, "m4");
         assert_eq!(maker.items[2].item.id, "call_1");
+    }
+
+    /// 只答子会话 `ses_child` 的消息（新的在前），数问了几次。
+    fn serve(messages: Value) -> (Http, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{BufRead as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let http = Http::new(listener.local_addr().unwrap().port(), "u", "p");
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut lines = std::io::BufReader::new(stream.try_clone().unwrap()).lines();
+                let first = lines.next().unwrap().unwrap();
+                while lines
+                    .next()
+                    .is_some_and(|line| line.is_ok_and(|line| !line.is_empty()))
+                {}
+                assert!(first.starts_with("GET /api/session/ses_child/message"));
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let body = json!({ "data": messages, "cursor": {} }).to_string();
+                let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ";
+                write!(stream, "{head}{}\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        (http, asked)
+    }
+
+    #[test]
+    fn 子任务的各步挂到起它的调用上() {
+        let task = |state: Value| {
+            let mut maker = Maker::default();
+            maker.message(
+                &json!({"id": "m1", "type": "assistant", "time": {"created": 1_000_000},
+                "content": [{"type": "tool", "id": "call_1", "name": "task", "state": state,
+                             "time": {"created": 1_000_100}}]}),
+            );
+            maker
+        };
+        let input = json!({"description": "查调用方", "subagent_type": "explore", "prompt": "…"});
+        let metadata = json!({"parentSessionId": "ses_main", "sessionId": "ses_child"});
+        let steps = json!([
+            {"type": "assistant", "finish": "stop", "content": [{"type": "text", "text": "共 3 处"}]},
+            {"type": "assistant", "finish": "tool-calls", "content": [
+                {"type": "text", "text": "先搜"},
+                {"type": "tool", "id": "s1", "name": "grep", "time": {"created": 5, "completed": 9},
+                 "state": {"status": "completed", "input": {"pattern": "login", "path": "src"},
+                           "content": [{"type": "text", "text": "很长的结果"}]}},
+                {"type": "tool", "id": "s2", "name": "bash", "time": {"created": 10},
+                 "state": {"status": "running", "input": {"command": "ls\ncat x"}}}]},
+            {"type": "user", "text": "查调用方"},
+        ]);
+        let (http, asked) = serve(steps);
+        let books = Books::new(1);
+        let shown = |maker: Maker| {
+            let (at, child, running) = maker.children[0].clone();
+            let mut rec = maker.items[at].clone();
+            attach_sub(&http, &books, &mut rec, &child, running);
+            match rec.item.body {
+                Body::Tool { sub, output, .. } => (sub.unwrap(), output),
+                other => panic!("{other:?}"),
+            }
+        };
+
+        // 还在做：每次重读，不写报告
+        let state = json!({"status": "running", "input": input, "metadata": metadata});
+        let (sub, output) = shown(task(state));
+        assert_eq!((sub.total, output.as_str()), (2, ""));
+        assert!(matches!(&sub.steps[0].body,
+            Body::Tool { class: ToolClass::Search, target, output, .. } if target == "login" && output.is_empty()));
+        assert!(matches!(&sub.steps[1].body, Body::Command { command, .. } if command == "ls"));
+
+        // 做完了：结果去掉外面包着的，读一次就记着
+        let state = json!({"status": "completed", "input": input, "metadata": metadata,
+            "content": [{"type": "text", "text": "<task id=\"ses_child\" state=\"completed\">\n<task_result>\n一共 3 处\n</task_result>\n</task>"}]});
+        for _ in 0..2 {
+            let (sub, output) = shown(task(state.clone()));
+            assert_eq!((sub.total, output.as_str()), (2, "一共 3 处"));
+            assert_eq!(sub.steps[1].status, ItemStatus::Stopped);
+        }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // 起在后台的：调用的结果是给模型看的话，换成子任务最后说的
+        let mut metadata = metadata;
+        metadata["background"] = json!(true);
+        let state = json!({"status": "completed", "input": input, "metadata": metadata,
+            "content": [{"type": "text", "text": "The task is working in the background."}]});
+        assert_eq!(shown(task(state)).1, "共 3 处");
     }
 
     #[test]

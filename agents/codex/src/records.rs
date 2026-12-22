@@ -9,19 +9,22 @@
 //!   命令在记录里看不到，只有画面上的「在干活」。
 //! - `turn_context`、`thread_settings_applied` 是现在的模型、思考深度、批准方式；`token_count` 是上下文
 //!   用了多少。
-//! - `response_item`（发给模型的原文）、`world_state`、`token_usage_record` 不用，不展开。
+//! - `response_item`（发给模型的原文）、`world_state`、`token_usage_record` 不用，不展开。只有图例外：
+//!   `ImageView`、`UserMessage` 里只有路径（文件多半已经删了、又被别的图盖掉），图本身在原文里。看了几张，
+//!   接着的工具输出里就照先后带几张；用户发的在他那句话前面的原文里。记下是哪一行的第几张，要时再取。
 //!
 //! 文件能很大（一张生成的图就几 MB）：记住读到哪，只读新增的行。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use fr_core::agent::{Body, EditOp, Fail, FileEdit, Item, ItemStatus, ToolClass};
+use fr_core::agent::{Body, EditOp, Fail, FileEdit, Image, Item, ItemStatus, ToolClass};
 use fr_plugin::proto::{
-    ContextUse, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop, TurnStop,
+    ContextUse, ImageData, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop,
+    TurnStop,
 };
 use serde_json::Value;
 
@@ -146,6 +149,7 @@ impl Book {
             if line.last() != Some(&b'\n') {
                 break;
             }
+            self.reader.offset = self.offset;
             self.offset += line.len() as u64;
             self.reader.line(&line);
         }
@@ -249,6 +253,12 @@ struct Reader {
     info_changed: u64,
     /// 上下文一共多大（一轮开始时写的）
     window: u64,
+    /// 正在读的这一行从文件的哪里开始
+    offset: u64,
+    /// 看了图、图还没读到的那几条（在 `items` 里的位置），照先后
+    views: VecDeque<usize>,
+    /// 用户最近发的图：原文写在他那句话前面
+    sent: Vec<Image>,
 }
 
 /// 这一行是哪一类：开头的几个字段里找 `"type":"…"`，不为了跳过一行把它整个展开。
@@ -260,13 +270,94 @@ fn kind(line: &[u8]) -> Option<&str> {
     std::str::from_utf8(&head[from..from + len]).ok()
 }
 
+/// 一行里的图：`response_item` 的原文（`input_image`，`data:` 网址），或者 MCP 工具的结果。给类型和
+/// base64 的数据。
+fn shots(payload: &Value) -> impl Iterator<Item = (&str, &str)> {
+    let parts = (payload["output"].as_array())
+        .or_else(|| payload["content"].as_array())
+        .or_else(|| payload["item"]["result"]["content"].as_array());
+    parts
+        .into_iter()
+        .flatten()
+        .filter_map(|part| match part["type"].as_str()? {
+            "input_image" => {
+                let (mime, data) = (part["image_url"].as_str()?)
+                    .strip_prefix("data:")?
+                    .split_once(";base64,")?;
+                Some((mime, data))
+            }
+            "image" => Some((part["mimeType"].as_str()?, part["data"].as_str()?)),
+            _ => None,
+        })
+}
+
+/// `records.image`：编号是「这一行从哪里开始:第几张」。
+pub fn image(path: &Path, id: &str) -> Option<ImageData> {
+    let (offset, nth) = id.split_once(':')?;
+    let (offset, nth): (u64, usize) = (offset.parse().ok()?, nth.parse().ok()?);
+    let mut file = File::open(path).ok()?;
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut line = Vec::new();
+    BufReader::with_capacity(256 * 1024, file)
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    let value: Value = serde_json::from_slice(&line).ok()?;
+    let (mime, data) = shots(&value["payload"]).nth(nth)?;
+    Some(ImageData {
+        mime: mime.to_string(),
+        data: data.to_string(),
+    })
+}
+
 impl Reader {
+    /// 正在读的这一行里的图。
+    fn shots(&self, payload: &Value) -> Vec<Image> {
+        (shots(payload).enumerate())
+            .map(|(nth, (mime, _))| Image {
+                mime: mime.to_string(),
+                id: format!("{}:{nth}", self.offset),
+                name: String::new(),
+            })
+            .collect()
+    }
+
+    /// 发给模型的原文：只为里面的图展开（有看了图还没读到图的，或者是用户发的）。
+    fn raw(&mut self, line: &[u8]) {
+        const IMAGE: &str = "\"type\":\"input_image\"";
+        let head = &line[..line.len().min(400)];
+        let has = |text: &[u8]| head.windows(text.len()).any(|part| part == text);
+        let output = !self.views.is_empty() && has(b"_call_output\"");
+        let user = has(b"\"role\":\"user\"");
+        if !(output || user) || !std::str::from_utf8(line).is_ok_and(|text| text.contains(IMAGE)) {
+            return;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        let found = self.shots(&value["payload"]);
+        if user {
+            self.sent = found;
+            return;
+        }
+        for shot in found {
+            let entry = (self.views.pop_front()).and_then(|at| self.items.get_mut(at));
+            let Some(entry) = entry else {
+                return;
+            };
+            if let Body::Tool { images, .. } = &mut entry.rec.item.body {
+                images.push(shot);
+                entry.rec.rev += 1;
+                entry.changed = self.epoch;
+            }
+        }
+    }
+
     fn line(&mut self, line: &[u8]) {
-        // 发给模型的原文、环境的快照、用量的流水：不用，也不展开（都很大）
-        if matches!(
-            kind(line),
-            Some("response_item" | "world_state" | "token_usage_record")
-        ) {
+        if kind(line) == Some("response_item") {
+            return self.raw(line);
+        }
+        // 环境的快照、用量的流水：不用，也不展开（都很大）
+        if matches!(kind(line), Some("world_state" | "token_usage_record")) {
             return;
         }
         let Ok(value) = serde_json::from_slice::<Value>(line) else {
@@ -371,9 +462,26 @@ impl Reader {
         let item = &payload["item"];
         let started = payload["started_at_ms"].as_u64().unwrap_or(at);
         let ended = payload["completed_at_ms"].as_u64().unwrap_or(at);
-        let Some((body, status)) = item_body(item) else {
+        let sent = match item["type"] == "UserMessage" {
+            true => std::mem::take(&mut self.sent),
+            false => Vec::new(),
+        };
+        let Some((mut body, status)) = item_body(item) else {
             return;
         };
+        match &mut body {
+            // 张数对得上的才算是这句话的
+            Body::User { text, images } if !sent.is_empty() && sent.len() == attached(item) => {
+                if text == NO_TEXT {
+                    text.clear();
+                }
+                *images = sent;
+            }
+            Body::Tool { images, .. } if item["type"] == "McpToolCall" => {
+                *images = self.shots(payload);
+            }
+            _ => {}
+        }
         // 一轮之外写的（旧记录、接着上次的）：算新的一轮
         if !self.open {
             self.begin_turn(started);
@@ -386,6 +494,9 @@ impl Reader {
             self.note(|info| &mut info.title, Some(&title));
         }
         let id = item["id"].as_str().map(str::to_string);
+        if item["type"] == "ImageView" {
+            self.views.push_back(self.items.len());
+        }
         self.push(id, started, ended, status, body);
     }
 
@@ -442,6 +553,7 @@ impl Reader {
             self.close_turn(Stop::Interrupted, None, String::new(), last);
         }
         self.turn += 1;
+        self.views.clear();
         self.started = at;
         self.open = true;
         self.turn_id = None;
@@ -474,6 +586,16 @@ impl Reader {
     }
 }
 
+/// 用户只发了图、图又没读到时写的
+const NO_TEXT: &str = "[图片]";
+
+/// 用户的一句话带了几张图。
+fn attached(item: &Value) -> usize {
+    (item["content"].as_array().into_iter().flatten())
+        .filter(|part| matches!(part["type"].as_str(), Some("local_image" | "image")))
+        .count()
+}
+
 /// Codex 的一条 → 我们的一条。不画的（空的回答、空的思考、不认得的）是 None。
 fn item_body(item: &Value) -> Option<(Body, ItemStatus)> {
     let text = |key: &str| item[key].as_str().unwrap_or_default().to_string();
@@ -491,14 +613,10 @@ fn item_body(item: &Value) -> Option<(Body, ItemStatus)> {
     };
     Some(match item["type"].as_str()? {
         "UserMessage" => {
-            let content = item["content"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-            let images = (content.iter())
-                .filter(|part| matches!(part["type"].as_str(), Some("local_image" | "image")))
-                .count();
             let text = texts(&item["content"], "\n");
-            let text = match (text.trim().is_empty(), images) {
+            let text = match (text.trim().is_empty(), attached(item)) {
                 (true, 0) => return None,
-                (true, _) => "[图片]".to_string(),
+                (true, _) => NO_TEXT.to_string(),
                 (false, _) => text.trim().to_string(),
             };
             let body = Body::User {
@@ -613,7 +731,7 @@ fn item_body(item: &Value) -> Option<(Body, ItemStatus)> {
             Body::Tool {
                 class: ToolClass::Read,
                 name: "imageView".into(),
-                target: text("path"),
+                target: plain_path(&text("path")),
                 detail: String::new(),
                 input: String::new(),
                 output: String::new(),
@@ -700,10 +818,7 @@ fn quiet(parsed: &[Value]) -> Option<(ToolClass, String, String)> {
 /// `file:///C:/x`、`file:///home/x` → 普通的路径。
 fn plain_path(path: &str) -> String {
     match path.strip_prefix("file://") {
-        Some(rest) => match rest.strip_prefix('/') {
-            Some(drive) if drive.as_bytes().get(1) == Some(&b':') => drive.to_string(),
-            _ => rest.to_string(),
-        },
+        Some(rest) => fr_core::term_link::file_url_path(rest),
         None => path.to_string(),
     }
 }
