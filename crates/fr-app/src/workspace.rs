@@ -540,6 +540,7 @@ impl Workspace {
                     }
                     Go::Sessions => this.show_terms(window, cx),
                     Go::Provider { program } => this.swap_provider(program, window, cx),
+                    Go::Host(host) => this.glance_host(host.clone(), window, cx),
                 },
             ),
             cx.subscribe_in(&board, window, |this, _, event: &Waiting, window, cx| {
@@ -2240,6 +2241,13 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn host_id(&self) -> String {
         self.host.clone()
+    }
+
+    /// 开着管理页时停在哪一项（界面测试核对用）。
+    #[cfg(test)]
+    pub(crate) fn managing(&self, cx: &App) -> Option<crate::manager::Section> {
+        (self.page == Page::Servers && !self.showing_settings)
+            .then(|| self.manager.read(cx).section())
     }
 
     /// 设置页开着没有（界面测试核对用）。

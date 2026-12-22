@@ -12,6 +12,7 @@ winresource = "0.1"
 
 [dependencies]
 fr-core.workspace = true
+fr-front.workspace = true
 fr-channel.workspace = true
 fr-mount.workspace = true
 fr-ui.workspace = true

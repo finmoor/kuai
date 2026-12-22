@@ -82,6 +82,7 @@ mod create;
 mod details;
 mod drag;
 mod export;
+mod hosts;
 mod keys;
 mod lifecycle;
 mod menus;
@@ -125,6 +126,8 @@ pub enum Go {
     Sessions,
     /// 到「管理此主机 → AI 程序」改程序 `program` 的「画面和操作」由谁提供
     Provider { program: String },
+    /// 左栏底部的弹窗里点了这台主机：窗口所在的看它的「概览」，别的同主机菜单
+    Host(String),
 }
 
 /// 右边的画面。
@@ -322,8 +325,10 @@ pub struct TermOverview {
     tree_clip: Option<Bounds<Pixels>>,
     /// 左栏底部的「额度」
     quota: Entity<quota::QuotaPanel>,
+    /// 左栏底部、额度上面的主机占用
+    hosts: Entity<hosts::HostsPanel>,
     focus: FocusHandle,
-    _observe: Subscription,
+    _observe: [Subscription; 2],
 }
 
 impl EventEmitter<Go> for TermOverview {}
@@ -461,8 +466,13 @@ impl TermOverview {
             this.sync(window, cx);
             cx.notify();
         });
-        let quota =
-            cx.new(|cx| quota::QuotaPanel::new(app.clone(), board.clone(), host.clone(), cx));
+        let hosts = cx.new(|cx| hosts::HostsPanel::new(app.clone(), host.clone(), cx));
+        let pick = cx.subscribe(&hosts, |_, _, event: &hosts::PickHost, cx| {
+            cx.emit(Go::Host(event.0.clone()))
+        });
+        let above = hosts.clone();
+        let quota = cx
+            .new(|cx| quota::QuotaPanel::new(app.clone(), board.clone(), host.clone(), above, cx));
         Self {
             app,
             board,
@@ -504,8 +514,9 @@ impl TermOverview {
             archive_page: None,
             tree_clip: None,
             quota,
+            hosts,
             focus: cx.focus_handle(),
-            _observe: observe,
+            _observe: [observe, pick],
         }
     }
 
@@ -556,7 +567,9 @@ impl TermOverview {
             None => self.left.remove(&old),
         };
         self.back_to = self.left.get(&host).cloned();
-        self.quota.update(cx, |quota, cx| quota.set_host(host, cx));
+        self.quota
+            .update(cx, |quota, cx| quota.set_host(host.clone(), cx));
+        self.hosts.update(cx, |hosts, cx| hosts.set_host(host, cx));
         self.repo = None;
         self.shown = None;
         self.opening = None;

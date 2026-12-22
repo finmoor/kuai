@@ -196,6 +196,10 @@ pub struct SshPage {
     detail: bool,
     /// 正盯着的那台主机的负载
     load: Option<detail::Load>,
+    /// 「负载」里「占用最多的进程」展开着，按什么排
+    load_top: bool,
+    load_by: crate::load::By,
+    screen: crate::load::OnScreen,
     /// 右边显示的是那台主机的文件，不是终端
     filing: bool,
     /// 各台主机的文件（按主机 id），点过「文件」、往终端里拖过文件才有
@@ -316,6 +320,9 @@ impl SshPage {
             broadcast: false,
             detail: false,
             load: None,
+            load_top: false,
+            load_by: Default::default(),
+            screen: Default::default(),
             filing: false,
             files: HashMap::new(),
             drop_over: None,
@@ -1867,6 +1874,7 @@ impl SshPage {
 impl Render for SshPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_refresh(false, cx);
+        crate::load::on_screen(window, cx, |this| &mut this.screen, Self::screen_changed);
         let viewport = f32::from(window.viewport_size().width);
         let collapsed = self.app.read(cx).settings.layout.sidebar_collapsed;
         let full = match collapsed {

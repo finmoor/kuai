@@ -17,6 +17,7 @@ use crate::testkit::{
 use crate::workspace::Workspace;
 
 mod export;
+mod host_info;
 mod html;
 mod links;
 mod notify;

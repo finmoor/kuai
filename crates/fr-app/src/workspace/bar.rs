@@ -46,7 +46,21 @@ impl Workspace {
 
     // ---- 换主机 ----
 
-    /// 主机按钮的菜单里点了一台：已经有它的窗口就切到那个窗口，没有就把这个窗口换成它。
+    /// 会话页左栏底部的弹窗里点了一台：窗口所在的看它的「概览」，别的同主机菜单。
+    pub(super) fn glance_host(
+        &mut self,
+        host: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match host == self.host {
+            true => self.open_host_section(crate::manager::Section::Overview, window, cx),
+            false => self.pick_host(host, window, cx),
+        }
+    }
+
+    /// 主机按钮的菜单里点了一台：已经有它的窗口就切到那个窗口，没有就把这个窗口换成它；已停用的到它的
+    /// 「连接」。
     fn pick_host(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {
         if host == self.host {
             self.show_terms(window, cx);
@@ -58,7 +72,13 @@ impl Workspace {
                     .update(cx, |_, window, _| window.activate_window())
                     .ok();
             }),
-            None => self.set_host(host, window, cx),
+            None => {
+                let disabled = self.app.read(cx).server_disabled(&host);
+                self.set_host(host, window, cx);
+                if disabled {
+                    self.open_host_section(crate::manager::Section::Conn, window, cx);
+                }
+            }
         }
     }
 

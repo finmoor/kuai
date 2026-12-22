@@ -89,6 +89,8 @@ pub struct ManagerView {
     discovered: std::collections::HashMap<String, Discovered>,
     /// 一个仓库的工作树页（仓库那一行的「工作树」）：开着时盖住仓库列表
     worktrees: Option<(Entity<crate::worktree_page::WorktreePage>, Subscription)>,
+    /// 「概览」那一页（哪台主机的）
+    overview: Option<Entity<crate::overview_page::OverviewPage>>,
     /// 「AI 程序」那一页（哪台主机的）
     programs: Option<(Entity<crate::programs_page::ProgramsPage>, Subscription)>,
     /// 「插件」那一页（哪台主机的）：「AI 程序」的提供方、左栏的数也读它
@@ -113,6 +115,8 @@ pub enum AddRepo {
 /// 左边的几项（原型 `docs/design/host-pages/design-demos/host-pages-v2.html` 的「管理此主机」）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
+    /// 占用（见 `overview_page.rs`）；主机没有的（没连着、版本旧）看到的是「仓库」
+    Overview,
     Repos,
     /// 新建终端的预设（存在这台主机上，见 `presets.rs`）
     Presets,
@@ -209,7 +213,7 @@ impl ManagerView {
             scan,
             board,
             host: LOCAL.to_string(),
-            section: Section::Repos,
+            section: Section::Overview,
             filter: String::new(),
             selected: None,
             visible: false,
@@ -220,6 +224,7 @@ impl ManagerView {
             skill_card: None,
             discovered: std::collections::HashMap::new(),
             worktrees: None,
+            overview: None,
             programs: None,
             plugins: None,
             notify: None,
@@ -725,7 +730,7 @@ impl ManagerView {
     }
 
     /// 开着这一页时窗口换了主机：停在原来那一栏。那台没有这一栏的（本机没有「连接」，经别的主机
-    /// 连的没有「目录映射」）留在「仓库」。
+    /// 连的没有「目录映射」）留在「概览」。
     pub fn keep_section(&mut self, section: Section, cx: &mut Context<Self>) {
         let has = match section {
             Section::Conn => self.host != LOCAL,
@@ -737,6 +742,38 @@ impl ManagerView {
             self.worktrees = None;
             cx.notify();
         }
+    }
+
+    /// 有没有「概览」：主机认得 `system` 才有；看过的断开以后还在，上面写着没连接。
+    fn has_overview(&self, host: &str, cx: &App) -> bool {
+        match self.app.read(cx).live_conn(host) {
+            Some(conn) => conn.can(fr_core::protocol::CAP_SYSTEM),
+            None => (self.overview.as_ref()).is_some_and(|page| page.read(cx).key() == host),
+        }
+    }
+
+    /// 右边显示的是哪一项。
+    fn shown_section(&self, host: &str, cx: &App) -> Section {
+        match self.section {
+            Section::Overview if !self.has_overview(host, cx) => Section::Repos,
+            section => section,
+        }
+    }
+
+    /// 「概览」那一页：换了主机重新建。
+    fn overview_page(
+        &mut self,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::overview_page::OverviewPage> {
+        use crate::overview_page::OverviewPage;
+        if let Some(page) = self.overview.as_ref().filter(|p| p.read(cx).key() == key) {
+            return page.clone();
+        }
+        let app = self.app.clone();
+        let page = cx.new(|cx| OverviewPage::new(app, key, cx));
+        self.overview = Some(page.clone());
+        page
     }
 
     /// 「插件」那一页：主机认得 `plugins` 才有，换了主机重新建。
@@ -847,7 +884,7 @@ impl ManagerView {
         cx.notify();
     }
 
-    /// 窗口换了主机：这一页跟着管那台，回到「仓库」。
+    /// 窗口换了主机：这一页跟着管那台，回到「概览」。
     pub fn set_host(&mut self, host: String, cx: &mut Context<Self>) {
         if self.host != host {
             self.host = host;
@@ -855,7 +892,7 @@ impl ManagerView {
             self.conn_form = None;
             self.selected = None;
             self.worktrees = None;
-            self.section = Section::Repos;
+            self.section = Section::Overview;
             self.filter.clear();
             if self.visible {
                 self.want_scan(cx);
@@ -1458,7 +1495,7 @@ impl ManagerView {
             }))
     }
 
-    /// 左边：顶上是这台主机，下面是仓库、连接、常驻进程、目录映射；经它连的别的主机列在后面；
+    /// 左边：顶上是这台主机，下面是概览、仓库、连接、常驻进程、目录映射；经它连的别的主机列在后面；
     /// 最下面「移除主机…」。别的主机不在这一页出现（在标题栏的主机菜单里）。
     fn render_side(
         &self,
@@ -1496,13 +1533,14 @@ impl ManagerView {
                     .filter(|(page, _)| page.read(cx).key() == host)
                     .map_or(0, |(page, _)| page.read(cx).waiting())
             });
+        let shown = self.shown_section(&host, cx);
         let item = |section: Section, icon: IconName, label: &'static str, count: Option<usize>| {
             Self::nav_row(
                 label,
                 icon,
                 label.into(),
                 count,
-                on_host && self.section == section,
+                on_host && shown == section,
                 cx,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1510,7 +1548,13 @@ impl ManagerView {
                 this.want_scan(cx);
             }))
         };
-        let mut rows: Vec<AnyElement> = vec![
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if self.has_overview(&host, cx) {
+            rows.push(
+                item(Section::Overview, IconName::Activity, tr("概览"), None).into_any_element(),
+            );
+        }
+        rows.push(
             item(
                 Section::Repos,
                 IconName::FolderGit2,
@@ -1518,7 +1562,7 @@ impl ManagerView {
                 repo_count,
             )
             .into_any_element(),
-        ];
+        );
         let preset_count = fr_ui::presets::all(&self.host_key(cx), cx).len();
         rows.push(
             item(
@@ -2916,12 +2960,13 @@ impl Render for ManagerView {
         let compact = viewport < fr_git::repo_rows::COMPACT_BELOW;
         // 经这台连的别的主机：一页看完（连接情况、常驻进程、仓库）；这台自己按左边选的那一项
         let relay = selected != self.host_key(cx);
+        let section = self.shown_section(&host, cx);
         let mut parts: Vec<AnyElement> = Vec::new();
         if relay {
             let (head, failure) = self.render_head(&selected, colors, cx);
             parts.push(head);
             parts.extend(failure.map(|notice| self.render_notice(&selected, notice, colors, cx)));
-        } else if self.section == Section::Conn {
+        } else if section == Section::Conn {
             // 表单在左（和添加主机页是同一张），状态在右
             let form = self.conn_form(&selected, window, cx);
             let card = self.render_conn_card(&selected, colors, cx);
@@ -2934,7 +2979,10 @@ impl Render for ManagerView {
                     .into_any_element(),
             );
         }
-        if relay || self.section == Section::Daemon {
+        if !relay && section == Section::Overview {
+            parts.push(self.overview_page(&selected, cx).into_any_element());
+        }
+        if relay || section == Section::Daemon {
             // 在运行多久、开机时启动、代理、重启（定时任务要它在）
             let proxy = self
                 .proxy_field(&selected, window, cx)
@@ -2955,28 +3003,28 @@ impl Render for ManagerView {
         let worktrees = (self.worktrees.as_ref())
             .map(|(page, _)| page.clone())
             .filter(|page| fr_ui::machines::machine_of(page.read(cx).entry()) == selected);
-        if relay || self.section == Section::Repos {
+        if relay || section == Section::Repos {
             match worktrees {
                 Some(page) => parts.push(page.into_any_element()),
                 None => parts.push(self.render_repos(&selected, colors, compact, !relay, cx)),
             }
         }
-        if !relay && self.section == Section::Programs {
+        if !relay && section == Section::Programs {
             parts.push(self.programs_page(&selected, cx).into_any_element());
         }
         if !relay
-            && self.section == Section::Plugins
+            && section == Section::Plugins
             && let Some(page) = plugins
         {
             parts.push(page.into_any_element());
         }
-        if !relay && self.section == Section::Notify {
+        if !relay && section == Section::Notify {
             parts.push(self.notify_page(&selected, cx).into_any_element());
         }
-        if !relay && self.section == Section::Web {
+        if !relay && section == Section::Web {
             parts.push(self.web_page(&selected, window, cx).into_any_element());
         }
-        if !relay && self.section == Section::Presets {
+        if !relay && section == Section::Presets {
             parts.push(fr_ui::presets::host_section(&self.app, &selected, cx));
             let loaded = self.app.read(cx).machine(&selected).is_some();
             if loaded && let Some(card) = self.skill_card(&selected, cx) {
@@ -2985,7 +3033,7 @@ impl Render for ManagerView {
         }
         // 目录映射那一栏自己带标题
         if !relay
-            && self.section == Section::Maps
+            && section == Section::Maps
             && let Some(server) = self.app.read(cx).server(&selected).cloned()
         {
             parts.push(fr_ui::mapping::section(&self.app, &server, cx));

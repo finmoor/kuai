@@ -4,26 +4,27 @@
 //! 负载同一时间只盯一台：主机页选中的那台，或者详情面板开着时眼前这个终端的主机；不看了就停
 //! （那边的 ssh 跟着结束）。
 
-use std::time::Duration;
+use std::sync::Arc;
 
 use fr_core::protocol::SystemInfo;
-use futures::StreamExt as _;
 use gpui_kit::component::notification::NotificationType;
 
 use super::*;
+use crate::load::{self, Bar, Past};
 
 /// 详情面板的宽度
 const WIDTH: f32 = 280.;
-/// 负载读不到（主机连不上、断了）时隔这么久再试
-const RETRY: Duration = Duration::from_secs(15);
 
 /// 正盯着的那台主机的负载。
+#[derive(Default)]
 pub(super) struct Load {
     host: String,
     latest: Option<SystemInfo>,
-    /// 读不出来（不是 Linux、连不上）：不显示
+    past: Past,
+    /// 读不出来（不是 Linux）：不显示
     none: bool,
-    _task: Task<()>,
+    /// 正在读；前面是连不连同进程、从哪条连接读，变了就重新开始
+    reading: Option<((bool, Option<usize>), Task<()>)>,
 }
 
 fn now_secs() -> u64 {
@@ -56,143 +57,181 @@ impl SshPage {
 
     /// 对上要看的那台：换了就重新盯，不看了就停。
     pub(super) fn sync_load(&mut self, lines: &[HostLines], cx: &mut Context<Self>) {
-        let wanted = self.load_wanted(lines);
-        if self.load.as_ref().map(|load| &load.host) == wanted.as_ref() {
+        let Some(host) = self.load_wanted(lines) else {
+            self.load = None;
+            return;
+        };
+        let (home, top) = (self.home.clone(), self.load_top);
+        let conn = self.app.read(cx).ssh_conn(&home);
+        let from = (top, conn.map(|conn| Arc::as_ptr(&conn) as usize));
+        let load = self.load.get_or_insert_default();
+        if load.host != host {
+            *load = Load {
+                host: host.clone(),
+                ..Default::default()
+            };
+        }
+        if load.none || !self.screen.yes() {
+            load.reading = None;
             return;
         }
-        self.load = wanted.map(|host| {
-            let (home, id) = (self.home.clone(), host.clone());
-            let task = cx.spawn(async move |this, cx| {
-                loop {
-                    let asked = this.update(cx, |this, cx| {
-                        let app = this.app.read(cx);
-                        let conn = app.ssh_conn(&home)?;
-                        Some(conn.ssh_load(&id, Default::default()))
-                    });
-                    let Ok(stream) = asked else {
-                        return;
-                    };
-                    let (mut seen, mut failed) = (false, stream.is_none());
-                    if let Some(mut stream) = stream {
-                        while let Some(item) = stream.next().await {
-                            let Ok(load) = item else {
-                                failed = true;
-                                break;
-                            };
-                            seen = true;
-                            let told =
-                                this.update(cx, |this, cx| this.load_arrived(&id, Some(load), cx));
-                            if told.is_err() {
-                                return;
-                            }
-                        }
-                    }
-                    let told = this.update(cx, |this, cx| this.load_arrived(&id, None, cx));
-                    // 一份都没来、也没出错：这台报不出负载（不是 Linux），不再试
-                    if told.is_err() || !(seen || failed) {
-                        return;
-                    }
-                    cx.background_executor().timer(RETRY).await;
-                }
-            });
-            Load {
-                host,
-                latest: None,
-                none: false,
-                _task: task,
-            }
-        });
+        if (load.reading.as_ref()).is_some_and(|(now, _)| *now == from) {
+            return;
+        }
+        let id = host.clone();
+        let task = load::watch(
+            cx,
+            move |this: &Self, cx| {
+                let conn = this.app.read(cx).ssh_conn(&home)?;
+                Some(conn.ssh_load(&id, Default::default(), top))
+            },
+            move |this, sample, cx| this.load_arrived(&host, sample, cx),
+        );
+        load.reading = Some((from, task));
     }
 
-    fn load_arrived(&mut self, host: &str, latest: Option<SystemInfo>, cx: &mut Context<Self>) {
-        if let Some(load) = self.load.as_mut().filter(|load| load.host == host) {
-            load.none = latest.is_none();
-            load.latest = latest;
-            cx.notify();
+    /// 这一页画出来了、看不见了。
+    pub(super) fn screen_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.screen.yes()
+            && let Some(load) = &mut self.load
+        {
+            load.reading = None;
         }
+        cx.notify();
+    }
+
+    fn load_arrived(&mut self, host: &str, sample: Option<SystemInfo>, cx: &mut Context<Self>) {
+        let Some(load) = self.load.as_mut().filter(|load| load.host == host) else {
+            return;
+        };
+        load.none = sample.is_none();
+        if let Some(sample) = sample {
+            load.past.keep(sample.cpu.percent);
+            load.latest = Some(sample);
+        }
+        cx.notify();
     }
 
     pub(super) fn drop_load(&mut self) {
         self.load = None;
     }
 
-    /// 「负载」一段：CPU、内存、磁盘各一条。没在盯这台、读不出来时没有。
-    pub(super) fn render_load(&self, host: &str, cx: &App) -> Option<Div> {
+    /// 「负载」一段。没在盯这台、读不出来时没有；头一份没到时先占着位置。
+    pub(super) fn render_load(&self, host: &str, cx: &mut Context<Self>) -> Option<Div> {
         let load = (self.load.as_ref()).filter(|load| load.host == host && !load.none)?;
+        let info = (load.latest.as_ref()).map(|info| fr_front::system::view(info, ""));
+        let info = info.as_ref();
         let theme = cx.theme();
-        let (fg, muted, track, primary) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.secondary,
-            theme.primary,
-        );
-        let row = |label: &'static str, part: Option<u32>, value: String| {
-            let filled = part.unwrap_or(0).min(100) as f32 / 100.;
-            h_flex()
-                .h(px(26.))
-                .gap(px(10.))
-                .text_size(ui::text_px(12.5))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(52.))
-                        .whitespace_nowrap()
-                        .text_color(muted)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .h(px(5.))
-                        .rounded(px(3.))
-                        .bg(track)
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(filled))
-                                .rounded(px(3.))
-                                .bg(primary),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .min_w(px(74.))
-                        .text_right()
-                        .text_color(fg)
-                        .child(value),
-                )
-        };
-        let latest = load.latest.as_ref();
-        let share = |part: Option<u32>| match part {
-            Some(part) => format!("{part}%"),
-            None => "—".to_string(),
-        };
-        let cpu = latest.and_then(|load| load.cpu.percent);
-        let memory = latest.and_then(|load| load.mem.percent());
-        // 系统所在的分区
-        let disk = latest.and_then(|load| load.disks.first()?.percent());
-        let memory_text = match latest.filter(|load| load.mem.total > 0) {
-            Some(load) => format!(
-                "{} / {}",
-                fr_ui::text::human_size(load.mem.used),
-                fr_ui::text::human_size(load.mem.total)
+        let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.list_hover);
+        let (dim, line) = (ui::tones(cx).dim, ui::tones(cx).line_strong);
+        let cpu = info.and_then(|info| info.cpu);
+        let mut rows = vec![Bar::meter(tr("内存"), info.map(|info| &info.mem))];
+        if let Some(info) = info {
+            rows.extend((info.swap.iter()).map(|swap| Bar::meter(swap.name.clone(), Some(swap))));
+        }
+        match info.map(|info| info.disks.as_slice()) {
+            Some(disks @ [_, _, ..]) => rows.extend(
+                (disks.iter()).map(|disk| Bar::meter(disk.name.clone(), Some(disk)).path()),
             ),
-            None => "—".to_string(),
-        };
+            disks => rows.push(Bar::meter(
+                tr("磁盘"),
+                disks.and_then(|disks| disks.first()),
+            )),
+        }
+        let head = h_flex()
+            .items_baseline()
+            .pb(px(2.))
+            .gap(px(10.))
+            .text_size(ui::text_px(12.))
+            .child(div().flex_none().text_color(muted).child(tr("负载")))
+            .child(
+                ui::clipped(
+                    "ssh-load-system",
+                    info.map_or_else(String::new, |info| info.brief.clone()),
+                )
+                .flex_1()
+                .text_right()
+                .text_color(dim),
+            );
+        let curve = div()
+            .id("ssh-load-curve")
+            .relative()
+            .flex_none()
+            .h(px(34.))
+            .mt(px(2.))
+            .mb(px(6.))
+            .border_b_1()
+            .border_color(line)
+            .child(load.past.draw(cx))
+            .tooltip(|window, cx| ui::tip(tr("最近 5 分钟"), window, cx));
+        let net = h_flex()
+            .flex_none()
+            .h(px(26.))
+            .gap(px(10.))
+            .text_size(ui::text_px(12.5))
+            .child(div().flex_1().min_w_0().text_color(muted).child(tr("网络")))
+            .child(load::flow(info, cx));
+        let (open, by) = (self.load_top, self.load_by);
+        let me = cx.entity().downgrade();
+        let seg = open.then(|| {
+            load::by_seg(by, 20., cx, move |by, _, cx| {
+                me.update(cx, |this, cx| {
+                    this.load_by = by;
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
+        let fold = h_flex()
+            .flex_none()
+            .min_h(px(28.))
+            .justify_between()
+            .child(
+                h_flex()
+                    .id("ssh-load-top")
+                    .test_support()
+                    .h(px(28.))
+                    .mx(px(-6.))
+                    .px(px(6.))
+                    .gap(px(6.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .text_size(ui::text_px(12.5))
+                    .text_color(muted)
+                    .hover(|s| s.bg(hover).text_color(fg))
+                    .child(
+                        Icon::new(match open {
+                            true => IconName::ChevronDown,
+                            false => IconName::ChevronRight,
+                        })
+                        .size(px(13.))
+                        .flex_none(),
+                    )
+                    .child(tr("占用最多的进程"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.load_top = !this.load_top;
+                        cx.notify();
+                    })),
+            )
+            .children(seg);
+        // 刚展开时手上那一份还没有进程
+        let listed = info.filter(|info| !info.by_mem.is_empty());
         Some(
             v_flex()
+                .child(head)
                 .child(
-                    div()
-                        .pb(px(2.))
-                        .text_size(ui::text_px(12.))
-                        .text_color(muted)
-                        .child(tr("负载")),
+                    Bar::new("CPU", cpu)
+                        .value(load::percent(cpu))
+                        .tip(info.map_or_else(String::new, |info| info.cpu_model.clone()))
+                        .narrow(0, cx),
                 )
-                .child(row("CPU", cpu, share(cpu)))
-                .child(row(tr("内存"), memory, memory_text))
-                .child(row(tr("磁盘"), disk, share(disk))),
+                .child(curve)
+                .children(
+                    (rows.into_iter().enumerate()).map(|(index, row)| row.narrow(index + 1, cx)),
+                )
+                .child(net)
+                .child(fold)
+                .children(open.then(|| load::processes(listed, by, false, cx))),
         )
     }
 
