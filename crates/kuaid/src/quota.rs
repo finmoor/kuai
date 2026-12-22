@@ -268,10 +268,7 @@ fn probe(native: &Native, program: Program, command: &str) -> Result<Read> {
     match program.quota {
         Some(Kind::Claude | Kind::Codex) | None => bail!("{}", tr("无法读取额度")),
         Some(Kind::Agy) => {
-            // 不写日志（`crate::programs::quiet_args`）：几分钟问一次会越积越多。这样它会在 `crashes/`
-            // 留一个空文件，最多两个，下次正常启动时自己删掉
-            let args = crate::programs::quiet_args(program, "usage --json");
-            let output = crate::launch_env::run(command, &args, AGY_WAIT)?;
+            let output = crate::programs::ask(program, command, "usage --json", AGY_WAIT)?;
             // 找不到命令：sh 是 127，cmd 是 9009
             if matches!(output.code, Some(127 | 9009)) {
                 let program = fr_core::task::program_word(command)

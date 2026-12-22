@@ -94,8 +94,25 @@ pub struct Setup {
     pub status: Option<Status>,
     /// 不写日志的参数，查版本、额度时加（agy 每次运行都写一份日志）：后面跟 `NUL` 或 `/dev/null`
     pub no_log: Option<&'static str>,
+    /// 只问一句（额度、模型、登录状态）时不加载 MCP、插件的办法。程序自己有这样的开关的不用填
+    pub bare: Option<Bare>,
     /// Windows 上官方安装脚本装到用户目录下的这里，却不加进 PATH（`.local/bin`）
     pub user_bin: Option<&'static str>,
+}
+
+/// 给程序一个空的配置目录，它就没有 MCP、插件可加载（[`Setup::bare`]）。
+#[derive(Debug)]
+pub struct Bare {
+    /// 指定配置目录的参数
+    pub dir: &'static str,
+    /// 指定设置文件的参数：设置照用原来的
+    pub settings: &'static str,
+    /// 平时的配置目录，在主目录下
+    pub home: &'static str,
+    /// 配置目录里的设置文件
+    pub settings_file: &'static str,
+    /// 配置目录里存登录的文件（系统没有凭据库时才有）
+    pub login_file: &'static str,
 }
 
 /// 安装的命令。
@@ -963,6 +980,7 @@ const fn only(id: &'static str, name: &'static str, bins: &'static [&'static str
             login: None,
             status: None,
             no_log: None,
+            bare: None,
             user_bin: None,
         },
         preset: None,
@@ -996,6 +1014,7 @@ const NO_SETUP: Setup = Setup {
     login: None,
     status: None,
     no_log: None,
+    bare: None,
     user_bin: None,
 };
 
@@ -1055,6 +1074,7 @@ static SPECS: [Spec; 17] = [
             login: Some("claude auth login"),
             status: Some(Status::Claude),
             no_log: None,
+            bare: None,
             user_bin: Some(".local/bin"),
         },
         preset: Some(Builtin {
@@ -1137,6 +1157,7 @@ static SPECS: [Spec; 17] = [
             login: Some("codex login"),
             status: Some(Status::Codex),
             no_log: None,
+            bare: None,
             user_bin: None,
         },
         preset: Some(Builtin {
@@ -1231,6 +1252,7 @@ static SPECS: [Spec; 17] = [
             login: Some("opencode auth login"),
             status: Some(Status::OpenCode),
             no_log: None,
+            bare: None,
             user_bin: None,
         },
         // 完整的界面（用备用屏）：`opencode mini` 不占满屏幕，可是进去以后换不了模型
@@ -1321,6 +1343,14 @@ static SPECS: [Spec; 17] = [
             login: Some("agy"),
             status: Some(Status::Agy),
             no_log: Some("--log-file"),
+            // 没有不加载 MCP 的开关。`--gemini_dir` 没写进帮助，它自己起更新程序时也这样传
+            bare: Some(Bare {
+                dir: "--gemini_dir",
+                settings: "--settings",
+                home: ".gemini",
+                settings_file: "antigravity-cli/settings.json",
+                login_file: "antigravity-cli/antigravity-oauth-token",
+            }),
             user_bin: None,
         },
         preset: Some(Builtin {

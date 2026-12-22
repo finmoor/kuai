@@ -195,8 +195,17 @@ fn ask_account(program: Program, dir: Option<&Path>) -> Account {
         ),
         _ => program.bin().to_string(),
     };
-    let args = crate::programs::quiet_args(program, args);
-    let Ok(out) = crate::launch_env::run(&command, &args, WAIT) else {
+    // 它自己的服务一起来就加载 MCP，问完一起结束。登录不在配置目录里，给它一个空的
+    let command = match check {
+        Check::OpenCode => {
+            let empty = crate::programs::own_dir(program);
+            let _ = std::fs::create_dir_all(&empty);
+            let var = fr_core::task::env_word("XDG_CONFIG_HOME", &empty.to_string_lossy());
+            format!("{var} {command}")
+        }
+        _ => command,
+    };
+    let Ok(out) = crate::programs::ask(program, &command, args, WAIT) else {
         return Account::default();
     };
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
