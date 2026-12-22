@@ -9,9 +9,9 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -274,6 +274,7 @@ struct Asked {
     /// 小写
     headers: String,
     body: Value,
+    raw: Vec<u8>,
 }
 
 /// 本机的假服务器：照 `answer` 回（状态码、JSON），收到的留在 `seen`。
@@ -332,6 +333,7 @@ fn read_request(stream: &TcpStream) -> Option<Asked> {
         line: line.rsplit_once(' ')?.0.to_string(),
         headers,
         body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+        raw: body,
     })
 }
 
@@ -1942,6 +1944,121 @@ fn 从_git_地址安装_更新_带到另一台主机() {
     assert_eq!(other.kuai(&run), format!("你好，{file}"));
     let third = commit("第三版");
     assert!(outdated(&other).contains(&third[..7]));
+}
+
+/// 要登录的 git 服务：`base` 下的仓库，用户名和密码得是 `login` 里的那个。回地址，没有
+/// `git http-backend` 的是 None。
+fn private_git(base: &Path, login: Arc<Mutex<&'static str>>) -> Option<String> {
+    let backend = Path::new(&git(base, &["--exec-path"]))
+        .join("git-http-backend")
+        .with_extension(std::env::consts::EXE_EXTENSION);
+    if !backend.is_file() {
+        return missing("git http-backend");
+    }
+    let listener = listener();
+    let at = listener.local_addr().unwrap().to_string();
+    let base = base.to_path_buf();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let Some(asked) = read_request(&stream) else {
+                continue;
+            };
+            // 头是小写的
+            let want = fr_core::b64::encode(login.lock().unwrap().as_bytes()).to_lowercase();
+            if !(asked.headers).contains(&format!("authorization: basic {want}\r\n")) {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 401 X\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                continue;
+            }
+            let header = |name: &str| {
+                (asked.headers.lines())
+                    .find_map(|line| line.strip_prefix(&format!("{name}: ")))
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let (method, target) = asked.line.split_once(' ').unwrap();
+            let (path, query) = target.split_once('?').unwrap_or((target, ""));
+            let mut cgi = Command::new(&backend)
+                .env("GIT_PROJECT_ROOT", &base)
+                .env("GIT_HTTP_EXPORT_ALL", "1")
+                .env("REQUEST_METHOD", method)
+                .env("PATH_INFO", path)
+                .env("QUERY_STRING", query)
+                .env("CONTENT_TYPE", header("content-type"))
+                .env("CONTENT_LENGTH", asked.raw.len().to_string())
+                .env("HTTP_CONTENT_ENCODING", header("content-encoding"))
+                .env("GIT_PROTOCOL", header("git-protocol"))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let _ = cgi.stdin.take().unwrap().write_all(&asked.raw);
+            let out = cgi.wait_with_output().unwrap().stdout;
+            let _ = stream.write_all(b"HTTP/1.1 200 X\r\nConnection: close\r\n");
+            let _ = stream.write_all(&out);
+        }
+    });
+    Some(at)
+}
+
+#[test]
+fn 要登录的_git_地址_令牌另存_换令牌() {
+    let Some(home) = Home::new() else { return };
+    home.kuai(&["plugin", "new", "my-tool"]);
+    let source = home.dir.join("my-tool");
+    let commit = |text: &str| {
+        std::fs::write(source.join("note.txt"), text).unwrap();
+        git(&source, &["add", "-A"]);
+        git(&source, &["commit", "-q", "-m", text]);
+        git(&source, &["rev-parse", "HEAD"])[..7].to_string()
+    };
+    git(&source, &["init", "-q"]);
+    commit("一");
+    let login = Arc::new(Mutex::new("me:first-token"));
+    let Some(at) = private_git(&home.dir, login.clone()) else {
+        return;
+    };
+    let url = |login: &str| format!("http://{login}{at}/my-tool");
+    // 不问人：没给登录的马上报错
+    let failed = home.fails(&["plugin", "add", &url("")]);
+    assert!(failed.contains("git clone 失败"), "{failed}");
+    assert_eq!(
+        home.kuai(&["plugin", "add", &url("me:first-token@"), "-q"]),
+        "my-tool"
+    );
+    let kept = |what: &str| {
+        let list = std::fs::read_to_string(home.dir.join(".kuai/plugins.json")).unwrap();
+        let shown = home.kuai(&["plugin", "show", "my-tool"]);
+        assert!(shown.contains(&url("")), "{shown}");
+        [list, shown, home.log()]
+            .iter()
+            .any(|text| text.contains(what))
+    };
+    assert!(!kept("first-token"));
+    let outdated = || home.kuai(&["plugin", "outdated"]);
+    assert_eq!(outdated(), "所有插件均为最新");
+    let second = commit("二");
+    assert!(outdated().contains(&second));
+
+    // 令牌换了
+    *login.lock().unwrap() = "me:second-token";
+    assert!(outdated().contains("无法访问来源"));
+    home.fails(&["plugin", "update", "my-tool"]);
+    let failed = home.fails(&["plugin", "add", &url("me:wrong-token@")]);
+    assert!(failed.contains("无法访问来源"), "{failed}");
+    let said = home.kuai(&["plugin", "add", &url("me:second-token@")]);
+    assert_eq!(said, "已更新「my-tool」来源的登录");
+    assert!(outdated().contains(&second));
+    home.kuai(&["plugin", "update", "my-tool"]);
+    assert_eq!(outdated(), "所有插件均为最新");
+    assert!(!kept("-token"));
+
+    // 卸了，登录也没了
+    home.kuai(&["plugin", "remove", "my-tool", "--yes"]);
+    home.fails(&["plugin", "add", &url("")]);
 }
 
 /// 自己做动作的插件：不往终端里写，记下 kuaid 交来的，再照它变。说「问我」「要批准」「慢慢来」各有各的

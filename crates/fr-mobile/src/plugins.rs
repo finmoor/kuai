@@ -355,7 +355,10 @@ impl Core {
     /// 把插件 `name` 复制到主机 `to`；到了那边是「未确认」。
     pub fn plugin_copy(&self, host: String, name: String, to: String) -> Result<(), CoreError> {
         let (from, to) = (self.live(&host)?, self.live(&to)?);
-        runtime().block_on(from.plugin_copy(&name, to))?;
+        let shown = (self.inner.host_views().into_iter())
+            .find(|one| one.id == host)
+            .map_or(host, |one| one.name);
+        runtime().block_on(from.plugin_copy(&shown, &name, to))?;
         Ok(())
     }
 

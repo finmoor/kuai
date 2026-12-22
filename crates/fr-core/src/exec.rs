@@ -4,6 +4,7 @@ use crate::i18n::tr;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -124,6 +125,8 @@ impl Tree {
         self.end_with(grace, job::terminate);
         #[cfg(unix)]
         self.finish(grace);
+        #[cfg(not(any(windows, unix)))]
+        let _ = grace;
     }
 
     /// 同 [`Tree::end`]，它起的由 `rest` 结束：拿到的是装着它们的作业，可以挑着留。
@@ -132,6 +135,7 @@ impl Tree {
         self.finish(grace, rest);
     }
 
+    #[cfg(any(windows, unix))]
     fn finish(
         &self,
         grace: Duration,
@@ -471,6 +475,48 @@ pub fn spawn_env(
     ))
 }
 
+/// 没有人可以问的 git 带的环境变量：要账号、口令、确认主机密钥的马上失败。
+const UNATTENDED: [(&str, &str); 5] = [
+    ("GIT_TERMINAL_PROMPT", "0"),
+    // 空的：git 不去问任何 askpass 程序
+    ("GIT_ASKPASS", ""),
+    // Git Credential Manager 不弹登录窗口
+    ("GCM_INTERACTIVE", "never"),
+    // ssh 要问的都去问它，它总是答不上来：不在看不见的控制台里等
+    ("SSH_ASKPASS", "false"),
+    ("SSH_ASKPASS_REQUIRE", "force"),
+];
+
+/// 在 `dir` 里跑一条没有人可以问的 git（后台的、替插件取代码的），读完它的输出。最多等 `limit`，到时连它的
+/// 子进程一起结束，返回 None。`env` 是另外再带的环境变量。
+pub fn unattended(
+    dir: &Path,
+    args: &[&str],
+    limit: Duration,
+    env: &[(String, String)],
+) -> Result<Option<(Vec<u8>, Finished)>> {
+    let mut all = UNATTENDED
+        .map(|(key, value)| (key.into(), value.into()))
+        .to_vec();
+    all.extend_from_slice(env);
+    let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    let (running, killer) = spawn_env(dir, &args, None, None, &all)?;
+    let (done, waiting) = mpsc::channel::<()>();
+    let timer = std::thread::spawn(move || {
+        let late = waiting.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
+        if late {
+            killer.kill();
+        }
+        late
+    });
+    let answer = running.collect();
+    drop(done);
+    match timer.join().unwrap_or(false) {
+        true => Ok(None),
+        false => answer.map(Some),
+    }
+}
+
 impl Running {
     /// 读完标准输出，每读到一块就调用一次 `on_chunk`，然后等进程结束。
     pub fn finish(mut self, mut on_chunk: impl FnMut(&[u8])) -> Result<Finished> {
@@ -517,6 +563,43 @@ mod tests {
         let (out, finished) = running.collect().unwrap();
         assert_eq!(finished.code, Some(0));
         assert!(String::from_utf8_lossy(&out).starts_with("git version"));
+    }
+
+    #[test]
+    fn 没有人可以问的_要登录的马上失败_没有回音的到时结束() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}/a.git", listener.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut buf = [0u8; 4096];
+                let read = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..read]).to_string();
+                let silent = request.starts_with("GET /a.git/slow");
+                let _ = tx.send(request);
+                if silent {
+                    std::thread::sleep(Duration::from_secs(20));
+                }
+                let answer = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\n\
+                              Content-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        let dir = std::env::temp_dir();
+        let limit = Duration::from_secs(15);
+        let done = unattended(&dir, &["ls-remote", "--", &url], limit, &[]);
+        let (_, finished) = done.unwrap().expect("没有在时限内失败");
+        assert_ne!(finished.code, Some(0));
+        assert!(rx.recv().unwrap().starts_with("GET /a.git/info/refs"));
+        // 没有回音的：到时结束，不等子进程自己退
+        let slow = format!("{url}/slow");
+        let since = Instant::now();
+        let limit = Duration::from_millis(500);
+        let done = unattended(&dir, &["ls-remote", "--", &slow], limit, &[]);
+        assert!(done.unwrap().is_none());
+        assert!(since.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

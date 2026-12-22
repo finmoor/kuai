@@ -395,6 +395,9 @@ impl Outcome {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pack {
     pub name: String,
+    /// 从哪台主机复制来的：由转手的那一端写上，不看打包那台说什么
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
     /// git 装的：地址和取下来的提交（装过去以后照它更新）。目录装的是空的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source: String,
@@ -458,6 +461,9 @@ pub struct Plugin {
     /// 从哪装的：目录或 git 地址
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source: String,
+    /// 从哪台主机复制来的：`source` 是那台说的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
     /// 装在主机上的哪个目录
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub dir: String,
@@ -481,6 +487,9 @@ pub struct Plugin {
     /// 带来的各样（命令、文件预览、主机来源……）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub offers: Vec<Offer>,
+    /// 订阅了哪几类事（[`crate::notice::KindDef::id`]）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<String>,
     /// 清单里写了、这一版不支持的种类
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unknown: Vec<String>,
@@ -518,6 +527,15 @@ impl Plugin {
     /// 另装的、清单里没写怎么运行：只声明了几样，不起进程。
     fn declares(&self) -> bool {
         !self.builtin && self.run.is_empty() && !self.offers.is_empty()
+    }
+
+    /// 来源给人看的写法：复制来的写明从哪台主机来，地址是那台说的。
+    pub fn source_shown(&self) -> String {
+        match (self.source.as_str(), self.from.as_str()) {
+            (source, "") => source.to_string(),
+            ("", from) => crate::tf!("从主机「{from}」复制", from),
+            (source, from) => crate::tf!("{source}（从主机「{from}」复制）", source, from),
+        }
     }
 
     /// 给人看的两栏：做哪家程序、提供什么。不做哪家程序的，前一栏写它带来的那一种（几种都有写「扩展」），
@@ -720,6 +738,15 @@ fn confirm_points(plugin: &Plugin, program: &str) -> Vec<String> {
         ],
     };
     points.extend(crate::offers::points(&plugin.offers));
+    if !plugin.events.is_empty() {
+        let kinds: Vec<&str> = (plugin.events.iter())
+            .map(|id| crate::notice::Kind::by_id(id).map_or(id.as_str(), |kind| kind.label()))
+            .collect();
+        points.push(crate::tf!(
+            "可读取这些事件，包括会话、任务的名称和目录：{kinds}。",
+            kinds = kinds.join(tr("、"))
+        ));
+    }
     if plugin.resident {
         points.push(tr("启用后一直在后台运行。").to_string());
     } else if program.is_empty() {
@@ -748,11 +775,9 @@ pub fn confirm_lines(plugin: &Plugin, program: &str) -> Vec<String> {
             run = plugin.run.join(" ").as_str()
         ));
     }
-    if !plugin.source.is_empty() {
-        lines.push(crate::tf!(
-            "来源：{source}",
-            source = plugin.source.as_str()
-        ));
+    let source = plugin.source_shown();
+    if !source.is_empty() {
+        lines.push(crate::tf!("来源：{source}", source));
     }
     lines
 }
@@ -1067,7 +1092,7 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
             },
             points: confirm_points(plugin, &subject),
             run: plugin.run.join(" "),
-            source: plugin.source.clone(),
+            source: plugin.source_shown(),
             digest: plugin.digest.clone(),
         },
     }
@@ -1076,7 +1101,7 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
         name: plugin.name.clone(),
         version: plugin.version.clone(),
         about: plugin.about().to_string(),
-        source: plugin.source.clone(),
+        source: plugin.source_shown(),
         groups,
         state: match (plugin.builtin, plugin.dev, plugin.state) {
             (true, _, _) => tr("内置").to_string(),

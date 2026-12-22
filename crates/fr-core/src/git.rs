@@ -279,6 +279,19 @@ pub fn command<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> Command {
     cmd
 }
 
+/// git 报的错里说原因的那一行：前面可能有警告，后面是「检查有没有权限」这类套话。
+pub fn reason(stderr: &str) -> &str {
+    let mut lines = (stderr.lines().map(str::trim)).filter(|line| !line.is_empty());
+    let first = lines.clone().next().unwrap_or("git");
+    lines
+        .find(|line| {
+            let head = line.split(':').next().unwrap_or_default();
+            let head = head.to_lowercase();
+            !head.starts_with("cloning into") && !["warning", "hint"].contains(&head.as_str())
+        })
+        .unwrap_or(first)
+}
+
 /// 在指定仓库里执行一条 git 命令，返回标准输出的原始字节；退出码不为 0 时报错。
 pub fn run(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let out = command(repo, args)
@@ -386,5 +399,22 @@ mod env_tests {
             );
         }
         assert!((envs.iter()).any(|(k, v)| *k == "GIT_LITERAL_PATHSPECS" && v.is_some()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 报的错里挑说原因的那一行() {
+        let said =
+            "warning: x\n\nfatal: 'up' does not appear to be a git repository\nPlease make sure";
+        let found = reason(said);
+        assert_eq!(found, "fatal: 'up' does not appear to be a git repository");
+        let said = "Cloning into 'a'...\nfatal: unable to access 'https://example.com/a/'";
+        assert!(reason(said).starts_with("fatal"));
+        assert_eq!(reason("warning: only"), "warning: only");
+        assert_eq!(reason(""), "git");
     }
 }

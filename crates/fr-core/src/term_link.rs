@@ -212,7 +212,7 @@ pub fn file_url_path(rest: &str) -> String {
 }
 
 /// `%XX` 换回字。
-fn percent_decode(rest: &str) -> String {
+pub fn percent_decode(rest: &str) -> String {
     let mut bytes = Vec::with_capacity(rest.len());
     let raw = rest.as_bytes();
     let mut i = 0;

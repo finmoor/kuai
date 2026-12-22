@@ -30,6 +30,8 @@ use super::installed::{Installed, Picked};
 use super::open::Opens;
 use super::running::{Origin, Running, Start, TriggerNews, both, exited, search_path};
 use super::safe::{Owner, Safe};
+use crate::private::Stored;
+use crate::sync::LockExt as _;
 
 /// 编进来的一家：清单，和它怎么服务。
 struct Builtin {
@@ -85,6 +87,8 @@ const RECHECK: u64 = 6;
 const ICON: u64 = 32 * 1024;
 /// 各个插件的设置存在哪（`~/.kuai` 下）；密码类的在 [`Safe`] 里
 const SETTINGS: &str = "plugin-settings.json";
+/// 来源（git 地址）的登录在 [`Safe`] 里的编号
+const LOGIN: &str = "source/login";
 /// 没起来的插件过多久再试：头两次快些（电脑刚开机、正忙），之后每次一样。照它来的是自己要起的（有会话
 /// 用着、要一直跑着、挂着触发器），用户用到时照样马上试
 const RETRY: [Duration; 3] = [
@@ -197,12 +201,11 @@ fn program_id(plugin: &str, program: &str) -> String {
     format!("{plugin}/{program}")
 }
 
-/// 清单里带来的各样功能点。图标读进来（`dir` 是插件的目录；读不了、不是 SVG 的当没有）。
+/// 清单里带来的各样功能点。图标读进来（`dir` 是插件的目录，还没确认的不读它的文件；读不了、不是 SVG 的
+/// 当没有）。
 fn offers_of(manifest: &Manifest, dir: Option<&Path>) -> Vec<Offer> {
     manifest.offers(|icon| {
-        (dir.map(|dir| dir.join(icon)))
-            .filter(|file| std::fs::metadata(file).is_ok_and(|meta| meta.len() <= ICON))
-            .and_then(|file| std::fs::read_to_string(file).ok())
+        dir.and_then(|dir| super::tree::read(dir, icon, ICON).ok())
             .filter(|text| text.contains("<svg"))
             .unwrap_or_default()
     })
@@ -295,9 +298,8 @@ pub struct Plugins {
     running: Mutex<HashMap<String, Arc<Running>>>,
     /// 起、停一个插件时拿它的那一把：同一个插件同时只起一次，别的插件不用等。先拿它再拿 `running`
     starting: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    /// 各个插件的设置现在填的，存在 `settings_file`；密码类的在 `safe` 里
-    settings: Mutex<BTreeMap<String, form::Values>>,
-    settings_file: Mutex<Option<PathBuf>>,
+    /// 各个插件的设置现在填的；密码类的在 `safe` 里
+    settings: Mutex<Stored<BTreeMap<String, form::Values>>>,
     safe: Arc<Safe>,
     /// 插件问的里面要会话列表、要通知渠道的那几件怎么答（[`Plugins::set_outside`]）
     outside: Arc<OnceLock<Outside>>,
@@ -341,7 +343,6 @@ impl Default for Plugins {
             running: Mutex::new(HashMap::new()),
             starting: Mutex::default(),
             settings: Mutex::default(),
-            settings_file: Mutex::default(),
             safe: Arc::default(),
             outside: Arc::default(),
             failures: Mutex::default(),
@@ -356,11 +357,14 @@ impl Default for Plugins {
 impl Plugins {
     /// 读另装的插件和记下的选择（`root` 是 `~/.kuai`）。
     pub fn load(&self, root: PathBuf) {
-        let file = root.join(SETTINGS);
-        *self.settings.lock().unwrap_or_else(|e| e.into_inner()) = crate::private::load(&file);
-        *self.settings_file.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+        *self.settings.locked() = Stored::open(root.join(SETTINGS));
         self.safe.load(&root);
         self.store.load(root);
+        for (owner, login) in self.store.take_logins() {
+            if let Err(err) = self.safe.set(&owner, LOGIN, &login) {
+                crate::daemon::log(&format!("插件来源的登录存不下来：{err:#}"));
+            }
+        }
         self.refresh();
     }
 
@@ -371,24 +375,23 @@ impl Plugins {
 
     /// 一个插件的设置现在填的（带密码类的）：只给清单里声明了的那几样。
     fn settings_of(&self, known: &Known) -> form::Values {
-        let settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-        let kept = settings.get(&known.manifest.name).cloned();
-        drop(settings);
+        let kept = (self.settings.locked().get().get(&known.manifest.name)).cloned();
         let fields = &known.manifest.settings;
         (self.safe).whole(&known.owner, "setting", fields, &kept.unwrap_or_default())
     }
 
     /// 以前写在设置文件里的密码类搬走。
     fn move_secrets(&self) {
-        let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        let mut settings = self.settings.locked();
+        let mut all = settings.get().clone();
         let mut changed = false;
         for one in self.known() {
-            if let Some(kept) = settings.get_mut(&one.manifest.name) {
+            if let Some(kept) = all.get_mut(&one.manifest.name) {
                 changed |= (self.safe).take_in(&one.owner, "setting", &one.manifest.settings, kept);
             }
         }
-        if changed && let Err(err) = self.save_settings(&settings) {
-            crate::daemon::log(&format!("插件的设置存不下来：{err}"));
+        if changed {
+            settings.apply(|now| *now = all);
         }
     }
 
@@ -450,16 +453,6 @@ impl Plugins {
         (self.known().into_iter()).find(|known| known.manifest.name == name)
     }
 
-    fn save_settings(&self, settings: &BTreeMap<String, form::Values>) -> Result<(), String> {
-        let file = self.settings_file.lock().unwrap_or_else(|e| e.into_inner());
-        match file.as_ref() {
-            Some(file) => {
-                crate::private::save(file, Some(settings)).map_err(|err| format!("{err:#}"))
-            }
-            None => Ok(()),
-        }
-    }
-
     /// `plugin.configure`：填一个插件的设置。存下后停掉它，下次用到照新的起。
     pub fn configure(&self, name: &str, values: &form::Values) -> Result<(), String> {
         let known = (self.find(name)).ok_or_else(|| tf!("插件「{name}」未安装", name = name))?;
@@ -467,13 +460,20 @@ impl Plugins {
         if fields.is_empty() {
             return Err(tf!("插件「{name}」没有设置", name = name));
         }
-        {
-            let merged = form::merge(fields, &self.settings_of(&known), values);
-            form::check(fields, &merged)?;
-            let rest = self.put_away(name, "setting", fields, merged)?;
-            let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-            settings.insert(name.to_string(), rest);
-            self.save_settings(&settings)?;
+        let before = self.settings_of(&known);
+        let merged = form::merge(fields, &before, values);
+        form::check(fields, &merged)?;
+        let saved = self
+            .put_away(name, "setting", fields, merged)
+            .and_then(|rest| {
+                let mut settings = self.settings.locked();
+                (settings.change(|all| drop(all.insert(name.to_string(), rest))))
+                    .map_err(|err| format!("{err:#}"))
+            });
+        if let Err(err) = saved {
+            // 没存成的整个不算：密码也换回去
+            let _ = self.put_away(name, "setting", fields, before);
+            return Err(err);
         }
         self.halt(name);
         self.retry(name);
@@ -566,15 +566,16 @@ impl Plugins {
             if known.iter().any(|one| one.manifest.name == manifest.name) {
                 continue;
             }
+            let usable = found.state == api::State::Enabled;
             known.push(Arc::new(Known {
-                owner: Owner::new(&manifest.name, &found.source),
-                offers: offers_of(&manifest, Some(&found.dir)),
+                owner: found.owner,
+                offers: offers_of(&manifest, Some(&*found.dir).filter(|_| usable)),
                 manifest: Arc::new(own_program(manifest)),
                 origin: Origin::Installed {
                     dir: found.dir,
                     dev: found.dev,
                 },
-                usable: found.state == api::State::Enabled,
+                usable,
             }));
         }
         let usable: HashSet<String> = (known.iter())
@@ -788,7 +789,7 @@ impl Plugins {
                 .map(Offer::key)
                 .ok_or_else(|| tf!("插件「{name}」不能打开 .{end} 文件", name = offer, end))?,
         };
-        self.store.set_opener(&end, &pick);
+        self.store.set_opener(&end, &pick)?;
         self.refresh();
         Ok(())
     }
@@ -1102,6 +1103,7 @@ impl Plugins {
                 unchecked: found.unchecked,
                 data: self.store.data_size(&found.name),
                 source: found.source.clone(),
+                from: found.from.clone(),
                 dir: crate::dirs::shown(&found.dir.to_string_lossy()),
                 digest: found.digest.clone(),
                 program: manifest.map_or(String::new(), program),
@@ -1115,6 +1117,7 @@ impl Plugins {
                 offers: installed.map_or(Vec::new(), |one| one.offers.clone()),
                 about: manifest.map_or(String::new(), |one| one.about.clone()),
                 about_en: manifest.map_or(String::new(), |one| one.about_en.clone()),
+                events: manifest.map_or(Vec::new(), |one| one.events.subscribe.clone()),
                 unknown: manifest.map_or(Vec::new(), |one| one.unknown.clone()),
                 resident: manifest.is_some_and(|one| one.resident),
                 settings: shown.settings,
@@ -1211,23 +1214,43 @@ impl Plugins {
     /// `plugin.add`：装一个（目录或 git 地址）。装上是未确认的。`dev`：开发模式，不拷进来，直接运行那个
     /// 目录里的代码，不用确认。
     pub fn add(&self, source: &str, dev: bool) -> Result<String, String> {
+        let taken = |name: &str| self.is_builtin(name);
         let name = match dev {
-            true => self.store.add_dev(source),
-            false => self.store.add(source),
-        }?;
-        if self.builtin.iter().any(|one| one.manifest.name == name) {
-            let _ = self.store.remove(&name, false);
-            return Err(tf!(
-                "插件「{name}」与随 Kuai 提供的插件同名，无法安装",
-                name = name.as_str()
-            ));
-        }
+            true => self.store.add_dev(source, &taken)?,
+            false => {
+                let (source, login) = super::source::split_login(source.trim());
+                if !login.is_empty()
+                    && let Some(name) = self.store.from_source(&source)
+                {
+                    // 装着了，又给了登录：换令牌。先看看能不能用
+                    self.store.remote_head(&source, &login)?;
+                    (self.safe.set(&self.store.owner(&name), LOGIN, &login))
+                        .map_err(|err| format!("{err:#}"))?;
+                    return Ok(name);
+                }
+                let name = self.store.add(&source, &login, &taken)?;
+                // 存不下来的照样装上：更新时再给
+                if let Err(err) = self.safe.set(&self.store.owner(&name), LOGIN, &login) {
+                    crate::daemon::log(&format!("插件 {name} 来源的登录存不下来：{err:#}"));
+                }
+                name
+            }
+        };
+        self.retry(&name);
         self.refresh();
         Ok(name)
     }
 
+    /// 插件 `name` 来源的登录；没有、读不了是空的。
+    fn login(&self, name: &str) -> String {
+        let kept = self.safe.get(&self.store.owner(name), LOGIN);
+        kept.ok().flatten().unwrap_or_default()
+    }
+
     pub fn update(&self, name: &str) -> Result<(), String> {
-        let done = self.store.update(name, &|| self.halt(name));
+        // 取的时候照常能用，只在换的那一下停着
+        let staged = self.store.fetch_again(name, &self.login(name))?;
+        let done = self.halted(name, || self.store.swap(name, staged));
         self.retry(name);
         self.refresh();
         done
@@ -1235,7 +1258,7 @@ impl Plugins {
 
     /// 看一遍各个另装的插件的来源里有没有新版（要联网，慢）。结果和上次不一样返回 true。
     pub fn check_updates(&self) -> bool {
-        self.store.check_updates()
+        self.store.check_updates(&|name| self.login(name))
     }
 
     /// `plugin.export`：把一个另装的插件打成一份。
@@ -1245,46 +1268,50 @@ impl Plugins {
 
     /// `plugin.import`：装一份打好的。装上是未确认的。
     pub fn import(&self, pack: &api::Pack, bytes: &[u8]) -> Result<String, String> {
-        if self
-            .builtin
-            .iter()
-            .any(|one| one.manifest.name == pack.name)
-        {
-            return Err(tf!(
-                "插件「{name}」与随 Kuai 提供的插件同名，无法安装",
-                name = pack.name.as_str()
-            ));
-        }
-        let name = self.store.import(pack, bytes)?;
+        let name = (self.store).import(pack, bytes, &|name| self.is_builtin(name))?;
+        self.retry(&name);
         self.refresh();
         Ok(name)
     }
 
     /// `data`：它保存的数据、填的设置（里面有口令、令牌）一起删。
     pub fn remove(&self, name: &str, data: bool) -> Result<(), String> {
-        self.halt(name);
-        let done = self.store.remove(name, data);
-        if done.is_ok() && data {
-            (self.safe.forget(name, "")).map_err(|err| format!("{err:#}"))?;
-            let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-            if settings.remove(name).is_some() {
-                self.save_settings(&settings)?;
-            }
-        }
+        let owner = self.store.owner(name);
+        let rest = || {
+            let mut settings = self.settings.locked();
+            let done = match data {
+                true => (self.safe.forget(name, "")).and_then(|()| {
+                    match settings.get().contains_key(name) {
+                        true => settings.change(|all| drop(all.remove(name))),
+                        false => Ok(()),
+                    }
+                }),
+                // 来源不记着了，它的登录留着没用
+                false => self.safe.set(&owner, LOGIN, ""),
+            };
+            done.map_err(|err| format!("{err:#}"))
+        };
+        let done = self.halted(name, || self.store.remove(name, data, rest));
         self.retry(name);
         self.refresh();
         done
     }
 
-    /// 停下它的进程：Windows 上运行着的，目录删不掉、改不了名，数据目录里它开着的文件也是。正在起的等它
-    /// 起完再停。
+    /// 停下它的进程（[`Self::halted`]）。
     fn halt(&self, name: &str) {
+        self.halted(name, || ());
+    }
+
+    /// 停下它的进程，做完 `then` 之前不再起：Windows 上运行着的，目录删不掉、改不了名，数据目录里它开着的
+    /// 文件也是。正在起的等它起完再停。
+    fn halted<T>(&self, name: &str, then: impl FnOnce() -> T) -> T {
         let starting = self.start_lock(name);
         let _starting = starting.lock().unwrap_or_else(|e| e.into_inner());
         let stopped = (self.running.lock().unwrap_or_else(|e| e.into_inner())).remove(name);
         if let Some(stopped) = stopped {
             stopped.stop();
         }
+        then()
     }
 
     pub fn enable(&self, name: &str, digest: &str) -> Result<(), String> {
@@ -1319,7 +1346,7 @@ impl Plugins {
                 return Err(tf!("插件「{name}」不提供这一项", name = plugin));
             }
         }
-        self.store.pick(program, group, plugin);
+        self.store.pick(program, group, plugin)?;
         self.refresh();
         Ok(())
     }

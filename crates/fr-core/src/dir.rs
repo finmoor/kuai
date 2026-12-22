@@ -122,7 +122,7 @@ fn enclosing_repo(dir: &Path) -> Option<std::path::PathBuf> {
 
 /// 路径转成显示用的字符串；去掉 Windows 上 canonicalize 加的 `\\?\` 前缀。共享目录（`\\?\UNC\主机\共享`）
 /// 换回 `\\主机\共享`：只去前缀会剩下 `UNC\主机\共享`，成了相对路径。
-fn show(path: &Path) -> String {
+pub fn show(path: &Path) -> String {
     let s = path.to_string_lossy().into_owned();
     if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
         return format!(r"\\{rest}");
