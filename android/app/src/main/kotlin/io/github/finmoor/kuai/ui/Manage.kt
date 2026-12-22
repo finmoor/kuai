@@ -59,6 +59,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -286,7 +287,7 @@ internal fun TopBar(title: String, onBack: () -> Unit, close: Boolean = false) {
         ) {
             Ico(if (close) R.drawable.ic_x else R.drawable.ic_arrow_left, p.fg)
         }
-        Text(title, color = p.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        Text(title, color = p.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

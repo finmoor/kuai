@@ -80,6 +80,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -95,6 +96,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.ChatHandle
 import io.github.finmoor.kuai.core.ChatListener
@@ -368,6 +371,13 @@ fun ChatBody(core: Core, host: String, id: String, tool: Tool?, run: String? = n
             onDismissRequest = { swapping = false },
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
+            // 弹层是单独的窗口，状态栏图标的深浅不跟着主界面，自己定
+            val view = LocalView.current
+            val dark = p.dark
+            LaunchedEffect(view, dark) {
+                val window = (view.parent as? DialogWindowProvider)?.window ?: return@LaunchedEffect
+                WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !dark
+            }
             ProgramsScreen(core, host, point = info?.program) { swapping = false }
         }
     }
