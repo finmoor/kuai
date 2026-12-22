@@ -408,6 +408,19 @@ pub(super) fn handle(
                 .and_then(|using| Ok(serde_json::to_value(using)?));
             conn.reply(id, done);
         }
+        // 网关（或别的主机的 kuaid）跟着一个网页看它开在哪个端口
+        fr_core::plugins::method::VIEW_WEB => view_web(shared, conn, request),
+        // 浏览器要看插件的网页。可能要等链路
+        fr_core::plugins::method::VIEW_TICKET => {
+            let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
+            spawn(move || {
+                let browser = conn.browser.get().map(String::as_str);
+                let done = (serde_json::from_value(params).map_err(bad))
+                    .and_then(|ask| crate::web::ticket(&shared, browser, &ask))
+                    .and_then(|ticket| Ok(serde_json::to_value(ticket)?));
+                conn.reply(id, done);
+            });
+        }
         // 导出对话：要读整段记录，可能要起插件
         fr_core::export::FORMATS => {
             let formats = shared.native.formats();
@@ -1099,6 +1112,41 @@ pub(super) fn handle(
         | m::DAEMON_KEYS_DONE => logon_request(shared, conn, request),
         _ => conn.reply(id, simple(shared, &request)),
     }
+}
+
+/// `plugin.view.web`：每次换地方回一块，关了才结束。
+fn view_web(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request) {
+    let id = request.id;
+    let opens = &shared.native.plugins().opens;
+    let found = required(&request.params, "view").and_then(|view| {
+        (opens.follow(&view)).ok_or_else(|| ApiError::not_found(tr("页面已关闭")).into())
+    });
+    let pages = match found {
+        Ok(pages) => pages,
+        Err(err) => return conn.reply(id, Err(err)),
+    };
+    let flag = Arc::new(AtomicBool::new(false));
+    (conn.running.locked()).insert(id, Stop::Flag(flag.clone()));
+    let conn = conn.clone();
+    spawn(move || {
+        while !flag.load(Ordering::Relaxed) {
+            match pages.recv_timeout(Duration::from_millis(500)) {
+                Ok(page) => {
+                    let chunk = Response {
+                        id,
+                        chunk: true,
+                        result: serde_json::to_value(page).ok(),
+                        ..Default::default()
+                    };
+                    conn.out.push(&chunk, &[]);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        conn.running.locked().remove(&id);
+        conn.reply(id, Ok(json!({})));
+    });
 }
 
 /// `daemon.logon*`：保存 Windows 密码；`daemon.keys.*`：代写公钥（见 `logon`）。要等的（注册、交给提权的进程办、等活）都在

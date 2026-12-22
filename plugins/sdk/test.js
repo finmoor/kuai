@@ -282,6 +282,37 @@ test("开发文档：代码都读得进去，SDK 那一段运行得了，每个�
   server.close();
 });
 
+test("网页：只认带着那一段的，WebSocket 也是；关了连着的断开", async () => {
+  const { webPage } = require(SDK);
+  const page = await webPage((req, res) => res.end(`${req.method} ${req.url}`), {
+    height: 240,
+    socket: (req, socket) => socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n${req.url}`),
+  });
+  const { port, path: at, height } = page.web;
+  assert.equal(height, 240);
+  assert.match(at, /^\/[0-9a-f]{48}\/$/);
+  const get = (url, headers = {}) =>
+    new Promise((resolve, reject) => {
+      const request = http.get({ host: "127.0.0.1", port, path: url, headers }, (reply) => {
+        let body = "";
+        reply.on("data", (some) => (body += some)).on("end", () => resolve([reply.statusCode, body]));
+      });
+      request.on("upgrade", (_, socket, head) => {
+        let body = head.toString();
+        socket.on("data", (some) => (body += some)).on("close", () => resolve(["closed", body])).on("error", () => {});
+        setTimeout(() => page.close(), 50);
+      });
+      request.on("error", (err) => resolve([err.code]));
+    });
+  assert.deepEqual(await get(`${at}app.js?v=1`), [200, "GET /app.js?v=1"]);
+  assert.deepEqual(await get(at), [200, "GET /"]);
+  for (const wrong of ["/", at.slice(0, -1), `/${"0".repeat(48)}/`, `/x${at}`]) assert.deepEqual(await get(wrong), [403, ""]);
+  const upgrade = { Connection: "Upgrade", Upgrade: "websocket" };
+  assert.deepEqual(await get("/socket", upgrade), ["ECONNRESET"]);
+  assert.deepEqual(await get(`${at}socket`, upgrade), ["closed", "/socket"]);
+  assert.deepEqual(await get(at), ["ECONNREFUSED"]);
+});
+
 test("数据目录：存下读得回，读不了的是给的那个", async () => {
   const data = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "kuai-sdk-")), "data");
   const one = plugin(

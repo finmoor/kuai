@@ -8,6 +8,8 @@ use crate::workspaces::Workspaces;
 use fr_core::protocol::{self, Request as ApiRequest, Response as ApiResponse};
 use std::io::{BufRead as _, Read, Write};
 
+mod views;
+
 /// 一台开着网页访问的测试主机：密码是 `right`。
 struct Host {
     shared: Arc<Shared>,
