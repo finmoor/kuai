@@ -496,6 +496,11 @@ pub struct Plugin {
 }
 
 impl Plugin {
+    /// 另装的、清单里没写怎么运行：只声明了几样，不起进程。
+    fn declares(&self) -> bool {
+        !self.builtin && self.run.is_empty() && !self.offers.is_empty()
+    }
+
     /// 给人看的两栏：做哪家程序、提供什么。不做哪家程序的，前一栏写它带来的那一种（几种都有写「扩展」），
     /// 后一栏是各个名字。
     pub fn shown(&self) -> (String, String) {
@@ -672,6 +677,13 @@ pub struct Pick {
 /// 启用以后这个插件能做什么（确认时列给人看的几条）：先是共通的，再照它带来的一样样说。`program` 是它做
 /// 的那家程序的名字，不做哪家程序的是空的。
 fn confirm_points(plugin: &Plugin, program: &str) -> Vec<String> {
+    // 只声明的（shell、带网址的链接）没有代码要运行
+    if plugin.declares() {
+        let mut points = crate::offers::points(&plugin.offers);
+        points.extend(plugin.unsupported());
+        points.push(tr("文件更改后需重新确认。").to_string());
+        return points;
+    }
     let mut points = match program.is_empty() {
         // 不做哪家程序的（文件预览、通知渠道）：不碰 AI 程序
         true => vec![tr("可读取您的文件，可访问网络。").to_string()],
@@ -701,10 +713,14 @@ fn confirm_points(plugin: &Plugin, program: &str) -> Vec<String> {
 
 /// 启用前给人看的（命令行）：这个插件启用以后能做什么。
 pub fn confirm_lines(plugin: &Plugin, program: &str) -> Vec<String> {
-    let mut lines = vec![crate::tf!(
-        "启用后，插件「{name}」的代码以您的身份在此主机上运行：",
-        name = plugin.name.as_str()
-    )];
+    let name = plugin.name.as_str();
+    let mut lines = vec![match plugin.declares() {
+        false => crate::tf!(
+            "启用后，插件「{name}」的代码以您的身份在此主机上运行：",
+            name
+        ),
+        true => crate::tf!("插件「{name}」不运行自己的程序。启用后：", name),
+    }];
     let points = confirm_points(plugin, program);
     lines.extend(points.into_iter().map(|point| format!("· {point}")));
     if !plugin.run.is_empty() {
@@ -1025,6 +1041,7 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
         confirm: Confirm {
             title: crate::tf!("启用插件「{name}」？", name = plugin.name.as_str()),
             lead: match plugin.dev {
+                _ if plugin.declares() => tr("它不运行自己的程序。启用后：").to_string(),
                 true => tr("开发模式：直接运行此目录中的代码，文件更改后不再确认。它的代码以您的身份在此主机上运行：")
                     .to_string(),
                 false => tr("启用后，它的代码以您的身份在此主机上运行：").to_string(),
@@ -1336,6 +1353,30 @@ mod tests {
         assert_eq!(settings.title, "「events」的设置");
         assert_eq!((settings.fields.len(), settings.set.len()), (1, 1));
         assert_eq!(view.rows[1].resident, "常驻");
+    }
+
+    #[test]
+    fn 只声明的确认_不说运行它的代码() {
+        let offer = crate::offers::Offer {
+            plugin: "nushell".into(),
+            id: "nu".into(),
+            name: "Nushell".into(),
+            what: crate::offers::What::Shell(Default::default()),
+            ..Default::default()
+        };
+        let plugin = Plugin {
+            name: "nushell".into(),
+            offers: vec![offer],
+            ..Plugin::default()
+        };
+        assert_eq!(
+            confirm_lines(&plugin, ""),
+            [
+                "插件「nushell」不运行自己的程序。启用后：",
+                "· Shell（Nushell）：决定在此 shell 中运行命令的方式。",
+                "· 文件更改后需重新确认。"
+            ]
+        );
     }
 
     #[test]

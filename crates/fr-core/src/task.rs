@@ -12,6 +12,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::program::{Args, EffortArg, ModelArg, Models, Program, PromptArg};
+use crate::shell::Quote;
 
 /// 提示词放在哪个环境变量里。
 pub const PROMPT_ENV: &str = "KUAI_TASK_PROMPT";
@@ -534,44 +535,32 @@ pub enum Shell {
     PowerShell,
     /// `cmd.exe`：先展开 `%变量%` 再解析，提示词里的引号、`&` 会被当成命令，不拼进命令行
     Cmd,
+    /// 插件带来的（清单 `[[shell]]`）
+    Other(&'static crate::shell::Rule),
 }
 
 impl Shell {
     /// Windows 上的 shell 程序 `program` 按哪种规则引用参数。空（不知道）按 PowerShell：kuaid 找不到
     /// sshd 配的就先找它。
     pub fn of_windows_program(program: &str) -> Shell {
-        let name = (program.rsplit(['\\', '/']).next())
-            .unwrap_or_default()
-            .to_lowercase();
-        match name.trim_end_matches(".exe") {
-            "cmd" => Shell::Cmd,
-            "" | "pwsh" | "powershell" => Shell::PowerShell,
-            _ => Shell::Posix,
+        match program {
+            "" => Shell::PowerShell,
+            program => Shell::of_program(program).unwrap_or(Shell::Posix),
         }
     }
 
-    /// 主机上新开的终端用哪种 shell：Windows 看握手里 kuaid 说的默认 shell（[`crate::protocol::Hello`]
-    /// 的 `os`、`shell`，旧版 kuaid 不说，按 PowerShell），别的是 sh 一类。
+    /// 主机上新开的终端用哪种 shell：看握手里 kuaid 说的默认 shell（[`crate::protocol::Hello`] 的 `os`、
+    /// `shell`）。旧版 kuaid 不说：Windows 按 PowerShell，别的按 sh 一类。
     pub fn of_host(os: &str, shell: &str) -> Shell {
         match os {
             "windows" => Shell::of_windows_program(shell),
-            _ => Shell::Posix,
+            _ => Shell::of_program(shell).unwrap_or(Shell::Posix),
         }
     }
 
-    /// 引用提示词的那一段（cmd 没有安全的写法，见 [`Launch::prompt_via`]，这里的只是占位）。
-    ///
-    /// PowerShell 传给原生程序：Windows PowerShell 5.1 和旧传参模式不转义内部的双引号，提示词会被
-    /// 拆开，这时按 CRT 规则自己转义；7.3 起的标准传参模式（`Standard`、`Windows`）会自己转义，
-    /// 不能再加一遍。
+    /// 引用提示词的那一段。没有写法的（插件没写 `var`）是空的，提示词改成粘贴（[`Launch::prompt_via`]）。
     pub fn prompt_ref(self) -> String {
-        match self {
-            Shell::Posix => format!("\"${PROMPT_ENV}\""),
-            Shell::PowerShell => format!(
-                r#"$(if($PSNativeCommandArgumentPassing -in 'Standard','Windows'){{$env:{PROMPT_ENV}}}else{{$env:{PROMPT_ENV} -replace '(\\*)"','$1$1\"' -replace '(\\+)$','$1$1'}})"#
-            ),
-            Shell::Cmd => format!("\"%{PROMPT_ENV}%\""),
-        }
+        self.def().var.replace("{name}", PROMPT_ENV)
     }
 
     /// 程序和参数（`argv`）拼成在这种 shell 里输入的一行，每个词按它的规矩加引号：PowerShell 里程序
@@ -589,31 +578,21 @@ impl Shell {
     }
 
     fn words_line(self, words: &[String], program_first: bool) -> Result<String, String> {
+        let def = self.def();
         let mut out = Vec::new();
         for (index, word) in words.iter().enumerate() {
-            let refused = word.contains(['\n', '\r'])
-                || (self != Shell::Posix && word.contains('"'))
-                || (self == Shell::Cmd && word.contains('%'));
-            if refused {
-                return Err(word.clone());
+            if def.quote.plain(word) {
+                out.push(word.clone());
+                continue;
             }
-            let safe = match self {
-                Shell::Posix => "-_./:=@%+,",
-                Shell::PowerShell => r"-_./:=%+\",
-                Shell::Cmd => r"-_./:=+,@\",
-            };
-            let plain = !word.is_empty()
-                && word
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || safe.contains(c));
-            out.push(match (plain, self) {
-                (true, _) => word.clone(),
-                (false, Shell::Posix) => format!("'{}'", word.replace('\'', r"'\''")),
-                (false, Shell::PowerShell) if index == 0 && program_first => {
-                    format!("& '{}'", word.replace('\'', "''"))
-                }
-                (false, Shell::PowerShell) => format!("'{}'", word.replace('\'', "''")),
-                (false, Shell::Cmd) => format!("\"{word}\""),
+            let refused = word.contains(['\n', '\r'])
+                || (def.quote == Quote::PowerShell && word.contains('"'));
+            let quoted = (def.quote.word(word))
+                .filter(|_| !refused)
+                .ok_or_else(|| word.clone())?;
+            out.push(match index == 0 && program_first && !def.call.is_empty() {
+                true => def.call.replacen("{word}", &quoted, 1),
+                false => quoted,
             });
         }
         Ok(out.join(" "))
@@ -628,6 +607,18 @@ impl Launch {
         match (self.prompt, shell) {
             (PromptVia::Arg, Shell::Cmd) => PromptVia::Paste,
             (PromptVia::Arg, Shell::PowerShell) if !self.exits => PromptVia::Paste,
+            // Windows 上 npm 装的程序是 `.cmd`，还要过一遍 cmd
+            (PromptVia::Arg, Shell::Other(_)) if cfg!(windows) => PromptVia::Paste,
+            (PromptVia::Arg, Shell::Other(rule)) => {
+                let written = match self.prompt_place() {
+                    Place::Dashes | Place::Equals(_) => &rule.def.var,
+                    Place::Flag(_) | Place::Last => &rule.def.spaced,
+                };
+                match written.is_empty() {
+                    true => PromptVia::Paste,
+                    false => PromptVia::Arg,
+                }
+            }
             (via, _) => via,
         }
     }
@@ -660,27 +651,39 @@ impl Launch {
         if self.prompt_via(shell) == PromptVia::Paste {
             return self.command.clone();
         }
-        let reference = shell.prompt_ref();
-        // 前面补空格：包进一个双引号字符串里
-        let spaced = format!("\" {}\"", reference.trim_matches('"'));
-        let spaced = match shell {
-            Shell::PowerShell => format!("\" {reference}\""),
-            _ => spaced,
-        };
+        let (command, reference) = (&self.command, shell.prompt_ref());
+        let spaced = shell.def().spaced.replace("{name}", PROMPT_ENV);
+        match self.prompt_place() {
+            Place::Dashes => format!("{command} -- {reference}"),
+            Place::Equals(flag) => format!("{command} {flag}={reference}"),
+            Place::Flag(flag) => format!("{command} {flag} {spaced}"),
+            Place::Last => format!("{command} {spaced}"),
+        }
+    }
+
+    fn prompt_place(&self) -> Place<'_> {
         let prompt = Program::with_args(&self.command)
             .and_then(|program| program.args())
             .map(|args| args.prompt);
         match (self.prompt_flag.as_str(), prompt) {
-            ("--", _) | ("", Some(PromptArg::Dashes)) => {
-                format!("{} -- {reference}", self.command)
-            }
-            ("", _) => format!("{} {spaced}", self.command),
-            (flag, Some(PromptArg::Equals(equals))) if flag == equals => {
-                format!("{} {flag}={reference}", self.command)
-            }
-            (flag, _) => format!("{} {flag} {spaced}", self.command),
+            ("--", _) | ("", Some(PromptArg::Dashes)) => Place::Dashes,
+            ("", _) => Place::Last,
+            (flag, Some(PromptArg::Equals(equals))) if flag == equals => Place::Equals(flag),
+            (flag, _) => Place::Flag(flag),
         }
     }
+}
+
+/// 提示词写在命令的哪里。
+enum Place<'a> {
+    /// `--` 后面
+    Dashes,
+    /// `--prompt=…`
+    Equals(&'a str),
+    /// 选项后面，前面补空格
+    Flag(&'a str),
+    /// 最后，前面补空格
+    Last,
 }
 
 /// 在预设的命令 `base` 后面加上模型、思考深度、「需要确认时」的参数，照程序表里这家的写法
@@ -915,7 +918,57 @@ mod tests {
         );
         // 旧版 kuaid 不说：照它默认的 PowerShell
         assert_eq!(Shell::of_host("windows", ""), Shell::PowerShell);
-        assert_eq!(Shell::of_host("linux", "cmd.exe"), Shell::Posix);
+        assert_eq!(Shell::of_host("linux", ""), Shell::Posix);
+        assert_eq!(Shell::of_host("linux", "/usr/bin/pwsh"), Shell::PowerShell);
+        assert_eq!(Shell::of_host("linux", "/opt/xonsh"), Shell::Posix);
+    }
+
+    #[test]
+    fn 插件带来的_shell_照它的写法() {
+        let nu = crate::shell::tests::install(crate::shell::tests::nu());
+        assert_eq!(Shell::of_host("linux", "/usr/bin/nu"), nu);
+        let argv = |list: &[&str]| -> Vec<String> { list.iter().map(|w| w.to_string()).collect() };
+        let words = argv(&["/opt/my tool/x", "a b", "it's \"q\"", "-n=1", "a/b:1", ""]);
+        assert_eq!(
+            nu.argv_line(&words).unwrap(),
+            r#"^'/opt/my tool/x' 'a b' "it's \"q\"" '-n=1' a/b:1 ''"#
+        );
+        assert_eq!(nu.args_line(&argv(&["a b"])).unwrap(), "'a b'");
+        assert_eq!(nu.argv_line(&argv(&["x", "a\nb"])), Err("a\nb".into()));
+        // 第一句话：Windows 上还要过一遍 cmd，一律粘贴
+        let line = |command: &str, flag: &str| {
+            let launch = Launch {
+                command: command.into(),
+                prompt: PromptVia::Arg,
+                prompt_flag: flag.into(),
+                exits: false,
+            };
+            (launch.line(nu), launch.prompt_via(nu))
+        };
+        for (command, flag, tail) in [
+            ("claude", "", " -- ($env.KUAI_TASK_PROMPT)"),
+            ("opencode", "--prompt", " --prompt=($env.KUAI_TASK_PROMPT)"),
+            ("bot", "-p", " -p $\" ($env.KUAI_TASK_PROMPT)\""),
+            ("bot", "", " $\" ($env.KUAI_TASK_PROMPT)\""),
+        ] {
+            let expected = match cfg!(windows) {
+                true => (command.to_string(), PromptVia::Paste),
+                false => (format!("{command}{tail}"), PromptVia::Arg),
+            };
+            assert_eq!(line(command, flag), expected);
+        }
+        // 没写怎么补空格的，要补的地方改成粘贴
+        let nu = crate::shell::tests::install(crate::shell::Def {
+            spaced: String::new(),
+            ..crate::shell::tests::nu()
+        });
+        let launch = Launch {
+            command: "bot".into(),
+            prompt: PromptVia::Arg,
+            prompt_flag: "-p".into(),
+            exits: false,
+        };
+        assert_eq!(launch.prompt_via(nu), PromptVia::Paste);
     }
 
     #[test]

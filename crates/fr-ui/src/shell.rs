@@ -4,6 +4,7 @@
 //! 都是启动了就不管。启动不了（没装、不在 PATH 里）时返回给用户看的原因，由 [`report`] 弹出来。
 
 use fr_core::i18n::tr;
+use fr_core::shell::Installed;
 use fr_core::tf;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -116,92 +117,12 @@ fn wt_arg(arg: &str) -> String {
     arg.replace(';', "\\;")
 }
 
-/// 内置终端在本机仓库里可以开的一种 shell。
-pub struct LocalShell {
-    /// 存在设置里的名字
-    pub id: &'static str,
-    pub label: &'static str,
-    pub program: PathBuf,
-    pub args: Vec<String>,
-}
-
-/// 这台电脑上找得到的 shell，按自动挑选的先后排：PowerShell 7、Windows PowerShell、
-/// 命令提示符、Git Bash。PowerShell 7 同时装了商店版和别的时用别的（见 [`fr_core::pwsh`]）。
-#[cfg(windows)]
-pub fn local_shells() -> Vec<LocalShell> {
-    let mut shells = Vec::new();
-    let mut add = |id, label, program: Option<PathBuf>, args: &[&str]| {
-        if let Some(program) = program {
-            shells.push(LocalShell {
-                id,
-                label,
-                program,
-                args: args.iter().map(|arg| arg.to_string()).collect(),
-            });
-        }
-    };
-    add("pwsh", "PowerShell 7", fr_core::pwsh::find(), &["-NoLogo"]);
-    add(
-        "powershell",
-        "Windows PowerShell",
-        find_in_path("powershell"),
-        &["-NoLogo"],
-    );
-    add("cmd", tr("命令提示符"), find_in_path("cmd"), &[]);
-    // Git Bash：git 装在 …\Git\cmd\git.exe，bash 在旁边的 bin 里
-    let bash = find_in_path("git")
-        .and_then(|git| Some(git.parent()?.parent()?.join("bin").join("bash.exe")))
-        .filter(|bash| bash.is_file());
-    add("git-bash", "Git Bash", bash, &["--login", "-i"]);
-    shells
-}
-
-/// 这台电脑上找得到的 shell：登录 shell（`$SHELL`）排第一，再是 bash、zsh、fish。都不带参数：
-/// 开在伪终端里，shell 自己就是交互式的，和桌面上的终端程序一样不当登录 shell。
-#[cfg(not(windows))]
-pub fn local_shells() -> Vec<LocalShell> {
-    const KNOWN: [&str; 5] = ["bash", "zsh", "fish", "nu", "sh"];
+/// 这台电脑上找得到的 shell，按自动挑选的先后排（见 [`fr_core::shell::installed`]）。
+pub fn local_shells() -> Vec<Installed> {
     let login = std::env::var_os("SHELL")
         .map(PathBuf::from)
-        .filter(|path| is_program(path));
-    let login_name = login
-        .as_deref()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str());
-    let mut shells = Vec::new();
-    match (
-        KNOWN.into_iter().find(|name| Some(*name) == login_name),
-        &login,
-    ) {
-        (Some(name), Some(path)) => shells.push(LocalShell {
-            id: name,
-            label: name,
-            program: path.clone(),
-            args: Vec::new(),
-        }),
-        // 不认识的登录 shell 也排第一
-        (None, Some(path)) => shells.push(LocalShell {
-            id: "login",
-            label: tr("登录 shell"),
-            program: path.clone(),
-            args: Vec::new(),
-        }),
-        _ => {}
-    }
-    for name in KNOWN {
-        if shells.iter().any(|shell| shell.id == name) {
-            continue;
-        }
-        if let Some(program) = find_in_path(name) {
-            shells.push(LocalShell {
-                id: name,
-                label: name,
-                program,
-                args: Vec::new(),
-            });
-        }
-    }
-    shells
+        .filter(|path| cfg!(unix) && is_program(path));
+    fr_core::shell::installed(find_in_path, login.as_deref())
 }
 
 /// 本机终端用的 shell：设置里选的，没选、找不到了用第一个找得到的；程序和参数。一个都没有是空的。
@@ -787,7 +708,7 @@ mod tests {
         };
         assert_eq!(shells[0].program, PathBuf::from(login));
         // 不重复
-        let mut ids: Vec<_> = shells.iter().map(|shell| shell.id).collect();
+        let mut ids: Vec<&String> = shells.iter().map(|shell| &shell.id).collect();
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), shells.len());

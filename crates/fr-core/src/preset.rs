@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
 use crate::program::{Place as ResumePlace, Program};
+use crate::shell::Quote;
 use crate::task::{PROGRAM_ENV, PROGRAM_NONE, Shell};
 use crate::tf;
 
@@ -545,13 +546,8 @@ pub fn expand(command: &str, vars: &Vars, shell: Shell) -> Result<String, String
     let mut rest = command;
     while let Some(c) = rest.chars().next() {
         if c != '$' {
-            let escape = match shell {
-                Shell::Posix => '\\',
-                Shell::PowerShell => '`',
-                Shell::Cmd => '^',
-            };
             // 转义符后面那个字符是字面的，不改变引号状态（单引号里没有转义）
-            if c == escape && quote != Some('\'') && shell != Shell::Cmd {
+            if quote != Some('\'') && shell.def().quote.escape() == Some(c) {
                 out.push(c);
                 rest = &rest[c.len_utf8()..];
                 if let Some(next) = rest.chars().next() {
@@ -562,7 +558,7 @@ pub fn expand(command: &str, vars: &Vars, shell: Shell) -> Result<String, String
             }
             match (quote, c) {
                 (None, '"') => quote = Some(c),
-                (None, '\'') if shell != Shell::Cmd => quote = Some(c),
+                (None, '\'') if shell.def().quote != Quote::Cmd => quote = Some(c),
                 (Some(open), c) if c == open => quote = None,
                 _ => {}
             }
@@ -609,85 +605,23 @@ fn quote_value(
         && value
             .chars()
             .all(|c| c.is_alphanumeric() || "_./:+-=@".contains(c));
-    let mut out = String::with_capacity(value.len() + 2);
-    match shell {
-        Shell::Posix => match quote {
-            Some('\'') => out.push_str(&value.replace('\'', "'\\''")),
-            Some(_) => {
-                for c in value.chars() {
-                    match c {
-                        '"' | '\\' | '$' | '`' => {
-                            out.push('\\');
-                            out.push(c);
-                        }
-                        // 交互的 bash 在双引号里也做历史展开
-                        '!' => out.push_str("\"'!'\""),
-                        _ => out.push(c),
-                    }
-                }
-            }
-            None if safe => out.push_str(value),
-            None => {
-                out.push('\'');
-                out.push_str(&value.replace('\'', "'\\''"));
-                out.push('\'');
-            }
-        },
-        Shell::PowerShell => {
-            // PowerShell 把弯引号当成直引号
-            let single =
-                |c: char| matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}');
-            let double = |c: char| matches!(c, '"' | '\u{201c}' | '\u{201d}' | '\u{201e}');
-            match quote {
-                Some('\'') => {
-                    for c in value.chars() {
-                        out.push(c);
-                        if single(c) {
-                            out.push(c);
-                        }
-                    }
-                }
-                Some(_) => {
-                    for c in value.chars() {
-                        if double(c) || c == '`' || c == '$' {
-                            out.push('`');
-                        }
-                        out.push(c);
-                    }
-                }
-                None if safe => out.push_str(value),
-                None => {
-                    out.push('\'');
-                    for c in value.chars() {
-                        out.push(c);
-                        if single(c) {
-                            out.push(c);
-                        }
-                    }
-                    out.push('\'');
-                }
-            }
-        }
-        Shell::Cmd => {
-            // `%变量%` 在引号里也会展开，`"` 无法转义，换行会截断命令
-            if value.contains(['"', '%', '\r', '\n']) {
-                return Err(tf!(
-                    "命令提示符无法安全引用 ${name} 中的引号、百分号或换行，已取消运行。",
-                    name = name
-                ));
-            }
-            match quote {
-                Some(_) => out.push_str(value),
-                None if safe => out.push_str(value),
-                None => {
-                    out.push('"');
-                    out.push_str(value);
-                    out.push('"');
-                }
-            }
-        }
-    }
-    Ok(out)
+    let style = shell.def().quote;
+    let written = match quote {
+        Some(open) => style.inside(value, open),
+        // 命令提示符里不加引号也会展开、截断的那几个字不在 `safe` 里
+        None if safe => Some(value.to_string()),
+        None => style.word(value),
+    };
+    written.ok_or_else(|| match style {
+        Quote::Cmd => tf!(
+            "命令提示符无法安全引用 ${name} 中的引号、百分号或换行，已取消运行。",
+            name = name
+        ),
+        _ => tf!(
+            "无法在此 shell 中安全引用 ${name}。请去掉命令中它两侧的引号后重试。",
+            name = name
+        ),
+    })
 }
 
 #[cfg(test)]
@@ -1064,6 +998,29 @@ mod tests {
         for bad in ["a\"&calc", "%PATH%", "a\nb"] {
             assert!(one("echo $file", bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn 插件带来的_shell_里_引号里会展开的值不收() {
+        let nu = crate::shell::tests::install(crate::shell::tests::nu());
+        let vars = |branch: &str| Vars {
+            branch: branch.into(),
+            ..Vars::default()
+        };
+        let one = |command: &str, value: &str| expand(command, &vars(value), nu);
+        assert_eq!(one("git log $branch", "main").unwrap(), "git log main");
+        assert_eq!(one("git log $branch", "a(b)").unwrap(), "git log 'a(b)'");
+        assert_eq!(one("git log $branch", "a'b").unwrap(), "git log \"a'b\"");
+        assert_eq!(
+            one("echo 'on $branch'", "feat/x").unwrap(),
+            "echo 'on feat/x'"
+        );
+        assert!(one("echo $\"on $branch\"", "a(rm x)").is_err());
+        // 自己的变量留着；反斜杠在单引号外面才是转义
+        assert_eq!(
+            one(r"echo $env.X 'C:\' $branch", "a b").unwrap(),
+            r"echo $env.X 'C:\' 'a b'"
+        );
     }
 
     #[test]

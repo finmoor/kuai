@@ -32,10 +32,11 @@ fn 每份清单都读得进_没有写错的键() {
         let text = read(&dir.join("plugin.toml"));
         let manifest = Manifest::parse(&text).unwrap_or_else(|err| panic!("{dir:?}：{err}"));
         assert_eq!(Manifest::unread(&text), Vec::<String>::new(), "{dir:?}");
-        // 另装的由 kuaid 照 `run` 起，编进来的没有
+        // 另装的由 kuaid 照 `run` 起（只声明的用不着起），编进来的没有
         assert_eq!(
-            manifest.run.is_empty(),
-            dir.starts_with(plugins().join("builtin"))
+            manifest.runnable(),
+            !dir.starts_with(plugins().join("builtin")),
+            "{dir:?}"
         );
     }
 }
@@ -85,6 +86,45 @@ fn 各个插件里的_sdk_和源文件一样() {
                 );
             }
         }
-        assert_eq!(copies, 1, "{dir:?} 里要有一份 SDK");
+        let manifest = Manifest::parse(&read(&dir.join("plugin.toml"))).unwrap();
+        let wanted = usize::from(!manifest.run.is_empty());
+        assert_eq!(copies, wanted, "{dir:?} 里要有一份 SDK");
     }
+}
+
+/// 从真的 Nushell 0.118 的屏幕上抄的：右边的日期和时间不当成敲的字。
+#[test]
+fn nushell_的提示符() {
+    let text = read(&plugins().join("extra/nushell/plugin.toml"));
+    let offers = Manifest::parse(&text).unwrap().offers(|_| String::new());
+    let hosted = fr_core::program::Hosted {
+        offers,
+        ..Default::default()
+    };
+    fr_core::program::hosted("", &hosted);
+    for (line, dir, typed) in [
+        (
+            r"~\src\app> print 甲乙                              12/23/2026 12:54:00 AM",
+            r"~\src\app",
+            "print 甲乙",
+        ),
+        (
+            "/srv/a b>                                     12/23/2026 01:02:03 PM",
+            "/srv/a b",
+            "",
+        ),
+        ("~> ls | where size > 1kb", "~", "ls | where size > 1kb"),
+        (
+            r"C:\work> echo 2026-01-02 10:00:00",
+            r"C:\work",
+            "echo 2026-01-02 10:00:00",
+        ),
+        ("~/app>    2026-01-02 23:00:00", "~/app", ""),
+    ] {
+        let found = fr_core::term_text::prompt_dir(line);
+        assert_eq!(found.as_deref(), Some(dir), "{line}");
+        let found = fr_core::term_text::prompt_rest(line).map(str::trim);
+        assert_eq!(found, Some(typed), "{line}");
+    }
+    assert_eq!(fr_core::term_text::prompt_dir("a > b"), None);
 }

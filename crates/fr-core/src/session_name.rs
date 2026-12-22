@@ -329,27 +329,28 @@ fn prompt_dir(title: &str) -> Option<&str> {
 }
 
 /// 这是 shell 自己设的标题：Windows 上刚启动时是它的程序路径（`C:\...\pwsh.exe`）；Linux 上常见的
-/// 是「用户@主机: 目录」，或者就是 shell 的名字。npm 装的 Codex 这类程序不设标题，标题一直是 shell 的。
+/// 是「用户@主机: 目录」，或者就是 shell 的名字；Nushell 是当前目录。npm 装的 Codex 这类程序不设标题，标题一直是 shell 的。
 pub fn shell_title(title: &str) -> bool {
-    const SHELLS: [&str; 9] = [
-        "pwsh",
-        "powershell",
-        "cmd",
-        "bash",
-        "zsh",
-        "fish",
-        "sh",
-        "nu",
-        "dash",
-    ];
     let title = title.trim();
     let program_path = title.to_lowercase().ends_with(".exe") && title.contains(['\\', '/']);
     let user_at_host = title
         .split_once(':')
         .is_some_and(|(head, _)| head.contains('@') && !head.contains(char::is_whitespace));
+    // Nushell、有的 zsh 主题：闲着是当前目录，运行时是提示符和命令
+    let drive = |b: &[u8]| {
+        b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\')
+    };
+    let dir = drive(title.as_bytes())
+        || title == "~"
+        || ["/", "~/", "~\\"]
+            .iter()
+            .any(|head| title.starts_with(head))
+            && !title.contains(char::is_whitespace);
     program_path
         || user_at_host
-        || SHELLS.contains(&program_of(title).as_str()) && !title.contains(' ')
+        || dir
+        || crate::shell::dir(title).is_some()
+        || crate::task::Shell::of_program(&program_of(title)).is_some() && !title.contains(' ')
 }
 
 #[cfg(test)]
@@ -490,6 +491,24 @@ mod tests {
         assert_eq!(split_key("c:/a"), ("c:/a", 1));
         assert_eq!(split_key(&term_key("c:/a", 3)), ("c:/a", 3));
         assert_eq!(split_key("c:/a\u{1f}x"), ("c:/a\u{1f}x", 1));
+    }
+
+    #[test]
+    fn 写着目录的标题是_shell_的() {
+        for title in [
+            "C:/work/a b",
+            "C:/work/app> codex",
+            "~",
+            "~/app",
+            "/srv/app",
+        ] {
+            assert!(shell_title(title), "{title}");
+        }
+        for title in ["/init 加规则", "修 C: 盘", "C: 盘满了", "~ 差不多"] {
+            assert!(!shell_title(title), "{title}");
+        }
+        crate::shell::tests::install(crate::shell::tests::nu());
+        assert!(shell_title("~/app> codex --search"));
     }
 
     #[test]

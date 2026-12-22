@@ -148,6 +148,8 @@ pub enum What {
     },
     /// 输入框里打 `@` 时的候选
     Mention {},
+    /// 一种 shell（[`crate::shell`]）。各端都要认它的提示符，不看 `clients`
+    Shell(crate::shell::Def),
     /// 这一版不认得的
     #[default]
     #[serde(other)]
@@ -169,6 +171,7 @@ impl What {
             What::Reach {} => "reach",
             What::Link { .. } => "link",
             What::Mention {} => "mention",
+            What::Shell(_) => "shell",
             What::Unknown => "",
         }
     }

@@ -280,6 +280,7 @@ fn probe() -> Result<Vec<(String, String)>> {
     for name in WANTED {
         script.push_str(&format!(" \"${name}\""));
     }
+    let script = (login().1.sh_line(&script)).context(tr("shell 未输出环境变量"))?;
     let out = run_shell(&script, &PathBuf::from(fr_core::dir::home()), PROBE_WAIT)?;
     let text = String::from_utf8_lossy(&out.stdout);
     let rest = text
@@ -369,8 +370,7 @@ pub fn run_exe(
 }
 
 /// 定时任务的运行前检查（`Task::check`）：像在它的终端里那样在 `dir` 里运行 `script`，带上代理，
-/// 最多等 `wait`。Linux 用终端开的那个 shell（登录、交互）；Windows 用任务的 shell `shell`（空的照
-/// 终端的默认），PowerShell 加 `-NoProfile`。
+/// 最多等 `wait`。用任务的 shell `shell`，空的照终端的默认；PowerShell 加 `-NoProfile`。
 pub fn check(
     script: &str,
     shell: &[String],
@@ -381,15 +381,13 @@ pub fn check(
     crate::proxy::add_env(&mut extra);
     #[cfg(unix)]
     {
-        use std::os::unix::process::CommandExt as _;
-        let _ = shell;
-        let login = crate::term::pty::login_shell();
-        let name = login.rsplit('/').next().unwrap_or("sh").to_string();
-        let mut cmd = Command::new(&login);
-        cmd.arg0(format!("-{name}"))
-            .args(["-i", "-c", script])
-            .env_clear()
-            .envs(crate::term::pty::shell_env(&login, &extra))
+        let login = match shell.first() {
+            Some(program) => (program.clone(), crate::tasks::shell_kind(shell)),
+            None => login(),
+        };
+        let mut cmd = login_command(&login, script);
+        cmd.env_clear()
+            .envs(crate::term::pty::shell_env(&login.0, &extra))
             .env("NO_COLOR", "1")
             .current_dir(dir);
         finish(cmd, wait)
@@ -397,30 +395,18 @@ pub fn check(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
-        let shell = match shell.is_empty() {
-            true => crate::term::hosted::default_shell(),
-            false => shell.to_vec(),
+        let program = match shell.first() {
+            Some(program) => program.clone(),
+            None => crate::term::default_shell(),
         };
-        let program = shell.first().cloned().unwrap_or_else(|| "cmd.exe".into());
-        let name = (program.rsplit(['\\', '/']).next())
-            .unwrap_or_default()
-            .to_lowercase();
         let mut cmd = Command::new(&program);
-        match name.trim_end_matches(".exe") {
-            "pwsh" | "powershell" => {
-                cmd.args([
-                    "-NoLogo",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    script,
-                ]);
-            }
-            "cmd" => {
+        match crate::tasks::shell_kind(shell) {
+            // 整条写在一对引号里，里面的引号原样给 cmd
+            fr_core::task::Shell::Cmd => {
                 cmd.raw_arg(format!("/d /s /c \"{script}\""));
             }
-            _ => {
-                cmd.args(["-lc", script]);
+            shell => {
+                cmd.args(shell.run_args(script));
             }
         }
         cmd.env_clear()
@@ -434,17 +420,29 @@ pub fn check(
     }
 }
 
-/// Linux：用终端开的那个 shell，按登录 shell（名字前面加 `-`）、交互（`-i`）在 `dir` 里运行 `script`。
+/// 终端默认开的那个 shell：程序，和它的写法。
+#[cfg(unix)]
+fn login() -> (String, fr_core::task::Shell) {
+    (crate::term::default_shell(), crate::tasks::shell_kind(&[]))
+}
+
+/// 在 `shell` 里运行 `line`，按登录 shell（名字前面加 `-`）起它，读得到用户的配置。
+#[cfg(unix)]
+fn login_command(shell: &(String, fr_core::task::Shell), line: &str) -> Command {
+    use std::os::unix::process::CommandExt as _;
+    let name = shell.0.rsplit('/').next().unwrap_or("sh");
+    let mut cmd = Command::new(&shell.0);
+    cmd.arg0(format!("-{name}")).args(shell.1.run_args(line));
+    cmd
+}
+
+/// Linux：用终端开的那个 shell 在 `dir` 里运行 `script`。
 #[cfg(unix)]
 fn run_shell(script: &str, dir: &std::path::Path, wait: Duration) -> Result<Output> {
-    use std::os::unix::process::CommandExt as _;
-    let shell = crate::term::pty::login_shell();
-    let name = shell.rsplit('/').next().unwrap_or("sh").to_string();
-    let mut cmd = Command::new(&shell);
-    cmd.arg0(format!("-{name}"))
-        .args(["-i", "-c", script])
-        .env_clear()
-        .envs(crate::term::pty::shell_env(&shell, &[]))
+    let shell = login();
+    let mut cmd = login_command(&shell, script);
+    cmd.env_clear()
+        .envs(crate::term::pty::shell_env(&shell.0, &[]))
         .env("NO_COLOR", "1")
         .current_dir(dir);
     finish(cmd, wait)
@@ -598,26 +596,22 @@ pub fn spawn(
     let keep = |key: &str| !drop_env.iter().any(|prefix| key.starts_with(prefix));
     #[cfg(unix)]
     let mut cmd = {
-        use std::os::unix::process::CommandExt as _;
         // 指定程序的标记是 Kuai 自己认程序用的，不设给程序
         let command = fr_core::task::shown_command(command);
         let prefix = fr_core::task::program_prefix(&command).context(tr("命令不能为空"))?;
+        let shell = login();
         let mut script = prefix.to_string();
         for arg in args {
             script.push(' ');
-            script.push_str(&fr_core::git::sh_quote(arg));
+            let quoted = shell.1.def().quote.word(arg);
+            script.push_str(&quoted.unwrap_or_else(|| fr_core::git::sh_quote(arg)));
         }
-        let shell = crate::term::pty::login_shell();
-        let name = shell.rsplit('/').next().unwrap_or("sh").to_string();
-        let mut cmd = Command::new(&shell);
-        cmd.arg0(format!("-{name}"))
-            .args(["-i", "-c", &script])
-            .env_clear()
-            .envs(
-                crate::term::pty::shell_env(&shell, &[])
-                    .into_iter()
-                    .filter(|(key, _)| keep(key)),
-            );
+        let mut cmd = login_command(&shell, &script);
+        cmd.env_clear().envs(
+            crate::term::pty::shell_env(&shell.0, &[])
+                .into_iter()
+                .filter(|(key, _)| keep(key)),
+        );
         cmd
     };
     #[cfg(windows)]

@@ -1095,9 +1095,9 @@ pub fn check(task: &Task) -> Result<()> {
     Ok(())
 }
 
-/// 命令提示符里给 `opencode run` 传不了提示词（[`crate::task::Launch::unreachable_in`]）。
+/// 命令提示符、有的插件带来的 shell 里给 `opencode run` 传不了提示词（[`crate::task::Launch::unreachable_in`]）。
 pub const CMD_NO_PROMPT: &str =
-    crate::i18n::tr_key("命令提示符中无法给 opencode run 传提示词，请改用 PowerShell 或不指定模型");
+    crate::i18n::tr_key("此 shell 中无法给 opencode run 传提示词，请改用 PowerShell 或不指定模型");
 
 /// 表达式写错了的说明，界面上也用它。
 pub fn cron_error_text(err: &crate::schedule::CronError) -> String {

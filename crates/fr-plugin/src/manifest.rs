@@ -165,6 +165,9 @@ pub struct Manifest {
     /// 输入框里打 `@` 时的候选（`[[mention]]`）
     #[serde(default)]
     pub mention: Vec<MentionDef>,
+    /// 终端里开的 shell 怎么写（`[[shell]]`）
+    #[serde(default)]
+    pub shell: Vec<ShellDef>,
     /// 一直跑着：kuaid 起来就起它，没人用也不结束。启用时会告诉用户
     #[serde(default)]
     pub resident: bool,
@@ -174,9 +177,9 @@ pub struct Manifest {
 }
 
 /// 清单最上面认得的 `[[…]]`。
-const KINDS: [&str; 12] = [
+const KINDS: [&str; 13] = [
     "setting", "notify", "notice", "trigger", "export", "command", "preview", "files", "hosts",
-    "reach", "link", "mention",
+    "reach", "link", "mention", "shell",
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -441,6 +444,20 @@ pub struct MentionDef {
     pub icon: String,
 }
 
+/// 一种 shell（[`fr_core::shell`]）。只声明，不问插件。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ShellDef {
+    pub id: String,
+    pub name: String,
+    pub name_en: String,
+    pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
+    #[serde(flatten)]
+    pub rule: fr_core::shell::Def,
+}
+
 /// 每种都有的几样。
 struct Head<'a> {
     id: &'a String,
@@ -473,7 +490,7 @@ macro_rules! headed {
     )*};
 }
 
-headed!(Notify NoticeDef CommandDef Export Preview FilesDef HostsDef ReachDef LinkDef MentionDef);
+headed!(Notify NoticeDef CommandDef Export Preview FilesDef HostsDef ReachDef LinkDef MentionDef ShellDef);
 
 /// 后缀的写法归一：小写、不带点，去掉空的。
 fn suffixes(list: &[String]) -> Vec<String> {
@@ -566,6 +583,10 @@ impl Manifest {
             link.check(&manifest.settings)?;
         }
         check_heads("mention", manifest.mention.iter().map(MentionDef::head))?;
+        check_heads("shell", manifest.shell.iter().map(ShellDef::head))?;
+        for shell in &manifest.shell {
+            (shell.rule.check()).map_err(|err| format!("shell {}：{err}", shell.id))?;
+        }
         let ends = (manifest
             .preview
             .iter()
@@ -663,6 +684,26 @@ impl Manifest {
         Ok(manifest)
     }
 
+    /// 写明了怎么运行，或者用不着运行：只写了 shell、带网址的链接的，都是 kuaid 和各端照清单做的。
+    pub fn runnable(&self) -> bool {
+        let links = self.link.iter().filter(|link| !link.url.is_empty());
+        let declared = Manifest {
+            shell: self.shell.clone(),
+            link: links.cloned().collect(),
+            settings: self.settings.clone(),
+            unknown: self.unknown.clone(),
+            protocol: self.protocol,
+            name: self.name.clone(),
+            version: self.version.clone(),
+            about: self.about.clone(),
+            about_en: self.about_en.clone(),
+            needs: self.needs.clone(),
+            ..Manifest::default()
+        };
+        let some = !(self.shell.is_empty() && self.link.is_empty());
+        !self.run.is_empty() || (some && *self == declared)
+    }
+
     /// 它带来的各样，这种系统的主机上有的。`icon` 照文件名（相对插件的目录）读出图标的 SVG。
     pub fn offers(&self, icon: impl Fn(&str) -> String) -> Vec<Offer> {
         let mut all = Vec::new();
@@ -725,6 +766,9 @@ impl Manifest {
         }
         for one in &self.mention {
             add(one.head(), &[], What::Mention {});
+        }
+        for one in &self.shell {
+            add(one.head(), &[], What::Shell(one.rule.clone()));
         }
         all
     }
@@ -888,6 +932,24 @@ features = [
     }
 
     #[test]
+    fn 只声明的不用写怎么运行() {
+        let parse = |rest: &str| {
+            let text = format!("protocol = 4\nname = 'x'\nversion = '1'\n{rest}");
+            Manifest::parse(&text).unwrap()
+        };
+        let shell = "[[shell]]\nid = 'nu'\nbins = ['nu']\n";
+        let link = |url: &str| format!("[[link]]\nid = 'a'\npattern = 'x'\n{url}\n");
+        let web = link("url = 'https://a.example'");
+        assert!(parse(shell).runnable());
+        assert!(parse(&format!("{shell}{web}[[setting]]\nid = 'b'\n")).runnable());
+        assert!(!parse("").runnable());
+        assert!(!parse(&link("")).runnable());
+        assert!(!parse(&format!("resident = true\n{shell}")).runnable());
+        assert!(!parse(&format!("{shell}[[mention]]\nid = 'm'\n")).runnable());
+        assert!(parse("run = ['x']").runnable());
+    }
+
+    #[test]
     fn 各种编号照一个规矩查_触发器的字段不许是密码类() {
         let with = |more: &str| Manifest::parse(&format!("{TEXT}\n{more}"));
         for (kind, more) in [
@@ -902,6 +964,7 @@ features = [
             ("reach", ""),
             ("link", "pattern = 'x'"),
             ("mention", ""),
+            ("shell", "bins = ['x']"),
         ] {
             let one = |id: &str| format!("[[{kind}]]\nid = \"{id}\"\n{more}\n");
             assert!(with(&one("a")).is_ok(), "{kind}");

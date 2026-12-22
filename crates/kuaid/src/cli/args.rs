@@ -523,6 +523,8 @@ pub enum SessionCmd {
         #[arg(long, value_name = "N", help = tr("读第 N 条之前的，往前翻页（仅对话；--json 的 first 是下一页的 N）"))]
         before: Option<usize>,
     },
+    #[command(about = tr("列出新建终端时可选的 shell"))]
+    Shells,
     #[command(about = tr("列出对话可导出的格式"))]
     Formats,
     #[command(about = tr("将对话导出为文件"))]
@@ -663,6 +665,8 @@ pub struct SessionNew {
     pub preset: Option<String>,
     #[arg(long, value_name = trc("参数名", "名称"))]
     pub name: Option<String>,
+    #[arg(long, value_name = "shell", help = tr("使用的 shell：编号（见 session shells）或程序路径"))]
+    pub shell: Option<String>,
     #[arg(long, value_name = trc("参数名", "模型"), requires = "chat")]
     pub model: Option<String>,
     #[arg(long, value_name = trc("参数名", "深度"), requires = "chat", help = tr("思考深度"))]

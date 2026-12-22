@@ -2165,6 +2165,83 @@ fn 候选_mention_git_慢的不拖住别家() {
     assert!(took < Duration::from_millis(1500), "{took:?}");
 }
 
+/// 替身的 `nu`：写一个 Nushell 那样的提示符，敲进来的字终端自己会显示。
+fn fake_nu(home: &Home) -> PathBuf {
+    let bin = home.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    #[cfg(windows)]
+    {
+        let nu = bin.join("nu.exe");
+        std::fs::copy(std::env::var("COMSPEC").unwrap(), nu).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let script = "#!/bin/sh\nprintf '~/app> '\nwhile read -r line; do printf '~/app> '; done\n";
+        let nu = home.write("bin/nu", script);
+        std::fs::set_permissions(nu, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    bin
+}
+
+#[test]
+fn shell_nushell() {
+    let Some(mut home) = Home::new() else { return };
+    let bin = fake_nu(&home);
+    let old = std::env::var_os("PATH").unwrap();
+    let path =
+        std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&old)));
+    let path = path.unwrap().into_string().unwrap();
+    home.env.push(("FR_TEST_PATH".into(), path));
+    home.env.push(("PROMPT".into(), "~/app$G ".into()));
+    let source = repo("plugins/extra/nushell");
+    let source = source.to_string_lossy();
+    // 只声明的：不用运行，确认里也这么写
+    let checked = home.kuai(&["plugin", "check", &source]);
+    assert!(checked.contains("仅含声明，无需运行"), "{checked}");
+    home.kuai(&["plugin", "add", &source, "-q"]);
+    home.kuai(&["plugin", "enable", "nushell", "--yes"]);
+    let listed = home.json(&["plugin", "list"]);
+    assert_eq!(listed["plugins"][0]["state"], "enabled", "{listed}");
+
+    let shells = home.json(&["session", "shells"]);
+    let shells = shells["shells"].as_array().unwrap();
+    let nu = shells.iter().find(|shell| shell["id"] == "nu").unwrap();
+    assert_eq!(
+        (&nu["label"], &nu["args"]),
+        (&json!("Nushell"), &json!(["-l"]))
+    );
+    assert!(Path::new(nu["program"].as_str().unwrap()).starts_with(&bin));
+
+    // 敲进去的一行：程序加了引号要 `^`，有单引号的改写成双引号
+    let new = [
+        "session", "new", "-q", "--shell", "nu", "--", "my tool", "a b", "it's", "x",
+    ];
+    let term = home.kuai(&new);
+    let line = r#"~/app> ^'my tool' 'a b' "it's" x"#;
+    home.wait("敲进去的一行", || {
+        let screen = home.kuai(&["session", "capture", &term]);
+        screen.contains(line).then_some(())
+    });
+    // 写完整路径的也认得
+    let nu = nu["program"].as_str().unwrap();
+    let term = home.kuai(&["session", "new", "-q", "--shell", nu, "--", "echo", "c d"]);
+    home.wait("敲进去的一行", || {
+        let screen = home.kuai(&["session", "capture", &term]);
+        screen.contains("~/app> echo 'c d'").then_some(())
+    });
+    let err = home.fails(&["session", "new", "--shell", "xonsh"]);
+    assert!(err.contains("未找到 shell：xonsh"), "{err}");
+
+    // 停用了：照自带的写法
+    home.kuai(&["plugin", "disable", "nushell"]);
+    let term = home.kuai(&["session", "new", "-q", "--shell", nu, "--", "echo", "it's"]);
+    home.wait("敲进去的一行", || {
+        let screen = home.kuai(&["session", "capture", &term]);
+        screen.contains(r"~/app> echo 'it'\''s'").then_some(())
+    });
+}
+
 #[test]
 fn 额度_opencode_budget() {
     let Some(mut home) = Home::new() else { return };

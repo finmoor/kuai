@@ -460,6 +460,14 @@ pub(super) fn handle(
                 conn.reply(id, done);
             });
         }
+        // PATH 要问登录 shell，头一回要等
+        fr_core::shell::LIST => {
+            let conn = conn.clone();
+            spawn(move || {
+                let shells = crate::term::installed_shells();
+                conn.reply(id, serde_json::to_value(shells).map_err(Into::into));
+            });
+        }
         // 导出对话：要读整段记录，可能要起插件
         fr_core::export::FORMATS => {
             let formats = shared.native.formats();

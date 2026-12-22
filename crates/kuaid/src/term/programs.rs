@@ -205,13 +205,13 @@ pub fn is_kuaid(procs: &Procs, pid: u32) -> bool {
         .is_some_and(|(name, me)| name.eq_ignore_ascii_case(me))
 }
 
-/// 是 shell（按程序名，[`SHELLS`]）。
+/// 是 shell（按程序名）。
 #[cfg(windows)]
 pub fn is_shell(procs: &Procs, pid: u32) -> bool {
     let name = (procs.all.iter())
         .find(|p| p.pid == pid)
         .map(|p| plain(&p.name));
-    name.is_some_and(|name| SHELLS.contains(&name.as_str()))
+    name.is_some_and(|name| shell_name(&name))
 }
 
 /// `shell` 起的进程（子进程、孙进程……，往下最多 [`ANCESTRY`] 层，不含它自己）。对话视图在默认目录里
@@ -274,20 +274,11 @@ fn subtree(all: &[(u32, u32)], shell: u32, created: impl Fn(u32) -> Option<u64>)
     found
 }
 
-/// shell 的进程名（小写、去掉 `.exe`）：认 AI 程序在跑的命令用（见 [`commands_running`]）。
+/// 进程名（小写、去掉 `.exe`）是 shell 的（[`fr_core::shell`]）。
 #[cfg(any(windows, target_os = "linux", test))]
-const SHELLS: &[&str] = &[
-    "bash",
-    "sh",
-    "zsh",
-    "fish",
-    "dash",
-    "ksh",
-    "nu",
-    "pwsh",
-    "powershell",
-    "cmd",
-];
+fn shell_name(name: &str) -> bool {
+    fr_core::task::Shell::of_program(name).is_some()
+}
 
 /// 程序启动后这么久以内起的 shell 不算它在跑的命令：MCP 服务这类常驻的辅助进程在程序启动时就起
 /// （有的经 `cmd /c npx` 起）；AI 程序跑命令前至少要等模型回一次话。
@@ -391,7 +382,7 @@ fn commands_in(
     born: impl Fn(u32) -> Option<u64>,
     grace: u64,
 ) -> bool {
-    let is_shell = |pid: u32| name(pid).is_some_and(|name| SHELLS.contains(&name.as_str()));
+    let is_shell = |pid: u32| name(pid).is_some_and(|name| shell_name(&name));
     below.iter().any(|&pid| {
         if !is_shell(pid) {
             return false;

@@ -25,6 +25,7 @@
 | 菜单里加一条命令 | [命令](docs/command.md) | [`permalink`](extra/permalink)：复制网页链接 |
 | 认出一段字，点了打开 | [链接识别](docs/link.md) | [`issue-links`](extra/issue-links)：工单号、`#12`、提交号 |
 | 输入框里打 `@` 时的候选 | [`@` 候选](docs/mention.md) | [`mention-git`](extra/mention-git)：提交、分支和标签 |
+| 一种 shell 的写法、提示符 | [shell](docs/shell.md) | [`nushell`](extra/nushell)：Nushell |
 | 把对话导出成一种文件 | [导出](docs/export.md) | [`export-html`](extra/export-html)：不联网也能看的网页 |
 | 要用户填几样东西 | [设置](docs/settings.md) | `opencode-budget`、`http-trigger`、`disk-watch`、`permalink` |
 
@@ -90,7 +91,7 @@ name = "my-plugin"             # 小写字母、数字、-、_，最多 64 个�
 version = "0.1.0"
 about = "打招呼"                # 一句话说它做什么
 about_en = "Says hello"
-run = ["node", "main.js"]      # 怎么起：在插件的目录里；第一个词是目录里的文件就用它，不是的照 PATH 找。Python 写 "python3"
+run = ["node", "main.js"]      # 怎么起：在插件的目录里；第一个词是目录里的文件就用它，不是的照 PATH 找。Python 写 "python3"。只写了 shell、带网址的链接的不用写
 needs = "Node.js 18 以上"       # 起不来时提示用
 resident = false               # 一直跑着，见 docs/notice.md。多数不用写
 
@@ -105,7 +106,7 @@ clients = ["desktop", "web"]   # 只在这些端上有。不写是都有；另�
 ```
 
 - 各样的编号（`id`）只能用小写字母、数字、`-`、`_`。别处写成 `插件名/编号`。
-- `name`、`name_en`、`icon`、`os`、`clients` 哪一种都能写。通知渠道、通知类型、触发器、主机来源不分端，`clients` 写了不管。
+- `name`、`name_en`、`icon`、`os`、`clients` 哪一种都能写。通知渠道、通知类型、触发器、主机来源、shell 不分端，`clients` 写了不管。
 - 启用前的确认照清单逐样写明插件能做什么；这一版不认得的种类照样装得上，会写明「此版本不支持」。
 - 给人看的字都有一个 `_en` 的：界面是英文时用它，不写用中文的。
 - 写错的键不挡着装（给新版写的清单在旧版上还能用），`kuai plugin check` 会提出来。

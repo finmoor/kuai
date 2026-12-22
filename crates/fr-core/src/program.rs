@@ -710,6 +710,8 @@ struct Registry {
     offers: BTreeMap<String, Vec<Offer>>,
     /// 各台主机上某种后缀的文件指定由谁打开
     openers: BTreeMap<String, BTreeMap<String, String>>,
+    /// `offers` 里的各种 shell，几台主机的合在一起：在这台电脑的屏幕上认提示符时说不清是哪台的
+    shells: &'static [&'static crate::shell::Rule],
 }
 
 const fn empty_registry() -> RwLock<Registry> {
@@ -719,6 +721,7 @@ const fn empty_registry() -> RwLock<Registry> {
         quotas: BTreeMap::new(),
         offers: BTreeMap::new(),
         openers: BTreeMap::new(),
+        shells: &[],
     })
 }
 
@@ -862,6 +865,12 @@ pub fn hosted(host: &str, hosted: &Hosted) {
     registry.quotas.insert(host.to_string(), quotas);
     (registry.offers).insert(host.to_string(), hosted.offers.clone());
     (registry.openers).insert(host.to_string(), hosted.openers.clone());
+    registry.shells = crate::shell::rules(registry.offers.values().flatten(), registry.shells);
+}
+
+/// 插件带来的各种 shell。
+pub(crate) fn shells() -> &'static [&'static crate::shell::Rule] {
+    registry().shells
 }
 
 /// 主机 `host` 上的插件带来的各样；各端照种类取用 [`crate::offers::of`]。

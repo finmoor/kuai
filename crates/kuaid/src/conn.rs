@@ -463,17 +463,9 @@ fn hello(shared: &Shared, ask: &HelloAsk) -> Result<Value> {
         daemon: shared.control.is_some(),
         machine: shared.workspaces.machine().to_string(),
         root: running_as_root(),
-        shell: default_shell_program(),
+        shell: crate::term::default_shell(),
         programs: shared.native.hosted(),
     })?)
-}
-
-/// 终端默认开的 shell（[`Hello::shell`]）。
-fn default_shell_program() -> String {
-    #[cfg(windows)]
-    return (crate::term::hosted::default_shell().into_iter().next()).unwrap_or_default();
-    #[cfg(not(windows))]
-    String::new()
 }
 
 impl Conn {
