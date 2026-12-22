@@ -38,6 +38,76 @@ advanced = true
 - `id` 和 Kuai 自带的一样（`github`、`gitlab`、`gitee`、`gitea`、`bitbucket`）时接替它：已经指定成 GitLab 的主机名，装了插件就由插件做。
 - 可带 `name_en`、`os`、`clients`、`icon`。
 
+## 代码
+
+合并请求的列表里没有带检查：Gitea 要一个提交一个提交地问。能一次问齐的平台写上 `checks`、`review`，见 `github`。
+
+```js main.js
+const { codes, fail, serve } = require("./kuai.js");
+
+const CODES = { 401: codes.LOGIN, 403: codes.LOGIN, 404: codes.MISSING, 409: codes.EXISTS, 429: codes.BUSY };
+
+/** 问接口一次。`web` 是主机的或仓库的首页。 */
+async function api(path, { values, web, body }, signal) {
+  const root = values.api || `${new URL(web).origin}/api/v1`;
+  const headers = { "content-type": "application/json" };
+  if (values.token) headers.authorization = `token ${values.token}`;
+  const reply = await fetch(root + path, {
+    method: body ? "POST" : "GET",
+    headers,
+    body: JSON.stringify(body),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(25000)]),
+  }).catch(({ message, cause }) => {
+    const why = cause?.code ?? message;
+    throw fail(`无法连接：${why}`, { en: `Cannot connect: ${why}` });
+  });
+  const said = await reply.json().catch(() => ({}));
+  if (reply.ok) return said;
+  throw fail(said.message ?? `HTTP ${reply.status}`, { code: CODES[reply.status] });
+}
+
+const request = (pull) => ({
+  id: `#${pull.number}`,
+  title: pull.title,
+  url: pull.html_url,
+  state: pull.merged ? "merged" : pull.state,
+  draft: pull.draft,
+  source: pull.head.label,
+  target: pull.base.ref,
+  head: pull.head.sha,
+  author: pull.user.login,
+  updated: Date.parse(pull.updated_at),
+});
+
+const STATES = { success: "pass", warning: "pass", pending: "running", skipped: "skipped", "": "none" };
+const state = (one) => STATES[one] ?? "fail";
+
+serve({
+  "forge.requests": async ({ values, repo: { web, path }, branch, state, limit, page = "1" }, { signal }) => {
+    const which = !state ? "all" : state === "open" ? "open" : "closed";
+    const query = new URLSearchParams({ state: which, sort: "recentupdate", limit, page });
+    const pulls = await api(`/repos/${path}/pulls?${query}`, { values, web }, signal);
+    return {
+      requests: pulls.map(request).filter((one) => (!branch || one.source === branch) && (!state || one.state === state)),
+      next: pulls.length < limit ? undefined : String(Number(page) + 1),
+    };
+  },
+  "forge.checks": async ({ values, repo: { web, path }, commits }, { signal }) => {
+    const one = async (commit) => {
+      const said = await api(`/repos/${path}/commits/${commit}/status`, { values, web }, signal);
+      const items = said.statuses.map((one) => ({ name: one.context, state: state(one.status), url: one.target_url }));
+      return [commit, { state: state(said.state), items }];
+    };
+    return { checks: Object.fromEntries(await Promise.all(commits.map(one))) };
+  },
+  "forge.test": async ({ values, web }, { signal }) => ({ message: (await api("/user", { values, web }, signal)).login }),
+  "forge.create": async ({ values, repo: { web, path }, source, target, title, body, draft }, { signal }) => {
+    const wanted = { head: source, base: target, title: draft ? `WIP: ${title}` : title, body };
+    return request(await api(`/repos/${path}/pulls`, { values, web, body: wanted }, signal));
+  },
+});
+```
+
 ## 消息
 
 各个方法都带着：
@@ -173,17 +243,22 @@ advanced = true
 - 读到的 kuaid 留 60 秒，几端同时看、来回切换不会多问；没读成的也歇 60 秒，这期间显示上次读到的和原因。用户点了刷新的马上问。
 - 主机设了代理时，环境变量里有 `HTTPS_PROXY` 这些，见 [protocol.md](protocol.md#起进程)。令牌只发给填的那个地址，跟着跳转时不要带到别处去。
 
-## 调试
-
-不用装就能问插件一句：
-
-```sh
-kuai plugin call ./gitea forge.test '{"forge":"gitea","values":{"token":"…"},"host":"git.example.com","web":"https://git.example.com"}'
+```json
+{"jsonrpc": "2.0", "id": 6, "method": "forge.test", "params": {
+  "forge": "gitea",
+  "values": {"token": "…"},
+  "host": "git.example.com",
+  "web": "https://git.example.com",
+  "by": {"lang": "zh-CN"}
+}}
+{"jsonrpc": "2.0", "id": 6, "error": {"code": -32004, "message": "token is expired"}}
 ```
 
-装上以后，在仓库的目录里：
+## 调试
 
 ```sh
+kuai plugin call . forge.test '{"forge": "gitea", "values": {"token": "…"}, "host": "git.example.com", "web": "https://git.example.com"}'
+kuai plugin dev .                             # 装上；下面几句在仓库的目录里运行
 kuai forge types                              # 有哪些平台、各要填什么
 kuai forge set git.example.com token --forge gitea
 kuai forge test git.example.com               # 登录的是谁，不行写出原因
