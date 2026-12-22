@@ -12,6 +12,8 @@ repository.workspace = true
 fr-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# 读不成的写明是哪一格
+serde_path_to_error = "0.1"
 # 盯记录文件的变化（watch.rs）：同 fr-core 用的那个
 notify = "8"
 # 读清单文件 plugin.toml

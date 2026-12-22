@@ -1,7 +1,7 @@
 //! 开发模式的插件：和它之间收发的每一行记进 `<数据目录>/trace.log`，`kuai plugin log` 读它。
 //!
 //! 每行前面是从这次起来算起的秒数和方向：`→` 是 kuaid 发给插件的，`←` 是插件发来的，`!` 是它写到
-//! 标准错误输出的。文件超过 [`MAX`] 就从头再记。密码、令牌遮掉，见 [`super::mask`]。
+//! 标准错误输出的，`?` 是提醒它写错了的。文件超过 [`MAX`] 就从头再记。密码、令牌遮掉，见 [`super::mask`]。
 
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};

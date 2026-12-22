@@ -1,0 +1,464 @@
+//! 不经常驻进程起一个插件：`kuai plugin check` 查它写得对不对，`kuai plugin call` 问它一句。
+
+use std::collections::HashMap;
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use fr_core::form;
+use fr_core::i18n::tr;
+use fr_core::offers::Client;
+use fr_core::protocol::AskForm;
+use fr_core::tf;
+use fr_plugin::manifest::Manifest;
+use fr_plugin::proto::{
+    At, By, HostAnswer, HostAsk, HostKeep, HostKept, HostNoticed, HostSessions, Initialize,
+    Initialized, Screen, View, ViewAsk,
+};
+use fr_plugin::rpc::{self, Incoming, Peer, RpcError};
+use fr_plugin::shape;
+use serde_json::{Value, json};
+
+use super::out::{self, Ctx};
+use super::path::absolute;
+
+/// `kuai plugin call` 问一句最多等这么久
+const LIMIT: Duration = Duration::from_secs(120);
+
+/// `kuai plugin check <目录>`：读清单（写错名字的键、用不了的图标也找出来）、算摘要、起一次握手，再拿样本
+/// 核对认画面的结果。
+pub fn check(ctx: &Ctx, dir: &str) -> Result<()> {
+    let dir = PathBuf::from(absolute(dir));
+    let manifest = crate::native::read_manifest(&dir).map_err(out::failed)?;
+    let digest = crate::native::digest(&dir).map_err(out::failed)?;
+    let mistakes = crate::native::lint::wrong(&dir, &manifest);
+    let mut lines = vec![tf!(
+        "清单：{name} {version}",
+        name = manifest.name.as_str(),
+        version = manifest.version.as_str()
+    )];
+    let (what, provides) = crate::native::provides(&manifest);
+    if !provides.is_empty() {
+        lines.push(format!("{what}{}{provides}", tr("：")));
+    }
+    lines.extend(crate::native::lint::hidden(&manifest));
+    if !manifest.runnable() {
+        return Err(out::failed(tr("清单未写明如何运行（run）")));
+    }
+    let samples = samples(&dir);
+    let wrong = match manifest.run.is_empty() {
+        true => {
+            lines.push(tr("仅含声明，无需运行").to_string());
+            Vec::new()
+        }
+        false => {
+            let probe = Probe::start(&manifest, &dir, |_, _| {}).map_err(out::failed)?;
+            // 照没填过设置的样子起：清单里的默认值
+            let settings = form::filled(&manifest.settings, &form::Values::new());
+            probe.handshake(settings).map_err(out::failed)?;
+            lines.push(tr("握手：通过").to_string());
+            probe.views(&samples)
+        }
+    };
+    if !samples.is_empty() {
+        lines.push(tf!(
+            "样本：{total} 个，{wrong} 个不一致",
+            total = samples.len(),
+            wrong = wrong.len()
+        ));
+    }
+    if ctx.json {
+        out::json(&json!({
+            "name": manifest.name,
+            "version": manifest.version,
+            "digest": digest,
+            "mistakes": mistakes,
+            "samples": samples.len(),
+            "wrong": wrong.iter().map(|(name, why)| json!({ "sample": name, "why": why })).collect::<Vec<_>>(),
+            "ok": wrong.is_empty() && mistakes.is_empty(),
+        }))?;
+    } else if !ctx.quiet {
+        for line in lines {
+            outln!("{line}");
+        }
+        for (name, why) in &wrong {
+            outln!("  {name}{}{why}", tr("："));
+        }
+    }
+    if !wrong.is_empty() {
+        return Err(out::failed(tr("样本的识别结果与记录的不一致")));
+    }
+    match mistakes.is_empty() {
+        true => Ok(()),
+        false => Err(out::failed(mistakes.join("\n"))),
+    }
+}
+
+/// `kuai plugin call <目录> <方法> [<参数>] …`：起目录里的插件，照先后问几句，写出回答。它问 kuaid 的在这里答：
+/// `host.ask` 在终端里问人，`host.keep` 只记到这次结束。
+pub fn call(
+    ctx: &Ctx,
+    dir: &str,
+    calls: Vec<String>,
+    set: &[String],
+    wait: Option<&str>,
+) -> Result<()> {
+    let wait = wait.map(out::parse_span).transpose()?;
+    let dir = PathBuf::from(absolute(dir));
+    let manifest = crate::native::read_manifest(&dir).map_err(out::failed)?;
+    if manifest.run.is_empty() {
+        return Err(out::failed(tr("仅含声明，无需运行")));
+    }
+    let calls = asks(calls)?;
+    let typed = super::form::typed(set)?;
+    let values = form::submit(&manifest.settings, &typed, &[]).map_err(out::usage)?;
+
+    let (name, kept) = (manifest.name.clone(), Mutex::new(HashMap::new()));
+    let on = move |peer: &Arc<Peer>, incoming| answered(&name, &kept, peer, incoming);
+    let probe = Probe::start(&manifest, &dir, on).map_err(out::failed)?;
+    probe
+        .handshake(form::filled(&manifest.settings, &values))
+        .map_err(out::failed)?;
+    let mut wrong = false;
+    for (method, params) in calls {
+        let Some(answer) = method.answer else {
+            probe.peer.notify(method.name, params);
+            continue;
+        };
+        let value = (probe.peer.call(method.name, params, LIMIT)).map_err(|err| {
+            out::failed(tf!(
+                "{method} 出错（{code}）：{err}",
+                method = method.name,
+                code = err.code,
+                err = err.said()
+            ))
+        })?;
+        if let Some(said) = answer.wrong(&value) {
+            wrong = true;
+            errln!("{}{}{said}", method.name, tr("："));
+        }
+        match ctx.json {
+            true => out::json_line(&value)?,
+            false => out::json(&value)?,
+        }
+    }
+    if let Some(wait) = wait {
+        let end = Instant::now() + wait;
+        while Instant::now() < end && !probe.peer.is_closed() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    match wrong {
+        true => Err(out::failed(tr("回答格式错误"))),
+        false => Ok(()),
+    }
+}
+
+/// 命令行上写的几句：方法后面跟着 `{…}` 的是它的参数（`-` 从标准输入读），没跟的是 `{}`。写错的先报，不起插件。
+fn asks(words: Vec<String>) -> Result<Vec<(&'static shape::Method, Value)>> {
+    let mut found: Vec<(&'static shape::Method, Value)> = Vec::new();
+    let mut words = words.into_iter().peekable();
+    while let Some(name) = words.next() {
+        let Some(method) = shape::from_kuaid(&name) else {
+            return Err(out::usage(tf!(
+                "未找到方法 {name}，可用的方法见 plugins/docs/protocol.md",
+                name
+            )));
+        };
+        let text = match words.next_if(|word| word.starts_with('{') || word == "-") {
+            Some(word) if word == "-" => out::stdin_text()?,
+            Some(word) => word,
+            None => "{}".to_string(),
+        };
+        let bad = |wrong: String| out::usage(tf!("{method} 的参数：{wrong}", method = name, wrong));
+        let params: Value =
+            (serde_json::from_str(&text)).map_err(|err| bad(tf!("格式错误：{err}", err = err)))?;
+        if let Some(said) = method.params.wrong(&params) {
+            return Err(bad(said));
+        }
+        // 没写的几样照 kuaid 真发的补上
+        let mut params = method.params.written(&params).map_err(bad)?;
+        if let Some(by) = params.get_mut("by") {
+            *by = json!(By {
+                lang: fr_core::i18n::lang().code().to_string(),
+                client: Some(Client::Cli),
+                ask: "call".to_string(),
+            });
+        }
+        found.push((method, params));
+    }
+    Ok(found)
+}
+
+/// 插件发来的：写给人看；它问的当场答。
+fn answered(
+    plugin: &str,
+    kept: &Mutex<HashMap<String, String>>,
+    peer: &Arc<Peer>,
+    incoming: Incoming,
+) {
+    let (id, method, params) = match incoming {
+        Incoming::Notify { method, params } => (None, method, params),
+        Incoming::Request { id, method, params } => (Some(id), method, params),
+    };
+    errln!("← {method} {params}");
+    match shape::from_plugin(&method).map(|one| one.params.wrong(&params)) {
+        None => errln!("{method}{}{}", tr("："), tr("无法识别的方法")),
+        Some(Some(said)) => errln!("{method}{}{said}", tr("：")),
+        Some(None) => {}
+    }
+    let Some(id) = id else { return };
+    let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+    let answer = match method.as_str() {
+        "host.ask" => {
+            // 等人的时候接着收别的
+            let (peer, plugin) = (peer.clone(), plugin.to_string());
+            std::thread::spawn(move || peer.respond(id, asked(&plugin, params)));
+            return;
+        }
+        "host.sessions" => rpc::result(HostSessions::default()),
+        "host.notice" => rpc::result(HostNoticed::default()),
+        "host.keep.get" | "host.keep.set" | "host.keep.delete" => {
+            rpc::params(params).and_then(|HostKeep { id, value }| match method.as_str() {
+                "host.keep.get" => rpc::result(HostKept {
+                    value: kept.get(&id).cloned(),
+                }),
+                "host.keep.set" => {
+                    kept.insert(id, value);
+                    Ok(json!({}))
+                }
+                _ => {
+                    kept.remove(&id);
+                    Ok(json!({}))
+                }
+            })
+        }
+        _ => Err(RpcError::no_method(&method)),
+    };
+    peer.respond(id, answer);
+}
+
+/// `host.ask`：在终端里问。
+fn asked(plugin: &str, params: Value) -> std::result::Result<Value, RpcError> {
+    let ask: HostAsk = rpc::params(params)?;
+    let form = AskForm {
+        plugin: plugin.to_string(),
+        title: ask.title,
+        text: ask.text,
+        errors: ask.errors,
+        fields: ask.fields.clone(),
+        confirm: ask.confirm,
+    };
+    let typed = super::form::fill(&form).map_err(|_| RpcError::cancelled())?;
+    let values: form::Values = serde_json::from_str(&typed).map_err(RpcError::bad_params)?;
+    rpc::result(HostAnswer {
+        values: form::filled(&ask.fields, &values),
+    })
+}
+
+/// `<目录>/samples/<程序版本>/*.json`：名字（`版本/文件名`）和内容，按名字排。
+fn samples(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut found = Vec::new();
+    for version in std::fs::read_dir(dir.join("samples"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        for file in std::fs::read_dir(version.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let path = file.path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                let name = format!(
+                    "{}/{}",
+                    version.file_name().to_string_lossy(),
+                    file.file_name().to_string_lossy()
+                );
+                found.push((name, path));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// 起着的一个插件（检查用）：丢掉时结束它。
+struct Probe {
+    peer: Arc<Peer>,
+    child: std::process::Child,
+    ponged: Arc<AtomicBool>,
+    needs: String,
+    /// 给它放数据的临时目录：装着的那份正在用的不碰
+    data: PathBuf,
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        self.peer.close();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.data);
+    }
+}
+
+impl Probe {
+    /// `on`：它发来的（心跳的回话除外）。
+    fn start(
+        manifest: &Manifest,
+        dir: &Path,
+        on: impl Fn(&Arc<Peer>, Incoming) + Send + 'static,
+    ) -> std::result::Result<Probe, String> {
+        let data = std::env::temp_dir().join(format!("kuai-plugin-check-{}", std::process::id()));
+        let mut command =
+            crate::native::plugin_command(manifest, dir, data.clone()).map_err(|err| err.said())?;
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let needs = match manifest.needs() {
+            "" => String::new(),
+            needs => tf!("（需要 {needs}）", needs = needs),
+        };
+        let mut child = command.spawn().map_err(|err| {
+            tf!(
+                "无法运行 {run}：{err}{needs}",
+                run = manifest.run.join(" "),
+                err = err,
+                needs = needs
+            )
+        })?;
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            let _ = child.kill();
+            return Err(tr("无法运行插件").to_string());
+        };
+        std::thread::spawn(move || {
+            rpc::lines(BufReader::new(stderr), rpc::LINE, |line, _| {
+                errln!("{}", crate::launch_env::text_of(line));
+                true
+            });
+        });
+        let peer = Peer::new(stdin);
+        let ponged = Arc::new(AtomicBool::new(false));
+        let (reader, seen) = (peer.clone(), ponged.clone());
+        std::thread::spawn(move || {
+            let got = |incoming| match incoming {
+                Incoming::Notify { method, .. } if method == "pong" => {
+                    seen.store(true, Ordering::SeqCst);
+                }
+                other => on(&reader, other),
+            };
+            reader.read(BufReader::new(stdout), got, |line| {
+                let line = crate::native::stray(line);
+                errln!("{}", tf!("标准输出中有非协议内容：{line}", line));
+            });
+        });
+        Ok(Probe {
+            peer,
+            child,
+            ponged,
+            needs,
+            data,
+        })
+    }
+
+    /// 握手、发一次心跳等它回。
+    fn handshake(&self, settings: form::Values) -> std::result::Result<(), String> {
+        let init = Initialize {
+            protocol: fr_plugin::PROTOCOL,
+            kuaid: crate::VERSION.to_string(),
+            settings,
+            os: fr_plugin::manifest::Os::here().id().to_string(),
+        };
+        let answer: Initialized = (self.peer)
+            .call("initialize", json!(init), crate::native::HANDSHAKE)
+            .and_then(|answer| rpc::answer("initialize", answer))
+            .map_err(|err| {
+                tf!(
+                    "握手失败：{err}{needs}",
+                    err = err.said(),
+                    needs = self.needs.as_str()
+                )
+            })?;
+        if answer.protocol != fr_plugin::PROTOCOL {
+            return Err(tf!(
+                "协议版本不一致：插件为 {theirs}，此版本的 Kuai 为 {ours}",
+                theirs = answer.protocol,
+                ours = fr_plugin::PROTOCOL
+            ));
+        }
+        self.peer.notify("ping", json!({ "n": 1 }));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !self.ponged.load(Ordering::SeqCst) {
+            if std::time::Instant::now() >= deadline {
+                return Err(tr("插件未回应心跳（ping）").to_string());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    }
+
+    /// 每个样本的画面问一次 `view`，和样本里记的结果比。回不一致的：名字和原因。
+    fn views(&self, samples: &[(String, PathBuf)]) -> Vec<(String, String)> {
+        let mut wrong = Vec::new();
+        for (index, (name, path)) in samples.iter().enumerate() {
+            let read = std::fs::read_to_string(path)
+                .map_err(|err| err.to_string())
+                .and_then(|text| {
+                    serde_json::from_str::<Value>(&text).map_err(|err| err.to_string())
+                });
+            let sample = match read {
+                Ok(sample) => sample,
+                Err(err) => {
+                    wrong.push((name.clone(), tf!("无法读取：{err}", err = err)));
+                    continue;
+                }
+            };
+            let screen = match serde_json::from_value::<Screen>(sample["screen"].clone()) {
+                Ok(screen) => screen,
+                Err(err) => {
+                    wrong.push((
+                        name.clone(),
+                        tf!("画面（screen）格式错误：{err}", err = err),
+                    ));
+                    continue;
+                }
+            };
+            let Ok(expected) = serde_json::from_value::<View>(sample["view"].clone()) else {
+                wrong.push((name.clone(), tr("未写明期望的结果（view）").to_string()));
+                continue;
+            };
+            let ask = ViewAsk {
+                at: At {
+                    session: format!("check{index}"),
+                    run: 1,
+                    bind: 0,
+                    serve: 1,
+                },
+                screen,
+            };
+            let answer: std::result::Result<View, _> = (self.peer)
+                .call("view", json!(ask), Duration::from_secs(5))
+                .and_then(|answer| rpc::answer("view", answer));
+            match answer {
+                Ok(view) if view == expected => {}
+                Ok(view) => wrong.push((
+                    name.clone(),
+                    tf!(
+                        "现在识别为 {view}",
+                        view = serde_json::to_string(&view).unwrap_or_default().as_str()
+                    ),
+                )),
+                Err(err) => wrong.push((name.clone(), err.message)),
+            }
+        }
+        wrong
+    }
+}

@@ -97,7 +97,7 @@ impl RpcError {
 
     /// 对方答了，但答的读不成要的样子。
     fn bad_answer(method: &str, err: impl std::fmt::Display) -> RpcError {
-        let error = RpcError::other(format!("{method} 的回答格式不对：{err}"));
+        let error = RpcError::other(format!("{method} 的回答格式错误：{err}"));
         error.en(format!("Malformed answer to {method}: {err}"))
     }
 
@@ -412,14 +412,22 @@ pub fn lines(mut input: impl BufRead, most: usize, mut on: impl FnMut(&[u8], boo
     }
 }
 
+/// 读成 `T`；读不成的写明是哪一格：`hosts[1].id: invalid type: …`。
+pub fn read<T: DeserializeOwned>(value: Value) -> Result<T, String> {
+    serde_path_to_error::deserialize(value).map_err(|err| match err.path().to_string() {
+        at if at == "." => err.inner().to_string(),
+        at => format!("{at}: {}", err.inner()),
+    })
+}
+
 /// 把参数读成 `T`；读不成报参数不对。
-pub fn params<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, RpcError> {
-    serde_json::from_value(value).map_err(RpcError::bad_params)
+pub fn params<T: DeserializeOwned>(value: Value) -> Result<T, RpcError> {
+    read(value).map_err(RpcError::bad_params)
 }
 
 /// 把对方对 `method` 的回答读成 `T`；读不成是它答得不对。
 pub fn answer<T: DeserializeOwned>(method: &str, value: Value) -> Result<T, RpcError> {
-    serde_json::from_value(value).map_err(|err| RpcError::bad_answer(method, err))
+    read(value).map_err(|err| RpcError::bad_answer(method, err))
 }
 
 /// 把回答写成 JSON。
@@ -570,7 +578,7 @@ mod tests {
     #[test]
     fn 回答读不成的_写明是哪个方法_不说参数不对() {
         let err = answer::<String>("command.run", json!(5)).unwrap_err();
-        assert!(err.message.starts_with("command.run 的回答格式不对："));
+        assert!(err.message.starts_with("command.run 的回答格式错误："));
         assert!(err.is(RpcError::OTHER) && err.data["en"].as_str().is_some());
     }
 

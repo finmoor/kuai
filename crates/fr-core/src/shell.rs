@@ -8,8 +8,10 @@ use std::sync::LazyLock;
 use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::tr;
 use crate::offers::{Offer, What};
 use crate::task::Shell;
+use crate::tf;
 
 /// 一种 shell。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,21 +165,21 @@ impl Def {
     /// 写得对不对（清单里的）。
     pub fn check(&self) -> Result<(), String> {
         if self.bins.is_empty() {
-            return Err("没写命令名（bins）".into());
+            return Err(tr("未写命令名（bins）").into());
         }
         let bad = |bin: &String| bin.trim().is_empty() || bin.contains(['/', '\\', '"', ' ']);
         if let Some(bin) = self.bins.iter().find(|bin| bad(bin)) {
-            return Err(format!("命令名（bins）不对：{bin:?}，只写名字，不带路径"));
+            return Err(tf!("命令名（bins）无效，不能带路径：{bin}", bin));
         }
         if !self.run.is_empty() && !self.run.iter().any(|arg| arg.contains("{line}")) {
-            return Err("run 里没有 {line}".into());
+            return Err(tf!("{key} 中缺少 {hole}", key = "run", hole = "{line}"));
         }
         let need = |key: &str, text: &str, holes: &[&str]| {
             if text.chars().any(char::is_control) {
-                return Err(format!("{key} 只能写一行"));
+                return Err(tf!("{key} 只能写一行", key));
             }
             let missing = (holes.iter()).find(|hole| !text.is_empty() && !text.contains(**hole));
-            missing.map_or(Ok(()), |hole| Err(format!("{key} 里没有 {hole}")))
+            missing.map_or(Ok(()), |hole| Err(tf!("{key} 中缺少 {hole}", key, hole)))
         };
         need("call", &self.call, &["{word}"])?;
         need("var", &self.var, &["{name}"])?;
@@ -186,7 +188,7 @@ impl Def {
         need("unset", &self.unset, &["{name}"])?;
         need("then", &self.then, &[])?;
         match prompt(&self.prompt) {
-            Err(err) => Err(format!("提示符的正则（prompt）不对：{err}")),
+            Err(err) => Err(tf!("提示符的正则（prompt）无效：{err}", err = err)),
             Ok(_) => Ok(()),
         }
     }

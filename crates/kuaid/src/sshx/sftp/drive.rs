@@ -205,6 +205,7 @@ impl Drive {
             to: to.to_string_lossy().into_owned(),
             // 读着读着变长的（日志）也读到头；盘上放不下才停
             limit: room,
+            by: Default::default(),
         };
         let stop = Arc::new(AtomicBool::new(false));
         let caller = match caller::current() {

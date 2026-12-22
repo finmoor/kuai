@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use crate::form::{Field, Kind, Values};
 use crate::i18n::{Lang, tr};
+use crate::tf;
 
 /// 一条连接能怎么看。
 #[derive(
@@ -74,12 +75,12 @@ pub fn check(way: &Way, fields: &[Field]) -> Result<(), String> {
     let mut seen = Vec::new();
     for view in &way.views {
         if seen.contains(view) {
-            return Err(format!("视图（views）写了两次：{}", view.id()));
+            return Err(tf!("视图（views）重复：{id}", id = view.id()));
         }
         seen.push(*view);
     }
     if seen.is_empty() {
-        return Err("没写有哪几种视图（views）：terminal、files、web".to_string());
+        return Err(tr("未写视图（views）：terminal、files、web").to_string());
     }
     let pieces = pieces(&way.address);
     let outside = |field: &&Field| {
@@ -95,8 +96,9 @@ pub fn check(way: &Way, fields: &[Field]) -> Result<(), String> {
         let field = fields.iter().find(|field| Some(&*field.id) == hole);
         if hole.is_some() && field.is_none_or(|field| field.kind == Kind::Secret) {
             let hole = hole.unwrap_or_default();
-            return Err(format!(
-                "地址（address）里不认得 {{{hole}}}：能写字段的编号（密码不行）"
+            return Err(tf!(
+                "地址（address）中有无法识别的 {hole}：可用字段的编号（密码除外）",
+                hole = format!("{{{hole}}}")
             ));
         }
     }
@@ -107,7 +109,7 @@ pub fn check(way: &Way, fields: &[Field]) -> Result<(), String> {
         })));
     match shaped {
         true => Ok(()),
-        false => Err("tunnel 写两个字段的编号：主机、端口".to_string()),
+        false => Err(tr("tunnel 应写两个字段的编号：主机、端口").to_string()),
     }
 }
 

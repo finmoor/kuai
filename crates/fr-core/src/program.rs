@@ -19,8 +19,9 @@ use std::sync::{LazyLock, RwLock};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::i18n::tr_key;
+use crate::i18n::{tr, tr_key};
 use crate::offers::Offer;
+use crate::tf;
 
 /// 一家程序。
 #[derive(Debug)]
@@ -569,11 +570,17 @@ impl ConfigDef {
                 && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         };
         if !name(&self.env) {
-            return Err("config 里的 env 要写环境变量的名字（如 PI_CODING_AGENT_DIR）".to_string());
+            return Err(tf!(
+                "config 的 {key} 应为环境变量名：{text}",
+                key = "env",
+                text = self.env
+            ));
         }
         if let Some(bad) = self.also.iter().find(|one| !name(one)) {
-            return Err(format!(
-                "config 里的 also 要写环境变量的名字，「{bad}」不是"
+            return Err(tf!(
+                "config 的 {key} 应为环境变量名：{text}",
+                key = "also",
+                text = bad
             ));
         }
         let inside = !self.dir.starts_with('~')
@@ -581,7 +588,10 @@ impl ConfigDef {
             && (self.dir.split('/')).all(|part| !matches!(part, "" | "." | ".."));
         match inside {
             true => Ok(()),
-            false => Err("config 里的 dir 要写主目录下的哪个目录（如 .pi/agent）".to_string()),
+            false => Err(tf!(
+                "config 的 dir 应为主目录下的目录，如 .pi/agent：{dir}",
+                dir = self.dir
+            )),
         }
     }
 }
@@ -615,7 +625,7 @@ impl ArgsDef {
     pub fn check(&self) -> Result<(), String> {
         match self.model.trim().starts_with('-') {
             true => Ok(()),
-            false => Err("args 里的 model 要写指定模型的参数（如 --model）".to_string()),
+            false => Err(tr("args 的 model 应为指定模型的参数，如 --model").to_string()),
         }
     }
 
@@ -691,7 +701,7 @@ impl ResumeDef {
     /// 写得对不对：`flag`、`subcommand` 有且只有一个。
     pub fn check(&self) -> Result<(), String> {
         match self.flag.trim().is_empty() == self.subcommand.trim().is_empty() {
-            true => Err("resume 里 flag、subcommand 要写一个，且只写一个".to_string()),
+            true => Err(tr("resume 的 flag、subcommand 必须且只能写一个").to_string()),
             false => Ok(()),
         }
     }

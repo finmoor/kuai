@@ -6,9 +6,11 @@
 use std::collections::BTreeMap;
 
 use fr_core::connect::{View, Way};
+use fr_core::i18n::{either, tr};
 use fr_core::library::{Given, Item};
 use fr_core::link_rule::opens;
 use fr_core::offers::{Client, Offer, What};
+use fr_core::tf;
 use serde::{Deserialize, Serialize};
 
 use crate::version::{self, Range, Version};
@@ -123,9 +125,11 @@ pub struct Manifest {
     /// 怎么起它，相对清单所在的目录。官方的几家没有（由 kuaid 自己起）
     #[serde(default)]
     pub run: Vec<String>,
-    /// 起不来时提示用
+    /// 要先装什么：起不来时提示用；`needs_en` 是英文的
     #[serde(default)]
     pub needs: String,
+    #[serde(default)]
+    pub needs_en: String,
     #[serde(default)]
     pub agent: Option<Agent>,
     /// 程序表里没有的程序，插件另带的定义
@@ -461,7 +465,7 @@ impl LinkDef {
     fn check(&self, settings: &[fr_core::form::Field]) -> Result<(), String> {
         let id = &self.id;
         let pattern = fr_core::link_rule::compile(&self.pattern)
-            .map_err(|err| format!("链接 {id} 的正则（pattern）不对：{err}"))?;
+            .map_err(|err| tf!("链接 {id} 的正则（pattern）无效：{err}", id, err = err))?;
         for hole in fr_core::link_rule::holes(&self.url) {
             let known = match hole.parse::<usize>() {
                 Ok(at) => at < pattern.captures_len(),
@@ -473,15 +477,17 @@ impl LinkDef {
                 }
             };
             if !known {
-                return Err(format!(
-                    "链接 {id} 的 url 里不认得 {{{hole}}}：能写 {{0}}、第几个括号、{{web}}、设置的编号（密码不行）"
+                return Err(tf!(
+                    "链接 {id} 的 url 中有无法识别的 {hole}：可用 {0}、{1} 等捕获组、{web}、设置的编号（密码除外）",
+                    id,
+                    hole = format!("{{{hole}}}")
                 ));
             }
         }
         // 开头换得了的（`{base}/browse`）到换好了再看
         match self.url.is_empty() || self.url.starts_with('{') || opens(&self.url) {
             true => Ok(()),
-            false => Err(format!("链接 {id} 的 url 只能是 http、https 的")),
+            false => Err(tf!("链接 {id} 的 url 只能是 http、https 网址", id)),
         }
     }
 }
@@ -533,9 +539,10 @@ impl PageDef {
         };
         match self.name_from.is_empty() || settings.iter().any(known) {
             true => Ok(()),
-            false => Err(format!(
-                "页面 {} 的 name_from 要写一个文字的设置（[[setting]]）：{}",
-                self.id, self.name_from
+            false => Err(tf!(
+                "页面 {id} 的 name_from 应为 text 设置（[[setting]]）的编号：{name}",
+                id = self.id,
+                name = self.name_from
             )),
         }
     }
@@ -557,13 +564,16 @@ pub struct PanelDef {
 }
 
 /// 每种都有的几样。
-struct Head<'a> {
-    id: &'a String,
-    name: &'a str,
-    name_en: &'a str,
-    os: &'a [Os],
-    clients: &'a [Client],
-    icon: &'a str,
+pub struct Head<'a> {
+    /// 哪一种（[`KINDS`]）；[`Manifest::heads`] 填
+    pub kind: &'static str,
+    pub id: &'a String,
+    pub name: &'a str,
+    pub name_en: &'a str,
+    pub os: &'a [Os],
+    pub clients: &'a [Client],
+    /// 图标：插件目录里的文件；没有是空的
+    pub icon: &'a str,
 }
 
 macro_rules! headed {
@@ -576,6 +586,7 @@ macro_rules! headed {
 
             fn head(&self) -> Head<'_> {
                 Head {
+                    kind: "",
                     id: &self.id,
                     name: &self.name,
                     name_en: &self.name_en,
@@ -615,45 +626,83 @@ pub fn valid_name(text: &str) -> bool {
 }
 
 /// 一种里各条的编号照 [`valid_name`] 写，不重复；图标是插件目录里的一个 SVG 文件。
-fn check_heads<'a>(kind: &str, heads: impl Iterator<Item = Head<'a>>) -> Result<(), String> {
-    let mut seen: Vec<&str> = Vec::new();
-    for Head { id, icon, .. } in heads {
-        if !valid_name(id) || seen.contains(&id.as_str()) {
-            return Err(format!(
-                "[[{kind}]] 的编号只能是小写字母、数字、- 和 _，不能重复：{id}"
+fn check_heads(heads: &[Head]) -> Result<(), String> {
+    let mut seen: Vec<(&str, &str)> = Vec::new();
+    for Head { kind, id, icon, .. } in heads {
+        if !valid_name(id) || seen.contains(&(kind, id.as_str())) {
+            return Err(tf!(
+                "[[{kind}]] 的编号只能包含小写字母、数字、-、_，且不能重复：{id}",
+                kind,
+                id
             ));
         }
         // 空的一段：写成了完整的路径，或者 `\\服务器\共享` 这样的
         let inside = (icon.split(['/', '\\']))
             .all(|part| !["", ".."].contains(&part) && !part.contains(':'));
         if !icon.is_empty() && !(icon.ends_with(".svg") && inside) {
-            return Err(format!(
-                "[[{kind}]] 的图标（icon）只能是插件目录里的 .svg 文件：{icon}"
+            return Err(tf!(
+                "[[{kind}]] 的图标（icon）只能是插件目录中的 .svg 文件：{icon}",
+                kind,
+                icon
             ));
         }
-        seen.push(id);
+        seen.push((kind, id));
     }
     Ok(())
 }
 
+/// 一种的各条，写上是哪一种。
+fn each<'a, T>(
+    kind: &'static str,
+    list: &'a [T],
+    head: fn(&'a T) -> Head<'a>,
+) -> impl Iterator<Item = Head<'a>> {
+    (list.iter()).map(move |one| Head { kind, ..head(one) })
+}
+
 impl Manifest {
+    /// 要先装什么，照现在的语言。
+    pub fn needs(&self) -> &str {
+        either(&self.needs, &self.needs_en, "")
+    }
+
+    /// 带来的各样，照种类排。
+    pub fn heads(&self) -> Vec<Head<'_>> {
+        each("notify", &self.notify, Notify::head)
+            .chain(each("notice", &self.notice, NoticeDef::head))
+            .chain(each("trigger", &self.trigger, Notify::head))
+            .chain(each("command", &self.command, CommandDef::head))
+            .chain(each("export", &self.export, Export::head))
+            .chain(each("preview", &self.preview, Preview::head))
+            .chain(each("files", &self.files, FilesDef::head))
+            .chain(each("hosts", &self.hosts, HostsDef::head))
+            .chain(each("reach", &self.reach, ReachDef::head))
+            .chain(each("connect", &self.connect, ConnectDef::head))
+            .chain(each("link", &self.link, LinkDef::head))
+            .chain(each("mention", &self.mention, MentionDef::head))
+            .chain(each("shell", &self.shell, ShellDef::head))
+            .chain(each("page", &self.page, PageDef::head))
+            .chain(each("panel", &self.panel, PanelDef::head))
+            .collect()
+    }
+
     /// 读清单并查一遍：协议对得上、名字像样、区间不重叠不倒着写、组不重复、`default` 只用在有默认
     /// 做法的功能点上。
     pub fn parse(text: &str) -> Result<Manifest, String> {
         let mut manifest: Manifest = toml::from_str(text).map_err(|err| err.to_string())?;
         if manifest.protocol != crate::PROTOCOL {
-            return Err(format!(
-                "协议版本对不上：清单是 {}，这里是 {}",
-                manifest.protocol,
-                crate::PROTOCOL
+            return Err(tf!(
+                "协议版本不一致：插件为 {theirs}，此版本的 Kuai 为 {ours}",
+                theirs = manifest.protocol,
+                ours = crate::PROTOCOL
             ));
         }
         if !valid_name(&manifest.name) {
-            return Err("插件的名字只能是小写字母、数字、- 和 _".to_string());
+            return Err(tr("插件名称（name）只能包含小写字母、数字、-、_").to_string());
         }
         if let Some(def) = &manifest.program {
             if !valid_name(&def.id) {
-                return Err("程序的编号只能是小写字母、数字、- 和 _".to_string());
+                return Err(tr("程序的编号（id）只能包含小写字母、数字、-、_").to_string());
             }
             def.resume
                 .as_ref()
@@ -661,48 +710,34 @@ impl Manifest {
             def.args.as_ref().map_or(Ok(()), |args| args.check())?;
             def.config.as_ref().map_or(Ok(()), |one| one.check())?;
         }
-        check_heads("notify", manifest.notify.iter().map(Notify::head))?;
-        check_heads("notice", manifest.notice.iter().map(NoticeDef::head))?;
-        check_heads("trigger", manifest.trigger.iter().map(Notify::head))?;
-        check_heads("command", manifest.command.iter().map(CommandDef::head))?;
-        check_heads("export", manifest.export.iter().map(Export::head))?;
-        check_heads("preview", manifest.preview.iter().map(Preview::head))?;
-        check_heads("files", manifest.files.iter().map(FilesDef::head))?;
-        check_heads("hosts", manifest.hosts.iter().map(HostsDef::head))?;
+        check_heads(&manifest.heads())?;
         for hosts in &manifest.hosts {
             fr_core::form::check_fields(&hosts.fields)?;
         }
-        check_heads("reach", manifest.reach.iter().map(ReachDef::head))?;
         for reach in &manifest.reach {
             fr_core::form::check_fields(&reach.fields)?;
             // 填的跟着主机名单走，各端都看得到
             let secret = |field: &&fr_core::form::Field| field.kind == fr_core::form::Kind::Secret;
             if let Some(field) = reach.fields.iter().find(secret) {
-                return Err(format!("接入方式的 {} 不能是密码", field.id));
+                return Err(tf!("接入方式的字段不能为 secret：{id}", id = field.id));
             }
         }
-        check_heads("connect", manifest.connect.iter().map(ConnectDef::head))?;
         for connect in &manifest.connect {
             fr_core::form::check_fields(&connect.fields)?;
             fr_core::connect::check(&connect.way(), &connect.fields)
                 .map_err(|said| format!("[[connect]] {}：{said}", connect.id))?;
         }
-        check_heads("link", manifest.link.iter().map(LinkDef::head))?;
         for link in &manifest.link {
             link.check(&manifest.settings)?;
         }
-        check_heads("mention", manifest.mention.iter().map(MentionDef::head))?;
-        check_heads("shell", manifest.shell.iter().map(ShellDef::head))?;
         for shell in &manifest.shell {
             (shell.rule.check()).map_err(|err| format!("shell {}：{err}", shell.id))?;
         }
-        check_heads("page", manifest.page.iter().map(PageDef::head))?;
         for page in &manifest.page {
             page.check(&manifest.settings)?;
         }
-        check_heads("panel", manifest.panel.iter().map(PanelDef::head))?;
         if let Some(panel) = manifest.panel.iter().find(|one| one.place != "session") {
-            return Err(format!("面板的 where 只能是 session：{}", panel.id));
+            return Err(tf!("面板的 where 只能是 session：{id}", id = panel.id));
         }
         let ends = (manifest
             .preview
@@ -711,7 +746,7 @@ impl Manifest {
         .chain(manifest.files.iter().map(|one| (&one.id, &one.extensions)));
         for (id, extensions) in ends {
             if suffixes(extensions).is_empty() {
-                return Err(format!("没写认哪几种后缀（extensions）：{id}"));
+                return Err(tf!("未写明扩展名（extensions）：{id}", id));
             }
         }
         fr_core::form::check_fields(&manifest.settings)?;
@@ -723,27 +758,27 @@ impl Manifest {
             // 每个任务填的随任务发给各端，藏不住
             let secret = |field: &&fr_core::form::Field| field.kind == fr_core::form::Kind::Secret;
             if let Some(field) = trigger.fields.iter().find(secret) {
-                return Err(format!(
-                    "触发器的字段不能是 secret，请写成插件的设置（[[setting]]）：{}",
-                    field.id
+                return Err(tf!(
+                    "触发器的字段不能为 secret，请写成插件的设置（[[setting]]）：{id}",
+                    id = field.id
                 ));
             }
         }
         for command in &manifest.command {
             let known = |one: &String| matches!(one.as_str(), "session" | "file" | "repo");
             if command.wheres.is_empty() || !command.wheres.iter().all(known) {
-                return Err(format!(
-                    "命令的 where 只能是 session、file、repo，至少写一个：{}",
-                    command.id
+                return Err(tf!(
+                    "命令的 where 只能是 session、file、repo，至少写一个：{id}",
+                    id = command.id
                 ));
             }
         }
         for format in &manifest.export {
             let extension = &format.extension;
             if extension.is_empty() || !extension.bytes().all(|b| b.is_ascii_alphanumeric()) {
-                return Err(format!(
-                    "导出格式的扩展名（extension）只能是字母、数字：{}",
-                    format.id
+                return Err(tf!(
+                    "导出格式的扩展名（extension）只能包含字母、数字：{id}",
+                    id = format.id
                 ));
             }
         }
@@ -756,24 +791,24 @@ impl Manifest {
                 None => fr_core::notice::Kind::by_id(kind).is_some(),
             };
             if !known {
-                return Err(format!("没有这一类事，或是它自己报的：{kind}"));
+                return Err(tf!("无法订阅 {kind}：没有此类事件，或由插件自己发出", kind));
             }
         }
         if let Some(agent) = &manifest.agent {
             if agent.program.is_empty() {
-                return Err("没写做哪家程序（for）".to_string());
+                return Err(tr("未写明用于哪个程序（for）").to_string());
             }
             let mut seen = Vec::new();
             for group in &agent.groups {
                 if seen.contains(&group.id) {
-                    return Err(format!("组 {} 写了两次", group.id.id()));
+                    return Err(tf!("组重复：{id}", id = group.id.id()));
                 }
                 seen.push(group.id);
                 version::check(&group.ranges)?;
                 let mut ids: Vec<&str> = Vec::new();
                 for feature in &group.features {
                     if ids.contains(&feature.id.as_str()) {
-                        return Err(format!("功能点 {} 写了两次", feature.id));
+                        return Err(tf!("功能点重复：{id}", id = feature.id));
                     }
                     ids.push(&feature.id);
                     version::check(&feature.ranges)?;
@@ -785,7 +820,7 @@ impl Manifest {
                         && !cycled
                         && !DEFAULTS.contains(&feature.id.as_str())
                     {
-                        return Err(format!("功能点 {} 没有默认做法", feature.id));
+                        return Err(tf!("功能点没有默认做法：{id}", id = feature.id));
                     }
                 }
             }
@@ -815,6 +850,7 @@ impl Manifest {
             about: self.about.clone(),
             about_en: self.about_en.clone(),
             needs: self.needs.clone(),
+            needs_en: self.needs_en.clone(),
             ..Manifest::default()
         };
         let some = !(self.shell.is_empty() && self.link.is_empty());
@@ -1019,6 +1055,22 @@ impl Manifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 各种的公共部分都列得出来() {
+        let text: String = (KINDS.iter())
+            .map(|kind| format!("[[{kind}]]\nid = \"a\"\n"))
+            .collect();
+        let head = "protocol = 4\nname = \"a\"\nversion = \"1\"\n";
+        let manifest: Manifest = toml::from_str(&format!("{head}{text}")).unwrap();
+        let mut kinds: Vec<&str> = manifest.heads().iter().map(|head| head.kind).collect();
+        // 设置不是一种功能点
+        kinds.push("setting");
+        kinds.sort();
+        let mut known = KINDS.to_vec();
+        known.sort();
+        assert_eq!(kinds, known);
+    }
 
     const TEXT: &str = r#"
 protocol = 4

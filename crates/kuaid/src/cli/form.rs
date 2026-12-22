@@ -19,15 +19,20 @@ const TRIES: usize = 3;
 
 /// 记下 `--answer` 给的（`名称=值`）。
 pub fn give(pairs: &[String]) -> Result<()> {
-    let mut given = BTreeMap::new();
-    for pair in pairs {
-        let (id, text) = pair
-            .split_once('=')
-            .ok_or_else(|| out::usage(tf!("应写成「名称=值」：{text}", text = pair.as_str())))?;
-        given.insert(id.to_string(), text.to_string());
-    }
-    let _ = GIVEN.set(given);
+    let _ = GIVEN.set(typed(pairs)?);
     Ok(())
+}
+
+/// 命令行上写的一个个 `名称=值`。
+pub fn typed(pairs: &[String]) -> Result<BTreeMap<String, String>> {
+    (pairs.iter())
+        .map(|pair| {
+            let (id, text) = pair.split_once('=').ok_or_else(|| {
+                out::usage(tf!("应写成「名称=值」：{text}", text = pair.as_str()))
+            })?;
+            Ok((id.to_string(), text.to_string()))
+        })
+        .collect()
 }
 
 /// 填好的，写成 JSON；取消了是 Err。

@@ -545,6 +545,9 @@ pub struct Plugin {
     /// 订阅了哪几类事（[`crate::notice::KindDef::id`]）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<String>,
+    /// 开发模式的：多半写错了的几样（清单里不认得的项、用不了的图标），写成给人看的
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wrong: Vec<String>,
     /// 清单里写了、这一版不支持的种类
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unknown: Vec<String>,
@@ -561,9 +564,11 @@ pub struct Plugin {
     /// 怎么运行（清单里写的）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub run: Vec<String>,
-    /// 运行它要先装什么（清单里写的）
+    /// 运行它要先装什么（清单里写的）；`needs_en` 是英文的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub needs: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub needs_en: String,
     /// 开发模式：直接运行 `dir` 里的代码，不用确认，文件变了自动重起
     #[serde(default, skip_serializing_if = "is_false")]
     pub dev: bool,

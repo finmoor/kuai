@@ -85,7 +85,7 @@ const DOWN: Duration = Duration::from_secs(3600);
 /// 另装的、正起着的插件，隔这么多次心跳看一眼它的目录变没变
 const RECHECK: u64 = 6;
 /// 图标最大几个字节：随列表推给各端
-const ICON: u64 = 32 * 1024;
+pub const ICON: u64 = 32 * 1024;
 /// 各个插件的设置存在哪（`~/.kuai` 下）；密码类的在 [`Safe`] 里
 const SETTINGS: &str = "plugin-settings.json";
 /// 来源（git 地址）的登录在 [`Safe`] 里的编号
@@ -1141,12 +1141,15 @@ impl Plugins {
                 about_en: manifest.map_or(String::new(), |one| one.about_en.clone()),
                 events: manifest.map_or(Vec::new(), |one| one.events.subscribe.clone()),
                 unknown: manifest.map_or(Vec::new(), |one| one.unknown.clone()),
+                wrong: (manifest.filter(|_| found.dev))
+                    .map_or(Vec::new(), |one| super::lint::wrong(&found.dir, one)),
                 resident: manifest.is_some_and(|one| one.resident),
                 settings: shown.settings,
                 values: shown.values,
                 set: shown.set,
                 run: manifest.map_or(Vec::new(), |one| one.run.clone()),
                 needs: manifest.map_or(String::new(), |one| one.needs.clone()),
+                needs_en: manifest.map_or(String::new(), |one| one.needs_en.clone()),
             });
         }
         // 有人做的各家程序：程序表里的在前

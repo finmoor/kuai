@@ -71,11 +71,13 @@ impl Inside {
     pub fn space(&self) -> Result<fr_core::protocol::FsSpace> {
         files::space(&split(&self.source).0)
     }
-}
 
-/// 要改压缩包里的。
-pub fn read_only() -> anyhow::Error {
-    ApiError::new(ErrorCode::Unsupported, tr("压缩包为只读")).into()
+    /// 要改里面的。
+    pub fn read_only(&self) -> anyhow::Error {
+        let name = split(&self.source).1;
+        let message = tf!("「{name}」中的文件为只读", name);
+        ApiError::new(ErrorCode::Unsupported, message).into()
+    }
 }
 
 /// 取出来的一个文件；丢掉就删。
@@ -270,6 +272,7 @@ impl Archives {
                 path: opened.path(&at.path),
                 to: taken.file.to_string_lossy().into_owned(),
                 limit: stat.size,
+                by: Default::default(),
             };
             // 压缩包里写的大小可以是假的：比它大就停，不写到磁盘满
             let size = || match std::fs::metadata(&taken.file).map_or(0, |meta| meta.len()) {
@@ -449,8 +452,8 @@ fn said(at: &Inside, err: RpcError) -> anyhow::Error {
     let message = match err.code {
         RpcError::BROKEN => tr("文件已损坏或格式不符").to_string(),
         RpcError::LOCKED => tr("文件已加密，无法打开").to_string(),
-        RpcError::TIMEOUT => tr("读取压缩包超时").to_string(),
-        _ => tf!("无法读取压缩包：{reason}", reason = err.said()),
+        RpcError::TIMEOUT => tf!("读取 {path} 超时", path = shown(at)),
+        _ => tf!("无法读取 {path}：{err}", path = shown(at), err = err.said()),
     };
     ApiError::new(ErrorCode::Failed, message)
         .with_details(serde_json::json!({ "plugin": name, "reason": err.message }))
