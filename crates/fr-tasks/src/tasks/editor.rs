@@ -1,7 +1,7 @@
 //! 新建、编辑定时任务的对话框（原型见 `docs/design/scheduled-tasks/design-demos/`，第二版的对话框）。
 //!
 //! 左边是做什么、在哪做：名称、提示词、主机和仓库、在新的工作树中运行；右边是用什么、什么时候：
-//! 终端预设、模型、思考深度、时间（常用 / 高级的表达式），「更多选项」里是运行前检查（主机的常驻进程
+//! 终端预设、模型、思考深度、时间（常用 / 高级的表达式）、触发器（`trigger.rs`），「更多选项」里是运行前检查（主机的常驻进程
 //! 认得才有）、需要确认时、错过运行时间、上一次仍在运行、保留会话、停下时通知。底下一直显示「将运行」
 //! 的命令，跟着选的变。
 //!
@@ -39,6 +39,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::trigger::{Edited, TriggerField};
 use super::{Models, TrustKey, host_now, local_now, text};
 // 模型多于这么多个时列表上面有搜索框（和对话页、新建会话页的模型栏一样）
 use fr_ui::machines::LOCAL;
@@ -196,6 +197,8 @@ pub fn open(
         }
         let (save, try_run) = (editor.clone(), editor.clone());
         let saving = editor.read(cx).saving;
+        let problem = editor.read(cx).problem.clone();
+        let danger = cx.theme().danger;
         dialog
             .title(title.clone())
             .w(px(920.))
@@ -204,6 +207,19 @@ pub fn open(
             .child(editor.clone())
             .footer(
                 DialogFooter::new()
+                    .items_center()
+                    // 写在按钮左边：表单比窗口高，写在表单里会落在看不见的地方
+                    .children(problem.map(|problem| {
+                        div()
+                            .id("task-problem")
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_sm()
+                            .text_color(danger)
+                            .child(problem)
+                    }))
                     .child(
                         Button::new("task-cancel")
                             .label(tr("取消"))
@@ -283,6 +299,8 @@ pub(crate) struct TaskEditor {
     model_width: Rc<Cell<Pixels>>,
     /// 上次去问的信任、读的模型列表：变了再问
     looked: Option<(Option<TrustKey>, Option<ModelsAt>)>,
+    /// 「触发器」一栏
+    trigger: Entity<TriggerField>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -586,6 +604,13 @@ impl TaskEditor {
             on: None,
         };
         let base = existing.clone().unwrap_or(defaults);
+        let trigger = cx.new(|_| TriggerField::new(app.clone(), base.on.clone()));
+        subscriptions.push(
+            cx.subscribe(&trigger, |this: &mut Self, _, _: &Edited, cx| {
+                this.problem = None;
+                cx.notify();
+            }),
+        );
         let mut this = Self {
             app,
             on_saved,
@@ -624,6 +649,7 @@ impl TaskEditor {
             model_query,
             model_width: Rc::new(Cell::new(px(0.))),
             looked: None,
+            trigger,
             _subscriptions: subscriptions,
         };
         this.fix_repo(cx);
@@ -1190,8 +1216,7 @@ impl TaskEditor {
             keep: self.keep,
             notify_done: self.notify_done,
             rev: self.editing.as_ref().map_or(0, |old| old.rev),
-            // 触发器在界面上还改不了：原样留着
-            on: self.editing.as_ref().and_then(|old| old.on.clone()),
+            on: self.trigger.read(cx).build(cx)?,
         };
         model::check(&task).map_err(|err| format!("{err:#}"))?;
         Ok((machine, task))
@@ -1287,7 +1312,10 @@ impl TaskEditor {
         let (secondary, background, muted) =
             (theme.secondary, theme.background, theme.muted_foreground);
         let pick = std::rc::Rc::new(pick);
+        // 窄窗口、英文时一行放不下，折行
         h_flex()
+            .min_w_0()
+            .flex_wrap()
             .p(px(2.))
             .gap(px(2.))
             .rounded(px(ui::RADIUS))
@@ -2409,6 +2437,33 @@ impl TaskEditor {
             .into_any_element()
     }
 
+    /// 触发器：和时间并存。主机的常驻进程不认得的不出这一栏（存的时候照原来的）。
+    fn render_trigger(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let trigger = self.trigger.read(cx);
+        if !trigger.usable(self.machine.as_deref(), cx) {
+            return None;
+        }
+        let timed = self.advanced || self.kind != Kind::Manual;
+        let both = trigger.picked() && timed;
+        let muted = cx.theme().muted_foreground;
+        Some(
+            v_flex()
+                .gap(px(6.))
+                .child(Self::label(tr("触发器"), cx))
+                .child(self.trigger.clone())
+                .when(both, |col| {
+                    col.child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .whitespace_normal()
+                            .child(tr("仅由触发器运行时，时间请选择「手动」。")),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
     fn render_more(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, fg) = (theme.muted_foreground, theme.foreground);
@@ -2755,10 +2810,14 @@ fn cron_problem(err: &CronError) -> String {
 }
 
 impl Render for TaskEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_lookups(cx);
+        let machine = self.machine.clone();
+        self.trigger.update(cx, |trigger, cx| {
+            trigger.sync(machine.as_deref(), window, cx)
+        });
         let theme = cx.theme();
-        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let muted = theme.muted_foreground;
         let left = v_flex()
             .flex_1()
             .min_w_0()
@@ -2791,16 +2850,12 @@ impl Render for TaskEditor {
             .child(self.render_model(cx))
             .child(self.render_effort(cx))
             .child(self.render_time(cx))
+            .children(self.render_trigger(cx))
             .child(self.render_more(cx));
         v_flex()
             .gap(px(14.))
             .child(h_flex().items_start().gap(px(24.)).child(left).child(right))
             .child(self.render_command(cx))
-            .children(
-                self.problem
-                    .clone()
-                    .map(|problem| div().text_sm().text_color(danger).child(problem)),
-            )
     }
 }
 

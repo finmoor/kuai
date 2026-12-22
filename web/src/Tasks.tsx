@@ -1,6 +1,7 @@
 // 定时任务（同电脑版 fr-tasks 的 page.rs）：卡片、一个任务的详情和运行记录、一次运行（开着的终端、
 // 接着聊的对话、结束后存下的画面）。
 import { useEffect, useState } from "preact/hooks";
+import { useTrigger } from "./triggers";
 import { ChatPane } from "./Chat";
 import { wall_when } from "./core/fr_web";
 import { gitUrl } from "./gitState";
@@ -218,6 +219,7 @@ function TaskPage(props: { task: TaskView }) {
   const live = connection() != null;
   const trust = useTrust(task);
   const [trusted, setTrusted] = useState(false);
+  const trigger = useTrigger(task.id, task.event);
   const trustNow = async () => {
     if (!trust) return;
     try {
@@ -231,7 +233,7 @@ function TaskPage(props: { task: TaskView }) {
   };
   // 什么时候运行（哪台的时间）、下次在什么时候（同电脑版 `render_detail`）
   const when = !task.manual && task.zone ? tf("{when}（{host} 时间，{zone}）", { when: task.schedule, host: hostName(), zone: task.zone }) : task.schedule;
-  const state = !task.enabled ? t("已暂停") : task.manual ? "" : task.next_until ? nextLine(task) : t("不会再运行");
+  const state = !task.enabled ? t("已暂停") : task.manual ? "" : task.next_until ? nextLine(task) : task.event ? "" : t("不会再运行");
   const more = (event: MouseEvent) =>
     menu(event.currentTarget as HTMLElement, [
       { text: t("复制为新任务…"), run: () => go(`/tasks?new&copy=${encodeURIComponent(task.id)}`) },
@@ -286,7 +288,13 @@ function TaskPage(props: { task: TaskView }) {
               </button>
             </div>
           )}
-          <Info task={task} />
+          {live && task.enabled && trigger?.error && (
+            <div class="tk-note warn">
+              <Icon name="triangleAlert" />
+              <span>{tf("触发器未生效：{err}", { err: trigger.error })}</span>
+            </div>
+          )}
+          <Info task={task} trigger={trigger?.text} />
           {task.prompt && (
             <div class="tk-prompt">
               <b>{t("提示词")}</b>
@@ -307,7 +315,7 @@ function TaskPage(props: { task: TaskView }) {
 }
 
 /** 详情的信息卡（同电脑版）：位置、终端预设、模型、思考深度、需要确认时、运行前检查，下面「将运行」。 */
-function Info(props: { task: TaskView }) {
+function Info(props: { task: TaskView; trigger?: string }) {
   const { task } = props;
   const byCommand = <span class="mut">{t("由命令指定")}</span>;
   return (
@@ -348,6 +356,12 @@ function Info(props: { task: TaskView }) {
           <div class="tk-cell">
             <small>{t("运行前检查")}</small>
             <span class="mono" title={task.check}>{task.check}</span>
+          </div>
+        )}
+        {props.trigger && (
+          <div class="tk-cell">
+            <small>{t("触发器")}</small>
+            <span title={props.trigger}>{props.trigger}</span>
           </div>
         )}
       </div>

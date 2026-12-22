@@ -132,6 +132,10 @@ pub struct TaskPage {
     wait_tick: Option<Task<()>>,
     /// 上次去问信任的（选中的任务的仓库）：换了任务、重新显示时再问
     looked_trust: Option<TrustKey>,
+    /// 选中的任务挂着触发器：它的说明、没生效的原因（主机 `task.triggers` 回的，哪台的）
+    triggers: Option<(String, fr_core::tasks::Triggers)>,
+    /// 上次为哪个任务的哪一版问的：换了、改了、隔一会儿再问
+    looked_trigger: Option<(String, String, u64)>,
     /// 正在开对话会话接着这一次（「继续对话」按下了，主机还没回）
     continuing: Option<String>,
     _subscriptions: Vec<Subscription>,
@@ -236,6 +240,8 @@ impl TaskPage {
             tick: None,
             wait_tick: None,
             looked_trust: None,
+            triggers: None,
+            looked_trigger: None,
             continuing: None,
             _subscriptions: subscriptions,
         }
@@ -246,6 +252,7 @@ impl TaskPage {
     pub fn shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.visible = true;
         self.looked_trust = None;
+        self.looked_trigger = None;
         self.app.update(cx, |app, cx| {
             for key in app.task_hosts() {
                 app.refresh_daemon(&key, cx);
@@ -254,7 +261,11 @@ impl TaskPage {
         self.tick = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let beat = this.update(cx, |this, cx| {
+                    this.looked_trigger = None;
+                    cx.notify()
+                });
+                if beat.is_err() {
                     return;
                 }
             }
@@ -1264,10 +1275,7 @@ impl TaskPage {
                     .text_xs()
                     .text_color(muted)
                     .child(ui::icon_small(IconName::Clock).flex_none())
-                    .child(ui::clipped(
-                        ("task-when", ix),
-                        text::schedule(&task.schedule),
-                    )),
+                    .child(ui::clipped(("task-when", ix), text::when_runs(task))),
             )
             .child(
                 h_flex()
@@ -1341,6 +1349,37 @@ impl TaskPage {
             let app = self.app.clone();
             cx.defer(move |cx| app.update(cx, |app, cx| app.look_trust(&key, cx)));
         }
+    }
+
+    /// 选中的任务挂着触发器：问主机生效没有。
+    fn sync_trigger(&mut self, current: Option<&(String, TaskDef)>, cx: &mut Context<Self>) {
+        let key = current
+            .filter(|(_, task)| task.on.is_some())
+            .map(|(machine, task)| (machine.clone(), task.id.clone(), task.rev));
+        let Some((machine, _, _)) = key.clone() else {
+            return;
+        };
+        if self.looked_trigger == key {
+            return;
+        }
+        let Some(conn) = (self.app.read(cx).live_conn(&machine))
+            .filter(|conn| conn.can(fr_core::protocol::CAP_NOTIFY))
+        else {
+            return;
+        };
+        self.looked_trigger = key;
+        let ask = conn.task_triggers();
+        cx.spawn(async move |this, cx| {
+            let Ok(got) = ask.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.triggers = Some((machine, got));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// 详情上面：程序还没信任任务的仓库，运行会停在信任确认上（以前建的任务）。
@@ -1469,7 +1508,7 @@ impl TaskPage {
             false => app.repo_name(&own_entry(machine, windows, &task.repo)),
         };
         // 标题下面那一行：什么时候运行（哪台的时间），下次在什么时候
-        let mut when = text::schedule(&task.schedule);
+        let mut when = text::when_runs(task);
         if let Some(clock) = &clock
             && !matches!(task.schedule, Schedule::Manual)
         {
@@ -1510,6 +1549,8 @@ impl TaskPage {
         let state_line = match (task.enabled, &task.schedule, &next) {
             (false, _, _) => Some(tr("已暂停").to_string()),
             (_, Schedule::Manual, _) => None,
+            // 时间过了、还挂着触发器的仍会运行
+            (_, _, None) if task.on.is_some() => None,
             (_, _, None) => Some(tr("不会再运行").to_string()),
             _ => next.clone(),
         };
@@ -1784,6 +1825,9 @@ impl TaskPage {
                         .child(tr("自定义")),
                 )
             });
+        let trigger = (self.triggers.as_ref())
+            .filter(|(at, _)| at == machine)
+            .and_then(|(_, got)| got.look(task));
         let info = v_flex()
             .rounded(px(8.))
             .border_1()
@@ -1805,9 +1849,28 @@ impl TaskPage {
                                 .font_family(fr_ui::fonts::mono())
                                 .into_any_element(),
                         ))
+                    })
+                    .when_some(trigger.clone(), |row, look| {
+                        row.child(cell(
+                            tr("触发器"),
+                            value("task-trigger-text", look.text.into()),
+                        ))
                     }),
             )
             .child(command_row);
+        let trigger_error = (trigger.map(|look| look.error))
+            .filter(|error| live && task.enabled && !error.is_empty())
+            .map(|error| {
+                div()
+                    .id("task-trigger-error")
+                    .test_support()
+                    .child(note_bar(
+                        warning,
+                        tf!("触发器未生效：{err}", err = error).into(),
+                        None,
+                        cx,
+                    ))
+            });
         let prompt = v_flex()
             .gap(px(6.))
             .child(
@@ -1831,7 +1894,8 @@ impl TaskPage {
         let mut notes: Vec<AnyElement> = Vec::new();
         if !live {
             notes.push(note_bar(muted, super::offline_text().into(), None, cx));
-        } else if task.enabled && !matches!(task.schedule, Schedule::Manual) {
+        } else if task.enabled && (!matches!(task.schedule, Schedule::Manual) || task.on.is_some())
+        {
             // 本机：Kuai 登录时启动，或者常驻进程自己开机启动（命令行单独开的）都算
             let daemon_on =
                 (app.daemon(machine)).is_some_and(|daemon| daemon.status.autostart == Some(true));
@@ -1875,6 +1939,7 @@ impl TaskPage {
             .gap(px(16.))
             .child(head)
             .children(trust)
+            .children(trigger_error)
             .child(info)
             .child(prompt)
             .children(notes)
@@ -2681,6 +2746,7 @@ impl Render for TaskPage {
             self.selected = None;
         }
         self.sync_trust(current.as_ref(), cx);
+        self.sync_trigger(current.as_ref(), cx);
         // 打开着的那次运行（是这个任务的）：整块是它的终端或者存下的画面，不滚动
         let opened = self.opened(cx).filter(|(machine, task, _)| {
             current
