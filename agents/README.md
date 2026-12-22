@@ -123,6 +123,7 @@ args = { model = "--model", effort = "--thinking" }
 - 心跳：kuaid 每 10 秒发通知 `ping {n}`，回通知 `pong {n}`；连着三次没回算没了。
 - kuaid 问的方法名不带前缀：`session.open`、`locate`、`records.read`、`view`、`launch`……；通知有 `session.close`、`bind.set`、`session.title`。插件发给 kuaid 的以 `host.` 开头（`host.log`），另有 `records.dirty`。
 - 不认得的字段忽略，不认得的方法回 `-32601`，这个版本做不了的回 `-32001`。
+- 出错时 `message` 是给人看的一句话；`data` 里可以带英文的 `{"en": "…"}`，界面是英文时显示它。
 - 一个请求的时限：`view` 1 秒，`locate`、`records.read`、`session.open` 10 秒，`caps`、`quota` 100 秒，别的 60 秒。
 
 各条消息带什么，以 [`crates/fr-plugin/src/proto.rs`](../crates/fr-plugin/src/proto.rs) 为准；清单的字段见 [`manifest.rs`](../crates/fr-plugin/src/manifest.rs)。真实的收发用 `kuai plugin log` 看。

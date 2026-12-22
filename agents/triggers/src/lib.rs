@@ -93,7 +93,8 @@ impl Agent for Triggers {
             "git" => {
                 let repo = text(&watch.params, "repo").ok_or_else(|| invalid("没填 repo"))?;
                 if !Path::new(repo).is_dir() {
-                    return Err(invalid(format!("目录不存在：{repo}")));
+                    let err = invalid(format!("目录不存在：{repo}"));
+                    return Err(err.en(format!("Directory not found: {repo}")));
                 }
                 let minutes = (watch.params.get("minutes").and_then(Value::as_f64))
                     .filter(|minutes| *minutes > 0.0)
@@ -123,7 +124,8 @@ impl Agent for Triggers {
 /// 盯一个文件或目录：一个线程收改动，停下来了报一次。
 fn file(path: PathBuf, key: String, fire: Fire, stop: Arc<AtomicBool>) -> Reply<()> {
     if !path.exists() {
-        return Err(invalid(format!("路径不存在：{}", path.display())));
+        let err = invalid(format!("路径不存在：{}", path.display()));
+        return Err(err.en(format!("Path not found: {}", path.display())));
     }
     // 文件：盯它所在的目录（编辑器存盘是写一个新的再换上去，盯文件本身会跟丢）
     let (root, only) = match path.is_dir() {

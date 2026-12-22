@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// 出错：`message` 是给人看的一句话。
+/// 出错：`message` 是给人看的一句话；`data.en` 是它的英文（可选），见 [`RpcError::said`]。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RpcError {
     pub code: i64,
@@ -66,6 +66,20 @@ impl RpcError {
 
     pub fn bad_params(err: impl std::fmt::Display) -> RpcError {
         RpcError::new(Self::INVALID_PARAMS, format!("参数不对：{err}"))
+    }
+
+    /// 带上英文的说法。
+    pub fn en(mut self, english: impl Into<String>) -> RpcError {
+        self.data = json!({ "en": english.into() });
+        self
+    }
+
+    /// 照现在的界面语言说。
+    pub fn said(&self) -> String {
+        let english = (fr_core::i18n::lang() == fr_core::i18n::Lang::En)
+            .then(|| self.data["en"].as_str())
+            .flatten();
+        english.unwrap_or(&self.message).to_string()
     }
 
     pub fn is(&self, code: i64) -> bool {

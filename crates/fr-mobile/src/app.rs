@@ -435,6 +435,7 @@ impl Core {
             return;
         }
         fr_core::i18n::set_lang(lang);
+        fr_channel::relang(lang.code());
         self.inner.publish_hosts();
         self.inner.publish_all();
     }
