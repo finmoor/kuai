@@ -181,15 +181,25 @@ pub fn asks(words: Vec<String>) -> Result<Vec<(&'static shape::Method, Value)>> 
         let bad = |wrong: String| out::usage(tf!("{method} 的参数：{wrong}", method = name, wrong));
         let params: Value =
             (serde_json::from_str(&text)).map_err(|err| bad(tf!("格式错误：{err}", err = err)))?;
-        // 谁发起的总是这里填，不用写；有的方法没有这一格
+        // 谁发起的没写就是命令行；写了照写的，`{}` 是没人在场。有的方法没有这一格
         let mut signed = params.clone();
         if let Some(fields) = signed.as_object_mut() {
-            let by = By {
+            let given = fields.get("by").cloned();
+            let mut by = json!(By {
                 lang: fr_core::i18n::lang().code().to_string(),
-                client: Some(Client::Cli),
-                ask: "call".to_string(),
-            };
-            fields.insert("by".to_string(), json!(by));
+                client: given.is_none().then_some(Client::Cli),
+                ask: match &given {
+                    None => "call".to_string(),
+                    Some(_) => String::new(),
+                },
+            });
+            if let (Some(given), Some(by)) = (
+                given.and_then(|by| by.as_object().cloned()),
+                by.as_object_mut(),
+            ) {
+                by.extend(given);
+            }
+            fields.insert("by".to_string(), by);
         }
         let wrong = |params: &Value| method.params.wrong(params);
         let params = match (wrong(&signed), wrong(&params)) {
@@ -260,6 +270,10 @@ fn answered(
 /// `host.ask`：在终端里问。
 fn asked(plugin: &str, params: Value) -> std::result::Result<Value, RpcError> {
     let ask: HostAsk = rpc::params(params)?;
+    if ask.ask.is_empty() {
+        // 没人在场
+        return Err(RpcError::cancelled());
+    }
     let form = AskForm {
         plugin: plugin.to_string(),
         title: ask.title,
