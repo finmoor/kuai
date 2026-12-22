@@ -383,10 +383,17 @@ pub fn bundle() -> Option<Bundle> {
     Binaries::find().ok().map(|binaries| binaries.bundle())
 }
 
-type Connecting = future::Shared<BoxFuture<'static, Result<Arc<Connection>, String>>>;
+type Shared<T> = future::Shared<BoxFuture<'static, Result<T, String>>>;
+type Connecting = Shared<Arc<Connection>>;
 
 /// 共用的那条本机连接（[`Connection::shared_local`]）：正在连、连上了的
 static SHARED_LOCAL: Mutex<Option<Connecting>> = Mutex::new(None);
+
+/// 连出了什么结果，还在连的是 None。不用 `peek`：它只认得有人等到过的。来要的取消了、没等到，连接的线程
+/// 做完了 `peek` 也当成还在连，下一个来要的就拿到那次早就失败的结果。
+fn settled<T: Clone>(connecting: &Shared<T>) -> Option<Result<T, String>> {
+    connecting.clone().now_or_never()
+}
 
 impl Connection {
     /// 直接启动一个 kuaid 进程（测试用，比如本机的 `kuaid --stdio`）。
@@ -449,7 +456,7 @@ impl Connection {
     pub fn shared_local() -> BoxFuture<'static, Result<Arc<Connection>>> {
         let connecting = {
             let mut slot = SHARED_LOCAL.lock().unwrap();
-            let usable = (slot.as_ref()).filter(|connecting| match connecting.peek() {
+            let usable = (slot.as_ref()).filter(|connecting| match settled(connecting) {
                 None => true,
                 Some(Ok(conn)) => conn.is_alive(),
                 Some(Err(_)) => false,
@@ -482,8 +489,8 @@ impl Connection {
     /// 共用的那条本机连接（[`Self::shared_local`]）：已经连上、还连着的；没有是 None（不去连）。
     pub fn shared_local_ready() -> Option<Arc<Connection>> {
         let slot = SHARED_LOCAL.lock().unwrap();
-        match slot.as_ref()?.peek() {
-            Some(Ok(conn)) if conn.is_alive() => Some(conn.clone()),
+        match settled(slot.as_ref()?) {
+            Some(Ok(conn)) if conn.is_alive() => Some(conn),
             _ => None,
         }
     }
@@ -3277,6 +3284,16 @@ fn jump_ask(host: &str) -> fr_core::pair::SshJump {
 mod tests {
     use super::*;
     use fr_core::protocol::{ApiError, ErrorCode};
+
+    /// 来要的取消了、没等到结果，连接的线程后来失败了：下一个来要的该重新连。
+    #[test]
+    fn 没人等到的那次连接_有了结果就不算还在连() {
+        let (tx, rx) = oneshot::channel::<Result<(), String>>();
+        let connecting = async move { rx.await.unwrap() }.boxed().shared();
+        assert!(settled(&connecting).is_none());
+        tx.send(Err("连不上".into())).unwrap();
+        assert_eq!(settled(&connecting), Some(Err("连不上".into())));
+    }
 
     #[test]
     fn 主机的报错去掉颜色() {
