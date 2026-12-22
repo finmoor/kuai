@@ -981,6 +981,12 @@ impl TermOverview {
         self.peek.as_ref()?.view.read(cx).term_id()
     }
 
+    /// 右边显示着的终端（界面测试用）。
+    #[cfg(test)]
+    pub(crate) fn shown_term(&self) -> Option<Entity<TerminalView>> {
+        Some(self.peek.as_ref()?.view.clone())
+    }
+
     /// 换上显示的画面。换下来的还在忙（正在往里传文件、预设的命令还没输入）就先停着，忙完再放：
     /// 原来一换终端、离开这一页，传了一半的文件就停了。
     /// 开在 Kuai 进程里、程序还在跑的终端（本机的 kuaid 用不了时退回到这样开；退出 Kuai 时将结束）。

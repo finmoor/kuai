@@ -2130,6 +2130,12 @@ impl Workspace {
         self.overview.read(cx).shown_term_id(cx)
     }
 
+    /// 会话页右边显示着的终端（界面测试用）。
+    #[cfg(test)]
+    pub(crate) fn shown_term(&self, cx: &App) -> Option<Entity<fr_term::terminal::TerminalView>> {
+        self.overview.read(cx).shown_term()
+    }
+
     /// 到会话页（同点标题栏的「会话」，界面测试用）。
     #[cfg(test)]
     pub(crate) fn open_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3679,6 +3685,8 @@ impl Render for Workspace {
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|this, _, window, cx| this.go_forward(window, cx)),
             )
+            // 焦点在哪都收得到：鼠标底下的终端按它画链接的线
+            .on_modifiers_changed(|event, _, cx| fr_term::terminal::modifiers_changed(event, cx))
             // 最后一次输入是键盘时（刚在终端里敲过字），GPUI 认为什么都没被鼠标指着，从别的窗口拖进来
             // 的文件放不下去：补一次鼠标移动，让它重新认
             .on_drag_move(|event: &DragMoveEvent<ExternalPaths>, window, cx| {

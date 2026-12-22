@@ -638,15 +638,6 @@ pub(super) fn paint(
     let focus = view.read(cx).focus.clone();
     // 不管里面有没有东西，焦点在这里时打的字都归它
     window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
-    // 鼠标在终端里时按下、松开 Ctrl：重新看鼠标底下是不是链接（焦点不在终端里也看）
-    if view.read(cx).links.mouse_at.is_some() {
-        let watching = view.clone();
-        window.on_modifiers_changed(move |event: &ModifiersChangedEvent, _, cx| {
-            watching.update(cx, |this, cx| {
-                this.ctrl_changed(event.modifiers.control, cx)
-            });
-        });
-    }
     // 按着报给了程序的鼠标键：挪出终端、在外面松开也接着报（见 `TerminalView::press_mouse`）
     if view.read(cx).mouse_held.is_some() {
         let moving = view.clone();
