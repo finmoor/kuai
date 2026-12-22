@@ -160,6 +160,7 @@ fun ProgramsScreen(core: Core, host: String, point: String? = null, onBack: () -
                                     )
                                 }
                             }
+                            if (line.groups.isNotEmpty()) Spacer(Modifier.height(8.dp))
                         }
                     }
                 }
@@ -192,6 +193,8 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, onBack: () -> 
     BackHandler(onBack = onBack)
     val p = kuai
     val scope = rememberCoroutineScope()
+    // 在下面几处 return 之前：从「设置」「前往启用」回来还在原处
+    val scroll = rememberScrollState()
     var list by remember { mutableStateOf<PluginList?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -226,7 +229,7 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, onBack: () -> 
     there?.let { to -> return PluginsScreen(core, to.host, to.name) { there = null } }
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         TopBar(stringResource(R.string.plugins) + name?.let { " · $it" }.orEmpty(), onBack)
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
             Column(Modifier.wide()) {
                 Text(
                     stringResource(R.string.plugins_sub),
@@ -354,7 +357,7 @@ private fun PluginCard(line: PluginLine, busy: Boolean, onEnable: () -> Unit, on
             )
         }
         if (line.note.isNotEmpty()) {
-            Text(line.note, color = p.red, fontSize = 12.5.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp))
+            Text(line.note, color = if (line.tone == "bad") p.red else p.mute, fontSize = 12.5.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp))
         }
     }
     if (line.builtin && line.settings == null) return
@@ -412,9 +415,10 @@ private fun SettingsScreen(core: Core, host: String, name: String, ask: PluginSe
                 typed = it
                 error = null
             }
-            ErrorLine(error)
             Spacer(Modifier.height(16.dp))
         }
+        // 在按钮上面：键盘开着也看得见
+        ErrorLine(error)
         Column(Modifier.padding(16.dp)) {
             WideButton(stringResource(R.string.save), enabled = true, busy = busy) {
                 if (busy) return@WideButton
