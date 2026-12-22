@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use fr_channel::Channel;
 use fr_core::i18n::tr;
+use fr_core::link_rule::Rules;
 use fr_core::md_link::{Spot, clicked, rewrite, rewrite_plain, scan, scan_text};
 use fr_core::term_link::{self, Place, Target};
 use fr_core::tf;
@@ -88,7 +89,7 @@ impl ChatView {
         {
             return done.clone();
         }
-        let spots = scan(text);
+        let spots = scan(text, Rules::none());
         // 正在写的那一条：路径可能才写了一半，先不问
         let writing = self.state.info.status.busy()
             && self.state.items.last().is_some_and(|last| last.id == key);
@@ -97,7 +98,7 @@ impl ChatView {
         }
         let checked = &self.links.checked;
         let done: SharedString = rewrite(text, &spots, |spot| match &spot.target {
-            Target::Url(_) => true,
+            Target::Url(_) | Target::Rule { .. } => true,
             Target::Path { path, .. } => matches!(checked.get(path), Some(Some(_))),
         })
         .into();
@@ -122,11 +123,11 @@ impl ChatView {
         {
             return done.clone();
         }
-        let spots = scan_text(text);
+        let spots = scan_text(text, Rules::none());
         self.ask_spots(&spots, cx);
         let checked = &self.links.checked;
         let done: SharedString = rewrite_plain(text, &spots, |spot| match &spot.target {
-            Target::Url(_) => true,
+            Target::Url(_) | Target::Rule { .. } => true,
             Target::Path { path, .. } => matches!(checked.get(path), Some(Some(_))),
         })
         .into();
@@ -294,7 +295,10 @@ impl ChatView {
             return;
         };
         let (path, at) = match target {
-            Target::Url(url) => return self.link_do(want, shown, Open::Url(url), window, cx),
+            Target::Url(url) | Target::Rule { url: Some(url), .. } => {
+                return self.link_do(want, shown, Open::Url(url), window, cx);
+            }
+            Target::Rule { url: None, .. } => return,
             Target::Path { path, line, col } => (path, line.map(|line| (line, col.unwrap_or(1)))),
         };
         if let Some(Some(found)) = self.links.checked.get(&path).cloned() {

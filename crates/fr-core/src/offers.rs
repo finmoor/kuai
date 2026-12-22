@@ -134,6 +134,17 @@ pub enum What {
     Hosts {},
     /// 接入方式：不经 ssh 连主机
     Reach {},
+    /// 终端、对话、提交说明里认的链接（[`crate::link_rule`]）
+    Link {
+        /// 正则（regex-lite 的写法）
+        pattern: String,
+        /// 点了打开的网址，插件的设置已经代好，剩下 `{web}`、`{0}`、`{1}`……；空的点了交给插件
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        url: String,
+        /// 只在这几家程序的终端、对话里认；空的是哪都认
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        programs: Vec<String>,
+    },
     /// 这一版不认得的
     #[default]
     #[serde(other)]
@@ -153,6 +164,7 @@ impl What {
             What::Trigger {} => "trigger",
             What::Hosts {} => "hosts",
             What::Reach {} => "reach",
+            What::Link { .. } => "link",
             What::Unknown => "",
         }
     }

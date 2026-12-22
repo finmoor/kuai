@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ops::{Range, RangeInclusive};
 
+use crate::link_rule::Rules;
 use crate::term_link::{self, Link, SCHEMES, Target};
 use crate::{term_text, textfile};
 
@@ -105,7 +106,9 @@ pub fn pieces(cells: &[Cell]) -> Vec<Piece> {
 /// 2. 括号里折开的路径（[`wrapped_path_at`]）；有它就没有后面的
 /// 3. 程序自己换行的（[`hard_wrapped`]）
 /// 4. 只看这一行的，终端自己折下去的几行连着；路径里有成对的括号时，先连着括号认，再按括号断开
-pub fn links_at(screen: &impl Screen, row: i32, col: usize) -> Vec<Found> {
+///
+/// 插件加的（`rules`）在 1、4 里认，排在哪见 [`Target::rank`]；程序自己换行断开的不接。
+pub fn links_at(screen: &impl Screen, row: i32, col: usize, rules: &Rules) -> Vec<Found> {
     if !screen.rows().contains(&row) {
         return Vec::new();
     }
@@ -125,11 +128,13 @@ pub fn links_at(screen: &impl Screen, row: i32, col: usize) -> Vec<Found> {
         }
     };
     // 先按屏幕上的行找格子的上下行；窗口改窄以后表格的一行折成了几行，再照没折开的样子找
-    boxed(screen, &table_row(screen, row, false), here)
+    boxed(screen, &table_row(screen, row, false), here, rules)
         .into_iter()
         .for_each(&mut add);
     if whole.rows.start() != whole.rows.end() {
-        boxed(screen, &whole, here).into_iter().for_each(&mut add);
+        boxed(screen, &whole, here, rules)
+            .into_iter()
+            .for_each(&mut add);
     }
     if let Some(link) = wrapped_path_at(screen, here) {
         add(link);
@@ -140,7 +145,7 @@ pub fn links_at(screen: &impl Screen, row: i32, col: usize) -> Vec<Found> {
     {
         add(link);
     }
-    for (link, likely) in links_in(&whole.cells, at) {
+    for (link, likely) in links_in(&whole.cells, at, rules) {
         add(Found::new(&whole.cells[link.span], link.target, likely));
     }
     found
@@ -153,13 +158,36 @@ pub fn best(found: &[Found]) -> Option<&Found> {
 
 /// `cells` 里第 `at` 个字那里的链接，和不问在不在能不能用。路径里成对的括号（`教程（新版）.pdf`）连着的
 /// 一段先问，不在再按在括号处断开的；说明文字常紧跟在路径后面（`a.md（新版）`），不能先问时用断开的。
-fn links_in(cells: &[Cell], at: usize) -> impl Iterator<Item = (Link, bool)> {
+fn links_in(cells: &[Cell], at: usize, rules: &Rules) -> Vec<(Link, bool)> {
     let text = string(cells);
     let strict = term_link::link_at(&text, at);
     let bracketed = term_link::bracketed_path_at(&text, at)
         .filter(|link| (strict.as_ref()).is_none_or(|strict| strict.span != link.span));
     let bracketed = bracketed.map(|link| (link, false));
-    bracketed.into_iter().chain(strict.map(|link| (link, true)))
+    let mut found: Vec<(Link, bool)> = bracketed.into_iter().collect();
+    found.extend(strict.map(|link| (link, true)));
+    if let Some(link) = rule_at(&text, at, rules) {
+        let sure = found
+            .iter()
+            .rposition(|(one, _)| one.target.rank() < link.target.rank());
+        found.insert(sure.map_or(0, |last| last + 1), (link, true));
+    }
+    found
+}
+
+/// `text` 里第 `at` 个字那里插件加的。
+fn rule_at(text: &str, at: usize, rules: &Rules) -> Option<Link> {
+    if rules.is_empty() {
+        return None;
+    }
+    let (byte, _) = text.char_indices().nth(at)?;
+    let hits = rules.scan(text);
+    let (range, target) = hits.iter().find(|(range, _)| range.contains(&byte))?;
+    let start = text[..range.start].chars().count();
+    Some(Link {
+        span: start..start + text[range.clone()].chars().count(),
+        target: target.clone(),
+    })
 }
 
 /// 第 `row` 行的字，连同终端自己折开的前后几行。
@@ -386,20 +414,23 @@ impl Joined {
         seams.filter(move |seam| span.contains(&seam.at))
     }
 
-    /// `here` 那里跨行的链接。网址不问在不在，一行放得下的不要（见 [`hard_wrapped`]）。
-    fn links(&self, here: Cell) -> Vec<Found> {
+    /// `here` 那里跨行的链接。网址、插件加的不问在不在，一行放得下的不要（见 [`hard_wrapped`]）。
+    fn links(&self, here: Cell, rules: &Rules) -> Vec<Found> {
         let Some(at) = self.cells.iter().position(|cell| *cell == here) else {
             return Vec::new();
         };
         let crossing = |(link, likely): (Link, bool)| {
             let room = self.crossed(&link.span).map(|seam| seam.room).max()?;
             let long = run_width(&self.cells, &link.span) > room;
-            let url = matches!(link.target, Target::Url(_));
+            let path = matches!(link.target, Target::Path { .. });
             let twins = self.crossed(&link.span).any(|seam| seam.twins);
-            let likely = likely && long && (url || !twins);
-            (long || !url).then(|| Found::new(&self.cells[link.span], link.target, likely))
+            let likely = likely && long && !(path && twins);
+            (long || path).then(|| Found::new(&self.cells[link.span], link.target, likely))
         };
-        links_in(&self.cells, at).filter_map(crossing).collect()
+        links_in(&self.cells, at, rules)
+            .into_iter()
+            .filter_map(crossing)
+            .collect()
     }
 }
 
@@ -408,7 +439,7 @@ impl Joined {
 ///
 /// 接错了的路径查不到：头一行、末一行是单个词的，可能是旁边的词正好写满，去掉再问；还不在，退回只看
 /// 这一行的。
-fn boxed(screen: &impl Screen, line: &TableRow, here: Cell) -> Vec<Found> {
+fn boxed(screen: &impl Screen, line: &TableRow, here: Cell, rules: &Rules) -> Vec<Found> {
     let Some((parts, at)) = cell_rows(screen, line, here) else {
         return Vec::new();
     };
@@ -423,7 +454,7 @@ fn boxed(screen: &impl Screen, line: &TableRow, here: Cell) -> Vec<Found> {
     for (worth, rows) in tries {
         if worth && rows.len() > 1 && rows.contains(&at) {
             let whole = rows.len() == all;
-            let links = Joined::new(&parts[rows]).links(here).into_iter();
+            let links = Joined::new(&parts[rows]).links(here, rules).into_iter();
             found.extend(links.map(|link| Found {
                 likely: link.likely && whole,
                 ..link
@@ -722,6 +753,11 @@ fn line_right(screen: &impl Screen, row: i32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 没有插件加的链接时。
+    fn links_at(screen: &impl Screen, row: i32, col: usize) -> Vec<Found> {
+        super::links_at(screen, row, col, Rules::none())
+    }
 
     /// 一屏字。
     struct Page {
@@ -1442,5 +1478,57 @@ mod tests {
         assert!(twins("/home/me/a", "/home/me/b"));
         assert!(!twins("crates/fr-core", "docs/a"));
         assert!(!twins("s/dir", "s/a"));
+    }
+
+    #[test]
+    fn 插件加的_折开的接好以后认_和路径撞上时照先后排() {
+        use crate::link_rule::tests::rules;
+        let rules = rules();
+        let at = |page: &Page, row: i32, col: usize| -> Vec<(String, Vec<Piece>)> {
+            (super::links_at(page, row, col, &rules).into_iter())
+                .map(|found| {
+                    let text = match found.target {
+                        Target::Rule { text, .. } => format!("规则 {text}"),
+                        Target::Path { path, .. } => path,
+                        Target::Url(url) => url,
+                    };
+                    (text, found.pieces)
+                })
+                .collect()
+        };
+        let first = |page: &Page, row, col| at(page, row, col).remove(0);
+        // 终端自己折开的
+        let soft = printed(12, &["see CORE-1234 now"]);
+        let whole = ("规则 CORE-1234".to_string(), {
+            vec![piece(&soft, 0, "CORE-123"), piece(&soft, 1, "4")]
+        });
+        assert_eq!(first(&soft, 0, 5), whole);
+        assert_eq!(first(&soft, 1, 0), whole);
+        assert_eq!(at(&soft, 0, 1), []);
+        // 格子里折开的
+        let cell = page(&column(7, "WAREHOUSE-1234"));
+        let whole = ("规则 WAREHOUSE-1234".to_string(), {
+            vec![piece(&cell, 1, "WAREHOU"), piece(&cell, 2, "SE-1234")]
+        });
+        assert_eq!(first(&cell, 1, 3), whole);
+        assert_eq!(first(&cell, 2, 3), whole);
+        // 正好写满一行、后面另有一个词
+        let two = page(&column(7, "CORE-12done"));
+        assert_eq!(first(&two, 1, 3).0, "规则 CORE-12");
+        // 程序自己换行断开的不接
+        let hard = printed(10, &["see CORE-1", "234 now"]);
+        assert_eq!(first(&hard, 0, 5).0, "规则 CORE-1");
+        assert_eq!(at(&hard, 1, 0), []);
+        // 网址、带扩展名和行号的路径在前，别的路径在后；都留着
+        let line = page(&["src/CORE-7.rs feature/CORE-8 a/CORE-9:3 https://x.dev/CORE-10"]);
+        let names = |col| -> Vec<String> {
+            let found = at(&line, 0, col).into_iter();
+            found.map(|(text, _)| text).collect()
+        };
+        assert_eq!(names(5), ["src/CORE-7.rs", "规则 CORE-7"]);
+        assert_eq!(names(24), ["规则 CORE-8", "feature/CORE-8"]);
+        assert_eq!(names(16), ["feature/CORE-8"]);
+        assert_eq!(names(32), ["a/CORE-9", "规则 CORE-9"]);
+        assert_eq!(names(57), ["https://x.dev/CORE-10", "规则 CORE-10"]);
     }
 }

@@ -141,6 +141,8 @@ fn resolve(raws: &[Raw], root: &str, cwd: &str) -> Mentions {
                 });
                 entry.1 = order;
             }
+            // 认的时候没带规则
+            Target::Rule { .. } => {}
         }
     }
     // 新的在前：时刻一样（都不知道）的后出现的在前

@@ -1986,6 +1986,80 @@ fn 命令_permalink() {
 }
 
 #[test]
+fn 链接识别_issue_links() {
+    let Some(home) = Home::new() else { return };
+    home.add("issue-links");
+    let shown = home.kuai(&["plugin", "show", "issue-links"]);
+    assert!(shown.contains("issue-links/commit"), "{shown}");
+    let root = home.dir.join("app");
+    home.write("app/a.txt", "x");
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "修复登录"]);
+    let commit = git(&root, &["rev-parse", "HEAD"]);
+    let dir = root.to_string_lossy().into_owned();
+    let links = |text: &str| {
+        let found = home.json(&["plugin", "links", text, "--repo", &dir]);
+        let list = found["links"].as_array().unwrap().iter();
+        list.map(|one| (one["text"].clone(), one["url"].clone()))
+            .collect::<Vec<_>>()
+    };
+    let text = "修 CORE-7、#12，见 https://x.dev/CORE-8";
+    // 设置没填、仓库没有网页：不算链接，写明缺什么
+    let (ok, out, err) = home.run(&["plugin", "links", text, "--repo", &dir]);
+    assert!(ok && out.is_empty(), "{out}");
+    assert!(
+        err.contains("请填写插件「issue-links」的设置 tickets"),
+        "{err}"
+    );
+    assert!(err.contains("「议题」不可用"), "{err}");
+
+    home.kuai(&[
+        "plugin",
+        "config",
+        "issue-links",
+        "tickets=https://t.example/browse/",
+    ]);
+    let remote = "ssh://git@git.example.com:2222/acme/app.git";
+    git(&root, &["remote", "add", "origin", remote]);
+    assert_eq!(
+        links(text),
+        [
+            (json!("CORE-7"), json!("https://t.example/browse/CORE-7")),
+            (
+                json!("#12"),
+                json!("https://git.example.com/acme/app/issues/12")
+            ),
+        ]
+    );
+
+    // 没写网址的点了问插件
+    let short = &commit[..9];
+    assert_eq!(links(short), [(json!(short), Value::Null)]);
+    let click = |text: &str| home.run(&["plugin", "links", text, "--open", "--repo", &dir]);
+    let (ok, out, err) = click(short);
+    assert!(ok, "{err}");
+    assert!(
+        out.starts_with("修复登录\n") && out.ends_with(&commit),
+        "{out}"
+    );
+    let (ok, _, err) = click("abcdef0");
+    assert!(!ok && err.contains("没有提交 abcdef0"), "{err}");
+    assert!(!click("CORE-7 #12").0);
+    // 会话里点的：目录是会话的
+    let term = home.kuai(&["session", "new", "--cwd", &dir, "-q"]);
+    let open = |link: &str, text: &str| {
+        let ask = json!({ "link": link, "text": text, "session": term, "cwd": "/none" });
+        home.run(&["api", "plugin.link.open", &ask.to_string()])
+    };
+    let (ok, out, err) = open("issue-links/commit", short);
+    assert!(ok && out.contains(&commit), "{out}{err}");
+    // 各端报的字对不上正则的不交给插件；写了网址的不用问
+    assert!(!open("issue-links/commit", &format!("{short} --output=x")).0);
+    assert!(!open("issue-links/ticket", "CORE-7").0);
+}
+
+#[test]
 fn 额度_opencode_budget() {
     let Some(mut home) = Home::new() else { return };
     let service = Server::new(|asked| {

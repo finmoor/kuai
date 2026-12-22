@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{Body, EditOp, Item};
+use crate::link_rule::Rules;
 use crate::md_link;
 use crate::term_link::Target;
 
@@ -97,7 +98,7 @@ fn from_markdown(text: &str, at: u64, out: &mut Vec<Raw>) {
         at,
     };
     out.extend(
-        md_link::scan(text)
+        md_link::scan(text, Rules::none())
             .into_iter()
             .map(|spot| mention(spot.target)),
     );
@@ -138,7 +139,7 @@ pub fn from_items(items: &[Item]) -> Vec<Raw> {
 /// 终端画面上的字（认不出程序对话的终端）里的路径和网址，按先后；时刻不知道。
 pub fn from_text(text: &str) -> Vec<Raw> {
     text.lines()
-        .flat_map(md_link::scan_text)
+        .flat_map(|line| md_link::scan_text(line, Rules::none()))
         .map(|spot| Raw {
             target: spot.target,
             act: Act::Mention,
@@ -169,6 +170,7 @@ mod tests {
                 let text = match &raw.target {
                     Target::Url(url) => url.clone(),
                     Target::Path { path, .. } => path.clone(),
+                    Target::Rule { text, .. } => text.clone(),
                 };
                 (text, raw.act, raw.at)
             })

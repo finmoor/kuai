@@ -1,14 +1,14 @@
-//! 功能点里各端来问的（`plugin.run`、`plugin.field.options`、`plugin.using`）、连主机时要问的
+//! 功能点里各端来问的（`plugin.run`、`plugin.link.open`、`plugin.field.options`、`plugin.using`）、连主机时要问的
 //! （`reach.command`），和插件回的 [`Outcome`] 里 kuaid 自己做的那几样。
 
 use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::offers::What;
-use fr_core::plugins::{Options, OptionsAsk, Outcome, RunAsk, Using};
+use fr_core::plugins::{LinkAsk, Options, OptionsAsk, Outcome, RunAsk, Using};
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::store::Reach;
 use fr_core::tf;
-use fr_plugin::proto::{CommandRun, FieldAsk, ReachAsk, ReachCommand};
+use fr_plugin::proto::{CommandRun, FieldAsk, LinkOpen, ReachAsk, ReachCommand};
 use fr_plugin::rpc::RpcError;
 use serde_json::Value;
 
@@ -51,6 +51,35 @@ impl Native {
             .and_then(|running| running.call("command.run", &run))
             .map_err(failed(&ask.plugin, "命令"))?;
         self.finish(done, &session)
+    }
+
+    /// `plugin.link.open`：点了一处交给插件的链接。`cwd` 由调用的人填好。各端报的字照规则再认一遍：回复里
+    /// 能写出指向任何字的链接，插件只收得到它的正则对得上的。
+    pub fn open_link(&self, ask: LinkAsk) -> Result<Outcome> {
+        let plugins = &self.0.plugins;
+        let known = (ask.link.split_once('/'))
+            .and_then(|(plugin, id)| plugins.offer(plugin, "link", id))
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, tr("没有这种链接")))?;
+        let groups = match &known.what {
+            What::Link { pattern, url, .. } if url.is_empty() => {
+                fr_core::link_rule::groups(pattern, &ask.text)
+            }
+            _ => None,
+        };
+        let groups =
+            groups.ok_or_else(|| ApiError::new(ErrorCode::BadRequest, tr("此文字不是这种链接")))?;
+        let open = LinkOpen {
+            link: known.id,
+            text: ask.text,
+            groups,
+            session: ask.session.clone(),
+            cwd: ask.cwd,
+            by: Default::default(),
+        };
+        let done: Outcome = (plugins.get(&known.plugin))
+            .and_then(|running| running.call("link.open", &open))
+            .map_err(failed(&known.plugin, "链接"))?;
+        self.finish(done, &ask.session)
     }
 
     /// 插件回的查一遍，kuaid 自己做的做了：往会话里插字。`session`：对着哪个会话做的。
