@@ -3,12 +3,13 @@
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::{tr, trc};
+use fr_core::plugins::{ConnectAsk, Connected, method as pm};
 use fr_core::protocol::{
     ExportFormat, ForwardState, ImportFile, ImportScan, KeyScan, SshExportAsk, SshExported,
     SshImported, SshKey, method as m,
 };
 use fr_core::ssh_import::{Batch, Candidate, Source};
-use fr_core::store::{Forward, ForwardKind, Group, Host, Key, Op, Snippet, Store};
+use fr_core::store::{Connect, Forward, ForwardKind, Group, Host, Key, Op, Snippet, Store};
 use fr_core::tf;
 use serde_json::{Value, json};
 
@@ -384,7 +385,7 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
                 table.row(vec![
                     host.id.clone(),
                     host.name.clone(),
-                    host.destination.clone(),
+                    host.shown_target().to_string(),
                     group,
                     recent,
                 ]);
@@ -393,7 +394,7 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
                 table.row(vec![
                     host.id.clone(),
                     host.name.clone(),
-                    host.destination.clone(),
+                    host.shown_target().to_string(),
                     one.shown().to_string(),
                     String::new(),
                 ]);
@@ -404,6 +405,9 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
             let host = find_host(&store, &host)?;
             if ctx.json {
                 return out::json(host);
+            }
+            if let Some(connect) = &host.connect {
+                return show_plugged(client, &store, host, connect);
             }
             let secrets = saved_secrets(client)?;
             let run = (host.run.as_deref())
@@ -470,7 +474,10 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
                 host.destination = destination;
             }
             edit_host(&store, &mut host, &fields)?;
-            if host.name.trim().is_empty() || host.destination.trim().is_empty() {
+            edit_connect(client, &mut host, &fields)?;
+            // 插件连的没起名就用地址
+            let unnamed = host.name.trim().is_empty() || host.destination.trim().is_empty();
+            if host.connect.is_none() && unnamed {
                 return Err(out::usage(tr("请指定名称和目标")));
             }
             if host.id.is_empty() || store.host(&host.id).is_some() {
@@ -499,7 +506,43 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
                 host.destination = destination;
             }
             edit_host(&store, &mut host, &fields)?;
+            edit_connect(client, &mut host, &fields)?;
+            if host.connect.is_none() && host.destination.trim().is_empty() {
+                return Err(out::usage(tr("请指定目标")));
+            }
             client.apply(vec![Op::PutHost { host }])?;
+            Ok(())
+        }
+        SshHostCmd::Test { host } => {
+            let host = find_host(&store, &host)?;
+            let said = match &host.connect {
+                Some(connect) => {
+                    let ask = json!(ConnectAsk {
+                        connect: connect.clone(),
+                        host: host.id.clone(),
+                    });
+                    let done: Connected = client.call_as(pm::CONNECT_TEST, ask)?;
+                    done.message
+                }
+                // 登录上、列得出主目录
+                None => {
+                    client.call(m::SFTP_LIST, json!({ "host": host.id, "path": "" }))?;
+                    String::new()
+                }
+            };
+            if ctx.json {
+                return out::json(&json!({ "ok": true, "message": said }));
+            }
+            if !ctx.quiet {
+                outln!(
+                    "{}",
+                    if said.is_empty() {
+                        tr("连接成功").to_string()
+                    } else {
+                        said
+                    }
+                );
+            }
             Ok(())
         }
         SshHostCmd::Delete { hosts } => {
@@ -507,7 +550,7 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
                 .map(|query| find_host(&store, query))
                 .collect::<Result<Vec<_>>>()?;
             let mut impact: Vec<String> = (picked.iter())
-                .map(|host| format!("  {}  {}  {}", host.id, host.name, host.destination))
+                .map(|host| format!("  {}  {}  {}", host.id, host.name, host.shown_target()))
                 .collect();
             // 同桌面端：经它们连接的主机改为直接连接，开着的终端结束
             let mut rerouted: Vec<String> = Vec::new();
@@ -541,6 +584,90 @@ fn host(ctx: &Ctx, client: &mut Client, cmd: SshHostCmd) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// 照 `--connect`、`--with` 改连接方式：换了一种的从头填，没换的只改给的几项。
+fn edit_connect(client: &Client, host: &mut Host, fields: &HostFields) -> Result<()> {
+    if let Some(kind) = &fields.connect {
+        let Some(kind) = optional(kind) else {
+            host.connect = None;
+            return Ok(());
+        };
+        let (plugin, id) = kind
+            .split_once('/')
+            .ok_or_else(|| out::usage(tr("连接方式应写成「插件名/方式」")))?;
+        if host.connect.as_ref().is_none_or(|old| old.kind() != kind) {
+            host.connect = Some(Connect {
+                plugin: plugin.into(),
+                id: id.into(),
+                ..Connect::default()
+            });
+        }
+    }
+    let Some(connect) = &mut host.connect else {
+        return match fields.with.is_empty() {
+            true => Ok(()),
+            false => Err(out::usage(tr("请用 --connect 指定连接方式"))),
+        };
+    };
+    if fields.connect.is_none() && fields.with.is_empty() {
+        return Ok(());
+    }
+    let wanted = connect.kind();
+    let kinds = fr_core::offers::of(&client.hello.machine, "connect");
+    let kind = (kinds.iter().find(|kind| kind.key() == wanted))
+        .ok_or_else(|| out::not_found(tr("连接方式"), &wanted))?;
+    let given = super::notify::parse(&kind.fields, &fields.with)?;
+    // 写成空的是不填
+    connect.values.extend(given);
+    connect.values.retain(|_, value| *value != Value::from(""));
+    Ok(())
+}
+
+/// 插件连的主机填的：没装那个插件的照编号写。
+fn show_plugged(client: &mut Client, store: &Store, host: &Host, connect: &Connect) -> Result<()> {
+    let listed = client.call(m::SSH_SECRET_LIST, json!({}))?;
+    let set: Vec<String> =
+        serde_json::from_value(listed["fields"][&host.id].clone()).unwrap_or_default();
+    let kinds = fr_core::offers::of(&client.hello.machine, "connect");
+    let kind = kinds.iter().find(|kind| kind.key() == connect.kind());
+    let filled = match kind {
+        Some(kind) => super::notify::filled(&kind.fields, &connect.values, &set),
+        None => (connect.values.iter())
+            .filter_map(|(id, value)| Some(format!("{id}={}", fr_core::connect::text(value)?)))
+            .collect::<Vec<_>>()
+            .join(" "),
+    };
+    let way = match kind {
+        Some(kind) => format!("{}（{}）", kind.shown(), kind.key()),
+        None => tf!(
+            "{kind}（需要插件「{name}」）",
+            kind = connect.kind(),
+            name = connect.plugin
+        ),
+    };
+    let tree = store.group_tree();
+    let group = match store.found_by(&host.id) {
+        Some(one) => one.shown().to_string(),
+        None => (host.group.as_deref())
+            .map(|id| tree.path(id, "/"))
+            .unwrap_or_default(),
+    };
+    let run = host.run.as_deref().unwrap_or_default();
+    let run = (store.snippets.iter())
+        .find(|one| one.id == run)
+        .map(|one| one.name.clone());
+    out::fields(&[
+        (tr("编号"), host.id.clone()),
+        (tr("名称"), host.name.clone()),
+        (tr("连接方式"), way),
+        (tr("目标"), connect.address.clone()),
+        (tr("设置"), filled),
+        (tr("分组"), group),
+        (tr("跳板机"), name_of_host(store, &host.jump)),
+        (tr("连接后运行"), run.unwrap_or_default()),
+        (tr("备注"), host.note.clone().unwrap_or_default()),
+    ])
 }
 
 fn saved_secrets(client: &mut Client) -> Result<Vec<String>> {
@@ -693,7 +820,7 @@ fn secret(ctx: &Ctx, client: &mut Client, cmd: SshSecretCmd) -> Result<()> {
             }
             table.print()
         }
-        SshSecretCmd::Set { host, stdin } => {
+        SshSecretCmd::Set { host, field, stdin } => {
             let host = find_host(&store, &host)?;
             let secret = read_secret(stdin, &tf!("{host} 的密码：", host = host.name))?;
             if secret.is_empty() {
@@ -701,7 +828,7 @@ fn secret(ctx: &Ctx, client: &mut Client, cmd: SshSecretCmd) -> Result<()> {
             }
             client.call(
                 m::SSH_SECRET_SET,
-                json!({ "host": host.id, "secret": secret }),
+                json!({ "host": host.id, "secret": secret, "field": field.unwrap_or_default() }),
             )?;
             Ok(())
         }
@@ -1183,7 +1310,7 @@ fn import(ctx: &Ctx, client: &mut Client, args: SshImportArgs) -> Result<()> {
         for item in &batch.items {
             table.row(vec![
                 item.name.clone(),
-                item.destination.clone(),
+                item.shown_target().to_string(),
                 item.groups.join("/"),
                 mark(item).into(),
             ]);
@@ -1356,6 +1483,10 @@ fn export(ctx: &Ctx, client: &mut Client, args: SshExportArgs) -> Result<()> {
         .with_context(|| tf!("无法写入 {path}", path = args.file.display()))?;
     if !ctx.quiet && !ctx.json {
         outln!("{}", tf!("已导出到 {path}", path = args.file.display()));
+    }
+    if done.skipped > 0 {
+        let skipped = tf!("已跳过 {n} 台不使用 SSH 连接的主机", n = done.skipped);
+        errln!("{skipped}");
     }
     Ok(())
 }

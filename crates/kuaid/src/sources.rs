@@ -15,13 +15,14 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use fr_core::form::{self, Values};
 use fr_core::i18n::tr;
+use fr_core::offers::Offer;
 use fr_core::plugins::{HostSource, SourceAsk, SourceSet, Sources as Listed, method as m};
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::ssh::Target;
-use fr_core::store::{Found, Host, Reach, Server};
+use fr_core::store::{Connect, Found, Host, Reach, Server, Store};
 use fr_core::tf;
 use fr_plugin::manifest::HostsDef;
-use fr_plugin::proto::{HostUp, ListedHost};
+use fr_plugin::proto::{HostUp, ListedHost, ListedWay};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -231,9 +232,9 @@ impl Sources {
             for (_, last) in state.last.iter_mut().filter(|(id, _)| !ids.contains(*id)) {
                 last.at = None;
             }
-            let has_key = |key: &str| store.key(key).is_some();
+            let known = Known::of(shared, &store);
             (sources.iter())
-                .map(|(plugin, def)| state.found(plugin, def, &has_key))
+                .map(|(plugin, def)| state.found(plugin, def, &known))
                 .collect::<Vec<Found>>()
         };
         if store.found == found {
@@ -298,6 +299,7 @@ impl Sources {
         });
         self.lay(shared);
         let store = shared.workspaces.get();
+        let known = Known::of(shared, &store);
         let state = self.state.locked();
         let sources = (picked.iter())
             .map(|(plugin, def)| {
@@ -306,7 +308,7 @@ impl Sources {
                     .unwrap_or_default();
                 let (values, set) = form::public(&def.fields, &whole(shared, plugin, def, &config));
                 HostSource {
-                    found: state.found(plugin, def, &|key| store.key(key).is_some()),
+                    found: state.found(plugin, def, &known),
                     user: config.user,
                     key: config.key,
                     fields: def.fields.clone(),
@@ -408,9 +410,25 @@ fn whole(shared: &Shared, plugin: &str, def: &HostsDef, config: &Config) -> Valu
     (shared.native.plugins()).whole(plugin, &safe_id(def), &def.fields, &config.values)
 }
 
+/// 列出来的写成名单里的样子要对照的：有哪些密钥、哪些连接方式。
+#[derive(Default)]
+struct Known {
+    keys: BTreeSet<String>,
+    connects: Vec<Offer>,
+}
+
+impl Known {
+    fn of(shared: &Shared, store: &Store) -> Known {
+        Known {
+            keys: store.keys.iter().map(|key| key.id.clone()).collect(),
+            connects: shared.native.plugins().of_kind("connect").collect(),
+        }
+    }
+}
+
 impl State {
     /// 来源 `def` 上次列的，写成名单里的样子。
-    fn found(&self, plugin: &str, def: &HostsDef, has_key: &dyn Fn(&str) -> bool) -> Found {
+    fn found(&self, plugin: &str, def: &HostsDef, known: &Known) -> Found {
         let id = format!("{plugin}/{}", def.id);
         let config = self.configs.get(&id).cloned().unwrap_or_default();
         let name = match def.name.is_empty() {
@@ -424,7 +442,7 @@ impl State {
         };
         if let Some(last) = self.last.get(&id) {
             found.error = last.error.clone();
-            let key = Some(config.key.clone()).filter(|key| !key.is_empty() && has_key(key));
+            let key = Some(config.key.clone()).filter(|key| known.keys.contains(key));
             for listed in &last.listed {
                 if listed.reach.is_some() {
                     let Some(mut server) = server_of(plugin, &id, listed) else {
@@ -440,13 +458,19 @@ impl State {
                     found.servers.push(server);
                     continue;
                 }
-                let Some(mut host) = host_of(&id, listed, &config.user) else {
+                let made = match &listed.connect {
+                    Some(connect) => plugged_of(plugin, &id, listed, connect, known),
+                    None => host_of(&id, listed, &config.user).map(|host| Host {
+                        key: key.clone(),
+                        ..host
+                    }),
+                };
+                let Some(host) = made else {
                     continue;
                 };
                 if found.hosts.iter().any(|one| one.id == host.id) {
                     continue;
                 }
-                host.key = key.clone();
                 if listed.state == HostUp::Off {
                     found.off.push(host.id.clone());
                 }
@@ -498,6 +522,47 @@ fn server_of(plugin: &str, source: &str, listed: &ListedHost) -> Option<Server> 
             values: reach.values.clone(),
         }),
         ..Server::default()
+    })
+}
+
+/// 列出来的一台带连接方式的写成 SSH 页的主机：由插件 `plugin` 自己连。名单各端都看得到，密码类的不要。
+fn plugged_of(
+    plugin: &str,
+    source: &str,
+    listed: &ListedHost,
+    connect: &ListedWay,
+    known: &Known,
+) -> Option<Host> {
+    let offer = (known.connects.iter())
+        .find(|offer| offer.plugin == plugin && offer.id == connect.id)
+        .filter(|_| valid_id(&listed.id))?;
+    let mut connect = Connect {
+        plugin: plugin.to_string(),
+        id: connect.id.clone(),
+        values: form::merge(&offer.fields, &Values::new(), &connect.values),
+        address: String::new(),
+    };
+    (connect.values).retain(|id, _| {
+        let field = offer.fields.iter().find(|field| field.id == *id);
+        field.is_some_and(|field| field.kind != form::Kind::Secret)
+    });
+    let way = crate::native::connects::way(offer);
+    connect.address = fr_core::connect::address(
+        &way.address,
+        &offer.fields,
+        &connect.values,
+        &connect.kind(),
+    );
+    let name = one_line(&listed.name);
+    Some(Host {
+        id: Found::id_of(source, &listed.id),
+        name: match name.is_empty() {
+            true => connect.address.clone(),
+            false => name,
+        },
+        note: Some(one_line(&listed.note)).filter(|note| !note.is_empty()),
+        connect: Some(connect),
+        ..Host::default()
     })
 }
 
@@ -686,13 +751,57 @@ mod tests {
     }
 
     #[test]
-    fn 带接入方式的写成管理的主机_由自己接入() {
-        use fr_plugin::proto::ListedReach;
+    fn 带连接方式的写成_ssh_页的主机_地址代好_密码不留() {
+        let manifest = fr_plugin::manifest::Manifest::parse(
+            "protocol = 4\nname = \"lab\"\nversion = \"1.0.0\"\nrun = [\"node\"]\n[[connect]]\nid = \"telnet\"\nviews = [\"terminal\"]\naddress = \"{host}:{port}\"\n[[connect.field]]\nid = \"host\"\n[[connect.field]]\nid = \"port\"\nkind = \"number\"\n[[connect.field]]\nid = \"password\"\nkind = \"secret\"\n",
+        );
+        let known = Known {
+            connects: manifest.unwrap().offers(|_| String::new()),
+            ..Known::default()
+        };
+        let values = serde_json::json!({"host": "10.0.0.5", "port": 2323, "password": "x"});
+        let way = |id: &str| {
+            Some(ListedWay {
+                id: id.into(),
+                values: serde_json::from_value(values.clone()).unwrap(),
+            })
+        };
+        let one = |id: &str, kind: &str| ListedHost {
+            connect: way(kind),
+            ..listed(id, "")
+        };
+        let mut state = State::default();
+        let last = Last {
+            at: Some(Instant::now()),
+            listed: vec![one("switch", "telnet"), one("other", "vnc")],
+            error: String::new(),
+        };
+        state.last.insert("lab/all".into(), last);
         let def = HostsDef {
             id: "all".into(),
             ..HostsDef::default()
         };
-        let reach = ListedReach {
+        let found = state.found("lab", &def, &known);
+        let [host] = found.hosts.as_slice() else {
+            panic!("{found:?}");
+        };
+        assert_eq!(
+            (host.id.as_str(), host.shown_target()),
+            ("lab.all.switch", "10.0.0.5:2323")
+        );
+        let connect = host.connect.as_ref().unwrap();
+        assert_eq!(connect.kind(), "lab/telnet");
+        assert!(!connect.values.contains_key("password"));
+        assert!(host.destination.is_empty());
+    }
+
+    #[test]
+    fn 带接入方式的写成管理的主机_由自己接入() {
+        let def = HostsDef {
+            id: "all".into(),
+            ..HostsDef::default()
+        };
+        let reach = ListedWay {
             id: "docker".into(),
             values: Values::from([("container".to_string(), "web".into())]),
         };
@@ -713,7 +822,7 @@ mod tests {
         };
         state.last.insert("docker/all".into(), last);
         (state.machines).insert("docker.all.web".into(), "m1".into());
-        let found = state.found("docker", &def, &|_| false);
+        let found = state.found("docker", &def, &Known::default());
         let [server] = found.servers.as_slice() else {
             panic!("{found:?}");
         };
@@ -752,13 +861,24 @@ mod tests {
             error: "上次没成".into(),
         };
         state.last.insert("ts/main".into(), last);
-        let found = state.found("ts", &def, &|key| key == "k1");
+        let found = state.found(
+            "ts",
+            &def,
+            &Known {
+                keys: BTreeSet::from(["k1".to_string()]),
+                ..Known::default()
+            },
+        );
         assert_eq!(found.hosts.len(), 2);
         assert_eq!(found.hosts[0].key.as_deref(), Some("k1"));
         assert_eq!(
             (found.off, found.error.as_str()),
             (vec!["ts.main.b".to_string()], "上次没成")
         );
-        assert!(state.found("ts", &def, &|_| false).hosts[0].key.is_none());
+        assert!(
+            state.found("ts", &def, &Known::default()).hosts[0]
+                .key
+                .is_none()
+        );
     }
 }

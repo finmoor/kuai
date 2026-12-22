@@ -58,7 +58,7 @@ source = true              # 有哪些可选由插件给，见 field.options；�
 | `choice` | `options` 里的一个 |
 | `number` | 数 |
 
-通知渠道每个去处要填的（`[[notify.field]]`，见 [notify.md](notify.md)）、触发器每个任务要填的（`[[trigger.field]]`，见 [trigger.md](trigger.md)）是同一种写法。
+通知渠道每个去处要填的（`[[notify.field]]`，见 [notify.md](notify.md)）、SSH 页的主机要填的（`[[connect.field]]`，见 [connect.md](connect.md)）、触发器每个任务要填的（`[[trigger.field]]`，见 [trigger.md](trigger.md)）是同一种写法。
 
 ## 消息
 

@@ -360,6 +360,24 @@ pub(super) fn open_ssh(
         return Err(bad_param("key"));
     }
     let size = Size::new(params.cols, params.rows);
+    let store = shared.workspaces.get();
+    if let Some(host) = store
+        .host(&params.host)
+        .filter(|host| host.connect.is_some())
+    {
+        let created =
+            (shared.terms).open_ssh(&params.key, size, conn.caller(id), &conn.out, || {
+                let helper = own_exe()?;
+                let at = (helper.as_path(), shared.ssh_run_dir());
+                let plan = crate::sshx::plugged::terminal(shared, &store, host, (at.0, &at.1))?;
+                match caller::current().is_some_and(|caller| caller.stopped()) {
+                    true => Err(ApiError::new(ErrorCode::Cancelled, tr("已取消")).into()),
+                    false => Ok(plan),
+                }
+            })?;
+        opened(shared, created);
+        return Ok(());
+    }
     let created = shared
         .terms
         .open_ssh(&params.key, size, conn.caller(id), &conn.out, || {
@@ -378,11 +396,16 @@ pub(super) fn open_ssh(
                 (&helper, &shared.ssh_run_dir()),
             )
         })?;
+    opened(shared, created);
+    Ok(())
+}
+
+/// 新开的 SSH 会话：盯着它连上。
+fn opened(shared: &Arc<Shared>, created: Option<Arc<crate::term::Session>>) {
     if let Some(session) = created {
         let shared = shared.clone();
         crate::sshx::watch(session, move |session| ssh_connected(&shared, session));
     }
-    Ok(())
 }
 
 /// SSH 会话连上了目标主机：记下时刻；主机设了连接后运行的快捷命令，等提示符出来替用户输入。

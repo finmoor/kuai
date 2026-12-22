@@ -711,12 +711,15 @@ pub struct ListedHost {
     pub state: HostUp,
     /// 不经 ssh 连的：用自己的哪一种接入方式。带它的进主机菜单，地址可以不写
     #[serde(default)]
-    pub reach: Option<ListedReach>,
+    pub reach: Option<ListedWay>,
+    /// 不用 ssh 的：用自己的哪一种连接方式。照样在 SSH 页，地址可以不写
+    #[serde(default)]
+    pub connect: Option<ListedWay>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ListedReach {
-    /// 清单里 `[[reach]]` 的编号
+pub struct ListedWay {
+    /// 清单里 `[[reach]]`、`[[connect]]` 的编号
     pub id: String,
     #[serde(default)]
     pub values: fr_core::form::Values,
@@ -770,6 +773,66 @@ pub enum HostUp {
     #[default]
     On,
     Off,
+}
+
+// ---------- 连接方式 ----------
+
+/// `connect.test`：连得上连不上。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConnectTest {
+    /// 清单里 `[[connect]]` 的编号
+    pub connect: String,
+    /// 主机上填的（清单的 `[[connect.field]]`），连同密码
+    #[serde(default)]
+    pub values: fr_core::form::Values,
+    #[serde(default)]
+    pub by: By,
+}
+
+/// 连得上：说一句连到的是什么。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Tested {
+    #[serde(default)]
+    pub message: String,
+}
+
+/// `connect.open`：打开一条连接。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConnectOpen {
+    /// kuaid 起的，后面几个请求照它说是哪一条
+    pub key: String,
+    pub connect: String,
+    #[serde(default)]
+    pub values: fr_core::form::Values,
+    /// 要哪一种视图：`terminal`
+    pub view: fr_core::connect::View,
+    #[serde(default)]
+    pub by: By,
+}
+
+/// 照要的视图写一样。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConnectOpened {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<TerminalPlan>,
+}
+
+/// kuaid 在伪终端里运行它，它的输入输出就是这个终端。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TerminalPlan {
+    /// 程序和参数。保密的不要写在这里，用 `env`
+    pub argv: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// 不写是用户的主目录
+    #[serde(default)]
+    pub cwd: String,
+}
+
+/// `connect.close`（通知）：不用了。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConnectClose {
+    pub key: String,
 }
 
 // ---------- 文件系统 ----------

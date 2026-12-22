@@ -1768,6 +1768,13 @@ pub struct SshExported {
     pub name: String,
     /// 内容（base64）
     pub data: String,
+    /// 跳过了几台：不使用 SSH 的写不进 OpenSSH 配置、CSV
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub skipped: usize,
+}
+
+fn is_zero_usize(value: &usize) -> bool {
+    *value == 0
 }
 
 /// `~/.ssh` 里的一把私钥（`ssh.key.list`，密钥页的「未导入」）。

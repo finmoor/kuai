@@ -1,0 +1,71 @@
+# Telnet 连接。功能点：连接方式（plugins/docs/connect.md）。
+protocol = 4
+name = "telnet"
+version = "0.1.0"
+about = "在 SSH 页连接 Telnet 设备和服务"
+about_en = "Connects to Telnet devices and services from the SSH page"
+run = ["node", "main.js"]
+needs = "Node.js 18 以上"
+
+[[connect]]
+id = "telnet"
+name = "Telnet"
+icon = "icon.svg"
+views = ["terminal"]
+address = "{host}:{port}"
+
+[[connect.field]]
+id = "host"
+label = "地址"
+label_en = "Address"
+example = "10.0.0.5"
+required = true
+
+[[connect.field]]
+id = "port"
+label = "端口"
+label_en = "Port"
+kind = "number"
+default = 23
+
+[[connect.field]]
+id = "user"
+label = "用户名"
+label_en = "Username"
+hint = "填写后在提示登录时自动输入。"
+hint_en = "If set, entered automatically at the login prompt."
+
+[[connect.field]]
+id = "password"
+label = "密码"
+label_en = "Password"
+kind = "secret"
+hint = "填写后在提示密码时自动输入。Telnet 以明文传输。"
+hint_en = "If set, entered automatically at the password prompt. Telnet sends it in plain text."
+
+[[connect.field]]
+id = "encoding"
+label = "编码"
+label_en = "Encoding"
+kind = "choice"
+options = ["utf-8", "gbk", "big5", "shift_jis", "euc-kr", "latin1"]
+option_names = ["UTF-8", "GBK", "Big5", "Shift_JIS", "EUC-KR", "Latin-1"]
+default = "utf-8"
+advanced = true
+
+[[connect.field]]
+id = "term"
+label = "终端类型"
+label_en = "Terminal type"
+default = "xterm-256color"
+advanced = true
+
+[[connect.field]]
+id = "enter"
+label = "回车键发送"
+label_en = "Enter key sends"
+kind = "choice"
+options = ["cr", "crlf", "lf"]
+option_names = ["CR", "CR LF", "LF"]
+default = "cr"
+advanced = true

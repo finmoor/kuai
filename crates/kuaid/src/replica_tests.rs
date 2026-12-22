@@ -89,6 +89,45 @@ fn 两台交换_主机和密码都过去_删了也跟着删() {
 }
 
 #[test]
+fn 插件连的主机和密码也过去_没装插件也行_一样的并起来() {
+    use fr_core::store::Connect;
+    let dir = TempDir::new();
+    let (a, b) = (machine(&dir, "a"), machine(&dir, "b"));
+    let plugged = |id: &str, name: &str, address: &str| Host {
+        id: id.into(),
+        name: name.into(),
+        connect: Some(Connect {
+            plugin: "telnet".into(),
+            id: "telnet".into(),
+            values: serde_json::from_value(serde_json::json!({ "host": address })).unwrap(),
+            address: address.into(),
+        }),
+        ..Default::default()
+    };
+    let add = |shared: &Shared, host: Host| {
+        let id = host.id.clone();
+        shared.workspaces.apply(&[Op::PutHost { host }]).unwrap();
+        let store = shared.workspaces.get();
+        let secret = Some(r#"{"password":"pw"}"#);
+        crate::sshx::secrets::set(&shared.ssh_secrets(), &store, &id, secret).unwrap();
+    };
+    add(&a, plugged("h1", "交换机", "10.0.0.5"));
+    add(&b, plugged("h2", "另一个名字", "10.0.0.5"));
+    add(&b, plugged("h3", "路由器", "10.0.0.6"));
+    sync(&a, &b);
+    assert_eq!(names(&a), names(&b));
+    assert_eq!(names(&a).len(), 2);
+    for shared in [&a, &b] {
+        assert_eq!(
+            password(shared, "h3").as_deref(),
+            Some(r#"{"password":"pw"}"#)
+        );
+        let hosts = shared.workspaces.get().hosts;
+        assert!(hosts.iter().all(|host| host.connect.is_some()));
+    }
+}
+
+#[test]
 fn 各台原来各存一份_第一次交换把重复的并起来() {
     let dir = TempDir::new();
     let (a, b) = (machine(&dir, "a"), machine(&dir, "b"));

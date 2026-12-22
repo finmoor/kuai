@@ -225,6 +225,15 @@ pub trait Agent: Send + Sync + 'static {
         Err(RpcError::unsupported())
     }
 
+    // 连接方式
+    fn connect_test(&self, test: ConnectTest) -> Reply<Tested> {
+        Err(RpcError::unsupported())
+    }
+    fn connect_open(&self, open: ConnectOpen) -> Reply<ConnectOpened> {
+        Err(RpcError::unsupported())
+    }
+    fn connect_close(&self, close: ConnectClose) {}
+
     // 当目录打开的文件
     fn files_open(&self, open: FilesOpen) -> Reply<FilesOpened> {
         Err(RpcError::unsupported())
@@ -272,6 +281,8 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "preview.open" => rpc::result(agent.preview_open(rpc::params(params)?)?),
         "hosts.list" => rpc::result(agent.hosts_list(rpc::params(params)?)?),
         "reach.command" => rpc::result(agent.reach_command(rpc::params(params)?)?),
+        "connect.test" => rpc::result(agent.connect_test(rpc::params(params)?)?),
+        "connect.open" => rpc::result(agent.connect_open(rpc::params(params)?)?),
         "files.open" => rpc::result(agent.files_open(rpc::params(params)?)?),
         "files.list" => rpc::result(agent.files_list(rpc::params(params)?)?),
         "files.stat" => rpc::result(agent.files_stat(rpc::params(params)?)?),
@@ -294,6 +305,11 @@ fn notified(agent: &dyn Agent, method: &str, params: Value) {
         "bind.set" => {
             if let Ok(bind) = serde_json::from_value(params) {
                 agent.bind_set(bind);
+            }
+        }
+        "connect.close" => {
+            if let Ok(close) = serde_json::from_value(params) {
+                agent.connect_close(close);
             }
         }
         "files.close" => {

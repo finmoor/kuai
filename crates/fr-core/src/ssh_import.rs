@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::i18n::tr;
 use crate::ssh::Target;
 use crate::store::{
-    Forward, ForwardKind, Group, GroupTree, Host, Op, Snippet, Store, forward_target,
+    Connect, Forward, ForwardKind, Group, GroupTree, Host, Op, Snippet, Store, forward_target,
 };
 
 /// 读的文件最大这么大
@@ -118,6 +118,9 @@ pub struct Candidate {
     pub name: String,
     /// 交给 ssh 的目标（地址、端口、用户名写全，不用别名）
     pub destination: String,
+    /// 不用 SSH、由插件连的（Kuai 文件里的）；目标是空的
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect: Option<Connect>,
     /// 分组：从顶层起各级的名称，空的是未分组
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<String>,
@@ -440,7 +443,26 @@ pub fn parse_electerm(text: &str) -> Option<Batch> {
     Some(batch)
 }
 
-/// 对照主机表：已有的（[`same_target`]）记下是哪台、不勾；Kuai 里已有的私钥标出来；跳板机不在主机表、
+impl Candidate {
+    /// 就是主机表里的 `host`：目标一样；插件连的是连接方式、填的都一样。
+    fn is(&self, host: &Host) -> bool {
+        match (&self.connect, &host.connect) {
+            (None, None) => same_target(&host.destination, &self.destination),
+            (Some(mine), Some(have)) => mine.kind() == have.kind() && mine.values == have.values,
+            _ => false,
+        }
+    }
+
+    /// 「地址」一栏写的。
+    pub fn shown_target(&self) -> &str {
+        match &self.connect {
+            Some(connect) => &connect.address,
+            None => &self.destination,
+        }
+    }
+}
+
+/// 对照主机表：已有的（[`Candidate::is`]）记下是哪台、不勾；Kuai 里已有的私钥标出来；跳板机不在主机表、
 /// 这一批里的记着跳板没了、不勾。
 pub fn settle(items: &mut [Candidate], store: &Store) {
     let batch: Vec<String> = items.iter().map(|item| item.destination.clone()).collect();
@@ -452,7 +474,7 @@ pub fn settle(items: &mut [Candidate], store: &Store) {
     };
     for item in items.iter_mut() {
         item.existing = (store.hosts.iter())
-            .find(|host| same_target(&host.destination, &item.destination))
+            .find(|host| item.is(host))
             .map(|host| host.id.clone());
         if let Some(key) = &mut item.key {
             key.known = (store.keys.iter()).any(|known| known.fingerprint == key.fingerprint);
@@ -666,6 +688,7 @@ pub fn plan(
                     id: id.clone(),
                     name: item.name.clone(),
                     destination: item.destination.clone(),
+                    connect: item.connect.clone(),
                     password_auth: item.password_auth,
                     key,
                     jump,

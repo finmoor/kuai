@@ -19,7 +19,7 @@ use super::running::{find_in, search_path};
 const OPTIONS: usize = 1000;
 
 /// 插件没做成：原话进日志，给人看的回给各端。
-fn failed(plugin: &str, what: &str) -> impl Fn(RpcError) -> ApiError {
+pub(super) fn failed(plugin: &str, what: &str) -> impl Fn(RpcError) -> ApiError {
     move |err| {
         crate::daemon::log(&format!("插件 {plugin} 的{what}没做成：{}", err.message));
         let code = match err.is(RpcError::CANCELLED) {

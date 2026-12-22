@@ -90,6 +90,13 @@ const FROM_KUAID: &[(&str, Check, Option<Check>)] = &[
         exact::<ReachAsk>,
         Some(read::<ReachCommand>),
     ),
+    ("connect.test", exact::<ConnectTest>, Some(read::<Tested>)),
+    (
+        "connect.open",
+        exact::<ConnectOpen>,
+        Some(read::<ConnectOpened>),
+    ),
+    ("connect.close", exact::<ConnectClose>, None),
     ("files.open", exact::<FilesOpen>, Some(read::<FilesOpened>)),
     ("files.list", exact::<FilesAt>, Some(read::<FilesListed>)),
     ("files.stat", exact::<FilesAt>, Some(read::<FileEntry>)),

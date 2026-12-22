@@ -50,8 +50,13 @@ fn for_login<'a>(kept: &'a Kept, binding: &str) -> Option<&'a str> {
 
 /// 存的、输入的密码或口令对哪种登录作数：密码对地址，私钥口令对私钥文件
 /// （[`fr_core::secrets::binding`]）。`host` 是套上分组默认值以后的（[`Store::resolved`]）。
+///
+/// 插件连的主机对连接方式和地址作数。
 pub fn binding_of(host: &Host) -> String {
-    with_login(host, fr_core::secrets::binding)
+    match &host.connect {
+        Some(connect) => fr_core::secrets::connect_binding(connect),
+        None => with_login(host, fr_core::secrets::binding),
+    }
 }
 
 /// 主机这种登录（[`Login`]）：密钥按它在 Kuai 里的 id 认（`key:<id>`），各台主机上一样。
@@ -78,9 +83,24 @@ pub fn path(store: &Path) -> PathBuf {
 
 /// 凭据管理器里主机 `host`（套上分组默认值以后的）那一条对得上它现在这种登录的；没有、读不了是 None。
 fn cred_usable(host: &Host) -> Option<String> {
+    let usable = |entry: &Entry| match &host.connect {
+        Some(_) => entry.binding.as_ref() == Some(&binding_of(host)),
+        None => with_login(host, |login| fr_core::secrets::usable(entry, login)),
+    };
     (RING.stored(&host.id).ok()?.into_iter())
-        .find(|entry: &Entry| with_login(host, |login| fr_core::secrets::usable(entry, login)))
+        .find(usable)
         .map(|entry| entry.secret)
+}
+
+/// 主机 `id` 存着的、对得上它现在这种登录的。
+pub fn one(path: &Path, store: &Store, id: &str) -> Option<String> {
+    let host = store.resolved(id)?;
+    let _lock = LOCK.locked();
+    let file = || {
+        let all: Kepts = private::load(path);
+        for_login(all.get(id)?, &binding_of(&host)).map(str::to_string)
+    };
+    cred_usable(&host).or_else(file)
 }
 
 /// 存着的、对得上各台主机现在这种登录的，按主机 id。没有、读不了是空的。
@@ -127,7 +147,7 @@ pub fn set(path: &Path, store: &Store, host: &str, secret: Option<&str>) -> Resu
                     .ok_or_else(|| anyhow::anyhow!(fr_core::tf!("未找到主机 {id}", id = host)))?;
                 let binding = binding_of(&resolved);
                 let mut all: Kepts = private::read(path)?;
-                let changed = RING.put(&mut all, host, (&resolved.destination, &binding), secret);
+                let changed = RING.put(&mut all, host, (resolved.shown_target(), &binding), secret);
                 if changed {
                     keyring::save(path, &all)?;
                 }
@@ -397,8 +417,9 @@ pub fn import(
         };
         match &secret.value {
             Some(value) => {
-                let account =
-                    (store.host(id).map(|host| host.destination.clone())).unwrap_or_default();
+                let account = (store.host(id))
+                    .map_or("", |host| host.shown_target())
+                    .to_string();
                 file_changed |= RING.put(&mut all, id, (&account, &secret.binding), value);
             }
             None => {

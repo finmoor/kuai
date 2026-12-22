@@ -204,6 +204,8 @@ pub enum PluginCmd {
     Commands,
     #[command(about = tr("列出插件提供的接入方式"))]
     Reaches,
+    #[command(about = tr("列出插件提供的连接方式"))]
+    Connects,
     #[command(about = tr("运行插件提供的命令"))]
     Run {
         #[arg(value_name = trc("参数名", "命令"), help = tr("写成「插件名/命令」（见 kuai plugin commands）"))]
@@ -1131,9 +1133,9 @@ pub enum SshHostCmd {
     },
     #[command(about = tr("添加 SSH 主机"))]
     Add {
-        #[arg(value_name = trc("参数名", "名称"), required_unless_present = "from")]
+        #[arg(value_name = trc("参数名", "名称"), required_unless_present_any = ["from", "connect"])]
         name: Option<String>,
-        #[arg(value_name = trc("参数名", "目标"), required_unless_present = "from", help = tr("user@host、ssh://user@host:port 或 ~/.ssh/config 中的别名"))]
+        #[arg(value_name = trc("参数名", "目标"), required_unless_present_any = ["from", "connect"], conflicts_with = "connect", help = tr("user@host、ssh://user@host:port 或 ~/.ssh/config 中的别名"))]
         destination: Option<String>,
         #[command(flatten)]
         fields: HostFields,
@@ -1149,6 +1151,11 @@ pub enum SshHostCmd {
         #[command(flatten)]
         fields: HostFields,
     },
+    #[command(about = tr("测试能否连接"))]
+    Test {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+    },
     #[command(about = tr("删除 SSH 主机"))]
     Delete {
         #[arg(required = true, value_name = trc("参数名", "主机"), help = tr("编号或名称；- 表示从标准输入读取"))]
@@ -1162,6 +1169,10 @@ pub struct HostFields {
     pub group: Option<String>,
     #[command(flatten)]
     pub server: ServerFields,
+    #[arg(long, value_name = trc("参数名", "连接方式"), conflicts_with_all = ["identity_file", "forward_agent", "password_auth", "key", "route", "start_dir"], help = tr("不使用 SSH，按插件提供的方式连接，写成「插件名/方式」（见 kuai plugin connects）；- 表示使用 SSH"))]
+    pub connect: Option<String>,
+    #[arg(long = "with", value_name = trc("参数名", "名称=值"), help = tr("连接方式要填的项，可重复，如 --with host=10.0.0.5"))]
+    pub with: Vec<String>,
     #[arg(long, value_name = trc("参数名", "备注"))]
     pub note: Option<String>,
     #[arg(long, value_name = trc("参数名", "目录"), help = tr("登录后进入的目录"))]
@@ -1241,6 +1252,8 @@ pub enum SshSecretCmd {
     Set {
         #[arg(value_name = trc("参数名", "主机"))]
         host: String,
+        #[arg(long, value_name = trc("参数名", "项"), help = tr("连接方式有多项密码时指定保存哪一项"))]
+        field: Option<String>,
         #[arg(long, help = tr("从标准输入读取密码"))]
         stdin: bool,
     },

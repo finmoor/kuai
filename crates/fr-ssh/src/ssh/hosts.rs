@@ -233,7 +233,7 @@ impl SshPage {
                     .map(|group| tree.path(&group.id, " "))
                     .unwrap_or_default();
                 let used = app.ssh_destination(&self.home, host);
-                [&host.name, &host.destination, &used, &path]
+                [&*host.name, host.shown_target(), &used, &path]
                     .iter()
                     .any(|field| field.to_lowercase().contains(&text))
             });
@@ -439,7 +439,7 @@ impl SshPage {
             return;
         };
         let (app, home, id) = (self.app.clone(), self.home.clone(), id.to_string());
-        let mut detail = host.destination.clone();
+        let mut detail = host.shown_target().to_string();
         // 经它连接的主机（直接选它当跳板机的、经分组默认值或别的跳板机间接经过它的）改为直接连接
         let users: Vec<String> = (self.app.read(cx).machine(&home))
             .map(|machine| machine.store.rerouted_without(&id))
@@ -1283,8 +1283,8 @@ impl SshPage {
         let app = self.app.read(cx);
         let resolved = (app.ssh_resolved(&self.home, &server.id)).unwrap_or_else(|| server.clone());
         let (own, used) = (
-            Target::parse(&server.destination),
-            Target::parse(&resolved.destination),
+            Target::parse(server.shown_target()),
+            Target::parse(resolved.shown_target()),
         );
         let groups = app.ssh_groups(&self.home);
         let tree = GroupTree(&groups);

@@ -960,6 +960,12 @@ fn identity(
     };
     match kind {
         HOST => {
+            // 插件连的：同一种连接方式、填的一样
+            if let Some(connect) = row.get("connect").filter(|one| one.is_object()) {
+                let part = |name: &str| connect.get(name).cloned().unwrap_or_default();
+                let parts = ["plugin", "id", "values"].map(|name| part(name).to_string());
+                return Some(format!("connect\n{}", parts.join("\n")));
+            }
             let target = crate::ssh::Target::parse(&text("destination"));
             if target.host.is_empty() {
                 return None;

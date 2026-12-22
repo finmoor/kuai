@@ -156,8 +156,8 @@ impl AppState {
     /// 主机实际连的地址：没写用户名的补上分组的默认用户名。
     pub fn ssh_destination(&self, home: &str, host: &Host) -> String {
         match self.ssh_resolved(home, &host.id) {
-            Some(resolved) => resolved.destination,
-            None => host.destination.clone(),
+            Some(resolved) => resolved.shown_target().to_string(),
+            None => host.shown_target().to_string(),
         }
     }
 
@@ -337,7 +337,11 @@ impl AppState {
     }
 
     /// 加一台 SSH 页的主机，或者按 id 换掉它的设置。
-    pub fn put_host(&mut self, home: &str, host: Host, cx: &mut Context<Self>) -> bool {
+    /// 表单还不认得插件的连接方式：没带着的照存着的留。
+    pub fn put_host(&mut self, home: &str, mut host: Host, cx: &mut Context<Self>) -> bool {
+        if host.connect.is_none() {
+            host.connect = (self.ssh_host(home, &host.id)).and_then(|old| old.connect);
+        }
         self.apply(home, vec![Op::PutHost { host }], cx)
     }
 

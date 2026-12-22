@@ -135,6 +135,8 @@ pub enum What {
     Hosts {},
     /// 接入方式：不经 ssh 连主机
     Reach {},
+    /// 连接方式：SSH 页里不经 ssh 的主机（[`crate::connect`]）
+    Connect(crate::connect::Way),
     /// 终端、对话、提交说明里认的链接（[`crate::link_rule`]）
     Link {
         /// 正则（regex-lite 的写法）
@@ -169,6 +171,7 @@ impl What {
             What::Trigger {} => "trigger",
             What::Hosts {} => "hosts",
             What::Reach {} => "reach",
+            What::Connect(_) => "connect",
             What::Link { .. } => "link",
             What::Mention {} => "mention",
             What::Shell(_) => "shell",

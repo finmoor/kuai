@@ -412,7 +412,7 @@ pub fn direct_target(text: &str) -> Option<Target> {
 /// 主机的用户、地址、端口：没写用户的沿用分组的。
 fn target_of(store: &Store, host: &Host) -> Target {
     let resolved = store.resolved(&host.id);
-    Target::parse(&resolved.as_ref().unwrap_or(host).destination)
+    Target::parse(resolved.as_ref().unwrap_or(host).shown_target())
 }
 
 /// 连接路径写给人看（同电脑版 `ssh_route_name`）：自动、直连、发起连接的这台、经哪台。
@@ -614,7 +614,7 @@ impl Board {
                         .map(|id| tree.path(id, " "))
                         .unwrap_or_default();
                     let used = target_of(store, host).compose();
-                    [&host.name, &host.destination, &used, &path]
+                    [&*host.name, host.shown_target(), &used, &path]
                         .iter()
                         .any(|field| field.to_lowercase().contains(&text))
                 })
@@ -879,8 +879,8 @@ impl Board {
         let host = store.host(id)?;
         let resolved = store.resolved(id).unwrap_or_else(|| host.clone());
         let (own, used) = (
-            Target::parse(&host.destination),
-            Target::parse(&resolved.destination),
+            Target::parse(host.shown_target()),
+            Target::parse(resolved.shown_target()),
         );
         let tree = store.group_tree();
         let group = host.group.as_deref().and_then(|id| tree.get(id));
@@ -1407,7 +1407,7 @@ impl Board {
             .map(|host| JumpChoice {
                 id: host.id.clone(),
                 name: host.name.clone(),
-                address: host.destination.clone(),
+                address: host.shown_target().to_string(),
                 via: (store.host_route(&host.id).ok())
                     .map(|(_, via)| via.into_iter().map(|jump| jump.name).collect())
                     .unwrap_or_default(),
@@ -1665,7 +1665,11 @@ pub fn save_form(
             );
             merged
         }
-        _ => mine,
+        // 表单还不认得插件的连接方式：照存着的留
+        (old, _) => Host {
+            connect: old.and_then(|old| old.connect.clone()),
+            ..mine
+        },
     };
     let moved = old.is_some_and(|old| old.destination != host.destination);
     Ok(Saved {

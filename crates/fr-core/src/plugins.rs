@@ -48,6 +48,9 @@ pub mod method {
     /// 输入框里打了 `@`，插件有哪些候选（[`MentionAsk`](super::MentionAsk)），回
     /// [`Mentions`](super::Mentions)。最多等 2 秒；字变了就取消上一次的
     pub const MENTION: &str = "plugin.mention";
+    /// 照正填着的试一次能不能连上（[`ConnectAsk`](super::ConnectAsk)），回
+    /// [`Connected`](super::Connected)
+    pub const CONNECT_TEST: &str = "plugin.connect.test";
     /// 一个插件现在开着哪些（参数 `{ "plugin" }`），回 [`Using`](super::Using)：更新、停用、改设置、卸载
     /// 前先问，逐个告诉用户
     pub const USING: &str = "plugin.using";
@@ -239,6 +242,22 @@ pub struct Open {
     /// 插件的页面（`插件/编号`）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub page: String,
+}
+
+/// `plugin.connect.test`：SSH 页一台不用 SSH 的主机能不能连上。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectAsk {
+    pub connect: crate::store::Connect,
+    /// 改已有的：它的编号。没填的密码用它存着的（地址没变才给）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host: String,
+}
+
+/// 连上了：插件说连到的是什么。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Connected {
+    #[serde(default)]
+    pub message: String,
 }
 
 /// `plugin.link.open`：点了哪条规则认出来的哪段字。括号里各是什么由 kuaid 照规则再认一遍。

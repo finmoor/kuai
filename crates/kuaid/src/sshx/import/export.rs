@@ -1,5 +1,5 @@
 //! 导出（`ssh.export`）：Kuai 文件（可带密码、私钥，须设口令）、OpenSSH 配置（带端口转发、私钥文件的
-//! 路径）、CSV（主机和分组）。选的主机经的跳板机一并导出。
+//! 路径）、CSV（主机和分组）。选的主机经的跳板机一并导出。不用 SSH 的主机只有 Kuai 文件写得下。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,10 +18,18 @@ pub fn export(
     passwords: &BTreeMap<String, String>,
     private: impl Fn(&str) -> Option<String>,
 ) -> Result<SshExported> {
-    let hosts = picked(store, &ask.hosts);
+    let mut hosts = picked(store, &ask.hosts);
     if hosts.is_empty() {
         bail!(tr("未选择主机"));
     }
+    let all = hosts.len();
+    if ask.format != ExportFormat::Kuai {
+        hosts.retain(|host| host.connect.is_none());
+        if hosts.is_empty() {
+            bail!(tr("所选主机均不使用 SSH 连接，只能导出为 Kuai 文件"));
+        }
+    }
+    let skipped = all - hosts.len();
     let date = {
         let wall = crate::clock::now().wall;
         format!("{:04}{:02}{:02}", wall.year, wall.month, wall.day)
@@ -48,6 +56,7 @@ pub fn export(
     Ok(SshExported {
         name,
         data: fr_core::b64::encode(data.as_bytes()),
+        skipped,
     })
 }
 

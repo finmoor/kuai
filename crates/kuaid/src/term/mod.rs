@@ -1845,7 +1845,7 @@ impl Registry {
             env: plan.env,
             program: plan.program,
             ssh: Some(plan.link),
-            ..New::base(key, crate::dirs::home(), size)
+            ..New::base(key, plan.cwd.unwrap_or_else(crate::dirs::home), size)
         });
         let session = match created {
             Ok(session) => session,

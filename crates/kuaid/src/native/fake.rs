@@ -20,8 +20,8 @@ use serde_json::{Value, json};
 /// 替身的外部程序：kuaid 拷成 `tailscale` 这样的名字，运行时照旁边的 `<名字>.<参数>.out`（哪个参数有
 /// 就用哪个）、`<名字>.out` 原样输出，参数记进 `<名字>.args`。不是替身的回 false。
 ///
-/// `docker`、`wsl` 的 `exec` 是进到里面（[`inside`]），参数记进 `<名字>.exec`；`docker start` 以后
-/// `<名字>.inspect.out` 换成 `<名字>.started`。
+/// `docker`、`wsl` 的 `exec` 是进到里面（[`inside`]；带 `-it` 的是里面的 [`shell`]），参数记进
+/// `<名字>.exec`；`docker start` 以后 `<名字>.inspect.out` 换成 `<名字>.started`。
 pub fn stand_in() -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
@@ -33,6 +33,9 @@ pub fn stand_in() -> bool {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "exec" || arg == "--exec") {
         let _ = std::fs::write(exe.with_extension("exec"), args.join("\n"));
+        if args.iter().any(|arg| arg == "-it") {
+            shell();
+        }
         let code = inside(args.last().map_or("", String::as_str));
         std::process::exit(code.unwrap_or(1));
     }
@@ -50,6 +53,23 @@ pub fn stand_in() -> bool {
     let said = own.or_else(|| std::fs::read(exe.with_extension("out")).ok());
     let _ = std::io::stdout().write_all(&said.unwrap_or_default());
     true
+}
+
+/// 假的 shell：敲一行答一行，`exit <码>` 退出。
+fn shell() -> ! {
+    let mut line = String::new();
+    loop {
+        print!("inside$ ");
+        let _ = std::io::stdout().flush();
+        line.clear();
+        if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
+            std::process::exit(0);
+        }
+        match line.trim().strip_prefix("exit") {
+            Some(code) => std::process::exit(code.trim().parse().unwrap_or(0)),
+            None => println!("ran {}", line.trim()),
+        }
+    }
 }
 
 /// 在「里面」运行 `script`：主目录是环境变量 `FR_TEST_INSIDE` 指的那个。Linux 上真的用 sh 运行；
