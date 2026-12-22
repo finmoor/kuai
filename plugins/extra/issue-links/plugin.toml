@@ -22,12 +22,12 @@ name_en = "Issue"
 pattern = '\B#(\d{1,6})\b'
 url = "{web}/issues/{1}"
 
-# 没有 url：点了由 main.js 做。至少要有一个字母，免得把数字都当成提交号
+# 没有 url：点了由 main.js 做。至少要有一个字母，免得把数字都当成提交号：前面有几个数字，后面就少要几个字
 [[link]]
 id = "commit"
 name = "提交"
 name_en = "Commit"
-pattern = '\b(?:[a-f][0-9a-f]{6,39}|\d[a-f][0-9a-f]{5,38}|\d{2}[a-f][0-9a-f]{4,37}|\d{3,6}[a-f][0-9a-f]{3,36})\b'
+pattern = '\b(?:[a-f][0-9a-f]{6,39}|\d[a-f][0-9a-f]{5,38}|\d{2}[a-f][0-9a-f]{4,37}|\d{3}[a-f][0-9a-f]{3,36}|\d{4}[a-f][0-9a-f]{2,35}|\d{5}[a-f][0-9a-f]{1,34}|\d{6,39}[a-f][0-9a-f]{0,33})\b'
 
 [[setting]]
 id = "tickets"
