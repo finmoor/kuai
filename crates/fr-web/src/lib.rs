@@ -694,16 +694,19 @@ pub fn uptime_text(seconds: f64) -> String {
     fr_core::task_text::uptime(seconds.max(0.0) as u64)
 }
 
-/// 主机信息里的百分比（内存、磁盘、显存）：用了 `used`、还能用 `free`。读不到的没有。
+/// 主机信息的一份（`SystemInfo`）写成界面要的（[`fr_front::system::InfoView`]）。`name` 是这台在界面上的名字。
 #[wasm_bindgen]
-pub fn usage_percent(used: f64, free: f64) -> Option<u32> {
-    fr_core::system::percent(used.max(0.0) as u64, free.max(0.0) as u64)
+pub fn system_view(info: &str, name: &str) -> Result<String, JsError> {
+    let info = serde_json::from_str(info).map_err(bad)?;
+    Ok(json(&fr_front::system::view(&info, name)))
 }
 
-/// 用到这么多算快满了：换颜色。
+/// 左栏底部的一行和弹窗（[`fr_front::system::HostsView`]）：`all` 是 `system.watch` 带 `hosts` 的一份，
+/// `current` 是窗口所在的那台。
 #[wasm_bindgen]
-pub fn usage_high(percent: u32) -> bool {
-    fr_core::system::high(percent)
+pub fn system_hosts(all: &str, current: &str) -> Result<String, JsError> {
+    let all = serde_json::from_str(all).map_err(bad)?;
+    Ok(json(&fr_front::system::hosts(&all, current)))
 }
 
 /// 代理地址填的：存的写法；写法不对报错（说明）。

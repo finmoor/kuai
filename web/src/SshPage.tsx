@@ -7,7 +7,8 @@ import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t, tf, tk } from "./i18n";
 import { Queue, SshFiles, useTermDrop } from "./SshFiles";
-import { HostForwards, HostLoad, TermDetail } from "./SshDetail";
+import { HostLoad } from "./HostInfo";
+import { HostForwards, TermDetail } from "./SshDetail";
 import * as S from "./sshState";
 import { PicksPanel, SplitButton, SplitView } from "./SshSplit";
 import { SyncButton } from "./SshSync";
@@ -862,7 +863,7 @@ function HostDetail(props: { id: string }) {
           </div>
           <RouteChain stops={detail.stops} via={detail.via} />
         </div>
-        {listed > 0 && <HostLoad host={detail.id} />}
+        {listed > 0 && <HostLoad key={detail.id} host={detail.id} />}
         <HostForwards host={detail.id} />
       </div>
       <div class="bs col">

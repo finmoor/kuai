@@ -28,7 +28,7 @@ pub fn system(ctx: &Ctx, args: SystemArgs) -> Result<()> {
             (ctx, args.watch),
             &mut client,
             (m::SYSTEM_WATCH, json!(ask)),
-            |all: &HostsInfo| all.hosts.iter().all(|host| settled(host.state, &host.info)),
+            |all: &HostsInfo| (all.hosts.iter()).all(|host| host.state != HostState::Connecting),
             print_all,
         ),
         false => one(ctx, args.watch, &mut client, (m::SYSTEM_WATCH, json!(ask))),
@@ -47,17 +47,7 @@ pub fn ssh(ctx: &Ctx, watch: bool, client: &mut Client, host: String) -> Result<
 }
 
 fn one(ctx: &Ctx, on: bool, client: &mut Client, call: (&str, Value)) -> Result<()> {
-    let ready = |info: &SystemInfo| info.cpu.percent.is_some();
-    watch((ctx, on), client, call, ready, print_one)
-}
-
-/// 连不上的，和有了占用率的：不会马上变了。
-fn settled(state: HostState, info: &Option<SystemInfo>) -> bool {
-    match state {
-        HostState::Connecting => false,
-        HostState::Off | HostState::Disabled | HostState::Old => true,
-        HostState::On => info.as_ref().is_some_and(|info| info.cpu.percent.is_some()),
-    }
+    watch((ctx, on), client, call, |_: &SystemInfo| true, print_one)
 }
 
 /// 隔几秒来一份的：`on` 时一直写（终端里在原处重写，`--json` 一份一行），不然等到 `ready` 写一次。

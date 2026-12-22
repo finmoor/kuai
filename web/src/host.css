@@ -1,0 +1,121 @@
+/* 主机信息：左栏底部的一行和弹窗、「概览」、SSH 主机的「负载」（条、行的底子在 ssh.css 的 `.ldr`，弹窗的在 styles.css 的 `.qpop`） */
+
+/* 一条 */
+.hi-bar .ldbar { min-width: 24px; }
+.hi-bar .ldl { overflow: hidden; text-overflow: ellipsis; }
+.hi-bar .ldl.mono { font: calc(12.5px * var(--k)) var(--mono); }
+.hi-bar.warn .ldbar i { background: var(--warn); }
+.hi-bar.warn .ldv, .hi-bar.warn .hi-pc { color: var(--warn); }
+.hi-pc { flex: none; width: 36px; text-align: right; font-size: calc(12.5px * var(--k)); font-variant-numeric: tabular-nums; }
+
+/* CPU 曲线：细的在「负载」里，带刻度的在「概览」里 */
+.hi-plot { position: relative; height: 34px; margin: 2px 0 6px; border-bottom: 1px solid var(--line2); color: var(--acc); }
+.hi-plot.big { flex: 1; height: auto; min-height: 74px; margin: 10px 0 8px 36px; background: linear-gradient(var(--line), var(--line)) 0 0 / 100% 1px no-repeat, linear-gradient(var(--line), var(--line)) 0 50% / 100% 1px no-repeat; }
+.hi-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.hi-area { fill: currentColor; stroke: none; opacity: .13; }
+.hi-line { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.hi-y { position: absolute; left: -36px; top: -7px; font-size: calc(11px * var(--k)); line-height: 14px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.hi-y.half { top: calc(50% - 7px); }
+.hi-cross { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--mute); }
+.hi-tip { position: absolute; top: -3px; margin: 0 7px; padding: 2px 7px; border-radius: 5px; background: var(--pop); box-shadow: 0 1px 6px rgba(0,0,0,.3); color: var(--fg); font-size: calc(12px * var(--k)); line-height: 17px; white-space: nowrap; font-variant-numeric: tabular-nums; pointer-events: none; }
+
+/* 网速 */
+.hi-net { display: inline-flex; gap: 10px; font-size: calc(12.5px * var(--k)); }
+.hi-net > span { display: inline-flex; align-items: center; justify-content: flex-end; gap: 5px; min-width: 84px; }
+.hi-net svg { width: 12px; height: 12px; color: var(--mute); }
+.hi-net i { font-style: normal; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ldr > .hi-net { flex: 1; justify-content: flex-end; }
+
+/* 占用最多的进程 */
+.hi-procs { margin-top: 4px; }
+.hi-proc { display: flex; align-items: center; gap: 12px; height: 27px; font-size: calc(13px * var(--k)); color: var(--mute); font-variant-numeric: tabular-nums; }
+.hi-proc > span { flex: none; width: 64px; text-align: right; }
+.hi-proc > .nm { flex: 1; width: auto; min-width: 0; text-align: left; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hi-proc > .on { color: var(--fg); }
+.hi-proc.h { font-size: calc(12px * var(--k)); }
+.hi-proc.h > .nm { color: var(--mute); }
+.hi-procs.pid .hi-proc > span:not(.nm) { width: 76px; }
+
+/* 概览：两栏的格子，窄了一栏 */
+.hi-tiles { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.hi-tile { min-width: 0; padding: 11px 14px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--side); }
+.hi-tile.cpu { grid-area: 1 / 1 / span 2 / auto; display: flex; flex-direction: column; }
+.hi-tile.mem { grid-area: 1 / 2; }
+.hi-tile.flow { grid-area: 2 / 2; padding-bottom: 11px; }
+.hi-tile.disk { grid-area: 3 / 2; }
+.hi-tile.disk.last { align-self: start; }
+.hi-tile.gpu { grid-column: 2; }
+.hi-tile.top { grid-area: 3 / 1 / span 2 / auto; display: flex; flex-direction: column; }
+.hi-tile > header { display: flex; align-items: center; gap: 10px; min-height: 24px; }
+.hi-tile > header > b { flex: none; font-size: calc(14px * var(--k)); font-weight: 500; }
+.hi-tile > header > small { flex: 1; min-width: 0; font-size: calc(12px * var(--k)); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hi-tile > header > .hi-net, .hi-tile > header > .mwt-seg { margin-left: auto; }
+.hi-tile .ldl { width: var(--lab, 52px); }
+.hi-tile .ldbar { height: 6px; }
+.hi-tile .ldv { min-width: 116px; color: var(--mute); }
+.hi-tile .hi-bar.warn .ldv { color: var(--warn); }
+.hi-tile.top .hi-procs { flex: 1; display: flex; flex-direction: column; }
+.hi-tile.top .hi-proc { flex: 1; min-height: 27px; max-height: 36px; }
+.hi-tile.top .hi-proc.h { flex: none; }
+.hi-big { flex: none; min-width: 52px; text-align: right; font-size: calc(20px * var(--k)); line-height: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.hi-deg { flex: none; font-size: calc(12.5px * var(--k)); font-variant-numeric: tabular-nums; }
+.hi-load { display: flex; align-items: center; justify-content: flex-end; gap: 6px; height: 22px; font-size: calc(12.5px * var(--k)); }
+.hi-load span { flex: 1; color: var(--mute); }
+.hi-load i { width: 42px; font-style: normal; text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 1000px) {
+  .hi-tiles { grid-template-columns: minmax(0, 1fr); }
+  .hi-tiles > .hi-tile { grid-area: auto; }
+}
+@media (max-width: 760px) {
+  .hi-procs.pid .hi-proc { gap: 8px; } .hi-procs.pid .hi-proc > span:not(.nm) { width: 58px; }
+}
+
+/* SSH 主机的「负载」 */
+.ldbox.hi-ssh h5 { display: flex; align-items: baseline; gap: 10px; }
+.hi-ssh h5 small { flex: 1; min-width: 0; text-align: right; font-size: calc(12px * var(--k)); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hi-ssh .ldv { min-width: 100px; white-space: nowrap; }
+.hi-foldr { display: flex; align-items: center; justify-content: space-between; min-height: 28px; }
+.hi-fold { display: flex; align-items: center; gap: 6px; height: 28px; margin: 0 -6px; padding: 0 6px; border-radius: 7px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.hi-fold:hover { background: var(--hover); }
+.hi-fold svg { width: 13px; height: 13px; }
+.hi-ssh .hi-proc { height: 25px; gap: 8px; font-size: calc(12.5px * var(--k)); }
+.hi-ssh .hi-proc > span:not(.nm) { width: 58px; }
+.hi-ssh .mwt-seg button { height: 20px; padding: 0 8px; }
+
+/* 左栏底部的一行：在额度上面，合成一块。窄了依次放不下 CPU、内存（折到下一行，看不见） */
+.hi-foot { flex: none; border-top: 1px solid var(--line); padding: 4px 8px 0; }
+.hi-foot.none { border: 0; padding: 0; }
+.hi-foot:last-child { padding-bottom: 4px; }
+.hi-foot:not(.none) + .qblk { border-top: 0; padding-top: 0; }
+.qrow.hi-row { font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.hi-act { position: relative; flex: none; width: 15px; height: 15px; }
+.hi-act svg { display: block; width: 15px; height: 15px; }
+.hi-act.far::after { content: ""; position: absolute; top: -3px; right: -4px; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+.hi-off { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hi-brief { flex: 1; min-width: 0; height: 32px; line-height: 32px; overflow: hidden; display: flex; flex-flow: row-reverse wrap; justify-content: space-between; column-gap: 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.hi-brief > span { flex: none; display: inline-flex; gap: 4px; }
+.hi-brief i { font-style: normal; color: var(--fg); min-width: calc(31px * var(--k)); }
+.hi-brief > span:first-child i { min-width: 0; }
+.hi-brief .warn, .hi-brief .warn i { color: var(--warn); }
+
+/* 弹窗里的一台：名称和状态，CPU、内存、磁盘三格 */
+.hi-host { padding: 7px 14px 9px; cursor: pointer; }
+.hi-host:hover { background: var(--hover); }
+.hi-host.off { padding-top: 5px; padding-bottom: 5px; }
+.hi-host.off .qn { font-weight: 400; color: var(--mute); }
+.hi-host .qph { height: 22px; }
+.hi-host .qic { display: inline-flex; color: var(--mute); }
+.hi-link { display: inline-flex; align-items: center; gap: 5px; }
+.hi-link i { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--mute); }
+.hi-link i.ok { background: var(--ok); }
+.hi-link i.busy { background: var(--acc); }
+.hi-cells { display: grid; grid-template-columns: calc(60px * var(--k)) calc(78px * var(--k)) minmax(0, 1fr); gap: 11px; font-variant-numeric: tabular-nums; }
+.hi-cells .qw { min-width: 0; margin-top: 5px; }
+.hi-cells .qwh { gap: 4px; }
+.hi-cells .qn { color: var(--mute); }
+.hi-cells .qn small { font-size: inherit; }
+.hi-cells .qu { color: var(--fg); }
+.hi-cells .qu.warn { color: var(--warn); }
+.hi-cells .qwb { height: 4px; margin-top: 4px; }
+.hi-cells .qwb.wait { animation: qskel 1.2s ease-in-out infinite alternate; }
+.hi-cells .qwr { margin-top: 4px; white-space: nowrap; }

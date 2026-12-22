@@ -1197,33 +1197,56 @@ fn local_time_now() -> String {
 /// 字节数写成人看的大小：`812 B`、`3.4 KB`、`12 MB`、`340 KB`。不到 100 的留一位小数
 /// （是 0 就不写），100 以上取整。界面上所有的大小都用它（kuaid 写的提示也是），写法一致。
 pub fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    let unit = size_unit(bytes);
+    format!("{} {}", size_in(bytes, unit), SIZE_UNITS[unit])
+}
+
+/// 用了多少、一共多少，都用总量的单位，只写一次：`19.2 / 32 GB`。地方窄时用。
+pub fn size_pair(used: u64, total: u64) -> String {
+    let unit = size_unit(total);
+    format!("{} / {}", size_in(used, unit), human_size(total))
+}
+
+const SIZE_UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+
+/// `bytes` 用第几级单位写。取整以后是 1024 的（1023.5 起）写成下一级的 1。
+fn size_unit(bytes: u64) -> usize {
     if bytes < 1024 {
-        return format!("{bytes} B");
+        return 0;
     }
-    let mut value = bytes as f64 / 1024.;
-    let mut unit = 0;
-    // 取整以后是 1024 的（1023.5 起）写成下一级的 1
-    while value >= 1023.5 && unit < UNITS.len() - 1 {
+    let (mut value, mut unit) = (bytes as f64 / 1024., 1);
+    while value >= 1023.5 && unit < SIZE_UNITS.len() - 1 {
         value /= 1024.;
         unit += 1;
     }
-    let number = match value < 100. {
-        true => {
-            let text = format!("{value:.1}");
-            match text.strip_suffix(".0") {
-                Some(whole) => whole.to_string(),
-                None => text,
-            }
-        }
-        false => format!("{value:.0}"),
-    };
-    format!("{number} {}", UNITS[unit])
+    unit
+}
+
+/// `bytes` 用第 `unit` 级单位写的数：不到 100 的留一位小数（是 0 就不写），100 以上取整。
+fn size_in(bytes: u64, unit: usize) -> String {
+    let value = bytes as f64 / 1024_f64.powi(unit as i32);
+    if value >= 100. {
+        return format!("{value:.0}");
+    }
+    let text = format!("{value:.1}");
+    match text.strip_suffix(".0") {
+        Some(whole) => whole.to_string(),
+        None => text,
+    }
 }
 
 #[cfg(test)]
 mod size_tests {
-    use super::human_size;
+    use super::{human_size, size_pair};
+
+    #[test]
+    fn 用量只写一次单位() {
+        let gb = 1 << 30;
+        assert_eq!(size_pair(19 * gb + gb / 5, 32 * gb), "19.2 / 32 GB");
+        assert_eq!(size_pair(gb / 2, 8 * gb), "0.5 / 8 GB");
+        assert_eq!(size_pair(476 * gb, 931 * gb), "476 / 931 GB");
+        assert_eq!(size_pair(0, 512), "0 / 512 B");
+    }
 
     #[test]
     fn 大小写成人看的() {

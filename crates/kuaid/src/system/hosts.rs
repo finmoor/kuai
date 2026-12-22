@@ -34,6 +34,8 @@ const STEADY: Duration = Duration::from_secs(10);
 const LOOK: Duration = Duration::from_secs(1);
 /// 几台差不多同时来的合成一次推
 const GATHER: Duration = Duration::from_millis(50);
+/// 头一份等已经连着的各台，最多等这么久
+const PATIENCE: Duration = Duration::from_secs(1);
 
 /// 盯着一台的线程说的。
 enum News {
@@ -70,6 +72,7 @@ pub fn watch(
     let mut rows = vec![Row {
         info: own,
         setting: None,
+        up: true,
         watcher: Some(Watcher::start(0, &tx, |halt, tell| {
             let supported = super::watch(true, &|| halt.stopped(), &mut |info| tell(on(info)));
             if !supported {
@@ -78,8 +81,8 @@ pub fn watch(
         })),
     }];
     let mut listed: Option<Instant> = None;
+    let (since, mut sent, mut changed) = (Instant::now(), false, false);
     while !stopped() {
-        let mut changed = false;
         if listed.is_none_or(|at| at.elapsed() >= LOOK) {
             listed = Some(Instant::now());
             changed |= follow_list(shared, ask, &mut rows, &mut next, &tx);
@@ -99,8 +102,11 @@ pub fn watch(
                 changed = true;
             }
         }
-        // 头一份等到有这台自己的，它几十毫秒就有
-        if changed && rows[0].info.state != HostState::Connecting {
+        // 头一份等这台自己的，和已经连着的各台的：连着的不先说一句正在连接
+        let coming = |row: &Row| row.up && row.info.state == HostState::Connecting;
+        let first = coming(&rows[0]) || since.elapsed() < PATIENCE && rows.iter().any(coming);
+        if changed && (sent || !first) {
+            (sent, changed) = (true, false);
             each(HostsInfo {
                 hosts: rows.iter().map(|row| row.info.clone()).collect(),
             });
@@ -113,6 +119,8 @@ struct Row {
     info: HostInfo,
     /// 照什么盯的：改了就重新盯。这台自己是 None
     setting: Option<Setting>,
+    /// 开始盯的时候已经连着
+    up: bool,
     watcher: Option<Watcher>,
 }
 
@@ -198,7 +206,8 @@ fn follow_list(
             None => {
                 fresh = true;
                 *next += 1;
-                start(shared, &host, setting, (*next, tx))
+                let up = phases.get(&host) == Some(&true);
+                start(shared, (&host, up), setting, (*next, tx))
             }
         };
         if let Some(name) = name {
@@ -211,7 +220,7 @@ fn follow_list(
 
 fn start(
     shared: &Arc<Shared>,
-    host: &str,
+    (host, up): (&str, bool),
     setting: Setting,
     (id, tx): (u64, &mpsc::Sender<Told>),
 ) -> Row {
@@ -235,6 +244,7 @@ fn start(
     Row {
         info,
         setting: Some(setting),
+        up,
         watcher,
     }
 }

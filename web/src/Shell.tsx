@@ -8,6 +8,7 @@ import { ChatPane } from "./Chat";
 import { FilesPage, FilesSide } from "./FilesPage";
 import { gitBare, GitPage, GitSide } from "./GitPage";
 import { SessionHead } from "./Head";
+import { HostFoot } from "./HostInfo";
 import { Icon, Logo } from "./icons";
 import { t, tf } from "./i18n";
 import { NewPage } from "./New";
@@ -71,7 +72,7 @@ import { useKey, withKey } from "./keys";
 import { worktree_same_path as same_dir } from "./core/fr_web";
 import { showsTalk } from "./termPrefs";
 import { ExportChat } from "./sessionExport";
-import { ContextMenu, menu, Modal, Notice, Sash, useSize } from "./ui";
+import { besideRow, ContextMenu, menu, Modal, Notice, Sash, useDismiss, useSize } from "./ui";
 import { WorktreeAsk } from "./worktreeAsk";
 
 export function Shell(props: { me: Me }) {
@@ -568,6 +569,7 @@ function Side(props: { at: Route }) {
       <div class="sbody slist">
         <SessionList at={at} />
       </div>
+      <HostFoot />
       <Quota />
     </div>
   );
@@ -747,21 +749,7 @@ function Quota() {
       window.clearInterval(timer);
     };
   }, [round, !!ask]);
-  // 点外面、Esc 关上详情
-  useEffect(() => {
-    if (!open) return;
-    const down = (event: MouseEvent) => {
-      const el = event.target as HTMLElement;
-      if (!el.closest(".qpop") && !el.closest(`.qrow[data-key="${CSS.escape(open)}"]`)) setOpen(null);
-    };
-    const key = (event: KeyboardEvent) => event.key === "Escape" && setOpen(null);
-    document.addEventListener("mousedown", down, true);
-    document.addEventListener("keydown", key, true);
-    return () => {
-      document.removeEventListener("mousedown", down, true);
-      document.removeEventListener("keydown", key, true);
-    };
-  }, [open]);
+  useDismiss(open !== null, `.qpop, .qrow[data-key="${CSS.escape(open ?? "")}"]`, () => setOpen(null));
   if (!host || !ask || link.value.phase !== "live") return null;
   // 重连的还是那台：读到新的以前写着上次的
   const fresh = book.host === host;
@@ -851,13 +839,11 @@ function Quota() {
 function QuotaPop(props: { row: QuotaRow; failed: string; passed: number; block: HTMLElement }) {
   const { row } = props;
   const el = props.block.querySelector<HTMLElement>(`.qrow[data-key="${CSS.escape(`${row.program}:${row.name}`)}"]`);
-  const side = props.block.getBoundingClientRect();
-  const bottom = el ? el.getBoundingClientRect().bottom : side.bottom;
   const now = Date.now() / 1000;
   const age = row.age + props.passed;
   const stale = row.error || props.failed;
   return (
-    <div class="qpop" style={{ left: `${side.right + 8}px`, bottom: `${Math.max(8, window.innerHeight - bottom)}px` }}>
+    <div class="qpop" style={besideRow(el ?? props.block)}>
       <div class="qps">
         <div class="qph">
           <PresetIcon icon={row.icon} class="qic" />

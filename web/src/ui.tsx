@@ -948,3 +948,36 @@ export function clock(secs: number): string {
   const date = at.toLocaleDateString([], { month: "numeric", day: "numeric" });
   return `${date} ${time}`;
 }
+
+/** 点了外面、按了 Esc 就关上。`inside`：点在这些里面不算。 */
+export function useDismiss(open: boolean, inside: string, close: () => void): void {
+  useEffect(() => {
+    if (!open) return;
+    const down = (event: MouseEvent) => {
+      if (!(event.target as HTMLElement).closest(inside)) close();
+    };
+    const key = (event: KeyboardEvent) => event.key === "Escape" && close();
+    document.addEventListener("mousedown", down, true);
+    document.addEventListener("keydown", key, true);
+    return () => {
+      document.removeEventListener("mousedown", down, true);
+      document.removeEventListener("keydown", key, true);
+    };
+  }, [open, inside]);
+}
+
+/** 弹窗 `.qpop` 的宽 */
+const POP = 324;
+
+/** 左栏底部的一行点开的弹窗摆在哪：左栏右边 8 像素，底边对齐那一行；放不下（窄屏）的在那一行上面。 */
+export function besideRow(row: Element): { left: string; bottom: string; maxHeight: string } {
+  const box = row.getBoundingClientRect();
+  const right = row.closest(".side")?.getBoundingClientRect().right ?? box.right;
+  const beside = right + 8 + POP <= window.innerWidth;
+  const bottom = Math.max(8, window.innerHeight - (beside ? box.bottom : box.top - 6));
+  return {
+    left: `${beside ? right + 8 : 8}px`,
+    bottom: `${bottom}px`,
+    maxHeight: `min(640px, ${window.innerHeight - bottom - 52}px)`,
+  };
+}
