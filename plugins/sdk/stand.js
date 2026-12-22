@@ -65,6 +65,8 @@ function stand(args, { env = {}, answers = {} } = {}) {
     next,
     call,
     closed,
+    /** 收到了、还没等过的 `method`。 */
+    left: (method) => got.filter((message) => message.method === method),
     /** 它写在日志里的。 */
     errors: () => errors,
     /** 握手，`settings` 是设置里填的。 */

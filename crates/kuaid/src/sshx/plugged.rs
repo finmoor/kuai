@@ -2,7 +2,8 @@
 //! 的挪出来另存；要用时合到一起交给插件（见 [`crate::native`] 的 `connects`）。
 //!
 //! 密码类的一台主机存一条（[`super::secrets`]），内容是「字段 → 值」的 JSON，和 SSH 密码一起同步。它只对
-//! 存的时候那种连接方式、那个地址作数，改了就不再交出去。
+//! 存的时候那种连接方式、那个地址作数，改了就不再交出去；清单写了哪几格决定连到哪（[`Field::endpoint`]）
+//! 的，只有那几格改了才要重填。
 
 use std::sync::{Arc, Mutex};
 
@@ -117,20 +118,23 @@ fn fill(shared: &Shared, store: &Store, host: &str, wanted: Connect) -> Result<F
         address,
         ..wanted
     };
-    // 换了连接方式、地址的，原来的密码不给它
-    let same = (store.host(host).and_then(|host| host.connect.as_ref()))
-        .is_some_and(|old| old.kind() == connect.kind() && old.address == connect.address);
-    let kept = match same {
-        true => stored(shared, store, host),
-        false => Values::new(),
-    };
+    let old = (store.host(host).and_then(|host| host.connect.as_ref()))
+        .filter(|old| old.kind() == connect.kind());
+    let moved = old.is_none_or(|old| old.address != connect.address);
+    // 换了连接方式的，原来的密码不给它；换了地址的，清单没写哪几格决定连到哪就也不给
+    let told = fields.iter().any(|field| field.endpoint);
+    let old = old.filter(|_| !moved || told);
+    let before = old.map_or(Values::new(), |_| stored(shared, store, host));
+    let mut kept = old.map_or(Values::new(), |old| old.values.clone());
+    kept.extend(before.clone());
     let whole = (form::merge(fields, &kept, &wanted.values))
         .and_then(|whole| form::check(fields, &whole).map(|()| whole))
         .map_err(|said| ApiError::new(ErrorCode::BadRequest, said))?;
     let (_, secrets) = split(fields, whole);
     Ok(Filled {
         connect,
-        changed: secrets != kept,
+        // 地址变了的重存一遍：存着的只对原来的地址作数
+        changed: secrets != before || moved && !secrets.is_empty(),
         secrets,
     })
 }

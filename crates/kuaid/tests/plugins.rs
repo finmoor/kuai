@@ -947,11 +947,18 @@ fn 连接方式_telnet() {
     let using = home.api("plugin.using", json!({ "plugin": "telnet" }));
     assert!(!using.to_string().contains(&address), "{using}");
 
-    // 换了地址，原来的密码不给它；连不上的说原因
+    // 换了用户名还是连到那里，密码照用；换了端口要重填，写成空的是不要了。连不上的说原因
+    home.kuai(&["ssh", "host", "set", &id, "--with", "user=dev"]);
+    let saved = home.api("ssh.secret.list", json!({}));
+    assert_eq!(saved["fields"][&id], json!(["password"]));
+    home.kuai(&["ssh", "host", "set", &id, "--with", "user=ops"]);
     let gone = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = format!("port={}", gone.local_addr().unwrap().port());
     drop(gone);
-    home.kuai(&["ssh", "host", "set", &id, "--with", &port]);
+    let moving = ["ssh", "host", "set", &id, "--with", &port];
+    let err = home.fails(&moving);
+    assert!(err.contains("「端口」已更改，请重新填写「密码」"), "{err}");
+    home.kuai(&[&moving[..], &["--with", "password="]].concat());
     assert_eq!(show()["name"], address);
     let saved = home.api("ssh.secret.list", json!({}));
     assert_eq!(saved["fields"], json!({}));

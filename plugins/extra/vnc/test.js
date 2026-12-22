@@ -2,15 +2,14 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
-const readline = require("node:readline");
 const test = require("node:test");
 
+const { stand } = require("../../sdk/stand.js");
 const { serve } = require("./test-server.js");
 const vnc = require("./vnc.js");
 
@@ -52,43 +51,21 @@ test("不是 VNC 的、没人听的、不说话的", async () => {
   assert.equal(await said(ssh.port), "连接被拒绝");
 });
 
-/** 把插件跑起来，回怎么问它。 */
-function plugin(t) {
-  const data = fs.mkdtempSync(path.join(os.tmpdir(), "kuai-vnc-"));
-  const child = spawn(process.execPath, [path.join(__dirname, "main.js")], {
-    env: { ...process.env, KUAI_PLUGIN_DATA: data },
-    stdio: ["pipe", "pipe", "inherit"],
-  });
-  t.after(() => {
-    child.kill();
-    fs.rmSync(data, { recursive: true, force: true });
-  });
-  const waiting = new Map();
-  const states = [];
-  readline.createInterface({ input: child.stdout }).on("line", (line) => {
-    const said = JSON.parse(line);
-    if (said.method === "connect.state") states.push(said.params);
-    waiting.get(said.id)?.(said);
-  });
-  let next = 0;
-  const send = (method, params, id) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-  const call = (method, params) =>
-    new Promise((resolve) => {
-      const id = (next += 1);
-      waiting.set(id, resolve);
-      send(method, params, id);
-    });
-  return { call, notify: send, states };
-}
-
 const until = async (check) => {
   for (let i = 0; i < 200 && !check(); i += 1) await new Promise((resolve) => setTimeout(resolve, 25));
   assert.ok(check(), String(check));
 };
 
 test("打开：网页、noVNC 的文件拿得到，别的拿不到；连着画面，断了说得出为什么", async (t) => {
-  const { call, notify, states } = plugin(t);
-  await call("initialize", { protocol: 4 });
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), "kuai-vnc-"));
+  const one = stand([path.join(__dirname, "main.js")], { env: { KUAI_PLUGIN_DATA: data } });
+  t.after(async () => {
+    await one.end();
+    fs.rmSync(data, { recursive: true, force: true });
+  });
+  const { call, send, next } = one;
+  const state = async () => (await next(({ method }) => method === "connect.state")).params;
+  await one.hello();
   const server = await serve({ password: "secret" });
   t.after(() => server.close());
   const values = { host: "127.0.0.1", port: server.port, user: "", password: "</script>", size: "scale" };
@@ -143,23 +120,25 @@ test("打开：网页、noVNC 的文件拿得到，别的拿不到；连着画�
   await until(() => ws.got.length === 14);
   ws.send(new Uint8Array([2]));
   await until(() => ws.got.length === 30);
-  assert.deepEqual(states, [{ key: "c1", state: "up", text: "" }]);
+  assert.deepEqual(await state(), { key: "c1", state: "up", text: "" });
   // 服务器那头断了：网页这头也断，状态推出去
   server.cut();
-  await until(() => ws.readyState === WebSocket.CLOSED && states.length === 2);
-  assert.equal(states[1].state, "down");
+  await until(() => ws.readyState === WebSocket.CLOSED);
+  assert.equal((await state()).state, "down");
   // 再连是新的一条；服务器没了的说原因
   const again = connect();
   await until(() => again.got.length === 12);
+  assert.equal((await state()).state, "up");
   again.close();
   await until(() => again.readyState === WebSocket.CLOSED);
-  assert.equal(states.length, 3, "自己关的不算断");
   server.close();
   const failed = connect();
   await until(() => failed.readyState === WebSocket.CLOSED);
   assert.equal(await (await fetch(`${base}reason`)).text(), "连接被拒绝");
+  // 只有没连上的这一条：自己关的不算断
+  assert.deepEqual(one.left("connect.state").map(({ params }) => params.state), ["down"]);
 
-  notify("connect.close", { key: "c1" });
+  send({ method: "connect.close", params: { key: "c1" } });
   let gone = false;
   await until(() => (fetch(base).catch(() => (gone = true)), gone));
   const refused = await call("connect.open", { ...ask, key: "c2" });
