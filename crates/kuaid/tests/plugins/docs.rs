@@ -9,6 +9,7 @@ const PAGES: &[(&str, usize)] = &[
     ("events", 1),
     ("export", 1),
     ("files", 1),
+    ("forge", 1),
     ("hosts", 1),
     ("link", 1),
     ("mention", 1),
@@ -27,7 +28,7 @@ const PAGES: &[(&str, usize)] = &[
 ];
 
 /// 没有代码的几篇：讲共用的、只写清单的。
-const NONE: [&str; 4] = ["forge", "program", "protocol", "shell"];
+const NONE: [&str; 3] = ["program", "protocol", "shell"];
 
 /// 一篇里的代码块：` ``` ` 后面写的、里面的字。
 fn blocks(page: &str) -> Vec<(String, String)> {
@@ -323,6 +324,110 @@ fn 仓库和文件的几篇() {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let err = home.fails(&words);
     assert!(err.contains("files.stat 出错（-32012）"), "{err}");
+}
+
+#[test]
+fn 托管平台那篇() {
+    let Some(home) = Home::new() else { return };
+    let server = Server::new(|asked| {
+        let pull = |number: u32, title: &str, label: &str| {
+            json!({
+                "number": number, "title": title, "state": "open", "merged": false,
+                "html_url": format!("https://git.example.com/team/app/pulls/{number}"),
+                "draft": title.starts_with("WIP: "),
+                "head": { "label": label, "sha": "73f0d5b2c1a94e6f8d0b7a3c5e9f1d2b4a6c8e0f" },
+                "base": { "ref": "main" },
+                "user": { "login": "dev-a" },
+                "updated_at": "2026-12-21T16:23:10Z",
+            })
+        };
+        if asked.headers.contains("authorization: token old") {
+            return (401, json!({ "message": "token is expired" }));
+        }
+        let line = asked.line.replace("/api/v1", "");
+        match line.split('?').next().unwrap() {
+            "GET /user" => (200, json!({ "login": "dev-a" })),
+            "GET /repos/team/app/pulls" => (
+                200,
+                json!([
+                    pull(12, "登录改用手机号", "fix/login"),
+                    pull(11, "别的", "dev-b:x")
+                ]),
+            ),
+            "POST /repos/team/app/pulls" if asked.body["head"] == "fix/again" => {
+                (409, json!({ "message": "pull request already exists" }))
+            }
+            "POST /repos/team/app/pulls" => {
+                let title = asked.body["title"].as_str().unwrap();
+                (201, pull(13, title, "fix/login"))
+            }
+            _ => (
+                200,
+                json!({ "state": "failure", "statuses": [
+                    { "context": "build", "status": "success", "target_url": "https://ci.example.com/7" },
+                    { "context": "test", "status": "failure", "target_url": "https://ci.example.com/8" },
+                ]}),
+            ),
+        }
+    });
+    let one = Example::new(&home, "forge", 0);
+    let here = |ask: &mut Value| {
+        let api = format!("{}/api/v1", server.url);
+        ask["values"] = json!({ "api": api, "token": "tk_1" });
+    };
+    let pick = |value: &Value, keys: &[&str]| -> Vec<Value> {
+        keys.iter().map(|key| value[*key].clone()).collect()
+    };
+    let keys = [
+        "id", "title", "url", "state", "source", "target", "head", "author",
+    ];
+
+    let (said, wanted) = one.asked(2, |ask| {
+        here(ask);
+        ask["limit"] = json!(2);
+    });
+    let line = server.next("合并请求").line;
+    assert!(
+        line.starts_with("GET /api/v1/repos/team/app/pulls?state=open&"),
+        "{line}"
+    );
+    assert_eq!(said["requests"].as_array().unwrap().len(), 1);
+    let (first, meant) = (&said["requests"][0], &wanted["requests"][0]);
+    assert_eq!(pick(first, &keys), pick(meant, &keys));
+    assert_eq!(
+        (&said["next"], &first["draft"]),
+        (&wanted["next"], &json!(false))
+    );
+
+    let (said, wanted) = one.asked(3, here);
+    let commit = "73f0d5b2c1a94e6f8d0b7a3c5e9f1d2b4a6c8e0f";
+    let (said, wanted) = (&said["checks"][commit], &wanted["checks"][commit]);
+    assert_eq!(said["state"], wanted["state"]);
+    for nth in 0..2 {
+        let keys = ["name", "state", "url"];
+        assert_eq!(
+            pick(&said["items"][nth], &keys),
+            pick(&wanted["items"][nth], &keys)
+        );
+    }
+
+    let (said, wanted) = one.asked(4, here);
+    assert_eq!(said, wanted);
+    let (said, wanted) = one.asked(5, here);
+    let keys = ["id", "url", "draft", "source", "target"];
+    assert_eq!(pick(&said, &keys), pick(&wanted, &keys));
+
+    let (err, wanted) = one.refused(6, |ask| {
+        here(ask);
+        ask["values"]["token"] = json!("old");
+    });
+    assert!(err.contains(&wanted), "{err}");
+    let (method, mut again, _) = one.said(5);
+    here(&mut again);
+    again["source"] = json!("fix/again");
+    let words = one.words(&[(method, again)]);
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    assert!(home.fails(&words).contains("-32014"));
 }
 
 #[test]
