@@ -85,7 +85,7 @@ function byId(dir, id) {
 
 /**
  * 一次运行连着哪个会话文件。`run`：{cwd, argv, env, started（进程什么时候起的，毫秒）, conversation（Kuai 启动时
- * 指定的会话号）, fresh（在程序里新开对话是什么时候，没有过是 0）}。回 {file, id, by, sure}，认不出是 null。
+ * 指定的会话号）, fresh（在程序里新开对话是什么时候，没有过是 0）}。回 {file, id, sure}，认不出是 null。
  */
 function locate(run) {
   const dir = sessionDir(run.cwd, run.argv, run.env);
@@ -93,16 +93,16 @@ function locate(run) {
   if (run.switched) {
     // 在程序里换到了别的对话（/resume）：照屏幕上重画的那几句话认出来的；认不出的等它被写（说了下一句话）
     const guessed = run.guess && all.find((one) => samePath(one.file, run.guess));
-    if (guessed) return { file: guessed.file, id: guessed.id, by: "match", sure: false };
+    if (guessed) return { file: guessed.file, id: guessed.id, sure: false };
     const after = all.filter((one) => one.updated >= run.switched);
     if (after.length === 0) return null;
     run.guess = after[0].file;
-    return { file: after[0].file, id: after[0].id, by: "match", sure: after.length === 1 };
+    return { file: after[0].file, id: after[0].id, sure: after.length === 1 };
   }
   if (run.fresh) {
     // 在程序里新开了对话：说了第一句话才有文件
     const after = all.filter((one) => one.created >= run.fresh - 2000).sort((a, b) => b.created - a.created);
-    return after.length > 0 ? { file: after[0].file, id: after[0].id, by: "match", sure: after.length === 1 } : null;
+    return after.length > 0 ? { file: after[0].file, id: after[0].id, sure: after.length === 1 } : null;
   }
   // 进程起来以后建的：在程序里新开过对话（/new）就换到新的那个
   const born = all.filter((one) => run.started > 0 && one.created >= run.started - 2000);
@@ -110,15 +110,15 @@ function locate(run) {
   if (wanted) {
     const named = all.find((one) => one.id === wanted || one.id.startsWith(wanted) || samePath(one.file, path.resolve(run.cwd, wanted)));
     const newer = named && born.find((one) => one.created > named.created && one.updated > named.updated);
-    if (newer) return { file: newer.file, id: newer.id, by: "match", sure: false };
-    if (named) return { file: named.file, id: named.id, by: "launch", sure: true };
+    if (newer) return { file: newer.file, id: newer.id, sure: false };
+    if (named) return { file: named.file, id: named.id, sure: true };
     // 指定了会话号、还没说话：文件还没有
-    if (!flag(run.argv, "--session")) return { file: "", id: wanted, by: "launch", sure: true };
+    if (!flag(run.argv, "--session")) return { file: "", id: wanted, sure: true };
   }
-  if (born.length > 0) return { file: born[0].file, id: born[0].id, by: "match", sure: born.length === 1 };
+  if (born.length > 0) return { file: born[0].file, id: born[0].id, sure: born.length === 1 };
   // 接着原来的会话（-c、--resume）：进程起来以后改过的
   const touched = all.filter((one) => run.started > 0 && one.updated >= run.started);
-  if (touched.length > 0) return { file: touched[0].file, id: touched[0].id, by: "match", sure: touched.length === 1 };
+  if (touched.length > 0) return { file: touched[0].file, id: touched[0].id, sure: touched.length === 1 };
   return null;
 }
 

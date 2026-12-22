@@ -1097,7 +1097,6 @@ impl Native {
             program: program.to_string(),
             conversation: conversation.to_string(),
             origin: resolved.origin,
-            config: Some(resolved.config).filter(|config| !config.is_empty()),
             ..Ref::default()
         })
     }

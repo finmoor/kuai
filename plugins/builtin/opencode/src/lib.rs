@@ -433,13 +433,10 @@ impl Agent for OpenCode {
         let file = service::state_file(&home, &ctx.env);
         let dir = (file.parent().unwrap_or(&file).to_string_lossy()).into_owned();
         Ok(ConfigResolved {
-            config: dir.clone(),
             origin: Origin {
                 config_dir: dir,
                 cwd: ctx.cwd.clone(),
-                ..Origin::default()
             },
-            ..ConfigResolved::default()
         })
     }
 
@@ -468,7 +465,6 @@ impl Agent for OpenCode {
         Ok(Located {
             state: LocateState::Bound,
             conversation: Some(id),
-            by: "launch".into(),
             sure: true,
             version: version.filter(|version| !version.is_empty()),
             ..Located::default()

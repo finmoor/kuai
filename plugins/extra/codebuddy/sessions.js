@@ -120,7 +120,7 @@ function othersRegistered(pid, env = {}) {
 
 /**
  * 一次运行连着哪个会话文件。`run`：{cwd, argv, env, pid, started（进程什么时候起的，毫秒）, conversation（Kuai
- * 启动时指定的会话号）, fresh（在程序里新开对话是什么时候，没有过是 0）}。回 {file, id, by, sure}，认不出是 null。
+ * 启动时指定的会话号）, fresh（在程序里新开对话是什么时候，没有过是 0）}。回 {file, id, sure}，认不出是 null。
  */
 function locate(run) {
   const dir = sessionDir(run.cwd, run.env);
@@ -130,19 +130,19 @@ function locate(run) {
   if (run.fresh) {
     // 在程序里新开了对话（/clear）：马上建一个新文件，屏幕上看到时它已经建好了
     const after = all.filter((one) => one.created >= run.fresh - FRESH_SLACK).sort((a, b) => b.created - a.created);
-    if (after.length > 0) return { file: after[0].file, id: after[0].id, by: "match", sure: after.length === 1 };
+    if (after.length > 0) return { file: after[0].file, id: after[0].id, sure: after.length === 1 };
   }
   const wanted = registered(run.pid, run.env) || run.conversation || flag(run.argv ?? [], "--session-id", "--resume", "-r");
   const named = wanted ? all.find((one) => one.id === wanted) : null;
-  if (named) return { file: named.file, id: named.id, by: "launch", sure: true };
+  if (named) return { file: named.file, id: named.id, sure: true };
   // 指定了会话号、文件还没建
-  if (wanted) return { file: "", id: wanted, by: "launch", sure: true };
+  if (wanted) return { file: "", id: wanted, sure: true };
   // 没登记的（旧版本）：进程起来以后建的
   const born = all.filter((one) => run.started > 0 && one.created >= run.started - 2000).sort((a, b) => b.created - a.created);
-  if (born.length > 0) return { file: born[0].file, id: born[0].id, by: "match", sure: born.length === 1 };
+  if (born.length > 0) return { file: born[0].file, id: born[0].id, sure: born.length === 1 };
   // 接着原来的会话（-c）：进程起来以后改过的
   const touched = all.filter((one) => run.started > 0 && one.updated >= run.started);
-  if (touched.length > 0) return { file: touched[0].file, id: touched[0].id, by: "match", sure: touched.length === 1 };
+  if (touched.length > 0) return { file: touched[0].file, id: touched[0].id, sure: touched.length === 1 };
   return null;
 }
 

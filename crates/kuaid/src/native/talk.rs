@@ -22,7 +22,7 @@ use fr_plugin::manifest::Group;
 use fr_plugin::proto::{
     AskChoice, AskView, At, BindSet, Ctx, Cursor, Line, LocateAsk, LocateState, Located, Modes,
     Presence, ReadMode, RecInfo, Records, RecordsAsk, RecordsState, Screen, ScreenKind,
-    SessionClose, SessionOpen, Size, Tri, User, View, ViewAsk,
+    SessionClose, SessionOpen, Tri, User, View, ViewAsk,
 };
 use fr_plugin::rpc::RpcError;
 use fr_plugin::version::Version;
@@ -631,7 +631,6 @@ impl Talk {
             if core.opened.get(&group).copied().unwrap_or(false) {
                 return;
             }
-            let shot = core.tracker.shot.as_ref();
             SessionOpen {
                 at: self.at(&core, group),
                 group,
@@ -639,10 +638,6 @@ impl Talk {
                 pid: self.pid,
                 started: crate::term::process_started(self.pid).unwrap_or(0),
                 argv: self.argv.clone(),
-                size: shot.map_or(Size::default(), |shot| Size {
-                    cols: shot.size.cols,
-                    rows: shot.size.rows,
-                }),
                 title: core.title.clone(),
                 conversation: None,
             }
@@ -753,9 +748,7 @@ impl Talk {
                     }
                     let bind = BindSet {
                         at: self.at(&core, Group::Session),
-                        claimed: true,
-                        conversation: Some(conversation),
-                        by: found.by,
+                        conversation,
                     };
                     plugin.notify("bind.set", &bind);
                 }

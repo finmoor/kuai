@@ -20,9 +20,8 @@ pub struct Host(Arc<Peer>);
 
 impl Host {
     /// 写一行日志（进 kuaid 的日志）。
-    pub fn log(&self, level: &str, text: &str) {
-        self.0
-            .notify("host.log", json!({ "level": level, "text": text }));
+    pub fn log(&self, text: &str) {
+        self.0.notify("host.log", json!({ "text": text }));
     }
 
     /// 告诉 kuaid 这个会话的记录变了。

@@ -14,7 +14,6 @@ const { digest, title } = require("./records.js");
 const sessions = require("./sessions.js");
 const { view } = require("./view.js");
 
-const NAME = "codebuddy-agent";
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 // 统一的权限模式 → `--permission-mode` 的值
 const MODES = { supervised: "default", edits: "acceptEdits", auto: "auto", plan: "plan", full: "bypassPermissions" };
@@ -141,7 +140,6 @@ const requests = {
       state: "bound",
       conversation: found.id,
       records: { file: found.file, dir: sessions.sessionDir(run.cwd, run.env) },
-      by: found.by,
       sure: found.sure,
       ...(version ? { version } : {}),
     };
@@ -173,7 +171,7 @@ const requests = {
     const limit = ask.limit > 0 ? ask.limit : 50;
     return {
       sessions: all.slice(from, from + limit).map((one) => ({
-        ref: { program: ask.ctx?.program ?? "", conversation: one.id, origin: { cwd: one.cwd || cwd }, made_by: NAME, records: { file: one.file, dir } },
+        ref: { program: ask.ctx?.program ?? "", conversation: one.id, origin: { cwd: one.cwd || cwd }, records: { file: one.file, dir } },
         title: one.title,
         updated: one.updated,
       })),

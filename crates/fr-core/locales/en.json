@@ -4781,7 +4781,6 @@
   "无法启动插件「{name}」：{err}（需要 {needs}）": "Cannot start plugin \"{name}\": {err} (requires {needs})",
   "插件已退出，请运行 kuai log 查看日志": "The plugin exited. Run kuai log to view the log",
   "握手失败：{err}{needs}": "Handshake failed: {err}{needs}",
-  "握手：通过（{lanes}）": "Handshake: OK ({lanes})",
   "握手：通过": "Handshake: OK",
   "无法运行 {run}：{err}{needs}": "Cannot run {run}: {err}{needs}",
   "无法运行插件": "Cannot run the plugin",

@@ -37,10 +37,6 @@ pub fn locate(dir: &Path, open: &SessionOpen) -> Located {
     }
     Located {
         state: LocateState::Bound,
-        by: match open.conversation {
-            Some(_) => "launch".into(),
-            None => "program".into(),
-        },
         records: json!({
             "path": path.as_ref().map(|path| path.to_string_lossy()),
             "cwd": cwd,
@@ -110,7 +106,6 @@ mod tests {
             pid,
             started: 0,
             argv: Vec::new(),
-            size: Default::default(),
             title: String::new(),
             conversation: conversation.map(str::to_string),
         }
@@ -132,7 +127,7 @@ mod tests {
         let found = locate(&dir, &open(7, None));
         assert_eq!(found.state, LocateState::Bound);
         assert_eq!(found.conversation.as_deref(), Some(session));
-        assert_eq!((found.by.as_str(), found.sure), ("program", true));
+        assert!(found.sure);
         assert_eq!(found.version.as_deref(), Some("2.1.353"));
         assert!(records_path(&found.records).is_none());
         // 说过话以后有记录
@@ -140,7 +135,6 @@ mod tests {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(project.join(format!("{session}.jsonl")), "{}\n").unwrap();
         let found = locate(&dir, &open(7, Some(session)));
-        assert_eq!(found.by, "launch");
         assert!(records_path(&found.records).is_some_and(|path| path.is_file()));
         // Kuai 指定的是另一个：分不清
         let other = locate(&dir, &open(7, Some("11111111-1111-1111-1111-111111111111")));

@@ -16,11 +16,6 @@ const PEEK: u64 = 4 * 1024 * 1024;
 /// 标题最多这么多字
 const TITLE_MAX: usize = 80;
 
-fn made_by() -> String {
-    let manifest = fr_plugin::manifest::Manifest::parse(crate::MANIFEST);
-    manifest.map(|m| m.label()).unwrap_or_default()
-}
-
 pub fn list(scan: &mut Scan, ask: &SessionsAsk) -> Sessions {
     let home = config::dir(&ask.ctx);
     let place = locate::place_key(&ask.ctx.cwd);
@@ -31,7 +26,6 @@ pub fn list(scan: &mut Scan, ask: &SessionsAsk) -> Sessions {
         0 => 50,
         limit => limit.min(500),
     };
-    let made_by = made_by();
     let mut sessions = Vec::new();
     let (mut matched, mut more) = (0, false);
     for path in locate::rollouts(&home, None).into_iter().rev() {
@@ -61,11 +55,8 @@ pub fn list(scan: &mut Scan, ask: &SessionsAsk) -> Sessions {
                 origin: Origin {
                     config_dir: home.to_string_lossy().into(),
                     cwd: head.cwd,
-                    ..Origin::default()
                 },
-                made_by: made_by.clone(),
                 records: json!({ "path": path.to_string_lossy() }),
-                config: Some(home.to_string_lossy().into()),
             },
             title: title(&path).unwrap_or_default(),
             updated,

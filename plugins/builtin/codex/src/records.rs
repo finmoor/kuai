@@ -24,7 +24,6 @@ use std::sync::{Arc, Mutex};
 use fr_core::agent::{Body, EditOp, Fail, FileEdit, Image, Item, ItemStatus, ToolClass};
 use fr_plugin::proto::{
     ContextUse, ImageData, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop,
-    TurnStop,
 };
 use serde_json::Value;
 
@@ -243,7 +242,6 @@ struct Reader {
     last: u64,
     /// 这一轮开着（还没读到它结束）
     open: bool,
-    turn_id: Option<String>,
     count: u64,
     epoch: u64,
     info: RecInfo,
@@ -399,23 +397,17 @@ impl Reader {
         match payload["type"].as_str() {
             Some("task_started") => {
                 self.begin_turn(at);
-                self.turn_id = payload["turn_id"].as_str().map(str::to_string);
                 self.window = (payload["model_context_window"].as_u64()).unwrap_or(self.window);
             }
             Some("task_complete") => {
-                self.close_turn(
-                    Stop::Done,
-                    payload["duration_ms"].as_u64(),
-                    String::new(),
-                    at,
-                );
+                self.close_turn(Stop::Done, payload["duration_ms"].as_u64(), at);
             }
             Some("turn_aborted") => {
                 let stop = match payload["reason"].as_str() {
                     Some("interrupted") => Stop::Interrupted,
                     _ => Stop::Done,
                 };
-                self.close_turn(stop, payload["duration_ms"].as_u64(), String::new(), at);
+                self.close_turn(stop, payload["duration_ms"].as_u64(), at);
             }
             Some("item_completed") => self.item(payload, at),
             Some("thread_settings_applied") => {
@@ -545,33 +537,22 @@ impl Reader {
     fn begin_turn(&mut self, at: u64) {
         if self.open {
             let last = self.last;
-            self.close_turn(Stop::Interrupted, None, String::new(), last);
+            self.close_turn(Stop::Interrupted, None, last);
         }
         self.turn += 1;
         self.views.clear();
         self.started = at;
         self.open = true;
-        self.turn_id = None;
     }
 
     /// 这一轮结束：末尾记怎么停的、用时。
-    fn close_turn(&mut self, stop: Stop, ms: Option<u64>, text: String, at: u64) {
+    fn close_turn(&mut self, stop: Stop, ms: Option<u64>, at: u64) {
         if !self.open {
             return;
         }
         let end = self.last.max(at);
         let ms = ms.unwrap_or_else(|| end.saturating_sub(self.started));
-        let rec = RecItem::turn(
-            self.turn,
-            end,
-            ms,
-            TurnStop {
-                stop,
-                resets: None,
-                text,
-                turn_id: self.turn_id.take(),
-            },
-        );
+        let rec = RecItem::turn(self.turn, end, ms, stop);
         self.items.push(Entry {
             rec,
             changed: self.epoch,

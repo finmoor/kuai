@@ -225,7 +225,6 @@ fn draft(inside: &[Line]) -> Draft {
     Draft {
         state,
         text,
-        chars: None,
         lines: None,
         images: 0,
     }

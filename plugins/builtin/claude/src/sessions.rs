@@ -14,11 +14,6 @@ use crate::{config, locate};
 /// 标题从文件两头各看这么多字节里找，不整份读（记录能有几百 MB）
 const PEEK: u64 = 256 * 1024;
 
-fn made_by() -> String {
-    let manifest = fr_plugin::manifest::Manifest::parse(crate::MANIFEST);
-    manifest.map(|m| m.label()).unwrap_or_default()
-}
-
 pub fn list(ask: &SessionsAsk) -> Sessions {
     let dir = config::dir(&ask.ctx, &[]);
     let project = dir.join("projects").join(locate::project_dir(&ask.ctx.cwd));
@@ -45,7 +40,6 @@ pub fn list(ask: &SessionsAsk) -> Sessions {
         0 => 50,
         limit => limit.min(500),
     };
-    let made_by = made_by();
     let sessions: Vec<SessionEntry> = (files.iter().skip(from).take(limit))
         .map(|(updated, path)| SessionEntry {
             reference: Ref {
@@ -58,11 +52,8 @@ pub fn list(ask: &SessionsAsk) -> Sessions {
                 origin: Origin {
                     config_dir: dir.to_string_lossy().into(),
                     cwd: ask.ctx.cwd.clone(),
-                    ..Origin::default()
                 },
-                made_by: made_by.clone(),
                 records: json!({ "path": path.to_string_lossy() }),
-                config: Some(dir.to_string_lossy().into()),
             },
             title: title(path).unwrap_or_default(),
             updated: *updated,

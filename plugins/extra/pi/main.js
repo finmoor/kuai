@@ -13,7 +13,6 @@ const { Book, said, title } = require("./records.js");
 const sessions = require("./sessions.js");
 const { marker, view } = require("./view.js");
 
-const NAME = "pi-agent";
 const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 // 这个进程的记号：进程重起以后，记录的游标都不认
 const BOOT = Date.now().toString(36);
@@ -187,7 +186,6 @@ const requests = {
       state: "bound",
       conversation: found.id,
       records: { file: found.file, dir: sessions.sessionDir(run.cwd, run.argv, run.env) },
-      by: found.by,
       sure: found.sure,
       ...(version ? { version } : {}),
     };
@@ -218,7 +216,7 @@ const requests = {
     const page = all.slice(from, from + limit);
     return {
       sessions: page.map((one) => ({
-        ref: { program: ask.ctx?.program ?? "", conversation: one.id, origin: { cwd: one.cwd }, made_by: NAME, records: { file: one.file, dir } },
+        ref: { program: ask.ctx?.program ?? "", conversation: one.id, origin: { cwd: one.cwd }, records: { file: one.file, dir } },
         title: title(one.file),
         updated: one.updated,
       })),

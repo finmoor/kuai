@@ -207,8 +207,7 @@ fn 一轮_用户的话_命令_回答_结束() {
             outcome: TurnEnd::Done
         }
     );
-    let stop = records.items[5].stop.as_ref().unwrap();
-    assert_eq!(stop.turn_id.as_deref(), Some("turn-1"));
+    assert_eq!(records.items[5].stop, Some(Stop::Done));
     assert!(records.items.iter().all(|rec| rec.item.turn == 1));
     let info = records.info.unwrap();
     assert_eq!(info.model.as_deref(), Some("gpt-6.2-sol"));

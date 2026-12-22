@@ -951,7 +951,6 @@ fn draft(text: String) -> Draft {
         return Draft {
             state: DraftState::Folded,
             text,
-            chars: None,
             lines,
             images,
         };
@@ -959,7 +958,6 @@ fn draft(text: String) -> Draft {
     Draft {
         state: DraftState::Text,
         text,
-        chars: None,
         lines: None,
         images,
     }

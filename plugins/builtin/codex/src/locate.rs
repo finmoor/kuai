@@ -130,7 +130,7 @@ pub fn locate(scan: &mut Scan, ask: &Ask) -> (Located, Option<Claim>) {
         return match newest {
             // 在程序里另开了一个
             Some((head, path)) if head.id != claim.conversation && head.created > claim.created => {
-                bound(head, path, "match", alone)
+                bound(head, path, alone)
             }
             _ => {
                 let path =
@@ -141,7 +141,6 @@ pub fn locate(scan: &mut Scan, ask: &Ask) -> (Located, Option<Claim>) {
                 };
                 let found = Located {
                     state: LocateState::Bound,
-                    by: "match".into(),
                     records: records(claim.path.as_deref(), ask.cwd),
                     conversation: Some(claim.conversation.clone()),
                     sure: true,
@@ -162,7 +161,6 @@ pub fn locate(scan: &mut Scan, ask: &Ask) -> (Located, Option<Claim>) {
             };
             let found = Located {
                 state: LocateState::Bound,
-                by: "launch".into(),
                 records: records(claim.path.as_deref(), ask.cwd),
                 conversation: Some(id.clone()),
                 sure: true,
@@ -171,19 +169,18 @@ pub fn locate(scan: &mut Scan, ask: &Ask) -> (Located, Option<Claim>) {
             };
             (found, Some(claim))
         }
-        (_, Some((head, path))) => bound(head, path, "match", alone),
+        (_, Some((head, path))) => bound(head, path, alone),
         (How::Resume(None), None) => match scan.grown(ask, &place) {
-            Some((head, path, alone)) => bound(head, path, "match", alone),
+            Some((head, path, alone)) => bound(head, path, alone),
             None => (Located::default(), None),
         },
         _ => (Located::default(), None),
     }
 }
 
-fn bound(head: Head, path: PathBuf, by: &str, sure: bool) -> (Located, Option<Claim>) {
+fn bound(head: Head, path: PathBuf, sure: bool) -> (Located, Option<Claim>) {
     let found = Located {
         state: LocateState::Bound,
-        by: by.into(),
         records: records(Some(&path), &head.cwd),
         conversation: Some(head.id.clone()),
         sure,
@@ -500,7 +497,7 @@ pub(crate) mod tests {
         let (found, claim) = locate(&mut scan, &ask(&home, since, &fresh, &none));
         assert_eq!(found.state, LocateState::Bound);
         assert_eq!(found.conversation.as_deref(), Some(A));
-        assert_eq!((found.by.as_str(), found.sure), ("match", true));
+        assert!(found.sure);
         assert_eq!(found.version.as_deref(), Some("0.179.0"));
         assert_eq!(records_path(&found.records), Some(path));
         let claim = claim.unwrap();
@@ -558,7 +555,7 @@ pub(crate) mod tests {
         let by_id = How::Resume(Some(A.into()));
         let (found, claim) = locate(&mut scan, &ask(&home, since, &by_id, &none));
         assert_eq!(found.conversation.as_deref(), Some(A));
-        assert_eq!((found.by.as_str(), found.sure), ("launch", true));
+        assert!(found.sure);
         assert_eq!(claim.unwrap().path, Some(old.clone()));
         // 没写会话号：头一次量大小，还认不出
         let picked = How::Resume(None);

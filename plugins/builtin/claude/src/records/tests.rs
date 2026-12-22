@@ -151,7 +151,7 @@ fn 跟着记录一步步出条目_一轮结束认专门的那一行() {
     log.done("d1", "a3", 4200);
     let fourth = log.tail(&third);
     assert_eq!(kinds(&fourth), ["say:都过了", "turn:4200:Done"]);
-    assert_eq!(fourth.items[1].stop.as_ref().unwrap().stop, Stop::Done);
+    assert_eq!(fourth.items[1].stop, Some(Stop::Done));
     assert!(!fourth.open_turn);
     // 没有新的：什么都不给
     let fifth = log.tail(&fourth);
@@ -266,10 +266,7 @@ fn 打断_报错_压缩_本地命令_排队的话() {
         ["user:写个长的", "run:sleep 100=", "turn:2000:Stopped"]
     );
     assert_eq!(first.items[1].item.status, ItemStatus::Stopped);
-    assert_eq!(
-        first.items[2].stop.as_ref().unwrap().stop,
-        Stop::Interrupted
-    );
+    assert_eq!(first.items[2].stop, Some(Stop::Interrupted));
     assert!(matches!(
         first.items[2].item.body,
         Body::Turn {
@@ -320,7 +317,7 @@ fn 打断_报错_压缩_本地命令_排队的话() {
         kinds(&third)[1..],
         ["error".to_string(), "turn:1000:Failed".to_string()]
     );
-    assert_eq!(third.items[2].stop.as_ref().unwrap().stop, Stop::Limit);
+    assert_eq!(third.items[2].stop, Some(Stop::Limit));
 
     // 压缩：父编号是空的，另有一个接回压缩前的；压缩时垫的总结不算人说的话
     log.add(
