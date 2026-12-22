@@ -1264,7 +1264,7 @@ mod tests {
     }
 
     #[test]
-    fn 程序换行的网址_接上的一截像网址才接() {
+    fn 程序换行的网址_一行放不下的才接() {
         let first = "  see https://example.com/docs/ver";
         let wrapped = term(
             first.len(),
@@ -1277,7 +1277,7 @@ mod tests {
             target,
             Target::Url("https://example.com/docs/version/guide.html".into())
         );
-        // 下一行是普通的词：网址不问在不在，不接
+        // 接起来一行放得下：是另一个词换到了下一行
         let first = "  see https://example.com/docs";
         let plain = term(first.len(), 3, format!("{first}\r\n  for more").as_bytes());
         assert_eq!(
