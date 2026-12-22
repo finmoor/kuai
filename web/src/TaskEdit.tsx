@@ -7,6 +7,9 @@ import { Icon } from "./icons";
 import { t, tf, tk } from "./i18n";
 import { PresetIcon, type IconView } from "./ManagePresets";
 import { call, can, connection, core, generation, go, tasks, tick, type Call, type Tool } from "./state";
+import { trigger_build, trigger_draft } from "./core/fr_web";
+import { PluginForm, typedOf, type Typed } from "./PluginForm";
+import { hasTriggers, loadTriggers, triggers, type TriggerDraft } from "./triggers";
 import { attempt, autofocus, Dialog, fail, menu, reason, type MenuEntry, type MenuSize } from "./ui";
 
 type Kind = "once" | "hourly" | "daily" | "weekdays" | "weekly" | "cron" | "manual";
@@ -37,6 +40,8 @@ interface Draft {
   notify_done: boolean;
   untrusted: boolean;
   trust_on_save: boolean;
+  /** 挂着的触发器（核心的 `tasks::On`） */
+  on: object | null;
 }
 
 interface Choice<T> {
@@ -200,6 +205,9 @@ function Form(props: { first: Draft; host: string; onClose: (saved?: string) => 
   const [more, setMore] = useState(false);
   // 「常用」里选的那种（切到「高级」再切回来还是它，同电脑版）
   const [common, setCommon] = useState<Kind>(props.first.kind === "cron" ? "daily" : props.first.kind);
+  // 触发器：选的哪一种（空的是不使用）、各种填着的；没动过的是 null，照任务原来的
+  const [trigger, setTrigger] = useState<{ key: string; typed: Record<string, Typed> } | null>(null);
+  useEffect(loadTriggers, [generation.value]);
   const beat = tick.value;
   const look = useMemo(
     () => (host ? (JSON.parse(host.task_look(JSON.stringify(draft), props.host)) as Look) : null),
@@ -231,7 +239,18 @@ function Form(props: { first: Draft; host: string; onClose: (saved?: string) => 
     if (busy) return;
     let saved: { call: Call; id: string };
     try {
-      saved = JSON.parse(host.task_save(JSON.stringify(draft), Date.now(), can("task_check")));
+      let on = draft.on;
+      const known = triggers.value?.now;
+      if (trigger && known) {
+        const typed = JSON.stringify(trigger.typed[trigger.key] ?? {});
+        const built = JSON.parse(trigger_build(JSON.stringify(known), trigger.key, typed, JSON.stringify(on))) as { ok?: object | null; error?: string };
+        if (built.error !== undefined) {
+          setProblem(built.error);
+          return;
+        }
+        on = built.ok ?? null;
+      }
+      saved = JSON.parse(host.task_save(JSON.stringify({ ...draft, on }), Date.now(), can("task_check")));
     } catch (err) {
       setProblem(reason(err));
       return;
@@ -246,6 +265,7 @@ function Form(props: { first: Draft; host: string; onClose: (saved?: string) => 
     }
     // 试运行：发出去就关，不等结果
     if (run) void attempt(() => call("task.run", { id: saved.id }));
+    loadTriggers();
     props.onClose(saved.id);
   };
 
@@ -427,6 +447,17 @@ function Form(props: { first: Draft; host: string; onClose: (saved?: string) => 
           {look.time_note && <Note>{look.time_note}</Note>}
         </div>
       </div>
+      {hasTriggers() && (
+        <TriggerSection
+          on={draft.on}
+          timed={draft.kind !== "manual"}
+          now={trigger}
+          onChange={(next) => {
+            setTrigger(next);
+            setProblem("");
+          }}
+        />
+      )}
       <More draft={draft} look={look} open={more} onToggle={() => setMore(!more)} set={set} />
     </div>
   );
@@ -439,9 +470,10 @@ function Form(props: { first: Draft; host: string; onClose: (saved?: string) => 
           {right}
         </div>
         <Command draft={draft} look={look} set={set} />
-        {problem && <div class="te-problem">{problem}</div>}
       </div>
       <div class="dbtns">
+        {/* 写在按钮左边（同电脑版）：表单比窗口高，写在表单里会落在看不见的地方 */}
+        {problem && <div class="te-problem">{problem}</div>}
         <button class="btn" onClick={() => props.onClose()}>
           {t("取消")}
         </button>
@@ -455,6 +487,51 @@ function Form(props: { first: Draft; host: string; onClose: (saved?: string) => 
         </button>
       </div>
     </Dialog>
+  );
+}
+
+/** 触发器（同电脑版 `trigger.rs`）：选哪一种，下面是它要填的；和时间并存。 */
+function TriggerSection(props: {
+  on: object | null;
+  timed: boolean;
+  now: { key: string; typed: Record<string, Typed> } | null;
+  onChange: (next: { key: string; typed: Record<string, Typed> }) => void;
+}) {
+  const got = triggers.value;
+  const known = got?.now;
+  const draft = useMemo(() => (known ? (JSON.parse(trigger_draft(JSON.stringify(known), JSON.stringify(props.on))) as TriggerDraft) : null), [known, props.on]);
+  const now = props.now ?? { key: draft?.key ?? "", typed: {} };
+  const picked = draft?.choices.find((one) => one.key === now.key);
+  // 换过去时先带上框里现有的（默认值、任务原来填着的）
+  const pick = (key: string) => {
+    const cells = draft?.choices.find((one) => one.key === key)?.cells ?? [];
+    props.onChange({ key, typed: { ...now.typed, [key]: now.typed[key] ?? typedOf(cells) } });
+  };
+  return (
+    <div class="te-sec">
+      <Label>{t("触发器")}</Label>
+      <div class="te-row">
+        <Drop
+          label={got ? picked?.name ?? t("不使用") : t("正在读取…")}
+          disabled={!draft}
+          items={() => [
+            { text: t("不使用"), on: !now.key, run: () => pick("") },
+            ...(draft?.choices ?? []).map((one) => ({ text: one.name, on: one.key === now.key, run: () => pick(one.key) })),
+          ]}
+        />
+      </div>
+      {got?.error && <Note>{got.error}</Note>}
+      {picked && picked.cells.length > 0 && (
+        <PluginForm
+          key={now.key}
+          above
+          cells={picked.cells}
+          typed={now.typed[now.key] ?? typedOf(picked.cells)}
+          onChange={(typed) => props.onChange({ key: now.key, typed: { ...now.typed, [now.key]: typed } })}
+        />
+      )}
+      {picked && props.timed && <Note>{t("仅由触发器运行时，时间请选择「手动」。")}</Note>}
+    </div>
   );
 }
 

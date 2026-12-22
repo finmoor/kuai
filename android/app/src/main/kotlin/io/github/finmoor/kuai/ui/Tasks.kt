@@ -47,10 +47,12 @@ import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostView
+import io.github.finmoor.kuai.core.TriggerInfo
 import io.github.finmoor.kuai.front.RowState
 import io.github.finmoor.kuai.front.RunState
 import io.github.finmoor.kuai.front.RunView
 import io.github.finmoor.kuai.front.TaskView
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** 待查看的小标签。 */
@@ -301,6 +303,15 @@ fun TaskScreen(core: Core, host: HostView, task: TaskView, onBack: () -> Unit, o
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // 挂着触发器的：写成的一句、没生效的原因；隔一会儿再问（可能刚生效、刚失效）
+    var trigger by remember(task.id) { mutableStateOf<TriggerInfo?>(null) }
+    LaunchedEffect(host.id, host.status, task.id, task.event, task.enabled) {
+        while (task.event) {
+            call { core.taskTrigger(host.id, task.id) }.onSuccess { trigger = it }
+            delay(20_000)
+        }
+        trigger = null
+    }
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         TitleBar(task.name, enabledText(task), onBack)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide()) {
@@ -317,7 +328,9 @@ fun TaskScreen(core: Core, host: HostView, task: TaskView, onBack: () -> Unit, o
                 Field(stringResource(R.string.location), task.place + " · " + host.name)
                 Field(stringResource(R.string.program), task.program.ifEmpty { "—" })
                 if (task.next.isNotEmpty()) Field(stringResource(R.string.next_run), task.next)
+                trigger?.let { Field(stringResource(R.string.trigger), it.text) }
             }
+            trigger?.error?.takeIf { it.isNotEmpty() && task.enabled }?.let { ErrorLine(stringResource(R.string.trigger_error, it)) }
             Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
                 SecondaryButton(stringResource(R.string.run_now), icon = R.drawable.ic_play, busy = busy) {
                     if (busy) return@SecondaryButton

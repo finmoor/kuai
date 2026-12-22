@@ -19,5 +19,6 @@ pub mod editor;
 pub(crate) mod logon;
 pub mod page;
 pub(crate) mod text;
+mod trigger;
 
 pub use fr_ui::task_state::*;

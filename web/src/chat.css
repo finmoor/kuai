@@ -719,6 +719,8 @@ textarea.field::placeholder { color: var(--dim); }
 .tk-prompt div { padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; font-size: calc(14px * var(--k)); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .tk-note { display: flex; align-items: center; gap: 8px; padding: 9px 14px; border-radius: 8px; background: color-mix(in srgb, var(--mute) 12%, transparent); font-size: calc(12px * var(--k)); }
 .tk-note svg { flex: none; width: 13px; height: 13px; color: var(--mute); }
+.tk-note.warn { background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.tk-note.warn svg { color: var(--warn); }
 /* 运行记录：表头 30、行至少 34、左右 14；开始时间、状态、用时、操作 128、132、84、64 */
 .tk-runs { display: flex; flex-direction: column; gap: 8px; }
 .tk-rhd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
@@ -770,7 +772,7 @@ textarea.field::placeholder { color: var(--dim); }
 .termwrap.bare:focus-within::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px; background: var(--acc); z-index: 3; }
 /* 定时任务编辑框（同电脑版 editor.rs）：920 宽，左右两栏隔 24、栏内各块隔 14、块内隔 6；标签 12 号次要色；
    窗口矮时中间滚，按钮留在下面 */
-.dlg.te-dlg { max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); display: flex; flex-direction: column; }
+.dlg.te-dlg { max-width: calc(100vw - 32px); max-height: calc(100vh - max(16px, 10vh) - 16px); display: flex; flex-direction: column; }
 .te-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; margin: 0 -24px; padding: 0 24px 2px; }
 .te-cols { display: flex; align-items: flex-start; gap: 24px; }
 .te-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
@@ -811,7 +813,7 @@ textarea.field::placeholder { color: var(--dim); }
 .te-chip.te-preset { height: 28px; border-radius: 6px; }
 .te-chip .picon svg { width: 14px; height: 14px; }
 /* 一排选一个（同电脑版 `segmented`） */
-.te-seg { flex: none; display: inline-flex; gap: 2px; padding: 2px; border-radius: 6px; background: var(--hover); }
+.te-seg { flex: 0 1 auto; display: inline-flex; flex-wrap: wrap; gap: 2px; max-width: 100%; padding: 2px; border-radius: 6px; background: var(--hover); }
 .te-seg button { height: 24px; padding: 0 10px; display: inline-flex; align-items: center; border-radius: 4px; font-size: calc(12px * var(--k)); color: var(--mute); white-space: nowrap; }
 .te-seg button:not(.on):not(:disabled):hover { color: var(--fg); }
 .te-seg button.on { background: var(--seg-on); color: var(--fg); font-weight: 500; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
@@ -852,7 +854,7 @@ textarea.field::placeholder { color: var(--dim); }
 .te-shown { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: calc(12px * var(--k)) var(--mono); }
 .te-cmdin { flex: 1; }
 .te-cnote { padding: 0 2px; }
-.te-problem { font-size: calc(14px * var(--k)); color: var(--del); }
+.te-problem { flex: 1; min-width: 0; font-size: calc(14px * var(--k)); color: var(--del); }
 /* 「在哪里工作」（同电脑版 session_place.rs）：仓库后面的小块，点开 380 宽的弹层 */
 .ns-placec { cursor: pointer; border-radius: 8px; color: var(--mute); }
 .ns-placec:hover, .ns-placec.open { background: var(--hover); color: var(--fg); }
