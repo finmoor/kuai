@@ -3,6 +3,7 @@
 import { signal } from "@preact/signals";
 import { plugins_view } from "./core/fr_web";
 import { Icon } from "./icons";
+import type { FormField, FormValues } from "./PluginForm";
 import { call, can, go, link } from "./state";
 import { fail, menu, reason } from "./ui";
 
@@ -23,6 +24,8 @@ export interface PluginRow {
   resident: string;
   /** 「有新版本」；没有是空的 */
   newer: string;
+  /** 「设置」对话框；没有设置的是空的 */
+  settings: { title: string; fields: FormField[]; values: FormValues; set: string[] } | null;
   /** 能「复制到…」 */
   copy: boolean;
   program: string;

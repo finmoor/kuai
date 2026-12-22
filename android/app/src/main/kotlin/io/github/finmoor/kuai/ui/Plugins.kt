@@ -8,14 +8,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
@@ -53,6 +58,7 @@ import io.github.finmoor.kuai.core.CopyHost
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.PluginLine
 import io.github.finmoor.kuai.core.PluginList
+import io.github.finmoor.kuai.core.PluginSettings
 import io.github.finmoor.kuai.core.ProgramLine
 import io.github.finmoor.kuai.core.RemoveAsk
 import io.github.finmoor.kuai.core.SessionProvider
@@ -193,6 +199,7 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, onBack: () -> 
     var removing by remember { mutableStateOf<PluginLine?>(null) }
     var adding by remember { mutableStateOf(false) }
     var copying by remember { mutableStateOf<PluginLine?>(null) }
+    var setting by remember { mutableStateOf<PluginLine?>(null) }
     // 「前往启用」：复制到的那台的插件页
     var there by remember { mutableStateOf<CopyHost?>(null) }
     // 让主机做一个改动（回的是改完以后的整份）；出错写原因，再读一遍
@@ -209,6 +216,13 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, onBack: () -> 
         }
     }
     LaunchedEffect(host) { call { core.plugins(host) }.fold({ list = it }, { error = it.reason() }) }
+    setting?.let { line ->
+        val ask = line.settings ?: return@let
+        return SettingsScreen(core, host, line.name, ask, onBack = { setting = null }) {
+            list = it
+            setting = null
+        }
+    }
     there?.let { to -> return PluginsScreen(core, to.host, to.name) { there = null } }
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         TopBar(stringResource(R.string.plugins) + name?.let { " · $it" }.orEmpty(), onBack)
@@ -237,6 +251,7 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, onBack: () -> 
                             "disable" -> run { core.pluginDisable(host, line.name) }
                             "update" -> run { core.pluginUpdate(host, line.name) }
                             "copy" -> copying = line
+                            "settings" -> setting = line
                         }
                     } }
                 }
@@ -342,13 +357,16 @@ private fun PluginCard(line: PluginLine, busy: Boolean, onEnable: () -> Unit, on
             Text(line.note, color = p.red, fontSize = 12.5.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp))
         }
     }
-    if (line.builtin) return
+    if (line.builtin && line.settings == null) return
     RowLine()
     FlowRow(Modifier.fillMaxWidth().padding(horizontal = 6.dp), horizontalArrangement = Arrangement.End) {
         line.enable?.let { ask ->
             TextButton(onClick = onEnable, enabled = !busy) {
                 Text(ask.label, color = p.accText, fontWeight = if (ask.primary) FontWeight.SemiBold else null)
             }
+        }
+        if (line.settings != null) {
+            TextButton(onClick = { onDo("settings") }, enabled = !busy) { Text(stringResource(R.string.settings), color = p.fg) }
         }
         if (line.disable) {
             TextButton(onClick = { onDo("disable") }, enabled = !busy) { Text(stringResource(R.string.disable), color = p.fg) }
@@ -368,6 +386,44 @@ private fun PluginCard(line: PluginLine, busy: Boolean, onEnable: () -> Unit, on
         }
         if (line.remove != null) {
             TextButton(onClick = onRemove, enabled = !busy) { Text(stringResource(R.string.uninstall), color = p.red) }
+        }
+    }
+}
+
+/** 插件的设置：清单里声明的几样，一栏一行；存下后插件下次用到时照新的起。 */
+@Composable
+private fun SettingsScreen(core: Core, host: String, name: String, ask: PluginSettings, onBack: () -> Unit, onSaved: (PluginList) -> Unit) {
+    BackHandler(onBack = onBack)
+    val p = kuai
+    val scope = rememberCoroutineScope()
+    var typed by remember { mutableStateOf(typedOf(ask.cells)) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(p.bg)
+            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+    ) {
+        TopBar(ask.title, onBack, close = true)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide().padding(horizontal = 16.dp)) {
+            PluginForm(ask.cells, typed) {
+                typed = it
+                error = null
+            }
+            ErrorLine(error)
+            Spacer(Modifier.height(16.dp))
+        }
+        Column(Modifier.padding(16.dp)) {
+            WideButton(stringResource(R.string.save), enabled = true, busy = busy) {
+                if (busy) return@WideButton
+                busy = true
+                scope.launch {
+                    call { core.pluginConfigure(host, name, typed) }.fold(onSaved) { error = it.reason() }
+                    busy = false
+                }
+            }
         }
     }
 }
