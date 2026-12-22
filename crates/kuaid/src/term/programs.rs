@@ -1126,11 +1126,11 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = child.id();
-        // 刚起来时环境还没建好：等到读得到
+        // 刚起来的一瞬间环境还没建好；Linux 上还可能没换成新程序，读到的是我们自己的：等到读得到
         let mut set = None;
         for _ in 0..200 {
             set = process_var(pid, "KUAI_TEST_VAR");
-            if set.is_some() {
+            if matches!(set, Some(Some(_))) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
