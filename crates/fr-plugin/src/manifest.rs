@@ -188,6 +188,9 @@ pub struct Manifest {
     /// 别处的一块（`[[panel]]`）
     #[serde(default)]
     pub panel: Vec<PanelDef>,
+    /// 托管平台（`[[forge]]`）
+    #[serde(default)]
+    pub forge: Vec<ForgeDef>,
     /// 一直跑着：kuaid 起来就起它，没人用也不结束。启用时会告诉用户
     #[serde(default)]
     pub resident: bool,
@@ -197,9 +200,9 @@ pub struct Manifest {
 }
 
 /// 清单最上面认得的 `[[…]]`。
-const KINDS: [&str; 17] = [
+const KINDS: [&str; 18] = [
     "setting", "notify", "notice", "trigger", "export", "command", "preview", "files", "hosts",
-    "reach", "connect", "link", "mention", "secret", "shell", "page", "panel",
+    "reach", "connect", "link", "mention", "secret", "shell", "page", "panel", "forge",
 ];
 
 /// 插件库的目录里的一种，这一版认不认得。
@@ -578,6 +581,23 @@ pub struct PanelDef {
     pub place: String,
 }
 
+/// 一种托管平台（[`fr_core::hosting`]）。写了 `features` 的由插件读、由插件做（`forge.*`）。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ForgeDef {
+    pub id: String,
+    pub name: String,
+    pub name_en: String,
+    pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
+    #[serde(flatten)]
+    pub rule: fr_core::hosting::Def,
+    /// 每个主机名要填的：令牌、接口的地址
+    #[serde(rename = "field")]
+    pub fields: Vec<fr_core::form::Field>,
+}
+
 /// 每种都有的几样。
 pub struct Head<'a> {
     /// 哪一种（[`KINDS`]）；[`Manifest::heads`] 填
@@ -616,7 +636,7 @@ macro_rules! headed {
 
 headed!(
     Notify NoticeDef CommandDef Export Preview FilesDef HostsDef ReachDef ConnectDef LinkDef MentionDef
-    SecretDef ShellDef PageDef PanelDef
+    SecretDef ShellDef PageDef PanelDef ForgeDef
 );
 
 /// 后缀的写法归一：小写、不带点，去掉空的。
@@ -699,6 +719,7 @@ impl Manifest {
             .chain(each("shell", &self.shell, ShellDef::head))
             .chain(each("page", &self.page, PageDef::head))
             .chain(each("panel", &self.panel, PanelDef::head))
+            .chain(each("forge", &self.forge, ForgeDef::head))
             .collect()
     }
 
@@ -751,6 +772,10 @@ impl Manifest {
         }
         for page in &manifest.page {
             page.check(&manifest.settings)?;
+        }
+        for forge in &manifest.forge {
+            forge.rule.check(&forge.id)?;
+            fr_core::form::check_fields(&forge.fields)?;
         }
         if let Some(panel) = manifest.panel.iter().find(|one| one.place != "session") {
             return Err(tf!("面板的 where 只能是 session：{id}", id = panel.id));
@@ -852,12 +877,15 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// 写明了怎么运行，或者用不着运行：只写了 shell、带网址的链接的，都是 kuaid 和各端照清单做的。
+    /// 写明了怎么运行，或者用不着运行：只写了 shell、带网址的链接、只能打开网页的托管平台的，都是 kuaid 和
+    /// 各端照清单做的。
     pub fn runnable(&self) -> bool {
         let links = self.link.iter().filter(|link| !link.url.is_empty());
+        let forges = self.forge.iter().filter(|one| one.rule.features.is_empty());
         let declared = Manifest {
             shell: self.shell.clone(),
             link: links.cloned().collect(),
+            forge: forges.cloned().collect(),
             settings: self.settings.clone(),
             unknown: self.unknown.clone(),
             protocol: self.protocol,
@@ -869,7 +897,7 @@ impl Manifest {
             needs_en: self.needs_en.clone(),
             ..Manifest::default()
         };
-        let some = !(self.shell.is_empty() && self.link.is_empty());
+        let some = !(self.shell.is_empty() && self.link.is_empty() && self.forge.is_empty());
         !self.run.is_empty() || (some && *self == declared)
     }
 
@@ -1014,6 +1042,9 @@ impl Manifest {
         for one in &self.panel {
             let place = one.place.clone();
             add(one.head(), &[], What::Panel { place });
+        }
+        for one in &self.forge {
+            add(one.head(), &one.fields, What::Forge(one.rule.clone()));
         }
         all
     }
@@ -1208,6 +1239,11 @@ features = [
         assert!(!parse(&format!("resident = true\n{shell}")).runnable());
         assert!(!parse(&format!("{shell}[[mention]]\nid = 'm'\n")).runnable());
         assert!(parse("run = ['x']").runnable());
+        // 托管平台：只写网址的不用运行，要读合并请求的要
+        let forge =
+            |more: &str| format!("[[forge]]\nid = 'g'\ncommit = '{{web}}/c/{{id}}'\n{more}\n");
+        assert!(parse(&forge("")).runnable());
+        assert!(!parse(&forge("features = ['requests']")).runnable());
     }
 
     #[test]
@@ -1229,6 +1265,7 @@ features = [
             ("shell", "bins = ['x']"),
             ("page", ""),
             ("panel", "where = \"session\""),
+            ("forge", "commit = \"{web}/commit/{id}\""),
         ] {
             let one = |id: &str| format!("[[{kind}]]\nid = \"{id}\"\n{more}\n");
             assert!(with(&one("a")).is_ok(), "{kind}");
@@ -1339,6 +1376,27 @@ id = "x"
         }
         for pattern in ["(", "", "a*"] {
             assert!(with(pattern, "").is_err(), "{pattern}");
+        }
+    }
+
+    #[test]
+    fn 托管平台的模板和能做的事装的时候就查() {
+        let with = |more: &str| Manifest::parse(&format!("{TEXT}\n[[forge]]\nid = \"a\"\n{more}"));
+        let good = with(
+            "hosts = [\"git.example.com\"]\nnew = \"{web}/new?from={source}&to={target}\"\n\
+             features = [\"create\"]\n[[forge.field]]\nid = \"token\"\nkind = \"secret\"",
+        )
+        .unwrap();
+        let offers = good.offers(|_| String::new());
+        assert!(matches!(&offers[0].what, What::Forge(def) if def.hosts == ["git.example.com"]));
+        assert_eq!(offers[0].fields.len(), 1);
+        for bad in [
+            "commit = \"{web}/{sha}\"",
+            "hosts = [\"https://git.example.com\"]",
+            "features = [\"merge\"]",
+            "[[forge.field]]\nid = \"\"",
+        ] {
+            assert!(with(bad).is_err(), "{bad}");
         }
     }
 

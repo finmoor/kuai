@@ -88,7 +88,7 @@ pub fn commands(view: Option<&RepoView>, cx: &App) -> Vec<RepoCommand> {
     let unpushed = view.map_or(0, |v| v.history.unpushed_count());
     let gone = view.map_or(0, |v| v.gone_count());
     let (stashes_on, first_parent_on) = view.map_or((false, false), |v| v.graph_options(cx));
-    let request = view.map_or(tr("合并请求"), |v| v.request_name(cx));
+    let request = view.map_or_else(|| tr("合并请求").to_string(), |v| v.request_name(cx));
     let need = |ok: bool, why: &'static str| (!ok).then_some(why);
     // 当前分支推送过：创建合并请求要有远程上的分支
     let request_ready = view.is_some_and(|v| {

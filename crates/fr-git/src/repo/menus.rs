@@ -238,8 +238,8 @@ impl RepoView {
         let not_pushed = self.history.is_unpushed(&id);
         let web_remote = self.web_remote();
         let web = self.web_of(&web_remote).map(|web| {
-            let flavor = self.flavor_of(&web.host, cx);
-            (web, flavor)
+            let forge = self.forge_of(&web.host, cx);
+            (web, forge)
         });
         // 「选中的提交」：点右键之前选中的那个（点右键会先选中这一行）
         let marked = self.history.marked_for(ix).filter(|marked| *marked != id);
@@ -399,12 +399,12 @@ impl RepoView {
                 },
             );
             let menu = match &web {
-                Some((web, flavor)) => super::web::commit_items(
+                Some((web, forge)) => super::web::commit_items(
                     menu.separator(),
                     &view,
                     &web_remote,
                     web,
-                    *flavor,
+                    forge.clone(),
                     &id,
                     not_pushed,
                 ),

@@ -62,15 +62,16 @@ _working = {}  # 正在做的：kuaid 的请求的编号 → Stop
 class Failure(Exception):
     """给人看的错，用 `fail` 建。"""
 
-    def __init__(self, message, code, en):
+    def __init__(self, message, code, en, retry=None):
         super().__init__(message)
         self.code = code
         self.en = en
+        self.retry = retry
 
 
-def fail(message, code=codes.OTHER, en=None):
-    """一个给人看的错，拿去 `raise`：`code` 见 `codes`，`en` 是英文的说法。"""
-    return Failure(message, code, en)
+def fail(message, code=codes.OTHER, en=None, retry=None):
+    """一个给人看的错，拿去 `raise`：`code` 见 `codes`，`en` 是英文的说法；限流了的写 `retry`，多少毫秒以后再来。"""
+    return Failure(message, code, en, retry)
 
 
 class Stop(threading.Event):
@@ -546,7 +547,8 @@ def save(name, value):
 def _error(method, err):
     """错误写成协议的样子。不是 `fail` 出来的把堆栈写进日志。"""
     if isinstance(err, Failure):
-        return {"code": err.code, "message": str(err), **({"data": {"en": err.en}} if err.en else {})}
+        data = {**({"en": err.en} if err.en else {}), **({} if err.retry is None else {"retry_ms": err.retry})}
+        return {"code": err.code, "message": str(err), **({"data": data} if data else {})}
     log(f"{method}: " + "".join(traceback.format_exception(type(err), err, err.__traceback__)).rstrip())
     return {"code": codes.OTHER, "message": str(err) or type(err).__name__}
 

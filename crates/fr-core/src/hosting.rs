@@ -1,73 +1,329 @@
 //! 托管平台的网页：从远程地址推出仓库的网页地址，拼出提交、分支、创建合并请求的链接。
 //!
-//! 只拼地址，不联网、不登录。github.com 这几个公开的站点直接认得是哪种平台；自己搭的（GitLab、
-//! Gitea……）地址上看不出来，由界面问一次、按主机记住。
+//! 只拼地址，不联网、不登录。各家网页的路径写成模板（[`Def`]）：自带的几家在 [`OWN`]，插件带来的
+//! （清单 `[[forge]]`）一个写法，还能读合并请求、检查（[`crate::forge`]）。github.com 这几个公开的站点直接
+//! 认得是哪种平台；自己搭的（GitLab、Gitea……）地址上看不出来，要指定一次，按主机名记住。
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
+use crate::link_rule::{fill, holes, opens};
+use crate::offers::{Offer, What};
+use crate::tf;
 
-/// 哪种托管平台：各家网页的路径写法不一样。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Flavor {
-    #[serde(rename = "github")]
-    GitHub,
-    #[serde(rename = "gitlab")]
-    GitLab,
-    #[serde(rename = "gitee")]
-    Gitee,
-    /// Gitea、Forgejo（Codeberg）
-    #[serde(rename = "gitea")]
-    Gitea,
-    #[serde(rename = "bitbucket")]
-    Bitbucket,
-    /// 认不出来：只能打开仓库首页
-    #[serde(rename = "other")]
-    Other,
+/// 平台能做的几件事（[`Def::features`]）：列出合并请求、列出检查、创建合并请求。
+pub const FEATURES: [&str; 3] = ["requests", "checks", "create"];
+
+/// 一种平台的网页怎么写。模板里的 `{web}` 是仓库首页，`{owner}`、`{repo}` 是所有者和仓库名；空着的
+/// 就是没有这种网页。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Def {
+    /// 公开的站点：这些主机名直接认作它
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+    /// 「合并请求」在它那里的叫法；`request_en` 是英文的
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub request: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub request_en: String,
+    /// 一个提交：`{id}`
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub commit: String,
+    /// 一个分支：`{branch}`
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub branch: String,
+    /// 从 `{source}` 创建合并到 `{target}` 的请求
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub new: String,
+    /// 不知道合并到哪个分支时用的：只有 `{source}`
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub new_plain: String,
+    /// 除了打开网页还能做哪几件（[`FEATURES`]），由插件做
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
 
-impl Flavor {
-    pub const ALL: [Flavor; 6] = [
-        Flavor::GitHub,
-        Flavor::GitLab,
-        Flavor::Gitee,
-        Flavor::Gitea,
-        Flavor::Bitbucket,
-        Flavor::Other,
-    ];
+impl Def {
+    /// 清单里写得对不对。`id`：报错时说是哪一个。
+    pub fn check(&self, id: &str) -> Result<(), String> {
+        let named = |host: &String| {
+            !host.is_empty() && !host.contains(|c: char| c == '/' || c == '@' || c.is_whitespace())
+        };
+        if let Some(host) = self.hosts.iter().find(|host| !named(host)) {
+            return Err(tf!(
+                "托管平台 {id} 的 hosts 只能写主机名：{host}",
+                id,
+                host = host.as_str()
+            ));
+        }
+        let known = |one: &&String| !FEATURES.contains(&one.as_str());
+        if let Some(feature) = self.features.iter().find(known) {
+            return Err(tf!(
+                "托管平台 {id} 的 features 只能是 {all}：{feature}",
+                id,
+                all = FEATURES.join(tr("、")),
+                feature = feature.as_str()
+            ));
+        }
+        let templates: [(&str, &String, &[&str]); 4] = [
+            ("commit", &self.commit, &["id"]),
+            ("branch", &self.branch, &["branch"]),
+            ("new", &self.new, &["source", "target"]),
+            ("new_plain", &self.new_plain, &["source"]),
+        ];
+        for (key, template, mine) in templates {
+            if template.is_empty() {
+                continue;
+            }
+            let known =
+                |hole: &&str| ["web", "owner", "repo"].contains(hole) || mine.contains(hole);
+            let odd = holes(template).into_iter().find(|hole| !known(hole));
+            if let Some(hole) = odd {
+                return Err(tf!(
+                    "托管平台 {id} 的 {key} 中有无法识别的 {hole}",
+                    id,
+                    key,
+                    hole = format!("{{{hole}}}")
+                ));
+            }
+            if !template.starts_with("{web}") && !opens(template) {
+                return Err(tf!(
+                    "托管平台 {id} 的 {key} 应以 {web} 或 http、https 开头",
+                    id,
+                    key,
+                    web = "{web}"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Flavor::GitHub => "GitHub",
-            Flavor::GitLab => "GitLab",
-            Flavor::Gitee => "Gitee",
-            Flavor::Gitea => "Gitea / Forgejo",
-            Flavor::Bitbucket => "Bitbucket",
-            Flavor::Other => tr("其他"),
+/// 自带的一家。
+struct Own {
+    id: &'static str,
+    name: &'static str,
+    /// 「合并请求」叫拉取请求
+    pulls: bool,
+    hosts: &'static [&'static str],
+    commit: &'static str,
+    branch: &'static str,
+    new: &'static str,
+    new_plain: &'static str,
+}
+
+/// 自带的几家，照选平台时列的先后。只能打开网页；最后一个是认不出来的，只能打开仓库首页。
+const OWN: [Own; 6] = [
+    Own {
+        id: "github",
+        name: "GitHub",
+        pulls: true,
+        hosts: &["github.com"],
+        commit: "{web}/commit/{id}",
+        branch: "{web}/tree/{branch}",
+        new: "{web}/compare/{target}...{source}?expand=1",
+        new_plain: "{web}/compare/{source}?expand=1",
+    },
+    Own {
+        id: "gitlab",
+        name: "GitLab",
+        pulls: false,
+        hosts: &["gitlab.com"],
+        commit: "{web}/-/commit/{id}",
+        branch: "{web}/-/tree/{branch}",
+        new: "{web}/-/merge_requests/new?merge_request%5Bsource_branch%5D={source}&merge_request%5Btarget_branch%5D={target}",
+        new_plain: "{web}/-/merge_requests/new?merge_request%5Bsource_branch%5D={source}",
+    },
+    Own {
+        id: "gitee",
+        name: "Gitee",
+        pulls: true,
+        hosts: &["gitee.com"],
+        commit: "{web}/commit/{id}",
+        branch: "{web}/tree/{branch}",
+        new: "{web}/pull/new/{owner}:{source}...{owner}:{target}",
+        new_plain: "",
+    },
+    Own {
+        id: "gitea",
+        name: "Gitea / Forgejo",
+        pulls: true,
+        hosts: &["codeberg.org", "gitea.com"],
+        commit: "{web}/commit/{id}",
+        branch: "{web}/src/branch/{branch}",
+        new: "{web}/compare/{target}...{source}",
+        new_plain: "",
+    },
+    Own {
+        id: "bitbucket",
+        name: "Bitbucket",
+        pulls: true,
+        hosts: &["bitbucket.org"],
+        commit: "{web}/commits/{id}",
+        branch: "{web}/branch/{branch}",
+        new: "{web}/pull-requests/new?source={source}&t=1",
+        new_plain: "{web}/pull-requests/new?source={source}&t=1",
+    },
+    Own {
+        id: OTHER,
+        name: "",
+        pulls: false,
+        hosts: &[],
+        commit: "",
+        branch: "",
+        new: "",
+        new_plain: "",
+    },
+];
+
+/// 认不出来的平台的编号。
+pub const OTHER: &str = "other";
+
+/// 一种托管平台。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Forge {
+    /// 哪个插件带来的；自带的是空的
+    pub plugin: String,
+    pub id: String,
+    name: String,
+    pub def: Def,
+}
+
+impl Forge {
+    fn own(own: &Own) -> Forge {
+        let text = |text: &str| text.to_string();
+        Forge {
+            plugin: String::new(),
+            id: text(own.id),
+            name: text(own.name),
+            def: Def {
+                hosts: own.hosts.iter().map(|host| text(host)).collect(),
+                commit: text(own.commit),
+                branch: text(own.branch),
+                new: text(own.new),
+                new_plain: text(own.new_plain),
+                ..Def::default()
+            },
         }
     }
 
-    /// 「合并请求」在这个平台上的叫法：GitLab 叫合并请求，其余叫拉取请求。
-    pub fn request(self) -> &'static str {
-        match self {
-            Flavor::GitLab | Flavor::Other => tr("合并请求"),
-            _ => tr("拉取请求"),
+    fn of_offer(offer: &Offer) -> Option<Forge> {
+        let What::Forge(def) = &offer.what else {
+            return None;
+        };
+        Some(Forge {
+            plugin: offer.plugin.clone(),
+            id: offer.id.clone(),
+            name: offer.shown().to_string(),
+            def: def.clone(),
+        })
+    }
+
+    /// 有哪些平台，照选平台时列的先后：自带的几家（插件带来的编号一样的换成插件的），再是插件另有的。
+    pub fn all(offers: &[Offer]) -> Vec<Forge> {
+        let mut all: Vec<Forge> = OWN.iter().map(|own| find(offers, own.id)).collect();
+        for forge in offers.iter().filter_map(Forge::of_offer) {
+            if !all.contains(&forge) {
+                all.insert(all.len() - 1, forge);
+            }
+        }
+        all
+    }
+
+    /// 认不出来的：只能打开仓库首页。
+    pub fn other() -> Forge {
+        Forge::own(&OWN[OWN.len() - 1])
+    }
+
+    /// 存着用的编号：自带的 `gitlab`，插件的 `插件/编号`。
+    pub fn key(&self) -> String {
+        match self.plugin.is_empty() {
+            true => self.id.clone(),
+            false => format!("{}/{}", self.plugin, self.id),
         }
     }
 
-    /// 公开的站点按主机名直接认。
-    pub fn known(host: &str) -> Option<Flavor> {
-        let host = host.to_ascii_lowercase();
-        let host = host.split(':').next().unwrap_or_default();
-        match host {
-            "github.com" => Some(Flavor::GitHub),
-            "gitlab.com" => Some(Flavor::GitLab),
-            "gitee.com" => Some(Flavor::Gitee),
-            "bitbucket.org" => Some(Flavor::Bitbucket),
-            "codeberg.org" | "gitea.com" => Some(Flavor::Gitea),
-            _ => None,
+    pub fn label(&self) -> &str {
+        match self.name.is_empty() {
+            true => tr("其他"),
+            false => &self.name,
         }
     }
+
+    /// 「合并请求」在这个平台上的叫法。清单没写的，照自带的编号一样的那家。
+    pub fn request(&self) -> &str {
+        let pulls = OWN.iter().any(|own| own.id == self.id && own.pulls);
+        let usual = match pulls {
+            true => tr("拉取请求"),
+            false => tr("合并请求"),
+        };
+        crate::i18n::either(&self.def.request, &self.def.request_en, usual)
+    }
+
+    /// 能不能做 `feature`（[`FEATURES`]）。
+    pub fn does(&self, feature: &str) -> bool {
+        self.def.features.iter().any(|one| one == feature)
+    }
+}
+
+/// 编号是 `key` 的平台（[`Forge::key`]），认不得的是「其他」。只写了编号的，插件带来的先（后装的在前），再是
+/// 自带的：指定过「GitLab」，以后装了 GitLab 的插件就由它接着做。写明了插件而它不在的，网页照自带的开。
+pub fn find(offers: &[Offer], key: &str) -> Forge {
+    let mut plugged = offers.iter().rev().filter_map(Forge::of_offer);
+    let id = match key.split_once('/') {
+        Some((_, id)) => {
+            if let Some(forge) = plugged.find(|forge| forge.key() == key) {
+                return forge;
+            }
+            id
+        }
+        None => {
+            if let Some(forge) = plugged.find(|forge| forge.id == key) {
+                return forge;
+            }
+            key
+        }
+    };
+    (OWN.iter().find(|own| own.id == id)).map_or_else(Forge::other, Forge::own)
+}
+
+/// 主机 `host`（可以带端口）是哪种平台：指定过的（`picked`：主机名 → 编号）照指定的，公开的站点直接认，插件
+/// 认的在自带的前面。认不出来是 None。
+pub fn forge_of(offers: &[Offer], picked: &BTreeMap<String, String>, host: &str) -> Option<Forge> {
+    let host = host.to_ascii_lowercase();
+    if let Some(key) = picked.get(&host) {
+        return Some(find(offers, key));
+    }
+    let bare = without_port(&host);
+    let mine = |hosts: &[String]| {
+        (hosts.iter()).any(|one| one.eq_ignore_ascii_case(&host) || one.eq_ignore_ascii_case(bare))
+    };
+    (offers.iter().rev().filter_map(Forge::of_offer))
+        .find(|forge| mine(&forge.def.hosts))
+        .or_else(|| {
+            let own = OWN.iter().find(|own| own.hosts.contains(&bare))?;
+            Some(find(offers, own.id))
+        })
+}
+
+/// 主机 `machine`（它的标识）上能选的几种平台，照列的先后。
+pub fn forges_on(machine: &str) -> Vec<Forge> {
+    Forge::all(&crate::program::offers(machine))
+}
+
+/// 主机 `machine` 上编号是 `key` 的平台，见 [`find`]。
+pub fn find_on(machine: &str, key: &str) -> Forge {
+    find(&crate::program::offers(machine), key)
+}
+
+/// 主机 `machine` 上，主机名 `host` 是哪种平台：在那台上指定过的、直接认得的，再是在这一端选过的
+/// （`mine`）。都没有是 None。
+pub fn forge_on(machine: &str, host: &str, mine: Option<&str>) -> Option<Forge> {
+    let offers = crate::program::offers(machine);
+    forge_of(&offers, &crate::program::forges(machine), host).or_else(|| Some(find(&offers, mine?)))
 }
 
 /// 一个远程对应的网页。
@@ -77,6 +333,8 @@ pub struct Web {
     pub host: String,
     /// 所有者（路径里仓库名前面那一段，可以有几层）
     pub owner: String,
+    /// 仓库名
+    pub name: String,
     /// 仓库首页，末尾不带 `/`
     pub base: String,
 }
@@ -120,10 +378,11 @@ pub fn web(url: &str) -> Option<Web> {
     if host.is_empty() || !path.contains('/') {
         return None;
     }
-    let owner = path.rsplit_once('/').map(|(owner, _)| owner.to_string())?;
+    let (owner, name) = path.rsplit_once('/')?;
     Some(Web {
         host: host.to_ascii_lowercase(),
-        owner,
+        owner: owner.to_string(),
+        name: name.to_string(),
         base: format!("{scheme}://{host}/{}", encode_path(path)),
     })
 }
@@ -176,81 +435,56 @@ fn encode(text: &str) -> String {
     out
 }
 
-/// 查询参数里的值：`/` 也转义。
-fn encode_value(text: &str) -> String {
-    encode(text).replace('/', "%2F")
-}
-
 impl Web {
-    /// 网页上看一个提交；认不出平台时没有。
-    pub fn commit(&self, flavor: Flavor, id: &str) -> Option<String> {
-        let base = &self.base;
-        Some(match flavor {
-            Flavor::GitHub | Flavor::Gitee | Flavor::Gitea => format!("{base}/commit/{id}"),
-            Flavor::GitLab => format!("{base}/-/commit/{id}"),
-            Flavor::Bitbucket => format!("{base}/commits/{id}"),
-            Flavor::Other => return None,
+    /// 平台说的仓库：`组/仓库`。
+    pub fn path(&self) -> String {
+        format!("{}/{}", self.owner, self.name)
+    }
+
+    /// 照模板拼出网址；没有这种网页的是 None。`given`：模板里的名字 → 代进去的。
+    fn page(&self, template: &str, given: &[(&str, &str)]) -> Option<String> {
+        if template.is_empty() {
+            return None;
+        }
+        let put = |template: &str, query: bool| {
+            fill(template, |name| {
+                let text = match name {
+                    "web" => return Some(self.base.clone()),
+                    "owner" => encode_path(&self.owner),
+                    "repo" => encode_path(&self.name),
+                    name => encode(given.iter().find(|(one, _)| *one == name)?.1),
+                };
+                // 查询参数里的值，`/` 也转义
+                Some(if query {
+                    text.replace('/', "%2F")
+                } else {
+                    text
+                })
+            })
+        };
+        Some(match template.split_once('?') {
+            Some((path, query)) => format!("{}?{}", put(path, false), put(query, true)),
+            None => put(template, false),
         })
+    }
+
+    /// 网页上看一个提交；认不出平台时没有。
+    pub fn commit(&self, forge: &Forge, id: &str) -> Option<String> {
+        self.page(&forge.def.commit, &[("id", id)])
     }
 
     /// 网页上看一个分支。
-    pub fn branch(&self, flavor: Flavor, branch: &str) -> Option<String> {
-        let (base, branch) = (&self.base, encode(branch));
-        Some(match flavor {
-            Flavor::GitHub | Flavor::Gitee => format!("{base}/tree/{branch}"),
-            Flavor::GitLab => format!("{base}/-/tree/{branch}"),
-            Flavor::Gitea => format!("{base}/src/branch/{branch}"),
-            Flavor::Bitbucket => format!("{base}/branch/{branch}"),
-            Flavor::Other => return None,
-        })
+    pub fn branch(&self, forge: &Forge, branch: &str) -> Option<String> {
+        self.page(&forge.def.branch, &[("branch", branch)])
     }
 
-    /// 从 `branch` 创建合并请求的页面。`target` 是要合并到的分支（远程的默认分支），Gitee、Gitea
-    /// 的地址里必须有它，不知道时没有链接。
-    pub fn new_request(
-        &self,
-        flavor: Flavor,
-        branch: &str,
-        target: Option<&str>,
-    ) -> Option<String> {
-        let base = &self.base;
-        Some(match flavor {
-            Flavor::GitHub => match target {
-                Some(target) => format!(
-                    "{base}/compare/{}...{}?expand=1",
-                    encode(target),
-                    encode(branch)
-                ),
-                None => format!("{base}/compare/{}?expand=1", encode(branch)),
-            },
-            Flavor::GitLab => {
-                let mut url = format!(
-                    "{base}/-/merge_requests/new?merge_request%5Bsource_branch%5D={}",
-                    encode_value(branch)
-                );
-                if let Some(target) = target {
-                    url.push_str(&format!(
-                        "&merge_request%5Btarget_branch%5D={}",
-                        encode_value(target)
-                    ));
-                }
-                url
-            }
-            Flavor::Gitee => {
-                let owner = encode(&self.owner);
-                format!(
-                    "{base}/pull/new/{owner}:{}...{owner}:{}",
-                    encode(branch),
-                    encode(target?)
-                )
-            }
-            Flavor::Gitea => format!("{base}/compare/{}...{}", encode(target?), encode(branch)),
-            Flavor::Bitbucket => format!(
-                "{base}/pull-requests/new?source={}&t=1",
-                encode_value(branch)
-            ),
-            Flavor::Other => return None,
-        })
+    /// 从 `source` 创建合并请求的页面。`target` 是要合并到的分支（远程的默认分支）；Gitee、Gitea 的地址里
+    /// 必须有它，不知道时没有链接。
+    pub fn new_request(&self, forge: &Forge, source: &str, target: Option<&str>) -> Option<String> {
+        (target.and_then(|target| {
+            self.page(&forge.def.new, &[("source", source), ("target", target)])
+        }))
+        .or_else(|| self.page(&forge.def.new_plain, &[("source", source)]))
     }
 }
 
@@ -335,76 +569,163 @@ mod tests {
         );
     }
 
+    fn plugged(plugin: &str, id: &str, def: Def) -> Offer {
+        Offer {
+            plugin: plugin.into(),
+            id: id.into(),
+            what: What::Forge(def),
+            ..Offer::default()
+        }
+    }
+
     #[test]
-    fn 公开的站点直接认得() {
-        assert_eq!(Flavor::known("GitHub.com"), Some(Flavor::GitHub));
-        assert_eq!(Flavor::known("gitlab.com"), Some(Flavor::GitLab));
-        assert_eq!(Flavor::known("gitee.com"), Some(Flavor::Gitee));
-        assert_eq!(Flavor::known("bitbucket.org"), Some(Flavor::Bitbucket));
-        assert_eq!(Flavor::known("codeberg.org"), Some(Flavor::Gitea));
-        assert_eq!(Flavor::known("git.example.com"), None);
-        assert_eq!(Flavor::known("10.0.0.5:3000"), None);
+    fn 公开的站点直接认得_指定过的照指定的() {
+        let mut picked = BTreeMap::new();
+        let known = |picked: &BTreeMap<String, String>, host: &str| {
+            forge_of(&[], picked, host).map(|forge| forge.id)
+        };
+        for (host, id) in [
+            ("GitHub.com", "github"),
+            ("github.com:443", "github"),
+            ("gitlab.com", "gitlab"),
+            ("gitee.com", "gitee"),
+            ("bitbucket.org", "bitbucket"),
+            ("codeberg.org", "gitea"),
+        ] {
+            assert_eq!(known(&picked, host).as_deref(), Some(id), "{host}");
+        }
+        assert_eq!(known(&picked, "git.example.com"), None);
+        // 端口不一样就是另一个站点
+        picked.insert("10.0.0.5:3000".into(), "gitea".into());
+        assert_eq!(known(&picked, "10.0.0.5:3000").as_deref(), Some("gitea"));
+        assert_eq!(known(&picked, "10.0.0.5"), None);
+        picked.insert("git.example.com".into(), "gone/x".into());
+        assert_eq!(known(&picked, "git.example.com").as_deref(), Some(OTHER));
+    }
+
+    #[test]
+    fn 插件带来的_认同一个主机名时用它_编号一样的接替自带的() {
+        let def = |host: &str| Def {
+            hosts: vec![host.into()],
+            commit: "{web}/c/{id}".into(),
+            ..Def::default()
+        };
+        let offers = [
+            plugged("a", "gitlab", def("gitlab.com")),
+            plugged("b", "forge", def("git.example.com")),
+        ];
+        let picked = BTreeMap::from([
+            ("x.example".to_string(), "gitlab".to_string()),
+            ("y.example".to_string(), "gone/gitlab".to_string()),
+        ]);
+        let key = |host: &str| forge_of(&offers, &picked, host).map(|forge| forge.key());
+        assert_eq!(key("gitlab.com").as_deref(), Some("a/gitlab"));
+        assert_eq!(key("git.example.com").as_deref(), Some("b/forge"));
+        // 装插件之前指定的「GitLab」由它接着做；写明的那个插件不在，网页照自带的开
+        assert_eq!(key("x.example").as_deref(), Some("a/gitlab"));
+        assert_eq!(key("y.example").as_deref(), Some("gitlab"));
+        assert_eq!(key("github.com").as_deref(), Some("github"));
+        let all: Vec<String> = Forge::all(&offers).iter().map(Forge::key).collect();
+        assert_eq!(
+            all,
+            [
+                "github",
+                "a/gitlab",
+                "gitee",
+                "gitea",
+                "bitbucket",
+                "b/forge",
+                "other"
+            ]
+        );
+    }
+
+    #[test]
+    fn 自带的几家模板写得对_写错的说得出是哪里() {
+        let _zh = crate::i18n::scoped(Some(crate::i18n::Lang::Zh));
+        for own in &OWN {
+            let forge = Forge::own(own);
+            forge.def.check(own.id).unwrap();
+            let pulls = !["gitlab", OTHER].contains(&own.id);
+            assert_eq!(forge.request() == "拉取请求", pulls, "{}", own.id);
+        }
+        let wrong = |change: fn(&mut Def)| {
+            let mut def = Def::default();
+            change(&mut def);
+            def.check("x").unwrap_err()
+        };
+        assert!(
+            wrong(|def| def.commit = "{web}/{sha}".into()).contains("commit 中有无法识别的 {sha}")
+        );
+        assert!(wrong(|def| def.new_plain = "{web}/{target}".into()).contains("{target}"));
+        assert!(wrong(|def| def.branch = "/tree/{branch}".into()).contains("应以 {web}"));
+        assert!(wrong(|def| def.hosts = vec!["https://x.dev".into()]).contains("只能写主机名"));
+        assert!(
+            wrong(|def| def.features = vec!["merge".into()])
+                .contains("requests、checks、create：merge")
+        );
     }
 
     #[test]
     fn 各平台的链接() {
         let web = web("git@h.example:team/app.git").unwrap();
+        let own = |id: &str| find(&[], id);
         let (id, branch) = ("0123abcd", "feature/登录 #1");
         let enc = "feature/%E7%99%BB%E5%BD%95%20%231";
+        let commit = |forge: &str| web.commit(&own(forge), id);
         assert_eq!(
-            web.commit(Flavor::GitHub, id).unwrap(),
+            commit("github").unwrap(),
             "https://h.example/team/app/commit/0123abcd"
         );
         assert_eq!(
-            web.commit(Flavor::GitLab, id).unwrap(),
+            commit("gitlab").unwrap(),
             "https://h.example/team/app/-/commit/0123abcd"
         );
         assert_eq!(
-            web.commit(Flavor::Bitbucket, id).unwrap(),
+            commit("bitbucket").unwrap(),
             "https://h.example/team/app/commits/0123abcd"
         );
-        assert_eq!(web.commit(Flavor::Other, id), None);
+        assert_eq!(commit(OTHER), None);
         assert_eq!(
-            web.branch(Flavor::Gitea, branch).unwrap(),
+            web.branch(&own("gitea"), branch).unwrap(),
             format!("https://h.example/team/app/src/branch/{enc}")
         );
         assert_eq!(
-            web.branch(Flavor::GitLab, branch).unwrap(),
+            web.branch(&own("gitlab"), branch).unwrap(),
             format!("https://h.example/team/app/-/tree/{enc}")
         );
+        let new = |forge: &str, source: &str, target: Option<&str>| {
+            web.new_request(&own(forge), source, target)
+        };
         assert_eq!(
-            web.new_request(Flavor::GitHub, branch, None).unwrap(),
+            new("github", branch, None).unwrap(),
             format!("https://h.example/team/app/compare/{enc}?expand=1")
         );
         assert_eq!(
-            web.new_request(Flavor::GitHub, "dev", Some("main"))
-                .unwrap(),
+            new("github", "dev", Some("main")).unwrap(),
             "https://h.example/team/app/compare/main...dev?expand=1"
         );
         // 查询参数里的 / 也转义
         assert_eq!(
-            web.new_request(Flavor::GitLab, "feature/x", Some("main"))
-                .unwrap(),
+            new("gitlab", "feature/x", Some("main")).unwrap(),
             "https://h.example/team/app/-/merge_requests/new?merge_request%5Bsource_branch%5D=feature%2Fx&merge_request%5Btarget_branch%5D=main"
         );
         assert_eq!(
-            web.new_request(Flavor::Gitee, "dev", Some("master"))
-                .unwrap(),
+            new("gitee", "dev", Some("master")).unwrap(),
             "https://h.example/team/app/pull/new/team:dev...team:master"
         );
         assert_eq!(
-            web.new_request(Flavor::Gitea, "dev", Some("main")).unwrap(),
+            new("gitea", "dev", Some("main")).unwrap(),
             "https://h.example/team/app/compare/main...dev"
         );
         // 不知道合并到哪个分支：这两家拼不出来
-        assert_eq!(web.new_request(Flavor::Gitea, "dev", None), None);
-        assert_eq!(web.new_request(Flavor::Gitee, "dev", None), None);
+        assert_eq!(new("gitea", "dev", None), None);
+        assert_eq!(new("gitee", "dev", None), None);
         assert_eq!(
-            web.new_request(Flavor::Bitbucket, "feature/x", None)
-                .unwrap(),
+            new("bitbucket", "feature/x", None).unwrap(),
             "https://h.example/team/app/pull-requests/new?source=feature%2Fx&t=1"
         );
-        assert_eq!(web.new_request(Flavor::Other, "dev", Some("main")), None);
+        assert_eq!(new(OTHER, "dev", Some("main")), None);
     }
 
     #[test]

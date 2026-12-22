@@ -3,6 +3,7 @@
 
 use fr_core::agent::Caps;
 use fr_core::export::Exported;
+use fr_core::forge::Request;
 use fr_core::i18n::tr;
 use fr_core::plugins::{Options, Outcome, Secrets};
 use fr_core::preview::Preview;
@@ -173,6 +174,10 @@ pub const FROM_KUAID: &[Method] = methods! {
     "command.run" CommandRun => Outcome;
     "link.open" LinkOpen => Outcome;
     "mention.list" MentionList => MentionsListed;
+    "forge.requests" ForgeRequests => RequestsListed;
+    "forge.checks" ForgeChecks => ChecksListed;
+    "forge.test" ForgeTest => Tested;
+    "forge.create" ForgeCreate => Request;
     "view.open" ViewOpen => ViewContent [blocks];
     "view.select" ViewSelect => ViewContent [blocks];
     "view.action" ViewAction => Outcome;

@@ -65,6 +65,15 @@ impl RpcError {
         RpcError::new(Self::OTHER, message)
     }
 
+    /// 限流了：等这么久再来。写在 `data.retry_ms` 里
+    pub fn retry(&self) -> Option<std::time::Duration> {
+        let wait = self.data.get("retry_ms")?.as_f64()?;
+        (wait.is_finite() && wait >= 0.0).then(|| {
+            // 对方乱写的也不等过一天
+            std::time::Duration::from_millis((wait as u64).min(24 * 3600 * 1000))
+        })
+    }
+
     pub fn unsupported() -> RpcError {
         RpcError::new(Self::UNSUPPORTED, "不支持").en("Not supported")
     }

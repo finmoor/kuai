@@ -19,11 +19,14 @@ use serde_json::{Value, json};
 
 use crate::events::{Events, Item, Now};
 
+mod forge;
 mod history;
 mod prep;
 mod read;
 mod remote;
 mod write;
+
+pub use forge::{commit_at, draft_request, remote_at, webs_at};
 
 /// 主题 `repo` 里这个仓库的那一路：详情是仓库根，只要头部的前面加 `?`（路径不会以它开头）。
 fn line(root: &str, summary: bool) -> String {
@@ -67,14 +70,8 @@ fn remote_of(read: impl Fn(&[&str]) -> String) -> Option<String> {
 
 /// 目录 `dir` 所在仓库的网页首页；不是仓库、没有网页的是空的。
 pub fn web_at(dir: &str) -> String {
-    let read = |args: &[&str]| -> String {
-        let args = args.iter().map(|arg| arg.to_string()).collect();
-        String::from_utf8_lossy(&git_ok(Path::new(dir), args, None))
-            .trim()
-            .to_string()
-    };
-    remote_of(read)
-        .and_then(|remote| fr_core::hosting::web(&read(&["remote", "get-url", &remote])))
+    remote_at(dir, "")
+        .and_then(|(_, url)| fr_core::hosting::web(&url))
         .map_or(String::new(), |web| web.base)
 }
 

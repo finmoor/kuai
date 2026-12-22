@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "plugins/forge.rs"]
+mod forge;
 #[path = "plugins/library.rs"]
 mod library;
 #[path = "plugins/pages.rs"]
@@ -277,7 +279,7 @@ fn listener() -> TcpListener {
     static HELD: Mutex<Vec<UdpSocket>> = Mutex::new(Vec::new());
     loop {
         let port = NEXT.fetch_add(1, Ordering::Relaxed);
-        assert!(port < 47130, "47110～47129 都占着");
+        assert!(port < 47140, "47110～47139 都占着");
         let at = ("127.0.0.1", port);
         if let (Ok(held), Ok(listener)) = (UdpSocket::bind(at), TcpListener::bind(at)) {
             HELD.lock().unwrap().push(held);

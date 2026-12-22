@@ -64,9 +64,9 @@ const working = new Map();
 /** 给人看的错。别的错（系统的、`fetch` 的）也可能有 `code`，和这里的码不是一回事，所以单分一类。 */
 class Failure extends Error {}
 
-/** 一个给人看的错：`code` 见 `codes`，`en` 是英文的说法。 */
-function fail(message, { code = codes.OTHER, en } = {}) {
-  return Object.assign(new Failure(message), { code, ...(en ? { en } : {}) });
+/** 一个给人看的错：`code` 见 `codes`，`en` 是英文的说法；限流了的写 `retry`，多少毫秒以后再来。 */
+function fail(message, { code = codes.OTHER, en, retry } = {}) {
+  return Object.assign(new Failure(message), { code, ...(en ? { en } : {}), ...(retry === undefined ? {} : { retry }) });
 }
 
 /** 写一行日志：进 kuaid 的日志，开发模式下 `kuai plugin log` 也看得到。 */
@@ -515,7 +515,8 @@ function save(name, value) {
 /** 错误写成协议的样子。不是 `fail` 出来的把堆栈写进日志。 */
 function errorOf(method, err) {
   if (err instanceof Failure) {
-    return { code: err.code, message: err.message, ...(err.en ? { data: { en: err.en } } : {}) };
+    const data = { ...(err.en ? { en: err.en } : {}), ...(err.retry === undefined ? {} : { retry_ms: err.retry }) };
+    return { code: err.code, message: err.message, ...(Object.keys(data).length ? { data } : {}) };
   }
   log(`${method}: ${err?.stack ?? err}`);
   return { code: codes.OTHER, message: String(err?.message ?? err) };

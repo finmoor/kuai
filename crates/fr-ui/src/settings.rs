@@ -506,9 +506,9 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub palette_recent: Vec<String>,
     /// 各主机用的是哪种托管平台（github.com 这几个公开的站点不用记）：打开提交、分支、合并请求的
-    /// 网页时按它拼地址。键是主机名（带端口的连端口）
+    /// 网页时按它拼地址。键是主机名（带端口的连端口），值是平台的编号（[`fr_core::hosting::Forge::key`]）
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub hosting: std::collections::BTreeMap<String, fr_core::hosting::Flavor>,
+    pub hosting: std::collections::BTreeMap<String, String>,
     /// 手机的跳板机（「设置 → 手机」）：手机连不到内网主机时经它转发。没设是 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone_jump: Option<PhoneJump>,

@@ -13,6 +13,7 @@ pub mod caller;
 pub mod connects;
 #[cfg(debug_assertions)]
 pub mod fake;
+mod forges;
 mod host;
 mod images;
 mod installed;

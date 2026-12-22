@@ -2,11 +2,11 @@
 //! 不弹通知（见 [`RepoView::pushed`]）。
 //!
 //! 只做一件事：打开对的网页（本机的浏览器）。不登录、不调平台的接口、不显示合并请求的状态。
-//! 网页地址从远程地址推出来（[`fr_core::hosting`]）；github.com 这几个公开的站点直接认得是哪种
-//! 平台，别的主机第一次用到时问一次，按主机记在设置里（设置 → Git 里能改）。主机在内网、本机到
-//! 不了托管平台的情况不处理。
+//! 网页地址从远程地址推出来（[`fr_core::hosting`]）；github.com 这几个公开的站点、在仓库所在的主机上指定过
+//! 的直接认得是哪种平台，别的第一次用到时问一次，按主机名记在设置里（设置 → Git 里能改）。主机在内网、
+//! 本机到不了托管平台的情况不处理。
 
-use fr_core::hosting::{self, Flavor, Web};
+use fr_core::hosting::{self, Forge, Web};
 use fr_core::i18n::tr;
 use fr_core::tf;
 use gpui_kit::component::WindowExt as _;
@@ -36,9 +36,15 @@ impl RepoView {
             .and_then(|(_, url)| hosting::web(url))
     }
 
-    /// 这个主机是哪种平台：公开的站点直接认，别的看设置里记的；没记过是 None。
-    pub(super) fn flavor_of(&self, host: &str, cx: &App) -> Option<Flavor> {
-        Flavor::known(host).or_else(|| self.app.read(cx).settings.hosting.get(host).copied())
+    /// 仓库在哪台电脑上：能选哪几种平台、指定过哪些都照它的。
+    fn machine(&self) -> String {
+        (self.channel.as_ref()).map_or(String::new(), |channel| channel.machine())
+    }
+
+    /// 这个主机名是哪种平台；主机上、设置里都没有的是 None。
+    pub(super) fn forge_of(&self, host: &str, cx: &App) -> Option<Forge> {
+        let mine = self.app.read(cx).settings.hosting.get(host);
+        hosting::forge_on(&self.machine(), host, mine.map(String::as_str))
     }
 
     /// 一个远程分支的名字（`origin/feature/x`）拆成（远程，分支）。远程的名字里可以有 `/`：取配置里
@@ -97,11 +103,12 @@ impl RepoView {
     }
 
     /// 「合并请求」在默认远程的平台上的叫法（还不知道是哪种平台时叫合并请求）。
-    pub(super) fn request_name(&self, cx: &App) -> &'static str {
+    pub(super) fn request_name(&self, cx: &App) -> String {
         self.web_of(&self.web_remote())
-            .and_then(|web| self.flavor_of(&web.host, cx))
-            .unwrap_or(Flavor::Other)
+            .and_then(|web| self.forge_of(&web.host, cx))
+            .unwrap_or_else(Forge::other)
             .request()
+            .to_string()
     }
 
     /// 打开 `remote` 上的一个网页。不知道这个主机是哪种平台时先问（仓库首页不用问）。
@@ -120,14 +127,14 @@ impl RepoView {
         if matches!(page, Page::Repo) {
             return open(&web.base, window, cx);
         }
-        match self.flavor_of(&web.host, cx) {
-            Some(flavor) => self.open_web_as(remote, web, flavor, page, window, cx),
-            None => self.ask_flavor(remote, web, page, window, cx),
+        match self.forge_of(&web.host, cx) {
+            Some(forge) => self.open_web_as(remote, web, forge, page, window, cx),
+            None => self.ask_forge(remote, web, page, window, cx),
         }
     }
 
     /// 问这个主机是哪种托管平台，记下来，接着打开刚才要开的网页。
-    fn ask_flavor(
+    fn ask_forge(
         &mut self,
         remote: String,
         web: Web,
@@ -135,36 +142,29 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let forges = hosting::forges_on(&self.machine());
         let choose = super::dialogs::Choose {
             title: tf!("{host} 使用哪种托管平台？", host = web.host.as_str()).into(),
             description: tr(
                 "每台主机的选择可在「设置 → 常规 → Git」中更改。「其他」仅支持打开仓库首页。",
             )
             .into(),
-            options: Flavor::ALL
-                .iter()
-                .map(|flavor| (flavor.label().into(), SharedString::default()))
+            options: (forges.iter())
+                .map(|forge| (forge.label().to_string().into(), SharedString::default()))
                 .collect(),
             selected: 1,
             checks: Vec::new(),
             ok: tr("确定"),
         };
         self.choose(choose, window, cx, move |this, picked, _, window, cx| {
-            let flavor = Flavor::ALL.get(picked).copied().unwrap_or(Flavor::Other);
-            let host = web.host.clone();
+            let forge = forges.get(picked).cloned().unwrap_or_else(Forge::other);
+            let (host, key) = (web.host.clone(), forge.key());
             this.app.update(cx, |app, cx| {
                 app.update_settings(cx, |s| {
-                    s.hosting.insert(host, flavor);
+                    s.hosting.insert(host, key);
                 })
             });
-            this.open_web_as(
-                remote.clone(),
-                web.clone(),
-                flavor,
-                page.clone(),
-                window,
-                cx,
-            );
+            this.open_web_as(remote.clone(), web.clone(), forge, page.clone(), window, cx);
         });
     }
 
@@ -172,17 +172,17 @@ impl RepoView {
         &mut self,
         remote: String,
         web: Web,
-        flavor: Flavor,
+        forge: Forge,
         page: Page,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let url = match &page {
             Page::Repo => Some(web.base.clone()),
-            Page::Commit(id) => web.commit(flavor, id),
-            Page::Branch(branch) => web.branch(flavor, branch),
+            Page::Commit(id) => web.commit(&forge, id),
+            Page::Branch(branch) => web.branch(&forge, branch),
             Page::NewRequest(branch) => {
-                return self.open_new_request(remote, web, flavor, branch.clone(), window, cx);
+                return self.open_new_request(remote, web, forge, branch.clone(), window, cx);
             }
         };
         match url {
@@ -197,14 +197,14 @@ impl RepoView {
         &mut self,
         remote: String,
         web: Web,
-        flavor: Flavor,
+        forge: Forge,
         branch: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let target = self.default_branch_of(&remote);
         let target = target.filter(|target| *target != branch);
-        match web.new_request(flavor, &branch, target.as_deref()) {
+        match web.new_request(&forge, &branch, target.as_deref()) {
             Some(url) => open(&url, window, cx),
             None => {
                 open(&web.base, window, cx);
@@ -299,11 +299,11 @@ pub(super) fn commit_items(
     view: &WeakEntity<RepoView>,
     remote: &str,
     web: &Web,
-    flavor: Option<Flavor>,
+    forge: Option<Forge>,
     id: &str,
     unpushed: bool,
 ) -> PopupMenu {
-    let link = flavor.and_then(|flavor| web.commit(flavor, id));
+    let link = forge.and_then(|forge| web.commit(&forge, id));
     let (view, remote, commit) = (view.clone(), remote.to_string(), id.to_string());
     let open = PopupMenuItem::new(match unpushed {
         true => tr("在网页查看提交（尚未推送）"),

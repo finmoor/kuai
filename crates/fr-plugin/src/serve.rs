@@ -211,6 +211,20 @@ pub trait Agent: Send + Sync + 'static {
         Err(RpcError::unsupported())
     }
 
+    // 托管平台
+    fn forge_requests(&self, ask: ForgeRequests) -> Reply<RequestsListed> {
+        Err(RpcError::unsupported())
+    }
+    fn forge_checks(&self, ask: ForgeChecks) -> Reply<ChecksListed> {
+        Err(RpcError::unsupported())
+    }
+    fn forge_test(&self, ask: ForgeTest) -> Reply<Tested> {
+        Err(RpcError::unsupported())
+    }
+    fn forge_create(&self, ask: ForgeCreate) -> Reply<fr_core::forge::Request> {
+        Err(RpcError::unsupported())
+    }
+
     // 导出对话
     fn export_render(&self, render: ExportRender) -> Reply<fr_core::export::Exported> {
         Err(RpcError::unsupported())
@@ -344,6 +358,10 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "mention.list" => rpc::result(agent.mention_list(rpc::params(params)?)?),
         "secret.list" => rpc::result(agent.secret_list(rpc::params(params)?)?),
         "secret.get" => rpc::result(agent.secret_get(rpc::params(params)?)?),
+        "forge.requests" => rpc::result(agent.forge_requests(rpc::params(params)?)?),
+        "forge.checks" => rpc::result(agent.forge_checks(rpc::params(params)?)?),
+        "forge.test" => rpc::result(agent.forge_test(rpc::params(params)?)?),
+        "forge.create" => rpc::result(agent.forge_create(rpc::params(params)?)?),
         "trigger.watch" => done(agent.trigger_watch(rpc::params(params)?)),
         "trigger.unwatch" => done(agent.trigger_unwatch(rpc::params(params)?)),
         "events.push" => done(agent.events_push(rpc::params(params)?)),
