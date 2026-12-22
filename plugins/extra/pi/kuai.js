@@ -383,6 +383,95 @@ async function run(command, args = [], { signal, timeout = 20_000, cwd, env = {}
   }
 }
 
+/**
+ * 页面、面板：`all` 是清单里的编号 → `{show, actions, every, close}`。回 `{methods, on, refresh, views}`，
+ * 前两样交给 `serve`：`kuai.serve({ ...pages.methods }, { on: pages.on })`。
+ *
+ * - `show(view)`：现在该是什么样，回 `{title, side, buttons, blocks}`，或者 `webPage` 回的那份、
+ *   `{terminal}`。打开、点了左栏、`refresh()` 时都来问它；和上次不一样的几样才发出去。
+ * - `actions`：按钮、表单的编号 → `({item, values, by}, view) => 结果`，做完自动 `refresh()`。
+ * - `every`：开着的时候隔多少毫秒 `refresh()` 一次；没人看就不做。
+ * - `close(view)`：关了。
+ *
+ * `view` 是开着的一个：`{key, id, target, item, by}`，`item` 是左栏选着的那一项，`target` 是面板对着的会话；
+ * 自己要记什么就放在它上面。`refresh(哪些)` 重新问一遍开着的，`哪些(view)` 不写就是全部。
+ */
+function pages(all) {
+  const open = new Map();
+  // 一个视图一件件来：先算的先发，后算的不会被盖住
+  const turn = (view, work) => (view.turn = view.turn.catch(() => {}).then(work));
+  const draw = async (view) => {
+    const { close, ...content } = (await all[view.id].show(view)) ?? {};
+    return { close, content: { item: view.item, ...content } };
+  };
+  const again = async (view) => {
+    // 网页、终端自己会变，不重开
+    if (!open.has(view.key) || view.last.web || view.last.terminal) return;
+    const { content } = await draw(view);
+    const changed = Object.entries(content).filter(([name, value]) => JSON.stringify(value) !== JSON.stringify(view.last[name]));
+    if (!changed.length || !open.has(view.key)) return;
+    notify("view.changed", { key: view.key, ...Object.fromEntries(changed) });
+    view.last = { ...view.last, ...content };
+  };
+  const refresh = (which = () => true) =>
+    Promise.all(
+      [...open.values()].filter(which).map((view) => turn(view, () => again(view).catch((err) => void errorOf("view.changed", err)))),
+    ).then(() => {});
+  const shut = (view) => {
+    clearInterval(view.timer);
+    open.delete(view.key);
+    view.shut?.();
+    all[view.id].close?.(view);
+  };
+  const find = (key) => {
+    const view = open.get(key);
+    if (!view) throw fail("页面已关闭", { code: codes.MISSING, en: "The page is closed" });
+    return view;
+  };
+  const methods = {
+    async "view.open"({ key, page, panel, target, item = "", by }) {
+      const id = page || panel;
+      if (!Object.hasOwn(all, id)) throw fail(`没有这个页面：${id}`, { code: codes.MISSING, en: `No such page: ${id}` });
+      const view = { key, id, target, item, by, last: {}, turn: Promise.resolve() };
+      const { close, content } = await draw(view);
+      Object.assign(view, { last: content, shut: close });
+      open.set(key, view);
+      // 上一次还没问完的不再问
+      const tick = async () => {
+        if (view.asking) return;
+        view.asking = true;
+        await refresh((one) => one === view);
+        view.asking = false;
+      };
+      if (all[id].every) view.timer = setInterval(tick, all[id].every);
+      // 这个回答发出去之前不说变了的
+      view.turn = new Promise((resolve) => setImmediate(resolve));
+      return content;
+    },
+    async "view.select"({ key, item }) {
+      const view = find(key);
+      view.item = item;
+      await turn(view, () => again(view));
+      return { item };
+    },
+    async "view.action"({ key, action, item, values, by }) {
+      const view = find(key);
+      const actions = all[view.id].actions ?? {};
+      if (!Object.hasOwn(actions, action)) throw fail(`没有这个操作：${action}`, { code: codes.MISSING, en: `No such action: ${action}` });
+      const done = await actions[action]({ item, values, by }, view);
+      await refresh();
+      return done;
+    },
+  };
+  const on = {
+    "view.close"({ key }) {
+      const view = open.get(key);
+      if (view) shut(view);
+    },
+  };
+  return { methods, on, refresh, views: () => [...open.values()] };
+}
+
 /** 触发器该运行了：`key` 是 `trigger.watch` 给的，`summary` 写进运行记录。 */
 function fired(key, summary = "") {
   notify("trigger.fired", { key, summary });
@@ -532,6 +621,7 @@ module.exports = {
   log,
   notice,
   notify,
+  pages,
   progress,
   run,
   save,

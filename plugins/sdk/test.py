@@ -446,6 +446,64 @@ class Sdk(unittest.TestCase):
         self.assertEqual(raised.exception.code, kuai.codes.CANCELLED)
         self.assertLess(time.monotonic() - since, 10)
 
+    def test_页面_只发变了的_点了和到时候了自己再问一遍_关了就停(self):
+        one = Plugin(
+            "all = ['甲']\n"
+            "def show(view):\n"
+            "    return {'title': '清单', 'blocks': [{'kind': 'text', 'text': view.item + ','.join(all)}]}\n"
+            "def add(what, view):\n"
+            "    all.append(what['values']['text'])\n"
+            "    return {'message': what['item'] + '/' + view.item}\n"
+            "def clock(view):\n"
+            "    view.n = getattr(view, 'n', 0) + 1\n"
+            "    return {'blocks': [{'kind': 'text', 'text': str(view.n)}]}\n"
+            "def web(view):\n"
+            "    import http.server\n"
+            "    page, close = kuai.web_page(http.server.BaseHTTPRequestHandler)\n"
+            "    return {'web': page, 'close': close}\n"
+            "def closed(view):\n"
+            "    kuai.notify('closed', {'key': view.key, 'left': len(board.views())})\n"
+            "board = kuai.pages({'list': {'show': show, 'actions': {'add': add}, 'close': closed},\n"
+            "                    'clock': {'show': clock, 'every': 0.02}, 'web': {'show': web}})\n"
+            "kuai.serve({**board.methods, 'refresh': lambda params: board.refresh()}, on=board.on)"
+        )
+        one.call("initialize", HELLO)
+        by = {"lang": "zh-CN"}
+
+        def text(text):
+            return [{"kind": "text", "text": text}]
+
+        self.assertEqual(
+            one.call("view.open", {"key": "1", "page": "list", "by": by})["result"],
+            {"item": "", "title": "清单", "blocks": text("甲")},
+        )
+        one.call("view.open", {"key": "2", "panel": "list", "item": "a", "by": by})
+        self.assertEqual(one.call("view.select", {"key": "1", "item": "a"})["result"], {"item": "a"})
+        self.assertEqual(one.asked("view.changed")["params"], {"key": "1", "item": "a", "blocks": text("a甲")})
+        done = one.call("view.action", {"key": "2", "action": "add", "item": "r", "values": {"text": "乙"}, "by": by})
+        self.assertEqual(done["result"], {"message": "r/a"})
+        for key in "12":
+            self.assertEqual(one.asked("view.changed")["params"], {"key": key, "blocks": text("a甲,乙")})
+        one.call("refresh")
+        self.assertEqual(one.call("view.action", {"key": "1", "action": "no", "by": by})["error"]["code"], -32012)
+        self.assertEqual(one.call("view.open", {"key": "3", "page": "none", "by": by})["error"]["code"], -32012)
+        one.send({"method": "view.close", "params": {"key": "1"}})
+        # 没变的没发过
+        self.assertEqual(one.next(lambda message: "method" in message)["params"], {"key": "1", "left": 1})
+        self.assertEqual(one.call("view.select", {"key": "1", "item": ""})["error"]["code"], -32012)
+        one.call("view.open", {"key": "4", "page": "clock", "by": by})
+        self.assertEqual(one.asked("view.changed")["params"], {"key": "4", "blocks": text("2")})
+        one.send({"method": "view.close", "params": {"key": "4"}})
+        web = one.call("view.open", {"key": "5", "page": "web", "by": by})["result"]["web"]
+        socket.create_connection(("127.0.0.1", web["port"]), 5).close()
+        one.send({"method": "view.close", "params": {"key": "5"}})
+        end = time.monotonic() + 10
+        with self.assertRaises(OSError):
+            while time.monotonic() < end:
+                socket.create_connection(("127.0.0.1", web["port"]), 5).close()
+                time.sleep(0.05)
+        one.close()
+
     def test_数据目录_存下读得回_读不了的是给的那个(self):
         with tempfile.TemporaryDirectory() as root:
             data = os.path.join(root, "data")
