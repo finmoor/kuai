@@ -40,6 +40,7 @@ mod daemon;
 mod data;
 mod files;
 mod form;
+mod library;
 mod notify;
 mod out;
 mod page;

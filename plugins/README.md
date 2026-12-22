@@ -39,7 +39,9 @@
 ## 装、启用、选
 
 ```sh
-kuai plugin add <目录|git 地址>    # 装到 ~/.kuai/plugins/<名字>/。装上是「未确认」，不运行
+kuai plugin search [文字]         # 插件库里有哪些：名字、说明、种类都找。--refresh 现在就更新
+kuai plugin show <名字>           # 没装的：介绍、启用后能做什么、更新记录；装着的：提供哪些功能、谁在用
+kuai plugin add <名字|目录|git 地址> # 装到 ~/.kuai/plugins/<名字>/。装上是「未确认」，不运行
 kuai plugin enable <名字>         # 确认并启用
 kuai plugin config <名字>         # 看设置；后面写 名称=值… 是填
 kuai plugin list                 # 装着哪些
@@ -53,7 +55,8 @@ kuai plugin use <程序> <插件|auto> # 指定由谁做，--group 只指定一�
 kuai plugin use .docx <插件|auto>  # 指定这种文件由谁打开
 ```
 
-- 目录、仓库的根上要有 `plugin.toml`。`extra/` 里的：先克隆本仓库，再 `kuai plugin add <克隆的位置>/plugins/extra/<名字>`。
+- 光写一个名字是插件库里的。目录要带路径，当前目录里的写成 `./<名字>`；目录、仓库的根上要有 `plugin.toml`。
+- 插件库就是 [`extra/`](extra) 里的这些，从本仓库的 `main` 取，一天看一次有没有更新。取不到时用上次的，写明原因；写着「需要新版 Kuai」「仅支持 Windows」的装不了。
 - 私有仓库：地址里带上登录 `https://<用户>:<令牌>@…`（令牌另存，各处不显示），或者先在那台主机上用 git 登录过。安装时不会问密码，登录不了就报错。令牌换了，用新的地址再 `add` 一次。
 - 启用以后，插件的代码以你的身份在主机上运行，能做你能做的任何事。只装信得过的。
 - 确认的是整个目录当时的内容：之后任何文件变了都要重新 `enable`。目录里有指到外面的链接、管道和设备的不给确认。
@@ -116,3 +119,20 @@ clients = ["desktop", "web"]   # 只在这些端上有。不写是都有；另�
 - 启用前的确认照清单逐样写明插件能做什么；这一版不认得的种类照样装得上，会写明「此版本不支持」。
 - 给人看的字都有一个 `_en` 的：界面是英文时用它，不写用中文的。
 - 写错的键不挡着装（给新版写的清单在旧版上还能用），`kuai plugin check` 会提出来。
+
+## 收进插件库
+
+`extra/` 里一个插件一个目录，比自己写的多三个文件：
+
+- `README.md`：介绍，写给用的人看。不写大标题。
+- `CHANGELOG.md`：每版一节 `## 1.0.0 · 2026-12-22`，新的在上，下面一条一行 `- `。最上面的版本要和清单的 `version` 一样。
+- `test.js`（或 `test.py`）：起插件用 [`sdk/stand.js`](sdk/stand.js)，`node --test plugins/extra/<名字>/test.js`。
+
+改了里面任何一个文件（拷来的 SDK 也算），重新生成 [`index.json`](index.json) 一起提交，不然测试过不了：
+
+```sh
+kuai plugin index .               # 在仓库里运行。没装 Kuai：cargo run -p kuaid -- plugin index .
+```
+
+- 装着的和 `index.json` 里的摘要不一样就提示有新版，更新以后用户要重新确认：零碎的改动攒着一起合。用的人看得出的改动要加版本、写更新记录。
+- 摘要照 git 里存的内容算，在哪种系统上生成都一样。

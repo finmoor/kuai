@@ -24,6 +24,17 @@ pub struct Staged {
     dir: PathBuf,
     /// git 取的是哪个提交
     pub commit: String,
+    /// 从插件库取的
+    pub library: Option<Taken>,
+}
+
+/// 从插件库取的是哪一份。
+#[derive(Debug, Clone, Default)]
+pub struct Taken {
+    /// 在仓库里的哪个目录
+    pub path: String,
+    /// 目录里写的摘要
+    pub digest: String,
 }
 
 impl Staged {
@@ -38,6 +49,7 @@ impl Staged {
         Staged {
             dir: plugins.join(name),
             commit: String::new(),
+            library: None,
         }
     }
 

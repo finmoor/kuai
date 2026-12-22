@@ -15,6 +15,7 @@ use serde_json::json;
 
 use super::args::{LangArg, PluginCmd};
 use super::client::Client;
+use super::library;
 use super::out::{self, Ctx, Table};
 use super::path::absolute;
 
@@ -24,6 +25,7 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
         cmd,
         PluginCmd::New { .. }
             | PluginCmd::Check { .. }
+            | PluginCmd::Index { .. }
             | PluginCmd::Log { .. }
             | PluginCmd::Record { .. }
     );
@@ -35,6 +37,7 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
     match cmd {
         PluginCmd::New { dir, lang } => return new(ctx, &dir, lang),
         PluginCmd::Check { dir } => return check(ctx, &dir),
+        PluginCmd::Index { dir } => return library::index(ctx, &dir),
         _ => {}
     }
     let mut client = Client::connect(true)?;
@@ -347,15 +350,14 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
         }
         PluginCmd::Add { source } => {
             let before: Plugins = client.call_as(m::LIST, json!({}))?;
-            let ask = Source {
-                source: source_arg(&source),
-                ..Source::default()
-            };
-            let list: Plugins = client.call_as(m::ADD, json!(ask))?;
+            let ask = library::source_of(&source);
+            let list: Plugins =
+                (client.call_as(m::ADD, json!(ask))).inspect_err(|_| library::hint(&ask.store))?;
             let had = |name: &str| before.plugins.iter().any(|old| old.name == name);
             // 没有新的：装着了，换的是来源的登录
             let from = crate::native::split_login(&ask.source).0;
-            let added = (list.plugins.iter().find(|one| !had(&one.name)))
+            let added = (list.plugins.iter())
+                .find(|one| one.name == ask.store || !had(&one.name))
                 .or_else(|| list.plugins.iter().find(|one| one.source == from));
             match (ctx.json, ctx.quiet, added) {
                 (true, _, _) => out::json(&list),
@@ -565,7 +567,10 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             let list: Plugins = client.call_as(m::PICK, json!(ask))?;
             print_programs(ctx, &list)
         }
-        PluginCmd::New { .. } | PluginCmd::Check { .. } => Ok(()),
+        PluginCmd::Search { query, refresh } => {
+            library::search(ctx, &mut client, &query.join(" "), refresh)
+        }
+        PluginCmd::New { .. } | PluginCmd::Check { .. } | PluginCmd::Index { .. } => Ok(()),
     }
 }
 
@@ -764,9 +769,9 @@ fn closing(ctx: &Ctx, client: &mut Client, name: &str) -> Result<()> {
 /// `kuai plugin show`
 fn show(ctx: &Ctx, client: &mut Client, name: &str) -> Result<()> {
     let list: Plugins = client.call_as(m::LIST, json!({}))?;
-    let one = (list.plugins.iter())
-        .find(|one| one.name == name)
-        .ok_or_else(|| out::not_found(tr("插件"), name))?;
+    let Some(one) = list.plugins.iter().find(|one| one.name == name) else {
+        return library::show(ctx, client, name)?.ok_or_else(|| out::not_found(tr("插件"), name));
+    };
     let using: api::Using = client.call_as(m::USING, json!({ "plugin": name }))?;
     if ctx.json {
         return out::json(&json!({ "plugin": one, "using": using.items }));
@@ -834,17 +839,6 @@ fn done(ctx: &Ctx, list: &Plugins, line: String) -> Result<()> {
         outln!("{line}");
     }
     Ok(())
-}
-
-/// 来源：git 地址原样，目录写成绝对路径。
-fn source_arg(source: &str) -> String {
-    let git = ["http://", "https://", "ssh://", "git://", "git@"]
-        .iter()
-        .any(|prefix| source.starts_with(prefix));
-    match git {
-        true => source.to_string(),
-        false => absolute(source),
-    }
 }
 
 fn program_name(id: &str) -> String {

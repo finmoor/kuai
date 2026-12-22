@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use fr_core::i18n::tr;
 use fr_core::plugins::{Pack, PackFile, State};
@@ -22,6 +22,7 @@ use fr_core::tf;
 use fr_plugin::manifest::{Manifest, valid_name};
 use serde::{Deserialize, Serialize};
 
+use super::library::{Shelf, blocked};
 use super::safe::Owner;
 use super::source::{self, STAGED, Staged};
 use super::tree;
@@ -48,6 +49,12 @@ struct Entry {
     /// git 装的：取下来的是哪个提交
     #[serde(default, skip_serializing_if = "String::is_empty")]
     commit: String,
+    /// 从插件库装的（[`super::library`]）：在仓库里的哪个目录
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    path: String,
+    /// 从插件库装的：那一份的摘要。和目录现在写的不一样就是有新版
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    taken: String,
     /// 什么时候装的（1970 年以来的毫秒数）：自动选择时先装的在前
     #[serde(default)]
     added: u64,
@@ -116,6 +123,8 @@ pub struct Found {
     /// [`State::Broken`] 的原因
     pub note: String,
     pub source: String,
+    /// 从插件库装的
+    pub store: bool,
     /// 从哪台主机复制来的
     pub from: String,
     pub owner: Owner,
@@ -124,7 +133,7 @@ pub struct Found {
     pub added: u64,
     /// 开发模式
     pub dev: bool,
-    /// 来源里有新版（[`Installed::check_updates`] 看到的）：git 的是新提交的短号
+    /// 来源里有新版（[`Installed::check_updates`] 看到的）：插件库的是新的版本，git 的是新提交的短号
     pub newer: Option<String>,
     /// 上次看有没有新版时来源访问不了
     pub unchecked: bool,
@@ -134,6 +143,8 @@ pub struct Found {
 pub type Taken<'a> = &'a dyn Fn(&str) -> bool;
 /// 插件的名字 → 它来源的登录（没有是空的）。
 pub type Logins<'a> = &'a dyn Fn(&str) -> String;
+/// 插件库现在的一份；读不到的是原因。
+pub type Shelved<'a> = &'a dyn Fn() -> Result<Arc<Shelf>, String>;
 
 #[derive(Default)]
 pub struct Installed {
@@ -142,7 +153,7 @@ pub struct Installed {
     file: Mutex<Stored<File>>,
     /// 算过的摘要：名字 → 当时目录的样子、摘要
     digests: Mutex<BTreeMap<String, (String, String)>>,
-    /// 来源里有新版的：名字 → 新提交的短号（目录装的是空的）；来源访问不了的是 None
+    /// 来源里有新版的：名字 → 新的版本、新提交的短号（目录装的是空的）；来源访问不了的是 None
     updates: Mutex<BTreeMap<String, Option<String>>>,
 }
 
@@ -220,7 +231,8 @@ impl Installed {
     /// 从 `source` 装来的那个。
     pub fn from_source(&self, source: &str) -> Option<String> {
         let mut file = self.file.locked();
-        let ours = |entry: &Entry| entry.dev.is_empty() && entry.source == source;
+        let ours =
+            |entry: &Entry| entry.dev.is_empty() && entry.path.is_empty() && entry.source == source;
         let found = (file.get().plugins.iter()).find(|(_, entry)| ours(entry));
         found.map(|(name, _)| name.clone())
     }
@@ -302,6 +314,7 @@ impl Installed {
             note,
             owner: entry.owner(name),
             source: entry.source,
+            store: !entry.path.is_empty(),
             from: entry.from,
             digest: digest.unwrap_or_default(),
             added: entry.added,
@@ -372,6 +385,38 @@ impl Installed {
         self.place(&plugins, staged, entry, taken)
     }
 
+    /// 装插件库里的 `name`，从 `shelf` 这一份里取。装上是未确认的。
+    pub fn add_shelved(&self, name: &str, shelf: &Shelf, taken: Taken) -> Result<(), String> {
+        let item = (shelf.find(name)).ok_or_else(|| tf!("插件库中没有「{name}」", name = name))?;
+        let plugins = self.made_dir()?;
+        // 装着了的不用先取下来
+        self.vacant(&mut self.file.locked(), &plugins, name)?;
+        let staged = shelf.take(item, &plugins)?;
+        let entry = Entry {
+            source: shelf.url().to_string(),
+            commit: staged.commit.clone(),
+            path: item.path.clone(),
+            taken: item.digest.clone(),
+            ..Entry::default()
+        };
+        self.place(&plugins, staged, entry, taken).map(drop)
+    }
+
+    /// 还没装着、没关联着叫 `name` 的。
+    fn vacant(&self, file: &mut Stored<File>, plugins: &Path, name: &str) -> Result<(), String> {
+        // 开发模式关联着同名的
+        if (file.get().plugins.get(name)).is_some_and(|entry| !entry.dev.is_empty()) {
+            return Err(tf!("插件「{name}」已安装，请先卸载", name = name));
+        }
+        match plugins.join(name).exists() {
+            true => Err(tf!(
+                "插件「{name}」已安装。更新请运行 kuai plugin update {name}",
+                name = name
+            )),
+            false => Ok(()),
+        }
+    }
+
     /// 取来的一份照清单里的名字挪到位、记下。
     fn place(
         &self,
@@ -390,16 +435,7 @@ impl Installed {
         let target = plugins.join(&name);
         // 从这里到记下都持着：两处一起装同一个的，后来的看得到
         let mut file = self.file.locked();
-        // 开发模式关联着同名的
-        if (file.get().plugins.get(&name)).is_some_and(|entry| !entry.dev.is_empty()) {
-            return Err(tf!("插件「{name}」已安装，请先卸载", name = name.as_str()));
-        }
-        if target.exists() {
-            return Err(tf!(
-                "插件「{name}」已安装。更新请运行 kuai plugin update {name}",
-                name = name.as_str()
-            ));
-        }
+        self.vacant(&mut file, plugins, &name)?;
         staged.settle(&target)?;
         let entry = Entry {
             added: fr_core::store::now_ms(),
@@ -448,6 +484,7 @@ impl Installed {
             from: String::new(),
             source: git.then_some(entry.source).unwrap_or_default(),
             commit: git.then_some(entry.commit).unwrap_or_default(),
+            path: entry.path,
             files,
         };
         Ok((pack, bytes))
@@ -491,15 +528,20 @@ impl Installed {
                 from => from.chars().take(100).collect(),
             },
             commit: pack.commit.clone(),
+            taken: match pack.path.is_empty() {
+                true => String::new(),
+                false => tree::digest(staged.dir(), true)?,
+            },
+            path: pack.path.clone(),
             ..Entry::default()
         };
         self.place(&plugins, staged, entry, taken)
     }
 
-    /// 看各个另装的插件的来源里有没有新版，记下来（[`Found::newer`]）：git 装的问远端现在的提交，目录
-    /// 装的比目录现在的内容。来源访问不了的记成没看成（[`Found::unchecked`]）。结果和上次不一样
+    /// 看各个另装的插件的来源里有没有新版，记下来（[`Found::newer`]）：插件库装的比目录现在写的，git 装的
+    /// 问远端现在的提交，目录装的比目录现在的内容。来源访问不了的记成没看成（[`Found::unchecked`]）。结果和上次不一样
     /// 返回 true。
-    pub fn check_updates(&self, logins: Logins) -> bool {
+    pub fn check_updates(&self, logins: Logins, shelved: Shelved) -> bool {
         let Ok(plugins) = self.plugins_dir() else {
             return false;
         };
@@ -510,6 +552,19 @@ impl Installed {
         let mut found = BTreeMap::new();
         for (name, entry) in entries {
             let newer = match source::is_git(&entry.source) {
+                _ if !entry.path.is_empty() => shelved().map(|shelf| {
+                    // 目录里没有了的、这台主机装不了的不提
+                    let item = (shelf.find(&name))
+                        .filter(|item| item.digest != entry.taken && blocked(item).is_none())?;
+                    let ours = self.one(&name).and_then(|found| found.manifest.ok());
+                    // 版本没变、内容变了的，写版本反而看不懂
+                    let same = ours.is_some_and(|ours| ours.version == item.version);
+                    Some(if same {
+                        String::new()
+                    } else {
+                        item.version.clone()
+                    })
+                }),
                 true => self.remote_head(&entry.source, &logins(&name)).map(|head| {
                     (!entry.commit.is_empty() && head != entry.commit)
                         .then(|| head.chars().take(7).collect::<String>())
@@ -565,7 +620,7 @@ impl Installed {
     }
 
     /// 照装的时候的来源再取一份，放在一边，由 [`Self::swap`] 换上。
-    pub fn fetch_again(&self, name: &str, login: &str) -> Result<Staged, String> {
+    pub fn fetch_again(&self, name: &str, login: &str, shelved: Shelved) -> Result<Staged, String> {
         let found = self.one(name).ok_or_else(|| gone(name))?;
         if found.dev {
             return Err(tr("开发模式的插件直接运行目录中的代码，无需更新").to_string());
@@ -573,7 +628,17 @@ impl Installed {
         if found.source.is_empty() {
             return Err(tr("未记录此插件的来源，请卸载后重新安装").to_string());
         }
-        let staged = source::fetch(&found.source, login, &self.plugins_dir()?)?;
+        let plugins = self.plugins_dir()?;
+        let staged = match found.store {
+            true => {
+                let shelf = shelved()?;
+                let item = shelf
+                    .find(name)
+                    .ok_or_else(|| tf!("插件库中没有「{name}」", name = name))?;
+                shelf.take(item, &plugins)?
+            }
+            false => source::fetch(&found.source, login, &plugins)?,
+        };
         let manifest = runnable(staged.dir())?;
         match manifest.name == name {
             true => Ok(staged),
@@ -592,7 +657,7 @@ impl Installed {
         let old = plugins.join(format!(".{name}.old"));
         tree::remove(&old);
         std::fs::rename(&found.dir, &old).map_err(busy)?;
-        let commit = staged.commit.clone();
+        let (commit, library) = (staged.commit.clone(), staged.library.clone());
         if let Err(err) = staged.settle(&found.dir) {
             let _ = std::fs::rename(&old, &found.dir);
             return Err(err);
@@ -601,6 +666,10 @@ impl Installed {
         self.file.locked().apply(|file| {
             if let Some(entry) = file.plugins.get_mut(name) {
                 entry.commit = commit;
+                if let Some(library) = library {
+                    entry.path = library.path;
+                    entry.taken = library.digest;
+                }
                 entry.stamp.clear();
                 entry.digest.clear();
             }
@@ -799,6 +868,7 @@ fn look_dev(name: &str, entry: Entry) -> Found {
         note,
         owner: entry.owner(name),
         source: entry.source,
+        store: false,
         from: String::new(),
         digest: String::new(),
         added: entry.added,
@@ -856,6 +926,11 @@ id = "screen"
 features = [{ id = "view" }]
 "#;
 
+    /// 没有插件库
+    fn none() -> Result<Arc<Shelf>, String> {
+        Err("没有插件库".to_string())
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("kuaid-plugins-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -879,7 +954,7 @@ features = [{ id = "view" }]
     }
 
     fn update(store: &Installed) -> Result<(), String> {
-        store.swap("pi-fix", store.fetch_again("pi-fix", "")?)
+        store.swap("pi-fix", store.fetch_again("pi-fix", "", &none)?)
     }
 
     fn reopened(dir: &Path) -> Installed {
@@ -959,7 +1034,7 @@ features = [{ id = "view" }]
         let digest = store.one("pi-fix").unwrap().digest;
         store.enable("pi-fix", &digest).unwrap();
         write("run(2)");
-        assert!(store.check_updates(&|_| String::new()));
+        assert!(store.check_updates(&|_| String::new(), &none));
         assert!(store.one("pi-fix").unwrap().newer.is_some());
         update(&store).unwrap();
         for store in [store, reopened(&dir)] {
@@ -1166,23 +1241,23 @@ features = [{ id = "view" }]
         let from = source(&dir);
         add(&store, &from).unwrap();
         // 来源没变：没有新版（来源里的 `.git` 不算）
-        assert!(!store.check_updates(&|_| String::new()));
+        assert!(!store.check_updates(&|_| String::new(), &none));
         assert_eq!(store.one("pi-fix").unwrap().newer, None);
         std::fs::write(from.join("main.js"), "// 2 changed").unwrap();
-        assert!(store.check_updates(&|_| String::new()));
+        assert!(store.check_updates(&|_| String::new(), &none));
         assert_eq!(store.one("pi-fix").unwrap().newer, Some(String::new()));
         // 再看一次结果一样
-        assert!(!store.check_updates(&|_| String::new()));
+        assert!(!store.check_updates(&|_| String::new(), &none));
         update(&store).unwrap();
         assert_eq!(store.one("pi-fix").unwrap().newer, None);
-        assert!(!store.check_updates(&|_| String::new()));
+        assert!(!store.check_updates(&|_| String::new(), &none));
         // 来源没了：写明没看成，不当成没有新版
         std::fs::rename(&from, dir.join("away")).unwrap();
-        assert!(store.check_updates(&|_| String::new()));
+        assert!(store.check_updates(&|_| String::new(), &none));
         let found = store.one("pi-fix").unwrap();
         assert!(found.unchecked && found.newer.is_none());
         std::fs::rename(dir.join("away"), &from).unwrap();
-        assert!(store.check_updates(&|_| String::new()));
+        assert!(store.check_updates(&|_| String::new(), &none));
         assert!(!store.one("pi-fix").unwrap().unchecked);
         let _ = std::fs::remove_dir_all(&dir);
     }

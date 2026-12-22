@@ -164,16 +164,23 @@ pub enum NotifyCmd {
 pub enum PluginCmd {
     #[command(about = tr("列出插件"))]
     List,
-    #[command(about = tr("查看插件：提供哪些功能、正在使用的项目"))]
+    #[command(about = tr("查看插件：提供哪些功能、正在使用的项目；未安装的显示插件库中的介绍"))]
     Show {
         #[arg(value_name = trc("参数名", "名称"))]
         name: String,
     },
     #[command(about = tr("列出各 AI 程序的各组由哪个插件提供"))]
     Programs,
+    #[command(about = tr("在插件库中搜索；不写则列出全部"))]
+    Search {
+        #[arg(value_name = trc("参数名", "文字"))]
+        query: Vec<String>,
+        #[arg(long, help = tr("立即更新插件库；默认每天更新一次"))]
+        refresh: bool,
+    },
     #[command(about = tr("安装插件；安装后需启用"))]
     Add {
-        #[arg(value_name = trc("参数名", "来源"), help = tr("此主机上的目录，或 git 地址"))]
+        #[arg(value_name = trc("参数名", "来源"), help = tr("插件库中的名称、此主机上的目录（当前目录中的写成 ./名称）或 git 地址"))]
         source: String,
     },
     #[command(about = tr("按安装时的来源更新；文件有更改时需重新启用"))]
@@ -319,6 +326,11 @@ pub enum PluginCmd {
     #[command(about = tr("检查目录中的插件：清单、能否启动和握手，用 samples 中的样本核对识别结果"))]
     Check {
         #[arg(value_name = trc("参数名", "目录"))]
+        dir: String,
+    },
+    #[command(about = tr("生成插件库的目录 plugins/index.json"))]
+    Index {
+        #[arg(value_name = trc("参数名", "目录"), help = tr("插件库所在的仓库"))]
         dir: String,
     },
     #[command(about = tr("开发模式：直接运行目录中的代码，无需确认，文件更改后自动重新启动"))]
