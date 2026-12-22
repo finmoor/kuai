@@ -876,7 +876,7 @@ impl Probe {
             os: fr_plugin::manifest::Os::here().id().to_string(),
         };
         let answer: Initialized = (self.peer)
-            .call("initialize", json!(init), Duration::from_secs(10))
+            .call("initialize", json!(init), crate::native::HANDSHAKE)
             .and_then(fr_plugin::rpc::params)
             .map_err(|err| {
                 tf!(

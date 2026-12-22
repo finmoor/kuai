@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-const TIMEOUT: Duration = Duration::from_secs(30);
+/// 等一样东西最多这么久：起插件（握手 30 秒）也算在里面
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// 不让测试继承的代理变量（大小写两种都去掉）：假服务器在本机
 const PROXY_VARS: [&str; 4] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];

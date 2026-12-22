@@ -37,7 +37,9 @@ use fr_plugin::proto::{
 
 pub use installed::{digest, read_manifest};
 use plugins::{BEAT, Plugins};
-pub use plugins::{hosted_item, hosted_programs, plugin_command, provides, serve, set_machine};
+pub use plugins::{
+    HANDSHAKE, hosted_item, hosted_programs, plugin_command, provides, serve, set_machine,
+};
 pub use talk::Picks;
 use talk::Talk;
 pub use talk::plain_screen;
