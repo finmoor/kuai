@@ -47,6 +47,9 @@ jobs:
           node-version: 22
       - name: 测试（含 kuaid 的 tests/linux.rs、tests/plugins.rs）
         run: cargo test --workspace
+      # 只有调试版才编的代码（cfg(debug_assertions)）被别处用到，上面的测试看不出来，发版才编不过
+      - name: 照发布版检查
+        run: cargo check --release -p kuaid -p fr-app
 
   # 网页端（web/）：核心编成 WebAssembly，界面过类型检查、打包（缺英文译文时打包不过）
   web:

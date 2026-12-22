@@ -94,6 +94,8 @@ pub struct Running {
     pub instance: u64,
     /// 开发模式的：起它时目录的样子（`Installed::dev_stamp`）；别的是空的
     pub stamp: String,
+    /// 什么时候起来的
+    pub started: Instant,
     /// 上次看目录变没变是什么时候
     pub checked: Mutex<Instant>,
     peer: Arc<Peer>,
@@ -118,6 +120,11 @@ pub fn both(words: impl Fn() -> String) -> RpcError {
         words()
     };
     RpcError::other(said(Lang::Zh)).en(said(Lang::En))
+}
+
+/// 插件自己退了。
+pub fn exited() -> RpcError {
+    both(|| tr("插件已退出，请运行 kuai log 查看日志").to_string())
 }
 
 /// 要一直盯着的请求数：丢掉就减一。
@@ -216,7 +223,7 @@ impl Running {
                 stop(child);
                 // 一起来就退出了：原因在它写到标准错误输出的那几行里，已经进了日志
                 return Err(match err.is(RpcError::CLOSED) {
-                    true => both(|| tr("插件已退出，请运行 kuai log 查看日志").to_string()),
+                    true => exited(),
                     false => err,
                 });
             }
@@ -227,6 +234,7 @@ impl Running {
             label: manifest.label(),
             instance: NEXT.fetch_add(1, Ordering::Relaxed),
             stamp: start.stamp,
+            started: Instant::now(),
             checked: Mutex::new(Instant::now()),
             peer,
             child: Mutex::new(child),
@@ -319,6 +327,11 @@ impl Running {
         !self.dead.load(Ordering::SeqCst) && !self.peer.is_closed()
     }
 
+    /// 自己退了的，不是我们停的。
+    pub fn quit(&self) -> bool {
+        !self.dead.load(Ordering::SeqCst) && self.peer.is_closed()
+    }
+
     /// 它报的该运行了的触发器（取走）。
     pub fn take_fired(&self) -> Vec<(String, String)> {
         std::mem::take(&mut *self.inbox.fired.lock().unwrap_or_else(|e| e.into_inner()))
@@ -360,6 +373,7 @@ impl Running {
     }
 
     /// 关了它的标准输入：插件读到头就自己退。
+    #[cfg(test)]
     pub fn close(&self) {
         self.peer.close();
     }

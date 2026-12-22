@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, TryLockError};
 use std::time::{Duration, Instant};
 
 use fr_core::form;
@@ -28,7 +28,7 @@ use fr_plugin::version::Version;
 use super::host::{Host, Outside};
 use super::installed::{Installed, Picked};
 use super::open::Opens;
-use super::running::{Origin, Running, Start, both, search_path};
+use super::running::{Origin, Running, Start, both, exited, search_path};
 use super::safe::{Owner, Safe};
 
 /// 编进来的一家：清单，和它怎么服务。
@@ -85,8 +85,15 @@ const RECHECK: u64 = 6;
 const ICON: u64 = 32 * 1024;
 /// 各个插件的设置存在哪（`~/.kuai` 下）；密码类的在 [`Safe`] 里
 const SETTINGS: &str = "plugin-settings.json";
-/// 没起来的插件，自己要起它的（要一直跑着的、挂着触发器的）过这么久再试
-const RETRY: Duration = Duration::from_secs(300);
+/// 没起来的插件过多久再试：头两次快些（电脑刚开机、正忙），之后每次一样。照它来的是自己要起的（有会话
+/// 用着、要一直跑着、挂着触发器），用户用到时照样马上试
+const RETRY: [Duration; 3] = [
+    Duration::from_secs(10),
+    Duration::from_secs(60),
+    Duration::from_secs(300),
+];
+/// 起来不到这么久就自己退了的，也算没起来
+const QUICK: Duration = Duration::from_secs(30);
 
 /// 哪种文件由谁打开（[`offers::opener`]），照现在装着的、指定的。
 pub struct Openers {
@@ -258,6 +265,26 @@ impl Known {
     }
 }
 
+/// 没起来的一个插件。
+struct Failed {
+    /// 接连第几次
+    times: usize,
+    at: Instant,
+    error: RpcError,
+    /// 起来过，没多久自己退了
+    quit: bool,
+    /// 开发模式的：那时目录的样子，和上次看它变没变是什么时候
+    stamp: Option<String>,
+    checked: Instant,
+}
+
+impl Failed {
+    /// 还没到再试的时候。
+    fn resting(&self) -> bool {
+        self.at.elapsed() < RETRY[self.times.clamp(1, RETRY.len()) - 1]
+    }
+}
+
 pub struct Plugins {
     builtin: Vec<Arc<Known>>,
     store: Installed,
@@ -274,8 +301,8 @@ pub struct Plugins {
     safe: Arc<Safe>,
     /// 插件问的里面要会话列表、要通知渠道的那几件怎么答（[`Plugins::set_outside`]）
     outside: Arc<OnceLock<Outside>>,
-    /// 上次没起来的、什么时候：要一直跑着的、有任务挂着触发器的过 [`RETRY`] 再试（[`Plugins::resting`]）
-    failed_at: Mutex<HashMap<String, Instant>>,
+    /// 上次没起来的，过 [`RETRY`] 再试（[`Plugins::resting`]）
+    failures: Mutex<HashMap<String, Failed>>,
     /// 自动选的那家起不来、换了下一家的：（程序，组）→ 起不来的那个、什么时候换的。过了 [`DOWN`] 再试它；
     /// 这期间新选的那家也起不来就不再换（免得来回跳）
     down: Mutex<HashMap<(String, Group), (String, Instant)>>,
@@ -317,7 +344,7 @@ impl Default for Plugins {
             settings_file: Mutex::default(),
             safe: Arc::default(),
             outside: Arc::default(),
-            failed_at: Mutex::default(),
+            failures: Mutex::default(),
             down: Mutex::new(HashMap::new()),
             opens: Opens::default(),
             beats: AtomicU64::new(0),
@@ -456,17 +483,76 @@ impl Plugins {
 
     /// 改过设置、换了一份、重新启用：之前起不来的不算了，下次用到就试。
     fn retry(&self, name: &str) {
-        self.failed_at().remove(name);
+        self.failures().remove(name);
         (self.down.lock().unwrap_or_else(|e| e.into_inner())).retain(|_, (one, _)| one != name);
     }
 
-    fn failed_at(&self) -> std::sync::MutexGuard<'_, HashMap<String, Instant>> {
-        self.failed_at.lock().unwrap_or_else(|e| e.into_inner())
+    fn failures(&self) -> std::sync::MutexGuard<'_, HashMap<String, Failed>> {
+        self.failures.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 刚才没起来，还没到再试的时候。自己要起它的（心跳时）先问这个，用户用到时照样马上试。
+    /// 记下 `name` 没起来（`quit`：起来过，没多久自己退了）。
+    fn note_failed(&self, name: &str, error: RpcError, quit: bool) {
+        let stamp = self.store.dev_stamp(name);
+        let now = Instant::now();
+        let mut failures = self.failures();
+        let times = failures.get(name).map_or(0, |one| one.times) + 1;
+        let failed = Failed {
+            times,
+            at: now,
+            error,
+            quit,
+            stamp,
+            checked: now,
+        };
+        failures.insert(name.to_string(), failed);
+    }
+
+    /// 自己退了的从表里拿掉。没活多久的记成没起来：一用到就起、一起就退的，不接着起。
+    fn bury(&self, name: &str) {
+        let gone = {
+            let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            match running.get(name) {
+                Some(found) if !found.alive() => running.remove(name),
+                _ => None,
+            }
+        };
+        let Some(gone) = gone else {
+            return;
+        };
+        if gone.quit() {
+            crate::daemon::log(&format!("插件 {name} 自己退出了"));
+            match gone.started.elapsed() < QUICK {
+                true => self.note_failed(name, exited(), true),
+                false => drop(self.failures().remove(name)),
+            }
+        }
+        // 它起的、还占着端口和文件的也结束
+        gone.stop();
+    }
+
+    /// 刚才没起来，还没到再试的时候。自己要起它的先问这个，用户用到时照样马上试。
     pub fn resting(&self, name: &str) -> bool {
-        (self.failed_at().get(name)).is_some_and(|at| at.elapsed() < RETRY)
+        self.rest(name).is_some()
+    }
+
+    /// 同 [`Self::resting`]，回的是上次为什么没起来。
+    fn rest(&self, name: &str) -> Option<RpcError> {
+        self.bury(name);
+        if self.up(name).is_some() {
+            return None;
+        }
+        let mut failures = self.failures();
+        let one = failures.get_mut(name).filter(|one| one.resting())?;
+        // 开发模式的改了文件马上再试
+        if one.stamp.is_some() && one.checked.elapsed() >= Duration::from_secs(1) {
+            one.checked = Instant::now();
+            if self.store.dev_stamp(name) != one.stamp {
+                failures.remove(name);
+                return None;
+            }
+        }
+        Some(one.error.clone())
     }
 
     /// 照盘上现在的重列一遍；不能用了的（停用、卸了、文件变了）结束它的进程。
@@ -852,6 +938,14 @@ impl Plugins {
         starting.entry(name.to_string()).or_default().clone()
     }
 
+    /// 同 [`Self::get`]，给隔一会就来要一次的（会话的线程）用：刚才没起来的先歇着，回那次的错。
+    pub fn steady(&self, name: &str) -> Result<Arc<Running>, RpcError> {
+        match self.rest(name) {
+            Some(error) => Err(error),
+            None => self.get(name),
+        }
+    }
+
     /// 起着的那个插件；没起、没了就起一个。握手最多等 [`HANDSHAKE`]，这期间不占着别的插件。
     pub fn get(&self, name: &str) -> Result<Arc<Running>, RpcError> {
         let closing = || both(|| tr("kuaid 正在更新。请稍后重试。").to_string());
@@ -869,6 +963,7 @@ impl Plugins {
             }
             None => None,
         };
+        let since = Instant::now();
         let starting = self.start_lock(name);
         let _starting = starting.lock().unwrap_or_else(|e| e.into_inner());
         // 等的时候别人把它起来了就用那一个
@@ -885,6 +980,14 @@ impl Plugins {
             }
             None => {}
         }
+        // 等的时候别人起过、没起来：再起一遍也一样，不接着等
+        let failed = (self.failures().get(name))
+            .filter(|one| one.at >= since && !one.quit)
+            .map(|one| one.error.clone());
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        self.bury(name);
         let known = (self.known().into_iter())
             .find(|known| known.usable && known.manifest.name == name)
             .ok_or_else(|| both(|| tf!("插件「{name}」未安装或未启用", name)))?;
@@ -910,10 +1013,10 @@ impl Plugins {
             self.outside.clone(),
         );
         let started =
-            Running::start(&known.manifest, &known.origin, start, host).inspect_err(|_| {
-                self.failed_at().insert(name.to_string(), Instant::now());
+            Running::start(&known.manifest, &known.origin, start, host).inspect_err(|err| {
+                crate::daemon::log(&err.message);
+                self.note_failed(name, err.clone(), false);
             })?;
-        self.failed_at().remove(name);
         let mut running = lock();
         // 起的这一阵里都停了
         if self.closing() {
@@ -1081,8 +1184,8 @@ impl Plugins {
         }
     }
 
-    /// 要一直跑着的（清单 `resident`）、能用而没起着的：起它。没起来的过 [`RETRY`] 再试。握手可能等
-    /// 很久（[`HANDSHAKE`]），另起线程，不挡着调用的人。
+    /// 要一直跑着的（清单 `resident`）、能用而没起着的：起它，歇着的（[`Self::resting`]）不起。握手可能
+    /// 等很久（[`HANDSHAKE`]），另起线程，不挡着调用的人。
     fn keep_residents(self: &Arc<Self>) {
         let wanted: Vec<String> = {
             let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
@@ -1093,19 +1196,15 @@ impl Plugins {
                 .collect()
         };
         for name in wanted {
-            if self.resting(&name) {
+            let lock = self.start_lock(&name);
+            let starting = matches!(lock.try_lock(), Err(TryLockError::WouldBlock));
+            if starting || self.resting(&name) {
                 continue;
             }
-            // 先记上：起的这一阵里下一次心跳不再起一个
-            self.failed_at().insert(name.clone(), Instant::now());
             let plugins = self.clone();
             let _ = std::thread::Builder::new()
                 .name("plugin-resident".into())
-                .spawn(move || {
-                    if let Err(err) = plugins.get(&name) {
-                        crate::daemon::log(&format!("常驻的插件没起来：{}", err.message));
-                    }
-                });
+                .spawn(move || drop(plugins.get(&name)));
         }
     }
 
@@ -1248,20 +1347,33 @@ impl Plugins {
             }
         }
         let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        let quit: Vec<String> = (running.iter())
+            .filter(|(_, plugin)| !plugin.alive())
+            .map(|(name, _)| name.clone())
+            .collect();
         let gone: Vec<Arc<Running>> = (running.extract_if(|name, plugin| {
             if used.contains(name) || opens.contains(name) || residents.contains(name) {
                 plugin.touch();
             }
-            !plugin.alive() || plugin.idle() >= IDLE || !plugin.ping()
+            plugin.alive() && (plugin.idle() >= IDLE || !plugin.ping())
         }))
         .map(|(_, plugin)| plugin)
         .collect();
+        let steady: Vec<String> = (running.iter())
+            .filter(|(_, plugin)| plugin.alive() && plugin.started.elapsed() >= QUICK)
+            .map(|(name, _)| name.clone())
+            .collect();
         drop(running);
-        if !gone.is_empty() {
+        (self.failures()).retain(|name, _| !steady.contains(name));
+        if !gone.is_empty() || !quit.is_empty() {
             // 卡住的要等一阵才结束：不挡着调用的人
+            let plugins = self.clone();
             let _ = std::thread::Builder::new()
                 .name("plugin-stop".into())
-                .spawn(move || gone.iter().for_each(|plugin| plugin.stop()));
+                .spawn(move || {
+                    quit.iter().for_each(|name| plugins.bury(name));
+                    gone.iter().for_each(|plugin| plugin.stop());
+                });
         }
     }
 
@@ -1284,9 +1396,12 @@ impl Plugins {
             let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
             running.drain().map(|(_, plugin)| plugin).collect()
         };
-        // 先都关了标准输入再一个个等
-        all.iter().for_each(|plugin| plugin.close());
-        all.iter().for_each(|plugin| plugin.stop());
+        // 一起停：卡住的要等一阵，升级时新的常驻进程在等着接手
+        std::thread::scope(|scope| {
+            for plugin in &all {
+                scope.spawn(|| plugin.stop());
+            }
+        });
     }
 }
 
@@ -1295,6 +1410,60 @@ mod tests {
     use super::*;
     use fr_plugin::proto::{Screen, View, ViewAsk};
     use serde_json::{Value, json};
+
+    #[test]
+    fn 起不来的_歇着的时候不再起_自己要起的和用户要的分开() {
+        let root = std::env::temp_dir().join(format!("kuai-failed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let source = root.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        let manifest = |run: &str| {
+            format!("protocol = 4\nname = \"broken\"\nversion = \"0.1.0\"\nrun = [\"{run}\"]\n")
+        };
+        std::fs::write(source.join("plugin.toml"), manifest("kuai-no-such-program")).unwrap();
+        let plugins = Arc::new(Plugins::default());
+        plugins.load(root.join("home"));
+        plugins.add(&source.to_string_lossy(), true).unwrap();
+        let times = || plugins.failures().get("broken").map_or(0, |one| one.times);
+        let first = plugins.steady("broken").err().unwrap();
+        // 隔一会就来要一次的：歇着，回上次的错；用户要的马上再试
+        assert_eq!(plugins.steady("broken").err().unwrap(), first);
+        assert!(times() == 1 && plugins.resting("broken"));
+        assert!(plugins.get("broken").is_err() && times() == 2);
+        // 几个一起等的：前面那个没起来，后面的不再各起一遍
+        let lock = plugins.start_lock("broken");
+        let held = lock.lock().unwrap();
+        let waiting: Vec<_> = (0..3)
+            .map(|_| {
+                let plugins = plugins.clone();
+                std::thread::spawn(move || plugins.get("broken").is_err())
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(100));
+        drop(held);
+        assert!(waiting.into_iter().all(|one| one.join().unwrap()));
+        assert_eq!(times(), 3);
+        // 开发模式的改了文件，不等歇完就再试
+        std::fs::write(
+            source.join("plugin.toml"),
+            manifest("kuai-no-such-program-2"),
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        assert!(!plugins.resting("broken"));
+
+        // 起来没多久就自己退了的，也算没起来；被停下的不算
+        let up = plugins.get("claude-official").unwrap();
+        up.close();
+        let err = plugins.steady("claude-official").err().unwrap();
+        assert_eq!(err, exited());
+        assert!(plugins.get("claude-official").unwrap().alive());
+        assert!(!plugins.resting("claude-official"));
+        plugins.retry("claude-official");
+        plugins.halt("claude-official");
+        assert!(plugins.steady("claude-official").unwrap().alive());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn 文件预览_照扩展名找插件_坏文件报的是坏文件() {
@@ -1554,11 +1723,7 @@ name_en = "Append to file"
         assert!(plugins.configure("claude-official", &filled).is_err());
 
         // 起不来的过一阵才自己再试；改了设置、重新启用的马上试
-        let rest = || {
-            plugins
-                .failed_at()
-                .insert("events-test".into(), Instant::now())
-        };
+        let rest = || plugins.note_failed("events-test", RpcError::other("没起来"), false);
         rest();
         assert!(plugins.resting("events-test"));
         plugins.configure("events-test", &filled).unwrap();
