@@ -21,15 +21,20 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
     // 这几个读写这台电脑上的文件：经 `--host` 时碰不到那台主机的磁盘
     let local = matches!(
         cmd,
-        PluginCmd::Check { .. } | PluginCmd::Log { .. } | PluginCmd::Record { .. }
+        PluginCmd::New { .. }
+            | PluginCmd::Check { .. }
+            | PluginCmd::Log { .. }
+            | PluginCmd::Record { .. }
     );
     if local && super::client::remote().is_some() {
         return Err(out::usage(tr(
             "此命令需在插件所在的主机上运行，不支持 --host",
         )));
     }
-    if let PluginCmd::Check { dir } = cmd {
-        return check(ctx, &dir);
+    match cmd {
+        PluginCmd::New { dir } => return new(ctx, &dir),
+        PluginCmd::Check { dir } => return check(ctx, &dir),
+        _ => {}
     }
     let mut client = Client::connect(true)?;
     match cmd {
@@ -349,7 +354,7 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             let list: Plugins = client.call_as(m::PICK, json!(ask))?;
             print_programs(ctx, &list)
         }
-        PluginCmd::Check { .. } => Ok(()),
+        PluginCmd::New { .. } | PluginCmd::Check { .. } => Ok(()),
     }
 }
 
@@ -457,6 +462,82 @@ fn chosen(all: &str, group: &GroupImpl) -> String {
         ("", all) => tf!("指定 {name}", name = all),
         (pick, _) => tf!("单独指定 {name}", name = pick),
     }
+}
+
+/// `kuai plugin new` 写出来的几个文件（仓库里的 `plugins/sdk`）。
+const TEMPLATE: [(&str, &str); 3] = [
+    (
+        "plugin.toml",
+        include_str!("../../../../plugins/sdk/template/plugin.toml"),
+    ),
+    (
+        "main.js",
+        include_str!("../../../../plugins/sdk/template/main.js"),
+    ),
+    ("kuai.js", include_str!("../../../../plugins/sdk/kuai.js")),
+];
+/// 模板的清单里写的名字
+const TEMPLATE_NAME: &str = "my-plugin";
+
+/// `kuai plugin new <目录>`：照模板生成一个能运行的插件，名字取目录名。目录里有东西的不动。
+fn new(ctx: &Ctx, dir: &str) -> Result<()> {
+    let path = std::path::PathBuf::from(absolute(dir));
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !fr_plugin::manifest::valid_name(&name) {
+        return Err(out::usage(tf!(
+            "目录名用作插件名，只能包含小写字母、数字、-、_：{name}",
+            name = name.as_str()
+        )));
+    }
+    if std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_some()) {
+        return Err(out::failed(tf!(
+            "目录不为空：{path}",
+            path = path.display()
+        )));
+    }
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(&path)?;
+        for (file, text) in TEMPLATE {
+            // Windows 上编译的，源文件可能是 CRLF
+            let text = text.replace("\r\n", "\n").replace(TEMPLATE_NAME, &name);
+            std::fs::write(path.join(file), text)?;
+        }
+        Ok(())
+    };
+    write().map_err(|err| {
+        out::failed(tf!(
+            "无法写入 {path}：{err}",
+            path = path.display(),
+            err = err
+        ))
+    })?;
+    if ctx.json {
+        return out::json(&json!({ "name": name, "dir": path }));
+    }
+    if ctx.quiet {
+        return out::ids([path.to_string_lossy().as_ref()]);
+    }
+    outln!(
+        "{}",
+        tf!(
+            "已生成插件「{name}」：{path}",
+            name = name.as_str(),
+            path = path.display()
+        )
+    );
+    // 照敲进来的写，拷过去就能运行
+    let dir = match dir.contains(' ') {
+        true => format!("\"{dir}\""),
+        false => dir.to_string(),
+    };
+    outln!(
+        "{}",
+        tf!("以开发模式运行：kuai plugin dev {dir}", dir = dir.as_str())
+    );
+    Ok(())
 }
 
 /// `kuai plugin dev <目录>`：开发模式，直接运行那个目录里的代码。
@@ -636,7 +717,11 @@ fn check(ctx: &Ctx, dir: &str) -> Result<()> {
     }
     let probe = Probe::start(&manifest, &dir).map_err(out::failed)?;
     let hello = probe.handshake().map_err(out::failed)?;
-    lines.push(tf!("握手：通过（{lanes}）", lanes = hello.as_str()));
+    // 各道能同时处理几个请求：只有做 AI 程序的用得上
+    lines.push(match manifest.agent.is_some() {
+        true => tf!("握手：通过（{lanes}）", lanes = hello.as_str()),
+        false => tr("握手：通过").to_string(),
+    });
     let samples = samples(&dir);
     let wrong = probe.views(&samples);
     drop(probe);

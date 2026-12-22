@@ -27,7 +27,8 @@ fn dirs(group: &str) -> Vec<PathBuf> {
 
 #[test]
 fn 每份清单都读得进_没有写错的键() {
-    for dir in dirs("builtin").into_iter().chain(dirs("extra")) {
+    let template = plugins().join("sdk/template");
+    for dir in (dirs("builtin").into_iter().chain(dirs("extra"))).chain([template]) {
         let text = read(&dir.join("plugin.toml"));
         let manifest = Manifest::parse(&text).unwrap_or_else(|err| panic!("{dir:?}：{err}"));
         assert_eq!(Manifest::unread(&text), Vec::<String>::new(), "{dir:?}");
@@ -48,10 +49,6 @@ fn 每份清单都读得进_没有写错的键() {
 fn 各个插件里的_sdk_和源文件一样() {
     let source = read(&plugins().join("sdk/kuai.js"));
     for copy in dirs("extra").iter().map(|dir| dir.join("kuai.js")) {
-        // 两个示例还没换成它
-        if !copy.is_file() {
-            continue;
-        }
         assert!(
             read(&copy) == source,
             "{copy:?} 和 plugins/sdk/kuai.js 不一样"

@@ -229,6 +229,11 @@ pub enum PluginCmd {
         #[arg(long, value_name = trc("参数名", "组"), help = tr("只指定一个组：session、screen、quota、links"))]
         group: Option<String>,
     },
+    #[command(about = tr("在目录中生成一个可以运行的插件，名称取目录名"))]
+    New {
+        #[arg(value_name = trc("参数名", "目录"))]
+        dir: String,
+    },
     #[command(about = tr("检查目录中的插件：清单、能否启动和握手，用 samples 中的样本核对识别结果"))]
     Check {
         #[arg(value_name = trc("参数名", "目录"))]

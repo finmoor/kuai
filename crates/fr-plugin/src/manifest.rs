@@ -339,7 +339,7 @@ pub struct Preview {
 }
 
 /// 名字、编号的写法：小写字母、数字、- 和 _，最多 64 个字。
-fn plain(text: &str) -> bool {
+pub fn valid_name(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 64
         && (text.bytes())
@@ -358,7 +358,7 @@ impl Manifest {
                 crate::PROTOCOL
             ));
         }
-        if !plain(&manifest.name) {
+        if !valid_name(&manifest.name) {
             return Err("插件的名字只能是小写字母、数字、- 和 _".to_string());
         }
         if let Some(resume) = manifest
@@ -412,7 +412,7 @@ impl Manifest {
         }
         let mut notices: Vec<&str> = Vec::new();
         for notice in &manifest.notice {
-            if !plain(&notice.id) || notices.contains(&notice.id.as_str()) {
+            if !valid_name(&notice.id) || notices.contains(&notice.id.as_str()) {
                 return Err(format!(
                     "通知类型的编号只能是小写字母、数字、- 和 _，不能重复：{}",
                     notice.id
@@ -423,7 +423,9 @@ impl Manifest {
         for kind in &manifest.events.subscribe {
             let known = match kind.split_once('/') {
                 // 自己报的不能自己订：会来回叫
-                Some((plugin, id)) => plain(plugin) && plain(id) && plugin != manifest.name,
+                Some((plugin, id)) => {
+                    valid_name(plugin) && valid_name(id) && plugin != manifest.name
+                }
                 None => fr_core::notice::Kind::by_id(kind).is_some(),
             };
             if !known {
