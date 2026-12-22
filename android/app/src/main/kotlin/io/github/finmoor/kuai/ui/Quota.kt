@@ -59,7 +59,11 @@ import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.QuotaBoard
 import io.github.finmoor.kuai.core.QuotaRow
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -89,17 +93,22 @@ class QuotaHolder {
     var readAt by mutableLongStateOf(0L)
         private set
 
-    suspend fun load(core: Core, host: String, refresh: Boolean) {
-        if (loading) return
+    /** 一次读一份，后来的等前一份回来 */
+    private val turn = Mutex()
+
+    suspend fun load(core: Core, host: String, refresh: Boolean) = turn.withLock {
         loading = true
-        call { core.quotas(host, refresh) }
-            .onSuccess {
-                board = it
-                readAt = SystemClock.elapsedRealtime() - it.age.toLong() * 1000
-                error = null
-            }
-            .onFailure { error = it.reason() }
-        loading = false
+        // 切到后台、断线时协程取消，主机却还在读：照样等它回来、记下来，不然一直停在「正在读」，以后都不读了
+        withContext(NonCancellable) {
+            call { core.quotas(host, refresh) }
+                .onSuccess {
+                    board = it
+                    readAt = SystemClock.elapsedRealtime() - it.age.toLong() * 1000
+                    error = null
+                }
+                .onFailure { error = it.reason() }
+            loading = false
+        }
     }
 }
 
