@@ -9,7 +9,7 @@ async fn 右键会话导出对话_取消了还能再导出_存成_markdown(
     let mut ui = Ui::new(cx);
     ui.isolate_shell();
     let repo = changed_repo(&ui, "export");
-    let (command, _) = fake_claude(&ui);
+    let (command, config) = fake_claude(&ui);
     let mut settings = Ui::settings();
     settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
     let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
@@ -27,16 +27,22 @@ async fn 右键会话导出对话_取消了还能再导出_存成_markdown(
     in_window(cx, handle, |window, cx| {
         ws.update(cx, |ws, cx| ws.open_sessions(window, cx))
     });
-    // 回答进了记录再导出
-    let mut text = String::new();
+    // 回答进了记录、kuaid 认出它连着对话，再导出
+    wait(cx, "假 Claude Code 回答", |_| {
+        fake_recorded(&config, "收到：kuai-export-test")
+    })
+    .await;
+    let mut seen = String::new();
     for _ in 0..150 {
-        text = ui.kuai(&["session", "export", &id]);
-        if text.contains("收到：kuai-export-test") {
+        seen = ui.kuai(&["api", "talk.inspect", "{}"]);
+        if seen.contains("\"bound\": \"bound\"") {
             break;
         }
         cx.executor().timer(Duration::from_millis(100)).await;
     }
-    assert!(text.contains("收到：kuai-export-test"), "{text}");
+    assert!(seen.contains("\"bound\": \"bound\""), "{seen}");
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "hub-talk"))
+        .await;
 
     cx.wait_for(handle, WAIT, |window, _| {
         side_row(window, "hub-term").is_some()
