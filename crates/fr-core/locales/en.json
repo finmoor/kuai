@@ -4159,6 +4159,7 @@
   "· 闲置 10 分钟后结束": "· ends after 10 idle minutes",
   "在「{place}」中新建会话并继续对话": "Start a new session in “{place}” and continue the conversation",
   "未识别到原会话，无法继续对话": "Cannot continue: the original session was not found",
+  "{program} 的插件不支持继续对话": "The plugin for {program} cannot continue conversations",
   "工作树已删除，Claude Code 无法继续对话": "Cannot continue: the worktree was deleted",
   "任务已更换程序，无法继续对话": "Cannot continue: the task now uses a different program",
   "未找到该程序的预设，无法继续对话": "Cannot continue: no preset for this program",

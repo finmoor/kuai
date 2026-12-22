@@ -536,7 +536,16 @@ impl Native {
             reference: resume,
             ..LaunchAsk::default()
         };
-        (plugin.call(method, &ask)).map_err(|err| anyhow::anyhow!(err.said()))
+        plugin.call(method, &ask).map_err(|err| {
+            use fr_plugin::rpc::RpcError;
+            let label = || Program::by_id(program).map_or(program, |found| found.label());
+            // 没做这个方法的：用 Rust 写的回「不支持」
+            let undone = err.is(RpcError::METHOD_NOT_FOUND) || err == RpcError::unsupported();
+            match method == "resume" && undone {
+                true => anyhow::anyhow!(tf!("{program} 的插件不支持继续对话", program = label())),
+                false => anyhow::anyhow!(err.said()),
+            }
+        })
     }
 
     /// 终端 `term` 是「新建对话」开的、正要起 `program`：认出来以前会话列表里先报「正在启动」。`first`：
