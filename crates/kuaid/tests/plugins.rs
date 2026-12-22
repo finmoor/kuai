@@ -211,6 +211,18 @@ impl Drop for Home {
     }
 }
 
+/// 整个目录拷过去。
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let (at, to) = (entry.path(), to.join(entry.file_name()));
+        match at.is_dir() {
+            true => copy_dir(&at, &to),
+            false => std::fs::write(to, std::fs::read(&at).unwrap()).unwrap(),
+        }
+    }
+}
+
 /// 硬链接，不在一个盘上才拷贝。
 fn link(from: &Path, to: &Path) {
     if std::fs::hard_link(from, to).is_err() {
@@ -518,10 +530,17 @@ const picture = (data) => ({ type: "image", data, mimeType: "image/png" });
 const say = (role, content, more) => put({ type: "message", message: { role, content, ...more } });
 const answer = (words) => say("assistant", [text(words)], { stopReason: "stop" });
 
-let model = "big", effort = "low", draft = "", pasting = false, busy = false, panel = null, menu = null;
+let model = value("--model").split("/").at(-1) || "big", effort = value("--thinking") || "low";
+let draft = "", pasting = false, busy = false, panel = null, menu = null;
+const begin = () => {
+  if (fs.existsSync(file)) return;
+  put({ type: "model_change", provider: "acme", modelId: model });
+  put({ type: "thinking_level_change", thinkingLevel: effort });
+};
 const submit = (words) => {
   draft = "";
   if (words === "/model") return void (panel = MODELS.indexOf(model));
+  begin();
   say("user", [text(words)]);
   if (words === "慢慢来") busy = true;
   else if (words === "问我") menu = 0;
@@ -561,7 +580,7 @@ const draw = () => process.stdout.write("\x1b[H\x1b[2J" + [...body(), RULE, cwd,
 
 if (args.includes("--")) submit(args.slice(args.indexOf("--") + 1).join(" "));
 else if (!kept && !value("--session-id")) {
-  put({ type: "model_change", provider: "acme", modelId: model });
+  begin();
   say("user", [text("跑一下 <script>alert(1)</script>"), picture("AAEC")]);
   say("assistant", [["c1", "bash", { command: "echo built" }], ["c2", "read", { path: "shot.png" }]].map(([id, name, args]) => ({ type: "toolCall", id, name, arguments: args })), { stopReason: "toolUse" });
   say("toolResult", [text("built\n")], { toolCallId: "c1", isError: false });
@@ -609,7 +628,8 @@ fn fake_program(home: &mut Home, name: &str, script: &str) -> String {
     command
 }
 
-/// 装好替身的 `pi` 和它的插件：用 `command` 运行，在 `code` 目录里。
+/// 装好替身的 `pi` 和它的插件：用 `command` 运行，在 `code` 目录里。只能照 `command` 运行：Windows 上终端的
+/// `PATH` 是照系统的重新拼的，光写 `pi` 会起到装着的那个真的。
 struct Pi {
     home: Home,
     command: String,
@@ -630,6 +650,12 @@ impl Pi {
             command,
             code,
         })
+    }
+
+    /// 加一个运行替身的预设 `work`；`home` 是「配置目录」，空的不填。
+    fn preset(&self, home: &str) {
+        let args = ["--name", "work", "--command", &self.command, "--home", home];
+        self.home.kuai(&[&["preset", "add"], &args[..]].concat());
     }
 
     /// 新建对话，回会话的编号。`more` 盖在上面。
@@ -858,8 +884,7 @@ fn 自带程序_pi_另一套配置_休眠_归档后继续() {
     let (home, code) = (&pi.home, &pi.code);
     // 预设里填了「配置目录」：记录都在那里，不在默认的那个里
     let work = home.dir.join("pi work").to_string_lossy().into_owned();
-    let preset = ["--name", "work", "--command", &pi.command, "--home", &work];
-    home.kuai(&[&["preset", "add"], &preset[..]].concat());
+    pi.preset(&work);
     let term = home.kuai(&["session", "new", "--cwd", code, "-q", "--preset", "work"]);
     let shown = home.talking(&term, "idle");
     let conversation = &shown["talk"]["session"];
@@ -884,6 +909,241 @@ fn 自带程序_pi_另一套配置_休眠_归档后继续() {
     pi.send(&next, "还在吗");
     pi.said(&next, "收到：还在吗");
     pi.said(&next, "收到：醒了");
+}
+
+#[test]
+fn 自带程序_pi_定时任务_继续对话() {
+    let Some(pi) = Pi::new() else { return };
+    let (home, code) = (&pi.home, &pi.code);
+    pi.preset(&home.dir.join("pi work").to_string_lossy());
+    let task = [
+        "--name",
+        "跑测试",
+        "--repo",
+        code,
+        "--preset",
+        "work",
+        "--prompt",
+        "跑一下测试",
+    ];
+    let more = ["--model", "acme/small", "--effort", "high"];
+    home.kuai(&[&["task", "add"], &task[..], &more[..]].concat());
+    home.kuai(&["task", "run", "跑测试"]);
+    let runs = home.json(&["task", "runs", "跑测试"]);
+    let run = runs["items"][0]["id"].as_str().unwrap();
+    let term = runs["items"][0]["term"].as_str().unwrap();
+    // 照清单里参数的写法带上模型、思考深度；停在输入框上了再交提示词
+    let shown = home.talking(term, "idle");
+    assert_eq!(shown["talk"]["model"], "acme/small", "{shown}");
+    let list = home.json(&["session", "list"]).to_string();
+    assert!(list.contains("small • high"), "{list}");
+    pi.said(term, "收到：跑一下测试");
+
+    // 会话号记在这次运行上：运行记录里看它的对话，「继续对话」接着的还是这一个
+    let turn = home.wait("运行记下会话号", || {
+        let ask = json!({ "run": run }).to_string();
+        let (ok, out, _) = home.run(&["api", "task.turn", &ask]);
+        ok.then_some(out)
+    });
+    assert!(turn.contains("收到：跑一下测试"), "{turn}");
+    let next = home.api("task.continue", json!({ "run": run }));
+    let next = next["id"].as_str().unwrap();
+    let again = home.talking(next, "idle");
+    assert_eq!(again["talk"]["session"], shown["talk"]["session"]);
+    pi.send(next, "接着说");
+    pi.said(next, "收到：接着说");
+    pi.said(next, "收到：跑一下测试");
+}
+
+/// 只做 pi 的画面这一组的插件。
+const PI_VIEW: &str = r#"
+protocol = 4
+name = "pi-view"
+version = "0.1.0"
+run = ["node", "main.js"]
+
+[agent]
+for = "pi-agent/pi"
+
+[[agent.group]]
+id = "screen"
+features = [{ id = "view" }, { id = "act.send", by = "default", clear = "ctrl+u" }]
+"#;
+
+#[test]
+fn 选由谁做_记样本_更新_停用_卸载() {
+    let Some(pi) = Pi::new() else { return };
+    let home = &pi.home;
+    let source = home.dir.join("pi-view");
+    copy_dir(&repo("plugins/extra/pi"), &source);
+    std::fs::write(source.join("plugin.toml"), PI_VIEW).unwrap();
+    let from = source.to_string_lossy().into_owned();
+    home.kuai(&["plugin", "add", &from, "-q"]);
+    home.kuai(&["plugin", "enable", "pi-view", "--yes"]);
+
+    // 开着的会话的画面由谁做。没人做的是空的
+    let term = pi.open("一", json!({}));
+    let seen_by = |plugin: &str| {
+        home.wait(&format!("画面由「{plugin}」做"), || {
+            let shown = home.json(&["session", "show", &term]);
+            let by = shown["talk"]["by"].as_array()?.clone();
+            let screen = by.iter().find(|by| by["group"] == "screen");
+            let now = screen.map_or("", |by| by["plugin"].as_str().unwrap());
+            (now == plugin).then_some(())
+        });
+        let list = home.json(&["plugin", "programs"]);
+        let found = list["programs"].as_array().unwrap().iter();
+        let mut found = found.filter(|one| one["program"] == "pi-agent/pi");
+        let groups = found.next().unwrap()["groups"].as_array().unwrap().clone();
+        let by: Vec<&str> = (groups.iter().map(|one| one["by"].as_str().unwrap_or(""))).collect();
+        assert_eq!(by, ["pi-agent", plugin], "会话、画面");
+    };
+    // 先装的在前；指定了才换，只换指定的那一组
+    seen_by("pi-agent");
+    let screen = [
+        "plugin",
+        "use",
+        "pi-agent/pi",
+        "pi-view",
+        "--group",
+        "screen",
+    ];
+    home.kuai(&screen);
+    seen_by("pi-view");
+
+    // 把现在这一屏记成样本，核对时一起过
+    let record = [
+        "plugin",
+        "record",
+        &term,
+        &from,
+        "idle-now",
+        "--about",
+        "停在输入框",
+    ];
+    home.kuai(&record);
+    assert!(home.fails(&record).contains("样本已存在"));
+    let checked = home.kuai(&["plugin", "check", &from]);
+    assert!(checked.contains("样本：11 个，0 个不一致"), "{checked}");
+
+    // 来源变了：看得出有新的，更新以后要重新确认；没确认的这一阵画面没人做，不落到别家
+    assert_eq!(home.kuai(&["plugin", "outdated", "-q"]), "pi-view");
+    let updated = home.kuai(&["plugin", "update", "pi-view"]);
+    assert!(updated.contains("重新确认"), "{updated}");
+    seen_by("");
+    let ask = json!({ "id": term, "text": "没人做" }).to_string();
+    let failed = home.fails(&["api", "chat.send", &ask]);
+    assert!(failed.contains("请切换到终端"), "{failed}");
+    home.kuai(&["plugin", "enable", "pi-view", "--yes"]);
+    seen_by("pi-view");
+    pi.send(&term, "换了一家");
+    pi.said(&term, "收到：换了一家");
+
+    // 停用、卸载：指定它的也去掉，回到原来那家
+    home.kuai(&["plugin", "disable", "pi-view"]);
+    seen_by("pi-agent");
+    home.kuai(&["plugin", "remove", "pi-view", "--yes"]);
+    assert_eq!(home.newest(), "pi-agent");
+    assert!(!home.dir.join(".kuai/plugins/pi-view").exists());
+
+    // 带程序来的那个停用了：开着的只是终端；再启用，接着是对话
+    home.kuai(&["plugin", "disable", "pi-agent"]);
+    home.wait("不再是对话", || {
+        let shown = home.json(&["session", "show", &term]);
+        (shown["talk"].is_null() && shown["alive"] == true).then_some(())
+    });
+    home.kuai(&["plugin", "enable", "pi-agent", "--yes"]);
+    seen_by("pi-agent");
+    pi.said(&term, "收到：换了一家");
+}
+
+/// 本机的 git 服务（`git daemon`），`base` 下的仓库都能取。丢弃时结束。
+struct GitServer {
+    daemon: std::process::Child,
+    url: String,
+}
+
+impl GitServer {
+    fn new(base: &Path) -> GitServer {
+        let port = listener().local_addr().unwrap().port();
+        // 直接运行 git-daemon：经 git 转一道的话，结束的是转的那一层，它自己还留着
+        let programs = PathBuf::from(git(base, &["--exec-path"]));
+        let daemon = Command::new(programs.join("git-daemon"))
+            .args(["--listen=127.0.0.1", "--export-all"])
+            .arg(format!("--port={port}"))
+            .arg(format!("--base-path={}", base.display()))
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let url = format!("git://127.0.0.1:{port}");
+        let deadline = Instant::now() + TIMEOUT;
+        while TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert!(Instant::now() < deadline, "git daemon 没起来");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        GitServer { daemon, url }
+    }
+}
+
+impl Drop for GitServer {
+    fn drop(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+    }
+}
+
+#[test]
+fn 从_git_地址安装_更新_带到另一台主机() {
+    let (Some(home), Some(other)) = (Home::new(), Home::new()) else {
+        return;
+    };
+    home.kuai(&["plugin", "new", "my-tool"]);
+    let source = home.dir.join("my-tool");
+    git(&source, &["init", "-q"]);
+    let commit = |greeting: &str| {
+        let main = source.join("main.js");
+        let text = std::fs::read_to_string(&main).unwrap();
+        std::fs::write(&main, format!("{text}// {greeting}\n")).unwrap();
+        git(&source, &["add", "-A"]);
+        git(&source, &["commit", "-q", "-m", greeting]);
+        git(&source, &["rev-parse", "HEAD"])
+    };
+    commit("第一版");
+    let server = GitServer::new(&home.dir);
+    let url = format!("{}/my-tool", server.url);
+    let failed = home.fails(&["plugin", "add", &format!("{}/gone", server.url)]);
+    assert!(failed.contains("git clone 失败"), "{failed}");
+    assert_eq!(home.kuai(&["plugin", "add", &url, "-q"]), "my-tool");
+    home.kuai(&["plugin", "enable", "my-tool", "--yes"]);
+
+    // 有新提交才算有新版本
+    let outdated = |home: &Home| home.kuai(&["plugin", "outdated"]);
+    assert_eq!(outdated(&home), "所有插件均为最新");
+    let second = commit("第二版");
+    assert!(outdated(&home).contains(&second[..7]));
+    home.kuai(&["plugin", "update", "my-tool"]);
+    assert_eq!(outdated(&home), "所有插件均为最新");
+    let main = home.dir.join(".kuai/plugins/my-tool/main.js");
+    assert!(std::fs::read_to_string(main).unwrap().contains("第二版"));
+
+    // `kuai plugin copy` 用的两个请求：打成一份，装到另一台（这里是另一个常驻进程），来源跟着过去
+    let pack = home.dir.join("pack").to_string_lossy().into_owned();
+    let ask = json!({ "name": "my-tool" }).to_string();
+    let about = home.kuai(&["api", "plugin.export", &ask, "--output", &pack]);
+    other.kuai(&["api", "plugin.import", &about, "--input", &pack]);
+    let file = other.write("a.txt", "a");
+    let run = ["plugin", "run", "my-tool/hello", "--file", &file];
+    assert!(!other.run(&run).0, "还没确认");
+    other.kuai(&["plugin", "enable", "my-tool", "--yes"]);
+    assert_eq!(
+        other.kuai(&["plugin", "commands", "-q"]),
+        "my-tool/hello",
+        "拿去就能用"
+    );
+    assert_eq!(other.kuai(&run), format!("你好，{file}"));
+    let third = commit("第三版");
+    assert!(outdated(&other).contains(&third[..7]));
 }
 
 /// 自己做动作的插件：不往终端里写，记下 kuaid 交来的，再照它变。说「问我」「要批准」「慢慢来」各有各的

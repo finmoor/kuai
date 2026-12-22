@@ -53,16 +53,15 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             if ctx.json {
                 return out::json(&json!({ "commands": commands }));
             }
+            // `kuai plugin run` 认的写法
+            let full = |one: &api::Command| format!("{}/{}", one.plugin, one.id);
             if ctx.quiet {
-                return out::ids(commands.iter().map(|one| one.id.as_str()));
+                let ids: Vec<String> = commands.iter().map(full).collect();
+                return out::ids(ids.iter().map(String::as_str));
             }
             let mut table = Table::new(&[tr("命令"), tr("名称"), tr("适用于")]);
             for one in &commands {
-                table.row(vec![
-                    format!("{}/{}", one.plugin, one.id),
-                    one.name.clone(),
-                    one.wheres.join(tr("、")),
-                ]);
+                table.row(vec![full(one), one.name.clone(), one.wheres.join(tr("、"))]);
             }
             table.print()
         }
