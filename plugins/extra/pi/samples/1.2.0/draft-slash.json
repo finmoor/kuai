@@ -2,7 +2,6 @@
   "about": "敲了 /model 还没回车：输入框下面弹出命令候选",
   "screen": {
     "rev": 1,
-    "seq": 0,
     "cols": 120,
     "rows": 32,
     "alt": true,

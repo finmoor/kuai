@@ -2,7 +2,6 @@
   "about": "要人确认（两条横线之间的）：直接调 Bash",
   "screen": {
     "rev": 1,
-    "seq": 0,
     "cols": 120,
     "rows": 32,
     "alt": false,

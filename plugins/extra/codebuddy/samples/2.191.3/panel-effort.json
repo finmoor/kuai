@@ -2,7 +2,6 @@
   "about": "思考深度的面板（会改全局设置，只请人到终端操作）",
   "screen": {
     "rev": 1,
-    "seq": 0,
     "cols": 120,
     "rows": 30,
     "alt": false,

@@ -2,7 +2,6 @@
   "about": "在干活：上横线里带着转圈",
   "screen": {
     "rev": 8,
-    "seq": 0,
     "cols": 120,
     "rows": 30,
     "alt": true,

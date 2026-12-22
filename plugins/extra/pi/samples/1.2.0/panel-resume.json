@@ -2,7 +2,6 @@
   "about": "恢复会话的面板（/resume）：按键提示在标题下面",
   "screen": {
     "rev": 1,
-    "seq": 0,
     "cols": 120,
     "rows": 32,
     "alt": true,

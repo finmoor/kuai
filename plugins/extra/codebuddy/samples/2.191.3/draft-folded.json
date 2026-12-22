@@ -2,7 +2,6 @@
   "about": "贴进去 30 行，折成了一行摘要",
   "screen": {
     "rev": 1,
-    "seq": 0,
     "cols": 120,
     "rows": 30,
     "alt": false,

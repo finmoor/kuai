@@ -2,7 +2,6 @@
   "about": "在干活：输入框上面有转圈的一行",
   "screen": {
     "rev": 1,
-    "seq": 0,
     "cols": 120,
     "rows": 30,
     "alt": false,

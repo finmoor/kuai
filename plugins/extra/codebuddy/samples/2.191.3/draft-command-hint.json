@@ -2,7 +2,6 @@
   "about": "敲了 /model：右边淡色的是参数提示",
   "screen": {
     "rev": 1,
-    "seq": 0,
     "cols": 120,
     "rows": 32,
     "alt": false,

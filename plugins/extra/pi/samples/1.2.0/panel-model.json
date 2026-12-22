@@ -2,7 +2,6 @@
   "about": "选模型的面板（/model）",
   "screen": {
     "rev": 17,
-    "seq": 0,
     "cols": 120,
     "rows": 30,
     "alt": true,
