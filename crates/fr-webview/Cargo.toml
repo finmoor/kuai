@@ -1,0 +1,26 @@
+[package]
+name = "fr-webview"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fr-core.workspace = true
+fr-ui.workspace = true
+gpui-kit.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+log.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# WebView2 的 COM 接口；加载器（WebView2LoaderStatic.lib）静态链接，不另带 DLL
+webview2-com = "0.39.1"
+# 要的特性加在根 Cargo.toml
+windows.workspace = true
+# 被对话框盖住时垫在下面的照片
+image.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

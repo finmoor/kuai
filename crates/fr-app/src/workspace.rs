@@ -2860,11 +2860,11 @@ impl Workspace {
         }
     }
 
-    /// Ctrl+Shift+V：当前仓库文件页上的 Markdown 在预览和源文件之间切换。
+    /// Ctrl+Shift+V：当前仓库文件页上的 Markdown、网页在预览和源文件之间切换。
     pub fn preview_in_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.active_repo() {
             tab.shown(cx)
-                .update(cx, |view, cx| view.toggle_markdown_preview(window, cx));
+                .update(cx, |view, cx| view.toggle_preview(window, cx));
         }
     }
 
@@ -3010,11 +3010,11 @@ impl Workspace {
         let mut runners = std::collections::HashMap::new();
         let keymap = &self.app.read(cx).settings.keymap;
         // 各条做得成做不成，照实际处理它的地方的条件（原来只看 Git、文件两组要仓库页，别的选了
-        // 没反应，还记进「最近用过」）：会话页那几个只在会话页、仓库终端页接；Markdown 预览要在
-        // 文件页开着 Markdown；预设要是新终端开在的那台主机上有的（同快捷键，见 `active_machine`）
+        // 没反应，还记进「最近用过」）：会话页那几个只在会话页、仓库终端页接；「切换预览」要在文件页
+        // 开着 Markdown、网页；预设要是新终端开在的那台主机上有的（同快捷键，见 `active_machine`）
         let shown = repo.map(|repo| repo.read(cx));
         let on_hub = self.page == Page::Terms && !self.showing_settings;
-        let markdown = shown.is_some_and(|view| view.can_preview_markdown());
+        let previewable = shown.is_some_and(|view| view.can_toggle_preview());
         let presets: Vec<String> = (fr_ui::presets::all(&self.active_machine(cx), cx).into_iter())
             .map(|preset| preset.id)
             .collect();
@@ -3045,8 +3045,8 @@ impl Workspace {
                 Some(tr("不在仓库页"))
             } else if entry.group == fr_ui::keymap::Group::Hub && !on_hub {
                 Some(tr("不在会话页"))
-            } else if entry.id == "file.preview" && !markdown {
-                Some(tr("未打开 Markdown 文件"))
+            } else if entry.id == "file.preview" && !previewable {
+                Some(tr("未打开可预览的文件"))
             } else if missing_preset {
                 Some(tr("此主机上未找到该预设"))
             } else {

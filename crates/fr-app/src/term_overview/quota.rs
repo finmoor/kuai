@@ -28,6 +28,7 @@ const TICK: Duration = Duration::from_secs(30);
 const WARN: u8 = 75;
 /// 详情浮层的宽度
 const POP_WIDTH: f32 = 324.;
+const POP_RADIUS: f32 = 12.;
 /// 一行的高度
 const ROW: f32 = 32.;
 
@@ -851,7 +852,7 @@ impl QuotaPanel {
             .max_h(px(640.))
             .overflow_y_scroll()
             .py(px(6.))
-            .rounded(px(12.))
+            .rounded(px(POP_RADIUS))
             .border_1()
             .border_color(tones.line_strong)
             .bg(popover)
@@ -882,7 +883,12 @@ impl QuotaPanel {
                     .anchor(Anchor::BottomLeft)
                     .position(at)
                     .snap_to_window_with_margin(px(8.))
-                    .child(card),
+                    .child(
+                        div()
+                            .relative()
+                            .child(card)
+                            .child(fr_ui::floating::mark(px(POP_RADIUS))),
+                    ),
             )
             .with_priority(gpui_kit::base::POPUP_PRIORITY)
             .into_any_element(),

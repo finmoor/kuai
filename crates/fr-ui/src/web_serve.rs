@@ -48,6 +48,9 @@ const IDLE: Duration = Duration::from_secs(15);
 const MAX_CONNS: usize = 64;
 /// 交给浏览器打开的一次性地址多久不用就作废
 const TICKET_TIME: Duration = Duration::from_secs(120);
+/// 自带的页面（报错、目录里有什么）的开头：跟着深浅色
+const HEAD: &str = "<!doctype html><meta charset=\"utf-8\">\
+     <meta name=\"color-scheme\" content=\"light dark\">";
 
 /// 一个仓库：用哪个通道读、仓库根在哪、在哪个端口上。
 struct Site {
@@ -89,7 +92,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// 仓库里 `path`（相对仓库根、`/` 分隔）交给浏览器打开的地址（一次性的，见模块说明）。仓库第一次用
 /// 时给它一个端口；`channel` 是这个仓库现在的通道，同一个仓库再来时换成它（连接断过、换过）。
-pub(crate) fn url_for(entry: &RepoEntry, channel: Channel, path: &str) -> Result<String, String> {
+pub fn url_for(entry: &RepoEntry, channel: Channel, path: &str) -> Result<String, String> {
     let mut server = lock(&SERVER);
     let server = server.get_or_insert_with(|| Server {
         state: Arc::default(),
@@ -401,8 +404,8 @@ struct Reply {
 impl Reply {
     fn page(status: &'static str, title: &str, text: &str) -> Self {
         let body = format!(
-            "<!doctype html><meta charset=\"utf-8\"><title>{title}</title>\
-             <body style=\"font:14px system-ui,sans-serif;margin:40px;color:#444\">\
+            "{HEAD}<title>{title}</title>\
+             <body style=\"font:14px system-ui,sans-serif;margin:40px\">\
              <h3>{title}</h3><p>{text}</p></body>",
             title = escape(title),
             text = escape(text)
@@ -754,7 +757,7 @@ fn listing(channel: &Channel, root: &str, dir: &str) -> Option<Reply> {
         false => dir.to_string(),
     };
     let mut body = format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>{title}</title>\
+        "{HEAD}<title>{title}</title>\
          <body style=\"font:14px system-ui,sans-serif;margin:32px\"><h3>{title}/</h3><ul>",
         title = escape(&title)
     );

@@ -8,6 +8,13 @@ use gpui_kit::Window;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Hwnd(isize);
 
+impl Hwnd {
+    /// 交给系统接口的句柄值。
+    pub fn raw(self) -> isize {
+        self.0
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use super::Hwnd;

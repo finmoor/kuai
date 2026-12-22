@@ -240,7 +240,7 @@ pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
 /// - `--uninstall`：开机自启指向这个程序的话删掉（指向别处的，比如另一份解压版，不动）；
 ///   再带 `--forget-passwords` 时把存的密码、口令也删掉；再带 `--remove-local-kuaid` 时停掉本机的
 ///   kuaid、删掉 `~/.kuai` 和装进各程序的 kuai 技能（见 [`remove_local_kuaid`]）；发系统通知用的标识和
-///   图标也删掉。
+///   图标、网页视图的缓存也删掉。
 fn uninstall_command() -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
@@ -260,6 +260,7 @@ fn uninstall_command() -> Option<i32> {
         let _ = autostart::set(false);
     }
     toast::unregister();
+    let _ = std::fs::remove_dir_all(fr_webview::data_dir());
     if has("--forget-passwords") {
         secrets::forget_all();
     }
@@ -518,6 +519,7 @@ fn main() {
             gpui_kit::init(cx);
             // Linux 上挑等宽字体（没有 Consolas）
             fonts::init(cx);
+            fr_ui::floating::init(cx);
             // 组件库自带的文字（输入框的右键菜单、对话框的关闭按钮等）跟着界面语言
             gpui_kit::component::set_locale(fr_core::i18n::lang().code());
             cx.bind_keys([

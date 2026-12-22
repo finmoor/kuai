@@ -515,7 +515,10 @@ impl TermOverview {
             .bg(tones.card)
             .overflow_hidden()
             .text_size(ui::text_px(13.5))
-            .when(shadow_float, |card| card.shadow_lg().occlude())
+            .when(shadow_float, |card| {
+                let mark = fr_ui::floating::mark(px(16.)).inset(px(-1.));
+                card.relative().shadow_lg().occlude().child(mark)
+            })
             .child(section().child(host_row).child(code_row))
             .children(git_rows)
             .children(providers)

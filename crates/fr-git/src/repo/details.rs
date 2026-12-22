@@ -3,7 +3,7 @@
 
 use fr_core::i18n::tr;
 use fr_core::tf;
-use fr_ui::ui;
+use fr_ui::{floating, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::DropdownMenu as _;
@@ -15,6 +15,7 @@ use super::{RepoEvent, RepoView};
 
 /// 面板的宽度（同会话页）
 const CARD_WIDTH: f32 = 280.;
+const CARD_RADIUS: f32 = 16.;
 /// 面板里一行的高度、圆角
 const ROW_HEIGHT: f32 = 36.;
 const ROW_RADIUS: f32 = 9.;
@@ -166,7 +167,7 @@ impl RepoView {
             .right(px(12.))
             .w(px(CARD_WIDTH))
             .max_h_full()
-            .rounded(px(16.))
+            .rounded(px(CARD_RADIUS))
             .border_1()
             .border_color(border)
             .bg(tones.card)
@@ -181,6 +182,7 @@ impl RepoView {
                     .border_color(border)
                     .child(self.render_session_rows(cx)),
             )
+            .child(floating::mark(px(CARD_RADIUS)).inset(px(-1.)))
             .into_any_element()
     }
 

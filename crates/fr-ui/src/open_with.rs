@@ -30,7 +30,12 @@ fn extension(path: &str) -> String {
 
 /// 浏览器看的文件：网页、SVG。
 pub fn is_web(path: &str) -> bool {
-    matches!(extension(path).as_str(), "html" | "htm" | "xhtml" | "svg")
+    is_html(path) || extension(path) == "svg"
+}
+
+/// 网页。
+pub fn is_html(path: &str) -> bool {
+    matches!(extension(path).as_str(), "html" | "htm" | "xhtml")
 }
 
 /// Markdown。

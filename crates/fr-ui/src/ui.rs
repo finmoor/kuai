@@ -21,6 +21,8 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::floating::tracked;
+
 /// 行和小块的圆角。
 pub const RADIUS: f32 = 6.;
 
@@ -174,14 +176,15 @@ pub fn full_text_tip(text: SharedString, window: &mut Window, cx: &mut App) -> A
     if hold_tip(window, cx) {
         return no_tip(cx);
     }
-    Tooltip::element(move |_, _| {
+    let tip = Tooltip::element(move |_, _| {
         // 文字里的换行各占一行
         v_flex()
             .max_w(px(560.))
             .whitespace_normal()
             .children(text.split('\n').map(|line| div().child(line.to_string())))
     })
-    .build(window, cx)
+    .build(window, cx);
+    tracked(tip, cx)
 }
 
 /// 两行的提示：上面一行正文，下面一行小一号的次要文字（名字和路径）。
@@ -195,14 +198,15 @@ pub fn two_line_tip(
         return no_tip(cx);
     }
     let muted = cx.theme().muted_foreground;
-    Tooltip::element(move |_, _| {
+    let tip = Tooltip::element(move |_, _| {
         v_flex()
             .max_w(px(560.))
             .whitespace_normal()
             .child(title.clone())
             .child(div().text_xs().text_color(muted).child(sub.clone()))
     })
-    .build(window, cx)
+    .build(window, cx);
+    tracked(tip, cx)
 }
 
 /// 主窗口根上放一个：右键菜单弹出来时，不让悬停提示盖在它上面。配合 [`menu_is_open`] 用。
@@ -300,7 +304,8 @@ pub fn tip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> 
     if hold_tip(window, cx) {
         return no_tip(cx);
     }
-    Tooltip::new(text.into()).build(window, cx)
+    let tip = Tooltip::new(text.into()).build(window, cx);
+    tracked(tip, cx)
 }
 
 /// 带一个按钮的通知。文字和按钮一行放得下时并排；放不下时按钮换到下一行、靠右，文字占满整行。

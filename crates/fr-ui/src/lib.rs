@@ -11,6 +11,7 @@ pub mod diagnose;
 pub mod elevate;
 pub mod ext_tools;
 pub mod failure;
+pub mod floating;
 pub mod fonts;
 pub mod graph_paint;
 pub mod history;
