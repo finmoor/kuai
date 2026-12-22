@@ -140,7 +140,7 @@ fn run(rx: mpsc::Receiver<Msg>, mut state: State, mut on_change: impl FnMut()) -
 
 /// 目录的身份：删掉再在原处建一个同名的，就不一样了。
 #[derive(PartialEq, Eq)]
-struct DirId {
+pub struct DirId {
     #[cfg(unix)]
     dev: u64,
     #[cfg(unix)]
@@ -156,7 +156,7 @@ struct DirId {
 
 impl DirId {
     /// 不存在、不是目录、打不开的是空的。
-    fn of(path: &Path) -> Option<Self> {
+    pub fn of(path: &Path) -> Option<Self> {
         let meta = std::fs::metadata(path).ok().filter(|meta| meta.is_dir())?;
         #[cfg(unix)]
         {

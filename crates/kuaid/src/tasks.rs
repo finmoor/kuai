@@ -158,8 +158,12 @@ pub struct Tasks {
     left_pending: Mutex<HashSet<String>>,
     queue: Mutex<Queue>,
     hold: Mutex<Hold>,
-    /// 触发器最近一次叫各个任务的时刻和原因
-    fired: Mutex<HashMap<String, (Instant, String)>>,
+    /// 触发器最近一次叫各个任务的时刻
+    fired: Mutex<HashMap<String, Instant>>,
+    /// 触发器叫的里面，这个进程已经在启动的（[`TaskFile::owed`] 的运行记录编号）
+    owing: Mutex<HashSet<String>>,
+    /// 常驻进程要退出了：触发器再叫的只记下，下一个常驻进程启动它
+    closing: AtomicBool,
     /// 「上一次仍在运行」就跳过的任务，正在检查、启动中的：检查和登记之间没有空隙
     starting: Mutex<HashSet<String>>,
     /// 在等代理的运行（[`Outcome::Waiting`]，编号是占好的运行记录编号）：不存盘，推给订阅的、
@@ -213,6 +217,12 @@ impl Tasks {
     pub fn new(path: PathBuf) -> Tasks {
         let mut file = tasks::load(&path);
         kept_leftovers(&mut file);
+        // 命令没输完就退出了的，那次已经有了记录（见 [`Self::undelivered`]）：另算一次
+        for ix in 0..file.owed.len() {
+            if file.runs.iter().any(|run| run.id == file.owed[ix].run) {
+                file.owed[ix].run = file.reserve_run();
+            }
+        }
         let left_pending = (file.runs.iter())
             .filter(|run| run.pending)
             .map(|run| run.id.clone())
@@ -229,6 +239,8 @@ impl Tasks {
             queue: Mutex::default(),
             hold: Mutex::default(),
             fired: Mutex::default(),
+            owing: Mutex::default(),
+            closing: AtomicBool::default(),
             starting: Mutex::default(),
             waiting: Mutex::default(),
             cancelled: Mutex::default(),
@@ -594,6 +606,8 @@ impl Tasks {
         if !jobs.is_empty() {
             self.dispatch(shared, jobs);
         }
+        // 上一个常驻进程留下的、换程序没换成时留着的
+        self.start_owed(shared);
     }
 
     /// 到期的交给工作线程启动（最多 [`MAX_STARTS`] 个线程），调度线程不等。
@@ -685,15 +699,12 @@ impl Tasks {
             at,
             started: now_secs(),
             trigger,
-            // 触发器叫起来的：它说的原因
-            cause: match trigger {
-                Trigger::Event => (self.fired.locked().get(&task.id))
-                    .map(|(_, summary)| summary.clone())
-                    .unwrap_or_default(),
-                _ => String::new(),
-            },
             ..Default::default()
         };
+        // 触发器叫起来的：它说的原因
+        if let Some(owed) = (self.file.locked().owed.iter()).find(|one| one.run == run.id) {
+            run.cause = owed.summary.clone();
+        }
         // 检查「上一次仍在运行」和登记这一次之间占着位，同时来的两次不会都通过。仅一次的到点运行
         // 不看：跳过就再也不运行，开着的只会是手动试运行的
         let only_chance =
@@ -742,18 +753,24 @@ impl Tasks {
             Ok(task) => task,
             Err(reason) => return self.dropped(shared, &task, run, reason),
         };
-        let typing = match self.launch(shared, &task, &at, &mut run) {
-            Ok(typing) => typing,
-            Err(err) => {
-                run.outcome = Outcome::Failed;
-                run.reason = format!("{err:#}");
-                crate::daemon::log(&format!("定时任务「{}」运行失败：{err:#}", task.name));
-                None
+        let typing = loop {
+            // 正在换成新程序：等着。换成了由它接着启动（没启动完的都记在盘上），没换成的接着来
+            shared.terms.wait_opens();
+            match self.launch(shared, &task, &at, &mut run) {
+                Ok(typing) => break typing,
+                // 刚要开就换了
+                Err(_) if shared.terms.opens_held() => {}
+                Err(err) => {
+                    run.outcome = Outcome::Failed;
+                    run.reason = format!("{err:#}");
+                    crate::daemon::log(&format!("定时任务「{}」运行失败：{err:#}", task.name));
+                    break None;
+                }
             }
         };
         let recorded = self.record(shared, &task, run);
         if let Some(typing) = typing {
-            self.type_in(shared, typing, &task, hold);
+            self.type_in(shared, typing, &task, &recorded.id, hold);
         }
         recorded
     }
@@ -802,13 +819,13 @@ impl Tasks {
 
     /// 记下运行记录以后在后台输入命令。输完（[`Self::delivered`]）以前运行记录带着
     /// [`Run::pending`]；`hold` 的，存盘的游标也停到那时。
-    fn type_in(&self, shared: &Arc<Shared>, typing: Typing, task: &Task, hold: bool) {
+    fn type_in(&self, shared: &Arc<Shared>, typing: Typing, task: &Task, run: &str, hold: bool) {
         if hold {
             // 这一张占位由输命令的线程放开：工作线程放开它自己那张时游标还停着
             self.hold.lock().unwrap_or_else(|e| e.into_inner()).inflight += 1;
         }
         let weak = Arc::downgrade(shared);
-        let task = task.clone();
+        let (task, run) = (task.clone(), run.to_string());
         std::thread::spawn(move || {
             let Typing {
                 session,
@@ -822,6 +839,7 @@ impl Tasks {
                 return;
             };
             shared.tasks.delivered(&term, term_at, reason, &task);
+            shared.tasks.settle(&run);
             if hold {
                 shared.tasks.finish_job();
             }
@@ -1022,9 +1040,11 @@ impl Tasks {
         if let Some(reason) = reason {
             add_reason(run, tr(reason));
         }
-        if spends_once(run, task) {
+        let (id, spends) = (run.id.clone(), spends_once(run, task));
+        if spends {
             spend(&mut file, task);
         }
+        self.paid(&mut file, &id);
         self.commit(&file);
     }
 
@@ -1094,9 +1114,13 @@ impl Tasks {
         }
         let mut file = self.file.locked();
         let shown = self.unshow(&run.id);
+        // 命令还要输的，输完才算启动完
+        let paid = !run.pending && self.paid(&mut file, &run.id);
         let Some(keep) = file.task(&task.id).map(|task| task.keep) else {
-            if shown {
-                self.notify(&file);
+            match (paid, shown) {
+                (true, _) => drop(self.commit(&file)),
+                (false, true) => self.notify(&file),
+                (false, false) => {}
             }
             return run;
         };
@@ -1142,6 +1166,7 @@ impl Tasks {
     /// 结束，不然重启以后这几次只剩「已结束」，看不到最后的画面。返回删没有改动的工作树的线程：
     /// 终端结束以后才删得掉（Windows 上 shell 还在时目录删不掉），退出前等它们一会儿。
     pub fn stopping(&self, shared: &Shared) -> Vec<std::thread::JoinHandle<()>> {
+        self.closing.store(true, Ordering::SeqCst);
         let mut file = self.file.locked();
         let open: Vec<String> = file
             .runs
@@ -1326,34 +1351,80 @@ impl Tasks {
     }
 
     /// 触发器说这个任务该运行了：照到点运行那样起一次（「上次运行尚未结束时」的规矩照旧）。同一个
-    /// 任务 [`FIRE_GAP`] 以内再叫的不理。`summary` 是它说的原因，记进这次运行。
+    /// 任务 [`FIRE_GAP`] 以内再叫的不理。`summary` 是它说的原因，记进这次运行。先记在盘上
+    /// （[`TaskFile::owed`]）再启动：没启动完常驻进程就退出、换成新程序的，由下一个启动。
     pub fn fire(&self, shared: &Arc<Shared>, id: &str, summary: &str) {
-        let task = {
-            let file = self.file.locked();
-            file.task(id)
-                .filter(|task| task.enabled && task.on.is_some())
-                .cloned()
-        };
-        let Some(task) = task else {
-            return;
-        };
         {
-            let mut fired = self.fired.locked();
-            let recent = (fired.get(id)).is_some_and(|(at, _)| at.elapsed() < FIRE_GAP);
-            if recent {
+            let mut file = self.file.locked();
+            if !(file.task(id)).is_some_and(|task| task.enabled && task.on.is_some()) {
                 return;
             }
-            fired.insert(id.to_string(), (Instant::now(), summary.to_string()));
-        }
-        let shared = shared.clone();
-        let spawned = std::thread::Builder::new()
-            .name("kuaid-task-fire".into())
-            .spawn(move || {
-                let at = clock::now().wall;
-                (shared.tasks).start_run(&shared, &task, at, Trigger::Event, false, String::new());
+            let mut fired = self.fired.locked();
+            if (fired.get(id)).is_some_and(|at| at.elapsed() < FIRE_GAP) {
+                return;
+            }
+            fired.insert(id.to_string(), Instant::now());
+            let run = file.reserve_run();
+            file.owed.push(tasks::Owed {
+                run,
+                task: id.to_string(),
+                summary: summary.to_string(),
             });
-        if let Err(err) = spawned {
-            crate::daemon::log(&format!("无法启动触发的定时任务：{err}"));
+            self.commit(&file);
+        }
+        self.start_owed(shared);
+    }
+
+    /// 触发器叫了、还没在启动的，各起一个线程启动。常驻进程正要退出、换成新程序的留给下一个。
+    fn start_owed(&self, shared: &Arc<Shared>) {
+        if self.closing.load(Ordering::SeqCst) || shared.terms.opens_held() {
+            return;
+        }
+        let owed: Vec<tasks::Owed> = {
+            let file = self.file.locked();
+            let mut owing = self.owing.locked();
+            (file.owed.iter())
+                .filter(|one| owing.insert(one.run.clone()))
+                .cloned()
+                .collect()
+        };
+        for one in owed {
+            let (shared, run) = (shared.clone(), one.run.clone());
+            let spawned = std::thread::Builder::new()
+                .name("kuaid-task-fire".into())
+                .spawn(move || {
+                    let tasks = &shared.tasks;
+                    let task = (tasks.file.locked().task(&one.task))
+                        .filter(|task| task.enabled && task.on.is_some())
+                        .cloned();
+                    match task {
+                        Some(task) => {
+                            let at = clock::now().wall;
+                            tasks.start_run(&shared, &task, at, Trigger::Event, false, one.run);
+                        }
+                        // 这一阵里删了、停用了
+                        None => tasks.settle(&one.run),
+                    }
+                });
+            if let Err(err) = spawned {
+                self.owing.locked().remove(&run);
+                crate::daemon::log(&format!("无法启动触发的定时任务：{err}"));
+            }
+        }
+    }
+
+    /// 触发器叫起来的这一次启动完了（跳过、失败的也算）：不再记着。原来就没记着的是 false。
+    fn paid(&self, file: &mut TaskFile, run: &str) -> bool {
+        self.owing.locked().remove(run);
+        let before = file.owed.len();
+        file.owed.retain(|one| one.run != run);
+        file.owed.len() != before
+    }
+
+    fn settle(&self, run: &str) {
+        let mut file = self.file.locked();
+        if self.paid(&mut file, run) {
+            self.commit(&file);
         }
     }
 
@@ -1956,6 +2027,7 @@ fn run_name(task: &Task) -> String {
 fn pushed(file: &TaskFile, waiting: &[Run]) -> TaskFile {
     let mut copy = file.clone();
     copy.clock = Some(clock::now().clock);
+    copy.owed.clear();
     copy.runs.splice(0..0, waiting.iter().cloned());
     copy
 }
@@ -2724,6 +2796,83 @@ mod tests {
         assert!(!launched(&file, "a", &at(3, 0), &retry));
         assert!(launched(&file, "a", &at(3, 0), &HashSet::new()));
         assert!(file.task("a").unwrap().enabled);
+    }
+
+    #[test]
+    fn 触发器叫了_没启动完常驻进程就退出_下一个接着启动() {
+        let dir = crate::files::tests::TempDir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        // 每次是另一个常驻进程，读同一份文件
+        let daemon = || {
+            let workspaces = crate::workspaces::Workspaces::new(dir.0.join("workspaces.json"));
+            let (terms, _) = crate::term::tests::fake_registry();
+            Shared::with_dirs(terms, None, "1.0.0".into(), dir.0.clone(), workspaces)
+        };
+        let runs = |shared: &Arc<Shared>, count: usize| {
+            let since = Instant::now();
+            loop {
+                let file = shared.tasks.get();
+                // 推给客户端的不带
+                assert!(file.owed.is_empty());
+                if file.runs.len() == count {
+                    return file.runs;
+                }
+                assert!(since.elapsed() < Duration::from_secs(10), "{:?}", file.runs);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let shared = daemon();
+        let mut task = sample("a", Schedule::Manual, Missed::Skip);
+        task.repo = dir.0.to_string_lossy().into_owned();
+        task.custom = true;
+        task.launch = fr_core::task::custom_launch("kuai-test-program");
+        task.on = Some(fr_core::tasks::On::default());
+        let set = TaskOp::Set {
+            task: Box::new(task),
+            new: false,
+        };
+        shared.tasks.apply(&[set]).unwrap();
+        // 正在换成新程序：记下，不启动；5 秒内又叫的不理
+        shared.terms.hold_opens();
+        shared.tasks.fire(&shared, "a", "a.txt");
+        shared.tasks.fire(&shared, "a", "b.txt");
+        shared.tasks.start_owed(&shared);
+        assert!(shared.tasks.get().runs.is_empty());
+
+        // 换过来的接着启动；命令还没输完它也退出了
+        let second = daemon();
+        second.tasks.start_owed(&second);
+        second.tasks.start_owed(&second);
+        let first = runs(&second, 1).remove(0);
+        assert_eq!((first.outcome, first.pending), (Outcome::Started, true));
+        assert_eq!(
+            (first.trigger, first.cause.as_str()),
+            (Trigger::Event, "a.txt")
+        );
+
+        // 再下一个：那次记成失败，另起一次
+        let third = daemon();
+        third.tasks.undelivered(&third);
+        third.tasks.start_owed(&third);
+        let kept = runs(&third, 2);
+        assert_eq!(kept[1].outcome, Outcome::Failed);
+        assert_eq!(
+            (kept[0].outcome, kept[0].cause.as_str()),
+            (Outcome::Started, "a.txt")
+        );
+        assert_ne!(kept[0].id, first.id);
+
+        // 启动完了：不再记着。停用了的任务再叫不理
+        third.tasks.settle(&kept[0].id);
+        let last = daemon();
+        assert!(last.tasks.file.locked().owed.is_empty());
+        let off = TaskOp::Enable {
+            id: "a".into(),
+            enabled: false,
+        };
+        last.tasks.apply(&[off]).unwrap();
+        last.tasks.fire(&last, "a", "c.txt");
+        assert!(last.tasks.file.locked().owed.is_empty());
     }
 
     #[test]

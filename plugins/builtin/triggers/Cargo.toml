@@ -11,5 +11,6 @@ repository.workspace = true
 [dependencies]
 fr-core.workspace = true
 fr-plugin.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 notify = "8"

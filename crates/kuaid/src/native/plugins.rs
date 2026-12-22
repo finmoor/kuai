@@ -28,7 +28,7 @@ use fr_plugin::version::Version;
 use super::host::{Host, Outside};
 use super::installed::{Installed, Picked};
 use super::open::Opens;
-use super::running::{Origin, Running, Start, both, exited, search_path};
+use super::running::{Origin, Running, Start, TriggerNews, both, exited, search_path};
 use super::safe::{Owner, Safe};
 
 /// 编进来的一家：清单，和它怎么服务。
@@ -743,12 +743,12 @@ impl Plugins {
         self.up(name).map(|found| found.instance)
     }
 
-    /// 各个插件报的该运行了的触发器：插件、`key`、原因。
-    pub fn take_fired(&self) -> Vec<(String, String, String)> {
+    /// 各个插件说的触发器的事：插件、什么事。
+    pub fn take_triggers(&self) -> Vec<(String, TriggerNews)> {
         let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
         (running.iter())
             .flat_map(|(name, found)| {
-                (found.take_fired().into_iter()).map(|(key, summary)| (name.clone(), key, summary))
+                (found.take_triggers().into_iter()).map(|news| (name.clone(), news))
             })
             .collect()
     }
@@ -1388,20 +1388,30 @@ impl Plugins {
         self.closing.store(false, Ordering::SeqCst);
     }
 
-    /// 都停掉，等它们退出，之后不再起新的（[`Self::closing`]）。
-    pub fn stop_all(&self) {
+    /// 都停掉，等它们退出，之后不再起新的（[`Self::closing`]）。返回还没取走的、停的时候说的触发器的事。
+    pub fn stop_all(&self) -> Vec<(String, TriggerNews)> {
         // 先拦住再拿：正在起的要么已经在表里，要么起完看到不该起了
         self.closing.store(true, Ordering::SeqCst);
-        let all: Vec<Arc<Running>> = {
+        let all: Vec<(String, Arc<Running>)> = {
             let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-            running.drain().map(|(_, plugin)| plugin).collect()
+            running.drain().collect()
         };
         // 一起停：卡住的要等一阵，升级时新的常驻进程在等着接手
         std::thread::scope(|scope| {
-            for plugin in &all {
-                scope.spawn(|| plugin.stop());
-            }
-        });
+            let stopping: Vec<_> = (all.iter())
+                .map(|(name, plugin)| {
+                    scope.spawn(move || {
+                        plugin.stop();
+                        let last = plugin.last_triggers();
+                        last.into_iter().map(|news| (name.clone(), news))
+                    })
+                })
+                .collect();
+            (stopping.into_iter())
+                .filter_map(|one| one.join().ok())
+                .flatten()
+                .collect()
+        })
     }
 }
 

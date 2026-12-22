@@ -4,8 +4,8 @@
 //!   是任务的编号。
 //! - [`Triggers::sync`] 把「要盯的」和「已经交给插件的」对一遍：多的撤、少的补、参数变了的重交；插件
 //!   重起过的（换了一个进程）全部重交。心跳时（[`Triggers::recheck`]）、任务改了以后各做一次。
-//! - 插件报的（`trigger.fired`）由 [`Triggers::poll`] 取出来交给定时任务。有任务挂着的插件算在用，
-//!   不因为闲着结束。
+//! - 插件报的（`trigger.fired`）由 [`Triggers::poll`] 取出来交给定时任务；它说盯不了了的
+//!   （`trigger.state`）记下原因。有任务挂着的插件算在用，不因为闲着结束。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -17,6 +17,7 @@ use fr_plugin::rpc::RpcError;
 use serde_json::Value;
 
 use super::plugins::Plugins;
+use super::running::TriggerNews;
 
 /// 要盯的一个：`key` 是任务的编号。
 pub struct Want {
@@ -40,6 +41,8 @@ pub struct Triggers {
     armed: Mutex<HashMap<String, Armed>>,
     /// 没交成的原因（任务的编号 → 插件说的）
     errors: Mutex<HashMap<String, RpcError>>,
+    /// 交成了以后它说盯不了了的原因，好了、撤了就没有
+    trouble: Mutex<HashMap<String, RpcError>>,
     source: Mutex<Option<Source>>,
     fire: Mutex<Option<Fire>>,
 }
@@ -64,10 +67,15 @@ impl Triggers {
             .collect()
     }
 
-    /// 各个任务的触发器没交成的原因（任务的编号 → 一句话）；交成了、没挂的不在里面。
+    fn trouble(&self) -> std::sync::MutexGuard<'_, HashMap<String, RpcError>> {
+        self.trouble.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 各个任务的触发器没交成、盯不了的原因（任务的编号 → 一句话）；好着的、没挂的不在里面。
     pub fn errors(&self) -> HashMap<String, String> {
-        let errors = self.errors.lock().unwrap_or_else(|e| e.into_inner());
-        (errors.iter())
+        let errors = (self.errors.lock().unwrap_or_else(|e| e.into_inner())).clone();
+        (self.trouble().iter())
+            .chain(&errors)
             .map(|(key, err)| (key.clone(), err.said()))
             .collect()
     }
@@ -103,6 +111,7 @@ impl Triggers {
             })
             .collect();
         for (key, one) in stale {
+            self.trouble().remove(&key);
             // 插件没起着的不用撤：起来以后只交现在要的
             if plugins.instance(&one.on.plugin) == Some(one.instance)
                 && let Ok(running) = plugins.get(&one.on.plugin)
@@ -143,6 +152,8 @@ impl Triggers {
                     None => want.on.params.clone(),
                 },
             };
+            // 换了一个进程、换了参数：以前说的不算了
+            self.trouble().remove(&want.key);
             // 先记上再交：它一盯上就报的也算数
             let armed = Armed {
                 on: want.on,
@@ -157,25 +168,34 @@ impl Triggers {
         *self.errors.lock().unwrap_or_else(|e| e.into_inner()) = errors;
     }
 
-    /// 插件报的取出来，交给定时任务。不是现在盯着的（撤了以后才到的）不理。
+    /// 插件报的取出来，交给定时任务。
     pub fn poll(&self, plugins: &Plugins) {
-        let fired = plugins.take_fired();
-        if fired.is_empty() {
-            return;
-        }
-        let known: Vec<(String, String)> = {
-            let armed = self.armed();
-            (fired.into_iter())
-                .filter(|(plugin, key, _)| {
-                    armed.get(key).is_some_and(|one| one.on.plugin == *plugin)
-                })
-                .map(|(_, key, summary)| (key, summary))
-                .collect()
-        };
-        let fire = self.fire.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(fire) = fire.as_ref() {
-            for (key, summary) in known {
-                fire(&key, &summary);
+        self.hand(plugins.take_triggers());
+    }
+
+    /// 插件说的一件件办：该运行了的叫任务，盯不了了的记下原因。不是现在盯着的（撤了以后才到的）不理。
+    pub fn hand(&self, news: Vec<(String, TriggerNews)>) {
+        for (plugin, news) in news {
+            let key = match &news {
+                TriggerNews::Fired(fired) => &fired.key,
+                TriggerNews::State(state) => &state.key,
+            };
+            let known = (self.armed().get(key)).is_some_and(|one| one.on.plugin == plugin);
+            match news {
+                _ if !known => {}
+                TriggerNews::Fired(fired) => {
+                    let fire = self.fire.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(fire) = fire.as_ref() {
+                        fire(&fired.key, &fired.summary);
+                    }
+                }
+                TriggerNews::State(state) => {
+                    let mut trouble = self.trouble();
+                    match state.error {
+                        Some(error) => trouble.insert(state.key, error),
+                        None => trouble.remove(&state.key),
+                    };
+                }
             }
         }
     }
@@ -184,6 +204,7 @@ impl Triggers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fr_plugin::proto::TriggerState;
     use serde_json::json;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -230,6 +251,25 @@ mod tests {
             assert!(triggers.errors()["k2"].starts_with("Path not found"));
         }
         assert_eq!(triggers.used(), ["triggers-official".to_string()].into());
+
+        // 盯上以后说盯不了了、又好了；不是它盯着的不理
+        let state = |plugin: &str, key: &str, error: Option<RpcError>| {
+            let state = TriggerState {
+                key: key.into(),
+                error,
+            };
+            triggers.hand(vec![(plugin.to_string(), TriggerNews::State(state))]);
+        };
+        let gone = || Some(RpcError::other("连不上").en("Unreachable"));
+        state("triggers-official", "k1", gone());
+        state("other", "k1", None);
+        state("triggers-official", "k9", gone());
+        let errors = triggers.errors();
+        assert_eq!((errors.len(), errors["k1"].as_str()), (2, "连不上"));
+        triggers.sync(&plugins);
+        assert!(triggers.errors().contains_key("k1"));
+        state("triggers-official", "k1", None);
+        assert!(!triggers.errors().contains_key("k1"));
 
         std::thread::sleep(Duration::from_millis(300));
         std::fs::write(dir.join("a.txt"), "1").unwrap();

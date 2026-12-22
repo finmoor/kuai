@@ -14,7 +14,7 @@ use fr_core::form;
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_plugin::manifest::{Manifest, Os};
-use fr_plugin::proto::{By, Initialize, Initialized, Lanes, TriggerFired};
+use fr_plugin::proto::{By, Initialize, Initialized, Lanes, TriggerFired, TriggerState};
 use fr_plugin::rpc::{Incoming, Peer, RpcError};
 use fr_plugin::serve::Agent;
 use serde::Serialize;
@@ -29,6 +29,8 @@ use super::trace::{Seen, Sent, Trace};
 pub const HANDSHAKE: Duration = Duration::from_secs(30);
 /// 关了标准输入等它自己退的时间，过了就结束它
 const LEAVE: Duration = Duration::from_millis(500);
+/// 停了以后读完它的输出最多等多久
+const LAST: Duration = Duration::from_millis(200);
 /// 心跳连着这么多次没回算没了
 const MISSED: u64 = 3;
 
@@ -76,14 +78,24 @@ pub struct Start {
     pub settings: form::Values,
 }
 
+/// 插件说的触发器的事，照来的先后。
+pub enum TriggerNews {
+    /// 该运行了
+    Fired(TriggerFired),
+    /// 盯不了了、又好了
+    State(TriggerState),
+}
+
 /// 插件发来、等着取的。
 #[derive(Default)]
 struct Inbox {
     pongs: AtomicU64,
     /// 记录变了的会话（`records.dirty`）
     dirty: Mutex<HashSet<String>>,
-    /// 该运行了的触发器（`trigger.fired`）：`key`、原因
-    fired: Mutex<Vec<(String, String)>>,
+    /// 触发器的（`trigger.*`）
+    triggers: Mutex<Vec<TriggerNews>>,
+    /// 它的输出读完了
+    ended: AtomicBool,
 }
 
 /// 一个起着的插件。
@@ -170,7 +182,8 @@ impl Running {
         let (peer, child, host) = match origin {
             Origin::Builtin { agent } => {
                 let host = Arc::new(host);
-                let (peer, child) = spawn_builtin(*agent, &name, inbox.clone(), host.clone())?;
+                let (peer, child) =
+                    spawn_builtin(*agent, &name, &start, inbox.clone(), host.clone())?;
                 (peer, child, host)
             }
             Origin::Installed { dir, dev } => {
@@ -332,9 +345,18 @@ impl Running {
         !self.dead.load(Ordering::SeqCst) && self.peer.is_closed()
     }
 
-    /// 它报的该运行了的触发器（取走）。
-    pub fn take_fired(&self) -> Vec<(String, String)> {
-        std::mem::take(&mut *self.inbox.fired.lock().unwrap_or_else(|e| e.into_inner()))
+    /// 它说的触发器的事（取走）。
+    pub fn take_triggers(&self) -> Vec<TriggerNews> {
+        std::mem::take(&mut *(self.inbox.triggers.lock()).unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// 停了以后取它最后说的：等读完它的输出，最多 [`LAST`]。
+    pub fn last_triggers(&self) -> Vec<TriggerNews> {
+        let since = Instant::now();
+        while !self.inbox.ended.load(Ordering::SeqCst) && since.elapsed() < LAST {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.take_triggers()
     }
 
     /// 插件说过这个会话的记录变了没有（问过就清掉）。
@@ -432,10 +454,13 @@ fn incoming(peer: &Arc<Peer>, inbox: &Inbox, host: &Arc<Host>, incoming: Incomin
                         .insert(session.to_string());
                 }
             }
-            "trigger.fired" => {
-                if let Ok(fired) = serde_json::from_value::<TriggerFired>(params) {
-                    (inbox.fired.lock().unwrap_or_else(|e| e.into_inner()))
-                        .push((fired.key, fired.summary));
+            "trigger.fired" | "trigger.state" => {
+                let news = match method.as_str() {
+                    "trigger.fired" => serde_json::from_value(params).map(TriggerNews::Fired),
+                    _ => serde_json::from_value(params).map(TriggerNews::State),
+                };
+                if let Ok(news) = news {
+                    (inbox.triggers.lock().unwrap_or_else(|e| e.into_inner())).push(news);
                 }
             }
             _ => {}
@@ -460,6 +485,7 @@ fn read_from(
         .spawn(move || {
             let reader = peer.clone();
             reader.read(input, |message| incoming(&peer, &inbox, &host, message));
+            inbox.ended.store(true, Ordering::SeqCst);
         });
     if let Err(err) = spawned {
         crate::daemon::log(&format!("起不了读插件的线程：{err}"));
@@ -565,10 +591,7 @@ fn external(manifest: &Manifest, dir: &Path, start: &Start) -> Result<Command, R
     if let Some(path) = &start.path {
         command.env("PATH", path);
     }
-    if let Some(data) = &start.data {
-        let _ = std::fs::create_dir_all(data);
-        command.env("KUAI_PLUGIN_DATA", data);
-    }
+    give_data(&mut command, start.data.as_deref());
     let mut env = Vec::new();
     crate::proxy::add_env(&mut env);
     if !env.is_empty() {
@@ -577,6 +600,14 @@ fn external(manifest: &Manifest, dir: &Path, start: &Start) -> Result<Command, R
     }
     command.envs(env);
     Ok(command)
+}
+
+/// 告诉它数据放哪。
+fn give_data(command: &mut Command, data: Option<&Path>) {
+    if let Some(data) = data {
+        let _ = std::fs::create_dir_all(data);
+        command.env("KUAI_PLUGIN_DATA", data);
+    }
 }
 
 /// 照常驻进程起它的办法拼出命令（`kuai plugin check` 用）：数据放 `data`。
@@ -609,12 +640,14 @@ type Spawned = Result<(Arc<Peer>, Option<Arc<Tree>>), RpcError>;
 fn spawn_builtin(
     _agent: fn() -> Arc<dyn Agent>,
     name: &str,
+    start: &Start,
     inbox: Arc<Inbox>,
     host: Arc<Host>,
 ) -> Spawned {
     let exe = crate::exe().map_err(|err| RpcError::other(format!("找不到 kuaid 自己：{err}")))?;
     let mut command = Command::new(exe);
     command.args(["agent-impl", name]);
+    give_data(&mut command, start.data.as_deref());
     // 要联网的（通知渠道）照主机设的代理走
     let mut env = Vec::new();
     crate::proxy::add_env(&mut env);
@@ -678,6 +711,7 @@ fn spawn_process(mut command: Command, name: &str, inbox: Arc<Inbox>, host: Arc<
 fn spawn_builtin(
     agent: fn() -> Arc<dyn Agent>,
     _name: &str,
+    _start: &Start,
     inbox: Arc<Inbox>,
     host: Arc<Host>,
 ) -> Spawned {

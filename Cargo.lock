@@ -6634,6 +6634,7 @@ dependencies = [
  "fr-core",
  "fr-plugin",
  "notify",
+ "serde",
  "serde_json",
 ]
 
