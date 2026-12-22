@@ -1,6 +1,7 @@
 //! [`Shared`]：所有连接共用的状态（终端、仓库、任务、主机……）和它的方法。
 
 use super::*;
+use crate::term::Session;
 
 impl Shared {
     pub fn new(terms: Registry, control: Option<Box<dyn Control>>, build: String) -> Arc<Shared> {
@@ -194,6 +195,17 @@ impl Shared {
         );
         self.archive.repair_codex(&crate::archive::codex_home());
         Archive::start(self);
+    }
+
+    /// 会话现在连着哪个对话记到归档那边：归档线程隔 10 秒才看一次，刚连上的归档、休眠以后也要接得上。
+    pub fn note_talk(&self, session: &Session) {
+        (self.archive).note_talk(session, self.native.term_resume(&session.id));
+    }
+
+    /// 会话里的 AI 程序（`claude` 这样）和它的会话号；没认出程序是 None。
+    pub fn resume_of(&self, session: &Session) -> Option<(String, Option<String>)> {
+        self.note_talk(session);
+        self.archive.resume_of(session)
     }
 
     /// 连着几个客户端。别的电脑的 kuaid 连过来的那条链路自己不算，算它上面开的虚拟连接。

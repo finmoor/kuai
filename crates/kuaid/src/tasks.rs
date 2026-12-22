@@ -1199,7 +1199,7 @@ impl Tasks {
             run.screen = saved.is_ok();
             (run.cols, run.rows) = (size.cols, size.rows);
             note_last(run, session.summary(replies), replies);
-            if let Some((program, resume)) = shared.archive.resume_of(&session) {
+            if let Some((program, resume)) = shared.resume_of(&session) {
                 run.program = program;
                 run.resume = resume;
             }
@@ -1466,7 +1466,7 @@ impl Tasks {
             changed |= note_last(run, last, replies);
             changed |= settle(run, glance.quiet, glance.entered, now_secs());
             // 认出了程序的会话号就记上：还开着时也能看回答、继续对话
-            if let Some((program, Some(resume))) = shared.archive.resume_of(&session)
+            if let Some((program, Some(resume))) = shared.resume_of(&session)
                 && (run.program != program || run.resume.as_deref() != Some(resume.as_str()))
             {
                 run.program = program;

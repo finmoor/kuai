@@ -238,7 +238,7 @@ fn idle_plan(
 
 /// 终端里认出的 AI 程序和它的会话号：接得上的才有（见 [`resumes`]）。
 fn resumable(shared: &Shared, session: &Session) -> Option<(String, String)> {
-    let (program, resume) = shared.archive.resume_of(session)?;
+    let (program, resume) = shared.resume_of(session)?;
     let resume = resume.filter(|id| fr_core::claude_code::valid_session(id))?;
     resumes(&program).then_some((program, resume))
 }
