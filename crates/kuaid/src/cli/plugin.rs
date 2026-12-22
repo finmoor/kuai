@@ -1,6 +1,6 @@
 //! `kuai plugin`：此主机上的插件（见 `crate::native` 的 `installed.rs`）：装、确认、选哪家程序由谁做。
 
-use std::io::{BufRead as _, BufReader};
+use std::io::BufReader;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -380,11 +380,6 @@ fn source_arg(source: &str) -> String {
     }
 }
 
-fn groups(ids: &[String]) -> String {
-    let labels: Vec<String> = ids.iter().map(|id| api::group_label(id)).collect();
-    labels.join(tr("、"))
-}
-
 fn program_name(id: &str) -> String {
     Program::by_id(id).map_or(id.to_string(), |program| program.name.to_string())
 }
@@ -618,29 +613,23 @@ fn record(
     Ok(())
 }
 
-/// `kuai plugin check <目录>`：不经常驻进程，在这里读清单、算摘要、起一次握手，再拿样本核对认画面的
-/// 结果。
+/// `kuai plugin check <目录>`：不经常驻进程，在这里读清单（写错名字的键也找出来）、算摘要、起一次握手，
+/// 再拿样本核对认画面的结果。
 fn check(ctx: &Ctx, dir: &str) -> Result<()> {
-    let dir = std::path::PathBuf::from(dir);
+    let dir = std::path::PathBuf::from(absolute(dir));
     let manifest = crate::native::read_manifest(&dir).map_err(out::failed)?;
     let digest = crate::native::digest(&dir).map_err(out::failed)?;
+    let unread = std::fs::read_to_string(dir.join("plugin.toml"))
+        .map(|text| fr_plugin::manifest::Manifest::unread(&text))
+        .unwrap_or_default();
     let mut lines = vec![tf!(
         "清单：{name} {version}",
         name = manifest.name.as_str(),
         version = manifest.version.as_str()
     )];
-    if let Some(agent) = &manifest.agent {
-        let ids: Vec<String> = (agent.groups.iter())
-            .map(|def| def.id.id().to_string())
-            .collect();
-        // 自己带定义的程序写它的名字
-        let own = (manifest.program.as_ref()).filter(|def| def.id == agent.program);
-        let program = own.map_or_else(|| program_name(&agent.program), |def| def.name.clone());
-        lines.push(tf!(
-            "程序：{program}；提供：{groups}",
-            program = program.as_str(),
-            groups = groups(&ids).as_str()
-        ));
+    let (what, provides) = crate::native::provides(&manifest);
+    if !provides.is_empty() {
+        lines.push(format!("{what}{}{provides}", tr("：")));
     }
     if manifest.run.is_empty() {
         return Err(out::failed(tr("清单未写明如何运行（run）")));
@@ -663,9 +652,10 @@ fn check(ctx: &Ctx, dir: &str) -> Result<()> {
             "name": manifest.name,
             "version": manifest.version,
             "digest": digest,
+            "unread": unread,
             "samples": samples.len(),
             "wrong": wrong.iter().map(|(name, why)| json!({ "sample": name, "why": why })).collect::<Vec<_>>(),
-            "ok": wrong.is_empty(),
+            "ok": wrong.is_empty() && unread.is_empty(),
         }))?;
     } else if !ctx.quiet {
         for line in lines {
@@ -675,9 +665,15 @@ fn check(ctx: &Ctx, dir: &str) -> Result<()> {
             outln!("  {name}{}{why}", tr("："));
         }
     }
-    match wrong.is_empty() {
+    if !wrong.is_empty() {
+        return Err(out::failed(tr("样本的识别结果与记录的不一致")));
+    }
+    match unread.is_empty() {
         true => Ok(()),
-        false => Err(out::failed(tr("样本的识别结果与记录的不一致"))),
+        false => Err(out::failed(tf!(
+            "清单中有无法识别的键：{keys}",
+            keys = unread.join(tr("、"))
+        ))),
     }
 }
 
@@ -715,6 +711,8 @@ struct Probe {
     child: std::process::Child,
     ponged: std::sync::Arc<std::sync::atomic::AtomicBool>,
     needs: String,
+    /// 给它放数据的临时目录：装着的那份正在用的不碰
+    data: std::path::PathBuf,
 }
 
 impl Drop for Probe {
@@ -722,6 +720,7 @@ impl Drop for Probe {
         self.peer.close();
         let _ = self.child.kill();
         let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.data);
     }
 }
 
@@ -734,16 +733,10 @@ impl Probe {
         use std::process::Stdio;
         use std::sync::atomic::{AtomicBool, Ordering};
 
-        let (first, rest) = manifest.run.split_first().ok_or("run")?;
-        let inside = dir.join(first);
-        let mut command = match inside.is_file() {
-            true => std::process::Command::new(inside),
-            false => std::process::Command::new(first),
-        };
+        let data = std::env::temp_dir().join(format!("kuai-plugin-check-{}", std::process::id()));
+        let mut command =
+            crate::native::plugin_command(manifest, dir, data.clone()).map_err(|err| err.said())?;
         command
-            .args(rest)
-            .current_dir(dir)
-            .env("KUAI_PLUGIN_DIR", dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -754,7 +747,7 @@ impl Probe {
         let mut child = command.spawn().map_err(|err| {
             tf!(
                 "无法运行 {run}：{err}{needs}",
-                run = first,
+                run = manifest.run.join(" "),
                 err = err,
                 needs = needs
             )
@@ -766,9 +759,9 @@ impl Probe {
             return Err(tr("无法运行插件").to_string());
         };
         std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(|line| line.ok()) {
-                errln!("{line}");
-            }
+            fr_plugin::rpc::lines(BufReader::new(stderr), |line| {
+                errln!("{}", crate::launch_env::text_of(line));
+            });
         });
         let peer = Peer::new(stdin);
         let ponged = std::sync::Arc::new(AtomicBool::new(false));
@@ -787,6 +780,7 @@ impl Probe {
             child,
             ponged,
             needs,
+            data,
         })
     }
 
@@ -807,7 +801,7 @@ impl Probe {
             .map_err(|err| {
                 tf!(
                     "握手失败：{err}{needs}",
-                    err = err.message,
+                    err = err.said(),
                     needs = self.needs.as_str()
                 )
             })?;

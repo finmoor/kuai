@@ -3,13 +3,14 @@
 //! - 要盯哪些由定时任务给（[`Triggers::set_source`]）：启用着、挂了触发器的任务，一个任务一个，`key`
 //!   是任务的编号。
 //! - [`Triggers::sync`] 把「要盯的」和「已经交给插件的」对一遍：多的撤、少的补、参数变了的重交；插件
-//!   重起过的（换了一个进程）全部重交。心跳时、任务改了以后各做一次。
+//!   重起过的（换了一个进程）全部重交。心跳时（[`Triggers::recheck`]）、任务改了以后各做一次。
 //! - 插件报的（`trigger.fired`）由 [`Triggers::poll`] 取出来交给定时任务。有任务挂着的插件算在用，
 //!   不因为闲着结束。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
+use fr_core::form;
 use fr_core::tasks::On;
 use fr_plugin::proto::{TriggerUnwatch, TriggerWatch};
 use fr_plugin::rpc::RpcError;
@@ -34,6 +35,8 @@ pub type Fire = Box<dyn Fn(&str, &str) + Send + Sync>;
 
 #[derive(Default)]
 pub struct Triggers {
+    /// 同时只对一遍。要等插件回（起它、交给它），等的时候不占着 `armed`：盯终端的线程也看它
+    syncing: Mutex<()>,
     armed: Mutex<HashMap<String, Armed>>,
     /// 没交成的原因（任务的编号 → 插件说的）
     errors: Mutex<HashMap<String, RpcError>>,
@@ -50,10 +53,15 @@ impl Triggers {
         *self.fire.lock().unwrap_or_else(|e| e.into_inner()) = Some(fire);
     }
 
+    fn armed(&self) -> std::sync::MutexGuard<'_, HashMap<String, Armed>> {
+        self.armed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// 有任务挂着的插件：算在用。
     pub fn used(&self) -> HashSet<String> {
-        let armed = self.armed.lock().unwrap_or_else(|e| e.into_inner());
-        armed.values().map(|one| one.on.plugin.clone()).collect()
+        (self.armed().values())
+            .map(|one| one.on.plugin.clone())
+            .collect()
     }
 
     /// 各个任务的触发器没交成的原因（任务的编号 → 一句话）；交成了、没挂的不在里面。
@@ -64,8 +72,21 @@ impl Triggers {
             .collect()
     }
 
-    /// 把要盯的和已经交给插件的对一遍。
+    /// 隔一阵补一遍：正在对的不等它，刚才没起来的插件过一阵再试。
+    pub fn recheck(&self, plugins: &Plugins) {
+        if let Ok(_syncing) = self.syncing.try_lock() {
+            self.compare(plugins, |plugin| plugins.resting(plugin));
+        }
+    }
+
+    /// 任务改了：把要盯的和已经交给插件的对一遍。
     pub fn sync(&self, plugins: &Plugins) {
+        let _syncing = self.syncing.lock().unwrap_or_else(|e| e.into_inner());
+        self.compare(plugins, |_| false);
+    }
+
+    /// `skip`：现在不去起的插件，它没交成的原因照留。
+    fn compare(&self, plugins: &Plugins, skip: impl Fn(&str) -> bool) {
         let wanted = match self
             .source
             .lock()
@@ -75,23 +96,13 @@ impl Triggers {
             Some(source) => source(),
             None => return,
         };
-        let mut armed = self.armed.lock().unwrap_or_else(|e| e.into_inner());
-        if wanted.is_empty() && armed.is_empty() {
-            return;
-        }
         // 不要了的、参数变了的：撤
-        let stale: Vec<String> = (armed.iter())
-            .filter(|(key, one)| {
-                !wanted
-                    .iter()
-                    .any(|want| want.key == **key && want.on == one.on)
+        let stale: Vec<(String, Armed)> = (self.armed())
+            .extract_if(|key, one| {
+                !(wanted.iter()).any(|want| want.key == *key && want.on == one.on)
             })
-            .map(|(key, _)| key.clone())
             .collect();
-        for key in stale {
-            let Some(one) = armed.remove(&key) else {
-                continue;
-            };
+        for (key, one) in stale {
             // 插件没起着的不用撤：起来以后只交现在要的
             if plugins.instance(&one.on.plugin) == Some(one.instance)
                 && let Ok(running) = plugins.get(&one.on.plugin)
@@ -99,40 +110,48 @@ impl Triggers {
                 let _ = running.call::<Value>("trigger.unwatch", TriggerUnwatch { key });
             }
         }
+        let kinds = plugins.triggers();
         let mut errors = HashMap::new();
         for want in wanted {
+            if skip(&want.on.plugin) {
+                let kept = self.errors.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(err) = kept.get(&want.key) {
+                    errors.insert(want.key, err.clone());
+                }
+                continue;
+            }
             let running = match plugins.get(&want.on.plugin) {
                 Ok(running) => running,
                 Err(err) => {
-                    armed.remove(&want.key);
+                    self.armed().remove(&want.key);
                     errors.insert(want.key, err);
                     continue;
                 }
             };
-            let same = (armed.get(&want.key)).is_some_and(|one| one.instance == running.instance);
-            if same {
+            let instance = running.instance;
+            if (self.armed().get(&want.key)).is_some_and(|one| one.instance == instance) {
                 continue;
             }
+            // 没填的写上清单里的默认值
+            let kind = (kinds.iter())
+                .find(|one| one.plugin == want.on.plugin && one.id == want.on.trigger);
             let watch = TriggerWatch {
                 key: want.key.clone(),
                 trigger: want.on.trigger.clone(),
-                params: want.on.params.clone(),
+                params: match kind {
+                    Some(kind) => form::filled(&kind.fields, &want.on.params),
+                    None => want.on.params.clone(),
+                },
             };
-            match running.call::<Value>("trigger.watch", &watch) {
-                Ok(_) => {
-                    let instance = running.instance;
-                    armed.insert(
-                        want.key,
-                        Armed {
-                            on: want.on,
-                            instance,
-                        },
-                    );
-                }
-                Err(err) => {
-                    armed.remove(&want.key);
-                    errors.insert(want.key, err);
-                }
+            // 先记上再交：它一盯上就报的也算数
+            let armed = Armed {
+                on: want.on,
+                instance,
+            };
+            self.armed().insert(want.key.clone(), armed);
+            if let Err(err) = running.call::<Value>("trigger.watch", &watch) {
+                self.armed().remove(&want.key);
+                errors.insert(want.key, err);
             }
         }
         *self.errors.lock().unwrap_or_else(|e| e.into_inner()) = errors;
@@ -145,7 +164,7 @@ impl Triggers {
             return;
         }
         let known: Vec<(String, String)> = {
-            let armed = self.armed.lock().unwrap_or_else(|e| e.into_inner());
+            let armed = self.armed();
             (fired.into_iter())
                 .filter(|(plugin, key, _)| {
                     armed.get(key).is_some_and(|one| one.on.plugin == *plugin)

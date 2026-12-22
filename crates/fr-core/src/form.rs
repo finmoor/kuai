@@ -45,7 +45,7 @@ pub struct Field {
     pub option_names_en: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub required: bool,
-    /// 没填时插件用的值：文字、数字写在空框里，开关、选项直接是它
+    /// 没填时用的值：文字、数字写在空框里，开关、选项直接是它。交给插件时填好（[`filled`]）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<Value>,
     /// 空框里的示例
@@ -279,6 +279,19 @@ pub fn declared(fields: &[Field], values: &Values) -> Values {
         .collect()
 }
 
+/// 交给插件的那一份：没填的写上清单里的默认值，插件不用再写一遍。
+pub fn filled(fields: &[Field], values: &Values) -> Values {
+    let mut out = declared(fields, values);
+    for field in fields {
+        if let Some(default) = &field.default
+            && blank(out.get(&field.id))
+        {
+            out.insert(field.id.clone(), default.clone());
+        }
+    }
+    out
+}
+
 /// 值对不对：必填的填了，类型对得上，选择类的在选项里。
 pub fn check(fields: &[Field], values: &Values) -> Result<(), String> {
     for field in fields {
@@ -367,6 +380,25 @@ mod tests {
         let (shown, set) = public(&fields, &merged);
         assert!(!shown.contains_key("token"));
         assert_eq!(set, ["token"]);
+    }
+
+    #[test]
+    fn 交给插件的_没填的写上默认值() {
+        let mut fields = fields();
+        fields[2].default = Some(json!("b"));
+        let values = |mode: &str| -> Values {
+            [
+                ("url".to_string(), json!("http://a")),
+                ("mode".to_string(), json!(mode)),
+                ("gone".to_string(), json!(1)),
+            ]
+            .into()
+        };
+        assert_eq!(filled(&fields, &values(""))["mode"], json!("b"));
+        let picked = filled(&fields, &values("a"));
+        assert_eq!(picked["mode"], json!("a"));
+        // 没默认值的不出现，清单里没有的不带
+        assert_eq!(picked.keys().collect::<Vec<_>>(), ["mode", "url"]);
     }
 
     #[test]
