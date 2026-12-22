@@ -370,7 +370,7 @@ fn 文件预览_notebook() {
     let preview = home.json(&["fs", "preview", &file]);
     assert_eq!(
         (preview["format"].as_str(), preview["by"].as_str()),
-        (Some("markdown"), Some("notebook"))
+        (Some("markdown"), Some("notebook/jupyter"))
     );
     assert_eq!(
         preview["text"],
@@ -396,8 +396,14 @@ fn zip(files: &[(&str, &str)]) -> Vec<u8> {
     for (name, text) in files {
         let at = out.len() as u32;
         let (size, named) = (text.len() as u16, name.len() as u16);
+        let sum = !text.bytes().fold(!0u32, |sum, byte| {
+            (0..8).fold(sum ^ u32::from(byte), |sum, _| {
+                (sum >> 1) ^ (0xEDB8_8320 & (sum & 1).wrapping_neg())
+            })
+        });
+        let (low, high) = (sum as u16, (sum >> 16) as u16);
         // 版本、标志、方法、时间、日期、校验和、两个大小、名字和附加的长度
-        let shared = [20, 0, 0, 0, 0x5000, 0, 0, size, 0, size, 0, named, 0];
+        let shared = [20, 0, 0, 0, 0x5000, low, high, size, 0, size, 0, named, 0];
         out.extend(b"PK\x03\x04");
         u16s(&mut out, &shared);
         out.extend(name.bytes().chain(text.bytes()));
@@ -2553,7 +2559,7 @@ fn 文件预览_sqlite_用_python_写的() {
     home.add("sqlite");
     let file = home.dir.join("订单.db").to_string_lossy().into_owned();
     let preview = home.json(&["fs", "preview", &file]);
-    assert_eq!(preview["by"], "sqlite");
+    assert_eq!(preview["by"], "sqlite/sqlite");
     assert_eq!(
         preview["sheets"],
         json!([
@@ -2570,6 +2576,217 @@ fn 文件预览_sqlite_用_python_写的() {
     // Python 没在插件的目录里写编译的缓存：确认过的还算数
     let dir = home.dir.join(".kuai").join("plugins").join("sqlite");
     assert!(dir.join("main.py").is_file() && !dir.join("__pycache__").exists());
+}
+
+/// 报给各端的「这台主机上另有的」（`fr_core::program::Hosted`）：订阅会话列表，快照里带着。
+fn hosted(home: &Home) -> Value {
+    let ask = json!({ "topics": ["sessions"] }).to_string();
+    let mut child = (home.command().args(["api", "events.subscribe", &ask]))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    out.read_line(&mut line).unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+    let first: Value = serde_json::from_str(&line).unwrap();
+    let mut items = first["snapshot"].as_array().unwrap().iter();
+    let found = items.find(|item| item["kind"] == "programs");
+    found.unwrap()["data"].clone()
+}
+
+/// 随 Kuai 提供的几家编成的独立程序（`examples/standalone.rs`）。`cargo test` 顺带编，单跑这个文件时自己编。
+fn standalone() -> Option<PathBuf> {
+    let name = format!("standalone{}", std::env::consts::EXE_SUFFIX);
+    if let Some(kuaid) = std::env::var_os("KUAID_BIN") {
+        let beside = PathBuf::from(kuaid).with_file_name(name);
+        return beside
+            .is_file()
+            .then_some(beside)
+            .or_else(|| missing("standalone"));
+    }
+    if std::env::var_os("CI").is_none() {
+        let done = Command::new(env!("CARGO"))
+            .args(["build", "-q", "-p", "kuaid", "--example", "standalone"])
+            .status();
+        assert!(done.is_ok_and(|status| status.success()));
+    }
+    let kuaid = Path::new(env!("CARGO_BIN_EXE_kuaid"));
+    Some(kuaid.with_file_name("examples").join(name))
+}
+
+/// 随 Kuai 提供的 `name`（`plugins/builtin/` 里的目录）用独立的程序当另装的装上、启用，名字写成 `…-copy`。
+/// 清单只加一行怎么运行。回检查时说的。
+fn add_builtin(home: &Home, program: &Path, name: &str) -> String {
+    let source = repo("plugins/builtin").join(name);
+    let dir = home.dir.join("copies").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    if source.join("samples").is_dir() {
+        copy_dir(&source.join("samples"), &dir.join("samples"));
+    }
+    let exe = program.file_name().unwrap().to_string_lossy();
+    link(program, &dir.join(&*exe));
+    let manifest = std::fs::read_to_string(source.join("plugin.toml")).unwrap();
+    let named = format!("name = \"{name}-official\"");
+    assert!(manifest.contains(&named), "{manifest}");
+    let copy = format!("name = \"{name}-copy\"\nrun = [\"./{exe}\", \"{name}-official\"]");
+    std::fs::write(dir.join("plugin.toml"), manifest.replacen(&named, &copy, 1)).unwrap();
+    let dir = dir.to_string_lossy().into_owned();
+    let checked = home.kuai(&["plugin", "check", &dir]);
+    assert!(checked.contains("握手：通过"), "{checked}");
+    home.kuai(&["plugin", "add", &dir, "-q"]);
+    home.kuai(&["plugin", "enable", &format!("{name}-copy"), "--yes"]);
+    checked
+}
+
+/// 它们编进了 kuaid，容易不知不觉用上内部的东西：编成独立的程序当另装的装上，各用一遍。
+#[test]
+fn 随_kuai_提供的几家编成独立的程序_当另装的一样用() {
+    let Some(mut home) = Home::new() else { return };
+    let Some(program) = standalone() else { return };
+    // 默认的配置目录在主目录下（Linux 的 `HOME` 已经是它）
+    let own = home.dir.to_string_lossy().into_owned();
+    home.env = vec![("USERPROFILE".into(), own)];
+
+    // 样本：认画面、认选项都和编进来的一样
+    for name in ["claude", "codex"] {
+        let checked = add_builtin(&home, &program, name);
+        assert!(checked.contains("，0 个不一致"), "{checked}");
+        home.kuai(&["plugin", "use", name, &format!("{name}-copy")]);
+    }
+    // 一个目录下有过的对话、其中一个的记录
+    let code = home.dir.join("code");
+    let id = "01900000-aaaa-7000-8000-000000000001";
+    let slug: String = (code.to_string_lossy().chars())
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let at = "2026-12-20T09:00:00.000Z";
+    let asked = json!({ "role": "user", "content": "看一下构建" });
+    let said = json!({ "role": "assistant", "model": "m", "content": [{ "type": "text", "text": "构建通过" }] });
+    let lines = |all: &[Value]| -> String { all.iter().map(|one| format!("{one}\n")).collect() };
+    let claude = [
+        json!({ "type": "user", "uuid": "u1", "parentUuid": null, "origin": { "kind": "human" },
+                "timestamp": at, "message": asked }),
+        json!({ "type": "assistant", "uuid": "a1", "parentUuid": "u1", "timestamp": at, "message": said }),
+    ];
+    home.write(
+        &format!(".claude/projects/{slug}/{id}.jsonl"),
+        &lines(&claude),
+    );
+    let meta = json!({ "id": id, "cwd": code, "source": "cli", "cli_version": "0.179.0", "timestamp": at });
+    let event =
+        |payload: Value| json!({ "timestamp": at, "type": "event_msg", "payload": payload });
+    let item = |kind: &str, text: &str| {
+        let item =
+            json!({ "type": kind, "id": kind, "content": [{ "type": "text", "text": text }] });
+        event(json!({ "type": "item_completed", "turn_id": "t1", "item": item }))
+    };
+    let codex = [
+        json!({ "timestamp": at, "type": "session_meta", "payload": meta }),
+        event(json!({ "type": "task_started", "turn_id": "t1" })),
+        item("UserMessage", "看一下构建"),
+        item("AgentMessage", "构建通过"),
+    ];
+    let rollout = format!(".codex/sessions/2026/12/20/rollout-2026-12-20T17-00-00-{id}.jsonl");
+    home.write(&rollout, &lines(&codex));
+    for name in ["claude", "codex"] {
+        let ask = json!({ "program": name, "cwd": code });
+        let listed = home.api("conversations.list", ask);
+        assert_eq!(listed["sessions"][0]["title"], "看一下构建", "{listed}");
+        let read = home.api("chat.read", json!({ "ref": listed["sessions"][0]["ref"] }));
+        assert!(read["items"].to_string().contains("构建通过"), "{read}");
+        assert!(home.log().contains(&format!("{name}-copy@0.1.0 起来了")));
+        assert!(!home.log().contains(&format!("{name}-official@")));
+    }
+    // 没有服务可问的：起得来
+    add_builtin(&home, &program, "opencode");
+
+    // 预览：另装的先；能指定由谁打开，停用了指定的回到自动
+    add_builtin(&home, &program, "office");
+    let word = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>你好</w:t></w:r></w:p></w:body></w:document>"#;
+    let file = home.dir.join("说明.docx");
+    std::fs::write(&file, zip(&[("word/document.xml", word)])).unwrap();
+    let file = file.to_string_lossy().into_owned();
+    let by = || {
+        let preview = home.json(&["fs", "preview", &file]);
+        assert!(preview["text"].as_str().unwrap().contains("你好"));
+        preview["by"].as_str().unwrap().to_string()
+    };
+    assert_eq!(by(), "office-copy/word");
+    let shown = home.kuai(&["plugin", "use", ".DOCX", "office-official"]);
+    assert!(shown.contains("指定 office-official/word"), "{shown}");
+    assert_eq!(by(), "office-official/word");
+    let list = home.json(&["plugin", "list"]);
+    let docx = (list["openers"].as_array().unwrap().iter()).find(|one| one["extension"] == "docx");
+    assert_eq!(
+        *docx.unwrap(),
+        json!({
+            "extension": "docx",
+            "by": "office-official/word", "pick": "office-official/word",
+            "candidates": ["office-copy/word", "office-official/word"],
+        })
+    );
+    // 各端也照指定的打开
+    let told = hosted(&home);
+    assert_eq!(told["openers"]["docx"], "office-official/word", "{told}");
+    home.kuai(&["plugin", "use", ".docx", "auto"]);
+    assert_eq!(by(), "office-copy/word");
+    assert!(hosted(&home).get("openers").is_none());
+    home.kuai(&["plugin", "use", ".docx", "office-copy/word"]);
+    home.kuai(&["plugin", "disable", "office-copy"]);
+    assert_eq!(by(), "office-official/word");
+    assert!(home.json(&["plugin", "list"]).get("openers").is_none());
+    let wrong = home.fails(&["plugin", "use", ".pdf", "office-official"]);
+    assert!(wrong.contains("不能打开 .pdf 文件"), "{wrong}");
+
+    // 通知渠道
+    add_builtin(&home, &program, "notify");
+    let server = Server::new(|_| (200, json!({})));
+    let url = format!("url={}", server.url);
+    let channel = home.kuai(&["notify", "add", "notify-copy/webhook", &url, "-q"]);
+    home.kuai(&["notify", "test", &channel]);
+    assert_eq!(server.next("测试通知").line, "POST /");
+
+    // 触发器
+    add_builtin(&home, &program, "triggers");
+    let watched = home.write("watched/a.txt", "1");
+    let with = format!("path={watched}");
+    let task = [
+        "task",
+        "add",
+        "--name",
+        "构建",
+        "--repo",
+        "-",
+        "--command",
+        "echo",
+        "--prompt",
+        "built",
+        "--on",
+        "triggers-copy/file",
+        "--with",
+        &with,
+        "--enabled",
+        "yes",
+    ];
+    home.kuai(&task);
+    home.wait("触发器挂上了", || {
+        (home.log().contains("triggers-copy@0.1.0 起来了")).then_some(())
+    });
+    let mut turn = 1;
+    home.wait("改了文件，任务运行了", || {
+        // 挂上以后改的才算：没等到就再改一次
+        turn += 1;
+        std::fs::write(&watched, turn.to_string()).unwrap();
+        std::thread::sleep(Duration::from_secs(4));
+        let runs = home.json(&["task", "runs", "构建"]);
+        let runs = runs["items"].as_array().unwrap();
+        runs.iter()
+            .any(|run| run["cause"].is_string())
+            .then_some(())
+    });
 }
 
 #[test]

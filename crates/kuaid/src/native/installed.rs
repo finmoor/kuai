@@ -79,6 +79,9 @@ struct File {
     plugins: BTreeMap<String, Entry>,
     #[serde(default)]
     picks: BTreeMap<String, Picked>,
+    /// 某种后缀的文件指定由谁打开：后缀 → `插件/编号`
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    openers: BTreeMap<String, String>,
 }
 
 /// 装着的一个。
@@ -612,6 +615,21 @@ impl Installed {
         }
         self.save(&file);
     }
+
+    /// 某种后缀的文件指定由谁打开：后缀 → `插件/编号`。
+    pub fn openers(&self) -> BTreeMap<String, String> {
+        self.file.locked().openers.clone()
+    }
+
+    /// 指定后缀 `extension` 的由 `offer` 打开；空的改回自动。
+    pub fn set_opener(&self, extension: &str, offer: &str) {
+        let mut file = self.file.locked();
+        match offer.is_empty() {
+            true => drop(file.openers.remove(extension)),
+            false => drop(file.openers.insert(extension.into(), offer.into())),
+        }
+        self.save(&file);
+    }
 }
 
 fn gone(name: &str) -> String {
@@ -688,6 +706,8 @@ fn unpick(file: &mut File, name: &str) {
         picked.groups.retain(|_, plugin| plugin != name);
     }
     file.picks.retain(|_, picked| !picked.empty());
+    let dotted = format!("{name}/");
+    file.openers.retain(|_, offer| !offer.starts_with(&dotted));
 }
 
 fn valid_name(name: &str) -> bool {

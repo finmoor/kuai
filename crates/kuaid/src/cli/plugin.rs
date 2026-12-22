@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::plugins::{
-    self as api, GroupImpl, Named, Pick, Plugin, Plugins, Source, State, method as m,
+    self as api, GroupImpl, Named, Opener, Pick, Plugin, Plugins, Source, State, method as m,
 };
 use fr_core::program::Program;
 use fr_core::tf;
@@ -277,7 +277,12 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
         }
         PluginCmd::Programs => {
             let list: Plugins = client.call_as(m::LIST, json!({}))?;
-            print_programs(ctx, &list)
+            print_programs(ctx, &list)?;
+            if !ctx.json && !ctx.quiet && !list.openers.is_empty() {
+                outln!("");
+                print_openers(ctx, &list)?;
+            }
+            Ok(())
         }
         PluginCmd::Add { source } => {
             let before: Plugins = client.call_as(m::LIST, json!({}))?;
@@ -465,13 +470,25 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             plugin,
             group,
         } => {
+            let plugin = match plugin.as_str() {
+                "auto" => String::new(),
+                name => name.to_string(),
+            };
+            if let Some(extension) = program.strip_prefix('.') {
+                if group.is_some() {
+                    return Err(out::usage(tr("扩展名不能与 --group 同时使用")));
+                }
+                let ask = Opener {
+                    extension: extension.to_string(),
+                    offer: plugin,
+                };
+                let list: Plugins = client.call_as(m::OPENER, json!(ask))?;
+                return print_openers(ctx, &list);
+            }
             let ask = Pick {
-                program: program.clone(),
+                program,
                 group: group.unwrap_or_default(),
-                plugin: match plugin.as_str() {
-                    "auto" => String::new(),
-                    name => name.to_string(),
-                },
+                plugin,
             };
             let list: Plugins = client.call_as(m::PICK, json!(ask))?;
             print_programs(ctx, &list)
@@ -939,6 +956,35 @@ fn print_programs(ctx: &Ctx, list: &Plugins) -> Result<()> {
                 group.candidates.join(tr("、")),
             ]);
         }
+    }
+    table.print()
+}
+
+/// 几个插件都能打开的、指定过的文件由谁打开。
+fn print_openers(ctx: &Ctx, list: &Plugins) -> Result<()> {
+    if ctx.json {
+        return out::json(list);
+    }
+    if ctx.quiet {
+        return out::ids(list.openers.iter().map(|one| one.extension.as_str()));
+    }
+    if list.openers.is_empty() {
+        return Ok(());
+    }
+    let mut table = Table::new(&[tr("扩展名"), tr("由谁打开"), tr("选择"), tr("可选")]);
+    for one in &list.openers {
+        table.row(vec![
+            format!(".{}", one.extension),
+            match one.by.as_str() {
+                "" => "—".to_string(),
+                by => by.to_string(),
+            },
+            match one.pick.as_str() {
+                "" => tr("自动").to_string(),
+                name => tf!("指定 {name}", name),
+            },
+            one.candidates.join(tr("、")),
+        ]);
     }
     table.print()
 }

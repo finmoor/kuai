@@ -279,9 +279,9 @@ pub enum PluginCmd {
         #[arg(long, value_name = trc("参数名", "主机"), help = tr("目标主机的编号或名称"))]
         to: String,
     },
-    #[command(about = tr("指定 AI 程序由哪个插件提供"))]
+    #[command(about = tr("指定 AI 程序由哪个插件提供、某种文件由哪个插件打开"))]
     Use {
-        #[arg(value_name = trc("参数名", "程序"), help = tr("如 claude、codex"))]
+        #[arg(value_name = trc("参数名", "程序或扩展名"), help = tr("程序如 claude、codex，扩展名以点开头，如 .docx"))]
         program: String,
         #[arg(value_name = trc("参数名", "插件"), help = tr("插件名称；auto 表示自动选择"))]
         plugin: String,

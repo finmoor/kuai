@@ -694,6 +694,9 @@ pub struct Hosted {
     /// 能用的插件带来的各样（命令、文件预览、主机来源……），见 [`crate::offers`]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub offers: Vec<Offer>,
+    /// 某种后缀的文件指定由谁打开：后缀 → `插件/编号`，见 [`crate::offers::opener`]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub openers: BTreeMap<String, String>,
 }
 
 struct Registry {
@@ -705,6 +708,8 @@ struct Registry {
     quotas: BTreeMap<String, BTreeSet<String>>,
     /// 各台主机上插件带来的各样
     offers: BTreeMap<String, Vec<Offer>>,
+    /// 各台主机上某种后缀的文件指定由谁打开
+    openers: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 const fn empty_registry() -> RwLock<Registry> {
@@ -713,6 +718,7 @@ const fn empty_registry() -> RwLock<Registry> {
         chats: BTreeMap::new(),
         quotas: BTreeMap::new(),
         offers: BTreeMap::new(),
+        openers: BTreeMap::new(),
     })
 }
 
@@ -855,11 +861,17 @@ pub fn hosted(host: &str, hosted: &Hosted) {
     let quotas = hosted.quotas.iter().cloned().collect();
     registry.quotas.insert(host.to_string(), quotas);
     (registry.offers).insert(host.to_string(), hosted.offers.clone());
+    (registry.openers).insert(host.to_string(), hosted.openers.clone());
 }
 
 /// 主机 `host` 上的插件带来的各样；各端照种类取用 [`crate::offers::of`]。
 pub(crate) fn offers(host: &str) -> Vec<Offer> {
     registry().offers.get(host).cloned().unwrap_or_default()
+}
+
+/// 主机 `host` 上某种后缀的文件指定由谁打开。
+pub(crate) fn openers(host: &str) -> BTreeMap<String, String> {
+    registry().openers.get(host).cloned().unwrap_or_default()
 }
 
 /// 运行时记下的一条是照哪份 [`ResumeDef`] 建的（比有没有变用）。

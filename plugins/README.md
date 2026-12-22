@@ -46,6 +46,7 @@ kuai plugin remove <名字>         # 加 --data：它保存的数据、设置�
 kuai plugin copy <名字> --to <主机>  # 装到另一台主机，在那边再 enable
 kuai plugin programs             # 各家 AI 程序的各组现在由谁做
 kuai plugin use <程序> <插件|auto> # 指定由谁做，--group 只指定一组
+kuai plugin use .docx <插件|auto>  # 指定这种文件由谁打开
 ```
 
 - 目录、仓库的根上要有 `plugin.toml`。`extra/` 里的：先克隆本仓库，再 `kuai plugin add <克隆的位置>/plugins/extra/<名字>`。
