@@ -33,8 +33,6 @@ pub struct Initialized {
     pub protocol: u32,
     #[serde(default)]
     pub lanes: Lanes,
-    #[serde(default)]
-    pub screen: ScreenWants,
 }
 
 /// 两条道各能同时处理几个请求。kuaid 不多发，多的在它那边排队。
@@ -48,13 +46,6 @@ impl Default for Lanes {
     fn default() -> Lanes {
         Lanes { watch: 4, act: 2 }
     }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScreenWants {
-    /// 认画面要不要每格的样式
-    #[serde(default)]
-    pub styles: bool,
 }
 
 // ---------- 身份和上下文 ----------
@@ -161,25 +152,14 @@ pub struct SessionClose {
     pub group: Group,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SessionTitle {
-    pub at: At,
-    pub title: String,
-}
-
 // ---------- 认会话 ----------
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LocateAsk {
     pub at: At,
-    /// 只看最便宜的线索，1 秒内回，只答 [`Located::quick`]
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub quick: bool,
+    /// 终端现在的标题
     #[serde(default)]
     pub title: String,
-    /// 分不清时用户指的那个会话号
-    #[serde(default)]
-    pub prefer: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,13 +174,6 @@ pub enum LocateState {
     Ambiguous,
     /// 原来连着的没了
     Gone,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Quick {
-    Same,
-    Changed,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -225,20 +198,6 @@ pub struct Located {
     /// 程序自己登记的状态（有的话）：`idle`、`busy`、`waiting`
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub status: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub candidates: Vec<Candidate>,
-    /// `quick` 问的回答
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quick: Option<Quick>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Candidate {
-    pub conversation: String,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub updated: u64,
 }
 
 // ---------- 对话引用 ----------
@@ -288,6 +247,12 @@ pub struct HandoffPath {
     /// 一份文件里有好几个对话的：是其中哪一个
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
+}
+
+/// `config.resolve`：`ctx` 这样起的程序用的是哪一套配置。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConfigAsk {
+    pub ctx: Ctx,
 }
 
 /// `caps`：这家程序能选什么（模型、思考深度、权限模式、命令）。回的是上层的 [`fr_core::agent::Caps`]。
@@ -372,9 +337,6 @@ pub struct LaunchAsk {
     /// 恢复时：恢复哪个对话
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub reference: Option<Ref>,
-    /// 要挂的钩子（kuaid 给的那条命令）
-    #[serde(default, skip_serializing_if = "Value::is_null")]
-    pub hook: Value,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -397,9 +359,6 @@ pub struct Plan {
     /// 从启动到能收字最多等多久
     #[serde(default)]
     pub ready_ms: u64,
-    /// 钩子挂上了哪几种事件
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub hooked: Vec<String>,
     /// 给的选项里哪些这次用不上、为什么
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<Refused>,
@@ -414,8 +373,6 @@ pub struct WithPrompt {
 pub struct EnvPlan {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub set: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unset: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -637,8 +594,6 @@ pub enum RecordsState {
     Busy,
     /// 游标用不了了
     Cursor,
-    /// 从某处起是不认得的格式
-    Unknown,
     /// 这份记录没了
     Gone,
 }
@@ -653,9 +608,6 @@ pub struct Records {
     /// 当前这一支上的条目，按先后
     #[serde(default)]
     pub items: Vec<RecItem>,
-    /// 这些编号的条目没了（只有往后追时带）
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub remove: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub info: Option<RecInfo>,
     #[serde(default)]
@@ -664,8 +616,6 @@ pub struct Records {
     pub head: String,
     #[serde(default)]
     pub more_before: bool,
-    #[serde(default)]
-    pub more_after: bool,
     /// 读到了第几轮
     #[serde(default)]
     pub through: u32,
@@ -675,9 +625,6 @@ pub struct Records {
     /// 插件盯着这份记录，变了会发 `records.dirty`：kuaid 不用勤着来问
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub watched: bool,
-    /// `unknown` 时：从哪一条起不认得
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub from: String,
 }
 
 /// 记录里的一条：上层的 [`Item`] 加修订号、程序给的调用编号；一轮结束的那条另带怎么停的。
@@ -842,22 +789,15 @@ pub struct RecInfo {
     /// 统一的五个模式之一
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
-    /// 自定义选项现在的值
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub options: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<ContextUse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub dirs: Vec<String>,
     /// 程序版本（记录里写着的）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub extras: Vec<Extra>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -866,12 +806,6 @@ pub struct ContextUse {
     /// 不知道是 0
     #[serde(default)]
     pub max: u64,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Extra {
-    pub label: String,
-    pub value: String,
 }
 
 // ---------- 一屏字 ----------
@@ -1033,8 +967,6 @@ pub struct View {
     /// 屏幕没变也过这么久（毫秒）再来问一次：判断不是从屏幕上来的（问程序的服务）。0 是屏幕变了才问
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub ttl_ms: u64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub extras: Vec<Extra>,
 }
 
 /// 选项面板：一排值、指着其中一个，按 `prev`、`next` 挪。
@@ -1119,8 +1051,6 @@ pub struct Progress {
     /// `work`、`compact`、`retry`
     #[serde(default)]
     pub why: String,
-    #[serde(default, rename = "try", skip_serializing_if = "Value::is_null")]
-    pub retry: Value,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1172,10 +1102,6 @@ pub struct AskView {
     /// 没有 `key` 的选项怎么选
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nav: Option<Nav>,
-    #[serde(default, skip_serializing_if = "Value::is_null")]
-    pub questions: Value,
-    #[serde(default, skip_serializing_if = "Value::is_null")]
-    pub fields: Value,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1196,7 +1122,7 @@ pub struct AskChoice {
     /// 多选的提问里勾上了
     #[serde(default, skip_serializing_if = "is_false")]
     pub checked: bool,
-    /// 这一项放开到什么范围
+    /// 以后不再问的（`session`、`always`）：放开到什么范围（`npm test`）。没写照 `label`
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub scope: String,
     /// 程序写在这一项后面的说明
@@ -1205,6 +1131,45 @@ pub struct AskChoice {
     /// 现在用着的是这一项（程序打了勾、写了 `(current)`；`label` 里去掉这个记号）
     #[serde(default, skip_serializing_if = "is_false")]
     pub current: bool,
+}
+
+// ---------- 插件自己做的动作 ----------
+
+/// `act.send`：把这句话交给程序。附的图片已经存成主机上的文件，路径接在话后面。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ActSend {
+    pub at: At,
+    pub text: String,
+}
+
+/// `act.interrupt`：停下正在干的这一轮。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ActInterrupt {
+    pub at: At,
+}
+
+/// `act.answer`：回答程序现在问的那一句。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ActAnswer {
+    pub at: At,
+    /// 哪一句：[`AskView::mark`]
+    pub mark: String,
+    /// 选的哪一项：[`AskChoice::id`]；提问的看 `answers`
+    #[serde(default)]
+    pub choice: String,
+    /// 提问（`question`）的回答：选的各项的 `label`、自己写的
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<Vec<String>>,
+}
+
+/// `option.set`：运行中换模型、思考深度、权限模式。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct OptionSet {
+    pub at: At,
+    /// `model`、`effort`、`mode`
+    pub id: String,
+    /// `caps` 里报的编号；思考深度空着是程序默认的
+    pub value: String,
 }
 
 #[cfg(test)]

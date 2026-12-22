@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fr_core::form::Values;
-use fr_plugin::proto::{Initialize, Initialized, Lanes, ScreenWants, TriggerUnwatch, TriggerWatch};
+use fr_plugin::proto::{Initialize, Initialized, Lanes, TriggerUnwatch, TriggerWatch};
 use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::{Agent, Host, Reply};
 use notify::{RecursiveMode, Watcher as _};
@@ -74,7 +74,6 @@ impl Agent for Triggers {
         Initialized {
             protocol: fr_plugin::PROTOCOL,
             lanes: Lanes::default(),
-            screen: ScreenWants::default(),
         }
     }
 

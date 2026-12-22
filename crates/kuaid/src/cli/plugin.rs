@@ -756,7 +756,7 @@ fn check(ctx: &Ctx, dir: &str) -> Result<()> {
     match unread.is_empty() {
         true => Ok(()),
         false => Err(out::failed(tf!(
-            "清单中有无法识别的键：{keys}",
+            "清单中有无法识别的项：{keys}",
             keys = unread.join(tr("、"))
         ))),
     }

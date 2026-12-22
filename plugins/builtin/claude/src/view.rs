@@ -166,7 +166,6 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
                         true => "compact".into(),
                         false => "work".into(),
                     },
-                    retry: serde_json::Value::Null,
                 });
             }
             view.status = Status {

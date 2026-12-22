@@ -506,17 +506,20 @@ process.stdin.on("data", (data) => {
 });
 "#;
 
-/// 把 [`FAKE_PI`] 照 npm 装命令的样子放进主目录的 `bin`，回运行它的命令。
-fn fake_pi(home: &mut Home) -> String {
-    let script = home.write("bin/node_modules/fake-pi/cli.js", FAKE_PI);
+/// 替身的 AI 程序：把 `script` 照 npm 装命令 `name` 的样子放进主目录的 `bin`，回运行它的命令。
+fn fake_program(home: &mut Home, name: &str, script: &str) -> String {
+    let script = home.write(&format!("bin/node_modules/fake-{name}/cli.js"), script);
     home.write(
-        "bin/node_modules/fake-pi/package.json",
-        &json!({ "name": "fake-pi", "bin": { "pi": "cli.js" } }).to_string(),
+        &format!("bin/node_modules/fake-{name}/package.json"),
+        &json!({ "name": format!("fake-{name}"), "bin": { name: "cli.js" } }).to_string(),
     );
     let command = match cfg!(windows) {
-        true => home.write("bin/pi.cmd", &format!("@node \"{script}\" %*\r\n")),
+        true => home.write(
+            &format!("bin/{name}.cmd"),
+            &format!("@node \"{script}\" %*\r\n"),
+        ),
         false => home.write(
-            "bin/pi",
+            &format!("bin/{name}"),
             &format!("#!/bin/sh\nexec node '{script}' \"$@\"\n"),
         ),
     };
@@ -525,26 +528,21 @@ fn fake_pi(home: &mut Home) -> String {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    // 插件自己也运行 pi（问版本、模型）：找到的要是替身，不是这台机器上装的
+    // 插件自己也运行这个程序（问版本、模型）：找到的要是替身，不是这台机器上装的
     let mut dirs = vec![home.dir.join("bin")];
     dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     let dirs = std::env::join_paths(dirs).unwrap();
     let dirs = dirs.to_string_lossy().into_owned();
-    home.env = vec![
-        ("PATH".into(), dirs.clone()),
-        ("FR_TEST_PATH".into(), dirs),
-        (
-            "PI_CODING_AGENT_DIR".into(),
-            home.dir.join("pi-home").to_string_lossy().into_owned(),
-        ),
-    ];
+    home.env = vec![("PATH".into(), dirs.clone()), ("FR_TEST_PATH".into(), dirs)];
     command
 }
 
 #[test]
 fn 自带程序_会话_画面_pi_和导出_export_html() {
     let Some(mut home) = Home::new() else { return };
-    let command = fake_pi(&mut home);
+    let command = fake_program(&mut home, "pi", FAKE_PI);
+    let pi_home = home.dir.join("pi-home").to_string_lossy().into_owned();
+    home.env.push(("PI_CODING_AGENT_DIR".into(), pi_home));
     home.add("pi");
     home.add("export-html");
     let code = home.dir.join("code");
@@ -601,6 +599,199 @@ fn 自带程序_会话_画面_pi_和导出_export_html() {
         ids.lines().next().map(str::to_string)
     });
     page(&["archive", "export", &archive]);
+}
+
+/// 订阅一个对话：`kuai api chat.watch` 一行一块，一块里有几件事。
+struct Events {
+    child: std::process::Child,
+    events: Receiver<Value>,
+}
+
+impl Events {
+    fn new(home: &Home, term: &str) -> Events {
+        let ask = json!({ "id": term }).to_string();
+        let mut child = (home.command().args(["api", "chat.watch", &ask]))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        let (tx, events) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in out.lines().map_while(Result::ok) {
+                let chunk: Value = serde_json::from_str(&line).unwrap_or_default();
+                for event in chunk["events"].as_array().into_iter().flatten() {
+                    let _ = tx.send(event.clone());
+                }
+            }
+        });
+        Events { child, events }
+    }
+
+    /// 等到程序问的下一句。
+    fn asked(&self) -> Value {
+        loop {
+            let event = (self.events.recv_timeout(TIMEOUT)).expect("等不到提问");
+            if event["ev"] == "ask" {
+                return event;
+            }
+        }
+    }
+}
+
+impl Drop for Events {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// 自己做动作的插件：不往终端里写，记下 kuaid 交来的，再照它变。说「问我」「要批准」「慢慢来」各有各的
+/// 样子。
+const ROBOT: &str = r#"
+const fs = require("node:fs"), path = require("node:path");
+const { dataDir, serve } = require("./kuai.js");
+const acts = path.join(dataDir(), "acts.jsonl");
+const items = [], picked = { model: "small", mode: "ask" };
+let turn = 0, busy = false, ask = null;
+const did = (method, { at, ...rest }) => fs.appendFileSync(acts, JSON.stringify([method, rest, at.session]) + "\n");
+const put = (kind, more) => items.push({ id: `i${items.length}`, turn, at: Date.now(), rev: 1, kind, ...more });
+const end = (text) => { busy = false; ask = null; put("assistant", { text }); put("turn", { stop: "done" }); };
+const other = (label) => ({ id: label, kind: "other", label });
+serve({
+  "session.open": () => {},
+  locate: () => ({ state: "bound", conversation: "c1", by: "launch", sure: true }),
+  "records.read": ({ mode, tail }) => ({
+    gen: "1", items: items.slice(mode === "tail" ? Number(tail) : 0), tail: String(items.length), info: { turn, ...picked },
+  }),
+  view: () => ({
+    screen: ask ? "ask" : "input", busy: busy ? "yes" : "no", can_send: !ask, draft: { state: "empty" },
+    ...(ask ? { ask: { state: "present", complete: true, ...ask } } : {}), ttl_ms: 200,
+  }),
+  "act.send"(act) {
+    did("act.send", act);
+    turn += 1;
+    busy = true;
+    put("user", { text: act.text });
+    if (act.text === "问我") ask = { mark: "q-1", kind: "question", title: "要哪几个？", choices: [other("甲"), other("乙"), { id: "own", kind: "text" }, { id: "go", kind: "submit" }] };
+    else if (act.text === "要批准") ask = { mark: "p-1", kind: "approve", title: "npm test", choices: [{ id: "allow", kind: "allow" }, { id: "always", kind: "always", scope: "npm *" }, { id: "deny", kind: "deny" }] };
+    else if (act.text !== "慢慢来") end(`收到：${act.text}`);
+  },
+  "act.answer"(act) { did("act.answer", act); end("答过了"); },
+  "act.interrupt"(act) { did("act.interrupt", act); end("停下了"); },
+  "option.set"(act) { did("option.set", act); picked[act.id] = act.value; },
+});
+"#;
+
+#[test]
+fn 插件自己做的动作() {
+    let Some(mut home) = Home::new() else { return };
+    let command = fake_program(&mut home, "robot", "setInterval(() => {}, 1000);");
+    let own = |id: &str| format!("{{ id = \"{id}\" }}");
+    let features = |ids: &[&str]| ids.iter().map(|id| own(id)).collect::<Vec<_>>().join(", ");
+    home.write(
+        "robot-agent/plugin.toml",
+        &format!(
+            "protocol = 4\nname = \"robot-agent\"\nversion = \"0.1.0\"\nrun = [\"node\", \"main.js\"]\n\
+             [program]\nid = \"robot\"\nname = \"Robot\"\nbins = [\"robot\"]\n\
+             [agent]\nfor = \"robot\"\n\
+             [[agent.group]]\nid = \"session\"\nfeatures = [{}]\n\
+             [[agent.group]]\nid = \"screen\"\nfeatures = [{}]\n",
+            features(&["locate", "records"]),
+            features(&[
+                "view",
+                "act.send",
+                "act.interrupt",
+                "act.answer",
+                "option:model",
+                "option:mode"
+            ]),
+        ),
+    );
+    home.write("robot-agent/main.js", ROBOT);
+    std::fs::copy(
+        repo("plugins/sdk/kuai.js"),
+        home.dir.join("robot-agent/kuai.js"),
+    )
+    .unwrap();
+    home.kuai(&["plugin", "add", "robot-agent", "-q"]);
+    home.kuai(&["plugin", "enable", "robot-agent", "--yes"]);
+
+    let cwd = home.dir.to_string_lossy().into_owned();
+    let term = home.kuai(&["session", "new", "--cwd", &cwd, "-q", "--", &command]);
+    home.wait("连上对话", || {
+        let shown = home.json(&["session", "show", &term]);
+        (shown["talk"]["status"] == "idle").then_some(())
+    });
+    let events = Events::new(&home, &term);
+    // 插件收到的最后一个动作
+    let acts = home
+        .dir
+        .join(".kuai/plugin-data/robot-agent")
+        .join("acts.jsonl");
+    let last = || -> (Value, Value) {
+        let text = std::fs::read_to_string(&acts).unwrap();
+        let act: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(act[2], term.as_str(), "{act}");
+        (act[0].clone(), act[1].clone())
+    };
+    let api = |method: &str, mut ask: Value| {
+        ask["id"] = json!(term);
+        home.kuai(&["api", method, &ask.to_string()]);
+    };
+
+    let said = home.kuai(&[
+        "session",
+        "send",
+        &term,
+        "你好",
+        "--wait",
+        "--timeout",
+        "30s",
+    ]);
+    assert!(said.contains("收到：你好"), "{said}");
+    assert_eq!(last(), (json!("act.send"), json!({ "text": "你好" })));
+
+    // 提问：选的、自己写的都交给它
+    api("chat.send", json!({ "text": "问我" }));
+    let ask = events.asked();
+    assert_eq!(ask["ask"], "question", "{ask}");
+    let picked = json!([["甲", "自己写的"]]);
+    api(
+        "chat.answer",
+        json!({ "ask": ask["id"], "answers": picked }),
+    );
+    assert_eq!(
+        last(),
+        (
+            json!("act.answer"),
+            json!({ "mark": "q-1", "choice": "", "answers": picked })
+        )
+    );
+
+    // 批准：以后都允许的写明放开到什么范围；拒绝时附的话当下一句发
+    api("chat.send", json!({ "text": "要批准" }));
+    let ask = events.asked();
+    assert_eq!(ask["choices"][1]["label"], "npm *", "{ask}");
+    api(
+        "chat.answer",
+        json!({ "ask": ask["id"], "choice": "deny", "message": "换个办法" }),
+    );
+    assert_eq!(last(), (json!("act.send"), json!({ "text": "换个办法" })));
+    let all = std::fs::read_to_string(&acts).unwrap();
+    assert!(all.contains(r#"{"mark":"p-1","choice":"deny"}"#), "{all}");
+
+    api("chat.send", json!({ "text": "慢慢来" }));
+    home.kuai(&["session", "cancel", &term]);
+    assert_eq!(last(), (json!("act.interrupt"), json!({})));
+
+    for (id, value) in [("model", "big"), ("mode", "plan")] {
+        api("chat.set", json!({ id: value }));
+        assert_eq!(
+            last(),
+            (json!("option.set"), json!({ "id": id, "value": value }))
+        );
+    }
 }
 
 #[test]

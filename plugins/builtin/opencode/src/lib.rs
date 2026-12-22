@@ -328,7 +328,6 @@ impl OpenCode {
                     .map(|since| now_ms().saturating_sub(since) / 1000),
                 tokens: None,
                 why: "work".into(),
-                retry: Value::Null,
             });
         }
         let model = &info["model"];
@@ -354,70 +353,15 @@ impl OpenCode {
         Ok(view)
     }
 
-    /// kuaid 交来的动作（清单里这几样是插件自己做）。
-    fn act(&self, method: &str, params: &Value) -> Reply<Value> {
-        let at: At = serde_json::from_value(params["at"].clone()).map_err(RpcError::bad_params)?;
-        let open = self.open(&at)?;
-        let id = self.conversation(&at)?;
-        let ctx = &open.open.ctx;
-        let text = |name: &str| params[name].as_str().unwrap_or_default();
-        let post = |path: &str, body: Value| {
-            self.call(
-                ctx,
-                "POST",
-                &format!("/api/session/{id}{path}"),
-                Some(&body),
-            )
-        };
-        match method {
-            // 干活时说的插进这一轮（OpenCode 的默认做法）
-            "act.send" => post("/prompt", json!({ "text": text("text") }))?,
-            "act.interrupt" => post("/interrupt", json!({}))?,
-            "act.answer" => {
-                let request = text("mark");
-                let decision = match text("choice") {
-                    "allow" => "once",
-                    "always" => "always",
-                    "deny" => "reject",
-                    _ => return Err(RpcError::bad_params("没有这一项")),
-                };
-                post(
-                    &format!("/permission/{request}/reply"),
-                    json!({ "decision": decision }),
-                )?
-            }
-            "option.set" => {
-                let info = self.call(ctx, "GET", &format!("/api/session/{id}"), None)?;
-                let now = &info["data"]["model"];
-                let value = text("value");
-                match text("id") {
-                    "model" => {
-                        let model = model_ref(value, "")
-                            .ok_or_else(|| RpcError::bad_params("模型要写成 提供方/模型"))?;
-                        post("/model", json!({ "model": model }))?
-                    }
-                    // 思考深度是模型的一档：模型不变，换这一档
-                    "effort" => {
-                        let mut model = json!({ "providerID": now["providerID"], "id": now["id"] });
-                        if !value.is_empty() {
-                            model["variant"] = json!(value);
-                        }
-                        post("/model", json!({ "model": model }))?
-                    }
-                    "mode" => post("/agent", json!({ "agent": records::agent_of(value) }))?,
-                    _ => return Err(RpcError::unsupported()),
-                }
-            }
-            _ => {
-                return Err(RpcError::new(
-                    RpcError::METHOD_NOT_FOUND,
-                    format!("没有这个方法：{method}"),
-                ));
-            }
-        };
+    /// 做一个动作：请求服务里这个会话的 `path`。
+    fn post(&self, at: &At, path: &str, body: Value) -> Reply<()> {
+        let open = self.open(at)?;
+        let id = self.conversation(at)?;
+        let path = format!("/api/session/{id}{path}");
+        self.call(&open.open.ctx, "POST", &path, Some(&body))?;
         // 动过了：下次问状态不用记着的
         (self.views.lock().unwrap_or_else(|e| e.into_inner())).remove(&at.session);
-        Ok(json!({}))
+        Ok(())
     }
 }
 
@@ -485,7 +429,7 @@ impl Agent for OpenCode {
     }
 
     /// 运行配置：状态目录里服务的那个文件在哪（哪一个后台服务）。
-    fn config_resolve(&self, ctx: Ctx) -> Reply<ConfigResolved> {
+    fn config_resolve(&self, ConfigAsk { ctx }: ConfigAsk) -> Reply<ConfigResolved> {
         let home = match ctx.home.is_empty() {
             true => fr_core::dir::home(),
             false => ctx.home.clone(),
@@ -523,12 +467,6 @@ impl Agent for OpenCode {
                 ..Located::default()
             });
         };
-        if ask.quick {
-            return Ok(Located {
-                quick: Some(Quick::Same),
-                ..Located::default()
-            });
-        }
         let version =
             (self.http_kept(&open.open.ctx).ok()).and_then(|http| service::version(&http));
         Ok(Located {
@@ -728,8 +666,51 @@ impl Agent for OpenCode {
         Ok(view)
     }
 
-    fn other(&self, method: &str, params: Value) -> Reply<Value> {
-        self.act(method, &params)
+    fn act_send(&self, act: ActSend) -> Reply<()> {
+        // 干活时说的插进这一轮（OpenCode 的默认做法）
+        self.post(&act.at, "/prompt", json!({ "text": act.text }))
+    }
+
+    fn act_interrupt(&self, act: ActInterrupt) -> Reply<()> {
+        self.post(&act.at, "/interrupt", json!({}))
+    }
+
+    fn act_answer(&self, act: ActAnswer) -> Reply<()> {
+        let decision = match act.choice.as_str() {
+            "allow" => "once",
+            "always" => "always",
+            "deny" => "reject",
+            _ => return Err(RpcError::bad_params("没有这一项")),
+        };
+        let path = format!("/permission/{}/reply", act.mark);
+        self.post(&act.at, &path, json!({ "decision": decision }))
+    }
+
+    fn option_set(&self, set: OptionSet) -> Reply<()> {
+        match set.id.as_str() {
+            "model" => {
+                let model = model_ref(&set.value, "")
+                    .ok_or_else(|| RpcError::bad_params("模型要写成 提供方/模型"))?;
+                self.post(&set.at, "/model", json!({ "model": model }))
+            }
+            // 思考深度是模型的一档：模型不变，换这一档
+            "effort" => {
+                let open = self.open(&set.at)?;
+                let id = self.conversation(&set.at)?;
+                let info = self.call(&open.open.ctx, "GET", &format!("/api/session/{id}"), None)?;
+                let now = &info["data"]["model"];
+                let mut model = json!({ "providerID": now["providerID"], "id": now["id"] });
+                if !set.value.is_empty() {
+                    model["variant"] = json!(set.value);
+                }
+                self.post(&set.at, "/model", json!({ "model": model }))
+            }
+            "mode" => {
+                let agent = records::agent_of(&set.value);
+                self.post(&set.at, "/agent", json!({ "agent": agent }))
+            }
+            _ => Err(RpcError::unsupported()),
+        }
     }
 }
 

@@ -210,7 +210,7 @@ class Book {
   /** `records.read` 的回答。`boot` 是这个进程的记号：进程重起以后旧的游标都不认。 */
   answer(boot, ask) {
     const gen = `${boot}-${this.generation}`;
-    const out = { state: "ok", gen, items: [], tail: "", head: "", more_before: false, more_after: false, through: this.through, open_turn: this.open };
+    const out = { state: "ok", gen, items: [], tail: "", head: "", more_before: false, through: this.through, open_turn: this.open };
     if (this.gone) return { ...out, state: "gone" };
     const entries = this.items;
     const limit = ask.limit > 0 ? Math.min(ask.limit, 2000) : PAGE;

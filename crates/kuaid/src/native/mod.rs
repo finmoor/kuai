@@ -537,7 +537,7 @@ impl Native {
             reference: resume,
             ..LaunchAsk::default()
         };
-        (plugin.call(method, &ask)).map_err(|err| anyhow::anyhow!(err.message))
+        (plugin.call(method, &ask)).map_err(|err| anyhow::anyhow!(err.said()))
     }
 
     /// 终端 `term` 是「新建对话」开的、正要起 `program`：认出来以前会话列表里先报「正在启动」。`first`：
@@ -736,7 +736,7 @@ impl Native {
     /// `chat.history`（编号是终端的）。
     pub fn history(&self, ask: &HistoryAsk) -> Result<History> {
         (self.talk(&ask.id)?.history(ask.before, ask.limit))
-            .map_err(|err| anyhow::anyhow!(err.message))
+            .map_err(|err| anyhow::anyhow!(err.said()))
     }
 
     /// `plugin.commands`：插件带来的命令。
@@ -797,7 +797,7 @@ impl Native {
         let mut items: Vec<fr_core::agent::Item> = Vec::new();
         let mut before = 0;
         loop {
-            let page = (talk.history(before, 500)).map_err(|err| anyhow::anyhow!(err.message))?;
+            let page = (talk.history(before, 500)).map_err(|err| anyhow::anyhow!(err.said()))?;
             let done = page.items.is_empty() || page.first == 0;
             before = page.first;
             let mut older = page.items;
@@ -917,7 +917,7 @@ impl Native {
         let name = (self.0.plugins.pick(program, Group::Session, None))
             .map(|manifest| manifest.name.clone())
             .ok_or_else(|| anyhow::anyhow!(tr("无法读取该程序的对话")))?;
-        (self.0.plugins.get(&name)).map_err(|err| anyhow::anyhow!(err.message))
+        (self.0.plugins.get(&name)).map_err(|err| anyhow::anyhow!(err.said()))
     }
 
     /// `conversations.list`：这个目录下有过的对话（Kuai 之外开的也有），新的在前。
@@ -953,7 +953,7 @@ impl Native {
             limit: ask.limit,
         };
         let mut records: Records =
-            (plugin.call("records.read", &ask)).map_err(|err| anyhow::anyhow!(err.message))?;
+            (plugin.call("records.read", &ask)).map_err(|err| anyhow::anyhow!(err.said()))?;
         for rec in &mut records.items {
             images::lift(&mut rec.item);
         }
@@ -1081,7 +1081,7 @@ impl Native {
             env: crate::launch_env::lift(command).into_iter().collect(),
             ..ctx_of(program, cwd)
         };
-        let ask = serde_json::json!({ "ctx": ctx });
+        let ask = fr_plugin::proto::ConfigAsk { ctx };
         let resolved = match plugin.call("config.resolve", &ask) {
             Ok(resolved) => resolved,
             // 没做的：只有一套配置，照目录和会话号找
@@ -1488,8 +1488,10 @@ fn plugin_caps(plugins: &Plugins, program: Program, command: &str) -> Result<fr_
         .ok_or_else(|| anyhow::anyhow!(tr("无法读取该程序的对话")))?;
     let plugin = plugins
         .get(&name)
-        .map_err(|err| anyhow::anyhow!(err.message))?;
-    let ask = serde_json::json!({ "ctx": probe_ctx(program, command) });
+        .map_err(|err| anyhow::anyhow!(err.said()))?;
+    let ask = fr_plugin::proto::CapsQuery {
+        ctx: probe_ctx(program, command),
+    };
     (plugin.call("caps", &ask)).map_err(|err| probe_error(&err))
 }
 

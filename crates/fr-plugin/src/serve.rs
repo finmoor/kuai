@@ -60,7 +60,6 @@ pub trait Agent: Send + Sync + 'static {
         Initialized {
             protocol: crate::PROTOCOL,
             lanes: Lanes::default(),
-            screen: ScreenWants::default(),
         }
     }
 
@@ -70,10 +69,9 @@ pub trait Agent: Send + Sync + 'static {
     }
     fn session_close(&self, close: SessionClose) {}
     fn bind_set(&self, bind: BindSet) {}
-    fn session_title(&self, title: SessionTitle) {}
 
     // 会话组
-    fn config_resolve(&self, ctx: Ctx) -> Reply<ConfigResolved> {
+    fn config_resolve(&self, ask: ConfigAsk) -> Reply<ConfigResolved> {
         Err(RpcError::unsupported())
     }
     fn launch(&self, ask: LaunchAsk) -> Reply<Plan> {
@@ -108,6 +106,19 @@ pub trait Agent: Send + Sync + 'static {
 
     // 画面和操作组
     fn view(&self, ask: ViewAsk) -> Reply<View> {
+        Err(RpcError::unsupported())
+    }
+    // 清单里 `act.*`、`option:*` 没写 `by = "default"` 的
+    fn act_send(&self, act: ActSend) -> Reply<()> {
+        Err(RpcError::unsupported())
+    }
+    fn act_interrupt(&self, act: ActInterrupt) -> Reply<()> {
+        Err(RpcError::unsupported())
+    }
+    fn act_answer(&self, act: ActAnswer) -> Reply<()> {
+        Err(RpcError::unsupported())
+    }
+    fn option_set(&self, set: OptionSet) -> Reply<()> {
         Err(RpcError::unsupported())
     }
 
@@ -151,17 +162,15 @@ pub trait Agent: Send + Sync + 'static {
     }
 }
 
+/// 没有别的要说的回答：`{}`。
+fn done(reply: Reply<()>) -> Reply<Value> {
+    reply.map(|()| json!({}))
+}
+
 fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
     match method {
-        "session.open" => agent.session_open(rpc::params(params)?).map(|()| json!({})),
-        "config.resolve" => {
-            #[derive(serde::Deserialize)]
-            struct Ask {
-                ctx: Ctx,
-            }
-            let ask: Ask = rpc::params(params)?;
-            rpc::result(agent.config_resolve(ask.ctx)?)
-        }
+        "session.open" => done(agent.session_open(rpc::params(params)?)),
+        "config.resolve" => rpc::result(agent.config_resolve(rpc::params(params)?)?),
         "launch" => rpc::result(agent.launch(rpc::params(params)?)?),
         "resume" => rpc::result(agent.resume(rpc::params(params)?)?),
         "locate" => rpc::result(agent.locate(rpc::params(params)?)?),
@@ -172,13 +181,17 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "caps" => rpc::result(agent.caps(rpc::params(params)?)?),
         "quota" => rpc::result(agent.quota(rpc::params(params)?)?),
         "view" => rpc::result(agent.view(rpc::params(params)?)?),
+        "act.send" => done(agent.act_send(rpc::params(params)?)),
+        "act.interrupt" => done(agent.act_interrupt(rpc::params(params)?)),
+        "act.answer" => done(agent.act_answer(rpc::params(params)?)),
+        "option.set" => done(agent.option_set(rpc::params(params)?)),
         "preview.open" => rpc::result(agent.preview_open(rpc::params(params)?)?),
-        "notify.send" => rpc::result(agent.notify_send(rpc::params(params)?)?),
+        "notify.send" => done(agent.notify_send(rpc::params(params)?)),
         "export.render" => rpc::result(agent.export_render(rpc::params(params)?)?),
         "command.run" => rpc::result(agent.command_run(rpc::params(params)?)?),
-        "trigger.watch" => rpc::result(agent.trigger_watch(rpc::params(params)?)?),
-        "trigger.unwatch" => rpc::result(agent.trigger_unwatch(rpc::params(params)?)?),
-        "events.push" => rpc::result(agent.events_push(rpc::params(params)?)?),
+        "trigger.watch" => done(agent.trigger_watch(rpc::params(params)?)),
+        "trigger.unwatch" => done(agent.trigger_unwatch(rpc::params(params)?)),
+        "events.push" => done(agent.events_push(rpc::params(params)?)),
         other => agent.other(other, params),
     }
 }
@@ -193,11 +206,6 @@ fn notified(agent: &dyn Agent, method: &str, params: Value) {
         "session.close" => {
             if let Ok(close) = serde_json::from_value(params) {
                 agent.session_close(close);
-            }
-        }
-        "session.title" => {
-            if let Ok(title) = serde_json::from_value(params) {
-                agent.session_title(title);
             }
         }
         _ => {}

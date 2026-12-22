@@ -149,16 +149,16 @@ function errorOf(method, err) {
  *   `fail(…)`。`signal` 是 AbortSignal：kuaid 不等了（取消、超时）就触发，做得久的看着它停手。
  * - `start`：握手前先做的（连上什么、起本机的服务），做完才算起来；抛错就是起不来，原因写进日志。
  * - `on`：kuaid 发的通知，方法名 → `(params) => {}`。
- * - `lanes`、`screen`：见 plugins/docs/session.md、screen.md。
+ * - `lanes`：两条道各能同时处理几个请求，默认 `{ watch: 4, act: 2 }`，见 plugins/docs/protocol.md。
  */
-function serve(methods, { start, on = {}, lanes, screen } = {}) {
+function serve(methods, { start, on = {}, lanes } = {}) {
   // 标准输出是协议用的：顺手写的 console.log 改到日志里
   console.log = console.info = console.debug = console.error;
 
   const initialize = async (params) => {
     Object.assign(settings, params.settings);
     await start?.(params);
-    return { protocol: PROTOCOL, ...(lanes ? { lanes } : {}), ...(screen ? { screen } : {}) };
+    return { protocol: PROTOCOL, ...(lanes ? { lanes } : {}) };
   };
 
   const answer = async (id, method, params) => {

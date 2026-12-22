@@ -14,7 +14,6 @@ features = [
   { id = "launch" },
   { id = "resume" },
   { id = "locate" },
-  { id = "locate.quick" },
   { id = "records" },
   { id = "sessions.list" },
   { id = "handoff.path" },

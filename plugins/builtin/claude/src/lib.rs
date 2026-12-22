@@ -71,7 +71,6 @@ impl Agent for Claude {
         Initialized {
             protocol: fr_plugin::PROTOCOL,
             lanes: Lanes::default(),
-            screen: ScreenWants::default(),
         }
     }
 
@@ -105,8 +104,8 @@ impl Agent for Claude {
         }
     }
 
-    fn config_resolve(&self, ctx: Ctx) -> Reply<ConfigResolved> {
-        Ok(config::resolve(&ctx))
+    fn config_resolve(&self, ask: ConfigAsk) -> Reply<ConfigResolved> {
+        Ok(config::resolve(&ask.ctx))
     }
 
     fn launch(&self, ask: LaunchAsk) -> Reply<Plan> {
@@ -122,17 +121,7 @@ impl Agent for Claude {
 
     fn locate(&self, ask: LocateAsk) -> Reply<Located> {
         let open = self.session(&ask.at)?;
-        let found = locate::locate(&open.dir, &open.open, ask.prefer.as_deref());
-        if ask.quick {
-            let same = found.state == LocateState::Bound && found.conversation == open.conversation;
-            return Ok(Located {
-                quick: Some(match same {
-                    true => Quick::Same,
-                    false => Quick::Changed,
-                }),
-                ..Located::default()
-            });
-        }
+        let found = locate::locate(&open.dir, &open.open);
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(kept) = sessions.get_mut(&ask.at.session) {
             kept.conversation = found.conversation.clone();
